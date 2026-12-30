@@ -436,7 +436,7 @@ func (s *SessionConsumers) freshRestartAtFloor(ctx context.Context, sessionID st
 	for conflicts := 0; ; {
 		judged = judgedEnd{}
 		stream := s.joinStreamRead()
-		sel, err := s.fresh.names.SelectExisting(ctx, sessionID, create)
+		sel, err := s.fresh.names.SelectExisting(ctx, sessionID, s.freshCreate(sessionID, SessionConsumerFilters(SessionOwnSubjects(sessionID), subjects), &result, nil, &judged))
 		s.deleteFinished(sessionID, sel.Deleted)
 		if err := s.freshAnswer(sessionID, err); err != nil {
 			return SessionConsumerStart{}, err
