@@ -451,11 +451,14 @@ func TestBothSidesWriteMuchAtTheSameTime(t *testing.T) {
 
 func TestASideThatTakesNothingIsLeft(t *testing.T) {
 	t.Parallel()
-	a, _ := pair(t, 100*time.Millisecond)
+	a, b := pair(t, 100*time.Millisecond)
 	_, err := a.Write(append(make([]byte, 1<<20), '\n'))
 	require.ErrorIs(t, err, io.ErrClosedPipe)
 	_, err = a.Read(make([]byte, 1))
 	require.ErrorContains(t, err, "takes nothing")
+	_, err = io.Copy(io.Discard, b)
+	require.ErrorContains(t, err, "lost")
+	require.NotErrorIs(t, err, io.EOF, "a cut text does not end as a whole one")
 }
 
 // The program can end while a viewer comes and NATS takes nothing. The launcher must not keep the
@@ -499,17 +502,17 @@ func TestASideThatTakesLittleIsNotLeft(t *testing.T) {
 	require.NoError(t, a.cause, "the reader is slower than the patience for the room of one piece, but it reads")
 }
 
-// left is the socket of an agent that left: what it said is still there to read, and nothing can be sent.
-type left struct{ io.Reader }
+// gone is the socket of an agent that left: what it said is still there to read, and nothing can be sent.
+type gone struct{ io.Reader }
 
-func (left) Write([]byte) (int, error) { return 0, errors.New("broken pipe") }
-func (left) Close() error              { return nil }
+func (gone) Write([]byte) (int, error) { return 0, errors.New("broken pipe") }
+func (gone) Close() error              { return nil }
 
 func TestWhatTheAgentSaidLastComesBeforeTheEnd(t *testing.T) {
 	t.Parallel()
 	_, url := testnats.Start(t)
 	last := strings.Repeat("0123456789abcdef", 3*roomMost/16)
-	serveWith(t, url, func(context.Context) (io.ReadWriteCloser, error) { return left{strings.NewReader(last)}, nil })
+	serveWith(t, url, func(context.Context) (io.ReadWriteCloser, error) { return gone{strings.NewReader(last)}, nil })
 	viewer, _ := dialed(t, testnats.Connect(t, url))
 	_, err := io.WriteString(viewer, "{}\n")
 	require.NoError(t, err)

@@ -30,6 +30,8 @@ const (
 	refused = "refused"
 	data    = "data"
 	closed  = "close"
+	// left is the reason of an end without a fault. It alone reads as io.EOF.
+	left = "closed"
 
 	viewersMost = 64
 	pieceMost   = 32 << 10
@@ -256,7 +258,11 @@ func (c *conn) receive() {
 			c.end("lost", errors.New("acprelay: a piece is lost"))
 			return
 		case msg.Header.Get(kind) == closed:
-			c.end("", fmt.Errorf("acprelay: the other side closed (%s): %w", msg.Data, io.EOF))
+			cause := fmt.Errorf("acprelay: the other side ended the connection: %s", msg.Data)
+			if string(msg.Data) == left {
+				cause = fmt.Errorf("acprelay: the other side closed: %w", io.EOF)
+			}
+			c.end("", cause)
 			return
 		}
 		want++
@@ -356,7 +362,7 @@ func (c *conn) alive(tick time.Duration) {
 }
 
 func (c *conn) Close() error {
-	c.end("closed", io.ErrClosedPipe)
+	c.end(left, io.ErrClosedPipe)
 	return nil
 }
 
