@@ -7,8 +7,6 @@ import (
 
 	"net/http"
 
-	"strings"
-
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -72,36 +70,4 @@ func readNewestCloseRecord(ctx context.Context, q core.Queryer, issue string) (*
 		return nil, fmt.Errorf("read the newest close request of %s: %w", issue, err)
 	}
 	return &record, nil
-}
-
-func legacyCloseDeliveryReason(reason string) string {
-	beforeWait, afterWait, waited := strings.Cut(reason, core.CloseProtectedMergeWait)
-	if !waited {
-		return reason
-	}
-	base, links, _ := strings.Cut(beforeWait, ". ")
-	hidden := map[string]struct{}{}
-	for link := range strings.SplitSeq(strings.TrimSuffix(links, "."), ". ") {
-		if _, pull, joined := strings.Cut(link, " merged through "); joined {
-			hidden[pull] = struct{}{}
-		}
-	}
-	return base + "." + core.CloseJoinWait(len(hidden)) + afterWait
-}
-
-func readerCloseRecord(record core.IssueCloseRecord, sees func(string) bool) core.IssueCloseRecord {
-	if record.Code == nil {
-		return record
-	}
-	switch *record.Code {
-	case apicode.CloseChildOpen.Name():
-		record.Reason, _ = core.CloseChildReason(record.Issue, record.ReasonDetails, sees)
-	case apicode.CloseDeliveryMissing.Name():
-		if len(record.ReasonDetails) > 0 && record.ReasonDetails[0].Delivery != nil {
-			record.Reason = record.ReasonDetails[0].Delivery.Render(sees)
-		} else {
-			record.Reason = legacyCloseDeliveryReason(record.Reason)
-		}
-	}
-	return record
 }
