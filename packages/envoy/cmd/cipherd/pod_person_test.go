@@ -1503,15 +1503,17 @@ func TestManagedPersonPodAirlockRechecksCachedAndRemintedValues(t *testing.T) {
 		ordinary.enrollmentID, legacyCutover.Add(-time.Hour), replacement.podUID); err != nil {
 		t.Fatal(err)
 	}
-	const streamPath, outagePath = "/v1/stream-past-pod-token-expiry", "/v1/stream-through-roster-outage"
-	streamStarted, outageStarted, streamRelease := make(chan struct{}), make(chan struct{}), make(chan struct{})
-	var startStream, startOutage sync.Once
+	const streamPath, outagePath, stalledPath = "/v1/stream-past-pod-token-expiry", "/v1/stream-through-roster-outage", "/v1/stream-through-unreadable-enrollment"
+	streamStarted, outageStarted, stalledStarted, streamRelease := make(chan struct{}), make(chan struct{}), make(chan struct{}), make(chan struct{})
+	var startStream, startOutage, startStalled sync.Once
 	upstream.AnswerWith(func(w http.ResponseWriter, r *http.Request, seen proxyrulestest.Request) bool {
 		started, once := streamStarted, &startStream
 		switch seen.Path {
 		case streamPath:
 		case outagePath:
 			started, once = outageStarted, &startOutage
+		case stalledPath:
+			started, once = stalledStarted, &startStalled
 		default:
 			return false
 		}
@@ -1548,26 +1550,6 @@ func TestManagedPersonPodAirlockRechecksCachedAndRemintedValues(t *testing.T) {
 				path, response.StatusCode, response.Header.Get("Cipher-Proxy-Code"), body, joined, status, code)
 		}
 	}
-	expires := time.Now().Add(10 * time.Second)
-	expiring := b.expiringToken(replacement.podUID, expires)
-	opened := func(grant managedAirlockGrant, path string) proxied {
-		t.Helper()
-		client := proxyClient(grant, expiring)
-		if !forwarded(client, path, false) {
-			t.FailNow()
-		}
-		return client
-	}
-	kept := opened(fresh, "/v1/kept-before-pod-token-expiry")
-	streaming := opened(fresh, "/v1/streaming-before-pod-token-expiry")
-	keptReplaced := opened(fresh, "/v1/replaced-before-pod-token-expiry")
-	keptDeleting := opened(fresh, "/v1/deleting-before-pod-token-expiry")
-	keptUnrostered := opened(fresh, "/v1/unrostered-before-pod-token-expiry")
-	legacy := opened(ordinaryGrant, "/v1/legacy-before-pod-token-expiry")
-	outage := proxyClient(fresh, b.expiringToken(replacement.podUID, expires.Add(time.Second)))
-	if !forwarded(outage, "/v1/outage-before-pod-token-expiry", false) {
-		t.FailNow()
-	}
 	type streamed struct {
 		status    int
 		forwarded string
@@ -1593,6 +1575,44 @@ func TestManagedPersonPodAirlockRechecksCachedAndRemintedValues(t *testing.T) {
 			stream <- streamed{status: answer.StatusCode, forwarded: answer.Header.Get("Cipher-Proxy-Forwarded"), body: string(body), err: err}
 		}()
 		return stream
+	}
+	const stalledSession = "5d0b8f3e-2c47-4a91-b6e8-7f1a9c3d2e60"
+	stalled := replacement
+	stalled.podUID, stalled.recorded = "stalled-pod-uid", stalledSession
+	b.state.Store(&stalled)
+	stalledToken := b.expiringToken(stalled.podUID, time.Now().Add(time.Hour))
+	unreadableEnrollment := b.enrol(stalledToken, stalled.podUID)
+	stalledGrant := b.airlockGrant(unreadableEnrollment, readProfile, stalledToken)
+	stalledStream := carry(proxyClient(stalledGrant, b.expiringToken(stalled.podUID, time.Now().Add(5*time.Second))), stalledPath)
+	select {
+	case <-stalledStarted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the stream opened before its enrollment became unreadable did not reach the origin")
+	}
+	if _, err := reread.db.Exec(t.Context(), `update enrollments set managed_recipient = managed_recipient || '{"pod_uid": 0}' where id=$1`,
+		unreadableEnrollment.enrollmentID); err != nil {
+		t.Fatal(err)
+	}
+	b.state.Store(&replacement)
+	expires := time.Now().Add(10 * time.Second)
+	expiring := b.expiringToken(replacement.podUID, expires)
+	opened := func(grant managedAirlockGrant, path string) proxied {
+		t.Helper()
+		client := proxyClient(grant, expiring)
+		if !forwarded(client, path, false) {
+			t.FailNow()
+		}
+		return client
+	}
+	kept := opened(fresh, "/v1/kept-before-pod-token-expiry")
+	streaming := opened(fresh, "/v1/streaming-before-pod-token-expiry")
+	keptReplaced := opened(fresh, "/v1/replaced-before-pod-token-expiry")
+	keptDeleting := opened(fresh, "/v1/deleting-before-pod-token-expiry")
+	keptUnrostered := opened(fresh, "/v1/unrostered-before-pod-token-expiry")
+	legacy := opened(ordinaryGrant, "/v1/legacy-before-pod-token-expiry")
+	outage := proxyClient(fresh, b.expiringToken(replacement.podUID, expires.Add(time.Second)))
+	if !forwarded(outage, "/v1/outage-before-pod-token-expiry", false) {
+		t.FailNow()
 	}
 	stream := carry(streaming, streamPath)
 	select {
@@ -1628,6 +1648,14 @@ func TestManagedPersonPodAirlockRechecksCachedAndRemintedValues(t *testing.T) {
 	if got := <-outageStream; got.err == nil && got.body == "first\nlast\n" {
 		t.Errorf("the stream whose roster could not be read after the Pod token expired answered %d, forwarded %q, body %q; want it cut",
 			got.status, got.forwarded, got.body)
+	}
+	if got := <-stalledStream; got.err == nil && got.body == "first\nlast\n" {
+		t.Errorf("the stream whose enrollment could not be read after the Pod token expired answered %d, forwarded %q, body %q; want it cut",
+			got.status, got.forwarded, got.body)
+	}
+	if _, err := reread.db.Exec(t.Context(), `update enrollments set managed_recipient = managed_recipient || jsonb_build_object('pod_uid', runtime_id) where id=$1`,
+		unreadableEnrollment.enrollmentID); err != nil {
+		t.Fatal(err)
 	}
 	third := replacement
 	third.podUID = "third-pod-uid"
