@@ -427,6 +427,10 @@ jobs:
               printf '%s\n' '//packages/envoy:edited_migrations' '//packages/envoy:squawk_migrations' >> "$selected"
               LC_ALL=C sort -u -o "$selected" "$selected"
             fi
+            if [[ "$LEGION_PACKAGE_TESTS" == larger ]]; then
+              # One GitHub runner cannot finish the runner-bound shards. Main cache tests them after the merge.
+              python3 -I .github/scripts/ci-larger-parts.py hold "$selected" "$BEP_DIR/not-judged.txt"
+            fi
             printf 'LEGION_SELECTION_COMPLETE=%s\n' "$TESTED_SHA" >> "$GITHUB_ENV"
             exit 0
           fi
@@ -674,6 +678,8 @@ jobs:
           cp -- "$RUNNER_TEMP/selection/parts/$PART.txt" "$RUNNER_TEMP/affected-targets.txt"
           cat "$RUNNER_TEMP/selection/run.env" >> "$GITHUB_ENV"
           printf 'BEP_DIR=%s/bazel-bep\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
+          # main-cache-parts.py gives the runner-bound shards, which are not small, parts of their own.
+          case $PART in runner-bound-*) printf 'LEGION_TEST_SIZES=small,medium,large,enormous\n' >> "$GITHUB_ENV" ;; esac
 
       - uses: ./.github/actions/setup-bazel
         with:
@@ -829,6 +835,9 @@ jobs:
           elif [[ ${GITHUB_EVENT_NAME:-} == pull_request ]]; then
             phases=(test-build test build)
             keep_going=0
+          elif [[ -n ${LEGION_TEST_SIZES:-} ]]; then
+            # Main cache's runner-bound parts test their shards of every size.
+            test_sizes=$LEGION_TEST_SIZES
           fi
           if [[ -n $collect_parts ]]; then phases=(); fi
           result=0

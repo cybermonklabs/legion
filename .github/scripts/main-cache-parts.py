@@ -9,22 +9,30 @@ is the workflow's matrix. A target belongs to the part that names the deepest di
 package. The Dispatch layout suite and its shards run together outside the other web tests.
 Expand the browser suite e2e_all before dividing targets: it includes those same layout shards.
 The agent-session tests share a job with their control inventory.
+The runner-bound tests of .github/scripts/ci-larger-parts.py, the shards that one runner cannot finish,
+go to the parts runner-bound-1 to runner-bound-K, dealt as its hosted_parts() deals them. Those jobs
+test every size of test; the others run only the small tests.
 A target below no named directory belongs to `rest`, so a new package needs no edit here.
 It fails, and prints no list, unless the files hold each selected target exactly once.
 
 For //... the targets are //<package>:all for each package that the checkout tracks. Bazel reads
 that as one target where a package has a target of the name `all`, so a BUILD file that names one
 is refused. One that a macro, `exports_files` or `outs` makes is not seen. Bazel lists the non-manual
-rules of the web and scripts packages to separate their targets even on a full selection.
+rules of the web and scripts packages, and of each package of a runner-bound test, to separate their
+targets even on a full selection.
 """
 
 import json
 import os
 import re
+import runpy
 import subprocess
 import sys
 from collections import Counter
 from pathlib import Path
+
+LARGER = runpy.run_path(str(Path(__file__).with_name('ci-larger-parts.py')))
+BOUND = 'runner-bound'
 
 REST = 'rest'
 PARTS = {
@@ -53,6 +61,9 @@ PARTS = {
 LABEL = re.compile(r'(?:@@?[^/]*)?//([^:]*):[^:]+')
 WEB = '//packages/dispatch:'
 SCRIPTS = '//scripts:'
+# The packages of the runner-bound tests, whose shards a full selection must name one by one.
+BOUND_PACKAGES = tuple(sorted({test.partition(':')[0] + ':' for test in LARGER['RUNNER_BOUND']}))
+EXPANDED = (WEB, SCRIPTS, *BOUND_PACKAGES)
 
 
 def part_of(label):
@@ -105,11 +116,14 @@ def targets(selection):
         if not LABEL.fullmatch(line):
             sys.exit(f'::error::{selection}: {line!r} is no target label')
         local = re.sub(r'^@@?//', '//', line)
-        selected.add(local if local.startswith((WEB, SCRIPTS)) else line)
-    for prefix in (WEB, SCRIPTS):
+        selected.add(local if local.startswith(EXPANDED) else line)
+    for prefix in EXPANDED:
         if prefix + 'all' in selected:
             selected.remove(prefix + 'all')
-            selected.update(package_rules(prefix))
+            rules = package_rules(prefix)
+            if missing := sorted(test for test in LARGER['RUNNER_BOUND'] if test.startswith(prefix) and test not in rules):
+                sys.exit(f'::error::{prefix}all has no {missing}: correct RUNNER_BOUND in .github/scripts/ci-larger-parts.py')
+            selected.update(rules)
     suite = WEB + 'e2e_all'
     if suite in selected:
         tests = subprocess.check_output([
@@ -137,8 +151,12 @@ def check(selected, directory):
 def divide(selection, directory):
     parts = {}
     selected = targets(selection)
+    bound = {label for label in selected if LARGER['bound_test'](label)}
     for label in selected:
-        parts.setdefault(part_of(label), []).append(label)
+        if label not in bound:
+            parts.setdefault(part_of(label), []).append(label)
+    for number, labels in enumerate(LARGER['hosted_parts'](bound), 1):
+        parts[f'{BOUND}-{number}'] = labels
     directory.mkdir()
     for part, labels in (parts or {REST: []}).items():
         (directory / f'{part}.txt').write_text(''.join(f'{label}\n' for label in labels))
