@@ -235,7 +235,7 @@ func TestSchemaServesTheClusteredNatsHubComponent(t *testing.T) {
 	require.True(t, hub.IsComponent)
 	require.ElementsMatch(t, []string{
 		"kubeconfig", "namespace", "name", "serviceName", "natsImage", "reloaderImage", "exporterImage",
-		"natsReplicas", "streamMaxBytes", "streamsOperatorMade", "notificationsRetention", "maxFileStoreGb", "diskSizeGb", "storageClassName", "natsCpu", "natsMemory",
+		"natsReplicas", "streamMaxBytes", "streamsOperatorMade", "notificationsRetention", "maxFileStoreGb", "syncAlways", "diskSizeGb", "storageClassName", "natsCpu", "natsMemory",
 		"natsComputeClassName", "priorityClassName", "clientNamespaces", "monitorNamespaces", "metricsNamespaces", "users", "sessionUser",
 		"authCallout", "websocket", "privateProjects", "privateProjectsDaemon", "accountLayout", "accountLayoutEdgeMachines", "heldRender", "routeAuthorization", "listener",
 		"tailnet", "tailnetAuthKey", "tailnetIdentity",
