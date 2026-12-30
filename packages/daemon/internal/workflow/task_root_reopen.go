@@ -28,7 +28,7 @@ func (e *Engine) TaskRootStatusWaitsForHistory(issue record.Issue, fact intake.D
 		return true
 	}
 	read := fact.TaskRootHistory
-	admissionOrStop := fact.Status == "todo" || dispatch.Parked(fact.Status) || fact.Status == "triage" ||
+	admissionOrStop := fact.Status == "todo" || dispatch.Parked(fact.Status) && false || fact.Status == "triage" || // MUTANT gate
 		fact.Status != record.DoneStatus && !fact.HandedOver
 	return admissionOrStop && issue.TaskRootNeedsHistory(fact.Seq) &&
 		(read == nil || read.After != issue.LastDispatchSeq || read.Through != fact.Seq)
