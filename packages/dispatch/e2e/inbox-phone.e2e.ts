@@ -13,7 +13,7 @@ import {
   withOpenedAsk,
 } from "./api";
 import { designFindings } from "./design-audits";
-import { holdFirstRequest } from "./editor";
+import { holdFirstRequest, type PageReading } from "./editor";
 import { control } from "./filters";
 import { describeFocus, frameAndTask, holdsFocus } from "./focus";
 import { expectStillOnBody, scrollOffsets } from "./frames";
@@ -60,10 +60,10 @@ async function phonePage(user: BrowserContext): Promise<Page> {
   return page;
 }
 
-function moreControl(page: Page): Locator {
+function moreControl(page: Page, { behindDialog = false }: PageReading = {}): Locator {
   return readingView(page)
     .locator("[data-inbox-reading-bar]")
-    .getByRole("button", { exact: true, name: "More" });
+    .getByRole("button", { exact: true, includeHidden: behindDialog, name: "More" });
 }
 
 async function openPhoneInbox(user: BrowserContext, path = "/", rows = 3): Promise<Page> {
@@ -506,7 +506,7 @@ test("on a phone the search bar's key over an open More closes More first, and a
       await page.keyboard.press(`${mod}+k`);
       await expect(bar).toBeVisible();
       await expect(
-        more,
+        moreControl(page, { behindDialog: true }),
         `from ${from}: the bar opened and left More open under it`
       ).toHaveAttribute("aria-expanded", "false");
       await expect(list).toHaveCount(0);
