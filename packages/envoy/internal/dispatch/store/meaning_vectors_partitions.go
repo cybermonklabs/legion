@@ -26,7 +26,6 @@ const meaningVectorPartitionOwed = `(not ` + meaningVectorProjectHasPartition + 
 
 const (
 	meaningVectorMoveSlice = 5 * time.Second
-	meaningVectorGiveWay   = time.Second
 )
 
 // EnsureMeaningVectorPartitions first takes away the partition of each project that is private or whose privacy
@@ -212,21 +211,13 @@ func (s *Store) attachMeaningVectorPartition(ctx context.Context, key string, ba
 	defer end(nil)
 	limit := time.AfterFunc(meaningVectorMoveSlice, func() { end(errMeaningVectorPartitionsBusy) })
 	defer limit.Stop()
-	err = s.Pool.InBackground(waiting, BackgroundStep{
-		Name: "meaning-vector-attach", Subject: key, GiveWay: meaningVectorGiveWay, Hold: -1, OutsidePlaces: true,
-		Opening: func(ctx context.Context, tx pgx.Tx, _ int) error {
-			if err := LockOwner(ctx, tx, ProjectOwner(key)); err != nil {
-				return err
-			}
-			if !limit.Stop() {
-				return errMeaningVectorPartitionsBusy
-			}
-			return nil
-		},
-		Work: func(ctx context.Context, tx pgx.Tx) (err error) {
-			next, err = attachMeaningVectorPartitionInTx(ctx, tx, key, batch, more)
+	err = s.meaningVectorStep(waiting, func(tx pgx.Tx) (err error) {
+		if err := LockOwner(waiting, tx, ProjectOwner(key)); err != nil {
 			return err
-		},
+		}
+		limit.Stop()
+		next, err = attachMeaningVectorPartitionInTx(waiting, tx, key, batch, more)
+		return err
 	})
 	if errors.Is(context.Cause(waiting), errMeaningVectorPartitionsBusy) || ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
 		return attachMeaningVectors, errMeaningVectorPartitionsBusy
