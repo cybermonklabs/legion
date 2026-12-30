@@ -10,8 +10,8 @@ import { piEntries, piRecords, piRows, piTag } from "./host-records-pi-rows";
 import type { PiScenarios } from "./host-records-pi-scenarios";
 import { DeadlineError, type Json, Refusal, record, rowText, until } from "./host-records-runtime";
 
-const BASE = "e513b78e3ce5e4e8634d380a7c1c4c6afdd88197";
-const BASE_PIN = "18.18.6-sami.20261226-233647";
+const BASE = "06f2ab4dcf8e55502d9f8d943893a9fb95f4332f";
+const BASE_PIN = "18.18.6-sami.20261229-194819";
 const ATTEMPT = "envoy-dispatch-handled-attempt";
 const TAKEN = "envoy-dispatch-message-taken";
 const COMMAND = "envoy-dispatch-command-receipt";

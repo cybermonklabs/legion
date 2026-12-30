@@ -4,7 +4,15 @@ import { readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { PiHost } from "./host-records-pi-host";
 import { whileHeld } from "./host-records-pi-kill-in-save";
-import { asJsonl, piRecords, piRows, piTag, teamTopic } from "./host-records-pi-rows";
+import {
+  asJsonl,
+  piEntries,
+  piRecords,
+  piRows,
+  piTag,
+  saysItMayBeARepeat,
+  teamTopic,
+} from "./host-records-pi-rows";
 import { watchForPiRow } from "./host-records-pi-sql-row-watch";
 import type { PiScenarios } from "./host-records-pi-scenarios";
 import {
@@ -15,6 +23,7 @@ import {
   present,
   record,
   Refusal,
+  rowText,
   text,
   until,
 } from "./host-records-runtime";
@@ -22,12 +31,37 @@ import {
 const DONE_BEFORE_THE_SAVE =
   "Envoy was answered done for a task subagent's mail before the subagent's own save was confirmed";
 const SHOWN_AGAIN = "The parent was told again of a message whose notice was already saved";
+const NOT_TOLD_ONCE =
+  "The task child was not told exactly once that its own store had given no answer for a minute";
+const NOT_TOLD_OF_ITS_RETURN =
+  "The task child was not told exactly once that its store answers again";
+const TOLD_OF_ITS_RETURN_TOO_EARLY =
+  "The task child was told that its store answers again while that store gave no answer";
+const NO_SECOND_COPY =
+  "The task child did not get a second copy of the message whose line it had saved and not answered";
+const NO_REPEAT_LINE =
+  "The second copy of a line without an answer did not come once with the line that it may be a repeat";
+const COPY_DONE_BEFORE_THE_SAVE =
+  "A new copy of a task subagent's mail was answered done before the save of its first copy was confirmed";
+const NOTICE_STARTED_A_TURN = "A notice about the task child's store started a turn";
+const TOLD_TOO_EARLY =
+  "The task child was told of its store before that store had given no answer for a minute";
+const SHOWN_BEFORE_ITS_CLOSE =
+  "The message came to the task child a second time before the idle child was closed";
+const UNAVAILABLE = "notice: Envoy inbound unavailable";
+const RESTORED = "notice: Envoy inbound restored";
 const HOLD = "scripts/e2e/lib/host-records-pi-child-save-hold.ts";
 const MODEL = "anthropic/claude-haiku-4-5";
 const QUIET_MS = 5_000;
-// How long the driver keeps the save unanswered. It is longer than the plugin's own waits for one save (5 and 10
-// seconds), and it is no limit of the product.
+// The product's limit: a task child is told of its store once that store has given no answer for this long.
+const TOLD_AFTER_MS = 60_000;
+// How long the driver waits to see that notice before it goes on. The child must have been told by then.
+const NOTICE_MS = 2 * TOLD_AFTER_MS;
+// How long the driver keeps the save unanswered after the notice. It is longer than two of the plugin's own waits
+// for one save (10 seconds each), so a notice for each failed save would show again. It is no limit of the product.
 const LONG_MS = 25_000;
+// How long an idle task child stays in memory in the repeat schedule.
+const PARK_MS = 10_000;
 const SETTLE_MS = 180_000;
 const FILE_CUT_TRIES = 12;
 
@@ -46,6 +80,8 @@ interface Mail {
   readonly words: string;
   readonly topic: string;
   readonly envelope: Json;
+  /** Its place in Envoy's stream. A copy that is published again has a place of its own. */
+  readonly sequence: number;
   readonly floor: number;
 }
 
@@ -67,6 +103,7 @@ interface Fault {
 interface Stage {
   readonly name: "refused" | "unanswered" | "unanswered-for-long";
   readonly topics: readonly string[];
+  /** How long the fault holds before the copy: from the save, or from the notice in the long stage. */
   readonly quietMs: number;
 }
 
@@ -74,6 +111,14 @@ const parts = (message: Json): Json[] => (Array.isArray(message.content) ? messa
 const toolUses = (messages: readonly Json[]): Json[] =>
   messages.flatMap(parts).filter((part) => part.type === "tool_use");
 const quoted = (value: string): string => `'${value.replaceAll("'", "''")}'`;
+/** The user texts of one model request that hold these words, one for each copy. */
+const copies = (messages: readonly Json[], words: string): string[] =>
+  messages
+    .filter(({ role }) => role === "user")
+    .flatMap(({ content }) =>
+      typeof content === "string" ? [content] : (content as Json[]).map((part) => text([part]))
+    )
+    .filter((each) => each.includes(words));
 
 function selectedStorage(): "file" | "sql" {
   const storage = process.env.HOST_RECORDS_PI_STORAGE;
@@ -88,6 +133,8 @@ function selectedStorage(): "file" | "sql" {
 class ChildScript {
   readonly url: string;
   readonly asked = new Set<string>();
+  /** Words whose first copy gets no answer: a request that holds one copy of them fails, and one with two goes on. */
+  readonly failing = new Set<string>();
   private readonly conversations: Json[][] = [];
   constructor(
     readonly door: string,
@@ -109,14 +156,28 @@ class ChildScript {
     const { pathname, search } = new URL(request.url);
     if (request.method !== "POST") return new Response("Not a Messages request", { status: 404 });
     const body = await request.text();
+    const sent = pathname.endsWith("/messages") ? this.scripted(body) : body;
+    // Oh My Pi does not try a request again that the model's service calls invalid.
+    if (sent === undefined)
+      return Response.json(
+        {
+          type: "error",
+          error: {
+            type: "invalid_request_error",
+            message: "host-records refuses this request of the task subagent",
+          },
+        },
+        { status: 400 }
+      );
     return fetch(`${this.door}${pathname}${search}`, {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: pathname.endsWith("/messages") ? this.scripted(body) : body,
+      body: sent,
       signal: request.signal,
     });
   }
-  private scripted(body: string): string {
+  /** The request to pass on, or `undefined` for one that the model must refuse. */
+  private scripted(body: string): string | undefined {
     const input = JSON.parse(body) as Json;
     const messages: Json[] = input.messages ?? [];
     const said = JSON.stringify(messages);
@@ -125,7 +186,9 @@ class ChildScript {
     const called = new Set(toolUses(messages).map(({ name }) => name));
     const step = this.steps.find(({ tool }) => !called.has(tool));
     const isOffered = (input.tools ?? []).some(({ name }: Json) => name === step?.tool);
-    record(this.evidence, { at: Date.now(), step: step?.tool, isOffered, messages });
+    const isRefused = [...this.failing].some((words) => copies(messages, words).length === 1);
+    record(this.evidence, { at: Date.now(), step: step?.tool, isOffered, isRefused, messages });
+    if (isRefused) return undefined;
     if (step === undefined || !isOffered) return body;
     this.asked.add(step.tool);
     const content = `HOST-RECORDS-TOOL:${step.tool}:${JSON.stringify(step.input)}`;
@@ -143,16 +206,11 @@ class ChildScript {
   }
   /** The most times that one request of the subagent's model held the message. */
   heard(words: string): number {
-    const counts = this.conversations.map(
-      (messages) =>
-        messages
-          .filter(({ role }) => role === "user")
-          .flatMap(({ content }) =>
-            typeof content === "string" ? [content] : (content as Json[]).map((part) => text([part]))
-          )
-          .filter((each) => each.includes(words)).length
-    );
-    return Math.max(0, ...counts);
+    return Math.max(0, ...this.conversations.map((messages) => copies(messages, words).length));
+  }
+  /** Whether the subagent's model got a copy of the message that says it may be a repeat. */
+  heardAsARepeat(words: string): boolean {
+    return this.conversations.some((messages) => copies(messages, words).some(saysItMayBeARepeat));
   }
 }
 
@@ -164,34 +222,32 @@ async function journalAt(host: PiHost, path: string): Promise<string> {
   return rows.map(({ content }) => content).join("");
 }
 
-async function childPath(host: PiHost, session: string): Promise<string> {
+/** The real journal whose own header names the task child, or `undefined` while there is none. */
+async function childPath(host: PiHost, session: string): Promise<string | undefined> {
+  let paths: readonly string[];
   if (host.storage === "file") {
     const { pid } = await host.state();
-    const paths = new Set(
-      holdEvents(host)
-        .filter((event) => event.pid === pid && event.session === session && event.step === "installed")
-        .flatMap(({ path }) => (typeof path === "string" ? [path] : []))
+    const installed = holdEvents(host).filter(
+      (event) => event.pid === pid && event.session === session && event.step === "installed"
     );
-    const own: string[] = [];
-    for (const path of paths) {
-      const header = jsonl(await journalAt(host, path)).find(({ type }) => type === "session");
-      if (header?.id === session) own.push(path);
-    }
-    if (own.length !== 1)
-      throw new Refusal(`Pi child save setup not reached: observed ${own.length} real file journals of ${session}`);
-    return own[0]!;
+    paths = [...new Set(installed.flatMap(({ path }) => (typeof path === "string" ? [path] : [])))];
+  } else {
+    const stem = (await host.sqlTranscriptPath()).replace(/\.jsonl$/, "/");
+    const rows = await host.sql(
+      `select row_to_json(t) from (select path from public.omp_session_files where starts_with(path,${quoted(stem)}) and right(path,6)='.jsonl') t`
+    );
+    paths = rows.map(({ path }) => path);
   }
-  const stem = (await host.sqlTranscriptPath()).replace(/\.jsonl$/, "/");
-  const rows = await host.sql(
-    `select row_to_json(t) from (select path from public.omp_session_files where starts_with(path,${quoted(stem)}) and right(path,6)='.jsonl') t`
-  );
   const own: string[] = [];
-  for (const { path } of rows) {
+  for (const path of paths) {
     const header = jsonl(await journalAt(host, path)).find(({ type }) => type === "session");
     if (header?.id === session) own.push(path);
   }
-  assert.equal(own.length, 1, `The database holds ${own.length} journals of the subagent ${session}`);
-  return own[0]!;
+  if (own.length > 1)
+    throw new Refusal(
+      `Pi child save setup not reached: observed ${own.length} real ${host.storage} journals of ${session}`
+    );
+  return own[0];
 }
 
 async function childRows({ host, child }: Pick<Run, "host" | "child">, words: string): Promise<Json[]> {
@@ -199,24 +255,69 @@ async function childRows({ host, child }: Pick<Run, "host" | "child">, words: st
   return matching(asJsonl(piRows(raw, child.session)), child.session, words);
 }
 
-async function completedChildAnswer(run: Run, mail: Mail): Promise<void> {
+/** The stored line of one copy of a message, and what the child's model answered after it and before the next copy. */
+async function storedTurn(
+  { host, child }: Pick<Run, "host" | "child">,
+  words: string,
+  copy = 0
+): Promise<{ readonly row: Json; readonly answers: readonly Json[] } | undefined> {
+  const entries = jsonl(await journalAt(host, child.path));
+  const rows = await childRows({ host, child }, words);
+  const row = rows[copy];
+  if (row === undefined) return undefined;
+  const at = entries.findIndex(({ id }) => id === row.uuid);
+  if (at < 0) return undefined;
+  const after = rows[copy + 1];
+  const next = after === undefined ? -1 : entries.findIndex(({ id }) => id === after.uuid);
+  const answers = entries
+    .slice(at + 1, next < 0 ? undefined : next)
+    .filter((entry) => entry.type === "message" && entry.message?.role === "assistant");
+  return { row, answers };
+}
+
+const isCompleted = ({ message }: Json): boolean =>
+  message?.role === "assistant" &&
+  message.stopReason === "stop" &&
+  text(message.content).trim().length > 0;
+
+interface FinishedTask {
+  readonly path: string;
+  readonly answer: Json;
+  readonly job: Json;
+}
+
+/**
+ * The end of a child's scripted task, as the program saved it. The parent's journal holds the host's
+ * own result of that task, and the child's journal holds a completed answer after its last tool.
+ * Oh My Pi gives these children no `yield` tool (`task.structured` is off), so that answer ends the task.
+ */
+async function finishedTask(
+  host: PiHost,
+  name: string,
+  session: string,
+  lastTool: string
+): Promise<FinishedTask | undefined> {
+  const job = piEntries(await host.journal())
+    .filter(({ type, customType }) => type === "custom_message" && customType === "async-result")
+    .flatMap(({ details }) => (details?.jobs ?? []) as Json[])
+    .find(({ type, agentId }) => type === "task" && agentId === name);
+  if (job === undefined) return undefined;
+  if (job.status !== "completed")
+    throw new Refusal(`Oh My Pi ended the task of ${name} as ${JSON.stringify(job.status)}`);
+  const path = await childPath(host, session);
+  if (path === undefined) return undefined;
+  const entries = piEntries(await journalAt(host, path));
+  const toolAt = entries.findLastIndex(
+    ({ message }) => message?.role === "toolResult" && message.toolName === lastTool
+  );
+  const answer = toolAt < 0 ? undefined : entries.slice(toolAt + 1).find(isCompleted);
+  return answer === undefined ? undefined : { path, answer, job };
+}
+
+async function completedChildAnswer(run: Run, mail: Mail, copy = 0): Promise<void> {
   const answer = await until(
     `a completed assistant answer after ${mail.words} in the child's stored journal`,
-    async () => {
-      const entries = jsonl(await journalAt(run.host, run.child.path));
-      const rows = await childRows(run, mail.words);
-      if (rows.length === 0) return undefined;
-      const at = entries.findIndex(({ id }) => id === rows[0]!.uuid);
-      if (at < 0) return undefined;
-      const next = rows[1] === undefined ? undefined : entries.findIndex(({ id }) => id === rows[1]!.uuid);
-      return entries.slice(at + 1, next === undefined || next < 0 ? undefined : next).find(
-        (entry) =>
-          entry.type === "message" &&
-          entry.message?.role === "assistant" &&
-          entry.message.stopReason === "stop" &&
-          text(entry.message.content).trim().length > 0
-      );
-    },
+    async () => (await storedTurn(run, mail.words, copy))?.answers.find(isCompleted),
     SETTLE_MS
   ).catch((error: unknown) => {
     if (!(error instanceof DeadlineError)) throw error;
@@ -229,6 +330,7 @@ async function completedChildAnswer(run: Run, mail: Mail): Promise<void> {
     storage: run.host.storage,
     child: run.child,
     words: mail.words,
+    copy,
     answer,
   });
 }
@@ -259,6 +361,93 @@ async function refuseSave({ host, child }: Run, words: string): Promise<Fault> {
 
 function holdEvents(host: PiHost): Json[] {
   return jsonl(present(join(host.root, "proof", "child-save-hold.jsonl")));
+}
+
+/** Each time since `floor` that the running program gave these words to the child's conversation. */
+const exposuresOf = ({ host, child }: Run, words: string, floor: number): Json[] =>
+  holdEvents(host)
+    .slice(floor)
+    .filter(
+      (event) =>
+        event.step === "message-end" &&
+        event.session === child.session &&
+        JSON.stringify(event.message?.content).includes(words)
+    );
+
+/** Whether a line is the plugin's own notice of one kind, and not mail. */
+const isNotice = ({ customType, content, details }: Json, kind: string): boolean =>
+  customType === "envoy-message" && details?.localNotice === true && text(content).includes(kind);
+
+const noticesIn = (raw: string, ...kinds: readonly string[]): Json[] =>
+  piEntries(raw).filter(
+    (entry) => entry.type === "custom_message" && kinds.some((kind) => isNotice(entry, kind))
+  );
+
+/** A stored line's own time. For a custom message, Oh My Pi keeps the time at which it was sent. */
+const stampOf = ({ timestamp }: Json): number => Date.parse(timestamp);
+
+/**
+ * The notices of one kind that extensions saw reach the child's conversation since `floor`.
+ * A notice for the child's next turn can be stored with no such event, or stored only at that turn.
+ */
+const toldSince = ({ host, child }: Run, kind: string, floor: number): Json[] =>
+  holdEvents(host)
+    .slice(floor)
+    .filter(
+      ({ step, session, message }) =>
+        step === "message-end" && session === child.session && isNotice(message, kind)
+    );
+
+/** The stored notices about a store: the child's by kind, and either kind in the other two journals. */
+interface Notices {
+  readonly child: readonly Json[];
+  readonly childRestored: readonly Json[];
+  readonly parent: readonly Json[];
+  readonly sibling: readonly Json[];
+}
+
+async function storedNotices({ host, child, sibling }: Run): Promise<Notices> {
+  const own = await journalAt(host, child.path);
+  return {
+    child: noticesIn(own, UNAVAILABLE),
+    childRestored: noticesIn(own, RESTORED),
+    parent: noticesIn(await host.journal(), UNAVAILABLE, RESTORED),
+    sibling: noticesIn(await journalAt(host, sibling.child.path), UNAVAILABLE, RESTORED),
+  };
+}
+
+const noticesSince = (before: Notices, now: Notices): Notices => ({
+  child: now.child.slice(before.child.length),
+  childRestored: now.childRestored.slice(before.childRestored.length),
+  parent: now.parent.slice(before.parent.length),
+  sibling: now.sibling.slice(before.sibling.length),
+});
+
+function assertNobodyElseTold({ parent, sibling }: Notices): void {
+  assert.equal(parent.length, 0, "The parent was told of its child's store");
+  assert.equal(sibling.length, 0, "Another task child was told of this child's store");
+}
+
+/** A notice waits for the child's next turn, so until then its model has read only the earlier ones. */
+function noticeTurns({ script }: Run, before: Notices, route: string): string[] {
+  const read = [
+    ["unavailable", script.heard(UNAVAILABLE) > before.child.length],
+    ["restored", script.heard(RESTORED) > before.childRestored.length],
+  ] as const;
+  return read.flatMap(([kind, isRead]) => (isRead ? [`${NOTICE_STARTED_A_TURN} (${kind}, ${route})`] : []));
+}
+
+/** After a real turn, one request of the child's model holds each stored notice once. */
+function assertNoticesRead({ script }: Run, stored: Notices): void {
+  for (const [kind, notices] of [
+    [UNAVAILABLE, stored.child],
+    [RESTORED, stored.childRestored],
+  ] as const)
+    assert.equal(
+      script.heard(kind),
+      notices.length,
+      `The task child's model did not read each of these notices once: ${kind}`
+    );
 }
 
 async function requireHold(run: Run): Promise<void> {
@@ -339,12 +528,43 @@ async function post(
   additions: Json = {}
 ): Promise<Mail> {
   const floor = scenarios.relay.deliveries.length;
-  const { envelope } = await scenarios.relay.publish(host.id, words, additions, topic);
-  return { words, topic, envelope, floor };
+  const { envelope, ack } = await scenarios.relay.publish(host.id, words, additions, topic);
+  return { words, topic, envelope, sequence: ack.seq, floor };
 }
 
-const doneFor = ({ scenarios, host }: Run, { words, floor }: Mail): Json | undefined =>
-  scenarios.relay.answered(host.id, words, floor);
+/** The deliveries of a message from its own place in the stream, so none of a copy published again. */
+function deliveriesOf({ scenarios, host }: Run, { sequence, floor }: Mail): Json[] {
+  const { relay } = scenarios;
+  if (relay.failure) throw relay.failure;
+  return relay.deliveries
+    .slice(floor)
+    .filter(
+      ({ session, headers }) =>
+        session === host.id && Number([headers["Envoy-Stream-Seq"]].flat()[0]) === sequence
+    );
+}
+
+const withAnswers = (run: Run, mail: Mail): Json[] =>
+  deliveriesOf(run, mail).map((delivery) => ({
+    delivery,
+    answers: run.scenarios.relay.answers(delivery),
+  }));
+
+const doneFor = (run: Run, mail: Mail): Json | undefined =>
+  deliveriesOf(run, mail).find((delivery) =>
+    run.scenarios.relay.answers(delivery).some(({ data }) => data === "done")
+  );
+
+/** The same message once more, at a new place in the stream. */
+const copyOf = (run: Run, { topic, words, envelope }: Mail): Promise<Mail> =>
+  post(run, topic, words, envelope);
+
+const copySettled = (run: Run, copy: Mail): Promise<Json> =>
+  until(
+    `Envoy to be answered done for the copy of ${copy.words}`,
+    () => doneFor(run, copy),
+    SETTLE_MS
+  );
 
 async function savedOnce(run: Run, mail: Mail): Promise<void> {
   await until(
@@ -371,37 +591,95 @@ async function parentSaves({ scenarios, host }: Run, name: string): Promise<Json
   return { words, completion: completion.id, modelRequests: scenarios.door.requests(words).length };
 }
 
-async function withoutASave(run: Run, stage: Stage): Promise<Mail[]> {
+interface OtherMail {
+  readonly parent: Json;
+  readonly sibling: readonly Json[];
+}
+
+/** New mail of the parent and of the other task child, sent while the faulted child waits for its store. */
+async function othersSave(run: Run, name: string): Promise<OtherMail> {
+  const { host } = run;
+  const parent = await parentSaves(run, `parent-while-${name}`).catch((error: unknown) => ({
+    error: String(error),
+  }));
+  const sibling: Json[] = [];
+  for (const [kind, siblingTopic] of [
+    ["direct", `notifications.agent.${run.sibling.child.address}`],
+    ["topic", run.sibling.topic],
+  ] as const) {
+    const other = await post(run, siblingTopic, piTag(`other-child-${name}-${kind}`));
+    try {
+      await savedOnce({ ...run, ...run.sibling }, other);
+      await until("the other task child's model to read its mail while the fault holds", () =>
+        run.sibling.script.heard(other.words) > 0 ? true : undefined
+      );
+      sibling.push({
+        kind,
+        words: other.words,
+        child: run.sibling.child,
+        rows: await childRows({ host, child: run.sibling.child }, other.words),
+        heard: run.sibling.script.heard(other.words),
+        delivery: doneFor(run, other),
+      });
+    } catch (error) {
+      sibling.push({ kind, words: other.words, error: String(error) });
+    }
+  }
+  return { parent, sibling };
+}
+
+function assertOthersSaved({ parent, sibling }: OtherMail): void {
+  assert(!("error" in parent), `The parent's mail stopped behind its child's save: ${parent.error}`);
+  assert.equal(sibling.length, 2);
+  for (const other of sibling) {
+    assert(!("error" in other), `Another task child's ${other.kind} mail stopped: ${other.error}`);
+    assert.equal(other.rows.length, 1);
+    assert.equal(other.heard, 1);
+  }
+}
+
+/**
+ * Adds to `faults` each new copy that was answered done before the first one's save, and each notice that started a
+ * turn. Neither ends the run, so one run also shows whether the mail then comes once.
+ */
+async function withoutASave(run: Run, stage: Stage, faults: Set<string>): Promise<Mail[]> {
   const { scenarios, host, dir } = run;
+  const isLong = stage.name === "unanswered-for-long";
   const mails: Mail[] = [];
   for (const [index, topic] of stage.topics.entries()) {
+    const route = index === 0 ? "direct" : "topic";
     const words = piTag(`subagent-${stage.name}-${index}`);
     const isRefused = stage.name === "refused";
     const refusedWrite = isRefused && host.storage === "sql";
     const expectedRows = refusedWrite ? 0 : 1;
     const eventsFloor = holdEvents(host).length;
+    const noticesBefore = await storedNotices(run);
     const fault = await (
       refusedWrite ? refuseSave(run, words) : holdAnswer(run, words, isRefused ? "refused" : "unanswered")
     ).catch((error: unknown) => {
       throw new Refusal(`Pi child save setup not reached: no fault for "${stage.name}": ${error}`);
     });
     let endedAt = 0;
+    let othersAgainAt = 0;
+    let copy: Mail | undefined;
     try {
       const mail = await post(run, topic, words);
       mails.push(mail);
+      let doneSince: number | undefined;
       const reached = await until(
         "this direct or topic message to reach the task child and meet its save fault",
         async () => {
-          const exposures = holdEvents(host).slice(eventsFloor).filter(
-            (event) =>
-              event.step === "message-end" &&
-              event.session === run.child.session &&
-              JSON.stringify(event.message?.content).includes(words)
-          );
+          const exposures = exposuresOf(run, words, eventsFloor);
           const tries = await fault.tries();
           const rows = await childRows(run, words);
-          if (!refusedWrite && tries === 0 && doneFor(run, mail) !== undefined)
-            throw new Refusal("Pi child save setup not reached: done arrived without an intercepted confirmation");
+          if (!refusedWrite && tries === 0 && doneFor(run, mail) !== undefined) {
+            // The hold lets a call pass that comes before the line is listed. The plugin then asks again.
+            doneSince ??= Date.now();
+            if (Date.now() - doneSince > QUIET_MS)
+              throw new Refusal(
+                "Pi child save setup not reached: done arrived without an intercepted confirmation"
+              );
+          }
           return exposures.length > 0 && tries > 0 && (refusedWrite || rows.length > 0)
             ? { exposures, tries, rows }
             : undefined;
@@ -409,12 +687,7 @@ async function withoutASave(run: Run, stage: Stage): Promise<Mail[]> {
         SETTLE_MS
       ).catch((error: unknown) => {
         if (!(error instanceof DeadlineError) && !(error instanceof Refusal)) throw error;
-        const exposures = holdEvents(host).slice(eventsFloor).filter(
-          (event) =>
-            event.step === "message-end" &&
-            event.session === run.child.session &&
-            JSON.stringify(event.message?.content).includes(words)
-        );
+        const exposures = exposuresOf(run, words, eventsFloor);
         assert(exposures.length > 0, `The task child never got its mail: ${words}`);
         throw new Refusal(`Pi child save setup not reached: the exposed message never met the fault: ${error}`);
       });
@@ -423,58 +696,61 @@ async function withoutASave(run: Run, stage: Stage): Promise<Mail[]> {
         throw new Refusal("Pi child save setup not reached: the trigger took the line it must refuse");
       assert.equal(reached.rows.length, expectedRows, "The faulted message has the wrong stored row count");
       const writtenAt = Date.now();
-      const parent = await parentSaves(run, `parent-while-${stage.name}-${index}`).catch(
-        (error: unknown) => ({ error: String(error) })
-      );
-      const sibling: Json[] = [];
-      for (const [kind, siblingTopic] of [
-        ["direct", `notifications.agent.${run.sibling.child.address}`],
-        ["topic", run.sibling.topic],
-      ] as const) {
-        const other = await post(run, siblingTopic, piTag(`other-child-${stage.name}-${index}-${kind}`));
-        try {
-          await savedOnce({ ...run, ...run.sibling }, other);
-          await until("the other task child's model to read its mail while the fault holds", () =>
-            run.sibling.script.heard(other.words) > 0 ? true : undefined
-          );
-          sibling.push({
-            kind,
-            words: other.words,
-            child: run.sibling.child,
-            rows: await childRows({ host, child: run.sibling.child }, other.words),
-            heard: run.sibling.script.heard(other.words),
-            delivery: doneFor(run, other),
-          });
-        } catch (error) {
-          sibling.push({ kind, words: other.words, error: String(error) });
-        }
-      }
-      await Bun.sleep(Math.max(0, stage.quietMs - (Date.now() - writtenAt)));
-      const original = await scenarios.relay.delivery(host.id, words, mail.floor);
-      const redelivery = await scenarios.relay.redeliver(original);
-      await until("the running program to receive this message's redelivery", () =>
-        scenarios.relay.answers(redelivery).find(({ data }) => data === "received")
-      );
+      const others = await othersSave(run, `${stage.name}-${index}`);
+      // A notice can wait unseen for the child's next turn, so none seen here is no verdict.
+      const seenAt = isLong
+        ? await until(
+            "a notice to the task child that its store gives no answer",
+            async () => {
+              const [event] = toldSince(run, UNAVAILABLE, eventsFloor);
+              if (event !== undefined) return event.at as number;
+              const stored = noticesIn(await journalAt(host, run.child.path), UNAVAILABLE);
+              const line = stored[noticesBefore.child.length];
+              return line === undefined ? undefined : stampOf(line);
+            },
+            NOTICE_MS
+          ).catch((error: unknown) => {
+            if (!(error instanceof DeadlineError)) throw error;
+            return undefined;
+          })
+        : undefined;
+      othersAgainAt = Date.now();
+      const othersAfterTheNotice = isLong
+        ? await othersSave(run, `${stage.name}-${index}-after-the-notice`)
+        : undefined;
+      const quietSince = isLong ? (seenAt ?? othersAgainAt) : writtenAt;
+      await Bun.sleep(Math.max(0, stage.quietMs - (Date.now() - quietSince)));
+      const again = await copyOf(run, mail);
+      copy = again;
+      await until("the running program to answer for this message's new copy", () =>
+        withAnswers(run, again).some(({ answers }) => answers.length > 0) ? true : undefined
+      ).catch((error: unknown) => {
+        if (!(error instanceof DeadlineError)) throw error;
+        throw new Refusal(
+          `Pi child save setup not reached: the new copy never came to the program: ${error}`
+        );
+      });
       await Bun.sleep(QUIET_MS);
-      const exposures = holdEvents(host).slice(eventsFloor).filter(
-        (event) =>
-          event.step === "message-end" &&
-          event.session === run.child.session &&
-          JSON.stringify(event.message?.content).includes(words)
-      );
+      const exposures = exposuresOf(run, words, eventsFloor);
       const tries = await fault.tries();
       const saved = await childRows(run, words);
       const early = doneFor(run, mail);
+      const earlyCopy = doneFor(run, again);
+      const faultEvents = holdEvents(host).slice(eventsFloor).filter(
+        (event) =>
+          event.session === run.child.session &&
+          (event.words === words || (Array.isArray(event.words) && event.words.includes(words)))
+      );
+      const notices = toldSince(run, UNAVAILABLE, eventsFloor);
+      const restored = toldSince(run, RESTORED, eventsFloor);
+      const newNotices = noticesSince(noticesBefore, await storedNotices(run));
+      const exposedAt: number = reached.exposures[0]!.at;
       record(join(dir, "child-save.jsonl"), {
         stage,
         storage: host.storage,
         fault: refusedWrite ? "sql-write-refusal" : isRefused ? "confirmation-refusal" : "confirmation-hold",
-        faultEvents: holdEvents(host).slice(eventsFloor).filter(
-          (event) =>
-            event.session === run.child.session &&
-            (event.words === words || (Array.isArray(event.words) && event.words.includes(words)))
-        ),
-        route: index === 0 ? "direct" : "topic",
+        faultEvents,
+        route,
         words,
         writtenAt,
         readAt: Date.now(),
@@ -482,11 +758,27 @@ async function withoutASave(run: Run, stage: Stage): Promise<Mail[]> {
         childPath: run.child.path,
         childRows: saved.length,
         exposures,
-        parent,
-        sibling,
-        original,
-        redelivery,
-        redeliveryAnswers: scenarios.relay.answers(redelivery),
+        ...others,
+        seenAt,
+        othersAgainAt,
+        othersAfterTheNotice,
+        notices: notices.map(({ at, message }) => ({ at, afterExposureMs: at - exposedAt, message })),
+        restored,
+        newNotices,
+        noticesBefore: {
+          unavailable: noticesBefore.child.length,
+          restored: noticesBefore.childRestored.length,
+        },
+        noticesHeard: {
+          unavailable: run.script.heard(UNAVAILABLE),
+          restored: run.script.heard(RESTORED),
+        },
+        original: { sequence: mail.sequence, deliveries: withAnswers(run, mail) },
+        copy: {
+          sequence: again.sequence,
+          deliveries: withAnswers(run, again),
+          isDoneEarly: earlyCopy !== undefined,
+        },
         parentRecordsOfThisMessage: piRecords(await host.journal()).filter(
           ({ payload }) => payload?.identity?.eventId === mail.envelope.event_id
         ),
@@ -497,17 +789,38 @@ async function withoutASave(run: Run, stage: Stage): Promise<Mail[]> {
         throw new Refusal("Pi child save setup not reached: the exact message met no save fault");
       if (refusedWrite && saved.length > 0)
         throw new Refusal("Pi child save setup not reached: the trigger did not remain in force");
-      assert.equal(saved.length, expectedRows, "The faulted message's stored row count changed during redelivery");
+      if (!isRefused && faultEvents.some(({ step }) => step !== "asked"))
+        throw new Refusal("Pi child save setup not reached: the store answered while the driver held its answer");
+      assert.equal(
+        saved.length,
+        expectedRows,
+        "The faulted message's stored row count changed after its new copy"
+      );
       assert.equal(early, undefined, `${DONE_BEFORE_THE_SAVE} (${stage.name})`);
-      assert(!("error" in parent), `The parent's mail stopped behind its child's save: ${parent.error}`);
-      assert.equal(sibling.length, 2);
-      for (const other of sibling) {
-        assert(!("error" in other), `Another task child's ${other.kind} mail stopped: ${other.error}`);
-        assert.equal(other.rows.length, 1);
-        assert.equal(other.heard, 1);
-      }
+      if (earlyCopy !== undefined) faults.add(`${COPY_DONE_BEFORE_THE_SAVE} (${stage.name}, ${route})`);
+      assertOthersSaved(others);
       assert.equal(exposures.length, 1, "The task child was exposed to the unanswered message twice");
       assert(run.script.heard(words) <= 1, "The task child's model received the unanswered message twice");
+      const toldAt = [...notices.map(({ at }) => at as number), ...newNotices.child.map(stampOf)];
+      assert(toldAt.every((at) => at - exposedAt > TOLD_AFTER_MS), TOLD_TOO_EARLY);
+      assert(notices.length <= 1 && newNotices.child.length <= 1, NOT_TOLD_ONCE);
+      assertNobodyElseTold(newNotices);
+      if (isLong) {
+        assert.equal(
+          restored.length + newNotices.childRestored.length,
+          0,
+          TOLD_OF_ITS_RETURN_TOO_EARLY
+        );
+        assertOthersSaved(othersAfterTheNotice!);
+        const entries = piEntries(await journalAt(host, run.child.path));
+        const rowAt = entries.findIndex(({ id }) => id === saved[0]!.uuid);
+        const ownAnswer = rowAt < 0 ? undefined : entries.slice(rowAt + 1).find(isCompleted);
+        if (ownAnswer === undefined || stampOf(ownAnswer) - exposedAt > TOLD_AFTER_MS)
+          throw new Refusal(
+            "Pi child save setup not reached: the message's own turn had not ended within a minute"
+          );
+        for (const turn of noticeTurns(run, noticesBefore, route)) faults.add(turn);
+      }
     } finally {
       endedAt = Date.now();
       await fault.end();
@@ -525,34 +838,107 @@ async function withoutASave(run: Run, stage: Stage): Promise<Mail[]> {
         SETTLE_MS
       );
     await savedOnce(run, mail);
+    await copySettled(run, copy!);
+    if (isLong) await Bun.sleep(QUIET_MS);
     const delivery = doneFor(run, mail)!;
+    const rows = await childRows(run, words);
+    const newNotices = noticesSince(noticesBefore, await storedNotices(run));
     record(join(dir, "child-save.jsonl"), {
       stage: stage.name,
+      route,
       words,
       endedAt,
       settled: { delivery, answers: scenarios.relay.answers(delivery) },
+      copy: { sequence: copy!.sequence, deliveries: withAnswers(run, copy!) },
+      notices: toldSince(run, UNAVAILABLE, eventsFloor),
+      restored: toldSince(run, RESTORED, eventsFloor),
+      newNotices,
+      noticesHeard: {
+        unavailable: run.script.heard(UNAVAILABLE),
+        restored: run.script.heard(RESTORED),
+      },
+      rows,
     });
+    assert.equal(rows.length, 1, "The task child's message came again after its store answered");
+    assertNobodyElseTold(newNotices);
+    if (isLong) for (const turn of noticeTurns(run, noticesBefore, route)) faults.add(turn);
+    // The child's next real turn. Both notices may have waited for it, so only now are they judged.
+    const next = await post(
+      run,
+      `notifications.agent.${run.child.address}`,
+      piTag(`subagent-next-turn-${stage.name}-${index}`)
+    );
+    await savedOnce(run, next);
+    await completedChildAnswer(run, next);
+    mails.push(next);
+    const stored = await storedNotices(run);
+    const told = noticesSince(noticesBefore, stored);
+    const seen = toldSince(run, UNAVAILABLE, eventsFloor);
+    const seenRestored = toldSince(run, RESTORED, eventsFloor);
+    const exposedAt: number = exposuresOf(run, words, eventsFloor)[0]!.at;
+    record(join(dir, "child-save.jsonl"), {
+      stage: "notices-at-the-next-turn",
+      of: stage.name,
+      route,
+      words: next.words,
+      exposedAt,
+      othersAgainAt,
+      endedAt,
+      told,
+      sentAfterExposureMs: told.child.map((notice) => stampOf(notice) - exposedAt),
+      seen,
+      seenRestored,
+      noticesHeard: {
+        unavailable: run.script.heard(UNAVAILABLE),
+        restored: run.script.heard(RESTORED),
+      },
+    });
+    // A shorter stage that took more than a minute may have told the child too.
+    const isTold = isLong || told.child.length + seen.length > 0;
+    assert.equal(told.child.length, isTold ? 1 : 0, NOT_TOLD_ONCE);
+    assert.equal(told.childRestored.length, isTold ? 1 : 0, NOT_TOLD_OF_ITS_RETURN);
+    assert(seen.length <= 1, NOT_TOLD_ONCE);
+    assert(seenRestored.length <= 1, NOT_TOLD_OF_ITS_RETURN);
+    assertNobodyElseTold(told);
+    assertNoticesRead(run, stored);
+    assert(
+      told.childRestored.every((line) => stampOf(line) >= endedAt),
+      TOLD_OF_ITS_RETURN_TOO_EARLY
+    );
+    const [notice] = told.child;
+    if (notice === undefined) continue;
+    assert(stampOf(notice) - exposedAt > TOLD_AFTER_MS, TOLD_TOO_EARLY);
+    assert(
+      !isLong || stampOf(notice) <= othersAgainAt,
+      `The task child was told of its store only after the driver had waited ${NOTICE_MS} ms`
+    );
+    assert.equal(
+      notice.details.subagentIdentity,
+      undefined,
+      "The notice carries a message's identity"
+    );
+    assert.match(text(notice.content), /^\s*error: "?[^\s"]/m, "The notice gives no reason");
+    const entries = piEntries(await journalAt(host, run.child.path));
+    const rowAt = entries.findIndex(({ id }) => id === rows[0]!.uuid);
+    const noticeAt = entries.findIndex(({ id }) => id === notice.id);
+    assert(
+      rowAt >= 0 && rowAt < noticeAt,
+      "The notice stands before the line of the message that waits"
+    );
   }
   return mails;
 }
 
-async function copied({ scenarios, host }: Run, mail: Mail): Promise<void> {
-  const { relay } = scenarios;
-  const floor = relay.deliveries.length;
-  const { ack } = await relay.publish(host.id, mail.words, mail.envelope, mail.topic);
-  const copy = await relay.copyAt(host.id, ack.seq, floor);
-  await until(
-    `Envoy to be answered done for the copy of ${mail.words}`,
-    () => relay.answers(copy).find(({ data }) => data === "done"),
-    SETTLE_MS
-  );
+async function copied(run: Run, mail: Mail): Promise<void> {
+  await copySettled(run, await copyOf(run, mail));
 }
 
 async function startChildren(
   scenarios: PiScenarios,
   host: PiHost,
   dir: string,
-  topic: string
+  topic: string,
+  idleTtlMs: number
 ): Promise<Run> {
   const parentMark = piTag("parent-of-the-subagents");
   const siblingTopic = teamTopic("other-subagent-save");
@@ -568,7 +954,6 @@ async function startChildren(
     [
       { tool: "envoy_whoami", input: {} },
       { tool: "envoy_subscribe", input: { topics: [siblingTopic] } },
-      { tool: "yield", input: { data: { ready: true } } },
     ],
     join(dir, "other-subagent-model.jsonl")
   );
@@ -580,7 +965,6 @@ async function startChildren(
       [
         { tool: "envoy_whoami", input: {} },
         { tool: "envoy_subscribe", input: { topics: [topic] } },
-        { tool: "yield", input: { data: { ready: true } } },
       ],
       join(dir, "subagent-model.jsonl")
     ),
@@ -593,7 +977,7 @@ async function startChildren(
     "tools:",
     "  xdev: false",
     "task:",
-    "  agentIdleTtlMs: 0",
+    `  agentIdleTtlMs: ${idleTtlMs}`,
     "",
   ].join("\n");
   const launch = host.launch.bind(host);
@@ -616,23 +1000,41 @@ async function startChildren(
     },
     parentMark
   );
+  const neverReady = (error: unknown): never => {
+    throw new Refusal(
+      `Pi child save setup not reached: the task child never became ready: ${error}`
+    );
+  };
   const children: Child[] = [];
-  for (const script of scripts) {
+  for (const [index, script] of scripts.entries()) {
+    const { name } = plans[index]!;
     await until(
-      "the real task child to end its scripted work",
-      () => (script.result("envoy_subscribe") !== undefined && script.asked.has("yield") ? true : undefined),
+      "the real task child to call its scripted tools",
+      () => script.result("envoy_subscribe"),
       120_000,
       () => [...script.asked]
-    ).catch((error: unknown) => {
-      throw new Refusal(`Pi child save setup not reached: the task child never became ready: ${error}`);
-    });
+    ).catch(neverReady);
     const { session_id: address, subagent } = JSON.parse(script.result("envoy_whoami") ?? "{}");
     if (typeof address !== "string" || !address.startsWith("subagent~"))
       throw new Refusal(`Pi child save setup not reached: the task child has no Envoy address: ${address}`);
     const session: string = subagent?.session_id;
     if (!session || session === host.id)
       throw new Refusal("Pi child save setup not reached: the task child has no session of its own");
-    children.push({ session, address, path: await childPath(host, session) });
+    const { path, answer, job } = await until(
+      "the real task child to finish its task",
+      () => finishedTask(host, name, session, "envoy_subscribe"),
+      120_000
+    ).catch(neverReady);
+    children.push({ session, address, path });
+    record(join(dir, "child-save.jsonl"), {
+      stage: "task-finished",
+      storage: host.storage,
+      name,
+      session,
+      path,
+      answer,
+      job,
+    });
   }
   assert.notEqual(children[0]!.session, children[1]!.session, "The task tool did not make two children");
   const run: Run = {
@@ -647,15 +1049,43 @@ async function startChildren(
   return run;
 }
 
+/** Two real task children. Oh My Pi parks one that is idle for `idleTtlMs`, and never parks one for 0. */
+const childrenOf = (
+  scenarios: PiScenarios,
+  host: PiHost,
+  dir: string,
+  topic: string,
+  idleTtlMs = 0
+): Promise<Run> =>
+  startChildren(scenarios, host, dir, topic, idleTtlMs).catch((error: unknown) => {
+    throw new Refusal(`Pi child save setup not reached: ${error}`);
+  });
+
+/** Saves the program's log, the hold's rows and both children's real journals with the evidence. */
+async function capture({ host, child, sibling, dir }: Run): Promise<void> {
+  writeFileSync(join(dir, "program.log"), host.programLog(), { mode: 0o600 });
+  writeFileSync(
+    join(dir, "child-save-hold.jsonl"),
+    present(join(host.root, "proof", "child-save-hold.jsonl")),
+    { mode: 0o600 }
+  );
+  for (const [name, { path }] of [
+    ["subagent-journal.jsonl", child],
+    ["other-subagent-journal.jsonl", sibling.child],
+  ] as const)
+    await journalAt(host, path).then(
+      (raw) => writeFileSync(join(dir, name), raw, { mode: 0o600 }),
+      (error: unknown) => record(join(dir, "capture-failures.jsonl"), { error: String(error) })
+    );
+}
+
 async function openChild(
   scenarios: PiScenarios,
   host: PiHost,
   dir: string,
   topic: string
 ): Promise<{ readonly run: Run; readonly before: readonly Mail[] }> {
-  const run = await startChildren(scenarios, host, dir, topic).catch((error: unknown) => {
-    throw new Refusal(`Pi child save setup not reached: ${error}`);
-  });
+  const run = await childrenOf(scenarios, host, dir, topic);
   const before: Mail[] = [];
   for (const [child, script, following] of [
     [run.child, run.script, topic],
@@ -693,7 +1123,9 @@ export async function piChildSave(scenarios: PiScenarios, dir: string): Promise<
   });
   const topic = teamTopic("subagent-save");
   const { run, before } = await openChild(scenarios, host, dir, topic);
+  const faults = new Set<string>();
   try {
+    const noticesAtStart = await storedNotices(run);
     const direct = `notifications.agent.${run.child.address}`;
     const stages: readonly Stage[] = [
       { name: "refused", topics: [direct, topic], quietMs: 3 * QUIET_MS },
@@ -701,7 +1133,10 @@ export async function piChildSave(scenarios: PiScenarios, dir: string): Promise<
       { name: "unanswered-for-long", topics: [direct, topic], quietMs: LONG_MS },
     ];
     const mails = [...before];
-    for (const stage of stages) mails.push(...(await withoutASave(run, stage)));
+    for (const stage of stages) {
+      mails.push(...(await withoutASave(run, stage, faults)));
+    }
+    const noticesOfTheStages = await storedNotices(run);
     for (const mail of mails) await completedChildAnswer(run, mail);
     for (const mail of mails) await copied(run, mail);
     const fresh = await post(run, direct, piTag("subagent-new-mail-after-its-store-answers"));
@@ -720,21 +1155,203 @@ export async function piChildSave(scenarios: PiScenarios, dir: string): Promise<
         `The parent's conversation shows its subagent's mail: ${words}`
       );
     }
+    // The new message above got an answer, so the child's model has read every notice that stands before it.
+    const told = await storedNotices(run);
+    assertNoticesRead(run, told);
+    const later = noticesSince(noticesOfTheStages, told);
+    assert.deepEqual(
+      [...later.child, ...later.childRestored],
+      [],
+      "The task child was told of its store again after the last stage"
+    );
+    assertNobodyElseTold(noticesSince(noticesAtStart, told));
+  } catch (error) {
+    if (faults.size === 0) throw error;
+    throw new AggregateError([error], `${[...faults].join("; ")} && ${error}`);
   } finally {
-    writeFileSync(join(dir, "program.log"), host.programLog(), { mode: 0o600 });
-    writeFileSync(
-      join(dir, "child-save-hold.jsonl"),
-      present(join(host.root, "proof", "child-save-hold.jsonl")),
-      { mode: 0o600 }
+    await capture(run);
+  }
+  assert.equal(faults.size, 0, `The mail came once, but: ${[...faults].join("; ")}`);
+}
+
+/**
+ * The child's line is saved, its model gives no answer, and the idle child parks with that save not confirmed.
+ * Envoy's next copy of the same message then wakes the child in the same program. No program stops or starts here.
+ */
+export async function piChildRepeat(scenarios: PiScenarios, dir: string): Promise<void> {
+  if (scenarios.selection.placement !== "local")
+    throw new Refusal("lost-record/pi-child-repeat uses the real local Pi program with file or exclusive SQL storage");
+  const { relay } = scenarios;
+  const host = scenarios.pi(dir, {
+    storage: selectedStorage(),
+    tools: ["task"],
+    environment: { OMP_SESSION_EXCLUSIVE: "1" },
+  });
+  const run = await childrenOf(scenarios, host, dir, teamTopic("subagent-repeat"), PARK_MS);
+  const { child, script, sibling } = run;
+  try {
+    const direct = `notifications.agent.${child.address}`;
+    const before = await post(run, direct, piTag("subagent-can-save-before-its-repeat"));
+    await savedOnce(run, before);
+    await completedChildAnswer(run, before);
+    const { pid } = await host.state();
+    const words = piTag("subagent-line-without-an-answer");
+    const floor = holdEvents(host).length;
+    script.failing.add(words);
+    // The confirmation is refused, not the write, for both stores: the line must stand in the journal.
+    const fault = await holdAnswer(run, words, "refused").catch((error: unknown) => {
+      throw new Refusal(`Pi child repeat setup not reached: no refused confirmation: ${error}`);
+    });
+    const mail = await post(run, direct, words).catch(async (error: unknown) => {
+      await fault.end();
+      throw error;
+    });
+    const requireNoDone = async (): Promise<void> => {
+      if (doneFor(run, mail) === undefined) return;
+      if ((await fault.tries()) === 0)
+        throw new Refusal("Pi child repeat setup not reached: done arrived without an intercepted confirmation");
+      assert.fail(`${DONE_BEFORE_THE_SAVE} (repeat)`);
+    };
+    const orNothing = (error: unknown): undefined => {
+      if (!(error instanceof DeadlineError)) throw error;
+      return undefined;
+    };
+    let closed: Json | undefined;
+    let premise: Awaited<ReturnType<typeof storedTurn>>;
+    let second: Json | undefined;
+    let tries = 0;
+    try {
+      const first = await until(
+        "the message to reach the task child",
+        async () => {
+          await requireNoDone();
+          return exposuresOf(run, words, floor)[0];
+        },
+        SETTLE_MS
+      ).catch(orNothing);
+      assert(first !== undefined, `The task child never got its mail: ${words}`);
+      const exposedAt: number = first.at;
+      closed = await until(
+        "the idle task child to park",
+        async () => {
+          await requireNoDone();
+          return holdEvents(host)
+            .slice(floor)
+            .find(
+              (event) =>
+                event.step === "closed" &&
+                event.pid === pid &&
+                event.session === child.session &&
+                event.at >= exposedAt
+            );
+        },
+        SETTLE_MS
+      ).catch(orNothing);
+      if (closed === undefined)
+        throw new Refusal("Pi child repeat setup not reached: the idle task child was never parked");
+      tries = await fault.tries();
+      if (tries === 0)
+        throw new Refusal("Pi child repeat setup not reached: the exact message met no refused confirmation");
+      premise = await until("the failed turn after the stored line", async () => {
+        const turn = await storedTurn(run, words);
+        return turn !== undefined && turn.answers.length > 0 ? turn : undefined;
+      }).catch(orNothing);
+      if (premise === undefined || !premise.answers.every(({ message }) => message.stopReason === "error"))
+        throw new Refusal(
+          "Pi child repeat setup not reached: the journal does not hold the line with only a failed turn after it"
+        );
+      if (premise.row.entry.details?.subagentIdentity?.eventId !== mail.envelope.event_id)
+        throw new Refusal("Pi child repeat setup not reached: the stored line does not name its message");
+      // From here the message is unsettled, its line is saved and no answer follows it.
+      second = await until("the next copy to reach the task child", async () => {
+        await requireNoDone();
+        return exposuresOf(run, words, floor)[1];
+      }).catch(orNothing);
+    } finally {
+      // A child that stayed idle here would park again and earn a third copy, so its store answers at once.
+      await fault.end();
+    }
+    const settled =
+      second === undefined
+        ? undefined
+        : await until("Envoy to be answered done for the second copy", () => doneFor(run, mail), SETTLE_MS).catch(
+            orNothing
+          );
+    const rows = await childRows(run, words);
+    const parentRows = await scenarios.rows(host, words);
+    const siblingRows = await childRows({ host, child: sibling.child }, words);
+    const { pid: lastPid } = await host.state();
+    // The hold's rows of this child stand in the order in which the program wrote them.
+    const course = holdEvents(host)
+      .slice(floor)
+      .filter(
+        ({ step, session, message }) =>
+          session === child.session &&
+          (step === "closed" ||
+            step === "installed" ||
+            (step === "message-end" && JSON.stringify(message?.content).includes(words)))
+      )
+      .map(({ at, pid, step }) => ({ at, pid, step }));
+    const nextOf = (step: string, from: number): number =>
+      course.findIndex((event, index) => index > from && event.step === step);
+    const firstAt = nextOf("message-end", -1);
+    const secondAt = nextOf("message-end", firstAt);
+    const closedAt = nextOf("closed", firstAt);
+    const reopenedAt = nextOf("installed", closedAt);
+    record(join(dir, "child-save.jsonl"), {
+      stage: "repeat-of-a-line-without-an-answer",
+      storage: host.storage,
+      child,
+      words,
+      eventId: mail.envelope.event_id,
+      pid,
+      lastPid,
+      tries,
+      closed,
+      course,
+      reopened: course[reopenedAt],
+      premise,
+      exposures: exposuresOf(run, words, floor),
+      saysItMayBeARepeat: rows.map((row) => saysItMayBeARepeat(rowText(row))),
+      rows,
+      parentRows,
+      siblingRows,
+      settled,
+      copies: relay.deliveries
+        .slice(mail.floor)
+        .filter((row) => row.session === host.id && row.data.includes(words))
+        .map((delivery) => ({ delivery, answers: relay.answers(delivery) })),
+    });
+    if (lastPid !== pid)
+      throw new Refusal("Pi child repeat setup not reached: another program ran before the second copy");
+    assert(second !== undefined, NO_SECOND_COPY);
+    assert(secondAt > closedAt, SHOWN_BEFORE_ITS_CLOSE);
+    if (reopenedAt < 0 || reopenedAt > secondAt)
+      throw new Refusal(
+        "Pi child repeat setup not reached: no new start of the closed child was observed before its second copy"
+      );
+    assert.deepEqual(
+      rows.map((row) => saysItMayBeARepeat(rowText(row))),
+      [false, true],
+      NO_REPEAT_LINE
     );
-    await journalAt(host, run.child.path).then(
-      (raw) => writeFileSync(join(dir, "subagent-journal.jsonl"), raw, { mode: 0o600 }),
-      (error: unknown) => record(join(dir, "capture-failures.jsonl"), { error: String(error) })
+    assert.deepEqual(
+      rows.map(({ entry }) => entry.details?.subagentIdentity?.eventId),
+      [mail.envelope.event_id, mail.envelope.event_id],
+      "The two copies in the task child's journal do not name the same message"
     );
-    await journalAt(host, run.sibling.child.path).then(
-      (raw) => writeFileSync(join(dir, "other-subagent-journal.jsonl"), raw, { mode: 0o600 }),
-      (error: unknown) => record(join(dir, "capture-failures.jsonl"), { error: String(error) })
+    assert(settled !== undefined, `The second copy was not answered done after its store answered: ${words}`);
+    assert.equal(parentRows.length, 0, `The parent's conversation shows its subagent's mail: ${words}`);
+    assert.equal(siblingRows.length, 0, `Another task child got this mail: ${words}`);
+    await until("the task child's model to read that the message may be a repeat", () =>
+      script.heardAsARepeat(words) ? true : undefined
     );
+    await completedChildAnswer(run, mail, 1);
+    await copied(run, mail);
+    assert.equal((await childRows(run, words)).length, 2, `A message with an answer came again: ${words}`);
+    assert.equal(script.heard(words), 2, `The task child's model did not get exactly two copies: ${words}`);
+  } finally {
+    await capture(run);
   }
 }
 

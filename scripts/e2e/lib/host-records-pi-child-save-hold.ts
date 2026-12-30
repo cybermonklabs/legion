@@ -17,6 +17,7 @@ type Confirm = (this: Saves) => Promise<void> | undefined;
 interface ExtensionApi {
   on(event: "session_start", handler: (event: unknown, context: Context) => void): void;
   on(event: "message_end", handler: (event: { message: Entry }, context: Context) => void): void;
+  on(event: "session_shutdown", handler: (event: unknown, context: Context) => void): void;
 }
 interface Target {
   readonly session: string;
@@ -44,6 +45,10 @@ export default function childSaveHold(pi: ExtensionApi): void {
   pi.on("message_end", ({ message }, { sessionManager }) => {
     if (message.customType !== "envoy-message") return;
     note("message-end", sessionManager.getSessionId(), { message });
+  });
+  // This extension loads before the plugin, so the row stands before the plugin's own close of the session begins.
+  pi.on("session_shutdown", (_event, { sessionManager }) => {
+    note("closed", sessionManager.getSessionId());
   });
   pi.on("session_start", (_event, { sessionManager }) => {
     const session = sessionManager.getSessionId();

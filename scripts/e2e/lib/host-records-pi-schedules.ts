@@ -50,12 +50,19 @@ import { piTwoSessions } from "./host-records-pi-two-sessions";
 import { piOldHostFence } from "./host-records-pi-old-host-fence";
 import { piEarlyReturn, piEarlyReturnResumeOnly } from "./host-records-early-return";
 import { piFork, piForkFresh, piForkUpgraded } from "./host-records-pi-fork";
-import { piChildSave, piEndedChild } from "./host-records-pi-child-save";
+import { piForkWrittenByMain } from "./host-records-pi-fork-written";
+import { piChildRepeat, piChildSave, piEndedChild } from "./host-records-pi-child-save";
 import { piDeadlineEdge } from "./host-records-pi-deadline-edge";
 import { piAgentKeyAtSecondTakeover, piExternalSourceTakeover } from "./host-records-pi-takeover-regressions";
 import { piOwnPictureReturnedCard, piOwnPictureStop } from "./host-records-pi-own-picture-stop";
 import { piLateCommandKilledAfterRefusal, piLateCommandKilledAfterHandOver } from "./host-records-pi-late-card-cut";
 import { receiptTime, reconnectLosses } from "./host-records-pi-receipt";
+import {
+  piRefusedStopAnswer,
+  piRetryAfterAnUnsavedCard,
+  piStoppedRetryKilled,
+  piStoppedWhileRead,
+} from "./host-records-pi-repair-batch";
 import {
   killedAfterTheNote,
   killedBeforeTheNote,
@@ -93,9 +100,17 @@ const table: readonly (Omit<PiSchedule, "host"> & { readonly run?: Run })[] = [
   { case: "handled", name: "command-deadline-slow-refusal", placement: ["local"], run: (scenarios, dir) => piDeadlineEdge(scenarios, dir, "slow-refusal") },
   { case: "lost-record", name: "pi-child-save", placement: ["local"], run: piChildSave },
   { case: "lost-record", name: "pi-ended-child", placement: ["local"], run: piEndedChild },
+  { case: "lost-record", name: "pi-child-repeat", placement: ["local"], run: piChildRepeat },
   { case: "lost-record", name: "pi-fork", placement: ["local"], base: true, run: piFork },
   { case: "lost-record", name: "pi-fork-upgraded", placement: ["local"], base: true, run: piForkUpgraded },
   { case: "lost-record", name: "pi-fork-fresh", placement: ["local"], base: true, run: piForkFresh },
+  {
+    case: "lost-record",
+    name: "pi-fork-written-by-main",
+    placement: ["local"],
+    base: true,
+    run: piForkWrittenByMain,
+  },
   { case: "startup", name: "waiting-mail", placement: ["local"], run: waitingMail },
   { case: "conformance", name: "store-unavailable", placement: ["local", "pod"] },
   { case: "conformance", name: "read-failure", placement: ["local", "pod"] },
@@ -294,6 +309,15 @@ const table: readonly (Omit<PiSchedule, "host"> & { readonly run?: Run })[] = [
     run: piStoppedWhileAsking,
   },
   { case: "stop", name: "stop-not-known-retry", placement: ["local"], run: stopTellsTheTruth },
+  { case: "stop", name: "stopped-while-read", placement: ["local"], run: piStoppedWhileRead },
+  { case: "stop", name: "refused-stop-answer", placement: ["local"], run: piRefusedStopAnswer },
+  { case: "stop", name: "stopped-retry-killed", placement: ["local"], run: piStoppedRetryKilled },
+  {
+    case: "repeat",
+    name: "retry-after-an-unsaved-card",
+    placement: ["local"],
+    run: piRetryAfterAnUnsavedCard,
+  },
   { case: "stop", name: "still-in-envoy", placement: ["local", "pod"], run: piEnvoyOnlyStop },
   { case: "gap", name: "told-on-return", placement: ["local"], base: true, run: toldOnReturn },
   { case: "expiry", name: "two-losses-quiet-control", placement: ["local"] },
