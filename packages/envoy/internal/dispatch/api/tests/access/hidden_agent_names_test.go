@@ -17,7 +17,9 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -812,6 +814,38 @@ func TestAWriteNamesARecipientOnlyToWhoMaySeeIt(t *testing.T) {
 			if !strings.HasPrefix(row.target, "session:") && strings.Contains(pair[0].Body.String(), secretAgent) {
 				t.Errorf("%s that an outsider names itself, %s: %s, want its holder unnamed", row.name, what, pair[0].Body)
 			}
+		}
+	}
+}
+
+func TestAnAnswerJudgesItsAgentsByTheAccessThatChoseItsRows(t *testing.T) {
+	t.Parallel()
+	hook := &apitest.AfterTheViewerRead{}
+	w := newTracedAgentWorld(t, hook, func(w *agentWorld) {
+		ask := testserver.SeededID(t, w.Rig, "ask", "/api/v1/issues/"+w.Seen.Issue+"/asks", map[string]any{"question": "Which agent takes it?", "asked_of": apitest.SightControl})
+		w.mentioned(t, "session:"+secretAgent, map[string]any{"body": "Can this one?", "delivery": "steer", "ask_id": ask})
+	})
+	hook.Act = func() {
+		apitest.AccessWrite(t, w.Rig.Database, "take "+apitest.SightHidden+" from the reader", func(tx pgx.Tx) error {
+			_, _, err := access.RemovePrincipal(context.Background(), tx, w.Rig.Deps.Events, apitest.SightHidden, access.PrincipalPerson, apitest.SightControl, model.Actor{Kind: "user", ID: "alice"})
+			return err
+		})
+	}
+	for _, path := range []string{"/api/v2/me/inbox", "/api/v1/inbox", "/api/v2/asks?include=thread"} {
+		testserver.SeedMember(t, w.Rig.Database, w.Rig.Deps, apitest.SightControl, "full", apitest.SightHidden)
+		if told := w.read(t, apitest.SightControl, path); !strings.Contains(told, secretTitle) {
+			t.Fatalf("GET %s as who sees the agent: %s, want its title", path, told)
+		}
+		hook.Ran.Store(false)
+		hook.Armed.Store(true)
+		during := w.read(t, apitest.SightControl, path)
+		if !hook.Ran.Load() {
+			t.Fatalf("GET %s read no access of its caller, so none ended", path)
+		}
+		after := w.read(t, apitest.SightControl, path)
+		requireNamesNoSecret(t, "GET "+path+" once the access ended", strings.ReplaceAll(after, secretAgent, ""))
+		if got, want := attemptsRead(t, during), attemptsRead(t, after); len(got) == 0 || !slices.Equal(got, want) {
+			t.Errorf("GET %s with an access that ended before its rows were read:\n%s\nwant what is read after it:\n%s", path, strings.Join(got, "\n"), strings.Join(want, "\n"))
 		}
 	}
 }

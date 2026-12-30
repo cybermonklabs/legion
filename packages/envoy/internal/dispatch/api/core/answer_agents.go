@@ -244,7 +244,11 @@ func (s *Server) attemptsShown(encoded []byte, attempts []attemptPlace, sight Ag
 }
 
 func (s *Server) requestAgentSight(r *http.Request, agents []string) AgentSight {
-	_, viewer, _, err := s.RequestViewerOf(r)
+	viewer, read := newestViewer(r.Context())
+	var err error
+	if !read {
+		_, viewer, _, err = s.RequestViewerOf(r)
+	}
 	var sight AgentSight
 	if err == nil {
 		sight, err = ReadAgentSight(r.Context(), s.Deps.Store.Pool, viewer, agents)
@@ -258,7 +262,7 @@ func (s *Server) requestAgentSight(r *http.Request, agents []string) AgentSight 
 // AnswerShown leaves out of a JSON answer what its caller may not be told of the agents that its
 // delivery attempts, its mentions and the holder of a refused claim name.
 func (s *Server) AnswerShown(r *http.Request, status int, encoded []byte) []byte {
-	if viewer, read := ViewerFrom(r.Context()); read && access.SeesEveryRow(viewer) {
+	if viewer, read := newestViewer(r.Context()); read && access.SeesEveryRow(viewer) {
 		return encoded
 	}
 	if status >= http.StatusBadRequest {
@@ -319,7 +323,7 @@ type agentsByCaller struct {
 }
 
 func (w *agentsByCaller) seesEveryRow() bool {
-	viewer, read := ViewerFrom(w.request.Context())
+	viewer, read := newestViewer(w.request.Context())
 	return read && access.SeesEveryRow(viewer)
 }
 

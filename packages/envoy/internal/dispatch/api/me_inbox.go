@@ -146,7 +146,7 @@ func (s *server) listMyInboxV2(w http.ResponseWriter, r *http.Request) {
 		core.WriteJSON(w, http.StatusOK, body)
 		return
 	}
-	s.writeMeInbox(w, r, body)
+	s.writeMeInbox(w, r.WithContext(ctx), body)
 }
 
 const meInboxChunkEntries = 32

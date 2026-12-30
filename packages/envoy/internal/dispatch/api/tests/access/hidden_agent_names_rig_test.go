@@ -14,6 +14,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -128,11 +130,16 @@ type agentWorld struct {
 
 func newAgentWorld(t *testing.T, whilePublic func(*agentWorld)) *agentWorld {
 	t.Helper()
+	return newTracedAgentWorld(t, nil, whilePublic)
+}
+
+func newTracedAgentWorld(t *testing.T, tracer pgx.QueryTracer, whilePublic func(*agentWorld)) *agentWorld {
+	t.Helper()
 	holders := map[string]string{secretRole: secretAgent, openRole: secretAgent}
 	world := &agentWorld{listener: &agentListener{holders: holders, interests: map[string][]string{}}}
 	server := httptest.NewServer(world.listener)
 	testcleanup.Add(t, server.Close)
-	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{TestHooks: true, EnvoyURL: server.URL, NoAgentPublisher: true})
+	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{TestHooks: true, EnvoyURL: server.URL, NoAgentPublisher: true, Tracer: tracer})
 	roles := apitest.HeldRoles{Holders: holders}
 	api.ServerDepsForTest(rig.Served).ResolveWriteDestinations = func(ctx context.Context, envoy func() context.Context, ids []int64) ([]model.WriteEventDestinations, error) {
 		return outbox.SelectWriteDestinations(ctx, envoy, outbox.Deps{Store: rig.Database, RoleClaims: roles, Sessions: roles}, ids)
