@@ -11,6 +11,7 @@ What a repeat answers on most routes, and when a kept answer is not replayed, is
 
 The privacy acknowledgement, `PUT /api/v2/projects/{key}/privacy-state/acks/{store}`, runs unkeyed: each retry must check again whether the revision it names is still the project's open privacy preparation, and a stored answer would skip that check.
 A replay of a stored success of a command run's plan review or reversal checks ownership and visibility again and answers `GOING_PLAN_NOT_FOUND` or `GOING_RUN_NOT_FOUND` where a part has become hidden, because the stored answer could show it.
+A replay leaves out each related item and near copy that the caller may no longer read before it asks whether a delete ended the answer, so the delete of such an item ends nothing.
 A repeat of a write to a comment, a message, an ask or a check result asks again whether its credential may read the row, and answers as for an id that no row has where it may not, because the stored answer could show the row.
 A refusal stored before that check ran replays as it is, because it tells nothing about the row.
 A replay of a stored success of `PATCH /api/v2/me/marks/thread/{id}` checks that the caller can still read the thread, and answers `404 THREAD_NOT_FOUND` without the saved mark or the replay header where they cannot, even when the author deleted the root; a caller who can still read it gets `ANSWER_NOT_KEPT` for a deleted comment or issue-message root.

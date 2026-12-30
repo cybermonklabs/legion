@@ -3,14 +3,15 @@ package api
 import (
 	"net/http"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
 
-var _ = declareRoute(routeDecl{
+var _ = core.DeclareRoute(core.RouteDecl{
 	Method:  http.MethodGet,
 	Pattern: "/api/v1/me/replies",
-	Caller:  callerRule{Kind: callerPerson},
-	Sight:   sightUntilPrivate,
+	Caller:  core.CallerRule{Kind: core.CallerPersonForAPI},
+	Sight:   core.SightUntilPrivateForAPI,
 	Description: "The caller's Inbox threads, of the kinds ?kind= names: reply (the default) lists the threads they take part in by writing or being mentioned, in projects they can read. " +
 		"It leaves out an open ask waiting on the caller, except that state=dismissed keeps its muted thread so the caller can restore it. " +
 		"agent lists their direct messages to an agent session holding a reply, including those taken as a turn except / or ! commands taken as a turn; reply,agent lists both in one order. " +
@@ -25,8 +26,10 @@ var _ = declareRoute(routeDecl{
 		"Agent rows and project-document rows do not carry the gate. An ask's thread row carries ask_type: " +
 		"decision for a document ask block, approval for an approval request, otherwise question. The " +
 		"Inbox Type filter draws the thread by that type. A muted dismissal carries muted: true.",
-	Handler:   (*server).listMyReplies,
-	Successor: successorIs(http.MethodGet, "/me/threads"),
-	Read:      readEntry{Writes: readWritesNothing, AsOf: asOfNoHistory},
-	Shape:     routeShape{Status: http.StatusOK, Response: displaymodel.MyRepliesResponse{}, Params: myRepliesQuery{}},
+	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
+		(&server{Server: apiMoveServer}).listMyReplies(arg0, arg1)
+	},
+	Successor: core.SuccessorIs(http.MethodGet, "/me/threads"),
+	Read:      core.ReadEntry{Writes: core.ReadWritesNothingForAPI, AsOf: core.AsOfNoHistoryForAPI},
+	Shape:     core.RouteShape{Status: http.StatusOK, Response: displaymodel.MyRepliesResponse{}, Params: myRepliesQuery{}},
 })

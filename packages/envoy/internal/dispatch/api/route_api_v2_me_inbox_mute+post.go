@@ -4,12 +4,13 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
-var _ = declareRow(func(s *server) routeRow {
-	return routeRow{
-		Method: http.MethodPost, Pattern: "/me/inbox/mute", Caller: callerRule{Kind: callerPerson}, Versions: onlyV2,
-		Sight: sightUntilPrivate,
+var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
+	return core.RouteRow{
+		Method: http.MethodPost, Pattern: "/me/inbox/mute", Caller: core.CallerRule{Kind: core.CallerPersonForAPI}, Versions: core.OnlyV2ForAPI,
+		Sight: core.SightUntilPrivateForAPI,
 		Description: "Mute the caller's named Reply or Agent threads. Send threads (reply:<thread id> or " +
 			"agent:<root message id>) and seen_replies keyed by those ids. A Reply entry takes its version. " +
 			"An Agent entry takes newest_reply and unread_replies, using reply.id and unread_reply_ids from the list. " +
@@ -19,13 +20,13 @@ var _ = declareRow(func(s *server) routeRow {
 			"threads and refuses filters and restore. Use dismissed false on PATCH /api/v2/me/marks or restore " +
 			"on POST /api/v1/me/inbox/dismiss to put a thread back and end its mute. While creation is disabled, " +
 			"a new request answers 503 INBOX_MUTE_HELD. An identical request under its original key can still replay its answer.",
-		Handler:             s.muteInbox,
+		Handler:             (&server{Server: s}).muteInbox,
 		Resource:            "mute",
-		Kind:                kindCollection,
-		Body:                requestBody{Kind: bodyJSON, Type: inboxMuteRequest{}},
-		Shape:               routeShape{Status: http.StatusOK, Response: inboxDismissResponse{}},
-		Scope:               scopeSession,
-		RefuseNewKeyedWrite: s.refuseNewInboxMute,
+		Kind:                core.KindCollectionForAPI,
+		Body:                core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: inboxMuteRequest{}},
+		Shape:               core.RouteShape{Status: http.StatusOK, Response: inboxDismissResponse{}},
+		Scope:               core.ScopeSessionForAPI,
+		RefuseNewKeyedWrite: (&server{Server: s}).refuseNewInboxMute,
 		Refusals: []apicode.Refusal{
 			{Condition: apicode.InboxMuteInvalid, Code: apicode.InvalidQuery},
 			{Condition: apicode.InboxMuteDisabled, Code: apicode.InboxMuteHeld},
