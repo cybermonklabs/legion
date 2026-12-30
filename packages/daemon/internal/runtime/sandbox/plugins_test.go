@@ -1136,7 +1136,8 @@ func TestTheDispatchGuardRefusesANonExecutableForwarderOrAMissingBundle(t *testi
 		refused bool
 	}{
 		"historical pair with pi-envoy/dist/dispatch.js": {
-			extra: "mkdir -p node_modules/@sjawhar/pi-envoy/dist\n: >node_modules/@sjawhar/pi-envoy/dist/dispatch.js\n",
+			extra:   "mkdir -p node_modules/@sjawhar/pi-envoy/dist\n: >node_modules/@sjawhar/pi-envoy/dist/dispatch.js\n",
+			refused: true,
 		},
 		"valid trio with executable forwarder and its bundle": {
 			extra: "mkdir -p node_modules/@sjawhar/pi-envoy node_modules/@sjawhar/pi-dispatch/bin node_modules/@sjawhar/pi-dispatch/dist\nprintf '#!/bin/sh\\n' >node_modules/@sjawhar/pi-dispatch/bin/dispatch\nchmod +x node_modules/@sjawhar/pi-dispatch/bin/dispatch\nprintf 'module.exports={}\\n' >node_modules/@sjawhar/pi-dispatch/dist/dispatch.js\n",
@@ -1176,6 +1177,26 @@ func TestTheDispatchGuardRefusesANonExecutableForwarderOrAMissingBundle(t *testi
 					got.exit, agentRan, got.stderr)
 			}
 		})
+	}
+}
+
+func TestTheUnconfiguredGuardAcceptsTheOldDispatchBundle(t *testing.T) {
+	t.Parallel()
+	if _, err := exec.LookPath("node"); err != nil {
+		t.Skip("no node in this environment: the install's contract check runs on it")
+	}
+	plugins := testPlugins()
+	manifest := fmt.Sprintf(`{"name":"@sjawhar/pi-legion","version":%q,"legion":{"daemonApiVersion":%d}}`, plugins.PiLegion, plugins.Contract)
+	dir := t.TempDir()
+	bun := "#!/bin/sh\nmkdir -p node_modules/@sjawhar/pi-legion\nprintf '%s\\n' " + shellQuote(manifest) + " >node_modules/@sjawhar/pi-legion/package.json\nmkdir -p node_modules/@sjawhar/pi-envoy/dist\n: >node_modules/@sjawhar/pi-envoy/dist/dispatch.js\n"
+	if err := execfile.Write(filepath.Join(dir, "bun"), []byte(bun), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	agentLog := filepath.Join(dir, "agent.log")
+	got := runStart(t, dir, dir, filepath.Join(dir, "bun"), "", plugins, nil, recorder(agentLog, "agent-stdout"))
+	if _, err := os.Stat(agentLog); got.exit != 0 || err != nil {
+		t.Fatalf("over an unconfigured pair with the old pi-envoy/dist/dispatch.js the wrapper exited %d (agent ran %v), want 0 and the agent started:\n%s",
+			got.exit, err == nil, got.stderr)
 	}
 }
 
@@ -1220,10 +1241,9 @@ func TestAPodLoadsPiDispatchOnlyWhereItsLaunchCarriesOne(t *testing.T) {
 			want := []string(nil)
 			switch {
 			case tc.installed:
-				envoy, _ := pluginRoots(pluginGenDir(roleStateHome(claim.Agent(claim.RoleTester)), spec.Generation))
-				want = []string{dispatchBeside(envoy)}
+				want = []string{"/legion/scratch/state/tester/legion-plugins/g1/node_modules/@sjawhar/pi-dispatch"}
 			case tc.plugins == nil && tc.imageCarries:
-				want = []string{dispatchPlugin}
+				want = []string{"/opt/legion/pi-dispatch"}
 			}
 			if !slices.Equal(dispatch, want) {
 				t.Fatalf("pi-dispatch extensions %q, want %q (every extension: %q)", dispatch, want, extensions)

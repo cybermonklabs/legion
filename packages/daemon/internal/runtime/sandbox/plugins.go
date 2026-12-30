@@ -78,6 +78,10 @@ func installBlock(stateHome string, generation uint64, plugins *runtime.PluginIn
 		specs += " " + shellprefix.Literal(dispatchSpec)
 		failMsg = fmt.Sprintf("legion plugins: installing %s, %s and %s failed", legionSpec, envoySpec, dispatchSpec)
 	}
+	guard := installGuardUnconfigured()
+	if plugins.PiDispatch != "" {
+		guard = installGuardConfigured()
+	}
 	return fmt.Sprintf(`(
   rm -rf -- %s/g*
   mkdir -p -- %s && cd -- %s
@@ -92,14 +96,7 @@ func installBlock(stateHome string, generation uint64, plugins *runtime.PluginIn
   node -e %s %s/node_modules/@sjawhar/pi-legion/package.json %d || exit $?
   envoy=%s/node_modules/@sjawhar/pi-envoy
   dispatch="$envoy/../pi-dispatch"
-  if [ -f "$envoy/dist/dispatch.js" ]; then
-    :
-  elif [ -f "$dispatch/bin/dispatch" ] && [ -x "$dispatch/bin/dispatch" ] && [ -f "$dispatch/dist/dispatch.js" ]; then
-    :
-  else
-    echo "legion plugins: the installed generation has neither pi-envoy/dist/dispatch.js nor an executable pi-dispatch/bin/dispatch with its dist/dispatch.js bundle; install @sjawhar/pi-dispatch beside the pair" 1>&2
-    exit 1
-  fi
+%s
 ) 1>&2
 `,
 		shellprefix.Literal(root),
@@ -111,7 +108,26 @@ func installBlock(stateHome string, generation uint64, plugins *runtime.PluginIn
 		shellprefix.Literal(genDir),
 		plugins.Contract,
 		shellprefix.Literal(genDir),
+		guard,
 	)
+}
+
+func installGuardConfigured() string {
+	return `  if ! [ -f "$dispatch/bin/dispatch" ] || ! [ -x "$dispatch/bin/dispatch" ] || ! [ -f "$dispatch/dist/dispatch.js" ]; then
+    echo "legion plugins: pi-dispatch is configured but the installed @sjawhar/pi-dispatch has no executable bin/dispatch or no dist/dispatch.js bundle" 1>&2
+    exit 1
+  fi`
+}
+
+func installGuardUnconfigured() string {
+	return `  if [ -f "$envoy/dist/dispatch.js" ]; then
+    :
+  elif [ -f "$dispatch/bin/dispatch" ] && [ -x "$dispatch/bin/dispatch" ] && [ -f "$dispatch/dist/dispatch.js" ]; then
+    :
+  else
+    echo "legion plugins: the installed generation has neither pi-envoy/dist/dispatch.js nor an executable pi-dispatch/bin/dispatch with its dist/dispatch.js bundle; install @sjawhar/pi-dispatch beside the pair" 1>&2
+    exit 1
+  fi`
 }
 
 const setupBlock = `n=$1

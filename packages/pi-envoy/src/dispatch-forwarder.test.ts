@@ -84,11 +84,26 @@ test("in a repository checkout, plugins/pi-dispatch runs", () => {
   ).toEqual(passedThrough("checkout"));
 });
 
-test("through an omp plugin link, the linked tree's pi-dispatch runs, not the one beside the link", () => {
+test("through an omp plugin link, the pi-dispatch beside the link runs, not the checkout's", () => {
   const root = tree({
     "repo/packages/pi-envoy/bin/dispatch": forwarder,
     "repo/plugins/pi-dispatch/bin/dispatch": fake("checkout"),
     "plugins/node_modules/@sjawhar/pi-dispatch/bin/dispatch": fake("beside the link"),
+  });
+  symlinkSync(
+    path.join(root, "repo/packages/pi-envoy"),
+    path.join(root, "plugins/node_modules/@sjawhar/pi-envoy"),
+    "dir"
+  );
+  expect(run(path.join(root, "plugins/node_modules/@sjawhar/pi-envoy/bin/dispatch")).stdout).toBe(
+    "ran beside the link\n"
+  );
+});
+
+test("through an omp plugin link with no sibling, the checkout's pi-dispatch runs", () => {
+  const root = tree({
+    "repo/packages/pi-envoy/bin/dispatch": forwarder,
+    "repo/plugins/pi-dispatch/bin/dispatch": fake("checkout"),
   });
   symlinkSync(
     path.join(root, "repo/packages/pi-envoy"),
