@@ -444,13 +444,6 @@ export function IssueHistory({
     [messages, SOURCE_LINES.messages],
     [asks, SOURCE_LINES.asks],
   ]);
-  const partsNotRefreshed = (
-    [
-      ["comments", comments],
-      ["messages", messages],
-      ["questions", asks],
-    ] as const
-  ).filter(([, read]) => read.isError && read.data !== undefined);
   const saysFailure = logFailed || nextPageFailed;
   const failed = saysFailure ? (
     <div ref={failure}>
@@ -508,15 +501,6 @@ export function IssueHistory({
           message={part.message}
           onRetry={part.retry}
           retrying={part.retrying}
-        />
-      ))}
-      {partsNotRefreshed.map(([what, read]) => (
-        <DetailsErrorLine
-          failure={read.errorUpdateCount}
-          key={what}
-          message={`Could not refresh the ${what}. Showing what was last loaded.`}
-          onRetry={() => void read.refetch({ cancelRefetch: false })}
-          retrying={read.isFetching}
         />
       ))}
       <HistoryTasks
