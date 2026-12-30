@@ -234,6 +234,9 @@ func TestCallerKeyUnderADispatchEventKeyLeavesDispatchsForwardAndKeepStored(t *t
 			callerKeyAccepted(t, post(keptBody), http.StatusAccepted, false)
 			item := listenerTestEnvelope(contracts.RoleTopicPrefix+heldRole, key)
 			item.Source, item.SourceEventID = "dispatch", strings.TrimPrefix(key, "dispatch-")
+			// Dispatch's forward of the role send carries its class; the bus stores a deliberate copy in its broker form.
+			item.ControllerDelivery = contracts.ControllerDeliveryDeliberate
+			item = item.ForBroker()
 			if row.held {
 				forward := item
 				forward.DedupeKey = contracts.RoleForwardDedupeKey(item, holder)
