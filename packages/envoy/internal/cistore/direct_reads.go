@@ -32,7 +32,7 @@ func (s *Store) headsOfCommit(ctx context.Context, owner, repo, sha string) (hea
 	}
 	round := s.joinDirectRound()
 	defer round.running.Done()
-	heads, unread, err = s.headsOnLeader(ctx, owner, repo, sha)
+	heads, unread, err = s.headsOnLeader(ctx, s.newBucketReads(), owner, repo, sha)
 	s.direct.mu.Lock()
 	round.reads++
 	if len(heads) > 0 {
@@ -45,7 +45,7 @@ func (s *Store) headsOfCommit(ctx context.Context, owner, repo, sha string) (hea
 	return heads, unread, err
 }
 
-func (s *Store) headsOnLeader(ctx context.Context, owner, repo, sha string) (heads []contracts.CIHead, unread, err error) {
+func (s *Store) headsOnLeader(ctx context.Context, reads *bucketReads, owner, repo, sha string) (heads []contracts.CIHead, unread, err error) {
 	ctx, cancel := s.clock.WithTimeout(ctx, RecordWait)
 	defer cancel()
 	select {
@@ -54,7 +54,7 @@ func (s *Store) headsOnLeader(ctx context.Context, owner, repo, sha string) (hea
 	case <-ctx.Done():
 		return nil, nil, fmt.Errorf("cistore: %d other events were asking the store for the records of their commits: %w", directReadsAtOnce, ctx.Err())
 	}
-	heads, unread, err = s.recordsOnLeader(ctx, s.newBucketReads(), owner, repo, sha)
+	heads, unread, err = s.recordsOnLeader(ctx, reads, owner, repo, sha)
 	slices.SortFunc(heads, headOrder)
 	return heads, unread, err
 }

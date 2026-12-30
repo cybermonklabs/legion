@@ -32,8 +32,9 @@ func (s *Store) RecordSuiteEventHeld(ctx context.Context, observation contracts.
 // run (job.RunID) or its check suite (job.SuiteID) names, so a late note cannot put it back.
 // Where it finds no record of the commit to write, the attempt is kept in the commit's pending entry,
 // which a record of the commit takes in once it is made (notePending, takePendingJobs), and is then
-// written onto every record the stream's leader holds of the commit by now (recordsOnLeader): one of
-// the two places it on any record made while it ran. At a record's bounds the note gives way as a
+// written onto every record the stream's leader holds of the commit by now (headsOnLeader, for
+// directReadsAtOnce events at a time and with a RecordWait of its own): one of the two places it on
+// any record made while it ran. At a record's bounds the note gives way as a
 // commit status does (atBounds): the record stays as it was, a WARN line names the note, and the
 // note answers no error. A record already overflowed refuses a note that would change it
 // (contracts.ErrCIRecordBound); the note still goes onto the commit's other records.
@@ -41,8 +42,9 @@ func (s *Store) RecordSuiteEventHeld(ctx context.Context, observation contracts.
 // from taking the note: the first unread error is answered before those bound refusals once
 // the others hold it, so the delivery comes again (UnreadBesideRefusal). The recordsOnLeader scan returns an
 // unread error beside the healthy heads; its own error comes with no heads and ends the note.
-// A new login can show that the bucket was made anew after the note began, and the pending entry can then
-// be gone with the old one. The note answers an error, so the delivery comes again.
+// The bucket can be made anew after the note began, and the pending entry can then be gone with the old
+// one. Where a new login or the list of the commit's records shows that, the note answers an error, so
+// the delivery comes again.
 // It returns the strongest completed head decision, excluding pending-only staging and
 // refusing records: a changed note, an applicable repeat, or no contribution.
 func (s *Store) NoteJobAttempt(ctx context.Context, job contracts.JobAttempt) (Decision, error) {
@@ -86,7 +88,7 @@ func (s *Store) NoteJobAttempt(ctx context.Context, job contracts.JobAttempt) (D
 		if pendingErr != nil && !errors.Is(pendingErr, bus.ErrUnreadableSubject) {
 			return "", pendingErr
 		}
-		heads, unread, err = s.recordsOnLeader(ctx, reads, job.Owner, job.Repo, job.SHA)
+		heads, unread, err = s.headsOnLeader(ctx, reads, job.Owner, job.Repo, job.SHA)
 		if err != nil {
 			return "", err
 		}

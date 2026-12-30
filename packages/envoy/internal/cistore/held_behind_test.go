@@ -329,6 +329,59 @@ func TestHeldEventsAskTheStoreAFewAtATime(t *testing.T) {
 	}
 }
 
+// TestAKeptJobAttemptWaitsForAPlaceToAskTheStore: the listener's copy follows the bucket, so the note's one
+// request for the commit's records is the one after its attempt was kept.
+func TestAKeptJobAttemptWaitsForAPlaceToAskTheStore(t *testing.T) {
+	t.Parallel()
+	r := newBehindRig(t)
+	r.s.clock = r.fake
+	for range cap(r.s.direct.slots) {
+		r.s.direct.slots <- struct{}{}
+	}
+	job := contracts.JobAttempt{Owner: "acme", Repo: "widgets", SHA: heldCommit, JobID: 5002, Attempt: 2}
+	note := func() <-chan error {
+		ctx, answered := testwait.Context(t), make(chan error, 1)
+		go func() {
+			_, err := r.s.NoteJobAttempt(ctx, job)
+			answered <- err
+		}()
+		return answered
+	}
+	list := r.proxy.Withhold("$JS.API.STREAM.INFO.KV_"+bus.CIStateBucket, "*.*.*."+job.SHA)
+	t.Cleanup(list.Release)
+	end := r.fake.Now().Add(RecordWait)
+	waiting := note()
+	if listed := testwait.Until(t, "the note to wait for a place or to list the commit's records", func() (bool, bool) {
+		listed := list.Requests() > 0
+		return listed, listed || slices.ContainsFunc(r.fake.Armed(), end.Equal)
+	}); listed {
+		t.Fatal("the note listed the commit's records with every place taken")
+	}
+	r.fake.Set(end)
+	if err := testwait.Receive(t, "the note to end at its bound", waiting); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("a note with every place taken answered %v, want %v", err, context.DeadlineExceeded)
+	}
+	if got := list.Requests(); got != 0 {
+		t.Fatalf("a note with every place taken listed the commit's records %d times, want none", got)
+	}
+	if pending, err := r.other.readPending(testwait.Context(t), job.Owner, job.Repo, job.SHA); err != nil || pending.Jobs[checkRunID(job.JobID)] != job.Attempt {
+		t.Fatalf("the pending entry of the refused note is %+v (%v), want the job in attempt %d", pending, err, job.Attempt)
+	}
+	<-r.s.direct.slots
+	again := note()
+	testwait.Receive(t, "the note to list the commit's records", list.Held())
+	if free := cap(r.s.direct.slots) - len(r.s.direct.slots); free != 0 {
+		t.Fatalf("while the note asks %d places are free, want none", free)
+	}
+	list.Release()
+	if err := testwait.Receive(t, "the note to return", again); err != nil {
+		t.Fatalf("with one place free the note answered %v, want no error", err)
+	}
+	if free := cap(r.s.direct.slots) - len(r.s.direct.slots); free != 1 {
+		t.Fatalf("after the note %d places are free, want the one it took", free)
+	}
+}
+
 // TestOneLineTellsHowOftenARoundAskedTheStore: each time the copy follows its bucket again, one line
 // counts the requests that its absence cost, with no name in it, and a round without any has no line. A
 // copy that follows sends no request.
