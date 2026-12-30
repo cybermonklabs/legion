@@ -176,27 +176,13 @@ func (h *Handoffs) Run(ctx context.Context, handle HandoffHandler) error {
 }
 
 func (h *Handoffs) consume(ctx context.Context, handle HandoffHandler) error {
-	consuming, err := h.consumer.Consume(func(message jetstream.Msg) {
+	return readOneByOne(ctx, h.consumer, h.names, func(message jetstream.Msg) {
 		metadata, err := message.Metadata()
 		if err != nil {
 			metadata = nil
 		}
 		consumeHandoff(ctx, message, metadata, h.run, h.token, handle)
-	}, jetstream.PullMaxMessages(consumerFetchBatch))
-	if err != nil {
-		return err
-	}
-	select {
-	case <-ctx.Done():
-		consuming.Stop()
-		<-consuming.Closed()
-		return nil
-	case <-consuming.Closed():
-		if ctx.Err() != nil {
-			return nil
-		}
-		return fmt.Errorf("durable consumer %s stopped unexpectedly", h.consumer.CachedInfo().Name)
-	}
+	})
 }
 
 func consumeHandoff(ctx context.Context, message jetstream.Msg, metadata *jetstream.MsgMetadata, run consumerRun, token string, handle HandoffHandler) bool {
