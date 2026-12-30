@@ -61,6 +61,12 @@ ARG MUSL_SHA256=d585fd3b613c66151fc3249e8ed44f77020cb5e6c1e635a616d3f9f82460512a
 
 FROM docker.io/oven/bun:1.4.4-slim@sha256:1846adf22496bd711036aae8be147e57bdebbaea2e5264e3e0b5af1db187d9a4 AS bun
 
+FROM bun AS workspace-manifests
+RUN --network=none --mount=type=bind,target=/context \
+    cd /context \
+    && bun install --frozen-lockfile --ignore-scripts --lockfile-only \
+    && bun packages/daemon/docker/workspace-manifests.mjs /context /out
+
 FROM bun AS plugin-runtime-deps
 WORKDIR /repo
 # hadolint ignore=DL3008
@@ -68,25 +74,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends jq \
     && rm -rf /var/lib/apt/lists/*
 COPY package.json bun.lock ./
 COPY patches patches
-COPY packages/contracts/package.json packages/contracts/package.json
-COPY packages/cipher-client/package.json packages/cipher-client/package.json
-COPY packages/envoy-client/package.json packages/envoy-client/package.json
-COPY packages/dispatch-client/package.json packages/dispatch-client/package.json
-COPY packages/pi-envoy/package.json packages/pi-envoy/package.json
-COPY packages/pi-legion/package.json packages/pi-legion/package.json
-COPY packages/pi-shared/package.json packages/pi-shared/package.json
-COPY packages/claude-envoy/package.json packages/claude-envoy/package.json
-COPY plugins/pi-dispatch/package.json plugins/pi-dispatch/package.json
-COPY plugins/host-abi/package.json plugins/host-abi/package.json
-COPY packages/proof-editor/package.json packages/proof-editor/package.json
+COPY --from=workspace-manifests /out/ ./
 COPY packages/proof-editor/proof-sdk-*.tgz packages/proof-editor/
-COPY packages/design/package.json packages/design/package.json
-COPY packages/dispatch/package.json packages/dispatch/package.json
-COPY packages/dispatch/e2e/package.json packages/dispatch/e2e/package.json
-COPY packages/test-fixtures/package.json packages/test-fixtures/package.json
-COPY packages/envoy/internal/dispatch/pmdoc/gen/package.json packages/envoy/internal/dispatch/pmdoc/gen/package.json
-COPY docs/site/package.json docs/site/package.json
-COPY scripts/package.json scripts/package.json
 RUN start=$(date +%s); \
     BUN_CONFIG_HTTP_IDLE_TIMEOUT=30 timeout --kill-after=5s 540s bun install --frozen-lockfile --ignore-scripts || { \
       status=$?; \
