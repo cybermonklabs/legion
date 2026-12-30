@@ -123,6 +123,7 @@ def daemon_test_parts(daemon_test_env):
         services = [],
         shared = True,
         tags = ["x86_64"],
+        tools = ["jj"],
     )
 
     go_test_part(
