@@ -2,6 +2,7 @@ package cichecks
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"reflect"
@@ -136,7 +137,14 @@ func TestReadHeadsAnswersEachFailureOfItsRead(t *testing.T) {
 	failed := errors.New("the database failed")
 	login, id := "ci-bot", int64(4242)
 	row := func(apps string, login *string, id *int64) []any {
-		return []any{"acme/widgets", (*int64)(nil), []byte(apps), []byte("{}"), []byte("{}"), login, id}
+		heads, err := json.Marshal([]map[string]any{{
+			"repo": "acme/widgets", "app_id": nil, "apps": json.RawMessage(apps), "entries": map[string]any{}, "workflows": map[string]any{},
+			"creator_login": login, "creator_id": id,
+		}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return []any{heads}
 	}
 	for _, read := range []struct {
 		name string
@@ -156,7 +164,7 @@ func TestReadHeadsAnswersEachFailureOfItsRead(t *testing.T) {
 	for _, half := range [][]any{row("{}", &login, nil), row("{}", nil, &id)} {
 		got, err := ReadHeads(context.Background(), scriptedQuerier{rows: &scriptedRows{rows: [][]any{half}}}, []string{"acme/widgets"})
 		if err != nil || got["acme/widgets"].StatusCreator != nil {
-			t.Errorf("a row with login %v and id %v reads %#v, %v; want a map with no status creator", half[5], half[6], got, err)
+			t.Errorf("a row of %s reads %#v, %v; want a map with no status creator", half[0], got, err)
 		}
 	}
 }

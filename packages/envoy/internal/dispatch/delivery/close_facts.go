@@ -447,8 +447,8 @@ var closeContainmentCTE = `close_containment as (
 				where ` + containmentEdgesSQL("stored", "candidates.repo", "candidates.merges") + `
 			), '[]'::jsonb) as edges
 			from (
-				select repo, array_agg(distinct merge order by merge) as merges
-				from close_candidates where coalesce(merge, '') <> '' group by repo
+				select repo, array_agg(distinct merge_sha order by merge_sha) as merges
+				from close_candidates where coalesce(merge_sha, '') <> '' group by repo
 			) candidates
 		)`
 
@@ -468,23 +468,23 @@ var closeFactsStoredTail = `,
 			from unnest($2::text[], $3::text[]) key(repo, commit)
 			left join pull_request_heads h on lower(h.repo) = lower(key.repo) and h.head_sha = key.commit and h.state in ('open', 'merged')
 			group by key.repo, key.commit
-		), close_walk (repo, branch, merge, depth) as (
-			select key.repo, key.branch, key.merge, 1
-			from unnest($7::text[], $8::text[], $9::text[]) key(repo, branch, merge)
+		), close_walk (repo, branch, merge_sha, depth) as (
+			select key.repo, key.branch, key.merge_sha, 1
+			from unnest($7::text[], $8::text[], $9::text[]) key(repo, branch, merge_sha)
 			union
 			select walk.repo, h.base_ref, ` + landedRowCommit + `, walk.depth + 1
 			from close_walk walk
 			join pull_request_heads h on lower(h.repo) = walk.repo and h.head_ref = walk.branch and h.state = 'merged'
 			` + store.PullRequestMergeTargetJoin + `
-			left join commit_holds stored on stored.repo = walk.repo and stored.commit_sha = h.head_sha and stored.merge_sha = walk.merge
-			left join unnest($15::text[], $16::text[], $17::text[]) held(repo, commit, merge)
-				on held.repo = walk.repo and held.commit = h.head_sha and held.merge = walk.merge
+			left join commit_holds stored on stored.repo = walk.repo and stored.commit_sha = h.head_sha and stored.merge_sha = walk.merge_sha
+			left join unnest($15::text[], $16::text[], $17::text[]) held(repo, commit, merge_sha)
+				on held.repo = walk.repo and held.commit = h.head_sha and held.merge_sha = walk.merge_sha
 			where walk.depth < $19::int and coalesce(h.base_ref, '') <> ''
-				and ` + landingHoldsSQL("h.head_sha", "walk.merge", "stored.holds or held.commit is not null") + `
+				and ` + landingHoldsSQL("h.head_sha", "walk.merge_sha", "stored.holds or held.commit is not null") + `
 		), close_walked as (
-			select distinct repo, branch, merge from close_walk
+			select distinct repo, branch, merge_sha from close_walk
 		), close_landed as (
-			select walk.repo, walk.merge, h.head_sha, ` + landedRowCommit + ` as landed, coalesce(h.base_ref, '') as base_ref
+			select walk.repo, walk.merge_sha, h.head_sha, ` + landedRowCommit + ` as landed, coalesce(h.base_ref, '') as base_ref
 			from close_walked walk
 			join pull_request_heads h on lower(h.repo) = walk.repo and h.head_ref = walk.branch and h.state = 'merged'
 			` + store.PullRequestMergeTargetJoin + `
@@ -518,7 +518,7 @@ var closeFactsStoredTail = `,
 				where lower(h.repo) = lower(key.repo) and h.number = key.number and h.state = 'merged'
 			) merged (` + mergedNames + `) on true
 		), close_candidates as (
-			select lower(own."Repo") as repo, ` + landedCommitOf(`own."MergedThrough"`, `own."JoinerCommit"`, `own."MergeCommitSHA"`) + ` as merge
+			select lower(own."Repo") as repo, ` + landedCommitOf(`own."MergedThrough"`, `own."JoinerCommit"`, `own."MergeCommitSHA"`) + ` as merge_sha
 			from close_own own
 			union
 			select lower(element.pull->>'Repo'), ` + landedPullCommit + `
@@ -528,14 +528,14 @@ var closeFactsStoredTail = `,
 		), close_holds as (
 			select wanted.repo, wanted.commit_sha, wanted.merge_sha, stored.holds
 			from (
-				select key.repo, key.commit as commit_sha, key.merge as merge_sha
-				from unnest($12::text[], $13::text[], $14::text[]) key(repo, commit, merge)
+				select key.repo, key.commit as commit_sha, key.merge_sha
+				from unnest($12::text[], $13::text[], $14::text[]) key(repo, commit, merge_sha)
 				union
-				select landed.repo, landed.head_sha, landed.merge from close_landed landed where ` + landingAsksSQL("landed.head_sha", "landed.merge") + `
+				select landed.repo, landed.head_sha, landed.merge_sha from close_landed landed where ` + landingAsksSQL("landed.head_sha", "landed.merge_sha") + `
 				union
-				select candidate.repo, result.commit, candidate.merge
+				select candidate.repo, result.commit, candidate.merge_sha
 				from close_candidates candidate cross join unnest($18::text[]) result(commit)
-				where ` + landingAsksSQL("result.commit", "candidate.merge") + `
+				where ` + landingAsksSQL("result.commit", "candidate.merge_sha") + `
 			) wanted
 			left join commit_holds stored
 				on stored.repo = wanted.repo and stored.commit_sha = wanted.commit_sha and stored.merge_sha = wanted.merge_sha
@@ -569,14 +569,14 @@ var closeFactsProposedTail = `,
 		` + closeHeadsCTE + headsAttributedQuery + `
 		), ` + closeLinkedCTE + `,
 		close_candidates as (
-			select distinct lower(element.pull->>'Repo') as repo, ` + landedPullCommit + ` as merge
+			select distinct lower(element.pull->>'Repo') as repo, ` + landedPullCommit + ` as merge_sha
 			from close_linked linked cross join lateral jsonb_array_elements(linked.pulls) element(pull)
 		), close_holds as (
 			select wanted.repo, wanted.commit_sha, wanted.merge_sha, stored.holds
 			from (
-				select candidate.repo, result.commit as commit_sha, candidate.merge as merge_sha
+				select candidate.repo, result.commit as commit_sha, candidate.merge_sha
 				from close_candidates candidate cross join unnest($18::text[]) result(commit)
-				where ` + landingAsksSQL("result.commit", "candidate.merge") + `
+				where ` + landingAsksSQL("result.commit", "candidate.merge_sha") + `
 			) wanted
 			left join commit_holds stored
 				on stored.repo = wanted.repo and stored.commit_sha = wanted.commit_sha and stored.merge_sha = wanted.merge_sha

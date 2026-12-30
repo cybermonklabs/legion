@@ -457,6 +457,10 @@ func TestTheWritersOfWhatACloseConfirmsWaitUntilItCommits(t *testing.T) {
 		wantStatus(t, "select two tasks", rig.putPlan(t, uuid.NewString(), map[string]any{
 			"tasks": []any{closeTask("keep", nil), closeTask("drop", nil)},
 		}), http.StatusOK)
+		for number, task := range map[int]string{70: "keep", 71: "drop"} {
+			rig.seedAttempt(t, task, uuid.NewString(), uuid.NewString(), fmt.Sprintf(`{"repository":%q,"number":%d}`, closeRepo, number))
+			rig.protectedMerge(t, number)
+		}
 		plan := uuid.NewString()
 		var cancelled atomic.Int64
 		response, waited := writeDuringTheConfirmation(t, rig, func(context.Context) error {
@@ -466,9 +470,7 @@ func TestTheWritersOfWhatACloseConfirmsWaitUntilItCommits(t *testing.T) {
 			}).Code))
 			return nil
 		})
-		if response.Code >= http.StatusInternalServerError {
-			t.Fatalf("the close answered %d %s", response.Code, response.Body.String())
-		}
+		wantClosed(t, response, closeOutcomeClosed)
 		if !waited {
 			t.Errorf("the cancellation of the closing issue's task (answered %d) landed between the close's reads", cancelled.Load())
 		}
