@@ -466,6 +466,9 @@ The three share one module, which pins their dependency versions, and one image;
 
 - A route that returns a credential declares `AnswerHoldsSecret` (`internal/dispatch/api/core/policy.go`), so the keyed-write layer keeps the credential out of the cached answer (`internal/dispatch/api/request_keys.go`).
 
+- A keyed Stop records the session's reported withdrawals and the press time before writing the withdrawal rows, so a retry can finish those writes without asking the session to stop again.
+  Recovery keeps only valid, distinct message IDs in their reported order.
+
 - Package `api`'s refusals write through `internal/dispatch/apirefusal`, as `{code, error}` or as an RFC 9457 problem, in the form their route declares (`RefusalForm`).
   Every `/api/v2` route takes the plain form from its module's defaults until its declaration states the problem form, and only a row the rules of `/api/v2` bind may state it.
   The router's refusals that write through `apirefusal` follow the version of the path.
