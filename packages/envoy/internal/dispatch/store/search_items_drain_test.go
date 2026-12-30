@@ -7,6 +7,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
+
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -176,6 +178,38 @@ func TestARowThatCannotBeWrittenAloneLetsTheRowsBehindItGo(t *testing.T) {
 		t.Fatalf("once the row can be written the drain took %d rows (%v), want 1", drained, err)
 	}
 	requireSearchItems(t, storedSearchItems(t, database), expectedSearchItems(t, database))
+}
+
+func TestADrainWhoseCallerLeftLeavesTheQueueAndTheSizeAsTheyWere(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name  string
+		asked int64
+	}{
+		{"a batch of every row", SearchItemsQueueBatch},
+		{"a batch of the slow row alone", 1},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			ctx, leave := context.WithCancel(testwait.Context(t))
+			defer leave()
+			database := searchItemsTheLimitEnds(t, 0, "slow", "first", "second")
+			process := storeWithPool(t, database.Pool.Config().ConnString(), func(config *pgxpool.Config) {
+				config.ConnConfig.Tracer = leavingCaller{leave}
+			})
+			process.searchItemsQueueRows.Store(row.asked)
+			drained, err := process.DrainSearchItemsQueue(ctx, versions.HeadForm)
+			if drained != 0 || ReadCancellation(ctx, err) != CallerLeft {
+				t.Fatalf("the drain took %d rows and answered %v, want none and the cancelled statement's error", drained, err)
+			}
+			if size := process.searchItemsQueueRows.Load(); size != row.asked {
+				t.Errorf("after its caller left the next batch asks for %d rows, want %d", size, row.asked)
+			}
+			if queued := queuedSearchItems(t, database); fmt.Sprint(queued) != "[slow first second]" {
+				t.Errorf("after its caller left the queue holds %v, want [slow first second]", queued)
+			}
+		})
+	}
 }
 
 // Two processes drain one queue, and the second waits for the search items lock while the limit ends

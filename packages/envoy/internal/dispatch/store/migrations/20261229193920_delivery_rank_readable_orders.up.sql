@@ -42,7 +42,8 @@
 -- project first, and the claim that follows writes it again.
 --
 -- The trigger functions run as their owner, since the login whose write fires them can see too few issues to find the
--- projects and has no right to raise a revision. Each has a fixed search_path and is closed to PUBLIC. A trigger that
+-- projects and has no right to raise a revision. Each has a fixed search_path and is closed to PUBLIC. The functions that
+-- the server calls itself have the same path, and they and those that they call are closed to PUBLIC too. A trigger that
 -- another role made on one of them would then run that role's code with the owner's rights. So the migration first takes
 -- the three looks of 20261229060001_check_scope_trigger_owners, which says why each is needed and why they stand in this
 -- order, and refuses beside what it finds.
@@ -140,6 +141,7 @@ begin
       using errcode = 'object_not_in_prerequisite_state';
   end if;
 end $$;
+revoke execute on function public.delivery_rank_read_committed(text) from public;
 
 create function public.delivery_rank_order_projects(seeds text[], shown text[]) returns setof text language sql stable as $$
   with recursive hidden(keys) as (
@@ -169,24 +171,37 @@ create function public.delivery_rank_order_projects(seeds text[], shown text[]) 
   join issues i on i.key = l.issue_key
   where s.private_key is null or s.private_key = i.project_key
 $$;
+revoke execute on function public.delivery_rank_order_projects(text[], text[]) from public;
 
-create function public.delivery_rank_linked_projects(seeds text[]) returns setof text language plpgsql stable as $$
+create function public.delivery_rank_linked_projects(seeds text[]) returns setof text
+language plpgsql stable
+set search_path = pg_catalog, public, pg_temp
+as $$
 begin
   perform delivery_rank_read_committed('delivery_rank_linked_projects');
   return query select * from delivery_rank_order_projects(seeds, array(select key from projects where visibility = 'private'));
 end $$;
+revoke execute on function public.delivery_rank_linked_projects(text[]) from public;
 
-create or replace function public.delivery_rank_order_projects(seeds text[]) returns setof text language plpgsql stable as $$
+create or replace function public.delivery_rank_order_projects(seeds text[]) returns setof text
+language plpgsql stable
+set search_path = pg_catalog, public, pg_temp
+as $$
 begin
   perform delivery_rank_read_committed('delivery_rank_order_projects');
   return query select * from delivery_rank_order_projects(seeds, '{}'::text[]);
 end $$;
+revoke execute on function public.delivery_rank_order_projects(text[]) from public;
 
 create function public.delivery_rank_lock_set(named text[], changed text[]) returns text[] language sql stable as $$
   select array(select unnest(named) union select p from delivery_rank_linked_projects(changed) p order by 1)
 $$;
+revoke execute on function public.delivery_rank_lock_set(text[], text[]) from public;
 
-create function public.delivery_rank_lock_revisions(projects text[]) returns void language sql as $$
+create function public.delivery_rank_lock_revisions(projects text[]) returns void
+language sql
+set search_path = pg_catalog, public, pg_temp
+as $$
   insert into delivery_rank_project_revisions as stored (project_key, revision)
     select p, 0 from unnest(projects) p order by p
     on conflict (project_key) do update set revision = stored.revision where false
@@ -208,6 +223,7 @@ create function public.delivery_rank_border_issues(switched text[]) returns text
     where i.project_key = any(switched)
   )
 $$;
+revoke execute on function public.delivery_rank_border_issues(text[]) from public;
 
 create function public.delivery_rank_raise_orders(named text[], changed text[], switched text[]) returns setof text
 language plpgsql as $$
@@ -237,7 +253,10 @@ begin
 end $$;
 revoke execute on function public.delivery_rank_raise_orders(text[], text[], text[]) from public;
 
-create function public.delivery_rank_stage_inputs(changed text[]) returns void language sql as $$
+create function public.delivery_rank_stage_inputs(changed text[]) returns void
+language sql
+set search_path = pg_catalog, public, pg_temp
+as $$
   delete from delivery_rank_order_wakes w using issues i
     where w.writer = txid_current() and w.advanced and i.key = any(changed) and w.project_key = i.project_key;
   insert into delivery_rank_order_wakes as staged (project_key, seeds)
@@ -246,6 +265,7 @@ create function public.delivery_rank_stage_inputs(changed text[]) returns void l
       set seeds = coalesce(staged.seeds, '{}') || excluded.seeds
       where staged.seeds is null or not staged.seeds @> excluded.seeds
 $$;
+revoke execute on function public.delivery_rank_stage_inputs(text[]) from public;
 
 create or replace function public.delivery_rank_queue_inputs() returns trigger
 language plpgsql security definer

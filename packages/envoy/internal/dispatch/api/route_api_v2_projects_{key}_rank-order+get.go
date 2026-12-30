@@ -5,6 +5,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
@@ -62,6 +63,15 @@ func (s *server) getProjectRankOrder(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer tx.Rollback(ctx)
+	// The gate read an earlier snapshot, so the project is held to the grants of the one that its order is read in.
+	ctx, viewer, err := core.SnapshotViewerOf(ctx, tx)
+	if err == nil && !access.SeesEveryRow(viewer) && !viewer.Reads(key) {
+		err = core.ErrProjectNotFound()
+	}
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
 	if _, err := s.LoadProject(ctx, tx, key); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return

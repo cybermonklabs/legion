@@ -238,12 +238,14 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		"20261225194952_issue_inheritance_function":         {},
 		"20261225194953_issue_search_function":              {},
 		"20261227193000_priority_members_lock_shared_grant": {},
+		"20261228185300_rank_revision_readers":              {},
 		// The qualified-need reader floor: create trigger on server_processes, which no read waits on.
 		"20261228110421_qualified_need_reader_floor": {
 			"server_processes": {"ShareRowExclusiveLock"},
 		},
 		"20261229051000_workflow_task_issue_lifecycle_security_invoker": {},
 		"20261229051001_workflow_review_checks_owed_security_invoker":   {},
+		"20261229063508_delivery_rank_trigger_owners":                   {},
 		"20261225215433_search_omit_plan_bindings":                      {},
 		"20261229185600_search_keep_plan_values":                        {},
 		"20261228224100_graph_tuples_requirement_check_in": {

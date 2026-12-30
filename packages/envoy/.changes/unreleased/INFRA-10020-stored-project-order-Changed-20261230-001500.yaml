@@ -4,6 +4,8 @@ body: |-
   `project.updated` event carries as `rank_order`, now counts only the issues of the project itself and
   of public projects. An issue of another private project no longer lifts an issue in it or breaks a tie.
   Whether an issue may start still depends on every blocker.
+  That read works with the rights of its caller, so a person limited to their projects gets the order that
+  the issues they see give.
   A switch of a project between public and private, by SQL too, now advances not only that project's
   revision but also the revision of each project whose order counts its issues while it is public.
   An order event can now repeat the keys of the one before it at a newer revision, so a reader keeps the

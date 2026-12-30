@@ -1,6 +1,9 @@
 -- Run by hand, and never while a project is private or prepares to be, or while a person is a limited member: the release
 -- before counts the issues of every project in each stored order.
-create or replace function public.delivery_rank_visibility_revision() returns trigger language plpgsql as $$
+create or replace function public.delivery_rank_visibility_revision() returns trigger
+language plpgsql security definer
+set search_path = pg_catalog, public, pg_temp
+as $$
 begin
   perform delivery_rank_advance_project(new.key);
   return null;
@@ -9,7 +12,10 @@ create or replace trigger delivery_rank_visibility_revision after update of visi
   for each row when (old.visibility is distinct from new.visibility)
   execute function public.delivery_rank_visibility_revision();
 
-create or replace function public.delivery_rank_commit_inputs() returns trigger language plpgsql as $$
+create or replace function public.delivery_rank_commit_inputs() returns trigger
+language plpgsql security definer
+set search_path = pg_catalog, public, pg_temp
+as $$
 declare
   owner_key text;
 begin
@@ -27,7 +33,10 @@ begin
   return null;
 end $$;
 
-create or replace function public.delivery_rank_queue_inputs() returns trigger language plpgsql as $$
+create or replace function public.delivery_rank_queue_inputs() returns trigger
+language plpgsql security definer
+set search_path = pg_catalog, public, pg_temp
+as $$
 declare
   seeds text[];
 begin
@@ -69,7 +78,10 @@ begin
   return null;
 end $$;
 
-create or replace function public.delivery_rank_order_projects(seeds text[]) returns setof text language sql stable as $$
+create or replace function public.delivery_rank_order_projects(seeds text[]) returns setof text
+language sql stable
+set search_path = pg_catalog, public, pg_temp
+as $$
   with recursive reached(key) as (
     select unnest(seeds)
     union
