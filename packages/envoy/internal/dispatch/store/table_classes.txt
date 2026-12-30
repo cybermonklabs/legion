@@ -172,6 +172,8 @@ event_recipients_written server content
 event_write_ids project content
 events link content
 file_text owned content
+file_text_backlog_turn server content
+file_text_search_owed server content
 github_connections none repositories
 github_pending_links none repositories
 github_rate_limits none repositories

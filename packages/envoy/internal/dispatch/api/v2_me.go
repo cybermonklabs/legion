@@ -715,7 +715,7 @@ func scanMarksPageRow(rows pgx.Rows) (total int, mark core.MarkV2, ok bool, err 
 	}
 	switch *kind {
 	case "issue":
-		state := core.UserIssueState{Pinned: *pinned, LastReadSeq: *lastReadSeq, Seq: *seq}
+		state := model.UserIssueState{Pinned: *pinned, LastReadSeq: *lastReadSeq, Seq: *seq}
 		if err := json.Unmarshal(dismissed, &state.Dismissed); err != nil {
 			return 0, core.MarkV2{}, false, err
 		}

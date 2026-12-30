@@ -38,6 +38,7 @@ var ownerRunFunctions = []string{
 	"delivery_rank_queue_inputs",
 	"delivery_rank_setting_revision",
 	"delivery_rank_visibility_revision",
+	"file_text_search_items_queue",
 	"kept_values_settle",
 	"priority_members_recompute",
 	"user_agent_thread_dismissed_clear",
