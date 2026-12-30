@@ -7,10 +7,13 @@ import (
 	"log/slog"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
 
+	"github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/nativeclient"
 )
@@ -640,4 +643,61 @@ func TestARoleThatNobodyAnswersIsNotSaidToMove(t *testing.T) {
 			})
 		})
 	}
+}
+
+type statusAsker struct {
+	slog.Handler
+	ask func()
+}
+
+func (h statusAsker) Handle(ctx context.Context, line slog.Record) error {
+	h.ask()
+	return h.Handler.Handle(ctx, line)
+}
+
+func (h statusAsker) WithAttrs(all []slog.Attr) slog.Handler {
+	return statusAsker{h.Handler.WithAttrs(all), h.ask}
+}
+
+type statusConnection struct {
+	nativeclient.Connection
+	ask func()
+}
+
+func (c statusConnection) Send(subject string, header nats.Header, body []byte, id string) (nativeclient.Pending, error) {
+	c.ask()
+	return c.Connection.Send(subject, header, body, id)
+}
+
+func TestTheLogAndTheConnectionMayAskForTheStatus(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, reviewer)
+	var session atomic.Pointer[nativeclient.Session]
+	started := make(chan struct{})
+	ask := func() {
+		<-started
+		session.Load().Status()
+	}
+	r.config.Log = slog.New(statusAsker{slog.NewJSONHandler(r.logs, nil), ask})
+	r.config.Dial = func(ctx context.Context, rights nativeclient.Rights, events nativeclient.Events) (nativeclient.Connection, error) {
+		c, err := r.svc.dial(ctx, rights, events)
+		return statusConnection{c, ask}, err
+	}
+	presence := r.config.Presence
+	r.config.Presence = func() native.Presence {
+		p := presence()
+		p.Title = "a title\x00 that is repaired"
+		return p
+	}
+	s, err := nativeclient.Start(r.config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	session.Store(s)
+	close(started)
+	testwait.Eventually(t, "the session holds its role", func() bool { return tenureMine(r.svc.leaseOf(reviewer)) })
+	if lines := r.logs.lines("WARN"); len(lines) != 1 {
+		t.Errorf("the warnings are %q, want one for the title", lines)
+	}
+	s.Close()
 }

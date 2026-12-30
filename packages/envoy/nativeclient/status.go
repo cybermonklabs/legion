@@ -2,6 +2,8 @@ package nativeclient
 
 import (
 	"time"
+
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 // Reason says why a role gets no mail at a moment.
@@ -110,6 +112,9 @@ func (h *holder) watch(now time.Time) {
 		}
 	case !h.online && h.wanted && !h.forbidden:
 		since = h.waitsForAConnection()
+	}
+	if mail := h.mailSince; !mail.IsZero() && !noRights && (since.IsZero() || mail.Before(since)) {
+		since, waitsFor = mail, "an answer to "+native.RoleCallVerbCatchup
 	}
 	still := over(since)
 	if h.still.service && !h.movedAt.After(h.still.at) {

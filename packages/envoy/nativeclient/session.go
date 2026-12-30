@@ -103,6 +103,8 @@ type Session struct {
 	work   sync.WaitGroup
 	turn   chan struct{}
 
+	sending sync.Mutex
+
 	mu          sync.Mutex
 	roles       map[Role]*holder
 	rights      Rights
@@ -113,6 +115,8 @@ type Session struct {
 	allDone     chan struct{}
 	shown       bool
 	saidEnd     bool
+	openBeat    chan struct{}
+	openAtEnd   chan struct{}
 	beatRefused string
 	repairs     map[string]bool
 }
@@ -169,7 +173,7 @@ func (s *Session) spread(d time.Duration) time.Duration {
 func (s *Session) holder(role Role) *holder {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.ctx.Err() != nil {
+	if s.ending || s.ctx.Err() != nil {
 		return nil
 	}
 	if h := s.roles[role]; h != nil {
@@ -177,9 +181,7 @@ func (s *Session) holder(role Role) *holder {
 	}
 	h := newHolder(s, role)
 	s.roles[role] = h
-	if s.ending {
-		h.post(h.finish)
-	} else if l := s.link; l != nil {
+	if l := s.link; l != nil {
 		h.post(func() { h.connected(l, false) })
 	} else if s.rights.Context == "" {
 		h.post(func() { h.given(false) })
@@ -209,18 +211,18 @@ func (s *Session) Claim(role Role, byForce bool) error {
 	if err := checkRole(role); err != nil {
 		return err
 	}
-	s.mu.Lock()
-	ending := s.ending
-	s.mu.Unlock()
 	h := s.holder(role)
-	if ending || h == nil {
+	if h == nil {
 		return errEnded
 	}
 	h.post(func() { h.claimed(byForce) })
 	return nil
 }
 
-var errEnded = errors.New("nativeclient: the session is ending or has ended")
+var (
+	errEnded = errors.New("nativeclient: the session is ending or has ended")
+	errOver  = errors.New("nativeclient: no more requests go out over this connection")
+)
 
 // Release gives a role up, so that another session can take it. It returns at once. The role goes once the
 // host has answered the items of it that it has and the service has taken the receipts, and after Times.End
@@ -298,7 +300,7 @@ func (s *Session) stayConnected() {
 			continue
 		}
 		lost := make(chan error, 1)
-		l := &link{s: s, rights: rights, failures: map[string]bool{}}
+		l := &link{s: s, rights: rights, change: change, failures: map[string]bool{}}
 		ctx, cancel := s.clock.WithTimeout(s.ctx, s.times.Dial)
 		conn, err := s.cfg.Dial(ctx, rights, Events{
 			Push: s.pushed,
@@ -317,6 +319,10 @@ func (s *Session) stayConnected() {
 			}
 			s.await(nil, s.quickWait(tries))
 			tries++
+			continue
+		}
+		if _, now := s.present(); now != change {
+			conn.Close()
 			continue
 		}
 		l.conn = conn
@@ -482,6 +488,7 @@ type link struct {
 	s      *Session
 	conn   Connection
 	rights Rights
+	change int
 	stop   context.CancelFunc
 	work   sync.WaitGroup
 
@@ -490,10 +497,12 @@ type link struct {
 }
 
 func (l *link) warnOnce(what string, err error) {
+	why := err.Error()
 	l.mu.Lock()
-	defer l.mu.Unlock()
-	if why := err.Error(); !l.failures[why] {
-		l.failures[why] = true
+	known := l.failures[why]
+	l.failures[why] = true
+	l.mu.Unlock()
+	if !known {
 		l.s.log.Warn(what, "error", why)
 	}
 }
@@ -503,10 +512,13 @@ func (l *link) call(verb string, body []byte) (Pending, error) {
 	if err != nil {
 		return nil, err
 	}
+	l.s.sending.Lock()
+	defer l.s.sending.Unlock()
 	l.s.mu.Lock()
-	defer l.s.mu.Unlock()
-	if l.s.saidEnd {
-		return nil, errEnded
+	over := l.s.saidEnd || l.change != l.s.changes
+	l.s.mu.Unlock()
+	if over {
+		return nil, errOver
 	}
 	return l.conn.Send(subject, nats.Header{native.RoleAuthorityHeader: {l.rights.Authority}}, body, newRequestID())
 }

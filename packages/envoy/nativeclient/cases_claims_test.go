@@ -714,13 +714,19 @@ func TestCase_K10_APendingRoleLosesItsLeases(t *testing.T) {
 
 func TestCase_K9_TheFirstClaimIsTenMinutesLate(t *testing.T) {
 	t.Parallel()
+	releases := func(r *rig) { r.Release(reviewer) }
 	for _, run := range []struct {
 		name   string
 		delay  time.Duration
 		breaks bool
+		role   nativeclient.Role
+		ends   func(*rig)
+		heard  []nativeclient.WordKind
 	}{
-		{"on one connection", 598 * time.Second, false},
-		{"on connections that break before the regular heartbeat", 5 * time.Minute, true},
+		{"on one connection", 598 * time.Second, false, reviewer, releases, []nativeclient.WordKind{nativeclient.WordHeld}},
+		{"on connections that break before the regular heartbeat", 5 * time.Minute, true, reviewer, releases, []nativeclient.WordKind{nativeclient.WordHeld}},
+		{"on such connections, and the rights do not reach the role", 5 * time.Minute, true, planner, func(r *rig) { r.SetRights(rights("narrow")) },
+			[]nativeclient.WordKind{nativeclient.WordHeld, nativeclient.WordNotAllowed}},
 	} {
 		t.Run(run.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -733,25 +739,52 @@ func TestCase_K9_TheFirstClaimIsTenMinutesLate(t *testing.T) {
 				}
 				r.start(t)
 				after(40 * time.Second)
-				tenureClaim(t, r, reviewer, false)
+				tenureClaim(t, r, run.role, false)
 				after(10 * time.Second)
-				first := r.svc.leaseOf(reviewer).epoch
-				r.Release(reviewer)
+				first := r.svc.leaseOf(run.role).epoch
+				run.ends(r)
 				for range 12 {
 					after(80 * time.Second)
 					if run.breaks {
 						r.svc.lose(nil)
 					}
 				}
-				l := r.svc.leaseOf(reviewer)
+				l := r.svc.leaseOf(run.role)
 				if l.epoch <= first || !l.free {
 					t.Errorf("the lease is %+v, want the late one after %d, and free", l, first)
 				}
-				tenureReleased(t, r, reviewer, first, l.epoch)
-				wantHeard(t, r, reviewer, nativeclient.WordHeld)
+				tenureReleased(t, r, run.role, first, l.epoch)
+				wantHeard(t, r, run.role, run.heard...)
 			})
 		})
 	}
+}
+
+func TestCase_K9_TheRoleWasHeldBefore(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t, reviewer)
+		r.svc.treat = func(q request, n int) *treatment {
+			if q.Verb == native.RoleCallVerbClaim && n == 2 {
+				return &treatment{delay: 5 * time.Minute, loseAnswer: true}
+			}
+			return nil
+		}
+		r.start(t)
+		after(20 * time.Minute)
+		pushReconnect(r)
+		after(30 * time.Second)
+		tenureCount(t, r, native.RoleCallVerbClaim, reviewer, 3)
+		first := r.svc.leaseOf(reviewer).epoch
+		r.Release(reviewer)
+		after(10 * time.Minute)
+		l := r.svc.leaseOf(reviewer)
+		if l.epoch <= first || !l.free {
+			t.Errorf("the lease is %+v, want the late one after %d, and free", l, first)
+		}
+		tenureReleased(t, r, reviewer, first, l.epoch)
+		wantHeard(t, r, reviewer, nativeclient.WordHeld)
+	})
 }
 
 func TestCase_K10_TheRightsChangeBeforeTheAnswer(t *testing.T) {
@@ -1768,8 +1801,8 @@ func TestOneReadAnswersEachReasonForIt(t *testing.T) {
 		r.svc.with(func() { r.svc.treat = nil })
 		pushReconnect(r)
 		after(3 * time.Second)
-		if n := len(r.svc.sent(native.RoleCallVerbRead, planner)) - reads; n > 1 {
-			t.Errorf("%d reads went out on the new connection, want one at most", n)
+		if n := len(r.svc.sent(native.RoleCallVerbRead, planner)) - reads; n != 1 {
+			t.Errorf("%d reads went out on the new connection, want one", n)
 		}
 	})
 }
@@ -1802,5 +1835,141 @@ func TestAnOpenReadOutlivesTheConnectionAndIsEnough(t *testing.T) {
 		if n := len(r.svc.sent(native.RoleCallVerbRead, planner)) - before; n != 1 {
 			t.Errorf("%d reads went out once they are answered, want one", n)
 		}
+	})
+}
+
+func TestCase_K16(t *testing.T) {
+	t.Parallel()
+	for _, blind := range []bool{false, true} {
+		t.Run(fmt.Sprintf("the claim by force names no epoch %t", blind), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				r := newRig(t)
+				var other uint64
+				if !blind {
+					other = r.svc.take(reviewer)
+				}
+				r.svc.treat = func(q request, _ int) *treatment {
+					if q.Verb == native.RoleCallVerbClaim && q.claim.Mode == native.RoleClaimModeHard {
+						return &treatment{loseRequest: true}
+					}
+					return nil
+				}
+				r.start(t)
+				after(time.Second)
+				tenureClaim(t, r, reviewer, true)
+				after(time.Second)
+				if blind {
+					other = r.svc.take(reviewer)
+				}
+				r.Release(reviewer)
+				tenureClaim(t, r, reviewer, false)
+				after(2 * time.Minute)
+				claims := r.svc.sent(native.RoleCallVerbClaim, reviewer)
+				if len(claims) != 2 || (claims[0].claim.IfEpoch == nil) != blind || claims[1].claim.Mode != native.RoleClaimModeSoft {
+					t.Errorf("the claims are %+v, want one by force and then a soft one", claims)
+				}
+				tenureOthers(t, r, reviewer, other)
+				tenureLostTo(t, r, reviewer, otherSession)
+				wantHeard(t, r, reviewer, nativeclient.WordLost)
+			})
+		})
+	}
+}
+
+func TestCase_K17(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t, reviewer)
+		hostAnswers(r, func(*given) *nativeclient.Answer { return nil })
+		r.svc.store(reviewer, "one")
+		r.svc.treat = func(q request, n int) *treatment {
+			if q.Verb != native.RoleCallVerbRead || n > 1 {
+				return nil
+			}
+			l := r.svc.leases[reviewer]
+			return &treatment{delay: 4 * time.Second, answer: leaseAnswer(native.RoleLeaseRead{Result: native.LeaseResultLease, Holder: l.holder(), HolderEpoch: l.epoch})}
+		}
+		r.start(t)
+		after(90*time.Second + lag)
+		tenureCount(t, r, native.RoleCallVerbRead, reviewer, 1)
+		r.svc.take(reviewer)
+		r.host.answer(r.host.open(reviewer)[0], nativeclient.Handled)
+		after(time.Second)
+		r.svc.with(func() { r.svc.leases[reviewer].free = true })
+		after(5 * time.Minute)
+		wantHeard(t, r, reviewer, nativeclient.WordHeld, nativeclient.WordLost)
+		tenureCount(t, r, native.RoleCallVerbClaim, reviewer, 1)
+	})
+}
+
+func TestCase_K9_AnOutageCoversTheEndOfTheLooks(t *testing.T) {
+	t.Parallel()
+	for _, unavailable := range []bool{false, true} {
+		t.Run(fmt.Sprintf("the look after it is answered unavailable %t", unavailable), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				back := time.Now().Add(12*time.Minute + 30*time.Second)
+				r := newRig(t, reviewer)
+				r.svc.treat = func(q request, n int) *treatment {
+					switch {
+					case q.Verb == native.RoleCallVerbClaim && n == 1:
+						return &treatment{delay: 10 * time.Minute}
+					case unavailable && q.Verb == native.RoleCallVerbRead && q.At.After(back) && q.At.Before(back.Add(2*time.Minute)):
+						return &treatment{answer: unavailable1m(q.Verb)}
+					}
+					return nil
+				}
+				r.start(t)
+				after(10 * time.Second)
+				first := r.svc.leaseOf(reviewer).epoch
+				r.Release(reviewer)
+				after(9*time.Minute + 40*time.Second)
+				r.svc.lose(errors.New("the server is not there"))
+				after(time.Until(back))
+				r.svc.with(func() { r.svc.refuse = nil })
+				after(10 * time.Minute)
+				l := r.svc.leaseOf(reviewer)
+				if l.epoch <= first || !l.free {
+					t.Errorf("the lease is %+v, want the late one after %d, and free", l, first)
+				}
+				tenureReleased(t, r, reviewer, first, l.epoch)
+				looks := len(r.svc.sent(native.RoleCallVerbRead, reviewer))
+				after(10 * time.Minute)
+				tenureCount(t, r, native.RoleCallVerbRead, reviewer, looks)
+			})
+		})
+	}
+}
+
+func unavailable1m(verb string) []byte { return unavailable(verb, time.Minute) }
+
+func TestCase_K11_TheConnectionBreaksBeforeTheClaimGoesAgain(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t, reviewer)
+		r.svc.treat = func(q request, n int) *treatment {
+			if q.Verb == native.RoleCallVerbClaim && n == 1 {
+				return &treatment{delay: 7 * time.Second, loseAnswer: true}
+			}
+			return nil
+		}
+		r.start(t)
+		after(2 * time.Second)
+		r.Release(reviewer)
+		after(time.Second)
+		broken := time.Now()
+		pushReconnect(r)
+		after(time.Second)
+		beats := r.svc.sent(native.HeartbeatVerb, nativeclient.Role{})
+		tenureCount(t, r, native.RoleCallVerbRead, reviewer, 1)
+		if look := r.svc.nth(native.RoleCallVerbRead, reviewer, 1); look.At.Before(broken) || look.At.Sub(beats[len(beats)-1].At) > lag {
+			t.Errorf("the look goes at %v and the new connection's heartbeat at %v, want them together", look.At, beats[len(beats)-1].At)
+		}
+		after(3 * time.Minute)
+		l := r.svc.leaseOf(reviewer)
+		if !l.free {
+			t.Errorf("the lease is %+v, want it free", l)
+		}
+		tenureReleased(t, r, reviewer, l.epoch)
+		tenureCount(t, r, native.RoleCallVerbClaim, reviewer, 1)
 	})
 }

@@ -807,6 +807,15 @@ func TestNATSTwoContextsOfOneSessionHearOnlyTheirOwn(t *testing.T) {
 //go:linkname liveCommit github.com/sjawhar/envoy/internal/buildversion.commit
 var liveCommit string
 
+func TestNATSASilentServerIsGivenUpWithinAMinute(t *testing.T) {
+	t.Parallel()
+	r := newLiveRig(t, "")
+	_, conn := liveDialled(t, r.config(t))
+	if o := conn.Opts; o.PingInterval != 20*time.Second || o.MaxPingsOut != 2 {
+		t.Errorf("a ping goes every %s and %d may be open, want one every 20s and 2", o.PingInterval, o.MaxPingsOut)
+	}
+}
+
 //nolint:paralleltest // it sets the commit that the whole process names as its build
 func TestNATSNamesTheConnectionByTheHostAndTheBuild(t *testing.T) {
 	before := liveCommit

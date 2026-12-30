@@ -909,19 +909,20 @@ func TestCase_P5_OneKindOfCallStandsStill(t *testing.T) {
 	for _, run := range []struct {
 		name, verb, level string
 		how               treatment
-		changed           bool
+		changed, others   bool
 	}{
-		{"no answer to catchup", catchup, "ERROR", treatment{loseRequest: true}, false},
-		{"no answer to receipt", receipt, "ERROR", treatment{loseRequest: true}, false},
-		{"a pause for catchup", catchup, "WARN", treatment{answer: unavailable(catchup, 10*time.Minute)}, false},
-		{"a pause for catchup, and the rights change", catchup, "WARN", treatment{answer: unavailable(catchup, 10*time.Minute)}, true},
+		{"no answer to catchup", catchup, "ERROR", treatment{loseRequest: true}, false, false},
+		{"no answer to receipt", receipt, "ERROR", treatment{loseRequest: true}, false, false},
+		{"no answer to one receipt among others", receipt, "ERROR", treatment{loseRequest: true}, false, true},
+		{"a pause for catchup", catchup, "WARN", treatment{answer: unavailable(catchup, 10*time.Minute)}, false, false},
+		{"a pause for catchup, and the rights change", catchup, "WARN", treatment{answer: unavailable(catchup, 10*time.Minute)}, true, false},
 	} {
 		t.Run(run.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				r := newRig(t, reviewer)
-				r.svc.store(reviewer, "one")
+				one := r.svc.store(reviewer, "one")
 				r.svc.treat = func(q request, _ int) *treatment {
-					if q.Verb == run.verb {
+					if q.Verb == run.verb && (!run.others || q.Copy == one) {
 						return &run.how
 					}
 					return nil
@@ -929,6 +930,14 @@ func TestCase_P5_OneKindOfCallStandsStill(t *testing.T) {
 				r.start(t)
 				after(time.Second)
 				first := r.svc.sent(run.verb, reviewer)[0].At
+				if run.others {
+					go func() {
+						for range 9 {
+							time.Sleep(50 * time.Second)
+							r.svc.store(reviewer, "another")
+						}
+					}()
+				}
 				if run.changed {
 					r.SetRights(rights("other"))
 				}
@@ -1046,6 +1055,52 @@ func TestNewRightsAreNoMoveOfARoleThatStandsStill(t *testing.T) {
 	})
 }
 
+func TestCase_P16_TheHostPutsOffAMessageOfAnEarlierPage(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		const half, looksAt = 100, 10
+		r := newRig(t, reviewer)
+		r.config.Rights = rights("narrow")
+		r.svc.pageLooksAt = looksAt
+		hidden := func() {
+			for range half {
+				id := r.svc.store(reviewer, "hidden")
+				r.svc.with(func() {
+					for _, m := range r.svc.mail[reviewer] {
+						m.hidden = m.hidden || m.copy.Copy == id
+					}
+				})
+			}
+		}
+		hidden()
+		r.svc.store(reviewer, "in the middle")
+		hidden()
+		r.svc.store(reviewer, "at the end")
+		hostAnswers(r, func(*given) *nativeclient.Answer { return new(nativeclient.NotNow) })
+		r.svc.pushEachMinute(t.Context(), reviewer)
+		r.start(t)
+		after(150 * time.Second)
+		if texts := r.host.texts(reviewer); len(texts) < 2 || slices.Contains(texts, "at the end") {
+			t.Fatalf("the host got %q, want the message in the middle again and again", texts)
+		}
+		hostAnswers(r, func(*given) *nativeclient.Answer { return new(nativeclient.Handled) })
+		after(10 * time.Second)
+		if texts := r.host.texts(reviewer); texts[len(texts)-1] != "at the end" {
+			t.Fatalf("the host got %q, want the last message at the end", texts)
+		}
+		pages := 0
+		for i, q := range r.svc.sent(native.RoleCallVerbCatchup, reviewer) {
+			if q.After == 0 && i > 0 {
+				break
+			}
+			pages++
+		}
+		if pages < 2*half/looksAt {
+			t.Errorf("the first read was left after %d pages, want all %d", pages, 2*half/looksAt)
+		}
+	})
+}
+
 func TestCase_P16(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
@@ -1081,6 +1136,10 @@ func TestCase_P16(t *testing.T) {
 			}
 			scans[len(scans)-1]++
 		}
+		reads := r.svc.sent(native.RoleCallVerbCatchup, reviewer)
+		if len(scans) > 1 {
+			pushWithin(t, "the read for the pushes follows the last page after", reads[scans[0]].At.Sub(reads[scans[0]-1].At), 2*time.Second-lag, 2*time.Second+lag)
+		}
 		if len(scans) < 4 {
 			t.Fatalf("the mailbox was read %d times from the first copy in 20 minutes, want once for the pushes during each read", len(scans))
 		}
@@ -1095,18 +1154,23 @@ func TestCase_P16(t *testing.T) {
 func TestCase_P14(t *testing.T) {
 	t.Parallel()
 	for _, run := range []struct {
-		name string
-		dial func(context.Context, nativeclient.Events) (nativeclient.Connection, error)
+		name   string
+		stands time.Duration
+		dial   func(context.Context, nativeclient.Events) (nativeclient.Connection, error)
 	}{
-		{"each attempt is refused", func(context.Context, nativeclient.Events) (nativeclient.Connection, error) {
+		{"each attempt is refused", 0, func(context.Context, nativeclient.Events) (nativeclient.Connection, error) {
 			return nil, errors.New("connection refused")
 		}},
-		{"each attempt hangs", func(ctx context.Context, _ nativeclient.Events) (nativeclient.Connection, error) {
+		{"each attempt hangs", 0, func(ctx context.Context, _ nativeclient.Events) (nativeclient.Connection, error) {
 			<-ctx.Done()
 			return nil, ctx.Err()
 		}},
-		{"each connection is dropped", func(_ context.Context, events nativeclient.Events) (nativeclient.Connection, error) {
+		{"each connection is dropped", 0, func(_ context.Context, events nativeclient.Events) (nativeclient.Connection, error) {
 			events.Lost(errors.New("the server closed the connection"))
+			return droppedConnection{}, nil
+		}},
+		{"each connection is dropped after nine seconds", 9 * time.Second, func(_ context.Context, events nativeclient.Events) (nativeclient.Connection, error) {
+			time.AfterFunc(9*time.Second, func() { events.Lost(errors.New("the server closed the connection")) })
 			return droppedConnection{}, nil
 		}},
 	} {
@@ -1152,7 +1216,7 @@ func TestCase_P14(t *testing.T) {
 					}
 					pushWithin(t, fmt.Sprintf("attempt %d takes", i+1), a.ended.Sub(a.begun), 0, 20*time.Second)
 					if i > 0 {
-						pauses = append(pauses, a.begun.Sub(attempts[i-1].ended))
+						pauses = append(pauses, a.begun.Sub(attempts[i-1].ended)-run.stands)
 						pushWithin(t, fmt.Sprintf("the pause before attempt %d", i+1), pauses[i-1], time.Second, 30*time.Second)
 					}
 				}
@@ -1412,4 +1476,65 @@ func pushLogged(t *testing.T, r *rig, level, field string, bytes int) {
 	if len(lines) != 1 || len(r.logs.lines(level)) != 1 || !strings.Contains(lines[0], want) {
 		t.Errorf("the log warns with %q, want one line of the level %s with %s", lines, level, want)
 	}
+}
+
+func TestCase_P5_TheConnectionBreaksEachMinute(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t, reviewer)
+		silent := true
+		r.svc.treat = func(q request, _ int) *treatment {
+			if silent && q.Verb == native.RoleCallVerbCatchup {
+				return &treatment{loseRequest: true}
+			}
+			return nil
+		}
+		r.svc.store(reviewer, "one")
+		r.start(t)
+		for range 20 {
+			after(time.Minute)
+			r.svc.lose(nil)
+		}
+		first := r.svc.nth(native.RoleCallVerbCatchup, reviewer, 1).At
+		wantHeard(t, r, reviewer, nativeclient.WordHeld, nativeclient.WordStill)
+		if still := wordsOf(r, reviewer, nativeclient.WordStill); len(still) == 1 {
+			pushWithin(t, "the role is said to stand still after", still[0].At.Sub(first), 2*time.Minute, 2*time.Minute+time.Second)
+			pushWithin(t, "it is said to stand still from the first read on", still[0].Since.Sub(first), 0, 0)
+		}
+		if lines := r.logs.lines("ERROR"); len(lines) != 1 || !strings.Contains(lines[0], native.RoleCallVerbCatchup) {
+			t.Errorf("the errors are %q, want one that names the read", lines)
+		}
+		r.svc.with(func() { silent = false })
+		after(time.Minute)
+		wantTexts(t, r, reviewer, "one")
+		wantHeard(t, r, reviewer, nativeclient.WordHeld, nativeclient.WordStill, nativeclient.WordMoves)
+	})
+}
+
+func TestCase_P14_AnIdleSessionLosesItsConnection(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		roles := []nativeclient.Role{reviewer, tester}
+		r := newRig(t, roles...)
+		r.start(t)
+		after(time.Minute)
+		lost := time.Now()
+		r.svc.lose(errors.New("the server is not there"))
+		after(10 * time.Minute)
+		for _, role := range roles {
+			wantHeard(t, r, role, nativeclient.WordHeld, nativeclient.WordStill)
+			if still := wordsOf(r, role, nativeclient.WordStill); len(still) == 1 {
+				pushWithin(t, role.String()+" is said to stand still from the loss on", still[0].Since.Sub(lost), 0, lag)
+				pushWithin(t, role.String()+" is said to stand still after", still[0].At.Sub(lost), 2*time.Minute, 2*time.Minute+time.Second)
+			}
+		}
+		if lines := r.logs.lines("ERROR"); len(lines) != len(roles) {
+			t.Errorf("the errors are %q, want one for each role", lines)
+		}
+		r.svc.with(func() { r.svc.refuse = nil })
+		after(time.Minute)
+		for _, role := range roles {
+			wantHeard(t, r, role, nativeclient.WordHeld, nativeclient.WordStill, nativeclient.WordMoves)
+		}
+	})
 }
