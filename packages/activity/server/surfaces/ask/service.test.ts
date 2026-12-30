@@ -184,7 +184,6 @@ processRowWithSetup(
         answer(at(apiRoutes.timelineSummary, selection))
       );
       expect([preview.status, timeline.status, events]).toEqual([200, 200, ["store read starts"]]);
-      expect((await answer(at(apiRoutes.askStatus, `id=${id}`))).body.status).toBe("reading");
 
       events.push("cancel sent");
       const cancelled = await answer(at(apiRoutes.askCancel, `id=${id}`), {
@@ -195,6 +194,7 @@ processRowWithSetup(
       await settled("the store read hangs up after the cancel", hungUp);
       expect(events).toEqual(["store read starts", "cancel sent", "store read hung up"]);
       await until("the question's process stops", () => askProcesses().length === 0);
+      expect((await answer(at(apiRoutes.askStatus, `id=${id}`))).body.status).toBe("cancelled");
     } finally {
       await stop();
     }
