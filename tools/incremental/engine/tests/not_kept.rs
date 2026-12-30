@@ -5,7 +5,7 @@ mod common;
 
 use common::*;
 use incremental::drive::{End, drive};
-use incremental::message::{Answer, Asked, Complete, Ended, Full, Given, Part, Question, Unit, Verdict, Why};
+use incremental::message::{Answer, Asked, Complete, Ended, Full, Given, Part, Question, Unit, Use, Verdict, Why};
 use incremental::reason::{Excluded, NotUsed};
 use incremental::store::{Store, Withdrawal};
 use incremental::world::digest;
@@ -194,7 +194,7 @@ fn a_result_that_is_withdrawn_while_those_after_it_are_given_out() {
         });
         let mut engine = scratch.engine(&mut plugin);
         engine.hold(&[unit("a"), unit("b")]).unwrap();
-        let given = engine.give_all(&["a", "b"]).unwrap();
+        let given = engine.give_all(&[("a", Use::PutBack), ("b", Use::PutBack)]).unwrap();
         other.join().unwrap();
         for (name, (given, _)) in ["a", "b"].iter().zip(given) {
             let is_given = matches!(given, Ok(None));

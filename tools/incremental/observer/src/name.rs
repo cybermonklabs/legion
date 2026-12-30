@@ -53,6 +53,13 @@ pub struct Swapped {
     pub is_only_younger: bool,
 }
 
+impl Place {
+    /// Whether a link in `/proc` is on the way.
+    pub fn goes_by_proc(&self) -> bool {
+        self.by.iter().any(|at| at.starts_with(b"/proc/"))
+    }
+}
+
 /// The one text of each directory that was seen.
 #[derive(Default)]
 pub struct Names {
