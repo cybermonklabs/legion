@@ -1454,6 +1454,38 @@ for (const type of CARD_TYPES) {
   }
 }
 
+for (const width of [1440, 390]) {
+  // SLOW(>=2s): one decision seeded, its document's read refused through the client's own retries, then read again.
+  test(`a decision at ${width} px whose document cannot be read says so with Retry and keeps its options and box, and Retry draws the document`, async ({
+    page,
+  }) => {
+    const seeded = await seedType("decision");
+    const refusedRead = "**/api/v1/artifacts/*";
+    await page.route(refusedRead, (route) =>
+      route.fulfill({
+        body: JSON.stringify({
+          code: "DOC_SERVICE_UNAVAILABLE",
+          error: "document service is unavailable",
+        }),
+        contentType: "application/json",
+        status: 500,
+      })
+    );
+    const card = await openType(page, width, seeded);
+    const failure = card.getByRole("alert").filter({ hasText: "Could not open the document." });
+    const retry = failure.getByRole("button", { name: "Retry" });
+    await expect(retry).toBeVisible({ timeout: 30_000 });
+    await card.getByText("One hour", { exact: true }).click();
+    await expect(card.getByRole("radio", { name: "One hour" })).toBeChecked();
+
+    await page.unroute(refusedRead);
+    await retry.click();
+    await expect(card.locator(`[data-block-id="${BLOCK}"]`)).toBeVisible();
+    await expect(failure).toHaveCount(0);
+    await expect(card.getByRole("radio", { name: "One hour" })).toBeChecked();
+  });
+}
+
 const SENT = "Noted: the mirror keeps the lease.";
 
 async function countScrollWrites(page: Page): Promise<void> {
