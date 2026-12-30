@@ -608,6 +608,25 @@ func (r *restartRig) endsAndReturnsUnderItsDelete(t *testing.T, beforeRepair fun
 
 func (r *restartRig) pruneLate() { r.relays.looks.prune(r.fake.Now().Add(24 * time.Hour)) }
 
+func (r *restartRig) forgetsTheEnded(t *testing.T) {
+	t.Helper()
+	r.awaitEnded(t)
+	r.pruneLate()
+	if r.relays.looks.remembers(landedCreateSession) {
+		t.Fatal("the plant did not take: the listener still remembers the ended session")
+	}
+}
+
+func (r *restartRig) deleteReadsNothing(t *testing.T) {
+	t.Helper()
+	consumers := r.deps.consumers.consumers
+	consumers.SetInfoFault(func(string) error { return errors.New("the consumer was not read") })
+	defer consumers.SetInfoFault(nil)
+	if done := r.deps.consumers.tryDelete(testwait.Context(t), r.deps, landedCreateSession, nil); done != consumerFailed {
+		t.Fatalf("the plant did not take: the delete whose read of the consumer failed ended %v", done)
+	}
+}
+
 func (r *restartRig) losesTheLease(t *testing.T) {
 	t.Helper()
 	r.relays.setOwned(false)
@@ -1075,6 +1094,19 @@ func restartRows() []restartRow {
 			r.replacedElsewhere(t)
 			r.ends(t)
 			r.vanishes(t)
+			r.deletes(t)
+		}},
+		{name: "a replacement before the session's end is missed where the delete comes once the listener has forgotten the session", window: windowSessionEnd, play: func(t *testing.T, r *restartRig) {
+			r.replacedElsewhere(t)
+			r.ends(t)
+			r.forgetsTheEnded(t)
+			r.deletes(t)
+		}},
+		{name: "a replacement before the session's end is missed where each delete until the listener forgets the session fails before it reads the consumer", window: windowSessionEnd, play: func(t *testing.T, r *restartRig) {
+			r.replacedElsewhere(t)
+			r.ends(t)
+			r.deleteReadsNothing(t)
+			r.forgetsTheEnded(t)
 			r.deletes(t)
 		}},
 		{name: "a replacement across the session's end and return is missed", window: windowSessionEnd, play: func(t *testing.T, r *restartRig) {

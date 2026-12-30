@@ -90,11 +90,11 @@ func (p *outcomesProof) registerAt(t *testing.T, l *listenertest.Listener, id, e
 	p.beat.register(t, id, l.Port, body)
 }
 
-func (p *outcomesProof) session(t *testing.T, id string, rule listenertest.Rule) (*listenertest.StandIn, uint64) {
+func (p *outcomesProof) session(t *testing.T, id string, rule listenertest.Rule, topics ...string) (*listenertest.StandIn, uint64) {
 	t.Helper()
 	stand := listenertest.StartStandIn(p.t, testnats.Connect(p.t, p.uri), id, rule)
 	hold := p.a.Control.Arm(t, barrierRelayAfterRestartBeforePull, listenertest.Selector{SessionID: id})
-	body := consumerRegistration(id, "epoch-1")
+	body := consumerRegistration(id, "epoch-1", topics...)
 	p.beat.register(t, id, p.a.Port, body)
 	p.a.Control.AwaitReached(t, 0, hold)
 	start := awaitLogRecords(t, p.a, relayEventStart, map[string]any{"session_id": id}, 1)[0]
@@ -150,6 +150,47 @@ func (p *outcomesProof) delta(t *testing.T, l *listenertest.Listener, before, wa
 			t.Errorf("listener port %d: %s grew by %g, want %g", l.Port, key, got, want[key])
 		}
 	}
+	requireALineForEachCount(t, l)
+}
+
+func deliveryLineCounts(l *listenertest.Listener) outcomeCounts {
+	counts := outcomeCounts{}
+	for line := range strings.Lines(l.Output.String()) {
+		var entry struct {
+			Event, Outcome, Reason string
+			Messages               float64
+		}
+		if !strings.Contains(line, `"envoy.delivery"`) || json.Unmarshal([]byte(line), &entry) != nil || entry.Event != "envoy.delivery" {
+			continue
+		}
+		n := max(entry.Messages, 1)
+		counts[outcomeSeries(entry.Outcome)] += n
+		if entry.Reason != "" {
+			counts[expirySeries(entry.Reason)] += n
+		}
+	}
+	return counts
+}
+
+func requireALineForEachCount(t *testing.T, l *listenertest.Listener) {
+	t.Helper()
+	var series []string
+	for _, value := range deliveryOutcomeValues {
+		series = append(series, outcomeSeries(value))
+	}
+	for _, value := range deliveryExpiryReasons {
+		series = append(series, expirySeries(value))
+	}
+	testwait.Until(t, fmt.Sprintf("listener port %d's envoy.delivery lines to name each outcome it counted since its start, once", l.Port), func() (string, bool) {
+		counted, lines := outcomeSnapshot(t, l), deliveryLineCounts(l)
+		var differ []string
+		for _, key := range series {
+			if counted[key] != lines[key] {
+				differ = append(differ, fmt.Sprintf("%s is %g and its lines name %g", key, counted[key], lines[key]))
+			}
+		}
+		return strings.Join(differ, "; "), len(differ) == 0
+	})
 }
 
 func (p *outcomesProof) received(t *testing.T, l *listenertest.Listener, before outcomeCounts, stand *listenertest.StandIn) int {
@@ -348,6 +389,27 @@ func (p *outcomesProof) replacement(t *testing.T) {
 		t.Errorf("replacement and reconnect ended the relay: %v", ends)
 	}
 	p.beat.set(id, p.a.Port, reconnected)
+}
+
+func (p *outcomesProof) roleAndTopic(t *testing.T) {
+	const id, role, topic = "ses_outcomes_routes", "outcomes-routes", "notifications.github.acme.outcomes.push.main"
+	stand, _ := p.session(t, id, listenertest.Done, topic)
+	p.post(t, "/v1/roles/set", map[string]string{"session_id": id, "role": role}, http.StatusOK)
+	for _, message := range []struct {
+		text  string
+		store func(text string)
+	}{
+		{"one message on a topic the session follows", func(text string) { storeFor(t, p.publisher, topic, text) }},
+		{"one message to a role the session holds", func(text string) {
+			p.post(t, "/v1/messages/publish", map[string]string{"topic": contracts.RoleTopicPrefix + role, "source": "agent",
+				"source_session": "ses_outcomes_routes_sender", "message": text}, http.StatusOK)
+		}},
+	} {
+		before := outcomeSnapshot(t, p.a)
+		message.store(message.text)
+		p.settled(t, id, proofFrameSeq(t, nextOf(t, stand, message.text)))
+		p.delta(t, p.a, before, outcomeCounts{outcomeSeries(outcomeSent): 1, outcomeSeries(outcomeReceived): 1, outcomeSeries(outcomeDone): 1})
+	}
 }
 
 func (p *outcomesProof) nak(t *testing.T) {
@@ -1335,11 +1397,14 @@ func TestTheDeliveryOutcomesOfAListenerProcessEqualTheSessionsReceiptsOfAFrameGa
 	t.Run("O6 frame gap with a framed copy", p.frameGap)
 }
 
-// Each named step is one D12 case of a relayed frame's resend, replacement, duplicate receipt or
-// refusal, driven through the processes' own routes and barriers.
+// Each named step is one D12 case of a relayed frame's delivery on a role or a topic, resend,
+// replacement, duplicate receipt or refusal, driven through the processes' own routes and barriers.
 func TestTheDeliveryOutcomesOfAListenerProcessEqualTheSessionsReceiptsOfResentAndRefusedFrames(t *testing.T) {
 	t.Parallel()
 	p := newOutcomesProof(t, outcomesListenerBinary(t), outcomesRecordAge)
+	if !t.Run("O0 one message on a topic and one to a role", p.roleAndTopic) {
+		return
+	}
 	if !t.Run("O1 delivery one resend after a pause", p.pauseResend) {
 		return
 	}
