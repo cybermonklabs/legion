@@ -2649,7 +2649,7 @@ function heldSilenceCuts(): HeldCuts {
 function bufferedDispatch(options: {
   readonly readMs: number;
   readonly stopAt?: number;
-  readonly ask: "report" | "404" | "fail" | "hang";
+  readonly ask: "report" | "duplicate" | "404" | "fail" | "hang";
 }) {
   interface Attempt {
     readonly key: string | undefined;
@@ -2677,12 +2677,20 @@ function bufferedDispatch(options: {
       const key = decodeURIComponent(ask[1] ?? "");
       const newest = attempts.filter((attempt) => attempt.key === key).at(-1);
       const reading =
-        options.ask === "report" && newest?.answeredAt === undefined ? newest : undefined;
+        (options.ask === "report" || options.ask === "duplicate") &&
+        newest?.answeredAt === undefined
+          ? newest
+          : undefined;
       const received = reading === undefined ? undefined : read(reading);
       asked.push({ key, headers, at: performance.now(), signal: init?.signal, received });
       if (options.ask === "fail") throw new TypeError("fetch failed");
       if (options.ask === "hang") return hang(init?.signal);
       if (reading === undefined) return refusal(404, "KEY_NOT_RECEIVING", "not receiving");
+      if (options.ask === "duplicate") {
+        return new Response(`{"received":0,"received":${received},"length":${reading.length}}`, {
+          headers: { "Content-Type": "application/json" },
+        });
+      }
       return json({ received, length: reading.length });
     }
     const length = (await new Response(init?.body).arrayBuffer()).byteLength;
@@ -2789,11 +2797,12 @@ describe("DispatchClient's uploads asking Dispatch how much of the body it has r
 
   for (const [ask, how] of [
     ["404", "answered 404"],
+    ["duplicate", "answered with a repeated count"],
     ["fail", "failed in transport"],
     ["hang", "never answered"],
   ] as const) {
     test(`an upload whose ask is ${how} is cut off with no count from Dispatch`, async () => {
-      const dispatch = bufferedDispatch({ readMs: 60_000, ask });
+      const dispatch = bufferedDispatch({ readMs: ask === "duplicate" ? 5_250 : 60_000, ask });
 
       const error = await send(dispatch.fetchImpl);
 

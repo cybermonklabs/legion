@@ -513,7 +513,7 @@ function isJson(response: Response): boolean {
   );
 }
 
-function jsonHoldsCredential(payload: unknown, credentials: ReadonlySet<string>): boolean {
+function jsonHoldsCredential(payload: unknown, credentials: Iterable<string>): boolean {
   const pending: unknown[] = [payload];
   while (pending.length > 0) {
     const value = pending.pop();
@@ -991,7 +991,9 @@ interface WriteAnswer {
 
 type ParsedJson = { readonly value: unknown } | undefined;
 
-class DuplicateJsonKeyError extends Error {}
+class DuplicateJsonKeyError extends Error {
+  override readonly name = "DuplicateJsonKeyError";
+}
 
 function firstDuplicateJsonKey(text: string): string | undefined {
   const objects: Set<string>[] = [];
@@ -1018,7 +1020,12 @@ function firstDuplicateJsonKey(text: string): string | undefined {
   return undefined;
 }
 
-function parsedJson(response: Response, text: string, credentials: Iterable<string>): ParsedJson {
+function parsedJson(
+  response: Response,
+  text: string,
+  credentials: Iterable<string>,
+  options: { readonly unkeyedWrite?: boolean; readonly checkCredentialEcho?: boolean } = {}
+): ParsedJson {
   if (text === "" || !isJson(response)) return undefined;
   let value: unknown;
   try {
@@ -1026,12 +1033,23 @@ function parsedJson(response: Response, text: string, credentials: Iterable<stri
   } catch {
     return undefined;
   }
+  if (
+    options.checkCredentialEcho &&
+    text.includes("\\") &&
+    jsonHoldsCredential(value, credentials)
+  ) {
+    throw new DispatchCredentialEchoError(response.status);
+  }
   const duplicate = firstDuplicateJsonKey(text);
   if (duplicate !== undefined) {
     const key = excerpt(JSON.stringify(duplicate).replaceAll("<", "\\u003c"), [...credentials]);
-    throw new DuplicateJsonKeyError(
+    const error = new DuplicateJsonKeyError(
       `Dispatch answered HTTP ${response.status} with duplicate JSON key ${key}.`
     );
+    if (options.unkeyedWrite && (response.ok || mayHaveReachedServer(response.status))) {
+      throw new DispatchWriteUnsettledError(error, 1, undefined);
+    }
+    throw error;
   }
   return { value };
 }
@@ -1091,6 +1109,7 @@ function waitsOut(method: string, status: number, code: string | undefined): boo
 async function refusalToWaitOut(
   method: string,
   response: Response,
+  unkeyedWrite: boolean,
   credentials: Iterable<string>
 ): Promise<DispatchRefusal | undefined> {
   const { status } = response;
@@ -1099,7 +1118,7 @@ async function refusalToWaitOut(
     .clone()
     .text()
     .catch(() => "");
-  const refusal = refusalIn(parsedJson(response, text, credentials));
+  const refusal = refusalIn(parsedJson(response, text, credentials, { unkeyedWrite }));
   return refusal !== undefined && waitsOut(method, status, refusal.code) ? refusal : undefined;
 }
 
@@ -3662,11 +3681,11 @@ export class DispatchClient {
     }
     if (!isAttachment(response.headers) && isJson(response)) {
       const text = new TextDecoder().decode(bytes);
-      const json = parsedJson(response, text, credentials);
+      const json = parsedJson(response, text, credentials, {
+        unkeyedWrite: writes,
+        checkCredentialEcho: true,
+      });
       if (json !== undefined) {
-        if (text.includes("\\") && jsonHoldsCredential(json.value, credentials)) {
-          throw new DispatchCredentialEchoError(response.status);
-        }
         return {
           status: response.status,
           payload: this.#payloadOf(method, url, { response, text, json }, writes),
@@ -3703,7 +3722,7 @@ export class DispatchClient {
         sent = await once();
       }
       const { answer } = sent;
-      const refusal = await refusalToWaitOut(method, answer, this.#sent.with(this.token));
+      const refusal = await refusalToWaitOut(method, answer, writes, this.#sent.with(this.token));
       if (refusal === undefined) {
         current = { answer, presentations };
         break;
@@ -4286,8 +4305,10 @@ export class DispatchClient {
         await response.body?.cancel();
         return undefined;
       }
-      const answer = (await response.json()) as RequestKeyReceived;
-      return answer.received;
+      const receipt = parsedJson(response, await response.text(), [])?.value as
+        | RequestKeyReceived
+        | undefined;
+      return receipt?.received;
     } catch {
       return undefined;
     }
@@ -4448,7 +4469,11 @@ export class DispatchClient {
     return this.#payloadOf<T>(
       method,
       url,
-      { response, text, json: parsedJson(response, text, this.#sent.with(this.token)) },
+      {
+        response,
+        text,
+        json: parsedJson(response, text, this.#sent.with(this.token), { unkeyedWrite: writes }),
+      },
       writes
     );
   }

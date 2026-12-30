@@ -154,6 +154,17 @@ function stubDispatch(
             headers: { "Content-Type": "application/json" },
           });
         }
+        case "/api/v1/duplicate-write":
+          return new Response('{"kind":"user","kind":"agent"}', {
+            status: Number(url.searchParams.get("status")),
+            headers: { "Content-Type": "application/json" },
+          });
+        case "/api/v1/duplicate-escaped-proof": {
+          const proof = JSON.stringify(request.headers.get("DPoP")).replace("e", "\\u0065");
+          return new Response(`{"proof":${proof},"kind":"user","kind":"agent"}`, {
+            headers: { "Content-Type": "application/json" },
+          });
+        }
         case "/api/v1/empty":
           return new Response("", { headers: { "Content-Type": "application/json" } });
         case "/api/v1/accepted":
@@ -346,6 +357,38 @@ describe("a request", () => {
     expect(ran.code).toBe(1);
     expect(ran.stdout.includes(proof)).toBe(false);
     expect(ran.stdout).toContain("duplicate JSON key");
+  });
+
+  test.each([200, 500, 503])(
+    "warns that a write may have taken effect after HTTP %i with a duplicate JSON key",
+    async (status) => {
+      const broker = stubBroker(300);
+      const server = stubDispatch();
+      const ran = await dispatch(
+        ["api", "--method", "POST", "--path", `/api/v1/duplicate-write?status=${status}`],
+        sessionEnvironment(broker.url, server.url, tempDir())
+      );
+
+      expect(ran.code, ran.stdout).toBe(1);
+      expect(ran.stdout).toContain('duplicate JSON key "kind"');
+      expect(ran.stdout).toContain("it may or may not have taken effect");
+      expect(server.sent).toHaveLength(1);
+    }
+  );
+
+  test("reports an escaped credential before a duplicate JSON key in the same response", async () => {
+    const broker = stubBroker(300);
+    const server = stubDispatch();
+    const ran = await dispatch(
+      ["api", "--path", "/api/v1/duplicate-escaped-proof"],
+      sessionEnvironment(broker.url, server.url, tempDir())
+    );
+    const proof = server.sent[0]?.headers.get("DPoP") ?? "";
+
+    expect(proof.startsWith("e")).toBe(true);
+    expect(ran.code).toBe(1);
+    expect(ran.stdout.includes(proof)).toBe(false);
+    expect(ran.stdout).toStartWith("CREDENTIAL_ECHOED:");
   });
 
   test.each([
