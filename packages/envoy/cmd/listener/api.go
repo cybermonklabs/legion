@@ -1089,7 +1089,7 @@ func refuseDispatchPost(w http.ResponseWriter, r *http.Request, d *listenerDeps,
 	return true
 }
 
-var publisherLanes = []string{bus.DispatchTopicPrefix, contracts.GithubTopicPrefix, contracts.CITopicPrefix, contracts.GithubRateTopicPrefix, bus.ListTopicPrefix, native.ProgramTopicPrefix, bus.RefusedMessageEndSubjectPrefix}
+var publisherLanes = []string{bus.DispatchTopicPrefix, contracts.GithubTopicPrefix, contracts.CITopicPrefix, contracts.GithubRateTopicPrefix, native.SessionListPrefix, native.ProgramTopicPrefix, bus.RefusedMessageEndSubjectPrefix}
 
 func publisherSourceRefusal(source string) string {
 	source = strings.TrimSpace(source)

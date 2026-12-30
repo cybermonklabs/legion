@@ -29,7 +29,7 @@ func TestTheIntrospectionRouteAnswersTheStoredPathOnlyWhereItIsAsked(t *testing.
 			if l.Session == "session-unread" {
 				return sessionpath.Standing{}, errors.New("the table of the paths cannot be read")
 			}
-			return sessionpath.Standing{Path: "native", Problem: sessionpath.ProgramTooOld}, nil
+			return sessionpath.Standing{Path: "native", Place: new(int64(1)), Problem: sessionpath.ProgramTooOld}, nil
 		}}
 	}))
 	expires := time.Now().Add(time.Hour).Truncate(time.Second)
@@ -77,7 +77,7 @@ func TestTheIntrospectionRouteAnswersTheStoredPathOnlyWhereItIsAsked(t *testing.
 		{name: "without the question", session: "session-plain"},
 		{name: "with a question that this broker does not know", session: "session-later", asks: "example-later-question"},
 		{name: "with the question", session: "session-asked", asks: "stored", questions: 1,
-			path: `,"envoy_stored_path":"native","envoy_path_problem":"program_too_old","envoy_path_install":"` + install + `"`},
+			path: `,"envoy_stored_path":"native","envoy_stored_path_place":1,"envoy_path_problem":"program_too_old","envoy_path_install":"` + install + `"`},
 		{name: "with the question about a path that cannot be read", session: "session-unread", asks: "stored", questions: 1,
 			path: `,"envoy_stored_path":"unknown","envoy_path_problem":"try_again"`},
 	} {
