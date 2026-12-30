@@ -53,6 +53,27 @@ class ReleaseWorkflowStatesTest(ReleaseWorkflowTestCase):
 
 
 class ReleaseWorkflowFailuresTest(ReleaseWorkflowTestCase):
+    def test_rollback_refusal_withholds_applyable_daemon_images(self):
+        for event in ("push", "workflow_dispatch"):
+            with self.subTest(event=event):
+                world = self.world(f"rollback-{event}")
+                run = WorkflowRun(event, world, event=event,
+                                  source_commit=world.base_sha if event == "workflow_dispatch" else None,
+                                  rollback_refused=True)
+                selected = world.base_sha if event == "workflow_dispatch" else world.source_sha
+                reserved = "" if event == "workflow_dispatch" else "legion-v11.2.3"
+                self.assertEqual(run.ledger("daemon-rollback"), [("daemon-rollback", "10.1.2", selected, reserved)])
+                self.assertNotIn("worker-oci", run.artifacts)
+                self.assertNotIn("legion-dist-oci", run.artifacts)
+                self.assertEqual(run.job_results["daemon_rollback"]["result"], "failure")
+
+    def test_rollback_check_failure_withholds_daemon_release_and_distribution_image(self):
+        name = "incompatible-migration"
+        run = WorkflowRun(name, self.world(name),
+                          rollback_refused=True)
+        self.assertEqual(run.job_results["legion_build"]["result"], "skipped")
+        run.assert_published(*PLUGIN_GROUPS, *ENVOY_GROUPS, "infra", "nats", "postgres")
+
     def test_failed_build_scan_attestation_or_digest_withholds_only_dependents(self):
         rest = (*ENVOY_GROUPS, "infra", "nats", "postgres")
         without_infra = (*PLUGIN_GROUPS, "worker", *LEGION_GROUPS, *ENVOY_GROUPS)
