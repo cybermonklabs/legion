@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -551,6 +552,7 @@ func TestTheWordCountsHoldThroughTheWorkerAndTheWalk(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
 	database := openTestStore(t)
+	facts.LoadHandWrittenRows(t, database.Pool)
 	fixture := seedSearchItems(t, database)
 	seedSearchItemsIssue(t, database, 2, "The second issue")
 	seedSearchItemsIssue(t, database, 3, "The third issue")

@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 type threadTypeSeed struct {
@@ -33,7 +34,7 @@ func seedThreadTypes(t *testing.T) threadTypeSeed {
 	f.SeedAskWithReaderThread(t, reviewed.Key, seed.approval)
 
 	seed.decision = f.CreateAsk(t, "bob", "v1").ID
-	apitest.SeedExec(t, f.Database, "attach the ask to an ask block",
+	facts.ExecItems(t, f.Database.Pool,
 		`update asks set block_id = 'ask-1', block_artifact_id = $2 where id = $1`,
 		seed.decision, reviewed.PrimaryArtifactID)
 	f.SeedAskWithReaderThread(t, f.Issue, seed.decision)

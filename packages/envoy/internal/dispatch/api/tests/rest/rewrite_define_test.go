@@ -1687,7 +1687,7 @@ func TestARewriteThatWaitedOutAnAnswerStartsNoRun(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := holder.Exec(ctx, `update asks set state = 'answered', answer = $2 where id = $1`, id, answer); err != nil {
+	if _, err := holder.Exec(ctx, `select by_hand.settle($1, 'answered', $2)`, id, answer); err != nil {
 		t.Fatalf("answer the ask: %v", err)
 	}
 	if err := holder.Commit(ctx); err != nil {
