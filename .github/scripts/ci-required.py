@@ -57,6 +57,10 @@ DISPATCH_API = DISPATCH + '/api'
 CENSUS = DISPATCH_API + '/tests/issues'
 CENSUS_INPUTS = DISPATCH_API + '/testdata/issue_key_census_inputs.txt'
 FENCE = DISPATCH + '/legion/fencemodel'
+GUIDE_TEST = 'bun_test_semantic_line_breaks_guides'
+FENCE_TEST = 'formal_model_dispatch_fence'
+CENSUS_TEST = 'issue_key_census_test'
+RELATED_TESTS = {f'//scripts:{GUIDE_TEST}', f'//{FENCE}:{FENCE_TEST}', f'//{CENSUS}:{CENSUS_TEST}'}
 FENCE_INPUTS = {FENCE, 'tests/models', *(DISPATCH + '/' + name for name in (
     'legion', 'api', 'api/apicode', 'api/core', 'store', 'processes',
 ))}
@@ -122,7 +126,7 @@ def changed_inputs(base, head):
                 sys.exit(f'Cannot query package {package!r} safely')
             packages.add(package)
             if is_guide(path, package):
-                script_tests.add('bun_test_semantic_line_breaks_guides')
+                script_tests.add(GUIDE_TEST)
         if module := next((parent for parent in parents if parent in VETS), None):
             modules.add(module)
         if path in ('go.mod', 'go.sum') and root_module(paths):
@@ -168,9 +172,9 @@ def related_targets(changed, definitions, script_tests, census):
     if script_tests:
         targets['scripts'] = script_tests
     if changed & FENCE_INPUTS:
-        targets[FENCE] = {'formal_model_dispatch_fence'}
-    if census_wanted(changed, census):
-        targets[CENSUS] = {'issue_key_census_test'}
+        targets[FENCE] = {FENCE_TEST}
+    if census:
+        targets[CENSUS] = {CENSUS_TEST}
     for package in targets.keys() & definitions.keys():
         if definitions[package] not in ('100644', '100755'):
             sys.exit(f'No regular BUILD file for related package {package!r}')
@@ -358,11 +362,13 @@ def select(base, head, mode='required'):
     gazelle = mode == 'required' and (build_changed or gazelle_changed(base, head))
     if mode == 'required':
         changed = before | packages
-        census = census_inputs(base)
+        census = census_wanted(changed, census_inputs(base))
         old_related = related_targets(changed, old_tree, script_tests, census)
         gone = sorted(label for label in old_related if label[2:].partition(':')[0] not in new_tree)
         if gone:
             sys.exit(f'The change removes the package of {", ".join(gone)}')
+        if census and CENSUS not in new_tree:
+            sys.exit(f'No BUILD file for test package {CENSUS!r}')
         related = related_targets(changed, new_tree, script_tests, census)
         previous = base_tests(base, before, old_related, gazelle)
     guard = None
@@ -373,7 +379,7 @@ def select(base, head, mode='required'):
         print(f'Changed package: //{package}', file=sys.stderr)
     if mode == 'required':
         check_demotions(previous - labels, new_tree.keys())
-        unlisted = related - labels - DEMOTION_EXCEPTIONS
+        unlisted = (related | (previous & RELATED_TESTS)) - labels - DEMOTION_EXCEPTIONS
         if unlisted:
             sys.exit(f'Bazel lists no small nonmanual test at {", ".join(sorted(unlisted))}')
         vet_native_modules(native, paths, status_pipe)

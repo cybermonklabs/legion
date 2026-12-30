@@ -337,10 +337,12 @@ class RequiredTest(RequiredFixture):
             self.results('source file //scripts:BUILD\nbun_test rule //scripts:other', path=path)
         result = self.select(changed, root, fails=True)
         self.assertIn(f'Bazel lists no small nonmanual test at {target}', result.stderr)
+        self.git('worktree', 'remove', '--force', str(self.root / 'base'))
         self.write('CONTRIBUTING.md', 'changed again')
         (self.root / 'scripts/BUILD').unlink()
         removed = self.commit()
-        self.assertIn(target, self.select(removed, root, fails=True).stderr)
+        self.comparison(root)
+        self.assertIn(f'The change removes the package of {target}', self.select(removed, root, fails=True).stderr)
 
     def test_rename_deletion_and_root(self):
         (self.root / 'pkg/old').rename(self.root / 'scripts/new\n-file')
@@ -458,14 +460,16 @@ go_test rule //{root}/store:store_test
         root = 'packages/envoy/internal/dispatch'
         model = root + '/legion/fencemodel'
         target = f'//{model}:formal_model_dispatch_fence'
-        for package in (root + '/api/core', model):
+        for package in (root + '/api/core', model, root + '/api/tests/issues'):
             self.write(package + '/BUILD.bazel')
         self.base = self.commit()
         self.write(root + '/api/core/legion_fence.go')
         head = self.commit()
         rows = f'''source file //{root}/api/core:BUILD.bazel
 source file //{model}:BUILD.bazel
+source file //{root}/api/tests/issues:BUILD.bazel
 service_test rule {target}
+go_test rule //{root}/api/tests/issues:issue_key_census_test
 '''
         self.comparison(rows)
         self.assertIn(target, self.select(head, rows).stdout.splitlines())
@@ -498,6 +502,7 @@ service_test rule {target}
             f'{api}/apitest/testserver/routes_v2_tour_fixtures.go': True,
             **dict.fromkeys(sorted(listed), True),
             f'{census}/issue_key_census_test.go': True,
+            f'{api}/tests/parts.bzl': True,
             f'{api}/tests/rest/actor_wire_test.go': False,
             'packages/envoy/internal/dispatch/processes/run.go': False,
             'packages/envoy/cmd/listener/main.go': False,
@@ -591,6 +596,44 @@ service_test rule {target}
         head = self.commit()
         self.comparison('')
         self.assertNotIn(target, self.select(head).stdout.splitlines())
+
+    def test_a_change_that_selects_the_census_fails_without_its_package(self):
+        api = 'packages/envoy/internal/dispatch/api'
+        self.write(api + '/BUILD.bazel')
+        self.query_bazel({api: [['go_test', 'own_test', []]]})
+        self.base = self.commit()
+        self.write(api + '/route.go', 'changed')
+        head = self.commit()
+        self.comparison('')
+        result = self.select(head, fails=True)
+        self.assertIn(f"No BUILD file for test package '{api}/tests/issues'", result.stderr)
+
+    def test_a_fence_model_that_bazel_does_not_list_fails_the_selection(self):
+        fence = 'packages/envoy/internal/dispatch/legion/fencemodel'
+        target = f'//{fence}:formal_model_dispatch_fence'
+        for package in (fence, 'tests/models'):
+            self.write(package + '/BUILD.bazel')
+        self.query_bazel({fence: [['sh_test', 'other_test', []]], 'tests/models': [['sh_test', 'model_test', []]]})
+        self.base = self.commit()
+        self.write('tests/models/manifest.json', 'changed')
+        head = self.commit()
+        self.comparison('')
+        result = self.select(head, fails=True)
+        self.assertIn(f'Bazel lists no small nonmanual test at {target}', result.stderr)
+
+    def test_a_scripts_change_that_drops_the_guide_test_fails(self):
+        target = '//scripts:bun_test_semantic_line_breaks_guides'
+        listed = f'source file //scripts:BUILD\nbun_test rule {target}\nbun_test rule //scripts:other'
+        dropped = 'source file //scripts:BUILD\nbun_test rule //scripts:other'
+        self.write('scripts/tool.sh')
+        self.base = self.commit()
+        self.write('scripts/tool.sh', 'changed')
+        head = self.commit()
+        self.comparison(listed)
+        self.assertIn(target, self.select(head, listed).stdout.splitlines())
+        self.results(dropped, path='present')
+        result = self.select(head, dropped, fails=True)
+        self.assertIn(f'Bazel lists no small nonmanual test at {target}', result.stderr)
 
     def test_shared_model_config_selects_the_fence_model_and_rejects_its_demotion(self):
         fence = 'packages/envoy/internal/dispatch/legion/fencemodel'
