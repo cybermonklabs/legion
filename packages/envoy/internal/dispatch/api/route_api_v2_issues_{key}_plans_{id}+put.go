@@ -39,15 +39,18 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"version 0. The first write sets the generation. An unchanged body " +
 			"answers the plan and writes nothing. The write records the plan under the given id. " +
 			"Task-form plans give each task a role instead of steps. They may give task placement and attests, a plan_group, " +
-			"and archives for removed work. While no task holds the plan, only the issue's proven daemon can select this form. " +
-			"Once a task holds it, only its current holder can: the holding team's proven daemon, relaying the current " +
-			"plan_attempt and architect_session, or that architect's own proven session in the holding team's project. " +
+			"and archives for removed work. While no task holds the plan, only the issue's proven daemon can select this form, " +
+			"and Dispatch refuses any other writer with 403 STEP_WRITER. Once a task holds it, only its current holder can: the " +
+			"holding team's proven daemon, relaying the current plan_attempt and architect_session, or that architect's own proven " +
+			"session in the holding team's project, while the holding team's issue is an active Legion issue with a proven current " +
+			"architect. Dispatch refuses any other writer of a task-form plan or a text edit with 403 RUN_REPORT_FORBIDDEN, and a " +
+			"write whose plan_attempt or holder is no longer current with 409 RUN_REPORT_CONFLICT. " +
 			"A positional plan cannot replace the selected task workflow (400 PLAN_INPUT). " +
 			"If dependencies changed during selection, read them again (409 RUN_REPORT_CONFLICT). " +
 			"For a positional record, an authorized Legion daemon must use a broker token with legion-status that proves " +
 			"its session. A daemon from another project must use a token that also names its own project. " +
-			"Dispatch refuses unauthorized writers and credentials without the required session proof with " +
-			"403 STEP_WRITER, even when the plan is unchanged. The project setting proven_sessions does not " +
+			"Dispatch refuses any other writer of a positional record, including one whose credential lacks the required " +
+			"session proof, with 403 STEP_WRITER, even when the plan is unchanged. The project setting proven_sessions does not " +
 			"change this requirement. " + planEventText + " Answers 200 the plan " +
 			"as it stands after the write, artifact_id " +
 			"and version null for a default plan. A value outside its form, a need or an attester that names no task " +

@@ -21,15 +21,17 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		"where place starts at 1. An empty list means none; an omitted needs or attesters list reads back as null. " +
 		"A newer version replaces the plan; a write of the same version can fill missing attesters and block identities without overwriting held values. " +
 		"A default plan counts as version 0. The first write sets the generation. An unchanged write appends nothing. " +
-		"A plan that lists tasks gives each task a role instead of steps. While no task holds the plan, only the issue's proven daemon selects it. " +
-		"Once a task holds it, only its current holder can: the holding team's proven daemon, relaying the current plan_attempt " +
-		"and architect_session, or that architect's own proven session in the holding team's project. " +
+		"A plan that lists tasks gives each task a role instead of steps. While no task holds the plan, only the issue's proven daemon selects it, " +
+		"and Dispatch refuses any other writer with 403 STEP_WRITER. Once a task holds it, only its current holder can: the holding team's " +
+		"proven daemon, relaying the current plan_attempt and architect_session, or that architect's own proven session in the holding " +
+		"team's project, while the holding team's issue is an active Legion issue with a proven current architect. " +
 		"It may name the plan group, task placement and attestations, and archives for removed work. " +
 		"A plan that lists steps cannot replace the selected task plan. A dependency graph that changed during selection must be read again. " +
 		"For a plan that lists steps, the actor must be session legion-daemon:<PROJECT> of the issue's project, or a broker-proven session legion-daemon:<P> " +
 		"of another project with legion-status. An authorized Legion daemon must use a broker token with legion-status that proves its session. " +
 		"A daemon from another project must use a token that also names its own project. " +
-		"Dispatch refuses unauthorized writers and credentials without the required session proof with 403 STEP_WRITER, even when the plan is unchanged. " +
+		"Dispatch refuses any other writer of a plan that lists steps, including one whose credential lacks the required session proof, " +
+		"with 403 STEP_WRITER, even when the plan is unchanged. " +
 		"The project setting proven_sessions does not change this requirement. " +
 		planEventText + " Returns the stored plan with 200. " +
 		"Invalid fields, unknown needs or attesters, duplicate attesters and attester places below 1 return 400 PLAN_INPUT. " +
