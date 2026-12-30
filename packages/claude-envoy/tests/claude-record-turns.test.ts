@@ -11,6 +11,7 @@ import { MOVED_BTW_REFUSAL, MOVED_COMMAND_REFUSAL } from "@legion/pi-shared/disp
 import { CLAUDE_STOP_NOT_KNOWN } from "@legion/pi-shared/stop-told"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import { until } from "@legion/test-fixtures/wait"
+import type { ModCallResults } from "../hooks/mod-protocol"
 import { type ClaudeHostRecords, createClaudeHostRecords } from "../src/claude-host-records"
 import {
   type ClaudeRecordRuntime,
@@ -1863,23 +1864,58 @@ function sideQuestionsOn(
   })
 }
 
-test.each([
+type ForkEnd = Error | ModCallResults["model.fork"]
+
+const FORK_ENDS: readonly {
+  readonly how: string
+  readonly reason: string
+  readonly end: (reason: string) => ForkEnd
+  readonly isInternal: boolean
+  readonly isLogged: boolean
+}[] = [
   {
-    error: new ModRequestLateError("the mod did not answer model.fork within 600000 ms"),
     how: "that Claude Code left open past its limit tells its person no internal error",
+    reason: "the mod did not answer model.fork within 600000 ms",
+    end: (reason) => new ModRequestLateError(reason),
     isInternal: true,
+    isLogged: true,
   },
   {
-    error: new ModRequestUnansweredError("the mod link closed before the mod answered"),
     how: "that the end of the link cut off tells its person that reason",
+    reason: "the mod link closed before the mod answered",
+    end: (reason) => new ModRequestUnansweredError(reason),
     isInternal: false,
+    isLogged: false,
   },
-] as const)("a side question $how", async ({ error, isInternal }) => {
+  {
+    how: "that comes before the session's first answer tells its person no code word",
+    reason: "nothing-to-fork",
+    end: (reason) => ({ isAnswered: false, reason }),
+    isInternal: true,
+    isLogged: false,
+  },
+  {
+    how: "that Claude Code refuses otherwise tells its person that reason",
+    reason: "empty-reply",
+    end: (reason) => ({ isAnswered: false, reason }),
+    isInternal: false,
+    isLogged: false,
+  },
+]
+
+test.each(FORK_ENDS)("a side question $how", async ({ reason, end, isInternal, isLogged }) => {
   const f = await fixture("what blocks it?", { mode: "btw" })
   const warned: string[] = []
   const told: DeliveryReplyArgs[] = []
   const { fork } = modSession({
-    link: { connected: () => true, request: () => Promise.reject(error) },
+    link: {
+      connected: () => true,
+      async request() {
+        const ended = end(reason)
+        if (ended instanceof Error) throw ended
+        return ended as never
+      },
+    },
     warn: (line) => {
       warned.push(line)
     },
@@ -1892,8 +1928,8 @@ test.each([
   })
   await delivery.enqueue({ subject, raw: f.raw }, openDelivery)
   expect(told).toHaveLength(1)
-  expect(told[0]?.error?.includes(error.message)).toBe(!isInternal)
-  expect(warned).toEqual(isInternal ? [expect.stringContaining(error.message)] : [])
+  expect(told[0]?.error?.includes(reason)).toBe(!isInternal)
+  expect(warned).toEqual(isLogged ? [expect.stringContaining(reason)] : [])
 })
 
 test.each([...HOSTS])(

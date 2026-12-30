@@ -372,6 +372,7 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   A comparison of a row with a message's words leaves the line out (`spokenWords` in `src/taken-lines.ts`), because Claude Code can still hold the copy without it.
 - Claude Code answers no side question while a hook still checks a prompt.
   So one that passes the limit of `model.fork` can have waited, or its answer took that long: its asker reads that no answer came and may ask again, and the log has the link's own reason.
+  Claude Code refuses one with the word `nothing-to-fork` where the session has answered nothing since it was opened, and its asker reads that in plain words.
 - With host records, a side question that comes while the session takes no messages, or that comes again after its process ended, is not asked.
   It shows as a card, unless Dispatch shows an answer to it.
   Where Dispatch cannot say, the question waits.

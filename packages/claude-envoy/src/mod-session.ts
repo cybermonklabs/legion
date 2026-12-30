@@ -59,6 +59,9 @@ const FORK_TIMEOUT_MS = FORK_TIMEOUT_MINUTES * 60 * 1_000
 
 const SIDE_QUESTION_UNANSWERED = `This side question got no answer within ${FORK_TIMEOUT_MINUTES} minutes. Claude Code may still have been checking another message, or it was still working on the answer. Ask it again if you still need it.`
 
+const SIDE_QUESTION_TOO_EARLY =
+  "This side question did not run: this session has not answered anything since it was opened. Send it as a message, or ask again after the next answer."
+
 const COMMAND_OUTPUT_MS = 2_000
 
 const COMMAND_ECHO_MS = 1_000
@@ -671,7 +674,10 @@ export function modSession(options: ModSessionOptions): ModSession {
           warn(`a side question got no answer — ${messageFor(error)}`)
           throw new Error(SIDE_QUESTION_UNANSWERED, { cause: error })
         })
-      if (!result.isAnswered) throw new Error(result.reason)
+      if (!result.isAnswered) {
+        const isTooEarly = result.reason === "nothing-to-fork"
+        throw new Error(isTooEarly ? SIDE_QUESTION_TOO_EARLY : result.reason)
+      }
       return result.text
     },
     async setModel(model) {
