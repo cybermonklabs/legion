@@ -1,15 +1,19 @@
 import { describe, expect, setSystemTime, test } from "bun:test";
 import { decideDelivery, effectTime, type HandledIdentity } from "./identity";
 import { createDeliveryCoordinator } from "./record-delivery";
-import type {
-  Binding,
-  ConfirmedHostRecords,
-  ConfirmedOutcome,
-  HostRead,
-  HostRecord,
-  RowReference,
+import {
+  type Binding,
+  type ConfirmedHostRecords,
+  type ConfirmedOutcome,
+  type HostRead,
+  type HostRecord,
+  projectRecords,
+  type RowReference,
 } from "./records";
+import { missingSince, type NativeSessionPayload, replacedChain } from "./records-native";
+import { optional } from "./records-test-fixtures";
 import { HELD_SUMMARY, REPEAT_CASES } from "./repeat-cases";
+import { savedFollows } from "./saved-follows";
 
 export type RecordsConformanceHarness = {
   readonly binding: Binding;
@@ -24,6 +28,9 @@ export type RecordsConformanceHarness = {
   rebind(): Promise<void>;
   close(): Promise<void>;
 };
+export type EntryRecordsConformanceHarness = RecordsConformanceHarness & {
+  copyRecords(records: readonly HostRecord[]): Promise<void>;
+};
 export type FileRecordsConformanceHarness = RecordsConformanceHarness & {
   appendTornTail(fragment: string): Promise<void>;
   killMutationOwner(fragment: string): Promise<void>;
@@ -33,7 +40,7 @@ export type RecordsConformanceFactory =
       readonly name: string;
       readonly implementation: "deterministic-test-store" | "real-adapter";
       readonly family: "entries";
-      create(): Promise<RecordsConformanceHarness>;
+      create(): Promise<EntryRecordsConformanceHarness>;
     }
   | {
       readonly name: string;
@@ -55,9 +62,16 @@ export const RECORDS_CONFORMANCE_CASES = [
   "complete corruption",
   "mandatory unsupported",
   "admission ordering",
+  "native news across a restart",
+  "the list's number exactly as saved",
+  "library changes before the host's own",
+  "missing mail after a kill",
+  "native news whole or not at all",
+  "records that a fork copied",
   "torn tail predecessors",
   "two appenders",
   "killed mutation owner",
+  "torn native news",
 ] as const;
 export type RecordsConformanceCoverage = {
   readonly name: string;
@@ -358,6 +372,254 @@ export function recordsConformance(factory: RecordsConformanceFactory): RecordsC
       firstEffect.resolve({ kind: "passed-over", shown: false, reason: "first" });
       await Promise.all([first.effect, second.effect]);
     });
+    const numbered = {
+      topics: ["notifications.team.deploys"],
+      at: { logId: "log-a", listSeq: "9007199254740993" },
+    };
+    const follow = (id: string, topic: string) => ({ id, topic, kind: "follow" as const });
+    const followedBefore = (id: string, topic: string) => ({
+      ...follow(id, topic),
+      wasFollowed: true as const,
+    });
+    const follows = { operation: "replace", topics: numbered.topics } as const;
+    const older = {
+      session: "older",
+      path: "native",
+      connectedAt: 1,
+      lastHandledStoredAt: 4,
+      oldestOpenStoredAt: 2,
+      listConfirmedAt: 3,
+    } as const;
+    register("native news across a restart", async (harness) => {
+      const { binding } = harness;
+      const ended = { id: "ended", topic: "notifications.team.deploys", kind: "unfollow" } as const;
+      const wanted = ["notifications.team.z", "notifications.team.a"];
+      const waiting = followedBefore("z", "notifications.team.z");
+      const again = follow("b", "notifications.team.a");
+      const asked = optional(binding, "asked", "native-session", {
+        wholeList: "asked",
+        changes: [waiting, follow("a", "notifications.team.a"), ended],
+        replaces: [older],
+        connectedAt: 3,
+      });
+      const answered = optional(binding, "answered", "follow-change", {
+        operation: "replace",
+        topics: wanted,
+        unfollowed: numbered.topics,
+        native: {
+          changes: [again],
+          answered: ["a"],
+          list: numbered,
+          pathChangeSaved: "move-7_a.b",
+          replaced: [{ session: "older", answer: "later" }],
+          projectRecord: "a value that only the library reads",
+          notices: [{ id: "lost:INFRA:4", text: "This session can no longer see project INFRA." }],
+          repeats: ["message-a"],
+        },
+      });
+      const { row } = await harness.show(identity(binding), true);
+      const effect = value(await (await harness.open()).confirmRow(binding, row));
+      const gap = (gapId: string) =>
+        optional(binding, gapId, "gap", { gapId, effect, detail: "a loss" });
+      for (const news of [asked, answered, gap("first"), gap("second")])
+        expect((await (await harness.open()).append(binding, [news])).kind).toBe("committed");
+      const view = value(await (await harness.open()).read(binding));
+      expect(savedFollows(view).state).toEqual({ topics: wanted, unfollowed: numbered.topics });
+      const { native } = view;
+      expect([...native.changes.values()]).toEqual([waiting, ended, again]);
+      expect(native.list).toEqual(numbered);
+      expect(native).toMatchObject({
+        wholeListAsked: true,
+        pathChangeSaved: "move-7_a.b",
+        connectedAt: 3,
+        projectRecord: "a value that only the library reads",
+        replaced: [{ ...older, answer: { answer: "later" } }],
+      });
+      expect([...native.notices.keys()]).toEqual(["lost:INFRA:4"]);
+      expect(native.messageIds).toEqual(new Set(["message-a"]));
+      const over = optional(binding, "over", "native-session", { wholeList: "over" });
+      expect((await (await harness.open()).append(binding, [over])).kind).toBe("committed");
+      const later = value(await (await harness.open()).read(binding));
+      expect(later.native.wholeListAsked).toBe(false);
+    });
+    register("the list's number exactly as saved", async (harness) => {
+      const { binding } = harness;
+      const later = {
+        ...numbered,
+        at: { ...numbered.at, laterNumber: 0, laterText: "kept" },
+      };
+      for (const [index, list] of [later, numbered].entries()) {
+        const saved = optional(binding, `list-${index}`, "native-session", { list });
+        expect((await (await harness.open()).append(binding, [saved])).kind).toBe("committed");
+        const { native } = value(await (await harness.open()).read(binding));
+        expect(native.list).toStrictEqual(list);
+      }
+    });
+    register("library changes before the host's own", async (harness) => {
+      const { binding } = harness;
+      const topic = "notifications.team.later";
+      const ended = { id: "ended", topic, kind: "unfollow" } as const;
+      const made = follow("made-for-the-list", topic);
+      const newer = follow("newer", "notifications.team.a");
+      const list = (id: string) =>
+        optional(binding, id, "follow-change", {
+          ...follows,
+          unfollowed: [topic],
+          native: { list: numbered, libraryChanges: [made] },
+        });
+      const openAfter = async (...saved: readonly HostRecord[]) => {
+        for (const news of saved)
+          expect((await (await harness.open()).append(binding, [news])).kind).toBe("committed");
+        const { native } = value(await (await harness.open()).read(binding));
+        expect(native.list).toEqual(numbered);
+        return [...native.changes.values()];
+      };
+      const own = optional(binding, "own", "native-session", { changes: [ended] });
+      expect(await openAfter(own, list("list"))).toEqual([made, ended]);
+      const later = optional(binding, "later", "native-session", { changes: [newer] });
+      expect(await openAfter(later, list("list-again"))).toEqual([made, ended, newer]);
+      const answered = optional(binding, "answered", "native-session", {
+        answered: [made.id, ended.id],
+      });
+      expect(await openAfter(answered)).toEqual([newer]);
+      for (const field of ["changes", "libraryChanges"] as const) {
+        const ids = [`${field}-waiting`, `${field}-repeated`];
+        const marked = ids.map((id) => followedBefore(id, topic));
+        const wishes = optional(binding, `${field}-wishes`, "native-session", { changes: marked });
+        expect(await openAfter(wishes)).toEqual([newer, ...marked]);
+        const told = ids.map((id) => follow(id, topic));
+        const taken = optional(binding, `${field}-taken`, "follow-change", {
+          ...follows,
+          native: {
+            list: numbered,
+            ...(field === "changes" ? { changes: told } : { libraryChanges: told }),
+          },
+        });
+        expect(await openAfter(taken)).toEqual([newer, ...told]);
+        const over = optional(binding, `${field}-over`, "native-session", { answered: ids });
+        expect(await openAfter(over)).toEqual([newer]);
+      }
+    });
+    register("missing mail after a kill", async (harness) => {
+      const { binding } = harness;
+      const minute = 60_000;
+      const handled = (
+        id: string,
+        times: {
+          readonly logStoredAt?: number;
+          readonly oldestOpenStoredAt?: number;
+          readonly listConfirmedAt?: number;
+        },
+        to: Binding = binding
+      ) =>
+        optional(to, id, "completion", {
+          identity: { sessionId: to.sessionId, source: "dispatch", eventId: id },
+          confirmation: "confirmed",
+          outcome: { kind: "passed-over", shown: false, reason: "late" },
+          ...times,
+        });
+      const ended = (sessionId: string, opening: NativeSessionPayload) => {
+        const own = { sessionId, journalId: sessionId };
+        const opened = optional(own, "opened", "native-session", { ...opening, list: numbered });
+        const role = handled("role", { listConfirmedAt: 3 * minute }, own);
+        return replacedChain(value(projectRecords(own, [opened, role])), "native");
+      };
+      const unsure = ended("unsure", { connectedAt: minute, connectedAtUnsure: true });
+      const replaces = ended("sure", { connectedAt: 2 * minute, replaces: unsure });
+      const earlier = [
+        { since: 2 * minute, orEarlier: false },
+        { since: minute, orEarlier: true },
+      ];
+      const missingSinceAfter = async (saved: HostRecord) => {
+        expect((await (await harness.open()).append(binding, [saved])).kind).toBe("committed");
+        const view = value(await (await harness.open()).read(binding));
+        expect(view.native.connectedAtUnsure).toBe(true);
+        const since = missingSince(view.native);
+        expect(replacedChain(view, "native").map(missingSince)).toEqual([since, ...earlier]);
+        return since;
+      };
+      const opened = optional(binding, "opened", "native-session", {
+        connectedAt: 10 * minute,
+        connectedAtUnsure: true,
+        replaces,
+      });
+      expect((await (await harness.open()).append(binding, [opened])).kind).toBe("committed");
+      const { native } = value(await (await harness.open()).read(binding));
+      expect(missingSince(native)).toEqual({ since: 10 * minute, orEarlier: true });
+      const listed = optional(binding, "listed", "native-session", { list: numbered });
+      expect(await missingSinceAfter(listed)).toEqual({ since: 10 * minute, orEarlier: true });
+      const role = handled("role", { listConfirmedAt: 12 * minute });
+      expect(await missingSinceAfter(role)).toEqual({ since: 10 * minute, orEarlier: true });
+      const newer = handled("newer", {
+        logStoredAt: 30 * minute,
+        oldestOpenStoredAt: 20 * minute,
+        listConfirmedAt: 40 * minute,
+      });
+      expect(await missingSinceAfter(newer)).toEqual({ since: 15 * minute, orEarlier: false });
+      const older = handled("older", { logStoredAt: 20 * minute });
+      expect(await missingSinceAfter(older)).toEqual({ since: 25 * minute, orEarlier: false });
+      const direct = handled("direct", { logStoredAt: 51 * minute });
+      expect(await missingSinceAfter(direct)).toEqual({ since: 35 * minute, orEarlier: false });
+      const confirmed = handled("confirmed", {
+        logStoredAt: 52 * minute,
+        listConfirmedAt: 60 * minute,
+      });
+      expect(await missingSinceAfter(confirmed)).toEqual({ since: 47 * minute, orEarlier: false });
+      const again = optional(binding, "again", "native-session", { connectedAt: 70 * minute });
+      expect(await missingSinceAfter(again)).toEqual({ since: 47 * minute, orEarlier: false });
+    });
+    register("native news whole or not at all", async (harness) => {
+      const { binding } = harness;
+      const saved = optional(binding, "saved", "native-session", { list: numbered });
+      expect((await (await harness.open()).append(binding, [saved])).kind).toBe("committed");
+      const half = {
+        ...optional(binding, "half", "follow-change", follows),
+        payload: {
+          ...follows,
+          native: {
+            changes: [follow("a", "notifications.team.a")],
+            list: { topics: [], at: { logId: "log-b" } },
+          },
+        },
+      } as unknown as HostRecord;
+      expect((await (await harness.open()).append(binding, [half])).kind).toBe("unavailable");
+      const view = value(await (await harness.open()).read(binding));
+      expect(savedFollows(view).state).toBeUndefined();
+      const { native } = view;
+      expect(native.list).toEqual(numbered);
+      expect(native.changes.size).toBe(0);
+    });
+    if (factory.family === "entries") {
+      const name = "records that a fork copied";
+      reached.push(name);
+      test(name, async () => {
+        const harness = await factory.create();
+        try {
+          const { binding } = harness;
+          const first = { sessionId: "forked-from", journalId: "journal-of-the-first" };
+          await harness.copyRecords([
+            optional(first, "copied-list", "follow-change", {
+              ...follows,
+              native: {
+                changes: [follow("a", "notifications.team.a")],
+                list: numbered,
+                projectRecord: "a value of the first session",
+                notices: [{ id: "word", text: "a word for the first session" }],
+              },
+            }),
+            optional(first, "copied-asked", "native-session", { wholeList: "asked" }),
+          ]);
+          const own = await (await harness.open()).append(binding, [record(binding, "own")]);
+          expect(own.kind).toBe("committed");
+          const view = value(await (await harness.open()).read(binding));
+          expect(view.completions.map(({ id }) => id)).toEqual(["own"]);
+          expect(savedFollows(view).state).toBeUndefined();
+          expect(view.native).toEqual(value(projectRecords(binding, [])).native);
+        } finally {
+          await harness.close();
+        }
+      });
+    }
     if (factory.family === "files") {
       const fileCase = (
         name: string,
@@ -411,6 +673,30 @@ export function recordsConformance(factory: RecordsConformanceFactory): RecordsC
         expect(
           value(await recovered.read(harness.binding)).completions.map((entry) => entry.id)
         ).toEqual(["before-kill", "after-kill"]);
+      });
+      fileCase("torn native news", async (harness) => {
+        const { binding } = harness;
+        const saved = optional(binding, "saved", "native-session", {
+          changes: [follow("a", "notifications.team.a")],
+        });
+        await (await harness.open()).append(binding, [saved]);
+        const takenOff = { id: "taken-off", text: "This session no longer follows team.deploys." };
+        const torn = JSON.stringify(
+          optional(binding, "torn", "follow-change", {
+            ...follows,
+            native: { answered: ["a"], list: numbered, notices: [takenOff] },
+          })
+        );
+        await harness.appendTornTail(torn.slice(0, -1));
+        const own = await (await harness.open()).append(binding, [record(binding, "after-tail")]);
+        expect(own.kind).toBe("committed");
+        const view = value(await (await harness.open()).read(binding));
+        expect(view.completions.map(({ id }) => id)).toEqual(["after-tail"]);
+        expect(savedFollows(view).state).toBeUndefined();
+        const { native } = view;
+        expect([...native.changes.keys()]).toEqual(["a"]);
+        expect(native.list).toBeUndefined();
+        expect(native.notices.size).toBe(0);
       });
     }
   });
