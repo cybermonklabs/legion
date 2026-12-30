@@ -4,13 +4,16 @@ go_library(
     name = "natscensus",
     srcs = [
         "accounts.go",
+        "accounts_monitor.go",
         "census.go",
         "readers.go",
     ],
     importpath = "github.com/sjawhar/envoy/natscensus",
     visibility = ["//visibility:public"],
     deps = [
+        "//packages/envoy/clock",
         "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/redirects",
         "//packages/envoy/natsgrant",
         "@com_github_nats_io_nats_go//:nats_go",
     ],
@@ -21,6 +24,7 @@ go_test(
     size = "small",
     srcs = [
         "accounts_live_test.go",
+        "accounts_monitor_live_test.go",
         "census_answers_test.go",
         "census_live_test.go",
         "census_test.go",

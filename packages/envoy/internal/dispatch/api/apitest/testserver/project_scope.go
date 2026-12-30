@@ -21,7 +21,7 @@ func SeedProject(t *testing.T, rig *BrokerTokenRig, key, name string) apitest.Pr
 	if created.Code != http.StatusCreated {
 		t.Fatalf("create project %s: status=%d body=%s", key, created.Code, created.Body.String())
 	}
-	issue := rig.AsPerson(t, http.MethodPost, "/api/v1/issues", map[string]any{
+	issue := rig.AsPerson(t, http.MethodPost, "/api/v2/issues", map[string]any{
 		"project": key, "title": name + " work", "spec": "# Spec\n\nA passage.",
 	})
 	if issue.Code != http.StatusCreated {
