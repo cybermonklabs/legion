@@ -126,7 +126,7 @@ func checkSignInSettingsBesideRefusedIdentity(boot bootConfig, problems *setting
 }
 
 func testDomainIssuer(boot bootConfig) bool {
-	if !boot.TestHooksEnabled || !boot.TestSignInDomainIssuer {
+	if !testSignInDomainIssuer(boot) {
 		return false
 	}
 	issuer, err := url.Parse(boot.SignInIssuer)
@@ -297,7 +297,7 @@ func requestIdentityFor(boot bootConfig, signingKey auth.SigningKeys, people aut
 	}
 	if boot.IAPAudience != "" {
 		return identity.IAPIdentity{
-			Verifier: oidc.NewIAPVerifier(boot.IAPAudience, oidc.NewKeysAt(boot.IAPKeySetURL, oidcGiveUp(boot.OIDCGiveUp))),
+			Verifier: oidc.NewIAPVerifier(boot.IAPAudience, oidc.NewKeysAt(boot.IAPKeySetURL, oidcGiveUp(boot)...)),
 			Rule:     signInRule(boot),
 			People:   people,
 			Cache:    cache,

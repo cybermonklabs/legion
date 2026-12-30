@@ -60,7 +60,7 @@ func TestPasskeyRoutesAnswerWithNoSetting(t *testing.T) {
 			}
 			process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), options)
 			process.waitHealthy(t)
-			t.Logf("%s boot started: %s", mode, process.listeningLine())
+			t.Logf("%s boot started at %s", mode, process.address())
 
 			const email = "invited@outside.example"
 			if _, err := database.Pool.Exec(testwait.Context(t), `
