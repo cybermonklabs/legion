@@ -236,7 +236,21 @@ func (r *idleWakeRig) startController(session string, reads bool) *idleRigContro
 	return c
 }
 
-func (c *idleRigController) registerWithDaemon() {
+func (r *idleWakeRig) controllerAsksForPodUpdate(session, secret string, issue idleRigIssue) {
+	r.t.Helper()
+	status, body := r.api.request(http.MethodPost, "/legion/v1/grants", api.GrantRequest{SessionID: session, Secret: secret}, false)
+	var grant api.GrantResponse
+	if err := json.Unmarshal(body, &grant); status != http.StatusOK || err != nil || grant.GrantID == "" {
+		r.t.Fatalf("mint the controller's grant = %d (%v), want 200", status, err)
+	}
+	status, body = r.api.request(http.MethodPost, "/legion/v1/issues/pod-update", api.PodUpdateRequest{GrantID: grant.GrantID, Issue: issue.key}, false)
+	var answer api.PodUpdateResponse
+	if err := json.Unmarshal(body, &answer); status != http.StatusOK || err != nil || !answer.Opened {
+		r.t.Fatalf("the controller's request for the pod of %s = %d %s (%v), want a round opened", issue.key, status, body, err)
+	}
+}
+
+func (c *idleRigController) registerWithDaemon() string {
 	c.t.Helper()
 	status, body := c.rig.api.request(http.MethodPost, "/legion/v1/controller/secret",
 		api.ControllerSecretRequest{PluginContract: api.DaemonAPIVersion()}, true)
@@ -254,6 +268,11 @@ func (c *idleRigController) registerWithDaemon() {
 	if status != http.StatusOK {
 		c.t.Fatalf("register %s as the controller = %d %s", c.session, status, body)
 	}
+	var registered api.ControllerRegisterResponse
+	if err := json.Unmarshal(body, &registered); err != nil || registered.Secret == "" {
+		c.t.Fatalf("decode the registration of the controller %s: %v", c.session, err)
+	}
+	return registered.Secret
 }
 
 func (c *idleRigController) holdRole() {

@@ -117,7 +117,7 @@ func TestAMebibyteOfNamesIsDecidedWithEachNameOnce(t *testing.T) {
 	request := httptest.NewRequest(http.MethodPost, "https://"+boundHost+"/graphql", bytes.NewReader(body))
 	app := boundGitHubApp{name: routedApp}
 	start := time.Now()
-	graphql := parseGitHubGraphQL(body)
+	graphql := graphQLCall{githubGraphQL: parseGitHubGraphQL(body)}
 	_, refusal := (&Server{gitHubAPIHost: boundHost}).bindGitHubAccount(request, boundHost, graphql, app, githubOwnerLookup{})
 	took := time.Since(start)
 	t.Logf("a %d-byte body naming %d accounts took %v to decide", len(body), accounts, took)

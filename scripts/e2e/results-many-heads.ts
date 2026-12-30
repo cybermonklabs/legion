@@ -1,6 +1,7 @@
 import { createHmac, randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { withDatabase } from "@legion/dispatch-e2e/pg-url";
 import { connect } from "nats";
 import {
   awaitDeliveryIntake,
@@ -73,7 +74,9 @@ const wordsClient = "21.104.0";
 
 const [mode, ...args] = process.argv.slice(2);
 const agentToken = process.env.RESULTS_MANY_HEADS_AGENT_TOKEN ?? "";
-const databaseUrl = process.env.RESULTS_MANY_HEADS_DATABASE_URL ?? "";
+const serverUrl = process.env.RESULTS_MANY_HEADS_DATABASE_URL ?? "";
+const database = process.env.RESULTS_MANY_HEADS_DATABASE ?? "";
+const databaseUrl = serverUrl === "" || database === "" ? "" : withDatabase(serverUrl, database);
 const workDir = process.env.RESULTS_MANY_HEADS_WORK ?? "";
 const evidenceDir = process.env.RESULTS_MANY_HEADS_EVIDENCE ?? "";
 const webhookSecret = process.env.RESULTS_MANY_HEADS_WEBHOOK_SECRET ?? "";
@@ -82,6 +85,7 @@ function usage(): never {
   process.stderr.write(
     "usage: bun results-many-heads.ts cells | released | seed <stack.json> | cell <id> <stack.json> | report\n" +
       "  seed, cell and report read RESULTS_MANY_HEADS_AGENT_TOKEN, RESULTS_MANY_HEADS_DATABASE_URL,\n" +
+      "  RESULTS_MANY_HEADS_DATABASE,\n" +
       "  RESULTS_MANY_HEADS_WORK, RESULTS_MANY_HEADS_EVIDENCE and RESULTS_MANY_HEADS_WEBHOOK_SECRET\n"
   );
   process.exit(2);
@@ -318,7 +322,8 @@ interface Provenance {
 function requireEnvironment(): void {
   const missing = Object.entries({
     RESULTS_MANY_HEADS_AGENT_TOKEN: agentToken,
-    RESULTS_MANY_HEADS_DATABASE_URL: databaseUrl,
+    RESULTS_MANY_HEADS_DATABASE: database,
+    RESULTS_MANY_HEADS_DATABASE_URL: serverUrl,
     RESULTS_MANY_HEADS_EVIDENCE: evidenceDir,
     RESULTS_MANY_HEADS_WEBHOOK_SECRET: webhookSecret,
     RESULTS_MANY_HEADS_WORK: workDir,

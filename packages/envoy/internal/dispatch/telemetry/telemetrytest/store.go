@@ -3,11 +3,9 @@ package telemetrytest
 import (
 	"cmp"
 	"context"
-	_ "embed"
 	"fmt"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -18,21 +16,9 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
-	"github.com/sjawhar/envoy/internal/eventstoreimage/helper"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testnatsstream"
-)
-
-var (
-	//go:embed clickhouse/legion.xml
-	serverConfig string
-	//go:embed clickhouse/users.xml
-	usersConfig string
-	//go:embed clickhouse/replica.xml
-	replicaConfig string
-	//go:embed clickhouse/keeper.xml
-	keeperConfig string
 )
 
 var (
@@ -55,31 +41,16 @@ func schemaGrants() []string {
 }
 
 type Options struct {
-	ClickHouseURL                           string
-	ClickHouseNative                        string
-	NATSURL                                 string
-	ReaderBinary                            string
-	ClickHouseImage, NATSImage, ReaderImage string
-	WithoutCI, KeepStore                    bool
-	NotificationLanes                       []string
-	Replicas                                int
-	ClickHouseMemory                        int64
+	ClickHouseURL        string
+	ClickHouseNative     string
+	NATSURL              string
+	ReaderBinary         string
+	WithoutCI, KeepStore bool
+	NotificationLanes    []string
+	Replicas             int
 
 	replicaNative [2]string
 	prebuilt      bool
-}
-
-const serverMemoryCap = "<max_server_memory_usage>858993459</max_server_memory_usage>"
-
-func sizedServerConfig(t testing.TB, memory int64) string {
-	t.Helper()
-	if memory == 0 {
-		return serverConfig
-	}
-	if !strings.Contains(serverConfig, serverMemoryCap) {
-		t.Fatalf("clickhouse/legion.xml holds no %s to size", serverMemoryCap)
-	}
-	return strings.Replace(serverConfig, serverMemoryCap, fmt.Sprintf("<max_server_memory_usage>%d</max_server_memory_usage>", memory*4/5), 1)
 }
 
 func EnvOptions() Options {
@@ -92,12 +63,15 @@ func EnvOptions() Options {
 		ClickHouseNative: os.Getenv("TELEMETRY_CLICKHOUSE_NATIVE"),
 		NATSURL:          os.Getenv("TELEMETRY_NATS_URL"),
 		ReaderBinary:     reader,
-		ClickHouseImage:  os.Getenv("TELEMETRY_CLICKHOUSE_IMAGE"),
-		NATSImage:        os.Getenv("TELEMETRY_NATS_IMAGE"),
-		ReaderImage:      os.Getenv("TELEMETRY_READER_IMAGE"),
 		replicaNative:    [2]string{os.Getenv("TELEMETRY_REPLICA_NATIVE_1"), os.Getenv("TELEMETRY_REPLICA_NATIVE_2")},
 		prebuilt:         os.Getenv("TELEMETRY_CLICKHOUSE_STATE") != "",
 	}
+}
+
+type Server struct {
+	Name   string
+	URL    string
+	Native string
 }
 
 type Store struct {
@@ -108,8 +82,7 @@ type Store struct {
 	durables        map[string]string
 	reader          readerSetup
 	running         *runningReader
-	id              string
-	servers         []helper.Server
+	servers         []Server
 	down            map[string]bool
 	managedReplicas bool
 
@@ -119,84 +92,38 @@ type Store struct {
 }
 
 type SharedStore struct {
-	lease   sync.Mutex
-	servers helper.StartReply
+	lease sync.Mutex
 }
 
 func (s *SharedStore) Start(t testing.TB, options Options) *Store {
 	t.Helper()
-	if options.ClickHouseMemory != 0 {
-		t.Fatal("a store of its own size (Options.ClickHouseMemory) cannot share servers: start it with telemetrytest.Start")
-	}
 	if !s.lease.TryLock() {
 		t.Fatal("the shared event store is already in use; its tests must run serially")
 	}
 	t.Cleanup(s.lease.Unlock)
-	if s.servers.ID == "" && (options.ClickHouseURL == "" || options.NATSURL == "") {
-		s.servers = startStoreContainers(t, options)
-	}
-	return startStore(t, options, s.servers)
+	return Start(t, options)
 }
 
-func (s *SharedStore) Close() error {
-	if s.servers.ID == "" {
-		return nil
-	}
-	return removeContainers(s.servers.ID)
-}
-
-func startStoreContainers(t testing.TB, options Options) helper.StartReply {
-	t.Helper()
-	args := helper.StartArgs{Kind: helper.KindStore,
-		ClickHouseImage: options.ClickHouseImage, ServerConfig: sizedServerConfig(t, options.ClickHouseMemory), UsersConfig: usersConfig,
-		ClickHouseMemory: options.ClickHouseMemory, NATSImage: options.NATSImage, NATSConfig: natsConfig}
-	if replicas := replicasOf(t, options); replicas > 1 {
-		args.Replicas, args.ReplicaConfig, args.KeeperConfig = replicas, replicaConfig, keeperConfig
-	}
-	return startContainers(t, args, "the store's servers")
-}
-
-func replicasOf(t testing.TB, options Options) int {
-	t.Helper()
-	replicas := max(options.Replicas, 1)
-	if replicas > 1 && options.replicaNative == [2]string{} && (options.ClickHouseURL != "" || options.NATSURL != "" || options.ReaderBinary != "") {
-		t.Fatalf("the container fixture for %d replicas cannot use outside servers or a reader binary", replicas)
-	}
-	return replicas
-}
+const noServers = "TELEMETRY_CLICKHOUSE_URL or TELEMETRY_NATS_URL is unset, so there is no event store to run the test against: " +
+	"run bazel test <the test's target>, whose clickhouse and nats_event_store services (services in its BUILD.bazel) start one and set both."
 
 func Start(t testing.TB, options Options) *Store {
 	t.Helper()
-	var servers helper.StartReply
-	if options.replicaNative == [2]string{} && (options.ClickHouseURL == "" || options.NATSURL == "") {
-		servers = startStoreContainers(t, options)
-		t.Cleanup(func() { stopContainers(t, servers.ID, "the store's servers") })
-	}
-	return startStore(t, options, servers)
-}
-
-func startStore(t testing.TB, options Options, started helper.StartReply) *Store {
-	t.Helper()
 	ctx := t.Context()
-	replicas := replicasOf(t, options)
+	replicated := options.replicaNative != [2]string{}
 	clickHouse, natsURL := options.ClickHouseURL, options.NATSURL
-	reader := readerSetup{binary: options.ReaderBinary, image: options.ReaderImage,
+	if natsURL == "" || clickHouse == "" && !replicated {
+		t.Fatal(noServers)
+	}
+	reader := readerSetup{binary: options.ReaderBinary,
 		natsURL: natsURL, clickHouseNative: options.ClickHouseNative, log: filepath.Join(t.TempDir(), "reader.log")}
-	servers := []helper.Server{{Name: "clickhouse", URL: clickHouse, Native: options.ClickHouseNative}}
-	if started.ID != "" {
-		servers = slices.Clone(started.Servers)
-		clickHouse, natsURL = started.ClickHouseURL, started.NATSURL
-		reader.natsURL, reader.clickHouseNative = started.NATSURL, started.ClickHouseNative
-		if reader.binary == "" {
-			reader.store = started.ID
-			reader.natsURL, reader.clickHouseNative = started.NetworkNATSURL, started.NetworkClickHouse
-		}
-	} else if options.replicaNative != [2]string{} {
+	servers := []Server{{Name: "clickhouse", URL: clickHouse, Native: options.ClickHouseNative}}
+	if replicated {
 		servers = serviceReplicas(t, options)
 		clickHouse = servers[0].URL
 		reader.clickHouseNative = servers[0].Native + "," + servers[1].Native
 	}
-	if len(servers) != replicas {
+	if replicas := max(options.Replicas, 1); len(servers) != replicas {
 		t.Fatalf("the store's servers are %d, want %d: %v", len(servers), replicas, servers)
 	}
 	conn, err := nats.Connect(natsURL)
@@ -213,7 +140,7 @@ func startStore(t testing.TB, options Options, started helper.StartReply) *Store
 		t.Fatalf("provision the event store's notification stream on %s: %v", natsURL, err)
 	}
 	admin := telemetry.NewClient(clickHouse, Admin)
-	if options.prebuilt && started.ID == "" && (options.KeepStore || !prebuiltLeased.Swap(true)) {
+	if options.prebuilt && (options.KeepStore || !prebuiltLeased.Swap(true)) {
 		prebuiltLeased.Store(true)
 		testwait.Until(t, "the prebuilt store's events database to take statements", func() (string, bool) {
 			ready, err := PrebuiltStoreReady(ctx, admin)
@@ -227,7 +154,7 @@ func startStore(t testing.TB, options Options, started helper.StartReply) *Store
 	}
 	store := &Store{URL: clickHouse, NATSURL: natsURL, JS: js, Carried: provisioned.Carried, reader: reader,
 		durables: map[string]string{testnatsstream.NotificationsStream: testnatsstream.NotificationsDurable},
-		id:       started.ID, servers: servers, down: map[string]bool{}, managedReplicas: options.replicaNative != [2]string{}}
+		servers:  servers, down: map[string]bool{}, managedReplicas: replicated}
 	if !options.WithoutCI {
 		store.ProvisionCI(t)
 	}
@@ -252,7 +179,7 @@ func PrebuiltStoreReady(ctx context.Context, admin *telemetry.Client) (bool, err
 	return true, nil
 }
 
-func ResetStore(ctx context.Context, admin *telemetry.Client, servers []helper.Server) error {
+func ResetStore(ctx context.Context, admin *telemetry.Client, servers []Server) error {
 	for _, server := range servers {
 		client := telemetry.NewClient(server.URL, Admin)
 		for _, statement := range []string{"DROP DATABASE IF EXISTS control SYNC", "DROP DATABASE IF EXISTS events SYNC"} {
@@ -326,25 +253,17 @@ func (s *Store) QueryOn(t testing.TB, name string, login telemetry.Login, statem
 	return strings.TrimSuffix(answer, "\n")
 }
 
-func (s *Store) StopServer(t testing.TB, name string) { s.takeDown(t, name, helper.ActionStop) }
+func (s *Store) StopServer(t testing.TB, name string) { s.takeDown(t, name, "stop", "SIGTERM") }
 
-func (s *Store) KillServer(t testing.TB, name string) { s.takeDown(t, name, helper.ActionKill) }
+func (s *Store) KillServer(t testing.TB, name string) { s.takeDown(t, name, "kill", "SIGKILL") }
 
-func (s *Store) takeDown(t testing.TB, name, action string) {
+func (s *Store) takeDown(t testing.TB, name, action, signal string) {
 	t.Helper()
 	s.acted(t, name)
 	if s.down[name] {
 		t.Fatalf("%s the store's server %s: it is down already", action, name)
 	}
-	if s.managedReplicas {
-		signal := "SIGTERM"
-		if action == helper.ActionKill {
-			signal = "SIGKILL"
-		}
-		serviceReplicaRequest(t, name, "kill", signal)
-	} else {
-		actContainers(t, helper.StartArgs{Kind: helper.KindStore, Store: s.id, Server: name, Action: action})
-	}
+	serviceReplicaRequest(t, name, "kill", signal)
 	s.down[name] = true
 }
 
@@ -354,26 +273,12 @@ func (s *Store) StartServer(t testing.TB, name string) {
 	if !s.down[name] {
 		t.Fatalf("start the store's server %s again: it runs", name)
 	}
-	if s.managedReplicas {
-		serviceReplicaRequest(t, name, "start", "")
-		awaitServiceReplica(t, s.server(t, name))
-		delete(s.down, name)
-		return
-	}
-	reply := actContainers(t, helper.StartArgs{Kind: helper.KindStore, Store: s.id, Server: name, Action: helper.ActionStart})
-	if len(reply.Servers) != 1 || reply.Servers[0].Name != name {
-		t.Fatalf("start the store's server %s again: the helper answered %v", name, reply.Servers)
-	}
-	for i := range s.servers {
-		if s.servers[i].Name == name {
-			s.servers[i] = reply.Servers[0]
-		}
-	}
-	s.URL = s.servers[0].URL
+	serviceReplicaRequest(t, name, "start", "")
+	awaitServiceReplica(t, s.server(t, name))
 	delete(s.down, name)
 }
 
-func (s *Store) server(t testing.TB, name string) helper.Server {
+func (s *Store) server(t testing.TB, name string) Server {
 	t.Helper()
 	for _, server := range s.servers {
 		if server.Name == name {
@@ -381,13 +286,13 @@ func (s *Store) server(t testing.TB, name string) helper.Server {
 		}
 	}
 	t.Fatalf("the store has no server %s; it has %v", name, s.Servers())
-	return helper.Server{}
+	return Server{}
 }
 
 func (s *Store) acted(t testing.TB, name string) {
 	t.Helper()
 	s.server(t, name)
-	if s.id == "" && !s.managedReplicas {
+	if !s.managedReplicas {
 		t.Fatalf("the store's server %s is one it was given, which the store neither stops nor starts", name)
 	}
 }
@@ -439,8 +344,6 @@ func (s *Store) AwaitLaterVisibilityWrite(t testing.TB) {
 		return answer, answer == "1"
 	})
 }
-
-var natsConfig = fmt.Sprintf("jetstream { max_file_store: %d }\n", int64(testnats.LargeFileStoreLimit))
 
 func (s *Store) Settle(t testing.TB) {
 	t.Helper()

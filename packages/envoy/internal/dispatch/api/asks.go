@@ -155,9 +155,6 @@ type createAskInput struct {
 }
 
 func (s *server) createAskFor(w http.ResponseWriter, r *http.Request, owner owner) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	var input createAskInput
 	if err := decodeJSON(r, &input); err != nil {
 		s.writeHandlerError(w, r, err)
@@ -438,9 +435,6 @@ type editAskInput struct {
 }
 
 func (s *server) editAsk(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	var input editAskInput
 	if err := decodeJSON(r, &input); err != nil {
 		s.writeHandlerError(w, r, err)
@@ -499,7 +493,7 @@ func (s *server) rewordAsk(w http.ResponseWriter, r *http.Request, input editAsk
 	}
 	holdsPerson := s.callerHoldsScope(r, model.ScopePerson)
 	var asThePerson *model.Actor
-	if actsAsPerson(r, holdsPerson) {
+	if actsAsPerson(r) {
 		person, held := s.personWithAgent(w, r, input.Actor)
 		if !held {
 			return model.Ask{}, false
@@ -581,9 +575,9 @@ func (s *server) rewordAsk(w http.ResponseWriter, r *http.Request, input editAsk
 	return ask, true
 }
 
-// session's, as refusePersonPodDecision refuses it the person's own decisions. A reword of another
-func actsAsPerson(r *http.Request, holdsPerson bool) bool {
-	return holdsPerson && !personPodRequest(r)
+func actsAsPerson(r *http.Request) bool {
+	caller, _, ok := admittedCallerOf(r)
+	return ok && caller.Credential.IsPerson()
 }
 
 func (s *server) personWithAgent(w http.ResponseWriter, r *http.Request, supplied *model.Actor) (model.Actor, bool) {
@@ -659,11 +653,6 @@ func (s *server) writeAskEdit(ctx context.Context, tx pgx.Tx, ledger *docs.Ledge
 		return model.Ask{}, previous, nil, err
 	}
 	ask.EditedAt = timestampPtr(&editedAt)
-	// The ask's own references are read from the text its refs rows hold, before the edit and
-	// after it (refs.AskIndexedText): the question for an ask no document block holds, and
-	// nothing for one a block holds, whose text this edit wrote into the document itself
-	// (docs.SetAskBlockText) and whose index is the document's. Whether the block still stands is
-	// read from the document's block index (refs.AskBlockHeld).
 	held, err := refs.AskBlockHeld(ctx, tx, ask)
 	if err != nil {
 		return model.Ask{}, previous, nil, err
@@ -801,9 +790,6 @@ type openAsksResponse struct {
 }
 
 func (s *server) listOpenAsks(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	sessionID := strings.TrimSpace(r.URL.Query().Get("author_session"))
 	project := strings.TrimSpace(r.URL.Query().Get("project"))
 	if sessionID == "" && project == "" {
@@ -941,7 +927,7 @@ type issueAskRow struct {
 
 // no page (refuseThreadPageAtCut), and its rows leave out what issueAsksAtTheCut names.
 func (s *server) listIssueAsks(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) || refuseThreadPageAtCut(w, r) {
+	if refuseThreadPageAtCut(w, r) {
 		return
 	}
 	state, err := parseAskListState(r)

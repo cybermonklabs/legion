@@ -208,10 +208,10 @@ func (g *probeRig) probePods() []corev1.Pod {
 }
 
 var testRoleReferences = promptrefs.Names{
-	promptrefs.TaskAgents: {"oracle": {"roles/core/planner.md"}}, promptrefs.Skills: {},
+	promptrefs.TaskAgents: {"oracle": {"roles/planner.md"}}, promptrefs.Skills: {},
 }
 
-const testRoleReferencesJSON = `{"LEGION_PROMPT_AGENTS":{"oracle":["roles/core/planner.md"]},"LEGION_PROMPT_SKILLS":{}}`
+const testRoleReferencesJSON = `{"LEGION_PROMPT_AGENTS":{"oracle":["roles/planner.md"]},"LEGION_PROMPT_SKILLS":{}}`
 
 func probeOptions(t *testing.T) ImageProbe {
 	return ImageProbe{
@@ -282,9 +282,9 @@ func TestProbeImageRefusesRoleReferencesTheImageWouldRefuseBeforeAnyPod(t *testi
 		want       string
 	}{
 		{"zero", promptrefs.Names{}, "ImageProbe.RoleReferences is required"},
-		{"a kind left nil", promptrefs.Names{promptrefs.TaskAgents: {"oracle": {"roles/core/planner.md"}}}, ""},
+		{"a kind left nil", promptrefs.Names{promptrefs.TaskAgents: {"oracle": {"roles/planner.md"}}}, ""},
 		{"a name no prompt can write", promptrefs.Names{
-			promptrefs.TaskAgents: {"not a name": {"roles/core/planner.md"}}, promptrefs.Skills: {},
+			promptrefs.TaskAgents: {"not a name": {"roles/planner.md"}}, promptrefs.Skills: {},
 		}, ""},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
@@ -1157,7 +1157,7 @@ func TestEveryBootProbesTheImage(t *testing.T) {
 	}
 	g.eventually("the first probe Sandbox to be deleted", func() bool { return g.sandbox(probeSandboxName) == nil })
 	g.fails("legion probe-image: Oh My Pi, loading the plugins from /opt/legion/pi-envoy and /opt/legion/pi-legion with discovery on, as a pod does, " +
-		"cannot run task agent oracle (dispatched by roles/core/planner.md) on its model @oracle: role oracle is not configured.")
+		"cannot run task agent oracle (dispatched by roles/planner.md) on its model @oracle: role oracle is not configured.")
 
 	err := g.probe(probeOptions(t))
 

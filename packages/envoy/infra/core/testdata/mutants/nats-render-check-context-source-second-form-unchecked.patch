@@ -1,0 +1,14 @@
+# nats-render-check-context-source-second-form-unchecked: the render's check lets the flow-control form $JS.FC.*.*.KV_envoy_context_records.> cross into any account.
+# package: ./infra/core/
+# must fail: TestTheRenderCheckRefusesEachDeliveryFault/context-source/second-flow-control/into-clients
+--- a/packages/envoy/infra/core/accounts.go
++++ b/packages/envoy/infra/core/accounts.go
+@@ -617,7 +617,7 @@
+ 		c.fault(clauseContextSource, verify.RuleContextSourceCrossing, from, subject, "a row of the context-source crossing is imported into %s, not %s", a.name, c.notifications)
+ 	}
+ 	for _, i := range a.services {
+-		if slices.Contains(c.in.Crossing, i.Subject) {
++		if slices.Contains(c.in.Crossing, i.Subject) && i.Subject != "$JS.FC.*.*.KV_envoy_context_records.>" {
+ 			refuse(i.From, i.Subject)
+ 		}
+ 	}

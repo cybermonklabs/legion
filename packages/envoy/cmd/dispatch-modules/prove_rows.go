@@ -117,6 +117,7 @@ func (pl *proofPlanner) namedRows() []namedRow {
 		from(2, kindWireKit, "lib", "zzwire", "./dispatchwire/blocks", nil),
 		from(2, kindWireKit, "lib", "zzwire", "./dispatchwire/doctree", nil),
 		from(2, kindWireKit, "lib", "zzwire", "./dispatchwire/events", nil),
+		from(2, kindWireKit, "lib", "zzwire", "./dispatchwire/report", nil),
 		from(2, kindWireKit, "lib", "zzwire", "./dispatchwire/zzother", []string{libEnvoyRule}),
 		at(2, kindFamily, "asks' family", tables.WireRoot+"/asks/zzimports/zzimports.go", httpImport, []string{wireRule}, "asks"),
 		at(2, kindFamily, "asks' family", tables.WireRoot+"/asks/zzimports/zzimports.go", pgxImport, []string{wireRule}, "asks"),

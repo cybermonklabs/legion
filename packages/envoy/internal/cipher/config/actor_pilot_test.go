@@ -9,7 +9,7 @@ func TestActorPilotSettingsRequireSingleProjectAndSession(t *testing.T) {
 	const (
 		account   = "actor-pilot@example-project.iam.gserviceaccount.com"
 		registrar = "system:serviceaccount:example:watch"
-		binding   = account + "=123456=pilot-uid=" + registrar + "=theorem-session"
+		binding   = account + "=123456=pilot-uid=" + registrar + "=example-session"
 		valid     = binding + "=TEST=ada@example.com=pilot-session=cipher"
 	)
 	for _, row := range []struct {
@@ -58,7 +58,7 @@ func TestActorPilotCannotSupplyAnotherGoogleUse(t *testing.T) {
 			e["BROKER_K8S_OIDC_AUDIENCE"] = "cipher"
 			e["BROKER_SERVICES"] = "example-watch=" + registrar
 			e["BROKER_SERVICE_LOGINS"] = "example-watch=" + registrar
-			e["BROKER_ACTOR_PILOT"] = account + "=123456=pilot-uid=" + registrar + "=theorem-session=TEST=ada@example.com=pilot-session=cipher"
+			e["BROKER_ACTOR_PILOT"] = account + "=123456=pilot-uid=" + registrar + "=example-session=TEST=ada@example.com=pilot-session=cipher"
 			e["BROKER_GOOGLE_OIDC_AUDIENCE"], e["BROKER_API_ACCOUNTS"], e["BROKER_NATS_SERVICES"] = row.legacyAudience, row.apis, row.nats
 			e["BROKER_PANE_REGISTRARS"] = row.panes
 			_, err := Load(env(e))

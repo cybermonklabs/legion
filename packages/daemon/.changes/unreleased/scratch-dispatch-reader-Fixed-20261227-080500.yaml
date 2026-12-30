@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+    A test's Dispatch stops at once instead of after five seconds where the shared start
+    gives it a reader for GitHub's rate events and its login may read that reader's state.
+    The wait for a test's Dispatch to get ready is at most five minutes, not two.
+time: 2026-12-27T08:05:00Z
+custom:
+    Issue: INFRA-7828

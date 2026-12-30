@@ -81,7 +81,6 @@ runner_active_dir=
 port_daemon=
 port_listener=
 port_dispatch=
-port_pg=
 port_nats=
 
 
@@ -633,7 +632,7 @@ counter_reviews_visible() {
     jq -es --arg app "$review_app_login" --arg direct "$2" --arg daemon "$3" \
       '[.[] | select(.user.login == $app and .state == "COMMENTED")] as $reviews
        | ([$reviews[] | select(.body == $direct)] | length) == 1
-         and ([$reviews[] | select(.body == $daemon)] | length) == 1'
+         and ([$reviews[] | select(.body | startswith($daemon + "\n\n<!-- legion: "))] | length) == 1'
 }
 
 counter_review_recorded() {
@@ -860,8 +859,8 @@ done &&
   printf 'X-Dispatch-User: %s\n' smoke >"$work/dispatch-human-header")
 ln -s "$kit/legion" "$work/legion"
 start_docker_postgres
-(umask 077 && printf '%s/legion?sslmode=disable\n' "$pg_url" >"$work/store-dsn")
-note "Postgres on 127.0.0.1:$port_pg (container $rig_postgres_id)"
+(umask 077 && printf '%s\n' "$(pg_dsn legion)" >"$work/store-dsn")
+note "Postgres on ${pg_url##*@} (container $rig_postgres_id)"
 dispatch_identity_start
 dispatch_broker_start
 claim_nats_host "$work" || fail "no loopback address could be claimed for NATS and the listener (above)"
@@ -1029,7 +1028,7 @@ Give no approval, request no changes, and do not call handoff_complete. Stop aft
   [ "$verdict" = "daemon writes: COUNT 1" ] || fail "the two review writes read '$verdict', not COUNT 1"
   records=$evidence/counter/review/github-raw.json
   direct_id=$(jq -er --arg pr "pull-$pr" --arg body "$direct" '.[$pr].reviews[] | select(.body == $body) | .id' "$records")
-  posted_id=$(jq -er --arg pr "pull-$pr" --arg body "$posted" '.[$pr].reviews[] | select(.body == $body) | .id' "$records")
+  posted_id=$(jq -er --arg pr "pull-$pr" --arg body "$posted" '.[$pr].reviews[] | select(.body | startswith($body + "\n\n<!-- legion: ")) | .id' "$records")
   [ "$direct_id" != "$posted_id" ] || fail "the two GitHub reviews have the same ID $posted_id"
   review_verdict=$evidence/counter/review/verdict.json
   jq -e --arg id "$posted_id" --arg app "$review_app_login" \

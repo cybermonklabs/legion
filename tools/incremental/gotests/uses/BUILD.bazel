@@ -1,0 +1,12 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "uses",
+    srcs = ["uses.go"],
+    importpath = "github.com/sjawhar/legion/tools/incremental/gotests/uses",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//tools/incremental/gotests/marks",
+        "//tools/testkeys/analysis",
+    ],
+)

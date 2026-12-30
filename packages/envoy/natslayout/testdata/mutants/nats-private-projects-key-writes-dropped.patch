@@ -1,0 +1,19 @@
+# nats-private-projects-key-writes-dropped: CLIENTS imports no key write of the private-projects bucket, at either step, so Dispatch's put of a private project's key crosses into no store account.
+# package: ./internal/cipher/natscallout/
+# must fail: TestEveryAdmittedKindsStoreOperationCrossesIntoItsAccount/first-hold
+# must fail: TestEveryAdmittedKindsStoreOperationCrossesIntoItsAccount/containment
+# package: ./infra/core/
+# must fail: TestEveryStoreOperationOfTheStaticUsersCrossesIntoCLIENTS
+# must fail: TestEachStepRendersItsGolden/first-hold
+# must fail: TestEachStepRendersItsGolden/containment
+--- a/packages/envoy/natslayout/declared.go
++++ b/packages/envoy/natslayout/declared.go
+@@ -557,7 +557,7 @@
+ // buckets, the session consumers' records and the claims of a session consumer's repair. A key
+ // write crosses as a service, so its stored acknowledgement answers it.
+ func clientsKeyWrites() []string {
+-	return append(bus.ListenerBuckets(), bus.ListenerStateBucket, bus.LastSeenBucket, bus.RefusalsBucket, bus.WebhookRedeliveryBucket, bus.PrivateProjectsBucket, consumernames.SessionBucket, bus.ConsumerRepairsBucket)
++	return append(bus.ListenerBuckets(), bus.ListenerStateBucket, bus.LastSeenBucket, bus.RefusalsBucket, bus.WebhookRedeliveryBucket, consumernames.SessionBucket, bus.ConsumerRepairsBucket)
+ }
+ 
+ // flowControlPair is the listed disjoint pair of the context source's two flow-control forms in

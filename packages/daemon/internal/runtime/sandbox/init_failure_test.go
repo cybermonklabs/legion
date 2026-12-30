@@ -52,6 +52,46 @@ func TestRestartingInitFailureIsGoneForEveryRole(t *testing.T) {
 	}
 }
 
+func TestIssueBlockWorkHelperRestartKeepsThePodAndRoles(t *testing.T) {
+	t.Parallel()
+	const helper = "workdisk"
+	vm := testMicroVM()
+	vm.BlockWork = &BlockWork{Image: testWorkDiskImage, WorkerImage: testImage}
+	g := newRig(t, nil, withOptions(func(o *Options) {
+		o.Sandbox = SandboxConfig{Type: SandboxMicroVM, MicroVM: vm}
+	}))
+	spec := workerSpec(t)
+	old := g.spawn(spec)
+	g.update(g.pod(old.Sandbox.Name), func(p *corev1.Pod) {
+		if !hasIssueBlockWork(&p.Spec) {
+			t.Fatal("fixture Pod did not get the block workspace")
+		}
+		p.Status.Phase = corev1.PodRunning
+		p.Status.InitContainerStatuses = append(p.Status.InitContainerStatuses, corev1.ContainerStatus{
+			Name: helper, RestartCount: 1,
+			State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{}},
+			LastTerminationState: corev1.ContainerState{
+				Terminated: &corev1.ContainerStateTerminated{ExitCode: 137, Reason: "OOMKilled"},
+			},
+		})
+	})
+	g.eventually("the informer to see the restarted workdisk helper", func() bool {
+		status := initContainerStatus(g.r.storedPod(old.Sandbox.Name), helper)
+		return status != nil && status.RestartCount == 1
+	})
+	if observation, err := g.r.Probe(g.ctx, old); err != nil || observation.Kind == runtime.Gone {
+		t.Errorf("the role after the workdisk helper restarted = %+v, %v; want its old Pod still live", observation, err)
+	}
+	if err := g.r.Stop(g.ctx, old); err != nil {
+		t.Fatal(err)
+	}
+	spec.Generation++
+	loc := g.spawn(spec)
+	if loc.Sandbox.PodUID != old.Sandbox.PodUID {
+		t.Errorf("relaunch replaced Pod %s with %s after its workdisk restarted", old.Sandbox.PodUID, loc.Sandbox.PodUID)
+	}
+}
+
 func TestRelaunchReplacesAPodWhoseInitKeepsFailing(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil)
@@ -587,5 +627,71 @@ func TestAPodBeingDeletedIsNotProvisioningWhileItsInitContainerRuns(t *testing.T
 	}
 	if named, failed := failedInit(pod); failed != nil {
 		t.Errorf("failedInit = %q, %+v for a pod whose workspace-init has not ended, want none", named, failed)
+	}
+}
+
+func TestIssueBlockWorkHelperRestartWhilePodIsPending(t *testing.T) {
+	t.Parallel()
+	pod := &corev1.Pod{
+		Spec: corev1.PodSpec{InitContainers: []corev1.Container{
+			{Name: "workdisk", RestartPolicy: new(corev1.ContainerRestartPolicyAlways)},
+			{Name: initContainer},
+		}},
+		Status: corev1.PodStatus{
+			Phase: corev1.PodPending,
+			InitContainerStatuses: []corev1.ContainerStatus{
+				{Name: "workdisk", RestartCount: 1,
+					State:                corev1.ContainerState{Running: &corev1.ContainerStateRunning{}},
+					LastTerminationState: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 137, Reason: "OOMKilled"}},
+				},
+			},
+		},
+	}
+	if name, exit := failedInit(pod); exit != nil {
+		t.Errorf("the restarted helper on a Pending Pod counts as failed: %s: %+v", name, exit)
+	}
+	if provisioning(pod) {
+		t.Error("the helper alone extends launcher provisioning")
+	}
+	pod.Status.InitContainerStatuses = append(pod.Status.InitContainerStatuses, corev1.ContainerStatus{
+		Name: initContainer, State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{}},
+	})
+	if !provisioning(pod) {
+		t.Error("the running workspace checkout should still extend launcher provisioning")
+	}
+	pod.Status.InitContainerStatuses[0].RestartCount = initRestartGrace + 1
+	if name, exit := failedInit(pod); exit != nil {
+		t.Errorf("a Pending Pod's recovered helper still counts as failed: %s: %+v", name, exit)
+	}
+	pod.Status.InitContainerStatuses[0].State = corev1.ContainerState{
+		Waiting: &corev1.ContainerStateWaiting{Reason: "CrashLoopBackOff"},
+	}
+	if name, exit := failedInit(pod); name != "workdisk" || exit == nil {
+		t.Errorf("a Pending Pod's helper still waiting to restart after its grace should fail: %s: %+v", name, exit)
+	}
+}
+
+func TestIssueBlockWorkRestartHandlingDoesNotApplyToVirtualSidecars(t *testing.T) {
+	t.Parallel()
+	pod := &corev1.Pod{
+		Spec: corev1.PodSpec{InitContainers: []corev1.Container{
+			{Name: "vws", RestartPolicy: new(corev1.ContainerRestartPolicyAlways)},
+		}},
+		Status: corev1.PodStatus{
+			Phase: corev1.PodRunning,
+			InitContainerStatuses: []corev1.ContainerStatus{
+				{Name: "vws", RestartCount: 1,
+					State:                corev1.ContainerState{Running: &corev1.ContainerStateRunning{}},
+					LastTerminationState: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 137, Reason: "OOMKilled"}},
+				},
+			},
+		},
+	}
+	if name, failure := failedInit(pod); name != "vws" || failure == nil {
+		t.Errorf("a virtual workspace sidecar with a failed exit was hidden: %s: %+v", name, failure)
+	}
+	pod.Status.Phase = corev1.PodPending
+	if !provisioning(pod) {
+		t.Error("a Pending virtual workspace Pod lost its existing provisioning allowance")
 	}
 }

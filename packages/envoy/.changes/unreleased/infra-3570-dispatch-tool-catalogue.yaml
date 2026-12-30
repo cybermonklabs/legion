@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  The Dispatch tool catalogue describes arguments and refusals in the terms used by the CLI, including the verification required to close an issue with a merged pull request.
+time: 2026-12-25T20:29:03Z
+custom:
+  Issue: INFRA-3570

@@ -1789,7 +1789,9 @@ fn two_units_that_never_settle_end_the_run() {
         with_path(done(name, vec![Asked::Alone(file(other))]), "text", name)
     };
     let mut plugin = Closures::new(vec![unit("a"), unit("b")], |_, asked| yes(asked), run);
-    for _ in 0..3 {
+    // One after the other, and then both at once.
+    for takes in [1, 1, 1, 2, 2, 2] {
+        plugin.takes = takes;
         runs.set(0);
         let ends = scratch.drive(&mut plugin);
         assert!(runs.get() <= 4 && ends.values().all(End::is_good), "each at most twice: {} {ends:?}", runs.get());

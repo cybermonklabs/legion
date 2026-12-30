@@ -20,7 +20,7 @@ func TestACandidateStoredFromItsFamilysCreateNeedsNoCorrection(t *testing.T) {
 		t.Fatal(err)
 	}
 	session := "ses_defaults"
-	filters := SessionConsumerFilters([]string{contracts.LegacyAgentSubject(session)})
+	filters := SessionConsumerFilters(SessionOwnSubjects(session), []string{contracts.LegacyAgentSubject(session)})
 	unset := func(name string) jetstream.ConsumerConfig {
 		return jetstream.ConsumerConfig{
 			Durable:       name,

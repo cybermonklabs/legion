@@ -1,0 +1,22 @@
+kind: Added
+body: |-
+  The broker can hand a held session name to a person. A `BROKER_SESSION_HANDOVERS` entry whose
+  `to` is `person:<login>` names no `registrar`. It lets any claim by exactly that person take the
+  name, an enrolment or a token trade, including a sign-in's trade through the machine that holds
+  the name (with no entry, that trade is admitted and the machine keeps the name), and only while
+  the holder read under the name's row lock is exactly `from`. It keeps legion#10939's rule: no
+  person takes a machine's name without a reviewed entry. A person's own principal (`person:P`) now
+  also takes a name that P's own Dispatch
+  sign-in (`consented:P:<credential>`) holds. Another person, another sign-in, a machine's own
+  identity, a pod's account, and a fixed or reserved name stay refused. Each take writes its own
+  line: `broker: an enrollment took a session name as BROKER_SESSION_HANDOVERS declares` (INFO),
+  `... from a Dispatch sign-in of its own person` (WARN), and the token exchange's `broker: the token
+  exchange took a session name from a Dispatch sign-in of its own person` (WARN). An enrolment's
+  403 `SESSION_HELD` now says what kind of identity holds the name (another person, a person's
+  Dispatch sign-in, a machine's own Google identity, a Kubernetes service account's pods, a GitHub
+  Actions workflow, or the configuration). It still names no identity. Its `broker: answer refused`
+  line now carries `session` and `holder`, and carries `reason` when a declared handover names
+  another holder.
+time: 2026-12-24T20:35:26Z
+custom:
+    Issue: INFRA-9917

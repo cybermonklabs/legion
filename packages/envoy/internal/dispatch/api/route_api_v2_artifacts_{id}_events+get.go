@@ -8,7 +8,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodGet, Pattern: "/artifacts/{id}/events", Auth: authAny, Versions: onlyV2,
+		Method: http.MethodGet, Pattern: "/artifacts/{id}/events", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
 		Sight: sightPath,
 		Read:  declaredRead("GET /api/v1/artifacts/{id}/events"),
 		Description: "Page a project document's event log. " + ownerLogText + " " + eventDocumentsText +

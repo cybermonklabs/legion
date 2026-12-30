@@ -1,0 +1,14 @@
+kind: Fixed
+body: |-
+  The session reaper measures a pass's 5 s stored-message read budget on a clock a test can hold,
+  and `ReapSessions` keeps the real clock. The session package's converted tests hold the clocks
+  they judge record ages by and wait until the test's give-up for each answer whose bound they do
+  not measure. The known-store retry tests end denied moves on the broker's refusal. The
+  known-store open helpers and the hook-lock test give their clients' cause-bearing guards an
+  absolute deadline at the test's give-up, even when arming is delayed. The landed-claim test
+  moves its clock between the refresh and the claim, so a credential stamped with the claim's
+  time fails it. The replicated-delete fixture settles its three-copy bucket's leader before
+  starting the registry watch.
+time: 2026-12-18T22:41:52Z
+custom:
+    Issue: INFRA-8445

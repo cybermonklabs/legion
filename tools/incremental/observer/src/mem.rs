@@ -46,9 +46,10 @@ pub fn is_empty(tid: i32, at: u64) -> bool {
 }
 
 /// A path argument, made absolute. Empty where the call gave an empty path.
-/// With that, whether it ends in a slash or in `/.`, so that the kernel follows a link there, and whether the call itself
-/// gave a whole path, which says that the work knows where that path is ([`crate::Ask::Place`]).
-pub fn path(tid: i32, dir: i32, at: u64) -> Result<(Vec<u8>, bool, bool), i32> {
+/// With that, whether it ends in a slash or in `/.`, so that the kernel follows a link there, and how much of it is the
+/// directory from which it goes on: nothing where the call itself gave a whole path, which says that the work knows where that
+/// path is ([`crate::Ask::Place`]).
+pub fn path(tid: i32, dir: i32, at: u64) -> Result<(Vec<u8>, bool, usize), i32> {
     let mut b = [0u8; PATH_MAX as usize];
     // Most paths are short: read one small piece first.
     let mut got = read(tid, at, &mut b[..256])?;
@@ -63,16 +64,17 @@ pub fn path(tid: i32, dir: i32, at: u64) -> Result<(Vec<u8>, bool, bool), i32> {
         }
     };
     if end == 0 {
-        return Ok((Vec::new(), false, false));
+        return Ok((Vec::new(), false, 0));
     }
     let follows = b[..end].ends_with(b"/") || b[..end].ends_with(b"/.");
     if b[0] == b'/' {
-        return Ok((clean(&b[..end]), follows, true));
+        return Ok((clean(&b[..end]), follows, 0));
     }
     let mut base = if dir == AT_FDCWD { link(&format!("/proc/{tid}/cwd"))? } else { fd_path(tid, dir)? };
+    let size = base.len();
     base.push(b'/');
     base.extend_from_slice(&b[..end]);
-    Ok((clean(&base), follows, false))
+    Ok((clean(&base), follows, size))
 }
 
 pub fn absolute(tid: i32, dir: i32, path: &[u8]) -> Vec<u8> {
@@ -106,11 +108,16 @@ fn clean(p: &[u8]) -> Vec<u8> {
     out
 }
 
+/// What is in a file of `/proc`.
+pub fn bytes_of(path: impl AsRef<Path>) -> Result<Vec<u8>, i32> {
+    let path = path.as_ref();
+    look_at(looks::PROCESS, path.as_os_str().as_bytes(), || std::fs::read(path))
+}
+
 /// What the kernel says of a process. The name of its program is in it, cut behind 15 bytes, so that half a letter can stand
 /// there. That is no reason to say nothing of the process.
 pub fn text_of(path: impl AsRef<Path>) -> Result<String, i32> {
-    let path = path.as_ref();
-    let all = look_at(looks::PROCESS, path.as_os_str().as_bytes(), || std::fs::read(path))?;
+    let all = bytes_of(path)?;
     Ok(String::from_utf8(all).unwrap_or_else(|half| String::from_utf8_lossy(half.as_bytes()).into_owned()))
 }
 
@@ -211,11 +218,8 @@ fn add_held(pid: i32, by: Instant, held: &mut Files) -> Option<()> {
     }
     // Their memory is one, and a thread that has ended says nothing of it.
     let maps = |tid: &i32| {
-        let at = format!("/proc/{pid}/task/{tid}/maps");
-        look_at(looks::PROCESS, at.as_bytes(), || std::fs::read(&at))
-            .ok()
-            .filter(|maps| !maps.is_empty())
-            .map(|maps| (*tid, maps))
+        let maps = bytes_of(format!("/proc/{pid}/task/{tid}/maps")).ok();
+        maps.filter(|maps| !maps.is_empty()).map(|maps| (*tid, maps))
     };
     match threads.iter().find_map(maps) {
         Some((tid, maps)) => add_mapped(tid, &maps, held),
@@ -293,6 +297,11 @@ pub fn cwd(tid: i32) -> Result<Vec<u8>, i32> {
 
 pub fn realpath(p: &[u8]) -> Option<Vec<u8>> {
     look_at(looks::TARGET, p, || std::fs::canonicalize(path_of(p))).ok().map(|p| p.into_os_string().into_vec())
+}
+
+/// Where a link points.
+pub fn link_text(p: &[u8]) -> Option<Vec<u8>> {
+    read_link(p).ok()
 }
 
 /// Where a chain of links that ends at nothing ends.
@@ -542,21 +551,6 @@ pub fn started_below(by: i32, at: u64, orphans: &Orphans) -> Option<Vec<(i32, u6
     Some(new.filter(|(pid, _)| is_left(*pid)).collect())
 }
 
-/// The orphans of some work, which this process was given (`PR_SET_CHILD_SUBREAPER`), with all below them. They have a
-/// filter that it has not, and no recorder waits for them. With two recorders in one program nobody can tell of which
-/// work they are. `None` where the recorder could not look.
-pub fn orphans() -> Option<Vec<i32>> {
-    let mut about: siginfo_t = unsafe { std::mem::zeroed() };
-    if unsafe { waitid(P_ALL, 0, &raw mut about, WEXITED | WNOHANG | WNOWAIT) } != 0 {
-        return Some(Vec::new()); // this process has no child at all
-    }
-    let me = std::process::id().cast_signed();
-    let all = tree()?;
-    let is_orphan = |pid: i32| up(&all, pid, |at, parent, _| (parent == me).then(|| !is_owned(at)));
-    let own = filters(me);
-    Some(all.keys().copied().filter(|pid| is_orphan(*pid) && filters(*pid) > own).collect())
-}
-
 /// How many filters a process has, also one that has ended and that nobody has buried. None where the kernel does not say it.
 fn filters(pid: i32) -> Option<i32> {
     status(pid, "Seccomp_filters")
@@ -567,11 +561,6 @@ fn filters(pid: i32) -> Option<i32> {
 fn is_beside(pid: i32) -> bool {
     let own = filters(std::process::id().cast_signed());
     filters(pid).zip(own).is_some_and(|(it, own)| it <= own)
-}
-
-/// Whether a process of some work whose first process has ended still runs.
-pub fn is_work_left() -> bool {
-    orphans().is_none_or(|all| all.into_iter().any(|pid| !has_ended(pid)))
 }
 
 /// A set of signals that the kernel says of a thread, with the lowest bit for signal 1.
@@ -858,6 +847,12 @@ pub fn bury() {
         if !is_any || unsafe { about.si_pid() } == 0 {
             return;
         }
+        // Mostly the one that the kernel names is of the work: then it is buried without a look at all of /proc, whose cost
+        // grows with the processes of the machine.
+        let named = unsafe { about.si_pid() };
+        if is_ours(named) && unsafe { waitpid(named, std::ptr::null_mut(), WNOHANG) } > 0 {
+            continue;
+        }
         let ended = tree().unwrap_or_default().into_iter().filter(|(pid, (parent, _))| *parent == me && is_ours(*pid));
         let buried = ended.filter(|(pid, _)| unsafe { waitpid(*pid, std::ptr::null_mut(), WNOHANG) } > 0).count();
         if buried == 0 {
@@ -907,6 +902,70 @@ fn whose_again(pid: i32, me: i32) -> Whose {
     }
 }
 
+/// The path of each file that a process has mapped, without the program that it runs: the runtime of a language can read the
+/// map as each program starts, to find the stack. That file is known by its device and inode, as the one with the address at
+/// which the program begins, since a path can be another file by now. `None` where nobody says it.
+pub fn mapped(pid: i32) -> Option<Vec<Vec<u8>>> {
+    const AT_ENTRY: u64 = 9;
+    let read = |name: &str| bytes_of(format!("/proc/{pid}/{name}")).ok();
+    let (map, facts) = (read("maps")?, read("auxv")?);
+    let facts: Vec<u64> = facts.as_chunks::<8>().0.iter().map(|word| u64::from_ne_bytes(*word)).collect();
+    let entry = facts.as_chunks::<2>().0.iter().find(|[kind, _]| *kind == AT_ENTRY).map(|[_, at]| *at);
+    // `start-end rights offset device inode`, and the path after more than one space.
+    let lines: Vec<Vec<&[u8]>> =
+        map.split(|byte| *byte == b'\n').map(|line| line.splitn(6, |byte| *byte == b' ').collect()).collect();
+    let has_entry = |line: &&Vec<&[u8]>| {
+        let range = std::str::from_utf8(line[0]).ok().and_then(|range| range.split_once('-'));
+        let ends =
+            range.and_then(|(from, to)| Some((u64::from_str_radix(from, 16).ok()?, u64::from_str_radix(to, 16).ok()?)));
+        ends.zip(entry).is_some_and(|((from, to), entry)| (from..to).contains(&entry))
+    };
+    let files = lines.iter().filter(|line| line.len() == 6);
+    let program = files.clone().find(has_entry).map(|line| &line[3..5]);
+    Some(files.filter(|line| Some(&line[3..5]) != program).map(|line| line[5].trim_ascii_start().to_vec()).collect())
+}
+
+/// The variables with which a program is started, each as `NAME=value`.
+pub fn variables(tid: i32, at: u64) -> Result<Vec<Vec<u8>>, i32> {
+    let (mut all, mut at) = (Vec::new(), at);
+    // The kernel takes none at all for an empty list.
+    while at != 0 {
+        let mut list = [0u8; 512];
+        let got = read(tid, at, &mut list)? / 8 * 8;
+        if got == 0 {
+            return Err(EFAULT);
+        }
+        for one in list[..got].as_chunks::<8>().0 {
+            match u64::from_ne_bytes(*one) {
+                0 => return Ok(all),
+                one => all.push(text(tid, one)?),
+            }
+        }
+        at += got as u64;
+    }
+    Ok(all)
+}
+
+/// A text with a zero at its end. The kernel starts no program with a longer one than 32 pages.
+fn text(tid: i32, at: u64) -> Result<Vec<u8>, i32> {
+    let (mut all, mut piece) = (Vec::new(), [0u8; PAGE]);
+    // Most are short.
+    let mut len = 256;
+    while all.len() <= 32 * PAGE {
+        let got = read(tid, at + all.len() as u64, &mut piece[..len])?;
+        if let Some(end) = piece[..got].iter().position(|byte| *byte == 0) {
+            all.extend_from_slice(&piece[..end]);
+            return Ok(all);
+        }
+        if got == 0 {
+            return Err(EFAULT);
+        }
+        all.extend_from_slice(&piece[..got]);
+        len = PAGE;
+    }
+    Err(E2BIG)
+}
+
 /// The file of the program that this thread is, by its real path. The kernel says so when the file is gone.
 pub fn runs(tid: i32) -> Option<Vec<u8>> {
     link(&format!("/proc/{tid}/exe")).ok()
@@ -946,13 +1005,24 @@ pub fn tells(path: &[u8], t: (i64, i64)) -> bool {
 /// Whether the file system at this path is one that takes its times from this kernel's clock. A layered one (overlayfs) has those
 /// of the file system below it, and does not say which one that is.
 fn has_the_kernels_clock(path: &[u8]) -> bool {
-    // Those of f2fs and XFS have no name in `libc` for every target.
-    const F2FS: i64 = 0xF2F5_2010;
-    const XFS: i64 = 0x5846_5342;
+    is_on_one_of(path, &[EXT4_SUPER_MAGIC, BTRFS_SUPER_MAGIC, TMPFS_MAGIC, F2FS, XFS])
+}
+
+/// Whether a file at this path gets a new time with the first change through a map that somebody makes from now on. On tmpfs a page
+/// that was read through the map before can be changed without that, and of any other file system the recorder does not know it.
+pub fn moves_with_a_map(path: &[u8]) -> bool {
+    is_on_one_of(path, &[EXT4_SUPER_MAGIC, BTRFS_SUPER_MAGIC, F2FS, XFS])
+}
+
+// These two have no name in `libc` for every target.
+const F2FS: i64 = 0xF2F5_2010;
+const XFS: i64 = 0x5846_5342;
+
+fn is_on_one_of(path: &[u8], those: &[i64]) -> bool {
     let mut of: statfs64 = unsafe { std::mem::zeroed() };
     let Ok(path) = std::ffi::CString::new(path) else { return false };
     let is_asked = unsafe { statfs64(path.as_ptr(), &mut of) } == 0;
-    is_asked && [EXT4_SUPER_MAGIC, BTRFS_SUPER_MAGIC, TMPFS_MAGIC, F2FS, XFS].contains(&of.f_type)
+    is_asked && those.contains(&of.f_type)
 }
 
 /// Whether the `write` that gave a file of this size this time can still go on, since a file gets its time as a write begins. One

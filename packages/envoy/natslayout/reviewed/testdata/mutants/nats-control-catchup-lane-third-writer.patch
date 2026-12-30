@@ -1,0 +1,20 @@
+# nats-control-catchup-lane-third-writer: the control lane's row names a third writer, fanout, writing from FANOUT, so a crossing of the lane from FANOUT, which holds that writer alone, passes classification.
+# package: ./natslayout/reviewed/
+# must fail: TestCatchupsRecordsHaveTheirRows
+# package: ./natslayout/verify/
+# must fail: TestTheVerifierRefuses/third-writer-under-catchup-lane
+--- a/packages/envoy/natslayout/reviewed/families.json
++++ b/packages/envoy/natslayout/reviewed/families.json
+@@ -201,10 +201,10 @@
+   },
+   {
+     "pattern": "notifications.envoy.control.catchup.>",
+-    "writers": ["catchup-store"],
++    "writers": ["catchup-store", "fanout"],
+     "except": [],
+     "class": "never-joins",
+-    "writer_accounts": { "first-hold": ["CATCHUP_STORE"], "containment": ["CATCHUP_STORE"] },
++    "writer_accounts": { "first-hold": ["CATCHUP_STORE", "FANOUT"], "containment": ["CATCHUP_STORE", "FANOUT"] },
+     "capture_account": { "first-hold": "JETSTREAM", "containment": "STORE" }
+   },
+   {

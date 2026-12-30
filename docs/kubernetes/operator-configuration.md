@@ -98,7 +98,7 @@ each issue's pod (every role of it alike) and the image probe's.
   `legion config check` names both accounts on a line of its own when it is set (`controller service account: the controller's pod runs as <account> (runtime.kubernetes.pod.controller_service_account); every other pod runs as <account> (runtime.kubernetes.pod.service_account)`), and while `runtime.kubernetes.repository_cache.bucket` is set it names the cache's account too (`…; every other pod but a repository cache's runs as <account> (runtime.kubernetes.pod.service_account); a repository cache's pod runs as <account> (runtime.kubernetes.repository_cache.service_account)`).
 
 - **A change of `runtime.kubernetes.pod.service_account`** reaches a running pod only by replacing it ([Pinning a release that drops what a running pod still uses](pinning-a-release-that-drops-what-a-running-pod-still-uses.md#pinning-a-release-that-drops-what-a-running-pod-still-uses)):
-  An update round replaces each issue pod a claim names.
+  An issue pod keeps the old account until it ends: move the issue to `backlog` and then to `todo` for a new pod.
   The next controller launch replaces its pod where `controller_service_account` is unset.
   A cache pass after startup or a new issue pod of that repository replaces its cache pod when the cache serves no stream.
   If `runtime.kubernetes.repository_cache.bucket` is set, the cache uses `runtime.kubernetes.repository_cache.service_account`, so a change to the pod service account leaves it alone ([The repository cache](the-repository-cache.md#the-repository-cache), "The bucket").
@@ -119,7 +119,7 @@ each issue's pod (every role of it alike) and the image probe's.
   A refused value with an `@`, a `?` or a `#` is named without its userinfo, query and fragment.
   A query or a fragment loads: an agent's links then fall back to `dispatch://` references.
   Beside the `dispatch` command's token files (`DISPATCH_BROKER_TOKEN_FILE` and `DISPATCH_BROKER_DPOP_KEY_FILE`), the origin of `DISPATCH_PUBLIC_URL` is also the one each proof names when the command's `DISPATCH_URL` is a Kubernetes Service name (a host that ends in `.svc.cluster.local`), and any other `DISPATCH_URL` off that origin stops the command at start ([the token files](../../packages/envoy-client/README.md#the-dispatch-commands-token-files)).
-  The controller's `slack_post` refuses a reply linking an address inside the cluster.
+  An agent's `slack_post` refuses a post linking an address inside the cluster.
   Like every `pod.env` variable, it reaches an agent with the start command of its next generation, so set it in the same restart that installs this release, which relaunches the controller once.
   To hand a later change to a running agent, start its next generation with `legion claims stop` and then `legion claims retry`, which resumes its session; the stop cuts off a turn that runs, so stop the agent between turns.
   The stop alone does not start that generation:
@@ -135,7 +135,7 @@ each issue's pod (every role of it alike) and the image probe's.
 - **The daemon's alert topic.**
   `LEGION_ALERT_TOPIC` in the daemon's environment names a Pub/Sub topic by its full name, `projects/<project>/topics/<topic>`, and the daemon publishes each of its alerts there beside its `legion alert` log line ([Alerts](https://cybermonklabs.github.io/legion/legion/running-legion/#alerts) says what an alert is, what the message carries and what a malformed value does).
   The daemon publishes as its own Google identity, through Application Default Credentials: in the cluster, the Workload Identity principal of the daemon pod's ServiceAccount, which needs `roles/pubsub.publisher` on the topic.
-  The daemon never tells the controller an alert or a watched workflow's run.
+  The daemon never tells the controller an alert.
   With the variable unset, it logs each alert as undelivered (`legion alert has no recipient: no alert topic is set`), so set the variable before upgrading.
   Upgrade the daemon before the worker plugin so the daemon can accept root architect stall reports.
   If you roll back, roll back the worker plugin before the daemon.
@@ -777,7 +777,11 @@ If the volume fills, a new key write can fail for any slot without deleting the 
 
 - **Turning the block on, changing it, and turning it off.**
   An older worker image is refused at the image probe: the block's pod variables are daemon API contract 8.
-  A pod's agent-secrets volumes are fixed when it is created, so turning the block on, or changing its `audience` or `token_expiry_seconds`, reports every running workflow role stale at the restart that brings the change, and each issue pod is replaced with its roles moving into the new one together ([A pod whose address moved](a-pod-whose-address-moved.md#a-pod-whose-address-moved)).
+  A pod's agent-secrets volumes are fixed when it is created, so turning the block on, or changing its `audience` or `token_expiry_seconds`, reaches an issue at its next pod.
+  No update round opens for the change alone: a running issue pod keeps the token it was made with, and a role started in a pod made before the block was on runs without `agent-secrets` (`enrollsIn`).
+  A role whose launch needs an exchange identity that its pod lacks is the exception: that launch waits, and its wait opens the pod's update round where the pod's enrollment differs from the block, since that breaks the pod ([The daemon's own Dispatch credential](the-daemons-own-dispatch-credential-dispatch_token_broker.md#the-daemons-own-dispatch-credential-dispatch_token_broker)).
+  To give an issue the new setting, have its roles push their work, move the issue to `backlog`, and move it to `todo` once its old pod is gone ([The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod)).
+  Under `controller: daemon` the controller's next launch replaces the controller's pod (`movedInPod`).
   Turning the block off revokes no enrollment.
   It moves the environment alone (`AGENT_SECRETS_URL`, now unset), so each role's next generation starts in the pod it ran in, which still mounts the broker's token, which the kubelet keeps refreshing, and the role's key directory, holding its last key and enrollment id.
   The pod keeps both until it is replaced, at the latest when its issue closes.
@@ -816,7 +820,9 @@ If the volume fills, a new key write can fail for any slot without deleting the 
   Nor may it equal `runtime.kubernetes.sandbox.microvm.metadata.workload_pool` while that `metadata` is set and an issue pod runs in a microVM: the cluster projects one volume per audience, so the broker's token and the pool's would be one ([Pods in microVMs](pods-in-microvms.md#pods-in-microvms) lists this refusal with the loader's others).
   Set, the volume's name, its mount path and the two variables are Legion's: a `runtime.kubernetes.pod.env` that sets either variable, a `runtime.kubernetes.pod.volumes` entry named `agent-secrets-exchange`, or a `volume_mounts` path at, under or above `/var/run/legion/agent-secrets-exchange` is refused at boot and by `legion config check`, naming the entry, and a launch spec that sets either variable is refused as one setting any variable the runtime sets itself.
   Unset, no pod carries the token, no role is told either variable, and the name, the path and both variables stay the operator's (the variables a launch spec's too), so a deployment that never sets it runs exactly as before the key existed.
-  The token is a volume of the pod, fixed when the pod is created, so turning the key on, or moving its audience, reads as drift of every enrolled issue pod (`agent-secrets-exchange`), which its update round replaces; until then a role started in such a pod is told no identity, so its sessions keep the credential they had rather than fail every trade on a file that is not there.
+  The token is a volume of the pod, fixed when the pod is created, so turning the key on, or moving its audience, reads as drift of every enrolled issue pod (`agent-secrets-exchange`), and each such pod stays as it was made until it is next made; until then a role started in such a pod is told no identity, so its sessions keep the credential they had rather than fail every trade on a file that is not there.
+  A launch that needs the identity is the exception: it is refused and waits.
+  Its wait opens the pod's update round, except where the missing identity only drains (`exchange_identity_served`), as with both `dispatch_token_transition_file` and `envoy_token_file` set, and the pod has no other difference that opens a round ([The daemon's own Dispatch credential](the-daemons-own-dispatch-credential-dispatch_token_broker.md#the-daemons-own-dispatch-credential-dispatch_token_broker)).
   Turning the key off replaces no pod: the next generation of each role is told no identity, though its pod still mounts the token until it is replaced.
 
   - With the key set, the daemon also registers each role's session for the pod it runs in, which the broker's exchange requires of a pod whose account's exchange entry fixes no session: it posts the pod's own token for the broker's audience (the one the shim's hello carries, or the one the shim reads again), the session name and the thumbprint of the role's own key (the one its shim's hello names) to the broker's `POST /v1/oauth/exchange/pod-sessions`, under its own ServiceAccount token as the bearer, the credential that route's class checks.

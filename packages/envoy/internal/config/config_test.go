@@ -83,6 +83,31 @@ func TestLoadHoldsTheMachineIDToItsModesDurableName(t *testing.T) {
 	}
 }
 
+func TestProtectedConsumerListenerRefusesAReservedDurable(t *testing.T) {
+	for _, mode := range []string{"fixed", "fresh"} {
+		for _, id := range []string{"ci-repairs", "ci repairs", "ci-repairs-b"} {
+			t.Run(mode+"/"+id, func(t *testing.T) {
+				settings := map[string]string{
+					"ENVOY_MACHINE_ID": id, "NATS_URLS": "nats://127.0.0.1:4222", consumernames.ModeEnvVar: mode,
+				}
+				cfg, err := LoadFrom(9020, func(key string) (string, bool) {
+					value, ok := settings[key]
+					return value, ok
+				})
+				if id == "ci-repairs-b" {
+					if err != nil || cfg.MachineID != id {
+						t.Fatalf("a distinct durable was refused: %v", err)
+					}
+					return
+				}
+				if err == nil || !strings.Contains(err.Error(), "ENVOY_MACHINE_ID") || !strings.Contains(err.Error(), "listener-ci-repairs") {
+					t.Fatalf("a reserved durable was accepted or its refusal named neither setting nor durable: %v", err)
+				}
+			})
+		}
+	}
+}
+
 func TestLoadReadsTheListenerRole(t *testing.T) {
 	for _, test := range []struct {
 		role, names, maxAge string

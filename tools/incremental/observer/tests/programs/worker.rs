@@ -162,6 +162,17 @@ fn main() {
                 }
                 unsafe { libc::waitpid(child, std::ptr::null_mut(), 0) };
             }
+            // A process below this one begins the unit. It reads what `ask` names. Where that is `ready` or `end`, it looks at that
+            // mark of the unit instead, and `both` is `ready` of this unit and of `two`.
+            "works" => {
+                let line = format!(
+                    "test -e $INCREMENTAL_MARK/begin/{what}; while read one; do case $one in \
+                     ready|end) test -e $INCREMENTAL_MARK/$one/{what};; \
+                     both) test -e $INCREMENTAL_MARK/ready/{what}; test -e $INCREMENTAL_MARK/ready/two;; *) read kept < $one;; esac; echo; done"
+                );
+                let mut started = std::process::Command::new("/bin/sh");
+                helper = Some(started.args(["-c", &line]).stdin(piped()).stdout(piped()).spawn().expect("a helper"));
+            }
             // A process that is only forked tries to become a program that the kernel refuses, and then does this unit itself.
             "refused" => {
                 let child = unsafe { libc::fork() };

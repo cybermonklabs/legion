@@ -234,6 +234,16 @@ func (l *forwardCountLive) collect() {
 	}
 	line := lines[0]
 	t.Logf("return %s: head %s, causes %s, answers %d, reason %q", line.ID, line.Head, forwardCountCauses(line), len(line.Answers), line.Reason)
+	if line.Reason != failedCheckReturnReason {
+		t.Fatalf("return %s has reason %q, want %q", line.ID, line.Reason, failedCheckReturnReason)
+	}
+	wantState := "established"
+	if l.control == "no-failure" {
+		wantState = "absent"
+	}
+	if len(line.Causes) != 1 || line.Causes[0].Cause != "ci" || line.Causes[0].State != wantState {
+		t.Fatalf("return %s has causes %s, want only ci %s", line.ID, forwardCountCauses(line), wantState)
+	}
 }
 
 type forwardCountReturn struct {
@@ -375,4 +385,29 @@ func (l *forwardCountLive) returns(r *ownerStepsRig, role claim.Role, reason str
 	}
 	c.endTurn()
 	r.waitPhase(phase.Implementing)
+	type comment struct {
+		Body string `json:"body"`
+	}
+	want := fmt.Sprintf("Legion moved this issue from merging back to implementing at the %s's request: %s\n\n<!-- legion-outbox:", role, reason)
+	waitRead(r.stepRecordsRig, "the backward-move reason of "+r.key, "Dispatch", 100*time.Millisecond, func() ([]comment, error) {
+		var comments []comment
+		err := r.personRead("/api/v1/issues/"+r.key+"/comments", &comments)
+		return comments, err
+	}, func(comments []comment) error {
+		for _, posted := range comments {
+			if strings.HasPrefix(posted.Body, want) {
+				return nil
+			}
+		}
+		return fmt.Errorf("the comments of %s hold no backward-move reason beginning %q", r.key, want)
+	})
+	r.waitSteps("the failed first merge attempt of "+r.key, func(read stepRecordsRead) error {
+		for _, run := range read.records() {
+			if run.Task == "a" && run.Kind == "merge" && run.Attempt == 1 && run.Role == string(role) &&
+				run.Session == c.session && run.EndedAt != nil && run.Result == "failed" {
+				return nil
+			}
+		}
+		return fmt.Errorf("Dispatch holds no ended, failed first merge attempt of task a by %s on %s", c.session, r.key)
+	})
 }

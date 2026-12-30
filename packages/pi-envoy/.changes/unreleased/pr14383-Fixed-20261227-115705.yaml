@@ -1,0 +1,5 @@
+kind: Fixed
+body: The Pi Envoy packer writes the archive manifest in a temporary directory, so it can pack a read-only source manifest.
+time: 2026-12-27T11:57:05.641647758Z
+custom:
+    Issue: pr14383

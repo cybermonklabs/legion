@@ -1,6 +1,7 @@
 load("@rules_itest//:itest.bzl", "service_test", "service_test_binary")
 load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
+load("//bazel/go:record.bzl", "recorded_as")
 load("//bazel/go:services.bzl", "SERVICES", "service_env", "service_test_tags")
 load("//bazel/sh:defs.bzl", "deadline_test", "service_deadline_test", "test_tags")
 load("//bazel/tools:defs.bzl", "image_attributes", "merge_data", "race_memory_attributes", "tool_attributes", "with_tools_test")
@@ -23,10 +24,16 @@ def go_case_cap(name, env, data, case_caps, mixed = False):
         data = merge_data(data, [_CASE_CHECKER] + ([case_caps] if case_caps else [])),
     )
 
-def public_tests(name, inner, inner_args, data, tags, deadline, check, tagged, shards, tools, images, services, cacheable, public, target_compatible_with, race_memory_limit_kb = None, case_caps = None):
-    """Run each public leg through wrapper.sh; every shard declares the binary's one case cap fragment."""
+def public_tests(name, inner, inner_args, data, tags, deadline, check, tagged, shards, tools, images, services, cacheable, public, target_compatible_with, race_memory_limit_kb = None, case_caps = None, record_target = None):
+    """Run each public leg through wrapper.sh; every shard declares the binary's one case cap fragment.
+
+    record_target is the label a recorded run of the binary is recorded for, None where the recorder
+    rewrites none of its test sources; <name>_recorded is then its recorded_as target."""
     tags = list(tags) if "go-case-cap" in tags else list(tags) + ["go-case-cap"]
     names = [name] + ["%s_shard_%d" % (name, n) for n in range(2, (shards or 1) + 1)]
+    if record_target:
+        recorded_as(name = name + "_recorded", target = record_target, tests = names)
+        data = merge_data(data, [":" + name + "_recorded"])
     for index, public_name in enumerate(names):
         runner_args = []
         runner_data = []

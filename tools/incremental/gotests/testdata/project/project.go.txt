@@ -1,0 +1,30 @@
+package project
+
+import (
+	"fmt"
+	"os"
+
+	"example.com/project/shape"
+)
+
+func Describe(s shape.Square) string { return fmt.Sprintf("%v", s) }
+
+func Greeting() string {
+	if name := os.Getenv("PROJECT_NAME"); name != "" {
+		return "hello " + name
+	}
+	return "hello"
+}
+
+func Count() int {
+	entries, _ := os.ReadDir("data")
+	return len(entries)
+}
+
+func Config() string {
+	data, err := os.ReadFile("config.txt")
+	if err != nil {
+		return "none"
+	}
+	return string(data)
+}

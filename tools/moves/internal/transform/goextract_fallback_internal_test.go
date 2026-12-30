@@ -44,7 +44,6 @@ func shimGo(t *testing.T) string {
 	t.Setenv("SHIM_GO_LISTING", listing)
 	t.Setenv("SHIM_GO_REAL", real)
 	t.Setenv("PATH", filepath.Dir(shim)+string(os.PathListSeparator)+os.Getenv("PATH"))
-	t.Setenv("GOCACHE", filepath.Join(dir, "cache"))
 	t.Setenv("GOCACHEPROG", "/nonexistent/seedcache /nonexistent/seed")
 	t.Setenv("SEEDCACHE_GOCACHEPROG", "/nonexistent/seedcache /nonexistent/seed")
 	return listing
@@ -53,7 +52,8 @@ func shimGo(t *testing.T) string {
 // TestStandardExportsRetriesWithoutTheHelper drives both failures that make standardExports list
 // again without the cache helper: a package go could not build, and an export file the listing
 // names that is not there. Each case ends with io's real export file, which only the second
-// listing, running the declared go, can give.
+// listing, running the declared go, can give. That listing uses the test's own GOCACHE, as a
+// carry's does, so only the first case to run compiles io and the packages it imports.
 func TestStandardExportsRetriesWithoutTheHelper(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
@@ -89,7 +89,6 @@ func TestStandardExportsRetriesWhenTheHelperStopsGo(t *testing.T) {
 	if _, err := exec.LookPath("go"); err != nil {
 		t.Fatalf("no go on PATH (transform_test names the go tool): %v", err)
 	}
-	t.Setenv("GOCACHE", t.TempDir())
 	t.Setenv("GOCACHEPROG", "/nonexistent/seedcache")
 	t.Setenv("SEEDCACHE_GOCACHEPROG", "/nonexistent/seedcache")
 	e := &extraction{names: map[string]pkgName{"io": {"io", true}}}

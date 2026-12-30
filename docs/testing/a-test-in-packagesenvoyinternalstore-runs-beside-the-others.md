@@ -2,8 +2,8 @@
 
 Every top-level test of `packages/envoy/internal/store` calls `t.Parallel()` as its first statement, or states why it cannot, as [A test in a package whose tests run beside each other](a-test-in-a-package-whose-tests-run-beside-each-other.md#a-test-in-a-package-whose-tests-run-beside-each-other) says: it changes something the whole test process shares (the environment, the default logger, a package variable, the GC, goroutine counts), or it holds a wall-clock span that the parallel tests' load could make it miss, which the reason names.
 A subtest with a server, an account and a registry of its own calls `t.Parallel()` too.
-Subtests that share one fixture run in order, and a `// Sequential:` comment above each `t.Run` names the fixture they share.
-Nothing checks the `// Sequential:` comment.
+Subtests that share one fixture run in order, and a `// Not parallel: <reason>` comment above each `t.Run` names the fixture they share.
+Nothing checks that comment.
 
 Each test owns what it uses.
 The package's tests share one NATS server per test binary (`testnats.Main` in `TestMain`), and each test that asks takes an account of its own on it.

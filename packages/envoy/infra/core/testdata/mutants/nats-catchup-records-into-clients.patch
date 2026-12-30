@@ -1,0 +1,15 @@
+# nats-catchup-records-into-clients: catch-up's notification-stream records cross from CLIENTS too, beside catch-up's storage account.
+# package: ./infra/core/
+# must fail: TestCatchupsRecordsLandInTheStreamsNamedForThem/records/clients
+--- a/packages/envoy/natslayout/declared.go
++++ b/packages/envoy/natslayout/declared.go
+@@ -361,6 +361,9 @@
+ 	targets := catchupTargets()
+ 	for _, c := range in.CatchupStorageCalls {
+ 		b.service(holder(targets[c.Target].stream), CatchupStoreAccount, c.Call, catchupResponse(c))
++		if strings.HasPrefix(c.Call, "notifications.envoy.catchup.") {
++			b.service(holder(targets[c.Target].stream), ClientsAccount, c.Call, catchupResponse(c))
++		}
+ 	}
+ 
+ 	var disjoint []DisjointPair

@@ -9,7 +9,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodPut, Pattern: "/issues/{key}/attestations/{generation}/{task}/{attester}/{place}", Auth: authAny,
+		Method: http.MethodPut, Pattern: "/issues/{key}/attestations/{generation}/{task}/{attester}/{place}", Caller: callerRule{Kind: callerLegionDaemon, Record: "an attestation record"},
 		Sight: sightPath,
 		Description: "Write one attestation of the issue {actor, step, entry, attempt, source_head, read_head, verdict, " +
 			"report?, task_block_id?, attester_block_id?}, served alike at /api/v1 and /api/v2: the verdict the step at {place} " +
@@ -29,7 +29,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"{issue, generation, task, attester, place, task_block_id?, attester_block_id?, repo, pull_request, " +
 			"step, entry, attempt, source_head, read_head, verdict, report, writer, written_at}. " +
 			"A missing required member or a value outside its form is 400 STEP_INPUT naming it, " +
-			"and an issue that does not exist 404 ISSUE_NOT_FOUND.",
+			"and an issue that does not exist 404 ISSUE_NOT_FOUND, once its rule admits the writer.",
 		Handler:  s.putIssueAttestation,
 		Resource: "attestations", Kind: kindItem, Key: "{generation}/{task}/{attester}/{place}",
 		Body:  requestBody{Kind: bodyJSON, Type: attestationInput{}},

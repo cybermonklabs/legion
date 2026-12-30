@@ -75,7 +75,7 @@ func TestEditNoticeSweepMakesNoStatementWithNothingDue(t *testing.T) {
 	fake := clocktest.New(time.Now())
 	sweeper := newEditNoticeSweeper(t, database, nil, fake)
 	leases := excerptLeases(t, database)
-	runEditNoticeLoop(t, func(ctx context.Context) { sweeper.RunEditNotices(ctx, leases, nil) })
+	runEditNoticeLoop(t, func(ctx context.Context) { sweeper.RunEditNotices(ctx, leases, nil, 0) })
 
 	armed := fake.AwaitArmed(t, "the sweep's timer after its boot pass", 1)
 	if until := armed[0].Sub(fake.Now()); len(armed) != 1 || until < 59*time.Minute || until > time.Hour {
@@ -101,7 +101,7 @@ func TestEditNoticeSweepSendsAWokenNoticeAtItsDueTime(t *testing.T) {
 	fake := clocktest.New(time.Now())
 	sweeper := newEditNoticeSweeper(t, counted, nil, fake)
 	leases := excerptLeases(t, counted)
-	runEditNoticeLoop(t, func(ctx context.Context) { sweeper.RunEditNotices(ctx, leases, wake) })
+	runEditNoticeLoop(t, func(ctx context.Context) { sweeper.RunEditNotices(ctx, leases, wake, 0) })
 	waitFor(t, 10*time.Second, "the sweep's boot pass to take its lease and give it back", func() bool {
 		return counter.Count() > 0 && leases.Stat().AcquiredConns() == 0
 	})
@@ -155,7 +155,7 @@ func TestEditNoticeSweepRetriesAHeldLease(t *testing.T) {
 	fake := clocktest.New(time.Now())
 	fake.MoveAtEachArm(t)
 	sweeper := newEditNoticeSweeper(t, database, logger, fake)
-	runEditNoticeLoop(t, func(ctx context.Context) { sweeper.RunEditNotices(ctx, leases, nil) })
+	runEditNoticeLoop(t, func(ctx context.Context) { sweeper.RunEditNotices(ctx, leases, nil, 0) })
 	waitFor(t, 20*time.Second, "the sweep to find the lease held twice", func() bool {
 		return countExcerptLeaseLines(logs.String(), "dispatch duty: leased pass skipped", editNoticeLease) >= 2
 	})

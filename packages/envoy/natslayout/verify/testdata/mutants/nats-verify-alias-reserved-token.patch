@@ -1,0 +1,25 @@
+# nats-verify-alias-reserved-token: jsapi-alias takes any alias token, a reserved JetStream token among them.
+# package: ./natslayout/verify/
+# must fail: TestTheVerifierRefuses/alias-reserved-token
+# must fail: TestTheVerifierRefuses/alias-reserved-token-fc
+# must fail: TestTheVerifierRefuses/alias-reserved-token-snapshot
+# must fail: TestTheVerifierRefuses/alias-reserved-token-event
+--- a/packages/envoy/natslayout/verify/rules.go
++++ b/packages/envoy/natslayout/verify/rules.go
+@@ -963,6 +963,7 @@
+ func jsapiAlias(j *judge) {
+ 	// No domain is reserved: the hub's chart refuses every JetStream domain (infra/core/chart_domain.go).
+ 	reserved := []string{"ACK", "FC", "SNAPSHOT", "EVENT"}
++	_ = reserved
+ 	for _, a := range j.l.Accounts {
+ 		if a.JetStream == nil {
+ 			continue
+@@ -983,8 +984,6 @@
+ 				j.refuse(RuleJSAPIAlias, a.Name, i.Subject, "its alias %s lies under no $JS.<alias>.API. prefix", alias)
+ 			case !server.IsValidPublishSubject(tokens[1]):
+ 				j.refuse(RuleJSAPIAlias, a.Name, i.Subject, "its alias token %q is no subject token", tokens[1])
+-			case slices.Contains(reserved, tokens[1]):
+-				j.refuse(RuleJSAPIAlias, a.Name, i.Subject, "its alias token %s is a JetStream token", tokens[1])
+ 			}
+ 			if !literal(i.Subject) {
+ 				j.refuse(RuleJSAPIAlias, a.Name, i.Subject, "it maps onto more than one subject")

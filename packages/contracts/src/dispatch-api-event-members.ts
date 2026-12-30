@@ -88,4 +88,5 @@ export const EVENT_TYPE_MEMBERS: Record<EventType, EventTextEffect> = {
   "user_agent_state.updated": "no_text",
   "user_state.updated": "no_text",
   "user_thread_state.updated": "no_text",
+  "workflow.report.accepted": "no_text",
 };

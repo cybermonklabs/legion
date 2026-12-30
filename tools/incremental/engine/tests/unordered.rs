@@ -265,11 +265,6 @@ fn a_reader_that_may_be_kept_only_by_what_the_writer_writes_runs_in_that_run() {
     runs_in_that_run(&scratch, &mut plugin);
 }
 
-fn runs_nothing(scratch: &Scratch, plugin: &mut Closures) {
-    let kept = scratch.drive(plugin);
-    assert!(kept.values().all(|end| *end == KEPT), "{kept:?}");
-}
-
 #[test]
 fn a_unit_that_sees_in_part_what_a_unit_that_runs_writes_waits_for_it() {
     let scratch = Scratch::new();

@@ -26,8 +26,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-//nolint:paralleltest // The template must outlive all child processes that borrow it.
 func TestParentWaitsTemplate(t *testing.T) {
+	t.Parallel()
 	script := os.Getenv("LEGION_E2E_PARENT_WAITS_SCRIPT")
 	if script == "" {
 		t.Skip("parent-waits.sh owns this fixture")
@@ -244,15 +244,21 @@ func (r *parentWaitsLive) releaseMovesTheRoot() {
 	}
 	r.note("read back: one %s notice on %s's architect topic — %s", workflow.AwaitingChildrenNoticeKind, r.key, notices[0].Payload)
 
-	time.Sleep(liveSettle)
-	if again := r.notices.acceptedOn(topic); len(again) != 1 {
-		t.Fatalf("%s took %d messages over %s, want the one", topic, len(again), liveSettle)
-	}
-	if again := r.architectNotices(r.key, string(workflow.AwaitingChildrenNoticeKind)); len(again) != 1 {
-		t.Fatalf("the architect took %d %s notices over %s, want the one", len(again), workflow.AwaitingChildrenNoticeKind, liveSettle)
-	}
-	if working := r.d.claim(r.imp.token); !claimHeldIn(working, supervise.StateWorking, nil) {
-		t.Fatalf("the implementer's claim is %s (inTurn %t) after the move, want it still working the turn it began", working.State, working.InTurn)
+	var broken string
+	if testwait.Holds(liveSettle, 100*time.Millisecond, func() bool {
+		messages, noticed := r.notices.acceptedOn(topic), r.architectNotices(r.key, string(workflow.AwaitingChildrenNoticeKind))
+		working := r.d.claim(r.imp.token)
+		switch {
+		case len(messages) != 1:
+			broken = fmt.Sprintf("%s took %d messages over %s, want the one", topic, len(messages), liveSettle)
+		case len(noticed) != 1:
+			broken = fmt.Sprintf("the architect took %d %s notices over %s, want the one", len(noticed), workflow.AwaitingChildrenNoticeKind, liveSettle)
+		case !claimHeldIn(working, supervise.StateWorking, nil):
+			broken = fmt.Sprintf("the implementer's claim is %s (inTurn %t) after the move, want it still working the turn it began", working.State, working.InTurn)
+		}
+		return broken != ""
+	}) {
+		t.Fatal(broken)
 	}
 	r.note("read back over %s: one message on %s and one %s notice, no other, and the implementer's claim still working its turn",
 		liveSettle, topic, workflow.AwaitingChildrenNoticeKind)
@@ -269,12 +275,12 @@ func (r *parentWaitsLive) endedPhaseRefused() {
 		parentWaitsHead, status, failure.Code, failure.Error)
 	r.imp.endTurn()
 	r.note("drove the implementer's agent_end: its claim is idle")
-	deadline := time.Now().Add(liveSettle)
-	for time.Now().Before(deadline) {
-		if root := r.issue(r.key); root.Phase != phase.AwaitingChildren || root.Slot != nil {
-			t.Fatalf("%s is %s holding slot %s within %s of the refusal, want awaiting_children with no slot", r.key, root.Phase, slotOf(root), liveSettle)
-		}
-		time.Sleep(100 * time.Millisecond)
+	var root api.Issue
+	if testwait.Holds(liveSettle, 100*time.Millisecond, func() bool {
+		root = r.issue(r.key)
+		return root.Phase != phase.AwaitingChildren || root.Slot != nil
+	}) {
+		t.Fatalf("%s is %s holding slot %s within %s of the refusal, want awaiting_children with no slot", r.key, root.Phase, slotOf(root), liveSettle)
 	}
 	r.quoted(fmt.Sprintf("after %s", liveSettle))
 	r.note("read back over %s: %s stayed in awaiting_children with no slot", liveSettle, r.key)

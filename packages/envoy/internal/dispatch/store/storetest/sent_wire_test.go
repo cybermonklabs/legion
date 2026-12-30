@@ -471,3 +471,43 @@ func TestSentStatementsWireFixtures(t *testing.T) {
 	suffix[0].Refused[0].SQL = ""
 	checkTrip(t, 0, count-1, sent.RoundTripsSince(count - 1)[0], want)
 }
+
+func TestSentStatementsSince(t *testing.T) {
+	t.Parallel()
+	const fixture = "batch-new-then-warm"
+	sent, err := replayWire(fixture, readWire(t, fixture), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantAll := append(slices.Clone(batchSQL), batchSQL...)
+	if got := sent.StatementCount(); got != len(wantAll) {
+		t.Fatalf("recorded %d statements, want %d", got, len(wantAll))
+	}
+	if got := sent.StatementsSince(len(wantAll)); len(got) != 0 {
+		t.Fatalf("recorded unexpected statements after the end: %+v", got)
+	}
+	const from = 4
+	suffix := sent.StatementsSince(from)
+	wantSuffix := wantAll[from:]
+	if len(suffix) != len(wantSuffix) {
+		t.Fatalf("recorded %d statements from %d, want %d", len(suffix), from, len(wantSuffix))
+	}
+	for i, want := range wantSuffix {
+		if suffix[i].SQL != want {
+			t.Fatalf("StatementsSince(%d)[%d].SQL = %q, want %q", from, i, suffix[i].SQL, want)
+		}
+	}
+	suffix[0].SQL = ""
+	if got := sent.StatementsSince(from)[0].SQL; got != wantSuffix[0] {
+		t.Fatalf("mutating returned slice changed recorder: got %q, want %q", got, wantSuffix[0])
+	}
+	all := sent.Statements()
+	if len(all) != len(wantAll) {
+		t.Fatalf("Statements() returned %d statements, want %d", len(all), len(wantAll))
+	}
+	for i, want := range wantAll {
+		if all[i].SQL != want {
+			t.Fatalf("Statements()[%d].SQL = %q, want %q", i, all[i].SQL, want)
+		}
+	}
+}

@@ -46,18 +46,13 @@ func Start(t *testing.T, topo Topology) *Servers {
 	if topo.Members == 1 {
 		srv, uri := testnats.Start(t)
 		s.Servers, s.URL = []*testnats.Server{srv}, uri
-	} else if electsOnEveryVote[natsserver.VERSION] {
-		s.Cluster = testnats.StartClusterOnMemoryFilesystem(t, topo.Members)
-		s.Servers, s.URL = s.Cluster.Servers, s.Cluster.URL()
 	} else {
-		s.Cluster = testnats.StartCluster(t, topo.Members)
+		s.Cluster = testnats.StartClusterOnMemoryFilesystem(t, topo.Members)
 		s.Servers, s.URL = s.Cluster.Servers, s.Cluster.URL()
 	}
 	s.Hooks = testnats.Hook(t)
 	return s
 }
-
-var electsOnEveryVote = map[string]bool{"2.15.4": true}
 
 var clampsStartToReplicaLast = map[string]bool{"2.10.29": true}
 

@@ -123,3 +123,85 @@ if filter_wrapper '' '-test.run=^TestDoesNotExist$' >"$work/filter.out" 2>"$work
   exit 1
 fi
 grep -qxF 'wrapper.sh: //fixture:go_test: no tests matched filter ^TestDoesNotExist$' "$work/filter.err"
+
+# The recorder: a run whose runfiles name the label it is recorded for writes its raw marks and what
+# only the run knows, and fails where it recorded nothing. Any other run gets nothing of the recorder.
+cat >"$work/record-inner" <<'SH'
+#!/bin/sh
+if [ "${1:-}" = -test.list ]; then
+  printf '%s\n' TestFirst TestSecond
+  exit 0
+fi
+printf '%s\n' "${LEGION_RECORD_RAW-none}" "$@" > "$WRAPPER_TEST_WORK/record-given"
+if [ -n "${WRAPPER_TEST_WRITES_RAW:-}" ]; then
+  printf '{"kind":"test"}\n' > "$LEGION_RECORD_RAW/1234.jsonl"
+fi
+if [ -n "${WRAPPER_TEST_BLOCKS_RUN_FILE:-}" ]; then
+  mkdir "$LEGION_RECORD_RAW/../run.json"
+fi
+printf '{"complete":true}\n' > "$LEGION_GO_CASE_RECORD"
+exit "${WRAPPER_TEST_EXIT:-0}"
+SH
+chmod +x "$work/record-inner"
+mkdir "$work/fixture"
+
+record_status() {
+  want=$1 flags=$2 status=0
+  shift 2
+  rm -rf "$work/outputs/reuse" "$work/record-given"
+  (cd "$work" && env TEST_TIMEOUT=30 TEST_TMPDIR="$work" "$@" "$wrapper" $flags "$work/record-inner" -test.count=1) \
+    > "$work/record.out" 2> "$work/record.err" || status=$?
+  if [ "$status" != "$want" ]; then
+    printf 'a run with the flags "%s" and %s exited %s, want %s:\n' "$flags" "$*" "$status" "$want" >&2
+    cat "$work/record.err" >&2
+    exit 1
+  fi
+}
+run_file_holds() {
+  printf '%s\n' "$1" > "$work/run-expected"
+  cmp "$work/run-expected" "$work/outputs/reuse/run.json"
+}
+
+record_status 0 ''
+printf '%s\n' none -test.count=1 > "$work/given-expected"
+cmp "$work/given-expected" "$work/record-given"
+[ ! -e "$work/outputs/reuse" ] || { echo 'a run that is not recorded left a reuse directory' >&2; exit 1; }
+
+# The label is the file's and not the public test's: a shard and a <name>_record twin are recorded
+# for the test they run.
+printf '//fixture:recorded\n' > "$work/fixture/go_test.recorded"
+printf '//:recorded\n' > "$work/go_test.recorded"
+printf '%s\n' "$work/outputs/reuse/raw" -test.count=1 > "$work/given-expected"
+for flags in '' "--check $work/check"; do
+  record_status 0 "$flags" WRAPPER_TEST_WRITES_RAW=1
+  run_file_holds '{"target":"//fixture:recorded","shard":0,"exit":0}'
+  cmp "$work/given-expected" "$work/record-given"
+  [ -e "$work/outputs/reuse/raw/1234.jsonl" ] || { echo 'the raw marks are not in the undeclared outputs' >&2; exit 1; }
+
+  record_status 0 "$flags" WRAPPER_TEST_WRITES_RAW=1 LEGION_CASE_CAP_TARGET=//:go_test
+  run_file_holds '{"target":"//:recorded","shard":0,"exit":0}'
+
+  record_status 3 "$flags" WRAPPER_TEST_WRITES_RAW=1 WRAPPER_TEST_EXIT=3
+  run_file_holds '{"target":"//fixture:recorded","shard":0,"exit":3}'
+
+  record_status 2 "$flags"
+  grep -qF '//fixture:go_test is a recorded target and its run wrote no raw file' "$work/record.err"
+
+  # The status of a test binary that failed before its first test began is its own.
+  record_status 3 "$flags" WRAPPER_TEST_EXIT=3
+
+  # Raw files with no run file read as a clean run whose exit nobody knows, so a run file that
+  # cannot be written fails the action. A directory in its place refuses the write whoever runs
+  # this test.
+  record_status 2 "$flags" WRAPPER_TEST_WRITES_RAW=1 WRAPPER_TEST_BLOCKS_RUN_FILE=1
+  grep -qF 'could not write' "$work/record.err"
+done
+
+# A shard names itself in the run file, counted from 1, so that the step which makes the records
+# can tell the raw files of one shard from another's.
+record_status 0 '--shard 1 3' WRAPPER_TEST_WRITES_RAW=1
+run_file_holds '{"target":"//fixture:recorded","shard":2,"exit":0}'
+
+: > "$work/fixture/go_test.recorded"
+record_status 2 '' WRAPPER_TEST_WRITES_RAW=1
+grep -qF 'could not read fixture/go_test.recorded' "$work/record.err"

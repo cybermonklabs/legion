@@ -11,6 +11,7 @@ import type { DatadogRum } from "@datadog/browser-rum-slim";
 
 import { markdownWorkerThreshold } from "../web/src/features/refs/markdown-worker-threshold";
 import { type FakeSession, setLiveSessions } from "./agents";
+import { withAnswerCard } from "./answer-card-option";
 import {
   baseUrl,
   createBroadcast,
@@ -34,6 +35,7 @@ import { codeSamples } from "./code-samples";
 import { seedDeliverySettings } from "./delivery-seed";
 import { connectedDot, documentEditor } from "./editor";
 import { seedFakeGithub } from "./fake-github-helpers";
+import { setModelRules } from "./fake-model-helpers";
 import { controlRow } from "./filters";
 import {
   binaryB,
@@ -42,6 +44,7 @@ import {
   pinnedTo,
   processPinCookie,
   processPinHeader,
+  responseAttributionHeader,
   webDistOf,
 } from "./harness-processes";
 import { withIssuePage } from "./issue-page-option";
@@ -126,6 +129,7 @@ const session: FakeSession = {
 
 const shown = {
   agentReply: "The release notes are read.",
+  answer: "Both builds serve the rollout.",
   child: "Split the rollout",
   comment: "The rollout waits on the canary.",
   document: "The handbook explains the rollout.",
@@ -143,6 +147,8 @@ const agentReply = `${shown.agentReply}\n\n${agentReplyNote.repeat(agentReplyNot
 
 const diagram = { from: "Canary", to: "Rollout" };
 
+const askedInBar = "two builds";
+
 const messageAuthor = {
   actor: { id: "e2e-two-builds-agent", kind: "session" as const },
   as: "agent" as const,
@@ -159,6 +165,12 @@ interface Seeded {
 }
 
 async function seedEveryRoute(): Promise<Seeded> {
+  await setModelRules([
+    {
+      model: "stand-in-command-bar",
+      reply: { text: JSON.stringify({ answer: shown.answer, block: { kind: "none" } }) },
+    },
+  ]);
   await setLiveSessions([session]);
   await createProject({ key: "CORE", name: "Core" });
   await seedFakeGithub({
@@ -266,6 +278,7 @@ interface Visit {
   readonly shows: (page: Page) => readonly Locator[];
   readonly loads?: readonly LazyPiece[];
   readonly press?: (page: Page) => Locator;
+  readonly asks?: string;
   readonly outline?: true;
 }
 
@@ -281,8 +294,15 @@ function openDocument(page: Page, text: string): readonly Locator[] {
   return [documentEditor(page).filter({ hasText: text }), connectedDot(page)];
 }
 
+function searchBar(page: Page): Locator {
+  return page.getByRole("dialog", { exact: true, name: "Search" });
+}
+
 async function pressFor(page: Page, visit: Visit): Promise<void> {
   if (visit.press !== undefined) await visit.press(page).click();
+  if (visit.asks !== undefined) {
+    await searchBar(page).getByRole("combobox", { name: "Search" }).fill(visit.asks);
+  }
 }
 
 const highlighterWorker = /^\/assets\/code-highlighting\.worker-[A-Za-z0-9_-]+\.js$/;
@@ -297,6 +317,8 @@ const keptEditsChunk = /^\/assets\/KeptEditsPage-[A-Za-z0-9_-]+\.js$/;
 
 const pipelinePageChunk = /^\/assets\/PipelinePage-[A-Za-z0-9_-]+\.js$/;
 
+const goingCardChunk = /^\/assets\/GoingCard-[A-Za-z0-9_-]+\.js$/;
+
 function visits(seed: Seeded, dist: Dist): readonly Visit[] {
   const issue = `/issues/${seed.issue}`;
   const agent = `/agents/${session.session_id}`;
@@ -304,6 +326,7 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
   const maps = [...dist.files.keys()].some((file) => issueMapChunk.test(file));
   const keepsEdits = [...dist.files.keys()].some((file) => keptEditsChunk.test(file));
   const pipelinePage = [...dist.files.keys()].some((file) => pipelinePageChunk.test(file));
+  const answersInBar = [...dist.files.keys()].some((file) => goingCardChunk.test(file));
   return [
     { route: "/", shows: (page) => [heading(page, "Inbox")], url: "/" },
     {
@@ -617,6 +640,20 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
     },
     { route: "*", shows: (page) => [heading(page, "Page not found")], url: "/no-such-page" },
     {
+      asks: askedInBar,
+      loads: ["answer-card"],
+      press: (page) => page.getByRole("button", { name: /^Search/ }),
+      route: "/settings",
+      shows: (page) =>
+        answersInBar
+          ? [
+              searchBar(page).getByTestId("going-answer").and(page.locator('[data-state="ended"]')),
+              searchBar(page).getByTestId("going-answer-text").filter({ hasText: shown.answer }),
+            ]
+          : [searchBar(page).locator(`[id^="search-option-issue-${seed.issue}"]`)],
+      url: "/settings",
+    },
+    {
       outline: true,
       route: "/issues/:key/*",
       shows: (page) => [
@@ -725,6 +762,10 @@ function measuredLoad<T>(
   );
 }
 
+const assetTrailKept = 6;
+
+const missedReported = 20;
+
 async function walk(
   browser: Browser,
   pageProcess: DispatchProcess,
@@ -737,6 +778,7 @@ async function walk(
   const context = await browser.newContext();
   await context.addCookies([{ name: processPinCookie, url: baseUrl, value: pageProcess }]);
   await signIn(context, "alice");
+  await withAnswerCard(context, "alice");
   const offOriginRum = new Set<string>();
   await context.route(
     (url) =>
@@ -753,6 +795,14 @@ async function walk(
   const page = await context.newPage();
 
   const answers = new Map<string, number[]>();
+  const trails = new Map<string, { requests: number; readonly events: string[] }>();
+  let visitAt = "no visit";
+  const trace = (path: string, event: string) => {
+    const trail = trails.get(path) ?? { events: [], requests: 0 };
+    trails.set(path, trail);
+    if (trail.events.length < assetTrailKept) trail.events.push(`${event} during ${visitAt}`);
+    return trail;
+  };
   const rumReplies = new Map<string, number>();
   const pending = new Map<Request, number>();
   let documents = 0;
@@ -765,14 +815,19 @@ async function walk(
     for (const [request, document] of pending) if (document < documents) pending.delete(request);
   });
   page.on("request", (request) => {
-    if (isAsset(new URL(request.url()))) pending.set(request, documents);
+    const url = new URL(request.url());
+    if (!isAsset(url)) return;
+    pending.set(request, documents);
+    trace(url.pathname, "requested").requests += 1;
   });
   page.on("requestfinished", (request) => pending.delete(request));
   page.on("requestfailed", (request) => {
     const document = pending.get(request);
     pending.delete(request);
     const url = new URL(request.url());
-    if (isAsset(url) && document === documents) {
+    if (!isAsset(url)) return;
+    trace(url.pathname, `failed: ${request.failure()?.errorText}`);
+    if (document === documents) {
       problems.push(`${url.pathname} from ${assetsFrom} failed: ${request.failure()?.errorText}`);
     }
   });
@@ -787,6 +842,8 @@ async function walk(
     }
     if (!isAsset(url)) return;
     answers.set(url.pathname, [...(answers.get(url.pathname) ?? []), response.status()]);
+    const proxy = response.headers()[responseAttributionHeader.toLowerCase()];
+    trace(url.pathname, `answered ${response.status()}, proxy ${proxy ?? "attribution absent"}`);
     if (response.status() >= 400) {
       problems.push(`${url.pathname} from ${assetsFrom} answered ${response.status()}`);
     }
@@ -795,7 +852,8 @@ async function walk(
 
   const failures: { readonly url: string; readonly problems: readonly string[] }[] = [];
   try {
-    for (const visit of planned) {
+    for (const [index, visit] of planned.entries()) {
+      visitAt = `visit ${index + 1}/${planned.length} ${visit.url}`;
       problems = [];
       const shows = visit.shows(page);
       try {
@@ -810,11 +868,14 @@ async function walk(
         }
         await pressFor(page, visit);
         await expect
-          .poll(async () => {
-            if (problems.length > 0) return true;
-            for (const locator of shows) if (!(await locator.isVisible())) return false;
-            return true;
-          })
+          .poll(
+            async () => {
+              if (problems.length > 0) return true;
+              for (const locator of shows) if (!(await locator.isVisible())) return false;
+              return true;
+            },
+            { intervals: [20, 50, 100] }
+          )
           .toBe(true);
         if (problems.length === 0) {
           await expect(page.locator("#root")).not.toBeEmpty();
@@ -827,7 +888,7 @@ async function walk(
         for (const locator of shows) {
           if (!(await locator.isVisible())) problems.push(`${locator} is not visible`);
         }
-        if (problems.length === 0) problems.push(String(error));
+        problems.push(String(error));
       }
       if (problems.length > 0) failures.push({ problems, url: visit.url });
     }
@@ -849,6 +910,27 @@ async function walk(
       !unreachable.some(({ file: pattern }) => pattern.test(file)) &&
       !answers.get(file)?.includes(200)
   );
+  if (missed.length > 0) {
+    const forwarded = await proxied();
+    const lines = missed.slice(0, missedReported).map((file) => {
+      const trail = trails.get(file);
+      const seen =
+        trail === undefined
+          ? "the page never requested it"
+          : `the page requested it ${trail.requests} times: ${trail.events.join("; ")}`;
+      const proxy = forwarded.filter((request) => request.path === file);
+      const ids = proxy
+        .slice(0, assetTrailKept)
+        .map(({ id, upstream }) => `${id} to Dispatch ${upstream.toUpperCase()}`);
+      return `${file}: ${seen}; the proxy forwarded ${proxy.length} (${ids.join(", ") || "none"})`;
+    });
+    if (missed.length > missedReported) lines.push(`${missed.length - missedReported} more`);
+    const said =
+      `${missed.length} scripts and stylesheets of ${dist.dir}/assets had no 200 from ` +
+      `${assetsFrom}:\n${lines.join("\n")}`;
+    test.info().annotations.push({ description: said, type: "assets not answered 200" });
+    console.log(said);
+  }
   expect(
     missed,
     `every script and stylesheet of ${dist.dir}/assets was answered 200 by ${assetsFrom}`
@@ -1013,6 +1095,7 @@ async function roll(
   const context = await browser.newContext();
   await context.addCookies([{ name: processPinCookie, url: baseUrl, value: outgoing }]);
   await signIn(context, "alice");
+  await withAnswerCard(context, "alice");
   const page = await context.newPage();
   const entryScript = page.locator('head > script[type="module"][src^="/assets/"]');
 
@@ -1148,17 +1231,20 @@ async function roll(
         await navigateInApp(page, visit.url);
         await pressFor(page, visit);
         await expect
-          .poll(async () => {
-            if (refused.length > before.refused) return true;
-            for (const locator of shows) if (!(await locator.isVisible())) return false;
-            return true;
-          })
+          .poll(
+            async () => {
+              if (refused.length > before.refused) return true;
+              for (const locator of shows) if (!(await locator.isVisible())) return false;
+              return true;
+            },
+            { intervals: [20, 50, 100] }
+          )
           .toBe(true);
       } catch (error) {
         for (const locator of shows) {
           if (!(await locator.isVisible())) problems.push(`${locator} is not visible`);
         }
-        if (problems.length === 0) problems.push(String(error));
+        problems.push(String(error));
       }
       problems.push(...refused.slice(before.refused));
       if (problems.length > 0) {

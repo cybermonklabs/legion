@@ -1,0 +1,13 @@
+# nats-clickhouse-imports-reply-roots: at the first hold CLICKHOUSE imports JETSTREAM's reply roots beside CLIENTS, so a push delivery to another client's inbox reaches ClickHouse's reader.
+# package: ./infra/core/
+# must fail: TestClickHouseReceivesOnlyItsOwnReplies
+--- a/packages/envoy/natslayout/declared.go
++++ b/packages/envoy/natslayout/declared.go
+@@ -280,6 +280,7 @@
+ 	for _, root := range roots {
+ 		if step == StepFirstHold {
+ 			b.stream(JetStreamAccount, ClientsAccount, root+".>")
++			b.stream(JetStreamAccount, ClickHouseAccount, root+".>")
+ 		} else {
+ 			b.stream(JetStreamAccount, ClientsAccount, root+"."+AccountWord(JetStreamAccount)+".>")
+ 		}

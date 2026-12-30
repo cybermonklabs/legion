@@ -289,7 +289,7 @@ impl Drop for Limit {
 fn two_units_that_raced_run_one_after_the_other_in_the_next_run_and_then_rest() {
     let _limit = Limit::new(60);
     let scratch = Scratch::new();
-    // `c` disturbs nobody. It has no record that can be used, so it runs each time, and nothing holds it back.
+    // `c` disturbs nobody. It has no record that can be used, so it runs each time, and waits until those two have ended.
     let skips = Cell::new(true);
     let does = |name: &str| {
         let ran = run(&scratch, name, if name == "c" { Says::default() } else { BOTH }, 0);
@@ -306,7 +306,7 @@ fn two_units_that_raced_run_one_after_the_other_in_the_next_run_and_then_rest() 
     assert_eq!(names(&plugin), ["a", "b", "c"]);
     let (_, later) = drive_and_later(&scratch, &mut plugin);
     assert_eq!(later, BTreeMap::new());
-    assert_eq!(names(&plugin), ["a", "c", "b"], "`b` waits for `a`, and `c` for nobody");
+    assert_eq!(names(&plugin), ["a", "b", "c"], "nothing runs beside one that raced");
     skips.set(false);
     scratch.drive(&mut plugin);
     assert_eq!(names(&plugin), ["c"]);
@@ -390,8 +390,8 @@ fn two_units_of_one_request_that_raced_go_in_two() {
     assert_eq!(runs, [vec![vec!["a".to_owned(), "b".to_owned()]], vec![vec!["a".to_owned()], vec!["b".to_owned()]]]);
 }
 
-/// The record of a unit keeps the names of all with which it raced, also from the runs before. Else four units, of which two
-/// run at once, could meet another one each time and never come to rest.
+/// A unit that raced runs alone the next time. Were it only kept apart from those with which it raced, four units, of which two
+/// run at once, would meet another one in each run, and many units would take as many runs.
 #[test]
 fn units_of_which_only_some_run_at_once_rest_too() {
     let _limit = Limit::new(120);
@@ -404,10 +404,7 @@ fn units_of_which_only_some_run_at_once_rest_too() {
             let mut plugin = Closures::new(units, |_, asked| yes(asked), does);
             plugin.takes = jobs;
             let runs = until_rest(&mut plugin, &scratch, jobs);
-            assert!(runs.len() <= count, "{count} units, {jobs} at once: {} runs: {runs:?}", runs.len());
-            if jobs >= count {
-                assert_eq!(runs.len(), 2, "{count} units, all at once: {runs:?}");
-            }
+            assert_eq!(runs.len(), 2, "{count} units, {jobs} at once: {runs:?}");
         }
     }
 }

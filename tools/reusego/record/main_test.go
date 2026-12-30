@@ -1,0 +1,294 @@
+package main
+
+import (
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/sjawhar/legion/tools/reuse"
+	"github.com/sjawhar/legion/tools/reusego/answers"
+	"github.com/sjawhar/legion/tools/reusego/record/convert"
+)
+
+const (
+	target  = "//packages/envoy/internal/cistore:cistore_test"
+	pkgPath = "github.com/sjawhar/envoy/internal/cistore"
+	commit  = "0123456789abcdef0123456789abcdef01234567"
+	writer  = "full-suite"
+
+	pkgLine  = `{"kind":"pkg","base":0,"path":"github.com/sjawhar/envoy/internal/cistore","decls":["github.com/sjawhar/envoy/internal/cistore.Combine"],"hashes":["h-combine"]}`
+	testLine = `{"kind":"test","parts":["TestFoo"],"package":"github.com/sjawhar/envoy/internal/cistore","result":"pass","ids":"AA=="}`
+)
+
+func runDirectory(t *testing.T, exit string) string {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(dir, "raw"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for name, body := range map[string]string{
+		"raw/4121.jsonl": pkgLine + "\n" + testLine + "\n",
+		"run.json":       `{"target":"` + target + `","shard":2,"exit":` + exit + "}\n",
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return dir
+}
+
+func flagsFor(store, dir string, extra ...string) []string {
+	args := []string{
+		"-store", store,
+		"-run", "run-1",
+		"-commit", commit,
+		"-writer", writer,
+	}
+	return append(append(args, extra...), dir)
+}
+
+func answersFile(t *testing.T, decls map[string]string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "answers.json")
+	handle, err := os.Create(path)
+	if err != nil {
+		t.Fatalf("making %s: %v", path, err)
+	}
+	file := &answers.File{
+		Format: answers.Format, Commit: commit, Target: target, Binary: "the-binary",
+		Build: "a-build", Startup: "a-startup", Decls: decls,
+	}
+	if err := errors.Join(file.Write(handle), handle.Close()); err != nil {
+		t.Fatalf("writing %s: %v", path, err)
+	}
+	return path
+}
+
+// TestIsTheProgram is the program in a process that another test starts.
+func TestIsTheProgram(t *testing.T) {
+	args, given := os.LookupEnv("REUSE_RECORD_ARGS")
+	if !given {
+		t.Skip("another test runs the program through this one")
+	}
+	os.Args = append(os.Args[:1], strings.Split(args, "\n")...)
+	main()
+}
+
+func TestTheProgramExitsWithWhatTheCommandGives(t *testing.T) {
+	t.Parallel()
+	dir := runDirectory(t, "0")
+	binary, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for want, tc := range []struct {
+		args []string
+		says string
+	}{
+		{flagsFor(filepath.Join(t.TempDir(), "store"), dir), ""},
+		{flagsFor(filepath.Join(t.TempDir(), "store"), filepath.Join(dir, "gone")), "gone"},
+		{[]string{"-nothing"}, "flag provided but not defined: -nothing"},
+	} {
+		run := exec.CommandContext(t.Context(), binary, "-test.run=^TestIsTheProgram$")
+		run.Env = append(os.Environ(), "REUSE_RECORD_ARGS="+strings.Join(tc.args, "\n"))
+		out, _ := run.CombinedOutput()
+		if got := run.ProcessState.ExitCode(); got != want || !strings.Contains(string(out), tc.says) {
+			t.Errorf("the program exits %d over %q, want %d and an output that holds %q:\n%s", got, tc.args, want, tc.says, out)
+		}
+	}
+}
+
+func TestTheCommandWritesTheRecordsOfADirectoryOfRawFiles(t *testing.T) {
+	t.Parallel()
+	dir := runDirectory(t, "0")
+	store := filepath.Join(t.TempDir(), "store")
+	notes := &strings.Builder{}
+	if code := command(t.Context(), flagsFor(store, dir), notes); code != 0 {
+		t.Fatalf("the command exits %d with the notes %q, want %d", code, notes, 0)
+	}
+	if !strings.Contains(notes.String(), "no record of this run is complete") {
+		t.Fatalf("the command left the notes %q, want them to say that no record is complete", notes)
+	}
+	records, err := reuse.Dir(store)
+	if err != nil {
+		t.Fatalf("reuse.Dir(%s): %v", store, err)
+	}
+	unit := reuse.Unit{Kind: reuse.UnitTest, Name: []string{target, pkgPath, "TestFoo"}}
+	set, err := records.Records(t.Context(), unit)
+	if err != nil {
+		t.Fatalf("Records(%s): %v", unit, err)
+	}
+	held := set.Records()
+	if len(held) != 1 {
+		t.Fatalf("the store holds %d records of %s, want 1", len(held), unit)
+	}
+	want := []reuse.Read{{
+		Question: reuse.Question{Kind: convert.SyntaxKind, Name: pkgPath + ".Combine"},
+		Answer:   reuse.Answer{Hash: "h-combine"},
+	}}
+	if !slices.Equal(held[0].Reads, want) {
+		t.Fatalf("the reads are %+v, want %+v", held[0].Reads, want)
+	}
+	if held[0].Complete {
+		t.Error("the record of a run given no answers file is complete, and its answers close over nothing")
+	}
+	if held[0].Run != "run-1/shard-2" || held[0].Commit != commit || held[0].Writer != writer {
+		t.Fatalf("the record names run %q, commit %q, writer %q", held[0].Run, held[0].Commit, held[0].Writer)
+	}
+}
+
+// With -answers each mark is answered by the content key of its declaration, which closes over
+// what the declaration refers to, and the run also asks how its binary was built and what ran
+// before any test.
+func TestTheCommandAnswersEachMarkFromTheFileOfItsCommit(t *testing.T) {
+	t.Parallel()
+	dir := runDirectory(t, "0")
+	store := filepath.Join(t.TempDir(), "store")
+	file := answersFile(t, map[string]string{pkgPath + ".Combine": "a-combine"})
+	notes := &strings.Builder{}
+	if code := command(t.Context(), flagsFor(store, dir, "-answers", file), notes); code != 0 {
+		t.Fatalf("the command exits %d with the notes %q, want %d", code, notes, 0)
+	}
+	if strings.Contains(notes.String(), "given no answers file") {
+		t.Fatalf("the command read no answers file: %q", notes)
+	}
+	records, err := reuse.Dir(store)
+	if err != nil {
+		t.Fatalf("reuse.Dir(%s): %v", store, err)
+	}
+	unit := reuse.Unit{Kind: reuse.UnitTest, Name: []string{target, pkgPath, "TestFoo"}}
+	set, err := records.Records(t.Context(), unit)
+	if err != nil {
+		t.Fatalf("Records(%s): %v", unit, err)
+	}
+	held := set.Records()
+	if len(held) != 1 {
+		t.Fatalf("the store holds %d records of %s, want 1", len(held), unit)
+	}
+	want := []reuse.Read{
+		{Question: reuse.Question{Kind: answers.DeclKind, Name: pkgPath + ".Combine"}, Answer: reuse.Answer{Hash: "a-combine"}},
+		{Question: reuse.Question{Kind: answers.BuildKind, Name: target}, Answer: reuse.Answer{Hash: "a-build"}},
+		{Question: reuse.Question{Kind: answers.StartupKind, Name: target}, Answer: reuse.Answer{Hash: "a-startup"}},
+	}
+	if !slices.Equal(held[0].Reads, want) {
+		t.Fatalf("the reads are %+v, want %+v", held[0].Reads, want)
+	}
+}
+
+func TestTheCommandRefusesFlagsItCannotUse(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		args []string
+		want string
+	}{
+		"no store":                         {args: []string{"dir"}, want: "needs -store"},
+		"no run":                           {args: []string{"-store", "s", "dir"}, want: "needs -run"},
+		"no commit":                        {args: []string{"-store", "s", "-run", "r", "dir"}, want: "needs -commit"},
+		"no writer":                        {args: []string{"-store", "s", "-run", "r", "-commit", commit, "dir"}, want: "needs -writer"},
+		"a short commit":                   {args: []string{"-store", "s", "-run", "r", "-commit", "abc", "-writer", writer, "dir"}, want: "needs 40 hex digits in -commit"},
+		"a commit that is not hex":         {args: []string{"-store", "s", "-run", "r", "-commit", strings.Repeat("z", 40), "-writer", writer, "dir"}, want: "needs 40 hex digits in -commit"},
+		"no directory":                     {args: []string{"-store", "s", "-run", "r", "-commit", commit, "-writer", writer}, want: "needs the directory reuse"},
+		"a flag it does not know":          {args: append(flagsFor(t.TempDir(), "-nothing"), runDirectory(t, "0")), want: "flag provided but not defined"},
+		"a store that is no absolute path": {args: flagsFor("s", "dir"), want: "is not an absolute path"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			notes := &strings.Builder{}
+			if code := command(t.Context(), tc.args, notes); code != 2 {
+				t.Fatalf("the command exits %d with the notes %q, want %d", code, notes, 2)
+			}
+			if !strings.Contains(notes.String(), tc.want) {
+				t.Fatalf("the notes are %q, want one that holds %q", notes, tc.want)
+			}
+		})
+	}
+}
+
+func TestACommitIsTakenInEitherCase(t *testing.T) {
+	t.Parallel()
+	for _, given := range []string{"0123456789abcdefABCDEF0123456789abcdefAB", commit} {
+		if !isCommit(given) {
+			t.Errorf("%s is refused, and it is 40 hex digits", given)
+		}
+	}
+	for _, given := range []string{"`", "g", "@", "G", "/", ":"} {
+		if given = strings.Repeat(given, 40); isCommit(given) {
+			t.Errorf("%s is taken for a commit", given)
+		}
+	}
+}
+
+// A directory that holds no run fails the command and is named, and the run beside it is recorded
+// all the same.
+func TestADirectoryThatHoldsNoRunStopsNoOther(t *testing.T) {
+	t.Parallel()
+	missing := filepath.Join(t.TempDir(), "reuse")
+	notes := &strings.Builder{}
+	store := filepath.Join(t.TempDir(), "store")
+	if code := command(t.Context(), append(flagsFor(store, missing), runDirectory(t, "0")), notes); code != 1 {
+		t.Fatalf("the command exits %d with the notes %q, want %d", code, notes, 1)
+	}
+	if !strings.Contains(notes.String(), missing) {
+		t.Fatalf("the notes are %q, want ones that name %s", notes, missing)
+	}
+	records, err := reuse.Dir(store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	set, err := records.Records(t.Context(), reuse.Unit{Kind: reuse.UnitTest, Name: []string{target, pkgPath, "TestFoo"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if held := set.Records(); len(held) != 1 {
+		t.Fatalf("the store holds %d records of the run that is there, want 1", len(held))
+	}
+}
+
+// The answers of one target say nothing of another's binary.
+func TestTheAnswersOfAnotherTargetAreRefused(t *testing.T) {
+	t.Parallel()
+	dir := runDirectory(t, "0")
+	if err := os.WriteFile(filepath.Join(dir, "run.json"), []byte(`{"target":"//other:other_test","shard":0,"exit":0}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	notes := &strings.Builder{}
+	file := answersFile(t, map[string]string{pkgPath + ".Combine": "a-combine"})
+	if code := command(t.Context(), flagsFor(filepath.Join(t.TempDir(), "store"), dir, "-answers", file), notes); code != 1 {
+		t.Fatalf("the command exits %d with the notes %q, want %d", code, notes, 1)
+	}
+	if !strings.Contains(notes.String(), "//other:other_test") {
+		t.Fatalf("the notes are %q, want ones that name the run's target", notes)
+	}
+}
+
+func TestTheCommandFailsWhereTheStoreCannotHoldARecord(t *testing.T) {
+	t.Parallel()
+	dir := runDirectory(t, "0")
+	store := filepath.Join(t.TempDir(), "store")
+	if err := os.WriteFile(store, []byte("a file where the store belongs\n"), 0o600); err != nil {
+		t.Fatalf("writing %s: %v", store, err)
+	}
+	notes := &strings.Builder{}
+	if code := command(t.Context(), flagsFor(store, dir), notes); code != 1 {
+		t.Fatalf("the command exits %d with the notes %q, want %d", code, notes, 1)
+	}
+	if !strings.Contains(notes.String(), "TestFoo") {
+		t.Fatalf("the notes are %q, want ones that name the record they could not write", notes)
+	}
+}
+
+func TestTheCommandNamesTheExitStatusOfARunThatDidNotEndCleanly(t *testing.T) {
+	t.Parallel()
+	dir := runDirectory(t, "2")
+	store := filepath.Join(t.TempDir(), "store")
+	notes := &strings.Builder{}
+	if code := command(t.Context(), flagsFor(store, dir), notes); code != 0 {
+		t.Fatalf("the command exits %d with the notes %q, want %d", code, notes, 0)
+	}
+	if want := "the test binary exited with status 2, so no record of the run is complete, of the 1 it wrote\n"; !strings.HasPrefix(notes.String(), want) {
+		t.Fatalf("the notes are %q, want them to start with %q", notes, want)
+	}
+}

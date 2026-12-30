@@ -1,7 +1,7 @@
 kind: Fixed
 body: |-
   The gcp:Dispatch component's Cloud SQL instance sets `pg_textsearch.compress_segments` off,
-  which every server Dispatch runs on needs while pg_textsearch 1.5.1 cannot read a compressed
+  which a server that loads pg_textsearch 1.5.1 needs, since that version cannot read a compressed
   posting block near a segment's end; Cloud SQL applies the flag without a restart. The CI
   change-base reader takes the list of Git's repository variables from
   `git rev-parse --local-env-vars` rather than from a copy, so a Git hook's variables cannot point

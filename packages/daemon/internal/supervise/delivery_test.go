@@ -312,8 +312,8 @@ func TestATaskOfARetroAfterACloseIsSentOnlyWhileThatRetroIsOpen(t *testing.T) {
 
 				window.after(h)
 				if answer.open {
-					if last := h.wantPrompts(sent + 1)[sent]; last.DeliveryID != retroID || last.Message != retroTask {
-						t.Fatalf("sent %+v, want the retro's task under %s", last, retroID)
+					if last := h.wantPrompts(sent + 1)[sent]; last.DeliveryID != retroID || last.Message != retroTask+workerTaskGuidance {
+						t.Fatalf("sent %+v, want the retro's task and instructions under %s", last, retroID)
 					}
 				} else {
 					h.wantPrompts(sent)

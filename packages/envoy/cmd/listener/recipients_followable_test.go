@@ -102,7 +102,7 @@ func TestTheCountAndTheFilterJudgeAStoredTopicByOneRule(t *testing.T) {
 							t.Fatalf("UNKNOWN: %s reaches a private stream subject by itself, so the row is no merge", topic)
 						}
 					}
-					if got := bus.SessionConsumerFilters(row.topics); !slices.Equal(got, []string{row.merge}) || !bus.ReachesPrivateStreamSubject(sessionID, row.merge, nil) {
+					if got := bus.SessionConsumerFilters(nil, row.topics); !slices.Equal(got, []string{row.merge}) || !bus.ReachesPrivateStreamSubject(sessionID, row.merge, nil) {
 						t.Fatalf("UNKNOWN: %v reduce to %v, want %s alone, which reaches another session's subjects", row.topics, got, row.merge)
 					}
 				}

@@ -154,7 +154,7 @@ func (l *decisionLog) after(t *testing.T, name string, n int) decided {
 
 func requireOperatorDecision(t *testing.T, d decided, phase natsgrant.OperatorPhase) {
 	t.Helper()
-	require.Equal(t, natsgrant.Operator(phase), d.Grant, "the operator was not answered with %s's grant", phase)
+	require.Equal(t, noTagOperatorGrant(t, phase), d.Grant, "the operator was not answered with %s's grant", phase)
 	require.False(t, d.Expires.After(d.done.Add(10*time.Minute)),
 		"the operator's user expires %s after its decision, past 10 minutes", d.Expires.Sub(d.done))
 }

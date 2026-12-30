@@ -1,0 +1,4 @@
+kind: Fixed
+body: A successful self-health rebuild that leaves only a missing required copied bucket resets the listener's terminal restart count. The listener keeps reporting the bucket as missing instead of restarting into a startup wait, while three consecutive unrepaired faults still restart it.
+custom:
+  Issue: INFRA-9932

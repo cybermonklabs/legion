@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/serverwait"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 const (
@@ -80,7 +81,7 @@ func newEdgeRepositories(brokerURL string, account ciphertoken.Account, projects
 
 func newEdgeWithheldCounter(met *metrics.Registry) *metrics.Counter {
 	return met.NewCounter("envoy_edge_github_withheld_total",
-		"Frames the edge listener withheld from a session, by reason: not_in_project, project_not_held, ambiguous_key, prototype_key and dispatch_project_unread acknowledged undelivered, answer_unknown acknowledged undelivered with its gap mark owed to the session's next frame")
+		"Frames the edge listener withheld from a session, by reason: not_in_project, project_not_held, ambiguous_key, prototype_key, dispatch_project_unread, another_session_form, shown_form_subject and scope_subject acknowledged undelivered, answer_unknown acknowledged undelivered with its gap mark owed to the session's next frame")
 }
 
 func (e *edgeRepositories) read(ctx context.Context, project string) ([]string, error) {
@@ -341,8 +342,11 @@ func githubSubjectRepository(subject string) (owner, name string, ok bool) {
 	if !found {
 		return "", "", false
 	}
+	if form, mergeState := strings.CutPrefix(subject, native.GithubMergeStatePrefix); mergeState {
+		_, rest, _ = strings.Cut(form, ".")
+	}
 	tokens := strings.SplitN(rest, ".", 3)
-	if len(tokens) < 2 || !isRepositoryToken(tokens[0]) || !isRepositoryToken(tokens[1]) {
+	if len(tokens) < 2 || !isRepositoryToken(tokens[0]) || !isRepositoryToken(tokens[1]) || (tokens[0] == "_" && tokens[1] == "_") {
 		return "", "", false
 	}
 	return tokens[0], tokens[1], true

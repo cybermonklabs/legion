@@ -104,6 +104,13 @@ pub fn read_link(at: &[u8]) -> Result<Vec<u8>, i32> {
     look(looks::TARGET, at, || std::fs::read_link(path(at))).map(|to| to.into_os_string().into_encoded_bytes())
 }
 
+impl Stamp {
+    /// Whether another stamp is of the same file, and nobody wrote to it between the two.
+    pub(crate) fn is_content_of(&self, other: &Stamp) -> bool {
+        (self.dev, self.ino, self.size, self.mtime) == (other.dev, other.ino, other.size, other.mtime)
+    }
+}
+
 /// The stamp of what a look found.
 pub fn stamp(there: &stat64) -> Stamp {
     Stamp {
@@ -302,13 +309,8 @@ pub fn is_through_proc(path: &[u8], follows: bool) -> bool {
 /// on the way.
 fn open_plainly(path: &[u8], flags: c_int) -> Result<File, i32> {
     const RESOLVE_NO_MAGICLINKS: u64 = 2;
-    open_by(path, flags, RESOLVE_NO_MAGICLINKS)
-}
-
-/// Opens what a path leads to, without a look into it, on a way that `resolve` allows.
-fn open_by(path: &[u8], flags: c_int, resolve: u64) -> Result<File, i32> {
     let name = cstr(path).ok_or(ENOENT)?;
-    let how = [(O_PATH | O_CLOEXEC | flags) as u64, 0, resolve];
+    let how = [(O_PATH | O_CLOEXEC | flags) as u64, 0, RESOLVE_NO_MAGICLINKS];
     let fd = unsafe { syscall(SYS_openat2, AT_FDCWD, name.as_ptr(), how.as_ptr(), size_of_val(&how)) };
     if fd < 0 { Err(errno()) } else { Ok(unsafe { File::from_raw_fd(fd as c_int) }) }
 }
@@ -400,22 +402,24 @@ fn hex(hash: Sha256) -> String {
 ///
 /// The question is a lease, which the kernel gives for reading only where nobody can write, and which ends here at once. A
 /// writer that opens the file in between waits for that, and the signal of the kernel about it is one that does nothing by
-/// itself. Fails where nobody can tell: with `EACCES` for a file of somebody else, or as the file system has no leases.
+/// itself. Fails where nobody can tell: with `EACCES` for a file of somebody else, or as the file system has no leases. Where the
+/// kernel lacks the memory to answer, somebody may have it open, so that counts as a yes.
 pub fn is_open_for_writing(file: &std::fs::File) -> Result<bool, i32> {
     // Which signal says that somebody waits for the lease (`fcntl(2)`); `libc` has no name for it.
     const F_SETSIG: c_int = 10;
-    #[cfg(test)]
-    if tests::NOBODY_TELLS.get() {
-        return Err(EINVAL);
-    }
-    let ask = |command, value: c_int| match unsafe { fcntl(file.as_raw_fd(), command, value) } {
-        -1 => Err(errno()),
-        _ => Ok(()),
+    let ask = |command, value: c_int| {
+        #[cfg(test)]
+        if let Some(error) = tests::NOBODY_TELLS.get() {
+            return Err(error);
+        }
+        match unsafe { fcntl(file.as_raw_fd(), command, value) } {
+            -1 => Err(errno()),
+            _ => Ok(()),
+        }
     };
-    ask(F_SETSIG, SIGURG)?;
-    match ask(F_SETLEASE, c_int::from(F_RDLCK)) {
+    match ask(F_SETSIG, SIGURG).and_then(|()| ask(F_SETLEASE, c_int::from(F_RDLCK))) {
         Ok(()) => ask(F_SETLEASE, c_int::from(F_UNLCK)).map(|()| false),
-        Err(EAGAIN) => Ok(true),
+        Err(EAGAIN | ENOMEM) => Ok(true),
         Err(error) => Err(error),
     }
 }
@@ -440,13 +444,12 @@ pub fn digest_at(path: &[u8]) -> Result<String, i32> {
     digest_of(path, open(path)?)
 }
 
-/// The digest of a file's bytes. Fails with `EBUSY` where somebody has it open for writing ([`is_open_for_writing`]).
-pub fn hash(path: &[u8]) -> Result<String, i32> {
+/// The digest of a file's bytes, and whether somebody has it open for writing ([`is_open_for_writing`]): then its stamp does
+/// not say for how long it holds that.
+pub fn hash(path: &[u8]) -> Result<(String, bool), i32> {
     let file = open(path)?;
-    if is_open_for_writing(&file) == Ok(true) {
-        return Err(EBUSY);
-    }
-    digest_of(path, file)
+    let is_held = is_open_for_writing(&file) == Ok(true);
+    Ok((digest_of(path, file)?, is_held))
 }
 
 fn digest_of(path: &[u8], mut file: File) -> Result<String, i32> {
@@ -471,8 +474,8 @@ pub fn file(path: &[u8], there: &Result<stat64, i32>) -> Got {
         return Got::Found(kind(there.st_mode).to_owned());
     }
     match hash(path) {
-        Ok(sum) if runs(there.st_mode) => Got::Found(sum + " x"),
-        Ok(sum) => Got::Found(sum),
+        Ok((sum, _)) if runs(there.st_mode) => Got::Found(sum + " x"),
+        Ok((sum, _)) => Got::Found(sum),
         Err(error) => from(error),
     }
 }
@@ -493,42 +496,6 @@ pub fn link(path: &[u8], there: &Result<stat64, i32>) -> Got {
         },
         Err(error) => from(error),
     }
-}
-
-/// The links that the kernel goes through on its way to this path, each by a name without another link in it.
-pub fn links(path: &[u8], follow: bool) -> Vec<Vec<u8>> {
-    const RESOLVE_NO_SYMLINKS: u64 = 4;
-    // Most paths have none, and that is one call. It fails for the first thing in the way: with one of these, that is no link.
-    if let Ok(_) | Err(ENOENT | ENOTDIR | EACCES) =
-        open_by(path, if follow { 0 } else { O_NOFOLLOW }, RESOLVE_NO_SYMLINKS)
-    {
-        return Vec::new();
-    }
-    let parts = |path: &[u8]| -> Vec<Vec<u8>> {
-        path.split(|byte| *byte == b'/').filter(|part| !matches!(*part, b"" | b".")).rev().map(<[u8]>::to_vec).collect()
-    };
-    let (mut at, mut todo, mut found) = (Vec::new(), parts(path), Vec::new());
-    while let Some(part) = todo.pop() {
-        if part == b".." {
-            at.truncate(at.iter().rposition(|byte| *byte == b'/').unwrap_or(0));
-            continue;
-        }
-        let next = [&at[..], b"/", &part].concat();
-        let to = if follow || !todo.is_empty() { read_link(&next).ok() } else { None };
-        let Some(to) = to else {
-            at = next;
-            continue;
-        };
-        if found.len() == 40 {
-            break; // the kernel gives up there too
-        }
-        found.push(next);
-        if to.starts_with(b"/") {
-            at.clear();
-        }
-        todo.extend(parts(&to));
-    }
-    found
 }
 
 /// The names in a directory with what each is, without `without`: the answer to [`Ask::Dir`].
@@ -758,7 +725,7 @@ pub fn now(ask: &Ask) -> Got {
         Ask::Variable(name) => variable(name),
         Ask::Host(what) => host(what),
         // Only the client knows where a place is.
-        Ask::Place(_) => Got::Unknown,
+        Ask::Place(_) | Ask::Told(..) => Got::Unknown,
     }
 }
 
@@ -772,8 +739,20 @@ pub(crate) mod tests {
     use super::*;
 
     thread_local! {
-        /// Whether the kernel tells this thread nothing about who writes to a file, as of a file of another user.
-        pub static NOBODY_TELLS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+        /// The error with which the kernel tells this thread nothing about who writes to a file, as of a file of another user.
+        pub static NOBODY_TELLS: std::cell::Cell<Option<i32>> = const { std::cell::Cell::new(None) };
+    }
+
+    #[test]
+    fn who_writes_to_a_file_is_nobody_only_where_the_kernel_could_answer() {
+        let at = std::env::temp_dir().join(format!("observer-lease-{}", std::process::id()));
+        std::fs::write(&at, "a").unwrap();
+        for (error, is_held) in [(None, false), (Some(EACCES), false), (Some(EINVAL), false), (Some(ENOMEM), true)] {
+            NOBODY_TELLS.set(error);
+            assert_eq!(hash(at.as_os_str().as_bytes()).unwrap().1, is_held, "{error:?}");
+        }
+        NOBODY_TELLS.set(None);
+        std::fs::remove_file(&at).unwrap();
     }
 
     /// As the kernel cuts the name `abcdefghijklmn\u{e9}`, where the program that uses the recorder has it.

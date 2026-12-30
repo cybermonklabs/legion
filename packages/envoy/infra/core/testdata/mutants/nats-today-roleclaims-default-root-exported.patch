@@ -1,0 +1,15 @@
+# nats-today-roleclaims-default-root-exported: the containment cut counts the role-claims bucket among the watched buckets, so ROLECLAIMS exports _INBOX.roleclaims.> to CLIENTS and a delivery there under nats.go's root's per-account prefix reaches CLIENTS.
+# package: ./infra/core/
+# must fail: TestEveryOperationTodaysGrantsAllowSucceedsThroughCLIENTS/containment/family-layout-listener/default-roleclaims
+# must fail: TestEveryOperationTodaysGrantsAllowSucceedsThroughCLIENTS/containment/family-layout-dispatch/default-roleclaims
+--- a/packages/envoy/natslayout/declared.go
++++ b/packages/envoy/natslayout/declared.go
+@@ -328,7 +328,7 @@
+ 	// client's deliveries.
+ 	if step == StepContainment {
+ 		var watched []string
+-		for _, bucket := range []string{bus.CIStateBucket, bus.MergeStateBucket, bus.PrivateProjectsBucket, bus.WebhookRedeliveryBucket} {
++		for _, bucket := range []string{bus.RoleClaimBucket, bus.CIStateBucket, bus.MergeStateBucket, bus.PrivateProjectsBucket, bus.WebhookRedeliveryBucket} {
+ 			watched = append(watched, kvStream+bucket)
+ 		}
+ 		for _, account := range storeAccounts {

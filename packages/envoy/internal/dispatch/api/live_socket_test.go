@@ -90,6 +90,10 @@ type socketClient struct {
 	database *store.Store
 }
 
+func newSocketClient(conn *gws.Conn) *socketClient {
+	return &socketClient{conn: conn, frames: make(chan []byte, 4096), ended: make(chan struct{})}
+}
+
 func (rig *liveSocketRig) open(t *testing.T, dialer *gws.Dialer, header http.Header) *socketClient {
 	t.Helper()
 	return openLiveSocketAt(t, dialer, rig.url, header).servedBy(rig.database)
@@ -111,7 +115,7 @@ func openLiveSocketAt(t *testing.T, dialer *gws.Dialer, url string, header http.
 		t.Fatalf("open %s: %v (%s)", url, err, status)
 	}
 	testcleanup.Add(t, func() { _ = conn.Close() })
-	return &socketClient{conn: conn, frames: make(chan []byte, 4096), ended: make(chan struct{})}
+	return newSocketClient(conn)
 }
 
 func dialLive(t *testing.T, dialer *gws.Dialer, url string, header http.Header) (*gws.Conn, *http.Response, error) {

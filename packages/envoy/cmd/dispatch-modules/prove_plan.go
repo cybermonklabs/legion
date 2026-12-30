@@ -63,11 +63,14 @@ func newProofPlanner(repo repository) (*proofPlanner, error) {
 	for _, pkg := range pkgs {
 		pl.pkgs[pkg.Dir] = pkg
 		name, ok := pl.packageName(pkg)
+		importers := internalImporters(pkg.Dir)
 		switch {
 		case !ok:
 			pl.notTargets[pkg.Dir] = "holds test files only, and Go imports no such directory"
 		case name == "main":
 			pl.notTargets[pkg.Dir] = "is a main package, and Go imports no command"
+		case !under(scratchRoot, importers):
+			pl.notTargets[pkg.Dir] = "is internal to " + importers + ", and Go lets no scratch package import it"
 		default:
 			pl.targets[pkg.Dir] = name
 		}
@@ -82,6 +85,13 @@ func newProofPlanner(repo repository) (*proofPlanner, error) {
 		pl.runs[i] = &proofRun{Number: i + 1, Writes: map[string]*proofWrite{}, Notes: map[string]string{}}
 	}
 	return pl, nil
+}
+
+func internalImporters(dir string) string {
+	if i := strings.LastIndex(dir+"/", "/internal/"); i >= 0 {
+		return dir[:i]
+	}
+	return tables.EnvoyTree
 }
 
 func (pl *proofPlanner) plan() {

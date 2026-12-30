@@ -125,6 +125,13 @@ type FindSessionAnswer struct {
 	Error    string        `json:"error,omitempty"`
 }
 
+type VerifyCodexThreadRequest struct {
+	Root       string `json:"root"`
+	Generation uint64 `json:"generation"`
+	Session    string `json:"session"`
+	Transcript string `json:"transcript"`
+}
+
 type CarrySessionRequest struct {
 	Dir      string    `json:"dir"`
 	Name     string    `json:"name"`

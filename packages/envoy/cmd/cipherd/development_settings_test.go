@@ -49,7 +49,7 @@ func TestDevelopmentSettings(t *testing.T) {
 			}
 			if development {
 				if err := refuseAirlockTestSettingsInProduction(everyTestSetting, b); err != nil {
-					t.Errorf("all twenty-one test settings with %s = %v, want them accepted", b.Name(), err)
+					t.Errorf("all twenty-two test settings with %s = %v, want them accepted", b.Name(), err)
 				}
 			}
 		})

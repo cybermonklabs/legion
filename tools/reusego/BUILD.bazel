@@ -1,0 +1,12 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "reusego",
+    srcs = ["source.go"],
+    embedsrcs = [
+        "//tools/reusego/rechook:go_files",  # keep
+        "//tools/reusego/rechook/rectest:go_files",  # keep
+    ],
+    importpath = "github.com/sjawhar/legion/tools/reusego",
+    visibility = ["//visibility:public"],
+)

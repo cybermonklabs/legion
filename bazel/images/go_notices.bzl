@@ -1,6 +1,7 @@
 """Run the pinned release notice collector with the declared SDK and workspace module proxy."""
 
 load("//bazel/go:inner_archive.bzl", "go_archive")
+load("//bazel/go:record.bzl", "AS_WRITTEN", "AS_WRITTEN_ATTRS")
 
 def _go_notices_impl(ctx):
     sdk = ctx.toolchains["@rules_go//go:toolchain"].sdk
@@ -48,7 +49,7 @@ def _go_notices_impl(ctx):
 go_notices = rule(
     implementation = _go_notices_impl,
     attrs = {
-        "binaries": attr.label_list(mandatory = True, allow_empty = False),
+        "binaries": attr.label_list(cfg = AS_WRITTEN, mandatory = True, allow_empty = False),
         "collector": attr.label(mandatory = True, allow_single_file = True),
         "module": attr.string(mandatory = True),
         "srcs": attr.label_list(allow_files = True),
@@ -57,6 +58,6 @@ go_notices = rule(
         "_license": attr.label(default = "@image_go_sdk_license//:LICENSE", allow_single_file = True),
         "_runner": attr.label(default = "//bazel/images:go-notices.sh", allow_single_file = True),
         "_workspace_proxy": attr.label(default = "@go_module_proxy//:proxy", allow_single_file = True),
-    },
+    } | AS_WRITTEN_ATTRS,
     toolchains = ["@rules_go//go:toolchain"],
 )

@@ -663,7 +663,7 @@ func TestAControllersReopenReadsItsBindingOnceAndRechecksIt(t *testing.T) {
 }
 
 // TestAPersonsPodTokenHasNoPersonsStatusRights: a person's pod token holds the person scope but is
-// never the person (personPodRequest), so its move of a Legion child to backlog and its removal of
+// never the person (model.Credential.IsPerson), so its move of a Legion child to backlog and its removal of
 // the legion label are refused as any agent's are and change nothing; the same person's own token
 // takes the move.
 func TestAPersonsPodTokenHasNoPersonsStatusRights(t *testing.T) {

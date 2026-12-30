@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+    The daemon's barrier tests fail when a writer panics, instead of taking the panic for
+    a normal answer.
+time: 2026-12-27T05:58:07Z
+custom:
+    Issue: INFRA-7828

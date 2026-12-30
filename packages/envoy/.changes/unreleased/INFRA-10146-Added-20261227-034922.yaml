@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  Dispatch: the answer to a session's comment names, in `joined_thread`, the thread the write made
+  the session follow: the new comment where it starts one, or the thread's first comment on the
+  session's first reply there, or its first since it left. The copy of a comment sent to a session
+  because it follows the comment's thread carries `follows_thread`, so the session's card says why it
+  got it.
+time: 2026-12-27T03:49:22Z
+custom:
+  Issue: INFRA-10146
