@@ -528,7 +528,8 @@ That read must find no check run or commit status still running on the same head
 An applicable CI failure reaches the producer immediately, and an already-running check continues and sends its findings to the active fix.
 An ordinary new commit needs new test and review evidence. A forward merge of `main` keeps the task passes, including when that merge required conflict resolution.
 It keeps no pass of a Verification check that CI does not run: at the merge commit, that check needs a new result or a [recorded carry](/legion/dispatch/server/results-carry/).
-The merger records that decision when it made the merge, else the tester, else the reviewer. The merger gets its task for it, and the merge waits until the check passes.
+The merger records that decision when it made the merge, else the tester, else the reviewer. The merger gets its task for it.
+The merge waits until the check passes only when a check of the issue names a branch. Until then, the merge bot does not hold a pull request for a check that names no branch and has no result at the head, unless that check's newest result at a head the pull request has had is a failure (the INFRA-7964 interim, `NoBranchNoResult` in `mergebot/ready.go`).
 The repository still decides whether it requires a new GitHub approval after a push.
 
 In a retained phase run, the task's own pull request takes a review after it has merged too, posted at the merged head; one closed without merging takes none.
