@@ -79,21 +79,43 @@ func TestProcessGroupMembersSkipsAProcessThatExitsDuringTheScan(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 
-	realReadDir := procReadDir
-	t.Cleanup(func() { procReadDir = realReadDir })
-	procReadDir = func(name string) ([]fs.DirEntry, error) {
-		if strings.HasSuffix(name, "/task") {
-			return nil, &fs.PathError{Op: "open", Path: name, Err: syscall.ESRCH}
-		}
-		return realReadDir(name)
+	realReadDir, realReadFile := procReadDir, procReadFile
+	t.Cleanup(func() { procReadDir, procReadFile = realReadDir, realReadFile })
+	stat := "/proc/" + strconv.Itoa(pgid) + "/stat"
+	for _, row := range []struct {
+		read  string
+		fault func()
+	}{
+		{"task directory", func() {
+			procReadDir = func(name string) ([]fs.DirEntry, error) {
+				if strings.HasSuffix(name, "/task") {
+					return nil, &fs.PathError{Op: "open", Path: name, Err: syscall.ESRCH}
+				}
+				return realReadDir(name)
+			}
+		}},
+		{"stat", func() {
+			procReadFile = func(name string) ([]byte, error) {
+				if name == stat {
+					return nil, &fs.PathError{Op: "open", Path: name, Err: syscall.ESRCH}
+				}
+				return realReadFile(name)
+			}
+		}},
+	} {
+		t.Run(row.read, func(t *testing.T) {
+			procReadDir, procReadFile = realReadDir, realReadFile
+			row.fault()
+			members, err := processGroupMembers(context.Background(), pgid)
+			if err != nil {
+				t.Fatalf("scan of a group whose member exited: %v", err)
+			}
+			if len(members) != 0 {
+				t.Fatalf("members = %+v, want none: the member exited during the scan", members)
+			}
+		})
 	}
-	members, err := processGroupMembers(context.Background(), pgid)
-	if err != nil {
-		t.Fatalf("scan of a group whose member exited: %v", err)
-	}
-	if len(members) != 0 {
-		t.Fatalf("members = %+v, want none: the member exited during the scan", members)
-	}
+	procReadFile = realReadFile
 
 	procReadDir = func(name string) ([]fs.DirEntry, error) {
 		if strings.HasSuffix(name, "/task") {
