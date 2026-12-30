@@ -17,9 +17,7 @@ import (
 )
 
 func TestMain(m *testing.M) {
-	if os.Getenv(poolHeldChildEnv) == "" {
-		testwait.SkipChildTests("TestATestsAdminStatementEndsByTheConnectEndWhileEveryAdminConnectionIsHeldChild")
-	}
+	testwait.SkipChildTests("TestATestsAdminStatementEndsByTheConnectEndWhileEveryAdminConnectionIsHeldChild")
 	os.Exit(Main(m))
 }
 
