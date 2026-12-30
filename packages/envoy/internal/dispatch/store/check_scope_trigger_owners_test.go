@@ -359,8 +359,7 @@ func TestARoleThatBoundATriggerFunctionGetsNoneOfTheOwnersRights(t *testing.T) {
 			return database.MigrateThrough(t.Context(), checkScopeOwnersVersion)
 		}, true},
 		{"control: the owner's rights alone", func(t *testing.T, database *Store) error {
-			_, err := database.Pool.Exec(t.Context(), ownersMigrationWithout(t, "do $bindings$", "alter function public."))
-			return err
+			return runScript(t.Context(), database, ownersMigrationWithout(t, "do $bindings$", "alter function public."))
 		}, false},
 	} {
 		t.Run(change.name, func(t *testing.T) {
@@ -493,7 +492,7 @@ func TestTheOwnersMigrationWaitsForATransactionThatCanHaveMadeATrigger(t *testin
 			before := publicFunctionRights(t, database, `true`)
 
 			if row.control {
-				execFixture(t, ctx, database, "give the functions to their owner without the look",
+				execScript(t, ctx, database, "give the functions to their owner without the look",
 					ownersMigrationWithout(t, "  select string_agg(format('%s holds a lock", "  select string_agg(format('%I on"))
 				run("commit")
 				if err := execAsReader(ctx, reader, fire); err != nil {
@@ -622,7 +621,7 @@ func TestTheOwnersMigrationRefusesARoleThatMayExecuteATriggerFunctionByName(t *t
 		t.Parallel()
 		ctx := t.Context()
 		database, reader := closedBesideTheRight(t)
-		execFixture(t, ctx, database, "give the functions to their owner without the look",
+		execScript(t, ctx, database, "give the functions to their owner without the look",
 			ownersMigrationWithout(t, "  select string_agg(format('%s may execute", "  select string_agg(format('%s holds a lock"))
 		if err := execAsReader(ctx, reader, readerBindsTheLinkFunction); err != nil {
 			t.Fatal(err)
@@ -650,14 +649,14 @@ func TestTheOwnersMigrationRefusesAFunctionOfItsOwnThatIsStillOpenToPublic(t *te
 	}
 	before := publicFunctionRights(t, database, `true`)
 
-	_, err := database.Pool.Exec(ctx, text)
+	err := runScript(ctx, database, text)
 	requireTheOwnersMigrationRefused(t, database, err, pgerrcode.ObjectNotInPrerequisiteState, before, open...)
 	if got := strings.Count(err.Error(), "PUBLIC may execute"); got != len(open) {
 		t.Errorf("the refusal names %d functions that PUBLIC may execute, want the %d that the migration gives to their owner: %v", got, len(open), err)
 	}
 
 	execFixture(t, ctx, database, "close the functions after all", readMigrationText(t, "20261229060000_trigger_functions_closed.up.sql"))
-	if _, err := database.Pool.Exec(ctx, text); err != nil {
+	if err := runScript(ctx, database, text); err != nil {
 		t.Errorf("the migration once the functions are closed: %v", err)
 	}
 }
@@ -675,7 +674,7 @@ func TestTheOwnersMigrationRunsUnderReadCommittedAlone(t *testing.T) {
 			t.Fatal(err)
 		}
 		readerSQL(t, tx, "set transaction isolation level "+row.isolation)
-		_, err = tx.Exec(ctx, readMigrationText(t, checkScopeOwnersUp))
+		_, err = pgxConnOf(tx).Exec(ctx, readMigrationText(t, checkScopeOwnersUp))
 		if refused := ReadSQLState(err).Is(pgerrcode.ObjectNotInPrerequisiteState); refused != row.refused || !refused && err != nil {
 			t.Errorf("under %s the migration answers %v, want it refused = %t", row.isolation, err, row.refused)
 		}
