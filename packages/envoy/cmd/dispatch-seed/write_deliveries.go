@@ -502,10 +502,10 @@ func transitionAsk(ctx context.Context, tx pgx.Tx, id string, planned delivery) 
 		if err := settle(asks.Answered(seedAskAnswer(ask.Options, planned.words, planned.at))); err != nil {
 			return nil, fmt.Errorf("answer ask %s: %w", id, err)
 		}
-		if err := indexAskParts(ctx, tx, ask, refs.AskPartsAt(ask)); err != nil {
+		if err := indexAskParts(ctx, tx, ask.Wire(), refs.AskPartsAt(ask.Wire())); err != nil {
 			return nil, err
 		}
-		payload := model.AskAnsweredEventPayload{AskEventPayload: model.NewAskEventPayload(ask, model.ReferenceChanges{}, scopeArtifactID)}
+		payload := model.AskAnsweredEventPayload{AskEventPayload: model.NewAskEventPayload(ask.Wire(), model.ReferenceChanges{}, scopeArtifactID)}
 		if payload.ThreadLogins, err = events.ThreadLogins(ctx, tx, id); err != nil {
 			return nil, err
 		}
@@ -514,10 +514,10 @@ func transitionAsk(ctx context.Context, tx pgx.Tx, id string, planned delivery) 
 		if err := settle(asks.Resolved(asks.Resolution(model.AskResolutionDeclined, planned.words, seedAuthor, planned.at))); err != nil {
 			return nil, fmt.Errorf("decline ask %s: %w", id, err)
 		}
-		if err := indexAskParts(ctx, tx, ask, planned.at); err != nil {
+		if err := indexAskParts(ctx, tx, ask.Wire(), planned.at); err != nil {
 			return nil, err
 		}
-		payload := model.NewAskEventPayload(ask, model.ReferenceChanges{}, scopeArtifactID)
+		payload := model.NewAskEventPayload(ask.Wire(), model.ReferenceChanges{}, scopeArtifactID)
 		if payload.ThreadLogins, err = events.ThreadLogins(ctx, tx, id); err != nil {
 			return nil, err
 		}
