@@ -131,6 +131,8 @@ func TestDeployRecorderOwnsOnlyItsConfiguredRows(t *testing.T) {
 		databaseSession = "database-workflow-deploys"
 		frontendProgram = "frontend"
 		databaseProgram = "database"
+		wrongSession    = "wrong-session"
+		wrongWorkflow   = "wrong-workflow"
 	)
 	for _, planted := range []bool{true, false} {
 		name := "declared ownership"
@@ -146,20 +148,23 @@ func TestDeployRecorderOwnsOnlyItsConfiguredRows(t *testing.T) {
 				databaseOwner + "=" + session + "=" + repo + "=" + databaseProgram
 			rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{DeployRecorderRows: testserver.MustDeployRecorderRows(t, policy)})
 			caller := testserver.NewBrokerCaller(t)
-			for _, id := range []struct{ service, session string }{
-				{frontend, frontendSession}, {database, databaseSession}, {frontend, "wrong-session"},
+			for _, id := range []struct{ token, service, session string }{
+				{frontendSession, frontend, frontendSession},
+				{databaseSession, database, databaseSession},
+				{wrongSession, frontend, wrongSession},
+				{wrongWorkflow, database, frontendSession},
 			} {
 				answer := apitest.DeploysOnlyToken(caller.Jkt)
 				answer.Service, answer.Session = id.service, id.session
-				rig.Broker.Says(id.session, answer)
+				rig.Broker.Says(id.token, answer)
 			}
-			post := func(path, session, targetRepo, program string, want int) {
+			post := func(path, token, targetRepo, program string, want int) {
 				t.Helper()
 				body := apitest.DeployBody(program, apitest.AfterMergeC1)
 				body["repo"] = targetRepo
-				res := rig.Serve(caller.Presenting(t, http.MethodPost, path, session, body))
+				res := rig.Serve(caller.Presenting(t, http.MethodPost, path, token, body))
 				if res.Code != want || (want == http.StatusForbidden && apitest.GateRefusalOf(res).Code != apicode.DeploysOnlyToken.Name()) {
-					t.Fatalf("%s %s %s/%s: got %d %s; want %d", path, session, targetRepo, program, res.Code, res.Body.String(), want)
+					t.Fatalf("%s %s %s/%s: got %d %s; want %d", path, token, targetRepo, program, res.Code, res.Body.String(), want)
 				}
 			}
 			const v1, v2 = "/api/v1/deploys", "/api/v2/deploys"
@@ -167,18 +172,49 @@ func TestDeployRecorderOwnsOnlyItsConfiguredRows(t *testing.T) {
 				post(v2, frontendSession, repo, databaseProgram, http.StatusCreated)
 				return
 			}
+			post(v2, wrongWorkflow, repo, frontendProgram, http.StatusForbidden)
+			ctx := t.Context()
+			conn, err := rig.Database.Pool.Acquire(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer conn.Release()
+			var count int
+			if err := conn.QueryRow(ctx, `select count(*) from deploys`).Scan(&count); err != nil || count != 0 {
+				t.Fatalf("first refusal left %d deploy rows: %v", count, err)
+			}
+			t.Logf("saved deploy count after first refusal on PostgreSQL connection %d: %d", conn.Conn().PgConn().PID(), count)
+
 			post(v2, frontendSession, repo, databaseProgram, http.StatusForbidden)
 			post(v1, databaseSession, repo, frontendProgram, http.StatusForbidden)
 			post(v2, frontendSession, repo, "unlisted", http.StatusForbidden)
 			post(v2, frontendSession, "acme/widgets", frontendProgram, http.StatusForbidden)
-			post(v1, "wrong-session", repo, frontendProgram, http.StatusForbidden)
-			var rows int
-			if err := rig.Database.Pool.QueryRow(t.Context(), `select count(*) from deploys`).Scan(&rows); err != nil || rows != 0 {
-				t.Fatalf("refused writes left %d rows: %v", rows, err)
+			post(v1, wrongSession, repo, frontendProgram, http.StatusForbidden)
+			if err := conn.QueryRow(ctx, `select count(*) from deploys`).Scan(&count); err != nil || count != 0 {
+				t.Fatalf("refused writes left %d rows: %v", count, err)
 			}
-			post(v1, frontendSession, repo, frontendProgram, http.StatusCreated)
-			post(v2, databaseSession, repo, databaseProgram, http.StatusCreated)
+			post(v2, frontendSession, repo, frontendProgram, http.StatusCreated)
+			post(v1, databaseSession, repo, databaseProgram, http.StatusCreated)
 			post(v2, frontendSession, repo, databaseProgram, http.StatusForbidden)
+
+			type savedDeploy struct{ Repo, Program, Commit, Session, Workflow string }
+			rows, err := conn.Query(ctx, `select repo, program, commit_sha, recorded_by->>'id', recorded_by->>'service'
+				from deploys order by program`)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := pgx.CollectRows(rows, pgx.RowToStructByPos[savedDeploy])
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := []savedDeploy{
+				{repo, databaseProgram, apitest.AfterMergeC1, databaseSession, database},
+				{repo, frontendProgram, apitest.AfterMergeC1, frontendSession, frontend},
+			}
+			if !slices.Equal(got, want) {
+				t.Fatalf("saved deploys after last refusal = %+v, want %+v", got, want)
+			}
+			t.Logf("saved deploys after last refusal on PostgreSQL connection %d: %+v", conn.Conn().PgConn().PID(), got)
 		})
 	}
 }

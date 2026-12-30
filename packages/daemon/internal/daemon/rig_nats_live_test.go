@@ -67,7 +67,7 @@ func readRigGrants(t *testing.T, path string) rigGrants {
 		t.Fatalf("%s names the rig's grants %s, which is not their JSON: %v", rigGrantsEnv, path, err)
 	}
 	if grants.Revision != testenvoy.PinnedGrantsRevision {
-		t.Fatalf("%s names the rig's grants %s, read at revision %q, not at %s (%s), the release production renders its users with",
+		t.Fatalf("%s names the rig's grants %s, at revision %q, expected the fixture's pinned grants revision %s (%s)",
 			rigGrantsEnv, path, grants.Revision, testenvoy.PinnedGrantsRevision, testenvoy.PinnedGrantsRelease)
 	}
 	if grants.Machine == "" {
