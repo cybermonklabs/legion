@@ -348,6 +348,14 @@
 // (ciphertoken.CacheCapacity, 44,000). The capacity must stay at least twice the peak. A Dispatch
 // with no DISPATCH_AGENT_SECRETS_URL takes no broker token and writes no sample of either.
 //
+// envoy_dispatch_advisory_lock_wait_seconds{lock} and
+// envoy_dispatch_advisory_lock_hold_seconds{lock} time each take of the advisory lock registry, and
+// envoy_dispatch_advisory_lock_cancelled_total{lock} counts each batched take whose batch its
+// context cancelled before it answered (advisorystore's README). The server registers them
+// (advisorystore.Instrument) before it opens its store, so the takes of its boot are timed too,
+// among them those of the migrations that a server with no migrate step applies
+// (store.Store.MigrateForServing).
+//
 // Three series count the process's calls to GitHub. Every GitHub client counts on the process's
 // one githubrate.Counter. The process sets its recorder once when it creates the metrics registry,
 // before it builds any GitHub client or starts any loop that calls GitHub, so the series hold
