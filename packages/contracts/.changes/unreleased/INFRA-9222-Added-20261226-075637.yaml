@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  The Dispatch HTTP contract declares POST /api/v2/me/inbox/mute and the optional muted field on Inbox thread rows and thread and message marks.
+time: 2026-12-26T07:56:37Z
+custom:
+    Issue: INFRA-9222

@@ -88,6 +88,26 @@ test("one response of the one read fills the asks and the threads, and the count
   });
 });
 
+test.each([
+  ["allows new mutes", false],
+  ["holds new mutes", true],
+  ["does not say", undefined],
+] as const)("a server that %s says so in the threads of the one read", async (_name, held) => {
+  const getMyInbox = spyOn(api, "getMyInbox").mockResolvedValue({
+    answer: {
+      ...answerOf([], [replyRow("thread-1")]),
+      ...(held === undefined ? {} : { mute_held: held }),
+    },
+    asOf: "2026-12-20T00:00:00Z",
+  });
+  restores.push(getMyInbox);
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+
+  const threads = await client.fetchQuery(inboxThreadsQuery());
+
+  expect(threads.mute_held).toBe(held);
+});
+
 test("an Assignee choice reads its own waiting_on, and the threads join that one request", async () => {
   const getMyInbox = spyOn(api, "getMyInbox").mockResolvedValue({
     answer: answerOf([issueAsk({ id: "ask-bob" })], [replyRow("thread-1")]),

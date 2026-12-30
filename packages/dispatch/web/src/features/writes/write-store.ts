@@ -29,6 +29,7 @@ import { indexedDbFiles, type KeptFiles } from "./kept-files";
 import {
   endedWithoutVerdict,
   endingOf,
+  isExpiredInboxMute,
   KEYED_SEND_ATTEMPT_MS,
   type RetryWords,
   retriesUnderItsKey,
@@ -607,6 +608,7 @@ export class Writes {
     const entry = this.#entries.get(id);
     if (entry?.write.status !== "refused" || entry.keeping !== undefined) return;
     if (isConflict(entry.write.refusal)) return;
+    if (isExpiredInboxMute(entry.request?.path, entry.write.refusal)) return;
     if (entry.outdated) {
       this.#remove(entry);
       return;
