@@ -251,7 +251,7 @@ func (s *Server) SubscriptionRemover(w http.ResponseWriter, r *http.Request, nam
 		NoteActorSession(r, noted, named)
 		return asTheSession, true
 	case caller.Credential.Holds(model.ScopePerson):
-		acting, ok := s.actingPersonOf(w, r, caller)
+		acting, ok := s.actingPersonFrom(w, r, caller)
 		if !ok || !s.pathSessionOfThePerson(w, r, acting, r.PathValue("session_id")) {
 			return model.Actor{}, false
 		}

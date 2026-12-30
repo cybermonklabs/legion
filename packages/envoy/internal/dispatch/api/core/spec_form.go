@@ -372,17 +372,13 @@ func (f SpecForm) SpecFormOf(ctx context.Context, q Queryer, lock pgx.Tx, docume
 }
 
 // refuseSpecForm judges documents (specFormOf) and answers the judgment, with a *specFormRefusal
-func (f SpecForm) RefuseSpecForm(ctx context.Context, tx pgx.Tx, documents []model.AskApprovalDocument, act specform.Act) (specFormResult, error) {
-	var lock pgx.Tx
-	if act == specform.ActApproval || act == specform.ActParentApproval {
-		lock = tx
-	}
-	result, err := f.SpecFormOf(ctx, tx, lock, documents, act)
+func (f SpecForm) RefuseSpecForm(ctx context.Context, q Queryer, lock pgx.Tx, documents []model.AskApprovalDocument, act specform.Act) (specFormResult, error) {
+	result, err := f.SpecFormOf(ctx, q, lock, documents, act)
 	if err != nil {
 		return specFormResult{}, err
 	}
 	if refusal := result.refusal(act); refusal != nil {
-		held, err := refusal.heldTo(ctx, tx)
+		held, err := refusal.heldTo(ctx, q)
 		if err != nil {
 			return specFormResult{}, err
 		}
@@ -392,7 +388,7 @@ func (f SpecForm) RefuseSpecForm(ctx context.Context, tx pgx.Tx, documents []mod
 }
 
 // (refuseSpecForm at ActApproval): a text of one of those documents that breaks the form refuses
-func (f SpecForm) approvalDocuments(ctx context.Context, tx pgx.Tx, request *model.AskApproval, document model.AskApprovalDocument, state string) ([]model.AskApprovalDocument, error) {
+func (f SpecForm) ApprovalDocuments(ctx context.Context, q Queryer, lock pgx.Tx, request *model.AskApproval, document model.AskApprovalDocument, state string) ([]model.AskApprovalDocument, error) {
 	documents := []model.AskApprovalDocument{document}
 	if request != nil {
 		documents = make([]model.AskApprovalDocument, 0, len(request.Documents)+1)
@@ -408,7 +404,7 @@ func (f SpecForm) approvalDocuments(ctx context.Context, tx pgx.Tx, request *mod
 		}
 	}
 	if state == "approved" {
-		if _, err := f.RefuseSpecForm(ctx, tx, documents, specform.ActApproval); err != nil {
+		if _, err := f.RefuseSpecForm(ctx, q, lock, documents, specform.ActApproval); err != nil {
 			return nil, err
 		}
 	}
@@ -423,7 +419,7 @@ func (f SpecForm) CarryBreaksForm(ctx context.Context, tx pgx.Tx, request *model
 			return false, err
 		}
 	}
-	_, err := f.approvalDocuments(ctx, tx, request, document, "approved")
+	_, err := f.ApprovalDocuments(ctx, tx, tx, request, document, "approved")
 	var refusal *specFormRefusal
 	if errors.As(err, &refusal) {
 		return true, nil

@@ -614,7 +614,6 @@
 ["TestAnAnchoredCommentOnAClosedIssueIsWrittenWhileItsRoomHoldsAnUnstoredUpdate"]	300
 ["TestAnAnchoredCommentOnAClosedIssuePinsAStoredVersionWhileItsRoomHoldsAnUnstoredUpdate"]	300
 ["TestAnAnchoredCommentOnAClosedIssueWithNoRoomFailsNoRoom"]	300
-["TestAnAnswerLeftOutOfItsBlockForWantOfRoomCarriesTheApproval"]	300
 ["TestAnAnswerOrResolutionOfACopysSourceAfterARewordingOpensTheCopysOwnAsk"]	300
 ["TestAnAnswerToABlockAddedSinceTheApprovalCarriesIt"]	300
 ["TestAnAnsweredAskBlockIndexesAsALiveNodeAndTheCensusAgrees"]	300
@@ -638,7 +637,6 @@
 ["TestAnAskEditKeepsWhatItsBlockAlreadyHolds"]	300
 ["TestAnAskInTheRoomBeforeASettlementsTakeKeepsItsAuthor"]	300
 ["TestAnAskOpenedBesideARepairIsCausedByItsOwnEvent"]	300
-["TestAnAskOpenedBesideAWithheldAnswerIsCausedByItsOwnEvent"]	300
 ["TestAnAskResolutionsRowAndNodeHoldTheMomentItsCallerTakesInUTC"]	300
 ["TestAnAskRowHoldingARawCRStillAsksWhatItsBlockAsks"]	300
 ["TestAnAskWhoseTextHoldsWebAddressesSettlesAsWritten"]	300
@@ -1036,7 +1034,7 @@
 ["TestInsertRefusalNamesTheCallersLineAtATableCell"]	300
 ["TestIssueCloseClosesOpenDocumentConnection"]	300
 ["TestIssueReopenClosesADocumentConnectionAdmittedWhileClosed"]	300
-["TestKeepAskBlockInStepWritesTheAnswersWordsOnlyWhileAnotherBuildServes"]	300
+["TestKeepAskBlockInStepWritesWhoAnsweredAndWhenWithoutTheAnswersWords"]	300
 ["TestLastPeerDisconnectSettlesDocumentBeforeEviction"]	300
 ["TestLedgerObservesOnlySuccessfullyCommittedEvents"]	300
 ["TestLedgerReadContextResolvesARowTheLedgerHasOnlyQueued"]	300
@@ -1243,7 +1241,6 @@
 ["TestSettlementVersionsCodeWithAPipeAfterABackslashInATableCellWithThePipeAfterTheCode"]	300
 ["TestSettlementVersionsTheTreeOfAStampThatMintedNothing"]	300
 ["TestSettlementWhoseRoomWasReplacedLeavesTheDocumentToTheReplacement"]	300
-["TestSettlementWithholdsOnlyTheAnswerWordsItsRepairsWrite"]	300
 ["TestSettlementWritesNoVersionForAnotherRendererVersionsSpellingOfTheSameTree"]	300
 ["TestSettlementWritingNoVersionNamesTheOneItLeavesTheDocumentAt"]	300
 ["TestSettlementsAskOpenedOfANewQuestionBlockNamesItsDocument"]	300
@@ -1410,7 +1407,6 @@
 ["TestTheExcerptReconciliationRecordsUnderTheOwnersLock"]	300
 ["TestTheFirstKeystrokeOfARoomLoadedOnAStrandedPruneFinishesIt"]	300
 ["TestTheFirstTickWithAProvenHorizonOwesTheObjectPassThoughATickBeforeAnyHorizonRanIt"]	300
-["TestTheFleetGuardReadsAnotherBuildByTheSchemaVersionTheProcessesRegister"]	300
 ["TestTheFormsDrainDoesNotRereadALiveAheadDocumentUntilItMoves"]	300
 ["TestTheFormsDrainIndexesADocumentAnOlderBuildIndexedFirst"]	300
 ["TestTheFormsDrainIndexesTextAnOlderBuildStored"]	300
@@ -1476,7 +1472,7 @@
 ["TestTheStoredRowsOfARoomFoldToItsDocumentWhenAPeerUpdateParks"]	300
 ["TestTheTaskCountOfACreationAndAnUploadComesFromTheWritesTree"]	300
 ["TestTheTaskProgressWorkerHooksAreOffWithoutTheTestHooks"]	300
-["TestTheTextAnAgentReadsHoldsNoServerOwnedAskAttributeWhileAnotherBuildServes"]	300
+["TestTheTextAnAgentReadsHoldsNoServerOwnedAskAttributeTheLiveDocumentHolds"]	300
 ["TestTheTextsAsksReadTheAnswerOffTheAsksNodeNotItsRow"]	300
 ["TestTheTextsAsksRefuseAnAnswerStateTheNodeHoldsOutsideTheThree"]	300
 ["TestTheTokenOfARoomBehindTheHeadHoldingItsOwnUpdateIsTheWholeDocuments"]	300
@@ -1525,8 +1521,8 @@
 ["TestWritesReturnWhileTheCompactionQueueIsInsideTheirDocumentsFold"]	300
 ["TestWritingAReopensAskStatesBackLeavesNoVersionToWrite"]	300
 ["TestWritingIssueAskStatesLeavesTheLatestEditSourceAlone"]	300
-["TestWritingIssueAskStatesMarksABlockRepeatingAnAsksIDByItsPlace"]	300
 ["TestWritingIssueAskStatesNeedsAJoinedTransaction"]	300
 ["TestWritingIssueAskStatesOnARunTheCloseCutsStoresNothing"]	300
 ["TestWritingIssueAskStatesReachesAClosedIssuesDocuments"]	300
 ["TestWritingIssueAskStatesReachesTheAsksBlocksAndTheirCopiesAlone"]	300
+["TestWritingIssueAskStatesWritesTheFirstOfTwoBlocksUnderAnAsksID"]	300

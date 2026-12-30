@@ -45,7 +45,8 @@ import (
 // run committed and never stored its answer, both calls of a keyed unchanged v2 answer, which
 // commits nothing, the unchanged repeat of a v2 answer and of a v2 decline whose body actor names
 // it, and a direct-conversation read by the shared token or by a personal token without the person
-// scope that names it in ?session=. Controls: a keyed replay is charged as its first call was, so
+// scope that names it in ?session=. Controls: a capability check is charged to its own token, whatever
+// session the call it judges names; a keyed replay is charged as its first call was, so
 // a keyed v2 write whose body carries an actor its route does not declare, and a keyed v1 request
 // whose route ignores ?session=, stay on the token at both calls, and a key stored with no session,
 // as the release before stored every key, replays charged to its credential; a person's ?session=
@@ -173,6 +174,27 @@ func TestASessionTheServerAcceptsIsChargedOnEveryPathThatAcceptsIt(t *testing.T)
 		measured := apitest.MeasureCharges(handler, rig.logged, rig.charged, "session", http.StatusConflict)
 		measured.Send(t, answer(), named)
 		measured.Send(t, answer(), named)
+	})
+
+	t.Run("a capability check whose judged call names a session", func(t *testing.T) {
+		rig := newRig(t)
+		handler, _, _, _ := testserver.NewRegisteredTestServer(t, rig.options)
+		issue := apitest.CreateInteractionIssue(t, handler, "ACT", "A check judges a close that names a session", "A spec")
+		token := apitest.MintPersonalToken(t, handler, "alice", apitest.ActingTokenName, nil)
+		askID := testserver.OpenAskAs(t, handler, issue.Key, "session-asking", "Which option?")
+		check := func() *http.Request {
+			return jsonRequest(t, http.MethodPost, apitest.CapabilityChecksPath, token.Token, map[string]any{
+				"command": "dispatch_resolve_ask", "targets": map[string]string{"ask": askID},
+				"policy": map[string]any{"kind": "resolved", "reason": "Settled in the thread.", "actor": namedActor},
+			})
+		}
+		judged := httptest.NewRecorder()
+		handler.ServeHTTP(judged, check())
+		if answer := apitest.DecodeBody[apitest.CapabilityAnswerForTest](t, judged); answer.Decision != "allowed" {
+			t.Fatalf("the check answered %d %s, want the close allowed", judged.Code, judged.Body)
+		}
+		measured := apitest.MeasureCharges(handler, rig.logged, rig.charged, "token", http.StatusOK)
+		measured.Send(t, check(), token.ID)
 	})
 
 	const pathSession, bodySession = "session-the-path-names", "session-the-body-names"
