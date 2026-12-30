@@ -72,7 +72,7 @@ func (s *server) resolveIDPrefixes(route core.ApiRoute, handler http.HandlerFunc
 		if !resolved || access.SeesEveryRow(seen) {
 			viewer.Projects = *model.ServerViewer
 		}
-		missing, err := s.resolveShortIDs(r.Context(), s.Deps.Store.Pool, entry, r, r.SetPathValue, id, blockID, actor, viewer)
+		missing, err := s.resolveShortIDs(r.Context(), s.Database(), entry, r, r.SetPathValue, id, blockID, actor, viewer)
 		switch {
 		case err != nil:
 			s.WriteHandlerError(w, r, err)

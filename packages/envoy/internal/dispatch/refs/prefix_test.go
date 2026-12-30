@@ -141,17 +141,9 @@ func resolvedPrefix(t *testing.T, tx pgx.Tx, kind string, scope Scope, prefix st
 	if !bothResolve(id) {
 		return candidate
 	}
-	want := asShortIDsName(candidate)
 	whole, ambiguous := shortIDAnswers(t, tx, id, viewer)
-	if got, ok := whole[id]; !ok || !reflect.DeepEqual(got, want) || len(ambiguous) != 0 {
-		t.Fatalf("ResolvePrefixes answers the %s prefix %q in %#v with %#v, ambiguous %v; want %#v", kind, prefix, scope, whole, ambiguous, want)
-	}
-	return candidate
-}
-
-func asShortIDsName(candidate Candidate) Candidate {
-	if candidate.Kind == "block" {
-		candidate.FirstLine, candidate.FirstLinePiece = "", false
+	if got, ok := whole[id]; !ok || got != candidate.ID || len(ambiguous) != 0 {
+		t.Fatalf("ResolvePrefixes answers the %s prefix %q in %#v with %v, ambiguous %v; want %s", kind, prefix, scope, whole, ambiguous, candidate.ID)
 	}
 	return candidate
 }
@@ -179,10 +171,11 @@ func requireShortIDAmbiguous(t *testing.T, q store.Queryer, kind string, scope S
 	}
 }
 
-func shortIDAnswers(t *testing.T, q store.Queryer, id ShortID, viewer Viewer) (map[ShortID]Candidate, map[ShortID]bool) {
+func shortIDAnswers(t *testing.T, q store.Queryer, id ShortID, viewer Viewer) (map[ShortID]string, map[ShortID]bool) {
 	t.Helper()
 	reader := prefixReader
-	whole, ambiguous, err := ResolvePrefixes(context.Background(), q, &reader, viewer, []ShortID{id})
+	ctx := WithConversations(context.Background(), viewer.Conversations)
+	whole, ambiguous, err := ResolvePrefixes(ctx, q, &reader, viewer.Projects, []ShortID{id})
 	if err != nil {
 		t.Fatalf("ResolvePrefixes of the %s prefix %q in %#v: %v", id.Kind, id.Prefix, id.Scope, err)
 	}
@@ -509,28 +502,6 @@ func TestResolvePrefixCarriesAPostsEditAndDeleteMarks(t *testing.T) {
 	}
 }
 
-func TestResolvePrefixesCarriesAPostsEditAndDeleteMarks(t *testing.T) {
-	t.Parallel()
-	tx := prefixFixture(t)
-	const comment = "7d440000-0000-4000-8000-000000000005"
-	const message = "7e550000-0000-4000-8000-000000000006"
-	issueKey := "CORE-1"
-	insertPrefixComment(t, tx, comment, issueKey, "Corrected, then withdrawn.")
-	insertPrefixMessage(t, tx, message, &issueKey, `{"kind":"user","id":"alice"}`, "Corrected, then withdrawn.", nil, nil)
-	editedAt := time.Date(2026, 11, 3, 9, 0, 0, 0, time.UTC)
-	deletedAt := time.Date(2026, 11, 3, 11, 0, 0, 0, time.UTC)
-	markPrefixPost(t, tx, "comments", comment, &editedAt, &deletedAt)
-	markPrefixPost(t, tx, "messages", message, &editedAt, &deletedAt)
-
-	for _, post := range []struct{ kind, id, prefix string }{{"comment", comment, "7d440000"}, {"message", message, "7e550000"}} {
-		got := resolvedPrefix(t, tx, post.kind, Scope{IssueKey: issueKey}, post.prefix, Viewer{Projects: everyProject})
-		if got.ID != post.id || got.EditedAt == nil || !got.EditedAt.Equal(editedAt) ||
-			got.DeletedAt == nil || !got.DeletedAt.Equal(deletedAt) || got.DeletedBy == nil || got.DeletedBy.ID != "alice" {
-			t.Fatalf("the edited and deleted %s = %#v, want the edit at %s and alice's delete at %s", post.kind, got, editedAt, deletedAt)
-		}
-	}
-}
-
 func TestResolvePrefixesHoldsTheScopeChecksOfResolvePrefix(t *testing.T) {
 	t.Parallel()
 	tx := prefixFixture(t)
@@ -763,9 +734,9 @@ func TestMessagePrefixChecksOwnershipForAParticipantWithoutARootRecipient(t *tes
 	if err != nil || candidate.ID != issueID {
 		t.Errorf("foreign session resolved %q with %v, want only %s", candidate.ID, err, issueID)
 	}
-	candidates, ambiguous, err := ResolvePrefixes(ctx, database.Pool, &prefixReader, viewer, []ShortID{short})
-	if err != nil || ambiguous[short] || candidates[short].ID != issueID {
-		t.Errorf("foreign session batch resolved %q, ambiguous=%t with %v, want only %s", candidates[short].ID, ambiguous[short], err, issueID)
+	candidates, ambiguous, err := ResolvePrefixes(WithConversations(ctx, viewer.Conversations), database.Pool, &prefixReader, viewer.Projects, []ShortID{short})
+	if err != nil || ambiguous[short] || candidates[short] != issueID {
+		t.Errorf("foreign session batch resolved %q, ambiguous=%t with %v, want only %s", candidates[short], ambiguous[short], err, issueID)
 	}
 }
 
@@ -833,7 +804,7 @@ func TestMessagePrefixBoundsWorkAcrossUnreadableSuccessorCandidates(t *testing.T
 			trace := &messagePrefixTrace{statementRecorder: statementRecorder{Queryer: database.Pool}, stopAfter: 10}
 			var err error
 			if batch {
-				_, _, err = ResolvePrefixes(ctx, trace, &prefixReader, viewer, []ShortID{short})
+				_, _, err = ResolvePrefixes(WithConversations(ctx, viewer.Conversations), trace, &prefixReader, viewer.Projects, []ShortID{short})
 			} else {
 				_, err = ResolvePrefix(ctx, trace, prefixReader, short.Kind, short.Scope, short.Prefix, viewer)
 			}
@@ -896,9 +867,9 @@ func TestMessagePrefixKeepsProvenParticipationWithManyOffPrefixReplies(t *testin
 	if err != nil || candidate.ID != match {
 		t.Errorf("single prefix resolved %q with %v, want %s", candidate.ID, err, match)
 	}
-	candidates, ambiguous, err := ResolvePrefixes(ctx, database.Pool, &prefixReader, viewer, []ShortID{short})
-	if err != nil || ambiguous[short] || candidates[short].ID != match {
-		t.Errorf("batch prefix resolved %q, ambiguous=%t with %v, want %s", candidates[short].ID, ambiguous[short], err, match)
+	candidates, ambiguous, err := ResolvePrefixes(WithConversations(ctx, viewer.Conversations), database.Pool, &prefixReader, viewer.Projects, []ShortID{short})
+	if err != nil || ambiguous[short] || candidates[short] != match {
+		t.Errorf("batch prefix resolved %q, ambiguous=%t with %v, want %s", candidates[short], ambiguous[short], err, match)
 	}
 }
 
@@ -955,12 +926,12 @@ func TestReferencesReadsOwnRepliesOnlyForAnUndecidedDirectRoot(t *testing.T) {
 			var err error
 			if batch {
 				var ambiguous map[ShortID]bool
-				var candidates map[ShortID]Candidate
-				candidates, ambiguous, err = ResolvePrefixes(ctx, trace, &prefixReader, viewer, []ShortID{short})
+				var candidates map[ShortID]string
+				candidates, ambiguous, err = ResolvePrefixes(WithConversations(ctx, viewer.Conversations), trace, &prefixReader, viewer.Projects, []ShortID{short})
 				if ambiguous[short] {
 					t.Fatalf("%s returned an ambiguous batch result", probe.name)
 				}
-				got = candidates[short].ID
+				got = candidates[short]
 			} else {
 				var candidate Candidate
 				candidate, err = ResolvePrefix(ctx, trace, prefixReader, short.Kind, short.Scope, short.Prefix, viewer)

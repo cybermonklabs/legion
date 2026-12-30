@@ -144,9 +144,7 @@ func (s *Server) shortMessageTargetNames(ctx context.Context, who model.Actor, r
 		if err != nil {
 			return err
 		}
-		prefixes, err = refs.PrepareMessagePrefixes(ctx, tx, &who, refs.Viewer{
-			Conversations: conversations, Origins: s.Deps.Origins, Projects: viewer,
-		}, short)
+		prefixes, err = refs.PrepareMessagePrefixIDs(ctx, tx, &who, viewer, short)
 		if err != nil {
 			return err
 		}
@@ -261,9 +259,7 @@ func (s *Server) wholeReferences(ctx context.Context, q Queryer, who model.Actor
 	if len(asked) == 0 {
 		return ambiguous, nil
 	}
-	whole, many, err := refs.ResolvePrefixes(ctx, q, &who, refs.Viewer{
-		Conversations: refs.ConversationsOf(ctx), Origins: s.Deps.Origins, Projects: *who.Viewer,
-	}, asked)
+	whole, many, err := refs.ResolvePrefixes(ctx, q, &who, *who.Viewer, asked)
 	if err != nil {
 		return nil, err
 	}
@@ -272,14 +268,14 @@ func (s *Server) wholeReferences(ctx context.Context, q Queryer, who model.Actor
 			ambiguous[index] = true
 			continue
 		}
-		candidate, found := whole[id]
+		named, found := whole[id]
 		if !found {
 			continue
 		}
 		if ref := &references[index]; ref.Kind == "block" && ref.Item == "" {
-			ref.Block = candidate.ID
+			ref.Block = named
 		} else {
-			ref.ID = candidate.ID
+			ref.ID = named
 		}
 	}
 	return ambiguous, nil

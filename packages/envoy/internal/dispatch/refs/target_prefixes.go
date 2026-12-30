@@ -11,7 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/text/mentions"
 )
 
@@ -21,7 +20,7 @@ type ShortID struct {
 	Prefix string
 }
 
-func ResolvePrefixes(ctx context.Context, q store.Queryer, who *model.Actor, viewer Viewer, ids []ShortID) (whole map[ShortID]Candidate, ambiguous map[ShortID]bool, err error) {
+func ResolvePrefixes(ctx context.Context, q store.Queryer, who *model.Actor, reads model.Viewer, ids []ShortID) (whole map[ShortID]string, ambiguous map[ShortID]bool, err error) {
 	var asks, comments, messages, documents, latest, pinned, order []ShortID
 	seen := make(map[ShortID]bool, len(ids))
 	for _, id := range ids {
@@ -50,12 +49,11 @@ func ResolvePrefixes(ctx context.Context, q store.Queryer, who *model.Actor, vie
 		order = append(order, id)
 	}
 	found := make(map[ShortID][]Candidate, len(order))
-	viewer.Documents = false
-	reads, origins := viewer.Projects, viewer.Origins
 	for _, read := range []func() error{
-		func() error { return itemShortIDCandidates(ctx, q, who, reads, "ask", asks, origins, found) },
-		func() error { return itemShortIDCandidates(ctx, q, who, reads, "comment", comments, origins, found) },
-		func() error { return artifactShortIDCandidates(ctx, q, who, reads, documents, origins, found) },
+		func() error { return itemShortIDCandidates(ctx, q, who, reads, "ask", asks, found) },
+		func() error { return itemShortIDCandidates(ctx, q, who, reads, "comment", comments, found) },
+		func() error { return messageShortIDCandidates(ctx, q, who, reads, messages, found) },
+		func() error { return artifactShortIDCandidates(ctx, q, who, reads, documents, found) },
 		func() error { return blockShortIDCandidates(ctx, q, who, reads, latest, false, found) },
 		func() error { return blockShortIDCandidates(ctx, q, who, reads, pinned, true, found) },
 	} {
@@ -63,24 +61,13 @@ func ResolvePrefixes(ctx context.Context, q store.Queryer, who *model.Actor, vie
 			return nil, nil, err
 		}
 	}
-	messageRead, err := PrepareMessagePrefixes(ctx, q, who, viewer, messages)
-	if err != nil {
-		return nil, nil, err
-	}
-	messageMatches, err := messageRead.Resolve(ctx, viewer.Conversations)
-	if err != nil {
-		return nil, nil, err
-	}
-	for id, candidates := range messageMatches {
-		found[id] = candidates
-	}
-	whole = make(map[ShortID]Candidate, len(order))
+	whole = make(map[ShortID]string, len(order))
 	var many *ErrPrefixAmbiguous
 	for _, id := range order {
 		candidate, err := choosePrefixCandidate(id.Kind, id.Prefix, found[id])
 		switch {
 		case err == nil:
-			whole[id] = candidate
+			whole[id] = candidate.ID
 		case errors.As(err, &many):
 			if ambiguous == nil {
 				ambiguous = make(map[ShortID]bool)
@@ -91,13 +78,13 @@ func ResolvePrefixes(ctx context.Context, q store.Queryer, who *model.Actor, vie
 	return whole, ambiguous, nil
 }
 
-func itemShortIDCandidates(ctx context.Context, q store.Queryer, who *model.Actor, reads model.Viewer, kind string, ids []ShortID, origins text.Origins, found map[ShortID][]Candidate) error {
+func itemShortIDCandidates(ctx context.Context, q store.Queryer, who *model.Actor, reads model.Viewer, kind string, ids []ShortID, found map[ShortID][]Candidate) error {
 	if len(ids) == 0 {
 		return nil
 	}
-	table, column := "asks", "question"
+	table := "asks"
 	if kind == "comment" {
-		table, column = "comments", "body"
+		table = "comments"
 	}
 	lows, highs, issues := shortIDRanges(ids)
 	documents := make([]string, len(ids))
@@ -105,11 +92,10 @@ func itemShortIDCandidates(ctx context.Context, q store.Queryer, who *model.Acto
 		documents[index] = id.Scope.Document
 	}
 	args := queryArgs{values: []any{lows, highs, issues, documents}}
-	rows, err := q.Query(ctx, `select p.n, item.id::text, item.issue_key, coalesce(issue.project_key, doc.project_key, ''), coalesce(doc.slug, ''), item.`+column+`,
-		       item.edited_at, item.deleted_at, item.deleted_by
+	return readShortIDs(ctx, q, kind+"s", ids, found, `select p.n, item.id::text
 		from unnest($1::text[], $2::text[], $3::text[], $4::text[]) with ordinality as p (low, high, issue_key, document, n)
 		cross join lateral (
-			select item.id, item.issue_key, item.artifact_id, item.`+column+`, `+ItemKind(kind).postMarkColumns("item")+`
+			select item.id
 			from `+table+` item
 			where item.id >= p.low::uuid and item.id <= p.high::uuid
 			  and (p.issue_key = '' or item.issue_key = p.issue_key)
@@ -118,30 +104,23 @@ func itemShortIDCandidates(ctx context.Context, q store.Queryer, who *model.Acto
 		return access.ItemOwnerClause(`item.issue_key`, `item.artifact_id`, bound)
 	})+`
 			order by item.id limit `+prefixLimit+`
-		) item (id, issue_key, artifact_id, `+column+`, edited_at, deleted_at, deleted_by)
-		left join issues issue on issue.key = item.issue_key
-		left join artifacts doc on doc.id = item.artifact_id
-		order by p.n, item.id`, args.values...)
+		) item
+		order by p.n, item.id`, args.values)
+}
+
+func messageShortIDCandidates(ctx context.Context, q store.Queryer, who *model.Actor, reads model.Viewer, ids []ShortID, found map[ShortID][]Candidate) error {
+	prepared, err := PrepareMessagePrefixIDs(ctx, q, who, reads, ids)
 	if err != nil {
-		return fmt.Errorf("read the %ss that %d short ids name: %w", kind, len(ids), err)
+		return err
 	}
-	defer rows.Close()
-	for rows.Next() {
-		var ordinal int64
-		var id, project, slug, body string
-		var issueKey *string
-		var marks postMarks
-		if err := rows.Scan(append([]any{&ordinal, &id, &issueKey, &project, &slug, &body}, marks.targets()...)...); err != nil {
-			return fmt.Errorf("scan the %ss that %d short ids name: %w", kind, len(ids), err)
-		}
-		candidate, err := itemCandidate(kind, id, issueKey, project, slug, body, origins, marks)
-		if err != nil {
-			return err
-		}
-		short := ids[ordinal-1]
-		found[short] = append(found[short], candidate)
+	matches, err := prepared.Resolve(ctx, ConversationsOf(ctx))
+	if err != nil {
+		return err
 	}
-	return rows.Err()
+	for id, candidates := range matches {
+		found[id] = candidates
+	}
+	return nil
 }
 
 // ErrMessagePrefixTooBroad means a message prefix could not be resolved within the read budget.
@@ -239,27 +218,49 @@ func (p PreparedMessagePrefixes) Resolve(ctx context.Context, conversations Conv
 
 // PrepareMessagePrefixes reads all requested message prefixes without resolving successors.
 func PrepareMessagePrefixes(ctx context.Context, q store.Queryer, who *model.Actor, viewer Viewer, ids []ShortID) (PreparedMessagePrefixes, error) {
+	return prepareMessagePrefixes(ctx, q, who, viewer, ids, true)
+}
+
+// PrepareMessagePrefixIDs reads conversation admission for batches that need only IDs.
+func PrepareMessagePrefixIDs(ctx context.Context, q store.Queryer, who *model.Actor, reads model.Viewer, ids []ShortID) (PreparedMessagePrefixes, error) {
+	return prepareMessagePrefixes(ctx, q, who, Viewer{Conversations: ConversationsOf(ctx), Projects: reads}, ids, false)
+}
+
+func prepareMessagePrefixes(ctx context.Context, q store.Queryer, who *model.Actor, viewer Viewer, ids []ShortID, details bool) (PreparedMessagePrefixes, error) {
 	seen := make(map[ShortID]bool, len(ids))
 	var ordered []ShortID
 	var lows, highs, issues []string
+	var scoped, unscoped bool
 	for _, id := range ids {
 		if low, high, ok := uuidRange(id.Prefix); ok && id.Kind == "message" && !seen[id] && id.Scope.Version == 0 && id.Scope.Document == "" {
 			seen[id] = true
 			ordered = append(ordered, id)
 			lows, highs, issues = append(lows, low), append(highs, high), append(issues, id.Scope.IssueKey)
+			scoped = scoped || id.Scope.IssueKey != ""
+			unscoped = unscoped || id.Scope.IssueKey == ""
 		}
 	}
 	if len(ordered) == 0 {
 		return PreparedMessagePrefixes{}, nil
 	}
 	args := queryArgs{values: []any{lows, highs, issues}}
+	sourceColumns, detailNames, detailColumns, detailJoin := "", "", "", ""
+	if details {
+		sourceColumns = `, m.body, ` + ItemMessage.postMarkColumns("m")
+		detailNames = `, body, edited_at, deleted_at, deleted_by`
+		detailColumns = `, c.issue_key, coalesce(i.project_key, ''), coalesce(c.body, ''), c.edited_at, c.deleted_at, c.deleted_by`
+		detailJoin = ` left join issues i on i.key = c.issue_key`
+	}
 	documents := ""
 	if viewer.Documents {
 		documents = `, ` + ScopeColumn("message", "c.id", args.reader(who))
 	}
-	scoped := ""
-	if issues[0] != "" {
-		scoped = ` and m.issue_key = p.issue_key`
+	issueFilter := ""
+	if scoped {
+		issueFilter = ` and m.issue_key = p.issue_key`
+		if unscoped {
+			issueFilter = ` and (p.issue_key = '' or m.issue_key = p.issue_key)`
+		}
 	}
 	visible := args.andVisible(who, "message", `m.id::text`) + args.andReads(viewer.Projects, func(bound string) string {
 		return access.MessageClause("m", bound)
@@ -274,11 +275,11 @@ func PrepareMessagePrefixes(ctx context.Context, q store.Queryer, who *model.Act
 		return `select p.n, m.*
 			from ` + relation + ` p
 			cross join lateral (
-				select m.id, m.issue_key, m.body, m.target, m.in_reply_to, m.author, ` + ItemMessage.postMarkColumns("m") + `
+				select m.id, m.issue_key, m.target, m.in_reply_to, m.author` + sourceColumns + `
 				from messages m
-				where m.id ` + operator + ` ` + low + ` and m.id <= p.high::uuid` + scoped + visible + `
+				where m.id ` + operator + ` ` + low + ` and m.id <= p.high::uuid` + issueFilter + visible + `
 				order by m.id` + limit + `
-			) m (id, issue_key, body, target, in_reply_to, author, edited_at, deleted_at, deleted_by)`
+			) m (id, issue_key, target, in_reply_to, author` + detailNames + `)`
 	}
 	candidates := messageRange("unpack", `p.low::uuid`, `>=`, ` limit `+prefixLimit)
 	candidateBudget, budgetJoin := "false", ""
@@ -319,7 +320,7 @@ func PrepareMessagePrefixes(ctx context.Context, q store.Queryer, who *model.Act
 		threads += `, ` + walk + `, over_budget as (
 				select n from candidates group by n having count(*) > ` + strconv.Itoa(messagePrefixProbeLimit) + `
 			), with_roots (
-				n, id, issue_key, body, target, in_reply_to, author, edited_at, deleted_at, deleted_by, root_issue, root_target, did_reply
+				n, id, issue_key, target, in_reply_to, author` + detailNames + `, root_issue, root_target, did_reply
 			) as (select c.*` + evidence + ` from candidates c)`
 		columns = `, c.root_issue, c.root_target, coalesce(c.did_reply, false)`
 		filter := `root_issue is not null`
@@ -341,10 +342,8 @@ func PrepareMessagePrefixes(ctx context.Context, q store.Queryer, who *model.Act
 		selected = "admitted"
 	}
 	rows, err := q.Query(ctx, `with recursive `+fromPrefix+`, candidates as (`+candidates+`)`+threads+`
-		select p.n, coalesce(c.id::text, ''), c.issue_key, coalesce(i.project_key, ''), coalesce(c.body, ''),
-		       c.edited_at, c.deleted_at, c.deleted_by`+columns+`, `+ownerDenied+`, `+candidateBudget+documents+`
-		from unpack p left join `+selected+` c on c.n = p.n`+budgetJoin+`
-		left join issues i on i.key = c.issue_key
+		select p.n, coalesce(c.id::text, '')`+columns+`, `+ownerDenied+`, `+candidateBudget+detailColumns+documents+`
+		from unpack p left join `+selected+` c on c.n = p.n`+budgetJoin+detailJoin+`
 		order by p.n, c.id`, args.values...)
 	if err != nil {
 		return PreparedMessagePrefixes{}, fmt.Errorf("read the messages that %d short ids name: %w", len(ordered), err)
@@ -361,8 +360,11 @@ func PrepareMessagePrefixes(ctx context.Context, q store.Queryer, who *model.Act
 		var issueKey, named, rootIssue, rootTarget *string
 		var replied, budgetExceeded bool
 		var marks postMarks
-		fields := append(append([]any{&ordinal, &id, &issueKey, &project, &body}, marks.targets()...),
-			&rootIssue, &rootTarget, &replied, &result.SessionDenied, &budgetExceeded)
+		fields := []any{&ordinal, &id, &rootIssue, &rootTarget, &replied, &result.SessionDenied, &budgetExceeded}
+		if details {
+			fields = append(fields, &issueKey, &project, &body)
+			fields = append(fields, marks.targets()...)
+		}
 		if viewer.Documents {
 			fields = append(fields, &named)
 		}
@@ -380,9 +382,12 @@ func PrepareMessagePrefixes(ctx context.Context, q store.Queryer, who *model.Act
 		if !reads {
 			continue
 		}
-		candidate, err := itemCandidate("message", id, issueKey, project, "", body, viewer.Origins, marks)
-		if err != nil {
-			return PreparedMessagePrefixes{}, err
+		candidate := Candidate{ID: id}
+		if details {
+			candidate, err = itemCandidate("message", id, issueKey, project, "", body, viewer.Origins, marks)
+			if err != nil {
+				return PreparedMessagePrefixes{}, err
+			}
 		}
 		result.recipients.add(recipient)
 		if viewer.Documents {
@@ -396,13 +401,13 @@ func PrepareMessagePrefixes(ctx context.Context, q store.Queryer, who *model.Act
 	return result, nil
 }
 
-func artifactShortIDCandidates(ctx context.Context, q store.Queryer, who *model.Actor, reads model.Viewer, ids []ShortID, origins text.Origins, found map[ShortID][]Candidate) error {
+func artifactShortIDCandidates(ctx context.Context, q store.Queryer, who *model.Actor, reads model.Viewer, ids []ShortID, found map[ShortID][]Candidate) error {
 	if len(ids) == 0 {
 		return nil
 	}
 	lows, highs, issues := shortIDRanges(ids)
 	args := queryArgs{values: []any{lows, highs, issues}}
-	rows, err := q.Query(ctx, `select p.n, `+documentColumns("a")+`, a.name
+	return readShortIDs(ctx, q, "documents", ids, found, `select p.n, a.id::text
 		from unnest($1::text[], $2::text[], $3::text[]) with ordinality as p (low, high, issue_key, n)
 		cross join lateral (
 			select a.id
@@ -410,24 +415,8 @@ func artifactShortIDCandidates(ctx context.Context, q store.Queryer, who *model.
 			where a.id >= p.low::uuid and a.id <= p.high::uuid and (p.issue_key = '' or a.issue_key = p.issue_key)`+
 		args.andVisible(who, "artifact", `a.ref_key`)+args.andReads(reads, func(bound string) string { return access.DocumentClause("a", bound) })+`
 			order by a.id limit `+prefixLimit+`
-		) hit
-		join artifacts a on a.id = hit.id
-		order by p.n, a.id`, args.values...)
-	if err != nil {
-		return fmt.Errorf("read the documents that %d short ids name: %w", len(ids), err)
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var ordinal int64
-		var document documentParent
-		var name string
-		if err := rows.Scan(append(append([]any{&ordinal}, document.targets()...), &name)...); err != nil {
-			return fmt.Errorf("scan the documents that %d short ids name: %w", len(ids), err)
-		}
-		short := ids[ordinal-1]
-		found[short] = append(found[short], artifactCandidate(document, name, origins))
-	}
-	return rows.Err()
+		) a
+		order by p.n, a.id`, args.values)
 }
 
 func blockShortIDCandidates(ctx context.Context, q store.Queryer, who *model.Actor, reads model.Viewer, ids []ShortID, pinned bool, found map[ShortID][]Candidate) error {
@@ -441,7 +430,7 @@ func blockShortIDCandidates(ctx context.Context, q store.Queryer, who *model.Act
 	args := queryArgs{values: []any{documents, prefixes}}
 	var query string
 	if !pinned {
-		query = `select p.n, d.block_id, ` + documentColumns("a") + `
+		query = `select p.n, d.block_id
 		from unnest($1::text[], $2::text[]) with ordinality as p (document, prefix, n)
 		join artifacts a on a.ref_key = p.document
 		cross join lateral (
@@ -459,27 +448,30 @@ func blockShortIDCandidates(ctx context.Context, q store.Queryer, who *model.Act
 		}
 		args.values = append(args.values, pins)
 		visible := args.andVisible(who, "block", `a.ref_key || '#' || newest.block_id`) + args.andReads(reads, func(bound string) string { return access.DocumentClause("a", bound) })
-		query = `select p.n, t.block_id, ` + documentColumns("a") + `
+		query = `select p.n, t.block_id
 			from unnest($1::text[], $2::text[], $3::bigint[]) with ordinality as p (document, prefix, pin, n)
 			join artifacts a on a.ref_key = p.document
 			` + blocksAtVersionLateral("p.pin", "p.prefix", visible) + `
 			where exists (select 1 from document_indexed_versions i where i.artifact_id = a.id and i.version = p.pin)
 			order by p.n, t.block_id`
 	}
-	rows, err := q.Query(ctx, query, args.values...)
+	return readShortIDs(ctx, q, "blocks", ids, found, query, args.values)
+}
+
+func readShortIDs(ctx context.Context, q store.Queryer, named string, ids []ShortID, found map[ShortID][]Candidate, query string, args []any) error {
+	rows, err := q.Query(ctx, query, args...)
 	if err != nil {
-		return fmt.Errorf("read the blocks that %d short ids name: %w", len(ids), err)
+		return fmt.Errorf("read the %s that %d short ids name: %w", named, len(ids), err)
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var ordinal int64
-		var blockID string
-		var document documentParent
-		if err := rows.Scan(append([]any{&ordinal, &blockID}, document.targets()...)...); err != nil {
-			return fmt.Errorf("scan the blocks that %d short ids name: %w", len(ids), err)
+		var id string
+		if err := rows.Scan(&ordinal, &id); err != nil {
+			return fmt.Errorf("scan the %s that %d short ids name: %w", named, len(ids), err)
 		}
 		short := ids[ordinal-1]
-		found[short] = append(found[short], blockNamed(blockID, document))
+		found[short] = append(found[short], Candidate{ID: id})
 	}
 	return rows.Err()
 }

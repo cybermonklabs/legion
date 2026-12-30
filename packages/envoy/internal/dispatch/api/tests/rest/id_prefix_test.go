@@ -396,7 +396,7 @@ func TestABlockIDPrefixIsMatchedWithinTheDocumentItsRouteNames(t *testing.T) {
 }
 
 // TestABlockPrefixUnderAUUIDSpellingTheRouteReadsIsResolvedToo: the {id} of
-// /api/v1/artifacts/{id}/blocks/{block_id} is read with uuid.Parse (parseArtifactID), which
+// /api/v1/artifacts/{id}/blocks/{block_id} is read with uuid.Parse (ParseArtifactID), which
 // reads `urn:uuid:<uuid>` as the document it names, so the document a block prefix is matched
 // within is read the same way: that spelling answers exactly what the plain id answers - the 409
 // of a prefix two of its blocks carry and the route's own 404 for the one block the live
