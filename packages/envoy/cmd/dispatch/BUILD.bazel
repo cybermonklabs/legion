@@ -556,6 +556,7 @@ _DISPATCH_TEST_PARTS = [
     dict(
         cases = [
             "TestTheProductionMigrateNamesEveryTestSettingBeforeItOpensTheDatabase",
+            "TestTheProductionServerRefusesTheFleetPodNameWithoutPrintingItsValue",
             "TestTheProductionServerRefusesToStartWithATestSetting",
             "TestTheProductionSettingsTableHoldsNoTestSetting",
         ],
