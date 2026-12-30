@@ -494,6 +494,10 @@ The three share one module, which pins their dependency versions, and one image;
   The hub reads the access of its subscribers one after the other, so each read that gets no answer holds up the other subscribers for at most 3 seconds (`liveSocketReaderWait`).
   A subscriber whose access cannot be read is read again after 5 seconds, and the others go on until then.
   A page that still waits for its first answer is told once that its view cannot be read, and gets its snapshot from the first read that works.
+  Settings and delivery answers project hidden references on caller-local values; raw job identities remain unchanged until matching and grouping finish.
+  Title selection uses the projected display fields so a query cannot match a hidden reference.
+  A view that expires is made again from rows that it kept as they were read, so the expiry hides those references once more, and a view whose reader's access has ended meanwhile is read again.
+  Every live view is read under the owner rules that are declared for the socket's route (`liveViewOwnerRules`), so a read that needs another rule fails in the first test of that view.
   A limited member gets no Delivery view and no freshness frame, because both describe the whole deployment.
   A reader who misses a project is told of a Legion daemon's batch of events only where the batch lists at least one project and the reader sees each project that it lists, and gets a fixed text for a failed read, whose own text can name any issue.
 
