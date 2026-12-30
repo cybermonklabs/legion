@@ -150,7 +150,7 @@ func Start(t testing.TB, options Options) *Store {
 			}
 			return fmt.Sprint(ready), ready
 		})
-	} else if options.prebuilt && options.KeepSchema {
+	} else if options.KeepSchema && (options.prebuilt || replicated && liveMigrated.Load()) {
 		if err := emptyStore(ctx, admin); err != nil {
 			t.Fatal(err)
 		}
@@ -167,6 +167,11 @@ func Start(t testing.TB, options Options) *Store {
 }
 
 var prebuiltLeased atomic.Bool
+
+// liveMigrated holds whether, since this process last reset a store, every migration has been
+// applied to its two replicas while both ran. A later Start of the two replicas with KeepSchema
+// then keeps that schema, emptied of rows, rather than reset it.
+var liveMigrated atomic.Bool
 
 func PrebuiltStoreReady(ctx context.Context, admin *telemetry.Client) (bool, error) {
 	for _, statement := range []string{
@@ -212,6 +217,7 @@ func EmptyTables(ctx context.Context, admin *telemetry.Client) error {
 }
 
 func ResetStore(ctx context.Context, admin *telemetry.Client, servers []Server) error {
+	liveMigrated.Store(false)
 	for _, server := range servers {
 		client := telemetry.NewClient(server.URL, Admin)
 		for _, statement := range []string{"DROP DATABASE IF EXISTS control SYNC", "DROP DATABASE IF EXISTS events SYNC"} {
@@ -285,15 +291,17 @@ func (s *Store) QueryOn(t testing.TB, name string, login telemetry.Login, statem
 	return strings.TrimSuffix(answer, "\n")
 }
 
-// StopServer stops the store's server name with SIGTERM, as a deployment stops a replica. Its
-// graceful stop waits for every open connection, up to shutdown_wait_unfinished, and an idle HTTP
-// keep-alive one ends only at keep_alive_timeout, 30 seconds: the test's client holds one, and so
-// does the other replica's pool once a part fetch from name ends. So before the signal each other
-// running server drops its connection cache until it holds no fetch and no HTTP session, and the
-// test closes its idle connections. The drop takes at most keep_alive_timeout in all; past that,
-// or when a server does not answer it, the signal goes as without the drop and the stop waits for
-// the connections. KillServer does neither: a kill waits for no connection.
-func (s *Store) StopServer(t testing.TB, name string) {
+func (s *Store) StopServer(t testing.TB, name string) { s.takeDown(t, name, "stop", "SIGTERM") }
+
+// DropConnections readies a graceful stop of the store's server name that should not wait out idle
+// connections; StopServer drops none. A graceful stop waits for every open connection, up to
+// shutdown_wait_unfinished, and an idle HTTP keep-alive one ends only at keep_alive_timeout, 30
+// seconds: the test's client holds one, and so does the other replica's pool once a part fetch
+// from name ends. So each other running server drops its connection cache until it holds no fetch
+// and no HTTP session, and the test closes its idle connections. The drop takes at most
+// keep_alive_timeout in all; past that, or when a server does not answer it, it logs that and
+// returns, and the stop that follows waits for the connections.
+func (s *Store) DropConnections(t testing.TB, name string) {
 	t.Helper()
 	s.acted(t, name)
 	for _, server := range s.servers {
@@ -302,7 +310,6 @@ func (s *Store) StopServer(t testing.TB, name string) {
 		}
 	}
 	http.DefaultClient.CloseIdleConnections()
-	s.takeDown(t, name, "stop", "SIGTERM")
 }
 
 const keepAliveTimeout = 30 * time.Second
@@ -448,6 +455,9 @@ func (s *Store) MigrateSchema(t testing.TB) []int {
 	applied, err := telemetry.Migrate(t.Context(), s.Client(Schema), telemetry.Unlocked)
 	if err != nil {
 		t.Fatalf("apply the event store's migrations: %v", err)
+	}
+	if s.managedReplicas && len(s.down) == 0 {
+		liveMigrated.Store(true)
 	}
 	return applied
 }

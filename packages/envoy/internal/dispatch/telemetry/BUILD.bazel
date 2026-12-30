@@ -904,7 +904,7 @@ _CONTAINER_BINARY = "telemetry_containers_acceptance_edges_test"
         data = ["REFERENCE.md"],
         deadline = 480 if name == "telemetry_containers_no_loss_controls_test" else 840,
         services = [
-            "clickhouse_replicas_migrated" if name == "telemetry_containers_two_replicas_test" else "clickhouse_replicas",
+            "clickhouse_replicas",
             "nats_event_store",
         ],
         shared = True,
@@ -919,8 +919,5 @@ _CONTAINER_BINARY = "telemetry_containers_acceptance_edges_test"
 filegroup(
     name = "files_schema_all",
     srcs = glob(["schema/**"]),
-    visibility = [
-        "//bazel/clickhouse:__pkg__",
-        "//packages/envoy:__pkg__",
-    ],
+    visibility = ["//packages/envoy:__pkg__"],
 )

@@ -24,6 +24,7 @@ Tests and the live proofs run on shared dev boxes as well as on CI runners, and 
   Two-replica tests use the service controller to stop or kill either ClickHouse process and start it again on the same data.
   ClickHouse Keeper stays up during those faults.
   Only the first test of a target gets the store that Bazel prepared; each later one drops it and runs every migration again, unless it sets `KeepSchema`, which keeps the schema and empties every table that holds rows.
+  Bazel prepares no store for the two replicas: there a test that sets `KeepSchema` keeps the schema only when an earlier test of the same binary applied every migration to both replicas while both ran, and otherwise drops the store and migrates both replicas itself.
   The one-record cases run in two targets, because together they take most of one target's limit on a slow machine: `TestOneRecord` alone in `telemetry_containers_one_record_test`, and `TestOneRecordPart2` to `TestOneRecordPart4` in `telemetry_containers_github_rate_contract_test`.
   `TestOneRecord` may take 300 seconds and each of the other three tests 60, the default for one test, so do not join those three.
   They are in that target for its limit, not its subject: its own two tests need about 10 of the 300 seconds, and a new target may have only 60 for the store's start and its tests together.

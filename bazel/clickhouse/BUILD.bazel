@@ -1,4 +1,4 @@
-load("@rules_itest//:itest.bzl", "itest_service", "itest_service_group", "itest_task", "named_port")
+load("@rules_itest//:itest.bzl", "itest_service", "itest_service_group", "named_port")
 load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("//bazel/go:defs.bzl", "all_files")  # keep
@@ -178,7 +178,7 @@ clickhouse_state(
         health_check_args = [named_port(
             ":" + name,
             "http",
-        )] + (["restored"] if state and not replica else []),
+        )] + (["restored"] if state else []),
         health_check_timeout = "90s",
         hygienic = False,
         named_ports = [
@@ -207,41 +207,11 @@ clickhouse_state(
         ("server_before_starting_state", "858993459", "", ":state_before_starting_state", "24"),
         ("server_before_unknown_intervals", "858993459", "", ":state_before_unknown_intervals", "24"),
         ("server_volume_before_check_attempts", "1717986918", "", ":state_before_check_attempts", "24"),
-        ("replica_1", "858993459", "clickhouse-1", ":state_migrated", ""),
+        ("replica_1", "858993459", "clickhouse-1", "", ""),
         ("replica_2", "858993459", "clickhouse-2", "", ""),
         ("server_volume_timeline", "1717986918", "", ":state_migrated", "512"),
     ]
 ]
-
-sh_binary(
-    name = "restore_replicas",
-    srcs = ["restore-replicas.sh"],
-)
-
-itest_task(
-    name = "replicas_restored",
-    data = [
-        ":clickhouse",
-        ":state_migrated",
-        _STATE_TOOL,
-        "//packages/envoy/internal/dispatch/telemetry:files_schema_all",
-    ],
-    env = {
-        "CLICKHOUSE": "$(rlocationpath :clickhouse)",
-        "CLICKHOUSE_JOINING_NATIVE_PORT": named_port(":replica_2", "native"),
-        "CLICKHOUSE_RESTORED_HTTP_PORT": named_port(":replica_1", "http"),
-        "CLICKHOUSE_RESTORED_NATIVE_PORT": named_port(":replica_1", "native"),
-        "CLICKHOUSE_SCHEMA": "$(rlocationpaths //packages/envoy/internal/dispatch/telemetry:files_schema_all)",
-        "CLICKHOUSE_STATE": "$(rlocationpath :state_migrated)",
-        "CLICKHOUSE_STATE_TOOL": "$(rlocationpath %s)" % _STATE_TOOL,
-    },
-    exe = ":restore_replicas",
-    hygienic = False,
-    deps = [
-        ":replica_1",
-        ":replica_2",
-    ],
-)
 
 itest_service_group(
     name = "replicas",
@@ -249,17 +219,6 @@ itest_service_group(
     services = [
         ":replica_1",
         ":replica_2",
-    ],
-    visibility = ["//visibility:public"],
-)
-
-itest_service_group(
-    name = "replicas_migrated",
-    hygienic = False,
-    services = [
-        ":replica_1",
-        ":replica_2",
-        ":replicas_restored",
     ],
     visibility = ["//visibility:public"],
 )

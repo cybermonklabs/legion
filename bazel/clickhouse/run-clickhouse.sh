@@ -19,7 +19,7 @@ if [[ -n ${CLICKHOUSE_STATE:-} ]]; then
   elif [[ -L "$restored" ]]; then
     rm -- "$restored"
   fi
-  if [[ ! -f "$restored" && -z $LEGION_REPLICA ]]; then
+  if [[ ! -f "$restored" ]]; then
     restore=1
   fi
 fi
