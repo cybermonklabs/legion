@@ -6,7 +6,7 @@ import { type ReactNode, useState } from "react";
 
 import { disarm } from "../__tests__/armed-press";
 import { afterFrameAndTasks } from "../__tests__/frames";
-import { pressHeld } from "../__tests__/held-press";
+import { pressHeld, pressWithoutConnection } from "../__tests__/held-press";
 import { emulateChromiumFocusFixup } from "../features/issue-page/chromium-focus-fixup";
 import { QueryError } from "./QueryError";
 
@@ -48,6 +48,40 @@ test("Retry keeps the focus while the read it sent is out, and a press then send
     expect(await screen.findByText("Two references")).toBeTruthy();
   } finally {
     view.unmount();
+    client.clear();
+  }
+});
+
+test("Retry pressed without a connection hands the focus on once the read has run", async () => {
+  let reads = 0;
+  const read = async (): Promise<string> => {
+    reads += 1;
+    if (reads === 2) throw new Error("The read failed.");
+    return reads === 1 ? "One reference" : "Two references";
+  };
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const stopFocusFixup = emulateChromiumFocusFixup();
+  const view = render(
+    <main>
+      <button type="button">Back</button>
+      <QueryClientProvider client={client}>
+        <Read read={read} />
+      </QueryClientProvider>
+    </main>
+  );
+  try {
+    await screen.findByText("One reference");
+    await act(() => client.refetchQueries());
+    const retry = await screen.findByRole("button", { name: "Retry" });
+    await pressWithoutConnection(userEvent.setup(), retry, "Retry");
+    expect(await screen.findByText("Two references")).toBeTruthy();
+    expect(reads).toBe(3);
+    await afterFrameAndTasks();
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Back" }));
+  } finally {
+    disarm();
+    view.unmount();
+    stopFocusFixup();
     client.clear();
   }
 });

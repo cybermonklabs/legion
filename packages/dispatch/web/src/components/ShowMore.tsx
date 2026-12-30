@@ -1,7 +1,7 @@
 import { Button } from "@legion/design/ui";
 import type { ReactNode } from "react";
 
-import { heldPress } from "./held-press";
+import { useReadPress } from "./held-press";
 
 export function ShowMore({
   fetching,
@@ -12,12 +12,13 @@ export function ShowMore({
   hasMore: boolean;
   onFetch: () => void;
 }): ReactNode {
+  const { onClick } = useReadPress(fetching, onFetch);
   if (!hasMore) {
     return null;
   }
   return (
     <div className="mt-4">
-      <Button onClick={heldPress(fetching, onFetch).onClick} pending={fetching}>
+      <Button onClick={onClick} pending={fetching}>
         {fetching ? "Loading…" : "Show more"}
       </Button>
     </div>
