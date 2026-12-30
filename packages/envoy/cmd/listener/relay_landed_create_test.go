@@ -385,6 +385,7 @@ func TestALandedCreateKeepsItsFactsForTheRelaysNextStart(t *testing.T) {
 						t.Fatalf("the restart that reads no identity = %+v, want a pull on a stream that it cannot name", unnamed)
 					}
 					r.requireRestarts(t, "after a start that reads no identity", map[string]float64{consumerRestartRedeliver: 1}, 0)
+					r.leavesRequest(t)
 					r.nameStream(t, planned)
 					if named := r.restart(t); named.pull == nil || named.start.StreamID != planned || !named.start.Created {
 						t.Fatalf("the restart that reads the identity = %+v, want a pull on the stream %s by a consumer it created", named, planned)

@@ -1226,6 +1226,7 @@ func TestANakRepeatedOnAForgottenTokenCountsOneNak(t *testing.T) {
 	standIn := startSessionStandIn(t, rig.url, sessionID, answerByPrefix)
 	rig.register(t, sessionID)
 	rig.awaitStarted(t, sessionID)
+	rig.answerFirst(t, standIn, sessionID)
 	probed, _ := storeAs(t, rig.relayRig, sessionID, "silent-")
 	requireFrames(t, standIn.receive(t, 1), probed)
 	unanswered, _ := rig.pauseOn(t, standIn, sessionID)
@@ -1236,8 +1237,8 @@ func TestANakRepeatedOnAForgottenTokenCountsOneNak(t *testing.T) {
 	standIn.reply(unanswered, bus.RelayReplyNak)
 	standIn.reply(unanswered, bus.RelayReplyNak)
 	standIn.reply(unanswered, bus.RelayReplyDone)
-	awaitCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeDone): 1})
-	requireCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeNak): 1, outcomeSeries(outcomeReceived): 1})
+	awaitCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeDone): 2})
+	requireCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeNak): 1, outcomeSeries(outcomeReceived): 2})
 }
 
 // The record keeps the reply tokens of a message's newest four copies a forget dropped, and none

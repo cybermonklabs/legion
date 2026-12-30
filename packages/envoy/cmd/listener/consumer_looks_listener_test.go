@@ -375,6 +375,7 @@ func TestTheRestartCountBetweenTwoPassesOfTheLoop(t *testing.T) {
 			t.Run(fmt.Sprintf("names %s, %s", mode, row.name), func(t *testing.T) {
 				t.Parallel()
 				r, _ := newLandedCreateRig(t, mode)
+				startSessionStandIn(t, r.url, landedCreateSession, func(relayedFrame) []string { return []string{bus.RelayReplyReceived} })
 				since := streamLastSeq(t, r.harness.client)
 				r.relays.runExited(r.run, relayCancelNotOurs)
 				release := r.holdLoop(t)

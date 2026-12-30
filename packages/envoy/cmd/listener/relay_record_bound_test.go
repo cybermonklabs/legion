@@ -16,6 +16,8 @@ type unfinishedRig struct {
 	*outcomeRig
 	session             *sessionStandIn
 	sessionID, receiver string
+	opener              contracts.Envelope
+	openerSeq           uint64
 }
 
 func newUnfinishedRig(t *testing.T, edge bool, credit int) *unfinishedRig {
@@ -33,7 +35,18 @@ func newUnfinishedSession(t *testing.T, rig *outcomeRig, conn *natsgo.Conn, sess
 	r := &unfinishedRig{outcomeRig: rig, session: startSessionStandInOn(t, conn, sessionID, nil), sessionID: sessionID, receiver: uuid.NewString()}
 	r.registerAgain(t)
 	r.awaitStarted(t, sessionID)
+	received := seriesValue(t, rig.met, receivedOutcome)
+	r.opener, r.openerSeq = r.store(t)
+	r.answersOpener(t)
+	awaitCounts(t, rig.met, outcomeCounts{receivedOutcome: received + 1})
 	return r
+}
+
+// answersOpener takes the session's first message, which each of its relay runs sends first, and
+// leaves it open. A run sends the messages behind it only once the session answered one of the run.
+func (r *unfinishedRig) answersOpener(t *testing.T) {
+	t.Helper()
+	r.session.reply(r.session.next(t, r.opener), bus.RelayReplyReceived)
 }
 
 func (r *unfinishedRig) registerAgain(t *testing.T) {
@@ -43,15 +56,15 @@ func (r *unfinishedRig) registerAgain(t *testing.T) {
 
 // sendsAllAgain has the relay restart while another pull request waits and a message is unconfirmed,
 // which makes the consumer again: the server then delivers the acknowledged messages above the ack
-// floor again too. It answers the first count frames that the session then receives.
+// floor again too. It answers the first count frames that the session then receives after its opener.
 func (r *unfinishedRig) sendsAllAgain(t *testing.T, count int) []relayedFrame {
 	t.Helper()
 	found := sessionConsumerInfo(t, r.harness.client, r.sessionID).Created
 	leavePullWaiting(t, r.harness.client.Conn, r.sessionID)
 	r.registerAgain(t)
-	frames := r.session.receive(t, 1)
+	r.answersOpener(t)
 	requireMadeAgain(t, r.harness.client, r.sessionID, "the relay's restart", found, true)
-	return append(frames, r.session.receive(t, count-1)...)
+	return r.session.receive(t, count)
 }
 
 func (r *unfinishedRig) store(t *testing.T) (contracts.Envelope, uint64) {
@@ -129,25 +142,26 @@ func (r *unfinishedRig) requireNoForgottenToken(t *testing.T, seqs []uint64) {
 
 // requireTransportLimits shows that a full history lifts neither limit on the messages that the
 // session has not acknowledged. The consumer, made again under a cap of relayEdgeInFlight, delivers
-// that many and one more for each acknowledgement. The oldest unanswered one, protected, then pauses
-// the relay: an acknowledgement brings no frame, and the first after the backoff is that message
-// again, which the session finishes. The two messages after it left the history, so they count nothing.
+// that many, the opener among them, and one more for each acknowledgement. The oldest unanswered one,
+// protected, then pauses the relay: an acknowledgement brings no frame, and the first after the backoff
+// and the opener is that message again, which the session finishes. The two messages after it left the
+// history, so they count nothing.
 func (r *unfinishedRig) requireTransportLimits(t *testing.T, protected contracts.Envelope, items []contracts.Envelope) {
 	t.Helper()
 	r.relays.delivery.consumers.SetMaxAckPending(relayEdgeInFlight)
-	frames := r.sendsAllAgain(t, relayEdgeInFlight)
-	requireFrames(t, frames, append([]contracts.Envelope{protected}, items[:relayEdgeInFlight-1]...)...)
+	frames := r.sendsAllAgain(t, relayEdgeInFlight-1)
+	requireFrames(t, frames, append([]contracts.Envelope{protected}, items[:relayEdgeInFlight-2]...)...)
 	finish := func(frame relayedFrame) {
 		r.session.reply(frame, bus.RelayReplyReceived)
 		r.session.reply(frame, bus.RelayReplyDone)
 	}
 	info := sessionConsumerInfo(t, r.harness.client, r.sessionID)
-	if left := uint64(1 + len(items) + 1 - relayEdgeInFlight); info.Config.MaxAckPending != relayEdgeInFlight || info.NumAckPending != relayEdgeInFlight || info.NumPending != left {
+	if left := uint64(2 + len(items) + 1 - relayEdgeInFlight); info.Config.MaxAckPending != relayEdgeInFlight || info.NumAckPending != relayEdgeInFlight || info.NumPending != left {
 		t.Fatalf("with %d frames out the server holds %d messages back under a cap of %d and counts %d unacknowledged, want %d under a cap of %d",
-			len(frames), info.NumPending, info.Config.MaxAckPending, info.NumAckPending, left, relayEdgeInFlight)
+			1+len(frames), info.NumPending, info.Config.MaxAckPending, info.NumAckPending, left, relayEdgeInFlight)
 	}
 	finish(frames[1])
-	r.session.next(t, items[relayEdgeInFlight-1])
+	r.session.next(t, items[relayEdgeInFlight-2])
 
 	due := r.fake.Now().Add(r.relays.receiptWait)
 	backoff := due.Add(relayPauseFirst)
@@ -156,6 +170,7 @@ func (r *unfinishedRig) requireTransportLimits(t *testing.T, protected contracts
 	r.fake.AwaitArmedCountAt(t, "the pauses of both sessions", backoff, 2)
 	finish(frames[2])
 	r.fake.Set(backoff)
+	r.answersOpener(t)
 	r.session.reply(r.session.next(t, protected), bus.RelayReplyDone)
 }
 
@@ -206,12 +221,12 @@ func TestTheRecordKeepsAFixedNumberOfUnfinishedMessagesAndHoldsNoMailBack(t *tes
 			before := []contracts.Envelope{unanswered}
 			lowest := listener.leaveOpen(r, t, before, items)
 			r.awaitRelay(t, r.sessionID, "keep the 1024 messages above the lowest, which it has not acknowledged", func(view relayView) bool {
-				return slices.Equal(view.kept, seqs[1:]) && slices.Equal(view.identities, []uint64{unansweredSeq, seqs[0]})
+				return slices.Equal(view.kept, seqs[1:]) && slices.Equal(view.identities, []uint64{r.openerSeq, unansweredSeq, seqs[0]})
 			})
 			requireCounts(t, r.met, outcomeCounts{historyEvictedMetric: 0})
 			lowest.settle()
 			r.awaitRelay(t, r.sessionID, "forget the lowest at its acknowledgement", func(view relayView) bool {
-				return slices.Equal(view.kept, seqs[1:]) && slices.Equal(view.identities, []uint64{unansweredSeq})
+				return slices.Equal(view.kept, seqs[1:]) && slices.Equal(view.identities, []uint64{r.openerSeq, unansweredSeq})
 			})
 			r.requireNoForgottenToken(t, seqs[:1])
 			requireCounts(t, r.met, outcomeCounts{historyEvictedMetric: 1})
@@ -225,12 +240,12 @@ func TestTheRecordKeepsAFixedNumberOfUnfinishedMessagesAndHoldsNoMailBack(t *tes
 			})
 			r.requireNoForgottenToken(t, seqs[:2])
 			requireCounts(t, r.met, outcomeCounts{
-				receivedOutcome: kept + 3, handoverReceiptsMetric: 0, doneOutcome: 0, openReceiptsMetric: kept + 3, historyEvictedMetric: 2,
+				receivedOutcome: kept + 5, handoverReceiptsMetric: 0, doneOutcome: 0, openReceiptsMetric: kept + 5, historyEvictedMetric: 2,
 			})
 
 			otherNext, _ := other.store(t)
 			other.session.reply(other.session.next(t, otherNext), bus.RelayReplyDone)
-			awaitCounts(t, r.met, outcomeCounts{receivedOutcome: kept + 4, doneOutcome: 1, openReceiptsMetric: kept + 3})
+			awaitCounts(t, r.met, outcomeCounts{receivedOutcome: kept + 6, doneOutcome: 1, openReceiptsMetric: kept + 5})
 
 			full := append(slices.Clone(seqs[2:]), newestSeq)
 			r.requireTransportLimits(t, unanswered, items)
@@ -241,7 +256,7 @@ func TestTheRecordKeepsAFixedNumberOfUnfinishedMessagesAndHoldsNoMailBack(t *tes
 				t.Errorf("after the copies sent again the record keeps %v, want what it kept before them, %v", completed.kept, full)
 			}
 			requireCounts(t, r.met, outcomeCounts{
-				receivedOutcome: kept + 4, handoverReceiptsMetric: 1, doneOutcome: 2, openReceiptsMetric: kept + 3, openReceiptsTotalMetric: 0, historyEvictedMetric: 2,
+				receivedOutcome: kept + 6, handoverReceiptsMetric: 1, doneOutcome: 2, openReceiptsMetric: kept + 5, openReceiptsTotalMetric: 0, historyEvictedMetric: 2,
 			})
 
 			naks := seriesValue(t, r.met, nakOutcome)
@@ -252,16 +267,16 @@ func TestTheRecordKeepsAFixedNumberOfUnfinishedMessagesAndHoldsNoMailBack(t *tes
 			r.awaitRelay(t, r.sessionID, "drop the message its client finished", func(view relayView) bool {
 				return slices.Equal(view.kept, seqs[2:])
 			})
-			requireCounts(t, r.met, outcomeCounts{receivedOutcome: kept + 4, nakOutcome: naks, doneOutcome: 3, openReceiptsMetric: kept + 2})
+			requireCounts(t, r.met, outcomeCounts{receivedOutcome: kept + 6, nakOutcome: naks, doneOutcome: 3, openReceiptsMetric: kept + 4})
 			requireReceipt(t, r.relayRig, newest, receipt, key, r.sessionID, role)
 
 			other.awaitRelay(t, other.sessionID, "still keep its one unfinished message", otherKeeps)
 			other.session.reply(otherLeft.client, bus.RelayReplyDone)
 			other.awaitRelay(t, other.sessionID, "drop the message its client finished", func(view relayView) bool { return len(view.kept) == 0 })
-			awaitCounts(t, r.met, outcomeCounts{receivedOutcome: kept + 4, doneOutcome: 4, openReceiptsMetric: kept + 1})
+			awaitCounts(t, r.met, outcomeCounts{receivedOutcome: kept + 6, doneOutcome: 4, openReceiptsMetric: kept + 3})
 			r.requireReceiptIDs(t, receipt, otherReceipt)
 			r.relays.setOwned(false)
-			awaitCounts(t, r.met, outcomeCounts{openReceiptsTotalMetric: kept + 1, openReceiptsMetric: 0, historyEvictedMetric: 2})
+			awaitCounts(t, r.met, outcomeCounts{openReceiptsTotalMetric: kept + 3, openReceiptsMetric: 0, historyEvictedMetric: 2})
 		})
 	}
 }
