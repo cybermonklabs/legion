@@ -712,6 +712,8 @@ type MyReviewsReadForTest = MyReviewsRead
 
 var NatsExitWaitArmForTest = (*NatsExitWait).Arm
 
+var NearCopyCheckNotMadeForTest = nearCopyCheckNotMade
+
 const NearCopyNotMadeBoundForTest = NearCopyNotMadeBound
 
 func NewApiRouteForTest(f ApiRouteFieldsForTest) *ApiRoute {
@@ -902,6 +904,8 @@ type PastAnswerFieldsForTest struct {
 var PastWaitingOnStatementForTest = pastWaitingOnStatement
 
 var PersonCredentialForTest = personCredential
+
+const PersonMarksLockNamespaceForTest = personMarksLockNamespace
 
 type PersonNodeForTest = PersonNode
 
@@ -1291,7 +1295,7 @@ const SearchSinceForTest = searchSince
 
 const SearchStatementBoundForTest = SearchStatementBoundForAPI
 
-var SearchStatementEndedForTest = SearchStatementEnded
+var SearchStatementEndedForTest = searchStatementEnded
 
 func SearchStatementsKeywordForTest(v *searchStatements) string { return v.keyword }
 

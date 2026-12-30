@@ -120,7 +120,7 @@ func TestEachCallersShareOfDatabaseTimeIsChargedCountedAndLoggedAndNoneIsRefused
 				break
 			}
 			if measured.Lines > 10*int64(bSpent/time.Millisecond+1)+4 {
-				t.Fatalf("%s caller A's %d requests were charged %v in all, not past 10 times caller B's %v, though databaseTimeFloor charges each of them at least 1 ms",
+				t.Fatalf("%s caller A's %d requests were charged %v in all, not past 10 times caller B's %v, though apitest.DatabaseTimeFloor charges each of them at least 1 ms",
 					rig.kind, measured.Lines-1, aSpent, bSpent)
 			}
 			if err := driveCtx.Err(); err != nil {
@@ -312,7 +312,7 @@ func TestEachCallersShareOfDatabaseTimeIsChargedCountedAndLoggedAndNoneIsRefused
 				break
 			}
 			if measured.Lines > 20*int64((b+largest)/time.Millisecond+1)+5 {
-				t.Fatalf("alice's two tokens did not both pass 10%% in %d requests (a1=%v a2=%v b=%v, largest request %v), though databaseTimeFloor charges each request at least 1 ms",
+				t.Fatalf("alice's two tokens did not both pass 10%% in %d requests (a1=%v a2=%v b=%v, largest request %v), though apitest.DatabaseTimeFloor charges each request at least 1 ms",
 					measured.Lines-1, a1, a2, b, largest)
 			}
 			if err := driveCtx.Err(); err != nil {
@@ -474,7 +474,7 @@ func TestAuthenticationsStatementsAreCharged(t *testing.T) {
 			t.Fatalf("GET /api/v1/whoami with a personal token wrote db_calls=0, want the lookup statement: %s", line)
 		}
 		if timings[0] == 0 {
-			t.Fatalf("GET /api/v1/whoami with a personal token wrote db_ms=0, though databaseTimeFloor charges its lookup at least 1 ms: %s", line)
+			t.Fatalf("GET /api/v1/whoami with a personal token wrote db_ms=0, though apitest.DatabaseTimeFloor charges its lookup at least 1 ms: %s", line)
 		}
 		got := charged.All()[beforeCharges:]
 		if len(got) != 1 || got[0].Kind != "token" || got[0].Key != tok.ID || got[0].Spent.Milliseconds() != timings[0] {
@@ -505,7 +505,7 @@ func TestAuthenticationsStatementsAreCharged(t *testing.T) {
 			t.Fatalf("refused token wrote db_calls=0, want the lookup statement: %s", line)
 		}
 		if timings[0] == 0 {
-			t.Fatalf("refused token wrote db_ms=0, though databaseTimeFloor charges its lookup at least 1 ms: %s", line)
+			t.Fatalf("refused token wrote db_ms=0, though apitest.DatabaseTimeFloor charges its lookup at least 1 ms: %s", line)
 		}
 		got := charged.All()[beforeCharges:]
 		if len(got) != 1 || got[0].Kind != "address" || got[0].Key != clientAddr || got[0].Spent.Milliseconds() != timings[0] {

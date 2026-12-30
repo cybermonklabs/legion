@@ -228,8 +228,6 @@ var MovedLoginsForTest = MovedLogins
 
 var NameTreeKindsForTest = nameTreeKinds
 
-var NearCopyCheckNotMadeForTest = nearCopyCheckNotMade
-
 func NewHolderLivenessForTest(f HolderLivenessFieldsForTest) *holderLiveness {
 	return &holderLiveness{fetched: f.Fetched, holder: f.Holder}
 }

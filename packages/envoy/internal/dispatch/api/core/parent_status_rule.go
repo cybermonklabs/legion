@@ -59,14 +59,14 @@ type IssueWriter struct {
 }
 
 func (s *Server) RequestWriter(r *http.Request, supplied *model.Actor) (IssueWriter, error) {
-	writer, noted, err := s.ResolveRequestWriter(r, supplied)
+	writer, noted, err := s.resolveRequestWriter(r, supplied)
 	if err == nil {
 		NoteActorSession(r, noted, supplied)
 	}
 	return writer, err
 }
 
-func (s *Server) ResolveRequestWriter(r *http.Request, supplied *model.Actor) (IssueWriter, string, error) {
+func (s *Server) resolveRequestWriter(r *http.Request, supplied *model.Actor) (IssueWriter, string, error) {
 	caller, human, ok := AdmittedCallerOf(r)
 	if !ok {
 		return IssueWriter{}, "", ErrNoAdmittedCaller

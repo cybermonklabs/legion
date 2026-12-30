@@ -887,7 +887,7 @@ func MarkedClosedByClient(ctx context.Context) bool {
 // request's own context has ended canceled: its client ended it while its handler ran
 // (MarkClosedByClient), or net/http did once the handler returned. A context no request made, one
 // Detached masks, and a context.WithoutCancel of the request's context, which carries its line
-// but never ends, answer false. A child of such a context that the server cancels itself answers
+// but never ends, answer false. A child of that last one, which the server cancels itself, answers
 // true once the client has left.
 func ClientEnded(ctx context.Context) bool {
 	if ctx.Err() != context.Canceled {
@@ -1524,7 +1524,7 @@ func closedRecorder(w http.ResponseWriter) *recorder {
 // walk follows each layer's Unwrap, as http.ResponseController does. A Part answers for the
 // request it is a part of and marks nothing: the request's own handler marks it, on its goroutine,
 // once its parts are done. A writer this package did not wrap, or one that hides what it wraps
-// (api.keyedAnswer, whose answer a key keeps), reports false. A route that ends the body it has
+// (core.KeyedAnswer, whose answer a key keeps), reports false. A route that ends the body it has
 // begun when its client closes (api's streamed issue listing) panics with http.ErrAbortHandler
 // after it marks the request closed, so net/http drops the connection and a client that only
 // half-closed does not read the cut body as whole; the line of a marked request reads 499 and
@@ -1572,7 +1572,7 @@ const closedByClientMessage = "dispatch: request closed by its client"
 // together with the close, is that failure and reports false; so does a cancel the client did not
 // cause - a handler's own context, the server's lifetime - which leaves the request's context
 // live, a cancel at or after the deadline a stream recorded (Stream.Deadline), which is the
-// server's timeout, and a writer that hides the request's (api.keyedAnswer). The debug line
+// server's timeout, and a writer that hides the request's (core.KeyedAnswer). The debug line
 // carries no part of err: its chain carries whatever the request wrapped it in, the caller's own
 // identity among it, and the request line already names the route and the caller (CodeQL
 // go/clear-text-logging).

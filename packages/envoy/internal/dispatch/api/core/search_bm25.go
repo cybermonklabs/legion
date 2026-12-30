@@ -951,7 +951,7 @@ func readBM25Broadened(ctx context.Context, tx pgx.Tx, parameters SearchParamete
 	}
 	read, _, err := readBM25As(ctx, tx, parameters, broadened)
 	if err != nil {
-		if !SearchStatementEnded(err) || ctx.Err() != nil {
+		if !searchStatementEnded(err) || ctx.Err() != nil {
 			return read, err
 		}
 		if _, err := tx.Exec(ctx, "rollback to savepoint "+searchBM25BroadenedSavepoint+"; release savepoint "+searchBM25BroadenedSavepoint); err != nil {

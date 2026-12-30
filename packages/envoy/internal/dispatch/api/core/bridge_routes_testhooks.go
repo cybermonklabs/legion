@@ -214,8 +214,6 @@ const NotCIResultRoleForTest = notCIResultRole
 
 var PastAnswerServeForTest = (*PastAnswer).Serve
 
-const PersonMarksLockNamespaceForTest = personMarksLockNamespace
-
 var PreparedArtifactUploadForTest = preparedArtifactUpload
 
 const PriorityLevelsForTest = priorityLevels

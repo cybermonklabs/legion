@@ -273,7 +273,7 @@ func TestBodyGraphExcerptsLogOncePerReadWithoutWholeTexts(t *testing.T) {
 						if got := apitest.SameShape(t, json.RawMessage(excerpt.TextTree)); !bytes.Equal(got, want) {
 							t.Fatalf("read %d: body tree is %s, want its unchanged drawing %s", read, got, want)
 						}
-						var tree apitest.DrawnNode
+						var tree apitest.SnippetNode
 						if err := json.Unmarshal(excerpt.TextTree, &tree); err != nil {
 							t.Fatal(err)
 						}

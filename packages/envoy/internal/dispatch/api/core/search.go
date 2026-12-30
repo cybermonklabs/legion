@@ -687,7 +687,7 @@ const SearchClientConnectionCheckInterval = time.Second
 
 var searchClientConnectionCheck = `set local client_connection_check_interval = '` + SearchClientConnectionCheckInterval.String() + `'`
 
-func SearchStatementEnded(err error) bool {
+func searchStatementEnded(err error) bool {
 	return store.ReadSQLState(err).Is(pgerrcode.QueryCanceled)
 }
 
@@ -702,7 +702,7 @@ func (e *EndedSearchStatement) Error() string { return e.err.Error() }
 func (e *EndedSearchStatement) Unwrap() error { return e.err }
 
 func SearchEndedAt(err error, bound time.Duration) error {
-	if !SearchStatementEnded(err) {
+	if !searchStatementEnded(err) {
 		return err
 	}
 	return &EndedSearchStatement{Bound: bound, err: err}
@@ -1507,7 +1507,7 @@ func (s *Server) runMeaningSearchWithFallback(ctx context.Context, parameters Se
 	response, fallbackErr := s.RunKeywordSearch(fallbackCtx, parameters, bound)
 	fallback.end(searchKeywordFallbackOutcome(ctx, fallbackCtx, fallbackErr))
 	trace.noteMeaningTimeout()
-	if fallbackErr != nil && fallbackCtx.Err() == nil && !SearchStatementEnded(fallbackErr) {
+	if fallbackErr != nil && fallbackCtx.Err() == nil && !searchStatementEnded(fallbackErr) {
 		slog.WarnContext(ctx, "dispatch search: keyword fallback failed", "error", fallbackErr, "search_key", parameters.LogKey, "search_shape", shape)
 	}
 	if fallbackErr != nil || len(response.Results) == 0 {
