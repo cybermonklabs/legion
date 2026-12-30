@@ -261,7 +261,7 @@ trycommit() { local f=$1 w=/work/tmp/trials/now/$1.commit d=packages/envoy/inter
       [ -z "$both" ] || { rows=$(python3 $L/rt.py slower $RP $O/$T-try-$f.jsonl $bn $f $rows 2> $O/try-$f-slower.txt); say "TRY $f |" < $O/try-$f-slower.txt; }; fi; down
     if [ -n "$ok" ] && { [ -z "$both" ] || serve $base $base 18203 $R; } && serve landtry landtry 18205 $R; then
       [ -z "$both" ] || { python3 $L/rt.py alike $RP $O/$T-try-$f-alike.jsonl $O/$N-f$F-exact-filled.jsonl $bn=18203 $f=18205 2>&1 | say "TRY $f |"; emit $O/$T-try-$f-alike.jsonl; }
-      AS=$as python3 $L/rt.py plans $RP $O/$T-try-$f-plans.jsonl 18205 $rows 2>&1 | say "TRY $f |"; emit $O/$T-try-$f-plans.jsonl
+      MEMORY=85,24,31,35,61,96 AS=$as python3 $L/rt.py plans $RP $O/$T-try-$f-plans.jsonl 18205 $rows 2>&1 | say "TRY $f |"; emit $O/$T-try-$f-plans.jsonl
       [ -z "$b" ] || [ -z "$both" ] || { python3 $L/rt.py plans $RP $O/$T-try-$f-base-plans.jsonl 18203 $rows 2>&1 | say "TRY $f | WITHOUT IT:"; emit $O/$T-try-$f-base-plans.jsonl; }; else ok=; fi; fi
   [ -n "$ok" ] || { echo "NAMED TRY $f | REFUSED: $c does not build, serve or answer"; tail -30 $O/try-$f-tree.log | cut -c1-300 | sed "s/^/NAMED TRY $f | /"; }
   down; rc=0; [ ! -e $S/functions-before ] || { changed $f $undo; w1=$(functions); if [ -n "$w1" ] && [ "$w1" = "$(cat $S/functions-before)" ]; then rm $S/functions-before; echo "NAMED TRY $f | $undo has put them back, and they are the same as before: $w1"; else echo "PROVES NOTHING: after $undo of $f the functions are not the same as before: $w1"; fi; }
