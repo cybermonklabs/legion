@@ -191,7 +191,7 @@ func TestEachMessageArrivesOnceWhateverRestarts(t *testing.T) {
 	p := startPod(t, http.NotFoundHandler())
 	info := p.registered(t)
 	require.Equal(t, "INFRA-12 implementer", info.Title)
-	require.Equal(t, abilities, info.Capabilities)
+	require.Equal(t, []string{"aside", "steer"}, info.Capabilities)
 	require.Equal(t, listenerwire.SessionState("live"), info.State)
 
 	p.begin()
