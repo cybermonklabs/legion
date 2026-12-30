@@ -410,13 +410,14 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
       ticket,
       turns,
     });
-    const send = async (id: string | undefined) => {
-      if (id !== undefined && from?.unstopped === id) {
-        ticket.unstopped = id;
-        await stopChangeRun(id, input.login);
+    const send = (id: string | undefined) => {
+      const go = () => startChangeRun({ context, continues: id, key, line, words }, input.login);
+      if (id === undefined || from?.unstopped !== id) return go();
+      ticket.unstopped = id;
+      return stopChangeRun(id, input.login).then(() => {
         ticket.unstopped = undefined;
-      }
-      return startChangeRun({ context, continues: id, key, line, words }, input.login);
+        return go();
+      });
     };
     const direct = () => {
       const id = named();
@@ -539,6 +540,8 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
         earlier: shown.earlier,
         from: shown.ticket,
         line: "do",
+        lostEarlier: shown.lostEarlier,
+        lostTurn: shown.lostTurn,
         turns: shown.stopped ? [...shown.turns, words] : [...shown.turns.slice(0, -1), words],
         typed: shown.ticket.typed,
         words,
@@ -713,7 +716,9 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
               earlier: shown.earlier,
               from: ticket,
               line: ticket.line,
+              lostEarlier: shown.lostEarlier,
               lostPlan: false,
+              lostTurn: shown.lostTurn,
               turns,
               typed: ticket.typed,
               words: ticket.words,
