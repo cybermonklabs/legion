@@ -284,7 +284,7 @@ func TestFirstLocalOwnerAloneTaskStartsTheChildArchitectInItsParentTree(t *testi
 	t.Parallel()
 	ctx := t.Context()
 	const project, root, child, repository = "LEGION", "LEGION-208", custodyTestIssue, "acme/widgets"
-	st := taskCustodyTestStore(t)
+	st := openOutboxStore(t, isolatedOutboxPool(t))
 	rig := newIssueRig(t)
 	records := record.NewStore()
 	parent := record.Issue{Key: root, Project: project, Tree: root, Title: "Parent work",
