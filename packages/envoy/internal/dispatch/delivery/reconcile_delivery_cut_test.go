@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -16,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/cirecord"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -1159,6 +1161,81 @@ func (m *windowCapMerge) replay(t *testing.T) {
 		t.Errorf("after replay: %d saved envelopes; want none and the merge's timeline row stored", saved)
 	}
 	wantKept(t, "after replay", keptRuns(t, m.ctx, m.pool, m.head), m.record, 42, mergedHeadSourceMerge)
+}
+
+// The intake and the replay of an owed delivery can handle one merge at the same time, and a
+// delivery stores its row once. A handler that finds the row stored during its read, or settings
+// saved since its own, cannot tell whose facts are newer. It leaves the row and fails, so that the
+// delivery is judged again: otherwise a merge would be missing for good, or one that does not count
+// would stay.
+func TestAMergeJudgedOutsideThePopulationDeletesNoNewerRow(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name             string
+		storedDuringRead bool
+		savedDeployRepo  string
+		labelAgain       string
+		left, want       bool
+	}{
+		{name: "a row stored during the read", storedDuringRead: true, labelAgain: "non-task", left: true, want: true},
+		{name: "a row stored during the read from older facts", storedDuringRead: true, labelAgain: "task", left: true},
+		{name: "a row stored under settings saved since", savedDeployRepo: "acme/gadgets", labelAgain: "task", left: true, want: true},
+		{name: "settings saved since under which the merge does not count", savedDeployRepo: "acme/widgets", labelAgain: "task", left: true},
+		{name: "a row stored before the read"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			pool, ctx := deliveryTestPool(t)
+			settings := seedDeliverySettings(t, ctx, pool)
+			ctx = withDeliveryID(ctx, "delivery-42")
+			handle := func(settings DeliverySettings, label string, duringRead func()) (bool, error) {
+				fake := newFakeGitHub(t)
+				fake.handle("GET /repos/acme/widgets/pulls/42", func(w http.ResponseWriter, _ *http.Request) {
+					duringRead()
+					mustEncode(t, w, map[string]any{
+						"number": 42, "title": "feat: a widget", "html_url": "https://github.com/acme/widgets/pull/42",
+						"user": map[string]any{"login": "octocat"}, "labels": []any{map[string]any{"name": label}},
+						"created_at": "2024-01-01T00:00:00Z", "merged_at": deployMergedAt,
+					})
+				})
+				fake.handle("GET /repos/acme/widgets/pulls/42/commits", func(w http.ResponseWriter, _ *http.Request) {
+					mustEncode(t, w, []any{map[string]any{"commit": map[string]any{
+						"message": "feat: a widget", "author": map[string]any{"date": "2024-01-01T00:00:00Z"},
+					}}})
+				})
+				return NewAttributor().storeMergedDelivery(ctx, clock.Real(), pool, fake.newTestClient(), settings, deployMergePayload(42), 42, nil)
+			}
+			saved := settings
+			if row.savedDeployRepo != "" {
+				saved.DeployRepo = row.savedDeployRepo
+				var err error
+				if saved, err = PutSettings(ctx, pool, saved, model.Actor{Kind: "system", ID: "delivery-test"}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			nothing := func() {}
+			storeRow := sync.OnceFunc(func() {
+				if stored, err := handle(saved, "non-task", nothing); err != nil || !stored {
+					t.Errorf("control: the other handler stored the row = %t, %v", stored, err)
+				}
+			})
+			if !row.storedDuringRead {
+				storeRow()
+			}
+			_, err := handle(settings, "task", storeRow)
+			if stored := mergeOf42Stored(t, ctx, pool); stored != row.left || (err != nil) != row.left {
+				t.Errorf("a handler that read #42 as a task answered %v with the row stored = %t, want the row left and an error = %t", err, stored, row.left)
+			}
+			if err != nil {
+				if _, err := handle(saved, row.labelAgain, nothing); err != nil {
+					t.Errorf("handle the delivery again: %v", err)
+				}
+			}
+			if got := mergeOf42Stored(t, ctx, pool); got != row.want {
+				t.Errorf("once the delivery is settled, the row of #42 is stored = %t, want %t", got, row.want)
+			}
+		})
+	}
 }
 
 func TestANewerSavedDeliveryIsReplayedAheadOfABatchThatKeepsFailing(t *testing.T) {

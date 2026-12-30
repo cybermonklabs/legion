@@ -1,6 +1,6 @@
 -- Deregistrations by result and caller: the answers of the session delete route.
 --
--- Parameters: window_start and window_end, the window; entries, the copy (schemas.md).
+-- Parameters: window_start and window_end, the window; entries, the copy.
 -- Answers one row for each result and caller of the `envoy.deregistration` lines whose own
 -- timestamps lie in the window: their number.
 -- A line whose caller had gone before the answer (`caller_gone`) counts with the others under its

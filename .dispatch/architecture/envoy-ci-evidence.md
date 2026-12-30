@@ -1,6 +1,8 @@
 ---
 title: CI evidence contract
 parent: envoy
+depends_on:
+  envoy: build
+  envoy-listener: build
 paths: [packages/envoy/cievidence]
-depends_on: {envoy-listener: build, envoy: build}
 ---

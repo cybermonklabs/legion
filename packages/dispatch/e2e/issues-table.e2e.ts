@@ -84,7 +84,7 @@ test("the project List's View menu offers every grouping it had, and each one ba
   await page.goto("/projects/CORE/issues");
   await expect(table.locator(`[data-issue-row="${issue.key}"]`)).toBeVisible();
   const groupings = (await openDisplayMenu(page))
-    .getByRole("group", { exact: true, name: "Group by" })
+    .getByRole("radiogroup", { exact: true, name: "Group by" })
     .locator('input[type="radio"]');
   await expect(groupings).toHaveCount(9);
   expect(
@@ -760,6 +760,39 @@ test("the margin column, the live view's transcript and the Inbox reading pane e
     await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", approval.approvalAskId);
     await expect(inboxPane(page)).toContainText(APPROVAL_FOOT);
     await expectEndClear("inbox-pane-scroller", "inbox-pane");
+  } finally {
+    await context.close();
+  }
+});
+
+test("by touch the checkboxes of the table's header and rows keep a 16 px box, and a tap ticks one row", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Ship the parser" });
+  const context = await asUser(browser, "alice", {
+    hasTouch: true,
+    viewport: { height: 844, width: 390 },
+  });
+  try {
+    const page = await context.newPage();
+    await page.goto("/projects/CORE/issues");
+    const every = page.getByRole("checkbox", {
+      exact: true,
+      name: "Select every row on this page",
+    });
+    const row = page.getByRole("checkbox", { exact: true, name: `Select ${issue.key}` });
+    await expect(row).toBeVisible();
+    expect(await page.evaluate(() => matchMedia("(any-pointer: coarse)").matches)).toBe(true);
+    for (const box of [every, row]) {
+      expect(await box.boundingBox()).toMatchObject({ height: 16, width: 16 });
+    }
+    await row.tap();
+    await expect(row).toBeChecked();
+    await expect(every).toBeChecked();
+    await expect(page.getByRole("toolbar", { name: "Selected issues" })).toContainText(
+      "1 selected"
+    );
   } finally {
     await context.close();
   }
