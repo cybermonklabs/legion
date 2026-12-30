@@ -8,11 +8,14 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"log"
 	"maps"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"net/textproto"
+	"os"
+	"path/filepath"
 	"reflect"
 	"regexp"
 	"slices"
@@ -850,16 +853,194 @@ func TestTheCopyRenamesAPrivateProjectsMeaningVectorPartition(t *testing.T) {
 	}
 }
 
+// wantHiddenMeaningVectors runs the server's build of the graphs and then wants the vectors of a project that the
+// server hides in the default partition alone, with no graph there, and no name or bound that holds the key.
+func wantHiddenMeaningVectors(t *testing.T, ctx context.Context, database *store.Store, key string, want int64) {
+	t.Helper()
+	if _, err := database.BuildMeaningVectorIndexes(ctx, store.GraphBuildBudget{}); err != nil {
+		t.Fatalf("build the copy's meaning vector indexes: %v", err)
+	}
+	const standing = "meaning_vectors_default"
+	partition, _, tables, copies := meaningVectorPartitionOf(t, ctx, database, key)
+	if !slices.Equal(tables, []string{standing}) || copies != want {
+		t.Errorf("the copy holds %d vectors of the hidden project %s in %v, want %d in %s", copies, key, tables, want, standing)
+	}
+	if held, err := database.MeaningVectorNamesHoldKey(ctx, key); err != nil || held {
+		t.Errorf("a name or a bound of meaning_vectors holds the hidden key %s = %t (%v), such as the partition %s", key, held, err, partition)
+	}
+	var graphs int
+	if err := database.Pool.QueryRow(ctx, `select count(*) from pg_index i join pg_class x on x.oid = i.indexrelid join pg_am a on a.oid = x.relam
+		where i.indrelid = 'public.meaning_vectors_default'::regclass and a.amname = 'hnsw'`).Scan(&graphs); err != nil || graphs != 0 {
+		t.Errorf("%s has %d graphs (%v), want none", standing, graphs, err)
+	}
+}
+
+// TestTheCopyGivesAHiddenProjectNoMeaningVectorPartition copies at multiple 2 a project whose partition stands and
+// that only its switch to private hides, as the server decides it (store.HiddenProjectSQL): the newest one counts, and
+// a cancelled one hides nothing. A project whose switch stands is private for the copy although projects.visibility
+// is still public.
+func TestTheCopyGivesAHiddenProjectNoMeaningVectorPartition(t *testing.T) {
+	t.Parallel()
+	const key, spelled = "QZXP", "qzxp"
+	for _, switches := range [][]string{{"cancelled", "preparing"}, {"preparing", "committed"}, {"preparing", "cancelled"}} {
+		newest := switches[len(switches)-1]
+		t.Run(newest, func(t *testing.T) {
+			t.Parallel()
+			database := storetest.Open(t)
+			ctx := context.Background()
+			writeSmallCopySource(t, database, key, 2)
+			embedProjectIssues(t, ctx, database, key)
+			for i, state := range switches {
+				if _, err := database.Pool.Exec(ctx, `insert into project_privacy_preparations (project_key, revision, state, asked_by, asked_at)
+					values ($1, $2, $3, 'alice', now())`, key, i+1, state); err != nil {
+					t.Fatal(err)
+				}
+			}
+			rec, err := copyDatabase(ctx, newStoreTestCopyTarget(t, database), copyOptions{Multiple: 2, SkipMigrate: true, RecoveryPoint: time.Now().UTC()})
+			if err != nil {
+				t.Fatalf("copyDatabase: %v", err)
+			}
+			if newest == "cancelled" {
+				partition, _, tables, copies := meaningVectorPartitionOf(t, ctx, database, key)
+				if len(rec.PrivateProjects) != 0 || !slices.Equal(tables, []string{partition}) || copies != 4 {
+					t.Errorf("the copy takes %v as private and holds %d vectors of %s in %v, want none private and 4 in %s", rec.PrivateProjects, copies, key, tables, partition)
+				}
+				return
+			}
+			if len(rec.PrivateProjects) != 1 || rec.PrivateProjects[0] == key {
+				t.Fatalf("the copy names the private projects %v, want one new key for %s", rec.PrivateProjects, key)
+			}
+			if named := copySchemaSpelling(t, ctx, database, spelled); len(named) > 0 {
+				t.Errorf("the copy's schema spells %s:\n%s", key, strings.Join(named, "\n"))
+			}
+			if held := copyRowsSpelling(t, ctx, database, spelled); len(held) > 0 {
+				t.Errorf("the copy's rows spell %s in %d lines:\n%s", key, len(held), strings.Join(held[:min(len(held), 20)], "\n"))
+			}
+			wantHiddenMeaningVectors(t, ctx, database, rec.PrivateProjects[0], 4)
+		})
+	}
+}
+
+// TestTheCopyRefusesASourceWithAMoveOfMeaningVectorsLeftHalfway plants what the source's server leaves of a move of a
+// project's vectors that it had not ended at the recovery point. A copy of either kind refuses, and leaves each row and
+// each partition as it was, those of meaning_vectors too.
+func TestTheCopyRefusesASourceWithAMoveOfMeaningVectorsLeftHalfway(t *testing.T) {
+	t.Parallel()
+	const private, spelled = "QZXP", "qzxp"
+	const detach = `alter table public.meaning_vectors detach partition public.meaning_vectors_p_qzxp`
+	for name, left := range map[string]string{
+		"detached from a hidden project": detach + `; update projects set visibility = 'private' where key = 'QZXP'`,
+		"detached from a public project": detach,
+		"unchecked":                      `create table public.meaning_vectors_p_qzxp_unchecked as select ''::text as kind, ''::text as id`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			database := storetest.Open(t)
+			writeSmallCopySource(t, database, private, 2)
+			embedProjectIssues(t, ctx, database, private)
+			if _, err := database.Pool.Exec(ctx, left, pgx.QueryExecModeSimpleProtocol); err != nil {
+				t.Fatal(err)
+			}
+			state := func() string {
+				return strings.Join(copySchemaSpelling(t, ctx, database, spelled), "\n") + "\n" + dumpDataAsCopy(t, ctx, database)
+			}
+			before := state()
+			for _, imageMigrated := range []bool{false, true} {
+				_, err := copyDatabase(ctx, newStoreTestCopyTarget(t, database), copyOptions{
+					Multiple: 2, SkipMigrate: true, ImageMigrated: imageMigrated, RecoveryPoint: time.Now().UTC(),
+				})
+				if err == nil || !strings.Contains(err.Error(), "left a move of meaning vectors halfway") {
+					t.Errorf("the copy (image-migrated %t) ended with %v, want the source refused", imageMigrated, err)
+				}
+				if state() != before {
+					t.Fatalf("the refused copy (image-migrated %t) changed the source", imageMigrated)
+				}
+			}
+		})
+	}
+}
+
+// TestARefusedCopyNamesNoPrivateKey stops a copy at each of its checks on the partitions of meaning_vectors, whose names
+// and bounds hold the private project's key. Neither the error nor the output of the copy holds it, and no rename is
+// committed.
+//
+//nolint:paralleltest // it captures the process's standard error and its default logger's output.
+func TestARefusedCopyNamesNoPrivateKey(t *testing.T) {
+	const private = "QZXP"
+	const stillHeld = "still holds the old key of a private project"
+	for _, tc := range []struct {
+		name, plant, says string
+		parted            bool
+	}{
+		{"a name that the rename leaves", `create sequence public.meaning_vectors_p_qzxp_left`, stillHeld, false},
+		{"a bound that the rename leaves", `create table public.copy_odd_bound partition of public.meaning_vectors for values in ('QZXP')`, stillHeld, false},
+		{"a partition that does not drop", `create view public.copy_odd_view as select id from public.meaning_vectors_p_qzxp`, "of a private project, whose rows its new key holds: SQLSTATE 2BP01", true},
+		{"a move left halfway", `alter table public.meaning_vectors detach partition public.meaning_vectors_p_qzxp`, "left a move of meaning vectors halfway", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			database := storetest.Open(t)
+			writeSmallCopySource(t, database, private, 1)
+			if tc.parted {
+				embedProjectIssues(t, ctx, database, private)
+			}
+			if _, err := database.Pool.Exec(ctx, tc.plant); err != nil {
+				t.Fatal(err)
+			}
+			output, err := os.Create(filepath.Join(t.TempDir(), "output"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			refused := func() error {
+				stderr, logged := os.Stderr, log.Writer()
+				defer func() {
+					os.Stderr = stderr
+					log.SetOutput(logged)
+				}()
+				os.Stderr = output
+				log.SetOutput(output)
+				_, err := copyDatabase(ctx, newStoreTestCopyTarget(t, database), copyOptions{
+					Multiple: 2, PrivateProjects: []string{private}, SkipMigrate: true, RecoveryPoint: time.Now().UTC(),
+				})
+				return err
+			}()
+			if refused == nil || !strings.Contains(refused.Error(), tc.says) {
+				t.Fatalf("the copy ended with %v, want a refusal that says %q", refused, tc.says)
+			}
+			if err := output.Close(); err != nil {
+				t.Fatal(err)
+			}
+			printed, err := os.ReadFile(output.Name())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(string(printed), "target guard passed") {
+				t.Fatalf("the test captured %q, want the copy's own output", printed)
+			}
+			for from, text := range map[string]string{"error": refused.Error(), "output": string(printed)} {
+				if strings.Contains(strings.ToLower(text), strings.ToLower(private)) {
+					t.Errorf("the refused copy's %s holds the private key %s:\n%s", from, private, text)
+				}
+			}
+			var kept bool
+			if err := database.Pool.QueryRow(ctx, `select exists (select from projects where key = $1)`, private).Scan(&kept); err != nil || !kept {
+				t.Errorf("the refused copy keeps the project %s = %t (%v), want the rename not committed", private, kept, err)
+			}
+		})
+	}
+}
+
 // TestTheCopyRenamesAPrivateKeyThatIsAWordToAKeyNoProjectHolds copies at multiple 2 a private
 // project AZURE, whose key is a word of the server's code (copy_vocabulary.txt), with its meaning
-// vectors in their own partition, beside a public project whose key is the made-up key the id rule
-// first draws for AZURE, and a copy.json whose ranking of the source names issues of both
-// projects. The copy renames AZURE to a key neither project held: no spelling of AZURE stands in
-// the copy's schema or rows, the public project keeps its key and its issue, AZURE's issues and
-// their replicas take the new key, and its meaning vectors stand in the new key's partition, whose
-// check names the new key. The copy's record ranks AZURE's issues by the new key and the public
-// project's by its own, so the copy's ranking (rankCopyLargest) finds each replica of a ranked
-// issue at the key the copy gave it.
+// vectors in the partition it had while it was public, beside a public project whose key is the
+// made-up key the id rule first draws for AZURE, and a copy.json whose ranking of the source names
+// issues of both projects. The copy renames AZURE to a key neither project held: no spelling of
+// AZURE stands in the copy's schema or rows, the public project keeps its key and its issue,
+// AZURE's issues and their replicas take the new key, and its meaning vectors and the replicas'
+// stand in the default partition, since the server hides the project. The copy's record ranks
+// AZURE's issues by the new key and the public project's by its own, so the copy's ranking
+// (rankCopyLargest) finds each replica of a ranked issue at the key the copy gave it.
 func TestTheCopyRenamesAPrivateKeyThatIsAWordToAKeyNoProjectHolds(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -874,10 +1055,13 @@ func TestTheCopyRenamesAPrivateKeyThatIsAWordToAKeyNoProjectHolds(t *testing.T) 
 	}
 	writeSmallCopySource(t, database, private, 2)
 	writeSmallCopySource(t, database, drawn, 1)
+	embedProjectIssues(t, ctx, database, private)
 	if _, err := database.Pool.Exec(ctx, `update projects set visibility = 'private' where key = $1`, private); err != nil {
 		t.Fatal(err)
 	}
-	embedProjectIssues(t, ctx, database, private)
+	if held, err := database.MeaningVectorNamesHoldKey(ctx, private); err != nil || !held {
+		t.Fatalf("the source holds a partition of %s = %t (%v), want the one it had while it was public", private, held, err)
+	}
 	outDir := t.TempDir()
 	if err := writeCopyRecordFile(outDir, &copyRecord{Schema: copySchema, Largest: copyLargest{Rule: copyLargestRule, Candidates: 20, Clone: []copyLargeIssue{
 		{Key: private + "-1", AnswerBytes: 900}, {Key: private + "-2", AnswerBytes: 800}, {Key: drawn + "-1", AnswerBytes: 700},
@@ -910,13 +1094,7 @@ func TestTheCopyRenamesAPrivateKeyThatIsAWordToAKeyNoProjectHolds(t *testing.T) 
 			t.Errorf("the copy holds %d issues of %s keyed by it (%v), want %d", issues, project, err, want)
 		}
 	}
-	partition, check, tables, copies := meaningVectorPartitionOf(t, ctx, database, key)
-	if want := "CHECK ((project_key = '" + key + "'::text))"; check != want {
-		t.Errorf("the copy's partition %s checks %q, want %q", partition, check, want)
-	}
-	if len(tables) != 1 || tables[0] != partition || copies != 4 {
-		t.Errorf("the copy holds %d copies of %s in %v, want the 2 renamed and their 2 replicas' in %s", copies, key, tables, partition)
-	}
+	wantHiddenMeaningVectors(t, ctx, database, key, 4)
 
 	var ranked []string
 	for _, issue := range rec.Largest.Clone {
