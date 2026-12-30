@@ -52,7 +52,7 @@ func TestEarlyFamilyCallout(t *testing.T) {
 			t.Run(string(kind)+"/"+string(phase), func(t *testing.T) {
 				entry := config.NATSService{Kind: kind, Account: inCluster(listenerAccount), AllProjects: true}
 				switch kind {
-				case config.NATSListener, config.NATSWebhookListener, config.NATSDispatch:
+				case config.NATSListener, config.NATSWebhookListener, config.NATSDispatch, config.NATSDispatchListener:
 					entry.MachineID = "example-machine"
 				case config.NATSEdgeListener:
 					entry.MachineID, entry.AllProjects, entry.Projects = "example-machine", false, []string{"INFRA"}
@@ -66,7 +66,7 @@ func TestEarlyFamilyCallout(t *testing.T) {
 					}),
 				}, []config.NATSService{entry}, Request{User: entry.User(), Password: "listed"})
 				switch kind {
-				case config.NATSListener, config.NATSWebhookListener, config.NATSDispatch:
+				case config.NATSListener, config.NATSWebhookListener, config.NATSDispatch, config.NATSDispatchListener:
 					require.Subset(t, denied, families)
 				default:
 					var own []string
