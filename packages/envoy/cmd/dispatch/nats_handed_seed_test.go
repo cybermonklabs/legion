@@ -139,7 +139,7 @@ func TestTheServerStartHandsEveryConnectionTheSeedItReadOnce(t *testing.T) {
 			Env:           map[string]string{"NATS_NKEY_SEED_FILE": fifoPath},
 		})
 		written()
-		for _, name := range []string{"dispatch", "dispatch-outbox", "dispatch-agent-stream", "dispatch-ci-intake", "dispatch-ci-record-watch", "dispatch-legion-intake"} {
+		for _, name := range []string{"dispatch", "dispatch-outbox", "dispatch-agent-stream", "dispatch-rooms", "dispatch-ci-intake", "dispatch-ci-record-watch", "dispatch-legion-intake"} {
 			process.awaitLoggedLine(t, logLine("envoy nats connected", "name", name))
 		}
 		process.awaitLoggedLine(t, logLine("dispatch: listening"))
@@ -180,7 +180,7 @@ func TestTheServerStartHandsEveryConnectionTheSeedItReadOnce(t *testing.T) {
 			SkipProvision: true,
 			Env:           environment,
 		})
-		for _, name := range []string{"dispatch", "dispatch-outbox", "dispatch-agent-stream", "dispatch-intake", "dispatch-job-intake", "dispatch-ci-intake", "dispatch-legion-intake", "dispatch-private-projects"} {
+		for _, name := range []string{"dispatch", "dispatch-outbox", "dispatch-agent-stream", "dispatch-rooms", "dispatch-intake", "dispatch-job-intake", "dispatch-ci-intake", "dispatch-legion-intake", "dispatch-private-projects"} {
 			process.awaitLoggedLine(t, logLine("envoy nats connected", "name", name))
 		}
 		process.waitHealthy(t)
