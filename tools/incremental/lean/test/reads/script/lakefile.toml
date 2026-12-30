@@ -1,0 +1,9 @@
+name = "script"
+defaultTargets = ["D", "X"]
+
+[[lean_lib]]
+name = "D"
+precompileModules = true
+
+[[lean_lib]]
+name = "X"

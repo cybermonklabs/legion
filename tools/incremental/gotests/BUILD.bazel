@@ -1,0 +1,81 @@
+load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
+
+go_library(
+    name = "gotests_lib",
+    srcs = [
+        "answer.go",
+        "asked.go",
+        "behind.go",
+        "build.go",
+        "cache.go",
+        "compiler.go",
+        "events.go",
+        "limits.go",
+        "main.go",
+        "marked.go",
+        "native.go",
+        "order.go",
+        "plain.go",
+        "prepared.go",
+        "run.go",
+        "wire.go",
+    ],
+    embedsrcs = [
+        "asked/early.go.txt",
+        "asked/go1.27.txt",
+        "asked/hook.go.txt",
+        "asked/runtime.go.txt",
+        "early.go.txt",
+        "limits.go",
+    ],
+    importpath = "github.com/sjawhar/legion/tools/incremental/gotests",
+    visibility = ["//visibility:private"],
+    deps = [
+        "//tools/incremental/gotests/marks",
+        "//tools/incremental/gotests/uses",
+        "//tools/reusego",
+        "//tools/testkeys/analysis",
+    ],
+)
+
+go_binary(
+    name = "gotests",
+    embed = [":gotests_lib"],
+    visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "gotests_test",
+    size = "medium",
+    srcs = [
+        "asked_test.go",
+        "behind_test.go",
+        "compiler_test.go",
+        "contract_test.go",
+        "digest_test.go",
+        "doubts_test.go",
+        "engine_test.go",
+        "events_test.go",
+        "grain_test.go",
+        "listing_test.go",
+        "native_test.go",
+        "order_test.go",
+        "plain_test.go",
+        "plugin_test.go",
+        "prepared_test.go",
+        "same_time_test.go",
+        "start_test.go",
+        "terminal_test.go",
+        "unrecorded_test.go",
+        "watched_test.go",
+    ],
+    data = ["//tools/reusego/rewrite"] + glob(["testdata/**"]),  # keep
+    embed = [":gotests_lib"],
+    env = {"GOTESTS_REWRITE": "$(rootpath //tools/reusego/rewrite)"},  # keep
+    tools = ["go_sdk"],  # keep
+    deps = [
+        "//packages/envoy/testwait",
+        "//tools/incremental/gotests/marks",
+        "//tools/testkeys/analysis",
+    ],
+)
