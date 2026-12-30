@@ -453,6 +453,7 @@ func main() {
 	fatal(err)
 	paths := newSessionPaths(pathPool, login.Schema, cfg.NATS.SessionPaths, natsMetrics)
 	paths.log()
+	watchPathPool(registry, pathPool, login.Pool)
 	provider, err := oauth.New(oauth.Config{
 		DeviceLifetime:  machineLoginPendingTTL,
 		AccessLifetime:  time.Duration(cfg.AccessTokenSeconds) * time.Second,

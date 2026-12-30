@@ -132,6 +132,7 @@ go_test(
     services = ["postgres"],
     shards = 3,  # keep
     deps = [
+        "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/internal/cipher/answer",
         "//packages/envoy/internal/cipher/api",
