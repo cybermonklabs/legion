@@ -21,8 +21,8 @@ import (
 // line to <dir>/<test binary's base name>-<pid>.jsonl: the classes the statement took, with the
 // call site that took them, and each class the connection held at that moment, with the call site
 // that took it. The registry reads no environment, as no part of the server but its settings table
-// does (textcheck's TestNoReaderBypassesTheSettingsTable): a test binary hands it the variable's
-// value before its tests (RecordTo). No production configuration sets it.
+// does: a test binary hands it the variable's value before its tests (RecordTo). No production
+// configuration sets it.
 //
 // A class is a row's name. A take of a key that the transaction creates, marked by CreatedOwner or
 // CreatedRoom, has the row's name with " (created)" after it, which says where the key came from

@@ -43,7 +43,7 @@ The Job takes nothing else of the app.
 Its `backoffLimit: 0` and `restartPolicy: Never` keep Kubernetes from starting it again.
 
 Run the commands below from a checkout of the release that is deployed, with a login that may read the Deployment, create Jobs and read their logs in Dispatch's namespace.
-Where a deployment gives that only through a cluster-admin entitlement, take the entitlement first, as the deployment's own runbook says; the one-off pod of the infra README's [The pods](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/infra/README.md#the-pods) needs the same login.
+Where a deployment gives that only through a cluster-admin entitlement, take the entitlement first, as the deployment's own runbook says; the one-off pod needs the same login.
 
 ```sh
 kubectl -n <namespace> get deployment <hostname> -o json |
