@@ -47,7 +47,7 @@ test("R2-6: a receipt uses what the page showed, not a newly restored copy", () 
   expect(has(b, "unfinished")).toBe(false);
 });
 
-test("R2-7: an overtaken page does not install its old wait", () => {
+test("R2-7: the wait of an overtaken page counts, and that of an overtaken refusal does not", () => {
   const b = new Bench();
   b.signed();
   const old = b.send(read);
@@ -56,7 +56,7 @@ test("R2-7: an overtaken page does not install its old wait", () => {
   b.now += 2_000;
   b.answer(old, page([], b.store, 30_000));
   b.send(read);
-  expect(has(b, "before_wait")).toBe(false);
+  expect(has(b, "before_wait")).toBe(true);
   const refused = new Bench();
   refused.signed();
   const earlier = refused.send(read);

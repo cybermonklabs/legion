@@ -1,8 +1,9 @@
 import { expect, test } from "bun:test";
-import { FIRST_TOPIC, play } from "../../test/native/session-orders/events";
-import { startAt } from "../../test/native/session-orders/starts";
 import { SESSION } from "../../test/native/session-judge/context";
 import { faultsOfOrder } from "../../test/native/session-orders/control-orders";
+import { play } from "../../test/native/session-orders/events";
+import { startAt } from "../../test/native/session-orders/starts";
+import { FIRST_TOPIC } from "../../test/native/session-orders/topic-events";
 
 test("another program stores the saved list without ending this program's owed start", () => {
   const world = startAt("a sign-in beside all else");

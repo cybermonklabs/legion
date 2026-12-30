@@ -1,25 +1,8 @@
-import type { Facts } from "./facts";
 import { sees } from "./context";
+import { type Facts, NOTHING } from "./facts";
 import type { Host } from "./host";
 import type { Seen } from "./judge";
-import { newsFaults } from "./news";
-import type { SessionNews } from "./types";
-
-export function savedFaults(
-  facts: Facts,
-  news: SessionNews,
-  before: Host,
-  after: Host
-): readonly string[] {
-  const faults = [...newsFaults(before, news, after)];
-  if (news.refused.some(({ topic }) => !facts.refusedTopics.has(topic)))
-    faults.push("follows: the host hears of a refusal that the service did not say");
-  const isGapOwed =
-    facts.slept.gaps.size > 0 && ![...facts.slept.gaps.keys()].some((name) => after.gaps.has(name));
-  if (news.listAskIsOver && (facts.slept.isLost || facts.slept.after !== undefined || isGapOwed))
-    faults.push("follows: the ask for the list is over before a page without a gap has shown it");
-  return faults;
-}
+import { OTHER_MAILBOX } from "./pages";
 
 export function saidFacts(
   facts: Facts,
@@ -29,11 +12,21 @@ export function saidFacts(
   now: number
 ): Facts {
   if (word === "not-now") {
-    const through =
-      facts.taken.get(name)?.link !== facts.link ? (facts.pageThrough?.seq ?? 0n) : 0n;
+    const known = facts.taken.get(name);
+    const through = known?.link !== facts.link ? (facts.pageThrough?.seq ?? 0n) : 0n;
+    const isAnew = known?.link === OTHER_MAILBOX && facts.pageThrough === undefined;
+    const isDropping =
+      known !== undefined &&
+      known.link !== facts.link &&
+      known.store === facts.store &&
+      !isAnew;
     return {
       ...facts,
       putOff: new Map(facts.putOff).set(name, now),
+      copies: facts.copies.map((one) =>
+        one.copy.message_id === name ? { ...one, isPutOff: true } : one
+      ),
+      droppedThrough: isDropping ? facts.newest + 1 : facts.droppedThrough,
       resetReach: through > facts.resetReach ? through : facts.resetReach,
     };
   }
@@ -41,7 +34,7 @@ export function saidFacts(
     ...facts,
     progress: facts.progress + 1,
     completed: isGap ? facts.completed : new Set([...facts.completed, name]),
-    gaps: isGap && !facts.gaps.has(name) ? new Map(facts.gaps).set(name, undefined) : facts.gaps,
+    gaps: isGap && !facts.gaps.has(name) ? new Map(facts.gaps).set(name, false) : facts.gaps,
   };
 }
 
@@ -63,4 +56,28 @@ export function placedFacts(
       faults.push("4: the place passes a copy that is neither handled nor refused");
   }
   return { facts: { ...facts, passed, place: { store, seq } }, faults };
+}
+
+/** @internal Another program starts with what the host has saved. What the service has said to the one before is lost. */
+export function restartFacts(facts: Facts, { at, isAsked, topics }: Host): Facts {
+  const { rights, place, passed, progress, causes, newest, link } = facts;
+  const { confirmedList, gapsAtChange, lostLists, listStores } = facts;
+  return {
+    ...NOTHING,
+    rights,
+    place,
+    passed,
+    progress,
+    causes,
+    newest,
+    link,
+    confirmedList,
+    lostLists,
+    listStores,
+    gapsAtChange,
+    slept: { ...NOTHING.slept, isLost: isAsked },
+    logHeard: at?.logId,
+    holdsList: at !== undefined,
+    ownList: at === undefined ? null : { log_id: at.logId, list_seq: at.listSeq, topics },
+  };
 }

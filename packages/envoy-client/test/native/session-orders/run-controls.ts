@@ -21,6 +21,10 @@ interface Finding {
 
 type Case = (typeof results.cases)[number];
 
+const idOf = ({ name }: Pick<Control, "name">): string => name.split(" ")[0] ?? "";
+
+const DEEPEST_SEARCH = 3;
+
 function play(packageDir: string, { depth, start, order }: Case, isOneOrder: boolean) {
   const run = spawnSync(
     process.execPath,
@@ -77,10 +81,10 @@ function plants(packageDir: string, { name, edits }: Control): void {
 /** @internal Whether the build is found as it has to be. It is planted in a fresh copy that is thrown away, and the same run
  * without it has to be clean: a fault of the baseline or a broken setup never counts as finding it. */
 function isFound(source: string, tree: string, control: Control, isOneOrder: boolean): boolean {
-  const id = control.name.slice(0, 2);
+  const id = idOf(control);
   const record = results.cases.find((entry) => entry.id === id);
   if (record === undefined) throw new Error(`${control.name}: no start and depth`);
-  const isPlayed = isOneOrder || control.isAlone === true;
+  const isPlayed = isOneOrder || control.isAlone === true || record.depth > DEEPEST_SEARCH;
   const baseline = play(copyTree(source, tree), record, isPlayed);
   if (baseline.length > 0) {
     throw new Error(`${control.name}: the baseline fails: ${JSON.stringify(baseline)}`);
@@ -93,6 +97,7 @@ function isFound(source: string, tree: string, control: Control, isOneOrder: boo
   console.log(`${control.name}\n  ${record.start}, ${isPlayed ? "one order" : record.depth}`);
   if (hit !== undefined && !(control.isAlone && others.length > 0)) {
     console.log(`  FOUND ${hit.fault}\n    ${hit.order}`);
+    if (isPlayed && others.length > 0) console.log(`  BESIDE ${JSON.stringify(others)}`);
     return true;
   }
   console.log(`  ${hit === undefined ? "NOT FOUND" : "NOT ALONE"}: ${JSON.stringify(found)}`);
@@ -103,7 +108,7 @@ function isFound(source: string, tree: string, control: Control, isOneOrder: boo
  * whole search. Ends with 1 where a build is not found by its own statement. */
 const [which = "all", how] = process.argv.slice(2);
 const only = which === "all" ? undefined : which.split(",").map((id) => id.padStart(2, "0"));
-const chosen = CONTROLS.filter(({ name }) => only === undefined || only.includes(name.slice(0, 2)));
+const chosen = CONTROLS.filter(({ name }) => only === undefined || only.includes(idOf({ name })));
 if (chosen.length !== (only ?? CONTROLS).length) throw new Error(`no such build: ${which}`);
 const scratch = mkdtempSync(join(tmpdir(), "envoy-session-controls-"));
 let failures = 0;

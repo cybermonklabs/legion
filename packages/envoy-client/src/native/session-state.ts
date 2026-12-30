@@ -15,9 +15,9 @@ import type {
   SessionReceiptRequest,
   SessionRefuseRequest,
 } from "@legion/contracts/envoy-native";
-import type { Follows, ListCall } from "./follows";
+import type { Follows, ListCall, ListMoment } from "./follows";
 import type { HostWord, SessionNotice } from "./host";
-import type { Mailbox, ReadCall } from "./mailbox";
+import type { Mailbox, ReadCall, ReceiptCall } from "./mailbox";
 import type { Row } from "./row";
 import type { SessionNews, TopicChange } from "./session-news";
 import type { Refusals } from "./session-refusals";
@@ -60,7 +60,7 @@ export type SessionAnswer = SessionCallAnswer<
 
 export interface HeartbeatFence {
   readonly connection: number;
-  readonly lists: number;
+  readonly list: ListMoment;
   readonly receipts: number;
 }
 
@@ -123,7 +123,10 @@ export type Queued =
 export type Attempt = { readonly call: number } & (
   | { readonly kind: "list"; readonly list: ListCall }
   | { readonly kind: "mail"; readonly read: ReadCall }
-  | { readonly kind: "receipt"; readonly request: Omit<SessionReceiptRequest, "request_id"> }
+  | {
+      readonly kind: "receipt";
+      readonly request: Omit<SessionReceiptRequest, "request_id"> & ReceiptCall;
+    }
   | { readonly kind: "refuse"; readonly messageId: string; readonly store: string }
   | { readonly kind: "end"; readonly listId: string }
 );
@@ -156,6 +159,8 @@ export interface Session {
   };
   readonly movedAt?: number;
   readonly hostPause?: number;
+  /** @internal When the host put off a copy of a mailbox that was left, whose message the present one has not shown. */
+  readonly putAside: ReadonlyMap<string, number>;
   readonly gapDemand?: number;
   readonly unknownSince?: number;
   readonly offSince?: number;
@@ -164,6 +169,8 @@ export interface Session {
   readonly changeSince: ReadonlyMap<string, number>;
   readonly watched: SessionWatch;
   readonly unfit: ReadonlySet<SessionRequest["verb"]>;
+  /** @internal How many tries of the list in a row have found another program's list. */
+  readonly changedTries: number;
   readonly end?: {
     readonly forever: boolean;
     readonly last: number;

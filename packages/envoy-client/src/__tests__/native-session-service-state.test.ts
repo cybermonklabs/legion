@@ -104,7 +104,7 @@ describe("exact wire limits and state identity", () => {
     expect(decodeSessionMailAnswer(answer)).toMatchObject({ result: { copies: [{ seq: 1n }] } });
   });
 });
-describe("review: a copy of the stand-in", () => {
+describe("a copy of the stand-in", () => {
   test("two states whose queued request belongs to different connections have different texts", async () => {
     const { service, clock, program } = bench();
     const first = await program.signIn();

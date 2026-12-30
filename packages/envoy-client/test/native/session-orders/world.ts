@@ -6,22 +6,31 @@ import {
   type SessionEvent,
   step,
 } from "../../../src/native/session";
-import type { SessionService } from "../session-mail/service";
-import type { Moment } from "../session-mail/types";
 import { RIGHTS, SESSION } from "../session-judge/context";
 import { EMPTY_HOST, type Host } from "../session-judge/host";
-import { gives, type Late, namesList, NOT_LATE, onTimeWith, savesNews, tells } from "./host-side";
 import { type Copy, Judge, type Seen } from "../session-judge/judge";
+import type { SessionService } from "../session-mail/service";
+import type { Moment } from "../session-mail/types";
+import { draw } from "./draw";
+import { type Ended, endsPresence } from "./ending";
+import {
+  gives,
+  HOST_CALLS,
+  type Late,
+  NOT_LATE,
+  namesList,
+  onTimeWith,
+  savesNews,
+  tells,
+} from "./host-side";
 import { known } from "./known";
 import { OwnService } from "./own-service";
 import type { Restore } from "./stored";
 import type { Link, Unanswered, Way } from "./ways";
-import { draw } from "./draw";
 import { arrive, closeLink, receive, sendBeat, sendCall } from "./world-wire";
 
 const START_MS = 1_800_000_000_000;
 const MOST_STEPS_AT_ONCE = 200;
-export const HOST_CALLS = 2;
 
 export const REACHES = [
   "a page of hidden copies only",
@@ -65,6 +74,7 @@ export class World implements Seen {
   late: Late = NOT_LATE;
   program = "program-1";
   isRefusedByPlan = false;
+  ended: Ended | undefined;
 
   constructor(from?: World) {
     if (from === undefined) {
@@ -100,6 +110,7 @@ export class World implements Seen {
     this.reached = from.reached;
     this.late = from.late;
     this.program = from.program;
+    this.ended = from.ended;
     this.now = from.now;
     this.state = from.state;
     this.at = from.at;
@@ -146,9 +157,9 @@ export class World implements Seen {
     const { state, acts, at } = step(this.state, event, this.now, draw);
     this.state = state;
     this.at = at;
-    const words: SessionEvent[] = [];
+    const words: (() => SessionEvent)[] = [];
     for (const act of acts) this.#carryOut(act, words);
-    for (const word of words) this.take(word);
+    for (const word of words) this.take(word());
   }
 
   settle(): void {
@@ -162,26 +173,29 @@ export class World implements Seen {
     if (this.link !== undefined) this.judge.rests(this);
   }
 
-  #carryOut(act: SessionAct, words: SessionEvent[]): void {
+  /** @internal The host answers what comes in one step only after all of it, as its word can come back only then. */
+  #carryOut(act: SessionAct, words: (() => SessionEvent)[]): void {
     switch (act.kind) {
       case "call":
         sendCall(this, act.call, act.request);
         return;
       case "give": {
         const word = gives(this, act.call, act.item);
-        if (word !== undefined) words.push(word);
+        if (word !== undefined) words.push(() => word);
         return;
       }
-      case "save":
+      case "save": {
+        const save = { id: act.id, news: act.news, asked: this.host.changes };
         if (this.late.next.has("save"))
-          this.late = { ...this.late, next: onTimeWith(this, "save"), save: act };
-        else words.push(savesNews(this, act));
+          this.late = { ...this.late, next: onTimeWith(this, "save"), save };
+        else words.push(() => savesNews(this, save));
         return;
+      }
       case "whole":
         this.judge.asked();
         if (this.late.next.has("whole"))
           this.late = { ...this.late, next: onTimeWith(this, "whole"), isAsked: true };
-        else words.push(namesList(this));
+        else words.push(() => namesList(this));
         return;
       case "tell":
         tells(this, act.notice);
@@ -194,6 +208,10 @@ export class World implements Seen {
           this.judge.fail("4: the library's own check stops a receipt");
         }
         return;
+      case "end-presence":
+        endsPresence(this);
+        words.push(() => ({ kind: "presence-ended" }));
+        return;
       case "failed":
         throw act.error;
     }
@@ -205,7 +223,7 @@ export class World implements Seen {
     if (this.link !== undefined) this.#retire(this.link);
     const name = this.service.connect({ session: SESSION, program: this.program, rights: scope });
     if (this.host.open.length === HOST_CALLS) this.reach("a new connection with a full row");
-    this.judge.connects();
+    this.judge.connects(this.now);
     this.unanswered = new Map();
     this.link = { name, version: 0, level: this.level };
     this.take({ kind: "up" });
@@ -217,35 +235,8 @@ export class World implements Seen {
     for (const link of [this.link, this.old]) if (link !== undefined) closeLink(this, link);
     this.link = undefined;
     this.old = undefined;
+    this.judge.disconnects(this.now);
     this.take({ kind: "down" });
-    this.settle();
-  }
-
-  startsAnew(): void {
-    for (const link of [this.link, this.old]) if (link !== undefined) closeLink(this, link);
-    this.link = undefined;
-    this.old = undefined;
-    const { host } = this;
-    this.host = { ...host, open: [] };
-    this.late = NOT_LATE;
-    this.program = "program-2";
-    this.unanswered = new Map();
-    this.beatBy = undefined;
-    this.heardStore = "";
-    this.leftStores = new Set();
-    this.refusalLinks = new Map();
-    this.judge.startsAnew(this.host);
-    const { at, topics, changes, isAsked } = host;
-    const options = {
-      changes,
-      isNew: at === undefined && !isAsked && changes.every((word) => !word.wasFollowed),
-      listWasAsked: isAsked,
-      ...(at === undefined ? {} : { savedList: { at, topics } }),
-    };
-    const limits = { hostCalls: HOST_CALLS };
-    const fresh = newSession({ session: SESSION, options, limits });
-    this.state = { ...fresh, calls: this.state.calls };
-    this.take(CAPABILITIES);
     this.settle();
   }
 
@@ -253,6 +244,7 @@ export class World implements Seen {
     this.level = level;
     if (this.link !== undefined) this.#retire(this.link);
     this.link = undefined;
+    this.judge.disconnects(this.now);
     this.judge.newRights();
     this.take({ kind: "rights" });
     this.settle();

@@ -76,6 +76,8 @@ export interface StoredList {
   /** @internal The entry's own number in the log. */
   log_seq: bigint;
   readonly write_id: string;
+  /** @internal Its first writing's place among all writes, which no restore takes back. */
+  readonly since: number;
   /** @internal The write id of the entry on which this one was written, absent if there was none. */
   readonly write_before?: string;
   readonly writtenLog: string;
@@ -96,6 +98,8 @@ export interface Message {
   readonly first_at: number;
   readonly log_id: string;
   readonly log_seq: bigint;
+  /** @internal Its writing's place among all writes. */
+  readonly since: number;
   readonly isDamaged: boolean;
   readonly origin_subject: string;
   readonly publisher: string;
@@ -117,14 +121,19 @@ export interface GapEntry extends SessionPlace {
 }
 export type Entry = CopyEntry | GapEntry;
 export type LogEntry =
-  | { readonly kind: "list"; readonly session: string; readonly entry: StoredList }
+  | {
+      readonly kind: "list";
+      readonly session: string;
+      readonly entry: StoredList;
+      readonly storedAt: number;
+    }
   | { readonly kind: "message"; readonly session: string; readonly message: Message };
 export interface LogStore {
   id: string;
   last: bigint;
   lastAt?: number;
-  /** @internal `through` is the log's last number when it came back under this identity. */
-  recovery?: { readonly before: string; readonly at: number; readonly through: bigint };
+  /** @internal Each identity that the log has left, and up to which number and time it still held the same under the next one. */
+  returns: readonly { readonly before: string; readonly at: number; readonly through: bigint }[];
   lists: Map<string, StoredList>;
   entries: LogEntry[];
 }
@@ -145,8 +154,9 @@ export interface SessionRecord {
   told: bigint[];
   handled?: SessionHandled;
   context?: string;
-  /** @internal The write id of the list that has to go into the log again, once its loss has a gap. */
-  told_list?: string;
+  /** @internal The list that has to go into the log again, and the number of that log above which it has to stand. Its loss has
+   * its gap. While that log is below the number nothing takes this off the record. */
+  write_back?: { readonly write_id: string; readonly log_id: string; readonly above: bigint };
   whole_wanted?: {
     readonly log_id: string;
     readonly above?: bigint;

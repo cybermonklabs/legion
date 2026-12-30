@@ -1,0 +1,128 @@
+import type { SessionMailCopy, SessionMailRequest } from "@legion/contracts/envoy-native";
+import type { Facts, NumberedCopy } from "./facts";
+import { readingOf } from "./reading";
+
+/** @internal A copy that a page or a live message which counted has shown. `link` is the connection that has shown it last, and
+ * `isPutOff` holds from the host's "not now" until it is shown again. */
+export interface ObservedCopy {
+  readonly store: string;
+  readonly copy: SessionMailCopy;
+  readonly call: number | undefined;
+  readonly link: number;
+  readonly signIn: number;
+  readonly isPutOff: boolean;
+}
+
+interface Shown extends NumberedCopy {
+  readonly id: string;
+}
+
+/** @internal A message that a dropped copy has shown, live or on a page, and the newest call of that moment. The place may
+ * pass a loose one, and need not: the host has the message open from another mailbox, and a page of this one has gone over the
+ * number without it. */
+export interface Dropped extends Shown {
+  readonly at: number;
+  readonly isLoose: boolean;
+}
+
+const nameOf = ({ store, seq }: NumberedCopy): string => `${store}/${seq}`;
+
+/** A copy that this reading has shown and that is not put off is on its way to the host, and holds the place by itself. */
+const isOnItsWay = (
+  { copies, droppedThrough, heard, link }: Facts,
+  { id, seq, store }: Shown
+): boolean =>
+  (heard.get(id)?.call ?? 0) >= droppedThrough &&
+  copies.some(
+    (one) =>
+      one.link === link &&
+      !one.isPutOff &&
+      one.store === store &&
+      one.copy.seq === seq &&
+      one.copy.message_id === id
+  );
+
+/** @internal A word on a number that the service has said is settled holds nothing. A page that takes the answered place back
+ * does so before its own copies count. */
+export function shownIn(facts: Facts, copies: readonly Shown[]): Facts["dropped"] {
+  const { confirmedPlace, newest, store } = facts;
+  const next = new Map(facts.dropped);
+  for (const copy of copies)
+    if ((copy.store !== store || copy.seq > confirmedPlace) && !isOnItsWay(facts, copy))
+      next.set(nameOf(copy), { ...copy, at: newest, isLoose: false });
+  return next;
+}
+
+export const without = (dropped: Facts["dropped"], copy: NumberedCopy): Facts["dropped"] =>
+  new Map([...dropped].filter(([name]) => name !== nameOf(copy)));
+
+/** @internal The page of a read from after the word settles each number that it goes over: the copy is hidden or gone. What any
+ * page that counts shows is on its way to the host. A message that the host has open from this mailbox holds its numbers on,
+ * whatever a page goes over. `open` names the mailbox of each. */
+export const goneOver = (
+  dropped: Facts["dropped"],
+  page: {
+    readonly store: string;
+    readonly call: number;
+    readonly after: bigint;
+    readonly through: bigint;
+    readonly shown: ReadonlySet<string>;
+    readonly open: ReadonlyMap<string, string | undefined>;
+  }
+): Facts["dropped"] =>
+  new Map(
+    [...dropped].flatMap(([name, one]) => {
+      const { id, store, seq, at } = one;
+      if (store !== page.store) return [[name, one]];
+      if (page.shown.has(id)) return [];
+      if (page.call <= at || seq <= page.after || seq > page.through) return [[name, one]];
+      if (!page.open.has(id)) return [];
+      return [[name, { ...one, isLoose: page.open.get(id) !== store }]];
+    })
+  );
+
+/** @internal The numbers of the present mailbox that hold the place so, as long as their messages are not finished. */
+export const holding = ({
+  completed,
+  dropped,
+  settled,
+  store: present,
+}: Facts): readonly Dropped[] =>
+  [...dropped.values()].filter(
+    ({ id, store }) => store === present && !completed.has(id) && !settled.has(id)
+  );
+
+/** @internal A word that came after the last page's read went out, on a number that this page did not reach, needs one read
+ * more. The page of that read ends it, wherever it ends. */
+export function isNumberAhead(facts: Facts): boolean {
+  const { page } = facts;
+  const reading = readingOf(facts);
+  return (
+    page !== undefined &&
+    reading !== undefined &&
+    holding(facts).some(({ at, seq }) => at >= page.call && seq > reading.seq)
+  );
+}
+
+/** @internal The same read once more, where nothing has come since the last one but its page, and that page said all it had. */
+export function isReadAgain(
+  facts: Facts,
+  { reach }: Pick<SessionMailRequest, "reach">,
+  text: string
+): boolean {
+  const { causes, open, page, progress, sent } = facts;
+  const last = sent.get("mail");
+  const reading = readingOf(facts);
+  return (
+    page !== undefined &&
+    reading !== undefined &&
+    !page.page.more &&
+    page.page.retry_after_ms === undefined &&
+    reach === undefined &&
+    last?.text === text &&
+    last.causes === causes &&
+    last.progress + 1 === progress &&
+    ![...open.values()].some(({ request }) => request.verb === "mail") &&
+    holding(facts).some(({ at, seq }) => at < page.call && seq > reading.seq)
+  );
+}
