@@ -452,40 +452,6 @@ func socketReading(peer *docstest.Peer) func() (string, bool) {
 	}
 }
 
-type roomLockRetries struct {
-	mu          sync.Mutex
-	beforeBound map[*pgx.Conn]bool
-	rooms       map[string]bool
-}
-
-func (r *roomLockRetries) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if data.SQL == `select set_config('lock_timeout', $1, true)` {
-		r.beforeBound[conn] = data.Args[0] == "1280ms"
-	} else if r.beforeBound[conn] && len(data.Args) == 1 {
-		if room, ok := data.Args[0].(string); ok {
-			if _, held := r.rooms[room]; held {
-				r.rooms[room] = true
-			}
-		}
-	}
-	return ctx
-}
-
-func (r *roomLockRetries) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
-
-func (r *roomLockRetries) nearBound() (rooms int) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	for _, retried := range r.rooms {
-		if retried {
-			rooms++
-		}
-	}
-	return rooms
-}
-
 func TestARoomLockWaitGrowsAfterTimeoutsAndKeepsABound(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithCancel(testwait.Context(t))

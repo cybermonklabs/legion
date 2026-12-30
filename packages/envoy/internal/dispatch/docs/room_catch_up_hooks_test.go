@@ -222,9 +222,15 @@ func TestABurstOfBareAnnouncementsCostsOneCatchUp(t *testing.T) {
 
 type catchUpAcquireRoomKey struct{}
 
+type catchUpAcquire struct {
+	pool *pgxpool.Pool
+	err  error
+}
+
 type catchUpAcquireBarrier struct {
-	entered chan string
-	release chan struct{}
+	entered  chan string
+	release  chan struct{}
+	acquired chan catchUpAcquire
 }
 
 func (*catchUpAcquireBarrier) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryStartData) context.Context {
@@ -253,7 +259,13 @@ func (b *catchUpAcquireBarrier) TraceAcquireStart(ctx context.Context, _ *pgxpoo
 	return ctx
 }
 
-func (*catchUpAcquireBarrier) TraceAcquireEnd(context.Context, *pgxpool.Pool, pgxpool.TraceAcquireEndData) {
+func (b *catchUpAcquireBarrier) TraceAcquireEnd(ctx context.Context, pool *pgxpool.Pool, data pgxpool.TraceAcquireEndData) {
+	if _, marked := ctx.Value(catchUpAcquireRoomKey{}).(string); marked {
+		select {
+		case b.acquired <- catchUpAcquire{pool: pool, err: data.Err}:
+		default:
+		}
+	}
 }
 
 func TestTwoRoomsCatchUpWhileSettlementsHoldBothSharedConnections(t *testing.T) {
@@ -265,7 +277,9 @@ func TestTwoRoomsCatchUpWhileSettlementsHoldBothSharedConnections(t *testing.T) 
 		createIssueDocument(t, database, 1, "First.\n"),
 		createIssueDocument(t, database, 2, "First.\n"),
 	}
-	barrier := &catchUpAcquireBarrier{entered: make(chan string, len(rooms)), release: make(chan struct{})}
+	barrier := &catchUpAcquireBarrier{
+		entered: make(chan string, len(rooms)), release: make(chan struct{}), acquired: make(chan catchUpAcquire, len(rooms)),
+	}
 	small, shared := storetest.ReopenedWithPool(t, database, func(config *pgxpool.Config) {
 		config.MaxConns, config.MinConns, config.MinIdleConns = 2, 0, 0
 		config.ConnConfig.Tracer = multitracer.New(barrier)
@@ -291,28 +305,21 @@ func TestTwoRoomsCatchUpWhileSettlementsHoldBothSharedConnections(t *testing.T) 
 
 	locked, proceed := make(chan string, len(rooms)), make(chan struct{})
 	service.afterSettleLock = func(room string) {
-		select {
-		case locked <- room:
-		case <-proceed:
-		case <-ctx.Done():
-		}
+		locked <- room
 		select {
 		case <-proceed:
 		case <-ctx.Done():
 		}
 	}
-	var releases sync.Once
-	release := func() {
-		releases.Do(func() {
-			close(proceed)
-			close(barrier.release)
-		})
-	}
+	releaseCatchUps := sync.OnceFunc(func() { close(barrier.release) })
+	releaseSettlements := sync.OnceFunc(func() { close(proceed) })
 	var workers sync.WaitGroup
 	testcleanup.Add(t, func() {
 		cancel()
-		release()
+		releaseCatchUps()
+		releaseSettlements()
 		workers.Wait()
+		service.afterSettleLock = nil
 	})
 	type settledRoom struct {
 		room    string
@@ -344,9 +351,34 @@ func TestTwoRoomsCatchUpWhileSettlementsHoldBothSharedConnections(t *testing.T) 
 	for range rooms {
 		testwait.Receive(t, "both catch-ups to ask for a read connection", barrier.entered)
 	}
-	release()
+	releaseCatchUps()
 	for range rooms {
 		testwait.Receive(t, "a catch-up to finish while the settlements hold the shared connections", caught)
+	}
+	for range rooms {
+		acquired := testwait.Receive(t, "a catch-up to have taken its connection", barrier.acquired)
+		if acquired.err != nil || acquired.pool == shared {
+			t.Errorf("a catch-up asked the shared pool for its connection: %t, with error %v; want one from the rooms pool", acquired.pool == shared, acquired.err)
+		}
+	}
+	for _, room := range rooms {
+		live := service.srv.GetDoc(room)
+		if live == nil {
+			t.Fatalf("room %s closed while its settlement holds a shared connection", room)
+		}
+		cursor := service.cursorOf(live)
+		if cursor == nil {
+			t.Fatalf("room %s has no cursor after its catch-up", room)
+		}
+		if through, head := cursor.heldThrough(), storedHead(t, database, room); through != head {
+			t.Fatalf("room %s holds version %d while its settlement holds a shared connection, want the stored head %d", room, through, head)
+		}
+	}
+	if held := shared.Stat().AcquiredConns(); held != 2 {
+		t.Fatalf("settlements hold %d shared connections after both catch-ups, want both", held)
+	}
+	releaseSettlements()
+	for range rooms {
 		result := testwait.Receive(t, "a settlement to finish after the catch-up", settled)
 		if result.outcome.err != nil {
 			t.Fatalf("settle room %s: %v", result.room, result.outcome.err)
