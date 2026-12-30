@@ -432,6 +432,38 @@ describe("a subagent start's line", () => {
     );
   });
 
+  test("children that the subagents list adds back come off the count of those left out, never below none", () => {
+    const back = (id: string): AgentStreamSubagent => ({
+      id,
+      state: "running",
+      title: `Check ${id}`,
+      toolCallId: "call-1",
+    });
+    const view = (omitted: number, live: AgentStreamSubagent[]) => {
+      const { unmount } = draw(
+        [agentCall("call-1")],
+        [started("call-1", [], { view: { children: [READER], kind: "subagent", omitted } })],
+        { live }
+      );
+      const row = screen.getByTestId("agent-tool-call");
+      const seen = {
+        lines: within(row).getAllByTestId("agent-subagent-line").length,
+        said: row.textContent,
+        started: within(row).getByTestId("agent-subagents-started").textContent,
+      };
+      unmount();
+      return seen;
+    };
+    const some = view(3, [back("parser")]);
+    expect(some.started).toBe("task · started 4 subagents");
+    expect(some.lines).toBe(2);
+    expect(some.said).toContain("2 more subagents not shown");
+    const all = view(1, [back("parser"), back("tests")]);
+    expect(all.started).toBe("task · started 3 subagents");
+    expect(all.lines).toBe(3);
+    expect(all.said).not.toContain("not shown");
+  });
+
   test("a running call draws its children from the session's subagents list by the call's id, and a child keeps its line from the result once the list drops it", () => {
     const parts = [agentCall("call-1")];
     const live: AgentStreamSubagent[] = [
