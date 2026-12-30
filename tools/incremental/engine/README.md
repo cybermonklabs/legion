@@ -560,6 +560,8 @@ It works on Linux with an x86-64 processor.
   Measure with nothing changed: run twice, and take the second run.
   `paths_looked_at_again` counts the looks at a path that the run had looked at before: with nothing changed it is 0.
 
+- Where nothing has run for ten seconds after a unit ended and the engine still computes, it says so once in the run: how many units have ended, and what it is doing.
+
 ## An edit while a run goes on
 
 `incremental-engine run` looks at each path once while no unit runs, and that look serves each later decision of the run until a unit starts.

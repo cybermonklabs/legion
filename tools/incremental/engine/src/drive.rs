@@ -84,6 +84,7 @@ fn pass(engine: &mut Engine, wanted: &[String], jobs: usize) -> Result<BTreeMap<
     // How each unit failed last that did so in this run.
     let mut failed: BTreeMap<String, End> = BTreeMap::new();
     let ends = loop {
+        engine.alone.does("decides all units once more");
         engine.begin_pass();
         let number = engine.store().withdrawn()?.number;
         let mut ends = Drive::new(engine, wanted, jobs, &mut failed).settle().inspect_err(|_| {
@@ -97,10 +98,12 @@ fn pass(engine: &mut Engine, wanted: &[String], jobs: usize) -> Result<BTreeMap<
                 *end = did;
             }
         }
+        engine.alone.does("writes to its store");
         let is_confirmed = engine.confirm_looks();
         // What the pass did is written before the load is confirmed, which can take long.
         engine.close()?;
         engine.note_left();
+        engine.alone.does("looks whether something changed during the run that it rests on");
         let is_old = engine.takes_old();
         if !is_old && engine.confirm_load()? && is_confirmed && engine.store().withdrawn()?.number == number {
             match engine.made_anew() {
@@ -567,6 +570,9 @@ impl<'a, 'b> Drive<'a, 'b> {
             }
             if !self.open.is_empty() || self.waits_for_others() {
                 self.wait(is_left && self.engine.can_ask())?;
+                if self.open.is_empty() && !self.waits_for_others() {
+                    self.engine.alone.begin(self.settled.len(), "decides about the units that are left");
+                }
                 continue;
             }
             if self.is_late {
@@ -658,15 +664,19 @@ impl<'a, 'b> Drive<'a, 'b> {
     /// round holds back the same units as the round before it, and nothing started or was put back since, the next round could
     /// only do the same: the run ends with an error that says what each of them waits for ([`Standstill`]).
     fn list_again(&mut self) -> Result<bool> {
+        self.engine.alone.does("writes the records of what ran");
         // What each unit made is read from its record.
         let is_asked = self.engine.flush()?;
+        self.engine.alone.does("asks the plug-in again what the units that ran had asked");
         let otherwise = self.answered_otherwise(is_asked)?;
+        self.engine.alone.does("works out which unit reads what another one made");
         if otherwise.is_empty() && self.is_still_in_order()? {
             return Ok(false);
         }
         // A unit can have read the output of one that its maker lists only later in the run, or no more: what each reads is
         // asked about in the round below, whenever that one was listed. One that no list names now never counts as settled
         // before a unit was decided, whether it ran in this run or not: what it made can be gone since.
+        self.engine.alone.does("goes through all units in the order that came out");
         self.gone = self.engine.take_gone()?;
         self.named = self.listed_now();
         self.plan = Plan::default();
@@ -1033,6 +1043,7 @@ impl<'a, 'b> Drive<'a, 'b> {
                 let decided = self.decided.len() + self.count;
                 crate::profile::note("decided_before_the_first_start", decided as u64);
             }
+            self.engine.alone.pause();
             let id = self.engine.start(units.iter().map(|(unit, why)| (unit.unit.clone(), why.clone())).collect())?;
             self.did += 1;
             let until = time.map(|time| Instant::now() + Duration::from_millis(time));
@@ -1047,6 +1058,7 @@ impl<'a, 'b> Drive<'a, 'b> {
     /// Waits until the plug-in says something, and takes all that it said by then. Where there are more units to decide, it
     /// waits for nothing and takes only what is there.
     fn wait(&mut self, is_left: bool) -> Result<()> {
+        self.engine.alone.pause();
         let late = self.open.values().filter_map(|open| open.until).min();
         let write = self.engine.write_by();
         let ask = self.waits_for_others().then_some(self.ask_at);
