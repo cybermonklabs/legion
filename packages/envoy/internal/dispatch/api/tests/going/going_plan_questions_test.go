@@ -194,7 +194,7 @@ func TestTheApprovalAsksTheListenerWithNoTransactionOpen(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			listener := newClaimQuestionListener(t)
-			w := newHeaderCommandWitnessWithOptions(t, testserver.TestServerOptions{EnvoyURL: listener.url})
+			w := testserver.NewHeaderCommandWitnessWithOptions(t, testserver.TestServerOptions{EnvoyURL: listener.url})
 			issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Held by a session that is gone")
 			apitest.SeedExec(t, w.Db, "give the issue's claim to a session", questionClaimSQL, issue, "session:s-gone")
 			path, _ := w.Propose(t, "Claim the issue", e4Claim(t, issue))
@@ -259,7 +259,7 @@ func TestPlanAndApprovalAnswerTheFirstClaimsFailedReadBeforeALaterRefusal(t *tes
 		t.Run(map[bool]string{false: "plan call", true: "approval"}[approval], func(t *testing.T) {
 			t.Parallel()
 			listener := newClaimQuestionListener(t)
-			w := newHeaderCommandWitnessWithOptions(t, testserver.TestServerOptions{EnvoyURL: listener.url})
+			w := testserver.NewHeaderCommandWitnessWithOptions(t, testserver.TestServerOptions{EnvoyURL: listener.url})
 			document := testserver.SeedCommandDocument(t, w)
 			first := testserver.CreateProjectIssue(t, w.Alice, apitest.CommandWitnessProject, "The first row's listener read fails", "")
 			args := document.DirectEdit()

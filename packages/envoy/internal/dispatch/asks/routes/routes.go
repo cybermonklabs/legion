@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/draftstream"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
@@ -80,6 +81,10 @@ type Kit interface {
 	// RunRewrite records that a person asked for a rewording on a route, and starts the model where
 	// a run began.
 	RunRewrite(ctx context.Context, person model.Actor, route string, requested asking.RunRequested, with reviewer.Model)
+
+	// Stream is the request and the source that answer r with a stream of what read finds. The time
+	// that r spent on who its caller is ends there, and the source fails once r's credential has ended.
+	Stream(r *http.Request, read draftstream.Source) (*http.Request, draftstream.Source)
 }
 
 // Caller is who sent a request. Credential is not nil: a caller without one holds nothing.
