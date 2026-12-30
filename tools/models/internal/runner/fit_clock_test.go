@@ -457,6 +457,12 @@ func catalogFitReply(t *testing.T, c checker.Command, model selection.Model, fam
 		requireFile(filepath.Join(c.Dir, "lean-toolchain"))
 		file(t, c.Dir, filepath.Join(".lake", "build", "bin", model.Lean.Exe), "#!/bin/sh\n")
 		return checker.Output{Text: "Build completed successfully.\n"}
+	case slices.Equal(c.Args, []string{"lake", "build", cgoTarget}):
+		file(t, c.Dir, filepath.Join(".lake", "build", "cgo", "libcatalogfit.a"), "catalog fit archive\n")
+		if err := os.MkdirAll(filepath.Join(c.Dir, ".lake", "build", "cgo", "include"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		return checker.Output{Text: "Build completed successfully.\n"}
 	case c.Args[0] == "bash" && c.SplitStderr:
 		requireFile(c.Args[1])
 		var text strings.Builder
@@ -471,6 +477,9 @@ func catalogFitReply(t *testing.T, c checker.Command, model selection.Model, fam
 		case "list":
 			return checker.Output{Text: goPackage + "\n"}
 		case "env":
+			if slices.Equal(c.Args[2:], []string{"CGO_ENABLED"}) {
+				return checker.Output{Text: "1\n"}
+			}
 			return checker.Output{Text: cache + "\n"}
 		case "test":
 			if i := slices.Index(c.Args, "-run"); i >= 0 && slices.Contains(c.Args, "-json") {
@@ -597,6 +606,9 @@ func fitSyntheticPatch(t *testing.T, c checker.Command) checker.Output {
 		} else if text, ok := strings.CutPrefix(line, "+"); ok {
 			after = text
 		}
+	}
+	if slices.Contains(c.Args, "-R") {
+		before, after = after, before
 	}
 	source := contents(t, path)
 	if before == "" || after == "" || !strings.Contains(source, before) {
@@ -902,8 +914,9 @@ func leanFitReply(t *testing.T, c checker.Command, cache string) checker.Output 
 			return checker.Output{Text: "Build completed successfully.\n"}
 		}
 	case "bash":
+		// The audit runs from the unpatched sources on the build, so it reads what was built.
 		if c.SplitStderr && manifest.RegularFile(c.Args[1]) {
-			if contents(t, filepath.Join(c.Dir, "Input.lean")) == "def broken := true\n" {
+			if contents(t, filepath.Join(c.Dir, ".lake/build/bin/airlock-model")) == "def broken := true\n" {
 				return checker.Output{Code: 1, Text: "'Airlock.T1' depends on axioms: [sorryAx]\n"}
 			}
 			return checker.Output{Text: "'Airlock.T1' does not depend on any axioms\n"}

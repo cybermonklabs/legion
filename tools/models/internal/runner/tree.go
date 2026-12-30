@@ -12,7 +12,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/sjawhar/legion/tools/models/internal/checker"
 	"github.com/sjawhar/legion/tools/models/internal/deplibs"
@@ -64,7 +63,7 @@ func (s *session) linkLeanBuild(ctx context.Context, m manifest.Model, exe, tree
 	}
 	build := filepath.Dir(filepath.Dir(exe))
 	dir := filepath.Dir(filepath.Dir(build))
-	if out := s.capture(ctx, checker.Command{Args: []string{"lake", "build", cgoTarget}, Dir: dir, Env: s.leanEnv, Timeout: 30 * time.Minute}); out.Incomplete() || out.Code != 0 {
+	if out := s.capture(ctx, checker.Command{Args: []string{"lake", "build", cgoTarget}, Dir: dir, Env: s.leanEnv, Timeout: manifest.CgoBuildBound}); out.Incomplete() || out.Code != 0 {
 		return fmt.Errorf("lake build %s: %s", cgoTarget, cmp.Or(out.Problem, manifest.OneLine(out.Text+out.Stderr), fmt.Sprintf("exit %d", out.Code)))
 	}
 	source := filepath.Join(build, "cgo")

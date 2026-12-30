@@ -236,7 +236,7 @@ func (s *session) leanFault(ctx context.Context, m manifest.Model, p manifest.Pr
 		v := verdict.TheoremBuild(out, build, p.Theorem)
 		row.Stage, row.Verdict, row.Elapsed = "build", verdict.Fault(v), out.Elapsed
 	} else {
-		reverted := s.capture(ctx, checker.Command{Args: []string{"git", "apply", "-R", "-p1", filepath.Join(s.Root, f.Patch)}, Dir: tree, Env: s.env})
+		reverted := s.capture(ctx, checker.Command{Args: []string{"git", "apply", "-R", "-p1", filepath.Join(s.Root, f.Patch)}, Dir: tree, Env: s.env, Timeout: manifest.FaultPatchBound})
 		if reverted.Problem != "" || reverted.Incomplete() || reverted.Code != 0 {
 			return faultError(row, "could not put the unpatched sources back before the axioms check: "+manifest.OneLine(reverted.Problem+reverted.Text))
 		}
