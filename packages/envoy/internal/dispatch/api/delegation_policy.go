@@ -129,7 +129,7 @@ func (s *server) delegationTargets(r *http.Request, route core.ApiRoute, data []
 			return core.Errorf(apicode.InvalidJSON, "invalid JSON body")
 		}
 		if bodyNamesDeliveredParty(pmdoc.ReadBodyPartyReferences(pmdoc.LineFeeds(input.Body), s.Deps.Origins)) {
-			return core.DelegationRefusal("its body names a session or role, and a delegated write delivers to no party")
+			return core.DelegationRefusal("its body names a session or role outside code, and a delegated write delivers to no party")
 		}
 		if input.ReplyTo != nil {
 			if err := s.delegationTarget(r, commentProject, strings.TrimSpace(*input.ReplyTo)); err != nil {
