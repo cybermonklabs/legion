@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
@@ -47,10 +48,10 @@ type copyDecisionsView struct {
 	} `json:"decisions"`
 }
 
-func readCopyDecisions(t *testing.T, handler http.Handler, key string) (entries, decisions []string) {
+func readCopyDecisions(t *testing.T, handler http.Handler, reader, key string) (entries, decisions []string) {
 	t.Helper()
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/issues/"+key+"/decisions", nil)
-	req.Header.Set("X-Dispatch-User", "alice")
+	req.Header.Set("X-Dispatch-User", reader)
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
@@ -76,6 +77,17 @@ func readCopyDecisions(t *testing.T, handler http.Handler, key string) (entries,
 	slices.Sort(entries)
 	slices.Sort(decisions)
 	return entries, decisions
+}
+
+// copiedWriter answers the login that the copy holds for the person who wrote an issue: a person whom no
+// public row names has a made-up one there.
+func copiedWriter(t *testing.T, database *store.Store, issue string) string {
+	t.Helper()
+	var login string
+	if err := database.Pool.QueryRow(t.Context(), `select actor->>'id' from events where issue_key = $1 and actor->>'kind' = 'user' order by seq limit 1`, issue).Scan(&login); err != nil {
+		t.Fatalf("read who wrote %s: %v", issue, err)
+	}
+	return login
 }
 
 // TestAPrivateProjectsDecisionsReadTheSameFromTheCopy writes, through the server, a private
@@ -119,7 +131,7 @@ func TestAPrivateProjectsDecisionsReadTheSameFromTheCopy(t *testing.T) {
 
 	var entriesBefore, decisionsBefore []string
 	t.Run("read the source", func(t *testing.T) {
-		entriesBefore, decisionsBefore = readCopyDecisions(t, newCopyTestServer(t, database), "PRIVD-1")
+		entriesBefore, decisionsBefore = readCopyDecisions(t, newCopyTestServer(t, database), "alice", "PRIVD-1")
 	})
 	wantEntries := []string{"d1 high false", "d2 none true", "d3 low false"}
 	wantDecisions := []string{"d1 true false", "d2 false true", "d3 false false"}
@@ -155,7 +167,7 @@ func TestAPrivateProjectsDecisionsReadTheSameFromTheCopy(t *testing.T) {
 	t.Run("read the copy", func(t *testing.T) {
 		handler := newCopyTestServer(t, database)
 		for _, key := range []string{rec.PrivateProjects[0] + "-1", rec.PrivateProjects[0] + "-2"} {
-			entries, decisions := readCopyDecisions(t, handler, key)
+			entries, decisions := readCopyDecisions(t, handler, copiedWriter(t, database, key), key)
 			if !slices.Equal(valuesOf(entries), valuesOf(wantEntries)) || !slices.Equal(valuesOf(decisions), valuesOf(wantDecisions)) || !slices.Equal(blocks(entries), blocks(decisions)) {
 				t.Errorf("the copy's decisions read of %s answers entries %v and decisions %v, want the source's %v and %v under one block each", key, entries, decisions, wantEntries, wantDecisions)
 			}
