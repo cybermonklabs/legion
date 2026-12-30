@@ -383,7 +383,7 @@ export function createCodexRecordRows(options: {
     const isOnlyThread = options.thread === binding.sessionId
     const lost = missing.find((row) => {
       const file = rolloutFile(row)
-      return isOnlyThread || isRolloutOf(file, options.thread) || present.has(file)
+      return isOnlyThread || isRolloutOf(file, options.thread)
     })
     if (lost === undefined) return shown
     const path = present.get(rolloutFile(lost))
