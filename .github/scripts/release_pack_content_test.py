@@ -98,16 +98,24 @@ _ROOT_ALLOW = frozenset({"package.json", "bun.lock", ".bun-version"})
 
 _stage = {"tmpdir": None, "work": None, "baselines": {}}
 
-# Two disjoint groups whose union is every family.  Each mutation and
-# identity test is split into an A and B target so that every family is
-# checked for every mutation while each target packs at most four families.
+# Four disjoint groups whose union is every family.  Each mutation and
+# identity test is split into A/B/C/D targets so that every family is
+# checked for every mutation while each target packs at most two
+# baselines and runs at most two decisions -- well under 60 s.
 _ALL_FAMILY_NAMES = frozenset(f[0] for f in FAMILIES)
-_GROUP_A = frozenset({"pi_envoy", "pi_dispatch", "claude_envoy", "pi_cipher"})
-_GROUP_B = frozenset({"pi_legion", "codex_envoy", "claude_code_cipher", "codex_cipher"})
-assert _GROUP_A | _GROUP_B == _ALL_FAMILY_NAMES, (
-    f"groups do not cover all families: missing {_ALL_FAMILY_NAMES - (_GROUP_A | _GROUP_B)}")
-assert _GROUP_A & _GROUP_B == set(), (
-    f"groups overlap: {_GROUP_A & _GROUP_B}")
+_GROUPS = {
+    "A": frozenset({"pi_envoy", "pi_cipher"}),
+    "B": frozenset({"pi_dispatch", "claude_code_cipher"}),
+    "C": frozenset({"claude_envoy", "codex_cipher"}),
+    "D": frozenset({"pi_legion", "codex_envoy"}),
+}
+assert frozenset().union(*_GROUPS.values()) == _ALL_FAMILY_NAMES, (
+    f"groups do not cover all families: "
+    f"missing {_ALL_FAMILY_NAMES - frozenset().union(*_GROUPS.values())}")
+for _ga, _fa in _GROUPS.items():
+    for _gb, _fb in _GROUPS.items():
+        if _ga < _gb:
+            assert _fa & _fb == set(), f"groups {_ga} and {_gb} overlap: {_fa & _fb}"
 
 
 def _stage_node_modules(source_nm, dest_nm, bun_cache=None):
@@ -171,11 +179,20 @@ def _stage_working_copy(tmpdir_path):
                              **ws_data.get("devDependencies", {})}.values():
                 if dep_spec.startswith("file:"):
                     dep_rel = dep_spec[len("file:"):]
-                    dep_file = (orig_dir / dep_rel).resolve()
-                    if dep_file.exists():
-                        dest = ws_dir / dep_rel
-                        dest.parent.mkdir(parents=True, exist_ok=True)
-                        shutil.copy2(dep_file, dest)
+                    # Resolve the target within the workspace stub
+                    # directory; refuse paths that escape it.
+                    dep_target = (ws_dir / dep_rel).resolve()
+                    ws_resolved = ws_dir.resolve()
+                    assert dep_target.is_relative_to(ws_resolved), (
+                        f"file: dependency {dep_spec} in {ws} escapes "
+                        f"workspace directory {ws_dir}")
+                    # Copy from the declared Bazel input (checkout).
+                    dep_src = CHECKOUT / ws / dep_rel
+                    assert dep_src.is_file(), (
+                        f"file: dependency {dep_spec} in {ws} not found "
+                        f"at {dep_src} (is it in the Bazel data deps?)")
+                    dep_target.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(dep_src, dep_target)
 
     bun_cache = (CHECKOUT / "node_modules" / ".bun").resolve()
     _stage_node_modules(
@@ -196,6 +213,13 @@ def _pack_family(work, tmpdir_path, pkg_dir, pre_build, dest):
     script's tar pipe), stamps version and repository.url, runs the
     production prebuild, and packs with bun pm pack.  The staged work
     tree is not modified.
+
+    Instead of running ``bun install`` inside the copy (the most
+    expensive step), node_modules directories from the staged tree are
+    symlinked in.  The workspace symlinks inside them use relative
+    paths that resolve through the staged tree's cache, which is
+    identical to what a fresh install would produce for unchanged
+    source.
     """
     version = "0.0.1"
     rel_pkg = str(pkg_dir.relative_to(work))
@@ -206,20 +230,22 @@ def _pack_family(work, tmpdir_path, pkg_dir, pre_build, dest):
     staging = Path(tmpdir_path) / f"staging-{pkg_dir.name}"
     staging.mkdir(exist_ok=True)
 
-    # Create isolated copy via tar, matching decision script lines 125-126.
+    # Create isolated copy via tar with pipefail.
     subprocess.run(
-        ["bash", "-c",
+        ["bash", "-o", "pipefail", "-c",
          "tar -cf - --hard-dereference"
          " --exclude=.git --exclude=node_modules"
          ' -C "$1" . | tar -xf - -C "$2"',
          "_", str(work), str(isolated)],
         check=True, capture_output=True)
 
-    # Install dependencies from the lockfile inside the isolated tree,
-    # matching decision script line 131.
-    subprocess.run(
-        ["bun", "install", "--frozen-lockfile", "--ignore-scripts"],
-        check=True, capture_output=True, cwd=str(isolated), timeout=180)
+    # Symlink node_modules from the staged tree so builds can resolve
+    # imports without a full ``bun install`` inside the copy.
+    (isolated / "node_modules").symlink_to(work / "node_modules")
+    for d in _STAGE_DIRS:
+        nested_nm = work / d / "node_modules"
+        if nested_nm.is_dir():
+            (isolated / d / "node_modules").symlink_to(nested_nm)
 
     iso_pkg = isolated / rel_pkg
     manifest = iso_pkg / "package.json"
@@ -325,9 +351,9 @@ def _run_decision(test_case, work, baseline_tgz, pkg_dir, npm_name, pre_build):
 
 # ---- Test classes ----
 # Each Bazel target runs one class in its own process.  Mutation and
-# identity tests are split into an A half (_GROUP_A families) and a B
-# half (_GROUP_B families) so that every family is checked for every
-# mutation while each target stays well under 60 s.
+# identity tests are split into A/B/C/D groups of two families so that
+# every family is checked for every mutation while each target packs at
+# most two baselines and runs at most two decisions.
 
 
 def _preflight_baselines(test_case, stage_families):
@@ -370,23 +396,14 @@ class _IdentityTestBase:
                                  f"{family} should be unchanged when content is identical")
 
 
-class PackContentIdentityTestA(_IdentityTestBase, unittest.TestCase):
-    """Identity check for group A families."""
-    STAGE_FAMILIES = _GROUP_A
-
-
-class PackContentIdentityTestB(_IdentityTestBase, unittest.TestCase):
-    """Identity check for group B families."""
-    STAGE_FAMILIES = _GROUP_B
-
 
 class _MutationTestBase:
     """Base class for mutation tests.
 
     Each subclass sets MUTATION_INDEX and STAGE_FAMILIES.  Every
-    mutation is split into two Bazel targets whose STAGE_FAMILIES are
-    _GROUP_A and _GROUP_B, ensuring every family is checked while each
-    target packs at most four baselines.
+    mutation is split into A/B/C/D Bazel targets whose STAGE_FAMILIES
+    are drawn from _GROUPS, ensuring every family is checked while
+    each target packs at most two baselines.
     """
 
     MUTATION_INDEX = None
@@ -424,15 +441,11 @@ class _MutationTestBase:
             self.assertEqual(
                 actual_changed, expected_in_staged,
                 f"Mutation '{mutation['label']}' among staged families "
-                f"{sorted(self.STAGE_FAMILIES)}: expected {sorted(expected_in_staged)} "
-                f"changed but got {sorted(actual_changed)}")
+                f"{sorted(self.STAGE_FAMILIES)}: expected "
+                f"{sorted(expected_in_staged)} changed but got "
+                f"{sorted(actual_changed)}")
         finally:
             target.write_text(original)
-            for _, pkg_dir_rel, _, _ in FAMILIES:
-                for artifact in ("dist", "legion"):
-                    path = work / pkg_dir_rel / artifact
-                    if path.exists():
-                        shutil.rmtree(path)
 
         after_hash = _file_hash(CHECKOUT / mutation["file"])
         self.assertEqual(
@@ -440,61 +453,27 @@ class _MutationTestBase:
             f"checkout {mutation['file']} changed during mutation "
             f"(sha256 {checkout_hash[:16]}.. -> {after_hash[:16]}..)")
 
+# ---- Generated identity and mutation test classes ----
+# Each (group x identity/mutation) combination becomes its own class so
+# Bazel can run them as independent small-test targets.  The matrix
+# preserves the existing A/B naming and extends with C/D.
 
-class PackContentMutationDispatchTestA(_MutationTestBase, unittest.TestCase):
-    """dispatch-http.ts group A."""
-    MUTATION_INDEX = 0
-    STAGE_FAMILIES = _GROUP_A
+_MUTATION_NAMES = ["Dispatch", "Card", "Phase", "TestFile", "Skill"]
 
-class PackContentMutationDispatchTestB(_MutationTestBase, unittest.TestCase):
-    """dispatch-http.ts group B."""
-    MUTATION_INDEX = 0
-    STAGE_FAMILIES = _GROUP_B
+for _gn, _gf in _GROUPS.items():
+    _id_cls = f"PackContentIdentityTest{_gn}"
+    globals()[_id_cls] = type(_id_cls, (_IdentityTestBase, unittest.TestCase),
+                              {"STAGE_FAMILIES": _gf,
+                               "__doc__": f"Identity check for group {_gn} families."})
 
+    for _mi, _mn in enumerate(_MUTATION_NAMES):
+        _mut_cls = f"PackContentMutation{_mn}Test{_gn}"
+        globals()[_mut_cls] = type(
+            _mut_cls, (_MutationTestBase, unittest.TestCase),
+            {"MUTATION_INDEX": _mi, "STAGE_FAMILIES": _gf,
+             "__doc__": f"{MUTATIONS[_mi]['label']} group {_gn}."})
 
-class PackContentMutationCardTestA(_MutationTestBase, unittest.TestCase):
-    """card-age.ts group A."""
-    MUTATION_INDEX = 1
-    STAGE_FAMILIES = _GROUP_A
-
-class PackContentMutationCardTestB(_MutationTestBase, unittest.TestCase):
-    """card-age.ts group B."""
-    MUTATION_INDEX = 1
-    STAGE_FAMILIES = _GROUP_B
-
-
-class PackContentMutationPhaseTestA(_MutationTestBase, unittest.TestCase):
-    """legion-phase-ops.ts group A."""
-    MUTATION_INDEX = 2
-    STAGE_FAMILIES = _GROUP_A
-
-class PackContentMutationPhaseTestB(_MutationTestBase, unittest.TestCase):
-    """legion-phase-ops.ts group B."""
-    MUTATION_INDEX = 2
-    STAGE_FAMILIES = _GROUP_B
-
-
-class PackContentMutationTestFileTestA(_MutationTestBase, unittest.TestCase):
-    """Test file beside module group A (negative control)."""
-    MUTATION_INDEX = 3
-    STAGE_FAMILIES = _GROUP_A
-
-class PackContentMutationTestFileTestB(_MutationTestBase, unittest.TestCase):
-    """Test file beside module group B (negative control)."""
-    MUTATION_INDEX = 3
-    STAGE_FAMILIES = _GROUP_B
-
-
-class PackContentMutationSkillTestA(_MutationTestBase, unittest.TestCase):
-    """agent-secrets SKILL.md group A."""
-    MUTATION_INDEX = 4
-    STAGE_FAMILIES = _GROUP_A
-
-class PackContentMutationSkillTestB(_MutationTestBase, unittest.TestCase):
-    """agent-secrets SKILL.md group B."""
-    MUTATION_INDEX = 4
-    STAGE_FAMILIES = _GROUP_B
-
+del _gn, _gf, _id_cls, _mi, _mn, _mut_cls
 
 
 class PackContentControlTest(unittest.TestCase):
@@ -616,11 +595,12 @@ class PackContentControlTest(unittest.TestCase):
     def test_missing_baseline_one_family_fails(self):
         """Removing the last family's baseline raises AssertionError before
         any decision runs, proving the preflight checks the entire list."""
-        _ensure_stage(stage_families=_GROUP_A)
+        test_group = _GROUPS["A"]
+        _ensure_stage(stage_families=test_group)
         baselines = _stage["baselines"]
-        staged = [f for f in FAMILIES if f[0] in _GROUP_A]
-        # Last GROUP_A family in FAMILIES order: earlier families have
-        # baselines, so only a full-list preflight catches this.
+        staged = [f for f in FAMILIES if f[0] in test_group]
+        # Last family in group order: earlier families have baselines,
+        # so only a full-list preflight catches this.
         victim = staged[-1][0]
         # Preflight: every required key is present.
         for family, _, _, _ in staged:
@@ -629,15 +609,16 @@ class PackContentControlTest(unittest.TestCase):
         saved = dict(baselines)
         try:
             del baselines[victim]
-            remaining_a = {k for k in baselines if k in _GROUP_A}
-            self.assertEqual(len(remaining_a), len(_GROUP_A) - 1,
-                             f"expected {len(_GROUP_A) - 1} GROUP_A baselines after removing {victim}")
+            remaining = {k for k in baselines if k in test_group}
+            self.assertEqual(len(remaining), len(test_group) - 1,
+                             f"expected {len(test_group) - 1} baselines after "
+                             f"removing {victim}")
             Ident = type("_Id", (_IdentityTestBase, unittest.TestCase),
-                         {"STAGE_FAMILIES": _GROUP_A})
+                         {"STAGE_FAMILIES": test_group})
             with self.assertRaisesRegex(AssertionError, f"no baseline for {victim}"):
                 Ident("test_identity_unchanged").test_identity_unchanged()
             Mut = type("_Mu", (_MutationTestBase, unittest.TestCase),
-                       {"STAGE_FAMILIES": _GROUP_A, "MUTATION_INDEX": 0})
+                       {"STAGE_FAMILIES": test_group, "MUTATION_INDEX": 0})
             with self.assertRaisesRegex(AssertionError, f"no baseline for {victim}"):
                 Mut("test_mutation_detects_correct_families").test_mutation_detects_correct_families()
         finally:
@@ -646,9 +627,10 @@ class PackContentControlTest(unittest.TestCase):
     def test_missing_baseline_all_families_fails(self):
         """Removing every baseline raises AssertionError naming the first
         missing family."""
-        _ensure_stage(stage_families=_GROUP_A)
+        test_group = _GROUPS["A"]
+        _ensure_stage(stage_families=test_group)
         baselines = _stage["baselines"]
-        staged = [f for f in FAMILIES if f[0] in _GROUP_A]
+        staged = [f for f in FAMILIES if f[0] in test_group]
         first_victim = staged[0][0]
         # Preflight: every required key is present.
         for family, _, _, _ in staged:
@@ -658,14 +640,15 @@ class PackContentControlTest(unittest.TestCase):
         try:
             for family, _, _, _ in staged:
                 del baselines[family]
-            self.assertEqual(len({k for k in baselines if k in _GROUP_A}), 0,
-                             "expected no GROUP_A baselines after clearing")
+            self.assertEqual(
+                len({k for k in baselines if k in test_group}), 0,
+                "expected no group A baselines after clearing")
             Ident = type("_Id", (_IdentityTestBase, unittest.TestCase),
-                         {"STAGE_FAMILIES": _GROUP_A})
+                         {"STAGE_FAMILIES": test_group})
             with self.assertRaisesRegex(AssertionError, f"no baseline for {first_victim}"):
                 Ident("test_identity_unchanged").test_identity_unchanged()
             Mut = type("_Mu", (_MutationTestBase, unittest.TestCase),
-                       {"STAGE_FAMILIES": _GROUP_A, "MUTATION_INDEX": 0})
+                       {"STAGE_FAMILIES": test_group, "MUTATION_INDEX": 0})
             with self.assertRaisesRegex(AssertionError, f"no baseline for {first_victim}"):
                 Mut("test_mutation_detects_correct_families").test_mutation_detects_correct_families()
         finally:
