@@ -1,0 +1,99 @@
+SEARCH rowRestored seed=0x77 threads=1 samples=1500 steps=60 props=14 exit=0 44 s No violation found (19998ms at 75 traces/second)  states=61
+SEARCH rowRestored seed=0xaf4f9 threads=1 samples=1500 steps=60 props=14 exit=0 41 s No violation found (19097ms at 79 traces/second)  states=61
+SEARCH rowRestored seed=0x709a threads=1 samples=1500 steps=60 props=14 exit=0 28 s No violation found (14073ms at 107 traces/second)  states=61
+SEARCH rowRestored seed=0x8797 threads=1 samples=1500 steps=60 props=14 exit=0 41 s No violation found (20320ms at 74 traces/second)  states=61
+SEARCH rowRestored seed=0x101 threads=4 samples=10000 steps=60 props=14 exit=0 152 s No violation found (131208ms at 76 traces/second)  states=61
+SEARCH rowRestored seed=0x202 threads=4 samples=10000 steps=60 props=14 exit=0 140 s No violation found (124019ms at 81 traces/second)  states=61
+SEARCH rowRestored seed=0x303 threads=4 samples=10000 steps=60 props=14 exit=0 142 s No violation found (117461ms at 85 traces/second)  states=61
+RUN none gap_once_5c_test.qnt exit=0
+RUN none |     ok allowedEndedAndGapBetweenTest passed 20 test(s)
+RUN none gap_once_5c_test.qnt exit=0
+RUN none |     ok brokenCopyStandsTest passed 20 test(s)
+RUN none gap_once_5c_test.qnt exit=0
+RUN none |     ok brokenNoGapBetweenTest passed 20 test(s)
+RUN none gap_once_5c_test.qnt exit=0
+RUN none |     ok brokenGapOfOtherSessionTest passed 20 test(s)
+RUN none gap_once_5c_test.qnt exit=0
+RUN none |     ok brokenGapBeforeCopyTest passed 20 test(s)
+RUN none gap_once_5c_test.qnt exit=0
+RUN none |     ok brokenGapThatNamesTheLogTest passed 20 test(s)
+RUN none gap_once_5c_test.qnt exit=0
+RUN none |     ok seenOnlyBeforeTheCopyEndsTest passed 20 test(s)
+RUN none gap_once_5c_test.qnt exit=0
+RUN none |     ok secondGapWhileCopyStandsTest passed 20 test(s)
+RUN none gap_once_5c_test.qnt exit=0
+RUN none |     ok secondGapWhileCopyStandsShapeTest passed 20 test(s)
+RUN gap-all-again gap_once_5c_test.qnt exit=1
+RUN gap-all-again |     1) secondGapWhileCopyStandsTest failed after 1 test(s)
+RUN gap-all-again |     ok secondGapWhileCopyStandsShapeTest passed 20 test(s)
+RUN gap-all-again |   1) secondGapWhileCopyStandsTest:
+RUN gap-all-again |        Error [QNT508]: Expect condition does not hold true
+RUN gap-all-again | error: Tests failed
+RUN row-lost-keeps-mark gap_once_5c_test.qnt exit=1
+RUN row-lost-keeps-mark |     ok secondGapWhileCopyStandsTest passed 20 test(s)
+RUN row-lost-keeps-mark |     1) secondGapWhileCopyStandsShapeTest failed after 1 test(s)
+RUN row-lost-keeps-mark |   1) secondGapWhileCopyStandsShapeTest:
+RUN row-lost-keeps-mark |        Error [QNT508]: Expect condition does not hold true
+RUN row-lost-keeps-mark | error: Tests failed
+RUN gap-not-in-row gap_once_5c_test.qnt exit=1
+RUN gap-not-in-row |     ok secondGapWhileCopyStandsTest passed 20 test(s)
+RUN gap-not-in-row |     1) secondGapWhileCopyStandsShapeTest failed after 1 test(s)
+RUN gap-not-in-row |   1) secondGapWhileCopyStandsShapeTest:
+RUN gap-not-in-row |        Error [QNT508]: Expect condition does not hold true
+RUN gap-not-in-row | error: Tests failed
+RUN none way_a_row_loss_3_test.qnt exit=0
+RUN none |     ok agedBeforeSecondGapCaseRowTest passed 20 test(s)
+RUN none way_a_open_both_1_test.qnt exit=0
+RUN none |     ok pageAtChangeCaseTest passed 1 test(s)
+RUN none way_a_open_both_2_test.qnt exit=0
+RUN none |     ok pageAtChangeConfirmedCaseTest passed 1 test(s)
+RUN gap-not-in-row way_a_gap_2_test.qnt exit=1
+RUN gap-not-in-row |     1) gapNotInRowFaultTest failed after 1 test(s)
+RUN gap-not-in-row |     2) gapNotInRowFaultSingleTest failed after 1 test(s)
+RUN gap-not-in-row |   1) gapNotInRowFaultTest:
+RUN gap-not-in-row |        Error [QNT508]: Expect condition does not hold true
+RUN gap-not-in-row |   2) gapNotInRowFaultSingleTest:
+RUN gap-not-in-row |        Error [QNT508]: Expect condition does not hold true
+RUN gap-not-in-row | error: Tests failed
+RUN gap-all-again way_a_gap_4_test.qnt exit=1
+RUN gap-all-again |     1) gapServedAgainFaultTest failed after 1 test(s)
+RUN gap-all-again |   1) gapServedAgainFaultTest:
+RUN gap-all-again |        Error [QNT508]: Expect condition does not hold true
+RUN gap-all-again | error: Tests failed
+SEARCH rowLoss seed=0x77 threads=1 samples=1500 steps=60 props=14 exit=0 57 s No violation found (34571ms at 43 traces/second)  states=61
+SEARCH rowLoss seed=0xaf4f9 threads=1 samples=1500 steps=60 props=14 exit=0 58 s No violation found (34572ms at 43 traces/second)  states=61
+SEARCH rowLoss seed=0x709a threads=1 samples=1500 steps=60 props=14 exit=0 57 s No violation found (33380ms at 45 traces/second)  states=61
+SEARCH rowLoss seed=0x101 threads=4 samples=10000 steps=60 props=14 exit=0 155 s No violation found (140561ms at 71 traces/second)  states=61
+SEARCH rowLoss seed=0x202 threads=4 samples=10000 steps=60 props=14 exit=0 165 s No violation found (153573ms at 65 traces/second)  states=61
+SEARCH rowLoss seed=0x303 threads=4 samples=10000 steps=60 props=14 exit=0 201 s No violation found (181603ms at 55 traces/second)  states=61
+SEARCH rowLossZero seed=0x77 threads=1 samples=1500 steps=60 props=14 exit=0 37 s No violation found (23074ms at 65 traces/second)  states=61
+SEARCH rowLossZero seed=0xaf4f9 threads=1 samples=1500 steps=60 props=14 exit=0 50 s No violation found (34909ms at 43 traces/second)  states=61
+SEARCH rowLossZero seed=0x709a threads=1 samples=1500 steps=60 props=14 exit=0 43 s No violation found (27584ms at 54 traces/second)  states=61
+SEARCH rowLossZero seed=0x101 threads=4 samples=10000 steps=60 props=14 exit=0 170 s No violation found (157166ms at 64 traces/second)  states=61
+SEARCH rowLossZero seed=0x202 threads=4 samples=10000 steps=60 props=14 exit=0 190 s No violation found (176561ms at 57 traces/second)  states=61
+SEARCH rowLossZero seed=0x303 threads=4 samples=10000 steps=60 props=14 exit=0 200 s No violation found (185186ms at 54 traces/second)  states=61
+SEARCH open-both seed=0x77 threads=1 samples=4000 steps=40 props=4 exit=0 30 s No violation found (20249ms at 198 traces/second)  states=26
+SEARCH open-both seed=0xaf4f9 threads=1 samples=4000 steps=40 props=4 exit=0 27 s No violation found (19668ms at 203 traces/second)  states=26
+SEARCH open-both seed=0x709a threads=1 samples=4000 steps=40 props=4 exit=0 26 s No violation found (18865ms at 212 traces/second)  states=26
+SEARCH open-both seed=0x101 threads=4 samples=20000 steps=40 props=4 exit=0 114 s No violation found (106500ms at 188 traces/second)  states=26
+SEARCH open-both seed=0x202 threads=4 samples=20000 steps=40 props=4 exit=0 103 s No violation found (95333ms at 210 traces/second)  states=26
+SEARCH open-both seed=0x303 threads=4 samples=20000 steps=40 props=4 exit=0 103 s No violation found (96051ms at 208 traces/second)  states=26
+SEARCH loss-MboxLoss seed=0x77 threads=1 samples=4000 steps=40 props=3 exit=0 8 s No violation found (5594ms at 715 traces/second)  states=41
+SEARCH loss-MboxLoss seed=0xaf4f9 threads=1 samples=4000 steps=40 props=3 exit=0 9 s No violation found (5675ms at 705 traces/second)  states=41
+SEARCH loss-MboxLoss seed=0x709a threads=1 samples=4000 steps=40 props=3 exit=0 8 s No violation found (5566ms at 719 traces/second)  states=41
+SEARCH loss-MboxLoss seed=0x101 threads=4 samples=20000 steps=40 props=3 exit=0 30 s No violation found (27712ms at 722 traces/second)  states=41
+SEARCH loss-MboxLoss seed=0x202 threads=4 samples=20000 steps=40 props=3 exit=0 30 s No violation found (27414ms at 730 traces/second)  states=41
+SEARCH loss-MboxLoss seed=0x303 threads=4 samples=20000 steps=40 props=3 exit=0 30 s No violation found (27651ms at 723 traces/second)  states=41
+SEARCH loss-CaughtUp seed=0x77 threads=1 samples=4000 steps=40 props=3 exit=0 12 s No violation found (9689ms at 413 traces/second)  states=41
+SEARCH loss-CaughtUp seed=0xaf4f9 threads=1 samples=4000 steps=40 props=3 exit=0 12 s No violation found (9726ms at 411 traces/second)  states=41
+SEARCH loss-CaughtUp seed=0x709a threads=1 samples=4000 steps=40 props=3 exit=0 13 s No violation found (9826ms at 407 traces/second)  states=41
+SEARCH loss-CaughtUp seed=0x101 threads=4 samples=20000 steps=40 props=3 exit=0 50 s No violation found (48257ms at 414 traces/second)  states=41
+SEARCH loss-CaughtUp seed=0x202 threads=4 samples=20000 steps=40 props=3 exit=0 51 s No violation found (48213ms at 415 traces/second)  states=41
+SEARCH loss-CaughtUp seed=0x303 threads=4 samples=20000 steps=40 props=3 exit=0 51 s No violation found (48232ms at 415 traces/second)  states=41
+SEARCH loss-own-start seed=0x101 threads=4 samples=20000 steps=40 props=3 exit=0 41 s No violation found (38554ms at 519 traces/second)  states=41
+SEARCH rowRestored-long seed=0x404 threads=4 samples=5000 steps=120 props=14 exit=0 95 s No violation found (83263ms at 60 traces/second)  states=121
+SEARCH rowRestored-long seed=0x505 threads=4 samples=5000 steps=120 props=14 exit=0 94 s No violation found (82598ms at 61 traces/second)  states=121
+SEARCH rowLoss-long seed=0x404 threads=4 samples=5000 steps=120 props=14 exit=0 185 s No violation found (172241ms at 29 traces/second)  states=121
+SEARCH rowLoss-long seed=0x505 threads=4 samples=5000 steps=120 props=14 exit=0 182 s No violation found (170474ms at 29 traces/second)  states=121
+SEARCH rowLossZero-long seed=0x404 threads=4 samples=5000 steps=120 props=14 exit=0 226 s No violation found (212234ms at 24 traces/second)  states=121
+SEARCH rowLossZero-long seed=0x505 threads=4 samples=5000 steps=120 props=14 exit=0 245 s No violation found (231399ms at 22 traces/second)  states=121
