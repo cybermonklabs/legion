@@ -107,7 +107,7 @@ The three share one module, which pins their dependency versions, and one image;
   An answer to a form that the browser sends by itself redirects to no other site, which `form-action 'self'` would refuse: it is a page that goes on (`writeOnwardPage`).
 
 - One binary runs as roles: `DISPATCH_ROLES` names `api`, `rooms` and `worker`, or `all`, the default, which runs all three.
-  `api` serves every route but the document socket, `rooms` serves the document socket, and `worker` runs the background loops that work for the whole fleet; every role is a member of room sync and serves its health and metrics routes.
+  `api` serves every route but the document socket, `rooms` serves the document socket, and `worker` runs the background loops that work for the whole fleet; every role takes part in room sync, over Postgres and over a NATS connection of its own for document rooms, and serves its health and metrics routes.
   The job table (`cmd/dispatch/roles.go`) is where each job's roles are decided, and the pool table (`internal/dispatch/store/role_pools.go`) is where each pool's are.
   A process reserves only its roles' lease callers and opens only their pools, and it refuses to start when its reservations differ from what its roles declare or a pool size is below its floor.
   The keyword fill and the BM25 counts fill run in `api`, where the latency they pause on is measured.
@@ -130,6 +130,9 @@ The three share one module, which pins their dependency versions, and one image;
   The queue knows no subject.
   A subject that holds state beside the transaction ties it to the commit through the queue's hooks: documents lock their rooms before the commit and update and release them after it.
   Documents and events are published only after a commit that succeeded, by the caller of `Commit` and not by the queue.
+  The signals that tell every process's document rooms of the change leave from the documents' hook as soon as that commit has returned.
+  A transaction that no document hook knows hands its signals to its writer, which publishes them once the commit has returned.
+  The Postgres notifications of the same changes are sent inside the transaction, because the build before hears only those.
 
 - A schema-dependent document write step returns all of its decisions before it changes shared state.
   `docs.UnderWriteSchema` checks the schema after the step and repeats the whole step once if an install overtook it, discarding the first result and its staged effects.
@@ -176,7 +179,7 @@ The three share one module, which pins their dependency versions, and one image;
   It calls each subject and returns the events to publish; it names no table and imports no database driver.
   The web server gives it what only a request knows: what the caller may see, and the rules of subjects that have no package yet.
 
-- An issue-close or reopen notification makes each document process read current state; it carries no transition identity.
+- An issue's close or reopen, heard from Postgres or on the room bus, makes each document process read current state; the message carries no transition identity.
   A process revokes sockets whose admission used the other issue state even when another admission already refreshed the room's record, but a repeated notification leaves correctly admitted sockets and settlement credit intact.
   Admission holds the record before its issue read, and read-start ordering prevents an older result from replacing a newer one.
   A room load reuses an admission's issue read only when the socket that starts the load still holds that same record; other loads read the issue themselves.
@@ -276,6 +279,34 @@ The three share one module, which pins their dependency versions, and one image;
   If a cold edit's stored-plus-parked struct bound crosses the decode cap, it reconstructs the folded stored baseline and replays its transaction updates before deciding whether to refuse or rebuild, since text runs decoded row by row can retain more boundaries than the folded form.
   A committed fork supplies a loss verdict only when it was never installed as a room shadow and the stored generation, head and delete count still match; otherwise the verdict reads the current room or stored document.
   Shadow installation remains recorded even when a failed apply or release clears its document, since earlier unstored page updates may already have changed the fork.
+
+- The stored history decides what a document room holds, and a message between processes is only a hint to read it.
+  Each process stores the updates of its own browsers and offers the stored rows to the other processes on the room bus once the commit has returned.
+  A room applies offered rows only at its own history generation and where they follow the rows it holds, and otherwise reads the stored rows.
+  Publishing only adds to a bounded queue, which drops what does not fit, so no save waits for the bus.
+  Each process rereads the stored state of all its rooms every 10 seconds, so a room follows a change whose every message was lost within 15 seconds while Postgres answers.
+  At most eight rooms do that work at once, and a room that waits for a settlement gives its place to another; a room that needs the same document's lock still waits for it.
+  Lock attempts use at most eight connections; at most six may retry, leaving two places for first attempts, whose 10 ms wait doubles to a two-second bound on retries.
+  Catch-up reads use the rooms pool, so a settlement holding a shared connection cannot form a cycle with a catch-up holding the room lock.
+  It takes the connection before the room's catch-up mutex, because a settlement uses that mutex with its transaction open and must not wait for another read to reach a connection.
+
+- A document has at most one owner, the process that may compact, prune or rebuild its stored history: the `doc_room_state` row names it beside a fence, which rises each time a process takes the document.
+  Each of those writes checks the owner and the fence in its own transaction, so a process that has lost the document replaces nothing.
+  An append and a history delete need no ownership, only the document's room lock.
+  A process takes a document from another owner only when that owner has no responder on the bus; a timeout, or a lost connection of its own, does not show that the owner is gone.
+  Shutdown reserves time within its caller's deadline for ownership release and the final bus flush, and stops new ownership takes before releasing held claims.
+
+- A question about what other processes hold of a document waits for the document's owner alone, and a process that is the owner asks nobody.
+  The owner also reports a browser that it hears, through awareness, on another process, and a rebuild is refused while one is there.
+  A rebuild also refuses a browser heard by the process making the request, even when that process does not own the document.
+  A holds question carries the ownership fence its asker read, so a late question releases no later claim.
+  The owner remembers each judged or refused holds question for two minutes; a repeated question or a full history releases nothing.
+  A question lost before the process read it counts as late, not as repeated.
+  A browser that announced no awareness is not heard, so the report can refuse a rebuild and cannot prove one safe.
+  Each room keeps at most 8,000 remote awareness replay records; at that bound, a refused live client still counts as a possible remote browser until its awareness expires.
+  For each sender whose message was refused, it retains the highest refused order for two minutes, so a replay cannot restore a client once record space is free.
+
+- A settlement keeps its room open from its first change of the room until that change is committed or given up, so the room cannot close and load again without the change.
 
 - No document room writer holds a session advisory lock on a pooled connection, which a transaction pooler cannot keep: a snapshot, a history delete, a compaction and a room's batch of browser updates take a transaction lock in their own transaction (a routine compaction only tries for it, and leaves a busy document to a later pass), and a prune, whose two transactions share one lock, holds its session lock on a connection of its own, one prune at a time in a process.
   The lock key is `hashtext` of the room, the key the build before takes, so the writers of both builds exclude each other.
@@ -538,7 +569,7 @@ The three share one module, which pins their dependency versions, and one image;
   No test fails when a command changes what it sends for an argument: the author of that change changes the function and the requests too, or the route's verdicts are wrong.
   Tests hold the rules by real calls: the capability matrices ask about a call and then make it, for each class of credential, and `TestEveryJudgedRouteAgreesOnHiddenAndMissingTargets` takes its routes from the judges' own registry.
   A rule that a write gains with no judge that calls it, and no paired call that meets it, fails no test: the advice then says `allowed`, and the write refuses.
-  A refusal that rests on a body member a command can leave out names that member (`inputErrorf`), so the route answers at-call there.
+  A refusal that rests on a body member a command can leave out names that member (`apicode.RefuseInput`), so the route answers at-call there.
   No tool checks this, so the author adds the member to the drives of `TestEveryJudgedRouteDefersARuleOnAMemberItsRequestLeavesOut`.
 
 - A caller-introspection declaration admits limited credentials, including deploys-only tokens, through the route and signed-in-person gates without granting another write.
@@ -937,7 +968,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The test kits among them are for tests alone: a kit that hands out the bus's raw connection or opens the listener's stores is a `testonly` Bazel library, so no shipped binary links it.
 
 - `listenerwire/native` holds the wire contracts of native delivery (subjects, the context id, records, digests, frames, the role lease read, the calls of a role holder, the calls of session mail, the role service's chain request and answer, and the records of a session's mark) and imports the standard library alone.
-  `presence` writes and reads presence records, and `positions` writes session positions, by a publish to the key's subject on a NATS connection and a read of its acknowledgement (`internal/kvpublish`), so a native session's account, which has no JetStream, writes through the same call.
+  `presence` writes presence records, and `positions` writes session positions, by a publish to the key's subject on a NATS connection and a read of its acknowledgement (`internal/kvpublish`), so a native session's account, which has no JetStream, writes through the same call.
 
 - An owner, a runtime that runs agents, keeps a mark on the session of each agent that it suspends, so that nobody takes the session's roles and its list of topics stays.
   `marks` holds the rules on what a reader concludes from the store of marks, `envoy_session_marks`.

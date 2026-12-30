@@ -734,8 +734,8 @@ async function secondRefusalAndDiscard(
   const entries = panel.getByTestId("kept-edit");
   const entry = entries.filter({ hasText: WORDS.listed });
   await expect(entry).toHaveCount(1);
-  const discarded = await entry.textContent();
-  const others = (await entries.allTextContents()).filter((text) => text !== discarded);
+  await expect(entry.getByRole("button", { name: "Apply to this document" })).toBeVisible();
+  const others = await entries.filter({ hasNotText: WORDS.listed }).allTextContents();
   const storedBefore = await pendingEditRows(page, document.id);
   const entryRows = storedBefore.filter((row) => row.key[1] === x);
   for (const row of [rows.invalid, rows.c]) {
