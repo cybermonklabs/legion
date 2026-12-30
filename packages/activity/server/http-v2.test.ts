@@ -35,7 +35,8 @@ const probe = defineV2Route({
     from: z.int(),
     to: z.int(),
     limit: z.int(),
-    offset: z.int(),
+    // The offset is a signed 64-bit integer; this checks the double a JSON reader makes of it.
+    offset: z.number(),
     include: z.array(z.literal("sessions")),
     experiment: z.string().nullable(),
     context: z.array(z.string()),
@@ -201,6 +202,10 @@ test.each([
   ["the least limit", { limit: "1" }, { limit: 1 }],
   ["the largest limit", { limit: "200" }, { limit: 200 }],
   ["an offset", { offset: "1000" }, { offset: 1000 }],
+  // Go's strconv.ParseInt, which reads Dispatch's offset, takes a sign and leading zeros.
+  ["an offset with a plus sign", { offset: "+5" }, { offset: 5 }],
+  ["the offset -0", { offset: "-0" }, { offset: 0 }],
+  ["an offset with leading zeros", { offset: "007" }, { offset: 7 }],
   ["include given twice", { include: ["sessions", "sessions"] }, { include: ["sessions"] }],
   [
     "include with members split by commas",
@@ -210,6 +215,20 @@ test.each([
 ])("a v2 route accepts %s", async (_, change, decoded) => {
   const response = await handle(request(probePath, { ...window, ...change }));
   expect(await answer(response)).toMatchObject({ status: 200, body: decoded });
+});
+
+test("a v2 route takes each offset of Dispatch's signed 64-bit range and sends it back exactly, as its document says", async () => {
+  for (const offset of ["9007199254740992", "9223372036854775807"]) {
+    const response = await handle(request(probePath, { ...window, offset }));
+    const text = await response.text();
+    expect([offset, response.status, text.includes(`"offset":${offset},`)]).toEqual([
+      offset,
+      200,
+      true,
+    ]);
+  }
+  const document = await (await handle(request("/api/v2/openapi"))).text();
+  expect(document).toContain('"minimum":0,"maximum":9223372036854775807,"default":0');
 });
 
 test.each([
@@ -263,7 +282,9 @@ const notTime = "Use an RFC 3339 timestamp with seconds and an offset.";
 const notNanosecond = "fractional seconds must be exact to a nanosecond";
 const leapSecond = "leap seconds are not supported";
 const limitBound = "limit must be one integer from 1 to 200";
-const offsetBound = "offset must be one integer from 0 to 9007199254740991";
+// Dispatch's own words (decode_v2.go), for every offset that is not one signed 64-bit integer of 0
+// or more.
+const offsetBound = "offset must be one integer of 0 or more";
 
 test.each([
   [
@@ -358,8 +379,8 @@ test.each([
   ["offset 0.5", { offset: "0.5" }, "INVALID_OFFSET", offsetBound],
   ["offset given twice", { offset: ["0", "0"] }, "INVALID_OFFSET", offsetBound],
   [
-    "offset past the largest exact integer",
-    { offset: "9007199254740992" },
+    "offset past the largest signed 64-bit integer",
+    { offset: "9223372036854775808" },
     "INVALID_OFFSET",
     offsetBound,
   ],
@@ -733,7 +754,8 @@ test("GET /api/v2/openapi lists a v2 route's path parameters and the query keys 
   });
   expect(at("offset")).toMatchObject({
     required: false,
-    schema: { type: "integer", minimum: 0, maximum: 9_007_199_254_740_991, default: 0 },
+    // JSON.parse reads the document's maximum, 2^63 - 1, as the double 2^63.
+    schema: { type: "integer", minimum: 0, maximum: 2 ** 63, default: 0 },
   });
   expect(at("include")).toMatchObject({ schema: { items: { enum: ["sessions"] } } });
 });

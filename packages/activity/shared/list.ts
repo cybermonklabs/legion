@@ -9,7 +9,9 @@ export function listSchema<T extends z.ZodType>(item: T) {
     items: z.array(item),
     total: z.int().nonnegative(),
     limit: z.int().positive(),
-    offset: z.int().nonnegative(),
+    // Dispatch's offset is a signed 64-bit integer, which `z.int()` caps at 2^53 - 1. The server
+    // writes it exactly; this checks the double a JSON reader makes of it.
+    offset: z.number().nonnegative().refine(Number.isInteger).meta({ type: "integer" }),
   });
 }
 

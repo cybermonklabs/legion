@@ -140,9 +140,21 @@ function integer(
   return value;
 }
 
-// Dispatch reads `offset` as a 64-bit integer; this server reads it as a JavaScript number, whose
-// integers are exact only up to this bound, so the document publishes it as the maximum.
-const mostOffset = Number.MAX_SAFE_INTEGER;
+// Dispatch reads `offset` with Go's `strconv.ParseInt` into a signed 64-bit integer. A JavaScript
+// number cannot hold each of those past 2^53, so the offset is a bigint, and the document
+// publishes the same maximum.
+const mostOffset = 2n ** 63n - 1n;
+
+/** `offset` as Dispatch reads it, and refused in Dispatch's words; undefined when absent. */
+function offsetOf(given: URLSearchParams): bigint | undefined {
+  const values = given.getAll("offset");
+  if (values.length === 0) return undefined;
+  const [raw = ""] = values;
+  const offset = values.length === 1 && integerText.test(raw) ? BigInt(raw) : -1n;
+  if (offset < 0n || offset > mostOffset)
+    throw new ProblemError("INVALID_OFFSET", "offset must be one integer of 0 or more");
+  return offset;
+}
 
 /**
  * The page of a list (INFRA-2946 R1.4) under `limit` and `offset`: `limit` from 1 to `most`,
@@ -151,7 +163,7 @@ const mostOffset = Number.MAX_SAFE_INTEGER;
  */
 export function listPage({ fallback = 50, most = 200 } = {}): QueryField<{
   limit: number;
-  offset: number;
+  offset: bigint;
 }> {
   if (![fallback, most].every(Number.isSafeInteger) || fallback < 1 || fallback > most)
     throw new Error(`A list page needs whole bounds 1 <= ${fallback} <= ${most}.`);
@@ -160,7 +172,7 @@ export function listPage({ fallback = 50, most = 200 } = {}): QueryField<{
     codes: () => ["INVALID_LIMIT", "INVALID_OFFSET"],
     decode: (_, given) => ({
       limit: integer(given, "limit", "INVALID_LIMIT", 1, most) ?? fallback,
-      offset: integer(given, "offset", "INVALID_OFFSET", 0, mostOffset) ?? 0,
+      offset: offsetOf(given) ?? 0n,
     }),
     parameters: () => [
       {

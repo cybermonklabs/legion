@@ -222,6 +222,26 @@ test("the collection lists each experiment of the window under its label, as the
   expect(schema.safeParse({ ...served.body, total: "2" }).success).toBe(false);
 });
 
+test("the collection pages past its items at each offset of Dispatch's signed 64-bit range, and sends the offset back exactly", async () => {
+  using model = experimentModel();
+  withProject(model);
+  for (const offset of ["9007199254740992", "9223372036854775807"]) {
+    const url = new URL(collectionPath, "http://activity.test");
+    url.search = new URLSearchParams({ ...window, offset }).toString();
+    const response = await createHandler(routes({ model } as unknown as SurfaceDependencies))(
+      new Request(url, { headers: caller })
+    );
+    const text = await response.text();
+    expect([offset, response.status, JSON.parse(text).items, JSON.parse(text).total]).toEqual([
+      offset,
+      200,
+      [],
+      2,
+    ]);
+    expect(text).toContain(`"limit":50,"offset":${offset},`);
+  }
+});
+
 test("total is null with the reader's own unverified-candidate sentence, never 0", async () => {
   using model = experimentModel();
   withProject(model);

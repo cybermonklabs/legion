@@ -160,13 +160,14 @@ export function routes({ model }: { model: ReadModel }) {
       schema: experimentCollectionSchema,
       handle({ params, query }) {
         const key = projectKey(params.key);
-        const { window, ...list } = readCollectionFromExperimentReader(
-          model,
-          key,
-          query.window,
-          query.page
-        );
-        return { ...list, window: windowText(window) };
+        const { limit, offset } = query.page;
+        // A list holds fewer than 2^53 items, so each offset past that reads the same empty page.
+        const skipped = Number(offset < Number.MAX_SAFE_INTEGER ? offset : Number.MAX_SAFE_INTEGER);
+        const { window, ...list } = readCollectionFromExperimentReader(model, key, query.window, {
+          limit,
+          offset: skipped,
+        });
+        return { ...list, offset, window: windowText(window) };
       },
     }),
     defineV2Route({
