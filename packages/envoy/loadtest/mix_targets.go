@@ -56,11 +56,11 @@ const (
 
 var (
 	mixSharedTokenViewer    = access.ResolveArgumentSQL("'" + sharedTokenCredential + "'")
-	mixSharedTokenIssue     = access.ProjectClause("i.project_key", mixSharedTokenViewer)
-	mixSharedTokenAsk       = access.ItemOwnerClause("k.issue_key", "k.artifact_id", mixSharedTokenViewer)
-	mixSharedTokenComment   = access.ItemOwnerClause("c.issue_key", "c.artifact_id", mixSharedTokenViewer)
-	mixSharedTokenResult    = access.IssueProjectClause("r.issue_key", mixSharedTokenViewer) + ` and (r.check_issue_key is null or ` + access.IssueProjectClause("r.check_issue_key", mixSharedTokenViewer) + `)`
-	mixLiveDocument         = liveDocumentSQL("a") + ` and a.session_id is null and ` + access.DocumentClause("a", mixSharedTokenViewer)
+	mixSharedTokenIssue     = access.ProjectClause("i.project_key", mixSharedTokenViewer) + ` and ` + outsideProbeProjects("i.project_key")
+	mixSharedTokenAsk       = access.ItemOwnerClause("k.issue_key", "k.artifact_id", mixSharedTokenViewer) + ` and ` + outsideProbeItems("k")
+	mixSharedTokenComment   = access.ItemOwnerClause("c.issue_key", "c.artifact_id", mixSharedTokenViewer) + ` and ` + outsideProbeItems("c")
+	mixSharedTokenResult    = access.IssueProjectClause("r.issue_key", mixSharedTokenViewer) + ` and ` + outsideProbeProjects("split_part(r.issue_key, '-', 1)") + ` and (r.check_issue_key is null or ` + access.IssueProjectClause("r.check_issue_key", mixSharedTokenViewer) + `)`
+	mixLiveDocument         = liveDocumentSQL("a") + ` and a.session_id is null and ` + access.DocumentClause("a", mixSharedTokenViewer) + ` and ` + outsideProbeProjects("a.project_key")
 	mixPlanDocument         = mixRoleDocument("plan")
 	mixVerificationDocument = mixRoleDocument("verification")
 	mixRecordedChecks       = `select r.issue_key, '', '', jsonb_agg(jsonb_build_object('check', r.check_block_id, 'issue', a.issue_key, 'document', a.slug,
@@ -119,9 +119,9 @@ var mixTargetSpecs = map[string]mixTargetSpec{
 		refused: `select i.key, '', '', '' from public.issues i where i.closed_at is null and i.claimed_by->>'kind' in ('user', 'person')
 			and ` + mixSharedTokenIssue},
 	"PUT /api/v1/me/threads/{id}/read": {hole: "id", what: "a thread a person is in", noRefusal: true,
-		held: `select t.thread_id::text, t.login, '', '' from public.user_threads t where t.dismissed_at is null`},
+		held: `select t.thread_id::text, t.login, '', '' from public.user_threads t where t.dismissed_at is null and ` + outsideProbeProjects("t.project_key")},
 	"POST /api/v1/me/inbox/dismiss": {owns: "threads", what: "an undismissed thread of a person", once: true, decode: decodeVersion,
-		held: `select t.thread_id::text, t.login, '', t.version::text from public.user_threads t where t.dismissed_at is null`},
+		held: `select t.thread_id::text, t.login, '', t.version::text from public.user_threads t where t.dismissed_at is null and ` + outsideProbeProjects("t.project_key")},
 	"PUT /api/v1/issues/{key}/plans/{id}": {hole: "id", what: "a plan of an open issue the shared token reads", next: nextPlan, decode: decodeAttributes,
 		held: mixWorkflowNodes(workflowstore.KindPlan, "")},
 	"PUT /api/v1/issues/{key}/steps/{id}": {hole: "id", what: "a step run of an open issue the shared token reads", next: nextStepRun, feeds: mixRatingRoute,
