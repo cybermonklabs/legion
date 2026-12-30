@@ -1079,6 +1079,7 @@ type campaignOutcome struct {
 	Named       string    `json:"named,omitempty"`
 	Provisional string    `json:"provisional,omitempty"`
 	Stopped     string    `json:"stopped,omitempty"`
+	Ended       string    `json:"ended,omitempty"`
 }
 
 type campaignDecision struct {
@@ -1115,7 +1116,7 @@ type campaignTools interface {
 	HarnessHelp(ctx context.Context, binary string) (string, error)
 	MergeBase(ctx context.Context, repo, commit string) (string, error)
 	ImageDigest(ctx context.Context, image, tag string) (string, error)
-	UnruledTables(ctx context.Context, dsnFile string) ([]string, error)
+	UnruledTables(ctx context.Context, dsnFile, repo, commit string) ([]string, error)
 	Catalog(ctx context.Context, clusterSh, namespace, image, out string) error
 	MeaningBounds(ctx context.Context, binary, repo, commit, out string, constants []string) (string, error)
 	ListInstances(ctx context.Context, project, prefix string) ([]json.RawMessage, error)
@@ -1807,7 +1808,7 @@ func (c *campaign) job(name string) *campaignJob {
 
 func (c *campaign) copies(ctx context.Context, d *campaignDump) error {
 	if d.RulesChecked == nil {
-		unruled, err := c.tools.UnruledTables(ctx, c.st.Config.RulesSeedDSNFile)
+		unruled, err := c.tools.UnruledTables(ctx, c.st.Config.RulesSeedDSNFile, c.st.Config.Repo, d.ServerCommit)
 		if err != nil {
 			return fmt.Errorf("check the migrated seed's copy rule coverage: %w", err)
 		}
@@ -10196,7 +10197,7 @@ func parseMeaningBounds(out string) ([]string, json.RawMessage, error) {
 	return bounds, record, nil
 }
 
-func (podCampaignTools) UnruledTables(ctx context.Context, dsnFile string) ([]string, error) {
+func (podCampaignTools) UnruledTables(ctx context.Context, dsnFile, repo, commit string) ([]string, error) {
 	b, err := os.ReadFile(dsnFile)
 	if err != nil {
 		return nil, err
