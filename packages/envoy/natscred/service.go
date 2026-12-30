@@ -87,6 +87,9 @@ type serviceCredential struct {
 	user   string
 	reader TokenReader
 	clock  clock.Clock
+	// life, renewBefore and cutoff stand in for the hub's login life, the renewal margin before it
+	// and the probe cutoff before it when set. This keeper does not read them yet.
+	life, renewBefore, cutoff time.Duration
 
 	mu        sync.Mutex
 	presented string

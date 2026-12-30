@@ -562,6 +562,77 @@ func TestRecordRevisionsScanAgainAfterAReconnectInPlace(t *testing.T) {
 	}
 }
 
+// A reconnect in place, as natscred's keeper makes to renew a login before the hub ends it, does
+// not have the watch read every record again: the watch it attaches with afterwards is handed no
+// record it read before the reconnect, and answers the same version, since no record changed.
+func TestRecordRevisionsReadNoRecordAgainAfterAReconnectInPlace(t *testing.T) {
+	t.Parallel()
+	url := testnats.URL(t)
+	conn := testnats.Connect(t, url)
+	bucket := ciBucketOn(t, conn)
+	var keys []string
+	for _, number := range []string{"42", "43", "44"} {
+		key := RevisionKey(recordRunsOwner, recordRunsRepo, number, recordRunsSHA)
+		if _, err := bucket.Put(key, []byte("{}")); err != nil {
+			t.Fatalf("put %s: %v", key, err)
+		}
+		keys = append(keys, key)
+	}
+	client := bustest.Client(t, url)
+	revisions := runRevisions(t, NewRecordRevisions(client, clock.Real()))
+	var attached uint64
+	before := testwait.Until(t, "the watch to attach", func() (string, bool) {
+		version, generation, watched := revisions.Revisions(keys)
+		attached = generation
+		return version, watched
+	})
+
+	reconnected := time.Now()
+	if err := client.Connection().ForceReconnect(); err != nil {
+		t.Fatalf("reconnect in place: %v", err)
+	}
+	var generation uint64
+	after := testwait.Until(t, "the watch to attach again after the reconnect", func() (string, bool) {
+		version, sampled, watched := revisions.Revisions(keys)
+		generation = sampled
+		return version, watched && sampled > attached
+	})
+	if after != before {
+		t.Fatalf("the watch attached again at generation %d with version %s; want %s, since no record changed", generation, after, before)
+	}
+	consumers := revisionConsumersSince(t, conn, reconnected)
+	if len(consumers) != 1 {
+		t.Fatalf("the bucket's stream holds %d metadata watches made after the reconnect; want the one the watch attached again with", len(consumers))
+	}
+	if handed := consumers[0].Delivered.Consumer; handed != 0 {
+		t.Fatalf("the watch that attached again after the reconnect was handed %d records, and the bucket holds %d; want none, since none was written while the watch was away", handed, len(keys))
+	}
+}
+
+// revisionConsumersSince lists the metadata-only watches of the CI bucket the server made after since.
+func revisionConsumersSince(t *testing.T, conn *natsgo.Conn, since time.Time) []*jetstream.ConsumerInfo {
+	t.Helper()
+	js, err := jetstream.New(conn)
+	if err != nil {
+		t.Fatalf("open JetStream: %v", err)
+	}
+	stream, err := js.Stream(testnats.Context(t), "KV_"+bus.CIStateBucket)
+	if err != nil {
+		t.Fatalf("open the CI bucket's stream: %v", err)
+	}
+	var made []*jetstream.ConsumerInfo
+	listed := stream.ListConsumers(testnats.Context(t))
+	for info := range listed.Info() {
+		if info.Config.HeadersOnly && info.Created.After(since) {
+			made = append(made, info)
+		}
+	}
+	if err := listed.Err(); err != nil {
+		t.Fatalf("list the CI bucket's consumers: %v", err)
+	}
+	return made
+}
+
 func runRevisions(t *testing.T, revisions *RecordRevisions) *RecordRevisions {
 	t.Helper()
 	ctx, stop := context.WithCancel(context.Background())

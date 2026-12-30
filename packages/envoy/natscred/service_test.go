@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -171,6 +172,55 @@ func TestServiceKeeperHoldsTheConnectionWhileTheAuthServiceIsDown(t *testing.T) 
 	require.EqualValues(t, 1, reconnected.Load(), "the keeper reconnected again")
 	require.Equal(t, 2, seen.count(later), "the later token was presented other than by the admitted probe and the reconnect")
 	require.Equal(t, 1, seen.count(first))
+}
+
+// The hub ends each login of a service at most natscred.LoginLife after it began, however long its
+// token lives, and NATS renews no login on a live connection. The keeper logs in again, on the same
+// token, before each login ends, so the hub ends none. Here the hub ends each login life after it
+// began and the token lives an hour.
+func TestAServiceKeeperLogsInAgainBeforeTheHubEndsItsLogin(t *testing.T) {
+	const life, renewBefore, cutoff, logins = 8 * time.Second, 4 * time.Second, time.Second, 3
+	seen := &presented{}
+	rig := startRig(t, "daemon/-/*="+daemonAccount, natscallout.Deps{ServiceToken: func(ctx context.Context, raw string) (identity.Caller, error) {
+		caller, err := seen.serviceToken(ctx, raw)
+		now := time.Now()
+		caller.IssuedAt, caller.Expiry = now, now.Add(life)
+		return caller, err
+	}})
+	file := filepath.Join(t.TempDir(), "token")
+	token := platformToken(daemonAccount, time.Now().Add(time.Hour))
+	require.NoError(t, os.WriteFile(file, []byte(token+"\n"), 0o600))
+	option, keeper := natscred.ServiceLivingOn(natscred.ServiceFile(file, "NATS_SERVICE_TOKEN_FILE"), life, renewBefore, cutoff)
+	var reconnected atomic.Int64
+	_, onReconnect := watchReconnects(&reconnected)
+	nc, err := nats.Connect(rig.url, option, nats.Name("daemon"), nats.Timeout(10*time.Second), onReconnect)
+	require.NoError(t, err, "the service's token was refused:\n%s", rig.log.String())
+	defer nc.Close()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	go keeper.Keep(ctx, nc)
+
+	ended := func() []string {
+		var names []string
+		for _, each := range connections(t, rig.server, "state=closed") {
+			if each.Reason == "Authentication Expired" {
+				names = append(names, each.Name)
+			}
+		}
+		return names
+	}
+	testwait.Until(t, fmt.Sprintf("the connection's %d logins after its first, or the hub's end of one", logins), func() (string, bool) {
+		return "", reconnected.Load() >= logins || len(ended()) > 0
+	})
+	require.Empty(t, ended(), "the hub ended these connections' logins before the keeper logged in again, after %d reconnects:\n%s", reconnected.Load(), rig.log.String())
+	probes := 0
+	for _, each := range connections(t, rig.server, "state=closed&auth=1") {
+		if each.Name == "daemon probe" && each.AuthorizedUser == "daemon/"+daemonAccount {
+			probes++
+		}
+	}
+	require.GreaterOrEqual(t, probes, logins, "the hub admitted %d probes before %d reconnects; want one before each", probes, logins)
+	require.GreaterOrEqual(t, seen.count(token), 1+2*logins, "the hub was presented the token %d times; want at the connect, and at a probe and a reconnect for each later login", seen.count(token))
 }
 
 func TestTheOperatorsRenewalIsDecidedAsTheOperator(t *testing.T) {
