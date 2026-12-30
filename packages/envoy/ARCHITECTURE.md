@@ -1741,6 +1741,13 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 - The answer to a registration and the next frame can tell a session of one gap, and the listener pairs the two to count one notice.
   Where the binding passes between processes of the machine in between, the pair can count as two notices, or the pairing can join notices that the session shows apart.
 
+- A session that registers again within the stream's age is delivered the messages again that counted as expired under `session_gone`.
+  Their receipts then count as receipts after a hand-over, not as `received`.
+
+- The server deletes a consumer at the consumer's inactive threshold and tells no listener, so nothing counts what that consumer still owed.
+
+- A gap shows neither an unframed message deleted inside the stream, nor a removal at the stream's start that moved the reported floor of a session that sends no resume point.
+
 - `envoy_session_delivery_owed_oldest_seconds` reads only messages that a running relay has sent and not seen completed.
   It leaves out a backlog that no relay has pulled, and messages whose relay has ended while no process holds the machine's binding, or after the session's record lapsed.
 
@@ -1828,6 +1835,18 @@ Some orders of three or more independent events can still send a message a secon
   The server answers from the time of its own start, so the relay takes the consumer that it keeps for another one: until its next start, a replacement can count under `other`, and unconfirmed messages can come again after a pause.
 
 With fresh names, a filter write or a read by the session can give up a replacement that another listener left open, and then a message that the consumer's old filter passed over is lost.
+
+With fixed names, a restart of the relay can still lose messages in four orders and repeat them in a fifth:
+
+- Another listener makes the consumer again from a later start between the restart's two updates of `AckWait`: the unconfirmed messages before that start are not delivered.
+
+- The consumer is gone at the first of these updates, another listener makes it again from a later start, and the restart fails before it deletes that one: the loss is the same.
+
+- The restart's delete gets no answer and is never made, while the session followed a new topic and another process's waiting pull request passed a message on it: that message is not delivered.
+
+- The restart saves a start and fails, and the stream is made again: a create from that start can skip the new stream's first messages.
+
+- The restart saves a start and fails, and the session goes on at another listener and comes back: a create from that start repeats messages that the session confirmed there.
 
 ### Refused registrations
 
