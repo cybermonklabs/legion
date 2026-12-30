@@ -51,6 +51,7 @@ var storeOperatorUsers = map[string]map[string]string{
 // firstKinds are the kinds that ParseKinds wants named before another may be.
 var firstKinds = map[string][]string{
 	"listener": {"session"}, "webhook-listener": {"session"}, "edge-listener": {"session"}, "dispatch": {"session"},
+	"topology": {"jsread"},
 }
 
 // changed are the kinds that words name, read as the auth service reads its setting.
