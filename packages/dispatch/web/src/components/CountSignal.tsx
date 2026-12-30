@@ -19,7 +19,6 @@ export interface CountSignalLine {
         readonly flag?: {
           readonly count: number;
           readonly tone: FlagTone;
-          readonly word: string;
           readonly words: string;
         };
         readonly unit?: string;
@@ -37,21 +36,17 @@ export function CountSignal({
     <span
       aria-hidden={signal === undefined ? true : undefined}
       className={`inline-block ${room} text-xs font-medium ${pageQuietText}`}
-      data-preset-signal={name}
+      data-signal={name}
       id={id}
     >
       {signal === undefined ? null : (
         <>
-          <span data-author-text="" data-preset-count={name}>
+          <span data-author-text="" data-signal-count={name}>
             {signal.count}
           </span>
           {signal.unit === undefined ? null : <span data-page-chrome=""> {signal.unit}</span>}
           {signal.flag === undefined ? null : (
-            <span
-              className={FLAG_TEXT[signal.flag.tone]}
-              data-page-chrome=""
-              data-preset-flag={signal.flag.word}
-            >
+            <span className={FLAG_TEXT[signal.flag.tone]} data-page-chrome="" data-signal-flag="">
               {" · "}
               <span data-author-text="">{signal.flag.count}</span> {signal.flag.words}
             </span>

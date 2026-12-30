@@ -50,6 +50,7 @@ import {
 import { setDefaultFont } from "./default-font";
 import { connectedDot, documentEditor, selectTextIn } from "./editor";
 import { modelRequests, releaseModelCalls, setModelRules } from "./fake-model-helpers";
+import { besideTouchTest, onHover, pressedOf44 } from "./mouse-beside-touch";
 import { sql } from "./psql";
 import { sqlLiteral } from "./seed";
 import { expect, type Locator, type Page, test } from "./test";
@@ -631,50 +632,50 @@ for (const pointer of ["mouse", "touch"] as const) {
   });
 }
 
-function pressesRoundTheBar(page: Page) {
+function pressesOutsideTheBar(page: Page): Promise<string[]> {
   return page.locator("[data-selection-bar]").evaluate((bar) => {
-    const box = bar.getBoundingClientRect();
-    return [...bar.querySelectorAll<HTMLElement>("[data-selection-action]")].map((action) => {
-      const { left, width } = action.getBoundingClientRect();
-      const takes = (y: number) =>
-        action.contains(document.elementFromPoint(left + width / 2, y)) ? 1 : 0;
-      let above = 0;
-      let below = 0;
-      for (let by = 1; by <= 12; by += 1) {
-        above += takes(box.top - by);
-        below += takes(box.bottom + by);
+    const { bottom, height, left, right, top } = bar.getBoundingClientRect();
+    const corner = height / 2;
+    const outside: string[] = [];
+    for (let x = left - 12.5; x < right + 13; x += 1) {
+      for (let y = top - 12.5; y < bottom + 13; y += 1) {
+        const across = Math.max(left + corner - x, x - right + corner, 0);
+        if (Math.hypot(across, y - top - corner) <= corner) continue;
+        const action = document.elementFromPoint(x, y)?.closest("[data-selection-action]");
+        if (action) outside.push(`${action.textContent} at ${x - left}, ${y - top}`);
       }
-      return {
-        action: action.dataset.selectionAction,
-        above,
-        below,
-        edges: [takes(box.top + 2), takes(box.bottom - 2)],
-      };
-    });
+    }
+    return outside;
   });
 }
 
 // SLOW(>=2s): a seed and a page.
-test("beside a touch screen the bar over words selected by mouse takes a press over its whole height and none outside it", async ({
-  browser,
-}) => {
-  await seedProject();
-  const seeded = await seedSurface("reading pane");
-  const alice = await asUser(browser, "alice", { hasTouch: true });
-  try {
-    const page = await alice.newPage();
-    const hand = await openSurface(page, "reading pane", seeded);
-    await hand.question.click();
-    await selectWords(hand.question, WORDS);
-    await expect(barActions(page)).toHaveText(["Quote replyq", "Defined"]);
-    expect(await pressesRoundTheBar(page)).toEqual([
-      { above: 0, action: "Quote reply", below: 0, edges: [1, 1] },
-      { above: 0, action: "Define", below: 0, edges: [1, 1] },
-    ]);
-  } finally {
-    await alice.close();
+besideTouchTest(
+  "beside a touch screen each button of the bar over words selected by mouse takes a press over 44 px of height, none outside the bar, and has its fill under the mouse",
+  async ({ baseURL, besideTouch }) => {
+    await seedProject();
+    const seeded = await seedSurface("reading pane");
+    const alice = await asUser(besideTouch, "alice", {
+      baseURL,
+      viewport: { height: 900, width: 1440 },
+    });
+    try {
+      const page = await alice.newPage();
+      const hand = await openSurface(page, "reading pane", seeded);
+      await selectWords(hand.question, WORDS);
+      await expect(barActions(page)).toHaveText(["Quote replyq", "Defined"]);
+      const read = [];
+      for (const button of await barActions(page).all()) {
+        read.push({ ...(await onHover(button)), pressed: await pressedOf44(button) });
+      }
+      const whole = { fills: true, pressed: 44, title: null };
+      expect(read).toEqual([whole, whole]);
+      expect(await pressesOutsideTheBar(page)).toEqual([]);
+    } finally {
+      await alice.close();
+    }
   }
-});
+);
 
 // SLOW(>=2s): a seed and a page.
 test("the bar over words selected by mouse stays on one row above them when the window gets narrower", async ({
@@ -688,14 +689,16 @@ test("the bar over words selected by mouse stays on one row above them when the 
     const hand = await openSurface(page, "reading pane", seeded);
     await selectWords(hand.question, WORDS);
     await expect(barActions(page)).toHaveText(["Quote replyq", "Defined"]);
-    const stands = () =>
-      page.locator("[data-selection-bar]").evaluate((bar) => {
+    const stands = async () => ({
+      ...(await page.locator("[data-selection-bar]").evaluate((bar) => {
         const { bottom, height } = bar.getBoundingClientRect();
         const line = window.getSelection()?.getRangeAt(0).getClientRects()[0];
         return { height, overTheWords: Math.round((line?.top ?? Number.NaN) - bottom) };
-      });
+      })),
+      overTheEdge: await overTheEdge(page),
+    });
     const before = await stands();
-    expect(before.overTheWords).toBe(4);
+    expect(before).toMatchObject({ overTheEdge: [], overTheWords: 4 });
     const box = await page.locator("[data-selection-bar]").boundingBox();
     if (box === null) throw new Error("the bar is not drawn");
     const width = Math.floor(box.x + box.width / 2);

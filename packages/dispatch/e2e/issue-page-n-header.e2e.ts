@@ -306,14 +306,11 @@ test("under a default font of 32 px the header draws each label it holds whole",
     await gotoIssue(page, `/issues/${seeded.key}`);
     await expectHeaderDrawn(page);
     await setDefaultFont(page, 32);
-    const drawn = await settledValue("the header's labels under a font of 32 px", () =>
-      labelsAgainstTheCount(page)
-    );
-    expect(drawn.cut, "the labels' box cuts a chip the line holds").toEqual([]);
-    expect(drawn.whole, "the line draws no label whole").toBeGreaterThan(0);
-    expect(drawn.whole + drawn.left, "the chips and the count make all the labels").toBe(
-      HEADER_LABELS.length
-    );
+    await expect
+      .poll(() => labelsAgainstTheCount(page), {
+        message: "the header's labels under a font of 32 px",
+      })
+      .toEqual({ cut: [], left: 14, whole: 6 });
   });
 });
 

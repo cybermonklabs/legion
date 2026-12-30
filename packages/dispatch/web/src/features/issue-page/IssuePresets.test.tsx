@@ -171,7 +171,7 @@ test("a press on a view control's count leaves the focus where it is, and moves 
   try {
     const row = screen.getByRole("button", { name: "a row of the outline" });
     row.focus();
-    const count = view.container.querySelector<HTMLElement>('[data-preset-count="spec"]');
+    const count = view.container.querySelector<HTMLElement>('[data-signal-count="spec"]');
     if (count === null) throw new Error("Spec draws no count");
     await user.pointer({ keys: "[MouseLeft>]", target: count });
     expect(document.activeElement, "the press's mousedown on the count took the focus").toBe(row);
@@ -354,7 +354,7 @@ test("with no signals the row of six draws every view's control with its name al
       ).toBeInTheDocument();
     }
     expect(
-      view.container.querySelector("[data-preset-count]"),
+      view.container.querySelector("[data-signal-count]"),
       "a control drew a count with no signals"
     ).toBeNull();
     expect(
@@ -388,7 +388,7 @@ test("with no signals the one control and its menu draw every view named alone, 
       ).toBeInTheDocument();
     }
     expect(
-      view.baseElement.querySelector("[data-preset-count]"),
+      view.baseElement.querySelector("[data-signal-count]"),
       "the one control or its menu drew a count with no signals"
     ).toBeNull();
     expect(
@@ -417,7 +417,7 @@ test("a failing check draws its flag as failed, and a decision to review draws i
     </MemoryRouter>
   );
   try {
-    const flags = [...view.container.querySelectorAll("[data-preset-flag]")];
+    const flags = [...view.container.querySelectorAll("[data-signal-flag]")];
     expect(flags.map((flag) => [flag.textContent, flag.className])).toEqual([
       [" · 2 failing", pageFailedText],
       [" · 1 to review", pageDecisionText],
@@ -431,7 +431,7 @@ test("a failing check draws its flag as failed, and a decision to review draws i
 function signalRoom(
   control: Element
 ): { readonly className: string; readonly hidden: string | null; readonly words: string } | null {
-  const room = control.querySelector("[data-preset-signal]");
+  const room = control.querySelector("[data-signal]");
   return room === null
     ? null
     : {
@@ -511,7 +511,7 @@ test.each([DESKTOP_WIDTH, PHONE_WIDTH])(
         ).toBe(classes.get(what));
         expect(room?.hidden, `${what}'s signal is hidden from assistive technology`).toBeNull();
         expect(
-          control.querySelector(`[data-preset-count="${preset}"]`)?.textContent,
+          control.querySelector(`[data-signal-count="${preset}"]`)?.textContent,
           `${what}'s room does not draw its count once the counts arrive`
         ).toBe(String(SIGNALS[preset].count));
       }
@@ -542,11 +542,11 @@ test.each([DESKTOP_WIDTH, PHONE_WIDTH])(
         ).toBeInTheDocument();
       }
       expect(
-        view.baseElement.querySelector('[data-preset-count="spec"]')?.textContent,
+        view.baseElement.querySelector('[data-signal-count="spec"]')?.textContent,
         "Spec did not draw its count"
       ).toBe(String(SIGNALS.spec.count));
       expect(
-        view.baseElement.querySelector('[data-preset-count="conversation"]'),
+        view.baseElement.querySelector('[data-signal-count="conversation"]'),
         "Conversation drew a count"
       ).toBeNull();
       expect(missingReferences(view.baseElement), "a control names a missing element").toEqual([]);
@@ -576,7 +576,7 @@ test("Dashboard is the first control, draws no count, and a press of it while it
       null
     );
     expect(
-      view.container.querySelector('[data-preset-count="dashboard"]'),
+      view.container.querySelector('[data-signal-count="dashboard"]'),
       "Dashboard drew a count"
     ).toBeNull();
     await user.click(dashboard);
