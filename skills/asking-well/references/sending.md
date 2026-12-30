@@ -6,6 +6,7 @@ Insert the block at the decision it concerns in a document that records it.
 Dispatch shows the block when the person selects the ask in their Inbox.
 Put the facts and item descriptions before the question, all in paragraphs inside the block.
 Use the final bullet list only for selectable options.
+Write each option as `- Label: consequence`.
 Omit that list when there are no options.
 Keep the parsed question and option labels and descriptions within 32,000 UTF-16 code units combined.
 

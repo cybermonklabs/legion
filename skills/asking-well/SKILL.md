@@ -31,6 +31,7 @@ Do not ask a person to approve a secrets-broker request, renew a broker grant or
 
 Apply `skill://plain-words` to the question, facts and choices.
 Replace terms the person may not know with plain words or define them in plain words on first use.
+Spell out what a referenced requirement calls for and what each unfamiliar part of the system does.
 
 - **Decision.** Ask for one decision or act.
   Before asking how to keep, route or repair an item, check whether an approved decision requires keeping it.
