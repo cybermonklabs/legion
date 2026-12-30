@@ -254,6 +254,13 @@ pub struct Way {
     end: PathBuf,
 }
 
+impl Way {
+    /// Where the path ends, without a link and without `..`.
+    pub fn end(&self) -> &Path {
+        &self.end
+    }
+}
+
 /// The path of a question, or of an output, with all that says what is there.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct At {
@@ -323,6 +330,15 @@ impl<'w> Ways<'w> {
         // A right is one of the path itself, however much is written below it.
         let has_below = !matches!(question, Question::File(_) | Question::Link(_) | Question::May(..));
         Some(At { path, has_below, way })
+    }
+
+    /// How the directory with this path leads elsewhere, which is as [`Path::components`] gives it. An output in it that is
+    /// there by its name lies where this ends ([`Ways::of_output`]).
+    pub fn of_dir(&mut self, dir: &Path) -> Option<Rc<Way>> {
+        let (paths, dirs) = self.world.followed.get();
+        self.world.followed.set((paths + 1, dirs));
+        self.left = LINKS;
+        self.dir(dir)
     }
 
     /// Where the output at this path is. An output that is a link is that link: two of them can lead to one file, which

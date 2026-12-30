@@ -577,7 +577,8 @@ impl Store {
         self.all(unit).get(LOOKED_AT..).unwrap_or_default()
     }
 
-    fn all(&self, unit: &str) -> &[Rc<Record>] {
+    /// Every record of a unit that a decision can use, the newest first.
+    pub(crate) fn all(&self, unit: &str) -> &[Rc<Record>] {
         self.records.get(unit).map_or(&[], Vec::as_slice)
     }
 
