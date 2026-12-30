@@ -569,7 +569,7 @@ type TaskScopeEndReader interface {
 
 type NativeTaskScopeEndReader interface {
 	NativeIssuePod(context.Context, string) (string, error)
-	NativeTaskScopeEnd(context.Context, Locator, uint64) (bool, error)
+	NativeTaskScopeEnd(context.Context, Locator, uint64, *time.Time) (bool, error)
 }
 
 type TaskScopeStopper interface {

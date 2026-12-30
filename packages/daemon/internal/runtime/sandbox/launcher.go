@@ -224,7 +224,7 @@ func (d *launchers) state(token claim.Token, podUID string) (shimwire.LauncherSt
 	return session.state, true
 }
 
-func (d *launchers) nativeScopeEnded(token claim.Token, podUID string, generation uint64) bool {
+func (d *launchers) nativeScopeEnded(token claim.Token, podUID string, generation uint64, restarted bool) bool {
 	session := d.forPod(token, podUID)
 	if session == nil {
 		return false
@@ -235,8 +235,21 @@ func (d *launchers) nativeScopeEnded(token claim.Token, podUID string, generatio
 	// namespace cleanup. Ordinary stop replies also update the process cache.
 	// Only the launcher's own drained state proves the native generation ended.
 	state := session.reported
-	return !session.closed && session.state.Child == nil && state.Child == nil &&
-		state.LastExit != nil && state.LastExit.Generation == generation
+	if session.closed || session.state.Child != nil || state.Child != nil {
+		return false
+	}
+	if state.LastExit != nil {
+		return state.LastExit.Generation == generation
+	}
+	if !restarted || session.state.LastExit != nil {
+		return false
+	}
+	select {
+	case <-session.ready:
+		return true
+	default:
+		return false
+	}
 }
 
 func (d *launchers) resumesBySession(token claim.Token, podUID string) bool {

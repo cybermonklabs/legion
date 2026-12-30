@@ -1,12 +1,14 @@
 package daemon
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -23,6 +25,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -332,6 +335,106 @@ func TestIssueSuspensionKeepsThePodOfARunningNativeProcess(t *testing.T) {
 		t.Fatalf("the current Pod must remain running while the process does: Pod %q, mode %q, wait %q, error %v",
 			probe.api.podUIDOf(suspensionProbeName), probe.api.mode(suspensionProbeName), reason, err)
 	}
+}
+
+func TestIssueSuspensionFinishesAfterTheRolesContainerRestarts(t *testing.T) {
+	probe := newIssueSuspensionProbe(t, false, false, false)
+	ctx := t.Context()
+	const worker = claim.Token("legion-legion-legion-209-implementer")
+	const launcherToken = "fixture-restarted-launcher"
+	started := probe.now.Add(-time.Minute).Truncate(time.Second)
+	if _, err := probe.st.Pool().Exec(ctx, `insert into processed_events (source, event_id, processed_at)
+		values ($1, $2, $3)`, terminalSource, launchEventID(worker, 1), started); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := probe.st.Pool().Exec(ctx, `update issues set status = 'backlog' where key = $1`, custodyTestIssue); err != nil {
+		t.Fatal(err)
+	}
+	probe.snapshot.snapshot.Status = "backlog"
+	secret := suspensionProbeName + "-implementer-boot"
+	probe.api.mu.Lock()
+	probe.api.putLocked("secrets", secret, map[string]any{
+		"apiVersion": "v1", "kind": "Secret",
+		"metadata": map[string]any{"name": secret, "namespace": "legion",
+			"annotations":     map[string]any{"legion.dev/issue": custodyTestIssue, "legion.dev/launcher-pod-uid": probe.pod},
+			"ownerReferences": []any{map[string]any{"apiVersion": "agents.x-k8s.io/v1beta1", "kind": "Sandbox", "name": suspensionProbeName, "uid": suspensionProbeOriginal}}},
+		"data": map[string]any{"LAUNCHER_TOKEN": []byte(launcherToken)},
+	})
+	probe.api.mu.Unlock()
+	restart := func(at time.Time, count int, id string) {
+		t.Helper()
+		probe.api.mu.Lock()
+		pod := kubeClone(probe.api.objects["pods"][suspensionProbeName])
+		pod["status"] = map[string]any{"phase": "Running", "containerStatuses": []any{map[string]any{
+			"name": runtime.IssuePodContainer, "image": "fixture", "restartCount": count,
+			"state": map[string]any{"running": map[string]any{"startedAt": at.Format(time.RFC3339)}},
+			"lastState": map[string]any{"terminated": map[string]any{
+				"exitCode": 128, "reason": "OOMKilled", "finishedAt": at.Add(-time.Second).Format(time.RFC3339),
+			}},
+		}}}
+		probe.api.putLocked("pods", suspensionProbeName, pod)
+		probe.api.mu.Unlock()
+		hello := shimwire.LauncherHello{Role: "implementer", Sandbox: suspensionProbeName,
+			PodUID: probe.pod, LauncherID: id, Token: launcherToken}
+		handler, _, declined := probe.rt.LauncherResolver()(hello)
+		if declined != "" {
+			t.Fatalf("the launcher %s was refused: %s", id, declined)
+		}
+		server, peer := net.Pipe()
+		t.Cleanup(func() { _ = server.Close(); _ = peer.Close() })
+		go handler.ServeLauncher(server, bufio.NewReader(server), shimwire.NewWriter(server))
+		writer := shimwire.NewWriter(peer)
+		for range 2 {
+			if err := writer.WriteFrame(shimwire.LauncherState{}); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	try := func(wantAttempts int) bool {
+		t.Helper()
+		if err := probe.runner.RunOnce(ctx); err != nil {
+			t.Fatal(err)
+		}
+		var attempts int
+		var nextAt time.Time
+		var reason string
+		err := probe.st.Pool().QueryRow(ctx, "select attempts, next_at, last_error from outbox where id = $1", probe.row).
+			Scan(&attempts, &nextAt, &reason)
+		if errors.Is(err, pgx.ErrNoRows) {
+			if len(probe.finished) != 1 || probe.finished[0].ID != probe.row ||
+				probe.api.podUIDOf(suspensionProbeName) != "" || probe.api.mode(suspensionProbeName) != "deleted" {
+				t.Fatalf("suspension %d vanished without acknowledging its row and removing its Pod and Sandbox", probe.row)
+			}
+			t.Logf("suspension %d removed the Pod and acknowledged on attempt %d", probe.row, wantAttempts)
+			return true
+		}
+		if err != nil || attempts != wantAttempts || !nextAt.After(probe.now) ||
+			!strings.Contains(reason, "waits for native task scope") || probe.api.podUIDOf(suspensionProbeName) != probe.pod ||
+			probe.api.mode(suspensionProbeName) != "Running" {
+			t.Fatalf("suspension %d after attempt %d: attempts=%d next=%v wait=%q Pod=%q Sandbox=%s error=%v",
+				probe.row, wantAttempts, attempts, nextAt, reason, probe.api.podUIDOf(suspensionProbeName),
+				probe.api.mode(suspensionProbeName), err)
+		}
+		t.Logf("suspension %d still pending after attempt %d on Pod %s: %s", probe.row, attempts, probe.pod, reason)
+		probe.now = nextAt.Add(time.Second)
+		return false
+	}
+
+	restart(started.Add(-time.Minute), 1, "launcher-before-task-launch")
+	probe.enqueue(t, record.IssueSuspend{Tree: custodyTestIssue, Generation: 1, TreeGeneration: 1})
+	if try(1) {
+		t.Fatal("a restart before this task launch must not establish the end of its scope")
+	}
+	restart(started.Add(30*time.Second), 2, "launcher-after-task-launch")
+	for attempt := 2; attempt <= 4; attempt++ {
+		if try(attempt) {
+			if attempt != 2 {
+				t.Fatalf("the suspension retried after the restart proof was available for attempt 2, settled at %d", attempt)
+			}
+			return
+		}
+	}
+	t.Fatal("suspension retried three more times after the roles container restarted and reported empty launcher state")
 }
 
 type issueSuspensionProbe struct {

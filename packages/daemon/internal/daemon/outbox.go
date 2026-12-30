@@ -3888,7 +3888,7 @@ func (r *outbox) checkNativeTaskScopes(ctx context.Context, reader runtime.Nativ
 		return nil, nil
 	}
 	census, ok := r.trees.(interface {
-		NativeIssueTaskScopes(context.Context, string, string) ([]store.SavedTaskLaunch, error)
+		NativeIssueTaskScopes(context.Context, string, string) ([]store.NativeTaskScope, error)
 	})
 	if !ok {
 		return nil, errors.New("issue suspension cannot read its native task launches")
@@ -3912,7 +3912,7 @@ func (r *outbox) checkNativeTaskScopes(ctx context.Context, reader runtime.Nativ
 		if loc.Sandbox.PodUID != pod {
 			continue
 		}
-		ended, err := reader.NativeTaskScopeEnd(ctx, *launch.ProcessLocator, launch.ProcessGeneration)
+		ended, err := reader.NativeTaskScopeEnd(ctx, *loc, launch.ProcessGeneration, launch.LaunchRecordedAt)
 		if errors.Is(err, runtime.ErrPodGone) {
 			return nil, errIssueSuspensionSuperseded
 		}

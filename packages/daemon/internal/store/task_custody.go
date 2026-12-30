@@ -430,13 +430,28 @@ func (s *Store) ActiveTaskLaunches(ctx context.Context, issue string) ([]SavedTa
 	return taskLaunchList(ctx, s.pool, `where l.issue = $1 and l.ended_at is null`, issue)
 }
 
+type NativeTaskScope struct {
+	Claim             claim.Token
+	ProcessGeneration uint64
+	ProcessLocator    *runtime.Locator
+	LaunchRecordedAt  *time.Time
+}
+
 // NativeIssueTaskScopes includes ended launches. A stopped process can still
 // have descendants in its issue's Sandbox.
-func (s *Store) NativeIssueTaskScopes(ctx context.Context, project, issue string) ([]SavedTaskLaunch, error) {
-	return taskLaunchList(ctx, s.pool, `join task_issue_custody t on t.team_run = l.team_run and t.issue = l.issue
-		join claims c on c.token = l.claim_token and c.issue = l.issue and c.generation = l.process_generation
-		where c.project = $1 and l.issue = $2 and l.process_locator->>'runtime' = 'sandbox'
-		order by l.claim_token, l.launch`, project, issue)
+func (s *Store) NativeIssueTaskScopes(ctx context.Context, project, issue string) ([]NativeTaskScope, error) {
+	return ReadOnly(ctx, s.pool, "read native issue task scopes", func(ctx context.Context, tx pgx.Tx) ([]NativeTaskScope, error) {
+		rows, err := tx.Query(ctx, `select l.claim_token, l.process_generation, l.process_locator, e.processed_at
+			from task_agent_launches l join task_issue_custody t on t.team_run = l.team_run and t.issue = l.issue
+			join claims c on c.token = l.claim_token and c.issue = l.issue and c.generation = l.process_generation
+			left join processed_events e on e.source = 'supervise' and e.event_id = 'launch-started:' || l.claim_token || ':' || l.process_generation::text
+			where c.project = $1 and l.issue = $2 and l.process_locator->>'runtime' = 'sandbox'
+			order by l.claim_token, l.launch`, project, issue)
+		if err != nil {
+			return nil, err
+		}
+		return pgx.CollectRows(rows, pgx.RowToStructByPos[NativeTaskScope])
+	})
 }
 
 const releasedTaskGrant = `exists (select 1 from task_outside_grants g where g.team_run = l.team_run and g.issue = l.issue

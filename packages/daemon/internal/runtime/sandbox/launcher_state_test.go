@@ -115,16 +115,16 @@ func TestArchitectCleanupRetriesPastCachedStopRefusals(t *testing.T) {
 	if !connected || state.Child != nil || state.LastExit == nil || state.LastExit.Generation != 7 {
 		t.Fatalf("launcher state after the confirmed stop = %+v, connected %t", state, connected)
 	}
-	if r.launchers.nativeScopeEnded(rootToken, "pod", 7) {
+	if r.launchers.nativeScopeEnded(rootToken, "pod", 7, false) {
 		t.Fatal("the successful stop reply was mistaken for a native scope observation")
 	}
 	if err := writer.WriteFrame(shimwire.LauncherState{LastExit: &shimwire.LauncherExit{Generation: 7}}); err != nil {
 		t.Fatal(err)
 	}
 	testwait.Eventually(t, "the launcher reports generation 7 drained", func() bool {
-		return r.launchers.nativeScopeEnded(rootToken, "pod", 7)
+		return r.launchers.nativeScopeEnded(rootToken, "pod", 7, false)
 	})
-	if r.launchers.nativeScopeEnded(rootToken, "replacement", 7) || r.launchers.nativeScopeEnded(rootToken, "pod", 8) {
+	if r.launchers.nativeScopeEnded(rootToken, "replacement", 7, false) || r.launchers.nativeScopeEnded(rootToken, "pod", 8, false) {
 		t.Fatal("the launcher reported a drain for another pod or generation")
 	}
 }

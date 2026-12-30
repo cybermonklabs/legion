@@ -546,7 +546,7 @@ func suspendAfterNativeProcessEnd(t *testing.T, r *issueRig, st *store.Store, la
 		t.Fatal(err)
 	}
 	testwait.Eventually(t, "the launcher reports the exact native generation drained", func() bool {
-		ended, err := rt.NativeTaskScopeEnd(ctx, loc, c.Generation)
+		ended, err := rt.NativeTaskScopeEnd(ctx, loc, c.Generation, nil)
 		return err == nil && ended
 	})
 	if err := runner.suspendIssue(ctx, row, value); err != nil {
