@@ -382,7 +382,53 @@ if [[ $part =~ ^(all|reservation)$ ]]; then
   echo 'PASS: only a 403 with two complete, different workflow trees defers a reservation'
 fi
 
+envoy_infra_planner() (
+  cd "$work"
+  fixture=$work/envoy-infra-planner
+  mkdir -p "$fixture"/{bin,.github/scripts,packages/infra,packages/shared}
+  cp "$script_dir/../envoy-infra-targets.json" "$fixture/.github/"
+  cd "$fixture"
+  touch packages/infra/go.sum go.work.sum
+  cat > bin/go <<'SH'
+#!/usr/bin/env bash
+set -euo pipefail
+[[ $1 == -C && $2 == packages/infra ]]
+case "$3 $4" in
+  'list -deps') printf '%s\n' "$PWD/packages/infra/cmd/provider" "$PWD/packages/shared/lib" ;;
+  'list -m') printf '%s\n' "$PWD/packages/infra/go.mod" "$PWD/packages/shared/go.mod" ;;
+  'env GOWORK') printf '%s\n' "$PWD/go.work" ;;
+  *) exit 2 ;;
+esac
+SH
+  cat > .github/scripts/release-plan.sh <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$@"
+SH
+  chmod +x bin/go .github/scripts/release-plan.sh
+  export PATH="$fixture/bin:$PATH" LC_ALL=C
+  notes=$work/notes
+  plan() {
+    bash "$script_dir/release-plan-envoy-infra.sh" envoy-infra-v packages/infra "$notes"
+  }
+  plan > actual 2> diagnostics
+  diff -u <(printf '%s\n' envoy-infra-v packages/infra "$notes" \
+    --patch-path scripts/go-third-party-notices.sh --patch-path tools/pinned/go-licenses/go.mod \
+    --patch-path tools/pinned/go-licenses/go.sum --patch-path .github/envoy-infra-targets.json \
+    --patch-path packages/infra/aws-provider/pins.json -- \
+    .github/envoy-infra-targets.json go.work go.work.sum packages/infra/aws-provider/pins.json \
+    packages/infra/cmd/provider/ packages/infra/go.mod packages/infra/go.sum \
+    packages/shared/go.mod packages/shared/lib/ scripts/go-third-party-notices.sh \
+    tools/pinned/go-licenses/go.mod tools/pinned/go-licenses/go.sum) actual
+  printf '%s\n' '{"envoy-infra":[]}' > .github/envoy-infra-targets.json
+  status=0
+  plan > actual 2> diagnostics || status=$?
+  [ "$status" -eq 1 ]
+  [ "$(<actual)" = '::error::.github/envoy-infra-targets.json lists no envoy-infra target' ]
+  echo 'PASS: Envoy Infra plans from unique workspace paths and refuses an empty target list'
+)
+
 if [[ $part =~ ^(all|publication)$ ]]; then
+  envoy_infra_planner
   main_at "$drifted"
   STATE=missing publish_npm
   succeeded

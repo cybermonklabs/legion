@@ -98,14 +98,17 @@ inventory=.github/release-version-args.json
 args_filter=.github/scripts/release-version-args.jq
 extra_config=packages/unlisted/.changie.yaml
 mkdir -p .github/scripts .github/workflows "${extra_config%/*}"
-cp "${release_push%/*}/"{changelog-families.jq,release-version-args.jq,release-create.sh,release-plan-publications.sh,release-reserve-plan.sh,release-plan-envoy-infra.sh,release-push.sh} .github/scripts/
-cp "${release_push%/*}/../"{envoy-infra-targets.json,go-release-targets.json} .github/
+source_root=${release_push%/*}/../..
+guard_list=$(python3 -B "${release_push%/*}/changelog_publication.py" --print-inputs)
+[ -n "$guard_list" ] || { echo 'FAIL: the guard printed no inputs' >&2; exit 1; }
+while IFS= read -r path; do
+  [ "$path" = "$inventory" ] && continue
+  mkdir -p "$(dirname -- "$path")"
+  cp "$source_root/$path" "$path"
+done <<<"$guard_list"
 registry=${release_push%/*}/../release-version-args.json
 package_file=${release_push%/*}/../changelog-packages
 workflow=.github/workflows/dispatch-grant-backfill.yaml
-for file in dispatch-grant-backfill.yaml release.yaml worker-image.yaml release-envoy-listener.yaml release-envoy-infra.yaml; do
-  cp "${release_push%/*}/../workflows/$file" ".github/workflows/$file"
-done
 config_blob=$(git hash-object -w --stdin <<'EOF'
 changesDir: .changes
 unreleasedDir: unreleased
@@ -174,6 +177,11 @@ cp "$inventory" "$inventory.with-extra"
 jq 'del(.extra)' "$inventory.with-extra" > "$inventory"
 cp "$package_file" .github/changelog-packages
 at_head "$daemon" "${listed[0]}/.changie.yaml"
+mv scripts/daemon-contract-order.sh scripts/daemon-contract-order.sh.aside
+fold_orphans
+check 'a guard input missing from the checkout is refused by name' \
+  "$([ "$rc" = 1 ] && names scripts/daemon-contract-order.sh 'is missing' && echo true)"
+mv scripts/daemon-contract-order.sh.aside scripts/daemon-contract-order.sh
 fold_orphans
 check 'a published package with no tracked fragments needs no tracked config' "$([ "$rc|$out" = '0|' ] && echo true)"
 mv "$inventory.with-extra" "$inventory"
@@ -276,8 +284,8 @@ cp "$reserve" "$reserve.original"
 sed '/reservation=.* --reserve "\$tag"/s/^\( *\)\(.*\)$/\1if [ "$family" = pi_envoy ]; then reservation=state=reserved; else \2; fi/' \
   "$reserve.original" > "$reserve"
 fold_orphans
-check 'the full early guard detects an omitted reservation with unchanged state' \
-  "$([ "$rc" = 1 ] && names 'release family pi_envoy needs one reservation from the plan' && echo true)"
+check 'the full early guard refuses a changed reservation helper before it runs' \
+  "$([ "$rc" = 1 ] && names .github/scripts/release-reserve-plan.sh dispatch-grant-backfill.yaml:reserve_releases:reserve && ! names 'needs one reservation from the plan' && echo true)"
 mv "$reserve.original" "$reserve"
 
 cp "$workflow" "$workflow.original"

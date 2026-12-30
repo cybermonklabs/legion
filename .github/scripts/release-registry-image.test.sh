@@ -347,8 +347,16 @@ grep -qx 'signed=false' <<< "$result"
 : > "$work/index-writes.legs"
 if publish_index unsigned "$expected"; then exit 1; fi
 [ ! -s "$work/index-writes" ] && [ ! -s "$work/index-writes.legs" ]
-result=$(publish_index signed "$expected")
+mkdir "$work/control"
+cp -p "$root/"{release-publish-index.sh,release-registry-image.sh} "$work/control/"
+sed -i "21c\\    printf 'signed=true\\\\n'" "$work/control/release-registry-image.sh"
+result=$(root="$work/control" publish_index signed "$expected")
 grep -qx 'signed=true' <<< "$result"
+[ "$result" != "$(printf 'digest=%s\nsigned=true\n' "$expected")" ]
+[ ! -s "$work/index-writes" ] && [ ! -s "$work/index-writes.legs" ]
+result=$(publish_index signed "$expected")
+[ "$result" = "$(printf 'digest=%s\nsigned=true\n' "$expected")" ]
+[ ! -s "$work/index-writes" ] && [ ! -s "$work/index-writes.legs" ]
 echo 'PASS: adding a new index writes only its digest; an unsigned commit tag is refused'
 : > "$work/index-writes"
 : > "$work/index-writes.legs"

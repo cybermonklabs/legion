@@ -4,6 +4,14 @@ load(":oci.bzl", "distribution_image")
 
 distribution_image()
 
+exports_files(
+    [
+        "archive.sh",
+        "inventory.py",
+    ],
+    visibility = ["//:__pkg__"],
+)
+
 harness_test(
     name = "inventory_test",
     size = "small",

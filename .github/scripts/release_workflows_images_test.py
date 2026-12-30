@@ -3,9 +3,12 @@ import copy
 import hashlib
 import json
 import os
+import shutil
 import subprocess
 import tarfile
 from unittest.mock import patch
+
+import yaml
 
 from release_workflows_test import (
     CLAUDE_GROUPS,
@@ -16,6 +19,7 @@ from release_workflows_test import (
     LISTENER_IMAGE,
     PLUGIN_GROUPS,
     PRIVATE_NAME_TERM,
+    SCRIPTS,
     WORKER_IMAGE,
     WORKFLOWS,
     ReleaseWorkflowTestCase,
@@ -123,6 +127,154 @@ class ReleaseWorkflowImagesTest(ReleaseWorkflowTestCase):
 
     def test_worker_notices_use_only_the_verified_bazel(self):
         check_worker_notice_bazel(WORKFLOWS, self.work)
+
+    def test_worker_image_writes_every_output_on_push_and_dispatch(self):
+        workflow = load_workflow("release.yaml")
+        revision = "ac" * 20
+        planned = json.dumps({
+            "legion": {"version": "11.2.3"},
+            "pi_envoy": {"resolved_version": "33.4.5"},
+            "pi_legion": {"resolved_version": "44.5.6"},
+            "legion_embed_ready": True,
+        })
+        source = self.work / ".release-source"
+        scripts = source / ".github/scripts"
+        scripts.mkdir(parents=True)
+        shutil.copy(SCRIPTS / "repo-paths.sh", scripts)
+        (source / ".omp-pin").write_text("example/omp@2.0.1\n")
+        output = self.work / "image-outputs"
+
+        def observe(event, omit_push_plugin=False):
+            job_id = "worker_image" if event == "push" else "worker_image_test"
+            job = workflow["jobs"][job_id]
+            fixtures = {"version": {"version": ""}, "plugins": {"pi_envoy": "55.6.7", "pi_legion": "66.7.8"}}
+            context = {
+                "github": {"event_name": event, "workflow_sha": revision, "ref": "refs/heads/main"},
+                "needs": {
+                    "image_source": {"result": "success", "outputs": {"commit": revision}},
+                    "plan_and_reserve": {"result": "success", "outputs": {"plan": planned, "legion_state": "reserved"}},
+                },
+                "env": {},
+                "steps": {},
+            }
+            for mapping in (workflow.get("env", {}), job["env"]):
+                context["env"].update({key: string(rendered(value, context)) for key, value in mapping.items()})
+            for step in job["steps"]:
+                step_id = step.get("id")
+                if step_id in fixtures:
+                    reached = truthy(eval_expr(step["if"], context)[1])
+                    self.assertEqual(reached, event == "workflow_dispatch", (event, step_id))
+                    context["steps"][step_id] = {"outputs": fixtures[step_id] if reached else {}}
+                if step_id == "image":
+                    break
+            else:
+                self.fail(f"{job_id} has no image writer")
+            self.assertEqual(set(context["steps"]), set(fixtures))
+            values = dict(step["env"])
+            if omit_push_plugin:
+                values["PI_LEGION"] = "${{ steps.plugins.outputs.pi_legion }}"
+            environment = {key: string(rendered(value, context)) for key, value in values.items()}
+            output.unlink(missing_ok=True)
+            subprocess.run(["bash", "-e", "-c", step["run"]], cwd=source, check=True, env={
+                "PATH": os.environ["PATH"],
+                **environment,
+                "RELEASE_SHA": context["env"]["RELEASE_SHA"],
+                "GITHUB_REPOSITORY": "example/project",
+                "GITHUB_OUTPUT": str(output),
+            })
+            pairs = [line.split("=", 1) for line in output.read_text().splitlines()]
+            self.assertEqual(len(pairs), 5)
+            return dict(pairs)
+
+        self.assertEqual(observe("push", omit_push_plugin=True), {
+            "omp_version": "2.0.1", "name": "ghcr.io/example/project-worker", "label": "11.2.3",
+            "pi_legion": "", "pi_envoy": "33.4.5",
+        })
+        self.assertEqual(observe("push"), {
+            "omp_version": "2.0.1", "name": "ghcr.io/example/project-worker", "label": "11.2.3",
+            "pi_legion": "44.5.6", "pi_envoy": "33.4.5",
+        })
+        self.assertEqual(observe("workflow_dispatch"), {
+            "omp_version": "2.0.1", "name": "ghcr.io/example/project-worker", "label": "sha-acacacacacac",
+            "pi_legion": "66.7.8", "pi_envoy": "55.6.7",
+        })
+
+    def test_notice_cache_states_drive_the_save_step(self):
+        action = yaml.safe_load((SCRIPTS.parent / "actions/worker-notice-sources/action.yml").read_text())
+        [save] = [step for step in action["runs"]["steps"] if step.get("uses", "").startswith("actions/cache/save@")]
+        workflow = load_workflow("release.yaml")
+        contexts = {}
+        for job_id, step_id, event in (
+            ("worker_image", "worker_notices", "push"),
+            ("worker_image_test", "worker_notices", "workflow_dispatch"),
+            ("dist_build", "notices", "push"),
+        ):
+            [call] = [step for step in workflow["jobs"][job_id]["steps"] if step.get("id") == step_id]
+            supplied = call.get("with", {}).get("save-repository-cache", action["inputs"]["save-repository-cache"]["default"])
+            contexts[job_id] = event, supplied
+
+        states = {
+            "exact_hit": ("staged", "true", "primary", "primary", True, "refs/heads/main"),
+            "prefix_hit": ("staged", "false", "primary", "prefix", True, "refs/heads/main"),
+            "valid_miss": ("staged", "", "primary", "", True, "refs/heads/main"),
+            "feature_unavailable": ("staged", "false", "", "", False, "refs/heads/main"),
+            "invalid_event": ("staged", "", "", "", True, None),
+            "not_invoked": ("inline", "", "", "", True, "refs/heads/main"),
+        }
+        expected = {
+            "exact_hit": ((False, "primary", "skipped"), (False, "primary", "skipped"), (False, "primary", "skipped")),
+            "prefix_hit": ((True, "primary", "attempted"), (False, "primary", "skipped"), (False, "primary", "skipped")),
+            "valid_miss": ((True, "primary", "attempted"), (False, "primary", "skipped"), (False, "primary", "skipped")),
+            "feature_unavailable": ((True, "", "returns"), (False, "", "skipped"), (False, "", "skipped")),
+            "invalid_event": ((False, "", "skipped"), (False, "", "skipped"), (False, "", "skipped")),
+            "not_invoked": ((False, "", "skipped"), (False, "", "skipped"), (False, "", "skipped")),
+        }
+
+        def outcome(invoked, key, available):
+            # saveImpl.ts:22-24 checks availability before saveCache:65-70.
+            # Lines 72-74 distinguish an attempt from a successful upload.
+            if not invoked:
+                return "skipped"
+            return "attempted" if available and key else "returns"
+
+        def observe(condition, key_expr):
+            cells = {}
+            for state, (mode, hit, primary, matched, available, ref) in states.items():
+                cells[state] = []
+                for event, supplied in contexts.values():
+                    context = {
+                        "github": {"event_name": event, **({"ref": ref} if ref else {})},
+                        "inputs": {"save-repository-cache": supplied},
+                        "steps": {
+                            "recipe": {"outputs": {"mode": mode}},
+                            "notice-cache": {"outputs": {
+                                "cache-hit": hit, "cache-primary-key": primary, "cache-matched-key": matched,
+                            }},
+                        },
+                    }
+                    invoked = truthy(eval_expr(condition, context)[1])
+                    key = string(rendered(key_expr, context))
+                    cells[state].append((invoked, key, outcome(invoked, key, available)))
+            return {state: tuple(row) for state, row in cells.items()}
+
+        def changed(cells, field):
+            return {
+                (state, job)
+                for state, row in cells.items()
+                for job, actual, wanted in zip(contexts, row, expected[state], strict=True)
+                if actual[field] != wanted[field]
+            }
+
+        condition, key_expr = save["if"], save["with"]["key"]
+        hit_mutant = observe(condition.replace("cache-hit != 'true'", "cache-hit == 'true'"), key_expr)
+        self.assertEqual(changed(hit_mutant, 0), {
+            (state, "worker_image") for state in ("exact_hit", "prefix_hit", "valid_miss", "feature_unavailable")
+        })
+        key_mutant = observe(condition, key_expr.replace("cache-primary-key", "cache-matched-key"))
+        self.assertEqual(changed(key_mutant, 1), {
+            (state, job) for state in ("prefix_hit", "valid_miss") for job in contexts
+        })
+        self.assertEqual(observe(condition, key_expr), expected)
 
     def test_listener_smoke_checks_the_selected_revision(self):
         check_listener_smoke_source(WORKFLOWS, self.work)
