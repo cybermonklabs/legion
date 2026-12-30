@@ -17,6 +17,7 @@ import { StateMark, SUBAGENT_LOOKS, useNow } from "./ActivityLists";
 import { keepMessage } from "./AgentRuntimeThread";
 import { AgentTranscript, ThreadTakesReplies } from "./AgentThread";
 import { ranWords } from "./activity";
+import { AgentImagesSession, type PictureSession } from "./agent-images-part";
 import { toThreadMessages } from "./conversation";
 import { dispatchMetadata, messageKey } from "./dispatch-marks";
 import type { LineHold } from "./use-live-follow";
@@ -32,7 +33,7 @@ function emptyWords(read: SubagentRead, ended: boolean): string {
   if (read !== "read") return READ_WORDS[read];
   return ended
     ? "No transcript is recorded."
-    : "No transcript is recorded yet. Its turns show here as it writes them.";
+    : "No transcript is recorded yet. Its turns show here once it has some.";
 }
 
 function noPlace(): void {}
@@ -98,6 +99,10 @@ export function SubagentTranscript({
     onNew: noSend,
   });
   const contentIds = useMemo(() => messages.map(messageKey), [messages]);
+  const pictureSession = useMemo<PictureSession>(
+    () => ({ replays: transcript.replaced, sessionId }),
+    [sessionId, transcript.replaced]
+  );
   const { historyMessages } = transcript.conversation;
   const failed = transcript.read === "failed" || transcript.read === "no-answer";
   return (
@@ -141,22 +146,24 @@ export function SubagentTranscript({
       <ThreadTakesReplies.Provider value={false}>
         <AssistantRuntimeProvider runtime={runtime}>
           <ThreadPrimitive.Root className="flex min-h-0 flex-1 flex-col">
-            <AgentTranscript
-              contentIds={contentIds}
-              earlierIds={historyMessages}
-              earlierTurns={transcript.earlierTurns}
-              empty={emptyWords(transcript.read, ended || !listed)}
-              front={front}
-              historyPages={transcript.pages}
-              lineHold={lineHold}
-              initialPlace={null}
-              notice={undefined}
-              onPlace={noPlace}
-              ownSendCount={0}
-              replayCount={transcript.replaced}
-              resetKey={transcriptCursor}
-              testId="agent-subagent-thread"
-            />
+            <AgentImagesSession.Provider value={pictureSession}>
+              <AgentTranscript
+                contentIds={contentIds}
+                earlierIds={historyMessages}
+                earlierTurns={transcript.earlierTurns}
+                empty={emptyWords(transcript.read, ended || !listed)}
+                front={front}
+                historyPages={transcript.pages}
+                lineHold={lineHold}
+                initialPlace={null}
+                notice={undefined}
+                onPlace={noPlace}
+                ownSendCount={0}
+                replayCount={transcript.replaced}
+                resetKey={transcriptCursor}
+                testId="agent-subagent-thread"
+              />
+            </AgentImagesSession.Provider>
           </ThreadPrimitive.Root>
         </AssistantRuntimeProvider>
       </ThreadTakesReplies.Provider>
