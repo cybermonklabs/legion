@@ -46,5 +46,6 @@ var _ = declareRow(func(s *server) routeRow {
 		IDs: &idRoute{Reason: "a going request's run id, which the route reads for its own author alone and answers for itself"},
 		Refusals: []apicode.Refusal{undeclaredKeyRefusal, goingRequestMissingRefusal,
 			{Condition: apicode.GoingStreamsFull, Code: apicode.GoingRunReadersFull}},
+		RefusalForm: RefusalProblem,
 	}
 })

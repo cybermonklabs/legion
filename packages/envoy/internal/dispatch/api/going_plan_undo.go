@@ -354,14 +354,13 @@ func (s *server) undoGoingEffect(ctx context.Context, id string, person model.Ac
 				refused = err
 			}
 		} else {
-			answer := s.serveGoingWrite(ctx, goingBarCaller(person, true, id), call, mutation)
-			code := goingAnswerCode(answer)
+			answer, code := s.serveGoingWrite(ctx, goingBarCaller(person, true, id), call, mutation)
 			switch {
 			case answer.Status < http.StatusBadRequest || httpoutage.Is(answer.Status) || answer.Cut:
 				refused = fmt.Errorf("the write route failed to reverse row %d (HTTP %d)", l.Row, answer.Status)
-			case code == apicode.KeyInFlight.Name():
+			case code == apicode.KeyInFlight:
 				refused = errRequestKeyTakenOver
-			case code != apicode.IssueChanged.Name():
+			case code != apicode.IssueChanged:
 				refused = errorf(apicode.GoingPlanChanged, "the write route refused reversal of row %d (HTTP %d)", l.Row, answer.Status)
 			}
 		}

@@ -33,5 +33,6 @@ var _ = declareRow(func(s *server) routeRow {
 			{Condition: apicode.RoleHolderNotTheDaemon, Code: apicode.RoleHolderForbidden},
 			{Condition: apicode.ControllerClearNotTheDaemonOrAPerson, Code: apicode.RoleHolderForbidden},
 		},
+		RefusalForm: RefusalProblem,
 	}
 })

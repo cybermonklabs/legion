@@ -16,6 +16,9 @@ var _ = declareRow(func(s *server) routeRow {
 		Handler: s.getRunReport, Resource: "report", Kind: kindSingleton, Key: "{run}",
 		Shape:     routeShape{Status: http.StatusOK, Response: report.Receipt{}},
 		NoCommand: "program-only:run-report",
-		Refusals:  []apicode.Refusal{undeclaredKeyRefusal, issueMissingRefusal, runReportInputRefusal, runReportForbiddenRefusal, runReportMissingRefusal},
+		Refusals: []apicode.Refusal{undeclaredKeyRefusal, issueMissingRefusal, runReportInputRefusal, runReportForbiddenRefusal,
+			runReportNoSessionRefusal, runReportMissingRefusal,
+			{Condition: apicode.ProjectNotCovered, Code: apicode.ProjectScope}},
+		RefusalForm: RefusalProblem,
 	}
 })

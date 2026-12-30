@@ -23,6 +23,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Authorities: []authorityRule{{
 			Where: authorityWhere{In: partQuery, Name: "include"}, Value: "default_assignee", Scopes: v2PersonScope,
 		}},
-		Refusals: listRefusals(),
+		Refusals:    listRefusals(),
+		RefusalForm: RefusalProblem,
 	}
 })

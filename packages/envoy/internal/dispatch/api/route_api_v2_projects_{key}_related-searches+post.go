@@ -39,6 +39,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Body:  requestBody{Kind: bodyJSON, Type: relatedRequest{}},
 		Shape: routeShape{Status: http.StatusOK, Response: displaymodel.Suggestions{}},
 		Scope: scopeProject, ProjectOf: projectPathProject,
-		Refusals: []apicode.Refusal{undeclaredKeyRefusal, projectMissingRefusal, valuePastBoundRefusal, excludeIssueInvalidRefusal},
+		Refusals:    []apicode.Refusal{undeclaredKeyRefusal, projectMissingRefusal, valuePastBoundRefusal, excludeIssueInvalidRefusal},
+		RefusalForm: RefusalProblem,
 	}
 })

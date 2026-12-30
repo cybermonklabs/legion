@@ -22,6 +22,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Query:    projectAccessAnswerQuery{},
 		Shape:    routeShape{Status: http.StatusOK, Response: model.AccessAnswer{}},
 		Resource: "membership", Kind: kindSingleton,
-		Refusals: []apicode.Refusal{undeclaredKeyRefusal, projectMissingRefusal, accessAccountRefusal},
+		Refusals:    []apicode.Refusal{undeclaredKeyRefusal, projectMissingRefusal, accessAccountRefusal},
+		RefusalForm: RefusalProblem,
 	}
 })

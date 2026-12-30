@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -120,6 +121,6 @@ func releaseShortCard(hold *duty.Hold) {
 	ctx, stop := duty.LeaseCall()
 	defer stop()
 	if err := hold.Release(ctx); err != nil {
-		slog.Warn("dispatch going: release short-card slot", "error", err)
+		slog.Warn("dispatch going: release short-card slot", apirefusal.LogFields(err)...)
 	}
 }

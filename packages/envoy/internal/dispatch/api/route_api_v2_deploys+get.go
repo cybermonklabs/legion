@@ -19,8 +19,9 @@ var _ = declareRow(func(s *server) routeRow {
 			"limit, offset}.",
 		Handler:  s.listDeploysV2,
 		Resource: "deploys", Kind: kindCollection,
-		Query:    deploysV2Query{},
-		Shape:    routeShape{Status: http.StatusOK, Response: page[displaymodel.Deploy]{}},
-		Refusals: listRefusals(apicode.Refusal{Condition: apicode.DeployInputInvalid, Code: apicode.DeployInput}),
+		Query:       deploysV2Query{},
+		Shape:       routeShape{Status: http.StatusOK, Response: page[displaymodel.Deploy]{}},
+		Refusals:    listRefusals(apicode.Refusal{Condition: apicode.DeployInputInvalid, Code: apicode.DeployInput}),
+		RefusalForm: RefusalProblem,
 	}
 })

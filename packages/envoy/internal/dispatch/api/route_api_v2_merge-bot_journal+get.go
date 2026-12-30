@@ -11,9 +11,10 @@ var _ = declareRow(func(s *server) routeRow {
 			"drain_id is the id named in the bot's mode, drain:<id>. It is included only on a drained row when drain_ids=true. For a rollback, the repository's newest row (its greatest id) must be a drained row with the rollback's fresh drain id and an intended_at at or after the start of that drain. " +
 			mergeBotRefusedKindSentence() +
 			" refused_at is when the bot first recorded the refusal, and failure_posted_at when it first recorded merge-bot failure posted on each head that did not merge; each is null where the row records none. A refusal, a failure or a landing recorded by a release before these fields answers null for its time, also after this release records the same refusal again; a refusal such a release recorded after the migration that added refused_kind answers refused_kind empty beside its refused_reason until this release records the same refusal again. No row that day returns an empty entries list. A Dispatch without merge bot records returns 404 FEATURE_OFF.",
-		Handler:  s.getMergeBotJournal,
-		Query:    mergeBotJournalQuery{},
-		Shape:    routeShape{Status: http.StatusOK, Response: mergeBotJournalV2{}, Also: []routeAnswer{{Status: http.StatusNotFound}}},
-		Refusals: mergeBotDayRefusals,
+		Handler:     s.getMergeBotJournal,
+		Query:       mergeBotJournalQuery{},
+		Shape:       routeShape{Status: http.StatusOK, Response: mergeBotJournalV2{}, Also: []routeAnswer{{Status: http.StatusNotFound}}},
+		Refusals:    mergeBotDayRefusals,
+		RefusalForm: RefusalProblem,
 	}
 })

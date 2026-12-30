@@ -24,6 +24,9 @@ var _ = declareRow(func(s *server) routeRow {
 		Handler: s.deleteRunLaunch, Resource: "launches", Kind: kindItem, Key: "{run}/{number}",
 		Query: runLaunchRetirementQuery{}, Shape: routeShape{Status: http.StatusOK, Response: report.Retirement{}},
 		Scope: scopeProject, ProjectOf: projectPathIssue, NoRequestKey: true, NoCommand: "program-only:run-launch",
-		Refusals: []apicode.Refusal{undeclaredKeyRefusal, issueMissingRefusal, runReportInputRefusal, runReportForbiddenRefusal, runReportMissingRefusal, runReportConflictRefusal},
+		Refusals: []apicode.Refusal{undeclaredKeyRefusal, issueMissingRefusal, runReportInputRefusal, runReportForbiddenRefusal,
+			runReportNoSessionRefusal, runReportMissingRefusal, runReportConflictRefusal,
+			{Condition: apicode.ProjectNotCovered, Code: apicode.ProjectScope}},
+		RefusalForm: RefusalProblem,
 	}
 })

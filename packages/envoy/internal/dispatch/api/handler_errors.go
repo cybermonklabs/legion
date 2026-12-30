@@ -439,6 +439,16 @@ func init() {
 		writeError,
 		writeErrorAt,
 		writeBody,
+		(*server).goingAgentFailed,
+		(*server).goingWorkerError,
+		(*server).githubReadRefusal,
+		(*server).githubUnanswered,
+		(*server).jobRefusal,
+		(*server).logGitHubRead,
+		goingAgentRefusal,
+		(*server).checkSourceAccess,
+		(*server).sourceAccessError,
+		(*server).logSourceAccess,
 	)
 }
 

@@ -113,6 +113,7 @@ var tourRefusals = map[string][]tourRefusal{
 	},
 	"GET /api/v2/related-check-stats": {
 		{Name: "a project that is no project key", Change: refusalQuery("project", "lower"), Code: apicode.InvalidProject},
+		{Name: "a from that is not before its to", Change: refusalReversedWindow, Code: apicode.InvalidQuery},
 	},
 	"GET /api/v2/repositories/{owner}/{repo}/app-installation": {
 		{Name: "an owner that is no GitHub owner", Change: refusalPath("owner", "bad owner"), Code: apicode.InvalidRepository},
@@ -327,6 +328,18 @@ var tourRefusals = map[string][]tourRefusal{
 	"POST /api/v2/artifacts/{id}/rebuilds": {
 		{Name: "a rebuild from markdown of a plan document its plan task holds, by a caller that is not its holder", Change: refusalWriteToHeldPlan(heldPlanWrite(map[string]any{"markdown": "# Plan\n\nA plan the holder did not write.\n"})), Code: apicode.RunReportForbidden},
 	},
+	"GET /api/v2/projects/{key}/plans": {
+		{Name: "a from that is not before its to", Change: refusalReversedWindow, Code: apicode.InvalidQuery},
+	},
+	"GET /api/v2/projects/{key}/issues": {
+		{Name: "a q past 200 characters", Change: refusalQuery("q", strings.Repeat("a", 201)), Code: apicode.InvalidQuery},
+	},
+	"POST /api/v2/projects/{key}/legion-outages": {
+		{Name: "an action that is neither join nor end", Change: refusalBody("action", "pause"), Code: apicode.InvalidBody},
+		{Name: "a start error past its comment's block bound", Change: refusalBody("last_error", strings.Repeat("x", contracts.DispatchBlockUnits+1)), Code: apicode.CapExceeded},
+		{Name: "a start error that holds an ask block", Change: refusalBody("last_error", "\n\n:::ask{urgency=\"med\"}\nWhich one?\n:::"), Code: apicode.DecisionBlockInBody},
+		{Name: "a second end of an ended item", Change: refusalOutageEndedAgain, Code: apicode.IssueClosed},
+	},
 }
 
 func v2RouteTourRefusalsAreListedOnTheirOperations(t *testing.T, table []apiRoute) {
@@ -467,6 +480,18 @@ func refusalQuery(name, value string) func(*testing.T, *routeTour, tourRequest) 
 		request.Query = withQueryValue(request.Query, name, value)
 		return request
 	}
+}
+
+func refusalReversedWindow(_ *testing.T, _ *routeTour, request tourRequest) tourRequest {
+	query := url.Values{}
+	for key, values := range request.Query {
+		query[key] = slices.Clone(values)
+	}
+	now := time.Now().UTC()
+	query.Set("from", now.Add(-time.Hour).Format(time.RFC3339))
+	query.Set("to", now.Add(-2*time.Hour).Format(time.RFC3339))
+	request.Query = query
+	return request
 }
 
 func refusalQueryReplaced(name, value string) func(*testing.T, *routeTour, tourRequest) tourRequest {

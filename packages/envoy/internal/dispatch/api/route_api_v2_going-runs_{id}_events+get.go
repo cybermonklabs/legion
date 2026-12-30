@@ -16,5 +16,6 @@ var _ = declareRow(func(s *server) routeRow {
 		IDs: &idRoute{Reason: "the handler reads the exact UUID for the run's owner only"},
 		Refusals: []apicode.Refusal{undeclaredKeyRefusal, goingRunMissingRefusal,
 			{Condition: apicode.GoingStreamsFull, Code: apicode.GoingRunReadersFull}},
+		RefusalForm: RefusalProblem,
 	}
 })

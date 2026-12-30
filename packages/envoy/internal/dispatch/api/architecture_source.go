@@ -3,14 +3,15 @@ package api
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
@@ -169,23 +170,34 @@ func (s *server) putArchitectureSourceFrom(w http.ResponseWriter, r *http.Reques
 func (s *server) checkSourceAccess(ctx context.Context, owner, name, branch string) (int64, error) {
 	check, err := s.deps.GitHub.CheckSource(ctx, owner, name)
 	if err != nil {
-		return 0, sourceAccessError(err)
+		return 0, s.sourceAccessError(ctx, err, owner+"/"+name, branch)
 	}
 	token, err := s.deps.GitHub.Token(ctx, check.InstallationID)
 	if err != nil {
-		return 0, sourceAccessError(err)
+		return 0, s.sourceAccessError(ctx, err, owner+"/"+name, branch)
 	}
 	if _, err := s.deps.GitHub.Branch(ctx, token, owner, name, branch); err != nil {
-		return 0, sourceAccessError(err)
+		return 0, s.sourceAccessError(ctx, err, owner+"/"+name, branch)
 	}
 	return check.InstallationID, nil
 }
 
-func sourceAccessError(err error) error {
-	if errors.Is(err, githubapp.ErrNoAppKey) || errors.Is(err, githubapp.ErrNoInstallation) || errors.Is(err, githubapp.ErrNoContentsRead) || errors.Is(err, githubapp.ErrNoBranch) {
-		return errorf(apicode.SourceAccess, "%s", err.Error())
+func (s *server) sourceAccessError(ctx context.Context, err error, repo, branch string) error {
+	words := architecture.AccessWords(err)
+	if words == "" {
+		return err
 	}
-	return err
+	s.logSourceAccess(ctx, err)
+	return errorf(apicode.SourceAccess, "%s", sourceAccessMessage(words, repo, branch))
+}
+
+func (s *server) logSourceAccess(ctx context.Context, err error) {
+	s.log().Warn("dispatch: GitHub refused a source's access check",
+		append([]any{"code", apicode.SourceAccess.Name(), "operation", routeName(ctx)}, apirefusal.LogFields(err)...)...)
+}
+
+func sourceAccessMessage(words, repo, branch string) string {
+	return fmt.Sprintf("Dispatch cannot read branch %s of %s: %s", branch, repo, words)
 }
 
 func (s *server) deleteArchitectureSource(w http.ResponseWriter, r *http.Request) {
@@ -262,7 +274,8 @@ func (s *server) syncArchitectureSource(w http.ResponseWriter, r *http.Request) 
 	case source.Project == "":
 		s.writeHandlerError(w, r, err)
 	case architecture.IsAccessFailure(err):
-		writeError(w, r, apicode.SourceAccess, err.Error())
+		s.logSourceAccess(r.Context(), err)
+		writeError(w, r, apicode.SourceAccess, sourceAccessMessage(architecture.AccessWords(err), repo, source.Branch))
 	default:
 		WriteJSON(w, http.StatusOK, source)
 	}

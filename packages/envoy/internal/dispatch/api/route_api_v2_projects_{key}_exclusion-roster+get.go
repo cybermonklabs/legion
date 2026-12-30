@@ -22,6 +22,7 @@ var _ = declareRow(func(s *server) routeRow {
 		CacheControl: "no-store",
 		Shape:        routeShape{Status: http.StatusOK, Response: projectExclusionRoster{}, NoETag: "Membership addresses are not cacheable."},
 		Refusals:     []apicode.Refusal{undeclaredKeyRefusal, serviceCallerRefusal, actingSessionMismatchRefusal, projectMissingRefusal},
+		RefusalForm:  RefusalProblem,
 	}
 })
 

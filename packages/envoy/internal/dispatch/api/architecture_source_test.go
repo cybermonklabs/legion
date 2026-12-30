@@ -40,12 +40,13 @@ const (
 )
 
 type fakeGitHubApp struct {
-	installations  map[string]string
-	tokenMints     int
-	repos          map[string]*fakeArchitectureRepo
-	workflows      map[string]string
-	workflowStatus int
-	headReads      []string
+	installations   map[string]string
+	tokenMints      int
+	repos           map[string]*fakeArchitectureRepo
+	workflows       map[string]string
+	workflowStatus  int
+	workflowMessage string
+	headReads       []string
 }
 
 var fixtureBranches = map[string]bool{"main": true, "release": true}
@@ -106,7 +107,15 @@ func (f *fakeGitHubApp) handler(t *testing.T) http.Handler {
 			if f.workflowStatus == http.StatusTooManyRequests {
 				w.Header().Set("Retry-After", "30")
 			}
-			http.Error(w, `{"message":"refused"}`, f.workflowStatus)
+			message := f.workflowMessage
+			if message == "" {
+				message = "refused"
+			}
+			refused, err := json.Marshal(map[string]string{"message": message})
+			if err != nil {
+				t.Fatal(err)
+			}
+			http.Error(w, string(refused), f.workflowStatus)
 			return
 		}
 		path := f.workflows[r.PathValue("workflow")]
@@ -657,7 +666,7 @@ func TestArchitectureSourceAccessFailuresAnswer409(t *testing.T) {
 
 	notInstalled := dispatchRequest(t, handler, http.MethodPut, sourcePath("CORE", "legion/missing"), map[string]string{"branch": "main"}, "alice")
 	body := decodeBody[map[string]string](t, notInstalled)
-	if notInstalled.Code != http.StatusConflict || body["code"] != "SOURCE_ACCESS" || !strings.Contains(body["error"], "not installed on legion/missing") {
+	if notInstalled.Code != http.StatusConflict || body["code"] != "SOURCE_ACCESS" || body["error"] != "Dispatch cannot read branch main of legion/missing: the GitHub App is not installed" {
 		t.Fatalf("uninstalled repository: status=%d body=%s", notInstalled.Code, notInstalled.Body.String())
 	}
 
@@ -784,7 +793,7 @@ func TestArchitectureSourcePutRefusesAMissingBranch(t *testing.T) {
 	if refused.Code != http.StatusConflict {
 		t.Fatalf("put on a missing branch: status=%d body=%s, want 409 SOURCE_ACCESS", refused.Code, refused.Body.String())
 	}
-	if body := decodeBody[map[string]string](t, refused); body["code"] != "SOURCE_ACCESS" || !strings.Contains(body["error"], "the branch does not exist: gone on legion/arch") {
+	if body := decodeBody[map[string]string](t, refused); body["code"] != "SOURCE_ACCESS" || body["error"] != "Dispatch cannot read branch gone of legion/arch: the branch does not exist" {
 		t.Fatalf("put on a missing branch: body=%s, want SOURCE_ACCESS naming gone on legion/arch", refused.Body.String())
 	}
 	if sources := listSources(t, handler, "CORE"); len(sources) != 0 {
@@ -817,7 +826,7 @@ func TestArchitectureSourceRePutRefusesAMissingBranch(t *testing.T) {
 	if refused.Code != http.StatusConflict {
 		t.Fatalf("re-put on a missing branch: status=%d body=%s, want 409 SOURCE_ACCESS", refused.Code, refused.Body.String())
 	}
-	if body := decodeBody[map[string]string](t, refused); body["code"] != "SOURCE_ACCESS" || !strings.Contains(body["error"], "the branch does not exist: gone on legion/arch") {
+	if body := decodeBody[map[string]string](t, refused); body["code"] != "SOURCE_ACCESS" || body["error"] != "Dispatch cannot read branch gone of legion/arch: the branch does not exist" {
 		t.Fatalf("re-put on a missing branch: body=%s, want SOURCE_ACCESS naming gone on legion/arch", refused.Body.String())
 	}
 	sources := listSources(t, handler, "CORE")
@@ -853,7 +862,7 @@ func TestArchitectureSourcePutRefusesACommitThatIsNoBranch(t *testing.T) {
 		if refused.Code != http.StatusConflict {
 			t.Fatalf("put on %q: status=%d body=%s, want 409 SOURCE_ACCESS", branch, refused.Code, refused.Body.String())
 		}
-		if body := decodeBody[map[string]string](t, refused); body["code"] != "SOURCE_ACCESS" || !strings.Contains(body["error"], "the branch does not exist: "+branch+" on legion/arch") {
+		if body := decodeBody[map[string]string](t, refused); body["code"] != "SOURCE_ACCESS" || body["error"] != "Dispatch cannot read branch "+branch+" of legion/arch: the branch does not exist" {
 			t.Fatalf("put on %q: body=%s, want SOURCE_ACCESS naming %s on legion/arch", branch, refused.Body.String(), branch)
 		}
 	}
@@ -1230,5 +1239,57 @@ func TestArchitectureSourceRePutReprojectsAnIdenticalTree(t *testing.T) {
 		join architecture_snapshots s on s.id = c.snapshot_id where c.project_key = 'CORE'
 	`).Scan(&owned); err != nil || owned != shaRelease {
 		t.Fatalf("components owned by snapshot %q err %v, want %s", owned, err, shaRelease)
+	}
+}
+
+// A source's access refusal, on a put and on a sync, answers 409 SOURCE_ACCESS, and its one log
+// line names the code, the route that met the refusal and one site in the handler's file.
+func TestASourceAccessRefusalLogsItsCodeAndTheHandlerThatMetIt(t *testing.T) {
+	t.Parallel()
+	fake := &fakeGitHubApp{
+		installations: map[string]string{"legion/arch": "read"},
+		repos:         map[string]*fakeArchitectureRepo{"legion/arch": {commit: shaOne, files: archFiles()}},
+	}
+	logged, logger := serverLog()
+	options := architectureAppOptions(t, fake)
+	options.logger = logger
+	handler, _, _ := newTestServer(t, options)
+	createTestProject(t, handler, "CORE")
+	putSource(t, handler, "CORE", "legion/arch", "main")
+	fake.repos["legion/arch"].branchMissing = true
+	sites := map[string]string{}
+	for _, refused := range []struct {
+		name, operation string
+		response        *httptest.ResponseRecorder
+	}{
+		{"a put", `operation="PUT /api/v1/projects/{key}/architecture-sources/{owner}/{repo}"`,
+			dispatchRequest(t, handler, http.MethodPut, sourcePath("CORE", "legion/arch"), map[string]string{"branch": "release"}, "alice")},
+		{"a sync", `operation="POST /api/v1/projects/{key}/architecture-sources/{owner}/{repo}/sync"`,
+			dispatchRequest(t, handler, http.MethodPost, sourcePath("CORE", "legion/arch")+"/sync", nil, "alice")},
+	} {
+		if code, _ := refusalOf(t, refused.response); refused.response.Code != http.StatusConflict || code != "SOURCE_ACCESS" {
+			t.Errorf("%s on a missing branch answered %d %s, want 409 SOURCE_ACCESS", refused.name, refused.response.Code, refused.response.Body.String())
+		}
+		var lines []string
+		for _, entry := range strings.Split(logged.String(), "\n") {
+			if strings.Contains(entry, "access check") && strings.Contains(entry, refused.operation) {
+				lines = append(lines, entry)
+			}
+		}
+		if len(lines) != 1 {
+			t.Errorf("%s: %d access-check log lines name %s, want one:\n%s", refused.name, len(lines), refused.operation, logged.String())
+			continue
+		}
+		line := lines[0]
+		if !strings.Contains(line, " code=SOURCE_ACCESS ") || strings.Count(line, " site=") != 1 ||
+			!strings.Contains(line, "architecture_source.go:") {
+			t.Errorf("%s: the access-check log line names no code=SOURCE_ACCESS or not one site in the handler's file: %s", refused.name, line)
+			continue
+		}
+		site, _, _ := strings.Cut(line[strings.Index(line, " site=")+len(" site="):], " ")
+		sites[refused.name] = site
+	}
+	if sites["a put"] == sites["a sync"] {
+		t.Errorf("the put and the sync log the same site %q, not each its handler's", sites["a put"])
 	}
 }

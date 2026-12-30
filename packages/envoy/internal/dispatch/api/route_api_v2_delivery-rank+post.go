@@ -29,6 +29,7 @@ var _ = declareRow(func(s *server) routeRow {
 			undeclaredKeyRefusal, valuePastBoundRefusal,
 			{Condition: apicode.DeliveryRankBodyInvalid, Code: apicode.InvalidBody},
 		},
+		RefusalForm: RefusalProblem,
 	}
 })
 

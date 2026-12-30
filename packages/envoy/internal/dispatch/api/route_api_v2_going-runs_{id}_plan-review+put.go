@@ -25,5 +25,6 @@ var _ = declareRow(func(s *server) routeRow {
 			{Condition: apicode.GoingPlanReviewChanged, Code: apicode.GoingPlanChanged},
 			{Condition: apicode.GoingPlanSignInRequired, Code: apicode.OAuthScopeRequired},
 			transactionPastBoundRefusal, commitPastBoundRefusal},
+		RefusalForm: RefusalProblem,
 	}
 })

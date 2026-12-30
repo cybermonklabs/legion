@@ -287,11 +287,3 @@ func endedSignInRefusal(err error, message string) error {
 	}
 	return err
 }
-
-func goingRowRefusal(code, message string) json.RawMessage {
-	body, _ := json.Marshal(struct {
-		Code    string `json:"code"`
-		Message string `json:"message"`
-	}{code, message})
-	return body
-}

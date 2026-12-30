@@ -20,7 +20,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"source, 404 PROJECT_NOT_FOUND for a project that does not exist.",
 		Handler:  s.getArchitectureTreeV2,
 		Resource: "architecture", Kind: kindReport,
-		Shape:    routeShape{Status: http.StatusOK, Response: architectureTreeRead{}},
-		Refusals: []apicode.Refusal{undeclaredKeyRefusal, projectMissingRefusal, projectHasNoSourceRefusal},
+		Shape:       routeShape{Status: http.StatusOK, Response: architectureTreeRead{}},
+		Refusals:    []apicode.Refusal{undeclaredKeyRefusal, projectMissingRefusal, projectHasNoSourceRefusal},
+		RefusalForm: RefusalProblem,
 	}
 })

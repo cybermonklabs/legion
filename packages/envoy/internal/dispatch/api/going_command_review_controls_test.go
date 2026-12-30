@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -16,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -58,7 +60,7 @@ func TestCommandReviewAndReversalAreOwnerScopedAndReplaySafe(t *testing.T) {
 	}
 	req.Call++
 	_, err = client.Call(t.Context(), req)
-	requireAgentCode(t, err, agentwire.CodeWriteNotApproved)
+	requireAgentCode(t, err, apicode.AgentWriteNotApproved.FrameName())
 	w.unchanged(t, after)
 	if err := client.End(t.Context(), agentwire.EndRequest{Run: run.ID, LeaseToken: run.LeaseToken, State: agentwire.StateDone}); err != nil {
 		t.Fatal(err)
@@ -266,6 +268,90 @@ func TestKeyedCommandReplayChecksProjectVisibility(t *testing.T) {
 			if after := snapshot(t); after != before {
 				t.Errorf("replays changed the issue, plan, effects or events:\nbefore %s\nafter  %s", before, after)
 			}
+		})
+	}
+}
+
+//nolint:paralleltest // it swaps the default logger (captureLog, logtest.SetDefault).
+func TestAKeyedCommandProblemReplaysWithoutReadingItAsAReceipt(t *testing.T) {
+	logged := captureLog(t)
+	for _, route := range []string{"plan-review", "reversal"} {
+		t.Run(route, func(t *testing.T) {
+			w := newCommandWitness(t)
+			issue := createTestIssue(t, w.alice, commandWitnessProject, "Before command")
+			path, client := w.propose(t, "Rename the issue", e4Rename(t, issue, "After command"))
+			plan := w.readPlan(t, path)
+			var body any = map[string]any{
+				"decision": "approve", "plan": plan.Number, "version": plan.Version,
+				"rows": []commandTick{{Row: 0, Tick: true}},
+			}
+			if route == "reversal" {
+				requireCommandStatus(t, "approve the edit", w.review(t, path, plan, commandTick{Row: 0, Tick: true}), http.StatusOK)
+				applyCommandRows(t, client, plan.Run, []int{0})
+				body = nil
+			}
+			const key = "command-problem"
+			send := func() *httptest.ResponseRecorder {
+				req := jsonRequest(t, http.MethodPut, path+"/"+route, body, nil)
+				if body == nil {
+					req = httptest.NewRequest(http.MethodPut, path+"/"+route, nil)
+				}
+				req.Header.Set(contracts.IdempotencyKeyHeader, key)
+				res := httptest.NewRecorder()
+				w.alice.ServeHTTP(res, req)
+				return res
+			}
+			beforeFirst := len(accessLines(t, logged))
+			first := send()
+			requireCommandStatus(t, "run the keyed command", first, http.StatusOK)
+			firstLines := accessLines(t, logged)[beforeFirst:]
+			wantFirstLines := 1
+			if route == "reversal" {
+				wantFirstLines = 2
+			}
+			if len(firstLines) != wantFirstLines {
+				t.Fatalf("the first command request wrote %d access-log lines, want %d:\n%s", len(firstLines), wantFirstLines, strings.Join(firstLines, "\n"))
+			}
+			for _, line := range firstLines {
+				if strings.Contains(line, " code=") {
+					t.Fatalf("the successful command's access-log line names a refusal code: %s", line)
+				}
+			}
+			before := w.issues(t)
+			beforeSuccessReplay := len(accessLines(t, logged))
+			successReplay := send()
+			if successReplay.Code != http.StatusOK || !replayed(successReplay) ||
+				!bytes.Equal(successReplay.Body.Bytes(), first.Body.Bytes()) {
+				t.Fatalf("the successful command did not replay unchanged: HTTP %d %s (replayed=%t)",
+					successReplay.Code, successReplay.Body, replayed(successReplay))
+			}
+			if line := oneAccessLogLine(t, logged, beforeSuccessReplay); strings.Contains(line, " code=") {
+				t.Fatalf("the successful command replay's access-log line names a refusal code: %s", line)
+			}
+			if tag, err := w.db.Pool.Exec(t.Context(), `
+				update request_keys set status = null, headers = null, response = null
+				where login = $1 and idempotency_key = $2`, commandWitnessAlice, key); err != nil || tag.RowsAffected() != 1 {
+				t.Fatalf("replace the one kept command answer: %s (%v)", tag, err)
+			}
+			req := httptest.NewRequest(http.MethodPut, path+"/"+route, nil)
+			marked := &keyedAnswer{w: httptest.NewRecorder(), request: req}
+			apirefusal.WriteAt(marked, req, apirefusal.V2Problem, apicode.AnswerNotKept,
+				http.StatusOK, "the original command answer is not kept")
+			w.server.settleRequestKey(t.Context(), req,
+				readSeededRequestKeyClaim(t, w.db, commandWitnessAlice, key, 1), marked, true, false)
+			beforeProblemReplay := len(accessLines(t, logged))
+			repeat := send()
+			if repeat.Code != http.StatusOK || !replayed(repeat) ||
+				repeat.Header().Get("Content-Type") != apirefusal.ProblemContentType ||
+				!bytes.Equal(repeat.Body.Bytes(), marked.body.Bytes()) {
+				t.Fatalf("the stored command problem was read as a resource receipt: HTTP %d %s (replayed=%t)",
+					repeat.Code, repeat.Body, replayed(repeat))
+			}
+			line := oneAccessLogLine(t, logged, beforeProblemReplay)
+			if found := regexp.MustCompile(` code=(\S+)(?: |$)`).FindAllStringSubmatch(line, -1); len(found) != 1 || found[0][1] != apicode.AnswerNotKept.Name() {
+				t.Errorf("the stored command problem's access-log line does not name its refusal code once: %s", line)
+			}
+			w.unchanged(t, before)
 		})
 	}
 }
@@ -768,7 +854,7 @@ func TestApprovedCommandChecksTheIssueAgainAfterReview(t *testing.T) {
 	row := run.Rows[0]
 	_, err := client.Call(t.Context(), agentwire.CallRequest{Run: run.ID, LeaseToken: run.LeaseToken,
 		Step: step, Call: 1, Kind: agentwire.KindRoute, Row: &row.PlanRow, Tool: row.Tool, Arguments: row.Arguments})
-	requireAgentCode(t, err, agentwire.CodeRowWaits)
+	requireAgentCode(t, err, apicode.AgentRowWaits.FrameName())
 	w.unchanged(t, before)
 	fresh := w.readPlan(t, path)
 	if fresh.Run != run.ID || fresh.Number != plan.Number || fresh.State != "waiting" ||
@@ -791,7 +877,7 @@ func TestApprovedCommandChecksTheIssueAgainAfterReview(t *testing.T) {
 		t.Fatalf("worker claimed the run before its fresh review: %+v (%v)", claim, err)
 	}
 	err = client.End(t.Context(), agentwire.EndRequest{Run: run.ID, LeaseToken: run.LeaseToken, State: agentwire.StateDone})
-	requireAgentCode(t, err, agentwire.CodeStaleLease)
+	requireAgentCode(t, err, apicode.AgentStaleLease.FrameName())
 	w.unchanged(t, before)
 
 	tick := commandTick{Row: 0, Tick: true}
@@ -871,7 +957,7 @@ func TestCommandReviewReleasesOnlyExplicitlyTickedRows(t *testing.T) {
 			_, err = client.Call(t.Context(), agentwire.CallRequest{Run: run.ID, LeaseToken: run.LeaseToken,
 				Step: step + 1, Call: 1, Kind: agentwire.KindRoute,
 				Row: &agentwire.PlanRow{Plan: plan.Number, Row: 1}, Tool: change1.Tool, Arguments: change1.Arguments})
-			requireAgentCode(t, err, agentwire.CodeWriteNotApproved)
+			requireAgentCode(t, err, apicode.AgentWriteNotApproved.FrameName())
 			e4IssueTitle(t, w.alice, second, "", "Second chart")
 			e4IssueTitle(t, w.alice, third, "", "Third chart")
 			w.unchanged(t, afterFirst)

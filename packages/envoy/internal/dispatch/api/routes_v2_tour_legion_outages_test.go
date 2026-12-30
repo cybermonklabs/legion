@@ -4,6 +4,7 @@ package api
 
 import (
 	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -25,4 +26,26 @@ func legionOutagesTourSteps() []tourStep {
 			Missing: []tourMissing{{Param: "key", Value: "NOPE-404", Code: apicode.ProjectScope}},
 		},
 	}
+}
+
+func outageJoinThenEnd(t *testing.T, tour *routeTour, request tourRequest) (apiRoute, *httptest.ResponseRecorder, tourRequest) {
+	t.Helper()
+	route := tour.requireMounted(t, http.MethodPost, "/projects/{key}/legion-outages")
+	joined := tour.send(t, route, request, "outage-join-"+request.Path["key"])
+	if joined.Code != http.StatusOK {
+		t.Fatalf("the join before the end: %d %s", joined.Code, joined.Body.String())
+	}
+	end := request
+	end.Body = map[string]any{"action": "end", "item": 1, "effect": 2}
+	return route, joined, end
+}
+
+func refusalOutageEndedAgain(t *testing.T, tour *routeTour, request tourRequest) tourRequest {
+	t.Helper()
+	route, _, end := outageJoinThenEnd(t, tour, request)
+	if ended := tour.send(t, route, end, "outage-end-"+request.Path["key"]); ended.Code != http.StatusOK {
+		t.Fatalf("the first end: %d %s", ended.Code, ended.Body.String())
+	}
+	end.Body = map[string]any{"action": "end", "item": 1, "effect": 3}
+	return end
 }

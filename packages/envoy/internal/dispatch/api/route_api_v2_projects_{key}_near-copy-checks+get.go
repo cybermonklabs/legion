@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/http"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -31,10 +32,11 @@ var _ = declareRow(func(s *server) routeRow {
 			duplicateCandidateLimit, nearCopyChecksPageMax, nearCopyChecksPageMax),
 		Handler:  s.listNearCopyChecksV2,
 		Resource: "near-copy-checks", Kind: kindCollection, Key: "{id}",
-		TimeFields: []string{"created_at"},
-		Query:      nearCopyChecksV2Query{},
-		Shape:      routeShape{Status: http.StatusOK, Response: page[model.NearCopyCheck]{}},
-		List:       listBounds{Default: nearCopyChecksPageMax, Max: nearCopyChecksPageMax},
-		Refusals:   listRefusals(projectMissingRefusal),
+		TimeFields:  []string{"created_at"},
+		Query:       nearCopyChecksV2Query{},
+		Shape:       routeShape{Status: http.StatusOK, Response: page[model.NearCopyCheck]{}},
+		List:        listBounds{Default: nearCopyChecksPageMax, Max: nearCopyChecksPageMax},
+		Refusals:    listRefusals(projectMissingRefusal, apicode.Refusal{Condition: apicode.NearCopyCheckWindowInvalid, Code: apicode.InvalidQuery}),
+		RefusalForm: RefusalProblem,
 	}
 })
