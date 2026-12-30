@@ -18,7 +18,7 @@ beforeEach(() => {
       "http://activity.test"
     );
     reads.push(url);
-    const query = Object.fromEntries(url.searchParams);
+    const query = { root: null, ...Object.fromEntries(url.searchParams) };
     const { status, body } = await f.get(url.pathname, query);
     return new Response(JSON.stringify(body), {
       status,
@@ -33,7 +33,7 @@ afterEach(() => {
 afterAll(() => f.close());
 
 const selection: Selection = {
-  scope: { kind: "roots", roots: [fixtureQuery.root] },
+  scope: { kind: "experiments", ids: ["case-one"] },
   window: { from: fixtureQuery.from, to: fixtureQuery.to },
 };
 

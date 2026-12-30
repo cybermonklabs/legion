@@ -20,6 +20,7 @@ import { claimContext, claimsFor, readOverviewSources, tablesObserved } from "./
 import { overviewSchema } from "./contract";
 import { deploysMigrations, deploysStep } from "./deploys";
 import { githubRepository } from "./deploys-github";
+import { stuckRoutes } from "./stuck";
 import { readWork, workMigrations, workRefresh, workRoutes } from "./work";
 
 export const migrations = [...checkinMigrations, ...workMigrations, ...deploysMigrations];
@@ -115,6 +116,7 @@ export function routes({ model, dispatchOrigin }: SurfaceDependencies) {
         );
       },
     }),
+    ...stuckRoutes({ model, dispatchOrigin }),
     ...checkinRoutes({ model, dispatchOrigin, pulls: readPullHolds, hours: readIssueHours }),
     ...workRoutes({ model, dispatchOrigin }),
   ];

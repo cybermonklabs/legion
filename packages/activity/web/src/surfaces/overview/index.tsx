@@ -10,9 +10,15 @@ import { LoadError } from "../../receipt";
 import type { SurfaceDescriptor, SurfaceProps } from "../../surface";
 import { OverviewPage } from "./page";
 import { readOverviewPage } from "./pages";
+import { StuckWork } from "./stuck";
 import "./overview.css";
 
-function Overview({ selection, queryParameters, setQueryParameters, onWindowRead }: SurfaceProps) {
+function ExperimentOverview({
+  selection,
+  queryParameters,
+  setQueryParameters,
+  onWindowRead,
+}: SurfaceProps) {
   const since = queryParameters.get("since");
   const observedAt = queryParameters.get("observedAt");
   const client = useQueryClient();
@@ -97,6 +103,18 @@ function Overview({ selection, queryParameters, setQueryParameters, onWindowRead
       observedAt={observedAt}
       apply={setCheckpoint}
       reload={reload}
+    />
+  );
+}
+
+function Overview(props: SurfaceProps) {
+  return props.selection.scope.kind === "experiments" ? (
+    <ExperimentOverview {...props} />
+  ) : (
+    <StuckWork
+      selection={props.selection}
+      observedAt={props.queryParameters.get("observedAt")}
+      onWindowRead={props.onWindowRead}
     />
   );
 }

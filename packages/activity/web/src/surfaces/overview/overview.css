@@ -184,6 +184,93 @@
 .overview-pager {
   margin-block-start: 8px;
 }
+.overview-stuck {
+  overflow-wrap: anywhere;
+}
+.overview-stuck-heading {
+  display: grid;
+  gap: 4px;
+  margin-block-end: 16px;
+}
+.overview-stuck-heading h2 {
+  font-size: 1.125rem;
+  font-weight: 650;
+}
+.overview-stuck-count {
+  font-size: 0.9375rem;
+  font-weight: 600;
+}
+.overview-stuck-list {
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: 0.5rem;
+}
+.overview-stuck-table {
+  width: 100%;
+  table-layout: fixed;
+  font-size: 0.875rem;
+  line-height: 1.4;
+}
+.overview-stuck-table :is(th, td) {
+  padding: 10px clamp(8px, 1.2vw, 16px);
+  text-align: start;
+  vertical-align: top;
+}
+.overview-stuck-table thead {
+  color: var(--color-text-muted);
+  font-size: 0.8125rem;
+}
+.overview-stuck-table thead th:first-child {
+  width: 25%;
+}
+.overview-stuck-table thead th:nth-child(2) {
+  width: 27%;
+}
+.overview-stuck-table tbody tr > * {
+  border-block-start: 1px solid var(--color-border);
+}
+.overview-stuck-table tbody th {
+  font-weight: 400;
+}
+.overview-stuck-mobile-label {
+  display: none;
+}
+@media (width < 660px) {
+  .overview-stuck-table,
+  .overview-stuck-table tbody {
+    display: block;
+  }
+  .overview-stuck-table thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+  .overview-stuck-table tbody tr {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px 12px;
+    padding: 12px;
+  }
+  .overview-stuck-table tbody tr + tr {
+    border-block-start: 1px solid var(--color-border);
+  }
+  .overview-stuck-table tbody tr > * {
+    padding: 0;
+    border: 0;
+  }
+  .overview-stuck-table tbody :is(th, td:nth-child(2), td:last-child) {
+    grid-column: 1 / -1;
+  }
+  .overview-stuck-mobile-label {
+    display: block;
+    color: var(--color-text-muted);
+    font-size: 0.75rem;
+    font-weight: 600;
+  }
+}
+
 @media (width < 800px) {
   .overview-columns {
     grid-template-columns: minmax(0, 1fr);
