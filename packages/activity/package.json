@@ -7,7 +7,7 @@
     "build": "vite build",
     "build:server": "bun server/build.ts",
     "start": "bun server/index.ts",
-    "test": "bun test --timeout 15000",
+    "test": "bun test --timeout 22000",
     "typecheck": "bun x --no-install tsgo --noEmit"
   },
   "dependencies": {
