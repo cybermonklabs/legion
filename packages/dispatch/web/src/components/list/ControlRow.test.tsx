@@ -8,6 +8,7 @@ import { MemoryRouter, useLocation } from "react-router-dom";
 import { controlBar, layOutBar, layOutLine, withCss, wordsOf } from "../../__tests__/chips-line";
 import { precedes } from "../../__tests__/document-order";
 import { afterFrameAndTasks } from "../../__tests__/frames";
+import { watchMoves } from "../../__tests__/laid-out-rows";
 import { expectSameElements } from "../../__tests__/same-elements";
 import {
   installResizeObserver,
@@ -1525,40 +1526,99 @@ test("a focused chip that a change of the chips folds away hands the focus to no
   const drawn = (names: readonly string[]) => (
     <Bar chips={names.map((label) => ({ label, remove: () => undefined }))} />
   );
-  for (const [change, before, focused, after] of [
-    [
-      "a chip joins",
-      ["Alpha", "Beta", "Gamma", "Delta"],
-      "Delta",
-      ["Alpha", "Beta", "Gamma", "Delta", "Epsilon"],
-    ],
-    [
-      "the chips change places",
-      ["Alpha", "Beta", "Gamma", "Delta", "Epsilon"],
-      "Gamma",
-      ["Alpha", "Beta", "Delta", "Gamma", "Epsilon"],
-    ],
+  const before = ["Alpha", "Beta", "Gamma", "Delta"];
+  for (const [change, width] of [
+    ["a chip joins and leaves the focused one no room", 430],
+    ["a chip joins, and +1 more, once measured, takes the focused one's room", 440],
   ] as const) {
     const sizes = installResizeObserver();
-    const room = { width: 440 };
+    const room = { width: 460 };
     const restore = layOutLine(room, { ...FOUR, Epsilon: 100 });
     const view = render(drawn(before));
     try {
-      act(() => chip(focused).focus());
+      act(() => chip("Delta").focus());
       act(() => armBarFor(document.activeElement));
-      room.width = 430;
+      room.width = width;
       sizes.resize();
       await afterFrameAndTasks();
-      expect([change, pressArmed(), focusName()]).toEqual([
-        change,
-        false,
-        `Remove ${focused} filter`,
-      ]);
-      view.rerender(drawn(after));
-      expect([change, lineChips()]).toEqual([change, after.slice(0, 3)]);
+      expect([change, pressArmed(), focusName()]).toEqual([change, false, "Remove Delta filter"]);
+      view.rerender(drawn([...before, "Epsilon"]));
+      expect([change, lineChips()]).toEqual([change, ["Alpha", "Beta", "Gamma"]]);
       await afterFrameAndTasks();
       expect([change, focusName()]).toEqual([change, "the page"]);
     } finally {
+      view.unmount();
+      restore();
+      sizes.restore();
+    }
+  }
+});
+
+test("+N more that goes hands its focus to the last chip in the line when the reader widens the line, and to Filter when they narrow the bar below 640 px", async () => {
+  for (const [change, line, bar, focus] of [
+    ["the line widens", 440, 0, "Remove Delta filter"],
+    ["the bar narrows", 300, 390, "Filter · 4"],
+  ] as const) {
+    const sizes = installResizeObserver();
+    const room = { width: 440 };
+    const row = { width: 0 };
+    const restore = layOutLine(room, FOUR, row);
+    const view = render(<ChipsBar names={["Alpha", "Beta", "Gamma", "Delta"]} />);
+    const step = async (measure: () => void) => {
+      act(() => armBarFor(document.activeElement));
+      measure();
+      sizes.resize();
+      await afterFrameAndTasks();
+      return focusName();
+    };
+    try {
+      act(() => chip("Delta").focus());
+      expect([change, await step(() => (room.width = 300))]).toEqual([change, "2 more filters"]);
+      const after = await step(() => {
+        room.width = line;
+        row.width = bar;
+      });
+      expect([change, after]).toEqual([change, focus]);
+    } finally {
+      view.unmount();
+      restore();
+      sizes.restore();
+    }
+  }
+});
+
+test("the focus that the bar hands to +N more, to Filter or to More asks for no scroll", () => {
+  for (const [from, bar, to] of [
+    ["Remove Delta filter", 0, "2 more filters"],
+    ["Remove Delta filter", 390, "Filter · 4"],
+    ["New document", 390, "More"],
+  ] as const) {
+    const sizes = installResizeObserver();
+    const room = { width: 440 };
+    const row = { width: 0 };
+    const restore = layOutLine(room, FOUR, row);
+    const view = render(
+      <Bar
+        chips={Object.keys(FOUR).map((label) => ({ label, remove: () => undefined }))}
+        narrowings={Object.keys(FOUR)}
+      />
+    );
+    const button = (name: string) => screen.getByRole("button", { name });
+    act(() => button(from).focus());
+    const moves = watchMoves();
+    try {
+      act(() => armBarFor(document.activeElement));
+      room.width = 300;
+      row.width = bar;
+      sizes.resize();
+      expect(button(to)).toHaveFocus();
+      expect([to, moves.focused.map(({ options }) => options), moves.scrolled.length]).toEqual([
+        to,
+        [{ preventScroll: true }],
+        0,
+      ]);
+    } finally {
+      moves.restore();
       view.unmount();
       restore();
       sizes.restore();

@@ -171,6 +171,7 @@ export function NewTokenDialog({
   const now = Date.now();
   const range = expiryDateRange(now);
   const expiry = expiryOf(choice, date, now);
+  const dateHeld = minting && choice === "date";
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (name.trim() === "" || createHeld) return;
@@ -260,20 +261,26 @@ export function NewTokenDialog({
             onChange={(event) => {
               if (!minting) setDate(event.target.value);
             }}
+            onInvalid={(event) => {
+              if (minting) event.preventDefault();
+            }}
             readOnly={false}
             ref={dateRef}
-            required
+            required={!minting}
             type="date"
             value={date}
           />
         ) : null}
-        {expiry === undefined ? null : (
+        {expiry === undefined && !dateHeld ? null : (
           <p className={`text-sm ${textSecondaryOnSurface}`} id={dateHeldId}>
-            Expires{" "}
-            <span className={`font-semibold ${textPrimaryOnSurface}`}>{fullDate(expiry)}</span>
-            {minting && choice === "date"
-              ? ". The date cannot change while the token is being created."
-              : null}
+            {expiry === undefined ? null : (
+              <>
+                Expires{" "}
+                <span className={`font-semibold ${textPrimaryOnSurface}`}>{fullDate(expiry)}</span>
+                {dateHeld ? ". " : null}
+              </>
+            )}
+            {dateHeld ? "The date cannot change while the token is being created." : null}
           </p>
         )}
       </fieldset>

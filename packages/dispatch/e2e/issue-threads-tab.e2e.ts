@@ -1156,7 +1156,7 @@ test("the Threads tab narrows the issue's threads with the Inbox's controls, dra
 });
 
 // SLOW(>=2s): it seeds an issue and loads its Threads tab.
-test("Shift+S that folds the focused filter chip away moves the focus to +1 more @webkit @firefox", async ({
+test("Shift+S that folds the focused filter chip away moves the focus to +1 more, and the next one back to the chip @webkit @firefox", async ({
   browser,
 }) => {
   await createProject({ key: "CHIP", name: "Chip" });
@@ -1175,6 +1175,9 @@ test("Shift+S that folds the focused filter chip away moves the focus to +1 more
     await page.keyboard.press("Shift+S");
     await expect(chip).toHaveCount(0);
     await expect(page.getByRole("button", { name: "1 more filter" })).toBeFocused();
+
+    await page.keyboard.press("Shift+S");
+    await expect(chip).toBeFocused();
   } finally {
     await alice.close();
   }
