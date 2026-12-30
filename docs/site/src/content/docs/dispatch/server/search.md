@@ -274,8 +274,8 @@ The past-time keyword statement for comments and documents alone inlines `q` too
 In a search of the present, a walk of a vector index that ends short of its limit while more rows match is replaced by an exact sort, so that it never gives fewer candidates than an exact read.
 A search at a past time needs no such check, because it walks no vector index.
 Its window arms look up each owner by primary key, so that the join does not compare every window with every owner.
-Measure a ranking or latency change on a copy of the production corpus, in a `builds` Job as the evaluation account, with `scripts/search-measure/copy_run.py` ([The copy run](https://github.com/cybermonklabs/legion/blob/main/scripts/search-measure/README.md#the-copy-run)).
-On a copy of a production export `search_items` is empty, so the keyword half measures nothing there.
+Score a ranking change on runs against production with `scripts/search-measure/score_set.py` ([Measuring Dispatch search](https://github.com/cybermonklabs/legion/blob/main/scripts/search-measure/README.md)).
+Compare the reads of two checkouts on a disposable corpus database, seeded or restored, with `packages/envoy/scripts/search-reads-compare.sh`, and their latency on one restored from production data with `search-latency-compare.sh` ([Measuring search on a corpus database](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/scripts/README.md#measuring-search-on-a-corpus-database)).
 The API test's synthetic corpus does not measure production scale.
 
 ### Ranking without pg_textsearch
