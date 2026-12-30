@@ -137,7 +137,7 @@ func windowSourceOf(repos []string, envelope *contracts.Envelope, payload map[st
 			return windowPayloadSource(repos, payload, fields), nil
 		}
 		if body.Event == "push" {
-			return windowSource{repo: repo, p: map[string]string{"kind": "push", "repo": repo, "ref": "refs/heads/" + strings.TrimPrefix(marker.ObjectName, "refs/heads/"),
+			return windowSource{repo: repo, p: map[string]string{"kind": "push", "repo": repo, "ref": marker.ObjectName,
 				"before": marker.Before, "after": marker.HeadSha, "code_owners_owed": "true"}}, nil
 		}
 		number, _ := strconv.Atoi(marker.Number)
