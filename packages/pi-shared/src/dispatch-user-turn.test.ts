@@ -289,6 +289,103 @@ describe("handledMessages", () => {
     expect(hostRecordsFromEntry(stored)).toHaveLength(1);
     expect(reads).toBe(1);
   });
+
+  describe("the tag of a stored row", () => {
+    const accepted = (id: string, attempt = 1, binding = BINDING) => {
+      const { person: base, ...identity } = person(id, binding);
+      if (base === undefined) throw new Error("the identity names no person");
+      return record(
+        `accepted-${id}-${attempt}`,
+        "acceptance-attempt",
+        { identity: { ...identity, person: { ...base, attempt } }, acceptedAt: AT },
+        binding
+      );
+    };
+    const withdrawn = (id: string) =>
+      record(`withdrawn-${id}`, "completion", {
+        identity: person(id),
+        confirmation: "confirmed",
+        outcome: { kind: "withdrawn", shown: false, reason: "A Stop withdrew the message." },
+      });
+    const rows = () => {
+      const read: string[] = [];
+      const tagged = (tag: string) => ({
+        type: "message",
+        message: {
+          role: "user",
+          get tag() {
+            read.push(tag);
+            return tag;
+          },
+        },
+      });
+      return { read, tagged };
+    };
+
+    test("is read only for an accepted message that has no end", () => {
+      const { read, tagged } = rows();
+      const entries: unknown[] = [
+        ...["one", "two"].flatMap((id) => [
+          saved([accepted(id)]),
+          tagged("neighbour"),
+          tagged(id),
+          saved([shown(id)]),
+        ]),
+        saved([accepted("stopped")]),
+        saved([withdrawn("stopped")]),
+        tagged("later"),
+      ];
+      expect([...handledMessages(entries)]).toEqual(["one", "two"]);
+      expect(read).toEqual([]);
+
+      entries.push(saved([accepted("open")]), tagged("open"));
+      expect([...handledMessages(entries)]).toEqual(["one", "two", "open"]);
+      expect(read).toEqual(["open"]);
+    });
+
+    test("counts for no attempt that was accepted after the row", () => {
+      const { read, tagged } = rows();
+      const entries = [
+        saved([accepted("first")]),
+        tagged("second"),
+        saved([accepted("second"), withdrawn("first")]),
+      ];
+      expect([...handledMessages(entries)]).toEqual([]);
+      expect(read).toEqual([]);
+    });
+
+    test("counts for the attempt that is still open when another of the message was withdrawn", () => {
+      const { tagged } = rows();
+      const entries = [
+        saved([accepted("retried"), accepted("retried", 2)]),
+        saved([withdrawn("retried")]),
+        tagged("retried"),
+      ];
+      expect([...handledMessages(entries)]).toEqual(["retried"]);
+    });
+
+    test("counts when it comes after the person was told that the outcome is not known", () => {
+      const { tagged } = rows();
+      const told = record("told-late", "completion", {
+        identity: person("late"),
+        confirmation: "confirmed",
+        outcome: { kind: "stop-not-known", shown: false, answer: answer("late") },
+      });
+      const entries = [saved([accepted("late")]), saved([told]), tagged("late")];
+      expect([...handledMessages(entries)]).toEqual(["late"]);
+    });
+
+    test("counts in the parent's part of a fork, whose own records follow", () => {
+      const parent = { sessionId: "parent-session", journalId: "parent-journal" };
+      const { tagged } = rows();
+      const entries = [
+        saved([accepted("parent", 1, parent)]),
+        tagged("parent"),
+        saved([shown("fork")]),
+      ];
+      expect([...handledMessages(entries)]).toEqual(["parent", "fork"]);
+    });
+  });
 });
 
 describe("typedInputReply", () => {

@@ -10,7 +10,7 @@ vm_hub() {
     printf 'UNKNOWN: envoy: cannot read the head of %s: %s\n' "$deployment" "$(first_line "$work/err")"
     return 1
   fi
-  if ! [[ $hub_head =~ ^[0-9a-f]{40}$ ]]; then
+  if ! [[ $hub_head =~ ^([0-9a-f]{64}|[0-9a-f]{40})$ ]]; then
     printf 'UNKNOWN: envoy: GitHub answered %s for the head of %s, which is no commit id\n' "$(printable "$hub_head")" "$deployment"
     return 1
   fi
@@ -62,19 +62,27 @@ if not isinstance(tree, dict) or not isinstance(tree.get("tree"), list):
     fail("GitHub's answer for the commit's tree is no tree listing")
 if tree.get("truncated") is not False:
     fail("GitHub lists the commit's tree only in part, so what the archive leaves out cannot be told")
+object_ids = [tree.get("sha")]
 blobs = {}
 for entry in tree["tree"]:
     if not isinstance(entry, dict) or not isinstance(entry.get("path"), str):
         fail("GitHub's tree of the commit holds an entry with no path")
     if entry.get("type") == "commit":
         fail(f"the commit holds {entry['path']} as a submodule, whose code the archive does not hold")
+    object_ids.append(entry.get("sha"))
     if entry.get("type") == "blob":
         blobs[entry["path"]] = entry.get("sha")
+if all(isinstance(value, str) and re.fullmatch(r"[0-9a-f]{40}", value) for value in object_ids):
+    algorithm = "sha1"
+elif all(isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value) for value in object_ids):
+    algorithm = "sha256"
+else:
+    fail("GitHub's tree holds malformed object ids or mixes object formats")
 
 
 def blob_id(data):
     """git's hash of data as a blob, the id the tree names a file or a link's target by."""
-    return hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()
+    return hashlib.new(algorithm, b"blob %d\0" % len(data) + data).hexdigest()
 
 
 def held(path, data):
