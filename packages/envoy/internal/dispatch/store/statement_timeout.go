@@ -151,6 +151,10 @@ type LockWaiter interface {
 // The wait still ends with ctx, whose end cancels the statement, and under any lock_timeout in
 // force. The statements after it in q's transaction run under the statement_timeout in force
 // before it.
+//
+// In a transaction, send a statement whose only work is to take a lock through a lock-wait helper
+// such as `ExecLockWait` or `QueueLockWait`, unless a `lock_timeout` of its own bounds it.
+// No lint finds a new lock wait that misses this rule, so a review has to.
 func ExecLockWait(ctx context.Context, q LockWaiter, sql string, args ...any) error {
 	_, err := ExecLockWaitTag(ctx, q, sql, args...)
 	return err
