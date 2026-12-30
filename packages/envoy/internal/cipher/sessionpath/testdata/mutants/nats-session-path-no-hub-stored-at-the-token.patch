@@ -1,0 +1,34 @@
+# nats-session-path-no-hub-stored-at-the-token: a copy without a hub stores a new session's path at its token request, before any login.
+# package: ./cmd/cipherd/
+# must fail: TestACopyWithoutAHubTellsEachSessionThePathThatACopyAtTheHubTells/new
+--- a/packages/envoy/cmd/cipherd/main.go
++++ b/packages/envoy/cmd/cipherd/main.go
+@@ -447,6 +447,7 @@
+ 		defer pathPool.Close()
+ 	}
+ 	paths := newSessionPaths(pathPool, login.Schema, cfg.NATS.SessionPaths, natsMetrics)
++	paths.storesAtTheToken = !cfg.NATS.Enabled()
+ 	paths.log()
+ 	provider, err := oauth.New(oauth.Config{
+ 		DeviceLifetime:  machineLoginPendingTTL,
+--- a/packages/envoy/cmd/cipherd/session_paths_boot.go
++++ b/packages/envoy/cmd/cipherd/session_paths_boot.go
+@@ -64,6 +64,8 @@
+ 	rules   sessionpath.Rules
+ 	text    string
+ 	metrics *natscallout.Metrics
++
++	storesAtTheToken bool
+ }
+ 
+ func preparesASignIn(schema string) func(context.Context, *pgx.Conn) error {
+@@ -98,6 +100,9 @@
+ 		Tell: func(ctx context.Context, r sessionpath.TokenRequest) (sessionpath.Told, error) {
+ 			reading := p.reading(ctx)
+ 			told, err := p.store.Tell(ctx, p.rules, r)
++			if err == nil && told.Path != "" && p.storesAtTheToken {
++				_, _, err = p.store.Admit(ctx, p.rules, sessionpath.Login{Session: r.Session, Holder: r.Holder, Told: told, Programs: r.Programs, Actor: r.Actor})
++			}
+ 			reading(err)
+ 			return told, err
+ 		},
