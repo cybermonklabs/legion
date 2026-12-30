@@ -40,6 +40,8 @@ function heightOf(room: HTMLElement): number {
 }
 
 export function keepAnswerPlace(card: HTMLElement, room: AnswerRoom): () => void {
+  // PLANT B (control only, never committed): the keeper is switched off.
+  if (card.isConnected) return () => {};
   const scroller = card.closest<HTMLElement>(PANE_SCROLLER_SELECTOR);
   const content = scroller?.querySelector<HTMLElement>(PANE_CONTENT_SELECTOR);
   const header = card.querySelector<HTMLElement>(ASK_HEADER_SELECTOR);
