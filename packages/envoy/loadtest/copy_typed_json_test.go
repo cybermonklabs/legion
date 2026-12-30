@@ -105,7 +105,7 @@ var copyDocumentID = regexp.MustCompile(`@[0-9]{2}`)
 
 // copyDocumentText fills the marks of copyDocumentRows for the issues of project, whose own words
 // are word and place. The ids of the two projects differ in their first digit.
-func copyDocumentText(text, project, word, place, first string) string {
+func sourceDocumentText(text, project, word, place, first string) string {
 	text = strings.NewReplacer("KEY", project, "{w}", strings.ToLower(word), "{W}", word, "{b}", place).Replace(text)
 	return copyDocumentID.ReplaceAllStringFunc(text, func(id string) string {
 		return first + "0000000-0000-4000-8000-0000000000" + id[1:]
@@ -113,11 +113,11 @@ func copyDocumentText(text, project, word, place, first string) string {
 }
 
 func copyPublicText(text string) string {
-	return copyDocumentText(text, "WORK", "Walrus", "harbour", "6")
+	return sourceDocumentText(text, "WORK", "Walrus", "harbour", "6")
 }
 
 func copyPrivateText(text string) string {
-	return copyDocumentText(text, "QUOKKA", "Quokka", "billing", "7")
+	return sourceDocumentText(text, "QUOKKA", "Quokka", "billing", "7")
 }
 
 // readCopyDocument reads a document as jsonb writes it, whose order of fields the values do not change.
