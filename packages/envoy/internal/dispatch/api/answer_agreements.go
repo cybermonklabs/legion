@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -32,42 +33,42 @@ type answerAgreement struct {
 }
 
 func (s *server) putAnswerAgreement(w http.ResponseWriter, r *http.Request) {
-	caller, ok := s.actingPerson(w, r)
+	caller, ok := s.ActingPerson(w, r)
 	if !ok {
 		return
 	}
-	askID, err := parseAskID(r)
+	askID, err := core.ParseAskID(r)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	var input answerAgreementInput
-	if err := decodeJSON(r, &input); err != nil {
-		s.writeHandlerError(w, r, err)
+	if err := core.DecodeJSON(r, &input); err != nil {
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	if input.AnswerEventID == nil || *input.AnswerEventID <= 0 {
-		writeError(w, r, apicode.InvalidBody,
+		core.WriteError(w, r, apicode.InvalidBody,
 			"answer_event_id is required: the event_id GET /api/v1/me/answers carries on the answer's row")
 		return
 	}
 	if input.Agreed == nil {
-		writeError(w, r, apicode.InvalidBody, "agreed is required: true marks the answer, and false takes the mark off")
+		core.WriteError(w, r, apicode.InvalidBody, "agreed is required: true marks the answer, and false takes the mark off")
 		return
 	}
 	agreement, err := s.writeAnswerAgreement(r.Context(), model.CanonicalLogin(caller.ID), caller.Act, askID, *input.AnswerEventID, *input.Agreed)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	WriteJSON(w, http.StatusOK, agreement)
+	core.WriteJSON(w, http.StatusOK, agreement)
 }
 
 func (s *server) writeAnswerAgreement(ctx context.Context, login string, act *model.ActorAct, askID string, eventID int64, agreed bool) (answerAgreement, error) {
-	if hidesID(ctx, askID) {
-		return answerAgreement{}, errorf(apicode.NotFound, "no ask %s", askID)
+	if core.HidesID(ctx, askID) {
+		return answerAgreement{}, core.Errorf(apicode.NotFound, "no ask %s", askID)
 	}
-	tx, err := s.begin(ctx)
+	tx, err := s.Begin(ctx)
 	if err != nil {
 		return answerAgreement{}, err
 	}
@@ -75,13 +76,13 @@ func (s *server) writeAnswerAgreement(ctx context.Context, login string, act *mo
 	var issueKey, artifactID *string
 	if err := tx.QueryRow(ctx, `select issue_key, artifact_id::text from asks where id = $1`, askID).Scan(&issueKey, &artifactID); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			return answerAgreement{}, errorf(apicode.NotFound, "no ask %s", askID)
+			return answerAgreement{}, core.Errorf(apicode.NotFound, "no ask %s", askID)
 		}
 		return answerAgreement{}, err
 	}
 	owner := store.OwnerOf(issueKey, artifactID)
 	if owner == nil {
-		return answerAgreement{}, ownerInvalid()
+		return answerAgreement{}, core.OwnerInvalid()
 	}
 	var askState string
 	var markedAt *string
@@ -90,18 +91,18 @@ func (s *server) writeAnswerAgreement(ctx context.Context, login string, act *mo
 		select x.answer, x.answer->>'at', a.state, a.answer, `+asks.NodeAnswerColumn("a")+`
 		from asks a
 		left join (
-			`+answerEventsQuery(`e.id as event_id, e.payload->'answer' as answer`, `events e`, `e.payload->>'id' = $2`)+`
+			`+core.AnswerEventsQuery(`e.id as event_id, e.payload->'answer' as answer`, `events e`, `e.payload->>'id' = $2`)+`
 		) x on x.event_id = $3
 		where a.id = $1
 	`, []any{askID, askID, eventID}, &markedAnswer, &markedAt, &askState, &askAnswer, &nodeAnswer)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return answerAgreement{}, errorf(apicode.NotFound, "no ask %s", askID)
+		return answerAgreement{}, core.Errorf(apicode.NotFound, "no ask %s", askID)
 	}
 	if err != nil {
 		return answerAgreement{}, err
 	}
 	if markedAnswer == nil || markedAt == nil {
-		return answerAgreement{}, errorf(apicode.AnswerNotFound,
+		return answerAgreement{}, core.Errorf(apicode.AnswerNotFound,
 			"event %d records no answer of ask %s: name the event_id GET /api/v1/me/answers carries on the answer's row", eventID, askID)
 	}
 	var marked model.AskAnswer
@@ -112,8 +113,8 @@ func (s *server) writeAnswerAgreement(ctx context.Context, login string, act *mo
 	if err != nil {
 		return answerAgreement{}, err
 	}
-	if !answerIsCurrent(marked.At, ask) {
-		return answerAgreement{}, errorf(apicode.AnswerNotCurrent,
+	if !core.AnswerIsCurrent(marked.At, ask) {
+		return answerAgreement{}, core.Errorf(apicode.AnswerNotCurrent,
 			"the answer event %d records is no longer the answer of ask %s: a mark endorses the answer the ask holds now", eventID, askID)
 	}
 	result := answerAgreement{AskID: askID, AnswerEventID: eventID, Agreed: agreed}
@@ -145,8 +146,8 @@ func (s *server) writeAnswerAgreement(ctx context.Context, login string, act *mo
 		`, login, askID, eventID, *markedAt, tokenID, session).Scan(&agreedAt, &storedToken, &storedSession, &tokenName); err != nil {
 			return answerAgreement{}, fmt.Errorf("mark the answer event %d records: %w", eventID, err)
 		}
-		result.AgreedAt = new(timestampValue(agreedAt))
-		result.ThroughToken = agreementToken(storedToken, storedSession, tokenName)
+		result.AgreedAt = new(core.TimestampValue(agreedAt))
+		result.ThroughToken = core.AgreementToken(storedToken, storedSession, tokenName)
 	} else {
 		var kept time.Time
 		err := tx.QueryRow(ctx, `
@@ -164,7 +165,7 @@ func (s *server) writeAnswerAgreement(ctx context.Context, login string, act *mo
 		case err != nil:
 			return answerAgreement{}, fmt.Errorf("take the mark off the answer event %d records: %w", eventID, err)
 		default:
-			result.Agreed, result.AgreedAt = true, new(timestampValue(kept))
+			result.Agreed, result.AgreedAt = true, new(core.TimestampValue(kept))
 		}
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -186,21 +187,7 @@ func agreementMaker(act *model.ActorAct) (tokenID, session *string) {
 	return tokenID, session
 }
 
-func agreementToken(tokenID, session, tokenName *string) *model.MyAgreementToken {
-	if tokenID == nil && session == nil {
-		return nil
-	}
-	token := &model.MyAgreementToken{}
-	if session != nil {
-		token.Session = *session
-	}
-	if tokenName != nil {
-		token.TokenName = *tokenName
-	}
-	return token
-}
-
-const myAgreementsMaxAsks = myAnswersMaxLimit
+const myAgreementsMaxAsks = core.MyAnswersMaxLimit
 
 func parseMyAgreementsAsks(r *http.Request) ([]string, error) {
 	values, named := r.URL.Query()["ask"]
@@ -208,18 +195,18 @@ func parseMyAgreementsAsks(r *http.Request) ([]string, error) {
 		return nil, nil
 	}
 	if len(values) != 1 {
-		return nil, errorf(apicode.InvalidQuery, "ask is one comma list of ask ids")
+		return nil, core.Errorf(apicode.InvalidQuery, "ask is one comma list of ask ids")
 	}
 	items := strings.Split(values[0], ",")
 	if len(items) > myAgreementsMaxAsks {
-		return nil, errorf(apicode.InvalidQuery, "ask names %d asks, and a read names at most %d", len(items), myAgreementsMaxAsks)
+		return nil, core.Errorf(apicode.InvalidQuery, "ask names %d asks, and a read names at most %d", len(items), myAgreementsMaxAsks)
 	}
 	askIDs := make([]string, 0, len(items))
 	seen := make(map[string]bool, len(items))
 	for _, item := range items {
 		parsed, err := uuid.Parse(strings.TrimSpace(item))
 		if err != nil {
-			return nil, errorf(apicode.InvalidQuery, "ask names %q, which is no ask id", item)
+			return nil, core.Errorf(apicode.InvalidQuery, "ask names %q, which is no ask id", item)
 		}
 		if id := parsed.String(); !seen[id] {
 			seen[id] = true
@@ -230,30 +217,30 @@ func parseMyAgreementsAsks(r *http.Request) ([]string, error) {
 }
 
 func (s *server) listMyAgreements(w http.ResponseWriter, r *http.Request) {
-	caller, ok := s.actingPerson(w, r)
+	caller, ok := s.ActingPerson(w, r)
 	if !ok {
 		return
 	}
-	limit, offset, err := parseMyAnswersPage(r)
+	limit, offset, err := core.ParseMyAnswersPage(r)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	askIDs, err := parseMyAgreementsAsks(r)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	response, err := s.readMyAgreements(r.Context(), model.CanonicalLogin(caller.ID), askIDs, limit, offset)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	WriteJSON(w, http.StatusOK, response)
+	core.WriteJSON(w, http.StatusOK, response)
 }
 
 func (s *server) readMyAgreements(ctx context.Context, login string, askIDs []string, limit, offset int) (model.MyAgreementsResponse, error) {
-	rows, err := s.deps.Store.Pool.Query(ctx, `
+	rows, err := s.Deps.Store.Pool.Query(ctx, `
 		with page as (
 			select g.ask_id, g.answer_event_id, g.answer_at, g.agreed_at, g.token_id, g.session, count(*) over () as total
 			from answer_agreements g
@@ -271,7 +258,7 @@ func (s *server) readMyAgreements(ctx context.Context, login string, askIDs []st
 		left join lateral (
 			select x.event_id, x.at, x.actor
 			from (
-				`+answerEventsQuery(`e.id as event_id, (e.payload->'answer'->>'at')::timestamptz as at, e.actor as actor`,
+				`+core.AnswerEventsQuery(`e.id as event_id, (e.payload->'answer'->>'at')::timestamptz as at, e.actor as actor`,
 		`events e`, `e.payload->>'id' = g.ask_id::text`)+`
 			) x
 			where x.at > g.answer_at
@@ -297,7 +284,7 @@ func (s *server) readMyAgreements(ctx context.Context, login string, askIDs []st
 			&askState, &askAnswer, &nodeAnswer, &changeID, &changeAt, &changedBy, &tokenID, &session, &tokenName, &total); err != nil {
 			return model.MyAgreementsResponse{}, fmt.Errorf("scan my agreement: %w", err)
 		}
-		row.ThroughToken = agreementToken(tokenID, session, tokenName)
+		row.ThroughToken = core.AgreementToken(tokenID, session, tokenName)
 		markedAt := row.AnswerAt
 		if markedAnswer != nil {
 			var marked model.AskAnswer
@@ -310,7 +297,7 @@ func (s *server) readMyAgreements(ctx context.Context, login string, askIDs []st
 		if err != nil {
 			return model.MyAgreementsResponse{}, err
 		}
-		row.Current = answerIsCurrent(markedAt, ask)
+		row.Current = core.AnswerIsCurrent(markedAt, ask)
 		if changeID != nil {
 			change := &model.MyAgreementChange{AnswerEventID: *changeID, At: *changeAt}
 			if err := json.Unmarshal(changedBy, &change.By); err != nil {
