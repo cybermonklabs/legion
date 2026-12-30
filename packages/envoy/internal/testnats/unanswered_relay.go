@@ -53,6 +53,8 @@ type UnansweredRelay struct {
 	release                   <-chan struct{}
 	writes                    sync.Mutex
 	shift                     func(time.Time) time.Time
+	overcounts                bool
+	overcounted               int
 }
 
 func StartUnansweredRelayOn(t testing.TB, target, subject string) *UnansweredRelay {
@@ -136,6 +138,43 @@ func (r *UnansweredRelay) Sent() int {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.sends
+}
+
+// OvercountPending has the relay raise each pending count of a consumer that the server gives, in the answer to its
+// create and in each delivery, for as long as over is set. nats.go ends a KV watch's first read by that count
+// (jetstream/kv.go, WatchFiltered), so such a watch gets its entries and no end marker.
+func (r *UnansweredRelay) OvercountPending(over bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.overcounts = over
+}
+
+func (r *UnansweredRelay) Overcounted() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.overcounted
+}
+
+func (r *UnansweredRelay) overcount(line string, payload []byte) (string, []byte) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if !r.overcounts {
+		return line, payload
+	}
+	const more = "1000"
+	fields := strings.Fields(line)
+	if tokens := strings.Split(fields[3], "."); len(tokens) >= 9 && strings.HasPrefix(fields[3], "$JS.ACK.") {
+		pending := 8
+		if len(tokens) > 9 {
+			pending = 10
+		}
+		tokens[pending] = more + tokens[pending]
+		fields[3] = strings.Join(tokens, ".")
+		r.overcounted++
+	}
+	payload = bytes.ReplaceAll(payload, []byte(`"num_pending":`), []byte(`"num_pending":`+more))
+	fields[len(fields)-1] = strconv.Itoa(len(payload) - len("\r\n"))
+	return strings.Join(fields, " ") + "\r\n", payload
 }
 
 func (r *UnansweredRelay) HoldNext(release <-chan struct{}) {
@@ -333,7 +372,7 @@ func (r *UnansweredRelay) toClient(client, server net.Conn) {
 			if _, err := io.ReadFull(reader, payload); err != nil {
 				return
 			}
-			line, payload = r.shifted(line, payload)
+			line, payload = r.overcount(r.shifted(line, payload))
 		}
 		if _, err := io.WriteString(client, line); err != nil {
 			return
