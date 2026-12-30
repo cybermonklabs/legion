@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
@@ -577,7 +578,7 @@ func TestAKeyedReversalWhoseCommitFailsLandsOnceThroughARetry(t *testing.T) {
 	}
 }
 
-func TestAKeyedReversalWhoseWriteAnswersNothingLandsThroughARetry(t *testing.T) {
+func TestAKeyedReversalWhoseWriteFailedLandsThroughARetry(t *testing.T) {
 	t.Parallel()
 	w := testserver.NewCommandWitness(t)
 	issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Unpublished chart")
@@ -587,8 +588,6 @@ func TestAKeyedReversalWhoseWriteAnswersNothingLandsThroughARetry(t *testing.T) 
 	apitest.ApplyCommandRows(t, client, plan.Run, []int{0})
 
 	canonical := (*api.ServerGoingWritesForTest(w.Server))
-	silent := http.NewServeMux()
-	silent.HandleFunc("/", func(http.ResponseWriter, *http.Request) {})
 	send := func() *httptest.ResponseRecorder {
 		req := httptest.NewRequest(http.MethodPut, path+"/reversal", nil)
 		req.Header.Set(contracts.IdempotencyKeyHeader, "reverse-after-no-answer")
@@ -596,11 +595,24 @@ func TestAKeyedReversalWhoseWriteAnswersNothingLandsThroughARetry(t *testing.T) 
 		w.Alice.ServeHTTP(res, req)
 		return res
 	}
-	(*api.ServerGoingWritesForTest(w.Server)) = silent
-	broken := send()
-	(*api.ServerGoingWritesForTest(w.Server)) = canonical
-	if broken.Code != http.StatusInternalServerError {
-		t.Errorf("the reversal whose write answered nothing: HTTP %d %s, want 500", broken.Code, broken.Body)
+	for _, tc := range []struct {
+		name  string
+		write http.HandlerFunc
+		want  apicode.Code
+	}{
+		{"answered nothing", func(http.ResponseWriter, *http.Request) {}, apicode.InternalError},
+		{"found the document service down", func(rw http.ResponseWriter, r *http.Request) {
+			core.WriteError(rw, r, apicode.DocServiceUnavailable, "document service unavailable")
+		}, apicode.DocServiceUnavailable},
+	} {
+		writes := http.NewServeMux()
+		writes.HandleFunc("/", tc.write)
+		(*api.ServerGoingWritesForTest(w.Server)) = writes
+		broken := send()
+		(*api.ServerGoingWritesForTest(w.Server)) = canonical
+		if code, _ := testserver.RefusalOf(t, broken); broken.Code != tc.want.Status() || code != tc.want.Name() {
+			t.Errorf("the reversal whose write %s: HTTP %d %s, want %d %s", tc.name, broken.Code, broken.Body, tc.want.Status(), tc.want.Name())
+		}
 	}
 	again := send()
 	if again.Code != http.StatusOK || apitest.Replayed(again) {

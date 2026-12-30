@@ -4,13 +4,10 @@ package going_test
 
 import (
 	"net/http"
-	"net/http/httptest"
 	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/going/agentwire"
-	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -53,7 +50,7 @@ func TestARefusedRepeatOfACommandRowKeepsNoEffectOfItsFirstAttempt(t *testing.T)
 }
 
 //nolint:paralleltest // it installs a process-wide block schema.
-func TestAReversalWhoseWriteInstallsOvertakeAnswersThatWritesRefusal(t *testing.T) {
+func TestAReversalWhoseWriteInstallsOvertakeReversesTheRowOnce(t *testing.T) {
 	first, second := pmdoctest.WaitingCopySchema("poll"), pmdoctest.BothWaitingSchema("poll")
 	pmdoctest.UseBlockSchema(t, first)
 	w := testserver.NewCommandWitness(t)
@@ -63,34 +60,16 @@ func TestAReversalWhoseWriteInstallsOvertakeAnswersThatWritesRefusal(t *testing.
 	apitest.RequireCommandStatus(t, "approve the row", w.Review(t, path, plan, apitest.CommandTick{Row: 0, Tick: true}), http.StatusOK)
 	apitest.ApplyCommandRows(t, client, plan.Run, []int{0})
 	applied := w.Issues(t)[0].Seq
-	events := func() int64 {
-		return apitest.CountRows(t, w.Db, `select count(*) from events where issue_key = $1 and seq > $2`, issue, applied)
-	}
-	send := func() *httptest.ResponseRecorder {
-		req := httptest.NewRequest(http.MethodPut, path+"/reversal", nil)
-		req.Header.Set(contracts.IdempotencyKeyHeader, "reverse-across-two-installs")
-		res := httptest.NewRecorder()
-		w.Alice.ServeHTTP(res, req)
-		return res
-	}
 
-	apitest.InstallAtDirectCommit(t, second, first)
-	refused := send()
+	checks := apitest.InstallAtDirectCommit(t, second, first)
+	reversed := apitest.ReverseCommand(w.Alice, path)
 	docs.OnTransactionSchemaCheckForTest(nil)
-	if code, _ := testserver.RefusalOf(t, refused); refused.Code != http.StatusServiceUnavailable || code != apicode.DocServiceUnavailable.Name() {
-		t.Fatalf("the overtaken reversal: HTTP %d %s, want 503 %s", refused.Code, refused.Body, apicode.DocServiceUnavailable.Name())
+	apitest.RequireCommandStatus(t, "reverse the run across two installs", reversed, http.StatusOK)
+	if checks.Load() < 3 {
+		t.Fatalf("the reversal reached %d commits, want a repeat after each install", checks.Load())
 	}
-	if got := events(); got != 0 {
-		t.Fatalf("the refused reversal left %d events, want none", got)
-	}
-	apitest.E4IssueTitle(t, w.Alice, issue, "", "Published chart")
-
-	again := send()
-	if again.Code != http.StatusOK || apitest.Replayed(again) {
-		t.Fatalf("the same reversal sent again under its key: HTTP %d %s (replayed=%t), want 200 run", again.Code, again.Body, apitest.Replayed(again))
-	}
-	if got := events(); got != 1 {
-		t.Errorf("both tries left %d events, want the one of the reversal", got)
+	if got := apitest.CountRows(t, w.Db, `select count(*) from events where issue_key = $1 and seq > $2`, issue, applied); got != 1 {
+		t.Errorf("the reversal left %d events, want one", got)
 	}
 	apitest.E4IssueTitle(t, w.Alice, issue, "", "Unpublished chart")
 }
