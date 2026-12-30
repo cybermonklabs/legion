@@ -282,14 +282,18 @@ export class AskRetryRefusals {
       return;
     }
     const row = this.#writes.rows().find((each) => each.id === write.id);
-    if (row?.status !== "refused" || row.refusal !== refused) return;
+    const request = this.#writes.requestOf(write.id);
+    if (row?.status !== "refused" || row.refusal !== refused || request === undefined) return;
     this.#held.delete(retry.subject);
     this.#held.set(retry.subject, {
       alert: sayer === undefined ? "row" : said === undefined ? sayer : undefined,
       ask: retry.ask,
       id: write.id,
+      method: request.method,
       refusal: retry.refusal,
       refused,
+      repeatActsAgain: request.repeatActsAgain,
+      subject: retry.subject,
     });
     this.#publish();
   }

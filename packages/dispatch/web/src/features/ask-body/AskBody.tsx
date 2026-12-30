@@ -729,10 +729,13 @@ export function AskBody({
             ASK_FORM_WORDS.stopped.answer_done
           )}
           onDiscard={keptAnswer.discard}
-          onRetry={() => {
-            retriedNote.current = keptAnswer;
-            keptAnswer.retry();
-          }}
+          onRetry={
+            keptAnswer.retry &&
+            (() => {
+              retriedNote.current = keptAnswer;
+              keptAnswer.retry?.();
+            })
+          }
           retrying={mutation.kept === undefined}
         />
       )}

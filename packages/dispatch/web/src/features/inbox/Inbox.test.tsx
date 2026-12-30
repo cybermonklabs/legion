@@ -49,7 +49,7 @@ import {
   pickNamed,
   textBoxes,
 } from "../../__tests__/list-picks";
-import { refusedNamingNoKey } from "../../__tests__/refused-before-key";
+import { refusedBeforeKey, refusedNamingNoKey } from "../../__tests__/refused-before-key";
 import { statesOf } from "../../__tests__/registry-states";
 import { keptBeforeReload, reloadWith, signedInClient } from "../../__tests__/reloaded-write";
 import { endWindowScroll, type WatchedScroll, watchScrolls } from "../../__tests__/scroll-box";
@@ -66,6 +66,7 @@ import {
   answerIssuePatches,
   type IssuePatchRoute,
 } from "../../__tests__/send-answers";
+import { specFormRefusal, specFormRefusalBody } from "../../__tests__/spec-form-fixture";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { wholeText } from "../../__tests__/whole-text";
@@ -12472,6 +12473,7 @@ interface InboxRetrySurface {
   readonly answered: () => KeptRetryRoute;
   readonly reads: () => () => void;
   readonly withoutKey?: { readonly status: number; readonly said: string; readonly retry: boolean };
+  readonly doubt?: { readonly made: string; readonly what: string };
 }
 
 function questionColumnReads(rows: readonly InboxRow[]): () => () => void {
@@ -12516,6 +12518,7 @@ const INBOX_RETRY_SURFACES: readonly InboxRetrySurface[] = [
     a: "ask-a",
     answered: answerAskAnswers,
     code: "CAP_EXCEEDED",
+    doubt: { made: "saved", what: "your answer" },
     kept: {
       label: "Answer to “Which approach?”",
       request: answerAskRequest("ask-a", answerAskInput(RETRY_QUESTION, ["Ship"], "")),
@@ -12531,6 +12534,7 @@ const INBOX_RETRY_SURFACES: readonly InboxRetrySurface[] = [
     a: "ask-a",
     answered: answerIssueComments,
     code: "COMMENT_INVALID",
+    doubt: { made: "sent", what: "your clarification" },
     kept: {
       label: "Question back on “Which approach?”",
       request: askCommentRequest(RETRY_QUESTION, "Ship what, exactly?"),
@@ -12546,6 +12550,7 @@ const INBOX_RETRY_SURFACES: readonly InboxRetrySurface[] = [
     a: "reply:ask-done",
     answered: answerIssueComments,
     code: "COMMENT_INVALID",
+    doubt: { made: "posted", what: "your reply" },
     kept: {
       label: "Reply on “Which approach?”",
       request: askCommentRequest(RETRY_SETTLED, "Thanks, shipping it."),
@@ -12617,6 +12622,7 @@ const INBOX_RETRY_SURFACES: readonly InboxRetrySurface[] = [
     a: "ask-c",
     answered: answerAskAnswers,
     code: "CAP_EXCEEDED",
+    doubt: { made: "recorded", what: "your approval" },
     kept: {
       label: "Approval of spec.md",
       request: answerAskRequest("ask-c", answerAskInput(RETRY_APPROVAL, ["Approve"], "")),
@@ -12749,6 +12755,100 @@ for (const surface of INBOX_RETRY_SURFACES) {
     });
   }
 }
+
+async function withKeptRetry(
+  surface: InboxRetrySurface,
+  body: (page: {
+    readonly refuseWith: (refusal: () => ApiError) => void;
+    readonly retryOf: (place: HTMLElement) => Promise<HTMLElement | null>;
+    readonly sent: KeptRetryRoute;
+    readonly user: UserEvent;
+  }) => Promise<void>
+): Promise<void> {
+  const narrow = widenToReadingPane();
+  const restoreReads = surface.reads();
+  const sent = surface.answered();
+  sent.mockImplementation(() => new Promise<never>(() => {}));
+  const { key, kept } = await keptBeforeReload(surface.kept);
+  const { client, writes } = reloadWith(key, kept);
+  const { unmount } = renderInbox(surface.route, { beside: <PendingWritesIndicator />, client });
+  try {
+    await waitFor(() => expect(selectedIds()).toEqual([surface.a]));
+    await body({
+      refuseWith: (refusal) => sent.mockImplementation(() => Promise.reject(refusal())),
+      retryOf: async (place) => {
+        const discard = await within(place).findByRole("button", { name: "Discard" });
+        return within(discard.parentElement as HTMLElement).queryByRole("button", {
+          name: "Retry",
+        });
+      },
+      sent,
+      user: userEvent.setup(),
+    });
+  } finally {
+    unmount();
+    narrow();
+    writes.clear();
+    sent.mockRestore();
+    restoreReads();
+  }
+}
+
+for (const surface of INBOX_RETRY_SURFACES) {
+  const { doubt } = surface;
+  if (doubt === undefined) continue;
+  test(`a Retry in the Inbox refused before its key was read: ${surface.name}, A's row and the card drawn again still say that it may have been ${doubt.made}, and once a Retry is refused for good none of them offers another`, async () => {
+    await withKeptRetry(surface, async ({ refuseWith, retryOf, sent, user }) => {
+      const said = (words: string) =>
+        `Dispatch has not confirmed ${doubt.what}: it may have been ${doubt.made}. Dispatch's last answer: "${words}".`;
+      const refusals = [
+        {
+          offers: true,
+          refusal: refusedBeforeKey,
+          text: `${said("This attempt was forbidden")} With a Retry, it can be ${doubt.made} twice.`,
+        },
+        {
+          offers: false,
+          refusal: () => new ApiError(422, { code: surface.code, error: surface.words }),
+          text: said(surface.words),
+        },
+      ];
+      for (const [index, { offers, refusal, text }] of refusals.entries()) {
+        refuseWith(refusal);
+        const retry = await retryOf(screen.getByTestId("inbox-pane"));
+        await user.click(retry as HTMLElement);
+        await waitFor(() => expect(sent.mock.calls).toHaveLength(index + 2));
+        await waitFor(() => expect(alertsSaying(refusal().message)).toHaveLength(1));
+
+        await selectRow(user, RETRY_OTHER.id);
+        expect(await within(shortRow(surface.a)).findByText(text)).toBeInTheDocument();
+        await selectRow(user, surface.a);
+        await expectShownAgainAsText(text, offers);
+        const inPending = await retryOf(screen.getByTestId("pending-writes"));
+        expect(inPending === null).toBe(!offers);
+      }
+    });
+  });
+}
+
+test("the Inbox's Approve, refused before its key was read and then for the form of The Spec from Pending changes, gives the findings after the doubt, with no Retry and no row left", async () => {
+  const surface = INBOX_RETRY_SURFACES.find(({ a }) => a === RETRY_APPROVAL.id);
+  if (surface === undefined) throw new Error("no surface draws the approval request");
+  await withKeptRetry(surface, async ({ refuseWith, retryOf, user }) => {
+    const pane = screen.getByTestId("inbox-pane");
+    refuseWith(refusedBeforeKey);
+    await user.click((await retryOf(pane)) as HTMLElement);
+    await waitFor(() => expect(alertsSaying("This attempt was forbidden")).toHaveLength(1));
+
+    refuseWith(specFormRefusal);
+    await user.click((await retryOf(screen.getByTestId("pending-writes"))) as HTMLElement);
+    await waitFor(() => expect(screen.queryByTestId("pending-writes")).toBeNull());
+    expect(alertsSaying("").map((alert) => alert.textContent)).toEqual([
+      `Dispatch has not confirmed your approval: it may have been recorded. ${specFormRefusalBody.refusal}\nTo send these findings to the author, choose Request changes.`,
+    ]);
+    expect(within(pane).queryByRole("button", { name: "Retry" })).toBeNull();
+  });
+});
 
 test("a row the reader defers hands the selection to the next one, and the last leaves no ?item=", async () => {
   const user = userEvent.setup();

@@ -40,7 +40,7 @@ export function IssueClaimControl({
     failure === null
       ? undefined
       : writeFailure(
-          { ...failure, repeatActsAgain: true },
+          failure,
           "the release of this claim",
           "made",
           releaseFailedLine(apiErrorMessage(failure.error, ""))

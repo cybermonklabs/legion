@@ -16,6 +16,7 @@ import { focusNoScroll } from "../../components/focus-place";
 import { heldPress } from "../../components/held-press";
 import { PeoplePicker } from "../../components/PeoplePicker";
 import { QueryError } from "../../components/QueryError";
+import { useDrawn } from "../../hooks/useDrawn";
 import { switchOffBg, switchOnBg, switchThumbBg } from "../../theme/classes";
 import {
   borderDefault,
@@ -178,13 +179,7 @@ export function ProjectAccessPanel({
   const [openList, setOpenList] = useState<"people" | "owner">();
   const [pickedHere, setPickedHere] = useState<readonly string[]>([]);
   const [refused, setRefused] = useState<readonly RefusedChange[]>([]);
-  const drawn = useRef(false);
-  useLayoutEffect(() => {
-    drawn.current = true;
-    return () => {
-      drawn.current = false;
-    };
-  }, []);
+  const drawn = useDrawn();
   const writeKey = ["project-access-write", project];
   const change = useKeyedWrite<ProjectAccess, AccessChange>({
     inline: () => drawn.current,

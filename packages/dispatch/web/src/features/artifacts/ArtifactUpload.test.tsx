@@ -112,6 +112,36 @@ test("while a staged file's upload is out, its Upload and Cancel are held and a 
   }
 });
 
+test("while the document a pressed file would replace is still read, its Upload and Cancel are held and the file goes", async () => {
+  const user = userEvent.setup();
+  const base = Promise.withResolvers<never>();
+  const uploadArtifact = spyOn(api, "uploadArtifact").mockResolvedValue(UPLOADED);
+  const ownerArtifactText = spyOn(api, "ownerArtifactText").mockReturnValue(base.promise);
+  const view = renderHarness();
+
+  try {
+    await uploadNotes(ownerArtifactText);
+    for (const name of ["Upload", "Cancel"]) {
+      const control = screen.getByRole("button", { name });
+      expect(control).toHaveAttribute("aria-disabled", "true");
+      await user.click(control);
+    }
+    expect(screen.getByText("notes.md")).toBeInTheDocument();
+    expect(uploadArtifact).not.toHaveBeenCalled();
+
+    await act(async () =>
+      base.reject(new ApiError(404, { code: "ARTIFACT_NOT_FOUND", error: "artifact not found" }))
+    );
+    await waitFor(() => expect(screen.queryByText("notes.md")).not.toBeInTheDocument());
+    expect(uploadArtifact).toHaveBeenCalledTimes(1);
+  } finally {
+    base.reject(new Error("the row is over"));
+    view.unmount();
+    uploadArtifact.mockRestore();
+    ownerArtifactText.mockRestore();
+  }
+});
+
 test.each(["second.md", "first.md"])(
   "%s staged while first.md is uploading stays, with its own summary, when that upload succeeds",
   async (name) => {

@@ -5,6 +5,7 @@ import userEvent from "@testing-library/user-event";
 import { refusedBeforeKey } from "../../__tests__/refused-before-key";
 import { keptBeforeReload, reloadWith } from "../../__tests__/reloaded-write";
 import { answerAskAnswers } from "../../__tests__/send-answers";
+import { specFormRefusal, specFormRefusalBody } from "../../__tests__/spec-form-fixture";
 import { answerAskRequest, api } from "../../api/client";
 import type { AskRead, InboxRow } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -41,21 +42,26 @@ const thread: AskRead = {
 
 async function withKeptAnswer(
   where: "a card of its own" | "the Inbox",
-  body: (place: HTMLElement) => Promise<void>
+  body: (place: HTMLElement, answers: ReturnType<typeof answerAskAnswers>) => Promise<void>,
+  { ask, selected, text }: { ask: InboxRow; selected: string[]; text: string } = {
+    ask: asked,
+    selected: [],
+    text: TEXT,
+  }
 ): Promise<void> {
   const answers = answerAskAnswers().mockImplementation(() => new Promise<never>(() => {}));
   const { key, kept } = await keptBeforeReload({
-    label: "Answer to “Which approach?”",
-    request: answerAskRequest(asked.id, answerAskInput(asked, [], TEXT)),
-    subject: `answer:${asked.id}`,
+    label: `Answer to “${ask.question}”`,
+    request: answerAskRequest(ask.id, answerAskInput(ask, selected, text)),
+    subject: `answer:${ask.id}`,
   });
   answers.mockImplementation(() => Promise.reject(refusedBeforeKey()));
   const { client } = reloadWith(key, kept);
   const inInbox = where === "the Inbox";
   const width = widenToReadingPane();
   const mocks = [
-    spyOn(api, "getInbox").mockResolvedValue(inInbox ? [asked] : []),
-    mockAskReads([asked]),
+    spyOn(api, "getInbox").mockResolvedValue(inInbox ? [ask] : []),
+    mockAskReads([ask]),
     mockIssueReads(),
   ];
   const { unmount } = renderInbox(inInbox ? "/?item=ask-a" : "/", {
@@ -64,7 +70,7 @@ async function withKeptAnswer(
         <PendingWritesIndicator />
         {inInbox ? null : (
           <section data-testid="own-card">
-            <AskCard ask={asked} getAskThread={async () => thread} initialThread={thread} />
+            <AskCard ask={ask} getAskThread={async () => thread} initialThread={thread} />
           </section>
         )}
       </>
@@ -72,7 +78,7 @@ async function withKeptAnswer(
     client,
   });
   try {
-    await body(await screen.findByTestId(inInbox ? "inbox-pane" : "own-card"));
+    await body(await screen.findByTestId(inInbox ? "inbox-pane" : "own-card"), answers);
   } finally {
     unmount();
     writesOf(client).clear();
@@ -91,6 +97,34 @@ test.each(["the Inbox", "a card of its own"] as const)(
     });
   }
 );
+
+test("a kept Approve that Pending changes sends again and Dispatch refuses for the form of The Spec puts the findings into the card's note, picks Request changes, and leaves no row", async () => {
+  const ask = inboxIssue("ask-a", "CORE-1", "Approve the plan?", {
+    kind: "approval",
+    options: [{ label: "Approve" }, { label: "Request changes" }],
+  });
+  await withKeptAnswer(
+    "the Inbox",
+    async (place, answers) => {
+      const user = userEvent.setup();
+      await user.click(await within(place).findByRole("button", { name: "Retry" }));
+      expect((await within(place).findByRole("alert")).textContent).toBe(REFUSED);
+
+      answers.mockImplementation(() => Promise.reject(specFormRefusal()));
+      const row = within(screen.getByTestId("pending-writes")).getByRole("listitem");
+      await user.click(within(row).getByRole("button", { name: "Retry" }));
+      await waitFor(() => expect(screen.queryByTestId("pending-writes")).toBeNull());
+      expect(within(place).getByRole("radio", { name: "Request changes" })).toBeChecked();
+      expect(within(place).getByLabelText("Reason (required)")).toHaveValue(
+        specFormRefusalBody.changes_reason
+      );
+      expect(within(place).getByRole("alert").textContent).toBe(
+        `${UNSURE} ${specFormRefusalBody.refusal}\nTo send these findings to the author, choose Answer.`
+      );
+    },
+    { ask, selected: ["Approve"], text: "" }
+  );
+});
 
 test("Discard in Pending changes ends the Inbox's words about a kept answer that was refused again", async () => {
   await withKeptAnswer("the Inbox", async (place) => {

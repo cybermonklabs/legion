@@ -1,14 +1,14 @@
 import { type QueryClient, type QueryKey, useQueryClient } from "@tanstack/react-query";
 import { createContext, useContext, useMemo } from "react";
 
-import { askHandOnRequest, type WriteMethod } from "../../api/client";
+import { askHandOnRequest } from "../../api/client";
 import { inboxAsksKeys, inboxKey, myAsksKey, myInboxKey, whoAmIQuery } from "../../api/queries";
 import { useReadBound } from "../../api/read-bound";
 import type { Ask, InboxRow } from "../../api/types";
 import { askWritten } from "../../api/write-events";
 import { pressOfWrite, type WritePress } from "../../components/focus-place";
 import type { KeptNote } from "../writes/KeptWriteNotice";
-import { retryCanHelp, type WriteFailure, writeFailure } from "../writes/keyed-write";
+import { type EndedWrite, type WriteFailure, writeFailure } from "../writes/keyed-write";
 import {
   type KeptSurfaceWrite,
   type KeyedWriteOptions,
@@ -51,15 +51,13 @@ function keptHandOn(kept: KeptSurfaceWrite | undefined): AskHandOnWrite["kept"] 
         alert: kept.alert,
         discard: kept.discard,
         note: keptNote(kept, HAND_ON_STOPPED_WORDS.what, HAND_ON_STOPPED_WORDS.made),
-        retry: retryCanHelp(kept.refused) ? kept.retry : undefined,
+        retry: kept.retry,
       };
 }
 
 interface HandOnPress extends AskPress {
   readonly askedOf: string;
 }
-
-const HAND_ON_METHOD: WriteMethod = "PUT";
 
 function handOnWrite(
   queryClient: QueryClient,
@@ -118,11 +116,11 @@ function handOnWrite(
 
 function handOnFailure(
   error: Error | null,
-  method: WriteMethod | undefined
+  { method, repeatActsAgain }: Pick<EndedWrite, "method" | "repeatActsAgain">
 ): WriteFailure | undefined {
   if (error === null) return undefined;
   const { made, what } = HAND_ON_STOPPED_WORDS;
-  return writeFailure({ error, method, repeatActsAgain: true }, what, made, error.message);
+  return writeFailure({ error, method, repeatActsAgain }, what, made, error.message);
 }
 
 export function useAskHandOn(ask: Ask, drawn = true): AskHandOnWrite {
@@ -131,7 +129,7 @@ export function useAskHandOn(ask: Ask, drawn = true): AskHandOnWrite {
     ...handOnWrite(useQueryClient(), holdThrough),
     drawnFor: drawn ? handOnSubject(ask.id) : undefined,
   });
-  const failure = handOnFailure(mutation.error, mutation.method);
+  const failure = handOnFailure(mutation.error, mutation);
   return {
     error: failure?.message,
     failed: mutation.isError,
@@ -161,10 +159,10 @@ export function useAskHandOnWrites(): AskHandOnWrites {
       live: writes.live,
       of: (ask: Ask): AskHandOnShown => {
         const entry = writes.newest.get(ask.id);
-        const failure = handOnFailure(
-          entry?.state === "failed" ? entry.failure : null,
-          HAND_ON_METHOD
-        );
+        const failure =
+          entry?.state === "failed"
+            ? handOnFailure(entry.failure, askHandOnRequest(ask.id, entry.press.askedOf))
+            : undefined;
         return {
           error: failure?.message,
           failed: entry?.state === "failed",

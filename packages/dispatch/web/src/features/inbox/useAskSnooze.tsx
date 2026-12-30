@@ -13,12 +13,7 @@ import type { InboxRow } from "../../api/types";
 import { snoozeWritten } from "../../api/write-events";
 import type { WritePress } from "../../components/focus-place";
 import type { KeptNote } from "../writes/KeptWriteNotice";
-import {
-  refusedByDispatch,
-  retryCanHelp,
-  SendStoppedError,
-  writeFailure,
-} from "../writes/keyed-write";
+import { refusedByDispatch, SendStoppedError, writeFailure } from "../writes/keyed-write";
 import { keptNote } from "../writes/useKeyedWrite";
 import { plainWrite, useWrites } from "../writes/write-store";
 import { type AskRetryRefusals, useAskWrites, useInboxSubject, useInboxWrites } from "./ask-writes";
@@ -118,7 +113,7 @@ export function useAskSnooze(askId: string): AskSnoozeWrite {
                 : SNOOZE_STOPPED_WORDS.snooze,
               SNOOZE_STOPPED_WORDS.made
             ),
-            retry: retryCanHelp(kept.refused) ? kept.retry : undefined,
+            retry: kept.retry,
           },
     pending: write.pending || keptPending,
     pendingUntil: write.pending

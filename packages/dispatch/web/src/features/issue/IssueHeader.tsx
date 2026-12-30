@@ -8,6 +8,7 @@ import {
   api,
   apiErrorCodeIn,
   apiErrorMessage,
+  claimReleaseRequest,
   issuePatchRequest,
 } from "../../api/client";
 import { mergeIssue } from "../../api/issue-cache";
@@ -140,7 +141,8 @@ export function IssueHeader({
   const subscribersCounted = !subscribers.isError && subscribers.data !== undefined;
   const unsubscribe = useUnsubscribe(subscribedIssue(issue.key), subscriberList);
   const releaseClaim = useKeyedWrite({
-    method: "DELETE",
+    request: () => claimReleaseRequest(issue.key),
+    target: () => undefined,
     write: (_variables, bounds) => api.releaseIssueClaim(issue.key, bounds),
     inline: true,
     label: () => `Claim on ${issue.key} released`,
@@ -319,7 +321,7 @@ export function IssueHeader({
     "Could not save pin status."
   );
   const releaseFailure = writeFailure(
-    { ...releaseClaim, repeatActsAgain: true },
+    releaseClaim,
     "the release of this claim",
     "made",
     "Could not release this claim."

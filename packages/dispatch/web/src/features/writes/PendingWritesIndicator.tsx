@@ -12,6 +12,7 @@ import {
 import {
   ApiError,
   apiErrorMessage,
+  isPreconditionFailed,
   NETWORK_ERROR_MESSAGE,
   type WriteRequest,
 } from "../../api/client";
@@ -62,6 +63,13 @@ function checkFailure(refusal: Error): string {
     : KEPT_EDIT_WORDS.stopped;
 }
 
+const REPLACED_SINCE =
+  "the version it replaces is no longer the current one. Read what is there now, then make this change again.";
+
+function sameRequestCanHelp(refusal: Error): boolean {
+  return retryCanHelp(refusal) && !isPreconditionFailed(refusal);
+}
+
 function refusedLine(row: Write, refusal: Error, request: WriteRequest | undefined): string {
   const repeatActsAgain = request?.repeatActsAgain;
   if (refusal instanceof SendInterruptedError) {
@@ -74,7 +82,8 @@ function refusedLine(row: Write, refusal: Error, request: WriteRequest | undefin
     const lastAnswer = refusal instanceof ApiError && saysWhy ? answer : undefined;
     return notConfirmedRowNote({ ...row, lastAnswer, repeatActsAgain, words }, refusal);
   }
-  return `Not saved: ${row.label} — ${refusalNote(row) ?? answer}`;
+  const why = isPreconditionFailed(refusal) ? REPLACED_SINCE : (refusalNote(row) ?? answer);
+  return `Not saved: ${row.label} — ${why}`;
 }
 
 function DraftToCopy({ text }: { text: string }): ReactNode {
@@ -290,7 +299,7 @@ export function PendingWritesIndicator(): ReactNode {
                             : `${conflict}: ${row.label}`}
                       </span>
                       {draft === undefined ? null : <DraftToCopy text={draft} />}
-                      {conflict === undefined && !notHeld && retryCanHelp(row.refusal) ? (
+                      {conflict === undefined && !notHeld && sameRequestCanHelp(row.refusal) ? (
                         <Button onClick={() => writes.retry(row.id)} variant="secondary-compact">
                           {checking === undefined ? "Retry" : KEPT_EDIT_WORDS.checkAgain}
                         </Button>

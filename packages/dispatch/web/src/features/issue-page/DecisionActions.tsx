@@ -54,7 +54,7 @@ import { EVENT_FRESH } from "../refs/reference-target";
 import { EMPTY_CUT } from "../refs/task-comments";
 import { documentSourceOf, type TextSource } from "../refs/text-references";
 import { SendInterruptedError, SendStoppedError } from "../writes/keyed-write";
-import { refusedRetryNote, useKeyedWrite } from "../writes/useKeyedWrite";
+import { keptNote, useKeyedWrite } from "../writes/useKeyedWrite";
 import { DISCARD_LABEL } from "../writes/write-words";
 import { useNoteOwnAct } from "./own-act";
 import { authorText, pageChrome } from "./page-structure";
@@ -251,20 +251,26 @@ function DecisionControls({
         >
           <p className={`text-xs ${tones.failed}`} {...pageChrome}>
             {kept.refused !== undefined
-              ? refusedRetryNote(kept.refused)
+              ? keptNote(
+                  kept,
+                  DECISION_ACT_WORDS.stopped.change,
+                  DECISION_ACT_WORDS.stopped.change_done
+                )
               : kept.refusal instanceof SendInterruptedError
                 ? ANSWER_LINES.change_interrupted
                 : ANSWER_LINES.change_not_confirmed}
           </p>
           {kept.refusal instanceof SendInterruptedError ? (
-            <button
-              className={lineButton}
-              {...heldPress(pending, kept.retry)}
-              type="button"
-              {...pageChrome}
-            >
-              {CONTROL_LABELS.retry}
-            </button>
+            kept.retry === undefined ? null : (
+              <button
+                className={lineButton}
+                {...heldPress(pending, kept.retry)}
+                type="button"
+                {...pageChrome}
+              >
+                {CONTROL_LABELS.retry}
+              </button>
+            )
           ) : keptWords === undefined || sendChange === undefined ? null : (
             <button
               className={lineButton}

@@ -49,7 +49,8 @@ import {
 import { threadLayout } from "../threads/thread-layout";
 import type { ThreadOrder } from "../threads/thread-order";
 import { KeptWriteNotice } from "../writes/KeptWriteNotice";
-import { keptNote, stoppedNote, useKeyedWrite } from "../writes/useKeyedWrite";
+import { stoppedNote } from "../writes/keyed-write";
+import { keptNote, useKeyedWrite } from "../writes/useKeyedWrite";
 import { AskAnswerArea } from "./AskAnswerArea";
 import { askCommentRequest } from "./ask-comment";
 import type { AskPress } from "./ask-writes";
@@ -168,7 +169,7 @@ export function useUnsentReply(ask: Pick<Ask, "id" | "state">): string {
 const UNSENT_REPLY_WHY =
   "This question opened again before you sent your reply, so it was not sent. Your text is here to copy.";
 
-const REPLY_WORDS = {
+export const REPLY_WORDS = {
   failed: "Could not post your reply.",
   made: "posted",
   what: "your reply",

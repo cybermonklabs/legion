@@ -257,7 +257,7 @@ export function useAskAnswerForm({
     };
   }, [landedOn]);
   const justAnsweredByReader = useRef(false);
-  const keptRefusal = useKeptRefusal(ask.id);
+
   const [askChanged, setAskChanged] = useState(false);
   const [changing, setChanging] = useState(false);
   const [cancelled, setCancelled] = useState(false);
@@ -341,14 +341,12 @@ export function useAskAnswerForm({
     targetAsk,
     at,
     isCurrent,
-    keptWrite,
     press,
   }: {
     readonly error: Error;
     readonly targetAsk: Ask;
     readonly at: FormRefusalPress;
     readonly isCurrent: boolean;
-    readonly keptWrite?: Write;
     readonly press: WritePress;
   }): boolean => {
     if (error instanceof ApiError && error.code === "ASK_EDITED") {
@@ -383,28 +381,31 @@ export function useAskAnswerForm({
       setFormRefusal(requestRefusalKey(targetAsk.id), { error, press: at });
       return true;
     }
-    if (keptWrite !== undefined) {
-      settlePress(at);
-      keptRefusal.hold(error, keptWrite);
-    }
     return false;
   };
   const keptPressOf = (id: number) =>
     pressOfKeptRetry(queryClient, id, refusalSurface, formRefusalVersionsOf(displayedAsk));
+  const refusedAgain = (error: Error, write: Write): boolean => {
+    const at = keptPressOf(write.id);
+    const taken = handleAnswerRefusal({
+      error,
+      targetAsk: ask,
+      at,
+      isCurrent: true,
+      press: readerHandOff(at),
+    });
+    if (!taken) settlePress(at);
+    return taken;
+  };
+  const keptRefusal = useKeptRefusal(ask.id, refusedAgain);
   const mutation = useOutstandingAnswerWrite(AskAnswerWritesContext, ask.id, {
     drawnFor: answerSubject(ask.id),
     label: (press: AnswerPress) => `Answer to “${press.questionWords}”`,
     made: ASK_FORM_WORDS.stopped.answer_done,
     onKeptError: (error, write) => {
-      const at = keptPressOf(write.id);
-      return handleAnswerRefusal({
-        error,
-        targetAsk: ask,
-        at,
-        isCurrent: true,
-        keptWrite: write,
-        press: readerHandOff(at),
-      });
+      const taken = refusedAgain(error, write);
+      if (!taken) keptRefusal.hold(error, write);
+      return taken;
     },
     onKeptSuccess: (updatedAsk, write, body) => {
       const at = keptPressOf(write.id);
@@ -881,8 +882,9 @@ export function useAskAnswerForm({
           method: undefined,
         });
   const keptAnswer = mutation.kept;
+  const retryKept = keptAnswer?.retry;
   const answerMutation =
-    keptAnswer === undefined
+    keptAnswer === undefined || retryKept === undefined
       ? mutation
       : {
           ...mutation,
@@ -894,7 +896,7 @@ export function useAskAnswerForm({
                   id: keptAnswer.id,
                   queryClient,
                 }).handOff ?? null;
-              keptAnswer.retry();
+              retryKept();
             },
           },
         };

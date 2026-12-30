@@ -39,11 +39,13 @@ Each concern goes through one module (paths under `web/src/`):
   What the ending of a write leaves open is decided once, by `endingOf` in `keyed-write.ts`: a write of which a send got no answer may have been saved, unless a handler of Dispatch refuses a later send under the same key, since Dispatch looks the key up first and names it on such an answer (`ApiError.beforeKey`).
   One refusal of a handler names no key, `THREAD_FORBIDDEN` for a comment that has no issue and no document, so after it the write may still have been saved.
   The store keeps that fact with the write, over a reload and a Retry, and each row of Pending changes, but one that names a conflict, and each alert of an unsubscribe or an unfollow reads it through `endedWithoutVerdict` and `retryNote`.
-  The alert of "Stop turn", the alert of a file's upload and each alert that takes its words from `stoppedNote` read it through `endedWithoutVerdict` too, and give the last answer of Dispatch after the doubt.
+  The alert of "Stop turn", the alert of a file's upload, and each alert and each row of the Inbox's list that takes its words from `stoppedNote` or `keptNote` read it through `endedWithoutVerdict` too, and give the last answer of Dispatch after the doubt.
   Where the handler gave that answer (`refusedByItsHandler`), or its code is one that Dispatch gives to every such change (`refusedForGood`: a hand-on of a question that is closed or whose issue is closed, a snooze to a time that has passed), each further try is refused too, so the alert and the row of Pending changes say the doubt and that answer, and offer no Retry (`writeFailure`, `retryCanHelp`).
   A PUT or a DELETE without a key is known by those codes alone, since Dispatch names no key on its answers, so after a doubt every other refusal of one keeps its Retry.
   The sentence on what a Retry does is left out for a hand-on and for a release of a claim (`repeatActsAgain`), since a second one can undo what somebody did in between.
-  Some alerts still offer a Retry after a refusal by the handler: that of an upload, since its Retry reads the document it replaces again, and those of a reply to a question and of a question back.
+  For a write kept over a reload, `useSubjectWrites` asks `retryCanHelp` once, and gives each place that draws the write a Retry or none.
+  Some alerts of a press made on the open page still offer a Retry after a refusal by the handler: that of an upload, since its Retry reads the document it replaces again, and those of a reply to a question and of a question back.
+  The row of a write in Pending changes that names a version which is no longer the current one (`isPreconditionFailed`) offers no Retry, since the row can only send the same version again.
   After an upload in doubt a page reads the list of artifacts alone, not the issue: a failed read of the issue draws its error in place of the page, and the file on the upload line would go with it.
   The other alerts have words of their own, and go by the last answer and by whether the reader stopped the write.
   `useKeyedWrite` keeps one link from a failed press to its row in Pending changes: the id of the row.

@@ -976,7 +976,7 @@ test("a surface shows a kept stopped write of its subject without claiming it, a
       first.rerender({ drawnFor: "answer:ask-1" });
       await waitFor(() => expect(first.result.current.kept).toBeDefined());
       answerAsk.mockResolvedValueOnce({ id: "ask-1", state: "answered" } as never);
-      act(() => first.result.current.kept?.retry());
+      act(() => first.result.current.kept?.retry?.());
       await tick(0);
 
       await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(2));
@@ -1151,7 +1151,7 @@ test("switching drawnFor while a kept retry is in flight hides the earlier subje
       await waitFor(() => expect(hook.result.current.kept).toBeDefined());
       const firstRetry = Promise.withResolvers<unknown>();
       answerAsk.mockImplementationOnce(() => firstRetry.promise as never);
-      act(() => hook.result.current.kept?.retry());
+      act(() => hook.result.current.kept?.retry?.());
       await tick(0);
       await tick(SEND_DEADLINE_MS);
       expect(hook.result.current.late).toEqual({ live: true, stopping: false });
@@ -1170,7 +1170,7 @@ test("switching drawnFor while a kept retry is in flight hides the earlier subje
       await waitFor(() => expect(hook.result.current.kept).toBeDefined());
       const secondRetry = Promise.withResolvers<never>();
       answerAsk.mockImplementationOnce(() => secondRetry.promise);
-      act(() => hook.result.current.kept?.retry());
+      act(() => hook.result.current.kept?.retry?.());
       await tick(0);
       await tick(SEND_DEADLINE_MS);
       expect(hook.result.current.late).toEqual({ live: true, stopping: false });
@@ -1189,7 +1189,7 @@ test("switching drawnFor while a kept retry is in flight hides the earlier subje
       await waitFor(() => expect(hook.result.current.kept).toBeDefined());
       const thirdRetry = Promise.withResolvers<unknown>();
       answerAsk.mockImplementationOnce(() => thirdRetry.promise as never);
-      act(() => hook.result.current.kept?.retry());
+      act(() => hook.result.current.kept?.retry?.());
       await tick(0);
       hook.rerender({ drawnFor: undefined });
       await tick(0);
@@ -1203,7 +1203,7 @@ test("switching drawnFor while a kept retry is in flight hides the earlier subje
       await waitFor(() => expect(hook.result.current.kept).toBeDefined());
       const fourthRetry = Promise.withResolvers<never>();
       answerAsk.mockImplementationOnce(() => fourthRetry.promise);
-      act(() => hook.result.current.kept?.retry());
+      act(() => hook.result.current.kept?.retry?.());
       await tick(0);
       hook.rerender({ drawnFor: undefined });
       await tick(0);
@@ -1814,7 +1814,7 @@ test("keptPending holds while a kept write the surface made again is out, and no
 
       const landing = Promise.withResolvers<unknown>();
       answerAsk.mockImplementationOnce(() => landing.promise as never);
-      act(() => hook.result.current.kept?.retry());
+      act(() => hook.result.current.kept?.retry?.());
       await tick(0);
       expect(hook.result.current.keptPending).toBe(true);
 
@@ -1833,7 +1833,7 @@ test("keptPending holds while a kept write the surface made again is out, and no
       await waitFor(() => expect(hook.result.current.kept).toBeDefined());
       const refused = Promise.withResolvers<never>();
       answerAsk.mockImplementationOnce(() => refused.promise);
-      act(() => hook.result.current.kept?.retry());
+      act(() => hook.result.current.kept?.retry?.());
       await tick(0);
       expect(hook.result.current.keptPending).toBe(true);
       await act(async () => {
@@ -1870,7 +1870,7 @@ test("of two surfaces drawn for one subject after a reload, both show the kept w
 
       const retried = Promise.withResolvers<never>();
       answerAsk.mockImplementationOnce(() => retried.promise);
-      act(() => drawn.get("turn")?.kept?.retry());
+      act(() => drawn.get("turn")?.kept?.retry?.());
       await tick(0);
       await tick(SEND_DEADLINE_MS);
       expect(drawn.get("turn")?.late).toEqual({ live: true, stopping: false });
@@ -1946,7 +1946,7 @@ test("keptPending holds on every surface drawn for a subject while any non-own w
 
       const retried = Promise.withResolvers<never>();
       answerAsk.mockImplementationOnce(() => retried.promise);
-      act(() => drawn.get("turn")?.kept?.retry());
+      act(() => drawn.get("turn")?.kept?.retry?.());
       await tick(0);
       expect(pending()).toEqual([true, true]);
       await tick(SEND_DEADLINE_MS);
@@ -2161,7 +2161,7 @@ test("a kept write's Retry that Dispatch refuses leaves the store where the surf
 
       const sayingRefused = Promise.withResolvers<never>();
       answerAsk.mockImplementationOnce(() => sayingRefused.promise);
-      act(() => saying.result.current.kept?.retry());
+      act(() => saying.result.current.kept?.retry?.());
       await tick(0);
       await act(async () => {
         sayingRefused.reject(verdict);
@@ -2172,7 +2172,7 @@ test("a kept write's Retry that Dispatch refuses leaves the store where the surf
 
       const leavingRefused = Promise.withResolvers<never>();
       answerAsk.mockImplementationOnce(() => leavingRefused.promise);
-      act(() => leaving.result.current.kept?.retry());
+      act(() => leaving.result.current.kept?.retry?.());
       await tick(0);
       await act(async () => {
         leavingRefused.reject(verdict);

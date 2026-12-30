@@ -6,9 +6,9 @@ import { QueryError } from "../../components/QueryError";
 import { textMutedOnCanvas } from "../../theme/classes";
 import { AgentName } from "../refs/AgentName";
 import { CopyRefButton } from "../refs/CopyRefButton";
-import { type HeldRetryRefusal, refusedRetryNote } from "../writes/useKeyedWrite";
+import { type HeldRetryRefusal, keptNote } from "../writes/useKeyedWrite";
 import { ThreadOwnerLine } from "./AskOwnerLink";
-import { replyRefusal } from "./AskThread";
+import { REPLY_WORDS, replyRefusal } from "./AskThread";
 import type { AskOrdinal } from "./ask-name";
 import { useHeldRefusalOf, useInboxWrites } from "./ask-writes";
 import { DismissControl } from "./DismissControl";
@@ -64,19 +64,20 @@ export interface ShortRowProps {
 /** What a short row says of a write the column made for its row - an answer, a decline, a
  *  question back, a reply: why it was refused, or that the reader stopped it (`refusal`), as an
  *  `alert`; else Dispatch's refusal of the column's own Retry of a kept write of the row, which
- *  the Inbox holds with the ask (`held`), in Dispatch's words (`refusedRetryNote`), as the row's
- *  one `alert` where the hold announces it there (`HeldRetryRefusal.alert`) and as plain text
- *  otherwise; else that it is out (`out`); else nothing. */
+ *  the Inbox holds with the ask (`held`), in the words of the card's own kept write (`keptNote`),
+ *  as the row's one `alert` where the hold announces it there (`HeldRetryRefusal.alert`) and as
+ *  plain text otherwise; else that it is out (`out`); else nothing. */
 export function RowWriteNote({
   held,
   out,
   refusal,
 }: {
-  held?: HeldRetryRefusal;
+  held?: (HeldRetryRefusal & { readonly made: string; readonly what: string }) | undefined;
   out: string | undefined;
   refusal: string | undefined;
 }): ReactNode {
-  const message = refusal ?? (held === undefined ? undefined : refusedRetryNote(held.refused));
+  const message =
+    refusal ?? (held === undefined ? undefined : keptNote(held, held.what, held.made));
   if (message !== undefined) {
     return (
       <div className="pl-6">
@@ -148,7 +149,7 @@ export function ThreadShortRow({
     <>
       {selected || thread.kind !== "ask" ? null : (
         <RowWriteNote
-          held={replyRefused}
+          held={replyRefused && { ...replyRefused, ...REPLY_WORDS }}
           out={reply.isPending ? "Replying…" : undefined}
           refusal={reply.error === null ? undefined : replyRefusal(reply)}
         />

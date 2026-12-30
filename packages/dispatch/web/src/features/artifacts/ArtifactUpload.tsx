@@ -9,7 +9,6 @@ import {
   type ReactNode,
   type RefObject,
   useId,
-  useLayoutEffect,
   useRef,
   useState,
 } from "react";
@@ -27,12 +26,14 @@ import type { Artifact, Version } from "../../api/types";
 import {
   ARM_ON_PRESS,
   pressOfWrite,
+  pressWriteOut,
   useFocusPlace,
   type WritePress,
 } from "../../components/focus-place";
 import { heldField, heldPress } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
 import { useTooltips } from "../../components/tooltips";
+import { useDrawn } from "../../hooks/useDrawn";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import { calloutInfoBg, calloutInfoBorder } from "../../theme/classes";
 import { dangerText, textMutedOnSurface, textMutedOnSurfaceMuted } from "../../theme/shell-classes";
@@ -261,17 +262,6 @@ export interface DraftUpload<Draft = void> {
   retry(): void;
 }
 
-function useDrawn(): RefObject<boolean> {
-  const drawn = useRef(false);
-  useLayoutEffect(() => {
-    drawn.current = true;
-    return () => {
-      drawn.current = false;
-    };
-  }, []);
-  return drawn;
-}
-
 interface DraftUploadCounter<Draft> {
   readonly pending: number;
   add(count: number, draft: Draft): void;
@@ -333,10 +323,12 @@ export function useDraftUploadWithCounter<Draft = void>({
     ending?: Error | null
   ): Promise<void> => {
     add(files.length, draft);
+    const out = pressWriteOut(pressOfWrite());
     for (const file of files) {
       const base = await captureUploadBase(owner, file);
       upload.anew({ base, draft, file, owner, uploadSource }, ending);
     }
+    out();
   };
   const take = (
     files: readonly File[],
@@ -601,7 +593,7 @@ export function useArtifactUpload(
     },
     error: passed ? null : upload.error,
     fileInputRef,
-    isPending: upload.isPending,
+    isPending: upload.isPending || staged.pressed,
     madeUnanswered:
       upload.unanswered === undefined
         ? null

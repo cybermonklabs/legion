@@ -82,26 +82,37 @@ test("a stopped approval that Pending changes sends again and Dispatch refuses f
   });
 });
 
-test("an approval that Dispatch refuses for good after a doubt says both on the chip, with no Retry", async () => {
-  const reviews = answerArtifactReviews()
-    .mockRejectedValueOnce(lost())
-    .mockRejectedValueOnce(refusedBeforeKey());
-  await onChip(signedInClient(), async (chip, user) => {
-    await user.click(within(chip).getByRole("button", { name: "Approve" }));
-    await tick(2_000);
-    expect(reviews).toHaveBeenCalledTimes(2);
+test.each([
+  {
+    refused: new ApiError(409, { code: "VERSION_MOVED", error: "a newer version waits" }),
+    said: `${UNSURE} Dispatch's last answer: "a newer version waits".`,
+    why: "good",
+  },
+  {
+    refused: specFormRefusal(),
+    said: `${UNSURE} ${specFormRefusalBody.error}`,
+    why: "the form of The Spec",
+  },
+])(
+  "an approval that Dispatch refuses for $why after a doubt says both on the chip, with no Retry",
+  async ({ refused, said }) => {
+    const reviews = answerArtifactReviews()
+      .mockRejectedValueOnce(lost())
+      .mockRejectedValueOnce(refusedBeforeKey());
+    await onChip(signedInClient(), async (chip, user) => {
+      await user.click(within(chip).getByRole("button", { name: "Approve" }));
+      await tick(2_000);
+      expect(reviews).toHaveBeenCalledTimes(2);
 
-    reviews.mockRejectedValueOnce(
-      new ApiError(409, { code: "VERSION_MOVED", error: "a newer version waits" })
-    );
-    await user.click(retryIn(chip) as HTMLElement);
-    await tick(0);
-    expect(reviews).toHaveBeenCalledTimes(3);
-    expect(within(chip).getByRole("alert").textContent).toBe(
-      `${UNSURE} Dispatch's last answer: "a newer version waits".`
-    );
-  });
-});
+      reviews.mockRejectedValueOnce(refused);
+      await user.click(retryIn(chip) as HTMLElement);
+      await tick(0);
+      expect(reviews).toHaveBeenCalledTimes(3);
+      expect(within(chip).getByRole("alert").textContent).toBe(said);
+      expect(retryIn(chip)).toBeNull();
+    });
+  }
+);
 
 test("a kept approval whose Retry was refused before its key was read still says that it may have been made", async () => {
   const reviews = answerArtifactReviews().mockImplementation(() => new Promise<never>(() => {}));

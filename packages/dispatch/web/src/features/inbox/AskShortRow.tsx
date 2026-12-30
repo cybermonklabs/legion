@@ -4,12 +4,14 @@ import type { InboxRow } from "../../api/types";
 import { ShortRowFrame } from "../../components/list/InboxRowFrame";
 import { UrgencyBadge } from "../../components/list/urgency";
 import { AskHandOn } from "../ask-body/AskHandOn";
+import { ASK_FORM_WORDS } from "../ask-body/ask-body-words";
 import { declineFailure } from "../ask-body/DeclineControl";
 import { useDeclineOut, useHeldDecline } from "../ask-body/decline-write";
 import { AgentName } from "../refs/AgentName";
 import { MarkdownPreview } from "../refs/MarkdownPreview";
 import { WHOLE_TEXT } from "../refs/task-comments";
 import { textSourceOf } from "../refs/text-references";
+import { APPROVAL_REQUEST_WORDS, approvalSubject } from "./ApprovalRequestReview";
 import { InboxOwnerLink } from "./AskOwnerLink";
 import { AssignToMe, useAskAssign } from "./AssignToMe";
 import { answerFailure, clarificationFailure } from "./answer-failure";
@@ -33,6 +35,10 @@ import { UnreadDot } from "./ThreadTitle";
 import { AskHandOnWritesContext } from "./useAskHandOn";
 import { AskSnoozeContext, useAskSnooze } from "./useAskSnooze";
 import { useControlName } from "./useControlName";
+
+const { stopped } = ASK_FORM_WORDS;
+const ANSWER_WORDS = { made: stopped.answer_done, what: stopped.answer };
+const CLARIFICATION_WORDS = { made: stopped.clarification_done, what: stopped.clarification };
 
 export function AskShortRow({
   age,
@@ -77,6 +83,8 @@ export function AskShortRow({
   const handOnRefused = useHeldRefusalOf(handOns.retries, ask.id);
   const answerRefused = useHeldRefusalOf(answers.retries, ask.id);
   const clarificationRefused = useHeldRefusalOf(clarifications.retries, ask.id);
+  const answerWords =
+    answerRefused?.subject === approvalSubject(ask.id) ? APPROVAL_REQUEST_WORDS : ANSWER_WORDS;
   const question = (
     <MarkdownPreview
       taskComments={WHOLE_TEXT}
@@ -114,7 +122,13 @@ export function AskShortRow({
       {selected ? null : (
         <>
           <RowWriteNote
-            held={answerRefused}
+            held={
+              answerRefused && {
+                ...answerRefused,
+                made: answerWords.made,
+                what: answerWords.what,
+              }
+            }
             out={answer.isPending ? "Answering…" : undefined}
             refusal={
               answer.error === null
@@ -129,7 +143,7 @@ export function AskShortRow({
             }
           />
           <RowWriteNote
-            held={clarificationRefused}
+            held={clarificationRefused && { ...clarificationRefused, ...CLARIFICATION_WORDS }}
             out={clarification.isPending ? "Asking back…" : undefined}
             refusal={clarification.error === null ? undefined : clarificationFailure(clarification)}
           />

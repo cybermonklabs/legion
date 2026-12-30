@@ -467,7 +467,9 @@ The place where you made the change says the same, and follows its line in the c
 refused it, most places give the reason and no **Retry**, and neither does the corner, since Dispatch
 would refuse the next try as well. A change for which Dispatch does not look for the first try, such
 as a pin or an unfollow, keeps its **Retry**, unless the answer itself says that no try can succeed,
-as for a question that is closed when you hand it to someone else.
+as for a question that is closed when you hand it to someone else. If you leave the page of an upload
+and Dispatch then refuses it because the document has changed, its line in the corner has only
+**Discard**: read the document, then upload the file again.
 
 A closed issue takes no upload: the Artifacts tab's **Upload** says **This issue is closed. Reopen
 it to upload.** and picks no file, no key opens a file picker there, and a file dropped on it is

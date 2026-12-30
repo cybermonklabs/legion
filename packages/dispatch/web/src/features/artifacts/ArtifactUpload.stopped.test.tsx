@@ -1,7 +1,7 @@
 import { beforeAll, expect, jest, type Mock, spyOn, test } from "bun:test";
 import { type QueryClient, QueryClientProvider } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: the pastes below carry a file, which user-event has no form for
-import { act, fireEvent, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
 
@@ -13,6 +13,7 @@ import { ApiError, api, NetworkError } from "../../api/client";
 import { appendToDraft } from "../conversation/textarea-edit";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { SEND_DEADLINE_MS, SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
+import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
 import { writesOf } from "../writes/write-store";
 import {
   ArtifactDropZone,
@@ -560,6 +561,49 @@ test("a draft's Retry after a stopped upload sends that press's base under its k
   }
 });
 
+test("a draft's Retry pressed while the document the file would replace is still read keeps the focus in the page as it goes", async () => {
+  jest.useFakeTimers();
+  const missing = new ApiError(404, { code: "ARTIFACT_NOT_FOUND", error: "artifact not found" });
+  const base = Promise.withResolvers<never>();
+  const ownerArtifactText = spyOn(api, "ownerArtifactText")
+    .mockRejectedValueOnce(missing)
+    .mockReturnValue(base.promise);
+  const uploadArtifact = spyOn(api, "uploadArtifact")
+    .mockRejectedValueOnce(new ApiError(400, { code: "BAD_REQUEST", error: "refused" }))
+    .mockResolvedValue(UPLOADED);
+  const view = renderWith(
+    <main>
+      <DraftHarness />
+    </main>
+  );
+
+  try {
+    const file = new File(["content"], "notes.md", { type: "text/markdown" });
+    // user-event's paste carries text, never the file this field uploads.
+    fireEvent.paste(screen.getByTestId("draft"), { clipboardData: { files: [file] } });
+    await untilAttempted(uploadArtifact, 1);
+    await tick(100);
+    const retry = screen.getByRole("button", { name: "Retry" });
+    act(() => retry.focus());
+    await userOnFakeClock().keyboard("{Enter}");
+    await tick(1_000, 100);
+    expect(uploadArtifact).toHaveBeenCalledTimes(1);
+    expect(retry).toHaveFocus();
+
+    await act(async () => base.reject(missing));
+    await tick(100);
+    expect(uploadArtifact).toHaveBeenCalledTimes(2);
+    expect(retry).not.toBeInTheDocument();
+    expect(screen.getByRole("main")).toHaveFocus();
+  } finally {
+    base.reject(new Error("the row is over"));
+    view.unmount();
+    uploadArtifact.mockRestore();
+    ownerArtifactText.mockRestore();
+    realClock();
+  }
+});
+
 // If this test fails because it is brittle, delete it.
 test("an upload the reader stopped says what Upload does, staged and let go", async () => {
   jest.useFakeTimers();
@@ -664,6 +708,34 @@ test.each([
     });
     expect(writesOf(view.queryClient).rows()).toMatchObject(rows);
     expect(screen.queryAllByRole("alert")).toHaveLength(drawn ? 1 : 0);
+  } finally {
+    view.unmount();
+    uploadArtifact.mockRestore();
+  }
+});
+
+test("an upload whose box is gone and whose document changed since stays in Pending changes with no Retry, and says what to do", async () => {
+  const refused = Promise.withResolvers<never>();
+  const uploadArtifact = spyOn(api, "uploadArtifact").mockReturnValue(refused.promise);
+  const view = renderWith(<DraftHarness />);
+  try {
+    fireEvent.paste(screen.getByTestId("draft"), {
+      clipboardData: { files: [new File(["b"], "chart.png")] },
+    });
+    await waitFor(() => expect(uploadArtifact).toHaveBeenCalledTimes(1));
+    view.rerender(
+      <QueryClientProvider client={view.queryClient}>
+        <PendingWritesIndicator />
+      </QueryClientProvider>
+    );
+    await act(async () => refused.reject(new ApiError(409, CHANGED_UNDER_IT)));
+    const row = within(screen.getByTestId("pending-writes")).getByRole("listitem");
+    expect(row.textContent).toStartWith(
+      "Not saved: Upload of chart.png — the version it replaces is no longer the current one. Read what is there now, then make this change again."
+    );
+    expect(within(row).getAllByRole("button")).toEqual([
+      within(row).getByRole("button", { name: "Discard" }),
+    ]);
   } finally {
     view.unmount();
     uploadArtifact.mockRestore();

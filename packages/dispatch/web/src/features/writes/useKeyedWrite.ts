@@ -38,6 +38,7 @@ import {
   endedWithoutVerdict,
   refusedByDispatch,
   retriesUnderItsKey,
+  retryCanHelp,
   SendStoppedError,
   stoppedNote,
   stoppedWriteNote,
@@ -56,8 +57,6 @@ import {
   type WriteKind,
   type Writes,
 } from "./write-store";
-
-export { stoppedNote } from "./keyed-write";
 
 export type KeyedWriteOptions<TData, TVariables, TContext, D = null, K = D> = Omit<
   UseMutationOptions<TData | null, DefaultError, TVariables, TContext>,
@@ -101,6 +100,9 @@ export interface KeptRetrySurface {
 
 export interface HeldRetryRefusal extends RefusedRetry {
   readonly alert: KeptRetrySurface | "row" | undefined;
+  readonly method: WriteMethod;
+  readonly repeatActsAgain?: boolean | undefined;
+  readonly subject: string;
 }
 
 export interface KeptRetryHold {
@@ -158,7 +160,7 @@ export interface KeptSurfaceWrite {
   readonly method: WriteMethod;
   readonly repeatActsAgain?: boolean | undefined;
   readonly body: unknown;
-  readonly retry: () => void;
+  readonly retry: (() => void) | undefined;
   readonly discard: () => boolean;
 }
 
@@ -255,6 +257,7 @@ export type KeyedWriteResult<TData, TVariables, TContext> = UseMutationResult<
   ) => KeyedPress<TVariables> | undefined;
   readonly again: (press: KeyedPress<TVariables>) => boolean;
   readonly method: WriteMethod | undefined;
+  readonly repeatActsAgain: boolean | undefined;
   readonly owns: (key: string) => boolean;
 } & SubjectWrites;
 
@@ -383,12 +386,10 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
   );
   const [elsewhere, setElsewhere] = useState<readonly EndedElsewhere<TVariables>[]>([]);
   const forgetUnanswered = useCallback(() => setUnanswered(undefined), []);
-  const methodOf = (variables: TVariables): WriteMethod =>
+  const requestMade = (variables: TVariables): Pick<WriteRequest, "method" | "repeatActsAgain"> =>
     request !== undefined
-      ? request(variables).method
-      : typeof method === "function"
-        ? method(variables)
-        : method;
+      ? request(variables)
+      : { method: typeof method === "function" ? method(variables) : method };
   const mutationOptions = useStableMutationOptions<
     TData | null,
     DefaultError,
@@ -442,7 +443,7 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
         }
         return writes.run({
           ...spec,
-          method: methodOf(variables),
+          method: requestMade(variables).method,
           takesPlaceOf,
           write: (bounds) => write(variables, bounds),
         });
@@ -617,9 +618,9 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
   const newest = mutation.variables;
   const later = mutation.isError ? elsewhere.find(({ press }) => press === newest) : undefined;
   const newestEnding = later === undefined ? mutation.error : later.refusal;
-  const newestMethod =
+  const doubted =
     newest !== undefined && endedWithoutVerdict(newestEnding)
-      ? methodOf(newest.variables)
+      ? requestMade(newest.variables)
       : undefined;
   const retry = useCallback(() => {
     if (newest === undefined) return;
@@ -679,10 +680,11 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
     anew,
     error: newestEnding,
     forgetUnanswered,
-    method: newestMethod,
+    method: doubted?.method,
     mutate,
     mutateAsync,
     owns,
+    repeatActsAgain: doubted?.repeatActsAgain,
     retry,
     retryOf,
     stopped,
@@ -843,18 +845,20 @@ export function useSubjectWrites<TData>({
       refusal,
       refused,
       repeatActsAgain: keptRequest.repeatActsAgain,
-      retry: () => {
-        retriedKeptRef.current = id;
-        retriedKeptBodyRef.current = keptRequest.body;
-        retriedKeptRefusalRef.current = refusal;
-        setRetriedKeptId(id);
-        setAlertedKeptId(undefined);
-        setRefusedRetry(undefined);
-        if (retries !== undefined && drawnFor !== undefined) {
-          retries.retried(id, drawnFor, refusal, surface);
-        }
-        writes.retry(id);
-      },
+      retry: retryCanHelp(refused)
+        ? () => {
+            retriedKeptRef.current = id;
+            retriedKeptBodyRef.current = keptRequest.body;
+            retriedKeptRefusalRef.current = refusal;
+            setRetriedKeptId(id);
+            setAlertedKeptId(undefined);
+            setRefusedRetry(undefined);
+            if (retries !== undefined && drawnFor !== undefined) {
+              retries.retried(id, drawnFor, refusal, surface);
+            }
+            writes.retry(id);
+          }
+        : undefined,
     };
   }, [alertedKeptId, drawnFor, heldRetry, keptRow, retries, shownRefused, surface, writes]);
 

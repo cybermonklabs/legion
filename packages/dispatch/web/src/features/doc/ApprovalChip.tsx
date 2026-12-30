@@ -591,7 +591,15 @@ export function ApprovalChip({
           className={`basis-full min-w-0 text-sm whitespace-pre-line [overflow-wrap:anywhere] ${page === null ? dangerText : ON_PAGE.failure}`}
           role="alert"
         >
-          {formRefusal.message}
+          {
+            writeFailure(
+              { error: formRefusal, method: undefined },
+              REVIEW_WORDS.what,
+              REVIEW_WORDS.made,
+              formRefusal.message,
+              formRefusal.message
+            ).message
+          }
         </p>
       );
     }
@@ -620,14 +628,19 @@ export function ApprovalChip({
           className="basis-full min-w-0"
           message={keptNote(kept, REVIEW_WORDS.what, REVIEW_WORDS.made)}
           onDiscard={kept.discard}
-          onRetry={() => {
-            const chip = chipRef.current;
-            pressOn(refusalSurface, formRefusalVersions, (node) => chip?.contains(node) === true, {
-              id: kept.id,
-              queryClient,
-            });
-            kept.retry();
-          }}
+          onRetry={
+            kept.retry &&
+            (() => {
+              const chip = chipRef.current;
+              pressOn(
+                refusalSurface,
+                formRefusalVersions,
+                (node) => chip?.contains(node) === true,
+                { id: kept.id, queryClient }
+              );
+              kept.retry?.();
+            })
+          }
         />
       );
     }

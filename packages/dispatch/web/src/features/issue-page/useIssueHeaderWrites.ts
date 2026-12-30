@@ -1,6 +1,12 @@
 import { useQueryClient } from "@tanstack/react-query";
 
-import { api, apiErrorCodeIn, apiErrorMessage, issuePatchRequest } from "../../api/client";
+import {
+  api,
+  apiErrorCodeIn,
+  apiErrorMessage,
+  claimReleaseRequest,
+  issuePatchRequest,
+} from "../../api/client";
 import { landIssueWrite, mergeIssue } from "../../api/issue-cache";
 import { useKeyedMutationState } from "../../api/pending-writes";
 import { userStateQuery } from "../../api/queries";
@@ -86,8 +92,9 @@ export function useIssueHeaderWrites(
 ): IssueHeaderWrites {
   const queryClient = useQueryClient();
   const releaseClaim = useKeyedWrite({
-    method: "DELETE",
-    write: (issueKey: string, bounds) => api.releaseIssueClaim(issueKey, bounds),
+    request: (issueKey: string) => claimReleaseRequest(issueKey),
+    target: () => undefined,
+    write: (issueKey, bounds) => api.releaseIssueClaim(issueKey, bounds),
     inline: true,
     label: (issueKey) => `Claim on ${issueKey} released`,
     onSuccess: (next) => {

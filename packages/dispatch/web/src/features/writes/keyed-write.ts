@@ -120,7 +120,7 @@ export type Unseen = "elsewhere" | "under-key";
 
 const unseenBefore = new WeakMap<Error, Unseen>();
 
-export function refusedByItsHandler(ending: Error): ending is ApiError {
+function refusedByItsHandler(ending: Error): ending is ApiError {
   return (
     ending instanceof ApiError &&
     !ending.beforeKey &&
@@ -232,7 +232,7 @@ export function stoppedWriteNote(what: string, made: string, control: StoppedCon
   );
 }
 
-export function decidedNote(refusal: unknown, what: string, made: string, next: string): string {
+function decidedNote(refusal: unknown, what: string, made: string, next: string): string {
   return endedWithoutVerdict(refusal) ? stoppedWriteNote(what, made, { anew: next }) : next;
 }
 
