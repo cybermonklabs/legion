@@ -3,6 +3,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { openModel } from "../../model";
 import { prepareSurfaces, surfaceGenerationRead, writeSurfaces } from "../../model/surface-steps";
 import { createReader, type StoreReader } from "../../sources/store";
+import { clickhouseUrl } from "./clickhouse.fixture";
 import {
   changedMessageSessionsSql,
   experimentMessageMigrations,
@@ -12,11 +13,7 @@ import {
 } from "./message-presence";
 import { migrations } from "./storage";
 
-const clickhouse = process.env.ACTIVITY_TEST_CLICKHOUSE_URL;
-if (!clickhouse)
-  console.warn(
-    "message-presence.clickhouse.test.ts: the store tests are skipped; set ACTIVITY_TEST_CLICKHOUSE_URL to a ClickHouse HTTP URL, such as http://127.0.0.1:8123/, to run them."
-  );
+const clickhouse = clickhouseUrl(import.meta.file);
 
 const minute = 60_000;
 const at = (iso: string) => Date.parse(iso);

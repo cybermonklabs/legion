@@ -3,6 +3,7 @@ import { openModel } from "../../model";
 import { iso } from "../../selection";
 import { createReader, type StoreReader, StoreResponseError } from "../../sources/store";
 import type { SurfaceDependencies } from "../../surface-modules";
+import { clickhouseUrl } from "./clickhouse.fixture";
 import type { Experiment } from "./contract";
 import { migrations, routes } from "./index";
 import { mergeFactsSql } from "./merge-facts";
@@ -24,11 +25,7 @@ import {
 } from "./merge-facts.fixture";
 import { withSettings } from "./settings.fixture";
 
-const clickhouse = process.env.ACTIVITY_TEST_CLICKHOUSE_URL;
-if (!clickhouse)
-  console.warn(
-    "merge-facts.clickhouse.test.ts: the stand-in view tests are skipped; set ACTIVITY_TEST_CLICKHOUSE_URL to a ClickHouse HTTP URL, such as http://127.0.0.1:8123/, to run them."
-  );
+const clickhouse = clickhouseUrl(import.meta.file);
 
 const fileType = `Array(Tuple(old_path String, new_path String, status String,
   before_count Nullable(UInt32), after_count Nullable(UInt32), complete UInt8,

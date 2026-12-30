@@ -19,6 +19,8 @@ bun run build:server -- ./dist/server
 
 To run the package's tests (`bun test` in `packages/activity`), install the whole workspace with `bun install --frozen-lockfile --ignore-scripts` instead: the design tests read Dispatch's styles, which need Dispatch's own packages.
 
+The store tests (`*.clickhouse.test.ts`) run against the ClickHouse server whose HTTP URL `ACTIVITY_TEST_CLICKHOUSE_URL` names. Without it, `bun test` skips them with a warning, and under Bazel or on GitHub Actions they fail. `bazel test //packages/activity:bun_test_clickhouse` starts the pinned ClickHouse server (`//bazel/clickhouse:server`) and gives them its URL; CI runs that target.
+
 Run `bun ./dist/server/activity-server.js` with the following environment:
 
 - `ACTIVITY_WEB_DIST`: absolute path to the generated `web/dist` directory.

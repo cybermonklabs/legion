@@ -28,6 +28,14 @@ _WARMING_TESTS = [
     "web/src/warming.test.ts",
 ]
 
+# The store tests read a real ClickHouse server, which the ClickHouse service starts for their
+# own lane. Without its URL they fail under Bazel and on GitHub Actions rather than skip
+# (server/surfaces/experiment/clickhouse.fixture.ts).
+_CLICKHOUSE_TESTS = glob(
+    ["**/*.clickhouse.test.ts"],
+    allow_empty = True,
+)
+
 _TEST_PATTERNS = [
     "**/*.test.ts",
     "**/*.test.tsx",
@@ -54,6 +62,7 @@ _SURFACE_TESTS = {
             for pattern in _TEST_PATTERNS
         ],
         allow_empty = True,
+        exclude = _CLICKHOUSE_TESTS,
     )
     for name in _SURFACE_NAMES
 }
@@ -74,6 +83,7 @@ _COLLIDING_SURFACE_LANES = [
         "bun_test_store",
         "bun_test_service",
         "bun_test_warming",
+        "bun_test_clickhouse",
     ] or any([
         other < name and other_target == target
         for other, other_target in _SURFACE_TEST_TARGETS.items()
@@ -83,7 +93,7 @@ _COLLIDING_SURFACE_LANES = [
 _TESTS = glob(
     _TEST_PATTERNS,
     allow_empty = True,
-    exclude = _POOL_TESTS + _STORE_TESTS + _SERVICE_TESTS + _WARMING_TESTS + _SURFACE_TEST_FILES,
+    exclude = _POOL_TESTS + _STORE_TESTS + _SERVICE_TESTS + _WARMING_TESTS + _SURFACE_TEST_FILES + _CLICKHOUSE_TESTS,
 )
 
 _UNASSIGNED_SURFACE_TESTS = [
@@ -159,6 +169,18 @@ bun_test(
     size = "small",
     srcs = _WARMING_TESTS,
     data = _TEST_DATA,
+)
+
+bun_test(
+    name = "bun_test_clickhouse",
+    size = "small",
+    srcs = _CLICKHOUSE_TESTS,
+    data = _TEST_DATA,
+    env = {
+        "ACTIVITY_TEST_CLICKHOUSE_URL": "http://127.0.0.1:$${@@//bazel/clickhouse:server.http}/",
+    },
+    services = ["clickhouse"],
+    tags = ["resources:memory:1500"],
 )
 
 [

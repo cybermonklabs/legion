@@ -2,11 +2,12 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { openModel } from "../../model";
 import { prepareSurfaces, surfaceGenerationRead, writeSurfaces } from "../../model/surface-steps";
 import { createReader, type StoreReader } from "../../sources/store";
+import { clickhouseUrl } from "./clickhouse.fixture";
 import { readGraded } from "./graded";
 import { gradesRefresh } from "./grades";
 import { migrations } from "./index";
 
-const clickhouse = process.env.ACTIVITY_TEST_CLICKHOUSE_URL;
+const clickhouse = clickhouseUrl(import.meta.file);
 const database = `scoped_grade_standin_${crypto.randomUUID().replaceAll("-", "")}`;
 const table = `${database}.grade_rows`;
 const view = `${database}.experiment_grade_facts_scoped`;

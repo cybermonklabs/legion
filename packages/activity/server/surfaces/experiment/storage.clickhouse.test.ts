@@ -4,6 +4,7 @@ import { type Model, surfaceStepBudgetMs } from "../../model";
 import { prepareSurfaces, surfaceGenerationRead, writeSurfaces } from "../../model/surface-steps";
 import { createReader, type StoreReader } from "../../sources/store";
 import type { SurfaceDependencies } from "../../surface-modules";
+import { clickhouseUrl } from "./clickhouse.fixture";
 import type { Experiment } from "./contract";
 import { routes } from "./index";
 import {
@@ -18,7 +19,7 @@ import {
 import { withSettings } from "./settings.fixture";
 import { refresh, toolHoursSql } from "./storage";
 
-const clickhouse = process.env.ACTIVITY_TEST_CLICKHOUSE_URL;
+const clickhouse = clickhouseUrl(import.meta.file);
 const database = `activity_calls_${crypto.randomUUID().replaceAll("-", "")}`;
 const local = (sql: string) =>
   sql
