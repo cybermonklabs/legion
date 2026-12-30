@@ -3348,8 +3348,10 @@ test("a read that lands after j and grows the rows above leaves the focused row 
 }) => {
   test.setTimeout(120_000);
   const names = Promise.withResolvers<void>();
-  const { context, page, seeded } = await openTree(browser, holdNamesUntil(names.promise));
+  let opened: OpenedTree | undefined;
   try {
+    opened = await openTree(browser, holdNamesUntil(names.promise));
+    const { page, seeded } = opened;
     const cites = blockNodeId((await getArtifact(seeded.specArtifactId)).slug, CITATION_BLOCK_ID);
     await stepWithJTo(page, cites);
 
@@ -3375,7 +3377,7 @@ test("a read that lands after j and grows the rows above leaves the focused row 
     expect(await focusedRow(page), "the read moved the focus").toBe(cites);
   } finally {
     names.resolve();
-    await context.close();
+    await opened?.context.close();
   }
 });
 
@@ -3385,8 +3387,10 @@ test("a script's scroll that takes the row j moved to off screen stands when a l
 }) => {
   test.setTimeout(120_000);
   const names = Promise.withResolvers<void>();
-  const { context, page, seeded } = await openTree(browser, holdNamesUntil(names.promise));
+  let opened: OpenedTree | undefined;
   try {
+    opened = await openTree(browser, holdNamesUntil(names.promise));
+    const { page, seeded } = opened;
     const moved = blockNodeId(
       (await getArtifact(seeded.specArtifactId)).slug,
       requirementBlockId(1)
@@ -3420,7 +3424,7 @@ test("a script's scroll that takes the row j moved to off screen stands when a l
     expect(await focusedRow(page), "the read moved the focus").toBe(moved);
   } finally {
     names.resolve();
-    await context.close();
+    await opened?.context.close();
   }
 });
 

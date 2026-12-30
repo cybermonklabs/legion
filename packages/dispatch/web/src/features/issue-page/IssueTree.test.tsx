@@ -6115,10 +6115,9 @@ for (const key of ["j", "q"]) {
     const sizes = sizesByHand();
     const scrolled = spyOn(window, "scrollBy").mockImplementation(() => {});
     let bodyHeight = 2000;
-    Object.defineProperty(document.body, "offsetHeight", {
-      configurable: true,
-      get: () => bodyHeight,
-    });
+    const bodyBox = spyOn(document.body, "getBoundingClientRect").mockImplementation(
+      () => new DOMRect(0, 0, 1440, bodyHeight)
+    );
     try {
       const { container } = renderTree(
         node({
@@ -6152,7 +6151,7 @@ for (const key of ["j", "q"]) {
         "a scroll that left part of the row on screen ended the hold"
       ).toHaveBeenCalledWith(0, 26);
 
-      bodyHeight += 410;
+      bodyHeight += 0.25;
       await scrollTakesTheRowTo(window.innerHeight + 400);
       await bodyGrows();
       expect(
@@ -6165,7 +6164,44 @@ for (const key of ["j", "q"]) {
       await bodyGrows();
       expect(scrolled, "the page took back a scroll no key or press made").not.toHaveBeenCalled();
     } finally {
-      Reflect.deleteProperty(document.body, "offsetHeight");
+      bodyBox.mockRestore();
+      sizes.restore();
+      scrolled.mockRestore();
+    }
+  });
+}
+
+for (const branch of [false, true]) {
+  test(`a request from elsewhere on the page ${branch ? "for a branch" : "for a row"} focuses its row and holds it nowhere as the page grows`, async () => {
+    setViewport(1440);
+    const user = userEvent.setup();
+    const sizes = sizesByHand();
+    const scrolled = spyOn(window, "scrollBy").mockImplementation(() => {});
+    try {
+      const page = renderPageTree(
+        node({
+          children: [
+            node({ id: "comment-1", text: "The first words.", type: "comment" }),
+            node({ id: "comment-2", text: "The second words.", type: "comment" }),
+          ],
+          id: KEY,
+          type: "issue",
+        })
+      );
+      const { container } = page.view;
+      await waitFor(() => expect(focusedRow(container)).toBe("comment-1"));
+      await user.keyboard("{Shift}");
+      await page.ask("comment-2", branch);
+      await waitFor(() => expect(focusedRow(container)).toBe("comment-2"));
+      const [row] = rowsFor(container, "comment-2");
+      if (row === undefined) throw new Error("the tree draws no row for comment-2");
+      spyOn(row, "getBoundingClientRect").mockReturnValue(
+        new DOMRect(0, window.innerHeight + 400, 600, 28)
+      );
+      scrolled.mockClear();
+      await sizes.resized(document.body);
+      expect(scrolled, "the page scrolled to a row no key moved to").not.toHaveBeenCalled();
+    } finally {
       sizes.restore();
       scrolled.mockRestore();
     }
