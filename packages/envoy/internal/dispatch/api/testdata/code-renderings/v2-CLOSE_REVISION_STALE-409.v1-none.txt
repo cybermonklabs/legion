@@ -1,0 +1,2 @@
+v2 problem v2 CLOSE_REVISION_STALE 409, v1 none	409	application/problem+json	{}	{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#close_revision_stale","title":"Conflict","status":409,"detail":"m","code":"CLOSE_REVISION_STALE","error":"m"}
+v2 v2 CLOSE_REVISION_STALE 409, v1 none	409	application/json	{}	{"code":"CLOSE_REVISION_STALE","error":"m"}

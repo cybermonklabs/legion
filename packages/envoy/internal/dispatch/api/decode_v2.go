@@ -148,8 +148,9 @@ func (e *queryKeyUnknownError) Error() string {
 func (s *server) writeV2DecodeError(w http.ResponseWriter, r *http.Request, err error) {
 	var unknown *queryKeyUnknownError
 	if errors.As(err, &unknown) {
-		name, status := core.RefusalPair(r, apicode.QueryKeyUnknown)
-		core.WriteJSON(w, status, core.QueryKeyUnknownBody{Code: name, Error: unknown.Error(), Key: unknown.key, Declared: unknown.declared})
+		core.WriteBody(w, r, apicode.QueryKeyUnknown, 0, func(name string) any {
+			return core.QueryKeyUnknownBody{Code: name, Error: unknown.Error(), Key: unknown.key, Declared: unknown.declared}
+		})
 		return
 	}
 	s.WriteHandlerError(w, r, err)
@@ -364,9 +365,8 @@ func (d *v2Decoder) decodeBody(path core.PathValues, data []byte) (*core.V2Reque
 		}
 		return nil, err
 	}
-	var members map[string]json.RawMessage
-	if json.Unmarshal(data, &members) == nil {
-		decoded.Members = members
+	if err := json.Unmarshal(data, &decoded.Members); err != nil {
+		return nil, core.InvalidJSONBody(err)
 	}
 	decoded.Raw = data
 	decoded.Body = value.Elem().Interface()
@@ -499,7 +499,7 @@ func decodeUploadForm(typ reflect.Type, values map[string][]string) (any, error)
 	}
 	value := reflect.New(typ)
 	if err := json.Unmarshal(fields, value.Interface()); err != nil {
-		return nil, core.Errorf(apicode.InvalidBody, "an upload's field holds no value of its member: %v", err)
+		return nil, core.Errorf(apicode.InvalidBody, "an upload's field holds no value of its member: %s", core.JSONFaultText(err))
 	}
 	return value.Elem().Interface(), nil
 }
