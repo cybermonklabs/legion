@@ -2,7 +2,11 @@ import { afterEach, expect, jest, onTestFinished, spyOn, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { NoRelaySubjectError } from "@legion/envoy-client/relay-registration";
-import { createEnvoyClient, EnvoyApiError } from "@legion/envoy-client/transport";
+import {
+  createEnvoyClient,
+  EnvoyApiError,
+  type RoleClaimRetryState,
+} from "@legion/envoy-client/transport";
 import { turnsUntil } from "@legion/test-fixtures/fake-clock";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { loopbackHost } from "@legion/test-fixtures/loopback-host";
@@ -655,6 +659,22 @@ test("a claim whose first try failed before it asked for the role asks, when mad
   await run.ended;
   expect(run.asked).toEqual(["/v1/roles/set-if-holder"]);
   expect(run.claims).toEqual([false]);
+});
+
+test("a claim made again after a failed registration tells every transport to ask only for a role that no other session took", async () => {
+  const states: RoleClaimRetryState[] = [];
+  await claimRoleAgainOnBusy(
+    async (retryState) => {
+      states.push({ ...retryState });
+      if (states.length === 1) throw new NoRelaySubjectError("this session has no relay subject");
+    },
+    roleClaimWords(claimToken),
+    { log: () => undefined, firstDelayMs: 1 }
+  );
+  expect(states).toEqual([
+    { conditioned: false, legacy: false },
+    { conditioned: true, legacy: false },
+  ]);
 });
 
 test("a claim made again at a listener without conditional claims asks for one once", async () => {

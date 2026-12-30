@@ -112,9 +112,10 @@ This file owns the interface between those two plugins and the rules both follow
   A credential that the secrets broker refuses ends the claim too, whatever the tries before it met.
   The failure can be the cause of another error, and the plugin that reads it is not the one that made it, so `claimAgainReason` reads the causes by error name, and a failure that has a cause is judged by that cause.
   Each try after the first asks for the role only if no other session holds it (`/v1/roles/set-if-holder`), so a session that comes back from an outage leaves the role with a session that took it meanwhile.
-  Two repeats inside `setRole` ask outright instead, and can take it: those after a first claim that the listener answered with `role_claim_not_written`, for up to 30 s, and each one after a 405 from an older listener, which has no conditional route.
+  Three repeats inside `setRole` ask outright instead, and can take it: those after a first claim whose connection was refused, and those after a first claim that the listener answered with `role_claim_not_written`, each for up to 30 s, and each one after a 405 from an older listener, which has no conditional route.
   A claim names as replaced only the session that the daemon gives, because the listener hands that session's messages over with the role.
-  So where a repeat finds the role still with an earlier session of the same process, a controller that a person started asks again within its five tries, until Oh My Pi has given that role back.
+  So where a repeat finds the role still with an earlier session of the same process, a controller that a person started asks again within its five tries.
+  Oh My Pi gives that role back once: if that failed in the outage, the role is free only when the listener drops the earlier session.
   A claim that a person typed stops after five tries and shows its failure.
 
 - The phase reminder stays quiet while the same confirmed wait stands and the session has had no ordinary news for it.

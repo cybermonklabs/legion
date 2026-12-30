@@ -1744,9 +1744,11 @@ So a role sets no `user.name`, no `user.email`, none of the overlay's three temp
   The daemon counts nothing and does not relaunch it.
   The end of the line gives the reason.
   Where the listener is not reached, does not answer or answers `503`, repair the listener.
+  A `503` with the code `handover_unrecorded` is the exception to "holds no Envoy role": the claim
+  stands, and only the handover of the role is not recorded yet. The next try records it.
   Where the session holds no relay subject, the line says why it could not be opened: repair what it
   names, such as the worker's NATS connection or its credential.
-  The worker claims its role within 30 seconds of the repair, so it needs no restart.
+  The worker tries again at most 30 seconds after each failed try, so it needs no restart.
   If the lines go on after that, stop the claim and start it again with `legion claims stop --claim
   <claim>` and `legion claims retry --claim <claim>`, which keeps its conversation.
 - **`supervise: the agent answered, so its run of silent prompt failures ends`** (INFO) means an
