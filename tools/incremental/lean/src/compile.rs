@@ -41,6 +41,8 @@ pub struct Compiled {
     /// compile-time code wrote (`IO.FS.writeFile`, `createDir`, `removeFile`). The engine takes them for the order
     /// alone ([`incremental::message::Ran::touched`]).
     pub touched: Vec<String>,
+    /// Whether it may have written elsewhere too, by itself or by a program ([`incremental::message::Own::changed`]).
+    pub wrote_unsaid: bool,
     /// The bytes of its key record, whose file goes with the compile's directory where it is no output.
     pub keys: Option<Vec<u8>>,
     /// What may be missing from what it says that it used, each a sentence.
@@ -132,13 +134,19 @@ pub fn compile(project: &Project, graph: &Graph, node: usize, is_full: bool) -> 
         return Ok(Compiled::failed(errors, start));
     }
     let mut missing = Vec::new();
-    if std::fs::read(&module.source).map(|now| now != source).unwrap_or(true) {
+    let is_another = std::fs::read(&module.source).map(|now| now != source).unwrap_or(true);
+    if is_another {
         missing.push("its source changed while it compiled".to_owned());
     }
     let handed = LazyCell::new(|| setup.paths().collect::<HashSet<String>>());
     let is_handed = |path: &str| handed.contains(path);
-    let (asked, touched, unread) = reads_of(project, &reads, is_handed, &stage.dir, &setup_file, &began);
+    let (mut asked, touched, unread, wrote_unsaid) =
+        reads_of(project, &reads, is_handed, &stage.dir, &setup_file, &began);
     missing.extend(unread);
+    if is_another {
+        // Its text came to the compile another way, so no list has this file. The engine names it to the user.
+        asked.push(Asked::Alone(Question::File(project.name(&module.source).display().to_string())));
+    }
     let keys = std::fs::read(staged(&files.qkeys)).ok();
     match &keys {
         Some(keys) => missing.extend(check_keys(keys, &identity, project.runtime_digest.as_deref())),
@@ -176,7 +184,7 @@ pub fn compile(project: &Project, graph: &Graph, node: usize, is_full: bool) -> 
         }
     }
     incremental::clock::settle(&placed);
-    Ok(Compiled { failed: None, outputs, asked, touched, keys, missing, took_ms: millis(start) })
+    Ok(Compiled { failed: None, outputs, asked, touched, wrote_unsaid, keys, missing, took_ms: millis(start) })
 }
 
 /// Writes the setup file of the module at `node` where Lake keeps it (`ir/<module>.setup.json`), for a module whose
@@ -1323,7 +1331,7 @@ fn of_kernel(path: &str) -> bool {
 }
 
 /// What the read record at `file` says that the compile used, besides the files `handed`, its directory `stage` and its
-/// setup file, and what no question can stand for.
+/// setup file, what it made or changed, what no question can stand for, and whether it may have written elsewhere too.
 fn reads_of(
     project: &Project,
     file: &Path,
@@ -1331,8 +1339,8 @@ fn reads_of(
     stage: &Path,
     setup_file: &Path,
     began: &Began,
-) -> (Vec<Asked>, Vec<String>, Vec<String>) {
-    let bad = |why: &str| (Vec::new(), Vec::new(), vec![why.to_owned()]);
+) -> (Vec<Asked>, Vec<String>, Vec<String>, bool) {
+    let bad = |why: &str| (Vec::new(), Vec::new(), vec![why.to_owned()], true);
     let Some(record) = std::fs::read_to_string(file).ok().and_then(|text| serde_json::from_str::<Value>(&text).ok())
     else {
         return bad("it left no list of the files that it read");
@@ -1355,7 +1363,7 @@ fn reads_of(
     let mut seen: HashSet<(u8, String)> = HashSet::new();
     let mut missing = Vec::new();
     let mut touched: Vec<String> = Vec::new();
-    let mut knows_place = false;
+    let (mut knows_place, mut wrote_unsaid) = (false, false);
     for row in &rows {
         let [path, op, phases, state, dev, ino, created, read] = row.as_slice() else {
             return bad("its list of read files is damaged");
@@ -1390,7 +1398,10 @@ fn reads_of(
         }
         if state == "varied" || read == "varied" {
             missing.push(format!("{path} changed while it compiled, or it asked who holds a lock on it"));
-            continue;
+            // The engine looks which of the two it was, and says it where it changed.
+            if of_kernel(path) {
+                continue;
+            }
         }
         if state.starts_with("other") || of_kernel(path) {
             missing.push(format!("no question stands for what it read from {path}"));
@@ -1412,6 +1423,9 @@ fn reads_of(
             "readdir" => (2, name),
             _ => {
                 missing.push(format!("no question stands for `{op}` of {path}"));
+                // Most of these write: into a file that was there, to a place that no row names (a rename), or as a program,
+                // which can write anywhere.
+                wrote_unsaid = true;
                 continue;
             }
         };
@@ -1454,7 +1468,7 @@ fn reads_of(
     if knows_place {
         used.push(Asked::Alone(Question::Place(ROOT.to_owned())));
     }
-    (used, touched, missing)
+    (used, touched, missing, wrote_unsaid)
 }
 
 #[cfg(test)]
