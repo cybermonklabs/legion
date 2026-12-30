@@ -517,7 +517,7 @@ test("a refused reread stops and releases cached media @firefox @webkit", async 
 });
 
 for (const number of [1, 2]) {
-  // SLOW(>=2s): revokes a disposable browser session after an immutable response was read.
+  // SLOW(>=2s): plays an uploaded tone before revoking a disposable browser session.
   test(`a real sign-out refuses media version ${number} without disabling HTTP cache @firefox @webkit`, async ({
     browser,
   }) => {
@@ -544,15 +544,17 @@ for (const number of [1, 2]) {
     }
     await createProject({ key: "CORE", name: "Core" });
     const issue = await createIssue({ project: "CORE", title: "Synthetic session revocation" });
+    const firstTone = new Uint8Array(testTone(20));
+    const secondTone = new Uint8Array(testTone(21));
     const file = await uploadIssueFile(issue.key, {
       name: "session.wav",
       contentType: "audio/wav",
-      bytes: new Uint8Array(testTone(20)),
+      bytes: firstTone,
     });
     const updated = await uploadIssueFile(issue.key, {
       name: "session.wav",
       contentType: "audio/wav",
-      bytes: new Uint8Array(testTone(21)),
+      bytes: secondTone,
     });
     expect(updated.artifact.id).toBe(file.artifact.id);
     await withAlice(browser, async (page) => {
@@ -565,7 +567,8 @@ for (const number of [1, 2]) {
       }
       const firstAnswer = await first;
       expect(firstAnswer.status()).toBe(200);
-      expect(firstAnswer.headers()["cache-control"]).toContain("immutable");
+      const expectedTone = number === 1 ? firstTone : secondTone;
+      expect(new Uint8Array(await firstAnswer.body())).toEqual(expectedTone);
       const view = page.getByRole("region", { name: `session.wav version ${number}` });
       const audio = view.locator("audio");
       await expect(audio).toHaveAttribute("data-file-view-drawn", "");
