@@ -3,18 +3,29 @@
 package main
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
+	"unsafe"
 
+	natsgo "github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
+	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -664,4 +675,1420 @@ func TestARegistrationRefusedAsSupersededRecordsNoRenewalFailureWhileAnotherRefu
 			t.Fatalf("the stored claim of %s names the process %q after the refused claim, want %q: a claim refused writes nothing", s.role, held.ClientInstanceID, holdingProcess)
 		}
 	})
+}
+
+// otherEdgeListener is a second edge listener over the first's NATS server: another
+// replica of one edge deployment, serving the same projects and checking tokens against the same
+// broker, so the session's caller can call either. Its relays are unowned, so the first listener
+// keeps the session's delivery.
+func otherEdgeListener(t *testing.T, first *edgeRig) *edgeRig {
+	t.Helper()
+	other := newEdgeRigServing(t, first.projects)
+	other.relays.setOwned(false)
+	other.broker, other.caller = first.broker, first.caller
+	other.handler = apiAuth(listenerAPIAuth{brokers: listenerBrokerTokens(t, first.broker), edgeProjects: first.projects, logger: other.harness.config.logger}, other.mux)
+	return other
+}
+
+// stopRoleWatch stops the registry's watch of the role claim bucket and nothing else. The
+// copy of the claims keeps what it held and stays servable (a stopped kvwatch watcher stays
+// following), so it lags every claim written after this call: the role watch lagging.
+func stopRoleWatch(registry *store.Registry) {
+	field := reflect.ValueOf(registry).Elem().FieldByName("roleWatcher")
+	reflect.NewAt(field.Type(), unsafe.Pointer(field.UnsafeAddr())).Elem().Interface().(*kvwatch.Watcher).Stop()
+}
+
+// afterRowWriteJS runs after once, right after the first write of key's interest row whose
+// value names order lands at the server: after the row's compare-and-swap, before the registry or
+// the listener acts on its answer.
+type afterRowWriteJS struct {
+	jetstream.KeyValue
+	key   string
+	order []byte
+	armed *atomic.Bool
+	after func()
+}
+
+func (j afterRowWriteJS) Update(ctx context.Context, key string, value []byte, revision uint64) (uint64, error) {
+	written, err := j.KeyValue.Update(ctx, key, value, revision)
+	if err == nil && key == j.key && bytes.Contains(value, j.order) && j.armed.CompareAndSwap(true, false) {
+		j.after()
+	}
+	return written, err
+}
+
+// afterRowWrite runs after once, right after registry's first write of sessionID's interest
+// row at interest order order lands. It needs no hook of the listener's own, so it holds wherever
+// a registration's other effects sit around its row write.
+func afterRowWrite(t *testing.T, registry *store.Registry, sessionID string, order uint64, after func()) {
+	t.Helper()
+	armed := &atomic.Bool{}
+	armed.Store(true)
+	var base bus.KeyValue
+	swapRegistryInterestHandle(t, registry, func(current bus.KeyValue) bus.KeyValue {
+		base = current
+		hooked := afterRowWriteJS{KeyValue: current.WatchHandle(), key: sessionID, order: []byte(fmt.Sprintf(`"interest_order":%d`, order)), armed: armed, after: after}
+		return bus.NewKeyValue(current.Legacy(), hooked, current.Streams())
+	})
+	t.Cleanup(func() {
+		swapRegistryInterestHandle(t, registry, func(bus.KeyValue) bus.KeyValue { return base })
+	})
+}
+
+// registrationHeldAfterRowWrite sends a registration through rig on a goroutine of its own
+// and holds it right after its row write at order lands (afterRowWrite) until release is
+// called, which the test's end also does. reached closes once the hold is reached, and answered
+// carries the registration's answer.
+func registrationHeldAfterRowWrite(t *testing.T, rig *edgeRig, sessionID string, order uint64, token, body string) (<-chan struct{}, func(), <-chan *httptest.ResponseRecorder) {
+	t.Helper()
+	reached, resume := make(chan struct{}), make(chan struct{})
+	release := sync.OnceFunc(func() { close(resume) })
+	t.Cleanup(release)
+	afterRowWrite(t, rig.deps.registry, sessionID, order, func() {
+		close(reached)
+		<-resume
+	})
+	request := brokerTokenRequest(t, rig.caller, http.MethodPost, "/v1/interests/subscribe", token, body)
+	answered := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		recorder := httptest.NewRecorder()
+		rig.handler.ServeHTTP(recorder, request)
+		answered <- recorder
+	}()
+	return reached, release, answered
+}
+
+// awaitHold waits for a registration registrationHeldAfterRowWrite sent to reach its
+// hold, and ends the test as UNKNOWN where it answered first or reached nothing in the wait bound.
+func awaitHold(t *testing.T, reached <-chan struct{}, answered <-chan *httptest.ResponseRecorder, what string) {
+	t.Helper()
+	select {
+	case <-reached:
+	case answer := <-answered:
+		t.Fatalf("UNKNOWN: %s answered %d %s before a row write of it at its order landed through this listener", what, answer.Code, answer.Body.String())
+	case <-time.After(listenerWaitBound(t)):
+		t.Fatalf("UNKNOWN: %s landed no row write at its order through this listener within %s", what, listenerWaitBound(t))
+	}
+}
+
+// framesThrough collects the session's frames until the one carrying eventID, or until
+// window ends, and answers them and whether that frame came.
+func framesThrough(standIn *sessionStandIn, eventID string, window time.Duration) ([]relayedFrame, bool) {
+	deadline := time.After(window)
+	var frames []relayedFrame
+	for {
+		select {
+		case frame := <-standIn.frames:
+			frames = append(frames, frame)
+			if frame.item.EventID == eventID {
+				return frames, true
+			}
+		case <-deadline:
+			return frames, false
+		}
+	}
+}
+
+// receiveThrough waits for the session's frames until the one carrying eventID, within the
+// test's wait bound, and answers them.
+func receiveThrough(t *testing.T, standIn *sessionStandIn, eventID string) []relayedFrame {
+	t.Helper()
+	var frames []relayedFrame
+	for {
+		frame := testwait.Receive(t, fmt.Sprintf("the frame of %s (frames so far %v)", eventID, frameEvents(frames)), standIn.frames)
+		frames = append(frames, frame)
+		if frame.item.EventID == eventID {
+			return frames
+		}
+	}
+}
+
+func framesCarry(frames []relayedFrame, eventID string) bool {
+	return slices.ContainsFunc(frames, func(frame relayedFrame) bool { return frame.item.EventID == eventID })
+}
+
+// Witness for finding 2(a) of the reviewer's round-3 review at 6512b8c0. Schedule: on an
+// edge listener L serving INFRA and PRIV, a session registered at order 4 under an INFRA and PRIV
+// token claims INFRA's role through another replica of the edge, which stores the claim and the
+// role's lane in the session's row. L's role watch lags: it is stopped before the claim, so L's copy
+// of the claims does not name it. A registration at order 5 under a PRIV token through L drops the
+// INFRA lane from the row it writes (holdPlan), and only after that write builds its release's
+// candidates (releaseRefused after won), from the row it just wrote and L's lagging copy
+// (store.ReleaseRefusedRoleClaims). Neither names INFRA's role, so the registration is answered 200
+// and the session's INFRA claim stands. Control: L's copy names the claim before the registration
+// at order 5, whose release frees it.
+func TestARegistrationThatDropsARoleLaneReleasesTheClaimALaggingRoleWatchHasNotSeen(t *testing.T) {
+	t.Parallel()
+	const privIssues, infraRole = "notifications.dispatch.issue.PRIV.>", "legion-infra-infra-9-reviewer"
+	lane := contracts.RoleTopicPrefix + infraRole
+	for _, tc := range []struct {
+		name    string
+		session string
+		lagging bool
+	}{
+		{name: "the role watch of the registering listener lags the claim", session: "ses_release_lagging_copy", lagging: true},
+		{name: "control: the role copy of the registering listener names the claim", session: "ses_release_current_copy"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newEdgeRigServing(t, []string{"INFRA", "PRIV"})
+			other := otherEdgeListener(t, rig)
+			wide := rig.projectsToken(tc.session, "wide", "INFRA", "PRIV")
+			requireStatus(t, rig.call(t, http.MethodPost, wide, "/v1/interests/subscribe", orderedRegistration(t, tc.session, 4, privIssues)),
+				http.StatusOK, "the registration at order 4 under an INFRA and PRIV token")
+			if tc.lagging {
+				stopRoleWatch(rig.deps.registry)
+			}
+			requireStatus(t, other.call(t, http.MethodPost, wide, "/v1/roles/set", fmt.Sprintf(`{"session_id":%q,"role":%q}`, tc.session, infraRole)),
+				http.StatusOK, "the claim of "+infraRole+" through the other replica")
+			if claim, err := other.deps.registry.RoleClaim(testwait.Context(t), infraRole); err != nil || claim.HolderSessionID != tc.session {
+				t.Fatalf("UNKNOWN: after the claim through the other replica %s's claim reads %+v (%v), want %s's", infraRole, claim, err, tc.session)
+			}
+			if row, _, err := rig.deps.registry.FromLeader(testwait.Context(t), tc.session); err != nil || !slices.Contains(row.Topics, lane) {
+				t.Fatalf("UNKNOWN: after the claim the leader holds %s's row as %v (%v), want %s among its topics", tc.session, row.Topics, err, lane)
+			}
+			copied := func() ([]string, error) { return rig.deps.registry.RolesHeldBy(tc.session) }
+			if tc.lagging {
+				if held, err := copied(); err != nil || slices.Contains(held, infraRole) {
+					t.Fatalf("UNKNOWN: the registering listener's role copy answers %v (%v) for %s, want a servable copy without %s: its watch did not lag", held, err, tc.session, infraRole)
+				}
+			} else {
+				testwait.Eventually(t, "the registering listener's role copy to name "+infraRole, func() bool {
+					held, err := copied()
+					return err == nil && slices.Contains(held, infraRole)
+				})
+			}
+			narrower := rig.call(t, http.MethodPost, rig.projectsToken(tc.session, "narrow", "PRIV"), "/v1/interests/subscribe", orderedRegistration(t, tc.session, 5, privIssues))
+			if narrower.Code != http.StatusOK {
+				t.Fatalf("UNKNOWN: the registration at order 5 under a PRIV token answered %d %s, want 200", narrower.Code, narrower.Body.String())
+			}
+			if row, _, err := rig.deps.registry.FromLeader(testwait.Context(t), tc.session); err != nil || row.InterestOrder != 5 || slices.Contains(row.Topics, lane) {
+				t.Fatalf("UNKNOWN: after the registration at order 5 the leader holds %s's row at order %d with %v (%v), want order 5 without %s", tc.session, row.InterestOrder, row.Topics, err, lane)
+			}
+			claim, err := other.deps.registry.RoleClaim(testwait.Context(t), infraRole)
+			if err != nil {
+				t.Fatalf("UNKNOWN: read %s's claim after the registration at order 5: %v", infraRole, err)
+			}
+			if claim.HolderSessionID == tc.session {
+				t.Errorf("the registration at order 5 under a PRIV token answered 200 and dropped %s from the row, and %s's claim still names %s (revision %d): the session holds a role of a project its token does not list; the answer was %s",
+					lane, infraRole, tc.session, claim.Revision, narrower.Body.String())
+			}
+		})
+	}
+}
+
+// Witness for finding 2(b) of the reviewer's round-3 review at 6512b8c0, the plan's
+// required catch "the older registration's late release after a newer one applies must leave the
+// newer one's claim". Schedule: on an edge listener L serving INFRA and PRIV, a session registered
+// at order 4 under an INFRA and PRIV token registers through L at order 5 under a PRIV token (R5).
+// Right after R5's row write lands at the server (afterRowWrite: before R5's entry write,
+// its consumer's repair and its role release), the session registers at order 6 under an INFRA and
+// PRIV token through another replica of the edge (R6) and claims INFRA's role there, and L's role
+// copy names that claim. R5 then resumes: its release, built after its write, finds the INFRA
+// claim, which R6 granted after R5's write, and force-releases it (releaseHeldRoleClaim). Control:
+// R6 and its claim land after R5's answer, and the claim stands.
+func TestAnOlderRegistrationsRoleReleaseLeavesANewerRegistrationsClaimStanding(t *testing.T) {
+	t.Parallel()
+	const privIssues, infraIssues, infraRole = "notifications.dispatch.issue.PRIV.>", "notifications.dispatch.issue.INFRA.>", "legion-infra-infra-9-reviewer"
+	for _, tc := range []struct {
+		name    string
+		session string
+		during  bool
+	}{
+		{name: "the newer registration and its claim land right after the older registration's row write", session: "ses_release_newer_grant", during: true},
+		{name: "control: the newer registration and its claim land after the older registration's answer", session: "ses_release_newer_grant_after"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newEdgeRigServing(t, []string{"INFRA", "PRIV"})
+			other := otherEdgeListener(t, rig)
+			wide := rig.projectsToken(tc.session, "wide", "INFRA", "PRIV")
+			requireStatus(t, rig.call(t, http.MethodPost, wide, "/v1/interests/subscribe", orderedRegistration(t, tc.session, 4, privIssues)),
+				http.StatusOK, "the registration at order 4 under an INFRA and PRIV token")
+			awaitSessionConsumerStored(t, rig.harness.client.Conn, tc.session)
+			newer := func() {
+				requireStatus(t, other.call(t, http.MethodPost, wide, "/v1/interests/subscribe", orderedRegistration(t, tc.session, 6, privIssues, infraIssues)),
+					http.StatusOK, "the registration at order 6 under an INFRA and PRIV token through the other replica")
+				requireStatus(t, other.call(t, http.MethodPost, wide, "/v1/roles/set", fmt.Sprintf(`{"session_id":%q,"role":%q}`, tc.session, infraRole)),
+					http.StatusOK, "the claim of "+infraRole+" through the other replica")
+				testwait.Eventually(t, "the older registration's listener's role copy to name the claim made through the other replica", func() bool {
+					held, err := rig.deps.registry.RolesHeldBy(tc.session)
+					return err == nil && slices.Contains(held, infraRole)
+				})
+			}
+			narrow, body := rig.projectsToken(tc.session, "narrow", "PRIV"), orderedRegistration(t, tc.session, 5, privIssues)
+			var older *httptest.ResponseRecorder
+			if tc.during {
+				reached, release, answered := registrationHeldAfterRowWrite(t, rig, tc.session, 5, narrow, body)
+				awaitHold(t, reached, answered, "the registration at order 5 under a PRIV token")
+				newer()
+				release()
+				older = testwait.Receive(t, "the answer of the registration at order 5", answered)
+			} else {
+				older = rig.call(t, http.MethodPost, narrow, "/v1/interests/subscribe", body)
+				if older.Code != http.StatusOK {
+					t.Fatalf("UNKNOWN: the registration at order 5 under a PRIV token answered %d %s, want 200", older.Code, older.Body.String())
+				}
+				newer()
+			}
+			claim, err := other.deps.registry.RoleClaim(testwait.Context(t), infraRole)
+			if err != nil {
+				t.Fatalf("UNKNOWN: read %s's claim after both registrations: %v", infraRole, err)
+			}
+			switch {
+			case claim.HolderSessionID != tc.session:
+				t.Errorf("the registration at order 5 under a PRIV token answered %d (%s), and %s's claim, granted through the other replica to the registration at order 6 under an INFRA and PRIV token after the older one's row write, then reads %+v: the older registration's release deleted the newer registration's grant",
+					older.Code, older.Body.String(), infraRole, claim)
+			case older.Code != http.StatusOK && older.Code != http.StatusConflict:
+				t.Fatalf("UNKNOWN: the registration at order 5 answered %d %s, so its release may not have run", older.Code, older.Body.String())
+			}
+		})
+	}
+}
+
+// Witness for finding 4(a) of the reviewer's round-3 review at 6512b8c0, a required catch
+// of the plan. Schedule: on an edge listener serving PRIV and SECOND, a session registered at
+// order 4 under a PRIV and SECOND token follows PRIV-1's and PRIV-2's issues and SECOND's issues,
+// and its relay pulls for it. A registration at order 5 under a PRIV token changes the session's
+// consumer filter (at 6512b8c0 to its plan, which drops SECOND's issues: holdPlan). Right after
+// that change (afterRegisterFilter), SECOND's event is stored, then a marker on the session's
+// agent subject, which the relay's waiting pull delivers, so the consumer looks for its next
+// message past SECOND's event; then an unsubscribe at order 6 of PRIV-2's issues commits, so the
+// registration's second plan refuses it 409. SECOND's event must reach the session, during that
+// window or after the 409, before a marker stored after the 409. At 6512b8c0 the narrowed filter
+// moved the consumer past it and the filter set back after the 409 (the deferred settle) does not
+// rewind it. Control: SECOND's event is stored after the 409, under the restored filter.
+func TestAMessageStoredUnderARefusedRegistrationsNarrowedFilterIsDelivered(t *testing.T) {
+	t.Parallel()
+	const (
+		privIssue    = "notifications.dispatch.issue.PRIV.PRIV-1.>"
+		privOther    = "notifications.dispatch.issue.PRIV.PRIV-2.>"
+		secondIssues = "notifications.dispatch.issue.SECOND.>"
+		secondEvent  = "notifications.dispatch.issue.SECOND.SECOND-1.comment.created"
+	)
+	for _, tc := range []struct {
+		name    string
+		session string
+		during  bool
+	}{
+		{name: "SECOND's event and a pulled marker are stored right after the refused registration changed the filter", session: "ses_narrowed_pull", during: true},
+		{name: "control: SECOND's event is stored after the refused registration's 409", session: "ses_narrowed_pull_after"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newEdgeRigServing(t, []string{"PRIV", "SECOND"})
+			agent := contracts.LegacyAgentSubject(tc.session)
+			standIn := startSessionStandIn(t, rig.url, tc.session, answerDone)
+			requireStatus(t, rig.call(t, http.MethodPost, rig.projectsToken(tc.session, "at-4", "PRIV", "SECOND"), "/v1/interests/subscribe", orderedRegistration(t, tc.session, 4, privIssue, privOther, secondIssues)),
+				http.StatusOK, "the registration at order 4 under a PRIV and SECOND token")
+			warm, _ := rig.storeEvent(t, agent)
+			if first := standIn.receive(t, 1)[0]; first.item.EventID != warm.EventID {
+				t.Fatalf("UNKNOWN: the session's first frame is %s on %s, want the warm-up %s on its agent subject", first.item.EventID, first.item.Topic, warm.EventID)
+			}
+			var ran atomic.Bool
+			var unsubscribeErr error
+			var second, mark contracts.Envelope
+			var window []relayedFrame
+			pulled := false
+			rig.deps.consumers.afterRegisterFilter = func() {
+				if !ran.CompareAndSwap(false, true) {
+					return
+				}
+				if tc.during {
+					second, _ = rig.storeEvent(t, secondEvent)
+					mark, _ = rig.storeEvent(t, agent)
+					window, pulled = framesThrough(standIn, mark.EventID, listenerWaitBound(t))
+				}
+				_, unsubscribeErr = rig.deps.registry.RemoveOrdered(testwait.Context(t), tc.session, []string{privOther}, 6, store.RoleReleaseAuthority{}, nil)
+			}
+			refused := rig.call(t, http.MethodPost, rig.projectsToken(tc.session, "at-5", "PRIV"), "/v1/interests/subscribe", orderedRegistration(t, tc.session, 5, privIssue, privOther))
+			if !ran.Load() || unsubscribeErr != nil {
+				t.Fatalf("UNKNOWN: the window after the registration at order 5 set its filter ran %t and its unsubscribe at order 6 answered %v", ran.Load(), unsubscribeErr)
+			}
+			if refused.Code != http.StatusConflict {
+				t.Fatalf("UNKNOWN: the registration at order 5 answered %d %s, want 409 from its second plan", refused.Code, refused.Body.String())
+			}
+			if tc.during && !pulled {
+				t.Fatalf("UNKNOWN: the marker %s stored after SECOND's event %s did not reach the session while the registration's filter stood (frames %v), so no pull looked past SECOND's event", mark.EventID, second.EventID, frameEvents(window))
+			}
+			if !tc.during {
+				second, _ = rig.storeEvent(t, secondEvent)
+			}
+			marker, _ := rig.storeEvent(t, agent)
+			after := receiveThrough(t, standIn, marker.EventID)
+			if !framesCarry(window, second.EventID) && !framesCarry(after, second.EventID) {
+				evidence := fmt.Sprintf("frames during the window %v, after the 409 %v", frameEvents(window), frameEvents(after))
+				if info, err := rig.consumers.Info(testwait.Context(t), tc.session); err == nil {
+					evidence += fmt.Sprintf("; the consumer's ack floor is stream sequence %d, its delivered stream sequence %d, its filters %v", info.AckFloor.Stream, info.Delivered.Stream, info.Config.FilterSubjects)
+				}
+				t.Errorf("SECOND's event %s, stored while the registration at order 5 had changed the session's filter and before the marker %s its relay pulled then, never reached the session, through the marker %s stored after that registration's 409 (%s): the filter set back after the 409 did not rewind the pull that moved past it",
+					second.EventID, mark.EventID, marker.EventID, evidence)
+			}
+		})
+	}
+}
+
+// Row for the plan's required catch "a message on an added topic published between the row
+// write and the filter update, with a matching pull waiting, must be delivered", run at 6512b8c0.
+// Schedule: on an edge listener serving PRIV, a session registered at order 4 under a PRIV token
+// follows PRIV-1's issues, and its relay pulls for it. A registration at order 5 adds PRIV-2's
+// issues. Right after its row write lands at the server (afterRowWrite: after the row's
+// compare-and-swap, before the listener acts on it, so before any consumer filter write the
+// registration makes after its row), PRIV-2's event is stored, then a marker on the session's
+// agent subject, which the relay's waiting pull answers, so the consumer looks for its next
+// message past PRIV-2's event. PRIV-2's event must reach the session, during that window or after
+// the registration's answer, before a marker stored after that answer. At 6512b8c0 the
+// registration sets the filter before its row write (registerPass), so the filter already holds
+// PRIV-2's issues in the window. Control: PRIV-2's event is stored after the registration's answer.
+func TestAMessageOnAnAddedTopicStoredAfterTheRowWriteReachesTheSession(t *testing.T) {
+	t.Parallel()
+	const (
+		privIssue  = "notifications.dispatch.issue.PRIV.PRIV-1.>"
+		privOther  = "notifications.dispatch.issue.PRIV.PRIV-2.>"
+		otherEvent = "notifications.dispatch.issue.PRIV.PRIV-2.comment.created"
+	)
+	for _, tc := range []struct {
+		name    string
+		session string
+		during  bool
+	}{
+		{name: "the added topic's event and a pulled marker are stored right after the registration's row write", session: "ses_added_after_row", during: true},
+		{name: "control: the added topic's event is stored after the registration's answer", session: "ses_added_after_answer"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newEdgeRigServing(t, []string{"PRIV"})
+			agent := contracts.LegacyAgentSubject(tc.session)
+			standIn := startSessionStandIn(t, rig.url, tc.session, answerDone)
+			token := rig.projectsToken(tc.session, "priv", "PRIV")
+			requireStatus(t, rig.call(t, http.MethodPost, token, "/v1/interests/subscribe", orderedRegistration(t, tc.session, 4, privIssue)),
+				http.StatusOK, "the registration at order 4 of PRIV-1's issues")
+			warm, _ := rig.storeEvent(t, agent)
+			if first := standIn.receive(t, 1)[0]; first.item.EventID != warm.EventID {
+				t.Fatalf("UNKNOWN: the session's first frame is %s on %s, want the warm-up %s on its agent subject", first.item.EventID, first.item.Topic, warm.EventID)
+			}
+			var added, mark contracts.Envelope
+			var window []relayedFrame
+			body := orderedRegistration(t, tc.session, 5, privIssue, privOther)
+			if tc.during {
+				reached, release, answered := registrationHeldAfterRowWrite(t, rig, tc.session, 5, token, body)
+				awaitHold(t, reached, answered, "the registration at order 5 adding PRIV-2's issues")
+				added, _ = rig.storeEvent(t, otherEvent)
+				mark, _ = rig.storeEvent(t, agent)
+				frames, pulled := framesThrough(standIn, mark.EventID, listenerWaitBound(t))
+				window = frames
+				release()
+				requireStatus(t, testwait.Receive(t, "the answer of the registration at order 5", answered), http.StatusOK, "the registration at order 5 adding PRIV-2's issues")
+				if !pulled {
+					t.Fatalf("UNKNOWN: the marker %s stored after PRIV-2's event %s did not reach the session in the window after the row write (frames %v), so no pull looked past PRIV-2's event", mark.EventID, added.EventID, frameEvents(window))
+				}
+			} else {
+				requireStatus(t, rig.call(t, http.MethodPost, token, "/v1/interests/subscribe", body), http.StatusOK, "the registration at order 5 adding PRIV-2's issues")
+				added, _ = rig.storeEvent(t, otherEvent)
+			}
+			marker, _ := rig.storeEvent(t, agent)
+			after := receiveThrough(t, standIn, marker.EventID)
+			if !framesCarry(window, added.EventID) && !framesCarry(after, added.EventID) {
+				evidence := fmt.Sprintf("frames during the window %v, after the answer %v", frameEvents(window), frameEvents(after))
+				if info, err := rig.consumers.Info(testwait.Context(t), tc.session); err == nil {
+					evidence += fmt.Sprintf("; the consumer's ack floor is stream sequence %d, its delivered stream sequence %d, its filters %v", info.AckFloor.Stream, info.Delivered.Stream, info.Config.FilterSubjects)
+				}
+				t.Errorf("PRIV-2's event %s, stored right after the registration at order 5 that added PRIV-2's issues wrote its row and before the marker %s the relay's waiting pull answered then, never reached the session, through the marker %s stored after the registration's answer (%s)",
+					added.EventID, mark.EventID, marker.EventID, evidence)
+			}
+		})
+	}
+}
+
+// Witness for finding 4(b) of the reviewer's round-3 review at 6512b8c0. Schedule: on two
+// non-edge listeners A and B over one bucket, a session registered at order 4 through A follows
+// KEPT and REMOVED. A registration at order 5 through A sets the session's consumer filter
+// (afterRegisterFilter); before its row write, an unsubscribe of REMOVED at order 6 through B
+// commits and B sets the filter of its row, and from then A's direct reads of the interest bucket
+// answer the row from before that unsubscribe: A's copy is one write behind the leader, as a
+// replica of a replicated bucket can be (laggingInterestKV). The registration's second plan, read
+// from the leader, refuses it 409. Its deferred repair must leave the unsubscribe's filter: at
+// 6512b8c0 it reads the row from A's copy and writes that row's filter, so REMOVED, which the
+// unsubscribe at order 6 removed, is back on the session's consumer filter after the 409. A repair
+// that reads the row from the leader never reads the copy, and the witness judges only the filter.
+// Control: A's copy is current, and the filter after the 409 is the unsubscribe's.
+func TestAnUnansweredRegistrationsRepairPutsBackNoTopicANewerUnsubscribeRemoved(t *testing.T) {
+	t.Parallel()
+	const kept, removed = "notifications.team.repair-kept", "notifications.team.repair-removed"
+	for _, tc := range []struct {
+		name    string
+		session string
+		lagging bool
+	}{
+		{name: "A's copy of the interest bucket is one write behind the unsubscribe", session: "ses_repair_lagging_copy", lagging: true},
+		{name: "control: A's copy of the interest bucket is current", session: "ses_repair_current_copy"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			a := newSessionConsumerRig(t)
+			b := newSessionConsumerRig(t)
+			a.subscribe(t, orderedRegistration(t, tc.session, 4, kept, removed))
+			awaitSessionConsumerStored(t, a.harness.client.Conn, tc.session)
+			kv, err := a.harness.client.JS().KeyValue(bus.InterestBucket)
+			if err != nil {
+				t.Fatalf("open the interest bucket: %v", err)
+			}
+			var stale atomic.Pointer[natsgo.KeyValueEntry]
+			var served atomic.Int32
+			holdInterestCopyBy(t, a.harness.registry, tc.session, func(int32) (natsgo.KeyValueEntry, error) {
+				if entry := stale.Load(); entry != nil {
+					served.Add(1)
+					return *entry, nil
+				}
+				return nil, nil
+			})
+			var ran atomic.Bool
+			a.deps.consumers.afterRegisterFilter = func() {
+				if !ran.CompareAndSwap(false, true) {
+					return
+				}
+				before, err := kv.Get(tc.session)
+				if err != nil {
+					t.Errorf("UNKNOWN: read %s's row before the unsubscribe: %v", tc.session, err)
+					return
+				}
+				b.post(t, "/v1/interests/unsubscribe", fmt.Sprintf(`{"session_id":%q,"topics":[%q],"interest_order":6}`, tc.session, removed))
+				if tc.lagging {
+					stale.Store(&before)
+				}
+			}
+			refused := postInterestRequest(t, a.mux, "/v1/interests/subscribe", map[string]any{"session_id": tc.session, "self_subscribed": true, "topics": []string{kept},
+				"delivery": map[string]any{"consumer": true, "epoch": "epoch-1"}, "interest_order": 5})
+			if !ran.Load() {
+				t.Fatalf("UNKNOWN: the registration at order 5 (answered %d %s) set no consumer filter, so no unsubscribe landed under it", refused.Code, refused.Body.String())
+			}
+			if refused.Code != http.StatusConflict {
+				t.Fatalf("UNKNOWN: the registration at order 5 answered %d %s, want 409 from its second plan", refused.Code, refused.Body.String())
+			}
+			if row, _, err := a.harness.registry.FromLeader(testwait.Context(t), tc.session); err != nil || row.InterestOrder != 6 || slices.Contains(row.Topics, removed) || !slices.Contains(row.Topics, kept) {
+				t.Fatalf("UNKNOWN: after the 409 the leader holds %s's row at order %d with %v (%v), want order 6 with %s and without %s", tc.session, row.InterestOrder, row.Topics, err, kept, removed)
+			}
+			t.Logf("A's copy answered the row from before the unsubscribe %d times", served.Load())
+			own := bus.SessionOwnSubjects(tc.session)
+			withRemoved, unsubscribed := bus.SessionConsumerFilters(own, []string{kept, removed}), bus.SessionConsumerFilters(own, []string{kept})
+			switch got := a.filters(t, tc.session); {
+			case slices.Equal(got, withRemoved):
+				t.Errorf("after the registration at order 5 was refused 409, the session's consumer filters on %v, %s among them, which the unsubscribe at order 6 through the other listener removed: the refused registration's repair wrote the filter of the row from before that unsubscribe (A's copy answered it %d times)",
+					got, removed, served.Load())
+			case !slices.Equal(got, unsubscribed):
+				t.Fatalf("UNKNOWN: after the 409 the session's consumer filters on %v, want %v (the unsubscribe's row) or %v (the row before it)", got, unsubscribed, withRemoved)
+			}
+		})
+	}
+}
+
+// ownRequestKey marks a request's context as the request a witness drives, so a hook on a
+// shared handle fires on that request's own reads and on no other caller's.
+type ownRequestKey struct{}
+
+func markedOwn(r *http.Request) *http.Request {
+	return r.WithContext(context.WithValue(r.Context(), ownRequestKey{}, true))
+}
+
+func sendOnRig(rig *edgeRig, request *http.Request) *httptest.ResponseRecorder {
+	recorder := httptest.NewRecorder()
+	rig.handler.ServeHTTP(recorder, request)
+	return recorder
+}
+
+// ownLeaderReadKV runs after once, right after the first read of key's interest row from the
+// stream's leader that a request markedOwn marked makes: at 6512b8c0 the registration's plan
+// (PlanOrderedInterest), its decision read.
+type ownLeaderReadKV struct {
+	natsgo.KeyValue
+	leader bus.KeyValue
+	key    string
+	armed  *atomic.Bool
+	after  func()
+}
+
+func (kv ownLeaderReadKV) NewestFromLeader(ctx context.Context, key string) (natsgo.KeyValueEntry, error) {
+	entry, err := kv.leader.NewestFromLeader(ctx, key)
+	if key == kv.key && ctx.Value(ownRequestKey{}) != nil && kv.armed.CompareAndSwap(true, false) {
+		kv.after()
+	}
+	return entry, err
+}
+
+func afterOwnLeaderRead(t *testing.T, registry *store.Registry, sessionID string, after func()) {
+	t.Helper()
+	armed := &atomic.Bool{}
+	armed.Store(true)
+	var base bus.KeyValue
+	swapRegistryInterestHandle(t, registry, func(current bus.KeyValue) bus.KeyValue {
+		base = current
+		return bus.NewKeyValue(ownLeaderReadKV{KeyValue: current.Legacy(), leader: current, key: sessionID, armed: armed, after: after}, current.WatchHandle(), current.Streams())
+	})
+	t.Cleanup(func() {
+		swapRegistryInterestHandle(t, registry, func(bus.KeyValue) bus.KeyValue { return base })
+	})
+}
+
+// roleDeleteFault refuses, while armed, each delete of key's role claim record: the write a
+// release of that claim makes (releaseReadRoleClaim), whether the release read the claim from the
+// copy, a direct get or the stream's leader. Every other delete goes to base.
+type roleDeleteFault struct {
+	natsgo.KeyValue
+	base  bus.KeyValue
+	key   string
+	armed *atomic.Bool
+	hits  *atomic.Int32
+}
+
+func (kv roleDeleteFault) DeleteWithHeader(ctx context.Context, key string, revision uint64, header natsgo.Header) error {
+	if key == kv.key && kv.armed.Load() {
+		kv.hits.Add(1)
+		return fmt.Errorf("the server refused the delete of %s's claim record at revision %d: %w", key, revision, bus.ErrRefused)
+	}
+	return kv.base.DeleteWithHeader(ctx, key, revision, header)
+}
+
+// failRoleDeletes installs roleDeleteFault on registry's handle of the role claim
+// bucket for role, disarmed, and answers its switch and the count of deletes it refused.
+func failRoleDeletes(t *testing.T, registry *store.Registry, role string) (*atomic.Bool, *atomic.Int32) {
+	t.Helper()
+	armed, hits := &atomic.Bool{}, &atomic.Int32{}
+	var base bus.KeyValue
+	swapRegistryRoleHandle(t, registry, func(current bus.KeyValue) bus.KeyValue {
+		base = current
+		return bus.NewKeyValue(roleDeleteFault{KeyValue: current.Legacy(), base: current, key: role, armed: armed, hits: hits}, current.WatchHandle(), current.Streams())
+	})
+	t.Cleanup(func() {
+		swapRegistryRoleHandle(t, registry, func(bus.KeyValue) bus.KeyValue { return base })
+	})
+	return armed, hits
+}
+
+// edgeSessionAt6 is an edge listener serving PRIV and SECOND with a stand-in for sessionID,
+// whose session is registered at order 6 under a PRIV and SECOND token and whose relay has
+// delivered a warm-up message: the edge admits the session to PRIV and SECOND.
+func edgeSessionAt6(t *testing.T, sessionID string, configure func(*edgeRig)) (*edgeRig, *sessionStandIn, string) {
+	t.Helper()
+	rig := newEdgeRigServing(t, []string{"PRIV", "SECOND"})
+	if configure != nil {
+		configure(rig)
+	}
+	standIn := startSessionStandIn(t, rig.url, sessionID, answerDone)
+	wide := rig.projectsToken(sessionID, "wide", "PRIV", "SECOND")
+	requireStatus(t, rig.call(t, http.MethodPost, wide, "/v1/interests/subscribe", orderedRegistration(t, sessionID, 6, "notifications.dispatch.issue.PRIV.PRIV-1.>")),
+		http.StatusOK, "the registration at order 6 under a PRIV and SECOND token")
+	return rig, standIn, wide
+}
+
+func warmSession(t *testing.T, rig *edgeRig, standIn *sessionStandIn, sessionID string) {
+	t.Helper()
+	warm, _ := rig.storeEvent(t, contracts.LegacyAgentSubject(sessionID))
+	if frames := receiveThrough(t, standIn, warm.EventID); len(frames) != 1 {
+		t.Fatalf("UNKNOWN: the session's frames through the warm-up %s are %v, want the warm-up alone", warm.EventID, frameEvents(frames))
+	}
+}
+
+// secondFrameFirst stores a message on the session's SECOND agent subject, then a marker on
+// its agent subject, and answers whether the SECOND message reached the session before the marker,
+// with the frames through the marker.
+func secondFrameFirst(t *testing.T, rig *edgeRig, standIn *sessionStandIn, sessionID string) (bool, []relayedFrame) {
+	t.Helper()
+	second, _ := rig.storeEvent(t, contracts.AgentSubject("SECOND", sessionID))
+	marker, _ := rig.storeEvent(t, contracts.LegacyAgentSubject(sessionID))
+	frames := receiveThrough(t, standIn, marker.EventID)
+	return framesCarry(frames, second.EventID), frames
+}
+
+// Witness for plan v313 (effect table v6, section 9 item 1) at 6512b8c0. Schedule: on an
+// edge listener serving PRIV and SECOND, a session is admitted to PRIV and SECOND by a
+// registration at order 6. A registration at order 7 under a PRIV token passes its decision read
+// (the plan's leader read and the order check) and changes the consumer filter; right after that
+// (afterRegisterFilter) the listener's route clock advances past the registration's request
+// budget (registrationBudgetOr), so it fails on its spent budget before the win. There is no claim
+// to release, so under v313 the admission narrows to found intersected with the token, PRIV: a
+// message on the session's SECOND agent subject stored after the failure is withheld, and a marker
+// stored after it reaches the session first. At 6512b8c0 the loss puts back the found admission
+// (edgeAdmit.lost), PRIV and SECOND. Control: the same registration at order 7 succeeds.
+func TestARegistrationThatFailsOnItsBudgetAfterItsDecisionReadNarrowsTheAdmissionToItsToken(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		session string
+		spent   bool
+	}{
+		{name: "the registration at order 7 spends its budget after its decision read", session: "ses_budget_spent", spent: true},
+		{name: "control: the registration at order 7 succeeds", session: "ses_budget_kept"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			fake := clocktest.Held()
+			rig, standIn, _ := edgeSessionAt6(t, tc.session, func(rig *edgeRig) { rig.deps.clock = fake })
+			warmSession(t, rig, standIn, tc.session)
+			ran := false
+			if tc.spent {
+				var once atomic.Bool
+				rig.deps.consumers.afterRegisterFilter = func() {
+					if once.CompareAndSwap(false, true) {
+						ran = true
+						fake.Advance(rig.deps.registrationBudgetOr())
+					}
+				}
+			}
+			answer := rig.call(t, http.MethodPost, rig.projectsToken(tc.session, "narrow", "PRIV"), "/v1/interests/subscribe", orderedRegistration(t, tc.session, 7, "notifications.dispatch.issue.PRIV.PRIV-1.>"))
+			row, _, err := rig.deps.registry.FromLeader(testwait.Context(t), tc.session)
+			if tc.spent {
+				if !ran {
+					t.Fatalf("UNKNOWN: the registration at order 7 (answered %d %s) set no consumer filter, so it passed no decision read before its budget was spent", answer.Code, answer.Body.String())
+				}
+				if answer.Code != http.StatusServiceUnavailable || err != nil || row.InterestOrder != 6 {
+					t.Fatalf("UNKNOWN: the registration at order 7 whose budget was spent answered %d %s and the leader's row is at order %d (%v), want a 503 and the row at order 6: it did not fail before its win", answer.Code, answer.Body.String(), row.InterestOrder, err)
+				}
+			} else if answer.Code != http.StatusOK || err != nil || row.InterestOrder != 7 {
+				t.Fatalf("UNKNOWN: the registration at order 7 answered %d %s and the leader's row is at order %d (%v), want 200 and order 7", answer.Code, answer.Body.String(), row.InterestOrder, err)
+			}
+			if reached, frames := secondFrameFirst(t, rig, standIn, tc.session); reached {
+				t.Errorf("after the registration at order 7 under a PRIV token answered %d (%s), a message on the session's SECOND agent subject reached it before the marker stored after it (frames %v): the admission still holds SECOND",
+					answer.Code, answer.Body.String(), frameEvents(frames))
+			}
+		})
+	}
+}
+
+// Witness for plan v313 (effect table v6, section 9 item 3) at 6512b8c0. Schedule: on an
+// edge listener serving PRIV and SECOND, a session registered at order 6 under a PRIV and SECOND
+// token claims SECOND's role SECOND.lead-reviewer. A registration at order 7 under a PRIV token
+// reads the session's row from the stream's leader for its decision; right after that read
+// (afterOwnLeaderRead) the session claims the role again through POST /v1/roles/set, a new
+// write of the claim that records no order. After the registration's 200 the claim must still name
+// the session, and a message another session publishes to the role (POST /v1/messages/publish to
+// notifications.role.SECOND.lead-reviewer) must reach the session before a marker stored after it.
+// At 6512b8c0 the registration's release, after its win, deletes the claim written after its
+// decision read. Control: no claim in the window; the registration releases the claim, and a
+// message published to the role does not reach the session.
+func TestAClaimMadeAgainDuringARegistrationsDecisionReadStandsAfterItsAnswer(t *testing.T) {
+	t.Parallel()
+	const role = "SECOND.lead-reviewer"
+	lane := contracts.RoleSubject("SECOND", "lead-reviewer")
+	for _, tc := range []struct {
+		name    string
+		session string
+		reclaim bool
+	}{
+		{name: "the session claims the role again right after the registration's decision read", session: "ses_claim_again", reclaim: true},
+		{name: "control: no claim during the registration", session: "ses_claim_released"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig, standIn, wide := edgeSessionAt6(t, tc.session, nil)
+			claimBody := fmt.Sprintf(`{"session_id":%q,"role":%q}`, tc.session, role)
+			requireStatus(t, rig.call(t, http.MethodPost, wide, "/v1/roles/set", claimBody), http.StatusOK, "the session's claim of "+role)
+			first, err := rig.deps.registry.RoleClaim(testwait.Context(t), role)
+			if err != nil || first.HolderSessionID != tc.session {
+				t.Fatalf("UNKNOWN: after the claim %s's claim reads %+v (%v), want %s's", role, first, err, tc.session)
+			}
+			warmSession(t, rig, standIn, tc.session)
+			sender := tc.session + "_sender"
+			senderToken := rig.projectsToken(sender, "sender", "SECOND")
+			requireStatus(t, rig.subscribe(t, senderToken, sender), http.StatusOK, "the registration of the session that publishes to "+role)
+			var again *httptest.ResponseRecorder
+			var regranted store.RoleClaim
+			var regrantErr error
+			if tc.reclaim {
+				reclaim := brokerTokenRequest(t, rig.caller, http.MethodPost, "/v1/roles/set", wide, claimBody)
+				afterOwnLeaderRead(t, rig.deps.registry, tc.session, func() {
+					again = sendOnRig(rig, reclaim)
+					regranted, regrantErr = rig.deps.registry.RoleClaim(context.Background(), role)
+				})
+			}
+			request := brokerTokenRequest(t, rig.caller, http.MethodPost, "/v1/interests/subscribe", rig.projectsToken(tc.session, "narrow", "PRIV"), orderedRegistration(t, tc.session, 7, "notifications.dispatch.issue.PRIV.PRIV-1.>"))
+			answer := sendOnRig(rig, markedOwn(request))
+			if tc.reclaim {
+				switch {
+				case again == nil:
+					t.Fatal("UNKNOWN: the registration at order 7 read no row from the stream's leader, so no claim was made after its decision read")
+				case again.Code != http.StatusOK:
+					t.Fatalf("UNKNOWN: the claim made after the registration's decision read answered %d %s, want 200", again.Code, again.Body.String())
+				case regrantErr != nil || regranted.HolderSessionID != tc.session || regranted.Revision <= first.Revision:
+					t.Fatalf("UNKNOWN: after the claim made in the window %s's claim reads %+v (%v), want %s's at a revision above %d: the claim was not written again", role, regranted, regrantErr, tc.session, first.Revision)
+				}
+			}
+			if answer.Code != http.StatusOK {
+				t.Fatalf("UNKNOWN: the registration at order 7 under a PRIV token answered %d %s, want 200", answer.Code, answer.Body.String())
+			}
+			claim, err := rig.deps.registry.RoleClaim(testwait.Context(t), role)
+			if err != nil {
+				t.Fatalf("UNKNOWN: read %s's claim after the registration: %v", role, err)
+			}
+			if tc.reclaim && claim.HolderSessionID != tc.session {
+				t.Errorf("the registration at order 7 under a PRIV token answered 200 (%s), and %s's claim, written again through POST /v1/roles/set after that registration's decision read (revision %d), then reads %+v: the registration's release deleted a claim written after its decision read",
+					answer.Body.String(), role, regranted.Revision, claim)
+			}
+			if !tc.reclaim && claim.HolderSessionID == tc.session {
+				t.Errorf("control: after the registration at order 7 under a PRIV token %s's claim still names %s: %+v", role, tc.session, claim)
+			}
+			published := rig.call(t, http.MethodPost, senderToken, "/v1/messages/publish",
+				fmt.Sprintf(`{"topic":%q,"message":"for the role's holder","source":"agent","source_session":%q}`, lane, sender))
+			var sent struct {
+				EventID string `json:"event_id"`
+			}
+			if published.Code == http.StatusOK {
+				if err := json.Unmarshal(published.Body.Bytes(), &sent); err != nil || sent.EventID == "" {
+					t.Fatalf("UNKNOWN: decode the publish answer %s: %v", published.Body.String(), err)
+				}
+			}
+			marker, _ := rig.storeEvent(t, contracts.LegacyAgentSubject(tc.session))
+			frames := receiveThrough(t, standIn, marker.EventID)
+			reached := sent.EventID != "" && framesCarry(frames, sent.EventID)
+			if tc.reclaim && !reached {
+				t.Errorf("a message to %s, published after the registration at order 7 answered 200 (answered %d %s), did not reach the session before the marker stored after it (frames %v)",
+					lane, published.Code, strings.TrimSpace(published.Body.String()), frameEvents(frames))
+			}
+			if !tc.reclaim && reached {
+				t.Errorf("control: a message to %s reached the session after its claim was released (frames %v)", lane, frameEvents(frames))
+			}
+		})
+	}
+}
+
+// Witness for plan v313 (effect table v6, section 9 item 1, "after the win") at 6512b8c0.
+// Schedule: on an edge listener serving PRIV and SECOND, a session registered at order 6 under a
+// PRIV and SECOND token claims SECOND's role. A registration at order 7 under a PRIV token wins its
+// row's compare-and-swap, and its release of the SECOND claim fails: the role bucket refuses the
+// claim's delete (roleDeleteFault). Under v313 it answers a retryable 503 that does not say
+// the session is not registered here, and leaves the admission found joined with the token, PRIV
+// and SECOND, so a message on the session's SECOND agent subject reaches it before a marker. At
+// 6512b8c0 the admission is settled to the token's projects (won) before the release, and the
+// release's refusal says "not registered here". Control: the release succeeds.
+func TestANumberedRegistrationWhoseReleaseFailsAfterItsWinKeepsTheFoundAdmission(t *testing.T) {
+	t.Parallel()
+	const role = "legion-second-second-1-reviewer"
+	for _, tc := range []struct {
+		name    string
+		session string
+		fails   bool
+	}{
+		{name: "the release of the SECOND claim fails after the registration's win", session: "ses_release_fails_numbered", fails: true},
+		{name: "control: the release of the SECOND claim succeeds", session: "ses_release_succeeds_numbered"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig, standIn, wide := edgeSessionAt6(t, tc.session, nil)
+			requireStatus(t, rig.call(t, http.MethodPost, wide, "/v1/roles/set", fmt.Sprintf(`{"session_id":%q,"role":%q}`, tc.session, role)), http.StatusOK, "the session's claim of "+role)
+			warmSession(t, rig, standIn, tc.session)
+			armed, hits := failRoleDeletes(t, rig.deps.registry, role)
+			armed.Store(tc.fails)
+			answer := rig.call(t, http.MethodPost, rig.projectsToken(tc.session, "narrow", "PRIV"), "/v1/interests/subscribe", orderedRegistration(t, tc.session, 7, "notifications.dispatch.issue.PRIV.PRIV-1.>"))
+			armed.Store(false)
+			if row, _, err := rig.deps.registry.FromLeader(testwait.Context(t), tc.session); err != nil || row.InterestOrder != 7 {
+				t.Fatalf("UNKNOWN: after the registration at order 7 (answered %d %s) the leader's row is at order %d (%v), want 7: it did not win", answer.Code, answer.Body.String(), row.InterestOrder, err)
+			}
+			claim, err := rig.deps.registry.RoleClaim(testwait.Context(t), role)
+			if err != nil {
+				t.Fatalf("UNKNOWN: read %s's claim after the registration: %v", role, err)
+			}
+			if !tc.fails {
+				if answer.Code != http.StatusOK || claim.HolderSessionID == tc.session {
+					t.Fatalf("control: the registration at order 7 answered %d %s and %s's claim reads %+v, want 200 and the claim released", answer.Code, answer.Body.String(), role, claim)
+				}
+				if reached, frames := secondFrameFirst(t, rig, standIn, tc.session); reached {
+					t.Errorf("control: after the registration at order 7 released %s, a message on the session's SECOND agent subject reached it before the marker (frames %v)", role, frameEvents(frames))
+				}
+				return
+			}
+			if hits.Load() == 0 || claim.HolderSessionID != tc.session {
+				t.Fatalf("UNKNOWN: the registration at order 7 (answered %d %s) made %d refused deletes of %s's claim, which reads %+v: its release did not fail on that claim", answer.Code, answer.Body.String(), hits.Load(), role, claim)
+			}
+			if answer.Code != http.StatusServiceUnavailable || answer.Header().Get("Retry-After") == "" {
+				t.Errorf("the registration at order 7 whose release of %s failed after its win answered %d with Retry-After %q (%s), want a retryable 503", role, answer.Code, answer.Header().Get("Retry-After"), answer.Body.String())
+			}
+			if strings.Contains(answer.Body.String(), "not registered here") {
+				t.Errorf("the registration at order 7 whose release failed after its win, whose row and entry stand, answered %d %s: it says the session is not registered here", answer.Code, answer.Body.String())
+			}
+			if reached, frames := secondFrameFirst(t, rig, standIn, tc.session); !reached {
+				t.Errorf("after the registration at order 7 under a PRIV token failed to release %s (%d), a message on the session's SECOND agent subject did not reach it before the marker stored after it (frames %v): the admission was narrowed to the token's projects though the SECOND claim stands",
+					role, answer.Code, frameEvents(frames))
+			}
+		})
+	}
+}
+
+// Witness for the reviewer's round-2 finding at ec54f65c: on an edge listener, a session
+// registered at order 4 follows PRIV-1's comments (A), SECOND's issues (B) and PRIV-2's comments
+// under a token that holds PRIV and SECOND. A registration at order 5 whose token holds PRIV alone
+// and names A alone passes its first plan; an unsubscribe at order 6 of PRIV-2's comments commits
+// right after that plan's leader read, before the registration writes its row, so the second plan
+// refuses it 409. The session then follows what the order-4 registration and the unsubscribe left,
+// B among it, so B's event, stored after both answers, reaches the session before a marker stored
+// after it. Control: the same unsubscribe committed before the registration at order 5 starts,
+// which the first plan refuses.
+func TestASecondPlanRefusalLeavesTheEdgeAdmissionTheRowStillFollows(t *testing.T) {
+	t.Parallel()
+	const (
+		a     = "notifications.dispatch.issue.PRIV.PRIV-1.comment.created"
+		b     = "notifications.dispatch.issue.SECOND.>"
+		other = "notifications.dispatch.issue.PRIV.PRIV-2.comment.created"
+	)
+	for _, tc := range []struct {
+		name    string
+		session string
+		between bool
+	}{
+		{name: "the unsubscribe commits between the registration's plan and its write", session: "ses_edge_second_plan_between", between: true},
+		{name: "control: the unsubscribe commits before the registration", session: "ses_edge_second_plan_before"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newEdgeRigServing(t, []string{"PRIV", "SECOND"})
+			token := func(name string, projects ...string) string {
+				token := "access-token-of-" + tc.session + "-" + name
+				answer := sessionAnswer(tc.session, "outside@example.com", rig.caller.JKT())
+				answer.Projects = projects
+				rig.broker.Says(token, answer)
+				return token
+			}
+			ordered := func(order uint64, topics ...string) string {
+				body, err := json.Marshal(map[string]any{"session_id": tc.session, "self_subscribed": true, "topics": topics,
+					"delivery": map[string]any{"consumer": true, "epoch": "epoch-1"}, "interest_order": order})
+				if err != nil {
+					t.Fatalf("encode the registration at order %d: %v", order, err)
+				}
+				return string(body)
+			}
+			standIn := startSessionStandIn(t, rig.url, tc.session, answerDone)
+			requireStatus(t, rig.call(t, http.MethodPost, token("first", "PRIV", "SECOND"), "/v1/interests/subscribe", ordered(4, a, b, other)),
+				http.StatusOK, "the registration at order 4 of A, B and PRIV-2's comments")
+			unsubscribe := func() {
+				requireStatus(t, rig.call(t, http.MethodPost, token("unsubscribe", "PRIV", "SECOND"), "/v1/interests/unsubscribe",
+					fmt.Sprintf(`{"session_id":%q,"topics":[%q],"interest_order":6}`, tc.session, other)), http.StatusOK, "the unsubscribe at order 6 of PRIV-2's comments")
+			}
+			if tc.between {
+				runAfterLeaderRead(t, rig.deps.registry, tc.session, unsubscribe)
+			} else {
+				unsubscribe()
+			}
+			requireOrderSuperseded(t, rig.call(t, http.MethodPost, token("narrower", "PRIV"), "/v1/interests/subscribe", ordered(5, a)),
+				"the registration at order 5 of A alone, whose token holds PRIV alone", 6)
+			replanned := edgeSessionLogLines(rig.harness.logs.String(), "WARN", "listener plans the session's interest again: another writer stored the row", tc.session)
+			if tc.between && len(replanned) == 0 {
+				t.Fatalf("UNKNOWN: the registration at order 5 planned once, so the unsubscribe did not land between its plan and its write:\n%s", rig.harness.logs.String())
+			}
+			row, _, err := rig.deps.registry.FromLeader(testwait.Context(t), tc.session)
+			if err != nil || !slices.Contains(row.Topics, b) || slices.Contains(row.Topics, other) {
+				t.Fatalf("UNKNOWN: after both answers the leader holds %s's row as %v (%v), want it with %s and without %s", tc.session, row.Topics, err, b, other)
+			}
+			event, _ := rig.storeEvent(t, "notifications.dispatch.issue.SECOND.SECOND-1.comment.created")
+			marker, _ := rig.storeEvent(t, contracts.LegacyAgentSubject(tc.session))
+			if first := standIn.receive(t, 1)[0]; first.item.EventID != event.EventID {
+				t.Fatalf("the session's first frame after the refused registration at order 5 is %s on %s, want SECOND's event %s: the refused registration left its narrower admission",
+					first.item.EventID, first.item.Topic, event.EventID)
+			}
+			standIn.noneBefore(t, marker)
+		})
+	}
+}
+
+// Witness for plan v310's widening rule at 6512b8c0: on an edge listener, a session registered
+// at order 5 for PRIV-1's comments under a token that holds PRIV registers again at order 6 for
+// PRIV-1's comments and SECOND's issues under a token that holds PRIV and SECOND. A SECOND event
+// stored while that registration runs, between its consumer update and its row write, reaches the
+// session by the time a marker stored after the registration's answer does, and is never withheld
+// and acknowledged for want of SECOND's admission. Control: the same event stored after the answer.
+func TestAWideningRegistrationDeliversANewProjectsFrameStoredDuringItsPass(t *testing.T) {
+	t.Parallel()
+	const (
+		a          = "notifications.dispatch.issue.PRIV.PRIV-1.comment.created"
+		b          = "notifications.dispatch.issue.SECOND.>"
+		eventTopic = "notifications.dispatch.issue.SECOND.SECOND-1.comment.created"
+	)
+	for _, tc := range []struct {
+		name    string
+		session string
+		during  bool
+	}{
+		{name: "the event is stored between the consumer update and the row write", session: "ses_edge_widening_during", during: true},
+		{name: "control: the event is stored after the registration's answer", session: "ses_edge_widening_after"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newEdgeRigServing(t, []string{"PRIV", "SECOND"})
+			token := func(name string, projects ...string) string {
+				token := "access-token-of-" + tc.session + "-" + name
+				answer := sessionAnswer(tc.session, "outside@example.com", rig.caller.JKT())
+				answer.Projects = projects
+				rig.broker.Says(token, answer)
+				return token
+			}
+			standIn := startSessionStandIn(t, rig.url, tc.session, answerDone)
+			requireStatus(t, rig.call(t, http.MethodPost, token("first", "PRIV"), "/v1/interests/subscribe", orderedRegistrationBody(tc.session, 5, a)),
+				http.StatusOK, "the registration at order 5 of PRIV-1's comments")
+			var stored atomic.Pointer[contracts.Envelope]
+			if tc.during {
+				var armed atomic.Bool
+				armed.Store(true)
+				rig.deps.consumers.consumers.SetUpdateFault(func(string) error {
+					if armed.CompareAndSwap(true, false) {
+						runAfterLeaderRead(t, rig.deps.registry, tc.session, func() {
+							event, _ := rig.storeEvent(t, eventTopic)
+							stored.Store(&event)
+						})
+					}
+					return nil
+				})
+			}
+			requireStatus(t, rig.call(t, http.MethodPost, token("wider", "PRIV", "SECOND"), "/v1/interests/subscribe", orderedRegistrationBody(tc.session, 6, a, b)),
+				http.StatusOK, "the registration at order 6 of PRIV-1's comments and SECOND's issues")
+			if !tc.during {
+				event, _ := rig.storeEvent(t, eventTopic)
+				stored.Store(&event)
+			}
+			event := stored.Load()
+			if event == nil {
+				t.Fatal("UNKNOWN: the registration at order 6 updated no consumer, or read no row from the leader after it, so no event was stored during its pass")
+			}
+			marker, _ := rig.storeEvent(t, contracts.LegacyAgentSubject(tc.session))
+			frames := receiveThrough(t, standIn, marker.EventID)
+			if !framesCarry(frames, event.EventID) {
+				// A frame given back while its project was pending returns after its delay, out of stream
+				// order, so it may follow the marker: wait for it past the hold's at most three give-backs.
+				more, _ := framesThrough(standIn, event.EventID, 10*time.Second)
+				frames = append(frames, more...)
+			}
+			if !framesCarry(frames, event.EventID) {
+				t.Errorf("SECOND's event %s never reached the session (frames %v, through the marker %s and 10s after it)", event.EventID, frameEvents(frames), marker.EventID)
+			}
+			if got := rig.withheld(t, "project_not_held"); got > 0 {
+				t.Errorf(`envoy_edge_github_withheld_total{reason="project_not_held"} = %d after the widening registration, want none: a frame of SECOND was withheld and acknowledged`, got)
+			}
+		})
+	}
+}
+
+// edgeSession is the edge rig, token and registration body helpers the design rows
+// below share.
+type edgeSession struct {
+	rig     *edgeRig
+	session string
+	standIn *sessionStandIn
+}
+
+func newOrderEdgeSession(t *testing.T, session string) *edgeSession {
+	t.Helper()
+	rig := newEdgeRigServing(t, []string{"PRIV", "SECOND", "THIRD"})
+	return &edgeSession{rig: rig, session: session, standIn: startSessionStandIn(t, rig.url, session, answerDone)}
+}
+
+func (s *edgeSession) token(name string, projects ...string) string {
+	token := "access-token-of-" + s.session + "-" + name
+	answer := sessionAnswer(s.session, "outside@example.com", s.rig.caller.JKT())
+	answer.Projects = projects
+	s.rig.broker.Says(token, answer)
+	return token
+}
+
+func (s *edgeSession) register(t *testing.T, token string, order uint64, topics ...string) *httptest.ResponseRecorder {
+	t.Helper()
+	body, err := json.Marshal(map[string]any{"session_id": s.session, "self_subscribed": true, "topics": topics,
+		"delivery": map[string]any{"consumer": true, "epoch": "epoch-1"}, "interest_order": order})
+	if err != nil {
+		t.Fatalf("encode the registration at order %d: %v", order, err)
+	}
+	return s.rig.call(t, http.MethodPost, token, "/v1/interests/subscribe", string(body))
+}
+
+// frameWithin waits up to window for the session's next frame and answers nil when none came.
+func (s *edgeSession) frameWithin(window time.Duration) *relayedFrame {
+	select {
+	case frame := <-s.standIn.frames:
+		return &frame
+	case <-time.After(window):
+		return nil
+	}
+}
+
+// Row for the architect's design point (1) and the reviewer's question (a) at 6512b8c0: the
+// session is admitted PRIV alone by a registration at order 6. A stale registration at order 5
+// whose token lists PRIV and SECOND widens the admission before its order check refuses it. A
+// message on the session's SECOND agent subject stored while that registration reads its plan does
+// not reach the session, and neither does one stored after its 409. Control: the same message with
+// no stale registration in flight.
+func TestAStaleRegistrationLetsNoFrameOfAProjectOnlyItsTokenListsReachTheSession(t *testing.T) {
+	t.Parallel()
+	const own = "notifications.dispatch.issue.PRIV.PRIV-1.comment.created"
+	for _, tc := range []struct {
+		name    string
+		session string
+		stale   bool
+	}{
+		{name: "a stale registration at order 5 is in flight", session: "ses_stale_window", stale: true},
+		{name: "control: no stale registration", session: "ses_stale_window_control"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			s := newOrderEdgeSession(t, tc.session)
+			second := contracts.AgentSubject("SECOND", tc.session)
+			requireStatus(t, s.register(t, s.token("current", "PRIV"), 6, own), http.StatusOK, "the registration at order 6 under a PRIV token")
+			before := registrationStoresOf(t, s.rig, tc.session)
+			if tc.stale {
+				var during atomic.Pointer[relayedFrame]
+				var stored atomic.Pointer[contracts.Envelope]
+				var inWindow registrationStores
+				runAfterLeaderRead(t, s.rig.deps.registry, tc.session, func() {
+					inWindow = registrationStoresOf(t, s.rig, tc.session)
+					event, _ := s.rig.storeEvent(t, second)
+					stored.Store(&event)
+					during.Store(s.frameWithin(2 * time.Second))
+				})
+				requireOrderSuperseded(t, s.register(t, s.token("stale", "PRIV", "SECOND"), 5, own), "the stale registration at order 5 under a PRIV and SECOND token", 6)
+				if stored.Load() == nil {
+					t.Fatal("UNKNOWN: the stale registration read no row from the leader, so no message was stored while it ran")
+				}
+				if frame := during.Load(); frame != nil {
+					t.Errorf("while the stale registration ran, the session's own delivery subject (which a direct NATS reader subscribes to, as this stand-in does) carried %s on %s (the SECOND message was %s): a frame of a project only the stale token lists",
+						frame.item.EventID, frame.item.Topic, stored.Load().EventID)
+				}
+				requireSameStores(t, "while the stale registration at order 5 read its plan", before, inWindow)
+				requireSameStores(t, "after the stale registration at order 5 was refused", before, registrationStoresOf(t, s.rig, tc.session))
+			}
+			after, _ := s.rig.storeEvent(t, second)
+			marker, _ := s.rig.storeEvent(t, contracts.LegacyAgentSubject(tc.session))
+			if first := s.standIn.receive(t, 1)[0]; first.item.EventID != marker.EventID {
+				t.Fatalf("the session's next frame is %s on %s, want the marker %s (the SECOND message %s should be withheld)", first.item.EventID, first.item.Topic, marker.EventID, after.EventID)
+			}
+		})
+	}
+}
+
+// Row for the architect's design point (2) at 6512b8c0: while a stale registration at order
+// 5 under a PRIV and SECOND token reads its plan, a role claim under a PRIV and THIRD token admits the
+// session. The stale registration's 409 leaves that newer admission standing, so a message on the
+// session's THIRD agent subject reaches it before a marker stored after it.
+func TestANewerAdmissionDuringAStaleRegistrationStands(t *testing.T) {
+	t.Parallel()
+	const own = "notifications.dispatch.issue.PRIV.PRIV-1.comment.created"
+	const session, role = "ses_newer_admission", "legion-priv-priv-1-tester"
+	s := newOrderEdgeSession(t, session)
+	requireStatus(t, s.register(t, s.token("current", "PRIV"), 6, own), http.StatusOK, "the registration at order 6 under a PRIV token")
+	claimed := false
+	var newer registrationStores
+	runAfterLeaderRead(t, s.rig.deps.registry, session, func() {
+		claim := s.rig.call(t, http.MethodPost, s.token("claim", "PRIV", "THIRD"), "/v1/roles/set", fmt.Sprintf(`{"session_id":%q,"role":%q,"soft":true}`, session, role))
+		claimed = claim.Code == http.StatusOK
+		if !claimed {
+			t.Errorf("UNKNOWN: the role claim under a PRIV and THIRD token answered %d %s, want 200", claim.Code, claim.Body.String())
+		}
+		newer = registrationStoresOf(t, s.rig, session, role)
+	})
+	requireOrderSuperseded(t, s.register(t, s.token("stale", "PRIV", "SECOND"), 5, own), "the stale registration at order 5 under a PRIV and SECOND token", 6)
+	if !claimed {
+		t.Fatal("UNKNOWN: no role claim admitted the session while the stale registration ran")
+	}
+	requireSameStores(t, "after the stale registration at order 5 was refused", newer, registrationStoresOf(t, s.rig, session, role))
+	third, _ := s.rig.storeEvent(t, contracts.AgentSubject("THIRD", session))
+	marker, _ := s.rig.storeEvent(t, contracts.LegacyAgentSubject(session))
+	if first := s.standIn.receive(t, 1)[0]; first.item.EventID != third.EventID {
+		t.Fatalf("the session's next frame is %s on %s, want the THIRD message %s: the stale registration's loss put back the admission it found over the role claim's", first.item.EventID, first.item.Topic, third.EventID)
+	}
+	s.standIn.noneBefore(t, marker)
+}
+
+// Row for the reviewer's second question at 6512b8c0, failed where plan v313 point 1 reaches
+// it: the session is admitted PRIV and SECOND by a registration at order 6. A registration at order 7
+// under a PRIV token, which narrows the admission and holds no role claim to release, passes its
+// decision read, and its row write fails: the server refuses it (the listener answers 400), or it
+// fails with a server error (503); only the write that stores order 7 fails. A message on the session's SECOND agent
+// subject stored after that failure is withheld: the admission narrowed to the token's projects, as
+// v313 point 1 asks after a failure other than a 409 that follows a passing decision read, once the
+// release succeeded (here it releases nothing).
+// Control: the same registration at order 7 succeeds.
+func TestAFailedNarrowingRegistrationLeavesNoWiderAdmission(t *testing.T) {
+	t.Parallel()
+	const own, secondIssues = "notifications.dispatch.issue.PRIV.PRIV-1.comment.created", "notifications.dispatch.issue.SECOND.>"
+	for _, tc := range []struct {
+		name    string
+		session string
+		fault   error
+	}{
+		{name: "the narrowing registration's row write is refused after its decision read", session: "ses_failed_narrowing",
+			fault: fmt.Errorf("the server refused the write: %w", bus.ErrRefused)},
+		{name: "the narrowing registration's row write fails with a server error after its decision read", session: "ses_failed_narrowing_error",
+			fault: errors.New("the server failed the write")},
+		{name: "control: the narrowing registration succeeds", session: "ses_failed_narrowing_control"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			s := newOrderEdgeSession(t, tc.session)
+			requireStatus(t, s.register(t, s.token("wide", "PRIV", "SECOND"), 6, own, secondIssues), http.StatusOK, "the registration at order 6 under a PRIV and SECOND token")
+			fails := tc.fault != nil
+			armed, refused := failRowWrites(t, s.rig.deps.registry, tc.session, 7, tc.fault)
+			armed.Store(fails)
+			narrow := s.register(t, s.token("narrow", "PRIV"), 7, own)
+			armed.Store(false)
+			if fails {
+				if refused.Load() == 0 {
+					t.Fatalf("UNKNOWN: the registration at order 7 (answered %d %s) wrote no row through the interest bucket's handle, so no row write failed", narrow.Code, narrow.Body.String())
+				}
+				if narrow.Code == http.StatusOK || narrow.Code == http.StatusConflict {
+					t.Fatalf("UNKNOWN: the registration at order 7 answered %d with its row write failed, want a failure other than a 409: %s", narrow.Code, narrow.Body.String())
+				}
+				if row, _, err := s.rig.deps.registry.FromLeader(testwait.Context(t), tc.session); err != nil || row.InterestOrder != 6 {
+					t.Fatalf("UNKNOWN: after the failed row write the leader holds %s's row at order %d (%v), want order 6", tc.session, row.InterestOrder, err)
+				}
+			}
+			if !fails && narrow.Code != http.StatusOK {
+				t.Fatalf("the registration at order 7 answered %d %s, want 200", narrow.Code, narrow.Body.String())
+			}
+			second, _ := s.rig.storeEvent(t, contracts.AgentSubject("SECOND", tc.session))
+			marker, _ := s.rig.storeEvent(t, contracts.LegacyAgentSubject(tc.session))
+			if first := s.standIn.receive(t, 1)[0]; first.item.EventID != marker.EventID {
+				t.Fatalf("after the registration at order 7 answered %d, the session's next frame is %s on %s, want the marker %s (the SECOND message %s withheld)",
+					narrow.Code, first.item.EventID, first.item.Topic, marker.EventID, second.EventID)
+			}
+			testwait.Eventually(t, fmt.Sprintf(`the SECOND message %s to be withheld and acknowledged (envoy_edge_github_withheld_total{reason="project_not_held"} at 1 or more)`, second.EventID), func() bool {
+				return s.rig.withheld(t, "project_not_held") >= 1
+			})
+		})
+	}
+}
+
+// rowWriteFault fails with fault, while armed, each write of key's interest record whose
+// value names order, through the bucket's JetStream handle: the row write a registration makes
+// (putInterestAt, UpdateWithin) and a create or put of the same row. Every other write goes to the
+// handle it wraps.
+type rowWriteFault struct {
+	jetstream.KeyValue
+	key   string
+	order []byte
+	fault error
+	armed *atomic.Bool
+	hits  *atomic.Int32
+}
+
+func (kv rowWriteFault) refusal(key string, value []byte) error {
+	if key != kv.key || !bytes.Contains(value, kv.order) || !kv.armed.Load() {
+		return nil
+	}
+	kv.hits.Add(1)
+	return fmt.Errorf("write %s's interest record: %w", key, kv.fault)
+}
+
+func (kv rowWriteFault) Update(ctx context.Context, key string, value []byte, revision uint64) (uint64, error) {
+	if err := kv.refusal(key, value); err != nil {
+		return 0, err
+	}
+	return kv.KeyValue.Update(ctx, key, value, revision)
+}
+
+func (kv rowWriteFault) Create(ctx context.Context, key string, value []byte, opts ...jetstream.KVCreateOpt) (uint64, error) {
+	if err := kv.refusal(key, value); err != nil {
+		return 0, err
+	}
+	return kv.KeyValue.Create(ctx, key, value, opts...)
+}
+
+func (kv rowWriteFault) Put(ctx context.Context, key string, value []byte) (uint64, error) {
+	if err := kv.refusal(key, value); err != nil {
+		return 0, err
+	}
+	return kv.KeyValue.Put(ctx, key, value)
+}
+
+// failRowWrites installs rowWriteFault on registry's handle of the interest bucket for
+// sessionID's row at order with fault, disarmed, and answers its switch and the count of writes it
+// failed.
+func failRowWrites(t *testing.T, registry *store.Registry, sessionID string, order uint64, fault error) (*atomic.Bool, *atomic.Int32) {
+	t.Helper()
+	armed, hits := new(atomic.Bool), new(atomic.Int32)
+	var base bus.KeyValue
+	swapRegistryInterestHandle(t, registry, func(current bus.KeyValue) bus.KeyValue {
+		base = current
+		return bus.NewKeyValue(current.Legacy(), rowWriteFault{KeyValue: current.WatchHandle(), key: sessionID, order: []byte(fmt.Sprintf(`"interest_order":%d`, order)), fault: fault, armed: armed, hits: hits}, current.Streams())
+	})
+	t.Cleanup(func() {
+		swapRegistryInterestHandle(t, registry, func(bus.KeyValue) bus.KeyValue { return base })
+	})
+	return armed, hits
+}
+
+// registrationStores is what a registration can change for its session, read from the stores a client
+// or a relay sees: the interest row as the bucket's leader holds it, the edge admission the relay
+// judges frames by, the session consumer's filter, the holders of the named roles, and the
+// known-session record where the rig keeps one. The witnesses compare it across a refused
+// numbered call: such a call must leave it as if the call never arrived, and a newer call's effects
+// must all stand.
+type registrationStores struct {
+	Row               []string
+	Order             uint64
+	Admitted          bool
+	Projects          []string
+	Filter            []string
+	Holders           map[string]string
+	Known             bool
+	KnownRow          []string
+	Principal         string
+	PrincipalRecorded bool
+}
+
+func registrationStoresOf(t *testing.T, rig *edgeRig, session string, roles ...string) registrationStores {
+	t.Helper()
+	ctx := testwait.Context(t)
+	var s registrationStores
+	row, _, err := rig.deps.registry.FromLeader(ctx, session)
+	if err != nil && !errors.Is(err, natsgo.ErrKeyNotFound) {
+		t.Fatalf("read %s's interest row from the leader: %v", session, err)
+	}
+	s.Row, s.Order = slices.Sorted(slices.Values(row.Topics)), row.InterestOrder
+	projects, admitted := rig.deps.consumers.admissions.of(session)
+	s.Admitted, s.Projects = admitted, slices.Sorted(slices.Values(projects))
+	info, err := rig.consumers.Info(ctx, session)
+	if err != nil {
+		t.Fatalf("read %s's consumer: %v", session, err)
+	}
+	s.Filter = slices.Sorted(slices.Values(info.Config.FilterSubjects))
+	s.Holders = map[string]string{}
+	for _, role := range roles {
+		claim, err := rig.deps.registry.RoleClaimFromLeader(ctx, role)
+		if err != nil {
+			t.Fatalf("read %s's claim from the leader: %v", role, err)
+		}
+		s.Holders[role] = claim.HolderSessionID
+	}
+	if rig.deps.known != nil {
+		if record, ok := rig.deps.known.Get(session); ok {
+			s.Known, s.KnownRow, s.Principal, s.PrincipalRecorded = true, slices.Sorted(slices.Values(record.Topics)), record.Principal, record.PrincipalRecorded
+		}
+	}
+	return s
+}
+
+func requireSameStores(t *testing.T, what string, want, got registrationStores) {
+	t.Helper()
+	if !reflect.DeepEqual(want, got) {
+		t.Errorf("%s: the session's stores changed\n want %+v\n  got %+v", what, want, got)
+	}
+}
+
+func orderedRegistrationBody(session string, order uint64, topics ...string) string {
+	body, _ := json.Marshal(map[string]any{"session_id": session, "self_subscribed": true, "topics": topics,
+		"delivery": map[string]any{"consumer": true, "epoch": "epoch-1"}, "interest_order": order})
+	return string(body)
+}
+
+// Witness for the reviewer's round-3 finding 3 at 6512b8c0: a registration at order 5 under
+// an INFRA token that names a topic of the private project PRIV is refused for that topic. While it
+// reads the session's stored order from the leader (order 4, so its order check passes), a newer
+// registration at order 6 under an INFRA and PRIV token stores a PRIV topic and claims a PRIV role.
+// The refused registration must leave the newer registration's topic, claim, admission, filter and
+// known-session record as they stood. At 6512b8c0 dropRefusedStored then releases the newer claim
+// and removes the newer topic with an unnumbered removal. The newer registration and claim go
+// through a second edge listener over the same bus, as a newer process of the session would, so the
+// witness still runs when the refusal holds the first listener's registration lock. Control: the
+// newer registration and claim land before the refused registration reads its order, which then
+// answers 409.
+func TestAPrivateTopicRefusalLeavesANewerRegistrationsTopicAndClaim(t *testing.T) {
+	t.Parallel()
+	const own = "notifications.dispatch.issue.INFRA.INFRA-3.comment.created"
+	for _, tc := range []struct {
+		name     string
+		session  string
+		inWindow bool
+	}{
+		{name: "the newer registration and claim land while the refused registration reads its order", session: "ses_private_drop_window", inWindow: true},
+		{name: "control: the newer registration and claim land before the refused registration", session: "ses_private_drop_control"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newPrivateRig(t)
+			rig.makePrivate(t, "PRIV")
+			other := otherEdgeListener(t, rig.edgeRig)
+			other.deps.known = openKnownSessionsOn(t, other.harness.client.Conn, time.Now)
+			token := func(name string, projects ...string) string {
+				token := "access-token-of-" + tc.session + "-" + name
+				answer := sessionAnswer(tc.session, "outside@example.com", rig.caller.JKT())
+				answer.Projects = projects
+				rig.broker.Says(token, answer)
+				return token
+			}
+			infra := token("infra", "INFRA")
+			requireStatus(t, rig.call(t, http.MethodPost, infra, "/v1/interests/subscribe", orderedRegistrationBody(tc.session, 4, own)), http.StatusOK, "the registration at order 4 under an INFRA token")
+			var want registrationStores
+			ran, newerFailed := false, ""
+			newer := func() {
+				both := token("both", "INFRA", "PRIV")
+				if registered := other.call(t, http.MethodPost, both, "/v1/interests/subscribe", orderedRegistrationBody(tc.session, 6, own, privTopic)); registered.Code != http.StatusOK {
+					newerFailed = fmt.Sprintf("the newer registration at order 6 through the second listener answered %d %s", registered.Code, registered.Body.String())
+					return
+				}
+				if claimed := other.call(t, http.MethodPost, both, "/v1/roles/set", fmt.Sprintf(`{"session_id":%q,"role":%q}`, tc.session, privRole)); claimed.Code != http.StatusOK {
+					newerFailed = fmt.Sprintf("the newer claim of %s through the second listener answered %d %s", privRole, claimed.Code, claimed.Body.String())
+					return
+				}
+				for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+					if record, ok := rig.deps.known.Get(tc.session); ok && slices.Contains(record.Topics, privTopic) {
+						break
+					}
+					if time.Now().After(deadline) {
+						newerFailed = "the first listener's copy of the known-session record did not name " + privTopic + " within 10s"
+						return
+					}
+				}
+				want, ran = registrationStoresOf(t, rig.edgeRig, tc.session, privRole), true
+			}
+			if tc.inWindow {
+				runAfterLeaderRead(t, rig.deps.registry, tc.session, newer)
+			} else {
+				newer()
+			}
+			refused := rig.call(t, http.MethodPost, infra, "/v1/interests/subscribe", orderedRegistrationBody(tc.session, 5, own, privTopic))
+			answer := fmt.Sprintf("%d %s", refused.Code, strings.TrimSpace(refused.Body.String()))
+			if newerFailed != "" {
+				t.Fatalf("UNKNOWN: %s (the registration at order 5 answered %s)", newerFailed, answer)
+			}
+			if !ran {
+				t.Fatalf("UNKNOWN: the registration at order 5 (answered %s) read no row from the leader, so the newer registration never ran in its window", answer)
+			}
+			if refused.Code == http.StatusOK {
+				t.Fatalf("UNKNOWN: the registration at order 5 naming %s under an INFRA token was applied: %s", privTopic, answer)
+			}
+			if !slices.Contains(want.Row, privTopic) || want.Holders[privRole] != tc.session {
+				t.Fatalf("UNKNOWN: the newer registration and claim left %+v, want %s stored and %s held by %s", want, privTopic, privRole, tc.session)
+			}
+			requireSameStores(t, "after the registration at order 5 was answered "+answer, want, registrationStoresOf(t, rig.edgeRig, tc.session, privRole))
+		})
+	}
+}
+
+// Witness for the reviewer's round-3 finding 5 at 6512b8c0: a session registered at order 6
+// by one person's token holds that person as its known-session record's principal. A stale
+// registration at order 5 by another person's token for the same session is refused 409, and must
+// leave the record's principal as it stood: at 6512b8c0 the record is cleared of a principal that
+// names another before any order check, and the 409 skips the write that would have replaced it.
+// Control: the stale registration at order 5 by the same person's token.
+func TestARefusedRegistrationByAnotherPersonLeavesThePrincipal(t *testing.T) {
+	t.Parallel()
+	const own = "notifications.dispatch.issue.INFRA.INFRA-5.comment.created"
+	for _, tc := range []struct {
+		name    string
+		session string
+		person  string
+	}{
+		{name: "the stale registration is another person's", session: "ses_principal_other", person: "another@example.com"},
+		{name: "control: the stale registration is the same person's", session: "ses_principal_same", person: "outside@example.com"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newPrivateRig(t)
+			requireStatus(t, rig.call(t, http.MethodPost, rig.personToken(tc.session, "INFRA"), "/v1/interests/subscribe", orderedRegistrationBody(tc.session, 6, own)), http.StatusOK, "the registration at order 6 by outside@example.com")
+			want := registrationStoresOf(t, rig.edgeRig, tc.session)
+			if !want.Known || want.Principal == "" || !want.PrincipalRecorded {
+				t.Fatalf("UNKNOWN: the registration at order 6 recorded no principal: %+v", want)
+			}
+			stale := "access-token-of-" + tc.session + "-" + tc.person
+			answer := sessionAnswer(tc.session, tc.person, rig.caller.JKT())
+			answer.Projects = []string{"INFRA"}
+			rig.broker.Says(stale, answer)
+			refused := rig.call(t, http.MethodPost, stale, "/v1/interests/subscribe", orderedRegistrationBody(tc.session, 5, own))
+			requireOrderSuperseded(t, refused, "the stale registration at order 5 by "+tc.person, 6)
+			requireSameStores(t, "after the stale registration at order 5 by "+tc.person+" was refused", want, registrationStoresOf(t, rig.edgeRig, tc.session))
+		})
+	}
 }

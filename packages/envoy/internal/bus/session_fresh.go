@@ -334,10 +334,10 @@ func (s *SessionConsumers) published(ctx context.Context, sel consumernames.Sele
 	return start, err
 }
 
-func (s *SessionConsumers) freshEnsure(ctx context.Context, sessionID string, subjects []string, startSeq uint64, wasStopped bool) (SessionConsumerStart, error) {
+func (s *SessionConsumers) freshEnsure(ctx context.Context, sessionID string, subjects []string, startSeq uint64, wasStopped, widen bool) (SessionConsumerStart, SessionConsumerWidening, error) {
 	filters, err := freshTarget(sessionID, subjects)
 	if err != nil {
-		return SessionConsumerStart{}, err
+		return SessionConsumerStart{}, SessionConsumerWidening{}, err
 	}
 	var result SessionConsumerStart
 	var lowered loweredStart
@@ -348,13 +348,22 @@ func (s *SessionConsumers) freshEnsure(ctx context.Context, sessionID string, su
 	})
 	s.deleteFinished(sessionID, sel.Deleted)
 	if err := s.freshAnswer(sessionID, err); err != nil {
-		return SessionConsumerStart{}, err
+		return SessionConsumerStart{}, SessionConsumerWidening{}, err
 	}
 	if created {
-		return s.published(ctx, sel, result, filters)
+		var widening SessionConsumerWidening
+		if widen {
+			widening.Added = slices.Clone(filters)
+		}
+		start, err := s.published(ctx, sel, result, filters)
+		return start, widening, err
+	}
+	var widening SessionConsumerWidening
+	if widen {
+		filters, widening = widenedFilters(sel.Info, filters)
 	}
 	changed, err := s.update(ctx, sessionID, sel.Record.Current, sel.Info, filters)
-	return SessionConsumerStart{Name: sel.Record.Current, StartSeq: sel.Info.Config.OptStartSeq, AckFloor: ackFloor(sel.Info), Updated: changed, CreatedAt: sel.Info.Created}.withPrior(sel.Info), err
+	return SessionConsumerStart{Name: sel.Record.Current, StartSeq: sel.Info.Config.OptStartSeq, AckFloor: ackFloor(sel.Info), Updated: changed, CreatedAt: sel.Info.Created}.withPrior(sel.Info), widening, err
 }
 
 func (s *SessionConsumers) freshCurrent(ctx context.Context, sessionID string) (consumernames.Selection, error) {
@@ -372,7 +381,7 @@ func (s *SessionConsumers) freshCurrent(ctx context.Context, sessionID string) (
 	return sel, nil
 }
 
-func (s *SessionConsumers) freshUpdateFilter(ctx context.Context, sessionID string, subjects []string) error {
+func (s *SessionConsumers) freshUpdateFilter(ctx context.Context, sessionID string, subjects []string, keep func(subject string) bool) error {
 	filters, err := freshTarget(sessionID, subjects)
 	if err != nil {
 		return err
@@ -381,7 +390,7 @@ func (s *SessionConsumers) freshUpdateFilter(ctx context.Context, sessionID stri
 	if err != nil {
 		return err
 	}
-	_, err = s.update(ctx, sessionID, sel.Record.Current, sel.Info, filters)
+	_, err = s.update(ctx, sessionID, sel.Record.Current, sel.Info, keptFilters(sel.Info, filters, keep))
 	return err
 }
 

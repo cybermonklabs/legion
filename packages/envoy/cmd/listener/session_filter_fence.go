@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
@@ -265,8 +266,18 @@ func (m *sessionDelivery) filterUnconfirmed(sessionID string) {
 
 func rowMovedUnder(newest, wrote uint64) bool { return newest > wrote }
 
+type leaderRowReadsKey struct{}
+
+func withLeaderRowReads(ctx context.Context) context.Context {
+	return context.WithValue(ctx, leaderRowReadsKey{}, true)
+}
+
 func storedTopics(ctx context.Context, registry *store.Registry, sessionID string) ([]string, uint64, error) {
-	row, revision, err := registry.RefreshAt(ctx, sessionID)
+	read := registry.RefreshAt
+	if ctx.Value(leaderRowReadsKey{}) != nil {
+		read = registry.FromLeader
+	}
+	row, revision, err := read(ctx, sessionID)
 	switch {
 	case errors.Is(err, nats.ErrKeyNotFound):
 		return nil, revision, errInterestRowAbsent
@@ -281,19 +292,25 @@ func storedTopics(ctx context.Context, registry *store.Registry, sessionID strin
 const (
 	filterAfterUnsubscribe            = "unsubscribe"
 	filterAfterUnansweredRegistration = "unanswered registration"
+	filterAfterNumberedRegistration   = "numbered registration"
 	filterAfterRestart                = "relay restart"
 	filterAfterTakeover               = "role takeover"
 )
 
 func (m *sessionDelivery) storedFilterWrite(ctx context.Context, registry *store.Registry, sessions *session.SessionRegistry, sessionID, after string) error {
-	return m.storedFilterWriteMode(ctx, registry, sessions, sessionID, after, false)
+	return m.storedFilterWriteMode(ctx, registry, sessions, sessionID, after, false, nil)
 }
 
 func (m *sessionDelivery) strictFilterWrite(ctx context.Context, registry *store.Registry, sessions *session.SessionRegistry, sessionID, after string) error {
-	return m.storedFilterWriteMode(ctx, registry, sessions, sessionID, after, true)
+	return m.storedFilterWriteMode(ctx, registry, sessions, sessionID, after, true, nil)
 }
 
-func (m *sessionDelivery) storedFilterWriteMode(ctx context.Context, registry *store.Registry, sessions *session.SessionRegistry, sessionID, after string, strict bool) error {
+func (m *sessionDelivery) settleWidenedFilter(ctx context.Context, registry *store.Registry, sessions *session.SessionRegistry, sessionID string, added []string) error {
+	keep := func(subject string) bool { return !slices.Contains(added, subject) }
+	return m.storedFilterWriteMode(withLeaderRowReads(ctx), registry, sessions, sessionID, filterAfterUnansweredRegistration, false, keep)
+}
+
+func (m *sessionDelivery) storedFilterWriteMode(ctx context.Context, registry *store.Registry, sessions *session.SessionRegistry, sessionID, after string, strict bool, keep func(subject string) bool) error {
 	if m == nil || m.consumers == nil {
 		return errNoSessionConsumers
 	}
@@ -326,7 +343,7 @@ func (m *sessionDelivery) storedFilterWriteMode(ctx context.Context, registry *s
 		end := m.fenceFilterWrite(locked, registry, sessionID, after, judge, func() (uint64, filterWriteOutcome) {
 			var revision uint64
 			var outcome filterWriteOutcome
-			revision, outcome, last = m.storedFilterStep(locked, registry, sessionID, after, row)
+			revision, outcome, last = m.storedFilterStepKeeping(locked, registry, sessionID, after, row, keep)
 			lost = cmp.Or(lost, lostConnection(last))
 			held = outcome == filterWriteHeld
 			return revision, outcome
@@ -361,6 +378,10 @@ func (m *sessionDelivery) storedFilterWriteMode(ctx context.Context, registry *s
 var errNoSessionConsumers = errors.New("this listener holds no session-consumer connection, so it writes no consumer filter")
 
 func (m *sessionDelivery) storedFilterStep(ctx context.Context, registry *store.Registry, sessionID, after string, row rebuildReader) (uint64, filterWriteOutcome, error) {
+	return m.storedFilterStepKeeping(ctx, registry, sessionID, after, row, nil)
+}
+
+func (m *sessionDelivery) storedFilterStepKeeping(ctx context.Context, registry *store.Registry, sessionID, after string, row rebuildReader, keep func(subject string) bool) (uint64, filterWriteOutcome, error) {
 	if m.configuredNoGrant() {
 		return 0, filterWriteNotMade, bus.ErrConsumerNotGranted
 	}
@@ -386,7 +407,7 @@ func (m *sessionDelivery) storedFilterStep(ctx context.Context, registry *store.
 			slog.String("session_id", sessionID), slog.String("after", after), slog.String("error", err.Error()))
 		return 0, filterWriteNotMade, err
 	}
-	err = m.consumers.UpdateFilter(ctx, sessionID, filter)
+	err = m.consumers.UpdateFilterKeeping(ctx, sessionID, filter, keep)
 	if m.afterFilterUpdate != nil {
 		m.afterFilterUpdate()
 	}

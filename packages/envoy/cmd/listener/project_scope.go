@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/config"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/legionagents"
+	"github.com/sjawhar/envoy/internal/legionclaim"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/ratelimit"
 	"github.com/sjawhar/envoy/internal/roles"
@@ -369,6 +370,17 @@ func writeEdgeReleaseRefusal(ctx context.Context, w http.ResponseWriter, r *http
 	refusals.writeError(w, r, refusedEdgeReleaseFailed, http.StatusServiceUnavailable, fmt.Sprintf("%s: %s", edgeReleaseFailedPrefix, err))
 }
 
+const edgeReleaseAfterWinPrefix = "envoy: the session is registered, but a role claim of a project the session's token does not list could not be released and stands; register again"
+
+func writeEdgeReleaseAfterWinRefusal(ctx context.Context, w http.ResponseWriter, r *http.Request, refusals *registrationRefusals, err error) {
+	if !storeAnswered(ctx, err) {
+		refusals.writeBusUnavailable(w, r, refusedEdgeBusUnavailable, err)
+		return
+	}
+	w.Header().Set("Retry-After", "1")
+	refusals.writeError(w, r, refusedEdgeReleaseFailed, http.StatusServiceUnavailable, fmt.Sprintf("%s: %s", edgeReleaseAfterWinPrefix, err))
+}
+
 func requestRoleRule(projects []string, edge bool, private *privateHold) store.RoleRule {
 	switch {
 	case edge:
@@ -406,6 +418,47 @@ func (h *edgeTopicHold) releaseRefusedRoles(ctx context.Context, registry *store
 		h.logger.Warn(line, slog.String("session_id", h.sessionID), slog.String("role", role), slog.Any("projects", h.projects))
 	}
 	return released, err
+}
+
+func (h *edgeTopicHold) snapshotRefusedRoles(ctx context.Context, registry *store.Registry, topics []string, withView bool, snap *store.RoleReleaseSnapshot) error {
+	if h == nil {
+		return nil
+	}
+	if h.private != nil {
+		if unnamed, err := h.private.unnamed(); err != nil || len(unnamed) == 0 {
+			return nil
+		}
+	}
+	err := registry.SnapshotRefusedRoleClaims(ctx, h.sessionID, h.roleRule(), topics, withView, snap)
+	h.scanCause = snap.ScanCause
+	return err
+}
+
+func (h *edgeTopicHold) releaseSnapshot(ctx context.Context, registry *store.Registry, snap store.RoleReleaseSnapshot, order uint64) (released, stood []string, err error) {
+	if h == nil {
+		return nil, nil, nil
+	}
+	released, stood, err = registry.ReleaseRoleClaimSnapshot(ctx, h.sessionID, snap, order)
+	line := "edge listener released a role claim of a project the session's token does not list"
+	if h.private != nil {
+		line = "listener released a role claim of a private project the session's token does not name"
+	}
+	for _, role := range released {
+		h.logger.Warn(line, slog.String("session_id", h.sessionID), slog.String("role", role), slog.Any("projects", h.projects))
+	}
+	return released, stood, err
+}
+
+func standingProjects(roles []string) []string {
+	var projects []string
+	for _, role := range roles {
+		for _, project := range legionclaim.RoleProjects(role) {
+			if !slices.Contains(projects, project) {
+				projects = append(projects, project)
+			}
+		}
+	}
+	return projects
 }
 
 func unknownSession(sessionID string) listenerwire.NoLiveSessionRefusal {

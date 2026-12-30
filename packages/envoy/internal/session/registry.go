@@ -74,6 +74,10 @@ type SessionEntry struct {
 	RepositoryGap    string           `json:"repository_gap,omitempty"`
 	ToldResumeGap    *ToldResumePoint `json:"told_resume_gap,omitempty"`
 	ConfirmsGap      bool             `json:"confirms_gap,omitempty"`
+	// InterestOrder is the newest interest order a registration that wrote this entry carried
+	// (listenerwire.SubscribeRequest.InterestOrder). A numbered registration's entry write refuses
+	// to replace an entry that holds a higher one (PutWithin), and every other write keeps it.
+	InterestOrder uint64 `json:"interest_order,omitempty"`
 
 	unknown map[string]json.RawMessage
 }
@@ -778,8 +782,13 @@ func (r *SessionRegistry) Put(sessionID string, entry SessionEntry) error {
 // its holder's registration by. sent is the series the caller counts this write's attempts on, nil
 // for none: each compare-and-swap it sends, a refused one and a retry after it included, counted
 // as it is sent (write, writeEntryAt).
+//
+// An entry that carries an interest order (SessionEntry.InterestOrder) is not written over one
+// that holds a higher order: the write answers that store.SupersededOrder refusal, read from the
+// bucket stream's leader wherever the copy lagged, and nothing is written. Every write keeps the
+// higher of the two orders.
 func (r *SessionRegistry) PutWithin(ctx context.Context, sessionID string, entry SessionEntry, sent bus.Sent) (revision uint64, updatedAt int64, err error) {
-	return r.write(ctx, sessionID, func(cur SessionEntry, found bool, now int64) SessionEntry {
+	return r.writeOrdered(ctx, sessionID, entry.InterestOrder, func(cur SessionEntry, found bool, now int64) SessionEntry {
 		next := stampClaim(sessionID, cur, found, entry, now)
 		if next.ToldResumeGap == nil && found {
 			next.ToldResumeGap = cur.ToldResumeGap
@@ -796,7 +805,7 @@ func (r *SessionRegistry) PutWithin(ctx context.Context, sessionID string, entry
 // since recorded another point, or none, the write keeps the stored one, as that write's answer
 // told it.
 func (r *SessionRegistry) PutSettingTold(ctx context.Context, sessionID string, entry SessionEntry, recorded *ToldResumePoint, sent bus.Sent) (revision uint64, updatedAt int64, err error) {
-	return r.write(ctx, sessionID, func(cur SessionEntry, found bool, now int64) SessionEntry {
+	return r.writeOrdered(ctx, sessionID, entry.InterestOrder, func(cur SessionEntry, found bool, now int64) SessionEntry {
 		next := stampClaim(sessionID, cur, found, entry, now)
 		if found && !sameToldPoint(cur.ToldResumeGap, recorded) {
 			next.ToldResumeGap = cur.ToldResumeGap
@@ -813,6 +822,10 @@ func sameToldPoint(a, b *ToldResumePoint) bool {
 }
 
 func (r *SessionRegistry) write(ctx context.Context, sessionID string, merge func(cur SessionEntry, found bool, now int64) SessionEntry, sent bus.Sent) (uint64, int64, error) {
+	return r.writeOrdered(ctx, sessionID, 0, merge, sent)
+}
+
+func (r *SessionRegistry) writeOrdered(ctx context.Context, sessionID string, order uint64, merge func(cur SessionEntry, found bool, now int64) SessionEntry, sent bus.Sent) (uint64, int64, error) {
 	kv, epoch := r.watcher.Handle()
 	cur, revision, found := r.cachedEntry(epoch, sessionID)
 	read, fromLeader := !found, false
@@ -820,6 +833,11 @@ func (r *SessionRegistry) write(ctx context.Context, sessionID string, merge fun
 		if read {
 			var err error
 			if cur, revision, found, err = r.readStored(ctx, kv, epoch, sessionID, fromLeader); err != nil {
+				return 0, 0, err
+			}
+		}
+		if found && order > 0 {
+			if err := store.SupersededOrder(sessionID, cur.InterestOrder, order); err != nil {
 				return 0, 0, err
 			}
 		}

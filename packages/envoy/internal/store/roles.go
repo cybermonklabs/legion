@@ -32,6 +32,8 @@ type RoleClaim struct {
 	RenewedAt             int64  `json:"renewed_at,omitempty"`
 	RenewedWithoutProcess bool   `json:"renewed_without_process,omitempty"`
 	HandedBack            bool   `json:"handed_back,omitempty"`
+	InterestOrder         uint64 `json:"interest_order,omitempty"`
+	InterestOrderGrant    string `json:"interest_order_grant,omitempty"`
 	Revision              uint64 `json:"-"`
 
 	Created time.Time `json:"-"`
@@ -82,6 +84,41 @@ func (c RoleClaim) sameGrant(read RoleClaim) bool {
 		return c.GrantID == read.GrantID
 	}
 	return c.ClaimedAt == read.ClaimedAt
+}
+
+// RecordedOrder is the interest order a numbered registration recorded on the claim
+// (InterestOrder) where it was recorded on the claim's current grant (InterestOrderGrant, the
+// grant's random id, which an epoch raise keeps); otherwise the claim's order is unknown, which is
+// never order 0. A takeover by a listener that does not know the fields carries them onto a new
+// grant, whose id differs, so the order they hold is unknown there.
+func (c RoleClaim) RecordedOrder() (uint64, bool) {
+	if c.InterestOrderGrant == "" {
+		return 0, false
+	}
+	if _, id, ok := parseEpochGrantID(c.GrantID); !ok || id != c.InterestOrderGrant {
+		return 0, false
+	}
+	return c.InterestOrder, true
+}
+
+func (c *RoleClaim) recordOrder(order uint64) bool {
+	_, id, ok := parseEpochGrantID(c.GrantID)
+	if order == 0 || !ok {
+		return false
+	}
+	if recorded, known := c.RecordedOrder(); known && recorded >= order {
+		return false
+	}
+	c.InterestOrder, c.InterestOrderGrant = order, id
+	return true
+}
+
+func (c RoleClaim) releasableAt(read RoleClaim, order uint64) bool {
+	if order == 0 || c.Revision == read.Revision {
+		return true
+	}
+	recorded, known := c.RecordedOrder()
+	return known && recorded <= order
 }
 
 type ExpiredRoleClaimRelease uint8
@@ -284,6 +321,7 @@ type HolderStatement struct {
 	refused    map[string]uint64
 	adoptsNone bool
 	onRecord   []string
+	order      uint64
 }
 
 // NewHolderStatement is the statement of epochs, weighed against the claims whose holder shown
@@ -307,6 +345,15 @@ func (s HolderStatement) OnRecord(roles []string) HolderStatement {
 	return s
 }
 
+// AtOrder is s for the renewal of a registration that carries interest order order: each claim
+// it renews, and each claim of the session that another process renews, records order where the
+// claim's grant records a lower order or none (RoleClaim.RecordedOrder), so a release of an older
+// registration leaves the claim standing.
+func (s HolderStatement) AtOrder(order uint64) HolderStatement {
+	s.order = order
+	return s
+}
+
 // Epoch is the holder epoch s states for the role keyed roleKey, as its caller stated it, 0 for
 // none.
 func (s HolderStatement) Epoch(roleKey string) uint64 {
@@ -324,7 +371,7 @@ func (s HolderStatement) Epoch(roleKey string) uint64 {
 // sent, so a claim granted after that write, to the same process too, and one that another process of
 // the session adopted are refused as superseded.
 func (s HolderStatement) JudgedBy(renewal RoleRenewal) HolderStatement {
-	judged := HolderStatement{epochs: s.epochs, shown: s.shown, own: renewal.sent, adoptsNone: s.adoptsNone}
+	judged := HolderStatement{epochs: s.epochs, shown: s.shown, own: renewal.sent, adoptsNone: s.adoptsNone, order: s.order}
 	if len(renewal.Superseded) > 0 {
 		judged.refused = make(map[string]uint64, len(renewal.Superseded))
 		for _, superseded := range renewal.Superseded {
@@ -343,7 +390,7 @@ func (s HolderStatement) Refused(roleKey string) bool {
 
 func (s HolderStatement) of(roleKey string) roleEpochStatement {
 	epoch := s.epochs[roleKey]
-	return roleEpochStatement{epoch: epoch, named: epoch != 0, shown: s.shown, own: s.own[roleKey], adoptsNone: s.adoptsNone, onRecord: slices.Contains(s.onRecord, roleKey)}
+	return roleEpochStatement{epoch: epoch, named: epoch != 0, shown: s.shown, own: s.own[roleKey], adoptsNone: s.adoptsNone, onRecord: slices.Contains(s.onRecord, roleKey), order: s.order}
 }
 
 func (s HolderStatement) namedRoles() []string {
@@ -363,6 +410,7 @@ type roleEpochStatement struct {
 	own        RoleClaim
 	adoptsNone bool
 	onRecord   bool
+	order      uint64
 }
 
 func (s roleEpochStatement) sent(claim RoleClaim) bool {
@@ -388,12 +436,13 @@ func (s roleEpochStatement) readClaim(ctx context.Context, r *Registry, role str
 }
 
 type roleClaimWrite struct {
-	role     string
-	attempts int
-	stated   roleEpochStatement
-	writes   func(claim RoleClaim) bool
-	prepare  func(ctx context.Context, claim RoleClaim) (func() (uint64, error), error)
-	landed   func(claim RoleClaim, revision, epoch uint64)
+	role       string
+	attempts   int
+	stated     roleEpochStatement
+	fromLeader bool
+	writes     func(claim RoleClaim) bool
+	prepare    func(ctx context.Context, claim RoleClaim) (func() (uint64, error), error)
+	landed     func(claim RoleClaim, revision, epoch uint64)
 }
 
 type roleClaimWriteOutcome uint8
@@ -437,7 +486,12 @@ func (r *Registry) writeRoleClaim(ctx context.Context, claim RoleClaim, w roleCl
 		case attempt == w.attempts:
 			return r.refusedRoleClaimWrite(ctx, w, claim, roleClaimWriteRaced)
 		}
-		if claim, err = w.stated.readClaim(ctx, r, w.role); err != nil {
+		if w.fromLeader {
+			claim, err = r.RoleClaimFromLeader(ctx, w.role)
+		} else {
+			claim, err = w.stated.readClaim(ctx, r, w.role)
+		}
+		if err != nil {
 			return roleClaimWriteFailed, claim, err
 		}
 	}

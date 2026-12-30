@@ -505,3 +505,58 @@ func requireLoggedTime(t *testing.T, line map[string]any, key string, want time.
 		t.Errorf("the line %q has %s %q, want %s", line["msg"], key, text, want.Format(time.RFC3339Nano))
 	}
 }
+
+// Witness for review finding 2 at 540642393339: on an edge listener, a registration the
+// fence refuses leaves the edge admission of the newer registration of its session as it stood.
+// Control: a registration above the stored order is applied and admits its own token's projects.
+func TestARegistrationTheFenceRefusesLeavesTheNewerEdgeAdmission(t *testing.T) {
+	t.Parallel()
+	const sessionID = "ses_edge_admission_fence"
+	for _, tc := range []struct {
+		name   string
+		order  uint64
+		status int
+		want   []string
+	}{
+		{name: "a registration at 5 after one at 6 is refused and leaves the admission of the one at 6", order: 5, status: http.StatusConflict, want: []string{"INFRA", "PRIV"}},
+		{name: "control: a registration at 7 after one at 6 is applied and admits its own projects", order: 7, status: http.StatusOK, want: []string{"PRIV"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newEdgeRigServing(t, []string{"INFRA", "PRIV"})
+			token := func(name string, projects ...string) string {
+				issued := name + "-token-of-" + sessionID
+				answer := sessionAnswer(sessionID, "outside@example.com", rig.caller.JKT())
+				answer.Projects = slices.Sorted(slices.Values(projects))
+				rig.broker.Says(issued, answer)
+				return issued
+			}
+			register := func(issued string, order uint64) *httptest.ResponseRecorder {
+				body, err := json.Marshal(map[string]any{"session_id": sessionID, "self_subscribed": true, "topics": []string{},
+					"delivery": map[string]any{"consumer": true, "epoch": "epoch-1"}, "interest_order": order})
+				if err != nil {
+					t.Fatalf("encode the registration at order %d: %v", order, err)
+				}
+				return rig.call(t, http.MethodPost, issued, "/v1/interests/subscribe", string(body))
+			}
+			admitted := func() []string {
+				projects, ok := rig.deps.consumers.admissions.of(sessionID)
+				if !ok {
+					return nil
+				}
+				return slices.Sorted(slices.Values(projects))
+			}
+			requireStatus(t, register(token("newer", "PRIV", "INFRA"), 6), http.StatusOK, "the registration at order 6 with a token of PRIV and INFRA")
+			if got := admitted(); !slices.Equal(got, []string{"INFRA", "PRIV"}) {
+				t.Fatalf("after the registration at order 6 the edge admits %s to %v, want [INFRA PRIV]", sessionID, got)
+			}
+			answer := register(token("older", "PRIV"), tc.order)
+			if answer.Code != tc.status {
+				t.Fatalf("the registration at order %d with a token of PRIV answered %d (%s), want %d", tc.order, answer.Code, answer.Body.String(), tc.status)
+			}
+			if got := admitted(); !slices.Equal(got, tc.want) {
+				t.Fatalf("after the registration at order %d (answered %d) the edge admits %s to %v, want %v", tc.order, answer.Code, sessionID, got, tc.want)
+			}
+		})
+	}
+}

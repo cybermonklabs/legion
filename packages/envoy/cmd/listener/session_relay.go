@@ -2716,11 +2716,16 @@ func (m *sessionRelays) edgeWithholds(sessionID string, msg bus.SessionMessage) 
 	if m.repositories == nil {
 		return m.privateWithholds(sessionID, msg)
 	}
-	projects, admitted := m.delivery.admissions.of(sessionID)
+	projects, pending, admitted := m.delivery.admissions.heldOf(sessionID)
 	if !admitted {
 		return frameHolds()
 	}
-	return edgeFrameVerdict(m.repositories, projects, messageScope(sessionID, msg))
+	scope := messageScope(sessionID, msg)
+	verdict := edgeFrameVerdict(m.repositories, projects, scope)
+	if verdict.action == frameDrop && len(pending) > 0 && edgeFrameVerdict(m.repositories, slices.Concat(projects, pending), scope).action != frameDrop {
+		return frameGivesBack()
+	}
+	return verdict
 }
 
 func (m *sessionRelays) acknowledgeWithheld(sessionID, streamID string, msg bus.SessionMessage, reason string) bool {

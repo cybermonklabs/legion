@@ -108,6 +108,7 @@ type Admission struct {
 	proofHash     string
 	notOpen       bool
 	clearTried    bool
+	clearOwed     bool
 	head          bus.LeaderEntry
 	prior         *knownPrior
 }
@@ -201,7 +202,22 @@ func (s *KnownSessions) LeaderHoldsProof(ctx context.Context, sessionID, proofHa
 	return err == nil && found && record.ProofHash == proofHash
 }
 
+// AdmitRegistration admits sessionID's registration as principal: it reads the known-session
+// record from the bucket stream's leader, runs beforeClear on that admission, and clears a
+// principal the record names that is not principal before it answers.
 func (s *KnownSessions) AdmitRegistration(ctx context.Context, sessionID, principal string, sent kvchunk.Sent, beforeClear func(Admission) error) (Admission, error) {
+	admission, err := s.AdmitRegistrationUncleared(ctx, sessionID, principal, beforeClear)
+	if err != nil {
+		return admission, err
+	}
+	return s.ClearOwedPrincipal(ctx, sessionID, admission, sent)
+}
+
+// AdmitRegistrationUncleared is AdmitRegistration that writes nothing: where the record names
+// another principal, the admission owes that clear (ClearOwedPrincipal), which a numbered
+// registration makes only once its interest row's write wins, so one refused for its order leaves
+// the record as it stood.
+func (s *KnownSessions) AdmitRegistrationUncleared(ctx context.Context, sessionID, principal string, beforeClear func(Admission) error) (Admission, error) {
 	if s == nil || sessionID == "" {
 		return Admission{}, nil
 	}
@@ -256,10 +272,23 @@ func (s *KnownSessions) AdmitRegistration(ctx context.Context, sessionID, princi
 			return Admission{}, err
 		}
 	}
-	if !othersRecord {
-		admission.clearTried = true
+	admission.clearTried, admission.clearOwed = true, othersRecord
+	return admission, nil
+}
+
+// ClearOwedPrincipal clears the principal of sessionID's record where admission owes that clear
+// (AdmitRegistrationUncleared), by one compare-and-swap at the revision the admission read: a
+// record written since is refused as ErrPrincipalUnrecorded and nothing is cleared. An admission
+// that owes nothing is answered as it is.
+func (s *KnownSessions) ClearOwedPrincipal(ctx context.Context, sessionID string, admission Admission, sent kvchunk.Sent) (Admission, error) {
+	if !admission.clearOwed {
 		return admission, nil
 	}
+	watcher := s.watch()
+	if watcher == nil {
+		return Admission{notOpen: true, clearTried: true}, ErrKnownSessionsUnavailable
+	}
+	kv, _ := watcher.StreamHandle()
 	cleared, err := s.clearPrincipal(ctx, watcher, sessionID, admission.head, sent)
 	if err != nil {
 		if errors.Is(err, ErrKnownSessionsUnavailable) || knownBucketGone(ctx, kv) {
@@ -267,7 +296,7 @@ func (s *KnownSessions) AdmitRegistration(ctx context.Context, sessionID, princi
 		}
 		return Admission{}, fmt.Errorf("%w: clear the principal of the known-session record of %s, which names another: %w", ErrPrincipalUnrecorded, sessionID, err)
 	}
-	admission.revision, admission.prior, admission.clearTried = cleared.revision, cleared, true
+	admission.revision, admission.prior, admission.clearOwed = cleared.revision, cleared, false
 	return admission, nil
 }
 

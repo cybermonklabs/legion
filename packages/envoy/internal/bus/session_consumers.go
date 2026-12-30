@@ -357,6 +357,13 @@ type SessionConsumerStart struct {
 	Position       SessionPosition
 }
 
+// SessionConsumerWidening is what PrepareWidened did to the filter of the consumer it found: the
+// filter subjects its union added, and whether the union kept a subject the request's filter lacks.
+type SessionConsumerWidening struct {
+	Added []string
+	Wider bool
+}
+
 func (start SessionConsumerStart) withPrior(info *jetstream.ConsumerInfo) SessionConsumerStart {
 	start.PriorDelivered, start.PriorCreated, start.PriorSent = info.Delivered.Stream, info.Created, info.Delivered.Consumer
 	start.Position = sessionPositionOf(start.StreamID, info)
@@ -373,7 +380,8 @@ func (s *SessionConsumers) EnsureAfterStop(ctx context.Context, sessionID string
 
 func (s *SessionConsumers) ensure(ctx context.Context, sessionID string, subjects []string, startSeq uint64, wasStopped bool) (SessionConsumerStart, error) {
 	if s.fresh != nil {
-		return s.freshEnsure(ctx, sessionID, subjects, startSeq, wasStopped)
+		start, _, err := s.freshEnsure(ctx, sessionID, subjects, startSeq, wasStopped, false)
+		return start, err
 	}
 	name, filters, err := sessionConsumerTarget(sessionID, subjects)
 	if err != nil {
@@ -416,29 +424,88 @@ func (s *SessionConsumers) updateFound(ctx context.Context, sessionID, name stri
 }
 
 func (s *SessionConsumers) Prepare(ctx context.Context, sessionID string, subjects []string, startSeq, kept uint64, wasStopped bool) (SessionConsumerStart, *SessionConsumerCreate, error) {
+	start, create, _, err := s.prepare(ctx, sessionID, subjects, startSeq, kept, wasStopped, false)
+	return start, create, err
+}
+
+// PrepareWidened is Prepare that never narrows the consumer it finds: that consumer is filtered
+// on the union of its current filter and subjects' filters, and the widening names the filter
+// subjects the union added and whether the union kept a subject that subjects' filters lack. A
+// missing consumer is created on subjects, as Prepare creates it.
+func (s *SessionConsumers) PrepareWidened(ctx context.Context, sessionID string, subjects []string, startSeq, kept uint64, wasStopped bool) (SessionConsumerStart, *SessionConsumerCreate, SessionConsumerWidening, error) {
+	return s.prepare(ctx, sessionID, subjects, startSeq, kept, wasStopped, true)
+}
+
+func (s *SessionConsumers) prepare(ctx context.Context, sessionID string, subjects []string, startSeq, kept uint64, wasStopped, widen bool) (SessionConsumerStart, *SessionConsumerCreate, SessionConsumerWidening, error) {
 	if s.fresh != nil {
-		start, err := s.freshEnsure(ctx, sessionID, subjects, startSeq, wasStopped)
-		return start, nil, err
+		start, widening, err := s.freshEnsure(ctx, sessionID, subjects, startSeq, wasStopped, widen)
+		return start, nil, widening, err
 	}
 	name, filters, err := sessionConsumerTarget(sessionID, subjects)
 	if err != nil {
-		return SessionConsumerStart{}, nil, err
+		return SessionConsumerStart{}, nil, SessionConsumerWidening{}, err
 	}
 	info, err := s.info(ctx, name)
 	if errors.Is(err, ErrSessionConsumerNotFound) {
 		create, err := s.planCreate(ctx, sessionID, name, filters, s.startFor(name, startSeq, kept, wasStopped))
-		return SessionConsumerStart{}, create, err
+		return SessionConsumerStart{}, create, SessionConsumerWidening{}, err
 	}
 	if err != nil {
-		return SessionConsumerStart{}, nil, err
+		return SessionConsumerStart{}, nil, SessionConsumerWidening{}, err
+	}
+	var widening SessionConsumerWidening
+	if widen {
+		filters, widening = widenedFilters(info, filters)
 	}
 	start, err := s.updateFound(ctx, sessionID, name, info, filters)
-	return start, nil, err
+	return start, nil, widening, err
+}
+
+func widenedFilters(info *jetstream.ConsumerInfo, filters []string) ([]string, SessionConsumerWidening) {
+	current := currentFilters(info)
+	joined := joinFilters(filters, current)
+	var widening SessionConsumerWidening
+	for _, subject := range joined {
+		switch {
+		case !slices.Contains(current, subject):
+			widening.Added = append(widening.Added, subject)
+		case !slices.Contains(filters, subject):
+			widening.Wider = true
+		}
+	}
+	return joined, widening
+}
+
+func currentFilters(info *jetstream.ConsumerInfo) []string {
+	current := slices.Clone(info.Config.FilterSubjects)
+	if info.Config.FilterSubject != "" {
+		current = append(current, info.Config.FilterSubject)
+	}
+	return current
+}
+
+func joinFilters(filters, others []string) []string {
+	joined := slices.Clone(filters)
+	for _, other := range others {
+		tokens := strings.Split(other, ".")
+		if slices.ContainsFunc(joined, func(subject string) bool { return TokensContain(strings.Split(subject, "."), tokens) }) {
+			continue
+		}
+		joined = append(slices.DeleteFunc(joined, func(subject string) bool { return TokensContain(tokens, strings.Split(subject, ".")) }), other)
+	}
+	slices.Sort(joined)
+	return joined
 }
 
 func (s *SessionConsumers) UpdateFilter(ctx context.Context, sessionID string, subjects []string) error {
+	return s.UpdateFilterKeeping(ctx, sessionID, subjects, nil)
+}
+
+// UpdateFilterKeeping is UpdateFilter that, where keep is not nil, keeps each subject the
+// consumer filters on that keep answers true for, joined with subjects' filters.
+func (s *SessionConsumers) UpdateFilterKeeping(ctx context.Context, sessionID string, subjects []string, keep func(subject string) bool) error {
 	if s.fresh != nil {
-		return s.freshUpdateFilter(ctx, sessionID, subjects)
+		return s.freshUpdateFilter(ctx, sessionID, subjects, keep)
 	}
 	name, filters, err := sessionConsumerTarget(sessionID, subjects)
 	if err != nil {
@@ -448,8 +515,15 @@ func (s *SessionConsumers) UpdateFilter(ctx context.Context, sessionID string, s
 	if err != nil {
 		return err
 	}
-	_, err = s.update(ctx, sessionID, name, info, filters)
+	_, err = s.update(ctx, sessionID, name, info, keptFilters(info, filters, keep))
 	return err
+}
+
+func keptFilters(info *jetstream.ConsumerInfo, filters []string, keep func(subject string) bool) []string {
+	if keep == nil {
+		return filters
+	}
+	return joinFilters(filters, slices.DeleteFunc(currentFilters(info), func(subject string) bool { return !keep(subject) }))
 }
 
 // RestartAtFloor readies the session's consumer for a relay's next pull, which is delivered every

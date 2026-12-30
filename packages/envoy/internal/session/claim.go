@@ -4,6 +4,7 @@ func stampClaim(sessionID string, cur SessionEntry, found bool, next SessionEntr
 	next.UpdatedAt, next.CredentialAt = now, now
 	if found && cur.SessionID == sessionID && cur.MachineID != "" {
 		next.unknown = cur.unknown
+		next.InterestOrder = max(next.InterestOrder, cur.InterestOrder)
 	}
 	return next
 }

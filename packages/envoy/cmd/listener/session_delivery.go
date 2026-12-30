@@ -52,6 +52,7 @@ type deliveryRefusal struct {
 	Error      string
 	Reason     registrationRefusal
 	filtered   bool
+	added      []string
 	unanswered error
 }
 
@@ -73,6 +74,8 @@ type sessionDeliveryOutcome struct {
 	creating   bool
 	wasStopped bool
 	warnings   []string
+	added      []string
+	wider      bool
 }
 
 func (o sessionDeliveryOutcome) relayed() bool {
@@ -188,52 +191,82 @@ func (d *sessionDelivery) admitHeld(r *http.Request, sessionID string) {
 	}
 }
 
-type pendingAdmission struct {
+type numberedAdmission struct {
 	admissions *edgeAdmissions
 	sessionID  string
-	projects   []string
-	previous   edgeAdmission
-	had        bool
-	grant      uint64
+	token      []string
+	found      []string
+	held       bool
 	settled    bool
 }
 
-// admitRegistration records the admission of a registration as admitHeld does where it carries no
-// interest order. A numbered registration can still be refused as superseded up to its row's
-// compare-and-swap, so until then its admission adds its token's projects to the ones the session
-// holds: the relay drops no frame of the newer call's projects meanwhile, and the registration
-// narrows the admission once its write wins (won) or puts back the one it found (lost), each only
-// where no other request admitted the session since.
-func (d *sessionDelivery) admitRegistration(r *http.Request, sessionID string, order uint64) *pendingAdmission {
-	if order == 0 {
-		d.admitHeld(r, sessionID)
-		return nil
-	}
+func (d *sessionDelivery) stageAdmission(r *http.Request, sessionID string) *numberedAdmission {
 	if d == nil {
 		return nil
 	}
-	projects, held := heldProjects(r)
+	token, held := heldProjects(r)
 	if !held {
 		return nil
 	}
-	previous, had, grant := d.admissions.widen(sessionID, projects)
-	return &pendingAdmission{admissions: &d.admissions, sessionID: sessionID, projects: projects, previous: previous, had: had, grant: grant}
+	found, admitted := d.admissions.of(sessionID)
+	d.admissions.stage(sessionID, slices.DeleteFunc(slices.Clone(token), func(project string) bool { return slices.Contains(found, project) }))
+	return &numberedAdmission{admissions: &d.admissions, sessionID: sessionID, token: token, found: slices.Clone(found), held: admitted}
 }
 
-func (p *pendingAdmission) won() {
-	if p == nil || p.settled {
-		return
-	}
-	p.settled = true
-	p.admissions.narrow(p.sessionID, p.grant, p.projects)
+func (a *numberedAdmission) settle(projects []string, stamp uint64) {
+	a.settled = true
+	a.admissions.settle(a.sessionID, projects, stamp)
+	a.admissions.unstage(a.sessionID)
 }
 
-func (p *pendingAdmission) lost() {
-	if p == nil || p.settled {
+func (a *numberedAdmission) won(stamp uint64, standing []string) {
+	if a == nil || a.settled {
 		return
 	}
-	p.settled = true
-	p.admissions.restore(p.sessionID, p.grant, p.previous, p.had)
+	a.settle(a.tokenWith(standing), stamp)
+}
+
+func (a *numberedAdmission) keptWith(stamp uint64) {
+	if a == nil || a.settled {
+		return
+	}
+	projects := slices.Clone(a.found)
+	for _, project := range a.token {
+		if !slices.Contains(projects, project) {
+			projects = append(projects, project)
+		}
+	}
+	a.settle(projects, stamp)
+}
+
+func (a *numberedAdmission) narrowed(stamp uint64, standing []string) {
+	if a == nil || a.settled {
+		return
+	}
+	if !a.held {
+		a.end()
+		return
+	}
+	kept := a.tokenWith(standing)
+	a.settle(slices.DeleteFunc(slices.Clone(a.found), func(project string) bool { return !slices.Contains(kept, project) }), stamp)
+}
+
+func (a *numberedAdmission) tokenWith(standing []string) []string {
+	projects := slices.Clone(a.token)
+	for _, project := range standing {
+		if slices.Contains(a.found, project) && !slices.Contains(projects, project) {
+			projects = append(projects, project)
+		}
+	}
+	return projects
+}
+
+func (a *numberedAdmission) end() {
+	if a == nil || a.settled {
+		return
+	}
+	a.settled = true
+	a.admissions.unstage(a.sessionID)
 }
 
 func (d *sessionDelivery) resumeHeld(r *http.Request, sessionID string) {
@@ -894,17 +927,21 @@ func (m *sessionDelivery) consumerFor(ctx context.Context, d *listenerDeps, body
 	kept := m.keptStart(body.SessionID)
 	var start bus.SessionConsumerStart
 	var create *bus.SessionConsumerCreate
+	var widening bus.SessionConsumerWidening
 	mayHaveWritten := false
 	if err := m.retryLeaderless(ctx, body.SessionID, func() (err error) {
-		start, create, err = m.consumers.Prepare(ctx, body.SessionID, filter, startSeq, kept.start, wasStopped)
+		start, create, widening, err = m.prepare(ctx, body, filter, startSeq, kept.start, wasStopped)
 		for m.relockAfterReconnect(ctx, body.SessionID, &unlock, err) {
-			start, create, err = m.consumers.Prepare(ctx, body.SessionID, filter, startSeq, kept.start, wasStopped)
+			start, create, widening, err = m.prepare(ctx, body, filter, startSeq, kept.start, wasStopped)
 		}
 		mayHaveWritten = mayHaveWritten || errors.Is(err, bus.ErrConsumerWriteUnconfirmed)
 		return err
 	}); err != nil {
 		refusal := m.refused(body.SessionID, lostWaitEnded(ctx, err))
 		refusal.filtered = mayHaveWritten || !consumerCallAnswered(err)
+		if refusal.filtered && body.InterestOrder > 0 {
+			refusal.added = bus.SessionConsumerFilters(bus.SessionOwnSubjects(body.SessionID), filter)
+		}
 		return sessionDeliveryOutcome{}, refusal, unlock
 	}
 	if creating := m.inFlight(body.SessionID); create != nil && creating != nil {
@@ -927,11 +964,13 @@ func (m *sessionDelivery) consumerFor(ctx context.Context, d *listenerDeps, body
 	if err != nil {
 		refusal := m.refused(body.SessionID, err)
 		refusal.filtered = create == nil || mayHaveWritten
+		refusal.added = widening.Added
 		return sessionDeliveryOutcome{}, refusal, unlock
 	}
 	m.forgetKept(body.SessionID)
 	if create == nil {
 		outcome := m.consumerAnswer(body.SessionID, streamID, epoch, start, gap, false, toldResume)
+		outcome.added, outcome.wider = widening.Added, widening.Wider
 		if !start.Created {
 			outcome.floor = relayConsumerFloor{streamID: streamID, created: start.CreatedAt, ackFloor: start.AckFloor, delivered: start.PriorDelivered}
 		}
@@ -941,16 +980,32 @@ func (m *sessionDelivery) consumerFor(ctx context.Context, d *listenerDeps, body
 		return outcome, nil, unlock
 	}
 	outcome, refusal := m.sendCreate(ctx, d, body.SessionID, streamID, epoch, gap, toldResume, create)
+	var added []string
+	if body.InterestOrder > 0 {
+		added = bus.SessionConsumerFilters(bus.SessionOwnSubjects(body.SessionID), filter)
+	}
 	if refusal != nil {
 		if kept.start > 0 {
 			m.keepStart(body.SessionID, keptCreate{start: create.Start.StartSeq, cause: refusal.Error})
 		}
+		if refusal.filtered {
+			refusal.added = added
+		}
 		return sessionDeliveryOutcome{}, refusal, unlock
 	}
+	outcome.added = added
 	if kept.start > 0 {
 		outcome.warnings = append(outcome.warnings, kept.warning(body.SessionID))
 	}
 	return outcome, nil, unlock
+}
+
+func (m *sessionDelivery) prepare(ctx context.Context, body listenerwire.SubscribeRequest, filter []string, startSeq, kept uint64, wasStopped bool) (bus.SessionConsumerStart, *bus.SessionConsumerCreate, bus.SessionConsumerWidening, error) {
+	if body.InterestOrder == 0 {
+		start, create, err := m.consumers.Prepare(ctx, body.SessionID, filter, startSeq, kept, wasStopped)
+		return start, create, bus.SessionConsumerWidening{}, err
+	}
+	return m.consumers.PrepareWidened(ctx, body.SessionID, filter, startSeq, kept, wasStopped)
 }
 
 func (m *sessionDelivery) resumeGap(ctx context.Context, sessionID string, resume *listenerwire.SubscribeResume, toldResume *session.ToldResumePoint, streamID string, lastSeq uint64, start bus.SessionConsumerStart) (bool, error) {

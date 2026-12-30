@@ -18,6 +18,7 @@ type RoleReleaseAuthority struct {
 	Stated           HolderStatement
 	Rule             RoleRule
 	handsBack        bool
+	order            uint64
 }
 
 var errRoleEffectSuperseded = errors.New("the role's claim carries a later holder epoch than the request states")
@@ -76,7 +77,12 @@ func (r *Registry) releaseRoleClaim(ctx context.Context, sessionID, role string,
 	if err != nil {
 		return false, err
 	}
-	claim, err := stated.readClaim(ctx, r, role)
+	var claim RoleClaim
+	if release.order > 0 {
+		claim, err = r.RoleClaimFromLeader(ctx, role)
+	} else {
+		claim, err = stated.readClaim(ctx, r, role)
+	}
 	if errors.Is(err, bus.ErrRefused) {
 		r.logger().Warn("role registry left a stored claim it cannot read to the role reaper", slog.Int("key_bytes", len(role)), slog.String("error", err.Error()))
 		return false, nil
@@ -91,10 +97,13 @@ const roleClaimReleaseAttempts = 3
 
 func (r *Registry) releaseReadRoleClaim(ctx context.Context, sessionID, role string, read RoleClaim, release RoleReleaseAuthority, stated roleEpochStatement) (bool, error) {
 	outcome, stood, err := r.writeRoleClaim(ctx, read, roleClaimWrite{
-		role:     role,
-		attempts: roleClaimReleaseAttempts,
-		stated:   stated,
-		writes:   func(claim RoleClaim) bool { return release.frees(claim, sessionID) && claim.sameGrant(read) },
+		role:       role,
+		attempts:   roleClaimReleaseAttempts,
+		stated:     stated,
+		fromLeader: release.order > 0,
+		writes: func(claim RoleClaim) bool {
+			return release.frees(claim, sessionID) && claim.sameGrant(read) && claim.releasableAt(read, release.order)
+		},
 		prepare: func(ctx context.Context, claim RoleClaim) (func() (uint64, error), error) {
 			return func() (uint64, error) {
 				return 0, r.roles().DeleteWithHeader(ctx, role, claim.Revision, epochDeleteHeader(claim.epochFloor()))
@@ -116,17 +125,18 @@ func (r *Registry) releaseReadRoleClaim(ctx context.Context, sessionID, role str
 	if !release.handsBack {
 		return stands, nil
 	}
-	return stands, r.markRoleClaimHandedBack(ctx, sessionID, role, stood, stated)
+	return stands, r.markRoleClaimHandedBack(ctx, sessionID, role, stood, read, release.order, stated)
 }
 
-func (r *Registry) markRoleClaimHandedBack(ctx context.Context, sessionID, role string, read RoleClaim, stated roleEpochStatement) error {
+func (r *Registry) markRoleClaimHandedBack(ctx context.Context, sessionID, role string, read, first RoleClaim, order uint64, stated roleEpochStatement) error {
 	outcome, _, err := r.writeRoleClaim(ctx, read, roleClaimWrite{
-		role:     role,
-		attempts: roleClaimReleaseAttempts,
-		stated:   stated,
+		role:       role,
+		attempts:   roleClaimReleaseAttempts,
+		stated:     stated,
+		fromLeader: order > 0,
 		writes: func(claim RoleClaim) bool {
 			return claim.HolderSessionID == sessionID && !claim.HandedBack && claim.sameGrant(read) &&
-				(read.ClientInstanceID == "" || claim.ClientInstanceID == read.ClientInstanceID)
+				(read.ClientInstanceID == "" || claim.ClientInstanceID == read.ClientInstanceID) && claim.releasableAt(first, order)
 		},
 		prepare: func(ctx context.Context, claim RoleClaim) (func() (uint64, error), error) {
 			marked := claim

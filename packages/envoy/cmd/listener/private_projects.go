@@ -28,7 +28,8 @@ import (
 // a registration refused for the topics it requested, as a registration that is stored holds them
 // (edgeTopicHold.releaseRefusedRoles, holdPlan): every claim of a role of a private project the
 // token does not name is released, and every stored topic the rule refuses is removed from the
-// session's interest row (store.Registry.Remove), its known-session record and its consumer's
+// session's interest row (store.Registry.Remove, or RemoveOrdered at a registration's interest
+// order), its known-session record and its consumer's
 // filter, as the unsubscribe route removes one. So a client that drops the refused topics and
 // never registers again holds none of them.
 //
@@ -75,7 +76,7 @@ import (
 // writes its own scope after it. Its credential fence protects a registration admitted meanwhile
 // and a role claim that recorded different projects; a claim naming the same projects is narrowed
 // with them. No field used by the hold's state judgement or the relay's ownership read changes.
-func dropRefusedStored(ctx context.Context, d *listenerDeps, hold *edgeTopicHold, sessionID string, logger *logging.Logger) (refusedNarrowing, func(http.ResponseWriter, *http.Request, *registrationRefusals)) {
+func dropRefusedStored(ctx context.Context, d *listenerDeps, hold *edgeTopicHold, sessionID string, order uint64, snap store.RoleReleaseSnapshot, logger *logging.Logger) (refusedNarrowing, func(http.ResponseWriter, *http.Request, *registrationRefusals)) {
 	unavailable := func(what string, err error) (refusedNarrowing, func(http.ResponseWriter, *http.Request, *registrationRefusals)) {
 		logger.Warn("listener could not hold the stored interests of a session whose registration it refused for a private project's topic; the registration is answered 503 registration_repair_failed",
 			slog.String("session_id", sessionID), slog.String("step", what), slog.String("error", err.Error()))
@@ -83,12 +84,19 @@ func dropRefusedStored(ctx context.Context, d *listenerDeps, hold *edgeTopicHold
 			registrationRepairRefusal().writeRegistration(w, r, refusals, refusedRegistrationRepairFailed)
 		}
 	}
-	if _, err := hold.releaseRefusedRoles(ctx, d.registry); err != nil {
+	releaseFailed := func(err error) (refusedNarrowing, func(http.ResponseWriter, *http.Request, *registrationRefusals)) {
 		logger.Warn("listener could not release a role claim of a private project the session's token does not name from a registration it refused; the registration is answered 503",
 			slog.String("session_id", sessionID), slog.String("error", err.Error()))
 		return refusedNarrowing{}, func(w http.ResponseWriter, r *http.Request, refusals *registrationRefusals) {
 			writeEdgeReleaseRefusal(ctx, w, r, refusals, err)
 		}
+	}
+	if order == 0 {
+		if _, err := hold.releaseRefusedRoles(ctx, d.registry); err != nil {
+			return releaseFailed(err)
+		}
+	} else {
+		ctx = withLeaderRowReads(ctx)
 	}
 	filterHeld := false
 	stored, _, err := d.registry.FromLeader(ctx, sessionID)
@@ -120,13 +128,31 @@ func dropRefusedStored(ctx context.Context, d *listenerDeps, hold *edgeTopicHold
 			}
 		}
 		if len(refused) > 0 {
-			removal, err := d.registry.Remove(ctx, sessionID, refused, store.RoleReleaseAuthority{}, sentSeries(d.checkCounters.RecordWrites, "term", "registration_refused"))
+			var removal store.InterestRemoval
+			if order == 0 {
+				removal, err = d.registry.Remove(ctx, sessionID, refused, store.RoleReleaseAuthority{}, sentSeries(d.checkCounters.RecordWrites, "term", "registration_refused"))
+			} else {
+				removal, err = d.registry.RemoveOrdered(ctx, sessionID, refused, order, store.RoleReleaseAuthority{}, sentSeries(d.checkCounters.RecordWrites, "term", "registration_refused"))
+			}
+			var superseded *store.InterestOrderSuperseded
+			if errors.As(err, &superseded) {
+				return refusedNarrowing{}, func(w http.ResponseWriter, r *http.Request, refusals *registrationRefusals) {
+					writeOrderSuperseded(w, r, refusals, logger, sessionID, superseded)
+				}
+			}
 			if err != nil {
 				return unavailable("remove the stored topics of a private project", err)
 			}
 			logger.Warn("listener removed the stored topics of a private project the session's token does not name from a session whose registration it refused",
 				slog.String("session_id", sessionID), slog.Any("topics", removal.Removed))
 		}
+	}
+	if order > 0 {
+		if _, _, err := hold.releaseSnapshot(ctx, d.registry, snap, order); err != nil {
+			return releaseFailed(err)
+		}
+	}
+	if !filterHeld {
 		err = d.consumers.refollowStrict(ctx, d, sessionID)
 		filterHeld = errors.Is(err, errFilterHeld)
 		if err != nil && !filterHeld {

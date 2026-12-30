@@ -250,13 +250,13 @@ func jsonKeysAmong(fields map[string]json.RawMessage, keys ...string) bool {
 type edgeAdmissions struct {
 	mu       sync.Mutex
 	admitted map[string]edgeAdmission
-	grants   uint64
+	pending  map[string][]string
 }
 
 type edgeAdmission struct {
 	projects []string
 	at       time.Time
-	grant    uint64
+	stamp    uint64
 }
 
 const edgeAdmissionGrace = relayPruneInterval
@@ -264,50 +264,42 @@ const edgeAdmissionGrace = relayPruneInterval
 func (a *edgeAdmissions) admit(sessionID string, projects []string) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	a.setLocked(sessionID, projects)
+	a.setLocked(sessionID, projects, 0)
 }
 
-func (a *edgeAdmissions) setLocked(sessionID string, projects []string) uint64 {
+func (a *edgeAdmissions) setLocked(sessionID string, projects []string, stamp uint64) {
 	if a.admitted == nil {
 		a.admitted = map[string]edgeAdmission{}
 	}
-	a.grants++
-	a.admitted[sessionID] = edgeAdmission{projects: slices.Clone(projects), at: time.Now(), grant: a.grants}
-	return a.grants
+	a.admitted[sessionID] = edgeAdmission{projects: slices.Clone(projects), at: time.Now(), stamp: stamp}
 }
 
-func (a *edgeAdmissions) widen(sessionID string, projects []string) (previous edgeAdmission, had bool, grant uint64) {
+func (a *edgeAdmissions) settle(sessionID string, projects []string, stamp uint64) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	previous, had = a.admitted[sessionID]
-	widened := slices.Clone(projects)
-	for _, project := range previous.projects {
-		if !slices.Contains(widened, project) {
-			widened = append(widened, project)
-		}
-	}
-	return previous, had, a.setLocked(sessionID, widened)
-}
-
-func (a *edgeAdmissions) narrow(sessionID string, grant uint64, projects []string) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if current, held := a.admitted[sessionID]; held && current.grant == grant {
-		a.setLocked(sessionID, projects)
-	}
-}
-
-func (a *edgeAdmissions) restore(sessionID string, grant uint64, previous edgeAdmission, had bool) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if current, held := a.admitted[sessionID]; !held || current.grant != grant {
+	if current, held := a.admitted[sessionID]; held && current.stamp > stamp {
 		return
 	}
-	if !had {
-		delete(a.admitted, sessionID)
+	a.setLocked(sessionID, projects, stamp)
+}
+
+func (a *edgeAdmissions) stage(sessionID string, pending []string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if len(pending) == 0 {
+		delete(a.pending, sessionID)
 		return
 	}
-	a.admitted[sessionID] = previous
+	if a.pending == nil {
+		a.pending = map[string][]string{}
+	}
+	a.pending[sessionID] = slices.Clone(pending)
+}
+
+func (a *edgeAdmissions) unstage(sessionID string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	delete(a.pending, sessionID)
 }
 
 func (a *edgeAdmissions) of(sessionID string) ([]string, bool) {
@@ -315,6 +307,13 @@ func (a *edgeAdmissions) of(sessionID string) ([]string, bool) {
 	defer a.mu.Unlock()
 	admission, admitted := a.admitted[sessionID]
 	return admission.projects, admitted
+}
+
+func (a *edgeAdmissions) heldOf(sessionID string) (projects, pending []string, admitted bool) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	admission, admitted := a.admitted[sessionID]
+	return admission.projects, a.pending[sessionID], admitted
 }
 
 func (a *edgeAdmissions) prune(cutoff time.Time, gone func(sessionID string) bool) {

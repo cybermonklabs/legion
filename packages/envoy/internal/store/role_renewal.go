@@ -314,6 +314,91 @@ type RefusedRoleRelease struct {
 	ScanCause error
 }
 
+// RoleReleaseSnapshot holds the claims a numbered registration may free once its write wins: of
+// each role its token may not hold, the claim that names its session, as the role bucket stream's
+// leader held it at the registration's decision read (SnapshotRefusedRoleClaims).
+type RoleReleaseSnapshot struct {
+	claims  map[string]RoleClaim
+	weighed []string
+	scanned bool
+	// ScanCause is the refusal of the role claim copy that sent the snapshot to a scan of the role
+	// bucket, nil where the copy was served.
+	ScanCause error
+}
+
+// SnapshotRefusedRoleClaims reads into snap, from the role bucket stream's leader, the claim of
+// each role holds refuses among the role topics of topics and, withView, the roles the role claim
+// copy names for sessionID, where the claim names sessionID and snap holds no read of that role
+// yet. Where the copy cannot be served it scans the role bucket once for the claims naming
+// sessionID (RoleReleaseSnapshot.ScanCause). A nil holds refuses no role. A read that fails is the
+// error.
+func (r *Registry) SnapshotRefusedRoleClaims(ctx context.Context, sessionID string, holds RoleRule, topics []string, withView bool, snap *RoleReleaseSnapshot) error {
+	if holds == nil {
+		return nil
+	}
+	keep := func(role string, claim RoleClaim) {
+		snap.weighed = append(snap.weighed, role)
+		if claim.Revision == 0 || claim.HolderSessionID != sessionID {
+			return
+		}
+		if snap.claims == nil {
+			snap.claims = map[string]RoleClaim{}
+		}
+		snap.claims[role] = claim
+	}
+	roles, viewErr := rolesOfTopics(topics), error(nil)
+	if withView {
+		roles, viewErr = r.weighedRoles(sessionID, topics)
+	}
+	for _, role := range roles {
+		if slices.Contains(snap.weighed, role) || !holds.refuses(role) {
+			continue
+		}
+		claim, err := r.RoleClaimFromLeader(ctx, role)
+		if err != nil {
+			return fmt.Errorf("read role %s's claim to release it from %s: %w", role, sessionID, err)
+		}
+		keep(role, claim)
+	}
+	if viewErr == nil || snap.scanned {
+		return nil
+	}
+	snap.scanned, snap.ScanCause = true, viewErr
+	claims, answered, err := bus.Bounded(ctx, r.roles().Conn(), func() ([]scannedRoleClaim, error) { return r.roleClaimsUntil(ctx) })
+	if !answered || err != nil {
+		return fmt.Errorf("list the role bucket's keys to release %s's claims of roles it may not hold: %w", sessionID, err)
+	}
+	for _, scanned := range claims {
+		if scanned.Err != nil || scanned.Claim.HolderSessionID != sessionID || slices.Contains(snap.weighed, scanned.Role) || !holds.refuses(scanned.Role) || r.roles().RefusesRead(scanned.Role) != nil {
+			continue
+		}
+		keep(scanned.Role, scanned.Claim)
+	}
+	return nil
+}
+
+// ReleaseRoleClaimSnapshot frees each claim snap holds, whatever process it names, while the
+// claim is still the grant snap read and either stands at the revision snap read or records, on
+// that grant, an interest order no higher than order (RoleClaim.RecordedOrder). A claim a newer
+// registration renewed, and one written again by a writer that records no order, are left
+// standing. It answers the roles whose claim no longer names sessionID and those whose claim it
+// left standing, each sorted; every release that failed is the error, joined.
+func (r *Registry) ReleaseRoleClaimSnapshot(ctx context.Context, sessionID string, snap RoleReleaseSnapshot, order uint64) (released, stood []string, err error) {
+	var failures []error
+	for _, role := range slices.Sorted(maps.Keys(snap.claims)) {
+		stands, err := r.releaseReadRoleClaim(ctx, sessionID, role, snap.claims[role], RoleReleaseAuthority{Force: true, order: order}, roleEpochStatement{})
+		switch {
+		case err != nil:
+			failures = append(failures, err)
+		case stands:
+			stood = append(stood, role)
+		default:
+			released = append(released, role)
+		}
+	}
+	return released, stood, errors.Join(failures...)
+}
+
 func (r *Registry) releaseRefusedRoleClaimsByScan(ctx context.Context, sessionID string, holds RoleRule, weighed []string) ([]string, error) {
 	claims, answered, err := bus.Bounded(ctx, r.roles().Conn(), func() ([]scannedRoleClaim, error) { return r.roleClaimsUntil(ctx) })
 	if !answered || err != nil {
@@ -509,6 +594,7 @@ func (r *Registry) renewRoleClaim(ctx context.Context, role, sessionID, clientIn
 			if registeredAt == 0 {
 				renewed.RenewedAt = r.now().UnixMilli()
 			}
+			renewed.recordOrder(stated.order)
 			data, err := encodeRoleClaim(renewed)
 			if err != nil {
 				return nil, err
@@ -531,7 +617,41 @@ func (r *Registry) renewRoleClaim(ctx context.Context, role, sessionID, clientIn
 	case outcome == roleClaimWriteRaced, outcome == roleClaimWriteMissing:
 		return claimRenewal{dropped: &DroppedRenewal{Role: role, ReadRevision: claim.Revision}}, nil
 	}
+	if outcome == roleClaimWriteStood {
+		if err := r.recordClaimOrder(ctx, role, sessionID, standing, stated.order); err != nil {
+			return claimRenewal{unadopted: unadopted}, fmt.Errorf("record interest order %d on role %s's claim held by %s: %w", stated.order, DiagnosticName(role), sessionID, err)
+		}
+	}
 	return claimRenewal{unadopted: unadopted}, nil
+}
+
+func (r *Registry) recordClaimOrder(ctx context.Context, role, sessionID string, read RoleClaim, order uint64) error {
+	recordable := func(claim RoleClaim) bool {
+		return claim.HolderSessionID == sessionID && !claim.HandedBack && claim.sameGrant(read) && claim.recordOrder(order)
+	}
+	if order == 0 || read.Revision == 0 || !recordable(read) {
+		return nil
+	}
+	outcome, _, err := r.writeRoleClaim(ctx, read, roleClaimWrite{
+		role:       role,
+		attempts:   roleClaimReleaseAttempts,
+		fromLeader: true,
+		writes:     recordable,
+		prepare: func(ctx context.Context, claim RoleClaim) (func() (uint64, error), error) {
+			recorded := claim
+			recorded.recordOrder(order)
+			data, err := encodeRoleClaim(recorded)
+			if err != nil {
+				return nil, err
+			}
+			return func() (uint64, error) { return r.roles().UpdateWithin(ctx, role, data, claim.Revision) }, nil
+		},
+		landed: func(_ RoleClaim, revision, epoch uint64) { r.setOwnRoleHolder(role, sessionID, revision, epoch) },
+	})
+	if err == nil && outcome == roleClaimWriteRaced {
+		return errors.New("the claim was written again under each of its conditional writes")
+	}
+	return err
 }
 
 func (r *Registry) ClaimRenewedWithin(claim RoleClaim, liveWindow time.Duration) bool {
