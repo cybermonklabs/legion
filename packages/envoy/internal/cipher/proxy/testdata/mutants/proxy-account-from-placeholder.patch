@@ -1,4 +1,3 @@
-# Keep using the carried placeholder's slot after resolving a different account.
 # must fail: TestTheTokenIsTheAccountsThePathNames
 # must fail: TestGitsPathNamesTheAccountOnGitHub
 --- a/packages/envoy/internal/cipher/proxy/bound.go

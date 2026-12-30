@@ -1,9 +1,4 @@
-# proxy-held-post-first-limit: a post whose body was held is checked by the private project's
-# limit the call started with, so a post whose grant lost the limit while its body was held is
-# refused, where a new post of that grant goes.
 # must fail: TestABufferedCallSendsOnlyTheValuesReadAfterItsBody
-# Applied with patch -p1 from a copy.
-
 --- a/packages/envoy/internal/cipher/proxy/bound.go
 +++ b/packages/envoy/internal/cipher/proxy/bound.go
 @@ -752,7 +752,8 @@

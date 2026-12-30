@@ -1,9 +1,4 @@
-# proxy-held-body-slot-unread: the read after a held body does not check that it still releases the
-# slot the call is handled for, so an AWS call whose key lost its key id while the body was held is
-# answered as a credential that changed, not refused as a new call for that slot is.
 # must fail: TestABufferedCallSendsOnlyTheValuesReadAfterItsBody
-# Applied with patch -p1 from a copy.
-
 --- a/packages/envoy/internal/cipher/proxy/bound.go
 +++ b/packages/envoy/internal/cipher/proxy/bound.go
 @@ -1234,7 +1234,8 @@

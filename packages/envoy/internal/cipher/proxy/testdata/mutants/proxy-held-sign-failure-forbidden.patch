@@ -1,9 +1,4 @@
-# proxy-held-sign-failure-forbidden: a key that the read after a held body releases without the
-# session token the call was prepared to carry is answered 403 AWS_SIGNATURE, as a call that
-# cannot be signed, where the credential changed and the command should make the call again.
 # must fail: TestABufferedCallSendsOnlyTheValuesReadAfterItsBody
-# Applied with patch -p1 from a copy.
-
 --- a/packages/envoy/internal/cipher/proxy/bound.go
 +++ b/packages/envoy/internal/cipher/proxy/bound.go
 @@ -695,10 +695,7 @@

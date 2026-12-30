@@ -1,9 +1,4 @@
-# proxy-held-body-github-value-unread: the read after a held body is not compared by its GitHub
-# value, so a GitHub App call whose name now releases another kind of token is sent on what the
-# proxy decided for the old one.
 # must fail: TestABufferedCallSendsOnlyTheValuesReadAfterItsBody
-# Applied with patch -p1 from a copy.
-
 --- a/packages/envoy/internal/cipher/proxy/bound.go
 +++ b/packages/envoy/internal/cipher/proxy/bound.go
 @@ -1254,7 +1254,7 @@

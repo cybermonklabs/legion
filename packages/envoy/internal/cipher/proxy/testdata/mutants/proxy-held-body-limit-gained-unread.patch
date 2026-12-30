@@ -1,10 +1,4 @@
-# proxy-held-body-limit-gained-unread: the read after a held body is not compared by a private project's
-# limit it gained, so a post of the Legion Slack bot token whose grant became limited while its
-# body was held is held to the channel list of a limit its body was never checked by, and is
-# refused 403 CHANNEL_NOT_ALLOWED, not 503 as a credential that changed.
 # must fail: TestABufferedCallSendsOnlyTheValuesReadAfterItsBody
-# Applied with patch -p1 from a copy.
-
 --- a/packages/envoy/internal/cipher/proxy/bound.go
 +++ b/packages/envoy/internal/cipher/proxy/bound.go
 @@ -1255,7 +1255,7 @@
