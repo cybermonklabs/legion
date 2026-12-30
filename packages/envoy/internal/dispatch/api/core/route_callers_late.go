@@ -197,15 +197,11 @@ func (s *Server) issueCloseWriter(r *http.Request, caller model.Actor, human boo
 	if human || CredentialProvesSession(caller) {
 		return s.RequestWriter(r, nil)
 	}
-	person, err := s.personOf(r)
+	person, err := s.actingPersonFrom(r, caller)
 	if err != nil {
 		return IssueWriter{}, err
 	}
-	callerProject, _, err := s.CallerProject(r)
-	if err != nil {
-		return IssueWriter{}, err
-	}
-	return IssueWriter{Actor: person.Recorded(), Credential: caller.Credential, Caller: caller, CallerProject: callerProject}, nil
+	return s.issueWriterAs(r, caller, person.Recorded())
 }
 
 func (s *Server) gateIssueCloser(route ApiRoute, next http.HandlerFunc) http.HandlerFunc {

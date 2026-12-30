@@ -69,6 +69,10 @@ func (s *Server) RequestWriter(r *http.Request, supplied *model.Actor) (IssueWri
 	if err != nil {
 		return IssueWriter{}, err
 	}
+	return s.issueWriterAs(r, caller, actor)
+}
+
+func (s *Server) issueWriterAs(r *http.Request, caller, actor model.Actor) (IssueWriter, error) {
 	callerProject, _, err := s.CallerProject(r)
 	if err != nil {
 		return IssueWriter{}, err

@@ -134,9 +134,19 @@ func TestAVerifiedCloseRefusesACallerThatIsNeitherTheDaemonNorAPerson(t *testing
 	answer.Projects, answer.Session = []string{rig.Project}, "session-close-agent"
 	rig.BrokerSays("a-close-agent-token", answer)
 	before := rig.EventsBesideReceipts(t)
-	testserver.WantCloseError(t, rig.Close(t, testserver.TourCaller{Token: "a-close-agent-token", Broker: agent}, uuid.NewString(), rig.Revision(t)), apicode.CloseCallerForbidden)
-	if rig.Status(t) == "done" || rig.EventsBesideReceipts(t) != before || rig.CloseRecords(t) != 0 {
-		t.Fatalf("the refused close wrote: status %s, records %d", rig.Status(t), rig.CloseRecords(t))
+	for _, tc := range []struct {
+		name   string
+		caller testserver.TourCaller
+	}{
+		{name: "an agent's session", caller: testserver.TourCaller{Token: "a-close-agent-token", Broker: agent}},
+		{name: "a person's token without the person scope", caller: testserver.TourBearer(testserver.PersonalTokenHolding(t, rig.Database))},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			testserver.WantCloseError(t, rig.Close(t, tc.caller, uuid.NewString(), rig.Revision(t)), apicode.CloseCallerForbidden)
+			if rig.Status(t) == "done" || rig.EventsBesideReceipts(t) != before || rig.CloseRecords(t) != 0 {
+				t.Fatalf("the refused close wrote: status %s, records %d", rig.Status(t), rig.CloseRecords(t))
+			}
+		})
 	}
 	testserver.WantClosed(t, rig.Close(t, testserver.TourPerson("alice"), uuid.NewString(), rig.Revision(t)), core.CloseOutcomeClosedForTest)
 }
@@ -216,17 +226,85 @@ func TestACloseRefusesAPersonsTokenAsItRefusesTheSignedInPerson(t *testing.T) {
 	}
 }
 
-func TestAVerifiedCloseRefusesATokenWithoutThePersonScope(t *testing.T) {
+func TestATokensRepeatOfARefusedCloseNamesOnlyWhatTheTokenMayRead(t *testing.T) {
 	t.Parallel()
-	rig := testserver.NewCloseRig(t, "VCPN")
-	rig.ProtectedMerge(t, 70)
-	token := testserver.TourBearer(testserver.PersonalTokenHolding(t, rig.Database))
-	before := rig.EventsBesideReceipts(t)
-	testserver.WantCloseError(t, rig.Close(t, token, uuid.NewString(), rig.Revision(t)), apicode.CloseCallerForbidden)
-	if rig.Status(t) == "done" || rig.EventsBesideReceipts(t) != before || rig.CloseRecords(t) != 0 {
-		t.Fatalf("the refused close wrote: status %s, records %d", rig.Status(t), rig.CloseRecords(t))
+	for _, tc := range []struct {
+		name, private, counted string
+		code                   apicode.Code
+		block                  func(t *testing.T, rig testserver.CloseRig, private string) string
+	}{
+		{
+			name: "an open child of a private project", private: "VCPX", counted: "1 it cannot name", code: apicode.CloseChildOpen,
+			block: func(t *testing.T, rig testserver.CloseRig, private string) string {
+				t.Helper()
+				return apitest.CreateChildIssue(t, rig.Handler, private, rig.Issue, "A child of a private project\n").Key
+			},
+		},
+		{
+			name: "a joining pull request of a private project", private: "VCPY", counted: "1 joining pull request it cannot name", code: apicode.CloseDeliveryMissing,
+			block: func(t *testing.T, rig testserver.CloseRig, private string) string {
+				t.Helper()
+				joiner := apitest.IssueOfProject(t, rig.Handler, private, "The joiner's issue", apitest.AfterMergeChecks)
+				apitest.SeedJoinedPulls(t, rig.Database, rig.Issue, &joiner, true)
+				return apitest.CloseRepo + "#1360"
+			},
+		},
+	} {
+		for _, at := range []struct {
+			name, project string
+			underLock     bool
+		}{
+			{name: "stored before the token asks", project: "VCPE"},
+			{name: "stored after the token's first lookup", project: "VCPF", underLock: true},
+		} {
+			t.Run(tc.name+" "+at.name, func(t *testing.T) {
+				t.Parallel()
+				rig := testserver.NewCloseRig(t, at.project)
+				rig.ApproveVerification(t, apitest.CheckStatesBlock("k1", apitest.CiCheckOrdinary, "The command exits successfully."))
+				apitest.WantStatus(t, "create the private project", apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/projects",
+					map[string]string{"key": tc.private, "name": "Private"}, "alice"), http.StatusCreated)
+				hidden := tc.block(t, rig, tc.private)
+				apitest.SeedExec(t, rig.Database, "make the project private", `update projects set visibility = 'private' where key = $1`, tc.private)
+				person := testserver.TourPerson("alice")
+				token := testserver.TourBearer(testserver.PersonalTokenHolding(t, rig.Database, model.ScopePerson))
+				request, revision := uuid.NewString(), rig.Revision(t)
+
+				var first, repeat *httptest.ResponseRecorder
+				if at.underLock {
+					pauses, arrived, release := make(chan struct{}, 1), make(chan struct{}, 1), make(chan struct{})
+					pauses <- struct{}{}
+					(*api.ServerResultsPrefetchedForTest(rig.Served)) = func() {
+						select {
+						case <-pauses:
+							arrived <- struct{}{}
+							<-release
+						default:
+						}
+					}
+					replies := make(chan *httptest.ResponseRecorder, 1)
+					func() {
+						defer close(release)
+						go func() { replies <- rig.Close(t, token, request, revision) }()
+						testwait.Receive(t, "the token's close to pass its first lookup", arrived)
+						first = rig.Close(t, person, request, revision)
+					}()
+					repeat = testwait.Receive(t, "the token's close response", replies)
+				} else {
+					first = rig.Close(t, person, request, revision)
+					repeat = rig.Close(t, token, request, revision)
+				}
+
+				stored := testserver.WantCloseRefused(t, first, tc.code, hidden)
+				answer := testserver.WantCloseRefused(t, repeat, tc.code, tc.counted)
+				if body := repeat.Body.String(); strings.Contains(body, hidden) || strings.Contains(body, tc.private) {
+					t.Fatalf("the token's repeat answered %s, which names %s of the private project %s", body, hidden, tc.private)
+				}
+				if answer.RequestID != request || !answer.AnsweredAt.Equal(stored.AnsweredAt) || rig.CloseRecords(t) != 1 {
+					t.Fatalf("the token's repeat answered %+v beside %d records, want the one record %+v", answer, rig.CloseRecords(t), stored)
+				}
+			})
+		}
 	}
-	testserver.WantClosed(t, rig.Close(t, testserver.TourPerson("alice"), uuid.NewString(), rig.Revision(t)), core.CloseOutcomeClosedForTest)
 }
 
 func TestAVerifiedCloseRecordsAStaleRevisionAndRefusesItsIdChanged(t *testing.T) {
