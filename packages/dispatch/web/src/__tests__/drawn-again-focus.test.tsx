@@ -74,12 +74,12 @@ function shellAt(
     | "agents"
     | "broadcast"
     | "broadcasts"
-    | "delivery"
     | "inbox"
     | "machines"
     | "person"
     | "priorities"
-    | "settings" = "inbox"
+    | "settings"
+    | "unsent-edits" = "inbox"
 ): QueryClient {
   window.matchMedia = ((query: string) =>
     ({
@@ -349,7 +349,7 @@ test("a control the reader moved to keeps the focus when the shell draws the pag
 });
 
 test("a group the reader closed stays closed when the shell draws the page again", async () => {
-  shellAt(`${presetPath(issue.key, "decisions")}?issue_page=new#b-untied`, "foot", "delivery");
+  shellAt(`${presetPath(issue.key, "decisions")}?issue_page=new#b-untied`, "foot", "unsent-edits");
 
   await screen.findByTestId("issue-column");
   await act(nextFrame);
@@ -372,7 +372,7 @@ test("a group the reader closed stays closed when the shell draws the page again
     )
   );
 
-  await awayAndBack("/delivery");
+  await awayAndBack("/unsent-edits");
   await act(nextFrame);
   await act(nextFrame);
   expect(
