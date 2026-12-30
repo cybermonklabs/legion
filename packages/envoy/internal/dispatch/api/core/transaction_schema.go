@@ -90,6 +90,17 @@ func UnderDecodedWriteSchema[T any](s *Server, w http.ResponseWriter, r *http.Re
 	return made.value
 }
 
+// AnsweredUnderWriteSchema answers r with step under UnderDecodedWriteSchema and reports true. In a
+// step's own request it runs nothing and reports false: a handler calls it first with itself as the
+// step, returns on true, and does its work on false.
+func (s *Server) AnsweredUnderWriteSchema(w http.ResponseWriter, r *http.Request, step func(http.ResponseWriter, *http.Request)) bool {
+	if DecodedWriteSchema(r) {
+		return false
+	}
+	s.UnderDecodedWriteSchema(w, r, step)
+	return true
+}
+
 func (s *Server) UnderDecodedWriteSchema(w http.ResponseWriter, r *http.Request, step func(http.ResponseWriter, *http.Request)) {
 	UnderDecodedWriteSchema(s, w, r, func(w http.ResponseWriter, r *http.Request) struct{} {
 		step(w, r)

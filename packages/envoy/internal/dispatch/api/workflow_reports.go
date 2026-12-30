@@ -91,10 +91,9 @@ func (s *server) mutateRunReport(w http.ResponseWriter, r *http.Request, daemonO
 }
 
 func (s *server) mutateRunReportPrepared(w http.ResponseWriter, r *http.Request, daemonOnly bool, prepare func(*runReportWrite) error, run func(*runReportWrite) (any, error)) {
-	if !core.DecodedWriteSchema(r) {
-		s.UnderDecodedWriteSchema(w, r, func(w http.ResponseWriter, r *http.Request) {
-			s.mutateRunReportPrepared(w, r, daemonOnly, prepare, run)
-		})
+	if s.AnsweredUnderWriteSchema(w, r, func(w http.ResponseWriter, r *http.Request) {
+		s.mutateRunReportPrepared(w, r, daemonOnly, prepare, run)
+	}) {
 		return
 	}
 	writer, err := s.RequestWriter(r, nil)
