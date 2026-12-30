@@ -40,6 +40,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/issuelistseed"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -3857,7 +3858,7 @@ func TestEveryV2IssueListReadAnswersTheComponentsReasonTree(t *testing.T) {
 		t.Helper()
 		request := apitest.NewDispatchRequest(t, http.MethodGet, target, nil, "alice")
 		if trees {
-			request.Header.Set(core.DisplayTreesHeaderForTest, "1")
+			request.Header.Set(texttrees.Header, "1")
 		}
 		response := httptest.NewRecorder()
 		apitest.UnderTheSharedWait(t, "GET "+target, handler).ServeHTTP(response, request)

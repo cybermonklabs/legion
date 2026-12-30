@@ -555,7 +555,6 @@ func TestACommandReachesAnOriginThroughTheAirlocksTLSPort(t *testing.T) {
 		return s.runIsolated(t, binary, keyDir, "", parent, words...)
 	}
 	direct := func(p *tlsAirlockStandIn) []string { return []string{tlsURLVar + "=" + p.url()} }
-	wantAuth := "Basic " + base64.StdEncoding.EncodeToString([]byte("agent-secrets:"+capturePlaceholder(1)))
 	for _, c := range clients {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
@@ -564,14 +563,21 @@ func TestACommandReachesAnOriginThroughTheAirlocksTLSPort(t *testing.T) {
 			}
 			t.Run("reaches the origin through the TLS port", func(t *testing.T) {
 				p := newTLSAirlockStandIn(t, release, release, origin)
-				stdout, stderr, exit := run(t, direct(p), "", c.words, keptCurlrc)
+				stdout, stderr, exit := run(t, append(direct(p), "OMP_SESSION_ID=fixture-omp-session"), "", c.words, keptCurlrc)
 				seen := p.take(t)
-				if !slices.Equal(seen.connects, []string{"CONNECT " + origin + ":443"}) || !slices.Equal(seen.auths, []string{wantAuth}) {
-					t.Errorf("the TLS port was asked for %q with %d credentials (exit %d, stderr %q), want one CONNECT %s:443 with the release's proxy password", seen.connects, len(seen.auths), exit, stderr, origin)
+				if !slices.Equal(seen.connects, []string{"CONNECT " + origin + ":443"}) || len(seen.auths) != 1 {
+					t.Fatalf("the TLS port was asked for %q with %d credentials (exit %d, stderr %q), want one authenticated CONNECT", seen.connects, len(seen.auths), exit, stderr)
 				}
-				if len(seen.calls) == 0 || !strings.HasPrefix(seen.calls[0], "GET /") {
-					t.Errorf("the origin took the calls %q (exit %d, stderr %q), want a GET", seen.calls, exit, stderr)
+				encoded, basic := strings.CutPrefix(seen.auths[0], "Basic ")
+				credential, err := base64.StdEncoding.DecodeString(encoded)
+				user, password, paired := strings.Cut(string(credential), ":")
+				if !basic || err != nil || !paired || password != capturePlaceholder(1) {
+					t.Fatal("the CONNECT did not carry the grant's proxy password")
 				}
+				if len(seen.calls) != 1 || !strings.HasPrefix(seen.calls[0], "GET /") {
+					t.Errorf("the origin took the calls %q (exit %d, stderr %q), want exactly one GET", seen.calls, exit, stderr)
+				}
+				requireAirlockCaller(t, user, "fixture-omp-session")
 				if c.program != "git" && (exit != 0 || !strings.Contains(stdout, "reached-origin\n")) {
 					t.Errorf("exit %d, stdout %q, stderr %q; want the origin's answer", exit, stdout, stderr)
 				}

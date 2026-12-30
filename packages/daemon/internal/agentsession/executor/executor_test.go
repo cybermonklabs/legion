@@ -689,33 +689,51 @@ func TestTheResultSaysHowTheCallEnded(t *testing.T) {
 	t.Run("a deadline", func(t *testing.T) {
 		t.Parallel()
 		r := newRig(t)
-		run := r.command("slow", shellArgs{Command: `echo $$ > pid; sleep 30 & wait`})
-		run.Deadline = 300 * time.Millisecond
+		run := r.command("slow", shellArgs{Command: `sleep 30 & wait`})
+		run.Deadline = 2 * time.Second
 		if err := r.e.Run(testwait.Context(t), run); err != nil {
 			t.Fatal(err)
 		}
-		pgid, _ := r.pidIn("pid")
+		started, ok := r.log.started(t, r.sid, "slow")
+		if !ok {
+			t.Fatal("no tool_started for the call")
+		}
 		res := r.result("slow")
-		if res.Status != event.StatusTimeout || !toolwrap.GroupGone(pgid) {
-			t.Fatalf("result %+v, group gone %v; want timeout with the whole group gone", res, toolwrap.GroupGone(pgid))
+		if res.Status != event.StatusTimeout || !toolwrap.GroupGone(started.PGID) {
+			t.Fatalf("result %+v, group gone %v; want timeout with the whole group gone", res, toolwrap.GroupGone(started.PGID))
 		}
 	})
 	t.Run("a deadline after toolwrap died", func(t *testing.T) {
 		t.Parallel()
 		r := newRig(t)
-		run := r.command("orphan", shellArgs{Command: `echo $$ > pid; sleep 30 & wait`})
-		run.Deadline = 2 * time.Second
+		run := r.command("orphan", shellArgs{Command: treeScript})
+		run.Deadline = time.Hour
+		earliest := time.Now().Add(run.Deadline)
 		if err := r.e.Run(testwait.Context(t), run); err != nil {
 			t.Fatal(err)
 		}
-		pgid, _ := r.pidIn("pid")
-		if err := syscall.Kill(r.record("orphan").Supervisor, syscall.SIGKILL); err != nil {
+		latest := time.Now().Add(run.Deadline)
+		rec := r.record("orphan")
+		r.stopRunningToolAtCleanup(rec)
+		if rec.PGID <= 1 || rec.PGID != rec.PID || !toolwrap.Alive(rec.PID, rec.Start) {
+			t.Fatalf("the running call's record is %+v, want one of a live tool that leads its process group", rec)
+		}
+		t.Cleanup(func() { _ = syscall.Kill(-rec.PGID, syscall.SIGKILL) })
+		if rec.DeadlineAt.Before(earliest) || rec.DeadlineAt.After(latest) {
+			t.Fatalf("the running call's record holds the deadline %s, want one from %s to %s", rec.DeadlineAt, earliest, latest)
+		}
+		grandchild, start := r.pidIn("grandchild.pid")
+		if err := syscall.Kill(rec.Supervisor, syscall.SIGKILL); err != nil {
 			t.Fatal(err)
 		}
-		t.Cleanup(func() { _ = syscall.Kill(-pgid, syscall.SIGKILL) })
+		rec.DeadlineAt = time.Now()
+		if err := toolwrap.WriteRecord(recordPath(r.dir, r.sid, "orphan"), rec); err != nil {
+			t.Fatal(err)
+		}
 		res := r.result("orphan")
-		if res.Status != event.StatusTimeout || !toolwrap.GroupGone(pgid) {
-			t.Fatalf("result %+v, group gone %v; want timeout with the whole group gone, toolwrap or not", res, toolwrap.GroupGone(pgid))
+		if res.Status != event.StatusTimeout || !toolwrap.GroupGone(rec.PGID) || toolwrap.Alive(grandchild, start) {
+			t.Fatalf("result %+v, group gone %v, grandchild alive %v; want timeout with the whole group gone, toolwrap or not",
+				res, toolwrap.GroupGone(rec.PGID), toolwrap.Alive(grandchild, start))
 		}
 	})
 	t.Run("the session's environment only", func(t *testing.T) {
