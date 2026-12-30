@@ -267,8 +267,8 @@ type pauseEnvoy struct {
 }
 
 type pauseEnvoyPublish struct {
-	topic, message string
-	at             time.Time
+	topic, message, payload string
+	at                      time.Time
 }
 
 func newPauseEnvoy(t *testing.T, clock *waveClock) *pauseEnvoy {
@@ -287,6 +287,7 @@ func (e *pauseEnvoy) serve(w http.ResponseWriter, r *http.Request) {
 		var body struct {
 			Topic   string `json:"topic"`
 			Message string `json:"message"`
+			Payload string `json:"payload"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 			w.WriteHeader(http.StatusBadRequest)
@@ -304,7 +305,7 @@ func (e *pauseEnvoy) serve(w http.ResponseWriter, r *http.Request) {
 			_, _ = fmt.Fprintf(w, `{"error":"the role's holder is not live","reason":"holder_lapsed","holder":"a-stopped-session","holder_state":%q}`, state)
 			return
 		}
-		e.sent = append(e.sent, pauseEnvoyPublish{topic: body.Topic, message: body.Message, at: e.clock.Now()})
+		e.sent = append(e.sent, pauseEnvoyPublish{topic: body.Topic, message: body.Message, payload: body.Payload, at: e.clock.Now()})
 		_, _ = io.WriteString(w, `{}`)
 	case r.Method == http.MethodDelete && strings.HasPrefix(r.URL.Path, "/v1/sessions/"):
 		_, _ = io.WriteString(w, `{"deleted":true}`)
@@ -336,6 +337,18 @@ func (e *pauseEnvoy) publishedTo(token claim.Token) []pauseEnvoyPublish {
 		}
 	}
 	return to
+}
+
+func (e *pauseEnvoy) payloadsOn(topic string) []string {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	var payloads []string
+	for _, sent := range e.sent {
+		if sent.topic == topic {
+			payloads = append(payloads, sent.payload)
+		}
+	}
+	return payloads
 }
 
 type pauseDaemonRig struct {
