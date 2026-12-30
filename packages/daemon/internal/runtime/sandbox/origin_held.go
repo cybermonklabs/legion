@@ -33,6 +33,9 @@ func (r *Runtime) leaveOutOriginHeld(ctx context.Context, issue string, mergedHe
 	if len(tips) == 0 {
 		return work
 	}
+	if work.MergedHeads != nil {
+		mergedHeads = work.MergedHeads
+	}
 	heads := slices.Clone(workspace.MatchingMergedHeads(mergedHeads, work.Head))
 	var held []string
 	for {
@@ -110,14 +113,13 @@ var (
 
 type requestHeads struct {
 	sent     []string
-	first    bool
-	narrowed bool
+	mayRetry bool
 }
 
 func firstWorkspaceRead(mergedHeads []string, read func(heads *requestHeads) (runtime.WorkspaceWork, error)) (runtime.WorkspaceWork, error) {
-	heads := &requestHeads{sent: mergedHeads, first: true}
+	heads := &requestHeads{sent: mergedHeads, mayRetry: true}
 	work, err := read(heads)
-	if err == nil && heads.narrowed {
+	if err == nil && !heads.mayRetry {
 		work.MergedHeads = heads.sent
 	}
 	return work, err
@@ -126,10 +128,10 @@ func firstWorkspaceRead(mergedHeads []string, read func(heads *requestHeads) (ru
 func retryMergedHeadWidth[Work any](r *Runtime, heads *requestHeads, frames readFrames, reader []any, read func(sent []string) (Work, error)) (Work, error) {
 	work, err := read(heads.sent)
 	refusal := mergedHeadWidthRefusal(err, frames, heads.sent)
-	if !heads.first || refusal == "" {
+	if !heads.mayRetry || refusal == "" {
 		return work, err
 	}
-	heads.sent, heads.narrowed = withoutSHA256Heads(heads.sent), true
+	heads.sent, heads.mayRetry = withoutSHA256Heads(heads.sent), false
 	work, err = read(heads.sent)
 	r.log.Info("sandbox runtime: retried an older reader's merged-head width refusal", append(reader,
 		"read", frames.request, "refusal", refusal, "retryMergedHeads", heads.sent, "retryWork", work, "retryError", err)...)

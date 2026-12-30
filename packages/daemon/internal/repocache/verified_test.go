@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -1134,6 +1135,7 @@ func TestARecordReadBackNamesTheHashSizeOfAFormat(t *testing.T) {
 		want        bool
 	}{
 		{20, 40, true}, {32, 64, true}, {20, 64, false}, {32, 40, false},
+		{20 + math.MinInt, 40, false}, {32 + math.MinInt, 64, false},
 		{0, 0, false}, {19, 38, false}, {21, 42, false}, {31, 62, false}, {33, 66, false},
 	} {
 		t.Run(fmt.Sprintf("%d-bytes-%d-digits", tc.size, tc.width), func(t *testing.T) {

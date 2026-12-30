@@ -159,7 +159,7 @@ func (r *StreamReport) fromCache(ctx context.Context, run Runner, stream CacheSt
 	if err == nil {
 		r.VouchedHistory, r.VouchMissed, err = verifyCache(ctx, run, stream.Clock, stream.Steps, gitDir, verifying.Add(stream.bound()), "cache stream's", stream.bound(), true, vouched)
 		if r.VouchMissed != "" {
-			r.VouchMissed = scrubToken(vouched, stream.Token) + " vouched for, the clone holds " + r.VouchMissed
+			r.VouchMissed = scrubToken(vouched+" vouched for, the clone holds "+r.VouchMissed, stream.Token)
 		}
 	}
 	if err != nil {

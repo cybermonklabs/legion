@@ -1075,7 +1075,7 @@ func (r *Runtime) ReadUnpushed(ctx context.Context, read runtime.UnpushedRead, t
 	if held.Role == claim.RoleReviewer {
 		return runtime.UnpushedWork{}, fmt.Errorf("read %s's workspace for unpushed work: a reviewer an earlier own-clone deployment started may still work in its private clone of the issue, not the issue workspace", read.Issue)
 	}
-	work, err := retryMergedHeadWidth(r, &requestHeads{sent: read.MergedHeads, first: true}, readUnpushedFrames,
+	work, err := retryMergedHeadWidth(r, &requestHeads{sent: read.MergedHeads, mayRetry: true}, readUnpushedFrames,
 		[]any{"issue", read.Issue, "claim", token, "pod", held.Locator.Sandbox.PodUID},
 		func(sent []string) (runtime.UnpushedWork, error) {
 			read.MergedHeads = sent

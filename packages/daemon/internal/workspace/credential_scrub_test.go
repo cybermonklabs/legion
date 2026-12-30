@@ -127,13 +127,10 @@ func TestARunUnderTheProvisioningCredentialReturnsItsTokenScrubbed(t *testing.T)
 			t.Errorf("ensureRepoClone = %v, want the listing refused with both forms of the credential scrubbed", err)
 		}
 	})
-	for _, tc := range []struct{ name, listed, refused string }{
-		{"an id that is no commit id", token + " " + basicCredential(token) + "\tHEAD\n",
-			`read GitHub's default branch of acme/widgets: git ls-remote listed HEAD at "*** ***", which is no whole commit id`},
-		{"a HEAD outside the branches", "ref: refs/" + token + "/" + basicCredential(token) + "\tHEAD\n",
-			`GitHub's HEAD of acme/widgets names "refs/***/***", not a branch`},
-		{"a HEAD at a branch it does not list", "ref: refs/heads/" + token + "/" + basicCredential(token) + "\tHEAD\n",
-			`GitHub's HEAD of acme/widgets names "refs/heads/***/***", not a branch`},
+	for _, tc := range []struct{ name, listed string }{
+		{"an id that is no commit id", token + " " + basicCredential(token) + "\tHEAD\n"},
+		{"a HEAD outside the branches", "ref: refs/" + token + "/" + basicCredential(token) + "\tHEAD\n"},
+		{"a HEAD at a branch it does not list", "ref: refs/heads/" + token + "/" + basicCredential(token) + "\tHEAD\n"},
 	} {
 		t.Run("a listing of GitHub, refused for "+tc.name, func(t *testing.T) {
 			source, err := newProvisioningCredential(t.TempDir(), token)
@@ -144,8 +141,9 @@ func TestARunUnderTheProvisioningCredentialReturnsItsTokenScrubbed(t *testing.T)
 			req := fetchRequest(t)
 			run := echoesTheToken{word: "fetch", token: token, listed: tc.listed}
 			_, err = issuePodDefaults(t.Context(), run, req, t.TempDir(), "main", newFetchCredential(source, staticToken(token)), req.Clock.Now().Add(req.bound()))
-			if err == nil || err.Error() != tc.refused {
-				t.Errorf("issuePodDefaults = %v, want %s", err, tc.refused)
+			said := fmt.Sprint(err)
+			if strings.Contains(said, token) || strings.Contains(said, basicCredential(token)) || !strings.Contains(said, "***") {
+				t.Errorf("issuePodDefaults = %s, want the listing refused with both forms of the credential scrubbed", said)
 			}
 		})
 	}

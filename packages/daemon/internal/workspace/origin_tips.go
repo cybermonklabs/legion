@@ -51,11 +51,11 @@ func NewOriginTips(start procgroup.Starter, origin GitOrigin, ca []byte, token f
 		url := origin.URL(repository)
 		refs, err := lsRefs(ctx, client, url, secret)
 		if err != nil {
-			return nil, fmt.Errorf("read origin's refs of %s: %s", repository, remote{token: secret}.scrub(err.Error()))
+			return nil, fmt.Errorf("read origin's refs of %s: %s", repository, scrubToken(err.Error(), secret))
 		}
 		if refs.hasNotes {
 			if err := readOriginNotes(ctx, start, url, secret, ca, refs.format, refs.tips); err != nil {
-				return refs.tips, fmt.Errorf("read origin's notes of %s: %s", repository, remote{token: secret}.scrub(err.Error()))
+				return refs.tips, fmt.Errorf("read origin's notes of %s: %s", repository, scrubToken(err.Error(), secret))
 			}
 		}
 		return refs.tips, nil
@@ -233,7 +233,7 @@ func lsRefsAnswer(answer io.Reader, format string) (originRefs, error) {
 			return originRefs{}, fmt.Errorf("origin answered an error: %s", strings.TrimSpace(message))
 		}
 		fields := strings.Fields(line)
-		if len(fields) < 2 || !commitid.Valid(fields[0]) {
+		if len(fields) < 2 || commitid.FormatName(fields[0]) != format {
 			return originRefs{}, fmt.Errorf("origin answered %q, which is not a ref", line)
 		}
 		isNote := strings.HasPrefix(fields[1], "refs/notes/")
@@ -244,7 +244,7 @@ func lsRefsAnswer(answer io.Reader, format string) (originRefs, error) {
 		refs.tips[strings.Clone(fields[0])] = true
 		for _, attribute := range fields[2:] {
 			if peeled, ok := strings.CutPrefix(attribute, "peeled:"); ok {
-				if !commitid.Valid(peeled) {
+				if commitid.FormatName(peeled) != format {
 					return originRefs{}, fmt.Errorf("origin answered %q, whose peeled tag is not an object id", line)
 				}
 				refs.tips[strings.Clone(peeled)] = true

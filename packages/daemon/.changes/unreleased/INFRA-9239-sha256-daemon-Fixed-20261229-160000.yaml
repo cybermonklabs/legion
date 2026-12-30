@@ -7,7 +7,7 @@ body: |-
   import outside core.
 
   A virtual workspace on a SHA-256 origin falls back to an ordinary checkout before fetching virtual
-  history or calling vwsd. A tmux clone reads the origin's HEAD first and lists all refs only if
+  history or mounting the workspace. A tmux clone reads the origin's HEAD first and lists all refs only if
   HEAD names no object format, under the shared clone credentials, scrubbing and deadline. It
   names `--object-hash` for non-SHA-1 repositories and keeps the plain clone command for SHA-1 and
   empty origins. Repository cache refreshes succeed when an origin switches object format,

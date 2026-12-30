@@ -576,7 +576,7 @@ type readingConn struct {
 func (c *readingConn) WorkspaceWork(_ context.Context, _ string, _ time.Duration, mergedHeads []string) (runtime.WorkspaceWork, error) {
 	c.mu.Lock()
 	c.heads = append(c.heads, slices.Clone(mergedHeads))
-	fails := c.again != nil && len(c.heads) > 1
+	fails := c.again != nil && len(mergedHeads) != 0
 	c.mu.Unlock()
 	if fails {
 		return runtime.WorkspaceWork{}, c.again
@@ -633,6 +633,7 @@ func TestAnOlderLaunchersWholeAnswerOfCommitsOriginHoldsReadsAsNoWork(t *testing
 	published, other, unpushed, head := strings.Repeat("ab", 32), strings.Repeat("12", 32), strings.Repeat("cd", 32), strings.Repeat("ef", 32)
 	for _, tc := range []struct {
 		name    string
+		merged  []string
 		work    []string
 		count   int
 		changed bool
@@ -641,6 +642,7 @@ func TestAnOlderLaunchersWholeAnswerOfCommitsOriginHoldsReadsAsNoWork(t *testing
 		clean   bool
 	}{
 		{name: "every commit an origin tip", work: []string{published, other}, count: 2, clean: true},
+		{name: "the merged head that the retry left out, an origin tip", merged: []string{published}, work: []string{published}, count: 1, clean: true},
 		{name: "control: one commit origin lacks", work: []string{published, unpushed}, count: 2},
 		{name: "control: a changed working copy", work: []string{published}, count: 1, changed: true},
 		{name: "control: a list cut short of its count", work: []string{published}, count: 2},
@@ -671,7 +673,7 @@ func TestAnOlderLaunchersWholeAnswerOfCommitsOriginHoldsReadsAsNoWork(t *testing
 				var work runtime.WorkspaceWork
 				var err error
 				if reader == "launcher" {
-					work, err = g.r.PodWorkspaceWork(g.ctx, testTree, nil)
+					work, err = g.r.PodWorkspaceWork(g.ctx, testTree, tc.merged)
 				} else {
 					recordClaims(t, g, loc)
 					shim := &readingConn{Conn: fake.NewConn(), again: framedRefusal{shimwire.TypeWorkspaceWorkResult, refusal},
@@ -682,7 +684,7 @@ func TestAnOlderLaunchersWholeAnswerOfCommitsOriginHoldsReadsAsNoWork(t *testing
 						shim.again = framedRefusal{shimwire.TypeWorkspaceWorkResult, "jj answered " + strconv.Quote(unpushed) + " for a side head, not a commit id"}
 					}
 					g.conns.Register(workerToken, shim)
-					work, err = g.r.WorkspaceWork(g.ctx, testTree, workerToken, nil)
+					work, err = g.r.WorkspaceWork(g.ctx, testTree, workerToken, tc.merged)
 				}
 				if err != nil {
 					t.Fatalf("the read through the older reader: %v", err)

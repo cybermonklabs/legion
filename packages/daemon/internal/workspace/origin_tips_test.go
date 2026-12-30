@@ -107,6 +107,12 @@ func TestOriginTipsNotAnsweredInFullAreAnError(t *testing.T) {
 			return answered(http.StatusOK, pktLine("# service=git-upload-pack\n")+"0000")
 		}, says: "not a ref"},
 		{name: "an ERR line", origin: func() (GitOrigin, []byte) { return answered(http.StatusOK, pktLine("ERR no access\n")) }, says: "no access"},
+		{name: "a branch in another object format", origin: func() (GitOrigin, []byte) {
+			return answered(http.StatusOK, pktLine(strings.Repeat("a", 64)+" refs/heads/main\n")+"0000")
+		}, says: "not a ref"},
+		{name: "a peeled tag in another object format", origin: func() (GitOrigin, []byte) {
+			return answered(http.StatusOK, pktLine(strings.Repeat("a", 40)+" refs/tags/v1 peeled:"+strings.Repeat("b", 64)+"\n")+"0000")
+		}, says: "peeled tag is not an object id"},
 		{name: "an answer cut before its flush", origin: func() (GitOrigin, []byte) {
 			return answered(http.StatusOK, pktLine(strings.Repeat("a", 40)+" refs/heads/main\n"))
 		}, says: "flush"},
