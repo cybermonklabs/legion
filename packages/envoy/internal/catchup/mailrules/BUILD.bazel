@@ -86,6 +86,7 @@ go_test(
         "refusal_finish_test.go",
         "refusal_test.go",
         "replay_page_test.go",
+        "report_counts_test.go",
         "report_list_test.go",
         "report_test.go",
         "split_chain_test.go",

@@ -32,6 +32,7 @@ type sessionCalls interface {
 	Receipt(ctx context.Context, conn *nats.Conn, caller calls.Caller, request native.SessionReceiptRequest) (native.SessionPlaces, error)
 	Refuse(ctx context.Context, conn *nats.Conn, caller calls.Caller, request native.SessionRefuseRequest) (native.SessionRefuseResult, error)
 	MailStands(ctx context.Context, conn *nats.Conn, session string) (native.HeartbeatMail, error)
+	OldestOwed(ctx context.Context, conn *nats.Conn, session string, programs []map[string]uint64) (*calls.Owed, error)
 }
 
 type servedCall struct {

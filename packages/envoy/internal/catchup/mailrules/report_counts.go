@@ -29,11 +29,33 @@ type WaitingCount struct {
 
 // ReportWaiting counts row numbers, not the difference between sparse sequence numbers.
 func ReportWaiting(f WaitingFacts) WaitingCount {
+	numbers, whole, known := waiting(f)
+	return WaitingCount{Known: known, Count: len(numbers), IsLeast: known && !whole}
+}
+
+// FirstWaiting is the lowest number that waits above a number that a host has. Where the row does not reach down to it,
+// it is the lowest one that the row lists, so its copy is younger than the one that has waited longest.
+func FirstWaiting(f WaitingFacts, above uint64) (seq uint64, found bool) {
+	numbers, _, _ := waiting(f)
+	at, _ := slices.BinarySearch(numbers, above+1)
+	if at == len(numbers) {
+		return 0, false
+	}
+	return numbers[at], true
+}
+
+// HeldByProgram counts what a program has and has not confirmed, by the highest number that it has.
+func HeldByProgram(f WaitingFacts, highest uint64) WaitingCount {
+	numbers, whole, known := waiting(f)
+	held, _ := slices.BinarySearch(numbers, highest+1)
+	return WaitingCount{Known: known, Count: held, IsLeast: known && !whole && highest > f.Place}
+}
+
+func waiting(f WaitingFacts) (numbers []uint64, whole, known bool) {
 	if !f.Known || !f.MailboxCurrent || f.PlaceWrong {
-		return WaitingCount{}
+		return nil, false, false
 	}
 	hint := MissingAfter(f.Index, f.Place)
-	out := WaitingCount{Known: true, IsLeast: !hint.Complete}
 	for _, seq := range hint.Numbers {
 		if seq < f.StoreFirst || slices.Contains(f.Refused, seq) {
 			continue
@@ -46,10 +68,10 @@ func ReportWaiting(f WaitingFacts) WaitingCount {
 			}
 		}
 		if !noted {
-			out.Count++
+			numbers = append(numbers, seq)
 		}
 	}
-	return out
+	return numbers, hint.Complete, true
 }
 
 // SetPlaceFacts contains independent evidence, read after the record, for a wrong place.

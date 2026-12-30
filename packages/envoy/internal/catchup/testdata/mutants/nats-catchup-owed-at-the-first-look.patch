@@ -1,0 +1,17 @@
+# nats-catchup-owed-at-the-first-look: a copy counts at the first look that finds it, so an agent that comes back to old mail and takes it within seconds raises the alarm.
+# package: ./internal/catchup/
+# must fail: TestAnOwedCopyCountsAtTheSecondLook
+--- a/packages/envoy/internal/catchup/owed.go
++++ b/packages/envoy/internal/catchup/owed.go
+@@ -149,10 +149,7 @@
+ 		delete(o.sessions, sid)
+ 		return false
+ 	}
+-	at.age = 0
+-	if behind, seen := at.behind[found.Mailbox]; seen && behind == found.Behind {
+-		at.age = now.Sub(found.StoredAt)
+-	}
++	at.age = now.Sub(found.StoredAt)
+ 	at.behind, at.at = map[string]uint64{found.Mailbox: found.Behind}, now
+ 	if at.age <= owedTooLong || now.Sub(o.said[sid]) < sayOwedEvery {
+ 		return false

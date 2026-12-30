@@ -1,0 +1,14 @@
+# nats-catchup-counts-what-the-host-holds: a look leaves out what the programs have said that their hosts have, so a copy that an agent works on for 20 minutes counts as one that waits.
+# package: ./internal/catchup/
+# must fail: TestTheOldestOwedCopy
+--- a/packages/envoy/internal/catchup/owed.go
++++ b/packages/envoy/internal/catchup/owed.go
+@@ -98,7 +98,7 @@
+ 	if named != mailboxID {
+ 		return nil
+ 	}
+-	return atHost
++	return nil
+ }
+ 
+ func (o *owed) hears(sid string, request *native.HeartbeatMailRequest, mail native.HeartbeatMail, now time.Time) *owedLook {

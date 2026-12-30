@@ -55,11 +55,14 @@ func (h *hub) feed(t *testing.T, session string) *fed {
 
 func (f *fed) gets(t *testing.T, text string) (native.SessionPlace, string) {
 	t.Helper()
-	subject := contracts.LegacyAgentSubject(f.session)
+	return f.getsOn(t, contracts.LegacyAgentSubject(f.session), text, time.Now())
+}
+
+func (f *fed) getsOn(t *testing.T, subject, text string, now time.Time) (native.SessionPlace, string) {
+	t.Helper()
 	envelope := fmt.Sprintf(`{"event_id":"event-1","source":"agent","source_event_id":"s-1","topic":%q,"dedupe_key":"key-1","issued_at":1798387100000,"payload_summary":"a summary","payload":%q,"trace_id":"trace-1","sender":{"session_id":"ses_sender","title":""}}`, subject, text)
 	logged, err := f.h.js.Publish(testnats.Context(t), subject, []byte(envelope))
 	require.NoError(t, err)
-	now := time.Now()
 	body, err := native.CopyBody{
 		FirstAt: uint64(now.UnixMilli()), PublicationDigest: strings.Repeat("b", 64), Publisher: native.CopyPublisherAgent,
 		MentionDedupeKeys: map[string]string{}, OriginSubject: subject, Body: envelope,

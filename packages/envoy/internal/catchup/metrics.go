@@ -69,6 +69,7 @@ func newSeries(s *Service) series {
 	s.registry.NewGaugeFunc("envoy_catchup_writes_under_way", "Writes of presences that the store has not confirmed yet.", func() int64 { return int64(len(s.places)) })
 	s.registry.NewFloatGaugeFunc("envoy_catchup_own_record_timestamp_seconds", "When the read service's record of itself was last stored, as this replica read or wrote it, and 0 until it has done either.", s.timestamp(&s.recordedAt))
 	s.registry.NewFloatGaugeFunc("envoy_catchup_own_record_since_timestamp_seconds", "From when presences are written without a break, as the read service's record of itself said when this replica last read it. 0 where it read none.", s.timestamp(&s.recordsSince))
+	s.registry.NewFloatGaugeFunc("envoy_catchup_oldest_owed_seconds", "How long the oldest copy had waited, at this replica's last look, that a session is owed whose host could take it. A copy counts from the second look at it on. 0 where none waits.", func() float64 { return s.owed.oldest(s.clock.Now()).Seconds() })
 	duty := metrics.Label{Name: "duty", Values: []string{dutyRenewal, dutyLists}}
 	return series{
 		heartbeats: s.registry.NewFixedCounter("envoy_catchup_heartbeats_total", "Heartbeats by what became of them.", metrics.Label{Name: "outcome", Values: []string{

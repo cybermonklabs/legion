@@ -245,6 +245,7 @@ It finds no break itself. It writes when the last record was stored, and the rea
 | `envoy_catchup_duty_last_run_timestamp_seconds` | When this replica last ended a run of the `duty`; 0 where it never did |
 | `envoy_catchup_lists_uncompared` | Sessions whose list the replica could not compare with the log yet, although it has tried all lists; 0 while it does not hold the duty `lists` |
 | `envoy_catchup_lists_total` | Lists that the replica wrote or compared by itself, by `what`: `renewed`, `repaired`, `taken_over`, `compared` |
+| `envoy_catchup_oldest_owed_seconds` | [How long the oldest copy has waited](#mail-that-waits) that a session is owed whose host could take it; the highest value of the sessions whose heartbeats this replica hears, and 0 where none waits |
 
 The cases are:
 
@@ -265,6 +266,20 @@ The cases are:
 | `server_not_asked` | The leader has no readable copy, and a server that can have one gives no answer. The mail waits for at most 10 minutes |
 | `newest_not_there` | Fan-out names a newest copy that the mailboxes do not have |
 | `place_wrong` | The place in a record lies above each copy of its mailbox |
+
+### Mail that waits
+
+After it has answered a heartbeat with `mail`, a replica looks at what the session is owed, and no heartbeat waits for that.
+The first heartbeat that shows mail which its program does not have reads nothing: the replica only notes from where on it waits.
+Each later look comes at least 60 seconds after the one before. It reads the presences of the session, what the session has handled, and the oldest copy that no program of it has.
+That copy counts only if the look before found the same one: an agent that comes back to old mail gets it within seconds, and one that works through a long list has another oldest copy at each look.
+
+- A copy that one program of the session has is not owed. A program counts for 300 seconds after its last heartbeat.
+- A session does not count while each of its programs has 16 copies that it has not confirmed, since a library gives its host no more at one time. A program that has some and is more than 256 copies behind counts as one with 16.
+- The mail of a session that this one replaced counts as its own.
+- The value is the copy's age at the last look, and it does not grow between two looks: another replica may have heard since that the copy is handled.
+- A look that fails leaves the value as it is. A session whose heartbeats this replica has not heard for 5 minutes no longer counts.
+- At most 16 looks run at one time. A session that finds no place has its look at the next heartbeat.
 
 ### Outcomes of the calls
 
@@ -293,14 +308,15 @@ The [alert rules](../../alerts/README.md) with the owner `catchup` read these se
 `envoy_catchup_away` fires when no replica has seen an own record of the last 90 seconds, or none serves its series while the Deployment is meant to run.
 `envoy_catchup_lists_uncompared` fires when `envoy_catchup_lists_uncompared` stands above 0 for ten minutes: the lists of that many sessions could not be compared with the log, and these sessions can hear `unavailable` for each call until they are.
 `envoy_catchup_replaced_unread` fires when heartbeats have called the mail unknown for ten minutes since a replaced session cannot be read.
+`envoy_catchup_mail_waits` fires when `envoy_catchup_oldest_owed_seconds` is above 900: a message has waited for more than 15 minutes for a session whose host could take it.
 `envoy_catchup_heartbeats_refused` fires when more than 5 percent of at least 20 heartbeats in 5 minutes were refused or not written, or the server refused their answer.
 
 All logs are JSON on standard error.
 The program writes `catch-up started` and `catch-up stopped`.
 It writes `catch-up refuses a heartbeat` for a wrong request, `catch-up does not write its own record` with the reason, once for each reason, `catch-up cannot renew its logins` with the reason, once until a renewal succeeds, one line where the server refuses its answers, and one for each connection that tries a subscription of its own and is refused it.
-It writes `catch-up refuses a call` for a wrong request, `catch-up cannot go by the rights that a call states`, `catch-up has made an answer of no valid form`, `catch-up does not know when its answering connection ends`, `catch-up has found what an operator has to know` with the `case`, and one line each time that it takes or loses a duty. No line names a topic, a text or a header.
+It writes `catch-up refuses a call` for a wrong request, `catch-up cannot go by the rights that a call states`, `catch-up has made an answer of no valid form`, `catch-up does not know when its answering connection ends`, `catch-up has found what an operator has to know` with the `case`, `a session's mail waits although its host could take it` once in 10 minutes for each session whose copy is older than 15 minutes, `catch-up could not see for how long a session's mail has waited` with the reason, and one line each time that it takes or loses a duty. No line names a topic, a text or a header.
 One lasting state can bring a line with every call and every heartbeat.
-So each replica writes these at most once a minute, with the number that had no line since in `left_out`: the line with the `case`, once for each case, the ones on a wrong call, on the stated rights, on a wrong answer and on the end of the connection, `catch-up cannot tell who holds a duty`, which comes only when that begins, and `could not take calls as fast as they came` and `could not take heartbeats as fast as they came`.
+So each replica writes these at most once a minute, with the number that had no line since in `left_out`: the line with the `case`, once for each case, the ones on a wrong call, on the stated rights, on a wrong answer, on the end of the connection and on a look that failed, `catch-up cannot tell who holds a duty`, which comes only when that begins, and `could not take calls as fast as they came` and `could not take heartbeats as fast as they came`.
 The metrics count every finding and every message that was dropped.
 
 ## Start and stop

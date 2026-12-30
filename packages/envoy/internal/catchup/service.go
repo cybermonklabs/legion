@@ -83,6 +83,7 @@ type Service struct {
 	calls      sessionCalls
 	served     []servedCall
 	mailPlaces chan struct{}
+	owed       *owed
 	keeper     *lists.Keeper
 	wanted     *duties.Wanted
 	keepDuty   func(ctx context.Context, settings duties.Settings, name string, work duties.Work)
@@ -129,6 +130,7 @@ func newService(settings Values, logger *slog.Logger, c clock.Clock, mayFollow [
 		places:        make(chan struct{}, writesAtOnce),
 		requestPlaces: stores.NewPlaces(),
 		mailPlaces:    make(chan struct{}, mailPartsAtOnce),
+		owed:          newOwed(),
 		wanted:        duties.NewWanted(c),
 		keepDuty:      duties.Keep,
 		askEnd:        askEnd,

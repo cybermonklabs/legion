@@ -55,6 +55,7 @@ type fakeCalls struct {
 	receipt func(caller calls.Caller, request native.SessionReceiptRequest) (native.SessionPlaces, error)
 	refuse  func(caller calls.Caller, request native.SessionRefuseRequest) (native.SessionRefuseResult, error)
 	stands  func(session string) (native.HeartbeatMail, error)
+	owed    func(session string, programs []map[string]uint64) (*calls.Owed, error)
 	asked   atomic.Int64
 }
 
@@ -81,6 +82,10 @@ func (f *fakeCalls) Refuse(_ context.Context, _ *natsgo.Conn, caller calls.Calle
 func (f *fakeCalls) MailStands(_ context.Context, _ *natsgo.Conn, session string) (native.HeartbeatMail, error) {
 	f.asked.Add(1)
 	return f.stands(session)
+}
+
+func (f *fakeCalls) OldestOwed(_ context.Context, _ *natsgo.Conn, session string, programs []map[string]uint64) (*calls.Owed, error) {
+	return f.owed(session, programs)
 }
 
 type waveClock struct{ *clocktest.Fake }

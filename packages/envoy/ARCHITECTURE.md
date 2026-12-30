@@ -65,6 +65,11 @@ The three share one module, which pins their dependency versions, and one image;
   What a replica cannot read it never calls lost; only that reader's answer does.
   No reader stands there yet, so a page that needs it ends before that copy and says when to ask again.
 
+- After a heartbeat's answer has gone out, the replica looks at most once a minute at what the session is owed, for `envoy_catchup_oldest_owed_seconds`.
+  Between two looks it keeps in memory from which number on the mail waits, and nothing else: a replica that starts anew only counts a minute later.
+  A copy counts at the second look that finds it, and its age stands still until the next look, since another replica may have heard that it is handled.
+  A look reads one copy at the leader whatever its age, for its time alone: the mail that waits for the reader of old copies has to show too.
+
 - Two duties of the read service run in one replica at a time, which holds each by a key of its own in `envoy_session_records`.
   It writes the key every 5 seconds and stops its work 8 seconds after the last write that was confirmed; another replica takes the duty once the key has stood still for 10 seconds, so two never work at once.
   `duty.renewal` writes each list again every 6 hours while its session is present or marked as suspended, and once more after the session has gone, since what the log and the records hold ends after 72 hours.

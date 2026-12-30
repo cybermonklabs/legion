@@ -40,7 +40,9 @@ func (s *Service) sendWithMail(p *logins, reply, sid string, request native.Hear
 		return s.send(p, reply, answer)
 	}
 	s.series.heartbeatMail.Inc(counted)
-	return s.publish(p, reply, answer, body)
+	outcome = s.publish(p, reply, answer, body)
+	s.watchOwed(p, sid, request, mail)
+	return outcome
 }
 
 func (s *Service) mailStands(p *logins, sid string, request native.HeartbeatRequest) (mail native.HeartbeatMail, counted string) {

@@ -49,6 +49,18 @@ func (s *Service) Found(c lists.Case, session string) { s.found(c, session) }
 // FillMailParts takes each place of a mail part until release.
 func (s *Service) FillMailParts() (release func()) { return fill(s.mailPlaces) }
 
+// Looks is how many looks at waiting mail are under way.
+func (s *Service) Looks() (looks int) {
+	s.owed.mu.Lock()
+	defer s.owed.mu.Unlock()
+	for _, at := range s.owed.sessions {
+		if at.underWay {
+			looks++
+		}
+	}
+	return looks
+}
+
 // FillCalls takes each place of the calls of verb until release.
 func (s *Service) FillCalls(verb string) (release func()) {
 	return fill(s.served[s.servedAt(verb)].places)
