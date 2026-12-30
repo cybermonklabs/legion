@@ -34,7 +34,8 @@ type Enrollment struct {
 
 	Operator, Service, Subject, Issuer *string
 
-	Projects []string
+	Projects         []string
+	ManagedRecipient bool
 }
 
 type presentedKey struct{}

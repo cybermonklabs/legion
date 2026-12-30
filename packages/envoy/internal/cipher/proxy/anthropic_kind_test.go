@@ -164,7 +164,7 @@ func newAnthropicRig(t *testing.T) *anthropicRig {
 	local := memory.New(secretN.stored(), secretK.stored())
 	federation := &secrets.AnthropicFederation{
 		Accounts:      map[string]string{secretN.name: secretN.account, secretK.name: secretK.account},
-		IdentityToken: (&ciphertoken.GoogleAccounts{Audience: secrets.AnthropicAudience, IAMCredentialsURL: k.iam.Server.URL}).Read,
+		IdentityToken: (&ciphertoken.GoogleAccounts{Audience: secrets.AnthropicAudience, IAMCredentialsURL: k.iam.Server.URL}).ReadWith,
 		TokenURL:      k.exchange.server.URL + "/v1/oauth/token",
 	}
 	k.machine = &requests.Machine{

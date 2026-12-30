@@ -481,8 +481,11 @@ func (c *slackChannelCache) keep(token, channel string, now time.Time) {
 // placeholder goes only where Slack's answer says neither; an answer it cannot read refuses the post
 // too. An answer that named a channel is kept (slackChannelCache). The lookup is bounded by
 // slackLookupTimeout, and nothing it answers holds the token.
-func (s *Server) slackChannelLookup(ctx context.Context, host, token, channel string) string {
+func (s *Server) slackChannelLookup(ctx context.Context, host, token, channel string, verifyHandoff func() error) string {
 	if s.slackChannels.known(token, channel, s.clock.Now()) {
+		return ""
+	}
+	if err := verifyHandoff(); err != nil {
 		return ""
 	}
 	ctx, cancel := context.WithTimeout(ctx, slackLookupTimeout)

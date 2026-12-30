@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -16,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/cipher/proxyrules/proxyrulestest"
 	"github.com/sjawhar/envoy/internal/shellword"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"golang.org/x/sys/unix"
@@ -77,6 +79,81 @@ func newPromptShell(t *testing.T) *promptShell {
 	})
 	s.wait("PROMPT$ ")
 	return s
+}
+
+func TestManagedAirlockCommandKeepsTerminalJobControl(t *testing.T) {
+	t.Parallel()
+	requireForegroundRead(t)
+	const origin = "origin.example.com"
+	const proof = "live-terminal-fixture-proof"
+	authority, err := proxyrulestest.NewAuthority("terminal fixture Airlock")
+	if err != nil {
+		t.Fatal(err)
+	}
+	proxy := newTLSAirlockWithPodProof(t, authority, authority, origin, proof)
+	broker := newCipherStandIn(t)
+	broker.answerReleaseThrough(t, "release-mixed.json", map[string]releaseEntry{
+		"DEMO": {from: "AIRLOCK_DEMO_TOKEN", hosts: []string{origin}},
+	}, proxy.url(), string(authority.CertificatePEM()))
+	broker.requirePodProof(t)
+	tokenFile := filepath.Join(t.TempDir(), "projected-token")
+	if err := os.WriteFile(tokenFile, []byte(proof), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	binary, keyDir := buildAgentSecrets(t), newKeyDir(t)
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	shell := newPromptShell(t)
+	env := append(hostIsolation(t), "AGENT_SECRETS_URL="+broker.URL(), "AGENT_SECRETS_KEY_DIR="+keyDir,
+		tlsURLVar+"="+proxy.url(), "AGENT_SECRETS_MACHINE_IDENTITY=kubernetes", "AGENT_SECRETS_MACHINE_TOKEN_FILE="+tokenFile)
+	const announce = `printf 'WRAPPER_%s=%d\n' PID "$$"; exec "$@"`
+	const child = `printf 'CHILD_%s=%d\n' PID "$$"; IFS= read -r line || exit 1; printf 'READ_%s\n' "$line"; "$@" && exit 37`
+	words := []string{"sh", "-c", announce, "sh", "env"}
+	words = append(words, env...)
+	words = append(words, binary, "DEMO", "--", "sh", "-c", child, "sh", "env", tlsClientURLVar+"=https://"+origin+"/go",
+		self, "-test.run=^TestAirlockTLSGoClientChild$", "-test.count=1")
+	for i, word := range words {
+		words[i] = shellword.Word(word)
+	}
+	shell.reset()
+	shell.send(strings.Join(words, " ") + "\r")
+	pid := func(marker string) int {
+		_, start := shell.waitFrom(shell.from, "\r\n"+marker)
+		_, end := shell.waitFrom(start, "\r\n")
+		shell.from = end
+		pid, err := strconv.Atoi(shell.out.String()[start : end-2])
+		if err != nil {
+			t.Fatal(err)
+		}
+		return pid
+	}
+	shell.pid = pid("WRAPPER_PID=")
+	childPID := pid("CHILD_PID=")
+	group, err := syscall.Getpgid(childPID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	foreground, err := unix.IoctlGetInt(shell.ctlFd, unix.TIOCGPGRP)
+	if err != nil || foreground != group {
+		t.Fatalf("command group %d, terminal foreground group %d (%v)", group, foreground, err)
+	}
+	shell.send("\x1a")
+	shell.next("PROMPT$ ")
+	shell.send("fg\r")
+	shell.waitForeground(group)
+	shell.send("from-terminal\r")
+	shell.next("READ_from-terminal\r\n")
+	shell.next("reached-origin\r\n")
+	shell.next("PROMPT$ ")
+	shell.send("printf 'EXIT_%s=%d\\n' STATUS \"$?\"\r")
+	shell.next("EXIT_STATUS=37\r\n")
+	shell.pid = 0
+	seen := proxy.take(t)
+	if !slices.Equal(seen.podProofs, []string{proof}) || !slices.Equal(seen.calls, []string{"GET /go"}) {
+		t.Fatal("the resumed command did not reach the origin through the managed relay")
+	}
 }
 
 func (s *promptShell) send(text string) {

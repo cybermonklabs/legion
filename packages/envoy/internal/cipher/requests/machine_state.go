@@ -733,6 +733,7 @@ type enrollmentRow struct {
 	// only while that entry names this issuer (credentialProjects). Host is that credential's host.
 	Operator, Service, Subject, Issuer, Host *string
 	RuntimeID, Slot                          string
+	managedRecipient                         bool
 	// SessionID is the Envoy session this enrollment recorded, empty for one that names none.
 	// It is read with the rest of the row, rather than looked up when a decision is logged, so
 	// the grant-log line a committed transaction writes names the session it decided for
@@ -838,6 +839,9 @@ func (m *Machine) serviceOf(e enrollmentRow) string {
 	if e.Subject == nil || e.Service == nil {
 		return ""
 	}
+	if e.engineeringRole() {
+		return podperson.SessionAccount
+	}
 	switch e.Kind {
 	case "pod":
 		service, _ := enroll.PodService(m.ServicesByAccount, m.ServiceEnrollers, *e.Service, *e.Subject)
@@ -850,6 +854,26 @@ func (m *Machine) serviceOf(e enrollmentRow) string {
 		}
 	}
 	return ""
+}
+
+func (e enrollmentRow) engineeringRole() bool {
+	return e.Kind == "pod" && e.Operator == nil && e.managedRecipient && deref(e.Service) == podperson.EngineeringLoginService
+}
+
+func engineeringCheckoutAllowed(set *policy.Set, name string) bool {
+	if name != podperson.EngineeringCheckout || set.Secrets[name].Tier != policy.TierAgent {
+		return false
+	}
+	permissions := profilePermissions(set, name)
+	if permissions["contents"] != "read" {
+		return false
+	}
+	for _, level := range permissions {
+		if level != "read" {
+			return false
+		}
+	}
+	return true
 }
 
 // restrictedOperator reports whether Dispatch calls the person e was made for (its operator, the
@@ -1072,6 +1096,22 @@ func (m *Machine) create(ctx context.Context, principal SessionPrincipal, compac
 	if len(obj.Details) == 0 || obj.Details[0].Type != record.KindAgentSecret {
 		return Request{}, fmt.Errorf("%w: this endpoint accepts only agent_secret authorization_details", record.ErrRequestInvalid)
 	}
+	if enr.engineeringRole() {
+		if narrowing != nil || !slices.Equal(names, []string{podperson.EngineeringCheckout}) {
+			return Request{}, policy.ErrProfileRefused
+		}
+	}
+	if !enr.managedRecipient || enr.engineeringRole() {
+		podToken := AirlockPodToken(ctx)
+		_, legacyUntil, err := m.verifyReleaseRecipient(ctx, enr, podToken)
+		if err != nil {
+			return Request{}, err
+		}
+		ctx = withLegacyOwnerDeadline(ctx, legacyUntil)
+		if podToken != "" && !legacyUntil.IsZero() {
+			ctx = context.WithValue(ctx, releaseMintRecipientKey{}, releaseMintRecipient{enrollment: enr, token: podToken})
+		}
+	}
 	if m.Projects != nil {
 		if err := record.CheckReasonProjects(obj.Reason); err != nil {
 			return Request{}, err
@@ -1133,6 +1173,9 @@ func (m *Machine) createDeciding(ctx context.Context, principal SessionPrincipal
 	set, err := m.rereadMissing(ctx, enrollmentID, names, m.Policy.Get())
 	if err != nil {
 		return Request{}, err
+	}
+	if enr.engineeringRole() && !engineeringCheckoutAllowed(set, names[0]) {
+		return Request{}, policy.ErrProfileRefused
 	}
 	for _, name := range names {
 		if m.Policy.PendingValue(set, name) {
@@ -3088,10 +3131,10 @@ func (m *Machine) applyDecisionAttempt(ctx context.Context, recordID string, app
 	if err := tx.QueryRow(ctx, `select e.id,
 			e.dormant_since is not null or (e.revoked_at is null
 				and (enrollment_lease_live(e.lease_expires_at) or (`+enrollmentWouldGoDormant+`))),
-			e.kind, e.operator, e.subject, e.issuer, c.service, c.host, e.runtime_id, coalesce(e.session_id,'')
+			e.kind, e.operator, e.subject, e.issuer, c.service, c.host, e.runtime_id, coalesce(e.session_id,''), e.managed_recipient is not null
 		from requests req join enrollments e on e.id = req.enrollment_id
 		left join launcher_credentials c on c.id = e.launcher_credential_id where req.record_id=$1 for share of e`, recordID).
-		Scan(&enr.ID, &mayGrant, &enr.Kind, &enr.Operator, &enr.Subject, &enr.Issuer, &enr.Service, &enr.Host, &enr.RuntimeID, &enr.SessionID); err != nil {
+		Scan(&enr.ID, &mayGrant, &enr.Kind, &enr.Operator, &enr.Subject, &enr.Issuer, &enr.Service, &enr.Host, &enr.RuntimeID, &enr.SessionID, &enr.managedRecipient); err != nil {
 		return Decision{}, false, err
 	}
 	if m.testAdoptionHook != nil {
@@ -3640,10 +3683,10 @@ func (m *Machine) RevokeGrant(ctx context.Context, grantID, enrollmentID string,
 // The row carries the one roster reading the decision that reads it rests on (rosterRead).
 func (m *Machine) enrollment(ctx context.Context, id string) (enrollmentRow, error) {
 	var e enrollmentRow
-	err := m.Store.Pool.QueryRow(ctx, `select e.id, e.kind, e.operator, c.service, c.host, e.subject, e.issuer, e.thumbprint, e.runtime_id, e.slot, coalesce(e.session_id,''), e.projects, coalesce(e.claim,'') from enrollments e
+	err := m.Store.Pool.QueryRow(ctx, `select e.id, e.kind, e.operator, c.service, c.host, e.subject, e.issuer, e.thumbprint, e.runtime_id, e.slot, coalesce(e.session_id,''), e.projects, coalesce(e.claim,''), e.managed_recipient is not null from enrollments e
 		left join launcher_credentials c on c.id = e.launcher_credential_id
 		where e.id=$1 and e.revoked_at is null and enrollment_lease_live(e.lease_expires_at)`, id).
-		Scan(&e.ID, &e.Kind, &e.Operator, &e.Service, &e.Host, &e.Subject, &e.Issuer, &e.Thumbprint, &e.RuntimeID, &e.Slot, &e.SessionID, &e.Projects, &e.Claim)
+		Scan(&e.ID, &e.Kind, &e.Operator, &e.Service, &e.Host, &e.Subject, &e.Issuer, &e.Thumbprint, &e.RuntimeID, &e.Slot, &e.SessionID, &e.Projects, &e.Claim, &e.managedRecipient)
 	if err != nil {
 		return e, err
 	}
@@ -3715,6 +3758,66 @@ type rosterReading struct {
 	snapshot podperson.RosterSnapshot
 }
 
+func (m *Machine) verifyReleaseRecipient(ctx context.Context, e enrollmentRow, token string) (bool, time.Time, error) {
+	if !e.managedRecipient {
+		if e.Kind != "pod" || m.Persons == nil {
+			return false, time.Time{}, nil
+		}
+		until, err := m.Persons.LegacyEnrollmentDeadline(ctx, e.ID, token, e.Issuer, e.Service, e.Subject)
+		if errors.Is(err, enroll.ErrNotLive) {
+			err = ErrGrantNotLive
+		}
+		return false, until, err
+	}
+	if m.Persons == nil || m.Persons.Store == nil {
+		return true, time.Time{}, podperson.ErrManagedPodUnverified
+	}
+	managed, err := m.Persons.VerifyRecipient(ctx, e.ID, token)
+	if errors.Is(err, enroll.ErrNotLive) {
+		return true, time.Time{}, ErrGrantNotLive
+	}
+	if err == nil && !managed {
+		err = podperson.ErrManagedPodUnverified
+	}
+	return true, time.Time{}, err
+}
+
+func (m *Machine) legacyOwnerEnded(until time.Time) bool {
+	if until.IsZero() {
+		return false
+	}
+	now := time.Now
+	if m.Persons.Persons.Now != nil {
+		now = m.Persons.Persons.Now
+	}
+	return !now().Before(until)
+}
+
+type legacyOwnerDeadlineKey struct{}
+
+func withLegacyOwnerDeadline(ctx context.Context, until time.Time) context.Context {
+	if until.IsZero() {
+		return ctx
+	}
+	return context.WithValue(ctx, legacyOwnerDeadlineKey{}, until)
+}
+
+func (m *Machine) checkLegacyOwnerDeadline(ctx context.Context) error {
+	until, _ := ctx.Value(legacyOwnerDeadlineKey{}).(time.Time)
+	if m.legacyOwnerEnded(until) {
+		return ErrGrantNotLive
+	}
+	return nil
+}
+
+func (m *Machine) withLegacyMintSendCheck(ctx context.Context) context.Context {
+	until, _ := ctx.Value(legacyOwnerDeadlineKey{}).(time.Time)
+	if until.IsZero() {
+		return ctx
+	}
+	return secrets.WithMintSendCheck(ctx, func() error { return m.checkLegacyOwnerDeadline(ctx) })
+}
+
 // rosterDecides reports whether a role namespace's roster group decides whom e acts for: e is a
 // person's pod (personPodGrant) whose login is the person pods' own (podperson.LoginService), of
 // the account its token proved, and BROKER_POD_OPERATORS names no person for that account. An
@@ -3722,7 +3825,7 @@ type rosterReading struct {
 // (enroll.Service.PersonOf), so no reading is taken for it and no roster refuses it.
 func (m *Machine) rosterDecides(e enrollmentRow) bool {
 	return personPodGrant(e) && e.Subject != nil && deref(e.Service) == podperson.LoginService &&
-		m.Persons != nil && record.CanonicalLogin(m.Persons.PodOperators[*e.Subject]) == ""
+		m.Persons != nil && (e.managedRecipient || record.CanonicalLogin(m.Persons.PodOperators[*e.Subject]) == "")
 }
 
 // rosterRead takes the one roster reading a decision about e rests on, where that decision reads
@@ -3738,7 +3841,7 @@ func (m *Machine) rosterRead(e enrollmentRow) rosterReading {
 		return rosterReading{}
 	}
 	issuer, _ := oidc.IssuerName(m.Issuers, e.Issuer)
-	return rosterReading{taken: true, snapshot: m.Persons.Persons.Snapshot(issuer, *e.Subject, record.CanonicalLogin(*e.Operator))}
+	return rosterReading{taken: true, snapshot: m.Persons.Persons.SnapshotForRecipient(issuer, *e.Subject, *e.Operator, e.managedRecipient)}
 }
 
 // readRoster takes the one roster reading of each row a statement has just scanned (rosterRead),

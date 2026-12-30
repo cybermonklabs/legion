@@ -120,7 +120,7 @@ func newE2EServerWith(t *testing.T, o e2eOptions) *e2eServer {
 
 	federation := &secrets.AnthropicFederation{
 		Accounts:      o.serviceAccounts,
-		IdentityToken: (&ciphertoken.GoogleAccounts{Audience: secrets.AnthropicAudience, IAMCredentialsURL: o.iamURL}).Read,
+		IdentityToken: (&ciphertoken.GoogleAccounts{Audience: secrets.AnthropicAudience, IAMCredentialsURL: o.iamURL}).ReadWith,
 		TokenURL:      o.anthropicURL, Now: o.now,
 	}
 	reqMachine := &requests.Machine{

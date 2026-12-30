@@ -52,5 +52,5 @@ func (m *Machine) principalOf(e enrollmentRow) SessionPrincipal {
 func (m *Machine) ProvedSession(subject proof.Subject) SessionPrincipal {
 	row := subject.Enrollment
 	return m.principalOf(enrollmentRow{ID: subject.EnrollmentID, Kind: row.Kind, Operator: row.Operator, Service: row.Service,
-		Subject: row.Subject, Issuer: row.Issuer, SessionID: row.Session, Projects: slices.Clone(row.Projects)})
+		Subject: row.Subject, Issuer: row.Issuer, SessionID: row.Session, Projects: slices.Clone(row.Projects), managedRecipient: row.ManagedRecipient})
 }

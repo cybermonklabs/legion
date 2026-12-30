@@ -168,6 +168,11 @@ var profileServices = []string{"legion-daemon", "legion-worker"}
 // source, which is the broker that serves file and whose rules the proxy reads.
 func newProfileRig(t *testing.T, file string, world profileWorld, o Options) *profileRig {
 	t.Helper()
+	return newProfileRigWithGrants(t, file, world, o, nil)
+}
+
+func newProfileRigWithGrants(t *testing.T, file string, world profileWorld, o Options, wrap func(*rolledGrants) GrantSource) *profileRig {
+	t.Helper()
 	pr := &profileRig{
 		st:     storetest.Open(t),
 		local:  memory.New(world.stored...),
@@ -183,6 +188,9 @@ func newProfileRig(t *testing.T, file string, world profileWorld, o Options) *pr
 	pr.minting = minting
 	pr.grants.machine.Store(pr.machine(t, file))
 	o.Grants = pr.grants
+	if wrap != nil {
+		o.Grants = wrap(pr.grants)
+	}
 	pr.rig = newServedRig(t, world.hosts, testRules(), o)
 	pr.answerWith(pr.stand.Answer)
 	pr.enrollmentID, pr.key = ciphertest.InsertSession(t, pr.st.Pool, world.person)

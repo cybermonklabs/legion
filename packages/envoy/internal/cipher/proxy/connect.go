@@ -111,7 +111,7 @@ func (s *Server) serveConnect(reads context.Context, w http.ResponseWriter, r *h
 		return
 	}
 	if bound {
-		s.connectBound(w, hijacker, placeholder, user, grant, target, host, connectPort)
+		s.connectBound(w, hijacker, placeholder, user, grant, target, host, connectPort, requests.AirlockPodToken(r.Context()))
 		return
 	}
 	s.connectTunnel(w, r, hijacker, target, host, addrs, port)
@@ -156,7 +156,7 @@ func (s *Server) mintedHostOnly(w http.ResponseWriter, r *http.Request, user pro
 // grant again with that password and builds its own candidates from what that read answers
 // (serveBound), so a grant that ends or a name that is withheld between two requests stops at
 // the second one.
-func (s *Server) connectBound(w http.ResponseWriter, hijacker http.Hijacker, placeholder string, user proxyCaller, grant requests.AirlockConnection, target, host string, port uint16) {
+func (s *Server) connectBound(w http.ResponseWriter, hijacker http.Hijacker, placeholder string, user proxyCaller, grant requests.AirlockConnection, target, host string, port uint16, podToken string) {
 	client, err := hijack(hijacker)
 	if err != nil {
 		return
@@ -190,7 +190,7 @@ func (s *Server) connectBound(w http.ResponseWriter, hijacker http.Hijacker, pla
 		},
 	})
 	connection := net.Conn(decrypted)
-	s.conns.Store(connection, connInfo{target: target, host: host, port: port, password: placeholder, caller: user, grant: grant, cut: cut})
+	s.conns.Store(connection, connInfo{target: target, host: host, port: port, password: placeholder, podToken: podToken, caller: user, grant: grant, cut: cut})
 	s.track(connection)
 	if !s.innerLn.hand(connection) {
 		// The drain closed the listener between the hijack and here.

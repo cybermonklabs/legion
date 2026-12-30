@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/internal/buildversion"
 	"github.com/sjawhar/envoy/internal/cipher/leasetime"
+	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/redact"
 	"github.com/sjawhar/envoy/internal/redirects"
@@ -248,7 +249,42 @@ func (c *client) proofCall(ctx context.Context, signer proofSigner, method, path
 	if err != nil {
 		return 0, nil, &signError{err: err}
 	}
-	return c.doStatus(ctx, method, url, body, map[string]string{"Proof": token})
+	headers := map[string]string{"Proof": token}
+	status, data, err := c.doStatus(ctx, method, url, body, headers)
+	var refused *apiError
+	acceptsPodProof := path == "/v1/requests" || (strings.HasPrefix(path, "/v1/grants/") && strings.HasSuffix(path, "/values"))
+	if err == nil || method != http.MethodPost || !acceptsPodProof ||
+		!errors.As(err, &refused) || refused.Status != http.StatusForbidden || refused.Code != "MANAGED_POD_PROOF_REQUIRED" {
+		return status, data, err
+	}
+	podToken, readErr := managedPodToken()
+	if readErr != nil {
+		return 0, nil, readErr
+	}
+	if podToken == "" {
+		return status, data, err
+	}
+	token, err = signer.Sign(method, c.route(signedPath))
+	if err != nil {
+		return 0, nil, &signError{err: err}
+	}
+	headers["Proof"] = token
+	headers[oauthwire.ManagedPodProofHeader] = podToken
+	return c.doStatus(ctx, method, url, body, headers)
+}
+
+func managedPodToken() (string, error) {
+	if path := os.Getenv("AGENT_SECRETS_POD_PROOF_TOKEN_FILE"); path != "" {
+		return readPodToken(path)
+	}
+	if os.Getenv(cipherclient.IdentityVar) != cipherclient.IdentityKubernetes {
+		return "", nil
+	}
+	path := os.Getenv(cipherclient.MachineTokenFileVar)
+	if path == "" {
+		return "", nil
+	}
+	return readPodToken(path)
 }
 
 type signError struct{ err error }
@@ -439,7 +475,8 @@ type AirlockRelease struct {
 	// Send this in the proxy URL, not as the value of a held name.
 	ProxyPassword string `json:"proxy_password"`
 	// Each name the airlock holds back, by the name the command knows it as.
-	Names map[string]AirlockName `json:"names"`
+	Names           map[string]AirlockName `json:"names"`
+	RequirePodProof bool                   `json:"require_pod_proof,omitempty"`
 }
 
 // AirlockName is one name the airlock holds back.

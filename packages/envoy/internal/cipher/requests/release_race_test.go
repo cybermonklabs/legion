@@ -2,15 +2,30 @@ package requests
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
+	"golang.org/x/oauth2"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/cipher/groups/groupstest"
+	"github.com/sjawhar/envoy/internal/cipher/identity"
+	"github.com/sjawhar/envoy/internal/cipher/podperson"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
+	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
+	"github.com/sjawhar/envoy/internal/cipher/proxyrules/proxyrulestest"
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
+	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -170,6 +185,271 @@ func TestAReleaseWhoseGrantEndsDuringItsMintReleasesNothing(t *testing.T) {
 	}
 }
 
+func TestLegacyPodReleaseStopsBeforeTheSecondMint(t *testing.T) {
+	t.Parallel()
+	t.Run("provider requests", testLegacyPodReleaseStopsBeforeANewProviderSend)
+	t.Run("shared mint", testOrdinaryReleaseRetriesWhenItsLegacyScopeMintEnds)
+	t.Run("Google reservation", testLegacyCutoffReleasesTheUnsentGoogleReservation)
+	const (
+		issuer = "https://central.issuer.example"
+		roster = "engineering@example.com"
+		first  = "FIRST_LOGIN"
+		second = "SECOND_LOGIN"
+	)
+	for _, route := range []string{"direct", "session Airlock check", "proxy cache miss", "metadata reaches the hard end"} {
+		t.Run(route, func(t *testing.T) {
+			start := time.Now()
+			hardEnd := start.Add(time.Second)
+			cutoff := hardEnd.Add(-7 * 24 * time.Hour)
+			fixed := clocktest.New(start)
+			var rules proxyrules.Rules
+			if route != "direct" {
+				rules = bound(rule(first, "example"), rule(second, "example"))
+			}
+			m, _, _, _ := newPlaceholderFixture(t, rules)
+			m.Clock = fixed
+			m.Issuers = []oidc.NamedIssuer{{Name: "central", URL: issuer}}
+			directory := groupstest.New()
+			directory.Set(roster, fixtureOperator)
+			m.Persons.Store, m.Persons.Issuers = m.Store, m.Issuers
+			m.Persons.Persons = &podperson.Persons{
+				Issuer: "central", Rosters: map[string]string{"engineering": roster},
+				Domain: "example.com", Groups: directory, Now: fixed.Now,
+				Workers: map[string]podperson.ManagedWorker{"central": {
+					Settings: podperson.ManagedSettings{
+						Namespaces: []string{"engineering"}, LegacyOwnerLabelCutover: &cutoff,
+					},
+				}},
+			}
+			pod := personPod{person: fixtureOperator, service: podperson.LoginService, account: "system:serviceaccount:engineering:agent-session"}
+			enrollment, key := pod.enrollAs(t, m.Store, "legacy-pod", issuer)
+			if _, err := m.Store.Pool.Exec(t.Context(), `update enrollments set legacy_pod_created_at=$2 where id=$1`,
+				enrollment, cutoff.Add(-time.Hour)); err != nil {
+				t.Fatalf("seed a verified pre-cutoff creation time: %v", err)
+			}
+			for _, name := range []string{first, second} {
+				retag(t, m, policytest.TypeSecret(name, fixtureOperator, policy.TierAgent,
+					policy.TypeGoogleLogin, policytest.TypeValue(policy.TypeGoogleLogin)))
+			}
+			_, grant := grantOf(t, m, enrollment, key, "read two logins", first, second)
+			var calls []string
+			m.Minters[policy.TypeGoogleLogin] = TypeMinter{
+				Mint: func(_ context.Context, req secrets.MintRequest) (secrets.Minted, error) {
+					calls = append(calls, "mint "+req.Name)
+					if req.Name == first && route != "metadata reaches the hard end" {
+						fixed.Set(hardEnd)
+					}
+					return secrets.Minted{Value: "fixture-access-token"}, nil
+				},
+				Metadata: func(_ context.Context, req secrets.MintRequest) (secrets.Metadata, error) {
+					calls = append(calls, "check "+req.Name)
+					if route == "metadata reaches the hard end" {
+						fixed.Set(hardEnd)
+					}
+					return secrets.Metadata{CheckMints: true}, nil
+				},
+			}
+			var err error
+			var released int
+			if route == "proxy cache miss" {
+				var values map[string]AirlockSecret
+				values, _, err = m.AirlockValues(t.Context(), grant)
+				released = len(values)
+			} else {
+				var release Release
+				release, err = m.Values(t.Context(), grant, enrollment, ReleaseCall{})
+				released = len(release.Values)
+				if release.Airlock != nil {
+					released += len(release.Airlock.Names)
+				}
+			}
+			want := []string{"mint FIRST_LOGIN"}
+			if route == "session Airlock check" {
+				want = []string{"check FIRST_LOGIN", "mint FIRST_LOGIN"}
+			}
+			if route == "metadata reaches the hard end" {
+				want = []string{"check FIRST_LOGIN"}
+			}
+			if !slices.Equal(calls, want) {
+				t.Fatalf("provider calls at the hard end = %q, want %q (release error %v)", calls, want, err)
+			}
+			if !errors.Is(err, ErrGrantNotLive) || released != 0 || len(grantUsedDetails(t, m, grant)) != 0 {
+				t.Fatalf("release at the hard end returned %d values and %v, want ErrGrantNotLive without values or a grant.used row", released, err)
+			}
+		})
+	}
+}
+
+func testLegacyPodReleaseStopsBeforeANewProviderSend(t *testing.T) {
+	t.Parallel()
+	const (
+		issuer  = "https://central.issuer.example"
+		roster  = "engineering@example.com"
+		name    = "APP_KEY"
+		listing = "GET /app/installations"
+		first   = "POST /app/installations/41/access_tokens"
+		revoke  = "DELETE /installation/token"
+	)
+	for _, row := range []struct {
+		name           string
+		endAfter       string
+		endDuringRetry bool
+		want           []string
+	}{
+		{name: "lookup reaches the hard end", endAfter: listing, want: []string{listing}},
+		{name: "retry waits through the hard end", endDuringRetry: true, want: []string{listing, first}},
+		{name: "first token is revoked at the hard end", endAfter: first, want: []string{listing, first, revoke}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			start := time.Now()
+			hardEnd := start.Add(time.Second)
+			cutoff := hardEnd.Add(-7 * 24 * time.Hour)
+			fixed := clocktest.New(start)
+			m, _, _, _ := newAppFixture(t, name)
+			m.Clock = fixed
+			m.Issuers = []oidc.NamedIssuer{{Name: "central", URL: issuer}}
+			directory := groupstest.New()
+			directory.Set(roster, fixtureOperator)
+			m.Persons.Store, m.Persons.Issuers = m.Store, m.Issuers
+			m.Persons.Persons = &podperson.Persons{
+				Issuer: "central", Rosters: map[string]string{"engineering": roster},
+				Domain: "example.com", Groups: directory, Now: fixed.Now,
+				Workers: map[string]podperson.ManagedWorker{"central": {
+					Settings: podperson.ManagedSettings{
+						Namespaces: []string{"engineering"}, LegacyOwnerLabelCutover: &cutoff,
+					},
+				}},
+			}
+			pod := personPod{person: fixtureOperator, service: podperson.LoginService, account: "system:serviceaccount:engineering:agent-session"}
+			enrollment, key := pod.enrollAs(t, m.Store, "legacy-pod", issuer)
+			if _, err := m.Store.Pool.Exec(t.Context(), `update enrollments set legacy_pod_created_at=$2 where id=$1`,
+				enrollment, cutoff.Add(-time.Hour)); err != nil {
+				t.Fatalf("seed a verified pre-cutoff creation time: %v", err)
+			}
+			retag(t, m, requestTypeSecret(name, policy.TypeGitHubApp, policy.TierAgent, ""))
+			service, err := proxyrulestest.NewService(proxyrulestest.ServiceOptions{Plain: true})
+			if err != nil {
+				t.Fatalf("start the GitHub stand-in: %v", err)
+			}
+			t.Cleanup(service.Close)
+			stand := proxyrulestest.NewGitHubStand(proxyrulestest.GitHubOptions{
+				Installations: map[string]int64{"acme": 41, "ada": 42}, DistinctTokens: true,
+			})
+			var releasing atomic.Bool
+			service.AnswerWith(func(w http.ResponseWriter, r *http.Request, seen proxyrulestest.Request) bool {
+				answered := stand.Answer(w, r, seen)
+				if releasing.Load() && seen.Method+" "+seen.Path == row.endAfter {
+					fixed.Set(hardEnd)
+				}
+				return answered
+			})
+			retry := secrets.NewRetry(metrics.New())
+			retry.Sleep = func(context.Context, time.Duration) error {
+				if releasing.Load() && row.endDuringRetry {
+					fixed.Set(hardEnd)
+				}
+				return nil
+			}
+			app := secrets.GitHubApp{Base: service.URL(), Retry: retry}
+			m.Minters = map[string]TypeMinter{policy.TypeGitHubApp: {Mint: app.Mint, Metadata: app.Metadata}}
+			_, grant := grantOf(t, m, enrollment, key, "read the App's installations", name)
+			before := len(stand.Calls())
+			if row.endDuringRetry {
+				stand.Answers(proxyrulestest.GitHubAnswer{Mode: proxyrulestest.GitHubTokensFailOnce})
+			}
+			releasing.Store(true)
+			release, err := m.Values(t.Context(), grant, enrollment, ReleaseCall{})
+			calls := stand.Calls()[before:]
+			var got []string
+			for _, call := range calls {
+				got = append(got, call.Method+" "+call.Path)
+			}
+			if !slices.Equal(got, row.want) {
+				t.Fatalf("provider requests = %q, want %q (release error %v)", got, row.want, err)
+			}
+			if !errors.Is(err, ErrGrantNotLive) || len(release.Values) != 0 || len(grantUsedDetails(t, m, grant)) != 0 {
+				t.Fatalf("release returned %d values and %v, want ErrGrantNotLive without values or a grant.used row", len(release.Values), err)
+			}
+			if row.endDuringRetry && calls[1].Status != http.StatusServiceUnavailable {
+				t.Fatalf("first token request answered %d, want a retryable outage", calls[1].Status)
+			}
+			if row.endAfter == first && (calls[1].Status != http.StatusCreated || calls[2].Status != http.StatusNoContent || calls[2].Installation != 41) {
+				t.Fatalf("token POST answered %d, DELETE answered %d for installation %d, want 201 and 204 for installation 41", calls[1].Status, calls[2].Status, calls[2].Installation)
+			}
+		})
+	}
+}
+
+func testOrdinaryReleaseRetriesWhenItsLegacyScopeMintEnds(t *testing.T) {
+	t.Parallel()
+	const name = "APP_KEY"
+	start := time.Now()
+	hardEnd := start.Add(time.Second)
+	fixed := clocktest.New(start)
+	m, _, _, _ := newAppFixture(t, name)
+	m.Clock = fixed
+	m.Persons.Persons = &podperson.Persons{Now: fixed.Now}
+	legacy := withLegacyOwnerDeadline(t.Context(), hardEnd)
+	service, err := proxyrulestest.NewService(proxyrulestest.ServiceOptions{Plain: true})
+	if err != nil {
+		t.Fatalf("start the GitHub stand-in: %v", err)
+	}
+	t.Cleanup(service.Close)
+	stand := proxyrulestest.NewGitHubStand(proxyrulestest.GitHubOptions{Installations: map[string]int64{"acme": 41}})
+	service.AnswerWith(stand.Answer)
+	stand.Answers(proxyrulestest.GitHubAnswer{Mode: proxyrulestest.GitHubTokensFailOnce})
+	waitingToRetry, continueRetry := make(chan struct{}), make(chan struct{})
+	retry := secrets.NewRetry(metrics.New())
+	retry.Sleep = func(ctx context.Context, _ time.Duration) error {
+		close(waitingToRetry)
+		select {
+		case <-continueRetry:
+			return nil
+		case <-t.Context().Done():
+			return ctx.Err()
+		}
+	}
+	app := secrets.GitHubApp{Base: service.URL(), Retry: retry}
+	scope := &secrets.GitHubScope{Value: "token", Accounts: []string{"acme"}, Permissions: map[string]string{"metadata": "read"}}
+	request := secrets.MintRequest{Type: policy.TypeGitHubApp, Name: name, Source: name, Value: policytest.TypeValue(policy.TypeGitHubApp), GitHub: scope}
+	key, ok := scopeKeyOf(request.Type, request.Source, request.Value, scope)
+	if !ok {
+		t.Fatal("the fixture's GitHub token does not use a shared scope")
+	}
+	type releaseResult struct {
+		value string
+		err   error
+	}
+	mint := func(ctx context.Context, result chan<- releaseResult) {
+		value, _, err := m.mintWith(ctx, app.Mint, name, request, scope, "1", true)
+		result <- releaseResult{value.Value, err}
+	}
+	old, ordinary := make(chan releaseResult, 1), make(chan releaseResult, 1)
+	go mint(legacy, old)
+	testwait.Receive(t, "the legacy mint to wait after its failed send", waitingToRetry)
+	go mint(t.Context(), ordinary)
+	testwait.Until(t, "the ordinary release to join the legacy scope mint", func() (int, bool) {
+		m.scopeTokens.mu.Lock()
+		defer m.scopeTokens.mu.Unlock()
+		if fill := m.scopeTokens.fills[key]; fill != nil {
+			return fill.waiters, fill.waiters == 1
+		}
+		return 0, false
+	})
+	fixed.Set(hardEnd)
+	close(continueRetry)
+	oldResult := testwait.Receive(t, "the legacy release to return", old)
+	ordinaryResult := testwait.Receive(t, "the ordinary release to return", ordinary)
+	var requests []string
+	for _, call := range stand.Calls() {
+		requests = append(requests, call.Method+" "+call.Path)
+	}
+	want := []string{"GET /app/installations", "POST /app/installations/41/access_tokens", "GET /app/installations", "POST /app/installations/41/access_tokens"}
+	if !slices.Equal(requests, want) || !errors.Is(oldResult.err, ErrGrantNotLive) || oldResult.value != "" || ordinaryResult.err != nil || ordinaryResult.value == "" {
+		t.Fatalf("provider requests %q, legacy has value %t and error %v, ordinary has value %t and error %v; want refused legacy and a new ordinary mint", requests, oldResult.value != "", oldResult.err, ordinaryResult.value != "", ordinaryResult.err)
+	}
+}
+
 // TestAReleaseInFlightLeavesItsPodToTakeItsClaimsHandOver: when a pod of a Legion claim ends while
 // another pod of the claim is live, the end hands what the ended pod held to the live one (enroll's
 // handOver), and passes over a live pod whose row another transaction holds. A release's last check
@@ -259,4 +539,371 @@ func TestAReleaseInFlightLeavesItsPodToTakeItsClaimsHandOver(t *testing.T) {
 			}
 		})
 	}
+}
+
+func testLegacyCutoffReleasesTheUnsentGoogleReservation(t *testing.T) {
+	const name = "AUTO_TOKEN"
+	const account = "fixture@example.com"
+	const grant = "280e5e05-cbec-4a6c-934e-080769b9fae1"
+	for _, route := range []struct {
+		name  string
+		rules proxyrules.Rules
+	}{
+		{name: "direct"},
+		{name: "initial Airlock", rules: bound(rule(name, "example"))},
+	} {
+		t.Run(route.name, func(t *testing.T) {
+			ctx := t.Context()
+			m, _, _, _ := newPlaceholderFixture(t, route.rules)
+			set := *m.Policy.Get()
+			secret := set.Secrets[name]
+			secret.GoogleAccount, secret.OneLiveToken = account, true
+			set.Secrets = map[string]policy.Secret{name: secret}
+			bound := set.ProxyRules().Lookup(name) != nil
+			if bound != (len(route.rules.Names) != 0) {
+				t.Fatal("the fixture did not select the requested release path")
+			}
+			reservationPresent := func() bool {
+				t.Helper()
+				var present bool
+				if err := m.Store.Pool.QueryRow(ctx, `select exists(select from google_account_live_tokens where account=$1 and grant_id=$2)`, account, grant).Scan(&present); err != nil {
+					t.Fatalf("read the Google reservation: %v", err)
+				}
+				return present
+			}
+			start := time.Now()
+			hardEnd := start.Add(time.Minute)
+			var reserved bool
+			m.Persons.Persons = &podperson.Persons{Now: func() time.Time {
+				if reservationPresent() {
+					reserved = true
+					return hardEnd
+				}
+				return start
+			}}
+			checked := grantRelease{set: &set, granted: []requestedSecret{{name: name}}}
+			read, err := m.readRelease(ctx, grant, checked, releaseRead{legacyUntil: hardEnd})
+			if !reserved || len(read) != 0 || !errors.Is(err, ErrGrantNotLive) {
+				t.Fatalf("release reserved a Google token = %t, returned %d values and %v; want a reservation followed by cutoff", reserved, len(read), err)
+			}
+			if reservationPresent() {
+				t.Fatal("the legacy cutoff left a Google reservation for a mint that never started")
+			}
+		})
+	}
+}
+
+type legacySpendProof func(context.Context, string) (identity.PodClaims, error)
+
+func (verify legacySpendProof) Verify(ctx context.Context, token string) (identity.PodClaims, error) {
+	return verify(ctx, token)
+}
+
+func (legacySpendProof) VerifyAccount(context.Context, string) (identity.AccountClaims, error) {
+	return identity.AccountClaims{}, errors.New("account verification is outside this spend fixture")
+}
+
+func TestHeldLegacyPodProofChecksOriginalPod(t *testing.T) {
+	t.Parallel()
+	const (
+		issuer       = "https://central.issuer.example"
+		roster       = "engineering@example.com"
+		account      = "system:serviceaccount:engineering:agent-session"
+		podName      = "original-legacy-pod"
+		podUID       = "original-pod-uid"
+		podProof     = "original-pod-proof"
+		audience     = "legacy-pod-audience"
+		workerReader = "fixture-worker-reader"
+		name         = "HELD_KEY"
+		value        = "held-value"
+	)
+	start := time.Now()
+	cutover := start.Add(-time.Hour)
+	hardEnd := cutover.Add(7 * 24 * time.Hour)
+	fixed := clocktest.New(start)
+	var state atomic.Int32
+	var reads atomic.Int32
+	worker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer "+workerReader {
+			t.Error("worker request did not use the broker's existing reader")
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/apis/authentication.k8s.io/v1/tokenreviews":
+			var check struct {
+				Spec struct {
+					Token     string   `json:"token"`
+					Audiences []string `json:"audiences"`
+				} `json:"spec"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&check); err != nil || check.Spec.Token != podProof || !slices.Equal(check.Spec.Audiences, []string{audience}) {
+				t.Error("worker received the wrong TokenReview proof or audience")
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"kind": "TokenReview", "status": map[string]any{
+				"authenticated": true, "audiences": []string{audience}, "user": map[string]any{
+					"username": account, "extra": map[string][]string{
+						"authentication.kubernetes.io/pod-name": {podName}, "authentication.kubernetes.io/pod-uid": {podUID},
+					},
+				},
+			}})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/namespaces/engineering/pods/"+podName:
+			reads.Add(1)
+			metadata := map[string]string{"name": podName, "namespace": "engineering", "uid": podUID}
+			switch state.Load() {
+			case 1:
+				w.WriteHeader(http.StatusNotFound)
+				_ = json.NewEncoder(w).Encode(map[string]string{"kind": "Status", "reason": "NotFound"})
+				return
+			case 2:
+				metadata["uid"] = "replacement-pod-uid"
+			case 3:
+				metadata["deletionTimestamp"] = start.UTC().Format(time.RFC3339Nano)
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"kind": "Pod", "metadata": metadata, "status": map[string]string{"phase": "Running"}})
+		default:
+			t.Errorf("unexpected worker request %s %s", r.Method, r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(worker.Close)
+	m, _, _, _ := newPlaceholderFixture(t, bound(rule(name, "example")))
+	m.Clock = fixed
+	m.Issuers = []oidc.NamedIssuer{{Name: "central", URL: issuer}}
+	groups := groupstest.New()
+	groups.Set(roster, fixtureOperator)
+	m.Persons.Store, m.Persons.Issuers = m.Store, m.Issuers
+	m.Persons.Pod = legacySpendProof(func(_ context.Context, token string) (identity.PodClaims, error) {
+		if token != podProof {
+			return identity.PodClaims{}, errors.New("unexpected projected token")
+		}
+		return identity.PodClaims{Issuer: "central", Subject: account, PodUID: podUID}, nil
+	})
+	m.Persons.Persons = &podperson.Persons{
+		Issuer: "central", Audiences: []string{audience}, Rosters: map[string]string{"engineering": roster},
+		Domain: "example.com", Groups: groups, Now: fixed.Now,
+		Workers: map[string]podperson.ManagedWorker{"central": {
+			Settings: podperson.ManagedSettings{Namespaces: []string{"engineering"}, LegacyOwnerLabelCutover: &cutover},
+			Worker:   &podperson.APIServer{URL: worker.URL, HTTP: worker.Client(), Source: oauth2.StaticTokenSource(&oauth2.Token{AccessToken: workerReader})},
+		}},
+	}
+	pod := personPod{person: fixtureOperator, service: podperson.LoginService, account: account}
+	enrollment, key := pod.enrollAs(t, m.Store, podUID, issuer)
+	if _, err := m.Store.Pool.Exec(t.Context(), `update enrollments set legacy_pod_created_at=$2 where id=$1`, enrollment, cutover.Add(-time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	retag(t, m, policytest.Secret(name, fixtureOperator, policy.TierAgent, value))
+	_, grant := grantOf(t, m, enrollment, key, "read the held key", name)
+	held, err := m.Values(t.Context(), grant, enrollment, ReleaseCall{})
+	if err != nil || held.Airlock == nil || held.Airlock.ProxyPassword == "" || len(held.Values) != 0 {
+		t.Fatalf("the held grant did not give the legacy client its Airlock placeholder: %v", err)
+	}
+	password := held.Airlock.ProxyPassword
+	proved := WithAirlockPodToken(t.Context(), podProof)
+	for podState, description := range []string{"original", "missing", "same name replacement", "deleting"} {
+		t.Run(description, func(t *testing.T) {
+			state.Store(int32(podState))
+			conn, connErr := m.AirlockConnection(proved, password)
+			values, _, cacheErr := m.AirlockValues(proved, grant)
+			release, releaseErr := m.Values(t.Context(), grant, enrollment, ReleaseCall{PodToken: podProof})
+			if podState == 0 {
+				if connErr != nil || conn.GrantID != grant || !conn.LegacyOwnerUntil.Equal(hardEnd) || conn.RequirePodProof {
+					t.Errorf("current Pod connection: grant %q, deadline %v, proof required %t, error %v", conn.GrantID, conn.LegacyOwnerUntil, conn.RequirePodProof, connErr)
+				}
+				if cacheErr != nil || values[name].Slots[SlotValue] != value {
+					t.Errorf("current Pod cache fill did not obtain the value: %v", cacheErr)
+				}
+				if releaseErr != nil || release.Airlock == nil || len(release.Values) != 0 {
+					t.Errorf("current Pod release did not hand out only placeholders: %v", releaseErr)
+				}
+				return
+			}
+			if !errors.Is(connErr, ErrGrantNotLive) || conn.GrantID != "" {
+				t.Errorf("connection admitted the %s Pod: %v", description, connErr)
+			}
+			if !errors.Is(cacheErr, ErrGrantNotLive) || len(values) != 0 {
+				t.Errorf("cache fill admitted the %s Pod: %v", description, cacheErr)
+			}
+			if !errors.Is(releaseErr, ErrGrantNotLive) || release.Airlock != nil || len(release.Values) != 0 {
+				t.Errorf("direct release admitted the %s Pod: %v", description, releaseErr)
+			}
+		})
+	}
+	before := reads.Load()
+	if conn, err := m.AirlockConnection(t.Context(), password); err != nil || conn.GrantID != grant || reads.Load() != before {
+		t.Errorf("legacy connection without proof before the cutoff returned %q, %v, or performed a Pod lookup", conn.GrantID, err)
+	}
+	fixed.Set(hardEnd)
+	if _, err := m.AirlockConnection(t.Context(), password); !errors.Is(err, ErrGrantNotLive) || reads.Load() != before {
+		t.Errorf("legacy connection without proof at the cutoff returned %v or performed a Pod lookup", err)
+	}
+
+	t.Run("audit wait", func(t *testing.T) {
+		const directName = "SESSION_LOGIN"
+		const token = "fixture-access-token"
+		fixed.Set(start)
+		state.Store(0)
+		retag(t, m,
+			policytest.TypeSecret(name, fixtureOperator, policy.TierAgent, policy.TypeGoogleLogin, policytest.TypeValue(policy.TypeGoogleLogin)),
+			policytest.TypeSecret(directName, fixtureOperator, policy.TierAgent, policy.TypeGoogleLogin, policytest.TypeValue(policy.TypeGoogleLogin)),
+		)
+		_, grant := grantOf(t, m, enrollment, key, "read the session and proxy logins", name, directName)
+		type answer struct {
+			release Release
+			cache   map[string]AirlockSecret
+			version string
+			err     error
+		}
+		for _, route := range []string{"direct", "cache"} {
+			t.Run(route, func(t *testing.T) {
+				for _, tc := range []struct {
+					name        string
+					podState    int32
+					beforeAudit bool
+					proofless   bool
+					wantLive    bool
+				}{
+					{name: "original", wantLive: true},
+					{name: "replacement before audit", podState: 2, beforeAudit: true},
+					{name: "replacement during audit", podState: 2},
+					{name: "deletion during audit", podState: 3},
+					{name: "proofless cutoff during audit", proofless: true},
+				} {
+					t.Run(tc.name, func(t *testing.T) {
+						fixed.Set(start)
+						state.Store(0)
+						lookups := reads.Load()
+						audited := len(grantUsedDetails(t, m, grant))
+						proof := podProof
+						if tc.proofless {
+							proof = ""
+						}
+						mintName := directName
+						if route == "cache" {
+							mintName = name
+						}
+						var minted, givenBack, wrongGiveBack atomic.Int32
+						m.Minters[policy.TypeGoogleLogin] = TypeMinter{
+							Mint: func(_ context.Context, req secrets.MintRequest) (secrets.Minted, error) {
+								if req.Name != mintName {
+									return secrets.Minted{}, errors.New("mint reached the wrong secret for this release")
+								}
+								minted.Add(1)
+								if tc.beforeAudit {
+									state.Store(tc.podState)
+								}
+								return secrets.Minted{Value: token}, nil
+							},
+							Metadata: func(context.Context, secrets.MintRequest) (secrets.Metadata, error) {
+								return secrets.Metadata{}, nil
+							},
+						}
+						m.GiveBacks = map[string]GiveBack{policy.TypeGoogleLogin: func(_ context.Context, name, value, _ string) {
+							givenBack.Add(1)
+							if name != mintName || value != token {
+								wrongGiveBack.Add(1)
+							}
+						}}
+						run := func(ctx context.Context) answer {
+							if route == "cache" {
+								values, version, err := m.AirlockValues(WithAirlockPodToken(ctx, proof), grant)
+								return answer{cache: values, version: version, err: err}
+							}
+							release, err := m.Values(ctx, grant, enrollment, ReleaseCall{PodToken: proof})
+							return answer{release: release, err: err}
+						}
+						var got answer
+						if tc.beforeAudit {
+							got = run(t.Context())
+						} else {
+							tx, err := m.Store.Pool.Begin(t.Context())
+							if err != nil {
+								t.Fatal(err)
+							}
+							defer tx.Rollback(context.Background())
+							if _, err := tx.Exec(t.Context(), `select 1 from grants where id=$1 for no key update`, grant); err != nil {
+								t.Fatalf("hold the grant row for the audit: %v", err)
+							}
+							pid := tx.Conn().PgConn().PID()
+							ctx, cancel := context.WithCancel(t.Context())
+							defer cancel()
+							done := make(chan answer, 1)
+							go func() { done <- run(ctx) }()
+							early := testwait.Until(t, "the release to wait for its audit grant lock or return", func() (*answer, bool) {
+								select {
+								case result := <-done:
+									return &result, true
+								default:
+								}
+								waiters := storetest.LockWaitersBehind(t, m.Store.Pool, pid)
+								if len(waiters) == 0 {
+									return nil, false
+								}
+								var inAudit bool
+								if err := m.Store.Pool.QueryRow(t.Context(), `select exists (
+									select 1 from pg_stat_activity where pid=any($1) and query=$2
+								)`, waiters, `select 1 from grants where id=$1 for share`).Scan(&inAudit); err != nil {
+									t.Fatalf("identify the release statement waiting for the grant: %v", err)
+								}
+								if !inAudit {
+									t.Fatal("the release waited for the grant row before reaching auditGrantUsed")
+								}
+								return nil, true
+							})
+							if early != nil {
+								t.Fatalf("the release returned before waiting in auditGrantUsed: %v", early.err)
+							}
+							if tc.proofless {
+								fixed.Set(hardEnd)
+							} else {
+								if reads.Load() == lookups {
+									t.Fatal("auditGrantUsed began before the worker observed the original Pod")
+								}
+								state.Store(tc.podState)
+							}
+							if err := tx.Commit(t.Context()); err != nil {
+								t.Fatalf("release the audit grant lock: %v", err)
+							}
+							got = testwait.Receive(t, "the release to return after its audit wait", done)
+						}
+						m.WaitGiveBacks()
+						rows := len(grantUsedDetails(t, m, grant)) - audited
+						if tc.wantLive {
+							if got.err != nil || rows != 1 {
+								t.Errorf("original Pod release returned %v and wrote %d grant.used rows; want success and one row", got.err, rows)
+							}
+							if route == "cache" {
+								if len(got.cache) != 1 || got.cache[name].Slots[SlotValue] != token || got.version == "" {
+									t.Error("original Pod did not receive the minted cache value and policy version")
+								}
+							} else {
+								airlock := got.release.Airlock
+								if len(got.release.Values) != 1 || got.release.Values[directName] != token || airlock == nil || airlock.ProxyPassword == "" || airlock.Names[name].Slots[SlotValue] == "" || airlock.Names[name].Slots[SlotValue] == token {
+									t.Error("original Pod did not receive the direct value and the Airlock placeholder")
+								}
+							}
+							if minted.Load() != 1 || givenBack.Load() != 0 {
+								t.Errorf("original Pod minted %d values and gave back %d; want one mint and no give-back", minted.Load(), givenBack.Load())
+							}
+							return
+						}
+						if !errors.Is(got.err, ErrGrantNotLive) || len(got.release.Values) != 0 || got.release.Airlock != nil || len(got.cache) != 0 || got.version != "" {
+							t.Errorf("release returned %v, %d direct values, placeholders=%t, %d cache values, version=%t; want ErrGrantNotLive and no release", got.err, len(got.release.Values), got.release.Airlock != nil, len(got.cache), got.version != "")
+						}
+						if minted.Load() != 1 || givenBack.Load() != 1 || wrongGiveBack.Load() != 0 {
+							t.Errorf("refused release minted %d values and gave back %d (%d unexpected); want its one mint given back", minted.Load(), givenBack.Load(), wrongGiveBack.Load())
+						}
+						if tc.beforeAudit && rows != 0 {
+							t.Errorf("release refused before audit wrote %d grant.used rows; want none", rows)
+						}
+						if tc.proofless && reads.Load() != lookups {
+							t.Error("proofless legacy release performed a Pod lookup")
+						}
+					})
+				}
+			})
+		}
+	})
 }

@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
+	"github.com/sjawhar/envoy/internal/oidc"
 )
 
 // writeGitHubAppRefusal answers a github_app field the broker does not answer
@@ -289,6 +290,15 @@ func (s *server) createRequest(w http.ResponseWriter, r *http.Request, principal
 	if !readJSON(w, r, &body, "INVALID_REQUEST") {
 		return
 	}
+	ctx := r.Context()
+	proofs := r.Header.Values(oauthwire.ManagedPodProofHeader)
+	if len(proofs) > 1 {
+		writeError(w, http.StatusBadRequest, "INVALID_REQUEST", "send one projected pod proof")
+		return
+	}
+	if len(proofs) == 1 {
+		ctx = requests.WithAirlockPodToken(ctx, proofs[0])
+	}
 	var req requests.Request
 	var err error
 	replaces := derefOr(body.Replaces, "")
@@ -304,13 +314,16 @@ func (s *server) createRequest(w http.ResponseWriter, r *http.Request, principal
 		if writeGitHubAppRefusal(w, refused) {
 			return
 		}
-		req, err = s.deps.Machine.CreateNarrowed(r.Context(), principal, body.Request, derefOr(body.SessionID, ""), narrowing, replaces)
+		req, err = s.deps.Machine.CreateNarrowed(ctx, principal, body.Request, derefOr(body.SessionID, ""), narrowing, replaces)
 	case body.Replaces != nil:
-		req, err = s.deps.Machine.CreateReplacing(r.Context(), principal, body.Request, derefOr(body.SessionID, ""), replaces)
+		req, err = s.deps.Machine.CreateReplacing(ctx, principal, body.Request, derefOr(body.SessionID, ""), replaces)
 	default:
-		req, err = s.deps.Machine.Create(r.Context(), principal, body.Request, derefOr(body.SessionID, ""))
+		req, err = s.deps.Machine.Create(ctx, principal, body.Request, derefOr(body.SessionID, ""))
 	}
 	if writeGitHubAppRefusal(w, err) || writeProfileRefusal(w, err) || writePolicyStale(w, "create request", err) {
+		return
+	}
+	if answered, _ := writePodPersonRefusal(w, err); answered {
 		return
 	}
 	var bounded *requests.LifetimeBoundError
@@ -318,6 +331,9 @@ func (s *server) createRequest(w http.ResponseWriter, r *http.Request, principal
 	var pending *requests.SessionRefusal
 	switch {
 	case rosterUnavailable(w, "create request", err):
+		return
+	case errors.Is(err, oidc.ErrIssuerUnavailable):
+		refuseIssuerUnavailable(w, "verify the credential recipient", err)
 		return
 	case errors.Is(err, record.ErrRequestInvalid):
 		writeError(w, http.StatusBadRequest, "REQUEST_INVALID", err.Error())
@@ -368,7 +384,7 @@ func (s *server) createRequest(w http.ResponseWriter, r *http.Request, principal
 	case errors.Is(err, policy.ErrPendingValue):
 		writeError(w, http.StatusBadRequest, "PENDING_VALUE", err.Error())
 		return
-	case errors.Is(err, pgx.ErrNoRows):
+	case errors.Is(err, pgx.ErrNoRows), errors.Is(err, requests.ErrGrantNotLive):
 		writeError(w, http.StatusUnauthorized, "PROOF_INVALID", "enrollment is not live")
 		return
 	case writeMemberKindUncheckable(w, "the secret request", err):
@@ -744,7 +760,15 @@ func (s *server) grantValues(w http.ResponseWriter, r *http.Request, principal r
 	if r.ContentLength != 0 && !readJSON(w, r, &body, "INVALID_RELEASE") {
 		return
 	}
+	proofs := r.Header.Values(oauthwire.ManagedPodProofHeader)
+	if len(proofs) > 1 {
+		writeError(w, http.StatusBadRequest, "INVALID_RELEASE", "send one projected pod proof")
+		return
+	}
 	call := requests.ReleaseCall{Command: body.Command, Reason: body.Reason}
+	if len(proofs) == 1 {
+		call.PodToken = proofs[0]
+	}
 	var release requests.Release
 	var err error
 	var narrowing *requests.GitHubAppNarrowing
@@ -757,6 +781,13 @@ func (s *server) grantValues(w http.ResponseWriter, r *http.Request, principal r
 		release, err = s.deps.Machine.ValuesNarrowed(r.Context(), id, enrollmentID, call, asked)
 	} else {
 		release, err = s.deps.Machine.Values(r.Context(), id, enrollmentID, call)
+	}
+	if answered, _ := writePodPersonRefusal(w, err); answered {
+		return
+	}
+	if errors.Is(err, oidc.ErrIssuerUnavailable) {
+		refuseIssuerUnavailable(w, "verify the credential recipient", err)
+		return
 	}
 	if writeGitHubAppRefusal(w, err) || writeProfileRefusal(w, err) || writePolicyStale(w, "read grant values", err) {
 		return
@@ -772,6 +803,9 @@ func (s *server) grantValues(w http.ResponseWriter, r *http.Request, principal r
 		return
 	case errors.Is(err, requests.ErrGrantChainInvalid):
 		writeError(w, http.StatusForbidden, "GRANT_CHAIN_INVALID", err.Error())
+		return
+	case errors.Is(err, policy.ErrProfileRefused):
+		writeError(w, http.StatusForbidden, "PROFILE_REFUSED", err.Error())
 		return
 	case errors.Is(err, requests.ErrSecretNotInStore):
 		writeError(w, http.StatusNotFound, "SECRET_NOT_IN_STORE", err.Error())
@@ -869,5 +903,6 @@ func airlockReleaseOf(release *requests.AirlockRelease) *oauthwire.AirlockReleas
 	for name, held := range release.Names {
 		names[name] = oauthwire.AirlockName(held)
 	}
-	return &oauthwire.AirlockRelease{ProxyURL: release.ProxyURL, CACertificate: release.CACertificate, ProxyPassword: release.ProxyPassword, Names: names}
+	return &oauthwire.AirlockRelease{ProxyURL: release.ProxyURL, CACertificate: release.CACertificate,
+		ProxyPassword: release.ProxyPassword, Names: names, RequirePodProof: release.RequirePodProof}
 }

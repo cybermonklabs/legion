@@ -2,13 +2,21 @@ package proxy
 
 import (
 	"context"
+	"crypto/tls"
+	"errors"
 	"io"
 	"maps"
+	"net"
 	"net/http"
+	"net/url"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/placeholder"
+	"github.com/sjawhar/envoy/internal/cipher/podperson"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules/proxyrulestest"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -29,20 +37,30 @@ type grantedCall struct {
 // start makes the call on a goroutine of its own, its body read from body.
 func (c grantedCall) start(t *testing.T, body io.ReadCloser) *heldCall {
 	t.Helper()
+	return c.startWith(t, c.r.client(c.password), body)
+}
+
+func (c grantedCall) startWith(t *testing.T, client *http.Client, body io.ReadCloser) *heldCall {
+	t.Helper()
 	ctx, cancel := context.WithCancel(testwait.Context(t))
 	t.Cleanup(cancel)
 	request := c.request.WithContext(ctx)
 	request.Body, request.GetBody, request.ContentLength = body, nil, int64(len(c.body))
-	return &heldCall{cancel: cancel, done: sendInBackground(c.r.client(c.password), request)}
+	return &heldCall{cancel: cancel, done: sendInBackground(client, request)}
 }
 
 // startAllButLast is start with all of the body sent but its last byte, and the function that sends
 // that byte.
 func (c grantedCall) startAllButLast(t *testing.T) (*heldCall, func()) {
 	t.Helper()
+	return c.startAllButLastWith(t, c.r.client(c.password))
+}
+
+func (c grantedCall) startAllButLastWith(t *testing.T, client *http.Client) (*heldCall, func()) {
+	t.Helper()
 	body, rest := io.Pipe()
 	t.Cleanup(func() { rest.Close() })
-	call := c.start(t, body)
+	call := c.startWith(t, client, body)
 	send := func(part string) {
 		t.Helper()
 		if _, err := io.Copy(rest, strings.NewReader(part)); err != nil {
@@ -121,6 +139,309 @@ func tokenRequestCall(t *testing.T) grantedCall {
 	r, watched, registry := newCarriedAzureRig(t)
 	return newGrantedCall(t, r, watched, registry, azureFederatedPlaceholder, http.MethodPost, "https://"+boundHost+azureTokenPath,
 		tokenForm(azureFederatedPlaceholder).Encode(), "Content-Type", "application/x-www-form-urlencoded")
+}
+
+type managedBodyGrants struct {
+	*watchedGrants
+}
+
+const fixturePodProof = "current-fixture-proof"
+
+func (g managedBodyGrants) AirlockConnection(ctx context.Context, password string) (requests.AirlockConnection, error) {
+	grant, err := g.watchedGrants.AirlockConnection(ctx, password)
+	if err == nil && grant.RequirePodProof && requests.AirlockPodToken(ctx) != fixturePodProof {
+		return requests.AirlockConnection{}, podperson.ErrManagedPodProofRequired
+	}
+	return grant, err
+}
+
+func listenForProxyProof(t *testing.T, r *rig) string {
+	t.Helper()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { listener.Close() })
+	cert, err := r.authority.leaf("localhost")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ingress := tls.NewListener(listener, &tls.Config{Certificates: []tls.Certificate{*cert}, MinVersion: tls.VersionTLS12})
+	go func() {
+		if err := r.proxy.ServeBoundOnly(ingress); err != nil && !errors.Is(err, http.ErrServerClosed) && !errors.Is(err, net.ErrClosed) {
+			t.Errorf("serve the TLS Airlock: %v", err)
+		}
+	}()
+	return net.JoinHostPort("localhost", strconv.Itoa(listener.Addr().(*net.TCPAddr).Port))
+}
+
+func clientWithProxyProof(t *testing.T, r *rig, address, password, proof string) *http.Client {
+	t.Helper()
+	client := r.clientAt(address, password)
+	transport := client.Transport.(*http.Transport)
+	transport.Proxy = http.ProxyURL(&url.URL{Scheme: "https", Host: address, User: url.UserPassword("agent", password)})
+	transport.ProxyConnectHeader = http.Header{"Cipher-Managed-Pod-Token": []string{proof}}
+	t.Cleanup(transport.CloseIdleConnections)
+	return client
+}
+
+func (c grantedCall) managedClient(t *testing.T) *http.Client {
+	t.Helper()
+	grant := watchedConnection(t, c.watched, c.password)
+	grant.RequirePodProof = true
+	c.watched.setConnection(c.password, grant)
+	return clientWithProxyProof(t, c.r, listenForProxyProof(t, c.r), c.password, fixturePodProof)
+}
+
+func (c grantedCall) refuseReplacedRecipient(t *testing.T, client *http.Client) {
+	t.Helper()
+	awaitCalls(t, c.registry, 0)
+	seen := len(c.r.requests())
+	call, finish := c.startAllButLastWith(t, client)
+	c.refuseAfterAdmission(t, call.done, finish, seen)
+}
+
+func (c grantedCall) refuseAfterAdmission(t *testing.T, done <-chan called, finish func(), seen int) {
+	t.Helper()
+	awaitCalls(t, c.registry, 1)
+	c.watched.mu.Lock()
+	c.watched.refusals[c.password] = podperson.ErrManagedPodUnverified
+	c.watched.mu.Unlock()
+	defer func() {
+		c.watched.mu.Lock()
+		delete(c.watched.refusals, c.password)
+		c.watched.mu.Unlock()
+	}()
+	finish()
+
+	refused := testwait.Receive(t, "the request from the replaced Pod to finish", done)
+	if refused.err != nil {
+		t.Fatal(refused.err)
+	}
+	if refused.answer.StatusCode != http.StatusForbidden || refused.answer.Header.Get(codeHeader) != "MANAGED_POD_UNVERIFIED" ||
+		refused.answer.Header.Get(forwardedHeader) != "false" || len(c.r.requests()) != seen {
+		t.Fatalf("the replaced Pod's call answered %d %q and added %d upstream requests, want 403 MANAGED_POD_UNVERIFIED and zero upstream requests",
+			refused.answer.StatusCode, refused.answer.Header.Get(codeHeader), len(c.r.requests())-seen)
+	}
+	if reads := c.watched.valueReads(c.grantID); reads != 1 {
+		t.Fatalf("the grant had %d value reads, want the original read that warmed the cache", reads)
+	}
+}
+
+func managedSlackPost(t *testing.T, secret requests.AirlockSecret) grantedCall {
+	t.Helper()
+	watched, options, registry := carriedOptions()
+	watched.setRules(slackRules())
+	options.Grants = managedBodyGrants{watched}
+	r := newServedRig(t, []string{slackAPIHost}, slackRules(), options)
+	r.grants = watched.fakeGrants
+	answerLookups(r)
+	grantSlack(r, channelsOnlyPlaceholder, testGrantID, secret)
+	return newGrantedCall(t, r, watched, registry, channelsOnlyPlaceholder, http.MethodPost, "https://"+slackAPIHost+slackPostPath, postTo(channelA),
+		"Authorization", "Bearer "+channelsOnlyPlaceholder, "Content-Type", slackJSON)
+}
+
+func TestAReplacedPodCannotUseAWarmAirlockValueAfterReadingTheBody(t *testing.T) {
+	call := managedSlackPost(t, requests.AirlockSecret{
+		Slots: map[string]string{"value": slackValue}, Limited: true, Channels: []string{channelA},
+	})
+	client := call.managedClient(t)
+	response, _ := call.r.do(client, http.MethodPost, call.request.URL.String(), call.body,
+		"Authorization", "Bearer "+call.password, "Content-Type", slackJSON)
+	seen := call.r.requests()
+	if response.StatusCode != http.StatusOK || response.Header.Get(forwardedHeader) != "true" || len(seen) != 1 {
+		t.Fatalf("the live Pod's call answered %d with %d origin requests, want a forwarded 200", response.StatusCode, len(seen))
+	}
+	if seen[0].Header.Get("Authorization") != "Bearer "+slackValue || seen[0].Header.Get("Cipher-Managed-Pod-Token") != "" {
+		t.Fatal("the origin did not receive only the released credential")
+	}
+	call.refuseReplacedRecipient(t, client)
+}
+
+func TestAReplacedPodCannotUseASlackTokenForTheChannelLookup(t *testing.T) {
+	call := managedSlackPost(t, requests.AirlockSecret{Slots: map[string]string{"value": slackValue}, ChannelsOnly: true})
+	client := call.managedClient(t)
+	response, _ := call.r.do(client, http.MethodPost, call.request.URL.String(), call.body,
+		"Authorization", "Bearer "+call.password, "Content-Type", slackJSON)
+	seen := call.r.requests()
+	if response.StatusCode != http.StatusOK || response.Header.Get(forwardedHeader) != "true" ||
+		len(seen) != 2 || seen[0].Path != slackLookupPath || seen[1].Path != slackPostPath {
+		t.Fatalf("the live Pod's Slack post answered %d with %d upstream requests, want a channel lookup and a forwarded post", response.StatusCode, len(seen))
+	}
+	if seen[0].Header.Get("Authorization") != "Bearer "+slackValue || seen[1].Header.Get("Authorization") != "Bearer "+slackValue {
+		t.Fatal("the live channel lookup and post did not use the granted Slack token")
+	}
+	call.body = postTo(channelB)
+	call.refuseReplacedRecipient(t, client)
+	live, _ := call.r.do(client, http.MethodPost, call.request.URL.String(), call.body,
+		"Authorization", "Bearer "+call.password, "Content-Type", slackJSON)
+	seen = call.r.requests()
+	if live.StatusCode != http.StatusOK || len(seen) != 4 || seen[2].Path != slackLookupPath || seen[3].Path != slackPostPath {
+		t.Fatalf("the same request from a live recipient answered %d with %d total upstream requests, want a new channel lookup and post",
+			live.StatusCode, len(seen))
+	}
+}
+
+func TestLegacyOwnerAirlockStopsSpendingAtTheHardEnd(t *testing.T) {
+	for _, row := range []struct {
+		name       string
+		timeBefore time.Duration
+		status     int
+	}{
+		{"one nanosecond before the end", time.Nanosecond, http.StatusOK},
+		{"at the exact end", 0, http.StatusProxyAuthRequired},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			c := managedSlackPost(t, requests.AirlockSecret{Slots: map[string]string{"value": slackValue}, ChannelsOnly: true})
+			fake := c.r.fake(t)
+			hardEnd := fake.Now().Add(time.Second)
+			grant := watchedConnection(t, c.watched, c.password)
+			grant.LegacyOwnerUntil, grant.Expires = hardEnd, &hardEnd
+			c.watched.setConnection(c.password, grant)
+			client := c.r.client(c.password)
+			t.Cleanup(client.CloseIdleConnections)
+			warm, _ := c.r.do(client, http.MethodPost, c.request.URL.String(), c.body,
+				"Authorization", "Bearer "+c.password, "Content-Type", slackJSON)
+			seen := c.r.requests()
+			if warm.StatusCode != http.StatusOK || len(seen) != 2 || seen[0].Path != slackLookupPath || seen[1].Path != slackPostPath {
+				t.Fatalf("warm-up answered %d with %d upstream requests, want the channel lookup and post", warm.StatusCode, len(seen))
+			}
+			awaitCalls(t, c.registry, 0)
+			c.body = postTo(channelB)
+			call, finish := c.startAllButLastWith(t, client)
+			awaitCalls(t, c.registry, 1)
+			fake.Advance(hardEnd.Sub(fake.Now()) - row.timeBefore)
+			finish()
+
+			outcome := testwait.Receive(t, "the held Slack post to finish", call.done)
+			if outcome.err != nil {
+				t.Fatal(outcome.err)
+			}
+			if outcome.answer.StatusCode != row.status {
+				t.Fatalf("the held post answered %d, want %d", outcome.answer.StatusCode, row.status)
+			}
+			calls := c.r.requests()[len(seen):]
+			if row.timeBefore == 0 {
+				if outcome.answer.Header.Get(codeHeader) != "GRANT_NOT_LIVE" ||
+					outcome.answer.Header.Get(forwardedHeader) != "false" || len(calls) != 0 {
+					t.Fatalf("at the hard end the proxy answered %q with %d new upstream requests, want GRANT_NOT_LIVE and zero requests",
+						outcome.answer.Header.Get(codeHeader), len(calls))
+				}
+			} else if len(calls) != 2 || calls[0].Path != slackLookupPath || calls[1].Path != slackPostPath ||
+				calls[0].Header.Get("Authorization") != "Bearer "+slackValue || outcome.answer.Header.Get(forwardedHeader) != "true" {
+				t.Fatalf("before the hard end the held post sent %d requests, want the authorized channel lookup and a forwarded post", len(calls))
+			}
+			if reads := c.watched.valueReads(c.grantID); reads != 1 {
+				t.Fatalf("the warm grant had %d credential reads, want the original read", reads)
+			}
+		})
+	}
+}
+
+func TestAReplacedPodCannotExchangeAWarmAzureFederatedToken(t *testing.T) {
+	watched, options, registry := carriedOptions()
+	watched.setRules(azureRules())
+	options.Grants = managedBodyGrants{watched}
+	options.AzureAuthority = boundHost
+	r := newRuledRig(t, azureRules(), options)
+	r.grants = watched.fakeGrants
+	stand := grantAzure(r)
+	form := tokenForm(azureFederatedPlaceholder)
+	call := newGrantedCall(t, r, watched, registry, azureFederatedPlaceholder, http.MethodPost,
+		"https://"+boundHost+azureTokenPath, form.Encode(), "Content-Type", "application/x-www-form-urlencoded")
+	client := call.managedClient(t)
+	response, body := tokenRequestAt(t, r, client, azureTokenPath, form)
+	exchanges := stand.Exchanges()
+	if response.StatusCode != http.StatusOK || len(exchanges) != 1 || exchanges[0].Get("client_assertion") != azureRealFederated {
+		t.Fatalf("the live Pod's token exchange answered %d with %d exchanges, want one exchange with the federated token", response.StatusCode, len(exchanges))
+	}
+	accessPlaceholder := placeholderTokenOf(t, body)
+	call.refuseReplacedRecipient(t, client)
+	if len(stand.Exchanges()) != 1 || watched.accessMints() != 1 {
+		t.Fatal("the replaced Pod initiated an exchange or received a minted access placeholder")
+	}
+
+	t.Run("automatic exchange for an access slot", func(t *testing.T) {
+		awaitCalls(t, registry, 0)
+		grant := watchedConnection(t, watched, call.password)
+		var access *accessHeld
+		for slot, value := range grant.Names[azureName].Slots {
+			if value == accessPlaceholder {
+				access = r.proxy.values.accessFor(call.grantID, azureName, slot)
+				break
+			}
+		}
+		if access == nil {
+			t.Fatal("the grant lost the access slot minted by its token exchange")
+		}
+		defer r.proxy.values.releaseAccess(access)
+		access.exchange.Lock()
+		resume := sync.OnceFunc(access.exchange.Unlock)
+		defer resume()
+		access.mu.Lock()
+		access.value = ""
+		access.mu.Unlock()
+
+		target, auth := "https://"+boundHost+"/v1/subscriptions", "Bearer "+accessPlaceholder
+		seen := len(r.requests())
+		done := r.callInBackground(client, http.MethodGet, target, "", "Authorization", auth)
+		call.refuseAfterAdmission(t, done, resume, seen)
+
+		live, _ := r.get(client, target, "Authorization", auth)
+		calls := r.requests()[seen:]
+		if live.StatusCode != http.StatusOK || len(stand.Exchanges()) != 2 || len(calls) != 2 ||
+			calls[0].Path != azureTokenPath || calls[1].Header.Get("Authorization") != "Bearer "+azureRealAccess {
+			t.Fatalf("the same access request from a live recipient answered %d with %d new upstream requests, want one exchange and the forwarded API call",
+				live.StatusCode, len(calls))
+		}
+	})
+}
+
+func TestAReplacedPodCannotUseAnInstallationTokenForTheRepositoryLookup(t *testing.T) {
+	watched, options, registry := carriedOptions()
+	options.Grants = managedBodyGrants{watched}
+	rr := newRoutedRigWith(t, watched.fakeGrants, options, routedStand(), appGrant(routedApp, "acme", "upstream"))
+	target := "https://" + boundHost + githubGraphQLPath
+	headers := []string{"Authorization", "token " + rr.holder(routedApp, "acme"), "Content-Type", "application/json"}
+	payload := graphQL(`query($id:ID!){node(id:$id){id}}`, `{"id":"`+proxyrulestest.GitHubNodeID("I", 303, 5)+`"}`)
+	call := newGrantedCall(t, rr.rig, watched, registry, rr.password, http.MethodPost, target, payload, headers...)
+	client := call.managedClient(t)
+	warm, _ := rr.get(client, "https://"+boundHost+"/repos/acme/a/commits", headers[:2]...)
+	if warm.StatusCode != http.StatusOK || len(rr.requests()) != 1 {
+		t.Fatalf("the warm-up answered %d with %d upstream requests, want one direct GitHub call", warm.StatusCode, len(rr.requests()))
+	}
+	call.refuseReplacedRecipient(t, client)
+	live, _ := rr.do(client, http.MethodPost, target, payload, headers...)
+	calls := rr.standCalls(0)
+	if live.StatusCode != http.StatusOK || len(calls) != 3 ||
+		calls[1].Path != "/repositories/303" || calls[1].Installation != 7001 ||
+		calls[2].Path != "/graphql" || calls[2].Installation != 7003 {
+		t.Fatalf("the same request from a live recipient answered %d with %d total upstream requests, want a new repository lookup and GraphQL call",
+			live.StatusCode, len(calls))
+	}
+}
+
+func TestOrdinaryGrantSharesOneWatchDespiteUnverifiedProofs(t *testing.T) {
+	r, watched, registry := newCarriedRig(t, testRules())
+	holdCalls(r)
+	address := listenForProxyProof(t, r)
+	for i, proof := range []string{"first-unverified-proof", "second-unverified-proof"} {
+		client := clientWithProxyProof(t, r, address, workerPlaceholder, proof)
+		call := startHeld(r, client, heldPath(i), "Authorization", "Bearer "+workerPlaceholder)
+		t.Cleanup(call.cancel)
+	}
+	testwait.Until(t, "both ordinary calls to reach the origin", func() (int, bool) {
+		count := len(r.requests())
+		return count, count == 2
+	})
+	awaitCalls(t, registry, 2)
+	wantGrants(t, r, registry, testGrantID)
+	before := len(watched.readsOf(workerPlaceholder))
+	r.watchTick(t)
+	awaitWatchesArmed(t, r, r.fake(t).Now().Add(watchInterval))
+	if reads := len(watched.readsOf(workerPlaceholder)) - before; reads != 1 {
+		t.Fatalf("two ordinary calls cost %d connection reads in one watch interval, want one", reads)
+	}
 }
 
 // TestARevokedGrantEndsACallWhoseBodyIsStillComing: the proxy reads the body of some calls before

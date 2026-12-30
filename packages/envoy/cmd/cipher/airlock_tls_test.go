@@ -2,13 +2,17 @@ package main
 
 import (
 	"bufio"
+	"context"
 	"crypto/tls"
 	"encoding/base64"
+	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -373,8 +377,9 @@ func TestAVariableTheTLSPortsRunWritesIsRefused(t *testing.T) {
 }
 
 type tlsAirlockStandIn struct {
-	tunnels *tunnelStandIn
-	origin  tls.Certificate
+	tunnels          *tunnelStandIn
+	origin           tls.Certificate
+	requiredPodProof string
 
 	mu   sync.Mutex
 	seen tlsAirlockSeen
@@ -383,6 +388,7 @@ type tlsAirlockStandIn struct {
 type tlsAirlockSeen struct {
 	dropped                      int
 	connects, auths, calls, kept []string
+	podProofs, originPodProofs   []string
 }
 
 func (s tlsAirlockSeen) droppedBeforeAnyCONNECT() bool {
@@ -390,6 +396,10 @@ func (s tlsAirlockSeen) droppedBeforeAnyCONNECT() bool {
 }
 
 func newTLSAirlockStandIn(t *testing.T, proxySigner, originSigner *proxyrulestest.Authority, originHost string) *tlsAirlockStandIn {
+	return newTLSAirlockWithPodProof(t, proxySigner, originSigner, originHost, "")
+}
+
+func newTLSAirlockWithPodProof(t *testing.T, proxySigner, originSigner *proxyrulestest.Authority, originHost, requiredProof string) *tlsAirlockStandIn {
 	t.Helper()
 	leaf, _, err := proxySigner.Leaf([]string{"localhost"})
 	if err != nil {
@@ -403,7 +413,7 @@ func newTLSAirlockStandIn(t *testing.T, proxySigner, originSigner *proxyrulestes
 	if err != nil {
 		t.Fatal(err)
 	}
-	p := &tlsAirlockStandIn{tunnels: newTunnelStandIn(listener), origin: *origin}
+	p := &tlsAirlockStandIn{tunnels: newTunnelStandIn(listener), origin: *origin, requiredPodProof: requiredProof}
 	p.tunnels.start(t, p.tunnel)
 	return p
 }
@@ -421,16 +431,19 @@ func (p *tlsAirlockStandIn) tunnel(conn net.Conn) {
 	} else {
 		p.seen.connects = append(p.seen.connects, request.Method+" "+request.RequestURI)
 		p.seen.auths = append(p.seen.auths, request.Header.Get("Proxy-Authorization"))
+		p.seen.podProofs = append(p.seen.podProofs, request.Header.Values("Cipher-Managed-Pod-Token")...)
 	}
 	p.mu.Unlock()
 	switch {
 	case err != nil:
-	case request.Method != http.MethodConnect:
+	case request.Method != http.MethodConnect ||
+		(p.requiredPodProof != "" && request.Header.Get("Cipher-Managed-Pod-Token") != p.requiredPodProof):
 		refuseTunnel(conn)
 	default:
 		tunnelTo(conn, reader, p.origin, func(request *http.Request) string {
 			p.mu.Lock()
 			p.seen.calls = append(p.seen.calls, request.Method+" "+request.RequestURI)
+			p.seen.originPodProofs = append(p.seen.originPodProofs, request.Header.Values("Cipher-Managed-Pod-Token")...)
 			if kept := request.Header.Get("X-Kept-From-Curlrc"); kept != "" {
 				p.seen.kept = append(p.seen.kept, kept)
 			}
@@ -777,4 +790,183 @@ func TestACommandReachesAnOriginThroughTheAirlocksTLSPort(t *testing.T) {
 		}
 		requireNothingInTheAirlockRoot(t, runtime)
 	})
+}
+
+func (s *cipherStandIn) requirePodProof(t *testing.T) {
+	t.Helper()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var response, airlock map[string]json.RawMessage
+	if err := json.Unmarshal(s.release, &response); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(response["airlock"], &airlock); err != nil {
+		t.Fatal(err)
+	}
+	airlock["require_pod_proof"] = json.RawMessage("true")
+	response["airlock"] = mustJSON(t, airlock)
+	s.release = mustJSON(t, response)
+}
+
+func TestManagedAndOrdinaryCommandsUseAirlockTLS(t *testing.T) {
+	t.Parallel()
+	const origin = "origin.example.com"
+	const current = "live-fixture-pod-proof"
+	const replaced = "replaced-fixture-pod-proof"
+	binary := buildAgentSecrets(t)
+	keyDir := newKeyDir(t)
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	authority, err := proxyrulestest.NewAuthority("fixture airlock")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, scenario := range []struct {
+		name, expectedProof, projectedProof string
+		wantOrigin                          bool
+	}{
+		{"replaced proof reaches CONNECT but refuses delivery", current, replaced, false},
+		{"managed command delivers from the bound origin", current, current, true},
+		{"ordinary command still uses the placeholder", "", current, true},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			t.Parallel()
+			proxy := newTLSAirlockWithPodProof(t, authority, authority, origin, scenario.expectedProof)
+			broker := newCipherStandIn(t)
+			broker.answerReleaseThrough(t, "release-mixed.json", map[string]releaseEntry{
+				"DEMO": {from: "AIRLOCK_DEMO_TOKEN", hosts: []string{origin}},
+			}, proxy.url(), string(authority.CertificatePEM()))
+			if scenario.expectedProof != "" {
+				broker.requirePodProof(t)
+			}
+			tokenFile := filepath.Join(t.TempDir(), "projected-token")
+			if err := os.WriteFile(tokenFile, []byte(scenario.projectedProof), 0600); err != nil {
+				t.Fatal(err)
+			}
+			parent := []string{
+				"HOME=" + t.TempDir(), "XDG_RUNTIME_DIR=" + t.TempDir(), tlsURLVar + "=" + proxy.url(),
+				"AGENT_SECRETS_MACHINE_IDENTITY=kubernetes", "AGENT_SECRETS_MACHINE_TOKEN_FILE=" + tokenFile,
+			}
+			stdout, stderr, exit := broker.runIsolated(t, binary, keyDir, "", parent, "DEMO", "--", "env",
+				tlsClientURLVar+"=https://"+origin+"/go", self, "-test.run=^TestAirlockTLSGoClientChild$", "-test.count=1")
+			seen := proxy.take(t)
+			if !slices.Equal(seen.connects, []string{"CONNECT " + origin + ":443"}) || len(seen.auths) != 1 {
+				t.Fatalf("TLS ingress saw %q and %d credentials (exit %d, stderr %q); want one authenticated CONNECT", seen.connects, len(seen.auths), exit, stderr)
+			}
+			encoded, basic := strings.CutPrefix(seen.auths[0], "Basic ")
+			credential, err := base64.StdEncoding.DecodeString(encoded)
+			_, password, paired := strings.Cut(string(credential), ":")
+			if !basic || err != nil || !paired || password != capturePlaceholder(1) {
+				t.Fatal("TLS ingress did not receive the release's proxy placeholder")
+			}
+			var wantProof []string
+			if scenario.expectedProof != "" {
+				wantProof = []string{scenario.projectedProof}
+			}
+			if !slices.Equal(seen.podProofs, wantProof) || len(seen.originPodProofs) != 0 {
+				t.Fatal("projected proof was missing from managed CONNECT or appeared outside it")
+			}
+			if scenario.wantOrigin {
+				if exit != 0 || !strings.Contains(stdout, "reached-origin\n") || !slices.Equal(seen.calls, []string{"GET /go"}) {
+					t.Fatalf("command exit %d, stdout %q, stderr %q, origin calls %q; want one delivered response", exit, stdout, stderr, seen.calls)
+				}
+			} else if exit == 0 || strings.Contains(stdout, "reached-origin\n") || len(seen.calls) != 0 {
+				t.Fatalf("command exit %d, stdout %q, stderr %q, origin calls %q; want refusal before delivery", exit, stdout, stderr, seen.calls)
+			}
+		})
+	}
+}
+
+func TestManagedAirlockRelayReadsCurrentPodProof(t *testing.T) {
+	const proofHeader = "Cipher-Managed-Pod-Token"
+	tokenFile := filepath.Join(t.TempDir(), "projected-token")
+	writeToken := func(token string) {
+		t.Helper()
+		if err := os.WriteFile(tokenFile, []byte(token), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("AGENT_SECRETS_MACHINE_IDENTITY", "kubernetes")
+	t.Setenv("AGENT_SECRETS_MACHINE_TOKEN_FILE", tokenFile)
+	writeToken("first-fixture-token")
+	calls := make(chan string, 3)
+	upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls <- r.Header.Get(proofHeader)
+		if r.Method != http.MethodConnect || r.Host != "api.example.com:443" {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		conn, stream, err := http.NewResponseController(w).Hijack()
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer conn.Close()
+		_, _ = stream.WriteString("HTTP/1.1 200 Connection Established\r\n\r\nfixture")
+		_ = stream.Flush()
+	}))
+	t.Cleanup(upstream.Close)
+	release := tlsTestRelease()
+	release.CACertificate = string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: upstream.Certificate().Raw}))
+	address, closeRelay, err := managedAirlockRelay(context.Background(), releasedEnv{
+		tlsProxy: strings.TrimPrefix(upstream.URL, "https://"),
+	}, release)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(closeRelay)
+	relay, err := url.Parse(address)
+	if err != nil {
+		t.Fatal(err)
+	}
+	connect := func(auth string, status int) {
+		t.Helper()
+		conn, err := net.DialTimeout("tcp", relay.Host, 5*time.Second)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close()
+		_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
+		request := &http.Request{
+			Method: http.MethodConnect, URL: &url.URL{Opaque: "api.example.com:443"}, Host: "api.example.com:443",
+			Header: make(http.Header),
+		}
+		request.Header.Set("Proxy-Authorization", "Basic "+base64.StdEncoding.EncodeToString([]byte(auth)))
+		request.Header.Set(proofHeader, "untrusted-client-header")
+		if err := request.Write(conn); err != nil {
+			t.Fatal(err)
+		}
+		reader := bufio.NewReader(conn)
+		response, err := http.ReadResponse(reader, request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if response.StatusCode != status {
+			t.Fatalf("CONNECT status %d, want %d", response.StatusCode, status)
+		}
+		if status == http.StatusOK {
+			data := make([]byte, len("fixture"))
+			if _, err := io.ReadFull(reader, data); err != nil || string(data) != "fixture" {
+				t.Fatalf("CONNECT data %q, err %v, want fixture", data, err)
+			}
+		}
+	}
+	connect("cipher:wrong-password", http.StatusProxyAuthRequired)
+	select {
+	case <-calls:
+		t.Fatal("a CONNECT with the wrong local credential reached the TLS proxy")
+	default:
+	}
+	password, _ := relay.User.Password()
+	connect(relay.User.Username()+":"+password, http.StatusOK)
+	if got := <-calls; got != "first-fixture-token" {
+		t.Fatal("the TLS proxy did not receive the first projected proof")
+	}
+	writeToken("rotated-fixture-token")
+	connect(relay.User.Username()+":"+password, http.StatusOK)
+	if got := <-calls; got != "rotated-fixture-token" {
+		t.Fatal("the TLS proxy did not receive the rotated projected proof")
+	}
 }

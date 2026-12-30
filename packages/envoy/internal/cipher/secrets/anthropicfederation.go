@@ -24,7 +24,8 @@ const anthropicTokenPrefix = "sk-ant-oat01-"
 
 type AnthropicFederation struct {
 	Accounts      map[string]string
-	IdentityToken func(account string) (string, error)
+	IdentityToken func(context.Context, *http.Client, string) (string, error)
+	IdentityHTTP  *http.Client
 	TokenURL      string
 	HTTP          *http.Client
 	Retry         *Retry
@@ -61,8 +62,16 @@ func (m *AnthropicFederation) Mint(ctx context.Context, req MintRequest) (Minted
 	if m.IdentityToken == nil {
 		return Minted{}, fmt.Errorf("%w: %s: %w", ErrMintUpstream, what, errNoIdentityReader)
 	}
-	assertion, err := m.IdentityToken(bound)
+	if err := checkMintSend(ctx); err != nil {
+		return Minted{}, err
+	}
+	identityCtx, client, stop := checkedMintClient(context.WithoutCancel(ctx), cmp.Or(m.IdentityHTTP, http.DefaultClient))
+	defer stop()
+	assertion, err := m.IdentityToken(identityCtx, client, bound)
 	if err != nil {
+		if refused := mintSendRefusalOf(identityCtx, err); refused != nil {
+			return Minted{}, refused
+		}
 		return Minted{}, fmt.Errorf("%w: %s: %s", ErrMintUpstream, what, err)
 	}
 	body, _ := json.Marshal(anthropicExchange{

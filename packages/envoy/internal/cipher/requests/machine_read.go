@@ -282,6 +282,9 @@ func (m *Machine) checkRelease(ctx context.Context, tx *fencedTx, set *policy.Se
 	recorder := answer.FromContext(ctx)
 	for _, g := range read.granted {
 		recorder.NoteSecrets(g.name)
+		if read.enr.engineeringRole() && !engineeringCheckoutAllowed(set, g.name) {
+			return grantRelease{}, policy.ErrProfileRefused
+		}
 	}
 	if read.restricted {
 		return grantRelease{}, m.endGrant(ctx, tx, grantID, restrictedMember())
@@ -393,10 +396,10 @@ func (m *Machine) releaseFacts(ctx context.Context, set *policy.Set, grantID, ow
 	var live bool
 	enr := &r.enr
 	err := m.Store.Pool.QueryRow(ctx, `select g.enrollment_id, g.expires_at, `+grantAndEnrollmentLive("g", "e")+`,
-		g.request_id, r.reason, r.rules_version, coalesce(r.decided_by, ''), r.lifetime_seconds, coalesce(r.policy_revision, 0), e.kind, e.operator, e.subject, e.issuer, c.service, c.host, e.projects
+		g.request_id, r.reason, r.rules_version, coalesce(r.decided_by, ''), r.lifetime_seconds, coalesce(r.policy_revision, 0), e.kind, e.operator, e.subject, e.issuer, c.service, c.host, e.projects, e.managed_recipient is not null
 		from grants g join enrollments e on e.id=g.enrollment_id join requests r on r.id=g.request_id
 		left join launcher_credentials c on c.id = e.launcher_credential_id where g.id=$1`, grantID).
-		Scan(&r.enrollmentID, &r.expires, &live, &r.requestID, &r.reason, &r.policyVersion, &r.decidedBy, &r.lifetime, &r.decidedRevision, &enr.Kind, &enr.Operator, &enr.Subject, &enr.Issuer, &enr.Service, &enr.Host, &enr.Projects)
+		Scan(&r.enrollmentID, &r.expires, &live, &r.requestID, &r.reason, &r.policyVersion, &r.decidedBy, &r.lifetime, &r.decidedRevision, &enr.Kind, &enr.Operator, &enr.Subject, &enr.Issuer, &enr.Service, &enr.Host, &enr.Projects, &enr.managedRecipient)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return releaseReads{}, ErrGrantNotLive
 	}
@@ -612,13 +615,20 @@ func (m *Machine) valuesUnder(ctx context.Context, set *policy.Set, grantID, enr
 	if err != nil {
 		return Release{}, err
 	}
+	managed, legacyUntil, err := m.verifyReleaseRecipient(ctx, checked.enr, call.PodToken)
+	if err != nil {
+		return Release{}, err
+	}
 	asked := ""
 	if narrowing != nil {
 		if asked, err = m.narrowedRelease(ctx, checked, *narrowing); err != nil {
 			return Release{}, err
 		}
 	}
-	read, err := m.readRelease(ctx, grantID, checked, releaseRead{narrowing: narrowing})
+	if m.legacyOwnerEnded(legacyUntil) {
+		return Release{}, ErrGrantNotLive
+	}
+	read, err := m.readRelease(ctx, grantID, checked, releaseRead{narrowing: narrowing, legacyUntil: legacyUntil, podToken: call.PodToken})
 	if err != nil {
 		return Release{}, err
 	}
@@ -661,6 +671,7 @@ func (m *Machine) valuesUnder(ctx context.Context, set *policy.Set, grantID, enr
 			m.giveBack(ctx, read)
 			return Release{}, err
 		}
+		release.Airlock.RequirePodProof = managed
 	}
 	// A release with no command, every release from a client from before the field among them,
 	// collects and parses nothing for a redaction it would not make.
@@ -669,7 +680,7 @@ func (m *Machine) valuesUnder(ctx context.Context, set *policy.Set, grantID, enr
 		command = loggedCommand(call.Command, handedOut(read, release.Airlock))
 	}
 	use := grantUse{names: releasedNames(read), command: command, callReason: callReasonOf(call.Reason, checked.reason)}
-	if err := m.auditGrantUsed(ctx, grantID, checked, use, read); err != nil {
+	if err := m.auditRelease(ctx, grantID, checked, use, read, call.PodToken, legacyUntil); err != nil {
 		m.giveBack(ctx, read)
 		return Release{}, err
 	}
@@ -680,6 +691,27 @@ func (m *Machine) valuesUnder(ctx context.Context, set *policy.Set, grantID, enr
 		m.logGitHubAppAnswer(ctx, "release", asked, checked.granted[0].name, m.principalOf(checked.enr), checked.enr, *narrowing, "grant", grantID)
 	}
 	return release, nil
+}
+
+func (m *Machine) auditRelease(ctx context.Context, grantID string, checked grantRelease, use grantUse, read []releasedName, podToken string, legacyUntil time.Time) error {
+	checkRecipient := func() error {
+		if checked.enr.managedRecipient || (podToken != "" && !legacyUntil.IsZero()) {
+			if _, _, err := m.verifyReleaseRecipient(ctx, checked.enr, podToken); err != nil {
+				return err
+			}
+		}
+		if m.legacyOwnerEnded(legacyUntil) {
+			return ErrGrantNotLive
+		}
+		return nil
+	}
+	if err := checkRecipient(); err != nil {
+		return err
+	}
+	if err := m.auditGrantUsed(ctx, grantID, checked, use, read); err != nil {
+		return err
+	}
+	return checkRecipient()
 }
 
 // grantLocations is the target granted names recorded, as the request signed it
@@ -1031,15 +1063,31 @@ func (m *Machine) minterOf(name, secretType string) (Minter, error) {
 // (mintedFrom.scope), and such a token is never given back. Every other release mints a value of
 // its own.
 func (m *Machine) mintWith(ctx context.Context, mint Minter, name string, request secrets.MintRequest, scope *secrets.GitHubScope, version string, airlock bool) (secrets.Minted, mintedFrom, error) {
+	if err := m.checkLegacyOwnerDeadline(ctx); err != nil {
+		return secrets.Minted{}, mintedFrom{}, err
+	}
 	from := mintedFromOf(request.Type, request.Value, scope)
 	var token secrets.Minted
 	var err error
 	outcome := ""
+	providerMint := func(minting context.Context) (secrets.Minted, error) {
+		if err := m.checkLegacyOwnerDeadline(minting); err != nil {
+			return secrets.Minted{}, err
+		}
+		return mint(m.withReleaseMintSendCheck(minting), request)
+	}
 	if key, keyed := scopeKeyOf(request.Type, request.Source, request.Value, scope); airlock && keyed {
 		var taken, shared bool
-		token, taken, shared, err = m.scopeTokens.serve(ctx, key, []string{name, request.Source}, m.clock().Now, func(minting context.Context) (secrets.Minted, error) {
-			return mint(minting, request)
-		})
+		for {
+			token, taken, shared, err = m.scopeTokens.serve(ctx, key, []string{name, request.Source}, m.clock().Now, providerMint)
+			if !taken || (!errors.Is(err, ErrGrantNotLive) && !recipientMintRefused(err)) || m.checkLegacyOwnerDeadline(ctx) != nil {
+				break
+			}
+			if cause := ctx.Err(); cause != nil {
+				err = fmt.Errorf("%w: the release ended while it waited for its scope's token: %w", secrets.ErrMintUpstream, cause)
+				break
+			}
+		}
 		switch {
 		case taken:
 			from.scope, outcome = scopeServed, "hit"
@@ -1051,7 +1099,7 @@ func (m *Machine) mintWith(ctx context.Context, mint Minter, name string, reques
 			outcome = "miss"
 		}
 	} else {
-		token, err = mint(ctx, request)
+		token, err = providerMint(ctx)
 	}
 	if err != nil {
 		return secrets.Minted{}, mintedFrom{}, m.typeRefused(ctx, name, request.Type, version, err)
@@ -1110,7 +1158,7 @@ func (m *Machine) typeRequest(ctx context.Context, g requestedSecret, served pol
 // as value-malformed, at version and under secretType, under the release's bound rather than its
 // caller's cancellation (withoutCaller).
 func (m *Machine) typeRefused(ctx context.Context, name, secretType, version string, err error) error {
-	if errors.Is(err, secrets.ErrMintNarrowingRefused) {
+	if recipientMintRefused(err) || errors.Is(err, ErrGrantNotLive) || errors.Is(err, secrets.ErrMintNarrowingRefused) {
 		return err
 	}
 	if errors.Is(ctx.Err(), context.Canceled) && !errors.Is(err, secrets.ErrMintStoredValue) {
@@ -1679,7 +1727,7 @@ func (m *Machine) EnrollmentOwner(ctx context.Context, enrollmentID string) (str
 // EnrollmentOwner and Cancel select these columns first, and scanOwner reads them.
 func ownerColumns(alias string) string {
 	return alias + `.owner, ` + alias + `.id::text, ` + alias + `.kind, ` + alias + `.operator, ` + alias + `.subject, ` +
-		alias + `.issuer, ` + credentialServiceOf(alias)
+		alias + `.issuer, ` + credentialServiceOf(alias) + `, ` + alias + `.managed_recipient is not null`
 }
 
 // credentialServiceOf is the SQL text of the service of the launcher credential that enrolled the
@@ -1695,7 +1743,7 @@ func credentialServiceOf(alias string) string {
 func (m *Machine) scanOwner(row pgx.Row, rest ...any) (string, error) {
 	var recorded *string
 	var enr enrollmentRow
-	if err := row.Scan(append([]any{&recorded, &enr.ID, &enr.Kind, &enr.Operator, &enr.Subject, &enr.Issuer, &enr.Service}, rest...)...); err != nil {
+	if err := row.Scan(append([]any{&recorded, &enr.ID, &enr.Kind, &enr.Operator, &enr.Subject, &enr.Issuer, &enr.Service, &enr.managedRecipient}, rest...)...); err != nil {
 		return "", err
 	}
 	return m.owner(recorded, enr), nil
@@ -2672,13 +2720,13 @@ var pendingListFrom = `select cr.id, cr.kind, cr.approver, cr.body, cr.created_a
 // hideFromSession select it.
 func credentialColumnsOf(alias string) string {
 	return `coalesce(` + alias + `.kind, ''), ` + alias + `.operator, ` + alias + `.subject, ` + alias + `.issuer, coalesce(` + alias + `.projects, '{}'), ` +
-		credentialServiceOf(alias)
+		credentialServiceOf(alias) + `, ` + alias + `.managed_recipient is not null`
 }
 
 // credentialDest is where a scan of credentialColumnsOf puts each of its columns: e's Kind,
 // Operator, Subject, Issuer, Projects and Service, in that order.
 func (e *enrollmentRow) credentialDest() []any {
-	return []any{&e.Kind, &e.Operator, &e.Subject, &e.Issuer, &e.Projects, &e.Service}
+	return []any{&e.Kind, &e.Operator, &e.Subject, &e.Issuer, &e.Projects, &e.Service, &e.managedRecipient}
 }
 
 // pendingForApproverQuery is PendingForApprover's statement for a caller that asks for no state
@@ -3467,7 +3515,7 @@ type ApproverGrant struct {
 // (operatorOf), so GrantsForApprover drops each row this selects by that record alone.
 var grantsForApproverQuery = `select g.id, r.record_id, e.kind, e.runtime_id, coalesce(e.operator,''), e.slot, coalesce(g.approver,''), coalesce(r.decided_by,''), g.expires_at, g.created_at,
 		coalesce((select array_agg(rs.name order by rs.name) from request_secrets rs where rs.request_id=r.id and rs.decision<>'deny'), '{}'),
-		coalesce(e.projects, '{}'), e.subject, e.issuer, ` + credentialServiceOf("e") + `, r.reason, ` + credentialColumnsOf("enr") + `
+		coalesce(e.projects, '{}'), e.subject, e.issuer, ` + credentialServiceOf("e") + `, e.managed_recipient is not null, r.reason, ` + credentialColumnsOf("enr") + `
 		from grants g
 		join requests r on r.id=g.request_id
 		join enrollments e on e.id=g.enrollment_id
@@ -3532,7 +3580,7 @@ func (m *Machine) GrantsForApprover(ctx context.Context, approver string) ([]App
 		var s seen
 		var current, asked enrollmentRow
 		if err := rows.Scan(slices.Concat([]any{&g.GrantID, &g.RecordID, &g.Enrollment.Kind, &g.Enrollment.RuntimeID, &g.Enrollment.Operator, &g.Enrollment.Slot, &g.Approver, &g.DecidedBy, &g.ExpiresAt, &g.CreatedAt, &g.Names,
-			&current.Projects, &current.Subject, &current.Issuer, &current.Service, &s.reason}, asked.credentialDest())...); err != nil {
+			&current.Projects, &current.Subject, &current.Issuer, &current.Service, &current.managedRecipient, &s.reason}, asked.credentialDest())...); err != nil {
 			return nil, err
 		}
 		current.Kind = g.Enrollment.Kind

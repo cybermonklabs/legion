@@ -375,7 +375,7 @@ func errorsPage(root string, a *api) (string, error) {
 	if err := checkExitCodes(root, exitCodes); err != nil {
 		return "", err
 	}
-	b.WriteString("\n## agent-secrets exit codes\n\n`agent-secrets` exits 0 when it is done and 1 when it failed; these are the other codes it exits with.\n\n| Exit code | Meaning |\n| --- | --- |\n")
+	b.WriteString("\n## agent-secrets exit codes\n\nWhen `agent-secrets` runs a command, the caller gets that command's exit status. `agent-secrets` returns 0 on success and 1 for a general failure. The table lists the other statuses that `agent-secrets` produces itself.\n\n| Exit code | Meaning |\n| --- | --- |\n")
 	for _, c := range exitCodes {
 		fmt.Fprintf(&b, "| %s | %s |\n", c.value, cell(capitalize(c.doc)))
 	}

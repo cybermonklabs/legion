@@ -2,11 +2,14 @@ package podperson_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"net/http"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/groups/groupstest"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
@@ -199,6 +202,84 @@ func TestPersonOfPodRefuses(t *testing.T) {
 			}
 			if strings.Contains(err.Error(), adaToken) {
 				t.Errorf("the refusal %q quotes the token", err)
+			}
+		})
+	}
+}
+
+func TestLegacyPodAdmissionRefusesDeletingOriginalPod(t *testing.T) {
+	t.Parallel()
+	cutover := time.Date(2030, time.January, 2, 0, 0, 0, 0, time.UTC)
+	created, now := cutover.Add(-time.Hour), cutover.Add(time.Hour)
+	settings := podperson.ManagedSettings{
+		Namespaces: []string{"engineering"}, Audience: "broker-exchange", NamePrefix: "managed-",
+		ClassAnnotation: "example.com/class", ClassValue: "personal", OwnerAnnotation: "example.com/owner",
+		OwnerIssuer: "https://accounts.example.com", LauncherAnnotation: "example.com/launcher",
+		SessionLabel: "example.com/reservation", LegacyOwnerLabelCutover: &cutover,
+	}
+	for _, name := range []string{"launch", "session", "stream"} {
+		settings.Protection = append(settings.Protection, podperson.ProtectionPin{
+			Policy:  podperson.ResourcePin{Name: name, UID: name + "-uid", Generation: 1},
+			Binding: podperson.ResourcePin{Name: name + "-binding", UID: name + "-binding-uid", Generation: 1},
+		})
+	}
+	for _, row := range []struct {
+		name       string
+		deleting   bool
+		wantPerson string
+		wantErr    error
+	}{
+		{name: "live original", wantPerson: "ada@example.com"},
+		{name: "deleting original", deleting: true, wantErr: podperson.ErrPodGone},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			metadata := map[string]any{
+				"name":              adaPodName,
+				"namespace":         "engineering",
+				"uid":               adaPodUID,
+				"labels":            map[string]string{podperson.OwnerLabel: "ada"},
+				"creationTimestamp": created.Format(time.RFC3339),
+			}
+			if row.deleting {
+				metadata["deletionTimestamp"] = now.Format(time.RFC3339)
+			}
+			worker := apiServer(t, func(w http.ResponseWriter, req *http.Request) {
+				switch req.Method + " " + req.URL.Path {
+				case http.MethodPost + " /apis/authentication.k8s.io/v1/tokenreviews":
+					var review struct {
+						Spec struct {
+							Token     string   `json:"token"`
+							Audiences []string `json:"audiences"`
+						} `json:"spec"`
+					}
+					if err := json.NewDecoder(req.Body).Decode(&review); err != nil || review.Spec.Token != adaToken ||
+						!slices.Equal(review.Spec.Audiences, []string{"agent-secrets", "broker-exchange"}) {
+						t.Error("the worker received an unexpected TokenReview")
+						w.WriteHeader(http.StatusBadRequest)
+						return
+					}
+					_, _ = w.Write([]byte(`{"apiVersion":"authentication.k8s.io/v1","kind":"TokenReview","status":{"authenticated":true,"audiences":["broker-exchange"],
+						"user":{"username":"` + session + `","uid":"sa-uid","extra":{"authentication.kubernetes.io/pod-name":["` + adaPodName + `"],
+						"authentication.kubernetes.io/pod-uid":["` + adaPodUID + `"]}}}}`))
+				case http.MethodGet + " /api/v1/namespaces/engineering/pods/" + adaPodName:
+					_ = json.NewEncoder(w).Encode(map[string]any{
+						"apiVersion": "v1", "kind": "Pod", "metadata": metadata, "status": map[string]string{"phase": "Running"},
+					})
+				default:
+					t.Errorf("the worker received an unexpected request %s %s", req.Method, req.URL.Path)
+					w.WriteHeader(http.StatusBadRequest)
+				}
+			})
+			p := newRig().persons
+			p.Now = func() time.Time { return now }
+			p.Workers = map[string]podperson.ManagedWorker{cluster: {Worker: worker, Settings: settings}}
+			snapshot := p.Snapshot(cluster, session, "ada@example.com")
+			person, _, born, err := p.LegacyPodForEnrollment(t.Context(), adaToken, adaPod(), snapshot)
+			if person != row.wantPerson || !errors.Is(err, row.wantErr) {
+				t.Fatalf("LegacyPodForEnrollment = %q, %v; want %q, %v", person, err, row.wantPerson, row.wantErr)
+			}
+			if row.wantErr == nil && !born.Equal(created) {
+				t.Errorf("LegacyPodForEnrollment creation time = %v; want %v", born, created)
 			}
 		})
 	}

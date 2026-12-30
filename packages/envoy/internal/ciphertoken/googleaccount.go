@@ -78,7 +78,7 @@ func (g *GoogleAccount) Read() (string, error) {
 
 func (g *GoogleAccount) read() (string, error) {
 	if g.ServiceAccount != "" {
-		return g.mint()
+		return g.mint(context.Background(), g.HTTP)
 	}
 	read := g.metadataToken
 	if read == nil {
@@ -100,20 +100,20 @@ func (g *GoogleAccount) fresh() (string, bool) {
 	return "", false
 }
 
-func (g *GoogleAccount) mint() (string, error) {
-	token, err := g.generateIDToken()
+func (g *GoogleAccount) mint(ctx context.Context, client *http.Client) (string, error) {
+	token, err := g.generateIDToken(ctx, client)
 	if err != nil {
 		return "", fmt.Errorf("brokertoken: mint the Google identity token of %s for %s at IAM Service Account Credentials: %w", g.ServiceAccount, g.Audience, err)
 	}
 	return token, nil
 }
 
-func (g *GoogleAccount) generateIDToken() (string, error) {
+func (g *GoogleAccount) generateIDToken(ctx context.Context, client *http.Client) (string, error) {
 	bound := g.MintTimeout
 	if bound <= 0 {
 		bound = GoogleAccountMintTimeout
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), bound)
+	ctx, cancel := context.WithTimeout(ctx, bound)
 	defer cancel()
 	access, err := g.accessToken(ctx)
 	if err != nil {
@@ -131,7 +131,7 @@ func (g *GoogleAccount) generateIDToken() (string, error) {
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+access)
-	resp, err := redirects.Refused(cmp.Or(g.HTTP, http.DefaultClient)).Do(req)
+	resp, err := redirects.Refused(cmp.Or(client, http.DefaultClient)).Do(req)
 	if err != nil {
 		return "", fmt.Errorf("call generateIdToken: %w", err)
 	}

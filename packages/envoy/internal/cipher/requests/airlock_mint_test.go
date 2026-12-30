@@ -300,7 +300,7 @@ func (r *mintRig) machine() *requests.Machine {
 	serviceAccount := &secrets.GoogleServiceAccount{BaseURL: r.elsewhere.URL, Accounts: map[string]string{"SA_KEY": boundServiceAccount}}
 	federation := &secrets.AnthropicFederation{
 		Accounts: map[string]string{"FED_KEY": boundServiceAccount},
-		IdentityToken: func(string) (string, error) {
+		IdentityToken: func(context.Context, *http.Client, string) (string, error) {
 			r.identities.Add(1)
 			return "", errors.New("this rig mints no identity token")
 		},

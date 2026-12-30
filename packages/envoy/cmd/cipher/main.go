@@ -15,6 +15,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -33,6 +34,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/backends"
 	"github.com/sjawhar/envoy/internal/cipherclient"
+	"github.com/sjawhar/envoy/internal/procgroup"
 	"github.com/sjawhar/envoy/internal/redact"
 	"github.com/sjawhar/envoy/tlstimeout"
 )
@@ -63,7 +65,7 @@ var commands = []command{
 	{"keygen", "agent-secrets keygen --out <dir>",
 		"Write a new signing key to <dir>/key.pem and print its thumbprint. A box's launcher runs it\ninside the box before enrolling it."},
 	{"enroll", "agent-secrets enroll --helper --runtime-id <id> --thumbprint <tp> [--session-id <id>] [--projects <keys>] | --pod [--service <name>] [--pod-token-file <file>] [--out <dir>] [--projects <keys>]",
-		"Enroll a session key a launcher holds (a box's) through this machine's agent-secrets-helper,\nor, with --pod, enroll this Kubernetes pod itself, for the broker-side service --service\nnames, or, with no --service, as a person's pod, which acts for the person its owner label\nnames: a pod proves who it is with the projected service-account token its own kubelet\nmounts (--pod-token-file, default " + defaultPodTokenFile + ").\nEach writes the enrollment id to AGENT_SECRETS_KEY_DIR/enrollment and prints it, alone, on\nstdout. --pod also writes key.pem there, reusing the one already in --out: a re-run keeps\nthat key's enrollment and renews its lease, and runs on one directory take turns. A pod keeps\nits own lease alive with the command --pod prints, which names the key directory because renew\nreads AGENT_SECRETS_KEY_DIR and never --out:\n`AGENT_SECRETS_KEY_DIR=<dir> agent-secrets renew --pod-token-file <file>`.\nWith --projects (default AGENT_SECRETS_PROJECTS), the box's session, or a person's pod, names\nthe Dispatch projects it works on, as register does; a service's pod names none."},
+		"Enroll a session key a launcher holds (a box's) through this machine's agent-secrets-helper,\nor enroll this Kubernetes pod with --pod. Use --service for a named broker service.\nWithout --service, the broker decides whether this pod has a personal or Engineering role\nrecipient. The pod proves its identity with the projected service-account token its own kubelet\nmounts (--pod-token-file, default " + defaultPodTokenFile + ").\nEach writes the enrollment id to AGENT_SECRETS_KEY_DIR/enrollment and prints it, alone, on\nstdout. --pod also writes key.pem there, reusing the one already in --out: a re-run keeps\nthat key's enrollment and renews its lease, and runs on one directory take turns. A pod keeps\nits own lease alive with the command --pod prints, which names the key directory because renew\nreads AGENT_SECRETS_KEY_DIR and never --out:\n`AGENT_SECRETS_KEY_DIR=<dir> agent-secrets renew --pod-token-file <file>`.\nWith --projects (default AGENT_SECRETS_PROJECTS), the box's session, or a person's pod, names\nthe Dispatch projects it works on, as register does; a service's pod names none."},
 	{"unenroll", "agent-secrets unenroll --helper --enrollment <id>",
 		"End an enrollment `enroll --helper` made, through this machine's agent-secrets-helper."},
 	{"machine login", "agent-secrets machine login",
@@ -180,6 +182,9 @@ or termination (SIGTERM) at the value prompt: a shell reports 129, 130, 131 or 1
 `
 
 func main() {
+	if len(os.Args) == 3 && os.Args[1] == managedAirlockRelayCommand {
+		os.Exit(runManagedAirlockRelay(os.Args[2]))
+	}
 	recordTLSTimeouts()
 	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
 }
@@ -1169,8 +1174,26 @@ func cmdExec(args []string, stdout, stderr io.Writer) int {
 	reportLeftOut(stderr, values.GitHubLeftOut)
 
 	var files airlockFiles
+	var terminalRelay bool
 	if values.Airlock != nil {
 		released.proxyUser = airlockCommandUser()
+		if values.Airlock.RequirePodProof {
+			relay := managedAirlockRelay
+			terminalRelay = hasControllingTerminal()
+			if terminalRelay {
+				runtime.LockOSThread()
+				defer runtime.UnlockOSThread()
+				relay = startManagedAirlockRelay
+			}
+			var stop func()
+			released.localProxy, stop, err = relay(ctx, released, values.Airlock)
+			if err != nil {
+				fmt.Fprintf(stderr, "agent-secrets: %v; nothing was run\n", err)
+				return 1
+			}
+			defer stop()
+			released.tlsProxy = ""
+		}
 		if files, err = prepareProxyTrustForCommand(environ, released, values.Airlock, *grantID, values.ExpiresAt, stderr); err != nil {
 			fmt.Fprintf(stderr, "agent-secrets: %v; nothing was run\n", err)
 			var refused *releaseRefusal
@@ -1187,6 +1210,20 @@ func cmdExec(args []string, stdout, stderr io.Writer) int {
 	}
 
 	fmt.Fprintf(stderr, "agent-secrets: %s from %s\n", strings.Join(names, ", "), src())
+	if released.localProxy != "" && !terminalRelay {
+		child := exec.CommandContext(ctx, path, command[1:]...)
+		child.Args, child.Env = command, childEnv
+		child.Stdin, child.Stdout, child.Stderr = os.Stdin, stdout, stderr
+		if err := runChild(child); err != nil {
+			var exited *exec.ExitError
+			if errors.As(err, &exited) {
+				return procgroup.ExitCode(exited.ProcessState)
+			}
+			fmt.Fprintf(stderr, "agent-secrets: exec %s: %v\n", command[0], err)
+			return 1
+		}
+		return 0
+	}
 	if err := syscall.Exec(path, command, childEnv); err != nil {
 		fmt.Fprintf(stderr, "agent-secrets: exec %s: %v\n", command[0], err)
 		return 1

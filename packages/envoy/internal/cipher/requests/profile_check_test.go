@@ -10,16 +10,25 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 
+	"golang.org/x/oauth2"
+
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/cipher/enroll"
+	"github.com/sjawhar/envoy/internal/cipher/exchange"
+	"github.com/sjawhar/envoy/internal/cipher/groups/groupstest"
+	"github.com/sjawhar/envoy/internal/cipher/identity"
+	"github.com/sjawhar/envoy/internal/cipher/podperson"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
@@ -32,6 +41,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/oidc"
 )
 
 // fixturePrincipal normalizes fixture enrollment data for a direct request-machine call.
@@ -693,4 +703,189 @@ func readStandInRepository(t *testing.T, stand *gitHubStand, credential, owner, 
 		t.Fatalf("read the stand-in's answer: %v", err)
 	}
 	return answer.StatusCode, string(body)
+}
+
+func TestLegacyPodProofGuardsGitHubProfileCheckMint(t *testing.T) {
+	t.Parallel()
+	const (
+		issuer     = "https://central.issuer.example"
+		roster     = "engineering@example.com"
+		account    = "system:serviceaccount:engineering:agent-session"
+		podName    = "original-legacy-pod"
+		podUID     = "original-pod-uid"
+		projected  = "original-pod-proof"
+		audience   = "legacy-pod-audience"
+		reader     = "fixture-worker-reader"
+		listPath   = "/app/installations"
+		mintPath   = "/app/installations/7/access_tokens"
+	)
+	for _, tc := range []struct {
+		name             string
+		proof            string
+		replacedAtEntry  bool
+		replaceOnConnect bool
+		atDeadline       bool
+		wantRefused      bool
+		wantLists        int
+		wantMints        int
+	}{
+		{name: "current_original", proof: projected, wantLists: 1, wantMints: 1},
+		{name: "replaced_original", proof: projected, replacedAtEntry: true, wantRefused: true},
+		{name: "replaced_on_token_connection", proof: projected, replaceOnConnect: true, wantRefused: true, wantLists: 1},
+		{name: "no_proof_before_deadline", replacedAtEntry: true, wantLists: 1, wantMints: 1},
+		{name: "no_proof_at_deadline", replacedAtEntry: true, atDeadline: true, wantRefused: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newProfileFixture(t, map[string]int64{standInOwner: 7}, map[string]string{
+				"APP_KEY": `{"accounts": ["ada"], "repositories": ["ada/proofs"], "permissions": {"contents": "read", "metadata": "read"}}`,
+			})
+			hardEnd := time.Now().Add(time.Hour)
+			cutover := hardEnd.Add(-7 * 24 * time.Hour)
+			now := hardEnd.Add(-time.Nanosecond)
+			var replaced atomic.Bool
+			replaced.Store(tc.replacedAtEntry)
+			worker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Header.Get("Authorization") != "Bearer "+reader {
+					t.Error("worker request did not use the broker reader")
+					w.WriteHeader(http.StatusUnauthorized)
+					return
+				}
+				switch {
+				case r.Method == http.MethodPost && r.URL.Path == "/apis/authentication.k8s.io/v1/tokenreviews":
+					var review struct {
+						Spec struct {
+							Token     string
+							Audiences []string
+						}
+					}
+					if err := json.NewDecoder(r.Body).Decode(&review); err != nil || review.Spec.Token != projected || len(review.Spec.Audiences) != 1 || review.Spec.Audiences[0] != audience {
+						t.Error("worker received the wrong TokenReview proof or audience")
+						w.WriteHeader(http.StatusBadRequest)
+						return
+					}
+					_, _ = fmt.Fprintf(w, `{"kind":"TokenReview","status":{"authenticated":true,"audiences":[%q],"user":{"username":%q,"extra":{"authentication.kubernetes.io/pod-name":[%q],"authentication.kubernetes.io/pod-uid":[%q]}}}}`, audience, account, podName, podUID)
+				case r.Method == http.MethodGet && r.URL.Path == "/api/v1/namespaces/engineering/pods/"+podName:
+					uid := podUID
+					if replaced.Load() {
+						uid = "replacement-pod-uid"
+					}
+					_, _ = fmt.Fprintf(w, `{"kind":"Pod","metadata":{"name":%q,"namespace":"engineering","uid":%q},"status":{"phase":"Running"}}`, podName, uid)
+				default:
+					t.Errorf("unexpected worker request %s %s", r.Method, r.URL.Path)
+					w.WriteHeader(http.StatusNotFound)
+				}
+				if tc.proof == "" {
+					t.Error("a no-proof request performed a worker lookup")
+				}
+			}))
+			t.Cleanup(worker.Close)
+			groups := groupstest.New()
+			groups.Set(roster, checkOperator)
+			f.Issuers = []oidc.NamedIssuer{{Name: "central", URL: issuer}}
+			f.Persons = &enroll.Service{
+				Store:   f.Store,
+				Issuers: f.Issuers,
+				Pod: profileCheckPodProof{
+					token:  projected,
+					claims: identity.PodClaims{Issuer: "central", Subject: account, PodUID: podUID},
+				},
+				Persons: &podperson.Persons{
+					Issuer: "central", Audiences: []string{audience}, Rosters: map[string]string{"engineering": roster},
+					Domain: "example.com", Groups: groups, Now: func() time.Time { return now },
+					Workers: map[string]podperson.ManagedWorker{"central": {
+						Settings: podperson.ManagedSettings{Namespaces: []string{"engineering"}, LegacyOwnerLabelCutover: &cutover},
+						Worker:   &podperson.APIServer{URL: worker.URL, HTTP: worker.Client(), Source: oauth2.StaticTokenSource(&oauth2.Token{AccessToken: reader})},
+					}},
+				},
+			}
+			changed, err := f.Store.Pool.Exec(t.Context(), `with launcher as (
+				update launcher_credentials set service=$2, host='engineering/agent-session', subject=$3, issuer=$4, pod_uid=$5
+				where id=(select launcher_credential_id from enrollments where id=$1) returning id
+			)
+			update enrollments set kind='pod', runtime_id=$5, subject=$3, issuer=$4, owner=$6, legacy_pod_created_at=$7
+			where id=$1 and launcher_credential_id=(select id from launcher)`, f.enrollmentID,
+				podperson.LoginService, account, issuer, podUID, exchange.PersonPrincipal(checkOperator), cutover.Add(-time.Hour))
+			if err != nil || changed.RowsAffected() != 1 {
+				t.Fatalf("seed the legacy Pod enrollment: %v (%s)", err, changed)
+			}
+			enrollment, live, err := f.Persons.Lookup(t.Context(), f.enrollmentID)
+			if err != nil || !live {
+				t.Fatalf("legacy enrollment before the hard end: live = %t, error = %v", live, err)
+			}
+			principal := f.ProvedSession(proof.Subject{EnrollmentID: f.enrollmentID, Enrollment: enrollment})
+			if principal.Person != checkOperator {
+				t.Fatalf("request principal = %q, want %q", principal.Person, checkOperator)
+			}
+			if tc.atDeadline {
+				now = hardEnd
+			}
+			if tc.replaceOnConnect {
+				dial := (&net.Dialer{}).DialContext
+				transport := &http.Transport{DisableKeepAlives: true, DialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
+					conn, err := dial(ctx, network, address)
+					if calls := f.stand.Calls(); err == nil && len(calls) == 1 && calls[0].Method == http.MethodGet && calls[0].Path == listPath {
+						replaced.Store(true)
+					}
+					return conn, err
+				}}
+				t.Cleanup(transport.CloseIdleConnections)
+				app := secrets.GitHubApp{Base: f.stand.service.URL(), HTTP: &http.Client{Transport: transport}}
+				f.Minters[policy.TypeGitHubApp] = requests.TypeMinter{Mint: app.Mint, Metadata: app.Metadata}
+			}
+			compact, err := record.Sign(f.key, checkAudience, []record.AuthorizationDetail{
+				{Type: record.KindAgentSecret, Identifier: "APP_KEY", Actions: []string{"inject"}},
+			}, "read the App key", "", nil, time.Now())
+			if err != nil {
+				t.Fatalf("sign the request object: %v", err)
+			}
+			ctx := requests.WithAirlockPodToken(t.Context(), tc.proof)
+			request, err := f.Create(ctx, principal, compact, "")
+			if tc.replaceOnConnect && !replaced.Load() {
+				t.Error("the profile check never opened the token connection after listing installations")
+			}
+			if asked := f.stand.tokenRequests(); len(asked) != tc.wantMints {
+				t.Errorf("GitHub received %d profile-check token POSTs, want %d (Create error: %v)", len(asked), tc.wantMints, err)
+			} else if tc.wantMints == 1 && asked[0].Path != mintPath {
+				t.Errorf("profile check sent token POST to %s, want %s", asked[0].Path, mintPath)
+			}
+			lists := 0
+			for _, call := range f.stand.Calls() {
+				if call.Method == http.MethodGet && call.Path == listPath {
+					lists++
+				}
+			}
+			if lists != tc.wantLists {
+				t.Errorf("GitHub received %d installation listings, want %d", lists, tc.wantLists)
+			}
+			rows, grants, records := heldRows(t, f.Machine)
+			if tc.wantRefused {
+				if !errors.Is(err, requests.ErrGrantNotLive) || request.ID != "" || rows != 0 || grants != 0 || records != 0 {
+					t.Errorf("Create returned request %q, error %v, and %d requests, %d grants, %d records, want ErrGrantNotLive and no rows", request.ID, err, rows, grants, records)
+				}
+				return
+			}
+			if err != nil || request.State != "pending" || request.RecordID == nil || rows != 1 || grants != 0 || records != 1 {
+				t.Errorf("Create returned state %q, error %v, and %d requests, %d grants, %d records, want one pending request with a record", request.State, err, rows, grants, records)
+			}
+			if revoked := len(f.stand.revokedTokens()); revoked != 1 {
+				t.Errorf("the profile check revoked %d tokens, want 1", revoked)
+			}
+		})
+	}
+}
+
+type profileCheckPodProof struct {
+	token  string
+	claims identity.PodClaims
+}
+
+func (p profileCheckPodProof) Verify(_ context.Context, token string) (identity.PodClaims, error) {
+	if token != p.token {
+		return identity.PodClaims{}, errors.New("unexpected projected token")
+	}
+	return p.claims, nil
+}
+
+func (profileCheckPodProof) VerifyAccount(context.Context, string) (identity.AccountClaims, error) {
+	return identity.AccountClaims{}, errors.New("account-only proof is outside the profile check fixture")
 }
