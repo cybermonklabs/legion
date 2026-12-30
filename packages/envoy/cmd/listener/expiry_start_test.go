@@ -44,6 +44,8 @@ func TestALossIsToldOnceWhereTheSessionRegistersWhileARelaysRestartMakesItsConsu
 	rig.ageOut(t, lost)
 	silent := rig.attach(t, answerReceived)
 	silent.receive(t, 1)
+	// Under its term the listener keeps no session's first registration, and the one after that reads the consumer itself.
+	rig.comeBack(t, expiryReturn{confirms: true})
 	consumer := fixedConsumerName(t, rig.sessionID)
 	create := rig.calls.Withhold("$JS.API.CONSUMER.CREATE."+bus.Stream+"."+consumer, "")
 	t.Cleanup(create.Release)
@@ -51,6 +53,9 @@ func TestALossIsToldOnceWhereTheSessionRegistersWhileARelaysRestartMakesItsConsu
 	rig.comeBack(t, back)
 	if _, made := testwait.Within(create.Held(), 20*time.Second); !made {
 		t.Fatal("UNKNOWN: a new host beside a frame that waits for its answer makes the relay's restart make no consumer")
+	}
+	if kept, _ := rig.deps.consumers.registrations.get(rig.sessionID); kept == nil {
+		t.Fatal("UNKNOWN: the listener keeps no registration of the new host, so the next one reads the consumer itself")
 	}
 	info := rig.calls.Withhold(causeInfoSubject(consumer), "")
 	t.Cleanup(info.Release)

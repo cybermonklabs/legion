@@ -3,6 +3,7 @@
 package bus
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -406,6 +407,20 @@ func TestARestartWhoseConsumerAnEarlierDeleteRemovesMakesItAgain(t *testing.T) {
 		})
 	}
 
+	watcher, deleted := testnats.Connect(t, uri), make(chan struct{}, 1)
+	t.Cleanup(watcher.Close)
+	if _, err := watcher.Subscribe("$JS.EVENT.ADVISORY.API", func(answered *nats.Msg) {
+		if bytes.Contains(answered.Data, []byte(deletes.Subject())) {
+			select {
+			case deleted <- struct{}{}:
+			default:
+			}
+		}
+	}); err != nil {
+		t.Fatalf("follow the requests that the server has answered: %v", err)
+	}
+	flushConn(t, "the subscription to the requests that the server has answered", watcher)
+
 	release := make(chan struct{})
 	unhold := sync.OnceFunc(func() { close(release) })
 	t.Cleanup(unhold)
@@ -420,6 +435,9 @@ func TestARestartWhoseConsumerAnEarlierDeleteRemovesMakesItAgain(t *testing.T) {
 
 	land := sync.OnceFunc(func() {
 		unhold()
+		// The server says that the consumer is gone before it has removed the consumer's stored state. A consumer made in
+		// between takes that state over, and the unconfirmed message then waits for its ack once more.
+		testwait.Receive(t, "the server to answer the held delete", deleted)
 		testwait.Until(t, "the held delete to land", func() (string, bool) {
 			_, err := owner.JS().ConsumerInfo(Stream, name)
 			return fmt.Sprint(err), errors.Is(err, nats.ErrConsumerNotFound)
