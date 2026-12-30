@@ -45,7 +45,7 @@ const (
 	refusedLoad    lastingRefusal = "the live document cannot be read, so no blocks for its windows are known"
 	refusedParse   lastingRefusal = "the stored text of the latest version does not parse"
 	refusedIndex   lastingRefusal = "a block of the index is not found in the text of its version"
-	refusedUnnamed lastingRefusal = "a block of the latest version has no ID in the live text or in the index, which is of another version"
+	refusedUnnamed lastingRefusal = "a block of the latest version has no ID in the live text or in the index"
 )
 
 type liveText int
@@ -91,18 +91,15 @@ func (source windowSource) windowText() (string, []pmdoc.BlockOffset, error) {
 	if err != nil {
 		return source.stored, nil, fmt.Errorf("%w: %w", refusedParse, err)
 	}
-	if !source.current() {
-		if unnamed > 0 {
-			return markdown, blocks, refusedUnnamed
-		}
-		return markdown, blocks, nil
-	}
 	named := make(map[string]bool, len(blocks))
 	for _, block := range blocks {
 		named[block.ID] = true
 	}
-	if slices.ContainsFunc(source.rows, func(row indexedBlock) bool { return !named[row.id] }) {
+	switch {
+	case source.current() && slices.ContainsFunc(source.rows, func(row indexedBlock) bool { return !named[row.id] }):
 		return markdown, blocks, refusedIndex
+	case unnamed > 0:
+		return markdown, blocks, refusedUnnamed
 	}
 	return markdown, blocks, nil
 }

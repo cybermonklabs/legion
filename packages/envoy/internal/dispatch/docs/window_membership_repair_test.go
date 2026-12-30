@@ -480,6 +480,10 @@ func TestWindowMembershipRepairKeepsTheWindowsItCannotCorrect(t *testing.T) {
 		{name: "a stored text that does not parse, with no live state", source: "no state", stored: unparsable, refused: refusedParse},
 		{name: "an index of another text", source: "no state", stored: "Another paragraph.\n", refused: refusedIndex},
 		{name: "an index of another text, before its settlement", source: "readable", stored: "Another paragraph.\n", pending: true},
+		{name: "a block that a current index and the live text do not name", source: "readable", stored: paragraphs + "\nA paragraph of no ID.\n",
+			refused: refusedUnnamed},
+		{name: "a block that a current index and the live text do not name, retired", source: "readable", stored: paragraphs + "\nA paragraph of no ID.\n",
+			retired: true, refused: refusedUnnamed},
 		{name: "a live document that does not decode", source: "unloadable", refused: refusedLoad},
 		{name: "a live document that does not decode, before its settlement", source: "unloadable", pending: true, refused: refusedLoad},
 		{name: "a live document outside the schema", source: "outside schema", refused: refusedLoad},
@@ -569,6 +573,49 @@ func TestWindowMembershipRepairKeepsTheWindowsItCannotCorrect(t *testing.T) {
 				t.Errorf("the windows hold %v, want the texts that they held before, %v", after, texts)
 			}
 		})
+	}
+}
+
+// TestWindowMembershipRepairReadsADocumentAgainThatASaveReplacedBeforeItsLock: a live text read before
+// the owner's lock gives no lasting reason once a save has replaced it.
+func TestWindowMembershipRepairReadsADocumentAgainThatASaveReplacedBeforeItsLock(t *testing.T) {
+	t.Parallel()
+	database, writer := blockIndexService(t)
+	document := writeIndexedDocument(t, database, writer, "replaced-before-the-lock", "First paragraph.\n")
+	settle(t, database, document)
+	if windowed, err := writer.windowDocument(t.Context(), document); err != nil || !windowed {
+		t.Fatalf("initial windows = %t, %v", windowed, err)
+	}
+	if err := writer.Evict(t.Context(), document); err != nil {
+		t.Fatal(err)
+	}
+	var saved bool
+	deps := testServiceDeps(database)
+	deps.Persistence = replacedAfterFirstLoad{VersionedStore: NewPgVersioned(database), replace: func() {
+		if saved {
+			return
+		}
+		saved = true
+		uploadDocumentVersion(t, database, writer, document, looseList)
+		respellLatestVersion(t, database, document, respelledLooseList, pmdoc.RendererVersion-1)
+		membershipExec(t, database, `update document_blocks set text_sha256 = $2
+			where artifact_id = $1 and block_id = (select min(block_id) from document_blocks where artifact_id = $1)`,
+			document, refs.BlockTextSum("another build's rendering"))
+	}}
+	reader := newSeamService(t, deps)
+	membershipExec(t, database, `insert into embedding_window_membership_owed (kind, id) values ('document', $1)`, document)
+	settled, err := reader.repairWindowOwner(t.Context(), "document", document)
+	if !saved {
+		t.Fatal("no save came between the read and the lock: this case proves nothing")
+	}
+	if at := blockIndexAt(t, database, document); at == nil || *at != 2 {
+		t.Fatalf("the save left the index at %v, want it at version 2", at)
+	}
+	if reason, owed := membershipReasons(t, database)[document]; err != nil || settled || !owed || reason != "" {
+		t.Fatalf("the repair of the replaced text answered %t, %v and lists the document %t with the reason %q, want it listed without one", settled, err, owed, reason)
+	}
+	if settled, err := reader.repairWindowOwner(t.Context(), "document", document); err != nil || !settled || membershipDebt(t, database, document) {
+		t.Errorf("the repair of the saved text answered %t, %v, want the document settled", settled, err)
 	}
 }
 

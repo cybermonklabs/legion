@@ -248,7 +248,7 @@ Some documents cannot be repaired from what they store, and no later try changes
 
 - A retired document has blocks, but no row says of which version.
 
-- A retired document's index is of an earlier version, and a block of the latest version has no ID in that index or in the live text.
+- A block of the latest version has no ID in the live text or in the index, and the index is of that version or the document is retired.
 
 The repair then stores the cause as the owner's `reason`, leaves the windows as they are and does not try that owner again.
 Such an owner keeps its old block IDs until ordinary indexing writes its windows again.

@@ -167,17 +167,17 @@ func (s *Service) repairDocumentWindowMembership(ctx context.Context, id string)
 		}
 		return false, cause
 	}
+	stray := source.readable && source.judged == liveIsStray
+	if stray {
+		if replaced, err := documentReplaced(ctx, tx, id, source.read); err != nil || replaced {
+			return false, err
+		}
+	}
 	markdown, blocks, cause := source.windowText()
 	if cause != nil && !errors.As(cause, new(lastingRefusal)) {
 		return false, cause
 	}
 	if !source.owner.Retired && !source.current() {
-		stray := source.readable && source.judged == liveIsStray
-		if stray {
-			if replaced, err := documentReplaced(ctx, tx, id, source.read); err != nil || replaced {
-				return false, err
-			}
-		}
 		if err := oweDocumentIndex(ctx, tx, id, s.markingRule); err != nil {
 			return false, err
 		}
