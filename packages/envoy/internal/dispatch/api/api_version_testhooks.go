@@ -11,7 +11,7 @@ import (
 
 var heldV2Answers func(w http.ResponseWriter, r *http.Request, route core.ApiRoute) (http.ResponseWriter, func())
 
-func holdV2Answers(route core.ApiRoute, mounted http.HandlerFunc) http.HandlerFunc {
+func withHeldAnswers(route core.ApiRoute, mounted http.HandlerFunc) http.HandlerFunc {
 	hold := heldV2Answers
 	if hold == nil || route.RefusalFormForAPI() != apirefusal.V2Problem {
 		return mounted

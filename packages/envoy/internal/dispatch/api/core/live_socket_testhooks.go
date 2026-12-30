@@ -31,17 +31,24 @@ func (shut *LiveSocketShut) asked() <-chan struct{} { return shut.ch }
 func (shut *LiveSocketShut) codeAndReason() (int, string) { return shut.code, shut.reason }
 
 type openSocketsTestHooks struct {
+	mu   sync.Mutex
 	open map[*LiveSocket]struct{}
 }
 
 func (h *openSocketsTestHooks) afterOpen(socket *LiveSocket) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
 	if h.open == nil {
 		h.open = map[*LiveSocket]struct{}{}
 	}
 	h.open[socket] = struct{}{}
 }
 
-func (h *openSocketsTestHooks) afterClose(socket *LiveSocket) { delete(h.open, socket) }
+func (h *openSocketsTestHooks) afterClose(socket *LiveSocket) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	delete(h.open, socket)
+}
 
 func (set *LiveSocketSet) all() []*LiveSocket {
 	set.mu.Lock()

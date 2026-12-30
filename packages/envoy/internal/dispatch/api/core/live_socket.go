@@ -335,15 +335,12 @@ func (socket *LiveSocket) writeFrame(ctx context.Context, frame any) bool {
 }
 
 type LiveSocketSet struct {
-	mu      sync.Mutex
 	serving duty.Work
 
 	openSocketsTestHooks
 }
 
 func (set *LiveSocketSet) Add(socket *LiveSocket) bool {
-	set.mu.Lock()
-	defer set.mu.Unlock()
 	if !set.serving.Begin(1) {
 		return false
 	}
@@ -352,15 +349,11 @@ func (set *LiveSocketSet) Add(socket *LiveSocket) bool {
 }
 
 func (set *LiveSocketSet) Remove(socket *LiveSocket) {
-	set.mu.Lock()
 	set.afterClose(socket)
-	set.mu.Unlock()
 	set.serving.Done()
 }
 
 func (set *LiveSocketSet) Wait() {
-	set.mu.Lock()
 	set.serving.Stop()
-	set.mu.Unlock()
 	set.serving.Wait()
 }

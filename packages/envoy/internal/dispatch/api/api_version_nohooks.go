@@ -8,4 +8,4 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
-func holdV2Answers(_ core.ApiRoute, mounted http.HandlerFunc) http.HandlerFunc { return mounted }
+func withHeldAnswers(_ core.ApiRoute, mounted http.HandlerFunc) http.HandlerFunc { return mounted }

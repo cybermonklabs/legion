@@ -426,7 +426,9 @@ func DetachedFrom(ctx context.Context) context.Context {
 	return accesslog.Detached(context.WithoutCancel(ctx))
 }
 
-// GoReadWorker runs work in a goroutine of its own, which ReadWorkers counts.
+// GoReadWorker runs work in a goroutine of its own, which ReadWorkers counts. Only tests wait on
+// that counter: a shutdown does not. Nothing may stop it, since Go drops the work given to a
+// stopped counter.
 func (s *Server) GoReadWorker(work func()) {
 	s.ReadWorkers.Go(work)
 }
