@@ -541,7 +541,7 @@ func TestProfilesCheckRefusesAProfileRowItsKindDoesNotCover(t *testing.T) {
 // of the kinds file against the moved file, with the store's tags: a copy with a kind of no host,
 // and the two that name a secret in the kinds part, a kind named as a secret and a kind holding a
 // field naming one, are refused naming the kind or the field; so are a copy that is not JSON,
-// naming the position, and a copy that writes a proxy block the kinds replaced, naming kinds. The
+// naming the position, and a copy that writes a legacy proxy block with no hosts. The
 // copies that add a host, a header or a variable to a kind, a row to a kind's allow, or a row
 // inside its kind to a profile's allow, exit 0 and list what they change. A copy that removes a
 // kind a secret's proxy tag still names is refused, as the load refuses that secret and its
@@ -576,9 +576,9 @@ func TestProfilesCheckReadsEachChangedCopyOfTheKindsFile(t *testing.T) {
 			1, []string{`kinds[1] "LEGION_SLACK_BOT_TOKEN"`, "not one lowercase word"}},
 		{"a kind with a field naming a secret", edited(func(t *testing.T, f jsonObject) { entryOf(t, f, "kinds", "slack")["secret"] = "LEGION_SLACK_BOT_TOKEN" }),
 			1, []string{`unknown field "secret"`, "kinds.1"}},
-		{"a proxy block the kinds replaced", edited(func(t *testing.T, f jsonObject) {
-			entryOf(t, f, "profiles", "AIRLOCK_PROBE")["proxy"] = jsonObject{"hosts": []any{"api.github.com"}}
-		}), 1, []string{`"AIRLOCK_PROBE"`, "proxy block is no longer read", "kinds"}},
+		{"a legacy proxy block with no hosts", edited(func(t *testing.T, f jsonObject) {
+			entryOf(t, f, "profiles", "AIRLOCK_PROBE")["proxy"] = jsonObject{"headers": []any{"Authorization"}}
+		}), 1, []string{`"AIRLOCK_PROBE"`, "proxy.hosts is required"}},
 		{"a file that is not JSON", func(t *testing.T) string { return profilesFile(t, `{"kinds": [], "profiles": [}`) },
 			1, []string{"not JSON", "line 1, column 28"}},
 		{"a host added to a kind", appendTo("kinds", "slack", "hosts", "files.slack.com"), 0, []string{`kind "slack": hosts files.slack.com added`}},
