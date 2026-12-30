@@ -203,6 +203,8 @@ func newComposedOutsideOn(t *testing.T, name string, handle func(http.ResponseWr
 			_ = json.NewEncoder(w).Encode(map[string]string{"sha": head})
 		case req.Method == http.MethodGet && req.URL.Path == "/app":
 			_, _ = io.WriteString(w, `{"id":1,"slug":"composed-workflow-app"}`)
+		case req.Method == http.MethodGet && req.URL.Path == "/installation/repositories":
+			_, _ = io.WriteString(w, `{"total_count":2,"repositories":[{"full_name":"`+composedSourceRepo+`"},{"full_name":"example-org/contributor"}]}`)
 		case req.Method == http.MethodGet && req.URL.Path == "/app/hook/deliveries":
 			_, _ = io.WriteString(w, `[]`)
 		case req.Method == http.MethodGet && req.URL.Path == "/app/installations":
@@ -218,6 +220,14 @@ func newComposedOutsideOn(t *testing.T, name string, handle func(http.ResponseWr
 			req.URL.Path == "/repos/example-org/contributor/actions/workflows"):
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = io.WriteString(w, `{"total_count":0,"workflows":[]}`)
+		case req.Method == http.MethodGet && slices.Contains([]string{
+			"/repos/" + composedSourceRepo + "/actions/workflows/.github/workflows/ci-results.yaml",
+			"/repos/" + composedSourceRepo + "/actions/workflows/.github/workflows/ci-results-push.yaml",
+			"/repos/example-org/contributor/actions/workflows/.github/workflows/ci-results.yaml",
+			"/repos/example-org/contributor/actions/workflows/.github/workflows/ci-results-push.yaml",
+		}, req.URL.Path):
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]string{"path": strings.SplitAfterN(req.URL.Path, "/actions/workflows/", 2)[1], "state": "active"})
 		case req.Method == http.MethodGet && slices.Contains([]string{
 			"/repos/" + composedSourceRepo + "/actions/workflows/.github/workflows/ci-results.yaml/runs",
 			"/repos/" + composedSourceRepo + "/actions/workflows/.github/workflows/ci-results-push.yaml/runs",

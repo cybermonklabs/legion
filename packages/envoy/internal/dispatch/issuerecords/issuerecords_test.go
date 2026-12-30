@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"maps"
 	"os"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -312,6 +314,72 @@ func TestAPrivateProjectIsReadOnlyWhenNamed(t *testing.T) {
 	}
 	if !slices.ContainsFunc(named, func(l line) bool { return l.Record == "handoff" && l.IssueKey == "SHUT-1" }) {
 		t.Errorf("the read of SHUT wrote %+v, want SHUT-1's hand-off", named)
+	}
+}
+
+func TestAnEventNamesNoPrivateProjectTheReadDoesNotName(t *testing.T) {
+	t.Parallel()
+	database := newFixture(t)
+	stored := map[int]string{
+		3: `{"key":"OPEN-2","status":"done","reason":"private words","cause":{"kind":"status","issue":"SHUT-1"}}`,
+		4: `{"key":"OPEN-2","status":"todo","reason":"public words","cause":{"kind":"status","issue":"MORE-1"}}`,
+		5: `{"key":"OPEN-2","status":"todo","reason":"its own words","parent":"SHUT-1","needs":["SHUT-1","MORE-1"]}`,
+		6: `{"child_key":"SHUT-1","from":"todo","to":"done"}`,
+		7: `{"child_key":"MORE-1","from":"todo","to":"done"}`,
+		8: `{"id":"` + standingComment + `","body":"See it.","reply_block":{"node":"comment/x/block/y","text":"quoted","quote":"quo"}}`,
+	}
+	types := map[int]string{3: "issue.closed", 4: "issue.updated", 5: "issue.updated", 6: "child.status", 7: "child.status", 8: "comment.created"}
+	hidden := maps.Clone(stored)
+	hidden[3] = `{"key":"OPEN-2","status":"done"}`
+	hidden[5] = `{"key":"OPEN-2","status":"todo","reason":"its own words","parent":null,"needs":["MORE-1"]}`
+	delete(hidden, 6)
+	hidden[8] = `{"id":"` + standingComment + `","body":"See it.","reply_block":{"node":"comment/x/block/y","text":""}}`
+	seed(t, database, `insert into projects (key, name, default_assignee) values ('MORE', 'More', 'alice')`)
+	for seq, payload := range stored {
+		seed(t, database, `insert into events (issue_key, seq, type, actor, payload, notify, created_at)
+			values ('OPEN-2', `+strconv.Itoa(seq)+`, '`+types[seq]+`', '{"kind":"user","id":"alice"}', '`+payload+`', false, '2026-12-17T14:00:00Z')`)
+	}
+	for _, read := range []struct {
+		name     string
+		projects []string
+		want     map[int]string
+		counts   Counts
+	}{
+		{"with no project named", nil, hidden, Counts{Projects: 2, Issues: 3, Events: 11, Handoffs: 1, Steps: 1}},
+		{"with the public project named", []string{"OPEN"}, hidden, Counts{Projects: 1, Issues: 3, Events: 11, Handoffs: 1, Steps: 1}},
+		{"with both projects named", []string{"OPEN", "SHUT"}, stored, Counts{Projects: 2, Issues: 4, Events: 13, Handoffs: 2, Steps: 1}},
+	} {
+		t.Run(read.name, func(t *testing.T) {
+			out, _, counts := write(t, database, Options{Projects: read.projects})
+			got := map[int]any{}
+			for text := range strings.Lines(out) {
+				var event struct {
+					IssueKey string `json:"issue_key"`
+					Seq      int    `json:"seq"`
+					Payload  any    `json:"payload"`
+				}
+				if err := json.Unmarshal([]byte(text), &event); err != nil {
+					t.Fatalf("line %q is not JSON: %v", text, err)
+				}
+				if event.IssueKey == "OPEN-2" && event.Seq > 2 {
+					got[event.Seq] = event.Payload
+				}
+			}
+			want := map[int]any{}
+			for seq, payload := range read.want {
+				var decoded any
+				if err := json.Unmarshal([]byte(payload), &decoded); err != nil {
+					t.Fatal(err)
+				}
+				want[seq] = decoded
+			}
+			if !reflect.DeepEqual(got, want) {
+				t.Errorf("OPEN-2's events from 3 on have the payloads\n%v\nwant\n%v", got, want)
+			}
+			if counts != read.counts {
+				t.Errorf("counts %+v, want %+v", counts, read.counts)
+			}
+		})
 	}
 }
 
