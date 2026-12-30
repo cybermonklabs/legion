@@ -644,3 +644,40 @@ func TestHeldIntrospectionReportsHeld(t *testing.T) {
 		}
 	}
 }
+
+// TestAHeldPersonsMachineRegistersNoPaneSession: a box's daemon whose exchange entry names a
+// person Dispatch holds registers no pane session (POST /v1/oauth/exchange/pane-sessions): 403
+// MEMBERSHIP_HELD, and no row. A pane's token acts for that person, and R2 refuses each use of a
+// sign-in of the person on a machine and each session under it. Once Dispatch releases the person,
+// the same registration is served: the refusal ended nothing.
+func TestAHeldPersonsMachineRegistersNoPaneSession(t *testing.T) {
+	t.Parallel()
+	dispatch := projectaccesstest.NewServer(t, nil, map[string]string{ciphertest.ExchangePerson: projectaccess.MemberFull})
+	clock := &gateClock{}
+	rig := ciphertest.NewRig(t, ciphertest.WithDispatchAccess(dispatch.URL, dispatch.Account, clock.now))
+	machine := rig.MintSubjectToken(t, ciphertest.DaemonExchangeAccount, "daemon-pod-uid")
+	const session = "held-person-pane-g1"
+	thumbprint := thumbprintOf(t, newSigningKey(t))
+	register := func() (int, []byte) {
+		t.Helper()
+		return rig.Req(t, http.MethodPost, "/v1/oauth/exchange/pane-sessions", map[string]string{
+			"Authorization": "Bearer " + machine, "X-Subject-Token-Type": oauthwire.SubjectTokenTypeKubernetes,
+		}, map[string]any{"session": session, "thumbprint": thumbprint, "generation": 1})
+	}
+
+	dispatch.SetHeld(ciphertest.ExchangePerson, true)
+	clock.pastCache()
+	status, body := register()
+	expectRefused(t, "the pane registration of a held person's machine", ciphertest.ExchangePerson, status, body)
+	if rows := rigColumn(t, rig, `select session from oauth_pane_sessions`); len(rows) != 0 {
+		t.Fatalf("the held person's refused pane registration wrote %v; want no row", rows)
+	}
+
+	dispatch.SetHeld(ciphertest.ExchangePerson, false)
+	clock.pastCache()
+	status, body = register()
+	expectServed(t, "the same pane registration once Dispatch released the person", status, body)
+	if rows := rigColumn(t, rig, `select session from oauth_pane_sessions`); len(rows) != 1 || rows[0] != session {
+		t.Fatalf("the served pane registration left the rows %v; want %s", rows, session)
+	}
+}
