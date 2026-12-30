@@ -116,37 +116,62 @@ func TestAReleaseCountsThroughTheLauncherThePodOfAnAgentRunThatEndedAfterItsFirs
 	}
 }
 
-func TestAReleaseCountsThroughTheLauncherThePodOfAnAgentRunThatEndedWhileItsLauncherWasAway(t *testing.T) {
+func TestAReleaseCountsThroughTheLauncherThePodOfAnAgentRunItCouldNotAskWhileItsLauncherWasAway(t *testing.T) {
 	t.Parallel()
 	const issue = "LEGION-210"
-	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
-	token := mustClaimToken(t, issue, claim.RoleImplementer)
-	if _, _, err := createPinnedForTest(t, sup, t.Context(), supervise.Claim{
-		Token: token, Project: "legion", Tree: issue, Issue: issue, Role: claim.RoleImplementer, Generation: 1, Session: "ses_agent",
-		State: supervise.StateReady, Locator: workingPane(token), ActivityAt: time.Now(),
-	}); err != nil {
-		t.Fatal(err)
-	}
-	pods := &releasePods{sandboxes: []runtime.ProjectSandbox{{Name: "legion-legion-legion-210", Kind: runtime.ProjectSandboxIssue,
-		Issue: issue, Tree: issue, PodUID: "uid-210", ConfiguredImage: true}},
-		readErr:         fmt.Errorf("%s has no connection to ask over", token),
-		launcherAnswers: []launcherAnswer{{work: runtime.WorkspaceWork{Count: 2}}}}
-	var once sync.Once
-	pods.onRead = func() {
-		once.Do(func() {
-			ended, _ := sup.Machine(token)
-			if err := ended.Handle(t.Context(), supervise.RequestExit{Claim: token, Generation: 1, Session: "ses_agent",
-				Reason: "its work is done"}); err != nil || supervise.SaidReady(ended.View().State) {
-				t.Errorf("the exit of the agent answered %v and left it %s, want it no longer running", err, ended.View().State)
+	launcherReads := fmt.Errorf("%w: %w", runtime.ErrShimCannotReadWorkspace, taskway.ErrLauncherReadsWorkspace)
+	for _, tc := range []struct {
+		name     string
+		away     []int
+		runs     bool
+		noOutbox bool
+		answers  []launcherAnswer
+	}{
+		{name: "it ended at the first read", away: []int{1}, answers: []launcherAnswer{{work: runtime.WorkspaceWork{Count: 2}}}},
+		{name: "it ended at the read before the stop", away: []int{2}, answers: []launcherAnswer{{}, {work: runtime.WorkspaceWork{Count: 2}}}},
+		{name: "it runs, and the daemon has no way to ask it", away: []int{1, 2}, runs: true, noOutbox: true,
+			answers: []launcherAnswer{{work: runtime.WorkspaceWork{Count: 2}}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+			token := mustClaimToken(t, issue, claim.RoleImplementer)
+			if _, _, err := createPinnedForTest(t, sup, t.Context(), supervise.Claim{
+				Token: token, Project: "legion", Tree: issue, Issue: issue, Role: claim.RoleImplementer, Generation: 1, Session: "ses_agent",
+				State: supervise.StateReady, Locator: workingPane(token), ActivityAt: time.Now(),
+			}); err != nil {
+				t.Fatal(err)
+			}
+			pods := &releasePods{sandboxes: []runtime.ProjectSandbox{{Name: "legion-legion-legion-210", Kind: runtime.ProjectSandboxIssue,
+				Issue: issue, Tree: issue, PodUID: "uid-210", ConfiguredImage: true}}, launcherAnswers: tc.answers}
+			pods.onRead = func(read int) error {
+				if !slices.Contains(tc.away, read) {
+					return launcherReads
+				}
+				if !tc.runs {
+					ended, _ := sup.Machine(token)
+					if err := ended.Handle(t.Context(), supervise.RequestExit{Claim: token, Generation: 1, Session: "ses_agent",
+						Reason: "its work is done"}); err != nil || supervise.SaidReady(ended.View().State) {
+						t.Errorf("the exit of the agent answered %v and left it %s, want it no longer running", err, ended.View().State)
+					}
+				}
+				return fmt.Errorf("%s has no connection to ask over", token)
+			}
+			records := &releaseRecord{claims: sup.deps.Store.(*outboxClaimStore), finished: make(chan json.RawMessage, 1)}
+			asks := answerAtOnce(sup)
+			if tc.noOutbox {
+				asks = func(*projectReleaser) {}
+			}
+			line := releaseLine(t, api.ProjectReleaseResponse{Result: runRelease(t, records, sup, pods, asks)}, "legion-legion-legion-210")
+			pods.mu.Lock()
+			reads := len(pods.reads)
+			pods.mu.Unlock()
+			if want := tc.away[len(tc.away)-1]; reads != want || len(line.Asked) != 0 {
+				t.Fatalf("the release asked for %d reads and its line is %s, want %d reads and nobody asked", reads, lineJSON(line), want)
+			}
+			if line.Outcome != api.ReleaseDeletedLost || line.Reason != releaseLauncherRead || line.Commits == nil || *line.Commits != 2 {
+				t.Errorf("the line of the pod is %s, want deleted_lost with the 2 commits its launcher counted after the stop", lineJSON(line))
 			}
 		})
-	}
-	records := &releaseRecord{claims: sup.deps.Store.(*outboxClaimStore), finished: make(chan json.RawMessage, 1)}
-	line := releaseLine(t, api.ProjectReleaseResponse{Result: runRelease(t, records, sup, pods, answerAtOnce(sup))}, "legion-legion-legion-210")
-	if len(line.Asked) != 0 {
-		t.Fatalf("the line of the pod is %s, want nobody asked: its one agent had ended", lineJSON(line))
-	}
-	if line.Outcome != api.ReleaseDeletedLost || line.Reason != releaseLauncherRead || line.Commits == nil || *line.Commits != 2 {
-		t.Errorf("the line of the pod is %s, want deleted_lost with the 2 commits its launcher counted after the stop", lineJSON(line))
 	}
 }

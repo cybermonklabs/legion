@@ -199,7 +199,7 @@ type releasePods struct {
 	deleteErr       error
 	storeListErr    error
 	readErr         error
-	onRead          func()
+	onRead          func(read int) error
 	unpushed        *runtime.UnpushedWork
 	launcherAnswers []launcherAnswer
 	acts            map[runtime.RecordedAct]runtime.ActState
@@ -291,9 +291,10 @@ func (p *releasePods) ReadUnpushed(_ context.Context, read runtime.UnpushedRead,
 	p.mu.Lock()
 	p.reads = append(p.reads, read)
 	p.readClaims = append(p.readClaims, token)
+	count := len(p.reads)
 	p.mu.Unlock()
 	if p.onRead != nil {
-		p.onRead()
+		return runtime.UnpushedWork{}, p.onRead(count)
 	}
 	if p.readErr != nil {
 		return runtime.UnpushedWork{}, p.readErr
