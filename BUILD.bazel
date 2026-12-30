@@ -888,7 +888,7 @@ harness_test(
         "//packages/pi-legion:package.json",
         "//packages/pi-shared:package.json",
         "//plugins/pi-dispatch:package.json",
-        "//skills:skill_files",
+        "//skills:all_files",
     ],
 )
 
@@ -912,7 +912,6 @@ tool_harness_test(
     ],
     tools = [
         "bun",
-        "git",
         "jq",
     ],
 )

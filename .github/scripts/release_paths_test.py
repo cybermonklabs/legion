@@ -311,18 +311,17 @@ def _run_decision(baseline_tgz, fixture_pkg, prebuild_script, npm_name):
 class HostDispatchContentTest(unittest.TestCase):
     """Production prebuild and content comparison for host Dispatch families.
 
-    Each family's package root has no tracked source yet.  This test creates
-    controlled fixture packages, runs the production prebuild scripts
+    Creates controlled fixture packages (independent of whether the real
+    package roots exist), runs the production prebuild scripts
     (release-pack-prebuild-claude-dispatch.sh and
     release-pack-prebuild-codex-dispatch.sh), and compares tarballs through
     release-pack-decision.sh --previous-tarball.
 
     Cases:
-      - Identical fixture → "unchanged"
-      - Modified skill content → "changed"
-      - Removed skill directory → "changed"
-
-    Test setup distinguishes a failing git command from a clean empty result.
+      - Identical fixture content -> "unchanged"
+      - Modified skill content -> "changed"
+      - Removed skill directory -> "changed"
+      - Configuration entries are complete with executable prebuild scripts
     """
 
     def test_host_dispatch_identity_unchanged(self):
@@ -387,27 +386,6 @@ class HostDispatchContentTest(unittest.TestCase):
                     decision, "changed",
                     f"{family} removed-skill packing should be 'changed', "
                     f"got '{decision}'")
-
-    def test_host_dispatch_package_roots_have_no_tracked_source(self):
-        """The package roots for host Dispatch families have no tracked files.
-
-        This confirms the content-decision path skips these families until
-        a commit adds source.  The test distinguishes a failing git command
-        (nonzero exit) from a clean empty result (zero exit, empty stdout).
-        """
-        for family, pkg_root, prebuild, npm_name in _HOST_DISPATCH:
-            with self.subTest(family=family):
-                result = subprocess.run(
-                    ["git", "ls-files", "--", pkg_root],
-                    capture_output=True, text=True, cwd=str(ROOT))
-                self.assertEqual(
-                    result.returncode, 0,
-                    f"git ls-files failed for {pkg_root} "
-                    f"(rc={result.returncode}): {result.stderr}")
-                self.assertEqual(
-                    result.stdout.strip(), "",
-                    f"{pkg_root} has tracked files; expected none "
-                    f"until package lands: {result.stdout.strip()}")
 
     def test_host_dispatch_configuration_complete(self):
         """Each host Dispatch family has a complete release-version-args entry
