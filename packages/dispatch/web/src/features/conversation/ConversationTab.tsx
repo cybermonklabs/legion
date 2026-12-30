@@ -22,6 +22,7 @@ import { whoAmIQuery } from "../../api/queries";
 import { replaceQueryData } from "../../api/query-client";
 import type { UserState } from "../../api/types";
 import { firstFocusableIn } from "../../components/focus-place";
+import { KeptSelection } from "../../components/KeptSelection";
 import { useFloatEdges } from "../../hooks/useColumnEdges";
 import { useFocusHandOff } from "../../hooks/useFocusHandOff";
 import { FOOT_COMPOSER_FRAME_BOUND, useFootInset } from "../../hooks/useFootInset";
@@ -597,14 +598,16 @@ export const ConversationTab = memo(function ConversationTab({
             className="flex flex-col gap-1 [&>*]:shrink-0"
             inert={phoneThread === undefined ? undefined : true}
           >
-            <DrawnTurns
-              cards={nearCards}
-              focusId={focus?.id}
-              onFocusDrawn={setDrawnFocus}
-              resetKey={`${issueKey} ${filter}`}
-              shown={shown}
-              turnProps={turnProps}
-            />
+            <KeptSelection>
+              <DrawnTurns
+                cards={nearCards}
+                focusId={focus?.id}
+                onFocusDrawn={setDrawnFocus}
+                resetKey={`${issueKey} ${filter}`}
+                shown={shown}
+                turnProps={turnProps}
+              />
+            </KeptSelection>
           </ol>
           {}
           {isFetchNextPageError ? (
