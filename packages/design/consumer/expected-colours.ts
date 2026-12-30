@@ -7,6 +7,8 @@ export const EXPECTED_COLOURS: Readonly<Record<string, readonly [string, string]
   "border-choice": ["oklch(55.4% .046 257.417)", "oklch(55.4% .046 257.417)"],
   text: ["oklch(20.8% .042 265.755)", "oklch(96.8% .007 247.896)"],
   "text-muted": ["oklch(37.2% .044 257.287)", "oklch(86.9% .022 252.894)"],
+  "page-ink": ["#1c1917", "#f1f5f9"],
+  "page-muted": ["#57534e", "#cad5e2"],
   accent: ["oklch(68.5% .169 237.323)", "oklch(74.6% .16 232.661)"],
   focus: ["oklch(58.8% .158 241.966)", "oklch(74.6% .16 232.661)"],
   primary: ["oklch(50% .134 242.749)", "oklch(50% .134 242.749)"],

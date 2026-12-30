@@ -16,14 +16,15 @@ async function colour(page: Page, value: string): Promise<string> {
 }
 
 for (const scheme of SCHEMES) {
-  test(`inline actions keep their colours and held focus without an application theme in ${scheme}`, async ({
+  test(`inline actions keep their colours and held focus without an application stylesheet in ${scheme}`, async ({
     page,
   }) => {
     await openPage(page, { hash: "inline", heading: "Inline actions", scheme, width: 1440 });
     const roles = await expectedRoles(page, scheme);
-    const muted = roles["text-muted"];
-    const ink = roles["text"];
-    if (muted === undefined || ink === undefined) throw new Error("The theme omits text colours");
+    const muted = roles["page-muted"];
+    const ink = roles["page-ink"];
+    if (muted === undefined || ink === undefined)
+      throw new Error("The theme omits the page colours");
     const more = example(page, "show-more");
     const app = example(page, "retry-app");
     const paper = example(page, "retry-page");
