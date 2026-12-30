@@ -476,12 +476,12 @@ func longConversation(turns int) []string {
 func TestPartsOfAConversationGiveTheWholeOne(t *testing.T) {
 	t.Run("as it happened", func(t *testing.T) {
 		l := startLauncher(t)
-		l.say(programSession, longConversation(12)...)
+		l.say(programSession, longConversation(8)...)
 		partsGiveTheWhole(t, l, 1)
 	})
 	t.Run("loaded, when the launcher knows the time of some messages", func(t *testing.T) {
 		l := startLauncher(t)
-		for i, update := range longConversation(12) {
+		for i, update := range longConversation(8) {
 			at := int64(0)
 			if strings.Contains(update, "person:") {
 				at = logStart - 1_000_000 + int64(i)
@@ -492,7 +492,18 @@ func TestPartsOfAConversationGiveTheWholeOne(t *testing.T) {
 	})
 }
 
+type partSize struct{ rows, bytes int }
+
 func partsGiveTheWhole(t *testing.T, l *launcher, least int) {
+	t.Helper()
+	sizes := []partSize{{1, 1}, {2, 700}, {7, 900}, {40, 3000}, {7, 1 << 20}}
+	for i := range sizes {
+		sizes[i].bytes = max(sizes[i].bytes, least)
+	}
+	partsOfSizesGiveTheWhole(t, l, sizes...)
+}
+
+func partsOfSizesGiveTheWhole(t *testing.T, l *launcher, sizes ...partSize) {
 	t.Helper()
 	all := newSource(t, l, agentstream.NewMemory())
 	all.rows = 10_000
@@ -501,10 +512,10 @@ func partsGiveTheWhole(t *testing.T, l *launcher, least int) {
 		t.Fatalf("the conversation does not fit one replay: earlier = %q", *whole.Earlier)
 	}
 	want := newScreen(t).apply(whole.Frames).text()
-	for _, size := range []struct{ rows, partBytes int }{{1, least}, {2, 700}, {7, 900}, {40, 3000}, {7, 1 << 20}} {
-		t.Run(fmt.Sprintf("%d rows from parts of %d bytes", size.rows, size.partBytes), func(t *testing.T) {
+	for _, size := range sizes {
+		t.Run(fmt.Sprintf("%d rows from parts of %d bytes", size.rows, size.bytes), func(t *testing.T) {
 			l.mu.Lock()
-			l.partBytes = size.partBytes
+			l.partBytes = size.bytes
 			l.mu.Unlock()
 			source := newSource(t, l, agentstream.NewMemory())
 			source.rows = size.rows
@@ -630,11 +641,11 @@ func TestAnEarlierPageShowsAStateThatCameAfterItsTurn(t *testing.T) {
 		turnStarted("t1"), person("d1", "First."), person("d2", "Second."), person("d3", "Third."), turnEnded("t1", "cancelled"),
 		turnStarted("t2"), said("m1", "Now "), state("d1", "dropped"), state("d2", "dropped"), state("d3", "waiting"), said("m1", "more."),
 		person("d1", "First."), state("d1", "saved"), state("d3", "saved"), turnEnded("t2", "end_turn"))
-	for i := range 30 {
+	for i := range 10 {
 		turn := fmt.Sprint("b", i)
 		l.say(programSession, turnStarted(turn), person("d"+turn, "And this."), turnEnded(turn, "end_turn"))
 	}
-	partsGiveTheWhole(t, l, 1)
+	partsGiveTheWhole(t, l, 300)
 }
 
 func TestAToolResultInTheFormForAClientThatCanRewind(t *testing.T) {

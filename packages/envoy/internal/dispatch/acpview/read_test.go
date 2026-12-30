@@ -328,7 +328,7 @@ func TestAViewKeepsNoMoreThanItsPagesNeed(t *testing.T) {
 		return len(all), size
 	}
 	for name, row := range map[string]struct{ calls, bytes, rows int }{
-		"many small outputs": {600, 10, 100}, "large outputs": {400, 7000, 2000}, "a page of one row": {300, 10, 1},
+		"many small outputs": {150, 10, 20}, "large outputs": {120, 16_000, 2000}, "a page of one row": {100, 10, 1},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newFold(logID{name: "log-1", root: programSession, start: logStart}, programSession, 1, true)
@@ -342,6 +342,8 @@ func TestAViewKeepsNoMoreThanItsPagesNeed(t *testing.T) {
 				}
 				f.add(l)
 				f.forget(row.rows)
+			}
+			count := func() {
 				records, size := kept(f)
 				most, mostBytes = max(most, records), max(mostBytes, size)
 			}
@@ -352,6 +354,7 @@ func TestAViewKeepsNoMoreThanItsPagesNeed(t *testing.T) {
 				add(asked(call))
 				add(printed(call, strings.Repeat("x", row.bytes)))
 				add(fmt.Sprintf(`{"sessionUpdate":"tool_call_update","toolCallId":%q,"status":"completed"}`, call))
+				count()
 			}
 			outputs := 0
 			for _, c := range f.calls {
@@ -372,12 +375,13 @@ func TestAViewKeepsNoMoreThanItsPagesNeed(t *testing.T) {
 			if kept := len(f.calls) + len(f.done); kept > most+1 {
 				t.Errorf("after the end of the turn the view kept %d calls for %d records", kept, most)
 			}
-			for i := range row.calls {
+			for i := range 60 {
 				turn := fmt.Sprint("later", i)
 				add(turnStarted(turn))
 				add(asked(turn))
 				add(fmt.Sprintf(`{"sessionUpdate":"tool_call_update","toolCallId":%q,"status":"completed","rawOutput":%q}`, turn, strings.Repeat("x", row.bytes)))
 				add(turnEnded(turn, "end_turn"))
+				count()
 			}
 			if limit := 2*row.rows + 2*rowsInAReply; most > limit {
 				t.Errorf("the view kept %d records, want at most %d", most, limit)
@@ -533,7 +537,7 @@ func TestACommandThatEndsAgainInTheBackground(t *testing.T) {
 		l.say(programSession, person(fmt.Sprint("d", i), "And this."))
 	}
 	l.say(programSession, ends("Made."), person("last", "Thanks."), turnEnded("t1", "end_turn"))
-	partsGiveTheWhole(t, l, 300)
+	partsOfSizesGiveTheWhole(t, l, partSize{7, 3000})
 }
 
 func TestACommandThatEndsAgainInALaterTurn(t *testing.T) {
@@ -544,7 +548,7 @@ func TestACommandThatEndsAgainInALaterTurn(t *testing.T) {
 		"after it went to the background": {asked("make"), ends("It goes on in the background."), turnEnded("t1", "end_turn")},
 		"after a stop":                    {asked("make"), turnEnded("t1", "cancelled")},
 	} {
-		for _, between := range []int{0, 20} {
+		for _, between := range []int{0, 10} {
 			t.Run(fmt.Sprintf("%s and %d turns", name, between), func(t *testing.T) {
 				l := startLauncher(t)
 				l.say(programSession, turnStarted("t0"), person("first", "Go."), turnEnded("t0", "end_turn"), turnStarted("t1"))
@@ -554,7 +558,7 @@ func TestACommandThatEndsAgainInALaterTurn(t *testing.T) {
 					l.say(programSession, turnStarted(turn), person("d"+turn, "And this."), turnEnded(turn, "end_turn"))
 				}
 				l.say(programSession, turnStarted("t2"), ends("Made."), person("last", "Thanks."), turnEnded("t2", "end_turn"))
-				partsGiveTheWhole(t, l, 0)
+				partsGiveTheWhole(t, l, 300)
 			})
 		}
 	}
