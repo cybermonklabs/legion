@@ -3,7 +3,7 @@
 # must fail: TestACopyWithoutAHubIsReadyOnlyOnceItsTablesAreChangedOrNobodyElseServes/another-one-serves
 --- a/packages/envoy/cmd/cipherd/main.go
 +++ b/packages/envoy/cmd/cipherd/main.go
-@@ -535,7 +535,7 @@
+@@ -540,7 +540,7 @@
  	case cfg.NATS.Enabled():
  		deps.LoginReady = loginReady(&callout)
  	case login.Apart():

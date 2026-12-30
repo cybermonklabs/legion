@@ -3,7 +3,7 @@
 # must fail: TestAPoolServesWhileAnotherOneIsStillPrepared
 --- a/packages/envoy/internal/cipher/logindb/logindb.go
 +++ b/packages/envoy/internal/cipher/logindb/logindb.go
-@@ -175,14 +175,15 @@
+@@ -181,14 +181,15 @@
  	d.mu.Lock()
  	pools := slices.Clone(d.pools)
  	d.mu.Unlock()
@@ -22,7 +22,7 @@
  	taken := make([]*pgxpool.Conn, p.Config().MaxConns)
  	left := make([]error, len(taken))
  	var preparing sync.WaitGroup
-@@ -190,6 +191,8 @@
+@@ -196,6 +197,8 @@
  		preparing.Go(func() { taken[i], left[i] = p.takePrepared(ctx) })
  	}
  	preparing.Wait()

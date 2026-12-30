@@ -3,7 +3,7 @@
 # must fail: TestACopyWithoutAHubIsReadyOnlyOnceItsTablesAreChangedOrNobodyElseServes/another-one-serves
 --- a/packages/envoy/cmd/cipherd/main.go
 +++ b/packages/envoy/cmd/cipherd/main.go
-@@ -644,7 +644,7 @@
+@@ -645,7 +645,7 @@
  		case cfg.NATS.Enabled():
  			replica.held = hubHolds(&callout)
  		case login.Apart():

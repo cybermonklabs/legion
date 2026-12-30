@@ -3,7 +3,7 @@
 # must fail: TestThePreparationOfAPoolEndsInTimeAndSaysWhatItLeft
 --- a/packages/envoy/internal/cipher/logindb/logindb.go
 +++ b/packages/envoy/internal/cipher/logindb/logindb.go
-@@ -170,7 +170,7 @@
+@@ -176,7 +176,7 @@
  // preparingLimit. A connection that it could not get or prepare by then keeps the statements that it has,
  // which it logs: the first login on it takes the trips more, and can run out of its time.
  func (d *Database) PreparePools(ctx context.Context) {
@@ -12,7 +12,7 @@
  	defer cancel()
  	d.mu.Lock()
  	pools := slices.Clone(d.pools)
-@@ -206,7 +206,7 @@
+@@ -212,7 +212,7 @@
  		if err != nil {
  			return nil, err
  		}
