@@ -46,12 +46,44 @@ is_ancestor() {
   return "$status"
 }
 
-gh_http_status() {
-  local err pattern='^gh: .* \(HTTP ([0-9]{3})\)$'
-  err=$(<"$1")
-  if [[ $err != *$'\n'* && $err =~ $pattern ]]; then
-    printf '%s\n' "${BASH_REMATCH[1]}"
+read_releases() {
+  local first=$1 last index query failed=0 answers
+  last=$((first + 100))
+  ((last <= ${#versions[@]})) || last=${#versions[@]}
+  query='query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) {'
+  for ((index = first; index < last; index++)); do
+    query+=" r$index: release(tagName: \"$prefix${versions[index]}\") { isDraft isPrerelease }"
+  done
+  query+=' } }'
+  requests=$((requests + 1)) asked=$last
+  gh api graphql -f owner="${repo%%/*}" -f name="${repo#*/}" -f query="$query" \
+    > "$work/github-answer" 2> "$work/github-error" || failed=1
+  if ! answers=$(jq -er --argjson first "$first" --argjson last "$last" --argjson failed "$failed" '
+    [range($first; $last) | "r\(.)"] as $asked
+    | (.errors // []) as $errors
+    | ($errors | map(.path[1]? // empty | strings)) as $refused
+    | if (.data.repository | type) != "object" or ($errors | type) != "array"
+        or ($failed == 1) != ($errors != []) or ($refused | length) != ($errors | length)
+        or ($refused - $asked) != [] then
+        error("not an answer to these lookups")
+      else .data.repository as $answers
+      | $asked[] as $alias
+      | $answers[$alias] as $release
+      | if any($refused[]; . == $alias) then "error"
+        elif ($answers | has($alias) | not) then "invalid"
+        elif $release == null then "none"
+        elif ($release | type) != "object" or ($release.isDraft | type) != "boolean"
+          or ($release.isPrerelease | type) != "boolean" then "invalid"
+        elif $release.isDraft then "none"
+        elif $release.isPrerelease then "unpublished"
+        else "public" end
+      end' "$work/github-answer" 2> /dev/null); then
+    printf 'GitHub did not answer the release lookups of %s%s to %s%s.\n' \
+      "$prefix" "${versions[first]}" "$prefix" "${versions[last - 1]}" >&2
+    cat "$work/github-error" >&2
+    exit 1
   fi
+  mapfile -t -O "$first" states <<< "$answers"
 }
 
 skip_release() {
@@ -79,46 +111,50 @@ while IFS=$'\t' read -r object ref; do
   [[ $candidate =~ $semver ]] || continue
   tag_objects[$candidate]=$object
 done <<< "$remote_tags"
-versions=$(printf '%s\n' "${!tag_objects[@]}" | sort -rV)
+sorted=$(printf '%s\n' "${!tag_objects[@]}" | sort -rV)
+versions=() states=() requests=0 asked=0 reached=0
+[ -z "$sorted" ] || mapfile -t versions <<< "$sorted"
 base='' previous=0.0.0 reservation='' highest_merged='' shipped=false
-for candidate in $versions; do
+for ((index = 0; index < ${#versions[@]}; index++)); do
+  reached=$((index + 1))
+  candidate=${versions[index]}
   tag=$prefix$candidate object=${tag_objects[$candidate]}
   if ! tag_commit=$(git rev-parse --quiet --verify "$object^{commit}"); then
     git fetch -q --no-tags --no-write-fetch-head origin "$object"
     tag_commit=$(git rev-parse --verify "$object^{commit}")
   fi
-  if visibility=$(gh api "repos/$repo/releases/tags/$tag" --jq \
-    'if .draft == false and .prerelease == false then "public"
-     elif .draft == true or .prerelease == true then "unpublished"
-     else error("invalid release state") end' 2>"$work/github-error"); then
-    case "$visibility" in
-      public)
-        if is_ancestor "$tag_commit" "$commit"; then
-          base=$tag_commit previous=$candidate
-          break
-        elif is_ancestor "$commit" "$tag_commit"; then
-          shipped=true
-        fi
-        ;;
-      unpublished)
-        if [ -z "$highest_merged" ] && is_ancestor "$tag_commit" "$commit"; then
-          highest_merged=$candidate
-        fi
-        continue ;;
-      *) printf 'Could not determine whether %s is a public release.\n' "$tag" >&2; exit 1 ;;
-    esac
-  elif [[ $(gh_http_status "$work/github-error") == 404 ]]; then
-    if [ "$tag_commit" = "$commit" ] && [ -z "$reservation" ]; then
-      reservation=$candidate
-    fi
-    if [ -z "$highest_merged" ] && is_ancestor "$tag_commit" "$commit"; then
-      highest_merged=$candidate
-    fi
-  else
-    cat "$work/github-error" >&2
-    exit 1
-  fi
+  ((index < asked)) || read_releases "$index"
+  case ${states[index]} in
+    public)
+      if is_ancestor "$tag_commit" "$commit"; then
+        base=$tag_commit previous=$candidate
+        break
+      elif is_ancestor "$commit" "$tag_commit"; then
+        shipped=true
+      fi
+      ;;
+    unpublished)
+      if [ -z "$highest_merged" ] && is_ancestor "$tag_commit" "$commit"; then
+        highest_merged=$candidate
+      fi
+      ;;
+    none)
+      if [ "$tag_commit" = "$commit" ] && [ -z "$reservation" ]; then
+        reservation=$candidate
+      fi
+      if [ -z "$highest_merged" ] && is_ancestor "$tag_commit" "$commit"; then
+        highest_merged=$candidate
+      fi
+      ;;
+    error)
+      printf 'GitHub could not answer the release lookup of %s:\n' "$tag" >&2
+      jq -r --arg alias "r$index" '.errors[] | select(.path[1] == $alias) | .message' "$work/github-answer" >&2
+      exit 1 ;;
+    *) printf 'Could not determine whether %s is a public release.\n' "$tag" >&2; exit 1 ;;
+  esac
 done
+printf 'release-plan.sh: %s: github_requests=%s releases_asked=%s releases_reached=%s\n' \
+  "$prefix" "$requests" "$asked" "$reached" >&2
 if $previous_only; then
   printf '%s\n' "$previous"
   exit 0
