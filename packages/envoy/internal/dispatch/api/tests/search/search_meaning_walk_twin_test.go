@@ -674,19 +674,36 @@ func (f *walkTwinFiltered) listAs(t *testing.T, target, graph string, rows int64
 // The related-item check offers one item for each issue, so HOME's asks and its messages hang on two
 // issues: on one, either kind would hide the other's arm.
 //
-// The reads before the deletes, each kind's present search among them, and the control run beside
-// each other inside the test's own -parallel slot (sideBySide). All but the control, which makes PRIV
-// public on a fixture of its own, read one fixture and its twin, those before the deletes each
-// through servers of its own (walkTwinWorld.beside).
+// The documents and comments, the control of every kind and the reads after a delete are tests of
+// their own: apitest.SideBySide runs four comparisons at a time, and a test's seconds have a cap.
 func TestHiddenVectorsChangeNoMeaningResultOfAnApproximateWalk(t *testing.T) {
 	t.Parallel()
 	fixture, twin := newWalkTwinPair(t)
 	fixture.takeCut(t)
 	twin.takeCut(t)
 	run, wait := apitest.SideBySide(t)
-	run("before the deletes", func(t *testing.T) { compareWalkTwins(t, fixture, twin) })
+	compare := walkTwinComparison(run, fixture, twin)
+	comparePresentWalks(compare, func(kind string) bool { return !slices.Contains(filteredKinds, kind) })
+	comparePastWalksAndTheCheck(compare)
+	wait()
+}
+
+func TestHiddenVectorsChangeNoDocumentOrCommentResultOfAnApproximateWalk(t *testing.T) {
+	t.Parallel()
+	fixture, twin := newWalkTwinPair(t)
+	run, wait := apitest.SideBySide(t)
+	compare := walkTwinComparison(run, fixture, twin)
+	comparePresentWalks(compare, func(kind string) bool { return slices.Contains(filteredKinds, kind) })
+	compareSlicesBesideAHiddenProject(compare)
 	run("control: the hidden rows made readable appear in each reader's answer", controlWalkTwinHiddenRows)
 	wait()
+}
+
+func TestDeletedHiddenVectorsChangeNoMeaningResultOfAnApproximateWalk(t *testing.T) {
+	t.Parallel()
+	fixture, twin := newWalkTwinPair(t)
+	fixture.takeCut(t)
+	twin.takeCut(t)
 	for _, w := range []*walkTwinWorld{fixture, twin} {
 		var id string
 		if err := w.database.Pool.QueryRow(t.Context(), `select m.id::text from messages m join issues i on i.key = m.issue_key
@@ -710,14 +727,19 @@ func TestHiddenVectorsChangeNoMeaningResultOfAnApproximateWalk(t *testing.T) {
 	t.Run("after VACUUM", func(t *testing.T) { compareWalkTwinsAfterDeletes(t, fixture, twin) })
 }
 
-func compareWalkTwins(t *testing.T, sharedFixture, sharedTwin *walkTwinWorld) {
-	t.Helper()
-	run, wait := apitest.SideBySide(t)
-	compare := func(name string, read func(t *testing.T, fixture, twin *walkTwinWorld)) {
-		run(name, func(t *testing.T) { read(t, sharedFixture.beside(t), sharedTwin.beside(t)) })
-	}
+type walkTwinCompare func(name string, read func(t *testing.T, fixture, twin *walkTwinWorld))
 
+func walkTwinComparison(run func(string, func(*testing.T)), fixture, twin *walkTwinWorld) walkTwinCompare {
+	return func(name string, read func(t *testing.T, fixture, twin *walkTwinWorld)) {
+		run(name, func(t *testing.T) { read(t, fixture.beside(t), twin.beside(t)) })
+	}
+}
+
+func comparePresentWalks(compare walkTwinCompare, of func(kind string) bool) {
 	for _, kind := range store.MeaningGraphKinds {
+		if !of(kind.Key) {
+			continue
+		}
 		compare("present search of "+kind.Key, func(t *testing.T, fixture, twin *walkTwinWorld) {
 			search := strings.TrimSuffix(strings.TrimSuffix(kind.Key, "_part"), "_block")
 			approximate := false
@@ -749,7 +771,9 @@ func compareWalkTwins(t *testing.T, sharedFixture, sharedTwin *walkTwinWorld) {
 			}
 		})
 	}
+}
 
+func comparePastWalksAndTheCheck(compare walkTwinCompare) {
 	compare("the related-item check", func(t *testing.T, fixture, twin *walkTwinWorld) {
 		var lowered walkTwinAnswer
 		for _, settings := range walkTwinSettings {
@@ -805,7 +829,9 @@ func compareWalkTwins(t *testing.T, sharedFixture, sharedTwin *walkTwinWorld) {
 			}
 		}
 	})
+}
 
+func compareSlicesBesideAHiddenProject(compare walkTwinCompare) {
 	compare("filtered slices beside a hidden project past R", func(t *testing.T, fixture, twin *walkTwinWorld) {
 		fixtureReads, twinReads := newWalkTwinFiltered(t, fixture), newWalkTwinFiltered(t, twin)
 		pairWalkTwinFilteredBounds(t, fixtureReads, twinReads)
@@ -836,8 +862,6 @@ func compareWalkTwins(t *testing.T, sharedFixture, sharedTwin *walkTwinWorld) {
 			}
 		}
 	})
-
-	wait()
 }
 
 func compareWalkTwinsAfterDeletes(t *testing.T, fixture, twin *walkTwinWorld) {

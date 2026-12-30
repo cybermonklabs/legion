@@ -26,12 +26,16 @@ var (
 		"TestAColdGraphsWalkEndsAtItsShare",
 		"TestASearchThatLosesItsTransactionToAnItemAnswersByKeywords",
 		"TestATimedOutItemRunsOnTheFirstHelper",
+		"TestDeletedHiddenVectorsChangeNoMeaningResultOfAnApproximateWalk",
 		"TestEachDegradedReasonAndCauseIsOnTheRecordAndTheCounter",
+		"TestHiddenVectorsChangeNoDocumentOrCommentResultOfAnApproximateWalk",
 		"TestHiddenVectorsChangeNoFilteredCommentMeaningResult",
 		"TestHiddenVectorsChangeNoFilteredDocumentMeaningResult",
 		"TestHiddenVectorsChangeNoMeaningResultOfAnApproximateWalk",
 	}
 	walkTwinHiddenUsers = []string{
+		"TestDeletedHiddenVectorsChangeNoMeaningResultOfAnApproximateWalk",
+		"TestHiddenVectorsChangeNoDocumentOrCommentResultOfAnApproximateWalk",
 		"TestHiddenVectorsChangeNoFilteredCommentMeaningResult",
 		"TestHiddenVectorsChangeNoFilteredDocumentMeaningResult",
 		"TestHiddenVectorsChangeNoMeaningResultOfAnApproximateWalk",
