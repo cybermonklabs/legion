@@ -150,7 +150,7 @@ func TestTheNoticeOfAnEventThatWaitsForItsSessionStandsAlone(t *testing.T) {
 			t.Fatal(err)
 		}
 		return appendEvent(t, rig.database, rig.broker, model.Event{
-			IssueKey: new("T-1"), Type: "message.created", Actor: alice, Payload: model.Message{ID: id, Body: words},
+			IssueKey: new("T-1"), Type: "message.created", Actor: alice, Payload: model.MessageEventPayload{Message: model.Message{ID: id, Body: words}},
 		})
 	}
 	open := rig.routedEvent(t, "T-1", role, alice)

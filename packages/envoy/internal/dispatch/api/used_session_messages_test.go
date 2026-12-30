@@ -1,6 +1,7 @@
 package api
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -19,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
+	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -102,21 +104,30 @@ func (rig *usedSessionRig) personTold(t *testing.T, session, project string) {
 }
 
 // usedCredential is a token of person for session: one of the broker, which proves the session, or a personal one, which
-// only names it.
+// only names it. Its messages go to the session to, or to listeningSession where that is empty.
 type usedCredential struct {
-	rig            *usedSessionRig
-	session, token string
-	personal       bool
+	rig                *usedSessionRig
+	session, token, to string
+	personal           bool
 }
 
-func (rig *usedSessionRig) proven(t *testing.T, session, person, scope string, projects ...string) usedCredential {
+// proven gives a token of the broker for the session, which names projects.
+func (rig *usedSessionRig) proven(t *testing.T, session, person string, projects ...string) usedCredential {
 	t.Helper()
-	answer := personScopedTokenAnswer(rig.caller.jkt)
-	if len(projects) != 0 {
-		answer.ProjectScope, answer.Projects = ciphertoken.ProjectScopeNamed, projects
-	}
-	answer.Session, answer.Person, answer.Scope = session, person, scope
-	held := usedCredential{rig: rig, session: session, token: strings.Join(append([]string{"token", session, person, strings.ReplaceAll(scope, " ", "-")}, projects...), "-")}
+	return rig.brokerToken(t, ciphertoken.ProjectScopeNamed, session, person, projects)
+}
+
+// provenAsPerson gives a token like proven's that also acts as its person.
+func (rig *usedSessionRig) provenAsPerson(t *testing.T, session, person string, projects ...string) usedCredential {
+	t.Helper()
+	return rig.brokerToken(t, ciphertoken.ProjectScopePerson, session, person, projects)
+}
+
+func (rig *usedSessionRig) brokerToken(t *testing.T, scope, session, person string, projects []string) usedCredential {
+	t.Helper()
+	answer := liveNamedToken(rig.caller.jkt)
+	answer.ProjectScope, answer.Session, answer.Person, answer.Projects = scope, session, person, projects
+	held := usedCredential{rig: rig, session: session, token: strings.Join(append([]string{session, person, scope}, projects...), "-")}
 	rig.broker.Says(held.token, answer)
 	requireTaken(t, held.token+" is a token", rig.send(t, held.token, http.MethodGet, "/api/v1/whoami", nil), http.StatusOK)
 	return held
@@ -128,8 +139,6 @@ func (rig *usedSessionRig) named(t *testing.T, session, person string, projects 
 	return usedCredential{rig: rig, session: session, personal: true,
 		token: mintPersonalToken(t, rig.handler, person, name, []string{model.ScopePerson}, projects...).Token}
 }
-
-const scopeWithPerson = "dispatch.write " + model.ScopePerson
 
 func (c usedCredential) send(t *testing.T, method, path string, body map[string]any) *httptest.ResponseRecorder {
 	t.Helper()
@@ -156,6 +165,8 @@ func (c usedCredential) upload(t *testing.T, version, name string) *httptest.Res
 	return c.rig.serve(request)
 }
 
+func (c usedCredential) receiver() string { return cmp.Or(c.to, listeningSession) }
+
 // usedWrite is one entry that a session stores on no issue and no document of a project.
 type usedWrite struct {
 	name     string
@@ -174,10 +185,10 @@ func usedWrites() []usedWrite {
 	}
 	return []usedWrite{
 		{name: "a message", versions: both, asPerson: true, send: func(t *testing.T, c usedCredential, version, words string) *httptest.ResponseRecorder {
-			return c.send(t, http.MethodPost, "/api/"+version+"/agents/"+listeningSession+"/messages", map[string]any{"body": words, "delivery": "aside"})
+			return c.send(t, http.MethodPost, "/api/"+version+"/agents/"+c.receiver()+"/messages", map[string]any{"body": words, "delivery": "aside"})
 		}},
 		{name: "a broadcast", versions: both, asPerson: true, send: func(t *testing.T, c usedCredential, version, words string) *httptest.ResponseRecorder {
-			return c.send(t, http.MethodPost, "/api/"+version+"/broadcasts", map[string]any{"body": words, "delivery": "steer", "session_ids": []string{listeningSession}})
+			return c.send(t, http.MethodPost, "/api/"+version+"/broadcasts", map[string]any{"body": words, "delivery": "steer", "session_ids": []string{c.receiver()}})
 		}},
 		{name: "a file", versions: both, send: func(t *testing.T, c usedCredential, version, words string) *httptest.ResponseRecorder {
 			return c.upload(t, version, words+".txt")
@@ -280,11 +291,18 @@ func (rig *usedSessionRig) requireReaders(t *testing.T, what, path, want string)
 	}
 }
 
+func attemptsIn(t *testing.T, read *httptest.ResponseRecorder) []model.MessageDelivery {
+	t.Helper()
+	return decodeBody[struct {
+		Message model.Message `json:"message"`
+	}](t, read).Message.Deliveries
+}
+
 func (rig *usedSessionRig) attemptOf(t *testing.T, person, message string) model.MessageDelivery {
 	t.Helper()
 	response := dispatchRequest(t, rig.handler, http.MethodGet, "/api/v1/messages/"+message, nil, person)
 	requireTaken(t, person+" reads the message", response, http.StatusOK)
-	attempts := decodeBody[model.Message](t, response).Deliveries
+	attempts := attemptsIn(t, response)
 	if len(attempts) != 1 {
 		t.Fatalf("%s reads %d attempts of %s, want one: %s", person, len(attempts), message, response.Body)
 	}
@@ -327,6 +345,7 @@ func TestAMessageToAnAgentTakesOnlyWhatItsWriterMaySee(t *testing.T) {
 	} {
 		t.Run("written after "+use.name, func(t *testing.T) {
 			rig.agent(t, use.session, "")
+			rig.listener.holdTo(use.session, brokerTestProject, privateTestProject)
 			use.record(rig, t, use.session, privateTestProject)
 			byOutsider, byMember := rig.message(t, "dave", use.session), rig.message(t, "carol", use.session)
 			byHeldToken := createdID(t, agentRequest(t, rig.handler, http.MethodPost, "/api/v1/agents/"+use.session+"/messages",
@@ -342,8 +361,9 @@ func TestAMessageToAnAgentTakesOnlyWhatItsWriterMaySee(t *testing.T) {
 		})
 	}
 
-	seedMember(t, rig.database, rig.deps, "erin", "full", privateTestProject)
-	seedMember(t, rig.database, rig.deps, "grace", "full", "")
+	const former, newcomer = "erin@example.com", "grace@example.com"
+	seedMember(t, rig.database, rig.deps, former, "full", privateTestProject)
+	seedMember(t, rig.database, rig.deps, newcomer, "full", "")
 	for _, late := range []struct {
 		name, session, writer string
 		change                func(t *testing.T, message string)
@@ -351,9 +371,9 @@ func TestAMessageToAnAgentTakesOnlyWhatItsWriterMaySee(t *testing.T) {
 		writerReads           bool
 	}{
 		{"who could see the project", "late-member", "carol", nil, whoSeesPrivate, true},
-		{"who could see it and has lost it", "late-former-member", "erin", func(t *testing.T, _ string) { rig.listPerson(t, "erin", false) }, whoSeesPrivate, false},
+		{"who could see it and has lost it", "late-former-member", former, func(t *testing.T, _ string) { rig.listPerson(t, former, false) }, whoSeesPrivate, false},
 		{"who could not see it", "late-outsider", "dave", nil, whoIsFull, true},
-		{"who could not see it and can now", "late-newcomer", "grace", func(t *testing.T, _ string) { rig.listPerson(t, "grace", true) }, whoIsFull, true},
+		{"who could not see it and can now", "late-newcomer", newcomer, func(t *testing.T, _ string) { rig.listPerson(t, newcomer, true) }, whoIsFull, true},
 		{"of whose sight Dispatch knows nothing", "late-unknown", "dave", func(t *testing.T, message string) {
 			seedExec(t, rig.database, "forget what the writer could not see", `delete from session_use_unseen where message_id = $1`, message)
 		}, whoSeesPrivate, false},
@@ -371,6 +391,14 @@ func TestAMessageToAnAgentTakesOnlyWhatItsWriterMaySee(t *testing.T) {
 			if reads := dispatchRequest(t, rig.handler, http.MethodGet, path(message), nil, late.writer).Code == http.StatusOK; reads != late.writerReads {
 				t.Errorf("its writer reads it: %t, want %t", reads, late.writerReads)
 			}
+			var debug string
+			if err := rig.database.Pool.QueryRow(t.Context(), `select concat_ws(E'\n', (select row_to_json(m)::text from (select id, project_key, owner, target, author, writer_origin, copied_project_keys, target_project_keys from messages where id = $1::uuid) m),
+				(select jsonb_agg(to_jsonb(u))::text from session_use_unseen u), (select jsonb_agg(to_jsonb(w))::text from session_use_waiting w),
+				(select jsonb_agg(to_jsonb(k))::text from session_use_work k where k.source_table = 'messages'),
+				(select to_jsonb(f)::text from session_use_facts($2) f), (select jsonb_agg(jsonb_build_object('id', m.id, 't', m.target, 'k', m.copied_project_keys))::text from messages m))`, message, late.session).Scan(&debug); err != nil {
+				t.Fatal(err)
+			}
+			t.Logf("DEBUG %s", debug)
 		})
 	}
 
@@ -379,7 +407,7 @@ func TestAMessageToAnAgentTakesOnlyWhatItsWriterMaySee(t *testing.T) {
 		rig.agent(t, session, "")
 		message := rig.message(t, "dave", session)
 		rig.requireSent(t, message)
-		agent := rig.proven(t, session, brokerTestPerson, "dispatch.write")
+		agent := rig.proven(t, session, brokerTestPerson)
 		requireTaken(t, "report the error", sendAsReceiver(t, rig.privateProjectRig, agent.token, session, "", "v1", message, usedErrorCall), http.StatusOK)
 		rig.requireAttempt(t, "dave", message, model.DeliveryStateFailed, usedError, "")
 		rig.personTold(t, session, privateTestProject)
@@ -413,13 +441,13 @@ func TestAnAgentIsToldWhyItMayNotWriteOutsideAProjectThatItUsed(t *testing.T) {
 			rig.keepFile(t, session)
 			rig.personTold(t, session, privateTestProject)
 			for _, held := range []usedCredential{
-				rig.proven(t, session, "dave", scopeWithPerson), rig.proven(t, session, "dave", scopeWithPerson, brokerTestProject), rig.named(t, session, "dave"),
+				rig.provenAsPerson(t, session, "dave"), rig.provenAsPerson(t, session, "dave", brokerTestProject), rig.named(t, session, "dave"),
 			} {
 				held.requireStored(t)
 			}
 			message := rig.message(t, "dave", session)
 			rig.requireSent(t, message)
-			reporting := rig.proven(t, session, brokerTestPerson, "dispatch.write", privateTestProject)
+			reporting := rig.proven(t, session, brokerTestPerson, privateTestProject)
 			requireTaken(t, "report an error", sendAsReceiver(t, rig.privateProjectRig, reporting.token, session, "", "v1", message, usedErrorCall), http.StatusOK)
 			rig.requireAttempt(t, "dave", message, model.DeliveryStateFailed, usedError, "")
 			const earlier = "The words that an earlier release stored."
@@ -452,8 +480,8 @@ func testWhatAUsedSessionStores(t *testing.T) {
 	hidden := apicode.SessionProjectHidden.Name()
 	for _, session := range []string{ofNone, ofPublic} {
 		for _, projects := range [][]string{nil, {brokerTestProject}} {
-			rig.proven(t, session, "dave", scopeWithPerson, projects...).requireRefused(t, http.StatusForbidden, hidden)
-			unscoped := rig.proven(t, session, "dave", "dispatch.write", projects...)
+			rig.provenAsPerson(t, session, "dave", projects...).requireRefused(t, http.StatusForbidden, hidden)
+			unscoped := rig.proven(t, session, "dave", projects...)
 			unscoped.each(t, func(t *testing.T, write usedWrite, response *httptest.ResponseRecorder, before, after string) {
 				want := hidden
 				if write.asPerson {
@@ -472,8 +500,8 @@ func testWhatAUsedSessionStores(t *testing.T) {
 			}
 		}
 	}
-	rig.proven(t, fork, "dave", scopeWithPerson, brokerTestProject).requireRefused(t, http.StatusForbidden, hidden)
-	rig.proven(t, elsewhere, "dave", scopeWithPerson, brokerTestProject).requireStored(t)
+	rig.provenAsPerson(t, fork, "dave", brokerTestProject).requireRefused(t, http.StatusForbidden, hidden)
+	rig.provenAsPerson(t, elsewhere, "dave", brokerTestProject).requireStored(t)
 
 	t.Run("before its uses are all known", func(t *testing.T) {
 		const session = "agent-that-still-waits"
@@ -481,20 +509,20 @@ func testWhatAUsedSessionStores(t *testing.T) {
 		rig.keepFile(t, session)
 		rig.personTold(t, session, privateTestProject)
 		seedExec(t, rig.database, "a use can still come", `update session_use_sessions set origin_unknown = true where session_id = $1`, session)
-		rig.proven(t, session, "dave", scopeWithPerson).requireRefused(t, http.StatusForbidden, hidden)
+		rig.provenAsPerson(t, session, "dave").requireRefused(t, http.StatusForbidden, hidden)
 	})
 	t.Run("with an unknown origin and no known use", func(t *testing.T) {
 		const session = "agent-of-unknown-origin"
 		rig.agent(t, session, "")
 		rig.keepFile(t, session)
 		sealSessionUses(t, rig.database, session, true)
-		rig.proven(t, session, "dave", scopeWithPerson, brokerTestProject).requireStored(t)
+		rig.provenAsPerson(t, session, "dave", brokerTestProject).requireStored(t)
 		if waiting := countRows(t, rig.database, `select count(*) from session_use_waiting where session_id = $1`, session); waiting == 0 {
 			t.Error("nothing that it stored waits for its origin")
 		}
 	})
 	t.Run("again under one key", func(t *testing.T) {
-		agent, key := rig.proven(t, ofNone, "dave", scopeWithPerson), uuid.NewString()
+		agent, key := rig.provenAsPerson(t, ofNone, "dave"), uuid.NewString()
 		before := rig.storedOf(t, key)
 		var answers []string
 		for range 2 {
@@ -508,7 +536,7 @@ func testWhatAUsedSessionStores(t *testing.T) {
 		}
 	})
 	t.Run("on another project's issue", func(t *testing.T) {
-		agent := rig.proven(t, ofNone, "dave", "dispatch.write", brokerTestProject)
+		agent := rig.proven(t, ofNone, "dave", brokerTestProject)
 		issue := rig.issue(t, brokerTestProject, "A public issue", nil)
 		requireTaken(t, "comment on it", agent.send(t, http.MethodPost, "/api/v1/issues/"+issue+"/comments", map[string]any{"body": "Seen."}), http.StatusCreated)
 		requireTaken(t, "upload to it", rig.serve(rig.caller.presentingUpload(t, "/api/v1/issues/"+issue+"/artifacts", agent.token, "run.txt", "text/plain", []byte("run"))), http.StatusCreated)
@@ -517,6 +545,7 @@ func testWhatAUsedSessionStores(t *testing.T) {
 		for _, held := range []usedCredential{rig.named(t, ofNone, "dave"), rig.named(t, ofNone, "carol", brokerTestProject)} {
 			held.requireRefused(t, http.StatusNotFound, "")
 		}
+		rig.listener.holdTo(listeningSession, brokerTestProject, privateTestProject)
 		lists := rig.named(t, ofNone, "carol", privateTestProject)
 		message := createdID(t, lists.send(t, http.MethodPost, "/api/v1/agents/"+listeningSession+"/messages", map[string]any{"body": "For the project.", "delivery": "aside"}))
 		broadcast := createdID(t, lists.send(t, http.MethodPost, "/api/v1/broadcasts", map[string]any{"body": "For the project.", "delivery": "steer", "session_ids": []string{listeningSession}}))
@@ -544,14 +573,19 @@ func testWhatAUsedSessionStoresWhilePrepared(t *testing.T) {
 		rig.keepFile(t, session)
 		rig.personTold(t, session, privateTestProject)
 	}
-	rig.proven(t, "agent-of-no-project", "dave", scopeWithPerson).requireStored(t)
-	rig.proven(t, "agent-of-the-public-project", "dave", scopeWithPerson).requireStored(t)
-	rig.proven(t, "agent-of-a-limited-member", "bob", scopeWithPerson).requireRefused(t, http.StatusForbidden, apicode.SessionProjectHidden.Name())
+	rig.provenAsPerson(t, "agent-of-no-project", "dave").requireStored(t)
+	rig.provenAsPerson(t, "agent-of-the-public-project", "dave").requireStored(t)
+	const seenByAll = "session-of-the-public-project"
+	rig.agent(t, seenByAll, brokerTestProject)
+	limited := rig.provenAsPerson(t, "agent-of-a-limited-member", "bob")
+	limited.to = seenByAll
+	limited.requireRefused(t, http.StatusForbidden, apicode.SessionProjectHidden.Name())
 }
 
 type usedEvents struct {
-	accepted, delivered []model.Event
-	all                 string
+	acceptedBy []model.Actor
+	delivered  []model.MessageDeliveryEventPayload
+	all        string
 }
 
 // eventsUntil gathers what the socket gives of message until the issue marker is filed.
@@ -560,19 +594,31 @@ func eventsUntil(t *testing.T, client *socketClient, message, marker string) use
 	var held usedEvents
 	for _, raw := range eventsUntilIssue(t, client, marker) {
 		held.all += string(raw) + "\n"
-		var event model.Event
+		var event struct {
+			Type    string          `json:"type"`
+			Actor   model.Actor     `json:"actor"`
+			Payload json.RawMessage `json:"payload"`
+		}
 		if err := json.Unmarshal(raw, &event); err != nil {
 			t.Fatal(err)
 		}
-		payload, _ := event.Payload.(map[string]any)
-		if payload["message_id"] != message {
-			continue
-		}
 		switch event.Type {
 		case messageAccepted:
-			held.accepted = append(held.accepted, event)
+			var accepted model.MessageAcceptedEventPayload
+			if err := json.Unmarshal(event.Payload, &accepted); err != nil {
+				t.Fatal(err)
+			}
+			if accepted.MessageID == message {
+				held.acceptedBy = append(held.acceptedBy, event.Actor)
+			}
 		case "message.delivery":
-			held.delivered = append(held.delivered, event)
+			var delivered model.MessageDeliveryEventPayload
+			if err := json.Unmarshal(event.Payload, &delivered); err != nil {
+				t.Fatal(err)
+			}
+			if delivered.MessageID == message {
+				held.delivered = append(held.delivered, delivered)
+			}
 		}
 	}
 	return held
@@ -580,10 +626,8 @@ func eventsUntil(t *testing.T, client *socketClient, message, marker string) use
 
 func (held usedEvents) reasons() []string {
 	var reasons []string
-	for _, event := range held.delivered {
-		payload, _ := event.Payload.(map[string]any)
-		reason, _ := payload["error"].(string)
-		reasons = append(reasons, fmt.Sprint(payload["state"], " ", reason))
+	for _, delivered := range held.delivered {
+		reasons = append(reasons, delivered.State+" "+delivered.Error)
 	}
 	return reasons
 }
@@ -595,7 +639,7 @@ func testWhatAUsedSessionAnswers(t *testing.T) {
 	const sender = "agent-of-the-public-project-that-sends"
 	rig.agent(t, sender, brokerTestProject)
 	rig.listener.holdTo(sender, brokerTestProject)
-	sending := rig.proven(t, sender, "carol", scopeWithPerson, brokerTestProject)
+	sending := rig.provenAsPerson(t, sender, "carol", brokerTestProject)
 	daemon := mintPersonalToken(t, rig.handler, "dave", "the daemon of the public project", nil, brokerTestProject).Token
 	server := httptest.NewServer(rig.handler)
 	defer server.Close()
@@ -613,6 +657,7 @@ func testWhatAUsedSessionAnswers(t *testing.T) {
 	} {
 		t.Run(agent.name, func(t *testing.T) {
 			rig.agent(t, agent.session, agent.project)
+			rig.listener.holdTo(agent.session, brokerTestProject, privateTestProject)
 			rig.personTold(t, agent.session, privateTestProject)
 			ofOutsider, ofMember := rig.message(t, "dave", agent.session), rig.message(t, "carol", agent.session)
 			ofAgent := createdID(t, sending.send(t, http.MethodPost, "/api/v1/agents/"+agent.session+"/messages", map[string]any{"body": "Look at the run.", "delivery": "aside"}))
@@ -633,7 +678,7 @@ func testWhatAUsedSessionAnswers(t *testing.T) {
 				return agentRequest(t, rig.handler, call.method, call.path("v1", message), call.bodyOf(agent.session), daemon)
 			}
 			if !agent.byDaemon {
-				own := rig.proven(t, agent.session, agent.person, "dispatch.write", agent.projects...)
+				own := rig.proven(t, agent.session, agent.person, agent.projects...)
 				send = func(message string, call receiverCall) *httptest.ResponseRecorder {
 					return sendAsReceiver(t, rig.privateProjectRig, own.token, agent.session, "", "v1", message, call)
 				}
@@ -703,12 +748,12 @@ func testWhatAUsedSessionAnswers(t *testing.T) {
 					if got := held.reasons(); !slices.Equal(got, reasons) {
 						t.Errorf("%s, %s reads the attempt as %q, want %q", when, person, got, reasons)
 					}
-					for _, accepted := range held.accepted {
-						if named := accepted.Actor.ID == agent.session; named == (agent.unnamed && person == "dave") {
-							t.Errorf("%s, %s reads that %s %s accepted the message, want the agent named: %t", when, person, accepted.Actor.Kind, accepted.Actor.ID, !named)
+					for _, by := range held.acceptedBy {
+						if named := by.ID == agent.session; named == (agent.unnamed && person == "dave") {
+							t.Errorf("%s, %s reads that %s %s accepted the message, want the agent named: %t", when, person, by.Kind, by.ID, !named)
 						}
 					}
-					if len(held.accepted) == 0 && !agent.byDaemon {
+					if len(held.acceptedBy) == 0 && !agent.byDaemon {
 						t.Errorf("%s, %s does not read that the message was accepted", when, person)
 					}
 					if person == "dave" {
@@ -731,10 +776,10 @@ func TestASendingAgentTakesAFailureThatItsReceiverReportedOnce(t *testing.T) {
 	rig.listener.holdTo(sender, brokerTestProject)
 	rig.agent(t, receiver, "")
 	rig.personTold(t, receiver, privateTestProject)
-	sending := rig.proven(t, sender, "dave", scopeWithPerson, brokerTestProject)
+	sending := rig.provenAsPerson(t, sender, "dave", brokerTestProject)
 	message := createdID(t, sending.send(t, http.MethodPost, "/api/v1/agents/"+receiver+"/messages", map[string]any{"body": "Look at the run.", "delivery": "aside"}))
 	rig.requireSent(t, message)
-	failing := rig.proven(t, receiver, brokerTestPerson, "dispatch.write", privateTestProject)
+	failing := rig.proven(t, receiver, brokerTestPerson, privateTestProject)
 	for range 2 {
 		requireTaken(t, "report the error", sendAsReceiver(t, rig.privateProjectRig, failing.token, receiver, "", "v1", message, usedErrorCall), http.StatusOK)
 	}
@@ -757,7 +802,7 @@ func TestASendingAgentTakesAFailureThatItsReceiverReportedOnce(t *testing.T) {
 	}
 	read := sending.send(t, http.MethodGet, "/api/v1/messages/"+message, nil)
 	requireTaken(t, "the sender reads its message", read, http.StatusOK)
-	if attempts := decodeBody[model.Message](t, read).Deliveries; len(attempts) != 1 || attempts[0].State != model.DeliveryStateFailed || deref(attempts[0].Error) != store.WithheldReason {
+	if attempts := attemptsIn(t, read); len(attempts) != 1 || attempts[0].State != model.DeliveryStateFailed || deref(attempts[0].Error) != store.WithheldReason {
 		t.Errorf("the sender reads %s, want one failed attempt with the general text", read.Body)
 	}
 	seen := store.WithViewer(t.Context(), store.Viewer{Open: true, Person: "dave", Session: sender, HeldTo: brokerTestProject, Sees: []string{brokerTestProject, thirdTestProject}})
@@ -776,10 +821,15 @@ func TestASendingAgentTakesAFailureThatItsReceiverReportedOnce(t *testing.T) {
 func (rig *usedSessionRig) mention(t *testing.T, comments, session string) string {
 	t.Helper()
 	id := createdID(t, dispatchRequest(t, rig.handler, http.MethodPost, comments, map[string]any{"body": "Look at the run."}, "dave"))
+	rig.mentionIn(t, id, session)
+	return id
+}
+
+func (rig *usedSessionRig) mentionIn(t *testing.T, id, session string) {
+	t.Helper()
 	seedExec(t, rig.database, "the comment's mention", `insert into comment_mentions (comment_id, target, delivery) values ($1, 'session:' || $2::text, 'aside')`, id, session)
 	seedExec(t, rig.database, "the mention's delivery", `insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state)
 		values ($1, 'session:' || $2::text, 1, 'aside', $2, 'sent')`, id, session)
-	return id
 }
 
 func (rig *usedSessionRig) requireMention(t *testing.T, comments, person, comment, state, reason, reply string) {
@@ -797,6 +847,24 @@ func (rig *usedSessionRig) requireMention(t *testing.T, comments, person, commen
 	}
 }
 
+// requireMentionOnFile reads the stored attempt under the row rules, because no route lists the comments of a file that
+// belongs to a conversation.
+func (rig *usedSessionRig) requireMentionOnFile(t *testing.T, comment, person, state, reason, reply string) {
+	t.Helper()
+	viewer := store.Viewer{Open: true, Person: person, Sees: []string{brokerTestProject, thirdTestProject}}
+	if strings.Contains(whoSeesPrivate, person) {
+		viewer.Sees = append(viewer.Sees, privateTestProject)
+	}
+	var role, heldState, heldReason, heldReply string
+	if err := rig.served.deps.Store.Pool.QueryRow(store.WithViewer(t.Context(), viewer), `select current_user::text, state, coalesce(error, ''), coalesce(reply_id, '')
+		from (select `+inboxsql.CommentDeliveryColumns+` from comment_deliveries where comment_id = $1) attempt`, comment).Scan(&role, &heldState, &heldReason, &heldReply); err != nil {
+		t.Fatalf("%s reads the attempt: %v", person, err)
+	}
+	if role != store.RequestRole || heldState != state || heldReason != reason || heldReply != reply {
+		t.Errorf("%s reads the attempt %s %q with the answer %q as %s, want %s %q %q", person, heldState, heldReason, heldReply, role, state, reason, reply)
+	}
+}
+
 func (c usedCredential) answerMention(t *testing.T, comment string, body map[string]any) *httptest.ResponseRecorder {
 	t.Helper()
 	body["attempt"], body["actor"] = 1, model.Actor{Kind: "session", ID: c.session}
@@ -811,7 +879,7 @@ func TestAnErrorThatAnAgentReportsOnAMentionStaysWithWhoMayReadIt(t *testing.T) 
 	const holder, user = "agent-held-to-the-private-project", "agent-that-used-the-private-project"
 	rig.agent(t, holder, "")
 	rig.agent(t, user, "")
-	held := rig.proven(t, holder, brokerTestPerson, "dispatch.write", privateTestProject)
+	held := rig.proven(t, holder, brokerTestPerson, privateTestProject)
 	onIssue := "/api/v1/issues/" + rig.issue(t, brokerTestProject, "A public issue", nil) + "/comments"
 	report := func(t *testing.T, c usedCredential, comment string) {
 		t.Helper()
@@ -836,23 +904,24 @@ func TestAnErrorThatAnAgentReportsOnAMentionStaysWithWhoMayReadIt(t *testing.T) 
 	readBy(t, onIssue, afterwards, apart, "carol", "dave", "carol")
 
 	rig.personTold(t, user, privateTestProject)
-	outside := rig.proven(t, user, "dave", "dispatch.write", brokerTestProject)
+	outside := rig.proven(t, user, "dave", brokerTestProject)
 	byIssue := rig.mention(t, onIssue, user)
 	report(t, outside, byIssue)
 	readBy(t, onIssue, byIssue, alike, "dave", "carol")
 
 	file, _ := uploadToConversation(t, rig.privateProjectRig, "v1", listeningSession, "dave", "run.txt", "The run.")
-	onFile := "/api/v1/artifacts/" + file + "/comments"
-	byFile := rig.mention(t, onFile, user)
+	byFile := insertedID(t, rig.database, `insert into comments (artifact_id, author, body) values ($1, '{"kind":"user","id":"dave"}', 'Look at the run.')`, file)
+	rig.mentionIn(t, byFile, user)
 	report(t, outside, byFile)
-	readBy(t, onFile, byFile, apart, "dave", "carol", "dave")
+	rig.requireMentionOnFile(t, byFile, "dave", model.DeliveryStateFailed, store.WithheldReason, "")
+	rig.requireMentionOnFile(t, byFile, "carol", model.DeliveryStateFailed, usedError, "")
 	answered := outside.answerMention(t, byFile, map[string]any{"body": usedAnswer})
 	answer := createdID(t, answered)
 	if !strings.Contains(answered.Body.String(), answerUnheard) {
 		t.Errorf("the agent does not hear that the author misses its answer: %s", answered.Body)
 	}
-	rig.requireMention(t, onFile, "dave", byFile, model.DeliveryStateSent, "", "")
-	rig.requireMention(t, onFile, "carol", byFile, model.DeliveryStateSent, "", answer)
+	rig.requireMentionOnFile(t, byFile, "dave", model.DeliveryStateSent, "", "")
+	rig.requireMentionOnFile(t, byFile, "carol", model.DeliveryStateSent, "", answer)
 	var told []string
 	rows, err := rig.database.Pool.Query(t.Context(), `select concat_ws(' ', payload ->> 'state', payload ->> 'error') from events
 		where type = 'comment.delivery' and payload ->> 'comment_id' = $1 order by id`, byFile)

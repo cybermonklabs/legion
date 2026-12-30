@@ -12,9 +12,9 @@ import (
 )
 
 // TestASkippedUseHidesTheSessionOnceItsProjectIsPrivate: while everything is public, a request goes on although the use
-// of its session was not recorded. Once that use's project is private, a member outside it does not read the session. A
-// session with no record at all counts as used before the records, by what it wrote, also where the process that would
-// have tried again has ended. A session with an earlier record gets the project when that process tries again.
+// of its session was not recorded. The session gets the project when that process tries again, and once the project is
+// private, a member outside it does not read the session. Where the process ended before that, the use is lost, and the
+// session counts as one whose projects are not all known.
 func TestASkippedUseHidesTheSessionOnceItsProjectIsPrivate(t *testing.T) {
 	t.Parallel()
 	handler, database, _, served := newRegisteredTestServer(t, atHub(t, ""))
@@ -62,13 +62,22 @@ func TestASkippedUseHidesTheSessionOnceItsProjectIsPrivate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for session, want := range map[string]bool{recorded: true, lost: false, retried: false} {
+	for session, want := range map[string]bool{recorded: true, retried: false} {
 		var reads bool
 		if err := database.Pool.QueryRow(t.Context(), `select `+access.SessionContentClause("$1::text", "$2"), session, access.VisibilityArgument(viewer)).Scan(&reads); err != nil {
 			t.Fatal(err)
 		}
 		if reads != want {
 			t.Errorf("a member outside the private project reads %s: %t, want %t", session, reads, want)
+		}
+	}
+	for session, want := range map[string]bool{recorded: false, lost: true, retried: false} {
+		var unknown bool
+		if err := database.Pool.QueryRow(t.Context(), `select projects_unknown from session_use_facts($1)`, session).Scan(&unknown); err != nil {
+			t.Fatal(err)
+		}
+		if unknown != want {
+			t.Errorf("a project of %s can be missing: %t, want %t", session, unknown, want)
 		}
 	}
 }

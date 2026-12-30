@@ -179,13 +179,17 @@ func TestWhatARecipientWritesOnADeliveryStaysInItsProject(t *testing.T) {
 		}))
 		requireTaken(t, "record the recipient's delivery error", answered, http.StatusOK)
 		deliveries = append(deliveries, delivered{version, root})
-		var project, storedError string
-		var targets []string
-		if err := rig.database.Pool.QueryRow(t.Context(), `select project_key, target_project_keys, error from message_deliveries where message_id = $1 and attempt = 1`, root).Scan(&project, &targets, &storedError); err != nil {
+		var project, storedError, told string
+		var targets, toldTargets []string
+		if err := rig.database.Pool.QueryRow(t.Context(), `select d.project_key, d.target_project_keys, d.error, e.payload ->> 'error', e.target_project_keys
+			from message_deliveries d join events e on e.id = d.error_event_id where d.message_id = $1 and d.attempt = 1`, root).Scan(&project, &targets, &storedError, &told, &toldTargets); err != nil {
 			t.Fatal(err)
 		}
-		if project != brokerTestProject || !slices.Contains(targets, privateTestProject) || storedError != failure {
-			t.Fatalf("delivery project=%q targets=%v error=%q; want original project plus the error writer's project", project, targets, storedError)
+		if project != brokerTestProject || slices.Contains(targets, privateTestProject) || storedError != store.WithheldReason {
+			t.Fatalf("delivery project=%q targets=%v error=%q; want the original project alone and the general text", project, targets, storedError)
+		}
+		if told != failure || !slices.Contains(toldTargets, privateTestProject) {
+			t.Fatalf("event error=%q targets=%v; want the words with the error writer's project", told, toldTargets)
 		}
 	}
 	rig.makePrivate(t)
@@ -193,24 +197,23 @@ func TestWhatARecipientWritesOnADeliveryStaysInItsProject(t *testing.T) {
 		for _, reader := range []struct {
 			person string
 			sees   []string
-			want   int
+			reads  string
 		}{
-			{"alice", []string{brokerTestProject, privateTestProject}, 1},
-			{"bob", []string{brokerTestProject}, 0},
+			{"alice", []string{brokerTestProject, privateTestProject}, failure},
+			{"bob", []string{brokerTestProject}, store.WithheldReason},
 		} {
 			ctx := store.WithViewer(t.Context(), store.Viewer{Open: true, Person: reader.person, Sees: reader.sees})
-			var role string
-			var count int
-			if err := rig.served.deps.Store.Pool.QueryRow(ctx, `select current_user::text, (select count(*) from message_deliveries where message_id = $1 and error = $2)`, row.id, failure).Scan(&role, &count); err != nil {
+			var role, reads string
+			if err := rig.served.deps.Store.Pool.QueryRow(ctx, `select current_user::text, `+store.ReportedErrorSQL("")+` from message_deliveries where message_id = $1`, row.id).Scan(&role, &reads); err != nil {
 				t.Fatal(err)
 			}
-			if role != store.RequestRole || count != reader.want {
-				t.Fatalf("%s raw delivery read: role=%s count=%d; want dispatch_app count=%d", reader.person, role, count, reader.want)
+			if role != store.RequestRole || reads != reader.reads {
+				t.Fatalf("%s raw delivery read: role=%s error=%q; want dispatch_app and %q", reader.person, role, reads, reader.reads)
 			}
 			read := dispatchRequest(t, rig.handler, http.MethodGet, "/api/"+row.version+"/messages/"+row.id, nil, reader.person)
 			requireTaken(t, "read the delivery's still-visible parent message", read, http.StatusOK)
-			if strings.Contains(read.Body.String(), failure) != (reader.want == 1) {
-				t.Errorf("%s reads the recipient's diagnostic outside its project: %s", reader.person, read.Body)
+			if !strings.Contains(read.Body.String(), reader.reads) || strings.Contains(read.Body.String(), failure) != (reader.reads == failure) {
+				t.Errorf("%s reads the recipient's diagnostic as %s, want %q", reader.person, read.Body, reader.reads)
 			}
 		}
 	}

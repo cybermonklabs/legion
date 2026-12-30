@@ -40,12 +40,15 @@ func requireToldErrors(t *testing.T, database *Store, attempts []toldAttempt) {
 		}
 		general := eventSessionRequestCount(t, database, waitingOutsider, reads+ReportedErrorSQL("d.")+` = '`+WithheldReason+`'`, id)
 		rows := eventSessionRequestCount(t, database, waitingOutsider, reads+`true`, id)
-		want := 0
+		want, hides := 0, 0
 		if attempt.moved {
 			want = 1
 		}
-		if general != want || rows != want {
-			t.Errorf("%s: who does not see the project reads %d attempts, %d with the general text, want %d", attempt.name, rows, general, want)
+		if attempt.moved && attempt.error != "" {
+			hides = 1
+		}
+		if general != hides || rows != want {
+			t.Errorf("%s: who does not see the project reads %d attempts, %d with the general text, want %d and %d", attempt.name, rows, general, want, hides)
 		}
 	}
 }
