@@ -51,7 +51,7 @@ export interface Mailbox {
   readonly confirmedGaps: readonly SessionMailGap[];
   readonly reach: bigint;
   readonly hasMore: boolean;
-  readonly wait?: PageWait;
+  readonly waits: readonly PageWait[];
   readonly pages: number;
   readonly answered?: Spot;
   readonly sentPlace?: bigint;
@@ -68,7 +68,17 @@ export interface LiveGate {
   readonly hasWaiting: boolean;
 }
 
+export type ReadReason =
+  | "from-place"
+  | "mailbox"
+  | "dropped"
+  | "gaps"
+  | "recovery"
+  | "page"
+  | "reach";
+
 export interface ReadCall extends Omit<SessionMailRequest, "request_id"> {
+  readonly why: ReadReason;
   readonly moment: number;
   readonly isFirst?: true;
 }
@@ -108,6 +118,7 @@ export function newMailbox(session: string): Mailbox {
     confirmedGaps: [],
     reach: 0n,
     hasMore: false,
+    waits: [],
   };
 }
 
@@ -137,20 +148,23 @@ export function reread(state: Mailbox): Mailbox {
   };
 }
 
+const waitsOf = (state: Mailbox, store: string): readonly PageWait[] =>
+  state.waits.filter((wait) => wait.store === store);
+
 export function otherMailbox(state: Mailbox, store: string): Mailbox {
   if (state.store === store) return state;
   if (state.store === undefined) {
-    const { wait, ...rest } = state;
-    const storeFrom = state.reads;
-    return { ...rest, store, storeFrom, ...(wait?.store === store ? { wait } : {}) };
+    return { ...state, store, storeFrom: state.reads, waits: waitsOf(state, store) };
   }
   return state.leftStores.has(store) ? hearOther(state, store) : move(state, store);
 }
 
 /** @internal The answer to a call that went out after `pages` pages names the present mailbox. */
 export function endWait(state: Mailbox, store: string, pages: number): Mailbox {
-  const { wait, ...rest } = state;
-  return wait === undefined || wait.store === store || pages < wait.page ? state : rest;
+  return {
+    ...state,
+    waits: state.waits.filter((wait) => wait.store === store || pages < wait.page),
+  };
 }
 
 function hearOther(state: Mailbox, name: string): Mailbox {
@@ -174,7 +188,7 @@ function move(state: Mailbox, store: string): Mailbox {
       state.passed.filter((one) => isUnfinished(state, one))
     );
   leftStores.delete(store);
-  const { answered, sentPlace, otherStores, wait, ...rest } = state;
+  const { answered, sentPlace, otherStores, ...rest } = state;
   return {
     ...rest,
     store,
@@ -185,13 +199,15 @@ function move(state: Mailbox, store: string): Mailbox {
     number: { seq: 0n, log_seq: 0n, log_id: "" },
     passed: state.leftStores.get(store) ?? [],
     lastHandled: newestHandled(state),
+    waits: waitsOf(state, store),
     reach: 0n,
     ...unanswered(otherStores, store),
   };
 }
 
-const isWaiting = ({ wait }: Mailbox, now: number): boolean =>
-  wait !== undefined && now < wait.until;
+export const pageWait = ({ waits }: Mailbox): number | undefined => waits[0]?.until;
+
+const isWaiting = (state: Mailbox, now: number): boolean => now < (pageWait(state) ?? now);
 
 export function hearReach(state: Mailbox, store: string, seq: bigint): Mailbox {
   return state.store === store && seq > state.reach && seq > state.number.seq
@@ -302,12 +318,24 @@ function lowestDropped({ store, dropped }: Mailbox): bigint | undefined {
 const reaches = (seq: bigint, lowest: bigint | undefined): boolean =>
   lowest !== undefined && seq >= lowest;
 
-const isFromStartOwed = (state: Mailbox): boolean =>
-  state.reading !== "stands" ||
-  state.otherStores !== undefined ||
-  state.dropped.some(
+function reasonToStartOver(state: Mailbox): ReadReason | undefined {
+  if (state.reading !== "stands") return "from-place";
+  if (state.otherStores !== undefined) return "mailbox";
+  const isPassedOver = state.dropped.some(
     ({ id, store, seq }) => store === state.store && seq <= state.number.seq && !isPassed(state, id)
   );
+  return isPassedOver ? "dropped" : undefined;
+}
+
+function reasonToReadOn(state: Mailbox, gaps = false): ReadReason | undefined {
+  if (gaps) return "gaps";
+  if (state.isReadOwed) return "recovery";
+  if (state.hasMore) return "page";
+  const isAhead =
+    state.hasNumberAhead &&
+    state.dropped.some(({ store, seq }) => store === state.store && seq > state.number.seq);
+  return isAhead || state.reach > state.number.seq ? "reach" : undefined;
+}
 
 export function readWanted(
   state: Mailbox,
@@ -324,14 +352,12 @@ export function readWanted(
     return undefined;
   if (isWaiting(state, options.now)) return undefined;
   const checkingStore = state.otherStores !== undefined;
-  const fromPlace = isFromStartOwed(state);
+  const fromPlace = reasonToStartOver(state);
   if (!fromPlace && !state.isReadOwed && (!options.isFree || options.hasWaiting)) return undefined;
-  const isAhead =
-    state.hasNumberAhead &&
-    state.dropped.some(({ store, seq }) => store === state.store && seq > state.number.seq);
-  const hasUnread = state.hasMore || isAhead || state.reach > state.number.seq;
-  if (!fromPlace && !hasUnread && !state.isReadOwed && !options.gaps) return undefined;
+  const why = fromPlace ?? reasonToReadOn(state, options.gaps);
+  if (why === undefined) return undefined;
   return {
+    why,
     moment: state.reads + 1,
     ...(state.store === undefined ? { isFirst: true } : {}),
     ...(!checkingStore && (!fromPlace || state.reach > 0n) ? { mailbox_id: state.store } : {}),
@@ -399,17 +425,19 @@ export function takePage(
   const ended = { ...giveUpRead(state, after), pages: state.pages + 1 };
   const through = page.through.get(state.session);
   const from = after.after.get(state.session);
+  const isShort =
+    page.retry_after_ms === undefined && through !== undefined && through.seq < (after.reach ?? 0n);
+  const goesOn = page.more || isShort;
+  const isOfOther = after.mailbox_id !== undefined && after.mailbox_id !== page.mailbox_id;
   if (
-    page.more
+    isOfOther ||
+    (goesOn
       ? ![...page.through].some(([name, { seq }]) => seq > (after.after.get(name) ?? -1n))
-      : through === undefined && page.retry_after_ms === undefined
+      : through === undefined && page.retry_after_ms === undefined)
   )
     return { kind: "unreadable", state: ended, gaps: [], copies: [] };
   const isOther = state.store !== undefined && state.store !== page.mailbox_id;
-  const isLate =
-    after.moment <= state.readsFrom ||
-    (after.mailbox_id !== undefined && after.mailbox_id !== page.mailbox_id) ||
-    (isOther && after.isFirst === true);
+  const isLate = after.moment <= state.readsFrom || (isOther && after.isFirst === true);
   if (isLate) {
     let next = drop(lowerAnswered(ended, after, page), page.mailbox_id, page.copies);
     if (isOther && !state.leftStores.has(page.mailbox_id)) next = hearOther(next, page.mailbox_id);
@@ -427,7 +455,7 @@ export function takePage(
   else if (through !== undefined) current = otherMailbox(ended, page.mailbox_id);
   if (current.store !== state.store) current = { ...current, storeFrom: after.moment };
   current = heldBack(renewGaps(current, page), after, page, now, random);
-  const hasMore = page.more || page.retry_after_ms !== undefined;
+  const hasMore = goesOn || page.retry_after_ms !== undefined;
   if (through === undefined) {
     return {
       kind: "page",
@@ -485,7 +513,7 @@ export function takePage(
     isPastGaps:
       page.copies.some(({ session }) => session === state.session) ||
       (from !== undefined && through.seq > from) ||
-      (!page.more && page.retry_after_ms === undefined),
+      !hasMore,
   };
 }
 
@@ -539,13 +567,15 @@ function heldBack(
   const isNews = read.moment > state.storeFrom;
   if (state.store !== undefined && store !== state.store && !isNews) return state;
   const next = store === state.store && isNews ? { ...state, storeFrom: read.moment } : state;
-  const { wait, ...rest } = next;
-  if (wait !== undefined && wait.store !== store && read.moment < wait.read) return next;
-  const before = wait?.store === store ? wait : undefined;
-  const until = ms === undefined ? 0 : pause(ms, now, random).until;
-  if (before !== undefined && before.until >= until) return next;
-  if (ms === undefined) return rest;
-  return { ...rest, wait: { store, until, read: read.moment, page: state.pages } };
+  const [first] = next.waits;
+  const isOfStore = first?.store === store;
+  if (first !== undefined && !isOfStore && next.waits.some((wait) => read.moment < wait.read))
+    return next;
+  if (ms === undefined) return isOfStore ? next : { ...next, waits: [] };
+  const { until } = pause(ms, now, random);
+  const longer = isOfStore ? next.waits.filter((wait) => wait.until > until) : [];
+  const wait = { store, until, read: read.moment, page: state.pages };
+  return { ...next, waits: [...longer, wait] };
 }
 
 export function complete(state: Mailbox, id: string, byHost: boolean): Mailbox {
@@ -666,7 +696,10 @@ export function acknowledge(
 }
 
 function retire(state: Mailbox, now: number): Mailbox {
-  if (isFromStartOwed(state) || [...state.tries.values()].some((at) => isOnItsWay(at, now)))
+  if (
+    reasonToStartOver(state) !== undefined ||
+    [...state.tries.values()].some((at) => isOnItsWay(at, now))
+  )
     return state;
   const own = standingPlace(state);
   const { answered, store } = state;
@@ -695,16 +728,12 @@ function retire(state: Mailbox, now: number): Mailbox {
   };
 }
 
-function sameGap(a: SessionMailGap, b: SessionMailGap): boolean {
-  return (
-    a.kind === b.kind &&
-    a.session === b.session &&
-    a.mailbox_id === b.mailbox_id &&
-    a.last_lost === b.last_lost &&
-    a.since === b.since &&
-    a.to === b.to
-  );
+export function gapKey(gap: SessionMailGap): string {
+  const { kind, session, mailbox_id, last_lost, since, to } = gap;
+  return JSON.stringify([kind, session, mailbox_id, last_lost?.toString(), since, to]);
 }
+
+const sameGap = (a: SessionMailGap, b: SessionMailGap): boolean => gapKey(a) === gapKey(b);
 
 function identity({ session, seq, log_seq, log_id, message_id }: SessionCopyId): SessionCopyId {
   return { session, seq, log_seq, log_id, message_id };

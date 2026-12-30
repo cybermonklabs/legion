@@ -11,6 +11,7 @@ import {
   isPlaceNew,
   isReadHeard,
   isSafe,
+  pageWait,
   place,
   readSent,
   readWanted,
@@ -22,6 +23,7 @@ import { hostIsDone } from "./row";
 import { forgetMail, free, hasWaiting } from "./session-delivery";
 import { paced } from "./session-refusals";
 import {
+  type Attempt,
   lane,
   later,
   newestHandled,
@@ -31,7 +33,7 @@ import {
   update,
   waiting,
 } from "./session-state";
-import { canGo, idle, opened, type Pace, sent } from "./session-waits";
+import { canGo, idle, opened, type Pace, sent, wanted } from "./session-waits";
 
 const END_AGAIN_MS = 250;
 
@@ -72,32 +74,16 @@ export function callRead(turn: Turn): void {
   });
   if (demand === undefined) {
     later(turn, turn.state.hostPause);
-    later(turn, turn.state.mailbox.wait?.until);
+    later(turn, pageWait(turn.state.mailbox));
     return;
   }
-  const { moment, isFirst, ...request } = demand;
+  const { moment, isFirst, why, ...request } = demand;
   update(turn, { mailbox: readSent(turn.state.mailbox, demand, turn.now) });
   const call = send(turn, { verb: "mail", request }, { kind: "mail", read: demand });
   waiting(turn, "mail", call);
-  const reason =
-    turn.state.mailbox.reading !== "stands"
-      ? "from-place"
-      : turn.state.gapDemand !== undefined
-        ? "gaps"
-        : turn.state.mailbox.isReadOwed
-          ? "recovery"
-          : turn.state.mailbox.hasMore
-            ? "page"
-            : "reach";
-  update(turn, {
-    counters: {
-      ...turn.state.counters,
-      reads: {
-        ...turn.state.counters.reads,
-        [reason]: (turn.state.counters.reads[reason] ?? 0) + 1,
-      },
-    },
-  });
+  const { counters } = turn.state;
+  const reads = { ...counters.reads, [why]: (counters.reads[why] ?? 0) + 1 };
+  update(turn, { counters: { ...counters, reads } });
 }
 
 function receiptOf(state: Session) {
@@ -130,9 +116,15 @@ function hasReceipt(state: Session): boolean {
 }
 
 function owed(state: Session): boolean {
-  const { attempts, end, lanes, refusals } = state;
+  const { attempts, end, follows, lanes, mailbox, refusals } = state;
   const goes = ({ wait }: Pace): boolean =>
     wait === undefined || wait.until < (end?.last ?? Infinity);
+  const isOut = (which: Attempt["kind"]): boolean => attempts.some(({ kind }) => kind === which);
+  const isReadable =
+    mailbox.reading !== "none" ||
+    ((!isSignInOwed(follows) || goes(lanes.list) || isOut("list")) &&
+      (goes(lanes.mail) || isOut("mail")));
+  if (!isReadable) return false;
   return (
     [...refusals.pending].some(
       ([id, pace]) =>
@@ -141,7 +133,7 @@ function owed(state: Session): boolean {
     (hasReceipt(state) &&
       (goes(lanes.receipt) ||
         (lanes.receipt.isRepair === true && hasNews(state)) ||
-        attempts.some(({ kind }) => kind === "receipt")))
+        isOut("receipt")))
   );
 }
 
@@ -155,10 +147,9 @@ export function restLanes(turn: Turn): void {
     receipt: hasReceipt(turn.state),
   };
   for (const kind of ["list", "mail", "receipt"] as const) {
-    if (wants[kind]) continue;
-    const pace = idle(lanes[kind], turn.now);
+    const pace = (wants[kind] ? wanted : idle)(lanes[kind], turn.now);
     if (pace !== lanes[kind]) lane(turn, kind, pace);
-    later(turn, pace.wait?.until);
+    if (!wants[kind]) later(turn, pace.wait?.until);
   }
   if (!wants.list && !isListHeldBack(follows) && turn.state.changedTries > 0) {
     if (!turn.state.attempts.some(({ kind }) => kind === "list"))
@@ -259,7 +250,7 @@ export function callEnds(turn: Turn): void {
     update(turn, {
       end,
       follows: endSent(turn.state.follows),
-      attempts: turn.state.attempts.filter(({ kind }) => kind === "end"),
+      attempts: turn.state.attempts.filter(({ kind }) => kind !== "list" && kind !== "mail"),
     });
     turn.acts.push({ kind: "end-presence" });
   }

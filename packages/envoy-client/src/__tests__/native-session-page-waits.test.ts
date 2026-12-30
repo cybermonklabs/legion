@@ -7,8 +7,8 @@ import {
   idle,
   known,
   page,
-  reconnect,
   type Rig,
+  reconnect,
   STORED,
   session,
 } from "../../test/native/session-bench";

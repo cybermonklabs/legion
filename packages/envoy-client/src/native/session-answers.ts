@@ -5,7 +5,7 @@ import type {
   SessionMailPage,
   SessionPlaces,
 } from "@legion/contracts/envoy-native";
-import { isRecoveryOpen, signIn } from "./follows";
+import { isRecoveryOpen, isSignInOwed, signIn } from "./follows";
 import { takeAnswer } from "./list-answer";
 import { pastGaps } from "./list-save";
 import {
@@ -29,6 +29,7 @@ import {
   outdate,
   type Queued,
   remove,
+  type Session,
   type SessionAnswer,
   type Turn,
   update,
@@ -127,14 +128,34 @@ function fit(turn: Turn, verb: "list" | "mail" | "receipt" | "refuse"): void {
   update(turn, { unfit });
 }
 
+function namedBy(attempt: Extract<Attempt, { kind: "mail" | "receipt" | "refuse" }>) {
+  if (attempt.kind === "refuse") return attempt.store;
+  return (attempt.kind === "mail" ? attempt.read : attempt.request).mailbox_id;
+}
+
+function isAbandoned({ attempts, follows }: Session, attempt: Attempt): boolean {
+  return (
+    attempt.kind === "list" &&
+    (attempt.list.version !== follows.version ||
+      (isSignInOwed(follows) && !attempt.list.signIn) ||
+      attempts.some(({ kind, call }) => kind === "list" && call > attempt.call))
+  );
+}
+
 function refused(turn: Turn, attempt: Attempt, refusal: SessionCallRefusal): void {
   const isEnded = attempt.kind === "mail" && isPast(turn.state.mailbox, attempt.read);
   if (refusal.mailbox_id !== undefined && attempt.kind !== "list" && attempt.kind !== "end") {
+    const asked = namedBy(attempt);
+    if (asked === undefined || asked === refusal.mailbox_id) {
+      defer(turn, attempt, paceOf(turn, attempt));
+      return;
+    }
     const before = turn.state.mailbox.store;
     if (attempt.kind === "mail") {
       settleRead(turn, attempt, false);
       update(turn, { mailbox: giveUpRead(turn.state.mailbox, attempt.read) });
     }
+    if (attempt.kind === "refuse") drop(turn, attempt.call);
     restore(turn, refusal.mailbox_id, attempt.pages);
     if (attempt.kind === "receipt") {
       const { store, otherStores } = turn.state.mailbox;
@@ -164,7 +185,7 @@ function refused(turn: Turn, attempt: Attempt, refusal: SessionCallRefusal): voi
     return;
   }
   const isWait = refusal.retry_after_ms !== undefined;
-  if (isEnded && !isWait) {
+  if (!isWait && (isEnded || isAbandoned(turn.state, attempt))) {
     defer(turn, attempt, paceOf(turn, attempt));
     return;
   }
@@ -178,7 +199,7 @@ function refused(turn: Turn, attempt: Attempt, refusal: SessionCallRefusal): voi
     defer(
       turn,
       attempt,
-      isOutdated ? openedRead(turn) : refusedAgain(lanes.mail, attempt.call, turn.now, turn.random)
+      isOutdated ? readAtOnce(turn) : refusedAgain(lanes.mail, attempt.call, turn.now, turn.random)
     );
     return;
   }
@@ -213,6 +234,10 @@ export function answer(turn: Turn, call: number, answer: SessionAnswer): void {
   const attempt = attemptOf(turn, call);
   if (attempt === undefined) {
     hearPast(turn, call, answer);
+    return;
+  }
+  if (turn.state.end?.sent && attempt.kind !== "end") {
+    drop(turn, call);
     return;
   }
   if ("refusal" in answer) {
@@ -275,7 +300,8 @@ function listAnswered(
   if (!isNew) return;
   if (isLost) owesRead(turn);
   fit(turn, "list");
-  if (result.status === "stored") update(turn, { changedTries: 0 });
+  if (result.status === "stored" && (attempt.list.changes.length > 0 || follows.changes.size === 0))
+    update(turn, { changedTries: 0 });
   if (result.status === "changed") {
     const changedTries = turn.state.changedTries + 1;
     update(turn, { changedTries });
@@ -289,15 +315,18 @@ function listAnswered(
 }
 
 function owesRead(turn: Turn): void {
-  const { attempts, mailbox } = turn.state;
+  const { attempts, lanes, mailbox } = turn.state;
   update(turn, { mailbox: outdateReads(mailbox) });
   if (attempts.some((open) => open.kind === "mail" && open.read.moment === mailbox.reads)) return;
-  lane(turn, "mail", openedRead(turn));
+  if ((lanes.mail.refused ?? 0) < 2) lane(turn, "mail", readAtOnce(turn));
 }
 
-function openedRead({ state, now }: Turn): Pace {
+function readAtOnce({ state, now }: Turn): Pace {
   const { mail } = state.lanes;
-  return unmoved(mail, opened(mail, now), now);
+  const { refused } = mail;
+  const pace = unmoved(mail, opened(mail, now), now);
+  if (refused === undefined || pace.wait === undefined) return pace;
+  return { ...pace, refused, wait: { ...pace.wait, tries: refused } };
 }
 
 function pageAnswered(
@@ -362,6 +391,7 @@ function pageAnswered(
       });
   }
   if (next.isPastGaps) update(turn, { follows: pastGaps(turn.state.follows) });
+  ingest(turn, next.copies, page.mailbox_id);
   queueGaps(
     turn,
     next.gaps.map((gap) => ({
@@ -371,7 +401,6 @@ function pageAnswered(
         : {}),
     }))
   );
-  ingest(turn, next.copies, page.mailbox_id);
   update(turn, {
     counters: { ...turn.state.counters, page: turn.state.counters.page + next.copies.length },
   });

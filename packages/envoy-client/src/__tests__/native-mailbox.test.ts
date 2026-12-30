@@ -103,6 +103,7 @@ describe("the live rule", () => {
     expect(next.state.number.seq).toBe(0n);
     expect(next.state.reach).toBe(0n);
     expect(wanted(next.state, { now: 0, isFree: false })).toEqual({
+      why: "from-place",
       after: new Map(),
     });
   });
@@ -122,6 +123,7 @@ describe("reads", () => {
   test("rule 3, LV2: every numbered read carries the highest heard reach", () => {
     const state = isNext(ready(), live({ seq: 42n, before: 41n }), gate).state;
     expect(wanted(state, { now: 0, isFree: true })).toEqual({
+      why: "reach",
       mailbox_id: "m1",
       after: new Map([["s", 40n]]),
       reach: 42n,
@@ -135,6 +137,7 @@ describe("reads", () => {
     const state = cut(withWait(ready(), 3000));
     expect(wanted(state, { now: 2999, isFree: true })).toBeUndefined();
     expect(wanted(state, { now: 3000, isFree: false })).toEqual({
+      why: "from-place",
       after: new Map(),
     });
   });
@@ -144,6 +147,7 @@ describe("reads", () => {
     expect(wanted(state, { now: 6000, isFree: false, until: 7000 })).toBeUndefined();
     expect(wanted(state, { now: 7000, isFree: false, listDue: true })).toBeUndefined();
     expect(wanted(state, { now: 7000, isFree: false })).toEqual({
+      why: "from-place",
       mailbox_id: "m1",
       after: new Map(),
       reach: 40n,
@@ -566,7 +570,7 @@ test("LO1: live copies from a store left in this run cannot switch the mailbox b
   const repeated = isNext(late.state, old, gate);
   expect(repeated.state).toEqual(late.state);
   const read = wanted(repeated.state, { now: 0, isFree: true });
-  expect(read).toEqual({ after: new Map() });
+  expect(read).toEqual({ why: "mailbox", after: new Map() });
   const sameStore = answer(ask(repeated.state), [], 3, { store: "m2" });
   expect(wanted(sameStore.state, { now: 0, isFree: true })).toBeUndefined();
   expect(late.state.number.seq).toBe(3n);
@@ -590,7 +594,7 @@ test("LO1: a late word of the service about a left store asks for one read and s
   const late = otherMailbox(state, "m1");
   expect(late.store).toBe("m2");
   expect(late.number.seq).toBe(3n);
-  expect(wanted(late, { now: 0, isFree: true })).toEqual({ after: new Map() });
+  expect(wanted(late, { now: 0, isFree: true })).toEqual({ why: "mailbox", after: new Map() });
   expect(otherMailbox(late, "m1")).toEqual(late);
   expect(otherMailbox(state, "m2")).toBe(state);
 });

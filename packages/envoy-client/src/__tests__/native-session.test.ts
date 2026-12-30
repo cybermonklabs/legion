@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
-import { session } from "../../test/native/session-bench";
-import { newSession, textOf } from "../native/session";
+import { session, textOf } from "../../test/native/session-bench";
+import { newSession } from "../native/session";
 
 test("state text is canonical for maps and sets and contains no functions", () => {
   const state = newSession({ session, options: { changes: [], isNew: false } });

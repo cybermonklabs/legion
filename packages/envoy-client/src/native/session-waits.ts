@@ -113,13 +113,20 @@ export function unmoved({ wait }: Pace, after: Pace, now: number): Pace {
 }
 
 export function idle(before: Pace, now: number): Pace {
-  const { wait, blockedAt } = before;
-  if (wait === undefined || blockedAt !== undefined) return before;
+  const { wait, ...rest } = before;
+  if (wait === undefined) return before;
+  if (rest.blockedAt !== undefined) return rest;
   if (isDue(wait, now)) return {};
   const { until } = wait;
   return wait.since === until
     ? before
     : { ...before, wait: { ...wait, since: until, missingSince: until, tries: 0 } };
+}
+
+export function wanted(before: Pace, now: number): Pace {
+  return before.blockedAt === undefined || before.wait !== undefined
+    ? before
+    : { ...before, wait: { since: now, missingSince: now, tries: 0, until: now } };
 }
 
 export function isClosed({ blockedAt, closedUntil = -Infinity }: Pace, now: number): boolean {
