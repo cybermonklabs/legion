@@ -1,5 +1,4 @@
 # label	size	timeout	deadline_seconds (- = none)
-//:check_release_credentials_test	medium	moderate	-	//.github/scripts:check_release_credentials_test
 //:release_build_legion_test	medium	moderate	-	//.github/scripts:release_build_legion_test
 //:release_push_test	medium	long	-	//.github/scripts:release_push_test
 //bazel/go:shard_fixture_test	small	short	-

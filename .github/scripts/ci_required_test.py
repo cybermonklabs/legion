@@ -1530,6 +1530,8 @@ sh_test rule //pkg/new:moved
         steps = yaml.safe_load((WORKFLOWS / 'ci.yaml').read_text())['jobs']['ci']['steps']
         select, = [step for step in steps if step.get('name') == 'Select affected targets with bazel-diff']
         self.write('.github/scripts/ci-required.py', 'print("//:candidate")')
+        # The selection step runs the tested checkout's ci-larger-parts.py, as the merge of a pull request holds it.
+        self.write('.github/scripts/ci-larger-parts.py', SCRIPT.with_name('ci-larger-parts.py').read_text())
         self.write('zeta/change')
         head = self.commit()
         rows = ('source file //:BUILD.bazel\nsh_test rule //:trusted\n'
@@ -1549,7 +1551,7 @@ sh_test rule //pkg/new:moved
             result = subprocess.run(['bash', '-c', select['run']], cwd=self.root, text=True, capture_output=True,
                                     env=dict(self.env, LEGION_PACKAGE_TESTS=mode,
                                              LEGION_PLAN_RESULT=plan, LEGION_PART_RESULT=parts,
-                                             RUNNER_TEMP=str(runner), GITHUB_ENV=str(environment),
+                                             RUNNER_TEMP=str(runner), GITHUB_ENV=str(environment), BEP_DIR=str(runner),
                                              STATUS=status, LEGION_BASE_SHA=self.base, TESTED_SHA=head))
             if status == '7' or (mode == 'required' and (plan, parts) != ('success', 'skipped')):
                 self.assertNotEqual(0, result.returncode)

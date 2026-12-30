@@ -2,7 +2,8 @@
 
 A flag that differs between .github/workflows/ci.yaml and
 .github/workflows/disk-cache.yaml changes every action key, so ci would read the
-cache and hit nothing, and no step would fail. This test holds the two equal.
+cache and hit nothing, and no step would fail. This test holds the two equal. It also holds the
+writer to one part for the runner-bound shards of .github/scripts/main-cache-parts.py.
 """
 import re
 import unittest
@@ -38,6 +39,12 @@ class DiskCacheFlagsTest(unittest.TestCase):
 
     def test_the_writer_passes_the_disk_cache_and_ci_does_not_write_one(self):
         self.assertIn("--disk_cache=", WRITER.read_text())
+
+    def test_the_writer_builds_the_runner_bound_shards_in_one_part(self):
+        # main-cache-parts.py divide gives them up to 8 parts, each a build, a prune and a clean here.
+        text = WRITER.read_text()
+        self.assertIn('main-cache-parts.py" build-parts "$selection"', text)
+        self.assertNotIn('main-cache-parts.py" divide', text)
 
 
 if __name__ == "__main__":
