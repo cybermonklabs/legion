@@ -8,6 +8,9 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"net"
+	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -17,6 +20,7 @@ import (
 
 	"cloud.google.com/go/storage"
 	"golang.org/x/sys/unix"
+	"google.golang.org/api/googleapi"
 )
 
 var (
@@ -610,11 +614,13 @@ func (c Consumer) prepareRepo(ctx context.Context, checkout, repo string, reposi
 	var failures []error
 	indices := make(map[string]Index, len(order))
 	withdrawn := make(map[string]bool)
+	indexesUnavailable := len(order) != 0
 	for _, bucket := range order {
 		index, complete, err := c.Objects.readCandidateIndex(ctx, bucket, repo, repositoryID, engine)
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return Prepared{}, ctxErr
 		}
+		indexesUnavailable = indexesUnavailable && err != nil && bucketUnavailable(err)
 		if err != nil {
 			if !errors.Is(err, storage.ErrObjectNotExist) {
 				failure := fmt.Errorf("read index for %s from %s: %w", repo, bucket, err)
@@ -700,10 +706,26 @@ func (c Consumer) prepareRepo(ctx context.Context, checkout, repo string, reposi
 			}
 		}
 	}
-	if len(failures) != 0 {
+	if len(failures) != 0 && !indexesUnavailable {
 		return Prepared{}, errors.Join(failures...)
 	}
 	return Prepared{}, fmt.Errorf("%w: %s engine %s", ErrBaseMissing, repo, engine)
+}
+
+func bucketUnavailable(err error) bool {
+	if errors.Is(err, ErrObjectIntegrity) {
+		return false
+	}
+	for ; err != nil; err = errors.Unwrap(err) {
+		switch cause := err.(type) {
+		case *googleapi.Error:
+			return cause.Code == http.StatusRequestTimeout || cause.Code == http.StatusTooManyRequests || cause.Code >= http.StatusInternalServerError
+		case *url.Error:
+			var transport net.Error
+			return errors.As(cause.Err, &transport)
+		}
+	}
+	return false
 }
 
 // Selection must honor a withdrawal it has read from either index.

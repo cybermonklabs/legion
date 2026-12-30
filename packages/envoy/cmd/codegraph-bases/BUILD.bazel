@@ -28,6 +28,7 @@ go_test(
         "fixture_test.go",
         "guard_contract_test.go",
         "main_test.go",
+        "prepare_offline_exit_test.go",
         "sources_fallback_exit_test.go",
     ],
     data = glob(["testdata/**"]),
