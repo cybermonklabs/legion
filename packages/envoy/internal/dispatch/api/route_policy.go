@@ -39,7 +39,7 @@ func handlerOnlyRefusalCodes(p Policy, facts RouteFacts) []apicode.Code {
 	return codes
 }
 
-func (route apiRoute) refusalPolicy() *apirefusal.RoutePolicy {
+func routeRefusalPolicy(route apiRoute) *apirefusal.RoutePolicy {
 	if route.refusalForm() != apirefusal.V2Problem {
 		return nil
 	}
@@ -57,7 +57,7 @@ func (route apiRoute) refusalPolicy() *apirefusal.RoutePolicy {
 	}
 }
 
-func (route apiRoute) planWritePolicy(policy *apirefusal.RoutePolicy) *apirefusal.RoutePolicy {
+func planWritePolicy(route apiRoute, policy *apirefusal.RoutePolicy) *apirefusal.RoutePolicy {
 	if policy == nil || !goingWriteRoute(route.Method, route.Pattern) {
 		return policy
 	}
