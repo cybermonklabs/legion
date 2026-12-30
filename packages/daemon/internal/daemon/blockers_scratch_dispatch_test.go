@@ -210,10 +210,10 @@ func TestBlockedIssuesAreNotStartedAgainstScratchDispatch(t *testing.T) {
 		t.Errorf("the state's admission.blocked names %s as waiting on %v once its gate opened; want it unnamed: it holds the slot "+
 			"Dispatch's answer gave it\nstate %s", free, waits, body)
 	}
-	shown := keptBlockers(t, pool, cfg.Project)[free]
-	shown.Keys = nil
-	if !slices.Equal(shown.Keys, []string{pending}) {
-		t.Errorf("the daemon keeps Dispatch's answer for %s as waiting on %v once its gate opened; want %s\nstate %s", free, shown.Keys, pending, body)
+	plantedKept := keptBlockers(t, pool, cfg.Project)[free]
+	plantedKept.Keys = nil
+	if !slices.Equal(plantedKept.Keys, []string{pending}) {
+		t.Errorf("the daemon keeps Dispatch's answer for %s as waiting on %v once its gate opened; want %s\nstate %s", free, plantedKept.Keys, pending, body)
 	}
 	t.FailNow()
 
