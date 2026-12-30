@@ -1,0 +1,17 @@
+# nats-people-question-waits-as-long-as-a-commit: a question to a database that hangs takes all the time that a commit may.
+# package: ./internal/cipher/natscallout/
+# must fail: TestADatabaseThatDoesNotAnswerIsGivenUpInTimeForTheRefusal/the-stored-path
+# must fail: TestADatabaseThatDoesNotAnswerIsGivenUpInTimeForTheRefusal/the-list-that-differs
+# must fail: TestAQuestionThatHangsIsGivenUpLongBeforeACommitIs/the-stored-path
+# must fail: TestAQuestionThatHangsIsGivenUpLongBeforeACommitIs/the-list-that-differs
+--- a/packages/envoy/internal/cipher/natscallout/turn.go
++++ b/packages/envoy/internal/cipher/natscallout/turn.go
+@@ -59,7 +59,7 @@
+ 			return nil, nil, err
+ 		}
+ 	}
+-	ctx, cancel := q.clock.WithTimeout(ctx, q.limit)
++	ctx, cancel := context.WithCancel(ctx)
+ 	return ctx, cancel, nil
+ }
+ 
