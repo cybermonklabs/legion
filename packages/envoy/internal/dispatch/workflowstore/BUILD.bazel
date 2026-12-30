@@ -6,6 +6,8 @@ go_library(
     srcs = [
         "acceptance.go",
         "attestations.go",
+        "listed_native_step_keys.go",
+        "listed_native_steps.go",
         "people.go",
         "people_asks.go",
         "people_notices.go",

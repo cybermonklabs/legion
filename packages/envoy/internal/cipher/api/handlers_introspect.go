@@ -50,12 +50,17 @@ type introspectionResponse = oauthwire.Introspection
 // refuses nothing. Without the field, and with any other value, no path is read and the answer names
 // none.
 //
+// envoy_serves with the value "legacy" beside it is a listener's word that it is about to serve the
+// session on that path (oauth.Provider.IntrospectServedPathAs). It is 400 INVALID_REQUEST with another
+// value or without the question for the stored path, and 403 ACCOUNT_LACKS_POWER from a caller that
+// serves no session.
+//
 // authenticate spends the source address's DefaultIntrospectionLimit bucket once before
 // verifying the caller's token. The handler spends nothing more, and an introspection flood
 // spends none of the account bucket that protects approval and sign-in traffic. The listed caller
 // its own token named is logged only beside a bound token it may not read: reading a token back
 // acts on nobody's behalf.
-func (s *server) introspect(w http.ResponseWriter, r *http.Request, reader identity.Account) {
+func (s *server) introspect(w http.ResponseWriter, r *http.Request, listed Account, reader identity.Account) {
 	r.Body = http.MaxBytesReader(w, r.Body, maxOAuthFormBytes)
 	if err := r.ParseForm(); err != nil {
 		writeError(w, http.StatusBadRequest, "INVALID_REQUEST", fmt.Sprintf("the form must parse and be at most %d bytes", maxOAuthFormBytes))
@@ -66,7 +71,19 @@ func (s *server) introspect(w http.ResponseWriter, r *http.Request, reader ident
 		return
 	}
 	read := s.deps.OAuth.IntrospectAs
-	if r.PostForm.Get(oauthwire.FormPath) == oauthwire.FormPathStored {
+	asksForThePath := r.PostForm.Get(oauthwire.FormPath) == oauthwire.FormPathStored
+	switch {
+	case r.PostForm.Has(oauthwire.FormServes):
+		if refuseWithoutPower(w, listed, servesSessions, "POST "+introspectionPath+" with "+oauthwire.FormServes) {
+			return
+		}
+		if !asksForThePath || r.PostForm.Get(oauthwire.FormServes) != oauthwire.FormServesLegacy {
+			writeError(w, http.StatusBadRequest, "INVALID_REQUEST", fmt.Sprintf("%s takes the one value %s, beside %s=%s",
+				oauthwire.FormServes, oauthwire.FormServesLegacy, oauthwire.FormPath, oauthwire.FormPathStored))
+			return
+		}
+		read = s.deps.OAuth.IntrospectServedPathAs
+	case asksForThePath:
 		read = s.deps.OAuth.IntrospectStoredPathAs
 	}
 	var answer introspectionResponse

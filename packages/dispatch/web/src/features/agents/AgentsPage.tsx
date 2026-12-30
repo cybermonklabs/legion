@@ -1,5 +1,5 @@
 import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools-constants";
-import { Button } from "@legion/design/ui";
+import { Button, CopyWordsButton } from "@legion/design/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Component,
@@ -26,7 +26,6 @@ import type {
   MessageWithTrees,
 } from "../../api/types";
 import { CappedGroup, useOpenedGroups } from "../../components/CappedGroup";
-import { CopyButton } from "../../components/CopyButton";
 import { ChevronIcon, DisclosureToggle } from "../../components/DisclosureToggle";
 import { EmptyState } from "../../components/EmptyState";
 import type { FilterChip } from "../../components/filter-chips";
@@ -673,11 +672,11 @@ function AgentRow({
       tabIndex={-1}
     >
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1 px-3 py-1.5">
-        <span className="flex min-w-0 max-w-full flex-wrap items-center gap-x-2">
+        <span className="flex min-w-0 max-w-full flex-wrap items-center gap-x-2 max-md:any-pointer-coarse:gap-x-0">
           <input
             aria-label={`Select ${label} for broadcast`}
             checked={selected}
-            className={`size-4 shrink-0 ${checkboxAccent}`}
+            className={`size-4 shrink-0 max-md:any-pointer-coarse:me-2 ${checkboxAccent}`}
             data-agent-select=""
             onChange={(event) => onSelect(event.target.checked)}
             type="checkbox"
@@ -688,7 +687,7 @@ function AgentRow({
               The name takes what it needs up to a ceiling, so a long one shortens rather than
               squeezing the directory beside it to nothing. */}
           <AgentName
-            className="contents"
+            className="contents max-md:any-pointer-coarse:*:ml-0"
             control={(name) => (
               <h2
                 className={`min-w-0 max-w-64 shrink text-sm font-semibold ${textPrimaryOnCanvas}`}
@@ -713,14 +712,18 @@ function AgentRow({
             sessionId={agent.session_id}
             storedTitle={agent.title}
           />
-          <span className="flex items-center gap-x-2">
-            <CopyButton value={agent.session_id} what="session ID">
-              ID
-            </CopyButton>
+          <span className="flex min-w-0 max-w-full flex-wrap items-center gap-x-2 gap-y-1 max-md:any-pointer-coarse:gap-x-0 xl:any-pointer-coarse:gap-y-4 xl:any-pointer-coarse:py-2">
+            <CopyWordsButton
+              label={`Copy session ID ${agent.session_id}`}
+              text={agent.session_id}
+              words="ID"
+            />
             {agent.title.trim() === "" ? null : (
-              <CopyButton value={agent.title} what="session title">
-                title
-              </CopyButton>
+              <CopyWordsButton
+                label={`Copy session title ${agent.title}`}
+                text={agent.title}
+                words="title"
+              />
             )}
           </span>
         </span>

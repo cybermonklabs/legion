@@ -138,6 +138,11 @@ exports_files(
 )
 
 exports_files(
+    ["all_files.bzl"],
+    visibility = ["//:__pkg__"],
+)
+
+exports_files(
     ["module-proxy.sh"],
     visibility = [
         "//packages/envoy/internal/dispatch/store/cmd/baseline:__pkg__",

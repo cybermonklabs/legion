@@ -70,6 +70,7 @@ go_test(
         "id_prefix_test.go",
         "idle_transaction_test.go",
         "implicit_producer_merge_test.go",
+        "index_builds_own_connections_test.go",
         "index_retirement_hooks_test.go",
         "index_retirement_test.go",
         "insert_in_typed_block_test.go",
@@ -88,6 +89,7 @@ go_test(
         "line_endings_test.go",
         "list_answers_hooks_test.go",
         "list_answers_test.go",
+        "list_schema_install_test.go",
         "listener_dispatch_sends_test.go",
         "listener_takeover_test.go",
         "listener_unauthorized_test.go",
@@ -106,6 +108,7 @@ go_test(
         "no_event_outruns_test.go",
         "opening_pull_request_test.go",
         "outside_launch_router_test.go",
+        "owed_indexes_test.go",
         "owner_rules_test.go",
         "owner_turn_rig_test.go",
         "owner_turn_test.go",
@@ -143,6 +146,7 @@ go_test(
         "room_state_test.go",
         "safe_delete_room_head_test.go",
         "safe_delete_test_hooks_test.go",
+        "schema_changed_twice_test.go",
         "schema_test.go",
         "sha256_commits_test.go",
         "socket_admission_test.go",
@@ -223,6 +227,7 @@ go_test(
         "//packages/envoy/internal/dispatch/api/apitest/testserver",
         "//packages/envoy/internal/dispatch/api/core",
         "//packages/envoy/internal/dispatch/apirefusal",
+        "//packages/envoy/internal/dispatch/apptest",
         "//packages/envoy/internal/dispatch/asks",
         "//packages/envoy/internal/dispatch/asks/routes",
         "//packages/envoy/internal/dispatch/asks/rows",
@@ -257,6 +262,7 @@ go_test(
         "//packages/envoy/internal/dispatch/platform/routing",
         "//packages/envoy/internal/dispatch/platform/threadpage",
         "//packages/envoy/internal/dispatch/pmdoc",
+        "//packages/envoy/internal/dispatch/pmdoc/pmdoctest",
         "//packages/envoy/internal/dispatch/pmdoc/pmdoctest/crafted",
         "//packages/envoy/internal/dispatch/pmdoc/schemanodes",
         "//packages/envoy/internal/dispatch/processes",
@@ -312,11 +318,9 @@ go_test(
 )
 
 test_parts(
-    capped_parts = ["no_database_test"],
     long_parts = [
         "capability_checks_test",
         "capability_matrix_issues_test",
         "capability_matrix_posts_test",
-        "no_database_test",
     ],
 )

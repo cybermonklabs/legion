@@ -552,6 +552,7 @@ type daemon struct {
 	answer   agentrun.StartAnswer
 	onEnd    func()
 	onChange func(agentrun.State)
+	takes    agentrun.Orders
 
 	sendTakes, askTakes time.Duration
 }
@@ -577,6 +578,22 @@ func (d *daemon) last() agentrun.State {
 		return agentrun.State{}
 	}
 	return d.states[len(d.states)-1]
+}
+
+func (d *daemon) all() []agentrun.State {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return slices.Clone(d.states)
+}
+
+func (d *daemon) orders() agentrun.Orders {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.takes
+}
+
+func (d *daemon) Opened(orders agentrun.Orders) {
+	d.set(func(d *daemon) { d.takes = orders })
 }
 
 func (d *daemon) ends() []journal.End {

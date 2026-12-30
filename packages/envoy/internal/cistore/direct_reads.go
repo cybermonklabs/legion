@@ -54,11 +54,8 @@ func (s *Store) headsOnLeader(ctx context.Context, owner, repo, sha string) ([]c
 		return nil, fmt.Errorf("cistore: %d other events were asking the store for the records of their commits: %w", directReadsAtOnce, ctx.Err())
 	}
 	heads, err := s.recordsOnLeader(ctx, owner, repo, sha)
-	if err != nil {
-		return nil, err
-	}
 	slices.SortFunc(heads, headOrder)
-	return heads, nil
+	return heads, err
 }
 
 func (s *Store) joinDirectRound() *directRound {

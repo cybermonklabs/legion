@@ -38,8 +38,6 @@ func repairTestHooks(*core.Deps) {}
 
 func logOutsideTurns() {}
 
-func logDeferredIndexBuildDone() {}
-
 func applyMigrateRetryBudget(*store.Store, bootConfig) {}
 
 func testHookIntakeOptions(bootConfig) []delivery.IntakeOption { return nil }

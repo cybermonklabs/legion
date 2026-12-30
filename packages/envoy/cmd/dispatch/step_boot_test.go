@@ -10,8 +10,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
@@ -59,7 +57,7 @@ func TestAStepOnServerJoinsTheRegistryOnlyAfterThePrerequisitesPass(t *testing.T
 	db := storetest.Open(t)
 	env := stepEnvironment(t, db)
 	releaseResult(t, env, 0, "", "migrate")
-	row := undoneReleasePass[readiness.PassDecisionsPhase1]
+	row := releasePassFixtureFor(t, readiness.PassDecisionsPhase1)
 	migrateSQL(t, db, row.change)
 	p := stepProcess(t, db, env)
 	waitReadyz(t, p, row.missing)
@@ -104,7 +102,7 @@ func TestAClickHouseOutageHoldsNeitherMigrateNorReadiness(t *testing.T) {
 	if n := requests.Load(); n != 0 {
 		t.Fatalf("migrate sent ClickHouse %d requests, want none", n)
 	}
-	row := undoneReleasePass[readiness.PassDecisionsPhase1]
+	row := releasePassFixtureFor(t, readiness.PassDecisionsPhase1)
 	migrateSQL(t, db, row.change)
 	p := stepProcess(t, db, env)
 	waitReadyz(t, p, row.missing)
@@ -409,20 +407,6 @@ func TestAStepOnServerRunsNoReleaseWorkAfterItIsReady(t *testing.T) {
 	}
 }
 
-func TestAStepOnServerStartsNoDeferredIndexBuild(t *testing.T) {
-	t.Parallel()
-	db := storetest.Open(t)
-	env := stepEnvironment(t, db)
-	releaseResult(t, env, 0, "", "migrate")
-	p := stepProcess(t, db, env)
-	waitReadyz(t, p)
-	p.Terminate(t)
-	releaseProcessExit(t, p.Process, 0)
-	if out := p.Output.String(); strings.Contains(out, deferredIndexBuildLine) {
-		t.Fatalf("the step-on server started the deferred index build (%q):\n%s", deferredIndexBuildLine, out)
-	}
-}
-
 func TestAStepOnServerWritesNoAssetBytes(t *testing.T) {
 	t.Parallel()
 	db := storetest.Open(t)
@@ -478,47 +462,10 @@ func TestAStepOffServerMigratesFillsAndPublishesBeforeItListens(t *testing.T) {
 					t.Errorf("%q did not precede listening:\n%s", message, p.Output.String())
 				}
 			}
+			removeMiddleMigration(t, db)
+			requireReadyz(t, p.url(""), time.Second)
 		})
 	}
-	t.Run("optional index pending", func(t *testing.T) {
-		ctx := testwait.Context(t)
-		db := storetest.Open(t)
-		env := stepEnvironment(t, db)
-		delete(env, "DISPATCH_MIGRATE_STEP")
-		migrateSQL(t, db, `drop index legion_current_tree_above;
-			delete from schema_migrations where version = 20261221211037;`)
-		holder, err := pgx.ConnectConfig(ctx, db.Pool.Config().ConnConfig)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer holder.Close(context.Background())
-		snapshot, err := holder.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer func() { _ = snapshot.Rollback(context.Background()) }()
-		if _, err := snapshot.Exec(ctx, `select pg_current_snapshot()`); err != nil {
-			t.Fatal(err)
-		}
-		p := stepProcess(t, db, env)
-		p.awaitLoggedLine(t, p.listeningWant())
-		testwait.Eventually(t, "the optional index's build waiting for the older snapshot", func() bool {
-			return migrateRead[bool](t, db, `select exists (select from pg_stat_progress_create_index
-				where datname = current_database() and relid = 'legion_current'::regclass
-				and phase = 'waiting for old snapshots' and current_locker_pid = $1)`, holder.PgConn().PID())
-		})
-		pending := []string{"migration 20261221211037_legion_current_tree_above"}
-		testwait.Eventually(t, "/readyz to name the pending optional index", func() bool {
-			return readReadyz(t, p.url(""), 2*time.Second).matches(pending)
-		})
-		requireReadyz(t, p.url(""), 2*time.Second, pending...)
-		if err := snapshot.Rollback(ctx); err != nil {
-			t.Fatal(err)
-		}
-		waitReadyz(t, p)
-		removeMiddleMigration(t, db)
-		requireReadyz(t, p.url(""), time.Second)
-	})
 	t.Run("read error before ready", func(t *testing.T) {
 		ctx := testwait.Context(t)
 		db := storetest.Open(t)

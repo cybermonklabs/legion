@@ -32,6 +32,8 @@ import (
 // is one for the whole read, so a repository with no pull request, or none whose facts were read,
 // carries it too. Bot is the merge bot's facts of a repository whose bot mode is not off
 // (BotView.Facts), nil for any other; the evaluator fills it too.
+// RunningHolderLimit is the repository's running-holder limit (RunningHolderLimits.Apply).
+// A zero limit disables running holders.
 type Snapshot struct {
 	Repo, DefaultBranch, BaseSHA string
 	RequiredChecks               []string
@@ -45,6 +47,7 @@ type Snapshot struct {
 	Queue                        []QueueEntry
 	QueueUnread                  string
 	QueueCap                     int
+	RunningHolderLimit           time.Duration `json:",omitempty"`
 	Unread                       string
 	GiveWay                      bool
 	GitHubReadinessCompleteAt    *time.Time `json:",omitempty"`
@@ -238,6 +241,13 @@ type window struct {
 	// staleLandings is each landing the conflict worker could not judge because the layer's own
 	// stack is not up to date (staleAnswers), which a run reads of itself (judgeRun).
 	staleLandings map[landingChange]bool
+	running       []runningHold
+}
+
+type runningHold struct {
+	ok     bool
+	checks []RunningCheck
+	ends   time.Time
 }
 
 type rankSources struct {
@@ -249,7 +259,7 @@ func newWindow(s Snapshot) *window {
 	slices.SortFunc(prs, func(a, b PullRequest) int { return cmp.Compare(a.Number, b.Number) })
 	w := &window{s: s, checkMode: s.ApprovalCheck.CheckMode(s.RequiredChecks), prs: prs, readiness: make([]Readiness, len(prs)), priority: make([]rankEligibility, len(prs)),
 		trunk: make([]string, len(prs)), trunkKnown: make([]bool, len(prs)), chain: make([][]int, len(prs)), reach: make([]map[int]bool, len(prs)),
-		unreadLayer: make([]Readiness, len(prs)), atHead: map[string][]int{}, flying: make([]bool, len(prs))}
+		unreadLayer: make([]Readiness, len(prs)), atHead: map[string][]int{}, flying: make([]bool, len(prs)), running: make([]runningHold, len(prs))}
 	w.strictQueueUnread = make([]bool, len(prs))
 	byHeadRef := layersByHeadRef(prs)
 	required := s.RequiredChecks
@@ -290,6 +300,7 @@ func newWindow(s Snapshot) *window {
 		w.chain[i], w.reach[i] = w.walk(i, byHeadRef)
 		w.atHead[p.Head] = append(w.atHead[p.Head], i)
 		w.flying[i] = s.Bot != nil && p.Head != "" && slices.Contains(s.Bot.InFlight, HeadRef{Number: p.Number, Head: p.Head})
+		w.running[i] = runningHoldOf(s, p, required)
 	}
 	w.refreshRanks()
 	return w
@@ -316,6 +327,29 @@ func (w *window) refreshRanks() {
 	}
 }
 
+func runningHoldOf(s Snapshot, p PullRequest, required []string) runningHold {
+	if s.RunningHolderLimit <= 0 || p.RequiredCheckStart.IsZero() || p.RunningHolderEnded {
+		return runningHold{}
+	}
+	checks, ok := RunningHolder(p, s.RequiredChecks, required, s.Rules.CheckApps, s.ApprovalCheck)
+	if !ok {
+		return runningHold{}
+	}
+	if s.Bot != nil {
+		if own := s.Bot.Takes[p.Number].OwnCI; own.Name != "" {
+			checks = append(checks, own)
+		}
+	}
+	return runningHold{ok: true, checks: checks, ends: p.RequiredCheckStart.Add(s.RunningHolderLimit)}
+}
+
+// layersByHeadRef indexes prs by head branch: each pull request that keeps a HeadRef, the layer a
+// chain steps onto for that branch, by its place in prs. LoadWindowSnapshot keeps a HeadRef only
+// for the layer it selected of each head branch (delivery's windowLayers), so no loaded snapshot
+// names a branch twice; of a snapshot built otherwise, a branch that two pull requests name is
+// left out, so no chain steps onto it and its head is the head of no base. newWindow walks the
+// chains on it and BaseHeads reads each base branch's head from it, so the two pair the layers
+// one way.
 func layersByHeadRef(prs []PullRequest) map[string]int {
 	byHeadRef, ambiguous := map[string]int{}, map[string]bool{}
 	for i, p := range prs {
@@ -548,7 +582,22 @@ func (w *window) botTakes(i int) bool {
 
 func (w *window) maySetRank(i int) bool {
 	return (w.rankReady(i) || w.readiness[i].Ready && len(w.chain[i]) > 1) &&
-		w.trunkKnown[i] && w.trunk[i] == w.s.DefaultBranch && !w.queued(i) && !w.flying[i]
+		w.trunkKnown[i] && w.trunk[i] == w.s.DefaultBranch && !w.queued(i) && !w.flying[i] || w.runningCandidate(i)
+}
+
+func (w *window) runningCandidate(i int) bool {
+	return w.running[i].ok && w.priority[i] == rankEligible && w.trunkKnown[i] && w.trunk[i] == w.s.DefaultBranch &&
+		!w.stackUnread(i) && !w.queued(i) && !w.flying[i]
+}
+
+func (w *window) runningHolder(i int) bool {
+	if !w.runningCandidate(i) || w.holder(i) {
+		return false
+	}
+	if w.s.Bot == nil {
+		return len(w.running[i].checks) > 0
+	}
+	return w.s.Bot.Takes[w.prs[i].Number].Running
 }
 
 func (w *window) botUnread(i int) string {
@@ -669,7 +718,7 @@ func (w *window) ask(i, x, q int, ranks []int) (byRank, ok bool) {
 		return false, false
 	case p.Head != "" && (p.Head == w.prs[i].Head || p.Head == w.prs[x].Head):
 		return false, false
-	case !w.holder(q) && !w.holderUnread(q) && !w.inFlight(q):
+	case !w.holder(q) && !w.runningHolder(q) && !w.holderUnread(q) && !w.inFlight(q):
 		return false, false
 	case w.sameStack(i, q) || w.joinsStack(i, q):
 		return false, false
@@ -1170,7 +1219,7 @@ func (w *window) judgeRun(i int, a Answers, baseConflicts map[landingChange]bool
 			}
 		case answer.Verdict == conflicts.VerdictConflict:
 			ranks := w.layerRanks(q.x, w.runSources[i])
-			if !q.queueHead && (w.queueHolder(q.q) || w.inFlight(q.q) || w.holder(q.q) && q.byRank && w.outranks(q.q, ranks)) {
+			if !q.queueHead && (w.queueHolder(q.q) || w.inFlight(q.q) || (w.holder(q.q) || w.runningHolder(q.q)) && q.byRank && w.outranks(q.q, ranks)) {
 				if !w.s.GiveWay {
 					holders = append(holders, Holder{Number: other.Number, Layer: x.Number, Files: slices.Clone(answer.Files)})
 				}

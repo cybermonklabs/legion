@@ -1988,7 +1988,7 @@ func TestTheRangesThatNoFrameSettlesAreHeldToTheBound(t *testing.T) {
 				if row.leavesBetween {
 					msg := take(round + 1)
 					rig.relays.framesMu.Lock()
-					rig.relays.settleLocked(run.relay, run.relay.identityLocked(relayIdentityKey{streamID: start.StreamID, seq: msg.StreamSeq}))
+					rig.relays.settleLocked(run.relay, rig.relays.identityLocked(run.relay, relayIdentityKey{streamID: start.StreamID, seq: msg.StreamSeq}))
 					rig.relays.framesMu.Unlock()
 					if err := msg.Ack(); err != nil {
 						t.Fatalf("acknowledge message %d: %v", msg.StreamSeq, err)

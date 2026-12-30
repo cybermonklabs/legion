@@ -230,6 +230,7 @@ var configCheckCases = map[string]configCheckCase{
 	"DISPATCH_SEARCH_COVERAGE_ITEMS_PER_MINUTE":  {"invalid-secret", nil},
 	"DISPATCH_SEARCH_COVERAGE_WINDOW_FLOOR":      {"invalid-secret", nil},
 	"DISPATCH_INVOCATIONS":                       {"invalid-secret", nil},
+	"DISPATCH_CONVERSATION_TREE":                 {"invalid-secret", nil},
 	"DISPATCH_ISSUE_CREATE_SCOPE":                {"invalid-secret", nil},
 	"DISPATCH_ISSUE_CREATE_OUTAGE_PROJECTS":      {"invalid-secret", nil},
 	"DISPATCH_EMBEDDER":                          {"invalid-secret", nil},
@@ -246,6 +247,8 @@ var configCheckCases = map[string]configCheckCase{
 	"DISPATCH_DEV_EMBEDDER":                      {"invalid-secret", nil},
 	"DISPATCH_CLOSE_PULL_REQUESTS":               {"invalid-secret", nil},
 	"DISPATCH_SESSION_COPY_FORM":                 {"invalid-secret", nil},
+
+	"DISPATCH_MERGE_WINDOW_RUNNING_HOLDER_LIMITS": {"invalid-secret", nil},
 
 	"DISPATCH_REVIEWER_RULES":                         {"invalid-secret", nil},
 	"DISPATCH_REWRITE_DEFINE_MODEL_KIND":              {"invalid-secret", nil},

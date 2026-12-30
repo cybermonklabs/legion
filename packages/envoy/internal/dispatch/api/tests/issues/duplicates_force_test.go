@@ -70,11 +70,11 @@ func TestCreateIssueForcedPastNothingRecordsNothing(t *testing.T) {
 		"spec": apitest.DuplicateSpecAstrolabe,
 	}))
 
-	forced := requireAnsweredCreate(t, apitest.CreateIssueRequest(t, handler, map[string]any{
+	forced := testserver.RequireAnsweredCreate(t, apitest.CreateIssueRequest(t, handler, map[string]any{
 		"project": "FORCED", "title": "Orchard pickers cannot log a crate",
 		"spec": apitest.DuplicateSpecHarvest, "force": true,
 	}))
-	plain := requireAnsweredCreate(t, apitest.CreateIssueRequest(t, handler, map[string]any{
+	plain := testserver.RequireAnsweredCreate(t, apitest.CreateIssueRequest(t, handler, map[string]any{
 		"project": "FORCED", "title": "Weighbridge power returns",
 		"spec": strings.Join(apitest.DuplicateWords[:6], " ") + ".",
 	}))
@@ -217,7 +217,7 @@ func TestCreateIssueNudgesNobodyBelowTheNudgeBar(t *testing.T) {
 	response := apitest.CreateIssueRequest(t, handler, map[string]any{
 		"project": fixture.Project, "title": fixture.Title, "spec": fixture.Spec,
 	})
-	requireAnsweredCreate(t, response)
+	testserver.RequireAnsweredCreate(t, response)
 	body := apitest.DecodeBody[struct {
 		Advice struct {
 			Suggestions displaymodel.Suggestions `json:"suggestions"`

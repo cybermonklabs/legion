@@ -1,10 +1,6 @@
-const PACKAGE_DIALOG = '[aria-modal="true"][class~="z-(--layer-modal)"]';
+import { POPUP_IN_MODAL } from "@legion/design/ui";
 
-const OVER_A_DIALOG = [
-  PACKAGE_DIALOG,
-  '[class~="z-(--layer-popup-in-modal)"]',
-  '[style*="--layer-popup-in-modal"]',
-].join(",");
+const OVER_A_DIALOG = `[aria-modal="true"][class~="z-(--layer-modal)"]:not([data-closed]),${POPUP_IN_MODAL}`;
 
 const ON_PAGE = {
   // biome-ignore lint/plugin: on the page the indicator stays where main draws it, under a hand-drawn window
@@ -20,8 +16,4 @@ const ON_PAGE = {
 export function floatLayer(part: keyof typeof ON_PAGE, of: Node | null): string {
   const element = of instanceof Element ? of : of?.parentElement;
   return element?.closest(OVER_A_DIALOG) ? "z-(--layer-popup-in-modal)" : ON_PAGE[part];
-}
-
-export function openPackageDialog(): Element | null {
-  return document.querySelector(PACKAGE_DIALOG);
 }

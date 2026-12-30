@@ -36,7 +36,7 @@ var judgedEventTypes = []string{
 	"issue.pull_request_attribution_changed", "issue.pull_request_closed", "issue.released",
 	"issue.role_holders_changed", "issue.stopped", "issue.updated", "merge_bot.group_recorded",
 	"merge_window.stack_lending_changed", "message.accepted", "message.answered", "message.created", "message.deleted",
-	"message.delivery", "message.edited", "message.withdrawn", "plan.recorded", "priority.updated",
+	"message.delivery", "message.edited", "message.withdrawn", "node.changed", "plan.recorded", "priority.updated",
 	"project.access_changed", "project.controller_changed", "project.created", "project.updated",
 	"references.published", "result.recorded", "result.retracted", "result.superseded", "role.undelivered",
 	"settings.architecture_source.updated", "settings.project_default_assignee.updated",
@@ -276,17 +276,17 @@ func init() {
 		secondProjectOf(rowOf("message_deliveries", "t.type = 'message.delivery' and "+uuidNamed("message_id", "t.payload ->> 'message_id'")+" and p.attempt::text = t.payload ->> 'attempt'")),
 		secondProjectOf(rowOf("comment_deliveries", "t.type = 'comment.delivery' and "+uuidNamed("comment_id", "t.payload ->> 'comment_id'")+" and p.attempt::text = t.payload ->> 'attempt' and p.target = t.payload ->> 'target'")),
 	})...)
-	event.EveryProjectWhen = "t.type = 'role.undelivered' or t.issue_key is null and t.artifact_id is null and t.project_key is null and t.type <> all (array[" + QuoteLiterals(ownerlessEventTypes) + "]) or t.type <> all (array[" + QuoteLiterals(judgedEventTypes) + "])"
+	event.EveryProjectWhen = eventsOfEveryProject(judgedEventTypes)
 	event.EveryProjectReader = true
 	RowSecurityClasses["events"] = event
-	contentMigrationRegistry = beforeJoinedStage(RowSecurityClasses)
+	contentMigrationRegistry = beforeNodeChanged(beforeJoinedStage(RowSecurityClasses))
 	documentRevisionSources(RowSecurityClasses)
 	for _, name := range []string{"issue_sessions", "search_coverage_issues"} {
 		table := RowSecurityClasses[name]
 		table.ParentGuard = true
 		RowSecurityClasses[name] = table
 	}
-	contentInstalledRegistry = beforeJoinedStage(RowSecurityClasses)
+	contentInstalledRegistry = beforeNodeChanged(beforeJoinedStage(RowSecurityClasses))
 }
 
 func beforeJoinedStage(source RowSecurityList) RowSecurityList {

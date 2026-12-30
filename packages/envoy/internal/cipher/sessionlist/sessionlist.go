@@ -5,8 +5,6 @@ package sessionlist
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"slices"
@@ -15,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/internal/cipher/logindb"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/sessionpath"
 )
@@ -46,14 +45,17 @@ const (
 	DiffersInIdentity = "identity"
 )
 
-var reserveBuild = "2m"
+var reserveBuild string
 
-var reserve = parseReserve(reserveBuild)
+var reserve = reserveAfterALogin(reserveBuild)
 
-func parseReserve(value string) time.Duration {
-	d, err := time.ParseDuration(value)
+func reserveAfterALogin(build string) time.Duration {
+	if build == "" {
+		return sessionpath.ReserveAfterALogin
+	}
+	d, err := time.ParseDuration(build)
 	if err != nil || d <= 0 {
-		panic(fmt.Sprintf("sessionlist: reserveBuild %q is not a positive duration", value))
+		panic(fmt.Sprintf("sessionlist: reserveBuild %q is not a positive duration", build))
 	}
 	return d
 }
@@ -114,7 +116,7 @@ func (s Store) Hold(ctx context.Context, session string, l List, lasts time.Dura
 
 func (s Store) store(ctx context.Context, session string, l List, lasts time.Duration) (string, error) {
 	var id string
-	err := s.Pool.QueryRow(ctx, s.holdStatement(), session, newID(), l.Access, l.projects(), l.Identity, lasts+reserve).Scan(&id)
+	err := s.Pool.QueryRow(ctx, s.holdStatement(), session, logindb.NewID(), l.Access, l.projects(), l.Identity, lasts+reserve).Scan(&id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", nil
 	}
@@ -147,26 +149,13 @@ func (s Store) Differs(ctx context.Context, session string, l List) ([]string, e
 	return differs, nil
 }
 
-func newID() string {
-	raw := make([]byte, 32)
-	_, _ = rand.Read(raw)
-	return hex.EncodeToString(raw)
-}
-
-const sweepBatch = 1000
-
 // Sweep deletes the lists that are over, the oldest first and at most 10,000. It asks for their end
 // once more at the delete: a login can renew its list while the delete waits for the row.
 func (s Store) Sweep(ctx context.Context) error {
-	for range 10 {
-		tag, err := s.Pool.Exec(ctx, `delete from `+s.table()+` where session in (select session from `+s.table()+`
-			where ends_at <= clock_timestamp() order by ends_at limit $1) and ends_at <= clock_timestamp()`, sweepBatch)
-		if err != nil {
-			return fmt.Errorf("sessionlist: delete the lists that are over: %w", err)
-		}
-		if tag.RowsAffected() < sweepBatch {
-			return nil
-		}
+	err := logindb.DeleteInBatches(ctx, s.Pool, `delete from `+s.table()+` where session in (select session from `+s.table()+`
+		where ends_at <= clock_timestamp() order by ends_at limit $1) and ends_at <= clock_timestamp()`)
+	if err != nil {
+		return fmt.Errorf("sessionlist: delete the lists that are over: %w", err)
 	}
 	return nil
 }

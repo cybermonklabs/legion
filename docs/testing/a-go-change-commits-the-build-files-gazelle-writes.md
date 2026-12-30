@@ -8,7 +8,7 @@ A directive that concerns one package goes in that package's `BUILD.bazel`, so t
 The Bazel test `//:gazelle_test` runs Gazelle in diff mode over the whole tree, which is its data.
 It fails on a generator error, a missing `BUILD.bazel`, or any difference from the files Gazelle writes, including in packages the change did not touch.
 It prints the difference and the command that fixes it: `bazel run //:gazelle`.
-The pull request's required check selects the Gazelle test for changes to `BUILD` or `BUILD.bazel`, to Go sources outside a package's `testdata` directory, to C and proto sources, to `go.mod`, `go.sum`, `.bzl` and module files and Gazelle's patch, and for a file added to or deleted from a Go directory.
+The pull request's required check selects the Gazelle test for the changes that [`CONTRIBUTING.md`](../../CONTRIBUTING.md#pull-requests-and-merging) lists.
 
 A package whose Go files need a build tag set declares that tag in its own `BUILD.bazel`, as `# gazelle:build_tags <tag>`.
 A file needs a tag set when its `//go:build` line names the tag without `!`, other than a platform's and the tags Gazelle always ignores (`race`, `cgo`, `purego`, `msan`); a tag named only with `!` needs no line.

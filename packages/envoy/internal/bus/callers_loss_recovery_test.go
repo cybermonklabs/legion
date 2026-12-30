@@ -811,14 +811,24 @@ func TestEveryKeyValueAndStreamReadWhoseReplyTheDropLostAnswersTheLoss(t *testin
 				t.Fatalf("the read made again once the connection was back = %+v (%v), want revision %d", latest, err, revision)
 			}
 		}},
+		{"KeyValue.ReadLeadersState", nil, func(t *testing.T, client *Client, hold *testnats.ReplyHold, kv KeyValue) {
+			put(t, kv, "led")
+			lostWhileCut(t, hold, client, "a read of the leader's state", heldNow(hold, jsAPI("STREAM.INFO", "KV_"+bucket)), noFlush, runHeld(func() error {
+				_, err := kv.ReadLeadersState(testwait.Context(t))
+				return err
+			}))
+			if state, err := kv.ReadLeadersState(testwait.Context(t)); err != nil || !state.FromLeader || state.LastSeq == 0 {
+				t.Fatalf("the read made again once the connection was back = %+v (%v), want the leader's state of a bucket that holds a key", state, err)
+			}
+		}},
 		{"KeyValue.HeldEntries", nil, func(t *testing.T, client *Client, hold *testnats.ReplyHold, kv KeyValue) {
 			put(t, kv, "held")
 			lostWhileCut(t, hold, client, "a read of what the bucket holds", heldNow(hold, jsAPI("STREAM.INFO", "KV_"+bucket)), noFlush, runHeld(func() error {
-				_, _, err := kv.HeldEntries(testwait.Context(t), ">")
+				_, err := kv.HeldEntries(testwait.Context(t), ">")
 				return err
 			}))
-			if _, entries, err := kv.HeldEntries(testwait.Context(t), ">"); err != nil || len(entries) != 1 {
-				t.Fatalf("the read made again once the connection was back = %d entries (%v), want the one the bucket holds", len(entries), err)
+			if held, err := kv.HeldEntries(testwait.Context(t), ">"); err != nil || len(held.Entries) != 1 {
+				t.Fatalf("the read made again once the connection was back = %d entries (%v), want the one the bucket holds", len(held.Entries), err)
 			}
 		}},
 		{"streamMessageReads.read", []ConnectOption{WithStreamMessageReads()}, func(t *testing.T, client *Client, hold *testnats.ReplyHold, kv KeyValue) {

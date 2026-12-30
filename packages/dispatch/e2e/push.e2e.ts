@@ -4,8 +4,8 @@ import { createAsk, createIssue, createProject } from "./api";
 import {
   alice,
   answer,
-  deliver,
   deliverRaw,
+  deliverShown,
   newSubscription,
   notifications,
   optInOnDevice,
@@ -71,7 +71,7 @@ pushTest(
       const worker = await registered(page);
       const navigate = `${rig.origin}/issues/${issue.key}/asks/${ask.id}`;
       const tag = `ask-${ask.id}`;
-      await deliver(page, {
+      await deliverShown(page, worker, {
         web_push: 8030,
         mutable: true,
         notification: {
@@ -149,7 +149,7 @@ pushTest(
       const firstTag = `ask-${first.id}`;
       const navigate = `${rig.origin}/issues/${issue.key}/asks/${first.id}`;
       const firstPush = await pushFor(rig, first.id);
-      await deliver(page, firstPush.plaintext);
+      await deliverShown(page, worker, firstPush.plaintext);
       await expect
         .poll(() => notifications(worker))
         .toEqual([

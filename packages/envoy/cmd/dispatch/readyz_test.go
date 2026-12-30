@@ -3,7 +3,9 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -19,9 +21,11 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/dashboard"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/readiness"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -164,12 +168,13 @@ func TestReadyzNamesAMiddleMigrationBelowTheHighest(t *testing.T) {
 
 func TestReadyzNamesAnIncompletePassOrAbsentAssets(t *testing.T) {
 	t.Parallel()
-	for _, pass := range []string{readiness.PassVersionCountsFill, readiness.PassPersonAnswersFill, readiness.PassWorkflowStepOrderFill, readiness.PassDecisionsPhase1, readiness.PassDashboardAssets} {
+	for _, pass := range []string{"version-counts-fill", "person-answers-fill", "workflow-step-order-fill",
+		"workflow-task-attempt-keys-fill", "decisions-phase-1", "dashboard-assets"} {
 		t.Run(pass, func(t *testing.T) {
 			db := storetest.Open(t)
 			env := stepEnvironment(t, db)
 			releaseResult(t, env, 0, "", "migrate")
-			row := undoneReleasePass[pass]
+			row := releasePassFixtureFor(t, pass)
 			migrateSQL(t, db, row.change)
 			p := stepProcess(t, db, env)
 			waitReadyz(t, p, row.missing)
@@ -243,6 +248,207 @@ func TestAStepOnServerListsThePersonsAnswersThatTheReleasePassFilled(t *testing.
 	}
 }
 
+const (
+	attemptKeyCutoverRows = 258
+	attemptKeyCutoverGate = 729012
+)
+
+func TestAttemptKeyListsWaitForMigrateAndStepOffToFinishTheFill(t *testing.T) {
+	t.Parallel()
+	dispatchSlots.reserve(t, 2)
+	db := storetest.Open(t)
+	env := stepEnvironment(t, db)
+	env["DISPATCH_SIGNING_KEY"] = "attempt-key-cutover-fixture-signing-key"
+	releaseResult(t, env, 0, "", "migrate")
+	seedAttemptKeyCutover(t, db)
+	migrateSQL(t, db, fmt.Sprintf(`
+		create function hold_attempt_key_cutover() returns trigger language plpgsql as $$
+		begin
+			perform set_config('lock_timeout', '0', true);
+			perform pg_advisory_xact_lock(%d::bigint);
+			return null;
+		end $$;
+		create trigger hold_attempt_key_cutover after insert on workflow_task_attempt_keys
+			for each row when (new.id = '%s') execute function hold_attempt_key_cutover()`,
+		attemptKeyCutoverGate, attemptKeyCutoverID(257)))
+	ctx := testwait.Context(t)
+	holder, err := db.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = holder.Rollback(context.Background()) }()
+	if _, err := holder.Exec(ctx, `select pg_advisory_xact_lock($1)`, int64(attemptKeyCutoverGate)); err != nil {
+		t.Fatal(err)
+	}
+
+	on := stepProcess(t, db, env)
+	const missing = "pass workflow-task-attempt-keys-fill"
+	on.awaitLoggedLine(t, on.listeningWant())
+	testwait.Eventually(t, "/readyz to name the owed attempt key fill", func() bool {
+		got := readReadyz(t, on.url(""), 2*time.Second)
+		if got.matches(nil) {
+			t.Fatal("step-on reported ready before migrate ran the attempt key fill")
+		}
+		return got.matches([]string{missing})
+	})
+	runner := startReleaseCommand(t, env, "migrate")
+	const insert = "%insert into public.workflow_task_attempt_keys%"
+	waitForReleaseLock(t, db, "advisory", insert, 1, runner)
+	firstBatch := func() {
+		t.Helper()
+		if !migrateRead[bool](t, db, `select not done and after_issue_key = 'REL-1' and after_id = $1::text::uuid
+			and ceiling_issue_key = 'REL-1' and ceiling_id = $2::text::uuid
+			and (select count(*) from workflow_task_attempt_keys) = 256
+			from workflow_task_attempt_keys_fill where singleton`, attemptKeyCutoverID(256), attemptKeyCutoverID(attemptKeyCutoverRows)) {
+			t.Fatal("only the first 256 keys and their cursor must be committed while the later batch is held")
+		}
+	}
+	firstBatch()
+	requireAttemptKeyListsStarting(t, on)
+	waitReadyz(t, on, missing)
+
+	fillPID := migrateRead[int32](t, db, `select pid from pg_stat_activity where datname = current_database()
+		and query like $1 and $2::integer = any(pg_blocking_pids(pid))`, insert, holder.Conn().PgConn().PID())
+	if err := runner.Cmd.Process.Kill(); err != nil {
+		t.Fatal(err)
+	}
+	releaseProcessExit(t, runner, -1)
+	if !migrateRead[bool](t, db, `select not exists (select from pg_stat_activity where pid = $1
+		and datname = current_database() and $2::integer = any(pg_blocking_pids(pid)))
+		or pg_terminate_backend($1, 5000)`, fillPID, holder.Conn().PgConn().PID()) {
+		t.Fatal("the stopped migrate process still holds its uncommitted batch")
+	}
+	firstBatch()
+	migrateSQL(t, db, fmt.Sprintf(`
+		create function refuse_attempt_key_replay() returns trigger language plpgsql as $$
+		begin
+			raise exception 'resumed fill replayed a committed attempt key';
+		end $$;
+		create trigger refuse_attempt_key_replay before insert on workflow_task_attempt_keys
+			for each row when (new.id <= '%s') execute function refuse_attempt_key_replay()`, attemptKeyCutoverID(256)))
+
+	offEnv := maps.Clone(env)
+	offEnv["DISPATCH_MIGRATE_STEP"] = "off"
+	off := stepProcess(t, db, offEnv)
+	testwait.Eventually(t, "step-off to resume at the held attempt key batch", func() bool {
+		if off.listening() {
+			t.Fatalf("step-off listened before completing the attempt key fill:\n%s", off.Output)
+		}
+		select {
+		case <-off.Exited:
+			t.Fatalf("step-off exited before resuming the attempt key fill:\n%s", off.Output)
+		default:
+		}
+		return migrateRead[bool](t, db, `select exists (select from pg_stat_activity where datname = current_database()
+			and query like $1 and $2::integer = any(pg_blocking_pids(pid)))`, insert, holder.Conn().PgConn().PID())
+	})
+	firstBatch()
+	if got := readReadyz(t, off.url(""), 250*time.Millisecond); got.Err == nil || off.listening() {
+		t.Fatalf("step-off served before the attempt key fill committed: %+v\n%s", got, off.Output)
+	}
+	requireAttemptKeyListsStarting(t, on)
+	if err := holder.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	waitReadyz(t, off)
+	waitReadyz(t, on)
+	requireAttemptKeyListsReady(t, on)
+	requireAttemptKeyListsReady(t, off)
+}
+
+func attemptKeyCutoverID(n int) string {
+	return fmt.Sprintf("00000000-0000-4000-8000-%012d", n)
+}
+
+func seedAttemptKeyCutover(t *testing.T, db *store.Store) {
+	t.Helper()
+	migrateSQL(t, db, migrateProject)
+	const planID = "00000000-0000-4000-9000-000000000001"
+	ctx := testwait.Context(t)
+	if err := pgx.BeginFunc(ctx, db.Pool, func(tx pgx.Tx) error {
+		_, _, err := workflowstore.PutPlan(ctx, tx, workflowstore.PlanWrite{
+			ID: planID, Issue: "REL-1", Generation: new(int64(1)), Source: new(workflowstore.PlanSourceDefault),
+			Tasks: []workflowstore.PlanTask{{ID: "work", Role: "implementer"}},
+		}, model.Actor{Kind: "session", ID: "legacy-writer", Proven: true}, time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC))
+		return err
+	}); err != nil {
+		t.Fatalf("seed the attempt issue's plan: %v", err)
+	}
+	migrateSQL(t, db, `insert into workflow_task_slots (issue_key, task_key, task_id)
+		values ('REL-1', 'default/work', 'work') on conflict (issue_key, task_key) do nothing`)
+	migrateSQL(t, db, `
+		with copies as (
+			select n, ('00000000-0000-4000-8000-' || lpad(n::text, 12, '0'))::uuid as id
+			from generate_series(1, $2::int) n
+		), attempts as (
+			insert into workflow_task_attempts
+				(issue_key, id, task_key, task_id, team_run, team_project, plan_id, plan_version, task, started_at)
+			select 'REL-1', id, 'default/work', 'work', gen_random_uuid(), 'REL', $1, 0,
+			       '{"id":"work","role":"implementer","type":"implementer"}'::jsonb,
+			       '2026-01-02 UTC'::timestamptz + ($2::int - n) * interval '1 second'
+			from copies returning id
+		)
+		insert into workflow_run_launches (issue_key, run_id, launch, task, kind, place, start_no, session, binding_id)
+		select 'REL-1', a.id, 1, 'work', 'step', 1, c.n, 'worker-' || c.n, gen_random_uuid()
+		from attempts a join copies c on c.id = a.id`, planID, attemptKeyCutoverRows)
+	migrateSQL(t, db, `truncate workflow_task_attempt_keys, workflow_task_attempt_keys_fill;
+		insert into workflow_task_attempt_keys_fill default values`)
+}
+
+var attemptKeyListPaths = [...]string{
+	"/api/v2/issues?key=REL-1&include=steps",
+	"/api/v2/projects/REL/issues?key=REL-1&include=steps",
+}
+
+func requireAttemptKeyListsStarting(t *testing.T, p *dispatchProcess) {
+	t.Helper()
+	for _, path := range attemptKeyListPaths {
+		answer := p.send(t, http.MethodGet, path, "", asUser("operator@example.com"))
+		var body map[string]json.RawMessage
+		if err := json.Unmarshal(answer.body, &body); err != nil || answer.status != http.StatusServiceUnavailable ||
+			string(body["code"]) != `"NOT_READY"` || body["items"] != nil || body["steps"] != nil ||
+			body["step_count"] != nil || body["total"] != nil || body["limit"] != nil || body["offset"] != nil {
+			t.Fatalf("%s during attempt key fill = %s, want 503 NOT_READY without a page: %v", path, answer, err)
+		}
+	}
+}
+
+func requireAttemptKeyListsReady(t *testing.T, p *dispatchProcess) {
+	t.Helper()
+	login := asUser("operator@example.com")
+	dedicated := p.send(t, http.MethodGet, "/api/v2/issues/REL-1/steps?limit=200", "", login)
+	var steps struct {
+		Items []json.RawMessage `json:"items"`
+		Total int               `json:"total"`
+	}
+	if err := json.Unmarshal(dedicated.body, &steps); err != nil ||
+		dedicated.status != http.StatusOK || steps.Total != attemptKeyCutoverRows || len(steps.Items) != 200 {
+		t.Fatalf("dedicated steps after fill = %s, want 200 of %d records: %v", dedicated, attemptKeyCutoverRows, err)
+	}
+	for i, item := range steps.Items {
+		var step struct{ ID string }
+		want := attemptKeyCutoverID(attemptKeyCutoverRows - i)
+		if err := json.Unmarshal(item, &step); err != nil || step.ID != want {
+			t.Fatalf("dedicated step at %d = %s, want %s: %v", i, item, want, err)
+		}
+	}
+	for _, path := range attemptKeyListPaths {
+		answer := p.send(t, http.MethodGet, path, "", login)
+		var page struct {
+			Items []struct {
+				Key       string
+				Steps     []json.RawMessage
+				StepCount int `json:"step_count"`
+			}
+		}
+		if err := json.Unmarshal(answer.body, &page); err != nil || answer.status != http.StatusOK ||
+			len(page.Items) != 1 || page.Items[0].Key != "REL-1" || page.Items[0].StepCount != steps.Total ||
+			!slices.EqualFunc(page.Items[0].Steps, steps.Items, func(a, b json.RawMessage) bool { return string(a) == string(b) }) {
+			t.Fatalf("%s after fill = %s, want REL-1 with the dedicated ordered prefix and total %d: %v", path, answer, steps.Total, err)
+		}
+	}
+}
+
 func TestReadyzNamesEveryMissingPrerequisiteAtOnce(t *testing.T) {
 	t.Parallel()
 	db := storetest.Open(t)
@@ -251,7 +457,7 @@ func TestReadyzNamesEveryMissingPrerequisiteAtOnce(t *testing.T) {
 	releaseResult(t, env, 0, "", "migrate")
 	missing := []string{removeMiddleMigration(t, db)}
 	for _, pass := range releasePasses {
-		row := undoneReleasePass[pass.Name]
+		row := releasePassFixtureFor(t, pass.Name)
 		migrateSQL(t, db, row.change)
 		missing = append(missing, row.missing)
 	}

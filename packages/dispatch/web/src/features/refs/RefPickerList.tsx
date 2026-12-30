@@ -280,16 +280,28 @@ function sameRowsThrough(
   return true;
 }
 
+function showInList(option: HTMLElement): void {
+  const list = option.closest<HTMLElement>('[role="listbox"]');
+  if (list === null) return;
+  const at = option.getBoundingClientRect();
+  const top = list.getBoundingClientRect().top + list.clientTop;
+  const bottom = top + list.clientHeight;
+  if (at.top < top) list.scrollTop -= top - at.top;
+  else if (at.bottom > bottom) list.scrollTop += at.bottom - bottom;
+}
+
 export function RefPickerList({
   id,
   layoutAbove,
   onTake,
+  pageStill = false,
   picker,
   words = REF_PICKER_DEFAULT_WORDS,
 }: {
   id?: string;
   layoutAbove?: string;
   onTake: (insertion: RefPickerInsertion) => void;
+  pageStill?: boolean;
   picker: RefPicker;
   words?: RefPickerWords;
 }): ReactNode {
@@ -329,10 +341,10 @@ export function RefPickerList({
       rows: picker.rows,
       words,
     };
-    if (activeOption.current !== null) {
-      placeInView(activeOption.current, { block: "nearest" });
-    }
-  }, [picker.open, activeIndex, picker.rows, layoutAbove, words]);
+    if (activeOption.current === null) return;
+    if (pageStill) showInList(activeOption.current);
+    else placeInView(activeOption.current, { block: "nearest" });
+  }, [picker.open, activeIndex, picker.rows, layoutAbove, pageStill, words]);
   if (!picker.open) return null;
   const take = (id: string) => {
     const insertion = picker.take(id);

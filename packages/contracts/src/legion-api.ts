@@ -18,6 +18,7 @@ import {
 } from "./legion-roles";
 
 export {
+  LegionCancelTurnResponse,
   LegionClaimRequest,
   LegionCompactResponse,
   LegionFreshSessionResponse,

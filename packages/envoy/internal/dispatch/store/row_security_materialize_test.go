@@ -42,6 +42,7 @@ func TestContentRowSecurityMigrationMatchesRegistry(t *testing.T) {
 			}
 			return RowSecuritySessionTuplesDownSQL()
 		}},
+		{"20261230165500_node_changed_event_keys", RowSecurityNodeChangedSQL, RowSecurityNodeChangedDownSQL},
 	} {
 		for _, direction := range []string{"up", "down"} {
 			render := stage.up

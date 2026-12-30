@@ -70,6 +70,7 @@ type Options struct {
 	NoPluginInstall      func(c supervise.Claim) bool
 	Backend              func(role claim.Role) runtime.Backend
 	AgentRun             func(claim.Token, uint64) bool
+	AgentOrders          AgentOrders
 	Ready                func() bool
 	Stopping             context.Context
 	ProjectReleaseHolds  func() bool
@@ -163,6 +164,7 @@ type server struct {
 	noPluginInstall          func(c supervise.Claim) bool
 	backend                  func(role claim.Role) runtime.Backend
 	agentRun                 func(claim.Token, uint64) bool
+	agentOrders              AgentOrders
 	controllerMu             sync.Mutex
 	tokens                   appauth.Source
 	served                   func(ghrepo.Repository) bool
@@ -266,6 +268,7 @@ func newServer(opts Options) *server {
 		noPluginInstall:          opts.NoPluginInstall,
 		backend:                  opts.Backend,
 		agentRun:                 opts.AgentRun,
+		agentOrders:              opts.AgentOrders,
 		tokens:                   opts.Tokens,
 		served:                   served,
 		renames:                  opts.RepositoryRenames,
@@ -383,6 +386,7 @@ func (s *server) routes() []route {
 		{"POST /legion/v1/issues/pod-update", s.issuePodUpdate},
 		{"POST /legion/v1/claims/fresh-session", s.claimFreshSession},
 		{"POST /legion/v1/claims/compact", s.claimCompact},
+		{"POST " + cancelTurnPath, s.claimCancelTurn},
 		{"POST /legion/v1/agents/stop", s.stopAgent},
 		{"POST /legion/v1/agents/retry", s.retryAgent},
 		{"POST /legion/v1/agents/suspend", s.removedSuspensionRoute},

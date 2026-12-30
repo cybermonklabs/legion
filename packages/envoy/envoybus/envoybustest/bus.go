@@ -75,6 +75,7 @@ var (
 	ErrTooLarge                  = bus.ErrTooLarge
 	ErrUnacknowledged            = bus.ErrUnacknowledged
 	ErrUnavailable               = bus.ErrUnavailable
+	ErrUnreadableSubject         = bus.ErrUnreadableSubject
 	ErrWindowDeadline            = bus.ErrWindowDeadline
 )
 

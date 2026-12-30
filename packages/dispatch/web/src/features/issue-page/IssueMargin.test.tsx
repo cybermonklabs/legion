@@ -5596,6 +5596,7 @@ test("a close made elsewhere refuses the open blocked-by editor's Save and holds
     expect(box).toHaveAccessibleDescription(`${HELP_LINES.blocked_by} ${STATE_LINES.closed}`);
     await settleFocus();
     expect(document.activeElement, "the close moved the caret out of the box").toBe(box);
+    expect(box.tabIndex, "the close took the box out of the Tab order").toBe(0);
     await user.keyboard("9{Enter}");
     await user.click(save);
     expect(box, "a closed issue's box takes typing").toHaveValue("CORE-3");

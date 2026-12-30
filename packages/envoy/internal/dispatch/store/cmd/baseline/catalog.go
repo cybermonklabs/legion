@@ -65,8 +65,8 @@ func readCatalog(ctx context.Context, databaseURL string) (catalogFacts, error) 
 	}
 	rows, err = conn.Query(ctx, `select i.indrelid::regclass::text, i.indexrelid::regclass::text
 		from pg_index i join pg_class c on c.oid = i.indrelid join pg_namespace n on n.oid = c.relnamespace
-		where `+userSchema("n.nspname")+` and i.indrelid <> 'public.schema_migrations'::regclass
-		order by i.indrelid, i.indexrelid`)
+		where `+userSchema("n.nspname")+` and not (n.nspname = 'public' and c.relname = any($1))
+		order by i.indrelid, i.indexrelid`, runnerTables)
 	if err != nil {
 		return catalogFacts{}, fmt.Errorf("read the indexes' order: %w", err)
 	}

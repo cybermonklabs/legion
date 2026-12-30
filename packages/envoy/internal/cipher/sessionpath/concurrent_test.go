@@ -113,7 +113,7 @@ func TestTwoFirstConnectionsToldDifferentPathsStoreOne(t *testing.T) {
 			s := fixture(t)
 			if name == "lapsed" {
 				connect(t, s, "example-session", Legacy)
-				away(t, s, "example-session", "32 days")
+				away(t, s, "example-session", "34 days")
 			}
 			holder, err := s.Pool.Begin(t.Context())
 			if err != nil {
@@ -276,7 +276,7 @@ func TestAPathThatLapsesWhileItIsReadIsToldWithTheNumberBesideIt(t *testing.T) {
 				if err := conn.QueryRow(ctx, `select now() + interval '1 millisecond'`).Scan(&ends); err != nil {
 					return false, err
 				}
-				if _, err := s.Pool.Exec(ctx, `update session_paths set used_at = $1::timestamptz - interval '31 days' where session = $2`, ends, session); err != nil {
+				if _, err := s.Pool.Exec(ctx, `update session_paths set used_at = $1::timestamptz - interval '33 days' where session = $2`, ends, session); err != nil {
 					return false, err
 				}
 				_, err := conn.Exec(ctx, `select pg_sleep(0.002)`)
@@ -336,17 +336,17 @@ func TestALoginUnderWayBringsNoOlderLinkBack(t *testing.T) {
 		meanwhile func(t *testing.T, s Store, read *gate, login <-chan outcome, loginPID uint32, newLink ChangeRequest)
 	}{
 		"the-path-lapses-before-its-note": {"30 days", func(t *testing.T, s Store, read *gate, _ <-chan outcome, _ uint32, newLink ChangeRequest) {
-			away(t, s, session, "32 days")
+			away(t, s, session, "34 days")
 			refuseExactly(t, s, offered, newLink, RefusedNoPath)
 			read.open()
 		}},
-		"the-path-lapses-while-its-note-waits": {"30 days 23:59:56", func(t *testing.T, s Store, read *gate, login <-chan outcome, loginPID uint32, newLink ChangeRequest) {
+		"the-path-lapses-while-its-note-waits": {"32 days 23:59:56", func(t *testing.T, s Store, read *gate, login <-chan outcome, loginPID uint32, newLink ChangeRequest) {
 			changing, locked, changePID := startChange(t, s, offered, newLink, afterItsTime)
 			testwait.Receive(t, "the change to take its time", locked.entered)
 			read.open()
 			waitsBehind(t, s, "the login's note", login, loginPID, changePID)
 			lapsed := func() (is, holds bool) {
-				scan(t, s, &is, `select used_at <= clock_timestamp() - interval '31 days' from session_paths where session = $1`, session)
+				scan(t, s, &is, `select used_at <= clock_timestamp() - interval '33 days' from session_paths where session = $1`, session)
 				return is, is
 			}
 			if before, _ := lapsed(); before {
@@ -399,7 +399,7 @@ func TestAReadWaitsForALoginThatRenewsThePath(t *testing.T) {
 	const session = "example-session"
 	s := fixture(t)
 	link := connect(t, s, session, Legacy).Link
-	away(t, s, session, "32 days")
+	away(t, s, session, "34 days")
 	login, err := s.Pool.Begin(t.Context())
 	if err != nil {
 		t.Fatal(err)
@@ -498,7 +498,7 @@ func TestTheChangedSessionsWaitNoLongerThanTheirLimit(t *testing.T) {
 func TestTheSweepLeavesAPathThatWasUsedWhileItWaited(t *testing.T) {
 	s := fixture(t)
 	connect(t, s, "example-session", Legacy)
-	away(t, s, "example-session", "32 days")
+	away(t, s, "example-session", "34 days")
 	using, err := s.Pool.Begin(t.Context())
 	if err != nil {
 		t.Fatal(err)

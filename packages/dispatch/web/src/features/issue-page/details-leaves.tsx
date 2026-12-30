@@ -175,8 +175,6 @@ export function PropertySection({
   );
 }
 
-export const SMALL_GLYPH = "⊘";
-
 export const STATUS_ROW_GLYPH = <StatusGlyph decorative status="in_progress" testId={false} />;
 
 export function Row({
@@ -207,14 +205,7 @@ export function Row({
     >
       {label === undefined ? null : (
         <div className={`flex min-w-0 items-start gap-[7px] ${pageQuietText}`}>
-          <span
-            aria-hidden="true"
-            className={
-              glyph === SMALL_GLYPH
-                ? "flex h-5 w-4 shrink-0 items-center justify-center text-xs"
-                : "w-4 shrink-0 text-center"
-            }
-          >
+          <span aria-hidden="true" className="w-4 shrink-0 text-center">
             {glyph}
           </span>
           <span className="min-w-0" {...pageChrome}>

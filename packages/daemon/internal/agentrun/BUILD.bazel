@@ -3,6 +3,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "agentrun",
     srcs = [
+        "controller.go",
         "edges.go",
         "order.go",
         "prompts.go",
@@ -29,6 +30,7 @@ go_test(
     size = "small",
     srcs = [
         "cancel_test.go",
+        "controller_test.go",
         "conversation_test.go",
         "ended_test.go",
         "export_test.go",
