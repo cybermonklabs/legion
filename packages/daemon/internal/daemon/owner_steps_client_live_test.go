@@ -135,6 +135,16 @@ func TestOwnerStepsClientLive(t *testing.T) {
 		if !state.OK || json.Unmarshal(state.Answer, &read) != nil || len(read.Issue) == 0 || string(read.Issue) == "null" {
 			t.Fatalf("the implementer's state read through the current client %s, want the issue %s", state, planned)
 		}
+		var named struct {
+			Workers map[string]struct {
+				Claim struct {
+					Session string `json:"session"`
+				} `json:"claim"`
+			} `json:"workers"`
+		}
+		if err := json.Unmarshal(read.Issue, &named); err != nil || named.Workers["implementer"].Claim.Session != implementer.worker.session {
+			t.Fatalf("the implementer's state read names the implementer session %+v (%v), want %s", named.Workers, err, implementer.worker.session)
+		}
 		l.note("after registration, Dispatch launched a's attempt %s (launch %d) to the implementer's own session %s in claim %s, holds t unstarted, and the implementer's own state read through the current client answered %s",
 			implementer.start.Run, implementer.start.Launch, implementer.worker.session, implementer.worker.token, state)
 	})
@@ -226,8 +236,8 @@ func TestOwnerStepsClientLive(t *testing.T) {
 		}
 		absent := l.client(l.worker(claim.RoleArchitect), "register_plan", map[string]any{"issue": cancelled, "artifactId": cancelledPlan, "version": 2,
 			"cancellations": []map[string]string{{"task": "zz", "reason": clientCancelReason}}}, clientCall{})
-		if absent.OK {
-			t.Fatalf("control: version 2 that drops t and cancels the absent task zz was taken: %s", absent)
+		if err := planRefused(absent, "cancellations name task zz"); err != nil {
+			t.Fatalf("control: version 2 that drops t and cancels the absent task zz: %v", err)
 		}
 		view := readTypedPlan(t, l.reads, cancelled)
 		if slot := typedPlanSlot(t, view, "t"); slot.Cancelled || view.Plan == nil || view.Plan.Version == nil || *view.Plan.Version != 1 {
@@ -284,15 +294,15 @@ func TestOwnerStepsClientLive(t *testing.T) {
 	})
 	l.check("control-client-stale-plan-read", func() {
 		stale := l.client(l.worker(claim.RoleArchitect), "register_plan", map[string]any{"issue": cancelled, "artifactId": cancelledPlan, "version": 1}, clientCall{})
-		if stale.OK {
-			t.Fatalf("register_plan of version 1 after version 2 was taken: %s", stale)
+		if err := planRefused(stale, staleVersionReason); err != nil {
+			t.Fatalf("register_plan of version 1 after version 2: %v", err)
 		}
 		view := readTypedPlan(t, l.reads, cancelled)
 		if view.Plan == nil || view.Plan.Version == nil || *view.Plan.Version != 2 || !typedPlanSlot(t, view, "t").Cancelled {
 			t.Fatalf("the stale registration changed the plan of %s: %+v", cancelled, view.Plan)
 		}
-		if err := planTaken(cancellation, 2, "a"); err != nil {
-			t.Fatalf("control: the check of version 2 fails on the cancellation that was taken: %v", err)
+		if planRefused(cancellation, staleVersionReason) == nil {
+			t.Fatalf("control: the stale-read check passed on the version 2 registration that Dispatch took: %s", cancellation)
 		}
 		l.note("after registration of version 2, register_plan of the stale version 1 %s; Dispatch keeps version 2 with t cancelled", stale)
 	})
@@ -423,10 +433,11 @@ func (l *ownerStepsClientLive) take(id string, role claim.Role, revision string)
 					}
 				}
 				if launch == nil || launch.Retired || launch.Session != c.session || launch.ReportWriteRoute != report.DurableWriteRoute ||
-					launch.Placement == nil || !strings.EqualFold(launch.Placement.Repository, liveRepo) ||
+					launch.Placement == nil || launch.Placement.Workspace != "issue" || launch.Placement.PlaceKey != l.key ||
+					!strings.EqualFold(launch.Placement.Repository, liveRepo) ||
 					launch.Placement.Revision != revision || launch.Placement.PullRequest != 0 {
-					t.Fatalf("Dispatch's launch %d of %s is not the worker's own at %s %q: %+v, worker session %s",
-						identity.Launch, id, liveRepo, revision, launch, c.session)
+					t.Fatalf("Dispatch's launch %d of %s is not the worker's own in the issue workspace of %s at %s %q: %+v, worker session %s",
+						identity.Launch, id, l.key, liveRepo, revision, launch, c.session)
 				}
 				saved, found, err := l.st.LatestTaskLaunch(t.Context(), l.key, slot.Key, identity.Run)
 				if err != nil || !found || saved.Launch != identity.Launch || saved.BindingID != identity.BindingID ||
@@ -518,11 +529,22 @@ func (l *ownerStepsClientLive) hostChecks(host, issue string) {
 			t.Fatalf("the %s tool's retries of %s made receipts %s and %s, and Dispatch holds %+v; want the first receipt %s and its report alone",
 				host, issue, again.ID, other.ID, attempt.Report, first.ID)
 		}
-		if attempt.Report.Facts.Body == changed {
-			t.Fatalf("control: the check of the report passed on the changed report")
+		// Those two retries are answered from the plugin's own report store. From an empty store the
+		// changed report reaches Dispatch, which holds the first report and refuses a second one.
+		input := l.completion(worker, "implemented", "", changed)
+		input["op"] = "handoff_complete"
+		fresh := l.client(worker.worker, "tool", map[string]any{"host": host, "input": input},
+			clientCall{state: filepath.Join(l.home, host+"-empty-report-store")})
+		const held = "the run already holds a report that has not been returned"
+		if fresh.OK || !strings.Contains(fresh.Message, held) {
+			t.Fatalf("the %s tool's changed report from an empty report store %s, want Dispatch's refusal %q", host, fresh, held)
+		}
+		attempt = attestationAttempt(t, readTypedPlan(t, l.reads, issue), worker.start.Run)
+		if attempt.Report.ID != first.ID || attempt.Report.Facts.Body != body || attempt.Report.Facts.Body == changed {
+			t.Fatalf("after the refused report Dispatch holds %+v; want the first receipt %s and its report alone", attempt.Report, first.ID)
 		}
 		worker.worker.endTurn()
-		l.note("control: the %s tool's same completion again and with another report each answered the first receipt %s; Dispatch holds the one report the first call wrote", host, first.ID)
+		l.note("control: the %s tool's same completion again and with another report each answered the first receipt %s from the plugin's report store; from an empty store the changed report %s; Dispatch holds the one report the first call wrote", host, first.ID, fresh)
 	})
 }
 
@@ -599,7 +621,7 @@ func (l *ownerStepsClientLive) olderReads(older string) {
 	if k := l.cfg.Runtime.Kubernetes; k != nil && k.Plugins != nil {
 		t.Fatalf("the rig names plugin versions %+v; this check reads the registration of a daemon that names none", *k.Plugins)
 	}
-	before := l.noPluginSourceLines(architect.token, l.oldContract)
+	before, _ := l.noPluginSourceLines(architect.token, l.oldContract)
 	registered := l.older(architect, "register", map[string]any{"bootToken": architect.bootToken, "sessionId": architect.session,
 		"ompSessionFile": "/sessions/" + architect.session + ".jsonl", "agentId": architect.session, "pluginContract": l.oldContract}, nil)
 	var answer struct {
@@ -609,26 +631,26 @@ func (l *ownerStepsClientLive) olderReads(older string) {
 	if !registered.OK || json.Unmarshal(registered.Answer, &answer) != nil || answer.Role != claim.RoleArchitect {
 		t.Fatalf("the contract %d client's own registration %s, want the architect's registration kept by a daemon that knows no plugin versions", l.oldContract, registered)
 	}
-	var logged int
+	var logged, all int
 	testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, "the daemon's log of the registration on another contract", func() bool {
-		logged = l.noPluginSourceLines(architect.token, l.oldContract)
+		logged, all = l.noPluginSourceLines(architect.token, l.oldContract)
 		return logged > before
 	})
 	if got := l.d.claim(architect.token).PluginContract; got != l.oldContract {
 		t.Fatalf("after the contract %d registration the architect's claim records contract %d; want it kept at %d, since the daemon relaunches nothing", l.oldContract, got, l.oldContract)
 	}
-	if other := l.noPluginSourceLines(architect.token, l.oldContract+1); other != 0 {
-		t.Fatalf("control: the log search for contract %d found %d lines; it must tell contracts apart", l.oldContract+1, other)
+	if all != logged {
+		t.Fatalf("control: %d no-plugin-source lines in all, %d of them for %s at contract %d; want no line for another claim or contract", all, logged, architect.token, l.oldContract)
 	}
-	l.note("contract %d client, run by its own driver from %s: state() as it makes it %s; state() %s; methods %v; register() at its own contract %s, and the daemon, which names no plugin versions, logged %q for claim %s at contract %d against %d (%d lines, %d before the call; control: none for contract %d)",
+	l.note("contract %d client, run by its own driver from %s: state() as it makes it %s; state() %s; methods %v; register() at its own contract %s, and the daemon, which names no plugin versions, logged %q for claim %s at contract %d against %d (%d lines, %d before the call; control: %d such lines in all, so none for any other claim or contract)",
 		l.oldContract, l.oldTree, bare, state, state.Methods, registered, supervise.NoPluginSourceMessage, architect.token, l.oldContract, api.DaemonAPIVersion(),
-		logged, before, l.oldContract+1)
+		logged, before, all)
 }
 
-// noPluginSourceLines counts the daemon's log lines that say it cannot relaunch the claim's process
-// from plugin contract `contract` onto this daemon's contract.
-func (l *ownerStepsClientLive) noPluginSourceLines(token claim.Token, contract int) int {
-	count := 0
+// noPluginSourceLines reads one snapshot of the daemon's log and counts the lines that say the
+// daemon cannot relaunch a process onto its own contract: `mine` counts those for the claim at
+// plugin contract `contract`, and `all` counts them whatever their claim and contracts.
+func (l *ownerStepsClientLive) noPluginSourceLines(token claim.Token, contract int) (mine, all int) {
 	scanner := bufio.NewScanner(strings.NewReader(l.logs.String()))
 	scanner.Buffer(make([]byte, 0, 64*1024), 16*1024*1024)
 	for scanner.Scan() {
@@ -638,15 +660,18 @@ func (l *ownerStepsClientLive) noPluginSourceLines(token claim.Token, contract i
 			Contract int    `json:"pluginContract"`
 			Daemon   int    `json:"daemonApiVersion"`
 		}
-		if json.Unmarshal(scanner.Bytes(), &line) == nil && line.Msg == supervise.NoPluginSourceMessage &&
-			line.Claim == string(token) && line.Contract == contract && line.Daemon == api.DaemonAPIVersion() {
-			count++
+		if json.Unmarshal(scanner.Bytes(), &line) != nil || line.Msg != supervise.NoPluginSourceMessage {
+			continue
+		}
+		all++
+		if line.Claim == string(token) && line.Contract == contract && line.Daemon == api.DaemonAPIVersion() {
+			mine++
 		}
 	}
 	if err := scanner.Err(); err != nil {
 		l.t.Fatalf("read the daemon's log: %v", err)
 	}
-	return count
+	return mine, all
 }
 
 func (l *ownerStepsClientLive) run(dir, name string, args ...string) string {
@@ -800,6 +825,22 @@ func planTaken(outcome clientOutcome, version int, tasks ...string) error {
 func refused(outcome clientOutcome, status int, code string) error {
 	if outcome.OK || outcome.Error != "LegionDaemonApiError" || outcome.Status != status || outcome.Code != code {
 		return fmt.Errorf("the client %s, want LegionDaemonApiError %d %s", outcome, status, code)
+	}
+	return nil
+}
+
+// staleVersionReason is the daemon's reason for refusing a registration of a plan version that
+// Dispatch has not selected (packages/daemon/internal/api/task_plan.go).
+const staleVersionReason = "Dispatch selected another document version."
+
+// planRefused reports whether the client's register_plan was refused with 409 PLAN_REFUSED for
+// the given reason.
+func planRefused(outcome clientOutcome, reason string) error {
+	if err := refused(outcome, http.StatusConflict, "PLAN_REFUSED"); err != nil {
+		return err
+	}
+	if !strings.Contains(outcome.Message, reason) {
+		return fmt.Errorf("the client %s, want the refusal to say %q", outcome, reason)
 	}
 	return nil
 }

@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
@@ -356,21 +357,19 @@ func (l *taskCopiesLive) prepare(id string, worker composedWorker, baseID string
 		l.t.Fatalf("task %s started at %s, want %s", id, got, base)
 	}
 	step := taskStep{task: id, branch: branch, dir: dir}
+	var inputs []taskInput
 	for _, input := range mergeIDs {
 		head := observed[view.slot(l.t, input).Key]
 		if head == "" {
 			l.nothingRead("task %s was told no revision to merge for %s", id, input)
 		}
-		step.text += fmt.Sprintf(" %s at `%s`.", input, head)
-	}
-	if step.text != "" {
-		step.text = " Input revisions:" + step.text
+		inputs = append(inputs, taskInput{id: input, head: head})
 	}
 	if l.conflicting && l.control == "no-repair" && id == "d" {
-		step.text = ""
+		inputs = nil
 	}
 	l.inPod(dir, "fetch", "--quiet", "origin")
-	l.mergeTaskInputs(step)
+	l.mergeInputs(step, inputs)
 	l.preparedHeads[id] = l.inPod(dir, "rev-parse", "HEAD")
 	l.steps[id] = step
 	return step
@@ -548,6 +547,10 @@ func (l *taskCopiesLive) implementerGone(w composedWorker) {
 	l.receiveRecovery(w, replacement)
 }
 
+// receiveRecovery serves D's replacement process. D's process ended in its task's turn, so the
+// daemon takes the task back from that turn and sends it again to the replacement, under D's next
+// Dispatch launch of the same attempt; no separate recovery notice is owed. That second launch is
+// what the control makes one-pod count.
 func (l *taskCopiesLive) receiveRecovery(previous composedWorker, replacement composedLaunch) {
 	l.t.Helper()
 	r := l.fixture.home
@@ -556,11 +559,21 @@ func (l *taskCopiesLive) receiveRecovery(previous composedWorker, replacement co
 	address, st := boot.address, boot.store
 	boot.mu.Unlock()
 	ctx := l.t.Context()
-	bound, found, err := st.LatestTaskLaunch(ctx, l.key, previous.start.Task, previous.start.Attempt)
-	if err != nil || !found || bound.Launch != previous.start.Launch+1 || bound.RecoveryNotice == "" {
-		l.t.Fatalf("D has no exact replacement binding with a recovery notice: %+v (%v)", bound, err)
-	}
 	spec := replacement.spec
+	read := func() store.SavedTaskLaunch {
+		saved, found, err := st.LatestTaskLaunch(ctx, l.key, previous.start.Task, previous.start.Attempt)
+		if err != nil || !found {
+			l.t.Fatalf("D's launches of attempt %s cannot be read: found %t (%v)", previous.start.Attempt, found, err)
+		}
+		return saved
+	}
+	bound := testwait.Until(l.t, "D's next launch bound to its replacement process", func() (store.SavedTaskLaunch, bool) {
+		saved := read()
+		return saved, saved.Launch == previous.start.Launch+1 && saved.ProcessGeneration == spec.Generation
+	})
+	if bound.Claim != spec.Claim || bound.Session != "" || bound.RecoveryNotice != "" {
+		l.t.Fatalf("D's replacement launch is not an unregistered launch of its claim that owes its task again: %+v", bound)
+	}
 	stream := dialShim(l.t, address, spec.BootToken)
 	l.t.Cleanup(stream.end)
 	status, body := r.d.request(http.MethodPost, "/legion/v1/claims/register", claim.RegisterRequest{
@@ -585,16 +598,28 @@ func (l *taskCopiesLive) receiveRecovery(previous composedWorker, replacement co
 		case shimwire.GetState:
 			stream.answerState(frame.ID, false)
 		case shimwire.Prompt:
-			if frame.DeliveryID != bound.RecoveryNotice || frame.TaskLaunch != nil || frame.Message == "" {
-				l.t.Fatalf("D's replacement did not receive its recorded recovery notice %s: %+v", bound.RecoveryNotice, frame)
+			if frame.TaskLaunch == nil || *frame.TaskLaunch != bound.TaskLaunch || frame.DeliveryID == "" || frame.Message == "" {
+				l.t.Fatalf("D's replacement was not sent its task again under launch %+v: %+v", bound.TaskLaunch, frame)
+			}
+			status, body := r.d.request(http.MethodPost, "/legion/v1/claims/task", claim.TaskDeliveryRequest{
+				BootCaller: claim.BootCaller{BootToken: spec.BootToken}, Generation: spec.Generation,
+				DeliveryID: frame.DeliveryID, TaskLaunch: *frame.TaskLaunch,
+			}, false)
+			var taken api.ClaimTaskResponse
+			if status != http.StatusOK || json.Unmarshal(body, &taken) != nil || taken.DeliveryID != frame.DeliveryID {
+				l.t.Fatalf("D's replacement could not take its task delivery %s: HTTP %d %s", frame.DeliveryID, status, body)
 			}
 			stream.send(shimwire.Response{ID: frame.ID, Command: shimwire.TypePrompt, Success: true})
 			stream.send(shimwire.AgentStart{DeliveryID: frame.DeliveryID})
-			testwait.WithinPolling(l.t, 10*time.Second, testwait.Poll, "D's recovery turn in its original session", func() bool {
+			testwait.WithinPolling(l.t, 10*time.Second, testwait.Poll, "D's task turn in its original session", func() bool {
 				c := r.d.claim(spec.Claim)
 				return c.Generation == spec.Generation && c.Session == previous.start.Session && c.InTurn
 			})
-			l.note("D's session %s received its recovery turn in generation %d after generation %d ended", previous.start.Session, spec.Generation, previous.start.Generation)
+			if resumed := read(); resumed.Launch != bound.Launch || resumed.Session != previous.start.Session {
+				l.t.Fatalf("D's launch %d does not record its resumed session %s: %+v", bound.Launch, previous.start.Session, resumed)
+			}
+			l.note("D's session %s was sent its task again (delivery %s, first delivery %s) under launch %d in generation %d after generation %d ended in the task's turn",
+				previous.start.Session, frame.DeliveryID, previous.start.Delivery, bound.Launch, spec.Generation, previous.start.Generation)
 			return
 		}
 	}
