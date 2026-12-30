@@ -104,6 +104,17 @@ def is_guide(path, package):
                                        (package == 'scripts' and path.startswith('scripts/e2e/docs/')))))
 
 
+def is_design_source(path, package):
+    if not ((package == 'packages/dispatch' and path.startswith('packages/dispatch/web/src/')) or
+            (package == 'packages/proof-editor' and path.startswith('packages/proof-editor/src/'))):
+        return False
+    if {'__tests__', '__fixtures__', 'fixtures', 'tests'}.intersection(PurePosixPath(path).parts):
+        return False
+    stem, _, extension = path.rpartition('.')
+    return extension == 'css' or (extension in ('cjs', 'cts', 'js', 'jsx', 'mjs', 'mts', 'ts', 'tsx') and
+                                  not stem.endswith(('.test', '.spec', '.e2e')))
+
+
 def changed_inputs(base, head):
     if not all(re.fullmatch('[0-9a-f]{40}', revision) for revision in (base, head)):
         sys.exit('Expected two full commit hashes')
@@ -126,6 +137,10 @@ def changed_inputs(base, head):
         parents = [parent.as_posix() if parent.parts else '' for parent in PurePosixPath(path).parents]
         boundary = PurePosixPath(path).name in ('BUILD', 'BUILD.bazel')
         build_changed |= boundary
+        if (path in ('biome.design.jsonc', '.gitignore', 'bun.lock', 'scripts/package.json',
+                     'scripts/check-biome-design.sh', 'MODULE.bazel') or
+                (parents[0] == 'scripts/biome-design' and path.endswith('.grit'))):
+            script_tests.add('check_biome_design_test')
         for tree in ([after] if status == 'A' and not boundary else [before, after]):
             package = next((parent for parent in parents if parent in tree), None)
             if package is None or tree[package] not in ('100644', '100755'):
@@ -135,8 +150,7 @@ def changed_inputs(base, head):
             packages.add(package)
             if is_guide(path, package):
                 script_tests.add('bun_test_semantic_line_breaks_guides')
-            if ((package == 'packages/dispatch' and path.startswith('packages/dispatch/web/src/')) or
-                    (package == 'packages/proof-editor' and path.startswith('packages/proof-editor/src/'))):
+            if tree is after and path in paths and is_design_source(path, package):
                 script_tests.add('check_biome_design')
             if (path == 'packages/daemon/internal/daemon/dispatch_broker_live_test.go' or
                     (package == parents[0] == 'packages/daemon/internal/dispatch' and

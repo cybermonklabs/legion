@@ -51,8 +51,10 @@ bun_script_test(
     data = [
         "check-biome-design.sh",
         "check-biome-design.test.sh",
+        "//:.gitignore",
+        "//:biome.design.jsonc",
         "//bazel/sh:test-lib.sh",
-    ],
+    ] + glob(["biome-design/*.grit"]),
     directory = "",
     tools = [
         "git",
