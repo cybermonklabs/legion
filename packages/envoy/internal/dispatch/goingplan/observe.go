@@ -214,6 +214,40 @@ func (shown *Observation) FilterRelationships(ctx context.Context, visible func(
 	return nil
 }
 
+// WithholdAdvances empties the priorities that an issue was read with. The ones that a change asks for carry no revision
+// and stay.
+func (shown *Observation) WithholdAdvances() error {
+	if !slices.Contains(shown.Fields, "advances") {
+		return nil
+	}
+	for _, value := range []*json.RawMessage{&shown.Before, &shown.After} {
+		var body map[string]json.RawMessage
+		if err := json.Unmarshal(*value, &body); err != nil {
+			return err
+		}
+		raw, held := body["advances"]
+		if !held {
+			continue
+		}
+		var read struct {
+			IDs      []string `json:"ids"`
+			Revision *int64   `json:"revision"`
+		}
+		if err := json.Unmarshal(raw, &read); err != nil {
+			return err
+		}
+		if read.Revision == nil || len(read.IDs) == 0 && *read.Revision == 0 {
+			continue
+		}
+		body["advances"] = json.RawMessage(`{"ids":[],"revision":0}`)
+		var err error
+		if *value, err = json.Marshal(body); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func observeResponse(lookups Lookups, row Row, class goingtools.WriteClass, args arguments, answer *Response) (Observation, error) {
 	shown := row.Observation
 	if shown.Item == "" {

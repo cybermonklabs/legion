@@ -352,8 +352,14 @@ func (b *PlanBackend) ReleaseRow(ctx context.Context, row *goingplan.Row) error 
 		}
 		return err
 	}
-	return row.FilterRelationships(ctx, b.VisibleIssues)
+	if err := row.FilterRelationships(ctx, b.VisibleIssues); err != nil || b.ReadsPriorities() {
+		return err
+	}
+	return row.WithholdAdvances()
 }
+
+// ReadsPriorities reports whether the plan's person reads the priorities of an issue.
+func (b *PlanBackend) ReadsPriorities() bool { return b.viewer.Open }
 
 func (b *PlanBackend) StatusSteps(ctx context.Context, opts goingplan.StatusOptions) ([]goingplan.StatusStep, error) {
 	issue, err := b.IssueForAPI(ctx, opts.Issue)
@@ -466,10 +472,10 @@ var goingPlanIssueRow = issueRowCTEsStart + `select $1::text as key),
 		` + IssueAdvancesTerms + `,
 		` + IssueComponentsTerms + issueRowCTEsEnd + issueRowLiveColumns + issueProgressColumnsUnread +
 	issueRowColumnsAfterProgress + `, ` + IssueRowLinksColumn + issueRowFrom + issueRowJoins +
-	`i.key = $1 and ` + access.IssueProjectClause("i.key", "$2") + "\n\t"
+	`i.key = $1 and ` + access.IssueProjectClause("$1::text", "$2") + "\n\t"
 
 var goingPlanIssueRowVisible = issueRowCTEsStart + issueRowSelectWithInheritance(`select $1::text as key`, `, `+IssueRowLinksColumn,
-	`i.key = $1 and `+access.IssueProjectClause("i.key", "$2"), IssueComponentsTerms, ``, false)
+	`i.key = $1 and `+access.IssueProjectClause("$1::text", "$2"), IssueComponentsTerms, ``, false)
 
 func (b *PlanBackend) IssueForAPI(ctx context.Context, ref string) (model.Issue, error) {
 	if issue, ok := b.issues[ref]; ok {
@@ -504,6 +510,7 @@ func (b *PlanBackend) IssueForAPI(ctx context.Context, ref string) (model.Issue,
 		if err := json.Unmarshal(links, &next.ExternalLinks); err != nil {
 			return model.Issue{}, err
 		}
+		WithholdPriorities(WithHeldViewer(ctx, b.viewer), &next.Advances, &next.AdvancesRevision)
 		issue = next
 	}
 	if issue.Key == "" {

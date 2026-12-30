@@ -74,6 +74,11 @@ func (s *Server) writeIssueListPageV2(w http.ResponseWriter, r *http.Request, pa
 	if link != "" {
 		w.Header().Add("Link", link)
 	}
+	if CopiesContent(r.Context()) {
+		for index := range page.Items {
+			CollectIssueSummary(r.Context(), &page.Items[index].IssueSummary)
+		}
+	}
 	if reader := s.ReadDisplayTrees(r.Context(), texttrees.Wanted(r)); reader != nil {
 		for index := range page.Items {
 			ComponentsReasonOf(reader, &page.Items[index].IssueSummary)
@@ -121,9 +126,14 @@ func addListedIssueFields(ctx context.Context, tx pgx.Tx, items []issueListItemV
 	if err != nil {
 		return fmt.Errorf("read the steps of the listed issues: %w", err)
 	}
+	tasks := make([]model.StepTask, len(items))
 	for index := range items {
 		first := read[items[index].Key]
 		items[index].Steps, items[index].StepCount = &first.records, &first.runs
+		tasks[index].Steps = first.records
+	}
+	if err := HideStepIdentities(ctx, tx, tasks); err != nil {
+		return err
 	}
 	if billingOwner {
 		return readIssueBillingOwners(ctx, tx, items)
@@ -168,11 +178,12 @@ func (r *issueListRowV2) targets(leading ...any) []any {
 	return append(r.IssueSummaryRow.Targets(leading...), &r.unmet, &r.lastEventID)
 }
 
-func (r *issueListRowV2) resolve(actors ActorDecodeCache) (issueListItemV2, error) {
+func (r *issueListRowV2) resolve(ctx context.Context, actors ActorDecodeCache) (issueListItemV2, error) {
 	summary, err := r.ResolveWith(actors)
 	if err != nil {
 		return issueListItemV2{}, err
 	}
+	WithholdPriorities(ctx, &summary.Advances, &summary.AdvancesRevision)
 	return issueListItemV2{IssueSummary: summary, IssueEligibility: SummaryEligibility(r.unmet), LastEventID: r.lastEventID}, nil
 }
 
@@ -1378,7 +1389,7 @@ func scanIssueSummariesV2(ctx context.Context, q Queryer, listQuery string, argu
 		if err := rows.Scan(targets...); err != nil {
 			return nil, err
 		}
-		issue, err := row.resolve(actors)
+		issue, err := row.resolve(ctx, actors)
 		if err != nil {
 			return nil, err
 		}
@@ -1403,7 +1414,7 @@ func scanIssuePageV2(ctx context.Context, q Queryer, listQuery string, arguments
 		if err := rows.Scan(targets...); err != nil {
 			return nil, 0, err
 		}
-		issue, err := row.resolve(actors)
+		issue, err := row.resolve(ctx, actors)
 		if err != nil {
 			return nil, 0, err
 		}

@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  For a reader from whom a project is hidden, `GET /priorities` of v1 and v2 counts the issues that the reader may see, in the work under each priority, its newest event and both faults. An asked `project` that is hidden counts nothing. An issue takes its priority from an issue above it also where that one is hidden, and `priority_from` is then null.
+  A restricted member reads no strategic priority, also while every project is public. In every answer, repeated answer and event about an issue, `advances` is empty and `advances_revision` is 0 for them, and `advances=` on the issue lists answers them as if no issue stood under a priority. A write of theirs that names `advances` is compared with no revision, and it leaves the priorities that they do not read as they are. The plan of a command run shows them no priority either, and its undo leaves the priorities as they are.
+  `GET /priorities` and `GET /api/v1/priorities/{id}/history` with its v2 form `GET /api/v2/priorities/{id}/acts` answer a restricted member by the same rule, in place of 403 `RESTRICTED_MEMBER`. The priority writes answer them 403 `RESTRICTED_MEMBER` with a new text.
+  A refused claim, a refused step or plan write and a streamed issue list name only the agents and issues that the reader may see. The tag of an issue's references follows what the reader may see of them.
+time: 2026-12-28T23:20:00Z
+custom:
+  Issue: INFRA-10020

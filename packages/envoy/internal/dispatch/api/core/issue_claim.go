@@ -17,7 +17,11 @@ import (
 )
 
 func ClaimHolder(actor model.Actor, liveTitle string) string {
-	if actor.Kind != "session" {
+	switch actor.Kind {
+	case "session":
+	case "system":
+		return "another session"
+	default:
 		return actor.Kind + " " + actor.ID
 	}
 	title := strings.TrimSpace(liveTitle)
@@ -45,7 +49,12 @@ func (c *claimConflict) Error() string {
 	if c.forcible {
 		alternative = "or a human can force the claim"
 	}
-	if c.claim.Actor.Kind != "session" {
+	switch c.claim.Actor.Kind {
+	case "session":
+	case "system":
+		return fmt.Sprintf("%s claimed this issue at %s; it has to release the claim, %s",
+			ClaimHolder(c.claim.Actor, ""), at, alternative)
+	default:
 		return fmt.Sprintf("%s claimed this issue at %s; ask %s to release it, %s",
 			ClaimHolder(c.claim.Actor, ""), at, c.claim.Actor.ID, alternative)
 	}
@@ -69,6 +78,28 @@ func (c *claimConflict) Error() string {
 	)
 }
 
+func (s *Server) namedClaimConflict(ctx context.Context, conflict claimConflict) (claimConflict, error) {
+	var err error
+	if conflict.claim.Actor, err = s.NamedActor(ctx, conflict.claim.Actor); err != nil {
+		return claimConflict{}, err
+	}
+	if conflict.claim.Actor.Kind != "session" || conflict.liveTitle == "" {
+		return conflict, nil
+	}
+	session := conflict.claim.Actor.ID
+	titles, err := s.VisibleSessionTitles(ctx, []string{session})
+	if err != nil {
+		return claimConflict{}, err
+	}
+	if title, decided := titles[session]; decided {
+		conflict.liveTitle = title
+	}
+	if conflict.liveTitle != "" {
+		NoteRefusalItem(ctx, RefusalItem{Table: "session_titles", ID: session})
+	}
+	return conflict, nil
+}
+
 type IssueClaimedError struct {
 	Claim *model.IssueClaim `json:"claim"`
 	Code  string            `json:"code"`
@@ -84,8 +115,12 @@ var ErrHolderUnjudged = errors.New("claim holder was not covered by the liveness
 
 func (s *Server) FetchHolderLiveness(ctx context.Context, holder model.IssueClaim) (holderLiveness, error) {
 	if s.Deps.Envoy == nil {
+		named, err := s.NamedActor(ctx, holder.Actor)
+		if err != nil {
+			return holderLiveness{}, err
+		}
 		return holderLiveness{}, Errorf(apicode.EnvoyUnavailable,
-			"ENVOY_URL is not configured, so Dispatch cannot tell whether %s is still working", ClaimHolder(holder.Actor, ""))
+			"ENVOY_URL is not configured, so Dispatch cannot tell whether %s is still working", ClaimHolder(named, ""))
 	}
 	session, err := s.Deps.Envoy.Session(ctx, holder.Actor.ID)
 	if errors.Is(err, envoy.ErrNotFound) {
@@ -93,6 +128,14 @@ func (s *Server) FetchHolderLiveness(ctx context.Context, holder model.IssueClai
 	}
 	if err != nil {
 		if errors.Is(err, envoy.ErrUnavailable) {
+			named, failed := s.NamedActor(ctx, holder.Actor)
+			if failed != nil {
+				return holderLiveness{}, failed
+			}
+			if !named.SameAs(holder.Actor) {
+				return holderLiveness{}, Errorf(apicode.EnvoyUnavailable,
+					"Envoy did not answer, so Dispatch cannot tell whether %s is still working", ClaimHolder(named, ""))
+			}
 			return holderLiveness{}, Errorf(apicode.EnvoyUnavailable, "%s", err.Error())
 		}
 		return holderLiveness{}, err

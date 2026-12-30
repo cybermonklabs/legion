@@ -84,6 +84,7 @@ func (s *Server) GoingIssueCommit(ctx context.Context, kind string, before model
 		if err != nil {
 			return err
 		}
+		WithholdPriorities(ctx, &after.Advances, &after.AdvancesRevision)
 		return m.KeepIssue(ctx, tx, kind, before, after, status)
 	}
 }

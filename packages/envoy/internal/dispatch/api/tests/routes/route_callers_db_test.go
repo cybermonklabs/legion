@@ -54,6 +54,8 @@ const (
 		"row security answers an issue that the caller does not see as a missing one"
 	decisionLimitedMember = "decided difference in R1 of dispatch://INFRA-10018/spec#b-r1: " +
 		"a limited member reads the issues of the projects it sees"
+	decisionLimitedPriorities = "decided difference in R2 of dispatch://INFRA-10020/spec#b-r-answers: " +
+		"a limited member is answered from the issues it sees, and every strategic priority is missing for it"
 	decisionSessionOfAnotherPerson = "decided difference at dispatch://INFRA-3905/comment/6bb1fdba-62f7-4d72-aa11-0959c8916838: " +
 		"a credential without the person scope reads no answers of a session that a secrets-broker token proved last for another person"
 )
@@ -83,7 +85,12 @@ var callerIssueChanges = []struct {
 		answered: callerOutcome{http.StatusForbidden, apicode.RestrictedMember}, answers: callerOutcome{status: http.StatusOK}},
 	{decision: decisionLimitedMember, callers: []string{"restricted"}, whilePublic: true, mounts: []string{"GET /api/v1/issues/resolve"},
 		answered: callerOutcome{http.StatusForbidden, apicode.RestrictedMember}, answers: callerOutcome{http.StatusNotFound, apicode.NotFound}},
+	{decision: decisionLimitedPriorities, callers: []string{"restricted"}, whilePublic: true,
+		mounts:   []string{"GET /api/v1/priorities/{id}/history", "GET /api/v2/priorities/{id}/acts"},
+		answered: callerOutcome{http.StatusForbidden, apicode.RestrictedMember}, answers: callerOutcome{http.StatusNotFound, apicode.PriorityNotFound}},
 }
+
+var callerFilteredPriorityReads = []string{"GET /api/v1/priorities", "GET /api/v2/priorities"}
 
 func (mount callerMount) outcomeOf(reply callerReply, outcome callerOutcome) callerReply {
 	reply.status, reply.code = outcome.status, ""
@@ -101,6 +108,12 @@ func callerDecided(mount callerMount, kind capturedCaller, want callerAnswer, go
 		if slices.Contains(change.mounts, mount.Name()) && slices.Contains(change.callers, kind.id) &&
 			(change.whilePublic || want.Projects == "") && mount.outcomeOf(want.Reply(), change.answered) == want.Reply() {
 			return change.decision, mount.outcomeOf(want.Reply(), change.answers), true
+		}
+	}
+	refusedLimited := callerOutcome{http.StatusForbidden, apicode.RestrictedMember}
+	if kind.id == "restricted" && slices.Contains(callerFilteredPriorityReads, mount.Name()) && mount.outcomeOf(want.Reply(), refusedLimited) == want.Reply() {
+		if outsider, ok := base("outsider"); ok {
+			return decisionLimitedPriorities, outsider.Reply(), true
 		}
 	}
 	rule := mount.rule()

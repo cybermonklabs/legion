@@ -14,9 +14,7 @@ import (
 func issueSummaryKeys(issues []displaymodel.IssueSummary) core.IssueKeyProjection {
 	projection := core.IssueKeyProjection{Fields: make([]**string, 0, 3*len(issues)), Lists: make([]*[]string, 0, 2*len(issues))}
 	for i := range issues {
-		issue := &issues[i]
-		projection.Fields = append(projection.Fields, &issue.Parent, &issue.PriorityFrom, &issue.Components.InheritedFrom)
-		projection.Lists = append(projection.Lists, &issue.BlockedBy, &issue.Needs)
+		projection.Summary(&issues[i])
 	}
 	return projection
 }
@@ -47,6 +45,12 @@ func (sight issueKeySight) queue(batch *pgx.Batch, projection core.IssueKeyProje
 	})
 }
 
+func withholdSummaryPriorities(ctx context.Context, issues []displaymodel.IssueSummary) {
+	for i := range issues {
+		core.WithholdPriorities(ctx, &issues[i].Advances, &issues[i].AdvancesRevision)
+	}
+}
+
 func (sight issueKeySight) hide(ctx context.Context, read *store.ReadSnapshot, issues []displaymodel.IssueSummary, last bool) error {
 	projection, batch := issueSummaryKeys(issues), &pgx.Batch{}
 	sight.queue(batch, projection)
@@ -56,9 +60,24 @@ func (sight issueKeySight) hide(ctx context.Context, read *store.ReadSnapshot, i
 		}
 	}
 	projection.Withhold(func(key string) bool { return !sight[key] })
+	withholdSummaryPriorities(ctx, issues)
 	return nil
 }
 
 func projectIssueSummariesAtTheCut(ctx context.Context, q store.Queryer, issues []displaymodel.IssueSummary) error {
-	return issueSummaryKeys(issues).Apply(ctx, q, false)
+	withholdSummaryPriorities(ctx, issues)
+	if err := issueSummaryKeys(issues).Apply(ctx, q, false); err != nil {
+		return err
+	}
+	collectIssueSummaries(ctx, issues)
+	return nil
+}
+
+func collectIssueSummaries(ctx context.Context, issues []displaymodel.IssueSummary) {
+	if !core.CopiesContent(ctx) {
+		return
+	}
+	for i := range issues {
+		core.CollectIssueSummary(ctx, &issues[i])
+	}
 }

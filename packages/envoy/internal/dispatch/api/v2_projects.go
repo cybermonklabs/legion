@@ -542,12 +542,7 @@ type priorityWorkParkedV2 struct {
 
 func (s *server) listPrioritiesV2(w http.ResponseWriter, r *http.Request) {
 	query := core.V2Query[prioritiesV2Query](r)
-	projects := make([]string, 0, len(query.Project))
-	for _, project := range query.Project {
-		if named := strings.TrimSpace(project); named != "" {
-			projects = append(projects, named)
-		}
-	}
+	projects := priorityProjectsAsked(r.Context(), query.Project)
 	withIssues := slices.Contains(query.Include, "fault_issues")
 	summary := query.Limit == 0 && !withIssues
 	accesslog.NotePrioritiesForm(r.Context(), accesslog.PrioritiesV2, accesslog.PrioritiesForm(summary))

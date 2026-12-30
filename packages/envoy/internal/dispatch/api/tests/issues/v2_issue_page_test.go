@@ -1497,7 +1497,7 @@ func v2GatheringRead(t *testing.T, database *store.Store, text string, arguments
 		if paged && !inPage {
 			continue
 		}
-		item, err := core.IssueListRowV2ResolveForTest(&row, nil)
+		item, err := core.IssueListRowV2ResolveForTest(&row, core.AsServer(t.Context()), nil)
 		if err != nil {
 			t.Fatalf("resolve the gathering text's row: %v", err)
 		}

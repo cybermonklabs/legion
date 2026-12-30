@@ -73,7 +73,7 @@ func (c *ListAnswerCache) answered() uint64 {
 }
 
 func writeListAnswerBytes(w http.ResponseWriter, gzipped bool, body ListAnswerBytes) {
-	passProjectedAnswer(w)
+	PassProjectedAnswer(w)
 	w.Header().Set("Content-Type", "application/json")
 	if gzipped {
 		w.Header().Set("Content-Encoding", CompressedEncoding)

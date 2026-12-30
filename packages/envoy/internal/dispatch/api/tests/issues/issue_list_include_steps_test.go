@@ -41,7 +41,12 @@ type includedStepsRow struct {
 
 func listedRows(t *testing.T, handler http.Handler, path string) map[string]includedStepsRow {
 	t.Helper()
-	response := apitest.WantStatus(t, path, apitest.DispatchRequest(t, handler, http.MethodGet, path, nil, "alice"), http.StatusOK)
+	return listedRowsAs(t, handler, path, "alice")
+}
+
+func listedRowsAs(t *testing.T, handler http.Handler, path, login string) map[string]includedStepsRow {
+	t.Helper()
+	response := apitest.WantStatus(t, path, apitest.DispatchRequest(t, handler, http.MethodGet, path, nil, login), http.StatusOK)
 	var listed struct {
 		Items []includedStepsRow `json:"items"`
 	}

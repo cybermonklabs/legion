@@ -23,11 +23,12 @@ import (
 // TestAContinuedListBesideAPinOrARouteReadsTheStoredMembershipByItsReadersCut holds the stored key
 // statement of a continued first page with pinned=true and with route_status, which a list without
 // continuation=true reads by walking the parent chains, to that list and to the Go oracle, over
-// cutChains and for its two restricted readers. In each list the test first requires what tells the
-// two readings apart: for advances=, an issue the reader may read that the reader who sees every
-// project reads otherwise, and for priority=, an issue whose priority comes from an issue above it
-// that the reader may not read. The pins and the routes each leave out issues that the filter keeps,
-// so a statement that drops the pinned join or the routes answers too many.
+// cutChains and for its two readers of fewer projects. The first of them is a limited member, to whom no
+// issue advances a priority. In each list the test first requires what tells the two readings apart: for
+// advances=, an issue the reader may read that the reader who sees every project reads otherwise, and for
+// priority=, an issue whose priority comes from an issue above it that the reader may not read. The pins
+// and the routes each leave out issues that the filter keeps, so a statement that drops the pinned join
+// or the routes answers too many.
 func TestAContinuedListBesideAPinOrARouteReadsTheStoredMembershipByItsReadersCut(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -111,13 +112,14 @@ func TestAContinuedListBesideAPinOrARouteReadsTheStoredMembershipByItsReadersCut
 			for _, route := range routes {
 				for _, read := range reads {
 					query := list.query + "&" + read.Query
+					readsPriorities := reader.login != apitest.CutChainSeenReader || read.Advances == ""
 					var want []apitest.StoredIssueMeta
 					for _, key := range slices.Sorted(maps.Keys(issues)) {
 						m := issues[key]
 						if !reader.sees(m) || !list.keep(m) || route.project != "" && m.Project != route.project {
 							continue
 						}
-						kept := read.Keeps(issues, stated, key, reader.sees)
+						kept := readsPriorities && read.Keeps(issues, stated, key, reader.sees)
 						if kept {
 							want = append(want, m)
 						}

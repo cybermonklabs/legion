@@ -481,6 +481,37 @@ The three share one module, which pins their dependency versions, and one image;
   A request asks `dispatch_issue_has_unmet_blocker` whether anything still holds an issue that its viewer can read, since `eligible` counts every blocker, and `unmet_blockers` names the readable ones alone.
   The priorities read names none of them, so it reads the projection with its caller's rights (`TestThePriorityMembersKeepingFunctionsRunAsTheirOwner`).
 
+- A strategic priority belongs to no project, so a full member reads every one, and a limited member, who may see only what their projects hold, reads none.
+  An issue's `advances` is then empty and its `advances_revision` is 0, since a revision would tell that there is a priority (`core.WithholdPriorities`).
+  That holds in every answer, kept answer and event about an issue, also while every project is public.
+  The plan of a command run holds the same empty value, in the store and in its answers, and a plan that was stored while its person was a full member goes out with it (`PlanBackend.ReleaseRow`).
+  The undo of such a plan leaves the priorities as they are, since a limited member's write changes none that it does not read.
+  A write that names `advances` is held to the revision and the set that its writer reads, so a refusal tells a writer nothing that a read does not.
+  A priority's counts, its newest event and the two faults come from the rows of `priority_members` that the reader sees.
+  `priority_members` says for the whole tree whether an issue above a parked one states its priority, and that issue can be hidden, so a reader from whom rows are hidden gets the parked work from a walk of the parents that they see (`priorityReaderOriginTerms`).
+  An asked project that the reader may not see leaves the question, and where none is left the read asks for a project that nothing names: no project at all would ask for every one (`priorityProjectsAsked`).
+
+- What a reader may see of an answer can change while the answer's rows stay as they are, so the tag of a body that a handler built is made and compared after the last pass has hidden what the reader does not see (`core.BodyNotModified`).
+
+- The id of a workflow node is one key for the nodes of every issue, so the write of a step or a plan makes or locks its node as the tables' owner (`OwnerHoldsWorkflowNode`).
+  A node of a hidden issue then refuses the write as a node of a visible one does, with a text that does not name the issue (`workflowstore.OtherIssueError`).
+
+- `workflow_step_order` keeps the order of an issue's recorded workflow steps for the issue lists, and the views `workflow_step_groups` and `workflow_step_counts` count its rows.
+  A row takes the project of the issue that it names, and `dispatch_app` reads it only for a reader who sees that project.
+  Both views read with the rights of the login that asks, so they count only the rows that the reader sees.
+  `workflow_step_fill`, the cursor of the fill, belongs to the server, and `dispatch_app` reads no row of it.
+  Each function that keeps the order runs as its owner and grants no `EXECUTE` to `PUBLIC`, so a write indexes a step of its issue, whatever the writer may read.
+  `dispatch_app` holds no right to write the order, because a policy alone would admit a reader's own write for an issue that they see (`TestWorkflowStepProjectionKeepsTheIssueProtection`).
+  `workflow_sync_step` refuses a second asserted `part_of` placement of a step, and a step that is gone or whose visibility is not `project`, since the count of an issue would then hold a step that a reader of the issue may not see.
+  The refusal undoes the write of the step or of its placement, so the order stays as it was.
+  A step moves to another issue when its old placement is retracted before the new one is asserted.
+
+- `include=steps` on both issue lists and the reads of one issue's steps clear each session, report, plan document and agent's name that Dispatch recorded in a step and that the reader may not see.
+  They share one function (`core.HideStepIdentities`), which judges each one alone and answers a target that it does not find as it answers a hidden one.
+  The answer to a write of a step is not judged: it goes to the Legion daemon of the issue's project, which records the steps, or to the assignee for a run that they made.
+  The name of an agent is hidden where a project in it exists and the reader does not see that project (`legionclaim.RoleProjects`).
+  The steps, their order, their commits and `step_count` stay as every reader of the issue gets them.
+
 - A trigger function can run code supplied by the owner of the table to which it is bound, so a function that runs as its owner is not safe merely because it returns no data.
   PostgreSQL checks `EXECUTE` when the trigger is bound, not when it fires.
   So one migration revokes public execution on a fixed list of trigger functions from Dispatch's earlier migrations, and only after its commit a second one refuses a role's named right to execute one and existing bindings on another owner's tables, and gives a function its owner's rights.

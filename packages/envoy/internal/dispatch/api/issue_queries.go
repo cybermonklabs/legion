@@ -996,6 +996,7 @@ func (s *server) readIssueParts(ctx context.Context, who model.Actor, key string
 			missing = true
 			return nil
 		}
+		core.WithholdPriorities(ctx, &issue.Advances, &issue.AdvancesRevision)
 		read.issue, read.progress = issue, progress
 		return err
 	})
@@ -1107,6 +1108,7 @@ func (s *server) readIssueParts(ctx context.Context, who model.Actor, key string
 	if err := projection.Apply(ctx, s.Deps.Store.Pool, false); err != nil {
 		return issueRead{}, err
 	}
+	core.CollectIssueKeys(ctx, append(projection.Keys(), read.issue.Key)...)
 	read.issue.ExternalLinks = links
 	read.referencedByCount = issueCounts[read.issue.Key]
 	if err := withoutUnseenPlanNeeds(ctx, s.Deps.Store.Pool, read.planNeeds, read.planNeededBy); err != nil {

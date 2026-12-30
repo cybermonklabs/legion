@@ -20,7 +20,7 @@ import (
 )
 
 const (
-	hiddenIssueHolder = "an issue of another project"
+	HiddenIssueHolder = "an issue of another project"
 	hiddenAncestor    = "an ancestor"
 
 	keptRefusalWithheld = "this saved refusal cannot be shown because an issue key in it is not readable now; " +
@@ -229,7 +229,16 @@ func projectKeptIssueMembers(ctx context.Context, q store.Queryer, shape RouteSh
 		arrays = append(arrays, entries)
 		return nil
 	}
+	withoutPriorities, emptied := hidesPriorities(ctx), false
 	issue := func(object []byte, offset int) error {
+		if withoutPriorities {
+			for field, none := range unreadPriorities {
+				if start, end, found := TopLevelMember(object, field); found && string(object[start:end]) != none {
+					edits = append(edits, edit{start: offset + start, end: offset + end, replacement: []byte(none)})
+					emptied = true
+				}
+			}
+		}
 		member(object, offset, "parent")
 		member(object, offset, "priority_from")
 		if start, end, found := TopLevelMember(object, "components"); found {
@@ -291,12 +300,12 @@ func projectKeptIssueMembers(ctx context.Context, q store.Queryer, shape RouteSh
 		}
 		keys = append(keys, details.reasonKeys...)
 	}
-	if len(keys) == 0 {
+	if len(keys) == 0 && !emptied {
 		return body, false, nil
 	}
 	withheld := WithheldIssueKeys(ctx, q, keys)
 	hides := func(key string) bool { return key != answered && withheld(key) }
-	if !slices.ContainsFunc(keys, hides) {
+	if !emptied && !slices.ContainsFunc(keys, hides) {
 		return body, false, nil
 	}
 	for _, entries := range arrays {
