@@ -1,0 +1,17 @@
+# nats-calls-look-ends-without-the-readers-names: a look ends though the reader's values lack the names.
+# package: ./internal/catchup/calls/
+# must fail: TestALookEndsOnlyOnceTheReaderHasTheNames
+--- a/packages/envoy/internal/catchup/calls/looks.go
++++ b/packages/envoy/internal/catchup/calls/looks.go
+@@ -191,11 +191,6 @@
+ 	facts := c.lookFacts(ctx, store, at, forms.Look(stored), own, record, unread == nil)
+ 	switch decision := mailrules.JudgeLook(facts); decision.Do {
+ 	case "end":
+-		if decision.Reader != "" {
+-			if stands, err := c.bringNames(ctx, store, own, decision.Reader); err != nil || !stands {
+-				return err
+-			}
+-		}
+ 		return c.endLook(ctx, store, at, facts.Look, own, record, decision)
+ 	case "hand_over":
+ 		return c.giveTo(ctx, store, own, decision.Reader)

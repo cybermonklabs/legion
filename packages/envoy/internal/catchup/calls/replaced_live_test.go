@@ -328,9 +328,11 @@ func TestMailReceiptAndRefuseWaitForAListThatNobodyHasLookedFor(t *testing.T) {
 	page := s.mail(session, nil)
 	require.Equal(t, map[string]uint64{session: own.Seq}, reached(page), "the mark says that the log and fan-out were asked for it")
 	s.confirms(session, native.SessionReceiptRequest{Places: only(session, own)}, only(session, own))
+	s.namesStand(session, nil, replaced)
+	s.stands(session)
 	s.namesStand(session, []int{0}, replaced)
 	s.advance(time.Minute)
-	s.confirms(session, native.SessionReceiptRequest{Places: only(session, own)}, only(session, own))
+	s.stands(session)
 	require.Empty(t, s.record(session).Unfinished)
 	without(session, marked)
 	_, err := s.mailOf(s.context(), s.replica, session, nil)
@@ -361,8 +363,14 @@ func TestACopyThatLandsWhileAHandoverIsLostComes(t *testing.T) {
 	lost := s.plant(replaced, s.handover(replaced, session, 0))
 	s.fanoutReads(replaced, s.rowOf(replaced))
 	s.fanoutPasses(s.lastNumber())
-	s.stands(session)
-	require.Empty(t, s.record(session).Unfinished)
+	leave := func() {
+		t.Helper()
+		s.stands(session)
+		s.advance(time.Minute)
+		s.stands(session)
+		require.Empty(t, s.record(session).Unfinished)
+	}
+	leave()
 
 	s.fill(1)
 	require.NoError(t, s.js.DeleteMsg(bus.Stream, lost))
@@ -388,9 +396,11 @@ func TestACopyThatLandsWhileAHandoverIsLostComes(t *testing.T) {
 	comes()
 	s.fanoutPasses(s.lastNumber())
 	comes()
+	s.advance(time.Minute)
+	s.stands(session)
+	s.namesStand(session, nil, replaced)
 	s.changeRecord(replaced, func(record *stores.Session) {
 		record.OthersPlace, record.Gaps = json.RawMessage(fmt.Sprintf(`{"seq":%d,"log_seq":1}`, arrived)), nil
 	})
-	s.stands(session)
-	require.Empty(t, s.record(session).Unfinished)
+	leave()
 }

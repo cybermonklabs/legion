@@ -1,0 +1,13 @@
+# nats-calls-left-out-session-still-leads-here: a session that was left out keeps its handover to the reader, which no longer names it.
+# package: ./internal/catchup/calls/
+# must fail: TestTheAgentHearsHowManyWereLeftOut
+--- a/packages/envoy/internal/catchup/calls/takeover.go
++++ b/packages/envoy/internal/catchup/calls/takeover.go
+@@ -356,7 +356,6 @@
+ 		}
+ 		return name
+ 	})
+-	c.endLeftOut(ctx, store, by.at, reader, added.Out)
+ 	return names, added.Names
+ }
+ 

@@ -1,0 +1,14 @@
+# nats-calls-sign-in-leaves-the-stored-names: a sign-in puts back only the names that it states.
+# package: ./internal/catchup/calls/
+# must fail: TestASignInBringsEveryNameBack
+--- a/packages/envoy/internal/catchup/calls/list.go
++++ b/packages/envoy/internal/catchup/calls/list.go
+@@ -179,7 +179,7 @@
+ 		if err != nil {
+ 			return native.SessionListResult{}, err
+ 		}
+-		behind = append(namesIn(kept), c.names...)
++		behind = append(namesIn(kept)[:0], c.names...)
+ 	}
+ 	if covers {
+ 		if at, err = c.wakes(ctx, at, behind); err != nil {

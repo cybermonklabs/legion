@@ -1,0 +1,14 @@
+# nats-calls-former-reader-is-forgotten: a waking session writes no look for the one that read for it.
+# package: ./internal/catchup/calls/
+# must fail: TestAFormerReaderGetsTheMailBack
+--- a/packages/envoy/internal/catchup/calls/waking.go
++++ b/packages/envoy/internal/catchup/calls/waking.go
+@@ -41,7 +41,7 @@
+ 	if end.End == "" {
+ 		return next, nil
+ 	}
+-	return next, c.looksForFormer(ctx, at, end.End)
++	return next, nil
+ }
+ 
+ func (c *listCall) looksForFormer(ctx context.Context, at lists.State, former string) error {

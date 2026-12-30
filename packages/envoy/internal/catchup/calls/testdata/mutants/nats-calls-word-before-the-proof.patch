@@ -1,0 +1,15 @@
+# nats-calls-word-before-the-proof: a session that a handover left hears its word before the proof, so another person learns who reads its mail.
+# package: ./internal/catchup/calls/
+# must fail: TestEachNameGetsItsWord
+--- a/packages/envoy/internal/catchup/calls/takeover.go
++++ b/packages/envoy/internal/catchup/calls/takeover.go
+@@ -123,6 +123,9 @@
+ 	facts := mailrules.ReplacementFacts{
+ 		Proof: proof(by.scope, read.At.State), Move: sideOf(c.moves(ctx, store, read.Session), read.At.State),
+ 		Asker: by.at.Session, Chain: read.End, HandoverStored: read.At.NewestList.Handover != nil,
++	}
++	if facts.HandoverStored {
++		facts.Proof = "same"
+ 	}
+ 	if name.word = mailrules.JudgeReplacement(facts); name.word.Status == wordWrite {
+ 		where, _ := c.whereabouts(ctx, store, read.At.State)

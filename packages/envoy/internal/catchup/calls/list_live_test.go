@@ -327,6 +327,9 @@ func TestANameThatCannotBeJudgedKeepsNobodyOut(t *testing.T) {
 	none := r.ask(session, native.SessionListStatusNoList, startOn(nil))
 	request := wholeAfter(none, nil, ownTopic)
 	request.Replaces = []string{"ses_c", "ses_b"}
+	for _, name := range request.Replaces {
+		r.put(recordsBucket+"list."+name, []byte("{}"))
+	}
 	got := r.ask(session, native.SessionListStatusStored, request)
 	require.Len(t, got.Replaced, 2)
 	for _, name := range request.Replaces {
@@ -478,22 +481,4 @@ func TestAFullRecordOfGapsIsNamed(t *testing.T) {
 	require.Len(t, r.gaps(session), 32)
 	seq, _ := r.entry(session)
 	require.Equal(t, list.ListSeq, seq)
-}
-
-func TestAReplacedSessionCannotChangeItsList(t *testing.T) {
-	r := startRig(t)
-	const session = "ses_a"
-	seq := r.plant(session, r.handover(session, "ses_b", 0))
-	base := &r.ask(session, native.SessionListStatusChanged, startOn(nil)).List.SessionListBase
-	r.refuses(session, native.SessionListRequest{Base: base, Add: []string{otherTopic}})
-	written := false
-	_, err := r.calls.List(r.context(), r.conn, callerOf(t, session, fullScope), startOn(base), func(context.Context) error {
-		written = true
-		return nil
-	})
-	var again *lists.TryAgain
-	require.ErrorAs(t, err, &again)
-	require.False(t, written)
-	last, _ := r.entry(session)
-	require.Equal(t, seq, last, "the mail stays with the session that has it")
 }

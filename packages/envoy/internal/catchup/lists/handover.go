@@ -47,9 +47,42 @@ func (k *Keeper) handOver(ctx context.Context, store *stores.Store, at State, to
 func (k *Keeper) Reopen(ctx context.Context, store *stores.Store, at State, names []string) (State, error) {
 	others := slices.DeleteFunc(slices.Clone(names), func(name string) bool { return name == at.Session })
 	return k.NoteAnew(ctx, store, at, func(record *stores.Session) error {
-		reopen(record, others)
+		forms.PutUnfinished(record, others)
 		return nil
 	})
+}
+
+// ReopenAt is Reopen in the record of session as it stands now, in the stores of beside.
+func (k *Keeper) ReopenAt(ctx context.Context, store *stores.Store, beside State, session string, names []string) error {
+	return k.noteAt(ctx, store, beside, session, func(at State) (State, error) { return k.Reopen(ctx, store, at, names) })
+}
+
+// DropAt takes names out of the unfinished ones of session as its record stands now, in the stores of beside. It is for
+// those that session no longer names, once their mail no longer comes to it.
+func (k *Keeper) DropAt(ctx context.Context, store *stores.Store, beside State, session string, names []string) error {
+	return k.noteAt(ctx, store, beside, session, func(at State) (State, error) {
+		return k.Note(ctx, store, at, func(record *stores.Session) error {
+			forms.DropUnfinished(record, names)
+			return nil
+		})
+	})
+}
+
+func (k *Keeper) noteAt(ctx context.Context, store *stores.Store, beside State, session string, note func(State) (State, error)) error {
+	for range openRounds {
+		at := State{Session: session, Log: beside.Log, Mailboxes: beside.Mailboxes, FanoutID: beside.FanoutID}
+		var err error
+		if at.RecordAt, at.Record, err = store.ReadSession(ctx, session); err != nil {
+			return k.failed(session, "the session's record was not read", err)
+		}
+		if at.RecordAt.StoreID != beside.RecordAt.StoreID {
+			return fmt.Errorf("%w: the records have another identity", ErrChanged)
+		}
+		if _, err = note(at); !errors.Is(err, ErrChanged) {
+			return err
+		}
+	}
+	return &TryAgain{Why: "the reader's record changes again and again"}
 }
 
 func (r *reading) handoverBack() *listentry.List {
@@ -83,20 +116,7 @@ func (k *Keeper) reopenAt(ctx context.Context, c *call, r *reading, reader strin
 	if err != nil {
 		return k.failed(r.Session, "the names of the replaced sessions were not read", err)
 	}
-	names = append(names, r.Session)
-	for range openRounds {
-		at := State{Session: reader, Log: r.Log, Mailboxes: r.Mailboxes, FanoutID: r.FanoutID}
-		if at.RecordAt, at.Record, err = c.store.ReadSession(ctx, reader); err != nil {
-			return k.failed(reader, "the session's record was not read", err)
-		}
-		if at.RecordAt.StoreID != r.RecordAt.StoreID {
-			return fmt.Errorf("%w: the records have another identity", ErrChanged)
-		}
-		if _, err = k.Reopen(ctx, c.store, at, names); !errors.Is(err, ErrChanged) {
-			return err
-		}
-	}
-	return &TryAgain{Why: "the reader's record changes again and again"}
+	return k.ReopenAt(ctx, c.store, r.State, reader, append(names, r.Session))
 }
 
 func (k *Keeper) olderFirst(ctx context.Context, c *call, r *reading) error {

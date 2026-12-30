@@ -206,6 +206,12 @@ func TestANameLeavesTheRecordByTheRuleOfTwoLooks(t *testing.T) {
 	says(`["ses_c","ses_d","ses_f"]`, `{"since":1798525360010,"at":[0]}`)
 	forms.PutUnfinished(&stored, []string{"ses_c"})
 	says(`["ses_c","ses_d","ses_f"]`, "")
+
+	require.True(t, forms.LeaveUnfinished(&stored, map[string]bool{"ses_f": true}, first))
+	forms.DropUnfinished(&stored, []string{"ses_z"})
+	says(`["ses_c","ses_d","ses_f"]`, `{"since":1798525300010,"at":[2]}`)
+	forms.DropUnfinished(&stored, []string{"ses_c"})
+	says(`["ses_d","ses_f"]`, "")
 }
 
 func TestADamagedNumberLeavesTheRecordAlone(t *testing.T) {

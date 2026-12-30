@@ -1,0 +1,14 @@
+# nats-calls-changed-name-is-not-judged-anew: a name whose session wrote meanwhile hears later, though it is gone.
+# package: ./internal/catchup/calls/
+# must fail: TestAnEntryThatCameMeanwhileIsJudgedAnew
+--- a/packages/envoy/internal/catchup/calls/takeover.go
++++ b/packages/envoy/internal/catchup/calls/takeover.go
+@@ -72,7 +72,7 @@
+ 			anew = append(anew, name.Session)
+ 		}
+ 	}
+-	if len(anew) != 0 {
++	if len(anew) > len(stated) {
+ 		var again []judgedName
+ 		again, kept = c.handOver(ctx, store, by, c.askLooks(ctx, store, by, c.judgeNames(ctx, store, by, anew)))
+ 		judged = append(slices.DeleteFunc(judged, func(name judgedName) bool { return slices.Contains(anew, name.Session) }), again...)

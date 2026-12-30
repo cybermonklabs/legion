@@ -10,6 +10,6 @@
  	others := slices.DeleteFunc(slices.Clone(names), func(name string) bool { return name == at.Session })
 -	return k.NoteAnew(ctx, store, at, func(record *stores.Session) error {
 +	return k.Note(ctx, store, at, func(record *stores.Session) error {
- 		reopen(record, others)
+ 		forms.PutUnfinished(record, others)
  		return nil
  	})

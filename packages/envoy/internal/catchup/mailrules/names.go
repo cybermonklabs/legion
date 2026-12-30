@@ -2,6 +2,7 @@ package mailrules
 
 import (
 	"cmp"
+	"math"
 	"slices"
 )
 
@@ -25,18 +26,47 @@ type Names struct {
 	ClosedAt     uint64
 }
 
-// TakenNames is a session that is taken over, and the names that it had itself.
+// TakenNames is a session that is taken over, and the names that it had itself. Stands says that its handover to the
+// taker stands already, so what is behind it was counted before.
 type TakenNames struct {
 	Session string
 	Since   int64
 	Behind  Names
+	Stands  bool
 }
 
-// OpenNames lets a session that has signed in again take names.
-func OpenNames(n Names) (next Names, write bool) {
+// OpenNames lets a session take names again once its own new list stands. Nobody has counted a name of unfinished that
+// n lacks, since it came while n was closed: it goes in as the oldest, or counts in LeftOut and stands in out where there
+// is no room. Without room one of stated is passed over, since TakeNames takes it. now is the time of the first name.
+func OpenNames(own string, n Names, unfinished, stated []string, now int64) (next Names, out []string, write bool) {
+	if n.ClosedAt == 0 {
+		return n, nil, false
+	}
 	next = n
-	next.ClosedAt = 0
-	return next, n.ClosedAt != 0
+	next.ClosedAt, next.Sessions = 0, slices.Clone(n.Sessions)
+	oldest := now
+	if len(n.Sessions) != 0 {
+		oldest = n.Sessions[len(n.Sessions)-1].Since
+	}
+	named := map[string]bool{own: true}
+	for _, name := range n.Sessions {
+		named[name.Session] = true
+	}
+	for _, session := range unfinished {
+		if named[session] {
+			continue
+		}
+		named[session] = true
+		switch {
+		case len(next.Sessions) < NamesMax:
+			next.Sessions = append(next.Sessions, Name{Session: session, Since: oldest})
+		case !slices.Contains(stated, session):
+			out = append(out, session)
+			next.LeftOut++
+			next.LeftOutSince = max(next.LeftOutSince, oldest)
+		}
+	}
+	return next, out, true
 }
 
 // CloseNames keeps further names out, since the handover that follows gives away those that stand here now.
@@ -55,7 +85,9 @@ type NamesTaken struct {
 }
 
 // TakeNames adds the sessions of taken with all names behind them, and leaves out own and the oldest beyond NamesMax.
+// taken stands in the host's order, the newest first, so none of them counts as newer than one before it.
 // Of a session that is named twice the newer name counts. What a taken session had left out itself counts once, with its name.
+// A session of taken is never left out, whatever its age: the host's repeat would add it again and count somebody twice.
 // Closed names mean that own was replaced itself, so the caller judges anew who reads.
 func TakeNames(own string, n Names, taken []TakenNames) NamesTaken {
 	if n.ClosedAt != 0 {
@@ -87,25 +119,41 @@ func TakeNames(own string, n Names, taken []TakenNames) NamesTaken {
 	for _, name := range n.Sessions {
 		add(name)
 	}
+	stated, countedBefore, newest := make(map[string]bool, len(taken)), make(map[string]bool), int64(math.MaxInt64)
 	for _, each := range taken {
-		if add(Name{Session: each.Session, Since: each.Since}) && each.Behind.LeftOut != 0 {
+		newest = min(newest, each.Since)
+		stated[each.Session] = true
+		if add(Name{Session: each.Session, Since: newest}) && !each.Stands && each.Behind.LeftOut != 0 {
 			next.LeftOut += each.Behind.LeftOut
 			next.LeftOutSince = max(next.LeftOutSince, each.Behind.LeftOutSince)
 		}
 		for _, name := range each.Behind.Sessions {
+			if _, named := at[name.Session]; !named && each.Stands {
+				countedBefore[name.Session] = true
+			}
 			add(name)
 		}
 	}
+	delete(stated, own)
 	slices.SortStableFunc(next.Sessions, func(a, b Name) int { return cmp.Compare(b.Since, a.Since) })
 	var out []string
-	if len(next.Sessions) > NamesMax {
-		for _, name := range next.Sessions[NamesMax:] {
-			out = append(out, name.Session)
+	room := NamesMax - len(stated)
+	kept := next.Sessions[:0]
+	for _, name := range next.Sessions {
+		if !stated[name.Session] {
+			if room <= 0 {
+				out = append(out, name.Session)
+				if !countedBefore[name.Session] {
+					next.LeftOut++
+					next.LeftOutSince = max(next.LeftOutSince, name.Since)
+				}
+				continue
+			}
+			room--
 		}
-		next.LeftOut += uint64(len(out))
-		next.LeftOutSince = max(next.LeftOutSince, next.Sessions[NamesMax].Since)
-		next.Sessions = next.Sessions[:NamesMax]
+		kept = append(kept, name)
 	}
+	next.Sessions = kept
 	return NamesTaken{Names: next, Out: out, Open: true, Write: next.LeftOut != n.LeftOut || !slices.Equal(next.Sessions, n.Sessions)}
 }
 

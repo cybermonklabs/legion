@@ -1,0 +1,19 @@
+# nats-calls-takes-one-name-of-the-chain: a takeover forgets the sessions behind the one that it takes.
+# package: ./internal/catchup/calls/
+# must fail: TestAChainIsTakenWhole
+--- a/packages/envoy/internal/catchup/calls/takeover.go
++++ b/packages/envoy/internal/catchup/calls/takeover.go
+@@ -364,11 +364,11 @@
+ 	now := c.settings.Clock.Now().UnixMilli()
+ 	switch status := name.word.Status; {
+ 	case status == wordWrite:
+-		behind, err := c.closeNames(ctx, store, name.At.State)
++		_, err := c.closeNames(ctx, store, name.At.State)
+ 		if err != nil {
+ 			return name.says(native.SessionReplacedStatusLater, err)
+ 		}
+-		name.gives = &mailrules.TakenNames{Session: name.Session, Since: now, Behind: behind}
++		name.gives = &mailrules.TakenNames{Session: name.Session, Since: now}
+ 	case status == native.SessionReplacedStatusHeld && given[name.word.By]:
+ 		name.gives = &mailrules.TakenNames{Session: name.Session, Since: now}
+ 	case status == native.SessionReplacedStatusTaken:

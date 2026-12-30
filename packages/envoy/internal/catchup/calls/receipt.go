@@ -112,7 +112,7 @@ func (c *receiptCall) try(ctx context.Context) (native.SessionPlaces, error) {
 	}
 	now := c.settings.Clock.Now().UnixMilli()
 	at, place, err := c.write(ctx, own.State, facts.Mailboxes[0], own.Record.ContextID, func(record *stores.Session) {
-		forms.LeaveUnfinished(record, look, now)
+		forms.LeaveUnfinished(record, says(own.Newest, behind, look), now)
 	})
 	if err != nil {
 		return native.SessionPlaces{}, err

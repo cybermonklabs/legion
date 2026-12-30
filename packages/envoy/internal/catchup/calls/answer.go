@@ -12,8 +12,8 @@ import (
 type told struct {
 	// Scope holds the rights of the list that the answer shows.
 	Scope native.CanonicalScope
-	// Replaces are the names that the call stated, or nil where it had none.
-	Replaces []string
+	// Replaced has the word for each name that the call stated, or is nil where it had none.
+	Replaced map[string]native.SessionReplaced
 	// Saved is the word by which the host shows later that it has this answer.
 	Saved string
 }
@@ -33,7 +33,7 @@ func resultOf(d mailrules.ListDecision, at lists.State, beside told) native.Sess
 		if len(d.Later) != 0 {
 			result.Later = &native.SessionTopicsLater{Topics: d.Later, RetryAfterMs: retryAfterMs()}
 		}
-		result.Replaced = replacedOf(beside.Replaces)
+		result.Replaced = beside.Replaced
 	}
 	return result
 }
@@ -81,15 +81,4 @@ func gapOf(gap *mailrules.Gap) *native.SessionMailPageGap {
 		GapID: gap.ID, Kind: gap.Kind, Session: gap.Session, MailboxID: gap.MailboxID,
 		LastLost: gap.LastLost, Since: uint64(gap.Since), To: gap.To, OpenStart: gap.OpenStart,
 	}
-}
-
-func replacedOf(names []string) map[string]native.SessionReplaced {
-	if names == nil {
-		return nil
-	}
-	replaced := make(map[string]native.SessionReplaced, len(names))
-	for _, name := range names {
-		replaced[name] = native.SessionReplaced{Status: native.SessionReplacedStatusTryAgain, RetryAfterMs: retryAfterMs()}
-	}
-	return replaced
 }

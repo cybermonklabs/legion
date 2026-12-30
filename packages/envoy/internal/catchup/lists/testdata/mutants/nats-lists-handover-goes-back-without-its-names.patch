@@ -5,7 +5,7 @@
 +++ b/packages/envoy/internal/catchup/lists/write.go
 @@ -203,11 +203,6 @@
  		return nil
- 	}); err != nil {
+ 	}, len(names) != 0); err != nil {
  		return err
 -	}
 -	if back != nil {

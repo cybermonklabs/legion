@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"sync"
+	"time"
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
@@ -12,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/catchup/duties"
 	"github.com/sjawhar/envoy/internal/catchup/lists"
+	"github.com/sjawhar/envoy/internal/catchup/mailrules"
 	"github.com/sjawhar/envoy/internal/catchup/stores"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/presence"
@@ -58,24 +60,37 @@ func (s *Service) keepDuties(ctx context.Context) {
 }
 
 func (s *Service) seen(ctx context.Context, sid string) (lists.Attendance, error) {
+	heard, known, err := s.heard(ctx, sid)
+	if err != nil {
+		return lists.Attendance{}, err
+	}
+	return lists.Attendance{Present: heard.StateAt(s.clock.Now()) == session.Live || !known, Last: heard.Last}, nil
+}
+
+func (s *Service) seenOf(ctx context.Context, sid string) (mailrules.PresenceFacts, time.Time) {
+	heard, known, err := s.heard(ctx, sid)
+	if err != nil {
+		return mailrules.PresenceFacts{Unread: true}, time.Time{}
+	}
+	live := heard.StateAt(s.clock.Now()) == session.Live
+	return mailrules.PresenceFacts{Live: live, Unread: !live && !known}, heard.Last
+}
+
+func (s *Service) heard(ctx context.Context, sid string) (heard presence.Seen, absenceKnown bool, err error) {
 	p, release := s.hold()
 	defer release()
 	ctx, cancel := clock.WithShownTimeout(s.clock, ctx, storeTimeout)
 	defer cancel()
 	js, err := jetstream.New(p.store.Conn)
 	if err != nil {
-		return lists.Attendance{}, err
+		return heard, false, err
 	}
 	service, err := s.lastServiceRecord(ctx, p.store.Conn)
 	if err != nil {
-		return lists.Attendance{}, err
+		return heard, false, err
 	}
-	heard, err := stores.Request(ctx, p.store.Conn, s.requestPlaces, stores.Duties, func() (presence.Seen, error) {
+	heard, err = stores.Request(ctx, p.store.Conn, s.requestPlaces, stores.Duties, func() (presence.Seen, error) {
 		return presence.ReadSeen(ctx, js, sid)
 	})
-	if err != nil {
-		return lists.Attendance{}, err
-	}
-	now := s.clock.Now()
-	return lists.Attendance{Present: heard.StateAt(now) == session.Live || !service.AbsenceKnown(now), Last: heard.Last}, nil
+	return heard, err == nil && service.AbsenceKnown(s.clock.Now()), err
 }

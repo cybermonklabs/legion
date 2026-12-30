@@ -12,6 +12,7 @@ type inheritance struct {
 	newest     map[string]uint64
 	gaps       bool
 	givenAgain bool
+	read       []replaced
 	look       map[string]bool
 }
 
@@ -21,6 +22,7 @@ func (c *Calls) inherited(ctx context.Context, store *stores.Store, at lists.Sta
 	if err != nil {
 		return out, err
 	}
+	out.read = read
 	if out.look, err = looked(read); err != nil {
 		return out, err
 	}

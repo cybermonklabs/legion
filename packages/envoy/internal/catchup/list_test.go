@@ -78,10 +78,13 @@ func (f *fakeCalls) Refuse(_ context.Context, _ *natsgo.Conn, caller calls.Calle
 	return f.refuse(caller, request)
 }
 
-func (f *fakeCalls) MailStands(_ context.Context, _ *natsgo.Conn, session string) (native.HeartbeatMail, error) {
+func (f *fakeCalls) MailStands(_ context.Context, _ *natsgo.Conn, session string) (native.HeartbeatMail, *calls.Followed, error) {
 	f.asked.Add(1)
-	return f.stands(session)
+	mail, err := f.stands(session)
+	return mail, nil, err
 }
+
+func (f *fakeCalls) FollowUp(context.Context, *natsgo.Conn, *calls.Followed) error { return nil }
 
 type waveClock struct{ *clocktest.Fake }
 

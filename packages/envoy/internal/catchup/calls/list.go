@@ -5,6 +5,7 @@ import (
 	"errors"
 	"reflect"
 	"slices"
+	"time"
 
 	"github.com/nats-io/nats.go"
 
@@ -27,7 +28,11 @@ func (c *Calls) List(ctx context.Context, conn *nats.Conn, caller Caller, reques
 	if err != nil {
 		return native.SessionListResult{}, err
 	}
-	call := &listCall{Calls: c, store: store, conn: conn, caller: caller, request: request, change: changeOf(request), listID: newID(), writePresence: writePresence}
+	call := &listCall{
+		Calls: c, store: store, conn: conn, caller: caller, request: request, change: changeOf(request), listID: newID(),
+		names: slices.DeleteFunc(slices.Clone(request.Replaces), func(name string) bool { return name == caller.Session || tooLongForAKey(name) }),
+		began: c.settings.Clock.Now(), writePresence: writePresence,
+	}
 	if code := mailrules.CheckListRequestSize(call.change); code != "" {
 		return native.SessionListResult{}, &Refused{Code: code}
 	}
@@ -85,6 +90,8 @@ type listCall struct {
 	change  mailrules.ListChange
 	record  moveRecord
 	listID  string
+	names   []string
+	began   time.Time
 
 	writePresence func(context.Context) error
 	present       bool
@@ -152,7 +159,8 @@ func unknownSession(at lists.State, numbers mailrules.MailboxNumbers) bool {
 }
 
 func (c *listCall) take(ctx context.Context, at lists.State, came stay, decision mailrules.ListDecision) (native.SessionListResult, error) {
-	if at.Newest != nil && at.Newest.Kind == kindHandover {
+	covers := at.Newest != nil && at.Newest.Kind == kindHandover
+	if covers && !c.request.Start {
 		return native.SessionListResult{}, &lists.TryAgain{Why: "another session reads the mail of this one"}
 	}
 	scope, err := native.EncodeTokenAnswer(c.caller.Scope)
@@ -165,7 +173,20 @@ func (c *listCall) take(ctx context.Context, at lists.State, came stay, decision
 		}
 		c.present = true
 	}
-	noted, err := c.note(ctx, at, came, decision)
+	behind := c.names
+	if c.request.Start {
+		kept, err := c.namesOf(ctx, c.store, at.Session)
+		if err != nil {
+			return native.SessionListResult{}, err
+		}
+		behind = append(namesIn(kept), c.names...)
+	}
+	if covers {
+		if at, err = c.wakes(ctx, at, behind); err != nil {
+			return native.SessionListResult{}, err
+		}
+	}
+	noted, err := c.note(ctx, at, came, decision, behind)
 	if err != nil {
 		return native.SessionListResult{}, err
 	}
@@ -185,7 +206,18 @@ func (c *listCall) take(ctx context.Context, at lists.State, came stay, decision
 	}
 	endsMark := noted.Mark != nil && written.Mark == nil
 	decision.Gap = mailrules.ListAnswerGap(decision.Status, at.BaseLost, endsMark, written.Gap)
-	return resultOf(decision, written, told{Scope: c.caller.Scope, Replaces: c.request.Replaces, Saved: came.saved}), nil
+	beside := told{Scope: c.caller.Scope, Saved: came.saved}
+	var kept mailrules.Names
+	switch {
+	case c.request.Replaces != nil:
+		beside.Replaced, kept = c.takeOver(ctx, c.store, asker{at: written, scope: c.caller.Scope, began: c.began}, c.request.Replaces)
+	case c.request.Start:
+		kept, _ = c.openNames(ctx, c.store, written, nil)
+	}
+	if kept.LeftOut != 0 {
+		written.NewestList.LeftOut, written.NewestList.LeftOutSince = kept.LeftOut, &kept.LeftOutSince
+	}
+	return resultOf(decision, written, beside), nil
 }
 
 func before(at lists.State) *listentry.List {
@@ -195,7 +227,7 @@ func before(at lists.State) *listentry.List {
 	return &at.NewestList
 }
 
-func (c *listCall) note(ctx context.Context, at lists.State, came stay, decision mailrules.ListDecision) (lists.State, error) {
+func (c *listCall) note(ctx context.Context, at lists.State, came stay, decision mailrules.ListDecision, behind []string) (lists.State, error) {
 	edit := func(record *stores.Session) error {
 		record.ContextID = c.caller.ContextID
 		if came.SetPlace {
@@ -209,13 +241,13 @@ func (c *listCall) note(ctx context.Context, at lists.State, came stay, decision
 		if c.request.Start && (c.request.Replaces != nil || decision.NewSession) {
 			record.StatedRecordsID = at.RecordAt.StoreID
 		}
-		forms.PutUnfinished(record, c.request.Replaces)
+		forms.PutUnfinished(record, behind)
 		return nil
 	}
 	if gap := c.owedGap(at, came, decision); gap != nil {
 		return c.settings.Keeper.NoteGap(ctx, c.store, at, *gap, edit)
 	}
-	if len(c.request.Replaces) != 0 {
+	if len(c.names) != 0 {
 		return c.settings.Keeper.NoteAnew(ctx, c.store, at, edit)
 	}
 	next := at.Record

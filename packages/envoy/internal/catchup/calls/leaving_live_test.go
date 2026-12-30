@@ -72,6 +72,7 @@ func TestANameThatIsPutInAgainNeedsTwoNewLooks(t *testing.T) {
 	const session, replaced = "ses_a", "ses_b"
 	list := s.signIn(session, ownTopic)
 	s.replaces(session, replaced)
+	s.keepsNames(session, nil, replaced)
 	s.othersHave(replaced, s.holds(replaced, nil))
 	s.fanoutPasses(s.lastNumber())
 	s.stands(session)
@@ -100,12 +101,14 @@ func TestALookFromBeforeTheNameWasPutInIsNotNoted(t *testing.T) {
 	const session, replaced = "ses_a", "ses_b"
 	list := s.signIn(session, ownTopic)
 	s.replaces(session, replaced)
+	s.keepsNames(session, nil, replaced)
 	network := testnats.StartProxy(t, s.cluster.URLs()[0])
 	looks := s.equips(s.startReplica(network.URL()))
 	held := network.Withhold(recordsBucket+"session."+session, "")
 	answer := make(chan error, 1)
 	go func() {
-		_, err := looks.calls.MailStands(s.context(), looks.conn, session)
+		_, read, err := looks.calls.MailStands(s.context(), looks.conn, session)
+		_ = looks.calls.FollowUp(s.context(), looks.conn, read)
 		answer <- err
 	}()
 	testwait.Receive(t, "the heartbeat to note its look", held.Held())
@@ -179,7 +182,7 @@ func TestAMailboxThatIsUnreadIsNotJudged(t *testing.T) {
 
 	s.changeRecord(unread, func(record *stores.Session) { record.Gaps = json.RawMessage(`"none"`) })
 	s.advance(time.Minute)
-	_, err := s.calls.MailStands(s.context(), s.conn, session)
+	_, _, err := s.calls.MailStands(s.context(), s.conn, session)
 	var again *lists.TryAgain
 	require.ErrorAs(t, err, &again)
 	_, err = s.receiptOf(s.replica, session, fullScope, native.SessionReceiptRequest{})

@@ -41,6 +41,10 @@ const PlaceWrong lists.Case = "place_wrong"
 // ReplacedUnread keeps the whole mail part of a heartbeat unknown, for as long as it lasts.
 const ReplacedUnread lists.Case = "replaced_unread"
 
+// LeftOutStays is a session beyond the newest ones that another keeps the names of. Its handover to that one was not
+// ended, or it still stands among the unfinished ones there.
+const LeftOutStays lists.Case = "left_out_stays"
+
 const (
 	kindList     = "list"
 	kindOwnEnd   = "session_end"
@@ -58,6 +62,9 @@ type Settings struct {
 	Walker    *chains.Walker
 	// Copies counts what became of n copies.
 	Copies func(what Fate, n int)
+	// Seen gives what the service's own record and the presence say of a session, without its mark, and when it was
+	// last heard. That is zero where the store has forgotten the session.
+	Seen func(ctx context.Context, session string) (facts mailrules.PresenceFacts, last time.Time)
 }
 
 // Fate is what became of a copy.

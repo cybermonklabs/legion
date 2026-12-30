@@ -4,6 +4,7 @@
 package lists
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"sync"
@@ -146,6 +147,30 @@ type Next struct {
 	Base *mailrules.LogPosition
 	// TopicsGone leaves the topics out of a handover that is renewed.
 	TopicsGone bool
+}
+
+// Failed is the error of a store that a call reads by itself. It counts what an operator has to hear of.
+func (k *Keeper) Failed(session, why string, err error) error { return k.failed(session, why, err) }
+
+// Put writes one value of session among the records, in the version of at. ErrChanged says that another writer was
+// first.
+func (k *Keeper) Put(ctx context.Context, store *stores.Store, session string, at stores.Record, body []byte) (stores.Record, error) {
+	return k.put(ctx, &call{store: store}, session, at, body)
+}
+
+// Delete takes one value of session out of the records, in the version of at. ErrChanged says that another writer was
+// first.
+func (k *Keeper) Delete(ctx context.Context, store *stores.Store, session string, at stores.Record) error {
+	got, err := store.DeleteRecord(ctx, writeTimeout(ctx), at, false)
+	switch {
+	case err != nil:
+		return k.failed(session, "the session's "+at.Key+" was not deleted", err)
+	case got.Operation == stores.Stored:
+		return nil
+	case got.Current.Value.Seq != at.Value.Seq:
+		return ErrChanged
+	}
+	return k.failed(session, "the session's "+at.Key+" was not deleted", got.WriteError)
 }
 
 func (k *Keeper) failed(session, why string, err error) error {

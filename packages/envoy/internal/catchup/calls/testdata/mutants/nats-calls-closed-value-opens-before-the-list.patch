@@ -1,0 +1,15 @@
+# nats-calls-closed-value-opens-before-the-list: a closed value opens before the session's own list stands.
+# package: ./internal/catchup/calls/
+# must fail: TestAClosedValueOpensOnlyOnTheSessionsOwnList
+--- a/packages/envoy/internal/catchup/calls/list.go
++++ b/packages/envoy/internal/catchup/calls/list.go
+@@ -186,6 +186,9 @@
+ 			return native.SessionListResult{}, err
+ 		}
+ 	}
++	if _, err := c.openNames(ctx, c.store, at, nil); err != nil {
++		return native.SessionListResult{}, err
++	}
+ 	noted, err := c.note(ctx, at, came, decision, behind)
+ 	if err != nil {
+ 		return native.SessionListResult{}, err

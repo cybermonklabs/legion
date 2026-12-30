@@ -1,0 +1,15 @@
+# nats-calls-change-over-a-handover: a change of topics writes a list over a handover.
+# package: ./internal/catchup/calls/
+# must fail: TestARequestWithoutStartWritesNothingOverAHandover
+--- a/packages/envoy/internal/catchup/calls/list.go
++++ b/packages/envoy/internal/catchup/calls/list.go
+@@ -160,9 +160,6 @@
+ 
+ func (c *listCall) take(ctx context.Context, at lists.State, came stay, decision mailrules.ListDecision) (native.SessionListResult, error) {
+ 	covers := at.Newest != nil && at.Newest.Kind == kindHandover
+-	if covers && !c.request.Start {
+-		return native.SessionListResult{}, &lists.TryAgain{Why: "another session reads the mail of this one"}
+-	}
+ 	scope, err := native.EncodeTokenAnswer(c.caller.Scope)
+ 	if err != nil {
+ 		return native.SessionListResult{}, err
