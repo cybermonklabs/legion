@@ -290,19 +290,28 @@ func (f *Forward) activityWindow(s *forwardState, activityID string) (ForwardPus
 	return ForwardPush{}, time.Time{}, false
 }
 
-func (f *Forward) placeRun(s *forwardState, head string, created time.Time) string {
-	var id string
+func (f *Forward) placeRun(s *forwardState, head string, created time.Time) (activity string, superseded bool) {
+	if created.After(f.scope.Cutoff) {
+		return "", false
+	}
+	boundary := f.scope.Boundary
+	superseded = f.scope.BoundaryPosition > 1 && head == boundary.Before && created.After(boundary.At)
 	end := f.scope.Cutoff
 	for _, push := range f.scopedActivity(s) {
-		if head == push.After && !created.Before(push.At) && !created.After(end) {
-			if id != "" {
-				return ""
+		if head == push.After {
+			switch {
+			case created.After(end):
+				superseded = true
+			case !created.Before(push.At):
+				if activity != "" {
+					return "", false
+				}
+				activity = push.ID
 			}
-			id = push.ID
 		}
 		end = push.At
 	}
-	return id
+	return activity, activity == "" && superseded
 }
 
 func (f *Forward) observeRef(s *forwardState, body []byte) bool {

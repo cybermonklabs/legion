@@ -24,5 +24,6 @@ go_test(
         "forward_test.go",
         "install_test.go",
     ],
+    data = glob(["testdata/**"]),
     embed = [":ordinarygrade"],
 )

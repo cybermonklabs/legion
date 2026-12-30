@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -9,7 +10,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/cipher/ciphertest/podclient"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
+	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -96,4 +99,86 @@ func TestAnUndiscoverableExchangeIssuerRefusesTheBootBeforeTheBind(t *testing.T)
 	if strings.Contains(log, "broker listening") {
 		t.Fatalf("the broker bound its socket before reading its exchange issuer:\n%s", log)
 	}
+}
+
+func TestOrdinaryGradeScopeAtBrokerStartup(t *testing.T) {
+	t.Parallel()
+	const (
+		setting        = "BROKER_ORDINARY_GRADE_CONFIG_FILE"
+		audience       = "example-broker-pod"
+		service        = "example-grade-writer"
+		loginAccount   = "system:serviceaccount:example:grade-launcher"
+		writerAccount  = "system:serviceaccount:example:grade-writer"
+		otherAccount   = "system:serviceaccount:example:other-writer"
+		observations   = "/v1/linux/ordinary/installs/unknown-admission/observations/"
+		unknown        = observations + "unknown-observation/activation"
+		invalid        = observations + "invalid.observation/activation"
+		installRefusal = "install_unverified"
+	)
+	issuer := oidctest.New(t)
+	key := issuer.PublishKey(t, "signing-key")
+	configPath := filepath.Join(t.TempDir(), "ordinary-grade.json")
+	config := fmt.Sprintf(`{
+		"writer": {"service": %q, "issuer": %q, "subject": %q},
+		"github_installation_id": 123,
+		"github_owner": "example",
+		"github_app_secret": "ordinary-grade-app",
+		"protected_workflow": "example/grader/.github/workflows/grade.yml",
+		"protected_workflow_ref": "refs/tags/reviewed",
+		"maker_repository_id": 100,
+		"maker_workflow_id": 101,
+		"evidence_bucket": "example-ordinary-grade-evidence",
+		"clearance_bucket": "example-ordinary-grade-clearance",
+		"clearance_issuers": ["example-clearance-controller"],
+		"download_hosts": ["objects.githubusercontent.com"]
+	}`, service, issuer.URL(), writerAccount)
+	if err := os.WriteFile(configPath, []byte(config), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	start := func(t *testing.T, ordinaryConfig string) podclient.Pods {
+		t.Helper()
+		broker := startBroker(t, brokerOptions{Env: append(signInOffEnv(),
+			"BROKER_DATABASE_URL="+storetest.URL(t),
+			"BROKER_LISTEN_ADDR=127.0.0.1:0",
+			"BROKER_PUBLIC_URL=http://127.0.0.1:0",
+			"BROKER_SECRETS_STORE=memory",
+			"BROKER_MEMORY_SECRETS_FILE="+emptyMemoryFile(t),
+			"BROKER_K8S_OIDC_ISSUER="+issuer.URL(),
+			"BROKER_K8S_OIDC_AUDIENCE="+audience,
+			"BROKER_SERVICE_LOGINS="+service+"="+loginAccount,
+			"BROKER_SERVICES="+service+"="+writerAccount+" "+service+"="+otherAccount,
+			setting+"="+ordinaryConfig,
+		)})
+		requireHealthy(t, broker.Addr)
+		return testPods(t, "http://"+broker.Addr, podclient.IssuerTokens(t, issuer, key, audience))
+	}
+	check := func(t *testing.T, pods podclient.Pods, p podclient.Pod, path string, wantStatus int, wantCode string) {
+		t.Helper()
+		status, body := pods.Signed(p, http.MethodGet, path, nil)
+		code, _ := brokerRefusal(body)
+		if status != wantStatus || code != wantCode {
+			t.Errorf("GET %s as %s = %d %s, want %d %s", path, p.RuntimeID, status, body, wantStatus, wantCode)
+		}
+	}
+
+	t.Run("without ordinary grades", func(t *testing.T) {
+		pods := start(t, "")
+		writer := pods.Enroll(pods.LogIn(service, loginAccount), "writer-pod", writerAccount)
+		check(t, pods, writer, unknown, http.StatusServiceUnavailable, installRefusal)
+	})
+	t.Run("with ordinary grades", func(t *testing.T) {
+		pods := start(t, configPath)
+		status, body := accountCall(t, pods.Base, http.MethodGet, unknown, nil, nil)
+		if code, _ := brokerRefusal(body); status != http.StatusUnauthorized || code != "PROOF_INVALID" {
+			t.Errorf("GET %s without proof = %d %s, want 401 PROOF_INVALID", unknown, status, body)
+		}
+
+		launcher := pods.LogIn(service, loginAccount)
+		writer := pods.Enroll(launcher, "writer-pod", writerAccount)
+		other := pods.Enroll(launcher, "other-pod", otherAccount)
+		check(t, pods, other, invalid, http.StatusForbidden, installRefusal)
+		check(t, pods, writer, invalid, http.StatusBadRequest, "invalid_install_request")
+		check(t, pods, writer, unknown, http.StatusForbidden, installRefusal)
+	})
 }

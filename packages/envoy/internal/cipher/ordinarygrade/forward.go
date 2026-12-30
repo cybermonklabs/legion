@@ -145,6 +145,7 @@ const (
 	forwardInventory
 	forwardZIP
 	forwardDiscovery
+	forwardJobsReplay
 )
 
 // Forward authorizes one observation. Its envelopes belong only in broker-owned
@@ -179,8 +180,10 @@ type forwardState struct {
 	Runs                                  map[int64]forwardRunEvidence
 	ClosedRuns                            map[int64]bool
 	Jobs, OriginJobs                      forwardPageEvidence[forwardJob]
+	ReplayJobs                            forwardPageEvidence[forwardJob]
 	Inventory                             forwardPageEvidence[forwardArtifact]
 	ZIPRead                               bool
+	ArchiveRefused                        bool
 	Origin                                *forwardRunEvidence
 	Publication, Producer                 *forwardBinding
 }
@@ -345,7 +348,8 @@ func (f *Forward) route(s *forwardState, path string, query url.Values) ForwardP
 				}
 			}
 		case "artifacts":
-			if len(parts) == 4 && parts[3] == "zip" && len(query) == 0 && s.LiveRefSHA == "" && s.downloadable(id) {
+			if len(parts) == 4 && parts[3] == "zip" && len(query) == 0 && s.LiveRefSHA == "" &&
+				s.archiveAuthorized(s.Runs[f.selectedRun(s)]) && s.downloadable(id) {
 				return ForwardPermit{kind: forwardZIP, id: id, target: path}
 			}
 		}
@@ -355,41 +359,48 @@ func (f *Forward) route(s *forwardState, path string, query url.Values) ForwardP
 
 func (f *Forward) runRoute(s *forwardState, parts []string, id int64, path string, query url.Values) ForwardPermit {
 	run, seen := s.Runs[id]
+	needsReplay := needsForwardJobsReplay(s, run)
+	canClose := seen && s.ActivityClosed && s.FeedClosed && !s.ClosedRuns[id] &&
+		(!needsReplay || s.ReplayJobs.complete())
 	if len(parts) == 3 && len(query) == 0 && s.hasHint(id) &&
-		((!seen && s.LiveRefSHA == "") || (seen && s.ActivityClosed && s.FeedClosed && !s.ClosedRuns[id])) {
+		((!seen && s.LiveRefSHA == "") || canClose) {
 		return ForwardPermit{kind: forwardRun, id: id, target: path}
 	}
 	if !seen || s.LiveRefSHA != "" || id != f.selectedRun(s) ||
-		f.scope.VerifiedCallerRevisions[run.Head] != f.scope.CallerBlob {
+		f.scope.VerifiedCallerRevisions[run.Head] != f.scope.CallerBlob ||
+		!(run.Status == "completed" || (activeForwardGrading(run.Status) && run.WorkflowSHA != "")) {
 		return ForwardPermit{}
 	}
-	if run.Status != "completed" {
-		if activeForwardGrading(run.Status) && run.WorkflowSHA != "" && len(parts) == 6 &&
-			parts[3] == "attempts" && forwardID(parts[4]) == run.Attempt && parts[5] == "jobs" {
-			return numberedPermit(forwardJobs, id, run.Attempt, path, query, s.Jobs.next())
-		}
-		return ForwardPermit{}
-	}
-	if len(parts) == 4 && parts[3] == "artifacts" && s.Producer != nil && s.Producer.RunID == id {
+	if len(parts) == 4 && parts[3] == "artifacts" && s.archiveAuthorized(run) {
 		return numberedPermit(forwardInventory, id, 0, path, query, s.Inventory.next())
 	}
 	if len(parts) < 5 || parts[3] != "attempts" {
 		return ForwardPermit{}
 	}
 	attempt := forwardID(parts[4])
-	cold := s.Publication != nil && s.Publication.RunID == id && s.Publication.Attempt == attempt
-	if len(parts) == 5 && len(query) == 0 && cold && s.Origin == nil {
+	if len(parts) == 5 && len(query) == 0 && attempt > 0 && attempt == f.nextOriginAttempt(s, run) {
 		return ForwardPermit{kind: forwardOrigin, id: id, attempt: attempt, target: path}
 	}
 	if len(parts) == 6 && parts[5] == "jobs" {
 		switch {
+		case attempt == run.Attempt && needsReplay:
+			return numberedPermit(forwardJobsReplay, id, attempt, path, query, s.ReplayJobs.next())
 		case attempt == run.Attempt:
 			return numberedPermit(forwardJobs, id, attempt, path, query, s.Jobs.next())
-		case cold && s.Origin != nil && s.Origin.Attempt == attempt && retainedMerge(s.Jobs.Rows, attempt) == nil:
+		case s.Origin != nil && s.Origin.Attempt == attempt:
 			return numberedPermit(forwardJobs, id, attempt, path, query, s.OriginJobs.next())
 		}
 	}
 	return ForwardPermit{}
+}
+
+func needsForwardJobsReplay(s *forwardState, run forwardRunEvidence) bool {
+	return s.Producer != nil && s.Producer.RunID == run.ID && activeForwardGrading(run.Status)
+}
+
+func (s *forwardState) archiveAuthorized(run forwardRunEvidence) bool {
+	return s.Producer != nil && s.Producer.RunID == run.ID && !s.ArchiveRefused && s.ReplayJobs.Pages == 0 &&
+		(run.Attempt == 1 || forwardTime(run.StartedAt))
 }
 
 func numberedPermit(kind forwardKind, id, attempt int64, path string, query url.Values, page int) ForwardPermit {
@@ -401,8 +412,8 @@ func numberedPermit(kind forwardKind, id, attempt int64, path string, query url.
 }
 
 // Observe checks the authorized upstream response and returns its successor envelope.
-// Persist a nonempty successor even on ErrForwardUnknown. A refused run or
-// discovery seals scoring while preserving the independent activity checks.
+// Persist a nonempty successor even on ErrForwardUnknown. A refused run,
+// discovery or active roster replay seals scoring while preserving the independent activity checks.
 // A stale or crossed permit returns ErrForwardDenied and no successor.
 func (f *Forward) Observe(envelope []byte, p ForwardPermit, response ForwardResponse) ([]byte, ForwardResponse, error) {
 	s, err := f.open(envelope)
@@ -411,9 +422,13 @@ func (f *Forward) Observe(envelope []byte, p ForwardPermit, response ForwardResp
 	}
 	safe, err := f.observe(&s, p, response)
 	if err != nil {
-		if p.kind == forwardDiscovery || p.kind == forwardRun {
+		switch {
+		case p.kind == forwardDiscovery || p.kind == forwardRun || p.kind == forwardJobsReplay:
 			s.FeedUnavailable = true
-		} else {
+		case (p.kind == forwardInventory || p.kind == forwardZIP) &&
+			needsForwardJobsReplay(&s, s.Runs[f.selectedRun(&s)]):
+			s.ArchiveRefused = true
+		default:
 			s.Unknown = true
 		}
 		data, _ := f.save(envelope, s)
@@ -465,7 +480,7 @@ func (f *Forward) observe(s *forwardState, p ForwardPermit, response ForwardResp
 		ok = f.observeRef(s, response.Body)
 	case forwardRun, forwardOrigin:
 		ok = f.observeRun(s, p, response.Body)
-	case forwardJobs:
+	case forwardJobs, forwardJobsReplay:
 		link, ok = f.observeJobs(s, p, response)
 	case forwardProducer, forwardPublisher:
 		contentType = "text/plain"

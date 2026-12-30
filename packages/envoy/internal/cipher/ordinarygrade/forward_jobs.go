@@ -40,15 +40,16 @@ type forwardStep struct {
 }
 
 type forwardJob struct {
-	ID         int64           `json:"id"`
-	RunID      int64           `json:"run_id"`
-	Attempt    int64           `json:"run_attempt"`
-	Head       string          `json:"head_sha"`
-	Name       string          `json:"name"`
-	Status     string          `json:"status"`
-	Conclusion json.RawMessage `json:"conclusion"`
-	Steps      []forwardStep   `json:"steps"`
-	CheckURL   string          `json:"check_run_url"`
+	ID          int64           `json:"id"`
+	RunID       int64           `json:"run_id"`
+	Attempt     int64           `json:"run_attempt"`
+	Head        string          `json:"head_sha"`
+	Name        string          `json:"name"`
+	Status      string          `json:"status"`
+	Conclusion  json.RawMessage `json:"conclusion"`
+	Steps       []forwardStep   `json:"steps"`
+	CheckURL    string          `json:"check_run_url"`
+	CompletedAt string          `json:"completed_at"`
 }
 
 type forwardArtifact struct {
@@ -96,47 +97,58 @@ func readForwardPage[T any](f *Forward, p ForwardPermit, response ForwardRespons
 
 func (f *Forward) observeJobs(s *forwardState, p ForwardPermit, response ForwardResponse) (string, bool) {
 	run, progress := s.Runs[p.id], &s.Jobs
-	cold := p.attempt != run.Attempt
-	if cold {
+	historical := p.attempt != run.Attempt
+	if historical {
 		run, progress = *s.Origin, &s.OriginJobs
+	} else if p.kind == forwardJobsReplay {
+		progress = &s.ReplayJobs
+	}
+	if run.Attempt > 1 && !forwardTime(run.StartedAt) {
+		return "", false
 	}
 	rows, count, link, ok := readForwardPage(f, p, response, "jobs", progress, func(j forwardJob) int64 { return j.ID })
 	if !ok {
 		return "", false
 	}
-	type identity struct {
-		attempt int64
-		name    string
-	}
-	seen := make(map[identity]bool)
+	seen := make(map[string]bool)
 	for _, job := range progress.Rows {
-		if protectedForwardJob(job.Name) {
-			seen[identity{job.Attempt, job.Name}] = true
+		if fresh, _ := currentForwardJob(job, run); fresh && protectedForwardJob(job.Name) {
+			seen[job.Name] = true
 		}
 	}
 	for i, job := range rows {
 		if !validForwardJob(job, run) {
 			return "", false
 		}
-		if cold && slices.ContainsFunc(s.Jobs.Rows, func(current forwardJob) bool {
+		if historical && slices.ContainsFunc(s.Jobs.Rows, func(current forwardJob) bool {
 			return current.ID == job.ID &&
 				(current.Attempt != job.Attempt || current.Name != job.Name || current.conclusion() != job.conclusion())
 		}) {
 			return "", false
 		}
-		if protectedForwardJob(job.Name) {
-			key := identity{job.Attempt, job.Name}
-			if seen[key] {
+		fresh, known := currentForwardJob(job, run)
+		if !known {
+			return "", false
+		}
+		if !protectedForwardJob(job.Name) {
+			rows[i].Steps, rows[i].CheckURL = nil, ""
+		} else if fresh {
+			if seen[job.Name] {
 				return "", false
 			}
-			seen[key] = true
-		} else {
-			rows[i].Steps, rows[i].CheckURL = nil, ""
+			seen[job.Name] = true
 		}
 	}
 	progress.Pages++
 	progress.Count = count
 	progress.Rows = append(progress.Rows, rows...)
+	if p.kind == forwardJobsReplay && progress.complete() {
+		opening := readForwardRoster(s.Jobs, run).Publisher
+		repeated := readForwardRoster(*progress, run).Publisher
+		if opening == nil || repeated == nil || opening.ID != repeated.ID {
+			return "", false
+		}
+	}
 	return link, true
 }
 
@@ -172,13 +184,56 @@ func validForwardJob(job forwardJob, run forwardRunEvidence) bool {
 	return true
 }
 
-func retainedMerge(rows []forwardJob, attempt int64) *forwardJob {
-	for _, row := range rows {
-		if row.Name == forwardMergeJob && row.Attempt == attempt && row.conclusion() != "skipped" {
-			return &row
+func currentForwardJob(job forwardJob, run forwardRunEvidence) (fresh, known bool) {
+	if job.Attempt != run.Attempt || job.conclusion() == "skipped" {
+		return false, true
+	}
+	if run.Attempt == 1 {
+		return true, true
+	}
+	if !forwardTime(run.StartedAt) {
+		return false, false
+	}
+	if job.Status != "completed" {
+		return true, true
+	}
+	completed := readForwardTime(job.CompletedAt)
+	if !forwardTime(completed) || completed.Equal(run.StartedAt) {
+		return false, false
+	}
+	return completed.After(run.StartedAt), true
+}
+
+type forwardRoster struct {
+	Merge, Publisher *forwardJob
+}
+
+func readForwardRoster(jobs forwardPageEvidence[forwardJob], run forwardRunEvidence) forwardRoster {
+	if !jobs.complete() {
+		return forwardRoster{}
+	}
+	var roster forwardRoster
+	freshJobs := 0
+	for _, job := range jobs.Rows {
+		fresh, known := currentForwardJob(job, run)
+		if !known {
+			return forwardRoster{}
+		}
+		if !fresh {
+			continue
+		}
+		freshJobs++
+		switch job.Name {
+		case forwardMergeJob:
+			roster.Merge = &job
+		case forwardPublishJob:
+			roster.Publisher = &job
 		}
 	}
-	return nil
+	if freshJobs != 1 {
+		roster.Publisher = nil
+	}
+	return roster
 }
 
 func forwardSuccessfulStep(job forwardJob, name string) int64 {
@@ -224,52 +279,55 @@ func forwardEvaluatedUpload(job forwardJob) (int64, int64, string) {
 
 func (f *Forward) allowedStep(s *forwardState) ForwardPermit {
 	run := s.Runs[f.selectedRun(s)]
-	if run.Status != "completed" || !s.Jobs.complete() || run.WorkflowSHA == "" || len(f.scope.GradingImages) == 0 ||
+	if run.WorkflowSHA == "" || len(f.scope.GradingImages) == 0 ||
 		f.scope.VerifiedCallerRevisions[run.Head] != f.scope.CallerBlob || s.Producer != nil {
 		return ForwardPermit{}
 	}
-	if job := retainedMerge(s.Jobs.Rows, run.Attempt); job != nil {
-		return f.producerStep(*job, nil)
+	roster := readForwardRoster(s.Jobs, run)
+	if roster.Merge != nil && run.Status == "completed" {
+		return f.producerStep(*roster.Merge, nil)
 	}
-	if s.Publication != nil {
-		if s.Origin == nil {
-			return ForwardPermit{}
-		}
-		job := retainedMerge(s.Jobs.Rows, s.Origin.Attempt)
-		if job == nil && s.OriginJobs.complete() {
-			job = retainedMerge(s.OriginJobs.Rows, s.Origin.Attempt)
-		}
-		if job != nil {
-			return f.producerStep(*job, s.Publication)
+	if roster.Publisher == nil || run.Attempt <= 1 {
+		return ForwardPermit{}
+	}
+	if s.Origin != nil {
+		origin := readForwardRoster(s.OriginJobs, *s.Origin)
+		if origin.Merge != nil {
+			return f.producerStep(*origin.Merge, s.Publication)
 		}
 		return ForwardPermit{}
 	}
-	if run.Attempt <= 1 || f.scope.CopyBucket == "" {
-		return ForwardPermit{}
-	}
-	var publish *forwardJob
-	for _, job := range s.Jobs.Rows {
-		if job.Attempt != run.Attempt || job.conclusion() == "skipped" {
-			continue
-		}
-		if job.Name != forwardPublishJob {
-			return ForwardPermit{}
-		}
-		publish = &job
-	}
-	if publish != nil {
-		if step := forwardSuccessfulStep(*publish, forwardPublishStep); step > 0 {
-			return ForwardPermit{kind: forwardPublisher, id: publish.ID, attempt: run.Attempt, step: step}
+	if run.Status == "completed" && s.Publication == nil && f.scope.CopyBucket != "" {
+		if step := forwardSuccessfulStep(*roster.Publisher, forwardPublishStep); step > 0 {
+			return ForwardPermit{kind: forwardPublisher, id: roster.Publisher.ID, attempt: run.Attempt, step: step}
 		}
 	}
 	return ForwardPermit{}
+}
+
+func (f *Forward) nextOriginAttempt(s *forwardState, run forwardRunEvidence) int64 {
+	if run.Attempt <= 1 || s.Producer != nil || readForwardRoster(s.Jobs, run).Publisher == nil ||
+		(run.Status == "completed" && s.Publication == nil) {
+		return 0
+	}
+	next := run.Attempt - 1
+	if s.Origin != nil {
+		if readForwardRoster(s.OriginJobs, *s.Origin).Publisher == nil {
+			return 0
+		}
+		next = s.Origin.Attempt - 1
+	}
+	if s.Publication != nil && next < s.Publication.Attempt {
+		return 0
+	}
+	return next
 }
 
 func (f *Forward) producerStep(job forwardJob, previous *forwardBinding) ForwardPermit {
 	step, artifact, digest := forwardEvaluatedUpload(job)
 	check := f.checkID(job.CheckURL)
 	if step == 0 || check == 0 || (previous != nil &&
-		(check != previous.CheckRunID || artifact != previous.ArtifactID || digest != previous.ZIPDigest)) {
+		(job.Attempt != previous.Attempt || check != previous.CheckRunID || artifact != previous.ArtifactID || digest != previous.ZIPDigest)) {
 		return ForwardPermit{}
 	}
 	return ForwardPermit{kind: forwardProducer, id: job.ID, attempt: job.Attempt, step: step}

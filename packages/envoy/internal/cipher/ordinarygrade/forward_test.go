@@ -10,6 +10,7 @@ import (
 	"io"
 	"math"
 	"net/http"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -17,22 +18,28 @@ import (
 )
 
 const (
-	fixtureRoot          = "/repos/example/grades"
-	fixtureRef           = "refs/heads/runs/sample/progress"
-	fixtureActivity      = fixtureRoot + "/activity?ref=" + fixtureRef + "&per_page=100"
-	fixtureExactRef      = fixtureRoot + "/git/ref/heads/runs/sample/progress"
-	fixtureRun           = fixtureRoot + "/actions/runs/90"
-	fixtureJobs          = fixtureRun + "/attempts/2/jobs?per_page=100&page=1"
-	fixtureOrigin        = fixtureRun + "/attempts/1"
-	fixtureOriginJobs    = fixtureOrigin + "/jobs?per_page=100&page=1"
-	fixtureInventory     = fixtureRun + "/artifacts?per_page=100&page=1"
-	fixtureProducer      = fixtureRoot + "/actions/jobs/71/steps/9/logs"
-	fixturePublisher     = fixtureRoot + "/actions/jobs/72/steps/5/logs"
-	fixtureZIP           = fixtureRoot + "/actions/artifacts/81/zip"
-	fixtureCaller        = ".github/workflows/example.yml"
-	fixtureProtected     = "example/protected/.github/workflows/grade.yml"
-	fixtureProtectedPath = ".github/workflows/grade.yml"
-	fixtureProtectedRef  = "refs/tags/reviewed"
+	fixtureRoot           = "/repos/example/grades"
+	fixtureRef            = "refs/heads/runs/sample/progress"
+	fixtureActivity       = fixtureRoot + "/activity?ref=" + fixtureRef + "&per_page=100"
+	fixtureExactRef       = fixtureRoot + "/git/ref/heads/runs/sample/progress"
+	fixtureRun            = fixtureRoot + "/actions/runs/90"
+	fixtureJobs           = fixtureRun + "/attempts/2/jobs?per_page=100&page=1"
+	fixtureOrigin         = fixtureRun + "/attempts/1"
+	fixtureOriginJobs     = fixtureOrigin + "/jobs?per_page=100&page=1"
+	fixtureInventory      = fixtureRun + "/artifacts?per_page=100&page=1"
+	fixtureRetryOriginLog = fixtureRoot + "/actions/jobs/201/steps/9/logs"
+	fixtureFailedGradeLog = fixtureRoot + "/actions/jobs/207/steps/9/logs"
+	fixtureThirdAttempt   = fixtureRun + "/attempts/3"
+	fixtureThirdJobs      = fixtureThirdAttempt + "/jobs?per_page=100&page=1"
+	fixtureSecondAttempt  = fixtureRun + "/attempts/2"
+	fixtureThirdPublisher = fixtureRoot + "/actions/jobs/73/steps/5/logs"
+	fixtureProducer       = fixtureRoot + "/actions/jobs/71/steps/9/logs"
+	fixturePublisher      = fixtureRoot + "/actions/jobs/72/steps/5/logs"
+	fixtureZIP            = fixtureRoot + "/actions/artifacts/81/zip"
+	fixtureCaller         = ".github/workflows/example.yml"
+	fixtureProtected      = "example/protected/.github/workflows/grade.yml"
+	fixtureProtectedPath  = ".github/workflows/grade.yml"
+	fixtureProtectedRef   = "refs/tags/reviewed"
 )
 
 var (
@@ -84,9 +91,15 @@ func fixtureRequest(target string) ForwardRequest {
 	return ForwardRequest{AdmissionID: "admit-synthetic", ObservationID: "observe-synthetic", Method: "GET", Target: target, StartedAt: fixtureStarted}
 }
 
+func (r *forwardRig) request(target string) ForwardRequest {
+	req := fixtureRequest(target)
+	req.StartedAt = r.forward.scope.Cutoff.Add(time.Second)
+	return req
+}
+
 func (r *forwardRig) permit(target string) ForwardPermit {
 	r.t.Helper()
-	p, err := r.forward.Authorize(r.envelope, fixtureRequest(target))
+	p, err := r.forward.Authorize(r.envelope, r.request(target))
 	if err != nil {
 		r.t.Fatalf("authorize %s: %v", target, err)
 	}
@@ -95,7 +108,7 @@ func (r *forwardRig) permit(target string) ForwardPermit {
 
 func (r *forwardRig) deny(target string) {
 	r.t.Helper()
-	if _, err := r.forward.Authorize(r.envelope, fixtureRequest(target)); !errors.Is(err, ErrForwardDenied) {
+	if _, err := r.forward.Authorize(r.envelope, r.request(target)); !errors.Is(err, ErrForwardDenied) {
 		r.t.Fatalf("authorize %s = %v, want refusal", target, err)
 	}
 }
@@ -149,11 +162,16 @@ func (r *forwardRig) hints(hints []ForwardRunHint, missing *ForwardMissingRun) {
 	r.envelope = next
 }
 
+func fixtureAttemptStart(attempt int) time.Time {
+	return fixtureCreated.Add(time.Duration(attempt-1) * 3 * time.Second)
+}
+
 func fixtureRunBody(attempt int) map[string]any {
 	repo := map[string]any{"id": 42, "full_name": "example/grades"}
 	return map[string]any{"id": 90, "run_number": 23, "run_attempt": attempt, "workflow_id": 11,
 		"path": fixtureCaller, "head_branch": "runs/sample/progress", "head_sha": fixtureHead, "event": "push",
 		"created_at": fixtureCreated, "repository": repo, "head_repository": repo, "status": "completed",
+		"run_started_at": fixtureAttemptStart(attempt),
 		"conclusion": "success", "referenced_workflows": []any{map[string]any{
 			"path": fixtureProtected + "@reviewed", "ref": fixtureProtectedRef, "sha": fixtureWorkflow,
 		}}}
@@ -170,13 +188,19 @@ func fixtureStep(number int, name string) map[string]any {
 }
 
 func fixtureJob(id, attempt int, name string, steps ...map[string]any) map[string]any {
+	start := fixtureAttemptStart(attempt)
 	return map[string]any{"id": id, "run_id": 90, "run_attempt": attempt, "head_sha": fixtureHead,
 		"name": name, "status": "completed", "conclusion": "success", "steps": steps,
+		"started_at": start, "completed_at": start.Add(time.Second),
 		"check_run_url": fmt.Sprintf("https://api.github.com/repositories/42/check-runs/%d", id+100)}
 }
 
 func fixtureMerge(attempt int) map[string]any {
-	return fixtureJob(71, attempt, "grade / merge", fixtureStep(8, "Upload the grading result"),
+	return fixtureMergeFor(71, attempt)
+}
+
+func fixtureMergeFor(id, attempt int) map[string]any {
+	return fixtureJob(id, attempt, "grade / merge", fixtureStep(8, "Upload the grading result"),
 		fixtureStep(9, "Bind the uploaded grading result 81 sha256:"+fixtureZIPDigest))
 }
 
@@ -216,6 +240,7 @@ func TestForwardActiveGradingOnlyAdmitsExactAttemptJobs(t *testing.T) {
 			r.deny(fixtureInventory)
 			active := fixtureJob(71, 2, forwardMergeJob)
 			active["status"], active["conclusion"], active["steps"] = status, nil, []any{}
+			active["completed_at"] = nil
 			r.record(fixtureJobs, fixtureList("jobs", active))
 			r.deny(fixtureProducer)
 			r.deny(fixtureZIP)
@@ -494,9 +519,317 @@ func TestForwardColdOriginRejectsDifferentResolvedWorkflowSHA(t *testing.T) {
 	r.deny(fixtureOriginJobs)
 }
 
+func newForwardRetryRig(t *testing.T, attempt int, status string) *forwardRig {
+	t.Helper()
+	r := newForwardRig(t, nil)
+	r.initialActivity()
+	hint := fixtureHint()
+	hint.Attempt = int64(attempt)
+	r.hints([]ForwardRunHint{hint}, nil)
+	run := fixtureRunBody(attempt)
+	if status != "completed" {
+		run["status"], run["conclusion"] = status, nil
+	}
+	r.record(fixtureRun, forwardJSON(run))
+	return r
+}
+
+func fixtureRetryOriginBinding() map[string]any {
+	binding := fixtureBinding(1)
+	binding["check_run_id"] = 301
+	return binding
+}
+
+func (r *forwardRig) bindRetryOrigin() {
+	r.t.Helper()
+	r.deny(fixtureOriginJobs)
+	r.record(fixtureOrigin, forwardJSON(fixtureRunBody(1)))
+	r.record(fixtureOriginJobs, fixtureList("jobs", fixtureMergeFor(201, 1)))
+	r.record(fixtureRetryOriginLog, fixtureLog("ordinary_grade.producer", fixtureRetryOriginBinding()))
+}
+
+func (r *forwardRig) readRetryOriginArchive() {
+	r.t.Helper()
+	r.deny(fixtureZIP)
+	r.record(fixtureInventory, fixtureList("artifacts", map[string]any{
+		"id": 81, "expired": false, "digest": "sha256:" + fixtureZIPDigest,
+	}))
+	r.record(fixtureZIP, ForwardResponse{Status: 200, Body: fixtureZIPBody})
+}
+
+func TestForwardRetryCannotHideInterveningFailedGrade(t *testing.T) {
+	for _, checkHistory := range []bool{false, true} {
+		name := "cannot skip attempt two"
+		if checkHistory {
+			name = "returns the fresh failed job"
+		}
+		t.Run(name, func(t *testing.T) {
+			r := newForwardRetryRig(t, 3, "completed")
+			publish := fixtureJob(73, 3, "grade / publish", fixtureStep(5, "Record retained grade publication"))
+			r.record(fixtureThirdJobs, fixtureList("jobs", publish))
+			r.record(fixtureThirdPublisher, fixtureRecoveryLogFor(3, fixtureRetryOriginBinding()))
+			if !checkHistory {
+				r.deny(fixtureOrigin)
+				r.deny(fixtureOriginJobs)
+				r.deny(fixtureRetryOriginLog)
+				r.deny(fixtureInventory)
+				r.deny(fixtureZIP)
+				return
+			}
+
+			r.deny(fixtureJobs)
+			r.deny(fixtureRun + "/attempts/4")
+			r.deny(fixtureRoot + "/actions/runs/91/attempts/2")
+			attempt := fixtureRunBody(2)
+			attempt["conclusion"] = "failure"
+			r.record(fixtureSecondAttempt, forwardJSON(attempt))
+			step := fixtureStep(4, "Merge results")
+			step["conclusion"] = "failure"
+			job := fixtureJob(207, 2, "grade / merge", step)
+			job["conclusion"] = "failure"
+			safe := r.record(fixtureJobs, fixtureList("jobs", job))
+			var page struct {
+				Jobs []struct {
+					ID         int    `json:"id"`
+					Attempt    int    `json:"run_attempt"`
+					Conclusion string `json:"conclusion"`
+				} `json:"jobs"`
+			}
+			if err := json.Unmarshal(safe.Body, &page); err != nil {
+				t.Fatal(err)
+			}
+			if len(page.Jobs) != 1 || page.Jobs[0].ID != 207 || page.Jobs[0].Attempt != 2 || page.Jobs[0].Conclusion != "failure" {
+				t.Fatalf("failed grade evidence = %+v, want job 207 from attempt 2 with conclusion failure", page.Jobs)
+			}
+			r.deny(fixtureOrigin)
+			r.deny(fixtureOriginJobs)
+			r.deny(fixtureRetryOriginLog)
+			r.deny(fixtureFailedGradeLog)
+			r.deny(fixtureInventory)
+			r.deny(fixtureZIP)
+		})
+	}
+}
+
+func TestForwardRetryCopiedMergeUsesOriginalGrade(t *testing.T) {
+	r := newForwardRetryRig(t, 2, "completed")
+	copied := fixtureMergeFor(201, 1)
+	copied["id"], copied["run_attempt"] = 205, 2
+	publish := fixtureJob(72, 2, "grade / publish", fixtureStep(5, "Record retained grade publication"))
+	r.record(fixtureJobs, fixtureList("jobs", copied, publish))
+	r.record(fixturePublisher, fixtureRecoveryLog(fixtureRetryOriginBinding()))
+	r.deny(fixtureRoot + "/actions/jobs/205/steps/9/logs")
+	r.bindRetryOrigin()
+	r.readRetryOriginArchive()
+}
+
+func TestForwardRetryClassifiesRecordedJobTimes(t *testing.T) {
+	data, err := os.ReadFile("testdata/retry-job-lists.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	type recordedAttempt struct {
+		RunID   int64     `json:"run_id"`
+		Attempt int       `json:"run_attempt"`
+		Start   time.Time `json:"run_started_at"`
+		Jobs    []struct {
+			ID         int64     `json:"id"`
+			Attempt    int       `json:"run_attempt"`
+			Status     string    `json:"status"`
+			Conclusion string    `json:"conclusion"`
+			Started    time.Time `json:"started_at"`
+			Completed  time.Time `json:"completed_at"`
+		} `json:"jobs"`
+	}
+	var attempts []recordedAttempt
+	if err := json.Unmarshal(data, &attempts); err != nil {
+		t.Fatal(err)
+	}
+	for _, captured := range []struct {
+		runID   int64
+		attempt int
+		count   int
+		fresh   []int64
+	}{
+		{52165493539, 2, 2, []int64{161325586446}},
+		{52165493539, 3, 2, []int64{161343274897}},
+		{52214556326, 2, 48, []int64{161483919536}},
+		{52668776981, 2, 5, []int64{163023750290, 163029347278}},
+	} {
+		t.Run(fmt.Sprintf("%d/attempt_%d", captured.runID, captured.attempt), func(t *testing.T) {
+			i := slices.IndexFunc(attempts, func(attempt recordedAttempt) bool {
+				return attempt.RunID == captured.runID && attempt.Attempt == captured.attempt
+			})
+			if i < 0 || len(attempts[i].Jobs) != captured.count {
+				t.Fatalf("fixture is missing the captured roster of %d jobs", captured.count)
+			}
+			attempt := attempts[i]
+			for _, job := range attempt.Jobs {
+				t.Run(fmt.Sprint(job.ID), func(t *testing.T) {
+					r := newForwardRig(t, func(scope *ForwardScope) {
+						scope.Boundary.At = attempt.Start.Add(-2 * time.Minute)
+						scope.Cutoff = attempt.Start.Add(24 * time.Hour)
+					})
+					boundary := r.forward.scope.Boundary.At
+					pushed := boundary.Add(time.Second)
+					r.record(fixtureActivity, forwardJSON([]any{
+						fixtureActivityRow(101, fixtureBefore, fixtureHead, "push", pushed),
+						fixtureActivityRow(100, strings.Repeat("0", 40), fixtureBefore, "branch_creation", boundary),
+					}))
+					hint := fixtureHint()
+					hint.Attempt, hint.CreatedAt = int64(attempt.Attempt), pushed
+					r.hints([]ForwardRunHint{hint}, nil)
+					run := fixtureRunBody(attempt.Attempt)
+					run["created_at"], run["run_started_at"] = hint.CreatedAt, attempt.Start
+					r.record(fixtureRun, forwardJSON(run))
+					merge := fixtureMergeFor(71, job.Attempt)
+					merge["id"], merge["status"], merge["conclusion"] = job.ID, job.Status, job.Conclusion
+					merge["started_at"], merge["completed_at"] = job.Started, job.Completed
+					merge["check_run_url"] = fmt.Sprintf("https://api.github.com/repositories/42/check-runs/%d", job.ID)
+					publish := fixtureJob(72, attempt.Attempt, "grade / publish", fixtureStep(5, "Record retained grade publication"))
+					publish["started_at"], publish["completed_at"] = attempt.Start.Add(time.Second), attempt.Start.Add(2*time.Second)
+					target := fmt.Sprintf("%s/attempts/%d/jobs?per_page=100&page=1", fixtureRun, attempt.Attempt)
+					r.record(target, fixtureList("jobs", merge, publish))
+					mergeLog := fmt.Sprintf("%s/actions/jobs/%d/steps/9/logs", fixtureRoot, job.ID)
+					if !slices.Contains(captured.fresh, job.ID) {
+						r.deny(mergeLog)
+						r.permit(fixturePublisher)
+						return
+					}
+					r.deny(fixturePublisher)
+					if job.Conclusion == "success" {
+						r.permit(mergeLog)
+					} else {
+						r.deny(mergeLog)
+					}
+				})
+			}
+		})
+	}
+}
+
+func TestForwardRetryUnreadableJobTimesCannotAuthorizeGrade(t *testing.T) {
+	for _, name := range []string{"tied completion", "missing completion", "missing attempt start"} {
+		t.Run(name, func(t *testing.T) {
+			r := newForwardRig(t, nil)
+			r.initialActivity()
+			r.hints([]ForwardRunHint{fixtureHint()}, nil)
+			run := fixtureRunBody(2)
+			merge := fixtureMergeFor(205, 2)
+			switch name {
+			case "tied completion":
+				merge["completed_at"] = fixtureAttemptStart(2)
+			case "missing completion":
+				delete(merge, "completed_at")
+			case "missing attempt start":
+				delete(run, "run_started_at")
+			}
+			next, _, err := r.forward.Observe(r.envelope, r.permit(fixtureRun), forwardJSON(run))
+			if len(next) == 0 || (err != nil && !errors.Is(err, ErrForwardUnknown)) {
+				t.Fatalf("observe exact retry = %v", err)
+			}
+			r.envelope = next
+			if permit, err := r.forward.Authorize(r.envelope, fixtureRequest(fixtureJobs)); err == nil {
+				publish := fixtureJob(72, 2, "grade / publish", fixtureStep(5, "Record retained grade publication"))
+				next, _, err := r.forward.Observe(r.envelope, permit, fixtureList("jobs", merge, publish))
+				if len(next) == 0 || (err != nil && !errors.Is(err, ErrForwardUnknown)) {
+					t.Fatalf("observe jobs with unreadable times = %v", err)
+				}
+				r.envelope = next
+			} else if !errors.Is(err, ErrForwardDenied) {
+				t.Fatalf("authorize jobs with unreadable times = %v", err)
+			}
+			r.deny(fixtureRoot + "/actions/jobs/205/steps/9/logs")
+			r.deny(fixturePublisher)
+			r.deny(fixtureOrigin)
+			r.deny(fixtureInventory)
+			r.deny(fixtureZIP)
+		})
+	}
+}
+
+func newActivePublicationRetry(t *testing.T) (*forwardRig, map[string]any) {
+	t.Helper()
+	r := newForwardRetryRig(t, 3, "in_progress")
+	publish := fixtureJob(73, 3, "grade / publish")
+	publish["status"], publish["conclusion"], publish["completed_at"] = "in_progress", nil, nil
+	r.deny(fixtureSecondAttempt)
+	r.record(fixtureThirdJobs, fixtureList("jobs", publish))
+	r.deny(fixtureThirdPublisher)
+	r.deny(fixtureOrigin)
+	r.deny(fixtureRetryOriginLog)
+	r.deny(fixtureInventory)
+	r.record(fixtureSecondAttempt, forwardJSON(fixtureRunBody(2)))
+	r.record(fixtureJobs, fixtureList("jobs", fixtureJob(72, 2, "grade / publish", fixtureStep(5, "Record retained grade publication"))))
+	r.deny(fixturePublisher)
+	r.bindRetryOrigin()
+	return r, publish
+}
+
+func TestForwardRetryActivePublicationPreservesOriginalGrade(t *testing.T) {
+	r, publish := newActivePublicationRetry(t)
+	r.readRetryOriginArchive()
+	r.record(fixtureThirdJobs, fixtureList("jobs", publish))
+	r.deny(fixtureThirdJobs)
+	r.deny(fixtureOrigin)
+	r.closeForwardActivity([]any{fixtureTipRow(), fixtureBoundaryRow()}, fixtureHead)
+	r.closeActivePublicationRetry()
+}
+
+func (r *forwardRig) closeActivePublicationRetry() {
+	r.t.Helper()
+	hint := fixtureHint()
+	hint.Attempt = 3
+	r.hints([]ForwardRunHint{hint}, nil)
+	run := fixtureRunBody(3)
+	run["status"], run["conclusion"] = "in_progress", nil
+	r.record(fixtureRun, forwardJSON(run))
+}
+
+func TestForwardRetryActivePublicationRequiresUnchangedRosterToClose(t *testing.T) {
+	for _, change := range []string{"omitted replay", "different publisher", "new queued merge"} {
+		t.Run(change, func(t *testing.T) {
+			r, publish := newActivePublicationRetry(t)
+			r.readRetryOriginArchive()
+			rows := []any{fixtureTipRow(), fixtureBoundaryRow()}
+			if change == "omitted replay" {
+				r.closeForwardActivity(rows, fixtureHead)
+				hint := fixtureHint()
+				hint.Attempt = 3
+				r.hints([]ForwardRunHint{hint}, nil)
+			} else {
+				jobs := []any{publish}
+				if change == "different publisher" {
+					publish["id"] = 74
+				} else {
+					merge := fixtureJob(207, 3, "grade / merge")
+					merge["status"], merge["conclusion"], merge["completed_at"] = "queued", nil, nil
+					jobs = append(jobs, merge)
+				}
+				r.rejectResponse(fixtureThirdJobs, fixtureList("jobs", jobs...))
+				r.closeForwardActivity(rows, fixtureHead)
+			}
+			r.deny(fixtureRun)
+		})
+	}
+}
+
+func TestForwardRetryActivePublicationCanCloseAfterArchiveRefusal(t *testing.T) {
+	r, publish := newActivePublicationRetry(t)
+	r.rejectResponse(fixtureInventory, ForwardResponse{Status: http.StatusNotFound})
+	r.deny(fixtureZIP)
+	r.record(fixtureThirdJobs, fixtureList("jobs", publish))
+	r.closeForwardActivity([]any{fixtureTipRow(), fixtureBoundaryRow()}, fixtureHead)
+	r.closeActivePublicationRetry()
+}
+
 func fixtureRecoveryLog(binding map[string]any) ForwardResponse {
+	return fixtureRecoveryLogFor(2, binding)
+}
+
+func fixtureRecoveryLogFor(attempt int, binding map[string]any) ForwardResponse {
 	return fixtureLog("ordinary_grade.publication", map[string]any{
-		"mode": "recover", "publication_attempt": 2, "experiment_id": "sample", "producer": binding,
+		"mode": "recover", "publication_attempt": attempt, "experiment_id": "sample", "producer": binding,
 		"bucket": "example-copies", "object": "results/example/grades/shared-v1/42/sample/" + fixtureHead + "/run-90-1.json",
 		"generation": 4, "result_sha256": strings.Repeat("e", 64),
 	})
@@ -957,6 +1290,78 @@ func TestForwardContinuationExcludesOnlyTheExactPriorPushRun(t *testing.T) {
 	}
 	r.deny(fixtureRoot + "/actions/runs/89")
 	r.permit(fixtureRun)
+}
+
+func TestForwardRunHintsExcludeLateSupersededHead(t *testing.T) {
+	oldHead := strings.Repeat("3", 40)
+	first := fixtureActivityRow(101, fixtureBefore, oldHead, "push", fixtureBoundary.Add(time.Second))
+	tipAt := fixtureBoundary.Add(2 * time.Second)
+	second := fixtureActivityRow(102, oldHead, fixtureHead, "push", tipAt)
+	rows := []any{second, first, fixtureBoundaryRow()}
+
+	current := fixtureHint()
+	current.CreatedAt = tipAt.Add(time.Second)
+	prior := current
+	prior.RunID, prior.Revision, prior.CreatedAt = 91, oldHead, tipAt.Add(2*time.Second)
+	for _, boundary := range []string{"install", "resumed"} {
+		t.Run(boundary, func(t *testing.T) {
+			r := newForwardRig(t, func(scope *ForwardScope) {
+				if boundary == "resumed" {
+					scope.Boundary = ForwardPush{ID: "102", Before: oldHead, After: fixtureHead, Type: "push", At: tipAt}
+					scope.BoundaryPosition = 3
+				}
+			})
+			visible := rows
+			if boundary == "resumed" {
+				visible = []any{second}
+			}
+			r.record(fixtureActivity, forwardJSON(visible))
+			r.hints([]ForwardRunHint{prior, current}, nil)
+			hints, err := r.forward.RunHints(r.envelope)
+			if err != nil || len(hints) != 1 || hints[0] != current {
+				t.Fatalf("run hints = %+v, %v, want only the run for the current head", hints, err)
+			}
+			r.deny(fixtureRoot + "/actions/runs/91")
+			run := fixtureRunBody(2)
+			run["created_at"] = current.CreatedAt
+			r.record(fixtureRun, forwardJSON(run))
+			r.permit(fixtureJobs)
+			r.closeForwardActivity(visible, fixtureHead)
+			r.hints([]ForwardRunHint{current, prior}, nil)
+			r.record(fixtureRun, forwardJSON(run))
+		})
+	}
+}
+
+func TestForwardRunHintsRefuseAmbiguousAndUnexplainedHeads(t *testing.T) {
+	oldHead := strings.Repeat("3", 40)
+	first := fixtureActivityRow(101, fixtureBefore, oldHead, "push", fixtureBoundary.Add(time.Second))
+	second := fixtureActivityRow(102, oldHead, fixtureHead, "push", fixtureCreated)
+	for _, name := range []string{"ambiguous same-second return", "unexplained head"} {
+		t.Run(name, func(t *testing.T) {
+			r := newForwardRig(t, nil)
+			rows := []any{second, first, fixtureBoundaryRow()}
+			unplaced := fixtureHint()
+			unplaced.RunID = 91
+			switch name {
+			case "ambiguous same-second return":
+				returned := fixtureActivityRow(103, fixtureHead, oldHead, "force_push", fixtureCreated)
+				rows = append([]any{returned}, rows...)
+				unplaced.Revision = oldHead
+			case "unexplained head":
+				unplaced.Revision = strings.Repeat("4", 40)
+				unplaced.CreatedAt = fixtureCreated.Add(time.Second)
+			}
+			r.record(fixtureActivity, forwardJSON(rows))
+			next, err := r.forward.RecordRunHints(r.envelope, []ForwardRunHint{fixtureHint(), unplaced}, nil)
+			if len(next) == 0 || !errors.Is(err, ErrForwardUnknown) {
+				t.Fatalf("unplaced run hint = %v, want evidence unknown", err)
+			}
+			r.envelope = next
+			r.deny(fixtureRun)
+			r.deny(fixtureRoot + "/actions/runs/91")
+		})
+	}
 }
 
 func TestForwardContinuationCarriesVerifiedRefDeletion(t *testing.T) {

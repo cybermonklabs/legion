@@ -86,19 +86,11 @@ func (f *Forward) observeBinding(s *forwardState, p ForwardPermit, body []byte) 
 	if p.kind == forwardPublisher {
 		return f.observePublication(s, p, run, body)
 	}
-	if s.Publication != nil {
-		if s.Origin == nil {
-			return false
-		}
-		run = *s.Origin
+	jobs := s.Jobs
+	if s.Origin != nil {
+		run, jobs = *s.Origin, s.OriginJobs
 	}
-	var jobs []forwardJob
-	if s.OriginJobs.complete() {
-		jobs = s.OriginJobs.Rows
-	} else {
-		jobs = s.Jobs.Rows
-	}
-	job := retainedMerge(jobs, p.attempt)
+	job := readForwardRoster(jobs, run).Merge
 	if job == nil || job.ID != p.id {
 		return false
 	}
@@ -126,14 +118,6 @@ func (f *Forward) observePublication(s *forwardState, p ForwardPermit, run forwa
 	object := fmt.Sprintf("results/%s/%s/%d/%s/%s/run-%d-%d.json", strings.ToLower(f.scope.Repository),
 		f.scope.CopyLayout, f.scope.RepositoryID, f.scope.ExperimentID, run.Head, run.ID, binding.Attempt)
 	if !ok || binding.Attempt >= run.Attempt || publication.Object != object {
-		return false
-	}
-	for _, job := range s.Jobs.Rows {
-		if job.Name == forwardMergeJob && job.conclusion() != "skipped" && job.Attempt > binding.Attempt && job.Attempt < run.Attempt {
-			return false
-		}
-	}
-	if retained := retainedMerge(s.Jobs.Rows, binding.Attempt); retained != nil && f.producerStep(*retained, &binding).kind == 0 {
 		return false
 	}
 	s.Publication = &binding

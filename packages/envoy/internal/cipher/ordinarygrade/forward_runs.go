@@ -25,6 +25,7 @@ type forwardRunRow struct {
 	Branch         string            `json:"head_branch"`
 	Event          string            `json:"event"`
 	Created        string            `json:"created_at"`
+	Started        string            `json:"run_started_at"`
 	Status         string            `json:"status"`
 	Conclusion     json.RawMessage   `json:"conclusion"`
 	Repository     forwardRepository `json:"repository"`
@@ -39,7 +40,7 @@ type forwardRunRow struct {
 type forwardRunEvidence struct {
 	ID, Number, Attempt                int64
 	Head, Status, Conclusion, Activity string
-	CreatedAt                          time.Time
+	CreatedAt, StartedAt               time.Time
 	WorkflowSHA                        string
 }
 
@@ -122,7 +123,11 @@ func (f *Forward) recordRunHints(s *forwardState, hints []ForwardRunHint, missin
 			delete(found, id)
 			continue
 		}
-		activity := f.placeRun(s, hint.Revision, hint.CreatedAt)
+		activity, superseded := f.placeRun(s, hint.Revision, hint.CreatedAt)
+		if superseded {
+			delete(found, id)
+			continue
+		}
 		if activity == "" || activity == missingID {
 			return false
 		}
@@ -147,7 +152,8 @@ func (f *Forward) hintActivity(s *forwardState, hint ForwardRunHint) string {
 	if !f.validRunHint(hint) {
 		return ""
 	}
-	return f.placeRun(s, hint.Revision, hint.CreatedAt)
+	activity, _ := f.placeRun(s, hint.Revision, hint.CreatedAt)
+	return activity
 }
 
 func (f *Forward) validRunHint(hint ForwardRunHint) bool {
@@ -245,15 +251,17 @@ func (f *Forward) observeRun(s *forwardState, p ForwardPermit, body []byte) bool
 		return false
 	}
 	run := forwardRunEvidence{ID: row.ID, Number: row.Number, Attempt: row.Attempt, Head: row.Head,
-		Status: row.Status, Conclusion: conclusion, Activity: activity, CreatedAt: hint.CreatedAt, WorkflowSHA: f.resolvedWorkflowSHA(row)}
+		Status: row.Status, Conclusion: conclusion, Activity: activity, CreatedAt: hint.CreatedAt,
+		StartedAt: readForwardTime(row.Started), WorkflowSHA: f.resolvedWorkflowSHA(row)}
 	if p.kind == forwardOrigin {
 		current := s.Runs[p.id]
-		if run.Attempt != p.attempt || run.Number != current.Number || run.Status != "completed" ||
-			s.Publication == nil || run.WorkflowSHA == "" || run.WorkflowSHA != s.Publication.WorkflowSHA ||
+		if run.Attempt != p.attempt || run.Number != current.Number || run.Status != "completed" || run.WorkflowSHA == "" ||
+			(s.Publication != nil && run.Attempt == s.Publication.Attempt && run.WorkflowSHA != s.Publication.WorkflowSHA) ||
 			(p.attempt == 1 && !hint.CreatedAt.Equal(expected.CreatedAt)) || hint.CreatedAt.Before(expected.CreatedAt) {
 			return false
 		}
 		s.Origin = &run
+		s.OriginJobs = forwardPageEvidence[forwardJob]{}
 		return true
 	}
 	if hint.Attempt < expected.Attempt || !hint.CreatedAt.Equal(expected.CreatedAt) {
