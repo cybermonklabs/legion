@@ -98,14 +98,16 @@ var nativeManagingPark = nativeParkMove(2, dispatch.Actor{Kind: "session", ID: n
 // (rerun_child, CHILD_STOPPED). An earlier stop of another source keeps its own mark, and neither
 // the root nor a sibling stops.
 //
-// The person's backlog is the control that the rig can see a hold at all, and a mark on the parked
+// The person's backlog is the control that the rig can see a mark at all, and a mark on the parked
 // child itself. A session's backlog that Dispatch does not attribute to the managing parent is still
-// a park Dispatch accepted, so it holds as a person's does (R36: Dispatch decides who may park an
-// issue, so each park it accepted stops work, a session's too). It marks the child itself, and the
-// stop keeps that session as its actor, which decides who may clear it: so the child is spared only
-// on Dispatch's managing_parent attribution, not because a session parked it. A session's move of
-// the child that is not a park (to in_review) is the control that the rig can see no hold: it holds
-// nothing.
+// a park Dispatch accepted (R36: Dispatch decides who may park an issue, so each park it accepted
+// stops work, a session's too), so the custody write marks the open grandchild as a person's does.
+// It marks the child itself, and the stop keeps that session as its actor, which decides who may
+// clear it: so the child is spared only on Dispatch's managing_parent attribution, not because a
+// session parked it. The rig checks the marks and the actor only: it has no workflow handler, so it
+// shows nothing about whether the park ends the running work beneath the child. A session's move of
+// the child that is not a park (to needs_review) is the control that the rig can see no mark: it
+// marks nothing.
 func TestANativeManagingParentsParkHoldsTheOpenIssuesBeneathTheChild(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -122,8 +124,8 @@ func TestANativeManagingParentsParkHoldsTheOpenIssuesBeneathTheChild(t *testing.
 		{name: "a session's backlog that Dispatch does not attribute to the managing parent", status: "backlog", holds: true,
 			childStop: nativeParkChild, childActor: "session:" + nativeParkArch,
 			move: nativeParkMove(2, dispatch.Actor{Kind: "session", ID: nativeParkArch}, "backlog", "")},
-		{name: "control: a session's move of the child that is not a park", status: "in_review",
-			move: nativeParkMove(2, dispatch.Actor{Kind: "session", ID: nativeParkArch}, "in_review", "")},
+		{name: "control: a session's move of the child that is not a park", status: "needs_review",
+			move: nativeParkMove(2, dispatch.Actor{Kind: "session", ID: nativeParkArch}, "needs_review", "")},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
