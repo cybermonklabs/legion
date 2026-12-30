@@ -462,7 +462,7 @@ func (f *fakeCampaignCluster) Status(_ context.Context, name string) (campaignJo
 		return campaignJobStatus{State: jobAbsent}, nil
 	}
 	polls := map[string]int{"fast": f.polls - 1, "slow": 20 * f.polls, "measures-late": 8 + f.polls, "last-ends-after-measured": 40 * f.polls,
-		"long-later-steps": 40 * f.polls}[j.outcome]
+		"long-later-steps": 40 * f.polls, "copy-at-end": 40 * f.polls}[j.outcome]
 	switch {
 	case j.outcome == "swap-early":
 		polls = f.polls
@@ -692,7 +692,11 @@ func (f *fakeCampaignCluster) Fetch(_ context.Context, name string, _, _ time.Ti
 			prepared["search_items_search_old"] = true
 		}
 		write("prepare.json", prepared)
-		copied := map[string]any{"schema": 1, "copy_id": name, "multiple": 10, "source": map[string]any{"kind": copySourceDump, "snapshot_time": snapshot, "build_started_at": j.createdAt},
+		kind := copySourceDump
+		if argAfter(a, "--seed-manifest") != "" {
+			kind = copySourceSeed
+		}
+		copied := map[string]any{"schema": 1, "copy_id": name, "multiple": 10, "source": map[string]any{"kind": kind, "snapshot_time": snapshot, "build_started_at": j.createdAt},
 			"private_projects": []string{"QZXV"}, "project_spans": []copyProjectSpan{{Project: "QZXV"}, {Project: testCopyProjects[0]}, {Project: testCopyProjects[1]}, {Project: probeProjectA}}}
 		if j.outcome != "unready" {
 			copied["ready_at"] = frozenAt
@@ -724,6 +728,14 @@ func (f *fakeCampaignCluster) Fetch(_ context.Context, name string, _, _ time.Ti
 			}
 		}
 		wave, _ := strconv.Atoi(argAfter(a, "--wave"))
+		late := map[string]string{"input-after-mark": judgeInputFile, "copy-after-mark": copyRecordFile}[j.outcome]
+		if (late != copyRecordFile || j.fetchedOnce) && (j.outcome != "copy-at-end" || j.ended) {
+			copied, err := os.ReadFile(argAfter(a, "--reuse-copy"))
+			if err != nil {
+				return err
+			}
+			write(copyRecordFile, json.RawMessage(copied))
+		}
 		var replayStart any = j.createdAt.Add(30 * time.Minute)
 		switch j.outcome {
 		case "late":
@@ -735,7 +747,7 @@ func (f *fakeCampaignCluster) Fetch(_ context.Context, name string, _, _ time.Ti
 			write(shapeGraphsWarmFile, map[string]any{"walkable_at": j.createdAt.Add(20 * time.Minute), "seconds_from_start": 1200, "graphs": []any{}})
 		default:
 			write(shapeGraphsWarmFile, map[string]any{"walkable_at": j.createdAt.Add(20 * time.Minute), "seconds_from_start": 1200, "graphs": []any{}})
-			if j.outcome != "input-after-mark" || j.fetchedOnce {
+			if late != judgeInputFile || j.fetchedOnce {
 				write(judgeInputFile, map[string]any{})
 			}
 		}
@@ -777,9 +789,9 @@ func (f *fakeCampaignCluster) Fetch(_ context.Context, name string, _, _ time.Ti
 				"servers": size(cmp.Or(argAfter(a, "--sql-proxy-cpu"), "12")), "driver": size(cmp.Or(argAfter(a, "--driver-sql-proxy-cpu"), "16"))}
 		}
 		write(campaignMeasuredFile, rec)
-		if j.outcome == "input-after-mark" && !j.fetchedOnce {
+		if late != "" && !j.fetchedOnce {
 			j.fetchedOnce = true
-			return errors.New("the file " + judgeInputFile + " lacks a chunk")
+			return errors.New("the file " + late + " lacks a chunk")
 		}
 		if !j.ended || j.outcome == "ends-paused" || strings.HasSuffix(j.outcome, "ends-after-measured") {
 			return nil
@@ -806,6 +818,11 @@ func (f *fakeCampaignCluster) Fetch(_ context.Context, name string, _, _ time.Ti
 			}
 		}
 		write("related-checks.json", map[string]any{})
+		for factor := range strings.SplitSeq(argAfter(a, "--headroom"), ",") {
+			if factor != "" {
+				write("summary-headroom-"+factor+".json", map[string]any{})
+			}
+		}
 		if argAfter(a, "--after-hour-bound") != "" && j.outcome != "no-after-hour" {
 			for name, v := range fakeAfterHourFiles(j.outcome, j.createdAt) {
 				write(name, v)
@@ -1181,6 +1198,13 @@ func (f *fakeCampaignTools) Loadgen(ctx context.Context, args []string) (int, er
 			testMeasure(measureDiskWriteIOPS+".max_1m", 10000), testMeasure(measureDiskReadBytes+".max_1m", 600<<20),
 			testMeasure(measureDiskWriteBytes+".max_1m", 100<<20))
 		lines = append(lines, f.searchLines[job.Shape]...)
+		read, _, err := readStepFile[judgeInputJSON](filepath.Join(argAfter(args, "-step"), judgeInputFile), "judge's input", "a judge's input", true)
+		if err != nil {
+			return 0, err
+		}
+		if read.Void != nil {
+			lines = append(lines, serverMetricsVoidMeasure(read.Void))
+		}
 		commit := st.Dumps[job.Dump-1].ServerCommit
 		if job.Kind == shapeKindControl {
 			commit = testBaseCommit
@@ -1955,7 +1979,7 @@ func testDegradedCauses(t *testing.T, dir string, counts map[string]int64) strin
 		if half == "shared" {
 			name, c = "seed-shared", shapeShared
 		}
-		sum := shapesSummary{Shapes: []shapeResult{{Name: name, Case: c, Runs: []shapeRun{{Dir: runDir, Counted: true}}}}}
+		sum := shapesSummary{Shapes: []shapeResult{{Name: name, Case: c, Runs: []shapeRun{{Dir: runDir, Counted: true, Record: shapeRunRecord{Kind: shapeKindFirst}, Planned: []string{shapeRecordFile}}}}}}
 		if err := writeIndentedJSON(filepath.Join(dir, "dry-run-"+half+".json"), sum); err != nil {
 			t.Fatal(err)
 		}

@@ -66,6 +66,7 @@ cmd_failover() {
   HUB_CLAIM_GI=$HUB_NEED_GI HUB_CLAIM_WHY="; $HUB_NEED_WORDS"
   scratch_free failover
   scratch_up_check
+  version_pass_said
   RUN="" RUN_TAKEN="" SCRATCH_DELETE="" SCRATCH_DELETE_WHAT="the clone made before the load" SCRATCH_DELETE_AFTER=$delete_after
   OPT[keep-instance]=${OPT[keep-earlier]:-}
   trap scratch_delete_exit EXIT

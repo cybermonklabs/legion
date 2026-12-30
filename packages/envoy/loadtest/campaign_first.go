@@ -314,7 +314,7 @@ func (c *campaign) readFirstVerdict(ctx context.Context, d *campaignDump) error 
 	if err != nil {
 		return err
 	}
-	run, _, err := judgeShapeRun(shapeRunArg{Name: j.Shape, Case: j.Case, Dir: j.Dir}, judgeOptions{table: &c.table, sqlProxyVersion: c.st.Config.SQLProxy.Version, spread: spread, rehearsal: c.st.Config.Rehearsal != ""})
+	run, _, err := judgeShapeRun(shapeRunArg{Name: j.Shape, Case: j.Case, Dir: j.Dir}, judgeOptions{table: &c.table, sqlProxyVersion: c.st.Config.SQLProxy.Version, spread: spread, rehearsal: c.st.Config.Rehearsal != "", running: !j.Fetched})
 	if err != nil {
 		return err
 	}

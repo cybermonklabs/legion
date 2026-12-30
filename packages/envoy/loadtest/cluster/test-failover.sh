@@ -90,8 +90,17 @@ part_failover_run() {
 local run_inst started dir want
 local -a failover_args
 failover_setup failover-run
-run_cluster "${failover_args[@]}" --make-regional
+run_cluster_override 'failover_run() { note "the run starts"; exit 0; }' "${failover_args[@]}"
+{ ((RC == 0)) && [ "$(grep -nE 'will hold no value of DISPATCH_VERSION_PASS|the run starts' "$tmp/out" | sed -E 's/.*(will hold no value|the run starts).*/\1/' | paste -sd'|')" = "will hold no value|the run starts" ]; } ||
+  fail "failover with no value of the version pass does not say so once before it makes anything (exit $RC): $(tail -n 5 "$tmp/out")"
+failover_setup failover-run
+run_cluster "${failover_args[@]}" --make-regional --dispatch-env DISPATCH_VERSION_PASS=off
 ((RC == 0)) || fail "failover exited $RC: $(tail -n 40 "$tmp/out")"
+jq -e '.version_pass == {flag: "--dispatch-env", value: "off", set: true}' "$fake/runner/work/steps/failover/layout.json" >/dev/null ||
+  fail "failover's replay does not record the version pass with its value and the flag that gave it: $(jq -c .version_pass "$fake/runner/work/steps/failover/layout.json")"
+! grep -qF 'will hold no value of DISPATCH_VERSION_PASS' "$tmp/out" || fail "failover given the version pass says that its record will lack it: $(grep -F DISPATCH_VERSION_PASS "$tmp/out")"
+{ grep -qE '^scrape-failover .* -out /work/steps/failover/envoy-processes\.jsonl$' "$fake/runner-starts" && grep -qF -- 'judge-input -step /work/steps/failover ' "$fake/judge-input-runs"; } ||
+  fail "failover's measured step does not record its servers' metrics: $(grep '^scrape-' "$fake/runner-starts"); $(cat "$fake/judge-input-runs")"
 [ "$(scratch_verbs | paste -sd'|')" = "set $run_inst --regional|clone $run_inst $part $da|failover $run_inst|delete $inst" ] ||
   fail "failover did not make its instance regional, clone it before the load, fail it over and delete the clone alone: $(scratch_verbs)"
 grep -qF 'for at most 3600 s' "$tmp/out" || fail "failover states no bound of the change to regional: $(cat "$tmp/out")"
