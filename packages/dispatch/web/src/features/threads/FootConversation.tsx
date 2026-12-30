@@ -174,7 +174,7 @@ function useFootOpen(
     [choices, parts, threadId]
   );
   useLayoutEffect(() => {
-    if (sent) choose(true);
+    if (sent) choose(false);
   }, [choose, sent]);
   return [state, choose];
 }
