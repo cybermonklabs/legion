@@ -536,19 +536,23 @@ func TestFailedTargetsCapsTheFileBelowTheReadersLimit(t *testing.T) {
 // name. Each is read with its log line kept, so a stderr that reads like an error still names no
 // member. A test that failed carries none. The reader names the member a compile error reaches.
 //
-// One rule decides an unknown cause for the whole verdict (legInfrastructure), and the table holds
-// every path by which a failure that names no member reaches the reader: an exit of none of 0, 1
-// and 3, an infrastructure class, no class, no log line, such a target that the writer leaves out
-// for inputs that did not read whole, one that the cut to the reader's size drops, a spawn a
-// signal ended (exit 128 or more), a run during which the kernel's out-of-memory killer ended a
-// process, on the machine's count or the job cgroup's, as when it kills the compiler that
-// rules_go's builder runs and the builder exits 1, and a run whose two counts did not read, or
-// whose counts' file is missing, so that such a kill cannot be ruled out. In each, a failed test
-// //b:b_test that #8 alone reaches stays in the file, and the cause is still unknown, for the group
-// and for #8 alone, so no member leaves. The controls, a compile error with its log line, with
-// the counts unchanged or with one of them unread and the other unchanged, and two failed tests
-// beside a kill or beside unread counts, which R5 leaves to the members they reach, name #7 and
-// #8, and the file records an unread count as null, never as 0.
+// One rule decides the mark for the whole verdict (legInfrastructure), and the table holds every
+// path by which a failure that names no member reaches the reader: an exit of none of 0, 1 and 3,
+// an infrastructure class, no class, no log line, such a target that the writer leaves out for
+// inputs that did not read whole, one that the cut to the reader's size drops, a spawn a signal
+// ended (exit 128 or more), a run during which the kernel's out-of-memory killer ended a process,
+// on the machine's count or the job cgroup's, as when it kills the compiler that rules_go's
+// builder runs and the builder exits 1, and a run whose two counts did not read, or whose counts'
+// file is missing, so that such a kill cannot be ruled out. In each, a failed test //b:b_test that
+// #8 alone reaches stays in the file. A class of the build service's own fault names no member and
+// is no unknown cause, so #8 leaves, and a group with no other failure merges. An exit of the
+// build service, which the file keeps as its exit, has no result, so the run goes again with no
+// departure. Every other path is an unknown cause, for the group and for #8 alone, so no member
+// leaves: a class an action's own work can cause, such as a timeout or a lack of memory, and an
+// exit of 2, a bad option. The controls, a compile error with its log line, with the counts
+// unchanged or with one of them unread and the other unchanged, and two failed tests beside a kill
+// or beside unread counts, which R5 leaves to the members they reach, name #7 and #8, and the file
+// records an unread count as null, never as 0.
 func TestFailedTargetsRecordsTheFailureClassAndALogExcerpt(t *testing.T) {
 	t.Parallel()
 	const line = "a/a_test.sh:1: syntax error"
@@ -578,10 +582,19 @@ func TestFailedTargetsRecordsTheFailureClassAndALogExcerpt(t *testing.T) {
 	if verdict, leave := cause(t, own).Verdict(); verdict != mergebot.CauseLeaves || !slices.Equal(leave, []int{7}) {
 		t.Fatalf("a compile error: %s leaving %v, want #7 to leave", verdict, leave)
 	}
-	for _, class := range []string{"spawn.REMOTE_CACHE_EVICTED", "execution.ACTION_INPUT_READ_IO_EXCEPTION", "worker.NO_RESPONSE",
-		"worker.BORROW_FAILURE", "worker.PREPARE_FAILURE", "worker.PREFETCH_FAILURE", "execution.ACTION_INPUT_LOST",
-		"sandbox.DOCKER_COMMAND_FAILURE", "spawn.OUT_OF_MEMORY", "spawn.TIMEOUT", "actionRewinding.LOST_INPUT_TOO_MANY_TIMES",
-		"spawn.A_CODE_BAZEL_ADDS_LATER"} {
+	for _, class := range []string{"spawn.REMOTE_CACHE_EVICTED", "spawn.EXEC_IO_EXCEPTION", "execution.ACTION_INPUT_READ_IO_EXCEPTION",
+		"execution.ACTION_INPUT_LOST", "actionRewinding.LOST_INPUT_TOO_MANY_TIMES", "worker.NO_RESPONSE", "worker.BORROW_FAILURE",
+		"worker.PREPARE_FAILURE", "worker.PREFETCH_FAILURE", "sandbox.DOCKER_COMMAND_FAILURE"} {
+		infra := built(t, class)
+		if target := infra.Targets[0]; target.Class != class || target.Log != line || !target.Infrastructure {
+			t.Fatalf("target %+v, want class %s, its log line and infrastructure", target, class)
+		}
+		c := cause(t, infra)
+		if verdict, leave := c.Verdict(); c.Unknown != "" || verdict != mergebot.CauseLands || len(leave) != 0 {
+			t.Fatalf("%s: %s leaving %v (unknown %q), want the build service's fault to name no member and the group to merge", class, verdict, leave, c.Unknown)
+		}
+	}
+	for _, class := range []string{"spawn.OUT_OF_MEMORY", "spawn.TIMEOUT", "spawn.A_CODE_BAZEL_ADDS_LATER"} {
 		infra := built(t, class)
 		if target := infra.Targets[0]; target.Class != class || target.Log != line || !target.Infrastructure {
 			t.Fatalf("target %+v, want class %s, its log line and infrastructure", target, class)
@@ -595,7 +608,7 @@ func TestFailedTargetsRecordsTheFailureClassAndALogExcerpt(t *testing.T) {
 	paths := []struct {
 		name     string
 		failure  string
-		exit     bool
+		exit     int32
 		omit     bool
 		cut      bool
 		oom      string
@@ -604,10 +617,17 @@ func TestFailedTargetsRecordsTheFailureClassAndALogExcerpt(t *testing.T) {
 		kept     []string
 		oomKills string
 		control  string
+		verdict  mergebot.CauseVerdict
+		leave    []int
 	}{
-		{name: "an exit of none of 0, 1 and 3", exit: true, mark: "Bazel exited 36, none of 0, 1 and 3", kept: []string{"//a:a_test", "//b:b_test"}, oomKills: unchanged},
+		{name: "an exit of none of 0, 1 and 3", exit: 36, mark: "Bazel exited 36, none of 0, 1 and 3", kept: []string{"//a:a_test", "//b:b_test"}, oomKills: unchanged,
+			verdict: mergebot.CauseRunsAgain},
+		{name: "an exit of 2, a bad option", exit: 2, mark: "Bazel exited 2, none of 0, 1 and 3", kept: []string{"//a:a_test", "//b:b_test"}, oomKills: unchanged},
 		{name: "an infrastructure class", failure: `"spawn.REMOTE_CACHE_EVICTED","log":"` + line + `"`,
-			mark: "//a:a_test failed to build for a cause of infrastructure (spawn.REMOTE_CACHE_EVICTED)", kept: []string{"//a:a_test", "//b:b_test"}, oomKills: unchanged},
+			mark: "//a:a_test failed to build for a cause of infrastructure (spawn.REMOTE_CACHE_EVICTED)", kept: []string{"//a:a_test", "//b:b_test"}, oomKills: unchanged,
+			verdict: mergebot.CauseLeaves, leave: []int{8}},
+		{name: "an action's timeout", failure: `"spawn.TIMEOUT","log":"` + line + `"`,
+			mark: "//a:a_test failed to build for a cause of infrastructure (spawn.TIMEOUT)", kept: []string{"//a:a_test", "//b:b_test"}, oomKills: unchanged},
 		{name: "no class", failure: `"","log":"` + line + `"`, mark: "//a:a_test failed to build with no failure class", kept: []string{"//a:a_test", "//b:b_test"}, oomKills: unchanged},
 		{name: "no log line", failure: `"spawn.NON_ZERO_EXIT","log":""`, mark: "//a:a_test failed to build with no log (spawn.NON_ZERO_EXIT)", kept: []string{"//a:a_test", "//b:b_test"}, oomKills: unchanged},
 		{name: "left out by the writer", failure: `"spawn.NON_ZERO_EXIT","log":""`, omit: true,
@@ -673,8 +693,9 @@ func TestFailedTargetsRecordsTheFailureClassAndALogExcerpt(t *testing.T) {
 				rewrite(t, w.in.verdict, `"reasons":["TestSummary reports FAILED"],"status":"FAILED"}]`,
 					`"reasons":["TargetCompleted aspect \"\" reports a failed target build"],"status":"FAILED_TO_BUILD","failure":{"class":`+tc.failure+`}}]`)
 			}
-			if tc.exit {
-				rewrite(t, w.in.verdict, `{"outcome":"FAIL","complete":true,"reasons":[],`, `{"outcome":"FAIL","complete":false,"reasons":["BuildFinished exit 36"],"infrastructure_exit":36,`)
+			if tc.exit != 0 {
+				rewrite(t, w.in.verdict, `{"outcome":"FAIL","complete":true,"reasons":[],`,
+					fmt.Sprintf(`{"outcome":"FAIL","complete":false,"reasons":["BuildFinished exit %d"],"infrastructure_exit":%d,`, tc.exit, tc.exit))
 			}
 			if tc.omit {
 				if err := os.Remove(filepath.Join(w.in.inputs, "1.txt")); err != nil {
@@ -711,9 +732,9 @@ func TestFailedTargetsRecordsTheFailureClassAndALogExcerpt(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if !slices.Equal(kept, tc.kept) || file.Infrastructure != tc.mark || string(oomKills) != tc.oomKills || file.OOMControl != tc.control {
-				t.Fatalf("the file keeps %q, has the mark %q, oom_kills %s and oom_control %q; want %q, %q, %s and %q (%s)",
-					kept, file.Infrastructure, oomKills, file.OOMControl, tc.kept, tc.mark, tc.oomKills, tc.control, file.Reason)
+			if !slices.Equal(kept, tc.kept) || file.Infrastructure != tc.mark || file.InfrastructureExit != tc.exit || string(oomKills) != tc.oomKills || file.OOMControl != tc.control {
+				t.Fatalf("the file keeps %q, has the mark %q, the exit %d, oom_kills %s and oom_control %q; want %q, %q, %d, %s and %q (%s)",
+					kept, file.Infrastructure, file.InfrastructureExit, oomKills, file.OOMControl, tc.kept, tc.mark, tc.exit, tc.oomKills, tc.control, file.Reason)
 			}
 			b, err := json.Marshal(file)
 			if err != nil {
@@ -725,6 +746,14 @@ func TestFailedTargetsRecordsTheFailureClassAndALogExcerpt(t *testing.T) {
 			if tc.mark == "" {
 				if group.Unknown != "" || verdict != mergebot.CauseLeaves || !slices.Equal(leave, []int{7, 8}) {
 					t.Fatalf("the control: %s leaving %v (unknown %q), want #7 and #8 to leave", verdict, leave, group.Unknown)
+				}
+				return
+			}
+			if tc.verdict != "" {
+				aloneVerdict, aloneLeave := alone.Verdict()
+				if group.Unknown != "" || verdict != tc.verdict || !slices.Equal(leave, tc.leave) || alone.Unknown != "" || aloneVerdict != tc.verdict || !slices.Equal(aloneLeave, tc.leave) {
+					t.Fatalf("%s leaving %v (unknown %q), #8 alone %s leaving %v (unknown %q); want %s leaving %v for both",
+						verdict, leave, group.Unknown, aloneVerdict, aloneLeave, alone.Unknown, tc.verdict, tc.leave)
 				}
 				return
 			}

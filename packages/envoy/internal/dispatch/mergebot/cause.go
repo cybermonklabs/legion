@@ -19,20 +19,21 @@ const (
 var FailedStatuses = []string{"FAILED", "FAILED_TO_BUILD", "FLAKY", "REMOTE_FAILURE", "TIMEOUT"}
 
 type FailedTargetsFile struct {
-	Version        int            `json:"version"`
-	Complete       bool           `json:"complete"`
-	TargetsOnly    bool           `json:"targets_only,omitempty"`
-	Reason         string         `json:"reason,omitempty"`
-	Infrastructure string         `json:"infrastructure,omitempty"`
-	OOMKills       *OOMKills      `json:"oom_kills,omitempty"`
-	OOMControl     string         `json:"oom_control,omitempty"`
-	GlobalNames    []string       `json:"global_names"`
-	GlobalSuffixes []string       `json:"global_suffixes"`
-	GlobalDirs     []string       `json:"global_dirs"`
-	Packages       []string       `json:"packages"`
-	Targets        []FailedTarget `json:"targets"`
-	BazelOptions   []string       `json:"bazel_options,omitempty"`
-	LegDefects     *[]string      `json:"leg_defects,omitempty"`
+	Version            int            `json:"version"`
+	Complete           bool           `json:"complete"`
+	TargetsOnly        bool           `json:"targets_only,omitempty"`
+	Reason             string         `json:"reason,omitempty"`
+	Infrastructure     string         `json:"infrastructure,omitempty"`
+	InfrastructureExit int32          `json:"infrastructure_exit,omitempty"`
+	OOMKills           *OOMKills      `json:"oom_kills,omitempty"`
+	OOMControl         string         `json:"oom_control,omitempty"`
+	GlobalNames        []string       `json:"global_names"`
+	GlobalSuffixes     []string       `json:"global_suffixes"`
+	GlobalDirs         []string       `json:"global_dirs"`
+	Packages           []string       `json:"packages"`
+	Targets            []FailedTarget `json:"targets"`
+	BazelOptions       []string       `json:"bazel_options,omitempty"`
+	LegDefects         *[]string      `json:"leg_defects,omitempty"`
 }
 
 type FailedTargetEvidence struct {
@@ -157,9 +158,12 @@ type CauseTarget struct {
 // Cause is why a run failed. UnknownNamesOnlyMembers is whether Unknown is the bot's own words,
 // which name no pull request but members of the run. It is false where Unknown copies the name of
 // a job, the label of a target or the text of a file, since these can name any pull request.
+// NoResult names the failed jobs whose Bazel ended for a fault of the build service: they gave no
+// result, so the run goes again.
 type Cause struct {
 	Unknown                 string
 	UnknownNamesOnlyMembers bool
+	NoResult                []string
 	Complete                bool
 	Targets                 []CauseTarget
 	Cancelled               bool

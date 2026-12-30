@@ -85,10 +85,18 @@ func TestUntouchedPassesOnlyAFailureNoChangeReaches(t *testing.T) {
 			r.FailedTargets["11"] = json.RawMessage(strings.Replace(aTestFile, `"complete":true`, `"complete":false`, 1))
 		}, 1, "incomplete"},
 		{"the verdict timed out", func(r *untouchedRecord) { r.Jobs[1].Steps = legSteps("timed_out") }, 1, "unknown"},
-		{"a target failed to build for a cause of infrastructure", func(r *untouchedRecord) {
+		{"a target failed to build for a fault of the build service", func(r *untouchedRecord) {
 			r.FailedTargets["11"] = json.RawMessage(strings.Replace(aTestFile, `"status":"FAILED"`,
 				`"status":"FAILED_TO_BUILD","class":"spawn.REMOTE_CACHE_EVICTED","infrastructure":true,"log":"a/a.go: cache miss"`, 1))
-		}, 1, "//a:a_test (FAILED_TO_BUILD): it names no member: it failed to build for a cause of infrastructure (spawn.REMOTE_CACHE_EVICTED)"},
+		}, 0, "//a:a_test (FAILED_TO_BUILD): it names no member: it failed to build for a cause of infrastructure (spawn.REMOTE_CACHE_EVICTED)"},
+		{"a target failed to build when its action timed out", func(r *untouchedRecord) {
+			r.FailedTargets["11"] = json.RawMessage(strings.Replace(aTestFile, `"status":"FAILED"`,
+				`"status":"FAILED_TO_BUILD","class":"spawn.TIMEOUT","infrastructure":true,"log":"a/a.go: timed out"`, 1))
+		}, 1, "unknown"},
+		{"Bazel exited for a fault of the build service", func(r *untouchedRecord) {
+			r.FailedTargets["11"] = json.RawMessage(strings.Replace(aTestFile, `"complete":true`,
+				`"complete":false,"infrastructure":"Bazel exited 36, none of 0, 1 and 3","infrastructure_exit":36`, 1))
+		}, 1, "has no result"},
 		{"a job is still running", func(r *untouchedRecord) {
 			r.Jobs = append(r.Jobs, runJob{Name: "pr-title", Status: "in_progress", CheckRunURL: checkRunURL("15")})
 		}, 1, "unknown"},
