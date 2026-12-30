@@ -31,14 +31,20 @@ claude-envoy is the same design for Claude Code.
   Each restore puts back exactly what the refused call sent, and only in the visit that made the call: the canonical topic of each short registry key it named, the follow time the relay and the parent's delivery held, and a task subagent's topic, without making that topic resume debt.
   The relay keeps the follow time of each topic it followed when the removal began until the removal is settled, and a heartbeat that waits for a subagent's removal waits for that settlement.
   A matching frame received during that wait gets `nak`, so refusal settlement restores its owner before redelivery chooses a destination.
+  A topic followed again while its removal waits marks that removal: once it is accepted the topic's relay interval starts at the new follow, and a removal control stored before that follow removes nothing, also after a restart (`packages/envoy-client/ARCHITECTURE.md`).
+  While a task subagent relays topics of the session, the parent's delivery also keeps apart the time a topic's mail starts and the time its removal controls count from: a refused removal puts back the mail start, and the controls still count from the newer follow.
   The session's ledger records a refused topic that no visit follows again in `refusedRemovals`, so a resume neither follows, releases nor retires it; a later explicit removal records the topic as owed again before it is sent.
   A refusal answered after the host left its visit restores nothing: it marks the topic in that session's own ledger when that session is open again and the ledger's write succeeds, and otherwise in a record in that session's Dispatch state directory.
   The next restore applies those records before anything of that visit runs, and a record is deleted only once a state write of the same ledger binding has carried it.
-  An older refusal never settles a newer removal of the same session and logical interest, even after that newer removal answered.
+  An older removal's answer, accepted or refused, never settles a newer removal of the same session and logical interest, even after that newer removal answered.
+  The marks of one removal are captured together before any topic closes, so one request that names both spellings is never newer than itself.
   Public removal debt and refusal protection identify qualified and legacy spellings as the listener does, while short registry keys remain exact.
-  Role-row cleanup respects the same refusal protection.
+  A refusal that a task subagent still holds stays recorded while the parent follows its twin spelling.
+  Role-row cleanup and a controller's retirement respect the same refusal protection: they check it again once their turn comes and after a wildcard's expansion, send exactly what is left, and record their own refusal.
   A removal during visit opening writes its debt before its request without replacing unrelated restored follows, even while recovery's registry read waits.
   A same-visit refusal restores only the saved ownership captured before that debt, and its fallback record preserves that ownership when the ledger write fails.
+  A refused removal of a follow that the visit has not yet seen accepted, and that the session never saved, is recorded as refused only, so the session does not take the topic as its own.
+  While a visit is still opening, a registration can accept a follow that nothing saves yet, so a topic that the ledger names nowhere, as followed, owed or refused, counts as such a follow.
   Recovery settles its own late refusal against its captured origin before the old visit's guard can reject further actions.
   An ordinary role hand-back stays in the ledger while queued or unanswered, and the stop names every hold not handed back.
   A superseded hand-back stays separate from abandoned holds: settlement does not resend it, and the stop still names it.

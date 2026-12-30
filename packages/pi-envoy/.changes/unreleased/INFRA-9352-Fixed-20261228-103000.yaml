@@ -38,6 +38,19 @@ body: |-
   or child removal are redelivered after settlement instead of being acknowledged without an
   owner. Refusal protection covers both qualified and legacy spellings and configured role-row
   cleanup, while exact short registry keys stay separate.
+  One subscription removal that names both spellings of a topic follows both again when it is
+  refused. An older removal's acceptance or refusal, whether an unsubscribe's, a subscription
+  removal's, a task subagent's or a resume's, leaves a newer removal of the same topic owed. A
+  topic followed again while its removal waits takes its messages from the new follow once that
+  removal is accepted, and a subscription removal stored before that follow removes nothing, also
+  after a restart. A resume whose refused release the session file could not record keeps that
+  refusal for the next start. A topic first followed while the session is still opening, whose
+  removal the listener refuses, is kept as refused rather than as the session's own, so a crash
+  does not let the next controller start retire it. A controller's retirement and a configured
+  role's cleanup check the refusals recorded while they waited, leave out a refused topic that a
+  wildcard's expansion would add back, and record their own refusal. A task subagent's refused
+  qualified topic stays the subagent's after the parent follows its legacy twin, so a restarted
+  parent neither follows nor releases it.
   A task subagent's topic kept after a
   refused removal is neither released nor followed by the parent's next resume, nor retired by a
   controller's, and a later unsubscribe of it is recorded as owed before it is sent, so a restart

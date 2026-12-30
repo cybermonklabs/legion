@@ -7687,6 +7687,379 @@ describe("envoy OMP extension", () => {
     }
   );
 
+  const followDuringRemoval = (
+    name: string,
+    answers: readonly ("removed" | "superseded" | "failed")[]
+  ) => {
+    const sessionID = "ses_follow_during_removal";
+    const topic = "notifications.team.follow-during-removal";
+    const followedAt = Date.now() - 10 * 60_000;
+    const firstAnswer = Promise.withResolvers<void>();
+    let removals = 0;
+    globalThis.fetch = standInFetch(async (input, init) => {
+      const path = new URL(input.toString()).pathname;
+      if (path === `/v1/interests/${sessionID}`) {
+        return response({
+          session_id: sessionID,
+          machine_id: "test",
+          dir: "/tmp",
+          topics: [topic],
+        });
+      }
+      if (path === "/v1/interests/unsubscribe") {
+        const answer = answers[Math.min(removals, answers.length - 1)];
+        removals += 1;
+        if (removals === 1) await firstAnswer.promise;
+        if (answer === "superseded") {
+          return Response.json(
+            {
+              error: "envoy: this session's interest record stores a newer interest order",
+              reason: "interest_order_superseded",
+            },
+            { status: 409 }
+          );
+        }
+        if (answer === "failed") {
+          return Response.json({ error: "removal failed before writing" }, { status: 400 });
+        }
+      }
+      return responseWithRegistration(input, init, {});
+    });
+    const entries: unknown[] = [
+      { type: "custom", customType: "envoy-replay-state", data: { topics: [topic] } },
+      {
+        type: "custom",
+        customType: "envoy-consumer-state",
+        data: { session_id: sessionID, follows: { [topic]: followedAt } },
+      },
+    ];
+    const base = sessionContext(sessionID);
+    const context = {
+      ...base,
+      setInterval: () => undefined,
+      sessionManager: {
+        ...base.sessionManager,
+        getBranch: () => entries,
+        getEntries: () => entries,
+      },
+    };
+    let live: PiFixture | undefined;
+    let starts = 0;
+    const running = (): PiFixture => {
+      if (live === undefined) throw new Error("no session runs");
+      return live;
+    };
+    const start = async (): Promise<void> => {
+      await live?.handlers.get("session_shutdown")?.({}, context);
+      starts += 1;
+      const { default: envoyExtension }: EnvoyModule = await import(
+        `./envoy.ts?follow-during-removal-${name}-${starts}`
+      );
+      const fixture = createPi();
+      await envoyExtension({
+        ...fixture.pi,
+        appendEntry: (customType, data) => entries.push({ type: "custom", customType, data }),
+      });
+      live = fixture;
+      await fixture.handlers.get("session_start")?.({}, context);
+    };
+    const tool = (operation: "subscribe" | "unsubscribe") => {
+      const found = running().tools.find((entry) => entry.name === `envoy_${operation}`);
+      if (found === undefined) throw new Error(`missing ${operation} tool`);
+      return found.execute("", { topics: [topic] });
+    };
+    const control = (seq: number, storedAt: number): string => {
+      const relay = natsState.controls.get(`notifications.envoy.deliver.${sessionID}`);
+      if (relay === undefined) throw new Error(`${sessionID} has no relay`);
+      const label = `follow-during-removal-${seq}`;
+      const by = { kind: "user", id: "alice" };
+      relay.push(
+        JSON.stringify({
+          event_id: label,
+          source: "dispatch",
+          source_event_id: label,
+          topic: `notifications.agent.${sessionID}`,
+          dedupe_key: `dispatch-${label}`,
+          issued_at: 1,
+          payload_summary: label,
+          trace_id: `trace-${label}`,
+          payload: JSON.stringify({
+            issue_key: `INFRA-${seq}`,
+            type: "subscription.removed",
+            actor: by,
+            notify: true,
+            payload: { session_id: sessionID, by, topics: [topic] },
+          }),
+        }),
+        `_INBOX.${label}`,
+        {
+          [RelayHeader.subject]: `notifications.agent.${sessionID}`,
+          [RelayHeader.streamSeq]: String(seq),
+          [RelayHeader.streamID]: TEST_STREAM_ID,
+          [RelayHeader.delivered]: "1",
+          [RelayHeader.storedAt]: new Date(storedAt).toISOString(),
+        }
+      );
+      return label;
+    };
+    const controlSettled = async (label: string): Promise<void> => {
+      const fixture = running();
+      const ack = `_INBOX.${label}`;
+      const done = () =>
+        natsState.published.some(
+          ({ subject, data }) => subject === ack && new TextDecoder().decode(data) === "done"
+        );
+      const card = () =>
+        fixture.deliveries.find(
+          ({ content, details }) =>
+            content.includes(label) || JSON.stringify(details ?? null).includes(label)
+        );
+      await until(`${label} shown or closed`, () => card() !== undefined || done());
+      const delivery = card();
+      if (delivery !== undefined) {
+        const { options: _options, ...record } = delivery;
+        await fixture.handlers.get("message_end")?.(
+          { message: { role: "custom", ...record } },
+          context
+        );
+      }
+      await until(`${label} settled`, done);
+    };
+    return {
+      followedAt,
+      start,
+      control,
+      controlSettled,
+      subscribe: () => tool("subscribe"),
+      unsubscribe: () => tool("unsubscribe"),
+      answerFirst: () => firstAnswer.resolve(),
+      removals: () => removals,
+      followed: async () => (await followedTopics(running().tools, context)).includes(topic),
+      stop: async () => {
+        firstAnswer.resolve();
+        await live?.handlers.get("session_shutdown")?.({}, context);
+      },
+    };
+  };
+
+  test.each([
+    "accepted, the control after the answer",
+    "accepted, the control while the answer is held",
+    "refused, the control after a restart",
+  ] as const)(
+    "a follow made while its topic's removal waits is not undone by a removal control stored before that follow (%s)",
+    async (variant) => {
+      const session = followDuringRemoval(
+        variant.replaceAll(/\W+/g, "-"),
+        variant.startsWith("refused") ? ["superseded", "removed"] : ["removed"]
+      );
+      try {
+        await session.start();
+        const removing = session.unsubscribe();
+        await until("the removal at the listener", () => session.removals() >= 1);
+        const following = session.subscribe();
+        await settle();
+        const stale = session.followedAt + 60_000;
+        const held =
+          variant === "accepted, the control while the answer is held"
+            ? session.control(9, stale)
+            : undefined;
+        await settle();
+        session.answerFirst();
+        await removing;
+        expect((await following).details.registrationError).toBeUndefined();
+        if (variant === "refused, the control after a restart") await session.start();
+        await session.controlSettled(held ?? session.control(9, stale));
+        await settle();
+
+        const removals = session.removals();
+        const followed = await session.followed();
+        expect({ removals, followed }).toEqual({ removals: 1, followed: true });
+      } finally {
+        await session.stop();
+      }
+    }
+  );
+
+  test.each([
+    ["stored between the two follows", 2 * 60_000, { removals: 1, followed: true }],
+    ["stored after the newer follow", 11 * 60_000, { removals: 2, followed: false }],
+  ] as const)(
+    "a follow made while its topic's removal waits, while a task subagent relays topics of the session, keeps the mail of the original follow once the listener refuses that removal, and a removal control counts from the newer follow (%s)",
+    async (variant, storedAfterFollow, expected) => {
+      const fixture = transcriptFixture();
+      const topic = "notifications.team.parent-follow-during-removal";
+      const childTopic = "notifications.team.child-relayed-beside-removal";
+      const answer = Promise.withResolvers<void>();
+      let removals = 0;
+      globalThis.fetch = standInFetch(async (input, init) => {
+        if (
+          new URL(input.toString()).pathname === "/v1/interests/unsubscribe" &&
+          JSON.parse(init?.body?.toString() ?? "{}").topics?.includes(topic) === true
+        ) {
+          removals += 1;
+          if (removals === 1) {
+            await answer.promise;
+            return Response.json(
+              {
+                error: "envoy: this session's interest record stores a newer interest order",
+                reason: "interest_order_superseded",
+              },
+              { status: 409 }
+            );
+          }
+        }
+        return responseWithRegistration(input, init, {});
+      });
+      const host = await subagentProcess(
+        `parent-follow-during-removal-${variant.replaceAll(/\W+/g, "-")}`,
+        "ses_parent",
+        fixture.transcript
+      );
+      const child = await host.boot(
+        "ses_child",
+        fixture.transcript("2026-09-23T00-00-00-000Z_ses_parent/Scout.jsonl")
+      );
+      try {
+        const call = (target: typeof child, name: string, topics: string[]) => {
+          const action = target.tools.find((entry) => entry.name === `envoy_${name}`);
+          if (action === undefined) throw new Error(`tool not registered: ${name}`);
+          return action.execute("", { topics }, undefined, undefined, target.context);
+        };
+        const push = (seq: number, storedAt: number, event: Record<string, unknown>): string => {
+          const relay = natsState.controls.get("notifications.envoy.deliver.ses_parent");
+          if (relay === undefined) throw new Error("parent has no relay");
+          const label = `parent-follow-during-removal-${seq}`;
+          relay.push(
+            JSON.stringify({
+              event_id: label,
+              source_event_id: label,
+              issued_at: 1,
+              payload_summary: label,
+              trace_id: `trace-${label}`,
+              ...event,
+            }),
+            `_INBOX.${label}`,
+            {
+              [RelayHeader.subject]: String(event.topic),
+              [RelayHeader.streamSeq]: String(seq),
+              [RelayHeader.streamID]: TEST_STREAM_ID,
+              [RelayHeader.delivered]: "1",
+              [RelayHeader.storedAt]: new Date(storedAt).toISOString(),
+            }
+          );
+          return label;
+        };
+        const shown = async (label: string): Promise<boolean> => {
+          const ack = `_INBOX.${label}`;
+          const done = () =>
+            natsState.published.some(
+              ({ subject, data }) => subject === ack && new TextDecoder().decode(data) === "done"
+            );
+          const card = () =>
+            host.parent.deliveries.find(
+              ({ content, details }) =>
+                content.includes(label) || JSON.stringify(details ?? null).includes(label)
+            );
+          await until(`${label} shown or closed`, () => card() !== undefined || done());
+          const delivery = card();
+          if (delivery !== undefined) {
+            const { options: _options, ...record } = delivery;
+            await host.parent.handlers.get("message_end")?.(
+              { message: { role: "custom", ...record } },
+              host.parent.context
+            );
+          }
+          await until(`${label} settled`, done);
+          return delivery !== undefined;
+        };
+        const by = { kind: "user", id: "alice" };
+        expect(
+          (await call(child, "subscribe", [childTopic])).details.registrationError
+        ).toBeUndefined();
+        const followedAt = Date.now() - 10 * 60_000;
+        setSystemTime(new Date(followedAt));
+        expect(
+          (await call(host.parent, "subscribe", [topic])).details.registrationError
+        ).toBeUndefined();
+        setSystemTime();
+        const removing = call(host.parent, "unsubscribe", [topic]);
+        await until("the removal at the listener", () => removals >= 1);
+        const following = call(host.parent, "subscribe", [topic]);
+        await settle();
+        answer.resolve();
+        const refused = await removing;
+        expect((await following).details.registrationError).toBeUndefined();
+        const originalMail = await shown(
+          push(1, followedAt + 60_000, {
+            source: "github",
+            topic,
+            dedupe_key: "github.parent-follow-during-removal-1",
+          })
+        );
+        await shown(
+          push(2, followedAt + storedAfterFollow, {
+            source: "dispatch",
+            topic: "notifications.agent.ses_parent",
+            dedupe_key: "dispatch-parent-follow-during-removal-2",
+            payload: JSON.stringify({
+              issue_key: "INFRA-2",
+              type: "subscription.removed",
+              actor: by,
+              notify: true,
+              payload: { session_id: "ses_parent", by, topics: [topic] },
+            }),
+          })
+        );
+        await settle();
+
+        expect({
+          refused: refused.details,
+          originalMail,
+          removals,
+          followed: (await followedTopics(host.parent.tools, host.parent.context)).includes(topic),
+        }).toEqual({
+          refused: expect.objectContaining({ removed: [], refused: [topic] }),
+          originalMail: true,
+          ...expected,
+        });
+      } finally {
+        answer.resolve();
+        setSystemTime();
+        await child.handlers.get("session_shutdown")?.({}, child.context);
+        await host.parent.handlers.get("session_shutdown")?.({}, host.parent.context);
+        fixture.remove();
+      }
+    }
+  );
+
+  test("an older unsubscribe's acceptance leaves a newer subscription removal of its topic owed, and a restart sends that removal", async () => {
+    const session = followDuringRemoval("newer-removal-owed", ["removed", "failed", "removed"]);
+    try {
+      await session.start();
+      const removing = session.unsubscribe();
+      await until("the unsubscribe at the listener", () => session.removals() >= 1);
+      const following = session.subscribe();
+      await settle();
+      const newer = session.control(9, Date.now());
+      await until("the newer removal to end the follow", async () => !(await session.followed()));
+      await settle();
+      session.answerFirst();
+      await removing;
+      await following;
+      await session.controlSettled(newer);
+      expect(session.removals()).toBe(2);
+      await session.start();
+      await settle();
+
+      const resent = session.removals() > 2;
+      const followed = await session.followed();
+      expect({ resent, followed }).toEqual({ resent: true, followed: false });
+    } finally {
+      await session.stop();
+    }
+  });
+
   test("a registry-only removal the listener refuses as superseded while a heartbeat registers keeps delivering the canonical topic from its original follow", async () => {
     const sessionID = "ses_short_registry_relay";
     const inbox = `notifications.agent.${sessionID}`;
@@ -8301,14 +8674,26 @@ describe("envoy OMP extension", () => {
       false,
       "failed",
     ],
+    [
+      "tool GitHub never saved",
+      "tool",
+      "notifications.github.acme.widgets.push.branch.unsaved",
+      false,
+      "superseded",
+      false,
+    ],
   ] as const)(
     "an opening controller's removal preserves saved ownership across a crash (%s)",
-    async (schedule, kind, topic, failedWrite, outcome) => {
+    async (schedule, kind, topic, failedWrite, outcome, saved = true) => {
       const session = "ses_opening_owned";
       const unrelated = "notifications.team.opening-unrelated";
       const transient = "notifications.team.opening-transient";
       const entries: unknown[] = [
-        { type: "custom", customType: "envoy-replay-state", data: { topics: [topic, unrelated] } },
+        {
+          type: "custom",
+          customType: "envoy-replay-state",
+          data: { topics: saved ? [topic, unrelated] : [unrelated] },
+        },
       ];
       const registered = new Set([`notifications.agent.${session}`, topic, unrelated]);
       const removals: string[][] = [];
@@ -8465,7 +8850,7 @@ describe("envoy OMP extension", () => {
         }).toEqual({
           retried: outcome === "failed",
           registered: outcome === "superseded",
-          followed: outcome === "superseded",
+          followed: outcome === "superseded" && saved,
           unrelatedSaved: true,
           unrelatedFollowed: true,
           transientSaved: false,
@@ -8605,6 +8990,240 @@ describe("envoy OMP extension", () => {
       }
     }
   );
+
+  test("a resumed controller's retirement that waits behind the session's own refused removal of the topic sends that removal no second time", async () => {
+    const origin = "ses_retirement_waits";
+    const away = "ses_retirement_waits_away";
+    const topic = "notifications.github.acme.widgets.push.branch.retirement-waits";
+    const entries: unknown[] = [
+      { type: "custom", customType: "envoy-replay-state", data: { topics: [topic] } },
+    ];
+    const awayEntries: unknown[] = [];
+    let written = entries;
+    const registered = new Set([`notifications.agent.${origin}`, topic]);
+    const removals: string[][] = [];
+    const answer = Promise.withResolvers<void>();
+    let reads = 0;
+    globalThis.fetch = standInFetch(async (input, init) => {
+      const path = new URL(input.toString()).pathname;
+      const body = JSON.parse(init?.body?.toString() ?? "{}");
+      if (path === `/v1/interests/${origin}`) {
+        reads += 1;
+        return response({
+          session_id: origin,
+          machine_id: "test",
+          dir: "/tmp",
+          topics: [...registered],
+        });
+      }
+      if (path === "/v1/interests/subscribe" && body.session_id === origin) {
+        for (const subject of body.topics) registered.add(subject);
+      }
+      if (path === "/v1/interests/unsubscribe" && body.session_id === origin) {
+        removals.push(body.topics);
+        if (removals.length === 1) {
+          await answer.promise;
+          return Response.json(
+            { error: "removal refused", reason: "interest_order_superseded" },
+            { status: 409 }
+          );
+        }
+        for (const subject of body.topics) registered.delete(subject);
+      }
+      return responseWithRegistration(input, init, {});
+    });
+    const contextFor = (id: string, source: unknown[]) => {
+      const base = sessionContext(id);
+      return {
+        ...base,
+        sessionManager: {
+          ...base.sessionManager,
+          getBranch: () => source,
+          getEntries: () => source,
+        },
+      };
+    };
+    const originContext = contextFor(origin, entries);
+    const awayContext = contextFor(away, awayEntries);
+    const { default: envoyExtension }: EnvoyModule = await import(
+      "./envoy.ts?retirement-waits-behind-refusal"
+    );
+    const fixture = createPi();
+    await envoyExtension({
+      ...fixture.pi,
+      appendEntry: (customType, data) => written.push({ type: "custom", customType, data }),
+    });
+    envoyPluginInterface().roleClaim.controllerProcess = true;
+    await fixture.handlers.get("session_start")?.({}, originContext);
+    const unsubscribe = fixture.tools.find(({ name }) => name === "envoy_unsubscribe");
+    if (unsubscribe === undefined) throw new Error("missing unsubscribe tool");
+    let removing: unknown;
+    let returning: unknown;
+    try {
+      removing = unsubscribe.execute("", { topics: [topic] }, undefined, undefined, originContext);
+      await until("the removal at the listener", () => removals.length > 0);
+      written = awayEntries;
+      await fixture.handlers.get("session_switch")?.({ reason: "new" }, awayContext);
+      written = entries;
+      const readsBefore = reads;
+      returning = fixture.handlers.get("session_switch")?.({ reason: "resume" }, originContext);
+      await until("the returning visit's registry read", () => reads > readsBefore);
+      await settle();
+      answer.resolve();
+      await removing;
+      await returning;
+      await settle();
+
+      expect({
+        sent: removals.filter((topics) => topics.includes(topic)).length,
+        registered: registered.has(topic),
+      }).toEqual({ sent: 1, registered: true });
+    } finally {
+      answer.resolve();
+      await removing;
+      await returning;
+      await fixture.handlers.get("session_shutdown")?.({}, originContext);
+    }
+  });
+
+  test("a subscription removal that comes while a resume's release of its topic waits is still sent once the listener refuses that release", async () => {
+    const session = "ses_recovery_newer_removal";
+    const topic = "notifications.team.recovery-newer-removal";
+    const entries: unknown[] = [
+      {
+        type: "custom",
+        customType: "envoy-replay-state",
+        data: { topics: [], unfollowed: [topic] },
+      },
+      {
+        type: "custom",
+        customType: "envoy-consumer-state",
+        data: { session_id: session, follows: { [topic]: Date.now() - 10 * 60_000 } },
+      },
+    ];
+    const registered = new Set([`notifications.agent.${session}`, topic]);
+    const removals: string[][] = [];
+    const answer = Promise.withResolvers<void>();
+    globalThis.fetch = standInFetch(async (input, init) => {
+      const path = new URL(input.toString()).pathname;
+      const body = JSON.parse(init?.body?.toString() ?? "{}");
+      if (path === `/v1/interests/${session}`) {
+        return response({
+          session_id: session,
+          machine_id: "test",
+          dir: "/tmp",
+          topics: [...registered],
+        });
+      }
+      if (path === "/v1/interests/subscribe") {
+        for (const subject of body.topics) registered.add(subject);
+      }
+      if (path === "/v1/interests/unsubscribe") {
+        removals.push(body.topics);
+        if (removals.length === 1) {
+          await answer.promise;
+          return Response.json(
+            { error: "resume release refused", reason: "interest_order_superseded" },
+            { status: 409 }
+          );
+        }
+        for (const subject of body.topics) registered.delete(subject);
+      }
+      return responseWithRegistration(input, init, {});
+    });
+    const base = sessionContext(session);
+    const context = {
+      ...base,
+      sessionManager: {
+        ...base.sessionManager,
+        getBranch: () => entries,
+        getEntries: () => entries,
+      },
+    };
+    const { default: envoyExtension }: EnvoyModule = await import(
+      "./envoy.ts?resume-release-newer-removal"
+    );
+    const fixture = createPi();
+    await envoyExtension({
+      ...fixture.pi,
+      appendEntry: (customType, data) => entries.push({ type: "custom", customType, data }),
+    });
+    const opening = fixture.handlers.get("session_start")?.({}, context);
+    const followed = async () => (await followedTopics(fixture.tools, context)).includes(topic);
+    let following: unknown;
+    try {
+      await until("the resume's release at the listener", () => removals.length > 0);
+      const subscribe = fixture.tools.find(({ name }) => name === "envoy_subscribe");
+      if (subscribe === undefined) throw new Error("missing subscribe tool");
+      following = subscribe.execute("", { topics: [topic] }, undefined, undefined, context);
+      await until("the follow while the release waits", followed);
+      const relay = natsState.controls.get(`notifications.envoy.deliver.${session}`);
+      if (relay === undefined) throw new Error("the resuming session has no relay");
+      const label = "resume-release-newer-removal";
+      const ack = `_INBOX.${label}`;
+      const by = { kind: "user", id: "alice" };
+      relay.push(
+        JSON.stringify({
+          event_id: label,
+          source: "dispatch",
+          source_event_id: label,
+          topic: `notifications.agent.${session}`,
+          dedupe_key: `dispatch-${label}`,
+          issued_at: 1,
+          payload_summary: label,
+          trace_id: `trace-${label}`,
+          payload: JSON.stringify({
+            issue_key: "INFRA-9",
+            type: "subscription.removed",
+            actor: by,
+            notify: true,
+            payload: { session_id: session, by, topics: [topic] },
+          }),
+        }),
+        ack,
+        {
+          [RelayHeader.subject]: `notifications.agent.${session}`,
+          [RelayHeader.streamSeq]: "9",
+          [RelayHeader.streamID]: TEST_STREAM_ID,
+          [RelayHeader.delivered]: "1",
+          [RelayHeader.storedAt]: new Date().toISOString(),
+        }
+      );
+      await until("the subscription removal to end the follow", async () => !(await followed()));
+      await settle();
+      answer.resolve();
+      await opening;
+      await following;
+      const done = () =>
+        natsState.published.some(
+          ({ subject, data }) => subject === ack && new TextDecoder().decode(data) === "done"
+        );
+      const card = () =>
+        fixture.deliveries.find(({ details }) => JSON.stringify(details ?? null).includes(label));
+      await until("the removal's card or done", () => card() !== undefined || done());
+      const delivery = card();
+      if (delivery !== undefined) {
+        const { options: _options, ...record } = delivery;
+        await fixture.handlers.get("message_end")?.(
+          { message: { role: "custom", ...record } },
+          context
+        );
+      }
+      await until("the removal's done", done);
+      await settle();
+
+      expect({
+        sent: removals.filter((topics) => topics.includes(topic)).length,
+        registered: registered.has(topic),
+        followed: await followed(),
+      }).toEqual({ sent: 2, registered: false, followed: false });
+    } finally {
+      answer.resolve();
+      await opening;
+      await following;
+      await fixture.handlers.get("session_shutdown")?.({}, context);
+    }
+  });
 
   test.each(["held", "followed again while held", "a frame while held"] as const)(
     "an unsubscribe the listener refuses as superseded while a task subagent of the session follows another topic keeps delivering the parent's topic from its original follow (%s)",
@@ -8891,7 +9510,12 @@ describe("envoy OMP extension", () => {
     label: string,
     controller: boolean,
     extra: readonly string[] = [],
-    own: readonly string[] = []
+    own: readonly string[] = [],
+    prior: {
+      readonly refused?: readonly string[];
+      readonly entries?: readonly unknown[];
+      readonly refuseRemovals?: boolean;
+    } = {}
   ) => {
     const requests: { readonly path: string; readonly topics: readonly string[] }[] = [];
     globalThis.fetch = async (input, init) => {
@@ -8901,6 +9525,12 @@ describe("envoy OMP extension", () => {
         path: url.pathname,
         topics: Array.isArray(body?.topics) ? body.topics : [],
       });
+      if (url.pathname === "/v1/interests/unsubscribe" && prior.refuseRemovals === true) {
+        return Response.json(
+          { error: "removal refused", reason: "interest_order_superseded" },
+          { status: 409 }
+        );
+      }
       if (url.pathname === "/v1/interests/ses_omp") {
         return response({
           session_id: "ses_omp",
@@ -8921,7 +9551,16 @@ describe("envoy OMP extension", () => {
     const fixture = createPi();
     await envoyExtension(fixture.pi);
     envoyPluginInterface().roleClaim.controllerProcess = controller;
-    const ledger = [{ type: "custom", customType: "envoy-replay-state", data: { topics: own } }];
+    const ledger = prior.entries ?? [
+      {
+        type: "custom",
+        customType: "envoy-replay-state",
+        data: {
+          topics: own,
+          ...(prior.refused === undefined ? {} : { refusedRemovals: prior.refused }),
+        },
+      },
+    ];
     const resumed = {
       ...sessionContext(),
       sessionManager: {
@@ -8944,6 +9583,8 @@ describe("envoy OMP extension", () => {
         .slice(0, unregistered === -1 ? requests.length : unregistered)
         .filter(({ path }) => path === "/v1/interests/subscribe")
         .map(({ topics }) => topics),
+      entries: () => [...ledger, ...fixture.entries],
+      stop: () => fixture.handlers.get("session_shutdown")?.({}, resumed),
     };
   };
 
@@ -9046,6 +9687,67 @@ describe("envoy OMP extension", () => {
     expect(followed).toEqual(
       expect.arrayContaining([watchedTopic, storedSlackTopic, storedIssueTopic])
     );
+  });
+
+  test("a resumed controller retires the wildcard of a topic the listener refused to remove without sending that topic", async () => {
+    const refused = "notifications.github.acme.widgets.pr.12";
+    const wildcard = `${refused}.>`;
+    const resumed = await resumeController("retired-wildcard", true, [refused, wildcard], [], {
+      refused: [refused],
+    });
+
+    expect(resumed.unregistered.flat()).toContain(wildcard);
+    expect(resumed.unregistered.flat()).not.toContain(refused);
+  });
+
+  test("a resumed controller whose retirement the listener refuses as superseded retires nothing again at the next resume", async () => {
+    const first = await resumeController("retirement-refused-a", true, [], [], {
+      refuseRemovals: true,
+    });
+    await first.stop();
+    const next = await resumeController("retirement-refused-b", true, [], [], {
+      entries: first.entries(),
+    });
+
+    expect(first.unregistered.flat()).toContain(watchedTopic);
+    expect(next.unregistered).toEqual([]);
+    expect(await next.followed()).not.toContain(watchedTopic);
+  });
+
+  test("a resumed session sends only the configured role wildcard whose base topic the listener refused to remove", async () => {
+    const refused = "notifications.team.release-alerts";
+    const wildcard = `${refused}.>`;
+    const restore = captureEnvironment(["ENVOY_ROLE_TOPICS"]);
+    process.env.ENVOY_ROLE_TOPICS = JSON.stringify({ "release-captain": [wildcard] });
+    try {
+      const resumed = await resumeController("role-wildcard", false, [refused, wildcard], [], {
+        refused: [refused],
+      });
+
+      expect(resumed.unregistered).toEqual([[wildcard]]);
+    } finally {
+      restore();
+    }
+  });
+
+  test("a resumed session whose cleanup of a configured role topic the listener refuses as superseded sends it no second time at the next resume", async () => {
+    const alerts = "notifications.team.release-alerts";
+    const restore = captureEnvironment(["ENVOY_ROLE_TOPICS"]);
+    process.env.ENVOY_ROLE_TOPICS = JSON.stringify({ "release-captain": [alerts] });
+    try {
+      const first = await resumeController("role-cleanup-refused-a", false, [alerts], [], {
+        refuseRemovals: true,
+      });
+      await first.stop();
+      const next = await resumeController("role-cleanup-refused-b", false, [alerts], [], {
+        entries: first.entries(),
+      });
+
+      expect(first.unregistered).toEqual([[alerts]]);
+      expect(next.unregistered).toEqual([]);
+    } finally {
+      restore();
+    }
   });
 
   for (const { name, rewrite, claimed } of [
@@ -26090,12 +26792,23 @@ describe("envoy OMP extension", () => {
       true,
     ],
     ["refused for the project and subscribed again", [], true, false, true],
+    [
+      "refused, then the parent follows the legacy twin",
+      ["superseded"],
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+    ],
   ] as const)(
     "a parent restarted after a task subagent's removal (%s) releases the topic only while its removal is owed, and never follows it",
-    async (schedule, answers, projectRefused, controller, owed, twins = false, configured = false) => {
+    async (schedule, answers, projectRefused, controller, owed, twins = false, configured = false, parentTwin = false) => {
       const fixture = transcriptFixture();
       const legacy = "notifications.dispatch.issue.INFRA-12.comment.created";
-      const topic = twins
+      const twinned = twins || parentTwin;
+      const topic = twinned
         ? "notifications.dispatch.issue.INFRA.INFRA-12.comment.created"
         : controller
           ? "notifications.github.acme.widgets.push.branch.child-kept"
@@ -26144,7 +26857,7 @@ describe("envoy OMP extension", () => {
           }
           for (const released of body.topics) {
             listenerTopics.delete(released);
-            if (twins && (released === topic || released === legacy)) {
+            if (twinned && (released === topic || released === legacy)) {
               listenerTopics.delete(topic);
               listenerTopics.delete(legacy);
             }
@@ -26177,6 +26890,17 @@ describe("envoy OMP extension", () => {
           expect(removals).toHaveLength(before);
         }
         for (const _ of answers) await tool("unsubscribe");
+        if (parentTwin) {
+          const subscribe = host.parent.tools.find((entry) => entry.name === "envoy_subscribe");
+          if (subscribe === undefined) throw new Error("tool not registered: subscribe");
+          await subscribe.execute(
+            "",
+            { topics: [legacy] },
+            undefined,
+            undefined,
+            host.parent.context
+          );
+        }
         if (projectRefused) {
           const beat = host.heartbeats[0];
           if (beat === undefined) throw new Error("the parent's heartbeat was not scheduled");
@@ -26202,10 +26926,14 @@ describe("envoy OMP extension", () => {
         expect({
           releasedAtRestart: removals
             .slice(before)
-            .some((topics) => topics.includes(topic) || (twins && topics.includes(legacy))),
+            .some((topics) => topics.includes(topic) || (twinned && topics.includes(legacy))),
           followedAtRestart: (await followedTopics(resumed.tools, resumed.context)).includes(topic),
         }).toEqual({ releasedAtRestart: owed, followedAtRestart: false });
-        if (twins || configured) expect(listenerTopics.has(topic)).toBe(!owed);
+        if (parentTwin) {
+          const followed = await followedTopics(resumed.tools, resumed.context);
+          expect(followed.includes(legacy)).toBe(true);
+        }
+        if (twinned || configured) expect(listenerTopics.has(topic)).toBe(!owed);
       } finally {
         await child.handlers.get("session_shutdown")?.({}, child.context);
         await resumed?.handlers.get("session_shutdown")?.({}, resumed.context);

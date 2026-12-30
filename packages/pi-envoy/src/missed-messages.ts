@@ -123,6 +123,7 @@ export function consumerSnapshot(
   let found = false;
   let resume: ConsumerDeliverySnapshot["resume"];
   let follows: ConsumerDeliverySnapshot["follows"] | undefined;
+  let cutoffs: ConsumerDeliverySnapshot["cutoffs"];
   for (let index = states.length - 1; index >= 0; index -= 1) {
     const state = states[index];
     if (typeof state !== "object" || state === null) continue;
@@ -131,9 +132,16 @@ export function consumerSnapshot(
     if (!parsed.success) continue;
     found = true;
     if (resume === undefined) resume = parsed.data.resume;
-    if (follows === undefined && "follows" in state) follows = parsed.data.follows;
+    if (follows === undefined && "follows" in state) {
+      follows = parsed.data.follows;
+      cutoffs = parsed.data.cutoffs;
+    }
     if (resume !== undefined && follows !== undefined) break;
   }
   if (!found) return undefined;
-  return { ...(resume === undefined ? {} : { resume }), follows: follows ?? {} };
+  return {
+    ...(resume === undefined ? {} : { resume }),
+    follows: follows ?? {},
+    ...(cutoffs === undefined ? {} : { cutoffs }),
+  };
 }

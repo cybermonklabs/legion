@@ -54,6 +54,7 @@ import {
 import {
   type CloseRefusal,
   type ConsumerDelivery,
+  type ConsumerDeliverySnapshot,
   type ConsumerFrame,
   type ConsumerGapNotice,
   createConsumerDelivery,
@@ -1053,6 +1054,7 @@ interface EnvoyExtensionLater {
   cardWake: CardWake;
   unwritten: UnwrittenFrames;
   parentFollowSince: Map<string, number>;
+  parentControlSince: Map<string, number>;
   clearSubagentTopics: () => void;
   undoPendingFollows: () => void;
   PASS_AFTER_DIAL_MS: number;
@@ -1710,6 +1712,7 @@ function installSessionRestore(
       clearSubagentTopics();
       vars.hasRelayedSubagentTopics = false;
       later.parentFollowSince.clear();
+      later.parentControlSince.clear();
     }
     const resetTurn = settleAgentStreamTurnForRestore({
       vars,
@@ -3205,6 +3208,8 @@ interface RemovalMark {
   readonly since: number | undefined;
   readonly relayed: boolean;
   readonly owned: readonly string[];
+  readonly pending: boolean;
+  followedAgain: number | undefined;
   superseded: boolean;
 }
 
@@ -4577,6 +4582,8 @@ function installDelivery(
   const attachedSubagents = new Map<string, SubagentTopicTarget>();
   const parentFollowSince = new Map<string, number>();
   later.parentFollowSince = parentFollowSince;
+  const parentControlSince = new Map<string, number>();
+  later.parentControlSince = parentControlSince;
   const pendingSubagentRemovals = new Set<string>();
   const unansweredRemovals = new Map<string, RemovalMark>();
   const settleRemovals = (own: ReadonlyMap<string, RemovalMark>): void => {
@@ -4584,30 +4591,56 @@ function installDelivery(
       if (unansweredRemovals.get(subject) === mark) unansweredRemovals.delete(subject);
     }
   };
+  const pendingFollow = (visit: RegistrationVisit, subject: string): boolean => {
+    if (
+      [...pendingFollows].some(
+        (follow) =>
+          follow.visit === visit && (follow.subjects.has(subject) || follow.claimed.has(subject))
+      )
+    )
+      return true;
+    if (later.registrationState.inboundOpenVisit() === visit) return false;
+    const interest = legacyTwin(subject) ?? subject;
+    const state = ledger?.state();
+    return ![
+      ...(state?.topics ?? []),
+      ...(state?.unfollowed ?? []),
+      ...(state?.refusedRemovals ?? []),
+    ].some((topic) => {
+      const named = normalizeSubscriptionTopic(topic);
+      return (legacyTwin(named) ?? named) === interest;
+    });
+  };
   const markRemovals = (
     id: string,
     visit: RegistrationVisit,
     subjects: Iterable<string>,
-    since: (subject: string) => number | undefined = () => undefined
+    capture: {
+      readonly since?: (subject: string) => number | undefined;
+      readonly pending?: (subject: string) => boolean;
+      readonly marks?: Map<string, RemovalMark>;
+    } = {}
   ): Map<string, RemovalMark> => {
+    const marks = capture.marks ?? new Map<string, RemovalMark>();
     const relayed = vars.relay?.sessionID === id ? vars.relay.delivery.snapshot().follows : {};
     const saved = ledger?.state().topics ?? [];
-    const marks = new Map<string, RemovalMark>();
     for (const subject of subjects) {
       const interest = legacyTwin(subject) ?? subject;
       for (const [candidate, previous] of unansweredRemovals) {
         if (
           previous.visit.session === id &&
           (legacyTwin(candidate) ?? candidate) === interest &&
-          !marks.has(candidate)
+          marks.get(candidate) !== previous
         )
           previous.superseded = true;
       }
-      const mark = {
+      const mark: RemovalMark = {
         visit,
-        since: since(subject),
+        since: capture.since?.(subject),
         relayed: Object.hasOwn(relayed, subject),
         owned: saved.filter((topic) => normalizeSubscriptionTopic(topic) === subject),
+        pending: capture.pending?.(subject) ?? pendingFollow(visit, subject),
+        followedAgain: undefined,
         superseded: false,
       };
       marks.set(subject, mark);
@@ -4615,6 +4648,22 @@ function installDelivery(
     }
     return marks;
   };
+  const newestRemoval =
+    (origin: string, marks: ReadonlyMap<string, RemovalMark> | undefined) =>
+    (topic: string): boolean => {
+      const normalized = normalizeSubscriptionTopic(topic);
+      const interest = legacyTwin(normalized) ?? normalized;
+      if (marks?.get(normalized)?.superseded === true) return false;
+      for (const [candidate, latest] of unansweredRemovals) {
+        if (
+          (legacyTwin(candidate) ?? candidate) === interest &&
+          latest.visit.session === origin &&
+          latest !== marks?.get(candidate)
+        )
+          return false;
+      }
+      return true;
+    };
   const refusedChildRemovals = new Map<SubagentTopicTarget, Set<string>>();
   const pendingSubscriptions = new Set<string[]>();
   const pendingFollows = new Set<PendingFollow>();
@@ -4662,7 +4711,16 @@ function installDelivery(
     for (const subject of expandSubscriptionTopics([topic])) {
       if (followed.has(subject)) continue;
       followed.add(subject);
-      if (vars.hasRelayedSubagentTopics) parentFollowSince.set(subject, Date.now());
+      const at = Date.now();
+      if (vars.hasRelayedSubagentTopics) parentFollowSince.set(subject, at);
+      parentControlSince.delete(subject);
+      const retained = unansweredRemovals.get(subject);
+      if (retained?.relayed === true && retained.visit === later.registrations.visit()) {
+        retained.followedAgain = at;
+        if (vars.relay?.sessionID === retained.visit.session) {
+          vars.relay.delivery.followAgain([subject], at);
+        }
+      }
       added.push(subject);
     }
     return added;
@@ -4674,6 +4732,7 @@ function installDelivery(
     return followed.delete(subject);
   };
   const refollow = (subject: string, dropped?: { readonly since: number | undefined }): void => {
+    const followedAgainAt = followed.has(subject) ? parentFollowSince.get(subject) : undefined;
     followed.add(subject);
     if (dropped === undefined) {
       if (vars.hasRelayedSubagentTopics) parentFollowSince.set(subject, Date.now());
@@ -4681,6 +4740,11 @@ function installDelivery(
       parentFollowSince.delete(subject);
     } else {
       parentFollowSince.set(subject, dropped.since);
+      const controls = Math.max(
+        followedAgainAt ?? dropped.since,
+        parentControlSince.get(subject) ?? dropped.since
+      );
+      if (controls > dropped.since) parentControlSince.set(subject, controls);
     }
   };
   const settlePendingFollows = (visit: RegistrationVisit, carried: readonly string[]): void => {
@@ -4819,7 +4883,9 @@ function installDelivery(
                 const since = parentFollowSince.get(topic);
                 return since === undefined
                   ? (vars.relay?.delivery.followedBefore(topic, storedAtMs) ?? false)
-                  : storedAtMs >= since - FOLLOW_CLOCK_ALLOWANCE_MS;
+                  : storedAtMs >=
+                      Math.max(since, parentControlSince.get(topic) ?? since) -
+                        FOLLOW_CLOCK_ALLOWANCE_MS;
               },
             }
           : undefined,
@@ -4827,11 +4893,10 @@ function installDelivery(
         const subjects = expandSubscriptionTopics([topic]).filter((subject) =>
           followed.has(subject)
         );
-        for (const [subject, mark] of markRemovals(id, visit, subjects, (held) =>
-          parentFollowSince.get(held)
-        )) {
-          marks.set(subject, mark);
-        }
+        markRemovals(id, visit, subjects, {
+          since: (held) => parentFollowSince.get(held),
+          marks,
+        });
         return unfollow(topic);
       },
       unregister: (topics) => {
@@ -4852,17 +4917,14 @@ function installDelivery(
                 shortRegistryKeys: shortRegistryKeysFor(id),
               })
               .then(
-                () => (sessionOpen(id) ? ledger?.released(removed) : undefined),
+                () => settleAcceptedRemoval(id, marks, removed),
                 async (error: unknown) => {
                   const superseded = isInterestOrderSuperseded(error);
                   const restored: string[] = [];
                   if (superseded && later.registrations.visit() === visit) {
+                    const newest = newestRemoval(id, marks);
                     for (const topic of removed) {
-                      if (
-                        unansweredRemovals.get(topic) !== marks.get(topic) ||
-                        marks.get(topic)?.superseded === true
-                      )
-                        continue;
+                      if (!newest(topic)) continue;
                       refollow(topic, marks.get(topic));
                       restored.push(topic);
                     }
@@ -5025,13 +5087,42 @@ function installDelivery(
       return;
     }
     const pending = new Set([...directSubagents.keys(), ...(unfollowed ?? [])]);
+    const refusedHeld: string[] = [];
     for (const target of subagentTargets) {
       const refused = refusedChildRemovals.get(target);
       for (const topic of target.topics.keys()) {
-        if (!followed.has(topic) && refused?.has(topic) !== true) pending.add(topic);
+        if (followed.has(topic)) continue;
+        if (refused?.has(topic) === true) refusedHeld.push(topic);
+        else pending.add(topic);
       }
     }
-    await ledger.followedChanged([...pending], exactShortKeys);
+    await ledger.followedChanged([...pending], exactShortKeys, refusedHeld);
+  };
+  const settleAcceptedRemoval = async (
+    origin: string,
+    marks: ReadonlyMap<string, RemovalMark>,
+    topics: readonly string[],
+    shortKeys: readonly string[] = []
+  ): Promise<void> => {
+    const newest = newestRemoval(origin, marks);
+    const followedAgain: [string, number][] = [];
+    for (const [subject, mark] of marks) {
+      if (
+        mark.followedAgain !== undefined &&
+        mark.visit === later.registrations.visit() &&
+        followed.has(subject) &&
+        newest(subject)
+      )
+        followedAgain.push([subject, mark.followedAgain]);
+    }
+    if (followedAgain.length > 0 && vars.relay?.sessionID === origin) {
+      vars.relay.delivery.retainFollows(followedAgain);
+    }
+    const settled = topics.filter(newest);
+    const keys = shortKeys.filter((key) => newest(normalizeSubscriptionTopic(key)));
+    settleRemovals(marks);
+    if (vars.shuttingDown || !sessionOpen(origin)) return;
+    if (settled.length > 0 || keys.length > 0) await ledger?.released(settled, keys);
   };
   const settleRefusedRemoval = async (
     origin: string,
@@ -5040,28 +5131,21 @@ function installDelivery(
     marks?: ReadonlyMap<string, RemovalMark>,
     restored: readonly string[] = []
   ): Promise<void> => {
-    const settles = (topic: string): boolean => {
-      const normalized = normalizeSubscriptionTopic(topic);
-      const interest = legacyTwin(normalized) ?? normalized;
-      if (marks?.get(normalized)?.superseded === true) return false;
-      for (const [candidate, latest] of unansweredRemovals) {
-        if (
-          (legacyTwin(candidate) ?? candidate) === interest &&
-          latest.visit.session === origin &&
-          latest !== marks?.get(candidate)
-        )
-          return false;
-      }
-      return true;
-    };
+    const settles = newestRemoval(origin, marks);
     const topics = refused.filter(settles);
     const shortKeys = refusedKeys.filter((key) => settles(normalizeSubscriptionTopic(key)));
     if (topics.length === 0 && shortKeys.length === 0) return;
     const binding = refusalBinding;
     const settling = !vars.shuttingDown && sessionOpen(origin) ? ledger : undefined;
-    const restoredTopics = restored.filter((topic) => topics.includes(topic));
+    const held = (topic: string): boolean => {
+      if (settling === undefined) return false;
+      if (!restored.includes(topic)) return parentTopicHeld(topic);
+      const mark = marks?.get(topic);
+      return mark?.pending !== true || mark.owned.length > 0;
+    };
+    const restoredTopics = restored.filter((topic) => topics.includes(topic) && held(topic));
     const ownedTopics = restoredTopics.flatMap((topic) => marks?.get(topic)?.owned ?? []);
-    const unheld = topics.filter((topic) => settling === undefined || !parentTopicHeld(topic));
+    const unheld = topics.filter((topic) => !held(topic));
     if ((await settling?.released(topics, shortKeys, unheld, ownedTopics)) === true) return;
     let record: string;
     try {
@@ -5302,6 +5386,10 @@ function installDelivery(
   };
   const createRelay = (id: string, entries: readonly unknown[], ledger: DeliveryLedger): Relay => {
     let persistedFollows = "";
+    const savedFollows = (snapshot: ConsumerDeliverySnapshot): string =>
+      JSON.stringify(
+        snapshot.cutoffs === undefined ? snapshot.follows : [snapshot.follows, snapshot.cutoffs]
+      );
     const delivery: ConsumerDelivery = createConsumerDelivery({
       sessionID: id,
       ledger: {
@@ -5327,12 +5415,17 @@ function installDelivery(
       },
       persist: (snapshot) => {
         if (vars.relay?.delivery !== delivery || transcriptSessionID() !== id) return false;
-        const follows = JSON.stringify(snapshot.follows);
+        const follows = savedFollows(snapshot);
         try {
           pi.appendEntry(CONSUMER_STATE_ENTRY, {
             session_id: id,
             ...(snapshot.resume === undefined ? {} : { resume: snapshot.resume }),
-            ...(follows === persistedFollows ? {} : { follows: snapshot.follows }),
+            ...(follows === persistedFollows
+              ? {}
+              : {
+                  follows: snapshot.follows,
+                  ...(snapshot.cutoffs === undefined ? {} : { cutoffs: snapshot.cutoffs }),
+                }),
           });
         } catch (error) {
           logger.warn(
@@ -5347,7 +5440,7 @@ function installDelivery(
     });
     const restored = consumerSnapshot(entries, id);
     if (restored !== undefined) delivery.restore(restored);
-    persistedFollows = JSON.stringify(delivery.snapshot().follows);
+    persistedFollows = savedFollows(delivery.snapshot());
     const agentPrefix = legacyAgentSubject("");
     for (const topic of Object.keys(restored?.follows ?? {})) {
       if (!topic.startsWith(agentPrefix) || directSubagents.has(topic)) continue;
@@ -5517,10 +5610,13 @@ function installDelivery(
     attachedSubagents,
     subagentMail,
     parentFollowSince,
+    parentControlSince,
     pendingSubagentRemovals,
     unansweredRemovals,
     settleRemovals,
     markRemovals,
+    newestRemoval,
+    pendingFollow,
     refusedChildRemovals,
     pendingSubscriptions,
     pendingFollows,
@@ -5544,6 +5640,7 @@ function installDelivery(
     ledger,
     ledgerOpen,
     ledgerFollowedChanged,
+    settleAcceptedRemoval,
     settleRefusedRemoval,
     openRelay,
     closeRelay,
@@ -7546,7 +7643,9 @@ function installReconcile(
     unfollow,
     ledger,
     markRemovals,
+    newestRemoval,
     settleRemovals,
+    settleAcceptedRemoval,
     settleRefusedRemoval,
     openRelay,
     closeRelay,
@@ -7703,12 +7802,14 @@ function installReconcile(
       newestReplayState(vars.activeSessionContext?.sessionManager.getEntries() ?? []);
     const remembered = rememberedTopics(state?.topics).map(normalizeSubscriptionTopic);
     const own = new Set(remembered);
-    const refused = new Set(
-      (state?.refusedRemovals ?? []).map((topic) => {
-        const normalized = normalizeSubscriptionTopic(topic);
-        return legacyTwin(normalized) ?? normalized;
-      })
-    );
+    const refusalsOf = (current: typeof state): Set<string> =>
+      new Set(
+        (current?.refusedRemovals ?? []).map((topic) => {
+          const normalized = normalizeSubscriptionTopic(topic);
+          return legacyTwin(normalized) ?? normalized;
+        })
+      );
+    const refused = refusalsOf(state);
     const agentSubject = legacyAgentSubject(vars.sessionID);
     const fate = (topic: string): "lane" | "role" | "retired" | "refused" | "follow" =>
       topic === agentSubject || topic.startsWith(ROLE_TOPIC_PREFIX)
@@ -7734,20 +7835,31 @@ function installReconcile(
       await inTopicTurns(
         expandSubscriptionTopics(retired),
         async () => {
+          const refusedNow = refusalsOf(ledger?.state() ?? state);
           const removal = expandSubscriptionTopics(retired).filter(
             (topic) =>
-              !parentTopicHeld(topic, own) && !parentTopicHeld(topic) && !childTopicHeld(topic)
+              !parentTopicHeld(topic, own) &&
+              !parentTopicHeld(topic) &&
+              !childTopicHeld(topic) &&
+              !refusedNow.has(legacyTwin(topic) ?? topic)
           );
           if (removal.length === 0) return;
-          await handle.unregisterTopics(
-            id,
-            removal,
-            {
-              failed: "envoy: could not unregister a resumed controller's stale topics",
-              busUnanswered: busUnansweredRemoval("a resumed controller's stale topics"),
-            },
-            { exactTopics: true, shortRegistryKeys: shortKeys }
-          );
+          const marks = markRemovals(id, registrations.visit(), removal);
+          try {
+            const outcome = await handle.unregisterTopics(
+              id,
+              removal,
+              {
+                failed: "envoy: could not unregister a resumed controller's stale topics",
+                busUnanswered: busUnansweredRemoval("a resumed controller's stale topics"),
+              },
+              { exactTopics: true, shortRegistryKeys: shortKeys }
+            );
+            if (outcome === "superseded") await settleRefusedRemoval(id, removal, [], marks);
+            if (outcome === "removed") await settleAcceptedRemoval(id, marks, removal);
+          } finally {
+            settleRemovals(marks);
+          }
         },
         later.sharedInterestTurns
       );
@@ -7814,17 +7926,19 @@ function installReconcile(
               if (outcome === "superseded") await settleRefusedRemoval(id, removal, keys, marks);
               throw error;
             }
+            if (outcome === "removed") {
+              for (const topic of removal) shortKeys?.delete(topic);
+              for (const key of keys) shortKeys?.delete(normalizeSubscriptionTopic(key));
+              if (needsRelease || (pendingShortKeys?.length ?? 0) > 0)
+                await settleAcceptedRemoval(id, marks, removal, pendingShortKeys);
+            } else {
+              const restored = removal.filter(newestRemoval(id, marks));
+              refusedRelease.push(...restored);
+              await settleRefusedRemoval(id, restored, pendingShortKeys, marks, restored);
+            }
           } finally {
             settleRemovals(marks);
           }
-          if (outcome === "removed") {
-            for (const topic of removal) shortKeys?.delete(topic);
-            for (const key of keys) shortKeys?.delete(normalizeSubscriptionTopic(key));
-          } else {
-            refusedRelease.push(...removal);
-          }
-          if (needsRelease || (pendingShortKeys?.length ?? 0) > 0)
-            await ledger?.released(removal, pendingShortKeys);
         },
         later.sharedInterestTurns
       );
@@ -7871,35 +7985,43 @@ function installReconcile(
     return await inTopicTurns(
       expandSubscriptionTopics(subjects),
       async () => {
-        const removed =
-          host === vars.sessionID
-            ? subjects.filter(
-                (topic) =>
-                  !parentTopicHeld(topic) &&
-                  !childTopicHeld(topic) &&
-                  ledger
-                    ?.state()
-                    .refusedRemovals?.some(
-                      (refused) => (legacyTwin(refused) ?? refused) === (legacyTwin(topic) ?? topic)
-                    ) !== true
-              )
-            : subjects;
+        const own = host === vars.sessionID;
+        const expanded =
+          vars.hasRelayedSubagentTopics && own ? subjects : expandSubscriptionTopics(subjects);
+        const removed = own
+          ? expanded.filter(
+              (topic) =>
+                !parentTopicHeld(topic) &&
+                !childTopicHeld(topic) &&
+                ledger
+                  ?.state()
+                  .refusedRemovals?.some(
+                    (refused) => (legacyTwin(refused) ?? refused) === (legacyTwin(topic) ?? topic)
+                  ) !== true
+            )
+          : expanded;
         if (removed.length === 0) return false;
-        await handle.unregisterTopics(
-          host,
-          removed,
-          {
-            failed:
-              "envoy: could not unregister the role topics of a role this session does not hold",
-            busUnanswered: busUnansweredRemoval(
-              "the role topics of a role this session does not hold"
-            ),
-          },
-          {
-            exactTopics: vars.hasRelayedSubagentTopics && host === vars.sessionID,
-            shortRegistryKeys: shortRegistryKeysFor(host),
-          }
-        );
+        const marks = own
+          ? markRemovals(host, registrations.visit(), removed)
+          : new Map<string, RemovalMark>();
+        try {
+          const outcome = await handle.unregisterTopics(
+            host,
+            removed,
+            {
+              failed:
+                "envoy: could not unregister the role topics of a role this session does not hold",
+              busUnanswered: busUnansweredRemoval(
+                "the role topics of a role this session does not hold"
+              ),
+            },
+            { exactTopics: true, shortRegistryKeys: shortRegistryKeysFor(host) }
+          );
+          if (outcome === "superseded") await settleRefusedRemoval(host, removed, [], marks);
+          if (outcome === "removed") await settleAcceptedRemoval(host, marks, removed);
+        } finally {
+          settleRemovals(marks);
+        }
         return takesFollowedBase(removed);
       },
       later.sharedInterestTurns
@@ -8537,9 +8659,9 @@ function installSubagentRelays(
     parentTopicHeld,
     shortRegistryKeysFor,
     noteInbox,
-    ledger,
     ledgerOpen,
     ledgerFollowedChanged,
+    settleAcceptedRemoval,
     settleRefusedRemoval,
     sessionOpen,
     registrations,
@@ -8848,9 +8970,8 @@ function installSubagentRelays(
     if (vars.shuttingDown || !sessionOpen(parentID)) return;
     for (const topic of topics) pendingSubagentRemovals.delete(topic);
     if (release.length > 0) {
-      if (removal.marks !== undefined) settleRemovals(removal.marks);
       vars.relay?.delivery.unfollow(release);
-      await ledger?.released(release);
+      await settleAcceptedRemoval(parentID, removal.marks ?? new Map(), release);
     }
   };
   later.releaseSubagentInterests = releaseSubagentInterests;
@@ -9117,6 +9238,7 @@ function installSessionLifecycle(
     movedBtwReplies,
     followed,
     parentFollowSince,
+    parentControlSince,
     clearSubagentTopics,
     unanswered,
     within,
@@ -9383,6 +9505,7 @@ function installSessionLifecycle(
       vars.activeSessionContext = undefined;
       followed.clear();
       parentFollowSince.clear();
+      parentControlSince.clear();
       unanswered.clear();
       forgetAgentStreams({
         vars,
@@ -9870,9 +9993,10 @@ function installEnvoyToolExecute(
     requireInbound,
     followed,
     pendingSubagentRemovals,
-    unansweredRemovals,
     settleRemovals,
     markRemovals,
+    newestRemoval,
+    pendingFollow,
     parentFollowSince,
     pendingSubscriptions,
     pendingFollows,
@@ -9882,8 +10006,8 @@ function installEnvoyToolExecute(
     followNew,
     dropFollow,
     refollow,
-    ledger,
     ledgerFollowedChanged,
+    settleAcceptedRemoval,
     settleRefusedRemoval,
     sessionLeftDuringClaim,
     refuseClaimWhileStopping,
@@ -10020,6 +10144,9 @@ function installEnvoyToolExecute(
               const followedSince = new Map(
                 candidates.map((subject) => [subject, parentFollowSince.get(subject)] as const)
               );
+              const pendingBefore = new Set(
+                candidates.filter((subject) => pendingFollow(visit, subject))
+              );
               const removed = candidates.filter((subject) => !keeps(subject)).filter(dropFollow);
               const publicRemoved = removed.filter((topic) => !topic.startsWith(ROLE_TOPIC_PREFIX));
               const registryRemoved = publicRemoved.filter((topic) => !childTopicHeld(topic));
@@ -10036,7 +10163,10 @@ function installEnvoyToolExecute(
                 target,
                 visit,
                 [...registryRemoved, ...(registryOnly?.keys() ?? [])],
-                (subject) => followedSince.get(subject)
+                {
+                  since: (subject) => followedSince.get(subject),
+                  pending: (subject) => pendingBefore.has(subject),
+                }
               );
               if (removed.length > 0 || released.length > 0 || registryOnly !== undefined)
                 await ledgerFollowedChanged(publicRemoved, exactShortKeys);
@@ -10065,7 +10195,6 @@ function installEnvoyToolExecute(
                     refused = [...registryRemoved, ...(registryOnly?.keys() ?? [])];
                     throw superseded;
                   }
-                  settleRemovals(marks);
                   if (observed !== undefined) {
                     for (const topic of vars.hasRelayedSubagentTopics
                       ? registryRemoved
@@ -10074,9 +10203,9 @@ function installEnvoyToolExecute(
                     for (const topic of registryOnly?.keys() ?? []) observed.delete(topic);
                   }
                   if (registryOnly !== undefined) removed.push(...registryOnly.keys());
-                  if (target === vars.sessionID) {
-                    await ledger?.released(registryRemoved, exactShortKeys);
-                    if (registryRemoved.length > 0) await registerSession();
+                  await settleAcceptedRemoval(target, marks, registryRemoved, exactShortKeys);
+                  if (target === vars.sessionID && registryRemoved.length > 0) {
+                    await registerSession();
                   }
                 } catch (error) {
                   registrationError = messageFor(error);
@@ -10085,12 +10214,9 @@ function installEnvoyToolExecute(
               if (refused.length > 0) {
                 if (registrations.visit() === visit) {
                   const restored: string[] = [];
+                  const newest = newestRemoval(target, marks);
                   for (const topic of refused) {
-                    if (
-                      unansweredRemovals.get(topic) !== marks.get(topic) ||
-                      marks.get(topic)?.superseded === true
-                    )
-                      continue;
+                    if (!newest(topic)) continue;
                     refollow(topic, marks.get(topic));
                     restored.push(topic);
                   }

@@ -92,10 +92,17 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   Ending a visit at its DELETE invalidates its registration even before the shared identity changes, and a retry waiting in the chain must still be owed when it sends.
   A removal refused as `interest_order_superseded` follows again only the topics, and the canonical topics of the short registry keys, that the refused call sent and that no newer removal or follow of this process holds, so a heartbeat's or an older unsubscribe's refusal never undoes a newer unsubscribe still waiting in the chain, and never adds a spelling beside a newer follow.
   A newer removal or follow holds a topic by the listener's identity of the interest, so one spelling of a Dispatch issue topic holds its legacy twin as well.
+  Each removal settles its answer, accepted, refused or failed, in one place, with the topics and short registry keys it sent, and clears only the removal owed for what no newer removal holds.
+  A short registry key is held by its exact spelling, since the listener keeps each short key as a record of its own; a public topic is held by the listener's identity of the interest.
+  A refused removal owes nothing for the topics it held: the listener keeps them, and the session follows them again or a newer follow of the interest stands in for them.
+  The heartbeat and a restart compare the registry with the session's follows by the listener's identity too, so neither releases nor adopts a spelling whose twin the session follows: a release of either spelling removes both at the listener, and an adopted twin would stay registered after an unsubscribe of the spelling the session follows.
   A role's topic, which an unsubscribe removes only in the session, stays removed when the listener refuses the topics sent beside it, and the answer names it as removed.
   Until a removal is settled, the relay keeps the follow time of each topic it followed when the removal began, so a refusal restores the topic's original follow and a message stored during it is still shown.
-  An accepted removal ends that follow, so a topic followed again while the removal waited starts a new follow time, and a Dispatch removal stored before the new follow does not end it.
+  Where a newer follow holds the interest under the twin's spelling, the refusal gives that original time to the twin for its mail.
+  A follow is saved before its registration is sent, and the time it was followed is the earliest at which a Dispatch removal can end it, also while an older removal of the topic waits and after a restart.
+  An accepted removal ends the original follow, so a topic followed again while the removal waited takes the time it was followed again.
   A removal that waits in the chain while a handoff changes the identity sends nothing: the session that asked for it keeps it owed, and the adopted session's interests stay as they were.
+  A removal sent before a stop records its answer while the stop waits for the registry writes, and nothing writes the session's delivery state after that wait: an owner the registration is kept for reads that state when it starts.
 
 - A session's stop waits for an answer that is being posted to Dispatch and for its record, because an answer without its record is a message that the session seems not to have taken.
   It waits at most 3 s from its start, because a post can take 60 s: the worker shim kills its program 5 s after SIGTERM, and in a Claude Code pane the bridge kills Claude Code 3 s after SIGTERM.

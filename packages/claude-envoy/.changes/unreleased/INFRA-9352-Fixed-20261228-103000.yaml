@@ -26,12 +26,22 @@ body: |-
   of a Dispatch issue topic never undoes an unsubscribe of its legacy twin still queued behind it,
   or adds a spelling beside a newer follow. Until a removal is settled the relay keeps the follow
   time of each topic it followed, so a refused removal still shows a message stored during the
-  original follow. An accepted removal ends that interval before a newer follow begins its own,
-  so a Dispatch removal stored before that follow cannot close it. An unsubscribe removes a role
-  topic only in the session; when the listener refuses public topics sent beside it, the role
-  stays removed and is reported as removed, never refused. An unsubscribe that waits behind a
-  `/clear` handoff sends nothing for the session the handoff adopted; the session that asked for
-  it still owes the removal.
+  original follow; where a newer follow of the twin holds the interest, the twin takes that time
+  for its mail. An accepted removal ends that interval before a newer follow begins its own, so a
+  Dispatch removal stored before that follow cannot close it, also while the older removal's
+  answer is still awaited and after a restart: a follow is saved before its registration is sent.
+  An answer settles only what no newer removal of the session holds, so an older acceptance or
+  refusal never clears a removal still owed by a newer one; a short registry key is settled by
+  its exact spelling, so a refused key is not sent again at a restart because the other spelling's
+  key was accepted. A refused removal owes nothing for a topic that a newer follow of its twin
+  holds, and the heartbeat and a restart neither release nor adopt a spelling whose twin the
+  session follows. A removal answered while a session stops with its registration kept records
+  its answer, so the session that starts on that state neither resends a refused removal nor loses
+  the topic; nothing writes that state after the stop's wait for registry writes. An unsubscribe
+  removes a role topic only in the session; when the listener refuses public topics sent beside
+  it, the role stays removed and is reported as removed, never refused. An unsubscribe that waits
+  behind a `/clear` handoff sends nothing for the session the handoff adopted; the session that
+  asked for it still owes the removal.
 time: 2026-12-28T10:30:00Z
 custom:
   Issue: INFRA-9352

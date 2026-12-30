@@ -132,6 +132,7 @@ export const ConsumerDeliverySnapshotSchema = z.object({
     .optional(),
   follows: z.record(z.string(), z.number()).default({}),
   ended: z.record(z.string(), z.number()).optional(),
+  cutoffs: z.record(z.string(), z.number()).optional(),
   drain: z
     .object({
       passed: z.number().optional(),
@@ -157,6 +158,8 @@ export interface ConsumerDelivery {
   answered(answer: DeliveryAnswer): void;
   followedBefore(topic: string, storedAtMs: number): boolean;
   setFollowed(topics: Iterable<string>): void;
+  followAgain(topics: Iterable<string>, atMs?: number): void;
+  retainFollows(starts: Iterable<readonly [topic: string, sinceMs: number]>): void;
   adoptFollows(topics: Iterable<string>): void;
   endFollowsAt(topics: Iterable<string>, atMs: number): void;
   resumeFollows(topics: Iterable<string>): void;
@@ -239,6 +242,7 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
   let currentEpoch: ConsumerEpoch = { id: receiver + crypto.randomUUID(), startedAt: now() };
   let follows = new Map<string, number>();
   const ended = new Map<string, number>();
+  const cutoffs = new Map<string, number>();
   let passed: number | undefined;
   let streamID: string | undefined;
   let held = new Map<number, HeldFrame>();
@@ -679,6 +683,7 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
       ...(resume === undefined ? {} : { resume }),
       follows: Object.fromEntries(follows),
       ...(ended.size === 0 ? {} : { ended: Object.fromEntries(ended) }),
+      ...(cutoffs.size === 0 ? {} : { cutoffs: Object.fromEntries(cutoffs) }),
       ...(resume === undefined || ended.size === 0
         ? {}
         : { drain: { ...(passed === undefined ? {} : { passed }), owed } }),
@@ -753,8 +758,10 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
       persist();
     },
     followedBefore(topic, storedAtMs) {
-      const at = follows.get(topic);
-      return at !== undefined && storedAtMs >= at - FOLLOW_CLOCK_ALLOWANCE_MS;
+      const since = follows.get(topic);
+      if (since === undefined) return false;
+      const from = Math.max(since, cutoffs.get(topic) ?? since);
+      return storedAtMs >= from - FOLLOW_CLOCK_ALLOWANCE_MS;
     },
     setFollowed(topics) {
       const at = now();
@@ -770,6 +777,25 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
         else ended.delete(topic);
       }
       follows = next;
+      for (const topic of cutoffs.keys()) if (!follows.has(topic)) cutoffs.delete(topic);
+      persist();
+    },
+    followAgain(topics, atMs) {
+      const at = atMs ?? now();
+      for (const topic of topics) {
+        if (follows.has(topic)) cutoffs.set(topic, Math.max(cutoffs.get(topic) ?? at, at));
+      }
+      persist();
+    },
+    retainFollows(starts) {
+      for (const [topic, since] of starts) {
+        const before = follows.get(topic);
+        if (before === undefined) continue;
+        const from = Math.max(before, cutoffs.get(topic) ?? before);
+        follows.set(topic, since);
+        if (from > since) cutoffs.set(topic, from);
+        else cutoffs.delete(topic);
+      }
       persist();
     },
     adoptFollows(topics) {
@@ -795,6 +821,7 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
       for (const topic of topics) {
         follows.delete(topic);
         ended.delete(topic);
+        cutoffs.delete(topic);
       }
       persist();
     },
@@ -815,6 +842,9 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
       follows = merged;
       for (const [topic, at] of Object.entries(restored.ended ?? {})) {
         if (follows.has(topic)) ended.set(topic, at);
+      }
+      for (const [topic, at] of Object.entries(restored.cutoffs ?? {})) {
+        if (follows.has(topic)) cutoffs.set(topic, Math.max(cutoffs.get(topic) ?? at, at));
       }
       streamID = restored.resume?.stream_id;
       held = new Map();

@@ -2216,6 +2216,8 @@ interface ChannelSessionStateOf<Routing> {
   heldRole: string | undefined
   shuttingDown: boolean
   registryWrites: Promise<unknown>
+  ledgerBound: string | undefined
+  removalSettling: boolean
   stateWriter: ReplayStateWriter | undefined
   handoffDeliveryPending: boolean
   relay: Relay | undefined
@@ -2243,6 +2245,8 @@ function newChannelSessionState(
     heldRole: undefined,
     shuttingDown: initial.shuttingDown,
     registryWrites: Promise.resolve(),
+    ledgerBound: undefined,
+    removalSettling: false,
     stateWriter: undefined,
     handoffDeliveryPending: false,
     relay: undefined,
@@ -2490,7 +2494,6 @@ function installChannelSetup<Host extends object, Mod>(
   }
 
   const dedupe = createDeliveryDedupe()
-  let ledgerBound: string | undefined
 
   const tellGapNotice = (notice: ConsumerGapNotice): void => {
     showNotice(gapNoticeText(notice)).catch((error: unknown) => {
@@ -2502,7 +2505,10 @@ function installChannelSetup<Host extends object, Mod>(
 
   const ledger: DeliveryLedger = createDeliveryLedger({
     host: {
-      sessionID: () => (vars.shuttingDown || ledgerBound !== identity.id ? undefined : identity.id),
+      sessionID: () =>
+        vars.ledgerBound !== identity.id || (vars.shuttingDown && !vars.removalSettling)
+          ? undefined
+          : identity.id,
       followedSubjects: () => replayFollowedSubjects(vars.directSubject, userTopics),
       showFailureNotice: (addressed, notice) =>
         showNotice(envoyNoticeText(failureNoticeFields(notice)), addressed),
@@ -2532,7 +2538,7 @@ function installChannelSetup<Host extends object, Mod>(
     ledger.restore(snapshot)
     vars.stateWriter = replayStateWriter(file, snapshot)
     openRelay(sessionId, vars.stateWriter, snapshot.consumer)
-    ledgerBound = sessionId
+    vars.ledgerBound = sessionId
     return rememberedTopics(snapshot.state?.topics)
   }
 
@@ -2629,6 +2635,19 @@ interface Relay {
   readonly state: ReplayStateWriter
   subscription: ChannelTopicSubscription | undefined
   stopped: { readonly error: unknown } | undefined
+}
+
+interface RemovalOperation {
+  readonly sessionID: string
+  readonly intent: symbol | undefined
+  readonly sent: readonly string[]
+  readonly shortKeys: readonly string[]
+  readonly owedKeys: readonly string[]
+  readonly fenced: readonly string[]
+  readonly restorable: readonly string[]
+  readonly followedBefore: number
+  readonly kept: ReadonlyMap<string, number>
+  readonly followedAgainAt: Map<string, number>
 }
 
 interface TurnRoutingContext {
@@ -3008,16 +3027,22 @@ function installRelay(
 
   const followedTopics: ChannelTopics = createChannelTopics(() => vars.connection)
   const unfollowing = new Map<string, symbol>()
-  const keptForRelay = new Map<string, { readonly intent: symbol; readonly sessionID: string }>()
+  const unfollowingKeys = new Map<string, symbol>()
+  const keptForRelay = new Map<string, RemovalOperation>()
   const interestOf = (topic: string): string => legacyTwin(topic) ?? topic
   const lastFollowed = new Map<string, number>()
   let follows = 0
-  const followMark = (): number => follows
 
   function noteFollowed(topics: readonly string[]): void {
     if (topics.length === 0) return
     follows += 1
-    for (const topic of topics) lastFollowed.set(interestOf(topic), follows)
+    const at = Date.now()
+    for (const topic of topics) {
+      lastFollowed.set(interestOf(topic), follows)
+      const removal = keptForRelay.get(topic)
+      if (removal?.sessionID === identity.id) removal.followedAgainAt.set(topic, at)
+    }
+    if (vars.relay?.sessionID === identity.id) vars.relay.delivery.followAgain(topics, at)
   }
 
   function withKeptFollows(topics: Iterable<string>, sessionID: string): string[] {
@@ -3057,92 +3082,146 @@ function installRelay(
     const sessionID = identity.id
     const sends = unregistered.length > 0 || exactShortKeys.length > 0
     const shortSubjects = exactShortKeys.map(normalizeSubscriptionTopic)
-    const subjects = [...topics, ...shortSubjects]
-    const sent = [...unregistered, ...shortSubjects]
+    const restorable = [...unregistered, ...shortSubjects]
     const intent = Symbol()
-    const followedBefore = followMark()
+    const kept = new Map<string, number>()
     if (sends && vars.relay?.sessionID === sessionID) {
       const relayed = vars.relay.delivery.snapshot().follows
-      for (const subject of expandSubscriptionTopics(sent)) {
-        if (Object.hasOwn(relayed, subject)) keptForRelay.set(subject, { intent, sessionID })
+      for (const subject of expandSubscriptionTopics(restorable)) {
+        const since = Object.hasOwn(relayed, subject) ? relayed[subject] : undefined
+        if (since !== undefined) kept.set(subject, since)
       }
     }
+    const removal: RemovalOperation = {
+      sessionID,
+      intent,
+      sent: unregistered,
+      shortKeys: exactShortKeys,
+      owedKeys: exactShortKeys,
+      fenced: [...topics, ...shortSubjects],
+      restorable,
+      followedBefore: follows,
+      kept,
+      followedAgainAt: new Map(),
+    }
+    for (const subject of kept.keys()) keptForRelay.set(subject, removal)
     if (topics.length > 0) {
       followedTopics.unfollow(topics)
       setRelayFollowed()
     }
     if (!sends) return Promise.resolve()
-    for (const topic of subjects) unfollowing.set(interestOf(topic), intent)
-    const unfence = (): void => {
-      for (const topic of subjects) {
-        if (unfollowing.get(interestOf(topic)) === intent) unfollowing.delete(interestOf(topic))
-      }
-    }
-    const settled = (): void => {
-      for (const [subject, removal] of keptForRelay) {
-        if (removal.intent === intent) keptForRelay.delete(subject)
-      }
-      setRelayFollowed()
-    }
+    for (const topic of removal.fenced) unfollowing.set(interestOf(topic), intent)
+    for (const key of exactShortKeys) unfollowingKeys.set(key, intent)
     return serialized(async () => {
-      try {
-        if (identity.id !== sessionID) {
-          throw new LoggableError("the session changed before unsubscribing")
-        }
-        await releaseAtListener(unregistered, exactShortKeys)
-      } catch (error) {
-        const restored = sent.filter((topic) => unfollowing.get(interestOf(topic)) === intent)
-        unfence()
-        if (isInterestOrderSuperseded(error) && identity.id === sessionID) {
-          await followAgain(restored, exactShortKeys, followedBefore)
-        }
-        settled()
-        throw error
+      if (identity.id !== sessionID) {
+        await completeRemoval(removal, "failed")
+        throw new LoggableError("the session changed before unsubscribing")
       }
-      unfence()
-      const relay = vars.relay
-      if (identity.id === sessionID && relay?.sessionID === sessionID) {
-        const followed = new Set(followedTopics.topics())
-        const followedAgain = [...keptForRelay].flatMap(([subject, removal]) =>
-          removal.intent === intent && followed.has(subject) ? [subject] : [],
-        )
-        if (followedAgain.length > 0) relay.delivery.unfollow(followedAgain)
-      }
-      settled()
+      await releaseRemoval(removal)
     })
   }
 
-  async function followAgain(
-    topics: readonly string[],
+  async function releaseUnfollowed(
+    sent: readonly string[],
     shortKeys: readonly string[],
-    followedBefore: number,
+    owedKeys: readonly string[],
   ): Promise<void> {
-    const restored = topics.filter(
-      (topic) =>
-        !unfollowing.has(interestOf(topic)) &&
-        (lastFollowed.get(interestOf(topic)) ?? 0) <= followedBefore,
+    if (sent.length === 0 && owedKeys.length === 0) return
+    await releaseRemoval({
+      sessionID: identity.id,
+      intent: undefined,
+      sent,
+      shortKeys,
+      owedKeys,
+      fenced: [],
+      restorable: sent,
+      followedBefore: follows,
+      kept: new Map(),
+      followedAgainAt: new Map(),
+    })
+  }
+
+  async function releaseRemoval(removal: RemovalOperation): Promise<void> {
+    try {
+      await releaseAtListener(removal.sent, removal.shortKeys)
+    } catch (error) {
+      await completeRemoval(removal, isInterestOrderSuperseded(error) ? "refused" : "failed")
+      throw error
+    }
+    await completeRemoval(removal, "accepted")
+  }
+
+  async function completeRemoval(
+    removal: RemovalOperation,
+    outcome: "accepted" | "refused" | "failed",
+  ): Promise<void> {
+    const { intent } = removal
+    const settledTopics = removal.sent.filter(
+      (topic) => unfollowing.get(interestOf(topic)) === intent,
     )
-    const settled = shortKeys.filter(
-      (key) => !unfollowing.has(interestOf(normalizeSubscriptionTopic(key))),
+    const restorable = removal.restorable.filter(
+      (topic) => unfollowing.get(interestOf(topic)) === intent,
     )
+    const settledKeys = removal.owedKeys.filter((key) => unfollowingKeys.get(key) === intent)
+    for (const topic of removal.fenced) {
+      if (unfollowing.get(interestOf(topic)) === intent) unfollowing.delete(interestOf(topic))
+    }
+    for (const key of removal.shortKeys) {
+      if (unfollowingKeys.get(key) === intent) unfollowingKeys.delete(key)
+    }
+    const current = identity.id === removal.sessionID
+    const restored =
+      current && outcome === "refused"
+        ? restorable.filter(
+            (topic) =>
+              !unfollowing.has(interestOf(topic)) &&
+              (lastFollowed.get(interestOf(topic)) ?? 0) <= removal.followedBefore,
+          )
+        : []
     for (const topic of restored) {
       userTopics.add(topic)
       followedTopics.follow(topic)
     }
-    if (restored.length > 0) setRelayFollowed()
-    await ledger.followedChanged()
-    if (settled.length > 0) await ledger.released([], settled)
+    const relay =
+      current && vars.relay?.sessionID === removal.sessionID ? vars.relay.delivery : undefined
+    const followed = new Set(followedTopics.topics())
+    if (relay !== undefined && outcome === "accepted") {
+      const again = [...removal.followedAgainAt].filter(([subject]) => followed.has(subject))
+      if (again.length > 0) relay.retainFollows(again)
+    }
+    for (const [subject, keeping] of keptForRelay) {
+      if (keeping === removal) keptForRelay.delete(subject)
+    }
+    if (removal.kept.size > 0 || restored.length > 0) setRelayFollowed()
+    if (relay !== undefined && outcome === "refused") {
+      const relayed = relay.snapshot().follows
+      const moved: (readonly [string, number])[] = []
+      for (const [subject, since] of removal.kept) {
+        if (followed.has(subject)) continue
+        for (const twin of followed) {
+          const twinSince = Object.hasOwn(relayed, twin) ? relayed[twin] : undefined
+          if (twinSince !== undefined && interestOf(twin) === interestOf(subject)) {
+            moved.push([twin, Math.min(since, twinSince)])
+          }
+        }
+      }
+      if (moved.length > 0) relay.retainFollows(moved)
+    }
+    if (!current || outcome === "failed") return
+    vars.removalSettling = true
+    try {
+      if (outcome === "refused") await ledger.followedChanged()
+      await ledger.released(settledTopics, settledKeys)
+    } finally {
+      vars.removalSettling = false
+    }
   }
 
   async function releaseAtListener(
     topics: readonly string[],
-    exactShortKeys: readonly string[] = [],
-    settledShortKeys = exactShortKeys,
+    exactShortKeys: readonly string[],
   ): Promise<void> {
-    if (topics.length === 0 && exactShortKeys.length === 0) {
-      if (settledShortKeys.length > 0) await ledger.released([], settledShortKeys)
-      return
-    }
+    if (topics.length === 0 && exactShortKeys.length === 0) return
     const observed = vars.shortRegistryKeys
     await options.client.unsubscribe({
       sessionID: identity.id,
@@ -3155,7 +3234,6 @@ function installRelay(
       for (const topic of expandSubscriptionTopics(topics)) observed.delete(topic)
       for (const key of exactShortKeys) observed.delete(normalizeSubscriptionTopic(key))
     }
-    await ledger.released(topics, settledShortKeys)
   }
 
   const inboundOutage = inboundUnavailableWithTopics(
@@ -3302,10 +3380,9 @@ function installRelay(
     renewRelayEpoch,
     followedTopics,
     dropFromTopicsAndRegistry,
-    followAgain,
-    followMark,
+    interestOf,
     noteFollowed,
-    releaseAtListener,
+    releaseUnfollowed,
     inboundOutage,
     registrations,
   }
@@ -3702,10 +3779,9 @@ export async function startChannelSession<Host extends object = never, Mod = nev
     renewRelayEpoch,
     followedTopics,
     dropFromTopicsAndRegistry,
-    followAgain,
-    followMark,
+    interestOf,
     noteFollowed,
-    releaseAtListener,
+    releaseUnfollowed,
     inboundOutage,
     registrations,
     writeRoleRecord,
@@ -3737,12 +3813,14 @@ export async function startChannelSession<Host extends object = never, Mod = nev
       shortKeys === undefined ? [] : expandSubscriptionTopics([...shortKeys.keys()])
     if (!interestsRead) {
       const entry = expandSubscriptionTopics(topics)
-      const released = releasedOnResume([...entry, ...shortReleases], state, userTopics)
+      const remembered = new Set([...userTopics].map(interestOf))
+      const owed = releasedOnResume([...entry, ...shortReleases], state, userTopics)
       for (const topic of entry) {
         if (
           topic === vars.directSubject ||
           topic.startsWith(ROLE_TOPIC_PREFIX) ||
-          released.includes(topic)
+          owed.includes(topic) ||
+          remembered.has(interestOf(topic))
         ) {
           continue
         }
@@ -3750,12 +3828,14 @@ export async function startChannelSession<Host extends object = never, Mod = nev
         followedTopics.follow(topic)
       }
       interestsRead = true
-      const followedBefore = followMark()
       try {
-        await releaseAtListener(released, exactShortKeys, pendingShortKeys)
+        await releaseUnfollowed(
+          owed.filter((topic) => !remembered.has(interestOf(topic))),
+          exactShortKeys,
+          pendingShortKeys,
+        )
       } catch (error) {
         if (isInterestOrderSuperseded(error)) {
-          await followAgain(released, pendingShortKeys, followedBefore)
           process.stderr.write(
             `envoy-channel: the listener refused to release the topics this session unfollowed, as a newer call of this session stands (${messageFor(error)}); this session follows again only those that no newer follow or unsubscribe of this session supersedes\n`,
           )
@@ -3767,20 +3847,17 @@ export async function startChannelSession<Host extends object = never, Mod = nev
       }
       return
     }
-    const followed = new Set(followedTopics.topics())
-    const drifted = topics.filter(
-      (topic) =>
-        topic !== vars.directSubject &&
-        !topic.startsWith(ROLE_TOPIC_PREFIX) &&
-        !followed.has(topic),
-    )
-    const releasing = [...drifted, ...releasedOnResume(shortReleases, state, userTopics)]
-    const followedBefore = followMark()
+    const followed = new Set(followedTopics.topics().map(interestOf))
+    const releasing = [
+      ...topics.filter(
+        (topic) => topic !== vars.directSubject && !topic.startsWith(ROLE_TOPIC_PREFIX),
+      ),
+      ...releasedOnResume(shortReleases, state, userTopics),
+    ].filter((topic) => !followed.has(interestOf(topic)))
     try {
-      await releaseAtListener(releasing, exactShortKeys, pendingShortKeys)
+      await releaseUnfollowed(releasing, exactShortKeys, pendingShortKeys)
     } catch (error) {
       if (!isInterestOrderSuperseded(error)) throw error
-      await followAgain(releasing, pendingShortKeys, followedBefore)
       sessionStderr(
         `envoy-channel: the listener refused to release ${releasing.join(", ")}, as a newer call of this session stands — ${messageFor(error)}; this session follows again only those that no newer follow or unsubscribe of this session supersedes\n`,
       )
@@ -3999,6 +4076,7 @@ export async function startChannelSession<Host extends object = never, Mod = nev
         fresh.push(topic)
       }
       noteFollowed(fresh)
+      if (fresh.length > 0) await ledger.followedChanged()
       let warnings: readonly string[] = []
       let registrationError: string | undefined
       try {
@@ -4007,9 +4085,6 @@ export async function startChannelSession<Host extends object = never, Mod = nev
         if (answer !== undefined) warnings = warningsForNamedTopics(answer, topics)
       } catch (error) {
         registrationError = messageFor(error)
-      }
-      if (fresh.length > 0) {
-        await ledger.followedChanged()
       }
       return registrationError === undefined
         ? { added: fresh, warnings }
@@ -4080,6 +4155,7 @@ export async function startChannelSession<Host extends object = never, Mod = nev
       const settleBy = Date.now() + shutdownSettleMs
       const deregistered = settledWithin(vars.registryWrites, shutdownSettleMs)
         .then(async () => {
+          vars.ledgerBound = undefined
           const retain = await retainRegistration?.().catch((error: unknown) => {
             process.stderr.write(
               `envoy-channel: could not check the session handoff — ${messageFor(error)}\n`,

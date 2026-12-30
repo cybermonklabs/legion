@@ -673,6 +673,40 @@ describe("consumer delivery", () => {
   );
 
   test(
+    "a resume whose release the listener refuses as superseded while the session file refuses its state still releases nothing at the next resume",
+    inRow(async () => {
+      const topic = "notifications.team.superseded-release-unwritten";
+      const registry = interestEntry();
+      const first = await bootConsumer("superseded-release-unwritten-a", { registry });
+      await first.follow(topic);
+      await settle();
+      await unfollowRefused(first, registry, [topic]);
+      await first.stop();
+
+      registry.storedOrder = listenerAhead();
+      const releasesBefore = registry.releases.length;
+      const second = await bootConsumer("superseded-release-unwritten-b", {
+        registry,
+        entries: first.entries(),
+        refuseEntry: (customType) =>
+          customType === REPLAY_STATE_ENTRY && registry.releases.length > releasesBefore,
+      });
+      const atResume = registry.releases.slice(releasesBefore);
+      await second.stop();
+      const releasesAtStop = registry.releases.length;
+      await bootConsumer("superseded-release-unwritten-c", {
+        registry,
+        entries: second.entries(),
+      });
+
+      expect({
+        atResume,
+        atNextResume: registry.releases.slice(releasesAtStop),
+      }).toEqual({ atResume: [[topic]], atNextResume: [] });
+    })
+  );
+
+  test(
     "a subscription removal whose release the listener refuses as superseded follows the topic again, and a resume releases nothing",
     inRow(async () => {
       const issue = "INFRA-559";
@@ -703,6 +737,56 @@ describe("consumer delivery", () => {
         atResume: registry.releases.slice(releasesAtStop),
         carriedAgain: second.registrations.at(-1)?.topics.includes(topic),
       }).toEqual({ carried: true, atResume: [], carriedAgain: true });
+    })
+  );
+
+  test(
+    "a subscription removal naming both spellings of one topic whose release the listener refuses as superseded follows both again, and a resume releases neither",
+    inRow(async () => {
+      const issue = "INFRA-560";
+      const legacy = legacyDispatchIssueSubject(issue, ">");
+      const qualified = `notifications.dispatch.issue.INFRA.${issue}.>`;
+      const registry = interestEntry();
+      const first = await bootConsumer("superseded-twin-removal-a", { registry });
+      await first.follow(qualified);
+      await first.follow(legacy);
+      await settle();
+      registry.storedOrder = listenerAhead();
+      const releasesBefore = registry.releases.length;
+      const named = JSON.parse(removal(issue, qualified));
+      const event = JSON.parse(named.payload);
+      const both = JSON.stringify({
+        ...named,
+        payload: JSON.stringify({
+          ...event,
+          payload: { ...event.payload, topics: [qualified, legacy] },
+        }),
+      });
+      first.relay(1, both);
+      await until(
+        "the removal's release",
+        rowProbe(() => registry.releases.length > releasesBefore)
+      );
+      await settle();
+      await first.tick();
+      const carried = first.registrations.at(-1)?.topics ?? [];
+      await first.stop();
+      const releasesAtStop = registry.releases.length;
+      const second = await bootConsumer("superseded-twin-removal-b", {
+        registry,
+        entries: first.entries(),
+      });
+      const carriedAgain = second.registrations.at(-1)?.topics ?? [];
+
+      expect({
+        carried: [qualified, legacy].filter((topic) => carried.includes(topic)),
+        atResume: registry.releases.slice(releasesAtStop),
+        carriedAgain: [qualified, legacy].filter((topic) => carriedAgain.includes(topic)),
+      }).toEqual({
+        carried: [qualified, legacy],
+        atResume: [],
+        carriedAgain: [qualified, legacy],
+      });
     })
   );
 

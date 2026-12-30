@@ -119,7 +119,11 @@ export interface DeliveryLedgerOptions {
 }
 
 export interface DeliveryLedger {
-  followedChanged(unfollowed?: readonly string[], shortKeys?: readonly string[]): Promise<void>;
+  followedChanged(
+    unfollowed?: readonly string[],
+    shortKeys?: readonly string[],
+    refused?: readonly string[]
+  ): Promise<void>;
   owed(topics: readonly string[], shortKeys?: readonly string[]): Promise<boolean>;
   released(
     topics: readonly string[],
@@ -276,11 +280,17 @@ export function createDeliveryLedger(options: DeliveryLedgerOptions): DeliveryLe
   };
 
   return {
-    async followedChanged(unfollowedNow = [], shortKeys = []) {
+    async followedChanged(unfollowedNow = [], shortKeys = [], refused = []) {
       const alive = bind()?.alive;
       if (alive === undefined) return;
       try {
         syncFollowed(unfollowedNow);
+        for (const topic of refused) {
+          const interest = removalInterest(topic);
+          if (![...unfollowed].some((owed) => removalInterest(owed) === interest)) {
+            refusedRemovals.add(interest);
+          }
+        }
         for (const key of shortKeys) unreleasedShortKeys.add(key);
         await flush(alive);
       } catch (error) {

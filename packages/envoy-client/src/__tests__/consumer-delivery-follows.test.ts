@@ -427,3 +427,83 @@ describe("what the listener's answer settles in a drain", () => {
     expect(delivery.endedFollowsDrained()).toEqual([ROLE_TOPIC]);
   });
 });
+
+describe("a topic followed again while its removal waits", () => {
+  const FOLLOWED_AGAIN = T0 + 5 * MINUTE;
+  const STALE = T0 + MINUTE;
+  const ROLE_LEGACY = "notifications.dispatch.issue.INFRA-1.>";
+
+  test("a control stored before the newer follow does not count, while mail keeps the older interval", () => {
+    const { delivery, handed, clock } = setup();
+    delivery.setFollowed([ROLE_TOPIC]);
+    clock.now = FOLLOWED_AGAIN;
+    delivery.followAgain([ROLE_TOPIC]);
+    delivery.receive(relay(1, ROLE_POST, STALE));
+
+    expect(delivery.followedBefore(ROLE_TOPIC, STALE)).toBe(false);
+    expect(delivery.followedBefore(ROLE_TOPIC, FOLLOWED_AGAIN)).toBe(true);
+    expect(seqs(handed)).toEqual([1]);
+  });
+
+  test("the newer follow's time is in the save that follows it and still holds after a restart", () => {
+    const original = setup();
+    original.delivery.setFollowed([ROLE_TOPIC]);
+    original.clock.now = FOLLOWED_AGAIN;
+    original.delivery.followAgain([ROLE_TOPIC]);
+
+    const restarted = setup(FOLLOWED_AGAIN + MINUTE);
+    restarted.delivery.restore(reread(original.saves.at(-1)));
+    restarted.delivery.setFollowed([ROLE_TOPIC]);
+    restarted.delivery.receive(relay(1, ROLE_POST, STALE));
+
+    expect(restarted.delivery.followedBefore(ROLE_TOPIC, STALE)).toBe(false);
+    expect(seqs(restarted.handed)).toEqual([1]);
+  });
+
+  test("an accepted removal moves the topic to its newer follow and adds no topic that is not followed", () => {
+    const { delivery, handed, clock, answersTo } = setup();
+    delivery.setFollowed([ROLE_TOPIC]);
+    clock.now = FOLLOWED_AGAIN;
+    delivery.followAgain([ROLE_TOPIC]);
+    delivery.retainFollows([
+      [ROLE_TOPIC, FOLLOWED_AGAIN],
+      [OTHER_TOPIC, T0],
+    ]);
+    delivery.receive(relay(1, ROLE_POST, STALE));
+    delivery.receive(relay(2, ROLE_POST, FOLLOWED_AGAIN));
+    delivery.receive(relay(3, OTHER_POST, FOLLOWED_AGAIN));
+
+    expect(answersTo(1)).toEqual(["done"]);
+    expect(answersTo(3)).toEqual(["done"]);
+    expect(seqs(handed)).toEqual([2]);
+    expect(Object.keys(delivery.snapshot().follows)).toEqual([ROLE_TOPIC]);
+  });
+
+  test("a refused removal leaves its older interval to the twin that holds the interest, whose controls still count only from its own follow", () => {
+    const { delivery, handed, clock } = setup();
+    delivery.setFollowed([ROLE_TOPIC]);
+    clock.now = FOLLOWED_AGAIN;
+    delivery.setFollowed([ROLE_TOPIC, ROLE_LEGACY]);
+    delivery.setFollowed([ROLE_LEGACY]);
+    delivery.retainFollows([[ROLE_LEGACY, T0]]);
+    delivery.receive(relay(1, ROLE_POST, STALE));
+
+    expect(seqs(handed)).toEqual([1]);
+    expect(delivery.followedBefore(ROLE_LEGACY, STALE)).toBe(false);
+    expect(delivery.followedBefore(ROLE_LEGACY, FOLLOWED_AGAIN)).toBe(true);
+  });
+
+  for (const drop of ["unfollow", "a refresh without it"] as const) {
+    test(`a topic dropped through ${drop} and adopted again counts controls from its adopted time`, () => {
+      const { delivery, clock } = setup();
+      delivery.setFollowed([ROLE_TOPIC, OTHER_TOPIC]);
+      clock.now = FOLLOWED_AGAIN;
+      delivery.followAgain([ROLE_TOPIC]);
+      if (drop === "unfollow") delivery.unfollow([ROLE_TOPIC]);
+      else delivery.setFollowed([OTHER_TOPIC]);
+      delivery.adoptFollows([ROLE_TOPIC]);
+
+      expect(delivery.followedBefore(ROLE_TOPIC, STALE)).toBe(true);
+    });
+  }
+});

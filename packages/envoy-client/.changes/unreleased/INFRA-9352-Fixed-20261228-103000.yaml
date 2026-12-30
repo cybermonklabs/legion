@@ -40,6 +40,15 @@ body: |-
   wrote the state.
   `releasedOnResume` never releases a refused logical interest, and the host records' follow lists
   carry the same list.
+  `ConsumerDelivery.followAgain(topics, atMs)` records when a followed topic was followed again
+  while its removal waited, and `followedBefore` counts a control stored before that time as
+  stored before the follow, while mail keeps the older start. `retainFollows(starts)` sets the
+  mail start of followed topics and never lowers the time their controls count from. The snapshot
+  carries those times in an optional `cutoffs` record, which a topic loses when it is no longer
+  followed; a build without it reads the snapshot and counts controls from the mail start.
+  `followedChanged` takes an optional list of refused topics that the host still holds for
+  another owner, and keeps their refusal after a follow of a twin spelling unless the topic is
+  owed.
 time: 2026-12-28T10:30:00Z
 custom:
   Issue: INFRA-9352
