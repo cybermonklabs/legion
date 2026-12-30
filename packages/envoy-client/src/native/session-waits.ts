@@ -3,6 +3,12 @@ import { ask, isDue, pause, recall, startAgain, type Wait } from "./wait";
 export interface Pace {
   readonly wait?: Wait;
   readonly blockedAt?: number;
+  /** Until when the service has closed the lane. The pause of a newer try can run longer, and other rules can end that. */
+  readonly closedUntil?: number;
+  /** The last receipt is answered with a lower place than was ever sent, so the wait only spaces out its repeat. */
+  readonly isRepair?: true;
+  /** The last receipt is answered with a mailbox that was left, so the wait ends with the page that says which one stands. */
+  readonly isElsewhere?: true;
 }
 
 export function sent(
@@ -16,7 +22,20 @@ export function sent(
 }
 
 export function named(before: Pace, ms: number, now: number, random: () => number): Pace {
-  return { wait: pause(ms, now, random, before.wait) };
+  const wait = pause(ms, now, random, before.wait);
+  const { blockedAt, closedUntil = wait.until } = before;
+  const until = Math.max(wait.until, closedUntil);
+  return {
+    wait: { ...wait, missingSince: until, until },
+    closedUntil: until,
+    ...(blockedAt === undefined ? {} : { blockedAt }),
+  };
+}
+
+export function longer({ wait }: Pace, other: Pace): Pace {
+  return wait !== undefined && wait.until > (other.wait?.until ?? -Infinity)
+    ? { ...other, wait }
+    : other;
 }
 
 export function blocked(before: Pace, now: number): Pace {
@@ -24,17 +43,44 @@ export function blocked(before: Pace, now: number): Pace {
 }
 
 export function regular(before: Pace, now: number): Pace {
-  if (before.blockedAt === undefined) return before;
-  return before.wait === undefined ? {} : { wait: { ...before.wait, tries: 0, until: now } };
+  const { blockedAt, ...rest } = before;
+  if (blockedAt === undefined) return before;
+  if (rest.wait === undefined) return rest;
+  const until = Math.max(now, rest.closedUntil ?? now);
+  return { ...rest, wait: { ...rest.wait, tries: 0, until } };
 }
 
+/** The call goes again at once, unless the service has named a wait. */
 export function reconnect(before: Pace, now: number): Pace {
-  return { ...before, ...(before.wait === undefined ? {} : { wait: recall(before.wait, now) }) };
+  if (before.wait === undefined) return before;
+  const wait = recall(before.wait, now);
+  return { ...before, wait: { ...wait, until: Math.max(wait.until, before.closedUntil ?? now) } };
+}
+
+/** After an answer that settles the call: of its pauses only a wait that the service has named is left. */
+export function opened(before: Pace, now: number): Pace {
+  const { blockedAt, closedUntil } = before;
+  if (blockedAt !== undefined) return before;
+  if (closedUntil === undefined || now >= closedUntil) return {};
+  const wait = { since: now, missingSince: closedUntil, tries: 0, until: closedUntil };
+  return { wait, closedUntil };
+}
+
+/** After an answer that leaves the call owed: the next silence begins now, and the pauses go on growing. */
+export function heard(pace: Pace, now: number): Pace {
+  return pace.wait === undefined ? pace : { ...pace, wait: startAgain(pace.wait, now) };
 }
 
 /** After an answer that leaves a later try of the same call open: the next silence begins now. */
 export function answered({ wait }: Pace, now: number): Pace {
   return wait === undefined ? {} : { wait: { ...startAgain(wait, now), tries: 0 } };
+}
+
+/** @internal After an answer that brings nothing: the call goes again as after any other, and the standstill goes on. */
+export function unmoved({ wait }: Pace, after: Pace, now: number): Pace {
+  if (wait === undefined) return after;
+  const again = after.wait ?? { missingSince: now, tries: 0, until: now };
+  return { ...after, wait: { ...again, since: wait.since } };
 }
 
 /** While nothing asks for the call: a running wait goes on, and a silence can begin only where it ends. */
@@ -45,14 +91,12 @@ export function idle(before: Pace, now: number): Pace {
   const { until } = wait;
   return wait.since === until
     ? before
-    : { wait: { ...wait, since: until, missingSince: until, tries: 0 } };
+    : { ...before, wait: { ...wait, since: until, missingSince: until, tries: 0 } };
 }
 
-/** The service has closed the lane for a time. No try went out since, so an answer that comes now is one to an older try. */
-export function isClosed({ wait, blockedAt }: Pace, now: number): boolean {
-  return (
-    blockedAt !== undefined || (wait !== undefined && wait.call === undefined && !isDue(wait, now))
-  );
+/** The service has closed the lane for a time. */
+export function isClosed({ blockedAt, closedUntil = -Infinity }: Pace, now: number): boolean {
+  return blockedAt !== undefined || now < closedUntil;
 }
 
 export function canGo(before: Pace, now: number): boolean {

@@ -72,6 +72,21 @@ test("a newly wished topic with no restoration evidence needs no notice or save 
   b.judge.startsAnew(b.host);
   b.judge.connects();
   b.answer(b.send(start), changed);
+  b.judge.asked();
+  b.judge.named(b.host);
   save(b, { ...notice, takenOn: [] });
   expect(b.judge.faults).toEqual([]);
+});
+
+test("a host that knows no list has nothing added back, so its sign-in waits for no notice", () => {
+  const b = recovery();
+  b.judge.asked();
+  b.judge.knowsNone(b.host);
+  b.send(nextStart);
+  expect(b.judge.faults).not.toContain(early);
+  const known = recovery();
+  known.judge.asked();
+  known.judge.named(known.host);
+  known.send(nextStart);
+  expect(known.judge.faults).toContain(early);
 });

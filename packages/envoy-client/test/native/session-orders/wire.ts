@@ -19,8 +19,8 @@ import {
   sessionServiceSubject,
 } from "@legion/contracts/envoy-native";
 import type { SessionAnswer, SessionRequest } from "../../../src/native/session";
-import type { Clock, Delivery, Frame, Verb } from "../session-mail/types";
 import { rightsAt, SESSION } from "../session-judge/context";
+import type { Clock, Delivery, Frame, Verb } from "../session-mail/types";
 
 const presenceOf = (program: string): EnvoyPresence => ({
   protocol: 1,

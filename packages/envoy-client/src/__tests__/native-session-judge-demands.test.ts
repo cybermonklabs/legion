@@ -1,6 +1,5 @@
 import { expect, test } from "bun:test";
 import { Bench, copy, list, page, read, start } from "../../test/native/session-judge/cases";
-import { SESSION } from "../../test/native/session-judge/context";
 
 const signin = "follows: an owed sign-in waits for an unrelated save";
 const mailbox = "calls: disagreeing first-page and live mailboxes have no fresh unnumbered read";
