@@ -723,10 +723,10 @@ func TestACommandReachesAnOriginThroughTheAirlocksTLSPort(t *testing.T) {
 				return slices.Concat([]string{"bwrap", "--dev-bind", "/", "/", "--bind", dir, "/etc/ssl/certs", "--"}, command)
 			}
 			if _, err := exec.LookPath("bwrap"); err != nil {
-				t.Skipf("bwrap is not on PATH, so no row can give a command its own /etc/ssl/certs: %v", err)
+				t.Fatalf("bwrap is not on PATH, so no row can give a command its own /etc/ssl/certs: %v", err)
 			}
 			if out, err := exec.Command("bwrap", "--dev-bind", "/", "/", "--bind", emptyDir, "/etc/ssl/certs", "--", "true").CombinedOutput(); err != nil {
-				t.Skipf("bwrap cannot bind a directory over /etc/ssl/certs here: %v: %s", err, out)
+				t.Fatalf("bwrap cannot bind a directory over /etc/ssl/certs here: %v: %s", err, out)
 			}
 			t.Run("curl refuses a port signed by a root in the machine's CA directory", func(t *testing.T) {
 				p := newTLSAirlockStandIn(t, other, release, origin)
