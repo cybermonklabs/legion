@@ -1,10 +1,9 @@
-// Package acprelay carries the lines of ACP between Dispatch and the program beside an agent, over NATS.
-// Dispatch dials an agent's session with Dial, and the program answers with Serve. Neither side reads
-// the lines. A fault closes the connection of one viewer; nothing is sent again.
+// Package acprelay carries ACP between Dispatch and the program beside an agent, over NATS. Dispatch
+// dials an agent's session with Dial, and the program answers with Serve. It carries bytes, and neither
+// side reads them. A fault closes the connection of one viewer; nothing is sent again.
 package acprelay
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -14,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -23,22 +23,25 @@ import (
 const (
 	kind   = "Acp"
 	number = "Acp-N"
-	more   = "Acp-More"
 	taken  = "Acp-Taken"
+	room   = "Acp-Room"
 
 	opened  = "opened"
 	refused = "refused"
 	data    = "data"
 	closed  = "close"
 
-	pieceMost   = 32 << 10
-	lineMost    = 10 << 20
 	viewersMost = 64
-	// window is how much a side sends that the reader of the other one has not taken yet. All viewers of
-	// all agents share Dispatch's one connection, and NATS cuts a client for which 64 MiB wait. A piece
-	// costs its bytes and pieceCost, for what NATS and the reader need beside them.
-	window    = 2 * (pieceMost + pieceCost)
+	pieceMost   = 32 << 10
+	// pieceCost is what NATS and the reader need for a piece beside its bytes.
 	pieceCost = 512
+	// A side sends only what the other one has room for. All viewers of all agents share Dispatch's one
+	// connection, and NATS cuts a client for which 64 MiB wait. So the viewers of a process share
+	// roomTotal. Each has roomLeast from the start, and between Dispatch and an agent a round trip can
+	// take 50 ms, so few viewers get more.
+	roomTotal = 16 << 20
+	roomMost  = 1 << 20
+	roomLeast = 2 * (pieceMost + pieceCost)
 
 	answerWait = 10 * time.Second
 	aliveEvery = 10 * time.Second
@@ -52,6 +55,11 @@ var (
 	// ErrRefused: the program is there, but has no connection to the agent.
 	ErrRefused = errors.New("acprelay: the program beside the agent refused")
 )
+
+// viewers is how many ends of connections this process has open.
+var viewers atomic.Int64
+
+func share() int { return max(roomLeast, min(roomMost, roomTotal/int(max(1, viewers.Load())))) }
 
 // Subject is a subject of the relay for one session, or for each with "*". Dispatch sends "open" and
 // "down.*", and the session's own login sends "up.*".
@@ -151,8 +159,9 @@ func view(ctx context.Context, nc *nats.Conn, session, up string, dial func(cont
 	emptied := make(chan struct{})
 	go func() {
 		_, _ = io.Copy(agent, viewer)
-		_ = viewer.Close()
 		close(emptied)
+		// An agent that left takes nothing more, but the viewer still gets what it said before.
+		_, _ = io.Copy(io.Discard, viewer)
 	}()
 	<-viewer.done
 	select {
@@ -175,7 +184,6 @@ type conn struct {
 
 	// writing is held for a whole Write.
 	writing sync.Mutex
-	line    []byte
 
 	// sending is held for one piece. A NATS connection that stalls can hold it long, so nothing that ends
 	// this side waits for it.
@@ -184,23 +192,24 @@ type conn struct {
 	quiet   bool
 
 	mu    sync.Mutex
-	moved *sync.Cond // got, theirs or cause
-	got   []piece
+	moved *sync.Cond // got, theirs, room or cause
+	got   [][]byte
 	cause error
-	// What this side sent and what the other one says that it took of that; what this side took of the
-	// other's, and what it said of that.
-	given, theirs, took, told int
-	due                       chan struct{}
-}
-
-type piece struct {
-	text []byte
-	cost int
+	// Bytes and the cost of each piece, all counted from the start. This side sent given; the other one
+	// took theirs of it and has room up to room. Of the other's, came is here, this side took took, and
+	// it said that it has room up to allowed.
+	given, theirs, room int
+	came, took, allowed int
+	due                 chan struct{}
 }
 
 func start(nc *nats.Conn, in *nats.Subscription, to string, beat time.Duration) *conn {
-	c := &conn{nc: nc, in: in, to: to, done: make(chan struct{}), patience: 3 * beat, quiet: true, due: make(chan struct{}, 1)}
+	c := &conn{
+		nc: nc, in: in, to: to, done: make(chan struct{}), patience: 3 * beat, quiet: true,
+		room: roomLeast, allowed: roomLeast, due: make(chan struct{}, 1),
+	}
 	c.moved = sync.NewCond(&c.mu)
+	viewers.Add(1)
 	go c.receive()
 	go c.alive(beat / 2)
 	return c
@@ -216,14 +225,13 @@ func (c *conn) Read(p []byte) (int, error) {
 	if len(c.got) == 0 {
 		return 0, c.cause
 	}
-	first := &c.got[0]
-	n := copy(p, first.text)
-	if first.text = first.text[n:]; len(first.text) > 0 {
-		return n, nil
+	n := copy(p, c.got[0])
+	c.took += n
+	if c.got[0] = c.got[0][n:]; len(c.got[0]) == 0 {
+		c.got = slices.Delete(c.got, 0, 1)
+		c.took += pieceCost
 	}
-	c.took += first.cost
-	c.got = slices.Delete(c.got, 0, 1)
-	if c.took-c.told >= window/4 {
+	if most := share(); c.took+most-c.allowed >= most/4 {
 		select {
 		case c.due <- struct{}{}:
 		default:
@@ -253,92 +261,75 @@ func (c *conn) receive() {
 		}
 		want++
 		silent.Reset(c.patience)
-		theirs, _ := strconv.Atoi(msg.Header.Get(taken))
-		text, cost := msg.Data, len(msg.Data)+pieceCost
-		if len(text) > 0 && msg.Header.Get(more) == "" {
-			text = append(text, '\n')
-		}
-		c.take(piece{text, cost}, theirs)
+		c.take(msg)
 	}
 }
 
-func (c *conn) take(p piece, theirs int) {
+func (c *conn) take(msg *nats.Msg) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	defer c.moved.Broadcast()
-	c.theirs = theirs
-	if len(p.text) == 0 || c.cause != nil {
+	c.theirs, _ = strconv.Atoi(msg.Header.Get(taken))
+	c.room, _ = strconv.Atoi(msg.Header.Get(room))
+	if len(msg.Data) == 0 || c.cause != nil {
 		return
 	}
-	c.got = append(c.got, p)
-	unread := 0
-	for _, each := range c.got {
-		unread += each.cost
-	}
-	if unread > window {
+	c.got = append(c.got, msg.Data)
+	if c.came += len(msg.Data) + pieceCost; c.came > c.allowed {
 		c.endLocked("lost", errors.New("acprelay: the other side sends more than it may"))
 	}
 }
 
-// Write sends each whole line of p, and keeps the start of a line until its end comes. It waits while
-// the other side has no room.
+// Write waits while the other side has no room.
 func (c *conn) Write(p []byte) (int, error) {
 	c.writing.Lock()
 	defer c.writing.Unlock()
-	if c.ended() {
-		return 0, io.ErrClosedPipe
-	}
-	for rest := p; len(rest) > 0; {
-		part, after, whole := bytes.Cut(rest, []byte{'\n'})
-		c.line = append(c.line, part...)
-		if len(c.line) > lineMost {
-			c.end("line_too_large", fmt.Errorf("acprelay: a line has more than %d bytes", lineMost))
-			return 0, io.ErrClosedPipe
+	for sent := 0; sent < len(p); {
+		next := p[sent:min(len(p), sent+pieceMost)]
+		c.awaitRoom(len(next) + pieceCost)
+		if err := c.publish(data, next); err != nil {
+			c.end("lost", err)
+			return sent, err
 		}
-		if !whole {
-			break
-		}
-		for len(c.line) > 0 {
-			next := c.line[:min(len(c.line), pieceMost)]
-			c.line = c.line[len(next):]
-			c.awaitRoom(len(next) + pieceCost)
-			if err := c.publish(data, next, len(c.line) > 0); err != nil {
-				c.end("lost", err)
-				return 0, err
-			}
-		}
-		c.line, rest = nil, after
+		sent += len(next)
 	}
 	return len(p), nil
 }
 
-// awaitRoom returns when the other side has room for a piece of that cost, or this one ended.
+// awaitRoom returns when the other side has room for a piece of that cost, or this one ended. It ends
+// this one when the other side takes nothing for too long, and not when it takes little.
 func (c *conn) awaitRoom(cost int) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	defer time.AfterFunc(c.patience, func() { c.end("lost", errors.New("acprelay: the other side takes nothing")) }).Stop()
-	for c.given-c.theirs+cost > window && c.cause == nil {
+	idle := time.AfterFunc(c.patience, func() { c.end("lost", errors.New("acprelay: the other side takes nothing")) })
+	defer idle.Stop()
+	for seen := c.theirs; c.given+cost > c.room && c.cause == nil; {
 		c.moved.Wait()
+		if c.theirs != seen {
+			seen = c.theirs
+			idle.Reset(c.patience)
+		}
 	}
 	c.given += cost
 }
 
-// publish sends a piece, and with it how much this side took. Nothing follows the piece that closes.
-func (c *conn) publish(what string, body []byte, goesOn bool) error {
+// publish sends a piece, and with it what this side took and has room for. Nothing follows the piece
+// that closes.
+func (c *conn) publish(what string, body []byte) error {
 	c.sending.Lock()
 	defer c.sending.Unlock()
 	if what != closed && c.ended() {
 		return io.ErrClosedPipe
 	}
-	c.mu.Lock()
-	c.told = c.took
-	c.mu.Unlock()
 	c.sent++
 	c.quiet = false
-	header := nats.Header{kind: {what}, number: {strconv.FormatUint(c.sent, 10)}, taken: {strconv.Itoa(c.told)}}
-	if goesOn {
-		header.Set(more, "1")
+	c.mu.Lock()
+	c.allowed = max(c.allowed, c.took+share())
+	header := nats.Header{
+		kind: {what}, number: {strconv.FormatUint(c.sent, 10)},
+		taken: {strconv.Itoa(c.took)}, room: {strconv.Itoa(c.allowed)},
 	}
+	c.mu.Unlock()
 	return c.nc.PublishMsg(&nats.Msg{Subject: c.to, Reply: c.in.Subject, Header: header, Data: body})
 }
 
@@ -351,14 +342,14 @@ func (c *conn) alive(tick time.Duration) {
 		case <-c.done:
 			return
 		case <-c.due:
-			_ = c.publish(data, nil, false)
+			_ = c.publish(data, nil)
 		case <-every.C:
 			c.sending.Lock()
 			quiet := c.quiet
 			c.quiet = true
 			c.sending.Unlock()
 			if quiet {
-				_ = c.publish(data, nil, false)
+				_ = c.publish(data, nil)
 			}
 		}
 	}
@@ -390,11 +381,12 @@ func (c *conn) endLocked(tell string, cause error) {
 		return
 	}
 	c.cause = cause
+	viewers.Add(-1)
 	close(c.done)
 	c.moved.Broadcast()
 	go func() {
 		if tell != "" {
-			_ = c.publish(closed, []byte(tell), false)
+			_ = c.publish(closed, []byte(tell))
 		}
 		_ = c.in.Unsubscribe()
 	}()

@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
@@ -233,18 +234,6 @@ func TestASilentSideEndsAndAQuietOneStays(t *testing.T) {
 	says(t, a, bufio.NewReader(b), "quiet, and still here")
 }
 
-func TestALineThatIsTooLargeEndsTheConnection(t *testing.T) {
-	t.Parallel()
-	_, url := testnats.Start(t)
-	agents, nc := serve(t, url), testnats.Connect(t, url)
-	viewer, _ := dialed(t, nc)
-	agent := <-agents
-	_, err := viewer.Write(make([]byte, lineMost+1))
-	require.Error(t, err)
-	_, err = agent.Read(make([]byte, 1))
-	require.ErrorIs(t, err, io.EOF)
-}
-
 // Nobody reads what came, and the end is noticed all the same.
 func TestASideThatReadsNothingStillEnds(t *testing.T) {
 	t.Parallel()
@@ -397,13 +386,10 @@ func pair(t *testing.T, beat time.Duration) (a, b *conn) {
 	return a, b
 }
 
-func (c *conn) waiting() (pieces, size int) {
+func (c *conn) unread() int {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	for _, each := range c.got {
-		size += len(each.text)
-	}
-	return len(c.got), size
+	return c.came - c.took
 }
 
 // All viewers of all agents share Dispatch's one connection, and NATS cuts it when too much waits there.
@@ -412,7 +398,7 @@ func TestAWriterWaitsForTheOtherSidesReader(t *testing.T) {
 	t.Parallel()
 	for name, text := range map[string]string{
 		"one long line":    strings.Repeat("x", 1<<20) + "\n",
-		"many short lines": strings.Repeat("x\n", 20_000),
+		"many short lines": strings.Repeat("x\n", 200_000),
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -427,9 +413,8 @@ func TestAWriterWaitsForTheOtherSidesReader(t *testing.T) {
 				require.Fail(t, "nobody reads, and the writer does not wait")
 			case <-time.After(500 * time.Millisecond):
 			}
-			pieces, size := b.waiting()
-			require.Positive(t, pieces)
-			require.LessOrEqual(t, size+pieces*pieceCost, window)
+			require.Positive(t, b.unread())
+			require.LessOrEqual(t, b.unread(), roomLeast)
 			got := make([]byte, len(text))
 			_, err := io.ReadFull(b, got)
 			require.NoError(t, err)
@@ -498,4 +483,67 @@ func TestAViewerThatComesWhileNATSTakesNothingEndsWithTheProgram(t *testing.T) {
 	require.ErrorIs(t, err, io.EOF, "the connection to the launcher waits for NATS")
 	release()
 	<-left
+}
+
+func TestASideThatTakesLittleIsNotLeft(t *testing.T) {
+	t.Parallel()
+	a, b := pair(t, 500*time.Millisecond)
+	go func() { _, _ = a.Write(make([]byte, 2*roomMost)) }()
+	for range 40 {
+		_, err := io.ReadFull(b, make([]byte, 1<<10))
+		require.NoError(t, err)
+		time.Sleep(100 * time.Millisecond)
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	require.NoError(t, a.cause, "the reader is slower than the patience for the room of one piece, but it reads")
+}
+
+// left is the socket of an agent that left: what it said is still there to read, and nothing can be sent.
+type left struct{ io.Reader }
+
+func (left) Write([]byte) (int, error) { return 0, errors.New("broken pipe") }
+func (left) Close() error              { return nil }
+
+func TestWhatTheAgentSaidLastComesBeforeTheEnd(t *testing.T) {
+	t.Parallel()
+	_, url := testnats.Start(t)
+	last := strings.Repeat("0123456789abcdef", 3*roomMost/16)
+	serveWith(t, url, func(context.Context) (io.ReadWriteCloser, error) { return left{strings.NewReader(last)}, nil })
+	viewer, _ := dialed(t, testnats.Connect(t, url))
+	_, err := io.WriteString(viewer, "{}\n")
+	require.NoError(t, err)
+	time.Sleep(300 * time.Millisecond)
+	got, err := io.ReadAll(viewer)
+	require.ErrorIs(t, err, io.EOF)
+	require.True(t, string(got) == last, "%d of %d bytes came", len(got), len(last))
+}
+
+// It counts the connections of the whole process, so it runs beside no other test.
+func TestManyViewersShareTheRoom(t *testing.T) {
+	_, url := testnats.Start(t)
+	nc := testnats.Connect(t, url)
+	total := func(n int) (all int) {
+		var readers []*conn
+		for i := range n {
+			atA, err := nc.SubscribeSync(Subject(session, fmt.Sprint("up.", n, "-", i)))
+			require.NoError(t, err)
+			atB, err := nc.SubscribeSync(Subject(session, fmt.Sprint("down.", n, "-", i)))
+			require.NoError(t, err)
+			a, b := start(nc, atA, atB.Subject, time.Minute), start(nc, atB, atA.Subject, time.Minute)
+			defer func() { _, _ = a.Close(), b.Close() }()
+			_, err = a.Write([]byte("x"))
+			require.NoError(t, err)
+			readers = append(readers, b)
+		}
+		for _, b := range readers {
+			_, err := b.Read(make([]byte, 1))
+			require.NoError(t, err)
+			require.NoError(t, b.publish(data, nil))
+			all += b.allowed - b.took
+		}
+		return all
+	}
+	require.Equal(t, 1<<20, total(1), "a viewer alone")
+	require.LessOrEqual(t, total(100), 16<<20)
 }
