@@ -1,6 +1,0 @@
-kind: Changed
-body: |-
-  A search whose text holds nothing but issue keys, white space and punctuation, such as `SAIL-1` or `SAIL-1, SAIL-2`, is not reranked: it lists the named issues and then what references them, in the fused order, and its record has no `rerank` step.
-time: 2026-12-30T03:55:32Z
-custom:
-  Issue: INFRA-5540

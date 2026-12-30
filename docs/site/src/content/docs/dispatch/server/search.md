@@ -231,7 +231,7 @@ The issues that the query names by key stay first, in their order, and the reran
 An issue still stands above its own documents.
 Each hit keeps its fused `rank`, so on a reranked page the ranks need not fall from one hit to the next.
 The search statement itself gives the reranker step its input (each hit's kind, owner and document name, and its whole text as the item holds it now), so the step reads nothing of its own.
-An issue's text there is its title and its specification, not its indexed text, which can be older than the issue.
+An issue's text there is its key, its title and its specification, not its indexed text, which can be older than the issue.
 A comment's text there is the text its reader may see, as in the snippet.
 A plan task's `needs` and `issue` values stay in a document's or an issue's text there, as typed.
 The reads that hide a plan's needs from a caller who cannot read their issues run after the reranker, for the plans on the page alone, so a reranked page sends no read that the same page unreranked would not.

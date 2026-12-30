@@ -2997,7 +2997,7 @@ export const dispatchToolSpecs = /* @__PURE__ */ lazyToolSpecs(() => [
     description:
       "Search issues, documents, comments, asks and messages before filing work or to find where something was written. Results link to each match. " +
       "An issue key alone puts that issue first. " +
-      "If the server has a reranker, it reorders the top 50 results of a live search that asks for it, or of every live search when the server is set to, but a named issue stays first, and a search whose every word is a key such as SAIL-1 of a project you can read keeps its order. " +
+      "If the server has a reranker, it reorders the top 50 results of a full live search, not keywords_only, that asks for it, and of every such search when the server is set to rerank every search, but a named issue stays first, and a search whose every word is a key such as SAIL-1 of a project you can read keeps its order. " +
       "Each page makes its own reranker call, so when one call fails or orders the results otherwise, a result can appear on two pages or on none. " +
       "If the reranker fails or times out, Dispatch keeps the original order.\n\n" +
       "A live query of plain words can match any query word, or match by meaning alone. A phrase, exclusion or OR filters both kinds of match. " +
