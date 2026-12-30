@@ -161,6 +161,12 @@ export function ThreadList({
     />
   );
 
+  const placedCard = (thread: Thread) => (
+    <div data-thread-place={thread.key} key={thread.key} ref={cardMoved}>
+      {card(thread)}
+    </div>
+  );
+
   return (
     <div className="space-y-3" ref={list}>
       {anchored.length === 0 ? null : (
@@ -191,11 +197,7 @@ export function ThreadList({
       )}
       {discussion.length === 0 ? null : (
         <section aria-label="Discussion" className="space-y-3">
-          {discussion.map((thread) => (
-            <div data-thread-place={thread.key} key={thread.key} ref={cardMoved}>
-              {card(thread)}
-            </div>
-          ))}
+          {discussion.map((thread) => placedCard(thread))}
         </section>
       )}
       {resolvedThreads.length + foldedAskCount === 0 ? null : (
@@ -205,12 +207,12 @@ export function ThreadList({
           </DisclosureButton>
           {showResolved ? (
             <section aria-label="Resolved" className="space-y-3">
-              {resolvedThreads.map((thread) => card(thread))}
+              {resolvedThreads.map((thread) => placedCard(thread))}
             </section>
           ) : (
             resolvedThreads
               .filter((thread) => actionFailures.has(thread.key))
-              .map((thread) => card(thread))
+              .map((thread) => placedCard(thread))
           )}
         </>
       )}
