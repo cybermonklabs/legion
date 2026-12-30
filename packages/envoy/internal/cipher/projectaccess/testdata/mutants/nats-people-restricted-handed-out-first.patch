@@ -1,0 +1,14 @@
+# nats-people-restricted-handed-out-first: an answer that restricts a person is used before it is stored.
+# package: ./internal/cipher/projectaccess/
+# must fail: TestOnlyAnAnswerThatTakesNothingAwayIsHandedOutBeforeItIsStored/a_restricted_member/shared
+--- a/packages/envoy/internal/cipher/projectaccess/kept.go
++++ b/packages/envoy/internal/cipher/projectaccess/kept.go
+@@ -192,7 +192,7 @@
+ }
+ 
+ func (c *Client) takesNothingAway(answer cachedPerson) bool {
+-	if answer.kind != MemberFull || answer.held == nil || *answer.held {
++	if answer.kind != MemberFull && answer.kind != MemberRestricted || answer.held == nil || *answer.held {
+ 		return false
+ 	}
+ 	return answer.until.IsZero() || answer.until.After(answer.asOf) && answer.until.After(c.now())
