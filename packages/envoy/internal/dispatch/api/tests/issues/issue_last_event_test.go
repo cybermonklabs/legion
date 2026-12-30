@@ -466,8 +466,10 @@ func TestTheIssuesLastEventIDIsTheNewestEventOfEachWriter(t *testing.T) {
 				if created == nil {
 					t.Fatalf("%s has no last event after its creation", issue.Key)
 				}
-				requireIssueStateAnswer(t, apitest.DispatchRequest(t, handler, http.MethodPut, apitest.IssueStatePath(issue.Key),
-					map[string]any{"state": "done", "reason": "The work is complete."}, "alice"), issue.Key, "done")
+				stated := apitest.DispatchRequest(t, handler, http.MethodPut, apitest.IssueStatePath(issue.Key),
+					map[string]any{"state": "done", "reason": "The work is complete."}, "alice")
+				requireIssueStateAnswer(t, stated, issue.Key, "done")
+				testserver.NewTourContract(t).Hold(t, testserver.TableRoute(t, "PUT /api/v2/issues/{key}/state"), stated)
 				var types []string
 				var newest int64
 				if err := database.Pool.QueryRow(ctx, `

@@ -315,6 +315,8 @@ var PriorityReadSelectForTest = priorityReadSelect
 
 var PrioritySummaryQueryForTest = prioritySummaryQuery
 
+type ProjectControllerRecordForTest = projectControllerRecord
+
 var ProjectListQueryForTest = projectListQuery
 
 type PutNewIssueSettingsInputForTest = putNewIssueSettingsInput

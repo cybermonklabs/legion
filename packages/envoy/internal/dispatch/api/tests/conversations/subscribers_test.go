@@ -1970,18 +1970,21 @@ func TestARemovalNeedsAProvenSessionOrAPerson(t *testing.T) {
 		}
 	}
 
+	contract, listRoute := testserver.NewTourContract(t), testserver.TableRoute(t, "GET /api/v2/agents/{session_id}/unsubscribe-requests")
+	reportRoute := testserver.TableRoute(t, "PUT /api/v2/agents/{session_id}/unsubscribe-requests/{event_id}/report")
 	for _, credential := range unproven {
 		t.Run("the open requests/"+credential.name, func(t *testing.T) {
 			place, requests := rig.places[0], "/api/v2/agents/"+session+"/unsubscribe-requests"
 			rig.Follow(session, place.topic)
 			rig.requireUnsubscribeTaken(t, "the press", place, session, rig.press(t, place, session))
-			open := func() unsubscribeRequestPage {
+			open := func() core.PageForTest[api.UnsubscribeRequestForTest] {
 				t.Helper()
 				read := bearer(credential.token, nil)(t, http.MethodGet, requests)
 				if read.Code != http.StatusOK {
 					t.Fatalf("read the open requests: status=%d body=%s, want 200", read.Code, read.Body.String())
 				}
-				return apitest.DecodeBody[unsubscribeRequestPage](t, read)
+				contract.Hold(t, listRoute, read)
+				return apitest.DecodeBody[core.PageForTest[api.UnsubscribeRequestForTest]](t, read)
 			}
 			before := open()
 			if len(before.Items) == 0 {
@@ -1991,6 +1994,7 @@ func TestARemovalNeedsAProvenSessionOrAPerson(t *testing.T) {
 			if reported.Code != http.StatusNoContent {
 				t.Fatalf("report a request: status=%d body=%s, want 204", reported.Code, reported.Body.String())
 			}
+			contract.Hold(t, reportRoute, reported)
 			if after := open(); after.Total != before.Total-1 {
 				t.Fatalf("%d requests are open after one report of %d", after.Total, before.Total)
 			}
@@ -2450,46 +2454,47 @@ func TestSubscribersListMarksOnlySessionsWithOpenUnsubscribeRequest(t *testing.T
 		}, time.Time{})
 	}
 
-	checkRows := func(t *testing.T, what string, rows []map[string]any) {
+	checkRows := func(t *testing.T, what string, rows []core.SubscriberForTest, members []map[string]json.RawMessage) {
 		t.Helper()
-		bySession := map[string]map[string]any{}
-		for _, row := range rows {
-			bySession[row["session_id"].(string)] = row
+		requested, carried := map[string]bool{}, map[string]bool{}
+		for index, row := range rows {
+			requested[row.SessionID] = row.UnsubscribeRequested
+			_, carried[row.SessionID] = members[index]["unsubscribe_requested"]
 		}
-		if len(bySession) != 3 {
-			t.Fatalf("%s: got %d subscribers, want 3: %+v", what, len(bySession), rows)
+		if len(requested) != 3 {
+			t.Fatalf("%s: got %d subscribers, want 3: %+v", what, len(requested), rows)
 		}
-		if got, ok := bySession["open-session"]["unsubscribe_requested"]; !ok || got != true {
-			t.Errorf("%s: open-session unsubscribe_requested = %v (present=%t), want true", what, got, ok)
+		if !requested["open-session"] {
+			t.Errorf("%s: open-session unsubscribe_requested = false (present=%t), want true", what, carried["open-session"])
 		}
 		for _, sessionID := range []string{"reported-session", "plain-session"} {
-			if got, ok := bySession[sessionID]["unsubscribe_requested"]; ok {
-				t.Errorf("%s: %s unexpectedly carries unsubscribe_requested=%v", what, sessionID, got)
+			if carried[sessionID] {
+				t.Errorf("%s: %s unexpectedly carries unsubscribe_requested=%t", what, sessionID, requested[sessionID])
 			}
 		}
 	}
+	contract := testserver.NewTourContract(t)
 
 	for _, target := range []struct {
-		what, path string
-		v2         bool
+		what, path, v2Route string
 	}{
-		{"v1 issue subscribers", "/api/v1/issues/" + key + "/subscribers", false},
-		{"v2 issue subscribers", "/api/v2/issues/" + key + "/subscribers", true},
-		{"v1 document subscribers", "/api/v1/artifacts/" + document.ID + "/subscribers", false},
-		{"v2 document subscribers", "/api/v2/artifacts/" + document.ID + "/subscribers", true},
+		{"v1 issue subscribers", "/api/v1/issues/" + key + "/subscribers", ""},
+		{"v2 issue subscribers", "/api/v2/issues/" + key + "/subscribers", "GET /api/v2/issues/{key}/subscribers"},
+		{"v1 document subscribers", "/api/v1/artifacts/" + document.ID + "/subscribers", ""},
+		{"v2 document subscribers", "/api/v2/artifacts/" + document.ID + "/subscribers", "GET /api/v2/artifacts/{id}/subscribers"},
 	} {
 		t.Run(target.what, func(t *testing.T) {
 			resp := apitest.DispatchRequest(t, handler, http.MethodGet, target.path, nil, "alice")
 			if resp.Code != http.StatusOK {
 				t.Fatalf("%s: status=%d body=%s", target.what, resp.Code, resp.Body.String())
 			}
-			if target.v2 {
-				page := apitest.DecodeBody[struct {
-					Items []map[string]any `json:"items"`
-				}](t, resp)
-				checkRows(t, target.what, page.Items)
+			if target.v2Route != "" {
+				contract.Hold(t, testserver.TableRoute(t, target.v2Route), resp)
+				checkRows(t, target.what, apitest.DecodeBody[core.PageForTest[core.SubscriberForTest]](t, resp).Items,
+					apitest.DecodeBody[core.PageForTest[map[string]json.RawMessage]](t, resp).Items)
 			} else {
-				checkRows(t, target.what, apitest.DecodeBody[[]map[string]any](t, resp))
+				checkRows(t, target.what, apitest.DecodeBody[[]core.SubscriberForTest](t, resp),
+					apitest.DecodeBody[[]map[string]json.RawMessage](t, resp))
 			}
 		})
 	}

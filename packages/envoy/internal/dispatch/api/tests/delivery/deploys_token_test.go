@@ -217,6 +217,7 @@ func TestDeployJudgeSharesRecorderGrantWithTheMountedWrite(t *testing.T) {
 	if route == nil {
 		t.Fatal("POST /api/v2/deploys is not mounted")
 	}
+	contract, checksRoute := testserver.NewTourContract(t), testserver.TableRoute(t, "POST /api/v2/me/capability-checks")
 	countRows := func() int {
 		t.Helper()
 		var count int
@@ -275,15 +276,19 @@ func TestDeployJudgeSharesRecorderGrantWithTheMountedWrite(t *testing.T) {
 				body[key] = value
 			}
 			beforeRows, beforeGitHub := countRows(), len(github.Requests())
-			var mounted *apitest.CapabilityStepForTest
+			var mounted *core.CapabilityStepAnswerForTest
 			if each.mountedAdvice {
 				response := rig.Serve(presenter.Presenting(t, http.MethodPost, apitest.CapabilityChecksPath, token,
 					api.CapabilityCheckRequestForTest{Command: "dispatch_deploy", Policy: body}))
 				if response.Code != http.StatusOK {
 					t.Fatalf("mounted capability advice = %d %s, want 200", response.Code, response.Body)
 				}
-				answer := apitest.DecodeBody[apitest.CapabilityAnswerForTest](t, response)
-				step := apitest.OneStep(t, each.name, answer)
+				contract.Hold(t, checksRoute, response)
+				answer := apitest.DecodeBody[api.CapabilityCheckAnswerForTest](t, response)
+				if len(answer.Steps) != 1 {
+					t.Fatalf("%s: %d steps, want one: %+v", each.name, len(answer.Steps), answer)
+				}
+				step := answer.Steps[0]
 				wantDecision := "denied"
 				if each.status == http.StatusCreated {
 					wantDecision = "at-call"
@@ -325,7 +330,7 @@ func TestDeployJudgeSharesRecorderGrantWithTheMountedWrite(t *testing.T) {
 				}
 				return judged
 			}()
-			if mounted != nil && (mounted.Verdict != advice.Verdict || mounted.Reason != string(advice.Reason) ||
+			if mounted != nil && (mounted.Verdict != advice.Verdict || mounted.Reason != advice.Reason ||
 				mounted.Code != advice.Code || mounted.Message != advice.Message) {
 				t.Errorf("mounted advice %+v differs from the shared-predicate judgment %+v", *mounted, advice)
 			}
@@ -344,12 +349,15 @@ func TestDeployJudgeSharesRecorderGrantWithTheMountedWrite(t *testing.T) {
 			if response.Code != each.status {
 				t.Fatalf("mounted deploy write = %d %s, want %d", response.Code, response.Body, each.status)
 			}
+			if each.status != http.StatusForbidden {
+				contract.Hold(t, *route, response)
+			}
 			if each.status != http.StatusCreated {
-				if refusal := apitest.GateRefusalOf(response); refusal.Code != each.code || refusal.Error != each.message {
+				refusal := apitest.DecodeBody[core.ErrorBody](t, response)
+				if refusal.Code != each.code || refusal.Error != each.message {
 					t.Errorf("mounted deploy refusal = %+v, want %s %q", refusal, each.code, each.message)
 				}
 				if mounted != nil {
-					refusal := apitest.GateRefusalOf(response)
 					if mounted.Code != refusal.Code || mounted.Message != refusal.Error || mounted.Message == *api.ServerDeploysRefusalForTest(rig.Served) {
 						t.Errorf("mounted advice %+v, twin write %s; want the distinct recorder refusal", *mounted, response.Body)
 					}

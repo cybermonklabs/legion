@@ -242,6 +242,8 @@ var TakeSuccessorValuesForTest = takeSuccessorValues
 
 var UndecidedIDRoutesForTest = undecidedIDRoutes
 
+type UserStateForTest = userState
+
 var V2DecoderDecodeBodyForTest = (*v2Decoder).decodeBody
 
 const WorkflowRecordTypesSQLForTest = workflowRecordTypesSQL

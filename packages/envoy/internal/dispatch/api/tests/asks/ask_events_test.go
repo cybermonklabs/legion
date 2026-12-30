@@ -11,7 +11,10 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -27,10 +30,7 @@ func TestIssueAskEventsExposeOpenedEventID(t *testing.T) {
 	if created.Code != http.StatusCreated {
 		t.Fatalf("create ask: status=%d body=%s", created.Code, created.Body.String())
 	}
-	ask := apitest.DecodeBody[struct {
-		ID            string `json:"id"`
-		OpenedEventID int64  `json:"opened_event_id"`
-	}](t, created)
+	ask := apitest.DecodeBody[displaymodel.AskMentionResponse](t, created)
 	answered := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+ask.ID+"/answer", map[string]any{
 		"selected": []string{"Ship"},
 	}, "alice")
@@ -42,13 +42,7 @@ func TestIssueAskEventsExposeOpenedEventID(t *testing.T) {
 	if events.Code != http.StatusOK {
 		t.Fatalf("list events: status=%d body=%s", events.Code, events.Body.String())
 	}
-	rows := apitest.DecodeBody[[]struct {
-		ID      int64 `json:"id"`
-		Payload struct {
-			OpenedEventID int64 `json:"opened_event_id"`
-		} `json:"payload"`
-		Type string `json:"type"`
-	}](t, events)
+	rows := apitest.DecodeBody[[]core.ScopedEvent](t, events)
 
 	var openedEventID int64
 	for _, row := range rows {
@@ -74,13 +68,22 @@ func TestIssueAskEventsExposeOpenedEventID(t *testing.T) {
 	if persisted.OpenedEventID != openedEventID {
 		t.Fatalf("persisted ask.opened opened_event_id=%d, want %d", persisted.OpenedEventID, openedEventID)
 	}
-	if ask.OpenedEventID != openedEventID {
-		t.Fatalf("created ask opened_event_id=%d, want %d", ask.OpenedEventID, openedEventID)
+	if ask.OpenedEventID == nil || *ask.OpenedEventID != openedEventID {
+		t.Fatalf("created ask %s, want opened_event_id %d", created.Body.String(), openedEventID)
 	}
 	for _, row := range rows {
 		if row.Type == "ask.opened" || row.Type == "ask.answered" {
-			if row.Payload.OpenedEventID != openedEventID {
-				t.Fatalf("%s opened_event_id=%d, want %d", row.Type, row.Payload.OpenedEventID, openedEventID)
+			served, err := json.Marshal(row.Payload)
+			if err != nil {
+				t.Fatalf("encode the served %s payload: %v", row.Type, err)
+			}
+			payload, err := model.DecodeEventPayload(row.Type, served)
+			if err != nil {
+				t.Fatalf("decode the served %s payload %s: %v", row.Type, served, err)
+			}
+			carried, _ := model.AskOf(model.Event{Type: row.Type, Payload: payload})
+			if carried.OpenedEventID == nil || *carried.OpenedEventID != openedEventID {
+				t.Fatalf("%s carries %s, want opened_event_id %d", row.Type, served, openedEventID)
 			}
 		}
 	}
