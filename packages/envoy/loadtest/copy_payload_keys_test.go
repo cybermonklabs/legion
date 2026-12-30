@@ -124,6 +124,7 @@ const payloadSQLFunction = "the name of a SQL function that writes, a key of the
 var copyPayloadKeysNotEventIDs = map[string]string{
 	"AccountedSeq":                "a native context's retention watermark, a sequence of its mailbox stream (listenerwire/native)",
 	"AckFloorStreamSeq":           "the stream sequence below which a NATS consumer has every delivered message acknowledged (internal/bus/ci_pull.go)",
+	"AnswerEvent":                 "the id of the answer's event that a person's mark names (asks.Agreement), written to the column answer_agreements.answer_event_id, which the copy maps by its own rule (copyRules); no payload and no stored JSON holds the mark",
 	"CommentEvents":               "a count of the unpublished events of new comments that owe a mention its delivery (graphcensus/owed_copies.go)",
 	"ConsumerSeq":                 "a NATS consumer's own delivery sequence (internal/bus/ci_pull.go)",
 	"DeliveredStreamSeq":          "the stream sequence of the last message a NATS consumer delivered (internal/bus/ci_pull.go)",
