@@ -554,7 +554,7 @@ func TestARoleSendWhoseHolderRegistersAgainDuringTheQuestionIsUndecided(t *testi
 			requireStatus(t, rig.claimAs(t, token, privOwner, role), http.StatusOK, "the holder's claim")
 			awaitReceivingReports(t, rig)
 			publish := dispatchRolePublish(role)
-			publish.ConnectedOnly = row.connectedOnly
+			publish.Payload, publish.ConnectedOnly = new(`{}`), row.connectedOnly
 			request := httptest.NewRequest(http.MethodPost, "/v1/messages/publish", bytes.NewReader(mustJSON(t, publish)))
 			request.Header.Set("Content-Type", "application/json")
 			answer := httptest.NewRecorder()
