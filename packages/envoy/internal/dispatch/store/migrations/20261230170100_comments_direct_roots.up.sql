@@ -12,8 +12,8 @@
 -- It goes out one release before the reads it serves. On a database whose comments are larger than
 -- the run builds in place, the run records the build as owed, and the background job of a process
 -- whose roles include `worker` builds it once the process serves (store/background-index-builds.md).
--- So the index stands when a release that reads it starts. Until then no read depends on it, and no
--- migration may rely on it.
+-- So the index stands when a release that reads it starts, once that job has built it. Until then no
+-- read depends on it, and no migration may rely on it.
 --
 -- It is built `concurrently`, outside the runner's transaction, because comments is written by
 -- every comment: a concurrent build takes SHARE UPDATE EXCLUSIVE, which no ordinary read or write

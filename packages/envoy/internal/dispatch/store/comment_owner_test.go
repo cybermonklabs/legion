@@ -1,11 +1,9 @@
 package store
 
 import (
-	"errors"
 	"testing"
 
 	"github.com/jackc/pgerrcode"
-	"github.com/jackc/pgx/v5/pgconn"
 )
 
 func TestACommentBelongsToExactlyOneIssueDocumentOrSession(t *testing.T) {
@@ -24,6 +22,7 @@ func TestACommentBelongsToExactlyOneIssueDocumentOrSession(t *testing.T) {
 		{name: "an issue and a document", issue: `'CORE-1'`, document: document, session: "null", refused: true},
 		{name: "an issue and a session", issue: `'CORE-1'`, document: "null", session: `'ses_direct'`, refused: true},
 		{name: "a document and a session", issue: "null", document: document, session: `'ses_direct'`, refused: true},
+		{name: "all three", issue: `'CORE-1'`, document: document, session: `'ses_direct'`, refused: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			_, err := database.Pool.Exec(t.Context(), `insert into comments (issue_key, artifact_id, direct_session_id, author, body)
@@ -34,8 +33,7 @@ func TestACommentBelongsToExactlyOneIssueDocumentOrSession(t *testing.T) {
 				}
 				return
 			}
-			var refused *pgconn.PgError
-			if !errors.As(err, &refused) || refused.Code != pgerrcode.CheckViolation || refused.ConstraintName != "comments_one_owner_or_session" {
+			if state := ReadSQLState(err); !state.Is(pgerrcode.CheckViolation) || state.PgError().ConstraintName != "comments_one_owner_or_session" {
 				t.Fatalf("store the comment: %v, want a refusal by comments_one_owner_or_session", err)
 			}
 		})
