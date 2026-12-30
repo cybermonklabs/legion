@@ -75,29 +75,29 @@ type Marks struct {
 
 // Declaration adds help and contract details to the flags and path already registered on a Cobra command.
 type Declaration struct {
-	Kind            Kind
-	Source          string
-	Description     string
-	Arguments       []Argument
-	Flags           map[string]FlagDetails
-	Input           string
-	Output          string
-	Fields          []string
-	Errors          string
-	ExitCodes       []Exit
-	Authority       string
-	Examples        []Example
-	Marks           Marks
-	OutputSchema    map[string]any
-	Operation       string
-	Steps           []WriteStep
-	Checks          []ClientCheck
+	Kind         Kind
+	Source       string
+	Description  string
+	Arguments    []Argument
+	Flags        map[string]FlagDetails
+	Input        string
+	Output       string
+	Fields       []string
+	Errors       string
+	ExitCodes    []Exit
+	Authority    string
+	Examples     []Example
+	Marks        Marks
+	OutputSchema map[string]any
+	Operation    string
+	Steps        []WriteStep
+	Checks       []ClientCheck
 }
 
 // WriteStep declares one operation in a compound command.
 type WriteStep struct {
-	Name         string `json:"name"`
-	Condition    string `json:"condition,omitempty"`
+	Name          string `json:"name"`
+	Condition     string `json:"condition,omitempty"`
 	BuiltFromRead bool   `json:"built_from_read"`
 }
 

@@ -176,7 +176,7 @@ func flagOf(flag *pflag.Flag, detail FlagDetails) flagContract {
 	return flagContract{
 		Name: flag.Name, Shorthand: flag.Shorthand, Type: flag.Value.Type(), Default: flag.DefValue,
 		Required: slices.Contains(flag.Annotations[cobra.BashCompOneRequiredFlag], "true"),
-		Help: flag.Usage, Values: detail.Values, FileForm: detail.FileForm,
+		Help:     flag.Usage, Values: detail.Values, FileForm: detail.FileForm,
 	}
 }
 
