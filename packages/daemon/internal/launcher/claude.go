@@ -161,6 +161,7 @@ type claudeKeeper struct {
 type keptConversation struct {
 	session               string
 	conn                  *ompsessions.Conn
+	reopened              int
 	transcript, sources   *keptFile
 	record, hostRecords   *keptFile
 	fence                 *ompsessions.KeeperFence
@@ -261,8 +262,8 @@ func (k *claudeKeeper) keep(session string) {
 }
 
 func (k *claudeKeeper) current() keptConversation {
-	return keptConversation{session: k.session, conn: k.conn, transcript: k.transcript, sources: k.sources, record: k.record,
-		hostRecords: k.hostRecords, fence: k.fence, unfenced: k.unfenced, claimed: k.claimed, locals: k.locals,
+	return keptConversation{session: k.session, conn: k.conn, reopened: k.reopened, transcript: k.transcript, sources: k.sources,
+		record: k.record, hostRecords: k.hostRecords, fence: k.fence, unfenced: k.unfenced, claimed: k.claimed, locals: k.locals,
 		sourcesPending: k.sourcesPending, appendRow: k.appendRow, replaceRow: k.replaceRow, rewrites: k.rewrites,
 		ordered: k.ordered, placeholder: k.placeholder}
 }
@@ -271,7 +272,8 @@ func (k *claudeKeeper) take(c keptConversation) {
 	k.session, k.transcript, k.sources, k.record, k.hostRecords = c.session, c.transcript, c.sources, c.record, c.hostRecords
 	k.fence, k.unfenced, k.claimed, k.locals = c.fence, c.unfenced, c.claimed, c.locals
 	k.sourcesPending, k.rewrites, k.ordered, k.placeholder = c.sourcesPending, c.rewrites, c.ordered, c.placeholder
-	if c.conn != k.conn {
+	k.reopened = k.conn.Reopened()
+	if c.conn != k.conn || c.reopened != k.reopened {
 		k.readAgain()
 	}
 	if c.fence != nil {
@@ -352,6 +354,9 @@ func (k *claudeKeeper) turnTo(ctx context.Context, session string) error {
 		if f.list {
 			f.tail, f.mtime = row.Content, row.Written
 			f.seen, _ = ompsessions.KeeperSourceLines(row.Content)
+			if err := k.fillList(f, opening.Rows[k.transcript.path].Content); err != nil {
+				return err
+			}
 			continue
 		}
 		if !blank(row.Content) && string(bytes.TrimRight(row.Content, "\n")) != ompsessions.KeeperEmptyPhase {
