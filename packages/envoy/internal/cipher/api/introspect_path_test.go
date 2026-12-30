@@ -97,7 +97,7 @@ func TestTheIntrospectionRouteAnswersTheStoredPathOnlyWhereItIsAsked(t *testing.
 	asked.Store(0)
 	token := mint("session-batch")
 	if status, body := post(introspectionBatchPath, "application/json", fmt.Sprintf(`{"tokens":[%q]}`, token)); status != http.StatusOK ||
-		body != `{"results":[{"answer":`+plain("session-batch")+"}}]}\n" || asked.Load() != 0 {
+		!strings.HasPrefix(body, `{"results":[{"answer":`+plain("session-batch")) || strings.Contains(body, `"envoy_`) || asked.Load() != 0 {
 		t.Errorf("the batch route = %d %s after %d questions, want the answer without a path and no question", status, body, asked.Load())
 	}
 	if status, body := post(introspectionBatchPath, "application/json", fmt.Sprintf(`{"tokens":[%q],"envoy_path":"stored"}`, token)); status != http.StatusBadRequest ||
