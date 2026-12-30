@@ -67,7 +67,6 @@ export function scopeAtCursor(): { name: BarScopeName; id: string } | undefined 
       };
 }
 
-/** The reference of a block of the document on the page, "" where the page shows none. */
 export function blockReferenceOf(pathname: string, search: string, id: string): string {
   const asked = new URLSearchParams(search);
   if (id === "" || asked.get("v") !== null || asked.get("version") !== null) return "";
