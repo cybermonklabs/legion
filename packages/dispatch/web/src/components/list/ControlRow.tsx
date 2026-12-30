@@ -22,7 +22,7 @@ import type { ColumnsMenu, ColumnsMenuProps } from "../ColumnsMenu";
 import { CONTROL, type ControlSize, controlIn, controlSidePadding } from "../control-names";
 import { DisplayMenu, type DisplayMenuProps } from "../DisplayMenu";
 import { type FilterChip, filterChips } from "../filter-chips";
-import { ARM_ON_PRESS, landWhole, useFocusPlace } from "../focus-place";
+import { ARM_ON_PRESS, focusNoScroll, landWhole, useFocusPlace } from "../focus-place";
 import { MoreMenu } from "../MoreMenu";
 import { useNarrowBar } from "../narrow-bar";
 import { PanelPopover } from "../PanelPopover";
@@ -219,10 +219,9 @@ function keptInMore(action: BarActionProps): boolean {
   return action.more === true || action.checked !== undefined;
 }
 
-function forgetOnBlur(noted: RefObject<Element | null>, event: FocusEvent): void {
-  if (event.target !== noted.current) return;
-  if (event.relatedTarget === null && document.activeElement === event.target) return;
-  noted.current = null;
+function focusLeaves(noted: Element | undefined, event: FocusEvent): boolean {
+  if (event.target !== noted) return false;
+  return event.relatedTarget !== null || document.activeElement !== event.target;
 }
 
 const NO_ACTIONS: readonly BarActionProps[] = [];
@@ -322,10 +321,8 @@ export function ControlRow<TData = unknown>({
   const panelRef = useRef<HTMLDivElement>(null);
   const [layout, setLayout] = useState<LineLayout | null>(null);
   const [open, setOpen] = useState(false);
-  const focusedAction = useRef<Element | null>(null);
+  const focused = useRef<{ element: Element; from: "action" | "chips" } | null>(null);
   const focusedDisplay = useRef<Element | null>(null);
-  const focusedChip = useRef<Element | null>(null);
-  const focusedChipKey = useRef<string | undefined>(undefined);
   const layoutBefore = useRef(layout);
 
   const [narrowBar, narrowedByReader, byReader] = useNarrowBar(rowRef);
@@ -418,26 +415,21 @@ export function ControlRow<TData = unknown>({
   });
   const wasNarrow = useRef(narrowBar);
   useLayoutEffect(() => {
-    const folded = causedByReader();
+    const refitted = causedByReader();
     layoutBefore.current = layout;
-    const held = focusedChip.current;
-    if (held === null || held.isConnected) return;
-    focusedChip.current = null;
-    const narrowed = narrowBar && !wasNarrow.current;
-    const byTheReader = narrowed ? narrowedByReader.current : folded;
-    const stillOn = chips?.some(({ key, label }) => (key ?? label) === focusedChipKey.current);
-    if (byTheReader && stillOn && focusOnDocument()) (moreRef.current ?? triggerNow())?.focus();
-  });
-  useLayoutEffect(() => {
     const narrowed = narrowBar && !wasNarrow.current;
     wasNarrow.current = narrowBar;
-    const held = focusedAction.current;
-    if (held === null || held.isConnected) return;
-    focusedAction.current = null;
-    if (!narrowed || !narrowedByReader.current || !focusOnDocument() || rowRef.current === null) {
-      return;
-    }
-    controlIn(rowRef.current, CONTROL.moreMenu)?.focus();
+    const held = focused.current;
+    if (held === null || held.element.isConnected) return;
+    focused.current = null;
+    const ofChips = held.from === "chips";
+    const byTheReader = narrowed ? narrowedByReader.current : ofChips && refitted;
+    if (!byTheReader || !focusOnDocument() || rowRef.current === null) return;
+    const lastChip = boxRef.current?.firstElementChild?.lastElementChild ?? null;
+    const next = ofChips
+      ? (moreRef.current ?? (lastChip === null ? triggerNow() : focusableOf(lastChip)))
+      : controlIn(rowRef.current, CONTROL.moreMenu);
+    if (next !== null) focusNoScroll(next);
   });
   const displayWasInMore = useRef(displayInMore);
   useLayoutEffect(() => {
@@ -449,9 +441,10 @@ export function ControlRow<TData = unknown>({
     const menu = displayNow.current;
     if (!moved || menu === undefined || !menu.open) return;
     menu.onOpenChange(false);
-    if (taken && narrowedByReader.current && focusOnDocument() && rowRef.current !== null) {
-      controlIn(rowRef.current, CONTROL.moreMenu)?.focus();
-    }
+    if (!taken || !narrowedByReader.current || !focusOnDocument() || rowRef.current === null)
+      return;
+    const more = controlIn(rowRef.current, CONTROL.moreMenu);
+    if (more !== null) focusNoScroll(more);
   });
   const noteFocus = useFocusPlace((element) => {
     const slot = element.closest("[data-row-slot]");
@@ -462,18 +455,15 @@ export function ControlRow<TData = unknown>({
   }, triggerNow);
   const onFocus = (event: FocusEvent<HTMLDivElement>) => {
     noteFocus(event);
-    const target = event.target;
-    focusedAction.current =
-      target instanceof Element && target.closest("[data-bar-actions]") !== null ? target : null;
-    const strip = boxRef.current?.firstElementChild ?? null;
-    const place = strip === null ? null : chipHolding(strip, target);
-    focusedChip.current = place === null ? null : target;
-    focusedChipKey.current = place === null ? undefined : keys[place.index];
+    const element = event.target;
+    if (boxRef.current?.contains(element) === true) focused.current = { element, from: "chips" };
+    else if (element.closest("[data-bar-actions]") !== null) {
+      focused.current = { element, from: "action" };
+    } else focused.current = null;
   };
   const onBlur = (event: FocusEvent<HTMLDivElement>) => {
-    forgetOnBlur(focusedAction, event);
-    forgetOnBlur(focusedDisplay, event);
-    forgetOnBlur(focusedChip, event);
+    if (focusLeaves(focused.current?.element, event)) focused.current = null;
+    if (focusLeaves(focusedDisplay.current ?? undefined, event)) focusedDisplay.current = null;
   };
 
   const chipsBox = (

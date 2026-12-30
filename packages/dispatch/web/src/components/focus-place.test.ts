@@ -9,7 +9,7 @@ import { createPortal } from "react-dom";
 import { disarm } from "../__tests__/armed-press";
 import { realClock, tick } from "../__tests__/fake-clock";
 import { frameAndTasks, nextFrame } from "../__tests__/frames";
-import { COMPOSING, KEY_CODE_229 } from "../__tests__/input-method-keys";
+import { COMPOSING, KEY_CODE_229, pressAsInputMethod } from "../__tests__/input-method-keys";
 import { type WatchedScroll, watchScrolls } from "../__tests__/scroll-box";
 import { NETWORK_ERROR_MESSAGE, REQUEST_DEADLINE_MS } from "../api/client";
 import { useReadBound } from "../api/read-bound";
@@ -1078,20 +1078,20 @@ test("a repeat of a key that went down on another control stays cancelled after 
   });
 });
 
-test("a repeated Enter that an input method takes passes where the focus lands, and a plain repeat stays cancelled", async () => {
-  await inMain(["Filter"], async (main) => {
-    const heard: string[] = [];
-    const box = main.appendChild(document.createElement("textarea"));
-    box.addEventListener("keydown", (event) =>
-      heard.push(`composing ${event.isComposing}, code ${event.keyCode}`)
-    );
-    keyOn(buttonNamed("Filter"), "Enter");
-    box.focus();
-    for (const init of [{ isComposing: true }, { keyCode: 229 }, {}]) {
-      keyOn(box, "Enter", { repeat: true, ...init });
-    }
-    expect(heard).toEqual(["composing true, code 0", "composing false, code 229"]);
-  });
+test("a repeated Enter or Space that an input method takes passes where the focus lands, and a plain repeat stays cancelled", async () => {
+  for (const key of ["Enter", " "]) {
+    await inMain(["Filter"], async (main) => {
+      const box = main.appendChild(document.createElement("textarea"));
+      keyOn(buttonNamed("Filter"), key);
+      box.focus();
+      expect({ key, ...pressAsInputMethod(box, key, { held: { repeat: true } }) }).toEqual({
+        composing: true,
+        key,
+        plain: false,
+        safari: true,
+      });
+    });
+  }
 });
 
 test("a repeat of a key that the page never saw go down is cancelled where it arrives, unless an input method takes it, until a fresh press there", async () => {
