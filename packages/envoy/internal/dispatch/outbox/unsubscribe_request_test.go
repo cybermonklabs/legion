@@ -135,7 +135,7 @@ func TestAnUnsubscribeRequestGoesOutAsTheRemovalToItsSessionWhoeverMadeIt(t *tes
 				return
 			}
 
-			chosen, err := SelectWriteDestinations(t.Context(), rig.deps(), []int64{event.ID})
+			chosen, err := SelectWriteDestinations(t.Context(), t.Context, rig.deps(), []int64{event.ID})
 			if err != nil || len(chosen) != 1 {
 				t.Fatalf("select the write's destinations: %+v (%v)", chosen, err)
 			}
