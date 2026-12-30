@@ -6,6 +6,7 @@ load("//packages/envoy/internal/dispatch/api/tests:parts.bzl", "API_DATA", "skip
 go_test(
     name = "conversations_test",
     size = "medium",  # keep
+    # keep
     srcs = [
         "acting_agent_test.go",
         "agent_activity_test.go",
@@ -160,6 +161,7 @@ go_test(
     ) + API_DATA + ["//packages/contracts:fixtures/agent-stream-stop.json"],  # keep
     deadline = 300,  # keep
     env = {"GIT_CONFIG_NOSYSTEM": "1"},  # keep
+    glob_test_srcs = True,
     race = "on",  # keep
     services = ["postgres_dispatch"],  # keep
     shards = 2,  # keep

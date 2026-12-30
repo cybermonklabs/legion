@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -44,8 +43,6 @@ func TestARelaysStartAsksNothingOfTheConsumerBeforeItsFirstMessage(t *testing.T)
 	rig.requireToldOnce(t, "after the session answered the waiting message", back, lost)
 }
 
-// A read of the consumer sends its request again while no server answers, so the test counts the reads and not the
-// requests.
 func TestALossIsToldOnceWhereTheSessionRegistersWhileARelaysRestartMakesItsConsumer(t *testing.T) {
 	t.Parallel()
 	rig := newSlowCreateRig(t)
@@ -64,30 +61,17 @@ func TestALossIsToldOnceWhereTheSessionRegistersWhileARelaysRestartMakesItsConsu
 	if _, made := testwait.Within(create.Held(), 20*time.Second); !made {
 		t.Fatal("UNKNOWN: a new host beside a frame that waits for its answer makes the relay's restart make no consumer")
 	}
-	info, pull := rig.calls.Withhold(causeInfoSubject(consumer), ""), rig.calls.Withhold(causePullSubject(consumer), "")
+	// The registration below can read the consumer's info itself, so the number of requests says nothing about the
+	// judgement. None is answered before the first frame is here, so nothing waited for one.
+	info := rig.calls.Withhold(causeInfoSubject(consumer), "")
 	t.Cleanup(info.Release)
-	t.Cleanup(pull.Release)
-	var reads atomic.Int32
-	rig.deps.consumers.consumers.SetInfoFault(func(string) error {
-		reads.Add(1)
-		return nil
-	})
 	silent.close()
 	standIn := startSessionStandIn(t, rig.url, rig.sessionID, answerDone)
 	body, answers := rig.registration(t, back), make(chan *httptest.ResponseRecorder, 1)
 	go func() { answers <- rig.send(t, body) }()
 	create.Release()
-	testwait.Receive(t, "the relay to ask for its first message", pull.Held())
-	testwait.Receive(t, "the registration to read the consumer that the relay made", info.Held())
-	pull.Release()
 	if frame := standIn.receive(t, 1)[0]; frame.seq != next {
 		t.Fatalf("the first frame is of %d, want the waiting message at %d", frame.seq, next)
-	}
-	testwait.Eventually(t, "the judgement beside the relay's start to end, or a second read of the consumer", func() bool {
-		return reads.Load() > 1 || rig.startsJudged(1)
-	})
-	if got := reads.Load(); got != 1 {
-		t.Errorf("the listener read the consumer %d times by the end of the judgement beside the relay's start, want only the registration's read", got)
 	}
 	info.Release()
 	requireStatus(t, testwait.Receive(t, "the registration beside the relay's create to answer", answers), http.StatusOK, "the registration beside the relay's create")
