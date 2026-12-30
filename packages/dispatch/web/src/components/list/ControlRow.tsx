@@ -478,7 +478,7 @@ export function ControlRow<TData = unknown>({
           ? "min-w-0 shrink-0"
           : searchGivesWay
             ? "min-w-0 flex-auto [flex-shrink:0.001]"
-            : all.length > 0
+            : all.length > 0 && search !== undefined
               ? CHIPS_ROOM
               : "min-w-0 flex-1"
       }`}
