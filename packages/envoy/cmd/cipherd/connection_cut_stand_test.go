@@ -529,7 +529,7 @@ func (s *cutStand) end(t *testing.T, body map[string]any) (at time.Time, number 
 // live and the hub alone keeps them out.
 func (s *cutStand) endAtTheHubAlone(t *testing.T, record string, body map[string]any) (at time.Time, number int64) {
 	t.Helper()
-	refuseEnds(t, s.db, "service_ends", record)
+	refusal := refuseEnds(t, s.db, "service_ends", record)
 	body["reason"] = "example"
 	text, err := json.Marshal(body)
 	if err != nil {
@@ -538,6 +538,9 @@ func (s *cutStand) endAtTheHubAlone(t *testing.T, record string, body map[string
 	status, answer := newPlainBroker(s.brokers[0].Addr).callAs(t, http.MethodPost, "/v1/nats/ends", s.operatorToken(t), "application/json", string(text))
 	if status != http.StatusServiceUnavailable || answer["error"] != brokerNotConfirmed {
 		t.Fatalf("the end of %s with the broker's half refused = %d %v, want 503 %q", record, status, answer, brokerNotConfirmed)
+	}
+	if _, err := s.db.Exec(testwait.Context(t), `drop trigger `+refusal+` on service_ends`); err != nil {
+		t.Fatal(err)
 	}
 	return valueOf[time.Time](t, s, `select ended_at from nats_ended where record = $1`, record),
 		valueOf[int64](t, s, `select max(number) from nats_cuts where record = $1`, record)
