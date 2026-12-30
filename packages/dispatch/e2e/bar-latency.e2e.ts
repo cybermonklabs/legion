@@ -188,8 +188,8 @@ test("delaying the card stream by six seconds breaks the first-word assertion", 
   browser,
 }, info) => {
   test.skip(
-    process.env.DISPATCH_E2E_MODELS !== "fake",
-    "control holds delivery from the stand-in stack"
+    process.env.DISPATCH_E2E_MODELS !== "fake" || process.env.DISPATCH_E2E_DECISIONS !== "fake",
+    "control holds delivery from the stand-in stack, whose bar asks only with a decision model: DISPATCH_E2E_MODELS=fake DISPATCH_E2E_DECISIONS=fake"
   );
   await setModelRules([
     {

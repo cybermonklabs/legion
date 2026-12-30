@@ -44,6 +44,15 @@ DISPATCH_E2E_MODELS=real DISPATCH_E2E_DECISIONS=real \
 
 Each of the two timings has a control row before it, which holds every read of the run's event stream (`delayWordReads` of `e2e/model-aid-latency-lib.ts`) and expects the bar to fail.
 
+The card's rows (check c33) run with `DISPATCH_E2E_MODELS=real` as well. Their control row holds the card's stream for six seconds with the stand-in models, and the bar asks nothing without a decision model, so that row runs with both stand-ins:
+
+```bash
+cd packages/dispatch
+DISPATCH_E2E_MODELS=fake DISPATCH_E2E_DECISIONS=fake \
+  bunx playwright test --config e2e/playwright.config.ts --project=chromium --workers=1 \
+  e2e/bar-latency.e2e.ts -g "six seconds"
+```
+
 `//packages/dispatch:e2e_going_plan_card` runs the plan card's first turn so in CI, `//packages/dispatch:e2e_going_plan_turns` runs its later turns, `//packages/dispatch:e2e_going_plan_kept` its kept plans, `//packages/dispatch:e2e_going_plan_follow` the follow-up under a long result, and `//packages/dispatch:e2e_going_plan_stop` the stop while the changes land.
 
 `e2e/going-plan-wait.e2e.ts`, `e2e/going-plan-choices.e2e.ts`, `e2e/going-plan-carry.e2e.ts` and `e2e/going-plan-reopen.e2e.ts` hold the later turns a reader of the card asked for: the wait before Approve beginning again for a corrected plan, a correction that proposes another value for an unticked change, an untick through a second correction and through a stop and its Continue, and a follow-up typed on an earlier result the person reopened. Their targets are `e2e_going_plan_wait`, `e2e_going_plan_choices`, `e2e_going_plan_carry` and `e2e_going_plan_reopen`.
