@@ -23,7 +23,7 @@ func RaiseRoleEpoch(ctx context.Context, tx pgx.Tx, role string, epoch uint64) e
 	}
 	var highest int64
 	if err := tx.QueryRow(ctx, `insert into role_epochs (role, epoch) values ($1, $2)
-		on conflict (role) do update set epoch = greatest(role_epochs.epoch, excluded.epoch)
+		on conflict (role) do update set epoch = excluded.epoch
 		returning epoch`, role, int64(epoch)).Scan(&highest); err != nil {
 		return fmt.Errorf("raise the epoch of role %s to %d: %w", role, epoch, err)
 	}
