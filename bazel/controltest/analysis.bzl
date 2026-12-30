@@ -1,6 +1,6 @@
-"""The control runner refuses invocations that would not exercise the intended fault, and a build
-tag of this repository makes no second build of a third-party package. The dependency fixture is a
-third-party package by its import path."""
+"""The control runner refuses invocations that would not exercise the intended fault, a build tag of
+this repository makes no second build of a third-party package, and a control builds again only the
+packages that it can reach. The dependency fixture is a third-party package by its import path."""
 
 load("@bazel_skylib//lib:unittest.bzl", "analysistest", "asserts", "unittest")
 load("@rules_go//go:def.bzl", "GoArchive")
@@ -42,6 +42,62 @@ def _third_party_builds_impl(ctx):
 third_party_builds_test = unittest.make(
     _third_party_builds_impl,
     attrs = {build: attr.label(mandatory = True, providers = [GoArchive]) for build in _BUILDS},
+)
+
+_COMMAND = "//bazel/controltest/fixture/cmd/answer:answer_lib"
+
+# Each control's library and patch, and the packages of _COMMAND that it builds again. No archive is
+# built here, so a patch need not apply to its library.
+_CONTROLS = {
+    "command": (_COMMAND, "change-answer.patch", ["answer_lib"]),
+    "same_command": (_COMMAND, "noop.patch", ["answer_lib"]),
+    "imported_library": ("//bazel/controltest/fixture:fixture", "change-answer.patch", ["answer_lib", "fixture"]),
+    "test_source": ("//bazel/controltest/fixture:fixture_test", "change-test.patch", []),
+}
+
+def _controls_transition_impl(_settings, _attr):
+    return {
+        control: {
+            "//bazel/control:library": library,
+            "//bazel/control:patch": "//bazel/controltest:" + patch,
+        }
+        for control, (library, patch, _) in _CONTROLS.items()
+    }
+
+_controls_transition = transition(
+    implementation = _controls_transition_impl,
+    inputs = [],
+    outputs = ["//bazel/control:library", "//bazel/control:patch"],
+)
+
+def _archives(target):
+    return {data.name: data.file.path for data in target[GoArchive].transitive.to_list()}
+
+def _control_builds_impl(ctx):
+    env = unittest.begin(ctx)
+    without_control = _archives(ctx.attr.without_control)
+    controls = {control: _archives(target) for control, target in ctx.split_attr.controls.items()}
+    for control, (_, _, rebuilt) in _CONTROLS.items():
+        asserts.equals(
+            env,
+            rebuilt,
+            sorted([name for name, path in controls[control].items() if path != without_control[name]]),
+            "the packages that the %s control builds again" % control,
+        )
+    asserts.false(
+        env,
+        controls["command"]["answer_lib"] == controls["same_command"]["answer_lib"],
+        "two controls of one command share its archive",
+    )
+    return unittest.end(env)
+
+control_builds_test = unittest.make(
+    _control_builds_impl,
+    attrs = {
+        "without_control": attr.label(default = _COMMAND, providers = [GoArchive]),
+        "controls": attr.label(default = _COMMAND, providers = [GoArchive], cfg = _controls_transition),
+        "_allowlist_function_transition": attr.label(default = "@bazel_tools//tools/allowlists/function_transition_allowlist"),
+    },
 )
 
 def _archive_mode_impl(ctx):
