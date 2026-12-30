@@ -40,6 +40,8 @@ begin
   return new;
 end $$;
 
+revoke execute on function public.document_block_texts_clear_shortening() from public;
+
 create trigger document_block_texts_clear_shortening
   before update of kept_text on public.document_block_texts
   for each row
