@@ -2309,3 +2309,35 @@ test("a thread opened in the Threads tab draws its first line while its read is 
     await alice.close();
   }
 });
+
+for (const width of [1440, 1024, 390]) {
+  // SLOW(>=2s): one issue's threads seeded, then its comment thread opened in Threads.
+  test(`replies at the foot of Threads at ${width} px: a comment thread's replies stand at the pane's foot directly above its box, with the line between, and none in the item`, async ({
+    page,
+  }) => {
+    const seeded = await seed();
+    await page.setViewportSize({ height: 900, width });
+    await page.goto(threadsAt(seeded.key, seeded.comment));
+    const foot = pane(page).locator("[data-held-foot]").last();
+    const box = foot.getByRole("textbox").first();
+    await expect(box, "the box in the foot").toBeVisible();
+    await openFootConversation(pane(page));
+    const reply = /^Its own clock, one per mirror\./;
+    await expect(foot.getByText(reply), "the reply in the foot").toBeVisible();
+    await expect(
+      pane(page).getByTestId("inbox-pane-scroller").getByText(reply),
+      "no reply in the item"
+    ).toHaveCount(0);
+    const edges = async (part: Locator, what: string) => {
+      await expect(part, what).toBeVisible();
+      const drawn = await part.boundingBox();
+      if (drawn === null) throw new Error(`${what} is not drawn`);
+      return { bottom: drawn.y + drawn.height, top: drawn.y };
+    };
+    const replies = await edges(foot.locator("[data-foot-replies]"), "the replies");
+    const line = await edges(foot.locator("[data-foot-line]"), "the line");
+    const field = await edges(box, "the box");
+    expect(replies.bottom, "the replies over the line").toBeLessThanOrEqual(line.top + 1);
+    expect(line.bottom, "the line over the box").toBeLessThanOrEqual(field.top + 1);
+  });
+}
