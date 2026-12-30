@@ -73,7 +73,11 @@ func leaveNoPeopleRow(t *testing.T, rig testserver.CapabilityRig) {
 func leaveNoPrivateProject(t *testing.T, rig testserver.CapabilityRig) {
 	t.Helper()
 	for _, twin := range []*testserver.BrokerTokenRig{rig.Check, rig.Call} {
-		apitest.SeedExec(t, twin.Database, "leave no private project", `update projects set visibility = 'public'`)
+		apitest.SeedExec(t, twin.Database, "leave no private project", `
+			with opened as (update projects set visibility = 'public' where visibility = 'private' returning key)
+			insert into project_privacy_preparations (project_key, revision, state, asked_by, asked_at)
+			select key, 1 + coalesce((select max(held.revision) from project_privacy_preparations held where held.project_key = opened.key), 0), 'cancelled', $1, now()
+			from opened`, apitest.BrokerTestPerson)
 	}
 }
 
