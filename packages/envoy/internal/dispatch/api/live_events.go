@@ -97,10 +97,24 @@ func (s *server) feedEvents(ctx context.Context, stream liveStreamer, sub string
 		s.endEventsAfterFailure(ctx, stream, sub, since, eventsEnd{reason: "could not read the event log", err: err, through: &through, lag: replay.lag})
 		return
 	}
+	viewer, _ := socketContextViewer(readerCtx)
+	if replay.viewer != nil {
+		viewer = *replay.viewer
+	}
+	if since != nil && replay.complete {
+		lost, err := s.lostProjectBeforeResume(ctx, stream, viewer, *since)
+		if err != nil {
+			s.endEventsAfterFailure(ctx, stream, sub, since, eventsEnd{reason: "could not read whether the reader lost a project", err: err, lag: replay.lag})
+			return
+		}
+		replay.complete = !lost
+	}
 	if stream.SendWait(ctx, liveEventsStart(sub, replay.start, replay.complete)) != nil {
 		return
 	}
-	delivery := socketEventDelivery{server: s, stream: stream, sub: sub, start: replay.start, ctx: readerCtx, epoch: epoch, ended: subscription.ended}
+	delivery := socketEventDelivery{
+		server: s, stream: stream, sub: sub, start: replay.start, ctx: readerCtx, viewer: viewer, epoch: epoch, ended: subscription.ended,
+	}
 	if !delivery.sendPage(ctx, replay.start, replay.events, replay.scoped) {
 		return
 	}
@@ -111,7 +125,7 @@ func (s *server) feedEvents(ctx context.Context, stream liveStreamer, sub string
 		case <-ctx.Done():
 			return
 		case <-delivery.epoch:
-			if !delivery.refresh(ctx) {
+			if !delivery.refresh(ctx, after) {
 				return
 			}
 			continue
@@ -150,7 +164,7 @@ func (s *server) feedEvents(ctx context.Context, stream liveStreamer, sub string
 		default:
 		}
 		slog.Info("dispatch: the event relay dropped an events subscription that fell behind", "sub", sub, "after", after, "lag", replayLag{})
-		if !delivery.refresh(ctx) {
+		if !delivery.refresh(ctx, after) {
 			return
 		}
 		next, caughtUp, end := s.resumeEvents(delivery.ctx, subscription.ended, after)
@@ -160,6 +174,12 @@ func (s *server) feedEvents(ctx context.Context, stream liveStreamer, sub string
 		}
 		subscription.cancel()
 		subscription = next
+		if caughtUp.viewer != nil {
+			if err := delivery.follow(ctx, *caughtUp.viewer, after); err != nil {
+				delivery.endBehind(ctx, after, eventsEnd{reason: "could not read whether the reader lost a project", err: err})
+				return
+			}
+		}
 		if !delivery.sendPage(ctx, after, caughtUp.events, caughtUp.scoped) {
 			slog.Info("dispatch: an events subscription stopped before it queued its catch-up", "sub", sub, "after", after, "through", caughtUp.after, "lag", caughtUp.lag)
 			return
@@ -175,6 +195,7 @@ type socketEventDelivery struct {
 	sub    string
 	start  int64
 	ctx    context.Context
+	viewer model.Viewer
 	epoch  <-chan struct{}
 	ended  <-chan struct{}
 }
@@ -183,7 +204,7 @@ type socketEventDelivery struct {
 func (d *socketEventDelivery) sendPage(ctx context.Context, after int64, events []relayedEvent, scoped bool) bool {
 	readIn := d.epoch
 	for len(events) > 0 {
-		if !d.refresh(ctx) {
+		if !d.refresh(ctx, after) {
 			return false
 		}
 		epoch := d.epoch
@@ -191,8 +212,8 @@ func (d *socketEventDelivery) sendPage(ctx context.Context, after int64, events 
 		visible := page
 		if !scoped || epoch != readIn {
 			var err error
-			if visible, err = d.visiblePage(page); err != nil {
-				endEventsBehind(ctx, d.stream, d.sub, after, eventsEnd{reason: "could not read events under the receiving viewer", err: err})
+			if visible, err = d.visiblePage(page, after); err != nil {
+				d.endBehind(ctx, after, eventsEnd{reason: "could not read events under the receiving viewer", err: err})
 				return false
 			}
 		}
@@ -220,7 +241,7 @@ func (d *socketEventDelivery) sendPage(ctx context.Context, after int64, events 
 	return true
 }
 
-func (d *socketEventDelivery) visiblePage(page []relayedEvent) ([]relayedEvent, error) {
+func (d *socketEventDelivery) visiblePage(page []relayedEvent, after int64) ([]relayedEvent, error) {
 	pageRestricted := false
 	for _, event := range page {
 		if event.Restricted {
@@ -237,6 +258,9 @@ func (d *socketEventDelivery) visiblePage(page []relayedEvent) ([]relayedEvent, 
 		if reader, ok := model.SocketReader(d.ctx); ok {
 			fresh, err := d.server.resolveSocketViewer(d.ctx, reader)
 			if err != nil {
+				return nil, err
+			}
+			if err := d.follow(d.ctx, fresh, after); err != nil {
 				return nil, err
 			}
 			viewer = fresh
@@ -281,7 +305,7 @@ func (d *socketEventDelivery) visiblePage(page []relayedEvent) ([]relayedEvent, 
 	return visible, nil
 }
 
-func (d *socketEventDelivery) refresh(ctx context.Context) bool {
+func (d *socketEventDelivery) refresh(ctx context.Context, sent int64) bool {
 	asked := false
 	for {
 		select {
@@ -292,12 +316,15 @@ func (d *socketEventDelivery) refresh(ctx context.Context) bool {
 			}
 			current, epoch, err := d.server.socketViewContext(ctx, d.stream)
 			if err != nil {
-				endEventsBehind(ctx, d.stream, d.sub, -1, eventsEnd{reason: "could not resolve the socket's viewer", err: err})
+				endEventsBehind(ctx, d.stream, d.sub, sent, eventsEnd{reason: "could not resolve the socket's viewer", err: err})
 				return false
 			}
 			// Another epoch means that d.epoch has ended, so the frames dropped for it are still to be read again.
 			if epoch == d.epoch {
 				d.ctx, asked = current, true
+				if !d.followContext(ctx, sent) {
+					return false
+				}
 			}
 			continue
 		}
@@ -316,6 +343,9 @@ func (d *socketEventDelivery) refresh(ctx context.Context) bool {
 		d.ctx, d.epoch, err = d.server.socketViewContext(ctx, d.stream)
 		if err != nil {
 			endEventsBehind(ctx, d.stream, d.sub, after, eventsEnd{reason: "could not resolve the socket's viewer", err: err})
+			return false
+		}
+		if !d.followContext(ctx, after) {
 			return false
 		}
 		asked = true
@@ -409,6 +439,7 @@ var errSocketEventLogChanged = errors.New("the event log changed while recoverin
 
 type eventReplay struct {
 	events   []relayedEvent
+	viewer   *model.Viewer
 	scoped   bool
 	complete bool
 	start    int64
@@ -547,12 +578,13 @@ func (s *server) scopedReplayThrough(ctx context.Context, from, published int64,
 		return eventReplay{complete: complete, start: from, after: published, lag: lag}, nil
 	}
 	readCtx := ctx
+	var viewer *model.Viewer
 	if reader, ok := model.SocketReader(ctx); ok {
 		fresh, err := s.resolveSocketViewer(ctx, reader)
 		if err != nil {
 			return eventReplay{lag: lag}, err
 		}
-		reader.Viewer = &fresh
+		viewer, reader.Viewer = &fresh, &fresh
 		readCtx = socketReaderContext(ctx, reader)
 	}
 	selection, seen, arguments, err := s.eventsInSight(readCtx, socketReaderActor(readCtx), []any{from, published, maxLiveReplay})
@@ -586,12 +618,12 @@ func (s *server) scopedReplayThrough(ctx context.Context, from, published int64,
 		size += len(encoded)
 		if size > maxLiveReplayBytes {
 			lag.bytes = lagAtLeast(size)
-			return eventReplay{start: published, after: published, lag: lag}, nil
+			return eventReplay{viewer: viewer, start: published, after: published, lag: lag}, nil
 		}
 		replayed = append(replayed, relayedEvent{Event: event, Encoded: encoded, Restricted: true})
 	}
 	lag.bytes = lagExactly(size)
-	return eventReplay{events: replayed, scoped: true, complete: complete, start: from, after: published, lag: lag}, nil
+	return eventReplay{events: replayed, viewer: viewer, scoped: true, complete: complete, start: from, after: published, lag: lag}, nil
 }
 
 func (s *server) resumeEvents(ctx context.Context, previous <-chan struct{}, after int64) (relaySubscription, eventReplay, eventsEnd) {

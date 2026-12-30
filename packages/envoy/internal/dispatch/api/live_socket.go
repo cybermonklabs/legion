@@ -70,6 +70,7 @@ type liveSocket struct {
 	ending       sync.WaitGroup
 	beforePick   func(socket *liveSocket, takesStream bool)
 
+	projectLostBefore     int64
 	nothingRestricted     func() bool
 	deliveryDiscard       map[string]bool
 	deliveryFreshnessSent *deliveryFreshnessVerdict

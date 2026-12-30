@@ -83,35 +83,35 @@ func TestAFrameDroppedAtAnAccessChangeIsReadAgainUnderTheRole(t *testing.T) {
 	}, held.listen)
 	public := createPlainIssue(t, rig.handler, "OPEN")
 	hidden := createPlainIssue(t, rig.handler, "VAULT")
-	client := rig.dialBuild(t, "dev", asUser("bob"))
-	subscribeEvents(t, client, "events", nil)
-	socket := rig.sockets(t, 1)[0]
+	pages := map[string]*feedPage{}
+	for _, login := range []string{"alice", "bob"} {
+		pages[login] = openFeedPage(t, rig, login)
+		pages[login].subscribe(t, nil)
+		pages[login].forget()
+	}
+	sockets := rig.sockets(t, len(pages))
 	notices.run(t)
 	held.hold(t)
 	first := seedEvents(t, database, public, 1, 0)
 	privateID := seedEvents(t, database, hidden, 1, 0)
 	last := seedEvents(t, database, public, 1, 0)
-	waitUntil(t, "two event frames queued behind the public write", func() bool {
-		return held.waiting.Load() > 0 && len(socket.stream) == 2
+	waitUntil(t, "two event frames queued behind the public write of each socket", func() bool {
+		return int(held.waiting.Load()) == len(pages) && len(sockets[0].stream) == 2 && len(sockets[1].stream) == 2
 	})
 	epoch := rig.served.socketAccess.Epoch()
 	hideSocketProject(t, rig)
 	testwait.Receive(t, "the revoke to invalidate queued event frames", epoch)
 	held.release()
-	for _, want := range []int64{first, last} {
-		if got := nextEventID(t, client, "events"); got != want {
-			t.Fatalf("event after revoke = %d, want %d; hidden event is %d", got, want, privateID)
-		}
-	}
 	sentinel := seedEvents(t, database, public, 1, 0)
-	for {
-		_, event := nextEvent(t, client, "events")
-		if event.ID == privateID || event.IssueKey != nil && *event.IssueKey == hidden {
-			t.Fatalf("recovered frame leaked hidden event %d of %s", event.ID, hidden)
-		}
-		if event.ID == sentinel {
-			break
-		}
+	if got, want := pages["bob"].through(t, sentinel), []int64{first, last, sentinel}; !slices.Equal(got, want) {
+		t.Errorf("bob's events across the revoke = %v, want %v; %d is of VAULT", got, want, privateID)
+	}
+	got := pages["alice"].through(t, sentinel)
+	if want := []int64{first, privateID, last}; !slices.Equal(got[:min(len(got), len(want))], want) || got[len(got)-1] != sentinel {
+		t.Errorf("alice's events across the revoke = %v, want %v, the change itself and %d", got, want, sentinel)
+	}
+	if pages["alice"].ends != 0 {
+		t.Errorf("the subscription of alice, who still sees VAULT, ended %d times", pages["alice"].ends)
 	}
 }
 
@@ -131,7 +131,7 @@ func TestAReplayReadBeforeARevokeIsReadAgainUnderTheRole(t *testing.T) {
 		insert into projects (key, name, default_assignee, owner, visibility) values ('CELLAR', 'Cellar', 'alice', 'alice', 'private')
 	`)
 	seedMember(t, database, rig.served.deps, reader, "full", "VAULT")
-	client := rig.dialBuild(t, "dev", asUser(reader))
+	page := openFeedPage(t, rig, reader)
 	since := eventHead(t, database)
 	revokedID := seedEvents(t, database, revoked, 1, 0)
 	publicID := seedEvents(t, database, public, 1, 0)
@@ -147,7 +147,8 @@ func TestAReplayReadBeforeARevokeIsReadAgainUnderTheRole(t *testing.T) {
 		case <-ctx.Done():
 		}
 	})
-	sendEventsSubscribe(t, client, "events", &since)
+	sendEventsSubscribe(t, page.client, "events", &since)
+	page.cursor = since
 	testwait.Receive(t, "the replay to have read its events", read)
 	accessWrite(t, database, "take the reader off VAULT", func(tx pgx.Tx) error {
 		_, _, err := access.RemovePrincipal(t.Context(), tx, rig.served.deps.Events, "VAULT", access.PrincipalPerson, reader, model.Actor{Kind: "user", ID: "alice"})
@@ -155,11 +156,9 @@ func TestAReplayReadBeforeARevokeIsReadAgainUnderTheRole(t *testing.T) {
 	})
 	rig.served.socketAccess.Invalidate()
 	release()
-	if start := eventsStart(t, client, "events"); !start.ReplayComplete {
-		t.Fatalf("the replay across the revoke left out events: %+v", start)
-	}
-	if got := nextEventID(t, client, "events"); got != publicID {
-		t.Fatalf("the first event after the revoke = %d, want %d of OPEN; %d is of VAULT", got, publicID, revokedID)
+	if got := page.through(t, publicID); !slices.Equal(got, []int64{publicID}) || page.rereads != 1 {
+		t.Fatalf("the events after the revoke = %v with the page told %d times to read again, want %d of OPEN and once; %d is of VAULT",
+			got, page.rereads, publicID, revokedID)
 	}
 }
 
@@ -239,22 +238,23 @@ func replayAcrossAPrivateTurn(t *testing.T, before string, midway, noticeLost bo
 		return nil
 	}
 
-	clients := map[string]*socketClient{}
+	pages := map[string]*feedPage{}
 	for _, login := range readers {
-		clients[login] = rig.dialBuild(t, "dev", asUser(login))
+		pages[login] = openFeedPage(t, rig, login)
+		pages[login].cursor = since
 	}
 	sockets := rig.sockets(t, len(readers))
 	if midway {
 		writes.holdAfter(t, 1+heldAt)
-		for _, client := range clients {
-			sendEventsSubscribe(t, client, "events", &since)
+		for _, page := range pages {
+			sendEventsSubscribe(t, page.client, "events", &since)
 		}
 		waitUntil(t, "each writer held in the second page", func() bool { return int(writes.waiting.Load()) == len(readers) })
 		for _, socket := range sockets {
 			writes.waitHeld(t, socket)
 		}
 	} else {
-		for login, client := range clients {
+		for login, page := range pages {
 			read := make(chan struct{}, 1)
 			gate.Arm(func(query pgx.TraceQueryStartData) bool {
 				return strings.Contains(query.SQL, "where e.id > $1 and e.id <= $2") && !strings.Contains(query.SQL, "$1 = 0 or exists")
@@ -265,7 +265,7 @@ func replayAcrossAPrivateTurn(t *testing.T, before string, midway, noticeLost bo
 				case <-ctx.Done():
 				}
 			})
-			sendEventsSubscribe(t, client, "events", &since)
+			sendEventsSubscribe(t, page.client, "events", &since)
 			testwait.Receive(t, login+"'s replay to come to the read of its events", read)
 		}
 	}
@@ -302,7 +302,7 @@ func replayAcrossAPrivateTurn(t *testing.T, before string, midway, noticeLost bo
 		}
 	}
 	for _, login := range readers {
-		requireReplayThenLive(t, clients[login], login, since, last, want[login])
+		requireReplayThenLive(t, pages[login], login, since, last, want[login], login == outsider)
 	}
 }
 
@@ -347,14 +347,11 @@ func turnPrivateFromAnotherProcess(
 	return epoch, refresh
 }
 
-func requireReplayThenLive(t *testing.T, client *socketClient, login string, since, last int64, want []int64) {
+func requireReplayThenLive(t *testing.T, page *feedPage, login string, since, last int64, want []int64, lost bool) {
 	t.Helper()
-	if start := eventsStart(t, client, "events"); !start.ReplayComplete || start.Since != strconv.FormatInt(since, 10) {
-		t.Errorf("%s's replay starts with %+v, want it complete from %d", login, start, since)
-	}
-	var got []int64
-	for len(got) == 0 || got[len(got)-1] != last {
-		got = append(got, nextEventID(t, client, "events"))
+	got := page.through(t, last)
+	if ends, rereads := page.ends, page.rereads; lost && rereads != 1 || !lost && (ends != 0 || rereads != 0) {
+		t.Errorf("%s's subscription ended %d times and told the page %d times to read again, with a project lost: %t", login, ends, rereads, lost)
 	}
 	if slices.Equal(got, want) {
 		return

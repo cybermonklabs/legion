@@ -149,15 +149,16 @@ func TestLimitedMemberGroupAccessAcrossTransports(t *testing.T) {
 						testwait.Receive(t, "access notice hub connected", ready)
 					}
 
-					bobClient := rig.dialBuild(t, "dev", asUser("bob@example.com"))
+					bobPage := openFeedPage(t, rig, "bob@example.com")
 					carolClient := rig.dialBuild(t, "dev", asUser("carol@example.com"))
-					subscribeEvents(t, bobClient, "events", nil)
+					bobPage.subscribe(t, nil)
 					subscribeEvents(t, carolClient, "events", nil)
 
 					first := seedEvents(t, database, vaultIssue, 1, 0)
-					if got := nextEventID(t, bobClient, "events"); got != first {
-						t.Fatalf("bob event before revocation = %d, want %d", got, first)
+					if got := bobPage.through(t, first); !slices.Equal(got, []int64{first}) {
+						t.Fatalf("bob events before revocation = %v, want %d", got, first)
 					}
+					bobPage.forget()
 					if got := nextEventID(t, carolClient, "events"); got != first {
 						t.Fatalf("carol event before revocation = %d, want %d", got, first)
 					}
@@ -175,13 +176,10 @@ func TestLimitedMemberGroupAccessAcrossTransports(t *testing.T) {
 
 					revokedID := seedEvents(t, database, vaultIssue, 1, 0)
 					keepID := seedEvents(t, database, keepIssue, 1, 0)
-					for {
-						_, event := nextEvent(t, bobClient, "events")
+					bobPage.through(t, keepID)
+					for _, event := range bobPage.events {
 						if event.ID == revokedID || event.IssueKey != nil && *event.IssueKey == vaultIssue {
 							t.Fatalf("bob received revoked VAULT event %d after %s", event.ID, mode)
-						}
-						if event.ID == keepID {
-							break
 						}
 					}
 					sawRevoked := false

@@ -42,26 +42,21 @@ func TestAnAccessChangeAppliesFromTheNextRelayedBatch(t *testing.T) {
 	}, nil)
 	public := createPlainIssue(t, rig.handler, "OPEN")
 	hidden := createPlainIssue(t, rig.handler, "VAULT")
-	client := rig.dialBuild(t, "dev", asUser("bob"))
-	subscribeEvents(t, client, "events", nil)
+	page := openFeedPage(t, rig, "bob")
+	page.subscribe(t, nil)
 	notices.run(t)
 	first := seedEvents(t, database, hidden, 1, 0)
-	if got := nextEventID(t, client, "events"); got != first {
-		t.Fatalf("event while VAULT is public = %d, want %d", got, first)
+	if got := page.through(t, first); !slices.Equal(got, []int64{first}) {
+		t.Fatalf("events while VAULT is public = %v, want %d", got, first)
 	}
+	page.forget()
 	epoch := rig.served.socketAccess.Epoch()
 	hideSocketProject(t, rig)
 	testwait.Receive(t, "the access notice", epoch)
 	revokedID := seedEvents(t, database, hidden, 1, 0)
 	publicID := seedEvents(t, database, public, 1, 0)
-	for {
-		_, event := nextEvent(t, client, "events")
-		if event.ID == revokedID || event.IssueKey != nil && *event.IssueKey == hidden {
-			t.Fatalf("next relayed batch leaked hidden event %d of %s", event.ID, hidden)
-		}
-		if event.ID == publicID {
-			break
-		}
+	if got := page.through(t, publicID); !slices.Equal(got, []int64{publicID}) {
+		t.Fatalf("events from the next relayed batch on = %v, want %d of OPEN and not %d of VAULT", got, publicID, revokedID)
 	}
 }
 
@@ -597,12 +592,13 @@ func TestARestrictionThatACheckFindsEndsTheKeptAccess(t *testing.T) {
 	public := createPlainIssue(t, rig.handler, "OPEN")
 	hidden := createPlainIssue(t, rig.handler, "VAULT")
 	requireHeldOpen(t, answer, database)
-	client := rig.dialBuild(t, "dev", asUser("bob"))
-	subscribeEvents(t, client, "events", nil)
+	page := openFeedPage(t, rig, "bob")
+	page.subscribe(t, nil)
 	first := seedEvents(t, database, hidden, 1, 0)
-	if got := nextEventID(t, client, "events"); got != first {
-		t.Fatalf("all-public baseline event = %d, want %d", got, first)
+	if got := page.through(t, first); !slices.Equal(got, []int64{first}) {
+		t.Fatalf("all-public baseline events = %v, want %d", got, first)
 	}
+	page.forget()
 	epoch := rig.served.socketAccess.Epoch()
 	seedExec(t, database, "make VAULT private with no event and no notice", `update projects set visibility = 'private' where key = 'VAULT'`)
 	if err := answer.Check(t.Context(), database); err != nil {
@@ -614,8 +610,8 @@ func TestARestrictionThatACheckFindsEndsTheKeptAccess(t *testing.T) {
 	testwait.Receive(t, "the refresh to end the kept access again once something is restricted", epoch)
 	revoked := seedEvents(t, database, hidden, 1, 0)
 	last := seedEvents(t, database, public, 1, 0)
-	if got := nextEventID(t, client, "events"); got != last {
-		t.Fatalf("the next event for bob = %d, want %d of OPEN and not %d of VAULT", got, last, revoked)
+	if got := page.through(t, last); !slices.Equal(got, []int64{last}) {
+		t.Fatalf("the next events for bob = %v, want %d of OPEN and not %d of VAULT", got, last, revoked)
 	}
 }
 
@@ -630,26 +626,21 @@ func TestASocketFollowsAnAccessChangeWhenTheNoticeIsLost(t *testing.T) {
 		}, nil)
 		public := createPlainIssue(t, rig.handler, "OPEN")
 		hidden := createPlainIssue(t, rig.handler, "VAULT")
-		client := rig.dialBuild(t, "dev", asUser("bob"))
-		subscribeEvents(t, client, "events", nil)
+		page := openFeedPage(t, rig, "bob")
+		page.subscribe(t, nil)
 		first := seedEvents(t, database, hidden, 1, 0)
-		if got := nextEventID(t, client, "events"); got != first {
-			t.Fatalf("all-public baseline event = %d, want %d", got, first)
+		if got := page.through(t, first); !slices.Equal(got, []int64{first}) {
+			t.Fatalf("all-public baseline events = %v, want %d", got, first)
 		}
+		page.forget()
 		epoch := rig.served.socketAccess.Epoch()
 		hideSocketProject(t, rig)
 		fake.Set(fake.Now().Add(5 * time.Second))
 		testwait.Receive(t, "the independent access refresh at five seconds", epoch)
 		revokedID := seedEvents(t, database, hidden, 1, 0)
 		publicID := seedEvents(t, database, public, 1, 0)
-		for {
-			_, event := nextEvent(t, client, "events")
-			if event.ID == revokedID || event.IssueKey != nil && *event.IssueKey == hidden {
-				t.Fatalf("lost-notice socket leaked hidden event %d after five seconds", event.ID)
-			}
-			if event.ID == publicID {
-				break
-			}
+		if got := page.through(t, publicID); !slices.Equal(got, []int64{publicID}) {
+			t.Fatalf("the lost-notice socket's events after five seconds = %v, want %d of OPEN and not %d of VAULT", got, publicID, revokedID)
 		}
 	})
 	t.Run("document_socket_closes_within_10s_without_notice", func(t *testing.T) {
