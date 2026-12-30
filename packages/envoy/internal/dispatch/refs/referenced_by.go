@@ -263,7 +263,10 @@ func referencedByCountStatement(who model.Actor, query ReferencedByQuery) (strin
 	if err != nil {
 		return "", nil, err
 	}
-	return `select count(*) from (` + rows + `) as e where ` + query.counted().condition(binder(&args)), args, nil
+	args = append(args, query.Issue)
+	placed := fmt.Sprintf(`(select count(*) from graph_tuples placed where placed.to_kind = 'issue' and placed.to_id = $%d::text
+		and placed.kind = 'part_of' and placed.from_kind in ('comment', 'ask') and placed.asserted)`, len(args))
+	return `select count(*) + ` + placed + ` from (` + rows + `) as e where ` + query.counted().condition(binder(&args)), args, nil
 }
 
 // ReferencedByFootnoteDocuments is the uuids of the first max documents, in today's order, among
