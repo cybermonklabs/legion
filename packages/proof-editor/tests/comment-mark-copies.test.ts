@@ -627,6 +627,27 @@ describe("marked words put back", () => {
     });
   });
 
+  test("a part of the words cut in one document and pasted in another beside a mark with the same id: the pasted part carries no mark", async () => {
+    const other = new Y.Doc();
+    let id = "";
+    let cut: Required<Clipboard> = { html: "", text: "" };
+    await withEditor(DOCUMENT, ({ view, ydoc }) => {
+      id = commentOn(view, BETA_GAMMA);
+      Y.applyUpdate(other, Y.encodeStateAsUpdate(ydoc));
+      selectRange(view, 12, 17);
+      cut = cutSelection(view);
+    });
+    expect(cut.html).toContain(id);
+    await withMarksEditor(other, ({ view }) => {
+      expect(spansOf(view.state.doc, id)).toEqual(["beta gamma"]);
+      placeCaret(view, BETA_GAMMA.to);
+      pasteEvent(view, cut);
+
+      expect(view.state.doc.child(0).textContent).toBe("Alpha beta gammagamma.");
+      expect(spansOf(view.state.doc, id)).toEqual(["beta gamma"]);
+    });
+  });
+
   test("undo of a whole delete: the mark stands on its words again", async () => {
     await withEditor(DOCUMENT, ({ view, press }) => {
       const id = commentOn(view, BETA_GAMMA);

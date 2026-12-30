@@ -99,6 +99,20 @@ function identitiesOfOwnCopy(view: EditorView): Set<string> {
   return own === null ? new Set() : identitiesAround(own.copy, []).outside;
 }
 
+function joinsTextUnder(view: EditorView, slice: Slice, identity: string): boolean {
+  const carries = (node: ProseMirrorNode | null): boolean =>
+    node?.marks.some((mark) => identityOf(mark) === identity) === true;
+  const pieces: boolean[] = [];
+  slice.content.descendants((node) => {
+    if (node.isInline) pieces.push(carries(node));
+    return true;
+  });
+  const { $from, $to } = view.state.selection;
+  if (carries($from.nodeBefore)) while (pieces[0] === true) pieces.shift();
+  if (carries($to.nodeAfter)) while (pieces.at(-1) === true) pieces.pop();
+  return !pieces.includes(true);
+}
+
 export function withoutCopiedMarks(view: EditorView, slice: Slice, asText: boolean): Slice {
   const arrival = arrivingIn(view);
   if (arrival?.grid === true) return slice;
@@ -113,11 +127,13 @@ export function withoutCopiedMarks(view: EditorView, slice: Slice, asText: boole
   const { inside, outside } = identitiesAround(state.doc.content, leaving);
   const undrawn = undrawnIdentities(view);
   const own = identitiesOfOwnCopy(view);
+  const moved = arrival?.kind === "paste" && arrival.cut !== null;
   const removed: Mark[] = [];
   for (const [identity, marks] of arrived) {
     const elsewhere = outside.has(identity) || undrawn.has(identity);
     const putBack = asText || inside.has(identity) || own.has(identity);
-    if (elsewhere || !putBack) removed.push(...marks);
+    const rejoins = moved && own.has(identity) && joinsTextUnder(view, slice, identity);
+    if ((elsewhere && !rejoins) || !putBack) removed.push(...marks);
   }
   if (removed.length === 0) return slice;
   return new Slice(withoutMarks(slice.content, removed), slice.openStart, slice.openEnd);

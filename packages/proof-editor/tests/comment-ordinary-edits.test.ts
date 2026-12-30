@@ -3,7 +3,7 @@ import type { Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
 import type { EditorView } from "@milkdown/kit/prose/view";
 import { comment } from "proof-sdk-upstream/src/editor/plugins/marks";
 import { BY, blockOf, selectBlock, selectRange } from "./block-id-paste-fixture";
-import { type MarksEditor, press, withMarksEditor } from "./marks-editor";
+import { type MarksEditor, press, typeText, withMarksEditor } from "./marks-editor";
 import {
   type Clipboard,
   cellHolding,
@@ -134,8 +134,53 @@ const ROWS: readonly Row[] = [
   },
   {
     act: (view) => pasteAfter(view, "beta ", cutWords(view, "gamma")),
-    after: "Alpha [beta ]gamma. / Other text. / Last.",
+    after: "Alpha [beta gamma]. / Other text. / Last.",
     name: "cut a part of the words and paste it back in place",
+  },
+  {
+    act: (view) => pasteAfter(view, "gamma", cutWords(view, "beta ")),
+    after: "Alpha [gammabeta ]. / Other text. / Last.",
+    name: "cut the first of the words and paste it directly behind the rest",
+  },
+  {
+    act: (view) => pasteAfter(view, "then", cutWords(view, "gamma")),
+    after: "Alpha [beta ] thengamma more.",
+    document: "Alpha beta gamma then more.\n",
+    name: "cut a part of the words and paste it one word away from the rest",
+  },
+  {
+    act: (view) => pasteAfter(view, "gamma", copyWords(view, "gamma")),
+    after: "Alpha [beta gamma]gamma. / Other text. / Last.",
+    name: "copy a part of the words and paste it directly behind them",
+  },
+  {
+    act: (view) => {
+      const cut = cutWords(view, "gamma");
+      pasteAfter(view, "beta ", cut);
+      pasteAfter(view, "gamma", cut);
+    },
+    after: "Alpha [beta gamma]gamma. / Other text. / Last.",
+    name: "cut a part of the words, paste it back in place and paste it again behind them",
+  },
+  {
+    act: (view) => {
+      const cut = cutWords(view, "gamma");
+      placeCaret(view, rangeOf(view, "beta ").to);
+      typeText(view, "x");
+      pasteAfter(view, "beta x", cut);
+    },
+    after: "Alpha [beta ]xgamma. / Other text. / Last.",
+    name: "cut a part of the words, type a letter behind the rest and paste behind the letter",
+  },
+  {
+    act: (view) => {
+      const cut = cutWords(view, "gamma");
+      placeCaret(view, rangeOf(view, "be").to);
+      typeText(view, "x");
+      pasteAfter(view, "bex", cut);
+    },
+    after: "Alpha [bexgammata ]. / Other text. / Last.",
+    name: "cut a part of the words, type a letter inside the rest and paste behind the letter",
   },
   {
     act: (view) => pasteAfter(view, "Other text.", copyThenDelete(view, WORDS)),
