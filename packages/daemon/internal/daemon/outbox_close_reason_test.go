@@ -425,6 +425,19 @@ func TestALostLeasePostsTheCloseReasonOnce(t *testing.T) {
 			closeRows: 1,
 		},
 		{
+			name: "the last check passes while the second run holds the close row, and the first run ends first",
+			meanwhile: func(t *testing.T, l lapsedClose) func() {
+				l.claim(t)
+				tag, err := l.second.pool.Exec(t.Context(), `update outbox set lease_until = now() + interval '5 minutes' where id = $1`, l.row)
+				if err != nil || tag.RowsAffected() != 1 {
+					t.Fatalf("keep the second run's lease live: %d rows, %v; want one", tag.RowsAffected(), err)
+				}
+				l.lastCheckPasses(t)
+				return nil
+			},
+			closeRows: 2,
+		},
+		{
 			name: "the second run finishes the close row it held: the issue has a new generation",
 			meanwhile: func(t *testing.T, l lapsedClose) func() {
 				tag, err := l.second.pool.Exec(t.Context(), `update issues set generation = generation + 1 where key = $1`, closeRequestIssue)
@@ -711,12 +724,15 @@ func (l lapsedClose) lastCheckPasses(t *testing.T) {
 	}
 }
 
-func (l lapsedClose) movedToBacklog(t *testing.T) {
+func (l lapsedClose) movedTo(t *testing.T, status string, read bool) {
 	t.Helper()
-	l.closes.board.issue.Status, l.closes.board.issue.LastSeq = "backlog", l.closes.board.issue.LastSeq+1
+	l.closes.board.issue.Status, l.closes.board.issue.LastSeq = status, l.closes.board.issue.LastSeq+1
+	if !read {
+		return
+	}
 	before := readIssue(t, l.second.pool, closeRequestIssue).LastDispatchSeq
 	l.apply(t, "dispatch", intake.DispatchIssue{Key: closeRequestIssue, ResolvedRepo: "acme/widgets", Seq: before + 1, Type: "issue.updated",
-		Status: "backlog", Title: closeRequestIssue, PersonActor: "operator", StatusChanged: true, StatusMoveSeq: before + 1,
+		Status: status, Title: closeRequestIssue, PersonActor: "operator", StatusChanged: true, StatusMoveSeq: before + 1,
 		TaskRootHistory: &intake.TaskRootHistoryRead{After: before, Through: before + 1}})
 }
 
@@ -726,33 +742,43 @@ func TestACloseRefusedWhileTheLastCheckPassesIsAskedAgain(t *testing.T) {
 		name      string
 		refusals  int
 		lose      bool
+		other     bool
 		moves     bool
 		takenBack bool
+		left      int
+		reopened  string
+		read      bool
 		sent      int
 		final     string
 		postedBy  int
 		told      int
 	}{
-		{name: "the refusal leaves the revision as it was", refusals: 1, sent: 2, final: record.DoneStatus, postedBy: 2},
-		{name: "the check's pass moves the revision", refusals: 1, moves: true, sent: 2, final: record.DoneStatus, postedBy: 2},
-		{name: "Dispatch refuses the second request too", refusals: 2, sent: 2, final: "in_progress", told: 1},
+		{name: "the refusal leaves the revision as it was", refusals: 1, left: 1, sent: 2, final: record.DoneStatus, postedBy: 2},
+		{name: "the check's pass moves the revision", refusals: 1, moves: true, left: 1, sent: 2, final: record.DoneStatus, postedBy: 2},
+		{name: "Dispatch refuses the second request too", refusals: 2, left: 1, sent: 2, final: "in_progress", told: 1},
 		{name: "the first request closes the issue", sent: 1, final: record.DoneStatus, postedBy: 1},
-		{name: "the first request closes the issue and its answer is lost", lose: true, sent: 1, final: record.DoneStatus, postedBy: 1},
-		{name: "a person takes the issue back while both are queued", refusals: 1, takenBack: true, sent: 1, final: "backlog"},
+		{name: "the first request closes the issue and its answer is lost", lose: true, left: 2, sent: 1, final: record.DoneStatus, postedBy: 1},
+		{name: "another close closed the issue", other: true, sent: 1, final: record.DoneStatus},
+		{name: "a person takes the issue back while both are queued", refusals: 1, takenBack: true, left: 2, sent: 1, final: "backlog"},
+		{name: "a person moves the closed issue to in_progress", reopened: "in_progress", read: true, sent: 1, final: "in_progress", postedBy: 1},
+		{name: "a person moves the closed issue to todo", reopened: "todo", read: true, sent: 1, final: "todo", postedBy: 1},
+		{name: "a person moves the closed issue to in_progress, unread", reopened: "in_progress", sent: 1, final: "in_progress", postedBy: 1},
+		{name: "a person moves the closed issue to todo, unread", reopened: "todo", sent: 1, final: "todo", postedBy: 1},
+		{name: "a person moves the issue another close closed to in_progress", other: true, reopened: "in_progress", read: true, sent: 1, final: "in_progress"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			closes := &dispatchCloses{refusals: tc.refusals, lose: tc.lose}
+			closes := &dispatchCloses{refusals: tc.refusals, lose: tc.lose, other: tc.other}
 			runner := closeOutbox(t, closes)
 			architectRuns(t, runner, closeRequestIssue)
 			start := runner.now()
 			board := &reasonBoard{outboxDispatch: closes.board, now: func() time.Time { return runner.now() }}
 			runner.dispatch = board
 			first := waitingCloseRows(t, runner)[0].ID
+			l := lapsedClose{closes: closes, second: runner, row: first, at: start}
 			var rows []closeRow
 			closes.answered = func() {
 				closes.answered = nil
-				l := lapsedClose{closes: closes, second: runner, row: first, at: start}
 				if tc.moves {
 					closes.board.issue.LastSeq++
 				}
@@ -760,10 +786,17 @@ func TestACloseRefusedWhileTheLastCheckPassesIsAskedAgain(t *testing.T) {
 				l.lastCheckPasses(t)
 				rows = waitingCloseRows(t, runner)
 				if tc.takenBack {
-					l.movedToBacklog(t)
+					l.movedTo(t, "backlog", true)
 				}
 			}
-			for _, after := range []time.Duration{0, time.Second, 2 * time.Minute, 3 * time.Minute, time.Hour} {
+			runOutboxAt(t, runner, start)
+			if left := waitingCloseRows(t, runner); len(left) != tc.left {
+				t.Errorf("after the first run the close rows are %+v, want %d", left, tc.left)
+			}
+			if tc.reopened != "" {
+				l.movedTo(t, tc.reopened, tc.read)
+			}
+			for _, after := range []time.Duration{time.Second, 2 * time.Minute, 3 * time.Minute, time.Hour} {
 				runOutboxAt(t, runner, start.Add(after))
 			}
 

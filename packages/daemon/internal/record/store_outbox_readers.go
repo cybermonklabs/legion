@@ -230,6 +230,26 @@ func (s *Postgres) CloseRequestBeside(ctx context.Context, tx pgx.Tx, row Outbox
 	return beside, nil
 }
 
+// DropCloseRequestsBeside drops the close requests that CloseRequestBeside finds, for a run that ends
+// the row with no refusal. It drops none where the row asks for no close any more: a request queued
+// after another write dropped the row stands on its own.
+func (s *Postgres) DropCloseRequestsBeside(ctx context.Context, tx pgx.Tx, row OutboxRow) error {
+	var generation int64
+	err := tx.QueryRow(ctx, `select coalesce((payload->>'closeGeneration')::bigint, 0) from outbox
+		where id = $1 and issue = $2 and kind = $3 and payload->>'kind' = $4 and (`+onlyLooksSQL+`) is not true for update`,
+		row.ID, row.Issue, string(OutboxKindDispatchStatus), string(CloseStatusRow)).Scan(&generation)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("lock the close request %d of %s: %w", row.ID, row.Issue, err)
+	}
+	if _, err := tx.Exec(ctx, `delete from outbox where `+closeRequestSQL+` and id <> $3`, row.Issue, generation, row.ID); err != nil {
+		return fmt.Errorf("drop the close requests beside row %d of %s: %w", row.ID, row.Issue, err)
+	}
+	return nil
+}
+
 // OutboxWaiting is the issue's next row of the kind that no lane runs. A CloseLook writes nothing
 // and does not count.
 func (s *Postgres) OutboxWaiting(ctx context.Context, tx pgx.Tx, issue string, kind OutboxKind) (OutboxRow, bool, error) {

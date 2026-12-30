@@ -502,6 +502,11 @@ func (r *outbox) finish(ctx context.Context, row record.OutboxRow, successor *re
 			}
 			return err
 		}
+		if row.Kind == record.OutboxKindDispatchStatus {
+			if err := r.records.DropCloseRequestsBeside(ctx, tx, row); err != nil {
+				return err
+			}
+		}
 		if err := r.records.FinishOutbox(ctx, tx, row.ID, row.LeaseToken); err != nil {
 			return err
 		}

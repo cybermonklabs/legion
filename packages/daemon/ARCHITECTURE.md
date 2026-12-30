@@ -189,6 +189,7 @@ Where the disk lacks entries of that list and the transcript there holds no word
   That row is due at once, because the issue's later status rows wait behind it.
   A dropped close request without a reason is deleted.
   A close that comes due while a run holds the issue's request gets a second request beside it, since Dispatch can have refused the held one already and answers a repeated request with its first answer.
+  Every end of the held request but a refusal removes that second one, so it never closes an issue that a person took back after the first close.
   One function normalizes the complete marker-bearing text for both canonical measurement and transport; the durable payload keeps its raw line endings.
   Dispatch's notice receiver owns escaping party addresses and appending bounded artifact-refusal data before the ordinary comment transaction.
   The public `dispatchbody` package exposes that same interpretation for new-reason acceptance; queued rows are not re-admitted by a newer daemon.
