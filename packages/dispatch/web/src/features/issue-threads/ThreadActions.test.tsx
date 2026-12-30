@@ -5,8 +5,10 @@ import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
+import { onFakeClock, tick } from "../../__tests__/fake-clock";
 import { pressHeld } from "../../__tests__/held-press";
 import { test } from "../../__tests__/unmounting-test";
+import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api } from "../../api/client";
 import { issueQuery, userStateQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
@@ -23,6 +25,7 @@ import { resetPinState } from "../issue/pin-write";
 import commentBody from "../issue-page/threads/fixtures/comment-head.json";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { commentQuery } from "../refs/reference-target";
+import { SEND_DEADLINE_MS } from "../writes/keyed-write";
 import { ConversationPin, useThreadActions } from "./ThreadActions";
 
 const ISSUE = "CORE-1";
@@ -271,16 +274,20 @@ function threadOf(root: Comment): CommentRead {
   return { ...READ, comment: root, replies: [] };
 }
 
-function drawPane(client: DispatchQueryClient) {
-  return render(
+function paneOf(client: DispatchQueryClient, thread: MyReplyThreadRow): ReactNode {
+  return (
     <MemoryRouter>
       <QueryClientProvider client={client}>
         <main>
-          <PaneWithActions thread={THREAD_ROW} />
+          <PaneWithActions thread={thread} />
         </main>
       </QueryClientProvider>
     </MemoryRouter>
   );
+}
+
+function drawPane(client: DispatchQueryClient) {
+  return render(paneOf(client, THREAD_ROW));
 }
 
 const RESOLVED: Comment = { ...ROOT, resolved: true };
@@ -390,6 +397,44 @@ for (const lands of [true, false]) {
     }
   });
 }
+
+test("a Resolve that waits behind another thread's for longer than a press lasts hands the focus to Reopen when it lands", async () => {
+  const other: Comment = { ...ROOT, id: "comment-2" };
+  const client = seeded(ROOT, { closed_at: null });
+  client.setQueryData(commentQuery(ROOT.id).queryKey, threadOf(ROOT));
+  client.setQueryData(commentQuery(other.id).queryKey, threadOf(other));
+  const first = Promise.withResolvers<Comment>();
+  const second = Promise.withResolvers<Comment>();
+  const resolve = spyOn(api, "resolveComment")
+    .mockReturnValueOnce(first.promise)
+    .mockReturnValue(second.promise);
+  spyOn(api, "getComment").mockImplementation(async (id) =>
+    threadOf(id === other.id ? { ...other, resolved: true } : RESOLVED)
+  );
+  const view = drawPane(client);
+  await onFakeClock(async () => {
+    const user = userOnFakeClock();
+    await tick(100);
+    await user.click(screen.getByRole("button", { name: "Resolve" }));
+    view.rerender(paneOf(client, { ...THREAD_ROW, thread_id: other.id }));
+    await tick(100);
+    const pressed = screen.getByRole("button", { name: "Resolve" });
+    act(() => pressed.focus());
+    await user.keyboard("{Enter}");
+    await tick(SEND_DEADLINE_MS + 1_000);
+    expect(resolve.mock.calls.map(([id]) => id)).toEqual([ROOT.id]);
+    expect(pressed).toHaveFocus();
+    expect(pressed).toHaveAttribute("aria-disabled", "true");
+
+    first.resolve(RESOLVED);
+    await tick(100);
+    expect(resolve.mock.calls.map(([id]) => id)).toEqual([ROOT.id, other.id]);
+    expect(pressed).toHaveFocus();
+    second.resolve({ ...other, resolved: true });
+    await tick(100);
+    expect(screen.getByRole("button", { name: "Reopen" })).toHaveFocus();
+  });
+});
 
 test("a suggestion whose text the pane cannot place in its document shows its replacement in the root turn beside Accept", async () => {
   const client = seeded(ANCHORED, { closed_at: null });

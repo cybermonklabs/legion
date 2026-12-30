@@ -3,10 +3,12 @@ import { QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { act, cleanup, renderHook } from "@testing-library/react";
 import type { ReactNode } from "react";
 
+import { disarm } from "../../__tests__/armed-press";
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { ApiError, api } from "../../api/client";
 import { DispatchQueryClient } from "../../api/query-client";
 import type { Comment } from "../../api/types";
+import { ACTION_BOUND_MS, armHeldControl, pressOfWrite } from "../../components/focus-place";
 import { LOST_ACCEPT_WORDS, useCommentActionQueue } from "./useCommentActionQueue";
 
 const KEY = ["comments", "CORE-1"];
@@ -214,3 +216,61 @@ test("a queued act's failure stands beside a lost Accept's notice, and a press, 
     }
   }
 });
+
+type EndsWait = (queue: {
+  readonly press: (id: string, kind: "reopen" | "resolve") => Promise<void>;
+  readonly answer: ReturnType<typeof Promise.withResolvers<Comment>>;
+  readonly unmount: () => void;
+}) => void | Promise<void>;
+
+const ENDS_OF_WAIT: Record<string, EndsWait> = {
+  "a later action on the same comment is sent in its place": async ({ answer, press }) => {
+    await press("second", "reopen");
+    answer.resolve({} as Comment);
+  },
+  "the action before it is refused": ({ answer }) =>
+    answer.reject(new ApiError(409, { error: "The comment changed." })),
+  "the view goes away": ({ unmount }) => unmount(),
+};
+
+for (const [when, endWait] of Object.entries(ENDS_OF_WAIT)) {
+  test(`the press of an action that waits in the queue stays live, and ends once ${when}`, async () => {
+    const client = new DispatchQueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+    });
+    client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
+    const answer = Promise.withResolvers<Comment>();
+    const resolve = spyOn(api, "resolveComment").mockReturnValue(answer.promise);
+    const reopen = spyOn(api, "reopenComment").mockResolvedValue({} as Comment);
+    const hook = renderHook(() => useCommentActionQueue({ issue: "CORE-1" }), {
+      wrapper: ({ children }: { children: ReactNode }) => (
+        <QueryClientProvider client={client}>{children}</QueryClientProvider>
+      ),
+    });
+    const button = document.createElement("button");
+    document.body.append(button);
+    const press = (id: string, kind: "reopen" | "resolve") =>
+      act(async () => hook.result.current.mutateItem({ id, kind }));
+    try {
+      await press("first", "resolve");
+      button.focus();
+      armHeldControl(button);
+      const made = pressOfWrite();
+      expect(made).not.toBeNull();
+      await press("second", "resolve");
+      await tick(2 * ACTION_BOUND_MS, 5_000);
+      expect(pressOfWrite(), "while it waits").toBe(made);
+
+      await endWait({ answer, press, unmount: hook.unmount });
+      await tick(2 * ACTION_BOUND_MS, 5_000);
+      expect(pressOfWrite(), "once it waits no more").toBeNull();
+    } finally {
+      disarm();
+      button.remove();
+      hook.unmount();
+      client.clear();
+      resolve.mockRestore();
+      reopen.mockRestore();
+    }
+  });
+}

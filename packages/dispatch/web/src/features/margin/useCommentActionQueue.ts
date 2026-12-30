@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 
 import {
   api,
@@ -8,6 +8,7 @@ import {
   type WriteMethod,
 } from "../../api/client";
 import type { ReadHold } from "../../api/query-client";
+import { pressOfWrite, pressWriteOut } from "../../components/focus-place";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import { stoppedNote, useKeyedWrite } from "../writes/useKeyedWrite";
 
@@ -42,6 +43,15 @@ function actionFailure(
       apiErrorMessage(action.error, "Could not save this action."),
     retryable: !apiErrorCodeIn(action.error, permanentRefusals),
   };
+}
+
+interface QueuedAction {
+  readonly kind: CommentAction;
+  readonly releasePress: () => void;
+}
+
+function releasePresses(queued: ReadonlyMap<string, QueuedAction>): void {
+  for (const { releasePress } of queued.values()) releasePress();
 }
 
 interface CommentActionQueueOptions<TContext> {
@@ -82,10 +92,14 @@ export function useCommentActionQueue<TContext = undefined>({
 }: CommentActionQueueOptions<TContext>) {
   const actionGuard = useSubmitGuard();
   const inFlight = useRef<CommentActionInput | undefined>(undefined);
-  const queued = useRef(new Map<string, CommentAction>());
+  const queued = useRef(new Map<string, QueuedAction>());
   const [queuedIds, setQueuedIds] = useState<ReadonlySet<string>>(() => new Set());
   const [lostIds, setLostIds] = useState<ReadonlySet<string>>(() => new Set());
   const syncQueuedIds = () => setQueuedIds(new Set(queued.current.keys()));
+  useEffect(() => {
+    const waiting = queued.current;
+    return () => releasePresses(waiting);
+  }, []);
   const action = useKeyedWrite<unknown, CommentActionInput, TContext>({
     inline: true,
     issue,
@@ -101,6 +115,7 @@ export function useCommentActionQueue<TContext = undefined>({
       if (error !== null) {
         actionGuard.release();
         inFlight.current = undefined;
+        releasePresses(queued.current);
         queued.current.clear();
         syncQueuedIds();
         return;
@@ -111,10 +126,11 @@ export function useCommentActionQueue<TContext = undefined>({
       inFlight.current = undefined;
       const next = queued.current.entries().next();
       if (next.done) return;
-      const [id, kind] = next.value;
+      const [id, { kind, releasePress }] = next.value;
       queued.current.delete(id);
       syncQueuedIds();
       start({ id, kind });
+      releasePress();
     },
   });
   function start(input: CommentActionInput, press = () => action.mutate(input)): boolean {
@@ -148,7 +164,12 @@ export function useCommentActionQueue<TContext = undefined>({
       if (start(input)) return;
       const current = inFlight.current;
       if (current !== undefined && current.id === input.id && current.kind === input.kind) return;
-      queued.current.set(input.id, input.kind);
+      const replaced = queued.current.get(input.id);
+      queued.current.set(input.id, {
+        kind: input.kind,
+        releasePress: pressWriteOut(pressOfWrite()),
+      });
+      replaced?.releasePress();
       syncQueuedIds();
     },
     pendingActionIds,
