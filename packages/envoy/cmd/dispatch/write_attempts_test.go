@@ -13,6 +13,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchlog"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -461,7 +463,12 @@ func readBinaryHalfCloseAnswer(t *testing.T, conn *net.TCPConn) httpAnswer {
 
 func requireBinaryClosedRequestLog(t *testing.T, process *dispatchProcess, userAgent string) {
 	t.Helper()
-	line := v1RequestLine(t, process, userAgent)
+	line := testwait.Until(t, "the request line of "+userAgent, func() (dispatchlog.Line, bool) {
+		if lines := process.linesMatching(logLine(accesslog.Message, "user_agent", userAgent)); len(lines) > 0 {
+			return lines[0], true
+		}
+		return dispatchlog.Line{}, false
+	})
 	if status, _ := line.Field("status"); status != "499" {
 		t.Fatalf("the half-closed request logged status %q, want 499: %s", status, line.Raw)
 	}

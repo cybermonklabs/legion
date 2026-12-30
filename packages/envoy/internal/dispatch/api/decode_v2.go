@@ -379,9 +379,8 @@ func (d *v2Decoder) decodeBody(path core.PathValues, data []byte) (*core.V2Reque
 		}
 		return nil, err
 	}
-	var members map[string]json.RawMessage
-	if json.Unmarshal(data, &members) == nil {
-		decoded.Members = members
+	if err := json.Unmarshal(data, &decoded.Members); err != nil {
+		return nil, core.InvalidJSONBody(err)
 	}
 	decoded.Raw = data
 	decoded.Body = value.Elem().Interface()

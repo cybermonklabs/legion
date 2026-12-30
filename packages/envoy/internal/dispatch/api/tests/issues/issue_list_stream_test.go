@@ -2362,14 +2362,25 @@ type issueStreamCommitTrace struct {
 	cancel  context.CancelFunc
 }
 
-func (trace *issueStreamCommitTrace) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	if data.SQL == "commit" && conn.PgConn().PID() == trace.backend.Load() {
+func (trace *issueStreamCommitTrace) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryStartData) context.Context {
+	return ctx
+}
+
+func (trace *issueStreamCommitTrace) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {
+}
+
+func (trace *issueStreamCommitTrace) TraceBatchStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+	last := data.Batch.QueuedQueries[data.Batch.Len()-1]
+	if last.SQL == "commit" && conn.PgConn().PID() == trace.backend.Load() {
 		return context.WithValue(ctx, issueStreamCommitContextKey{}, true)
 	}
 	return ctx
 }
 
-func (trace *issueStreamCommitTrace) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryEndData) {
+func (trace *issueStreamCommitTrace) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {
+}
+
+func (trace *issueStreamCommitTrace) TraceBatchEnd(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchEndData) {
 	if ctx.Value(issueStreamCommitContextKey{}) == nil || data.Err != nil {
 		return
 	}
@@ -2610,13 +2621,14 @@ func TestAStreamReadsAFirstBlockThenFullOnes(t *testing.T) {
 	requireStreamPoolClean(t, sentDB, 0)
 }
 
-// TestAShortListOfARequestTakesSixRoundTrips holds how often a listing waits for the database from the
+// TestAShortListOfARequestTakesFiveRoundTrips holds how often a listing waits for the database from the
 // begin of its transaction to the commit, on a connection that has prepared its statements: over a network
 // a list pays for each time. A request reads its caller's grants inside the snapshot and sets them before
-// the list's first statement, so those and the commit wait on their own; the system pool sends its begin and
-// commit with the statements beside them (store.ReadSnapshot). A reader who does not see every project waits
-// once more for each block that names an issue, since only the block's rows tell which parents to ask for.
-func TestAShortListOfARequestTakesSixRoundTrips(t *testing.T) {
+// the list's first statement, so those wait on their own; the system pool sends its begin with the
+// statements beside it, and both pools send the commit with the last reads (store.ReadSnapshot). A reader
+// who does not see every project waits once more for each block that names an issue, since only the block's
+// rows tell which parents to ask for.
+func TestAShortListOfARequestTakesFiveRoundTrips(t *testing.T) {
 	t.Parallel()
 	rawDB := storetest.Open(t)
 	sent := &storetest.SentStatements{}
@@ -2632,7 +2644,8 @@ func TestAShortListOfARequestTakesSixRoundTrips(t *testing.T) {
 	seedSmallPriority(t, rawDB, "trips", "SHORT")
 	list := []string{"begin viewer", "grants", "viewer", "settings declare fetch"}
 	page := []string{"begin viewer", "grants", "viewer", "settings"}
-	const block, fetch, hide, commit = "values rows", "fetch", "keys", "commit"
+	const block, fetch, commit = "values rows", "fetch", "commit"
+	const last, hide = block + " " + commit, "keys " + commit
 	for _, tc := range []struct {
 		login, query string
 		issues       int
@@ -2640,19 +2653,19 @@ func TestAShortListOfARequestTakesSixRoundTrips(t *testing.T) {
 		rest         []string
 	}{
 		{"alice", "project=NONE", 0, list, []string{commit}},
-		{"alice", "project=SHORT", 3, list, []string{block, commit}},
-		{"alice", "advances=trips", 3, list, []string{block, commit}},
-		{"alice", "advances=trips&open=true", 3, list, []string{block, commit}},
+		{"alice", "project=SHORT", 3, list, []string{last}},
+		{"alice", "advances=trips", 3, list, []string{last}},
+		{"alice", "advances=trips&open=true", 3, list, []string{last}},
 		{"alice", "route_status=no_holder&project=SHORT", 0, list, []string{commit}},
-		{"alice", "project=LONGER", 5, list, []string{block, fetch, block, commit}},
-		{"alice", "project=SHORT&limit=3", 3, page, []string{block, commit}},
-		{"alice", "advances=trips&limit=2", 2, page, []string{block, commit}},
+		{"alice", "project=LONGER", 5, list, []string{block, fetch, last}},
+		{"alice", "project=SHORT&limit=3", 3, page, []string{last}},
+		{"alice", "advances=trips&limit=2", 2, page, []string{last}},
 		{"bob", "project=NONE", 0, list, []string{commit}},
-		{"bob", "project=SHORT", 3, list, []string{block, hide, commit}},
-		{"bob", "advances=trips", 3, list, []string{block, hide, commit}},
-		{"bob", "project=LONGER", 5, list, []string{block, fetch, block, hide, commit}},
-		{"bob", "project=SHORT&limit=3", 3, page, []string{block, hide, commit}},
-		{"bob", "advances=trips&limit=2", 2, page, []string{block, hide, commit}},
+		{"bob", "project=SHORT", 3, list, []string{block, hide}},
+		{"bob", "advances=trips", 3, list, []string{block, hide}},
+		{"bob", "project=LONGER", 5, list, []string{block, fetch, block, hide}},
+		{"bob", "project=SHORT&limit=3", 3, page, []string{block, hide}},
+		{"bob", "advances=trips&limit=2", 2, page, []string{block, hide}},
 		{"bob", "project=NONE&limit=2", 0, page, []string{commit}},
 	} {
 		if tc.login == "bob" {

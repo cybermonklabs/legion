@@ -15,8 +15,6 @@ func GitHubSnippetFilesBranchesForTest(v *GitHubSnippetFiles) map[string]gitHubS
 	return v.branches
 }
 
-func GitHubSnippetFilesJoinedForTest(v *GitHubSnippetFiles) *func(key string) { return &v.joined }
-
 func GitHubSnippetFilesLostForTest(v *GitHubSnippetFiles) *func(key string) { return &v.lost }
 
 func GitHubSnippetFilesNowForTest(v *GitHubSnippetFiles) *func() time.Time { return &v.now }

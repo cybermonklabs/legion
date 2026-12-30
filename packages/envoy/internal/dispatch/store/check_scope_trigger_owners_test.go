@@ -277,7 +277,9 @@ func functionsNamedByTheOwnersMigration(t *testing.T, database *Store) []string 
 	tx := readerTx(t, database)
 	readerSQL(t, tx, `revoke execute on all functions in schema public from public`)
 	for _, statement := range pgmigrate.Statements(readMigrationText(t, triggerFunctionsClosedDown)) {
-		readerSQL(t, tx, statement)
+		if _, err := pgxConnOf(tx).Exec(t.Context(), statement); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
 	}
 	rows, err := tx.Query(t.Context(), `select p.oid::regprocedure::text from pg_proc p
 		where p.pronamespace = 'public'::regnamespace and p.prorettype = 'trigger'::regtype

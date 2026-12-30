@@ -129,12 +129,10 @@ func TestAWriteBehindALongTableLockKeepsTheQueuesHold(t *testing.T) {
 	t.Cleanup(func() { releaseTestQueue(t, hold) })
 
 	writing := storetest.SingleConnection(t, database)
-	connection, err := writing.Pool.Acquire(ctx)
-	if err != nil {
-		t.Fatalf("take the write's one connection: %v", err)
+	var pid uint32
+	if err := writing.Pool.QueryRow(ctx, `select pg_backend_pid()`).Scan(&pid); err != nil {
+		t.Fatalf("read the backend of the write's one connection: %v", err)
 	}
-	pid := connection.Conn().PgConn().PID()
-	connection.Release()
 	deps := Deps{Store: writing, Embedder: &fakeEmbedder{}, Holder: holder}
 
 	table, err := database.Pool.Begin(ctx)
@@ -215,12 +213,10 @@ func TestAQueueWriteLeavesAHeldOwnersRowAndStoresTheRest(t *testing.T) {
 	}
 
 	writing := storetest.SingleConnection(t, database)
-	connection, err := writing.Pool.Acquire(ctx)
-	if err != nil {
-		t.Fatalf("take the write's one connection: %v", err)
+	var pid uint32
+	if err := writing.Pool.QueryRow(ctx, `select pg_backend_pid()`).Scan(&pid); err != nil {
+		t.Fatalf("read the backend of the write's one connection: %v", err)
 	}
-	pid := connection.Conn().PgConn().PID()
-	connection.Release()
 	writeDeps := deps
 	writeDeps.Store = writing
 	type written struct {
@@ -323,12 +319,10 @@ func TestAQueueWriteLeavesAWindowWhoseDocumentsOwnerIsHeld(t *testing.T) {
 	}
 
 	writing := storetest.SingleConnection(t, database)
-	connection, err := writing.Pool.Acquire(ctx)
-	if err != nil {
-		t.Fatalf("take the write's one connection: %v", err)
+	var pid uint32
+	if err := writing.Pool.QueryRow(ctx, `select pg_backend_pid()`).Scan(&pid); err != nil {
+		t.Fatalf("read the backend of the write's one connection: %v", err)
 	}
-	pid := connection.Conn().PgConn().PID()
-	connection.Release()
 	writeDeps := deps
 	writeDeps.Store = writing
 	type written struct {
@@ -399,12 +393,10 @@ func TestAQueueWriteLeavesAnIssueWhoseCoverageRowIsHeld(t *testing.T) {
 	}
 
 	writing := storetest.SingleConnection(t, database)
-	connection, err := writing.Pool.Acquire(ctx)
-	if err != nil {
-		t.Fatalf("take the write's one connection: %v", err)
+	var pid uint32
+	if err := writing.Pool.QueryRow(ctx, `select pg_backend_pid()`).Scan(&pid); err != nil {
+		t.Fatalf("read the backend of the write's one connection: %v", err)
 	}
-	pid := connection.Conn().PgConn().PID()
-	connection.Release()
 	writeDeps := deps
 	writeDeps.Store = writing
 	type written struct {
@@ -482,12 +474,10 @@ func TestTheRecountLeavesAWindowWhoseDocumentsOwnerIsHeld(t *testing.T) {
 	}
 
 	writing := storetest.SingleConnection(t, database)
-	connection, err := writing.Pool.Acquire(ctx)
-	if err != nil {
-		t.Fatalf("take the repair's one connection: %v", err)
+	var pid uint32
+	if err := writing.Pool.QueryRow(ctx, `select pg_backend_pid()`).Scan(&pid); err != nil {
+		t.Fatalf("read the backend of the repair's one connection: %v", err)
 	}
-	pid := connection.Conn().PgConn().PID()
-	connection.Release()
 	repair := func(db *store.Store) <-chan error {
 		done := make(chan error, 1)
 		go func() {
