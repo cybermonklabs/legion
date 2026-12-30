@@ -67,8 +67,10 @@ export function notSentRowText(label: string): string {
   return `Not saved: ${label} — this page was closed before it went out.`;
 }
 
+const COPY_MAY_HAVE_SENT = "A copy of this page made before the Discard may already have sent it.";
+
 export function notDiscardedText(what: string): string {
-  return `Not discarded: this browser could not remove ${what}, so it is still here and was not sent.`;
+  return `Not discarded: this browser could not remove ${what}, so it is still here. ${COPY_MAY_HAVE_SENT}`;
 }
 
 export function notDiscardedSendNote({
@@ -82,7 +84,7 @@ export function notDiscardedSendNote({
 }
 
 export function notDiscardedRowText(label: string): string {
-  return `Not discarded: ${label} — this browser could not remove it, so it is still here and was not sent.`;
+  return `Not discarded: ${label} — this browser could not remove it, so it is still here. ${COPY_MAY_HAVE_SENT}`;
 }
 
 export const EARLIER_TRY_KEPT_TEXT =

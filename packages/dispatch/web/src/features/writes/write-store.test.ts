@@ -30,6 +30,7 @@ import {
   DiscardRefusedError,
   EarlierTryKeptError,
   KEYED_SEND_ATTEMPT_MS,
+  notSentRowNote,
   OneRequestPerWriteError,
   refusedByDispatch,
   SEND_DEADLINE_MS,
@@ -3429,10 +3430,18 @@ test.each([
         const failed = row(writes, 1);
         expect(failed).toMatchObject({ key, status: "refused" });
         if (failed?.status !== "refused") throw new Error("the waiting message is not refused");
-        expect(failed.refusal, "the row says so").toBeInstanceOf(DiscardRefusedError);
-        expect(failed.refusal?.message).toStartWith(
-          "Not discarded: this browser could not remove your message, so it is still here and was not sent."
+        if (!(failed.refusal instanceof DiscardRefusedError)) throw new Error("the row says so");
+        const rowWords = notSentRowNote(
+          { keyed: true, label: "Your message", made: "sent" },
+          failed.refusal
         );
+        expect(failed.refusal.message).toStartWith(
+          "Not discarded: this browser could not remove your message, so it is still here. A copy of this page made before the Discard may already have sent it. "
+        );
+        expect(rowWords).toStartWith(
+          "Not discarded: Your message — this browser could not remove it, so it is still here. A copy of this page made before the Discard may already have sent it. "
+        );
+        expect(`${failed.refusal.message} ${rowWords}`).not.toContain("not sent");
         expect(tab.kept(key), "the saved request stays").toMatchObject({ key });
         tab.ledger.refuseCloses = false;
         expect(writes.discard(row(writes, 1)?.id ?? 0)).toBe(true);
@@ -3477,7 +3486,7 @@ test("a Discard of a waiting message that storage refuses still says it was not 
       if (reloaded?.status !== "refused") throw new Error("the waiting message is not refused");
       expect(reloaded.refusal).toBeInstanceOf(DiscardRefusedError);
       expect(reloaded.refusal?.message).toStartWith(
-        "Not discarded: this browser could not remove your message, so it is still here and was not sent."
+        "Not discarded: this browser could not remove your message, so it is still here. A copy of this page made before the Discard may already have sent it."
       );
     } finally {
       send.mockRestore();
