@@ -500,10 +500,7 @@ func (s *Server) Crash(ref *ateapi.ObjectRef, uid string) (*ateapi.Actor, error)
 	id := refID(ref)
 	a, err := s.checkedActor(id, store.Precondition{UID: uid})
 	if err != nil {
-		if errors.Is(err, store.ErrNotFound) {
-			return nil, grpcError(actorReadError(id, err))
-		}
-		return nil, err
+		return nil, grpcError(actorReadError(id, err))
 	}
 	if err := a.crash("injected crash"); err != nil {
 		return nil, status.Error(codes.Internal, err.Error())

@@ -254,7 +254,11 @@ func (s *Server) DeleteWorker(ctx context.Context, r *ateapi.DeleteWorkerRequest
 		case err != nil:
 			return nil, err
 		}
-		markDraining(w)
+		if meta := w.record.Metadata; meta.DeleteTime == nil {
+			w.record.Status.State = ateapi.WorkerState_WORKER_STATE_DRAINING
+			bump(meta)
+			meta.DeleteTime = proto.CloneOf(meta.UpdateTime)
+		}
 		terminate := s.nodes[w.record.NodeName].answering()
 		busy := 0
 		for id, a := range s.actors {

@@ -192,7 +192,9 @@ func suspend(ctx context.Context, c ateapi.ControlClient, ref *ateapi.ObjectRef,
 }
 
 func TestUIDGuards(t *testing.T) {
-	_, c := fixture(t, Config{})
+	s, _ := fixture(t, Config{})
+	conn := serve(t, s)
+	c := ateapi.NewControlClient(conn)
 	ref, old := actor(t, c, nil)
 	_, err := c.DeleteActor(t.Context(), &ateapi.DeleteActorRequest{Actor: ref, Options: &ateapi.DeleteOptions{Uid: old}})
 	must(t, err)
@@ -216,6 +218,15 @@ func TestUIDGuards(t *testing.T) {
 		}},
 	} {
 		t.Run(row.name, func(t *testing.T) { code(t, row.call(old), codes.Aborted) })
+	}
+	for name, crash := range map[string]func() (*ateapi.Actor, error){
+		"crash":        func() (*ateapi.Actor, error) { return s.Crash(ref, old) },
+		"remote crash": func() (*ateapi.Actor, error) { return CrashRemote(t.Context(), conn, ref, old) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := crash()
+			code(t, err, codes.Aborted)
+		})
 	}
 	_, err = resume(t.Context(), c, ref, uid)
 	must(t, err)
@@ -682,6 +693,30 @@ func TestDeleteWorkerGuardMessages(t *testing.T) {
 	if !proto.Equal(list, after) {
 		t.Fatalf("refused deletes changed worker records:\nbefore %s\nafter  %s", list, after)
 	}
+}
+
+func TestDeleteWorkerRefusesTheOldVersionAfterABusyDelete(t *testing.T) {
+	s, c := fixture(t, Config{Workers: map[string]map[string]string{"a": nil}})
+	ref, uid := actor(t, c, nil)
+	_, err := resume(t.Context(), c, ref, uid)
+	must(t, err)
+	drained, err := c.DrainWorker(t.Context(), &ateapi.DrainWorkerRequest{Worker: &ateapi.ObjectRef{Name: "a"}})
+	must(t, err)
+	version := drained.GetWorker().GetMetadata().GetVersion()
+	remove := func(version int64) error {
+		_, err := c.DeleteWorker(t.Context(), &ateapi.DeleteWorkerRequest{Worker: &ateapi.ObjectRef{Name: "a"}, Options: &ateapi.DeleteOptions{Version: version}})
+		return err
+	}
+	finish := holdActorUpdate(t, s, c, readActor(t, c, ref))
+	code(t, remove(version), codes.Aborted)
+	must(t, finish())
+	statusMessage(t, remove(version), codes.Aborted, "concurrent update conflict, please retry")
+	list, err := c.ListWorkers(t.Context(), &ateapi.ListWorkersRequest{})
+	must(t, err)
+	if len(list.GetWorkers()) != 1 || list.GetWorkers()[0].GetMetadata().GetDeleteTime() == nil {
+		t.Fatalf("workers after the busy delete: %s, want one with a delete_time", list)
+	}
+	must(t, remove(list.GetWorkers()[0].GetMetadata().GetVersion()))
 }
 
 func TestCreateActorTaggedDuplicateAfterTemplate(t *testing.T) {
