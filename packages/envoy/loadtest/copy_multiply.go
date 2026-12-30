@@ -348,8 +348,15 @@ var copyWrittenAfter = map[string][]string{
 }
 
 var copyReplicaIDs = map[string][]string{
-	"workflow_run_launches": {"binding_id"},
-	"workflow_task_imports": {"import_id"},
+	"issue_close_requests":         {"request_id"},
+	"workflow_people_waits":        {"id"},
+	"workflow_run_launches":        {"binding_id"},
+	"workflow_task_attempts":       {"id"},
+	"workflow_task_failure_rounds": {"id"},
+	"workflow_task_imports":        {"import_id"},
+	"workflow_task_slots":          {"release_id"},
+	"workflow_task_take_requests":  {"request_id"},
+	"workflow_task_waits":          {"id"},
 }
 
 func copyReplicatedTables(meta map[string]*copyTableMeta) (order []string, deferred map[string][]string) {
@@ -472,6 +479,9 @@ begin
 	end if;
 	return image;
 end
+$f$;
+create function loadtest_copy.evs(bigint[], integer) returns bigint[] language sql stable as $f$
+	select case when $1 is null then null else array(select loadtest_copy.ev(x, $2) from unnest($1) with ordinality u(x, o) order by o) end
 $f$;
 create function loadtest_copy.vec(vector, integer) returns vector language sql immutable as $f$
 	select case when $1 is null then null else (
@@ -1031,6 +1041,11 @@ func (mp *copyMultiplier) maps(ctx context.Context, tables []string) error {
 				return fmt.Errorf("copy maps (%s): %w", firstLine(stmt), err)
 			}
 		}
+		if slices.Contains(tables, "workflow_run_reports") {
+			if err := reserveReportOrder(ctx, tx, mp.rec.Multiple); err != nil {
+				return err
+			}
+		}
 		if err := setConstraintsAside(ctx, tx); err != nil {
 			return err
 		}
@@ -1092,6 +1107,18 @@ func (mp *copyMultiplier) maps(ctx context.Context, tables []string) error {
 		return nil
 	})
 	return err
+}
+
+func reserveReportOrder(ctx context.Context, tx pgx.Tx, multiple int) error {
+	if _, err := tx.Exec(ctx, `create table loadtest_copy.report_order as select coalesce(max(seq), 0) as span from workflow_run_reports`); err != nil {
+		return fmt.Errorf("measure the order of the run reports: %w", err)
+	}
+	if _, err := tx.Exec(ctx, `select setval(s.seq, greatest(o.span * $1::integer, pg_sequence_last_value(s.seq)))
+		from loadtest_copy.report_order o cross join (select pg_get_serial_sequence('public.workflow_run_reports', 'seq')::regclass as seq) s
+		where o.span > 0`, multiple); err != nil {
+		return fmt.Errorf("reserve the order of the replicas' run reports: %w", err)
+	}
+	return nil
 }
 
 func populateIssueRankMap(ctx context.Context, tx pgx.Tx, multiple int) error {
@@ -1354,6 +1381,12 @@ func (meta *copyTableMeta) column(name string) copyColumn {
 	return copyColumn{}
 }
 
+var copyReportAnswers = map[string]bool{"workflow_run_report_acceptances": true, "workflow_run_report_refusals": true}
+
+const copyAnswerOwnerSQL = `case when t.key_owner ~ '^delegation:"[^"\\]*":"[^"\\]*"$'
+	then 'delegation:"' || loadtest_copy.ses(split_part(t.key_owner, '"', 2), $1) || '":"' || loadtest_copy.ses(split_part(t.key_owner, '"', 4), $1) || '"'
+	else loadtest_copy.ids(t.key_owner, $1) end`
+
 func columnExpr(table string, rule copyTableRule, c copyColumn) (string, bool) {
 	if c.Generated {
 		return "", false
@@ -1368,6 +1401,8 @@ func columnExpr(table string, rule copyTableRule, c copyColumn) (string, bool) {
 		return "", false
 	case table == "events" && c.Name == "id":
 		return "em.new_id", true
+	case table == "workflow_run_reports" && c.Name == "seq":
+		return "t.seq + $1::integer * (select o.span from loadtest_copy.report_order o)", true
 	case c.Serial:
 		return "", false
 	case table == "issues" && c.Name == "number":
@@ -1391,6 +1426,10 @@ func columnExpr(table string, rule copyTableRule, c copyColumn) (string, bool) {
 	case table == "workflow_tuples" && c.Name == "to_id":
 		return `case when t.kind = 'session' and t.to_kind = 'value'
 			then loadtest_copy.ses(t.to_id, $1) else loadtest_copy.ids(t.to_id, $1) end`, true
+	case copyReportAnswers[table] && c.Name == "request_key":
+		return "t.request_key || '-r' || $1::integer", true
+	case copyReportAnswers[table] && c.Name == "key_owner":
+		return copyAnswerOwnerSQL, true
 	case table == "graph_nodes" && c.Name == "id":
 		return "loadtest_copy.node(t.kind, t.id, $1)", true
 	case table == "graph_tuples" && (c.Name == "from_id" || c.Name == "to_id"):
@@ -1409,6 +1448,8 @@ func columnExpr(table string, rule copyTableRule, c copyColumn) (string, bool) {
 		return fmt.Sprintf("loadtest_copy.evbound(%s, $1)", col), true
 	case in(rule.EventIDCols) && c.UDT == "int8":
 		return fmt.Sprintf("loadtest_copy.ev(%s, $1)", col), true
+	case in(rule.EventIDCols) && c.UDT == "_int8":
+		return fmt.Sprintf("loadtest_copy.evs(%s, $1)", col), true
 	case in(rule.KeyCols) || c.Name == rule.IssueKeyCol:
 		switch {
 		case c.UDT == "_text":
@@ -1422,6 +1463,8 @@ func columnExpr(table string, rule copyTableRule, c copyColumn) (string, bool) {
 			return fmt.Sprintf("loadtest_copy.uid(%s, $1)", col), true
 		case c.UDT == "_uuid":
 			return fmt.Sprintf("loadtest_copy.uids(%s, $1)", col), true
+		case c.UDT == "_text":
+			return fmt.Sprintf("loadtest_copy.idsa(%s, $1)", col), true
 		case textual:
 			return fmt.Sprintf("loadtest_copy.ids(%s, $1)", col), true
 		}
@@ -1490,6 +1533,7 @@ func (meta *copyTableMeta) replicaFrom() string {
 
 func (meta *copyTableMeta) replicaInsertSQL(rule copyTableRule, remapped []copyColumn, deferred []string, shift, rows string) string {
 	var cols, exprs []string
+	var overriding string
 	pkWritten := len(meta.PK) > 0
 	for _, c := range meta.Columns {
 		expr, ok := columnExpr(meta.Name, rule, c)
@@ -1530,6 +1574,9 @@ func (meta *copyTableMeta) replicaInsertSQL(rule copyTableRule, remapped []copyC
 			}
 			expr = copyKeywordVectorSQL(bodyExpr)
 		}
+		if c.Serial {
+			overriding = " overriding system value"
+		}
 		cols = append(cols, quoteIdent(c.Name))
 		exprs = append(exprs, expr)
 	}
@@ -1544,14 +1591,14 @@ func (meta *copyTableMeta) replicaInsertSQL(rule copyTableRule, remapped []copyC
 	if rule.ReplicaWhere != "" {
 		where += " and (" + rule.ReplicaWhere + ")"
 	}
-	stmt := fmt.Sprintf("insert into %s (%s) select %s %s where %s", quoteIdent(meta.Name), strings.Join(cols, ", "), strings.Join(exprs, ", "), from, where)
+	stmt := fmt.Sprintf("insert into %s (%s)%s select %s %s where %s", quoteIdent(meta.Name), strings.Join(cols, ", "), overriding, strings.Join(exprs, ", "), from, where)
 	if !pkWritten {
 		return stmt
 	}
 	var sets []string
 	for _, col := range cols {
 		name := strings.Trim(col, `"`)
-		if !slices.Contains(meta.PK, name) && !slices.Contains(rule.ActorCols, name) && !slices.Contains(rule.TopicCols, name) && !slices.Contains(rule.TargetCols, name) {
+		if !slices.Contains(meta.PK, name) && !meta.column(name).Serial && !slices.Contains(rule.ActorCols, name) && !slices.Contains(rule.TopicCols, name) && !slices.Contains(rule.TargetCols, name) {
 			sets = append(sets, fmt.Sprintf("%s = excluded.%s", col, col))
 		}
 	}
