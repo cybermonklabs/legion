@@ -15,6 +15,8 @@ import {
 } from "./subject";
 
 export const ENVOY_SESSION_MAILBOX_PREFIX = "notifications.envoy.mailbox.session." as const;
+export const ENVOY_SESSION_LIST_PREFIX = "notifications.envoy.list." as const;
+export const ENVOY_SESSION_LIST_MAX_BYTES = 80 * 1024;
 export const ENVOY_ROLE_MAILBOX_PREFIX = "notifications.envoy.mailbox.role." as const;
 export const ENVOY_MAILBOX_FENCE_PREFIX = "notifications.envoy.mailbox.fence." as const;
 export const ENVOY_SESSION_LIVE_PREFIX = "envoy.live.session." as const;
@@ -27,8 +29,6 @@ export const ENVOY_CONTEXT_SYNC_SUBJECT =
   `${ENVOY_CONTEXT_PREFIX}${ENVOY_CONTEXT_SYNC_TOKEN}` as const;
 export const ENVOY_RETIRE_PREFIX = "notifications.envoy.retire." as const;
 export const ENVOY_COPY_FENCE_PREFIX = "notifications.envoy.fanout.owner." as const;
-export const ENVOY_MARK_OWNER_PREFIX = "notifications.envoy.mark.owner." as const;
-export const ENVOY_OWNER_WAKE_PREFIX = "notifications.envoy.ownerwake." as const;
 export const ENVOY_DEAD_LETTER_PREFIX = "notifications.envoy.deadletter." as const;
 export const ENVOY_ROLE_DEAD_LETTER_PREFIX = `${ENVOY_DEAD_LETTER_PREFIX}r.` as const;
 export const ENVOY_CATCHUP_PREFIX = "envoy.catchup.v1." as const;
@@ -478,10 +478,10 @@ export function envoyNativeFamilies(): string[] {
 }
 
 export function projectWakeSubject(project: string, isPrivate: boolean): string {
-  const subject = legionWakeSubject(legionProjectToken(project, "project"));
-  if (!isPrivate) return subject;
+  const token = legionProjectToken(project, "project");
+  if (!isPrivate) return legionWakeSubject(token);
   if (!isSubjectToken(project)) refuse("not a private project of one subject token", project);
-  return bounded(`${PRIVATE_PROJECT_SUBJECT_PREFIX}${project}.${subject}`);
+  return bounded(`${PRIVATE_PROJECT_SUBJECT_PREFIX}${project}.${LEGION_NOTICE_TOPIC_PREFIX}wake`);
 }
 
 export const AGENT_INPUT_SEGMENT = "input" as const;

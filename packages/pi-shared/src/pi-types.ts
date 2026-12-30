@@ -36,6 +36,15 @@ export interface HostModel {
   readonly compat?: { readonly supportsDeveloperRole?: boolean; readonly [key: string]: unknown };
 }
 
+export interface HostSessionStorage {
+  readonly readText: (path: string) => Promise<string>;
+  readonly readTextFrom?: (
+    path: string,
+    offset: number,
+    maxBytes?: number
+  ) => Promise<{ readonly text: string; readonly size: number }>;
+}
+
 export interface SessionContext {
   readonly cwd: string;
   readonly hasUI: boolean;
@@ -47,6 +56,7 @@ export interface SessionContext {
     readonly getHeader?: () => {
       readonly title?: string;
       readonly titleSource?: "auto" | "user";
+      readonly parentSession?: string;
       readonly journalId?: string;
     } | null;
     readonly getSessionFile: () => string | undefined;
@@ -55,11 +65,14 @@ export interface SessionContext {
     readonly getLeafId?: () => string | null;
     readonly getEntry?: (id: string) => unknown;
     readonly getEntries: () => readonly unknown[];
+    readonly loadedMalformedRecords?: number;
     readonly loadHistory?: () => Promise<void>;
     readonly isHistoryLoaded?: () => boolean;
+    readonly flushSyncThenConfirm?: () => Promise<void> | undefined;
     readonly getJournalBinding?: () => JournalBinding;
     readonly getEntryReference?: (binding: JournalBinding, entryId: string) => EntryReference;
     readonly confirmEntry?: (reference: EntryReference) => Promise<DurableEntry>;
+    readonly getStorage?: () => HostSessionStorage;
   };
   readonly setInterval: (callback: () => void, intervalMs: number) => void;
   readonly setTimeout: (callback: () => void | Promise<void>, delayMs: number) => void;
@@ -464,8 +477,14 @@ export interface HostSlashCommand {
   readonly description?: string;
   readonly source: "extension" | "prompt" | "skill";
 }
+
+export interface HostSessionFiles {
+  readonly findSessionFiles: (id: string, sessionsRoot?: string) => Promise<readonly string[]>;
+}
+
 export interface PiApi {
   readonly zod: PiZod;
+  readonly pi?: Partial<HostSessionFiles>;
   readonly agents?: ExtensionAgentsApi;
   readonly events?: {
     readonly on: (channel: string, handler: (data: unknown) => void) => () => void;

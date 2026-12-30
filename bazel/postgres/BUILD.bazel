@@ -173,6 +173,12 @@ postgres_snapshot(
     builder = "//packages/envoy/internal/dispatch/store/storetest/cmd/buildtemplate",
 )
 
+postgres_snapshot(
+    name = "dispatch_snapshot_client",
+    builder = "//packages/envoy/internal/dispatch/store/storetest/cmd/buildtemplate",
+    client = True,
+)
+
 _DISPATCH_SNAPSHOT_INPUTS = [
     "pg_snapshot.sh",
     "pg_server.sh",
@@ -228,6 +234,13 @@ harness_test(
 
 postgres_server(
     name = "server_dispatch",
+    medium_shm_mib = 2048,
+    snapshot = ":dispatch_snapshot",
+    visibility = ["//visibility:public"],
+)
+
+postgres_server(
+    name = "server_dispatch_disk",
     snapshot = ":dispatch_snapshot",
     visibility = ["//visibility:public"],
 )
@@ -243,8 +256,11 @@ postgres_snapshot(
     check = True,
 )
 
+# The restored archive and the corpora that its tests clone take more than the default 512 MiB: at
+# 512, pg_server_in_memory.sh stopped the server once its files took 1168 MiB.
 postgres_server(
     name = "server_speed_corpus",
+    shm_mib = 1280,
     snapshot = ":speed_corpus_snapshot",
     visibility = ["//visibility:public"],
 )
@@ -268,6 +284,12 @@ postgres_snapshot(
 postgres_server(
     name = "server_search_corpus",
     snapshot = ":search_corpus_snapshot",
+    visibility = ["//visibility:public"],
+)
+
+postgres_server(
+    name = "server_dispatch_client",
+    snapshot = ":dispatch_snapshot_client",
     visibility = ["//visibility:public"],
 )
 

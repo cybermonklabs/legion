@@ -462,6 +462,10 @@ for (const label of ["Title box", "Spec box", "Create anyway"] as const) {
     const title = dialog.getByRole("textbox", { name: "Title" });
     await expect(title, `${label}: creation dialog opens on Title`).toBeFocused();
     await title.fill(label === "Create anyway" ? subject : "New replay tool");
+    await expect(
+      button(dialog, "Create"),
+      `${label}: a project is chosen, so the form takes a press`
+    ).toBeEnabled();
     const spec = dialog.getByRole("textbox", { name: "Spec (optional)" });
     if (label === "Spec box") await spec.fill("Check the replay window.\n");
     if (label === "Create anyway") {
@@ -699,11 +703,11 @@ for (const label of ["Unfollow", "Unsubscribe"] as const) {
       dialog,
       submit: () => button(dialog, "Confirm").press("Enter"),
       label,
-      busy: follow ? /Unfollowing/ : /Unsubscribing/,
+      busy: follow ? /Unfollowing/ : /Requesting/,
       method: "DELETE",
       url: follow
         ? new RegExp(`/api/v1/asks/${ask.id}/followers/${recipient}$`)
-        : issueURL(issue.key, `/subscribers/${recipient}`),
+        : new RegExp(`/api/v2/issues/${issue.key}/subscribers/${recipient}$`),
     });
   });
 }
@@ -766,10 +770,7 @@ for (const scope of [
   "Read only",
 ] as const) {
   test(`New token ${scope} scope keeps keyboard focus while minting`, async ({ page }) => {
-    await page.goto("/settings");
-    await button(page, "New token").click();
-    const dialog = page.getByRole("dialog", { name: "New token" });
-    await dialog.getByLabel("Label", { exact: true }).fill("Replay reader");
+    const dialog = await openNewToken(page);
     const box = dialog.getByRole("checkbox", { exact: true, name: `${scope} (new token)` });
     await checkPress(
       box,
@@ -789,6 +790,10 @@ async function openNewToken(page: Page): Promise<Locator> {
   await button(page, "New token").click();
   const dialog = page.getByRole("dialog", { name: "New token" });
   await dialog.getByLabel("Label", { exact: true }).fill("Replay reader");
+  await expect(
+    button(dialog, "Create token"),
+    "New token: the page has read who creates it, so the form takes a press"
+  ).toBeEnabled();
   return dialog;
 }
 
@@ -816,7 +821,7 @@ test("New token expiry choice keeps keyboard focus while minting", async ({ page
   });
 });
 
-test("New token Expiry date box keeps keyboard focus while minting", async ({ page }) => {
+test("New token Expiry date box keeps keyboard focus while minting @firefox", async ({ page }) => {
   const dialog = await openNewToken(page);
   await dialog.getByText("A date…", { exact: true }).click();
   const date = dialog.getByLabel("Expiry date", { exact: true });
@@ -833,7 +838,13 @@ test("New token Expiry date box keeps keyboard focus while minting", async ({ pa
       await page.keyboard.type("01012030");
       await afterPress(page);
       await expect(date, "Expiry date: typing while minting leaves the date").toHaveValue(picked);
-      await expect(date, "Expiry date: read-only while minting").toHaveJSProperty("readOnly", true);
+      await expect(date, "Expiry date: refused while minting").toHaveAttribute(
+        "aria-disabled",
+        "true"
+      );
+      await expect(date, "Expiry date: says why it is refused").toHaveAccessibleDescription(
+        /The date cannot change while the token is being created\.$/
+      );
     },
   });
 });

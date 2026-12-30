@@ -397,6 +397,33 @@ func TestTheProjectsRecordsWriteNoOutboxRowOfAnotherProjectsIssue(t *testing.T) 
 				id, err, rowsOf(t, "LEGION-3"))
 		}
 	})
+	t.Run("EnqueueUnder", func(t *testing.T) {
+		replace := func(id int64, issue string) (bool, error) {
+			var queued bool
+			err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+				var err error
+				queued, err = records.EnqueueUnder(ctx, tx, id, mustOutboxRow(t, issue, record.MessagePost{Body: "the reason"}, now))
+				return err
+			})
+			return queued, err
+		}
+		foreign := seed(t, status(t, "OTHERPROJECT-30", now))
+		before := rowsOf(t, "OTHERPROJECT-30")
+		if queued, err := replace(foreign.ID, "OTHERPROJECT-30"); queued || err != nil {
+			t.Errorf("EnqueueUnder of a row keyed OTHERPROJECT-30 = %t, %v; want false and no error", queued, err)
+		}
+		refused(t, record.OutboxKindDispatchMessage, "OTHERPROJECT-30", before)
+		queued, err := replace(foreign.ID, "LEGION-30")
+		if after := rowsOf(t, "OTHERPROJECT-30"); queued || err != nil || !slices.Equal(after, before) {
+			t.Errorf("EnqueueUnder of a reason keyed LEGION-30 under the row keyed OTHERPROJECT-30 = %t, %v with that row %q, want it as it stood, %q", queued, err, after, before)
+		}
+		own := seed(t, status(t, "LEGION-30", now))
+		queued, err = replace(own.ID, "LEGION-30")
+		if got := rowsOf(t, "LEGION-30"); err != nil || !queued || len(got) != 1 ||
+			!strings.HasPrefix(got[0], fmt.Sprintf("%d %s ", own.ID, record.OutboxKindDispatchMessage)) {
+			t.Errorf("EnqueueUnder of the project's own row %d keyed LEGION-30 = %t, %v with the rows %q, want the reason in its place", own.ID, queued, err, got)
+		}
+	})
 	t.Run("ExpediteOutbox", func(t *testing.T) {
 		row := seed(t, status(t, "OTHERPROJECT-4", later))
 		before := rowsOf(t, "OTHERPROJECT-4")
@@ -663,7 +690,7 @@ func TestARestingRootOfAnotherProjectDoesNotHoldTheSignOff(t *testing.T) {
 			if err != nil {
 				return err
 			}
-			refusal, _, err = engine.SignOffRefusal(ctx, tx, intake.SignOff{Issue: "LEGION-1", By: architectTopicToken(t, "LEGION-1"), Generation: 1, Entry: entry})
+			refusal, err = engine.SignOffRefusal(ctx, tx, intake.SignOff{Issue: "LEGION-1", By: architectTopicToken(t, "LEGION-1"), Generation: 1, Entry: entry})
 			return err
 		}); err != nil {
 			t.Fatalf("judge the sign-off of LEGION-1: %v", err)

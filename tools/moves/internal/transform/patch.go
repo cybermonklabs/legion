@@ -79,7 +79,7 @@ func applyPatches(ctx context.Context, r *gitx.Repo, tree string, m manifest.Man
 				}
 				return "", &refuse.Refusal{Kind: "bad-move-map", Subject: m.ID + "/" + p,
 					Reason: reason,
-					Next:   "recreate the patch with git diff --full-index against the kind-transformed patches_base"}
+					Next:   "recreate the patch with git diff --full-index --binary against the kind-transformed patches_base"}
 			}
 			preimage.data, preimage.patched = data, declared.Tree
 			if i+1 < len(preimages) {
@@ -111,7 +111,7 @@ func applyPatches(ctx context.Context, r *gitx.Repo, tree string, m manifest.Man
 			renames, err = patchRenames(ctx, r, preimage, merged)
 			if err != nil {
 				return "", &refuse.Refusal{Kind: "bad-move-map", Subject: m.ID + "/" + p, Reason: err.Error(),
-					Next: "recreate the patch with git diff --full-index against the kind-transformed patches_base"}
+					Next: "recreate the patch with git diff --full-index --binary against the kind-transformed patches_base"}
 			}
 			for k := range side.state.Conflicts {
 				c := &side.state.Conflicts[k]

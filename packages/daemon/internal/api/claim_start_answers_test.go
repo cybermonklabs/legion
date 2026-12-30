@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -327,39 +329,6 @@ func TestAFreshSessionWhoseStartWaitsNamesTheIssueItWaitsOn(t *testing.T) {
 			}
 		})
 	}
-	t.Run("accepted links do not hold the restarted issue", func(t *testing.T) {
-		h, _ := freshSessionWorkflow(t)
-		failedWorkerInPhase(t, h, claim.RoleImplementer, phase.Implementing)
-		const issue, blocker = "LEGION-209", "LEGION-300"
-		blockedBy(t, h, issue, blocker)
-		records := record.NewStoreWithBlockerMerges(testDispatchProject, time.Minute, time.Now)
-		s := &server{pool: h.store.Pool(), records: records, dispatchProject: testDispatchProject}
-		readWait := func(want string) {
-			t.Helper()
-			_, wait, err := s.restartedIssue(h.ctx, issue, phase.Implementing)
-			if err != nil || wait == nil {
-				t.Fatalf("restartedIssue = %+v, %v; want a slot wait", wait, err)
-			}
-			if got := strings.Join(wait.waitsOn, ","); got != want {
-				t.Fatalf("restartedIssue waits on %q, want %q", got, want)
-			}
-		}
-		readWait(blocker)
-		if err := store.Transact(h.ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-			dependent, err := records.Issue(ctx, tx, issue)
-			if err != nil {
-				return err
-			}
-			if dependent == nil {
-				return errors.New("the restarted issue has no record")
-			}
-			_, err = records.AcceptBlockerMerges(ctx, tx, issue, dependent.Generation, "merge", []string{blocker})
-			return err
-		}); err != nil {
-			t.Fatal(err)
-		}
-		readWait("")
-	})
 }
 
 func TestAFreshSessionOfAnEndedWorkerWhoseTaskWaitsForASlotSaysItRuns(t *testing.T) {
@@ -639,6 +608,26 @@ func operatorLaunching(t *testing.T, recorder *httptest.ResponseRecorder, before
 	return got
 }
 
+func retryEndsAfterItsAnswer(t *testing.T, h *harness, ended error, level slog.Level) claim.Token {
+	t.Helper()
+	token := failedRoot(t, h)
+	before := h.stored(token).Generation
+	hung := hangStarts(t, h, ended)
+	recorder := answerWithin(t, "the retry of the failed architect", func() *httptest.ResponseRecorder {
+		return h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/retry", nil)
+	})
+	operatorLaunching(t, recorder, before)
+	hung.release()
+	lines := h.serverLog.waitLines(t, testwait.Context(t), "api: a start answered while it ran ended in an error")
+	if len(lines) != 1 || !strings.Contains(lines[0], "level="+level.String()+" ") || !strings.Contains(lines[0], "claim="+string(token)) {
+		t.Fatalf("the start's end was logged as %q, want one line at %s naming %s", lines, level, token)
+	}
+	if errorLines := h.serverLog.lines("level=ERROR"); level != slog.LevelError && len(errorLines) != 0 {
+		t.Fatalf("the start's end logged %q at Error, want nothing at Error", errorLines)
+	}
+	return token
+}
+
 func TestARetryOfAFailedArchitectAnswersWhileItsStartRuns(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -656,6 +645,31 @@ func TestARetryOfAFailedArchitectAnswersWhileItsStartRuns(t *testing.T) {
 	h.ready(token, "ses_architect", got.Generation)
 	if after := h.stored(token); after.State != supervise.StateReady {
 		t.Errorf("the architect is %s once its start ended, want ready", after.State)
+	}
+}
+
+func TestAStartAnsweredWhileItRanThatEndsInALaunchWaitIsLoggedAsAWarning(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		ended error
+		level slog.Level
+	}{
+		{"a launch that waits for what its spec reads",
+			fmt.Errorf("Dispatch no longer allows the architect to start: %w", supervise.ErrLaunchWaits), slog.LevelWarn},
+		{"an issue that stopped before its process was made",
+			fmt.Errorf("spawn the architect: %w", runtime.ErrProcessStartStopped), slog.LevelWarn},
+		{"a launch wait joined to a fault",
+			errors.Join(supervise.ErrLaunchWaits, errors.New("the store did not answer")), slog.LevelError},
+		{"control: a refusal that is no wait", errors.New("the runtime refused the start"), slog.LevelError},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t)
+			token := retryEndsAfterItsAnswer(t, h, tc.ended, tc.level)
+			if got := h.stored(token); tc.level == slog.LevelWarn && got.State != supervise.StateLaunching {
+				t.Fatalf("the architect whose launch waits is %s, want launching: it is tried again after retryAfter", got.State)
+			}
+		})
 	}
 }
 

@@ -74,16 +74,34 @@ type failRoomDuringLoadStore struct {
 	loading, hold chan struct{}
 }
 
-func (s *failRoomDuringLoadStore) Load(ctx context.Context, room string) (persistence.LoadResult, error) {
-	result, err := s.VersionedStore.Load(ctx, room)
+// LoadRoom is the load a room makes (servicePersistenceAdapter.LoadDoc); Load, ygo's own, runs
+// through it, so a cold write's read arms the same failure.
+func (s *failRoomDuringLoadStore) LoadRoom(ctx context.Context, room string) (StoredLoad, error) {
+	result, err := s.VersionedStore.LoadRoom(ctx, room)
 	if err == nil {
 		s.failDuringLoad(room)
 	}
 	return result, err
 }
 
+func (s *failRoomDuringLoadStore) Load(ctx context.Context, room string) (persistence.LoadResult, error) {
+	loaded, err := s.LoadRoom(ctx, room)
+	if err != nil {
+		return persistence.LoadResult{}, err
+	}
+	return loaded.loadResult(), nil
+}
+
 func (s *failRoomDuringLoadStore) LoadDocument(ctx context.Context, room string) (LoadedDocument, error) {
 	loaded, err := s.VersionedStore.LoadDocument(ctx, room)
+	if err == nil {
+		s.failDuringLoad(room)
+	}
+	return loaded, err
+}
+
+func (s *failRoomDuringLoadStore) LoadForEdit(ctx context.Context, room string, client crdt.ClientID) (LoadedDocument, error) {
+	loaded, err := s.VersionedStore.LoadForEdit(ctx, room, client)
 	if err == nil {
 		s.failDuringLoad(room)
 	}
@@ -282,6 +300,8 @@ func TestARoomFailureIsLoggedWithItsCauseClassAlone(t *testing.T) {
 		{"a known server fault", "document_unloadable", fmt.Errorf("%w: %s", ErrDocumentUnloadable, marker)},
 		{"a recovered panic", "panic", fmt.Errorf("%w: %s", errLoadPanic, marker)},
 		{"a database answer", "postgres sqlstate=" + pgerrcode.QueryCanceled, fmt.Errorf("read the document: %w", &pgconn.PgError{Code: pgerrcode.QueryCanceled, Message: "canceling statement due to statement timeout: " + marker})},
+		{"a bare 57014, as an operator's cancel or a statement's bound ends a load", "postgres sqlstate=" + pgerrcode.QueryCanceled, fmt.Errorf("read %s: %w", marker, &pgconn.PgError{Code: pgerrcode.QueryCanceled, Message: "canceling statement due to user request"})},
+		{"a 57014 marked with context.Canceled, as a docs reader returns a client's close", "canceled", errors.Join(context.Canceled, &pgconn.PgError{Code: pgerrcode.QueryCanceled, Message: "canceling statement due to user request"})},
 		{"a document refusal", `"document is outside the Proof schema"`, fmt.Errorf("%w: %s", ErrDocSchema, marker)},
 		{"a store that did not hold the room's edits within the delivery limit", "store_late", fmt.Errorf("%w: %s", errStoreLate, marker)},
 		{"a store that will never hold an edit the room took", "store_dropped", fmt.Errorf("%w: %s", errStoreDropped, marker)},

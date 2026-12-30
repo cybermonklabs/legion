@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testservicetiming"
 )
 
@@ -47,17 +48,25 @@ func snapshotTemplate(key string) (name, digest string, err error) {
 // alone.
 var errSnapshotFrom = errors.New("a Snapshot Filled copies Open's template, so it sets no From")
 
-// snapshotLeftOpenWait bounds how long BuildSnapshotFilled waits for the backends of the Fill's
-// closed connections to end before it reads a session still on the template as one the Fill left.
+// snapshotLeftOpenWait bounds how long BuildSnapshotFilled waits for Postgres to end the backends of
+// the connections the Fill closed (fillThroughStore's), as noSessionLeftOpen waits for them through
+// testwait in a test binary. A session on the template that is not among them fails at once.
 const snapshotLeftOpenWait = 30 * time.Second
+
+// snapshotFillBound bounds a Snapshot Filled's Fill in BuildSnapshotFilled, which runs in a program
+// that is no test, so no test deadline bounds it: the Fill's context ends then, with a cause that
+// names the Fill and the bound. It is the 300 s deadline of the issues_test shards whose cases
+// wrote these corpora themselves before the snapshot did.
+const snapshotFillBound = 300 * time.Second
 
 // BuildSnapshotFilled makes filled's template under its Snapshot name (snapshotTemplate) on the
 // snapshot action's private PostgreSQL server, whose socket directory is socketDir, as makeFilled
 // makes a filled template: a file copy of open, Open's template, which BuildBazelTemplate made on
 // the same server, with JIT off and the role's statement timeout, filled by filled.Fill through a
-// store of its own (fillThroughStore) and closed to connections. It then gives the template its
-// digest as its comment, which findSnapshotFilled requires, and answers its name. It is for the
-// program the Bazel action runs before it archives the server's data directory
+// store of its own (fillThroughStore) within snapshotFillBound, checked as makeFilled checks it for
+// a session the Fill left open (fillLeftNoSession), and closed to connections. It then gives the
+// template its digest as its comment, which findSnapshotFilled requires, and answers its name. It
+// is for the program the Bazel action runs before it archives the server's data directory
 // (bazel/postgres/pg_snapshot.sh); a server that already holds the template fails it.
 func BuildSnapshotFilled(socketDir, open string, filled Filled) (string, error) {
 	if !filled.Snapshot {
@@ -90,11 +99,22 @@ func BuildSnapshotFilled(socketDir, open string, filled Filled) (string, error) 
 			return "", fmt.Errorf("make the Snapshot template %s of Filled %q (%s): %w", name, filled.Key, statement, err)
 		}
 	}
-	if _, err := fillThroughStore(filled.Key, databaseURL(server, name), filled.Fill); err != nil {
+	fill := func(ctx context.Context, database *store.Store) error {
+		ctx, cancel := context.WithTimeoutCause(ctx, snapshotFillBound,
+			fmt.Errorf("the Fill of Filled %q passed its bound of %s", filled.Key, snapshotFillBound))
+		defer cancel()
+		err := filled.Fill(ctx, database)
+		if cause := context.Cause(ctx); err != nil && cause != nil && !errors.Is(err, cause) {
+			return fmt.Errorf("%w: %w", cause, err)
+		}
+		return err
+	}
+	closed, err := fillThroughStore(filled.Key, databaseURL(server, name), fill)
+	if err != nil {
 		return "", fmt.Errorf("fill the Snapshot template %s: %w", name, err)
 	}
-	if err := noSnapshotSessionLeft(ctx, conn, name); err != nil {
-		return "", fmt.Errorf("the Fill of Filled %q: %w", filled.Key, err)
+	if err := fillLeftNoSession(filled.Key, name, closed, conn, pollWithin(snapshotLeftOpenWait)); err != nil {
+		return "", err
 	}
 	for _, statement := range []string{
 		"alter database " + pgx.Identifier{name}.Sanitize() + " with allow_connections false",
@@ -107,31 +127,18 @@ func BuildSnapshotFilled(socketDir, open string, filled Filled) (string, error) 
 	return name, nil
 }
 
-// noSnapshotSessionLeft waits up to snapshotLeftOpenWait for the client sessions on template to
-// end, as Postgres ends the backends of the connections the Fill's pools closed, and names each
-// still there: one the Fill left open.
-func noSnapshotSessionLeft(ctx context.Context, conn *pgx.Conn, template string) error {
-	end := time.Now().Add(snapshotLeftOpenWait)
-	for {
-		rows, err := conn.Query(ctx, `
-			select format('pid %s, application_name %L, state %L', pid, application_name, state)
-			from pg_stat_activity
-			where datname = $1 and backend_type = 'client backend'
-			order by backend_start, pid`, template)
-		if err != nil {
-			return fmt.Errorf("read the sessions on %s: %w", template, err)
+// pollWithin is a wait for fillLeftNoSession in a program that is no test: it reads holds every
+// testwait.Poll until it is true, and fails once bound has passed.
+func pollWithin(bound time.Duration) func(what string, holds func() bool) error {
+	return func(what string, holds func() bool) error {
+		end := time.Now().Add(bound)
+		for !holds() {
+			if time.Now().After(end) {
+				return fmt.Errorf("storetest: not within %s: %s", bound, what)
+			}
+			time.Sleep(testwait.Poll)
 		}
-		sessions, err := pgx.CollectRows(rows, pgx.RowTo[string])
-		if err != nil {
-			return fmt.Errorf("read the sessions on %s: %w", template, err)
-		}
-		if len(sessions) == 0 {
-			return nil
-		}
-		if time.Now().After(end) {
-			return fmt.Errorf("%d session(s) still on %s %s after the Fill returned: %v", len(sessions), template, snapshotLeftOpenWait, sessions)
-		}
-		time.Sleep(50 * time.Millisecond)
+		return nil
 	}
 }
 

@@ -44,6 +44,8 @@ type Store interface {
 
 	AncestorsOf(ctx context.Context, tx pgx.Tx, project string, keys []string) ([]Issue, error)
 
+	RootsBeneath(ctx context.Context, tx pgx.Tx, project, key string) ([]Issue, error)
+
 	QueuedRootsUnder(ctx context.Context, tx pgx.Tx, key string) ([]Issue, error)
 
 	QueuedConflictNotice(ctx context.Context, tx pgx.Tx, issue string, owner claim.Token, conflict ConflictDelivery) (bool, error)
@@ -60,10 +62,17 @@ type Store interface {
 	ClearSlotOwed(ctx context.Context, tx pgx.Tx, issue string) error
 
 	MarkIssueMoved(ctx context.Context, tx pgx.Tx, key string, at time.Time) error
+	ForgetTodoMove(ctx context.Context, tx pgx.Tx, key string) error
+
+	MarkStopped(ctx context.Context, tx pgx.Tx, keys []string, by string) ([]string, error)
+	MarkStoppedBy(ctx context.Context, tx pgx.Tx, keys []string, by, actor string) ([]string, error)
+	ClaimStopSeen(ctx context.Context, tx pgx.Tx, issue, by string, seq int64, at time.Time) (bool, error)
+	ResumeStopped(ctx context.Context, tx pgx.Tx, key string) ([]string, error)
+	ResumeOwnStop(ctx context.Context, tx pgx.Tx, key, actor string) ([]string, error)
+	IssueStop(ctx context.Context, tx pgx.Tx, key string) (by, actor string, err error)
+	HoldStopSeq(ctx context.Context, tx pgx.Tx, key, by string, seq int64) (bool, error)
 
 	MarkHoldBegan(ctx context.Context, tx pgx.Tx, key string, at time.Time) error
-
-	MarkTreeStalledTold(ctx context.Context, tx pgx.Tx, root string, at time.Time) error
 
 	UnfilledIssues(ctx context.Context, tx pgx.Tx, project string) ([]Issue, error)
 	FillIssueRepository(ctx context.Context, tx pgx.Tx, key, repo, defaultBranch, githubRepo string) error
@@ -79,7 +88,6 @@ type Store interface {
 
 	ReopenPullRequestEndedWhileLeft(ctx context.Context, tx pgx.Tx, repo string, number int, reopenedAt *time.Time) (bool, error)
 	MarkPullRequestMergeStateUnread(ctx context.Context, tx pgx.Tx, repo string, number int) error
-	MarkProjectPullRequestMergeStatesUnread(ctx context.Context, tx pgx.Tx, project string) error
 
 	NoteIssueRepositoryChange(ctx context.Context, tx pgx.Tx, key string, change *RepositoryChange) error
 
@@ -89,6 +97,12 @@ type Store interface {
 	PutRepoNote(ctx context.Context, tx pgx.Tx, note RepoNote) error
 
 	PutDispatchIssue(ctx context.Context, tx pgx.Tx, reading DispatchReading) error
+	PutDispatchIssues(ctx context.Context, tx pgx.Tx, readings []DispatchReading) error
+	BeginDispatchRecovery(ctx context.Context, tx pgx.Tx, project, listing string) (int64, error)
+	StageDispatchRecovery(ctx context.Context, tx pgx.Tx, generation int64, readings []DispatchReading) error
+	PublishDispatchRecovery(ctx context.Context, tx pgx.Tx, generation int64) error
+	AbandonDispatchRecovery(ctx context.Context, tx pgx.Tx, project string) error
+	ReclaimDispatchRecovery(ctx context.Context, tx pgx.Tx, project string, limit int) (bool, error)
 
 	TakeDispatchRefill(ctx context.Context, tx pgx.Tx, project string) (removed []string, refilled bool, err error)
 
@@ -96,12 +110,6 @@ type Store interface {
 	DispatchIssues(ctx context.Context, tx pgx.Tx, project string) ([]DispatchIssueRow, error)
 
 	DispatchIssuesOf(ctx context.Context, tx pgx.Tx, keys []string) ([]DispatchIssueRow, error)
-	BlockerMergesEnabled() bool
-	PutBlockerMergeReads(ctx context.Context, tx pgx.Tx, reads []BlockerMerge) error
-
-	AcceptBlockerMerges(ctx context.Context, tx pgx.Tx, dependent string, generation uint64, kind string, keys []string) ([]string, error)
-
-	ReconcileProvisionalBlockerMerges(ctx context.Context, tx pgx.Tx, dependent string, generation uint64, now time.Time, refuted, unread, done []string) ([]string, error)
 
 	DispatchChildren(ctx context.Context, tx pgx.Tx, parents []string) (map[string][]DispatchIssueRow, error)
 
@@ -110,6 +118,7 @@ type Store interface {
 	DispatchClaim(ctx context.Context, tx pgx.Tx, key string) (string, error)
 
 	DispatchIssueApplied(ctx context.Context, tx pgx.Tx, key string) (int64, error)
+	DispatchIssuesApplied(ctx context.Context, tx pgx.Tx, keys []string) (map[string]int64, error)
 	Phases(ctx context.Context, tx pgx.Tx, issue string) ([]PhaseRow, error)
 
 	AllPhases(ctx context.Context, tx pgx.Tx, project string) (map[string][]PhaseRow, error)
@@ -118,14 +127,6 @@ type Store interface {
 	PhasesOf(ctx context.Context, tx pgx.Tx, issues []string) (map[string][]PhaseRow, error)
 
 	PutPhase(ctx context.Context, tx pgx.Tx, phase PhaseRow) error
-
-	PutCheckState(ctx context.Context, tx pgx.Tx, state HeldCheckState) (bool, error)
-
-	PutCheckSet(ctx context.Context, tx pgx.Tx, issue, repo, head string, checks []string, seq int64) (bool, error)
-
-	HeadStates(ctx context.Context, tx pgx.Tx, issue, repo, head string) (HeadStates, error)
-
-	HeldCheckStateSeqs(ctx context.Context, tx pgx.Tx, issue string) (HeldCheckStateSeqs, error)
 
 	MovePhaseToStep(ctx context.Context, tx pgx.Tx, issue string, role claim.Role, task string, place int) error
 
@@ -150,6 +151,8 @@ type Store interface {
 	MergePullRequestRow(ctx context.Context, tx pgx.Tx, issue string) (*PullRequest, error)
 
 	MergeRunPullRequestRow(ctx context.Context, tx pgx.Tx, issue string) (*PullRequest, error)
+	MergeRunPullRequestRowOfTask(ctx context.Context, tx pgx.Tx, issue, task string) (*PullRequest, error)
+	MergeRunPullRequestRows(ctx context.Context, tx pgx.Tx, issue string) ([]PullRequest, error)
 	TaskPullRequestRows(ctx context.Context, tx pgx.Tx, issue string) ([]PullRequest, error)
 
 	TaskPullRequestRowsOf(ctx context.Context, tx pgx.Tx, issues []string) (map[string][]PullRequest, error)
@@ -170,9 +173,8 @@ type Store interface {
 
 	PullRequestSetsOf(ctx context.Context, tx pgx.Tx, issues []string) (map[string][]PullRequest, error)
 
-	ProjectionPullRequests(ctx context.Context, tx pgx.Tx, issues []string) (map[string]ProjectedPullRequests, error)
-
 	PutPullRequest(ctx context.Context, tx pgx.Tx, pr PullRequest) error
+	CompletePullRequestMerge(ctx context.Context, tx pgx.Tx, issue string, generation uint64, merge Merge) error
 
 	SetPullRequestDraft(ctx context.Context, tx pgx.Tx, repo string, number int, draft bool, at, recordedAt time.Time) (changed bool, err error)
 	SetPullRequestBaseMoved(ctx context.Context, tx pgx.Tx, repo string, number int, after string, at time.Time) error
@@ -198,6 +200,7 @@ type Store interface {
 	PutReviewAssignment(ctx context.Context, tx pgx.Tx, assigned ReviewAssignment) error
 	ReviewAssignmentOf(ctx context.Context, tx pgx.Tx, issue string) (*ReviewAssignment, error)
 	CompleteReviewAssignment(ctx context.Context, tx pgx.Tx, assigned ReviewAssignment) error
+
 	ProductionCheckAt(ctx context.Context, tx pgx.Tx, issue string, openedAt time.Time) (*ProductionCheck, error)
 
 	NewestProductionCheck(ctx context.Context, tx pgx.Tx, issue string) (*ProductionCheck, error)
@@ -205,7 +208,10 @@ type Store interface {
 	ProductionChecksOf(ctx context.Context, tx pgx.Tx, issue string, generation uint64) ([]ProductionCheck, error)
 	ProductionChecksOfIssue(ctx context.Context, tx pgx.Tx, issue string) ([]ProductionCheck, error)
 	OpenProductionChecksOfIssue(ctx context.Context, tx pgx.Tx, issue string) ([]ProductionCheck, error)
+	SparedThroughLinger(ctx context.Context, tx pgx.Tx, root Issue) (map[string]bool, error)
 	PutProductionCheck(ctx context.Context, tx pgx.Tx, check ProductionCheck) error
+	SetProductionCheckWake(ctx context.Context, tx pgx.Tx, issue, project string, openedAt, wakeAt time.Time) error
+	MarkCheckWakeOverride(ctx context.Context, tx pgx.Tx, check ProductionCheck, at time.Time, cooldown time.Duration) (bool, error)
 
 	CarryProductionChecks(ctx context.Context, tx pgx.Tx, issue, tree string, from, to uint64) error
 
@@ -216,12 +222,19 @@ type Store interface {
 	MarkRetroStarted(ctx context.Context, tx pgx.Tx, issue string, generation uint64, at time.Time) error
 
 	OpenRetroAfterClose(ctx context.Context, tx pgx.Tx, issue string, generation uint64, tree string,
-		openedAt, boundAt time.Time, agent claim.Token, entry int64) error
+		openedAt time.Time, agent claim.Token, entry int64) error
 	EndRetroAfterClose(ctx context.Context, tx pgx.Tx, issue string, generation uint64,
 		endedAt time.Time, outcome RetroOutcome, cause RetroEndCause) (RunRetro, bool, error)
-	DropRetroQueued(ctx context.Context, tx pgx.Tx, issue string, generation uint64) error
 
 	RunRetro(ctx context.Context, tx pgx.Tx, issue string, generation uint64) (*RunRetro, error)
+	OpenTaskRetro(ctx context.Context, tx pgx.Tx, key TaskRetroKey, tree string, startedAt, openedAt time.Time, agent claim.Token, entry int64) error
+	EndTaskRetro(ctx context.Context, tx pgx.Tx, key TaskRetroKey, endedAt time.Time, outcome RetroOutcome, cause RetroEndCause) (RunRetro, bool, error)
+	DropTaskRetroQueued(ctx context.Context, tx pgx.Tx, key TaskRetroKey) error
+	RetroOfTask(ctx context.Context, tx pgx.Tx, key TaskRetroKey) (*RunRetro, error)
+	RetroOfAgent(ctx context.Context, tx pgx.Tx, issue string, generation uint64, agent claim.Token) (*RunRetro, error)
+	RetrosOfRun(ctx context.Context, tx pgx.Tx, issue string, generation uint64) ([]RunRetro, error)
+	OpenRetrosOfIssue(ctx context.Context, tx pgx.Tx, issue string) ([]RunRetro, error)
+
 	NewestRunRetro(ctx context.Context, tx pgx.Tx, issue string) (*RunRetro, error)
 	NewestRetroAfterClose(ctx context.Context, tx pgx.Tx, issue string) (*RunRetro, error)
 
@@ -241,8 +254,6 @@ type Store interface {
 
 	SessionClaim(ctx context.Context, tx pgx.Tx, project, session string) (SessionClaim, bool, error)
 
-	ProjectClaims(ctx context.Context, tx pgx.Tx, project string, issues []string) ([]TreeClaim, error)
-
 	ProjectReleasedClaims(ctx context.Context, tx pgx.Tx, project string) ([]SuspendedClaim, error)
 
 	HolderClaims(ctx context.Context, tx pgx.Tx, projectToken, projectKey string) ([]HolderClaim, error)
@@ -250,6 +261,8 @@ type Store interface {
 	HolderClaimsOfIssue(ctx context.Context, tx pgx.Tx, projectToken, projectKey, issue string) ([]HolderClaim, error)
 
 	AddParkedDecision(ctx context.Context, tx pgx.Tx, decision ParkedDecision) error
+
+	OweDecisionAgain(ctx context.Context, tx pgx.Tx, decision ParkedDecision) error
 
 	ParkedDecisions(ctx context.Context, tx pgx.Tx, tree string) ([]ParkedDecision, error)
 
@@ -260,6 +273,8 @@ type Store interface {
 	MoveKeptClaims(ctx context.Context, tx pgx.Tx, from, to int64) error
 
 	ReleaseKeptClaims(ctx context.Context, tx pgx.Tx, row int64) ([]string, error)
+
+	ReleaseNoticeClaims(ctx context.Context, tx pgx.Tx, issue string, source int64, named KeptDecisions) error
 
 	ReleaseHeldDecisions(ctx context.Context, tx pgx.Tx, token claim.Token, delivery string, marks []DecisionMark) ([]string, error)
 
@@ -274,19 +289,18 @@ type Store interface {
 	TreeMembersRun(ctx context.Context, tx pgx.Tx, tree string) (bool, error)
 
 	KeepReadmittedApproval(ctx context.Context, tx pgx.Tx, root string, approval KeptApproval) error
+	OweApprovalAgain(ctx context.Context, tx pgx.Tx, root string, approval KeptApproval) error
 
 	DropReadmittedApproval(ctx context.Context, tx pgx.Tx, root string) error
+
+	DropReadmittedApprovalOf(ctx context.Context, tx pgx.Tx, root string, steps []DesignStep) error
+
+	ForgetClaimedApproval(ctx context.Context, tx pgx.Tx, root string, approval KeptApproval, row int64) (bool, error)
 	ReadmittedApproval(ctx context.Context, tx pgx.Tx, root string) (approved, latest int, err error)
 
 	TellChildrenFirst(ctx context.Context, tx pgx.Tx, issue, tree string, generation uint64, at time.Time) (bool, error)
 
-	TellArchitectsStalled(ctx context.Context, tx pgx.Tx, stalls []ArchitectStall) ([]bool, error)
-
-	ArchitectStallsUntold(ctx context.Context, tx pgx.Tx, stalls []ArchitectStall) (bool, error)
-
-	DropDesignGateReminder(ctx context.Context, tx pgx.Tx, row OutboxRow, generation uint64) error
-
-	ForgetKeptDecisions(ctx context.Context, tx pgx.Tx, tree string, kept KeptDecisions, row int64) error
+	ForgetKeptDecisions(ctx context.Context, tx pgx.Tx, tree string, kept KeptDecisions, row int64) (KeptDecisions, error)
 
 	ClaimSession(ctx context.Context, tx pgx.Tx, token claim.Token) (string, plan.AgentID, error)
 	ClaimGeneration(ctx context.Context, tx pgx.Tx, token claim.Token) (uint64, error)
@@ -295,8 +309,8 @@ type Store interface {
 	SetSubmittedReviewAttempt(ctx context.Context, tx pgx.Tx, submitted SubmittedReview) error
 	PutSubmittedReview(ctx context.Context, tx pgx.Tx, submitted SubmittedReview) error
 	CompletedSubmittedReviewID(ctx context.Context, tx pgx.Tx, issue, request string) (int64, error)
+	CompletedReviewsForPull(ctx context.Context, tx pgx.Tx, review SubmittedReview) ([]SubmittedReview, error)
 	SubmittedReviewOf(ctx context.Context, tx pgx.Tx, repo string, id int64) (*SubmittedReview, error)
-	SubmittedReviewsOf(ctx context.Context, tx pgx.Tx, issues []string) (map[string][]SubmittedReview, error)
 
 	IssueClaims(ctx context.Context, tx pgx.Tx, project, issue string) ([]IssueClaim, error)
 
@@ -313,6 +327,7 @@ type Store interface {
 	FillNextChangeStartHead(ctx context.Context, tx pgx.Tx, issue string, number int, head string) (bool, error)
 
 	CompleteMergeSnapshot(ctx context.Context, tx pgx.Tx, issue string, merge Merge) (Merge, bool, error)
+	CompleteMergeSnapshotFromGitHub(ctx context.Context, tx pgx.Tx, issue string, merge Merge) (Merge, bool, error)
 
 	MergeHistoryOf(ctx context.Context, tx pgx.Tx, key string) (MergeHistoryRow, error)
 
@@ -321,19 +336,6 @@ type Store interface {
 	ConfirmNeverMerged(ctx context.Context, tx pgx.Tx, key string) error
 
 	ConsumeNeverMergedConfirmation(ctx context.Context, tx pgx.Tx, key string) (bool, error)
-
-	PendingMergeRead(ctx context.Context, tx pgx.Tx, issue string) (*PendingMergeRead, error)
-
-	QueueMergeRead(ctx context.Context, tx pgx.Tx, read MergeRead, now time.Time) (bool, error)
-
-	TakeOverMergeRead(ctx context.Context, tx pgx.Tx, issue string, requester claim.Role, request, person string) error
-
-	RefreshMergeRead(ctx context.Context, tx pgx.Tx, issue string, now time.Time) (bool, error)
-	CancelMergeRead(ctx context.Context, tx pgx.Tx, issue string) error
-
-	UnreadMergeReads(ctx context.Context, tx pgx.Tx, project string) ([]PendingMergeRead, error)
-
-	MarkMergeUnreadTold(ctx context.Context, tx pgx.Tx, id int64, at time.Time) error
 
 	RecordOwnWriteAsker(ctx context.Context, tx pgx.Tx, asker OwnWriteAsker) (OwnWriteAsker, bool, error)
 
@@ -349,8 +351,8 @@ type Store interface {
 	PutDefect(ctx context.Context, tx pgx.Tx, defect Defect) (int64, error)
 
 	OpenDefects(ctx context.Context, tx pgx.Tx, issue string) ([]Defect, error)
-	LiveUnmergedHeads(ctx context.Context, tx pgx.Tx, issue string) ([]UnmergedHead, error)
-	ProveUnmergedHeads(ctx context.Context, tx pgx.Tx, issue string, heads []string, at time.Time) error
+	CarriedUnmergedHeads(ctx context.Context, tx pgx.Tx, issue string, generation uint64) ([]UnmergedHead, error)
+	ProveCarriedUnmergedHeads(ctx context.Context, tx pgx.Tx, issue string, generation uint64, heads []string, at time.Time) error
 
 	OpenPersonRequests(ctx context.Context, tx pgx.Tx, keys []string) (map[string]bool, error)
 
@@ -361,12 +363,13 @@ type Store interface {
 	ClearWaitShown(ctx context.Context, tx pgx.Tx, issue string, shown StoredWait) error
 
 	WithdrawDefect(ctx context.Context, tx pgx.Tx, issue string, id int64, reason string, at time.Time) (bool, error)
+	RetractCheckResultDefect(ctx context.Context, tx pgx.Tx, issue, check, result, head string, at time.Time) error
 
 	CarryDefects(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, ids []int64) error
-	CarryNextChangeDefects(ctx context.Context, tx pgx.Tx, issue string, generation uint64, ids []int64, pending []string) ([]Defect, error)
+	CarryNextChangeDefects(ctx context.Context, tx pgx.Tx, issue string, generation uint64, ids []int64) ([]Defect, error)
 	MergeDefects(ctx context.Context, tx pgx.Tx, issue string, generation uint64, at time.Time) error
 
-	CloseDefectsByPerson(ctx context.Context, tx pgx.Tx, issue, person string, at time.Time) ([]int64, []Defect, error)
+	CloseDefectsAtClose(ctx context.Context, tx pgx.Tx, issue, person, reason string, at time.Time) ([]int64, []Defect, error)
 
 	PutCheckRead(ctx context.Context, tx pgx.Tx, read CheckRead) (bool, error)
 	NewestCheckRead(ctx context.Context, tx pgx.Tx, issue string) (*CheckRead, error)
@@ -586,11 +589,6 @@ type Store interface {
 
 	RestartCaughtUp(ctx context.Context, tx pgx.Tx, issue string) error
 
-	CheckStatesSeqs(ctx context.Context, tx pgx.Tx, issues []string) (map[string]int64, error)
-
-	SetCheckStatesSeq(ctx context.Context, tx pgx.Tx, issue string, seq, serial int64) error
-	RaiseCheckStatesSerial(ctx context.Context, tx pgx.Tx, issue string, seq, serial int64) error
-
 	PutAssignments(ctx context.Context, tx pgx.Tx, issue string, rows []Assignment) (int, error)
 
 	CarryAssignments(ctx context.Context, tx pgx.Tx, project, key, from string, settled []DeclaredExperiment) (int, error)
@@ -602,6 +600,10 @@ type Store interface {
 	Slots(ctx context.Context, tx pgx.Tx) ([]Slot, error)
 	PutSlot(ctx context.Context, tx pgx.Tx, slot Slot) error
 	ReleaseSlot(ctx context.Context, tx pgx.Tx, issue string) error
+	SlotReservations(ctx context.Context, tx pgx.Tx) ([]SlotReservation, error)
+	ReserveAdmissionSlot(ctx context.Context, tx pgx.Tx, issue Issue, slot Slot, revision int64, moveToActive bool) (SlotReservation, error)
+	ReleaseAdmissionReservation(ctx context.Context, tx pgx.Tx, reservation SlotReservation) error
+	ReleaseStaleAdmissionReservations(ctx context.Context, tx pgx.Tx, project string) error
 
 	MarkSlotWait(ctx context.Context, tx pgx.Tx, issue string, waits bool, at time.Time) error
 
@@ -625,9 +627,7 @@ type Store interface {
 
 	ControllerSession(ctx context.Context, tx pgx.Tx, project string) (string, error)
 
-	ControllerNoticePending(ctx context.Context, tx pgx.Tx, project string, kind NoticeKind, issue string, role claim.Role, token claim.Token) (bool, error)
-
-	ControllerNoticesPending(ctx context.Context, tx pgx.Tx, project string, kind NoticeKind, issues []string, role claim.Role) (map[string]struct{}, error)
+	ControllerNoticePending(ctx context.Context, tx pgx.Tx, project string, kind NoticeKind) (bool, error)
 
 	PersonHandoverPending(ctx context.Context, tx pgx.Tx, issue string) (bool, error)
 
@@ -647,9 +647,15 @@ type Store interface {
 	QueueAdmissionBlock(ctx context.Context, tx pgx.Tx, project string, block AdmissionBlock) (bool, error)
 	RankState(ctx context.Context, tx pgx.Tx, project string) (RankState, error)
 	PutRankState(ctx context.Context, tx pgx.Tx, project string, state RankState) error
+	VisibleBlockers(ctx context.Context, tx pgx.Tx, project string) (map[string]VisibleBlockers, error)
+	PutVisibleBlockers(ctx context.Context, tx pgx.Tx, project string, seen map[string]VisibleBlockers) error
 	Enqueue(ctx context.Context, tx pgx.Tx, row OutboxRow) error
 
 	EnqueueID(ctx context.Context, tx pgx.Tx, row OutboxRow) (int64, error)
+
+	EnqueueUnder(ctx context.Context, tx pgx.Tx, id int64, row OutboxRow) (bool, error)
+
+	DropOlderUnattemptedSuspensions(ctx context.Context, tx pgx.Tx, row OutboxRow, newerID int64) error
 
 	EnqueueStart(ctx context.Context, tx pgx.Tx, row OutboxRow) error
 
@@ -662,8 +668,6 @@ type Store interface {
 	RenewOutboxLease(ctx context.Context, tx pgx.Tx, id int64, leaseToken string, until time.Time) (renewed, gone bool, err error)
 
 	NextDue(ctx context.Context, tx pgx.Tx, issue string, kinds []OutboxKind, now time.Time) (time.Time, bool, error)
-	TaskAttestationReadQueued(ctx context.Context, tx pgx.Tx, issue string, read TaskAttestationRead) (bool, error)
-	ForwardMergeReadQueued(ctx context.Context, tx pgx.Tx, issue, id string) (bool, error)
 
 	OutboxQueued(ctx context.Context, tx pgx.Tx, issue string, kind OutboxKind) (bool, error)
 
@@ -672,6 +676,7 @@ type Store interface {
 	OldestRoleMessage(ctx context.Context, tx pgx.Tx, issue, role string, except int64) (OutboxRow, bool, error)
 
 	OutboxWaiting(ctx context.Context, tx pgx.Tx, issue string, kind OutboxKind) (OutboxRow, bool, error)
+	CloseRequestQueued(ctx context.Context, tx pgx.Tx, issue string, generation uint64) (bool, error)
 	UnfinishedLanes(ctx context.Context, tx pgx.Tx, project string) ([]LaneKey, error)
 
 	HeldRows(ctx context.Context, tx pgx.Tx, project, issue string, now time.Time) ([]HeldRow, error)
@@ -719,21 +724,6 @@ type Store interface {
 
 	DeleteHandoverAt(ctx context.Context, tx pgx.Tx, issue, tree string, generation uint64) error
 
-	PutStatusWriteAttempt(ctx context.Context, tx pgx.Tx, id StatusWriteID, leaseToken string) (bool, error)
-	StatusWriteOfRow(ctx context.Context, tx pgx.Tx, row int64) (*StatusWriteID, error)
-	StatusWriteByID(ctx context.Context, tx pgx.Tx, writeID string) (*StatusWriteID, error)
-
-	MatchStatusWrite(ctx context.Context, tx pgx.Tx, writeID string, seq int64) error
-
-	BumpStatusWriteKey(ctx context.Context, tx pgx.Tx, row int64, leaseToken string) (bool, error)
-
-	OpenStatusWrites(ctx context.Context, tx pgx.Tx, issue string, seq int64) (bool, error)
-
-	SweepStatusWrites(ctx context.Context, tx pgx.Tx, project string) (int64, error)
-	ReleaseRetry(ctx context.Context, tx pgx.Tx, issue string) (*ReleaseRetry, error)
-	PutReleaseRetry(ctx context.Context, tx pgx.Tx, retry ReleaseRetry) error
-	DeleteReleaseRetry(ctx context.Context, tx pgx.Tx, issue string) error
-
 	HandedOverRoot(ctx context.Context, tx pgx.Tx, issue string) (*HandedOverRoot, error)
 	PutHandedOverRoot(ctx context.Context, tx pgx.Tx, root HandedOverRoot) error
 	WaitingNotices(ctx context.Context, tx pgx.Tx, project string, now time.Time) ([]OutboxRow, error)
@@ -743,14 +733,16 @@ type Store interface {
 	DropCatchUps(ctx context.Context, tx pgx.Tx, issue string) ([]int64, error)
 
 	DropStatusWrites(ctx context.Context, tx pgx.Tx, issue string) error
-
-	DropSetBacksOver(ctx context.Context, tx pgx.Tx, issue, status string) error
+	DropStatusWritesBesideClose(ctx context.Context, tx pgx.Tx, issue string) error
+	DropStatusWritesOfKinds(ctx context.Context, tx pgx.Tx, issue string, kinds ...StatusRowKind) error
 
 	DropOutboxRow(ctx context.Context, tx pgx.Tx, row OutboxRow) (bool, error)
 
 	DropOutboxRows(ctx context.Context, tx pgx.Tx, rows []int64) error
 
 	DropUnfencedCheckWakes(ctx context.Context, tx pgx.Tx, check ProductionCheck) error
+	CheckHoldRetryQueued(ctx context.Context, tx pgx.Tx, check ProductionCheck) (bool, error)
+	LockCheckWakeLease(ctx context.Context, tx pgx.Tx, issue string, id int64, leaseToken string, now time.Time) error
 
 	OutboxLeased(ctx context.Context, tx pgx.Tx, id int64, leaseToken string) (bool, error)
 	TreeIssues(ctx context.Context, tx pgx.Tx, tree string) ([]Issue, error)

@@ -3,6 +3,7 @@ package daemon
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net"
@@ -29,6 +30,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/stream"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/taskway"
 	"github.com/sjawhar/legion/daemon/internal/wakepace"
 )
 
@@ -45,6 +47,7 @@ type supervision struct {
 	alerts                  *fleetalert.Writer
 	refreshGate             supervise.RefreshAdmitter
 	planRole                planRoleReader
+	agentRuns               *taskway.Registry
 	recorder                agenthistory.Recorder
 	restoreRegistry         func(context.Context)
 	afterRefreshAdmit       func(claim.Token, *supervise.RefreshCredit)
@@ -76,8 +79,6 @@ type supervision struct {
 	reportStore             capabilityReportStore
 	finalKept               func(ctx context.Context, tx pgx.Tx) error
 	olderPluginTasks        func(ctx context.Context, claims []supervise.Claim, floor int)
-	backstopMu              sync.Mutex
-	backstopOwed            map[claim.Token]stallNoticeOwed
 
 	cancel         context.CancelFunc
 	confirmMu      sync.Mutex
@@ -112,12 +113,45 @@ func shimAddress(bound, advertiseHost string) (string, error) {
 	return "tcp://" + net.JoinHostPort(advertiseHost, port), nil
 }
 
-func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, p plan, st *store.Store, apps appauth.Source, claimApps appauth.RoleApps, planRole planRoleReader,
-	pacer *wakepace.Pacer, interval time.Duration, refreshGate supervise.RefreshAdmitter, pauses *projectPause) (*supervision, error) {
-	claims, err := st.LiveClaims(boot, p.project)
-	if err != nil {
-		return nil, err
+// prepareAgentRuns takes the boot's one read of the live claims, which openSupervision takes too.
+func prepareAgentRuns(ctx context.Context, cfg config.Config, p *plan, st *store.Store, claims []supervise.Claim, log *slog.Logger) error {
+	p.agentRegistry, p.agentRuns, p.agentProgramRole = nil, nil, nil
+	registry := taskway.NewRegistry()
+	if err := restoreAgentRuns(ctx, st, claims, registry); err != nil {
+		return err
 	}
+	if len(cfg.ACPRoles) > 0 || len(registry.Runs()) != 0 {
+		p.agentRegistry, p.agentRuns = registry, newTaskwayRuns()
+		p.agentProgramRole = func(role claim.Role) bool {
+			return role != claim.RoleController && cfg.ACPRole(role) && cfg.BackendFor(role) == runtime.BackendClaude
+		}
+		if len(cfg.ACPRoles) > 0 {
+			log.Info("taskway: the launcher runs the program of these roles, which read their task from Dispatch", "roles", cfg.ACPRoles)
+		}
+	}
+	if p.setAgentRuns != nil {
+		p.setAgentRuns(p.agentRuns)
+	}
+	return nil
+}
+
+// checkAgentLauncher refuses the start of a deployment whose runtime runs no agent program of its
+// own while its setting names roles that need one. Such a deployment gets no silent old way: it is
+// told what to change.
+func checkAgentLauncher(cfg config.Config, rt runtime.Runtime) error {
+	if len(cfg.ACPRoles) == 0 {
+		return nil
+	}
+	if _, ok := rt.(taskway.Launcher); !ok {
+		return fmt.Errorf("acp_roles names %s, and the %s runtime runs no agent program of its own: "+
+			"run this project under runtime.kubernetes, or take those roles out of acp_roles",
+			runtime.JoinRoles(cfg.ACPRoles), cfg.Runtime.Name)
+	}
+	return nil
+}
+
+func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, p plan, st *store.Store, claims []supervise.Claim, apps appauth.Source, claimApps appauth.RoleApps, planRole planRoleReader,
+	pacer *wakepace.Pacer, interval time.Duration, refreshGate supervise.RefreshAdmitter, pauses *projectPause) (*supervision, error) {
 	releaseStopped, err := readReleaseStoppedClaims(boot, st, p.project, claims, log)
 	if err != nil {
 		return nil, err
@@ -147,7 +181,10 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 	sup.beforeDecision = p.beforeDecision
 	sup.claimCall = p.claimCall
 	listener, err := stream.Listen(draining, p.stream,
-		sup.helloResolver(tokens, cfg.WorkerRPCTimeout), stream.Options{RPCTimeout: cfg.WorkerRPCTimeout, Log: log, Listen: p.streamListen, Modes: p.paneModes})
+		sup.helloResolver(tokens, cfg.WorkerRPCTimeout), stream.Options{
+			RPCTimeout: cfg.WorkerRPCTimeout, Log: log, Listen: p.streamListen, Modes: p.paneModes,
+			RecordTaskScopeEnd: sup.recordTaskScopeEnd,
+		})
 	if err != nil {
 		cancel()
 		endDrain()
@@ -164,6 +201,12 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 	if cached == nil {
 		cached = func() []ghrepo.Repository { return nil }
 	}
+	agentRuns := p.agentRegistry
+	if agentRuns != nil {
+		if p.agentRuns != nil {
+			p.agentRuns.serve(taskway.NewAgents(), agentRuns, sup.post, st, p.clock.Now, log)
+		}
+	}
 	rt, err := p.newRuntime(supervising, listener, dial, apps, claimApps, p.repository, st, cached, p.release.held)
 	if err != nil {
 		cancel()
@@ -174,36 +217,73 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 	conns, specs := stagedSupervision(listener,
 		launchSpecs(cfg, &p, log, !rt.ProvisionsWorkspaces(), launchVariants(st, cfg.ExperimentsDeclared(), cfg.StateDir), launchMergedHeads(rt, st, p.project), planRole),
 		sup, log)
+	if err := checkAgentLauncher(cfg, rt); err != nil {
+		cancel()
+		endDrain()
+		return nil, err
+	}
+	if agentRuns != nil {
+		if launcher, ok := rt.(taskway.Launcher); ok {
+			conns = taskway.Conns(conns, agentRuns, launcher)
+		} else if len(agentRuns.Runs()) != 0 {
+			cancel()
+			endDrain()
+			return nil, errors.New("the runtime cannot serve a recorded living agent run")
+		}
+	}
 	gated := gateLaunch(tokens.Recording(recordingOwnerTold(st, record.NewStore())), p.release, p.checkLaunch)
 	gated.codexIssues = p.codexIssues
 	sup.deps = supervise.Deps{
-		Runtime:                 rt,
-		Conns:                   conns,
-		Store:                   pruning(gated, runtime.SecretsDir(cfg.StateDir), log),
-		Specs:                   specs,
-		WorkerEvent:             p.workerEvent,
-		WorkerEventsWith:        p.workerEventsWith,
-		WorkerPrompt:            p.workerPrompt,
-		WorkerRelease:           p.workerRelease,
-		RoleCommits:             roleCommits(cfg.Deployment(), planRole),
-		ReviewHead:              p.reviewHead,
-		CommentReviews:          cfg.Projects[cfg.Project].CommentReviews,
-		FirstMessageKeepEnds:    p.firstMessageKeepEnds,
-		Secrets:                 p.secretsEnroller,
-		Registrar:               p.secretsRegistrar,
-		StepStands:              p.stepStands,
-		RecordStartFailure:      p.recordStartFailure,
-		WaitHolds:               p.waitHolds,
-		WaitTaskCurrent:         p.waitTaskCurrent,
-		LookHolds:               p.lookHolds,
-		RetroWakeHolds:          p.retroWakeHolds,
-		RetroAfterCloseHolds:    p.retroAfterCloseHolds,
-		PhaseRole:               p.phaseRole,
-		WaitsOnChildren:         p.waitsOnChildren,
-		RootHears:               p.rootHears,
-		RootTask:                p.rootTask,
-		DesignNews:              p.designNews,
-		TaskText:                p.taskText,
+		Runtime:           rt,
+		Conns:             conns,
+		Store:             pruning(gated, runtime.SecretsDir(cfg.StateDir), log),
+		CheckProcessStart: p.checkProcessStart,
+		OrderProcessStart: p.orderProcessStart,
+		Specs:             specs,
+		AgentRun: func(token claim.Token, generation uint64) bool {
+			if agentRuns == nil {
+				return false
+			}
+			run, ordered := agentRuns.AgentRun(token)
+			return ordered && run.Generation == generation
+		},
+		TaskByCommand: func(c supervise.Claim) bool {
+			configured := p.agentProgramRole != nil && p.agentProgramRole(c.Role)
+			return supervise.TaskByCommand(c, configured, p.agentRuns.ordered(c.Token, c.Generation))
+		},
+		WorkerEvent:          p.workerEvent,
+		WorkerEventsWith:     p.workerEventsWith,
+		WorkerPrompt:         p.workerPrompt,
+		WorkerRelease:        p.workerRelease,
+		RoleCommits:          roleCommits(cfg.Deployment(), planRole),
+		CommentReviews:       cfg.Projects[cfg.Project].CommentReviews,
+		Secrets:              p.secretsEnroller,
+		Registrar:            p.secretsRegistrar,
+		StepStands:           p.stepStands,
+		RecordStartFailure:   p.recordStartFailure,
+		WaitHolds:            p.waitHolds,
+		WaitTaskCurrent:      p.waitTaskCurrent,
+		LookHolds:            p.lookHolds,
+		RetroWakeHolds:       p.retroWakeHolds,
+		RetroAfterCloseHolds: p.retroAfterCloseHolds,
+		PhaseRole:            p.phaseRole,
+		WaitsOnChildren:      p.waitsOnChildren,
+		RootHears:            p.rootHears,
+		RootTask:             p.rootTask,
+		DesignNews:           p.designNews,
+		TaskText:             p.taskText,
+		ReportTaskText:       p.reportTaskText,
+		TaskClaim:            st.HasTaskClaim,
+		TaskStartDue:         p.taskStartDue,
+		TaskProcessHeld:      st.TaskProcessHeld,
+		TaskSessionOwed:      st.TaskSessionOwed,
+		HeldRefreshPending: func(ctx context.Context, issue string) (bool, error) {
+			return store.ReadOnly(ctx, st.Pool(), "read the root's pending held refresh", func(ctx context.Context, tx pgx.Tx) (bool, error) {
+				return record.NewStore().HeldRefreshPending(ctx, tx, issue)
+			})
+		},
+		RetireBoundReports:      p.retireBoundReports,
+		ReadReportRetryStart:    p.readReportRetryStart,
 		WorkingCopy:             p.workingCopy,
 		TreeClosable:            p.treeClosable,
 		ClaimActivity:           st.ClaimActivity,
@@ -245,6 +325,8 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		NoPluginInstall:     noPluginInstallWithAdmission(cfg, p.codexIssues),
 		ProjectReleaseHolds: p.release.held,
 		PaneDataDirs:        paneDataDirs(rt, cfg),
+		StopRow:             outboxStopRow(st),
+		LiftStop:            st.LiftClaimStop,
 	}
 	recorder := registryRecorder(cfg, p, st, log)
 	restoreRegistry := func(ctx context.Context) {
@@ -258,11 +340,13 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 	sup.deps.Registered = recorder.Registered
 	if pauses != nil {
 		sup.deps.Paused, sup.deps.PausedController = pauses.service.Paused, pauses.service.ControllerPaused
+		sup.deps.PauseStands, sup.deps.PauseLaunchOwed = pauses.pauseStands, pauses.launchOwed
 		pauses.supervisor = sup
 	}
 	stopping, beginStop := context.WithCancel(background)
 	supervisionOf := newSupervision(cfg, log, p, rt, sup, claims, reports)
 	supervisionOf.stream, supervisionOf.tokens, supervisionOf.reportStore, supervisionOf.pauses = listener, tokens, st, pauses
+	supervisionOf.agentRuns = agentRuns
 	supervisionOf.alerts = alerts
 	supervisionOf.refreshGate = refreshGate
 	supervisionOf.releaseStopped = releaseStopped
@@ -286,7 +370,6 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 			supervisionOf.confirmMu.Unlock()
 		}
 	}
-	sup.deps.StallBackstopped = supervisionOf.stallBackstopped
 	sup.deps.PromptAnswersReached = supervisionOf.promptAnswersReached
 	supervisionOf.holdReviewDeliveries(sup)
 	p.release.unmarked = sup.sendHeldTasks
@@ -402,6 +485,15 @@ func (s *supervision) start(starting context.Context, settle func() error) error
 		return err
 	}
 	pruneAllBut(runtime.SecretsDir(s.cfg.StateDir), s.claims, s.log)
+	for _, token := range unfinished {
+		m, ok := s.supervisor.Machine(token)
+		if !ok {
+			continue
+		}
+		if _, err := s.recoverUnfinishedTaskProcess(starting, m); err != nil {
+			s.log.Warn("recover the task process before orphan reconciliation", "claim", token, "error", err)
+		}
+	}
 	reconciling, endReconciling := context.WithTimeout(starting, bootOrphanReconcileBound(starting))
 	reconciled := s.reconcileBootOrphans(reconciling)
 	endReconciling()
@@ -439,6 +531,9 @@ func (s *supervision) start(starting context.Context, settle func() error) error
 		}
 	}()
 	s.supervisor.pumping.Store(true)
+	if s.plan.agentRuns != nil {
+		s.plan.agentRuns.pumping()
+	}
 	go func() {
 		defer s.wg.Done()
 		s.pump()
@@ -459,4 +554,17 @@ func (s *supervision) start(starting context.Context, settle func() error) error
 		s.relaunchUnfinished(unfinished, deaths, reconciled)
 	}
 	return nil
+}
+
+// outboxStopRow reads, for a person's or the controller's stop, the last id the outbox's sequence handed out,
+// written or still in a transaction: a start row at or below it was queued before the stop and does not start
+// the stopped claim (supervise.Deps.StopRow, spec R36).
+func outboxStopRow(st *store.Store) func(context.Context) (int64, error) {
+	return func(ctx context.Context) (int64, error) {
+		return store.ReadOnly(ctx, st.Pool(), "read the outbox's last row id for a stop", func(ctx context.Context, tx pgx.Tx) (int64, error) {
+			var row int64
+			err := tx.QueryRow(ctx, `select coalesce(pg_sequence_last_value(pg_get_serial_sequence('outbox', 'id')::regclass), 0)`).Scan(&row)
+			return row, err
+		})
+	}
 }

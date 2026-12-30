@@ -15,6 +15,8 @@ type keyCombiner struct {
 
 type pendingMutation struct {
 	mutate   func(*State) bool
+	decision Decision
+	suite    string
 	status   string
 	note     string
 	heldOnly bool
@@ -145,22 +147,26 @@ func (s *Store) writeBatch(ctx context.Context, key string, c *keyCombiner, own 
 }
 
 type batch struct {
-	pending []*pendingMutation
-	changed []bool
-	created bool
+	pending         []*pendingMutation
+	changed         []bool
+	created         bool
+	written         bool
+	wasOverflowed   bool
+	fitHeadEvidence bool
 }
 
 func (b *batch) apply(st *State, statuses, stored bool) bool {
 	changed := false
 	for i, pending := range b.pending {
+		pending.decision = ""
 		b.changed[i] = (statuses || !pending.givesWay()) && (stored || !pending.heldOnly) && pending.mutate(st)
 		changed = changed || b.changed[i]
 	}
 	return changed
 }
 
-func (b *batch) hasHeldOnlyMutation() bool {
-	return slices.ContainsFunc(b.pending, func(pending *pendingMutation) bool { return pending.heldOnly })
+func (b *batch) heldOnly() bool {
+	return !slices.ContainsFunc(b.pending, func(pending *pendingMutation) bool { return !pending.heldOnly })
 }
 
 func (b *batch) statuses() []string {
@@ -182,7 +188,10 @@ func (b *batch) changedNames(name func(*pendingMutation) string) []string {
 }
 
 func (b *batch) answer(i int, err error) (bool, error) {
-	if err != nil && b.pending[i].givesWay() && errors.Is(err, bus.ErrTooLarge) {
+	if err != nil {
+		b.pending[i].decision = ""
+	}
+	if err != nil && b.pending[i].givesWay() && errors.Is(err, bus.ErrTooLarge) && (!b.wasOverflowed || !b.changed[i]) {
 		return false, nil
 	}
 	return err == nil && b.changed[i], err

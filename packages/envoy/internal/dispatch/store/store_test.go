@@ -61,7 +61,20 @@ func openEmptyTestStore(t *testing.T) *Store {
 	t.Cleanup(func() {
 		testwait.Returns(t, "every connection of the empty database's pool to come back, so the pool closes", store.Pool.Close)
 	})
-	return withTestDeadline(t, store)
+	return withTestDeadline(t, letSitIdle(t, store))
+}
+
+func letSitIdle(t testing.TB, s *Store) *Store {
+	t.Helper()
+	config := s.Pool.Config()
+	config.ConnConfig.RuntimeParams[idleTransactionSetting] = "0"
+	pool, err := pgxpool.NewWithConfig(context.Background(), config)
+	if err != nil {
+		t.Fatalf("open the test's pool without the idle limit: %v", err)
+	}
+	s.Pool.pool.Close()
+	s.Pool.pool = pool
+	return s
 }
 
 func withTestDeadline(t testing.TB, s *Store) *Store {
@@ -223,7 +236,7 @@ func TestOpenRefusesAConnectionStringThatSetsThePoolSize(t *testing.T) {
 			}
 			refused := err != nil &&
 				strings.Contains(err.Error(), poolSizeParam) &&
-				strings.Contains(err.Error(), strconv.Itoa(sharedPoolSize))
+				strings.Contains(err.Error(), strconv.Itoa(workerSharedPoolSize))
 			if refused != tc.refused {
 				t.Fatalf("refused = %v, want %v; open returned %v", refused, tc.refused, err)
 			}
@@ -252,7 +265,6 @@ func TestOpenRefusesAConnectionStringThatSetsThePoolSize(t *testing.T) {
 		t.Fatalf("with budget %d: open returned %v, want the refusal naming %s and the selected shared ceiling %d", budget, err, poolSizeParam, scaled.Shared)
 	}
 
-	// The refusal is specific: the same connection string without the parameter still opens.
 	store, err := Open(context.Background(), base)
 	if err != nil {
 		t.Fatalf("open without %s: %v", poolSizeParam, err)
@@ -308,6 +320,18 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 	// records every version the set holds, the baseline's and those of the files it covers among
 	// them, and nothing the next run refuses.
 	assertRecordsEveryVersion(t, store)
+	read, err := store.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the read of the unapplied migrations: %v", err)
+	}
+	unapplied, err := UnappliedMigrations(ctx, read)
+	_ = read.Rollback(ctx)
+	if err != nil {
+		t.Fatalf("read the unapplied migrations: %v", err)
+	}
+	if len(unapplied) != 0 {
+		t.Errorf("after the first migrate the database owes the versions %v, want none", unapplied)
+	}
 	check, err := CheckVersions(ctx, store.Pool.Config().ConnString())
 	if err != nil {
 		t.Fatalf("check the recorded versions: %v", err)
@@ -333,6 +357,7 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"doc_updates",
 		"doc_snapshots",
 		"doc_checkpoints",
+		"doc_room_state",
 		"asks",
 		"comments",
 		"messages",
@@ -344,6 +369,7 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"server_process_version_forms",
 		"server_process_excerpts_owed_by_document",
 		"server_process_keyword_spec_vectors",
+		"server_process_fence_protocols",
 		"server_process_rank_lock_order",
 		"events",
 		"event_horizon",
@@ -483,8 +509,10 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"block_refs_naming_no_node",
 		"events_person_words_destinations",
 		"events_person_words_published",
+		"person_answers_page",
 		"events_delivery_receipts",
 		"events_backlog_moves",
+		"doc_room_state_removed_at",
 		"events_issue_ask_turns",
 		"events_issue_status_marks",
 		"merge_bot_groups_pass_at",
@@ -760,17 +788,16 @@ func TestTheBlockEmbeddingMigrationsLockOneTableEach(t *testing.T) {
 
 // The first-lock audit refuses a migration that locks an existing table, in a mode an autovacuum
 // blocks, where the runner's first lock misses it, and its refusal names the migration, the table
-// and both causes, touched.go's patterns and firstLockNames. reindex table takes SHARE, create
-// policy ACCESS EXCLUSIVE, and comment on table SHARE UPDATE EXCLUSIVE, the weakest mode the audit
-// counts, in statement forms the patterns do not read. truncate … cascade is a form they read, and
-// it locks ACCESS EXCLUSIVE each table whose foreign key references the table it empties, others
-// here, which firstLockNames leaves out.
+// and both causes, touched.go's patterns and firstLockNames. reindex table takes SHARE, and comment
+// on table SHARE UPDATE EXCLUSIVE, the weakest mode the audit counts, in statement forms the
+// patterns do not read. truncate … cascade is a form they read, and it locks ACCESS EXCLUSIVE each
+// table whose foreign key references the table it empties, others here, which firstLockNames leaves
+// out.
 func TestTheFirstLockAuditRefusesATableTheFirstLockMisses(t *testing.T) {
 	t.Parallel()
 	const things = "create table things (id integer, kind text)"
 	for name, tc := range map[string]struct{ first, second, missed string }{
 		"reindex table":    {first: things, second: "reindex table things", missed: "things"},
-		"create policy":    {first: things, second: "create policy things_visible on things using (true)", missed: "things"},
 		"comment on table": {first: things, second: "comment on table things is 'what a thing is'", missed: "things"},
 		"truncate cascade": {
 			first:  "create table things (id integer primary key); create table others (id integer, thing integer references things)",
@@ -790,7 +817,7 @@ func TestTheFirstLockAuditRefusesATableTheFirstLockMisses(t *testing.T) {
 }
 
 // The first-lock audit accepts what the runner's first lock takes and what no autovacuum blocks:
-// a table the migration alters; a partition and an inheritance child of a table the migration
+// a table the migration alters or whose policy it changes; a partition and an inheritance child of a table the migration
 // alters, which the first lock's LOCK TABLE takes with their parent, since it names no ONLY; the
 // table behind an index it drops or alters, which no statement of it names; the table a dropped
 // table's foreign key references, which DROP TABLE locks ACCESS EXCLUSIVE as it drops the key; a
@@ -817,6 +844,10 @@ func TestTheFirstLockAuditAcceptsWhatTheFirstLockTakes(t *testing.T) {
 		"a table the migration alters": {
 			first:  things,
 			second: "alter table things add column note text",
+		},
+		"a table whose policy the migration makes": {
+			first:  things,
+			second: "create policy things_visible on things using (true)",
 		},
 		"a partition of the table the migration alters": {
 			first:  "create table parts (id integer, kind text) partition by list (kind); create table parts_a partition of parts for values in ('a')",
@@ -961,7 +992,18 @@ func openTestStoreWithPool(t *testing.T, configure func(*pgxpool.Config)) *Store
 	t.Helper()
 	admin := adminDatabaseURL(t)
 	template := migratedTemplates.template(t, admin, latestVersion)
-	return storeWithPool(t, copyOfTemplate(t, admin, template), configure)
+	databaseURL := copyOfTemplate(t, admin, template)
+	if withoutOwableIndexes {
+		checked, err := Open(context.Background(), databaseURL)
+		if err != nil {
+			t.Fatalf("open the copy of %s: %v", template, err)
+		}
+		func() {
+			defer checked.Pool.Close()
+			requireNoOwableIndexStands(t, checked, template)
+		}()
+	}
+	return storeWithPool(t, databaseURL, configure)
 }
 
 // storeWithPool is a store on databaseURL whose pool is built as the shared pool is (PoolConfig),
@@ -973,15 +1015,17 @@ func storeWithPool(t *testing.T, databaseURL string, configure func(*pgxpool.Con
 	if err != nil {
 		t.Fatalf("parse the isolated database's URL: %v", err)
 	}
+	config.ConnConfig.RuntimeParams[idleTransactionSetting] = "0"
 	configure(config)
 	pool, err := pgxpool.NewWithConfig(context.Background(), config)
 	if err != nil {
 		t.Fatalf("open the isolated pool: %v", err)
 	}
+	store := withTestDeadline(t, &Store{Pool: NewPool(pool)})
 	t.Cleanup(func() {
-		testwait.Returns(t, "every connection of the isolated pool to come back, so the pool closes", pool.Close)
+		testwait.Returns(t, "every connection of the isolated pool and its separate pools to come back, so they close", store.Pool.Close)
 	})
-	return withTestDeadline(t, &Store{Pool: NewPool(pool)})
+	return store
 }
 
 // poolOf is openIsolatedStoreWithPool's configure for a pool of that many connections.
@@ -1006,6 +1050,18 @@ func connectForTest(t *testing.T, ctx context.Context, store *Store) *pgx.Conn {
 	}
 	t.Cleanup(func() { conn.Close(context.Background()) })
 	return conn
+}
+
+// rowsReadOf answers how many rows of table the transaction tx has read so far, by a scan of the
+// table or fetched through an index: pg_stat_xact_user_tables counts a transaction's own reads
+// before any flush.
+func rowsReadOf(t testing.TB, ctx context.Context, tx pgx.Tx, table string) (read int64) {
+	t.Helper()
+	if err := tx.QueryRow(ctx, `select coalesce(seq_tup_read, 0) + coalesce(idx_tup_fetch, 0)
+		from pg_stat_xact_user_tables where relid = to_regclass('public.' || $1)`, table).Scan(&read); err != nil {
+		t.Fatalf("read how many rows of %s the transaction has read: %v", table, err)
+	}
+	return read
 }
 
 // A migration whose own text runs a session SET - one without LOCAL - leaves that setting on the
@@ -1365,8 +1421,6 @@ func applyAboveWith(t *testing.T, store *Store, migrations []pgmigrate.Migration
 	}
 }
 
-// shipped is the shipped set as pgmigrate.Load reads it, read once by this test binary: the
-// embedded files do not change while it runs.
 var shipped struct {
 	once       sync.Once
 	migrations []pgmigrate.Migration
@@ -1375,11 +1429,31 @@ var shipped struct {
 
 func shippedMigrations(t testing.TB) []pgmigrate.Migration {
 	t.Helper()
-	shipped.once.Do(func() { shipped.migrations, shipped.err = pgmigrate.Load(migrationFiles, "migrations") })
+	shipped.once.Do(func() { shipped.migrations, shipped.err = pgmigrate.LoadBuilt(migrationFiles, "migrations") })
 	if shipped.err != nil {
 		t.Fatalf("load migrations: %v", shipped.err)
 	}
 	return shipped.migrations
+}
+
+func newestBaseline(t testing.TB, migrations []pgmigrate.Migration) pgmigrate.Migration {
+	t.Helper()
+	for _, migration := range slices.Backward(migrations) {
+		if migration.Baseline != nil {
+			return migration
+		}
+	}
+	t.Fatal("the set holds no baseline")
+	return pgmigrate.Migration{}
+}
+
+func countBaselineRuns(store *Store) *int {
+	runs := new(int)
+	store.beforeBaseline = func(context.Context) error {
+		*runs++
+		return nil
+	}
+	return runs
 }
 
 // latestVersion stands for every migration of the shipped set: openMigratedTestStore(t,
@@ -1390,6 +1464,7 @@ type templateLadder struct {
 	useBaseline bool
 	migrations  func(t *testing.T) []pgmigrate.Migration
 	migrateHead func(t *testing.T, database *Store)
+	atEach      func(t *testing.T, database *Store)
 	apply       func(*Store, context.Context, []pgmigrate.Migration, pgmigrate.Migration) error
 
 	mu    sync.Mutex
@@ -1444,8 +1519,21 @@ var migratedTemplates = func() *templateLadder {
 			t.Fatalf("build the search indexes on the head template: %v", err)
 		}
 	}
+	if withoutOwableIndexes {
+		ladder.atEach = dropOwableIndexesOfTemplate
+	}
 	return ladder
 }()
+
+func requireNoOwableIndexStands(t *testing.T, database *Store, template string) {
+	t.Helper()
+	if !withoutOwableIndexes {
+		return
+	}
+	if err := checkNoOwableIndexStands(context.Background(), database); err != nil {
+		t.Fatalf("the copy of %s: %v", template, err)
+	}
+}
 
 // openMigratedTestStore returns a store on a database of the test's own, dropped when the test
 // ends, carrying exactly the shipped migrations numbered up to version: what an empty database
@@ -1455,7 +1543,9 @@ func openMigratedTestStore(t *testing.T, version int) *Store {
 	t.Helper()
 	admin := adminDatabaseURL(t)
 	template := migratedTemplates.template(t, admin, version)
-	return openTemplateCopy(t, admin, template)
+	store := openTemplateCopy(t, admin, template)
+	requireNoOwableIndexStands(t, store, template)
+	return store
 }
 
 func execFixture(t *testing.T, ctx context.Context, database *Store, what, sql string, arguments ...any) {
@@ -1575,6 +1665,9 @@ func (l *templateLadder) build(t *testing.T, admin url.URL, rung, base *template
 	} else {
 		applyAboveWith(t, database, l.migrations(t), from, rung.version, l.apply)
 	}
+	if l.atEach != nil {
+		l.atEach(t, database)
+	}
 	// Postgres refuses to copy a database a session is connected to, so the template is left
 	// with none, and refuses connections from here on so a stray one cannot make a copy fail.
 	database.Pool.Close()
@@ -1611,7 +1704,7 @@ func openTemplateCopy(t *testing.T, admin url.URL, template string) *Store {
 	t.Cleanup(func() {
 		testwait.Returns(t, "every connection of the pool on the copy of "+template+" to come back, so the pool closes", store.Pool.Close)
 	})
-	return withTestDeadline(t, store)
+	return withTestDeadline(t, letSitIdle(t, store))
 }
 
 // copyOfTemplate creates a copy of template's files with JIT off, drops it when the test ends,
@@ -2072,7 +2165,7 @@ func TestMigrate0035FoldsActionAsksIntoQuestions(t *testing.T) {
 // 0053 pairs an ask's kind with its approval; 0064 adds requested_version to that approval. An
 // approval ask carries the fields model.AskApproval decodes and no other kind carries approval,
 // not even JSON null. A hand-written row that breaks the pairing either way is refused at insert.
-// The rows named in residual are shapes 0053 admits and ScanAsk still fails on. They are skipped,
+// The rows named in residual are shapes 0053 admits and asks.Scan still fails on. They are skipped,
 // which go test reports only under -v, and dispatch://LEGION-429 deletes their entries when it
 // adds the check that refuses them.
 func TestMigrate0053RefusesAnApprovalOnAnyAskButAnApprovalAsk(t *testing.T) {
@@ -2101,19 +2194,19 @@ func TestMigrate0053RefusesAnApprovalOnAnyAskButAnApprovalAsk(t *testing.T) {
 	}{
 		{"an approval ask naming no document", "approval", nil, true},
 		// The JSON value null is what encoding a nil *model.AskApproval writes (encodeJSON, as the
-		// approval-request route writes the column), and it names no document either: ScanAsk
+		// approval-request route writes the column), and it names no document either: asks.Scan
 		// reads it as an approval with no artifact, and answering the ask fails on it.
 		{"an approval ask whose approval is the JSON null", "approval", new("null"), true},
-		// What ScanAsk reads the JSON null as. It separates this check from one that asks only for
+		// What asks.Scan reads the JSON null as. It separates this check from one that asks only for
 		// an object.
 		{"an approval ask whose document id is empty, as the JSON null reads back", "approval", new(`{"artifact_id":"","name":"","version":0}`), true},
 		// An id that is not a uuid fails the cast answering the ask makes on it (22P02), and one in
-		// capitals is never found by docs.OpenApprovalAsk, which compares the id as text with the
+		// capitals is never found by asks.OpenRequest, which compares the id as text with the
 		// lowercase text Postgres writes, so a new version would never move the ask.
 		{"an approval ask whose document id is empty at a real version", "approval", new(`{"artifact_id":"","name":"spec.md","version":1}`), true},
 		{"an approval ask whose document id is in capitals", "approval", new(`{"artifact_id":"7C1E8A52-3F4B-4D6E-9A0B-1C2D3E4F5A6B","name":"spec.md","version":1}`), true},
 		// A character before or after the uuid, or a letter past f in it, also fails that cast, and
-		// docs.OpenApprovalAsk never finds the ask. Each row is refused only while its anchor, or the
+		// asks.OpenRequest never finds the ask. Each row is refused only while its anchor, or the
 		// pattern's hex class, is as written.
 		{"an approval ask whose document id has a digit after the uuid", "approval", new(`{"artifact_id":"7c1e8a52-3f4b-4d6e-9a0b-1c2d3e4f5a6b0","name":"spec.md","version":1}`), true},
 		{"an approval ask whose document id has a digit before the uuid", "approval", new(`{"artifact_id":"07c1e8a52-3f4b-4d6e-9a0b-1c2d3e4f5a6b","name":"spec.md","version":1}`), true},
@@ -2123,7 +2216,7 @@ func TestMigrate0053RefusesAnApprovalOnAnyAskButAnApprovalAsk(t *testing.T) {
 		// null passes.
 		{"an approval ask naming no version", "approval", new(`{"artifact_id":"7c1e8a52-3f4b-4d6e-9a0b-1c2d3e4f5a6b","name":"spec.md"}`), true},
 		{"an approval ask naming no document name", "approval", new(`{"artifact_id":"7c1e8a52-3f4b-4d6e-9a0b-1c2d3e4f5a6b","version":1}`), true},
-		// ScanAsk decodes the approval into model.AskApproval, whose version is an int and whose name
+		// asks.Scan decodes the approval into model.AskApproval, whose version is an int and whose name
 		// is a string, so a number that is no int, or a name that is no string, fails every read of
 		// the ask: the ask itself, its issue, the inbox, answering it, and each new version of its
 		// document, which reads the one open approval ask on the document to move it.
@@ -2152,7 +2245,7 @@ func TestMigrate0053RefusesAnApprovalOnAnyAskButAnApprovalAsk(t *testing.T) {
 		{"an approval ask carrying a value nested past the decoder's depth limit", "approval", new(`{"artifact_id":"7c1e8a52-3f4b-4d6e-9a0b-1c2d3e4f5a6b","name":"spec.md","version":1,"x":` + strings.Repeat("[", 10001) + strings.Repeat("]", 10001) + `}`), true},
 		{"a question naming a document", "question", new(approval), true},
 		// A check keyed on the approval being an object, (kind = 'approval') = (jsonb_typeof(approval)
-		// = 'object'), would store this, and ScanAsk would then put an approval on the question.
+		// = 'object'), would store this, and asks.Scan would then put an approval on the question.
 		{"a question carrying the JSON null", "question", new("null"), true},
 		{"an approval ask naming its document", "approval", new(approval), false},
 		// The route writes every version a document has, and a check that admitted too few would
@@ -2164,7 +2257,7 @@ func TestMigrate0053RefusesAnApprovalOnAnyAskButAnApprovalAsk(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			if residual[row.name] {
-				t.Skip("0053 admits this shape and ScanAsk fails on it; dispatch://LEGION-429 refuses it and deletes this entry")
+				t.Skip("0053 admits this shape and asks.Scan fails on it; dispatch://LEGION-429 refuses it and deletes this entry")
 			}
 			_, err := store.Pool.Exec(ctx, `
 				insert into asks (issue_key, author, question, options, kind, approval)

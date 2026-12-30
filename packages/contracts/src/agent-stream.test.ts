@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import stop from "../fixtures/agent-stream-stop.json";
 import eventBodies from "../fixtures/dispatch-event-body.json";
 import {
+  AGENT_STREAM_HISTORY_CURSOR_BYTES,
   AGENT_STREAM_HISTORY_TIE_PATTERN,
   AGENT_STREAM_LIMITS,
   AGENT_STREAM_TRUNCATION_SUFFIX,
@@ -20,9 +21,12 @@ import {
   isAgentStreamTurnFrame,
   isShellCommandReport,
   isTypableCommandName,
+  parseAgentStreamHistoryRequest,
   parseAgentStreamInterrupt,
   parseAgentStreamInterruptAnswer,
   readAgentStreamDeliveredMessage,
+  readAgentStreamEventKind,
+  readShellCommandReport,
   shellCommandFrom,
   shellCommandReportOutput,
   splitAgentStreamPiCardText,
@@ -129,6 +133,15 @@ test("an Envoy card's heading names its sender, or names none", () => {
     body: "Hi.",
     heading: "Envoy message:",
   });
+});
+
+test("an event's kind is one the contract names, and any other value reads as no kind", () => {
+  expect(readAgentStreamEventKind("notice")).toBe("notice");
+  expect(readAgentStreamEventKind("compaction")).toBe("compaction");
+  expect(readAgentStreamEventKind(undefined)).toBeUndefined();
+  expect(readAgentStreamEventKind("teammate")).toBeUndefined();
+  expect(readAgentStreamEventKind("Notice")).toBeUndefined();
+  expect(readAgentStreamEventKind(["notice"])).toBeUndefined();
 });
 
 describe("the parts of a card that delivers a Dispatch message", () => {
@@ -306,6 +319,72 @@ test("a signal status names a signal or a positive number", () => {
   }
 });
 
+const NOTHING = "The command printed nothing.";
+
+test.each([
+  ["printed and ended well", "```\nhello\n```", { exitCode: 0, notes: [], output: "hello" }],
+  [
+    "nested fences",
+    "````\n```text\nhello\n```\n````",
+    { exitCode: 0, notes: [], output: "```text\nhello\n```" },
+  ],
+  ["silent", NOTHING, { exitCode: 0, notes: [NOTHING] }],
+  [
+    "nonzero exit",
+    `${NOTHING}\n\nThe command ended with exit status 3.`,
+    { exitCode: 3, notes: [NOTHING] },
+  ],
+  [
+    "exit status past a safe number",
+    `${NOTHING}\n\nThe command ended with exit status 99999999999999999999.`,
+    { notes: [NOTHING, "The command ended with exit status 99999999999999999999."] },
+  ],
+  [
+    "killed",
+    `${NOTHING}\n\nThe command was killed by SIGTERM.`,
+    { notes: [NOTHING, "The command was killed by SIGTERM."] },
+  ],
+  [
+    "cut, timed out and withheld",
+    [
+      "```\nhello\n```",
+      "The output was cut at 8000 characters.",
+      "The command was stopped after 120000 ms.",
+      "The agent was not handed this output: this session is no longer the one open here.",
+    ].join("\n\n"),
+    {
+      notes: [
+        "The output was cut at 8000 characters.",
+        "The command was stopped after 120000 ms.",
+        "The agent was not handed this output: this session is no longer the one open here.",
+      ],
+      output: "hello",
+    },
+  ],
+  [
+    "failed to start",
+    `${NOTHING}\n\nThe command could not start: shell not found.`,
+    { notes: [NOTHING, "The command could not start: shell not found."] },
+  ],
+])(
+  "a %s report reads as what the command printed, its exit code and its notes",
+  (_, report, read) => {
+    expect(readShellCommandReport(report)).toEqual(read);
+  }
+);
+
+test("a report that does not complete reads as nothing", () => {
+  for (const report of [
+    "Not a report.",
+    "```\nhello",
+    "```\nhello\n```\n\nThe command ended with exit status null.",
+    `${NOTHING}\n\nThe command could not start: shell not found\nCheck settings.`,
+    `${NOTHING}\n\nThe command was killed by 036.`,
+  ]) {
+    expect(readShellCommandReport(report)).toBeUndefined();
+  }
+});
+
 for (const { name, valid, value } of stop.turnFrames) {
   test(`turn frame: ${name}`, () => {
     expect(isAgentStreamTurnFrame(value)).toBe(valid);
@@ -373,6 +452,17 @@ describe("the subagents frame", () => {
     expect(isAgentStreamSubagentsFrame({ ...frame, omitted: 1, subagents: [] })).toBe(true);
   });
 
+  test("a subagent's transcript cursor is read when a history request takes it as its cursor", () => {
+    const longest = "é".repeat(AGENT_STREAM_HISTORY_CURSOR_BYTES / 2);
+    for (const transcriptCursor of ["child.Scout", longest]) {
+      const subagents = [{ ...child, transcriptCursor }];
+      expect(isAgentStreamSubagentsFrame({ ...frame, subagents })).toBe(true);
+      expect(
+        parseAgentStreamHistoryRequest({ before: transcriptCursor, type: "history", v: 1 })
+      ).not.toBeNull();
+    }
+  });
+
   test("a subagent this reader does not know refuses the frame", () => {
     const refused = [
       { ...frame, kind: "plan" },
@@ -386,6 +476,9 @@ describe("the subagents frame", () => {
         { endedAt: Number.NaN },
         { toolCount: 1.5 },
         { activity: "x".repeat(1_000) },
+        { transcriptCursor: "" },
+        { transcriptCursor: 7 },
+        { transcriptCursor: "é".repeat(AGENT_STREAM_HISTORY_CURSOR_BYTES / 2 + 1) },
       ].map((change) => ({ ...frame, subagents: [{ ...child, ...change }] })),
     ];
     expect(refused.filter(isAgentStreamSubagentsFrame)).toEqual([]);

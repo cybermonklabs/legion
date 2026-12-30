@@ -12,6 +12,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/natsconn"
 	"github.com/sjawhar/envoy/natscred"
 )
 
@@ -69,7 +70,7 @@ func (r *Reader) dial(token string) (*link, error) {
 		started: time.Now(), ids: map[string]struct{}{}, missing: map[string]struct{}{},
 	}
 	l.tokenExpiry = tokenEnd(token)
-	l.conn, err = nats.Connect(strings.Join(r.config.Servers, ","),
+	l.conn, err = natsconn.Connect(strings.Join(r.config.Servers, ","),
 		nats.UserInfo(natscred.ServiceUser, token), nats.Name("envoy-audit-reader "+r.config.Replica),
 		nats.Timeout(connectTimeout), nats.FlusherTimeout(fenceTimeout), nats.NoReconnect(), nats.DontRandomize(),
 		nats.PingInterval(r.config.Timing.Ping), nats.MaxPingsOutstanding(pingsOut),

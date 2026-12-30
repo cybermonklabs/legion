@@ -217,6 +217,7 @@ type declaredGoTest struct {
 	Binary     string            `json:"binary"`
 	Test2JSON  string            `json:"test2json"`
 	Faults     map[string]string `json:"faults"`
+	Tags       []string          `json:"tags"`
 	expected   []string
 }
 
@@ -236,7 +237,7 @@ func (s *session) declaredGoTest(m manifest.Model, test manifest.GoTest) (*decla
 			return nil, err
 		}
 	}
-	if m.Lean.Cgo || len(test.Tags) != 0 || test.Fuzz != "" {
+	if m.Lean.Cgo || test.Fuzz != "" {
 		return nil, nil
 	}
 	match := literalRun.FindStringSubmatch(test.Run)
@@ -246,7 +247,8 @@ func (s *session) declaredGoTest(m manifest.Model, test manifest.GoTest) (*decla
 	if declared.Model == "" || declared.Module == "" || declared.Package == "" || declared.ImportPath == "" {
 		return nil, fmt.Errorf("%s must name a model, module, package and import path", goTestDeclarationKey)
 	}
-	if declared.Model != m.ID || declared.Module != test.Module || filepath.Clean(declared.Package) != filepath.Clean(test.Package) {
+	if declared.Model != m.ID || declared.Module != test.Module || filepath.Clean(declared.Package) != filepath.Clean(test.Package) ||
+		!slices.Equal(slices.Sorted(slices.Values(declared.Tags)), slices.Sorted(slices.Values(test.Tags))) {
 		return nil, nil
 	}
 	root := s.env["TEST_SRCDIR"]

@@ -1,20 +1,26 @@
 package bus
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"net"
+	"slices"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 	"weak"
 
 	"github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/natsconn"
 )
 
 var errSevered = errors.New("bus: the connection was severed")
 
 type severableDialer struct {
+	*natsconn.ClientDialer
 	dial     func(ctx context.Context, network, address string) (net.Conn, error)
 	severing context.Context
 	cancel   context.CancelFunc
@@ -29,12 +35,14 @@ type severableDialer struct {
 
 func newSeverableDialer(dial func(ctx context.Context, network, address string) (net.Conn, error)) *severableDialer {
 	severing, cancel := context.WithCancel(context.Background())
-	return &severableDialer{dial: dial, severing: severing, cancel: cancel}
+	d := &severableDialer{dial: dial, severing: severing, cancel: cancel}
+	d.ClientDialer = natsconn.NewClientDialer(d.connect)
+	return d
 }
 
 type socketSlot struct{}
 
-func (d *severableDialer) Dial(network, address string) (net.Conn, error) {
+func (d *severableDialer) connect(_ context.Context, network, address string) (net.Conn, error) {
 	var socket net.Conn
 	conn, err := d.dial(context.WithValue(d.severing, socketSlot{}, &socket), network, address)
 	if err != nil {
@@ -137,6 +145,7 @@ type severableConn struct {
 	mu          sync.Mutex
 	writeFailed bool
 	marked      bool
+	connected   bool
 }
 
 func (c *severableConn) Read(b []byte) (int, error) {
@@ -149,12 +158,44 @@ func (c *severableConn) Read(b []byte) (int, error) {
 	return n, err
 }
 
+// SetDeadline passes t on. nats.go sets a deadline for the connect's handshake and clears it, with
+// a zero t, as the handshake ends (processConnectInit): from that clear the socket is connected.
+func (c *severableConn) SetDeadline(t time.Time) error {
+	if t.IsZero() {
+		c.mu.Lock()
+		c.connected = true
+		c.mu.Unlock()
+	}
+	return c.Conn.SetDeadline(t)
+}
+
+// handshakeOps begin the writes of a plaintext connect's handshake a server's close can refuse
+// before nats.go reads its -ERR: the CONNECT and the PING after it (sendConnect). A PONG to a
+// server's PING before its own PONG is not one: nats.go reads past a refused PONG itself
+// (readConnectReply), and a PONG reported written would let a PONG the server sent before its
+// close finish the connect on a closed socket.
+var handshakeOps = [][]byte{[]byte("CONNECT "), []byte("PING\r\n")}
+
+// Write passes b on. A CONNECT or PING of a plaintext connect's handshake (handshakeOps) that the peer's
+// close refused (EPIPE or ECONNRESET) is reported written: a server that ends the handshake sends
+// why first, as nats-server at its own connection limit sends -ERR 'maximum connections exceeded'
+// and closes before it reads the CONNECT, and nats.go writes CONNECT and PING apart (sendConnect),
+// so the close can refuse the PING. nats.go then reads on and returns the server's -ERR, or the
+// read's own error once nothing is left to read, rather than the broken pipe. Every other failed
+// write, a TLS record's among them, and every failed write once the socket is connected, is
+// returned as it failed.
 func (c *severableConn) Write(b []byte) (int, error) {
 	n, err := c.Conn.Write(b)
-	if err != nil {
-		c.mu.Lock()
-		c.writeFailed = true
-		c.mu.Unlock()
+	if err == nil {
+		return n, nil
+	}
+	c.mu.Lock()
+	c.writeFailed = true
+	connected := c.connected
+	c.mu.Unlock()
+	refusedByClose := errors.Is(err, syscall.EPIPE) || errors.Is(err, syscall.ECONNRESET)
+	if !connected && refusedByClose && slices.ContainsFunc(handshakeOps, func(op []byte) bool { return bytes.HasPrefix(b, op) }) {
+		return len(b), nil
 	}
 	return n, err
 }
@@ -200,9 +241,7 @@ func (c *Client) Sever() {
 	if current.dialer != nil {
 		current.dialer.sever()
 	}
-	if reset := severResetHook.Load(); reset != nil {
-		(*reset)()
-	}
+	afterSeverReset()
 	markClosing(current.conn)
 	current.conn.Close()
 }

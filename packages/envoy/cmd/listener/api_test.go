@@ -27,7 +27,6 @@ import (
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
-	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/legionagents"
 	"github.com/sjawhar/envoy/internal/legionclaim"
@@ -39,6 +38,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 type fakeStreamInfo struct {
@@ -152,63 +152,6 @@ func TestSendHandler_StampsSenderAndReturnsRecipient(t *testing.T) {
 	if got := strings.Join(response.Sender.Roles, ","); got != "maintainer,reviewer" {
 		t.Fatalf("sender roles = %q, want maintainer,reviewer", got)
 	}
-}
-
-func TestDispatchClientSendUsesListenerWireContract(t *testing.T) {
-	t.Parallel()
-	publisher := setupPublishTestClient(t)
-	registry, sessions := setupSessionsTest(t, nil, []string{"ses_target"})
-	if err := sessions.Put("ses_target", session.SessionEntry{
-		SelfSubscribed: true, MachineID: "test-machine", Dir: "/test/ses_target",
-		Title: "planner", Capabilities: []string{"btw"},
-	}); err != nil {
-		t.Fatalf("register target session: %v", err)
-	}
-	state := &listenerDeps{client: publisher, registry: registry, sessions: sessions}
-
-	var wire string
-	handler, tokenFile := dispatchsListener(t, state, sendHandler(state, logging.New("test")))
-	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		body, err := io.ReadAll(r.Body)
-		if err != nil {
-			t.Fatalf("capture Dispatch send: %v", err)
-		}
-		wire = string(body)
-		r.Body = io.NopCloser(strings.NewReader(wire))
-		handler.ServeHTTP(w, r)
-	}))
-	defer listener.Close()
-	payloadBytes, err := os.ReadFile("../../../contracts/fixtures/dispatch-targeted-delivery.json")
-	if err != nil {
-		t.Fatalf("read targeted delivery fixture: %v", err)
-	}
-	payload := string(payloadBytes)
-
-	result, err := dispatchenvoy.New(listener.URL, dispatchenvoy.WithAccountTokenFile(tokenFile)).Send(context.Background(), dispatchenvoy.SendInput{
-		TargetSession:  "ses_target",
-		Message:        "Can this ship?",
-		Payload:        json.RawMessage(payload),
-		IdempotencyKey: "message-1:1",
-		ExpectsReply:   "required",
-	})
-	if err != nil {
-		t.Fatalf("Dispatch send through listener: %v", err)
-	}
-	if result.Recipient != "ses_target" || result.EnvelopeID == "" {
-		t.Fatalf("send result = %#v, want listener envelope for ses_target", result)
-	}
-	var request struct {
-		Payload      string  `json:"payload"`
-		Urgency      *string `json:"urgency"`
-		ExpectsReply string  `json:"expects_reply"`
-	}
-	if err := json.Unmarshal([]byte(wire), &request); err != nil {
-		t.Fatalf("decode captured Dispatch wire request: %v", err)
-	}
-	if request.Payload != payload || request.Urgency != nil || request.ExpectsReply != "required" {
-		t.Fatalf("captured Dispatch wire request = %s", wire)
-	}
-	t.Logf("targeted Dispatch send wire: %s", wire)
 }
 
 func TestSendHandlerRefusesTargetThatDoesNotAdvertiseFrameMode(t *testing.T) {
@@ -415,38 +358,6 @@ func TestSendHandlerRefusesUnadvertisedModeFromDerivedPayload(t *testing.T) {
 	}
 	if response.Error != "session ses_target (planner) does not advertise btw" {
 		t.Fatalf("error = %q, want derived-payload capability refusal", response.Error)
-	}
-}
-
-func TestDispatchClientSendFrameModeIsGuardedEndToEnd(t *testing.T) {
-	t.Parallel()
-	publisher := setupPublishTestClient(t)
-	registry, sessions := setupSessionsTest(t, nil, nil)
-	if err := sessions.Put("ses_target", session.SessionEntry{
-		SelfSubscribed: true, MachineID: "test-machine", Dir: "/test/ses_target",
-		Title: "planner", Capabilities: []string{"aside"},
-	}); err != nil {
-		t.Fatalf("register target session: %v", err)
-	}
-	state := &listenerDeps{client: publisher, registry: registry, sessions: sessions}
-	handler, tokenFile := dispatchsListener(t, state, sendHandler(state, logging.New("test")))
-	payloadBytes, err := os.ReadFile("../../../contracts/fixtures/dispatch-targeted-delivery.json")
-	if err != nil {
-		t.Fatalf("read targeted delivery fixture: %v", err)
-	}
-
-	listener := httptest.NewServer(handler)
-	defer listener.Close()
-	result, sendErr := dispatchenvoy.New(listener.URL, dispatchenvoy.WithAccountTokenFile(tokenFile)).Send(context.Background(), dispatchenvoy.SendInput{
-		TargetSession: "ses_target",
-		Message:       "Can this ship?",
-		Payload:       payloadBytes,
-	})
-	if sendErr == nil {
-		t.Fatalf("Dispatch send through listener = %#v, want a refusal: the fixture's mode is btw and ses_target only advertises aside", result)
-	}
-	if sendErr.Error() != "session ses_target (planner) does not advertise btw" {
-		t.Fatalf("send error = %q, want the standard does-not-advertise shape", sendErr.Error())
 	}
 }
 
@@ -1203,7 +1114,7 @@ func TestARoleHolderWhoseSessionCannotBeReadKeepsItsClaim(t *testing.T) {
 		observer.clock = fake
 		answered := serveOnItsOwn(roleGetHandler(observer, logging.New("test")), httptest.NewRequest(http.MethodGet, "/v1/roles/unread", nil))
 		recorder := pastStalledRead(t, fake, began, "ses_holder", directGet, answered, "GET /v1/roles/unread")
-		const read = "read role holder session: read session ses_holder from the bucket: context deadline exceeded"
+		const read = "read the holder session of role unread"
 		if recorder.Code != http.StatusServiceUnavailable || !strings.Contains(recorder.Body.String(), read) {
 			t.Fatalf("GET /v1/roles/unread while the holder's session cannot be read: status %d %s, want 503 naming %q", recorder.Code, recorder.Body.String(), read)
 		}
@@ -1224,7 +1135,7 @@ func TestARoleHolderWhoseSessionCannotBeReadKeepsItsClaim(t *testing.T) {
 		answered := serveOnItsOwn(roleSetHandler(observer, "test-machine", logging.New("test")), httptest.NewRequest(http.MethodPost, "/v1/roles/set",
 			strings.NewReader(`{"session_id":"ses_resumer","role":"unread","soft":true}`)))
 		recorder := pastStalledRead(t, fake, began, "ses_holder", leaderRead, answered, "the soft claim of role unread")
-		const read = "read role holder liveness: read session ses_holder from the bucket: context deadline exceeded"
+		const read = "read the holder session of role unread"
 		if recorder.Code != http.StatusServiceUnavailable || !strings.Contains(recorder.Body.String(), read) {
 			t.Fatalf("soft claim while the holder's session cannot be read: status %d %s, want 503 naming %q", recorder.Code, recorder.Body.String(), read)
 		}
@@ -1821,7 +1732,7 @@ func TestRoleSetHandlerSoftClaimPredecessorInstance(t *testing.T) {
 		answered := serveOnItsOwn(roleSetHandler(observer, "test-machine", logging.New("test")), httptest.NewRequest(http.MethodPost, "/v1/roles/set",
 			strings.NewReader(`{"session_id":"ses_claimant","role":"unread-predecessor","soft":true,"previous_session_id":"ses_pred"}`)))
 		recorder := pastStalledRead(t, fake, began, "ses_pred", leaderRead, answered, "the soft claim naming ses_pred")
-		const read = "read role predecessor registration: read session ses_pred from the bucket: context deadline exceeded"
+		const read = "read the holder session of role unread-predecessor"
 		if recorder.Code != http.StatusServiceUnavailable || !strings.Contains(recorder.Body.String(), read) {
 			t.Fatalf("soft claim whose predecessor cannot be read: status %d %s, want 503 naming %q", recorder.Code, recorder.Body.String(), read)
 		}
@@ -2125,7 +2036,7 @@ func TestSubscribeHandlerWarnsWhenAGitHubTopicSpellsARepositoryWithADot(t *testi
 	}
 	for _, kind := range append(append([]string{}, contracts.GithubTopicKinds...), "*", ">") {
 		topic := "notifications.github.example-org.example-repo." + kind
-		if kind != ">" {
+		if kind != ">" && kind != contracts.GithubReadinessKind && kind != contracts.GithubBodyKind {
 			topic += ".>"
 		}
 		if got := warnings(t, topic); len(got) != 0 {
@@ -2136,6 +2047,8 @@ func TestSubscribeHandlerWarnsWhenAGitHubTopicSpellsARepositoryWithADot(t *testi
 		{"notifications.github.acme.site.io.pr.7.>", "notifications.github.acme.site_io.pr.7.>"},
 		{"notifications.github.acme.a.b.c.pr.>", "notifications.github.acme.a_b_c.pr.>"},
 		{"notifications.github.sjawhar..github.>", "notifications.github.sjawhar._github.>"},
+		{"notifications.github.acme.docs.body.pr.42", "notifications.github.acme.docs_body.pr.42"},
+		{"notifications.github.acme.docs.readiness.pr.>", "notifications.github.acme.docs_readiness.pr.>"},
 	} {
 		want := tc.topic + ` spells a repository name with a dot, and GitHub topics write each dot in a name as "_": subscribe to ` + tc.spelled
 		if got := warnings(t, tc.topic); len(got) != 1 || got[0] != want {
@@ -2150,6 +2063,15 @@ func TestSubscribeHandlerWarnsWhenAGitHubTopicSpellsARepositoryWithADot(t *testi
 		{"notifications.github.acme.a.b.c.>", "b", "acme/a"},
 	} {
 		want := tc.topic + `: "` + tc.token + `" after ` + tc.repository + ` is not a GitHub topic kind (` + kinds + `), and a dot in a repository name is written "_"`
+		if got := warnings(t, tc.topic); len(got) != 1 || got[0] != want {
+			t.Errorf("subscribe %s: warnings %q, want [%q]", tc.topic, got, want)
+		}
+	}
+	for _, tc := range []struct{ topic, kind, named string }{
+		{"notifications.github.acme.widgets.body.>", "body", "notifications.github.acme.widgets.body"},
+		{"notifications.github.acme.widgets.readiness.*", "readiness", "notifications.github.acme.widgets.readiness"},
+	} {
+		want := tc.topic + `: "` + tc.kind + `" is a kind only as a topic's last token, as in ` + tc.named + `, and a dot in a repository name is written "_"`
 		if got := warnings(t, tc.topic); len(got) != 1 || got[0] != want {
 			t.Errorf("subscribe %s: warnings %q, want [%q]", tc.topic, got, want)
 		}
@@ -3902,9 +3824,9 @@ func TestInterestSubscribeLeavesOutEveryPrivateStreamSubject(t *testing.T) {
 		bus.ExceptionTopicPrefix + own,
 		"notifications.legion.ACME.controller",
 		"notifications.envoy.>",
-		bus.ListTopicPrefix + interestSession,
-		bus.ListTopicPrefix + "*",
-		bus.ListTopicPrefix + ">",
+		native.SessionListPrefix + interestSession,
+		native.SessionListPrefix + "*",
+		native.SessionListPrefix + ">",
 	}
 	answer := subscribeInterest(t, rig.mux, append([]string{githubTopic, teamTopic, own}, refused...))
 

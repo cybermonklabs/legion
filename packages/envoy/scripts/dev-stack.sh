@@ -560,11 +560,8 @@ echo "dev-stack: dev-oidc-issuer $ISSUER_URL" >&2
 
 NATS_HOST=""
 start_natsd() {
-  local natsd_args=("${callout_natsd_args[@]}") at address_args=(-claim-for "$$")
-  for at in "${!natsd_args[@]}"; do
-    [ "${natsd_args[$at]}" != -m ] || natsd_args[at + 1]=$2
-    [ "${natsd_args[$at]}" != -callout-wss-port ] || natsd_args[at + 1]=$3
-  done
+  local natsd_args=("${callout_natsd_args[@]}") address_args=(-claim-for "$$")
+  [ "$CALLOUT" = false ] || natsd_args+=(-m "$2" -callout-wss-port "$3")
   [ -z "$NATS_HOST" ] || address_args=(-a "$NATS_HOST")
   : >"$NATS_LOG"
   env -i PATH="$PATH" TZ=UTC "$BIN_DIR/natsd" "${address_args[@]}" -p "$1" -store_dir "$WORK_DIR/nats-store" \
@@ -739,6 +736,7 @@ dispatch_settings=(PATH="$PATH"
   ENVOY_TOKEN="$LISTENER_API_TOKEN"
   ENVOY_ACCOUNT_TOKEN_FILE="$DISPATCH_LISTENER_TOKEN_FILE"
   NATS_URLS="$NATS_URL"
+  ENVOY_MACHINE_ID="$DISPATCH_MACHINE_ID"
   "${DISPATCH_ACCESS_ENV[@]}"
   "${callout_dispatch_env[@]}")
 dispatch_passed=()

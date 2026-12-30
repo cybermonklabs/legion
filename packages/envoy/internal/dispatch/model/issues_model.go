@@ -109,7 +109,7 @@ type IssueClaimLiveness struct {
 type DuplicateCandidate struct {
 	Key         string `json:"key"`
 	Title       string `json:"title"`
-	Status      string `json:"status"`
+	Status      string `json:"status" closedset:"issue_status"`
 	Snippet     string `json:"snippet"`
 	SharedTerms int    `json:"shared_terms"`
 	Href        string `json:"href"`
@@ -135,11 +135,11 @@ type DuplicateCandidate struct {
 // null for a build nothing stamped. ReadMS is how long the create waited on the gate's read, in
 // milliseconds, from the gate's start until the read returned, its transaction's rollback
 // included, and ReadStage the step the read was in when it answered or ended: connect (taking a
-// pool connection and opening the read transaction), terms (picking the new text's rarest words),
-// keys (reading the lexemes the project's issue keys give) or score (scoring the project's open
-// issues, which every answered read ends in); a row whose reason is bound or failed says by them
-// at which step its read was waiting. Both are null together on a row written before Dispatch
-// recorded them.
+// pool connection, opening the read transaction and reading the creator's access), terms (picking
+// the new text's rarest words), keys (reading the lexemes the project's issue keys give) or score
+// (scoring the project's open issues, which every answered read ends in); a row whose reason is
+// bound or failed says by them at which step its read was waiting. Both are null together on a row
+// written before Dispatch recorded them.
 type NearCopyCheck struct {
 	ID          string                   `json:"id"`
 	CreatedAt   time.Time                `json:"created_at"`
@@ -187,25 +187,37 @@ type NearCopyChecksPage struct {
 // ActiveAt is the newest updated_at anywhere in the child's subtree. Needs and Claim are the
 // child's own, each left out when it has none: Needs the sorted keys of the issues it waits on,
 // the elements of Issue's blocked_by, and Claim the claim holding it, in Issue's shape.
-// Blockers describes those issues in key order, or [] when there are none.
+// Blockers describes those issues in key order, or [] when there are none. PlanNeeds is the
+// child's stored qualified plan needs into other issues, as IssuePlanNeed names them, left out
+// when it holds none or the read did not read them.
 type IssueChild struct {
-	Key           string         `json:"key"`
-	Title         string         `json:"title"`
-	Status        string         `json:"status"`
-	SubtreeDone   int            `json:"subtree_done"`
-	SubtreeTotal  int            `json:"subtree_total"`
-	ActiveAt      time.Time      `json:"active_at"`
-	ExternalLinks []ExternalLink `json:"external_links"`
-	Needs         []string       `json:"needs,omitempty"`
-	Blockers      []IssueBlocker `json:"blockers" nullable:"false"`
-	Claim         *IssueClaim    `json:"claim,omitempty"`
+	Key           string          `json:"key"`
+	Title         string          `json:"title"`
+	Status        string          `json:"status" closedset:"issue_status"`
+	SubtreeDone   int             `json:"subtree_done"`
+	SubtreeTotal  int             `json:"subtree_total"`
+	ActiveAt      time.Time       `json:"active_at"`
+	ExternalLinks []ExternalLink  `json:"external_links"`
+	Needs         []string        `json:"needs,omitempty"`
+	PlanNeeds     []IssuePlanNeed `json:"plan_needs,omitempty"`
+	Blockers      []IssueBlocker  `json:"blockers" nullable:"false"`
+	Claim         *IssueClaim     `json:"claim,omitempty"`
 }
 
 // IssueBlocker is an issue that a child waits on, as it stood at the time of the read.
 type IssueBlocker struct {
 	Key    string `json:"key"`
 	Title  string `json:"title"`
-	Status string `json:"status"`
+	Status string `json:"status" closedset:"issue_status"`
+}
+
+// IssuePlanNeed is one qualified plan need from a waiting task to another issue or a task of it.
+// Issue names the issue at the far end of the read. Task identifies the waiting task and Reference
+// is the qualified reference as stored in its plan.
+type IssuePlanNeed struct {
+	Issue     string `json:"issue"`
+	Task      string `json:"task"`
+	Reference string `json:"reference"`
 }
 
 // IssueEventCause is IssueEventPayload.Cause: the kind of write that changed the issue, and the

@@ -38,7 +38,9 @@ def _postgres_snapshot_impl(ctx):
         env = tar.tarinfo.default_env | {"PATH": "/usr/bin:/bin"} | (
             {"PG_SNAPSHOT_STEPPED_CLOCK": "1"} if ctx.attr.stepped_clock else {}
         ),
-        execution_requirements = {"block-network": "1"},
+        execution_requirements = {"block-network": "1"} | (
+            {"no-remote-exec": "1"} if ctx.attr.client else {}
+        ),
         mnemonic = "PostgresSnapshot",
         progress_message = "Building the migrated PostgreSQL snapshot %{label}",
     )
@@ -54,6 +56,7 @@ postgres_snapshot = rule(
                   "and the archive, restored on a test service's settings, must equal a second build " +
                   "made as pg_snapshot.sh makes the first.",
         ),
+        "client": attr.bool(doc = "Build on the same client that restores the snapshot."),
         "stepped_clock": attr.bool(
             default = False,
             doc = "Whether the builder may move the servers' fixed clock: each server of the action, " +

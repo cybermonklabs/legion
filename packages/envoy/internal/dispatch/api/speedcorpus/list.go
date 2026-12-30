@@ -36,7 +36,7 @@ const (
 )
 
 // ListKey names the list corpus's template (storetest.Filled.Key).
-const ListKey = "the priority issue list corpus of production's counts and widths (writeListCorpus)"
+const ListKey = "the priority issue list corpus of production's counts and widths (WriteList)"
 
 // ListFilled is the list corpus's template: a Bazel action makes it once (Snapshot), where now
 // answers its clock's time, and a test elsewhere fills it with now answering time.Now.

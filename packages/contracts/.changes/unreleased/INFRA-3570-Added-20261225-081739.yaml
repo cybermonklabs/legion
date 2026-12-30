@@ -1,0 +1,7 @@
+kind: Added
+body: >-
+  The Dispatch and Legion contracts carry outside task grants, original task and issue references,
+  and current plan authority.
+time: 2026-12-25T08:17:39Z
+custom:
+  Issue: INFRA-3570

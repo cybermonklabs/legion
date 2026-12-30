@@ -14,6 +14,7 @@ import "regexp"
 // ENVOY_CONTEXT_SYNC_SUBJECT and ENVOY_*_BUCKET in packages/contracts.
 const (
 	SessionMailboxPrefix     = "notifications.envoy.mailbox.session."
+	SessionListPrefix        = "notifications.envoy.list."
 	RoleMailboxPrefix        = "notifications.envoy.mailbox.role."
 	MailboxFencePrefix       = "notifications.envoy.mailbox.fence."
 	SessionLivePrefix        = "envoy.live.session."
@@ -25,8 +26,6 @@ const (
 	ContextSyncSubject       = "notifications.envoy.context.sync"
 	RetirePrefix             = "notifications.envoy.retire."
 	CopyFencePrefix          = "notifications.envoy.fanout.owner."
-	MarkOwnerPrefix          = "notifications.envoy.mark.owner."
-	OwnerWakePrefix          = "notifications.envoy.ownerwake."
 	DeadLetterPrefix         = "notifications.envoy.deadletter."
 	RoleDeadLetterPrefix     = "notifications.envoy.deadletter.r."
 	CatchupPrefix            = "envoy.catchup.v1."
@@ -80,6 +79,10 @@ const (
 // RoleMaxBytes is the most bytes a role holds: the longest role whose mailbox subject fits
 // SubjectMaxBytes, under the shortest project token. Generated from ENVOY_ROLE_MAX_BYTES.
 const RoleMaxBytes = 3997
+
+// SessionListMaxBytes is the most bytes of one stored entry on a session's list subject
+// (SessionListPrefix). Generated from ENVOY_SESSION_LIST_MAX_BYTES.
+const SessionListMaxBytes = 81920
 
 // SessionIDShape is the characters of a session id of either path, which a NATS KV key token
 // holds, unanchored, and sessionIDPattern a whole session id of them. Go's regular expressions and

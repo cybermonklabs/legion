@@ -16,12 +16,6 @@ began=$SECONDS
 
 stop() { [[ ! -f $work/$1/pg-5432/postmaster.pid ]] || "$bin/pg_ctl" -D "$work/$1/pg-5432" -w -m immediate stop >&2 || true; }
 trap 'stop restored; stop built; rm -rf -- "$work"' EXIT
-# postgres_snapshot's stepped_clock, as pg_snapshot.sh has it: the second build's server and the
-# builder share the file. The restored server, on the real clock, reads none.
-if [[ ${PG_SNAPSHOT_STEPPED_CLOCK:-} == 1 ]]; then
-  export FIXED_CLOCK_STEP=$work/clock-step
-  printf '\0\0\0\0\0\0\0\0' >"$FIXED_CLOCK_STEP"
-fi
 fail() {
   echo "pg_snapshot_check.sh: $*" >&2
   for side in restored built; do

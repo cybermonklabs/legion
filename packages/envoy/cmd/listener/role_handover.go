@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/roleframe"
+	"github.com/sjawhar/envoy/internal/rolenotice"
 	"github.com/sjawhar/envoy/internal/session"
 )
 
@@ -46,6 +47,14 @@ const (
 const handoverMailCheckWindow = 30 * time.Second
 
 var errHandoverUnrecorded = errors.New("the claim landed, but the handover record of the session it replaces did not store, so claim again")
+
+func handoverRefusalText(err error, role string) string {
+	stated := errHandoverUnrecorded
+	if errors.Is(err, errHandoverUnjudged) {
+		stated = errHandoverUnjudged
+	}
+	return fmt.Sprintf("%s (role %s)", stated, role)
+}
 
 func publishHandover(ctx context.Context, cfg listenerDeliveryHandlerConfig, role, previous, successor string) error {
 	if _, ok := bus.SessionConsumerName(successor); !ok {
@@ -81,8 +90,16 @@ func tellHandoverPending(ctx context.Context, cfg listenerDeliveryHandlerConfig,
 	if _, ok := bus.SessionConsumerName(successor); !ok {
 		return nil
 	}
-	notice, msgID := handoverPendingNotice(role, previous, successor, at, endsAt)
-	if err := cfg.publishDeadLetter(ctx, notice.Topic, notice, msgID); err != nil {
+	identity, err := cfg.client.HandoverNoticeIdentity(ctx, role, previous, successor, newNoticeIdentity())
+	if err != nil {
+		return err
+	}
+	notice, msgID, err := identifyNotice(handoverPendingNotice(previous, successor, at, endsAt), identity)
+	if err != nil {
+		return err
+	}
+	notice.SourceEventID = notice.EventID
+	if err := publishSessionNotice(ctx, cfg, successor, notice, msgID); err != nil {
 		return fmt.Errorf("tell %s that the handover of %s's messages is pending: %w", successor, previous, err)
 	}
 	return nil
@@ -366,7 +383,7 @@ func handoverUnread(ctx context.Context, cfg listenerDeliveryHandlerConfig, reco
 	}
 	base := takeoverBase(record)
 	stall := cfg.takeoverFaults.faults().mailCheckRead
-	scan := newTakenSubjectScan(cfg.client, record.Previous, 0, cfg.formMail)
+	scan := newTakenSubjectScan(cfg.client, record.Previous, 0, cfg.mailList)
 	for {
 		if stall != nil {
 			if err := stall(ctx, record.Previous); err != nil {
@@ -389,26 +406,22 @@ func handoverUnread(ctx context.Context, cfg listenerDeliveryHandlerConfig, reco
 	}
 }
 
-func handoverPendingNotice(role, previous, successor string, at, endsAt time.Time) (contracts.Envelope, string) {
-	key := "envoy.handover-pending." + role + "." + previous + "." + successor
+func handoverPendingNotice(previous, successor string, at, endsAt time.Time) contracts.Envelope {
+	previous = rolenotice.ShownValue(previous)
 	text := strings.Join([]string{
 		"The handover to you of the messages of session " + previous + " is pending.",
 		"Envoy has no record of the principal that " + previous + " registered as, so Envoy cannot confirm that you and " + previous + " are the same principal.",
 		"Any message that " + previous + " did not read waits. Envoy hands such messages to you only when a record of " + previous + " shows that you and " + previous + " are the same principal.",
 		"The record of this handover ends at " + endsAt.UTC().Format(time.RFC3339) + ". After it ends, Envoy hands you no message of " + previous + ".",
 	}, "\n")
-	eventID := keyedEventID(key)
 	return contracts.Envelope{
-		EventID:        eventID,
 		Source:         "envoy",
-		SourceEventID:  eventID,
 		Topic:          contracts.LegacyAgentSubject(successor),
-		DedupeKey:      key,
 		IssuedAt:       at.UnixMilli(),
 		PayloadSummary: "The handover to you of the messages of session " + previous + " is pending.",
 		Payload:        text,
 		TraceID:        id.New(),
-	}, key
+	}
 }
 
 type principalRecord uint8
@@ -486,8 +499,19 @@ func handOverDirectFrame(ctx context.Context, cfg listenerDeliveryHandlerConfig,
 	return nil
 }
 
+const handedOverMark = ":handover:"
+
 func handedOverMsgID(successor, eventID string) string {
-	return contracts.LegacyAgentSubject(successor) + ":handover:" + eventID
+	return contracts.LegacyAgentSubject(successor) + handedOverMark + eventID
+}
+
+func addressedSubject(message bus.StoredMessage) string {
+	origin := message.Keep.Origin
+	handedOn := strings.HasPrefix(message.MsgID, message.Subject+handedOverMark)
+	if handedOn && origin == contracts.LegacyAgentSubject(sessionNamedBy(origin)) {
+		return ""
+	}
+	return origin
 }
 
 func handedOverEventID(previous string, seq uint64) string {

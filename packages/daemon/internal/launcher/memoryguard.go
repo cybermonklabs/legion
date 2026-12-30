@@ -168,9 +168,10 @@ func newPodClassifier(rolesDir string, managers []*manager, pids *pidGuard, self
 }
 
 type runningRole struct {
-	pid   int
-	role  string
-	agent string
+	pid     int
+	role    string
+	agent   string
+	program bool
 }
 
 func (c *podClassifier) classify(t *memoryguard.Table) map[int]memoryguard.Class {
@@ -181,7 +182,7 @@ func (c *podClassifier) classify(t *memoryguard.Table) map[int]memoryguard.Class
 	for _, m := range c.managers {
 		m.mu.Lock()
 		if m.child != nil {
-			inits = append(inits, runningRole{pid: m.child.pid, role: m.role, agent: m.child.agent})
+			inits = append(inits, runningRole{pid: m.child.pid, role: m.role, agent: m.child.agent, program: m.child.runEnded != nil})
 		}
 		m.mu.Unlock()
 	}
@@ -205,6 +206,13 @@ func (c *podClassifier) classify(t *memoryguard.Table) map[int]memoryguard.Class
 	}
 	byInit := make(map[int]string, len(inits))
 	byNamespace := make(map[string]string, len(inits))
+	for _, pid := range trees {
+		if p, ok := t.Get(pid); ok {
+			if role := commandRole(p); role != "" {
+				byInit[pid] = role
+			}
+		}
+	}
 	var warmUps []int
 	for _, ri := range inits {
 		init, ok := t.Get(ri.pid)
@@ -217,6 +225,12 @@ func (c *podClassifier) classify(t *memoryguard.Table) map[int]memoryguard.Class
 		}
 		protected[init.PID] = true
 		session[init.PID] = true
+		if ri.program {
+			if children := t.Children(init.PID); len(children) > 0 {
+				protectAdapter(t, children[0], protected, session)
+			}
+			continue
+		}
 		shim := roleShim(t, init, c.exe)
 		if shim == nil {
 			continue
@@ -323,10 +337,10 @@ func (c *controllerClassifier) classify(t *memoryguard.Table) map[int]memoryguar
 	c.pids.mu.Lock()
 	trees, servers := c.pids.trees(), c.pids.servers()
 	c.pids.mu.Unlock()
-	shimPID := 0
+	childPID, program := 0, false
 	c.manager.mu.Lock()
 	if c.manager.child != nil {
-		shimPID = c.manager.child.pid
+		childPID, program = c.manager.child.pid, c.manager.child.runEnded != nil
 	}
 	c.manager.mu.Unlock()
 
@@ -334,10 +348,12 @@ func (c *controllerClassifier) classify(t *memoryguard.Table) map[int]memoryguar
 	session := map[int]bool{}
 	protectTrees(t, trees, protected)
 	protectServers(t, servers, protected)
-	if shim, ok := t.Get(shimPID); ok && isShim(c.exe, shim) {
-		protected[shim.PID] = true
-		session[shim.PID] = true
-		for _, agent := range shimOwnChildren(t, shim) {
+	if child, ok := t.Get(childPID); ok && program {
+		protectAdapter(t, child, protected, session)
+	} else if ok && isShim(c.exe, child) {
+		protected[child.PID] = true
+		session[child.PID] = true
+		for _, agent := range shimOwnChildren(t, child) {
 			session[agent.PID] = true
 			protectAgent(t, agent, protected)
 		}
@@ -391,17 +407,33 @@ func flagValue(options []string, name string) string {
 	return ""
 }
 
+func commandRole(p *memoryguard.Process) string {
+	if !slices.Contains(p.Args, "--"+OwnHomeFlag) {
+		return ""
+	}
+	return flagValue(p.Args, "--role")
+}
+
+func protectAdapter(t *memoryguard.Table, adapter *memoryguard.Process, protected, session map[int]bool) {
+	protected[adapter.PID], session[adapter.PID] = true, true
+	protectClaude(t, adapter, protected)
+}
+
+func protectClaude(t *memoryguard.Table, parent *memoryguard.Process, protected map[int]bool) {
+	for _, p := range t.Children(parent.PID) {
+		protected[p.PID] = true
+		for _, server := range t.Children(p.PID) {
+			if strings.HasSuffix(argument(server, 1), claudeMCPServerSuffix) {
+				protected[server.PID] = true
+			}
+		}
+	}
+}
+
 func protectAgent(t *memoryguard.Table, agent *memoryguard.Process, protected map[int]bool) {
 	protected[agent.PID] = true
 	if argument(agent, 1) == claudeBridgeArgument {
-		for _, p := range t.Children(agent.PID) {
-			protected[p.PID] = true
-			for _, server := range t.Children(p.PID) {
-				if strings.HasSuffix(argument(server, 1), claudeMCPServerSuffix) {
-					protected[server.PID] = true
-				}
-			}
-		}
+		protectClaude(t, agent, protected)
 		return
 	}
 	if argument(agent, 1) == "codex-bridge" && argument(agent, 2) == "--" && argument(agent, 4) == "app-server" {

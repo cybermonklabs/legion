@@ -1,11 +1,12 @@
 /** @stack real The browser opts in through Dispatch, and the server sends the resulting push. */
 import { expect } from "@playwright/test";
 import { createAsk, createIssue, createProject } from "./api";
+import { inboxRead } from "./pick-writes";
 import {
   alice,
   answer,
-  deliver,
   deliverRaw,
+  deliverShown,
   newSubscription,
   notifications,
   optInOnDevice,
@@ -71,7 +72,7 @@ pushTest(
       const worker = await registered(page);
       const navigate = `${rig.origin}/issues/${issue.key}/asks/${ask.id}`;
       const tag = `ask-${ask.id}`;
-      await deliver(page, {
+      await deliverShown(page, worker, {
         web_push: 8030,
         mutable: true,
         notification: {
@@ -119,7 +120,8 @@ pushTest(
       let page = await context.newPage();
       const inboxReads: string[] = [];
       page.on("request", (request) => {
-        if (new URL(request.url()).pathname === "/api/v1/inbox") inboxReads.push(request.url());
+        const url = new URL(request.url());
+        if (url.pathname === "/api/v1/inbox" || inboxRead(url)) inboxReads.push(request.url());
       });
       await page.goto(`${rig.origin}${settings}`);
       const toggle = () => page.getByRole("checkbox", { name: "Notify me on this device" });
@@ -149,7 +151,7 @@ pushTest(
       const firstTag = `ask-${first.id}`;
       const navigate = `${rig.origin}/issues/${issue.key}/asks/${first.id}`;
       const firstPush = await pushFor(rig, first.id);
-      await deliver(page, firstPush.plaintext);
+      await deliverShown(page, worker, firstPush.plaintext);
       await expect
         .poll(() => notifications(worker))
         .toEqual([

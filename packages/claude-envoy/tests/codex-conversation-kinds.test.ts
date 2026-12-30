@@ -10,6 +10,7 @@ import {
   agentStreamFramesSubject,
   legacyDispatchIssueSubject,
   PICTURE_PLACEHOLDER,
+  UNKNOWN_TRANSCRIPT_SOURCES,
 } from "@legion/contracts"
 import { renderInbound } from "@legion/envoy-client/delivery"
 import {
@@ -295,7 +296,12 @@ function rowFrames(frames: readonly AgentStreamFrame[]): RowFrame[] {
 
 async function viewer(now = 1_794_614_360_000) {
   const nats = new FakeNats()
-  const stream = startCodexAgentStream({ connection: nats, sessionId: SESSION, now: () => now })
+  const stream = startCodexAgentStream({
+    connection: nats,
+    now: () => now,
+    sessionId: SESSION,
+    transcriptSources: () => UNKNOWN_TRANSCRIPT_SOURCES,
+  })
   const frames = (since = 0): AgentStreamFrame[] =>
     nats.published
       .slice(since)
@@ -570,6 +576,29 @@ test("reloading the plugin replays the same messages, ids, order and senders, th
     expect(
       replay.find((frame) => frame.kind === "message" && frame.message.id === id),
     ).toMatchObject({ message: { dispatchMessageId } })
+  }
+})
+
+test("says which rows are notices and which compactions, live and after a reload, and gives no kind to words a person, another agent or an unrecorded sender wrote", () => {
+  const kindOf = (origin: string) =>
+    origin === "Codex compaction"
+      ? "compaction"
+      : origin === "Codex shell command" ||
+          origin.startsWith("Codex agent message") ||
+          origin.startsWith("Envoy message") ||
+          origin.startsWith("sender not recorded")
+        ? null
+        : "notice"
+  for (const frames of [rowFrames(live), rowFrames(restarted.frames)]) {
+    const events = frames.flatMap((frame) =>
+      frame.kind === "message" && frame.message.id.startsWith("e:") ? [frame.message] : [],
+    )
+    const origins = events.map((message) => {
+      const [heading] = message.parts
+      return heading?.type === "text" ? heading.text.slice(0, -1) : ""
+    })
+    expect(events.map((message) => message.eventKind ?? null)).toEqual(origins.map(kindOf))
+    expect(new Set(origins.map(kindOf))).toEqual(new Set(["notice", "compaction", null]))
   }
 })
 

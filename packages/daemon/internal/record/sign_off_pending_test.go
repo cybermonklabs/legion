@@ -104,8 +104,8 @@ func TestTheSignOffIsOwedToTheFirstMoveIntoMergingOfItsGeneration(t *testing.T) 
 	take("a move after the acceptance started again over an unproved sign-off", 1, SignOffTaken{})
 
 	mark(1)
-	if _, err := st.Pool().Exec(t.Context(), `update step_starts set run = 'uncounted'
-		where issue = 'LEGION-1' and starts = (select max(starts) from step_starts where issue = 'LEGION-1')`); err != nil {
+	if _, err := st.Pool().Exec(t.Context(), `update retained_runs set run = 'uncounted'
+		where issue = 'LEGION-1' and starts = (select max(starts) from retained_runs where issue = 'LEGION-1')`); err != nil {
 		t.Fatal(err)
 	}
 	inTx(t, st, func(tx pgx.Tx) {

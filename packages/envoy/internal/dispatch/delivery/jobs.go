@@ -1,4 +1,3 @@
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7349
 package delivery
 
 import (
@@ -12,6 +11,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -56,8 +56,9 @@ type pendingRun struct {
 	timer      clock.Timer
 }
 
+var jobSubject = contracts.GithubFilter("*.*.job.>")
+
 const (
-	jobSubject       = "notifications.github.*.*.job.>"
 	jobQuiet         = 2 * time.Second
 	jobMaxWait       = 10 * time.Second
 	jobMaxAckPending = 64
@@ -104,7 +105,14 @@ func (j *JobIntake) deliver(d *intakeDelivery, message intakeMessage) {
 		d.giveBack(msg)
 		return
 	}
-	callNATS(d.tuning, "acknowledge job message", func() (struct{}, error) { return struct{}{}, msg.Ack() }, "subject", msg.Subject)
+	callNATS(d.tuning, "acknowledge job message", func() (struct{}, error) {
+		if err := msg.Ack(); err != nil {
+			return struct{}{}, err
+		}
+		metadata, _ := msg.Metadata()
+		eventline.NewDurableAck(d.durable, msg.Subject, metadata, eventline.AckAck).Write()
+		return struct{}{}, nil
+	}, "subject", msg.Subject)
 	var envelope contracts.Envelope
 	if err := json.Unmarshal(msg.Data, &envelope); err != nil {
 		d.tuning.log.Error("dispatch delivery: decode job envelope", "subject", msg.Subject, "error", err)
@@ -122,6 +130,9 @@ func (j *JobIntake) receive(ctx context.Context, payload string) {
 		RunID string `json:"run_id"`
 	}
 	if err := json.Unmarshal([]byte(payload), &job); err != nil || job.Kind != "job" {
+		return
+	}
+	if j.tuning.repository != "" && !strings.EqualFold(job.Repo, j.tuning.repository) {
 		return
 	}
 	settings := j.settings.Load()

@@ -4,11 +4,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "startup",
-    srcs = [
-        "cutover_notesthooks.go",  # keep
-        "cutover_testhooks.go",
-        "started.go",
-    ],
+    srcs = ["started.go"],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/startup",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
@@ -25,6 +21,7 @@ go_test(
     name = "startup_test",
     srcs = [
         "delivery_rank_cutover_test.go",
+        "session_registry_test.go",
         "started_loop_test.go",
         "started_test.go",
     ],
@@ -41,6 +38,7 @@ go_test(
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/api",
+        "//packages/envoy/internal/dispatch/api/core",
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/duty",
         "//packages/envoy/internal/dispatch/duty/dutytest",
@@ -52,5 +50,6 @@ go_test(
         "//packages/envoy/internal/dispatch/store/storetest/hubtest",
         "//packages/envoy/internal/testwait",
         "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgxpool",
     ],
 )

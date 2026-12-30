@@ -4,12 +4,14 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
 
-var routePutCommentsIdState = declareRow(func(s *server) routeRow {
-	return routeRow{
-		Method: http.MethodPut, Pattern: "/comments/{id}/state", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
-		Sight: sightPath,
+var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
+	return core.RouteRow{
+		Method: http.MethodPut, Pattern: "/comments/{id}/state", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
+		Sight: core.SightPathForAPI,
 		Description: "Move a comment's thread to a state, its body by state. {state: resolved} resolves it, for any " +
 			"caller, a bearer naming its session in actor; it is also how a suggestion that can no longer be accepted or " +
 			"rejected is closed. {state: open} reopens a resolved thread root (a resolved reply or ask thread's comment " +
@@ -27,26 +29,31 @@ var routePutCommentsIdState = declareRow(func(s *server) routeRow {
 			"accept's answer with lost null), and {state: resolved} from the writer who accepted or rejected a suggestion " +
 			"is such a body; an open thread records no setter, so a body of open on an open thread writes nothing whoever " +
 			"sends it. Answers the comment; 400 STATE_INVALID for any other state, 409 ISSUE_CLOSED on a closed issue " +
-			"for every body but one that writes nothing and a resolve of a decided suggestion, 404 COMMENT_NOT_FOUND.",
-		Handler:  s.putCommentStateV2,
-		Resource: "state", Kind: kindState,
-		Body: requestBody{Kind: bodyStateUnion, Arms: map[string]any{
+			"for every body but one that writes nothing and a resolve of a decided suggestion. 404 COMMENT_NOT_FOUND " +
+			"for an id no comment has and, before every rule over what the comment holds, for a comment the caller may " +
+			"not read, which changes nothing: one of a project it does not read, or of an agent's conversation that " +
+			"the conversation's rule does not let it read.",
+		Handler:  (&server{Server: s}).putCommentStateV2,
+		Resource: "state", Kind: core.KindStateForAPI,
+		Body: core.RequestBodyForAPI{Kind: core.BodyStateUnionForAPI, Arms: map[string]any{
 			"open":     commentStateInput{},
 			"resolved": resolveCommentStateInput{},
 			"accepted": commentStateInput{},
 			"rejected": commentStateInput{},
 		}},
-		Shape: routeShape{
-			Status: http.StatusOK, Response: shapedComment{},
-			Also:     []routeAnswer{{Status: http.StatusOK, Body: acceptedComment{}}},
-			Refusals: []routeAnswer{{Status: http.StatusConflict, Body: editLostError{}}},
+		Shape: core.RouteShape{
+			Status: http.StatusOK, Response: displaymodel.ShapedComment{},
+			Also:     []core.RouteAnswer{{Status: http.StatusOK, Body: core.AcceptedComment{}}},
+			Refusals: []core.RouteAnswer{{Status: http.StatusConflict, Body: core.EditLostError{}}},
 		},
-		Scope: scopeProject, ProjectOf: projectPathComment,
-		IDs:    v2CommentIDs(),
-		Reread: (*server).rereadComment,
-		Refusals: documentContentRefusals(
-			undeclaredKeyRefusal, commentMissingRefusal, commentInvalidRefusal, issueClosedRefusal, postDeletedRefusal, documentDeletedRefusal,
-			editLostRefusal,
+		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathCommentForAPI, HidesRow: missingCommentV2,
+		IDs: v2CommentIDs(),
+		Reread: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request, arg2 string, arg3 int, arg4 []byte) {
+			(&server{Server: apiMoveServer}).rereadComment(arg0, arg1, arg2, arg3, arg4)
+		},
+		Refusals: core.DocumentContentRefusals(
+			core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, commentMissingRefusal, core.CommentInvalidRefusal, core.IssueClosedRefusal, core.PostDeletedRefusal, core.DocumentDeletedRefusal,
+			core.EditLostRefusal,
 			apicode.Refusal{Condition: apicode.SuggestionActionInvalid, Code: apicode.InvalidSuggestion},
 			apicode.Refusal{Condition: apicode.SuggestionDecided, Code: apicode.AlreadyActioned},
 			apicode.Refusal{Condition: apicode.SuggestionMarkGone, Code: apicode.AnchorOrphaned},

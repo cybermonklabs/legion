@@ -149,11 +149,6 @@ func TestTheHarnessKeepsWhatEachReaderWroteOfItsSteps(t *testing.T) {
 		}
 	})
 	err = r.do(testwait.Context(t), &printed)
-	if err != nil && strings.Contains(err.Error(), "not every write before the first stop was read") {
-		for _, s := range readLines[step](t, filepath.Join(out, "steps.jsonl")) {
-			require.NotEqual(t, "stop", s.Step, "a missing pre-stop line must fail before stopping a server")
-		}
-	}
 	require.NoError(t, err)
 	var digest bytes.Buffer
 	require.Zero(t, auditreader.Command{Stdout: &digest, Stderr: &digest}.Run(t.Context(), append([]string{"--digest"}, set...)))
@@ -226,6 +221,54 @@ func TestTheHarnessKeepsWhatEachReaderWroteOfItsSteps(t *testing.T) {
 	}
 	require.Positive(t, succeeded[operation{"dispatch/dispatch", "create", outageStream}])
 
+	const service, present = "dispatch/dispatch", "AUDIT_HARNESS_dispatch"
+	type lack struct{ user, request, stream string }
+	asked, unanswered := map[lack]int{}, map[lack]int{}
+	for _, s := range of("missing") {
+		require.True(t, s.At.Before(stops[0].At), "%+v is asked after the first stop", s)
+		require.NotEmpty(t, s.ClientServer, "%+v", s)
+		if s.Answer == "none" {
+			unanswered[lack{s.Identity, s.Request, s.Stream}]++
+			continue
+		}
+		require.Equal(t, "error", s.Answer, "%+v", s)
+		if s.Request == "$JS.API.CONSUMER.INFO."+present+"."+absentConsumer {
+			require.Equal(t, present, s.Stream)
+			require.Equal(t, 10014, s.ErrorCode, "the consumer of a stream that is there")
+		} else {
+			require.Equal(t, 10059, s.ErrorCode, "%+v", s)
+		}
+		asked[lack{s.Identity, s.Request, s.Stream}]++
+	}
+	want := map[lack]int{
+		{service, "$JS.API.STREAM.INFO." + lackedStream, lackedStream}:                               2,
+		{"webhook-listener/gke", "$JS.API.STREAM.INFO." + lackedStream, lackedStream}:                1,
+		{audithub.StaticPublic("gke"), "$JS.API.STREAM.INFO." + lackedStream, lackedStream}:          1,
+		{audithub.StaticPublic("dispatch"), "$JS.API.STREAM.INFO." + lackedStream, lackedStream}:     1,
+		{"listener/envoy-hub", "$JS.API.STREAM.INFO." + lackedStream, lackedStream}:                  1,
+		{service, "$JS.API.CONSUMER.CREATE." + lackedStream + "." + absentConsumer, lackedStream}:    1,
+		{service, "$JS.API.CONSUMER.INFO." + lackedStream + "." + absentConsumer, lackedStream}:      1,
+		{service, "$JS.API.STREAM.MSG.GET." + lackedStream, lackedStream}:                            1,
+		{service, "$JS.API.CONSUMER.INFO." + present + "." + absentConsumer, present}:                1,
+		{"listener/envoy-hub", "$JS.API.STREAM.INFO.missing-store-drill", "missing-store-drill"}:     1,
+		{"listener/envoy-hub", "$JS.API.STREAM.INFO.missing-store-drill-x", "missing-store-drill-x"}: 1,
+		{"listener/envoy-hub", "$JS.API.STREAM.INFO.x-missing-store-drill", "x-missing-store-drill"}: 1,
+		{"listener/envoy-hub", "$JS.API.STREAM.INFO.MISSING-STORE-DRILL", "MISSING-STORE-DRILL"}:     1,
+	}
+	require.Equal(t, want, asked)
+	require.True(t, slices.ContainsFunc(requests, func(request step) bool {
+		return request.Identity == service && request.Verb == "delete" && request.Stream == present && request.ErrorCode == 10059
+	}), "%s deletes its own stream a second time", service)
+	silent := func(subject string) bool {
+		return strings.HasPrefix(subject, "$JS.API.STREAM.MSG.GET.") || strings.HasPrefix(subject, "$JS.API.CONSUMER.INFO."+present+".")
+	}
+	lacking := map[string]natsserver.JSAPIAudit{}
+	for _, event := range r.observer.Events() {
+		if event.Client != nil && slices.ContainsFunc(of("missing"), func(s step) bool { return s.Identity == event.Client.User && s.Request == event.Subject }) {
+			lacking[event.ID] = event
+		}
+	}
+
 	type audited struct {
 		event                natsserver.JSAPIAudit
 		verb, stream, answer string
@@ -236,9 +279,10 @@ func TestTheHarnessKeepsWhatEachReaderWroteOfItsSteps(t *testing.T) {
 	attemptEvents := make([][]audited, len(requests))
 	observed := map[operation]int{}
 	for _, event := range r.observer.Events() {
-		of, refused, err := writeOf(event)
+		of, refused, err := requestOf(event)
 		require.NoError(t, err)
-		verb, stream := of.verb, of.stream
+		verb, stream, _ := strings.Cut(strings.TrimPrefix(of.subject, "$JS.API.STREAM."), ".")
+		verb = strings.ToLower(verb)
 		if !slices.Contains([]string{"create", "update", "snapshot", "delete", "restore"}, verb) {
 			continue
 		}
@@ -315,6 +359,9 @@ func TestTheHarnessKeepsWhatEachReaderWroteOfItsSteps(t *testing.T) {
 			require.NoError(t, json.Unmarshal([]byte(each.Line), &one))
 			require.Equal(t, name, one.Replica)
 			lines = append(lines, one)
+			if one.Kind == "missing_stream" {
+				require.True(t, each.Received.Before(stops[0].At), "%s wrote %s after the first stop", name, one.EventID)
+			}
 			if one.Kind == "write" {
 				require.NotEmpty(t, one.EventID)
 				require.False(t, written[one.EventID], "%s wrote %s twice", name, one.EventID)
@@ -380,6 +427,29 @@ func TestTheHarnessKeepsWhatEachReaderWroteOfItsSteps(t *testing.T) {
 		ofKind := func(kind string) []line {
 			return slices.DeleteFunc(slices.Clone(lines), func(l line) bool { return l.Kind != kind })
 		}
+		told, ids := map[lack]int{}, map[string]bool{}
+		for _, one := range ofKind("missing_stream") {
+			event, found := lacking[one.EventID]
+			require.True(t, found, "%s names a missing stream in an event that nobody asked for: %+v", name, one)
+			require.False(t, ids[one.EventID], "%s wrote %s twice", name, one.EventID)
+			ids[one.EventID] = true
+			told[lack{one.Client.User, one.Subject, one.StreamName}]++
+			require.Equal(t, auditreader.Schema, one.Schema)
+			require.Equal(t, []string{event.Server, event.Client.Host, event.Client.Name}, []string{one.Server, one.Client.Host, one.Client.Name})
+			require.True(t, event.Time.Equal(one.EventTime))
+			require.NotNil(t, one.Client.Start)
+			require.True(t, event.Client.Start.Equal(*one.Client.Start))
+		}
+		for of, count := range want {
+			if silent(of.request) {
+				require.Zero(t, told[of], "%s has a line for %+v", name, of)
+				continue
+			}
+			require.GreaterOrEqual(t, told[of], count, "%s's lines for %+v", name, of)
+			require.LessOrEqual(t, told[of], count+unanswered[of], "%s's lines for %+v", name, of)
+			delete(told, of)
+		}
+		require.Empty(t, told, "%s has lines for more than was asked", name)
 		for id, record := range audits {
 			if record.stream == outageStream && name == "a" {
 				continue
@@ -420,53 +490,91 @@ func TestTheHarnessKeepsWhatEachReaderWroteOfItsSteps(t *testing.T) {
 	}
 	require.Positive(t, elsewhere, "no write was answered by a server other than its client's")
 
-	t.Run("a missing final drill line ends the barrier", func(t *testing.T) {
-		check := *r
-		check.limit = 100 * time.Millisecond
-		var steps bytes.Buffer
-		check.steps = &stepLog{out: &steps}
-		for _, s := range r.steps.steps {
-			if s.At.Before(stops[0].At) {
-				check.steps.steps = append(check.steps.steps, s)
-			}
+	drilled, lacked := map[string]natsserver.JSAPIAudit{}, map[string]natsserver.JSAPIAudit{}
+	for id, record := range audits {
+		if record.event.Client.User == drills[0] {
+			drilled[id] = record.event
 		}
-		readers := []*instance{{name: "a"}, {name: "b"}}
-		require.NoError(t, check.awaitWrites(testwait.Context(t), readers))
-		check.out = t.TempDir()
-		missing := ""
-		var final time.Time
-		for id, record := range audits {
-			if record.event.Client.User == drills[0] && record.event.Time.After(final) {
-				missing, final = id, record.event.Time
-			}
+	}
+	for id, event := range lacking {
+		if _, refusal, err := requestOf(event); err == nil && ofNoStream(refusal) && !silent(event.Subject) {
+			lacked[id] = event
 		}
-		require.NotEmpty(t, missing)
-		for _, name := range []string{"a", "b"} {
-			text, err := os.ReadFile(filepath.Join(out, name+".jsonl"))
-			require.NoError(t, err)
-			var retained strings.Builder
-			removed := 0
-			for each := range strings.Lines(string(text)) {
-				if name == "a" && strings.Contains(each, missing) {
-					removed++
-					continue
+	}
+	for what, candidates := range map[string]map[string]natsserver.JSAPIAudit{"drill": drilled, "missing stream": lacked} {
+		t.Run("a missing final line of a "+what+" ends the barrier", func(t *testing.T) {
+			check := *r
+			check.limit = 100 * time.Millisecond
+			var steps bytes.Buffer
+			check.steps = &stepLog{out: &steps}
+			for _, s := range r.steps.steps {
+				if s.At.Before(stops[0].At) {
+					check.steps.steps = append(check.steps.steps, s)
 				}
-				retained.WriteString(each)
 			}
-			if name == "a" {
-				require.Equal(t, 1, removed)
+			readers := []*instance{{name: "a"}, {name: "b"}}
+			require.NoError(t, check.awaitLines(testwait.Context(t), check.expected(), readers))
+			check.out = t.TempDir()
+			missing := ""
+			var final time.Time
+			for id, event := range candidates {
+				if event.Time.After(final) {
+					missing, final = id, event.Time
+				}
 			}
-			require.NoError(t, os.WriteFile(filepath.Join(check.out, name+".jsonl"), []byte(retained.String()), 0o600))
-		}
-		err := check.awaitWrites(testwait.Context(t), readers)
-		if err == nil {
-			check.steps.write(step{Step: "stop"})
-		}
-		require.ErrorIs(t, err, context.DeadlineExceeded)
-		require.ErrorContains(t, err, "reader a")
-		require.ErrorContains(t, err, missing)
-		require.Empty(t, steps.String(), "the missing line must end the barrier before any stop")
-	})
+			require.NotEmpty(t, missing)
+			for _, name := range []string{"a", "b"} {
+				text, err := os.ReadFile(filepath.Join(out, name+".jsonl"))
+				require.NoError(t, err)
+				var retained strings.Builder
+				removed := 0
+				for each := range strings.Lines(string(text)) {
+					if name == "a" && strings.Contains(each, missing) {
+						removed++
+						continue
+					}
+					retained.WriteString(each)
+				}
+				if name == "a" {
+					require.Equal(t, 1, removed)
+				}
+				require.NoError(t, os.WriteFile(filepath.Join(check.out, name+".jsonl"), []byte(retained.String()), 0o600))
+			}
+			err := check.awaitLines(testwait.Context(t), check.expected(), readers)
+			if err == nil {
+				check.steps.write(step{Step: "stop"})
+			}
+			require.ErrorIs(t, err, context.DeadlineExceeded)
+			require.ErrorContains(t, err, "reader a")
+			require.ErrorContains(t, err, missing)
+			require.Empty(t, steps.String(), "the missing line must end the barrier before any stop")
+		})
+	}
+}
+
+func TestTheHarnessWaitsForNoLineOfAnAnswerThatGivesNone(t *testing.T) {
+	t.Parallel()
+	const user, asked = "dispatch/example", "$JS.API.STREAM.INFO.ONE"
+	answer := func(id string, code int) natsserver.JSAPIAudit {
+		event := natsserver.JSAPIAudit{Subject: asked, Client: &natsserver.ClientInfo{User: user}, Response: fmt.Sprintf(`{"type":%q,"error":{"err_code":%d}}`, natsserver.JSApiStreamInfoResponseType, code)}
+		event.ID = id
+		return event
+	}
+	r := &run{out: t.TempDir(), steps: &stepLog{steps: []step{{Step: "missing", Identity: user, Request: asked, Stream: "ONE", Answer: "error", ErrorCode: 10059}}}}
+	events := []natsserver.JSAPIAudit{answer("FROM_THE_LEADER", 10059), answer("FROM_A_PEER_THAT_SEES_NO_LEADER", 10008)}
+	require.Equal(t, 1, r.expected()[request{user, asked}].atLeast)
+	r.steps.steps = append(r.steps.steps, step{Step: "missing", Identity: user, Request: asked, Stream: "ONE", Answer: "error", ErrorCode: 10008})
+	require.Equal(t, 1, r.expected()[request{user, asked}].atLeast, "a peer's 10008 asks for no line")
+	r.steps.steps = r.steps.steps[1:]
+	for written, want := range map[string][]string{
+		"FROM_THE_LEADER": nil,
+		"":                {"the reader a has no line of the answer FROM_THE_LEADER to " + asked + " by " + user},
+	} {
+		require.NoError(t, os.WriteFile(filepath.Join(r.out, "a.jsonl"), []byte(written), 0o600))
+		missing, err := r.missing(r.expected(), events, []*instance{{name: "a"}})
+		require.NoError(t, err)
+		require.Equal(t, want, missing)
+	}
 }
 
 func TestTheHarnessTakesADeploymentsServices(t *testing.T) {

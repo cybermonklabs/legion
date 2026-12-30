@@ -161,6 +161,7 @@ function liveView(
   const publisher = new AgentStreamPublisher({
     now: () => AT,
     publish: (_subject, payload) => published.push(JSON.parse(payload) as AgentStreamFrame),
+    transcriptSources: () => ({ kind: "none" }),
   })
   const stream = createClaudeAgentStream({
     ...claims,
@@ -282,7 +283,11 @@ test("native response blocks group by message ID, tool results attach, and only 
     join(project, `${SESSION}.jsonl`),
     `${rows.map((row) => JSON.stringify(row)).join("\n")}\n{"unfinished":`,
   )
-  const publisher = new AgentStreamPublisher({ now: () => AT, publish: () => undefined })
+  const publisher = new AgentStreamPublisher({
+    now: () => AT,
+    publish: () => undefined,
+    transcriptSources: () => ({ kind: "none" }),
+  })
   const stream = createClaudeAgentStream({
     isPane: false,
     now: () => AT,
@@ -430,7 +435,11 @@ test("a read places a row at the place its identity keeps and every other row by
     join(projects, `.${SESSION}.envoy-stream.jsonl`),
     identities.map((identity) => `${JSON.stringify(identity)}\n`).join(""),
   )
-  const publisher = new AgentStreamPublisher({ now: () => AT, publish: () => undefined })
+  const publisher = new AgentStreamPublisher({
+    now: () => AT,
+    publish: () => undefined,
+    transcriptSources: () => ({ kind: "none" }),
+  })
   const stream = createClaudeAgentStream({
     isPane: false,
     now: () => AT,
@@ -477,7 +486,11 @@ test("a read places a row with no timestamp a millisecond after the row before i
     join(project, `${SESSION}.jsonl`),
     `${rows.map((row) => JSON.stringify(row)).join("\n")}\n`,
   )
-  const publisher = new AgentStreamPublisher({ now: () => AT, publish: () => undefined })
+  const publisher = new AgentStreamPublisher({
+    now: () => AT,
+    publish: () => undefined,
+    transcriptSources: () => ({ kind: "none" }),
+  })
   const stream = createClaudeAgentStream({
     isPane: false,
     now: () => AT,
@@ -628,7 +641,11 @@ test("a batch of parallel tool calls comes back with every call and every result
     join(project, `${SESSION}.jsonl`),
     `${rows.map((row) => JSON.stringify(row)).join("\n")}\n`,
   )
-  const publisher = new AgentStreamPublisher({ now: () => AT, publish: () => undefined })
+  const publisher = new AgentStreamPublisher({
+    now: () => AT,
+    publish: () => undefined,
+    transcriptSources: () => ({ kind: "none" }),
+  })
   const stream = createClaudeAgentStream({
     isPane: false,
     now: () => AT,
@@ -665,6 +682,98 @@ test("a batch of parallel tool calls comes back with every call and every result
   ])
 })
 
+function at(offset: number) {
+  return { timestamp: new Date(AT + offset).toISOString() }
+}
+
+async function reloadedTexts(rows: readonly object[]) {
+  const configDir = temp()
+  const project = join(configDir, "projects", "-workspace")
+  await mkdir(project, { recursive: true })
+  await writeFile(
+    join(project, `${SESSION}.jsonl`),
+    rows.map((row) => `${JSON.stringify(row)}\n`).join(""),
+  )
+  const view = liveView(configDir)
+  await view.restore()
+  return view
+    .replayed()
+    .flatMap(({ parts }) => parts.flatMap((part) => (part.type === "text" ? [part.text] : [])))
+}
+
+test.each([
+  [5_000, ["the first question", "the first answer", "the second question", "the second answer"]],
+  [5_001, ["the second question", "the second answer"]],
+])(
+  "a row whose parent the transcript lacks goes on from a row %i ms before it as Claude Code resumes it",
+  async (gap, shown) => {
+    const rows = [
+      { ...user("q1", null, "the first question"), ...at(0) },
+      { ...assistant("a1", "q1", "msg_1", 0, text("the first answer")), ...at(1_000) },
+      { ...user("q2", "lost", "the second question"), ...at(1_000 + gap) },
+      { ...assistant("a2", "q2", "msg_2", 0, text("the second answer")), ...at(2_000 + gap) },
+    ]
+    expect(await reloadedTexts(rows)).toEqual(shown)
+  },
+)
+
+test("an answer Claude Code wrote above the prompt it answers shows once after a reload", async () => {
+  const rows = [
+    { ...user("q1", null, "the first question"), ...at(0) },
+    { ...assistant("a2", "q2", "msg_2", 0, text("the second answer")), ...at(11_000) },
+    { ...assistant("a1", "q1", "msg_1", 0, text("the first answer")), ...at(1_000) },
+    { ...user("q2", "a1", "the second question"), ...at(10_000) },
+  ]
+  const shown = [
+    "the first question",
+    "the first answer",
+    "the second question",
+    "the second answer",
+  ]
+  expect((await reloadedTexts(rows)).toSorted()).toEqual(shown.toSorted())
+})
+
+test("a row whose parent the walk already took goes on from the row before it in time as Claude Code resumes it", async () => {
+  const rows = [
+    { ...user("q1", null, "the first question"), ...at(0) },
+    { ...assistant("a1", "q1", "msg_1", 0, text("the first answer")), ...at(1_000) },
+    { ...user("aside", "q2", "a row of the second question"), ...at(3_900) },
+    { ...user("q2", "lost", "the second question"), ...at(4_000) },
+    { ...assistant("a2", "q2", "msg_2", 0, text("the second answer")), ...at(4_500) },
+  ]
+  const shown = [
+    "the first question",
+    "the first answer",
+    "a row of the second question",
+    "the second question",
+    "the second answer",
+  ]
+  expect(await reloadedTexts(rows)).toEqual(shown)
+})
+
+test("a row whose parent the transcript lacks stops when every row near it in time is later", async () => {
+  const rows = [
+    { ...user("later", null, "a later question"), ...at(2_000) },
+    { ...user("q2", "lost", "the second question"), ...at(1_000) },
+    { ...assistant("a2", "q2", "msg_2", 0, text("the second answer")), ...at(3_000) },
+  ]
+  expect(await reloadedTexts(rows)).toEqual(["the second question", "the second answer"])
+})
+
+test.each([
+  ["a closer time earlier in the file", 1_000],
+  ["the same time, the earlier row in the file", 3_000],
+])("a row whose parent the transcript lacks goes on from %s", async (_, otherAt) => {
+  const rows = [
+    { ...user("chosen", null, "the chosen question"), ...at(3_000) },
+    { ...user("other", null, "the other question"), ...at(otherAt) },
+    { ...user("q2", "lost", "the second question"), ...at(4_000) },
+    { ...assistant("a2", "q2", "msg_2", 0, text("the second answer")), ...at(5_000) },
+  ]
+  const shown = ["the chosen question", "the second question", "the second answer"]
+  expect(await reloadedTexts(rows)).toEqual(shown)
+})
+
 test("a transcript that keeps growing by appends while it is read is still read", async () => {
   const configDir = temp()
   const project = join(configDir, "projects", "-workspace")
@@ -676,7 +785,11 @@ test("a transcript that keeps growing by appends while it is read is still read"
     rows.push(user(`u${index}`, `u${index - 1}`, `${index} ${filler}`))
   }
   await writeFile(path, `${rows.map((row) => JSON.stringify(row)).join("\n")}\n`)
-  const publisher = new AgentStreamPublisher({ now: () => AT, publish: () => undefined })
+  const publisher = new AgentStreamPublisher({
+    now: () => AT,
+    publish: () => undefined,
+    transcriptSources: () => ({ kind: "none" }),
+  })
   const stream = createClaudeAgentStream({
     isPane: false,
     now: () => AT,
@@ -787,7 +900,11 @@ async function twoRowTranscript(atFirstRow: (path: string) => void, clock?: Tran
   await mkdir(project, { recursive: true })
   const rows = [user("u1", null, "first"), user("u2", "u1", "second")]
   await writeFile(path, `${rows.map((row) => JSON.stringify(row)).join("\n")}\n`)
-  const publisher = new AgentStreamPublisher({ now: () => AT, publish: () => undefined })
+  const publisher = new AgentStreamPublisher({
+    now: () => AT,
+    publish: () => undefined,
+    transcriptSources: () => ({ kind: "none" }),
+  })
   const stream = createClaudeAgentStream({
     isPane: false,
     now: () => AT,
@@ -1311,7 +1428,11 @@ test("indexes a split UTF-8 row only once complete and drops offsets after a rew
   const path = join(project, `${SESSION}.jsonl`)
   const identities = join(configDir, "projects", `.${SESSION}.envoy-stream.jsonl`)
   await mkdir(project, { recursive: true })
-  const publisher = new AgentStreamPublisher({ now: () => AT, publish: () => undefined })
+  const publisher = new AgentStreamPublisher({
+    now: () => AT,
+    publish: () => undefined,
+    transcriptSources: () => ({ kind: "none" }),
+  })
   const stream = createClaudeAgentStream({
     isPane: false,
     now: () => AT,
@@ -1400,7 +1521,11 @@ test("same-size rewrites, replacement and truncation invalidate native offsets",
   expect(second.length).toBe(first.length)
   expect(third.length).toBe(first.length)
   await writeFile(path, first)
-  const publisher = new AgentStreamPublisher({ now: () => AT, publish: () => undefined })
+  const publisher = new AgentStreamPublisher({
+    now: () => AT,
+    publish: () => undefined,
+    transcriptSources: () => ({ kind: "none" }),
+  })
   const stream = createClaudeAgentStream({
     isPane: false,
     now: () => AT,
@@ -1446,7 +1571,11 @@ test("an indexed body changed between the anchors is rejected and indexed again"
   const rewritten = `${JSON.stringify(user("first", null, "rewritten one"))}\n`
   expect(rewritten.length).toBe(original.length)
   await writeFile(path, `${filler}${original}${filler.repeat(4)}`)
-  const publisher = new AgentStreamPublisher({ now: () => AT, publish: () => undefined })
+  const publisher = new AgentStreamPublisher({
+    now: () => AT,
+    publish: () => undefined,
+    transcriptSources: () => ({ kind: "none" }),
+  })
   const stream = createClaudeAgentStream({
     isPane: false,
     now: () => AT,
@@ -1565,7 +1694,11 @@ test("a row reported before its native transcript exists keeps its live identity
   const path = join(project, `${SESSION}.jsonl`)
   const index = join(projects, `.${SESSION}.envoy-stream.jsonl`)
   await mkdir(project, { recursive: true })
-  const publisher = new AgentStreamPublisher({ now: () => AT, publish: () => undefined })
+  const publisher = new AgentStreamPublisher({
+    now: () => AT,
+    publish: () => undefined,
+    transcriptSources: () => ({ kind: "none" }),
+  })
   const stream = createClaudeAgentStream({
     isPane: false,
     now: () => AT,
@@ -2222,6 +2355,55 @@ test("a pane's Envoy card in a history page after the ring evicts it is the fram
   expect(await live.earlierPage()).toEqual([card, person])
 })
 
+test("a context note says it is a notice and a compaction says it is one, with its summary or with none, after a restore and on an earlier page", async () => {
+  const configDir = temp()
+  const project = join(configDir, "projects", "-workspace")
+  await mkdir(project, { recursive: true })
+  const rows = [
+    native("dated", null, {
+      attachment: { type: "date" },
+      rendered: [{ content: "Today is March 24." }],
+      renderedRole: "system",
+      type: "attachment",
+    }),
+    native("cut", null, {
+      logicalParentUuid: "dated",
+      subtype: "compact_boundary",
+      type: "system",
+    }),
+    native("summary", "cut", {
+      isCompactSummary: true,
+      message: { content: "What came before.", role: "user" },
+      type: "user",
+    }),
+    native("bare", null, {
+      logicalParentUuid: "summary",
+      subtype: "compact_boundary",
+      type: "system",
+    }),
+    user("asked", "bare", "A person's words.", { origin: { kind: "user" } }),
+  ]
+  const turns = personTurns("asked", 10, AGENT_STREAM_LIMITS.historyMessages)
+  await writeFile(
+    join(project, `${SESSION}.jsonl`),
+    `${rows.map((row) => JSON.stringify(row)).join("\n")}\n${turns.lines}`,
+  )
+  const view = liveView(configDir)
+  await view.restore()
+  expect(
+    (await view.earlierPage()).map(({ eventKind, id, parts }) => [
+      id,
+      eventKind ?? null,
+      parts.map((part) => (part.type === "text" ? part.text : part.type)),
+    ]),
+  ).toEqual([
+    ["e:dated", "notice", ["Claude Code date context:", "Today is March 24."]],
+    ["e:cut", "compaction", ["Claude Code compaction:", "What came before."]],
+    ["e:bare", "compaction", ["Claude Code compaction:"]],
+    ["u:asked", null, ["A person's words."]],
+  ])
+})
+
 test("a command echo and an unread prompt this session claimed stay hidden from a restore and a history page once the claims are forgotten", async () => {
   const configDir = temp()
   const project = join(configDir, "projects", "-workspace")
@@ -2305,7 +2487,11 @@ test("a warm history page reads only the new tail, anchors and selected body dur
   }
   expect((await fs.stat(path)).size).toBeGreaterThan(fixtureBytes)
 
-  const publisher = new AgentStreamPublisher({ now: () => AT, publish: () => undefined })
+  const publisher = new AgentStreamPublisher({
+    now: () => AT,
+    publish: () => undefined,
+    transcriptSources: () => ({ kind: "none" }),
+  })
   const stream = createClaudeAgentStream({
     isPane: false,
     now: () => AT,

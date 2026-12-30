@@ -317,14 +317,17 @@ func scanOneSource(row pgx.Row, name string, extra ...any) (model.ArchitectureSo
 	return source, nil
 }
 
-func (i *Importer) resolve(ctx context.Context, source *loadedSource) (owner, name, token string, err error) {
-	owner, name, err = refs.SplitGitHubRepo(source.Repo)
-	if err != nil {
-		return "", "", "", err
+// resolve finds the installation that reads the source's repository and mints its token. importErr is
+// a failure of the source's name or of GitHub, which the source's row records, and err one of the
+// database, which it does not.
+func (i *Importer) resolve(ctx context.Context, source *loadedSource) (owner, name, token string, importErr, err error) {
+	owner, name, importErr = refs.SplitGitHubRepo(source.Repo)
+	if importErr != nil {
+		return "", "", "", importErr, nil
 	}
-	installation, err := i.github.Installation(ctx, owner, name)
-	if err != nil {
-		return "", "", "", err
+	installation, importErr := i.github.Installation(ctx, owner, name)
+	if importErr != nil {
+		return "", "", "", importErr, nil
 	}
 	if installation.ID != source.InstallationID {
 		var version string
@@ -339,15 +342,15 @@ func (i *Importer) resolve(ctx context.Context, source *loadedSource) (owner, na
 		case err == nil:
 			source.version = version
 		case !errors.Is(err, pgx.ErrNoRows):
-			return "", "", "", fmt.Errorf("record re-resolved installation: %w", err)
+			return "", "", "", nil, fmt.Errorf("record re-resolved installation: %w", err)
 		}
 		source.InstallationID = installation.ID
 	}
-	token, err = i.github.Token(ctx, installation.ID)
-	if err != nil {
-		return "", "", "", err
+	token, importErr = i.github.Token(ctx, installation.ID)
+	if importErr != nil {
+		return "", "", "", importErr, nil
 	}
-	return owner, name, token, nil
+	return owner, name, token, nil, nil
 }
 
 func (i *Importer) inTransaction(ctx context.Context, write func(pgx.Tx) error) error {
@@ -422,6 +425,9 @@ func (i *Importer) abortMoved(ctx context.Context, tx pgx.Tx, source model.Archi
 	return updated, errSourceMoved
 }
 
+// heldComponentsError names each component id of a source's notes that another source holds.
+type heldComponentsError struct{ error }
+
 func heldElsewhere(ctx context.Context, tx pgx.Tx, source model.ArchitectureSource, repos map[int64]string, parsed notes.Model) error {
 	ids := make([]string, 0, len(parsed.Components))
 	for _, component := range parsed.Components {
@@ -448,7 +454,10 @@ func heldElsewhere(ctx context.Context, tx pgx.Tx, source model.ArchitectureSour
 	if err := rows.Err(); err != nil {
 		return fmt.Errorf("read the components of the project's other sources: %w", err)
 	}
-	return errors.Join(problems...)
+	if len(problems) != 0 {
+		return heldComponentsError{errors.Join(problems...)}
+	}
+	return nil
 }
 
 func (i *Importer) project(
@@ -565,14 +574,8 @@ func (i *Importer) project(
 	changed := locked.lastCommit == nil || *locked.lastCommit != commit || locked.lastError != nil
 	var event model.Event
 	if changed {
-		event, err = i.events.Append(ctx, tx, model.Event{
-			ProjectKey: &source.Project,
-			Type:       "architecture.synced",
-			Actor:      SystemActor,
-			Payload: map[string]any{
-				"repo": source.Repo, "branch": source.Branch, "commit": commit, "components": len(parsed.Components),
-			},
-		})
+		event, err = i.events.Append(ctx, tx, model.ArchitectureSynced.New(model.Event{ProjectKey: &source.Project}, SystemActor,
+			model.ArchitectureSyncedEventPayload{Repo: source.Repo, Branch: source.Branch, Commit: commit, Components: len(parsed.Components)}))
 		if err != nil {
 			return model.ArchitectureSource{}, fmt.Errorf("append architecture.synced: %w", err)
 		}
@@ -731,12 +734,8 @@ func (i *Importer) recordFailure(ctx context.Context, source loadedSource, failu
 	changed := locked.lastError == nil || *locked.lastError != message
 	var event model.Event
 	if changed {
-		event, err = i.events.Append(ctx, tx, model.Event{
-			ProjectKey: &source.Project,
-			Type:       "architecture.sync_failed",
-			Actor:      SystemActor,
-			Payload:    map[string]any{"repo": source.Repo, "branch": source.Branch, "error": message},
-		})
+		event, err = i.events.Append(ctx, tx, model.ArchitectureSyncFailed.New(model.Event{ProjectKey: &source.Project}, SystemActor,
+			model.ArchitectureSyncFailedEventPayload{Repo: source.Repo, Branch: source.Branch, Error: message}))
 		if err != nil {
 			return model.ArchitectureSource{}, fmt.Errorf("append architecture.sync_failed: %w", err)
 		}
