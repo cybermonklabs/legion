@@ -93,10 +93,7 @@ func Wait[T any](t *testing.T, what string, arrived <-chan T, warnings func() []
 	return wait(t, what, arrived, NewWatch(t, warnings, ownDatabase, probe), detail)
 }
 
-// wait answers what arrived carries. It takes the value as it comes, with no poll between
-// readiness checks, until the wait's give-up time (testwait.GiveUpAt). A wait that gives up fails
-// as Poll's does: the watch's account of the horizon, which names its holder, is the last reading,
-// and the caller's detail is logged after it.
+// PLANT (INFRA-9347, never merge): the polling wait of main, at testwait.Until's 10 ms pace.
 func wait[T any](t testing.TB, what string, arrived <-chan T, watch *Watch, detail func() string) T {
 	t.Helper()
 	returned := false
@@ -105,7 +102,15 @@ func wait[T any](t testing.TB, what string, arrived <-chan T, watch *Watch, deta
 			t.Log(detail())
 		}
 	}()
-	result := testwait.ReceiveReading(t, what, arrived, func() *Watch { return watch })
+	var result T
+	testwait.Until(t, what, func() (*Watch, bool) {
+		select {
+		case result = <-arrived:
+			return watch, true
+		default:
+			return watch, false
+		}
+	})
 	returned = true
 	return result
 }
