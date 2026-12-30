@@ -155,7 +155,7 @@ func ReadLegacySourceView(ctx context.Context, q store.Queryer, artifactID strin
 	if markdown == nil {
 		return LegacySourceView{}, &VersionWithoutMarkdownError{ArtifactID: artifact.String(), Number: number, File: file}
 	}
-	if err := pmdoc.AdmitDeclared(declared); err != nil {
+	if err := pmdoc.AdmitDeclared(declared, *markdown); err != nil {
 		return LegacySourceView{}, documentSchemaError(err)
 	}
 	return BuildLegacySourceView(LegacyVersion{ArtifactID: artifact, Number: number, RefKey: refKey, Markdown: *markdown})

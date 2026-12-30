@@ -28,13 +28,13 @@ var daemonGeneration = regexp.MustCompile(fmt.Sprintf(`^[a-zA-Z0-9]{%d}$`, consu
 // DaemonConsumer is a named consumer and its one authorized filter. NATS validates
 // the subject against the consumer request's filter; a bare create cannot do that.
 type DaemonConsumer struct {
-	Name, Filter  string
-	Intake        bool
-	Dispatch      bool
-	Probe         bool
-	StartsAfter   string
-	MoveFailures  bool
-	FixedNameOnly bool
+	Name, Filter string
+	Intake       bool
+	Dispatch     bool
+	Probe        bool
+	StartsAfter  string
+	MoveFailures bool
+	FixedName    bool
 }
 
 func DaemonConsumers(project string) ([]DaemonConsumer, error) {
@@ -71,10 +71,10 @@ func DaemonConsumers(project string) ([]DaemonConsumer, error) {
 		{Name: name(consumernames.DaemonPrivateDispatch), Filter: privatePrefix + issues, Intake: true, Dispatch: true, Probe: true, StartsAfter: dispatch},
 		{Name: name(consumernames.DaemonPrivateProject), Filter: privatePrefix + updated(project), Intake: true, Dispatch: true, Probe: true, StartsAfter: dispatch},
 		{Name: name(consumernames.DaemonPrivateWake), Filter: privatePrefix + bus.LegionWakeTopic, Intake: true, Probe: true, StartsAfter: wake},
-		{Name: name(consumernames.DaemonProjectWake), Filter: plain, Probe: true},
-		{Name: name(consumernames.DaemonProjectWake), Filter: private, Probe: true},
+		{Name: name(consumernames.DaemonProjectWake), Filter: plain, Probe: true, FixedName: true},
+		{Name: name(consumernames.DaemonPrivateProjectWake), Filter: private, Probe: true, FixedName: true},
 		{Name: consumernames.DaemonHandoffName(token), Filter: listenerwire.LegionHandoffSubject(token, ">")},
-		{Name: name(consumernames.DaemonRepositoryCache), Filter: listenerwire.GitHubRepositoryCacheSubject, FixedNameOnly: true},
+		{Name: name(consumernames.DaemonRepositoryCache), Filter: listenerwire.GitHubRepositoryCacheSubject, FixedName: true},
 	}, nil
 }
 
@@ -99,22 +99,18 @@ func DaemonGenerationGrant(projects []string, account, connection string) (Permi
 			if row.Name != logical {
 				continue
 			}
-			if row.FixedNameOnly {
-				return Permissions{}, fmt.Errorf("natsgrant: daemon consumer %q uses its fixed name", logical)
+			if row.FixedName {
+				return Permissions{}, fmt.Errorf("natsgrant: daemon consumer %q has a fixed name and no generations", logical)
 			}
 			physical := logical + "~" + generation
 			grant := Permissions{
 				Publish: []string{
+					daemonConsumerCall("CREATE", physical) + "." + row.Filter,
 					daemonConsumerCall("INFO", physical),
 					daemonConsumerCall("MSG.NEXT", physical),
 					jsAck + bus.Stream + "." + physical + ".>",
 				},
 				Subscribe: []string{InboxPrefix(account) + ".>"},
-			}
-			for _, variant := range rows {
-				if variant.Name == logical {
-					grant.Publish = append(grant.Publish, daemonConsumerCall("CREATE", physical)+"."+variant.Filter)
-				}
 			}
 			return built(grant), nil
 		}

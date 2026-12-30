@@ -3,11 +3,14 @@
 Production builds run in `release.yaml` on pushes to `main`.
 Every push run is in the concurrency group `release-packages-main`, with `cancel-in-progress: false` and no `queue: max`.
 So a newer push never stops a run that has started, and one whole run finishes, publication included, before the next one starts.
-Only one run waits: GitHub keeps the push run that arrived last and cancels the one it replaces before any of its jobs starts.
-The waiting run is at a newer commit of `main`, so it carries the changes of every run it replaced.
+Only one run waits: GitHub keeps the one that arrived last and cancels the one it replaces before any of its jobs starts.
+A waiting run at a newer commit carries the changes of the runs that it replaced, so those need no retry.
+It can also be at an older commit, since two pushes can arrive out of order and a rerun keeps its commit.
+Then the newer changes are released with the next push, or sooner if you rerun the newest push run with `gh run rerun <run-id>`.
 The price is time: releases go one after another, and a change waits for the whole run under way before its own release starts.
 Each manual chosen-commit build is in a group of its own, named by its run id, so it neither waits for a release nor replaces one.
-A push run calls the reusable `release-plan-reserve.yaml` workflow, which holds `release-production` with `queue: max` and `cancel-in-progress: false`; the AWS provider's reservation waits in the same queue.
+The `plan_and_reserve` job holds `release-production` with `queue: max` and `cancel-in-progress: false` while it calls `dispatch-grant-backfill.yaml` to plan and reserve tags.
+The AWS provider's reservation waits in the same queue.
 Every later production job requires that workflow to succeed; manual chosen-commit builds are independent of it and of its lock.
 The workflow's read-only job allocates the seven automatic-version families together from one checkout.
 It freezes their versions, public previous releases, notes and embedded plugin versions before any production build.
@@ -86,7 +89,7 @@ Pin deployments only to an attested digest from `main`.
 Read a failed build's log before you retry it.
 Only retry the newest push-triggered production release, with `gh run rerun <run-id> --failed`.
 GitHub reruns use the original workflow and trigger, so an older rerun can attempt an obsolete release.
-A rerun also joins the release group, where it replaces a newer run that waits; the changes of that run then wait for the next push.
+A rerun also waits in the release group and replaces the run that waits there, so do not rerun an older run while a newer one waits.
 The `release-production` queue and each signer's queue keep up to 100 waiting entries without cancelling a running job; GitHub cancels additional entries.
 The read-only source check runs again in each publishing job because GitHub does not guarantee start order.
 Bare reservations never stop an in-flight publisher, but a newer public release stops an obsolete versioned publication.
