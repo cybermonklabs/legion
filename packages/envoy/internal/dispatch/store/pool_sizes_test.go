@@ -50,7 +50,7 @@ func TestScaledPoolSizesUseTheBudgetAndKeepEveryMinimum(t *testing.T) {
 	}
 
 	minPlusOne := PoolLimits{
-		Shared: 4, Rooms: 1, RoomAppends: 1, Leases: 5, Outbox: 1, Relay: 1, Compaction: 1, TextTrees: 1, Horizon: 1,
+		Shared: 4, Rooms: 1, DocumentChecks: 1, RoomAppends: 1, Leases: 5, Outbox: 1, Relay: 1, Compaction: 1, TextTrees: 1, Horizon: 1,
 		GitHubGraphQLBulk: 1, GitHubGraphQLTargeted: 1,
 	}
 	if sizes, err := ScaledPoolSizes(MinBudget() + 1); err != nil || sizes != minPlusOne {
@@ -110,6 +110,10 @@ func TestOpenWithPoolBudgetSizesEveryPoolToItsBudget(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	checks, err := pool.DocumentChecks()
+	if err != nil {
+		t.Fatal(err)
+	}
 	appends, err := pool.RoomAppends()
 	if err != nil {
 		t.Fatal(err)
@@ -158,6 +162,7 @@ func TestOpenWithPoolBudgetSizesEveryPoolToItsBudget(t *testing.T) {
 		"request":                 {request.Config().MaxConns, int32(wantRequest)},
 		"system":                  {pool.Config().MaxConns, int32(wantSystem)},
 		"rooms":                   {rooms.Config().MaxConns, want.Rooms},
+		"document checks":         {checks.Config().MaxConns, want.DocumentChecks},
 		"room appends":            {appends.Config().MaxConns, want.RoomAppends},
 		"leases":                  {leases.Config().MaxConns, want.Leases},
 		"outbox":                  {outbox.Config().MaxConns, want.Outbox},

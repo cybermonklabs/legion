@@ -24,11 +24,14 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/checknames"
+	"github.com/sjawhar/envoy/cievidence"
+	"github.com/sjawhar/envoy/cirecord"
+	"github.com/sjawhar/envoy/cirecord/cirecordtest"
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/consumernames"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/githubrate"
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -54,6 +57,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/poolguard"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 type ciStateWant struct {
@@ -656,14 +660,14 @@ func wantCISuccess(t *testing.T, what string, events []apitest.CheckStatesEvent,
 type checkStatesIntakeRig struct {
 	*testserver.CheckStatesRig
 	uri       string
-	publisher *bus.Client
+	publisher *envoybustest.Client
 }
 
 func newCheckStatesIntakeRig(t *testing.T, verification string) *checkStatesIntakeRig {
 	t.Helper()
 	rig := testserver.NewCheckStatesRig(t, verification)
 	_, uri := testnats.Start(t)
-	publisher, err := bus.ConnectOwningStream([]string{uri}, bus.WithName("listener-publisher"))
+	publisher, err := envoybustest.ConnectOwningStream([]string{uri}, envoybustest.WithName("listener-publisher"))
 	if err != nil {
 		t.Fatalf("connect the listener's publisher: %v", err)
 	}
@@ -698,8 +702,8 @@ func (r *checkStatesIntakeRig) runIntake(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	stop, err := delivery.StartIntakes(ctx, delivery.IntakeDeps{
-		Connect: func(name string) (*bus.Client, error) {
-			return bus.Connect([]string{r.uri}, bus.WithName(name))
+		Connect: func(name string) (*envoybustest.Client, error) {
+			return envoybustest.Connect([]string{r.uri}, envoybustest.WithName(name))
 		},
 		Pool:       r.Database.Pool,
 		Leases:     leases,
@@ -720,7 +724,7 @@ func (r *checkStatesIntakeRig) runIntake(t *testing.T) {
 func (r *checkStatesIntakeRig) awaitAcked(t *testing.T, last uint64, what string) {
 	t.Helper()
 	testwait.Until(t, what, func() (bool, bool) {
-		info, err := r.publisher.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)
+		info, err := r.publisher.JS().ConsumerInfo(testnatsstream.NotificationsStream, consumernames.DispatchDeliveryDurable)
 		return true, err == nil && info.AckFloor.Stream >= last && info.NumAckPending == 0
 	})
 }
@@ -756,8 +760,8 @@ func (r *checkStatesIntakeRig) holderBefore(t *testing.T) (letGo func()) {
 	if err != nil {
 		t.Fatalf("subscribe the holder before: %v", err)
 	}
-	if _, err := r.publisher.JS().AddConsumer(bus.Stream, &natsgo.ConsumerConfig{
-		Durable: bus.DispatchDeliveryDurable, DeliverSubject: inbox, FilterSubject: "notifications.github.>",
+	if _, err := r.publisher.JS().AddConsumer(testnatsstream.NotificationsStream, &natsgo.ConsumerConfig{
+		Durable: consumernames.DispatchDeliveryDurable, DeliverSubject: inbox, FilterSubject: "notifications.github.>",
 		AckPolicy: natsgo.AckExplicitPolicy,
 	}); err != nil {
 		t.Fatalf("create the durable the holder before delivers from: %v", err)
@@ -768,7 +772,7 @@ func (r *checkStatesIntakeRig) holderBefore(t *testing.T) (letGo func()) {
 			t.Fatalf("the holder before letting go: %v", err)
 		}
 		testwait.Until(t, "the holder before letting the durable go", func() (bool, bool) {
-			info, err := r.publisher.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)
+			info, err := r.publisher.JS().ConsumerInfo(testnatsstream.NotificationsStream, consumernames.DispatchDeliveryDurable)
 			return true, err == nil && !info.PushBound
 		})
 	}
@@ -1268,10 +1272,10 @@ func TestListenerSettlementSupersedesAnOpenHeadWithoutAResultsRead(t *testing.T)
 	rig.Settler = rig.SettlerOf(t, deps, "legacy listener supersession", core.CheckStatesHooksForTest{})
 	apitest.WriteHead(t, rig.Database, apitest.CiJobRepository, 70, apitest.EachHeadH1, "open", rig.Issue)
 	owner, repo, _ := strings.Cut(apitest.CiJobRepository, "/")
-	jobA := cistore.Check{Name: apitest.CheckStatesJob, CheckRunID: 901, AppID: contracts.GithubActionsAppID, SuiteID: "100",
+	jobA := cirecord.Check{Name: apitest.CheckStatesJob, CheckRunID: 901, AppID: contracts.GithubActionsAppID, SuiteID: "100",
 		Status: "completed", Conclusion: "success", StartedAt: apitest.CiRunStartedAt, CompletedAt: apitest.CiRunCompletedAt, ObservedAt: apitest.CiRunCompletedAt}
-	state := cistore.State{Owner: owner, Repo: repo, Number: "70", SHA: apitest.EachHeadH1, Generation: 1, RunsWhole: true,
-		Checks: map[string]cistore.Check{contracts.CheckNameKey(apitest.CheckStatesJob): jobA}, SuiteFacts: apitest.BridgeSuiteFacts()}
+	state := cirecord.State{Owner: owner, Repo: repo, Number: "70", SHA: apitest.EachHeadH1, Generation: 1, RunsWhole: true,
+		Checks: map[string]cirecord.Check{contracts.CheckNameKey(apitest.CheckStatesJob): jobA}, SuiteFacts: apitest.BridgeSuiteFacts()}
 	state.SettledHash = state.Hash()
 	records.Set(state, true, nil)
 	rig.startIntake(t, rig.Issue)
@@ -1280,7 +1284,7 @@ func TestListenerSettlementSupersedesAnOpenHeadWithoutAResultsRead(t *testing.T)
 	stale := state
 	stale.SettledHash = strings.Repeat("0", len(state.SettledHash))
 	folded := state
-	folded.HeadRecords = []cistore.State{state, stale}
+	folded.HeadRecords = []cirecord.State{state, stale}
 	records.Set(folded, true, nil)
 	rig.Owe(t, rig.Issue)
 	testserver.SettleOwed(t, rig.CheckStatesRig)
@@ -1290,12 +1294,12 @@ func TestListenerSettlementSupersedesAnOpenHeadWithoutAResultsRead(t *testing.T)
 	wantCheckStatesSupersession(t, rig.CheckStatesRig, id, core.CiNeverSupersededForTest)
 
 	state.Generation++
-	jobB := cistore.Check{Name: checkStatesJobB, CheckRunID: 902, AppID: contracts.GithubActionsAppID, SuiteID: "100",
+	jobB := cirecord.Check{Name: checkStatesJobB, CheckRunID: 902, AppID: contracts.GithubActionsAppID, SuiteID: "100",
 		Status: "completed", Conclusion: "failure", StartedAt: apitest.CiRunStartedAt, CompletedAt: apitest.CiRunCompletedAt, ObservedAt: apitest.CiRunCompletedAt}
-	state.Checks = map[string]cistore.Check{contracts.CheckNameKey(apitest.CheckStatesJob): jobA, contracts.CheckNameKey(checkStatesJobB): jobB}
+	state.Checks = map[string]cirecord.Check{contracts.CheckNameKey(apitest.CheckStatesJob): jobA, contracts.CheckNameKey(checkStatesJobB): jobB}
 	state.SettledHash = state.Hash()
 	records.Set(state, true, nil)
-	payload, err := json.Marshal(cistore.SummaryOf(state))
+	payload, err := json.Marshal(cirecord.SummaryOf(state))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1320,13 +1324,13 @@ func TestACopySettledBeforeTheListenersRecordIsAnsweredAtItsSettlement(t *testin
 	rig.Settler = rig.SettlerOf(t, deps, "legacy listener record after its copy", core.CheckStatesHooksForTest{})
 	apitest.WriteHead(t, rig.Database, apitest.CiJobRepository, 70, apitest.EachHeadH1, "open", rig.Issue)
 	owner, repo, _ := strings.Cut(apitest.CiJobRepository, "/")
-	record := func(generation uint64, job cistore.Check) cistore.State {
-		state := cistore.State{Owner: owner, Repo: repo, Number: "70", SHA: apitest.EachHeadH1, Generation: generation, RunsWhole: true,
-			Checks: map[string]cistore.Check{contracts.CheckNameKey(apitest.CheckStatesJob): job}, SuiteFacts: apitest.BridgeSuiteFacts()}
+	record := func(generation uint64, job cirecord.Check) cirecord.State {
+		state := cirecord.State{Owner: owner, Repo: repo, Number: "70", SHA: apitest.EachHeadH1, Generation: generation, RunsWhole: true,
+			Checks: map[string]cirecord.Check{contracts.CheckNameKey(apitest.CheckStatesJob): job}, SuiteFacts: apitest.BridgeSuiteFacts()}
 		state.SettledHash = state.Hash()
 		return state
 	}
-	failed := cistore.Check{Name: apitest.CheckStatesJob, CheckRunID: 901, AppID: contracts.GithubActionsAppID, SuiteID: "100",
+	failed := cirecord.Check{Name: apitest.CheckStatesJob, CheckRunID: 901, AppID: contracts.GithubActionsAppID, SuiteID: "100",
 		Status: "completed", Conclusion: "failure", StartedAt: apitest.CiRunStartedAt, CompletedAt: apitest.CiRunCompletedAt, ObservedAt: apitest.CiRunCompletedAt}
 	records.Set(record(1, failed), true, nil)
 	rig.startIntake(t, rig.Issue)
@@ -1351,7 +1355,7 @@ func TestACopySettledBeforeTheListenersRecordIsAnsweredAtItsSettlement(t *testin
 	passed.CheckRunID, passed.Conclusion = 902, "success"
 	settled := record(2, passed)
 	records.Set(settled, true, nil)
-	payload, err := json.Marshal(cistore.SummaryOf(settled))
+	payload, err := json.Marshal(cirecord.SummaryOf(settled))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1716,8 +1720,8 @@ func TestCheckStatesSwitchAndRollbackUseOnlyTheSelectedCIRecord(t *testing.T) {
 	}
 	rig.Exec(t, `insert into ci_event_positions (durable, worker, stream_epoch, last_applied_seq, last_applied_published_at, last_commit_at)
 		select $2, 0, stream_epoch, stream_seq, now(), now() from ci_lane_controls where generation = $1
-		on conflict (durable, worker) do update set stream_epoch = excluded.stream_epoch`, generation, bus.DispatchCIDurable)
-	if err := cievents.RecordFullBackfill(ctx, pool, generation, bus.DispatchCIDurable); err != nil {
+		on conflict (durable, worker) do update set stream_epoch = excluded.stream_epoch`, generation, envoybustest.DispatchCIDurable)
+	if err := cievents.RecordFullBackfill(ctx, pool, generation, envoybustest.DispatchCIDurable); err != nil {
 		t.Fatalf("seed the backfill against the legacy cursor: %v", err)
 	}
 	if err := cievents.SetServing(ctx, pool, generation, true); !errors.Is(err, cievents.ErrServingRefused) {
@@ -1728,8 +1732,8 @@ func TestCheckStatesSwitchAndRollbackUseOnlyTheSelectedCIRecord(t *testing.T) {
 		rig.Exec(t, `insert into ci_event_positions (durable, worker, stream_epoch, last_applied_seq, last_applied_published_at, last_commit_at)
 			select $2, 0, stream_epoch, stream_seq, now(), now() from ci_lane_controls where generation = $1
 			on conflict (durable, worker) do update set stream_epoch = excluded.stream_epoch, last_applied_seq = excluded.last_applied_seq,
-				last_applied_published_at = excluded.last_applied_published_at, last_commit_at = excluded.last_commit_at`, next, bus.DispatchCINotificationsDurable)
-		if err := cievents.RecordFullBackfill(ctx, pool, next, bus.DispatchCINotificationsDurable); err != nil {
+				last_applied_published_at = excluded.last_applied_published_at, last_commit_at = excluded.last_commit_at`, next, cievidence.NotificationsDurable)
+		if err := cievents.RecordFullBackfill(ctx, pool, next, cievidence.NotificationsDurable); err != nil {
 			t.Fatalf("record the completed backfill for generation %d: %v", next, err)
 		}
 		if err := cievents.SetServing(ctx, pool, next, true); err != nil {
@@ -1763,12 +1767,12 @@ func TestCheckStatesSwitchAndRollbackUseOnlyTheSelectedCIRecord(t *testing.T) {
 
 type countingCIRecords struct {
 	records interface {
-		Head(ctx context.Context, owner, repo, number, sha string) (cistore.State, bool, error)
+		Head(ctx context.Context, owner, repo, number, sha string) (cirecord.State, bool, error)
 	}
 	reads atomic.Int32
 }
 
-func (c *countingCIRecords) Head(ctx context.Context, owner, repo, number, sha string) (cistore.State, bool, error) {
+func (c *countingCIRecords) Head(ctx context.Context, owner, repo, number, sha string) (cirecord.State, bool, error) {
 	c.reads.Add(1)
 	return c.records.Head(ctx, owner, repo, number, sha)
 }
@@ -1854,7 +1858,7 @@ func TestEachCIRecordCaseGivesItsStateInLegacyMode(t *testing.T) {
 		prs     []core.CheckStatePullRequestForTest
 		checks  []displaymodel.CheckBlock
 		write   func(sha string)
-		reader  *cistore.Reader
+		reader  *cirecord.Reader
 		want    map[string]ciStateWant
 		failed  bool
 		settles bool
@@ -2033,7 +2037,7 @@ func TestEachCIRecordCaseGivesItsStateInLegacyMode(t *testing.T) {
 			t.Fatalf("%s: the read answered %v, want failed %t and settled %t", row.name, err, row.failed, row.settles)
 		}
 		if row.settles && row.failed {
-			var overflow *cistore.OverflowError
+			var overflow *cirecord.OverflowError
 			if !errors.As(err, &overflow) {
 				t.Fatalf("%s: the read answered %v, want a *cistore.OverflowError", row.name, err)
 			}
@@ -2272,7 +2276,7 @@ func newCISettlementRig(t *testing.T, verification string) *ciSettlementRig {
 func newCISettlementRigWith(t *testing.T, verification string, options apitest.CheckStatesRigOptions) *ciSettlementRig {
 	t.Helper()
 	rig := newCheckStatesRigWith(t, verification, options)
-	publisher, err := bus.ConnectOwningStream([]string{rig.Listener.Uri}, bus.WithName("listener-publisher"))
+	publisher, err := envoybustest.ConnectOwningStream([]string{rig.Listener.Uri}, envoybustest.WithName("listener-publisher"))
 	if err != nil {
 		t.Fatalf("connect the listener's publisher: %v", err)
 	}
@@ -2287,7 +2291,7 @@ func newCISettlementRigWith(t *testing.T, verification string, options apitest.C
 func (r *ciSettlementRig) startSummaryLoop(t *testing.T) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
-	done := cistore.StartSummaryLoop(ctx, r.Listener.Store, r.publisher, 20*time.Millisecond, 20*time.Millisecond,
+	done := cirecordtest.StartSummaryLoop(ctx, r.Listener.Store, r.publisher, 20*time.Millisecond, 20*time.Millisecond,
 		metrics.New().NewGauge("ci_legacy_held", "held"), logging.New("listener"))
 	var stopSummaryOnce sync.Once
 	r.stopSummary = func() {
@@ -2356,7 +2360,7 @@ func (r *ciSettlementRig) awaitSettlement(t *testing.T, number int, count uint64
 	t.Helper()
 	subject := contracts.GithubSubject(apitest.CiSettlementOwner, apitest.CiSettlementName, fmt.Sprintf("pr.%d.checks", number))
 	last := testwait.Until(t, fmt.Sprintf("%d settlements of #%d on %s", count, number, subject), func() (uint64, bool) {
-		info, err := r.publisher.JS().StreamInfo(bus.Stream, &natsgo.StreamInfoRequest{SubjectsFilter: subject})
+		info, err := r.publisher.JS().StreamInfo(testnatsstream.NotificationsStream, &natsgo.StreamInfoRequest{SubjectsFilter: subject})
 		if err != nil {
 			return 0, false
 		}
@@ -3115,11 +3119,11 @@ func TestTheSettlerTakesCIResultsFromTheListenersRecordAlone(t *testing.T) {
 			insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, event_at, checked_at)
 			select 'example-org/refreshed', n, lpad(to_hex(n), 40, '0'), 'legion/work', 'main', 'open', now() - interval '1 hour', now()
 			from generate_series($1::int, $2::int) as n`, first, first+count-1)
-		claims := make(map[int]cistore.State, count)
+		claims := make(map[int]cirecord.State, count)
 		for n := first; n < first+count; n++ {
 			sha := fmt.Sprintf("%040x", n)
 			rig.Listener.Webhook("example-org", "refreshed", n, sha, apitest.CheckStatesJob, uint64(n), "completed", "success", apitest.CiRunCompletedAt)
-			key := cistore.Key("example-org", "refreshed", strconv.Itoa(n), sha)
+			key := cirecord.Key("example-org", "refreshed", strconv.Itoa(n), sha)
 			st := rig.Listener.State("example-org", "refreshed", n, sha)
 			claimed, ok, err := rig.Listener.Store.ClaimSettlement(key, st.Hash(), st.Generation, time.Now().Add(time.Hour).UnixMilli(), 0)
 			if err != nil || !ok {
@@ -3141,7 +3145,7 @@ func TestTheSettlerTakesCIResultsFromTheListenersRecordAlone(t *testing.T) {
 				t.Fatalf("set the first deadline of #%d: %v", n, err)
 			}
 			before := rig.Listener.Revision("example-org", "refreshed", n, sha)
-			marked, err := rig.Listener.Store.MarkSettled(cistore.Key("example-org", "refreshed", strconv.Itoa(n), sha), claims[n])
+			marked, err := rig.Listener.Store.MarkSettled(cirecord.Key("example-org", "refreshed", strconv.Itoa(n), sha), claims[n])
 			if err != nil || !marked {
 				t.Fatalf("mark the settlement of #%d = %t, %v; want it marked", n, marked, err)
 			}
@@ -3215,7 +3219,7 @@ func TestTheSettlerTakesCIResultsFromTheListenersRecordAlone(t *testing.T) {
 				CheckRunID: uint64(1000 + i), Status: "completed", Conclusion: "success", ObservedAt: apitest.CiRunCompletedAt})
 		}
 		head := contracts.CIHead{Owner: apitest.CiSettlementOwner, Repo: apitest.CiSettlementName, Number: "70", SHA: settledH6}
-		if _, err := rig.Listener.Writer().RecordHeadRuns(testwait.Context(t), head, runs); !errors.Is(err, bus.ErrTooLarge) {
+		if _, err := rig.Listener.Writer().RecordHeadRuns(testwait.Context(t), head, runs); !errors.Is(err, envoybustest.ErrTooLarge) {
 			t.Fatalf("write an oversized batch into the settled record: %v, want ErrTooLarge", err)
 		}
 		if st := rig.Listener.State(apitest.CiSettlementOwner, apitest.CiSettlementName, 70, settledH6); !st.Overflowed || !st.SettledEmitted {
@@ -3228,7 +3232,7 @@ func TestTheSettlerTakesCIResultsFromTheListenersRecordAlone(t *testing.T) {
 	t.Run("4g(iv) a rerun while the claim of the published settlement is attached", func(t *testing.T) {
 		t.Parallel()
 		rig := rig4g(t)
-		key := cistore.Key(apitest.CiSettlementOwner, apitest.CiSettlementName, "70", settledH6)
+		key := cirecord.Key(apitest.CiSettlementOwner, apitest.CiSettlementName, "70", settledH6)
 		st := rig.Listener.State(apitest.CiSettlementOwner, apitest.CiSettlementName, 70, settledH6)
 		claimed, ok, err := rig.Listener.Store.ClaimSettlement(key, st.Hash(), st.Generation, time.Now().Add(time.Hour).UnixMilli(), 0)
 		if err != nil || !ok {
@@ -3562,7 +3566,7 @@ type probedWriter struct {
 	probes *writerProbes
 }
 
-func (w *probedWriter) CarriesHead(owner, repo, number, sha string) (cistore.Carriage, error) {
+func (w *probedWriter) CarriesHead(owner, repo, number, sha string) (cirecord.Carriage, error) {
 	w.probes.mu.Lock()
 	if w.probes.carries == nil {
 		w.probes.carries = map[string]int{}
@@ -3571,7 +3575,7 @@ func (w *probedWriter) CarriesHead(owner, repo, number, sha string) (cistore.Car
 	err := w.probes.carriesErr
 	w.probes.mu.Unlock()
 	if err != nil {
-		return cistore.Carriage{}, err
+		return cirecord.Carriage{}, err
 	}
 	return w.Writer.CarriesHead(owner, repo, number, sha)
 }
@@ -3661,7 +3665,7 @@ func (r *ciSettlementRig) awaitExpired(t *testing.T, number int, sha string) {
 func (r *ciSettlementRig) awaitExpiredOf(t *testing.T, repo string, number int, sha string) {
 	t.Helper()
 	owner, name, _ := strings.Cut(repo, "/")
-	key := cistore.Key(owner, name, strconv.Itoa(number), sha)
+	key := cirecord.Key(owner, name, strconv.Itoa(number), sha)
 	bucket := r.Listener.Bucket()
 	testwait.Until(t, fmt.Sprintf("the record of %s#%d at %.6s to expire and its deadline to pass", repo, number, sha), func() (bool, bool) {
 		_, err := bucket.Get(t.Context(), key)
@@ -3718,18 +3722,18 @@ func (r *ciSettlementRig) awaitSettled(t *testing.T, number int, sha string) {
 	})
 }
 
-func (r *ciSettlementRig) runWatchOnly(t *testing.T, url string) (clients func() []*bus.Client) {
+func (r *ciSettlementRig) runWatchOnly(t *testing.T, url string) (clients func() []*envoybustest.Client) {
 	t.Helper()
 	leases, err := delivery.ReserveIntakeLeases(r.Callers)
 	if err != nil {
 		t.Fatalf("reserve the intakes' callers of the lease pool: %v", err)
 	}
 	var mu sync.Mutex
-	var connected []*bus.Client
+	var connected []*envoybustest.Client
 	ctx, cancel := context.WithCancel(context.Background())
 	stop, err := delivery.StartIntakes(ctx, delivery.IntakeDeps{
-		Connect: func(name string) (*bus.Client, error) {
-			client, err := bus.Connect([]string{url}, bus.WithName(name))
+		Connect: func(name string) (*envoybustest.Client, error) {
+			client, err := envoybustest.Connect([]string{url}, envoybustest.WithName(name))
 			if err == nil {
 				mu.Lock()
 				connected = append(connected, client)
@@ -3750,7 +3754,7 @@ func (r *ciSettlementRig) runWatchOnly(t *testing.T, url string) (clients func()
 		cancel()
 		stop()
 	})
-	return func() []*bus.Client {
+	return func() []*envoybustest.Client {
 		mu.Lock()
 		defer mu.Unlock()
 		return slices.Clone(connected)
@@ -3982,7 +3986,7 @@ func TestAnUnsuccessfulVerificationAtACurrentHeadPublishesTheRecordState(t *test
 		}
 		passes.awaitRecord(t, fake, rig.Listener, 70, apitest.EachHeadH1)
 		passes.advance(t, fake, 2*time.Minute+20*time.Millisecond)
-		stopped := testwait.Until(t, "the listener giving the episode up", func() (cistore.State, bool) {
+		stopped := testwait.Until(t, "the listener giving the episode up", func() (cirecord.State, bool) {
 			fake.Advance(20 * time.Millisecond)
 			st := rig.Listener.State(apitest.CiSettlementOwner, apitest.CiSettlementName, 70, apitest.EachHeadH1)
 			return st, st.VerifyStops > 0
@@ -4115,7 +4119,7 @@ func awaitClosed(t *testing.T, what string, closed <-chan struct{}) {
 
 func wantNoRecord(t *testing.T, rig *ciSettlementRig, number int, sha string) {
 	t.Helper()
-	if key := cistore.Key(apitest.CiSettlementOwner, apitest.CiSettlementName, strconv.Itoa(number), sha); rig.Listener.Holds(key) {
+	if key := cirecord.Key(apitest.CiSettlementOwner, apitest.CiSettlementName, strconv.Itoa(number), sha); rig.Listener.Holds(key) {
 		t.Fatalf("the bucket holds a record of #%d at %.7s, want none: the read the move overtook wrote nothing", number, sha)
 	}
 }
@@ -4127,7 +4131,7 @@ func (r *ciSettlementRig) readRequest(t *testing.T, number int, sha string) stri
 	if err != nil {
 		t.Fatalf("encode the read request: %v", err)
 	}
-	key := "read." + cistore.Key(apitest.CiSettlementOwner, apitest.CiSettlementName, strconv.Itoa(number), sha)
+	key := "read." + cirecord.Key(apitest.CiSettlementOwner, apitest.CiSettlementName, strconv.Itoa(number), sha)
 	if _, err := r.Listener.Bucket().Create(testnats.Context(t), key, value); err != nil {
 		t.Fatalf("write the read request of #%d: %v", number, err)
 	}
@@ -4261,9 +4265,9 @@ func (p *ciSummaryPasses) advance(t *testing.T, fake *clocktest.Fake, by time.Du
 func (r *ciSettlementRig) summaryOnFakeClock(t *testing.T) (*clocktest.Fake, *ciSummaryPasses) {
 	t.Helper()
 	fake, passes := clocktest.New(time.Now()), &ciSummaryPasses{}
-	listener, err := cistore.Open(testwait.Context(t), r.Listener.Conn, logging.New("timed-listener"),
-		cistore.WithReplicas(1), cistore.WithTTL(r.Listener.Ttl), cistore.WithVerify(true),
-		cistore.WithClock(fake), cistore.WithSummaryObserver(passes))
+	listener, err := cirecordtest.Open(testwait.Context(t), r.Listener.Conn, logging.New("timed-listener"),
+		cirecordtest.WithReplicas(1), cirecordtest.WithTTL(r.Listener.Ttl), cirecordtest.WithVerify(true),
+		cirecordtest.WithClock(fake), cirecordtest.WithSummaryObserver(passes))
 	if err != nil {
 		t.Fatalf("open the listener on its fake clock: %v", err)
 	}
@@ -4273,7 +4277,7 @@ func (r *ciSettlementRig) summaryOnFakeClock(t *testing.T) (*clocktest.Fake, *ci
 	}
 	r.Listener.Store = listener
 	ctx, cancel := context.WithCancel(t.Context())
-	done := cistore.StartSummaryLoop(ctx, listener, r.publisher, 20*time.Millisecond, 20*time.Millisecond,
+	done := cirecordtest.StartSummaryLoop(ctx, listener, r.publisher, 20*time.Millisecond, 20*time.Millisecond,
 		metrics.New().NewGauge("ci_timed_held", "held"), logging.New("timed-listener"))
 	testcleanup.Add(t, func() {
 		cancel()
@@ -4295,8 +4299,8 @@ func (p *ciSummaryPasses) awaitRecord(t *testing.T, fake *clocktest.Fake, ci *ap
 func (r *ciSettlementRig) oldWebhook(t *testing.T, number int, sha string, id uint64, status, conclusion string) {
 	t.Helper()
 	fake := clocktest.New(time.Now().Add(-cireconcile.MarkWindow - time.Hour))
-	listener, err := cistore.Open(testwait.Context(t), r.Listener.Conn, logging.New("older-listener"),
-		cistore.WithTTL(r.Listener.Ttl), cistore.WithClock(clocktest.WithNow(clock.Real(), fake.Now)))
+	listener, err := cirecordtest.Open(testwait.Context(t), r.Listener.Conn, logging.New("older-listener"),
+		cirecordtest.WithTTL(r.Listener.Ttl), cirecordtest.WithClock(clocktest.WithNow(clock.Real(), fake.Now)))
 	if err != nil {
 		t.Fatalf("open a listener with an old webhook clock: %v", err)
 	}
@@ -4333,7 +4337,7 @@ func (r *ciSettlementRig) wantFallbackOnly(t *testing.T, number int, sha string)
 	if err != nil || !carriage.Carried || carriage.Overflowed {
 		t.Fatalf("the old-clock webhook carries #%d: %+v, %v; want carried, not overflowed", number, carriage, err)
 	}
-	marks, err := writer.ReadMarks(testwait.Context(t), time.Now(), time.Now().Add(-cireconcile.MarkWindow), cistore.MarksCursor{})
+	marks, err := writer.ReadMarks(testwait.Context(t), time.Now(), time.Now().Add(-cireconcile.MarkWindow), cirecord.MarksCursor{})
 	if err != nil || marks.Cursor.At.IsZero() || (!marks.Newest.IsZero() && time.Since(marks.Newest) < cireconcile.MarkWindow) {
 		t.Fatalf("the read of the last hour's marks is %+v, %v; want a successful read with no recent webhook", marks, err)
 	}

@@ -194,6 +194,8 @@ func LazyViewerViewerForTest(v *LazyViewer) model.Viewer { return v.Viewer }
 
 var MarkCISupersessionForTest = markCISupersession
 
+const ModuleAPIForTest = ModuleAPI
+
 const NearCopyChecksPageMaxForTest = NearCopyChecksPageMax
 
 func NewCallerKindFactsForTest(f CallerKindFactsFieldsForTest) *CallerKindFacts {
@@ -218,6 +220,10 @@ func NewLazyViewerForTest(f LazyViewerFieldsForTest) *LazyViewer {
 
 func NewPageForTest[T any](items []T, total int, query PageQuery) Page[T] {
 	return NewPage[T](items, total, query)
+}
+
+func NewRouteRefForTest(f RouteRefFieldsForTest) *RouteRef {
+	return &RouteRef{Module: f.Module, Row: f.Row}
 }
 
 const NotCIResultRoleForTest = notCIResultRole
@@ -259,6 +265,11 @@ var ResolvesForTest = Resolves
 const ReviewerHasTesterForTest = reviewerHasTester
 
 type RouteIndexV2EntryForTest = RouteIndexV2Entry
+
+type RouteRefFieldsForTest struct {
+	Module string
+	Row    bool
+}
 
 func RouteRefIndexForTest(v *RouteRef) int { return v.Index }
 

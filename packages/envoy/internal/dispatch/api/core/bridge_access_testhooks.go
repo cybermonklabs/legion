@@ -128,10 +128,6 @@ type LoneCRWarnerFieldsForTest struct {
 	Clock   clock.Clock
 }
 
-type MountFieldsForTest struct {
-	Route *ApiRoute
-}
-
 type MountKeyForTest = MountKey
 
 func NewAuthTimeForTest(f AuthTimeFieldsForTest) *AuthTime {
@@ -146,10 +142,6 @@ var NewLensForTest = NewLens
 
 func NewLiveStreamFrameForTest(f LiveStreamFrameFieldsForTest) *LiveStreamFrame {
 	return &LiveStreamFrame{frame: f.Frame, from: f.From}
-}
-
-func NewMountForTest(f MountFieldsForTest) *Mount {
-	return &Mount{Route: f.Route}
 }
 
 func NewParentStatusConflictForTest(f ParentStatusConflictFieldsForTest) *ParentStatusConflict {

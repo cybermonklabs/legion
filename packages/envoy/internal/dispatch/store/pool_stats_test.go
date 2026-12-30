@@ -58,6 +58,9 @@ func TestStatsNamesEveryPoolOfTheStore(t *testing.T) {
 	if _, err := database.Pool.Rooms(); err != nil {
 		t.Fatalf("open rooms pool: %v", err)
 	}
+	if _, err := database.Pool.DocumentChecks(); err != nil {
+		t.Fatalf("open document-checks pool: %v", err)
+	}
 	if _, err := database.Pool.githubGraphQLPool(false); err != nil {
 		t.Fatalf("open the targeted GitHub GraphQL pool: %v", err)
 	}
@@ -72,6 +75,7 @@ func TestStatsNamesEveryPoolOfTheStore(t *testing.T) {
 		{"requests", sharedPoolSize - defaultSystemPoolSize},
 		{"system", defaultSystemPoolSize},
 		{"rooms", RoomsPoolSize},
+		{"document-checks", DocumentChecksPoolSize},
 		{"room-appends", roomAppendsPoolSize},
 		{"health", healthPoolSize},
 		{"listen", listenerPoolSize},

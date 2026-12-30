@@ -1961,7 +1961,8 @@ var abortInventory = map[string]struct {
 }{
 	"requests":                {requestStatements, "every route's statements: Pool.Query, Exec, SendBatch and Begin, as the request role"},
 	"system":                  {requestStatements, "what a route reads and writes as the owner: its caller's access, and each statement under WithSystemWork"},
-	"rooms":                   {requestStatements, "a document read's stamp (docs' read cache, PgVersioned.DocumentStamp) and the ask texts' stamps (PgVersioned.DocumentStamps)"},
+	"rooms":                   {requestStatements, "a whole document's load for a read or an edit (docs' PgVersioned.loadStoredWithin)"},
+	"document-checks":         {requestStatements, "a document read's stamp and stored head (docs' PgVersioned.DocumentStamp and Head), the ask texts' stamps (PgVersioned.DocumentStamps) and the rows an open document lacks (docs' readBehind)"},
 	"horizon":                 {requestStatements, "GET /auth/whoami's event head: events.Horizon.WriterFloor and Persisted on the request's context (api's eventFeedHead)"},
 	"room-appends":            {closesOnEveryEnd, "a room's batch of browser updates, whose transaction docs' appendRoomTx leaves to the connection's close where a canceled context ends the batch that opens it"},
 	"health":                  {closesOnEveryEnd, "the health probes, short reads under bounds of their own (HealthyOnBy, HealthyWithin, PingHealthWithin)"},
@@ -2020,10 +2021,11 @@ func servingPool(t *testing.T, database *Store) *Pool {
 func openEveryPool(t *testing.T, pool *Pool) {
 	t.Helper()
 	opens := map[string]func() error{
-		"requests":     func() error { _, err := OpenRequestPoolForTest(context.Background(), pool); return err },
-		"rooms":        func() error { _, err := pool.Rooms(); return err },
-		"room-appends": func() error { _, err := pool.RoomAppends(); return err },
-		"health":       func() error { _, err := pool.healthPool(); return err },
+		"requests":        func() error { _, err := OpenRequestPoolForTest(context.Background(), pool); return err },
+		"rooms":           func() error { _, err := pool.Rooms(); return err },
+		"document-checks": func() error { _, err := pool.DocumentChecks(); return err },
+		"room-appends":    func() error { _, err := pool.RoomAppends(); return err },
+		"health":          func() error { _, err := pool.healthPool(); return err },
 		"leases": func() error {
 			leases, err := pool.Leases()
 			if err == nil {
@@ -2073,6 +2075,8 @@ func pooledByName(t *testing.T, pool *Pool, name string) *pgxpool.Pool {
 		opened = pool.pool
 	case "rooms":
 		opened, err = pool.Rooms()
+	case "document-checks":
+		opened, err = pool.DocumentChecks()
 	case "horizon":
 		opened, err = pool.Horizon()
 	case "room-appends":
