@@ -55,6 +55,10 @@ With `ENVOY_CI_VERIFY` off, the default, a head that other webhooks recorded can
 
 - The merge window's and the merge bot's own checks depend on the head's other checks or staging runs.
   With `ENVOY_MERGE_WINDOW_APP_ID` and `ENVOY_MERGE_BOT_APP_ID` set, the listener marks such a run that it records first, to keep it out of the head's settled CI snapshot, since it would otherwise make the result that it judges stale.
+  The pass marks none of these runs itself.
+
+- `Dispatch verification` is Dispatch's own check and is no CI evidence.
+  With `ENVOY_VERIFICATION_APP_ID` set, the pass marks a run of that name from one of the Apps it names, as the listener does, and drops a run of that name from any other App, so that run never reaches the record.
 
 - Dispatch can store a pull request's row in lower case, while the listener keys a webhook's record by GitHub's own case, so the pass keys a record by the name that GitHub's check suites give the repository that it reads, once it has read one.
 
