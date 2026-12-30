@@ -337,9 +337,9 @@ export function underLog(state: Follows, log: string): Follows {
   return isOther ? signIn(state, "log") : state;
 }
 
-function withNumber(state: Follows, { list_seq }: Pick<NamedList, "list_seq">): Follows {
+function withNumber(state: Follows, { log_id, list_seq }: NamedList): Follows {
   if (
-    state.base === undefined ||
+    state.base?.log_id !== log_id ||
     list_seq === state.base.list_seq ||
     list_seq === state.otherList?.listSeq
   )
