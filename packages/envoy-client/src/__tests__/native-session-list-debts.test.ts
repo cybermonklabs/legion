@@ -137,3 +137,18 @@ test("a same-rights sign-in leaves an otherwise eligible live copy on the live p
   expect(messages(rig)).toEqual(["m1"]);
   expect(rig.calls("mail")).toHaveLength(reads);
 });
+
+test("LO10: a live copy of another log waits for the own stored there, though changed has named that log", () => {
+  const rig = idle();
+  saveAll(rig);
+  const mail = { ...known(), list_seq: 2n };
+  rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state), mail }).run();
+  const other = { ...list, log_id: "l2", list_seq: 8n };
+  rig.answer("list", { status: "changed", context_id: "c", list: other });
+  saveAll(rig);
+  const first = copy(1, { log_id: "l2", list_seq: 8n });
+  rig.event({ kind: "live", own: true, live: { mailbox_id: "m1", copy: first } }).run();
+  expect(messages(rig)).toEqual([]);
+  rig.answer("list", { ...STORED, list: { ...other, list_seq: 9n } }).answer("mail", page([first]));
+  expect(messages(rig)).toEqual(["m1"]);
+});

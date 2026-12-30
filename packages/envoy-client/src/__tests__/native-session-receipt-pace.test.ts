@@ -5,6 +5,7 @@ import {
   currentReceipt,
   gap,
   giveGap,
+  messages,
   page,
   Rig,
   reconnect,
@@ -80,6 +81,33 @@ describe("HB12: a place that no receipt has named yet goes at once, and one that
     const rig = say(finish(started(), 1), 3);
     rig.advance(60_000);
     expect(sent(rig)).toBe(1);
+  });
+
+  test("nor does it finish a copy that the host has put off: it comes again, and the own place stays before it", () => {
+    const rig = finish(new Rig().start().answer("mail", page(copies.slice(0, 3))), 1);
+    rig.word("m2", "not-now");
+    say(finish(rig, 3), 3);
+    expect([sent(rig), placed(rig)]).toEqual([2, 1]);
+    rig.advance(rig.now + 5_000);
+    expect(messages(rig)).toEqual(["m1", "m2", "m3", "m2"]);
+  });
+
+  test("nor copies of a page that wait for a free call", () => {
+    const rig = finish(new Rig(2).start().answer("mail", page(copies)), 1);
+    say(rig, 4);
+    expect(messages(rig)).toEqual(["m1", "m2", "m3"]);
+    finish(rig, 3);
+    expect([sent(rig), placed(rig)]).toEqual([2, 1]);
+    expect(messages(rig)).toEqual(["m1", "m2", "m3", "m4"]);
+  });
+
+  test("nor a live copy that was dropped: the next read brings it, with the one that is missing before it", () => {
+    const rig = finish(new Rig().start().answer("mail", page([copy(1)])), 1);
+    rig.event({ kind: "live", own: true, live: { mailbox_id: "m1", copy: copy(3) } }).run();
+    say(rig, 3).answer("mail", page([copy(2), copy(3)]));
+    expect(messages(rig)).toEqual(["m1", "m2", "m3"]);
+    finish(rig, 3);
+    expect([sent(rig), placed(rig)]).toEqual([2, 1]);
   });
 
   test("it hides no message that the host has handled since: one receipt goes that names it", () => {
