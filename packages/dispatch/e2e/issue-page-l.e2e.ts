@@ -1386,6 +1386,41 @@ test("ending a reply at the outline's end restores the box's resting reach", asy
   });
 });
 
+async function seedOneComment(): Promise<{ readonly comment: string; readonly key: string }> {
+  await createProject({ key: "HELD", name: "A held key" });
+  const issue = await createIssue({ force: true, project: "HELD", title: "One comment to answer" });
+  const comment = await createComment(issue.key, { body: "Which mirror is first?" });
+  return { comment: comment.id, key: issue.key };
+}
+
+// SLOW(>=2s): a reset database, a seeded issue and a cold load of its page.
+test("Enter held on Write on the issue instead sends nothing from the box it moves to, and a fresh Enter sends once @webkit @firefox", async ({
+  browser,
+}) => {
+  await phase(browser, seedOneComment, async (page, seeded) => {
+    await page.setViewportSize({ height: DESKTOP.height, width: DESKTOP.width });
+    await gotoIssue(page, `/issues/${seeded.key}/conversation`);
+    await expectIssuePageDrawn(page);
+    await rowAct(await focusRow(page, seeded.comment), "reply").click();
+    await expect(composerTarget(page)).toBeVisible();
+    const field = composerField(page);
+    await field.fill("Mirror one");
+    await composer(page).getByRole("button", { name: CONTROL_LABELS.write_on_issue }).focus();
+
+    await page.keyboard.down("Enter");
+    await expect(field).toBeFocused();
+    await page.keyboard.down("Enter");
+    await page.keyboard.down("Enter");
+    await page.keyboard.up("Enter");
+    await page.keyboard.type(" is first.");
+    await page.keyboard.press("Enter");
+
+    await commentWithBody(seeded.key, undefined, "Mirror one is first.");
+    const bodies = (await listComments(seeded.key)).map(({ body }) => body).sort();
+    expect(bodies).toEqual(["Mirror one is first.", "Which mirror is first?"]);
+  });
+});
+
 const THREADS = "Threads";
 
 // SLOW(>=2s): a reset database and a seeded history, then at 1440 px and at 390 px a cold load

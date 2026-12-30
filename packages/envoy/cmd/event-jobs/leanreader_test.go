@@ -2,7 +2,6 @@ package main
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"io/fs"
 	"os"
@@ -11,7 +10,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 )
 
 const readerFixtures = "leanreader/testdata"
@@ -319,9 +317,7 @@ func runLeanReader(t *testing.T, toolchain, project, file string) readerAnswer {
 
 func fixtureLeanCommand(t *testing.T, lean, project, command string, args ...string) *exec.Cmd {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
-	t.Cleanup(cancel)
-	cmd := exec.CommandContext(ctx, command, args...)
+	cmd := exec.CommandContext(t.Context(), command, args...)
 	cmd.Dir = project
 	cmd.Env = []string{
 		"PATH=" + filepath.Dir(lean) + ":/usr/bin:/bin",

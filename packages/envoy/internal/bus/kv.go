@@ -799,14 +799,14 @@ func watchOwnedConnection(conn *nats.Conn) (connWatch, bool) {
 func watchedOn[T any](ctx context.Context, owner *Client, conn *nats.Conn, call func() (T, error)) (T, error) {
 	if owner == nil || alreadyWatched(ctx) || ctx.Err() != nil {
 		value, err := call()
-		return value, Reconnecting(err)
+		return value, reconnectingOn(conn, err)
 	}
 	current := clientOwning(conn)
 	value, err := watchedBy(namedRequests{conn: conn}, ctx, current, call)
 	if closeAnswer(err) && (current != owner || clientOwning(conn) != owner) {
 		err = owner.lostIfClosed(err, conn, current != owner)
 	}
-	return value, Reconnecting(onHandle(err, conn))
+	return value, reconnectingOn(conn, onHandle(err, conn))
 }
 
 func watched[T any](kv KeyValue, call func() (T, error)) func() (T, error) {
@@ -1230,8 +1230,9 @@ func (kv KeyValue) Status() (nats.KeyValueStatus, error) {
 // A start's waits on the cluster pass a nil conn (sentAgain, limitedRead, updateStream and the
 // stream ensure's migrate and purge): their requests go through a JetStream context that names a
 // send nats.go refuses while it reconnects (namedRequests), so such a send fails at once as
-// ErrReconnecting, and the step ends on that answer as it ends on any answer that is not a silence
-// (unanswered). A call that waits for its client's connection itself passes a nil conn too: a send
+// ErrReconnecting. A first send so refused is the step's answer, as any answer that is not a
+// silence (unanswered) is; a send again so refused waits for the reconnect and is sent once more
+// (sentAgain). A call that waits for its client's connection itself passes a nil conn too: a send
 // window's first pin (window.pinFirst). So does a call that reads its connection's state itself, an
 // intake's flush of its hand-backs (delivery's flushHandBacks) and a relay's read of the replies
 // its connection was delivered (SessionConsumers.ReadDelivered). A read of roles.Buckets is not a

@@ -701,9 +701,7 @@ func TestADispatchMessageForARoleReachesTheSessionThatTakesTheRole(t *testing.T)
 		const role = "route-released"
 		holder := rig.register(t, "ses_route_released_a", "Holder A")
 		rig.claim(t, holder.id, role)
-		wakesCtx, stopWakes := context.WithCancel(context.Background())
-		t.Cleanup(stopWakes)
-		rig.cold.wakes = newWakeReporter(wakesCtx, rig.cold.client)
+		rig.cold.wakes = newTestWakeReporter(t, rig.cold.client)
 		t.Cleanup(func() { rig.cold.wakes = nil })
 		wakes, err := rig.cold.client.Conn.SubscribeSync(bus.LegionWakeTopic)
 		if err != nil {

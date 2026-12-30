@@ -81,6 +81,10 @@ const (
 	// ExtraPath is the path that the session's program is told. Only an actor's request and one with
 	// FormPaths are answered it and ExtraPathProblem.
 	ExtraPath = "envoy_path"
+	// ExtraPathPlace is how many times the session's path was changed until the path was read, 0 for a
+	// session that never moved. It is absent where that is not known: without a path, and beside
+	// not_moved, whose path is not the stored one. It is no claim of the token.
+	ExtraPathPlace = "envoy_path_place"
 	// ExtraPathProblem is why the session's program takes no mail with the token.
 	ExtraPathProblem = "envoy_path_problem"
 	// ExtraListDiffers is, beside the problem another_list alone, the parts in which the token's list
@@ -537,8 +541,13 @@ type Introspection struct {
 	// StoredPath is the mail path of the token's session as it is stored now, not as the token was
 	// told: legacy, native, none for a session without one, or unknown where it cannot be read and
 	// while a restore of the sessions' paths is not finished. Only an introspection that asks for
-	// it (FormPath) is answered it, and PathProblem, PathInstall and ListDiffers beside it.
+	// it (FormPath) is answered it, and StoredPathPlace, PathProblem, PathInstall and ListDiffers
+	// beside it.
 	StoredPath string `json:"envoy_stored_path,omitempty"`
+	// StoredPathPlace is how many times the session's path was changed until StoredPath was read, 0 for
+	// a session that never moved. Nil says that it is not known: with unknown, and from a broker built
+	// before the member.
+	StoredPathPlace *int64 `json:"envoy_stored_path_place,omitempty"`
 	// PathProblem is why the hub gives the session's program no mail with this token now:
 	// program_too_old, not_moved, try_again or another_list, and absent where it names no reason.
 	PathProblem string `json:"envoy_path_problem,omitempty"`
