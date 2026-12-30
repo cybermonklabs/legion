@@ -373,17 +373,19 @@ func TestEachEndingComesFromItsStateAloneAndMarksTheLinksItWrites(t *testing.T) 
 		state  string
 		event  string
 		marks  bool
+		beside []string
 	}{
-		{"answered", open(), nil, answered("The crew."), StateAnswered, "ask.answered", true},
-		{"answered again", open(), []Ending{answered("The crew.")}, NowReanswered(replacement, alice, nil, Given{User: "Alice", At: followLockAt}), StateAnswered, "ask.answered", true},
-		{"approved by a carry", approval, nil, NowCarried(model.AskAnswer{User: alice.ID, Selected: []string{"Approve"}, At: followLockAt}, alice), StateAnswered, "ask.answered", true},
-		{"resolved", open(), nil, NowResolved(resolution("resolved")), StateResolved, "ask.resolved", true},
-		{"withdrawn", open(), nil, withdrawn(), StateResolved, "ask.resolved", false},
-		{"removed", approval, nil, removed(), StateResolved, "ask.resolved", false},
-		{"left resolved", approval, []Ending{withdrawn()}, NowLeftResolved(resolution(model.AskResolutionWithdrawn)), StateResolved, "ask.resolved", false},
-		{"reopened", open(), []Ending{withdrawn()}, NowReopened(alice, followLockAt), StateOpen, "ask.opened", true},
-		{"restored open", blockQuestion(document), []Ending{removed()}, NowRestored(alice, followLockAt), StateOpen, "ask.opened", true},
-		{"restored answered", blockQuestion(seedDocument(t, database, "plan")), []Ending{answered("FLOCK-2 does."), removedAnswered}, NowRestored(alice, followLockAt), StateAnswered, "ask.answered", false},
+		{"answered", open(), nil, answered("The crew."), StateAnswered, "ask.answered", true, nil},
+		{"answered, naming a role", open(), nil, NowAnswered(replacement, alice, []string{"role:crew"}), StateAnswered, "ask.answered", true, []string{"named_targets"}},
+		{"answered again", open(), []Ending{answered("The crew.")}, NowReanswered(replacement, alice, nil, Given{User: "Alice", At: followLockAt}), StateAnswered, "ask.answered", true, []string{"previous_answer"}},
+		{"approved by a carry", approval, nil, NowCarried(model.AskAnswer{User: alice.ID, Selected: []string{"Approve"}, At: followLockAt}, alice), StateAnswered, "ask.answered", true, nil},
+		{"resolved", open(), nil, NowResolved(resolution("resolved")), StateResolved, "ask.resolved", true, nil},
+		{"withdrawn", open(), nil, withdrawn(), StateResolved, "ask.resolved", false, nil},
+		{"removed", approval, nil, removed(), StateResolved, "ask.resolved", false, nil},
+		{"left resolved", approval, []Ending{withdrawn()}, NowLeftResolved(resolution(model.AskResolutionWithdrawn)), StateResolved, "ask.resolved", false, nil},
+		{"reopened", open(), []Ending{withdrawn()}, NowReopened(alice, followLockAt), StateOpen, "ask.opened", true, nil},
+		{"restored open", blockQuestion(document), []Ending{removed()}, NowRestored(alice, followLockAt), StateOpen, "ask.opened", true, []string{"restored"}},
+		{"restored answered", blockQuestion(seedDocument(t, database, "plan")), []Ending{answered("FLOCK-2 does."), removedAnswered}, NowRestored(alice, followLockAt), StateAnswered, "ask.answered", false, []string{"restored"}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			id := seedAsk(t, database, row.ask)
@@ -406,6 +408,7 @@ func TestEachEndingComesFromItsStateAloneAndMarksTheLinksItWrites(t *testing.T) 
 			if types := eventTypes(t, database, id); left.State != row.state || types[len(types)-1] != row.event {
 				t.Errorf("the ending left the ask %s with the events %v, want it %s with %s last", left.State, types, row.state, row.event)
 			}
+			requireLastPayload(t, database, left, row.beside)
 			requireStored(t, database, left)
 
 			wrong := NowReopened(alice, followLockAt)

@@ -243,6 +243,10 @@ _PARTS = {
         ["reads_rest_on"],
         check = _SKIPS_CHECK,
     ),
+    "reference_guards_test": _part(
+        ["reference_guards"],
+        check = _SKIPS_CHECK,
+    ),
     "references_access_test": _part(
         ["references_access"],
         check = _SKIPS_CHECK,
@@ -436,6 +440,7 @@ _PARTS = {
             "DISPATCH_READS_QUERY_SALT",
             "DISPATCH_RECORD_BASE",
             "DISPATCH_RECORD_GOLDENS",
+            "DISPATCH_SEARCH_BACKLOG_MEASURE",
             "DISPATCH_SEARCH_WORKERS_MEASURE",
             "V1_ANSWERS_CHANGE_REPLY",
             "V1_ANSWERS_DATABASE_URL",

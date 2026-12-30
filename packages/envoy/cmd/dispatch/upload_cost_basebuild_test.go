@@ -10,6 +10,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -26,6 +27,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
+
+const changedEnding = "Changed."
 
 type costShape struct {
 	name, live, upload string
@@ -178,7 +181,7 @@ func firstHalfReversed(texts []string, repeated string) []string {
 	for at, place := range places {
 		upload[place] = texts[places[len(places)-1-at]]
 	}
-	upload[0], upload[len(upload)-1] = repeated, texts[len(texts)-1]+"Changed."
+	upload[0], upload[len(upload)-1] = repeated, texts[len(texts)-1]+changedEnding
 	return upload
 }
 
@@ -647,7 +650,7 @@ func anchorFields(t *testing.T, anchor string) map[string]any {
 	return fields
 }
 
-func uncertainAnchors(t *testing.T, shape costShape, anchors []map[string]any, ids []string) map[string]bool {
+func uncertainAnchors(t *testing.T, shape costShape, anchors []map[string]any, ids []string) map[string]string {
 	t.Helper()
 	live, err := pmdoc.Parse(shape.live)
 	if err != nil {
@@ -683,17 +686,38 @@ func uncertainAnchors(t *testing.T, shape costShape, anchors []map[string]any, i
 			t.Fatalf("%s: find occurrence %d of %q: %v", shape.name, anchor["occurrence"], anchor["quote"], err)
 		}
 	}
-	uncertain := make(map[string]bool, len(ids))
+	uncertain := make(map[string]string, len(ids))
 	for index, spans := range pmdoc.TextblocksForRanges(live, ranges) {
-		if len(spans) != 1 || certain[spans[0].Node] == nil {
-			uncertain[ids[index]] = true
+		switch {
+		case len(spans) != 1:
+			uncertain[ids[index]] = ""
+		case certain[spans[0].Node] == nil:
+			uncertain[ids[index]] = pmdoc.TextContent(spans[0].Node)
 		}
 	}
 	return uncertain
 }
 
-func requireAnchorRowsKept(t *testing.T, side int, shape costShape, before, after map[string]string, keptByBase, uncertain map[string]bool) {
+func costBlockTexts(t *testing.T, server timedServer, artifactID string) map[string]string {
 	t.Helper()
+	tree, err := pmdoc.Read(storedCostFragment(t, server, artifactID))
+	if err != nil {
+		t.Fatalf("read the server's persisted cost tree: %v", err)
+	}
+	texts := make(map[string]string, len(tree.Children))
+	for _, block := range tree.Children {
+		texts[block.ID()] = pmdoc.TextContent(block)
+	}
+	return texts
+}
+
+func requireAnchorRowsKept(t *testing.T, side int, shape costShape, before, after map[string]string, keptByBase map[string]bool, uncertain map[string]string, blockTexts func() map[string]string) {
+	t.Helper()
+	followsItsParagraph := func(id string, now map[string]any) bool {
+		own := uncertain[id]
+		block, named := now["block_id"].(string)
+		return own != "" && named && blockTexts()[block] == own+changedEnding
+	}
 	changed, example := 0, ""
 	for id, anchor := range before {
 		was, now := anchorFields(t, anchor), anchorFields(t, after[id])
@@ -701,14 +725,15 @@ func requireAnchorRowsKept(t *testing.T, side int, shape costShape, before, afte
 			delete(was, "block_id")
 			delete(now, "block_id")
 		}
-		kept := !keptByBase[id] || reflect.DeepEqual(was, now) || uncertain[id] && now["orphaned"] == true
+		_, unsure := uncertain[id]
+		kept := !keptByBase[id] || reflect.DeepEqual(was, now) || unsure && (now["orphaned"] == true || followsItsParagraph(id, now))
 		if now["quote"] != was["quote"] || !kept {
 			changed++
 			example = fmt.Sprintf("%s from %s to %s", id, anchor, after[id])
 		}
 	}
 	if changed > 0 || len(after) != len(before) {
-		t.Errorf("%s: the upload under binary %d changed the quote of, or a row the base keeps of, %d of the %d anchored comments (%d after it), other than orphaning one whose place is not certain, such as %s", shape.name, side, changed, len(before), len(after), example)
+		t.Errorf("%s: the upload under binary %d changed the quote of, or a row the base keeps of, %d of the %d anchored comments (%d after it), other than orphaning one whose place is not certain or moving it to its own changed paragraph, such as %s", shape.name, side, changed, len(before), len(after), example)
 	}
 }
 
@@ -765,7 +790,9 @@ func anchoredUploadTimes(t *testing.T, binaries []string, shapes []costShape) []
 			if after := anchorRows(t, ctx, server, artifacts[side]); side == 0 {
 				keptByBase = keptAnchorRows(anchored, after)
 			} else {
-				requireAnchorRowsKept(t, side, shape, anchored, after, keptByBase, uncertain)
+				requireAnchorRowsKept(t, side, shape, anchored, after, keptByBase, uncertain, sync.OnceValue(func() map[string]string {
+					return costBlockTexts(t, server, artifacts[side])
+				}))
 			}
 		}
 		t.Logf("%s, %d anchored comments: the upload took %v, one time per binary in the order given", shape.name, anchoredComments, timesOf(times, index))

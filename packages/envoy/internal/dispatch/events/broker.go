@@ -35,16 +35,38 @@ func (b *Broker) LockOwners(ctx context.Context, tx pgx.Tx, owners ...model.Even
 	if b == nil {
 		return fmt.Errorf("event broker required")
 	}
+	locks, err := eventOwnerLocks(owners)
+	if err != nil {
+		return err
+	}
+	return store.LockOwners(ctx, tx, locks...)
+}
+
+// QueueLockOwners validates every event owner before queuing the primary locks.
+// what prefixes identified lock execution errors, as store.QueueLockOwners describes.
+func (b *Broker) QueueLockOwners(batch *store.WriteBatch, what string, owners ...model.Event) error {
+	if b == nil {
+		return fmt.Errorf("event broker required")
+	}
+	locks, err := eventOwnerLocks(owners)
+	if err != nil {
+		return err
+	}
+	store.QueueLockOwners(batch, what, locks...)
+	return nil
+}
+
+func eventOwnerLocks(owners []model.Event) ([]store.Owner, error) {
 	locks := make([]store.Owner, 0, len(owners))
 	for _, owner := range owners {
 		if _, err := eventOwnerKey(owner); err != nil {
-			return err
+			return nil, err
 		}
 		if lock, ok := eventOwnerLock(owner); ok {
 			locks = append(locks, lock)
 		}
 	}
-	return store.LockOwners(ctx, tx, locks...)
+	return locks, nil
 }
 
 func IssueEligibilityNotices(ctx context.Context, db store.Queryer, blockers []string, actor model.Actor) ([]model.Event, error) {
@@ -63,8 +85,8 @@ func IssueEligibilityNotices(ctx context.Context, db store.Queryer, blockers []s
 		if err := row.Scan(&key); err != nil {
 			return model.Event{}, err
 		}
-		return model.Event{IssueKey: &key, Type: model.IssueEligibilityChangedEventType, Actor: actor,
-			Payload: model.IssueEligibilityChangedEventPayload{Key: key}}, nil
+		return model.IssueEligibilityChanged.New(model.Event{IssueKey: &key}, actor,
+			model.IssueEligibilityChangedEventPayload{Key: key}), nil
 	})
 }
 
@@ -145,10 +167,9 @@ func (b *Broker) queueAppend(batch *store.WriteBatch, e model.Event, logins *Log
 	}
 	e.Notify = b.Notify(e)
 	var opened model.AskEventPayload
-	if e.Type == "ask.opened" {
-		var ok bool
-		if opened, ok = e.Payload.(model.AskEventPayload); !ok {
-			return fmt.Errorf("ask.opened payload must be model.AskEventPayload")
+	if e.Type == model.AskOpened.Type() {
+		if opened, err = model.AskOpened.Payload(e); err != nil {
+			return err
 		}
 	}
 	refreshed, takesOpenedEventID := refreshNamingNoOpenedEvent(e)
@@ -563,10 +584,6 @@ func recordOwnerKey(eventType, want, issue string) (string, error) {
 func agentEventSessionID(e model.Event) (string, error) {
 	var target string
 	switch payload := e.Payload.(type) {
-	case model.Message:
-		if payload.Target != nil {
-			target = *payload.Target
-		}
 	case model.MessageEventPayload:
 		if payload.Target != nil {
 			target = *payload.Target
@@ -638,10 +655,12 @@ func ReachesNobody(eventType string, payload []byte) bool {
 	case "message.withdrawn":
 		return true
 	case "subscription.removed":
-		var removal struct {
-			Reported bool `json:"reported"`
+		stored, err := model.DecodeEventPayload(eventType, payload)
+		if err != nil {
+			return false
 		}
-		return json.Unmarshal(payload, &removal) == nil && removal.Reported
+		removal, err := model.SubscriptionRemoved.Payload(model.Event{Type: eventType, Payload: stored})
+		return err == nil && removal.Reported
 	}
 	return false
 }
@@ -651,7 +670,7 @@ func Quiet(e model.Event) bool {
 		return true
 	}
 	if e.Type == "message.created" || e.Type == "message.answered" {
-		if targetedMessage(e.Payload) {
+		if targetedMessage(model.DecodedEventPayload(e)) {
 			return true
 		}
 	}
@@ -659,12 +678,8 @@ func Quiet(e model.Event) bool {
 	case "references.published":
 		return true
 	case "issue.updated":
-		if resolvedPriorityOnly(e.Payload) {
-			return true
-		}
-		if rankCaused(e.Payload) {
-			return true
-		}
+		update, err := model.IssueUpdated.Payload(e)
+		return err == nil && (resolvedPriorityOnly(update) || rankCaused(update))
 	case "project.updated":
 		return rankOrderOnly(e)
 	case "comment.anchor_refreshed", "ask.anchor_refreshed":
@@ -680,21 +695,21 @@ func Quiet(e model.Event) bool {
 		model.StepRecordedEventType, model.PlanRecordedEventType, model.IssueEligibilityChangedEventType:
 		return true
 	case "ask.edited":
-		if quietAskEdit(e.Payload) {
-			return true
-		}
+		edit, err := model.AskEdited.Payload(e)
+		return err == nil && edit.Quiet
 	case "ask.resolved":
-		if quietAskResolution(e.Payload) {
-			return true
-		}
+		resolution, err := model.AskResolved.Payload(e)
+		return err == nil && resolution.Quiet
 	case model.CheckStateChangedEventType:
-		if quietCheckState(e.Payload) {
+		if quietCheckState(e) {
 			return true
 		}
 	case model.NodeChangedEventType:
-		return !nodeChangedByPerson(e.Payload)
+		changed, err := model.NodeChanged.Payload(e)
+		return err == nil && !changed.ByPerson
 	case "artifact.version":
-		return !namedVersion(e.Payload)
+		added, err := model.ArtifactVersion.Payload(e)
+		return err == nil && !added.Version.Named
 	}
 	return false
 }
@@ -712,31 +727,10 @@ func (b *Broker) Notify(e model.Event) bool {
 	return e.Actor.Kind == "user"
 }
 
-func namedVersion(payload any) bool {
-	values, ok := payload.(map[string]any)
-	if !ok {
-		return false
-	}
-	switch version := values["version"].(type) {
-	case model.Version:
-		return version.Named
-	case *model.Version:
-		return version != nil && version.Named
-	case map[string]any:
-		named, _ := version["named"].(bool)
-		return named
-	default:
-		return false
-	}
-}
-
 func targetedMessage(payload any) bool {
 	switch message := payload.(type) {
 	case model.MessageEventPayload:
 		return message.Target != nil
-	case map[string]any:
-		_, targeted := message["target"].(string)
-		return targeted
 	case model.UndecodedEventPayload:
 		return model.StoredPayloadString(message, "target") != ""
 	default:
@@ -744,95 +738,22 @@ func targetedMessage(payload any) bool {
 	}
 }
 
-func quietAskEdit(payload any) bool {
-	switch edit := payload.(type) {
-	case model.AskEditEventPayload:
-		return edit.Quiet
-	case map[string]any:
-		quiet, _ := edit["quiet"].(bool)
-		return quiet
-	default:
-		return false
-	}
+func quietCheckState(e model.Event) bool {
+	state, err := model.CheckStateChanged.Payload(e)
+	return err == nil && state.Quiet
 }
 
-func quietAskResolution(payload any) bool {
-	switch resolution := payload.(type) {
-	case model.AskEventPayload:
-		return resolution.Quiet
-	case map[string]any:
-		quiet, _ := resolution["quiet"].(bool)
-		return quiet
-	default:
-		return false
-	}
-}
-
-func nodeChangedByPerson(payload any) bool {
-	switch changed := payload.(type) {
-	case model.NodeChangedEventPayload:
-		return changed.ByPerson
-	case *model.NodeChangedEventPayload:
-		return changed != nil && changed.ByPerson
-	case map[string]any:
-		byPerson, _ := changed["by_person"].(bool)
-		return byPerson
-	default:
-		return false
-	}
-}
-
-func quietCheckState(payload any) bool {
-	switch state := payload.(type) {
-	case model.CheckStateChangedEventPayload:
-		return state.Quiet
-	case map[string]any:
-		quiet, _ := state["quiet"].(bool)
-		return quiet
-	default:
-		return false
-	}
-}
-
-func resolvedPriorityOnly(payload any) bool {
-	switch update := payload.(type) {
-	case model.IssueEventPayload:
-		if len(update.Changed) == 0 {
+func resolvedPriorityOnly(update model.IssueEventPayload) bool {
+	for _, field := range update.Changed {
+		if !resolvedPriorityField(field) {
 			return false
 		}
-		for _, field := range update.Changed {
-			if !resolvedPriorityField(field) {
-				return false
-			}
-		}
-		return true
-	case map[string]any:
-		names, _ := update["changed"].([]any)
-		if len(names) == 0 {
-			return false
-		}
-		for _, name := range names {
-			if field, _ := name.(string); !resolvedPriorityField(field) {
-				return false
-			}
-		}
-		return true
-	default:
-		return false
 	}
+	return len(update.Changed) > 0
 }
 
-func rankCaused(payload any) bool {
-	switch update := payload.(type) {
-	case model.IssueEventPayload:
-		return update.Cause != nil && update.Cause.Kind == model.IssueEventCauseRank
-	case map[string]any:
-		cause, _ := update["cause"].(map[string]any)
-		kind, _ := cause["kind"].(string)
-		return kind == model.IssueEventCauseRank
-	default:
-		return false
-	}
+func rankCaused(update model.IssueEventPayload) bool {
+	return update.Cause != nil && update.Cause.Kind == model.IssueEventCauseRank
 }
 
 func rankOrderOnly(e model.Event) bool {
