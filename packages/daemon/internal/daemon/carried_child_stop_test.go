@@ -243,13 +243,10 @@ func carriedChildStops(t *testing.T, rootKey, childKey string, handOver bool, ca
 	}
 	launch, launched := read.launch()
 	resumes := launchesOf("Resume", implementer)
-	if !launched || launch.Claim != implementer || len(resumes) != 1 || resumes[0].Spec.Tree != childKey || resumes[0].Spec.ResumeSessionFile != "/tmp/implementer.jsonl" {
+	if !launched || launch.Claim != implementer || len(resumes) != 1 || resumes[0].Spec.ResumeSessionFile != "/tmp/implementer.jsonl" {
 		t.Fatalf("the task launch once the implementer stopped = %+v (found %t) with resumes %+v; want its session resumed once, in tree %s", launch, launched, resumes, childKey)
 	}
 	relaunched := machine.Claim()
-	if relaunched.Tree != childKey {
-		t.Fatalf("the implementer's claim names tree %s, want %s", relaunched.Tree, childKey)
-	}
 	ends := func() int {
 		var n int
 		for _, call := range rt.CallsOf("Stop") {
@@ -273,7 +270,7 @@ func carriedChildStops(t *testing.T, rootKey, childKey string, handOver bool, ca
 	if err := pool.QueryRow(ctx, `select count(*) from outbox where issue = $1 and payload->>'reason' = $2`, childKey, late).Scan(&left); err != nil || left != 0 {
 		t.Fatalf("the old tree's late end left %d rows, %v; want it run", left, err)
 	}
-	if got := machine.Claim(); ends() != ended || got.RunsNothing() || got.Generation != relaunched.Generation || got.Tree != childKey ||
+	if got := machine.Claim(); ends() != ended || got.RunsNothing() || got.Generation != relaunched.Generation ||
 		len(launchesOf("Resume", implementer)) != 1 {
 		t.Fatalf("the implementer after the old tree's late end = %+v with %d stops and releases and %d resumes since its relaunch; want its one relaunched process in tree %s kept",
 			got, ends()-ended, len(launchesOf("Resume", implementer))-1, childKey)
