@@ -2047,7 +2047,7 @@ What it reads, all of it read-only:
   nobody named, or one offline, asleep or restarting at the reading, is never left out of the count
   while its durable lasts (7 days unbound); the line says to name it with `--listener` if it runs
   outside the cluster, or its `NATS_URLS` with `--bus-alias` if it runs in the cluster and dials the
-  bus by another address. In the fresh naming mode (`ENVOY_CONSUMER_NAMES=fresh`) the durable is
+  bus by another address. For a listener of an earlier build with `ENVOY_CONSUMER_NAMES=fresh` the durable is
   `listener-<machine>~<random>`, and the gate reads its machine from its metadata `envoy.logical`,
   which names the durable `listener-<machine>`, never from the name past its `~`; a fresh name
   whose `envoy.logical` is missing or names another durable than the one before its last `~` prints
