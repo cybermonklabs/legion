@@ -261,7 +261,7 @@ function detailsModel(): MarginSheetModel {
     composer: undefined,
     filter: { blockId: undefined, clear: () => {} },
     items: {
-      actionFailure: undefined,
+      actionFailures: new Map(),
       answeredAsksReads: [],
       answeredAsksPending: false,
       arriving: false,

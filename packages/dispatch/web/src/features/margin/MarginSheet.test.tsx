@@ -56,7 +56,7 @@ test("an issue margin offers Comments and Pinned, Comments first", () => {
         },
         composer: undefined,
         items: {
-          actionFailure: undefined,
+          actionFailures: new Map(),
           answeredAsksReads: [],
           answeredAsksPending: false,
           arriving: false,
@@ -165,7 +165,7 @@ test("a document owner shows the Comments tab and comment composer only", () => 
             turnedAway: false,
           },
           items: {
-            actionFailure: undefined,
+            actionFailures: new Map(),
             answeredAsksReads: [],
             answeredAsksPending: false,
             arriving: false,
@@ -310,7 +310,7 @@ test("MarginSheet shows the selected phone thread in a full-height view with a B
             },
             composer: undefined,
             items: {
-              actionFailure: undefined,
+              actionFailures: new Map(),
               answeredAsksReads: [],
               answeredAsksPending: false,
               arriving: false,
@@ -471,7 +471,7 @@ test("the standalone document phone sheet shows each suggestion's diff and Accep
             },
             composer: undefined,
             items: {
-              actionFailure: undefined,
+              actionFailures: new Map(),
               answeredAsksReads: [],
               answeredAsksPending: false,
               arriving: false,
@@ -637,7 +637,7 @@ test("in the review panel below xl, q and d act on the words selected in it, as 
                 },
                 composer: undefined,
                 items: {
-                  actionFailure: undefined,
+                  actionFailures: new Map(),
                   answeredAsksReads: [],
                   answeredAsksPending: false,
                   arriving: false,

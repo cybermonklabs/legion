@@ -134,6 +134,27 @@ type checkRunOutput struct {
 	Summary string `json:"summary"`
 }
 
+type checkRunCreation struct {
+	CompletedAt string         `json:"completed_at,omitempty"`
+	Conclusion  *string        `json:"conclusion,omitempty"`
+	ExternalID  string         `json:"external_id"`
+	HeadSHA     string         `json:"head_sha"`
+	Name        string         `json:"name"`
+	Output      checkRunOutput `json:"output"`
+	Status      string         `json:"status"`
+}
+
+type checkRunOutputUpdate struct {
+	Output checkRunOutput `json:"output"`
+}
+
+type checkRunCompletion struct {
+	CompletedAt string         `json:"completed_at"`
+	Conclusion  string         `json:"conclusion"`
+	Output      checkRunOutput `json:"output"`
+	Status      string         `json:"status"`
+}
+
 func (c *Client) CreateCheckRun(ctx context.Context, token, owner, repo string, run CheckRunPost) (int64, error) {
 	if c == nil {
 		return 0, ErrNoAppKey
@@ -145,13 +166,16 @@ func (c *Client) CreateCheckRun(ctx context.Context, token, owner, repo string, 
 	if status != "completed" && status != "in_progress" {
 		return 0, fmt.Errorf("unsupported check-run status %q", status)
 	}
-	payload := map[string]any{
-		"name": run.Name, "head_sha": run.HeadSHA, "status": status, "external_id": run.ExternalID,
-		"output": checkRunOutput{Title: run.Title, Summary: run.Summary},
+	payload := checkRunCreation{
+		ExternalID: run.ExternalID,
+		HeadSHA:    run.HeadSHA,
+		Name:       run.Name,
+		Output:     checkRunOutput{Title: run.Title, Summary: run.Summary},
+		Status:     status,
 	}
 	if status == "completed" {
-		payload["conclusion"] = run.Conclusion
-		payload["completed_at"] = c.now().UTC().Format(time.RFC3339)
+		payload.CompletedAt = c.now().UTC().Format(time.RFC3339)
+		payload.Conclusion = &run.Conclusion
 	}
 	body, err := c.writeRepositoryJSON(ctx, token, http.MethodPost, RepoPath(owner, repo)+"/check-runs", http.StatusCreated, payload)
 	if err != nil {
@@ -171,7 +195,7 @@ func (c *Client) UpdateCheckRunOutput(ctx context.Context, token, owner, repo st
 		return ErrNoAppKey
 	}
 	_, err := c.writeRepositoryJSON(ctx, token, http.MethodPatch, RepoPath(owner, repo)+"/check-runs/"+strconv.FormatInt(id, 10), http.StatusOK,
-		map[string]any{"output": checkRunOutput{Title: title, Summary: summary}})
+		checkRunOutputUpdate{Output: checkRunOutput{Title: title, Summary: summary}})
 	return err
 }
 
@@ -180,8 +204,12 @@ func (c *Client) CompleteCheckRun(ctx context.Context, token, owner, repo string
 		return ErrNoAppKey
 	}
 	_, err := c.writeRepositoryJSON(ctx, token, http.MethodPatch, RepoPath(owner, repo)+"/check-runs/"+strconv.FormatInt(id, 10), http.StatusOK,
-		map[string]any{"status": "completed", "conclusion": conclusion, "completed_at": c.now().UTC().Format(time.RFC3339),
-			"output": checkRunOutput{Title: title, Summary: summary}})
+		checkRunCompletion{
+			CompletedAt: c.now().UTC().Format(time.RFC3339),
+			Conclusion:  conclusion,
+			Output:      checkRunOutput{Title: title, Summary: summary},
+			Status:      "completed",
+		})
 	return err
 }
 
@@ -294,6 +322,13 @@ func (c *Client) ListSuiteCheckRuns(ctx context.Context, token, owner, repo stri
 
 const statusContextQuery = `query($owner:String!,$name:String!,$oid:GitObjectID!,$context:String!){repository(owner:$owner,name:$name){object(oid:$oid){... on Commit{status{context(name:$context){context state description targetUrl createdAt}}}}}rateLimit{cost}}`
 
+type statusContextVariables struct {
+	Context string `json:"context"`
+	Name    string `json:"name"`
+	OID     string `json:"oid"`
+	Owner   string `json:"owner"`
+}
+
 // StatusContextJSON reads the newest status of the context statusContext at commit sha in one
 // GraphQL request, and answers GitHub's whole GraphQL answer. REST lists a commit's statuses with
 // no filter by context, so one context can sit pages deep there. The query asks for its own cost
@@ -305,9 +340,7 @@ const statusContextQuery = `query($owner:String!,$name:String!,$oid:GitObjectID!
 func (c *Client) StatusContextJSON(ctx context.Context, token, owner, repo, sha, statusContext string) ([]byte, int, error) {
 	ctx, held := githubreads.Hold(ctx)
 	defer held.Keep()
-	body, status, _, err := c.GraphQL(ctx, token, statusContextQuery, map[string]any{
-		"owner": owner, "name": repo, "oid": sha, "context": statusContext,
-	})
+	body, status, _, err := c.GraphQL(ctx, token, statusContextQuery, statusContextVariables{Context: statusContext, Name: repo, OID: sha, Owner: owner})
 	if err != nil {
 		if !statusAnsweredAtLimit(body, status, err) {
 			return nil, 0, err

@@ -63,7 +63,7 @@ export interface MarginSheetModel {
   };
   composer: MarginComposer | undefined;
   items: {
-    actionFailure: CommentActionFailure | undefined;
+    actionFailures: ReadonlyMap<string, CommentActionFailure>;
     answeredAsksReads: readonly PageRead[];
     answeredAsksPending: boolean;
     arriving: boolean;
@@ -147,7 +147,7 @@ export function MarginSheet({
     actions,
     composer,
     items: {
-      actionFailure,
+      actionFailures,
       answeredAsksReads,
       answeredAsksPending,
       arriving,
@@ -467,7 +467,7 @@ export function MarginSheet({
           owner !== undefined &&
           visibleArtifact !== undefined ? (
             <CommentsTab
-              actionFailure={actionFailure}
+              actionFailures={actionFailures}
               answeredAsksReads={answeredAsksReads}
               answeredAsksPending={answeredAsksPending}
               arriving={arriving}
@@ -529,7 +529,7 @@ export function MarginSheet({
             {}
             <div className="min-h-0 flex-1 overflow-y-auto px-4" tabIndex={-1}>
               <ThreadCard
-                actionFailure={actionFailure?.id === phoneThread.key ? actionFailure : undefined}
+                actionFailure={actionFailures.get(phoneThread.key)}
                 artifactSlug={visibleArtifact.slug}
                 // biome-ignore lint/plugin: a spacing value outside the scale; the shared design's migration replaces it
                 className="min-h-full pb-32"

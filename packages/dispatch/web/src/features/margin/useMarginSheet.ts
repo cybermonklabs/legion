@@ -250,7 +250,7 @@ export function useMarginSheet(
     [issueArtifacts, primaryArtifactId, readIssueKey]
   );
   const {
-    actionFailure,
+    actionFailures,
     answeredAsksReads,
     answeredAsksPending,
     commentsFailure,
@@ -687,7 +687,7 @@ export function useMarginSheet(
     },
     composer: shownComposer,
     items: {
-      actionFailure,
+      actionFailures,
       answeredAsksReads,
       answeredAsksPending,
       arriving,
