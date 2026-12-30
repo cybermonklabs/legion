@@ -1617,7 +1617,7 @@ func savedPlanOpenings(markdown string, issues []string) ([]savedPlanOpening, []
 			return nil, nil, errors.New("cannot read the opening line of a saved plan task")
 		}
 		start := len(issues)
-		for _, name := range []string{"needs", "issue"} {
+		for _, name := range planReaderScopedAttributes() {
 			value, _ := attrs[name].(string)
 			for _, ref := range strings.Fields(value) {
 				if issue := savedPlanBindingIssue(ref); issue != "" {
@@ -1711,7 +1711,7 @@ func (projection planMarkdownProjection) projectBlocks(blocks []model.ArtifactBl
 			attributes := slices.Clone(block.Attributes)
 			block.Attributes = attributes[:0]
 			for _, attribute := range attributes {
-				if attribute.Name == "needs" || attribute.Name == "issue" {
+				if pmdoc.BlockAttributeReadRule(block.Type, attribute.Name) == pmdoc.AttributeReaderScoped {
 					value, kept := opening.attrs[attribute.Name].(string)
 					if !kept {
 						continue
@@ -1757,7 +1757,7 @@ func savedPlanBindingIssue(ref string) string {
 
 func (opening savedPlanOpening) filter(visible map[string]bool) bool {
 	changed := false
-	for _, name := range []string{"needs", "issue"} {
+	for _, name := range planReaderScopedAttributes() {
 		value, _ := opening.attrs[name].(string)
 		refs := strings.Fields(value)
 		kept := slices.DeleteFunc(refs, func(ref string) bool {
@@ -1775,6 +1775,17 @@ func (opening savedPlanOpening) filter(visible map[string]bool) bool {
 		changed = true
 	}
 	return changed
+}
+
+func planReaderScopedAttributes() []string {
+	attributes, _ := pmdoc.BlockTypeAttributes("plan_task")
+	var names []string
+	for _, attribute := range attributes {
+		if pmdoc.BlockAttributeReadRule("plan_task", attribute.Name) == pmdoc.AttributeReaderScoped {
+			names = append(names, attribute.Name)
+		}
+	}
+	return names
 }
 
 func (s *server) serveArtifactVersion(w http.ResponseWriter, r *http.Request, artifact model.Artifact, number int, options artifactVersionOptions, missing error) {
