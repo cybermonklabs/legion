@@ -56,6 +56,26 @@ import (
 
 type Config struct {
 	PolicyConfiguration policy.Configuration
+	// BROKER_REQUESTER_PLACEMENTS: the role of each box and pod that a person's sessions run on,
+	// whitespace-separated <role>=box=<account> and <role>=pod=<issuer>=<subject> entries. The
+	// account is the Google service account of the box that the person signed in on. The issuer
+	// and the subject are those of the pod's Kubernetes service account token. For example:
+	// engineering=box=example-box@example-project.iam.gserviceaccount.com
+	// engineering=pod=https://cluster.example.com/oidc=system:serviceaccount:example-ns:example-session
+	//
+	// A secret whose source is tagged requester-role is served only to a person's session on a box
+	// or pod with that role; every other request for it is refused, whomever else its policy
+	// admits. A role can stand in several entries.
+	//
+	// Unset or blank, no box or pod has a role, so every request for a secret with that tag is
+	// refused. The broker refuses to start on an entry of neither form; a role that is not 1 to 64
+	// lowercase letters, digits and hyphens, or that starts or ends with a hyphen; an account that
+	// is no user-managed Google service account, or is a project's default one; an issuer that is
+	// no http or https URL, or that holds a user name, a password, a query or a fragment; a subject
+	// that is no Kubernetes service account's; and an account, or an issuer and subject, that two
+	// entries name.
+	BoxRequesterRoles map[identity.Account]string
+	PodRequesterRoles map[[2]string]string
 	// BROKER_LISTEN_ADDR: the host:port the broker listens on.
 	ListenAddr string
 	// BROKER_METRICS_LISTEN_ADDR: the address the broker's metrics port binds, default
@@ -2014,6 +2034,61 @@ func parseAPIAccounts(setting, value string, identities boot.Settings) ([]apiAcc
 	return entries, nil
 }
 
+const requesterPlacementsSetting = "BROKER_REQUESTER_PLACEMENTS"
+
+func (cfg *Config) loadRequesterPlacements(raw string) error {
+	entries := strings.Fields(raw)
+	if len(entries) == 0 {
+		return nil
+	}
+	cfg.BoxRequesterRoles = map[identity.Account]string{}
+	cfg.PodRequesterRoles = map[[2]string]string{}
+	form := func() error {
+		return fmt.Errorf("%s takes space-separated role=box=account or role=pod=issuer-url=service-account-subject entries", requesterPlacementsSetting)
+	}
+	for _, entry := range entries {
+		parts := strings.SplitN(entry, "=", 3)
+		if len(parts) != 3 || !policy.ValidRequesterRole(parts[0]) {
+			return form()
+		}
+		role, kind, address := parts[0], parts[1], parts[2]
+		switch kind {
+		case "box":
+			if err := google.AccountRefusal(requesterPlacementsSetting, entry, address); err != nil {
+				return err
+			}
+			account := identity.Account{Kind: google.Kind, Address: address}
+			if _, duplicate := cfg.BoxRequesterRoles[account]; duplicate {
+				return fmt.Errorf("%s gives one box account more than one mapping", requesterPlacementsSetting)
+			}
+			cfg.BoxRequesterRoles[account] = role
+		case "pod":
+			separator := strings.LastIndexByte(address, '=')
+			if separator < 0 {
+				return form()
+			}
+			issuer, subject := address[:separator], address[separator+1:]
+			if err := httpURLSetting(requesterPlacementsSetting, issuer); err != nil {
+				return err
+			}
+			if err := oidc.IssuerRefusal(requesterPlacementsSetting, issuer); err != nil {
+				return err
+			}
+			if _, err := boot.ParseServiceAccount(requesterPlacementsSetting, entry, subject); err != nil {
+				return err
+			}
+			pair := [2]string{issuer, subject}
+			if _, duplicate := cfg.PodRequesterRoles[pair]; duplicate {
+				return fmt.Errorf("%s gives one Pod issuer and subject pair more than one mapping", requesterPlacementsSetting)
+			}
+			cfg.PodRequesterRoles[pair] = role
+		default:
+			return form()
+		}
+	}
+	return nil
+}
+
 func ParseAccount(setting, text, account string) (identity.Account, error) {
 	return boot.ParseAccount(setting, text, account)
 }
@@ -3044,6 +3119,9 @@ func Load(getenv func(string) string) (Config, error) {
 		EnvoyURL:                         getenv("BROKER_ENVOY_URL"),
 		EnvoyWakeTokenFile:               strings.TrimSpace(getenv("BROKER_ENVOY_WAKE_TOKEN_FILE")),
 		TrustedProxyHeader:               getenv("BROKER_TRUSTED_PROXY_HEADER"),
+	}
+	if err := cfg.loadRequesterPlacements(getenv(requesterPlacementsSetting)); err != nil {
+		return Config{}, err
 	}
 	cfg.AirlockTestAnthropicTokenURL = strings.TrimSpace(getenv("BROKER_AIRLOCK_TEST_ANTHROPIC_TOKEN_URL"))
 	cfg.AirlockTestIAMCredentialsURL = strings.TrimSpace(getenv("BROKER_AIRLOCK_TEST_IAM_CREDENTIALS_URL"))
