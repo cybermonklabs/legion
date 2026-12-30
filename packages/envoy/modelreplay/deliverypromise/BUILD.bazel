@@ -53,11 +53,9 @@ go_test(
     name = "deliverypromise_test",
     srcs = ["trace_test.go"],
     data = [
-        ":outcome_traces",  # keep
         "//:bazel_pins",  # keep
         "//tests/models:delivery-promise/delivery_promise.qnt",  # keep
     ],
-    env = {"LEGION_TEST_DELIVERY_PROMISE_TRACES": "$(rlocationpaths :outcome_traces)"},  # keep
     shared_inner = True,  # keep
     tags = ["block-network"],  # keep
     tools = ["quint"],  # keep
