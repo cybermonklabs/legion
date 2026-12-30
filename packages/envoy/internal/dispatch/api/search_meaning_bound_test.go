@@ -821,12 +821,13 @@ func TestEverySearchStatementRunsInsideItsBoundedTransaction(t *testing.T) {
 		t.Fatalf("the %d sets of kinds build %d distinct bm25 reads, want %d: every set's on each path but searchNoKind's, which are set 0's",
 			sets, len(reads), want)
 	}
-	counts, countOf := map[string]string{}, map[string]string{}
+	counts, countOf, countsFirst := map[string]string{}, map[string]string{}, map[string]bool{}
 	for set := range searchKinds(sets) {
 		own := set.statements()
 		for path := range searchBM25Paths {
 			countOf[own.bm25Read[path]] = own.bm25Count
 		}
+		countsFirst[own.bm25Read[searchBM25Author]] = true
 		if counts[own.bm25Count] == "" {
 			counts[own.bm25Count] = searchSetStatementName(set, "bm25Count")
 		}
@@ -875,7 +876,7 @@ func TestEverySearchStatementRunsInsideItsBoundedTransaction(t *testing.T) {
 		degraded  bool
 	}
 	every := searchKinds(0).statements()
-	wide, narrow := every.bm25Read[searchBM25Wide], every.bm25Read[searchBM25Narrow]
+	wide, narrow, author := every.bm25Read[searchBM25Wide], every.bm25Read[searchBM25Narrow], every.bm25Read[searchBM25Author]
 	shapes := []searchShape{
 		{"keyword, keywords only", over("/api/v1/search/results",
 			url.Values{"q": {"lighthouse"}, "keywords_only": {"true"}}), every.keyword, wide, false},
@@ -886,7 +887,7 @@ func TestEverySearchStatementRunsInsideItsBoundedTransaction(t *testing.T) {
 		{"meaning, one project", over("/api/v1/search",
 			url.Values{"q": {"lighthouse"}, "project": {"BOUND"}}), every.meaningScoped, narrow, false},
 		{"meaning, joined for a filtered search", over("/api/v1/search/results",
-			url.Values{"q": {"lighthouse"}, "author": {"alice"}}), every.meaningJoined, narrow, false},
+			url.Values{"q": {"lighthouse"}, "author": {"alice"}}), every.meaningJoined, author, false},
 		{"keyword, any word", over("/api/v1/search/results",
 			url.Values{"q": {anyWordQuery}, "keywords_only": {"true"}}), every.keyword, wide, false},
 		{"meaning, any word", over("/api/v1/search",
@@ -894,7 +895,7 @@ func TestEverySearchStatementRunsInsideItsBoundedTransaction(t *testing.T) {
 	}
 	for set := range searchKinds(sets) {
 		own := set.statements()
-		wide, narrow := own.bm25Read[searchBM25Wide], own.bm25Read[searchBM25Narrow]
+		wide, narrow, author := own.bm25Read[searchBM25Wide], own.bm25Read[searchBM25Narrow], own.bm25Read[searchBM25Author]
 		if set == searchNoKind {
 			every := searchParameters{text: "lighthouse", kinds: set, limit: searchDefaultLimit, viewer: everyProjectViewer}
 			keywords, scoped, joined := every, every, every
@@ -904,7 +905,7 @@ func TestEverySearchStatementRunsInsideItsBoundedTransaction(t *testing.T) {
 				searchShape{name + ", keyword, keywords only", direct(keywords), own.keyword, wide, false},
 				searchShape{name + ", meaning, every project", direct(every), own.meaningEvery, wide, false},
 				searchShape{name + ", meaning, one project", direct(scoped), own.meaningScoped, narrow, false},
-				searchShape{name + ", meaning, joined for a filtered search", direct(joined), own.meaningJoined, narrow, false},
+				searchShape{name + ", meaning, joined for a filtered search", direct(joined), own.meaningJoined, author, false},
 			)
 			continue
 		}
@@ -922,7 +923,7 @@ func TestEverySearchStatementRunsInsideItsBoundedTransaction(t *testing.T) {
 			searchShape{name + ", meaning, one project",
 				over("/api/v1/search", query(url.Values{"project": {"BOUND"}})), own.meaningScoped, narrow, false},
 			searchShape{name + ", meaning, joined for a filtered search",
-				over("/api/v1/search/results", query(url.Values{"author": {"alice"}})), own.meaningJoined, narrow, false},
+				over("/api/v1/search/results", query(url.Values{"author": {"alice"}})), own.meaningJoined, author, false},
 		)
 	}
 
@@ -964,12 +965,18 @@ func TestEverySearchStatementRunsInsideItsBoundedTransaction(t *testing.T) {
 					covered[name] = true
 					coveredMu.Unlock()
 				}
+				firstAt, first, thenAt, then := readAt, searchReadName, countAt, searchCountName
+				second := counts[seen[at].sql] != ""
+				if countsFirst[shape.read] {
+					firstAt, first, thenAt, then = countAt, searchCountName, readAt, searchReadName
+					second = reads[seen[at].sql] != ""
+				}
 				var why string
 				switch {
-				case counts[seen[at].sql] != "":
-					why = boundLeftBetween(seen, readAt, at, searchReadName)
+				case second:
+					why = boundLeftBetween(seen, firstAt, at, first)
 				case seen[at].sql == shape.statement:
-					why = boundLeftBetween(seen, countAt, at, searchCountName)
+					why = boundLeftBetween(seen, thenAt, at, then)
 				}
 				if why != "" {
 					t.Errorf("%s, run %d of this search: %s", name, ran[name], why)

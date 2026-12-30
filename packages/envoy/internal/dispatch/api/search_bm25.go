@@ -132,7 +132,7 @@ func searchBM25ReadSQL(projects searchProjectScope, window searchWindow, kinds s
 	nameQuery := searchBM25NameQuery(p)
 	few, ranked := searchBM25TitleTests(nameQuery)
 	allKindMissing := missing.Has(searchBM25Index)
-	var scans, named, scored, conditions []string
+	var scans, named, scored, conditions, ctes []string
 	for index, kind := range searchIndexedKinds {
 		if kinds&(1<<index) != 0 {
 			continue
@@ -149,6 +149,11 @@ func searchBM25ReadSQL(projects searchProjectScope, window searchWindow, kinds s
 				condition, body = searchBM25ConditionFirst(kind, anyWord, conditionFilters, searchParam(p.must), body, depths)
 				conditions = append(conditions, condition)
 			}
+			if path == searchBM25Author {
+				var authored string
+				authored, body = searchBM25AuthorFirst(kind, anyWord, conditionFilters, searchParam(p.author), searchParam(p.must), body, depths.cutoff)
+				ctes = append(ctes, authored)
+			}
 			scans = append(scans, body)
 		}
 		if titles && searchBM25Named(kind) {
@@ -159,7 +164,7 @@ func searchBM25ReadSQL(projects searchProjectScope, window searchWindow, kinds s
 	if len(named) > 0 {
 		scans = append(scans, searchBM25FewTitlesScan(named, anyWord, unkinded, nameQuery, few))
 	}
-	var lists, ctes []string
+	var lists []string
 	if len(scans) > 0 {
 		score := "coalesce(c.score, " + searchBM25TermsScore("c.kind", "c.id") + ", " + searchBM25TextScore(searchBM25Index) + ")"
 		if allKindMissing {
@@ -228,6 +233,7 @@ type searchBM25Path int
 const (
 	searchBM25Wide searchBM25Path = iota
 	searchBM25Narrow
+	searchBM25Author
 	searchBM25Paths
 )
 
@@ -237,6 +243,8 @@ func (p searchBM25Path) String() string {
 		return "wide"
 	case searchBM25Narrow:
 		return "narrow"
+	case searchBM25Author:
+		return "author"
 	}
 	return ""
 }
@@ -292,7 +300,7 @@ func searchBM25BodyScan(kind, anyWord, filters string, path searchBM25Path, miss
 }
 
 func searchBM25ReadsKindIndex(path searchBM25Path, missing store.SearchIndexSet) bool {
-	return path == searchBM25Narrow || missing.Has(searchBM25Index)
+	return path != searchBM25Wide || missing.Has(searchBM25Index)
 }
 
 func searchBM25ConditionFirst(kind, anyWord, filters, must, ordered string, depths searchBM25Depths) (condition, scan string) {
@@ -723,30 +731,37 @@ func searchBM25CountSQL(projects searchProjectScope, kinds searchKinds, p search
 }
 
 func countBM25(ctx context.Context, tx pgx.Tx, parameters searchParameters, read searchBM25Read) (searchBM25Read, error) {
-	statement := parameters.bm25Count()
-	if statement == "" {
+	if read.matched != nil || parameters.bm25Count() == "" {
 		return read, nil
 	}
-	scan := parameters.countScan()
+	matched, err := countMatched(ctx, tx, parameters, read.engine, read.deadline)
+	if err != nil {
+		return searchBM25Read{}, err
+	}
+	read.matched = matched
+	return read, nil
+}
+
+func countMatched(ctx context.Context, tx pgx.Tx, parameters searchParameters, engine searchEngine, deadline time.Time) (*int64, error) {
+	scan, reset := parameters.countScan()
 	batch := &pgx.Batch{}
 	for _, setting := range scan {
 		store.QueueExec(batch, "set the capped count's settings", setting)
 	}
 	var matched int64
-	batch.Queue(statement, searchBM25CountArguments(parameters, read.engine)...).QueryRow(func(row pgx.Row) error {
+	batch.Queue(parameters.bm25Count(), searchBM25CountArguments(parameters, engine)...).QueryRow(func(row pgx.Row) error {
 		return row.Scan(&matched)
 	})
-	if len(scan) > 0 {
-		store.QueueExec(batch, "set the capped count's work_mem back", searchCountWorkMemReset)
+	if reset != "" {
+		store.QueueExec(batch, "set the capped count's settings back", reset)
 	}
 	if err := tx.SendBatch(ctx, batch).Close(); err != nil {
-		return searchBM25Read{}, err
+		return nil, err
 	}
-	if _, err := tx.Exec(ctx, store.StatementTimeoutSetting(read.deadline.Sub(parameters.boundClock().Now()))); err != nil {
-		return searchBM25Read{}, err
+	if _, err := tx.Exec(ctx, store.StatementTimeoutSetting(deadline.Sub(parameters.boundClock().Now()))); err != nil {
+		return nil, err
 	}
-	read.matched = &matched
-	return read, nil
+	return &matched, nil
 }
 
 func searchBM25QueryBody(projects searchProjectScope, window searchWindow, kinds searchKinds, exclude string, p searchBM25Params, missing store.SearchIndexSet) string {
@@ -925,7 +940,7 @@ func readBM25By(ctx context.Context, tx pgx.Tx, parameters searchParameters, dea
 		}
 		engine = read
 	}
-	read, ran, err := readBM25As(ctx, tx, parameters, engine)
+	read, ran, err := readBM25As(ctx, tx, parameters, engine, deadline)
 	if err != nil {
 		return read, err
 	}
@@ -949,7 +964,7 @@ func readBM25Broadened(ctx context.Context, tx pgx.Tx, parameters searchParamete
 	if _, err := tx.Exec(ctx, "savepoint "+searchBM25BroadenedSavepoint+"; "+store.StatementTimeoutSetting(bound)); err != nil {
 		return searchBM25Read{path: first.path}, err
 	}
-	read, _, err := readBM25As(ctx, tx, parameters, broadened)
+	read, _, err := readBM25As(ctx, tx, parameters, broadened, parameters.boundClock().Now().Add(bound))
 	if err != nil {
 		if !searchStatementEnded(err) || ctx.Err() != nil {
 			return read, err
@@ -971,12 +986,15 @@ func readBM25Broadened(ctx context.Context, tx pgx.Tx, parameters searchParamete
 	return read, nil
 }
 
-func readBM25As(ctx context.Context, tx pgx.Tx, parameters searchParameters, engine searchEngine) (read searchBM25Read, ran bool, err error) {
+func readBM25As(ctx context.Context, tx pgx.Tx, parameters searchParameters, engine searchEngine, deadline time.Time) (read searchBM25Read, ran bool, err error) {
+	if parameters.matched, err = countAuthorFirst(ctx, tx, parameters, engine, deadline); err != nil {
+		return searchBM25Read{}, false, err
+	}
 	path, statement, names, err := parameters.candidateRead(ctx, tx, engine)
 	if err != nil {
 		return searchBM25Read{}, false, err
 	}
-	read = searchBM25Read{engine: engine, path: path}
+	read = searchBM25Read{engine: engine, path: path, matched: parameters.matched}
 	if statement == "" {
 		return read, false, nil
 	}
@@ -988,7 +1006,7 @@ func readBM25As(ctx context.Context, tx pgx.Tx, parameters searchParameters, eng
 	if err != nil {
 		return searchBM25Read{path: read.path}, true, err
 	}
-	answered.path = read.path
+	answered.path, answered.matched = read.path, read.matched
 	return answered, true, nil
 }
 
@@ -1034,6 +1052,8 @@ func (p searchParameters) bm25Count() string {
 
 func searchBM25PathFor(ctx context.Context, tx pgx.Tx, parameters searchParameters, engine searchEngine) (searchBM25Path, error) {
 	switch {
+	case parameters.readsAuthorItems():
+		return searchBM25Author, nil
 	case parameters.missingIndexes.Has(searchBM25Index) || parameters.filtered() || engine.conditions != "":
 		return searchBM25Narrow, nil
 	case parameters.projectScope() == searchOneProject && parameters.project == "":
