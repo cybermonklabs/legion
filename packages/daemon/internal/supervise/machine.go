@@ -2538,6 +2538,8 @@ var ErrReleasedArchitectLeft = errors.New("Dispatch no longer holds the released
 
 var errReleaseCustodyTaken = errors.New("native task custody took the released architect")
 
+var errTaskImportPending = errors.New("a staged task import holds the released architect's kept process")
+
 func (m *Machine) checkPendingTaskImport(ctx context.Context) error {
 	if m.deps.PendingTaskImport == nil {
 		return nil
@@ -2547,7 +2549,7 @@ func (m *Machine) checkPendingTaskImport(ctx context.Context) error {
 	case err != nil:
 		return fmt.Errorf("read the task import of released claim %s: %w: %w", m.claim.Token, ErrLaunchWaits, err)
 	case held:
-		return wait.Routine(fmt.Errorf("released claim %s waits for its task import: %w", m.claim.Token, ErrLaunchWaits))
+		return wait.Routine(fmt.Errorf("released claim %s waits for its task import: %w: %w", m.claim.Token, errTaskImportPending, ErrLaunchWaits))
 	default:
 		return nil
 	}
@@ -2581,6 +2583,18 @@ func (m *Machine) requeueReleaseRestart(ctx context.Context, native bool) error 
 		m.deps.TaskStartDue(m.current())
 	}
 	return nil
+}
+
+// awaitTaskImport leaves a released architect queued on its kept process while a staged task import that
+// captured that process is pending: the import binds only a queued released claim (Claim.ProjectReleased),
+// so a restart parked as launching would wait for an import that waits for it. The import's native custody
+// then takes the claim; until then a boot relaunch stays owed, and its caller tries it again.
+func (m *Machine) awaitTaskImport(ctx context.Context, err error) error {
+	m.claim.State = StateQueued
+	if m.claim.BootRelaunchOwed {
+		err = fmt.Errorf("%w: %w", ErrRetryOwedRelaunch, err)
+	}
+	return errors.Join(wait.Routine(err), m.persist(ctx))
 }
 
 // ErrTaskStartPaced says the wake pacing holds the task process start: the claim keeps its place as a waiting
@@ -2649,6 +2663,9 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 			if err := m.checkPendingTaskImport(starting); err != nil {
 				if granted != nil {
 					m.podStartFailed(granted.hold)
+				}
+				if errors.Is(err, errTaskImportPending) {
+					return m.awaitTaskImport(starting, err)
 				}
 				m.relaunchAtProbe(l)
 				return errors.Join(err, m.persist(starting))
