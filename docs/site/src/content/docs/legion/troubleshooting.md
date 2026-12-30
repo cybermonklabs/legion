@@ -1721,9 +1721,10 @@ So a role sets no `user.name`, no `user.email`, none of the overlay's three temp
   defaults), often because the registration's answer never reached it. The daemon resumes the same
   session one generation later and counts a launch failure; after `launch_failure_limit` of them
   the claim fails. The line carries `claim`, and `launchFailure` with `limit`, the launch failure
-  this retirement counts and the limit it counts toward. A daemon-launched controller whose Envoy
-  role claim the listener keeps answering `503` at its start lands here, and its waits are in the
-  Oh My Pi log of its session; a controller whose Oh My Pi session changed is refused when it
+  this retirement counts and the limit it counts toward. A daemon-launched controller that cannot
+  claim its Envoy role for that long at its start, because the listener is not reached, does not
+  answer or answers `503`, lands here, and its waits are in the Oh My Pi log of its session; a
+  controller whose Oh My Pi session changed is refused when it
   registers the new session (`SameAgentRefusal`, `409`), exits, and is relaunched on its recorded
   session.
   While the tree's cleanup is reserved (the tree is closing), the retirement waits: the process is
