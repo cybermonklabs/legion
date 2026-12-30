@@ -130,3 +130,31 @@ test("LV7: a message that the host put off is given again from a page that moves
   expect(rig.state.mailbox.store).toBe("m2");
   expect(messages(rig)).toEqual(["m1", "m2", "m1"]);
 });
+
+const wayOverAnotherMailbox = (rig: Rig): Rig =>
+  rig
+    .event({
+      kind: "live",
+      own: true,
+      live: { mailbox_id: "other", copy: copy(1, { message_id: "late" }) },
+    })
+    .run();
+
+test("rule 3: a copy that the host has open holds back the place, also when the mailbox comes back over another one", () => {
+  const rig = new Rig().start().answer("mail", page([copy(1)]));
+  wayOverAnotherMailbox(rig).answer("mail", page([], 1n));
+  rig.advance(rig.now + 60_000);
+  expect(rig.acts.filter(({ kind }) => kind === "line")).toEqual([]);
+  expect(rig.calls("receipt")).toEqual([]);
+  rig.word("m1", "handled");
+  expect(currentReceipt(rig).places.get(session)?.seq).toBe(1n);
+});
+
+test("rule 13: a refusal that ended with its mailbox holds back no place when that mailbox comes back", () => {
+  const rig = new Rig().start().answer("mail", page([btw(1)]));
+  expect(rig.calls("refuse")).toHaveLength(1);
+  wayOverAnotherMailbox(rig).answer("mail", page([copy(2)], 2n));
+  rig.word("m2", "handled");
+  expect(currentReceipt(rig).places.get(session)?.seq).toBe(2n);
+  expect(rig.calls("refuse")).toHaveLength(1);
+});

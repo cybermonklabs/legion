@@ -70,7 +70,7 @@ function refuse(
   update(turn, { refusals });
 }
 
-export function reapply(turn: Turn, mail: SessionMailCopy, store: string): void {
+function reapply(turn: Turn, mail: SessionMailCopy, store: string): void {
   if (!isComplete(turn.state.mailbox, mail.message_id))
     update(turn, { refusals: seen(turn.state.refusals, mail.message_id, store, mail) });
 }

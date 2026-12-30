@@ -7,17 +7,9 @@ import type {
 import { isRecoveryOpen, retryList, signIn } from "./follows";
 import { takeAnswer } from "./list-answer";
 import { pastGaps } from "./list-save";
-import {
-  acknowledge,
-  complete,
-  confirmIn,
-  isComplete,
-  outdateReads,
-  type ReadCall,
-  takePage,
-} from "./mailbox";
+import { acknowledge, complete, confirmIn, outdateReads, type ReadCall, takePage } from "./mailbox";
 import type { Entry } from "./row";
-import { ingest, movedStore, queueGaps, reapply, restore } from "./session-delivery";
+import { ingest, movedStore, queueGaps, restore } from "./session-delivery";
 import { paced, answer as refusalAnswered } from "./session-refusals";
 import {
   type Attempt,
@@ -218,17 +210,12 @@ function pageAnswered(
 ): void {
   const { call } = attempt;
   const old = turn.state.mailbox.store;
-  const wereComplete = new Set(
-    page.copies
-      .map(({ message_id }) => message_id)
-      .filter((id) => isComplete(turn.state.mailbox, id))
-  );
   const isMoved = old !== undefined && old !== page.mailbox_id;
   const keep = new Set([
     ...turn.state.row.entries
       .filter(({ place }) => (isMoved ? place.kind === "open" : place.kind !== "gone"))
       .flatMap(({ item }) => ("mail" in item ? [item.mail.message_id] : [])),
-    ...turn.state.refusals.reasons.keys(),
+    ...(isMoved ? [] : turn.state.refusals.pending.keys()),
   ]);
   const isReadOpen = turn.state.attempts.some((open) => open.kind === "mail" && open.call !== call);
   const next = takePage(
@@ -280,8 +267,6 @@ function pageAnswered(
     }))
   );
   ingest(turn, next.copies, page.mailbox_id);
-  for (const mail of page.copies)
-    if (!wereComplete.has(mail.message_id)) reapply(turn, mail, page.mailbox_id);
   update(turn, {
     counters: { ...turn.state.counters, page: turn.state.counters.page + next.copies.length },
   });
