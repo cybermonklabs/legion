@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -142,9 +143,10 @@ func TestDispatchQueuedPublishWrappedCutoffLeavesAttemptPending(t *testing.T) {
 	for _, row := range []struct {
 		name   string
 		cutoff error
+		noSend bool
 	}{
-		{"not started", errQueuedPublishNotStartedAtExit},
-		{"wait ended", errQueuedPublishWaitAtExit},
+		{"not started", errQueuedPublishNotStartedAtExit, true},
+		{"wait ended", errQueuedPublishWaitAtExit, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			listener := stoppedAndLive(t)
@@ -155,16 +157,82 @@ func TestDispatchQueuedPublishWrappedCutoffLeavesAttemptPending(t *testing.T) {
 			message := requireCreatedMessage(t, postAgentMessage(t, handler, "ghost", map[string]any{
 				"body": "Can you pick up the deploy?", "delivery": "steer",
 			}, "alice"))
-			if err := relayOnce(t, served, database, message.ID); !errors.Is(err, row.cutoff) {
+			err := relayOnce(t, served, database, message.ID)
+			if !errors.Is(err, row.cutoff) {
 				t.Fatalf("the relay's try answered %v, want the cutoff %v", err, row.cutoff)
+			}
+			if marked := errors.Is(err, model.ErrRelayUnsent); marked != row.noSend {
+				t.Fatalf("the relay's try answered %v, saying it made no send: %t; want %t", err, marked, row.noSend)
 			}
 			if got := messageAttempts(t, database, message.ID); len(got) != 1 || got[0].Attempt != 1 ||
 				got[0].State != model.DeliveryStatePending || got[0].Error != nil || got[0].EnvelopeID != nil {
 				t.Fatalf("stored attempts = %#v, want attempt 1 pending with no error or envelope", got)
 			}
 			requireIntentPendingAndClaimed(t, database, message.ID)
+			if intentOfPost(t, database, message.ID).FirstTriedAt == nil {
+				t.Fatal("the intent keeps no first try, want the try that the cutoff ended")
+			}
 			if receipts := messageDeliveryReceiptRows(t, database, message.ID); len(receipts) != 0 {
 				t.Fatalf("delivery receipts = %#v, want none for the pending attempt", receipts)
+			}
+		})
+	}
+}
+
+func TestAQueueFallbackThatEndsItsPostSaysWhetherItMayHaveBeenSent(t *testing.T) {
+	t.Parallel()
+	const notQueued = "no live session ghost; Dispatch could not queue it for the session: "
+	for _, row := range []struct {
+		name, target     string
+		blank, late      bool
+		sends, publishes int
+		failure          string
+	}{
+		{name: "the stream does not confirm the publish", target: "ghost", publishes: 1,
+			failure: notQueued + "the stream did not acknowledge the publish, so it may hold the message"},
+		{name: "the envelope cannot be built", target: "ghost", blank: true, failure: notQueued + "payload_summary is required"},
+		{name: "the limit passes before the publish", target: "ghost", late: true, failure: "no live session ghost"},
+		{name: "the limit passes between the listener's send and the publish", target: "s1", late: true, sends: 1,
+			failure: "no live session s1"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			listener, sends := sendFindsNoSessionListener(t)
+			fake, publishes := newFixedStartFake(), 0
+			handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
+				envoyURL: listener.URL, clock: fake, takeoverWindow: shortTakeoverWindow,
+				agentPublisher: agentPublisherFunc(func(context.Context, contracts.Envelope) (bool, error) {
+					publishes++
+					return false, bus.ErrUnacknowledged
+				}),
+			})
+			message := requireCreatedMessage(t, postAgentMessage(t, handler, row.target, map[string]any{
+				"body": "Can you pick up the deploy?", "delivery": "steer",
+			}, "alice"))
+			if row.blank {
+				if _, err := database.Pool.Exec(t.Context(), `update messages set body = ' ' where id = $1`, message.ID); err != nil {
+					t.Fatalf("leave a body that no envelope summarizes: %v", err)
+				}
+			}
+			intent := intentOfPost(t, database, message.ID)
+			fake.Set(intent.DayEnd().Add(-time.Minute))
+			outcome, err := served.background().RelayIntent(t.Context(), intent, nil, model.Fence{OnAnswered: func() {
+				if row.late {
+					fake.Set(intent.DayEnd().Add(time.Minute))
+				}
+			}})
+			if err != nil || !outcome.Settled || outcome.State != model.IntentFailed {
+				t.Fatalf("the relay answered %+v, %v; want the intent settled failed", outcome, err)
+			}
+			if sent := len(sends()); sent != row.sends || publishes != row.publishes {
+				t.Errorf("the relay made %d sends and %d publishes, want %d and %d", sent, publishes, row.sends, row.publishes)
+			}
+			if unsent := row.sends+row.publishes == 0; outcome.Unsent != unsent {
+				t.Errorf("the relay answered %+v, saying it made no send: %t; want %t", outcome, outcome.Unsent, unsent)
+			}
+			if stored := intentOfPost(t, database, message.ID); stored.State != model.IntentFailed ||
+				deref(stored.LastError) != row.failure || stored.FirstTriedAt == nil {
+				t.Errorf("the relay left %+v, want it failed with %q and its first try kept", stored, row.failure)
 			}
 		})
 	}
@@ -253,6 +321,60 @@ func TestATargetedMessageWithNoPublisherFails(t *testing.T) {
 			attempt := queuedAttempt(t, database, decodeBody[model.Message](t, created).ID)
 			if attempt.State != "failed" || attempt.Error == nil || *attempt.Error != "no live session s1" {
 				t.Fatalf("delivery with no publisher = %#v, want it failed with no live session s1", attempt)
+			}
+		})
+	}
+}
+
+// The relay of an attempt that an intent of each build names sends for the earlier intent first, so
+// it says that it made a send (model.IntentOutcome's Unsent) though the intent it was asked for sent
+// nothing of its own. Where the attempt was sent before the relay read it, the relay made none.
+func TestARelayOfAnAttemptTwoIntentsNameSaysWhetherItMadeASend(t *testing.T) {
+	t.Parallel()
+	const target = "session:s1"
+	for _, row := range []struct {
+		name   string
+		before string
+		sends  int
+	}{
+		{"the attempt waits", "", 1},
+		{"the attempt was sent before", `update comment_deliveries set state = 'sent', envelope_id = 'sent-before' where comment_id = $1::uuid`, 0},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			listener, sends := newMentionListener(t)
+			_, database, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.URL, clock: clocktest.Held()})
+			var post string
+			if err := database.Pool.QueryRow(ctx, `
+				insert into messages (author, body, target) values ('{"kind":"user","id":"alice"}', 'A post each build retried.', $1)
+				returning id::text`, target).Scan(&post); err != nil {
+				t.Fatalf("write the post: %v", err)
+			}
+			seedExec(t, database, "its waiting attempt", `
+				insert into message_deliveries (message_id, attempt, delivery, session_id, state, requested_by)
+				values ($1, 1, 'steer', 's1', 'pending', '{"kind":"user","id":"alice"}')`, post)
+			for _, kind := range []string{model.IntentPostMessage, model.IntentPostComment} {
+				seedExec(t, database, "the "+kind+" intent", `
+					insert into delivery_intents (`+model.DeliveryIntentInsertColumns+`)
+					values ($1, $2::uuid, $3, 1, null, 'agent:s1', 0, 's1', 'direct', 'steer', false, $2::uuid::text || ':steer', null)`, kind, post, target)
+			}
+			if row.before != "" {
+				seedExec(t, database, "the attempt's end", row.before, post)
+			}
+			asked, err := readDeliveryIntents(ctx, database.Pool, `post_id = $1::uuid and post_kind = 'comment'`, post)
+			if err != nil || len(asked) != 1 {
+				t.Fatalf("the comment intents of %s are %+v (%v), want one", post, asked, err)
+			}
+			outcome, err := served.background().RelayIntent(ctx, asked[0], nil, model.Fence{})
+			if err != nil || !outcome.Settled || outcome.State != model.IntentSent {
+				t.Fatalf("the relay answered %+v, %v; want the intent settled sent", outcome, err)
+			}
+			if sent := len(sends.sent()); sent != row.sends {
+				t.Errorf("the relay made %d sends, want %d", sent, row.sends)
+			}
+			if outcome.Unsent != (row.sends == 0) {
+				t.Errorf("the relay answered %+v after %d sends, saying it made none: %t", outcome, row.sends, outcome.Unsent)
 			}
 		})
 	}

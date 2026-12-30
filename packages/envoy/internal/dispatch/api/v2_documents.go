@@ -621,8 +621,8 @@ const artifactCommentsV2Route = http.MethodGet + " /api/v2/artifacts/{id}/commen
 
 func (s *server) artifactCommentsV2ETag(who model.Actor, artifactID string, basis commentListBasis, query pageQuery, trees bool) string {
 	hash := sha256.New()
-	_, _ = fmt.Fprintf(hash, "version=v2\nartifact=%s\nwatermark=%d\nraised_by=%d@%d\nstorage=%s\nlast_seq=%d\nlimit=%d\noffset=%d\n",
-		artifactID, basis.watermark, basis.raisedBy, basis.epoch, basis.storage, basis.lastSeq, query.Limit, query.Offset)
+	_, _ = fmt.Fprintf(hash, "version=v2\nartifact=%s\nwatermark=%d\nraised_by=%d@%d\nstorage=%s\nlast_seq=%d\nowed=%s\nlimit=%d\noffset=%d\n",
+		artifactID, basis.watermark, basis.raisedBy, basis.epoch, basis.storage, basis.lastSeq, basis.owed, query.Limit, query.Offset)
 	writeReader(hash, who)
 	return s.listETag(hash, trees)
 }

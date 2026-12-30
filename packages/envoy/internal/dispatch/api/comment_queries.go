@@ -117,6 +117,7 @@ type commentListBasis struct {
 	lastSeq   int64
 	createdAt time.Time
 	ownerHeld bool
+	owed      string
 	sight     string
 }
 
@@ -124,10 +125,26 @@ func (b commentListBasis) keeps() bool {
 	return b.ownerHeld && !b.unstored
 }
 
+const owedIndexesReadWhole = 256
+
+func commentsOwedIndexSQL(column string) string {
+	owed := fmt.Sprintf(`from comment_block_state where owed_at is not null order by owed_at limit %d`, owedIndexesReadWhole+1)
+	named := func(id string) string {
+		return `md5(string_agg(` + id + `::text || '@' || floor(extract(epoch from s.owed_at) * 1000000)::bigint, ',' order by ` + id + `))`
+	}
+	return fmt.Sprintf(`coalesce(case when (select count(*) from (select %[1]s) o) <= %[2]d
+			         then (select %[3]s from (select comment_id, owed_at %[1]s) s
+			               join comments c on c.id = s.comment_id where c.%[5]s = $1)
+			         else (select %[4]s from comments c
+			               cross join lateral (select owed_at from comment_block_state where comment_id = c.id offset 0) s
+			               where c.%[5]s = $1 and s.owed_at is not null)
+			       end, '')`, owed, owedIndexesReadWhole, named("s.comment_id"), named("c.id"), column)
+}
+
 var (
 	issueCommentListBasisQuery = `
 			select ` + commentListStampSQL + `,
-			       coalesce(i.last_seq, 0), i.created_at, i.key is not null
+			       coalesce(i.last_seq, 0), i.created_at, i.key is not null, ` + commentsOwedIndexSQL("issue_key") + `
 			from (values (1)) as one(x)
 			left join issues i on i.key = $1
 			left join (select seq, xmin from comment_watermarks where issue_key = $1) w on true
@@ -136,7 +153,7 @@ var (
 			select ` + commentListStampSQL + `,
 			       coalesce((select max(seq) from events where artifact_id = $1), 0),
 			       null::timestamptz,
-			       exists(select 1 from artifacts where id = $1)
+			       exists(select 1 from artifacts where id = $1), ` + commentsOwedIndexSQL("artifact_id") + `
 			from (values (1)) as one(x)
 			left join (select seq, xmin from comment_watermarks where artifact_id = $1) w on true
 		`
@@ -155,7 +172,7 @@ func (s *server) readCommentListBasis(ctx context.Context, owner owner) (comment
 	var basis commentListBasis
 	var createdAt *time.Time
 	if err := s.deps.Store.Pool.QueryRow(ctx, query, value).Scan(&basis.watermark, &basis.raisedBy, &basis.epoch, &basis.storage,
-		&basis.lastSeq, &createdAt, &basis.ownerHeld); err != nil {
+		&basis.lastSeq, &createdAt, &basis.ownerHeld, &basis.owed); err != nil {
 		return commentListBasis{}, fmt.Errorf("read the comment list's watermark: %w", err)
 	}
 	basis.settle()
@@ -168,9 +185,9 @@ func (s *server) readCommentListBasis(ctx context.Context, owner owner) (comment
 
 func (s *server) commentListETag(who model.Actor, owner owner, artifactFilter string, basis commentListBasis, trees bool, page *threadPage) string {
 	hash := sha256.New()
-	_, _ = fmt.Fprintf(hash, "issue=%s\ncreated=%d\nartifact=%s\nfilter=%s\nwatermark=%d\nraised_by=%d@%d\nstorage=%s\nlast_seq=%d\n",
+	_, _ = fmt.Fprintf(hash, "issue=%s\ncreated=%d\nartifact=%s\nfilter=%s\nwatermark=%d\nraised_by=%d@%d\nstorage=%s\nlast_seq=%d\nowed=%s\n",
 		deref(owner.IssueKey), basis.createdAt.UnixMicro(), deref(owner.ArtifactID), artifactFilter, basis.watermark, basis.raisedBy, basis.epoch,
-		basis.storage, basis.lastSeq)
+		basis.storage, basis.lastSeq, basis.owed)
 	writeReader(hash, who)
 	if basis.sight != "" {
 		_, _ = fmt.Fprintf(hash, "sight=%s\n", basis.sight)
