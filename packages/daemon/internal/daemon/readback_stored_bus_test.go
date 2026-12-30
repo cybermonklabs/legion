@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire/report"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -277,10 +278,11 @@ func TestTaskStartDoesNotWaitOnTheLegacyProjectBarrier(t *testing.T) {
 				return true
 			}
 			team = take.Team
+			r.store(r.event(issue, report.TaskChangedEvent, 3, busSession, map[string]any{"task": block, "team_run": team}))
 			answer = map[string]any{"task": block, "attempt": run, "team_run": team}
 		case req.Method == http.MethodPut && req.URL.Path == path+"/runs/"+run+"/launches/1" && team != "":
-			answer = map[string]any{"placement": map[string]any{
-				"workspace": "issue", "place_key": issue, "repository": liveRepo, "revision": head,
+			answer = report.Confirmation{ReportWriteRoute: report.DurableWriteRoute, Placement: &report.Placement{
+				Workspace: "issue", PlaceKey: issue, Repository: liveRepo, Revision: head,
 			}}
 		default:
 			return false
