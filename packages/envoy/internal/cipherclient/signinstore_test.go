@@ -5,6 +5,7 @@ import (
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/x509"
+	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"os"
@@ -367,6 +368,84 @@ func TestABoundRenewalKeepsTheFileTheStoreSelected(t *testing.T) {
 	}
 	if _, err := os.Stat(store.Path(record.Person)); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("renewal created another record for this login: stat error %v", err)
+	}
+}
+
+func TestANewLoginSupersedesARenamedSignIn(t *testing.T) {
+	t.Parallel()
+	store := storeFor(t)
+	original := signedIn(t, "ada@example.com")
+	original.EnrollmentID = "first-enrollment"
+	if err := store.Write(original); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(store.Path(original.Person), filepath.Join(store.Dir, "saved-sign-in.json")); err != nil {
+		t.Fatal(err)
+	}
+	prior, err := store.Choose(original.Person)
+	if err != nil {
+		t.Fatal(err)
+	}
+	replacement := signedIn(t, original.Person)
+	replacement.EnrollmentID = "new-enrollment"
+	if err := store.Write(replacement); err != nil {
+		t.Fatal(err)
+	}
+	active, err := store.Choose(original.Person)
+	if err != nil || active.EnrollmentID != replacement.EnrollmentID || active.BoxKey != replacement.BoxKey {
+		t.Fatalf("the new login is not the selected record: %v", err)
+	}
+	if _, err := store.UpdateEnrollment(prior, "late-enrollment"); !errors.Is(err, errSignInChanged) {
+		t.Fatalf("the replaced login's renewal was not refused: %v", err)
+	}
+}
+
+func TestRenewalPreservesOtherFieldsOfAnExistingSignIn(t *testing.T) {
+	t.Parallel()
+	store := storeFor(t)
+	record := signedIn(t, "ada@example.com")
+	if err := store.Write(record); err != nil {
+		t.Fatal(err)
+	}
+	path := store.Path(record.Person)
+	saved, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fields := make(map[string]json.RawMessage)
+	if err := json.Unmarshal(saved, &fields); err != nil {
+		t.Fatal(err)
+	}
+	delete(fields, "signed_in_at")
+	fields["fixture_from_another_writer"] = json.RawMessage("true")
+	saved, err = json.Marshal(fields)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, saved, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	prior, err := store.Choose(record.Person)
+	if err != nil {
+		t.Fatal(err)
+	}
+	active, err := store.UpdateBoundEnrollment(prior, "updated-enrollment")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if active.Binding().Lineage != prior.Binding().Lineage || active.EnrollmentID != "updated-enrollment" {
+		t.Fatal("updating the enrollment changed which login holds the file")
+	}
+	after, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var updated map[string]json.RawMessage
+	if err := json.Unmarshal(after, &updated); err != nil {
+		t.Fatal(err)
+	}
+	if _, present := updated["signed_in_at"]; present || string(updated["fixture_from_another_writer"]) != string(fields["fixture_from_another_writer"]) {
+		t.Fatal("renewal rewrote fields other than the enrollment")
 	}
 }
 
