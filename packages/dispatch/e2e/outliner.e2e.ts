@@ -758,3 +758,25 @@ test("a comment on a block a fold hides stands at the fold in the margin, not be
   await expect(item).toBeVisible();
   await expect.poll(async () => Math.abs((await top(card)) - openCard) < 4).toBe(true);
 });
+
+// SLOW(>=2s): It opens a spec and reads the outline handle beside a paragraph and a heading, open and folded.
+test("the outline handle shows ⠿ beside a block, ▾ beside an open heading and ▸ beside a folded one", async ({
+  page,
+}) => {
+  const { editor } = await openOutliner(page, "# Section\n\nBody text\n", "Body text");
+  const sign = (handle: Locator) =>
+    handle.evaluate((element) => getComputedStyle(element, "::before").content);
+  const moveHandle = await blockControl(page, editor.getByText("Body text", { exact: true }));
+  await expect.poll(() => sign(moveHandle)).toBe('"⠿"');
+  const fold = await blockControl(
+    page,
+    editor.getByRole("heading", { name: "Section" }),
+    "Fold block"
+  );
+  await expect.poll(() => sign(fold)).toBe('"▾"');
+  await fold.click();
+  const unfold = page
+    .locator(".proof-outline-controls:visible")
+    .getByRole("button", { name: "Unfold block", exact: true });
+  await expect.poll(() => sign(unfold)).toBe('"▸"');
+});

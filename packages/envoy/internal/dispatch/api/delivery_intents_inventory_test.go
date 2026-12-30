@@ -322,7 +322,7 @@ func mentionIntent(comment, target string, attempt int, eventType, owner string)
 	return wantIntent{
 		postKind: model.IntentPostComment, postID: comment, target: target, attempt: attempt,
 		addressee: addresseeOf(target), reason: model.IntentReasonMention,
-		dedupeID:  model.CommentMentionIdempotencyKey(comment, target, "steer"),
+		dedupeID:  model.CommentMentionIdempotencyKey(comment, target, "steer", attempt),
 		eventType: eventType, eventPost: comment, eventOwner: owner,
 	}
 }

@@ -1,6 +1,8 @@
 package api
 
 import (
+	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -12,6 +14,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/going/question"
+	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
@@ -314,12 +318,19 @@ func (s *server) stopMyGoingRun(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) streamGoingRunEvents(w http.ResponseWriter, r *http.Request) {
+	s.whileCallerResolves(func(check *http.Request) error {
+		return s.callerStillResolves(check.WithContext(context.WithValue(check.Context(), resolvedCallerKey{}, nil)))
+	}, nil, s.followGoingRunEvents)(w, r)
+}
+
+func (s *server) followGoingRunEvents(w http.ResponseWriter, r *http.Request) {
 	id, caller, ok := s.callGoingRun(w, r)
 	if !ok {
 		return
 	}
 	login := model.CanonicalLogin(caller.ID)
-	if _, err := goingrun.Read(r.Context(), s.deps.Store.Pool, id, login); err != nil {
+	run, err := goingrun.Read(r.Context(), s.deps.Store.Pool, id, login)
+	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			writeGoingRunNotFound(w, r)
 		} else {
@@ -348,6 +359,7 @@ func (s *server) streamGoingRunEvents(w http.ResponseWriter, r *http.Request) {
 	defer idle.Stop()
 	check := time.NewTicker(goingRunStreamCheck)
 	defer check.Stop()
+	told := false
 	pass := func() bool {
 		woken, done := s.goingRunEvents.wait(id)
 		defer done()
@@ -355,17 +367,31 @@ func (s *server) streamGoingRunEvents(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return false
 		}
-		for _, frame := range frames {
-			if _, err := fmt.Fprintf(w, "id: %d\nevent: %s\ndata: %s\n\n", frame.Sequence, frame.Name, frame.Data); err != nil {
-				return false
-			}
-			after = frame.Sequence
-		}
 		if len(frames) > 0 {
-			if err := stream.Flush(); err != nil {
+			readable, lost, err := s.readableGoingFrames(r, caller, run, frames)
+			if err != nil {
 				return false
 			}
-			idle.Reset(goingRunStreamIdle)
+			tell := lost && !told
+			if tell {
+				if _, err := fmt.Fprintf(w, "event: %s\ndata: {\"blocks\":true}\n\nevent: %s\ndata: {\"text\":%q}\n\n",
+					question.FrameReplace, goingReplyFrame, goingWordsHidden); err != nil {
+					return false
+				}
+				told = true
+			}
+			for _, frame := range readable {
+				if _, err := fmt.Fprintf(w, "id: %d\nevent: %s\ndata: %s\n\n", frame.Sequence, frame.Name, frame.Data); err != nil {
+					return false
+				}
+			}
+			after = frames[len(frames)-1].Sequence
+			if tell || len(readable) > 0 {
+				if err := stream.Flush(); err != nil {
+					return false
+				}
+				idle.Reset(goingRunStreamIdle)
+			}
 		}
 		if len(frames) == goingrun.FrameBatch {
 			return true
@@ -389,4 +415,94 @@ func (s *server) streamGoingRunEvents(w http.ResponseWriter, r *http.Request) {
 	}
 	for pass() {
 	}
+}
+
+func (s *server) readableGoingFrames(r *http.Request, admitted model.Actor, run goingrun.Run, frames []goingrun.Frame) ([]goingrun.Frame, bool, error) {
+	caller, err := s.goingStreamCaller(r, admitted)
+	if err != nil {
+		return nil, false, err
+	}
+	sights, err := s.listedRunSights(r.Context(), caller, []string{run.ID})
+	if err != nil {
+		return nil, false, err
+	}
+	sight := sights[run.ID]
+	reader, err := s.goingPlanReader(r.Context(), s.deps.Store.Pool, caller)
+	if err != nil {
+		return nil, false, err
+	}
+	texts := make([]string, len(frames))
+	for at, frame := range frames {
+		if sight.listed && frame.WordsThroughout() {
+			continue
+		}
+		if texts[at], err = goingFrameWords(frame.Data); err != nil {
+			return nil, false, err
+		}
+	}
+	hides, err := reader.namesHidden(r.Context(), run.Words, texts)
+	if err != nil {
+		return nil, false, err
+	}
+	readable := make([]goingrun.Frame, 0, len(frames))
+	for at, frame := range frames {
+		if !goingrun.KnownFrame(frame.Name) {
+			continue
+		}
+		if hides[at] || sight.hidden && frame.WordsThroughout() {
+			left, some, err := frame.Withheld()
+			if err != nil {
+				return nil, false, err
+			}
+			if !some {
+				continue
+			}
+			frame = left
+		}
+		readable = append(readable, frame)
+	}
+	return readable, sight.hidden, nil
+}
+
+func (s *server) goingStreamCaller(r *http.Request, admitted model.Actor) (model.Actor, error) {
+	if _, presented := ciphertoken.Presented(r); presented {
+		return admitted, s.brokerTokenCheck(r)
+	}
+	current, _, err := s.optionalActor(r.WithContext(context.WithValue(r.Context(), resolvedCallerKey{}, nil)))
+	if err != nil {
+		return model.Actor{}, err
+	}
+	if !current.Credential.Holds(model.ScopePerson) {
+		return model.Actor{}, errNoPagePerson
+	}
+	admitted.Credential = current.Credential
+	return admitted, nil
+}
+
+func goingFrameWords(data []byte) (string, error) {
+	var held any
+	if err := json.Unmarshal(data, &held); err != nil {
+		return "", err
+	}
+	var words []string
+	var read func(any)
+	read = func(value any) {
+		switch value := value.(type) {
+		case string:
+			words = append(words, value)
+		case []any:
+			for _, one := range value {
+				read(one)
+			}
+		case map[string]any:
+			for name, one := range value {
+				if name != "text" {
+					words = append(words, name)
+				}
+				read(one)
+			}
+		}
+	}
+	read(held)
+	return strings.Join(words, "\n"), nil
 }

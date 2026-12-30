@@ -27,8 +27,8 @@ const (
 	changeRetryPause   = 500 * time.Millisecond
 	changeClaimPause   = time.Second
 	changeEndTime      = 10 * time.Second
-	changeEarlierTurns = 8
 	changeRowTime      = time.Minute
+	changeReaderPause  = 2 * time.Second
 	changeLongestPause = 5 * time.Second
 
 	changeOnlyReply    = "I can only make changes for now. Say what to change."
@@ -58,7 +58,7 @@ func (s *server) runChangePlanner(ctx context.Context) {
 
 func (s *server) changePlanner(ctx context.Context) *AgentListener {
 	a := &AgentListener{s: s, ctx: ctx, cancel: func() {}, slots: make(chan struct{}, goingCallSlots),
-		decisionTime: changeDecisionTime, rowTime: changeRowTime}
+		decisionTime: changeDecisionTime, rowTime: changeRowTime, stepsOnly: true}
 	a.leaseSlots.Store(changeRunSlots)
 	return a
 }
@@ -119,22 +119,33 @@ type changeWork struct {
 	step    int
 	tokens  int
 	lastTry bool
+	sources goingSourceList
 }
 
 func (a *AgentListener) workChange(process context.Context, instance string, run agentwire.ClaimedRun) {
 	started := time.Now()
-	ctx, cancel := context.WithTimeout(process, changeRunTime)
+	bounded, cancel := context.WithTimeout(process, changeRunTime)
+	ctx, stop := context.WithCancelCause(bounded)
 	var holding sync.WaitGroup
 	defer holding.Wait()
 	defer cancel()
+	defer stop(nil)
 	holding.Go(func() { a.holdChange(ctx, cancel, instance, run) })
 	w := &changeWork{a: a, run: run}
+	if len(run.Rows) == 0 {
+		holding.Go(func() { w.watchReader(ctx, stop) })
+	}
 	for _, saved := range run.History {
 		w.step = max(w.step, saved.Step)
 	}
 	state, err := w.do(ctx)
-	if process.Err() != nil || errors.Is(ctx.Err(), context.Canceled) || errors.Is(err, errChangeWaits) {
+	var ended *agentwire.Error
+	lost := errors.As(context.Cause(ctx), &ended)
+	if process.Err() != nil || !lost && errors.Is(ctx.Err(), context.Canceled) || errors.Is(err, errChangeWaits) {
 		return
+	}
+	if lost && err != nil {
+		err = ended
 	}
 	if errors.Is(err, errRowsUnwritten) {
 		a.s.log().Warn("dispatch: approved command-bar changes wait to be written", "run", run.ID, "error", err)
@@ -182,6 +193,35 @@ func (a *AgentListener) holdChange(ctx context.Context, cancel context.CancelFun
 	}
 }
 
+func (w *changeWork) watchReader(ctx context.Context, stop context.CancelCauseFunc) {
+	defer w.a.s.surviveChange("check what the person of a command-bar run may see", w.run.ID, func() {})
+	for pauseFor(ctx, changeReaderPause) == nil {
+		if refusal := w.readerLost(ctx); refusal != nil {
+			stop(refusal)
+			return
+		}
+	}
+}
+
+func (w *changeWork) readerLost(ctx context.Context) *agentwire.Error {
+	caller, refusal := w.a.authorizeCall(ctx, agentwire.CallRequest{Run: w.run.ID, LeaseToken: w.run.LeaseToken})
+	switch {
+	case refusal != nil && refusal.Code == agentwire.CodeGrantEnded:
+		return refusal
+	case refusal != nil:
+		return nil
+	}
+	hidden, err := w.a.s.hiddenSources(ctx, goingVisibilityActor(caller.actor), w.sources.all())
+	if err != nil && ctx.Err() == nil {
+		w.a.s.log().Warn("dispatch: read what the person of a command-bar run may see", "run", w.run.ID, "error", err)
+	}
+	if len(hidden) == 0 {
+		return nil
+	}
+	ended := goingGrantEnded{Reason: goingGrantSourceLost}
+	return &agentwire.Error{Code: agentwire.CodeGrantEnded, Message: ended.Error(), Reason: ended.Reason}
+}
+
 func (w *changeWork) request(kind string) agentwire.CallRequest {
 	return agentwire.CallRequest{Run: w.run.ID, LeaseToken: w.run.LeaseToken, Step: w.step + 1, Call: 1, Kind: kind}
 }
@@ -219,11 +259,19 @@ func (w *changeWork) do(ctx context.Context) (state string, err error) {
 	case plan != nil:
 		return agentwire.StateDone, nil
 	}
-	if replied, err := goingrun.Replied(ctx, pool, w.run.ID); err != nil || replied {
+	if replied, err := w.repliedWith(ctx, false); err != nil || replied {
 		return agentwire.StateDone, err
 	}
-	if w.run.Line == agentwire.LineAsk || w.run.Line == agentwire.LineFile {
+	if w.run.Line == agentwire.LineAsk {
+		return w.answerQuestion(ctx, lease.Login)
+	}
+	if w.run.Line == agentwire.LineFile {
 		return agentwire.StateDone, w.reply(ctx, changeOnlyReply)
+	}
+	if w.run.Line == agentwire.LineDo {
+		if err := w.answerFirst(ctx, lease.Login); err != nil {
+			return "", err
+		}
 	}
 	return w.propose(ctx, lease.Login)
 }
@@ -291,12 +339,11 @@ func passingRefusal(refusal *agentwire.Error) bool {
 }
 
 func (w *changeWork) propose(ctx context.Context, login string) (string, error) {
-	pool := w.a.s.deps.Store.Pool
-	page, err := goingrun.ReadContext(ctx, pool, w.run.ID, login)
+	page, err := goingrun.ReadContext(ctx, w.a.s.deps.Store.Pool, w.run.ID, login)
 	if err != nil {
 		return "", err
 	}
-	turns, err := goingrun.EarlierTurns(ctx, pool, w.run.ID, login, changeEarlierTurns)
+	turns, err := w.earlierTurns(ctx, login)
 	if err != nil {
 		return "", err
 	}
@@ -313,6 +360,9 @@ func (w *changeWork) propose(ctx context.Context, login string) (string, error) 
 	}
 	if outcome.Proposal == nil {
 		return agentwire.StateDone, w.reply(ctx, outcome.Question)
+	}
+	if err := w.saveSources(ctx); err != nil {
+		return "", err
 	}
 	request := w.request(agentwire.KindPlan)
 	request.Proposal = outcome.Proposal
@@ -340,34 +390,49 @@ func (w *changeWork) reply(ctx context.Context, words string) error {
 	return w.show(ctx, "Replied", goingReplyFrame, map[string]string{"text": words})
 }
 
+const (
+	goingModelCallTime      = "MODEL_CALL_TIME"
+	goingModelRefused       = "MODEL_REFUSED"
+	goingModelContentFilter = "MODEL_CONTENT_FILTER"
+	goingModelFailed        = "MODEL_FAILED"
+	goingAgentKilled        = "AGENT_KILLED"
+)
+
 func changeEnding(err error) (state, reason string) {
 	var refusal *agentwire.Error
 	var fault changeplan.ModelFault
 	switch {
 	case errors.Is(err, context.DeadlineExceeded):
-		return agentwire.StateFailed, "MODEL_CALL_TIME: the change was not planned in time"
+		return agentwire.StateFailed, goingModelCallTime
 	case errors.As(err, &fault):
-		return agentwire.StateFailed, changeFaultCode(fault.Fault) + ": " + string(fault.Fault)
+		return agentwire.StateFailed, changeFaultCode(fault.Fault)
 	case !errors.As(err, &refusal):
 		return agentwire.StateFailed, agentwire.CodeCallFailed
-	case refusal.Code == agentwire.CodeGrantEnded && refusal.Reason != "":
+	case refusal.Code == agentwire.CodeGrantEnded && refusal.Reason != "" && goingEndKnown(refusal.Reason):
 		return agentwire.StateStopped, refusal.Reason
 	case refusal.Code == agentwire.CodeCallBudget, refusal.Code == agentwire.CodeTimeBudget:
 		return agentwire.StateStopped, refusal.Code
 	case refusal.Code == agentwire.CodeCallPanicked:
-		return agentwire.StateFailed, "AGENT_KILLED: planning the change panicked"
+		return agentwire.StateFailed, goingAgentKilled
+	case refusal.Code != "" && goingEndKnown(refusal.Code):
+		return agentwire.StateFailed, refusal.Code
 	}
-	return agentwire.StateFailed, refusal.Code
+	return agentwire.StateFailed, agentwire.CodeCallFailed
+}
+
+func goingEndKnown(code string) bool {
+	_, known := goingEndReason(code)
+	return known
 }
 
 func changeFaultCode(fault agentloop.Fault) string {
 	switch fault {
 	case agentloop.FaultTime:
-		return "MODEL_CALL_TIME"
+		return goingModelCallTime
 	case agentloop.FaultRefusal:
-		return "MODEL_REFUSED"
+		return goingModelRefused
 	case agentloop.FaultContentFilter:
-		return "MODEL_CONTENT_FILTER"
+		return goingModelContentFilter
 	}
-	return "MODEL_FAILED"
+	return goingModelFailed
 }

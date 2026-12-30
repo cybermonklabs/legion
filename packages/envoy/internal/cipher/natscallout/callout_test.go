@@ -32,6 +32,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natscred"
+	"github.com/sjawhar/envoy/natslevel"
 )
 
 func startService(t *testing.T, url string, keys testnats.CalloutKeys, deps Deps, decide DecideFunc) *Service {
@@ -492,7 +493,7 @@ func TestOneStoppedReplicaDelaysNoConnection(t *testing.T) {
 		require.NoError(t, err)
 		defer hung.Close()
 		received := make(chan struct{})
-		_, err = hung.QueueSubscribe(authSubject, queueGroup, func(*nats.Msg) { close(received) })
+		_, err = hung.QueueSubscribe(authSubject, natslevel.Queue(0), func(*nats.Msg) { close(received) })
 		require.NoError(t, err)
 		require.NoError(t, hung.FlushWithContext(testnats.Context(t)))
 
@@ -554,7 +555,7 @@ func TestEveryAdmittedUserExpiresWithin900Seconds(t *testing.T) {
 	const late = time.Minute
 	keys := testnats.NewCalloutKeys(t)
 	wire := newAuthWire(t, keys)
-	url := testnats.StartWithCallout(t, keys, wire.static)
+	url := startPatientCallout(t, keys, wire.static)
 	wire.listen(t, url)
 
 	issued := time.Now().Truncate(time.Second)
@@ -586,6 +587,7 @@ func TestEveryAdmittedUserExpiresWithin900Seconds(t *testing.T) {
 		{"webhook-listener", natscred.ServiceUser, long(webhookListenerAccount), capped},
 		{"edge-listener", natscred.ServiceUser, long(edgeAccount), capped},
 		{"daemon", natscred.ServiceUser, long(daemonAccount), capped},
+		{"broker-wake", natscred.ServiceUser, long("system:serviceaccount:example-ns:broker-wake"), capped},
 		{"measure", natscred.ServiceUser, platformToken{account: measureAccount, google: true, issued: issued, expiry: issued.Add(longest)}, capped},
 		{"jsread", natscred.ServiceUser, long(jsreadAccount), capped},
 		{"stepdown", natscred.StepDownUser, long(stepdownAccount), capped},
@@ -604,6 +606,9 @@ func TestEveryAdmittedUserExpiresWithin900Seconds(t *testing.T) {
 	clock := clocktest.New(issued)
 	settings := serviceSettings(t, url, keys)
 	settings.Services = append(slices.Clone(holdServices), edge...)
+	broker, err := config.ParseNATSServices("broker-wake/-/*=system:serviceaccount:example-ns:broker-wake", boot.Settings{})
+	require.NoError(t, err)
+	settings.Services = append(settings.Services, broker...)
 	introspect := introspector(hour, job, short, deadline)
 	startServiceWith(t, settings, Deps{Introspect: introspect, ServiceToken: serviceTokens(tokens), Now: clock.Now}, func(ctx context.Context, deps Deps, services []config.NATSService, req Request) (Decision, error) {
 		decision, err := Decide(ctx, deps, services, req)

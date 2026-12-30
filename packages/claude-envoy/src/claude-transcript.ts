@@ -46,9 +46,15 @@ const REAL_TIME: TranscriptClock = {
   sleep: (ms) => delay(ms),
 }
 
+export interface ClaudeChildRecord {
+  readonly agentId: string
+  readonly path: string
+}
+
 interface TranscriptOptions {
   readonly configDir: string
   readonly sessionId: string
+  readonly child?: ClaudeChildRecord
   readonly appendMessages: ClaudeAgentStream["appendMessages"]
   readonly canShowNativeAppend: ClaudeAgentStream["canShowNativeAppend"]
   readonly tagFor?: (uuid: string) => string | undefined
@@ -412,6 +418,7 @@ function nativeAppend(
   type: AppendType,
   uuid: string,
   time: number | undefined,
+  child: boolean,
 ): { readonly event: AppendEvent; readonly requiresVisibility: boolean } | undefined {
   if (data["isCompactSummary"] === true) return undefined
   const isMeta = data["isMeta"] === true
@@ -468,7 +475,7 @@ function nativeAppend(
       origin:
         isObject(data["origin"]) && typeof data["origin"]["kind"] === "string"
           ? (data["origin"] as unknown as AppendEvent["origin"])
-          : { kind: "unclassified" },
+          : { kind: child ? "engine" : "unclassified" },
       ...(submitted && { submitted }),
       uuid,
     },
@@ -513,7 +520,7 @@ function describeNativeRow(
   options: TranscriptOptions,
   tagOf: (uuid: string) => string | undefined,
 ): readonly [string, NativeRow] | undefined {
-  const timeline = claudeTimelineRow(data, options.sessionId)
+  const timeline = claudeTimelineRow(data, options.sessionId, options.child?.agentId)
   if (timeline === undefined) return undefined
   const { compaction, event: projected, takesPlace, time, type, uuid } = timeline
   const { parentUuid, logicalParentUuid } = data
@@ -535,7 +542,7 @@ function describeNativeRow(
     const assistant = describeAssistant(data)
     return [uuid, assistant === undefined ? row : { ...row, assistant }]
   }
-  const input = nativeAppend(data, type, uuid, time)
+  const input = nativeAppend(data, type, uuid, time, options.child !== undefined)
   if (input === undefined) return [uuid, row]
   const { event, requiresVisibility } = input
   const append: IndexedAppend = { door: event.door, requiresVisibility, type }
@@ -590,7 +597,8 @@ function describeNativeRow(
   ]
 }
 
-function activeRows(native: JsonlIndex<NativeRow>): NativeRow[] {
+function activeRows(native: JsonlIndex<NativeRow>, inFileOrder = false): NativeRow[] {
+  if (inFileOrder) return [...native.rows.values()]
   const chain: NativeRow[] = []
   const visited = new Set<string>()
   const seenResults = new Set<string>()
@@ -603,6 +611,7 @@ function activeRows(native: JsonlIndex<NativeRow>): NativeRow[] {
     for (const result of row.append?.results ?? []) seenResults.add(result.toolCallId)
     leaf = row.parent
   }
+
   const lastBatchResult = new Map<string, number>()
   for (const row of chain) {
     const source = row.append?.sourceToolAssistantUuid
@@ -682,7 +691,7 @@ function transcriptMessages(
   tagOf: (uuid: string) => string | undefined,
   options: TranscriptOptions,
 ): NativeMessage[] {
-  const chain = activeRows(native)
+  const chain = activeRows(native, options.child !== undefined)
   const summaries = new Map<string, NativeRow>()
   for (const row of chain) if (row.summaryFor !== undefined) summaries.set(row.summaryFor, row)
   const groups = new Map<string, ResponseGroup>()
@@ -751,9 +760,11 @@ function transcriptMessages(
     const delivered = claimed && tagOf(row.uuid) !== undefined
     const cardOrigin = claimed && !delivered ? append?.cardOrigin : undefined
     if (row.eventOrigin !== undefined && !delivered) {
+      const shown = identityOf(row.uuid)?.visible
       if (
         append !== undefined &&
-        !options.canShowNativeAppend(row.uuid, append.door, identityOf(row.uuid)?.visible)
+        ((options.child !== undefined && append.requiresVisibility && shown !== true) ||
+          !options.canShowNativeAppend(row.uuid, append.door, shown))
       ) {
         continue
       }
@@ -913,7 +924,12 @@ function indexedBodies(
           ...(content === undefined ? {} : { content }),
         }
       }
-      const event = readClaudeTranscriptEvent(await readRow(file, row), message.id, timestamp)
+      const event = readClaudeTranscriptEvent(
+        await readRow(file, row),
+        message.id,
+        timestamp,
+        options.child !== undefined,
+      )
       if (event === undefined) throw new Error("an indexed event no longer produces a message")
       return event
     }
@@ -921,7 +937,7 @@ function indexedBodies(
     if (append === undefined) throw new Error("an indexed append has no body")
     if (lastAppend?.row !== row) {
       const data = await readRow(file, row)
-      const input = nativeAppend(data, append.type, row.uuid, row.time)
+      const input = nativeAppend(data, append.type, row.uuid, row.time, options.child !== undefined)
       if (data["uuid"] !== row.uuid || input === undefined) {
         throw new Error("an indexed append could not be read")
       }
@@ -1024,10 +1040,10 @@ export async function pruneClaudeTranscriptAnnotations(configDir: string): Promi
 }
 
 export function createClaudeTranscript(options: TranscriptOptions): ClaudeTranscript {
-  const { clock = REAL_TIME, configDir, sessionId } = options
+  const { child, clock = REAL_TIME, configDir, sessionId } = options
   const projects = join(configDir, "projects")
   const index = join(projects, `.${sessionId}${ANNOTATION_SUFFIX}`)
-  void pruneClaudeTranscriptAnnotations(configDir).catch(() => {})
+  if (child === undefined) void pruneClaudeTranscriptAnnotations(configDir).catch(() => {})
   let pending = new Map<string, ClaudeRowIdentity>()
   let writing: ReadonlyMap<string, ClaudeRowIdentity> | undefined
   let reading: Promise<ClaudeTranscriptRead | undefined> | undefined
@@ -1046,9 +1062,21 @@ export function createClaudeTranscript(options: TranscriptOptions): ClaudeTransc
 
   async function locateTranscript(): Promise<string | undefined> {
     if (path !== undefined) return path
-    const found = await findClaudeTranscript(configDir, sessionId, true)
+    const found =
+      child === undefined ? await findClaudeTranscript(configDir, sessionId, true) : await childAt()
     path ??= found
     return path
+  }
+
+  async function childAt(): Promise<string | undefined> {
+    if (child === undefined) return undefined
+    const found = await stat(child.path).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === "ENOENT") return undefined
+      throw error
+    })
+    if (found === undefined) return undefined
+    if (!found.isFile()) throw new Error("the subagent's transcript is not a regular file")
+    return child.path
   }
 
   const flush = async (): Promise<void> => {
@@ -1102,6 +1130,7 @@ export function createClaudeTranscript(options: TranscriptOptions): ClaudeTransc
   }
 
   async function refreshIdentities(wait: ChangeWait): Promise<void> {
+    if (child !== undefined) return
     const inFlight = writing
     try {
       identities = await refreshIndexAcrossAppends(
@@ -1216,7 +1245,7 @@ export function createClaudeTranscript(options: TranscriptOptions): ClaudeTransc
 
   return {
     noteRow(identity) {
-      if (!isNativeClaudeSessionId(sessionId)) return
+      if (child !== undefined || !isNativeClaudeSessionId(sessionId)) return
       pending.set(identity.uuid, identity)
       if (writing === undefined) void flush()
     },

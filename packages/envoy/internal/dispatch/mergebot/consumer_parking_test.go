@@ -54,7 +54,7 @@ func TestRunnerConsumerSharesThePoisonBoundAcrossReaders(t *testing.T) {
 			t.Parallel()
 			r := newRunnerConsumerRig(t)
 			reader := func() *mergebot.RunnerConsumer {
-				c, err := mergebot.NewRunnerConsumer(r.js, mergebotstore.New(r.pool), mergebot.RunnerConsumerSettings{
+				c, err := mergebot.NewRunnerConsumer(r.conn, r.js, mergebotstore.New(r.pool), mergebot.RunnerConsumerSettings{
 					ProjectToken: "infra", Repositories: []string{"acme/widgets"}, AckWait: 2 * time.Minute,
 				})
 				if err != nil {
@@ -69,7 +69,6 @@ func TestRunnerConsumerSharesThePoisonBoundAcrossReaders(t *testing.T) {
 				if err := c.Bind(t.Context()); err != nil {
 					t.Fatal(err)
 				}
-				t.Cleanup(func() { _ = c.Close() })
 				return c
 			}
 			all := make([]*mergebot.RunnerConsumer, readers)
@@ -103,7 +102,7 @@ func TestRunnerConsumerSharesThePoisonBoundAcrossReaders(t *testing.T) {
 func TestRunnerConsumerParksNothingForAHandlerConnectionLoss(t *testing.T) {
 	t.Parallel()
 	r := newRunnerConsumerRig(t)
-	c, err := mergebot.NewRunnerConsumer(r.js, mergebotstore.New(r.pool), mergebot.RunnerConsumerSettings{
+	c, err := mergebot.NewRunnerConsumer(r.conn, r.js, mergebotstore.New(r.pool), mergebot.RunnerConsumerSettings{
 		ProjectToken: "infra", Repositories: []string{"acme/widgets"}, AckWait: 2 * time.Minute,
 	})
 	if err != nil {
@@ -153,7 +152,7 @@ func TestRunnerConsumerParksAPoisonedEventAndReplaysIt(t *testing.T) {
 	r := newRunnerConsumerRig(t)
 	registry := metrics.New()
 	const counter = "envoy_dispatch_merge_bot_runner_events_parked_total"
-	c, err := mergebot.NewRunnerConsumer(r.js, mergebotstore.New(r.pool), mergebot.RunnerConsumerSettings{
+	c, err := mergebot.NewRunnerConsumer(r.conn, r.js, mergebotstore.New(r.pool), mergebot.RunnerConsumerSettings{
 		ProjectToken: "infra", Repositories: []string{"acme/widgets"}, AckWait: 2 * time.Minute,
 		Parked: registry.NewCounter(counter, "Runner events parked after their last failed apply"),
 	})
@@ -250,7 +249,7 @@ func TestRunnerConsumerParksNothingForADatabaseOutage(t *testing.T) {
 	t.Parallel()
 	r := newRunnerConsumerRig(t)
 	database, link := cuttableDatabase(t, r.pool)
-	c, err := mergebot.NewRunnerConsumer(r.js, mergebotstore.New(database.Pool), mergebot.RunnerConsumerSettings{
+	c, err := mergebot.NewRunnerConsumer(r.conn, r.js, mergebotstore.New(database.Pool), mergebot.RunnerConsumerSettings{
 		ProjectToken: "infra", Repositories: []string{"acme/widgets"}, AckWait: 2 * time.Minute,
 	})
 	if err != nil {

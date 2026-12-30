@@ -63,7 +63,7 @@ func (s *server) gateDaemonWriter(route apiRoute, next http.HandlerFunc) http.Ha
 		if !ok {
 			return
 		}
-		actor, err := recordedActor(r, caller, human, supplied)
+		actor, err := s.recordedActor(r, caller, human, supplied)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
@@ -98,7 +98,7 @@ func (s *server) gatePathSession(route apiRoute, next http.HandlerFunc) http.Han
 		acting := caller
 		var err error
 		if !credentialProvesSession(caller) {
-			acting, err = bearerSessionActor(r, caller, supplied)
+			acting, err = s.bearerSessionActor(r, caller, supplied)
 		}
 		if err == nil && acting.ID != strings.TrimSpace(r.PathValue(sessionPath)) {
 			s.refuseCaller(w, r, rule)
@@ -140,7 +140,7 @@ func (s *server) gateSubscriptionRemover(route apiRoute, next http.HandlerFunc) 
 			return
 		}
 		proven := credentialProvesSession(caller)
-		session, err := bearerSessionActor(r, caller, supplied)
+		session, err := s.bearerSessionActor(r, caller, supplied)
 		if proven && err == nil && session.ID == r.PathValue(sessionPath) {
 			next(w, r)
 			return
@@ -188,7 +188,7 @@ func (s *server) gateNamedSession(route apiRoute, next http.HandlerFunc) http.Ha
 			if !ok {
 				return
 			}
-			acting, err = bearerSessionActor(r, caller, supplied)
+			acting, err = s.bearerSessionActor(r, caller, supplied)
 		}
 		if err == nil && acting.ID != addressed {
 			s.refuseCaller(w, r, rule)
@@ -340,28 +340,37 @@ func echoSupersessionRefusalKey(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// executesOutsideTask reports whether a caller that is not the path issue's own daemon is
-// the proven daemon of the project that executes the task work the request names. A team of
-// another project takes a task by naming a team issue of its own project, then confirms,
-// retires and releases the attempt recorded with its project. The router admits that daemon
-// on those routes alone; the native handler still decides the team's authority in its own
-// transaction. Every other caller, including a proven session that is no daemon, stays
-// refused before anything is read.
+// OutsideTeam is where a request names the team of another project that it acts for. A route that
+// states one admits that project's proven daemon beside the daemon of the path's issue: a team of
+// another project takes a task by naming a team issue of its own project, then confirms, retires
+// and releases the attempt recorded with its project. The native handler still decides the team's
+// authority in its own transaction.
+type OutsideTeam int
+
+const (
+	OutsideTeamNone OutsideTeam = iota
+	OutsideTeamOfTake
+	OutsideTeamOfRun
+	OutsideTeamWithAttempt
+)
+
+// executesOutsideTask reports whether a caller that is not the path issue's own daemon is the proven
+// daemon of the project that executes the task work the request names (OutsideTeam). Every other
+// caller, including a proven session that is no daemon, stays refused before anything is read.
 func (s *server) executesOutsideTask(r *http.Request, route apiRoute, writer issueWriter) (bool, error) {
 	ctx, issue, project := r.Context(), r.PathValue("key"), writer.callerProject
 	if project == "" || !writer.provesProjectDaemon(project) || hidesIssue(ctx, issue) {
 		return false, nil
 	}
-	switch kind := route.Caller.Kind; {
-	case kind == callerReportDaemon && route.Resource == "take":
+	switch route.OutsideTeam {
+	case OutsideTeamOfTake:
 		decoded, read := decodedV2(r)
 		if !read || !decoded.bodyRead {
 			return false, nil
 		}
 		take, ok := decoded.body.(report.TaskTake)
 		return ok && take.TeamIssue != "" && take.TeamIssue != issue && legionProjectOf(take.TeamIssue) == project, nil
-	case kind == callerReportDaemon && route.Resource == "launches" &&
-		(route.Method == http.MethodPut || route.Method == http.MethodDelete):
+	case OutsideTeamOfRun:
 		target, err := runReportTargetOf(r)
 		if err != nil {
 			return false, nil
@@ -372,7 +381,7 @@ func (s *server) executesOutsideTask(r *http.Request, route apiRoute, writer iss
 		}
 		executing, _, err := taskRunAuthority(ctx, pool, target.issue, target.run)
 		return err == nil && executing == project, err
-	case kind == callerTaskRelease:
+	case OutsideTeamWithAttempt:
 		pool, err := s.readyPool()
 		if err != nil {
 			return false, err
@@ -426,7 +435,7 @@ func (s *server) gateUploadActor(route apiRoute, next http.HandlerFunc) http.Han
 				}
 				supplied = upload.input.supplied
 			}
-			_, err := bearerSessionActor(r, caller, supplied)
+			_, err := s.bearerSessionActor(r, caller, supplied)
 			return true, err
 		})
 		defer prepared.close()

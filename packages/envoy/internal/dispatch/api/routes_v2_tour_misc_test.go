@@ -214,6 +214,12 @@ func miscTourSteps() []tourStep {
 			Setup: asAlice(url.Values{"limit": {"2"}, "offset": {"1"}}),
 		},
 		{
+			Method: http.MethodPost, Pattern: "/going-lines", Status: http.StatusOK,
+			Setup: func(*testing.T, *routeTour) tourRequest {
+				return tourRequest{Body: map[string]any{"words": "Which way does the tour go?"}, As: alice}
+			},
+		},
+		{
 			Method: http.MethodPost, Pattern: "/going-requests", Status: http.StatusCreated,
 			Setup: func(*testing.T, *routeTour) tourRequest {
 				return tourRequest{Body: map[string]any{"words": "Which way does the tour go?"}, As: alice}
@@ -232,6 +238,20 @@ func miscTourSteps() []tourStep {
 				return tourRequest{Path: map[string]string{"id": tour.goingRequest(t)}, Body: map[string]string{"reason": "stopped"}, As: alice}
 			},
 			Missing: []tourMissing{{Param: "id", Value: uuid.NewString(), Code: apicode.GoingRequestNotFound}},
+		},
+		{
+			Method: http.MethodGet, Pattern: "/going-conversations", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				tour.goingRun(t)
+				return tourRequest{As: tourBearer(tour.personToken)}
+			},
+		},
+		{
+			Method: http.MethodGet, Pattern: "/going-conversations/{id}", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				return tourRequest{Path: map[string]string{"id": tour.goingRun(t)}, As: tourBearer(tour.personToken)}
+			},
+			Missing: []tourMissing{{Param: "id", Value: uuid.NewString(), Code: apicode.GoingRunNotFound}},
 		},
 		{
 			Method: http.MethodPost, Pattern: "/going-runs", Status: http.StatusCreated,

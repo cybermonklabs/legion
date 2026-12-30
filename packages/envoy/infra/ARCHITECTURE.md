@@ -15,6 +15,7 @@ The Go module `github.com/sjawhar/envoy/infra` deploys [Envoy and Dispatch](../A
   Packages reached by `go list -deps ./cmd/...` are release inputs, so `core` keeps small listener rules local to avoid making the rest of the listener's implementation a release dependency.
   `core` imports Envoy's `natslayout` and its verifier so the layout ships at the infrastructure version that applies it.
   The verifier brings in NATS server subject validation for the plugin and command.
+  `core` takes the names of the login levels from Envoy's `natslevel`.
 
 ## Component contracts
 
@@ -48,6 +49,10 @@ The Go module `github.com/sjawhar/envoy/infra` deploys [Envoy and Dispatch](../A
 - The GCP hub assembly refuses static users whose rules admit a protected subject, a stream barrier or a flow-control subject.
   `core`'s generic authorization validation leaves that check to the hub, and the ECS NATS service renders the rules in its deployment.
   A custom static grant passes the hub check when its denies cover what its allow admits.
+
+- One function reads a hub's `auth.conf` that the caller did not render itself, for the deny digest, the barrier reads and the login level alike.
+  It takes only a text that `natslayout.PrepareConf` takes, with only the keys that the render writes, because nats-server has other names for some keys and keeps one of two equal ones.
+  A file of another form is refused, so no reader takes a rule for absent that nats-server enforces.
 
 - The deny digest has one input, the static users' names and nonempty deny sets read from the hub's `auth.conf` with the NATS server parser.
   The held marker and layout step have their own pod-template annotations and do not change that digest by themselves.

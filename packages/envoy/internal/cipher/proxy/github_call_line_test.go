@@ -429,17 +429,20 @@ func TestAGitTransport429NamesItsOwnClass(t *testing.T) {
 		}
 		return false
 	})
-	for i, want := range []int{http.StatusTooManyRequests, http.StatusOK} {
+	for index, want := range []int{http.StatusTooManyRequests, http.StatusOK} {
 		answer, body := r.get(r.client(workerPlaceholder), "https://"+gitHost+"/zed/widget.git/info/refs", "Authorization", gitBasic(workerPlaceholder))
 		if answer.StatusCode != want {
-			t.Fatalf("call %d answered %d %q; want %d", i+1, answer.StatusCode, body, want)
+			t.Fatalf("call %d answered %d %q; want %d", index+1, answer.StatusCode, body, want)
 		}
-	}
-	lines := r.logs.callsAtLeast(t, 2)
-	if got := lines[0].fields["class"]; lines[0].fields["upstream_status"] != int64(http.StatusTooManyRequests) || got != "git_transport" {
-		t.Errorf("the refused git call's line names upstream_status %#v and class %#v; want 429 and git_transport (line %v)", lines[0].fields["upstream_status"], got, lines[0].fields)
-	}
-	if got, named := lines[1].fields["class"]; named {
-		t.Errorf("the answered git call's line names class %#v; want none (line %v)", got, lines[1].fields)
+		fields := r.logs.callsAtLeast(t, index+1)[index].fields
+		if got := fields["upstream_status"]; got != int64(want) {
+			t.Errorf("call %d logged upstream_status %#v; want %d (line %v)", index+1, got, want, fields)
+		}
+		if want == http.StatusTooManyRequests && fields["class"] != "git_transport" {
+			t.Errorf("the refused git call's line names class %#v; want git_transport (line %v)", fields["class"], fields)
+		}
+		if got, named := fields["class"]; want == http.StatusOK && named {
+			t.Errorf("the answered git call's line names class %#v; want none (line %v)", got, fields)
+		}
 	}
 }

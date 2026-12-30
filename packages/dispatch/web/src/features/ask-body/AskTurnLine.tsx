@@ -65,7 +65,7 @@ export function AskTurnLine({
         >
           {turnLabel === null ? null : (
             <span
-              className={`${tooltips ? (turnHolder === "you" ? "shrink-0" : "min-w-0 truncate") : "min-w-0 [overflow-wrap:anywhere]"} font-semibold ${tooltips ? textSecondaryOnSurface : ON_PAGE.muted}`}
+              className={`${tooltips ? (turnHolder === "you" ? "max-w-full shrink-0 whitespace-normal [overflow-wrap:anywhere]" : "min-w-0 truncate") : "min-w-0 [overflow-wrap:anywhere]"} font-semibold ${tooltips ? textSecondaryOnSurface : ON_PAGE.muted}`}
               data-testid={`turn-${ask.id}`}
               {...marks?.pageChrome}
             >

@@ -1,0 +1,68 @@
+import type { Choices } from "./plan-review";
+import type { RunContext } from "./run-api";
+
+export interface KeptRun {
+  readonly context?: RunContext;
+  readonly draft?: string;
+  readonly id: string;
+  readonly login: string;
+  readonly turns?: readonly string[];
+  readonly typed: string;
+}
+
+const NONE: readonly KeptRun[] = [];
+
+let kept: readonly KeptRun[] = NONE;
+
+const listeners = new Set<() => void>();
+
+function told(next: readonly KeptRun[]): void {
+  kept = next;
+  for (const listener of listeners) listener();
+}
+
+function changed(id: string, change: (run: KeptRun) => KeptRun): void {
+  kept = kept.map((run) => (run.id === id ? change(run) : run));
+}
+
+export function subscribeKeptRuns(listener: () => void): () => void {
+  listeners.add(listener);
+  return () => listeners.delete(listener);
+}
+
+export function keptRuns(): readonly KeptRun[] {
+  return kept;
+}
+
+export function keptRun(id: string | undefined): KeptRun | undefined {
+  return kept.find((run) => run.id === id);
+}
+
+export function keepRun(run: KeptRun): void {
+  told([run, ...kept.filter((one) => one.id !== run.id)]);
+}
+
+let choices: ReadonlyMap<string, Choices> = new Map();
+
+export function keptChoices(id: string | undefined): Choices | undefined {
+  return id === undefined ? undefined : choices.get(id);
+}
+
+export function keepChoices(id: string, kept: Choices): void {
+  if (choices.get(id) === kept) return;
+  choices = new Map([...choices, [id, kept]]);
+  for (const listener of listeners) listener();
+}
+
+export function keepDraft(id: string, draft: string): void {
+  changed(id, (run) => ({ ...run, draft }));
+}
+
+export function forgetRun(id: string): void {
+  if (kept.some((run) => run.id === id)) told(kept.filter((run) => run.id !== id));
+}
+
+export function resetKeptRun(): void {
+  choices = new Map();
+  told(NONE);
+}

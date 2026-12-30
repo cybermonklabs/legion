@@ -88,3 +88,40 @@ func TestABucketsReadLostWithItsConnectionInFlightIsReadAgainOnTheNewConnection(
 		})
 	}
 }
+
+func TestABucketsReadIsMadeOnTheConnectionThatReplacedAClosedOne(t *testing.T) {
+	t.Parallel()
+	const (
+		role   = "reviewer"
+		holder = "ses_buckets_read_replaced"
+	)
+	_, url := testnats.Start(t)
+	client, err := bus.Connect([]string{url}, bus.WithPromptReconnect())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(client.Close)
+	bustest.Fixture(client.Connection())
+	kv, err := bus.EnsureKeyValue(t.Context(), client.Connection(), client.JS(), &nats.KeyValueConfig{Bucket: bus.RoleClaimBucket, Storage: nats.MemoryStorage})
+	if err != nil {
+		t.Fatalf("create the role bucket: %v", err)
+	}
+	if _, err := kv.Put(role, []byte(`{"holder_session_id":"`+holder+`"}`)); err != nil {
+		t.Fatalf("write the claim: %v", err)
+	}
+	buckets := NewBuckets(client, Windows{})
+	ctx := testwait.Context(t)
+	if claim, err := buckets.RoleClaim(ctx, role); err != nil || claim.HolderSessionID != holder {
+		t.Fatalf("control: before its connection closed the claim read %+v, %v; want %s's", claim, err, holder)
+	}
+	closed := client.Connection()
+	closed.Close()
+	testwait.Until(t, "the client to serve on another connection", func() (bool, bool) {
+		now := client.Connection()
+		replaced := now != closed && now.IsConnected()
+		return replaced, replaced
+	})
+	if claim, err := buckets.RoleClaim(ctx, role); err != nil || claim.HolderSessionID != holder {
+		t.Fatalf("once another connection replaced the closed one the claim read %+v, %v; want %s's", claim, err, holder)
+	}
+}

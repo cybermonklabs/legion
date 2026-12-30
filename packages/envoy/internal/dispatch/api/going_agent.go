@@ -53,6 +53,7 @@ type AgentListener struct {
 	rowTime      time.Duration
 	renewed      atomic.Int64
 	health       atomic.Pointer[agentwire.Health]
+	stepsOnly    bool
 }
 
 func (s *server) listenAgentAtItsDirectory(runtime string) (*AgentListener, error) {
@@ -298,7 +299,11 @@ func (a *AgentListener) claim(ctx context.Context, request agentwire.ClaimReques
 }
 
 func (a *AgentListener) claimOne(ctx context.Context, instance string) (*agentwire.ClaimedRun, error) {
-	run, err := goingrun.Claim(ctx, a.s.deps.Store.Pool, instance, a.leaseSlots.Load())
+	take := goingrun.Claim
+	if a.stepsOnly {
+		take = goingrun.ClaimSteps
+	}
+	run, err := take(ctx, a.s.deps.Store.Pool, instance, a.leaseSlots.Load())
 	if err != nil || run == nil {
 		return nil, err
 	}
@@ -307,7 +312,7 @@ func (a *AgentListener) claimOne(ctx context.Context, instance string) (*agentwi
 	if refusal != nil {
 		return nil, a.finishRefusedClaim(ctx, run, refusal)
 	}
-	if len(run.History) != 0 {
+	if len(run.History) != 0 && !a.stepsOnly {
 		checked := make(map[string]bool)
 		for i := range run.History {
 			step := &run.History[i]
@@ -348,6 +353,9 @@ func (a *AgentListener) claimOne(ctx context.Context, instance string) (*agentwi
 					return nil, a.finishRefusedClaim(ctx, run, refusal)
 				}
 				roster = saved.Body
+			}
+			if saved, err := agentwire.ReadSavedResult(step.Body); err == nil && saved.Status/100 != 2 {
+				continue
 			}
 			if refusal := a.checkSavedRead(ctx, caller, run.ID, tool, args, roster, checked); refusal != nil {
 				return nil, a.finishRefusedClaim(ctx, run, refusal)
@@ -404,13 +412,14 @@ func (a *AgentListener) finishRefusedClaim(ctx context.Context, run *goingrun.Cl
 	var err error
 	switch refusal.Code {
 	case agentwire.CodeGrantEnded:
-		reason := refusal.Reason
-		if reason == "" {
-			reason = refusal.Code
+		reason, known := goingEndReason(refusal.Reason)
+		if !known {
+			reason, _ = goingEndReason(refusal.Code)
 		}
 		err = goingrun.Finish(a.storeContext(ctx), pool, run.ID, run.LeaseToken, goingrun.End{State: agentwire.StateStopped, Reason: reason})
 	case agentwire.CodeCallRefused:
-		err = goingrun.Finish(a.storeContext(ctx), pool, run.ID, run.LeaseToken, goingrun.End{State: agentwire.StateFailed, Reason: refusal.Code})
+		reason, _ := goingEndReason(refusal.Code)
+		err = goingrun.Finish(a.storeContext(ctx), pool, run.ID, run.LeaseToken, goingrun.End{State: agentwire.StateFailed, Reason: reason})
 	case agentwire.CodeSignInUnavailable:
 		err = goingrun.HoldClaim(ctx, pool, run.ID, run.LeaseToken, goingSignInHold)
 	default:
@@ -447,8 +456,12 @@ func (a *AgentListener) step(ctx context.Context, req agentwire.StepRequest) (ag
 		if refusal != nil {
 			return agentwire.StepAnswer{}, refusal
 		}
+		viewer, err := a.s.viewerOf(ctx, goingVisibilityActor(caller.actor))
+		if err != nil {
+			return agentwire.StepAnswer{}, goingWorkerError(agentwire.CallStep, req.Run, err)
+		}
 		step.PrepareFrames = func(ctx context.Context, tx pgx.Tx, frames []goingrun.Frame) error {
-			return goingKeepLinkWords(ctx, tx, req.Run, caller.actor, frames)
+			return goingKeepLinkWords(ctx, tx, req.Run, caller.actor, viewer, frames)
 		}
 	}
 	seq, err := goingrun.Step(ctx, a.s.deps.Store.Pool, req.Run, req.LeaseToken, step)
@@ -462,17 +475,50 @@ func (a *AgentListener) frames(ctx context.Context, req agentwire.FramesRequest)
 	if len(req.Frames) == 0 || !goingFramesValid(req.Frames) {
 		return agentwire.FramesAnswer{}, goingAgentRefusal(agentwire.CodeBadRequest, "a frames call needs valid frames")
 	}
+	if _, refusal := a.authorizeCall(ctx, agentwire.CallRequest{Run: req.Run, LeaseToken: req.LeaseToken}); refusal != nil {
+		return agentwire.FramesAnswer{}, refusal
+	}
 	seq, err := goingrun.Append(ctx, a.s.deps.Store.Pool, req.Run, req.LeaseToken, goingFrames(req.Frames))
 	return agentwire.FramesAnswer{Sequence: seq}, goingWorkerError(agentwire.CallFrames, req.Run, err)
 }
 
 func goingFramesValid(frames []agentwire.Frame) bool {
 	for _, frame := range frames {
-		if frame.Name == "" || !json.Valid(frame.Data) {
+		if !goingrun.WorkerFrame(frame.Name) || !json.Valid(frame.Data) {
 			return false
 		}
 	}
 	return true
+}
+
+const goingEndUnknown = "The agent ended this run for a reason that Dispatch does not know."
+
+var goingEndWords = map[string]string{
+	agentwire.CodeCallFailed:       "the agent could not finish this run",
+	agentwire.CodeCallRefused:      "Dispatch refused a call this run made",
+	agentwire.CodeCallBudget:       "this run made every model call it may make",
+	agentwire.CodeTimeBudget:       "this run used all the time it may work",
+	agentwire.CodeGrantEnded:       "this run no longer holds the credential it acts with",
+	agentwire.CodeWriteNotApproved: "a change this run would write is no longer approved",
+	goingModelCallTime:             "the model did not answer in time",
+	goingModelRefused:              "the model refused to plan this change",
+	goingModelContentFilter:        "the model's content filter stopped this change",
+	goingModelFailed:               "the model call failed",
+	goingAgentKilled:               "the work on this run stopped",
+}
+
+func goingEndReason(code string) (string, bool) {
+	switch code {
+	case "":
+		return "", true
+	case goingGrantSessionEnded, goingGrantSignInExpired, goingGrantTokenRevoked, goingGrantTokenExpired, goingGrantMembershipEnded:
+		return goingGrantEnded{Reason: code}.Error(), true
+	}
+	words, known := goingEndWords[code]
+	if !known {
+		return "", false
+	}
+	return code + ": " + words, true
 }
 
 func goingFrames(frames []agentwire.Frame) []goingrun.Frame {
@@ -499,8 +545,12 @@ func (a *AgentListener) end(ctx context.Context, req agentwire.EndRequest) (agen
 			return agentwire.EndAnswer{}, goingAgentRefusal(agentwire.CodeBadRequest, "invalid end offer %q", offer)
 		}
 	}
+	reason, known := goingEndReason(req.Reason)
+	if !known {
+		reason = goingEndUnknown
+	}
 	err := goingrun.Finish(a.storeContext(ctx), a.s.deps.Store.Pool, req.Run, req.LeaseToken, goingrun.End{
-		State: req.State, Reason: req.Reason, Offers: req.Offers,
+		State: req.State, Reason: reason, Offers: req.Offers,
 		Used: goingrun.Used{Calls: req.Used.Calls, WorkingMS: req.Used.WorkingMS, Tokens: req.Used.Tokens,
 			ModelMS: req.Used.ModelMS, PaceMS: req.Used.PaceMS, ToolMS: req.Used.ToolMS},
 	})

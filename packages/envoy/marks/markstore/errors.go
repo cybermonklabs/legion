@@ -2,7 +2,7 @@ package markstore
 
 import "errors"
 
-// ErrChanged is wrapped by the error of a write whose key is no longer as its Reading found it. The
+// ErrChanged is wrapped by the error of a write whose key is no longer as its Reading or Look found it. The
 // caller reads again and judges again.
 var ErrChanged = errors.New("the key has changed since it was read")
 
@@ -10,7 +10,7 @@ var ErrChanged = errors.New("the key has changed since it was read")
 // on which it rests to its answer. Where a write was sent, it can have landed: the caller reads again.
 var ErrReconnected = errors.New("the connection to NATS changed since the read")
 
-// ErrNoMark is wrapped by the error of an End whose Reading found no mark that stands.
+// ErrNoMark is wrapped by the error of an End whose Reading or Look found no mark that stands.
 var ErrNoMark = errors.New("no mark stands to be ended")
 
 // Outage is a failure of NATS or of the store, a full one included. The act can be tried again after
@@ -24,8 +24,8 @@ func (e *Outage) Error() string { return "markstore: " + e.Op + ": " + e.Err.Err
 
 func (e *Outage) Unwrap() error { return e.Err }
 
-// Refused is a call that fails again as it stands: a changed key, a missing right, or a value or a key
-// that the contract does not allow.
+// Refused is a call that fails again as it stands: a changed key, a key that the server cannot read, a
+// missing right, or a value or a key that the contract does not allow.
 type Refused struct {
 	Op  string
 	Err error

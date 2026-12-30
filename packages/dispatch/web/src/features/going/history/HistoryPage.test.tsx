@@ -1,0 +1,351 @@
+import { afterEach, beforeAll, beforeEach, expect, jest, spyOn, test } from "bun:test";
+import type { GoingConversation, GoingConversationRead } from "@legion/contracts/dispatch-api-v2";
+import { QueryClientProvider } from "@tanstack/react-query";
+import { render, screen, within } from "@testing-library/react";
+import { MemoryRouter, Route, Routes } from "react-router-dom";
+
+import { realClock, tick } from "../../../__tests__/fake-clock";
+import { holdStreams } from "../../../__tests__/held-streams";
+import { userOnFakeClock } from "../../../__tests__/user";
+import { ApiError, api, type WriteRequest } from "../../../api/client";
+import { whoAmIQuery } from "../../../api/queries";
+import { APP_QUERY_DEFAULTS, DispatchQueryClient } from "../../../api/query-client";
+import { warmMarkdownRenderer } from "../../refs/markdown-engine";
+import { changePlan, changeRun, planRow } from "../plan-card/plan-fixture";
+import type { ChangeRun } from "../plan-card/run-api";
+import { PLAN_READ_MS } from "../plan-card/useRun";
+import { HistoryPage } from "./HistoryPage";
+import { HISTORY_EMPTY, HISTORY_LEAD, HISTORY_NOT_LOADED } from "./history-route";
+
+beforeAll(async () => {
+  await warmMarkdownRenderer();
+});
+
+beforeEach(() => {
+  jest.useFakeTimers();
+});
+
+afterEach(() => {
+  realClock();
+});
+
+const LIST_ROUTE = "/api/v2/going-conversations";
+const READ_ROUTE = "/api/v2/going-conversations/{id}";
+const RUN_ROUTE = "/api/v2/going-runs/{id}";
+
+function conversation(shape: Partial<GoingConversation> = {}): GoingConversation {
+  return {
+    at: "2026-12-29T09:00:00Z",
+    context: { block: "", issue: "DEMO-15", path: "/issues/DEMO-15", project: "DEMO" },
+    id: "run-1",
+    kept_until: "2027-01-05T09:00:00Z",
+    latest: "run-1",
+    latest_context: { block: "", issue: "DEMO-15", path: "/issues/DEMO-15", project: "DEMO" },
+    latest_title: "Summarise this week's reviews in BET",
+    level: "deep",
+    mode: "ask",
+    offers: [],
+    plan: null,
+    state: "working",
+    stop_reason: null,
+    title: "Summarise this week's reviews in BET",
+    turn_count: 1,
+    ...shape,
+  };
+}
+
+interface Page {
+  readonly restore: () => void;
+  readonly sent: { readonly method: string; readonly path: string }[];
+}
+
+function open(
+  {
+    failList = false,
+    listed = [conversation()],
+    read,
+    runs = new Map<string, ChangeRun>(),
+  }: {
+    failList?: boolean;
+    listed?: readonly GoingConversation[];
+    read?: GoingConversationRead;
+    runs?: Map<string, ChangeRun>;
+  },
+  at = "/command-bar"
+): Page {
+  const sent: { method: string; path: string }[] = [];
+  const realGet = api.get.bind(api) as (...args: unknown[]) => Promise<unknown>;
+  const spies = [
+    spyOn(api, "get").mockImplementation(((
+      pattern: string,
+      params: { readonly id?: string },
+      ...rest: unknown[]
+    ) => {
+      if (pattern === LIST_ROUTE) {
+        return failList
+          ? Promise.reject(new ApiError(500, { code: "INTERNAL", error: "down" }))
+          : Promise.resolve({ items: [...listed], limit: 50, offset: 0, total: listed.length });
+      }
+      if (pattern === READ_ROUTE) {
+        return read === undefined || read.id !== params.id
+          ? Promise.reject(new ApiError(404, { code: "GOING_RUN_NOT_FOUND", error: "no" }))
+          : Promise.resolve(structuredClone(read));
+      }
+      if (pattern === RUN_ROUTE) {
+        const run = runs.get(params.id ?? "");
+        return run === undefined
+          ? Promise.reject(new ApiError(404, { code: "RUN_NOT_FOUND", error: "no such run" }))
+          : Promise.resolve(structuredClone(run));
+      }
+      return realGet(pattern, params, ...rest);
+    }) as typeof api.get),
+    spyOn(api, "send").mockImplementation((async (request: WriteRequest) => {
+      sent.push({ method: request.method, path: request.path });
+      const undone = /^\/api\/v2\/going-runs\/([^/]+)\/reversal$/u.exec(request.path)?.[1];
+      if (undone !== undefined) return { lines: [], run: undone };
+      throw new Error(`nothing answers ${request.method} ${request.path}`);
+    }) as typeof api.send),
+  ];
+  const held = holdStreams();
+  const queryClient = new DispatchQueryClient({
+    defaultOptions: { queries: { ...APP_QUERY_DEFAULTS, retry: false } },
+  });
+  queryClient.setQueryDefaults(whoAmIQuery().queryKey, { staleTime: Number.POSITIVE_INFINITY });
+  queryClient.setQueryData(whoAmIQuery().queryKey, {
+    event_head: "0",
+    kind: "user",
+    login: "ana@example.com",
+  });
+  const view = render(
+    <MemoryRouter initialEntries={[at]}>
+      <QueryClientProvider client={queryClient}>
+        <Routes>
+          <Route element={<HistoryPage />} path="/command-bar" />
+          <Route element={<HistoryPage />} path="/command-bar/:id" />
+        </Routes>
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  return {
+    restore: () => {
+      for (const spy of spies) spy.mockRestore();
+      held.readStream.mockRestore();
+      view.unmount();
+      queryClient.clear();
+    },
+    sent,
+  };
+}
+
+async function flush(): Promise<void> {
+  await tick(200, 10);
+}
+
+function row(id: string): HTMLElement {
+  const found = document.querySelector(`[data-conversation="${id}"]`);
+  if (!(found instanceof HTMLElement)) throw new Error(`no conversation ${id}`);
+  return found;
+}
+
+function stateOf(id: string): string | undefined {
+  return row(id).querySelector<HTMLElement>("[data-conversation-state]")?.textContent ?? undefined;
+}
+
+test("History lists only the person's own conversations, each with its state, page and level", async () => {
+  const page = open({
+    listed: [
+      conversation(),
+      conversation({
+        id: "run-2",
+        plan: {
+          at: "2026-12-29T08:57:00Z",
+          changes: 7,
+          issues: 5,
+          plan: 1,
+          run: "run-2",
+          state: "waiting",
+          version: "v1",
+          waiting: 7,
+        },
+        state: "waiting",
+        title: "Split INFRA-12 into parser and renderer",
+      }),
+      conversation({
+        context: { block: "", issue: "", path: "/projects/BET", project: "BET" },
+        id: "run-3",
+        level: "standard",
+        state: "done",
+        title: "Where are my two evals",
+      }),
+      conversation({
+        id: "run-4",
+        level: "fast",
+        state: "stopped",
+        stop_reason: "CALL_BUDGET: the run reached its 6 model calls",
+        title: "Find every issue that mentions the old upload route",
+      }),
+      conversation({
+        id: "run-5",
+        state: "stopped",
+        stop_reason: "STOPPED: its person stopped it",
+        title: "Draft release notes for INFRA's November work",
+      }),
+      conversation({
+        id: "run-6",
+        level: "fast",
+        state: "failed",
+        stop_reason: "MODEL_UNAVAILABLE: 503 Service Unavailable",
+        title: "Relabel the intake issues by component",
+      }),
+    ],
+  });
+  try {
+    await flush();
+    expect(screen.getByRole("heading", { name: "Command bar" })).toBeTruthy();
+    expect(screen.getByTestId("command-bar-history").textContent).toContain(HISTORY_LEAD);
+    expect([stateOf("run-1"), stateOf("run-2"), stateOf("run-3")]).toEqual([
+      "running",
+      "waits for you",
+      "done",
+    ]);
+    expect([stateOf("run-4"), stateOf("run-5"), stateOf("run-6")]).toEqual([
+      "stopped at its budget",
+      "stopped",
+      "failed",
+    ]);
+    expect(row("run-1").textContent).toContain("on DEMO-15");
+    expect(row("run-1").textContent).toContain("Deep");
+    expect(row("run-3").textContent).toContain("on the project BET");
+    expect(row("run-2").textContent).toContain("A plan of 7 changes on 5 issues");
+    expect(row("run-4").textContent).toContain("Stopped at Fast's step limit");
+    expect(
+      within(row("run-1"))
+        .getByRole("link", { name: /Summarise this week/u })
+        .getAttribute("href")
+    ).toBe("/command-bar/run-1");
+  } finally {
+    page.restore();
+  }
+});
+
+test("an empty History and a failed read each say so", async () => {
+  const empty = open({ listed: [] });
+  try {
+    await flush();
+    expect(screen.getByText(HISTORY_EMPTY)).toBeTruthy();
+  } finally {
+    empty.restore();
+  }
+  const failed = open({ failList: true });
+  try {
+    await flush();
+    expect(screen.getByText(HISTORY_NOT_LOADED)).toBeTruthy();
+  } finally {
+    failed.restore();
+  }
+});
+
+const DONE_PLAN = changePlan([planRow(0, { state: "done" })], { run: "run-1", state: "done" });
+
+function readOf(): GoingConversationRead {
+  return {
+    ...conversation({ state: "waiting", turn_count: 2 }),
+    turns: [
+      {
+        ...changeRun({ id: "run-1", state: "done", undoable: true, words: "Set DEMO-15 to P1" }),
+        context: null,
+        frames: [],
+        plan: DONE_PLAN,
+        steps: [],
+        undoable: true,
+      },
+      {
+        ...changeRun({ id: "run-2", state: "waiting", words: "Now assign it to me" }),
+        context: null,
+        frames: [],
+        plan: changePlan([planRow(0)], { run: "run-2" }),
+        steps: [],
+        undoable: false,
+      },
+    ],
+  } as GoingConversationRead;
+}
+
+test("a conversation reopens with its earlier turns, and Undo reverses the earlier one", async () => {
+  const read = readOf();
+  const runs = new Map<string, ChangeRun>([
+    [
+      "run-1",
+      changeRun({
+        id: "run-1",
+        plan: DONE_PLAN,
+        state: "done",
+        undoable: true,
+        words: "Set DEMO-15 to P1",
+      }),
+    ],
+    [
+      "run-2",
+      changeRun({
+        id: "run-2",
+        plan: changePlan([planRow(0)], { run: "run-2" }),
+        state: "waiting",
+        words: "Now assign it to me",
+      }),
+    ],
+  ]);
+  const page = open({ read, runs }, "/command-bar/run-1");
+  const user = userOnFakeClock();
+  try {
+    await flush();
+    const view = screen.getByTestId("command-bar-conversation");
+    expect(screen.getByTestId("conversation-title").textContent).toBe(
+      "Summarise this week's reviews in BET"
+    );
+    expect(view.textContent).toContain("2 requests");
+    expect(view.textContent).toContain("Set DEMO-15 to P1");
+    expect(view.textContent).toContain("Now assign it to me");
+    const earlier = document.querySelector('[data-plan-earlier="run-1"]');
+    if (!(earlier instanceof HTMLElement)) throw new Error("the earlier turn is not drawn");
+    await user.click(within(earlier).getByRole("button", { name: /^Undo/u }));
+    await flush();
+    expect(page.sent).toEqual([{ method: "PUT", path: "/api/v2/going-runs/run-1/reversal" }]);
+  } finally {
+    page.restore();
+  }
+});
+
+test("the newest turn of a conversation that waits can be approved from History", async () => {
+  const read = readOf();
+  const runs = new Map<string, ChangeRun>([
+    [
+      "run-2",
+      changeRun({
+        id: "run-2",
+        plan: changePlan([planRow(0)], { run: "run-2" }),
+        state: "waiting",
+        words: "Now assign it to me",
+      }),
+    ],
+  ]);
+  const page = open({ read, runs }, "/command-bar/run-1");
+  try {
+    await flush();
+    await tick(PLAN_READ_MS + 100, 100);
+    const now = screen.getByTestId("plan-run");
+    expect(within(now).getByRole("region", { name: "Plan" })).toBeTruthy();
+    expect(within(now).getByRole("button", { name: /^Approve/u })).toBeTruthy();
+  } finally {
+    page.restore();
+  }
+});
+
+test("a conversation Dispatch no longer holds says it is kept for seven days", async () => {
+  const page = open({}, "/command-bar/gone");
+  try {
+    await flush();
+    expect(screen.getByText(/no longer has this conversation/u)).toBeTruthy();
+  } finally {
+    page.restore();
+  }
+});

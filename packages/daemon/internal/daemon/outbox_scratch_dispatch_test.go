@@ -16,6 +16,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -252,7 +253,8 @@ func TestAnIssueNoticeFallbackFinishesOnADefiniteKeyRefusalAgainstScratchDispatc
 	now := time.Now().UTC()
 	payload := record.MessagePost{Body: "Architect of " + issue + ": the workspace was kept.", NoticeFallback: true}
 	enqueueOutbox(t, pool, records, mustOutboxRow(t, issue, payload, now))
-	postAs(t, d, issue, "notice-comments", "Another comment holds the same key.", messageKey("LEGION", newestRowID(t, pool)))
+	other := record.MessagePost{Body: "Another comment holds the same key."}
+	postAs(t, d, issue, "notice-comments", other.RawPost(math.MaxInt64), messageKey("LEGION", newestRowID(t, pool)))
 	requests := &requestLog{base: signedScratchDaemonTransport(t, "LEGION", nil)}
 	logs := &syncBuffer{}
 	runner := &outbox{dispatchProject: "LEGION", pool: pool, records: records,

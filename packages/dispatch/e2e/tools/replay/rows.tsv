@@ -1391,14 +1391,14 @@ chromium	create-issue-decision-claim.e2e.ts	the dialog lists the answered ask it
 chromium	going-bar.e2e.ts	Ctrl+K (Cmd+K on a Mac) opens the bar from the issue list, an issue, a document being written in, and the agents page @phone	3.785	passed	1
 chromium	going-bar.e2e.ts	slash and g p open the same bar as Ctrl+K (Cmd+K on a Mac) @phone	1.633	passed	1
 chromium	going-bar.e2e.ts	the chip names what the bar will act on, and nothing where the page names nothing @phone	4.275	passed	1
-chromium	going-bar.e2e.ts	the bar acts on the issues the table has selected, and leaving the table clears them @phone	2.63	passed	1
+chromium	going-bar.e2e.ts	with issues ticked the bar names their project, and leaving the table clears the ticks @phone	2.63	passed	1
 chromium	going-bar.e2e.ts	Tab narrows the chip to the block the cursor is in and Backspace widens it to the project @phone	2.294	passed	1
 chromium	going-bar.e2e.ts	an empty input lists the person's recent items and the actions of that page @phone	3.414	passed	1
 chromium	going-bar.e2e.ts	the bar opened on a project page that has not settled survives that page's own redirect	1.874	passed	1
 iphone	going-bar.e2e.ts	Ctrl+K (Cmd+K on a Mac) opens the bar from the issue list, an issue, a document being written in, and the agents page @phone	4.668	passed	1
 iphone	going-bar.e2e.ts	slash and g p open the same bar as Ctrl+K (Cmd+K on a Mac) @phone	1.964	passed	1
 iphone	going-bar.e2e.ts	the chip names what the bar will act on, and nothing where the page names nothing @phone	3.858	passed	1
-iphone	going-bar.e2e.ts	the bar acts on the issues the table has selected, and leaving the table clears them @phone	2.723	passed	1
+iphone	going-bar.e2e.ts	with issues ticked the bar names their project, and leaving the table clears the ticks @phone	2.723	passed	1
 iphone	going-bar.e2e.ts	Tab narrows the chip to the block the cursor is in and Backspace widens it to the project @phone	2.276	passed	1
 iphone	going-bar.e2e.ts	an empty input lists the person's recent items and the actions of that page @phone	3.201	passed	1
 chromium	inbox-compose.e2e.ts	the n key opens a message to one or more agents from the Inbox	11.09	passed	1
