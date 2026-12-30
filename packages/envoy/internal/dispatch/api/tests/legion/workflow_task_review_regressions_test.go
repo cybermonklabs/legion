@@ -640,6 +640,15 @@ func TestVisiblePlanReadsConcealAQualifiedDependencyAfterPrivacyChanges(t *testi
 					t.Fatalf("finished plan page lost the visible issue and plan: %s", response.Body)
 				}
 				checkPlan(t, *items[index].Plan, current.ID, authorized)
+				// plans lists every selection the runs recorded, the older generation's too, and each
+				// conceals the private dependency as plan does.
+				plans := items[index].Plans
+				if len(plans) != 2 || plans[0].ID != current.ID || plans[1].ID != original.ID {
+					t.Fatalf("finished plan page lists the selections %s, want the plans of generations 2 and 1", apitest.AsJSON(t, plans))
+				}
+				for _, selection := range plans {
+					checkPlan(t, selection, selection.ID, authorized)
+				}
 			}
 		})
 	}
