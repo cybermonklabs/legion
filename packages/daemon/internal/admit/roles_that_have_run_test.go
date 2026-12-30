@@ -24,7 +24,7 @@ func TestAReAdmissionStartsOnlyRolesThatHaveRun(t *testing.T) {
 	seedTree := func(t *testing.T, pool *pgxpool.Pool, stands phase.Phase, status string) {
 		t.Helper()
 		putIssue(t, pool, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject,
-			Title: "root", Tree: root, Phase: phase.Done, Generation: 1, Status: "done", DispatchStatus: "done", Rank: "A", LastDispatchSeq: 1})
+			Title: "root", Tree: root, Phase: phase.Done, Generation: 1, Status: "done", DispatchStatus: "done", Rank: "A", HandedOver: handed, LastDispatchSeq: 1})
 		confirmNeverMerged(t, pool, root)
 		if stands == "" {
 			return

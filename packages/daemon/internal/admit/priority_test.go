@@ -69,10 +69,13 @@ func TestAReadmittedRootTakesThePriorityItsTodoShows(t *testing.T) {
 	const key = "LEGION-LINGER"
 	until := fixedNow.Add(time.Hour)
 	putIssue(t, pool, record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject, Title: "lingering",
-		Tree: key, Phase: phase.Done, Generation: 1, Status: "done", Rank: "A", Priority: record.P2, LingerUntil: &until, LastDispatchSeq: 1})
+		Tree: key, Phase: phase.Done, Generation: 1, Status: "done", DispatchStatus: "done", Rank: "A", Priority: record.P2, HandedOver: handed,
+		LingerUntil: &until, LastDispatchSeq: 1})
 	confirmNeverMerged(t, pool, key)
 
-	apply(t, pool, admission, "readmit", intake.DispatchIssue{Key: key, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "todo",
+	apply(t, pool, admission, "priority", intake.DispatchIssue{Key: key, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "done",
+		Title: "lingering", Rank: "A", Priority: record.P0, HandedOver: handed}, engine)
+	apply(t, pool, admission, "readmit", intake.DispatchIssue{Key: key, ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.updated", Status: "todo",
 		Title: "lingering", Rank: "A", Priority: record.P0, HandedOver: handed, StatusChanged: true}, engine)
 	readmitted := issue(t, pool, key)
 	if readmitted.Generation != 2 || readmitted.Priority != record.P0 {

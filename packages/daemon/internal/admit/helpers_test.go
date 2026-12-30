@@ -472,6 +472,11 @@ func provenListing(summary dispatch.IssueSummary, moved int64) intake.DispatchIs
 	return fact
 }
 
+func handOverEvent(child, parent string, seq int64) intake.DispatchIssue {
+	return intake.DispatchIssue{Key: child, ResolvedRepo: "acme/widgets", Seq: seq, Type: "issue.updated", Status: "todo", StatusChanged: true,
+		Title: child, Parent: parent, Rank: "B", HandedOver: handed, DaemonActor: true}
+}
+
 func reconcileListed(t *testing.T, pool *pgxpool.Pool, admission *Admission, listed []intake.DispatchIssue, target, ackFloorStream int64, idle bool) []string {
 	t.Helper()
 	position := intake.DispatchConsumerPosition{AckFloorStream: ackFloorStream, Idle: idle}
