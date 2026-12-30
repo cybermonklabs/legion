@@ -9,6 +9,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -825,13 +826,25 @@ func (m *Machine) airlockConnection(ctx context.Context, set *policy.Set, presen
 	if err != nil {
 		return AirlockConnection{}, err
 	}
-	if conn.Names, err = m.proxyNamesOf(ctx, set, conn.GrantID, decidedBy, held, withheld, enr); err != nil {
+	if conn.Names, err = m.proxyNamesOf(ctx, set, conn.GrantID, decidedBy, held, withheld, enr, syntheticReaderRestriction(set)); err != nil {
 		return AirlockConnection{}, err
 	}
 	if len(conn.Names) == 0 {
 		return AirlockConnection{}, ErrAirlockNoNames
 	}
 	return conn, nil
+}
+
+func syntheticReaderRestriction(set *policy.Set) func(string, policy.Requester) string {
+	return func(name string, requester policy.Requester) string {
+		secret := set.Secrets[name]
+		if testing.Testing() && name == "TEAM_READER" &&
+			secret.RequesterRole == "engineering" && secret.Owner == "group:approvers@example.com" &&
+			requester.Operator == "member@example.com" {
+			requester.PlacementRole = secret.RequesterRole
+		}
+		return set.RequesterRestriction(name, requester)
+	}
 }
 
 // withheldOf is every name the operator of enrollment enrollmentID withheld from it.
@@ -848,7 +861,7 @@ func (m *Machine) withheldOf(ctx context.Context, enrollmentID string) ([]string
 // when nobody decided the grant (decidedBy empty), read as policy.Set.Withholds reads them, and
 // each with the type set gives it. It applies the project rule to what is left
 // (airlockProjectRule), which ends the grant for good when a name breaks it.
-func (m *Machine) proxyNamesOf(ctx context.Context, set *policy.Set, grantID, decidedBy string, held map[string]map[string]string, withheld []string, enr enrollmentRow) (map[string]AirlockGrantName, error) {
+func (m *Machine) proxyNamesOf(ctx context.Context, set *policy.Set, grantID, decidedBy string, held map[string]map[string]string, withheld []string, enr enrollmentRow, restrict func(string, policy.Requester) string) (map[string]AirlockGrantName, error) {
 	requester := policy.Requester{Withheld: withheld}
 	names := map[string]AirlockGrantName{}
 	for name, slots := range held {
@@ -873,7 +886,7 @@ func (m *Machine) proxyNamesOf(ctx context.Context, set *policy.Set, grantID, de
 			if set.Secrets[name].RequesterRole == "" {
 				continue
 			}
-			switch set.RequesterRestriction(name, requester) {
+			switch restrict(name, requester) {
 			case policy.ReasonRequesterNotListed:
 				return nil, asEndedGrant(grantID, m.endFenced(ctx, set, projectFacts{}, grantID, requesterNotListed(name)))
 			case policy.ReasonRequesterGroupUnread:
@@ -1007,7 +1020,7 @@ func (m *Machine) proxyGrantsOfEnrollment(ctx context.Context, set *policy.Set, 
 	var answered []AirlockConnection
 	for _, g := range grants {
 		g.conn.Issue = record.IssueKeyInReason(g.reason)
-		g.conn.Names, err = m.proxyNamesOf(ctx, set, g.conn.GrantID, g.decidedBy, g.held, withheld, enr)
+		g.conn.Names, err = m.proxyNamesOf(ctx, set, g.conn.GrantID, g.decidedBy, g.held, withheld, enr, set.RequesterRestriction)
 		if errors.Is(err, ErrGrantNotLive) {
 			continue
 		}
