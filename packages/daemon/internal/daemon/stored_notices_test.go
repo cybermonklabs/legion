@@ -758,8 +758,9 @@ func (r *storedNoticeRig) endedOnce(c storedNoticeCase) {
 		r.t.Errorf("%s queued %d copies, want none", c.name, copies)
 	}
 	if warnings := r.keyed("WARN", body.DedupeKey); len(warnings) != 1 || warnings[0]["reason"] != body.Reason ||
+		warnings[0]["msg"] != "outbox notice ended undelivered: Envoy reported it "+body.Reason ||
 		warnings[0]["issue"] != "INFRA-12" || warnings[0]["notice"] != c.id {
-		r.t.Errorf("%s wrote the warnings %v, want one naming the issue INFRA-12, the reason %s and the notice %s", c.name, warnings, body.Reason, c.id)
+		r.t.Errorf("%s wrote the warnings %v, want one of an ended notice, naming the issue INFRA-12, the reason %s and the notice %s", c.name, warnings, body.Reason, c.id)
 	}
 }
 
@@ -1460,6 +1461,41 @@ func TestTheDaemonEndsANoticeWhoseKeyWasKept100HoursAgo(t *testing.T) {
 			}
 			if n := c.givenUp(); n != 0 {
 				t.Errorf("the intake kept %d failure records of the stored notices, want none", n)
+			}
+		})
+	}
+}
+
+// The message to an architect about a closed child's failed check keeps its proof with its key. Its stored
+// notice is matched for as long as that key is kept, so after the 72 hours in which a copy could follow it
+// still ends its message.
+func TestTheDaemonEndsAClosedChildNoticeWhoseKeyWasKept100HoursAgo(t *testing.T) {
+	t.Parallel()
+	for _, reason := range []string{listenerwire.ReasonExpired, listenerwire.ReasonRecipientRefused} {
+		t.Run(reason, func(t *testing.T) {
+			t.Parallel()
+			r := newStoredNoticeRig(t)
+			row := record.OutboxRow{ID: 41, Issue: "INFRA-12", CreatedAt: r.clock.Add(-101 * time.Hour)}
+			row.FirstPublish = &record.FirstPublish{DedupeKey: record.OutboxPublishKey(row.ID, row.CreatedAt)}
+			notice := record.Notice{Kind: record.ClosedCheckFailedNotice, Role: claim.RoleArchitect, Reason: closedReholdReason}
+			if err := r.runner.keepClosedChildNotice(t.Context(), row, record.ClosedChildCheckNotice{Notice: notice, Proof: closedReholdProof}); err != nil {
+				t.Fatalf("keep the notice with its key: %v", err)
+			}
+			r.keptBack(row.FirstPublish.DedupeKey, "100 hours")
+			payload, err := json.Marshal(notice)
+			if err != nil {
+				t.Fatalf("encode the published notice: %v", err)
+			}
+			ended := expiredNotice().with(t, "a closed child's notice that ended as "+reason, "a-stored-notice-of-row-41", func(body *listenerwire.RoleLaneException) {
+				body.Reason, body.OriginalTopic, body.DedupeKey = reason, storedArchitectTopic(t, "INFRA-1"), row.FirstPublish.DedupeKey
+				body.PayloadSummary, body.Payload = noticeSummary(notice.Kind, row.Issue), string(payload)
+			})
+			last := r.publish(ended)
+			r.run(r.connect(), r.handler())
+			r.acknowledged(last)
+			r.endedOnce(ended)
+			if queued := r.queued(); queued != 0 {
+				t.Errorf("the outbox holds %d rows, want none", queued)
 			}
 		})
 	}
