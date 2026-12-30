@@ -302,14 +302,10 @@ export type IssueReferencesRead =
       readonly incoming: GraphReferences | string;
     };
 
-function referencedByReadsEveryEdgeIn(
-  references: IssueReferencesAnswer
-): references is IssueReferencesAnswer & { links?: undefined } {
+function referencedByReadsEveryEdgeIn(references: IssueReferencesAnswer): boolean {
   return references.links === undefined;
 }
 
-// After a refusal, Referenced by says that every link set on purpose to the issue is listed, which
-// holds only for the kinds read here, so this function alone chooses the read the line stands on.
 export async function readIssueReferences(
   client: DispatchClient,
   issueRef: string,
@@ -401,7 +397,7 @@ function referenceSections(
 export function issueSummary(
   issue: IssueDetails,
   events: readonly DispatchEvent[],
-  references: IssueReferencesRead,
+  read: IssueReferencesRead,
   pictures: readonly string[],
   outgoing: GraphReferences | string,
   linkBase: string | undefined,
@@ -412,7 +408,7 @@ export function issueSummary(
   const asks = issue.open_asks ?? [];
   const labels = issue.labels ?? [];
   const links = issue.external_links ?? [];
-  const sections = referenceSections(references, outgoing);
+  const sections = referenceSections(read, outgoing);
   const spec = issue.artifacts?.find((artifact) => artifact.primary);
   const specApproval =
     spec === undefined ? undefined : approvalLine(spec, typeof issue.closed_at === "string");
@@ -463,7 +459,7 @@ export function issueSummary(
     "Events:",
     ...(events.length === 0 ? ["- none"] : events.map(eventLine)),
     ...pictures,
-    ...graphSectionLines(references.incoming, outgoing, sections.referencedBy),
+    ...graphSectionLines(read.incoming, outgoing, sections.referencedBy),
   ].join("\n");
 }
 

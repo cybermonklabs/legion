@@ -27,6 +27,12 @@ Each item below names a function, then what it does.
   makes these checks, in this order: the required `DATABASE_URL`, the caller's own `--base-commit` refusal REFUSAL, the URL scheme, the tool list, the loopback guard ([`lib/loopback-dsn.sh`](./loopback-dsn.md#libloopback-dsnsh)'s `require_loopback_dsn`, which is why `python3` is in that list and why the guard runs after it), the `--base-commit` resolution into `base_sha`, the three ports and the `vector` extension.
   CHECK, when given, is the proof's own prerequisite, run after the shared ones and before the two notes, so what it notes lands where it did
 
+- `two_builds_head_commit`
+
+  sets `head_sha` to this checkout's commit, and refuses a checkout with uncommitted changes or with untracked files in `packages/envoy`, since the head build would not be that commit's.
+  A `git` command that fails refuses the run too.
+  A proof calls it from its CHECK
+
 - `two_builds_build NAME HEAD_SOURCE`, `two_builds_reset_database`, `two_builds_fake_envoy`
 
   make the work directory under `TMPDIR` named for the proof NAME and build both binaries into it, empty the database's `public` schema with [`lib/loopback-dsn.sh`](./loopback-dsn.md#libloopback-dsnsh)'s `empty_public_schema` so the base build migrates it from nothing and this build migrates it forward, and start the harness's fake Envoy listener.
