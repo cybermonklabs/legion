@@ -149,8 +149,6 @@ interface DeliverySubscription {
   readonly view: DeliveryLiveView;
   seq: string | null;
   revs: DeliveryLiveRevs | null;
-  // From an error until data arrives. The page shows the error for as long, and a resume is answered with nothing where
-  // nothing changed, so it subscribes without one. It keeps seq and revs, since a server can still send it a delta.
   failed: boolean;
   pending: PendingLoad | null;
 }

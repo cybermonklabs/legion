@@ -661,13 +661,6 @@ func KeptFilter() string {
 	return KeptTopicPrefix + ">"
 }
 
-// ListTopicPrefix begins each session's list of topics and rights, which the read service stores and
-// services alone read. A list is no message, so no session may register a topic under it, its own list
-// included (ReachesPrivateStreamSubject), and no consumer filter of the listener's covers it
-// (StreamSubjects). A session consumer can still hold a list that an older filter took in, so each
-// session relay refuses every list by its subject.
-const ListTopicPrefix = NotificationTopicPrefix + "envoy.list."
-
 // KeptRoleSubjectPrefix begins every role's default kept lane (KeptRoleSubject). The kept-role
 // sweep reads the role back from each default copy's subject after this prefix
 // (ParseKeptRoleSubject).
@@ -875,7 +868,7 @@ var privateStreamSubjects = []string{
 	SessionResumeSubjectPrefix + ">",
 	TakeoverSubjectPrefix + ">",
 	DirectSendReceiptPrefix + ">",
-	ListTopicPrefix + ">",
+	native.SessionListPrefix + ">",
 }
 
 // PrivateStreamSubjects returns a copy of the stream's private subject patterns.
@@ -949,7 +942,7 @@ func IsTaskSubagentAgentTopic(topic string) bool {
 // ReachesPrivateStreamSubject reports whether a topic sessionID registers as an interest reaches a
 // private stream subject (privateStreamSubjects) that is not its own: it overlaps one under NATS
 // wildcard rules (subjectsOverlap), so another session's inbox, a failed-delivery lane and a list
-// (ListTopicPrefix), a session's own included, another project's controller notice lane, and
+// (native.SessionListPrefix), a session's own included, another project's controller notice lane, and
 // wildcards reaching any of them (notifications.>, notifications.*.<x>, notifications.envoy.>)
 // count. It permits an exact task-subagent subject that names this session as parent, with no
 // wildcard in either form. It also permits the session's agent subject, in either form
