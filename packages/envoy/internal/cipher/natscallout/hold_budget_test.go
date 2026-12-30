@@ -140,34 +140,50 @@ func keptBy(st *store.Store, url string) *projectaccess.Client {
 	return client
 }
 
-type keptFullKeeper struct{ notHeldKeeper }
+type slowKindKeeper struct {
+	notHeldKeeper
+	reading chan<- context.Context
+	answer  <-chan struct{}
+}
 
-func (k keptFullKeeper) KeptMemberKind(context.Context, string) (store.MemberKind, bool, error) {
-	return store.MemberKind{Kind: projectaccess.MemberFull, AsOf: k.asOf}, true, nil
+func (k slowKindKeeper) KeptMemberKind(ctx context.Context, _ string) (store.MemberKind, bool, error) {
+	k.reading <- ctx
+	select {
+	case <-ctx.Done():
+		return store.MemberKind{}, false, ctx.Err()
+	case <-k.answer:
+		return store.MemberKind{Kind: projectaccess.MemberFull, AsOf: k.asOf}, true, nil
+	}
 }
 
 func TestTheKindLeavesTimeForThePathAndTheList(t *testing.T) {
 	t.Parallel()
 	const (
 		holdAsked    = 600 * time.Millisecond
+		kindEnds     = 1100 * time.Millisecond
 		justInTime   = 200*time.Millisecond - time.Nanosecond
 		rowAtTheLast = natshold.ReadDeadline - time.Nanosecond
 	)
 	for _, row := range []struct {
-		name            string
-		rowTook, kindBy time.Duration
+		name              string
+		rowTook, askedFor time.Duration
+		kept              bool
 	}{
-		{"after a hold row that is read at once", 0, 800 * time.Millisecond},
-		{"after a hold row that is read at the end of its limit", rowAtTheLast, 1100 * time.Millisecond},
+		{"after a hold row that is read at once", 0, 200 * time.Millisecond, true},
+		{"after a hold row that takes long", 300 * time.Millisecond, 100 * time.Millisecond, true},
+		{"after a hold row that leaves time for the kept kind alone", 400 * time.Millisecond, 0, true},
+		{"after a hold row that is read at the end of its limit", rowAtTheLast, 0, false},
+		{"and a kept kind that is not read in time", 0, 200 * time.Millisecond, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			start := time.Now()
 			fake := clocktest.New(start)
 			dispatchAsked := make(chan struct{}, 2)
+			reading, answerKind := make(chan context.Context, 1), make(chan struct{})
 			access := projectaccess.New(hangingDispatch(t, dispatchAsked), projectaccesstest.StaticAccount("token"), nil)
 			access.UseClock(fake.Now)
-			access.Keep(keptFullKeeper{notHeldKeeper{asOf: start.Add(-time.Minute)}}, nil, nil)
+			access.Keep(slowKindKeeper{notHeldKeeper{asOf: start.Add(-time.Minute)}, reading, answerKind}, nil, nil)
 			gate := hold.New(hold.Config{Access: access, Clock: fake})
 			signer := newHoldSigner(t)
 			released := signer.reading(t, 1, natsgrant.OperatorPhaseReleased, "h-1")
@@ -241,8 +257,22 @@ func TestTheKindLeavesTimeForThePathAndTheList(t *testing.T) {
 				fake.Advance(row.rowTook)
 			}
 			next("the kind")
-			require.Equal(t, 1, armedAt(fake, start.Add(row.kindBy)), "the question for the kind does not end %s after the start, with the time of the path and the list left", row.kindBy)
-			fake.Set(start.Add(row.kindBy))
+			require.Equal(t, 1, armedAt(fake, start.Add(kindEnds)), "the read of the kept kind alone may go on until %s after the start, with the time of the path and the list left", kindEnds)
+			if row.askedFor > 0 {
+				require.Equal(t, 1, armedAt(fake, fake.Now().Add(row.askedFor)), "the question for the kind does not end %s after its start", row.askedFor)
+			}
+			fake.Advance(row.askedFor)
+			readingKept := testwait.Receive(t, "the kept kind to be read once the question for the kind is over", reading)
+			if !row.kept {
+				fake.Set(start.Add(kindEnds))
+				require.Error(t, readingKept.Err(), "the kept kind is still read %s after the start, in the time of the path and the list", kindEnds)
+				next("the end")
+				require.ErrorIs(t, requirePathRefusal(t, refused, "ses_a", labelPathTryAgain).Cause, context.DeadlineExceeded)
+				return
+			}
+			fake.Set(start.Add(kindEnds - time.Nanosecond))
+			require.NoError(t, readingKept.Err(), "the read of the kept kind ended before its time")
+			close(answerKind)
 			next("the path")
 			fake.Advance(justInTime)
 			close(answerPath)

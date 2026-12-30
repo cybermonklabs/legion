@@ -103,7 +103,7 @@ func TestEachWordMeetsEachKind(t *testing.T) {
 				}}, nil, s.request(t, "nonce"))
 			require.Equal(t, row.asked, questions, "the questions for the kind of a person")
 			if row.label != "" {
-				requirePathRefusal(t, err, "ses_a", row.label)
+				_ = requirePathRefusal(t, err, "ses_a", row.label)
 				require.Equal(t, Decision{}, decision)
 				return
 			}

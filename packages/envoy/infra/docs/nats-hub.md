@@ -667,6 +667,15 @@ and for secrets.
    on every auth pod, and from then on the broker is never rolled back below it: an older one lets a
    second list in. Each program that says it can run `native` then has the client of that release. An
    older client ends its own running connection when its token names `another_list`.
+7. The role service and the read service are built from a release that reads the word `member` in a
+   session's rights, and every auth pod runs a release that gives it. A program that names its mail
+   paths asks for the word. An older service refuses such rights. An older auth pod leaves the word out
+   of its introspection, so the hub grants subjects that the program does not use.
+
+**To go back below the release that gives the word `member`**, first take the mail paths off the
+programs: then nothing is lost. If the auth service goes back first, each token with the word fails in
+its calls until its program has a new one, after at most one token's life. No new token has the word, so
+each session counts as limited until the auth service is forward again.
 
 Right after the offer to every session, move each actor that is stored on `legacy`: until then the
 hub refuses it.

@@ -3,7 +3,7 @@
 # must fail: TestTheRightsSayWhoIsLimited/no-dispatch
 --- a/packages/envoy/internal/cipher/oauth/member_word.go
 +++ b/packages/envoy/internal/cipher/oauth/member_word.go
-@@ -37,7 +37,7 @@
+@@ -28,7 +28,7 @@
  	case decided.Person == "":
  		return string(rights.MemberFull), nil
  	case p.exchange.Projects == nil:

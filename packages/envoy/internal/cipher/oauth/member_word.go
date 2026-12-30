@@ -13,15 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/login/people/rights"
 )
 
-// memberWord is the word member for the rights of a token whose request asks for it, and "" where the
-// request does not ask or nobody can tell. A person without an answer about them gets a refusal and no
-// word: without one, each outage of Dispatch would take the public projects from colleagues.
-//
-// The word grants nothing by itself: the sign-in compares it with what the list of access leaves of
-// Dispatch's answer, and does not compare it at all for a token without a person. So a machine that
-// writes with keyHolder's enrolled key has none unless keyHolder is a listed program: the session is
-// then a person's, or a person's machine's, and the introspection does not name that person. An actor
-// has none because its renewal has no form to ask in, and its context id would change there.
 func (p *Provider) memberWord(ctx context.Context, form url.Values, decided oauthwire.Claims, keyHolder string) (string, error) {
 	values, asked := form[oauthwire.FormMember]
 	holder, listed := p.exchange.Registry.Policy().Listed(keyHolder)

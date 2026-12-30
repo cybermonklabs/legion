@@ -37,8 +37,9 @@ import (
 // NativeGrant is the grant of a session on sessionpath.Native and Lists stores its list of projects
 // (sessionlist.Store.Hold); without either such a session is refused. Member is asked for the kind of a
 // person whose token's rights say full, and without it such a session is refused. It gets no time that
-// Paths and Lists need, since the hold gate's readReserve has none for it. An answer after its time
-// counts: while Dispatch hangs, projectaccess.Client.MemberKind reads the kind that it kept only then.
+// Paths and Lists need, since the hold gate's readReserve has none for it: its context ends early enough
+// for a read of the kind that the auth service kept, and projectaccess.KeptKindWithin bounds that read.
+// So an answer after the end of its context counts.
 type Deps struct {
 	Introspect       func(ctx context.Context, token string) (oauthwire.Introspection, error)
 	ServiceToken     func(ctx context.Context, raw string) (identity.Caller, error)

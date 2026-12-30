@@ -1,0 +1,13 @@
+# nats-session-path-member-domains-not-given: the token request does not know the Workspace's domains, so a colleague without a row at Dispatch is limited.
+# package: ./cmd/cipherd/
+# must fail: TestAPersonWhoBecomesLimitedComesBackLimited/colleague-without-a-row
+--- a/packages/envoy/cmd/cipherd/main.go
++++ b/packages/envoy/cmd/cipherd/main.go
+@@ -403,7 +403,6 @@
+ 	var holdGate *hold.Gate
+ 	if projectAccess != nil {
+ 		exchangeConfig.Projects = projectAccess
+-		exchangeConfig.WorkspaceDomains = cfg.WorkspaceDomains()
+ 		holdGate = hold.New(hold.Config{Access: projectClient, Log: slog.Default(), Metrics: registry, RequireDeadline: cfg.HoldRequiresDeadline})
+ 		exchangeConfig.Hold = holdGate
+ 		slog.Info("project access check", "state", "on", "url", redact.URL(cfg.ProjectAccessURL))

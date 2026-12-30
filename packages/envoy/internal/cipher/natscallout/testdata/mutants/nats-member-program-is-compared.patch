@@ -3,8 +3,8 @@
 # must fail: TestEachWordMeetsEachKind/full_and_a_program
 --- a/packages/envoy/internal/cipher/natscallout/rights_member.go
 +++ b/packages/envoy/internal/cipher/natscallout/rights_member.go
-@@ -12,7 +12,7 @@
- const memberLimit = 200 * time.Millisecond
+@@ -16,7 +16,7 @@
+ )
  
  func (d answerDeadline) saysFull() bool {
 -	return d.member == native.TokenMemberFull && d.answer.Person != ""

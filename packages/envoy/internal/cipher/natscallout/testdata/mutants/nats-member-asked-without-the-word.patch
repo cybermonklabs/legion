@@ -6,7 +6,7 @@
 # must fail: TestEachWordMeetsEachKind/no_word_and_a_limited_member
 --- a/packages/envoy/internal/cipher/natscallout/rights_member.go
 +++ b/packages/envoy/internal/cipher/natscallout/rights_member.go
-@@ -16,7 +16,7 @@
+@@ -20,7 +20,7 @@
  }
  
  func memberFound(ctx context.Context, deps Deps, valid answerDeadline) (rights.Member, error) {

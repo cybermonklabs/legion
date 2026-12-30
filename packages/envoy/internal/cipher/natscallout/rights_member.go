@@ -5,11 +5,15 @@ import (
 	"errors"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/login/people/rights"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-const memberLimit = 200 * time.Millisecond
+const (
+	memberLimit    = 200 * time.Millisecond
+	keptKindNeeded = 100 * time.Millisecond
+)
 
 func (d answerDeadline) saysFull() bool {
 	return d.member == native.TokenMemberFull && d.answer.Person != ""
@@ -22,13 +26,15 @@ func memberFound(ctx context.Context, deps Deps, valid answerDeadline) (rights.M
 	if deps.Member == nil {
 		return rights.MemberUnknown, errors.New("natscallout: this deployment cannot tell a person's kind")
 	}
-	limit := memberLimit
+	left := memberLimit + keptKindNeeded
 	if deadline, ok := ctx.Deadline(); ok {
-		limit = min(limit, deadline.Sub(deps.clock().Now())-pathLimit-listLimit)
+		left = deadline.Sub(deps.clock().Now()) - pathLimit - listLimit
 	}
-	ctx, cancel := deps.clock().WithTimeout(ctx, limit)
+	whole, cancel := deps.clock().WithTimeout(ctx, left)
 	defer cancel()
-	found, err := deps.Member(ctx, valid.answer.Person)
+	asking, cancel := deps.clock().WithTimeout(whole, min(memberLimit, left-keptKindNeeded))
+	defer cancel()
+	found, err := deps.Member(projectaccess.KeptKindWithin(asking, whole), valid.answer.Person)
 	if err != nil {
 		return rights.MemberUnknown, err
 	}

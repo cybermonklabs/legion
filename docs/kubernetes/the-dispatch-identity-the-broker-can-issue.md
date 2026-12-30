@@ -302,6 +302,25 @@ Both sides read the same values (`oauthwire.Authority`), which come from the cla
   A trade never fails because of it: a token whose person or service does not fit is answered with no `authority`, and the broker logs one line that names the member and not its text.
   Such a session connects and can send to no role.
 
+- `member` — whether the person sees every public project: `full` or `limited`.
+  It is there only where the token request asked for it with `envoy_member=true`, which the clients send exactly where their program names its mail paths (`envoy_paths`).
+  Any other value of that field, or the field twice, is refused `invalid_request`.
+  Without the word a reader counts the session as `limited`.
+
+  - `full` is a person whom Dispatch calls a full member, and one without an entry at Dispatch whose address is on one of the Workspace's domains.
+    A token that names no person, such as a program's, has `full` too.
+
+  - `limited` is a restricted member, and a person without an entry at Dispatch whose address is on another domain.
+
+  - A request that asks gets no word for an actor's token, for a person's token on a broker without `BROKER_PROJECT_ACCESS_URL`, and for a machine that writes with the key that a person, or a person's machine, enrolled for the session.
+
+  While Dispatch cannot say what kind of member the person is, a trade that asks is refused `temporarily_unavailable`, unless the broker keeps a `full` of the last hour.
+  A trade that does not ask is answered as before.
+
+  The word is no proof.
+  At each sign-in at the hub the auth service compares a `full` with Dispatch's answer about the person, and refuses the session `member_limited` once the person is limited; its client then trades for a new token, which says `limited`.
+  A sign-in lasts at most ten minutes, so a session acts on an old `full` for no longer than that.
+
 The object alone has one text, its members in this order with no white space, and a reader of that text refuses any other (`DecodeTokenAnswer`, `packages/envoy/listenerwire/native`; `decodeTokenAnswer`, `packages/contracts`).
 Inside an answer a JSON writer may escape a character of it, as Go writes `&` as `\u0026`, so a reader of an answer takes the members' values, refuses a member that is unknown, missing, malformed or there twice, and computes the digest from the values.
 Both clients keep the object with the token that came with it, so a renewed token brings its own, and only a caller that uses it sees that refusal: `Token.Authority` of the Go client (`packages/envoy/internal/cipherclient`) returns an error, and `authority` of the TypeScript client's token (`packages/cipher-client`) is `null`.
