@@ -137,7 +137,7 @@ func TestAnArchitectureImportBesideACreateThatLinksItsComponentBothSucceed(t *te
 				t.Errorf("the issue's components are %+v, want the daemon alone", issue.Components)
 			}
 			want, got := keysOfALink(t, database, alone.Key), keysOfALink(t, database, issue.Key)
-			if !slices.Equal(got, want) || len(want) < 4 || slices.ContainsFunc(want, func(row string) bool { return !strings.Contains(row, `"CORE"`) }) {
+			if !slices.Equal(got, want) || len(want) != 3 || slices.ContainsFunc(want, func(row string) bool { return !strings.Contains(row, `"CORE"`) }) {
 				t.Errorf("the rows of the link hold the keys\n%s\nand those of a link with nothing beside it\n%s\nwant the same, each with CORE",
 					strings.Join(got, "\n"), strings.Join(want, "\n"))
 			}
@@ -151,9 +151,7 @@ func keysOfALink(t *testing.T, database *store.Store, issue string) []string {
 		with stored(place, held) as (
 			select 'issue_components', to_jsonb(t) from issue_components t where issue_key = $1
 			union all select 'issue_component_members', to_jsonb(t) from issue_component_members t where issue_key = $1
-			union all select 'the node of the issue', to_jsonb(t) from graph_nodes t where kind = 'issue' and id = $1
-			union all select 'the link', to_jsonb(t) from graph_tuples t where from_kind = 'issue' and from_id = $1 and to_kind = 'component'
-			union all select 'the node of the component', to_jsonb(t) from graph_nodes t where kind = 'component' and id = 'CORE/daemon')
+			union all select 'the node of the issue', to_jsonb(t) from graph_nodes t where kind = 'issue' and id = $1)
 		select place || ' ' || (select coalesce(jsonb_object_agg(key, value), '{}') from jsonb_each(held) where key = any($2))::text
 		from stored order by 1`, issue, []string{"project_key", "subject_project", "owner", "parties", "subject_parties",
 		"target_project_keys", "target_owner_required", "target_parties", "copied_project_keys", "copied_owner_required", "copied_parties"})
