@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  A comment or an ask that got `409 ANCHOR_MISSING` works when it is sent again under the same
+  `Idempotency-Key`, once its mark is saved. Dispatch kept that answer under the key for 24 hours, so
+  each repeat got it again. Nothing changes for a request without a key.
+time: 2026-12-30T19:00:00Z
+custom:
+  Issue: INFRA-7307
