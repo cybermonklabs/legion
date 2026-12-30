@@ -341,8 +341,9 @@ case $program in
     event consume agent-secrets "$TAG"
     mkdir -p agent-secrets-assets; echo agent-secrets > agent-secrets-assets/agent-secrets-amd64.tar.gz ;;
   release-build-envoy-infra.sh)
-    event consume envoy-infra "$VERSION"
-    mkdir -p assets; echo infra > assets/envoy-infra-linux-amd64.tar.gz ;;
+    event consume envoy-infra "$VERSION" "$1"
+    mkdir -p assets; echo "plugin $1" > "assets/pulumi-resource-envoy-infra-v$VERSION-${1/\//-}.tar.gz"
+    echo "cli $1" > "assets/envoy-infra-${1/\//-}.tar.gz" ;;
   check-loadtest-image.sh)
     grep -Fxq -- "$1" "$RUNNER_TEMP/loaded-images"
     root=$(cd "$(dirname "$0")/../.." && pwd)
@@ -1817,11 +1818,19 @@ class ReleaseWorkflowsTest(ReleaseWorkflowTestCase):
         targets = json.loads((WORKFLOWS.parent / "go-release-targets.json").read_text())["legion"]
         [assets] = [row[2:] for row in run.ledger("assets") if row[1] == "legion-v11.2.3"]
         self.assertEqual(set(assets), {"assets/SHA256SUMS", *(f"assets/legion-{target.replace('/', '-')}.tar.gz" for target in targets)})
+        infra_targets = json.loads((WORKFLOWS.parent / "envoy-infra-targets.json").read_text())["envoy-infra"]
+        [infra_assets] = [row[2:] for row in run.ledger("assets") if row[1] == "envoy-infra-v66.7.8"]
+        self.assertEqual(set(infra_assets), {"infra-assets/SHA256SUMS", *(
+            name for target in infra_targets for name in (
+                f"infra-assets/pulumi-resource-envoy-infra-v66.7.8-{target.replace('/', '-')}.tar.gz",
+                f"infra-assets/envoy-infra-{target.replace('/', '-')}.tar.gz"))})
+        self.assertEqual(len(infra_assets), 1 + 2 * len(infra_targets))
         self.assertEqual(Counter(row[1:] for row in run.ledger("consume")), Counter([
             *(("legion", target, "11.2.3", "33.4.5", "44.5.6") for target in targets), ("legion-smoke", "linux/amd64", "11.2.3", "33.4.5", "44.5.6"),
             ("release-pi-envoy-version.sh", "33.4.5"), ("release-pi-legion-version.sh", "44.5.6"), ("release-pi-dispatch-manifest.sh", "77.8.9"),
             ("release-claude-envoy-version.sh", "55.6.7"), ("release-claude-envoy-check-packed.sh", "55.6.7"),
-            ("release-codex-envoy-check-packed.sh", "55.6.7"), ("agent-secrets", "legion-envoy-v22.3.4"), ("envoy-infra", "66.7.8"),
+            ("release-codex-envoy-check-packed.sh", "55.6.7"), ("agent-secrets", "legion-envoy-v22.3.4"),
+            *(("envoy-infra", "66.7.8", target) for target in infra_targets),
         ]))
         [worker] = run.ledger("worker-input")
         self.assertTrue({"PI_ENVOY_VERSION=33.4.5", "PI_LEGION_VERSION=44.5.6", "org.opencontainers.image.version=11.2.3"} <= set(worker))

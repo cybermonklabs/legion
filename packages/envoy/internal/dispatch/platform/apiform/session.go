@@ -24,6 +24,11 @@ func WarnLoneCR(ctx context.Context, field string, values ...string) {
 	}
 }
 
+// LoneCRWarner is WarnLoneCR of ctx, for a reader of fields that takes no request.
+func LoneCRWarner(ctx context.Context) func(field string, values ...string) {
+	return func(field string, values ...string) { WarnLoneCR(ctx, field, values...) }
+}
+
 // ActingSession is a person who acts through the session that a body names in supplied. It refuses a
 // body that names another session than the credential proved. Where the credential proved none, the
 // session is the person's word, and mayName refuses one that they may not name.
