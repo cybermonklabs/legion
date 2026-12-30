@@ -414,6 +414,7 @@ pub fn needs(name: &str, needs: &[&str]) -> Unit {
         asker: None,
         standpoint: None,
         needs,
+        after: Vec::new(),
         makes: false,
         needed_alone: false,
         beside: None,

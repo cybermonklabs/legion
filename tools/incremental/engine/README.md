@@ -51,6 +51,7 @@ Four questions exist for every language:
   A unit can say where its run, or a run of the units that it makes, can write or remove something beyond the outputs of its results, as outputs are named: `"writes": ["out/new.txt"]`.
   Do so for a unit that never ran, and for one that makes others and removes the outputs of those that it no longer makes.
   A unit that read there is then decided after it, unless the two wait for each other, and a status says that it waits for it; without `writes`, nobody waits for a unit that never ran.
+  A unit can also come after others without needing them: `"after": ["cut"]`. It is then decided once `cut` is settled, as with `needs`, after whatever end and what that end removed, but a failure of `cut` keeps nothing from it, a status does not say that it waits for `cut`, and an order that would close a circle is dropped with a note.
   The engine asks for all units when it starts and again when everything ran, and not in between.
 
   A unit whose run can take another way each time, such as a test that goes by the clock, can say `"older": 10`.
