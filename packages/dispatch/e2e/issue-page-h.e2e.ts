@@ -327,7 +327,9 @@ test("Details opens on the properties and holds no conversation @phone", async (
       await expect(marginSection(page, section)).toBeVisible();
     }
     expect(
-      await marginShell(page).evaluate((drawer) => drawer.scrollWidth <= drawer.clientWidth),
+      await page
+        .getByTestId("margin-sheet")
+        .evaluate((sheet) => sheet.scrollWidth <= sheet.clientWidth),
       "Details scrolls sideways at 390 px"
     ).toBe(true);
     const phonePin = pinsList(page).getByRole("link", { exact: true, name: PINNED_FIRST_LINE });
