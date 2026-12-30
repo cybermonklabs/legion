@@ -62,6 +62,8 @@ type fakePGStats struct {
 	graphsBounds  map[string]meaningBound
 	activityReads int
 	queueReads    int
+
+	ioTimingOff, workersCounted bool
 }
 
 func (f *fakePGStats) database(context.Context) (string, error)      { return f.name, nil }
@@ -148,6 +150,10 @@ func (f *fakePGStats) windowStatements(context.Context) ([]pgStatementReading, e
 		return nil, f.endReadErr
 	}
 	return f.endStatements, nil
+}
+
+func (f *fakePGStats) statementTimings(context.Context) (bool, bool, error) {
+	return !f.ioTimingOff, f.workersCounted, nil
 }
 
 func (f *fakePGStats) statementsDealloc(context.Context) (int64, error) {
