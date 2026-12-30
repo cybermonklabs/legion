@@ -1,7 +1,6 @@
 import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
 import { type MutationKey, useQuery } from "@tanstack/react-query";
 import {
-  Component,
   type ReactNode,
   useCallback,
   useContext,
@@ -90,7 +89,6 @@ import {
 import { type AskPalette, type AskTextRenderer, ownPart, type TextMarks } from "./ask-text";
 import { BlockQuestionSlot, useBlockQuestionPlacement } from "./block-question";
 import { EarlierApproval } from "./EarlierApproval";
-import { QuestionScroll } from "./question-scroll";
 import { BlockInstructionsSlot, RewriteInstructionsBox } from "./RewriteInstructionsBox";
 import { type AnswerQuote, useAnswerQuote } from "./useAnswerQuote";
 import { useAskCardMenu } from "./useAskCardMenu";
@@ -107,46 +105,6 @@ const ON_PAGE = {
     "[&_p]:my-0 [&_p+p]:mt-2 [&_p:not(:first-child)]:text-sm [&_p:not(:first-child)]:leading-6 [&_p:not(:first-child)]:font-normal [&_p:not(:first-child)]:text-page-muted",
   warning: pageStateText.waiting,
 } as const;
-
-type DecisionQuestionProps = {
-  readonly slot: HTMLElement | null;
-  readonly children: ReactNode;
-};
-
-class DecisionQuestion extends Component<DecisionQuestionProps, object, HTMLElement | null> {
-  private readonly scroll = new QuestionScroll();
-
-  getSnapshotBeforeUpdate({ slot }: DecisionQuestionProps): HTMLElement | null {
-    const frame = slot?.parentElement;
-    if (
-      this.props.slot !== null ||
-      !frame?.isConnected ||
-      slot?.querySelector("[data-ask-question]") == null
-    ) {
-      return null;
-    }
-    this.scroll.capture(frame);
-    return frame;
-  }
-
-  componentDidUpdate(
-    _props: DecisionQuestionProps,
-    _state: object,
-    frame?: HTMLElement | null
-  ): void {
-    if (frame == null) return;
-    if (frame.isConnected) this.scroll.restore();
-    else this.scroll.release();
-  }
-
-  componentWillUnmount(): void {
-    this.scroll.release();
-  }
-
-  render(): ReactNode {
-    return this.props.children;
-  }
-}
 
 type AnswerRefusalName = "answer" | "anyway" | "askBack";
 
@@ -1031,11 +989,7 @@ export function AskBody({
   );
   return (
     <>
-      {inBlock ? (
-        <DecisionQuestion key={displayedAsk.id} slot={questionSlot}>
-          {decisionQuestion}
-        </DecisionQuestion>
-      ) : null}
+      {decisionQuestion}
       {controls}
     </>
   );

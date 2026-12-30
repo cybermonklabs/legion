@@ -1,5 +1,6 @@
 import type { MutationKey } from "@tanstack/react-query";
 import {
+  Component,
   memo,
   type ReactNode,
   useCallback,
@@ -24,6 +25,8 @@ import { AskEditHistory, type AskFrame } from "../ask-body/AskCompletionCard";
 import { ASK_CARD_WORDS, ASK_SHARED_WORDS } from "../ask-body/ask-body-words";
 import { markdownText } from "../ask-body/ask-text";
 import { type AskAnswered, getAskThread, rewriteAsk } from "../ask-body/ask-writes";
+import { BlockQuestionSlot } from "../ask-body/block-question";
+import { QuestionScroll } from "../ask-body/question-scroll";
 import { ReferencedBy, ReferencedByToggle } from "../refs/ReferencedBy";
 import { buildDispatchReference, type DocumentOwner, itemRoute } from "../refs/routes";
 import { useQueriesOnScreen } from "../shell/useQueriesOnScreen";
@@ -39,6 +42,50 @@ import { INBOX_NOT_REFRESHED } from "./inbox-read-back";
 import { PANE_SCROLLER_SELECTOR } from "./ReadingView";
 import { ReadingViewSlotsContext } from "./reading-view-slots";
 import { useAskAnswerForm } from "./useAskAnswerForm";
+
+interface DecisionQuestionPlaceProps {
+  readonly slot: HTMLElement | null;
+  readonly children: ReactNode;
+}
+
+class DecisionQuestionPlace extends Component<
+  DecisionQuestionPlaceProps,
+  object,
+  HTMLElement | null
+> {
+  private readonly scroll = new QuestionScroll();
+
+  getSnapshotBeforeUpdate({ slot }: DecisionQuestionPlaceProps): HTMLElement | null {
+    const frame = slot?.parentElement;
+    if (
+      this.props.slot !== null ||
+      !frame?.isConnected ||
+      slot?.querySelector("[data-ask-question]") == null
+    ) {
+      return null;
+    }
+    this.scroll.capture(frame);
+    return frame;
+  }
+
+  componentDidUpdate(
+    _props: DecisionQuestionPlaceProps,
+    _state: object,
+    frame: HTMLElement | null
+  ): void {
+    if (frame === null) return;
+    if (frame.isConnected) this.scroll.restore();
+    else this.scroll.release();
+  }
+
+  componentWillUnmount(): void {
+    this.scroll.release();
+  }
+
+  render(): ReactNode {
+    return this.props.children;
+  }
+}
 
 export interface AskCardProps {
   artifactSlug?: string;
@@ -100,6 +147,7 @@ export const AskCard = memo(function AskCard({
   const referencesPanelId = useId();
   const outline = frame === "outline";
   const inBlock = frame !== "card";
+  const blockQuestionSlot = useContext(BlockQuestionSlot);
   const askOwner = ask.document ?? owner;
   const reference = itemRoute("ask", displayedAsk, askOwner);
   const uploadOwner = askUploadOwner(displayedAsk, askOwner);
@@ -240,24 +288,21 @@ export const AskCard = memo(function AskCard({
       <QueryError message={`${INBOX_NOT_REFRESHED} ${form.unsettled}.`} />
     );
 
-  if (completed !== null) {
-    return outline ? (
-      <>
-        {body}
-        {readNotice}
-      </>
-    ) : (
-      <>
-        {questionReads}
-        {body}
-        {readNotice}
-        {referencedByNode}
-        {threadNode}
-      </>
-    );
-  }
-
-  return (
+  const completedCard = outline ? (
+    <>
+      {body}
+      {readNotice}
+    </>
+  ) : (
+    <>
+      {questionReads}
+      {body}
+      {readNotice}
+      {referencedByNode}
+      {threadNode}
+    </>
+  );
+  const openCard = (
     <>
       {keepsAnswer ? <div aria-hidden="true" ref={setRoomAbove} /> : null}
       <article
@@ -288,4 +333,12 @@ export const AskCard = memo(function AskCard({
       {keepsAnswer ? <div aria-hidden="true" ref={setRoomBelow} /> : null}
     </>
   );
+  const content = completed === null ? openCard : completedCard;
+  const questionSlot =
+    completed === null && displayedAsk.state === "open" ? (blockQuestionSlot?.slot ?? null) : null;
+  return inBlock ? (
+    <DecisionQuestionPlace key={displayedAsk.id} slot={questionSlot}>
+      {content}
+    </DecisionQuestionPlace>
+  ) : content;
 });
