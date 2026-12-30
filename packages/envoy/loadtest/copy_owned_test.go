@@ -340,6 +340,63 @@ func columnText(c ownedColumn) string {
 	return "t." + quoteIdent(c.Name) + "::text"
 }
 
+func triggerPlantedColumn(table string, c ownedColumn, keys []string, marker string) (plantedColumn, bool) {
+	p := plantedColumn{table: table, column: c.Name}
+	switch {
+	case table == "artifact_reviews" && c.Name == "content_sha256":
+		p.reason = "artifact_review_content_sha256_insert/update derive the approved markdown's SHA-256; artifact_reviews_content_sha256_hex permits only 64 hexadecimal digits"
+	case table == "artifact_reviews" && c.Name == "content_sha256_source":
+		p.reason = "artifact_review_content_sha256_insert/update and artifact_reviews_content_sha256_source_check permit only insert, backfill, or null"
+	case table == "pull_request_texts" && c.Name == "reading":
+		p.reason = "pull_request_texts_keys computes attribution_reading(), an MD5 fingerprint of the function definitions and PostgreSQL version"
+	case table == "pull_request_texts" && slices.Contains([]string{"title_keys", "branch_keys", "commit_keys", "body_trailer_keys", "commit_trailer_keys"}, c.Name):
+		p.held = fmt.Sprintf("%s ~ %s", columnText(c), sqlLiteral(copyPlantedKeyRE(keys)))
+		p.reason = "pull_request_texts_keys derives it from planted title, body, head_ref, and commit_messages"
+	case table == "pull_request_texts" && c.Name == "cited_issues":
+		p.held = tokenHeld(c, marker)
+		p.reason = "pull_request_texts_keys derives the planted repository's issue URL from body"
+	case table == "artifacts" && c.Name == "ref_key":
+		p.held = tokenHeld(c, marker)
+		p.reason = "artifacts_ref_key derives it from the planted slug and issue_key, project_key, or session_id"
+	case c.Name == "search" && slices.Contains([]string{"artifact_versions", "asks", "comments", "issues", "messages"}, table):
+		p.held = tokenHeld(c, marker)
+		p.reason = "the before-row search trigger derives lexemes from the planted markdown, question, options, answer, body, title, or issue key"
+	case table == "issues" && c.Name == "title_lexemes":
+		p.held = tokenHeld(c, marker)
+		p.reason = "issues_search derives title_lexemes from the planted title"
+	case table == "issue_folds" && c.Name == "key_folded":
+		p.held = fmt.Sprintf("%s ~* %s", columnText(c), sqlLiteral(copyPlantedKeyRE(keys)))
+		p.reason = "issue_folds_write derives it from the private issue's key"
+	default:
+		return p, false
+	}
+	return p, true
+}
+
+func plantTriggerSources(t *testing.T, ctx context.Context, database *store.Store, s *ownedSchema, private []string, issueKey, marker, repo string) {
+	t.Helper()
+	where := s.privateWhere("pull_request_texts", "t", 0)
+	statement := `update pull_request_texts t set
+		title = title || ' ' || $2 || ' ' || $3,
+		body = body || E'\nhttps://github.com/' || $4 || E'/issues/7159\nDispatch: ' || $2,
+		head_ref = head_ref || '/' || $2 || '-' || $3,
+		commit_messages = array_append(commit_messages, $3 || ' ' || $2 || E'\n\nDispatch: ' || $2)
+		where ` + where
+	if tag, err := database.Pool.Exec(ctx, statement, private, issueKey, marker, repo); err != nil || tag.RowsAffected() == 0 {
+		t.Fatalf("plant pull-request trigger sources: %v, %d rows", err, tag.RowsAffected())
+	}
+	var checked, invalid int
+	query := `select count(*), count(*) filter (where
+		(t.title_keys, t.cited_issues, t.branch_keys, t.commit_keys, t.body_trailer_keys, t.commit_trailer_keys)
+		is distinct from (k.title_keys, k.cited_issues, k.branch_keys, k.commit_keys, k.body_trailer_keys, k.commit_trailer_keys)
+		or t.reading is distinct from attribution_reading())
+		from pull_request_texts t cross join lateral attribution_keys(t.repo, t.head_ref, t.title, t.body, t.commit_messages) k
+		where ` + where
+	if err := database.Pool.QueryRow(ctx, query, private).Scan(&checked, &invalid); err != nil || checked == 0 || invalid != 0 {
+		t.Errorf("pull-request trigger outputs: checked=%d invalid=%d: %v", checked, invalid, err)
+	}
+}
+
 func plantEveryOwnedTable(t *testing.T, ctx context.Context, database *store.Store, s *ownedSchema, private, keys []string, issueKey, marker, repo string) []plantedColumn {
 	t.Helper()
 	var out []plantedColumn
@@ -372,13 +429,15 @@ func plantEveryOwnedTable(t *testing.T, ctx context.Context, database *store.Sto
 		keyCols := append(slices.Clone(rule.KeyCols), rule.ProjectKeyCol, rule.IssueKeyCol, s.owner[table])
 		var tied []plantedColumn
 		for _, c := range s.cols[table] {
-			p := plantedColumn{table: table, column: c.Name}
+			p, derived := triggerPlantedColumn(table, c, keys, marker)
 			col := quoteIdent(c.Name)
 			switch {
 			case !isTextBearingType(c.DataType, c.UDTName):
 				p.reason = fmt.Sprintf("its type (%s) holds no text", c.UDTName)
 			case c.Generated:
 				p.reason = "it is generated from the columns of its row"
+			case derived:
+				t.Logf("%s.%s is planted through its sources: %s", table, c.Name, p.reason)
 			case copyPlantTies[table][c.Name].form != nil:
 				p.held = tokenHeld(c, marker)
 				tied = append(tied, p)
@@ -461,6 +520,7 @@ func plantEveryOwnedTable(t *testing.T, ctx context.Context, database *store.Sto
 			}
 		}
 	}
+	plantTriggerSources(t, ctx, database, s, private, issueKey, marker, repo)
 	out = append(out, plantPrivateNodes(t, ctx, database, s, private, keys, issueKey, marker, len(tables))...)
 	byName := map[string]plantedColumn{}
 	for _, p := range out {
@@ -578,6 +638,39 @@ func plantPrivateValueTuples(t *testing.T, ctx context.Context, database *store.
 		added[table] = tag.RowsAffected()
 	}
 	return added
+}
+
+// wantPlantedRowsPrivate fails for each table that holds the marker in a row its private rule does
+// not select. The scrub keeps a word of such a row in every table, so one row is enough to leave the
+// marker all over the copy, and what is left there does not name the row.
+func wantPlantedRowsPrivate(t *testing.T, ctx context.Context, database *store.Store, s *ownedSchema, private []string, marker string) {
+	t.Helper()
+	byTable, err := keptTextColumns(ctx, database.Pool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var words []string
+	for _, form := range markerForms(marker, "") {
+		words = append(words, form.token)
+	}
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	for _, table := range copyIDTables(s.ids, byTable) {
+		if !table.holds {
+			continue
+		}
+		public, err := table.publicWords(ctx, tx, words, private)
+		if err != nil {
+			t.Fatalf("find the marker in the public rows of %s: %v", table.name, err)
+		}
+		if len(public) > 0 {
+			slices.Sort(public)
+			t.Errorf("%s: a row that its private rule does not select holds the marker as %v, so the scrub keeps it in every table", table.name, public)
+		}
+	}
 }
 
 func plantColumn(ctx context.Context, database *store.Store, s *ownedSchema, table string, c ownedColumn, where string, private []string, marker string, forms []markerForm) (markerForm, error) {
