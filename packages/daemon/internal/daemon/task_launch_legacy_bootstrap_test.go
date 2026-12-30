@@ -145,12 +145,14 @@ func TestTaskImportOrdersCustodyWithAReleasedArchitectStart(t *testing.T) {
 		live         string
 		release      string
 		laterDelete  bool
+		refused      bool
 	}{
 		{name: "first_import", delivery: true},
 		{name: "continuation", continuation: true, delivery: true},
 		{name: "live_first_import_after_same_session_advances", live: "advanced"},
 		{name: "live_first_import_after_another_session_takes_the_claim", live: "replaced"},
-		{name: "released_import_after_a_refused_restart_advanced_the_generation", live: "refused_restart"},
+		{name: "released_import_after_a_refused_restart_advanced_the_generation", refused: true},
+		{name: "refused_restart_after_a_release_left_the_sandbox", refused: true, unproved: "left"},
 		{name: "left_sandbox_deleted_by_a_later_release", delivery: true, laterDelete: true},
 		{name: "deleted_sandbox_with_forecast_absent", delivery: true, release: "no_forecast"},
 		{name: "deleted_sandbox_before_release_interruption", continuation: true, delivery: true, release: "interrupted"},
@@ -196,6 +198,11 @@ func TestTaskImportOrdersCustodyWithAReleasedArchitectStart(t *testing.T) {
 				if tc.live == "replaced" {
 					current.Session = "ses-replacement"
 				}
+			}
+			if tc.refused {
+				// A release restart that custody refused before it started a process advanced the generation and
+				// requeued the released claim on its kept session (supervise's requeueReleaseRestart).
+				current.Generation++
 			}
 			const deliveryID = "retained-build-delivery"
 			var deliveries string
@@ -363,8 +370,8 @@ func TestTaskImportOrdersCustodyWithAReleasedArchitectStart(t *testing.T) {
 				}
 				return
 			}
-			generation := owner.Generation
-			if !owner.ProjectReleased() {
+			generation := current.Generation
+			if !current.ProjectReleased() {
 				generation = 0
 			}
 			start := supervise.RequestSpawn{Claim: owner.Token, ReleaseStart: &supervise.ReleaseStart{Generation: generation, Row: 12}}
@@ -383,7 +390,7 @@ func TestTaskImportOrdersCustodyWithAReleasedArchitectStart(t *testing.T) {
 				}
 				return
 			}
-			if got := machine.Claim(); starts() != 0 || got.Generation != owner.Generation || got.LastStartRow != owner.LastStartRow ||
+			if got := machine.Claim(); starts() != 0 || got.Generation != current.Generation || got.LastStartRow != owner.LastStartRow ||
 				got.ProjectReleased() != owner.ProjectReleased() || got.Session != owner.Session {
 				t.Errorf("the bare restart advanced before pending task custody: starts %d, generation %d, start row %d, session %q",
 					starts(), got.Generation, got.LastStartRow, got.Session)
@@ -453,7 +460,7 @@ func TestTaskImportOrdersCustodyWithAReleasedArchitectStart(t *testing.T) {
 			next, found, err := st.LatestTaskLaunch(ctx, owner.Issue, "build", custodyTestAttempt)
 			got := machine.Claim()
 			resumes := r.rt.CallsOf("Resume")
-			if err != nil || !found || next.Launch != old.Launch+1 || next.Claim != owner.Token || next.ProcessGeneration != owner.Generation+1 ||
+			if err != nil || !found || next.Launch != old.Launch+1 || next.Claim != owner.Token || next.ProcessGeneration != current.Generation+1 ||
 				got.Session != owner.Session || got.Generation != next.ProcessGeneration || got.Locator == nil || starts() != 1 ||
 				len(resumes) != 1 || resumes[0].Spec.ResumeSessionID != owner.Session || !client.retired || client.confirmations != 2 {
 				t.Fatalf("the native roster must resume the retained task and session once: launch %+v, claim %+v, starts %d, retired %t, confirmations %d, found %t, %v",
