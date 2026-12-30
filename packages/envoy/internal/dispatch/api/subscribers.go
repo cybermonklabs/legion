@@ -6,35 +6,33 @@ import (
 
 	"net/http"
 
-	"strings"
-
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-func issueSubscriberBase(key string) string {
-	return strings.TrimSuffix(contracts.LegacyDispatchIssueSubject(key, ""), ".")
+func legacyIssueSubject(key string) core.EventSubject {
+	return func(typ string) string { return contracts.LegacyDispatchIssueSubject(key, typ) }
 }
 
-func issueSubscriberBases(project, key string) []string {
-	bases := []string{issueSubscriberBase(key)}
+func issueSubjects(project, key string) []core.EventSubject {
+	subjects := []core.EventSubject{legacyIssueSubject(key)}
 	if project != "" {
-		bases = append(bases, strings.TrimSuffix(contracts.DispatchIssueSubject(project, key, ""), "."))
+		subjects = append(subjects, func(typ string) string { return contracts.DispatchIssueSubject(project, key, typ) })
 	}
-	return bases
+	return subjects
 }
 
-func documentSubscriberBase(project, slug string) string {
-	return "notifications.dispatch.document." + project + "." + slug
+func documentSubject(project, slug string) core.EventSubject {
+	return func(typ string) string { return contracts.DispatchDocumentSubject(project, slug, typ) }
 }
 
-func (s *server) ownerSubscribers(w http.ResponseWriter, r *http.Request, own core.Owner, bases ...string) ([]core.Subscriber, bool) {
+func (s *server) ownerSubscribers(w http.ResponseWriter, r *http.Request, own core.Owner, subjects ...core.EventSubject) ([]core.Subscriber, bool) {
 	return s.OwnerSubscribers(w, r, own, func(ctx context.Context, ids []string) (map[string]bool, error) {
 		visibility, err := s.agentRosterVisibility(ctx, w, ids, false)
 		return visibility.seen, err
-	}, bases...)
+	}, subjects...)
 }
 
 func (s *server) listIssueSubscribers(w http.ResponseWriter, r *http.Request) {
@@ -43,7 +41,7 @@ func (s *server) listIssueSubscribers(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	subscribers, ok := s.ownerSubscribers(w, r, core.IssueOwner(key), issueSubscriberBases(project, key)...)
+	subscribers, ok := s.ownerSubscribers(w, r, core.IssueOwner(key), issueSubjects(project, key)...)
 	if !ok {
 		return
 	}
@@ -55,7 +53,7 @@ func (s *server) listArtifactSubscribers(w http.ResponseWriter, r *http.Request)
 	if !ok || !s.requireProjectDocument(w, r, artifact) {
 		return
 	}
-	subscribers, ok := s.ownerSubscribers(w, r, core.DocumentOwner(artifact.ID), documentSubscriberBase(artifact.Project, artifact.Slug))
+	subscribers, ok := s.ownerSubscribers(w, r, core.DocumentOwner(artifact.ID), documentSubject(artifact.Project, artifact.Slug))
 	if !ok {
 		return
 	}
@@ -112,7 +110,7 @@ func (s *server) unsubscribeIssueSession(w http.ResponseWriter, r *http.Request)
 			return
 		}
 	}
-	s.UnsubscribeSession(w, r, actor, core.IssueOwner(key), issueSubscriberBases(project, key)...)
+	s.UnsubscribeSession(w, r, actor, core.IssueOwner(key), issueSubjects(project, key)...)
 }
 
 func (s *server) unsubscribeArtifactSession(w http.ResponseWriter, r *http.Request) {
@@ -124,5 +122,5 @@ func (s *server) unsubscribeArtifactSession(w http.ResponseWriter, r *http.Reque
 	if !ok || !s.requireProjectDocument(w, r, artifact) {
 		return
 	}
-	s.UnsubscribeSession(w, r, actor, core.DocumentOwner(artifact.ID), documentSubscriberBase(artifact.Project, artifact.Slug))
+	s.UnsubscribeSession(w, r, actor, core.DocumentOwner(artifact.ID), documentSubject(artifact.Project, artifact.Slug))
 }

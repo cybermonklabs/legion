@@ -37,13 +37,10 @@ import (
 )
 
 func (state *startupState) startAccessLines() func() {
-	lines := accesslog.NewLines(os.Stderr, state.met, accessLineCap, accessByteCap)
-	state.accessLines = lines
-	restore := accesslog.SetOutput(lines)
-	return func() {
-		lines.Close(accessDrainBound)
-		restore()
-	}
+	outcomes := accesslog.NewLineCounter(state.met, accesslog.LinesMetric, "Access lines")
+	state.accessLines = accesslog.NewLines(os.Stderr, outcomes, queuedWriteCap, queuedByteCap)
+	accesslog.SetOutput(state.accessLines)
+	return func() { closeAccessLines(state.accessLines, accessDrainBound) }
 }
 
 func (state *startupState) listenWhileStarting() {
@@ -83,7 +80,7 @@ func (state *startupState) exitBoot() {
 	if state.registration != nil {
 		deregisterAfterDrain(state.registration)()
 	}
-	state.accessLines.Close(accessDrainBound)
+	closeAccessLines(state.accessLines, accessDrainBound)
 	if state.boot.MigrateStep && state.signals.Err() != nil {
 		slog.Info("dispatch: stopped before opening application routes")
 		state.exit(0)
@@ -302,6 +299,7 @@ func (state *startupState) serve() {
 		embedqueue.RunReport(ctx, embedqueue.ReportDeps{
 			Store: database, Leases: leases.jobs[jobSearchCoverageReport], Identity: state.embedderIdentity(),
 			Window: boot.SearchCoverageWindow, Interval: cmp.Or(boot.LeaseInterval, embedqueue.ReportInterval),
+			Log: state.log,
 		})
 	})
 	runner.startJob(jobRegistryPrune, func() {
@@ -351,7 +349,7 @@ func (state *startupState) serve() {
 	if !boot.MigrateStep {
 		state.serveErr = startServing(ctx, cancel, state.server, state.listener)
 	}
-	exitDeadline, err := serveUntilStopped(ctx, cancel, state.serveErr, registration.Lost(), background.ArmExit,
+	exitDeadline, err := serveUntilStopped(ctx, cancel, state.serveErr, registration.Lost(), state.beginStop,
 		state.planShutdown(&repairWorkers, deferredIndexesDone, deregisterAfterDrain(registration)))
 	state.exitDeadline = exitDeadline
 	if err != nil {

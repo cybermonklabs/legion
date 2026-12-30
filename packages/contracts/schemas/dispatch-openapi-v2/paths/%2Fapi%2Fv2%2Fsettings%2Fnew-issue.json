@@ -1,6 +1,6 @@
 {
   "get": {
-    "description": "What the dashboard's search bar files a person's unmatched typed words as: the label and session set by PUT /api/v2/settings/new-issue. Until a pair is stored, DISPATCH_NEW_ISSUE_LABEL and DISPATCH_NEW_ISSUE_SESSION supply the values; unset fields are empty. Each upgraded process reads the stored pair, which survives a restart. An older server reads only its environment; wait until all processes are upgraded before writing the pair. Rolling back to an older server reads its environment but leaves the stored pair for a later upgrade.",
+    "description": "What the dashboard's search bar files a person's unmatched typed words as: the label and session set by PUT /api/v2/settings/new-issue. Until a pair is stored, DISPATCH_NEW_ISSUE_LABEL and DISPATCH_NEW_ISSUE_SESSION supply the values; unset fields are empty, and so is the session for a caller who may not see it. Each upgraded process reads the stored pair, which survives a restart. An older server reads only its environment; wait until all processes are upgraded before writing the pair. Rolling back to an older server reads its environment but leaves the stored pair for a later upgrade.",
     "operationId": "getApiV2SettingsNewIssue",
     "parameters": [
       {
@@ -120,7 +120,7 @@
     }
   },
   "put": {
-    "description": "Replace the label and session used by the search bar when it files an issue. Both fields are required; an empty field clears that setting. This deployment-wide setting takes precedence over the environment. Missing or invalid fields are refused with 400 INVALID_BODY; a field of the wrong JSON type is refused with 400 INVALID_JSON. Needs the settings scope, as every write of a setting does (403 OAUTH_SCOPE_REQUIRED otherwise).",
+    "description": "Replace the label and session used by the search bar when it files an issue. Both fields are required; an empty field clears that setting, except that a session the caller may not see stays. This deployment-wide setting takes precedence over the environment. Missing or invalid fields are refused with 400 INVALID_BODY; a field of the wrong JSON type is refused with 400 INVALID_JSON. Needs the settings scope, as every write of a setting does (403 OAUTH_SCOPE_REQUIRED otherwise).",
     "operationId": "putApiV2SettingsNewIssue",
     "parameters": [
       {
