@@ -613,6 +613,7 @@ _DISPATCH_TEST_PARTS = [
     dict(
         cases = [
             "TestMergeBotOneJobLandRead",
+            "TestMergeGroupCIAndDispatchResultsAreIndependent",
             "TestMergeBotResultsApplyEachCheckToItsBranchRuntime",
             "TestMergeBotResultsReadsRuntime",
             "TestMergeBotStagingRuntime",
@@ -622,15 +623,8 @@ _DISPATCH_TEST_PARTS = [
             case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_merge_bot_runtime_test.tsv",
         ) | _MERGE_BOT_RUNTIME,
     ),
-    # TestMergeGroupCIAndDispatchResultsAreIndependent runs here, after the recovery test, and not
-    # in dispatch_merge_bot_runtime_test: its green cases start a second server and land through the
-    # build service, and with them that binary ran past its 120 s deadline on busy pods. A new
-    # target above 60 s needs a limit that a removed test gives up (bazel/slow_tests.py).
     dict(
-        cases = [
-            "TestMergeBotStagingRuntimeRecoveryOnTheNextPoll",
-            "TestMergeGroupCIAndDispatchResultsAreIndependent",
-        ],
+        cases = ["TestMergeBotStagingRuntimeRecoveryOnTheNextPoll"],
         rule = dict(name = "dispatch_merge_bot_recovery_test") | _MERGE_BOT_RUNTIME,
     ),
     dict(
