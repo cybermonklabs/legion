@@ -87,7 +87,10 @@ func (rig *closeWordsRig) issueWithResult(t *testing.T, number int, verdict, ver
 	apitest.SettleIssue(t, rig.documents, issue)
 	document = apitest.ReadResults(t, rig.Handler, issue).VerificationArtifactID
 	for _, markdown := range later {
-		rig.uploadRespelled(t, issue, document, markdown, written, respelled)
+		number := rig.upload(t, issue, markdown)
+		another := pmdoc.RendererVersion - 1
+		apitest.StoreVersionAs(t, rig.Database, document, number,
+			strings.ReplaceAll(apitest.VersionText(t, rig.Database, document, number), written, respelled), &another)
 	}
 	if written != "" {
 		apitest.RespellText(t, rig.Database, document, 1, written, respelled)
@@ -103,14 +106,6 @@ func (rig *closeWordsRig) issueWithResult(t *testing.T, number int, verdict, ver
 func (rig *closeWordsRig) upload(t *testing.T, issue, markdown string) int {
 	t.Helper()
 	return apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+issue, "verification.md", markdown).Version.Number
-}
-
-func (rig *closeWordsRig) uploadRespelled(t *testing.T, issue, document, markdown, written, respelled string) int {
-	t.Helper()
-	number, another := rig.upload(t, issue, markdown), pmdoc.RendererVersion-1
-	apitest.StoreVersionAs(t, rig.Database, document, number,
-		strings.ReplaceAll(apitest.VersionText(t, rig.Database, document, number), written, respelled), &another)
-	return number
 }
 
 func (rig *closeWordsRig) evict(t *testing.T, document string) {
@@ -575,8 +570,9 @@ func TestACloseTakesACheckFromOneReadingOfTheIndex(t *testing.T) {
 	t.Parallel()
 	rig := newCloseWordsRig(t)
 	issue, document := rig.passedIssue(t, 1, closeWordsVerification(apitest.CiCheckOrdinary, closeWordsSentence), "", "")
-	version := rig.uploadRespelled(t, issue, document,
-		closeWordsVerification(apitest.CiCheckOrdinary, closeWordsReworded)+"\n"+strings.Repeat("- An item.\n", 20), "each call.", closeWordsAnotherSpelling)
+	version := rig.upload(t, issue, closeWordsVerification(apitest.CiCheckOrdinary, closeWordsReworded)+"\n"+strings.Repeat("- An item.\n", 20))
+	another := pmdoc.RendererVersion - 1
+	apitest.StoreVersionAs(t, rig.Database, document, version, apitest.VersionText(t, rig.Database, document, version), &another)
 	if indexed := apitest.BlockIndexVersion(t, rig.Database, document); indexed != nil {
 		t.Fatalf("the block index stands at version %d, want it owed", *indexed)
 	}
