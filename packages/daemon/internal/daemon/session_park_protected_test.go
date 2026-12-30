@@ -73,140 +73,234 @@ type protectedParkHolders struct {
 	} `json:"payload"`
 }
 
-// TestAProtectedProjectRefusesEachUnauthorizedStopAndKeepsEachLawfulOne runs a fresh project with both
-// of Dispatch's gates on: proven_sessions, and the project listed in
-// DISPATCH_PARENT_STATUS_RULE_PROJECTS. Dispatch refuses the ordinary session's park
-// that the compatibility trial accepts, the architect's deferral of its child to icebox and triage, an
-// architect's park of a child it does not manage and a worker's removal of the legion label, and no
-// refusal stops anything. The lawful stops act: the managing parent's park ends its active child's
-// local work and leaves the child one resume, the parent cannot undo a person's or the controller's
-// stop, the controller's park keeps the authority Dispatch committed it with though the controller
-// changes before the daemon reads it, and a stopped root resumes only on a person's todo, its child
-// only on its own.
-func TestAProtectedProjectRefusesEachUnauthorizedStopAndKeepsEachLawfulOne(t *testing.T) {
+// TestAProtectedProjectRefusesAnOrdinarySessionsPark runs a fresh project with both of Dispatch's
+// gates on: proven_sessions, and the project listed in DISPATCH_PARENT_STATUS_RULE_PROJECTS. Dispatch
+// refuses with STATUS_WRITE_NOT_PERMITTED the park of a root by an ordinary session, which holds no
+// controller, architect, daemon or person right, the park that the compatibility project accepts. The
+// refusal stops or changes nothing: Dispatch keeps the tree's status, labels, sequence and notices,
+// and the daemon keeps its stop marks, receipts and live workers.
+func TestAProtectedProjectRefusesAnOrdinarySessionsPark(t *testing.T) {
 	t.Parallel()
-	began := time.Now()
-	p := newProtectedParkRig(t, "managed", "person", "controlled")
-	managed, person, controlled := p.trees[0], p.trees[1], p.trees[2]
-	p.step("both-gates-on", func(t *testing.T) { p.gates(t, managed) })
-	p.step("ordinary-park-refused", func(t *testing.T) {
-		p.worker(t, managed.child)
-		read := p.issueRead(t, managed.root)
-		if read.Status != "in_progress" {
-			t.Fatalf("premise: Dispatch shows %s %s, want in_progress", managed.root, read.Status)
-		}
-		p.refused(t, managed, "the ordinary session "+protectedParkOrdinary+", which holds no controller, architect, daemon or person right",
-			protectedParkOrdinary, managed.root, map[string]any{"status": "backlog", "expected_sequence": read.LastSeq}, "STATUS_WRITE_NOT_PERMITTED")
-	})
-	p.step("other-unauthorized-writes-refused", func(t *testing.T) {
-		child := p.worker(t, managed.child)
-		p.inFlight(t, managed.child)
-		architect := p.architect(t, managed.root)
-		for _, status := range []string{"icebox", "triage"} {
-			p.refused(t, managed, managed.root+"'s managing architect "+architect, architect, managed.child,
-				map[string]any{"status": status}, "STATUS_WRITE_NOT_PERMITTED")
-		}
-		other := p.architect(t, person.root)
-		p.refused(t, managed, person.root+"'s architect "+other+", which does not manage "+managed.child, other, managed.child,
-			map[string]any{"status": "backlog"}, "STATUS_WRITE_NOT_PERMITTED")
-		worker := p.agents.role(child.issue, child.role).Session
-		if worker == "" {
-			t.Fatalf("premise: %s's %s worker process %d registered no session", child.issue, child.role, child.pid)
-		}
-		for _, key := range []string{managed.child, managed.root} {
-			p.refused(t, managed, managed.child+"'s "+child.role+" worker "+worker, worker, key,
-				map[string]any{"labels": []string{}}, "LEGION_LABEL_NOT_PERMITTED")
-		}
-	})
-	p.step("managing-parent-parks-and-resumes-its-active-child", func(t *testing.T) { p.managingParkAndResume(t, managed) })
-	p.step("parent-cannot-undo-a-persons-stop", func(t *testing.T) {
-		p.parentCannotUndo(t, person, "the person smoke", "user:smoke", "", func(t *testing.T) (int, []byte) {
-			return dispatchAnswerWith(t, p.board.base, http.MethodPatch, "/api/v1/issues/"+person.child,
-				map[string]any{"status": "backlog"}, signedInAsThePerson)
-		})
-	})
-	p.step("parent-cannot-undo-the-controllers-stop", func(t *testing.T) {
-		p.controller(t, protectedParkControllerA)
-		p.parentCannotUndo(t, controlled, "the controller "+protectedParkControllerA, record.StopActorController, "controller",
-			func(t *testing.T) (int, []byte) {
-				return p.provenWrite(t, protectedParkControllerA, http.MethodPatch, "/api/v1/issues/"+controlled.child,
-					map[string]any{"status": "backlog"})
-			})
-	})
-	p.step("withheld-controller-park-keeps-its-authority-at-commitment", func(t *testing.T) { p.withheldControllerPark(t, managed, controlled) })
-	p.step("a-stopped-root-resumes-only-on-a-persons-todo", func(t *testing.T) { p.rootResume(t, managed) })
-	t.Logf("wall time %s", time.Since(began))
-}
-
-// TestOnlyTheCurrentControllersParkKeepsAVerifyingChildStopped compares two parks of a child in
-// verification, each in a fresh one-tree project: the current controller's park where both of
-// Dispatch's gates are on, and an ordinary session's park, which Dispatch accepts only where both
-// gates are off. The idle rig cannot reach verification through a real merge, so each trial writes the
-// child's daemon record into verifying, with the issue's own state verifying and a pending close-wait
-// check, as the checker-wait test does on its live rig. That record is the only seeded state: each park
-// is a real write to Dispatch under the writer's own proven session. Each trial holds Dispatch's issue
-// notifications, has the person edit the child's title, makes the park, and delivers only the two
-// copies of the edit's event. No delivered event applies the park: the edit is no lifecycle event, and
-// the daemon's read of the child for it shows the park in Dispatch's current facts, which the daemon
-// takes there. Each trial prints the daemon's lines for the child that show which route took the park.
-// Where a read of the child's log took the park at its own event first, the trial does not test the
-// read; the subtest then runs a fresh trial, up to six, and judges the first trial whose park the read
-// took. The controller's park keeps the verification, stopped and with its wait; the ordinary session's
-// park ends it.
-func TestOnlyTheCurrentControllersParkKeepsAVerifyingChildStopped(t *testing.T) {
-	t.Parallel()
-	began := time.Now()
-	t.Run("the-current-controllers-park-in-a-protected-project", func(t *testing.T) {
-		protectedParkReadTrials(t, func(t *testing.T) bool {
-			p := newProtectedParkRig(t, "verifying")
-			tree := p.trees[0]
-			p.gates(t, tree)
-			p.controller(t, protectedParkControllerA)
-			kept, entered, read := p.verifyingPark(t, tree, "the current controller "+protectedParkControllerA, protectedParkControllerA, "controller")
-			if !read {
-				return false
-			}
-			if kept.Phase != phase.Verifying || kept.Status != "backlog" || !record.VerificationParked(kept) || kept.StoppedBy != tree.child ||
-				kept.CloseWaitSince == nil || !kept.CloseWaitSince.Equal(entered) {
-				t.Fatalf("after the current controller's park, %s stands in %s at %s, stopped by %q, with a close wait since %v; "+
-					"want verifying at backlog, stopped by itself, with its wait since %s: the controller's park keeps the verification stopped",
-					tree.child, kept.Phase, kept.Status, kept.StoppedBy, kept.CloseWaitSince, entered)
-			}
-			return true
-		})
-	})
-	t.Run("an-ordinary-sessions-accepted-park-in-a-compatibility-project", func(t *testing.T) {
-		protectedParkReadTrials(t, func(t *testing.T) bool {
-			p := &protectedParkRig{newAdmittedParkRig(t, "verifying")}
-			tree := p.trees[0]
-			p.setting(t, false)
-			ended, _, read := p.verifyingPark(t, tree, "the ordinary session "+admittedParkProven, admittedParkProven, "")
-			if !read {
-				return false
-			}
-			if ended.Phase != phase.Done || record.VerificationParked(ended) || ended.Status != "backlog" {
-				t.Fatalf("after the ordinary session's accepted park, %s stands in %s at %s, stopped by %q, in the workflow %t; "+
-					"want it out of verification, at done and backlog: only the controller's park keeps a verification stopped",
-					tree.child, ended.Phase, ended.Status, ended.StoppedBy, record.InWorkflow(ended))
-			}
-			return true
-		})
-	})
-	t.Logf("wall time %s", time.Since(began))
-}
-
-const protectedParkTrials = 6
-
-func protectedParkReadTrials(t *testing.T, trial func(t *testing.T) bool) {
-	t.Helper()
-	for attempt := 1; attempt <= protectedParkTrials; attempt++ {
-		read := false
-		if !t.Run(fmt.Sprintf("trial-%d", attempt), func(t *testing.T) { read = trial(t) }) || read {
-			return
-		}
+	p := newProtectedParkRig(t, "ordinary")
+	tree := p.trees[0]
+	p.gates(t, tree)
+	p.worker(t, tree.child)
+	read := p.issueRead(t, tree.root)
+	if read.Status != "in_progress" {
+		t.Fatalf("premise: Dispatch shows %s %s, want in_progress", tree.root, read.Status)
 	}
-	t.Fatalf("inconclusive: in each of %d trials the daemon took the park at its own event from Dispatch's log before its read of Dispatch's current facts took it",
-		protectedParkTrials)
+	p.refused(t, tree, "the ordinary session "+protectedParkOrdinary+", which holds no controller, architect, daemon or person right",
+		protectedParkOrdinary, tree.root, map[string]any{"status": "backlog", "expected_sequence": read.LastSeq}, "STATUS_WRITE_NOT_PERMITTED")
+}
+
+// TestAProtectedProjectRefusesTheManagingArchitectsDeferralOfItsChild runs a fresh project with both
+// of Dispatch's gates on, proven_sessions and the parent status rule. Dispatch refuses with
+// STATUS_WRITE_NOT_PERMITTED the managing architect's move of its active child to icebox and to
+// triage, and neither refusal stops or changes anything.
+func TestAProtectedProjectRefusesTheManagingArchitectsDeferralOfItsChild(t *testing.T) {
+	t.Parallel()
+	p := newProtectedParkRig(t, "deferred")
+	tree := p.trees[0]
+	p.gates(t, tree)
+	p.worker(t, tree.child)
+	p.inFlight(t, tree.child)
+	architect := p.architect(t, tree.root)
+	for _, status := range []string{"icebox", "triage"} {
+		p.refused(t, tree, tree.root+"'s managing architect "+architect, architect, tree.child,
+			map[string]any{"status": status}, "STATUS_WRITE_NOT_PERMITTED")
+	}
+}
+
+// TestAProtectedProjectRefusesAnArchitectsParkOfAChildItDoesNotManage runs a fresh two-tree project
+// with both of Dispatch's gates on, proven_sessions and the parent status rule. Dispatch refuses with
+// STATUS_WRITE_NOT_PERMITTED one tree's architect's park of the other tree's active child, and the
+// refusal stops or changes nothing.
+func TestAProtectedProjectRefusesAnArchitectsParkOfAChildItDoesNotManage(t *testing.T) {
+	t.Parallel()
+	p := newProtectedParkRig(t, "managed", "other")
+	tree, other := p.trees[0], p.trees[1]
+	p.gates(t, tree)
+	p.worker(t, tree.child)
+	p.inFlight(t, tree.child)
+	architect := p.architect(t, other.root)
+	p.refused(t, tree, other.root+"'s architect "+architect+", which does not manage "+tree.child, architect, tree.child,
+		map[string]any{"status": "backlog"}, "STATUS_WRITE_NOT_PERMITTED")
+}
+
+// TestAProtectedProjectRefusesAWorkersRemovalOfTheLegionLabel runs a fresh project with both of
+// Dispatch's gates on, proven_sessions and the parent status rule. Dispatch refuses with
+// LEGION_LABEL_NOT_PERMITTED a worker's removal of the legion label from its own issue and from its
+// root, and neither refusal stops or changes anything.
+func TestAProtectedProjectRefusesAWorkersRemovalOfTheLegionLabel(t *testing.T) {
+	t.Parallel()
+	p := newProtectedParkRig(t, "labelled")
+	tree := p.trees[0]
+	p.gates(t, tree)
+	child := p.worker(t, tree.child)
+	p.inFlight(t, tree.child)
+	worker := p.agents.role(child.issue, child.role).Session
+	if worker == "" {
+		t.Fatalf("premise: %s's %s worker process %d registered no session", child.issue, child.role, child.pid)
+	}
+	for _, key := range []string{tree.child, tree.root} {
+		p.refused(t, tree, tree.child+"'s "+child.role+" worker "+worker, worker, key,
+			map[string]any{"labels": []string{}}, "LEGION_LABEL_NOT_PERMITTED")
+	}
+}
+
+// TestAProtectedProjectsManagingParentParksItsActiveChild runs a fresh project with both of Dispatch's
+// gates on, proven_sessions and the parent status rule. The managing architect's park of its active
+// child ends the child's local work and takes it out of the workflow, unmarked or marked by that park
+// alone, so that the managing parent may resume it. While the child stays parked the daemon starts
+// none of its role processes again, and the parent's own workers run on.
+func TestAProtectedProjectsManagingParentParksItsActiveChild(t *testing.T) {
+	t.Parallel()
+	p := newProtectedParkRig(t, "managed")
+	tree := p.trees[0]
+	p.gates(t, tree)
+	parked := p.managingPark(t, tree)
+	for _, gone := range p.unreplaced(t, parked.roots) {
+		t.Errorf("the park of %s ended its parent's %s; a park of a child does not stop its parent", tree.child, gone)
+	}
+	p.noLaunch(t, "after the managing parent's park", tree.child, parked.launched)
+}
+
+// TestAProtectedProjectsManagingParentResumesTheChildItParked runs a fresh project with both of
+// Dispatch's gates on, proven_sessions and the parent status rule. After the managing architect parks
+// its active child, the architect's todo resumes the child once: a new worker process starts and runs
+// unmarked, and a second todo starts none of the child's role processes a second time.
+func TestAProtectedProjectsManagingParentResumesTheChildItParked(t *testing.T) {
+	t.Parallel()
+	p := newProtectedParkRig(t, "resumed")
+	tree := p.trees[0]
+	p.gates(t, tree)
+	p.managingResume(t, tree, p.managingPark(t, tree))
+}
+
+// TestAProtectedProjectsParentCannotUndoAPersonsStop runs a fresh project with both of Dispatch's gates
+// on, proven_sessions and the parent status rule. After a person parks the active child, which stops
+// it by itself, Dispatch refuses with STATUS_WRITE_NOT_PERMITTED the managing architect's todo of the
+// child, and the refusal resumes, stops or changes nothing.
+func TestAProtectedProjectsParentCannotUndoAPersonsStop(t *testing.T) {
+	t.Parallel()
+	p := newProtectedParkRig(t, "person")
+	tree := p.trees[0]
+	p.gates(t, tree)
+	p.parentCannotUndo(t, tree, "the person smoke", "user:smoke", "", func(t *testing.T) (int, []byte) {
+		return dispatchAnswerWith(t, p.board.base, http.MethodPatch, "/api/v1/issues/"+tree.child,
+			map[string]any{"status": "backlog"}, signedInAsThePerson)
+	})
+}
+
+// TestAProtectedProjectsParentCannotUndoTheControllersStop runs a fresh project with both of Dispatch's
+// gates on, proven_sessions and the parent status rule. After the controller parks the active child,
+// which stops it by itself with the controller's authority, Dispatch refuses with
+// STATUS_WRITE_NOT_PERMITTED the managing architect's todo of the child, and the refusal resumes,
+// stops or changes nothing.
+func TestAProtectedProjectsParentCannotUndoTheControllersStop(t *testing.T) {
+	t.Parallel()
+	p := newProtectedParkRig(t, "controlled")
+	tree := p.trees[0]
+	p.gates(t, tree)
+	p.controller(t, protectedParkControllerA)
+	p.parentCannotUndo(t, tree, "the controller "+protectedParkControllerA, record.StopActorController, "controller",
+		func(t *testing.T) (int, []byte) {
+			return p.provenWrite(t, protectedParkControllerA, http.MethodPatch, "/api/v1/issues/"+tree.child,
+				map[string]any{"status": "backlog"})
+		})
+}
+
+// TestAProtectedProjectKeepsAWithheldControllerParksAuthorityAtCommitment runs a fresh two-tree project
+// with both of Dispatch's gates on, proven_sessions and the parent status rule. The controller parks
+// one tree's root while the trial holds Dispatch's issue notifications, and the controller changes
+// before the daemon takes the park. Dispatch then refuses with STATUS_WRITE_NOT_PERMITTED the former
+// controller's park of the other root, and the refusal stops or changes nothing. Once delivered, the
+// withheld park stops the whole tree with the controller's authority, which Dispatch committed it
+// with, though the daemon's records name the new controller when it takes the park.
+func TestAProtectedProjectKeepsAWithheldControllerParksAuthorityAtCommitment(t *testing.T) {
+	t.Parallel()
+	p := newProtectedParkRig(t, "withheld", "other")
+	tree, other := p.trees[0], p.trees[1]
+	p.gates(t, tree)
+	p.controller(t, protectedParkControllerA)
+	p.withheldControllerPark(t, tree, other)
+}
+
+// TestAProtectedProjectsStoppedRootDoesNotResumeOnTheControllersTodo runs a fresh project with both of
+// Dispatch's gates on, proven_sessions and the parent status rule. After the controller parks a root,
+// which stops its whole tree, the controller's todo of the root leaves it stopped and starts none of
+// its role processes, and a person's todo then resumes it.
+func TestAProtectedProjectsStoppedRootDoesNotResumeOnTheControllersTodo(t *testing.T) {
+	t.Parallel()
+	p := newProtectedParkRig(t, "stopped")
+	tree := p.trees[0]
+	p.gates(t, tree)
+	p.controllerStopsRoot(t, tree)
+	p.controllerTodoLeavesRootStopped(t, tree)
+	p.personResumesRoot(t, tree)
+}
+
+// TestAProtectedProjectsResumedRootLeavesItsChildStoppedUntilItsOwnTodo runs a fresh project with both
+// of Dispatch's gates on, proven_sessions and the parent status rule. After the controller parks a
+// root, which stops its whole tree, a person's todo resumes the root alone: the child stays stopped by
+// its root and starts no role process until a person's todo of the child itself puts it back in the
+// workflow.
+func TestAProtectedProjectsResumedRootLeavesItsChildStoppedUntilItsOwnTodo(t *testing.T) {
+	t.Parallel()
+	p := newProtectedParkRig(t, "descendant")
+	tree := p.trees[0]
+	p.gates(t, tree)
+	p.controllerStopsRoot(t, tree)
+	launched := p.launches(tree.child)
+	p.personResumesRoot(t, tree)
+	p.childResumesAlone(t, tree, launched)
+}
+
+// TestAProtectedProjectKeepsAVerifyingChildStoppedOnTheCurrentControllersPark parks a child in
+// verification in a fresh one-tree project with both of Dispatch's gates on, proven_sessions and the
+// parent status rule. The idle rig cannot reach verification through a real merge, so the trial writes
+// the child's daemon record into verifying, with the issue's own state verifying and a pending
+// close-wait check, as the checker-wait test does on its live rig. That record is the only seeded
+// state: the park is a real write to Dispatch under the current controller's own proven session. The
+// trial holds Dispatch's issue notifications, has the person edit the child's title, makes the park,
+// and delivers only the two copies of the edit's event. No delivered event applies the park: the edit
+// is no lifecycle event, and the daemon's read of the child for it shows the park in Dispatch's
+// current facts, which the daemon takes there. The trial prints the daemon's lines for the child that
+// show which route took the park, and fails as inconclusive where a read of the child's log took the
+// park at its own event first. The controller's park keeps the child in verification at backlog,
+// stopped by itself and with its wait.
+func TestAProtectedProjectKeepsAVerifyingChildStoppedOnTheCurrentControllersPark(t *testing.T) {
+	t.Parallel()
+	p := newProtectedParkRig(t, "verifying")
+	tree := p.trees[0]
+	p.gates(t, tree)
+	p.controller(t, protectedParkControllerA)
+	kept, entered := p.verifyingPark(t, tree, "the current controller "+protectedParkControllerA, protectedParkControllerA, "controller")
+	if kept.Phase != phase.Verifying || kept.Status != "backlog" || !record.VerificationParked(kept) || kept.StoppedBy != tree.child ||
+		kept.CloseWaitSince == nil || !kept.CloseWaitSince.Equal(entered) {
+		t.Fatalf("after the current controller's park, %s stands in %s at %s, stopped by %q, with a close wait since %v; "+
+			"want verifying at backlog, stopped by itself, with its wait since %s: the controller's park keeps the verification stopped",
+			tree.child, kept.Phase, kept.Status, kept.StoppedBy, kept.CloseWaitSince, entered)
+	}
+}
+
+// TestACompatibilityProjectEndsAVerificationOnAnOrdinarySessionsPark parks a child in verification in
+// a fresh one-tree project with both of Dispatch's gates off, where Dispatch accepts an ordinary
+// session's park. The trial seeds the child's daemon record into verifying and routes the park to the
+// daemon's read of Dispatch's current facts, as the protected project's controller trial does, and
+// fails as inconclusive where a read of the child's log took the park at its own event first. The
+// ordinary session's park ends the verification: the child leaves it at done and backlog.
+func TestACompatibilityProjectEndsAVerificationOnAnOrdinarySessionsPark(t *testing.T) {
+	t.Parallel()
+	p := &protectedParkRig{newAdmittedParkRig(t, "verifying")}
+	tree := p.trees[0]
+	p.setting(t, false)
+	ended, _ := p.verifyingPark(t, tree, "the ordinary session "+admittedParkProven, admittedParkProven, "")
+	if ended.Phase != phase.Done || record.VerificationParked(ended) || ended.Status != "backlog" {
+		t.Fatalf("after the ordinary session's accepted park, %s stands in %s at %s, stopped by %q, in the workflow %t; "+
+			"want it out of verification, at done and backlog: only the controller's park keeps a verification stopped",
+			tree.child, ended.Phase, ended.Status, ended.StoppedBy, record.InWorkflow(ended))
+	}
 }
 
 func newProtectedParkRig(t *testing.T, names ...string) *protectedParkRig {
@@ -269,13 +363,19 @@ func (p *protectedParkRig) gates(t *testing.T, tree admittedParkTree) {
 	}
 }
 
-func (p *protectedParkRig) managingParkAndResume(t *testing.T, tree admittedParkTree) {
+type protectedParkManaged struct {
+	architect string
+	child     admittedParkWorker
+	roots     []admittedParkWorker
+	launched  map[string]int
+}
+
+func (p *protectedParkRig) managingPark(t *testing.T, tree admittedParkTree) protectedParkManaged {
 	t.Helper()
 	architect := p.architect(t, tree.root)
 	child := p.worker(t, tree.child)
 	p.inFlight(t, tree.child)
-	roots := p.liveWorkers(tree.root)
-	launched := p.launches(tree.child)
+	parked := protectedParkManaged{architect: architect, child: child, roots: p.liveWorkers(tree.root), launched: p.launches(tree.child)}
 	status, answer := p.provenWrite(t, architect, http.MethodPatch, "/api/v1/issues/"+tree.child, map[string]any{"status": "backlog"})
 	if status != http.StatusOK {
 		t.Fatalf("the managing architect %s's park of its active child %s = %d %s, want 200", architect, tree.child, status, answerNote(answer))
@@ -294,11 +394,13 @@ func (p *protectedParkRig) managingParkAndResume(t *testing.T, tree admittedPark
 		t.Fatalf("after the managing parent's park, %s is in the workflow %t with stop mark %+v; want it out of the workflow, unmarked or marked by its own park at sequence %d with the managing parent's session %s as actor, so that the managing parent alone may resume it",
 			tree.child, record.InWorkflow(*read), row, park.Seq, architect)
 	}
-	for _, gone := range p.unreplaced(t, roots) {
-		t.Errorf("the park of %s ended its parent's %s; a park of a child does not stop its parent", tree.child, gone)
-	}
-	p.noLaunch(t, "after the managing parent's park", tree.child, launched)
-	status, answer = p.provenWrite(t, architect, http.MethodPatch, "/api/v1/issues/"+tree.child, map[string]any{"status": "todo"})
+	return parked
+}
+
+func (p *protectedParkRig) managingResume(t *testing.T, tree admittedParkTree, parked protectedParkManaged) {
+	t.Helper()
+	architect := parked.architect
+	status, answer := p.provenWrite(t, architect, http.MethodPatch, "/api/v1/issues/"+tree.child, map[string]any{"status": "todo"})
 	if status != http.StatusOK {
 		t.Fatalf("the managing architect %s's resume of the child %s it parked = %d %s, want 200", architect, tree.child, status, answerNote(answer))
 	}
@@ -309,14 +411,14 @@ func (p *protectedParkRig) managingParkAndResume(t *testing.T, tree admittedPark
 	}
 	p.taken(t, tree.child, resume.Seq)
 	resumed := p.worker(t, tree.child)
-	if resumed.pid == child.pid && resumed.started == child.started {
-		t.Fatalf("after the resume, %s's working process is the parked process %d, want a new one", tree.child, child.pid)
+	if resumed.pid == parked.child.pid && resumed.started == parked.child.started {
+		t.Fatalf("after the resume, %s's working process is the parked process %d, want a new one", tree.child, parked.child.pid)
 	}
 	t.Logf("the managing parent's resume started %s's %s worker process %d", tree.child, resumed.role, resumed.pid)
-	p.oneLaunchEach(t, "after the managing parent's resume", tree.child, launched)
+	p.inFlight(t, tree.child)
 	status, answer = p.provenWrite(t, architect, http.MethodPatch, "/api/v1/issues/"+tree.child, map[string]any{"status": "todo"})
 	t.Logf("a second todo of %s by its managing architect = %d %s", tree.child, status, answerNote(answer))
-	p.oneLaunchEach(t, "after a second todo", tree.child, launched)
+	p.oneLaunchEach(t, "after the managing parent's resume and a second todo", tree.child, parked.launched)
 	if runs, how := resumed.runs(); !runs || p.row(t, tree.child).stoppedBy != "" {
 		t.Fatalf("after a second todo, %s's resumed worker process %d is %s and its stop mark %+v, want it running and unmarked",
 			tree.child, resumed.pid, how, p.row(t, tree.child))
@@ -405,14 +507,40 @@ func (p *protectedParkRig) withheldControllerPark(t *testing.T, tree, other admi
 	}
 }
 
-func (p *protectedParkRig) rootResume(t *testing.T, tree admittedParkTree) {
+func (p *protectedParkRig) controllerStopsRoot(t *testing.T, tree admittedParkTree) {
 	t.Helper()
-	if row := p.row(t, tree.root); row.stoppedBy != tree.root {
-		t.Fatalf("premise: %s's stop mark is %+v, want it stopped by itself", tree.root, row)
+	p.controller(t, protectedParkControllerA)
+	p.worker(t, tree.child)
+	read := p.issueRead(t, tree.root)
+	if read.Status != "in_progress" {
+		t.Fatalf("premise: Dispatch shows %s %s, want in_progress", tree.root, read.Status)
 	}
-	rootLaunches, childLaunches := p.launches(tree.root), p.launches(tree.child)
-	status, answer := p.provenWrite(t, protectedParkControllerB, http.MethodPatch, "/api/v1/issues/"+tree.root, map[string]any{"status": "todo"})
-	t.Logf("the current controller %s: PATCH %s status todo = %d %s", protectedParkControllerB, tree.root, status, answerNote(answer))
+	status, answer := p.provenWrite(t, protectedParkControllerA, http.MethodPatch, "/api/v1/issues/"+tree.root,
+		map[string]any{"status": "backlog", "expected_sequence": read.LastSeq})
+	if status != http.StatusOK {
+		t.Fatalf("the controller %s's park of %s = %d %s, want 200", protectedParkControllerA, tree.root, status, answerNote(answer))
+	}
+	park := p.committed(t, tree.root, "status")
+	p.logEvent(t, tree.root, park)
+	if park.actor() != "session:"+protectedParkControllerA || !park.Actor.Proven || park.Payload.Status != "backlog" || park.Payload.StatusRole != "controller" {
+		t.Fatalf("premise: the park is %s proven %t to %s with status_role %q, want session:%s proven to backlog with status_role controller",
+			park.actor(), park.Actor.Proven, park.Payload.Status, park.Payload.StatusRole, protectedParkControllerA)
+	}
+	p.taken(t, tree.root, park.Seq)
+	p.treeEnds(t, "the controller's park of "+tree.root, tree)
+	row, below := p.row(t, tree.root), p.row(t, tree.child)
+	t.Logf("after the controller's park at sequence %d, %s's stop mark is %+v and %s's %+v", park.Seq, tree.root, row, tree.child, below)
+	if row.stoppedBy != tree.root || row.stopActor != record.StopActorController || row.stopSeq != park.Seq || below.stoppedBy != tree.root {
+		t.Fatalf("premise: after the controller's park at sequence %d, %s's stop mark is %+v and %s's %+v, want both stopped by %s, the root with the actor %q",
+			park.Seq, tree.root, row, tree.child, below, tree.root, record.StopActorController)
+	}
+}
+
+func (p *protectedParkRig) controllerTodoLeavesRootStopped(t *testing.T, tree admittedParkTree) {
+	t.Helper()
+	launched := p.launches(tree.root)
+	status, answer := p.provenWrite(t, protectedParkControllerA, http.MethodPatch, "/api/v1/issues/"+tree.root, map[string]any{"status": "todo"})
+	t.Logf("the current controller %s: PATCH %s status todo = %d %s", protectedParkControllerA, tree.root, status, answerNote(answer))
 	switch status {
 	case http.StatusOK:
 		todo := p.committed(t, tree.root, "status")
@@ -423,42 +551,51 @@ func (p *protectedParkRig) rootResume(t *testing.T, tree admittedParkTree) {
 		t.Fatalf("the controller's todo of the stopped root %s = %d %s, want 200 or 403", tree.root, status, answerNote(answer))
 	}
 	if testwait.Holds(admittedParkQuiet, idleRigPoll, func() bool {
-		return p.row(t, tree.root).stoppedBy != tree.root || !maps.Equal(p.launches(tree.root), rootLaunches)
+		return p.row(t, tree.root).stoppedBy != tree.root || !maps.Equal(p.launches(tree.root), launched)
 	}) {
 		t.Fatalf("after the controller's todo, %s's stop mark is %+v and its role processes started %v times, was %v; a stopped root resumes only on a person's todo",
-			tree.root, p.row(t, tree.root), p.launches(tree.root), rootLaunches)
+			tree.root, p.row(t, tree.root), p.launches(tree.root), launched)
 	}
+	t.Logf("for %s after the controller's todo, %s stays stopped by itself and starts no role process", admittedParkQuiet, tree.root)
+}
+
+func (p *protectedParkRig) personResumesRoot(t *testing.T, tree admittedParkTree) {
+	t.Helper()
+	launched := p.launches(tree.root)
 	if p.issueRead(t, tree.root).Status != "backlog" {
 		p.personMove(t, tree.root, "backlog")
 	}
 	todo := p.personMove(t, tree.root, "todo")
 	idleRigEventually(t, tree.root+" resumed by the person's todo at sequence "+fmt.Sprint(todo.Seq), func() bool {
-		return p.row(t, tree.root).stoppedBy == "" && protectedParkLaunched(p.launches(tree.root), rootLaunches)
+		return p.row(t, tree.root).stoppedBy == "" && protectedParkLaunched(p.launches(tree.root), launched)
 	})
-	t.Logf("the person's todo resumed %s: stop mark %+v, role processes started %v times, was %v", tree.root, p.row(t, tree.root), p.launches(tree.root), rootLaunches)
+	t.Logf("the person's todo resumed %s: stop mark %+v, role processes started %v times, was %v", tree.root, p.row(t, tree.root), p.launches(tree.root), launched)
+}
+
+func (p *protectedParkRig) childResumesAlone(t *testing.T, tree admittedParkTree, launched map[string]int) {
+	t.Helper()
 	if testwait.Holds(admittedParkQuiet, idleRigPoll, func() bool {
-		return p.row(t, tree.child).stoppedBy != tree.root || !maps.Equal(p.launches(tree.child), childLaunches)
+		return p.row(t, tree.child).stoppedBy != tree.root || !maps.Equal(p.launches(tree.child), launched)
 	}) {
 		t.Fatalf("after the person resumed %s, its child %s's stop mark is %+v and its role processes started %v times, was %v; want it stopped until its own resume",
-			tree.root, tree.child, p.row(t, tree.child), p.launches(tree.child), childLaunches)
+			tree.root, tree.child, p.row(t, tree.child), p.launches(tree.child), launched)
 	}
 	read := p.issueRead(t, tree.child)
-	t.Logf("Dispatch shows %s %s; it stays stopped by %s after its parent's resume", tree.child, read.Status, tree.root)
+	t.Logf("Dispatch shows %s %s; for %s after its parent's resume it stays stopped by %s and starts no role process", tree.child, read.Status, admittedParkQuiet, tree.root)
 	if read.Status == "todo" {
 		p.personMove(t, tree.child, "backlog")
 	}
-	todo = p.personMove(t, tree.child, "todo")
+	todo := p.personMove(t, tree.child, "todo")
 	idleRigEventually(t, tree.child+" resumed by its own todo at sequence "+fmt.Sprint(todo.Seq), func() bool { return p.row(t, tree.child).stoppedBy == "" })
 	got := readIssue(t, p.pool, tree.child)
-	running := testwait.Holds(admittedParkQuiet, idleRigPoll, func() bool { return len(p.liveWorkers(tree.child)) > 0 })
-	t.Logf("the person's todo of %s cleared its stop: the daemon records it at %s %s, in the workflow %t; a worker process of it runs within %s: %t",
-		tree.child, got.Phase, got.Status, record.InWorkflow(*got), admittedParkQuiet, running)
+	t.Logf("the person's todo of %s cleared its stop: the daemon records it at %s %s, in the workflow %t, with %d worker processes running",
+		tree.child, got.Phase, got.Status, record.InWorkflow(*got), len(p.liveWorkers(tree.child)))
 	if !record.InWorkflow(*got) {
 		t.Fatalf("after its own todo, %s stands at %s %s, out of the workflow; want it back in the workflow", tree.child, got.Phase, got.Status)
 	}
 }
 
-func (p *protectedParkRig) verifyingPark(t *testing.T, tree admittedParkTree, who, session, wantRole string) (record.Issue, time.Time, bool) {
+func (p *protectedParkRig) verifyingPark(t *testing.T, tree admittedParkTree, who, session, wantRole string) (record.Issue, time.Time) {
 	t.Helper()
 	p.worker(t, tree.child)
 	p.inFlight(t, tree.child)
@@ -490,9 +627,7 @@ func (p *protectedParkRig) verifyingPark(t *testing.T, tree admittedParkTree, wh
 	}
 	p.deliverEditOnly(t, tree.child, edit.Seq, park.Seq, since)
 	p.taken(t, tree.child, park.Seq)
-	if !p.readRoute(t, tree.child, park.Seq, mark) {
-		return record.Issue{}, entered, false
-	}
+	p.readRoute(t, tree.child, park.Seq, mark)
 	p.exits(t, who+"'s park of the verifying child "+tree.child, workers...)
 	got := readIssue(t, p.pool, tree.child)
 	t.Logf("after %s's park at sequence %d, the daemon records %s in %s at %s, stopped by %q, stop mark %+v, close wait since %v, in the workflow %t; %d worker processes ran before the park and none runs",
@@ -502,7 +637,7 @@ func (p *protectedParkRig) verifyingPark(t *testing.T, tree admittedParkTree, wh
 		t.Fatalf("within %s of %s's park, %s moved from %s at %s stopped by %q to %s at %s stopped by %q",
 			admittedParkQuiet, who, tree.child, got.Phase, got.Status, got.StoppedBy, after.Phase, after.Status, after.StoppedBy)
 	}
-	return *got, entered, true
+	return *got, entered
 }
 
 func (p *protectedParkRig) personEdit(t *testing.T, key string) admittedParkEvent {
@@ -570,7 +705,7 @@ const (
 	protectedParkLogLine  = "issue worker: a stop the worker missed is taken at its own event"
 )
 
-func (p *protectedParkRig) readRoute(t *testing.T, key string, seq int64, mark int) bool {
+func (p *protectedParkRig) readRoute(t *testing.T, key string, seq int64, mark int) {
 	t.Helper()
 	var lines []string
 	unsettled, first := 0, ""
@@ -597,13 +732,11 @@ func (p *protectedParkRig) readRoute(t *testing.T, key string, seq int64, mark i
 	switch first {
 	case protectedParkReadLine:
 		t.Logf("route: the daemon took %s's park at sequence %d from its read of Dispatch's current facts, before any route took it at its own event; no delivered event applied it", key, seq)
-		return true
 	case protectedParkLogLine:
-		t.Logf("route: the daemon took %s's park at its own event at sequence %d from Dispatch's log before its read of Dispatch's current facts; this trial does not test the read", key, seq)
-		return false
+		t.Fatalf("inconclusive: the daemon took %s's park at its own event at sequence %d from Dispatch's log before its read of Dispatch's current facts; this trial does not test the read", key, seq)
+	default:
+		t.Fatalf("inconclusive: no daemon line %q or %q names %s at sequence %d, though the daemon took the park", protectedParkReadLine, protectedParkLogLine, key, seq)
 	}
-	t.Fatalf("inconclusive: no daemon line %q or %q names %s at sequence %d, though the daemon took the park", protectedParkReadLine, protectedParkLogLine, key, seq)
-	return false
 }
 
 func (p *protectedParkRig) verifying(t *testing.T, key string) time.Time {
