@@ -230,6 +230,7 @@ func TestAServiceKeeperLogsInAgainBeforeTheHubEndsItsLogin(t *testing.T) {
 // starts to log in again 2 minutes before that, 8 minutes 30 seconds after the login, and not 2
 // minutes before the full 15 minutes.
 func TestAServiceKeeperLogsInAgainBeforeTheShortestLoginTheHubDraws(t *testing.T) {
+	t.Parallel()
 	rig := newRig(t, nil, (&presented{}).serviceToken)
 	fake := clocktest.New(time.Now())
 	token := platformToken(daemonAccount, fake.Now().Add(time.Hour))

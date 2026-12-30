@@ -56,6 +56,7 @@ type RecordRevisions struct {
 	resumable  bool
 	attaching  func()
 	watching   func(from uint64)
+	ended      func(err error)
 }
 
 type revisionAt struct {
@@ -117,6 +118,9 @@ func (r *RecordRevisions) Run(ctx context.Context) {
 	for {
 		changed := r.client.ConnectionChanged()
 		err := r.watch(ctx, changed)
+		if r.ended != nil {
+			r.ended(err)
+		}
 		if ctx.Err() != nil {
 			return
 		}
@@ -220,7 +224,7 @@ func (r *RecordRevisions) watch(ctx context.Context, changed <-chan struct{}) er
 			r.forget(r.clock.Now())
 			forget.Reset(revisionsForgetEvery)
 		case <-silent.C():
-			if read == nil || len(watcher.Updates()) > 0 {
+			if len(watcher.Updates()) > 0 {
 				continue
 			}
 			return fmt.Errorf("cistore: the watch of the CI records' revisions delivered nothing for %s before it caught up: %w",
@@ -298,14 +302,6 @@ func see(revisions map[string]revisionAt, entry jetstream.KeyValueEntry) bool {
 		return true
 	}
 	return false
-}
-
-func (r *RecordRevisions) attach(read map[string]revisionAt, state bus.StreamState, changed <-chan struct{}) {
-	var through uint64
-	for _, at := range read {
-		through = max(through, at.revision)
-	}
-	r.attachRead(read, state, changed, false, through)
 }
 
 func (r *RecordRevisions) attachRead(read map[string]revisionAt, state bus.StreamState, changed <-chan struct{}, resumed bool, through uint64) {
