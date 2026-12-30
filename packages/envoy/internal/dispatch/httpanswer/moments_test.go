@@ -223,9 +223,10 @@ func (c *momentConn) fill() error {
 		if err := c.TCPConn.SetWriteDeadline(time.Now().Add(50 * time.Millisecond)); err != nil {
 			return err
 		}
-		written := 0
+		called, written := false, 0
 		var refused error
 		err := raw.Write(func(fd uintptr) bool {
+			called = true
 			for {
 				n, err := syscall.Write(int(fd), chunk)
 				written += max(n, 0)
@@ -244,7 +245,7 @@ func (c *momentConn) fill() error {
 		if !errors.Is(err, os.ErrDeadlineExceeded) {
 			return fmt.Errorf("fill the connection's send queue: %w", err)
 		}
-		if written == 0 {
+		if called && written == 0 {
 			break
 		}
 	}

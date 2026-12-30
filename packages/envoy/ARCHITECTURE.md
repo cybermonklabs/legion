@@ -514,7 +514,7 @@ The three share one module, which pins their dependency versions, and one image;
   A download is copied through a buffer, so each write's budget, and the read deadline its commitment sets, start after its source read, and only a write or flush to the client counts as a cut.
   Every `text/event-stream` answer, the going-request, going-run and model-draft streams, is an event stream: each frame has one budget, which its writes and its flush share, with no total stream duration bound.
   A pause between two writes of a download, or between two frames of an event stream, cuts nothing, and neither does the read that asks whether an event stream's caller still resolves.
-  What net/http sends after the handler returns goes out under a deadline that has not passed.
+  What net/http sends after the handler of a download or an event stream returns goes out under a deadline that has not passed.
   Each streamed listing, the unpaged issues and a project's artifacts, ends every write at one absolute end, counted from the listing's start.
   It declares that end at its first write, so an error it answers before then is a whole answer.
   An upgrade is a whole answer until its hijack; each socket then bounds its own writes, its 101 among them (below).
