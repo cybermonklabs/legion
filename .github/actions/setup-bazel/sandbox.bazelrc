@@ -1,10 +1,14 @@
 # The options setup-bazel adds to ~/.bazelrc in a job that builds or tests, once the job has the
 # unprivileged user namespaces linux-sandbox needs.
-# They are plain option lines, not a --config of the checkout's .bazelrc: a Bazel command over an
-# older tree, whose .bazelrc defines no such config, takes them too, and --config=ci pins no
-# sandbox, so a developer runs it on a machine without linux-sandbox. setup-bazel puts a digest of
-# the option lines in LEGION_TEST_SANDBOX, which is in every test's key, so a change to one of them
-# changes every test's key.
+# setup-bazel runs sandbox-rc.sh to mount /etc/hosts and put the digest of the resulting options in
+# every test's key. The plain option lines also work with older checkouts because they require no
+# named config in the checkout's .bazelrc.
+#
+# Only /etc/hosts is mounted. An action with a network namespace of its own reaches no nameserver
+# outside that namespace, though a resolver still reads /etc/resolv.conf for its search list,
+# timeouts and attempts, and can still reach one on its own loopback; and an action that needs the
+# network, a module download among them, needs the runner's own resolver, which a fixed file with
+# no nameserver would take away.
 #
 # Every sandboxed action runs under linux-sandbox, which gives an action tagged block-network,
 # every target with services among them, a network namespace of its own. With the strategy named,

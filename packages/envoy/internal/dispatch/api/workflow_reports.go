@@ -204,7 +204,8 @@ type runReportPullRead struct {
 	// conflict is whether GitHub's answers for the repository and the pull named different repositories.
 	conflict bool
 	// missing is whether GitHub answered that the pull request does not exist.
-	missing bool
+	missing      bool
+	redirectedTo int64
 }
 
 func (*runReportPullRead) Error() string { return "the workflow write needs a GitHub identity read" }
@@ -230,9 +231,11 @@ func (s *server) readRunReportPull(ctx context.Context, read *runReportPullRead)
 			return
 		}
 		answer, err := client.Repository(ctx, token, owner, repo)
-		// A launch records the repository its placement names now. A later report may follow GitHub's
-		// redirect, which names the same repository after a rename or a transfer.
-		if err != nil || answer.ID <= 0 || read.launch && !strings.EqualFold(answer.FullName, read.pull.Repository) {
+		if err != nil || answer.ID <= 0 {
+			return
+		}
+		if read.launch && !strings.EqualFold(answer.FullName, read.pull.Repository) {
+			read.redirectedTo = answer.ID
 			return
 		}
 		read.id.RepositoryID = answer.ID
@@ -680,8 +683,8 @@ func (s *server) releaseMergerCI(write *runReportWrite) error {
 	if err != nil || task == "" {
 		return err
 	}
-	event, err := s.AppendEvent(ctx, write.tx, core.IssueOwner(write.Issue).Event(
-		report.TaskChangedEvent, write.writer.Actor, report.TaskChanged{Task: task}))
+	event, err := s.AppendEvent(ctx, write.tx, model.WorkflowTaskChanged.New(
+		core.IssueOwner(write.Issue).Event("", write.writer.Actor, nil), write.writer.Actor, report.TaskChanged{Task: task}))
 	if err != nil {
 		return err
 	}
@@ -1144,7 +1147,7 @@ func (s *server) acceptRunReport(write *runReportWrite) (any, error) {
 	if err := core.BindRequestKeyRecovery(ctx, write.tx, core.RunReportRecovery{Receipt: receipt.ID, Answer: &receipt}); err != nil {
 		return nil, err
 	}
-	events = append(events, core.IssueOwner(write.Issue).Event(report.Event, author, report.Wake{Run: write.Run, Receipt: receipt.ID}))
+	events = append(events, model.WorkflowReportAccepted.New(core.IssueOwner(write.Issue).Event("", author, nil), author, report.Wake{Run: write.Run, Receipt: receipt.ID}))
 	if err := store.RunWrite(ctx, write.tx, func(batch *store.WriteBatch) error {
 		for index, event := range events {
 			if err := s.Deps.Events.QueueAppend(batch, event, func(written model.Event) { events[index] = written }); err != nil {
@@ -1207,7 +1210,7 @@ func (s *server) retainAssignedSideReview(write *runReportWrite, launch workflow
 	if err := workflowstore.RetireRunLaunch(ctx, write.tx, write.Issue, write.Run, launch.Number, ""); err != nil {
 		return true, nil, err
 	}
-	event, err := s.AppendEvent(ctx, write.tx, core.IssueOwner(write.Issue).Event(report.Event, author, report.Wake{Run: write.Run, Receipt: receipt.ID}))
+	event, err := s.AppendEvent(ctx, write.tx, model.WorkflowReportAccepted.New(core.IssueOwner(write.Issue).Event("", author, nil), author, report.Wake{Run: write.Run, Receipt: receipt.ID}))
 	if err != nil {
 		return true, nil, err
 	}

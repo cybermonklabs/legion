@@ -460,13 +460,13 @@ func Quiet(e model.Event) bool {
 		model.StepRecordedEventType, model.PlanRecordedEventType, model.IssueEligibilityChangedEventType:
 		return true
 	case "ask.edited":
-		edit, _ := model.AskEdited.Payload(e)
-		return edit.Quiet
+		edit, err := model.AskEdited.Payload(e)
+		return err == nil && edit.Quiet
 	case "ask.resolved":
-		resolution, _ := model.AskResolved.Payload(e)
-		return resolution.Quiet
+		resolution, err := model.AskResolved.Payload(e)
+		return err == nil && resolution.Quiet
 	case model.CheckStateChangedEventType:
-		if quietCheckState(e.Payload) {
+		if quietCheckState(e) {
 			return true
 		}
 	case "artifact.version":
@@ -517,16 +517,9 @@ func targetedMessage(payload any) bool {
 	}
 }
 
-func quietCheckState(payload any) bool {
-	switch state := payload.(type) {
-	case model.CheckStateChangedEventPayload:
-		return state.Quiet
-	case map[string]any:
-		quiet, _ := state["quiet"].(bool)
-		return quiet
-	default:
-		return false
-	}
+func quietCheckState(e model.Event) bool {
+	state, err := model.CheckStateChanged.Payload(e)
+	return err == nil && state.Quiet
 }
 
 func resolvedPriorityOnly(payload any) bool {

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"slices"
@@ -390,7 +391,10 @@ var inboxRecipientVisibleQuery = `select exists (select 1 from ` +
 	where a.id = $2 and a.open and a.issue_open and ($1 = '' or a.project_key = $1) and a.person = $4)`
 
 func (s *Server) AddRecordedWriteRecipients(ctx context.Context, event model.Event, add func(model.WriteRecipient)) error {
-	post := writtenPostOf(event)
+	post, err := writtenPostOf(event)
+	if err != nil {
+		return err
+	}
 	if (event.Type == "comment.created" && post.id != "") || event.Type == "comment.delivery" {
 		commentID, filter := post.id, ""
 		args := []any{post.id}
@@ -481,7 +485,7 @@ func (s *Server) AddRecordedWriteRecipients(ctx context.Context, event model.Eve
 	}
 	pool := s.Deps.Store.Pool
 	var person *string
-	err := pool.QueryRow(ctx, inboxRecipientPersonQuery, askID).Scan(&person)
+	err = pool.QueryRow(ctx, inboxRecipientPersonQuery, askID).Scan(&person)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
 	}
@@ -510,33 +514,43 @@ type writtenPost struct {
 	id, askID, replyTo, answeredBy string
 }
 
-func writtenPostOf(event model.Event) writtenPost {
+func writtenPostOf(event model.Event) (writtenPost, error) {
 	if ask, held := model.AskOf(event); held {
 		post := writtenPost{id: ask.ID}
 		if ask.Answer != nil && event.Type == model.AskAnswered.Type() {
 			post.answeredBy = ask.Answer.User
 		}
-		return post
+		return post, nil
 	}
 	switch payload := model.DecodedEventPayload(event).(type) {
 	case model.AskFollowerEventPayload:
-		return writtenPost{askID: payload.AskID}
+		return writtenPost{askID: payload.AskID}, nil
 	case model.AskRewriteEventPayload:
-		return writtenPost{id: payload.ID}
+		return writtenPost{id: payload.ID}, nil
 	case model.CommentEventPayload:
-		return writtenPost{id: payload.ID, askID: Deref(payload.AskID), replyTo: Deref(payload.ReplyTo)}
+		return writtenPost{id: payload.ID, askID: Deref(payload.AskID), replyTo: Deref(payload.ReplyTo)}, nil
 	case model.CommentDeliveryEventPayload:
-		return writtenPost{askID: Deref(payload.AskID)}
+		return writtenPost{askID: Deref(payload.AskID)}, nil
 	case model.MessageEventPayload:
-		return writtenPost{id: payload.ID}
+		return writtenPost{id: payload.ID}, nil
+	case model.MessageDeliveryEventPayload, model.MessageAcceptedEventPayload, model.MessageWithdrawnEventPayload:
+		return writtenPost{}, nil
+	case model.WorkflowWaitDeclaredEventPayload:
+		return writtenPost{askID: payload.AskID}, nil
 	case map[string]any:
 		var post writtenPost
 		post.id, _ = payload["id"].(string)
 		post.askID, _ = payload["ask_id"].(string)
 		post.replyTo, _ = payload["reply_to"].(string)
-		return post
+		return post, nil
+	default:
+		family, _, _ := strings.Cut(event.Type, ".")
+		_, namesAsk := model.StoredPayloadMembers(payload)["ask_id"]
+		if namesAsk || family == "ask" || family == "comment" || family == "message" {
+			return writtenPost{}, fmt.Errorf("the recipients of event %d (%s) cannot be read from a payload of type %T", event.ID, event.Type, payload)
+		}
+		return writtenPost{}, nil
 	}
-	return writtenPost{}
 }
 
 func mergeWriteVary(header http.Header, lines []string) {

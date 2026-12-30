@@ -909,9 +909,9 @@ func (w protectedMergeWaiters) finalize(t *testing.T, issue string, number int, 
 	}
 	defer tx.Rollback(t.Context())
 	event, err := api.ServerDepsForTest(w.tour.Served).Events.Append(t.Context(), tx, core.OwnerEventForTest(core.IssueOwnerForTest(issue),
-		"pull_request.finalized", model.Actor{Kind: "system", ID: "fixture-delivery"}, map[string]any{
-			"repository": apitest.ProtectedDeliveryRepo, "number": number, "head": head, "base": base,
-			"merge": merge, "state": "merged", "protected": protected,
+		"pull_request.finalized", model.Actor{Kind: "system", ID: "fixture-delivery"}, model.PullRequestFinalizedEventPayload{
+			Repository: apitest.ProtectedDeliveryRepo, Number: number, Head: head, Base: base,
+			Merge: merge, State: "merged", Protected: protected,
 		}))
 	if err != nil {
 		t.Fatal(err)
