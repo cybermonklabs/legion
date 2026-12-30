@@ -1591,7 +1591,10 @@ type laterGraphTuplesIndex struct {
 // the node's kind cannot, so it is no read index of this package: CurrentIn and AsOfIn read every
 // kind into a node and keep graph_tuples_as_of_in (storeReads). Its key list is written as
 // indexesOf reads it: the scan cuts a key list at the bracket before `where`, so the columns the
-// index includes are read with the keys they follow.
+// index includes are read with the keys they follow. graph_tuples_block_owner_key is the index
+// that a document, a comment, a question or a message finds the tuples at its blocks through: a
+// block's address starts with its owner's, and no other index keys that part of it. No read of this
+// package compares that part, and the predicate's test of it for null keeps them off the index.
 var laterGraphTuplesIndexes = []laterGraphTuplesIndex{
 	{
 		requiredGraphIndex: requiredGraphIndex{
@@ -1613,6 +1616,15 @@ var laterGraphTuplesIndexes = []laterGraphTuplesIndex{
 				"and kind in ('part_of', 'authored_by', 'changed_by_run', 'has_kind', 'triggered_by', 'constrained_by', 'prevented_by')))",
 		},
 		migration: "20261220000107_graph_tuples_current_in.up.sql",
+	},
+	{
+		requiredGraphIndex: requiredGraphIndex{
+			name: "graph_tuples_block_owner_key", table: "graph_tuples",
+			keys: `split_part(to_id, '#', 1) collate "c"`,
+			predicate: "to_kind in ('block', 'comment_block', 'ask_block', 'message_block') " +
+				`and (split_part(to_id, '#', 1) collate "C") is not null`,
+		},
+		migration: "20261229080122_graph_tuples_block_owner_key.up.sql",
 	},
 	{
 		requiredGraphIndex: requiredGraphIndex{
@@ -1735,7 +1747,7 @@ func requireIndexSetOfTheFirstMigration(t *testing.T) {
 				" graph_tuples holds every tuple of a deployment by then, and a plain build stops every writer of the store while it scans",
 				want.name, index.migration, index.concurrent, want.migration)
 		}
-		if index.table != want.table || index.keys != want.keys || index.predicate != want.predicate || index.unique != want.unique {
+		if index.table != want.table || index.keys != want.keys || index.predicate != normalise(want.predicate) || index.unique != want.unique {
 			t.Errorf("%s is declared as unique=%v on %s (%s)%s, want unique=%v on %s (%s)%s",
 				want.name, index.unique, index.table, index.keys, wherePart(index.predicate),
 				want.unique, want.table, want.keys, wherePart(want.predicate))
@@ -1835,7 +1847,7 @@ func requireIndexSetInTheCatalog(t *testing.T, ctx context.Context, pool *store.
 		}
 		standing[name] = requiredGraphIndex{
 			name: name, table: table, unique: unique,
-			keys: normaliseKeys(keys[1]), predicate: normalise(strings.ReplaceAll(predicate, "::text", "")),
+			keys: normaliseKeys(strings.ReplaceAll(keys[1], "::text", "")), predicate: normalise(strings.ReplaceAll(predicate, "::text", "")),
 		}
 		if table == "graph_nodes" && primary {
 			nodesPrimaryKey = normaliseKeys(keys[1])

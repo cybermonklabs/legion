@@ -14,7 +14,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/cipheroauth"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/legion/legiontest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -357,7 +357,7 @@ func TestEachFactsReadAnswersMainsRows(t *testing.T) {
 	}
 
 	appendPoolEvent(u0, "comment.created", `{"kind":"session","id":""}`, `{}`, now.Add(-12*time.Hour))
-	daemonActor := fmt.Sprintf(`{"kind":"session","id":%q}`, ciphertoken.LegionDaemonSessionPrefix+fixture.Project)
+	daemonActor := fmt.Sprintf(`{"kind":"session","id":%q}`, cipheroauth.LegionDaemonSessionPrefix+fixture.Project)
 	appendPoolEvent(u0, "comment.created", daemonActor, `{}`, now.Add(-11*time.Hour))
 	// The later event carries an earlier created_at, so the pair must keep that earlier time.
 	loweredActor := `{"kind":"session","id":"s-lowered-first-at"}`
