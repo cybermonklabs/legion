@@ -779,8 +779,8 @@ function AppShell({
   const [createOpen, setCreateOpen] = useState(false);
   const unknownRoute = unknownToShell(
     location.pathname,
-    issuePageChoice === "outline",
-    location.search
+    location.search,
+    issuePageChoice === "outline"
   );
   const routeProject = unknownRoute ? undefined : routeProjectOf(location.pathname);
   useKeymap("global", [

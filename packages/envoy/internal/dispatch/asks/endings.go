@@ -138,7 +138,8 @@ func by(change Change, who model.Actor, at time.Time) Change {
 // Settle changes the state of an ask. It fails with errStateMoved where the ask is not in the
 // state that the ending comes from.
 func Settle(ctx context.Context, u *Unsent, lock store.OwnerLock, id string, ending Ending) (Ask, *Event, error) {
-	current, err := u.take(ctx, lock, id, ending.routeEvent)
+	opening := u.isOpening(id)
+	current, err := u.take(ctx, lock, id, ending.routeEvent && !opening)
 	if err != nil {
 		return Ask{}, nil, err
 	}
@@ -191,7 +192,10 @@ func Settle(ctx context.Context, u *Unsent, lock store.OwnerLock, id string, end
 	if ending.routeEvent {
 		ask = next.whole()
 	}
-	event := Event{logins: events.ThreadLoginsOf(id), stamps: ending.marksLinks, facts: []*graphstore.Uncaused{&held}}
+	event := Event{
+		logins: events.ThreadLoginsOf(id), stamps: ending.marksLinks, facts: []*graphstore.Uncaused{&held},
+		namesOpening: ending.routeEvent && opening,
+	}
 	if ending.quiet {
 		event.logins = nil
 	}

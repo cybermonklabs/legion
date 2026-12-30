@@ -34,7 +34,7 @@ func (s *server) markedDeleteAllowsCaller(r *http.Request, flag deleteflag.Flag,
 	if err != nil || !resolved {
 		return r, false
 	}
-	canonicalizeUUIDPath(r, "id")
+	canonicalizeUUIDPath(*v2DocumentIDs(), r, r.SetPathValue)
 	viewer := refs.Viewer{Human: human, Session: core.RequestSession(r), Origins: s.Deps.Origins, Projects: seen}
 	id, allowed, err := s.markedDeleteAdmits(r.Context(), s.Deps.Store.Pool, flag, r.PathValue("id"), actor, viewer)
 	if err != nil || !allowed {
