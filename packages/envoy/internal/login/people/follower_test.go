@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/accesswire"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/login/people"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -34,12 +35,20 @@ type followed struct {
 
 func follow(t *testing.T, a applying) *followed {
 	t.Helper()
+	fake := clocktest.New(time.Unix(1_800_000_000, 0))
+	f := followBy(t, a, fake)
+	f.clock = fake
+	return f
+}
+
+func followBy(t *testing.T, a applying, clk clock.Clock) *followed {
+	t.Helper()
 	ctx, stop := context.WithCancel(context.Background())
 	f := &followed{
-		applying: a, clock: clocktest.New(time.Unix(1_800_000_000, 0)), asked: make(chan accesswire.Question, 64),
+		applying: a, asked: make(chan accesswire.Question, 64),
 		answers: make(chan answering), log: &logtest.Recorder{}, registry: metrics.New(), stop: stop, ended: make(chan struct{}),
 	}
-	follower := &people.Follower{Store: a.store, Keys: a.keys, Clock: f.clock, Log: slog.New(f.log), Metrics: people.NewMetrics(f.registry), Ask: func(asking context.Context, question accesswire.Question) (accesswire.Answer, error) {
+	follower := &people.Follower{Store: a.store, Keys: a.keys, Clock: clk, Log: slog.New(f.log), Metrics: people.NewMetrics(f.registry), Ask: func(asking context.Context, question accesswire.Question) (accesswire.Answer, error) {
 		f.asked <- question
 		select {
 		case answer := <-f.answers:

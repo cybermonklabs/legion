@@ -30,7 +30,11 @@ type applying struct {
 
 func applyFixture(t *testing.T, cutting bool) applying {
 	t.Helper()
-	dsn := storetest.URL(t)
+	return applyFixtureAt(t, storetest.URL(t), cutting)
+}
+
+func applyFixtureAt(t *testing.T, dsn string, cutting bool) applying {
+	t.Helper()
 	parsed, err := url.Parse(dsn)
 	if err != nil {
 		t.Fatal(err)
