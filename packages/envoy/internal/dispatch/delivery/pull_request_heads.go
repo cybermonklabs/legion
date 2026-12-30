@@ -336,8 +336,8 @@ func markHeadNotStored(err error) error {
 //     again an hour on (PullRequestHead.owesRead), and an envelope that does not say the pull
 //     request's state (envelopeHeadState);
 //   - an event's copy no newer than the row that conflicts on state, head, base branch, or an
-//     observed base commit, or that changes the row's issue: copies with the same event time cannot
-//     be ordered (headLaidRules);
+//     observed base commit, or that changes the issue which a complete copy gave the row: copies with
+//     the same event time cannot be ordered (headLaidRules);
 //   - a read of GitHub in the row's own second whose head or state differs from the row's, unless
 //     it says merged: it may have been answered before the event the row holds (headReadConflict);
 //   - an issue write that adds or removes a link to the pull request's URL, which no GitHub event
@@ -937,7 +937,7 @@ func headLaidRules(complete, hasMerge, hasReadVia, fromEvent, replacedHead, late
 		moved := "(" + noNewer + " and " + headDiffers + ")"
 		baseConflict := headEventBaseConflict(fromEvent)
 		marked := "(" + laterMark + " and (" + isRead + " or stored.checked_at is null and " + writeState + " = 'open'))"
-		reassigned := "(" + noNewer + " and (" + issue + ") is distinct from stored.issue_key)"
+		reassigned := "(" + noNewer + " and stored.attribution_complete and (" + issue + ") is distinct from stored.issue_key)"
 		unread := unordered + " or " + moved + " or " + baseConflict + " or " + reassigned + " or " + readConflict + " or " + marked
 		checked = "case when " + unread + " then null when " + noNewer + " then stored.checked_at else excluded.checked_at end"
 		facts = "case when " + unread + " or " + noNewer + " then stored.facts_at else excluded.checked_at end"
