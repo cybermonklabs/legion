@@ -308,7 +308,7 @@ func TestTheIssueRowReadAnswersTheRowAndRunsNoOtherStatement(t *testing.T) {
 	if want := []string{access.VisibleProjectsSQL, "batch of 3 statements"}; !slices.Equal(trips, want) {
 		t.Errorf("row read round trips = %v; want its grant read and one three-statement batch", issueReadStatementNames(trips))
 	}
-	if want := []string{settings, core.IssueRowStatementsForTest[*core.NewIssueRowFormForTest(core.IssueRowFormFieldsForTest{Eligibility: true})], core.IssueExternalLinksStatementForTest}; !slices.Equal(batched, want) {
+	if want := []string{settings, core.IssueRowStatements[core.IssueRowForm{Eligibility: true}], core.IssueExternalLinksStatementForTest}; !slices.Equal(batched, want) {
 		t.Errorf("row read batch = %v; want viewer/role installation, issue row and external links only", issueReadStatementNames(batched))
 	}
 	wire := sent.Statements()[beforeStatements:]
@@ -319,7 +319,7 @@ func TestTheIssueRowReadAnswersTheRowAndRunsNoOtherStatement(t *testing.T) {
 			t.Errorf("row read statement %d failed with %s: %s", index+1, statement.Code, statement.SQL)
 		}
 	}
-	if want := []string{access.VisibleProjectsSQL, settings, core.IssueRowStatementsForTest[*core.NewIssueRowFormForTest(core.IssueRowFormFieldsForTest{Eligibility: true})], core.IssueExternalLinksStatementForTest}; !slices.Equal(wireSQL, want) {
+	if want := []string{access.VisibleProjectsSQL, settings, core.IssueRowStatements[core.IssueRowForm{Eligibility: true}], core.IssueExternalLinksStatementForTest}; !slices.Equal(wireSQL, want) {
 		t.Errorf("row read wire statements = %v; want grant, viewer/role installation, row and links, with no transaction or other SQL", issueReadStatementNames(wireSQL))
 	}
 	wireTrips := sent.RoundTripsSince(beforeTrips)
