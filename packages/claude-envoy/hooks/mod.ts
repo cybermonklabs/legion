@@ -937,6 +937,34 @@ function createLink(): SessionLink {
           traced("returned")
         } catch (error) {
           traced(`rejected with ${String(error)}`)
+          const tries: string[] = []
+          const engine = host
+          const path = socketPath
+          while (
+            engine !== undefined &&
+            path !== undefined &&
+            Date.now() - beganAt < UNSENT_STEP_MS &&
+            tries.length < 60
+          ) {
+            const fetchedAt = Date.now()
+            try {
+              const { status } = await engine.fetch(`${MOD_URL_BASE}${MOD_ROUTE_HEALTH}`, {
+                socketPath: path,
+              })
+              tries.push(`fetch ${status} after ${Date.now() - fetchedAt}`)
+            } catch (refusal) {
+              tries.push(`fetch rejected (${String(refusal)}) after ${Date.now() - fetchedAt}`)
+            }
+            const at = Date.now()
+            const left = Math.max(1, UNSENT_STEP_MS - (at - beganAt))
+            try {
+              await engine.sleep(left)
+              tries.push(`sleep ${left} returned after ${Date.now() - at}`)
+            } catch (refusal) {
+              tries.push(`sleep ${left} rejected (${String(refusal)}) after ${Date.now() - at}`)
+            }
+          }
+          traced(`again, ${tries.length} tries: ${tries.slice(0, 6).join("; ")}; last ${tries.at(-1)};`)
         }
         if (isOpen) requested()
       })()
