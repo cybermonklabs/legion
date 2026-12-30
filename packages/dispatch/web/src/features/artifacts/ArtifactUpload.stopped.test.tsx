@@ -22,6 +22,7 @@ import {
   useDraftUpload,
 } from "./ArtifactUpload";
 import { renderHarness, renderWith, UPLOADED } from "./artifact-upload-fixture";
+import { SUMMARY_HELD_TEXT } from "./upload-words";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -268,7 +269,13 @@ test("a stopped press holds the summary field at its own summary, and Upload sen
 
     const summary = screen.getByLabelText("Summary (optional)");
     expect(summary).toHaveValue("First draft");
-    expect(summary).toBeDisabled();
+    expect(summary).toHaveAttribute("aria-disabled", "true");
+    expect(summary).toHaveAttribute("readonly");
+    expect(summary).toHaveAccessibleDescription(SUMMARY_HELD_TEXT);
+    await user.tab({ shift: true });
+    expect(summary).toHaveFocus();
+    await user.keyboard(" changed");
+    expect(summary).toHaveValue("First draft");
 
     uploadArtifact.mockResolvedValue(UPLOADED);
     await user.click(screen.getByRole("button", { name: "Upload" }));
