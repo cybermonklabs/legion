@@ -529,7 +529,7 @@ func scrubPrivateIDs(ctx context.Context, database *store.Store, privateProjects
 	if err != nil {
 		return nil, err
 	}
-	if err := documentMaps.writeBranches(ctx, tx); err != nil {
+	if err := documentMaps.nameBranches(ctx, tx); err != nil {
 		return nil, err
 	}
 

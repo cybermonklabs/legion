@@ -162,6 +162,9 @@ func scrubJSONIn(v any, path, field string, keep map[string]bool, kept copyKept,
 	}
 	switch x := v.(type) {
 	case string:
+		if slices.Contains(kept.branches, path) {
+			return copyBranchMark(kept.seed, x)
+		}
 		for _, name := range []string{path, field} {
 			if out, ok := kept.value(name, x); ok {
 				return out
@@ -275,9 +278,10 @@ var (
 )
 
 type copyKept struct {
-	fields map[string]copyKeptField
-	seed   uint64
-	paths  map[string]bool
+	fields   map[string]copyKeptField
+	seed     uint64
+	paths    map[string]bool
+	branches []string
 }
 
 func (k copyKept) value(field, s string) (string, bool) {
@@ -916,7 +920,7 @@ func scrubTableTextCols(ctx context.Context, pool *store.Pool, table string, rul
 		}
 		rowKept := kept
 		if discriminator == "type" {
-			rowKept.paths = copyEventPaths[kind]
+			rowKept.paths, rowKept.branches = copyEventPaths[kind], copyEventBranchPaths(kind)
 		}
 		if discriminator == "field" {
 			switch {
