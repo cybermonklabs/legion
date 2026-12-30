@@ -139,6 +139,7 @@ import { DOCUMENT_SCROLL_ATTRIBUTE, useFootInset } from "./hooks/useFootInset";
 import { type BrowserScreen, identifyBrowserUser, startBrowserVisit } from "./lib/browser-timings";
 import { addressPath, copyAddress } from "./lib/page-address";
 import { rumTracking } from "./lib/rum";
+import { rememberSignedIn } from "./page-scripts";
 import { ROUTES } from "./route-data";
 import { ROUTE_COMPONENTS, routeAt } from "./route-table";
 import { pagePaperBg } from "./theme/classes";
@@ -1299,7 +1300,9 @@ export function AuthGate(): ReactNode {
   const login = signedOut ? undefined : whoAmI.data?.login;
   const known = signedOut || whoAmI.data !== undefined;
   useLayoutEffect(() => {
-    if (known) identifyBrowserUser(login);
+    if (!known) return;
+    identifyBrowserUser(login);
+    rememberSignedIn(login !== undefined);
   }, [known, login]);
   const [shellFor, setShellFor] = useState<string>();
   if (shellFor !== undefined && login !== shellFor) setShellFor(undefined);

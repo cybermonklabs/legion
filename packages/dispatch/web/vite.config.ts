@@ -12,7 +12,9 @@ import {
   viteBundleInputs,
   viteRuntimeGeneratedCode,
 } from "../../../scripts/third-party-notices";
+import { pageScriptsElement } from "./src/page-scripts";
 import { precompressAssets } from "./src/precompressed-assets";
+import { ROUTES } from "./src/route-data";
 
 const proofEditor = createRequire(
   createRequire(import.meta.url).resolve("@legion/proof-editor/headless")
@@ -129,6 +131,74 @@ const precompressedAssets: Plugin = {
   },
 };
 
+const webDir = fileURLToPath(new URL(".", import.meta.url));
+
+function pageScripts(): Plugin {
+  let element: string | undefined;
+  return {
+    name: "page-scripts",
+    apply: "build",
+    generateBundle(_options, bundle) {
+      const chunks = Object.values(bundle).filter(
+        (file): file is Rollup.OutputChunk => file.type === "chunk"
+      );
+      const byFile = new Map(chunks.map((chunk) => [chunk.fileName, chunk]));
+      const reach = (roots: readonly string[], loaded: ReadonlySet<string>): string[] => {
+        const reached: string[] = [];
+        const queue = [...roots];
+        for (let file = queue.shift(); file !== undefined; file = queue.shift()) {
+          if (loaded.has(file) || reached.includes(file)) continue;
+          const chunk = byFile.get(file);
+          if (chunk === undefined) this.error(`page-scripts: the bundle has no chunk ${file}`);
+          reached.push(file);
+          queue.push(...chunk.imports);
+        }
+        return reached;
+      };
+      const holder = (id: string): string => {
+        const chunk = chunks.find((each) => Object.hasOwn(each.modules, id));
+        if (chunk === undefined) this.error(`page-scripts: no chunk holds ${relative(webDir, id)}`);
+        return chunk.fileName;
+      };
+      const entry = chunks.find(
+        (chunk) => chunk.isEntry && chunk.facadeModuleId === join(webDir, "index.html")
+      );
+      if (entry === undefined) this.error("page-scripts: no chunk starts index.html");
+      const first = new Set(reach([entry.fileName], new Set()));
+      const engine = this.getModuleInfo(join(webDir, "src/features/refs/markdown-engine.ts"));
+      if (engine === null || engine.dynamicallyImportedIds.length === 0) {
+        this.error("page-scripts: the markdown engine imports no module when it warms");
+      }
+      const markdown = reach(engine.dynamicallyImportedIds.map(holder), first);
+      const files: string[] = [];
+      const routes: Record<string, number[]> = {};
+      for (const route of ROUTES) {
+        const own =
+          route.load === "lazy" ? reach([holder(join(webDir, "src", route.module))], first) : [];
+        const scripts = [...new Set([...own, ...("markdown" in route ? markdown : [])])];
+        if (scripts.length === 0) continue;
+        routes[route.id] = scripts.map((file) => {
+          const path = `/${file}`;
+          if (!files.includes(path)) files.push(path);
+          return files.indexOf(path);
+        });
+      }
+      element = pageScriptsElement({ files, routes });
+    },
+    transformIndexHtml: {
+      order: "post",
+      handler(html) {
+        if (element === undefined) {
+          throw new Error("page-scripts: index.html was written before its scripts were known");
+        }
+        const end = html.indexOf("</head>");
+        if (end === -1) throw new Error("page-scripts: index.html has no </head>");
+        return `${html.slice(0, end)}  ${element}\n  ${html.slice(end)}`;
+      },
+    },
+  };
+}
+
 function nativeImport(loader: string, module: string, name: string, load: string): Plugin {
   const loaderPath = fileURLToPath(new URL(loader, import.meta.url));
   const modulePath = fileURLToPath(new URL(module, import.meta.url));
@@ -184,6 +254,7 @@ export default defineConfig({
     notices.page,
     hiddenSourceMaps,
     precompressedAssets,
+    pageScripts(),
     nativeImport(
       "./src/lib/rum-sdk-loader.ts",
       "./src/lib/dispatch-rum-sdk.ts",
