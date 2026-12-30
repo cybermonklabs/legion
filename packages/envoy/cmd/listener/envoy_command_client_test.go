@@ -3,8 +3,10 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"maps"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
@@ -87,23 +89,38 @@ func TestEnvoyCommandClientTaskAliasRoundTrip(t *testing.T) {
 
 func TestEnvoyCommandRoleSetWireMembers(t *testing.T) {
 	t.Parallel()
-	rig := newBrokerRig(t)
-	const id = "ses_role_wire"
-	rig.register(t, id)
-	const token = "role-wire-token"
-	rig.broker.Says(token, sessionAnswer(id, "ada@example.com", rig.caller.JKT()))
-	resp := rig.send(t, token, "/v1/roles/set", `{"session_id":"ses_role_wire","role":"wire-test"}`)
-	requireStatus(t, resp, http.StatusOK, "role claim")
-	var members map[string]json.RawMessage
-	if err := json.Unmarshal(resp.Body.Bytes(), &members); err != nil {
-		t.Fatal(err)
-	}
-	for _, field := range []string{"session_id", "machine_id", "dir", "topics", "updated_at", "holder_epoch"} {
-		if _, ok := members[field]; !ok {
-			t.Errorf("missing %s in %s", field, resp.Body.String())
-		}
-	}
-	if len(members) != 6 {
-		t.Fatalf("role answer has extra members: %s", resp.Body.String())
+	base := []string{"session_id", "machine_id", "dir", "topics", "updated_at", "holder_epoch"}
+	for _, tc := range []struct {
+		role    string
+		members []string
+	}{
+		{role: "_.wire-test", members: base},
+		{role: "wire-test", members: append(slices.Clone(base), "warnings")},
+	} {
+		t.Run(tc.role, func(t *testing.T) {
+			t.Parallel()
+			rig := newBrokerRig(t)
+			const id = "ses_role_wire"
+			rig.register(t, id)
+			const token = "role-wire-token"
+			rig.broker.Says(token, sessionAnswer(id, "ada@example.com", rig.caller.JKT()))
+			resp := rig.send(t, token, "/v1/roles/set", `{"session_id":"ses_role_wire","role":"`+tc.role+`"}`)
+			requireStatus(t, resp, http.StatusOK, "role claim")
+			var members map[string]json.RawMessage
+			if err := json.Unmarshal(resp.Body.Bytes(), &members); err != nil {
+				t.Fatal(err)
+			}
+			got := slices.Sorted(maps.Keys(members))
+			if want := slices.Sorted(slices.Values(tc.members)); !slices.Equal(got, want) {
+				t.Fatalf("role answer members = %q, want %q: %s", got, want, resp.Body.String())
+			}
+			var answer listenerwire.RoleSetResponse
+			if err := json.Unmarshal(resp.Body.Bytes(), &answer); err != nil {
+				t.Fatal(err)
+			}
+			if answer.SessionID != id || answer.HolderEpoch == 0 {
+				t.Fatalf("role answer = %+v, want session %s with a holder epoch", answer, id)
+			}
+		})
 	}
 }
