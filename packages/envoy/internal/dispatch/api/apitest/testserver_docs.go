@@ -13,7 +13,7 @@ import (
 )
 
 type DocsTestOptions struct {
-	DocumentTestHooks     bool
+	DocumentTestHooks     docs.TestHooks
 	DeferBlockIndexBlocks int
 	BlockIndexBatch       int
 	Persistence           func(*store.Store) docs.VersionedStore

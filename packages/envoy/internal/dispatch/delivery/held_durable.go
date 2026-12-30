@@ -141,7 +141,7 @@ func newHeldDurable(tuning *intakeTuning, natsClient *bus.Client, leases Durable
 	key func(*natsgo.Msg) (string, *contracts.Envelope, bool), handle func(*intakeDelivery, intakeMessage),
 ) heldDurable {
 	return heldDurable{
-		nats: natsClient, leases: leases, holder: uuid.New(), throttle: &bindThrottle{everyDecision: tuning.reportEveryStandby},
+		nats: natsClient, leases: leases, holder: uuid.New(), throttle: &bindThrottle{everyDecision: tuning.hooks.reportsEveryStandby()},
 		config: config, name: config(tuning).Durable, tuning: tuning, key: key, handle: handle,
 		clock: tuning.clock, holdClock: clock.Real(),
 	}

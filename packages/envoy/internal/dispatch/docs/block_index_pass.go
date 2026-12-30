@@ -295,10 +295,8 @@ func (s *Service) commitBlockBatch(ctx context.Context, artifactID string, write
 	if err != nil || !result.wrote() {
 		return result, err
 	}
-	if s.afterBlockIndexWrite != nil {
-		if err := s.afterBlockIndexWrite(artifactID, result.writes); err != nil {
-			return batchResult{}, err
-		}
+	if err := s.blockIndexSeams.afterWrite(artifactID, result.writes); err != nil {
+		return batchResult{}, err
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return batchResult{}, err
@@ -317,10 +315,8 @@ func (s *Service) commitBlockBatch(ctx context.Context, artifactID string, write
 	} else {
 		s.blockPasses.update(artifactID, func(state *blockPassState) { state.batches++ })
 	}
-	if s.afterBlockBatch != nil {
-		if err := s.afterBlockBatch(artifactID, last); err != nil {
-			return batchResult{}, err
-		}
+	if err := s.blockIndexSeams.afterBatch(artifactID, last); err != nil {
+		return batchResult{}, err
 	}
 	return result, nil
 }

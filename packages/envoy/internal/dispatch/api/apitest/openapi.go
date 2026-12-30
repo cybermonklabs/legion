@@ -20,6 +20,10 @@ type OpenAPIOperationForTest struct {
 	Description  string         `json:"description"`
 	TestHook     bool           `json:"x-test-hook"`
 	RefusalCodes map[string]any `json:"x-refusal-codes"`
+	Parameters   []struct {
+		Name string `json:"name"`
+		In   string `json:"in"`
+	} `json:"parameters"`
 }
 
 func WalkOpenAPI(node any, path string, visit func(path string, m map[string]any)) {
