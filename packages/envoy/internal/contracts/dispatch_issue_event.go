@@ -322,6 +322,7 @@ func redactDispatchIssueEvent(kind string, stored json.RawMessage, payload map[s
 		var cause struct{ Issue string }
 		if json.Unmarshal(raw, &cause) == nil && hidden(cause.Issue) {
 			delete(payload, "cause")
+			delete(payload, "reason")
 			changed = true
 		}
 	}
