@@ -203,8 +203,12 @@ func (c *nextCut) cut(ctx context.Context, main string, head headSet) int {
 		}
 	}
 	newest, _ := pgmigrate.NewestBaseline(proved.migrations)
-	p := &proof{log: c.stdout, server: c.server, repo: c.repo, head: proved, scratch: filepath.Join(scratch, "proof")}
+	proofLog := &verdicts{out: c.stdout}
+	p := &proof{log: proofLog, server: c.server, repo: c.repo, head: proved, scratch: filepath.Join(scratch, "proof")}
 	findings, err := p.prove(ctx, []pgmigrate.Migration{newest})
+	if err != nil || len(findings) > 0 {
+		c.printf("%s", proofLog.details.String())
+	}
 	if err != nil {
 		return c.refuse(fmt.Errorf("the proof of the new baseline stopped, and no file of the checkout changed: %w", err))
 	}
@@ -226,6 +230,18 @@ func (c *nextCut) cut(ctx context.Context, main string, head headSet) int {
 	c.printf("cut: the proof holds. Wrote these files:\n  %s\n  %s\n", migrationsPath+"/"+name, pinsPath)
 	c.printf("%s", calibrationSteps(newest, true))
 	return exitDone
+}
+
+type verdicts struct {
+	out     io.Writer
+	details bytes.Buffer
+}
+
+func (v *verdicts) Write(entry []byte) (int, error) {
+	if bytes.HasPrefix(entry, []byte("prove: ")) {
+		return v.out.Write(entry)
+	}
+	return v.details.Write(entry)
 }
 
 func (c *nextCut) path(name string) string {

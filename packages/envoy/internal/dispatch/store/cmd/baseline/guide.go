@@ -21,16 +21,20 @@ const (
 	workflowPath = "packages/envoy/internal/dispatch/store/cmd/coldmigration/calibration.workflow.yaml"
 	howToDecide  = `
 If the line above names a statement of a migration, the command does not know if a baseline carries its work.
+The line gives only the start of each statement. Read the full statement in its file.
 Ask one question for each statement: does pg_dump of a clean server show what the statement does?
   - If it does, add the kind of the statement to the list carried.
+  - If it does, and the statement is a DO block, its kind is in the list already. The command refuses a GRANT, a REVOKE or a statement on a role in the block. Add its form to the pattern columnGrant, which the function blockHides uses.
   - If it does not, add the statement to the list guards. The baseline then repeats the statement.
 
 If the line above names a column that differs between two replays, a migration writes a value there that changes with each run. A random number is one.
 A baseline cannot hold such a value. Add a kind to the list kinds: the functions that give the value, the assertion that a check can prove, and the expression that computes it again.
 
-The lists are in packages/envoy/internal/dispatch/store/cmd/baseline/varying.go.
+The lists and the pattern are in packages/envoy/internal/dispatch/store/cmd/baseline/varying.go.
 The reasons are in packages/envoy/internal/dispatch/store/README.md, "An empty database starts from the newest baseline".
-Then run this command again.`
+Test your change with the same server:
+     DISPATCH_TEST_DATABASE_URL="<URL>" go -C packages/envoy test -tags testhooks ./internal/dispatch/store/cmd/baseline
+Commit it on the branch of the cut. Then run this command again.`
 )
 
 func because(problem string) string {
@@ -52,15 +56,13 @@ func needsServer(problem string) string {
 %s   The command makes databases, extensions and roles there. It replays the migrations in the databases. So the login must be a superuser.
    On a machine with Docker, start a server. The script prints the URL after DATABASE_URL=:
      packages/envoy/scripts/dev-postgres.sh
-   In a Legion pod, the login of the pod's test server is not a superuser. Start another server. Run these lines and the stop below in one shell:
+   In a Legion pod, the login of the pod's test server is not a superuser. Start another server:
      server=$(mktemp -d)
      /usr/lib/postgresql/18/bin/initdb --pgdata "$server/data" --username postgres --auth trust --encoding UTF8 --locale en_US.utf8
      /usr/lib/postgresql/18/bin/pg_ctl --pgdata "$server/data" --log "$server/log" --wait --options "-c listen_addresses=127.0.0.1 -c port=55432 -c unix_socket_directories=$server -c shared_preload_libraries=pg_textsearch" start
    Then give its URL:
      %[1]s "postgres://postgres@127.0.0.1:55432/postgres?sslmode=disable"
-   After the cut, stop it and delete its files:
-     /usr/lib/postgresql/18/bin/pg_ctl --pgdata "$server/data" stop
-     rm -r "$server"`, urlFlag, because(problem))
+   Keep this shell. After the cut, the command prints how to stop the server.`, urlFlag, because(problem))
 }
 
 func needsRecorded(problem string) string {
@@ -128,7 +130,11 @@ var calibrationText = steps(`
 {{if .isNew}}The new baseline{{else}}The baseline {{.name}}{{end}} needs a calibration. A cold migration applies all migrations to an empty database. Three CI jobs measure its time.
 {{- if .isNew}}
 Until the checkout holds the calibration, coldmigration_test fails.
-The calibration does not use the PostgreSQL server of the cut. If you started one, stop it now.
+The next steps do not use the PostgreSQL server or the files of the rows. If you started a server for this cut, stop it now, and delete the files.
+In a Legion pod, run these lines in the shell that started the server:
+     /usr/lib/postgresql/18/bin/pg_ctl --pgdata "$server/data" stop
+     rm -r "$server" "$rows"
+
 {{- end}}
 Do these steps from the root of the checkout. Run the lines of one step in one shell.
 
@@ -151,7 +157,7 @@ Do these steps from the root of the checkout. Run the lines of one step in one s
 
 3. Read the state and the conclusion of the run:
      gh run list --branch {{.branch}}
-   The three jobs take about 10 minutes. If the run is not "completed", read it again later. You can also stop here. This command prints these steps again:
+   The three jobs take about 10 minutes. If the answer is empty, the run did not start yet. If the run is not "completed", it continues. In both cases, read it again later. You can also stop here. This command prints these steps again:
      {{.command}}{{if not .isNew}} --calibrate{{end}}
    When the run is "completed" with the conclusion "success", go to step 4.
    When it is "completed" with another conclusion, a job made no record. Find the cause:

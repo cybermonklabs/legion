@@ -178,6 +178,9 @@ func TestOneCommandLeavesAProvenBaselineAndGoesOnFromTheCheckout(t *testing.T) {
 		t.Fatalf("the cut exited %d; want %d", code, exitDone)
 	}
 	before, _, _ := strings.Cut(stdout, "cut: read the set of ")
+	if strings.Contains(stdout, "CREATE TABLE") || !strings.Contains(stdout, "schema: ok") {
+		t.Error("a cut whose proof holds prints more of the proof than its verdicts, or not all of them")
+	}
 	requireWords(t, before, "adds 1 files to the 2 ", "1 files of main stay outside", first+", legion-envoy-v1.0.0")
 	want := []string{"M " + pinsPath, "?? " + migrationsPath + "/" + nextName}
 	if changes := c.changes(); !slices.Equal(changes, want) {
