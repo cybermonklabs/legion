@@ -14,6 +14,7 @@
 pub mod answer;
 mod cache;
 mod child;
+mod ends;
 mod filter;
 mod guard;
 mod mem;
@@ -91,7 +92,7 @@ pub enum Ask {
     May(String, String),
     /// An environment variable.
     Variable(String),
-    /// A fact of the machine: one of [`answer::HOST`].
+    /// A fact of the machine: one of [`answer::HOST`], or whether it has an address ([`answer::address`]).
     Host(String),
     /// Where a place is, with the empty name for the root: the work named a path below it by a whole path, so a result of
     /// it holds in that checkout alone. The engine gives the answer.
@@ -151,9 +152,6 @@ pub struct Settings {
     pub way: Way,
     /// How many threads serve the stops.
     pub threads: usize,
-    /// Whether a stopped thread gives its processor straight to the one that serves it. Without this, a machine whose
-    /// processors are all busy spends about twice the time on each stop.
-    pub hand_over: bool,
     /// A file with the digests of files whose stamp has not moved, from an earlier run.
     pub cache: Option<PathBuf>,
     /// The same from a client that keeps them itself, without the ` x` of a file that may be run.
@@ -175,7 +173,6 @@ impl Default for Settings {
             mark: None,
             way: Way::Either,
             threads: 2,
-            hand_over: true,
             cache: None,
             known: Arc::default(),
             blind: Vec::new(),
@@ -269,7 +266,7 @@ pub fn start(
         let filter = || filter::build(filter::RET_USER_NOTIF, &settings.blind);
         let keeper = child::Keeper::new(filter())?;
         let _ = world.guard.set(guard::Guard::new(filter()));
-        Some(notify::watch(keeper, &world, settings.threads, settings.hand_over))
+        Some(notify::watch(keeper, &world, settings.threads))
     } else {
         None
     };
@@ -364,7 +361,7 @@ impl Watched {
         self.process.kill();
         // Those that lost their parent before this. The recorder is the one that they were given to.
         for _ in 0..100 {
-            let is_left = |pid: &i32| mem::whose(*pid) == mem::Whose::Work && !mem::is_dead(*pid);
+            let is_left = |pid: &i32| mem::whose(*pid) == mem::Whose::Work && !mem::has_ended(*pid);
             let left: Vec<i32> = self.world.known().into_iter().filter(is_left).collect();
             if left.is_empty() {
                 return;

@@ -106,7 +106,10 @@ def root(tmp_path: pathlib.Path) -> pathlib.Path:
             {"file": ["sub", "sub/one.txt"]},
         ),
         ("open('/proc/self/cwd/data.txt').read()", {"file": ["data.txt"]}),
-        ("import sqlite3; sqlite3.connect('data.txt')", {"file": ["data.txt"]}),
+        (
+            "import sqlite3; sqlite3.connect('data.txt')",
+            {"file": ["data.txt", "data.txt-journal", "data.txt-wal"]},
+        ),
         ("os.chdir('sub')", {"link": ["sub"]}),
         ("os.statvfs('sub')", {"link": ["sub"]}),
         ("try: os.rmdir('sub')\nexcept OSError: pass", {"dir": ["sub"]}),

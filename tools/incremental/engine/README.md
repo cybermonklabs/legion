@@ -48,8 +48,10 @@ Four questions exist for every language:
   A unit that needs such a one waits for all that it makes too, and does not run where one of those failed.
   With `"needed_alone": true` beside it, such a unit waits only until those are listed, and names each of them that it needs.
   Use this if running a unit decides which units there are or what they need.
-  A unit that has no result yet can say where its run writes, as its outputs are named: `"writes": ["out/new.txt"]`.
-  A status then says that a unit that read there, and that nothing orders after it, waits for it; without `writes`, nobody waits for a unit that never ran.
+  A unit can say where its run, or a run of the units that it makes, can write or remove something beyond the outputs of its results, as outputs are named: `"writes": ["out/new.txt"]`.
+  Do so for a unit that never ran, and for one that makes others and removes the outputs of those that it no longer makes.
+  A unit that read there is then decided after it, unless the two wait for each other, and a status says that it waits for it; without `writes`, nobody waits for a unit that never ran.
+  A unit can also come after others without needing them: `"after": ["cut"]`. It is then decided once `cut` is settled, as with `needs`, after whatever end and what that end removed, but a failure of `cut` keeps nothing from it, a status does not say that it waits for `cut`, and an order that would close a circle is dropped with a note.
   The engine asks for all units when it starts and again when everything ran, and not in between.
 
   A unit whose run can take another way each time, such as a test that goes by the clock, can say `"older": 10`.
@@ -89,7 +91,7 @@ Any of them can also be `null`, and every one about a path is `false` where noth
 - `{"arguments": null}`: a digest of the arguments that your program has.
 - `{"program": "cc"}`: the first file of this name in `PATH` that somebody may execute, and its content as for `file`; `null` where it can't be read.
 - `{"on_path": "cc"}`: the path of that file alone.
-- `{"host": "cpus"}`: a fact of the machine as text: `uname`, `hostname`, `terminal`, `cpus`, `processors`, `memory`, `identity`, `limits`, `nice` or `interfaces`.
+- `{"host": "cpus"}`: a fact of the machine as text: `uname`, `hostname`, `terminal`, `cpus`, `processors`, `memory`, `identity`, `limits`, `nice` or `interfaces`; and `address 10.0.0.5`: `here` or `not here`.
 - `{"output": ["upper", "text"]}`: the content of an output of another unit, as it is named there.
 - `{"accepted": "host: cpus"}`: `accepted` while the client accepts this gap, else `false`; the engine puts it into a record itself.
 - `{"place": "lib"}`: where one of your `places` is, or the root with `""`; the engine puts it into a record itself.
@@ -243,6 +245,7 @@ Use them only if the new result is the same as one from nothing.
   `{"changed": ["r/", "r/x"], "seen": ["r/x"], "listed": ["r"], "began": 1798608000000000000, "ended": 1798608001000000000}`.
   `changed` has each path that the unit made, changed, renamed or removed and that is no output.
   A directory that it only made ends with `/`; any other path stands for all below it too.
+  `/` alone stands for every place: say that for a unit that wrote where you do not know.
   `seen` has those of them at which it looked after that, and `listed` the directories that it made and then listed.
   A path is where the thing really is, with no link on the way to it, from the root or absolute.
   `began` and `ended` are moments before and after all that the unit did, in nanoseconds of the system clock.
@@ -257,6 +260,8 @@ Not where the link leads into another output of the same unit, which comes back 
 A link that leads nowhere when the unit ends is no output: the unit fails, `it says that it made <path>, which is not there`.
 Whoever reads through a link has a question of its own about the path that it read by.
 A record of an engine before this one has the content behind such a link: while the link leads to that content the unit is kept, and where it does not the unit runs, and nothing is put over the link.
+A link of somebody that stands where the record has a file or a directory looks the same, so the same happens.
+A plug-in that answers `"put"` for that place (`before_put`, below) says that what stands there may go, a link too: the output is put back in place of the link, and never through it.
 A host that puts links into its own cache in place of outputs names that cache's directories (`checkouts` in the Python module's `settle`): such a link is the host's copy of a content and no result of a unit, so a `ran` line's output that is one is kept as the content it leads to, and an output that is not in its place is put back over it.
 
 Before you write the `ran` line of a unit with a `path` output, wait until the clock of each output's file system has moved past the unit's last write.
@@ -275,6 +280,9 @@ Elsewhere the engine removes nothing.
 An output has to be below the project, and no two units can have the same one, or one inside the other.
 If an older result comes back, what a newer run made besides stays where it is, and a unit that lists the directory sees it.
 Where an output can not be put back, as in a directory that the engine may not write, its unit fails without a run, `failed    <unit>: its output <name> can not be put back: <path>: <reason>`; a unit that needs it gets `no run`, and all others go on.
+A plug-in that keeps files of people beside outputs says, before any output of a unit is put back, what happens to each one that is not in its place (the trait's `before_put`, or that of a Python host; a plug-in program has none): `"put"`; `{"refuse": "<words>"}`, where nothing of the unit is put back and it fails with `failed    <unit>: its output <name> is not put back: <words>`; or `{"leave": "<note>"}`, where what is there stays as it is, the engine says the note once in the run, and the unit is kept where it put nothing else back.
+Leave only an output that no unit reads, such as a file that the plug-in writes beside a result for itself: the next run asks again.
+A status says the same as the run, and a unit whose outputs are all in place asks nothing; a plug-in without it gets each output put back.
 
 Stop all work at once when your input ends.
 The engine is gone then, and the next one works in the same directory.

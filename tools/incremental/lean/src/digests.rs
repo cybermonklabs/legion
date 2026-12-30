@@ -2,7 +2,7 @@
 //! compile costs more than all else that this program does for it.
 
 use crate::toolchain::{Stamp, stamp_of};
-use incremental::clock::TICK;
+use incremental::clock::is_young;
 use incremental::world::copy;
 use std::collections::HashMap;
 use std::io;
@@ -11,38 +11,19 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::SystemTime;
 
 /// What is known of one file. Who holds it reads the file, and the others wait for that.
-type One<T> = Arc<Mutex<Option<(Stamp, T)>>>;
+type One = Arc<Mutex<Option<(Stamp, String)>>>;
 
-/// What was found in files, each read once for as long as it has the same stamp.
-pub(crate) struct Found<T> {
-    of: Mutex<HashMap<PathBuf, One<T>>>,
+/// The SHA-256 of files, each read once for as long as it has the same stamp.
+#[derive(Default)]
+pub(crate) struct Digests {
+    of: Mutex<HashMap<PathBuf, One>>,
     #[cfg(test)]
     reads: std::sync::atomic::AtomicUsize,
 }
 
-impl<T> Default for Found<T> {
-    fn default() -> Self {
-        Self {
-            of: Mutex::default(),
-            #[cfg(test)]
-            reads: std::sync::atomic::AtomicUsize::default(),
-        }
-    }
-}
-
-/// The SHA-256 of files.
-pub(crate) type Digests = Found<String>;
-
 impl Digests {
     /// The SHA-256 of the bytes of this file as it is now.
     pub(crate) fn of(&self, path: &Path) -> io::Result<String> {
-        self.found(path, |path| copy(path, None))
-    }
-}
-
-impl<T: Clone> Found<T> {
-    /// What `read` finds in this file as it is now.
-    pub(crate) fn found(&self, path: &Path, read: impl Fn(&Path) -> io::Result<T>) -> io::Result<T> {
         let one = {
             let mut of = self.of.lock().unwrap_or_else(PoisonError::into_inner);
             match of.get(path) {
@@ -53,34 +34,31 @@ impl<T: Clone> Found<T> {
         let mut one = one.lock().unwrap_or_else(PoisonError::into_inner);
         let looked = SystemTime::now();
         let stamp = stamp_of(path);
-        if let Some((then, found)) = &*one
+        if let Some((then, digest)) = &*one
             && Some(*then) == stamp
         {
-            return Ok(found.clone());
+            return Ok(digest.clone());
         }
         *one = None;
         #[cfg(test)]
         self.reads.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let found = read(path)?;
-        // As in `World::file`: a file that changed within a tick of the look can change again and keep its stamp.
-        if let Some(stamp) = stamp.filter(|stamp| stamp_of(path) == Some(*stamp) && !is_since(stamp, looked - TICK)) {
-            *one = Some((stamp, found.clone()));
+        let digest = copy(path, None)?;
+        // As in `World::known`: a file that changed within a tick of the look can change again and keep its stamp. Who writes it
+        // can set the time of its bytes, and not that of its state.
+        if let Some(stamp) =
+            stamp.filter(|stamp| stamp_of(path) == Some(*stamp) && !is_young((stamp[5], stamp[6]), looked))
+        {
+            *one = Some((stamp, digest.clone()));
         }
-        Ok(found)
+        Ok(digest)
     }
-}
-
-/// Whether anything of a file with this stamp changed at this time or later. Who writes it can set the time of its bytes, and
-/// not that of its state.
-fn is_since(stamp: &Stamp, time: SystemTime) -> bool {
-    let since = time.duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default();
-    (stamp[5], stamp[6]) >= (since.as_secs().cast_signed(), i64::from(since.subsec_nanos()))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::project::sha256;
+    use incremental::clock::TICK;
     use std::fs::{self, File, FileTimes};
 
     fn scratch(name: &str) -> PathBuf {
@@ -98,7 +76,7 @@ mod tests {
     /// Writes a file and waits until its time is older than a tick.
     fn write(path: &Path, bytes: &[u8]) {
         fs::write(path, bytes).unwrap();
-        std::thread::sleep(3 * TICK);
+        std::thread::sleep(6 * TICK);
     }
 
     #[test]
@@ -151,7 +129,7 @@ mod tests {
             let bytes = [round.to_le_bytes(), (!round).to_le_bytes()];
             fs::write(&file, bytes[0]).unwrap();
             if is_kept {
-                std::thread::sleep(3 * TICK);
+                std::thread::sleep(6 * TICK);
             }
             assert_eq!(digests.of(&file).unwrap(), sha256(&bytes[0]), "round {round}");
             let before = reads(&digests);

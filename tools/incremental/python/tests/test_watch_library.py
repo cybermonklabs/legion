@@ -24,6 +24,8 @@ from collections.abc import Iterator
 
 import pytest
 
+from incremental_watch import _library
+
 CRATE = pathlib.Path(__file__).parent.parent
 PROGRAMS = CRATE / "tests/programs"
 MAGIC = b"WATCH\0\0\1"
@@ -888,11 +890,11 @@ def test_a_started_program_has_the_library(
     function: str, stage: Stage, programs, tmp_path: pathlib.Path
 ):
     (tmp_path / "file.txt").write_text("text")
-    calls = programs["calls"]
-    shutil.copy(calls, tmp_path / "calls")
-    program = (
-        "calls" if function.endswith("p") else "./calls" if function == "execveat" else str(calls)
-    )
+    calls = tmp_path / "bin/calls"
+    calls.parent.mkdir()
+    shutil.copy(programs["calls"], calls)
+    # Below `bin`, which is the directory that `execveat` is given and the one place along PATH.
+    program = "calls" if function.endswith("p") or function == "execveat" else str(calls)
     found = stage.run(
         programs["start"],
         function,
@@ -900,12 +902,12 @@ def test_a_started_program_has_the_library(
         "open",
         "file.txt",
         cwd=tmp_path,
-        env={"PATH": str(tmp_path)},
+        env={"PATH": str(calls.parent)},
     )
     assert found.stdout == "0 0\n"
     notes = stage.read()[0]
-    started = [text for kind, text in notes if kind == STARTS[function]]
-    assert len(started) == 1 and started[0].endswith("/calls")
+    [started] = [text.partition(" ")[2] for kind, text in notes if kind == STARTS[function]]
+    assert started == str(calls)
     assert ("r", str(tmp_path / "file.txt")) in notes
     assert sum(kind == "P" for kind, _ in notes) == 2
 
@@ -1801,7 +1803,8 @@ def test_a_program_that_the_stage_has_open_is_not_looked_at(stage: Stage, progra
     )
     assert without.stdout.splitlines() == expected
     assert stage.run(programs["stress"], "locks", tmp_path).stdout.splitlines() == expected
-    assert stage.kinds("U") == [f"{tmp_path / name}: it was not looked at" for name in names]
+    said = ("it was not looked at", _library.NOT_STARTED)
+    assert stage.kinds("U") == [f"{tmp_path / name}: {why}" for name in names for why in said]
 
 
 @uses("open")
@@ -2040,7 +2043,7 @@ def looks(names: str, *yes: Note | Limit, to_come: str = "") -> None:
     into it."""
     cell(names, "yes", asks("file"), *yes, to_come=to_come)
     cell(names, "no", asks("absent"), to_come=to_come)
-    cell(names, "error", RIGHTS)
+    cell(names, "error", Note("o", "10*closed"))
 
 
 STATS = "stat stat64 lstat lstat64 fstatat fstatat64 statx __xstat __xstat64 __lxstat __lxstat64 __fxstatat"
@@ -2086,7 +2089,7 @@ cell("open-both open-append fopen-a open-change fopen-r+", "error", asks("dir"))
 cell("open-directory", "yes", Note("rd", "dir"))
 cell("open-directory", "no", asks("absent"))
 cell("open-directory", "error", asks("file"))
-cell("open-tmpfile", "yes", asks("dir"))
+cell("open-tmpfile", "yes", Note("sl", "dir"))
 cell("open-tmpfile", "no", asks("absent"))
 cell("open-tmpfile", "error", asks("file"))
 MKSTEMPS = "mkstemp mkstemp64 mkostemp mkostemp64 mkstemps mkstemps64 mkostemps mkostemps64"

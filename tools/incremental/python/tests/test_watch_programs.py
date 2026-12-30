@@ -3,23 +3,27 @@ stages one after the other."""
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
 import pathlib
 import shlex
 import shutil
+import socket
+import sqlite3
 import subprocess
 import sys
 import textwrap
+import threading
 import time
 import zlib
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 
 import pytest
 
 import incremental_watch as watch
-from incremental_watch import _explain, _stage
+from incremental_watch import _explain, _library, _stage
 
 CRATE = pathlib.Path(__file__).parent.parent
 WORKER = """
@@ -27,12 +31,12 @@ import json, os, sys, incremental_watch as watch
 from incremental_watch import _library
 
 root, scratch, stages, before, library = os.getcwd(), sys.argv[1], json.loads(sys.argv[2]), *sys.argv[3:]
-raw, read = [], _library.read
+raw, read = [], _library.Notes.read
 def kept(notes):
     found = read(notes)
     raw.append([kind + text for kind, text in found[0]])
     return found
-_library.read = kept
+_library.Notes.read = kept
 watch.install(own=[], keep=scratch + "/kept", library=library)
 if before:
     exec(before)
@@ -122,8 +126,26 @@ def compiled(where: pathlib.Path, text: str, *flags: str) -> str:
 
 def test_a_database_of_the_stage(stages: Stages) -> None:
     (one,) = stages("import sqlite3; sqlite3.connect('file:words.txt?mode=ro', uri=True).close()")
-    assert one["files"] == ["words.txt"]
+    assert one["files"] == ["words.txt", "words.txt-journal", "words.txt-wal"]
     assert one["missed"] + one["unheard"] == []
+
+
+@pytest.mark.parametrize("mode", ["ro", "rwc"])
+def test_what_lies_beside_a_database_whose_own_code_is_heard(mode: str, root: pathlib.Path, stages: Stages) -> None:
+    """The code of SQLite makes the empty files and takes them away: that is no use of its own."""
+    with contextlib.closing(sqlite3.connect(root / "big.db")) as one:
+        one.execute("pragma journal_mode=wal")
+        one.execute("create table t (a)")
+    text = f"""
+        import contextlib, sqlite3
+        with contextlib.closing(sqlite3.connect("file:big.db?mode={mode}", uri=True)) as one:
+            one.execute("select * from t").fetchall()
+    """
+    for record in stages(text, text):
+        beside = {kind: [path for path in record[kind] if "db-" in path] for kind in ("files", "hollow", "links", "left")}
+        both = ["big.db-journal", "big.db-wal"]
+        assert beside == {"files": both, "hollow": both, "links": [], "left": []}
+        assert record["missed"] + record["unheard"] == []
 
 
 READS = """
@@ -683,6 +705,29 @@ def test_a_directory_that_somebody_else_changes_beside_a_program_is_not(
     assert one["as_of"] == {}
 
 
+def test_a_directory_that_somebody_else_changes_before_the_first_program_is_not(
+    root: pathlib.Path, stages: Stages
+) -> None:
+    """The names count from the begin of the stage, not from its first program: that one starts here
+    longer after the change than the time of a file can be off."""
+    other = """
+        import subprocess, sys
+        pipe = subprocess.PIPE
+        line = "read go; touch notes/other; echo done"
+        sys.other = subprocess.Popen(["sh", "-c", line], stdin=pipe, stdout=pipe)
+        """
+    text = """
+        import subprocess, sys, time
+        assert sys.other.communicate(b"go\\n")[0] == b"done\\n"
+        time.sleep(0.1)
+        subprocess.run(["sh", "-c", "echo own > notes/own.txt; ls notes"], capture_output=True)
+        """
+    os.utime(root / "notes", (1, 1))
+    (one,) = stages(text, before=other)
+    assert one["dirs"] == one["wrote_in"] == ["notes"]
+    assert one["as_of"] == {}
+
+
 def test_a_variable_that_a_program_asks_for(root: pathlib.Path, stages: Stages) -> None:
     asks = compiled(
         root.parent, '#include <stdlib.h>\nint main(void) { return getenv("LEVEL") == 0; }\n'
@@ -756,6 +801,15 @@ def test_what_runs_first_in_a_forked_process_does_not_hide_that_python_knows_of_
 def test_c_code_that_a_forked_process_loads_is_heard(reader: str, stages: Stages) -> None:
     (one,) = stages(FORKS.format(f"ctypes.CDLL({reader!r}).read_it(b'words.txt')"))
     assert (of_project(one), one["unheard"]) == (["words.txt"], [])
+
+
+def test_c_code_of_the_stage_and_of_its_fork_is_named_once(
+    root: pathlib.Path, stages: Stages
+) -> None:
+    made = compiled(root.parent, OWN_CALLS, "-shared", "-fPIC")
+    loads = f"ctypes.CDLL({made!r}).look(b'words.txt')"
+    (one,) = stages(f"import ctypes; {loads}\n" + textwrap.dedent(FORKS).format(loads))
+    assert one["unheard"] == [_library.OWN_CALLS.format(made)]
 
 
 def test_a_fork_that_c_code_makes_is_not_silent(stages: Stages) -> None:
@@ -945,11 +999,11 @@ def forms_of(value: str) -> dict[str, bytes]:
 def test_no_value_of_a_variable_is_written(root: pathlib.Path, library: str) -> None:
     copies = """
         import shutil
-        before_copy = _library.read
+        before_copy = _library.Notes.read
         def copied(notes):
-            shutil.copy(notes, f"{scratch}/{len(raw)}.copy")
+            shutil.copy(notes.path, f"{scratch}/{len(raw)}.copy")
             return before_copy(notes)
-        _library.read = copied
+        _library.Notes.read = copied
     """
     asks = compiled(root.parent, '#include <stdlib.h>\nint main(void) { return !getenv("LEVEL"); }')
     records, raw = do(
@@ -983,6 +1037,160 @@ def test_no_value_of_a_variable_is_written(root: pathlib.Path, library: str) -> 
         if form in data
     ]
     assert shown == []
+
+
+# A library that keeps a helper, which stages ask for files. (What a module of the project keeps counts for the later stages
+# anyway.) The helper reads by itself, or by a program that it starts for each file.
+TOOL = """
+import os, subprocess
+
+helper = None
+def start(line):
+    global helper
+    pipe = subprocess.PIPE
+    helper = subprocess.Popen(["sh", "-c", line], stdin=pipe, stdout=pipe, text=True)
+    if line.endswith("&"):
+        helper.wait()
+def ask(path):
+    print(path, file=helper.stdin, flush=True)
+    return helper.stdout.readline().strip()
+def end():
+    helper.stdin.close()
+    assert helper.stdout.read() == ""
+    helper.wait()
+"""
+LOOP = "while read path; do read line < $path; echo $line; done"
+HELPERS = {
+    "its programs, as a child": "exec xargs -n 1 cat",
+    "its programs, left behind": "exec 3<&0; xargs -n 1 cat <&3 &",
+    "itself, as a child": LOOP + "; exit",
+    "itself, left behind": f"exec 3<&0; ({LOOP}) <&3 &",
+}
+
+
+@pytest.fixture
+def tool(root: pathlib.Path) -> Callable[..., list[watch.Record]]:
+    for name in ("words.txt", "notes/one.txt"):
+        (root / name).write_text(name + "\n")
+    return lambda library, *texts, before="": do(
+        root,
+        library,
+        *texts,
+        before=f"import types; sys.modules['tool'] = tool = types.ModuleType('tool'); exec({TOOL!r}, vars(tool))\n"
+        + textwrap.dedent(before),
+    )[0]
+
+
+@pytest.mark.parametrize("line", HELPERS.values(), ids=HELPERS)
+def test_what_a_process_that_an_earlier_stage_left_reads_counts_for_the_stage_that_asks_it(
+    library: str, line: str, tool: Callable[..., list[watch.Record]]
+) -> None:
+    ask = "import tool; assert tool.ask({0!r}) == {0!r}"
+    first, second, third, last = tool(
+        library,
+        f"import tool; tool.start({line!r}); "
+        + ask.format("notes/one.txt").removeprefix("import tool; "),
+        ask.format("words.txt"),
+        ask.format("notes/one.txt"),
+        "1",
+    )
+    assert (first["files"], second["files"]) == (["notes/one.txt"], ["words.txt"])
+    assert "notes/one.txt" in third["files"], (
+        "it was read for the first stage, and again for this one"
+    )
+    assert "notes/one.txt" not in last["files"]
+    goes_on = _stage._GOES_ON.partition("{")[0]
+    assert [
+        what for one in (first, second, third, last) for what in one["unheard"] if goes_on in what
+    ] == []
+
+
+def test_what_a_process_reads_between_two_stages_counts_for_the_next_one(
+    library: str, tool: Callable[..., list[watch.Record]]
+) -> None:
+    before = """
+    begin = watch.begin
+    def asks_before_it_begins(*given, **more):
+        if tool.helper:
+            assert tool.ask("words.txt") == "words.txt"
+        begin(*given, **more)
+    watch.begin = asks_before_it_begins
+    """
+    first, second = tool(
+        library, f"import tool; tool.start({LOOP!r}); tool.ask('notes/one.txt')", "1", before=before
+    )
+    assert (first["files"], second["files"]) == (["notes/one.txt"], ["words.txt"])
+    assert first["began"] < second["as_of"]["words.txt"] < second["began"]
+
+
+@pytest.mark.parametrize("way", ["as a child", "left behind"])
+def test_what_a_forked_process_reads_after_its_stage_counts_for_the_next_one(
+    library: str, way: str, tool: Callable[..., list[watch.Record]]
+) -> None:
+    forks = f"""
+    import os, tool
+    (asked, ask), (answered, answer) = os.pipe(), os.pipe()
+    if os.fork() == 0:
+        if {way == "left behind"} and os.fork():
+            os._exit(0)
+        os.read(asked, 1)
+        os.write(answer, open("words.txt", "rb").read())
+        os._exit(0)
+    if {way == "left behind"}:
+        os.wait()
+    tool.helper = ask, answered
+    """
+    asks = "import os, tool; os.write(tool.helper[0], b'x'); assert os.read(tool.helper[1], 99) == b'words.txt\\n'"
+    first, second = tool(library, forks, asks)
+    assert (first["files"], second["files"]) == ([], ["words.txt"])
+    assert second["missed"] == []
+
+
+def test_a_stage_that_forks_beside_a_process_that_goes_on_is_heard_in_full(
+    library: str, tool: Callable[..., list[watch.Record]]
+) -> None:
+    forks = "import os; os.fork() or os._exit(len(open('words.txt').read()) and 0); os.wait()"
+    line = HELPERS["itself, left behind"]
+    first, second = tool(library, f"import tool; tool.start({line!r})", forks)
+    assert second["files"] == ["words.txt"]
+    assert second["unheard"] == []
+
+
+def test_a_program_that_nobody_hears_is_said_for_each_stage_beside_it(
+    root: pathlib.Path, library: str, tool: Callable[..., list[watch.Record]]
+) -> None:
+    text = """
+    static long call(long n, long a, long b, long c) {
+        long answer;
+        __asm__ volatile("syscall" : "=a"(answer) : "a"(n), "D"(a), "S"(b), "d"(c) : "rcx", "r11", "memory");
+        return answer;
+    }
+    void _start(void) { char one; while (call(0, 0, (long)&one, 1) == 1) call(1, 1, (long)&one, 1); call(60, 0, 0, 0); }
+    """
+    alone = compiled(root.parent, text, "-static", "-nostdlib", "-ffreestanding")
+    starts = f"import tool; tool.start('exec 3<&0; {alone} <&3 &'); assert tool.ask('a') == 'a'"
+    first, second, third = tool(library, starts, "import tool; tool.ask('b'); tool.end()", "1")
+    said = _stage._GOES_ON.format(alone)
+    assert [said in one["unheard"] for one in (first, second, third)] == [False, True, False]
+    assert not any(said in one["missed"] for one in (first, second, third))
+
+
+def test_the_notes_go_once_nobody_can_write_into_them(
+    root: pathlib.Path, library: str, tool: Callable[..., list[watch.Record]]
+) -> None:
+    lists = "import os; print(len([one for one in os.listdir(%r) if one.endswith('.notes')]), file=open('there', 'a'))"
+    lists %= str(root.parent / "scratch")
+    line = HELPERS["itself, left behind"]
+    soon = "import time; time.sleep(0.3)"  # the kernel lets go of what an ended process had a moment after its pipes
+    tool(
+        library,
+        f"import tool; tool.start({line!r}); {lists}",
+        lists,
+        f"import tool; {lists}; tool.end()",
+        soon,
+        lists,
+    )
+    assert (root / "there").read_text().split() == ["1", "2", "2", "1"]
 
 
 def test_no_notes_stay_behind(root: pathlib.Path, stages: Stages) -> None:
@@ -1084,3 +1292,383 @@ def test_where_it_looked_after_a_change_of_its_own(work: str, seen: list[str], s
     """Of Python and of a program nobody knows which came first: then it counts as if it did."""
     (one,) = stages("import subprocess\n" + textwrap.dedent(work))
     assert one["own_seen"] == seen
+
+
+@pytest.fixture
+def rights(root: pathlib.Path) -> Iterator[pathlib.Path]:
+    """What nobody may write, beside what the user may."""
+    for path in ("closed.txt", "open.txt", "shut/there"):
+        (root / path).parent.mkdir(exist_ok=True)
+        (root / path).write_text("old")
+    (root / "closed.txt").chmod(0o444)
+    (root / "shut").chmod(0o555)
+    yield root
+    (root / "shut").chmod(0o755)
+
+
+ACCESS = "import ctypes; ctypes.CDLL(None).syscall"
+
+
+@pytest.mark.parametrize(
+    ("line", "may", "may_write"),
+    [
+        ("test -w closed.txt", {"closed.txt": {"write": False}}, {}),
+        ("test -w open.txt", {"open.txt": {"write": True}}, {}),
+        ("test -r closed.txt", {"closed.txt": {"read": True}}, {}),
+        ("test -x open.txt", {"open.txt": {"run": False}}, {}),
+        ("test -e closed.txt", {}, {}),
+        ("test -w nothing.txt", {}, {}),
+        ("echo more >> closed.txt", {"closed.txt": {"write": False}}, {}),
+        ("echo more > closed.txt", {"closed.txt": {"write": False}}, {}),
+        ("python3 -c \"open('closed.txt', 'r+')\"", {"closed.txt": {"write": False}}, {"closed.txt": False}),
+        ("truncate -s 0 closed.txt", {"closed.txt": {"write": False}}, {}),
+        ("python3 -c \"import os; os.truncate('closed.txt', 0)\"", {"closed.txt": {"write": False}}, {}),
+        ("echo more >> open.txt", {}, {"open.txt": True}),
+        ("echo more > open.txt", {}, {"open.txt": True}),
+        ("echo more > new.txt; echo more >> new.txt", {}, {}),
+        ("echo more > new.txt; test -w new.txt", {}, {}),
+        ("echo more > notes/new; echo more >> notes/one.txt", {"notes": {"write": True}}, {"notes/one.txt": True}),
+        ("echo more > shut/new", {"shut": {"write": False}}, {}),
+        ("mkdir shut/new", {"shut": {"write": False}}, {}),
+        ("rm -f shut/there", {"shut": {"write": False}}, {}),
+        ("mv -f open.txt shut/new", {"shut": {"write": False}}, {}),
+        ("ln -s there shut/new", {"shut": {"write": False}}, {}),
+        ("test -w open.txt; chmod 444 open.txt", {"open.txt": {"write": False}}, {}),
+        (f"python3 -c \"{ACCESS}(21, b'closed.txt', 2)\"", {"closed.txt": {"write": False}}, {}),
+        (f"python3 -c \"{ACCESS}(269, -100, b'closed.txt', 6)\"", {"closed.txt": {"read": True, "write": False}}, {}),
+        (f"python3 -c \"{ACCESS}(439, -100, b'open.txt', 2, 0x200)\"", {"open.txt": {"write": True}}, {}),
+    ],
+)
+def test_which_rights_a_program_was_given(
+    line: str, may: dict[str, dict[str, bool]], may_write: dict[str, bool], rights: pathlib.Path, stages: Stages
+) -> None:
+    (one,) = stages(f"import subprocess; subprocess.run({line!r}, shell=True, stderr=subprocess.DEVNULL)")
+    of_project = {path: asked for path, asked in one["may"].items() if not path.startswith("/")}
+    assert (of_project, one["may_write"]) == (may, may_write)
+
+
+OF_THE_STAGE = {
+    "the stage": """
+        with contextlib.suppress(PermissionError):
+            {}
+    """,
+    "a fork": """
+        if not os.fork():
+            with contextlib.suppress(PermissionError):
+                {}
+            os._exit(0)
+        os.wait()
+    """,
+    "a forked worker": """
+        import multiprocessing
+        def work():
+            with contextlib.suppress(PermissionError):
+                {}
+        child = multiprocessing.get_context("fork").Process(target=work)
+        child.start()
+        child.join()
+    """,
+}
+
+
+@pytest.mark.parametrize("process", OF_THE_STAGE)
+@pytest.mark.parametrize(
+    ("line", "may", "may_write"),
+    [
+        ("os.access('closed.txt', os.R_OK)", {"closed.txt": {"read": True}}, {}),
+        ("os.access('closed.txt', os.W_OK)", {"closed.txt": {"write": False}}, {}),
+        ("os.access('open.txt', os.W_OK)", {"open.txt": {"write": True}}, {}),
+        ("os.access('open.txt', os.X_OK)", {"open.txt": {"run": False}}, {}),
+        ("os.access('shut', os.X_OK)", {"shut": {"run": True}}, {}),
+        ("os.access('closed.txt', os.R_OK | os.W_OK)", {"closed.txt": {"read": True, "write": False}}, {}),
+        ("os.access('closed.txt', os.F_OK)", {}, {}),
+        ("os.access('nothing.txt', os.W_OK)", {}, {}),
+        ("open('new', 'w').close(); os.access('new', os.W_OK)", {}, {}),
+        ("open('open.txt', 'a').close()", {}, {"open.txt": True}),
+        ("os.mkdir('shut/new')", {"shut": {"write": False}}, {}),
+        ("os.access('open.txt', os.W_OK); os.chmod('open.txt', 0o444)", {"open.txt": {"write": False}}, {}),
+    ],
+)
+def test_which_rights_a_process_of_the_stage_was_given(
+    process: str,
+    line: str,
+    may: dict[str, dict[str, bool]],
+    may_write: dict[str, bool],
+    rights: pathlib.Path,
+    stages: Stages,
+) -> None:
+    (one,) = stages("import contextlib, os\n" + textwrap.dedent(OF_THE_STAGE[process]).format(line))
+    assert (one["may"], one["may_write"], one["unheard"]) == (may, may_write, [])
+
+
+@pytest.mark.parametrize("process", OF_THE_STAGE)
+@pytest.mark.parametrize("line", ["open('closed.txt', 'a')", "open('closed.txt', 'r+')", "os.truncate('closed.txt', 0)"])
+def test_a_refused_change_of_a_process_of_the_stage(
+    process: str, line: str, rights: pathlib.Path, stages: Stages
+) -> None:
+    """A stage that finds the file writable the next time does something else."""
+    (one,) = stages("import contextlib, os\n" + textwrap.dedent(OF_THE_STAGE[process]).format(line))
+    assert [{**one["may"].get("closed.txt", {})}.get("write"), one["may_write"].get("closed.txt")].count(False) >= 1
+
+
+@pytest.mark.parametrize("line", ["test -w open.txt", "test -w open.txt -a -r open.txt"])
+def test_rights_that_somebody_else_took_after_a_program_asked(line: str, rights: pathlib.Path, stages: Stages) -> None:
+    """What the program was told counts, and not what is so as its notes are read."""
+
+    def takes() -> None:
+        while not (rights / "asked").exists():
+            time.sleep(0.01)
+        (rights / "open.txt").chmod(0o444)
+        (rights / "go").touch()
+
+    other = threading.Thread(target=takes, daemon=True)
+    other.start()
+    line += "; echo > asked; while ! test -e go; do sleep 0.01; done"
+    (one,) = stages(f"import subprocess; subprocess.run({line!r}, shell=True)")
+    other.join()
+    assert one["may"]["open.txt"]["write"] is True
+
+
+# What keeps a program from starting, each with what is there, the name that the stage starts it by and what the record has to
+# ask: of a path, whether it may be run, or what is there. Where PATH leads elsewhere, `searched` asks that too.
+REFUSED: dict[str, tuple[dict[str, tuple[str, int]], str, dict[str, str]]] = {
+    "no right to run": ({"a": (SCRIPT := "#!/bin/sh\necho hi\n", 0o644)}, "./a", {"a": "run"}),
+    "no way through the directory": ({"shut/b": (SCRIPT, 0o755)}, "shut/b", {"shut": "run"}),
+    "nothing there": ({}, "./c", {"c": "there"}),
+    "a link to nothing": ({"d": ("-> nowhere", 0)}, "./d", {"d": "there"}),
+    "a directory": ({"e/one": ("", 0o644)}, "./e", {"e": "there"}),
+    "no interpreter": ({"f": ("#!./f-runs\n", 0o755)}, "./f", {"f": "there", "f-runs": "there"}),
+    "an interpreter without the right": (
+        {"g": ("#!./g-runs\n", 0o755), "g-runs": (SCRIPT, 0o644)},
+        "./g",
+        {"g": "there", "g-runs": "run"},
+    ),
+    "an interpreter of an interpreter": (
+        {"h": ("#!./h-runs\n", 0o755), "h-runs": ("#!./h-last\n", 0o755)},
+        "./h",
+        {"h": "there", "h-runs": "there", "h-last": "there"},
+    ),
+    "an interpreter with a carriage return": ({"i": ("#!/bin/sh\r\n", 0o755)}, "./i", {"i": "there"}),
+    "another format": ({"j": ("\1\2\0", 0o755)}, "./j", {"j": "there"}),
+    "a place without the right": ({"one/k-k": (SCRIPT, 0o644), "two/k-k": (SCRIPT, 0o755)}, "k-k", {"one/k-k": "run"}),
+    "a place without it": ({"two/l-l": (SCRIPT, 0o755)}, "l-l", {"one/l-l": "there"}),
+    "a place without its interpreter": (
+        {"one/m-m": ("#!./m-runs\n", 0o755), "two/m-m": (SCRIPT, 0o755)},
+        "m-m",
+        {"one/m-m": "there", "m-runs": "there"},
+    ),
+    "no place with it": ({}, "n-n", {"one/n-n": "there", "two/n-n": "there"}),
+}
+STARTS = {
+    "subprocess": "subprocess.run([NAME])",
+    "posix_spawn": "os.waitpid(os.posix_spawnp(NAME, [NAME], os.environ), 0)",
+    "a fork": """
+        if not os.fork():
+            try:
+                os.execvp(NAME, [NAME])
+            finally:
+                os._exit(1)
+        os.wait()
+    """,
+    "a forked worker": """
+        import multiprocessing
+        child = multiprocessing.get_context("fork").Process(target=lambda: os.execvp(NAME, [NAME]))
+        child.start()
+        child.join()
+    """,
+    "os.system": "os.system(NAME)",
+    "bash": "subprocess.run(['bash', '-c', NAME])",
+    "a program": "subprocess.run(['env', NAME])",
+    "a started Python": "subprocess.run([sys.executable, '-c', f'import os; os.execvp({NAME!r}, [{NAME!r}])'])",
+}
+
+
+@pytest.mark.parametrize("way", STARTS)
+def test_what_a_start_that_was_refused_depended_on(way: str, root: pathlib.Path, stages: Stages) -> None:
+    for name in ("one", "two"):
+        (root / name).mkdir()
+    for there, _, _ in REFUSED.values():
+        for path, (text, mode) in there.items():
+            (root / path).parent.mkdir(exist_ok=True)
+            if text.startswith("-> "):
+                (root / path).symlink_to(text[3:])
+            else:
+                (root / path).write_bytes(text.encode())
+                (root / path).chmod(mode)
+    (root / "shut").chmod(0o644)
+    work = "import contextlib, os, subprocess, sys\nwith contextlib.suppress(OSError):\n"
+    texts = [
+        work + textwrap.indent(textwrap.dedent(STARTS[way]).replace("NAME", repr(name)), "    ")
+        for _, name, _ in REFUSED.values()
+    ]
+    try:
+        records = stages(*texts, PATH=f"{root}/one:{root}/two:{os.environ['PATH']}")
+    finally:
+        (root / "shut").chmod(0o755)
+    unasked = dict[str, list[str]]()
+    for (case, (_, name, asks)), one in zip(REFUSED.items(), records, strict=True):
+        if name in one["searched"]:  # where PATH leads is asked as a whole
+            asks = {}
+        there = {*one["files"], *one["links"]}
+        missing = [
+            path
+            for path, what in asks.items()
+            if (one["may"].get(path, {}).get("run") is not False if what == "run" else path not in there)
+        ]
+        if missing or any(watch.NOT_STARTED in gap for gap in one["unheard"]):
+            unasked[case] = missing
+    assert unasked == {}
+
+
+@pytest.mark.parametrize("shell", ["dash", "bash"])
+@pytest.mark.parametrize("line", ["of-path", "command -v of-path"])
+def test_where_a_shell_looks_for_a_program(shell: str, line: str, root: pathlib.Path, stages: Stages) -> None:
+    """In a PATH that it sets itself, which no variable of its own tells."""
+    for name, mode in {"one": 0o644, "two": 0o755}.items():
+        (root / name).mkdir()
+        (root / name / "of-path").write_text(SCRIPT)
+        (root / name / "of-path").chmod(mode)
+    (one,) = stages(f"import subprocess; subprocess.run([{shell!r}, '-c', 'PATH=$PWD/one:$PWD/two; {line}'])")
+    assert [one["may"].get(f"{name}/of-path", {}).get("run") for name in ("one", "two")] == [False, True]
+
+
+# As a program looks for another one by itself: the first place in PATH with a file that has the mode to run.
+LOOKS_ALONG_PATH = """
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+int main(int count, char **words) {
+    char path[4096], *places = strdup(getenv("PATH"));
+    struct stat s;
+    for (char *place = strtok(places, ":"); place; place = strtok(NULL, ":")) {
+        snprintf(path, sizeof path, "%s/%s", place, words[1]);
+        if (!stat(path, &s) && s.st_mode & 0111) return puts(path), 0;
+    }
+    return 1;
+}
+"""
+
+
+def test_where_a_program_looks_for_another_one(root: pathlib.Path, stages: Stages) -> None:
+    for name, mode in {"one": 0o644, "two": 0o755}.items():
+        (root / name).mkdir()
+        (root / name / "of-path").write_text(SCRIPT)
+        (root / name / "of-path").chmod(mode)
+    looks = compiled(root.parent, LOOKS_ALONG_PATH)
+    path = f"{root}/one:{root}/two:{os.environ['PATH']}"
+    (one,) = stages(f"import subprocess; subprocess.run([{looks!r}, 'of-path'])", PATH=path)
+    assert [one["may"].get(f"{name}/of-path", {}).get("run") for name in ("one", "two")] == [False, True]
+
+
+@pytest.mark.parametrize("way", ["subprocess.run([{!r}])", "os.system({!r})", "subprocess.run(['env', {!r}])"])
+def test_a_program_that_ran_may_be_run(way: str, root: pathlib.Path, stages: Stages) -> None:
+    """Without that right the stage would do something else, or start another program of that name."""
+    for name, text in {"tool": "#!./runs\n", "runs": SCRIPT, "of-path": SCRIPT}.items():
+        (root / name).write_text(text)
+        (root / name).chmod(0o755)
+    line = "import os, subprocess\n" + way
+    records = stages(line.format("./tool"), line.format("of-path"), PATH=f"{root}:{os.environ['PATH']}")
+    assert [
+        {path: may["run"] for path, may in one["may"].items() if not path.startswith("/") and "run" in may}
+        for one in records
+    ] == [{"tool": True, "runs": True}, {"of-path": True}]
+
+
+@pytest.mark.parametrize("way", ["subprocess.run(['./tool'])", "os.system('./tool')"])
+def test_a_program_that_did_not_start_and_nobody_knows_why(way: str, root: pathlib.Path, stages: Stages) -> None:
+    (root / "tool").write_text(SCRIPT)
+    (root / "tool").chmod(0o755)
+    text = f"import contextlib, os, subprocess\nwith contextlib.suppress(OSError):\n    {way}"
+    with (root / "tool").open("r+"):  # the kernel starts no file that somebody can write
+        (one,) = stages(text)
+    (two,) = stages(text)
+    assert [[gap for gap in record["unheard"] if watch.NOT_STARTED in gap] for record in (one, two)] == [
+        [_library.UNWATCHED.format(f"{root}/./tool", watch.NOT_STARTED)],
+        [],
+    ]
+
+
+def test_what_a_program_found_that_nobody_changed_since(root: pathlib.Path, stages: Stages) -> None:
+    """Then no change beside it raises the question whether it was there when the program looked."""
+    (root / "link").symlink_to("words.txt")
+    time.sleep(0.05)
+    look = "import subprocess; subprocess.run(['sh', '-c', '[ -e {0} ]; [ -e notes ]; [ -e link ]; {1}'])"
+    records = stages(look.format("words.txt", ":"), look.format("words.txt", "chmod 600 words.txt; echo > notes/new"))
+    assert [{name: one["got"].get(name) for name in ("words.txt", "notes", "link")} for one in records] == [
+        {"words.txt": "file", "notes": "directory", "link": None},
+        {"words.txt": None, "notes": None, "link": None},
+    ]
+
+
+NETWORK = "it used the network; what came back is not compared"
+CONNECTS = """
+import contextlib, os, socket
+def work():
+    with socket.socket(socket.AF_UNIX) as one:
+        one.connect({address!r})
+        one.recv(3)
+{how}
+"""
+
+
+@pytest.mark.parametrize("how", ["work()", "if not os.fork():\n    work()\n    os._exit(0)\nos.wait()"])
+@pytest.mark.parametrize("address", ["service.sock", "\0of-this-test-{}"])
+def test_a_unix_socket_of_another_program_is_said(
+    address: str, how: str, root: pathlib.Path, stages: Stages, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(root)  # a whole path can be too long for a socket
+    address = address.format(os.getpid())
+    with socket.socket(socket.AF_UNIX) as service:
+        service.bind(address)
+        service.listen()
+
+        def answers() -> None:
+            with service.accept()[0] as one:
+                one.sendall(b"new")
+
+        other = threading.Thread(target=answers, daemon=True)
+        other.start()
+        time.sleep(0.05)
+        (one,) = stages(CONNECTS.format(address=address, how=how))
+        other.join()
+    assert (one["missed"], one["unheard"]) == ([NETWORK], [])
+
+
+OF_ITS_OWN = {
+    "its own service": """
+        import socket
+        with socket.socket(socket.AF_UNIX) as service:
+            service.bind("own.sock")
+            service.listen()
+            with socket.socket(socket.AF_UNIX) as one:
+                one.connect("own.sock")
+        os.remove("own.sock")
+    """,
+    "a service that it starts": """
+        import socket, subprocess
+        serve = "import socket; s = socket.socket(socket.AF_UNIX); s.bind('own.sock'); s.listen(); print(flush=True); s.accept()"
+        with subprocess.Popen([sys.executable, "-c", serve], stdout=subprocess.PIPE) as service:
+            service.stdout.readline()
+            with socket.socket(socket.AF_UNIX) as one:
+                one.connect("own.sock")
+        os.remove("own.sock")
+    """,
+} | {
+    f"multiprocessing by {way}": f"""
+        import multiprocessing
+        way = multiprocessing.get_context("{way}")
+        with way.Manager() as manager:
+            manager.dict(a=1).copy()
+        with way.Pool(1) as pool:
+            pool.apply(abs, (-1,))
+    """
+    for way in ("fork", "forkserver", "spawn")
+}
+
+
+@pytest.mark.parametrize("used", OF_ITS_OWN)
+def test_a_unix_socket_of_its_own_is_not_said(used: str, stages: Stages) -> None:
+    """Of two stages of one process: what `multiprocessing` started for the first serves the second."""
+    text = "import os, sys\n" + textwrap.dedent(OF_ITS_OWN[used])
+    assert [NETWORK in one["missed"] for one in stages(text, text)] == [False, False]

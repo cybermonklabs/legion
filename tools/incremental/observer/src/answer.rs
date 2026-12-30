@@ -25,9 +25,21 @@ pub const REFUSED: &str = "not readable";
 pub const NO_DIRECTORY: &str = "no directory";
 
 /// The names of the facts of the machine that are a question. Each has the same answer while the machine is the same, which
-/// is what makes it one; free space and the clock do not and are gaps.
+/// is what makes it one; free space and the clock do not and are gaps. [`address`] names one more for each address.
 pub const HOST: &[&str] =
     &["uname", "hostname", "cpus", "processors", "memory", "identity", "limits", "nice", "interfaces", "terminal"];
+
+/// The name of the fact whether the machine has this address: `address 10.0.0.5`, and `address fe80::1%2` at the second
+/// interface.
+pub fn address(at: std::net::SocketAddr) -> String {
+    match at {
+        std::net::SocketAddr::V6(at) if at.scope_id() != 0 => format!("address {}%{}", at.ip(), at.scope_id()),
+        at => format!("address {}", at.ip()),
+    }
+}
+
+/// What [`host`] says of an address that the machine does not have.
+pub const NOT_HERE: &str = "not here";
 
 /// What can be asked for with [`Ask::May`]: to read a file or to list a directory, to write to a file or to change the names
 /// in a directory, and to run a file or to go through a directory.
@@ -251,8 +263,13 @@ pub fn is_through_proc(path: &[u8], follows: bool) -> bool {
 /// on the way.
 fn open_plainly(path: &[u8], flags: c_int) -> Result<File, i32> {
     const RESOLVE_NO_MAGICLINKS: u64 = 2;
+    open_by(path, flags, RESOLVE_NO_MAGICLINKS)
+}
+
+/// Opens what a path leads to, without a look into it, on a way that `resolve` allows.
+fn open_by(path: &[u8], flags: c_int, resolve: u64) -> Result<File, i32> {
     let name = cstr(path).ok_or(ENOENT)?;
-    let how = [(O_PATH | O_CLOEXEC | flags) as u64, 0, RESOLVE_NO_MAGICLINKS];
+    let how = [(O_PATH | O_CLOEXEC | flags) as u64, 0, resolve];
     let fd = unsafe { syscall(SYS_openat2, AT_FDCWD, name.as_ptr(), how.as_ptr(), size_of_val(&how)) };
     if fd < 0 { Err(errno()) } else { Ok(unsafe { File::from_raw_fd(fd as c_int) }) }
 }
@@ -418,6 +435,46 @@ pub fn link(path: &[u8], there: &Result<stat64, i32>) -> Got {
     }
 }
 
+/// The links that the kernel goes through on its way to this path, each by a name without another link in it.
+pub fn links(path: &[u8], follow: bool) -> Vec<Vec<u8>> {
+    const RESOLVE_NO_SYMLINKS: u64 = 4;
+    // Most paths have none, and that is one call. It fails for the first thing in the way: with one of these, that is no link.
+    if let Ok(_) | Err(ENOENT | ENOTDIR | EACCES) =
+        open_by(path, if follow { 0 } else { O_NOFOLLOW }, RESOLVE_NO_SYMLINKS)
+    {
+        return Vec::new();
+    }
+    let parts = |path: &[u8]| -> Vec<Vec<u8>> {
+        path.split(|byte| *byte == b'/').filter(|part| !matches!(*part, b"" | b".")).rev().map(<[u8]>::to_vec).collect()
+    };
+    let (mut at, mut todo, mut found) = (Vec::new(), parts(path), Vec::new());
+    while let Some(part) = todo.pop() {
+        if part == b".." {
+            at.truncate(at.iter().rposition(|byte| *byte == b'/').unwrap_or(0));
+            continue;
+        }
+        let next = [&at[..], b"/", &part].concat();
+        let to = if follow || !todo.is_empty() {
+            std::fs::read_link(Path::new(OsStr::from_bytes(&next))).ok()
+        } else {
+            None
+        };
+        let Some(to) = to.map(|to| to.into_os_string().into_encoded_bytes()) else {
+            at = next;
+            continue;
+        };
+        if found.len() == 40 {
+            break; // the kernel gives up there too
+        }
+        found.push(next);
+        if to.starts_with(b"/") {
+            at.clear();
+        }
+        todo.extend(parts(&to));
+    }
+    found
+}
+
 /// The names in a directory with what each is, without `without`: the answer to [`Ask::Dir`].
 pub fn dir(path: &[u8], without: &[Vec<u8>]) -> Got {
     let mut names = match names(path) {
@@ -525,6 +582,13 @@ fn interfaces() -> Option<String> {
 
 /// A fact of the machine. Each name in [`HOST`] has the same answer while the machine and the process are the same.
 pub fn host(what: &str) -> Got {
+    if let Some(ip) = what.strip_prefix("address ") {
+        let at = if ip.contains(':') { format!("[{ip}]:0") } else { format!("{ip}:0") };
+        return match at.parse().map(crate::net::has_address) {
+            Ok(Ok(is_here)) => Got::Found(if is_here { "here" } else { NOT_HERE }.to_owned()),
+            _ => Got::Unknown,
+        };
+    }
     let found = unsafe {
         match what {
             // The name of the machine is a fact of its own: a client that runs on many machines can accept that one alone.

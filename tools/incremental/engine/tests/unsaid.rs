@@ -6,7 +6,7 @@ mod common;
 use common::*;
 use incremental::aside::tell_by;
 use incremental::drive::{End, drive};
-use incremental::message::{Answer, Asked, Complete, Ended, Given, Question, Ran, Seen, Unit, Used};
+use incremental::message::{Answer, Asked, Complete, Ended, Given, Own, Question, Ran, Seen, Unit, Used, Why};
 use incremental::place::Below;
 use incremental::world::World;
 use std::cell::{Cell, RefCell};
@@ -450,7 +450,7 @@ fn what_the_engine_writes_is_known_by_what_it_left_there() {
             if when == "after" {
                 somebody_else();
             }
-            let found = world.found_another(false, |_, _| false);
+            let found = world.found_another(|_, _| false);
             assert_eq!(found.is_some(), when != "nobody", "{question:?}, {when}: {found:?}");
         }
     }
@@ -475,6 +475,46 @@ fn a_path_that_can_not_be_looked_at_starts_no_other_round() {
     assert_eq!((first.0, second.0), (0, 0), "{first:?} {second:?}");
     // Root can look there.
     assert_eq!(matches!(second.1["a"], End::Ran(..)), !can_look, "{second:?}");
+}
+
+/// Nor does a run say that something changed there, whether it decides once or twice, also where somebody took the right to look only
+/// after the unit had run. Nor does it of a file that is there, where the unit says "nothing" because it could not open it the way it
+/// wanted.
+#[test]
+fn of_what_a_unit_could_not_open_no_run_says_that_it_changed() {
+    const NAME: &str = "looks where it may not";
+    said_of(NAME);
+    let scratch = Scratch::new();
+    ["shut/in", "soon/in", "data/there", "data/kept", "each.src"].iter().for_each(|name| scratch.write(name, "0"));
+    let shuts = |name: &str, mode| fs::set_permissions(scratch.path(name), fs::Permissions::from_mode(mode)).unwrap();
+    shuts("shut", 0o000);
+    let runs = |name: &str| match name {
+        "kept" => asks(&scratch, name, &file("data/kept")),
+        "writer" => {
+            later();
+            shuts("soon", 0o755);
+            shuts("soon", 0o000);
+            scratch.write("aside", &scratch.read("each.src"));
+            fs::rename(scratch.path("aside"), scratch.path("data/kept")).unwrap();
+            asks(&scratch, name, &file("each.src"))
+        }
+        _ => {
+            let mut ran = asks(&scratch, name, &file("each.src"));
+            let nothing = |path| Asked::Got(file(path), Answer::Absent);
+            ran.asked.extend(["shut/none", "soon/none", "data/there"].map(nothing));
+            ran
+        }
+    };
+    let mut plugin =
+        Closures::new(vec![unit(NAME), unit("kept"), needs("writer", &[NAME, "kept"])], |_, asked| yes(asked), runs);
+    let mut all = Vec::new();
+    for turn in ["0", "0", "1", "2"] {
+        scratch.write("each.src", turn);
+        later();
+        all.push((rounds(&scratch, &mut plugin).0, said_of(NAME)));
+    }
+    ["shut", "soon"].iter().for_each(|name| shuts(name, 0o755));
+    assert_eq!(all, [(0, vec![]), (0, vec![]), (1, vec![]), (1, vec![])]);
 }
 
 /// A unit that moves a file, once: a second start does not find it any more.
@@ -969,5 +1009,321 @@ fn what_changes_again_after_the_second_round_is_said() {
         assert!(if is_left { is_one } else { said.is_empty() }, "turn {turn}: {said:?}");
         let ends = looks_back(&scratch, &mut plugin);
         assert_eq!(ran_for(&ends["read before"], &file("data/two")), is_left, "turn {turn}: {ends:?}");
+    }
+}
+
+/// Something that a unit read changes while it still runs, so nobody knows which it saw, or its record says what was there before.
+/// It starts no second time for that, and the run says once that the next one starts it, which then has no more to say. Where the
+/// unit says that it wrote or changed that itself, or that it may have written anywhere, nobody says anything.
+#[test]
+fn what_changes_while_a_unit_runs_is_said_where_the_unit_did_not_do_it() {
+    const NAME: &str = "runs meanwhile";
+    said_of(NAME);
+    let reads =
+        [("data/file", file("data/file")), ("data", Question::Dir("data".into())), ("data/new", file("data/new"))];
+    for (path, question) in reads {
+        let all = [
+            "nobody's",
+            "another one's",
+            "another one's, by the paths",
+            "its own",
+            "its own, by the paths",
+            "its own, perhaps",
+        ];
+        for whose in all {
+            for is_alone in [false, true] {
+                let what = format!("{path}, {whose}, alone {is_alone}");
+                let (scratch, is_first) = (project(), Cell::new(whose != "nobody's"));
+                let runs = |name: &str| {
+                    let mut ran = asks(&scratch, name, &question);
+                    if is_alone {
+                        ran.asked = vec![Asked::Alone(question.clone())];
+                    }
+                    if is_first.replace(false) {
+                        later();
+                        renames(&scratch, false);
+                        later();
+                    }
+                    if whose == "its own" {
+                        let of = |path: &str| Below { place: String::new(), path: path.into() };
+                        ran.touched = vec![of("data/file"), of("data/new")];
+                    }
+                    let changed = match whose {
+                        "its own, perhaps" => vec!["/".to_owned()],
+                        "its own, by the paths" => vec!["data/file".to_owned(), "data/new".to_owned()],
+                        // A directory that a unit only made stays its own, and what others put there is theirs.
+                        "another one's, by the paths" if path != "data" => {
+                            vec!["else/new".to_owned(), "data/".to_owned()]
+                        }
+                        "another one's, by the paths" => vec!["else".to_owned()],
+                        _ => Vec::new(),
+                    };
+                    ran.own = Some(Box::new(Own { changed, ..Own::default() }));
+                    ran
+                };
+                let mut plugin = Closures::new(vec![unit(NAME)], |_, asked| yes(asked), runs);
+                let (rounds, ends) = rounds(&scratch, &mut plugin);
+                assert!(rounds == 0 && matches!(ends[NAME], End::Ran(..)), "{what}: {rounds} {ends:?}");
+                let said = said_of(NAME);
+                let line = format!("{NAME}: {path} changed while it ran: the next run starts it");
+                let wanted = if whose.starts_with("another one's") { vec![line] } else { Vec::new() };
+                assert_eq!(said, wanted, "{what}");
+                let ends = looks_back(&scratch, &mut plugin);
+                assert_eq!(matches!(ends[NAME], End::Ran(..)), whose != "nobody's", "{what}: {ends:?}");
+                assert_eq!((looks_back(&scratch, &mut plugin)[NAME].clone(), said_of(NAME)), (KEPT, vec![]), "{what}");
+            }
+        }
+    }
+}
+
+/// The same in a run that decides all once more. A unit that starts again there, as `low` gives it something else, has seen all as it
+/// is now, and nothing is said. One that does not start again is said once.
+#[test]
+fn what_changed_while_a_unit_ran_is_not_said_where_it_starts_again_in_that_run() {
+    const NAME: &str = "runs in both rounds";
+    said_of(NAME);
+    for is_again in [true, false] {
+        let (scratch, starts) = (Scratch::new(), Cell::new(0));
+        ["data/low", "data/kept", "data/meanwhile", "each.src"].iter().for_each(|name| scratch.write(name, "0"));
+        let puts = |path: &str| {
+            later();
+            scratch.write("aside", &scratch.read("each.src"));
+            fs::rename(scratch.path("aside"), scratch.path(path)).unwrap();
+            later();
+        };
+        let runs = |name: &str| match name {
+            "low" => asks(&scratch, name, &file("data/low")),
+            "kept" => asks(&scratch, name, &file("data/kept")),
+            NAME => {
+                starts.set(starts.get() + 1);
+                let mut ran = asks(&scratch, name, &file("data/meanwhile"));
+                ran.asked.push(Asked::Alone(file("each.src")));
+                ran.asked.push(Asked::Alone(Question::Output("low".into(), "text".into())));
+                if starts.get() == 1 {
+                    puts("data/meanwhile");
+                }
+                ran
+            }
+            _ => {
+                puts(if is_again { "data/low" } else { "data/kept" });
+                asks(&scratch, name, &file("each.src"))
+            }
+        };
+        let units = vec![unit("low"), unit("kept"), needs(NAME, &["low"]), needs("writer", &["kept", NAME])];
+        let mut plugin = Closures::new(units, |_, asked| yes(asked), runs);
+        (0..2).for_each(|_| drop(looks_back(&scratch, &mut plugin)));
+        said_of(NAME);
+        scratch.write("each.src", "1");
+        later();
+        starts.set(0);
+        let (rounds, ends) = rounds(&scratch, &mut plugin);
+        assert_eq!((rounds, starts.get()), (1, if is_again { 2 } else { 1 }), "again {is_again}: {ends:?}");
+        let line = format!("{NAME}: data/meanwhile changed while it ran: the next run starts it");
+        assert_eq!(said_of(NAME), if is_again { vec![] } else { vec![line] }, "again {is_again}: {ends:?}");
+        let ends = looks_back(&scratch, &mut plugin);
+        assert_eq!((ends[NAME] == KEPT, said_of(NAME)), (is_again, vec![]), "again {is_again}: {ends:?}");
+    }
+}
+
+/// Of a unit that may have written anywhere nobody says that what it had read is another one, where that can have come right before
+/// its end: that can be its own doing. What comes later is somebody else's, and the run says that.
+#[test]
+fn what_a_unit_may_have_changed_itself_is_said_only_where_it_came_after_its_end() {
+    const NAME: &str = "renames at its end";
+    said_of(NAME);
+    for is_changed_later in [false, true] {
+        let scratch = Scratch::new();
+        ["data/own", "data/kept", "each.src"].iter().for_each(|name| scratch.write(name, "0"));
+        let puts = |path: &str, text: &str| {
+            scratch.write("aside", text);
+            fs::rename(scratch.path("aside"), scratch.path(path)).unwrap();
+        };
+        let runs = |name: &str| match name {
+            "kept" => asks(&scratch, name, &file("data/kept")),
+            NAME => {
+                let mut ran = asks(&scratch, name, &file("data/own"));
+                ran.asked.push(Asked::Alone(file("each.src")));
+                ran.own = Some(Box::new(Own { changed: vec!["/".to_owned()], ..Own::default() }));
+                later();
+                puts("data/own", &format!("{} once more", scratch.read("each.src")));
+                ran
+            }
+            _ => {
+                later();
+                puts("data/kept", &scratch.read("each.src"));
+                if is_changed_later {
+                    puts("data/own", &format!("another {}", scratch.read("each.src")));
+                }
+                asks(&scratch, name, &file("each.src"))
+            }
+        };
+        let units = vec![unit("kept"), unit(NAME), needs("writer", &["kept", NAME])];
+        let mut plugin = Closures::new(units, |_, asked| yes(asked), runs);
+        looks_back(&scratch, &mut plugin);
+        said_of(NAME);
+        for turn in 1..4 {
+            scratch.write("each.src", &turn.to_string());
+            later();
+            let (rounds, ends) = rounds(&scratch, &mut plugin);
+            assert!(rounds == 1 && matches!(ends[NAME], End::Ran(..)), "{is_changed_later}: {rounds} {ends:?}");
+            let line = "data/own changed after it had run, and nothing starts twice in one run for that: the next run starts it";
+            let wanted = if is_changed_later { vec![format!("{NAME}: {line}")] } else { Vec::new() };
+            assert_eq!(said_of(NAME), wanted, "{is_changed_later}, turn {turn}: {ends:?}");
+        }
+    }
+}
+
+/// While a unit runs, what it had read becomes again what it was when an earlier run of it read it. So the next run starts nothing, and
+/// the line says that.
+#[test]
+fn where_an_earlier_result_holds_again_the_run_does_not_say_that_the_next_one_starts_the_unit() {
+    const NAME: &str = "reads what comes back";
+    said_of(NAME);
+    let scratch = Scratch::new();
+    scratch.write("data/file", "0");
+    let runs = |name: &str| {
+        let ran = asks(&scratch, name, &file("data/file"));
+        if scratch.read("data/file") == "1" {
+            later();
+            scratch.write("aside", "0");
+            fs::rename(scratch.path("aside"), scratch.path("data/file")).unwrap();
+            later();
+        }
+        ran
+    };
+    let mut plugin = Closures::new(vec![unit(NAME)], |_, asked| yes(asked), runs);
+    looks_back(&scratch, &mut plugin);
+    later();
+    scratch.write("data/file", "1");
+    later();
+    said_of(NAME);
+    let ends = looks_back(&scratch, &mut plugin);
+    assert!(ran_for(&ends[NAME], &file("data/file")), "{ends:?}");
+    let line = "data/file changed while it ran: the next run puts back what an earlier run made";
+    assert_eq!(said_of(NAME), [format!("{NAME}: {line}")]);
+    let ends = looks_back(&scratch, &mut plugin);
+    assert!(matches!(&ends[NAME], End::Restored(_)), "{ends:?}");
+}
+
+/// Nothing is said of a unit that could not look at a path. Where something that it had read changes after that, that is said.
+#[test]
+fn a_unit_of_which_nothing_was_said_is_said_where_something_changes_after_the_second_round() {
+    const NAME: &str = "looks there and reads";
+    said_of(NAME);
+    let scratch = Scratch::new();
+    ["shut/in", "data/one", "data/two", "each.src"].iter().for_each(|name| scratch.write(name, "0"));
+    fs::set_permissions(scratch.path("shut"), fs::Permissions::from_mode(0o000)).unwrap();
+    let puts = |path: &str, text: &str| {
+        later();
+        scratch.write("aside", text);
+        fs::rename(scratch.path("aside"), scratch.path(path)).unwrap();
+    };
+    let runs = |name: &str| match name {
+        NAME => {
+            let mut ran = asks(&scratch, name, &file("data/two"));
+            ran.asked.extend([Asked::Got(file("shut/none"), Answer::Absent), Asked::Alone(file("each.src"))]);
+            ran
+        }
+        "middle" => {
+            let ran = asks(&scratch, name, &file("data/one"));
+            puts("data/two", &scratch.read("data/one"));
+            ran
+        }
+        _ => {
+            puts("data/one", &scratch.read("each.src"));
+            asks(&scratch, name, &file("each.src"))
+        }
+    };
+    let units = vec![unit(NAME), needs("middle", &[NAME]), needs("writer", &["middle"])];
+    let mut plugin = Closures::new(units, |_, asked| yes(asked), runs);
+    (0..2).for_each(|_| drop(looks_back(&scratch, &mut plugin)));
+    let mut all = Vec::new();
+    said_of(NAME);
+    for turn in ["1", "2"] {
+        scratch.write("each.src", turn);
+        later();
+        all.push((rounds(&scratch, &mut plugin).0, said_of(NAME)));
+    }
+    fs::set_permissions(scratch.path("shut"), fs::Permissions::from_mode(0o755)).unwrap();
+    let what = "changed after all had been decided once more, and one run does that once: the next run decides it";
+    let line = || vec![format!("{NAME}: data/two {what}")];
+    assert_eq!(all, [(1, line()), (1, line())]);
+}
+
+/// A plug-in that tells its user which units the next run starts hears of such a unit too, and the run says no line then.
+#[test]
+fn the_plug_in_hears_of_what_changed_while_a_unit_ran() {
+    const NAME: &str = "is told by the host";
+    said_of(NAME);
+    let (scratch, heard) = (project(), RefCell::new(Vec::new()));
+    let runs = |name: &str| {
+        let ran = asks(&scratch, name, &file("data/file"));
+        later();
+        renames(&scratch, false);
+        later();
+        ran
+    };
+    let mut plugin = Closures::new(vec![unit(NAME)], |_, asked| yes(asked), runs);
+    plugin.hears_later = Some(Box::new(|units| {
+        heard.borrow_mut().extend(units.iter().map(|one| (one.unit.clone(), one.why.clone())));
+        Ok(true)
+    }));
+    looks_back(&scratch, &mut plugin);
+    let heard = heard.take();
+    let [(unit, Why::Changed { question, .. })] = &heard[..] else { panic!("{heard:?}") };
+    assert_eq!((&unit[..], question, said_of(NAME)), (NAME, &file("data/file"), vec![]));
+}
+
+/// A unit fails, and the run decides all once more for another one. What the failed one sees in part is what it was, so the run says
+/// nothing of it. Where another one wrote a file that it had read, after that or while it ran, the run says so and names the file.
+#[test]
+fn of_a_unit_that_failed_no_run_says_that_what_it_sees_in_part_changed() {
+    const NAME: &str = "sees a list and fails";
+    said_of(NAME);
+    let once = "and nothing starts twice in one run for that: the next run starts it";
+    let after = format!("{NAME}: data/own changed after it had run, {once}");
+    let meanwhile = format!("{NAME}: data/own changed while it ran: the next run starts it");
+    for (when, wanted) in [("never", vec![]), ("after it", vec![after]), ("meanwhile", vec![meanwhile])] {
+        let scratch = Scratch::new();
+        [("data/own", "0"), ("data/kept", "0"), ("each.src", "1")]
+            .iter()
+            .for_each(|(name, text)| scratch.write(name, text));
+        let puts = |path: &str| {
+            later();
+            scratch.write("aside", "1");
+            fs::rename(scratch.path("aside"), scratch.path(path)).unwrap();
+        };
+        let (starts, is_first) = (RefCell::new(Vec::new()), Cell::new(true));
+        let runs = |name: &str| {
+            starts.borrow_mut().push(name.to_owned());
+            match name {
+                "kept" => asks(&scratch, name, &file("data/kept")),
+                NAME => {
+                    let mut ran = asks(&scratch, name, &file("data/own"));
+                    if when == "meanwhile" && is_first.replace(false) {
+                        puts("data/own");
+                        later();
+                        ran.asked = vec![Asked::Alone(file("data/own"))];
+                    }
+                    Ran { ended: Ended::Failed, outputs: BTreeMap::new(), ..ran }
+                }
+                _ => {
+                    puts("data/kept");
+                    if when == "after it" {
+                        puts("data/own");
+                    }
+                    asks(&scratch, name, &file("each.src"))
+                }
+            }
+        };
+        let list = vec![Seen::Got(own("part", "a"), Answer::Found("same".to_owned()))];
+        let units = vec![Unit { sees: Some(list), ..unit(NAME) }, unit("kept"), needs("writer", &["kept"])];
+        let mut plugin = Closures::new(units, |_, asked| yes(asked), runs);
+        let (rounds, ends) = rounds(&scratch, &mut plugin);
+        assert_eq!((rounds, starts.take()), (1, [NAME, "kept", "writer"].map(str::to_owned).to_vec()), "{when}");
+        assert!(matches!(ends[NAME], End::Failed(..)), "{when}: {ends:?}");
+        assert_eq!(said_of(NAME), wanted, "{when}: {ends:?}");
+        looks_back(&scratch, &mut plugin);
+        assert_eq!(said_of(NAME), Vec::<String>::new(), "{when}");
     }
 }

@@ -31,7 +31,8 @@ def explain(record: Record | None) -> list[str]:
     earlier = set(record["earlier"])
     lines = list[str]()
     for path in record["files"]:
-        lines.append(_find(path, "it read", f"pipeline.input({path!r})", earlier))
+        if path not in record["hollow"]:  # nobody declares what is not there
+            lines.append(_find(path, "it read", f"pipeline.input({path!r})", earlier))
     for path in record["left"]:
         lines.append(f"{path}: it read and changed this file; another change of it runs the stage")
     for path in record["dirs"]:

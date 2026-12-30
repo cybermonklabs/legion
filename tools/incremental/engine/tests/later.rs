@@ -8,7 +8,7 @@ use incremental::drive::drive;
 use incremental::message::{Own, Ran, Why};
 use incremental::plugin::StartsLater;
 use serde_json::json;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::sync::Mutex;
 
 /// The notes that the engine said, in all tests of this file. The names of the units tell them apart.
@@ -94,4 +94,35 @@ fn a_unit_of_which_an_earlier_result_holds_is_told_by_the_engine_alone() {
         Closures::new(vec![unit("again"), unit("other")], |_, asked| yes(asked), |unit| done(unit, Vec::new()));
     scratch.drive(&mut plugin);
     assert_eq!(plugin.started.borrow().len(), 0);
+}
+
+/// One run can have both: a unit that the next run starts, which the plug-in tells its user, and one of which an earlier result
+/// holds. The plug-in never hears of that one, so the engine says the line, whatever the plug-in tells.
+#[test]
+fn a_unit_of_which_the_plug_in_does_not_hear_has_its_line_beside_one_that_the_plug_in_tells() {
+    incremental::aside::tell_by(|text| TOLD.lock().unwrap().push(text.to_owned()));
+    let (scratch, is_raced, heard) = (Scratch::new(), Cell::new(false), RefCell::new(Vec::new()));
+    let does = |unit: &str| {
+        let path = || vec!["r/x".to_owned()];
+        let seen = if unit == "by" { Vec::new() } else { path() };
+        let own = is_raced.get().then(|| Box::new(Own { changed: path(), seen, ..Own::default() }));
+        Ran { own, ..done(unit, Vec::new()) }
+    };
+    let mut plugin = Closures::new(vec![unit("held"), unit("by")], |_, asked| yes(asked), does);
+    plugin.takes = 3;
+    scratch.drive(&mut plugin);
+    is_raced.set(true);
+    plugin.units.push(unit("anew"));
+    plugin.hears_later = Some(Box::new(|units: &[StartsLater]| {
+        heard.borrow_mut().extend(units.iter().map(|one| one.unit.clone()));
+        Ok(true)
+    }));
+    let mut engine = scratch.engine(&mut plugin);
+    engine.force(["held".to_owned(), "by".to_owned()]);
+    drive(&mut engine, &[], 4).unwrap();
+    drop(engine);
+    assert_eq!(*heard.borrow(), ["anew"]);
+    assert_eq!(told_of("anew"), Vec::<String>::new(), "the plug-in tells it");
+    let told = told_of("held");
+    assert!(told.len() == 1 && told[0].ends_with(": the next run puts back what an earlier run made"), "{told:?}");
 }

@@ -195,6 +195,25 @@ FAULTS = {
         "nobody looks once more, at the end of a build, at what the compiles looked at",
         [("main.rs", "    engine.look_back();\n", '    if !leanplug::fault("unlooked") {\n        engine.look_back();\n    }\n')],
     ),
+    "meanwhile": (
+        "nobody says that something which a module read changed while it compiled",
+        [("engine/say.rs", "        News::Nothing => return None,\n", '        News::Nothing => return None,\n        News::Meanwhile(_) if crate::fault("meanwhile") => return None,\n')],
+    ),
+    "not-opened": (
+        "a run says that something changed at a path where a module could not open what is there",
+        [
+            ("engine/engine.rs", "        note.answer == Answer::Absent && now == Some(", '        note.answer == Answer::Absent && !crate::fault("not-opened") && now == Some('),
+            ("engine/engine.rs", "        let is_known = note.answer != Answer::Absent;\n", '        let is_known = note.answer != Answer::Absent || crate::fault("not-opened");\n'),
+        ],
+    ),
+    "failed-saw": (
+        "a run says of a module that failed that all changed which it sees of what is below it",
+        [("engine/engine.rs", "                    (Rc::new(Record { sees, ..", '                    let sees = sees.filter(|_| !crate::fault("failed-saw"));\n                    (Rc::new(Record { sees, ..')],
+    ),
+    "own-doing": (
+        "nobody notices that a module may have written what it had read",
+        [("compile.rs", "                wrote_unsaid = true;\n", '                wrote_unsaid = !crate::fault("own-doing");\n')],
+    ),
     "all-again": (
         "a module that ran in a build is decided once more in it by its record alone, as one that did not",
         [("engine/engine.rs", "let own = self.ran_already(&unit.unit, withdrawn);", 'let own = if crate::fault("all-again") { None } else { self.ran_already(&unit.unit, withdrawn) };')],
@@ -205,7 +224,7 @@ FAULTS = {
     ),
     "leftover": (
         "what a second compile in one build made counts as what a build from nothing makes, whatever the first one left",
-        [("engine/engine.rs", "self.left.as_ref().and_then(|left| left.get(&unit))\n", 'self.left.as_ref().and_then(|left| left.get(&unit)).filter(|_| !crate::fault("leftover"))\n')],
+        [("engine/engine.rs", "self.wrote_first.as_ref().and_then(|wrote| wrote.get(&unit))\n", 'self.wrote_first.as_ref().and_then(|wrote| wrote.get(&unit)).filter(|_| !crate::fault("leftover"))\n')],
     ),
     "unread": (
         "a file of the build directory that nobody can read counts as whole",
@@ -234,72 +253,6 @@ FAULTS = {
     "gone": (
         "the files of a module that left the project stay where Lean finds them",
         [("main.rs", "    engine.clear_gone(&gone)?;\n", '    if !leanplug::fault("gone") {\n        engine.clear_gone(&gone)?;\n    }\n')],
-    ),
-    "early": (
-        "a unit goes out as soon as what it needs is settled, though a unit that makes what it reads is not decided",
-        [
-            (
-                "engine/plan.rs",
-                "            let reads = reads.get(&self.all[no].unit.unit).into_iter().flatten();\n",
-                '            let reads = reads.get(&self.all[no].unit.unit).into_iter().flatten().filter(|_| !crate::fault("early"));\n',
-            )
-        ],
-    ),
-    "guessed-project": (
-        "a run that began with another project than the one that Lake loads goes on",
-        [("plug.rs", "if self.0.project.said() != project.said() {", 'if self.0.project.said() != project.said() && !crate::fault("guessed-project") {')],
-    ),
-    "guessed-sources": (
-        "a run that began with other sources or other imports goes on",
-        [("plug.rs", "if !self.0.graph.is_same(graph) {", 'if !self.0.graph.is_same(graph) && !crate::fault("guessed-sources") {')],
-    ),
-    "guessed-names": (
-        "a run that began with other modules than those that Lake loads goes on",
-        [
-            ("plug.rs", '&& !crate::fault("guessed-project") {', '&& !crate::fault("guessed-project") && !crate::fault("guessed-names") {'),
-            ("plug.rs", '&& !crate::fault("guessed-sources") {', '&& !crate::fault("guessed-sources") && !crate::fault("guessed-names") {'),
-        ],
-    ),
-    "guessed-toolchain": (
-        "a run goes on where a file of the toolchain was written while Lake loaded the project",
-        [("plug.rs", "self.0.project.toolchain_files.found_another() {", 'self.0.project.toolchain_files.found_another().filter(|_| !crate::fault("guessed-toolchain")) {')],
-    ),
-    "guessed-toolchain-unseen": (
-        "the same, and at the end of the run nobody sees that either, so what compiled is taken for a result of the old toolchain",
-        [
-            ("plug.rs", '!crate::fault("guessed-toolchain")) {', '!crate::fault("guessed-toolchain") && !crate::fault("guessed-toolchain-unseen")) {'),
-            ("plug.rs", '.filter(|_| !crate::fault("toolchain"))?', '.filter(|_| !crate::fault("toolchain") && !crate::fault("guessed-toolchain-unseen"))?'),
-        ],
-    ),
-    "guessed-toolchain-before": (
-        "a run goes on where a file of the toolchain was written since the run before, though Lake says so and the file does",
-        [
-            ("plug.rs", '&& !crate::fault("guessed-project") && !crate::fault("guessed-names") {', '&& !crate::fault("guessed-project") && !crate::fault("guessed-names") && !crate::fault("guessed-toolchain-before") {'),
-            ("plug.rs", '&& !crate::fault("guessed-toolchain-unseen")) {', '&& !crate::fault("guessed-toolchain-unseen") && !crate::fault("guessed-toolchain-before")) {'),
-        ],
-    ),
-    "late-tools": (
-        "before what a step made is recorded nobody finds once more what its C compiler is",
-        [("native.rs", "let is_another = project.native", 'let is_another = !crate::fault("late-tools") && project.native')],
-    ),
-    "guessed-tools": (
-        "what the C compiler is is not found once more after Lake has loaded the project",
-        [("plug.rs", "if native::was_another(project) {", 'if !crate::fault("guessed-tools") && native::was_another(project) {')],
-    ),
-    "guessed-asked": (
-        "what a run found with the tools of its guess after the load counts once it has started over",
-        [("native/cc.rs", "is_none_or(|(of, at)| of == tools", 'is_none_or(|(of, at)| crate::fault("guessed-asked") || of == tools')],
-    ),
-    "guessed-has": (
-        "a run goes on where the source of a module came that Lake does not name",
-        [("plug.rs", "(project.has(module) != *has).then(", '(project.has(module) != *has && !crate::fault("guessed-has")).then(')],
-    ),
-    "guessed-looks": (
-        "a run goes on whatever was written while Lake loaded the project",
-        [
-            ("plug.rs", '&& !crate::fault("guessed-sources") &&', '&& !crate::fault("guessed-sources") && !crate::fault("guessed-looks") &&'),
-            ("engine/engine.rs", "self.world.found_another(true, |_, _| false) {", 'self.world.found_another(true, |_, _| false).filter(|_| !crate::fault("guessed-looks")) {'),
-        ],
     ),
 }
 
@@ -337,10 +290,7 @@ ARMS        other => panic!("there is no kind {other}"),
 }
 """
 
-OF_SURROUNDINGS = {"rights", "rights-beside", "denied", "programs", "before", "during", "late", "unlooked", "all-again", "answered", "leftover", "unread", "settled"}
-
-# What is compared before anything that stays is done, and the order of the decisions. `gate.py` shows that a test finds each.
-OF_GATE = {name for name in FAULTS if name.startswith("guessed-")} | {"early", "late-tools"}
+OF_SURROUNDINGS = {"rights", "rights-beside", "denied", "programs", "before", "during", "late", "unlooked", "meanwhile", "own-doing", "not-opened", "failed-saw", "all-again", "answered", "leftover", "unread", "settled"}
 
 
 def names():
@@ -351,14 +301,13 @@ def names():
 def controls(command):
     """The program that `main` made, once with each fault, as `run_edits.py` and `walks.py` take a control. No edit touches the
     toolchain, starts a program or changes an access right: with those two faults of the toolchain `toolchain.py` has to fail,
-    and with those in `OF_SURROUNDINGS` the cases of `surroundings.py` that name them. Those in `OF_GATE` are for `gate.py`."""
-    return [(name, f"LEANPLUG_FAULT={name} {command}") for name in names() if "toolchain" not in name and name not in OF_SURROUNDINGS | OF_GATE] if command else []
+    and with those in `OF_SURROUNDINGS` the cases of `surroundings.py` that name them."""
+    return [(name, f"LEANPLUG_FAULT={name} {command}") for name in names() if "toolchain" not in name and name not in OF_SURROUNDINGS] if command else []
 
 
 def plant(root):
     """Plants all faults in the sources of the plug-in and of the engine below this directory."""
     files = {path.name: path for path in (root / "lean/src").glob("*.rs")} | {f"engine/{path.name}": path for path in (root / "engine/src").glob("*.rs")}
-    files |= {f"native/{path.name}": path for path in (root / "lean/src/native").glob("*.rs")}
     texts = {name: path.read_text() for name, path in files.items()}
     places = [(file, old, new) for _, all_of in FAULTS.values() for file, old, new in all_of] + [("rule.rs", IN_ITEM, IN_ITEM + DEAF)]
     for file, old, new in places:

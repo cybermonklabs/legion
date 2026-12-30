@@ -5,7 +5,7 @@ use crate::drive::End;
 use crate::foreseen::Entry;
 use crate::message::{
     Answer, Asked, Asker, Asks, Claim, Complete, Do, Full, Given, Group, Handed, Load, Named, Observer, Output, Part,
-    Question, Ran, Reply, Request, SPEAKS, Two, Unit, Use, Why,
+    PutAnswer, Question, Ran, Reply, Request, SPEAKS, ToPut, Two, Unit, Use, Why,
 };
 use crate::profile::{self, Class, Span};
 use crate::start::{ACCEPTED, PLUG_IN, Plain, Seen, Start, Started};
@@ -104,15 +104,16 @@ pub trait Plugin {
         Ok(())
     }
 
-    /// These units ran in this run and stay as they ended, and the next run starts them: something that came after their end
-    /// speaks against their records, such as another unit that changed what they read. It comes once, with all of them, when
+    /// These units ran in this run and stay as they ended, and the next run starts them: something that came while they ran or
+    /// after it speaks against their records, such as another unit that changed what they read. It comes once, with all of them, when
     /// the run ends, and not where there are none. True says that the plug-in tells it to whoever has to know. Else the engine
-    /// says a line of each. The next run can start more than these: a unit that failed, and one whose own record misses
-    /// something as it ends, are not said here unless they were decided once more.
+    /// says a line of each, but for those of which nothing shows that somebody changed something ([`crate::engine::News::Nothing`]).
+    /// The next run can start more than these: a unit that failed, and one whose own record misses something as it ends, are not
+    /// said here unless they were decided once more, or somebody changed what they had read and the host looks back
+    /// ([`crate::engine::Engine::look_back`]).
     fn starts_next_run(&mut self, _units: &[StartsLater]) -> Result<bool> {
         Ok(false)
     }
-
     /// Only a status calls this: a run would put this output of `unit` back, which is not in its place now. `entries` is
     /// what lies there then, each by its path below that place, the place itself by the empty path ([`World::foresee`]). It
     /// comes before anything of a unit behind `unit` is asked, so that a plug-in that lists the output for an answer lists
@@ -140,6 +141,17 @@ pub trait Plugin {
     /// is killed after this leaves no outputs in their places without it.
     fn outputs_come_back(&mut self, _unit: &str) -> Result<()> {
         Ok(())
+    }
+    /// What it says of each output of `unit` that the run would put back in its place, in their order, which is that of
+    /// `puts`: [`PutAnswer::Put`], or [`PutAnswer::Refuse`] with its words, where what stands there or beside it is
+    /// somebody's that the plug-in keeps, or [`PutAnswer::Leave`]. The engine asks it before anything of the unit is
+    /// written, in a run and in a status alike, and only where an output is not as the result has it: a unit whose outputs
+    /// are all in their places asks nothing. One refusal puts nothing of the unit back: it has no result then, and it does
+    /// not run. [`PutAnswer::Put`] says that what stands there may go, a symbolic link too. A plug-in that keeps nothing of
+    /// anybody's has no word for these places, which is `None`: each is put back, but nothing is put over a link that stands
+    /// where the result has a file or a directory, and the unit runs.
+    fn before_put(&mut self, _unit: &str, _puts: &[ToPut]) -> Result<Option<Vec<PutAnswer>>> {
+        Ok(None)
     }
     /// Where it takes the times of the file systems of the outputs when a `ran` line comes ([`Ran::said_at`]). One that
     /// takes none leaves that to the engine, which takes them when it hears of the end.

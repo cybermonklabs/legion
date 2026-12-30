@@ -15,6 +15,7 @@
 //          40  uint64 known[4096]   programs and libraries that were looked at: a hash of the stamp of the file or of its
 //                                   build id, whose lowest 3 bits say what was found (`enum verdict`)
 //       32808  int64  began         when the stage began, by the system's clock in nanoseconds
+//       32816  uint64 turn          how many stages are over since then: a process that goes on notes for each what it used
 //
 // Then the records, each at a multiple of 8: uint32 size (of kind and text, without the padding), char kind, text. Bit 31
 // of size is set as the place is taken; when kind and text are there, size is written again without it, with release
@@ -49,6 +50,15 @@
 //                          the names in a directory, before a call that gives one there or takes one away, where nobody
 //                          changed them since the stage began. An entry is d (a directory), l (a link) or f, then its
 //                          name and \0
+//   o <rights><given><path>
+//                          two digits, then the path: the rights that were asked for (4 to read, 2 to write, 1 to run, or
+//                          a sum), and 1 where they were given, else 0. 20 also where the kernel refused an open for writing
+//                          or a truncate, for what is there, and for the directory where nothing is there or a call was to
+//                          change its names. 10 where a program that was to start may not be run, and for the first
+//                          directory on the way to a path that may not be searched; 1 for a program's interpreter, and
+//                          for each file that a shell or a program which looks along PATH found. Not where nothing was found. The l of the
+//                          same look stays beside it. A forked process says so of what Python asked there (watch_note)
+//   t <path>               a name whose rights were set (chmod), after the call, where it worked
 //   v                      a variable asked for
 //   p <name>               a program asked for by a name that PATH gives nowhere (execvp, posix_spawnp and the like)
 //   P <process> <parent>   a program has this library
@@ -79,11 +89,13 @@
 // - a process that unmaps the notes, which it did not map, is killed by SIGSEGV at its next call of these functions;
 // - a relative path costs a getcwd(2), and the first new name in a directory a getdents64(2), which a seccomp filter of the
 //   program may forbid;
+// - of a directory a right counts as it is when the notes are read, not as the program was told: what is made or taken away
+//   in it moves its times too, so they do not say whether somebody set other rights since;
 // - a lock (fcntl) that a program holds on a directory itself is let go when its names are noted;
 // - constructors that run before this library's, a program that was linked without the C library, and whoever reads
 //   /proc/<process>/environ, see INCREMENTAL_WATCH and this library in LD_PRELOAD;
 // - what a library does while it is loaded into the process of a stage: its functions come into its tables after that;
-// - a process that outlives watch_end of its stage writes notes that the reader of the stage may have read already;
+// - what a process that outlives watch_end of its stage answers a later one from its memory (what it uses anew is noted);
 // - a library that dlopen looks for by a name without a slash, along its own search path, and does not find;
 // - an open for writing that posix_spawn_file_actions_addopen gives the child through a symbolic link: it is noted for the
 //   link, since the child opens it.
@@ -155,6 +167,7 @@ struct notes {
     _Atomic uint64_t used, ready, lost, first;
     _Atomic uint64_t known[KNOWN];
     int64_t began;
+    _Atomic uint64_t turn;
 };
 static const char MAGIC[8] = "WATCH\0\0\1";
 static const char WATCH[] = "INCREMENTAL_WATCH=";
@@ -396,7 +409,8 @@ static void say(char kind, long process, int dir, const char *path) {
     say_whole(kind, (struct part){number, size}, dir, path, NULL);
 }
 
-// What each process has noted already, so that a loop notes a path once: a table of hashes, which a hash may push out.
+// What each process has noted already, so that a loop notes a path once: a table of hashes, which a hash may push out. It
+// holds for one turn: what a process uses again after its stage is over is noted again, for the stage that goes on then.
 
 #define NOTED 65536
 static _Atomic(_Atomic uint64_t *) noted;
@@ -417,15 +431,21 @@ static uint64_t hash_of(uint64_t hash, const char *text, size_t size) {
     return hash;
 }
 
+static uint64_t in_this_turn(uint64_t hash) {
+    struct place *p = enter();
+    if (p) hash ^= atomic_load_explicit(&p->notes->turn, memory_order_relaxed), leave();
+    return hash ? hash : 1;
+}
+
 static int seen_before(uint64_t hash) {
     _Atomic uint64_t *table = noted_table();
-    if (!hash) hash = 1;
+    hash = in_this_turn(hash);
     return table && atomic_exchange_explicit(&table[hash >> 48], hash, memory_order_relaxed) == hash;
 }
 
 static void forget(uint64_t hash) {
     _Atomic uint64_t *table = atomic_load(&noted);
-    if (!hash) hash = 1;
+    hash = in_this_turn(hash);
     if (table) atomic_compare_exchange_strong_explicit(&table[hash >> 48], &hash, 0, memory_order_relaxed, memory_order_relaxed);
 }
 
@@ -441,6 +461,7 @@ static void forget_the_other_side(uint64_t seed, char kind, const char *whole, s
 
 static int is_seen(uint64_t hash) {
     _Atomic uint64_t *table = noted_table();
+    hash = in_this_turn(hash);
     return table && atomic_load_explicit(&table[hash >> 48], memory_order_relaxed) == hash;
 }
 
@@ -620,10 +641,100 @@ static void note_at(char kind, unsigned what, int dir, const char *path, const v
     errno = before;
 }
 
-// After a look: s where it found nothing, l where it found something.
+// Whether the kernel kept a call from what is there, and did not find nothing.
+static int refused(int error) { return error == EACCES || error == EPERM || error == EROFS; }
+
+static long without_last_name(const char *whole, long size) {
+    while (size > 1 && whole[size - 1] == '/') size--;
+    while (size > 1 && whole[size - 1] != '/') size--;
+    while (size > 1 && whole[size - 1] == '/') size--;
+    return size;
+}
+
+// An o for the path or, for a change of its `names`, for its directory. In the process of a stage Python's hooks hear what
+// Python asks. This leaves what Python announced as it is: the note of the call itself takes it off.
+static void note_rights(int asked, int given, int names, int dir, const char *path, const void *from) {
+    int before = errno;
+    char *room = listening() && path && *path && !left_out(LOOKS, dir, from) ? take_room() : NULL;
+    long size = room ? whole_path(dir, path, room) : -2;
+    if (size > 0 && names) size = without_last_name(room, size);
+    const char said[2] = {(char)('0' + asked), given ? '1' : '0'};
+    if (size > 0 && !seen_before(hash_of(hash_of(1469598103934665603u ^ 'o', said, sizeof said), room, (size_t)size)))
+        put('o', (struct part[]){{said, sizeof said}, {room, (size_t)size}}, 2);
+    else if (size == -1) lose();
+    give_room(room);
+    errno = before;
+}
+
+// After a call that failed with EACCES: where a directory above the path may not be searched, an o for the first of these.
+// Whether there is one.
+static int closed_above(int error, int dir, const char *path, const void *from) {
+    struct stat s;
+    if (error != EACCES || !path || K4(SYS_newfstatat, dir, path, &s, AT_SYMLINK_NOFOLLOW) != -EACCES) return 0;
+    char *room = listening() ? take_room() : NULL;
+    long size = room ? whole_path(dir, path, room) : -1;
+    int found = 0;
+    for (long i = 1; i < size && !found; i++)
+        if (room[i] == '/') {
+            room[i] = 0;
+            if (K4(SYS_faccessat, AT_FDCWD, room, X_OK, 0) == -EACCES) found = 1, note_rights(X_OK, 0, 0, AT_FDCWD, room, from);
+            room[i] = '/';
+        }
+    give_room(room);
+    return found;
+}
+
+// After an open for writing or a truncate that failed: where it was refused, the right to write what is there, or to make it.
+static void refused_to_write(int error, int dir, const char *path, const void *from) {
+    struct stat s;
+    if (refused(error) && path && !closed_above(error, dir, path, from))
+        note_rights(W_OK, 0, K4(SYS_newfstatat, dir, path, &s, 0) == -ENOENT, dir, path, from);
+}
+
+static const char *value_in(char *const *envp, const char *name, size_t size);
+
+// Whether the path is a name in a directory of PATH, written as whoever looks for a program there writes it.
+static int in_a_place_for_programs(const char *path) {
+    const char *at = value_in(environ, "PATH=", 5), *slash = at && path ? strrchr(path, '/') : NULL;
+    size_t length = slash ? (size_t)(slash - path) : 0;
+    while (length) {
+        size_t n = strcspn(at, ":");
+        if (n == length && !memcmp(at, path, n)) return 1;
+        if (!at[n]) break;
+        at += n + 1;
+    }
+    return 0;
+}
+
+// Whether this program is a shell that looks for programs by their mode, in a PATH of its own that no variable tells: dash.
+static int is_plain_shell(void) {
+    const char *name = program_invocation_short_name;
+    return name && (!strcmp(name, "sh") || !strcmp(name, "dash"));
+}
+
+// After a look: s where it found nothing, l where it found something. A program that looks for another one by its name takes
+// the mode of a file too, and goes on to the next place where it may not be run: so that is noted beside.
 static long looked(long answer, int dir, const char *path, const void *from) {
-    if (answer >= 0) note_at('l', LOOKS, dir, path, from);
-    else if (errno == ENOENT || errno == ENOTDIR) note_at('s', LOOKS, dir, path, from);
+    int error = errno;
+    if (answer >= 0) {
+        note_at('l', LOOKS, dir, path, from);
+        struct stat s;
+        if (!in_stage && listening() && path && strchr(path, '/') && (is_plain_shell() || in_a_place_for_programs(path))
+            && !K4(SYS_newfstatat, dir, path, &s, 0) && S_ISREG(s.st_mode))
+            note_rights(X_OK, K4(SYS_faccessat, dir, path, X_OK, 0) == 0, 0, dir, path, from);
+    } else if (error == ENOENT || error == ENOTDIR) note_at('s', LOOKS, dir, path, from);
+    else closed_above(error, dir, path, from);
+    errno = error;
+    return answer;
+}
+
+// After access and the calls like it: as a look, and which rights it asked for.
+static long asked_rights(long answer, int rights, int dir, const char *path, const void *from) {
+    int error = errno;
+    looked(answer, dir, path, from);
+    if ((rights & (R_OK | W_OK | X_OK)) && (!answer || refused(error)))
+        note_rights(rights & (R_OK | W_OK | X_OK), !answer, 0, dir, path, from);
+    errno = error;
     return answer;
 }
 
@@ -758,13 +869,14 @@ static long looked_stat(long answer, mode_t mode, int dir, const char *path, con
 static long answered(int worked, int dir, const char *path, const void *from) {
     if (worked) note_at('l', LOOKS, dir, path, from);
     else if (errno == ENOENT || errno == ENOTDIR) note_at('s', LOOKS, dir, path, from);
+    else closed_above(errno, dir, path, from);
     return worked;
 }
 
 // After a call that failed to make, change or take away a name: what the failure depended on. ENOENT and ENOTDIR can be
 // about another part of the path or the other name, so an s only where nothing is there when this looks, else an l. An
-// l for a name that was there (EEXIST, EISDIR), a d for a directory that was not empty where it is the one that `lists`.
-// Nothing where the arguments were bad.
+// l for a name that was there (EEXIST, EISDIR), a d for a directory that was not empty where it is the one that `lists`, an
+// o for a directory on the way that may not be searched. Nothing where the arguments were bad.
 static void failed_at(int error, int lists, unsigned what, int dir, const char *path, const void *from) {
     char kind = 0;
     if (error == ENOENT || error == ENOTDIR) {
@@ -773,13 +885,20 @@ static void failed_at(int error, int lists, unsigned what, int dir, const char *
         kind = there == -ENOENT || there == -ENOTDIR ? 's' : 'l';
     } else if (error == EEXIST || error == EISDIR || (error == ENOTEMPTY && !lists)) kind = 'l';
     else if (error == ENOTEMPTY) kind = 'd';
+    if (!(what & OPENS)) closed_above(error, dir, path, from);
     if (kind) note_at(kind, what, dir, path, from);
     else left_out(what, dir, from);
 }
 
+// The same where the call was to change the names in the directory of the path: an o for that directory where it was refused.
+static void not_changed(int error, int lists, unsigned what, int dir, const char *path, const void *from) {
+    if (refused(error)) note_rights(W_OK, 0, 1, dir, path, from);
+    failed_at(error, lists, what, dir, path, from);
+}
+
 static long made(long answer, char kind, unsigned what, int dir, const char *path, const void *from) {
     if (answer == 0) note_at(kind, what, dir, path, from);
-    else failed_at(errno, kind == 'g', what, dir, path, from);
+    else not_changed(errno, kind == 'g', what, dir, path, from);
     return answer;
 }
 
@@ -794,7 +913,7 @@ static long moved(long answer, int od, const char *old, int nd, const char *new,
         if (swapped) note_at('h', 0, nd, new, from);
         note_at('w', 0, nd, new, from);
         note_at(swapped ? 'w' : 'g', 0, od, old, from);
-    } else failed_at(error, 0, 0, od, old, from), failed_at(error, 1, 0, nd, new, from);
+    } else not_changed(error, 0, 0, od, old, from), not_changed(error, 1, 0, nd, new, from);
     return answer;
 }
 
@@ -817,7 +936,7 @@ static long linked(long answer, int od, const char *old, int nd, const char *new
     if (answer == 0 && listening() && old && *old && new) say_one_file(od, old, nd, new), errno = error;
     if (left_out(LINKS, nd, from)) return answer;
     if (answer == 0) note_at('h', 0, od, old, from), note_at('w', 0, nd, new, from);
-    else failed_at(error, 0, 0, od, old, from), failed_at(error, 0, 0, nd, new, from);
+    else failed_at(error, 0, 0, od, old, from), not_changed(error, 0, 0, nd, new, from);
     return answer;
 }
 
@@ -901,10 +1020,7 @@ static void names_before(int dir, const char *path, int replaces, const void *fr
     long there = K4(SYS_newfstatat, dir, path, &s, AT_SYMLINK_NOFOLLOW);  // the kernel can read the path, or it is left alone
     if (there != -ENOENT && (there || !replaces)) return;
     char *room = free_room();
-    long size = room ? whole_path(dir, path, room) : -1;
-    while (size > 1 && room[size - 1] == '/') size--;
-    while (size > 1 && room[size - 1] != '/') size--;
-    while (size > 1 && room[size - 1] == '/') size--;
+    long size = room ? without_last_name(room, whole_path(dir, path, room)) : -1;
     if (size > 0) {
         room[size] = 0;
         uint64_t hash = hash_of(1469598103934665603u ^ 'n', room, (size_t)size);
@@ -937,6 +1053,7 @@ static int through_link(long fd, int flags, int dir, const char *path, const voi
 static long opened_as(long answer, long fd, int flags, int dir, const char *path, const void *from) {
     int unnamed = (flags & O_TMPFILE) == O_TMPFILE, error = errno;
     int looks = (flags & O_DIRECTORY) && (error == ENOTDIR || error == ENOENT);
+    if (answer < 0 && (unnamed || KIND(flags) != 'r')) refused_to_write(error, dir, path, from), errno = error;
     if (unnamed && answer >= 0) note_at('l', OPENS, dir, path, from);
     else if (answer < 0 && (unnamed || looks || KIND(flags) == 'w' || KIND(flags) == 'a'))
         failed_at(error, 0, OPENS, dir, path, from);
@@ -1140,6 +1257,7 @@ static int deaf(int given, const char *path, int depth) {
         if (*at) {
             if (p) leave(), p = NULL;
             note_at('r', 0, AT_FDCWD, at, NULL);
+            if (!installed(at) && K4(SYS_faccessat, AT_FDCWD, at, X_OK, 0) == 0) note_rights(X_OK, 1, 0, AT_FDCWD, at, NULL);
             verdict = deaf(-1, at, depth + 1);
         }
     }
@@ -1567,6 +1685,59 @@ static void *next_of(const char *name, const char *version, _Atomic(void *) *slo
     REAL_IN(found_, name, version, __VA_ARGS__)
 #define REAL(name, ...) REAL_OF(name, NULL, __VA_ARGS__)
 
+// The program that a file names to run it: the interpreter of its first line, or the loader of an ELF file. NULL where it
+// names none, "" where the file can't be read.
+static const char *runs_by(int dir, const char *path, char *room) {
+    int fd = (int)K4(SYS_openat, dir, path, O_RDONLY | O_NONBLOCK | O_NOCTTY | O_CLOEXEC, 0);
+    if (fd < 0) return "";
+    long n = K4(SYS_pread64, fd, room, 4095, 0);
+    char *name = NULL;
+    if (n > 2 && room[0] == '#' && room[1] == '!') {
+        room[n] = 0;
+        name = room + 2 + strspn(room + 2, " \t");
+        name[strcspn(name, " \t\n")] = 0;
+    } else if (n >= (long)sizeof(Elf64_Ehdr) && !memcmp(room, ELFMAG, 4) && room[EI_CLASS] == ELFCLASS64) {
+        const Elf64_Ehdr *e = (const void *)room;
+        const Elf64_Phdr *h = (const void *)(room + e->e_phoff);
+        for (int i = 0; !name && e->e_phoff + (size_t)e->e_phnum * sizeof *h <= (size_t)n && i < e->e_phnum; i++)
+            if (h[i].p_type == PT_INTERP && h[i].p_filesz < PATH_MAX) {
+                name = room + 4096;
+                long m = K4(SYS_pread64, fd, name, h[i].p_filesz, h[i].p_offset);
+                name[m > 0 ? m : 0] = 0;
+            }
+    }
+    K1(SYS_close, fd);
+    return name;
+}
+
+// Whether the kernel can start this program, as far as its file and what that names to run it say. Where not, what that
+// depends on is noted: an s for a name with nothing there, an o for the right to run it or to search a directory on the way,
+// and an r for each file that names the next one. A file that this process has open is not opened here: to close it would
+// give up its locks.
+static int can_start(int dir, const char *path, int depth) {
+    struct stat s;
+    long got = K4(SYS_newfstatat, dir, path, &s, 0);
+    if (got) return failed_at((int)-got, 0, 0, dir, path, NULL), 0;
+    if (!S_ISREG(s.st_mode)) return note_at('l', 0, dir, path, NULL), 0;
+    if (K4(SYS_faccessat, dir, path, X_OK, 0)) return note_rights(X_OK, 0, 0, dir, path, NULL), 0;
+    char *room = depth < 5 ? take_room() : NULL;
+    const char *next = room && !held_here(&s, room) ? runs_by(dir, path, room) : NULL;
+    int can = !next || !*next || can_start(AT_FDCWD, next, depth + 1);
+    if (!can) note_at('r', 0, dir, path, NULL);
+    give_room(room);
+    return can;
+}
+
+static const char NOT_STARTED[] = "it did not start, and nobody knows what that depends on";  // as in _library.py
+
+// After a start that failed. A file in a format that the kernel does not know (ENOEXEC) is what it is by its content.
+static void not_started(int error, int dir, const char *path) {
+    if (!path || error == EFAULT || !*path) return;
+    if (!can_start(dir, path, 0)) return;
+    note_at('r', 0, dir, path, NULL);
+    if (error != ENOEXEC) say_whole('U', (struct part){"", 0}, dir, path, NOT_STARTED);
+}
+
 static _Atomic(void *) found_execve;
 
 static int run_execve(const char *path, char *const argv[], char *const envp[]) {
@@ -1580,13 +1751,13 @@ static int run_execve(const char *path, char *const argv[], char *const envp[]) 
     before = errno;
     if (env != envp) let_go(env);
     if (me && verdict >= 0) say('x', me, AT_FDCWD, path);
-    if (me) failed_at(before, 0, 0, AT_FDCWD, path, NULL);
+    if (me) not_started(before, AT_FDCWD, path);
     errno = before;
     return -1;
 }
 
-// Where PATH leads for a name, as execvp does it. Each place where no program was is noted, s or l, and a name that it gives
-// nowhere (p): a program that comes there later changes what runs.
+// Where PATH leads for a name, as execvp does it. Of each place where no program can start it is noted why (can_start), and a
+// name that PATH gives nowhere (p): a program that can start there later changes what runs.
 static int find(const char *file, char *into) {
     if (strchr(file, '/')) {
         size_t n = strnlen(file, PATH_MAX - 1);
@@ -1602,10 +1773,8 @@ static int find(const char *file, char *into) {
             memcpy(into, at, n);
             size_t m = n ? (into[n] = '/', n + 1) : 0;
             memcpy(into + m, file, length + 1);
-            long got = K4(SYS_faccessat, AT_FDCWD, into, X_OK, 0);
-            if (got == 0) return 1;
-            if (got == -ENOENT || got == -ENOTDIR) failed_at((int)-got, 0, 0, AT_FDCWD, into, NULL);
-            else note_at('l', 0, AT_FDCWD, into, NULL);
+            if (installed(into) && K4(SYS_faccessat, AT_FDCWD, into, X_OK, 0) == 0) return 1;
+            if (can_start(AT_FDCWD, into, 0)) return 1;
         }
         if (!at[n]) return put('p', &(struct part){file, length}, 1), 0;
         at += n + 1;
@@ -1628,7 +1797,7 @@ static int run_execvpe(const char *file, char *const argv[], char *const envp[])
     if (me && (path = take_room())) {
         if (find(file, path)) {
             if (verdict >= 0) say('x', me, AT_FDCWD, path);
-            failed_at(before, 0, 0, AT_FDCWD, path, NULL);
+            not_started(before, AT_FDCWD, path);
         }
         give_room(path);
     }
@@ -1660,7 +1829,7 @@ static int run_execveat(int dir, const char *path, char *const argv[], char *con
     before = errno;
     if (env != envp) let_go(env);
     if (me && verdict >= 0) say('x', me, dir, path);
-    if (me) failed_at(before, 0, 0, dir, path, NULL);
+    if (me) not_started(before, dir, path);
     errno = before;
     return -1;
 }
@@ -1714,7 +1883,7 @@ static int spawn(__typeof__(&posix_spawn) real, int search, pid_t *pid, const ch
     before = errno;
     if (env != envp) let_go(env);
     if (!answer && path && listening() && verdict >= 0) say('S', child, AT_FDCWD, path);
-    if (answer && path && listening()) failed_at(answer, 0, 0, AT_FDCWD, path, NULL);
+    if (answer && path && listening()) not_started(answer, AT_FDCWD, path);
     give_room(room);
     if (pid) *pid = child;
     errno = before;
@@ -2196,19 +2365,19 @@ OLD_AT(__fxstatat, stat)
 OLD_AT(__fxstatat64, stat64)
 OUT int access(const char *p, int m) {
     REAL(access, -1);
-    return (int)looked(real_(p, m), AT_FDCWD, p, FROM);
+    return (int)asked_rights(real_(p, m), m, AT_FDCWD, p, FROM);
 }
 OUT int faccessat(int d, const char *p, int m, int f) {
     REAL(faccessat, -1);
-    return (int)looked(real_(d, p, m, f), d, p, FROM);
+    return (int)asked_rights(real_(d, p, m, f), m, d, p, FROM);
 }
 OUT int euidaccess(const char *p, int m) {
     REAL(euidaccess, -1);
-    return (int)looked(real_(p, m), AT_FDCWD, p, FROM);
+    return (int)asked_rights(real_(p, m), m, AT_FDCWD, p, FROM);
 }
 OUT int eaccess(const char *p, int m) {
     REAL(eaccess, -1);
-    return (int)looked(real_(p, m), AT_FDCWD, p, FROM);
+    return (int)asked_rights(real_(p, m), m, AT_FDCWD, p, FROM);
 }
 OUT ssize_t readlink(const char *restrict p, char *restrict b, size_t n) {
     REAL(readlink, -1);
@@ -2346,6 +2515,7 @@ OUT int chdir(const char *p) {
 // and the path (N: the directory itself); what the answer tells; the type of the answer and the arguments. A kernel's call that no function of the C library makes is a row of NUMBERS.
 //
 //   LOOK     l where it worked, else what the failure depended on (failed_at)
+//   SETS     as LOOK, and t where it worked
 //   LINK     as readlink: l where it had an answer or found what is no link (EINVAL)
 //   MAKE     w for the new name where it worked, else what the failure depended on; the names of the directory before
 //   LIST     d for the directory
@@ -2353,15 +2523,15 @@ OUT int chdir(const char *p) {
 //   TEMPDIR  m for the directory that the template became, as TEMP
 //   NAME     s for the name that the template became, which was not there
 //   RING     the program is named (U): what it reads and writes through io_uring is not heard
-enum heard_as { LOOK, LINK, MAKE, LIST, TEMP, TEMPDIR, NAME, RING };
+enum heard_as { LOOK, SETS, LINK, MAKE, LIST, TEMP, TEMPDIR, NAME, RING };
 #define NO_NUMBER (-1)
 #define ROWS(ROW) \
     ROW(__readlink_chk, NO_NUMBER, N, 0, LINK, ssize_t, (const char *a0, char *a1, size_t a2, size_t a3), (a0, a1, a2, a3)) \
     ROW(__readlinkat_chk, NO_NUMBER, 0, 1, LINK, ssize_t, (int a0, const char *a1, char *a2, size_t a3, size_t a4), \
         (a0, a1, a2, a3, a4)) \
-    ROW(chmod, SYS_chmod, N, 0, LOOK, int, (const char *a0, mode_t a1), (a0, a1)) \
+    ROW(chmod, SYS_chmod, N, 0, SETS, int, (const char *a0, mode_t a1), (a0, a1)) \
     ROW(chown, SYS_chown, N, 0, LOOK, int, (const char *a0, uid_t a1, gid_t a2), (a0, a1, a2)) \
-    ROW(fchmodat, SYS_fchmodat, 0, 1, LOOK, int, (int a0, const char *a1, mode_t a2, int a3), (a0, a1, a2, a3)) \
+    ROW(fchmodat, SYS_fchmodat, 0, 1, SETS, int, (int a0, const char *a1, mode_t a2, int a3), (a0, a1, a2, a3)) \
     ROW(fchownat, SYS_fchownat, 0, 1, LOOK, int, (int a0, const char *a1, uid_t a2, gid_t a3, int a4), (a0, a1, a2, a3, a4)) \
     ROW(futimesat, SYS_futimesat, 0, 1, LOOK, int, (int a0, const char *a1, const struct timeval a2[2]), (a0, a1, a2)) \
     ROW(getdirentries, NO_NUMBER, 0, N, LIST, ssize_t, (int a0, char *a1, size_t a2, off_t *a3), (a0, a1, a2, a3)) \
@@ -2419,6 +2589,7 @@ static void name_ring(void) {
 static long heard(enum heard_as as, long answer, int dir, const char *path, const void *from) {
     int error = errno;
     switch (as) {
+    case SETS: if (answer >= 0) note_at('t', LOOKS, dir, path, from); __attribute__((fallthrough));
     case LOOK:
         if (answer >= 0) note_at('l', LOOKS, dir, path, from);
         else failed_at(error, 0, LOOKS, dir, path, from);
@@ -2429,7 +2600,7 @@ static long heard(enum heard_as as, long answer, int dir, const char *path, cons
     case TEMP:
     case TEMPDIR:
         if (as == TEMP ? answer >= 0 : answer != 0) note_at(as == TEMP ? 'w' : 'm', 0, dir, path, from);
-        else failed_at(error, 0, 0, dir, path, from);
+        else not_changed(error, 0, 0, dir, path, from);
         break;
     case NAME: if (answer && path && *path) failed_at(ENOENT, 0, 0, dir, path, from); break;
     case RING: if (answer >= 0) name_ring(); break;
@@ -2444,6 +2615,7 @@ static long heard(enum heard_as as, long answer, int dir, const char *path, cons
 #define PATH_0 (const char *)a0
 #define PATH_1 (const char *)a1
 #define NONE_LOOK -1
+#define NONE_SETS -1
 #define NONE_LINK -1
 #define NONE_MAKE -1
 #define NONE_LIST -1
@@ -2482,8 +2654,10 @@ static const struct numbered *numbered_as(long number) {
 
 // After truncate: as an open that cuts the file to nothing (w), or that keeps some of it (b).
 static long cut(long answer, const char *path, long long length, const void *from) {
+    int error = errno;
     if (answer == 0) note_at(length ? 'b' : 'w', CUTS, AT_FDCWD, path, from);
-    else failed_at(errno, 0, CUTS, AT_FDCWD, path, from);
+    else refused_to_write(error, AT_FDCWD, path, from), failed_at(error, 0, CUTS, AT_FDCWD, path, from);
+    errno = error;
     return answer;
 }
 OUT int truncate(const char *p, off_t n) {
@@ -2596,8 +2770,10 @@ long watched_syscall(long number, ...) {
             opened(answer, (int)((const struct open_how *)a[2])->flags, dir, second, from);
         else left_out(OPENS, dir, from);
         break;
-    case SYS_stat: case SYS_lstat: case SYS_access: looked(answer, AT_FDCWD, first, from); break;
-    case SYS_newfstatat: case SYS_statx: case SYS_faccessat: case SYS_faccessat2: looked(answer, dir, second, from); break;
+    case SYS_stat: case SYS_lstat: looked(answer, AT_FDCWD, first, from); break;
+    case SYS_newfstatat: case SYS_statx: looked(answer, dir, second, from); break;
+    case SYS_access: asked_rights(answer, (int)a[1], AT_FDCWD, first, from); break;
+    case SYS_faccessat: case SYS_faccessat2: asked_rights(answer, (int)a[2], dir, second, from); break;
     case SYS_readlink: answered(answer >= 0 || errno == EINVAL, AT_FDCWD, first, from); break;
     case SYS_readlinkat: answered(answer >= 0 || errno == EINVAL, dir, second, from); break;
     case SYS_mkdir: made(answer, 'm', MAKES, AT_FDCWD, first, from); break;
@@ -2831,8 +3007,9 @@ OUT int watch_begin(const char *notes) {
     return 0;
 }
 
-/// Stops noting in this process. The file stays for the reader. Threads and forked processes of the stage may still write
-/// into it, never into the notes of the next stage that they can be told apart from.
+/// Stops noting in this process. The file stays for the reader. Threads, forked processes and programs of the stage may
+/// still write into it, never into the notes of the next stage that they can be told apart from. A program that one of them
+/// starts finds the file by its name, and so does one that needs more room.
 OUT void watch_end(void) {
     int before = errno;
     end();

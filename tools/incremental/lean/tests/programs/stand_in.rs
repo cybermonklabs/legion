@@ -57,23 +57,11 @@ fn imports(source: &str) -> Vec<&str> {
 /// The start of a text for a path that becomes a link. The rest of the text is where it leads.
 const LINK: &str = "a link to ";
 
-/// What Lake does while it loads the project, where `LOADING` says so. It waits until `leanplug` has come to the place `after`
-/// (`src/hold.rs`), then each file of `write` gets its text, or becomes a link ([`LINK`]), and `leanplug` goes on. At the end
-/// the load can fail (`fails`).
+/// What Lake does while it loads the project, where `LOADING` says so. Each file of `write` gets its text, or becomes a link
+/// ([`LINK`]). At the end the load can fail (`fails`).
 fn load() {
     let Ok(loading) = std::env::var("LOADING") else { return };
     let loading: Value = serde_json::from_str(&loading).unwrap();
-    let pause = |ms| std::thread::sleep(std::time::Duration::from_millis(ms));
-    let hold = loading["after"].as_str().map(|place| {
-        let dir = std::path::PathBuf::from(std::env::var("LEANPLUG_HOLDS").unwrap());
-        let reached = dir.join(format!("{place}.reached"));
-        let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
-        while !reached.exists() {
-            assert!(std::time::Instant::now() < until, "leanplug waits for Lake and does not come to: {place}");
-            pause(1);
-        }
-        dir.join(format!("{place}.hold"))
-    });
     for write in loading["write"].as_array().into_iter().flatten() {
         let (file, text) = (Path::new(write[0].as_str().unwrap()), write[1].as_str().unwrap());
         if let Some(to) = text.strip_prefix(LINK) {
@@ -83,11 +71,8 @@ fn load() {
             fs::write(file, text).unwrap();
         }
     }
-    if let Some(hold) = hold {
-        // What was written right before a look is suspect for that alone, and no test is to pass by that.
-        pause(50);
-        fs::remove_file(hold).unwrap();
-    }
+    // What was written right before a look is suspect for that alone, and no test is to pass by that.
+    std::thread::sleep(std::time::Duration::from_millis(50));
     if loading["fails"] == true {
         eprintln!("the lakefile has a fault");
         std::process::exit(1);
@@ -103,10 +88,6 @@ fn lakeside() {
             println!("{}", fs::read_to_string("project.json").unwrap().trim());
             continue;
         };
-        // This comes only once `leanplug` has the project.
-        if let Ok(file) = std::env::var("LOADED") {
-            fs::write(file, "").unwrap();
-        }
         let header = |source: &Value| {
             let text = fs::read_to_string(source.as_str().unwrap()).unwrap();
             let imports: Vec<Value> = imports(&text).iter().map(|module| json!({"module": module})).collect();
@@ -203,16 +184,7 @@ fn named_by(variable: &str) -> Vec<String> {
 /// would run, and `-E` for where it looks for headers and what it defines. The programs are this one, with each directory of
 /// `LIBRARY_PATH` that is there for a link, and the assembler that is there in a directory of `-B`. What it looks for and does
 /// not find it does not say, but for a directory of headers.
-///
-/// Where `WAITS_FOR` names a file, it answers only once that is there.
 fn cc(args: &[String]) {
-    if let Some(file) = std::env::var_os("WAITS_FOR") {
-        let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
-        while !Path::new(&file).exists() {
-            assert!(std::time::Instant::now() < until, "nobody makes {}", file.display());
-            std::thread::sleep(std::time::Duration::from_millis(1));
-        }
-    }
     if args.first().is_some_and(|arg| arg == "--version") {
         println!("a program that stands in for a C compiler 1.0");
         return;

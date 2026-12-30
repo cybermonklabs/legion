@@ -10,6 +10,7 @@ use incremental::foreseen::{START, StartPut};
 use incremental::message::{Asked, Question};
 use std::collections::BTreeMap;
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 
 /// A file of the host's cache, outside the project, with this text.
@@ -22,7 +23,7 @@ fn object(scratch: &Scratch, name: &str, text: &str) -> PathBuf {
 
 /// What a status says of each unit, after these writes of the start.
 fn now_after(scratch: &Scratch, plugin: &mut Closures, start: Vec<(PathBuf, StartPut)>) -> BTreeMap<String, Now> {
-    status_from(&mut scratch.engine(plugin), &[], start).unwrap()
+    status_from(&mut scratch.engine(plugin), &[], start, Vec::new()).unwrap()
 }
 
 /// `use` reads what the question asks, and writes `out.txt`.
@@ -60,7 +61,7 @@ fn after_a_start_that_did_not_happen(there: Option<&str>) {
     assert!(matches!(said["use"], Now::Runs(_)), "{there:?}: {said:?}");
     let start = vec![(scratch.path("in.txt"), StartPut::File(one, false))];
     let mut engine = scratch.engine(&mut plugin);
-    let said = status_from(&mut engine, &[], start).unwrap();
+    let said = status_from(&mut engine, &[], start, Vec::new()).unwrap();
     assert!(matches!(said["use"], Now::Holds(_)), "{there:?}: {said:?}");
     engine.keep_digests();
     drop(engine);
@@ -176,4 +177,37 @@ fn a_unit_whose_answer_of_the_host_rests_on_what_the_start_writes_does_not_wait_
     assert!(matches!(said["use"], Now::Holds(_)), "{said:?}");
     assert!(plugin.times(&listing) > 0, "the host was asked");
     assert!(!matches!(&said["use"], Now::Waits(on) if on == START), "{said:?}");
+}
+
+/// The start sets the owner write bit of the directory that a unit's directory output is gone from, as the host's restore
+/// of a file there does. A status told that bit says that the output is put back, as the run after that start puts it
+/// back; without it, it says that the output can not be put there, as the run does then. The status sets no bit, and
+/// nothing of that start stays for the next one.
+#[test]
+fn a_directory_output_is_put_back_where_the_start_makes_its_directory_writable() {
+    if unsafe { libc::geteuid() } == 0 {
+        return; // root writes into any directory
+    }
+    let scratch = Scratch::new();
+    let run = |name: &str| {
+        scratch.write("out/tree/a.txt", "a");
+        with_path(done(name, Vec::new()), "tree", "out/tree")
+    };
+    let mut plugin = Closures::new(vec![unit("tree")], |_, asked| yes(asked), run);
+    runs_then_keeps(&scratch, &mut plugin);
+    fs::remove_dir_all(scratch.path("out/tree")).unwrap();
+    let parent = scratch.path("out");
+    fs::set_permissions(&parent, fs::Permissions::from_mode(0o555)).unwrap();
+    let records = scratch.store().records("tree").len();
+    let without = now_after(&scratch, &mut plugin, Vec::new());
+    let with = status_from(&mut scratch.engine(&mut plugin), &[], Vec::new(), vec![parent.clone()]).unwrap();
+    let after = now_after(&scratch, &mut plugin, Vec::new());
+    let mode = fs::metadata(&parent).unwrap().permissions().mode();
+    fs::set_permissions(&parent, fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(matches!(without["tree"], Now::Unplaced(_)), "{without:?}");
+    assert!(matches!(with["tree"], Now::Restores(..)), "{with:?}");
+    assert!(matches!(after["tree"], Now::Unplaced(_)), "nothing of that start stays: {after:?}");
+    assert_eq!(mode & 0o200, 0, "a status sets no bit");
+    assert_eq!(scratch.store().records("tree").len(), records, "a status writes no record");
+    assert!(!scratch.path("out/tree").exists(), "a status puts nothing back");
 }
