@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import {
   answer,
+  besidesId,
   changed,
   follow,
   forgotten,
@@ -226,7 +227,9 @@ test("the first definite answer retires every try but settles only its own wishe
   let state = takeAnswer(second.state, first.call, stored(list(11, ["T"])), 0, () => 0);
   expect(state.answeredCall).toBe(second.call.call);
   expect(state.open).toBeUndefined();
-  expect(takeAnswer(state, second.call, changed(list(99)), 0, () => 0)).toBe(state);
+  expect(besidesId(takeAnswer(state, second.call, changed(list(99)), 0, () => 0))).toEqual(
+    besidesId(state)
+  );
   state = saved(state);
   expect(nextList(state, 0)).toMatchObject({ add: ["T"], changes: [{ id: "b" }] });
 });

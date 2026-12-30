@@ -1,0 +1,139 @@
+import { expect, test } from "bun:test";
+import { SESSION } from "../../test/native/session-judge/context";
+import { EMPTY_HOST, type Host, saves } from "../../test/native/session-judge/host";
+import { newsFaults } from "../../test/native/session-judge/news";
+import { hears, NO_REMOVALS } from "../../test/native/session-judge/removals";
+import type { SessionNews } from "../../test/native/session-judge/types";
+
+const list = (listSeq: bigint, ...topics: readonly string[]) => ({
+  topics,
+  leavesOut: [],
+  at: { logId: "log-1", listSeq },
+});
+const news = (parts: Partial<SessionNews>): SessionNews => ({
+  answered: [],
+  refused: [],
+  takenOff: [],
+  takenOn: [],
+  ...parts,
+});
+const saved: Host = { ...EMPTY_HOST, topics: ["T"], wish: new Set(["T"]), at: list(1n).at };
+
+test("a topic that a list in between lacked is told as taken on, unless an own word explains it", () => {
+  const wasOff = new Set(["T"]);
+  const silent = news({ list: list(3n, "T") });
+  const lost = "follows: a topic was off the list for a time, and the host does not hear of it";
+  expect(newsFaults(saved, silent, saves(saved, silent), { wasOff })).toEqual([lost]);
+  const told = news({
+    list: list(3n, "T"),
+    takenOn: [{ topic: "T", reason: "changed_elsewhere" }],
+  });
+  expect(newsFaults(saved, told, saves(saved, told), { wasOff })).toEqual([]);
+  expect(newsFaults(saved, told, saves(saved, told))).toEqual([
+    "follows: a topic is taken on that the saved list had already",
+  ]);
+  const own: Host = { ...saved, changes: [{ id: "c1", topic: "T", kind: "follow" }] };
+  expect(newsFaults(own, silent, saves(own, silent), { wasOff })).toEqual([]);
+});
+
+const off = "follows: a topic is told as taken off, and the list or the host explains it";
+const unheard = "follows: a topic leaves the list, and the host does not hear of it";
+const elsewhere: SessionNews["takenOn"] = [{ topic: "T", reason: "changed_elsewhere" }];
+const waiting = (kind: "follow" | "unfollow", host = saved): Host => ({
+  ...host,
+  changes: [...host.changes, { id: `c${host.changes.length + 1}`, topic: "T", kind }],
+});
+
+test("a topic that is gone is told also where a follow of it waits, and not where an end does", () => {
+  const silent = news({ list: list(2n) });
+  const told = news({ list: list(2n), takenOff: elsewhere });
+  const follows = waiting("follow");
+  expect(newsFaults(follows, silent, saves(follows, silent))).toEqual([unheard]);
+  expect(newsFaults(follows, told, saves(follows, told))).toEqual([]);
+  const ends = waiting("unfollow");
+  expect(newsFaults(ends, silent, saves(ends, silent))).toEqual([]);
+  expect(newsFaults(ends, told, saves(ends, told))).toEqual([off]);
+  const tried = waiting("follow", ends);
+  expect(newsFaults(tried, silent, saves(tried, silent))).toEqual([]);
+});
+
+test("a topic that the answer puts off until later is not told as gone", () => {
+  const later = ["T"];
+  const silent = news({ list: list(2n) });
+  expect(newsFaults(saved, silent, saves(saved, silent), { later })).toEqual([]);
+  const told = news({ list: list(2n), takenOff: elsewhere });
+  expect(newsFaults(saved, told, saves(saved, told), { later })).toEqual([off]);
+});
+
+test("a topic that comes is told unless a follow of it waits, and an end of it explains nothing", () => {
+  const none: Host = { ...saved, topics: [], wish: new Set() };
+  const silent = news({ list: list(2n, "T") });
+  const told = news({ list: list(2n, "T"), takenOn: elsewhere });
+  const follows = waiting("follow", none);
+  expect(newsFaults(follows, silent, saves(follows, silent))).toEqual([]);
+  expect(newsFaults(follows, told, saves(follows, told))).toEqual([
+    "follows: a topic is told as taken on, and the host explains it",
+  ]);
+  const ends = waiting("unfollow", none);
+  expect(newsFaults(ends, silent, saves(ends, silent))).toEqual([
+    "follows: a topic comes into the list, and the host does not hear of it",
+  ]);
+  expect(newsFaults(ends, told, saves(ends, told))).toEqual([]);
+});
+
+test("a topic that the list lacks is told as taken on only where the library adds it back", () => {
+  const follows = waiting("follow");
+  const told = news({ list: list(2n), takenOn: elsewhere });
+  expect(newsFaults(follows, told, saves(follows, told), { isAddBack: true })).toEqual([]);
+  expect(newsFaults(follows, told, saves(follows, told), { isAddBack: false })).toEqual([
+    "follows: a topic is told as taken on that the list lacks, and nothing adds it back",
+  ]);
+});
+
+test("a session's own names are answered, and told neither as taken on nor as taken off", () => {
+  const untold = "follows: the host hears that one of its own names is taken on or off";
+  for (const topic of [
+    `notifications.agent.${SESSION}`,
+    `notifications.agent.subagent~${SESSION}~a`,
+  ]) {
+    const host: Host = { ...saved, changes: [{ id: "c1", topic, kind: "follow" }] };
+    const answered = news({ answered: ["c1"], list: list(2n, "T") });
+    expect(newsFaults(host, answered, saves(host, answered))).toEqual([]);
+    const off = news({
+      answered: ["c1"],
+      list: list(2n, "T"),
+      takenOff: [{ topic, reason: "changed_elsewhere" }],
+    });
+    expect(newsFaults(host, off, saves(host, off))).toContain(untold);
+  }
+});
+
+test("a late list ends a removal only if it is newer than the newest list that named it", () => {
+  const sent = { answers: 0, saves: 0, waits: 0 };
+  const names = (list_seq: bigint) => ({
+    takenOff: new Map([["not_allowed", ["T"]]]),
+    at: { log_id: "log-1", list_seq },
+    sent,
+  });
+  const late = (list_seq: bigint) => {
+    const from = { log_id: "log-1", list_seq };
+    return {
+      takenOff: new Map(),
+      at: from,
+      sent,
+      list: {
+        ...from,
+        list_id: "list-1",
+        topics: ["T"],
+        leaves_out: [],
+        taken_off: new Map(),
+        left_out: 0n,
+      },
+    };
+  };
+  const twice = hears(hears(NO_REMOVALS, names(5n)), names(9n));
+  expect([...twice.told.keys()]).toEqual(["T"]);
+  expect(twice.due).toHaveLength(1);
+  expect([...hears(twice, late(7n)).told.keys()]).toEqual(["T"]);
+  expect([...hears(twice, late(10n)).told.keys()]).toEqual([]);
+});

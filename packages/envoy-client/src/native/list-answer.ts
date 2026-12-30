@@ -45,8 +45,9 @@ export function takeAnswer(
   random: () => number,
   saving: number | undefined
 ): Follows {
-  if (state.endIsOut || call.call <= state.answeredCall) return state;
-  if (call.version !== state.version) return withNamed(state, call, answer);
+  if (state.endIsOut) return state;
+  if (call.call <= state.answeredCall || call.version !== state.version)
+    return withNamed(state, call, answer);
   if (answer === "list_too_large") return takeTooLarge(state, call);
   if (answer.status === "ended") return state;
   const { otherList, ...rest } = counted(state, call);
@@ -67,7 +68,7 @@ function withNamed(
   answer: SessionListResult | "list_too_large"
 ): Follows {
   if (answer === "list_too_large" || !("list" in answer)) return state;
-  if (call < (state.newestList?.call ?? 0)) return state;
+  if (call <= (state.newestList?.call ?? 0)) return state;
   return { ...state, newestList: { id: answer.list.list_id, call } };
 }
 
@@ -105,6 +106,8 @@ function partsOf({ changes, notices }: ListCall): Follows["split"] {
 function takeTooLarge(state: Follows, call: ListCall): Follows {
   const [word] = call.changes;
   const parts = partsOf(call);
+  if (parts.length === 0 && call.notices.size > 1)
+    return { ...counted(state, call), mostNotices: Math.ceil(call.notices.size / 2) };
   const isAlone = parts.length === 1 && call.notices.size === 0;
   if (call.whole || word === undefined || (isAlone && word.kind === "unfollow")) return state;
   const next = counted(state, call);
@@ -289,7 +292,8 @@ function settle(
   const isOver = (topic: string): boolean => call.add.includes(topic) && !known.includes(topic);
   for (const topic of later.topics) {
     const open = changes.get(topic);
-    if (open?.kind === "follow") changes.set(topic, { ...open, until });
+    if (open?.kind === "follow")
+      changes.set(topic, { ...open, until: Math.max(until, open.until ?? until) });
     if (isOver(topic) || wordsOnceSaved(state, topic).length > 0) continue;
     const word: TopicChange = { id: `${list.list_id}/${topic}`, topic, kind: "follow" };
     made.push(word);
