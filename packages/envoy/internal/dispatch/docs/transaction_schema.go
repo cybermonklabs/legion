@@ -23,10 +23,18 @@ type transactionSchema struct {
 // callback, including its refusals, runs again as often as an install overtakes an uncommitted
 // attempt. Once ctx has ended, an overtaken attempt answers ctx's error in place of another run.
 // An attempt whose COMMIT was sent to the database is final, including an ambiguous commit error.
+// A repeat keeps the turn of the attempt's write (store.KeepPlaceForRepeat).
 func UnderTransactionSchema[T any](ctx context.Context, step func(context.Context) (T, error)) (T, error) {
+	if transactionSchemaOf(ctx) != nil {
+		return step(ctx)
+	}
+	var state *transactionSchema
+	ctx, release := store.KeepPlaceForRepeat(ctx, func() bool { return state.overtaken() })
+	defer release()
 	for {
-		made, overtaken, err := attemptTransactionSchema(ctx, step)
-		if !overtaken {
+		state = &transactionSchema{schema: pmdoc.ServedSchema()}
+		made, err := step(context.WithValue(ctx, transactionSchemaKey{}, state))
+		if !state.overtaken() {
 			return made, err
 		}
 		if err := ctx.Err(); err != nil {
@@ -36,15 +44,12 @@ func UnderTransactionSchema[T any](ctx context.Context, step func(context.Contex
 	}
 }
 
-func attemptTransactionSchema[T any](ctx context.Context, step func(context.Context) (T, error)) (made T, overtaken bool, err error) {
-	if _, held := ctx.Value(transactionSchemaKey{}).(*transactionSchema); held {
-		made, err = step(ctx)
-		return made, false, err
-	}
-	state := &transactionSchema{schema: pmdoc.ServedSchema()}
-	made, err = step(context.WithValue(ctx, transactionSchemaKey{}, state))
-	return made, !state.final && pmdoc.ServedSchema() != state.schema, err
+func transactionSchemaOf(ctx context.Context) *transactionSchema {
+	state, _ := ctx.Value(transactionSchemaKey{}).(*transactionSchema)
+	return state
 }
+
+func (state *transactionSchema) overtaken() bool { return !state.final && state.check() != nil }
 
 // IsTransactionSchemaChanged reports a confirmed pre-commit schema refusal, not a database
 // commit failure. Its transaction remains uncommitted and must be rolled back.
@@ -55,7 +60,7 @@ func IsTransactionSchemaChanged(err error) bool {
 // CheckTransactionSchema refuses a stale attempt before a dependent effect. A callback still
 // fences its commit: batches already sent remain private until that commit succeeds.
 func CheckTransactionSchema(ctx context.Context) error {
-	if state, held := ctx.Value(transactionSchemaKey{}).(*transactionSchema); held {
+	if state := transactionSchemaOf(ctx); state != nil {
 		return state.check()
 	}
 	return nil
@@ -73,8 +78,8 @@ func (state *transactionSchema) check() error {
 // Commit and Begin are the only overridden pgx.Tx methods: Begin keeps nested savepoints fenced;
 // SendBatch, CopyFrom, Exec and queries retain pgx's behavior and remain in the same transaction.
 func FenceTransactionSchema(ctx context.Context, tx pgx.Tx) pgx.Tx {
-	state, held := ctx.Value(transactionSchemaKey{}).(*transactionSchema)
-	if !held {
+	state := transactionSchemaOf(ctx)
+	if state == nil {
 		return tx
 	}
 	return &schemaTransaction{Tx: tx, state: state, root: true}
