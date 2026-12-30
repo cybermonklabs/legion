@@ -7,12 +7,14 @@ import (
 	"fmt"
 	"maps"
 	"os"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
 	"testing/fstest"
 
 	"github.com/jackc/pgx/v5"
+	"golang.org/x/sync/errgroup"
 
 	"github.com/sjawhar/envoy/internal/dispatch/eventidtest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/internal/functionlist"
@@ -101,13 +103,25 @@ func functionListDifferences(t *testing.T, db Queryer, list map[string]Class, on
 	if err != nil {
 		t.Fatal(err)
 	}
+	classes := make([]Class, len(functions))
+	var reading errgroup.Group
+	reading.SetLimit(runtime.GOMAXPROCS(0))
+	for i, function := range functions {
+		reading.Go(func() error {
+			class, err := definitionClass(function.Definition, list)
+			if err != nil {
+				return fmt.Errorf("read %s: %w", function.Name, err)
+			}
+			classes[i] = class
+			return nil
+		})
+	}
+	if err := reading.Wait(); err != nil {
+		t.Fatal(err)
+	}
 	database := make(map[string]Class)
-	for _, function := range functions {
-		class, err := definitionClass(function.Definition, list)
-		if err != nil {
-			t.Fatalf("read %s: %v", function.Name, err)
-		}
-		database[function.Name] = max(database[function.Name], class)
+	for i, function := range functions {
+		database[function.Name] = max(database[function.Name], classes[i])
 	}
 	var differences []string
 	for name, class := range database {

@@ -20,11 +20,11 @@ func TestTheKeyOfAStatusWriteNeedsEveryProjectItsAnswerLists(t *testing.T) {
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
 	apitest.CreateTestProject(t, handler, "ALPHA", "BETA")
 	for _, test := range []struct {
-		name, method, path string
-		body               map[string]any
+		name, key, method, path string
+		body                    map[string]any
 	}{
-		{"a status change", http.MethodPost, "/api/v1/issues/%s/status-change", map[string]any{"status": "done", "include_children": true}},
-		{"a write of the state", http.MethodPut, "/api/v2/issues/%s/state", map[string]any{"state": "done", "include_children": true}},
+		{"a status change", "status-change", http.MethodPost, "/api/v1/issues/%s/status-change", map[string]any{"status": "done", "include_children": true}},
+		{"a write of the state", "state-write", http.MethodPut, "/api/v2/issues/%s/state", map[string]any{"state": "done", "include_children": true}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			file := func(project, parent string) string {
@@ -41,14 +41,14 @@ func TestTheKeyOfAStatusWriteNeedsEveryProjectItsAnswerLists(t *testing.T) {
 				what     string
 				replayed bool
 			}{{"the first request", false}, {"its repeat", true}} {
-				answer := apitest.WantStatus(t, sent.what, apitest.KeyedRequest(t, handler, test.method, fmt.Sprintf(test.path, named), test.body, "alice", test.name), http.StatusOK)
+				answer := apitest.WantStatus(t, sent.what, apitest.KeyedRequest(t, handler, test.method, fmt.Sprintf(test.path, named), test.body, "alice", test.key), http.StatusOK)
 				if apitest.Replayed(answer) != sent.replayed {
 					t.Fatalf("%s is answered as a repeat: %t, want %t", sent.what, !sent.replayed, sent.replayed)
 				}
 				var project string
 				var also []string
 				if err := database.Pool.QueryRow(t.Context(), `select coalesce(subject_project, ''), target_project_keys from request_keys where idempotency_key = $1`,
-					test.name).Scan(&project, &also); err != nil {
+					test.key).Scan(&project, &also); err != nil {
 					t.Fatal(err)
 				}
 				if project != "ALPHA" || !slices.Equal(also, []string{"ALPHA", "BETA"}) {

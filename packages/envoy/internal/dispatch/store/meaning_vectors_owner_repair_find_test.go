@@ -115,6 +115,23 @@ func TestAnOwnerOfManyWindowsIsDoneInOneTurn(t *testing.T) {
 	}
 }
 
+func endSeedSessions(t *testing.T, ctx context.Context, db *Store, watcher *Pool) {
+	t.Helper()
+	const others = `select coalesce(array_agg(pid), '{}') from pg_stat_activity where datname = current_database() and backend_type = 'client backend' and pid <> pg_backend_pid()`
+	var seeds []int32
+	if err := watcher.QueryRow(ctx, others).Scan(&seeds); err != nil {
+		t.Fatal(err)
+	}
+	db.Pool.pool.Reset()
+	testwait.Until(t, "the sessions of the seed to end, which counts the rows that they read", func() ([]int32, bool) {
+		var open []int32
+		if err := watcher.QueryRow(ctx, others+` and pid = any($1)`, seeds).Scan(&open); err != nil {
+			t.Fatal(err)
+		}
+		return open, len(open) == 0
+	})
+}
+
 func TestTheReadOfAnOwnerReadsNoOtherOwner(t *testing.T) {
 	t.Parallel()
 	const others, versionsOfItsWindows = 2000, 2 * windowsOfThreeReads
@@ -158,6 +175,7 @@ func TestTheReadOfAnOwnerReadsNoOtherOwner(t *testing.T) {
 					return found
 				}
 				repair := claimedRepair(t, ctx, db)
+				endSeedSessions(t, ctx, db, one)
 				before := reads()
 				if _, err := (meaningVectorOwnerRepairs{pool: one, clock: clock.Real()}).find(ctx, repair, time.Now().Add(time.Minute)); err != nil || len(repair.differ) != windowsOfThreeReads {
 					t.Fatalf("the read found %d different copies, %v; want %d", len(repair.differ), err, windowsOfThreeReads)
