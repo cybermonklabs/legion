@@ -4,7 +4,7 @@
 # must fail: TestLiveAccountsThatDifferOnTwoServersAreAllNamed
 --- a/packages/envoy/natsproof/readings.go
 +++ b/packages/envoy/natsproof/readings.go
-@@ -188,7 +188,6 @@
+@@ -196,7 +196,6 @@
  		want, inFile := declared[name]
  		raw, onServer := server.Accounts[name]
  		if !onServer {
@@ -14,7 +14,7 @@
  		got, err := accountOf(name, raw)
 --- a/packages/envoy/natsproof/accounts.go
 +++ b/packages/envoy/natsproof/accounts.go
-@@ -85,7 +85,7 @@
+@@ -84,7 +84,7 @@
  	maps.Copy(rows, got)
  	for r := range rows {
  		c := counts[r.kind]

@@ -2,12 +2,15 @@
 # package: ./natsproof/
 # must fail: TestLiveAccountsOfAFileOfAnotherFormAreNotCompared/an_import_of_one_that_nats-server_adds_later
 # must fail: TestLiveAccountsOfAFileOfAnotherFormAreNotCompared/a_limit_of_the_system_account
+# must fail: TestLiveAccountsOfAFileOfAnotherFormAreNotCompared/imports_of_the_system_account
+# must fail: TestLiveAccountsOfAFileOfAnotherFormAreNotCompared/mappings_of_the_system_account
+# must fail: TestLiveAccountsOfAFileOfAnotherFormAreNotCompared/JetStream_of_the_system_account
 --- a/packages/envoy/natsproof/forms.go
 +++ b/packages/envoy/natsproof/forms.go
-@@ -46,7 +46,6 @@
+@@ -43,7 +43,6 @@
  	for _, name := range names {
  		at, account := fmt.Sprintf("account %q", name), graph.Accounts[name]
- 		if name == systemName {
+ 		if name == natsserver.DEFAULT_SYSTEM_ACCOUNT {
 -			others.keys(at, account, "users")
  			continue
  		}

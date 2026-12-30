@@ -3,7 +3,7 @@
 # must fail: TestLiveAccountsThatDifferOnTwoServersAreAllNamed
 --- a/packages/envoy/natsproof/readings.go
 +++ b/packages/envoy/natsproof/readings.go
-@@ -163,6 +163,9 @@
+@@ -171,6 +171,9 @@
  	}
  	if r.complete {
  		for _, name := range servers {

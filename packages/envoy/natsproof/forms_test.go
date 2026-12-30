@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/natslayout"
 	"github.com/sjawhar/envoy/natsproof"
 )
 
@@ -35,17 +36,28 @@ func requireCompared(t *testing.T, text string) {
 	require.NoError(t, err)
 }
 
+func withMachine(t *testing.T, text, machine string) string {
+	t.Helper()
+	crossing := natsgrant.EdgeInboxPrefix(machine) + ".>"
+	text = inList(t, text, "JETSTREAM", "exports", fmt.Sprintf(`{"accounts": ["CLIENTS"], "stream": %q}`, crossing))
+	return inList(t, text, "CLIENTS", "imports", fmt.Sprintf(`{"stream": {"account": "JETSTREAM", "subject": %q}}`, crossing))
+}
+
 // Each file that the hub component renders with accounts is compared, also for a machine whose name has
-// a dot, which a subject holds as %2E.
+// a dot, which a subject holds as %2E, or another sign or letter that the component takes.
 func TestLiveAccountsOfEachRenderedFileAreCompared(t *testing.T) {
 	t.Parallel()
-	machine := natsgrant.EdgeInboxPrefix("host.example.internal") + ".>"
-	require.Contains(t, machine, "%2E")
+	machines := []string{"host.example.internal", "edge:1", "edge+7", "jane's-mac", "m\u00f6we"}
+	require.NoError(t, natslayout.CheckEdgeMachines(machines))
+	require.Contains(t, natsgrant.EdgeInboxPrefix(machines[0]), "%2E")
 	for name, text := range goldensWithAccounts(t) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			text := inList(t, text, "JETSTREAM", "exports", fmt.Sprintf(`{"accounts": ["CLIENTS"], "stream": %q}`, machine))
-			requireCompared(t, inList(t, text, "CLIENTS", "imports", fmt.Sprintf(`{"stream": {"account": "JETSTREAM", "subject": %q}}`, machine)))
+			text := text
+			for _, machine := range machines {
+				text = withMachine(t, text, machine)
+			}
+			requireCompared(t, text)
 		})
 	}
 }
@@ -88,23 +100,42 @@ func TestLiveAccountsOfAFileWithASettingOfNoFormAreNotCompared(t *testing.T) {
 		"trusted_keys", "connect_error_reports", "reconnect_error_reports", "websocket", "ws", "mqtt", "feature_flags", "default_js_domain", "ocsp_cache",
 		"no_fast_producer_stall", "max_closed_clients", "proxies",
 	}
+	refused := func(t *testing.T, text, says string, keys []string) {
+		_, forms, found := strings.Cut(refusalWithoutAReading(t, text), "the comparison takes no file with ")
+		require.True(t, found)
+		var want []string
+		for _, key := range keys {
+			want = append(want, says+key)
+		}
+		require.ElementsMatch(t, want, strings.Split(forms, "; "))
+	}
 	for file, text := range goldensWithAccounts(t) {
 		t.Run(file, func(t *testing.T) {
 			t.Parallel()
-			for _, key := range append(known, "example_setting") {
-				require.Contains(t, refusalWithoutAReading(t, text+key+": 5\n"), "the top level: "+key)
-			}
-			for name, block := range blocks {
-				for _, key := range append(block.known, "example_setting") {
-					require.Contains(t, refusalWithoutAReading(t, put(t, text, block.account, block.row, key)), block.says+key, name)
-				}
+			refused(t, text+strings.Join(append(known, "example_setting"), ": 5\n")+": 5\n", "the top level: ", append(known, "example_setting"))
+			for _, block := range blocks {
+				keys := append(block.known, "example_setting")
+				refused(t, put(t, text, block.account, block.row, strings.Join(keys, ": 5, ")), block.says, keys)
 			}
 		})
 	}
-	for _, key := range []string{"cluster", "dest", "example_setting"} {
-		text := put(t, openText(t), "EXAMPLE_A", `{"destination": "example.project-7.left.$1"`, key)
-		require.Contains(t, refusalWithoutAReading(t, text), `account "EXAMPLE_A": a mapping: `+key)
-	}
+	keys := []string{"cluster", "dest", "example_setting"}
+	refused(t, put(t, openText(t), "EXAMPLE_A", `{"destination": "example.project-7.left.$1"`, strings.Join(keys, ": 5, ")), `account "EXAMPLE_A": a mapping: `, keys)
+}
+
+const (
+	openExport   = `{"accounts": ["EXAMPLE_B"], "service": "example.project-7.open"}`
+	firstImport  = `{"service": {"account": "EXAMPLE_A", "subject": "example.project-7.one"}}`
+	streamImport = `{"stream": {"account": "EXAMPLE_A", "subject": "_INBOX.example-reply.machine-9.>"}}`
+	firstExport  = `{"accounts": ["EXAMPLE_B"], "service": "example.project-7.one"}`
+	streamExport = `{"accounts": ["EXAMPLE_B"], "stream": "_INBOX.example-reply.machine-9.>"}`
+	lastAccount  = "  EXAMPLE_C {}\n"
+)
+
+func with(row, more string) string { return strings.TrimSuffix(row, "}") + ", " + more + "}" }
+
+func declared(name, body string) string {
+	return lastAccount + fmt.Sprintf("  %q {\n%s  }\n", name, body)
 }
 
 // Every other form of a file than those that the hub component renders, and a mapping with one target or
@@ -112,17 +143,8 @@ func TestLiveAccountsOfAFileWithASettingOfNoFormAreNotCompared(t *testing.T) {
 // way, or not show all of it.
 func TestLiveAccountsOfAFileOfAnotherFormAreNotCompared(t *testing.T) {
 	t.Parallel()
-	const openExport = `{"accounts": ["EXAMPLE_B"], "service": "example.project-7.open"}`
-	const firstImport = `{"service": {"account": "EXAMPLE_A", "subject": "example.project-7.one"}}`
-	const streamImport = `{"stream": {"account": "EXAMPLE_A", "subject": "_INBOX.example-reply.machine-9.>"}}`
-	const firstExport = `{"accounts": ["EXAMPLE_B"], "service": "example.project-7.one"}`
-	const streamExport = `{"accounts": ["EXAMPLE_B"], "stream": "_INBOX.example-reply.machine-9.>"}`
 	const split = `"example.split.*": [`
-	const lastAccount = "  EXAMPLE_C {}\n"
 	const global = `mappings: {"example.project-7.global": "example.project-7.moved"}`
-	with := func(row, more string) string { return strings.TrimSuffix(row, "}") + ", " + more + "}" }
-	declared := func(name, body string) string { return lastAccount + fmt.Sprintf("  %q {\n%s  }\n", name, body) }
-	machine := natsgrant.EdgeInboxPrefix("machine-8") + ".>"
 	type row struct{ from, to, says string }
 	rows := map[string]row{
 		"a jetstream with limits":    {lastAccount, "  EXAMPLE_C {\n    jetstream {\n      max_streams: 5\n    }\n  }\n", `account "EXAMPLE_C": jetstream`},
@@ -150,11 +172,16 @@ func TestLiveAccountsOfAFileOfAnotherFormAreNotCompared(t *testing.T) {
 			`account "EXAMPLE_D": an import: no export of exactly its subject`},
 		"an import of one that nats-server adds later": {lastAccount, declared("EXAMPLE_D", "    imports: [\n      {\"service\": {\"account\": \"$SYS\", \"subject\": \"$JS.API.>\"}}\n    ]\n") +
 			"  \"$SYS\" {\n    exports: [\n      {\"accounts\": [\"EXAMPLE_D\"], \"service\": \"$JS.API.>\"}\n    ]\n  }\n", `account "$SYS": exports`},
+		"JetStream of the system account": {lastAccount, declared("$SYS", "    jetstream: enabled\n"), `account "$SYS": jetstream`},
+		"mappings of the system account":  {lastAccount, declared("$SYS", "    mappings: {\"example.none\": \"example.new\"}\n"), `account "$SYS": mappings`},
+		"imports of the system account": {lastAccount, declared("$SYS", "    imports: [\n      "+strings.Replace(firstImport, ".one", ".two", 1)+"\n    ]\n"),
+			`account "$SYS": imports`},
 		"a limit of the system account":   {lastAccount, declared("$SYS", "    limits {\n      max_connections: 1\n    }\n"), `account "$SYS": limits`},
 		"a placeholder in an export":      {openExport, openExport + "\n" + `{"accounts": ["EXAMPLE_B"], "service": "example.{{account-hash()}}"}`, `account "EXAMPLE_A": an export: a subject of another form`},
 		"a placeholder in an import":      {firstImport, firstImport + "\n" + `{"service": {"account": "EXAMPLE_A", "subject": "example.$1"}}`, `account "EXAMPLE_B": an import: a subject of another form`},
 		"a placeholder before a mapping":  {split, `"example.{{account-hash()}}.*": "example.new", ` + split, `account "EXAMPLE_A": a mapping: a source of another form`},
 		"a function in a mapping":         {`"example.project-7.new"`, `"example.{{wildcard(1)}}"`, `account "EXAMPLE_A": a mapping: a target of another form`},
+		"a function in a list of targets": {`"destination": "example.project-7.left.$1"`, `"destination": "example.{{wildcard(1)}}"`, `account "EXAMPLE_A": a mapping: a target of another form`},
 		"a mapping to nothing":            {split, `"example.none": "", ` + split, `account "EXAMPLE_A": a mapping: a target of another form`},
 		"a mapping to an empty list":      {split, `"example.none": [], ` + split, `account "EXAMPLE_A": a mapping: no target`},
 		"a weight that is a text":         {`"weight": 30`, `"weight": "30%"`, `account "EXAMPLE_A": a mapping: weight`},
@@ -163,17 +190,23 @@ func TestLiveAccountsOfAFileOfAnotherFormAreNotCompared(t *testing.T) {
 		"a global mapping to nothing":     {global, strings.Replace(global, "{", `{"example.none": "", `, 1), "the top level: a mapping: a target of another form"},
 		"two global mappings":             {global, strings.Replace(global, "{", `{"example.>": "example.new.>", `, 1), "the top level: two mappings that overlap"},
 		"the global account beside them":  {lastAccount, declared("$G", ""), `the top level: mappings beside an account "$G"`},
-		"an export to a name of no form":  {openExport, strings.Replace(openExport, "EXAMPLE_B", "../example", 1), `account "EXAMPLE_A": an export: the name of an account`},
+		"an export to no account of the file": {openExport, strings.Replace(openExport, `"EXAMPLE_B"`, `"EXAMPLE_B", "EXAMPLE_Z"`, 1),
+			`account "EXAMPLE_A": an export: an account that the file does not declare`},
+		"an export to the global account that the file lacks": {openExport, strings.Replace(openExport, `"EXAMPLE_B"`, `"EXAMPLE_B", "$G"`, 1),
+			`account "EXAMPLE_A": an export: an account that the file does not declare`},
 		"a word that is a hub's variable": {openExport, openExport + "\n" + `{"accounts": ["EXAMPLE_B"], "service": "example.$sys"}`, `account "EXAMPLE_A": an export: a subject of another form`},
 	}
+	escaped := strings.NewReplacer(`"`, `\"`, `\`, `\\`)
 	for name, subject := range map[string]string{
 		"an empty word": "example..one", "no first word": ".example", "no last word": "example.", "more after the tail": "example.>.one", "a star in a word": "example.o*e",
-		"half an escape": "example.50%", "a gap": "example one", "another letter": "example.é",
+		"half an escape": "example.50%", "a gap": "example one", "a dollar in a word": "example.o$e", "a brace": "example.o{e", "a closing brace": "example.o}e",
+		"a quotation mark": `example.o"e`, "a backslash": `example.o\e`, "a control character": "example.o\u0085e", "a letter that nobody sees": "example.o\u200be",
+		"bytes that are no text": "example.o\xffe",
 	} {
-		rows["a subject with "+name] = row{openExport, openExport + "\n" + fmt.Sprintf(`{"accounts": ["EXAMPLE_B"], "service": %q}`, subject), `account "EXAMPLE_A": an export: a subject of another form`}
+		rows["a subject with "+name] = row{openExport, openExport + "\n" + fmt.Sprintf(`{"accounts": ["EXAMPLE_B"], "service": "%s"}`, escaped.Replace(subject)), `account "EXAMPLE_A": an export: a subject of another form`}
 	}
 	for name, account := range map[string]string{
-		"outside": "../../example", "below": "example/one", "of one dot": ".", "of two dots": "..", "with a dollar": "$EXAMPLE", "of two words": "example.one",
+		"outside": "../example", "below": "example/one", "of one dot": ".", "of two dots": "..", "with a dollar": "$EXAMPLE", "of two words": "example.one",
 	} {
 		rows["an account "+name] = row{lastAccount, declared(account, "    jetstream: enabled\n"), fmt.Sprintf("account %q: its name", account)}
 	}
@@ -185,21 +218,22 @@ func TestLiveAccountsOfAFileOfAnotherFormAreNotCompared(t *testing.T) {
 	}
 	t.Run("the row of one machine twice", func(t *testing.T) {
 		t.Parallel()
-		text := openText(t)
-		for range 2 {
-			text = inList(t, text, "JETSTREAM", "exports", fmt.Sprintf(`{"accounts": ["CLIENTS"], "stream": %q}`, machine))
-			text = inList(t, text, "CLIENTS", "imports", fmt.Sprintf(`{"stream": {"account": "JETSTREAM", "subject": %q}}`, machine))
-		}
-		refused := refusalWithoutAReading(t, text)
+		refused := refusalWithoutAReading(t, withMachine(t, withMachine(t, openText(t), "machine-8"), "machine-8"))
 		require.Contains(t, refused, `account "JETSTREAM": an export: one subject twice`)
 		require.Contains(t, refused, `account "CLIENTS": an import: one row twice`)
 	})
+}
+
+// Every other form that the comparison takes, beside those of the rendered files, is compared.
+func TestLiveAccountsOfAFileOfATakenFormAreCompared(t *testing.T) {
+	t.Parallel()
 	_, user := testnats.User(t)
 	for name, row := range map[string]struct{ from, to string }{
 		"how long an answer may take":   {openExport, with(openExport, `"response_type": "singleton", "response_threshold": "1m"`)},
 		"the link's listener":           {"authorization {\n", "leafnodes {\n  port: -1\n}\nauthorization {\n"},
 		"a wider export beside its own": {firstExport, firstExport + "\n" + strings.Replace(firstExport, "one", "*", 1) + "\n" + strings.Replace(firstExport, "project-7", "*", 1)},
 		"an import under another name":  {firstImport, with(firstImport, `"to": "$JS.example.API.CONSUMER.INFO"`)},
+		"one import under two names":    {firstImport, firstImport + "\n" + with(firstImport, `"to": "example.local.one"`) + "\n" + with(firstImport, `"to": "example.local.two"`)},
 		"an account's users":            {lastAccount, "  EXAMPLE_C {\n    users: [\n      {\"nkey\": \"" + user + "\"}\n    ]\n  }\n"},
 		"users of the system account":   {lastAccount, declared("$SYS", "    users: [\n      {\"nkey\": \""+user+"\"}\n    ]\n")},
 	} {

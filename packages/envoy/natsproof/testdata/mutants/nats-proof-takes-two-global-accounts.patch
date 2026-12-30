@@ -3,11 +3,11 @@
 # must fail: TestLiveAccountsOfAFileOfAnotherFormAreNotCompared/the_global_account_beside_them
 --- a/packages/envoy/natsproof/forms.go
 +++ b/packages/envoy/natsproof/forms.go
-@@ -36,7 +36,6 @@
+@@ -33,7 +33,6 @@
  	others.keys(top, graph.Options, "leafnodes", "mappings")
  	others.mappings(top, graph.Options["mappings"])
- 	if _, declared := graph.Accounts[globalName]; declared && graph.Options["mappings"] != nil {
--		others.add(fmt.Sprintf("%s: mappings beside an account %q", top, globalName))
+ 	if _, declared := graph.Accounts[natsserver.DEFAULT_GLOBAL_ACCOUNT]; declared && graph.Options["mappings"] != nil {
+-		others.add(fmt.Sprintf("%s: mappings beside an account %q", top, natsserver.DEFAULT_GLOBAL_ACCOUNT))
  	}
  	exported := map[crossing]bool{}
  	names := slices.Sorted(maps.Keys(graph.Accounts))

@@ -4,7 +4,7 @@
 # must fail: TestLiveAccountsOfAFileOfAnotherFormAreNotCompared/an_account_below
 --- a/packages/envoy/natsproof/forms.go
 +++ b/packages/envoy/natsproof/forms.go
-@@ -50,7 +50,6 @@
+@@ -47,7 +47,6 @@
  			continue
  		}
  		if !nameForm.MatchString(name) {

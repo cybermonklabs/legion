@@ -5,10 +5,10 @@
 # must fail: TestLiveAccountsStandAfterEverySequenceOfReadings
 --- a/packages/envoy/natsproof/readings.go
 +++ b/packages/envoy/natsproof/readings.go
-@@ -146,6 +146,7 @@
- 			missing(name, map[bool]string{true: "gave no id", false: "did not answer"}[ok])
+@@ -153,6 +153,7 @@
  			continue
  		}
+ 		before, after := server.Before.Metadata[natslayout.FileEntryKey], server.After.Metadata[natslayout.FileEntryKey]
 +		before, after = d.entry, d.entry
  		r.files[name] = ""
  		if after != d.entry {

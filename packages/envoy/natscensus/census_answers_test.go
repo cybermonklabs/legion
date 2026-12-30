@@ -3,6 +3,7 @@ package natscensus
 import (
 	"bytes"
 	"cmp"
+	"context"
 	"encoding/json"
 	"slices"
 	"strconv"
@@ -27,12 +28,16 @@ type capturedAnswers struct {
 	hold    int
 	another string
 	ended   func(alone bool)
+	replies func(request string, own []byte) [][]byte
 }
 
 const (
 	capturedWait = 250 * time.Millisecond
 	capturedID   = "NBFSQOKJUU43LIE3MATDWX4JL4TTXWP6UOC7AZMXWIZIURJLIZGYHHNM"
 	anotherID    = "NDANOTHERSTART"
+
+	firstList, lastList = "the first list", "the last list"
+	repliedSubject      = "example.replied"
 )
 
 func (given capturedAnswers) owed() func(server, subject string, answers int) bool {
@@ -95,6 +100,17 @@ func (given capturedAnswers) serve(t *testing.T) (*nats.Conn, Options) {
 	responder := dial("responder")
 	_, err = responder.Subscribe(natsgrant.HoldCensusConnz, func(msg *nats.Msg) { _ = msg.Respond(page) })
 	require.NoError(t, err)
+	reply := func(msg *nats.Msg, request string, own []byte) {
+		replies := [][]byte{own}
+		if given.replies != nil {
+			replies = given.replies(request, own)
+		}
+		for _, one := range replies {
+			_ = msg.Respond(one)
+		}
+		_ = responder.Publish(repliedSubject, nil)
+	}
+	lists := []string{firstList, lastList}
 	var held []func()
 	_, err = responder.Subscribe(natsgrant.HoldCensusAccountz, func(msg *nats.Msg) {
 		var request accountzRequest
@@ -102,13 +118,14 @@ func (given capturedAnswers) serve(t *testing.T) (*nats.Conn, Options) {
 			return
 		}
 		if request.Account == "" {
-			_ = msg.Respond(list)
+			reply(msg, lists[0], list)
+			lists = lists[1:]
 			return
 		}
 		if request.Account == given.mute {
 			return
 		}
-		held = append(held, func() { _ = msg.Respond(graphs[request.Account]) })
+		held = append(held, func() { reply(msg, request.Account, graphs[request.Account]) })
 		if len(held) < given.hold {
 			return
 		}
@@ -182,6 +199,97 @@ func TestLiveAccountsThatOneAnswerGivesFromAnotherStart(t *testing.T) {
 	require.Equal(t, anotherID, read[0].After.ID)
 	require.NotContains(t, read[0].Accounts, "BETA")
 	require.Len(t, read[0].Accounts, 3)
+}
+
+// A read of accounts that is refused, or that the end of the caller's time cuts off, gives what the
+// server said of itself last, and no accounts. Of a server that answers twice it gives nothing, since
+// two servers of one name may stand behind it. Each request is listened to until one whole wait has
+// begun after its last answer reached the client.
+func TestLiveAccountsOfARefusedReadComeWithWhatTheServerNamed(t *testing.T) {
+	t.Parallel()
+	type answers = map[string]func(own []byte) [][]byte
+	twice := func(own []byte) [][]byte { return [][]byte{own, own} }
+	renewed := func(own []byte) [][]byte {
+		return [][]byte{bytes.ReplaceAll(own, []byte(capturedID), []byte(anotherID))}
+	}
+	failing := func(id string) func(own []byte) [][]byte {
+		return func(own []byte) [][]byte {
+			var a map[string]json.RawMessage
+			require.NoError(t, json.Unmarshal(bytes.ReplaceAll(own, []byte(capturedID), []byte(id)), &a))
+			delete(a, "data")
+			a["error"] = json.RawMessage(`{"code":500,"description":"example"}`)
+			answer, err := json.Marshal(a)
+			require.NoError(t, err)
+			return [][]byte{answer}
+		}
+	}
+	for _, row := range []struct {
+		name       string
+		replies    map[string]func(own []byte) [][]byte
+		cut        bool
+		says, last string
+	}{
+		{"beside a server that nobody declared", answers{firstList: func(own []byte) [][]byte {
+			return [][]byte{own, bytes.ReplaceAll(own, []byte(`"n-1"`), []byte(`"n-9"`))}
+		}}, false, `"n-9" is no declared server`, capturedID},
+		{"beside an answer that is no server's", answers{firstList: func(own []byte) [][]byte { return [][]byte{[]byte("{"), own} }}, false, "no server's", capturedID},
+		{"that answers twice", answers{firstList: twice}, false, "answered twice", ""},
+		{"that has an error for its list", answers{firstList: failing(capturedID)}, false, "the error 500", capturedID},
+		{"that the end of the time cuts off", nil, true, context.Canceled.Error(), capturedID},
+		{"that has an error for one account and another start in a later one", answers{"ALPHA": failing(capturedID), "BETA": renewed}, false, "the error 500", anotherID},
+		{"that has an error for one account and answers twice about a later one", answers{"ALPHA": failing(capturedID), "BETA": twice}, false, "the error 500", ""},
+		{"that answers twice about an account", answers{"ALPHA": twice}, false, "2 times", ""},
+		{"that has an error at the end", answers{lastList: failing(anotherID)}, false, "the error 500", anotherID},
+		{"that answers twice at the end", answers{lastList: twice}, false, "answered twice", ""},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			given := capturedAnswers{replies: func(request string, own []byte) [][]byte {
+				if replies := row.replies[request]; replies != nil {
+					return replies(own)
+				}
+				return [][]byte{own}
+			}}
+			nc, options := given.serve(t)
+			ctx, end := context.WithCancel(testwait.Context(t))
+			defer end()
+			var mu sync.Mutex
+			var replied []time.Time
+			_, err := nc.Subscribe(repliedSubject, func(*nats.Msg) {
+				mu.Lock()
+				defer mu.Unlock()
+				replied = append(replied, time.Now())
+			})
+			require.NoError(t, err)
+			lists := 0
+			options.seam.Owed = func(server, _ string, _ int) bool {
+				mu.Lock()
+				defer mu.Unlock()
+				due := 5
+				if server == "" {
+					due = 1 + 5*lists
+				}
+				if len(replied) < due || time.Since(replied[due-1]) < options.Wait {
+					return true
+				}
+				if row.cut {
+					end()
+				}
+				return row.cut
+			}
+			options.seam.BeforeLastList = func() { lists++ }
+			read, err := ReadAccounts(ctx, nc, options)
+			require.ErrorContains(t, err, row.says)
+			if row.last == "" {
+				require.Empty(t, read)
+				return
+			}
+			require.Len(t, read, 1)
+			require.Equal(t, "n-1", read[0].Name)
+			require.Equal(t, row.last, read[0].After.ID)
+			require.Nil(t, read[0].Accounts)
+		})
+	}
 }
 
 // A server that answers no account before all four are asked is read in full, so the accounts share

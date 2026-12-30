@@ -8,12 +8,12 @@
 # must fail: TestLiveAccountsOfAFileOfAnotherFormAreNotCompared/a_subject_with_half_an_escape
 --- a/packages/envoy/natsproof/forms.go
 +++ b/packages/envoy/natsproof/forms.go
-@@ -81,7 +81,7 @@
+@@ -78,7 +78,7 @@
  
  func (o *otherForms) text(where, what string, value any, form *regexp.Regexp) string {
  	text, _ := value.(string)
--	if !form.MatchString(text) {
-+	if form == nil {
+-	if !utf8.ValidString(text) || !form.MatchString(text) {
++	if !utf8.ValidString(text) && form == nil {
  		o.add(where + ": " + what)
  	}
  	return text

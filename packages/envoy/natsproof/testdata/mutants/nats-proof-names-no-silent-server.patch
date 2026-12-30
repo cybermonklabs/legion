@@ -4,12 +4,12 @@
 # must fail: TestLiveAccountsStandAfterEverySequenceOfReadings
 --- a/packages/envoy/natsproof/readings.go
 +++ b/packages/envoy/natsproof/readings.go
-@@ -143,7 +143,7 @@
+@@ -144,7 +144,7 @@
  		server, ok := answered[name]
- 		before, after := server.Before.Metadata[natslayout.FileEntryKey], server.After.Metadata[natslayout.FileEntryKey]
- 		if !ok || server.Before.ID == "" || server.After.ID == "" {
--			missing(name, map[bool]string{true: "gave no id", false: "did not answer"}[ok])
-+			missing("a server", map[bool]string{true: "gave no id", false: "did not answer"}[ok])
+ 		switch {
+ 		case !ok:
+-			missing(name, "did not answer")
++			missing("a server", "did not answer")
  			continue
- 		}
- 		r.files[name] = ""
+ 		case server.Before.ID == "" || server.After.ID == "":
+ 			missing(name, "gave no id")

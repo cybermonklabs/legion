@@ -2009,6 +2009,7 @@ A refusal names each server, each account and the kind of what differs:
 
 - A server that names another file until the caller's time ends has not taken the file.
   Read its log for the refused reload.
+  The refusal names it also while another server does not answer.
 - A server that names the file and runs other accounts met an error while it took them in.
   Restart it.
   nats-server also keeps the top-level `mappings` of a file on the server when the next file has no such block.
@@ -2021,13 +2022,20 @@ A refusal names each server, each account and the kind of what differs:
   It takes what the component renders, and mappings:
   - In an account: `exports`, `imports`, `users`, `mappings` and `jetstream: enabled`.
     `$SYS` may have `users` alone.
-  - In an export: one subject, and `accounts` with at least one name.
+    The name of another account is `$G`, or has only the letters `A` to `Z` and `a` to `z`, digits, `_` and `-`.
+  - In an export: one subject, and `accounts` with at least one name, each of an account in the file.
+    An account exports a subject once as a service and once as a stream at the most.
     An export of a service may have a `response_type` of `singleton` or `stream`, and a `response_threshold`.
   - In an import: an account and exactly the subject of one of its exports, of the same kind.
     Where that subject has no wildcard, the import may have a `to` without one.
+    An account may import one subject more than once only under different names.
+  - In a subject: words between dots, `*` for one word, and `>` at the end.
+    A word is `$` with capital letters, such as `$JS`, or plain text.
+    So the name of a machine cannot have `$`, `{`, `}`, `"`, `\` or an invisible character here, though the component takes it.
   - In a mapping: one target, or a list of targets with a whole number as the `weight` of each.
     No two mappings of one account overlap.
   - Beside the accounts: `leafnodes`, `mappings`, and the settings that the digest leaves out, such as `authorization`.
+    A file with `mappings` there declares no account `$G`, since nats-server makes that account from them.
 - No server reports an export's `response_threshold`, the `leafnodes` block, the users, or what it kept of an earlier file at a reload, such as a limit of `$SYS`.
   For these, only the entry `envoy-file` speaks.
 

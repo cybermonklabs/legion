@@ -7,17 +7,14 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	natsserver "github.com/nats-io/nats-server/v2/server"
 
 	"github.com/sjawhar/envoy/natslayout"
 )
 
-const (
-	word       = `(?:(?:[A-Za-z0-9_-]|%[0-9A-Fa-f]{2})+|\$[A-Z]+)`
-	globalName = "$G"
-	systemName = "$SYS"
-)
+const word = `(?:(?:[^\s\pC\pZ.*>$%{}"\\]|%[0-9A-Fa-f]{2})+|\$[A-Z]+)`
 
 var (
 	nameForm    = regexp.MustCompile(`^(?:\$G|\$SYS|[A-Za-z0-9_-]+)$`)
@@ -35,17 +32,17 @@ func refuseOtherForms(graph natslayout.DeclaredGraph) error {
 	var others otherForms
 	others.keys(top, graph.Options, "leafnodes", "mappings")
 	others.mappings(top, graph.Options["mappings"])
-	if _, declared := graph.Accounts[globalName]; declared && graph.Options["mappings"] != nil {
-		others.add(fmt.Sprintf("%s: mappings beside an account %q", top, globalName))
+	if _, declared := graph.Accounts[natsserver.DEFAULT_GLOBAL_ACCOUNT]; declared && graph.Options["mappings"] != nil {
+		others.add(fmt.Sprintf("%s: mappings beside an account %q", top, natsserver.DEFAULT_GLOBAL_ACCOUNT))
 	}
 	exported := map[crossing]bool{}
 	names := slices.Sorted(maps.Keys(graph.Accounts))
 	for _, name := range names {
-		others.exports(name, graph.Accounts[name]["exports"], exported)
+		others.exports(name, graph, exported)
 	}
 	for _, name := range names {
 		at, account := fmt.Sprintf("account %q", name), graph.Accounts[name]
-		if name == systemName {
+		if name == natsserver.DEFAULT_SYSTEM_ACCOUNT {
 			others.keys(at, account, "users")
 			continue
 		}
@@ -81,7 +78,7 @@ func (o *otherForms) keys(at string, block map[string]any, taken ...string) {
 
 func (o *otherForms) text(where, what string, value any, form *regexp.Regexp) string {
 	text, _ := value.(string)
-	if !form.MatchString(text) {
+	if !utf8.ValidString(text) || !form.MatchString(text) {
 		o.add(where + ": " + what)
 	}
 	return text
@@ -103,9 +100,9 @@ func kindOf(row map[string]any) string {
 	return "stream"
 }
 
-func (o *otherForms) exports(account string, value any, exported map[crossing]bool) {
+func (o *otherForms) exports(account string, graph natslayout.DeclaredGraph, exported map[crossing]bool) {
 	where := fmt.Sprintf("account %q: an export", account)
-	for _, row := range rowsOf(value) {
+	for _, row := range rowsOf(graph.Accounts[account]["exports"]) {
 		kind := kindOf(row)
 		if kind == "service" {
 			o.keys(where, row, kind, "accounts", "response_type", "response_threshold")
@@ -122,7 +119,10 @@ func (o *otherForms) exports(account string, value any, exported map[crossing]bo
 			o.add(where + ": no accounts")
 		}
 		for _, importer := range importers {
-			o.text(where, "the name of an account", importer, nameForm)
+			name, _ := importer.(string)
+			if _, declared := graph.Accounts[name]; !declared {
+				o.add(where + ": an account that the file does not declare")
+			}
 		}
 		if answer, set := row["response_type"]; set && answer != "singleton" && answer != "stream" {
 			o.add(where + ": response_type")

@@ -3,7 +3,7 @@
 # must fail: TestLiveAccountsDifferWhereTwoReadingsShowTheSame/on_a_server_of_two_releases
 --- a/packages/envoy/natsproof/readings.go
 +++ b/packages/envoy/natsproof/readings.go
-@@ -181,7 +181,7 @@
+@@ -189,7 +189,7 @@
  		names[name] = true
  	}
  	for _, name := range slices.Sorted(maps.Keys(names)) {
