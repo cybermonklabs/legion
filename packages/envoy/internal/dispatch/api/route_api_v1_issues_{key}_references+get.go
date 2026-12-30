@@ -2,13 +2,15 @@ package api
 
 import (
 	"net/http"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
-var _ = declareRoute(routeDecl{
+var _ = core.DeclareRoute(core.RouteDecl{
 	Method:  http.MethodGet,
 	Pattern: "/api/v1/issues/{key}/references",
-	Caller:  callerRule{Kind: callerSignedIn},
-	Sight:   sightPath,
+	Caller:  core.CallerRule{Kind: core.CallerSignedInForAPI},
+	Sight:   core.SightPathForAPI,
 	Description: "An issue's references, one hop in each direction: {links, linked_from, members, truncated}, under an ETag (If-None-Match answers 304). The issue's own content is its documents and their blocks, its asks and their parts, and its comments and messages and their blocks; a link is a mention, or a typed pointer while GET /api/v1/references lists it. links is every node the issue's own content links to, and linked_from every node that links to the issue or to its own content, one row for each node, a block or a part counted as its document or item; the issue and its own content are in neither, nor is a node that only a structural edge joins to the issue, such as its parent or a child. Each row is {node, name, kinds, via}: the node as GET /api/v1/references names it, the words shown for it, the distinct kinds of its links in order, and the lowest of the issue's nodes at the near end; each list is in the order of the node's kind, then its id, and is [] when it has no row." +
 		" A node the caller may not read, of any kind, answers as one that no node holds: it is no row of " +
 		"either list and no member, and as the parent or the issue_key that a row's node names, it is " +
@@ -19,14 +21,16 @@ var _ = declareRoute(routeDecl{
 		"list changes, such as after a new " +
 		"link or an edit to a linked node's displayed data, and when a member's address moves, as a " +
 		"conversion of its document into a lens moves it. counts=only answers the two disclosure totals without rows. direction=out or in answers one disclosure in its display order, limit 1 to 200 (default 50) and offset (default 0). A link in both directions appears only in out, with also_references true.",
-	Handler:   (*server).getIssueReferences,
-	Successor: successorIs(http.MethodGet, "/issues/{key}/references"),
-	Read:      readEntry{Writes: readWritesNothing, AsOf: asOfNoHistory},
-	Shape: routeShape{
-		Status: http.StatusOK, Response: issueReferencesRead{}, Params: issueReferencesQuery{},
-		Also: []routeAnswer{
+	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
+		(&server{Server: apiMoveServer}).getIssueReferences(arg0, arg1)
+	},
+	Successor: core.SuccessorIs(http.MethodGet, "/issues/{key}/references"),
+	Read:      core.ReadEntry{Writes: core.ReadWritesNothingForAPI, AsOf: core.AsOfNoHistoryForAPI},
+	Shape: core.RouteShape{
+		Status: http.StatusOK, Response: core.IssueReferencesRead{}, Params: issueReferencesQuery{},
+		Also: []core.RouteAnswer{
 			{Status: http.StatusOK, Body: issueReferenceCounts{}},
-			{Status: http.StatusOK, Body: page[referenceDisclosureRow]{}},
+			{Status: http.StatusOK, Body: core.Page[referenceDisclosureRow]{}},
 			{Status: http.StatusNotModified},
 		},
 	},
