@@ -1,5 +1,13 @@
 import { expect, test } from "bun:test";
-import { A, B, bench, HOUR, SESSION } from "../../test/native/session-mail/bench";
+import {
+  A,
+  B,
+  bench,
+  HOUR,
+  openLost,
+  SESSION,
+  TRY_AGAIN,
+} from "../../test/native/session-mail/bench";
 
 const hex = /^[0-9a-f]{32}$/;
 
@@ -94,6 +102,46 @@ test("a surviving lower base adds no gap and an unreadable one waits without cha
     retry_after_ms: 1_000,
   });
   expect(service.list(SESSION)).toEqual(next);
+});
+
+test("a base at whose number the log has nothing waits ten minutes from the first empty look, and then it is lost", async () => {
+  const { service, program, pass } = bench();
+  const first = await program.signIn();
+  const { list } = await program.stored({ start: false, base: first, add: [B] });
+  service.settings.holesInLog = [first.list_seq];
+  expect(await program.list({ start: false, base: first })).toEqual(TRY_AGAIN);
+  await pass(599_999);
+  expect(await program.list({ start: false, base: first })).toEqual(TRY_AGAIN);
+  expect(service.gaps(SESSION)).toEqual([]);
+  await pass(1);
+  expect(await program.list({ start: false, base: first })).toEqual(
+    expect.objectContaining({ status: "changed", list, gap: openLost(600_000) })
+  );
+});
+
+test("a look that finds the list ends the count of empty ones, and a look without an answer counts for nothing", async () => {
+  const { service, program, pass } = bench();
+  const first = await program.signIn();
+  const { list } = await program.stored({ start: false, base: first, add: [B] });
+  const look = (settings: Partial<typeof service.settings>) => {
+    Object.assign(service.settings, { holesInLog: [], unreadableLog: [], ...settings });
+    return program.list({ start: false, base: first });
+  };
+  const holesInLog = [first.list_seq];
+  expect(await look({ unreadableLog: holesInLog })).toEqual(TRY_AGAIN);
+  await pass(600_000);
+  expect(await look({ holesInLog })).toEqual(TRY_AGAIN);
+  await pass(300_000);
+  expect(await look({})).toEqual(expect.objectContaining({ status: "changed", list }));
+  await pass(300_000);
+  expect(await look({ holesInLog })).toEqual(TRY_AGAIN);
+  await pass(300_000);
+  expect(await look({ unreadableLog: holesInLog })).toEqual(TRY_AGAIN);
+  expect(service.gaps(SESSION)).toEqual([]);
+  await pass(300_000);
+  expect(await look({ holesInLog })).toEqual(
+    expect.objectContaining({ status: "changed", gap: openLost(1_800_000) })
+  );
 });
 
 test("a pre-recovery base that the log kept counts before a whole-list recovery mark", async () => {

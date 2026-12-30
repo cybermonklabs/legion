@@ -11,6 +11,7 @@ import {
   digest,
   HOUR,
   lost,
+  noList,
   numbers,
   openLost,
   Program,
@@ -72,7 +73,7 @@ describe("the page", () => {
   });
 
   test("a service that is behind says nothing without `reach`, and waits for a number that it hears", async () => {
-    const { service, program, store } = bench();
+    const { service, program, store, pass } = bench();
     await program.signIn();
     store(1);
     await program.page();
@@ -82,7 +83,11 @@ describe("the page", () => {
     const silent = await program.page({ after: 1 });
     expect(silent.copies).toEqual([]);
     expect(silent.retry_after_ms).toBeUndefined();
+    await pass(2_999);
     expect(await program.page({ after: 1, reach: 2 })).toMatchObject({ retry_after_ms: 1_000 });
+    expect(await program.page({ after: 1, reach: 3 })).toMatchObject({ retry_after_ms: 1_000 });
+    await pass(1);
+    expect(await program.page({ after: 1, reach: 2 })).toMatchObject({ retry_after_ms: 5_000 });
     service.settings.seesUpTo = undefined;
     expect(numbers(await program.page({ after: 1, reach: 2 }))).toEqual([2]);
   });
@@ -93,9 +98,9 @@ describe("the page", () => {
     for (const n of [1, 2, 3]) store(n);
     service.loseCopy(SESSION, 2n);
     const page = await program.page();
-    expect(page).toMatchObject({ gaps: [lost(0, 2)], copies: [{ seq: 1n }, { seq: 3n }] });
+    expect(page).toMatchObject({ gaps: [openLost(0, 2)], copies: [{ seq: 1n }, { seq: 3n }] });
     expect(page.through).toEqual(new Map([[SESSION, at(3, 4)]]));
-    expect((await program.page()).gaps).toEqual([lost(0, 2)]);
+    expect((await program.page()).gaps).toEqual([openLost(0, 2)]);
     service.findCopy(SESSION, 2n);
     expect(numbers(await program.page())).toEqual([1, 2, 3]);
   });
@@ -165,7 +170,7 @@ describe("the page", () => {
     store(1);
     await pass(73 * HOUR);
     expect(store(2)).toBeUndefined();
-    expect(await program.list({ base })).toEqual({ status: "no_list" });
+    expect(await program.list({ base })).toEqual(noList(null));
     await program.stored({ whole: true, base, add: [A] });
     expect(await program.page()).toMatchObject({ gaps: [openLost(73 * HOUR)], copies: [] });
   });

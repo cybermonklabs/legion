@@ -18,6 +18,7 @@ import {
   bench,
   HOUR,
   lost,
+  noList,
   numbers,
   Program,
   rightsTo,
@@ -45,7 +46,7 @@ describe("the situations of the calls", () => {
       },
     });
     await pass(40);
-    expect(await program.list({ new_session: true })).toEqual({ status: "no_list" });
+    expect(await program.list({ new_session: true })).toEqual(noList(null));
     expect(await program.list({ whole: true, new_session: true, add: [A] })).toEqual({
       status: "stored",
       list: {

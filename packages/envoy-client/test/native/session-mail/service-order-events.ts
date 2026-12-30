@@ -32,6 +32,8 @@ export interface ServiceOrderFinding {
     | "repeated-gap"
     | "pending-absent"
     | "write-before"
+    | "last-write"
+    | "closed-topic"
     | "execution";
   detail: string;
 }
@@ -62,6 +64,8 @@ export interface ServiceAnswer {
    * the answer that no list is there. */
   readonly isFull?: boolean;
   readonly isStored?: boolean;
+  /** @internal Topics that this call has judged and that its answer says are followed. */
+  readonly follows?: readonly string[];
   readonly confirmed?: SessionListBase;
 }
 
@@ -132,12 +136,13 @@ export async function askService(
   }
   const whole = event.kind === "list" && caller.whole;
   const added = event.kind === "add-topic" ? [event.topic] : [];
+  const add = whole ? (saved?.topics ?? [A]) : added;
   const answer = await program.list({
     start: caller.start || whole,
     base: caller.nullBase ? null : (saved ?? null),
     whole,
     new_session: caller.fresh,
-    add: whole ? (saved?.topics ?? [A]) : added,
+    add,
     remove: event.kind === "remove-topic" ? [event.topic] : [],
   });
   const absent = "status" in answer && answer.status === "no_list";
@@ -151,7 +156,15 @@ export async function askService(
     caller.start = false;
     caller.fresh = false;
   }
-  return { gives: true, absent, waits: false, isStored: answer.status === "stored" };
+  const isStored = answer.status === "stored";
+  const { topics } = answer.list;
+  return {
+    gives: true,
+    absent,
+    waits: false,
+    isStored,
+    follows: isStored ? add.filter((topic) => topics.includes(topic)) : [],
+  };
 }
 
 export function random(seed: number) {
