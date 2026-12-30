@@ -12,7 +12,7 @@ import (
 	"testing"
 
 	"github.com/jackc/pgerrcode"
-	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
@@ -225,11 +225,10 @@ func TestTheMetricsCountDroppedStatementsAndForeignCancelsByPool(t *testing.T) {
 	}
 	registry := metrics.New()
 	registerPoolMetrics(registry, server.Pool, nil)
-	sleeping := func(marker string, exec func(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)) (*aborttest.Request, uint32) {
+	sleeping := func(marker string, query func(ctx context.Context, sql string, args ...any) pgx.Row) (*aborttest.Request, uint32) {
 		t.Helper()
 		request := aborttest.Serve(t, func(ctx context.Context) error {
-			_, err := exec(ctx, "select pg_sleep(30) /* "+marker+" */")
-			return err
+			return query(ctx, "select pg_sleep(30) /* "+marker+" */").Scan(nil)
 		})
 		pid := testwait.Until(t, "the sleep "+marker+" to run", func() (uint32, bool) {
 			var pid uint32
@@ -239,12 +238,12 @@ func TestTheMetricsCountDroppedStatementsAndForeignCancelsByPool(t *testing.T) {
 		return request, pid
 	}
 
-	left, _ := sleeping("client leaves", server.Pool.Exec)
+	left, _ := sleeping("client leaves", server.Pool.QueryRow)
 	left.End()
 	if err := left.Answer(t, "the sleep whose client left"); err == nil {
 		t.Fatal("the sleep whose client left answered no error")
 	}
-	cancelled, pid := sleeping("cancelled elsewhere", rooms.Exec)
+	cancelled, pid := sleeping("cancelled elsewhere", rooms.QueryRow)
 	if _, err := watcher.Pool.Exec(ctx, `select pg_cancel_backend($1)`, pid); err != nil {
 		t.Fatalf("cancel backend %d from another session: %v", pid, err)
 	}
