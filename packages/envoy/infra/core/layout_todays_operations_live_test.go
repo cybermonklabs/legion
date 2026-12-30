@@ -158,7 +158,7 @@ func todayServices(t *testing.T, step string) []todayClient {
 
 func todayCaptures() map[string][]string {
 	return map[string][]string{
-		bus.Stream:                bus.StreamCarriedSubjects(),
+		bus.Stream:                append(bus.StreamCarriedSubjects(), native.NoticePrefix+">"),
 		topology.CIEventsStream:   {topology.CIEventsSubjects},
 		topology.CICopiesStream:   {topology.CICopiesSubjects},
 		topology.CIReceiptsStream: {topology.CIReceiptsSubjects},
