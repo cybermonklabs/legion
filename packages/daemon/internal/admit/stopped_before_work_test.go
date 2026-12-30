@@ -52,12 +52,21 @@ func TestAStopBeforeTheFirstStepReadsTheTasksOfThePlanThatStepWalks(t *testing.T
 		return applyRankedFact(t, context.Background(), pool, "api", "stop-"+task,
 			intake.TaskStopped{Issue: pathsRoot, Task: task, By: architectClaim(t, pathsRoot), Generation: 2}, admission.engine, admission)
 	}
+	readmit := func(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
+		t.Helper()
+		confirmNeverMerged(t, pool, pathsRoot)
+		apply(t, pool, admission, "root-todo", intake.DispatchIssue{Key: pathsRoot, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
+			Status: "todo", StatusChanged: true, Title: "root", Rank: "A", HandedOver: handed}, admission.engine)
+		if got := issue(t, pool, pathsRoot); got.Generation != 2 || got.Phase != phase.Admitted || got.LingerUntil != nil {
+			t.Fatalf("re-admitted %s = %#v, want generation 2 at admitted with no linger: the fixture must re-admit the root", pathsRoot, got)
+		}
+	}
 	t.Run("before the copy a stop of default is refused naming both independent tasks", func(t *testing.T) {
 		pool := migratedPool(t)
 		admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
 		lingeringRoot(t, pool)
 		seedTwoTasks(t, pool, pathsRoot, pathsRoot, 1, done, done)
-		readmitPathsRoot(t, pool, admission)
+		readmit(t, pool, admission)
 
 		result, err := stop(t, pool, admission, plan.DefaultTask)
 
@@ -76,7 +85,7 @@ func TestAStopBeforeTheFirstStepReadsTheTasksOfThePlanThatStepWalks(t *testing.T
 		admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
 		lingeringRoot(t, pool)
 		seedDefaultPlan(t, pool, pathsRoot, 1)
-		readmitPathsRoot(t, pool, admission)
+		readmit(t, pool, admission)
 
 		refused, err := stop(t, pool, admission, "a")
 		if want := intake.TaskNotFound(pathsRoot, "a", []string{plan.DefaultTask}); err != nil || !reflect.DeepEqual(refused.Refusal, want) {
@@ -107,7 +116,7 @@ func TestAStopBeforeTheFirstStepReadsTheTasksOfThePlanThatStepWalks(t *testing.T
 		admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
 		lingeringRoot(t, pool)
 		old := seedTwoTasks(t, pool, pathsRoot, pathsRoot, 1, done, done)
-		readmitPathsRoot(t, pool, admission)
+		readmit(t, pool, admission)
 
 		result, err := stop(t, pool, admission, "a")
 		if err != nil || result.Refusal != nil {
@@ -130,7 +139,7 @@ func TestAStopBeforeTheFirstStepReadsTheTasksOfThePlanThatStepWalks(t *testing.T
 		admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
 		lingeringRoot(t, pool)
 		seedTwoTasks(t, pool, pathsRoot, pathsRoot, 1, done, done, "a")
-		readmitPathsRoot(t, pool, admission)
+		readmit(t, pool, admission)
 
 		result, err := stop(t, pool, admission, "a")
 

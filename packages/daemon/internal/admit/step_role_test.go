@@ -66,7 +66,10 @@ func TestTheAdmissionReadsTheRunningPlanRole(t *testing.T) {
 		before := convergeStarts(t, pool, atStep)
 		var reads []string
 		admission.UseTaskReader(func(key string) { reads = append(reads, key) })
-		reopenFinishingTree(t, pool, admission, engine)
+		confirmNeverMerged(t, pool, finishedRoot)
+		reopened := rootTodo(finishedRoot, 4, "acme/widgets")
+		reopened.StatusChanged = true
+		apply(t, pool, admission, "root-reopened", reopened, engine)
 
 		if root := issue(t, pool, finishedRoot); root.Generation != 2 || root.Lingers() {
 			t.Fatalf("the reopened root = %#v, want generation 2, no longer lingering: the promotion this case reads did not run", root)
