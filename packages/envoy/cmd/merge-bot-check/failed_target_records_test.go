@@ -492,6 +492,22 @@ func TestBiomeRecordsFollowTheDeclaredTag(t *testing.T) {
 			}
 			noRecords(t, recordedLeg{}, writeRecordedLeg(t, recordedLegInput{label: dispatchLint, class: "sh_test", log: log, tags: biomeTags, marked: true}).Targets[dispatchLint])
 		}},
+		{"cut_after_last_message_no_records", recordedLegInput{label: dispatchLint, class: "sh_test", log: summaryFirst, tags: biomeTags, marked: true}, func(t *testing.T, own recordedTarget) {
+			const message = "  × Formatter would have printed the following content:\n"
+			i := strings.LastIndex(summaryFirst, message)
+			if len(own.Records) != 2 || i < 0 || !strings.HasPrefix(summaryFirst, "Checked 36 files in 345ms. No fixes applied.\nFound 1 error.\nFound 1 warning.\n") {
+				t.Fatalf("the fixture's %d records do not end in the message %q under counts that agree", len(own.Records), message)
+			}
+			noRecords(t, recordedLeg{}, writeRecordedLeg(t, recordedLegInput{label: dispatchLint, class: "sh_test", log: summaryFirst[:i+len(message)], tags: biomeTags, marked: true}).Targets[dispatchLint])
+		}},
+		{"cut_after_check_header_no_records", recordedLegInput{label: dispatchLint, class: "sh_test", log: summaryFirst, tags: biomeTags, marked: true}, func(t *testing.T, own recordedTarget) {
+			i := strings.Index(summaryFirst, "\ncheck ━")
+			end := strings.Index(summaryFirst[i+1:], "\n")
+			if len(own.Records) != 2 || i < 0 || end < 0 {
+				t.Fatalf("the fixture's %d records have no closing check header", len(own.Records))
+			}
+			noRecords(t, recordedLeg{}, writeRecordedLeg(t, recordedLegInput{label: dispatchLint, class: "sh_test", log: summaryFirst[:i+1+end+1], tags: biomeTags, marked: true}).Targets[dispatchLint])
+		}},
 		{"untagged_checked_line_whole_log", recordedLegInput{label: "//a:ordinary_test", class: "sh_test", log: "ok 1 - parses the config\nChecked 1 file in 12ms. No fixes applied.\nnot ok 2 - snapshot differs\n"}, func(t *testing.T, target recordedTarget) {
 			if want := []string{"ok 1 - parses the config\nChecked 1 file in 12ms. No fixes applied.\nnot ok 2 - snapshot differs"}; !slices.Equal(target.Records, want) {
 				t.Fatalf("got records %q, want the whole log %q", target.Records, want)

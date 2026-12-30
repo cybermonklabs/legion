@@ -126,6 +126,7 @@ func testWholeTreeBuildBase(t *testing.T) {
 			}
 			r.setWholeTreeChange(1, change)
 			tester := &mergebot.BuildTester{Journal: r.s}
+			createdJobs := mergebot.RecordBuildJobsForTest(tester)
 			r.b.BuildTester = tester
 			staging := startWholeTreeBuildStaging(t, r)
 			group, base := wholeTreeLegFile(t), wholeTreeLegFile(t)
@@ -225,7 +226,8 @@ func testWholeTreeBuildBase(t *testing.T) {
 			default:
 				requireLeft(t, r, mergebot.StagingLeaves, mergebot.LeftOwnFailure, group.Targets[0].Label, 1)
 			}
-			push := r.first(t).Pushes
+			ended := r.first(t)
+			push := ended.Pushes
 			if len(push) != 1 || push[0].Run != 0 || push[0].SentAt.IsZero() ||
 				len(r.builder.sent) != 1 || r.builder.sent[0].Ref != push[0].Ref || r.builder.sent[0].Base != staging.BaseSHA {
 				t.Fatalf("pushes %+v, worker pushes %+v; want only the tested staging push", push, r.builder.sent)
@@ -243,6 +245,12 @@ func testWholeTreeBuildBase(t *testing.T) {
 			}
 			if len(builds) != want || (want == 1 && builds[0] != baseRun) {
 				t.Fatalf("the recorded cause compared the base builds %+v; want %d with primary base %v", builds, want, baseRun)
+			}
+			for _, job := range createdJobs() {
+				if job.Commit == "" || job.Commit != ended.SHA {
+					t.Fatalf("the tester started Job %s (role %q) for commit %q; want Jobs for the staging's commit %q alone, none for its base %q",
+						job.Name, job.Role, job.Commit, ended.SHA, staging.BaseSHA)
+				}
 			}
 		})
 	}

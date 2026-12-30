@@ -293,7 +293,7 @@ func biomeFailureRecords(lines []string) (records, paths []string) {
 		}
 		record = nil
 	}
-	checked, closing, found, message := false, false, 0, false
+	checked, closing, terminal, found, message := false, false, false, 0, false
 	for _, line := range lines {
 		if biomeChecked.MatchString(line) {
 			checked = true
@@ -311,6 +311,7 @@ func biomeFailureRecords(lines []string) (records, paths []string) {
 			if !biomeClosing.MatchString(line) {
 				return nil, nil
 			}
+			terminal = terminal || strings.HasPrefix(line, "  × ")
 			continue
 		}
 		if head, ok := biomeHeader(line); ok && head == "check" {
@@ -337,7 +338,7 @@ func biomeFailureRecords(lines []string) (records, paths []string) {
 		}
 	}
 	end()
-	if bare || !checked || len(records) == 0 || found != len(records) {
+	if bare || !checked || !terminal || len(records) == 0 || found != len(records) {
 		return nil, nil
 	}
 	return records, paths
