@@ -27,16 +27,18 @@ const (
 	seenAgent   = "session-of-SEEN-0001"
 	noAgent     = "session-of-NOBODY-0001"
 	unplaced    = "session-of-NOWHERE-0001"
+	ownRowOnly  = "session-of-OWNROW-0001"
 	secretTitle = "harbour rebuild"
 	seenTitle   = "lighthouse repair"
 	strayTitle  = "quarry survey"
+	ownRowTitle = "granary repaint"
 	secretRole  = "legion-hidden-tester"
 	openRole    = "reviewer"
 	noSuchRole  = "legion-nosuch-tester"
 	emptyRole   = "unheld-role"
 )
 
-var agentTitles = map[string]string{secretAgent: secretTitle, seenAgent: seenTitle, unplaced: strayTitle}
+var agentTitles = map[string]string{secretAgent: secretTitle, seenAgent: seenTitle, unplaced: strayTitle, ownRowOnly: ownRowTitle}
 
 type agentListener struct {
 	mu        sync.Mutex
@@ -135,7 +137,7 @@ func newAgentWorld(t *testing.T, whilePublic func(*agentWorld)) *agentWorld {
 	}
 	testserver.SightFixtureOn(t, rig, func(f *testserver.SightFixture) {
 		world.SightFixture = f
-		apitest.SeedExec(t, rig.Database, "place the seen agent in SEEN", `insert into session_projects (session_id, project_key) values ($1, $2)`, seenAgent, apitest.SightSeen)
+		world.place(t, seenAgent, apitest.SightSeen)
 		for _, person := range []string{apitest.SightControl, apitest.SightOutsider, apitest.SightRestricted} {
 			testserver.SeedMember(t, rig.Database, rig.Deps, person, "full", "")
 		}
@@ -148,6 +150,18 @@ func newAgentWorld(t *testing.T, whilePublic func(*agentWorld)) *agentWorld {
 		whilePublic(world)
 	})
 	return world
+}
+
+func (w *agentWorld) place(t *testing.T, session, project string) {
+	t.Helper()
+	apitest.SeedExec(t, w.Rig.Database, "place "+session+" in "+project, `
+		with own as (
+			insert into agent_sessions (id, project_key) values ($1, $2)
+			on conflict (id) do update set project_key = excluded.project_key
+		), filled as (
+			insert into session_projects_filled (filled_at) select now() where not exists (select from session_projects_filled)
+		)
+		insert into session_projects (session_id, project_key) values ($1, $2)`, session, project)
 }
 
 func (w *agentWorld) tie(t *testing.T, session, person string) {

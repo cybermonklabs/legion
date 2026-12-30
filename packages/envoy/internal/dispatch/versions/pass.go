@@ -10,8 +10,11 @@ import (
 	"slices"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store/sqlstate"
 )
 
 // DemoteStatement turns the whole row $1 (its artifact_versions id) into a delta on version $2:
@@ -84,6 +87,10 @@ type PassReport struct {
 
 var beforeWrite func(artifactID string)
 
+const touchIssueSlotStatement = `
+	select public.search_upkeep_touch_issues(array(
+		select issue_key from public.artifacts where id = $1::uuid and issue_key is not null))`
+
 const claimFor = 5 * time.Minute
 
 const sweepBatch = 500
@@ -103,7 +110,10 @@ const sweepBatch = 500
 //     version back through artifact_version_text and checks every member it wrote against its
 //     top, and deletes the mark, where its stamp is the one claimed, once the document has no
 //     change left. An error rolls back that document alone, whose claim then lapses after
-//     claimFor;
+//     claimFor. A write that demotes a version takes the search upkeep's slot of the document's
+//     issue first (search_upkeep_touch_issues), which each demotion's trigger holds: it waits
+//     for the slot with no room lock held, and it never waits for the room lock, so it can stand
+//     in no cycle of the two with a write that takes the slot first and then the room;
 //  4. clears the claim of each document it claimed and did not finish.
 func Pass(ctx context.Context, db DB, gate Gate, limits PassLimits, logger *slog.Logger) (PassReport, error) {
 	var report PassReport
@@ -249,8 +259,7 @@ func sweep(ctx context.Context, db DB) (marked int, finished bool, err error) {
 }
 
 func sweepError(err error) error {
-	var pgErr *pgconn.PgError
-	if errors.As(err, &pgErr) && pgErr.Code == "55P03" {
+	if sqlstate.Read(err).Is(pgerrcode.LockNotAvailable) {
 		return nil
 	}
 	return fmt.Errorf("run the version pass's sweep: %w", err)
@@ -522,6 +531,11 @@ func writeDocument(ctx context.Context, db DB, mark ownedMark, newest int, taken
 		return documentOutcome{}, fmt.Errorf("begin the version pass's write of document %s: %w", mark.artifactID, err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	if len(demotions) > 0 {
+		if _, err := tx.Exec(ctx, touchIssueSlotStatement, mark.artifactID); err != nil {
+			return documentOutcome{}, fmt.Errorf("take the search upkeep's slot of document %s: %w", mark.artifactID, err)
+		}
+	}
 	var locked bool
 	var highest int
 	if err := tx.QueryRow(ctx, `select pg_try_advisory_xact_lock(hashtext($1))`, mark.artifactID).Scan(&locked); err != nil {

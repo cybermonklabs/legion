@@ -120,7 +120,7 @@ func TestAClaimsRefusalNamesItsHolderOnlyToWhoMaySeeIt(t *testing.T) {
 func TestAContendedClaimNamesItsHolderOnlyToWhoMaySeeIt(t *testing.T) {
 	t.Parallel()
 	w := newAgentWorld(t, func(w *agentWorld) { w.claimedBy(t, w.Seen.Issue, secretAgent) })
-	apitest.SeedExec(t, w.Rig.Database, "place a second agent in HIDDEN", `insert into session_projects (session_id, project_key) values ($1, $2)`, otherSecretAgent, apitest.SightHidden)
+	w.place(t, otherSecretAgent, apitest.SightHidden)
 	w.tie(t, otherSecretAgent, apitest.SightControl)
 	var lookups atomic.Int32
 	w.listener.set(func(l *agentListener) {
@@ -181,6 +181,7 @@ func TestAnUnreadHolderIsNamedOnlyToWhoMaySeeIt(t *testing.T) {
 func TestAHoldersOwnProjectAndOwnerCountBesideItsStoredRow(t *testing.T) {
 	t.Parallel()
 	w := newAgentWorld(t, func(*agentWorld) {})
+	apitest.SeedExec(t, w.Rig.Database, "an agent with its own row alone", `insert into agent_sessions (id, project_key) values ($1, $2)`, ownRowOnly, apitest.SightHidden)
 	for _, row := range []struct {
 		name, session, project, owner, reader string
 		named                                 bool
@@ -192,6 +193,7 @@ func TestAHoldersOwnProjectAndOwnerCountBesideItsStoredRow(t *testing.T) {
 		{"no stored row, for another person", unplaced, "", apitest.SightControl, apitest.SightRestricted, false},
 		{"no stored row and a hidden project, for the limited reader", unplaced, apitest.SightHidden, apitest.SightRestricted, apitest.SightRestricted, false},
 		{"a stored row in a hidden project, for the limited reader", secretAgent, "", apitest.SightRestricted, apitest.SightRestricted, false},
+		{"its own row alone in a hidden project, for the limited reader", ownRowOnly, "", apitest.SightRestricted, apitest.SightRestricted, false},
 	} {
 		title := agentTitles[row.session]
 		holder := map[string]any{"kind": "session", "id": row.session, "origin": agentOrigin(title)}
@@ -512,10 +514,10 @@ func TestAListOfPostsTellsOfTheirAgentsOnlyToWhoMaySeeThem(t *testing.T) {
 			t.Errorf("GET %s as who may read the agent's conversation: %s, want its title", path, before)
 		}
 	}
-	apitest.SeedExec(t, w.Rig.Database, "the seen agent works in HIDDEN too", `insert into session_projects (session_id, project_key) values ($1, $2)`, seenAgent, apitest.SightHidden)
+	w.place(t, seenAgent, apitest.SightHidden)
 	for _, path := range paths[:3] {
 		if after := w.read(t, apitest.SightOutsider, path); strings.Contains(after, seenTitle) || !strings.Contains(after, "no live session "+seenAgent) {
-			t.Errorf("GET %s once the agent works in a hidden project: %s, want it to read as no session", path, after)
+			t.Errorf("GET %s once the agent's own project (agent_sessions) and one that it worked in (session_projects) are hidden, either of which hides it: %s, want it to read as no session", path, after)
 		}
 	}
 }

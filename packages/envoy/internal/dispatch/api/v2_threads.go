@@ -199,12 +199,12 @@ func (s *server) requireReadCommentV2(w http.ResponseWriter, r *http.Request, id
 }
 
 func (s *server) requireAnsweredMessageV2(w http.ResponseWriter, r *http.Request, id string, supplied *model.Actor) bool {
-	held, err := core.HeldV2(r.Context(), s.Deps.Store.Pool, id, "message", core.MessageHeldSQL)
+	held, err := core.HeldV2(r.Context(), s.Database(), id, "message", core.MessageHeldSQL)
 	switch {
 	case err != nil:
 		s.WriteHandlerError(w, r, err)
 	case !held && s.actsAsSession(r, supplied):
-		s.RefuseMissingMessage(w, r, s.Deps.Store.Pool, core.MissingMessageV2(id))
+		s.RefuseMissingMessage(w, r, s.Database(), core.MissingMessageV2(id))
 	case !held:
 		s.WriteHandlerError(w, r, core.MissingMessageV2(id))
 	}

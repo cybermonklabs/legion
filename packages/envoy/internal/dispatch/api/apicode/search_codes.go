@@ -20,6 +20,7 @@ var (
 
 var (
 	SearchCoverageFoldBehind = both("SEARCH_COVERAGE_FOLD_BEHIND", http.StatusServiceUnavailable, "More writes than a bound are not folded into the search coverage counts yet, so the counts are not served. Try again later.")
+	SearchCoverageNotFilled  = both("SEARCH_COVERAGE_NOT_FILLED", http.StatusServiceUnavailable, "The new search coverage counts are not active yet and the database keeps no earlier ones, so no counts are served. Try again later.")
 	SearchCoverageTimeout    = both("SEARCH_COVERAGE_TIMEOUT", http.StatusServiceUnavailable, "The search coverage statement did not finish within its time bound, so its counts are unknown, not zero. Try again later.")
 	SearchBusy               = both("SEARCH_BUSY", http.StatusServiceUnavailable, "Every meaning-search slot was held and the keywords alone found nothing, so the search's result is unknown, not empty. Retry after the seconds Retry-After gives.")
 	SearchTimeout            = both("SEARCH_TIMEOUT", http.StatusServiceUnavailable, "The search did not finish within its time bound, so its result is unknown, not empty; a narrower query may finish inside the bound.")

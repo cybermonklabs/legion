@@ -61,6 +61,7 @@ func (sight AgentSight) digest() string {
 var agentSightQuery = `select asked.id, seen.id is not null,
 		seen.id is not null and coalesce(` + access.SessionContentClause("seen.id", "$2") + `, false),
 		not exists (select from public.session_projects placed where placed.session_id = asked.id)
+			and not exists (select from public.agent_sessions own where own.id = asked.id and own.project_key is not null)
 			and coalesce((select projects -> asked.id from public.route_roster_session_projects where id), '[]') = '[]'
 	from unnest($1::text[]) asked(id) left join (` + access.RosterSessionsSQL + `) seen on seen.id = asked.id`
 
