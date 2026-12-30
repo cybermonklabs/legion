@@ -94,7 +94,7 @@ shape_setup
 reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-requests-shape
 flags=(--layout split --api-replicas 2 --api-cpu 8 --api-memory 16Gi --worker-cpu 4 --worker-memory 8Gi --github-fake sample --github-fake-image "$requests_image" --merge-window-no-record "the test's day has no record"
-  --runner-cpu 16 --runner-memory 32Gi "${sql_proxy_args[@]}" --sql-proxy-cpu 6 --headroom 1.2 --headroom-duration 1m)
+  --runner-cpu 16 --runner-memory 32Gi --listener-cpu 7 --listener-memory 13Gi "${sql_proxy_args[@]}" --sql-proxy-cpu 6 --headroom 1.2 --headroom-duration 1m)
 bash "$cluster" shape --print-requests --namespace "$ns" --warmup 30m --duration 2m --rate-multiple 10 "${flags[@]}" >"$tmp/requests.json" 2>"$tmp/out" ||
   fail "shape --print-requests failed: $(cat "$tmp/out")"
 printed=$(cat "$tmp/requests.json")
@@ -116,7 +116,7 @@ export LOADTEST_CLUSTER_ROOT=$tmp/root-requests-derive FAKE_FAST_SLEEP='70 30 10
 scratch_env "$(scratch_full hyper1)"
 bash "$cluster" derive --print-requests --namespace "$ns" --runner-cpu 9 >"$tmp/requests.json" 2>"$tmp/out" || fail "derive --print-requests failed: $(cat "$tmp/out")"
 printed=$(cat "$tmp/requests.json")
-run_cluster derive "${up_args[@]}" --dispatch-commit "$commit_ok" --prepared "$prep" --instance-part hyper1 --delete-after "$(delete_after 30)" "${tool_args[@]}" \
+run_cluster derive "${up_args[@]}" --dispatch-commit "$commit_ok" --prepared "$prep" --public-projects "$public_projects" --instance-part hyper1 --delete-after "$(delete_after 30)" "${tool_args[@]}" \
   --shapes n4-48 --prod-address "$cloudsql_prod_addr" --runner-cpu 9
 ((RC == 0)) || fail "derive exited $RC: $(cat "$tmp/out")"
 requests_equal "derive" "$printed"

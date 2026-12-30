@@ -273,6 +273,10 @@ func rolePoolNames(t *testing.T, set roles.Set, tag, id string) []string {
 			name = store.DeliveryHubListenerApplicationName
 		case "listener: outbox LISTEN":
 			name = store.OutboxListenerApplicationName
+		case "listener: commit stamps":
+			name = store.CommitStampsListenerApplicationName
+		case "listener: commit stamps sender":
+			name = store.CommitStampsSenderApplicationName
 		default:
 			t.Fatalf("pool %q has no application-name expectation", row.Name)
 		}

@@ -455,8 +455,9 @@ func TestCampaignReservesRecallLifeOnlyForThePinnedHost(t *testing.T) {
 			delete(table, "ladder_disk_limits")
 			tc.start = append(testDryRunStart(tc.start), "-table", writeShapeTable(t, t.TempDir(), table),
 				"-first-wave-waits", "seed-shared", "-clone", "30m", "-warmup", "30m", "-window", "15m",
-				"-headroom", "1.2", "-headroom-duration", "15m", "-prewarm-duration", "1h", "-prewarm-at", "50m",
+				"-headroom-duration", "15m", "-prewarm-duration", "1h", "-prewarm-at", "50m",
 				"-recall-time", "45m", "-one-recall-check", "-no-controls")
+			tc.start = withHeadroom(t, tc.start, "1.2")
 			if test.host != "" {
 				tc.start = append(tc.start, "-recall-host", test.host)
 			}

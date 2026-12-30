@@ -22,6 +22,7 @@ const (
 
 type copyIndexSet struct {
 	table, step, kept, where string
+	partitions               bool
 	memoryGiB, workers       int
 }
 
@@ -37,16 +38,28 @@ func copyIndexSets(opts copyOptions) (tuples, vectors copyIndexSet) {
 	return tuples, vectors
 }
 
+func copyPartitionIndexSet(opts copyOptions) copyIndexSet {
+	_, set := copyIndexSets(opts)
+	set.table, set.partitions = "meaning_vectors", true
+	set.step, set.kept = copyStepDropIndex+" meaning_vectors", copyScratchSchema+".meaning_vectors_indexes"
+	return set
+}
+
 func (s copyIndexSet) catalogSQL() string {
+	table := "public." + quoteIdent(s.table)
+	tables := "'" + table + "'::regclass"
+	if s.partitions {
+		tables = "select inhrelid from pg_inherits where inhparent = to_regclass('" + table + "')"
+	}
 	return fmt.Sprintf(`select i.relname::text as name,
 			coalesce('alter table %[1]s add constraint ' || quote_ident(k.conname) || ' ' || pg_get_constraintdef(k.oid), pg_get_indexdef(i.oid)) as definition,
 			coalesce('alter table %[1]s drop constraint ' || quote_ident(k.conname), 'drop index public.' || quote_ident(i.relname)) as removal,
-			pg_relation_size(i.oid) as bytes
+			pg_relation_size(i.oid) as bytes, x.indisvalid and x.indisready and x.indislive as valid
 		from pg_index x
 		join pg_class i on i.oid = x.indexrelid
 		join pg_am a on a.oid = i.relam
 		left join pg_constraint k on k.conindid = i.oid and k.conrelid = x.indrelid and k.contype in ('u', 'x')
-		where x.indrelid = '%[1]s'::regclass and %[2]s`, "public."+quoteIdent(s.table), s.where)
+		where x.indrelid in (%[3]s) and %[2]s`, table, s.where, tables)
 }
 
 func (mp *copyMultiplier) dropIndexes(ctx context.Context, set copyIndexSet) error {
@@ -163,9 +176,9 @@ func (mp *copyMultiplier) checkIndexesBuilt(ctx context.Context, tx pgx.Tx, sets
 }
 
 func (s copyIndexSet) checkBuilt(ctx context.Context, tx pgx.Tx) error {
-	rows, err := tx.Query(ctx, `select coalesce(k.name, c.name), coalesce(k.definition, 'no index'), coalesce(c.definition, 'no index')
+	rows, err := tx.Query(ctx, `select coalesce(k.name, c.name), coalesce(k.definition, 'no index'), coalesce(c.definition || case when c.valid then '' else ', not valid' end, 'no index')
 		from `+s.kept+` k full join (`+s.catalogSQL()+`) c on c.name = k.name
-		where k.definition is distinct from c.definition order by 1`)
+		where k.definition is distinct from c.definition or not c.valid order by 1`)
 	if err != nil {
 		return fmt.Errorf("compare the indexes of %s with the dropped ones: %w", s.table, err)
 	}
