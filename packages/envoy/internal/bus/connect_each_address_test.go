@@ -1,6 +1,8 @@
 package bus
 
 import (
+	"bufio"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -10,12 +12,15 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -335,6 +340,44 @@ func relayWhile(t *testing.T, server string, admit func() bool) (address string)
 	return "nats://" + listener.Addr().String()
 }
 
+type dialerFunc func(ctx context.Context, network, address string) (net.Conn, error)
+
+func (dial dialerFunc) DialContext(ctx context.Context, network, address string) (net.Conn, error) {
+	return dial(ctx, network, address)
+}
+
+func TestATryOfTheFirstRoundLastsTheConnectTimeoutAndASlowServerConnectsInTheBackground(t *testing.T) {
+	t.Parallel()
+	const slow = 4 * time.Second
+	synctest.Test(t, func(t *testing.T) {
+		slowly := dialerFunc(func(context.Context, string, string) (net.Conn, error) {
+			time.Sleep(slow)
+			client, server := net.Pipe()
+			go func() {
+				defer server.Close()
+				time.Sleep(slow)
+				_, _ = io.WriteString(server, `INFO {"server_id":"slow","version":"2.15.4","proto":1,"max_payload":1048576}`+"\r\n")
+				said := bufio.NewScanner(server)
+				for said.Scan() {
+					if said.Text() == "PING" {
+						_, _ = io.WriteString(server, "PONG\r\n")
+					}
+				}
+			}()
+			return client, nil
+		})
+		began := time.Now()
+		conn, err := connectTrying(t.Context(), 1, 0, clock.Real(), newCallbackLines(slog.New(slog.DiscardHandler), "slow"), "slow",
+			[]string{"nats://slow:4222"}, func(o *nats.Options) error { o.RetryOnFailedConnect = true; return nil },
+			&socks5Dialer{proxy: slowly, timeout: connectTimeout, lastErr: new(atomic.Pointer[error])}, connectCallbacks{}, nil)
+		require.NoError(t, err)
+		defer conn.Close()
+		require.Equal(t, connectTimeout, time.Since(began), "how long the first round held its caller")
+		time.Sleep(time.Minute)
+		require.True(t, conn.IsConnected(), "the background did not connect to a server that takes %v for its connection and %v for its answer", slow, slow)
+	})
+}
+
 const startConnectionsAfterTheFirst = 6
 
 func connectFirstOfAStart(t *testing.T, tries *StartTries, urls ...string) *Client {
@@ -367,6 +410,8 @@ func TestEachLaterConnectionOfAStartBeginsAtTheServerTheFirstIsOn(t *testing.T) 
 	for range startConnectionsAfterTheFirst {
 		require.True(t, dialAfter(t, tries, first, urls).IsConnected(), "a later connection was not up once its connect returned")
 	}
+	require.True(t, dialAfter(t, tries, first, urls, WithConnectionChanges(func(bool, error) {})).IsConnected(),
+		"a later connection that tells of its changes was not up once its connect returned")
 	startClock.Advance(firstRoundBound)
 	conn := dialAfter(t, tries, first, urls)
 	testwait.Eventually(t, "the connection that the start left to the background to be up", conn.IsConnected)
