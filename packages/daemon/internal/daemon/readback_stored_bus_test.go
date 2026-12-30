@@ -126,6 +126,13 @@ func testTaskReceiverOrder(t *testing.T, secondRead bool) {
 	testwait.Eventually(t, "the first task roster pass to finish", func() bool {
 		return len(r.lines(bootPassLine, nil)) != 0
 	})
+	// Each boot's watch of the Dispatch connection owes a gap read (checkTaskDispatchPosition), and the
+	// admission read of that gap's issue reconcile reads A's workflow outside the issue worker's queue.
+	// It ends with its recovery pass; arm only after it, so the reads of A this test holds and counts
+	// are the receiver's.
+	testwait.Eventually(t, "the issue reconcile of the boot's gap read to finish its admission pass", func() bool {
+		return len(r.lines(loadPassMsg, map[string]any{"fact": "admit.Recover"})) != 0
+	})
 	defer release()
 	armed.Store(true)
 	r.publish(first)
