@@ -94,6 +94,8 @@ type MarkStaleV2ForTest = markStaleV2
 
 var MaskedBoundaryForTest = maskedBoundary
 
+var MeOfForTest = meOf
+
 func NewBoundaryMaskForTest(f BoundaryMaskFieldsForTest) *boundaryMask {
 	return &boundaryMask{boundary: f.Boundary, w: f.W}
 }
@@ -253,3 +255,5 @@ const WorkflowRecordTypesSQLForTest = workflowRecordTypesSQL
 var WorkflowRecordVisibleSQLForTest = workflowRecordVisibleSQL
 
 type WorkflowWaitAcknowledgementForTest = workflowWaitAcknowledgement
+
+var ServerFenceDaemonWritesForTest = (*server).fenceDaemonWrites

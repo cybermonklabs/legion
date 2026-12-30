@@ -500,6 +500,10 @@ func TestTwoBuildsReadAndEditEachOthersDocuments(t *testing.T) {
 	builds.startPrevious(t, env)
 	builds.startCurrent(t, env)
 	sides := builds.documentSides(t)
+	requests := testwait.Context(t)
+	for _, side := range sides {
+		side.process.requests = requests
+	}
 	var directions, projects [2]string
 	var running sync.WaitGroup
 	var afterCorpus [2]func(*testing.T)
@@ -641,11 +645,20 @@ func requireCorpusCrossesBuilds(t *testing.T, builds *twoBuilds, writer, reader 
 		for worker := range workers {
 			t.Run(strconv.Itoa(worker), func(t *testing.T) {
 				t.Parallel()
+				step := "creating its issue"
+				defer func() {
+					if t.Failed() {
+						t.Logf("worker %d ended while %s", worker, step)
+					}
+				}()
 				holder := createExcerptIssue(t, writer.process, project, "Corpus documents")
 				artifacts := "/api/v1/issues/" + holder + "/artifacts"
 				for index := worker; index < len(files); index += workers {
 					file := files[index]
-					markdown, err := os.ReadFile(filepath.Join(writer.corpus, file))
+					step = "reading " + file
+					var markdown []byte
+					var err error
+					testwait.Returns(t, "the read of "+file, func() { markdown, err = os.ReadFile(filepath.Join(writer.corpus, file)) })
 					if err != nil {
 						t.Fatalf("read %s: %v", file, err)
 					}
@@ -657,6 +670,7 @@ func requireCorpusCrossesBuilds(t *testing.T, builds *twoBuilds, writer, reader 
 						continue
 					}
 					name := fmt.Sprintf("corpus-%d.md", index)
+					step = "uploading " + file
 					artifactID, version := uploadText(t, writer.process, artifacts, name, string(markdown), nil)
 					if version != 1 {
 						t.Fatalf("%s: the %s stored the corpus document at version %d, want 1", file, writer.name, version)
@@ -696,9 +710,16 @@ func requireCorpusCrossesBuilds(t *testing.T, builds *twoBuilds, writer, reader 
 		for worker := range workers {
 			group.Run(strconv.Itoa(worker), func(row *testing.T) {
 				row.Parallel()
+				step := "starting"
+				defer func() {
+					if row.Failed() {
+						row.Logf("worker %d ended while %s", worker, step)
+					}
+				}()
 				for index := worker; index < len(created); index += workers {
 					document := created[index]
 					file, artifactID := document.file, document.artifactID
+					step = "reading and editing " + file
 					first := writer.process.documentText(row, artifactID)
 					reader.process.documentText(row, artifactID)
 

@@ -38,6 +38,8 @@ var BoundIssueReadAtCutForTest = boundIssueReadAtCut
 
 var BoundedTransactionForTest = boundedTransaction
 
+type CallerWriterForTest = callerWriter
+
 var CliBindingStepsForTest = cliBindingSteps
 
 var CommandCallOfForTest = commandCallOf
@@ -55,6 +57,8 @@ var ConversationVisibilityForTest = conversationVisibility
 type CreatedProjectForTest = createdProject
 
 type DashboardBuildsForTest = dashboardBuilds
+
+var DecodeDelegatedBodyForTest = decodeDelegatedBody
 
 type DefinitionAnswerReadForTest = definitionAnswerRead
 
@@ -82,6 +86,12 @@ const EventFeedRouteForTest = eventFeedRoute
 var FindEndUnderIssueForTest = findEndUnderIssue
 
 const GapRouteNotChosenForTest = gapRouteNotChosen
+
+var GraphExcerptBlockTextsForTest = graphExcerptBlockTexts
+
+type GraphExcerptTextsForTest = graphExcerptTexts
+
+func GraphExcerptTextsTimedOutForTest(v *graphExcerptTexts) bool { return v.timedOut }
 
 func HandlerRefusalMessageForTest(v *handlerRefusal) string { return v.message }
 
@@ -290,6 +300,8 @@ var ServerRefuseStatusChangeKeyForTest = (*server).refuseStatusChangeKey
 
 var ServerRefusesSessionOtherThanProvedForTest = (*server).refusesSessionOtherThanProved
 
+var ServerResolveIDPrefixesForTest = (*server).resolveIDPrefixes
+
 var ServerResolverOfForTest = (*server).resolverOf
 
 var ServerResumeDefinitionForTest = (*server).resumeDefinition
@@ -369,6 +381,8 @@ type TypedWriterForTest = typedWriter
 var UnreadableTargetStepForTest = unreadableTargetStep
 
 var V2DecoderReadBodyForTest = (*v2Decoder).readBody
+
+var V2DecoderReadJSONBytesForTest = (*v2Decoder).readJSONBytes
 
 var ValidateCLIMetadataForTest = validateCLIMetadata
 

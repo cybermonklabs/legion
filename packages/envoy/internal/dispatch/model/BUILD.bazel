@@ -10,11 +10,13 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/cipheroauth",
+        "//packages/envoy/dispatchwire/events",
         "//packages/envoy/dispatchwire/report",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/blockwire",
         "//packages/envoy/internal/dispatch/text",
         "//packages/envoy/internal/fold",
+        "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",
     ],
 )
@@ -78,6 +80,14 @@ exports_files(
         "//packages/envoy/internal/dispatch/outbox:__pkg__",
         "//packages/envoy/internal/dispatch/refs:__pkg__",
     ],
+)
+
+# Each event type's recorded payloads, which the test of a writer holds the stored payload to
+# (payloadcases).
+filegroup(
+    name = "event_payload_recordings",
+    srcs = glob(["testdata/event_payloads/*.json"]),
+    visibility = ["//packages/envoy/internal/dispatch:__subpackages__"],
 )
 
 # The payload tests a check names, under one name at every head, and their one run in a CI run:
