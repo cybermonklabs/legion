@@ -106,3 +106,27 @@ for (const [where, words, runs] of [
     expect(ran).toEqual(runs ? [`quote ${words}`, `define ${words}`] : []);
   });
 }
+
+test("in an open dialog of the design package, Quote and Define answer to the person's own keys, not their defaults", () => {
+  ran.length = 0;
+  const words = "Words in the dialog";
+  render(
+    <KeymapProvider personKeys={{ "global.define": ["y"], "global.quote": ["x"] }}>
+      <Dialog open>
+        <DialogPopup aria-label="Rename">
+          <Quotable words={words} />
+          <button type="button">Save</button>
+        </DialogPopup>
+      </Dialog>
+    </KeymapProvider>
+  );
+  const save = screen.getByRole("button", { name: "Save" });
+  act(() => save.focus());
+  select(words);
+  press(save, "q", "KeyQ");
+  press(save, "d", "KeyD");
+  expect(ran).toEqual([]);
+  press(save, "x", "KeyX");
+  press(save, "y", "KeyY");
+  expect(ran).toEqual([`quote ${words}`, `define ${words}`]);
+});
