@@ -118,8 +118,9 @@ type AirlockRelease struct {
 	// placeholders the command presents to the service.
 	ProxyPassword string `json:"proxy_password"`
 	// Each name the airlock holds back, by the name the command knows it as.
-	Names           map[string]AirlockName `json:"names"`
-	RequirePodProof bool                   `json:"require_pod_proof,omitempty"`
+	Names map[string]AirlockName `json:"names"`
+	// Present a projected Pod token when opening a connection to the proxy.
+	RequirePodProof bool `json:"require_pod_proof,omitempty"`
 }
 
 // AirlockName is one name the airlock holds back.
