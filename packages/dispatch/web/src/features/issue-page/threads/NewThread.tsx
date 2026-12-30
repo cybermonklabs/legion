@@ -1,11 +1,11 @@
+import { Listbox, ListboxOption, PaletteScope } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useId, useMemo, useState } from "react";
 
 import { issueCollaboratorsQuery } from "../../../api/queries";
 import type { Message, MessageDeliveryMode } from "../../../api/types";
 import { SearchBox } from "../../../components/SearchBox";
-import { pageFocusedRow, pageRowHoverBg } from "../../../theme/classes";
-import { focusVisibleRing, pageInkText, pageMutedText } from "../../../theme/shell-classes";
+import { pageInkText, pageMutedText } from "../../../theme/shell-classes";
 import { plainDelivery } from "../../conversation/delivery";
 import { useCachedAgentText } from "../../refs/AgentName";
 import { useAgentRows } from "../../refs/agent-registry";
@@ -71,44 +71,40 @@ export function NewThread({
           size="compact"
           value={filter}
         />
-        <div
-          aria-labelledby={`${listId}-name`}
-          className="flex max-h-72 min-w-0 flex-col overflow-y-auto"
-          id={listId}
-          role="listbox"
-        >
-          {parties
-            .filter(
-              ({ option }) =>
-                needle === "" ||
-                option.title.toLocaleLowerCase().includes(needle) ||
-                option.detail.toLocaleLowerCase().includes(needle)
-            )
-            .map(({ option }) => (
-              <button
-                aria-selected={option.target === chosen}
-                className={`flex min-w-0 flex-col items-start rounded-[7px] px-2 py-1 text-left ${focusVisibleRing} ${option.target === chosen ? pageFocusedRow : pageRowHoverBg}`}
-                data-thread-party={option.target}
-                key={option.target}
-                onClick={() => setChosen(option.target)}
-                role="option"
-                type="button"
-              >
-                <span
-                  className={`min-w-0 text-sm font-medium [overflow-wrap:anywhere] ${pageInkText}`}
-                  {...authorText}
+        <PaletteScope name="page">
+          <Listbox
+            aria-labelledby={`${listId}-name`}
+            className="flex max-h-72 min-w-0 flex-col overflow-y-auto"
+            id={listId}
+          >
+            {parties
+              .filter(
+                ({ option }) =>
+                  needle === "" ||
+                  option.title.toLocaleLowerCase().includes(needle) ||
+                  option.detail.toLocaleLowerCase().includes(needle)
+              )
+              .map(({ option }) => (
+                <ListboxOption
+                  active={false}
+                  data-thread-party={option.target}
+                  key={option.target}
+                  mark="check"
+                  onClick={() => setChosen(option.target)}
+                  selected={option.target === chosen}
                 >
-                  {option.title}
-                </span>
-                <span
-                  className={`min-w-0 text-xs [overflow-wrap:anywhere] ${pageMutedText}`}
-                  {...authorText}
-                >
-                  <DetailAndSeen detail={option.detail} seen={option.lastSeen} />
-                </span>
-              </button>
-            ))}
-        </div>
+                  <span className="flex min-w-0 flex-col [overflow-wrap:anywhere]">
+                    <span className="font-medium" {...authorText}>
+                      {option.title}
+                    </span>
+                    <span className={`text-xs ${pageMutedText}`} {...authorText}>
+                      <DetailAndSeen detail={option.detail} seen={option.lastSeen} />
+                    </span>
+                  </span>
+                </ListboxOption>
+              ))}
+          </Listbox>
+        </PaletteScope>
       </div>
       <div data-thread-box="new">
         <MessageBox

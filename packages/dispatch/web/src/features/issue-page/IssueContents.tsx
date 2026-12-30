@@ -1,3 +1,4 @@
+import { PaletteScope, Switch } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
 import { type KeyboardEvent, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 
@@ -5,23 +6,13 @@ import { whoAmIQuery } from "../../api/queries";
 import {
   pageFailedText,
   pageGuideBg,
-  pageHairBg,
-  pageHairBorder,
-  pageInkBg,
-  pageInkBorder,
   pageKindTag,
   pageMarkBg,
-  pagePaperBg,
   pagePersonBg,
   pageQuestionBg,
   pageWaitingBg,
 } from "../../theme/classes";
-import {
-  focusVisibleRing,
-  pageInkText,
-  pageMutedText,
-  pageQuietText,
-} from "../../theme/shell-classes";
+import { focusVisibleRing, pageInkText, pageQuietText } from "../../theme/shell-classes";
 import { EVENT_FRESH } from "../refs/reference-target";
 import { isContentsEntry } from "./contents-entries";
 import { drawnLine, firstLineOf } from "./first-line";
@@ -31,7 +22,7 @@ import { isCheck, isStatement, lineWordsRaw, type TreeNode } from "./issue-tree"
 import { NodeGlyph } from "./NodeGlyph";
 import { type LineNames, oneLineCut, referenceStandIns, useOneLineBox } from "./one-line";
 import { useOutlineRequest } from "./outline-request";
-import { authorText, pageChrome } from "./page-structure";
+import { authorText, pageChrome, pressLine } from "./page-structure";
 import {
   CONTENTS_MARK_WORDS,
   CONTROL_LABELS,
@@ -277,27 +268,15 @@ export function ContentsList({
         <h2 className={CAP} {...pageChrome}>
           {CONTROL_LABELS.contents}
         </h2>
-        <button
-          aria-pressed={focusBranch}
-          className={`inline-flex items-center gap-[7px] rounded-full border py-px pr-2.5 pl-1 text-xs leading-5 font-medium whitespace-nowrap ${pagePaperBg} ${
-            focusBranch ? `${pageInkBorder} ${pageInkText}` : `${pageHairBorder} ${pageMutedText}`
-          } ${focusVisibleRing}`}
-          onClick={() => onFocusBranch(current)}
-          type="button"
-          {...pageChrome}
-        >
-          <span
-            aria-hidden="true"
-            className={`relative h-4 w-[26px] shrink-0 rounded-lg ${focusBranch ? pageInkBg : pageHairBg}`}
-          >
-            <span
-              className={`absolute top-0.5 size-3 rounded-full ${pagePaperBg} ${
-                focusBranch ? "left-3" : "left-0.5"
-              }`}
+        <PaletteScope name="page">
+          <span className={pressLine} {...pageChrome}>
+            <Switch
+              checked={focusBranch}
+              label={CONTROL_LABELS.focus_branch}
+              onCheckedChange={() => onFocusBranch(current)}
             />
           </span>
-          {CONTROL_LABELS.focus_branch}
-        </button>
+        </PaletteScope>
       </div>
       <div
         aria-label={CONTROL_LABELS.contents}

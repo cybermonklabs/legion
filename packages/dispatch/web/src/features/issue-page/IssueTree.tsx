@@ -33,6 +33,7 @@ import {
 } from "./identity-block";
 import { pathToTarget } from "./issue-address";
 import type { TreeNode } from "./issue-tree";
+import { LineAct } from "./LineAct";
 import { DETAILS_ATTRIBUTE } from "./margin-slot";
 import { DeletedLine, lineOrKindWord, useNodeLine } from "./node-line";
 import { useFocusBranch, useTakeOutlineRequest } from "./outline-request";
@@ -896,23 +897,23 @@ export function IssueTree({
           ref={crumbLine}
         >
           {breadcrumb.map((above) => (
-            <button
-              className="dispatch-inline-link min-h-0! min-w-0! max-w-full py-1 text-left underline [overflow-wrap:anywhere]"
+            <LineAct
               data-crumb={above.id}
               key={above.id}
+              line="max-w-full xl:any-pointer-coarse:min-w-11"
               onClick={() => {
                 const key = focusedRowIn(body.current)?.dataset.rowKey;
                 const trail = rows.find((row) => rowKeyOf(row) === key)?.trail;
                 if (trail !== undefined) unfoldPath(trail);
                 zoomTo(above.id);
               }}
-              onMouseDown={(event) => event.preventDefault()}
               tabIndex={-1}
-              type="button"
               {...authorText}
             >
-              {above.id === root.id ? above.id : <CrumbName node={above} />}
-            </button>
+              <span className="block py-1 underline">
+                {above.id === root.id ? above.id : <CrumbName node={above} />}
+              </span>
+            </LineAct>
           ))}
           <span {...pageChrome}>/</span>
         </p>

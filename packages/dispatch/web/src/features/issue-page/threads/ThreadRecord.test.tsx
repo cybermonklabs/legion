@@ -307,6 +307,36 @@ describe("the boxes and the send (R9, R11)", () => {
     }
   });
 
+  test("an entry's Reply and Edit are the shared link button in the page's palette, in that order", async () => {
+    const window = stubWindow(1440);
+    answerThreads();
+    const drawn = drawThreads(threadsAt(REMARK.comment.id));
+    try {
+      await waitFor(() => expect(entry(REMARK.comment.id)).toBeDefined());
+      const controls = [
+        ...(entry(REMARK.comment.id)?.querySelectorAll<HTMLElement>(
+          "[data-entry-reply], [data-entry-edit]"
+        ) ?? []),
+      ];
+      expect(
+        controls.map((one) => ({
+          palette: one.getAttribute("data-palette"),
+          shared: one.hasAttribute("data-design-focus"),
+          words: one.textContent,
+        }))
+      ).toEqual(
+        [CONTROL_LABELS.reply, CONTROL_LABELS.edit].map((words) => ({
+          palette: "page",
+          shared: true,
+          words,
+        }))
+      );
+    } finally {
+      drawn.done();
+      window.restore();
+    }
+  });
+
   test("a reply to a non-root comment names that comment in reply_to", async () => {
     const [parent] = REMARK.replies ?? [];
     if (parent === undefined) throw new Error("The captured remark holds no reply.");
