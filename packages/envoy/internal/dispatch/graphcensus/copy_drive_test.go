@@ -47,6 +47,13 @@ func copiedFrameDrives(t *testing.T) []StoreDrive {
 		Drive: func(t *testing.T) {
 			t.Helper()
 			snapshot := time.Now().UTC().Format(time.RFC3339)
+<<<<<<< HEAD
+=======
+			publicProjects := filepath.Join(out, "public-projects.json")
+			if err := os.WriteFile(publicProjects, []byte(`{"read_at":"`+snapshot+`","public_projects":["CORE"]}`), 0o600); err != nil {
+				t.Fatal(err)
+			}
+>>>>>>> 4f6077bbb1 (test(dispatch): give the census's copy a readable list of projects and the search tests ten minutes)
 			process := cmdtest.Start(t, "loadgen copy", exec.Command(binary, "copy",
 				"-dsn-file", dsnFile, "-target", "cloudsql", "-instance", "copy-census",
 				"-instance-prefix", "copy-", "-prod-address", "192.0.2.1",
