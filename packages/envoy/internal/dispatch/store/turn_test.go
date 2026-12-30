@@ -15,6 +15,7 @@ import (
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/multitracer"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -42,7 +43,15 @@ var refusingTurnLimits = TurnLimits{Wait: 10 * time.Second, Requests: 32, Places
 
 func newTurnProcess(t *testing.T, database *Store, name string, limits TurnLimits) *turnProcess {
 	t.Helper()
+	return newTracedTurnProcess(t, database, name, limits, nil)
+}
+
+func newTracedTurnProcess(t *testing.T, database *Store, name string, limits TurnLimits, tracer pgx.QueryTracer) *turnProcess {
+	t.Helper()
 	config := database.Pool.Config()
+	if tracer != nil {
+		config.ConnConfig.Tracer = multitracer.New(config.ConnConfig.Tracer, tracer)
+	}
 	config.MaxConns, config.MinConns, config.MinIdleConns = turnTestPool, 0, 0
 	config.ConnConfig.RuntimeParams["application_name"] = name
 	opened, err := pgxpool.NewWithConfig(context.Background(), config)
@@ -922,6 +931,26 @@ func TestSharedWritersOfAnOwnerWorkBesideEachOther(t *testing.T) {
 	process.awaitCounts("the exclusive writer behind the second", turnCounts{inMemory: 1, working: 1})
 	requireTurnCommit(t, secondTx)
 	requireTurnCommit(t, process.granted(exclusive, "the exclusive writer"))
+	process.requireNobodyLeft()
+}
+
+func TestAWriterInLineHoldsUpASharedLockOnlyWhereItStands(t *testing.T) {
+	t.Parallel()
+	database, issues := openTestStore(t), turnIssues(3)
+	process := newTurnProcess(t, database, "turn-shared-beside", defaultTurnLimits)
+	settings := AdvisoryLock{Key: "hashtext('turn-test-settings'), 0"}
+	start := func(issue Owner) <-chan turnWriteResult {
+		return process.start(turnRequestContext(t), "the writer of "+issue.Key, func(ctx context.Context, tx pgx.Tx) error {
+			return errors.Join(LockAdvisoryShared(ctx, tx, settings), LockOwner(ctx, tx, issue))
+		})
+	}
+	release := holdOutside(t, database, issues[:2]...)
+	writers := []<-chan turnWriteResult{start(issues[0]), start(issues[1])}
+	process.awaitCounts("a writer in line for each busy issue", turnCounts{inLine: 2})
+	requireTurnCommit(t, process.granted(start(issues[2]), "the writer of the free issue"))
+	process.awaitCounts("both writers still in line", turnCounts{inLine: 2})
+	release()
+	commitEach(t, process, writers)
 	process.requireNobodyLeft()
 }
 
