@@ -2673,6 +2673,16 @@ function InboxBody({
   /** The control `selector` names in whichever of the two that is, or null for none: every
    *  `when` below tests this against `null`, so the accessor never answers `undefined`. */
   const inHand = (selector: string) => hand()?.querySelector<HTMLElement>(selector) ?? null;
+  /** The page `o` and Shift+O open for the row in hand. An answered ask's short row draws no link
+   *  to the ask: its owner link opens the issue or document itself, as the Answered by you page's
+   *  did, so its address is the ask's own page, as its column's Open page and its card's Open
+   *  are. Any other row's is its owner link's. */
+  const rowAddress = (): string | undefined => {
+    const owner = inHand("[data-inbox-owner]");
+    const row = handRow();
+    if (owner === null && row?.kind === "answered") return row.answered.entries[0].ref;
+    return owner instanceof HTMLAnchorElement ? owner.href : undefined;
+  };
   /** Where a hand-off puts a focus that went with what held it. `undefined` when all four hold:
    *  the commit draws no column focus stop (`paneScroller` answers null), the focus is lost
    *  (`focusLost`), the layout is `columns`, and the list holds a row (`presented`); the caller
@@ -3288,35 +3298,27 @@ function InboxBody({
       effect: "moves the reader",
       run: () => {
         const owner = inHand("[data-inbox-owner]");
-        const row = handRow();
-        // An answered ask's short row draws no link to the ask: its owner link opens the issue or
-        // document itself, as the Answered by you page's did. `o` opens the ask's own page, as
-        // its column's Open page and its card's Open do.
-        if (owner === null && row?.kind === "answered") {
-          loadWholePage(row.answered.entries[0].ref);
-          return;
-        }
+        const address = rowAddress();
         // Below 1280 px with no row open, a thread row's title opens the row in place on a plain
         // click (`ThreadTitle`'s `onOpen`), and a script's click is one. `o` is the way to the
         // thread's own page, as it is beside the column, so it follows the link itself.
-        if (mode === "list" && handRow()?.kind !== "ask" && owner instanceof HTMLAnchorElement) {
-          loadWholePage(owner.href);
+        const followsLink = mode === "list" && handRow()?.kind !== "ask";
+        if (address !== undefined && (owner === null || followsLink)) {
+          loadWholePage(address);
           return;
         }
         owner?.click();
       },
-      when: () => inHand("[data-inbox-owner]") !== null || handRow()?.kind === "answered",
+      when: () => inHand("[data-inbox-owner]") !== null || rowAddress() !== undefined,
     },
     {
       action: "inbox.open-new-tab",
       effect: "moves the reader",
       run: () => {
-        const owner = inHand("[data-inbox-owner]");
-        if (owner instanceof HTMLAnchorElement) {
-          window.open(owner.href, "_blank", "noopener");
-        }
+        const address = rowAddress();
+        if (address !== undefined) window.open(address, "_blank", "noopener");
       },
-      when: () => inHand("[data-inbox-owner]") instanceof HTMLAnchorElement,
+      when: () => rowAddress() !== undefined,
     },
     {
       action: "inbox.reply",
