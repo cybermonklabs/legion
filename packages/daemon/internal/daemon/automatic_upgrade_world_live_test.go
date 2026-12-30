@@ -35,7 +35,6 @@ type upgradeAction struct {
 	kind     string
 	n        int
 	held     []string
-	gate     func() bool
 	holdTurn bool
 	holdEnd  bool
 }
@@ -186,17 +185,11 @@ func (m *upgradeModel) answerImplementer(w http.ResponseWriter, r *upgradeReques
 
 func (m *upgradeModel) next() (upgradeAction, bool) {
 	m.mu.Lock()
+	defer m.mu.Unlock()
 	if len(m.queue) == 0 {
-		m.mu.Unlock()
 		return upgradeAction{}, false
 	}
 	act := m.queue[0]
-	m.mu.Unlock()
-	if act.gate != nil && !act.gate() {
-		return upgradeAction{}, false
-	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
 	m.queue = m.queue[1:]
 	return act, true
 }

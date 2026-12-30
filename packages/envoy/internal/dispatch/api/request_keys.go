@@ -403,6 +403,32 @@ func (s *server) prepareKeyedRequest(
 	return s.prepareKeyedBody(w, r, mounted, wildcards, route, key, inspect)
 }
 
+func (s *server) issueMessageKeyLogin(w http.ResponseWriter, r *http.Request, limit core.RouteBodyLimit, login string) (string, bool) {
+	var input core.CreateMessageInput
+	if decoded, ok := core.DecodedV2(r); ok && decoded.BodyRead {
+		input, _ = decoded.Body.(core.CreateMessageInput)
+	} else if r.Body != nil && r.Body != http.NoBody && core.JsonContentTypeRefusal(r) == nil {
+		body := r.Body
+		raw, err := core.ReadBounded(r, limit)
+		_ = body.Close()
+		if err != nil {
+			s.WriteHandlerError(w, r, err)
+			return "", false
+		}
+		r.Body = io.NopCloser(bytes.NewReader(raw))
+		if json.Unmarshal(raw, &input) != nil {
+			return login, true
+		}
+	}
+	if !input.NotifyAssignee {
+		return login, true
+	}
+	if !s.authorizeAssigneeMessage(w, r, input.Actor) {
+		return "", false
+	}
+	return "assignee-message:" + core.LegionProjectOf(r.PathValue("key")), true
+}
+
 func (s *server) prepareKeyedBody(
 	w http.ResponseWriter, r *http.Request, mounted *core.ApiRoute, wildcards []string, route core.KeyedRoute, key string, inspect keyedRequestInspector,
 ) (inspected *http.Request, prepared *preparedKeyedRequest, ready bool) {
@@ -427,6 +453,14 @@ func (s *server) prepareKeyedBody(
 			return r, prepared, false
 		}
 		prepared.login = requestKeyLogin(caller, human)
+		_, v1IssueMessage := mounted.Shape.Request.(core.CreateMessageInput)
+		_, v2IssueMessage := mounted.Body.Type.(core.CreateMessageInput)
+		if v1IssueMessage || v2IssueMessage {
+			prepared.login, ok = s.issueMessageKeyLogin(w, r, mounted.BodyLimit, prepared.login)
+			if !ok {
+				return r, prepared, false
+			}
+		}
 		var err error
 		prepared.inFlight, err = s.requestKeyInFlight(r.Context(), prepared.login, key)
 		if err != nil {

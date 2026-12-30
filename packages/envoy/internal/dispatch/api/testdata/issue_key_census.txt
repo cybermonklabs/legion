@@ -642,6 +642,7 @@ core.CreateMessageInput delivery none
 core.CreateMessageInput in_reply_to none
 core.CreateMessageInput in_reply_to_block none
 core.CreateMessageInput inherit_target none
+core.CreateMessageInput notify_assignee none
 core.CreateMessageInput occurrence none
 core.CreateMessageInput quote none
 core.CreateMessageInput target none

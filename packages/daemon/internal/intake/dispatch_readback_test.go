@@ -64,10 +64,12 @@ func TestADispatchEnvelopeAppliesTheEventDispatchStoresUnderItsID(t *testing.T) 
 			d := r.deliver(r.message(pair.subject, envelope, 10, readBackStored))
 
 			asked := pair.asked()
-			want := []feedStep{{read: &asked}, {preparer: preparerOf(t, stored), fact: stored}}
+			want := []feedStep{{read: &asked}}
+			if issue, ok := stored.(DispatchIssue); ok {
+				want = append(want, feedStep{preparer: "PrepareRepository", fact: issue})
+			}
 			if got := r.feed.log(); !reflect.DeepEqual(got, want) {
-				t.Errorf("the handling's reads and preparations = %v, want %v: one read, then the preparer of the stored event's type, handed the stored fact",
-					got, want)
+				t.Errorf("the handling's reads and preparations = %v, want %v", got, want)
 			}
 			applied := stored
 			if issue, ok := stored.(DispatchIssue); ok {
@@ -131,18 +133,6 @@ func TestADispatchEnvelopeAppliesTheEventDispatchStoresUnderItsID(t *testing.T) 
 		r.requireNothingHandled(t)
 		r.requireNotProcessed(t)
 	})
-}
-
-func preparerOf(t *testing.T, fact Fact) string {
-	t.Helper()
-	switch fact.(type) {
-	case DispatchIssue:
-		return "PrepareRepository"
-	case DispatchArtifact:
-		return "PrepareArtifact"
-	}
-	t.Fatalf("%T has no preparer", fact)
-	return ""
 }
 
 func TestADispatchFactWhoseEventIsNotStoredYetAppliesWhenItsRealEnvelopeComes(t *testing.T) {

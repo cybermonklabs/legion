@@ -298,9 +298,6 @@ func (q *taskIssueQueue) reconcile(ctx context.Context, hint intake.IssueHint) e
 	if err := q.applyTriageLabel(ctx, hint); err != nil {
 		return errors.Join(err, foldErr)
 	}
-	if err := q.applyApprovalHandover(ctx, hint); err != nil {
-		return errors.Join(err, foldErr)
-	}
 	return errors.Join(q.apply(ctx, snapshot, hint), foldErr)
 }
 
@@ -726,7 +723,9 @@ func (q *taskIssueQueue) applyTaskChildResult(ctx context.Context, snapshot disp
 			if q.offerClosedChildCheckNotice == nil {
 				return nil
 			}
-			notice := record.Notice{Kind: record.ClosedCheckFailedNotice, Role: claim.RoleArchitect, Reason: defect.Text}
+			reason := fmt.Sprintf("%s If the remedy needs a person's decision, open one Dispatch question on %s for that person.",
+				defect.Text, proof.Parent)
+			notice := record.Notice{Kind: record.ClosedCheckFailedNotice, Role: claim.RoleArchitect, Reason: reason}
 			return q.offerClosedChildCheckNotice(ctx, tx, defect.Issue, record.ClosedChildCheckNotice{Notice: notice, Proof: proof})
 		})
 	})
@@ -2037,6 +2036,7 @@ func (w *workflowRuntime) applyTaskSnapshot(ctx context.Context, snapshot dispat
 		return err
 	}
 	outsideErr = errors.Join(outsideErr, w.tellTaskCheckFailures(ctx, snapshot))
+	outsideErr = errors.Join(outsideErr, w.tellOverduePostMergeChecks(ctx, snapshot))
 	team, err := w.bootStore.TaskTeamRun(ctx, snapshot.Issue)
 	if err != nil {
 		return err

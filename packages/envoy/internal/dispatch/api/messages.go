@@ -71,6 +71,15 @@ func (s *server) postIssueMessage(w http.ResponseWriter, r *http.Request, actor 
 		return
 	}
 	issueKey := r.PathValue("key")
+	if input.NotifyAssignee {
+		if !s.authorizeAssigneeMessage(w, r, input.Actor) {
+			return
+		}
+		if input.InReplyTo != nil || input.Target != nil || input.Delivery != nil {
+			core.WriteError(w, r, apicode.MessageInput, "notify_assignee requires a new message without a target or delivery")
+			return
+		}
+	}
 	if err := s.RefuseMissingIssueOnPool(r.Context(), issueKey); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -91,9 +100,28 @@ func (s *server) postIssueMessage(w http.ResponseWriter, r *http.Request, actor 
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusCreated, core.WithAdvice(issueMessageResponse{
+	answer := core.WithAdvice(issueMessageResponse{
 		ShapedMessage: core.NewShapedMessage(message, core.WantsDisplayTrees(r)), People: people,
-	}, advice))
+		NotifyAssignee: input.NotifyAssignee,
+	}, advice)
+	if input.NotifyAssignee {
+		core.WritePrivateAssigneeReceipt(w, http.StatusCreated, answer)
+		return
+	}
+	core.WriteJSON(w, http.StatusCreated, answer)
+}
+
+func (s *server) authorizeAssigneeMessage(w http.ResponseWriter, r *http.Request, actor *model.Actor) bool {
+	writer, err := s.RequestWriter(r, actor)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return false
+	}
+	if !writer.ProvesProjectDaemon(core.LegionProjectOf(r.PathValue("key"))) {
+		core.WriteError(w, r, apicode.MessageInput, "only the issue project's daemon can notify its assignee")
+		return false
+	}
+	return true
 }
 
 func (s *server) confirmSearchIntakeDestination(ctx context.Context, tx pgx.Tx, message model.Message) error {
@@ -201,6 +229,12 @@ func (s *server) replayIssueMessage(w http.ResponseWriter, r *http.Request, poin
 	message, err := s.RecoveredMessage(r.Context(), who, point)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
+		return
+	}
+	if point.NotifyAssignee {
+		s.WriteRefreshedPrivateAssigneeReceipt(w, r, http.StatusCreated, stored, issueMessageResponse{
+			ShapedMessage: core.NewShapedMessage(message, core.WantsDisplayTrees(r)), NotifyAssignee: true,
+		})
 		return
 	}
 	s.WriteRefreshed(w, r, http.StatusCreated, stored, message)

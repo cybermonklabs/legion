@@ -366,18 +366,18 @@ func (r *lacksRoleRig) wantStartWaits(row int64) {
 	}
 }
 
-func (r *lacksRoleRig) podWaitNotices() []record.ControllerNotice {
+func (r *lacksRoleRig) podWaitNotices() []record.Notice {
 	r.t.Helper()
 	rows, err := r.pool.Query(r.ctx, `select payload from outbox where kind = $1 and issue = $2 and payload->>'kind' = $3 order by id`,
-		string(record.OutboxKindControllerNotice), r.issue, string(record.PodWaitHeldNotice))
+		string(record.OutboxKindNotice), r.issue, string(record.PodWaitHeldNotice))
 	if err != nil {
-		r.t.Fatalf("read the controller's notices of %s: %v", r.issue, err)
+		r.t.Fatalf("read the architect's notices of %s: %v", r.issue, err)
 	}
 	defer rows.Close()
-	var notices []record.ControllerNotice
+	var notices []record.Notice
 	for rows.Next() {
 		var payload []byte
-		var notice record.ControllerNotice
+		var notice record.Notice
 		if err := rows.Scan(&payload); err != nil {
 			r.t.Fatal(err)
 		}

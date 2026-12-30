@@ -29,6 +29,9 @@ It reaches pi-envoy only through the interface `packages/pi-shared/ARCHITECTURE.
 
 - The controller works no checkout, so the daemon sends its default repository's skills with its registration, and the entry serves them beside its row.
 
+- A controller claim does not start a model turn or read Dispatch records.
+  The controller reads those records when it needs them.
+
 - A prompt names a task agent only as `task(agent="<name>")` and a skill only as `skill://<name>`, the forms the daemon's boot gate checks (`skills/AGENTS.md`, "Links and names").
 
 - The vendor base prompt trial is off unless `LEGION_VENDOR_BASE_TRIAL` names a trial file, and its prompt text lives only in the module that file names, which the operator mounts: this public repository holds none of it.

@@ -326,9 +326,11 @@ func TestARootsOwnArchitectThatFailsAtItsAcceptanceIsStartedAgain(t *testing.T) 
 	pool := migratedPool(t)
 	root := acceptingRoot(t, pool)
 	engine := stepEngine(nil)
+	wantFault := record.NoticeFailure{Cause: string(supervise.CauseDied), Detail: "the launch failed"}
 	for n := 1; n <= 4; n++ {
 		applyOwned(t, pool, engine, "root-owner-failed:"+string(rune('0'+n)),
 			intake.ClaimFailed{Issue: root.Key, Role: claim.RoleArchitect, Reason: "the launch failed", Cause: supervise.CauseDied})
+		requireNoControllerWorkerDeath(t, pool, root.Key)
 		starts := roleStartsOf(t, pool, root.Key, claim.RoleArchitect)
 		if len(starts) != 1 || starts[0].Op != "start" || starts[0].Tree != root.Key || starts[0].Generation != root.Generation ||
 			starts[0].Phase != "" || starts[0].Task != "" || starts[0].FreshSession {
@@ -341,10 +343,8 @@ func TestARootsOwnArchitectThatFailsAtItsAcceptanceIsStartedAgain(t *testing.T) 
 		if !strings.Contains(died[0].Reason, "ask whether to park "+root.Key) || strings.Contains(died[0].Reason, "backlog") {
 			t.Fatalf("failure %d told %q, want the ask whether to park %s, and no backlog order", n, died[0].Reason, root.Key)
 		}
-		var controller int
-		if err := pool.QueryRow(context.Background(), `select count(*) from outbox where issue = $1 and kind = 'controller_notice'
-			and payload->>'kind' = 'worker-died'`, root.Key).Scan(&controller); err != nil || controller != 1 {
-			t.Fatalf("failure %d told the controller %d worker-died notices (%v), want one", n, controller, err)
+		if died[0].Role != claim.RoleArchitect || died[0].Phase != phase.Accepting || died[0].Failure == nil || *died[0].Failure != wantFault {
+			t.Fatalf("failure %d told %+v, want the root acceptance architect and fault %+v", n, died[0], wantFault)
 		}
 		execSQL(t, pool, `delete from outbox where issue = $1 and kind in ('supervise', 'notice', 'controller_notice')`, root.Key)
 	}
@@ -355,6 +355,7 @@ func TestARootsOwnArchitectThatFailsAtItsAcceptanceIsStartedAgain(t *testing.T) 
 		applyOwned(t, pool, engine, "root-owner-failed:"+string(rune('0'+n)),
 			intake.ClaimFailed{Issue: root.Key, Role: claim.RoleArchitect, Reason: "the launch failed", Cause: supervise.CauseDied})
 	}
+	requireNoControllerWorkerDeath(t, pool, root.Key)
 	if starts := roleStartsOf(t, pool, root.Key, claim.RoleArchitect); len(starts) != 1 {
 		t.Fatalf("two failures in a row queued the architect starts %+v, want the one the first queued", starts)
 	}
@@ -362,6 +363,11 @@ func TestARootsOwnArchitectThatFailsAtItsAcceptanceIsStartedAgain(t *testing.T) 
 	want := "and a start of it is queued already. Where it fails at each start for a cause that stays, ask whether to park " + root.Key + "."
 	if len(died) != 2 || !strings.Contains(died[1].Reason, want) {
 		t.Fatalf("the failure with its start queued told %+v, want a second worker-died that says %q", died, want)
+	}
+	for _, notice := range died {
+		if notice.Role != claim.RoleArchitect || notice.Phase != phase.Accepting || notice.Failure == nil || *notice.Failure != wantFault {
+			t.Fatalf("queued restart told %+v, want the root acceptance architect and fault %+v", notice, wantFault)
+		}
 	}
 }
 

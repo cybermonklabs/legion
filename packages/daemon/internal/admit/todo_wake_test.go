@@ -82,21 +82,15 @@ func assertTodoWakeDue(t *testing.T, pool *pgxpool.Pool, at time.Time, wantID in
 	})
 }
 
-func finishTodoWake(t *testing.T, pool *pgxpool.Pool, row record.OutboxRow, at time.Time) {
+func seedLegacyTodoWake(t *testing.T, pool *pgxpool.Pool, issue string, createdAt time.Time) {
 	t.Helper()
-	inTx(t, pool, func(tx pgx.Tx) {
-		records := record.NewStore()
-		leased, ok, err := records.ClaimRow(context.Background(), tx, row.ID, at, time.Minute)
-		if err != nil || !ok {
-			t.Fatalf("claim todo wake %d: %t, %v", row.ID, ok, err)
-		}
-		if err := records.FinishLeasedOutbox(context.Background(), tx, leased.ID, leased.LeaseToken); err != nil {
-			t.Fatalf("finish todo wake %d: %v", row.ID, err)
-		}
-	})
+	if _, err := pool.Exec(t.Context(), `insert into outbox (kind, issue, payload, created_at, next_at, attempts, last_error)
+		values ('controller_notice', $1, '{"kind":"todo"}', $2, $3, 0, '')`, issue, createdAt, record.TodoHeldAt); err != nil {
+		t.Fatalf("seed the old todo placeholder for %s: %v", issue, err)
+	}
 }
 
-func TestAnUnlabelledTodoWakeSurvivesAStopUntilTheBootsPayingPass(t *testing.T) {
+func TestBootClearsAnOldTodoPlaceholderAndKeepsAdmissionWorking(t *testing.T) {
 	t.Parallel()
 	const first, second, running = "LEGION-FIRST", "LEGION-SECOND", "LEGION-RUNNING"
 	for _, recovery := range []bool{false, true} {
@@ -133,12 +127,13 @@ func TestAnUnlabelledTodoWakeSurvivesAStopUntilTheBootsPayingPass(t *testing.T) 
 				if owed, paid := owedCounts(stopped); owed != 2 || paid != 0 {
 					t.Fatalf("ordinary events left owed=%d paid=%d, want 2, 0", owed, paid)
 				}
-				held := assertTodoWakeRow(t, pool, first, fixedNow, record.TodoHeldAt)
+				assertNoTodoWake(t, pool)
+				seedLegacyTodoWake(t, pool, first, fixedNow)
+				assertTodoWakeRow(t, pool, first, fixedNow, record.TodoHeldAt)
 				assertTodoWakeDue(t, pool, fixedNow.Add(time.Hour), 0)
 				if tc.paid {
 					settleAdmission(t, pool, stopped)
-					row := assertTodoWakeRow(t, pool, first, fixedNow, fixedNow.Add(todoWakeDelay))
-					finishTodoWake(t, pool, row, fixedNow.Add(todoWakeDelay))
+					assertNoTodoWake(t, pool)
 				}
 
 				booted := quiet(t, 1)
@@ -160,25 +155,14 @@ func TestAnUnlabelledTodoWakeSurvivesAStopUntilTheBootsPayingPass(t *testing.T) 
 					reconcile(t, pool, booted, nil)
 				}
 				settleAdmission(t, pool, booted)
-				if !tc.full && tc.controller && !tc.paid {
-					row := assertTodoWakeRow(t, pool, first, fixedNow, fixedNow.Add(todoWakeDelay))
-					if row.ID != held.ID {
-						t.Fatalf("paying pass replaced row %d with %d, want the original intent released", held.ID, row.ID)
-					}
-					assertControllerNotices(t, pool, []effect{{kind: record.OutboxKindControllerNotice, issue: first,
-						payload: record.ControllerNotice{Kind: record.TodoNotice}}})
-					assertTodoWakeDue(t, pool, fixedNow.Add(todoWakeDelay-time.Microsecond), 0)
-					assertTodoWakeDue(t, pool, fixedNow.Add(todoWakeDelay), row.ID)
-				} else {
-					assertNoTodoWake(t, pool)
-					assertControllerNotices(t, pool, nil)
-				}
+				assertNoTodoWake(t, pool)
+				assertControllerNotices(t, pool, nil)
 				if tc.full {
 					apply(t, pool, booted, "done", intake.DispatchIssue{Key: running, ResolvedRepo: "acme/widgets", Seq: 2,
 						Type: "issue.updated", Status: "in_progress", Title: running, Rank: "A", HandedOver: handed},
 						engineStub{store: record.NewStore(), done: running})
-					assertControllerNotices(t, pool, []effect{{kind: record.OutboxKindControllerNotice, issue: running,
-						payload: record.ControllerNotice{Kind: record.SlotFreeNotice}}})
+					assertSlots(t, pool, nil)
+					assertControllerNotices(t, pool, nil)
 					assertNoTodoWake(t, pool)
 				}
 			})
@@ -186,7 +170,7 @@ func TestAnUnlabelledTodoWakeSurvivesAStopUntilTheBootsPayingPass(t *testing.T) 
 	}
 }
 
-func TestATodoWakeIntentAndItsPaymentRollBackWithTheirFacts(t *testing.T) {
+func TestDiscardingALegacyTodoPlaceholderRollsBackWithItsPass(t *testing.T) {
 	t.Parallel()
 	for _, full := range []bool{false, true} {
 		t.Run(fmt.Sprintf("full=%t", full), func(t *testing.T) {
@@ -207,6 +191,8 @@ func TestATodoWakeIntentAndItsPaymentRollBackWithTheirFacts(t *testing.T) {
 				t.Fatalf("aborted event left owed=%d paid=%d, want 0, 0", owed, paid)
 			}
 			applyUnsettled(t, pool, "dispatch", "todo", unlabelledTodo("LEGION-1"), engineStub{}, admission)
+			assertNoTodoWake(t, pool)
+			seedLegacyTodoWake(t, pool, "LEGION-1", fixedNow)
 			held := assertTodoWakeRow(t, pool, "LEGION-1", fixedNow, record.TodoHeldAt)
 			if _, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "owed-pass", "pay", intake.OwedPass{},
 				admission, abortTodoFact{abort}); !errors.Is(err, abort) {
@@ -220,11 +206,7 @@ func TestATodoWakeIntentAndItsPaymentRollBackWithTheirFacts(t *testing.T) {
 				t.Fatalf("aborted payment left owed=%d paid=%d, want 1, 0", owed, paid)
 			}
 			settleAdmission(t, pool, admission)
-			if full {
-				assertNoTodoWake(t, pool)
-			} else {
-				assertTodoWakeRow(t, pool, "LEGION-1", fixedNow, fixedNow.Add(todoWakeDelay))
-			}
+			assertNoTodoWake(t, pool)
 		})
 	}
 }
@@ -235,7 +217,7 @@ func (h abortTodoFact) Apply(context.Context, pgx.Tx, intake.Fact) (intake.Resul
 	return intake.Result{}, h.err
 }
 
-func TestTheLateHookOfAPassWhoseOutcomeWasUnknownLeavesANewerTodoWakeOwed(t *testing.T) {
+func TestALatePassHookLeavesANewerLegacyTodoPlaceholderForItsOwnPass(t *testing.T) {
 	t.Parallel()
 	for _, payBeforeHook := range []bool{false, true} {
 		t.Run(fmt.Sprintf("newer payment before late hook=%t", payBeforeHook), func(t *testing.T) {
@@ -244,6 +226,7 @@ func TestTheLateHookOfAPassWhoseOutcomeWasUnknownLeavesANewerTodoWakeOwed(t *tes
 			r.admission.cap = 2
 			registerController(t, r.direct)
 			applyUnsettled(t, r.direct, "dispatch", "first-todo", unlabelledTodo("LEGION-FIRST"), engineStub{}, r.admission)
+			seedLegacyTodoWake(t, r.direct, "LEGION-FIRST", fixedNow)
 			r.clock.Set(second(1))
 			fired := r.fault.Cut(outcomeFactMatch, testdb.CutAfterCommitRefusing)
 			payment := applying(r.faulted, "owed-pass", "first-payment", intake.OwedPass{}, r.admission)
@@ -251,15 +234,15 @@ func TestTheLateHookOfAPassWhoseOutcomeWasUnknownLeavesANewerTodoWakeOwed(t *tes
 			if err := testwait.Receive(t, "the payment whose outcome is unknown", payment); !errors.Is(err, pg.ErrCommitOutcomeUnknown) {
 				t.Fatalf("payment returned %v, want unknown commit outcome", err)
 			}
-			first := assertTodoWakeRow(t, r.direct, "LEGION-FIRST", fixedNow, fixedNow.Add(todoWakeDelay))
-			finishTodoWake(t, r.direct, first, fixedNow.Add(todoWakeDelay))
+			assertNoTodoWake(t, r.direct)
 			r.clock.Set(second(35))
 			applyUnsettled(t, r.shared, "dispatch", "newer-todo", unlabelledTodo("LEGION-NEWER"), engineStub{}, r.admission)
-			newer := assertTodoWakeRow(t, r.direct, "LEGION-NEWER", second(35), record.TodoHeldAt)
+			seedLegacyTodoWake(t, r.direct, "LEGION-NEWER", second(35))
+			assertTodoWakeRow(t, r.direct, "LEGION-NEWER", second(35), record.TodoHeldAt)
 			if payBeforeHook {
 				r.clock.Set(second(36))
 				applyOwedPass(t, r.shared, r.admission, second(1))
-				assertTodoWakeRow(t, r.direct, "LEGION-NEWER", second(35), second(35).Add(todoWakeDelay))
+				assertNoTodoWake(t, r.direct)
 			}
 			r.fault.Refuse(false)
 			wantPasses := 1
@@ -273,21 +256,19 @@ func TestTheLateHookOfAPassWhoseOutcomeWasUnknownLeavesANewerTodoWakeOwed(t *tes
 				r.clock.Set(second(37))
 				settleAdmission(t, r.direct, r.admission)
 			}
-			if row := assertTodoWakeRow(t, r.direct, "LEGION-NEWER", second(35), second(35).Add(todoWakeDelay)); row.ID != newer.ID {
-				t.Fatalf("late hooks replaced newer wake %d with %d", newer.ID, row.ID)
-			}
-			assertTodoWakeDue(t, r.direct, second(35).Add(todoWakeDelay), newer.ID)
+			assertNoTodoWake(t, r.direct)
 		})
 	}
 }
 
-func TestAFactWithoutAPayingPassLeavesTheTodoWakeHeld(t *testing.T) {
+func TestAFactWithoutAPayingPassLeavesTheLegacyTodoPlaceholderHeld(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	admission, reads := passCounted(t, 1)
 	reconcile(t, pool, admission, nil)
 	registerController(t, pool)
 	applyUnsettled(t, pool, "dispatch", "todo", unlabelledTodo("LEGION-1"), engineStub{}, admission)
+	seedLegacyTodoWake(t, pool, "LEGION-1", fixedNow)
 	held := assertTodoWakeRow(t, pool, "LEGION-1", fixedNow, record.TodoHeldAt)
 	for _, tc := range []struct {
 		name      string
@@ -309,15 +290,16 @@ func TestAFactWithoutAPayingPassLeavesTheTodoWakeHeld(t *testing.T) {
 		assertTodoWakeDue(t, pool, fixedNow.Add(time.Hour), 0)
 	}
 	settleAdmission(t, pool, admission)
-	assertTodoWakeRow(t, pool, "LEGION-1", fixedNow, fixedNow.Add(todoWakeDelay))
+	assertNoTodoWake(t, pool)
 }
 
-func TestAPublishableTodoWakeCoversAHeldIntent(t *testing.T) {
+func TestAdmissionDiscardsAnOldTodoPlaceholderAndLeavesTheDueRowForTheOutbox(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	admission := quiet(t, 1)
 	registerController(t, pool)
 	applyUnsettled(t, pool, "dispatch", "todo", unlabelledTodo("LEGION-HELD"), engineStub{}, admission)
+	seedLegacyTodoWake(t, pool, "LEGION-HELD", fixedNow)
 	publishable, err := record.NewOutboxRow("LEGION-PUBLISHABLE", record.ControllerNotice{Kind: record.TodoNotice}, fixedNow.Add(20*time.Second))
 	if err != nil {
 		t.Fatal(err)
@@ -332,12 +314,13 @@ func TestAPublishableTodoWakeCoversAHeldIntent(t *testing.T) {
 	assertTodoWakeRow(t, pool, publishable.Issue, publishable.CreatedAt, publishable.NextAt)
 }
 
-func TestTwoLateTodoPaymentHooksCannotConsumeANewerIntent(t *testing.T) {
+func TestTwoLateTodoPaymentHooksCannotRemoveANewerLegacyPlaceholder(t *testing.T) {
 	t.Parallel()
 	r := newOutcomeRig(t)
 	r.admission.cap = 2
 	registerController(t, r.direct)
 	applyUnsettled(t, r.direct, "dispatch", "first-todo", unlabelledTodo("LEGION-FIRST"), engineStub{}, r.admission)
+	seedLegacyTodoWake(t, r.direct, "LEGION-FIRST", fixedNow)
 	r.clock.Set(second(1))
 	fired := r.fault.Cut(outcomeFactMatch, testdb.CutAfterCommitRefusing)
 	firstPayment := applying(r.faulted, "owed-pass", "first-payment", intake.OwedPass{}, r.admission)
@@ -345,11 +328,11 @@ func TestTwoLateTodoPaymentHooksCannotConsumeANewerIntent(t *testing.T) {
 	if err := testwait.Receive(t, "the first unknown payment", firstPayment); !errors.Is(err, pg.ErrCommitOutcomeUnknown) {
 		t.Fatalf("first payment returned %v, want unknown commit outcome", err)
 	}
-	first := assertTodoWakeRow(t, r.direct, "LEGION-FIRST", fixedNow, fixedNow.Add(todoWakeDelay))
-	finishTodoWake(t, r.direct, first, fixedNow.Add(todoWakeDelay))
+	assertNoTodoWake(t, r.direct)
 
 	r.clock.Set(second(35))
 	applyUnsettled(t, r.shared, "dispatch", "second-todo", unlabelledTodo("LEGION-SECOND"), engineStub{}, r.admission)
+	seedLegacyTodoWake(t, r.direct, "LEGION-SECOND", second(35))
 	proxied, laterFault := testdb.CommitFaults(t, r.direct.Config().ConnString())
 	laterPool := testpg.ForProject(openOutcomePool(t, proxied))
 	r.clock.Set(second(36))
@@ -359,12 +342,12 @@ func TestTwoLateTodoPaymentHooksCannotConsumeANewerIntent(t *testing.T) {
 	if err := testwait.Receive(t, "the second unknown payment", secondPayment); !errors.Is(err, pg.ErrCommitOutcomeUnknown) {
 		t.Fatalf("second payment returned %v, want unknown commit outcome", err)
 	}
-	secondWake := assertTodoWakeRow(t, r.direct, "LEGION-SECOND", second(35), second(35).Add(todoWakeDelay))
-	finishTodoWake(t, r.direct, secondWake, second(35).Add(todoWakeDelay))
+	assertNoTodoWake(t, r.direct)
 
 	r.clock.Set(second(70))
 	applyUnsettled(t, r.shared, "dispatch", "newest-todo", unlabelledTodo("LEGION-NEWEST"), engineStub{}, r.admission)
-	newest := assertTodoWakeRow(t, r.direct, "LEGION-NEWEST", second(70), record.TodoHeldAt)
+	seedLegacyTodoWake(t, r.direct, "LEGION-NEWEST", second(70))
+	assertTodoWakeRow(t, r.direct, "LEGION-NEWEST", second(70), record.TodoHeldAt)
 	laterFault.Refuse(false)
 	r.waitPasses(t, "the second payment's hook before the first", 1)
 	r.waitLines(t, "the second payment's log hook", 1)
@@ -376,8 +359,5 @@ func TestTwoLateTodoPaymentHooksCannotConsumeANewerIntent(t *testing.T) {
 	assertTodoWakeRow(t, r.direct, "LEGION-NEWEST", second(70), record.TodoHeldAt)
 	r.clock.Set(second(71))
 	settleAdmission(t, r.direct, r.admission)
-	if row := assertTodoWakeRow(t, r.direct, "LEGION-NEWEST", second(70), second(70).Add(todoWakeDelay)); row.ID != newest.ID {
-		t.Fatalf("late hooks replaced newest wake %d with %d", newest.ID, row.ID)
-	}
-	assertTodoWakeDue(t, r.direct, second(70).Add(todoWakeDelay), newest.ID)
+	assertNoTodoWake(t, r.direct)
 }

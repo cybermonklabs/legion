@@ -501,11 +501,15 @@ func (r *outbox) finish(ctx context.Context, row record.OutboxRow, follow ...rec
 			}
 			return err
 		}
-		if err := r.records.FinishOutbox(ctx, tx, row.ID, row.LeaseToken); err != nil {
+		finish := r.records.FinishOutbox
+		if len(follow) != 0 {
+			finish = r.records.FinishLeasedOutbox
+		}
+		if err := finish(ctx, tx, row.ID, row.LeaseToken); err != nil {
 			return err
 		}
 		for _, next := range follow {
-			if err := r.records.Enqueue(ctx, tx, next); err != nil {
+			if _, err := enqueueOutboxRow(ctx, tx, r.records, next); err != nil {
 				return err
 			}
 		}
@@ -572,6 +576,26 @@ func (r *outbox) finishRefused(ctx context.Context, row record.OutboxRow, cause 
 		}
 		follow, told, dropsFence = rule.refused(r, row, value, cause)
 	case record.MessagePost:
+		if value.AssigneeDelivery != nil && value.AssigneeDelivery.DefectID > 0 {
+			follow = func(ctx context.Context, tx pgx.Tx) error {
+				return r.records.RecordCheckRepairUndelivered(ctx, tx, row.Issue, value.AssigneeDelivery.DefectID, "Dispatch repair question: "+kept)
+			}
+			told = func() {
+				r.logger().Error("outbox closed-root check repair message finished undelivered", "row", row.ID, "issue", row.Issue,
+					"check_failure", refusedPreview(value.Body), "error", kept)
+			}
+			break
+		}
+		if value.AssigneeDelivery != nil {
+			follow = func(ctx context.Context, tx pgx.Tx) error {
+				_, err := r.records.MarkProcessed(ctx, tx, "merge-read-upgrade-undelivered", row.Issue)
+				return err
+			}
+			told = func() {
+				r.logger().Error("outbox new-work upgrade question delivery was not confirmed", "row", row.ID, "subject", row.Issue, "error", kept)
+			}
+			break
+		}
 		if value.NoticeFallback {
 			told = func() {
 				r.logger().Error("outbox issue notice fallback refused by Dispatch", "row", row.ID, "issue", row.Issue, "error", kept)
@@ -585,6 +609,15 @@ func (r *outbox) finishRefused(ctx context.Context, row record.OutboxRow, cause 
 		follow = func(ctx context.Context, tx pgx.Tx) error { return r.records.Enqueue(ctx, tx, notice) }
 		told = func() {
 			r.logger().Error("outbox Dispatch comment refused and dropped; its architect is told", "row", row.ID, "issue", row.Issue, "error", kept)
+		}
+	case record.MergeUncertain:
+		follow = func(ctx context.Context, tx pgx.Tx) error {
+			_, err := r.records.MarkProcessed(ctx, tx, "merge-uncertain-undelivered", fmt.Sprintf("%s:%d", row.Issue, value.ReopenSeq))
+			return err
+		}
+		told = func() {
+			r.logger().Error("outbox uncertain merge question delivery was not confirmed", "row", row.ID, "issue", row.Issue,
+				"reopen_seq", value.ReopenSeq, "error", kept)
 		}
 	case record.ClaimRelease:
 		refusal, _ := dispatch.PermanentRefusal(cause)
@@ -835,7 +868,12 @@ func permanentRefusal(row record.OutboxRow, err error) bool {
 		return true
 	}
 	switch row.Kind {
-	case record.OutboxKindDispatchStatus, record.OutboxKindDispatchMessage, record.OutboxKindClaimRelease, record.OutboxKindCoreOutage:
+	case record.OutboxKindDispatchMessage:
+		_, permanent := dispatch.PermanentRefusal(err)
+		return permanent || errors.Is(err, errAssigneeReceiptExpired)
+	case record.OutboxKindMergeUncertain:
+		return errors.Is(err, errAssigneeReceiptExpired)
+	case record.OutboxKindDispatchStatus, record.OutboxKindClaimRelease, record.OutboxKindCoreOutage:
 		_, permanent := dispatch.PermanentRefusal(err)
 		return permanent
 	case record.OutboxKindDesignGatesPublish:
@@ -877,7 +915,7 @@ func messageRefused(kind record.OutboxKind, err error) bool {
 }
 
 func (r *outbox) execute(ctx context.Context, row record.OutboxRow) error {
-	if row.FirstPublish != nil {
+	if row.Kind != record.OutboxKindControllerNotice && row.FirstPublish != nil {
 		if err := validateFirstPublish(row.ID, *row.FirstPublish); err != nil {
 			return err
 		}
@@ -908,6 +946,9 @@ func (r *outbox) coreOutage(ctx context.Context, outage record.CoreOutage) error
 }
 
 func (r *outbox) run(ctx context.Context, row record.OutboxRow) error {
+	if row.Kind == record.OutboxKindControllerNotice {
+		return r.controllerNotice(ctx, row)
+	}
 	payload, err := record.DecodeOutboxPayload(row)
 	if err != nil {
 		return fmt.Errorf("decode outbox row %d: %w", row.ID, err)
@@ -917,6 +958,8 @@ func (r *outbox) run(ctx context.Context, row record.OutboxRow) error {
 		return r.status(ctx, row, value)
 	case record.MessagePost:
 		return r.message(ctx, row, value)
+	case record.MergeUncertain:
+		return r.deliverMergeUncertain(ctx, row, value)
 	case record.ClaimRelease:
 		return r.releaseClaim(ctx, row, value)
 	case record.ClosedChildCheckNotice:
@@ -926,8 +969,6 @@ func (r *outbox) run(ctx context.Context, row record.OutboxRow) error {
 			return err
 		}
 		return r.notice(ctx, row, value)
-	case record.ControllerNotice:
-		return r.controllerNotice(ctx, row, value)
 	case record.CoreOutage:
 		return r.coreOutage(ctx, value)
 	case record.CorePoint:
@@ -1148,6 +1189,9 @@ func gatewayClassRow(project string, target runtime.GatewayClassTarget, at time.
 }
 
 func (r *outbox) status(ctx context.Context, row record.OutboxRow, payload record.StatusWrite) error {
+	if payload.Kind == record.PersonHandoverStatusRow && dispatch.Parked(payload.ObservedStatus) {
+		return nil
+	}
 	if r.dispatch == nil {
 		return errors.New("dispatch status executor has no Dispatch client")
 	}
@@ -1934,9 +1978,17 @@ func (r *outbox) settling(ctx context.Context, write func(ctx context.Context, t
 	})
 }
 
+const assigneeReceiptWindow = 24 * time.Hour
+
+var errAssigneeReceiptExpired = errors.New("delivery could not be confirmed before the 24-hour Dispatch receipt expired")
+
 func (r *outbox) message(ctx context.Context, row record.OutboxRow, payload record.MessagePost) error {
 	if r.dispatch == nil {
 		return errors.New("dispatch message executor has no Dispatch client")
+	}
+	key := messageKey(r.dispatchProject, row.ID)
+	if payload.AssigneeDelivery != nil {
+		return r.assigneeMessage(ctx, row, payload, key)
 	}
 	marker := record.MessageMarker(row.ID)
 	posts, err := r.dispatch.NoticeBodiesSince(ctx, row.Issue, row.CreatedAt.Add(-messageReadSkew))
@@ -1964,7 +2016,6 @@ func (r *outbox) message(ctx context.Context, row record.OutboxRow, payload reco
 			}
 		}
 	}
-	key := messageKey(r.dispatchProject, row.ID)
 	err = r.dispatch.PostNoticeComment(ctx, row.Issue, payload.RawPost(row.ID), key, artifactRefusal)
 	var noticeRefusal *dispatch.Error
 	if dispatch.NoRoute(err) || (errors.As(err, &noticeRefusal) && noticeRefusal.Code == "NOTICE_ARTIFACT_REFUSAL_INVALID") {
@@ -1980,6 +2031,49 @@ func (r *outbox) message(ctx context.Context, row record.OutboxRow, payload reco
 		}
 	}
 	return fmt.Errorf("post Dispatch comment for %s: %w", row.Issue, err)
+}
+
+func (r *outbox) assigneeMessage(ctx context.Context, row record.OutboxRow, payload record.MessagePost, key string) error {
+	first := payload.AssigneeDelivery.FirstAttemptAt
+	if first == nil {
+		var at time.Time
+		if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+			var err error
+			at, err = r.records.KeepAssigneeMessageFirstAttempt(ctx, tx, row.ID, row.LeaseToken, r.now().UTC())
+			return err
+		}); err != nil {
+			return err
+		}
+		first = &at
+	}
+	remaining := first.Add(assigneeReceiptWindow).Sub(r.now())
+	if remaining <= 0 {
+		if payload.AssigneeDelivery.ProjectQuestion && row.LastError != "" {
+			return fmt.Errorf("%w: %s", errAssigneeReceiptExpired, row.LastError)
+		}
+		return errAssigneeReceiptExpired
+	}
+	ctx, cancel := context.WithTimeout(ctx, remaining)
+	defer cancel()
+	if payload.AssigneeDelivery.ProjectQuestion {
+		client, ok := r.dispatch.(dispatch.ProjectUpgradeQuestionWriter)
+		if !ok {
+			return fmt.Errorf("the Dispatch client cannot notify the default assignee of %s", row.Issue)
+		}
+		key := "legion-merge-read-upgrade-20261228153512-" + strings.ToLower(row.Issue)
+		if err := client.PostProjectUpgradeQuestion(ctx, row.Issue, payload.Body, key); err != nil {
+			return fmt.Errorf("post the new-work upgrade question for project %s: %w", row.Issue, err)
+		}
+		return nil
+	}
+	client, ok := r.dispatch.(dispatch.IssueAssigneeMessenger)
+	if !ok {
+		return fmt.Errorf("the Dispatch client cannot notify the assignee of %s", row.Issue)
+	}
+	if err := client.PostIssueMessageForAssignee(ctx, row.Issue, payload.Posted(row.ID), key); err != nil {
+		return fmt.Errorf("post the assignee message for %s: %w", row.Issue, err)
+	}
+	return nil
 }
 
 func messageKey(project string, row int64) string {
@@ -2456,9 +2550,6 @@ func (r *outbox) updateAsk(ctx context.Context, row record.OutboxRow, payload re
 	}
 	topic := notify.RoleTopicPrefix + string(token)
 	fields := []any{"row", row.ID, "issue", row.Issue, "round", payload.Round, "pod", payload.Pod, "claim", string(token), "role", payload.Role, "topic", topic}
-	if hook := r.release.runningHook(); hook != nil && payload.Round == projectReleaseRound(hook.id) {
-		return r.publishReleaseAsk(ctx, row, payload, *hook, token, topic, fields)
-	}
 	machine, found := r.supervisor.Machine(token)
 	view, err := r.heldClaim(ctx, nil, token)
 	if err != nil {
@@ -2494,33 +2585,6 @@ func (r *outbox) updateAsk(ctx context.Context, row record.OutboxRow, payload re
 		r.log.Info("outbox update ask finished without a publish: the claim's session has ended", fields...)
 	case supervise.UpdateAskAnswered:
 		r.log.Info("outbox update ask finished without a publish: the role has answered its round", fields...)
-	}
-	return nil
-}
-
-func (r *outbox) publishReleaseAsk(ctx context.Context, row record.OutboxRow, payload record.UpdateAsk, asks releaseAskHook, token claim.Token, topic string, fields []any) error {
-	r.log.Info("outbox update ask of the running project release; it is published without the claim's round", fields...)
-	now := r.now
-	if asks.clockNow != nil {
-		now = asks.clockNow
-	}
-	waits := now().Before(asks.bound)
-	noHolder := "outbox update ask of the running project release finished undelivered: no live session held the role by the release's bound"
-	if waits {
-		noHolder = "outbox update ask of the running project release waits: no live session holds the role yet"
-	}
-	answer, err := r.publishToRole(ctx, row, topic, payload.Role, payload.Message(row.Issue), noHolder, fields...)
-	switch {
-	case err != nil:
-		return fmt.Errorf("publish the ask of round %s for %s to its %s: %w", payload.Round, row.Issue, payload.Role, err)
-	case answer == roleUnread:
-		return nil
-	case answer == roleReached:
-		asks.reached(token)
-		r.log.Info("outbox update ask published to the role topic", fields...)
-	case waits:
-		return wait.Errorf("the ask of round %s for %s waits for a session to hold its %s's topic, until the release's bound %s",
-			payload.Round, row.Issue, payload.Role, asks.bound.UTC().Format(time.RFC3339))
 	}
 	return nil
 }
@@ -2572,74 +2636,55 @@ func (r *outbox) publishToRole(ctx context.Context, row record.OutboxRow, topic 
 	return roleReached, nil
 }
 
-func (r *outbox) controllerNotice(ctx context.Context, row record.OutboxRow, payload record.ControllerNotice) error {
-	class, _ := record.ControllerNoticeClass(payload.Kind)
-	if class == record.ClassAlert {
-		key := "outbox/" + strconv.FormatInt(row.ID, 10) + "/" + strconv.FormatInt(row.CreatedAt.UnixMicro(), 10)
-		alert := alertline.Alert{Project: r.dispatchProject, Kind: string(payload.Kind), Issue: row.Issue,
-			Role: string(payload.Role), Key: key, Text: alertText(record.Notice(payload))}
-		if err := r.alerts.Deliver(ctx, alert); err != nil {
-			return fmt.Errorf("deliver the %s alert for %s: %w", payload.Kind, row.Issue, err)
+func (r *outbox) controllerNotice(ctx context.Context, row record.OutboxRow) error {
+	var queued struct {
+		Kind record.NoticeKind `json:"kind"`
+	}
+	if err := json.Unmarshal(row.Payload, &queued); err != nil {
+		return fmt.Errorf("decode controller notice row %d: %w", row.ID, err)
+	}
+	if queued.Kind == "" {
+		return fmt.Errorf("controller notice row %d has no kind", row.ID)
+	}
+	switch queued.Kind {
+	case record.CoreObligationControllerNotice, record.ProductionCheckHeldNotice, record.PodWaitHeldNotice, record.UpdateStalledNotice:
+		decoded, err := record.DecodeOutboxPayload(row)
+		if err != nil {
+			return err
 		}
+		notice := record.Notice(decoded.(record.ControllerNotice))
+		next, err := record.NewOutboxRow(row.Issue, notice, r.now())
+		if err != nil {
+			return err
+		}
+		// The architect needs a new publish identity. An older daemon may have
+		// already reserved this row's original controller envelope.
+		return &finishedWith{follow: []record.OutboxRow{next}}
+	}
+	class, _ := record.ControllerNoticeClass(queued.Kind)
+	if class != record.ClassAlert {
 		return nil
 	}
-	if r.notices == nil {
-		return errors.New("controller notice executor has no Envoy publisher")
-	}
-	if _, asks := record.ChangesRequest(payload); asks {
-		read := pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}
-		err := store.TransactWith(ctx, r.pool, read, func(ctx context.Context, tx pgx.Tx) error {
-			return r.stillOwed(ctx, tx, row, payload)
-		})
-		args := []any{"row", row.ID, "issue", row.Issue, "root", payload.Root, "ref", payload.Ref,
-			"version", payload.Version}
-		var superseded changesSuperseded
-		switch {
-		case errors.Is(err, errNoticeRowGone):
-			r.log.Info("outbox relayed changes request finished without publishing: "+
-				"its row was deleted under its lease", args...)
-			return nil
-		case errors.As(err, &superseded):
-			r.log.Info("outbox relayed changes request finished without publishing: "+
-				"the person's approval followed it", append(args, "approved", superseded.approved)...)
-			return nil
-		case err != nil:
-			return fmt.Errorf("read whether the changes request relayed for %s is still the "+
-				"person's word: %w", row.Issue, err)
-		}
-	}
-	role := claim.ControllerToken(r.project)
-	if err := r.controllerHolds(ctx, row, role); err != nil {
-		return err
-	}
-	topic := notify.RoleTopicPrefix + string(role)
-	key, err := r.sendKey(ctx, row)
+	decoded, err := record.DecodeOutboxPayload(row)
 	if err != nil {
 		return err
 	}
-	marked := markedNotice{Notice: record.Notice(payload), Origin: noticeOrigin, Class: class, Key: key}
-	var taken notify.Published
-	if err = r.heldBack(ctx, topic, key); err == nil {
-		var first record.FirstPublish
-		var sent any
-		first, sent, err = r.firstPublish(ctx, row, record.FirstPublish{Message: noticeSummary(payload.Kind, row.Issue), DedupeKey: key}, marked, nil)
-		if err == nil {
-			if err := store.RetainControllerNotice(ctx, r.pool, r.dispatchProject, row.ID, row.Issue, []byte(first.Payload), r.now()); err != nil {
-				return fmt.Errorf("record the controller notice for %s before its publish: %w", row.Issue, err)
-			}
-			taken, err = r.sendPublication(ctx, row, topic, first, sent, false, []claim.Role{claim.RoleController})
-		}
-	}
-	if outcome, over := unreadEnd(taken, err); over {
-		r.log.Info("outbox controller notice finished with no session told",
-			"row", row.ID, "issue", row.Issue, "role", role, "outcome", outcome)
+	payload := decoded.(record.ControllerNotice)
+	switch payload.Kind {
+	case record.ClaimWriteRefusedNotice, "session-store-fault":
+		r.logger().Warn("outbox recorded a store fault", "row", row.ID, "project", r.dispatchProject,
+			"issue", row.Issue, "kind", payload.Kind, "role", payload.Role, "phase", payload.Phase, "reason", payload.Reason)
+		return nil
+	case record.StallStoppedNotice:
+		r.logger().Warn("outbox recorded a stalled recovery", "row", row.ID, "project", r.dispatchProject,
+			"issue", row.Issue, "role", payload.Role, "reason", payload.Reason)
 		return nil
 	}
-	switch {
-	case errors.Is(err, notify.ErrNoHolder), errors.Is(err, notify.ErrHolderUnresponsive):
-		return wait.Errorf("the controller notice for %s waits for a live holder of %s: %w", row.Issue, role, err)
-	case err != nil:
-		return fmt.Errorf("publish the controller notice for %s to %s: %w", row.Issue, topic, err)
+	key := "outbox/" + strconv.FormatInt(row.ID, 10) + "/" + strconv.FormatInt(row.CreatedAt.UnixMicro(), 10)
+	alert := alertline.Alert{Project: r.dispatchProject, Kind: string(payload.Kind), Issue: row.Issue,
+		Role: string(payload.Role), Key: key, Text: alertText(record.Notice(payload))}
+	if err := r.alerts.Deliver(ctx, alert); err != nil {
+		return fmt.Errorf("deliver the %s alert for %s: %w", payload.Kind, row.Issue, err)
 	}
 	return nil
 }
@@ -2655,32 +2700,6 @@ func alertText(notice record.Notice) string {
 		return notice.Reason
 	}
 	return notice.Reason + "\nnotice: " + string(encoded)
-}
-
-func (r *outbox) controllerHolds(ctx context.Context, row record.OutboxRow, role claim.Token) error {
-	if r.pool == nil || r.records == nil {
-		return errors.New("controller notice executor has no store to read the registered controller from")
-	}
-	var session string
-	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		var err error
-		session, err = r.records.ControllerSession(ctx, tx, r.dispatchProject)
-		return err
-	}); err != nil {
-		return fmt.Errorf("read the controller session the controller notice for %s is for: %w", row.Issue, err)
-	}
-	if session == "" {
-		return wait.Routine(wait.Errorf("the controller notice for %s waits for a controller to register", row.Issue))
-	}
-	holder, err := r.notices.RoleHolder(ctx, string(role))
-	if err != nil {
-		return fmt.Errorf("read the holder of %s before the controller notice for %s: %w", role, row.Issue, err)
-	}
-	if holder.Session != session || holder.State != notify.StateLive {
-		return wait.Errorf("the controller notice for %s waits for controller session %s to hold %s live (%s): sent before then, it reaches no live controller",
-			row.Issue, session, role, holderNamed(holder))
-	}
-	return nil
 }
 
 func holderNamed(holder notify.Holder) string {

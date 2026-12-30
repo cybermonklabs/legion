@@ -1312,7 +1312,7 @@ func TestABootListingQueuesAPersonsLabelAgainstScratchDispatch(t *testing.T) {
 	t.Logf("the second boot found %s recorded and wrote nothing more", booted.Key)
 }
 
-func TestPersonHandoverIsQueuedForAnApprovalMadeWithThePersonsTokenAgainstScratchDispatch(t *testing.T) {
+func TestAParkedPrimaryApprovalFromThePersonsTokenDoesNotQueueAgainstScratchDispatch(t *testing.T) {
 	t.Parallel()
 	r := newPersonHandoverRig(t, 1)
 	r.boot()
@@ -1325,10 +1325,13 @@ func TestPersonHandoverIsQueuedForAnApprovalMadeWithThePersonsTokenAgainstScratc
 
 	parked := r.create(asSession, "Parked proposal awaiting approval", labelled)
 	r.setStatus(parked.Key, "backlog")
+	r.quiet(parked.Key)
 	review := r.approvedBy(parked.PrimaryArtifactID, bearing(token), "the person's token's")
-	r.queuedByThePerson(parked.Key, "approval", 1)
-	t.Logf("the approval of %s's spec at version %d, made with the person's own token rather than at their browser, queued the root as their handover",
-		parked.Key, review.Version)
+	r.acknowledgedDecision(parked.Key, r.newestEvent(parked.Key, "artifact.approved", func(e scratchEvent) bool { return e.version() == review.Version }))
+	r.notQueued(parked.Key, "backlog", 0)
+	if got := r.approvedLatest(parked.PrimaryArtifactID); got != review.Version {
+		t.Fatalf("Dispatch held approval version %d, want %d", got, review.Version)
+	}
 }
 
 func TestAPersonsResumeMadeWhileTheDaemonWasDownClearsTheStopAfterTheBootAgainstScratchDispatch(t *testing.T) {

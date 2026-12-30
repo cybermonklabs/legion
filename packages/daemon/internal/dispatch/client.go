@@ -291,20 +291,24 @@ var childrenReads = [...]issueRead{
 }
 
 func (c *HTTPClient) IssueResults(ctx context.Context, key string) (IssueResults, error) {
-	return c.issueResults(ctx, key, "")
+	return c.issueResults(ctx, key, nil)
+}
+
+func (c *HTTPClient) ApprovedIssueResults(ctx context.Context, key string) (IssueResults, error) {
+	return c.issueResults(ctx, key, url.Values{"verification": {"approved"}})
 }
 
 func (c *HTTPClient) IssueResultsAt(ctx context.Context, key, commit string) (IssueResults, error) {
 	if commit == "" {
 		return IssueResults{}, fmt.Errorf("read the results of %s at a commit: no commit is named", key)
 	}
-	return c.issueResults(ctx, key, commit)
+	return c.issueResults(ctx, key, url.Values{"at": {commit}})
 }
 
-func (c *HTTPClient) issueResults(ctx context.Context, key, commit string) (IssueResults, error) {
+func (c *HTTPClient) issueResults(ctx context.Context, key string, params url.Values) (IssueResults, error) {
 	path := "/api/v1/issues/" + url.PathEscape(key) + "/results"
-	if commit != "" {
-		path += "?" + url.Values{"at": {commit}}.Encode()
+	if len(params) > 0 {
+		path += "?" + params.Encode()
 	}
 	var response IssueResults
 	if err := c.request(ctx, http.MethodGet, path, nil, &response); err != nil {

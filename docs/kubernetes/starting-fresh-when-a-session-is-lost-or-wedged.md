@@ -87,7 +87,8 @@ It returns `404 NO_CLAIM` for an unknown claim, a claim outside the project, or 
 For the step's worker, compaction and fresh session check under the claim's lock that the claim still works the step.
 A fresh session that cancels a start in flight checks at the cancel, before taking the lock.
 If the step already moved, the daemon returns `409`.
-An architect asks the controller with the `legion` tool's `escalate`, which the daemon queues for the controller as an `architect-escalation` notice (`packages/pi-legion/src/tools.ts`); a phase worker asks its architect.
+A phase worker sends the issue's architect the evidence.
+An architect opens a Dispatch ask when a person needs to act on a claim.
 The controller's compaction and fresh session have the operator's effect, codes and answer, and only the authentication differs.
 The keeper launches the project's queued controller and retries a failed controller claim.
 The operator can compact the controller's transcript while keeping its session and process.

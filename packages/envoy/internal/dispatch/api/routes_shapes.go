@@ -50,11 +50,12 @@ type projectPlansQuery struct {
 }
 
 type issueResultsQuery struct {
-	At          string `query:"at"`
-	AsOf        string `query:"as_of"`
-	Results     string `query:"results" enum:"standing"`
-	Check       string `query:"check"`
-	Comparisons string `query:"comparisons" enum:"none"`
+	At           string `query:"at"`
+	AsOf         string `query:"as_of"`
+	Results      string `query:"results" enum:"standing"`
+	Check        string `query:"check"`
+	Comparisons  string `query:"comparisons" enum:"none"`
+	Verification string `query:"verification" enum:"approved"`
 }
 
 type issueListQuery struct {
