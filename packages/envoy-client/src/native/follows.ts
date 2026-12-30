@@ -191,6 +191,15 @@ export const isRecoveryOpen = (state: Follows): boolean => state.listAsk !== und
 export const isListWanted = (state: Follows): boolean =>
   nextList(retryList(state), Infinity) !== undefined;
 
+export const isListHeldBack = (state: Follows): boolean =>
+  state.hostQuestion !== undefined ||
+  state.news.some(({ holds }) => holds === "list") ||
+  [...state.changes.values()].some((word) => isHeldByRemoval(state, word)) ||
+  [...state.saved.keys()].some((topic) => isNoticeBeingSaved(state, topic));
+
+const isHeldByRemoval = (state: Follows, { kind, topic }: PendingChange): boolean =>
+  kind === "follow" && isRemovalBeingSaved(state, topic);
+
 function nextList(state: Follows, now: number): ListCall | undefined {
   if (
     state.endIsOut ||
@@ -210,7 +219,7 @@ function nextList(state: Follows, now: number): ListCall | undefined {
       (word) =>
         (word.until === undefined || now >= word.until) &&
         !isAnswerBeingSaved(state, word.id) &&
-        !(word.kind === "follow" && isRemovalBeingSaved(state, word.topic))
+        !isHeldByRemoval(state, word)
     );
     const part = state.split
       .map((ids) => changes.filter(({ id }) => ids.includes(id)))

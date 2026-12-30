@@ -189,7 +189,7 @@ export const numberOf = (state: Mailbox, id: string): bigint | undefined =>
   state.identities.get(id)?.numbers.get(state.store ?? "");
 
 export function mailOf(state: Mailbox) {
-  const { reads, readsFrom, tries, ...rest } = state;
+  const { reads, readsFrom, tries, pages, storeFrom, ...rest } = state;
   return rest;
 }
 
@@ -197,7 +197,7 @@ export const withMore = (state: Mailbox): Mailbox => ({ ...state, hasMore: true 
 export const withWait = (state: Mailbox, until: number): Mailbox => ({
   ...state,
   hasMore: true,
-  wait: { store: state.store ?? "m1", until },
+  wait: { store: state.store ?? "m1", until, read: state.reads, page: state.pages },
 });
 
 interface Receipt extends ReceiptCall {

@@ -330,7 +330,7 @@ Each number of a message holds by itself, also while the host has the message un
 Once the present reading has gone over such a number, a read from the start is owed as long as it holds.
 A number above the reading that came while another mailbox was the present one asks for one read and no more: after a restore the service may never reach it, and a read that waited for it would go out for ever.
 A dropped copy at or below the answered place holds nothing: the service has ended it there, and the library can have forgotten its message.
-The wait that a page names belongs to its mailbox: of two, the later end counts, and nothing but time ends it.
+The wait that a page names belongs to its mailbox: of two of one mailbox, the later end counts.
 The last message that the host finished is kept for each log and outlives its mailbox, because a receipt names it to a session record that has lost its own.
 A receipt confirms a gap only where no page has named that gap since the receipt went out, or a loss that was noted anew would be confirmed unheard.
 A gap that is confirmed stays known, so a page that still brings it is confirmed once more and the host hears nothing of it.
@@ -399,6 +399,42 @@ A topic that another program ended stays with that program's list, which already
 The session's own names, those of its subagents included, are told neither as taken on nor as taken off (`session-names.ts`), since the service leaves them out of each list without a word: a follow of one is answered, and that is all.
 
 A stored copy becomes an item for the host, or the reason of its refusal, in `read-session-copy.ts` alone.
+
+`step` (`session.ts`) joins them: an event changes what is known, and calls, saves and items for the host go out only at the next `time` event, so a second word that the host says inside a callback counts before anything is sent.
+Each kind of call has one lane with its own wait, and an answer ends only the try that it names, so an answer to an older try never frees a newer one.
+Where an older try ends without an answer while a newer one is out, the lane keeps both its running pause and the wait that the older try heard, so the newer try has its time.
+A new connection, an answer and the next regular heartbeat end a pause of the library's own, and never a wait that the service named.
+A wait that the service named holds for the service.
+A wait that a page named is that page's mailbox's alone, also where the page itself was dropped: it ends early by a page of another mailbox, or by the answer to a heartbeat, a receipt or a refusal that went out after that page and names another one.
+No live copy ends it and no answer to an older call, since both can speak of a time before the page.
+Where a new connection or the regular heartbeat ends a pause early, the silence that was to be counted from its end begins with the call that goes then, or mail that stands still would be told as moving.
+The pause after a "not now" belongs to the mailbox of the copy that was put off, so it holds neither the first read of another mailbox nor a read that asks which mailbox is the present one.
+In the row that pause belongs to the copy: what stands before it goes to the host at once, a gap too, and what stands behind it waits with it.
+Each item waits out the 5 seconds of its own "not now", and no answer to another item makes them longer.
+It then comes again once nothing behind it is open, so the host never has an earlier message start beside a later one that it still has.
+A copy that was put off under a mailbox that is left keeps no place in the row: the numbers of two mailboxes can't be compared, so it comes again where the new mailbox has it.
+A gap that waits for its 5 seconds stands before each copy that the library no longer holds, or it would wait for a page that may not come.
+A lane that nothing asks for any more rests: its running wait goes on, and no silence is counted from it, so a lost answer to a needless repeat never looks like mail that stands still.
+A page ends a standstill of the reads only where it goes further or brings mail that the host was not asked about, because each new connection can bring back what the host put off, and nothing has moved then.
+The modes of delivery that count are those of the presence last written, which the step hears by an event: a new session has none.
+A live copy of another log asks for a sign-in and leaves the reading of the mailbox as it is, as a heartbeat that names that log does: a new reading would have to drop the copies that the host put off.
+A place that no receipt has named yet goes out at once, also in the pause before an older place is repeated.
+A receipt or a refusal that a newer one made needless is still heard for two minutes, for its word on the mailbox alone, since the newer one can have lost its answer.
+The pause of a refused read ends where a `list` hears `no_list`, because the read of that recovery goes as soon as its sign-in is stored, or as soon as the newest read before it is answered; a read that is refused after a `stored` keeps its growing pauses, or list and read would run in a loop.
+Those pauses grow with each `no_list` in a row, and not with the calls before it that had no answer: an answer ends an outage.
+Only a place that goes again waits, since a service that came back from a copy can answer lower than it was told before.
+Such a lower answer is progress of the receipts, and of nothing else: the silence of that lane begins anew while its pauses go on growing, and a read that stands still is told all the same.
+A receipt that is answered with a mailbox that was left waits with growing pauses too, until a page says which mailbox stands: another answer could not say it, and the two would go round.
+A list that finds another program's list goes again at once the first time, and then with growing pauses until it is stored or nothing is left to send.
+A wish that has to wait for a save of the host is still left to send, and a list with nothing left to send takes the pause of those tries with it.
+That row of tries outlives a new connection, which only lets the next one go at once, because two programs that take turns would otherwise never slow down.
+A finished receipt and refusal go out before the end of the session's presence, and nothing goes out after it.
+An end for good waits for the answer to a sign-in that is out, because that answer can name another list, and it begins none.
+From the host's word on a heartbeat owes no sign-in either, or the end would go out at once and leave behind the receipts that wait for the first page.
+
+A receipt and a refusal wait for the first page of the connection and for no list, since they speak of the mailbox and not of the topics.
+An end for good goes after them, except on a connection without a page whose sign-in is owed: there none can go, so the end waits for the open calls alone.
+It waits for no receipt or refusal whose pause ends only after the time that the host gave for the end, unless that call is out or has something to say that none has said yet: it could not go in that time.
 
 The tests of session mail have a stand-in of the read service of their own (`test/native/session-mail/`).
 It takes encoded requests, gives encoded answers and imports nothing of `src/native`, so what the library decides is held against the words of the calls and not against itself.
