@@ -3,19 +3,24 @@
 package access_test
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -354,8 +359,119 @@ func TestAPersonsAgentReadsNoTalkWithAnotherPersonsAgent(t *testing.T) {
 			for offset := range whole {
 				walked = append(walked, page(1, offset)...)
 			}
-			if len(whole) < 3 || !slices.Equal(walked, whole) || len(page(1, len(whole))) != 0 {
+			if len(whole) < 3 || !slices.Equal(walked, whole) || len(page(1, len(whole))) != 0 || len(page(1, math.MaxInt64)) != 0 {
 				t.Errorf("the agent of %s walks the events %v one at a time, and one page lists %v", reader.person, walked, whole)
+			}
+		})
+	}
+}
+
+type beforeStatement struct {
+	sql string
+	act func()
+}
+
+type actsBetweenStatements struct {
+	mu   sync.Mutex
+	next []beforeStatement
+}
+
+func (tracer *actsBetweenStatements) start(acts ...beforeStatement) {
+	tracer.mu.Lock()
+	defer tracer.mu.Unlock()
+	tracer.next = acts
+}
+
+func (tracer *actsBetweenStatements) left() int {
+	tracer.mu.Lock()
+	defer tracer.mu.Unlock()
+	return len(tracer.next)
+}
+
+func (tracer *actsBetweenStatements) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	tracer.mu.Lock()
+	var act func()
+	if len(tracer.next) != 0 && strings.Contains(data.SQL, tracer.next[0].sql) {
+		act, tracer.next = tracer.next[0].act, tracer.next[1:]
+	}
+	tracer.mu.Unlock()
+	if act != nil {
+		act()
+	}
+	return ctx
+}
+
+func (*actsBetweenStatements) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+// TestALogPageThatReachesFurtherThanItsFirstReadIsAskedAgain: the log asks whose agents a page's talks are with before it reads the
+// page. Between the two reads the person's agent passes to somebody else, so its talk leaves the page and the next one takes its
+// place. That one is with another person's agent, and a limited member does not see for whom that agent acts. The person's browser
+// lists both talks. The page is also read again where that talk is hidden before the log asks whose agent it is with.
+func TestALogPageThatReachesFurtherThanItsFirstReadIsAskedAgain(t *testing.T) {
+	t.Parallel()
+	const person, own, others = "dave", "agent-of-dave", "agent-of-erin"
+	for _, row := range []struct {
+		route  string
+		hidden bool
+	}{{"/api/v1/events/log", false}, {"/api/v2/events", false}, {"/api/v1/events/log", true}, {"/api/v2/events", true}} {
+		t.Run(fmt.Sprintf("%s/hidden before the question=%t", row.route, row.hidden), func(t *testing.T) {
+			t.Parallel()
+			route, tracer := row.route, &actsBetweenStatements{}
+			rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{EnvoyURL: apitest.NewRoleRouteListener(t).Server.URL, Tracer: tracer})
+			keyRowsAsTheyAreWritten(t, rig.Database)
+			testserver.SeedMember(t, rig.Database, rig.Deps, person, "full", "")
+			apitest.SeedExec(t, rig.Database, "the two agents", `insert into agent_sessions (id, person) values ($1, $2), ($3, 'erin')`, own, person, others)
+			apitest.SeedExec(t, rig.Database, "for whom they act", `insert into session_owners (session_id, login) values ($1, $2), ($3, 'erin')`, own, person, others)
+			before := apitest.EventHead(t, rig.Database)
+			const toOwn, toOther = "To my own agent", "To the agent of another person"
+			for _, message := range [][2]string{{own, toOwn}, {others, toOther}} {
+				apitest.RequireTaken(t, "write to "+message[0], apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/agents/"+message[0]+"/messages",
+					map[string]any{"body": message[1], "delivery": "btw"}, person), http.StatusCreated)
+			}
+			rig.MakePrivate(t)
+			limitMember(t, rig.Database, person, apitest.BrokerTestProject)
+			testserver.SettleServed(t, rig.Served)
+			browser := func() string {
+				t.Helper()
+				response := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, fmt.Sprintf("%s?after=%d&limit=100", route, before), nil, person)
+				apitest.RequireTaken(t, "read the log in the browser", response, http.StatusOK)
+				return response.Body.String()
+			}
+			if text := browser(); !strings.Contains(text, toOwn) || !strings.Contains(text, toOther) {
+				t.Fatalf("the browser lacks a talk of the person: %s", text)
+			}
+			minted := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/me/agent-tokens", map[string]any{
+				"name": "their agent", "scopes": []string{}, "projects": []string{apitest.BrokerTestProject},
+			}, person)
+			apitest.RequireTaken(t, "mint the token of the person's agent", minted, http.StatusCreated)
+			token := apitest.DecodeBody[apitest.AgentTokenResponse](t, minted).Token
+			page := func() string {
+				t.Helper()
+				path := fmt.Sprintf("%s?after=%d&limit=1", route, before)
+				response := apitest.AgentRequest(t, rig.Handler, http.MethodGet, path, nil, token)
+				apitest.RequireTaken(t, path, response, http.StatusOK)
+				return response.Body.String()
+			}
+			if first := page(); !strings.Contains(first, toOwn) {
+				t.Fatalf("the first page lacks the talk with the person's own agent: %s", first)
+			}
+			acts := []beforeStatement{{core.EventSelectForTest, func() {
+				apitest.SeedExec(t, rig.Database, "the person's agent passes to somebody else", `update session_owners set login = 'erin' where session_id = $1`, own)
+			}}}
+			if row.hidden {
+				acts = append(acts, beforeStatement{api.ConversationsOnPageSQLForTest, func() {
+					apitest.SeedExec(t, rig.Database, "the other agent goes to the private project", `update agent_sessions
+						set project_key = $2, placed_by_broker = true, target_project_keys = array[$2] where id = $1`, others, apitest.PrivateTestProject)
+					apitest.SeedExec(t, rig.Database, "its talk gets the keys of that project", `update events set target_project_keys = null
+						where type like 'message.%' and coalesce(nullif(payload->>'thread_target', ''), payload->>'target') = 'session:' || $1`, others)
+				}})
+			}
+			tracer.start(acts...)
+			if second := page(); tracer.left() != 0 || strings.Contains(second, toOwn) || strings.Contains(second, toOther) {
+				t.Fatalf("%d of the changes between two reads did not happen; want neither talk in %s", tracer.left(), second)
+			}
+			if after := browser(); strings.Contains(after, toOther) == row.hidden {
+				t.Fatalf("the talk with the other agent is hidden from its person: %t, want %t: %s", !row.hidden, row.hidden, after)
 			}
 		})
 	}
