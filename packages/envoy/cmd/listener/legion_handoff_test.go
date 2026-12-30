@@ -251,9 +251,10 @@ func TestAStampedHandOffIsHeldToTheFinishedBodyAReaderReceivesOnlyWhileThatLimit
 			if err := rig.sessions.Put(sender, session.SessionEntry{MachineID: "test-machine", Dir: "/work/sender"}); err != nil {
 				t.Fatal(err)
 			}
-			stamp := senderStamp(context.Background(), rig.deps.clk(), rig.deps.registry, rig.sessions, sender)
-			if stamp == nil {
-				t.Fatal("sender has no stamp")
+			ctx := fullStampContext(rig.deps)
+			stamp := senderStamp(ctx, rig.deps.clk(), rig.deps.registry, rig.sessions, sender)
+			if stamp == nil || stamp.Cwd == "" {
+				t.Fatalf("the sender's stamp is %+v, want one with its directory", stamp)
 			}
 			rig.register(t, handoffAgent, "INFRA-204", "implementer", "2026-10-26T03:00:00Z")
 			rig.beat(t, true, time.Now())
@@ -264,7 +265,7 @@ func TestAStampedHandOffIsHeldToTheFinishedBodyAReaderReceivesOnlyWhileThatLimit
 				return envelope
 			}
 			handOff := func(envelope contracts.Envelope) (*legionHandedOff, error) {
-				return rig.handoff.handOffToLegion(context.Background(), legionHandoffTarget{envelope: envelope, session: handoffAgent, stampSender: true, checkFinishedBody: rig.deps.stampedTooLarge})
+				return rig.handoff.handOffToLegion(ctx, legionHandoffTarget{envelope: envelope, session: handoffAgent, stampSender: true, checkFinishedBody: rig.deps.stampedTooLarge})
 			}
 
 			quoted := item("quoted", strings.Repeat(`"`, 300_000))

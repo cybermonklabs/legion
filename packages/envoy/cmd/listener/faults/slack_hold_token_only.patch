@@ -1,0 +1,11 @@
+--- a/packages/envoy/cmd/listener/private_frames.go
++++ b/packages/envoy/cmd/listener/private_frames.go
+@@ -93,7 +93,7 @@
+ 	if scope.refusal != "" {
+ 		return frameDrops(scope.refusal)
+ 	}
+-	if verdict := privateListVerdict(privateOriginFamily(scope.origin), present); verdict.action != framePass {
++	if verdict := privateListVerdict(privateOriginFamily(scope.origin), present); verdict.action != framePass && !held.noToken {
+ 		return verdict
+ 	}
+ 	named, text, err := privateFrameProjects(scope)

@@ -1,0 +1,11 @@
+--- a/packages/envoy/cmd/listener/followed_wake.go
++++ b/packages/envoy/cmd/listener/followed_wake.go
+@@ -134,7 +134,7 @@
+ 		if last.noToken || !last.known {
+ 			access = mailAccess{known: true, noToken: last.noToken}
+ 		}
+-		switch privateFrameVerdict(access, cfg.private.current, cfg.private.present, published()).action {
++		switch privateFrameVerdict(access, cfg.private.current, func() bool { return true }, published()).action {
+ 		case framePass:
+ 		case frameGiveBack:
+ 			return false, errPrivateProjectsUnknown

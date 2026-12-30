@@ -31,6 +31,14 @@ func readersFormSize(t *testing.T, stored []byte) int {
 	return len(body)
 }
 
+func fullStampContext(d *listenerDeps) context.Context {
+	if d.privateProjects == nil {
+		d.privateProjects = listedCopy()
+		d.privateProjects.stale = time.Hour
+	}
+	return authorizeMailRequest(httptest.NewRequest(http.MethodPost, publishRoute, nil), d).Context()
+}
+
 func requireFinishedBodyRefusal(t *testing.T, answer *httptest.ResponseRecorder, record map[string]any) {
 	t.Helper()
 	if answer.Code != http.StatusRequestEntityTooLarge {
@@ -72,9 +80,9 @@ func TestTheRoutesHoldAStampedFinishedBodyToTheMostOnlyWhileThatLimitIsOn(t *tes
 				count := func() int64 {
 					return counterValue(t, string(met.Text(finishedBodyRefusedMetric)), finishedBodyRefusedMetric)
 				}
-				stamp := senderStamp(context.Background(), state.clk(), state.registry, state.sessions, sender)
-				if stamp == nil {
-					t.Fatal("sender has no stamp")
+				stamp := senderStamp(fullStampContext(state), state.clk(), state.registry, state.sessions, sender)
+				if stamp == nil || stamp.Cwd == "" {
+					t.Fatalf("the sender's stamp is %+v, want one with its directory", stamp)
 				}
 				stamped := func(text string) contracts.Envelope { item := route.build(text); item.Sender = stamp; return item }
 				call := func(over map[string]any, text string) (*httptest.ResponseRecorder, map[string]any) {
@@ -145,9 +153,9 @@ func TestARoleSendPastTheBoundOnlyWithItsStampIsRefusedOnlyWhileThatLimitIsOn(t 
 			state := holdRouteBounds(withPublishRoute(t, budgetRouteDeps(t, client, clocktest.New(time.Unix(0, 0)), sender)))
 			holdDeliveryBounds(state.delivery)
 			state.finishedBodyLimit = limit
-			stamp := senderStamp(context.Background(), state.clk(), state.registry, state.sessions, sender)
-			if stamp == nil {
-				t.Fatal("sender has no stamp")
+			stamp := senderStamp(fullStampContext(state), state.clk(), state.registry, state.sessions, sender)
+			if stamp == nil || stamp.Cwd == "" {
+				t.Fatalf("the sender's stamp is %+v, want one with its directory", stamp)
 			}
 			build := func(text string, stamp *contracts.EnvelopeSender) contracts.Envelope {
 				item := contracts.MessageEnvelope(listenerMessage(listenerwire.MessageBody{Source: "agent", SourceSession: sender, Message: text}, contracts.ExpectsReplyUnset), topic, bus.PublishDedupePrefix+id.New())
