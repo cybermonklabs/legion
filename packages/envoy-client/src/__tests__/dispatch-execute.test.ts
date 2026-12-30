@@ -13078,38 +13078,106 @@ describe("executeDispatchTool", () => {
 
   const historicalCarryReason =
     "Carried forward from the approval of version 3: the answer to a decision block was the whole change since it.";
+  const priorApproval = {
+    seq: 101,
+    type: "artifact.approved",
+    actor: { kind: "user", id: "alice" },
+    created_at: "2026-10-01T12:00:00Z",
+    payload: { artifact_id: "artifact-42", version: 3, kind: "person", carries_version: null },
+  };
 
   test.each([
     {
-      name: "a recorded legacy reason names the carry",
+      name: "an earlier approval corroborates the recorded reason",
       payload: { reason: historicalCarryReason },
       approval: { version: 5, seq: 103, carries_version: 2 },
+      otherEvents: [priorApproval],
       line: "Approval: approved v4 by alice, carried from v3 at 2026-10-03T09:00:00.123456Z",
+    },
+    {
+      name: "a recorded legacy reason has no earlier approval",
+      payload: { reason: historicalCarryReason },
+      approval: { version: 5, seq: 103, carries_version: 2 },
+      otherEvents: [],
+      line: "Approval: approved v4 by alice, carry origin unknown (recorded at 2026-10-03T09:00:00.123456Z)",
+    },
+    {
+      name: "free text names an approval that never existed",
+      payload: {
+        reason: "Carried forward from the approval of version 2: I reviewed version 4 directly.",
+      },
+      approval: undefined,
+      otherEvents: [],
+      line: "Approval: approved v4 by alice, carry origin unknown (recorded at 2026-10-03T09:00:00.123456Z)",
+    },
+    {
+      name: "a reason uses carry wording for prose about a direct approval",
+      payload: {
+        reason: "Carried forward from the approval of version 3: I reviewed version 4 directly.",
+      },
+      approval: undefined,
+      otherEvents: [priorApproval],
+      line: "Approval: approved v4 by alice, carry origin unknown (recorded at 2026-10-03T09:00:00.123456Z)",
+    },
+    {
+      name: "the history has a different actor, a different artifact, or a request for changes",
+      payload: { reason: historicalCarryReason },
+      approval: undefined,
+      otherEvents: [
+        { ...priorApproval, seq: 98, actor: { kind: "user", id: "bob" } },
+        { ...priorApproval, seq: 99, actor: { kind: "session", id: "alice" } },
+        {
+          ...priorApproval,
+          seq: 100,
+          payload: { ...priorApproval.payload, artifact_id: "artifact-43" },
+        },
+        { ...priorApproval, type: "artifact.changes_requested" },
+      ],
+      line: "Approval: approved v4 by alice, carry origin unknown (recorded at 2026-10-03T09:00:00.123456Z)",
+    },
+    {
+      name: "the matching approval was recorded after this review",
+      payload: { reason: historicalCarryReason },
+      approval: undefined,
+      otherEvents: [{ ...priorApproval, seq: 103, created_at: "2026-10-03T09:00:00.123456Z" }],
+      line: "Approval: approved v4 by alice, carry origin unknown (recorded at 2026-10-03T09:00:00.123456Z)",
     },
     {
       name: "the cutoff snapshot names the same review’s carry",
       payload: { reason: historicalCarryReason },
       approval: { version: 4, seq: 102, carries_version: 2 },
+      reviewCarry: 2,
+      otherEvents: [],
       line: "Approval: approved v4 by alice, carried from v2 at 2026-10-03T09:00:00.123456Z",
     },
     {
       name: "a snapshot for a different review does not settle the origin",
       payload: { reason: "Reviewed." },
       approval: { version: 4, seq: 101, carries_version: 2 },
+      otherEvents: [],
       line: "Approval: approved v4 by alice, carry origin unknown (recorded at 2026-10-03T09:00:00.123456Z)",
     },
     {
       name: "an explicit direct approval overrides the reason",
       payload: { carries_version: null, reason: historicalCarryReason },
       approval: undefined,
+      otherEvents: [priorApproval],
       line: "Approval: approved v4 by alice at 2026-10-03T09:00:00.123456Z",
     },
   ])(
     "doc-read preserves historical approval provenance when $name",
-    async ({ payload, approval, line }) => {
+    async ({ payload, approval, reviewCarry, otherEvents, line }) => {
       const cut = "2026-10-03T09:00:00.123456Z";
       const answer = (body: unknown) =>
         Response.json(body, { headers: { [DISPATCH_AS_OF_HEADER]: cut } });
+      const selectedEvent = {
+        seq: 102,
+        type: "artifact.approved",
+        actor: { kind: "user", id: "alice" },
+        created_at: cut,
+        payload: { artifact_id: "artifact-42", version: 4, kind: "person", ...payload },
+      };
+      const events = [...otherEvents, selectedEvent].sort((left, right) => left.seq - right.seq);
       const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
         const { pathname } = new URL(String(url));
         if (pathname === "/api/v1/issues/DSP-42") {
@@ -13133,31 +13201,40 @@ describe("executeDispatchTool", () => {
         if (pathname === "/api/v1/artifacts/artifact-42/versions/4") {
           return answer({ markdown: "# Spec", number: 4 });
         }
-        if (pathname === "/api/v1/issues/DSP-42/events") {
-          return answer([
-            {
-              seq: 102,
-              type: "artifact.approved",
-              actor: { kind: "user", id: "alice" },
-              created_at: "2026-10-03T09:00:00.123456Z",
-              payload: { artifact_id: "artifact-42", version: 4, kind: "person", ...payload },
-            },
-          ]);
+        if (pathname === "/api/v1/issues/DSP-42/events") return answer(events);
+        if (pathname === "/api/v1/artifacts/artifact-42/reviews") {
+          return answer(
+            [...events].reverse().map((event) => ({
+              ...event.payload,
+              actor: event.actor,
+              created_at: event.created_at,
+              seq: event.seq,
+              state: event.type === "artifact.approved" ? "approved" : "changes_requested",
+              ...(event === selectedEvent && reviewCarry !== undefined
+                ? { carries_version: reviewCarry }
+                : {}),
+            }))
+          );
         }
         if (pathname === "/api/v1/issues/DSP-42/comments") return answer([]);
         throw new Error(`unexpected request: ${pathname}`);
       };
-      const result = await executeDispatchTool({
-        tool: "dispatch_doc_read",
-        args: { issue: "DSP-42", version: 4, as_of: cut },
-        cwd: "/workspace",
-        host: "omp",
-        config,
-        env: {},
-        exec: repoExec("owner/repo"),
-        fetchImpl: fetchImpl as typeof fetch,
-      });
-      expect(result.text.split("\n").find((row) => row.startsWith("Approval:"))).toBe(line);
+      for (const as_of of [cut, undefined]) {
+        const result = await executeDispatchTool({
+          tool: "dispatch_doc_read",
+          args:
+            as_of === undefined
+              ? { issue: "DSP-42", version: 4 }
+              : { issue: "DSP-42", version: 4, as_of },
+          cwd: "/workspace",
+          host: "omp",
+          config,
+          env: {},
+          exec: repoExec("owner/repo"),
+          fetchImpl: fetchImpl as typeof fetch,
+        });
+        expect(result.text.split("\n").find((row) => row.startsWith("Approval:"))).toBe(line);
+      }
     }
   );
 

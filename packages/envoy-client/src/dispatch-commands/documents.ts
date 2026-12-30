@@ -1,5 +1,6 @@
 import { resolve as resolvePath } from "node:path";
 import type {
+  Actor,
   Artifact,
   ArtifactBlock,
   EditBlockPrecondition,
@@ -409,6 +410,45 @@ export async function docReadCommand(
   };
 }
 
+interface EarlierApproval {
+  readonly version: number;
+  readonly actor: Pick<Actor, "kind" | "id">;
+}
+
+// Match the complete reason forms recognized by the artifact_reviews_carries_version migration.
+const legacyCarryReason = new RegExp(
+  "^Carried forward from the approval of version ([1-9][0-9]{0,8}): (?:" +
+    [
+      "the answer to a decision block was the whole change since it",
+      "this version's text is that version's, unchanged",
+      "this version's text is that version's, with the questions it showed resolved open again",
+      "this version's text is version [1-9][0-9]{0,8}'s, unchanged, which that approval was carried to",
+      ".+, were the whole change since it",
+      ".+, were the whole change since version [1-9][0-9]{0,8}, which that approval was carried to",
+    ].join("|") +
+    ")[.]$",
+  "s"
+);
+
+function corroboratedLegacyCarry(
+  version: number,
+  reason: string | null | undefined,
+  actor: EarlierApproval["actor"],
+  earlierApprovals: readonly EarlierApproval[]
+): number | undefined {
+  const namedVersion = legacyCarryReason.exec(reason ?? "")?.[1];
+  if (namedVersion === undefined || !actor?.kind || !actor.id) return undefined;
+  const origin = Number(namedVersion);
+  if (origin >= version) return undefined;
+  const corroborated = earlierApprovals.some(
+    (approval) =>
+      approval.version === origin &&
+      approval.actor?.kind === actor.kind &&
+      approval.actor.id === actor.id
+  );
+  return corroborated ? origin : undefined;
+}
+
 async function recordedVersionReview(
   client: DispatchClient,
   resolved: ResolvedArtifact,
@@ -418,11 +458,27 @@ async function recordedVersionReview(
   const { artifact, issue } = resolved;
   if (cut === undefined) {
     const reviews = await client.getArtifactReviews(artifact.id);
-    return reviews.find((review) => review.version === version);
+    const index = reviews.findIndex((review) => review.version === version);
+    const review = reviews[index];
+    if (review?.state !== "approved" || review.carries_version !== undefined) return review;
+    // The server lists reviews newest first in docs.ReviewOrder.
+    const earlierApprovals = reviews
+      .slice(index + 1)
+      .filter((earlier) => earlier.artifact_id === artifact.id && earlier.state === "approved");
+    return {
+      ...review,
+      carries_version: corroboratedLegacyCarry(
+        version,
+        review.reason,
+        review.actor,
+        earlierApprovals
+      ),
+    };
   }
 
   const pageSize = 200;
   const snapshotReview = artifact.approval;
+  const earlierApprovals: (EarlierApproval & { readonly seq: number })[] = [];
   let after = 0;
   let review: VersionApprovalReview | undefined;
   while (true) {
@@ -431,26 +487,37 @@ async function recordedVersionReview(
         ? await client.getArtifactEvents(artifact.id, after, pageSize, cut)
         : await client.getIssueEvents(issue.key, after, pageSize, cut);
     for (const event of page) {
-      if (
-        (event.type === "artifact.approved" || event.type === "artifact.changes_requested") &&
-        event.payload.artifact_id === artifact.id &&
-        event.payload.version === version
-      ) {
-        const snapshotCarry =
-          snapshotReview?.seq === event.seq && snapshotReview.version === version
-            ? snapshotReview.carries_version
-            : undefined;
-        review = {
-          ...event.payload,
-          carries_version:
-            event.payload.carries_version === undefined
-              ? snapshotCarry
-              : event.payload.carries_version,
-          actor: event.actor,
-          created_at: event.created_at,
-          state: event.type === "artifact.approved" ? "approved" : "changes_requested",
-        };
+      if (event.type !== "artifact.approved" && event.type !== "artifact.changes_requested")
+        continue;
+      const { payload } = event;
+      if (payload.artifact_id !== artifact.id || typeof payload.version !== "number") continue;
+      if (payload.version !== version) {
+        if (event.type === "artifact.approved" && payload.version < version) {
+          earlierApprovals.push({ version: payload.version, actor: event.actor, seq: event.seq });
+        }
+        continue;
       }
+      const snapshotCarry =
+        snapshotReview?.seq === event.seq && snapshotReview.version === version
+          ? snapshotReview.carries_version
+          : undefined;
+      const recordedCarry =
+        payload.carries_version === undefined ? snapshotCarry : payload.carries_version;
+      review = {
+        ...payload,
+        carries_version:
+          recordedCarry === undefined && event.type === "artifact.approved"
+            ? corroboratedLegacyCarry(
+                version,
+                payload.reason,
+                event.actor,
+                earlierApprovals.filter((earlier) => earlier.seq < event.seq)
+              )
+            : recordedCarry,
+        actor: event.actor,
+        created_at: event.created_at,
+        state: event.type === "artifact.approved" ? "approved" : "changes_requested",
+      };
     }
     const last = page.at(-1);
     if (page.length < pageSize || last === undefined) return review;
