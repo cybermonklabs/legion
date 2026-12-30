@@ -17,7 +17,8 @@ The script checks the OCI revision label, `legion version`, and for each selecte
 
 - Claude Code: `/opt/legion/claude-code/package.json` pins `@anthropic-ai/claude-code` 2.1.311, and `/opt/legion/claude-envoy/dist/build-commit` matches `HEAD`.
 
-- Oh My Pi: `/opt/omp/bin/omp --version` matches `.omp-pin`, and `/opt/legion/pi-envoy/dist/build-commit` matches `HEAD`.
+- Oh My Pi: the image's `dev.legion.omp-version` label is the full build `.omp-pin` pins, such as `18.18.6-sami.20261229-194819`, and `/opt/omp/bin/omp --version` names that build's release, its version before any `-` suffix, since a fork build prints only `omp/18.18.6`.
+  `/opt/legion/pi-envoy/dist/build-commit` matches `HEAD`.
 
 Each host agent checks its executable's version again inside the pod.
 When Pi starts a rollback on the base image, its agent omits the candidate version comparison because that image carries its own pin.
@@ -34,7 +35,7 @@ LEGION_E2E_IMAGE='ghcr.io/cybermonklabs/legion-worker@sha256:<digest>' \
 ```
 
 A read-only scratch workflow can build the normal worker image locally instead.
-Set its OCI revision label and production `LEGION_REVISION` build argument to the candidate's full SHA.
+Set its OCI revision label and production `LEGION_REVISION` build argument to the candidate's full SHA, and its `dev.legion.omp-version` label to the version after the `@` of the candidate's `.omp-pin`, as `release.yaml` does.
 The local tag must end in that SHA.
 Supply the normal worker Dockerfile's other release build arguments and `worker-notice-sources` context from the selected source.
 This script does not invent a second worker build.

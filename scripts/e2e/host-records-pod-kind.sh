@@ -54,9 +54,12 @@ if [[ ,$selected_hosts, == *,claude,* ]]; then
 fi
 if [[ ,$selected_hosts, == *,pi,* ]]; then
   docker run --rm --cpus 1 --memory 512m --entrypoint /opt/omp/bin/omp "$image" --version >"$evidence/images/omp-version.txt"
-  omp_version=$(<"$root/.omp-pin")
-  omp_version=${omp_version##*@}
-  tr ' /@' '\n' <"$evidence/images/omp-version.txt" | grep -Fqx -e "$omp_version" -e "v$omp_version" || refuse 'the actual worker omp executable differs from .omp-pin'
+  omp_build=$(<"$root/.omp-pin")
+  omp_build=${omp_build##*@}
+  omp_label=$(jq -r '.[0].Config.Labels["dev.legion.omp-version"] // ""' "$evidence/images/inspect.json")
+  [ "$omp_label" = "$omp_build" ] || refuse "the candidate image's dev.legion.omp-version label is '$omp_label', not the Oh My Pi build .omp-pin pins, $omp_build"
+  omp_release=${omp_build%%-*}
+  tr ' /@' '\n' <"$evidence/images/omp-version.txt" | grep -Fqx -e "$omp_release" -e "v$omp_release" || refuse "the actual worker omp executable is not Oh My Pi $omp_release, the release .omp-pin pins"
   docker run --rm --cpus 1 --memory 512m --entrypoint cat "$image" /opt/legion/pi-envoy/dist/build-commit >"$evidence/images/pi-envoy-dist-build-commit"
   [ "$(cat "$evidence/images/pi-envoy-dist-build-commit")" = "$head" ] || refuse 'the Pi plugin was built from another commit'
 fi
