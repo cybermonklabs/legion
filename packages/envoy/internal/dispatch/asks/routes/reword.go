@@ -119,7 +119,7 @@ func (h *Routes) preflightEdit(r *http.Request, id string, input EditAskPrefligh
 			return err
 		}
 		person.Credential = nil
-		acting, err := apiform.ActingSession(r.Context(), person, edit.Actor, h.Kit.MayNameSession)
+		acting, _, err := apiform.ActingSession(r.Context(), person, edit.Actor, h.Kit.MayNameSession)
 		if err != nil {
 			return err
 		}
