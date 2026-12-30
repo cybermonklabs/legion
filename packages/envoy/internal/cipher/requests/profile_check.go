@@ -269,7 +269,7 @@ func (m *Machine) checkMint(ctx context.Context, mint Minter, name string, serve
 	if err := m.checkLegacyOwnerDeadline(ctx); err != nil {
 		return err
 	}
-	_, err := mint(m.withLegacyMintSendCheck(bounded), request)
+	_, err := mint(m.withReleaseMintSendCheck(bounded), request)
 	if cutoff := m.checkLegacyOwnerDeadline(ctx); cutoff != nil {
 		return cutoff
 	}
