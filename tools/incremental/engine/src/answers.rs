@@ -4,10 +4,11 @@
 //! file of answers names such an accept and a program that says what is on the other side: for a server, its version, its
 //! settings, the content of its template. The engine asks the program once before the first unit and once after the last. A
 //! record then rests on what it said: the engine answers a text that the accept takes with `accepted <digest>`, where the
-//! digest is of the program's bytes, its arguments and what it said. So a record with another answer, or with the plain
-//! `accepted` of an accept without a line, runs once more. Where the program gives no answer, the answer is unknown, and no
-//! record that rests on it holds. Only the digest goes into the store, never what the program said, and nothing of the
-//! variables that it gets.
+//! digest is of the program's bytes, its arguments and what it said, made with the key of the store as for a variable
+//! ([`crate::hidden::Hidden::answer`]). So a record with another answer, or with the plain `accepted` of an accept without a
+//! line, runs once more. Where the program gives no answer, the answer is unknown, and no record that rests on it holds. Only
+//! that digest goes into the store, never what the program said nor a plain digest of it, and nothing of the variables that
+//! it gets. [`ask`] gives the plain digest, which stays in the engine's memory.
 //!
 //! Such a record holds for another run only once its own run found the same answer after its last unit as before its first.
 //! Its maker names its run under [`RUN`], and that run notes in the store which answers held
