@@ -2016,6 +2016,45 @@ test.each([
   }
 );
 
+test.each([
+  ["presses the page", "press"],
+  ["focuses another control", "focus"],
+] as const)(
+  "with lanes on, the focus does not go to a card that left its lane under its open priority list once the reader %s",
+  async (_how, how) => {
+    const user = userEvent.setup();
+    const { cleanup, listIssues, queryClient } = renderBoard(
+      {},
+      undefined,
+      [ownP0],
+      "/projects/CORE",
+      true
+    );
+    const elsewhere = document.createElement("button");
+    document.body.append(elsewhere);
+    const named = { name: pickNamed("Priority of CORE-1") };
+    try {
+      const own = await screen.findByRole("button", named);
+      act(() => own.focus());
+      await user.keyboard("{Enter}");
+      listIssues.mockResolvedValue([]);
+      await act(() => queryClient.invalidateQueries());
+      await waitFor(() => expect(own).not.toBeInTheDocument());
+      expect(document.body).toHaveFocus();
+      if (how === "press") await user.click(document.body);
+      else act(() => elsewhere.focus());
+      listIssues.mockResolvedValue([{ ...ownP0, last_seq: 2, priority: 3, resolved_priority: 3 }]);
+      await act(() => queryClient.invalidateQueries());
+      await screen.findByRole("button", named);
+      await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
+      expect(how === "press" ? document.body : elsewhere).toHaveFocus();
+    } finally {
+      elsewhere.remove();
+      cleanup();
+    }
+  }
+);
+
 test("a resolved-priority event moves the board card to P1 with its source and sends no write", async () => {
   const patchIssue = answerIssuePatches();
   const list = [priorityChild];
