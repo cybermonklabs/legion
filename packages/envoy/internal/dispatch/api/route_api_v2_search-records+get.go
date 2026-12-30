@@ -45,7 +45,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"each kind's keyword candidates read from the index over every kind and scored by that scan, the first " +
 			strconv.Itoa(core.SearchBM25RescoreDepth) + " of each kind in its order again from their text, narrow, " +
 			"read from each kind's own index and scored from their text, or by that scan while the index over every " +
-			"kind is missing, or builtin, matched in the text index over every kind and ordered by how many of the " +
+			"kind is missing, author, read from the items of the author the search names for each kind of which at most " +
+			strconv.Itoa(contracts.SearchKindDepth) + " match, and as narrow for any other, or builtin, matched in the text index over " +
+			"every kind and ordered by how many of the " +
 			"query's words each holds, then Postgres's own rank, then the newest, where the database does not hold " +
 			"pg_textsearch; absent where the read failed before it chose one, and in a record an older build " +
 			"stored); the embed step holds calls besides (each HTTP call its query embedding sent to the " +

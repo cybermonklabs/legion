@@ -28,12 +28,13 @@ import (
 // of the rewrite before the whole, and one end frame once the run applied it.
 func TestARewriteStreamSendsTheDraftThenEnds(t *testing.T) {
 	t.Parallel()
+	rest, release := apitest.HeldReply(t)
 	rig := testserver.NewRewriteRig(t, []string{"steer"}, modeltest.Rule{
-		Contains: apitest.RewriteMarker, Reply: modeltest.Reply{Text: apitest.KeptRewrite(t), ChunkDelay: 250 * time.Millisecond},
+		Contains: apitest.RewriteMarker, Reply: modeltest.Reply{Text: apitest.KeptRewrite(t), ChunkDelay: 250 * time.Millisecond, Rest: rest},
 	})
 	id := rig.Ask(apitest.RewriteQuestion)
 	rig.Rewrite(id)
-	response := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v1/asks/"+id+"/rewrites/stream", nil, "alice")
+	response := apitest.StreamUntilDrafted(t, rig.Handler, "/api/v1/asks/"+id+"/rewrites/stream", "alice", release)
 	if response.Code != http.StatusOK || !strings.HasPrefix(response.Header().Get("Content-Type"), "text/event-stream") {
 		t.Fatalf("the stream answered %d %q %s", response.Code, response.Header().Get("Content-Type"), response.Body.String())
 	}
@@ -66,8 +67,9 @@ func TestARewriteStreamSendsTheDraftThenEnds(t *testing.T) {
 // rewrite.
 func TestARewriteStreamServesTheDraftToThePresserAlone(t *testing.T) {
 	t.Parallel()
+	rest, release := apitest.HeldReply(t)
 	rig := testserver.NewRewriteRig(t, []string{"steer"}, modeltest.Rule{
-		Contains: apitest.RewriteMarker, Reply: modeltest.Reply{Text: apitest.KeptRewrite(t), ChunkDelay: 250 * time.Millisecond},
+		Contains: apitest.RewriteMarker, Reply: modeltest.Reply{Text: apitest.KeptRewrite(t), ChunkDelay: 250 * time.Millisecond, Rest: rest},
 	})
 	id := rig.Ask(apitest.RewriteQuestion)
 	rig.Rewrite(id)
@@ -87,7 +89,7 @@ func TestARewriteStreamServesTheDraftToThePresserAlone(t *testing.T) {
 		"bob":              serve(apitest.NewDispatchRequest(t, http.MethodGet, target, nil, "bob")),
 		"the shared token": serve(token),
 	}
-	presser := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, target, nil, "alice")
+	presser := apitest.StreamUntilDrafted(t, rig.Handler, target, "alice", release)
 	if frames := apitest.StreamFrames(presser.Body.String()); len(frames) < 2 || !strings.HasPrefix(frames[0], "draft ") ||
 		frames[len(frames)-1] != "end {}" {
 		t.Fatalf("alice's stream of her own run sent %q, want her drafts then the end frame", frames)
