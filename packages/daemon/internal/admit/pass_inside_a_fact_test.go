@@ -5,11 +5,13 @@ import (
 	"io"
 	"log/slog"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/lockwaittest"
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -22,23 +24,19 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-type passPoint int
-
-const (
-	beforeTheWrite passPoint = iota
-	afterTheRead
-	afterTheBasisGates
-)
+const afterTheBasisGates = -1
 
 type passInsideAFact struct {
 	record.Store
-	issue string
-	at    passPoint
-	pass  func()
+	issue   string
+	after   int
+	reads   int
+	written bool
+	pass    func()
 }
 
-func (p *passInsideAFact) reach(at passPoint) {
-	if pass := p.pass; at == p.at && pass != nil {
+func (p *passInsideAFact) reach(point int) {
+	if pass := p.pass; point == p.after && pass != nil {
 		p.pass = nil
 		pass()
 	}
@@ -46,8 +44,9 @@ func (p *passInsideAFact) reach(at passPoint) {
 
 func (p *passInsideAFact) Issue(ctx context.Context, tx pgx.Tx, key string) (*record.Issue, error) {
 	issue, err := p.Store.Issue(ctx, tx, key)
-	if key == p.issue {
-		p.reach(afterTheRead)
+	if key == p.issue && !p.written {
+		p.reads++
+		p.reach(p.reads)
 	}
 	return issue, err
 }
@@ -59,11 +58,11 @@ func (p *passInsideAFact) GatesForBasisArtifact(ctx context.Context, tx pgx.Tx, 
 }
 
 func (p *passInsideAFact) PutStanding(ctx context.Context, tx pgx.Tx, issue record.Issue, stands record.PhaseCopy) error {
-	if issue.Key == p.issue {
-		p.reach(beforeTheWrite)
-	}
+	p.written = p.written || issue.Key == p.issue
 	return p.Store.PutStanding(ctx, tx, issue, stands)
 }
+
+type admissionPass func(context.Context, pgx.Tx, *Admission) error
 
 type besideAPass struct {
 	pool      *pgxpool.Pool
@@ -73,12 +72,12 @@ type besideAPass struct {
 	pass      func()
 }
 
-func newBesideAPass(t *testing.T, key string, at passPoint, fact intake.Fact, pass func(context.Context, pgx.Tx, *Admission) error) besideAPass {
+func newBesideAPass(t *testing.T, key string, after int, fact intake.Fact, pass admissionPass) besideAPass {
 	t.Helper()
 	pool := migratedPool(t)
 	seedNoRankRoute(t, pool)
 	admission := newAdmissionWithGate(t, 3, config.DesignGateRootIssues, slog.New(slog.NewTextHandler(io.Discard, nil)))
-	records := &passInsideAFact{Store: record.NewStore(), issue: key, at: at}
+	records := &passInsideAFact{Store: record.NewStore(), issue: key, after: after}
 	engine := workflow.New(records, workflow.Config{Project: testProject, Repositories: testRepositories,
 		Steps: config.DesignGateRootIssues.Steps(), Clock: admission.now}, admission.log, workflowtest.Core)
 	return besideAPass{pool: pool, admission: admission, records: records,
@@ -89,13 +88,16 @@ func newBesideAPass(t *testing.T, key string, at passPoint, fact intake.Fact, pa
 				t.Errorf("apply %T: %v, refusal %+v", fact, err, result.Refusal)
 			}
 		},
-		pass: func() {
-			if err := store.TransactAdmission(context.Background(), testpg.ForProject(pool), func(ctx context.Context, tx pgx.Tx) error {
-				return pass(ctx, tx, admission)
-			}); err != nil {
-				t.Errorf("the pass of admission: %v", err)
-			}
-		}}
+		pass: func() { runPass(t, pool, admission, pass) }}
+}
+
+func runPass(t *testing.T, pool *pgxpool.Pool, admission *Admission, pass admissionPass) {
+	t.Helper()
+	if err := store.TransactAdmission(context.Background(), testpg.ForProject(pool), func(ctx context.Context, tx pgx.Tx) error {
+		return pass(ctx, tx, admission)
+	}); err != nil {
+		t.Errorf("the pass of admission: %v", err)
+	}
 }
 
 func (b besideAPass) passInside(t *testing.T) {
@@ -121,18 +123,30 @@ func (b besideAPass) passInside(t *testing.T) {
 	testwait.Receive(t, "the pass to end", ended)
 }
 
-func expectOneOrder[L comparable](t *testing.T, begin func() besideAPass, left func(besideAPass) L) {
+func expectOneOrder[L comparable](t *testing.T, begin func(after int) besideAPass, left func(besideAPass) L, points ...int) {
 	t.Helper()
-	factFirst, passFirst, inside := begin(), begin(), begin()
+	factFirst, passFirst := begin(0), begin(0)
 	factFirst.fact()
 	factFirst.pass()
 	passFirst.pass()
 	passFirst.fact()
-	inside.passInside(t)
-	first, second, got := left(factFirst), left(passFirst), left(inside)
-	t.Logf("the fact first %+v, the pass first %+v, the pass inside %+v", first, second, got)
-	if got != first && got != second {
-		t.Errorf("a pass that committed inside the fact left %+v, want what one order leaves: the fact first %+v, the pass first %+v", got, first, second)
+	first, second := left(factFirst), left(passFirst)
+	t.Logf("the fact first %+v, the pass first %+v, %d reads", first, second, factFirst.records.reads)
+	if len(points) == 0 {
+		for read := range factFirst.records.reads {
+			points = append(points, read+1)
+		}
+	}
+	if len(points) == 0 {
+		t.Fatalf("the fact reads no %s", factFirst.records.issue)
+	}
+	for _, point := range points {
+		inside := begin(point)
+		inside.passInside(t)
+		if got := left(inside); got != first && got != second {
+			t.Errorf("a pass that committed inside the fact, at point %d of %v, left %+v, want what one order leaves: the fact first %+v, the pass first %+v",
+				point, points, got, first, second)
+		}
 	}
 }
 
@@ -141,15 +155,15 @@ type issueAfterAPass struct {
 	Phase           phase.Phase
 	Waits, Slot     bool
 	StoppedBy, View string
+	Title           string
 	Starts          int
 }
 
-// A fact writes an issue's whole row from the copy that it read. Each case has a pass of admission commit between that read
-// and that write, and expects what the fact and the pass leave when one of them runs after the other. The stop of a root
-// locks its lifecycle, and the stop of a task writes the plan, before the issue's row, so their passes run right after the read.
+// A fact writes an issue's whole row from a copy that it read. Each case has a pass of admission commit after each read of
+// the issue that comes before that write, and expects what the fact and the pass leave when one of them runs after the other.
 func TestAPassInsideAFactLosesNothing(t *testing.T) {
 	t.Parallel()
-	const queued, answered, tree, child = "LEGION-168", "LEGION-100", "LEGION-200", "LEGION-201"
+	const queued, answered, tree, child, ended, carried = "LEGION-168", "LEGION-100", "LEGION-200", "LEGION-201", "LEGION-700", "LEGION-301"
 	seedQueued := func(t *testing.T, pool *pgxpool.Pool) { putIssue(t, pool, queuedRoot(queued, "", "A", 1)) }
 	seedAnswered := func(t *testing.T, pool *pgxpool.Pool) {
 		awaitingRoot(t, pool, record.Awaiting{Ask: "ask-old", Since: seqMark(10), AnsweredAt: new(fixedNow), AnsweredBy: record.AnsweredByAsk, AnsweredDetail: "ask-old"})
@@ -160,47 +174,80 @@ func TestAPassInsideAFactLosesNothing(t *testing.T) {
 		p0Tree(t, pool, tree, "B", record.P1, true)
 		matrixMember(t, pool, tree, child, "B1", phase.Admitted, "todo", func(member *record.Issue) { member.HandedOver = true })
 	}
+	seedCarried := func(t *testing.T, pool *pgxpool.Pool) {
+		until := fixedNow.Add(-time.Minute)
+		seedSlotted(t, pool, queued, "A")
+		putIssue(t, pool, record.Issue{Key: ended, Tree: ended, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+			Project: testProject, Title: ended, Phase: phase.Done, Generation: 1, Status: "done", LingerUntil: &until})
+		putIssue(t, pool, record.Issue{Key: carried, Tree: ended, Parent: new(ended), Repo: "acme/widgets", DefaultBranch: "main",
+			GitHubRepo: "acme/widgets", Project: testProject, Title: carried, Phase: phase.Testing, Generation: 1, Status: "in_progress",
+			Rank: "B", LastDispatchSeq: 1})
+		inTx(t, pool, func(tx pgx.Tx) {
+			if err := record.NewStore().PutHandover(context.Background(), tx, record.Handover{Issue: carried, Tree: ended, Generation: 1}); err != nil {
+				t.Fatalf("fence the hand-over of %s: %v", carried, err)
+			}
+		})
+		full := quiet(t, 1)
+		apply(t, pool, full, "handover", intake.DispatchIssue{Key: carried, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
+			Status: "todo", Title: carried, Parent: ended, Rank: "B", HandedOver: true, DaemonActor: true, StatusChanged: true}, full.engine)
+		if stands := issue(t, pool, carried); stands.Tree != carried || stands.Status != "todo" || stands.Phase != phase.Testing {
+			t.Fatalf("the carried child = %#v, want a queued root whose task stands at testing", stands)
+		}
+	}
 	tick := func(ctx context.Context, tx pgx.Tx, admission *Admission) error {
 		_, err := admission.Apply(ctx, tx, intake.ControllerTick{})
+		return err
+	}
+	retitle := func(ctx context.Context, tx pgx.Tx, admission *Admission) error {
+		stored, err := record.NewStore().Issue(ctx, tx, carried)
+		if err != nil {
+			return err
+		}
+		_, err = admission.Recover(ctx, tx, []intake.DispatchIssue{{Key: carried, ResolvedRepo: "acme/widgets", Seq: 3, Listed: true,
+			Status: stored.Status, Title: "a new title", Parent: ended, Rank: "B", HandedOver: true}}, 0, intake.DispatchConsumerPosition{Idle: true})
 		return err
 	}
 	for _, tc := range []struct {
 		name, issue string
 		seed        func(*testing.T, *pgxpool.Pool)
-		at          passPoint
 		fact        intake.Fact
+		pass        admissionPass
 	}{
 		{
-			name: "another project's stop of a queued root", issue: queued, seed: seedQueued, at: afterTheRead,
+			name: "another project's stop of a queued root", issue: queued, seed: seedQueued, pass: tick,
 			fact: intake.StopReached{Issue: queued, By: "OTHER-1", Cause: record.StopBacklog, BySeq: 1},
 		},
 		{
-			name: "the stop of the task of a child that waits for its first phase", issue: child, seed: seedChild, at: afterTheRead,
+			name: "the stop of the task of a child that waits for its first phase", issue: child, seed: seedChild, pass: tick,
 			fact: intake.TaskStopped{Issue: child, Task: plan.DefaultTask, By: ownersArchitect(t, tree), Generation: 1},
 		},
 		{
-			name: "a registration that makes an answered root's spec a view", issue: answered, seed: seedAnswered,
+			name: "a tester's move back of a carried child that waits as a root", issue: carried, seed: seedCarried, pass: retitle,
+			fact: intake.BackwardMove{Issue: carried, Requester: claim.RoleTester, To: phase.Implementing, Reason: "the change drops a line"},
+		},
+		{
+			name: "a registration that makes an answered root's spec a view", issue: answered, seed: seedAnswered, pass: tick,
 			fact: intake.GateRegistered{Issue: answered, Step: record.DesignStepSpec, ArtifactID: "artifact-root", Version: 3, DispatchVersion: 3,
 				ViewOf: pendingAncestor, Generation: 1},
 		},
 		{
-			name: "a review of an answered root's own document that ends its step's wait on an ancestor", issue: answered, seed: seedAnswered,
+			name: "a review of an answered root's own document that ends its step's wait on an ancestor", issue: answered, seed: seedAnswered, pass: tick,
 			fact: intake.DispatchArtifact{Key: answered, ArtifactID: "artifact-root", Kind: intake.DispatchArtifactChangesRequested, Version: 3, Latest: 3,
 				Reason: "name the rollback path", Actor: alice, Mark: seqMark(20)},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			expectOneOrder(t, func() besideAPass {
-				b := newBesideAPass(t, tc.issue, tc.at, tc.fact, tick)
+			expectOneOrder(t, func(after int) besideAPass {
+				b := newBesideAPass(t, tc.issue, after, tc.fact, tc.pass)
 				tc.seed(t, b.pool)
 				return b
 			}, func(b besideAPass) issueAfterAPass {
 				settleOwedPasses(t, b.pool, b.admission)
-				b.pass()
+				runPass(t, b.pool, b.admission, tick)
 				stored := issue(t, b.pool, tc.issue)
 				return issueAfterAPass{Status: stored.Status, Phase: stored.Phase, Waits: stored.Awaiting != nil, Slot: holdsSlot(t, b.pool, tc.issue),
-					StoppedBy: stored.StoppedBy, View: stored.ViewOf, Starts: architectStarts(t, b.pool, tc.issue)}
+					StoppedBy: stored.StoppedBy, View: stored.ViewOf, Title: stored.Title, Starts: architectStarts(t, b.pool, tc.issue)}
 			})
 		})
 	}
@@ -221,8 +268,8 @@ func TestTheEndOfAnApprovalClosesTheGateThatAPassCopies(t *testing.T) {
 		Verdict: new(false), Mark: seqMark(50)}
 	listed := intake.DispatchIssue{Key: carryChild, ResolvedRepo: "acme/widgets", Seq: 2, Listed: true, Status: "todo",
 		Title: carryChild, Parent: carryRoot, Rank: "B", HandedOver: true}
-	expectOneOrder(t, func() besideAPass {
-		b := newBesideAPass(t, carryRoot, afterTheBasisGates, end, func(ctx context.Context, tx pgx.Tx, admission *Admission) error {
+	expectOneOrder(t, func(after int) besideAPass {
+		b := newBesideAPass(t, carryRoot, after, end, func(ctx context.Context, tx pgx.Tx, admission *Admission) error {
 			_, err := admission.Recover(ctx, tx, []intake.DispatchIssue{listed}, 0, intake.DispatchConsumerPosition{Idle: true})
 			return err
 		})
@@ -238,7 +285,7 @@ func TestTheEndOfAnApprovalClosesTheGateThatAPassCopies(t *testing.T) {
 			t.Errorf("%s stands in the tree of %s, want the pass to have made it a root", carryChild, carryRoot)
 		}
 		return left
-	})
+	}, afterTheBasisGates)
 }
 
 // An event of a document writes no root and no gate unless a gate names the document. Most versions are of plans and notes,

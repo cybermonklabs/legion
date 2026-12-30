@@ -9,9 +9,10 @@ body: |-
   A root that the daemon admits or resumes also keeps that decision when a stop from another
   project, a design gate registration or an event of its own document arrives at the same moment.
   Before, its status could fall back to `todo`, or its architect could be started twice. A child that
-  the daemon starts while its architect stops its task keeps its status too. An approval
-  that ends while the daemon gives a child a tree of its own no longer leaves the child's design
-  gate open.
+  the daemon starts while its architect stops its task keeps its status too. A child that has a tree
+  of its own, and that waits there for its turn, keeps the new title or rank that the daemon reads
+  while a role moves the child back. An approval that ends while the daemon gives a child a tree of
+  its own no longer leaves the child's design gate open.
 time: 2026-12-29T23:05:00Z
 custom:
   Issue: INFRA-8537
