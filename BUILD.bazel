@@ -269,7 +269,7 @@ harness_test(
 )
 
 # keep
-harness_test(
+tool_harness_test(
     name = "ci_rerun_failures_test",
     size = "small",
     src = "//bazel/sh:python-unittest.sh",
