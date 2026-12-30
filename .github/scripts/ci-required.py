@@ -23,6 +23,14 @@ NATIVE_VETS = {
     'packages/envoy/infra/frontdoor-tailscale/servetest': 'go1.27.4',
 }
 
+# Trees of a module at the repository's root whose Go files no vet here reads.
+ROOT_WITHOUT_VETS = {
+    'bazel',  # //bazel/go:nogo vets its programs where Bazel compiles them
+    'packages/envoy-client/test/fixtures',  # packages with planted failures, whose reports are the fixtures
+    'packages/pi-legion/scripts/skill-scenarios',  # programs that a scenario builds in a repository it prepares
+    'scripts/e2e/lib',  # single-file programs that a live test builds in another tree
+}
+
 CHANGELOG_LIST = Path(__file__).absolute().parents[1] / 'changelog-packages'
 CHANGELOG_PACKAGES = CHANGELOG_LIST.read_text().split() if CHANGELOG_LIST.is_file() else []
 CHANGELOG_ENTRY = re.compile(r'(.+)/\.changes/unreleased/[^/]+\.yaml')
@@ -113,12 +121,20 @@ def changed_inputs(base, head):
             packages.add(package)
         if module := next((parent for parent in parents if parent in VETS), None):
             modules.add(module)
+        if path in ('go.mod', 'go.sum') and root_module(paths):
+            modules.update(VETS)
+            native.update(tree for tree in NATIVE_VETS if tree in paths and f'{tree}/go.mod' not in paths)
         tree = old_paths if status == 'D' else paths
         for parent in parents:
             if parent in NATIVE_VETS or str(PurePosixPath(parent, 'go.mod')) in tree:
                 native.add(parent)
                 break
     return packages & before.keys(), packages & after.keys(), modules, native, paths, before, after, entries, build_changed
+
+
+def root_module(paths):
+    """Whether the Go trees are packages of one module at the repository's root, not modules of a workspace."""
+    return 'go.mod' in paths and 'go.work' not in paths
 
 
 def owners(base, head):
@@ -148,6 +164,17 @@ def vet_status_pipe():
     return descriptor
 
 
+def has_no_vet(path, paths):
+    """Whether a Go file of the module at the repository's root lies in no tree with a vet, a reason to have none, or a
+    go.mod of its own."""
+    for parent in PurePosixPath(path).parents[:-1]:
+        tree = parent.as_posix()
+        if (tree in VETS or tree in NATIVE_VETS or tree in ROOT_WITHOUT_VETS or parent.name == 'testdata'
+                or f'{tree}/go.mod' in paths):
+            return False
+    return True
+
+
 def vet_native_modules(modules, paths, status_pipe):
     for module in sorted(modules):
         directory = Path(module)
@@ -155,11 +182,16 @@ def vet_native_modules(modules, paths, status_pipe):
             continue
         if module not in NATIVE_VETS:
             prefix = f'{module}/' if module else ''
-            if any(path.startswith(prefix) and path.endswith('.go') for path in paths):
-                sys.exit(f'Go module {module!r} needs vet coverage in the base selector first')
+            files = [path for path in paths if path.startswith(prefix) and path.endswith('.go')]
+            if not module and root_module(paths):
+                files = [path for path in files if paths[path] != '040000' and has_no_vet(path, paths)]
+            if files:
+                sys.exit(f'Go module {module!r} needs vet coverage in the base selector first: {files[0]}')
             continue
         manifest = directory / 'go.mod'
-        for part in (*reversed(manifest.parents), manifest, directory / 'go.sum'):
+        if str(manifest) not in paths and root_module(paths):
+            manifest = Path('go.mod')
+        for part in (*reversed(directory.parents), directory, manifest, manifest.with_name('go.sum')):
             if part.is_symlink():
                 sys.exit(f'Symlink in native vet path: {part}')
         if module not in paths:
@@ -303,7 +335,9 @@ def select(base, head, mode='required'):
         changed = before | packages
         models = model_targets(changed, new_tree)
         previous = base_tests(base, before, model_targets(changed, old_tree), gazelle)
-    guard = '//bazel/go:check_go_work_sum' if workspace_changed(base, head) else None
+    guard = None
+    if workspace_changed(base, head):
+        guard = '//bazel/go:check_go_mod_tidy' if root_module(paths) else '//bazel/go:check_go_work_sum'
     labels = query_labels(packages, mode, models=models, extra_test=guard, gazelle=gazelle)
     for package in sorted(packages):
         print(f'Changed package: //{package}', file=sys.stderr)
