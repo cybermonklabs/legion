@@ -36,6 +36,7 @@ go_library(
         "graph.go",
         "heads.go",
         "held_document_blocks.go",
+        "index_owed.go",
         "interaction_nodes.go",
         "issue_backlink_counts.go",
         "issues.go",

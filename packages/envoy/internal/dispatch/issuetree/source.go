@@ -185,6 +185,37 @@ func (s *StoreSource) Documents(ctx context.Context) (*displaymodel.IssueTreeDoc
 	return roles, list, rows.Err()
 }
 
+var treeIndexOwed = `with behind as materialized (
+	select a.id,a.issue_key,a.slug,a.ref_key,true as named
+	from artifacts a where a.issue_key=$1 and a.kind='doc' and ` + visibleDocumentWith("a", "$2", "$3") + ` and ` + refs.BlockIndexBehind("a.id") + `
+)
+select ` + refs.IndexOwed(`(
+	select * from behind where $4='issue' or behind.ref_key=split_part($5,'#',1) or `+refs.MayHoldBlocks("behind.id", "array['check']")+`
+)`)
+
+// IndexOwed names the documents that the branch at position draws blocks from, or their counts, and
+// whose newest version the block index does not hold yet. Beside the branch's own document those are
+// the documents with checks, because a check stands under the requirement that it serves.
+func (s *StoreSource) IndexOwed(ctx context.Context, position Position) (*displaymodel.IndexOwed, error) {
+	switch position.Kind {
+	case "issue", "artifact", "block":
+	default:
+		return nil, nil
+	}
+	if s.beforeTime != nil {
+		return nil, nil
+	}
+	return s.indexOwed(ctx, treeIndexOwed, s.issue, s.actor, s.viewer, position.Kind, position.ID)
+}
+
+func (s *StoreSource) indexOwed(ctx context.Context, statement string, args ...any) (*displaymodel.IndexOwed, error) {
+	var owed *displaymodel.IndexOwed
+	if err := s.q.QueryRow(ctx, statement, args...).Scan(&owed); err != nil {
+		return nil, fmt.Errorf("read the documents of the tree that the block index is behind of: %w", err)
+	}
+	return owed, nil
+}
+
 func visibleDocument(a string) string {
 	return visibleDocumentWith(a, "$4", "$5")
 }

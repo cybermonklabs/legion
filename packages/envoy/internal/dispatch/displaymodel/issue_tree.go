@@ -48,6 +48,10 @@ import (
 // the issue is open and the reader's credential would be admitted by a write of the issue's
 // project; MaySettle is MayWrite and the credential holds approve. The three are absent on every
 // other read.
+//
+// IndexOwed names the documents of the page whose newest text the block index does not hold yet: the
+// blocks of each, their order and their counts are of an earlier version. It is absent where none is,
+// and on a read of the exchange.
 type IssueTreeRead struct {
 	Issue          string                  `json:"issue"`
 	View           string                  `json:"view,omitempty" enum:"plan,conversation"`
@@ -62,6 +66,7 @@ type IssueTreeRead struct {
 	AgentThreads   *int                    `json:"agent_threads,omitempty"`
 	MayWrite       *bool                   `json:"may_write,omitempty"`
 	MaySettle      *bool                   `json:"may_settle,omitempty"`
+	IndexOwed      *IndexOwed              `json:"index_owed,omitempty"`
 }
 
 // IssueTreeDocuments is an issue's role documents by artifact id, each null where the issue holds

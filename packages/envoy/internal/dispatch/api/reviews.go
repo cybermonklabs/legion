@@ -223,6 +223,7 @@ type approvalRequestResponse struct {
 	Approval       displaymodel.ArtifactApprovalWithTree `json:"approval"`
 	Coverage       []string                              `json:"coverage"`
 	CoverageUnread bool                                  `json:"coverage_unread,omitempty"`
+	IndexOwed      *displaymodel.IndexOwed               `json:"index_owed,omitempty"`
 	SpecForm       *core.SpecFormSummary                 `json:"spec_form,omitempty"`
 }
 
@@ -253,7 +254,7 @@ func (s *server) requestApproval(w http.ResponseWriter, r *http.Request, input a
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	coverage, coverageUnread, err := s.approvalCoverage(r.Context(), pool, actor, r.PathValue("id"))
+	coverage, err := s.approvalCoverageOf(r.Context(), pool, actor, r.PathValue("id"))
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -301,7 +302,8 @@ func (s *server) requestApproval(w http.ResponseWriter, r *http.Request, input a
 		return
 	}
 	trees, artifact := texttrees.Wanted(r), held.artifact
-	answer = approvalRequestResponse{ArtifactID: artifact.ID, Version: held.Documents[0].Version, Coverage: coverage, CoverageUnread: coverageUnread, SpecForm: formSummary}
+	answer = approvalRequestResponse{ArtifactID: artifact.ID, Version: held.Documents[0].Version,
+		Coverage: coverage.gaps, CoverageUnread: coverage.unread, IndexOwed: coverage.indexOwed, SpecForm: formSummary}
 	if requesting.Ask == nil {
 		answer.Approval = newArtifactApprovalRead(*artifact.Approval, trees)
 		return http.StatusOK, answer, true

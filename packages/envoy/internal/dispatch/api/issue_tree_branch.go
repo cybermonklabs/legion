@@ -267,6 +267,11 @@ func (s *server) getIssueTreeV2(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	answer.IndexOwed, err = source.IndexOwed(ctx, position)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
 	answer, err = issuetree.Page(ctx, source, position, root, answer, cursor, issuetree.MaxChildren)
 	if errors.Is(err, issuetree.ErrNodeTooLarge) {
 		err = core.Errorf(apicode.TreeNodeTooLarge, "a tree node cannot fit on a page")
