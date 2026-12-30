@@ -185,22 +185,23 @@ func TestOneLostProjectGetsNewAuthority(t *testing.T) {
 	s := newSignedStand(t)
 	s.source.setList(t, 10, accesswire.List{Projects: []accesswire.Project{
 		{Key: "PP", State: accesswire.Public}, {Key: "QQ", State: accesswire.Public},
-		{Key: "RR", State: accesswire.Private, Named: []string{keepsP, losesP}},
+		{Key: "RR", State: accesswire.Private, Named: []string{keepsP, losesP}}, {Key: "SS", State: accesswire.Public, Revision: 8},
 	}})
 	s.startCopies(t, true, true)
 	s.awaitList(t, 10)
 	machine := s.machineOf(t, losesP)
 	lost := slices.Concat(s.onMachine(t, machine, "the session that loses PP", session, "PP QQ"),
-		s.onMachine(t, machine, "the session whose person RR names no more", "ses_named_no_more", "RR QQ"))
-	stay := s.staying(t, s.onMachine(t, s.machineOf(t, keepsP), "somebody named for PP and RR", "ses_named", "PP QQ RR"))
+		s.onMachine(t, machine, "the session whose person RR names no more", "ses_named_no_more", "RR QQ"),
+		s.onMachine(t, machine, "the session that loses SS, private by an older revision in a restored Dispatch,", "ses_older_revision", "SS QQ"))
+	stay := s.staying(t, s.onMachine(t, s.machineOf(t, keepsP), "somebody named for PP, RR and SS", "ses_named", "PP QQ RR SS"))
 	s.awaitCuts(t, "list_reconciled")
 	requireStay(t, stay, "before the loss")
 
 	s.requireCut(t, lost, 11, accesswire.List{Projects: []accesswire.Project{
 		{Key: "PP", State: accesswire.Private, Named: []string{keepsP}}, {Key: "QQ", State: accesswire.Public},
-		{Key: "RR", State: accesswire.Private, Named: []string{keepsP}},
+		{Key: "RR", State: accesswire.Private, Named: []string{keepsP}}, {Key: "SS", State: accesswire.Private, Revision: 5, Named: []string{keepsP}},
 	}}, "project_lost")
-	requireStay(t, stay, "with the sessions that lost PP and RR")
+	requireStay(t, stay, "with the sessions that lost PP, RR and SS")
 	for _, one := range lost {
 		s.requireRefusedByEachCopy(t, one, one.token, "access_lost", "by its old token, which names the project that it lost")
 	}
