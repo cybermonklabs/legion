@@ -4,7 +4,7 @@
 # must fail: TestAnUndeclaredAccountRefusesBeforeAServerFallsSilentInItsPass
 --- a/packages/envoy/natscensus/census.go
 +++ b/packages/envoy/natscensus/census.go
-@@ -234,9 +234,7 @@
+@@ -238,9 +238,7 @@
  		case !ok:
  			problems = append(problems, strconv.Quote(server)+" did not answer")
  		case !loud:
@@ -15,7 +15,7 @@
  		}
  	}
  	if len(problems) > 0 {
-@@ -344,6 +342,9 @@
+@@ -348,6 +346,9 @@
  }
  
  func (r reader) accounts(ctx context.Context, server string, p pass) ([]AccountGraph, error) {
@@ -23,5 +23,5 @@
 +		return nil, err
 +	}
  	r.o.seam.beforeAccounts(server)
- 	accounts := slices.Sorted(slices.Values(p.accounts))
- 	answers, errs := make([]answer, len(accounts)), make([]error, len(accounts))
+ 	graphs := make([]AccountGraph, 0, len(p.accounts))
+ 	err := r.eachAccount(ctx, server, p.accounts, func(account string, a answer) error {
