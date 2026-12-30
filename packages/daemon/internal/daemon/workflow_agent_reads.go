@@ -116,7 +116,7 @@ func (w *workflowRuntime) collectFactTotals(issue string, discover workflow.Fact
 		if len(agents) == 0 {
 			return
 		}
-		w.readTotals(ctx, agents, &factTotalsObserver{issue: issue, boundary: boundary, started: func(key record.LaunchKey) {
+		w.readTotals(ctx, agents, factTotalsObserver{issue: issue, boundary: boundary, started: func(key record.LaunchKey) {
 			mu.Lock()
 			reading[key.Claim] = key.Generation
 			mu.Unlock()
@@ -282,7 +282,7 @@ func (w *workflowRuntime) readSharedModelTotals(ctx context.Context, clock super
 	}
 }
 
-func (w *workflowRuntime) readTotals(ctx context.Context, agents []claim.Token, observed *factTotalsObserver) (workflow.FactReads, workflow.FactPendingFinals) {
+func (w *workflowRuntime) readTotals(ctx context.Context, agents []claim.Token, observed factTotalsObserver) (workflow.FactReads, workflow.FactPendingFinals) {
 	r := w.outboxWake.Load()
 	if r == nil || r.supervisor == nil {
 		return nil, nil
@@ -317,7 +317,7 @@ func (w *workflowRuntime) readTotals(ctx context.Context, agents []claim.Token, 
 		authenticated, hasGeneration := conn.(interface{ Generation() uint64 })
 		current, _ := sup.supervisedMachine(agent)
 		matching := hasGeneration && current == machine && authenticated.Generation() == view.Generation
-		if matching && observed != nil && observed.started != nil {
+		if matching {
 			observed.started(record.LaunchKey{Claim: agent, Generation: view.Generation})
 		}
 		launches = append(launches, &launchRead{token: agent, generation: view.Generation, conn: conn, authenticated: matching})
@@ -333,11 +333,6 @@ func (w *workflowRuntime) readTotals(ctx context.Context, agents []claim.Token, 
 		var read sync.WaitGroup
 		for _, launch := range launches {
 			read.Go(func() {
-				if observed == nil {
-					launch.totals, launch.err = launch.conn.ModelTotals(bounded)
-					launch.at = clock.Now()
-					return
-				}
 				sample, owner := w.readSharedModelTotals(bounded, clock, launch.token, launch.conn, observed.boundary)
 				launch.modelTotalsObservation = sample
 				key := record.LaunchKey{Claim: launch.token, Generation: launch.totals.Generation}
@@ -350,7 +345,7 @@ func (w *workflowRuntime) readTotals(ctx context.Context, agents []claim.Token, 
 						if key.Generation == launch.generation {
 							read.StableSince = launch.totals.StableSince
 							if launch.authenticated {
-								receipt = observed
+								receipt = &observed
 							}
 						}
 						notify = observed.observe(key, &read)
@@ -372,9 +367,7 @@ func (w *workflowRuntime) readTotals(ctx context.Context, agents []claim.Token, 
 		pending = workflow.FactPendingFinals{}
 		noteFinal := func(key record.LaunchKey) {
 			pending[key] = true
-			if observed != nil {
-				observed.observe(key, nil)()
-			}
+			observed.observe(key, nil)()
 		}
 		for _, write := range under {
 			noteFinal(write.key)

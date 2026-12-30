@@ -26,7 +26,7 @@ func TestAFactMarksALiveLaunchWhoseFinalTotalsAreOnTheWay(t *testing.T) {
 		}
 		walk := newTotalsWalk(t, refused)
 		walk.sup.finals.begin(liveFinalLaunch, record.LaunchRead{})()
-		reads, pending := walk.w.readTotals(t.Context(), []claim.Token{totalsPlanner}, nil)
+		reads, pending := walk.readFactTotals()
 		if _, _, ok := readOf(reads, totalsPlanner); ok {
 			t.Fatalf("the refused read gave totals %+v, want none", reads)
 		}
@@ -47,7 +47,7 @@ func TestAFactMarksALiveLaunchWhoseFinalTotalsAreOnTheWay(t *testing.T) {
 		}
 		done := make(chan result, 1)
 		go func() {
-			reads, pending := walk.w.readTotals(t.Context(), []claim.Token{totalsPlanner}, nil)
+			reads, pending := walk.readFactTotals()
 			done <- result{reads, pending}
 		}()
 		testwait.Receive(t, "the wait for the held final", walk.waits())
@@ -74,7 +74,7 @@ func TestAFactMarksALiveLaunchWhoseFinalTotalsAreOnTheWay(t *testing.T) {
 		t.Cleanup(end)
 		done := make(chan workflow.FactPendingFinals, 1)
 		go func() {
-			_, pending := walk.w.readTotals(t.Context(), []claim.Token{totalsPlanner}, nil)
+			_, pending := walk.readFactTotals()
 			done <- pending
 		}()
 		testwait.Receive(t, "the wait for the held final", walk.waits())
@@ -88,9 +88,12 @@ func TestAFactMarksALiveLaunchWhoseFinalTotalsAreOnTheWay(t *testing.T) {
 		}
 	})
 	t.Run("a connected launch whose final write began before the read is marked too", func(t *testing.T) {
+		readStarted := make(chan struct{})
 		walk := newTotalsWalk(t, func(context.Context) (runtime.LaunchTotals, error) {
+			close(readStarted)
 			return runtime.LaunchTotals{Generation: 2}, nil
 		})
+		walk.keepSamples()
 		end := walk.sup.finals.begin(liveFinalLaunch, record.LaunchRead{})
 		t.Cleanup(end)
 		type result struct {
@@ -99,10 +102,11 @@ func TestAFactMarksALiveLaunchWhoseFinalTotalsAreOnTheWay(t *testing.T) {
 		}
 		done := make(chan result, 1)
 		go func() {
-			reads, pending := walk.w.readTotals(t.Context(), []claim.Token{totalsPlanner}, nil)
+			reads, pending := walk.readFactTotals()
 			done <- result{reads, pending}
 		}()
 		testwait.Receive(t, "the wait for the launch's begun final", walk.waits())
+		testwait.Receive(t, "the connected worker's model totals read to start", readStarted)
 		walk.clock.advance(streamDrainBound)
 		if fired := walk.clock.fire(streamDrainBound); fired != 1 {
 			t.Fatalf("firing the bound ran %d timers, want one", fired)
@@ -125,7 +129,7 @@ func TestAFactMarksALiveLaunchWhoseFinalTotalsAreOnTheWay(t *testing.T) {
 		}
 		done := make(chan result, 1)
 		go func() {
-			reads, pending := walk.w.readTotals(t.Context(), []claim.Token{totalsPlanner}, nil)
+			reads, pending := walk.readFactTotals()
 			done <- result{reads, pending}
 		}()
 		testwait.Receive(t, "the fact's ask for the stream's mark", asked)
@@ -152,7 +156,7 @@ func TestAFactMarksALiveLaunchWhoseFinalTotalsAreOnTheWay(t *testing.T) {
 		}
 		done := make(chan result, 1)
 		go func() {
-			reads, pending := walk.w.readTotals(t.Context(), []claim.Token{totalsPlanner}, nil)
+			reads, pending := walk.readFactTotals()
 			done <- result{reads, pending}
 		}()
 		testwait.Receive(t, "the planner's read to start", started)

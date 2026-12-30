@@ -396,6 +396,81 @@ func lateCountFixture() record.LateCount {
 	}
 }
 
+func TestADiscardedLiveModelCountHasADiagnostic(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, side string
+		sequence   uint64
+		kept       bool
+	}{
+		{name: "start after end", side: "start", sequence: 3},
+		{name: "end before start", side: "end", sequence: 1},
+		{name: "missing live start", side: "start"},
+		{name: "missing live end that cannot use a final", side: "end"},
+		{name: "end follows start", side: "end", sequence: 3, kept: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			pool := migratedPool(t)
+			const issue = "LEGION-208"
+			seedAt(t, pool, record.Issue{Key: issue, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+				Tree: issue, Project: "LEGION", Title: "root", Generation: 1, Status: "in_progress", Rank: "U"}, phase.Implementing)
+			agent := seedPhaseWorker(t, pool, issue, claim.RoleImplementer, "")
+			run := claimRunOf(t, pool, issue, 1, agent)
+			key := record.LaunchKey{Claim: agent, Generation: 2}
+			logged := &testlog.Buffer{}
+			engine := testEngine(config.DesignGateRootIssues, slog.New(slog.NewJSONHandler(logged, &slog.HandlerOptions{Level: slog.LevelWarn})))
+			count := record.LateCount{Project: "LEGION", Issue: issue, Record: run.Kept, Starts: run.Ref.Starts(),
+				Spans: []record.CountSpan{{SetModel: modelA}}, EndBoundary: run.StartedAt.Add(time.Minute)}
+			read := func(sequence uint64) *record.LaunchRead {
+				return &record.LaunchRead{Totals: shimwire.Totals{Read: sequence, SetModel: modelA, Counts: []shimwire.ModelCount{calls(modelA, sequence)}},
+					At: run.StartedAt.Add(time.Duration(sequence) * time.Second)}
+			}
+			var reply *record.LaunchRead
+			if tc.sequence != 0 {
+				reply = read(tc.sequence)
+			}
+			waitForRead := engine.keepLateEnd
+			known := read(2)
+			if tc.side == "start" {
+				count.StartGeneration, count.EndReadAt = key.Generation, &known.At
+				count.Spans[0].End = &known.Totals
+				waitForRead = engine.keepLateStart
+			} else {
+				count.StartReadAt, count.Spans[0].Start = known.At, &known.Totals
+				count.AwaitRead = &record.AwaitedEnd{Generation: key.Generation, LiveReadOnly: true}
+			}
+			seedRecord(t, pool, func(tx pgx.Tx) error { return engine.store.KeepLateCount(ctx, tx, count) })
+			if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+				kept, err := waitForRead(ctx, tx, run.Ref, run.Kept.ID, key, reply)
+				if err == nil && kept != tc.kept {
+					return fmt.Errorf("kept live count = %t, want %t", kept, tc.kept)
+				}
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+			var kept bool
+			if err := pool.QueryRow(ctx, `select exists(select 1 from step_late_counts where id = $1)`, run.Kept.ID).Scan(&kept); err != nil || kept != tc.kept {
+				t.Fatalf("committed late count exists = %t, error %v, want %t", kept, err, tc.kept)
+			}
+			if tc.kept {
+				if logged.String() != "" {
+					t.Fatalf("the kept count logged a warning: %s", logged.String())
+				}
+				return
+			}
+			var warning struct {
+				Level, Issue, Step, Agent, Reason string
+			}
+			if err := json.Unmarshal([]byte(logged.String()), &warning); err != nil ||
+				warning.Level != "WARN" || warning.Issue != issue || warning.Step != run.Kept.ID || warning.Agent != string(agent) || warning.Reason == "" {
+				t.Fatalf("the committed drop logged %q, want one warning naming issue %s, step %s, agent %s and the reason", logged.String(), issue, run.Kept.ID, agent)
+			}
+		})
+	}
+}
+
 func TestAStaleCountRecoversAfterItsCountTransactionRollsBack(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

@@ -60,6 +60,9 @@ func TestDispatchEventsCommitWhileModelTotalsArePending(t *testing.T) {
 	setup, setupApplied := eventProgressTitle(r, r.key, "Title that requests the first model count")
 	read := testwait.Receive(t, "the daemon to start a model totals request", held.started)
 	reply := testwait.Receive(t, "the worker to hold the same model totals request", held.frames)
+	if read.generation != original {
+		t.Fatalf("the held request used worker generation %d, want %d", read.generation, original)
+	}
 	t.Logf("worker %s generation %d withheld model totals frame %s after the daemon started its request at %s",
 		worker.token, original, reply.ID, read.started.UTC().Format(time.RFC3339Nano))
 	waitEventProgress(r, held, read.ctx, setup)
@@ -220,21 +223,17 @@ func TestDispatchEventsCommitWhileModelTotalsArePending(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = lock.Rollback(context.Background()) }()
-	var locked string
-	if err := lock.QueryRow(t.Context(), `select key from issues where key = $1 for update`, missed.Key).Scan(&locked); err != nil || locked != missed.Key {
-		t.Fatalf("hold recovery's issue write: locked %q, error %v", locked, err)
+	var priorRevision int64
+	if err := lock.QueryRow(t.Context(), `select last_dispatch_seq from issues where key = $1 for update`, missed.Key).Scan(&priorRevision); err != nil || priorRevision >= missed.LastSeq {
+		t.Fatalf("hold recovery's issue write %s: committed revision %d, want below %d, error %v", missed.Key, priorRevision, missed.LastSeq, err)
 	}
 	recovery := watchEventProgress(&watch, worker)
 	close(recovery.release)
 	allowWorkflowRead()
 	recoveredRead := testwait.Receive(t, "the reconciler to request totals after reading the missed stop", recovery.started)
 	recoveredReply := testwait.Receive(t, "the worker to hold the recovery request", recovery.frames)
-	recovered := missed
-	recovered.source = "dispatch-stop-read"
-	recovered.id = fmt.Sprintf("stop:%s:%d", missed.Key, missed.LastSeq)
-	alreadyApplied, err := intake.Applied(t.Context(), r.st.Pool(), recovered.source, []string{recovered.id})
-	if err != nil || alreadyApplied[recovered.id] {
-		t.Fatalf("the recovered receipt %s existed before the held request: %v, err %v", recovered.id, alreadyApplied, err)
+	if recoveredRead.generation != recoveredClaim.Generation {
+		t.Fatalf("the held recovery request used worker generation %d, want %d", recoveredRead.generation, recoveredClaim.Generation)
 	}
 	var beforeStop int64
 	if err := lock.QueryRow(t.Context(), `select coalesce(max(id), 0) from outbox where issue = $1`, missed.Key).Scan(&beforeStop); err != nil {
@@ -245,7 +244,11 @@ func TestDispatchEventsCommitWhileModelTotalsArePending(t *testing.T) {
 	}
 	t.Logf("recovery request %s began at %s before unlocking the recovered issue's write",
 		recoveredReply.ID, recoveredRead.started.UTC().Format(time.RFC3339Nano))
-	waitEventProgress(r, recovery, recoveredRead.ctx, recovered)
+	revision, err := observeEventProgress(r, recovery, recoveredRead.ctx, missed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("recovery committed issue %s at revision %d for withheld Dispatch event %s", missed.Key, revision, missed.id)
 	row, request := eventProgressShutdown(r, beforeStop, worker.token)
 	if err := recovery.pending(recoveredRead.ctx); err != nil {
 		t.Fatalf("before observing shutdown row %d for %s: %v", row, worker.token, err)
@@ -317,6 +320,9 @@ func TestDispatchLifecycleEventsCommitWhileModelTotalsArePending(t *testing.T) {
 			setup := relay(requestIssue, "Park to request model totals", "backlog")
 			read := testwait.Receive(t, "the lifecycle event's model totals request", held.started)
 			frame := testwait.Receive(t, "the authenticated worker to hold the reply", held.frames)
+			if read.generation != launch {
+				t.Fatalf("the lifecycle request used worker generation %d, want %d", read.generation, launch)
+			}
 			t.Logf("worker %s launch %d withheld reply %s after the request started at %s",
 				worker.token, launch, frame.ID, read.started.UTC().Format(time.RFC3339Nano))
 			waitEventProgress(r, held, read.ctx, setup)
@@ -355,9 +361,17 @@ func newEventProgressRig(t *testing.T, watch *atomic.Pointer[eventProgressReques
 					if !ok || held == nil || held.token != token {
 						return conn, ok
 					}
-					return totalsConn{Conn: conn, read: func(ctx context.Context) (runtime.LaunchTotals, error) {
-						return held.read(ctx, conn)
-					}}, true
+					authenticated, ok := conn.(interface{ Generation() uint64 })
+					if !ok {
+						t.Errorf("worker %s has no generation on its connection %T", token, conn)
+						return conn, true
+					}
+					return eventProgressConn{
+						totalsConn: totalsConn{Conn: conn, read: func(ctx context.Context) (runtime.LaunchTotals, error) {
+							return held.read(ctx, authenticated.Generation(), conn)
+						}},
+						generation: authenticated.Generation(),
+					}, true
 				})
 			}
 		}
@@ -415,8 +429,16 @@ type eventProgressRequest struct {
 	finished  chan struct{}
 }
 
+type eventProgressConn struct {
+	totalsConn
+	generation uint64
+}
+
+func (c eventProgressConn) Generation() uint64 { return c.generation }
+
 type eventProgressRead struct {
 	started    time.Time
+	generation uint64
 	ctx        context.Context
 	cancel     context.CancelCauseFunc
 	collection context.Context
@@ -436,14 +458,14 @@ func watchEventProgress(watch *atomic.Pointer[eventProgressRequest], worker *ste
 	return held
 }
 
-func (h *eventProgressRequest) read(ctx context.Context, conn runtime.Conn) (runtime.LaunchTotals, error) {
+func (h *eventProgressRequest) read(ctx context.Context, generation uint64, conn runtime.Conn) (runtime.LaunchTotals, error) {
 	if !h.observed.CompareAndSwap(false, true) {
 		return conn.ModelTotals(ctx)
 	}
 	read, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
 	defer close(h.finished)
-	h.started <- eventProgressRead{ctx: read, cancel: cancel, started: time.Now(), collection: ctx}
+	h.started <- eventProgressRead{ctx: read, cancel: cancel, started: time.Now(), collection: ctx, generation: generation}
 	totals, err := conn.ModelTotals(read)
 	h.returned.Store(true)
 	h.responded <- eventProgressResponse{totals: totals, err: err}
@@ -473,6 +495,7 @@ type eventProgressChange struct {
 func eventProgressTitle(r *ownerStepsRig, issue, title string) (eventProgressChange, <-chan error) {
 	r.t.Helper()
 	change := recordEventProgressChange(r, issue, title, "")
+	change.source = "statistics-fixture"
 	done := make(chan error, 1)
 	go func() {
 		result, err := r.apply(r.t.Context(), change.source, change.id, change.fact)
@@ -509,9 +532,9 @@ func recordEventProgressChange(r *ownerStepsRig, issue, title, status string) ev
 		}
 		fact, _, err := intake.DecodeDispatchEvent(r.cfg.Project, issue, raw)
 		if err != nil || fact == nil {
-			r.t.Fatalf("decode Dispatch event %s: %v (%T)", event.factID(), err, fact)
+			r.t.Fatalf("decode Dispatch event %d: %v (%T)", event.ID, err, fact)
 		}
-		return eventProgressChange{createdIssue: changed, source: "dispatch", id: event.factID(), title: title, status: status, fact: fact}
+		return eventProgressChange{createdIssue: changed, id: fmt.Sprint(event.ID), title: title, status: status, fact: fact}
 	}
 	r.t.Fatalf("Dispatch returned no issue.updated event for %s at revision %d", issue, changed.LastSeq)
 	return eventProgressChange{}
@@ -537,6 +560,7 @@ func waitEventProgress(r *ownerStepsRig, held *eventProgressRequest, readCtx con
 func observeEventProgress(r *ownerStepsRig, held *eventProgressRequest, readCtx context.Context, event eventProgressChange) (int64, error) {
 	t := r.t
 	t.Helper()
+	requireReceipt := event.source != ""
 	var recordedTitle string
 	var recordedSeq int64
 	var processed bool
@@ -550,13 +574,13 @@ func observeEventProgress(r *ownerStepsRig, held *eventProgressRequest, readCtx 
 				statusCommitted = event.status == "" || issue.DispatchStatus == event.status && issue.StoppedBy == event.Key
 			}
 			var marked bool
-			if err == nil {
+			if err == nil && requireReceipt {
 				err = tx.QueryRow(ctx, `select exists (select 1 from processed_events where source = $1 and event_id = $2)`,
 					event.source, event.id).Scan(&marked)
 			}
 			return marked, err
 		})
-		return held.pending(readCtx) != nil || (processed && observed == nil && recordedTitle == event.title && recordedSeq >= event.LastSeq && statusCommitted)
+		return held.pending(readCtx) != nil || ((!requireReceipt || processed) && observed == nil && recordedTitle == event.title && recordedSeq >= event.LastSeq && statusCommitted)
 	})
 	if err := held.pending(readCtx); err != nil {
 		return recordedSeq, fmt.Errorf("before committing %q for %s at revision %d: %w", event.title, event.Key, event.LastSeq, err)

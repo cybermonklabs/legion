@@ -19,8 +19,11 @@ func (e *Engine) keepLateStart(ctx context.Context, tx pgx.Tx, ref record.StepRe
 	if err != nil || !ok || count.StartGeneration != key.Generation {
 		return false, err
 	}
+	if read == nil {
+		return e.dropLiveCount(ctx, tx, count, "no start sample covers the step boundary")
+	}
 	if !applyLateStart(&count, read) {
-		return false, e.store.DropLateCount(ctx, tx, id)
+		return e.dropLiveCount(ctx, tx, count, "the end sample does not follow the start sample")
 	}
 	return true, e.store.KeepLateCount(ctx, tx, count)
 }
@@ -52,19 +55,19 @@ func (e *Engine) keepLateEnd(ctx context.Context, tx pgx.Tx, ref record.StepRef,
 		return false, err
 	}
 	awaited := *count.AwaitRead
-	count.AwaitRead = nil
-	count.EndRead = nil
+	if read == nil && awaited.LiveReadOnly {
+		return e.dropLiveCount(ctx, tx, count, "no live end sample covers the step boundary")
+	}
 	if read == nil {
-		if awaited.LiveReadOnly {
-			return false, e.store.DropLateCount(ctx, tx, id)
-		}
+		count.AwaitRead, count.EndRead = nil, nil
 		count.Awaits = append(count.Awaits, awaited)
 		return true, e.store.KeepLateCount(ctx, tx, count)
 	}
 	span := &count.Spans[awaited.Span]
 	if span.Start != nil && !readFollows(record.LaunchRead{Totals: *span.Start, At: count.StartReadAt}, *read) {
-		return false, e.store.DropLateCount(ctx, tx, id)
+		return e.dropLiveCount(ctx, tx, count, "the end sample does not follow the start sample")
 	}
+	count.AwaitRead, count.EndRead = nil, nil
 	if count.StartGeneration == key.Generation {
 		count.EndReadAt = &read.At
 	}
@@ -76,6 +79,15 @@ func (e *Engine) keepLateEnd(ctx context.Context, tx pgx.Tx, ref record.StepRef,
 	e.logUsedRead(ctx, stepRead{step: id, issue: ref.Issue(), place: ref.Place(),
 		startedAt: count.StartedAt, side: "end", key: key, read: *read, endedBy: count.EndedBy})
 	return true, e.store.KeepLateCount(ctx, tx, count)
+}
+
+func (e *Engine) dropLiveCount(ctx context.Context, tx pgx.Tx, count record.LateCount, reason string) (bool, error) {
+	ends := count.Awaits
+	if count.AwaitRead != nil {
+		ends = slices.Concat(ends, []record.AwaitedEnd{*count.AwaitRead})
+	}
+	e.logDroppedCount(ctx, count, slog.LevelWarn, LateCountUncountableLine, ends, reason)
+	return false, e.store.DropLateCount(ctx, tx, count.Record.ID)
 }
 
 const LateCountLine = "workflow: a step's record counts the final totals of a launch kept after its end"
