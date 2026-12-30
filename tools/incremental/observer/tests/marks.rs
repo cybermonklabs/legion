@@ -8,6 +8,10 @@ use common::{Lists, Scratch, Worker, asked, files, settings};
 use observer::{Ask, Got, Settings, answer};
 use std::path::PathBuf;
 
+/// For the toy worker: starts a helper that has only its second thread by the time of its first answer. Of such a process the
+/// kernel says that it has ended.
+const STARTS_ANOTHER_THREAD: &str = concat!("starts ", env!("CARGO_BIN_EXE_odd"), " answers");
+
 /// The toy worker.
 fn worker() -> PathBuf {
     PathBuf::from(env!("CARGO_BIN_EXE_toy-worker"))
@@ -161,9 +165,30 @@ fn a_process_that_outlives_its_unit_is_named_and_its_unit_has_no_record() {
     for order in ["begin one", "child c.txt", "end one", "wait"] {
         worker.ask(order);
     }
-    let one = worker.watched.seen("one", &[], &[]);
-    assert!(one.gaps.iter().any(|gap| gap.contains("left the process")), "{:?}", one.gaps);
+    for order in ["begin two", STARTS_ANOTHER_THREAD, "ask c.txt", "end two"] {
+        assert_eq!(worker.ask(order), "ok", "{order}");
+    }
+    for unit in ["one", "two"] {
+        let gaps = worker.watched.seen(unit, &[], &[]).gaps;
+        assert!(gaps.iter().any(|gap| gap.contains("left the process")), "{unit}: {gaps:?}");
+    }
     worker.end();
+}
+
+/// No process of the work is left, also none whose maker and whose first thread have ended.
+#[test]
+fn who_ends_the_work_ends_each_orphan_of_it() {
+    use std::os::unix::fs::OpenOptionsExt;
+    let (scratch, settings) = ready("ends-orphans");
+    // It has both ends of its input, so that has no end of its own.
+    let line = format!("mkfifo in; ({} answers <>in & echo $!); echo a.txt > in; read stop", env!("CARGO_BIN_EXE_odd"));
+    let mut worker = Worker::start(&["/bin/sh", "-c", &line], &scratch.at, &settings);
+    let orphan: i32 = worker.hear().parse().expect("its number");
+    assert_eq!(worker.hear(), "a");
+    worker.watched.kill();
+    let has_it = std::fs::File::options().write(true).custom_flags(libc::O_NONBLOCK).open(scratch.at.join("in"));
+    unsafe { libc::kill(orphan, libc::SIGKILL) };
+    assert_eq!(has_it.err().and_then(|error| error.raw_os_error()), Some(libc::ENXIO), "nobody has its input open");
 }
 
 #[test]
@@ -576,6 +601,10 @@ fn what_a_helper_read_for_one_unit_counts_for_the_next() {
     asks_a_helper(
         &["helper", "begin one", "ask a.txt", "end one", "begin two", "ask b.txt", "end two"],
         "helper-before",
+    );
+    asks_a_helper(
+        &[STARTS_ANOTHER_THREAD, "begin one", "ask a.txt", "end one", "begin two", "ask b.txt", "end two"],
+        "helper-by-its-second-thread",
     );
     asks_a_helper(
         &["begin one", "helper", "ask a.txt", "end one", "begin two", "ask b.txt", "end two"],

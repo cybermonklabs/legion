@@ -496,6 +496,34 @@ unsafe fn setitimer_real(every: i64) {
     unsafe { must(syscall(SYS_setitimer, ITIMER_REAL, [0i64, every, 0, every].as_ptr(), 0), "setitimer") };
 }
 
+/// Ends the first thread, and does this by another one after that.
+unsafe fn by_another_thread(does: impl FnOnce() + Send + 'static) {
+    static FIRST: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(1);
+    std::thread::spawn(move || {
+        // The kernel writes 0 there when the first thread has ended.
+        while FIRST.load(std::sync::atomic::Ordering::SeqCst) != 0 {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        does();
+    });
+    unsafe {
+        syscall(SYS_set_tid_address, FIRST.as_ptr());
+        syscall(SYS_exit, 0);
+    }
+}
+
+/// Answers each line with what is in the file that the first one names, by another thread than its first one. It ends with its
+/// input.
+fn answers() {
+    let mut kept = None;
+    for line in std::io::stdin().lines() {
+        let path = line.expect("a line");
+        let kept: &mut String = kept.get_or_insert_with(|| std::fs::read_to_string(path).unwrap_or_default());
+        println!("{}", kept.trim_end());
+    }
+    unsafe { _exit(0) };
+}
+
 /// Answers the first line, and with the second one it makes one look, which signals try to end, and ends. No call of it
 /// stops but that look. It writes to `said` whether the look was ended. A signal comes with each byte of its input.
 ///
@@ -544,18 +572,7 @@ unsafe fn loses(shape: &str, said: &str) {
                 wait(std::ptr::null_mut());
                 does();
             }
-            "thread" => {
-                static FIRST: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(1);
-                std::thread::spawn(move || {
-                    // The kernel writes 0 there when the first thread has ended.
-                    while FIRST.load(std::sync::atomic::Ordering::SeqCst) != 0 {
-                        std::thread::sleep(std::time::Duration::from_millis(1));
-                    }
-                    does();
-                });
-                syscall(SYS_set_tid_address, FIRST.as_ptr());
-                syscall(SYS_exit, 0);
-            }
+            "thread" => by_another_thread(does),
             _ if fork() == 0 => does(),
             "below" => {
                 wait(std::ptr::null_mut());
@@ -1054,6 +1071,7 @@ pub fn main() {
             println!("{}", Command::new(s(1)).args(&a[2..]).status().unwrap());
         },
         "loses" => unsafe { loses(s(1), s(2)) },
+        "answers" => unsafe { by_another_thread(answers) },
         "waits-for" => unsafe { waits(s(1), s(2)) },
         "moves" => unsafe { moves(s(1) == "restart") },
         "hears" => unsafe { hears(s(1)) },
