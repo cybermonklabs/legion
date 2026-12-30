@@ -187,7 +187,8 @@ function comparedExperiment(key: string, value: string) {
 /**
  * The v2 experiment routes. Each item route and the comparison read the store before the read
  * model: the store must verify the saved tool time a read shows (`proveItemTools`), so they read
- * on the store's lane (`readsStore`).
+ * on the store's lane (`readsStore`). Their read of the read model then holds the worker's event
+ * loop, for seconds at the real size, so each takes a store-lane worker alone (`holdsWorker`).
  */
 export function routes({ model, store }: { model: ReadModel; store: StoreReader }) {
   return [
@@ -218,6 +219,7 @@ export function routes({ model, store }: { model: ReadModel; store: StoreReader 
       problems: ["INVALID_PROJECT", "PROJECT_NOT_FOUND", "NOT_FOUND", ...modelCodes],
       schema: experimentItemSchema,
       readsStore: true,
+      holdsWorker: true,
       async handle({ params, query, signal }) {
         const project = projectKey(params.key);
         const experiment = experimentOfLabel(params.label);
@@ -234,6 +236,7 @@ export function routes({ model, store }: { model: ReadModel; store: StoreReader 
       problems: ["NOT_FOUND", ...modelCodes],
       schema: experimentItemSchema,
       readsStore: true,
+      holdsWorker: true,
       async handle({ params, query, signal }) {
         const selection = {
           project: null,
@@ -267,6 +270,7 @@ export function routes({ model, store }: { model: ReadModel; store: StoreReader 
       problems: ["PROJECT_NOT_FOUND", "NOT_FOUND", ...modelCodes],
       schema: experimentComparisonSchema,
       readsStore: true,
+      holdsWorker: true,
       async handle({ query, signal }) {
         const baseline = comparedExperiment("experiment", query.experiment);
         const compared =

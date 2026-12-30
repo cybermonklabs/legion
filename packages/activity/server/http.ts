@@ -170,6 +170,11 @@ type V2Route<
   summary?: string;
   /** As a route outside `/api/v2` (`LegacyRoute`). */
   readsStore?: true;
+  /** With `readsStore`: after the store, the handler reads the read model long enough to hold its
+   * worker's event loop, so the read pool gives each such read a store-lane worker of its own. The
+   * reads that would share that worker would otherwise wait for it, and stop with it when the pool
+   * kills it at the deadline. */
+  holdsWorker?: true;
   handle(context: V2RouteContext<Q, P>): Sent<T> | Promise<Sent<T>>;
 };
 
@@ -209,6 +214,7 @@ export type RouteOperation = {
   path: string;
   operation: Record<string, unknown>;
   readsStore?: true;
+  holdsWorker?: true;
 };
 /** Runs routes for `createHandler`, which keeps caller identity, the deadline, and the response. */
 export interface RouteRunner {
@@ -567,6 +573,7 @@ export function routeRunner(routes: readonly Route[]): RouteRunner {
             path: row.route.path,
             summary: row.route.summary,
             readsStore: row.route.readsStore,
+            holdsWorker: row.route.holdsWorker,
             schema: row.route.schema,
             parameters: row.query.parameters,
             codes: row.codes,

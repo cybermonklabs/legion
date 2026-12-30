@@ -31,7 +31,7 @@ type FromReader =
 /**
  * A worker's lane: a `model` worker holds one read of the read model at a time and keeps the
  * packed activity points; a `store` worker holds reads of routes that wait on the transcript
- * store, several at a time, and keeps no points.
+ * store, several at a time or one that holds its event loop (`holdsWorker`), and keeps no points.
  */
 export type ReadLane = "model" | "store";
 
@@ -68,6 +68,8 @@ type Job = {
   message: ReadRequest;
   finish(result: RouteResult): void;
   lane: ReadLane;
+  /** A store read that holds its worker's event loop (`holdsWorker`), so it takes a worker alone. */
+  alone: boolean;
   reader?: Reader;
   kill?: Timer;
 };
@@ -76,7 +78,8 @@ type Reader = {
   lane: ReadLane;
   ready: boolean;
   stopping: boolean;
-  /** One read of the read model, or up to `storeJobsPerWorker` reads that wait on the store. */
+  /** One read of the read model, one store read that takes its worker alone, or up to
+   * `storeJobsPerWorker` other reads that wait on the store. */
   jobs: Set<Job>;
 };
 
@@ -100,9 +103,12 @@ const killGraceMs = 100;
  * Starts the read workers and resolves when the first model-lane worker has loaded the read model:
  * a store-lane worker loads no activity points, so it cannot serve a read of the read model.
  * The model lane has `size + 1` workers and runs at most `size` reads at once, so a loaded worker
- * is idle when another is killed. The store lane has `max(1, size - 1)` workers, each holding up
- * to eight reads that wait on the transcript store, so a slow store never takes a worker from
- * reads of the read model, and two transcript pages do not wait for each other.
+ * is idle when another is killed. The store lane has `max(1, size - 1) + size` workers. Most store
+ * reads share a worker, up to eight to one, on at most `max(1, size - 1)` workers, so a slow store
+ * never takes a worker from reads of the read model, and two transcript pages do not wait for each
+ * other. A store read that then holds its worker's event loop (`holdsWorker`) takes an idle worker
+ * alone, at most `size` at once: the reads that share never wait for it, and its kill at the
+ * deadline stops no other read.
  * A worker that stops is started again in its lane, after a doubling delay if it never loaded, and
  * the others keep serving: one worker that cannot open the read model never stops the service.
  * Each lane counts its own failed starts.
@@ -117,7 +123,8 @@ export async function startReadPool({
   const queue: Job[] = [];
   const respawns = new Set<Timer>();
   const started = Promise.withResolvers<void>();
-  const lanes: Record<ReadLane, number> = { model: size + 1, store: Math.max(1, size - 1) };
+  const sharedStoreWorkers = Math.max(1, size - 1);
+  const lanes: Record<ReadLane, number> = { model: size + 1, store: sharedStoreWorkers + size };
   let closing = false;
   let operations: readonly RouteOperation[] = [];
   // A templated store route and a literal model route can both match a path: the one route lookup
@@ -172,10 +179,15 @@ export async function startReadPool({
   function workerFor(job: Job, serving: readonly Reader[]): Reader | undefined {
     const lane = serving.filter((one) => one.lane === job.lane);
     if (job.lane === "store") {
+      const free = lane.filter(({ jobs }) => ![...jobs].some(({ alone }) => alone));
+      const idle = free.find(({ jobs }) => jobs.size === 0);
+      // Leave a worker for the reads that share one, also while a killed worker starts again.
+      if (job.alone) return lane.length - free.length < size && free.length > 1 ? idle : undefined;
       // Fill a worker that already holds store reads before the next one.
+      const sharing = free.filter(({ jobs }) => jobs.size > 0);
       return (
-        lane.find(({ jobs }) => jobs.size > 0 && jobs.size < storeJobsPerWorker) ??
-        lane.find(({ jobs }) => jobs.size === 0)
+        sharing.find(({ jobs }) => jobs.size < storeJobsPerWorker) ??
+        (sharing.length < sharedStoreWorkers ? idle : undefined)
       );
     }
     if (lane.filter(({ jobs }) => jobs.size > 0).length >= size) return undefined;
@@ -333,9 +345,8 @@ export async function startReadPool({
           : null;
         if (signal.aborted) return await outcome.promise;
         const { pathname } = new URL(request.url);
-        const lane: ReadLane = findOperation(request.method, pathname)?.value.readsStore
-          ? "store"
-          : "model";
+        const operation = findOperation(request.method, pathname)?.value;
+        const lane: ReadLane = operation?.readsStore ? "store" : "model";
         job = {
           message: {
             type: "request",
@@ -349,6 +360,7 @@ export async function startReadPool({
           },
           finish: outcome.resolve,
           lane,
+          alone: lane === "store" && operation?.holdsWorker === true,
         };
         queue.push(job);
         dispatch();

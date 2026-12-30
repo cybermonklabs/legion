@@ -361,9 +361,9 @@ processRow(
         response.headers.get("Retry-After"),
         (await response.json()).error.code,
       ];
-      await until("the first model-lane and the store-lane worker to load", () => {
+      await until("the first model-lane and both store-lane workers to load", () => {
         const health = pool.health();
-        return "readWorkers" in health && health.readWorkers.loaded === 2;
+        return "readWorkers" in health && health.readWorkers.loaded === 3;
       });
       const notReady = await get("/healthz");
       expect([notReady.status, (await notReady.json()).state]).toEqual([503, "warming"]);
@@ -410,7 +410,7 @@ processRow(
       });
       expect(pool.health()).toMatchObject({
         state: "warming",
-        readWorkers: { loaded: 2, expected: 3 },
+        readWorkers: { loaded: 2, expected: 4 },
       });
       await Bun.write(release, "");
       await until("the store-lane worker to load", () => pool.health().state === "ready");
@@ -438,7 +438,7 @@ processRow(
     const pool = await startReadPool({
       size: 1,
       spawn(receive, lane) {
-        // The store lane's worker loads at once; the plan is for the model lane.
+        // The store lane's workers load at once; the plan is for the model lane.
         if (lane === "store") return fixture(receive, lane);
         const kind = starts.length < 2 ? "warm" : (plan.shift() ?? "loads");
         const reader =
@@ -538,9 +538,9 @@ processRow(
         const answer = await handle(new Request("http://localhost/api/fixture/fast", { headers }));
         expect(answer.status).toBe(200);
       }
-      await until("the store lane's worker to load", () => {
+      await until("the store lane's workers to load", () => {
         const health = pool.health();
-        return "readWorkers" in health && health.readWorkers.loaded === 2;
+        return "readWorkers" in health && health.readWorkers.loaded === 3;
       });
       // Until every model-lane worker has loaded once, the pod is not ready: a killed read would
       // have no spare.
@@ -550,9 +550,9 @@ processRow(
         "5",
         {
           state: "warming",
-          readWorkers: { loaded: 2, expected: 3 },
+          readWorkers: { loaded: 3, expected: 4 },
           detail:
-            "2 of 3 read workers have loaded the read model. The service is starting the others.",
+            "3 of 4 read workers have loaded the read model. The service is starting the others.",
         },
       ]);
       await Bun.write(release, "");
@@ -621,7 +621,7 @@ processRowWithSetup(
       for (const reader of before) reader.kill("SIGKILL");
       await until(
         "every worker to stop and start again",
-        () => spawned.length === 4 && store.length === 2
+        () => spawned.length === 4 && store.length === 4
       );
       const down = await handle(new Request("http://localhost/healthz"));
       expect([down.status, down.headers.get("Retry-After"), await down.json()]).toEqual([
@@ -629,7 +629,7 @@ processRowWithSetup(
         "1",
         {
           state: "unavailable",
-          readWorkers: { loaded: 0, expected: 3 },
+          readWorkers: { loaded: 0, expected: 4 },
           detail: "No read worker has loaded the read model. The service is starting them again.",
         },
       ]);
@@ -744,7 +744,7 @@ processRow(
     const controller = new AbortController();
     const failures: number[] = [];
     const errors = spyOn(console, "error").mockImplementation(() => undefined);
-    // The store lane's worker stops at every start; the model lane's two workers stop once the
+    // The store lane's workers stop at every start; the model lane's two workers stop once the
     // store lane has failed twice and started a third time.
     let storeStarts = 0;
     const starting = startReadPool({
@@ -976,8 +976,8 @@ processRowWithSetup(
     const directory = temp();
     const release = join(directory, "release");
     const entryPath = join(await entries(), "entry.ts");
-    // serviceSettings starts one read of the read model at once: two model-lane workers and one
-    // store-lane worker. The first model-lane worker to start stops as one that cannot open the
+    // serviceSettings starts one read of the read model at once: two model-lane workers and two
+    // store-lane workers. The first model-lane worker to start stops as one that cannot open the
     // read model does; its restart waits for `release`, so the health check reads the warming
     // state however long the starts take on a busy machine. The store lane loads at once.
     await Bun.write(

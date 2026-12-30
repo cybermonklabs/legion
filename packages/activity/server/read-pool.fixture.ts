@@ -118,6 +118,20 @@ export function fixtureRoutes({ directory, database, releaseReads }: FixtureConf
         return { pid: process.pid, id: params.id };
       },
     }),
+    defineV2Route({
+      // A v2 store read that holds its worker's event loop until `release-<id>` exists, as the
+      // Experiment comparison holds it while it reads the read model. It leaves `held-<id>-<pid>`.
+      path: "/api/v2/fixture/held/{id}",
+      readsStore: true,
+      holdsWorker: true,
+      query: {},
+      schema: z.strictObject({ pid: z.int() }),
+      handle({ params }) {
+        writeFileSync(join(directory, `held-${params.id}-${process.pid}`), "");
+        while (!existsSync(join(directory, `release-${params.id}`))) block(5);
+        return { pid: process.pid };
+      },
+    }),
     defineRoute({
       path: "/api/fixture/fast",
       schema: z.strictObject({ pid: z.int(), value: z.int() }),
@@ -189,7 +203,7 @@ export function fixtureReader(config: FixtureConfig) {
 export async function recordedPool(size: number, config: FixtureConfig, restartGate?: string) {
   const spawn = fixtureReader(config);
   const restart = fixtureReader({ ...config, gate: restartGate });
-  const first = size + 1 + Math.max(1, size - 1);
+  const first = size + 1 + Math.max(1, size - 1) + size;
   const spawned: Bun.Subprocess[] = [];
   const store: Bun.Subprocess[] = [];
   let starts = 0;

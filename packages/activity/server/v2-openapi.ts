@@ -24,6 +24,7 @@ export function v2Operation(route: {
   path: string;
   summary?: string;
   readsStore?: true;
+  holdsWorker?: true;
   schema: z.ZodType;
   parameters: readonly object[];
   codes: readonly ProblemCode[];
@@ -34,6 +35,7 @@ export function v2Operation(route: {
     method,
     path,
     ...(route.readsStore && { readsStore: true }),
+    ...(route.holdsWorker && { holdsWorker: true }),
     operation: {
       ...(route.summary && { summary: route.summary }),
       parameters: [

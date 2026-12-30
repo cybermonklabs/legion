@@ -1,5 +1,5 @@
 import { expect, spyOn } from "bun:test";
-import { readdirSync, readFileSync } from "node:fs";
+import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { settled, until } from "@legion/test-fixtures/wait";
@@ -58,8 +58,8 @@ processRow(
   "store reads fill one worker before the next, and use no more workers than the store limit",
   async () => {
     const directory = temp();
-    // With three reads of the read model at once, the store lane has two workers; each holds at
-    // most eight store reads.
+    // With three reads of the read model at once, the store reads that share a worker use at most
+    // two workers; each holds at most eight store reads.
     const { pool } = await recordedPool(3, { directory });
     const started = () => readdirSync(directory).filter((name) => name.startsWith("store-"));
     const workers = () => new Set(started().map((name) => name.split("-").at(-1))).size;
@@ -289,7 +289,8 @@ processRow(
   "a read still queued when the pool stops answers 503 with a time to try again: STOPPING on a v2 path, stopping on an old one",
   async () => {
     const directory = temp();
-    // With two reads of the read model at once, the store lane has one worker of eight reads.
+    // With two reads of the read model at once, the store reads that share a worker use one worker
+    // of eight reads.
     const { pool } = await recordedPool(2, { directory });
     const started = () => readdirSync(directory).filter((name) => name.startsWith("store-"));
     const errors = spyOn(console, "error").mockImplementation(() => undefined);
@@ -321,6 +322,74 @@ processRow(
     } finally {
       errors.mockRestore();
       await (closed ?? pool.close());
+    }
+  }
+);
+
+// `held-<id>-<pid>` files: the held reads that have started, with their workers.
+function heldReads(directory: string) {
+  return readdirSync(directory).filter((name) => name.startsWith("held-"));
+}
+
+processRow(
+  "store reads that hold their worker each take one alone, at most one per read of the read model at once, and the reads that share a worker do not wait for them",
+  async () => {
+    const directory = temp();
+    // With three reads of the read model at once, the store lane has five workers: three held
+    // reads may run, and two workers are left to the reads that share.
+    const { pool } = await recordedPool(3, { directory });
+    try {
+      const patient = createHandler(pool, { deadlineMs: 20_000 });
+      const get = (path: string) => patient(new Request(`http://localhost${path}`, { headers }));
+      const held = ["a", "b", "c"].map((id) => get(`/api/v2/fixture/held/${id}`));
+      await until("three held reads to start", () => heldReads(directory).length === 3);
+      const fourth = get("/api/v2/fixture/held/d");
+      // A deadline well short of the row guard, so a store read that waits answers 503.
+      const beside = await createHandler(pool, { deadlineMs: 1_500 })(
+        new Request("http://localhost/api/fixture/store?id=beside&ms=50", { headers })
+      );
+      expect(beside.status).toBe(200);
+      const { pid } = await beside.json();
+      // Two workers were still free of held reads, and the fourth held read still waited.
+      expect(heldReads(directory).filter((name) => name.startsWith("held-d-"))).toEqual([]);
+      expect(heldReads(directory).some((name) => name.endsWith(`-${pid}`))).toBe(false);
+      writeFileSync(join(directory, "release-a"), "");
+      await until("the fourth held read to start", () => heldReads(directory).length === 4);
+      for (const id of ["b", "c", "d"]) writeFileSync(join(directory, `release-${id}`), "");
+      const statuses = (await Promise.all([...held, fourth])).map(({ status }) => status);
+      expect(statuses).toEqual([200, 200, 200, 200]);
+    } finally {
+      await pool.close();
+    }
+  }
+);
+
+processRow(
+  "while a store-lane worker starts again, a held read leaves the last worker to the reads that share",
+  async () => {
+    const directory = temp();
+    const restartGate = join(directory, "release-replacement");
+    const { pool, store } = await recordedPool(1, { directory }, restartGate);
+    try {
+      const [stopped] = store;
+      if (!stopped) throw new Error("No store-lane worker started.");
+      stopped.kill("SIGKILL");
+      await until("the stopped worker to leave", () => pool.health().state !== "ready");
+      const held = createHandler(pool, { deadlineMs: 20_000 })(
+        new Request("http://localhost/api/v2/fixture/held/waiting", { headers })
+      );
+      // A deadline well short of the 5 s row guard, so a store read that waits answers 503.
+      const beside = await createHandler(pool, { deadlineMs: 1_500 })(
+        new Request("http://localhost/api/fixture/store?id=beside&ms=50", { headers })
+      );
+      expect(beside.status).toBe(200);
+      expect(heldReads(directory)).toEqual([]);
+      writeFileSync(restartGate, "");
+      await until("the held read to start on the new worker", () => heldReads(directory).length);
+      writeFileSync(join(directory, "release-waiting"), "");
+      expect((await held).status).toBe(200);
+    } finally {
+      await pool.close();
     }
   }
 );
