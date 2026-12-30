@@ -28,7 +28,7 @@ func TestAConsumerReadOfAMissingConsumerWritesOneAPIErrorLine(t *testing.T) {
 	ctx := testwait.Context(t)
 	read := func(t *testing.T) {
 		t.Helper()
-		if _, err := owner.ConsumerInfo(ctx, "missing"); !errors.Is(err, jetstream.ErrConsumerNotFound) {
+		if _, err := owner.consumerInfo(ctx, "missing"); !errors.Is(err, jetstream.ErrConsumerNotFound) {
 			t.Fatalf("the read of the consumer missing answered %v, want %v", err, jetstream.ErrConsumerNotFound)
 		}
 	}
