@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"runtime"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -93,6 +95,17 @@ func testTaskReceiverOrder(t *testing.T, secondRead bool) {
 				return true
 			}
 		case secondRead && cutoverReads(req, next):
+			select {
+			case <-aExited:
+			default:
+				buf := make([]byte, 1<<22)
+				buf = buf[:runtime.Stack(buf, true)]
+				for _, g := range strings.Split(string(buf), "\n\n") {
+					if strings.Contains(g, "dispatch.(*HTTPClient)") {
+						t.Logf("DIAG goroutine at the early read %s:\n%s", req.URL.RequestURI(), g)
+					}
+				}
+			}
 			if cutoverSnapshot(req, a) {
 				writeCutoverSnapshot(t, w, r.cfg.Project, a, next.Seq)
 			} else {
