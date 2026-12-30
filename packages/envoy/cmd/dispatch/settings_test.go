@@ -575,26 +575,10 @@ func envoyJSON(t *testing.T, values map[string]string) (*config.EnvoyConfig, err
 	return loadEnvoyConfig(envGetter(values), config.LoadOptions{CWD: t.TempDir(), HomeDir: envoyJSONHome(t)})
 }
 
-const settingReaderParts = 4
-
-//nolint:paralleltest
-func TestSettingsReachTheirReadersPart1(t *testing.T) { runSettingReaderCases(t, 1) }
-
-//nolint:paralleltest
-func TestSettingsReachTheirReadersPart2(t *testing.T) { runSettingReaderCases(t, 2) }
-
-//nolint:paralleltest
-func TestSettingsReachTheirReadersPart3(t *testing.T) { runSettingReaderCases(t, 3) }
-
-//nolint:paralleltest
-func TestSettingsReachTheirReadersPart4(t *testing.T) { runSettingReaderCases(t, 4) }
-
-func runSettingReaderCases(t *testing.T, part int) {
-	t.Helper()
-	for index, name := range slices.Sorted(maps.Keys(settingReaderCases)) {
-		if index%settingReaderParts == part-1 {
-			t.Run(name, settingReaderCases[name])
-		}
+//nolint:paralleltest // Some reader cases call t.Setenv or logtest.SetDefault.
+func TestSettingsReachTheirReaders(t *testing.T) {
+	for _, name := range slices.Sorted(maps.Keys(settingReaderCases)) {
+		t.Run(name, settingReaderCases[name])
 	}
 }
 

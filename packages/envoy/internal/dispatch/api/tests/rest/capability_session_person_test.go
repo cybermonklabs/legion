@@ -3,12 +3,16 @@
 package rest_test
 
 import (
+	"encoding/json"
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
 type capabilityNamedSession struct {
@@ -139,5 +143,52 @@ func TestACheckHoldsAFollowersPathSessionToItsPersonAsTheFollowDoes(t *testing.T
 	}
 	if refusals[apitest.BrokerTestPerson] == refusals[apitest.SessionPersonOther] {
 		t.Errorf("the check refuses both follows with %q, so whose the path's session is decided neither", refusals[apitest.BrokerTestPerson])
+	}
+}
+
+func TestACheckHoldsAnUnchangedAnswersSessionToItsPersonAsTheRepeatDoes(t *testing.T) {
+	fillCapabilityMatrixAlone(t, "asks")
+	t.Parallel()
+	rig := newCapabilityMatrixRig(t, capabilityMatrixFamilies["asks"], "writing-personal")
+	proveCapabilitySessions(t, rig.CapabilityRig)
+	const pattern = "/api/v2/asks/{id}/state"
+	route := api.RouteMountedAtForTest(api.ServerCapabilityRoutesForTest(rig.Check.Served), http.MethodPut, pattern)
+	for state, write := range map[string]struct {
+		question string
+		body     map[string]any
+	}{
+		"answered": {matrixAskResolveOpen, map[string]any{"text": "The person settled it.", "expected_edited_at": nil}},
+		"declined": {matrixAskResolveActor, map[string]any{"reason": "The person needs no answer."}},
+	} {
+		t.Run(state, func(t *testing.T) {
+			ask := matrixTargets(t, rig.Check, capabilityMatrixCase{tool: state, lookup: matrixAskBy(write.question)})["ask"]
+			step := func(session string) api.PlannedStepForTest {
+				t.Helper()
+				body, err := json.Marshal(mergeMap(write.body, map[string]any{"state": state, "actor": apitest.NamedSession(session)}))
+				if err != nil {
+					t.Fatal(err)
+				}
+				return *api.NewPlannedStepForTest(api.PlannedStepFieldsForTest{
+					Route: route, Path: strings.Replace(pattern, "{id}", ask, 1), Values: core.StepPathForTest{"id": ask}, Body: body,
+				})
+			}
+			for _, twin := range []*testserver.BrokerTokenRig{rig.Check, rig.Call} {
+				if first := testserver.ServeRawPairCall(t, twin, rig.class, step(apitest.BrokerTestSession)); first.Status != http.StatusOK {
+					t.Fatalf("the first write answered %d %s, want 200", first.Status, first.Body)
+				}
+			}
+			for _, named := range capabilityNamedSessions {
+				if named.session == "" {
+					continue
+				}
+				t.Run(named.state, func(t *testing.T) {
+					advice := testserver.DirectStepAdvice(t, rig.Check, rig.class, step(named.session))
+					if advice.Step.Verdict != named.want.Verdict || advice.Step.Code != named.want.Code {
+						t.Errorf("the check answered %+v, want %s", *advice.Step, named.want)
+					}
+					requireAdviceMatchesCall(t, "the unchanged repeat", advice, testserver.ServeRawPairCall(t, rig.Call, rig.class, step(named.session)))
+				})
+			}
+		})
 	}
 }

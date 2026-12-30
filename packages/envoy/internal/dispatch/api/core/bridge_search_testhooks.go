@@ -199,8 +199,6 @@ var SearchAsOfKeywordQueryForTest = searchAsOfKeywordQuery
 
 var SearchAsOfLiteralForTest = searchAsOfLiteral
 
-const SearchAsOfMessagesOfProjectForTest = searchAsOfMessagesOfProject
-
 var SearchAsOfPostFiltersForTest = searchAsOfPostFilters
 
 var SearchAsOfQueryForTest = searchAsOfQuery
@@ -324,6 +322,8 @@ const SearchBuiltinPathForTest = searchBuiltinPath
 var SearchClientConnectionCheckForTest = searchClientConnectionCheck
 
 const SearchCommentKindForTest = searchCommentKind
+
+const SearchComparedDistanceForTest = searchComparedDistance
 
 var SearchConditionWordsBudgetLiteralForTest = searchConditionWordsBudgetLiteral
 
