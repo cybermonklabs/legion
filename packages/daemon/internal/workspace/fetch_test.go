@@ -817,6 +817,84 @@ func (r *failsListings) Run(ctx context.Context, command Command) (Result, error
 	return fatal("fatal: unable to access 'https://github.com/acme/widgets/': The requested URL returned error: 502\n"), nil
 }
 
+type listsForAClone struct {
+	clock      *testClock
+	head, refs string
+	ran        []Command
+}
+
+func (r *listsForAClone) Timeout() time.Duration { return time.Minute }
+
+func (r *listsForAClone) Run(_ context.Context, command Command) (Result, error) {
+	r.ran = append(r.ran, command)
+	last := command.Argv[len(command.Argv)-1]
+	if isClone(command.Argv) {
+		return Result{}, os.MkdirAll(filepath.Join(last, ".jj"), 0o700)
+	}
+	r.clock.advance(20 * time.Second)
+	if last == "HEAD" {
+		return Result{Stdout: r.head}, nil
+	}
+	return Result{Stdout: r.refs}, nil
+}
+
+func TestATmuxCloneListsEveryRefOnlyWhereHeadNamesNoFormat(t *testing.T) {
+	t.Parallel()
+	const url = "https://github.com/acme/widgets"
+	sha1, sha256 := strings.Repeat("a1", 20), strings.Repeat("b2", 32)
+	for _, tc := range []struct {
+		name, head, refs string
+		lists, clones    []string
+		refused          string
+	}{
+		{name: "HEAD at a commit", head: "ref: refs/heads/main\tHEAD\n" + sha256 + "\tHEAD\n",
+			lists: []string{url + " HEAD"}, clones: []string{"--object-hash sha256 " + url}},
+		{name: "no HEAD, and a SHA-256 branch", refs: sha256 + "\trefs/heads/trunk\n",
+			lists: []string{url + " HEAD", url}, clones: []string{"--object-hash sha256 " + url}},
+		{name: "no HEAD, and a SHA-1 branch", refs: sha1 + "\trefs/heads/trunk\n",
+			lists: []string{url + " HEAD", url}, clones: []string{url}},
+		{name: "no ref", lists: []string{url + " HEAD", url}, clones: []string{url}},
+		{name: "no HEAD, and a branch at no commit id", refs: sha256[:63] + "\trefs/heads/trunk\n",
+			lists: []string{url + " HEAD", url}, refused: "read the clone origin's object format: git ls-remote listed refs/heads/trunk at " + strconv.Quote(sha256[:63])},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			clock := newTestClock()
+			source, err := newProvisioningCredential(t.TempDir(), testInstallationToken)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = source.remove() }()
+			run := &listsForAClone{clock: clock, head: tc.head, refs: tc.refs}
+
+			err = ensureRepoClone(t.Context(), run, clock, filepath.Join(t.TempDir(), "widgets"), url, source)
+			if tc.refused == "" && err != nil || tc.refused != "" && (err == nil || !strings.Contains(err.Error(), tc.refused)) {
+				t.Errorf("ensureRepoClone = %v, want the refusal %q", err, tc.refused)
+			}
+			var lists, clones []string
+			for i, command := range run.ran {
+				spent := time.Duration(i) * 20 * time.Second
+				if isClone(command.Argv) {
+					clones = append(clones, strings.Join(command.Argv[3:len(command.Argv)-1], " "))
+					assertCredentialedEnvironmentBounded(t, command, CloneTimeout-spent)
+					continue
+				}
+				lists = append(lists, strings.Join(command.Argv[4:], " "))
+				assertCredentialedEnvironmentBounded(t, command, time.Minute-spent)
+				if first := run.ran[0]; command.Dir != first.Dir || command.Argv[1] != first.Argv[1] {
+					t.Errorf("a listing ran %q in %s, want the first one's repository %s in %s", command.Argv, command.Dir, first.Argv[1], first.Dir)
+				}
+			}
+			if !slices.Equal(lists, tc.lists) {
+				t.Errorf("the format read listed %q, want %q", lists, tc.lists)
+			}
+			if !slices.Equal(clones, tc.clones) {
+				t.Errorf("jj git clone took %q, want %q", clones, tc.clones)
+			}
+		})
+	}
+}
+
 func TestFetchFillsTheCacheBareReadingNoConfigurationButItsOwn(t *testing.T) {
 	run := newLocalRunner(t)
 	pushRemoteBranch(t, run.remote, "release/v7.1", "other.txt")
@@ -1230,6 +1308,9 @@ func TestARemoteListingNamesItsHeadAndFormat(t *testing.T) {
 	for _, id := range []string{"abc123", sha256[:63], strings.ToUpper(sha1)} {
 		if listing, err := parseRemoteListing(id + "\trefs/heads/main\n"); err == nil || !strings.Contains(err.Error(), strconv.Quote(id)) {
 			t.Errorf("the listing of main at %q reads as %+v (%v), want a refusal naming it", id, listing, err)
+		}
+		if format, ok := (remoteListing{HeadID: id}).Format(); ok || format != "" {
+			t.Errorf("a listing with HEAD at %q has the format %q (%t), want none", id, format, ok)
 		}
 	}
 }
@@ -1986,6 +2067,7 @@ type fakeCache struct {
 	notReady, wide int
 	repo, tarRepo  string
 	verified       string
+	refusal        string
 
 	mu                sync.Mutex
 	healthAsked       int
@@ -2013,6 +2095,17 @@ func (c *fakeCache) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		default:
 			_, _ = w.Write([]byte(`{"ready":true,"defaultBranchOnly":true,"repo":"` + repo + `","bytes":1}`))
 		}
+	case c.refusal != "":
+		if r.URL.Path == "/tar" {
+			c.tarAsked++
+		}
+		conn, _, err := http.NewResponseController(w).Hijack()
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		defer func() { _ = conn.Close() }()
+		_, _ = io.WriteString(conn, "HTTP/1.1 403 "+c.refusal+"\r\n"+CacheRepositoryHeader+": "+repo+"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
 	case r.Method == http.MethodGet && r.URL.Path == "/tar":
 		c.tarAsked++
 		if r.Header.Get("Authorization") != "Bearer "+testCacheToken {
@@ -2054,7 +2147,7 @@ func TestStreamCacheWaitsForTheRepositoryCacheToBeReady(t *testing.T) {
 	t.Parallel()
 	run := newLocalRunner(t)
 	body := cacheTar(t, cacheOf(t, run.remote))
-	served := &fakeCache{body: body, notReady: 2, wide: 1}
+	served := &fakeCache{body: body, notReady: 2, wide: 1, verified: "Bearer " + testCacheToken}
 	url := served.serve(t)
 	clock := newTestClock()
 	var logged []string
@@ -2066,6 +2159,9 @@ func TestStreamCacheWaitsForTheRepositoryCacheToBeReady(t *testing.T) {
 	}
 	if report.Bytes != int64(len(body)) || served.tarAsked != 1 || served.healthAsked != 4 {
 		t.Fatalf("StreamCache reported %+v after %d health polls and %d tars, want the tar's %d bytes streamed once after 4 polls", report, served.healthAsked, served.tarAsked, len(body))
+	}
+	if !strings.HasPrefix(report.VouchMissed, "Bearer *** vouched for, ") {
+		t.Errorf("StreamCache reports the vouched history as %q, want it named with the token scrubbed", report.VouchMissed)
 	}
 	if want := []time.Duration{CachePoll, CachePoll, CachePoll}; !slices.Equal(clock.waits, want) {
 		t.Errorf("StreamCache waited %v between polls, want %v", clock.waits, want)
@@ -2198,6 +2294,10 @@ func TestStreamCacheTakesNothingFromAnotherRepositorysCache(t *testing.T) {
 			"is the repository cache of acme/gadgets, not of acme/widgets", 1, 1},
 		{"a cache that names no repository", &fakeCache{tarRepo: " "}, testCacheToken,
 			`is the repository cache of "", not of acme/widgets`, 1, 1},
+		{"a cache that names the token as its repository", &fakeCache{tarRepo: "Bearer " + testCacheToken}, testCacheToken,
+			"is the repository cache of Bearer ***, not of acme/widgets", 1, 1},
+		{"a cache whose refusal repeats the token", &fakeCache{refusal: "Bearer " + testCacheToken}, testCacheToken,
+			"/tar answered 403 Bearer ***", 1, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -2209,9 +2309,12 @@ func TestStreamCacheTakesNothingFromAnotherRepositorysCache(t *testing.T) {
 			stream.Token = tc.token
 			gitDir := filepath.Join(t.TempDir(), "widgets.git")
 
-			_, err := StreamCache(context.Background(), run, stream, gitDir)
+			report, err := StreamCache(context.Background(), run, stream, gitDir)
 			if err == nil || !strings.Contains(err.Error(), url) || !strings.Contains(err.Error(), tc.says) {
 				t.Fatalf("StreamCache = %v, want a refusal naming %q", err, tc.says)
+			}
+			if said := report.TarReason + "\n" + err.Error(); strings.Contains(said, tc.token) {
+				t.Errorf("StreamCache reports %q, which carries the token it sent", said)
 			}
 			if !errors.Is(err, ErrOutsideVolume) {
 				t.Errorf("StreamCache = %v, want a refusal outside the volume (ErrOutsideVolume)", err)
