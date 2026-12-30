@@ -371,6 +371,7 @@ func TestALoadEndsAtItsRequestsLimitAndFailsNoRoom(t *testing.T) {
 	gate := storetest.NewStatementGate()
 	versioned := NewPgVersioned(storetest.TracedStore(t, database, gate))
 	service := newReadCacheService(t, database, versioned)
+	service.hooks = newTestHooks()
 	artifactID := createDocument(t, database, "limited")
 	writer := newProofHistory(t, 101)
 	appendUpdates(t, versioned, artifactID, writer.write("First.\n"), writer.write("First.\n\nSecond.\n"))
