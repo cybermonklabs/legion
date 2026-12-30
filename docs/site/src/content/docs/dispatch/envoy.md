@@ -327,7 +327,8 @@ A head's settlement has a bound of its own, 983,040 bytes, and lists each curren
 each replaced one. A head with several thousand check runs can pass it while its packed record still
 fits. The listener shortens no settlement to make it fit, so such a head gets no further one, not even
 one that gives each check name's newest run alone. A settlement published before stays the head's
-last, and can say that every check passed although one has failed since. Where the settlement or the packed record would
+last, and can say that every check passed although one has failed since.
+Where the settlement or the packed record would
 pass its bound, or the list takes more than 4 MiB unpacked and so is not packed, the record keeps
 none of the delivery's observation and is marked overflowed. Where the mark itself would pass the
 bound, the record also drops its run history, which no reader reads from an overflowed record, and
