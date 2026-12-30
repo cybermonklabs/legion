@@ -3,30 +3,52 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/going/agentwire"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/changeplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 const (
-	goingNewIssueTool     = "dispatch_issue"
-	goingNewIssueNotFiled = "NEW_ISSUE_NOT_FILED"
-	goingNewIssueUnfiled  = "the run proposed no issue to file"
-	goingNewIssueRepeat   = 30 * time.Second
+	goingNewIssueTool       = "dispatch_issue"
+	goingNewIssueNotFiled   = "NEW_ISSUE_NOT_FILED"
+	goingNewIssueDuplicate  = "NEW_ISSUE_DUPLICATE"
+	goingNewIssueSourceGone = "NEW_ISSUE_SOURCE_GONE"
+	goingNewIssueRepeat     = 30 * time.Second
+	goingNewIssueOnce       = "a run of the File line plans one new issue, once, and nothing else"
+	goingFilingKept         = "new_issue"
+	goingFilingDone         = "new_issue_done"
+	goingFiledSpec          = "spec"
+	goingFiledRoute         = "route"
 )
 
-type goingFilingFailed struct{ why string }
+var goingNewIssueEndWords = map[string]string{
+	goingNewIssueNotFiled:   "Dispatch did not create the issue",
+	goingNewIssueDuplicate:  "Dispatch found an open issue like it in the project, so it created none",
+	goingNewIssueSourceGone: "you can no longer read a record that the issue was written from, so Dispatch created none",
+}
 
-func (e goingFilingFailed) Error() string { return goingNewIssueNotFiled + ": " + e.why }
+var goingNewIssueFields = []string{"title", "project", "parent", "priority", "labels"}
+
+type goingFilingFailed struct{ code string }
+
+func (e goingFilingFailed) Error() string { return e.code + ": " + goingNewIssueEndWords[e.code] }
+
+type goingKeptFiling struct {
+	Spec    string   `json:"spec"`
+	Sources []string `json:"sources"`
+}
 
 func goingFiledRun(run agentwire.ClaimedRun) bool { return run.Kind == agentwire.RunNewIssue }
 
@@ -34,6 +56,30 @@ func goingFiledPlan(ctx context.Context, q queryer, run string) (bool, error) {
 	var kind string
 	err := q.QueryRow(ctx, `select coalesce(kind, '') from going_runs where id = $1::uuid`, run).Scan(&kind)
 	return kind == agentwire.RunNewIssue, err
+}
+
+func goingFilingProposal(ctx context.Context, q queryer, run string, step int, proposal agentwire.PlanProposal) error {
+	once := goingplan.Refusal{Reason: goingNewIssueOnce}
+	if len(proposal.Changes) != 1 || proposal.Changes[0].Tool != goingNewIssueTool || len(proposal.Changes[0].Needs) != 0 {
+		return once
+	}
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(proposal.Changes[0].Arguments, &fields) != nil {
+		return once
+	}
+	for field := range fields {
+		if !slices.Contains(goingNewIssueFields, field) {
+			return once
+		}
+	}
+	var earlier bool
+	if err := q.QueryRow(ctx, `select exists(select from going_plans where run_id = $1::uuid and step <> $2)`, run, step).Scan(&earlier); err != nil {
+		return err
+	}
+	if earlier {
+		return once
+	}
+	return nil
 }
 
 func (w *changeWork) fileIssue(ctx context.Context, login string, plan *goingplan.Plan) (string, error) {
@@ -46,7 +92,7 @@ func (w *changeWork) fileIssue(ctx context.Context, login string, plan *goingpla
 	if err := w.carryFiling(ctx, login); err != nil {
 		return "", err
 	}
-	return w.endFiling(ctx, login)
+	return w.endFiling(ctx)
 }
 
 func (w *changeWork) proposeFiling(ctx context.Context, login string) (string, error) {
@@ -54,12 +100,22 @@ func (w *changeWork) proposeFiling(ctx context.Context, login string) (string, e
 	if err != nil {
 		return "", err
 	}
-	outcome, spec, err := changeplan.File(ctx, w, asked)
+	outcome, filing, err := changeplan.File(ctx, w, asked)
 	if err != nil {
 		return "", err
 	}
 	if outcome.Proposal == nil {
 		return agentwire.StateDone, w.reply(ctx, outcome.Question)
+	}
+	gone, err := w.sourcesGone(ctx, filing.Sources)
+	if err != nil {
+		return "", err
+	}
+	if gone {
+		return "", goingFilingFailed{code: goingNewIssueSourceGone}
+	}
+	if err := w.keepFiling(ctx, filing); err != nil {
+		return "", err
 	}
 	set, err := w.a.s.configuredNewIssue(ctx)
 	if err != nil {
@@ -71,15 +127,73 @@ func (w *changeWork) proposeFiling(ctx context.Context, login string) (string, e
 	_, refusal := w.retried(ctx, request)
 	switch {
 	case refusal == nil:
-		w.spec = spec
 		w.step++
 		return "", nil
 	case refusal.Code == agentwire.CodeCallRefused:
 		w.a.s.log().Warn("dispatch: a new issue was refused", "run", w.run.ID, "error", refusal)
-		return "", goingFilingFailed{why: goingNewIssueUnfiled}
+		return "", goingFilingFailed{code: goingNewIssueNotFiled}
 	default:
 		return "", refusal
 	}
+}
+
+func (w *changeWork) keepFiling(ctx context.Context, filing changeplan.Filing) error {
+	body, err := json.Marshal(map[string]goingKeptFiling{goingFilingKept: {Spec: filing.Spec, Sources: filing.Sources}})
+	if err != nil {
+		return err
+	}
+	return w.keepStep(ctx, body, "Kept the spec of the new issue and the records it was written from")
+}
+
+func goingKeptFilingOf(ctx context.Context, q queryer, run string) (goingKeptFiling, error) {
+	var kept goingKeptFiling
+	var body []byte
+	err := q.QueryRow(ctx, `select body->$2::text from going_run_steps where run_id = $1::uuid and body ? $2::text
+		order by step desc limit 1`, run, goingFilingKept).Scan(&body)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		return kept, nil
+	case err != nil:
+		return kept, err
+	}
+	return kept, json.Unmarshal(body, &kept)
+}
+
+func goingFilingNoted(ctx context.Context, q queryer, run, part string) (bool, error) {
+	var noted bool
+	err := q.QueryRow(ctx, `select exists(select from going_run_steps where run_id = $1::uuid and body->>$2::text = $3)`,
+		run, goingFilingDone, part).Scan(&noted)
+	return noted, err
+}
+
+func (w *changeWork) filingNote(ctx context.Context, part, label string) error {
+	body, err := json.Marshal(map[string]string{goingFilingDone: part})
+	if err != nil {
+		return err
+	}
+	frame, err := json.Marshal(map[string]string{"label": label})
+	if err != nil {
+		return err
+	}
+	return w.keepStep(ctx, body, label, agentwire.Frame{Name: "call", Data: frame})
+}
+
+func (w *changeWork) sourcesGone(ctx context.Context, sources []string) (bool, error) {
+	for _, source := range sources {
+		path, query := "/api/v2/issues/"+url.PathEscape(source), url.Values(nil)
+		if strings.HasPrefix(source, "dispatch://") {
+			path, query = "/api/v2/references", url.Values{"to": {source}, "limit": {"1"}}
+		}
+		var read json.RawMessage
+		found, err := w.read(ctx, path, query, &read)
+		if err != nil {
+			return false, err
+		}
+		if !found {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 func goingNewIssueLabel(proposal *agentwire.PlanProposal, label string) {
@@ -127,17 +241,18 @@ func (w *changeWork) filingCaller(ctx context.Context) (resolvedCaller, error) {
 	return w.a.s.goingGrantCaller(ctx, w.run.ID, lease.BudgetEnds)
 }
 
-func (w *changeWork) endFiling(ctx context.Context, login string) (string, error) {
-	key, err := goingFiledIssue(ctx, w.a.s.deps.Store.Pool, w.run.ID)
+func (w *changeWork) endFiling(ctx context.Context) (string, error) {
+	pool := w.a.s.deps.Store.Pool
+	key, err := goingFiledIssue(ctx, pool, w.run.ID)
 	if err != nil {
 		return "", err
 	}
 	if key == "" {
-		why, err := w.filingRefusal(ctx, login)
+		code, err := goingFilingRefusal(ctx, pool, w.run.ID)
 		if err != nil {
 			return "", err
 		}
-		return "", goingFilingFailed{why: why}
+		return "", goingFilingFailed{code: code}
 	}
 	w.filed = key
 	if err := w.specFiled(ctx, key); err != nil {
@@ -146,24 +261,113 @@ func (w *changeWork) endFiling(ctx context.Context, login string) (string, error
 	return agentwire.StateDone, w.routeFiled(ctx, key)
 }
 
+func goingFilingRefusal(ctx context.Context, q queryer, run string) (string, error) {
+	landings, err := goingplan.Landings(ctx, q, run)
+	if err != nil {
+		return "", err
+	}
+	for _, landing := range landings {
+		if landing.Effect == nil && goingAnswerCode(landing.Answer) == apicode.PossibleDuplicate.Name() {
+			return goingNewIssueDuplicate, nil
+		}
+	}
+	return goingNewIssueNotFiled, nil
+}
+
 func (w *changeWork) specFiled(ctx context.Context, key string) error {
-	if w.spec == "" {
-		return nil
+	pool := w.a.s.deps.Store.Pool
+	kept, err := goingKeptFilingOf(ctx, pool, w.run.ID)
+	if err != nil || kept.Spec == "" {
+		return err
 	}
-	caller, err := w.filingCaller(ctx)
+	if noted, err := goingFilingNoted(ctx, pool, w.run.ID, goingFiledSpec); err != nil || noted {
+		return err
+	}
+	gone, err := w.sourcesGone(ctx, kept.Sources)
 	if err != nil {
 		return err
 	}
-	body, err := json.Marshal(map[string]string{"name": "spec.md", "content": w.spec})
+	if gone {
+		return w.filingNote(ctx, goingFiledSpec, "Left out: the spec of "+key+", which came from a record you can no longer read")
+	}
+	held, err := w.heldSpec(ctx, key)
 	if err != nil {
 		return err
 	}
-	answer := w.a.s.serveGoingWrite(ctx, caller, goingplan.Call{Method: http.MethodPost, Path: "/api/v2/issues/" + key + "/artifacts", Body: body}, nil)
-	if answer.Status >= http.StatusMultipleChoices || answer.Cut {
+	switch {
+	case held == "":
+	case strings.Join(strings.Fields(held), " ") == strings.Join(strings.Fields(kept.Spec), " "):
+		return w.filingNote(ctx, goingFiledSpec, "Wrote the spec of "+key)
+	default:
+		return w.filingNote(ctx, goingFiledSpec, "Left out: the spec of "+key+", which has a spec already")
+	}
+	body, err := json.Marshal(map[string]string{"name": "spec.md", "content": kept.Spec})
+	if err != nil {
+		return err
+	}
+	answer, err := w.filingWrite(ctx, goingplan.Call{Method: http.MethodPost, Path: "/api/v2/issues/" + key + "/artifacts", Body: body})
+	if err != nil {
+		return err
+	}
+	if refused := goingFilingRefused(answer); refused != "" {
 		w.a.s.log().Warn("dispatch: a filed issue was given no spec", "run", w.run.ID, "issue", key, "status", answer.Status)
-		return w.Note(ctx, "Left out: the spec of "+key+", which Dispatch refused")
+		return w.filingNote(ctx, goingFiledSpec, "Left out: the spec of "+key+", which Dispatch "+refused)
 	}
-	return w.Note(ctx, "Wrote the spec of "+key)
+	return w.filingNote(ctx, goingFiledSpec, "Wrote the spec of "+key)
+}
+
+func (w *changeWork) heldSpec(ctx context.Context, key string) (string, error) {
+	var issue changeIssue
+	found, err := w.read(ctx, "/api/v2/issues/"+url.PathEscape(key), nil, &issue)
+	if err != nil || !found || issue.PrimaryArtifactID == "" {
+		return "", err
+	}
+	var spec struct{ Markdown string }
+	_, err = w.read(ctx, "/api/v2/artifacts/"+url.PathEscape(issue.PrimaryArtifactID), url.Values{"include": {"text"}}, &spec)
+	return spec.Markdown, err
+}
+
+func (w *changeWork) filingWrite(ctx context.Context, call goingplan.Call) (agentwire.CallAnswer, error) {
+	started := time.Now()
+	for pause := changeRetryPause; ; pause = min(2*pause, changeLongestPause) {
+		caller, err := w.filingCaller(ctx)
+		if err != nil {
+			return agentwire.CallAnswer{}, err
+		}
+		answer := w.a.s.serveGoingWrite(ctx, caller, call, nil)
+		switch {
+		case !goingFilingAgain(answer), w.lastTry:
+			return answer, nil
+		case time.Since(started) < w.a.rowTime:
+			if err := pauseFor(ctx, pause); err != nil {
+				return answer, err
+			}
+			continue
+		}
+		ends, err := goingrun.ReleaseUnfinishedEnds(ctx, w.a.s.deps.Store.Pool, w.run.ID)
+		if err != nil {
+			return answer, err
+		}
+		if !ends {
+			return answer, fmt.Errorf("%w: %s %s answered %d", errRowsUnwritten, call.Method, call.Path, answer.Status)
+		}
+		w.lastTry = true
+	}
+}
+
+func goingFilingAgain(answer agentwire.CallAnswer) bool {
+	return answer.Cut || answer.Status >= http.StatusInternalServerError || answer.Status == http.StatusTooManyRequests ||
+		goingPassingCodes[goingAnswerCode(answer)]
+}
+
+func goingFilingRefused(answer agentwire.CallAnswer) string {
+	switch {
+	case goingFilingAgain(answer):
+		return "could not store"
+	case answer.Status >= http.StatusMultipleChoices:
+		return "refused"
+	}
+	return ""
 }
 
 func goingFiledIssue(ctx context.Context, q queryer, run string) (string, error) {
@@ -179,46 +383,27 @@ func goingFiledIssue(ctx context.Context, q queryer, run string) (string, error)
 	return "", nil
 }
 
-func (w *changeWork) filingRefusal(ctx context.Context, login string) (string, error) {
-	pool := w.a.s.deps.Store.Pool
-	plan, err := goingplan.PlanOf(ctx, pool, w.run.ID, login)
-	if err != nil || plan == nil {
-		return goingNewIssueUnfiled, err
-	}
-	reader, err := w.a.s.goingPlanReader(ctx, pool, model.Actor{Kind: "user", ID: login, Credential: personCredential, Proven: true})
-	if err != nil {
-		return "", err
-	}
-	if err := reader.tell(ctx, plan); err != nil {
-		return "", err
-	}
-	for _, row := range plan.Rows {
-		if row.Tool == goingNewIssueTool && row.Reason != "" {
-			return "the issue was not filed: " + row.Reason, nil
-		}
-	}
-	return goingNewIssueUnfiled, nil
-}
-
 func (w *changeWork) routeFiled(ctx context.Context, key string) error {
 	set, err := w.a.s.configuredNewIssue(ctx)
 	if err != nil || set.Session == "" {
 		return err
 	}
-	caller, err := w.filingCaller(ctx)
-	if err != nil {
+	if noted, err := goingFilingNoted(ctx, w.a.s.deps.Store.Pool, w.run.ID, goingFiledRoute); err != nil || noted {
 		return err
 	}
 	body, err := json.Marshal(map[string]string{"route": "session:" + set.Session})
 	if err != nil {
 		return err
 	}
-	answer := w.a.s.serveGoingWrite(ctx, caller, goingplan.Call{Method: http.MethodPatch, Path: "/api/v2/issues/" + key, Body: body}, nil)
-	if answer.Status >= http.StatusMultipleChoices || answer.Cut {
-		w.a.s.log().Warn("dispatch: a filed issue was not routed", "run", w.run.ID, "issue", key, "status", answer.Status)
-		return w.Note(ctx, "Left out: the route of "+key+" to the session that takes new issues, which Dispatch refused")
+	answer, err := w.filingWrite(ctx, goingplan.Call{Method: http.MethodPatch, Path: "/api/v2/issues/" + key, Body: body})
+	if err != nil {
+		return err
 	}
-	return w.Note(ctx, "Routed "+key+" to the session that takes new issues")
+	if refused := goingFilingRefused(answer); refused != "" {
+		w.a.s.log().Warn("dispatch: a filed issue was not routed", "run", w.run.ID, "issue", key, "status", answer.Status)
+		return w.filingNote(ctx, goingFiledRoute, "Left out: the route of "+key+" to the session that takes new issues, which Dispatch "+refused)
+	}
+	return w.filingNote(ctx, goingFiledRoute, "Routed "+key+" to the session that takes new issues")
 }
 
 func (a *AgentListener) approveFiledPlan(ctx context.Context, tx pgx.Tx, run, login string, plan goingplan.Plan, backend *planBackend) (*goingplan.Plan, error) {

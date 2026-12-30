@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
+	"slices"
 	"strings"
 
 	"github.com/sjawhar/envoy/agentloop"
@@ -14,6 +16,10 @@ import (
 const (
 	fileTitleMax = 120
 	fileSpecMax  = 1200
+
+	fileTitleQuestion = "What should the title of the new issue be?"
+	fileSpecUnsaid    = "Left out: the spec, which says what neither your words nor the records I read say"
+	fileUnsaid        = "Does %s name a person, a team or an organisation that none of `request`, `this_block`, `this_issue` and `selected_issues` names? Answer yes only for a name that none of them gives."
 )
 
 const fileRules = `You write the title and the short spec of one new issue for an issue tracker, from what a person asked and from what is on their page.
@@ -29,44 +35,62 @@ type filedIssue struct {
 	Spec  string `json:"spec"`
 }
 
-// File plans the one issue that the command bar's File line creates from the person's words, and
-// gives back the spec written for it, which the create itself does not carry. The writing model
-// gives the title and a short spec of what the words and the page say; typed decisions choose the
-// project, the parent and the priority. It asks a question, as Plan does, when no project can be
-// found.
-func File(ctx context.Context, source Source, request Request) (Outcome, string, error) {
+// Filing is what File gives back beside its outcome: the spec written for the new issue, which the
+// create itself does not carry, and Sources, the issue keys and block references of the records
+// that the title and the spec were written from.
+type Filing struct {
+	Spec    string
+	Sources []string
+}
+
+// File plans the one issue that the command bar's File line creates from the person's words. The
+// writing model gives the title and a short spec of what the words and the page say; typed
+// decisions choose the project, the parent and the priority. It asks a question, as Plan does, when
+// no project can be found.
+func File(ctx context.Context, source Source, request Request) (Outcome, Filing, error) {
 	latest, typed := issueKeys(request.Words), request.Words
 	words, said, done := request.whole()
 	request.Words = words
 	p := &planner{ctx: ctx, source: source, request: request, typed: typed, said: said, latest: latest, done: done,
 		issues: map[string]*Issue{}, waits: map[string][]string{}, freed: map[string][]string{}, children: map[string]bool{}, planned: map[string]bool{}}
-	proposal, spec, err := p.file()
+	proposal, filing, err := p.file()
 	var asked askError
 	if errors.As(err, &asked) {
-		return Outcome{Question: asked.question}, "", nil
+		return Outcome{Question: asked.question}, Filing{}, nil
 	}
 	if err != nil {
-		return Outcome{}, "", err
+		return Outcome{}, Filing{}, err
 	}
-	return Outcome{Proposal: proposal}, spec, nil
+	return Outcome{Proposal: proposal}, filing, nil
 }
 
-func (p *planner) file() (*agentwire.PlanProposal, string, error) {
+func (p *planner) file() (*agentwire.PlanProposal, Filing, error) {
 	if err := p.read(); err != nil {
-		return nil, "", err
+		return nil, Filing{}, err
 	}
 	written, err := p.write()
 	if err != nil {
-		return nil, "", err
+		return nil, Filing{}, err
 	}
-	arguments, err := p.fileValues(written)
+	arguments, err := p.fileValues(&written)
 	if err != nil {
-		return nil, "", err
+		return nil, Filing{}, err
 	}
 	if err := p.change("dispatch_issue", arguments); err != nil {
-		return nil, "", err
+		return nil, Filing{}, err
 	}
-	return &agentwire.PlanProposal{Summary: p.summary(), Changes: p.changes}, written.Spec, nil
+	return &agentwire.PlanProposal{Summary: p.summary(), Changes: p.changes}, Filing{Spec: written.Spec, Sources: p.fileSources()}, nil
+}
+
+func (p *planner) fileSources() []string {
+	var sources []string
+	if p.issues[p.request.Issue] != nil {
+		sources = append(sources, p.request.Issue)
+	}
+	if p.request.Block != nil {
+		sources = append(sources, p.request.Block.Ref)
+	}
+	return append(sources, p.selected...)
 }
 
 func (p *planner) write() (filedIssue, error) {
@@ -86,14 +110,23 @@ func (p *planner) write() (filedIssue, error) {
 	}
 	written, ok := filedFrom(answer)
 	if !ok {
-		return filedIssue{}, ask("What should the title of the new issue be?")
+		return filedIssue{}, ask(fileTitleQuestion)
+	}
+	said := p.fileSaid()
+	if len(unsaid(written.Title, said)) != 0 {
+		return filedIssue{}, ask(fileTitleQuestion)
 	}
 	if text.Units16(written.Title) > fileTitleMax {
 		written.Title = cut(written.Title, fileTitleMax)
 	}
-	if text.Units16(written.Spec) > fileSpecMax {
+	switch {
+	case text.Units16(written.Spec) > fileSpecMax:
 		written.Spec = ""
 		if err := p.source.Note(p.ctx, "Left out: the spec, which came out longer than "+counted(fileSpecMax, "character")); err != nil {
+			return filedIssue{}, err
+		}
+	case len(unsaid(written.Spec, said)) != 0:
+		if err := p.leaveOutSpec(&written); err != nil {
 			return filedIssue{}, err
 		}
 	}
@@ -101,6 +134,25 @@ func (p *planner) write() (filedIssue, error) {
 		return filedIssue{}, err
 	}
 	return written, nil
+}
+
+func (p *planner) leaveOutSpec(written *filedIssue) error {
+	written.Spec = ""
+	return p.source.Note(p.ctx, fileSpecUnsaid)
+}
+
+func (p *planner) fileSaid() string {
+	said := []string{p.request.Words}
+	if p.request.Block != nil {
+		said = append(said, p.request.Block.Text)
+	}
+	if page := p.issues[p.request.Issue]; page != nil {
+		said = append(said, plainJSON(page))
+	}
+	if len(p.selected) != 0 {
+		said = append(said, plainJSON(p.tickedShown()))
+	}
+	return strings.Join(said, "\n")
 }
 
 func filedFrom(answer string) (filedIssue, bool) {
@@ -124,15 +176,23 @@ func cut(words string, units int) string {
 	return strings.TrimSpace(string(kept))
 }
 
-func (p *planner) fileValues(written filedIssue) (map[string]any, error) {
+func (p *planner) fileValues(written *filedIssue) (map[string]any, error) {
 	projects := p.projectOptions()
 	if len(projects) == 0 {
 		return nil, ask("Which project should hold the new issue?")
 	}
 	p.created = []draftIssue{{Title: written.Title}}
 	questions := map[string]agentloop.Question{"priority:$0": choice(with(priorityOptions(), none, "`request` states no priority for it."),
-		"Which priority does `request` state for the new issue `new_issue`? Answer none unless `request` itself states one.")}
+		"Which priority does `request` state for the new issue `new_issue`? Answer none unless `request` itself states one."),
+		"unsaid:title": noul(fileUnsaid, "the title `new_issue`")}
 	state := map[string]any{"new_issue": written.Title}
+	if written.Spec != "" {
+		state["new_issue_spec"] = written.Spec
+		questions["unsaid:spec"] = noul(fileUnsaid, "the spec `new_issue_spec`")
+	}
+	if len(p.selected) != 0 {
+		state["selected_issues"] = p.tickedShown()
+	}
 	if len(projects) > 1 {
 		questions["project:$0"] = choice(projects, "In which project should the new issue `new_issue` be created?")
 	}
@@ -140,18 +200,30 @@ func (p *planner) fileValues(written filedIssue) (map[string]any, error) {
 	delete(parents, "$0")
 	if len(parents) != 0 {
 		state["parents"] = p.shown(append(p.named, p.request.Issue))
-		questions["parent:$0"] = choice(with(parents, none, "No parent: the new issue stands on its own."), "%s", p.parentQuestion())
+		questions["parent:$0"] = choice(with(maps.Clone(parents), none, "No parent: the new issue stands on its own."), "%s", p.parentQuestion())
 	}
 	found, err := p.decide(state, questions)
 	if err != nil {
 		return nil, err
+	}
+	if found.yes("unsaid:title") {
+		return nil, ask(fileTitleQuestion)
+	}
+	if found.yes("unsaid:spec") {
+		if err := p.leaveOutSpec(written); err != nil {
+			return nil, err
+		}
 	}
 	project, err := p.filedProject(projects, found)
 	if err != nil {
 		return nil, err
 	}
 	arguments := map[string]any{"title": written.Title, "project": project}
-	if parent := p.filedParent(found); parent != "" {
+	parent, err := p.filedParent(parents, found)
+	if err != nil {
+		return nil, err
+	}
+	if parent != "" {
 		arguments["parent"] = parent
 	}
 	if answer := found["priority:$0"]; answer.Confidence > clearly && answer.Choice != none && answer.Choice != "" {
@@ -168,16 +240,17 @@ func (p *planner) parentQuestion() string {
 	return "Under which issue does `request` ask to put the new issue `new_issue`, as its child, sub-issue, part or follow-up? Answer none unless `request` says so."
 }
 
-func (p *planner) filedParent(found answers) string {
+func (p *planner) filedParent(parents map[string]string, found answers) (string, error) {
 	answer := found["parent:$0"]
 	switch {
 	case answer.Choice == none && answer.Confidence > clearly:
-		return ""
+		return "", nil
 	case answer.Choice != "" && answer.Choice != none && answer.Confidence > clearly:
-		return answer.Choice
-	default:
-		return p.request.Issue
+		return answer.Choice, nil
+	case slices.ContainsFunc(p.named, func(key string) bool { return key != p.request.Issue }):
+		return "", ask("Which issue should hold the new issue: %s or none?", strings.Join(slices.Sorted(maps.Keys(parents)), ", "))
 	}
+	return p.request.Issue, nil
 }
 
 func (p *planner) filedProject(projects map[string]string, found answers) (string, error) {
@@ -186,8 +259,15 @@ func (p *planner) filedProject(projects map[string]string, found answers) (strin
 			return key, nil
 		}
 	}
-	if picked := found.pick("project:$0"); projects[picked] != "" {
-		return picked, nil
+	if answer := found["project:$0"]; answer.Confidence > clearly && projects[answer.Choice] != "" {
+		return answer.Choice, nil
 	}
-	return "", ask("Which project should hold the new issue?")
+	return "", ask("Which project should hold the new issue: %s?", either(slices.Sorted(maps.Keys(projects))))
+}
+
+func either(keys []string) string {
+	if len(keys) < 2 {
+		return strings.Join(keys, "")
+	}
+	return strings.Join(keys[:len(keys)-1], ", ") + " or " + keys[len(keys)-1]
 }

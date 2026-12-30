@@ -147,7 +147,7 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			t.Errorf("NewIssueSession = %q", boot.NewIssueSession)
 		}
 		if boot := resolveWith(t, map[string]string{}); boot.NewIssueSession != "" {
-			t.Errorf("unset: NewIssueSession = %q, want no conversation started", boot.NewIssueSession)
+			t.Errorf("unset: NewIssueSession = %q, want the new issue to get no route", boot.NewIssueSession)
 		}
 	},
 	"DISPATCH_SPEC_ROOTS": func(t *testing.T) {

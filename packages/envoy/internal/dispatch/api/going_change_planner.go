@@ -119,7 +119,6 @@ type changeWork struct {
 	tokens  int
 	lastTry bool
 	filed   string
-	spec    string
 }
 
 func (a *AgentListener) workChange(process context.Context, instance string, run agentwire.ClaimedRun) {

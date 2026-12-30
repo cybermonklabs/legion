@@ -304,9 +304,20 @@ func (w *changeWork) show(ctx context.Context, note, frame string, data map[stri
 	if err != nil {
 		return err
 	}
-	w.step++
+	return w.keepStep(ctx, json.RawMessage(`{}`), note, agentwire.Frame{Name: frame, Data: encoded})
+}
+
+func (w *changeWork) keepStep(ctx context.Context, body json.RawMessage, note string, frames ...agentwire.Frame) error {
+	var taken int
+	if err := w.a.s.deps.Store.Pool.QueryRow(ctx, `select coalesce(max(step), 0) from (
+		select step from going_run_steps where run_id = $1::uuid
+		union all select step from going_plans where run_id = $1::uuid
+		union all select step from going_plan_landings where run_id = $1::uuid) taken`, w.run.ID).Scan(&taken); err != nil {
+		return err
+	}
+	w.step = max(w.step, taken) + 1
 	_, refusal := w.a.step(ctx, agentwire.StepRequest{Run: w.run.ID, LeaseToken: w.run.LeaseToken, Step: w.step,
-		Kind: agentwire.StepModel, Body: json.RawMessage(`{}`), Note: note, Frames: []agentwire.Frame{{Name: frame, Data: encoded}}})
+		Kind: agentwire.StepModel, Body: body, Note: note, Frames: frames})
 	if refusal != nil {
 		return refusal
 	}
