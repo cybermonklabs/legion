@@ -241,11 +241,17 @@ func copyDatabase(ctx context.Context, target copyTarget, opts copyOptions) (*co
 		if rec.ProjectSpans, err = readProjectSpans(ctx, database.Pool); err != nil {
 			return nil, err
 		}
+		if rec.Census.UnreadableVersions, err = countUnreadableVersions(ctx, database.Pool, opts.PrivateProjects); err != nil {
+			return nil, err
+		}
 		if err := progress.mark(ctx, database.Pool, copyStepCensus, "", 0, rec); err != nil {
 			return nil, err
 		}
 	}
 	logCopyMultiple(logger, rec)
+	if unreadable := rec.Census.UnreadableVersions; unreadable != nil {
+		logger.Printf("document versions of the source that the server refuses as corrupt, by SQLSTATE: private %v, public %v", unreadable.Private, unreadable.Public)
+	}
 
 	if err := setServerRoleLimit(ctx, database.Pool); err != nil {
 		return nil, err
