@@ -3,6 +3,7 @@ package stores
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -55,4 +56,28 @@ func TestAWriteWithNoPlaceHasNotBeenSent(t *testing.T) {
 	got = writeOutcome(ErrNoPlace, false, true)
 	require.Equal(t, NotStored, got.Attempt)
 	require.Equal(t, Unknown, got.Operation)
+}
+
+func TestOnlyAFullLogProvesThatTheListWasNotStored(t *testing.T) {
+	answer := func(code jetstream.ErrorCode, text string) error {
+		return fmt.Errorf("publish: %w", &jetstream.APIError{Code: 503, ErrorCode: code, Description: text})
+	}
+	for name, row := range map[string]struct {
+		failure error
+		full    bool
+	}{
+		"no room for its bytes":          {answer(10077, "maximum bytes exceeded"), true},
+		"no room for one more":           {answer(10077, "maximum messages exceeded"), true},
+		"no failure":                     {nil, false},
+		"no answer":                      {fmt.Errorf("publish: %w", context.DeadlineExceeded), false},
+		"the disk failed":                {answer(10077, "write error"), false},
+		"no text":                        {answer(10077, ""), false},
+		"another refusal":                {fmt.Errorf("publish: %w: %w", answer(10071, "wrong last sequence: 9"), jetstream.ErrKeyRevisionMismatch), false},
+		"the text under another code":    {answer(10023, "maximum bytes exceeded"), false},
+		"the text from no server at all": {errors.New("maximum bytes exceeded"), false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			require.Equal(t, row.full, LogFull(row.failure))
+		})
+	}
 }

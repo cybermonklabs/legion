@@ -1,6 +1,7 @@
 package stores
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -12,12 +13,14 @@ import (
 )
 
 // FinishedList binds one finished logical writing to its physical and first log numbers.
+// FirstWrite is the id of the first writing: Write itself, except where the list repeats an older one.
 type FinishedList struct {
-	Seq      uint64          `json:"seq"`
-	FirstSeq uint64          `json:"first_seq"`
-	Write    string          `json:"write"`
-	Count    uint64          `json:"count"`
-	List     json.RawMessage `json:"list"`
+	Seq        uint64          `json:"seq"`
+	FirstSeq   uint64          `json:"first_seq"`
+	Write      string          `json:"write"`
+	FirstWrite string          `json:"first_write"`
+	Count      uint64          `json:"count"`
+	List       json.RawMessage `json:"list"`
 
 	fields Fields
 }
@@ -109,8 +112,14 @@ func (l *FinishedList) check() error {
 	if !inRange(l.Seq) || !inRange(l.FirstSeq) || !inRange(l.Count) || !listentry.ValidWrite(l.Write) {
 		return errors.New("stores: finished list copy is malformed")
 	}
-	_, err := listentry.DecodeList(l.List)
-	return err
+	list, err := listentry.DecodeList(l.List)
+	if err != nil {
+		return err
+	}
+	if l.FirstWrite != cmp.Or(list.FirstWrite, l.Write) {
+		return errors.New("stores: finished list copy names another first writing than its list")
+	}
+	return nil
 }
 
 func (l *WritingList) check() error {
