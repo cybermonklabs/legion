@@ -506,12 +506,21 @@ mod tests {
     use super::accepts;
 
     #[test]
-    fn a_client_accepts_by_kind_or_by_the_start_of_the_text() {
-        let accepted = ["host: cpus".to_owned(), "lock".to_owned(), "host: /work: how much".to_owned()];
-        for what in ["host: cpus", "lock: a: whether", "host: /work: how much space is free"] {
+    fn a_client_accepts_by_kind_by_the_very_text_or_by_a_beginning_that_ends_with_a_star() {
+        let accepted = ["host: cpus", "lock", "host: /work: how much*", "network: 127.0.0.1:5432"].map(str::to_owned);
+        for what in
+            ["host: cpus", "lock: a: whether", "lock", "host: /work: how much space is free", "network: 127.0.0.1:5432"]
+        {
             assert!(accepts(&accepted, what), "{what}");
         }
-        for what in ["host: uname", "host", "locks: a", "host: /other: how much space is free"] {
+        let beginnings = [
+            "host: cpus: 2",
+            "network: 127.0.0.1:54321: what it answers is not in the record",
+            "network: 127.0.0.1:5432: what it answers is not in the record",
+        ];
+        for what in
+            ["host: uname", "host", "locks: a", "host: /other: how much space is free"].iter().chain(&beginnings)
+        {
             assert!(!accepts(&accepted, what), "{what}");
         }
     }
