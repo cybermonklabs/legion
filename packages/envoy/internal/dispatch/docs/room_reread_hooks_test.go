@@ -5,6 +5,7 @@ package docs
 import (
 	"context"
 	"fmt"
+	"math"
 	"slices"
 	"sync"
 	"testing"
@@ -17,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/roomowner"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/roomwork"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -277,6 +279,40 @@ func TestASocketWhoseDocumentGoesDuringItsRoomsLoadIsRefused(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestARetiredDocumentSettlesInTheRoomItsSettlementLoads(t *testing.T) {
+	t.Parallel()
+	const caughtUp = math.MaxInt64
+	worked := make(chan struct{}, 1)
+	rig := newLostSignalRig(t, func(rig *lostSignalRig) {
+		reread := rig.taskA.roomReread
+		reread.work = roomwork.New(roomWorkLimit, mergeRoomWork, func(ctx context.Context, key roomWorkKey, work roomWork) {
+			reread.perform(ctx, key, work)
+			if work.head == caughtUp {
+				worked <- struct{}{}
+			}
+		})
+	})
+	if err := rig.retireOnTaskB(); err != nil {
+		t.Fatalf("retire the document on task B: %v", err)
+	}
+	if err := rig.commitOnTaskB(func(ctx context.Context, tx pgx.Tx) error {
+		return markSettlementPending(ctx, tx, []string{rig.artifactID}, nil, false, true, nil, false)
+	}); err != nil {
+		t.Fatalf("mark the retired document as one that owes its settlement: %v", err)
+	}
+	if err := rig.taskA.Evict(testwait.Context(t), rig.artifactID); err != nil {
+		t.Fatalf("close the room: %v", err)
+	}
+	rig.taskA.afterSettleWarm = func(room string) {
+		rig.taskA.roomReread.put(roomWorkKey{room: room}, roomWork{head: caughtUp})
+		testwait.Receive(t, "the reread to end the work that the load gave it", worked)
+	}
+	if err := rig.taskA.settleOwedNow(testwait.Context(t), rig.artifactID, rig.clock.Now().Add(issueSettleBudget)); err != nil {
+		t.Fatalf("settle the retired document: %v", err)
+	}
+	requireNoPendingSettlement(t, rig.taskA, rig.artifactID, "after the settlement of the retired document")
 }
 
 func TestARoomThatNoSocketLoadsAsItsDocumentRetiresCloses(t *testing.T) {

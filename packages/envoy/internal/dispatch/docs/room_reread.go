@@ -185,7 +185,9 @@ func (r *roomReread) readAtLoad(ctx context.Context, q store.Queryer, room strin
 			if socketAdmissionOf(ctx) != nil {
 				return issue, fmt.Errorf("%w: the document was removed or retired while its room loaded", ErrServiceUnavailable)
 			}
-			r.put(roomWorkKey{room: room}, roomWork{removed: true})
+			if !r.service.settlementLoads(room) {
+				r.put(roomWorkKey{room: room}, roomWork{removed: true})
+			}
 			continue
 		}
 		changed := current.open != issue.open
