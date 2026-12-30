@@ -17,6 +17,7 @@ import { artifactQueryOptions, artifactReviewsQuery, whoAmIQuery } from "../../a
 import type { Artifact, ArtifactReview, AskApproval, InboxRow } from "../../api/types";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { QueryError } from "../../components/QueryError";
+import { StripMeasure } from "../../components/strip-text";
 import { pagePaneBg } from "../../theme/classes";
 import { pageMutedText } from "../../theme/shell-classes";
 import { versionsNewestFirst } from "../artifacts/ArtifactHeader";
@@ -229,6 +230,8 @@ function markedWords(
     : `${named}: ${counted(approved)}`;
 }
 
+const NEXT_CHANGE = "Next change";
+
 function MarkingLine({
   changes,
   mark,
@@ -276,20 +279,22 @@ function MarkingLine({
   return (
     <p
       // biome-ignore lint/plugin/literal-style: the change line stands at z-[5], over the document's own positioned blocks and under the head's first line (z-10), whose menus must open over it
-      className={`mb-2 flex items-center gap-x-2 text-xs ${pageMutedText} ${mayOffer ? "py-1" : ""} ${offered ? `sticky top-[var(--pane-head-line,0px)] z-[5] ${pagePaneBg}` : ""}`}
+      className={`mb-2 flex items-center gap-x-2 text-xs ${pageMutedText} ${mayOffer ? "min-h-9 touch-floor:min-h-11" : ""} ${offered ? `sticky top-[var(--pane-head-line,0px)] z-[5] ${pagePaneBg}` : ""}`}
       data-approval-marking=""
       data-pane-stuck-line={offered ? "" : undefined}
     >
       <span className="min-w-0 break-words">{markedWords(name, version, mark, counted)}</span>
       {mayOffer ? (
-        <span
-          aria-hidden={offered ? undefined : true}
-          className={`shrink-0 ${offered ? "" : "invisible"}`}
-          inert={!offered}
-        >
-          <Button onClick={onNextChange} variant="ghost">
-            Next change
-          </Button>
+        <span className="inline-grid shrink-0 *:col-start-1 *:row-start-1">
+          <StripMeasure
+            className="whitespace-nowrap border-x border-transparent px-3 text-sm font-medium"
+            text={NEXT_CHANGE}
+          />
+          {offered ? (
+            <Button onClick={onNextChange} variant="ghost">
+              {NEXT_CHANGE}
+            </Button>
+          ) : null}
         </span>
       ) : null}
     </p>

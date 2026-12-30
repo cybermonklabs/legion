@@ -564,6 +564,62 @@ test("Next change moves the column to the next changed block", async ({ browser 
   }
 });
 
+interface DrawnChangeLine {
+  readonly height: number;
+  readonly nextChange: boolean;
+}
+
+// SLOW(>=2s): an approval with six changes opened at three widths with a mouse and with a finger.
+test("the change line over a marked document is as high at its first drawing as with Next change in it", async ({
+  browser,
+}) => {
+  const seed = await seedApprovalWithMarks();
+  for (const pointer of ["mouse", "finger"] as const) {
+    const alice = await asUser(browser, "alice", { hasTouch: pointer === "finger" });
+    try {
+      for (const size of [
+        { height: 900, width: 1440 },
+        { height: 768, width: 1024 },
+        { height: 844, width: 390 },
+      ]) {
+        const at = `${size.width} px with a ${pointer}`;
+        const page = await alice.newPage();
+        await page.setViewportSize(size);
+        await page.addInitScript(() => {
+          const drawn: { height: number; nextChange: boolean }[] = [];
+          Reflect.set(window, "changeLines", drawn);
+          new MutationObserver(() => {
+            const line = document.querySelector("[data-approval-marking]");
+            if (line === null) return;
+            drawn.push({
+              height: line.getBoundingClientRect().height,
+              nextChange: line.querySelector("button") !== null,
+            });
+          }).observe(document, { characterData: true, childList: true, subtree: true });
+        });
+        await page.goto(inboxAt(seed.approvalAskId));
+        await expect(
+          page
+            .locator("[data-approval-marking]")
+            .getByRole("button", { exact: true, name: "Next change" })
+        ).toBeVisible();
+        const drawn = await page.evaluate(
+          () => Reflect.get(window, "changeLines") as DrawnChangeLine[]
+        );
+        expect(drawn[0]?.nextChange, `${at}: the line's first drawing has no Next change`).toBe(
+          false
+        );
+        expect
+          .soft([...new Set(drawn.map(({ height }) => height))], `${at}: the line's heights`)
+          .toHaveLength(1);
+        await page.close();
+      }
+    } finally {
+      await alice.close();
+    }
+  }
+});
+
 // SLOW(>=2s): seeds the questions, holds the diagram undrawn, and waits for another session's
 test("Show in the document pressed while the placement runs leaves the column at the decision", async ({
   browser,
