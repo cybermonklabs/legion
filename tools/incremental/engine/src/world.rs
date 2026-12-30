@@ -433,6 +433,30 @@ impl All {
         }
     }
 
+    /// The paths below this one that were looked at.
+    fn below(&self, path: &Path) -> Vec<PathBuf> {
+        let all = self.there.iter().flat_map(Map::keys).map(|one| Path::new(OsStr::from_bytes(one)));
+        all.filter(|one| one.starts_with(path) && *one != path).map(Path::to_owned).collect()
+    }
+
+    /// Takes what is at this path as left there by the engine, with all below it.
+    fn is_left(&mut self, path: &Path, is_first: bool) {
+        let look = look_at(path, false);
+        let is_dir = look.0.as_ref().is_ok_and(Metadata::is_dir);
+        let was = self.there[0].insert(bytes(path).to_vec(), look);
+        if is_first && (is_dir || was.is_some_and(|was| was.0.is_ok_and(|was| was.is_dir()))) {
+            for below in self.below(path) {
+                for there in &mut self.there {
+                    there.remove(bytes(&below));
+                }
+            }
+        }
+        if is_dir {
+            self.listed.insert(path.to_owned());
+            names(path).into_iter().flatten().for_each(|entry| self.is_left(&entry.path(), false));
+        }
+    }
+
     fn answer(&mut self, question: Question, answer: Option<Answer>, at: SystemTime, places: &Places) {
         let Some(path) = path_of(&question).map(|path| places.root().join(path)) else { return };
         if let Some((was, then)) = self.answers.insert(question, (answer.clone(), at))
@@ -441,6 +465,24 @@ impl All {
             self.other.push((path, then));
         }
     }
+}
+
+/// What a write of the engine can change of all that was looked at: what is at these paths, and the answers to these questions
+/// ([`World::begins_to_write`]).
+#[derive(Default)]
+pub struct Write {
+    /// Where it writes.
+    places: Vec<PathBuf>,
+    /// The directories that a new entry there changes: each above, up to the first that is there already.
+    dirs: Vec<PathBuf>,
+    questions: Vec<Question>,
+}
+
+/// What is at a path now.
+fn look_at(path: &Path, follow: bool) -> Look {
+    let at = SystemTime::now();
+    let found = if follow { fs::metadata(path) } else { fs::symlink_metadata(path) };
+    (found.map_err(|error| error.kind()), at, at)
 }
 
 /// Whether two looks found the same. Of a directory on the way only itself counts, and not that another entry is in it: a
@@ -924,6 +966,76 @@ impl World {
         another
     }
 
+    /// Has to come right before the engine writes at these places, and [`World::wrote`] right after: then [`World::found_another`]
+    /// knows what the engine itself left there, and only what is another one than that is somebody else's write. What others
+    /// wrote there before is noted now, as nothing shows it later.
+    ///
+    /// Each answer about the entries of a directory in which the engine writes is found anew before and after each write. That
+    /// is nothing where nobody asked for the entries of a directory with outputs.
+    pub fn begins_to_write(&self, places: Vec<PathBuf>) -> Write {
+        let Some(mut all) = self.all.borrow_mut().take() else { return Write::default() };
+        let mut dirs: Vec<PathBuf> = Vec::new();
+        for place in &places {
+            for dir in place.ancestors().skip(1) {
+                dirs.push(dir.to_owned());
+                if fs::symlink_metadata(dir).is_ok() {
+                    break;
+                }
+            }
+        }
+        let below: Vec<PathBuf> =
+            places.iter().filter(|place| place.is_dir()).flat_map(|place| all.below(place)).collect();
+        for path in places.iter().chain(&dirs).chain(&below) {
+            for follow in [false, true] {
+                if all.there[usize::from(follow)].contains_key(bytes(path)) {
+                    all.look(bytes(path).to_vec(), follow, look_at(path, follow));
+                }
+            }
+        }
+        let is_around = |question: &Question| {
+            let Some(path) = path_of(question).map(|path| self.place(path)) else { return false };
+            let is_of_tree = matches!(question, Question::Tree(_));
+            dirs.contains(&path)
+                || places.iter().any(|place| path.starts_with(place) || is_of_tree && place.starts_with(&path))
+        };
+        let questions: Vec<Question> = all.answers.keys().filter(|question| is_around(question)).cloned().collect();
+        for question in &questions {
+            let at = SystemTime::now();
+            all.answer(question.clone(), self.answer_alone(question), at, &self.places);
+        }
+        *self.all.borrow_mut() = Some(all);
+        Write { places, dirs, questions }
+    }
+
+    /// Takes what is there now as what the engine left there ([`World::begins_to_write`]).
+    pub fn wrote(&self, write: Write) {
+        let Some(mut all) = self.all.borrow_mut().take() else { return };
+        for path in write.places.iter().chain(&write.dirs) {
+            for follow in [false, true] {
+                if let Some(look) = all.there[usize::from(follow)].get_mut(bytes(path)) {
+                    *look = look_at(path, follow);
+                }
+            }
+        }
+        for place in &write.places {
+            all.is_left(place, true);
+        }
+        for question in write.questions {
+            let at = SystemTime::now();
+            let answer = self.answer_alone(&question);
+            all.answers.insert(question, (answer, at));
+        }
+        *self.all.borrow_mut() = Some(all);
+    }
+
+    /// The answer of now, for which no look that is kept serves, and which leaves none.
+    fn answer_alone(&self, question: &Question) -> Option<Answer> {
+        let looks = self.looks.borrow_mut().take();
+        let answer = self.answer_now(question);
+        *self.looks.borrow_mut() = looks;
+        answer
+    }
+
     /// The engine puts an output at this path next, while no unit runs, and writes nothing else in the project. So of the
     /// looks that are kept only those go that are at this path, above it or below it, and the others serve on.
     ///
@@ -932,19 +1044,28 @@ impl World {
     /// is from before the write, so what was put back is a change since then: they serve to keep units, and not one that runs.
     pub fn puts(&self, at: &Path) {
         let Some(looks) = &mut *self.looks.borrow_mut() else { return };
+        let all = &mut *self.all.borrow_mut();
         let mut by_path = looks.by_path.take().unwrap_or_else(|| ByPath::of(self.root(), looks));
         looks.number = self.next();
         // One can lead through this path by a link, which its own path does not tell.
         looks.ways.clear();
         for Seen { paths, questions } in by_path.take(at) {
             for path in paths {
-                for there in &mut looks.there {
-                    there.remove(bytes(&path));
+                for (follow, there) in [false, true].into_iter().zip(&mut looks.there) {
+                    if let Some(look) = there.remove(bytes(&path))
+                        && let Some(all) = &mut *all
+                    {
+                        all.look(bytes(&path).to_vec(), follow, look);
+                    }
                 }
                 looks.links.remove(bytes(&path));
             }
             for question in questions {
-                looks.answers.remove(&question);
+                if let Some((answer, _, Some(at))) = looks.answers.remove(&question)
+                    && let Some(all) = &mut *all
+                {
+                    all.answer(question.clone(), answer, at, &self.places);
+                }
                 looks.gone.push((looks.number, question));
             }
         }
