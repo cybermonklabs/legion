@@ -75,6 +75,7 @@ func (s *rulesServerEvent) syncRepo(t *testing.T, project, repo, branch, commit 
 	if want := fmt.Sprintf("Synced %s architecture from %s@%s: commit %s", project, repo, branch, commit); run.code != 0 || !strings.Contains(run.stdout, want) {
 		t.Fatalf("dispatch architecture-sync exited %d, want 0 and %q:\n%s", run.code, want, run.said())
 	}
+	s.process.awaitLinesQueuedSoFar(t)
 }
 
 func (s *rulesServerEvent) importFrom(t *testing.T, project string) {
