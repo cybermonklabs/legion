@@ -36,6 +36,10 @@ func TestOperatingLimitsExportsUsableBounds(t *testing.T) {
 		{"internal/pgmigrate", "IndexBuildStatementTimeout", 10 * time.Minute},
 		{"internal/dispatch/store", "relayPoolSize", 0},
 		{"internal/dispatch/store", "ListenerConnections", 0},
+		{"internal/dispatch/store", "LargeTableBytes", 0},
+		{"internal/dispatch/store", "SmallIndexBuildBudget", 30 * time.Second},
+		{"internal/dispatch/api", "IndexBuildOverdueAfter", 6 * time.Hour},
+		{"internal/dispatch/api", "IndexBuildOverdueEvery", time.Hour},
 	} {
 		found := false
 		for _, row := range printed.Limits {

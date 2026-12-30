@@ -37,6 +37,10 @@ func TestDispatchConnectionsPerPodIsTheServers(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, store.LeaseCallersFor(mask), leaseCallersFor(mask), word)
 		require.Equal(t, store.ConnectionsFor(mask, store.PoolSizes{}), dispatchRoleDemand(mask, nil), word)
+		for i, row := range &dispatchPoolTable {
+			require.Equal(t, server[i].FloorFor(mask), row.floorFor(mask), "%s floor for %s", row.name, word)
+			require.Equal(t, server[i].DefaultFor(mask), row.defaultFor(mask), "%s default for %s", row.name, word)
+		}
 		t.Run(word, func(t *testing.T) {
 			for i, row := range &dispatchPoolTable {
 				if !row.configurable || mask&row.roles == 0 {
@@ -51,6 +55,15 @@ func TestDispatchConnectionsPerPodIsTheServers(t *testing.T) {
 			}
 		})
 	}
+}
+
+// An entry whose roles include worker counts the background index builds' pool in its shared
+// size, set or not, as envoy-dispatch does: a worker entry that sets shared to 16 opens the 107
+// connections it opened before the builds had a pool of their own. The control is a demand that
+// keeps a set size as set, 113.
+func TestAWorkerEntrysSharedSizeHoldsTheBackgroundIndexBuildsPool(t *testing.T) {
+	t.Parallel()
+	require.Equal(t, 107, dispatchRoleDemand(roles.Of(roles.Worker), &DispatchPoolSizesArgs{Shared: pulumi.IntRef(16)}))
 }
 
 func TestTheREADMEsConnectionBaselineFitsCurrentAndRollback(t *testing.T) {
@@ -85,7 +98,7 @@ func TestTheREADMEsConnectionBaselineFitsCurrentAndRollback(t *testing.T) {
 	for _, p := range b.OtherProcesses {
 		others += p.Count * p.Connections
 	}
-	require.Equal(t, 4, others, "the example includes the migration lock watch, versions and operator reads")
+	require.Equal(t, 7, others, "the example includes the migration lock watch, the index builds that outlive their worker, versions and operator reads")
 	require.Greater(t, server+others, today, "the example's account exceeds the original instance's available connections")
 	budget := &DispatchConnectionBudgetArgs{MaxConnections: b.MaxConnections, OtherDatabases: b.OtherDatabases, Roles: b.Roles}
 	for _, p := range b.OtherProcesses {
