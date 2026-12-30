@@ -18,16 +18,8 @@ func proofRepairRun(t *testing.T, pool *store.Pool, epoch, first, last int64, fr
 		values ($1,$2,$3,$4,$5,$5,$5,false,'fetched_not_applied',true)`, epoch, first, last, from, from.Add(time.Minute))
 }
 
-// TestARangeARunProvesReadsOnlyItsOwnReceiptsWhileTheCopyPositionIsShort pins R-7a for a run of
-// the copy lane's fetch record (design r8 §4.7 and §6.3): a work range a run proves is read as a
-// delivery proof's is. As TestAProvedRangeWhoseCopyPositionIsShortReadsOnlyItsOwnReceiptsUntilTheGatePasses,
-// with the run 11..12 in place of the delivery proof: the copy durable's floor is 30 with its
-// declared configuration and no delivery limit, and the copy position's last_applied_seq is 29, so
-// the applied gate fails. Want: the pass reads the debt at 12 once and not the one at 5, and leaves
-// the row ready with after_* at the start. Control: once the position reaches 30, the gated scan
-// reads the debt at 5.
-// Mutant: the proved gate reading delivery proofs alone (reason retention_prefix; the first pass
-// reads nothing; fails).
+// A fetch record proves work inside its own range while the applied position
+// is short. Advancing that position lets the ordinary scan finish the range.
 func TestARangeARunProvesReadsOnlyItsOwnReceiptsWhileTheCopyPositionIsShort(t *testing.T) {
 	t.Parallel()
 	rig := newLaneRepairRig(t)
@@ -58,17 +50,16 @@ func TestARangeARunProvesReadsOnlyItsOwnReceiptsWhileTheCopyPositionIsShort(t *t
 	if err := rig.pass(t.Context()); err != nil {
 		t.Fatalf("the pass once the position reached 30: %v", err)
 	}
-	if got := rig.reads.Load(); got != 2 {
-		t.Errorf("control: once the position reached 30 the repair sent %d GitHub object reads in all, want 2 (the gated scan reads the debt at 5)", got)
+	if r := rig.row(11, 12); r.phase != "finished" {
+		t.Errorf("once the position reached 30 the range was %+v, want finished", r)
+	}
+	if got := rig.reads.Load(); got != 1 || laneRepairClaimed(t, rig.pool, "early-5") != 0 {
+		t.Errorf("once the position reached 30 the repair sent %d object reads in all or claimed copy 5, want one read and no claim at 5", got)
 	}
 }
 
-// TestARangeARunProvesReadsItsOwnReceiptsUnderADeliveryLimit pins R-7b for a run of the copy
-// lane's fetch record (design r8 §4.7 and §6.3), the case the fetch record exists for: the copy
-// position's last_applied_seq is 30, but the copy durable's MaxDeliver is 5, so the applied gate
-// fails. Want: the pass reads the debt at 12 once, not the one at 5, and leaves the row ready.
-// Control: with the limit lifted, the next pass's gated scan reads the debt at 5.
-// Mutant: as R-7a's (fails).
+// A delivery limit keeps the proved scan on the fetch record's range until the
+// durable can deliver without that limit.
 func TestARangeARunProvesReadsItsOwnReceiptsUnderADeliveryLimit(t *testing.T) {
 	t.Parallel()
 	rig := newLaneRepairRig(t)
@@ -78,7 +69,7 @@ func TestARangeARunProvesReadsItsOwnReceiptsUnderADeliveryLimit(t *testing.T) {
 	proofRepairPosition(rig, 30, durable.Created)
 	proofRepairMaxDeliver(rig, 5)
 	proofRepairRun(t, rig.pool, rig.epoch, 11, 12, rig.from)
-	proofRepairWork(rig, 11, 12, 30, time.Now().UTC().Add(time.Hour))
+	proofRepairWork(rig, 11, 12, 30, time.Now().UTC().Add(-contracts.GitHubCIReceiptTTL-time.Hour))
 
 	if err := rig.pass(t.Context()); err != nil {
 		t.Fatalf("the pass under a delivery limit: %v", err)
@@ -92,12 +83,21 @@ func TestARangeARunProvesReadsItsOwnReceiptsUnderADeliveryLimit(t *testing.T) {
 	if r := rig.row(11, 12); r.phase != "ready" || r.after != (lossPosition{}) {
 		t.Errorf("under a delivery limit the pass left the work row at %+v, want ready with after_* at the start", r)
 	}
+	if err := rig.pass(t.Context()); err != nil {
+		t.Fatalf("the second pass under a delivery limit: %v", err)
+	}
+	if r := rig.row(11, 12); r.phase != "ready" {
+		t.Errorf("after the second pass under a delivery limit the range was %+v, want ready", r)
+	}
 
 	proofRepairMaxDeliver(rig, -1)
 	if err := rig.pass(t.Context()); err != nil {
 		t.Fatalf("the pass with the limit lifted: %v", err)
 	}
-	if got := rig.reads.Load(); got != 2 {
-		t.Errorf("control: with the limit lifted the repair sent %d GitHub object reads in all, want 2", got)
+	if r := rig.row(11, 12); r.phase != "finished" {
+		t.Errorf("after the delivery limit lifted the range was %+v, want finished", r)
+	}
+	if got := rig.reads.Load(); got != 1 || laneRepairClaimed(t, rig.pool, "early-5") != 0 {
+		t.Errorf("after the delivery limit lifted the repair sent %d object reads in all or claimed copy 5, want one read and no claim at 5", got)
 	}
 }
