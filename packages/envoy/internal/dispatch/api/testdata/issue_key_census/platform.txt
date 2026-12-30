@@ -1,0 +1,11 @@
+api.postPushSubscriptionBody device_label none
+api.postPushSubscriptionBody endpoint none
+api.postPushSubscriptionBody keys.auth none
+api.postPushSubscriptionBody keys.p256dh none
+api.slowWriteInput delay_ms none
+api.slowWriteInput method none
+api.slowWriteInput path none
+api.slowWriteInput refuse_notice none
+api.testEventInput payload none
+api.testEventInput type none
+path push-subscriptions/{id} none

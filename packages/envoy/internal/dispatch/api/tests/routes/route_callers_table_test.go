@@ -297,8 +297,8 @@ func callerTableOf(rows []callerAnswer) callerAnswers {
 }
 
 func callerEntries() []callerEntry {
-	entries := make([]callerEntry, len(capturedCallers))
-	for at, kind := range capturedCallers {
+	entries := make([]callerEntry, len(capturedCallers()))
+	for at, kind := range capturedCallers() {
 		entries[at] = callerEntry{ID: kind.id, What: kind.what}
 	}
 	return entries
@@ -310,9 +310,6 @@ func readCallerAnswers(t *testing.T) callerAnswers {
 	t.Helper()
 	var table callerAnswers
 	readCallerAnswerJSON(t, callerAnswersPath, &table)
-	// The base capture predates these six operations. The separate answers hold their
-	// full wire contract from the c8cfea40 run, including refusals and both project settings.
-	// Evidence: dispatch://INFRA-3570/artifact/c8cfea40-dispatch-api-baseline-tar-zst@v1.
 	var newRoutes []struct {
 		Method, Pattern string
 		Private, Public map[string]string

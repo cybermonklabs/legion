@@ -16,13 +16,13 @@ import (
 )
 
 func (rw *rewriter) rewriteIssueKeyCensus(root, moduleDir string, out fileChanges) error {
-	path := filepath.Join(root, "testdata", "issue_key_census.txt")
-	src, err := externalSource(path, out)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
+	folder := filepath.Join(root, "testdata", "issue_key_census")
+	files, err := filepath.Glob(filepath.Join(folder, "*.txt"))
 	if err != nil {
 		return err
+	}
+	if len(files) == 0 {
+		return fmt.Errorf("no .txt file of the issue-key census stands in %s", folder)
 	}
 
 	census := issueKeyCensusTypes{
@@ -40,43 +40,50 @@ func (rw *rewriter) rewriteIssueKeyCensus(root, moduleDir string, out fileChange
 		}
 	}
 
-	original := string(src)
-	var updated strings.Builder
-	updated.Grow(len(original))
 	origins := map[string]string{}
-	rows := map[[2]string]bool{}
-	number := 0
-	for line := range strings.Lines(original) {
-		number++
-		trimmed := strings.TrimLeftFunc(line, unicode.IsSpace)
-		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
-			updated.WriteString(line)
-			continue
-		}
-		fields := strings.Fields(trimmed)
-		if len(fields) != 3 || fields[2] != "issue" && fields[2] != "none" {
-			return fmt.Errorf("%s:%d: %q is not <request type> <JSON path> issue|none", path, number, strings.TrimSpace(line))
-		}
-		key := fields[0]
-		final, err := census.resolve(key)
+	rows := map[[2]string]string{}
+	for _, path := range files {
+		src, err := externalSource(path, out)
 		if err != nil {
-			return fmt.Errorf("%s:%d: %w", path, number, err)
+			return err
 		}
-		if prior := origins[final]; prior != "" && prior != key {
-			return fmt.Errorf("%s:%d: %q and %q both map to %q", path, number, prior, key, final)
+		original := string(src)
+		var updated strings.Builder
+		updated.Grow(len(original))
+		number := 0
+		for line := range strings.Lines(original) {
+			number++
+			at := fmt.Sprintf("%s:%d", path, number)
+			trimmed := strings.TrimLeftFunc(line, unicode.IsSpace)
+			if trimmed == "" {
+				updated.WriteString(line)
+				continue
+			}
+			fields := strings.Fields(trimmed)
+			if len(fields) != 3 || fields[2] != "issue" && fields[2] != "none" {
+				return fmt.Errorf("%s: %q is not <request type> <JSON path> issue|none", at, strings.TrimSpace(line))
+			}
+			key := fields[0]
+			final, err := census.resolve(key)
+			if err != nil {
+				return fmt.Errorf("%s: %w", at, err)
+			}
+			if prior := origins[final]; prior != "" && prior != key {
+				return fmt.Errorf("%s: %q and %q both map to %q", at, prior, key, final)
+			}
+			origins[final] = key
+			row := [2]string{final, fields[1]}
+			if other := rows[row]; other != "" {
+				return fmt.Errorf("%s: %s %s is recorded at %s too", at, final, fields[1], other)
+			}
+			rows[row] = at
+			updated.WriteString(line[:len(line)-len(trimmed)])
+			updated.WriteString(final)
+			updated.WriteString(trimmed[len(key):])
 		}
-		origins[final] = key
-		row := [2]string{final, fields[1]}
-		if rows[row] {
-			return fmt.Errorf("%s:%d: %s %s is recorded twice", path, number, final, fields[1])
+		if result := updated.String(); result != original {
+			out[path] = []byte(result)
 		}
-		rows[row] = true
-		updated.WriteString(line[:len(line)-len(trimmed)])
-		updated.WriteString(final)
-		updated.WriteString(trimmed[len(key):])
-	}
-	if result := updated.String(); result != original {
-		out[path] = []byte(result)
 	}
 	return nil
 }

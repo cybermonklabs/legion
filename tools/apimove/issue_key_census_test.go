@@ -3,19 +3,25 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
 
-const censusFixtureAPIPath = "example.com/fixture/internal/dispatch/api"
+const (
+	censusFixtureAPIPath = "example.com/fixture/internal/dispatch/api"
+	censusFixtureFile    = "testdata/issue_key_census/issues.txt"
+)
 
 func TestRewriteIssueKeyCensusUsesTypedPlacements(t *testing.T) {
 	t.Parallel()
 	rw := censusFixtureRewriter(t)
 	root := censusFixtureRoot(t)
-	const original = "  # api.request stays in comments\r\n\r\n\tapi.request\t key  issue \r\napi.retained\u2003field\t none\npath /{issue} issue\r\napi.privateRequest\tname none"
-	const expected = "  # api.request stays in comments\r\n\r\n\tcore.Request\t key  issue \r\napi.retained\u2003field\t none\npath /{issue} issue\r\ngithub.privateRequest\tname none"
-	path := writeCensusFixture(t, root, "testdata/issue_key_census.txt", original)
+	const original = "\r\n\tapi.request\t key  issue \r\napi.retained\u2003field\t none\npath /{issue} issue\r\napi.privateRequest\tname none"
+	const expected = "\r\n\tcore.Request\t key  issue \r\napi.retained\u2003field\t none\npath /{issue} issue\r\ngithub.privateRequest\tname none"
+	path := writeCensusFixture(t, root, censusFixtureFile, original)
+	second := writeCensusFixture(t, root, "testdata/issue_key_census/posts.txt", "api.request body none\n")
+	unmoved := writeCensusFixture(t, root, "testdata/issue_key_census/search.txt", "api.retained query none\n")
 
 	out, err := rw.prepare(root)
 	if err != nil {
@@ -23,6 +29,12 @@ func TestRewriteIssueKeyCensusUsesTypedPlacements(t *testing.T) {
 	}
 	if got := string(out[path]); got != expected {
 		t.Errorf("staged census = %q, want %q", got, expected)
+	}
+	if got, want := string(out[second]), "core.Request body none\n"; got != want {
+		t.Errorf("staged second file = %q, want %q", got, want)
+	}
+	if content, staged := out[unmoved]; staged {
+		t.Errorf("a file whose types stay is staged as %q", content)
 	}
 	if got, err := os.ReadFile(path); err != nil || string(got) != original {
 		t.Errorf("census on disk = %q, %v, want original bytes", got, err)
@@ -38,7 +50,7 @@ func TestRewriteIssueKeyCensusPreservesDeclaredExistingKeys(t *testing.T) {
 	writeCensusFixture(t, root, "../../../dispatchwire/report/report.go", "package report\ntype Binding struct{}\ntype Submission struct{}\n")
 	writeCensusFixture(t, root, "../../cipher/wire/wire.go", "package wire\ntype MachineLookupRequest struct{}\n")
 	const existing = "core.AlreadyMoved field none\ngithub.privateBody key issue\nreport.Binding key issue\nreport.Submission binding none\nwire.MachineLookupRequest field none\n"
-	path := writeCensusFixture(t, root, "testdata/issue_key_census.txt", existing+"api.request key issue\n")
+	path := writeCensusFixture(t, root, censusFixtureFile, existing+"api.request key issue\n")
 
 	out, err := rw.prepare(root)
 	if err != nil {
@@ -79,6 +91,7 @@ func TestRewriteIssueKeyCensusRefusesInvalidRows(t *testing.T) {
 		{"unknown external key", "report.PlantedUnknown field none", "report.PlantedUnknown"},
 		{"malformed classification", "api.retained field maybe", "issue|none"},
 		{"duplicate row", "api.request key none", "core.Request key"},
+		{"comment", "# api.request key issue", "issue|none"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rw := censusFixtureRewriter(t)
@@ -88,10 +101,10 @@ func TestRewriteIssueKeyCensusRefusesInvalidRows(t *testing.T) {
 			writeCensusFixture(t, root, "core/ignored.go", "//go:build ignore\n\npackage core\ntype OnlyIgnored struct{}\n")
 			writeCensusFixture(t, root, "other/other.go", "package other\ntype Body struct{}\n")
 			writeCensusFixture(t, root, "../../../dispatchwire/report/report.go", "package report\ntype Binding struct{}\n")
-			writeCensusFixture(t, root, "testdata/issue_key_census.txt", "api.request key issue\n"+tc.row+"\n")
+			writeCensusFixture(t, root, censusFixtureFile, "api.request key issue\n"+tc.row+"\n")
 
 			out, err := rw.prepare(root)
-			if err == nil || !strings.Contains(err.Error(), "issue_key_census.txt:2:") || !strings.Contains(err.Error(), tc.want) {
+			if err == nil || !strings.Contains(err.Error(), "issues.txt:2:") || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("prepare error = %v, want census line 2 and %q", err, tc.want)
 			}
 			if out != nil {
@@ -101,16 +114,30 @@ func TestRewriteIssueKeyCensusRefusesInvalidRows(t *testing.T) {
 	}
 }
 
-func TestRewriteIssueKeyCensusRefusesDestinationCollision(t *testing.T) {
+func TestRewriteIssueKeyCensusRefusesAWrongFolder(t *testing.T) {
 	t.Parallel()
-	rw := censusFixtureRewriter(t)
-	root := censusFixtureRoot(t)
-	writeCensusFixture(t, root, "core/existing.go", "package core\ntype Request struct{}\n")
-	writeCensusFixture(t, root, "testdata/issue_key_census.txt", "api.request first issue\ncore.Request second none\n")
+	for _, tc := range []struct {
+		name, declared string
+		files          map[string]string
+		want           []string
+	}{
+		{"a type that moves onto a declared one", "Request", map[string]string{"asks.txt": "api.request first issue\n", "posts.txt": "core.Request second none\n"}, []string{"asks.txt:1:", "api.request", "core.Request"}},
+		{"one row in two files", "Existing", map[string]string{"asks.txt": "api.request key issue\n", "posts.txt": "path /{issue} issue\napi.request key none\n"}, []string{"posts.txt:2:", "core.Request key", "asks.txt:1"}},
+		{"no file", "Existing", nil, []string{"no .txt file", "issue_key_census"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rw := censusFixtureRewriter(t)
+			root := censusFixtureRoot(t)
+			writeCensusFixture(t, root, "core/existing.go", "package core\ntype "+tc.declared+" struct{}\n")
+			for name, rows := range tc.files {
+				writeCensusFixture(t, root, "testdata/issue_key_census/"+name, rows)
+			}
 
-	_, err := rw.prepare(root)
-	if err == nil || !strings.Contains(err.Error(), "api.request") || !strings.Contains(err.Error(), "core.Request") {
-		t.Fatalf("prepare error = %v, want collision between api.request and core.Request", err)
+			_, err := rw.prepare(root)
+			if err == nil || slices.ContainsFunc(tc.want, func(part string) bool { return !strings.Contains(err.Error(), part) }) {
+				t.Fatalf("prepare error = %v, want one that holds %q", err, tc.want)
+			}
+		})
 	}
 }
 

@@ -5,6 +5,7 @@ package routes_test
 import (
 	"context"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"regexp"
@@ -23,19 +24,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A POST row needs a request the route takes. postCalls holds one for every row. A route that can
-// create an issue, a document, an ask or a message gets a body that makes one, which the test
-// holds to a 2xx: a create gets the body that makes its object, and a write of a document's text -
-// a document edit, a suggestion's accept, the rebuild of a document whose stored history does not
-// load - writes a new ask block, whose ask the document's settlement opens. The rig's own document service never settles a document of itself inside the
-// test, so the test settles every document the calls left owing a settlement at once, and
-// requires each new block's ask before it reads the census. A named version writes no text and
-// opens no ask, but it gets the body the route takes too, and is held to a 2xx. Every other row
-// gets the empty body, whose answer the test does not read, since it can create nothing of these
-// kinds.
-//
-// The control is the node write of an opened ask skipped (asks.Open): either way the test fails, naming the
-// ask the create left without a node.
 func everyCreateStoresItsNode(t *testing.T, routes []core.ApiRouteForTest) {
 	rig := testserver.NewStoreWriterRig(t)
 	ctx := context.Background()
@@ -258,7 +246,9 @@ func settledAskBlocks(t *testing.T, rig *testserver.StoreWriterRig, blocks []str
 	return opened
 }
 
-var postCalls = map[string]postCall{
+var postCalls = maps.Clone(v1PostCalls)
+
+var v1PostCalls = map[string]postCall{
 	"POST /api/v1/issues":                       {succeeds: true, body: map[string]any{"project": "LOCK", "title": "Every create stores its node", "spec": "A spec.\n"}},
 	"POST /api/v1/issues/{key}/artifacts":       {succeeds: true, body: map[string]any{"name": "notes.md", "content": "# Notes\n"}},
 	"POST /api/v1/projects/{key}/artifacts":     {succeeds: true, body: map[string]any{"name": "Playbook.md", "content": "# Playbook\n"}},
@@ -289,8 +279,6 @@ var postCalls = map[string]postCall{
 
 	"POST /api/v1/issues/{key}/claim":                                      noObject,
 	"POST /api/v1/issues/{key}/results":                                    noObject,
-	"POST /api/v1/issues/{key}/result-carries":                             noObject,
-	"POST /api/v1/issues/{key}/result-carries/dry-run":                     noObject,
 	"POST /api/v1/issues/{key}/results/dry-run":                            noObject,
 	"POST /api/v1/issues/{key}/handoffs/{phase}":                           noObject,
 	"POST /api/v1/results/{id}/retract":                                    noObject,
@@ -306,33 +294,20 @@ var postCalls = map[string]postCall{
 	"POST /api/v1/projects/{key}/architecture-sources/sync":                noObject,
 	"POST /api/v1/projects/{key}/architecture-source/sync":                 noObject,
 	"POST /api/v1/projects/{key}/related":                                  noObject,
-	"POST /api/v1/projects/{key}/delivery-rank":                            noObject,
 	"POST /api/v1/projects/{key}/results":                                  noObject,
 	"POST /api/v1/artifacts/{id}/blocks/{block_id}/keep":                   noObject,
 	"POST /api/v1/artifacts/{id}/reviews":                                  noObject,
 	"POST /api/v1/artifacts/{id}/versions/{number}/reviews":                noObject,
 	"POST /api/v1/artifacts/{id}/plan-reviews":                             noObject,
-	"POST /api/v1/artifacts/{id}/_test/outside-schema":                     noObject,
-	"POST /api/v1/artifacts/{id}/_test/newer-content":                      noObject,
-	"POST /api/v1/artifacts/{id}/_test/emptied-task":                       noObject,
-	"POST /api/v1/artifacts/{id}/_test/stored-version":                     noObject,
-	"POST /api/v1/artifacts/{id}/_test/block-cut":                          noObject,
-	"POST /api/v1/artifacts/{id}/_test/hold-persistence":                   noObject,
-	"POST /api/v1/artifacts/{id}/_test/compactions":                        noObject,
-	"POST /api/v1/artifacts/{id}/_test/delete-mark":                        noObject,
 	"POST /api/v1/asks/{id}/answer":                                        noObject,
 	"POST /api/v1/asks/{id}/resolve":                                       noObject,
 	"POST /api/v1/asks/{id}/decline":                                       noObject,
-	"POST /api/v1/asks/{id}/rewrites":                                      noObject,
-	"POST /api/v1/asks/{id}/instructed-rewrites":                           noObject,
-	"POST /api/v1/definitions":                                             noObject,
 	"POST /api/v1/comments/{id}/resolve":                                   noObject,
 	"POST /api/v1/comments/{id}/reopen":                                    noObject,
 	"POST /api/v1/comments/{id}/deliveries":                                noObject,
 	"POST /api/v1/comments/{id}/reject":                                    noObject,
 	"POST /api/v1/messages/{id}/deliveries":                                noObject,
 	"POST /api/v1/messages/{id}/deliveries/{attempt}/accept":               noObject,
-	"POST /api/v1/agents/{session_id}/stream/_test/publish":                noObject,
 	"POST /api/v1/me/agent-tokens":                                         noObject,
 	"POST /api/v1/me/inbox/read":                                           noObject,
 	"POST /api/v1/me/inbox/read-by-type":                                   noObject,
@@ -341,7 +316,6 @@ var postCalls = map[string]postCall{
 	"POST /api/v1/projects":                                                noObject,
 	"POST /api/v1/priorities":                                              noObject,
 	"POST /api/v1/deploys":                                                 noObject,
-	"POST /api/v1/delivery-rank":                                           noObject,
 	"POST /api/v1/credential-requests/{id}/approve":                        noObject,
 	"POST /api/v1/credential-requests/{id}/deny":                           noObject,
 	"POST /api/v1/credential-requests/{id}/dismiss":                        noObject,
@@ -349,14 +323,14 @@ var postCalls = map[string]postCall{
 	"POST /api/v1/credential-grants/{id}/revoke":                           noObject,
 	"POST /api/v1/machine-logins/{id}/revoke":                              noObject,
 	"POST /api/v1/signins/{id}/revoke":                                     noObject,
-	"POST /api/v1/live/_test/disconnect":                                   noObject,
-	"POST /api/v1/live/_test/rotate":                                       noObject,
-	"POST /api/v1/artifacts/_test/quiesce":                                 noObject,
-	"POST /api/v1/issues/{key}/_test/ask-repair":                           noObject,
-	"POST /api/v1/issues/{key}/_test/events":                               noObject,
-	"POST /api/v1/settings/new-issue/_test":                                noObject,
-	"POST /api/v1/writes/_test/slow":                                       noObject,
-	"POST /api/v1/github/_test/age":                                        noObject,
 	"POST /api/v1/markdown/round-trip":                                     noObject,
 	"POST /api/v1/markdown/file-round-trip":                                noObject,
+}
+
+func v1PostCall(route string) postCall {
+	call, held := v1PostCalls[route]
+	if !held {
+		panic("a row of v2CreateCalls copies the call of " + route + ", and v1PostCalls has no row of it")
+	}
+	return call
 }

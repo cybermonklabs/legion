@@ -1,0 +1,8 @@
+api.deployInput commit none
+api.deployInput config_fingerprint none
+api.deployInput deployed_at none
+api.deployInput generation none
+api.deployInput image_digest none
+api.deployInput program none
+api.deployInput repo none
+api.deployInput url none
