@@ -1245,11 +1245,13 @@ fn each_call_that_was_made_is_in_the_record_once() {
 /// The kernel gives the orphans of two works to the one program that records both. A unit left only those of its own.
 #[test]
 fn an_orphan_of_another_recorder_in_this_program_was_not_left_by_a_unit_here() {
-    for is_accepted in [false, true] {
-        let (there, settings) = ready(&format!("orphan-there-{is_accepted}"));
-        let line = "read go; (/bin/sh -c 'echo ok; exec sleep 3' &); read stop";
+    // The second orphan has the memory of its maker and only waits. A recorder that tells no processes apart hears no call of it.
+    for (is_accepted, is_plain) in [(false, false), (true, false), (false, true), (true, true)] {
+        let (there, mut settings) = ready(&format!("orphan-there-{is_accepted}-{is_plain}"));
+        settings.mark = settings.mark.filter(|_| !is_plain);
+        let line = "mkfifo wait; exec 3<>wait; read go; (/bin/sh -c 'exec sleep 3' &); (read end <&3 & echo ok); read stop; echo >&3";
         let mut other = Worker::start(&["/bin/sh", "-c", line], &there.at, &settings);
-        let (here, mut settings) = ready(&format!("orphan-here-{is_accepted}"));
+        let (here, mut settings) = ready(&format!("orphan-here-{is_accepted}-{is_plain}"));
         settings.accepted.extend(is_accepted.then(|| observer::PLUG_IN.to_owned()));
         here.write("leave.sh", "(sleep 3 >/dev/null &)\n");
         let mut worker = start(&settings, &here.at);
@@ -1259,7 +1261,7 @@ fn an_orphan_of_another_recorder_in_this_program_was_not_left_by_a_unit_here() {
             assert_eq!(worker.ask(order), "ok", "{order}");
         }
         let [one, two] = ["one", "two"].map(|unit| worker.watched.seen(unit, &[], &[]).gaps);
-        assert_eq!(one, Vec::<String>::new(), "{is_accepted}");
+        assert_eq!(one, Vec::<String>::new(), "{is_accepted} {is_plain}");
         assert!(two.iter().any(|gap| gap.starts_with("mark: it left the process ")), "{is_accepted}: {two:?}");
         worker.end();
         other.end();
