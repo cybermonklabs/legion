@@ -3,13 +3,12 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"slices"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
-
-const projectCreated = "project.created"
 
 func socketViewer(ctx context.Context) (model.Viewer, bool) {
 	reader, held := model.SocketReader(ctx)
@@ -46,8 +45,12 @@ func (d *socketEventDelivery) followAccessEvent(ctx context.Context, event model
 	}
 	var privateNow *string
 	switch event.Type {
-	case access.ProjectChanged:
-		change := accessChangeOf(event)
+	case model.ProjectAccessChangedEventType:
+		change, err := accessChangeOf(event)
+		if err != nil {
+			endEventsBehind(ctx, d.stream, d.sub, after, eventsEnd{reason: "could not read a change of a project's access", err: err})
+			return true, false
+		}
 		hidden := change.Visibility == model.ProjectPrivate
 		if hidden && change.Change == model.AccessVisibilityChanged {
 			if !slices.Contains(d.toldHidings, event.ID) {
@@ -56,7 +59,7 @@ func (d *socketEventDelivery) followAccessEvent(ctx context.Context, event model
 		} else if !hidden && access.SeesEveryRow(viewer) {
 			return false, true
 		}
-	case access.GroupChanged, projectCreated:
+	case model.AccessGroupChangedEventType, model.ProjectCreatedEventType:
 		if access.SeesEveryRow(viewer) {
 			return false, true
 		}
@@ -72,10 +75,14 @@ func (d *socketEventDelivery) followAccessEvent(ctx context.Context, event model
 	return true, d.follow(ctx, after, privateNow)
 }
 
-func accessChangeOf(event model.Event) (change model.ProjectAccessEventPayload) {
+func accessChangeOf(event model.Event) (model.ProjectAccessEventPayload, error) {
 	stored, ok := event.Payload.(json.RawMessage)
-	if !ok || json.Unmarshal(stored, &change) != nil {
-		return model.ProjectAccessEventPayload{}
+	if !ok {
+		return model.ProjectAccessEventPayload{}, fmt.Errorf("event %d has no JSON payload to read", event.ID)
 	}
-	return change
+	var change model.ProjectAccessEventPayload
+	if err := json.Unmarshal(stored, &change); err != nil {
+		return model.ProjectAccessEventPayload{}, fmt.Errorf("decode event %d: %w", event.ID, err)
+	}
+	return change, nil
 }

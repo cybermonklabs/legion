@@ -251,13 +251,10 @@ func liveEventNeedsProjection(kind string) bool {
 	return contracts.ProjectableDispatchRelationships(kind).Needed()
 }
 
-const (
-	agentMarkEvent     = "user_agent_state.updated"
-	liveEventReaderSQL = `(select arg from record_visibility)`
-)
+const liveEventReaderSQL = `(select arg from record_visibility)`
 
 var liveEventVisibleSQL = `(case when e.type in ` + workflowRecordTypesSQL + ` then ` + workflowRecordVisibleSQL + `
-	when e.type = '` + agentMarkEvent + `' then ` + access.SessionClause(`e.payload->>'session_id'`, liveEventReaderSQL) + `
+	when e.type = '` + model.UserAgentStateUpdatedEventType + `' then ` + access.SessionClause(`e.payload->>'session_id'`, liveEventReaderSQL) + `
 	when ` + directConversationEventSQL + ` and ` + directConversationSessionSQL + ` is not null then ` + access.SessionContentClause(directConversationSessionSQL, liveEventReaderSQL) + `
 	else ` + access.OpenClause(liveEventReaderSQL) + ` and (not ` + access.ViewerFlag(liveEventReaderSQL, "private") + ` or ` +
 	access.EveryProjectClause(liveEventReaderSQL) + `) end)`
@@ -324,11 +321,11 @@ func seesEvent(caller model.Actor, viewer model.Viewer, event model.Event) (sees
 	switch event.Type {
 	case wireevents.GitHubRepositoryInvalidatedEvent:
 		return true, true
-	case "priority.updated":
+	case model.PriorityUpdatedEventType:
 		return viewer.Open, true
 	case model.RoleUndeliveredEventType:
 		return true, false
-	case agentMarkEvent:
+	case model.UserAgentStateUpdatedEventType:
 		var mark model.UserAgentStateEventPayload
 		return true, caller.Credential.Holds(model.ScopePerson) && json.Unmarshal(stored, &mark) == nil &&
 			viewer.Person != "" && model.CanonicalLogin(mark.Login) == viewer.Person

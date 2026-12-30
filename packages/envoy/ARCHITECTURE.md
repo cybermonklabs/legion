@@ -966,6 +966,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A group's change does not record whom it took out, so a resume across one tells each reader outside the group to read all again.
   No event records when a person's limit began, so an open view ends when its reader becomes a limited member, whatever it showed, and a limited member's page reads all again at each resume.
   An SQL statement alone that makes a project private leaves no event either: its readers' views end, but their pages are not told to read again.
+  A write of the visibility that a project already has appends no event, since it takes the project from nobody.
+  A change of access whose stored payload cannot be read ends the view, since the server then cannot tell who lost the project.
   The access notice of the database can get lost, so each process of the `api` role also asks every five seconds, while a socket is open, whether anything is restricted, and if so each socket reads its reader again (the job `socket access refresh`, `internal/dispatch/api/socket_access_refresh.go`).
 
 - An events view sends an event only to a reader who sees the event's project and that of its second issue (`contracts.DispatchSecondIssueField`), which needs no statement.

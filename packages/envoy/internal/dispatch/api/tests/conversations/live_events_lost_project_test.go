@@ -316,6 +316,7 @@ func TestALostProjectTellsThePageToReadAgain(t *testing.T) {
 			pages := map[string]*feedPage{}
 			if tc.limited {
 				pages[bob] = rig.open(t, bob)
+				rig.Sockets(t, 1)
 			}
 			tc.lost(t, rig)
 			if tc.limited {
@@ -413,6 +414,45 @@ func TestALostProjectTellsThePageToReadAgain(t *testing.T) {
 		}
 		if keeps.through(t, last); !keeps.names("VAULT") {
 			t.Errorf("the page of a reader of VAULT got no event of the loss: %s", keeps.frames)
+		}
+	})
+	t.Run("a page resumed by a limited member who is a full one when the relay reaches the loss", func(t *testing.T) {
+		t.Parallel()
+		rig := newLostProjectRig(t, true)
+		testserver.SeedMember(t, rig.Database, *api.ServerDepsForTest(rig.Served), bob, "full", "OPEN")
+		hold, resume := rig.holdRelay(t)
+		keeps, page := rig.open(t, "alice"), rig.open(t, bob)
+		keeps.subscribe(t, nil)
+		rig.Sockets(t, 2)
+		since := apitest.EventHead(t, rig.Database)
+		hold()
+		rig.hideVault(t)
+		limited(t, rig)
+		rig.passAccessRefresh(t)
+		page.subscribe(t, &since)
+		rig.write(t, "make bob a full member", func(tx pgx.Tx, _ *events.Broker, _ model.Actor) error {
+			_, err := access.SetMemberKind(t.Context(), tx, bob, model.MemberFull)
+			return err
+		})
+		rig.passAccessRefresh(t)
+		resume()
+		page.through(t, apitest.SeedEvents(t, rig.Database, rig.public, 1, 0))
+		if page.ends != 0 || page.rereads != 1 || page.names("VAULT") {
+			t.Errorf("the subscription ended %d times, told the page %d times to read again and named VAULT: %t, want no end, once and never",
+				page.ends, page.rereads, page.names("VAULT"))
+		}
+	})
+	t.Run("a change of access that nobody can read", func(t *testing.T) {
+		t.Parallel()
+		rig := newLostProjectRig(t, false)
+		page := rig.open(t, bob)
+		page.subscribe(t, nil)
+		apitest.SeedExec(t, rig.Database, "write a change of access whose payload is not one", `
+			insert into events (project_key, seq, type, actor, payload, notify)
+			values ('OPEN', 1000, $1, '{"kind": "user", "id": "alice"}', '{"visibility": 1}', false)
+		`, model.ProjectAccessChangedEventType)
+		if reason := page.client.EndedAs(t, "events"); reason != api.LiveEndedBehindForTest {
+			t.Errorf("the subscription ended as %q, want %q", reason, api.LiveEndedBehindForTest)
 		}
 	})
 }
