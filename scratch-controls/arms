@@ -1,0 +1,16 @@
+01a-undecided-as-nobody	^TestWhatCannotBeReadIsNeverNobody$
+01b-stored-as-nobody	^TestStoredEndsTheSendAndTellsNobody$
+02-unreadable-no-alert	^TestAMessageWithoutADecisionOpensOneAlert$
+03-ended-without-warning	^TestStoredEndsTheSendAndTellsNobody$
+04-named-time-stays	^TestNothingGoesOutBeforeTheTimeThatTheRoleServiceNames$
+04b-named-time-stays-after-a-decision	^TestNothingGoesOutBeforeTheTimeThatTheRoleServiceNames$
+05-error-without-the-listener	^TestEachSenderHasTheSameOutcomeOnEitherSide$
+06-send-back-on-stored	^TestTheOwnerStepOfAMoveBackIntoAcceptingRecordsItsSendBackOnce$
+07-approval-waits-for-no-pass	^TestAWriteOfWhatACatchUpNamesWaitsForAPassBeforeItsFirstRow$
+08-stored-gives-nothing-back	^TestACatchUpThatAnOlderDaemonSettledGivesBackAllItNamed$
+09-later-run-loses-the-decision	^TestACatchUpThatAnOlderDaemonSettledGivesBackAllItNamed$
+10-later-run-gets-the-approval	^TestACatchUpThatAnOlderDaemonSettledGivesBackAllItNamed$
+A-port-before	^TestADaemonSignsInWithTheRightsOfItsOwnProjectAlone$
+A-port-after	^TestADaemonSignsInWithTheRightsOfItsOwnProjectAlone$
+B-limit-before	^TestTheStartFindsAWrongSetupAndNoMessageIsLost$/^a_start
+B-limit-after	^TestTheStartFindsAWrongSetupAndNoMessageIsLost$/^a_start
