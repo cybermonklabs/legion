@@ -275,7 +275,7 @@ func TestNearCopyChecksRecordTheStepAReadWaitedAt(t *testing.T) {
 		"project": "STEP", "title": "Astrolabe calibration drifts after a reseat", "spec": apitest.DuplicateSpecAstrolabe,
 	})
 	ctx := testwait.Context(t)
-	start := termSetStart(t)
+	start := termSetStart(t) + "control"
 	waiting := testwait.UntilBeforeAnswer(t, "a statement of the create to wait for search_items", "the create", answered, func() (waitingStatement, bool) {
 		return statementWaitingForSearchItems(t, ctx, database, trace.Recorded()[mark:])
 	})
