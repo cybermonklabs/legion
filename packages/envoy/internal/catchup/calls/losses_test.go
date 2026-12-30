@@ -161,6 +161,7 @@ func TestALostNumberGoesByNumberAndAge(t *testing.T) {
 		{"the_newest_number_has_71_hours", 9, upToNine, row, young, true, true},
 		{"the_newest_number_is_younger", 9, upToNine, youngRow, young, false, true},
 		{"the_row_was_cut", 8, cut, row, young, false, false},
+		{"the_rows_newest_number_again_after_a_recovery", 9, cut, row, young, false, false},
 	} {
 		t.Run("age_"+each.name, func(t *testing.T) {
 			ended, known := hasEnded(lossNow, each.seq, each.index, each.row, each.store)
@@ -174,6 +175,8 @@ func TestALossBeginsWhereALaterEntryNamesTheLastOne(t *testing.T) {
 	t.Parallel()
 	waited := asksSince(lossNow-10*60_000, 8)
 	unreadable := &standing{}
+	late := linked(9, 8)
+	late.Header.MailboxID = "mail-a.11111111111111111111111111111111"
 	for _, each := range []struct {
 		name   string
 		f      lossFacts
@@ -182,6 +185,8 @@ func TestALossBeginsWhereALaterEntryNamesTheLastOne(t *testing.T) {
 		read   []uint64
 	}{
 		{"the_last_copy_proves_nothing", lossFacts{After: 6, Run: ofOld(8, 0, 1, linked(9, 8))},
+			map[uint64]*standing{6: here(linked(6, 3)), 3: here(linked(3, 0))}, lostUpTo(0, 8, linkedAt(3)), []uint64{6, 3}},
+		{"a_copy_of_the_earlier_mailbox_names_it", lossFacts{After: 6, Run: ofOld(8, 0, 1, late)},
 			map[uint64]*standing{6: here(linked(6, 3)), 3: here(linked(3, 0))}, lostUpTo(0, 8, linkedAt(3)), []uint64{6, 3}},
 		{"nothing_follows_the_loss", lossFacts{After: 6, Run: ofOld(8, 0, 1)},
 			map[uint64]*standing{6: here(linked(6, 3)), 3: here(linked(3, 0))}, lostUpTo(0, 8, linkedAt(3)), []uint64{6, 3}},
@@ -268,12 +273,13 @@ func TestEachNumberBesideTheChainHasItsOwnRange(t *testing.T) {
 
 	t.Run("a_page_makes_one_gap_of_two_and_a_later_page_tells_neither_again", func(t *testing.T) {
 		found, _ := judged(t, lossFacts{After: 3, Index: rowLists(3, 4, 5, 6), Run: passesBy(ofOld(0, 0, 1, linked(6, 3)), 4, 5)}, three)
-		facts := mailrules.MailboxLossFacts{Losses: found.Losses, ID: "first", JoinedID: "joined", PageStart: 3, First: 1}
-		noted := mailrules.NoteMailboxLoss(mailrules.MailboxNumbers{MailboxID: lossMailbox, Place: mailrules.Position{Seq: 3, LogSeq: 30}}, facts)
+		place := mailrules.Position{Seq: 3, LogSeq: 30}
+		facts := mailrules.MailboxLossFacts{Losses: found.Losses, ID: "first", JoinedID: "joined", First: 1}
+		noted := mailrules.NoteMailboxLoss(mailrules.MailboxNumbers{MailboxID: lossMailbox, Place: place}, place, facts)
 		require.True(t, noted.Write)
 		require.Equal(t, []mailrules.Gap{{ID: "first", Kind: "lost", Session: lossSession, MailboxID: lossMailbox, LastLost: 5, Since: linkedAt(3)}}, noted.Record.Gaps)
-		facts.Losses, facts.ID, facts.PageStart = found.Losses[:1], "second", 6
-		require.False(t, mailrules.NoteMailboxLoss(noted.Record, facts).Write)
+		facts.Losses, facts.ID = found.Losses[:1], "second"
+		require.False(t, mailrules.NoteMailboxLoss(noted.Record, mailrules.Position{Seq: 6, LogSeq: 60}, facts).Write)
 	})
 }
 

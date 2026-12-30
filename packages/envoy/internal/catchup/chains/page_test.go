@@ -313,7 +313,7 @@ func TestTheLastCopyWaitsForTheNextOne(t *testing.T) {
 				requireRun(t, run, row.want, row.stop, "")
 				require.Empty(t, asked)
 				require.Equal(t, row.gets, b.gets())
-				require.LessOrEqual(t, b.mostOnce, readsAtOnce)
+				require.LessOrEqual(t, b.mostOnce, 8)
 			})
 		})
 	}
@@ -385,7 +385,7 @@ func TestAShortListIsProvedByItsLowestCopy(t *testing.T) {
 			require.Len(t, asked, 1)
 			require.False(t, asked[0].Whole)
 			require.True(t, asked[0].Misfit)
-			require.Equal(t, missTries, b.gets())
+			require.Equal(t, 20, b.gets())
 		})
 	})
 	t.Run("the_second_does_not_fit", func(t *testing.T) {
@@ -411,7 +411,7 @@ func TestNoAnswerAsksNobody(t *testing.T) {
 		"no_place_is_free":             always(stores.ErrNoPlace),
 		"another_number_comes_instead": always(bus.ErrWrongSequence),
 		"after_nineteen_misses": func(_ context.Context, try int) error {
-			if try < missTries {
+			if try < 20 {
 				return bus.ErrNoMessage
 			}
 			return errors.New("no answer")
@@ -446,7 +446,7 @@ func TestNoAnswerAsksNobody(t *testing.T) {
 			b := newBox(t)
 			b.chain(5, listed...)
 			b.says[10] = func(_ context.Context, try int) error {
-				if try < missTries {
+				if try < 20 {
 					return bus.ErrNoMessage
 				}
 				return nil
@@ -455,7 +455,7 @@ func TestNoAnswerAsksNobody(t *testing.T) {
 			run, asked := b.walks(Start{After: 5, Row: rowOf(5, listed...)})
 			requireRun(t, run, listed, Complete, "")
 			require.Empty(t, asked)
-			require.Equal(t, (missTries-1)*missPause, time.Since(began))
+			require.Equal(t, 19*50*time.Millisecond, time.Since(began))
 		})
 	})
 }
@@ -500,7 +500,7 @@ func TestNoGetBeginsAfterSixSeconds(t *testing.T) {
 			now := time.Now()
 			run, _ := b.walks(Start{Row: rowOf(0, listed...)})
 			requireRun(t, run, steps(10, 40), More, "")
-			require.Equal(t, getWithin, time.Since(now))
+			require.Equal(t, 3*time.Second, time.Since(now))
 		})
 	})
 }
@@ -517,8 +517,8 @@ func TestARowThatIsBehindIsNoMisfit(t *testing.T) {
 		why   Why
 		asked []Question
 	}{
-		{"the_copy_is_younger_than_three_seconds", 20, rowOf(0, 10, 20), func(b *box) { b.holds(40, 30, storedAgo(rowWithin-time.Millisecond)) }, nil, Waits, ForRow, nil},
-		{"the_copy_is_three_seconds_old", 20, rowOf(0, 10, 20), func(b *box) { b.holds(40, 30, storedAgo(rowWithin)) }, nil, Waits, ForOld, []Question{{After: 20, Listed: []uint64{40}, Whole: true, Misfit: true}}},
+		{"the_copy_is_younger_than_three_seconds", 20, rowOf(0, 10, 20), func(b *box) { b.holds(40, 30, storedAgo(3*time.Second-time.Millisecond)) }, nil, Waits, ForRow, nil},
+		{"the_copy_is_three_seconds_old", 20, rowOf(0, 10, 20), func(b *box) { b.holds(40, 30, storedAgo(3*time.Second)) }, nil, Waits, ForOld, []Question{{After: 20, Listed: []uint64{40}, Whole: true, Misfit: true}}},
 		{"another_sessions_young_copy_stands_there", 20, rowOf(0, 10, 20), func(b *box) { b.holds(40, 30, ofAnother, storedAgo(time.Second)) }, nil, Waits, ForRow, nil},
 		{"nothing_stands_there", 20, rowOf(0, 10, 20), func(*box) {}, nil, Waits, ForOld, []Question{{After: 20, Listed: []uint64{40}, Whole: true, Misfit: true}}},
 		{"it_fits", 20, rowOf(0, 10, 20), func(b *box) { b.holds(40, 20, storedAgo(time.Second)) }, []uint64{40}, Complete, "", nil},

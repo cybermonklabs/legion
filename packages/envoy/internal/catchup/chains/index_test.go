@@ -6,6 +6,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/internal/catchup/copies"
 	"github.com/sjawhar/envoy/internal/catchup/mailrules"
 	"github.com/sjawhar/envoy/internal/catchup/stores"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -86,6 +87,23 @@ func TestARowFromBeforeARecoveryStillCounts(t *testing.T) {
 			run := b.walksWith(old, Start{After: 5, Row: fromBefore(rowOf(10, 20, 30, 40))})
 			requireRun(t, run, nil, Waits, ForNewest)
 			require.Equal(t, []uint64{9}, old.asked[0].Listed)
+		})
+	})
+
+	t.Run("a_copy_above_the_end_names_a_lost_number", func(t *testing.T) {
+		testwait.Bubble(t, func(t testing.TB) {
+			b := newBox(t)
+			b.at = recovered(1000, 25)
+			b.holds(40, 30, ofBefore)
+			late, err := copies.Read(b.values[40])
+			require.NoError(t, err)
+			lost := Lost{Gone: 30, First: 1}
+			old := &oldReader{says: answers(OldRun{Entries: []copies.Entry{late}, Lost: lost})}
+			run := b.walksWith(old, Start{After: 20, Row: rowOf(5, 10, 20, 30, 40)})
+			require.Equal(t, Run{Entries: []copies.Entry{late}, Lost: lost, Stop: Complete}, run)
+			require.Len(t, old.asked, 1)
+			require.Equal(t, []uint64{40, 30}, old.asked[0].Listed)
+			require.True(t, old.asked[0].Misfit)
 		})
 	})
 }

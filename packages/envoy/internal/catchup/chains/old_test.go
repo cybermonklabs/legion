@@ -29,7 +29,7 @@ func (o *oldReader) Entry(ctx context.Context, mailbox stores.Identity, session 
 
 const (
 	lastOfAll = 300_000
-	oldest    = lastOfAll - OldBehind
+	oldest    = lastOfAll - 100_000
 )
 
 func TestAQuestionSaysWhatTheReplicaSaw(t *testing.T) {
@@ -108,7 +108,7 @@ func TestAQuestionSaysWhatTheReplicaSaw(t *testing.T) {
 				began := time.Now()
 				run := b.walksWith(&oldReader{says: row.says}, Start{After: 100, Row: rowOf(100, 150_000, 290_000, 295_000)})
 				require.Equal(t, row.want, run)
-				require.LessOrEqual(t, time.Since(began), oldWithin)
+				require.LessOrEqual(t, time.Since(began), 3*time.Second)
 			})
 		})
 	}
@@ -177,7 +177,7 @@ func TestASingleGetSaysWhatStandsThere(t *testing.T) {
 		{"a_message_that_is_no_entry", 290_000, nil, func(b *box) { v := b.values[290_000]; v.Subject = "mailbox.x"; b.values[290_000] = v }, Foreign, 1},
 		{"a_header_that_cannot_be_read", 290_000, nil, func(b *box) { b.unreadable(290_000) }, Unread, 1},
 		{"a_number_below_the_first_one", 149_999, &oldReader{}, func(*box) {}, Below, 0},
-		{"nothing", 290_000, nil, func(b *box) { delete(b.values, 290_000) }, Absent, missTries},
+		{"nothing", 290_000, nil, func(b *box) { delete(b.values, 290_000) }, Absent, 20},
 		{"no_answer", 290_000, nil, func(b *box) { b.says[290_000] = silent }, NoAnswer, 1},
 		{"an_old_entry_without_a_reader", 150_000, nil, func(*box) {}, NoAnswer, 0},
 		{"an_old_entry", 150_000, &oldReader{says: answers(OldRun{Entries: []copies.Entry{aged}})}, func(*box) {}, Here, 0},
