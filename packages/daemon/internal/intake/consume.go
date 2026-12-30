@@ -1309,15 +1309,9 @@ func consumeOwn(consumer jetstream.Consumer, names consumerNaming, spec Consumer
 }
 
 func endedAndConnected(ctx context.Context, consuming jetstream.ConsumeContext, conn *nats.Conn, broke, changed <-chan nats.Status) bool {
-	select {
-	case <-ctx.Done():
-		return false
-	case <-consuming.Closed():
-	}
+	<-consuming.Closed()
 	for forget(broke); !conn.IsConnected(); forget(broke) {
 		select {
-		case <-ctx.Done():
-			return false
 		case <-changed:
 			if conn.IsClosed() {
 				return false
