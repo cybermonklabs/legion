@@ -20,7 +20,8 @@ function toolCalls(host: CodexHost): number {
 
 /**
  * An idle agent reads that its records give no answer, and that they answer again, in its next turn, though that turn
- * calls no tool. Each notice shows once, whether a prompt or a tool call comes first, and starts no turn of its own.
+ * calls no tool. Each notice shows once and starts no turn of its own. Of the notice that they give no answer, this
+ * holds whether a prompt or a tool call comes first. The mail that waits here is another agent's.
  */
 export async function noticeWithoutATool(
   scenarios: CodexScenarios,
@@ -29,18 +30,23 @@ export async function noticeWithoutATool(
   const { model, relay } = scenarios;
   const session = scenarios.recordsOf(host);
   const shows = async (words: string): Promise<number> =>
+    times((await session.rows()).join("\n"), words);
+  /** How many entries of the conversation hold a message's words. One card can hold them more than once. */
+  const cards = async (words: string): Promise<number> =>
     (await session.rows()).filter((text) => text.includes(words)).length;
+  /** What the model was asked in this conversation. Codex asks it for a title in a thread of its own. */
+  const asked = () => model.requests.filter(({ thread }) => thread === host.thread);
   const note = (step: string, facts: object = {}): void =>
     record(join(host.dir, "notice-without-a-tool.jsonl"), { at: Date.now(), step, ...facts });
 
   const turnWithoutATool = async (label: string): Promise<string> => {
     const words = session.tag(label);
-    const from = model.requests.length;
+    const from = asked().length;
     const calls = toolCalls(host);
     await host.prompt(words);
-    const read = model.requests
+    const read = asked()
       .slice(from)
-      .filter(({ thread, whole }) => thread === host.thread && whole.includes(words));
+      .filter(({ whole }) => whole.includes(words));
     assert(read.length > 0, `The model got no request for the turn ${label}`);
     assert.equal(toolCalls(host), calls, `The turn ${label} called a tool, so it proves nothing`);
     const last = read.at(-1)!.whole;
@@ -85,18 +91,23 @@ export async function noticeWithoutATool(
     const withheld = damaged(session, old);
     const words = session.tag(label);
     await relay.publish(host.id, words);
-    const turns = model.requests.length;
+    const turns = asked().length;
     await until(
       `the notice about the records to wait for the agent: ${label}`,
       () => (host.waitingItems().includes(BEGAN) ? true : undefined),
       TOLD_WITHIN_MS
     );
     await Bun.sleep(STAYS_IDLE_MS);
-    assert.equal(model.requests.length, turns, "The notice about the records started a turn");
+    assert.equal(asked().length, turns, "The notice about the records started a turn");
     return { words, withheld };
   };
 
-  const repaired = async ({ words, withheld }: Awaited<ReturnType<typeof outage>>) => {
+  const repaired = async (
+    { words, withheld }: Awaited<ReturnType<typeof outage>>,
+    ended: number
+  ) => {
+    assert.equal(await cards(words), 0, "A message showed while the records gave no answer");
+    const from = asked().length;
     withheld.giveBack();
     await until(
       "the message that waited for the records to be settled",
@@ -104,7 +115,18 @@ export async function noticeWithoutATool(
       180_000
     );
     await host.idle();
-    assert.equal(await shows(words), 1, "The message that waited for the records did not show once");
+    await toldThatItEnded(ended);
+    await Bun.sleep(STAYS_IDLE_MS);
+    await host.idle();
+    assert.equal(await cards(words), 1, "The message that waited for the records did not show once");
+    const others = asked()
+      .slice(from)
+      .filter(({ latest }) => !latest.includes(words));
+    assert.deepEqual(
+      others.map(({ latest }) => latest.slice(0, 200)),
+      [],
+      "The notice that the records answer again started a turn"
+    );
   };
 
   const old = await session.handle("before");
@@ -118,15 +140,18 @@ export async function noticeWithoutATool(
     "The next turn called no tool, and the model did not get the notice once that the records do not answer"
   );
   assert.equal(await shows(BEGAN), 1, "The conversation does not hold the notice once");
-  assert.equal(await shows(first.words), 0, "A message showed while the records gave no answer");
+  assert.equal(await cards(first.words), 0, "A message showed while the records gave no answer");
   await turnWithoutATool("calls-no-tool-again");
   await session.agentReads();
   assert.equal(await shows(BEGAN), 1, "A later turn showed the same notice again");
   await host.capture("told-without-a-tool");
 
-  await repaired(first);
-  await toldThatItEnded(1);
-  await turnWithoutATool("after-the-repair");
+  await repaired(first, 1);
+  assert.equal(
+    times(await turnWithoutATool("after-the-repair"), ENDED),
+    1,
+    "The next turn called no tool, and the model did not get the notice once that the records answer again"
+  );
   assert.equal(
     await shows(ENDED),
     1,
@@ -139,13 +164,20 @@ export async function noticeWithoutATool(
   const second = await outage("waits-for-the-records-again");
   assert.equal(await shows(BEGAN), 1, "The second notice showed before the running turn called a tool");
   await letGo();
+  const afterTheTool = asked().length;
+  await Bun.sleep(STAYS_IDLE_MS);
+  assert.equal(asked().length, afterTheTool, "The notice started a turn after the tool call");
   assert.equal(await shows(BEGAN), 2, "A tool call did not show the notice of the second outage once");
   await turnWithoutATool("after-the-tool-call");
   assert.equal(await shows(BEGAN), 2, "A prompt showed again what a tool call had shown");
-  await repaired(second);
-  await toldThatItEnded(2);
-  await turnWithoutATool("after-the-second-repair");
+  await repaired(second, 2);
+  assert.equal(
+    times(await turnWithoutATool("after-the-second-repair"), ENDED),
+    2,
+    "The model did not get the notice once that the second outage has ended"
+  );
   assert.equal(await shows(ENDED), 2, "The agent was not told once that the second outage has ended");
-  assert.equal(await shows(old.words), 1, "The handled message showed again");
+  await relay.done(await relay.redeliver(old.delivery));
+  assert.equal(await cards(old.words), 1, "The handled message showed again");
   await host.capture("told-twice-in-two-outages");
 }
