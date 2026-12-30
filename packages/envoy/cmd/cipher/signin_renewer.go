@@ -75,7 +75,7 @@ func renewerKeepOf(name string) renewerKeep {
 	if keep, listed := renewerEnvironment[name]; listed {
 		return keep
 	}
-	if name == cipherclient.PersonVar || name == renewerStageVar || !strings.HasPrefix(name, "AGENT_SECRETS_") {
+	if name == cipherclient.PersonVar || name == renewerStageVar || name == renewerLineageVar || !strings.HasPrefix(name, "AGENT_SECRETS_") {
 		return renewerDrops
 	}
 	for _, suffix := range renewerPathSuffixes {
