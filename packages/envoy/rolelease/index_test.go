@@ -99,7 +99,6 @@ type recVectors struct {
 	Malformed  []recVector    `json:"malformed"`
 	Largest    recSize        `json:"largest_value"`
 	LongestKey recSize        `json:"longest_key"`
-	Sizes      []recSize      `json:"sizes,omitzero"`
 }
 
 func (v *recVectors) valid(name, key string, value []byte, err error) {
@@ -252,9 +251,6 @@ func recordRegistryRows(t testing.TB) []registryKindRow {
 		{kind: rolelease.KindIndex, valid: "project-role", noCounter: true},
 		{kind: rolelease.KindForward, valid: "empty-creation", from: `"outstanding":0`, to: `"outstanding":` + overMax},
 		{kind: rolelease.KindRebuilt, valid: "rebuilt", noCounter: true},
-		{kind: rolelease.KindRebuiltClosed, valid: "closed", from: `"generation":5`, to: `"generation":67108864`},
-		{kind: rolelease.KindCopyRecord, valid: "told-by-a-notice", from: `"sequence":12`, to: `"sequence":` + overMax},
-		{kind: rolelease.KindSuspended, valid: "complete", from: `"n":5`, to: `"n":` + overMax},
 		{kind: rolelease.KindImportGroup, valid: "four-occurrences", from: `"sequence":10`, to: `"sequence":` + overMax},
 		{kind: rolelease.KindImportCoverage, valid: "held", from: `"upper_sequence":31`, to: `"upper_sequence":` + overMax},
 		{kind: rolelease.KindMoveDecision, valid: "stored-own-copy", from: `"sequence":9`, to: `"sequence":` + overMax},

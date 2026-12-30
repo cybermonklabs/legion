@@ -26,21 +26,7 @@ const (
 	clGen     = uint64(7)
 )
 
-func clContext(session string, n int) string {
-	return holderIn(rolelease.Holder{Session: session}, n).LivePushContext
-}
-
-func holderIn(h rolelease.Holder, context int) rolelease.Holder {
-	id, scope := leasetest.Context(h.Session, clProject, fmt.Sprintf("CTX%d", context))
-	h.LivePushContext, h.Context = id, &scope
-	return h
-}
-
-func claimIn(req rolelease.ClaimRequest, context int) rolelease.ClaimRequest {
-	h := holderIn(rolelease.Holder{Session: req.Session}, context)
-	req.Context, req.Scope = h.LivePushContext, *h.Context
-	return req
-}
+func clContext(n int) string { return fmt.Sprintf("%064x", n) }
 
 func clPair(changes uint64) rolelease.Pair { return leasetest.Pair(clGen, changes) }
 
@@ -72,7 +58,7 @@ func clVacant(count uint64) rolelease.Lease {
 }
 
 func clHolder(session, instance string, context int, claimedAt time.Time) rolelease.Holder {
-	return holderIn(rolelease.Holder{Session: session, ClientInstanceID: instance, ClaimedAt: rolelease.RecordTime(claimedAt)}, context)
+	return rolelease.Holder{Session: session, ClientInstanceID: instance, LivePushContext: clContext(context), ClaimedAt: rolelease.RecordTime(claimedAt)}
 }
 
 func clHeld(holder rolelease.Holder, count uint64) rolelease.Lease {
@@ -93,10 +79,10 @@ func withOwner(lease rolelease.Lease) rolelease.Lease {
 }
 
 func softClaim(session, instance string, context int) rolelease.ClaimRequest {
-	return claimIn(rolelease.ClaimRequest{
-		Session: session, ClientInstanceID: instance, Projects: []string{clProject},
+	return rolelease.ClaimRequest{
+		Session: session, ClientInstanceID: instance, Context: clContext(context), Projects: []string{clProject},
 		Mode: rolelease.ClaimSoft, Coordinator: true,
-	}, context)
+	}
 }
 
 func hardClaim(session, instance string, context int) rolelease.ClaimRequest {
@@ -681,8 +667,7 @@ func TestRoleClaimCrashAfterEveryWrite(t *testing.T) {
 func releaseByInterest(r *claimRig, read rolelease.LeaseRead, req rolelease.ReleaseRequest) (rolelease.ReleaseDecision, error) {
 	if slices.Contains(r.interests[req.Session], clLane) && req.Pair != nil {
 		read = rewriteRead(read, func(l *rolelease.Lease) {
-			h := clHolder(req.Session, req.ClientInstanceID, 1, time.Now())
-			l.Active.Holder = &h
+			l.Active.Holder = &rolelease.Holder{Session: req.Session, ClientInstanceID: req.ClientInstanceID, LivePushContext: clContext(1), ClaimedAt: rolelease.RecordTime(time.Now())}
 			l.Active.Pair = *req.Pair
 		})
 	}
@@ -1213,7 +1198,7 @@ func noLeaseByLegacyBridge(r *claimRig, read rolelease.LeaseRead, req rolelease.
 func noLeaseCreatesALease(r *claimRig, read rolelease.LeaseRead, req rolelease.ClaimRequest) (rolelease.ClaimDecision, error) {
 	d, err := clReal().claim(r, read, req)
 	if d.Outcome == rolelease.ClaimNoLease {
-		lease := clHeld(rolelease.Holder{Session: req.Session, ClientInstanceID: req.ClientInstanceID, LivePushContext: req.Context, Context: &req.Scope, ClaimedAt: rolelease.RecordTime(time.Now())}, 1)
+		lease := clHeld(rolelease.Holder{Session: req.Session, ClientInstanceID: req.ClientInstanceID, LivePushContext: req.Context, ClaimedAt: rolelease.RecordTime(time.Now())}, 1)
 		value, err := rolelease.EncodeLease(lease)
 		if err != nil {
 			return d, err
@@ -1535,8 +1520,8 @@ func otherContextClaimMovesTheLivePush(ops leaseOps) error {
 	if writes := r.journal.Of(rolelease.WriteClaim); len(writes) != 1 {
 		return fmt.Errorf("the context move landed %d claim writes; want one compare-and-set", len(writes))
 	}
-	if after.Active.Holder.LivePushContext != clContext(after.Active.Holder.Session, 2) {
-		return fmt.Errorf("the context move leaves the live push on %s; want %s", after.Active.Holder.LivePushContext, clContext(after.Active.Holder.Session, 2))
+	if after.Active.Holder.LivePushContext != clContext(2) {
+		return fmt.Errorf("the context move leaves the live push on %s; want %s", after.Active.Holder.LivePushContext, clContext(2))
 	}
 	if err := wantPair("the context move", after, clPair(4)); err != nil {
 		return err
@@ -1574,8 +1559,8 @@ func twoContextsRaceAndTheLastLandingKeepsThePush(ops leaseOps) error {
 		return err
 	}
 	lease := r.lease()
-	if lease.Active.Holder.LivePushContext != clContext(lease.Active.Holder.Session, 3) {
-		return fmt.Errorf("after both contexts claimed the live push is on %s; want the last landing, %s", lease.Active.Holder.LivePushContext, clContext(lease.Active.Holder.Session, 3))
+	if lease.Active.Holder.LivePushContext != clContext(3) {
+		return fmt.Errorf("after both contexts claimed the live push is on %s; want the last landing, %s", lease.Active.Holder.LivePushContext, clContext(3))
 	}
 	return wantPair("the two contexts' claims", lease, clPair(4))
 }
@@ -2399,9 +2384,9 @@ func twoEmptyIDLives(ops leaseOps) error {
 	if err := wantPair("the second empty-id life's claim", lease, clPair(5)); err != nil {
 		return err
 	}
-	if h := lease.Active.Holder; !time.Time(h.ClaimedAt).Equal(claimed.Add(rolelease.LiveWindow)) || h.LivePushContext != clContext(h.Session, 2) {
+	if h := lease.Active.Holder; !time.Time(h.ClaimedAt).Equal(claimed.Add(rolelease.LiveWindow)) || h.LivePushContext != clContext(2) {
 		return fmt.Errorf("the second life's claim leaves ClaimedAt %s and the live push on %s; want %s and %s",
-			time.Time(h.ClaimedAt), h.LivePushContext, claimed.Add(rolelease.LiveWindow), clContext(h.Session, 2))
+			time.Time(h.ClaimedAt), h.LivePushContext, claimed.Add(rolelease.LiveWindow), clContext(2))
 	}
 	r.heartbeat("ses-s", "")
 	if err := r.ops.receipt(r, clReceipt{"ses-s", "", clPair(5), clProject, 41}); err != nil {

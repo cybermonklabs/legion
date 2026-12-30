@@ -36,19 +36,13 @@ const (
 )
 
 // ControlOperation is the value of an operation key, ctl.<generation>.<role>.<id>: the operation's
-// id, which equals the key's, its kind, and who started it. Executor is the physical attempt, the
-// executor connection that started it, and StartedBy the verified principal of the start request
-// with the process instance that the request stated. The zero StartedBy is an unknown starter, which
-// a value written without that member has. Ended is the starter's own report that the attempt has
-// ended; an end that the server's times show is never stored here. A clearing reset alone has
-// Clears, the <id> of the counted ended operation key that it clears.
+// id, which equals the key's, its kind, the executor connection that started it, and for a clearing
+// reset alone Clears, the <id> of the counted ended operation key that it clears.
 type ControlOperation struct {
-	ID        string
-	Kind      ControlOperationKind
-	Executor  string
-	StartedBy ExecutorIdentity
-	Ended     bool
-	Clears    string
+	ID       string
+	Kind     ControlOperationKind
+	Executor string
+	Clears   string
 }
 
 type controlHeadWire struct {
@@ -59,12 +53,10 @@ type controlHeadWire struct {
 }
 
 type controlOperationWire struct {
-	ID        *string       `json:"id,omitzero"`
-	Kind      *string       `json:"kind,omitzero"`
-	Executor  *string       `json:"executor,omitzero"`
-	StartedBy *executorWire `json:"started_by,omitzero"`
-	Ended     *bool         `json:"ended,omitzero"`
-	Clears    *string       `json:"clears,omitzero"`
+	ID       *string `json:"id,omitzero"`
+	Kind     *string `json:"kind,omitzero"`
+	Executor *string `json:"executor,omitzero"`
+	Clears   *string `json:"clears,omitzero"`
 }
 
 // EncodeControlHead encodes the head stored at key. It refuses a head that DecodeControlHead would
@@ -121,12 +113,6 @@ func DecodeControlHead(key string, data []byte) (ControlHead, error) {
 // DecodeControlOperation would refuse.
 func EncodeControlOperation(key string, operation ControlOperation) ([]byte, error) {
 	wire := controlOperationWire{ID: new(operation.ID), Kind: new(string(operation.Kind)), Executor: new(operation.Executor)}
-	if operation.StartedBy != (ExecutorIdentity{}) {
-		wire.StartedBy = executorToWire(&operation.StartedBy)
-	}
-	if operation.Ended {
-		wire.Ended = new(true)
-	}
 	if operation.Clears != "" {
 		wire.Clears = new(operation.Clears)
 	}
@@ -142,8 +128,7 @@ func EncodeControlOperation(key string, operation ControlOperation) ([]byte, err
 
 // DecodeControlOperation strictly decodes the operation key's value stored at key: its id equals
 // the key's, the id's form matches its kind, and a clearing reset's key alone holds clears, a 64- or
-// 32-character lowercase hex id. A value without started_by decodes with an unknown starter, and then
-// holds no end, since nobody could have reported one.
+// 32-character lowercase hex id.
 func DecodeControlOperation(key string, data []byte) (ControlOperation, error) {
 	info, err := keyOf(KindControlOperation, key)
 	if err != nil {
@@ -159,12 +144,6 @@ func DecodeControlOperation(key string, data []byte) (ControlOperation, error) {
 		ID:       c.text("id", wire.ID),
 		Kind:     ControlOperationKind(c.text("kind", wire.Kind)),
 		Executor: c.text("executor", wire.Executor),
-	}
-	if starter := executorFromWire(&c, "started_by", wire.StartedBy); starter != nil {
-		operation.StartedBy = *starter
-	}
-	if operation.Ended = c.flag("ended", wire.Ended); operation.Ended && wire.StartedBy == nil {
-		c.fail("member \"ended\" is on a key that names no starter, whose report alone sets it")
 	}
 	switch operation.Kind {
 	case ControlOperationCaller:
@@ -213,10 +192,9 @@ const (
 	ControlNeverExecuted ControlState = "never_executed"
 )
 
-// ExecutorIdentity is the identity of the executor that won a CONTROL start, on an admission
-// record or an operation key: its verified kind and identity, its session, which a session executor
-// names and a listener leaves empty, and as Process the executor instance id that it states in its
-// start request.
+// ExecutorIdentity is the identity of the executor that won a CONTROL record's executor-start
+// claim: its verified kind and identity, its session, which a session executor names and a listener
+// leaves empty, and as Process the executor instance id that it states in its start request.
 type ExecutorIdentity struct {
 	Kind     CallerKind
 	Identity string

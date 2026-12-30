@@ -30,13 +30,6 @@ func TestSuccessionLinkAndCheckpointCodecsAreStrict(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	replaced := link
-	replaced.FirstCreatedAt, replaced.PriorEnd = recAt(-100*time.Hour), recAt(-28*time.Hour)
-	replaced.RowUntil, replaced.Final = link.End.Add(rolelease.SessionCopyTTL), true
-	replacedValue, err := rolelease.EncodeSuccessionLink(linkKey, replaced)
-	if err != nil {
-		t.Fatal(err)
-	}
 	checkpoint := rolelease.SuccessionCheckpoint{CoveredThrough: recAt(-10 * time.Minute), CompletedAt: recAt(-2 * time.Minute)}
 	checkpointValue, err := rolelease.EncodeSuccessionCheckpoint(rolelease.SuccessionCheckpointKey, checkpoint)
 	if err != nil {
@@ -53,9 +46,6 @@ func TestSuccessionLinkAndCheckpointCodecsAreStrict(t *testing.T) {
 			decoded, err := codec.decodeLink(linkKey, linkValue)
 			if err != nil || decoded != link {
 				return fmt.Errorf("the link decodes as %+v, %v; want %+v", decoded, err, link)
-			}
-			if decoded, err := codec.decodeLink(linkKey, replacedValue); err != nil || decoded != replaced {
-				return fmt.Errorf("a link in place of an ended one decodes as %+v, %v; want %+v", decoded, err, replaced)
 			}
 			for name, value := range map[string][]byte{
 				"another successor than its key": recSet(t, linkValue, "successor", "ses_other"),
@@ -119,14 +109,6 @@ func TestSuccessionLinkAndCheckpointCodecsAreStrict(t *testing.T) {
 		}},
 	}
 	faults := []recFault[successionCodec]{
-		{"forget-the-first-of-two-links", "link-round-trip", successionCodec{
-			encodeCheckpoint: real.encodeCheckpoint, decodeCheckpoint: real.decodeCheckpoint, mode: real.mode,
-			decodeLink: func(key string, data []byte) (rolelease.SuccessionLink, error) {
-				decoded, err := rolelease.DecodeSuccessionLink(key, data)
-				decoded.FirstCreatedAt = time.Time{}
-				return decoded, err
-			},
-		}},
 		{"collapse-coverage-and-completion", "checkpoint-round-trip", successionCodec{
 			encodeCheckpoint: func(key string, c rolelease.SuccessionCheckpoint) ([]byte, error) {
 				c.CoveredThrough = c.CompletedAt
@@ -157,28 +139,12 @@ func TestSuccessionLinkAndCheckpointCodecsAreStrict(t *testing.T) {
 		longestKey := rolelease.SuccessionLinkKey(longSuccessor, longPredecessor)
 		links := recVectors{Kind: rolelease.KindSuccessionLink}
 		links.valid("new-link", linkKey, linkValue, nil)
-		links.valid("in-place-of-an-ended-link", linkKey, replacedValue, nil)
-		open := link
-		open.RowUntil = link.End
-		openValue, err := rolelease.EncodeSuccessionLink(linkKey, open)
-		links.valid("ended-while-a-link-is-owed", linkKey, openValue, err)
-		longest, err := rolelease.EncodeSuccessionLink(longestKey, rolelease.SuccessionLink{
-			Successor: longSuccessor, Predecessor: longPredecessor, CreatedAt: recNow, End: recAt(240 * time.Hour),
-			FirstCreatedAt: recAt(-100 * time.Hour), PriorEnd: recNow, RowUntil: recAt(312 * time.Hour), Final: true,
-		})
+		longest, err := rolelease.EncodeSuccessionLink(longestKey, rolelease.SuccessionLink{Successor: longSuccessor, Predecessor: longPredecessor, CreatedAt: recNow, End: recAt(240 * time.Hour)})
 		links.valid("longest", longestKey, longest, err)
 		links.malformed("successor-mismatch", linkKey, string(recSet(t, linkValue, "successor", "ses_other")))
 		links.malformed("end-before-creation", linkKey, string(recSet(t, linkValue, "end", rolelease.FormatFixedTime(recAt(-time.Second)))))
 		links.malformed("no-end", linkKey, string(recSet(t, linkValue, "end", recDelete)))
 		links.malformed("unknown-member", linkKey, string(recSet(t, linkValue, "principal", "p")))
-		links.malformed("first-creation-with-no-prior-end", linkKey, string(recSet(t, replacedValue, "prior_end", recDelete)))
-		links.malformed("prior-end-with-no-first-creation", linkKey, string(recSet(t, replacedValue, "first_created_at", recDelete)))
-		links.malformed("prior-end-before-the-first-creation", linkKey, string(recSet(t, replacedValue, "prior_end", rolelease.FormatFixedTime(recAt(-101*time.Hour)))))
-		links.malformed("prior-end-after-the-creation", linkKey, string(recSet(t, replacedValue, "prior_end", rolelease.FormatFixedTime(recAt(time.Second)))))
-		links.malformed("row-that-leaves-before-the-end", linkKey, string(recSet(t, replacedValue, "row_until", rolelease.FormatFixedTime(recNow))))
-		links.malformed("final-with-no-row", linkKey, string(recSet(t, replacedValue, "row_until", recDelete)))
-		links.malformed("final-of-false", linkKey, string(recSet(t, replacedValue, "final", false)))
-		links.malformed("first-creation-in-seconds", linkKey, string(recSet(t, replacedValue, "first_created_at", "2026-12-20T17:33:01Z")))
 		links.malformed("checkpoint-value", linkKey, string(checkpointValue))
 		links.malformed("checkpoint-key", rolelease.SuccessionCheckpointKey, string(linkValue))
 		links.malformed("key-with-a-dotted-session", "link.ses.a.b", string(linkValue))

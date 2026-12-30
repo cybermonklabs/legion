@@ -92,7 +92,7 @@ func TestRoleClaimAndReceiptCASPreserveOneRecord(t *testing.T) {
 				if err != nil {
 					return err
 				}
-				claim := claimIn(rolelease.ClaimRequest{Session: "ses-b", ClientInstanceID: "proc-b", Projects: []string{recProject, s2Bravo}, Mode: rolelease.ClaimHard, Coordinator: true}, 2)
+				claim := rolelease.ClaimRequest{Session: "ses-b", ClientInstanceID: "proc-b", Context: clContext(2), Projects: []string{recProject, s2Bravo}, Mode: rolelease.ClaimHard, Coordinator: true}
 				first, err := impl.claim(w, w.read(), claim)
 				if err != nil {
 					return err
@@ -131,7 +131,7 @@ func TestRoleClaimAndReceiptCASPreserveOneRecord(t *testing.T) {
 				}
 				newer := w.lease()
 				w.leases.Lag(cut, 1)
-				claim := claimIn(rolelease.ClaimRequest{Session: "ses-c", ClientInstanceID: "proc-c", Projects: []string{recProject}, Mode: rolelease.ClaimSoft, Coordinator: true}, 3)
+				claim := rolelease.ClaimRequest{Session: "ses-c", ClientInstanceID: "proc-c", Context: clContext(3), Projects: []string{recProject}, Mode: rolelease.ClaimSoft, Coordinator: true}
 				stale, err := impl.claim(w, w.read(), claim)
 				if err != nil {
 					return err
@@ -336,7 +336,7 @@ func s2FullLeaseOrdinary(impl s2Impl) error {
 			}
 			return nil
 		}
-		claim, err := impl.claim(w, w.read(), claimIn(rolelease.ClaimRequest{Session: "ses-b", ClientInstanceID: "proc-b", Projects: []string{recProject}, Mode: rolelease.ClaimHard, Coordinator: true}, 2))
+		claim, err := impl.claim(w, w.read(), rolelease.ClaimRequest{Session: "ses-b", ClientInstanceID: "proc-b", Context: clContext(2), Projects: []string{recProject}, Mode: rolelease.ClaimHard, Coordinator: true})
 		if err != nil {
 			return err
 		}

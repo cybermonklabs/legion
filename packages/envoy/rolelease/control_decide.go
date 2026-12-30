@@ -190,17 +190,14 @@ func ReplayControl(record ControlRecord) ControlReplay {
 	return ControlReplay{Step: ControlStepInFlight}
 }
 
-// LiveOperation is one operation key of a role as read. Operation.Ended holds the starter's own
-// report that its attempt has ended; Ended holds the role service's separate verdict from the
-// server's own times, so the two forms stay separate.
+// LiveOperation is one operation key of a role as read, with whether its attempt has ended, which
+// the role service learns from the executor connection that started it.
 type LiveOperation struct {
 	Key       string
 	Revision  uint64
 	Operation ControlOperation
 	Ended     bool
 }
-
-func (o LiveOperation) ended() bool { return o.Operation.Ended || o.Ended }
 
 type operationSet struct {
 	counted  map[string]bool
@@ -257,12 +254,11 @@ const MaxControlOpen = 1000
 // ControlStart is the input of DecideControlStart: the role's head as read (nil when absent) at its
 // revision (0 when absent), every operation key of the role in one listing with OperationsUpTo, the
 // stream sequence that the listing reflects, the cap N_ctl that the role service supplies, the new
-// operation with its physical attempt in Executor (a clearing reset names in Clears the counted
-// ended key that it clears), the VerifiedCaller that the start request's connection authenticated
-// as, the restart-unique instance id that the request states, and for a caller-visible CONTROL its
-// admission record of the same role and generation. The operation key and, for a caller-visible
-// CONTROL, the admission record's start claim record the caller's kind, identity and session with
-// the stated instance id as Process.
+// operation with its executor connection (a clearing reset names in Clears the counted ended key that
+// it clears), the VerifiedCaller that the start request's connection authenticated as, the instance id
+// that the request states, and for a caller-visible CONTROL its admission record of the same role and
+// generation, whose start claim records the caller's kind, identity and session with the stated
+// instance id as its process.
 type ControlStart struct {
 	Generation     uint64
 	Role           string
@@ -279,24 +275,22 @@ type ControlStart struct {
 
 // DecideControlStart is the start of a legacy CONTROL operation: one batch with the head
 // compare-and-set, the create of the operation key, and a caller-visible CONTROL's executor-start
-// claim, which moves its dispatched record to started, so one claim permits one legacy act. It
-// records the verified principal and stated instance id on every operation key, refuses any start
-// that states no instance id before any effect, refuses a start whose record a move closed, and
-// refuses any start over a listing that names a key twice or a key of another role or generation.
-// It answers ErrControlUnavailable while the head is closed and while Clearing names a clearing
-// reset that Operations does not list with its attempt ended. Any other operation than a clearing
-// reset answers ErrControlUnavailable while Open is at N_ctl, and its start raises Open. A clearing
-// reset takes the one place reserved beyond N_ctl, only while every other key's attempt has ended
-// and for a counted ended key, which its Clears names; one that takes the place of an ended reset
-// names that reset's counted key while that key still exists. Its start writes its id into
-// Clearing, leaves Open as it is, and deletes the key of an ended clearing reset, whose place it
-// takes. It answers ErrControlUnavailable over a listing older than the head, or one that does not
-// account for it, as many counted keys as Open says and a clearing reset's key exactly when
-// Clearing names it, since such a listing can omit a live key. Each batch that creates or deletes
-// an operation key also writes the head, so the head's condition covers every key that the start
-// was decided from.
+// claim, which moves its dispatched record to started, so one claim permits one legacy act. It refuses
+// a caller-visible start that states no instance id before any effect, one whose record a move
+// closed, and any start over a listing that names a key twice or a key of another role or generation.
+// It answers ErrControlUnavailable while the head is closed and while Clearing names a clearing reset
+// that Operations does not list with its attempt ended. Any other operation than a clearing reset
+// answers ErrControlUnavailable while Open is at N_ctl, and its start raises Open. A clearing reset
+// takes the one place reserved beyond N_ctl, only while every other key's attempt has ended and for a
+// counted ended key, which its Clears names; one that takes the place of an ended reset names that
+// reset's counted key while that key still exists. Its start writes its id into Clearing, leaves Open
+// as it is, and deletes the key of an ended clearing reset, whose place it takes. It answers
+// ErrControlUnavailable over a listing older than the head, or one that does not account for it, as
+// many counted keys as Open says and a clearing reset's key exactly when Clearing names it, since
+// such a listing can omit a live key. Each batch that creates or deletes an operation key also writes
+// the head, so the head's condition covers every key that the start was decided from.
 func DecideControlStart(s ControlStart) (Batch, error) {
-	if s.Instance == "" {
+	if s.Operation.Kind == ControlOperationCaller && s.Instance == "" {
 		return Batch{}, fmt.Errorf("%w: the start states no executor instance", ErrInvalidRequest)
 	}
 	if s.NCtl > MaxControlOpen {
@@ -313,7 +307,7 @@ func DecideControlStart(s ControlStart) (Batch, error) {
 	if head.Closed != "" {
 		return Batch{}, fmt.Errorf("%w: a move holds the role's head", ErrControlUnavailable)
 	}
-	if head.Clearing != "" && (set.clearing == nil || set.clearing.Operation.ID != head.Clearing || !set.clearing.ended()) {
+	if head.Clearing != "" && (set.clearing == nil || set.clearing.Operation.ID != head.Clearing || !set.clearing.Ended) {
 		return Batch{}, fmt.Errorf("%w: clearing reset %s holds the reserved place, and no listed key shows its attempt ended", ErrControlUnavailable, head.Clearing)
 	}
 	var ops []KeyOp
@@ -338,10 +332,7 @@ func DecideControlStart(s ControlStart) (Batch, error) {
 	if err != nil {
 		return Batch{}, err
 	}
-	operation := s.Operation
-	operation.StartedBy = startedBy(s.Caller, s.Instance)
-	operation.Ended = false
-	value, err := EncodeControlOperation(opKey, operation)
+	value, err := EncodeControlOperation(opKey, s.Operation)
 	if err != nil {
 		return Batch{}, err
 	}
@@ -360,7 +351,7 @@ func clearingResetStart(s ControlStart, head ControlHead, set operationSet) ([]K
 	if s.OperationsUpTo < s.HeadRevision {
 		return nil, fmt.Errorf("%w: the operation keys were listed at %d, before the head's revision %d", ErrControlUnavailable, s.OperationsUpTo, s.HeadRevision)
 	}
-	if live := slices.IndexFunc(s.Operations, func(op LiveOperation) bool { return !op.ended() }); live >= 0 {
+	if live := slices.IndexFunc(s.Operations, func(op LiveOperation) bool { return !op.Ended }); live >= 0 {
 		return nil, fmt.Errorf("%w: the attempt of %s has not ended", ErrControlUnavailable, s.Operations[live].Key)
 	}
 	if err := set.accounts(head); err != nil {
@@ -395,8 +386,7 @@ func startClaimOp(s ControlStart) (KeyOp, error) {
 		return KeyOp{}, fmt.Errorf("%w: the record is %s", ErrControlClaimed, record.State)
 	}
 	record.State, record.StartedAt = ControlStarted, s.Claim.At
-	starter := startedBy(s.Caller, s.Instance)
-	record.StartedBy = &starter
+	record.StartedBy = &ExecutorIdentity{Kind: s.Caller.Kind, Identity: s.Caller.Identity, Session: s.Caller.Session, Process: s.Instance}
 	return controlOp(s.Claim.Key, s.Claim.Read.Revision, record)
 }
 
@@ -422,10 +412,10 @@ type ControlAttempt struct {
 	Executor ExecutorIdentity
 }
 
-// OperationRead is one read of an operation key as the result and end decisions take it: its key
-// and, with Found, the operation that it holds at Revision. Without Found the key holds none only
-// where Absent reports a delete marker or the leader's check of a reading of absence; a bare "not
-// found" answer is no absence.
+// OperationRead is one read of an operation key as the result decision takes it: its key and, with
+// Found, the operation that it holds at Revision. Without Found the key holds none only where Absent
+// reports a delete marker or the leader's check of a reading of absence; a bare "not found" answer is
+// no absence.
 type OperationRead struct {
 	Key       string
 	Revision  uint64
@@ -478,21 +468,18 @@ type ControlResultDecision struct {
 
 // DecideControlResult decides a real result of a CONTROL operation. A caller-visible CONTROL's
 // record takes the result only when the result carries the attempt that the record keeps, its
-// request's verified kind, identity and session are the recorded ones, and the instance id that it
-// states is the recorded process, on whatever connection it comes; any other result writes nothing
-// and is stale. A maintenance operation or a clearing reset has no record, so its result counts
-// only while its operation key exists with a recorded starter whose verified kind, identity,
-// session, stated process and physical attempt match the request; an equal Executor text alone or a
-// key without starter evidence is stale and writes nothing. The ctl part writes only while the
-// operation's key exists and, for a clearing reset, Clearing names the reset: in one batch with the
-// record, the operation's key is deleted with the head compare-and-set, which lowers Open, or for a
-// clearing reset clears Clearing, leaves Open as it is for the reset's own key, and deletes the
-// counted key that its Clears names, lowering Open by one, only while that key exists. Otherwise
-// the result is stale, and the caller-visible record that it meets still takes the result alone
-// while the record holds the frozen uncertain state, a won start claim with no result. A record
-// that already holds the result answers it again with no write, and refuses another one. A read
-// that proves neither a key nor its absence is refused with ErrAbsenceUnconfirmed, so no result
-// leaves a key counted behind it.
+// request's verified kind and identity are the recorded ones, and the instance id that it states is
+// the recorded process, on whatever connection it comes; any other result writes nothing and is stale.
+// A maintenance operation or a clearing reset has no record, so its result counts only on the
+// connection that started it. The ctl part writes only while the operation's key exists and, for a
+// clearing reset, Clearing names the reset: in one batch with the record, the operation's key is
+// deleted with the head compare-and-set, which lowers Open, or for a clearing reset clears Clearing,
+// leaves Open as it is for the reset's own key, and deletes the counted key that its Clears names,
+// lowering Open by one, only while that key exists. Otherwise the result is stale, and the
+// caller-visible record that it meets still takes the result alone while the record holds the frozen
+// uncertain state, a won start claim with no result. A record that already holds the result answers it
+// again with no write, and refuses another one. A read that proves neither a key nor its absence is
+// refused with ErrAbsenceUnconfirmed, so no result leaves a key counted behind it.
 func DecideControlResult(in ControlResultInput) (ControlResultDecision, error) {
 	id, err := in.Operation.id(in.Generation, in.Role)
 	if err != nil {
@@ -504,7 +491,7 @@ func DecideControlResult(in ControlResultInput) (ControlResultDecision, error) {
 		return ControlResultDecision{}, fmt.Errorf("%w: a caller-visible operation's result goes only with its admission record's claim test", ErrInvalidRequest)
 	case !visible && in.Claim != nil:
 		return ControlResultDecision{}, fmt.Errorf("%w: operation %s has no admission record", ErrInvalidRequest, id)
-	case !visible && !matchesAttempt(in.Operation.Operation, in.Executor, in.Caller, in.Instance):
+	case !visible && in.Operation.Operation.Executor != in.Executor:
 		return ControlResultDecision{Stale: true}, nil
 	}
 	var ops []KeyOp
@@ -545,23 +532,10 @@ func DecideControlResult(in ControlResultInput) (ControlResultDecision, error) {
 	return decision, nil
 }
 
-func startedBy(caller VerifiedCaller, instance string) ExecutorIdentity {
-	return ExecutorIdentity{Kind: caller.Kind, Identity: caller.Identity, Session: caller.Session, Process: instance}
-}
-
-// An unknown starter is the zero identity, which a request that names nobody would equal.
-func matchesStarter(recorded ExecutorIdentity, caller VerifiedCaller, instance string) bool {
-	return recorded != (ExecutorIdentity{}) && recorded == startedBy(caller, instance)
-}
-
-func matchesAttempt(op ControlOperation, executor string, caller VerifiedCaller, instance string) bool {
-	return op.Executor == executor && matchesStarter(op.StartedBy, caller, instance)
-}
-
 func wonStartClaim(record ControlRecord, in ControlResultInput) bool {
 	winner := record.StartedBy
 	return winner != nil && in.Attempt.ID == record.AttemptID && in.Attempt.Executor == *winner &&
-		matchesStarter(*winner, in.Caller, in.Instance)
+		in.Caller.Kind == winner.Kind && in.Caller.Identity == winner.Identity && in.Instance == winner.Process
 }
 
 func resultControlOps(in ControlResultInput) ([]KeyOp, error) {
@@ -606,57 +580,6 @@ func resultControlOps(in ControlResultInput) ([]KeyOp, error) {
 		return nil, err
 	}
 	return append([]KeyOp{lowered}, ops...), nil
-}
-
-// ControlEndInput is the input of DecideControlEnd: the read of the operation's key, and the
-// report's request: the physical attempt that it says has ended, the VerifiedCaller that its
-// connection authenticated as, and the instance id that it states.
-type ControlEndInput struct {
-	Generation uint64
-	Role       string
-	Operation  OperationRead
-	Executor   string
-	Caller     VerifiedCaller
-	Instance   string
-}
-
-// ControlEndDecision is DecideControlEnd's answer: the batch that must land before the report is
-// acknowledged, nil when there is nothing to write, and Stale when the report proves no end.
-type ControlEndDecision struct {
-	Batch *Batch
-	Stale bool
-}
-
-// DecideControlEnd decides an executor's report that its attempt has ended, for every kind of
-// operation. The report counts only where its verified kind, identity and session, the instance id
-// that it states and its attempt are those that the operation's key keeps; any other one, and one on
-// a key of an unknown starter, writes nothing and is stale. The batch sets Ended on that key alone.
-// It leaves the head, since an end only turns a live key into an ended one, so a start or a drain
-// that was decided under the same head stays right. A key that holds its end already, or that is
-// confirmed gone, answers the report again with no write, so no repeat makes a result or a delete
-// fail at the key's revision. A read that proves neither the key nor its absence is refused with
-// ErrAbsenceUnconfirmed.
-func DecideControlEnd(in ControlEndInput) (ControlEndDecision, error) {
-	if _, err := in.Operation.id(in.Generation, in.Role); err != nil {
-		return ControlEndDecision{}, err
-	}
-	if !in.Operation.Found {
-		return ControlEndDecision{}, nil
-	}
-	if !matchesAttempt(in.Operation.Operation, in.Executor, in.Caller, in.Instance) {
-		return ControlEndDecision{Stale: true}, nil
-	}
-	if in.Operation.Operation.Ended {
-		return ControlEndDecision{}, nil
-	}
-	operation := in.Operation.Operation
-	operation.Ended = true
-	value, err := EncodeControlOperation(in.Operation.Key, operation)
-	if err != nil {
-		return ControlEndDecision{}, err
-	}
-	batch := NewBatch(LeaseBucket, []WriteKind{WriteControlEnd}, UpdateOp(in.Operation.Key, value, in.Operation.Revision))
-	return ControlEndDecision{Batch: &batch}, nil
 }
 
 // PrepareControlHead is the head that a move's prepare writes over head (nil when absent): closed
@@ -772,9 +695,9 @@ func (d DrainState) empty(activationID string) error {
 // no key but the role's, holds the head, closed by this activation, at or above the prepare's
 // acknowledged sequence, and accounts for it: as many counted keys as Open says, and a clearing
 // reset's key exactly when Clearing names it. A delete marker is not a key. A key whose attempt has
-// ended neither by its stored end report nor by the caller's separate server-time verdict in ended
-// keeps the drain open. before is the activation's drain as decided last, the zero state at first:
-// its claim reset stays the activation's own, and one of another activation is refused.
+// not ended, by ended, keeps the drain open. before is the activation's drain as decided last, the
+// zero state at first: its claim reset stays the activation's own, and one of another activation is
+// refused.
 func DecideDrain(generation uint64, role, activationID string, prepareAck uint64, answer DrainAnswer, ended map[string]bool, before DrainState) (DrainState, error) {
 	headKey, err := FormatKey(KeyInfo{Kind: KindControlHead, Generation: generation, Role: role})
 	if err != nil {
@@ -821,7 +744,7 @@ func DecideDrain(generation uint64, role, activationID string, prepareAck uint64
 	if err != nil {
 		return DrainState{}, fmt.Errorf("%w: %w", ErrDrainAnswer, err)
 	}
-	if slices.ContainsFunc(operations, func(op LiveOperation) bool { return !op.ended() }) {
+	if slices.ContainsFunc(operations, func(op LiveOperation) bool { return !op.Ended }) {
 		return DrainState{Head: head, Reset: before.Reset}, nil
 	}
 	return DrainState{Head: head, Complete: true, Remaining: operations, Reset: before.Reset}, nil
@@ -839,7 +762,7 @@ func DrainDelete(generation uint64, role, activationID string, drain DrainState)
 	switch {
 	case !drain.Head.Found || head.Closed == "" || head.Closed != activationID:
 		return Batch{}, fmt.Errorf("%w: the drain's head, found %t, is closed by %q, not by %q", ErrControlHead, drain.Head.Found, head.Closed, activationID)
-	case !drain.Complete || slices.ContainsFunc(drain.Remaining, func(op LiveOperation) bool { return !op.ended() }):
+	case !drain.Complete || slices.ContainsFunc(drain.Remaining, func(op LiveOperation) bool { return !op.Ended }):
 		return Batch{}, fmt.Errorf("%w: the attempts of the role's operations have not all ended", ErrIncompleteEvidence)
 	case drain.Reset.Revision == 0:
 		return Batch{}, fmt.Errorf("%w: the drain names no claim reset", ErrIncompleteEvidence)

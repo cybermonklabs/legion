@@ -473,7 +473,7 @@ module lease_schedules {
       .then(recoveryDone)
       .expect(bucket.records.keys().forall(pub => bucket.records.get(pub).uncertain))
       .expect(bucket.records.keys().forall(pub => bucket.records.get(pub).answered))
-      .expect(lease.holder == "" and lease.pair == { generation: 2, count: 0 } and stateA.handled == 0)
+      .expect(lease.holder == "" and lease.pair == { generation: 2, count: 200 } and stateA.handled == 0)
       .then(ageCopy(1))
       .then(expire("a"))
       .expect(stateA.slot.readState == "unknown")
@@ -936,12 +936,12 @@ module lease_schedules {
 
   run migrationQuiescedStopsLegacyWritesTest = refuses(migrationQuiesced, { ...asked("legacyClaim", "claimed"), who: "s1" }, q => legacyClaim(q.who, LEASE_PROCESS))
 
-  // The commit takes the legacy holder at count 0 of the generation, on the listener side, with
-  // legacy conservatism still in force.
+  // The commit takes the legacy holder at the first held count of the generation, on the listener side,
+  // with legacy conservatism still in force.
   run migrationFromTodaysClaimsTest =
     migrationQuiesced
       .then(commitActivation)
-      .expect(lease.state == "active" and lease.holder == "s2" and lease.pair == { generation: 1, count: 0 } and world.listener == "closed")
+      .expect(lease.state == "active" and lease.holder == "s2" and lease.pair == { generation: 1, count: 101 } and world.listener == "closed")
       .expect(lease.side == "listener" and lease.conservative)
 
   // A restore of the lease bucket advances the object, and the move serves a higher generation
@@ -953,7 +953,7 @@ module lease_schedules {
       .then(moveBegin)
       .then(moveCopy)
       .then(moveServe(1))
-      .expect(replicas.serving and lease.pair == { generation: 3, count: 1 } and ledger.pairs == [{ generation: 1, count: 1 }, { generation: 2, count: 1 }, { generation: 2, count: 2 }, { generation: 3, count: 1 }])
+      .expect(replicas.serving and lease.pair == { generation: 3, count: 301 } and ledger.pairs == [{ generation: 1, count: 101 }, { generation: 2, count: 201 }, { generation: 2, count: 202 }, { generation: 3, count: 301 }])
 
   // A recipient refusal installs its slot, stores its dead-letter record, moves the position, then
   // stores its notice and clears. A handled receipt for the copy answers retry while the slot
@@ -1129,7 +1129,7 @@ module lease_schedules {
       .then(moveServe(1))
       .expect(replicas.serving and lease.state == "absent")
 
-  // With a retained copy, the recovery rebuilds the vacant lease (g, 0) on the listener side,
+  // With a retained copy, the recovery rebuilds the vacant lease on the listener side,
   // legacy conservative, and the copy's record with unknown read state, which counts as answered
   // from the recovery's end.
   run generationRecoveryWithCopyTest =
@@ -1139,9 +1139,9 @@ module lease_schedules {
       .then(startRaise)
       .then(moveBegin)
       .then(moveCopy)
-      .expect(outcome.result == "copied" and lease == recoveredLease(2) and ledger.pairs == [FIRST_PAIR, { generation: 2, count: 0 }])
+      .expect(outcome.result == "copied" and lease == recoveredLease(2) and ledger.pairs == [FIRST_PAIR, { generation: 2, count: 200 }])
       .then(moveServe(1))
-      .expect(replicas.serving and lease.pair == { generation: 2, count: 0 } and lease.side == "listener" and lease.conservative)
+      .expect(replicas.serving and lease.pair == { generation: 2, count: 200 } and lease.side == "listener" and lease.conservative)
       .expect(bucket.records.get(1).state == "open" and bucket.records.get(1).uncertain and bucket.records.get(1).answered)
 
   // After an outside writer rolls the object back to generation 1's serving value, the start
@@ -1156,7 +1156,7 @@ module lease_schedules {
       .expect(world.object == { generation: 2, state: "moving", from: 1, stamp: NO_STAMP } and bucket.stamp == movingStamp(2))
       .then(moveResume)
       .then(moveServe(1))
-      .expect(replicas.serving and world.object.generation == 2 and lease.pair == { generation: 2, count: 1 })
+      .expect(replicas.serving and world.object.generation == 2 and lease.pair == { generation: 2, count: 201 })
 
   // An expiry that a rollback to a pre-claim lease lost is kept, as owed, on its stored marker and
   // notice: the message is not decided again, no input claim gets it, and nothing is stored twice.

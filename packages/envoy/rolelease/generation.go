@@ -366,12 +366,10 @@ type CopyPlan struct {
 // leaves behind gets that record's outcome as its final state, because nothing else can end it once
 // its owner lies in an earlier generation. A stage that still owes its report loses the activation id
 // that staged it, which is how an import knows that no move of this generation staged it
-// (PlannedImport.Target). It carries an undecided mark, beside an Active lease or alone, and with it
-// that a record can have been lost where the recovery that wrote it, or basis, can have lost one. It
-// carries no Activating value, no ctl key, no index key of the source and no other SEND record. It
-// writes fwd.<generation> with the count of the copied open legacy-form forwards, by RebuildForward's
-// rule for basis, the recovery that the move serves. A malformed source key or value refuses the whole
-// copy.
+// (PlannedImport.Target). It carries no Activating value, no ctl key, no index key of the source and
+// no other SEND record. It writes fwd.<generation> with the count of the copied open legacy-form
+// forwards, by RebuildForward's rule for basis, the recovery that the move serves. A malformed source
+// key or value refuses the whole copy.
 func MoveCopy(copy GenerationCopy, movingAck uint64, listing Listing, basis RecoveryBasis) (CopyPlan, error) {
 	if err := checkMoveCopy(copy); err != nil {
 		return CopyPlan{}, err
@@ -435,29 +433,22 @@ func MoveCopy(copy GenerationCopy, movingAck uint64, listing Listing, basis Reco
 			plan.Aborted = append(plan.Aborted, s.info.Key)
 			continue
 		}
-		if lease.Undecided != nil {
-			mark := *lease.Undecided
-			mark.PossibleLoss = mark.PossibleLoss || basis.Lossy
-			lease.Undecided = &mark
-		}
-		if lease.Active != nil {
-			authorities[lease.Role] = RoleRecord{Key: s.info.Key, State: RecordActive, Lease: lease}
-			carried[lease.Role] = true
-			lease.Active.Pair = FirstPair(to, lease.Active.Holder != nil)
-			for _, state := range lease.Active.Projects {
-				if state.Owner != nil {
-					state.Owner.Pair = lease.Active.Pair
-				}
-				switch p := state.Pending; {
-				case p == nil:
-				case p.Notice != nil:
-					pending[p.Notice.IDHash] = true
-				default:
-					pending[p.Refusal.IDHash] = true
-				}
+		authorities[lease.Role] = RoleRecord{Key: s.info.Key, State: RecordActive, Lease: lease}
+		carried[lease.Role] = true
+		lease.Generation = to
+		lease.Active.Pair = FirstPair(to, lease.Active.Holder != nil)
+		for _, state := range lease.Active.Projects {
+			if state.Owner != nil {
+				state.Owner.Pair = lease.Active.Pair
+			}
+			switch p := state.Pending; {
+			case p == nil:
+			case p.Notice != nil:
+				pending[p.Notice.IDHash] = true
+			default:
+				pending[p.Refusal.IDHash] = true
 			}
 		}
-		lease.Generation = to
 		key, err := lease.Key()
 		if err != nil {
 			return CopyPlan{}, err

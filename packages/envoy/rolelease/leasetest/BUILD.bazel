@@ -4,7 +4,6 @@ go_library(
     name = "leasetest",
     srcs = [
         "bucket.go",
-        "context.go",
         "count.go",
         "executor.go",
         "journal.go",

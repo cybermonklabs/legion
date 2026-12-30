@@ -100,8 +100,16 @@ func lrRequester(who string) string {
 	return lrSession(who)
 }
 
+// lrGenerationCounts is the model's COUNTS.
+const lrGenerationCounts = 100
+
+// lrPair is the core's pair of the model's lease pair p: as many holder changes after the start of its
+// generation's counts.
 func lrPair(p pair) rolelease.Pair {
-	return rolelease.Pair{Generation: uint64(p.Generation), Count: uint64(p.Count)}
+	if p == (pair{}) {
+		return rolelease.Pair{}
+	}
+	return leasetest.Pair(uint64(p.Generation), uint64(p.Count-p.Generation*lrGenerationCounts))
 }
 
 func lrIsMarker(c rolelease.MailboxCopy) bool {
@@ -1054,7 +1062,11 @@ func (w *lrWorld) commitStep(outcome) (string, error) {
 	legacy, at := w.before().Store[leaseRole], w.now()
 	var holder *rolelease.ClaimHolder
 	if legacy.Kind == "claim" {
-		holder = &rolelease.ClaimHolder{Session: lrSession(legacy.Session), ClientInstanceID: lrProcess(legacy.Process)}
+		pair, err := rolelease.LegacyPair(w.gen, replayEpoch(legacy.Epoch))
+		if err != nil {
+			return "", err
+		}
+		holder = &rolelease.ClaimHolder{Session: lrSession(legacy.Session), ClientInstanceID: lrProcess(legacy.Process), Pair: pair}
 		w.facts.held[w.gen] = lrHeld{push: rolelease.UnknownContext, at: at}
 	}
 	activation, scan := lrActivationID(w.before().Lease.Activation.ID), fmt.Sprintf("%032x", 0x5ca0000+w.k)

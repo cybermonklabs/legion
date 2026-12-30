@@ -78,7 +78,7 @@ module lease_replica {
     }
   }
 
-  pure val FIRST_PAIR: Pair = { generation: 1, count: 1 }
+  pure val FIRST_PAIR: Pair = firstPair(1, true)
   pure val FIRST_STAMP: Stamp = { kind: "serving", gen: 1, nonce: 1 }
   pure val FIRST_OBJECT: GenObject = { generation: 1, state: "serving", from: 0, stamp: FIRST_STAMP }
   pure val EMPTY_MAILBOX: Mailbox = { history: 1, base: 0, tail: 0, entries: Map(), notices: Set(), deadLetters: Set() }

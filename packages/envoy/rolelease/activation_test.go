@@ -76,8 +76,7 @@ func actClaimHolder(generation uint64) *rolelease.ClaimHolder {
 }
 
 func actHolder() *rolelease.Holder {
-	h := holderIn(rolelease.Holder{Session: recSession, ClientInstanceID: "proc-1"}, 1)
-	return &h
+	return &rolelease.Holder{Session: recSession, ClientInstanceID: "proc-1", LivePushContext: recDigest}
 }
 
 type actDecisions struct {
@@ -924,8 +923,8 @@ func TestActivationCommitAndAbortHaveOneWinner(t *testing.T) {
 			}
 		})},
 		{"commit-with-a-made-up-context", "old-claims-holder-has-no-known-context", commitsHolder(func(h *rolelease.Holder) *rolelease.Holder {
-			made := holderIn(*h, 1)
-			return &made
+			h.LivePushContext = recDigest
+			return h
 		})},
 		{"drop-the-old-claims-holder", "old-claims-holder-has-no-known-context", commitsHolder(func(*rolelease.Holder) *rolelease.Holder { return nil })},
 		{"commit-and-abort-both-win", "one-winner", bothWin},
@@ -964,24 +963,22 @@ func heldRoleMoves(t *testing.T) func(actDecisions) error {
 		if push, known := moved.Holder.PushContext(); known {
 			return fmt.Errorf("the lease pushes to the context %q, which the old claim does not name", push)
 		}
-		claim := func(session string, from int) (rolelease.ClaimDecision, error) {
+		claim := func(session, contextID string) (rolelease.ClaimDecision, error) {
 			read := rolelease.LeaseRead{Key: w.leaseKey(), Found: true}
 			read.Entry, _ = w.b.Peek(read.Key)
 			req := lifeClaimRequest(session, "proc-1", rolelease.ClaimSoft)
-			if req = claimIn(req, from); from == 0 {
-				req.Context = rolelease.UnknownContext
-			}
+			req.Context = contextID
 			presence := leasetest.NewPresence()
 			presence.Heartbeat(recSession, "proc-1", time.Now())
 			return rolelease.DecideClaim(context.Background(), read, req, presence, leasetest.NoMarkOf(read), time.Now(), false)
 		}
-		if d, err := claim(recSession, 0); !errors.Is(err, rolelease.ErrInvalidRequest) {
+		if d, err := claim(recSession, rolelease.UnknownContext); !errors.Is(err, rolelease.ErrInvalidRequest) {
 			return fmt.Errorf("a claim that names the unknown context answers %q, %v", d.Outcome, err)
 		}
-		if other, err := claim("ses-other", 3); err != nil || other.Outcome != rolelease.ClaimHeld {
+		if other, err := claim("ses-other", clContext(3)); err != nil || other.Outcome != rolelease.ClaimHeld {
 			return fmt.Errorf("another session's soft claim beside the live holder answers %q, %v", other.Outcome, err)
 		}
-		own, err := claim(recSession, 2)
+		own, err := claim(recSession, clContext(2))
 		if err != nil || own.Outcome != rolelease.ClaimGranted || own.Write == nil {
 			return fmt.Errorf("the holder's own claim answers %q, %v", own.Outcome, err)
 		}
@@ -992,7 +989,7 @@ func heldRoleMoves(t *testing.T) func(actDecisions) error {
 		if err != nil {
 			return err
 		}
-		if push, known := after.Holder.PushContext(); !known || push != clContext(recSession, 2) || after.Pair != moved.Pair {
+		if push, known := after.Holder.PushContext(); !known || push != clContext(2) || after.Pair != moved.Pair {
 			return fmt.Errorf("after the holder's claim the lease pushes to %q (%t) at %+v; want its context at the pair %+v", push, known, after.Pair, moved.Pair)
 		}
 		return nil

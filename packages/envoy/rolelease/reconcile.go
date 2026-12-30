@@ -18,10 +18,8 @@ import (
 // after it. First is the first sequence that the role's kept subject still held, or the one after
 // Boundary where it held none. LostNothingSince is the start of the time over which the recovery
 // record and the manifest of that stream prove that it lost no write, zero where either is missing
-// or unreadable. Unreadable are the messages of the role's lanes that no build reads, in stream order:
-// a look that met one cannot say that a message is gone. Pin is the helper's pin when it made the
-// scan: a scan from before the present pin can hold a message that has left the lanes since, so it is
-// made again.
+// or unreadable. Pin is the helper's pin when it made the scan: a scan from before the present pin can
+// hold a message that has left the lanes since, so it is made again.
 type RecoveryLanes struct {
 	Scan             MoveScan
 	ScanID           string
@@ -30,7 +28,6 @@ type RecoveryLanes struct {
 	Boundary         StreamPosition
 	LegacyBase       LegacyBase
 	Candidates       []ImportCandidate
-	Unreadable       []StreamPosition
 	LostNothingSince time.Time
 }
 
@@ -219,7 +216,7 @@ func (r *recovery) checkWrappers() (*RecoveryStep, error) {
 		if !ok {
 			continue
 		}
-		if _, _, err := readRoleCopy(r.in.Basis.Generation, r.in.Role, project, c); err != nil {
+		if _, _, err := r.orphanRecord(project, c); err != nil {
 			return nil, &RecoveryRefusal{Sequence: c.Sequence, Err: err}
 		}
 	}
@@ -283,7 +280,7 @@ func (r *recovery) provesLease() (bool, error) {
 			}
 			continue
 		}
-		_, record, err := readRoleCopy(r.in.Basis.Generation, r.in.Role, project, c)
+		_, record, err := r.orphanRecord(project, c)
 		if err != nil {
 			return false, &RecoveryRefusal{Sequence: c.Sequence, Err: err}
 		}
@@ -460,7 +457,7 @@ func (r *recovery) commitImport() (*RecoveryStep, error) {
 	if watermark.Sequence > active.SweepWatermarkFor(watermark.StreamID) {
 		active.SweepWatermark = &watermark
 	}
-	value, err := EncodeLease(r.lease.with(active))
+	value, err := EncodeLease(Lease{Generation: b.Generation, Role: r.in.Role, Active: active})
 	if err != nil {
 		return nil, err
 	}

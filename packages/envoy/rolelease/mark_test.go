@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"reflect"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -123,7 +122,7 @@ func mkClaimed(read rolelease.LeaseRead, before rolelease.Lease, d rolelease.Cla
 		return fmt.Errorf("the claim answers %s, want %s", d.Outcome, want)
 	}
 	if want != rolelease.ClaimGranted {
-		return s3Expect(d.Write == nil && d.Lease != nil && reflect.DeepEqual(d.Lease.Active.Holder, before.Active.Holder) && d.Lease.Active.Pair == before.Active.Pair, "the claim that answers %s writes %+v and names %+v", want, d.Write, d.Lease)
+		return s3Expect(d.Write == nil && d.Lease != nil && *d.Lease.Active.Holder == *before.Active.Holder && d.Lease.Active.Pair == before.Active.Pair, "the claim that answers %s writes %+v and names %+v", want, d.Write, d.Lease)
 	}
 	if d.Write == nil || d.Write.Ops[0].Revision != read.Entry.Revision {
 		return fmt.Errorf("the granted claim writes %+v", d.Write)

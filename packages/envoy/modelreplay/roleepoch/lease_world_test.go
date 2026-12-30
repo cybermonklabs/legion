@@ -916,7 +916,7 @@ func (w *lrWorld) fixtureLookup(pub int64) rolelease.SendLookup {
 		Step: rolelease.LookupNew, Key: lrAdmissionKey(w.gen, pub),
 		Lease: rolelease.RoleRecord{Key: w.leaseKey(), State: rolelease.RecordActive, Lease: rolelease.Lease{
 			Generation: w.gen, Role: lrRole,
-			Active: &rolelease.Active{Pair: rolelease.Pair{Generation: w.gen}, Side: rolelease.SideRoleService, Projects: map[string]rolelease.ProjectState{}},
+			Active: &rolelease.Active{Pair: leasetest.Pair(w.gen, 0), Side: rolelease.SideRoleService, Projects: map[string]rolelease.ProjectState{}},
 		}},
 	}
 }

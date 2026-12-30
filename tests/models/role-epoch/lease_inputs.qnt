@@ -235,7 +235,7 @@ module lease_inputs {
   // owed, each decision that the mailbox or a sender notice still names.
   action restorePreClaim: bool = {
     val back = world.snapshot.lease
-    val l = { ...back, pair: { generation: lease.pair.generation + 1, count: back.pair.count }, rev: lease.rev + 1 }
+    val l = { ...takenOver(back, lease.pair.generation + 1), rev: lease.rev + 1 }
     val b = { ...bucket, records: bucket.records.keys().mapBy(pub => {
       val r = bucket.records.get(pub)
       val pr = back.projects.get(r.project)

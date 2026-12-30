@@ -16,14 +16,12 @@ const (
 )
 
 // The keys of no generation. The hold barrier keys, wake-key and roles-fence belong to other
-// owners: a scan classes them and decodes nothing under them. RebuiltClosedKey is the closing key of the
-// old path, which the held operator puts and the role service purges (DecideOpening).
-// SuccessionMarkersKey and SuccessionCheckpointKey are keys of envoy_role_succession.
+// owners: a scan classes them and decodes nothing under them. SuccessionMarkersKey and
+// SuccessionCheckpointKey are keys of envoy_role_succession.
 const (
 	StampKey                = "stamp"
 	ProbeKey                = "probe"
 	AccountsMovedKey        = "accounts.moved"
-	RebuiltClosedKey        = "dropped.rebuilt.closed"
 	SuccessionMarkersKey    = "markers"
 	SuccessionCheckpointKey = "checkpoint"
 	HoldBarrierKey          = "hold.barrier"
@@ -35,22 +33,13 @@ const (
 // KindProbe is the kind of the key probe, which the start puts to fence its reads.
 const KindProbe Kind = "probe"
 
-// The kinds of what a recovery keeps: a copy's own record, the closing key of the old path, and the
-// record of a suspended session.
-const (
-	KindCopyRecord    Kind = "copy"
-	KindRebuiltClosed Kind = "dropped.rebuilt.closed"
-	KindSuspended     Kind = "suspended"
-)
-
 // KindUnknownForm is the kind that a refusal names for a key of no form this package knows.
 const KindUnknownForm Kind = "unknown"
 
 // KeyInfo is what one key names: its kind, its bucket, the generation of a key that belongs to
 // one (0 otherwise) and the kind's other tokens. Role is a RoleClaimKey token, which can hold one
 // dot. OperationID is 64 lowercase hex for a caller-visible CONTROL and 32 for a maintenance
-// operation or a clearing reset. Successor and Predecessor are a succession link's sessions, and Session
-// is a suspend record's.
+// operation or a clearing reset. Successor and Predecessor are a succession link's sessions.
 type KeyInfo struct {
 	Key         string
 	Kind        Kind
@@ -64,7 +53,6 @@ type KeyInfo struct {
 	OperationID string
 	Successor   string
 	Predecessor string
-	Session     string
 }
 
 // ParseKey reads a key of envoy_role_leases or of envoy_role_succession. It refuses every key of
@@ -96,8 +84,6 @@ func parseKey(key string) (KeyInfo, error) {
 		return KeyInfo{Key: key, Kind: KindSuccessionCheckpoint, Bucket: SuccessionBucket}, nil
 	case key == HoldBarrierKey, key == WakeKey, key == RolesFenceKey, strings.HasPrefix(key, HoldBarrierPrefix):
 		return KeyInfo{Key: key, Kind: KindOtherOwner, Bucket: LeaseBucket}, nil
-	case key == RebuiltClosedKey:
-		return KeyInfo{Key: key, Kind: KindRebuiltClosed, Bucket: LeaseBucket}, nil
 	}
 	tokens := strings.Split(key, ".")
 	switch tokens[0] {
@@ -105,8 +91,6 @@ func parseKey(key string) (KeyInfo, error) {
 		return formRebuilt(key, tokens)
 	case "link":
 		return formSuccessionLink(key, tokens)
-	case "suspended":
-		return formSuspended(key, tokens)
 	}
 	form, ok := keyForms[tokens[0]]
 	if !ok {
@@ -162,10 +146,6 @@ func FormatKey(info KeyInfo) (string, error) {
 		key = "ctl." + g + "." + info.Role + "." + info.OperationID
 	case KindAccountsMoved:
 		key = AccountsMovedKey
-	case KindRebuiltClosed:
-		key = RebuiltClosedKey
-	case KindCopyRecord:
-		key = "copy." + g + "." + info.Role + "." + strconv.FormatUint(info.Sequence, 10)
 	case KindMarkerCheckpoint:
 		key = "markers." + g
 		if info.Bucket == SuccessionBucket {
@@ -175,8 +155,6 @@ func FormatKey(info KeyInfo) (string, error) {
 		key = "link." + info.Successor + "." + info.Predecessor
 	case KindSuccessionCheckpoint:
 		key = SuccessionCheckpointKey
-	case KindSuspended:
-		key = "suspended." + info.Session
 	default:
 		return "", malformed(KindUnknownForm, "", "no key form of kind %q", info.Kind)
 	}
@@ -213,7 +191,6 @@ var keyForms = map[string]keyForm{
 	"lease":    {KindLease, formRoleOnly},
 	"adm":      {KindAdmission, formAdmission},
 	"seq":      {KindIndex, formIndex},
-	"copy":     {KindCopyRecord, formCopyRecord},
 	"complete": {KindComplete, formGenerationOnly},
 	"fwd":      {KindForward, formGenerationOnly},
 	"kimp":     {KindImportGroup, formImportGroup},
@@ -225,7 +202,7 @@ var keyForms = map[string]keyForm{
 
 func formRebuilt(key string, tokens []string) (KeyInfo, error) {
 	if len(tokens) != 3 || tokens[1] != "rebuilt" {
-		return KeyInfo{}, malformed(KindRebuilt, key, "the keys of the dropped. family are %s and dropped.rebuilt.<generation>", RebuiltClosedKey)
+		return KeyInfo{}, malformed(KindRebuilt, key, "the one key of the dropped. family is dropped.rebuilt.<generation>")
 	}
 	generation, err := parseGenerationToken(KindRebuilt, key, tokens[2])
 	if err != nil {
@@ -239,25 +216,6 @@ func formSuccessionLink(key string, tokens []string) (KeyInfo, error) {
 		return KeyInfo{}, malformed(KindSuccessionLink, key, "the key is not link.<successor>.<predecessor> of two session ids")
 	}
 	return KeyInfo{Key: key, Kind: KindSuccessionLink, Bucket: SuccessionBucket, Successor: tokens[1], Predecessor: tokens[2]}, nil
-}
-
-func formSuspended(key string, tokens []string) (KeyInfo, error) {
-	if len(tokens) != 2 || !native.ValidNativeSessionID(tokens[1]) {
-		return KeyInfo{}, malformed(KindSuspended, key, "the key is not suspended.<sid> of a session id")
-	}
-	return KeyInfo{Key: key, Kind: KindSuspended, Bucket: SuccessionBucket, Session: tokens[1]}, nil
-}
-
-func formCopyRecord(info *KeyInfo, tail []string) error {
-	if len(tail) < 2 {
-		return malformed(info.Kind, info.Key, "the key names no role and sequence")
-	}
-	sequence, err := parseSequenceToken(info.Kind, info.Key, tail[len(tail)-1])
-	if err != nil {
-		return err
-	}
-	info.Sequence = sequence
-	return takeRole(info, tail[:len(tail)-1])
 }
 
 func formGenerationOnly(info *KeyInfo, tail []string) error {

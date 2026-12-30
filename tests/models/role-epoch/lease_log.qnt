@@ -17,6 +17,9 @@ module lease_log {
   pure val ATTEMPTS = ["x1", "x2", "x3"]
   // The highest mailbox sequence, which keeps the state space finite.
   pure val MAX_SEQ = 10
+  // The counts that the lease has in one generation: in generation g they start at g * COUNTS. Each change
+  // of the holder is a step of its own, so no trace of 40 steps uses them up. The code has 2^24.
+  pure val COUNTS = 100
 
   // The latest input-claim owner O of a project: its attempt, session and sequence.
   type Owner = { attempt: str, session: str, seq: int }
@@ -228,6 +231,10 @@ module lease_log {
     attempt: "", proof: "", helper: 0, copy: NO_OBJECT, refused: false,
   }
 
+  // The pair of the lease as generation g takes it in: a new one, the one that a move commits, and each one
+  // carried over from an earlier generation, also where its holder stays.
+  pure def firstPair(g: int, occupied: bool): Pair = { generation: g, count: g * COUNTS + (if (occupied) 1 else 0) }
+
   pure def max2(a: int, b: int): int = if (a > b) a else b
   pure def minOf(s: Set[int]): int = s.fold(MAX_SEQ + 1, (lowest, e) => if (e < lowest) e else lowest)
 
@@ -248,8 +255,10 @@ module lease_log {
   }
   pure val ABSENT_LEASE: Lease = { ...activeLease("", NO_PAIR), state: "absent", rev: 0 }
   // The vacant lease that a recovery rebuilds at generation g for a role whose streams prove an
-  // earlier lease: count 0, on the listener side, legacy conservative, with zero project states.
-  pure def recoveredLease(g: int): Lease = { ...activeLease("", { generation: g, count: 0 }), side: "listener", conservative: true }
+  // earlier lease: on the listener side, legacy conservative, with zero project states.
+  pure def recoveredLease(g: int): Lease = { ...activeLease("", firstPair(g, false)), side: "listener", conservative: true }
+  // The lease l as generation g takes it over.
+  pure def takenOver(l: Lease, g: int): Lease = { ...l, pair: firstPair(g, l.holder != "") }
 
   pure def covers(d: Descriptor, s: int): bool = d.through > 0 and d.from < s and s <= d.through
   // Committed expiry covers s: the floor, the descriptor or a pending expiry or loss decision.

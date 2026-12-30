@@ -216,8 +216,7 @@ func rdVacant(count uint64, side rolelease.Side) *rolelease.Active {
 
 func rdHeld(count uint64, side rolelease.Side) *rolelease.Active {
 	a := rdVacant(count, side)
-	h := clHolder(recSession, "proc-1", 1, recNow)
-	a.Holder = &h
+	a.Holder = &rolelease.Holder{Session: recSession, ClientInstanceID: "proc-1", LivePushContext: recDigest, ClaimedAt: rolelease.RecordTime(recNow)}
 	return a
 }
 

@@ -2086,10 +2086,10 @@ func rcG15(impl rcImpl) error {
 		if err != nil {
 			return err
 		}
-		claim, err := rolelease.DecideClaim(ctx, w.read(), claimIn(rolelease.ClaimRequest{
-			Session: rcFormer, ClientInstanceID: "proc-b", Projects: []string{recProject, s2Bravo},
+		claim, err := rolelease.DecideClaim(ctx, w.read(), rolelease.ClaimRequest{
+			Session: rcFormer, ClientInstanceID: "proc-b", Context: clContext(2), Projects: []string{recProject, s2Bravo},
 			Mode: rolelease.ClaimHard, Coordinator: true, IfPair: &former,
-		}, 2), w.presence, rolelease.MarkEvidence{}, time.Now(), false)
+		}, w.presence, rolelease.MarkEvidence{}, time.Now(), false)
 		return errors.Join(err,
 			s2Expect(lost.Outcome == rolelease.OutcomeRefused && lost.Reason == string(rolelease.ReasonHolderLapsed), "the send before the recovery answers %+v, want the refusal that the recovery loses", lost),
 			s3Answer(fresh, s3StoredAnswer()),

@@ -213,7 +213,8 @@ func readImportRetained(in ImportPlanInput) (importRetained, error) {
 		if !ok {
 			continue
 		}
-		key, send, err := readRoleCopy(in.Generation, lease.Role, project, copy)
+		r := recovery{in: RecoveryInput{Role: lease.Role, Basis: RecoveryBasis{Generation: in.Generation}}}
+		key, send, err := r.orphanRecord(project, copy)
 		if err != nil {
 			return importRetained{}, err
 		}

@@ -203,8 +203,9 @@ func TestCountRangesAndGenerationBounds(t *testing.T) {
 			Projects: map[string]rolelease.ProjectState{recProject: {StreamID: leaseStream}},
 		}
 		if held {
-			h := clHolder(recSession, "proc-1", 1, recNow)
-			active.Holder = &h
+			active.Holder = &rolelease.Holder{
+				Session: recSession, ClientInstanceID: "proc-1", LivePushContext: clContext(1), ClaimedAt: rolelease.RecordTime(recNow),
+			}
 		}
 		lease := rolelease.Lease{Generation: genTo, Role: recRole, Active: active}
 		key, err := lease.Key()

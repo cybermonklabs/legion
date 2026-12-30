@@ -395,12 +395,9 @@ func (l Listing) live(key string) *Entry {
 // stage's group stays in its own generation, and it can be all that names an attempt which has left the
 // old lanes. The object's from still names the generation below after a loss of the bucket inside the
 // present move, and its key is then gone: without it a recovery counts as one that can have lost records.
-// The leases and the copy records of the role in every generation are there too: the pair of the source's
-// lease, before the move wrote its own generation into it, is what a suspend record is compared with, and
-// a copy record that the move drops with its stream names the nonce under which a sender was told.
 func RecoveryFilters(generation uint64, role string) []string {
 	g := strconv.FormatUint(generation, 10)
-	filters := append(RoleFilters(generation, role), StampKey, "fwd."+g, "complete."+g, "adm.>", "kimp.*."+role+".*", "copy.*."+role+".*", "lease.*."+role)
+	filters := append(RoleFilters(generation, role), StampKey, "fwd."+g, "complete."+g, "adm.>", "kimp.*."+role+".*")
 	if generation > 1 {
 		filters = append(filters, "complete."+strconv.FormatUint(generation-1, 10))
 	}
@@ -1534,7 +1531,7 @@ func (r *recovery) rebuildOrphans() (*RecoveryStep, error) {
 		if r.named(c, open) {
 			continue
 		}
-		key, record, err := readRoleCopy(r.in.Basis.Generation, r.in.Role, project, c)
+		key, record, err := r.orphanRecord(project, c)
 		if err != nil {
 			return nil, &RecoveryRefusal{Sequence: c.Sequence, Err: err}
 		}
@@ -1602,7 +1599,7 @@ func (r *recovery) countingImports() (map[uint64]bool, error) {
 		if !ok || c.Sequence > r.in.Basis.Tail {
 			continue
 		}
-		_, send, err := readRoleCopy(r.in.Basis.Generation, r.in.Role, project, c)
+		_, send, err := r.orphanRecord(project, c)
 		if err != nil {
 			continue
 		}
@@ -1636,6 +1633,57 @@ func (r *recovery) named(c MailboxCopy, current bool) bool {
 		return (!current || held.generation == r.in.Basis.Generation) && held.send.PublicationID == c.PublicationID && at != nil &&
 			at.Sequence == c.Sequence && at.StreamID == storedStreamID(c)
 	})
+}
+
+func (r *recovery) orphanRecord(project string, c MailboxCopy) (string, SendRecord, error) {
+	envelope, wrapper, err := DecodeStoredRoleCopy(c.Body)
+	if err != nil {
+		return "", SendRecord{}, err
+	}
+	switch {
+	case wrapper.Role != r.in.Role || wrapper.Project != project:
+		return "", SendRecord{}, fmt.Errorf("the wrapper names role %q and project %q, and the copy lies on %s", wrapper.Role, wrapper.Project, c.Subject)
+	case wrapper.PublicationID != c.PublicationID:
+		return "", SendRecord{}, fmt.Errorf("the wrapper names publication %q, and the copy carries %q", wrapper.PublicationID, c.PublicationID)
+	case !isStreamID(storedStreamID(c)):
+		return "", SendRecord{}, fmt.Errorf("the copy's stored stream identity %q is not 32 lowercase hex characters", storedStreamID(c))
+	}
+	origin, originProject := headerValue(c.Headers, native.HeaderOriginSubject), headerValue(c.Headers, native.HeaderOriginProject)
+	if (project == contracts.NoProject && originProject != "") || (project != contracts.NoProject && originProject != project) {
+		return "", SendRecord{}, fmt.Errorf("the copy's origin project %q is not the wrapper's %q", originProject, project)
+	}
+	stated := native.StatedSender(envelope)
+	digest, err := native.ComputePublicationDigest(stated, native.MsgIDPublicationID(wrapper.PublicationID), origin)
+	if err != nil {
+		return "", SendRecord{}, err
+	}
+	if !c.isRoleCopy(digest, wrapper.Anchor != nil) {
+		return "", SendRecord{}, fmt.Errorf("the copy's id %q and digest are not those of the wrapper's publication from %q", c.MsgID, origin)
+	}
+	record := SendRecord{
+		State: SendStored, PublicationID: wrapper.PublicationID, StatedSender: stated, SenderKind: wrapper.SenderKind,
+		Route: wrapper.Route, Caller: wrapper.Caller, Role: wrapper.Role, Project: wrapper.Project, Path: PathCanonical,
+		OriginSubject: origin, Copy: &StoredCopy{StreamID: storedStreamID(c), Sequence: c.Sequence, StoredAt: c.StoredAt},
+		CreatedAt: c.StoredAt, ReadUnknown: true, Anchor: wrapper.Anchor, Answer: &wrapper.Answer,
+	}
+	source, err := noticeSourceOf(envelope)
+	if err != nil {
+		return "", SendRecord{}, err
+	}
+	record.Source = &source
+	if wrapper.SenderKind == CallerDaemon {
+		var fields struct {
+			Summary   string `json:"payload_summary"`
+			Payload   string `json:"payload"`
+			DedupeKey string `json:"dedupe_key"`
+		}
+		if err := json.Unmarshal(envelope, &fields); err != nil {
+			return "", SendRecord{}, fmt.Errorf("the daemon's canonical envelope does not decode: %w", err)
+		}
+		record.Notice = &DaemonNotice{Topic: wrapper.DaemonTopic, Summary: fields.Summary, Payload: fields.Payload, DedupeKey: fields.DedupeKey}
+	}
+	key, err := FormatKey(KeyInfo{Kind: KindAdmission, Generation: r.in.Basis.Generation, IDHash: admissionIDHash(AdmissionRecord{Send: &record})})
+	return key, record, err
 }
 
 func markerNonce(c MailboxCopy) (string, error) {

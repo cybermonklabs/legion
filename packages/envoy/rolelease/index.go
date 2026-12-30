@@ -70,9 +70,9 @@ func checkIndexEntry(key string, entry IndexEntry) error {
 }
 
 // CopyRecordToGeneration is a generation copy, into generation to, of one key of the admission,
-// index, import, copy-record, ctl, fwd, dropped.rebuilt and collection-checkpoint kinds, and its value. It
-// decodes the value strictly first. An admission record, an import group, a coverage record and a copy's
-// record keep their bytes, so a SEND record keeps its creation time, wake-pending mark and wake id; an index
+// index, import, ctl, fwd, dropped.rebuilt and collection-checkpoint kinds, and its value. It
+// decodes the value strictly first. An admission record, an import group and a coverage record keep
+// their bytes, so a SEND record keeps its creation time, wake-pending mark and wake id; an index
 // entry names the admission key of the new generation. carried is false for the ctl keys, fwd,
 // dropped.rebuilt and the collection checkpoint, which no generation copy carries: the new
 // generation starts each of them absent, or rebuilds it.
@@ -85,7 +85,7 @@ func CopyRecordToGeneration(key string, value []byte, to uint64) (copied string,
 		return "", nil, false, err
 	}
 	switch info.Kind {
-	case KindAdmission, KindImportGroup, KindImportCoverage, KindMoveDecision, KindCopyRecord:
+	case KindAdmission, KindImportGroup, KindImportCoverage, KindMoveDecision:
 		if _, err := valueDecoders[info.Kind](key, value); err != nil {
 			return "", nil, false, err
 		}

@@ -160,7 +160,7 @@ func (b *Bucket) Unreadable(key string, unreadable bool) {
 	b.unread[key] = unreadable
 }
 
-// LoseNextAnswer lands the next batch or purge and answers it ErrAnswerLost.
+// LoseNextAnswer lands the next batch and answers it ErrAnswerLost.
 func (b *Bucket) LoseNextAnswer() {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -292,26 +292,6 @@ func (b *Bucket) Apply(ctx context.Context, batch rolelease.Batch) (rolelease.Ap
 		return rolelease.Applied{}, rolelease.ErrAnswerLost
 	}
 	return applied, nil
-}
-
-// Purge removes the version of purge's key where its revision is at most purge.Through, and answers alike
-// where it removed none. It stores nothing, so no byte limit refuses it.
-func (b *Bucket) Purge(ctx context.Context, purge rolelease.Purge) error {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if purge.Bucket != b.name || purge.Key == "" {
-		return fmt.Errorf("leasetest: a purge of %q in bucket %q reached bucket %q", purge.Key, purge.Bucket, b.name)
-	}
-	if held, ok := b.keys[purge.Key]; ok && held.revision <= purge.Through {
-		delete(b.keys, purge.Key)
-	}
-	class, kinds := purge.Describe()
-	b.journal.land(Landed{Store: b.name, Kinds: kinds, Class: class, Keys: []string{purge.Key}, Sequence: b.lastSeq})
-	if b.loseNext > 0 {
-		b.loseNext--
-		return rolelease.ErrAnswerLost
-	}
-	return nil
 }
 
 func (b *Bucket) holds(op rolelease.KeyOp) error {
