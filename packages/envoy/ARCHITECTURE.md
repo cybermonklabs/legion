@@ -492,6 +492,10 @@ The three share one module, which pins their dependency versions, and one image;
   The writer of a socket checks the epoch of each queued frame, because a frame can wait behind a slow client, and it answers the frames that it discards with one snapshot of the present body.
   A subscriber whose access cannot be read waits for its own retry, and no other subscriber waits for it.
   A page that still waits for its first answer is told once that its view cannot be read, and gets its snapshot from the first read that works.
+  Settings and delivery answers project hidden references on caller-local values; raw job identities remain unchanged until matching and grouping finish.
+  Title selection uses the projected display fields so a query cannot match a hidden reference.
+  A view that expires is made again from rows that it kept as they were read, so the expiry hides those references once more, and a view whose reader's access has ended meanwhile is read again.
+  Every live view is read under the owner rules that are declared for the socket's route (`liveViewOwnerRules`), so a read that needs another rule fails in the first test of that view.
   A limited member gets no Delivery view and no freshness frame, because both describe the whole deployment.
   A reader who misses a project is told of a Legion daemon's batch of events only where the batch lists its projects and the reader sees each of them, and gets a fixed text for a failed read, whose own text can name any issue.
 

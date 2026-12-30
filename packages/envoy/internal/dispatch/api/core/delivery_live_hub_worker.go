@@ -283,14 +283,13 @@ func (h *DeliveryHub) read(g *hubGeneration, view *deliveryView, spec deliveryLi
 			return read, err
 		}
 	}
-	if spec.reader != nil {
-		ctx = h.Server.RequestContext(socketReaderContext(ctx, *spec.reader))
-	} else {
-		ctx = AsServer(ctx)
-	}
+	ctx = h.viewContext(ctx, spec)
 	now := h.Clock.Now()
 	started = time.Now()
 	body, err := classes.read(h, ctx, spec, now, &read)
+	if err == nil {
+		body, err = h.Server.projectLiveAnswer(ctx, body)
+	}
 	read.times.read += time.Since(started) - read.times.compute
 	if err != nil {
 		return read, err
@@ -392,8 +391,12 @@ func (h *DeliveryHub) readDeliveryView(ctx context.Context, spec deliveryLiveSpe
 	if read.ancestors, err = delivery.IssueAncestors(ctx, pool, slices.Sorted(maps.Keys(read.issues)), ParentDepthCap); err != nil {
 		return nil, err
 	}
+	selected, err := h.Server.ProjectDeliverySelection(ctx, read.pop)
+	if err != nil {
+		return nil, err
+	}
 	computing := time.Now()
-	body := deliveryLiveCompute(spec.kind, read.settings, read.pop, from, to, now)
+	body := deliveryLiveCompute(spec.kind, read.settings, selected, from, to, now)
 	if spec.preset > 0 {
 		read.expiry = nextExpiry(read.pop, spec.days(), now)
 	}
@@ -412,10 +415,11 @@ func (h *DeliveryHub) expire(g *hubGeneration, view *deliveryView) {
 	h.mu.Unlock()
 	h.note(deliveryHubNote{what: "recompute begin", view: spec.key, cause: deliveryCauseExpiry})
 
-	now := h.Clock.Now()
+	now, ctx := h.Clock.Now(), h.viewContext(g.readContext(), spec)
 	var times deliveryRecomputeTimes
 	computing := time.Now()
 	var body any
+	var err error
 	var from, at, expiry time.Time
 	var prs, runs int
 	if spec.kind == deliveryLivePipeline {
@@ -428,14 +432,23 @@ func (h *DeliveryHub) expire(g *hubGeneration, view *deliveryView) {
 	} else {
 		from = now.Add(-spec.days())
 		narrowed := pop.narrowedTo(settings, from)
-		body = deliveryLiveCompute(spec.kind, settings, narrowed, from, now, now)
+		var selected deliveryPopulation
+		if selected, err = h.Server.ProjectDeliverySelection(ctx, narrowed); err == nil {
+			body = deliveryLiveCompute(spec.kind, settings, selected, from, now, now)
+		}
 		expiry = nextExpiry(narrowed, spec.days(), now)
 		prs, runs = len(narrowed.prs), len(narrowed.applyRuns)+len(narrowed.windowRuns)
 	}
+	if err == nil {
+		body, err = h.Server.projectLiveAnswer(ctx, body)
+	}
 	times.compute = time.Since(computing)
 	encoding := time.Now()
-	encoded, revision, err := encodeDeliveryBody(spec.kind, body)
-	times.encode, times.revision = time.Since(encoding)-revision, revision
+	var encoded deliveryLiveEncoded
+	if err == nil {
+		encoded, times.revision, err = encodeDeliveryBody(spec.kind, body)
+	}
+	times.encode = time.Since(encoding) - times.revision
 
 	h.mu.Lock()
 	view.computing = false
@@ -443,8 +456,13 @@ func (h *DeliveryHub) expire(g *hubGeneration, view *deliveryView) {
 	switch {
 	case g.views[spec.key] != view:
 	case err != nil:
-		slog.Error("dispatch: delivery live expiry could not encode its body", "view", spec.kind, "error", err)
-		view.expiry = time.Time{}
+		if g.ctx.Err() == nil {
+			slog.Warn("dispatch: delivery live expiry failed; reading the view again", "view", spec.kind, "error", err)
+		}
+		h.markDirtyLocked(g, view, now, deliveryMarkRetry)
+		view.notBefore = now.Add(deliveryLiveRetry)
+	case view.staleEpoch():
+		h.markDirtyLocked(g, view, now, deliveryMarkRetry)
 	default:
 		view.body, view.from, view.at, view.expiry = &encoded, from, at, expiry
 		sending := time.Now()
