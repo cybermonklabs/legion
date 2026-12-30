@@ -471,6 +471,30 @@ fn what_a_unit_does_to_a_link_itself_is_no_gap() {
     }
 }
 
+/// The unit lists a directory by that link and then changes the link itself. A name that somebody else put there in between is a gap:
+/// the listing is known by the directory's own name, so no change of the link ends it.
+#[test]
+fn a_name_that_came_to_a_directory_before_the_unit_changed_its_link_to_it_is_a_gap() {
+    for (number, own) in ITS_OWN.iter().enumerate() {
+        for comes in [false, true] {
+            let (scratch, settings) = with_a_link_of_its_own(&format!("listed-by-its-link-{number}-{comes}"), own);
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            let mut worker = start(&settings, &scratch.at);
+            assert_eq!(worker.ask("begin one"), "ok");
+            assert_eq!(worker.ask("list l"), "ok");
+            if comes {
+                scratch.write("d1/new", "");
+            }
+            assert_eq!(worker.ask("runs /bin/sh own.sh"), "ok");
+            assert_eq!(worker.ask("end one"), "ok");
+            let gaps = worker.watched.seen("one", &[], &[]).gaps;
+            let is_told = gaps == ["moved: d1: its list of names changed while the work ran"];
+            assert_eq!((is_told, gaps.is_empty()), (comes, !comes), "{own}: {gaps:?}");
+            worker.end();
+        }
+    }
+}
+
 /// The same, and before that somebody else turned the link and turned it back. The unit can have seen the other place, and nobody looks
 /// at that link again at the end, since the unit has made it another one itself.
 #[test]
