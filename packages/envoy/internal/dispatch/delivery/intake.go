@@ -670,7 +670,7 @@ func (in *Intake) notStoredHandBack(msg *natsgo.Msg, err error, spent, handBack 
 // githubAuthorityHandBack hands back a GitHub authority event whose transaction failed while the
 // envelope's age, the time since the stream stored it, is below envelopeParkAge (pastParkAge). The
 // first failed delivery at or past that age parks the envelope in delivery_owed_envelopes, where
-// the reconcile applies it through the same transaction (replayOwedDelivery), so a revocation still
+// the reconcile applies it through the same transaction (replayOwedAuthority), so a revocation still
 // takes effect once Postgres takes it, and has the envelope acknowledged, so the durable's ack
 // floor does not wait on it. An envelope it could not park is handed back again: acknowledging it
 // would lose the authority change it carries. An envelope whose row a delivery before wrote (its
@@ -701,6 +701,18 @@ func (in *Intake) notStoredHandBack(msg *natsgo.Msg, err error, spent, handBack 
 // The parked counter counts new rows in delivery_owed_envelopes.
 func (in *Intake) githubAuthorityHandBack(ctx context.Context, msg *natsgo.Msg, envelope *contracts.Envelope, cause error) bool {
 	delivered, _ := headWriteDeliveriesSpent(in.tuning.log, msg, in.tuning.headWriteMaxDeliveries)
+	var cutoff *gitHubRevocationCutoffError
+	if errors.As(cause, &cutoff) {
+		settled, err := in.keepPendingGitHubRevocation(ctx, envelope, cutoff.userID)
+		if err != nil {
+			in.tuning.log.Error("dispatch delivery: could not retain the revocation while its cutoff is unreadable",
+				"subject", msg.Subject, "delivery_guid", envelope.SourceEventID, "error", err)
+			return true
+		}
+		if settled {
+			return false
+		}
+	}
 	age, parkable, err := in.pastParkAge(ctx, envelope)
 	if err != nil {
 		in.tuning.log.Error("dispatch delivery: neither the stream nor the envelope says when a GitHub authority envelope was received, so it cannot be parked; handing the envelope back",
@@ -718,12 +730,15 @@ func (in *Intake) githubAuthorityHandBack(ctx context.Context, msg *natsgo.Msg, 
 		return true
 	}
 	fields, _ := readOwedPayload(envelope.Payload)
-	saved, err := in.parkGitHubAuthority(ctx, envelope, msg.Subject, cause)
+	saved, settled, err := in.parkGitHubAuthority(ctx, envelope, msg.Subject, cause)
 	if err != nil {
 		in.tuning.log.Error("dispatch delivery: a GitHub authority delivery could not be parked past the cap; handing the envelope back, still holding an in-flight slot",
 			"subject", msg.Subject, "kind", fields.Kind, "delivery_guid", envelope.SourceEventID, "deliveries", delivered, "age", age,
 			"redeliver_after", in.tuning.headWriteRedeliverAfter, "error", cause, "park_error", err)
 		return true
+	}
+	if settled {
+		return false
 	}
 	if !saved {
 		in.tuning.log.Info("dispatch delivery: a GitHub authority delivery was parked before; acknowledging it again",
