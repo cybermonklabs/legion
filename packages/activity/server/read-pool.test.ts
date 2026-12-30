@@ -35,6 +35,7 @@ const headers = { "Tailscale-User-Login": "operator@example.com" };
 const {
   TRANSCRIPT_STORE_URL: _deploymentStore,
   TRANSCRIPT_STORE_TOKEN_FILE: _deploymentToken,
+  TRANSCRIPT_STORE_IDENTITY_URL: _deploymentIdentity,
   ...inherited
 } = process.env;
 
