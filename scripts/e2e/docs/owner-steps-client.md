@@ -5,7 +5,8 @@ There is no matching test function in this checkout.
 
 The historical compatibility cases describe six issues in a local daemon connected to a Dispatch server built from the test checkout.
 The fixture uses the plugin's daemon client (`createLegionDaemonClient`), mints grants with `mintClaimGrant`, and completes phases with `executePhaseOp`.
-The former `stop_task` call could put an issue in `task-stopped`. The historical scenario expected the stopped task's report to be refused as a handoff in `held`.
+The former `stop_task` call could put an issue in `task-stopped`.
+The historical scenario expected the stopped task's report to be refused as a handoff in `held`.
 The current daemon answers requests to the former task-stop route with `410 ROUTE_REMOVED`.
 
 The client fixture `scripts/e2e/owner-steps-client.ts` runs under Bun.
@@ -30,7 +31,8 @@ The phase runtime's branch-head lookup is the real `findPushedBranchHead`.
 The `dispatch_owner_source` release repository in `MODULE.bazel` pins the first commit on main's first-parent history that contains the runtime pod floor (`api.DaemonAPIFloor()`; see [Contract discipline](../../../docs/kubernetes/contract-discipline.md)).
 The fixture speaks contract 371: the first main build containing `20261218082828_one-call-completion` contains all seven entries in its squash, though the floor entry itself is numbered 365.
 The pin supplies the client's own source, contract schemas and frozen Bun install.
-The historical `olderClient` fixture checks the floor entry and the pinned client's contract separately. An ordinary increase to the daemon's current contract needs no pin update.
+The historical `olderClient` fixture checks the floor entry and the pinned client's contract separately.
+An ordinary increase to the daemon's current contract needs no pin update.
 
 If the floor changes, select the first main commit that contains the new entry, and update the pin and the expectations in `olderClient`.
 If the existing `packages/daemon/internal/daemon/owner_order.txt` prefix does not reach that commit, refresh it with `bash scripts/daemon-contract-order.sh <pinned-commit>` from a checkout with main's history.
@@ -53,8 +55,10 @@ The driver stamps the saved first-parent prefix, then appends entries not in the
 
 The historical rig used two substitutes in addition to those in `internal/daemon/step_records_rig_test.go`.
 
-- The rig registered the pane before restarting the test daemon and recorded the pinned client's contract on its claim. That daemon refused stale registrations and let already registered panes finish their turns before relaunching them.
+- The rig registered the pane before restarting the test daemon and recorded the pinned client's contract on its claim.
+  That daemon refused stale registrations and let already registered panes finish their turns before relaunching them.
 
-- The rig ran each host's tool and reminder in Bun, one call at a time. It read the settlement from the tester's role topic and gave the reminder the delivery key.
+- The rig ran each host's tool and reminder in Bun, one call at a time.
+  It read the settlement from the tester's role topic and gave the reminder the delivery key.
 
 The wrapper passes `OWNER_STEPS_CLIENT_EVIDENCE_DIR` to the runner as the directory for its transcript, logs and driver output.
