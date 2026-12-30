@@ -331,6 +331,7 @@ go_library(
         "copy_multiply.go",
         "copy_parallel.go",
         "copy_private_ids.go",
+        "copy_private_paths.go",
         "copy_private_text.go",
         "copy_probe.go",
         "copy_references.go",
@@ -629,6 +630,7 @@ go_library(
         "copy-ledger-f86034166.json",
         "copy_checkpoint.go",
         "copy_private_ids.go",
+        "copy_private_paths.go",
         "copy_private_text.go",
         "copy_references.go",
         "copy_rename.go",
@@ -669,6 +671,7 @@ go_library(
         "//packages/envoy/internal/dispatch/files",
         "//packages/envoy/internal/dispatch/graphstore",
         "//packages/envoy/internal/dispatch/legion",
+        "//packages/envoy/internal/dispatch/mergewindow",
         "//packages/envoy/internal/dispatch/mergewindow/cancel",
         "//packages/envoy/internal/dispatch/mergewindow/conflicts",
         "//packages/envoy/internal/dispatch/model",
@@ -1480,6 +1483,32 @@ go_test(
         "//packages/envoy/internal/dispatch/versions",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/loadtest/githubfake",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
+
+# gazelle:exclude copy_private_paths_test.go
+# keep
+go_test(
+    name = "loadtest_copy_private_paths_test",
+    size = "small",
+    srcs = [
+        "copy_newer_schema_test.go",
+        "copy_private_paths_test.go",
+        "testmain_test.go",
+    ],
+    data = glob([
+        "testdata/newer-schema/*",
+        "testdata/person-answers/*",
+    ]),
+    embed = [":loadtest_lib"],
+    services = ["postgres"],
+    shard_count = 4,
+    deps = [
+        "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/dispatch/mergewindow",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/storetest",
         "@com_github_jackc_pgx_v5//:pgx",
     ],
 )
