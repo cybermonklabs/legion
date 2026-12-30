@@ -8,6 +8,7 @@
       "packages/dispatch/web/src/**/*.{cjs,cts,css,js,jsx,mjs,mts,ts,tsx}",
       "packages/proof-editor/src/**/*.{cjs,cts,css,js,jsx,mjs,mts,ts,tsx}",
       "!**/{__tests__,__fixtures__,fixtures,tests}/**",
+      "!**/*-{fixture,fixtures}.{cjs,cts,js,jsx,mjs,mts,ts,tsx}",
       "!**/*.{test,spec,e2e}.{cjs,cts,js,jsx,mjs,mts,ts,tsx}"
     ]
   },

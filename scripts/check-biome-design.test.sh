@@ -196,4 +196,48 @@ run_design "$root"
 check_run "exits with the stand-in's status" "$(is "$status" 4)"
 check_run "does not say it passes" "$(is "$(contains "$out" 'design lint passes')" false)"
 
+echo "case: the repository's own rules read a class list wherever it stands, and no other text"
+root=$(fixture own-rules)
+cp "$script_dir/../biome.design.jsonc" "$root/biome.design.jsonc"
+cp -RL "$script_dir/biome-design" "$root/scripts/biome-design"
+printf 'node_modules/\n' > "$root/.gitignore"
+planted=packages/dispatch/web/src/planted.tsx
+cat > "$root/$planted" <<'TSX'
+const cva = (base: string, variants: object) => [base, variants];
+export const inClassName = <p className="px-5" />; // break
+export const inPartsClassName = <Field labelClassName="px-5" />; // break
+export const spacing = "flex px-5"; // break
+export const corner = "rounded border"; // break
+export const layer = "sticky z-20"; // break
+export const type = "text-[13px] font-semibold"; // break
+export const colour = "bg-white"; // break
+export const inTemplate = (on: boolean) => `flex ${on ? "border" : ""} gap-1.5`; // break
+export function returned(on: boolean): string {
+  if (on) return "mt-2.5"; // break
+  return "hover:rounded-xl focus-visible:ring-2"; // break
+}
+export const variants = cva(
+  "inline-flex leading-none", // break
+  { size: { small: "p-1.5", large: "p-2" } } // break
+);
+export const onTheScale = "flex rounded-md px-4 text-sm leading-prose z-(--layer-popup) bg-surface";
+export const prose = "The px-5 class makes a rounded corner";
+export const lowProse = "a rounded corner with px-5";
+export const word = "uppercase";
+export const path = "M0 4 m-5 3 z";
+export const inTitle = <p title="rounded border" />;
+TSX
+printf 'export const field = <input className="px-5" />;\n' \
+  | tee "$root/packages/dispatch/web/src/field-fixture.tsx" "$root/packages/dispatch/web/src/field-fixtures.tsx" \
+    > "$root/packages/dispatch/web/src/field.test.tsx"
+run_design "$root"
+want=$(grep -n '// break$' "$root/$planted" | cut -d: -f1)
+got=$(sed -n "s|^check-biome-design: design lint fails on $planted:\([0-9]*\), a line this change adds or changes\$|\1|p" <<<"$out")
+check_run "fails" "$(is "$status" 1)"
+check_run "names each planted break and no other line" "$(is "$got" "$want")"
+check_run "reads no test and no fixture" "$(contains "$out" '^check-biome-design: design lint base=[^ ]*, files=1$')"
+for rule in spacing corner layer type colour; do
+  check_run "says how to repair a break of design/$rule" "$(contains "$out" "design/$rule: Use ")"
+done
+
 summary "check-biome-design.sh"

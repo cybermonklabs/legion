@@ -26,6 +26,12 @@ predicate report_class($text) {
   }
 }
 
+pattern class_list() {
+  r"^[\"'`]?\s*(?:(?:!?(?:absolute|antialiased|block|border|capitalize|collapse|container|contents|filter|fixed|flex|grid|group|grow|hidden|inline|invisible|isolate|italic|lowercase|outline|overline|peer|relative|resize|ring|rounded|shadow|shrink|static|sticky|table|transition|truncate|underline|uppercase|visible)!?|[^\sA-Z.,;][^\s]*[-:\[/][^\s]*)(?:\s+|[\"'`]?$))+[\"'`]?$"
+}
+
+pattern one_word() { r"^[\"'`]?\s*[a-z]+\s*[\"'`]?$" }
+
 pattern literal_spacing() {
   r"(?i)^[\"']?\s*(?:(?:auto|[+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:px|r?em|ch|%|d?v[wh])?)(?:\s+|[\"']?$)){1,4}[\"']?$"
 }
@@ -109,19 +115,22 @@ predicate report_value($name, $value) {
 }
 
 or {
-  JsxAttribute(name=r"^className$", initializer=JsxAttributeInitializerClause(value=JsxString() as $text)) where {
+  JsxAttribute(name=r"^(?:class|[a-zA-Z]*[cC]lassName)$", initializer=JsxAttributeInitializerClause(value=JsxString() as $text)) where {
     report_class($text)
   },
   or {
     JsStringLiteralExpression(),
     JsTemplateChunkElement()
   } as $text where {
-    $text <: within or {
-      JsxAttribute(name=r"^className$"),
-      JsPropertyObjectMember(name=r"^[\"']?className[\"']?$"),
-      `$node.className = $classes`,
-      `$node.classList.add($classes)`,
-      JsCallExpression(callee=r"^(?:cn|clsx|cx|classNames|twMerge|twJoin)$")
+    $text <: or {
+      within or {
+        JsxAttribute(name=r"^className$"),
+        JsPropertyObjectMember(name=r"^[\"']?className[\"']?$"),
+        `$node.className = $classes`,
+        `$node.classList.add($classes)`,
+        JsCallExpression(callee=r"^(?:cn|clsx|cx|classNames|twMerge|twJoin)$")
+      },
+      and { class_list(), not one_word() }
     },
     report_class($text)
   },

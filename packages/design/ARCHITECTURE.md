@@ -36,7 +36,7 @@ This package has no `AGENTS.md`.
 ## Invariants
 
 - The Biome design plugins in `scripts/biome-design/` refuse a native `<button>`, `<dialog>`, `<input>`, `<select>` or `<textarea>` outside the exceptions they name and point to this package's controls.
-  They also refuse spacing, corners, layers, type sizes or colours outside the design's scale and roles.
+  They also refuse spacing, corners, layers, type sizes or colours outside the design's scale and roles, in `className` and in every other string that reads as a list of classes, such as a constant or what a function returns.
   CI runs them only over the files a change adds or edits in Dispatch's web sources and the proof editor's sources, with test files and fixtures left out, so a file that no change has touched since can still break them.
 
 - A colour names a theme role so that each scheme can set its own values for those roles.
