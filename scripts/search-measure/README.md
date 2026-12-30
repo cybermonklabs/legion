@@ -601,6 +601,7 @@ It needs a seed binary that has `--plan`, which the tool commit has.
 The tool commit's migrations run first and drop the tables of the retired fills, so a `seed_commit` there must be `legion-envoy-v54.0.0` or later: the seed of `legion-envoy-v51.8.5` still writes to one of them.
 Add `"round_trip": {}` to dump each of the seed's tables that `packages/envoy/scripts/corpus-copy-tables.txt` lists, and restore them before serving the builds.
 The restore uses migration files from the run's `main` commit, so use `"seed_commit": "main"` to dump that schema.
+A round trip's `seed_commit` must be `legion-envoy-v42.0.0` or later: an older seed creates no `artifact_version_forms`, so the `pg_dump` of that table fails.
 The following options apply only inside a seeded source's `round_trip` object:
 
 - `"prepare_vectors": true` serves the first build on the seed until coverage is current, then stops it before dumping.
@@ -690,7 +691,9 @@ python3 scripts/search-measure/copy_run.py keyword-agreement \
 
 The command compares the two top-10 item sets for each query, without regard to rank.
 It excludes hits for rows the restore deleted or items Dispatch says were created or changed after the cutoff.
-The cutoff is the earlier of the export night at 02:00 UTC and the production run's start.
+The cutoff is the earlier of 00:00 UTC on the export night's date and the production run's start.
+An export starts at 00:00 or 02:00 UTC, and the run record does not hold which, so 00:00 stands for every night.
+For a night whose export started at 02:00, the command also excludes hits for items last changed between 00:00 and 02:00, so the agreement covers fewer hits than that copy could support.
 It reports removed hits, queries without two successful answers, and items for which it could not read a time.
 For a projected v3 comparison receipt, keep the worker log under `TMPDIR` until this check runs.
 Pass `--copy-log "$TMPDIR/<raw-log-name>"` using the filename printed by that copy run.

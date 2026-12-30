@@ -32,7 +32,7 @@ import time
 import zlib
 from collections import deque
 from contextlib import closing, contextmanager, nullcontext
-from datetime import date, datetime, time as clock_time, timezone
+from datetime import date, datetime, timezone
 from http.client import HTTPConnection, HTTPException, HTTPSConnection
 from pathlib import Path
 from urllib.parse import quote, urlencode, urlsplit
@@ -256,7 +256,7 @@ def public_bucket_item(row, prefix):
     expected_prefix = directory + stamp.date().isoformat() + "/"
     file = name.removeprefix(expected_prefix)
     scheduled = (name.startswith(expected_prefix) and file.removesuffix(".sql.gz") in TABLES
-                 and file.endswith(".sql.gz") and stamp.time() >= clock_time(2))
+                 and file.endswith(".sql.gz"))
     digest = token(hashlib.sha256(name.encode()).hexdigest(), "object name digest", "sha256")
     return fields(name=message("sha256:{}", digest), generation=int(generation), timeCreated=created,
                   scheduled=scheduled)
