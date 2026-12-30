@@ -57,6 +57,7 @@ build:remote --remote_download_regex=.*testlogs/.*/test[.](log|xml)$
 build:remote --experimental_remote_merkle_tree_cache
 build:remote --remote_timeout=120s
 build:remote --remote_retries=3
+build:remote --noremote_accept_cached
 build:remote --build_event_publish_all_actions
 build:remote --jobs=256
 
