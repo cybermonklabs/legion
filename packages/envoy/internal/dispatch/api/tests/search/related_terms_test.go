@@ -1130,6 +1130,80 @@ func TestAStatusLineOfAProjectWhoseKeyMakesNoWordCountsAsNoneForAReaderWhoDoesNo
 	}
 }
 
+// TestTheHiddenTextOfAStatusLineChangesNoCountOfAReaderWhoDoesNotSeeIt: two databases differ only in
+// the status name on the one hidden line of a status comment in HOME. In the first it holds "issue",
+// in the second it does not. The reader who does not see the line's project reads that line in both
+// as a stand-in that names "an issue", so that reader's word counts and the picks of the related
+// check and of the near-copy check are the same in both databases: where the line names an issue of
+// PRIV, whose key makes a word; where it names an issue of THE, whose key makes none; and where it
+// names an issue of PRIV and HOME is listed, so its counts are read live. The control is the reader
+// of every project, who counts "issue" in the first database alone.
+func TestTheHiddenTextOfAStatusLineChangesNoCountOfAReaderWhoDoesNotSeeIt(t *testing.T) {
+	t.Parallel()
+	const text, title = "The lantern issue rota", "Lantern issue"
+	const issue = "issu"
+	lexemes := []string{"lantern", issue, "rota"}
+	for _, path := range []struct {
+		name, project string
+		listed        bool
+	}{
+		{"a hidden key that makes a word", apitest.PrivateTestProject, false},
+		{"a hidden key that makes no word", termsOwnerStopWordKey, false},
+		{"a listed project counted live", apitest.PrivateTestProject, true},
+	} {
+		t.Run(path.name, func(t *testing.T) {
+			t.Parallel()
+			seen := map[string][2]string{}
+			counted := map[string][2]map[string]int{}
+			for index, status := range []string{"issue-review", "review"} {
+				rig := termsOwnerRig(t)
+				home := apitest.BrokerTestProject
+				for _, issueTitle := range []string{"Lantern wick rota", "Beacon keeper logbook"} {
+					rig.Issue(t, home, issueTitle, nil)
+				}
+				parent := rig.Issue(t, home, "Harbour parent", nil)
+				if path.project == termsOwnerStopWordKey {
+					termsOwnerCreateProject(t, rig, path.project)
+				}
+				hidden := rig.Issue(t, path.project, "Ledger kept apart", nil)
+				testserver.StoreLegacyStatusComment(t, rig, parent, "Dispatch moved the children below.\n\n"+
+					"- "+hidden+" moved from `"+status+"` to `done`")
+				if path.project == termsOwnerStopWordKey {
+					termsOwnerMakePrivate(t, rig, path.project)
+				} else {
+					rig.MakePrivate(t)
+				}
+				termsOwnerSettle(t, rig, path.listed)
+				for _, login := range []string{termsOwnerOutsider, termsOwnerAuthor} {
+					viewer := termsOwnerViewer(t, rig, login)
+					both := counted[login]
+					_, both[index] = termsOwnerCounts(t, rig, viewer, model.Actor{}, lexemes)
+					counted[login] = both
+					picks := seen[login]
+					picks[index] = termsOwnerFormat(termsOwnerPick(t, rig, viewer, model.Actor{}, text, title, core.DropUnheldTermsForTest)) + "\n" +
+						termsOwnerFormat(termsOwnerPick(t, rig, viewer, model.Actor{}, text, title, core.PriceUnheldTermsForTest))
+					seen[login] = picks
+				}
+			}
+			if got := counted[termsOwnerAuthor]; got[0][issue] != got[1][issue]+1 {
+				t.Fatalf("the reader of every project counts %q %d times beside the status name that holds it and %d times beside the one that does not, want one more: the two databases do not differ in the hidden line",
+					issue, got[0][issue], got[1][issue])
+			}
+			got := counted[termsOwnerOutsider]
+			for _, lexeme := range lexemes {
+				if got[0][lexeme] != got[1][lexeme] {
+					t.Errorf("the reader who does not see %s counts %q %d times beside the status name that holds %q and %d times beside the one that does not: the hidden text changes the count",
+						path.project, lexeme, got[0][lexeme], issue, got[1][lexeme])
+				}
+			}
+			if got := seen[termsOwnerOutsider]; got[0] != got[1] {
+				t.Errorf("the reader who does not see %s picks\n%s\nbeside the status name that holds %q and\n%s\nbeside the one that does not",
+					path.project, got[0], issue, got[1])
+			}
+		})
+	}
+}
+
 const termsOwnerStopWordKey = "THE"
 
 func termsOwnerCreateProject(t *testing.T, rig *testserver.PrivateProjectRig, key string) {
@@ -1361,11 +1435,13 @@ func TestEveryRouteThatPicksRelatedTermsDeclaresTheirRule(t *testing.T) {
 // TestTheTermsStepCostsAsManyHiddenStatusLinesAsItSubtracts measures the terms step's kept-count read
 // in HOME, a project of 5,000 visible comments, beside 0 and 1,000 status comments that each name an
 // issue of PRIV on a line of their own. PRIV and THE are private, and THE's key makes no word, so the
-// other reader's read takes each part of its subtraction. It reads as dispatch_app, as the routes do,
-// for the other reader, for the reader of every project and for the server's own viewer, and as the
-// owner with the server's statement alone, which holds no subtraction and switches no role. For each
-// read it logs the fastest of five, the planning and execution times of its statement from explain
-// (analyze, summary) and the plan, and it holds every read of search_items that runs to an index.
+// other reader's read takes each part of its subtraction. It reads the words of a text twice: once
+// with a word that each hidden status line holds, and once with none of their words. It reads as
+// dispatch_app, as the routes do, for the other reader, for the reader of every project and for the
+// server's own viewer, and as the owner with the server's statement alone, which holds no subtraction
+// and switches no role. For each read it logs the fastest of five, the planning and execution times
+// of its statement from explain (analyze, summary) and the plan, and it holds every read of
+// search_items that runs to an index.
 func TestTheTermsStepCostsAsManyHiddenStatusLinesAsItSubtracts(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -1380,7 +1456,10 @@ func TestTheTermsStepCostsAsManyHiddenStatusLinesAsItSubtracts(t *testing.T) {
 	termsOwnerCreateProject(t, rig, termsOwnerStopWordKey)
 	termsOwnerMakePrivate(t, rig, termsOwnerStopWordKey)
 	termsOwnerSeedComments(t, rig, parent, "A visible harbour note number ", 5000)
-	lexemes := []string{"lantern", "beacon", "keeper", "rota", "logbook", "vexmarrow"}
+	texts := map[string][]string{
+		"a word the hidden lines hold":  {"lantern", "beacon", "keeper", "rota", "logbook", "vexmarrow"},
+		"no word the hidden lines hold": {"lantern", "beacon", "keeper", "rota", "logbook"},
+	}
 	requests := storetest.Request(t, rig.Database)
 	routeCtx := store.WithOwnerRules(ctx, "POST /api/v1/issues", append(slices.Clone(termsOwnerEveryRouteRules), store.OwnerWeighsRelatedTerms))
 	readers := map[string]func() model.Viewer{
@@ -1398,23 +1477,25 @@ func TestTheTermsStepCostsAsManyHiddenStatusLinesAsItSubtracts(t *testing.T) {
 		apitest.SeedExec(t, rig.Database, "analyze the seeded tables", `analyze comments, graph_nodes, search_items, search_word_counts`)
 		reads := map[string]func() error{}
 		statements := map[string][]any{}
-		for name, viewerOf := range readers {
-			viewer := viewerOf()
-			reads[name] = func() error { return termsOwnerCountsOnRequests(routeCtx, requests, viewer, lexemes) }
-			statements[name] = termsOwnerKeptStatement(t, rig, viewer, lexemes)
+		for text, lexemes := range texts {
+			for name, viewerOf := range readers {
+				viewer := viewerOf()
+				reads[text+", "+name] = func() error { return termsOwnerCountsOnRequests(routeCtx, requests, viewer, lexemes) }
+				statements[text+", "+name] = termsOwnerKeptStatement(t, rig, viewer, lexemes)
+			}
+			base := text + ", the server's statement alone as the owner"
+			reads[base] = func() error {
+				return pgx.BeginFunc(ctx, rig.Database.Pool, func(tx pgx.Tx) error {
+					rows, err := tx.Query(ctx, core.RelatedTermSetSQLForTest, lexemes, home, "", nil)
+					if err != nil {
+						return err
+					}
+					rows.Close()
+					return rows.Err()
+				})
+			}
+			statements[base] = []any{core.RelatedTermSetSQLForTest, lexemes, home, "", nil}
 		}
-		const base = "the server's statement alone as the owner"
-		reads[base] = func() error {
-			return pgx.BeginFunc(ctx, rig.Database.Pool, func(tx pgx.Tx) error {
-				rows, err := tx.Query(ctx, core.RelatedTermSetSQLForTest, lexemes, home, "", nil)
-				if err != nil {
-					return err
-				}
-				rows.Close()
-				return rows.Err()
-			})
-		}
-		statements[base] = []any{core.RelatedTermSetSQLForTest, lexemes, home, "", nil}
 		for _, name := range slices.Sorted(maps.Keys(reads)) {
 			var fastest time.Duration
 			for range 5 {
