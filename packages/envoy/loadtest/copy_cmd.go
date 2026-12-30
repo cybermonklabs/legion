@@ -849,8 +849,9 @@ func newCopyFlagSet(cfg *copyCLIConfig) *flag.FlagSet {
                    restart.
   -check-visibility private|public
                    Refuse, without writing, a copy unfit for a window: private, one whose probe
-                   projects are not both private; public, one that holds any private project, which it
-                   names, or any limited member (people.member_kind restricted), whom it counts.
+                   projects are not both private; public, one that holds any private project or any whose
+                   switch to private stands, each of which it names, or any limited member
+                   (people.member_kind restricted), whom it counts.
   -rank            Rank the largest issues through Dispatch and update copy.json. The copy's
                    ranking (-rank-side copy) ends the copy's build: it records the time the copy
                    is ready in copy.json's ready_at, once, and prints it with the other two times;
@@ -914,7 +915,7 @@ copy.json records the copy's identity, source, multiple and its rule, size and p
 	fs.BoolVar(&cfg.probeProjects, "probe-projects", false, "write the PROBEA and PROBEB probe projects through -server and update copy.json")
 	fs.StringVar(&cfg.probeNonce, "probe-nonce", "", "optional fixed nonce for probeb<nonce> and probepop<nonce>")
 	fs.StringVar(&cfg.probeVisibility, "probe-visibility", "", "make PROBEA and PROBEB private or public and print what each is")
-	fs.StringVar(&cfg.checkVisibility, "check-visibility", "", "refuse, without writing, a copy unfit for a window: private needs PROBEA and PROBEB private, as the access probe does; public needs no private project and no limited member")
+	fs.StringVar(&cfg.checkVisibility, "check-visibility", "", "refuse, without writing, a copy unfit for a window: private needs PROBEA and PROBEB private, as the access probe does; public needs no private project, no standing switch to private and no limited member")
 	fs.BoolVar(&cfg.rank, "rank", false, "rank the largest issues through -server and update copy.json")
 	fs.StringVar(&cfg.rankSide, "rank-side", "auto", "ranking side for -rank: auto, clone, or copy")
 	fs.BoolVar(&cfg.deferReady, "defer-ready", false, "with -rank: leave copy.json's ready_at unwritten, for a copy whose build goes on past its ranking; -mark-ready writes it at the build's end")

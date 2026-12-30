@@ -341,7 +341,7 @@ Read the file in production, where every project's row is visible to the login:
 psql "$PRODUCTION_READ_DSN" -XAtq -v ON_ERROR_STOP=1 -f packages/envoy/loadtest/public-projects.sql >public-projects.json
 ```
 
-It holds the time of the reading and the keys of the public projects, never a private one's, and is good for 24 hours; an older, future, empty or unreadable file is refused.
+It holds the time of the reading and the keys of the public projects, never that of a private one or of one whose switch to private stands, and is good for 24 hours; an older, future, empty or unreadable file is refused.
 A project that production made since the recovery point stops nothing, and a made-up seed needs no file.
 The refusal gives the number of closed projects, no key, and the command that deletes the copy: delete it and take a newer recovery point, whose dump marks them private. Nothing deletes a copy by itself.
 A project made by hand on the copy, as for `--create-project`, counts as closed unless its key is public in production.
@@ -361,7 +361,7 @@ A copy that stopped after its own rename ends such a move itself.
 After migrations, before its census or any scrub or multiply step, every copy checks the live table and column catalog against its rules.
 The same check runs again on resume; an unclassified column stops the copy with its table and column name, before a progress row or copied row is written.
 It then runs *dump-counts.sql* once and records the counts in *copy.json*.
-A project that is not public, an issue or a document that only its author may read, a removed one too, or a document version that is stored packed, which the multiply cannot repeat, stops the copy before a source row is changed.
+A project that is not public or whose switch to private stands, an issue or a document that only its author may read, a removed one too, or a document version that is stored packed, which the multiply cannot repeat, stops the copy before a source row is changed.
 Logins that private rows alone hold, document versions whose text cannot be read, and a version pass that is not finished are only reported; `psql -X -f` runs the same file on any restored dump.
 When the Dispatch image's migrate step has already completed, `loadgen copy -image-migrated -after-copy-fill search_items` checks compatibility before writing and does not run its compiled migrations.
 It requires the complete version/name/checksum ledger of a supported server, a copy rule for every public table or its partitioned parent, and the triggers and functions that maintain the tables no longer filled by boot work.
@@ -419,7 +419,8 @@ The manual `loadtest_server_step_generate` target reads `SERVER_COMMIT [--previo
 
 The copy's two probe projects, `PROBEA` and `PROBEB`, are public, since production has no private project and Dispatch answers by other paths while one exists.
 `cluster.sh probe-visibility --namespace <ns> private` makes both private for a replay with `--probe`, and `public` sets them back.
-`replay-mix --probe` is refused while either is public; `replay-mix` without it, and `prepare`'s freeze, are refused while the copy holds a private project or a limited member.
+`replay-mix --probe` is refused while either is public; `replay-mix` without it, and `prepare`'s freeze, are refused while the copy holds a private project, a project whose switch to private stands, or a limited member.
+A switch stands until its project has a newer row with state `cancelled` in `project_privacy_preparations`; making the project public in `projects.visibility` does not end it, and the refusal says so.
 `tenfold --probe` and `shape --probe` make the two private themselves.
 No write of the replay or of the open-documents drive goes to either project, so the counts that *copy.json* records for the probe hold after an unprobed replay.
 See `cluster.sh restore --help`, `cluster.sh copy --help`, `stack.sh loadgen restore -h` and `stack.sh loadgen copy -h`.
