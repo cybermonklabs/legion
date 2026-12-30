@@ -63,11 +63,11 @@ type storedByWriterSeam struct {
 }
 
 func (s *storedByWriterSeam) readForClear(ctx context.Context, kv bus.KeyValue, sessionID string) (SessionEntry, uint64, bool, error) {
-	stored, revision, found, err := readEntryFromLeader(ctx, kv, sessionID)
+	stored, read, found, err := readEntryFromLeader(ctx, kv, sessionID)
 	if res, ok := s.lookup(sessionID); ok {
-		return res.entry, revision, res.written, res.err
+		return res.entry, read.Revision, res.written, res.err
 	}
-	return stored, revision, found, err
+	return stored, read.Revision, found, err
 }
 
 func (s *storedByWriterSeam) storedByWriter(ctx context.Context, r *SessionRegistry, sessionID string) (SessionEntry, bool, error) {

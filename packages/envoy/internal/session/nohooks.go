@@ -23,7 +23,8 @@ func (*registrationWriteFault) met(context.Context, *Admission, string, []byte) 
 type storedByWriterSeam struct{}
 
 func (*storedByWriterSeam) readForClear(ctx context.Context, kv bus.KeyValue, sessionID string) (SessionEntry, uint64, bool, error) {
-	return readEntryFromLeader(ctx, kv, sessionID)
+	stored, read, found, err := readEntryFromLeader(ctx, kv, sessionID)
+	return stored, read.Revision, found, err
 }
 
 func (*storedByWriterSeam) storedByWriter(ctx context.Context, r *SessionRegistry, sessionID string) (SessionEntry, bool, error) {

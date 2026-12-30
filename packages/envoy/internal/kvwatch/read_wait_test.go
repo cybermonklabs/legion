@@ -223,6 +223,7 @@ var notLeaderAnswers = []struct {
 		Replicas: []*jetstream.PeerInfo{{Name: "envoy-nats-0", Current: true}, {Name: "envoy-nats-1"}}}},
 	{name: "the preferred member of a scale-up, naming another server leader among its peers", cluster: &jetstream.ClusterInfo{Name: "envoy-nats",
 		Leader: "envoy-nats-0", Replicas: []*jetstream.PeerInfo{{Name: "envoy-nats-0", Current: true}, {Name: "envoy-nats-2"}}}},
+	{name: "a member with no Raft node yet, naming itself alone", cluster: &jetstream.ClusterInfo{Name: "envoy-nats", Leader: "envoy-nats-1"}},
 }
 
 type answeredBy struct {
@@ -236,7 +237,7 @@ func (k answeredBy) Stream(ctx context.Context, name string) (jetstream.Stream, 
 		return nil, err
 	}
 	info := *stream.CachedInfo()
-	info.Cluster = k.cluster
+	info.Config.Replicas, info.Cluster = 3, k.cluster
 	return staleStream{Stream: stream, info: &info}, nil
 }
 
