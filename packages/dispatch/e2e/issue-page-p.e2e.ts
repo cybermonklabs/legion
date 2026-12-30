@@ -1509,11 +1509,12 @@ test("the band stays when the page scrolls, and on a phone the header goes @phon
       if (top === null) throw new Error(`the page draws no header at ${width} px`);
       expect(top.shadow, `the band draws a shadow at the top at ${width} px`).toBe("none");
       const type = [top.title.weight, top.title.size, top.title.line, top.title.spacing];
-      expect(type, `the title's type at ${width} px with the page at its top`).toEqual(
-        wide
-          ? ["600", "22px", "29px", `${(22 * -0.012).toFixed(3)}px`]
-          : ["600", "20px", "26px", `${(20 * -0.012).toFixed(2)}px`]
-      );
+      expect(type, `the title's type at ${width} px with the page at its top`).toEqual([
+        "600",
+        "20px",
+        "28px",
+        `${(20 * -0.012).toFixed(2)}px`,
+      ]);
       if (width === DESKTOP.width) expect(top.title.clamp).toBe("2");
       if (width === IPHONE_13.width) {
         expect(top.title.clamp).toBe("none");
@@ -1546,10 +1547,10 @@ test("the band stays when the page scrolls, and on a phone the header goes @phon
       ).toEqual(type);
       if (wide) {
         expect(Math.abs(scrolled.block.top), "the band left the top").toBeLessThanOrEqual(1);
-        expect(scrolled.block.height, "the band that stays is not 63 px").toBeGreaterThanOrEqual(
-          62
+        expect(scrolled.block.height, "the band that stays is not 62 px").toBeGreaterThanOrEqual(
+          61
         );
-        expect(scrolled.block.height, "the band that stays is not 63 px").toBeLessThanOrEqual(64);
+        expect(scrolled.block.height, "the band that stays is not 62 px").toBeLessThanOrEqual(63);
         expect(scrolled.shadow, "the stuck band draws no shadow").not.toBe("none");
         expect(
           scrolled.properties.bottom,
