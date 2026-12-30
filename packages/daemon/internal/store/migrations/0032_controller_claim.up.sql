@@ -34,10 +34,10 @@
 -- 3. Read the row, then delete it, by token and never by role, since several projects' daemons
 --    can share the database. <project> is legion.yaml's `project` lowercased with every character
 --    outside a-z0-9 dropped, so `project: LEGION` gives legion-legion-controller.
---      select token, state from claims where token = 'legion-<project>-controller'
+--      select token, state from claims where token = 'legion-<project>-controller';
 --    must return exactly one row, in state `queued`, or `retired` once the way back of
 --    20261225235304_claims_over has run. Then
---      delete from claims where token = 'legion-<project>-controller'
+--      delete from claims where token = 'legion-<project>-controller';
 --    must answer DELETE 1, and its pending delivery, if any, goes with it (on delete cascade).
 --    If either check shows anything else, do not start the earlier release.
 -- 4. Start the earlier release.
