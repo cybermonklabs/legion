@@ -241,6 +241,15 @@ func recoverDedicatedLoss(t *testing.T, discard bool) {
 	if err := js.PurgeStream(cievidence.CopiesStream, &natsgo.StreamPurgeRequest{Sequence: 10}); err != nil {
 		t.Fatal(err)
 	}
+	pass(1)
+	pass(1)
+	if claimed := laneRepairClaimed(t, pool, "bound-before-range"); claimed != 0 {
+		t.Fatalf("work for copies 5..7 claimed copy 4 through %d", claimed)
+	}
+	if _, err := pool.Exec(ctx, `insert into ci_event_gaps (stream_epoch,first_seq,last_seq,gap_from,gap_to,operator_purge)
+		values ($1,4,4,$2,$3,true)`, copyInfo.Epoch, receiptInfo.Now, stream.Now); err != nil {
+		t.Fatal(err)
+	}
 	pass(2)
 	pass(2)
 	for seq := uint64(1); seq <= 2; seq++ {
