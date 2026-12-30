@@ -578,6 +578,99 @@ func TestCIWaitKeepsAppVerdictAcrossGenerationReset(t *testing.T) {
 	}
 }
 
+func TestCIWaitUpdatesBorrowedConclusionAfterGenerationReset(t *testing.T) {
+	t.Parallel()
+	client := setupPublishTestClient(t)
+	mux := http.NewServeMux()
+	registerV1Routes(mux, &listenerDeps{client: client}, "ci-wait-test", logging.New("ci-wait-test"))
+	const head = "1234567890abcdef1234567890abcdef12345678"
+	const skipped = `"generation":3,"check_runs":[{"name":"build","id":20,"app_id":7,"conclusion":"skipped"},{"name":"lint","id":30,"app_id":8,"conclusion":"success"}],"skipped":{"count":1,"checks":["build"]},"concluded_runs":[{"name":"build","id":19,"conclusion":"failure","group":"failed"}]`
+	const neutral = `"generation":4,"check_runs":[{"name":"build","id":20,"app_id":7,"conclusion":"neutral"},{"name":"lint","id":30,"app_id":8,"conclusion":"success"}],"skipped":{"count":1,"checks":["build"]}`
+	for i, tc := range []struct {
+		name               string
+		selectedConclusion string
+		wantConclusion     string
+		wantPrior          []cistore.ConcludedRunRef
+	}{
+		{name: "borrowed skip", wantConclusion: "neutral"},
+		{
+			name: "reported skip", selectedConclusion: `,"conclusion":"skipped"`, wantConclusion: "skipped",
+			wantPrior: []cistore.ConcludedRunRef{{Name: "build", ID: 19, Conclusion: "failure", Group: "failed"}},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pr := 92 + i
+			subject := fmt.Sprintf("notifications.github.example.repo.pr.%d.checks", pr)
+			selected := fmt.Sprintf(`"generation":1,"check_runs":[{"name":"build","id":20,"app_id":7%s},{"name":"lint","id":31,"app_id":8,"conclusion":"success"}],"skipped":{"count":1,"checks":["build"]}`, tc.selectedConclusion)
+			for _, observation := range []string{skipped, selected, neutral} {
+				payload := fmt.Sprintf(`{"kind":"checks","repo":"example/repo","number":"%d","sha":%q,%s}`, pr, head, observation)
+				publish(t, client, newEnvelope("github", subject, payload))
+			}
+			request := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/v1/github/checks/wait?repo=example%%2Frepo&pr=%d&sha=%s&timeout=5s", pr, head), nil)
+			reply := httptest.NewRecorder()
+			mux.ServeHTTP(reply, request)
+			var result cistore.Summary
+			if reply.Code != http.StatusOK || json.Unmarshal(reply.Body.Bytes(), &result) != nil {
+				t.Fatalf("HTTP %d %s, want a check settlement", reply.Code, reply.Body)
+			}
+			apps := result.CheckRunsByApp
+			if len(apps) == 0 {
+				apps = result.CheckRuns
+			}
+			wantApps := []cistore.CheckRunRef{
+				{Name: "build", ID: 20, AppID: 7, Conclusion: tc.wantConclusion},
+				{Name: "lint", ID: 31, AppID: 8, Conclusion: "success"},
+			}
+			if !slices.Equal(apps, wantApps) || !slices.Equal(result.ConcludedRuns, tc.wantPrior) {
+				t.Errorf("App runs %+v and prior verdicts %+v, want %+v and %+v", apps, result.ConcludedRuns, wantApps, tc.wantPrior)
+			}
+		})
+	}
+}
+
+func TestCIWaitIgnoresAnExactReplayAcrossGenerationReset(t *testing.T) {
+	t.Parallel()
+	client := setupPublishTestClient(t)
+	mux := http.NewServeMux()
+	registerV1Routes(mux, &listenerDeps{client: client}, "ci-wait-test", logging.New("ci-wait-test"))
+	const head = "1234567890abcdef1234567890abcdef12345678"
+	const beforeReset = `"generation":8,"check_runs":[{"name":"build","id":20,"app_id":7,"conclusion":"success"},{"name":"lint","id":30,"app_id":8,"conclusion":"success"}]`
+	const reset = `"generation":1,"check_runs":[{"name":"build","id":20,"app_id":7,"conclusion":"failure"},{"name":"lint","id":31,"app_id":8,"conclusion":"success"}],"failed":{"count":1,"checks":["build"]}`
+	const rerun = `"generation":2,"check_runs":[{"name":"build","id":21,"app_id":9,"conclusion":"skipped"},{"name":"lint","id":31,"app_id":8,"conclusion":"success"}],"check_runs_by_app":[{"name":"build","id":20,"app_id":7,"conclusion":"failure"},{"name":"build","id":21,"app_id":9,"conclusion":"skipped"},{"name":"lint","id":31,"app_id":8,"conclusion":"success"}],"skipped":{"count":1,"checks":["build"]},"concluded_runs":[{"name":"build","id":20,"conclusion":"failure","group":"failed"}]`
+	for i, tc := range []struct {
+		name         string
+		observations []string
+	}{
+		{name: "accepted history", observations: []string{beforeReset, reset, rerun}},
+		{name: "replayed success", observations: []string{beforeReset, reset, rerun, beforeReset}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pr := 94 + i
+			subject := fmt.Sprintf("notifications.github.example.repo.pr.%d.checks", pr)
+			for _, observation := range tc.observations {
+				payload := fmt.Sprintf(`{"kind":"checks","repo":"example/repo","number":"%d","sha":%q,%s}`, pr, head, observation)
+				publish(t, client, newEnvelope("github", subject, payload))
+			}
+			request := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/v1/github/checks/wait?repo=example%%2Frepo&pr=%d&sha=%s&timeout=5s", pr, head), nil)
+			reply := httptest.NewRecorder()
+			mux.ServeHTTP(reply, request)
+			var result cistore.Summary
+			if reply.Code != http.StatusOK || json.Unmarshal(reply.Body.Bytes(), &result) != nil {
+				t.Fatalf("HTTP %d %s, want a check settlement", reply.Code, reply.Body)
+			}
+			wantApps := []cistore.CheckRunRef{
+				{Name: "build", ID: 20, AppID: 7, Conclusion: "failure"},
+				{Name: "build", ID: 21, AppID: 9, Conclusion: "skipped"},
+				{Name: "lint", ID: 31, AppID: 8, Conclusion: "success"},
+			}
+			wantPrior := []cistore.ConcludedRunRef{{Name: "build", ID: 20, Conclusion: "failure", Group: "failed"}}
+			if !slices.Equal(result.CheckRunsByApp, wantApps) || !slices.Equal(result.ConcludedRuns, wantPrior) {
+				t.Errorf("App runs %+v and prior verdicts %+v, want %+v and %+v", result.CheckRunsByApp, result.ConcludedRuns, wantApps, wantPrior)
+			}
+		})
+	}
+}
+
 func TestCIWaitReportsDeliveryLossAndTimeoutToLegion(t *testing.T) {
 	t.Parallel()
 	binary := cmdtest.BuildCommand(t, cmdtest.Command{Name: "legion", Dir: "../../../daemon/cmd/legion"})

@@ -3,6 +3,7 @@ package main
 import (
 	"cmp"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -242,6 +243,7 @@ type checkWaitResult struct {
 	generation uint64
 	attemptIDs map[string]int64
 	evidence   checkWaitEvidence
+	observed   map[[sha256.Size]byte]struct{}
 	merged     bool
 }
 
@@ -263,14 +265,24 @@ func (latest *checkWaitResult) observe(msg *nats.Msg, subject string, wait liste
 	if msg.Subject != subject || json.Unmarshal(msg.Data, &envelope) != nil || envelope.Source != "github" || envelope.Topic != subject {
 		return
 	}
-	settlement, match := wait.Match([]byte(envelope.Payload))
+	payload := []byte(envelope.Payload)
+	settlement, match := wait.Match(payload)
 	if !match {
 		return
 	}
-	var summary cistore.Summary
-	if json.Unmarshal([]byte(envelope.Payload), &summary) != nil {
+	// A repeated payload can carry a pre-reset generation even after a newer verdict was accepted.
+	digest := sha256.Sum256(payload)
+	if _, seen := latest.observed[digest]; seen {
 		return
 	}
+	var summary cistore.Summary
+	if json.Unmarshal(payload, &summary) != nil {
+		return
+	}
+	if latest.observed == nil {
+		latest.observed = make(map[[sha256.Size]byte]struct{})
+	}
+	latest.observed[digest] = struct{}{}
 	if latest.payload != "" {
 		held, incoming := latest.evidence, checkWaitEvidenceOf(summary)
 		if held.primary == nil {
@@ -341,6 +353,8 @@ type checkWaitObservedRun struct {
 	group                string
 	groupGeneration      uint64
 	conclusionGeneration uint64
+	reportedGroup        bool
+	reportedConclusion   bool
 }
 
 type checkWaitEvidence struct {
@@ -356,7 +370,12 @@ func checkWaitEvidenceOf(summary cistore.Summary) checkWaitEvidence {
 			group = explicit
 		}
 		return checkWaitObservedRun{
-			CheckRunRef: run, group: group, groupGeneration: summary.Generation, conclusionGeneration: summary.Generation,
+			CheckRunRef:          run,
+			group:                group,
+			groupGeneration:      summary.Generation,
+			conclusionGeneration: summary.Generation,
+			reportedGroup:        group != "",
+			reportedConclusion:   run.Conclusion != "",
 		}
 	}
 	evidence := checkWaitEvidence{primary: make([]checkWaitObservedRun, 0, len(summary.CheckRuns))}
@@ -380,7 +399,7 @@ func checkWaitEvidenceOf(summary cistore.Summary) checkWaitEvidence {
 	return evidence
 }
 
-func mergeCheckWaitRun(held, incoming checkWaitObservedRun, keepHeldVerdict bool) checkWaitObservedRun {
+func mergeCheckWaitRun(held, incoming checkWaitObservedRun, keepReportedVerdict bool) checkWaitObservedRun {
 	if incoming.ID > held.ID {
 		return incoming
 	}
@@ -390,25 +409,30 @@ func mergeCheckWaitRun(held, incoming checkWaitObservedRun, keepHeldVerdict bool
 	if held.AppID == 0 {
 		held.AppID = incoming.AppID
 	}
-	if incoming.group != "" && (held.group == "" || !keepHeldVerdict && incoming.groupGeneration > held.groupGeneration) {
+	keepGroup := keepReportedVerdict && held.reportedGroup
+	if incoming.group != "" && (held.group == "" || !keepGroup && incoming.groupGeneration > held.groupGeneration) {
 		held.group, held.groupGeneration = incoming.group, incoming.groupGeneration
+		held.reportedGroup = false
 	}
 	compatible := func(conclusion string) bool {
 		return held.group == "" || held.group == checkWaitConclusionGroup(cievidence.Conclusion(conclusion))
 	}
 	if !compatible(held.Conclusion) {
 		held.Conclusion = ""
+		held.reportedConclusion = false
 	}
+	keepConclusion := keepReportedVerdict && held.reportedConclusion
 	if incoming.Conclusion != "" && compatible(incoming.Conclusion) &&
-		(held.Conclusion == "" || !keepHeldVerdict && incoming.conclusionGeneration > held.conclusionGeneration) {
+		(held.Conclusion == "" || !keepConclusion && incoming.conclusionGeneration > held.conclusionGeneration) {
 		held.Conclusion, held.conclusionGeneration = incoming.Conclusion, incoming.conclusionGeneration
+		held.reportedConclusion = false
 	}
 	return held
 }
 
 func (latest *checkWaitResult) mergeEvidence(reply *cistore.Summary, preferred, other checkWaitEvidence, otherStatuses []cistore.StatusRef) bool {
 	primary := make(map[string]checkWaitObservedRun, len(reply.CheckRuns))
-	// The accepted attempt set can advance after the listener record's generation resets.
+	// An advancing attempt set can reset the generation of a reported verdict.
 	for _, runs := range [][]checkWaitObservedRun{preferred.primary, other.primary} {
 		for _, run := range runs {
 			primary[run.Name] = mergeCheckWaitRun(primary[run.Name], run, true)
