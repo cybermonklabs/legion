@@ -1,6 +1,6 @@
 import type { SessionHandled, SessionMailPage } from "@legion/contracts/envoy-native";
 import { isHostAsked, type SessionMailOptions } from "../../src/native/follows";
-import { removedBy, type SessionNews, type TopicChange } from "../../src/native/session-news";
+import type { SessionNews, TopicChange } from "../../src/native/session-news";
 import { ack, currentReceipt, type Rig, withOptions } from "./session-bench";
 
 export class SessionRecord {
@@ -42,21 +42,39 @@ export class SessionRecord {
       .find((act) => act.kind === "save");
     if (act?.kind !== "save" || act.id !== rig.state.saving?.id) throw new Error("no save is open");
     const { news } = act;
-    const { answered, changes: made = [], list, listWasAsked, listAskIsOver, takenOn } = news;
+    const {
+      answered,
+      changes: made = [],
+      list,
+      listWasAsked,
+      listAskIsOver,
+      takenOn,
+      takenOff,
+    } = news;
+    const isRemoved = (topic: string): boolean =>
+      takenOff.some((off) => off.topic === topic && off.reason !== "changed_elsewhere");
+    const savedList = list ?? this.options.savedList;
     this.options = {
       ...this.options,
       changes: [...made, ...this.options.changes]
         .filter(
           ({ id, topic, kind, wasFollowed }) =>
-            !answered.includes(id) &&
-            !(kind === "follow" && wasFollowed && removedBy(news).has(topic))
+            !answered.includes(id) && !(kind === "follow" && wasFollowed && isRemoved(topic))
         )
         .map(({ wasFollowed, ...change }) =>
           wasFollowed && !takenOn.some(({ topic }) => topic === change.topic)
             ? { ...change, wasFollowed }
             : change
         ),
-      ...(list === undefined ? {} : { savedList: list, isNew: false }),
+      ...(list === undefined ? {} : { isNew: false }),
+      ...(savedList === undefined
+        ? {}
+        : {
+            savedList: {
+              at: savedList.at,
+              topics: savedList.topics.filter((topic) => !isRemoved(topic)),
+            },
+          }),
       ...(listWasAsked ? { listWasAsked } : {}),
       ...(listAskIsOver ? { listWasAsked: false } : {}),
     };

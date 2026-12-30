@@ -13,6 +13,7 @@ import {
 } from "../../test/native/session-bench";
 import { SessionRecord } from "../../test/native/session-record";
 import { heartbeatFence } from "../native/session";
+import { listOnceSaved } from "../native/session-news";
 
 const aList = { ...list, list_seq: 90211n, topics: ["T"] };
 const old = { ...list, list_seq: 90180n, topics: [] };
@@ -140,7 +141,10 @@ test("LO15.1: a null-base start receiving no_list uses one durable host whole ca
   expect(rig.acts.filter(({ kind }) => kind === "whole")).toHaveLength(1);
   rig.answer("list", { ...STORED, list: { ...list, log_id: "l2", list_seq: 3n, topics: ["T"] } });
   saveAll(rig);
-  expect(rig.state.follows.savedList).toEqual({ at: { logId: "l2", listSeq: 3n }, topics: ["T"] });
+  expect(rig.state.follows.savedList).toMatchObject({
+    at: { logId: "l2", listSeq: 3n },
+    topics: ["T"],
+  });
   expect(rig.state.follows.changes.size).toBe(0);
 });
 
@@ -176,7 +180,7 @@ test("FO3.1: simultaneous follows reconcile to both stored topics in both host r
     [hostA, a],
     [hostB, b],
   ] as const) {
-    expect(rig.state.follows.list?.topics).toEqual(["T", "U"]);
+    expect(listOnceSaved(rig.state.follows)?.topics).toEqual(["T", "U"]);
     expect(host.options.savedList?.topics).toEqual(["T", "U"]);
     expect(host.options.changes).toEqual([]);
   }

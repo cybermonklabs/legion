@@ -1,6 +1,6 @@
 import { chain, type Follows, isOfKnownTopic, isRecoveryOpen, type PendingChange } from "./follows";
 import { afterList } from "./list-answer";
-import { queueNews, removedBy, type TopicChange } from "./session-news";
+import { afterSave, queueNews, removedBy, type TopicChange } from "./session-news";
 
 /** The words of the topic that are left, the newest of them last, or none. */
 function without(
@@ -44,13 +44,12 @@ export function saveNews(state: Follows, id: number): Follows {
   for (const topic of removed) if (state.told.get(topic)?.notice === id) saved.add(topic);
   for (const word of entry.news.takenOn) if (word.reason === "move") saved.add(word.topic);
   const { listAsk, ...rest } = state;
+  const savedList = afterSave(state.savedList, entry.news);
   return closeQuestion({
     ...rest,
     changes,
     saved,
-    ...(entry.news.list === undefined
-      ? {}
-      : { savedList: { at: entry.news.list.at, topics: entry.news.list.topics } }),
+    ...(savedList === undefined ? {} : { savedList }),
     ...(entry.news.pathChangeSaved === undefined
       ? {}
       : { pathChangeSaved: entry.news.pathChangeSaved }),

@@ -93,7 +93,7 @@ test("a lower changed answer adopts nothing until the host answers", () => {
   let state = lower();
   expect(isHostAsked(state)).toBe(true);
   expect(state.base?.list_seq).toBe(10n);
-  expect(state.list?.list_seq).toBe(10n);
+  expect(state.news).toEqual([]);
   expect(state.firstList?.list_seq).toBe(10n);
   expect(nextList(state, 0)).toBeUndefined();
   state = saved(wholeListAfterMark(state, [marked]));

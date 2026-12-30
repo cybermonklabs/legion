@@ -8,18 +8,19 @@ import { type NamedList, newRemovals, stillTold, type ToldRemovals } from "./rem
 import {
   isAnswerBeingSaved,
   isRemovalBeingSaved,
-  type ListAt,
   listAt,
   listBase,
+  listOnceSaved,
   type NewsQueue,
   queueNews,
+  type SavedList,
   type TakenOff,
   type TopicChange,
 } from "./session-news";
 
 export interface SessionMailOptions {
   readonly changes: readonly TopicChange[];
-  readonly savedList?: { readonly at: ListAt; readonly topics: readonly string[] };
+  readonly savedList?: Pick<SavedList, "at" | "topics">;
   readonly pathChangeSaved?: string;
   readonly listWasAsked?: boolean;
   readonly isNew: boolean;
@@ -41,7 +42,6 @@ export interface ListCall extends Omit<SessionListChange, "request_id"> {
   readonly version: number;
   readonly signIn: boolean;
   readonly debts: ListDebts;
-  readonly topics: readonly string[];
   readonly changes: readonly PendingChange[];
 }
 
@@ -65,14 +65,10 @@ export interface Follows extends NewsQueue {
   readonly savedNews: number;
   readonly answeredCall: number;
   readonly otherList?: { readonly after: number; readonly listSeq: bigint | null };
-  readonly list?: SessionList;
-  readonly savedList?: SessionMailOptions["savedList"];
   readonly told: ToldRemovals;
-  readonly hostTopics?: ReadonlySet<string>;
   readonly pathChangeSaved?: string;
   readonly lostList?: {
     readonly base: SessionListBase | null;
-    readonly topics: readonly string[];
     readonly changes: readonly PendingChange[];
   };
   readonly hostQuestion?: { readonly taken?: TakenList; readonly isByMark?: boolean };
@@ -94,11 +90,7 @@ export function newFollows(options: SessionMailOptions): Follows {
       debtCount: 1,
       ...(options.savedList === undefined
         ? {}
-        : {
-            base: listBase(options.savedList.at),
-            savedList: options.savedList,
-            hostTopics: new Set(options.savedList.topics),
-          }),
+        : { base: listBase(options.savedList.at), savedList: options.savedList }),
       told: new Map(),
       trying: new Set(),
       ...(options.pathChangeSaved === undefined
@@ -187,7 +179,9 @@ export function nextList(state: Follows, now: number): ListCall | undefined {
     return undefined;
   const lost = state.lostList;
   const signIn = isSignInOwed(state);
-  let changes: readonly PendingChange[] = lost?.changes ?? [];
+  let changes = (lost?.changes ?? []).filter(({ topic, id }) =>
+    isPartOf(state.changes.get(topic), id)
+  );
   if (lost === undefined && !signIn) {
     changes = [...state.changes.values()].filter(
       (word) =>
@@ -204,6 +198,7 @@ export function nextList(state: Follows, now: number): ListCall | undefined {
       return undefined;
   }
   const start = state.debts.start !== undefined;
+  const followed = changes.filter(({ kind }) => kind === "follow").map(({ topic }) => topic);
   return {
     call: state.calls + 1,
     version: state.version,
@@ -218,12 +213,11 @@ export function nextList(state: Follows, now: number): ListCall | undefined {
         : state.base === undefined
           ? null
           : listBase(listAt(state.base)),
-    topics: lost?.topics ?? state.list?.topics ?? state.savedList?.topics ?? [],
     new_session: state.isNew,
     ...(start && state.pathChangeSaved !== undefined
       ? { path_change_saved: state.pathChangeSaved }
       : {}),
-    add: lost?.topics ?? changes.filter((word) => word.kind === "follow").map((word) => word.topic),
+    add: (lost?.base ?? null) === null ? followed : (listOnceSaved(state)?.topics ?? []),
     remove: changes.filter((word) => word.kind === "unfollow").map((word) => word.topic),
     saved: [...state.saved],
     changes,
@@ -247,6 +241,9 @@ export function startList(
         call,
       };
 }
+
+export const isPartOf = (word: PendingChange | undefined, id: string): boolean =>
+  word !== undefined && chain(word).some((one) => one.id === id);
 
 export function withWhole(
   state: Follows,
@@ -327,9 +324,6 @@ export function tell(
     ...state,
     told: next,
     saved: new Set([...state.saved].filter((topic) => told.has(topic) || !state.told.has(topic))),
-    ...(state.hostTopics === undefined
-      ? {}
-      : { hostTopics: new Set([...state.hostTopics].filter((topic) => !next.has(topic))) }),
   };
 }
 

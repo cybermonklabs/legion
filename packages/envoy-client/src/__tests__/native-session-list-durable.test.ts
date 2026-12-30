@@ -12,6 +12,7 @@ import {
 } from "../../test/native/session-bench";
 import { SessionRecord } from "../../test/native/session-record";
 import { heartbeatFence } from "../native/session";
+import { listOnceSaved } from "../native/session-news";
 
 const follow = { id: "t", topic: "T", kind: "follow" } as const;
 
@@ -202,7 +203,7 @@ test("FO12.1: after the heartbeat removes T1, the later follow stores only T2 an
   const standing = serve(rig, removed);
   host.saveAll(rig);
   expect(standing.topics).toEqual(["T2", "T3"]);
-  expect(rig.state.follows.list?.topics).toEqual(["T2", "T3"]);
+  expect(listOnceSaved(rig.state.follows)?.topics).toEqual(["T2", "T3"]);
   expect(host.options.savedList?.topics).toEqual(["T2", "T3"]);
   expect(host.options.changes).toEqual([]);
   expect(host.saved.flatMap(({ takenOff }) => takenOff)).toEqual([
@@ -229,7 +230,7 @@ for (const followsAgain of [false, true]) {
     const standing = serve(rig, first);
     host.saveAll(rig);
     expect(standing.topics).toEqual(topics);
-    expect(rig.state.follows.list?.topics).toEqual(topics);
+    expect(listOnceSaved(rig.state.follows)?.topics).toEqual(topics);
     expect(host.options.savedList?.topics).toEqual(topics);
     expect(host.options.changes).toEqual([]);
     expect(host.saved.flatMap(({ answered }) => answered)).toEqual(
@@ -266,7 +267,7 @@ test("FO19.1: partial whole acceptance keeps the accepted order and opens mail a
     { topic: "T2", reason: "list_full" },
     { topic: "T4", reason: "list_full" },
   ]);
-  expect(rig.state.follows.list?.topics).toEqual(["T3", "T1"]);
+  expect(listOnceSaved(rig.state.follows)?.topics).toEqual(["T3", "T1"]);
   expect(host.options.savedList?.topics).toEqual(["T3", "T1"]);
   expect(host.options.changes).toEqual([]);
   expect(rig.calls("mail")).toHaveLength(1);

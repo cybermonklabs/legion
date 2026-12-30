@@ -9,6 +9,7 @@ import {
   type Follows,
   isHostAsked,
   isOfKnownTopic,
+  isPartOf,
   type ListCall,
   type PendingChange,
   signIn,
@@ -22,10 +23,13 @@ import {
   isRemovalBeingSaved,
   listAt,
   listBase,
+  listOnceSaved,
   queueNews,
+  type SavedList,
   type SessionNews,
   type TakenOff,
   type TopicChange,
+  withTopics,
 } from "./session-news";
 import { pause } from "./wait";
 
@@ -95,12 +99,12 @@ function splitCall(state: Follows, call: ListCall): Follows {
   );
 }
 
-function askWhole(state: Follows, { base, topics, whole }: ListCall, saving?: number): Follows {
+function askWhole(state: Follows, { base, whole }: ListCall, saving?: number): Follows {
   if (whole) return state;
   const { isPastGaps, ...rest } = signIn(state, "start");
   const next: Follows = {
     ...rest,
-    lostList: { base, topics, changes: [] },
+    lostList: { base, changes: [] },
     ...(base === null ? { hostQuestion: {} } : {}),
     ...(state.isNew ? {} : { listAsk: state.askCount + 1 }),
     askCount: state.askCount + 1,
@@ -147,7 +151,7 @@ export function afterList(
   const news = {
     answered: endedBy(state, removals),
     ...differences(state, list, { told, removals, addsBack }),
-    ...listNews(state, list),
+    ...listNews(state, told, list),
   };
   const isAddedBack = news.takenOn.some(({ topic }) => !list.topics.includes(topic));
   const isOtherLog = state.base !== undefined && state.base.log_id !== list.log_id;
@@ -172,17 +176,8 @@ export function wholeList(state: Follows, words: readonly TopicChange[] | "not-k
   const changes = isKnown
     ? [...next.changes.values()].filter((word) => word.kind === "follow")
     : [];
-  const ready: Follows = {
-    ...next,
-    lostList: {
-      ...next.lostList,
-      topics: changes.map(({ topic }) => topic),
-      changes,
-    },
-  };
-  return isKnown
-    ? ready
-    : queueNews({ ...ready, hostTopics: new Set() }, { followsGone: true }, { holds: "list" });
+  const ready: Follows = { ...next, lostList: { ...next.lostList, changes } };
+  return isKnown ? ready : queueNews(ready, { followsGone: true }, { holds: "list" });
 }
 
 function takeStored(
@@ -197,6 +192,7 @@ function takeStored(
   const removals = newRemovals(told, list.taken_off);
   const adopted = tell(adopt(state, list, true), told, removals, list);
   const { changes, answered, made } = settle(state, call, answer, now, random);
+  const news = listNews(state, told, list);
   return queueNews(
     {
       ...adopted,
@@ -216,9 +212,9 @@ function takeStored(
     {
       answered: [...new Set([...answered, ...endedBy(state, removals)])],
       ...(made.length === 0 ? {} : { changes: made }),
-      refused: newRefusals(state, call, answer, answered),
+      refused: newRefusals(state, call, answer, answered, news.list !== undefined),
       ...differences(state, list, { told, removals, stored: { call, answer } }),
-      ...listNews(state, list),
+      ...news,
       ...(answer.path_change_saved === undefined
         ? {}
         : { pathChangeSaved: answer.path_change_saved }),
@@ -237,9 +233,7 @@ function adopt(state: Follows, list: SessionList, isStored: boolean): Follows {
   return {
     ...rest,
     base: { ...base, list_id },
-    hostTopics: new Set(list.topics),
     ...(isFirst ? { firstList: base } : firstList === undefined ? {} : { firstList }),
-    list,
   };
 }
 
@@ -279,13 +273,13 @@ function settle(
 function newRefusals(
   state: Follows,
   call: ListCall,
-  { list, refused }: Stored,
-  answered: readonly string[]
+  { refused }: Stored,
+  answered: readonly string[],
+  isNewList: boolean
 ): SessionNews["refused"] {
   const own = new Set(
     call.changes.filter(({ id }) => answered.includes(id)).map(({ topic }) => topic)
   );
-  const isNewList = isRestore(call) && !isSameList(state.list, list);
   const isBeingSaved = (refusal: SessionNews["refused"][number]): boolean =>
     state.news.some(({ news }) =>
       news.refused.some(
@@ -294,7 +288,7 @@ function newRefusals(
       )
     );
   return refused.filter(
-    (refusal) => own.has(refusal.topic) || (isNewList && !isBeingSaved(refusal))
+    (refusal) => own.has(refusal.topic) || (isRestore(call) && isNewList && !isBeingSaved(refusal))
   );
 }
 
@@ -314,10 +308,12 @@ function differences(
   }
 ): Pick<SessionNews, "takenOff" | "takenOn"> {
   const now = new Set(list.topics);
-  const before = state.hostTopics ?? new Set<string>();
+  const saved = listOnceSaved(state);
+  const before = new Set(saved?.topics);
   const own = new Set(
     stored?.call.changes
-      .filter(({ topic, id }) => isPartOf(state.changes.get(topic), id))
+      .filter((word) => isPartOf(state.changes.get(word.topic), word.id))
+      .filter((word) => !isEnding(state, word.topic, word))
       .map(({ topic }) => topic)
   );
   const removedNow = new Set([...list.taken_off.values()].flat());
@@ -355,7 +351,7 @@ function differences(
       !removedNow.has(topic) &&
       !told.has(topic) &&
       (moved.has(topic) ||
-        ((state.hostTopics !== undefined || state.told.has(topic)) &&
+        ((saved !== undefined || state.told.has(topic)) &&
           !before.has(topic) &&
           !own.has(topic) &&
           !asksTo(state, "follow", topic)))
@@ -369,14 +365,16 @@ function differences(
   };
 }
 
-function listNews(state: Follows, list: SessionList): Pick<SessionNews, "list"> {
-  if (isSameList(state.list, list)) return {};
+/** The list as the host saves it. An older one that still has a topic of which it heard since is saved without it. */
+function listNews(
+  state: Follows,
+  told: ToldRemovals,
+  list: SessionList
+): Pick<SessionNews, "list"> {
   const { topics, leaves_out: leavesOut } = list;
-  return { list: { topics, leavesOut, at: listAt(list) } };
+  const next = withTopics({ topics, leavesOut, at: listAt(list) }, (topic) => !told.has(topic));
+  return isSameList(listOnceSaved(state), next) ? {} : { list: next };
 }
-
-const isPartOf = (word: PendingChange | undefined, id: string): boolean =>
-  word !== undefined && chain(word).some((one) => one.id === id);
 
 /** Whether the word ends with a `save` that is still to come: that of its answer, or of the topic's removal. */
 const isEnding = (state: Follows, topic: string, word: Omit<TopicChange, "topic">): boolean =>
@@ -390,16 +388,17 @@ function asksTo(state: Follows, kind: TopicChange["kind"], topic: string): boole
   );
 }
 
-function isSameList(a: SessionList | undefined, b: SessionList): boolean {
+function isSameList(a: SavedList | undefined, b: SavedList): boolean {
+  const { leavesOut = [] } = b;
   return (
-    a !== undefined &&
-    a.log_id === b.log_id &&
-    a.list_seq === b.list_seq &&
+    a?.leavesOut !== undefined &&
+    a.at.logId === b.at.logId &&
+    a.at.listSeq === b.at.listSeq &&
     a.topics.length === b.topics.length &&
     a.topics.every((topic, at) => topic === b.topics[at]) &&
-    a.leaves_out.length === b.leaves_out.length &&
-    a.leaves_out.every((entry, at) => {
-      const other = b.leaves_out[at];
+    a.leavesOut.length === leavesOut.length &&
+    a.leavesOut.every((entry, at) => {
+      const other = leavesOut[at];
       return (
         other !== undefined &&
         entry.topic === other.topic &&
