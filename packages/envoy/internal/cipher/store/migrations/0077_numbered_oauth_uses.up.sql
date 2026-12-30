@@ -14,6 +14,7 @@ select 'use'::text as kind, session, null::text as principal, person, service, h
   first_token_at, '{}'::text[] as principals
 from oauth_token_facts;
 
+-- squawk-ignore ban-drop-constraint
 alter table oauth_token_facts drop constraint oauth_token_facts_pkey;
 truncate oauth_token_facts;
 alter table oauth_token_facts add column number bigint;
@@ -22,7 +23,9 @@ alter table oauth_token_facts add column principal text;
 alter table oauth_token_facts add column principals text[] not null default '{}';
 alter table oauth_token_facts add column use_number bigint;
 alter table oauth_token_facts add column own jsonb;
+-- squawk-ignore adding-required-field
 alter table oauth_token_facts add column payload jsonb not null;
+-- squawk-ignore adding-serial-primary-key-field
 alter table oauth_token_facts add primary key (number);
 -- squawk-ignore require-concurrent-index-creation
 create index oauth_token_facts_identity on oauth_token_facts (facts_sha256, number);

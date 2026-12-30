@@ -68,6 +68,10 @@ func TestTheIntrospectionRouteAnswersTheStoredPathOnlyWhereItIsAsked(t *testing.
 		return fmt.Sprintf(`{"active":true,"session":%q,"person":"ada@example.com","project_scope":"person","projects":["ACME"],"exp":%d,"valid_for":8,"client_id":"dispatch-token-exchange","jkt":"path-test-key"`,
 			session, expires.Unix())
 	}
+	use := func(session string) string {
+		return fmt.Sprintf(`,"session_use":{"number":0,"kind":"use","session":%q,"principal":"ada@example.com","person":"ada@example.com","service":"","held_for":null,"project_scope":"person","projects":["ACME"],"first_token_at":null,"principals":[],"use_number":null,"own":null,"covered_by":[]}`,
+			session)
+	}
 	for _, row := range []struct {
 		name, session, asks string
 		path                string
@@ -86,7 +90,7 @@ func TestTheIntrospectionRouteAnswersTheStoredPathOnlyWhereItIsAsked(t *testing.
 		}
 		asked.Store(0)
 		status, body := post("/v1/oauth/introspect", "application/x-www-form-urlencoded", form.Encode())
-		if want := plain(row.session) + row.path + "}\n"; status != http.StatusOK || body != want {
+		if want := plain(row.session) + row.path + use(row.session) + "}\n"; status != http.StatusOK || body != want {
 			t.Errorf("the introspection %s = %d %s, want 200 %s", row.name, status, body, want)
 		}
 		if got := asked.Load(); got != row.questions {
