@@ -2648,7 +2648,7 @@ impl World {
         let mut found: BTreeMap<String, String> = BTreeMap::new();
         for (path, kind, unit) in self.looks_beside(state, target) {
             let named = self.named(&path);
-            if !self.is_left_out(question(kind), &named) && !parts.iter().any(|part| below(&path, part)) {
+            if !self.accepts_by_name(question(kind), &named) && !parts.iter().any(|part| below(&path, part)) {
                 found.entry(unit).or_insert(named);
             }
         }
