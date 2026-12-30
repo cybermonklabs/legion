@@ -45,8 +45,8 @@ func readEvents(ctx context.Context, db store.Queryer, ids []int64) ([]*batchEve
 		if err := json.Unmarshal(actor, &item.event.Actor); err != nil {
 			return nil, err
 		}
-		if err := json.Unmarshal(payload, &item.event.Payload); err != nil {
-			return nil, err
+		if item.undecoded = json.Unmarshal(payload, &item.event.Payload); item.undecoded != nil {
+			item.event.Payload = model.UndecodedEventPayload(payload)
 		}
 		if err := decodeRecipients(recorded, &item.recipients); err != nil {
 			return nil, err
@@ -69,6 +69,9 @@ func SelectWriteDestinations(ctx context.Context, envoy func() context.Context, 
 		return nil, fmt.Errorf("read %d of %d write events", len(items), len(ids))
 	}
 	for _, item := range items {
+		if item.undecoded != nil {
+			return nil, fmt.Errorf("decode the payload of event %d: %w", item.event.ID, item.undecoded)
+		}
 		owned := item.event.IssueKey != nil || item.event.ArtifactID != nil || item.event.ProjectKey != nil
 		if owned && !item.reachesNobody {
 			item.owner = "owned"
