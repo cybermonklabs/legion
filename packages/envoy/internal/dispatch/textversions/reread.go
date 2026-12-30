@@ -157,7 +157,7 @@ func decideReread(ctx context.Context, tx pgx.Tx, logger *slog.Logger, rules *ru
 		} else {
 			kind, _, _ := strings.Cut(e.Type, ".")
 			if p, _, ok, err := decodePost(e, kind); err == nil && ok {
-				post = rereadPost{key: item{kind, *p.ID}, named: true}
+				post = rereadPost{key: item{kind, p.ID}, named: true}
 			}
 		}
 		if !post.named {
