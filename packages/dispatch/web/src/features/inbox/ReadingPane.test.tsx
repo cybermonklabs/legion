@@ -1123,6 +1123,50 @@ test("the card lists the request's documents on a row of their own when no appro
   }
 });
 
+for (const [name, states, lines] of [
+  [
+    "spec.md, which leads and which no approval line names,",
+    ["changes_requested", "awaiting"],
+    ["spec.md v4 · Changes requested", "verification.md v2 · Awaiting approval"],
+  ],
+  [
+    "verification.md, the second document,",
+    ["awaiting", "changes_requested"],
+    ["spec.md v4 · Awaiting approval", "verification.md v2 · Changes requested"],
+  ],
+] as const) {
+  test(`a request of two documents says Changes requested of ${name} once a review asks for them`, async () => {
+    await warmMarkdownRenderer();
+    const { view } = renderPane({
+      ask: twoDocumentApproval(),
+      seed: (client) => {
+        seedDocument(
+          client,
+          document({
+            approval: { carries_version: null, latest_version: 4, state: states[0] },
+            versions: [version(4)],
+          }),
+          { 4: "# Spec\n" }
+        );
+        seedDocument(
+          client,
+          verificationDocument({
+            approval: { carries_version: null, latest_version: 2, state: states[1] },
+            versions: [version(1), version(2)],
+          })
+        );
+      },
+    });
+    try {
+      await settledApprovalCard();
+      await waitFor(() => expect(requestDocumentLines()).toHaveLength(2));
+      expect(requestDocumentLines()).toEqual([...lines]);
+    } finally {
+      view.unmount();
+    }
+  });
+}
+
 const AWAITING_LEAD = { carries_version: null, latest_version: 4, state: "awaiting" } as const;
 
 const UNGATED_ONE_DOCUMENT = [

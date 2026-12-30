@@ -18,6 +18,7 @@ import {
 } from "../../theme/shell-classes";
 import { sharedDraftKey } from "../conversation/MentionField";
 import { resetTextareaHistory } from "../conversation/textarea-history";
+import { approvalLabel } from "../doc/ApprovalChip";
 import {
   approvalDocuments,
   type FormRefusalPress,
@@ -212,7 +213,11 @@ export function RequestDocumentList({
           <span className={textMutedOnCanvas}>v{document.version}</span>
           {documents.length < 2 || state === "pending" || state === "failed" ? null : (
             <span className={state === "approved" ? successText : textMutedOnCanvas}>
-              {` · ${APPROVAL_REQUEST_WORDS[state]}`}
+              {` · ${
+                artifact?.approval?.state === "changes_requested"
+                  ? approvalLabel(artifact.approval)
+                  : APPROVAL_REQUEST_WORDS[state]
+              }`}
             </span>
           )}
         </li>
