@@ -144,6 +144,10 @@ func main() {
 		}
 		return
 	}
+	if err := withoutSignals(); err != nil {
+		fmt.Fprintln(os.Stderr, "gotests:", err)
+		os.Exit(1)
+	}
 	if err := run(); err != nil {
 		fmt.Fprintln(os.Stderr, "gotests:", err)
 		os.Exit(1)

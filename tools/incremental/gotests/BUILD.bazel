@@ -18,6 +18,7 @@ go_library(
         "plain.go",
         "prepared.go",
         "run.go",
+        "signals.go",
         "wire.go",
     ],
     embedsrcs = [
@@ -64,6 +65,7 @@ go_test(
         "plugin_test.go",
         "prepared_test.go",
         "same_time_test.go",
+        "signals_test.go",
         "start_test.go",
         "terminal_test.go",
         "unrecorded_test.go",
