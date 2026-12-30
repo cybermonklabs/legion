@@ -10,6 +10,7 @@ import { createContext, type ReactNode, useContext, useId, useMemo, useState } f
 
 import { DisclosureToggle } from "../../components/DisclosureToggle";
 import { ScrollingText } from "../../components/ScrollingText";
+import { occurrenceKeys } from "../../lib/occurrence-keys";
 import { textMutedOnCanvas } from "../../theme/classes";
 import {
   surfaceMutedBg,
@@ -170,10 +171,11 @@ function LeftOut({
 }
 
 function DiffBody({ diff }: { diff: AgentStreamDiff }): ReactNode {
+  const keys = occurrenceKeys(diff.files, ({ path }) => path);
   return (
     <>
       {diff.files.map((file, index) => (
-        <CodeDiff file={file} key={`${file.path}-${index}`} />
+        <CodeDiff file={file} key={keys[index]} />
       ))}
       <LeftOut count={diff.omitted} />
     </>
@@ -288,6 +290,7 @@ function FetchPart({ part, tool }: SlotProps): ReactNode {
 export const QUESTION_TITLE = "Question from the agent";
 
 function QuestionWords({ question }: { question: AgentStreamQuestion }): ReactNode {
+  const keys = occurrenceKeys(question.choices, (choice) => choice);
   return (
     <div className="space-y-1" data-testid="agent-question">
       <p className="whitespace-pre-wrap [overflow-wrap:anywhere]">{question.question}</p>
@@ -299,7 +302,7 @@ function QuestionWords({ question }: { question: AgentStreamQuestion }): ReactNo
       {question.choices.length === 0 ? null : (
         <ul className="list-disc ps-4">
           {question.choices.map((choice, index) => (
-            <li className="[overflow-wrap:anywhere]" key={`${index}-${choice}`}>
+            <li className="[overflow-wrap:anywhere]" key={keys[index]}>
               {choice}
             </li>
           ))}
@@ -313,12 +316,14 @@ function QuestionWords({ question }: { question: AgentStreamQuestion }): ReactNo
 function QuestionPart({ part, tool }: SlotProps): ReactNode {
   const call = viewOf(tool, "question");
   const waiting = tool.status === "pending" || tool.status === "in_progress";
+  const questions = call === undefined ? [] : [call.question, ...(call.more ?? [])];
+  const keys = occurrenceKeys(questions, ({ question }) => question);
   return (
     <ToolRow defaultOpen={waiting} part={part} title={QUESTION_TITLE} tool={tool}>
       {call === undefined ? null : (
         <>
-          {[call.question, ...(call.more ?? [])].map((question, index) => (
-            <QuestionWords key={`${index}-${question.question}`} question={question} />
+          {questions.map((question, index) => (
+            <QuestionWords key={keys[index]} question={question} />
           ))}
           <LeftOut count={call.omitted} many="questions" one="question" />
         </>
