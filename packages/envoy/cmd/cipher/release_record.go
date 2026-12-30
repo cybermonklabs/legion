@@ -29,8 +29,11 @@ const (
 	releaseLockName       = ".lock"
 	releaseTempName       = ".writing"
 	releaseRecordMaxBytes = 1 << 20
-	runtimeDirShown       = "$XDG_RUNTIME_DIR"
-	releaseRecordsShown   = runtimeDirShown + "/agent-secrets/" + releaseRecordsDir
+	// releaseRecordWriteMaxBytes leaves a revoke room to mark every release ended: marking one puts
+	// a quoted time of at most 37 bytes in place of null, and each release takes more than that.
+	releaseRecordWriteMaxBytes = releaseRecordMaxBytes / 2
+	runtimeDirShown            = "$XDG_RUNTIME_DIR"
+	releaseRecordsShown        = runtimeDirShown + "/agent-secrets/" + releaseRecordsDir
 )
 
 // releasedPair is one variable a release put a granted name's value, or its placeholder, in.
@@ -130,7 +133,7 @@ func beginRelease(environ []string, release recordedRelease) (*pendingRelease, e
 		}
 		record.Releases = append(record.Releases, release)
 		pending.scope, pending.index = scope, len(record.Releases)-1
-		return putReleaseRecord(root, record)
+		return putReleaseRecord(root, record, releaseRecordWriteMaxBytes)
 	})
 	switch {
 	case errors.Is(err, errNoRuntimeDir) || errors.Is(err, errors.ErrUnsupported):
@@ -147,11 +150,15 @@ func beginRelease(environ []string, release recordedRelease) (*pendingRelease, e
 // keeps only the variables the command gets as the process has them, since the others no longer
 // hold that release's values, and a release left with none is no longer held. held is this
 // process's environment, which an earlier release's command started with.
-func (p *pendingRelease) complete(held, childEnv []string, expiresAt *time.Time, names []releasedPair) error {
+//
+// It returns still holding the records' lock, so no revoke on this machine marks the release
+// between this check and the exec. The lock file is close-on-exec, so the exec lets go of it;
+// call done where the command does not take the process's place.
+func (p *pendingRelease) complete(held, childEnv []string, expiresAt *time.Time, names []releasedPair) (done func(), err error) {
 	if p == nil {
-		return nil
+		return func() {}, nil
 	}
-	return withReleaseRecords(p.environ, false, func(root *os.Root, scope releaseScope) error {
+	return holdReleaseRecords(p.environ, false, func(root *os.Root, scope releaseScope) error {
 		name := strconv.Itoa(p.scope.pid)
 		record, err := readReleaseRecord(root, name)
 		if err != nil {
@@ -178,8 +185,28 @@ func (p *pendingRelease) complete(held, childEnv []string, expiresAt *time.Time,
 			}
 		}
 		record.Releases = append(kept, own)
-		return putReleaseRecord(root, record)
+		return putReleaseRecord(root, record, releaseRecordWriteMaxBytes)
 	})
+}
+
+// keepsRecordVariables refuses a command environment that sets, changes or takes away a variable a
+// record is written from, whichever release named it: the command line or the broker's answer. A
+// use command in the command would read the value there as its runtime directory or its session.
+func keepsRecordVariables(environ, childEnv []string, pairs []releasedPair) error {
+	for _, variable := range append([]string{"XDG_RUNTIME_DIR"}, requestSessionVars...) {
+		before, had := lookupEnv(environ, variable)
+		after, has := lookupEnv(childEnv, variable)
+		if had == has && before == after {
+			continue
+		}
+		for _, pair := range pairs {
+			if pair.Variable == variable {
+				return refuseRelease("%s would go in %s, which a use command reads to record its release, so no release goes there", pair.Name, variableWords(variable))
+			}
+		}
+		return refuseRelease("the release would change %s, which a use command reads to record its release", variableWords(variable))
+	}
+	return nil
 }
 
 // endReleaseRecords marks ended each record's release of grantID, once its revoke has succeeded,
@@ -232,29 +259,45 @@ func warnUnendedRecords(stderr io.Writer, prefix, grantID string) {
 // With create unset, a releases directory, or a runtime directory, that is not there is
 // errNoRecords.
 func withReleaseRecords(environ []string, create bool, fn func(root *os.Root, scope releaseScope) error) error {
+	unlock, err := holdReleaseRecords(environ, create, fn)
+	if err != nil {
+		return err
+	}
+	unlock()
+	return nil
+}
+
+// holdReleaseRecords is withReleaseRecords, but where fn succeeds it returns still holding the
+// lock, and unlock lets go of it.
+func holdReleaseRecords(environ []string, create bool, fn func(root *os.Root, scope releaseScope) error) (unlock func(), err error) {
 	base := envValue(environ, "XDG_RUNTIME_DIR")
 	if base == "" {
-		return errNoRuntimeDir
+		return nil, errNoRuntimeDir
 	}
 	namespace, err := pidNamespace()
 	if err != nil {
-		return err
+		return nil, err
 	}
 	scope := releaseScope{pid: os.Getpid(), namespace: namespace}
+	if err := procShowsOwnPIDs(scope.pid); err != nil {
+		return nil, err
+	}
 	if scope.start, err = processStart(scope.pid); err != nil {
-		return fmt.Errorf("read this process's start in /proc: %w", err)
+		return nil, fmt.Errorf("read this process's start in /proc: %w", err)
 	}
 	root, err := openReleaseRecords(base, create)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer root.Close()
-	unlock, err := lockReleaseRecords(root)
-	if err != nil {
-		return err
+	if unlock, err = lockReleaseRecords(root); err != nil {
+		return nil, err
 	}
-	defer unlock()
-	return fn(root, scope)
+	if err := fn(root, scope); err != nil {
+		unlock()
+		return nil, err
+	}
+	return unlock, nil
 }
 
 // openReleaseRecords opens $XDG_RUNTIME_DIR/agent-secrets/releases through an os.Root, so no link
@@ -266,6 +309,8 @@ func openReleaseRecords(base string, create bool) (*os.Root, error) {
 	if !filepath.IsAbs(base) {
 		return nil, errors.New("XDG_RUNTIME_DIR is not an absolute path (its value is not printed), which the XDG base directory specification makes invalid")
 	}
+	// A trailing slash would make Lstat follow a link at the last name.
+	base = filepath.Clean(base)
 	info, err := os.Lstat(base)
 	if errors.Is(err, fs.ErrNotExist) && !create {
 		return nil, errNoRecords
@@ -422,7 +467,7 @@ func tidyReleaseRecords(root *os.Root, scope releaseScope, liveness releaseLiven
 		}
 		changed, err := keep(&record)
 		if err == nil && changed {
-			err = putReleaseRecord(root, record)
+			err = putReleaseRecord(root, record, releaseRecordMaxBytes)
 		}
 		errs = errors.Join(errs, err)
 	}
@@ -487,15 +532,16 @@ func readReleaseRecord(root *os.Root, name string) (releaseRecord, error) {
 
 // putReleaseRecord replaces releases/<pid> with record: written in full to a file only the lock's
 // holder writes, made owner-only, then renamed into place, so a reader sees the old record or the
-// new one, and a link left at either name is replaced and never followed. A record longer than a
-// reader takes is never written.
-func putReleaseRecord(root *os.Root, record releaseRecord) error {
+// new one, and a link left at either name is replaced and never followed. A record longer than
+// limit is never written: releaseRecordWriteMaxBytes for a run, and releaseRecordMaxBytes, all a
+// reader takes, for a revoke.
+func putReleaseRecord(root *os.Root, record releaseRecord, limit int) error {
 	data, err := json.Marshal(record)
 	if err != nil {
 		return err
 	}
-	if len(data) > releaseRecordMaxBytes {
-		return fmt.Errorf("the release record would be %d bytes, more than the %d a reader takes", len(data), releaseRecordMaxBytes)
+	if len(data) > limit {
+		return fmt.Errorf("the release record would be %d bytes, more than the %d it may take", len(data), limit)
 	}
 	if err := root.Remove(releaseTempName); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return fmt.Errorf("clear the release record's temporary file: %w", withoutPath(err))

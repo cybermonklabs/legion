@@ -144,7 +144,10 @@ $XDG_RUNTIME_DIR/agent-secrets/releases/<pid>
 The `releases` directory is mode 0700 and each record is mode 0600.
 A record holds no secret value.
 It names the process the use command became.
-The processes that command starts inherit its environment, so a reader that stops a recorded process stops its descendants too.
+The processes that command starts inherit its environment, so they hold the values too, and no record names them.
+While the recorded process runs, a reader finds them by the parent pid in field 4 of each `/proc/<pid>/stat`.
+Stopping the recorded process does not stop them.
+A descendant that outlives the recorded process is no longer its child, and nothing here finds it.
 
 ### When a record is written
 
@@ -159,11 +162,15 @@ With `XDG_RUNTIME_DIR` set, a reader can rely on this: every process that a use 
   To run without a record, unset `XDG_RUNTIME_DIR`.
 
 - If a revoke on this machine marks the release ended between those two steps, the command does not run.
+  The use command asks the broker nothing after it adds the names, and it holds the records' lock from that check until its command takes its place, so a revoke on this machine either marks the release first or waits until the command runs.
   So once `agent-secrets revoke` has returned, every process that holds or will hold the grant's values is in a record that names the grant.
 
 - The use command never follows a symbolic link at `XDG_RUNTIME_DIR`, at either directory under it, at the lock or at a record's name.
 
-- It refuses a release into `XDG_RUNTIME_DIR` or a variable it reads its session from (`OMP_SESSION_ID`, `ENVOY_SESSION_ID`, `CLAUDE_CODE_SESSION_ID` and `CODEX_THREAD_ID`), since a use command that it runs would write that value into its own record.
+- It runs nothing where a release would put a value in, change or take away `XDG_RUNTIME_DIR` or a variable it reads its session from (`OMP_SESSION_ID`, `ENVOY_SESSION_ID`, `CLAUDE_CODE_SESSION_ID` and `CODEX_THREAD_ID`), whether the command line or the broker's answer names it.
+  A use command that its command runs would read that value as its runtime directory or its session.
+
+- It writes no record under a `/proc` mounted for another pid namespace than its own, since a pid there names another process.
 
 With `XDG_RUNTIME_DIR` unset, the use command writes no record and runs as before.
 A process that reads the records has the same environment, so it knows there are none.
@@ -217,6 +224,7 @@ A record is one JSON object:
   A revoke that finds the release already ended leaves the first time.
 
 - `names` gives each granted name with the variable it went in: `NAME` goes in `NAME`, and `NAME=VARIABLE` in `VARIABLE` alone.
+  A name behind the airlock goes in each variable its kind declares, and a GitHub name's placeholder also in `CIPHER_GIT_PLACEHOLDER`, where git's credential helper reads it.
   It is empty while the use command has not yet received the values; that use command either fills it in or exits without running its command.
   When a nested use command replaces or removes a variable, the earlier release no longer names it, and an earlier release left with no variable is removed.
 
@@ -243,6 +251,7 @@ A record is one JSON object:
 
 - Writers hold an exclusive `flock` on `releases/.lock` and put a complete file in place by renaming it, so a reader sees a whole record and needs no lock.
   A record is never longer than 1 MiB.
+  A use command writes one of at most half that, which leaves a revoke room to mark every release in it ended.
 
 ## End every session's access to a secret
 

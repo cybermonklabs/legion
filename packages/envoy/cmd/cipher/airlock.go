@@ -1328,5 +1328,10 @@ func releasedVariables(environ []string, args []nameArg, values map[string]strin
 			released.drop[variable] = true
 		}
 	}
+	if len(github) == 1 {
+		// git's credential helper reads the GitHub name's placeholder from here, so the command
+		// holds the release while this variable keeps it, whatever happens to the name's own.
+		released.pairs = append(released.pairs, releasedPair{Name: github[0].name, Variable: gitPlaceholderVar})
+	}
 	return released, nil
 }

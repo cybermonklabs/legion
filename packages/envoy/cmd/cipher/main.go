@@ -1205,13 +1205,21 @@ func cmdExec(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "agent-secrets: %v; nothing was run\n", err)
 		return 1
 	}
+	if err := keepsRecordVariables(environ, childEnv, released.pairs); err != nil {
+		fmt.Fprintf(stderr, "agent-secrets: %v; nothing was run\n", err)
+		return exitUsageError
+	}
 
-	if err := pending.complete(os.Environ(), childEnv, values.ExpiresAt, released.pairs); err != nil {
+	// Everything that can wait, on the broker or on a full pipe, comes before complete, which
+	// returns holding the records' lock until the exec.
+	fmt.Fprintf(stderr, "agent-secrets: %s from %s\n", strings.Join(names, ", "), src())
+	done, err := pending.complete(os.Environ(), childEnv, values.ExpiresAt, released.pairs)
+	if err != nil {
 		fmt.Fprintf(stderr, "agent-secrets: %v; nothing was run\n", err)
 		return 1
 	}
-	fmt.Fprintf(stderr, "agent-secrets: %s from %s\n", strings.Join(names, ", "), src())
 	if err := syscall.Exec(path, command, childEnv); err != nil {
+		done()
 		fmt.Fprintf(stderr, "agent-secrets: exec %s: %v\n", command[0], err)
 		return 1
 	}

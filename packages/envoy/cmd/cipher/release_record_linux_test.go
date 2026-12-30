@@ -7,14 +7,20 @@ import (
 	"errors"
 	"io"
 	"io/fs"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/unix"
 
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -274,9 +280,11 @@ func recordRun(t *testing.T, environ []string, grant string, held, childEnv []st
 	if err != nil || pending == nil {
 		t.Fatalf("beginRelease(%s) = %v, %v; want a pending release", grant, pending, err)
 	}
-	if err := pending.complete(held, childEnv, nil, names); err != nil {
+	done, err := pending.complete(held, childEnv, nil, names)
+	if err != nil {
 		t.Fatalf("complete(%s): %v", grant, err)
 	}
+	done()
 }
 
 func TestAReleaseRecordsEachNameWithTheVariableItWentIn(t *testing.T) {
@@ -348,7 +356,7 @@ func TestARevokeBetweenReleaseAndRunRunsNothing(t *testing.T) {
 	if err := endReleaseRecords(environ, grant, time.Now()); err != nil {
 		t.Fatal(err)
 	}
-	err = pending.complete(nil, []string{"DEMO=value"}, nil, []releasedPair{{Name: "DEMO", Variable: "DEMO"}})
+	_, err = pending.complete(nil, []string{"DEMO=value"}, nil, []releasedPair{{Name: "DEMO", Variable: "DEMO"}})
 	var ended errEndedBeforeRun
 	if !errors.As(err, &ended) || ended.grantID != grant {
 		t.Errorf("complete after a revoke = %v; want errEndedBeforeRun for %s", err, grant)
@@ -432,6 +440,35 @@ func TestNoReleaseRecordIsWrittenThroughALink(t *testing.T) {
 			t.Errorf("the record is %v (stat error %v); want a regular file of mode 0600 in the link's place", info, err)
 		}
 	})
+	t.Run("XDG_RUNTIME_DIR is a link named with a trailing slash", func(t *testing.T) {
+		t.Parallel()
+		runtime, elsewhere := filepath.Join(t.TempDir(), "run"), t.TempDir()
+		if err := os.Symlink(elsewhere, runtime); err != nil {
+			t.Fatal(err)
+		}
+		pending, err := beginRelease([]string{"XDG_RUNTIME_DIR=" + runtime + "/"}, unitRelease("grant-one"))
+		if pending != nil || err == nil || !strings.Contains(err.Error(), "$XDG_RUNTIME_DIR is a symbolic link") {
+			t.Errorf("beginRelease = %v, %v; want the refusal of the link", pending, err)
+		}
+		if entries, err := os.ReadDir(elsewhere); err != nil || len(entries) != 0 {
+			t.Errorf("the link's target holds %d entries (read error %v); want none", len(entries), err)
+		}
+	})
+	t.Run("the lock is a link to nothing", func(t *testing.T) {
+		t.Parallel()
+		runtime := t.TempDir()
+		dir := makeRecordDirs(t, runtime, 0o700, 0o700)
+		if err := os.Symlink("absent", filepath.Join(dir, ".lock")); err != nil {
+			t.Fatal(err)
+		}
+		pending, err := beginRelease([]string{"XDG_RUNTIME_DIR=" + runtime}, unitRelease("grant-one"))
+		if pending != nil || err == nil || !strings.Contains(err.Error(), "is not a regular file of its own") {
+			t.Errorf("beginRelease = %v, %v; want the refusal of the lock", pending, err)
+		}
+		if _, err := os.Lstat(filepath.Join(dir, "absent")); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("stat of the lock link's target: %v; want it never made", err)
+		}
+	})
 }
 
 // An agent-secrets directory others may only read is allowed because the key directory may
@@ -476,8 +513,11 @@ func TestARunWithoutXDGRuntimeDirWritesNoRecord(t *testing.T) {
 	if pending != nil || err != nil {
 		t.Errorf("beginRelease without XDG_RUNTIME_DIR = %v, %v; want nil, nil", pending, err)
 	}
-	if err := pending.complete(nil, nil, nil, nil); err != nil {
-		t.Errorf("complete of no pending release = %v; want nil", err)
+	done, err := pending.complete(nil, nil, nil, nil)
+	if err != nil || done == nil {
+		t.Errorf("complete of no pending release = %v; want nil, and a done to call", err)
+	} else {
+		done()
 	}
 	if err := endReleaseRecords(environ, "grant-one", time.Now()); err != nil {
 		t.Errorf("endReleaseRecords without XDG_RUNTIME_DIR = %v; want nil", err)
@@ -639,7 +679,7 @@ func TestARecordTooLongToReadIsNeverWritten(t *testing.T) {
 	for i := range names {
 		names[i] = releasedPair{Name: "N", Variable: "PADDING_" + strconv.Itoa(i)}
 	}
-	if err := pending.complete(nil, nil, nil, names); err == nil || !strings.Contains(err.Error(), "more than the") {
+	if _, err := pending.complete(nil, nil, nil, names); err == nil || !strings.Contains(err.Error(), "more than the") {
 		t.Errorf("complete with %d names = %v; want the refusal of a record too long to read", len(names), err)
 	}
 	if after, err := os.ReadFile(ownRecordPath(runtime)); err != nil || !bytes.Equal(after, before) {
@@ -670,5 +710,268 @@ func TestAZombieHoldsNoValues(t *testing.T) {
 	})
 	if _, err := processStart(os.Getpid()); err != nil {
 		t.Errorf("processStart of this running process: %v", err)
+	}
+}
+
+// A kind's release names the variables its placeholder goes in, so the broker, and not only the
+// command line, can name one a record is written from. The control is a variable no record is
+// written from.
+func TestNoReleaseFromTheBrokerGoesInAVariableARecordIsWrittenFrom(t *testing.T) {
+	t.Parallel()
+	binary, keyDir := buildAgentSecrets(t), newKeyDir(t)
+	for _, variable := range []string{"CONTROL_ALIAS", "OMP_SESSION_ID", "XDG_RUNTIME_DIR"} {
+		t.Run(variable, func(t *testing.T) {
+			t.Parallel()
+			runtime := t.TempDir()
+			s := newCipherStandIn(t)
+			s.answerRelease(t, "release-variables.json", map[string]releaseEntry{
+				"UONE": {from: "AIRLOCK_ANTHROPIC_KIND", variables: []string{variable}},
+			})
+			stdout, stderr, exit := s.runIsolated(t, binary, keyDir, "", []string{"XDG_RUNTIME_DIR=" + runtime, "OMP_SESSION_ID=session-unit"},
+				"UONE", "--", "sh", "-c", "printf ran")
+			if variable == "CONTROL_ALIAS" {
+				if exit != 0 || stdout != "ran" {
+					t.Errorf("control: exit %d, stdout %q, stderr %q; want the command run", exit, stdout, stderr)
+				}
+				return
+			}
+			if exit == 0 || stdout != "" || !strings.Contains(stderr, variable) || !strings.Contains(stderr, "nothing was run") || strings.Contains(stderr, runtime) {
+				t.Errorf("a release into %s: exit %d, stdout %q, stderr %q; want nothing run, the refusal naming %s, and no runtime path", variable, exit, stdout, stderr, variable)
+			}
+		})
+	}
+}
+
+// A revoke on this machine that lands while a use command still waits on the broker, after the
+// broker released its values, stops the run: the run asks the broker nothing once its names are in
+// its record, so no such wait comes after the check that would see the revoke.
+func TestARevokeWhileARunWaitsOnTheBrokerRunsNothing(t *testing.T) {
+	t.Parallel()
+	binary, keyDir, runtime := buildAgentSecrets(t), newKeyDir(t), t.TempDir()
+	const grant = "4f0e9b6d-58a7-4c1e-9d0b-2a6c7e5f3b18"
+	entered, unblock := make(chan struct{}), make(chan struct{})
+	var revoked atomic.Bool
+	var enteredOnce, unblockOnce sync.Once
+	resume := func() { unblockOnce.Do(func() { close(unblock) }) }
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /v1/requests", func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, map[string]any{"request_id": "request-unit", "grant_id": grant, "state": "granted"})
+	})
+	mux.HandleFunc("POST /v1/grants/"+grant+"/values", func(w http.ResponseWriter, _ *http.Request) {
+		if revoked.Load() {
+			http.Error(w, "revoked", http.StatusForbidden)
+			return
+		}
+		writeJSON(w, map[string]any{"values": map[string]string{"DEMO": "unit-value"}})
+	})
+	mux.HandleFunc("POST /v1/grants/"+grant+"/revoke", func(w http.ResponseWriter, _ *http.Request) {
+		revoked.Store(true)
+		w.WriteHeader(http.StatusNoContent)
+	})
+	mux.HandleFunc("GET /v1/settings", func(w http.ResponseWriter, r *http.Request) {
+		enteredOnce.Do(func() { close(entered) })
+		select {
+		case <-unblock:
+			writeJSON(w, fakeSettings)
+		case <-r.Context().Done():
+		}
+	})
+	server := httptest.NewServer(mux)
+	defer server.Close()
+	defer resume()
+	env := []string{"XDG_RUNTIME_DIR=" + runtime, "OMP_SESSION_ID=session-unit"}
+	use := startAgentSecrets(t, binary, server.URL, keyDir, env, "DEMO", "--", "sh", "-c", `printf %s "${DEMO:+ran}"`)
+	select {
+	case <-entered:
+	case <-time.After(time.Minute):
+		resume()
+		t.Fatalf("the use command never asked for the broker's settings: exit %d, stderr %q", use.end(t), use.stderr.String())
+	}
+	if _, stderr, exit := runAgentSecrets(t, binary, server.URL, keyDir, env, "revoke", grant); exit != 0 || !revoked.Load() {
+		t.Fatalf("revoke: exit %d, stderr %q; want the grant revoked", exit, stderr)
+	}
+	dir := filepath.Join(runtime, "agent-secrets", "releases")
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ended int
+	for _, entry := range entries {
+		if _, ok := recordPID(entry.Name()); ok {
+			data, err := os.ReadFile(filepath.Join(dir, entry.Name()))
+			if err != nil {
+				t.Fatal(err)
+			}
+			ended += bytes.Count(data, []byte(`"ended_at":"`))
+		}
+	}
+	if ended != 1 {
+		t.Fatalf("after the revoke the records mark %d releases ended; want the run's one", ended)
+	}
+	resume()
+	if code := use.end(t); code == 0 || use.stdout.String() != "" || !strings.Contains(use.stderr.String(), "revoked on this machine before its command ran") {
+		t.Errorf("after the revoke: exit %d, stdout %q, stderr %q; want nothing run", code, use.stdout.String(), use.stderr.String())
+	}
+}
+
+// Git's credential helper reads a GitHub name's placeholder from CIPHER_GIT_PLACEHOLDER, which a
+// nested run with no GitHub name of its own keeps, so the command still holds the outer release
+// after the nested run replaces the variable the name went in.
+func TestANestedRunKeepsTheGitPlaceholderItsCommandStillHolds(t *testing.T) {
+	t.Parallel()
+	runtime := t.TempDir()
+	environ := []string{"XDG_RUNTIME_DIR=" + runtime}
+	const placeholder = "agent-secrets-placeholder-unitgithub0000000000000000000"
+	outerArgs, err := parseNameArgs([]string{"GITHUB_UNIT=GH_TOKEN"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	airlock := &AirlockRelease{
+		ProxyURL: "http://localhost:1", ProxyPassword: "unit-proxy-password",
+		Names: map[string]AirlockName{"GITHUB_UNIT": {Value: placeholder, Slots: map[string]string{"value": placeholder}, Hosts: []string{"github.com"}}},
+	}
+	outer, err := releasedVariables(environ, outerArgs, nil, airlock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	outerEnv, err := buildChildEnv(environ, outer, airlock, airlockFiles{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	recordRun(t, environ, "grant-outer", environ, outerEnv, outer.pairs...)
+	innerArgs, err := parseNameArgs([]string{"PLAIN=GH_TOKEN"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	inner, err := releasedVariables(outerEnv, innerArgs, map[string]string{"PLAIN": "plain-value"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	innerEnv, err := buildChildEnv(outerEnv, inner, nil, airlockFiles{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if envValue(innerEnv, gitPlaceholderVar) != placeholder || envValue(innerEnv, "GH_TOKEN") != "plain-value" {
+		t.Fatalf("control: the nested command gets GH_TOKEN %q and %s %q; want the plain value and the outer placeholder",
+			envValue(innerEnv, "GH_TOKEN"), gitPlaceholderVar, envValue(innerEnv, gitPlaceholderVar))
+	}
+	recordRun(t, environ, "grant-inner", outerEnv, innerEnv, inner.pairs...)
+	record := readOwnRecord(t, runtime)
+	want := []releasedPair{{Name: "GITHUB_UNIT", Variable: gitPlaceholderVar}}
+	if len(record.Releases) != 2 || record.Releases[0].GrantID != "grant-outer" || !slices.Equal(record.Releases[0].Names, want) {
+		t.Errorf("the record holds %+v; want grant-outer in %s alone, then grant-inner", record.Releases, gitPlaceholderVar)
+	}
+}
+
+// Marking a release ended makes its record longer, so every record a run writes leaves a revoke
+// room to mark it. The record of half the limit shows the room is not all of it.
+func TestEveryRecordARunWritesCanBeMarkedEnded(t *testing.T) {
+	t.Parallel()
+	const grant = "4f0e9b6d-58a7-4c1e-9d0b-2a6c7e5f3b18"
+	for _, size := range []int{releaseRecordMaxBytes / 2, releaseRecordMaxBytes} {
+		runtime := t.TempDir()
+		environ := []string{"XDG_RUNTIME_DIR=" + runtime}
+		pending, err := beginRelease(environ, unitRelease(grant))
+		if err != nil {
+			t.Fatal(err)
+		}
+		record := readOwnRecord(t, runtime)
+		record.Releases[0].Names = []releasedPair{{Name: "DEMO"}}
+		empty, err := json.Marshal(record)
+		if err != nil {
+			t.Fatal(err)
+		}
+		names := []releasedPair{{Name: "DEMO", Variable: strings.Repeat("V", size-len(empty))}}
+		done, err := pending.complete(nil, nil, nil, names)
+		if err != nil {
+			if size == releaseRecordMaxBytes/2 {
+				t.Errorf("complete of a record of %d bytes: %v; want it written", size, err)
+			}
+			continue
+		}
+		done()
+		err = endReleaseRecords(environ, grant, time.Now())
+		if marked := readOwnRecord(t, runtime); err != nil || marked.Releases[0].EndedAt == nil {
+			t.Errorf("a run wrote a record of %d bytes, and a revoke could not mark it ended: %v", size, err)
+		}
+	}
+}
+
+// complete returns holding the records' lock, which the exec lets go of, so a revoke on this
+// machine cannot mark the release between complete's check and the command.
+func TestARunHoldsTheRecordsUntilItsCommandRuns(t *testing.T) {
+	t.Parallel()
+	runtime := t.TempDir()
+	environ := []string{"XDG_RUNTIME_DIR=" + runtime}
+	pending, err := beginRelease(environ, unitRelease("grant-held"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	lock, err := os.OpenFile(filepath.Join(runtime, "agent-secrets", "releases", ".lock"), os.O_RDWR, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Close()
+	if err := unix.Flock(int(lock.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil {
+		t.Fatalf("control: the lock before complete: %v; want it free", err)
+	}
+	if err := unix.Flock(int(lock.Fd()), unix.LOCK_UN); err != nil {
+		t.Fatal(err)
+	}
+	done, err := pending.complete(nil, []string{"DEMO=value"}, nil, []releasedPair{{Name: "DEMO", Variable: "DEMO"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := unix.Flock(int(lock.Fd()), unix.LOCK_EX|unix.LOCK_NB); !errors.Is(err, unix.EWOULDBLOCK) {
+		t.Errorf("the lock after complete: %v; want it held", err)
+	}
+	done()
+	if err := unix.Flock(int(lock.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil {
+		t.Errorf("the lock after done: %v; want it free", err)
+	}
+}
+
+// Under a /proc that an ancestor pid namespace mounted, os.Getpid names another process there.
+func TestRecordsNeedAProcOfTheirOwnPIDNamespace(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		status string
+		pid    int
+		ok     bool
+	}{
+		{"Name:\tsh\nNSpid:\t37\nNSpgid:\t37\n", 37, true},
+		{"Name:\tsh\nNSpid:\t4123\t37\n", 37, false},
+		{"Name:\tsh\nNSpid:\t38\n", 37, false},
+		{"Name:\tsh\nPid:\t37\n", 37, false},
+	} {
+		if err := ownNamespaceStatus([]byte(row.status), row.pid); (err == nil) != row.ok {
+			t.Errorf("ownNamespaceStatus(%q, %d) = %v; want ok %t", row.status, row.pid, err, row.ok)
+		}
+	}
+	if err := procShowsOwnPIDs(os.Getpid()); err != nil {
+		t.Errorf("procShowsOwnPIDs of this process: %v", err)
+	}
+}
+
+// A release that takes away a variable a record is written from leaves a nested use command with no
+// runtime directory, or another session, as surely as one that fills it.
+func TestARunKeepsEveryVariableARecordIsWrittenFrom(t *testing.T) {
+	t.Parallel()
+	environ := []string{"XDG_RUNTIME_DIR=/run/user/1000", "OMP_SESSION_ID=session-unit", "OTHER=a"}
+	for _, row := range []struct {
+		childEnv []string
+		pairs    []releasedPair
+		refusal  string
+	}{
+		{[]string{"OMP_SESSION_ID=session-unit", "OTHER=a"}, nil, "the release would change the variable XDG_RUNTIME_DIR"},
+		{[]string{"XDG_RUNTIME_DIR=/run/user/1000", "OMP_SESSION_ID=placeholder"}, []releasedPair{{Name: "UONE", Variable: "OMP_SESSION_ID"}}, "UONE would go in the variable OMP_SESSION_ID"},
+		{[]string{"XDG_RUNTIME_DIR=/run/user/1000", "OMP_SESSION_ID=session-unit", "CODEX_THREAD_ID=x"}, nil, "the release would change the variable CODEX_THREAD_ID"},
+	} {
+		if err := keepsRecordVariables(environ, row.childEnv, row.pairs); err == nil || !strings.Contains(err.Error(), row.refusal) {
+			t.Errorf("keepsRecordVariables(%q) = %v; want %q", row.childEnv, err, row.refusal)
+		}
+	}
+	if err := keepsRecordVariables(environ, []string{"XDG_RUNTIME_DIR=/run/user/1000", "OMP_SESSION_ID=session-unit", "OTHER=b"}, nil); err != nil {
+		t.Errorf("control: a run that changes OTHER alone: %v", err)
 	}
 }

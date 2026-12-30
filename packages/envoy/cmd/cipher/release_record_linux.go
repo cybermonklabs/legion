@@ -50,20 +50,57 @@ func pidNamespace() (string, error) {
 	return namespace, nil
 }
 
+// procShowsOwnPIDs refuses a /proc mounted for another pid namespace than this process's, such as
+// an ancestor's that a nested namespace inherited: there a pid names another process than the one
+// os.Getpid and the records mean. NSpid in /proc/self/status lists this process's pid in each
+// namespace from the one /proc was mounted for down to its own, so it holds one pid exactly when
+// the two are the same.
+func procShowsOwnPIDs(pid int) error {
+	status, err := os.ReadFile("/proc/self/status")
+	if err != nil {
+		return fmt.Errorf("read /proc/self/status: %w", err)
+	}
+	return ownNamespaceStatus(status, pid)
+}
+
+func ownNamespaceStatus(status []byte, pid int) error {
+	for _, line := range strings.Split(string(status), "\n") {
+		listed, ok := strings.CutPrefix(line, "NSpid:")
+		if !ok {
+			continue
+		}
+		pids := strings.Fields(listed)
+		if len(pids) == 1 && pids[0] == strconv.Itoa(pid) {
+			return nil
+		}
+		return fmt.Errorf("/proc is mounted for another pid namespace than this process's (NSpid %s, pid %d), so the pids it shows are not the records' pids", strings.Join(pids, " "), pid)
+	}
+	return errors.New("/proc/self/status gives no NSpid, which tells whether /proc is mounted for this process's pid namespace")
+}
+
 // lockReleaseRecords takes the lock every writer of the records holds while it reads and rewrites
 // them, so a revoke and a run never lose each other's change. The lock is a regular file of its own
-// name, never one a link leads to. A holder that does not let go within releaseLockWait leaves this
-// call without the lock.
+// name, opened without following a link at it, so a link there is refused and its target never
+// made. A holder that does not let go within releaseLockWait leaves this call without the lock.
+// The file is close-on-exec, as every file Go opens is, so an exec lets go of the lock.
 func lockReleaseRecords(root *os.Root) (func(), error) {
-	f, err := root.OpenFile(releaseLockName, os.O_RDWR|os.O_CREATE, 0o600)
+	dir, err := root.Open(".")
 	if err != nil {
-		return nil, fmt.Errorf("open the release records' lock: %w", withoutPath(err))
+		return nil, fmt.Errorf("open %s: %w", releaseRecordsShown, withoutPath(err))
 	}
-	info, err := root.Lstat(releaseLockName)
-	opened, statErr := f.Stat()
-	if err != nil || statErr != nil || !info.Mode().IsRegular() || !os.SameFile(info, opened) {
+	fd, err := unix.Openat(int(dir.Fd()), releaseLockName, unix.O_RDWR|unix.O_CREAT|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0o600)
+	dir.Close()
+	notOwn := fmt.Errorf("%s/%s is not a regular file of its own, which the records are locked by", releaseRecordsShown, releaseLockName)
+	if errors.Is(err, unix.ELOOP) {
+		return nil, notOwn
+	}
+	if err != nil {
+		return nil, fmt.Errorf("open the release records' lock: %w", err)
+	}
+	f := os.NewFile(uintptr(fd), releaseLockName)
+	if info, err := f.Stat(); err != nil || !info.Mode().IsRegular() {
 		f.Close()
-		return nil, fmt.Errorf("%s/%s is not a regular file of its own, which the records are locked by", releaseRecordsShown, releaseLockName)
+		return nil, notOwn
 	}
 	deadline := time.Now().Add(releaseLockWait)
 	for {
