@@ -57,8 +57,8 @@
 --       volume read-only at /legion and nothing else mounted. `claims.json` from (b) goes to the
 --       import's standard input (`--claims -`). The session database's postgres:// URL goes in
 --       first, from a file of mode 0600 on the operator's machine, on the standard input of its own
---       exec, into /tmp/import/dsn, a file of mode 0600 in a directory of mode 0700 (`umask 077 &&
---       mkdir /tmp/import && cat > /tmp/import/dsn`), so no command line holds it.
+--       exec, into /tmp/import/dsn, a file of mode 0600 in a directory of mode 0700
+--       (`umask 077 && mkdir /tmp/import && cat > /tmp/import/dsn`), so no command line holds it.
 --       Under `postgres` that URL is the value of the providers Secret's `session_dsn_secret` key;
 --       under `cloudsql-iam` it is the operator's to supply, since no pod holds one, and the
 --       import takes it the same way under either, as a `--dsn-file` the machine can reach.
@@ -146,10 +146,10 @@
 --    The query lists every claim that records a Sandbox locator at all, which is stricter than the
 --    boot check: on the earlier release every such locator is a per-claim one.
 --
--- 5. Dump the database, PGPASSFILE=<pgpass file> pg_dump -Fc -T omp_session_files
---    -T omp_session_files_parts -f <dump file> '<postgres_url>', with both placeholders as
---    docs/kubernetes/the-ways-back-a-rollback-runs.md ("Reaching the database") defines them. It
---    is the only way back. The two -T options exclude omp_session_files and
+-- 5. Dump the database,
+--      PGPASSFILE=<pgpass file> pg_dump -Fc -T omp_session_files -T omp_session_files_parts -f <dump file> '<postgres_url>'
+--    with both placeholders as docs/kubernetes/the-ways-back-a-rollback-runs.md ("Reaching the
+--    database") defines them. It is the only way back. The two -T options exclude omp_session_files and
 --    omp_session_files_parts. A rollback restores the dump into a new database, so the session
 --    tables in this one are left as they stand.
 --
