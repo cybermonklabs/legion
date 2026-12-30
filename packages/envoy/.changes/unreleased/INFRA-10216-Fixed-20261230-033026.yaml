@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  The merge window no longer gives up a whole repository as unread ("GitHub not read since ...") while its reads work. A repair pass now asks whether the window's events are applied at the end of the pass, not at each repository's turn, so a repository's partial read counts when the delivery durable catches up while the pass reads GitHub. A repair pass that finds more pull requests owed than it reads in one pass now has the next pass read the repository whole, which renews the read time, instead of waiting up to an hour. The repository's repair log line now says why a partial read does not count (`uncounted`), and the pass line names the repositories whose read time it moved (`read_at_moved`).
+time: 2026-12-30T03:30:26Z
+custom:
+  Issue: INFRA-10216

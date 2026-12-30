@@ -70,6 +70,10 @@ A fork's head branch can share a stack layer's name, so branch-name matching exc
 The intake settles a review of a repository outside the window before it decodes it, so that none waits in one of the `intakeMaxAckPending` in-flight slots.
 NATS advances a durable's acknowledgement floor only on subjects that the durable takes, and the stream also carries other lanes.
 A caught-up delivery durable can therefore stay below the stream's last sequence, so the repair pass also takes a bound durable with nothing pending or unacknowledged as caught up.
+The repair pass asks the delivery durable once, at its end, after every repository's read, so a durable that reaches the pass's starting sequence while the pass reads GitHub still counts.
+A partial read that makes every read it owes then moves `read_at` to the pass's start, never back.
+A repair pass that finds more pull requests owed than it reads (`windowRepairReads`) leaves `read_at`, and the next pass reads the repository whole.
+The `dispatch: merge window repository repair` line's `uncounted` field says why a partial read cannot move `read_at`, and the pass line's `read_at_moved` names the repositories whose `read_at` the pass moved.
 The window keys its own `mergeable` answers by head and base branch name, not by the base commit, so after a push to the base each of them is GitHub's at the old base.
 GitHub can answer `mergeable` with `UNKNOWN` while it computes the merges after such a push, so a complete read after a push to the default branch that leaves a pull request with no stored answer at its head owes more, up to `windowUnknownReads` at that base.
 Only a pull request that the complete read itself wrote counts as unanswered (`mergeable_read_at`): the read can pass over one with no approval, and counting that one would add reads that answer nothing.
