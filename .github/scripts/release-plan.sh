@@ -137,9 +137,6 @@ for candidate in $versions; do
   fi
 done
 if $shipped; then skip_release true; fi
-# The tag lookup above is the only consumer of the GitHub token in this
-# script.  Clear it so operator-selected package code (prebuild hooks,
-# prepack scripts) cannot read it.
 unset GH_TOKEN GITHUB_TOKEN
 
 unreleased="$package/.changes/unreleased"
@@ -162,11 +159,6 @@ if [ -z "$content_decision" ] && [ ${#npm_packages[@]} -gt 0 ] && [ "$#" -eq 0 ]
     pre_build_args=(--pre-build "$pre_build_script")
   fi
   if [ "$previous" = 0.0.0 ]; then
-    # Look up the registry to decide whether this is a first release or a
-    # manual publication without a tag.  A genuine E404 means the package
-    # is not on npm: skip immediately without a second query.  A non-E404
-    # failure (ETIMEDOUT, auth, network) is not safe to infer from: refuse
-    # the plan so the caller sees the error instead of a silent reservation.
     npm_published=''
     for name in "${npm_packages[@]}"; do
       if npm_result=$(npm view --json --prefer-online "$name" version); then
@@ -184,9 +176,6 @@ if [ -z "$content_decision" ] && [ ${#npm_packages[@]} -gt 0 ] && [ "$#" -eq 0 ]
       printf 'release-plan.sh: npm returned no valid version for %s; refusing to plan\n' "${npm_packages[0]}" >&2
       exit 1
     fi
-    # Compare against the published archive.  release-pack-decision.sh
-    # validates the version format, downloads the archive and runs the
-    # hash comparison.  A download failure exits non-zero.
     content_decision=$("$root/release-pack-decision.sh" "${pre_build_args[@]}" "$package" "$npm_published" "${npm_packages[@]}") || {
       printf 'release-plan.sh: pack comparison against npm %s failed for %s\n' "$npm_published" "$package" >&2
       exit 1

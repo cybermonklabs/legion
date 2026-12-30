@@ -41,14 +41,10 @@ if [ -z "$previous_tarball" ]; then
   fi
 fi
 
-# Force temp outside the repo so cp -a never recurses into it.
 work=$(TMPDIR=/tmp mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)
-# When this script runs from a sparse checkout that holds only scripts, the
-# source tree is elsewhere.  RELEASE_SOURCE_ROOT overrides the tree that is
-# copied and packed; $root still locates helper scripts.
 source_root=${RELEASE_SOURCE_ROOT:-$root}
 
 stamp() {
@@ -92,8 +88,6 @@ hash_tarball() {
   } | sha256sum | awk '{print $1}'
 }
 
-# For --previous-tarball, read the version from the archive root
-# manifest so the isolated copy is stamped to the same value.
 if [ -n "$previous_tarball" ]; then
   prev_extract="$work/prev-version"
   mkdir -p "$prev_extract"
@@ -109,35 +103,18 @@ if [ -n "$previous_tarball" ]; then
   rm -rf "$prev_extract"
 fi
 
-# Create an isolated copy of the source tree so prebuilds and prepack
-# hooks cannot mutate the checked-out working tree.  Tar with
-# --hard-dereference stores hard-linked files as independent copies so
-# in-place writes in the isolated tree never alias the original.
-# Excludes .git and node_modules to keep the copy fast; node_modules
-# is installed from the lockfile so workspace symlinks resolve within
-# the isolated tree (symlinking the original tree's node_modules back
-# causes bun build to see workspace packages from two distinct
-# realpaths and duplicate their code in every bundle).
 isolated="$work/isolated"
 mkdir -p "$isolated"
 if [[ "$package_dir" = /* ]]; then
-  # Standalone package (tests): copy the directory itself.
   cp -a "$package_dir/." "$isolated/"
   iso_pkg="$isolated"
 else
-  # Repository-relative path (CI): copy the repo, excluding heavy dirs.
   tar -cf - --hard-dereference --exclude='.git' --exclude='node_modules' -C "$source_root" . \
     | tar -xf - -C "$isolated"
-  # Install dependencies from the lockfile so workspace symlinks point
-  # inside the isolated tree.  --frozen-lockfile prevents resolution
-  # changes; --ignore-scripts prevents lifecycle hooks from running
-  # before the manifest is stamped.
   (cd "$isolated" && bun install --frozen-lockfile --ignore-scripts) >&2
   iso_pkg="$isolated/$package_dir"
 fi
 
-# Stamp version and repository.url on the isolated manifest, matching
-# the publisher scripts.
 iso_manifest="$iso_pkg/package.json"
 if [ -f "$iso_manifest" ]; then
   if [[ "$package_dir" != /* ]]; then
@@ -160,7 +137,6 @@ mkdir -p "$staging"
 pack_dir="$iso_pkg"
 
 if [ -n "$pre_build_script" ] && [[ "$pre_build_script" != /* ]]; then
-  # Relative paths in release-version-args.json are relative to $root.
   pre_build_script="$root/$pre_build_script"
 fi
 if [ -n "$pre_build_script" ]; then

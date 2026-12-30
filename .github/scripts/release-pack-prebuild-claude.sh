@@ -17,8 +17,6 @@ stamp() {
   )
 }
 
-# The pack-decision stamps version and repository.url in the main
-# package.json.  Stamp the remaining manifests the publisher touches.
 url=$("$isolated/.github/scripts/repo-paths.sh" repository_url)
 for host in "$isolated/$package_dir/.claude-plugin/plugin.json" \
             "$isolated/$package_dir/.omp-plugin/plugin.json" \

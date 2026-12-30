@@ -1,8 +1,5 @@
 #!/usr/bin/env bash
 set -euo pipefail
-# Resolve a family's version by reading release-version-args.json and
-# running release-plan.sh.  Writes KEY=VALUE lines to stdout.
-# With --resolved, prints only the resolved version.
 root=$(dirname "${BASH_SOURCE[0]}")
 
 resolved_only=false
