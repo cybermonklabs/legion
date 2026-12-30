@@ -1,5 +1,10 @@
 import { Menu as BaseMenu } from "@base-ui/react/menu";
-import { createContext, useContext, useState } from "react";
+import {
+  createContext,
+  type KeyboardEvent as ReactKeyboardEvent,
+  useContext,
+  useState,
+} from "react";
 import { buttonLook } from "./Button";
 import {
   isInputMethodKey,
@@ -95,6 +100,26 @@ export type MenuPopupProps = Omit<BaseMenu.Popup.Props, "className" | "finalFocu
     container?: PortalContainer | null;
   };
 
+function takeKeyOnce(event: ReactKeyboardEvent<HTMLElement>) {
+  const { currentTarget, key, target } = event;
+  if (key !== "Enter" && key !== " ") return;
+  if (!(target instanceof Element) || !target.matches('[role^="menuitem"]')) return;
+  if (!currentTarget.contains(target)) return;
+  if (event.repeat) {
+    event.preventDefault();
+    return;
+  }
+  const page = currentTarget.ownerDocument;
+  const takeRepeats = (next: KeyboardEvent) => {
+    if (!next.repeat) page.removeEventListener("keydown", takeRepeats, true);
+    else if (next.key === key) {
+      next.preventDefault();
+      next.stopPropagation();
+    }
+  };
+  page.addEventListener("keydown", takeRepeats, true);
+}
+
 export function MenuPopup({
   className,
   side,
@@ -104,6 +129,7 @@ export function MenuPopup({
   anchor,
   container,
   onKeyDown,
+  onKeyDownCapture,
   ...props
 }: MenuPopupProps) {
   const placement = usePopupLayer(container);
@@ -126,6 +152,10 @@ export function MenuPopup({
           onKeyDown={(event) => {
             onKeyDown?.(event);
             stopPopupKey(event);
+          }}
+          onKeyDownCapture={(event) => {
+            onKeyDownCapture?.(event);
+            takeKeyOnce(event);
           }}
           className={`${MENU_POPUP} ${placement.layer} ${className ?? ""}`}
         />

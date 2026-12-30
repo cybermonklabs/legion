@@ -1,7 +1,17 @@
 import { afterEach, expect, test } from "bun:test";
 import { act, fireEvent, render, renderHook, screen } from "@testing-library/react";
 import { useState } from "react";
-import { Menu, MenuItem, MenuPopup, MenuTrigger, Tab, TabList, TabPanel, Tabs } from "./index";
+import {
+  Menu,
+  MenuCheckboxItem,
+  MenuItem,
+  MenuPopup,
+  MenuTrigger,
+  Tab,
+  TabList,
+  TabPanel,
+  Tabs,
+} from "./index";
 import { type RestoreFocus, usePopupFinalFocus } from "./layers";
 
 test("by default a tab list moves the focus with an arrow key and selects a tab only when it is pressed", async () => {
@@ -55,6 +65,45 @@ test("a held menu keeps its trigger and refuses to open until released", async (
   fireEvent.click(trigger);
   expect(await screen.findByRole("menuitem", { name: "Assign" })).toBeDefined();
 });
+
+for (const key of [" ", "Enter"]) {
+  for (const role of ["menuitem", "menuitemcheckbox"]) {
+    test(`a ${role} takes ${key === " " ? "Space" : key} once however long it is held, and what gets the focus next takes none of it`, () => {
+      let presses = 0;
+      const press = () => presses++;
+      render(
+        <>
+          <Menu open>
+            <MenuTrigger>Actions</MenuTrigger>
+            <MenuPopup aria-label="Actions">
+              {role === "menuitem" ? (
+                <MenuItem closeOnClick={false} onClick={press}>
+                  Pin
+                </MenuItem>
+              ) : (
+                <MenuCheckboxItem onClick={press}>Pin</MenuCheckboxItem>
+              )}
+            </MenuPopup>
+          </Menu>
+          <input aria-label="Title" />
+        </>
+      );
+      const item = screen.getByRole(role, { name: "Pin" });
+      const title = screen.getByLabelText("Title");
+      fireEvent.keyDown(item, { key, repeat: true });
+      expect(presses, "a key held since before the menu opened").toBe(0);
+      fireEvent.keyDown(item, { key });
+      fireEvent.keyDown(item, { key, repeat: true });
+      expect(presses).toBe(1);
+      expect(fireEvent.keyDown(title, { key, repeat: true }), "the same hold").toBe(false);
+      fireEvent.keyUp(title, { key });
+      expect(fireEvent.keyDown(title, { key }), "a new press").toBe(true);
+      expect(fireEvent.keyDown(title, { key, repeat: true }), "a new hold").toBe(true);
+      fireEvent.keyDown(item, { key });
+      expect(presses).toBe(2);
+    });
+  }
+}
 
 test("a tab controls the panel id its caller supplies", () => {
   render(
