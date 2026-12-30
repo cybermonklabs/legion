@@ -602,9 +602,6 @@ func (s *Server) writeIssueAttempt(ctx context.Context, call IssueWriteCall) (_ 
 	if err != nil {
 		return IssueWriteResult{}, err
 	}
-	// An outage end takes its project's owner lock here, after the issues' owner locks, in the one
-	// order of every issue write: a status change of the same issue holds the issue's lock while it
-	// waits for the project's, so taking the project first would close a cycle with it (40P01).
 	if call.outageEnd != nil {
 		replayed, err := call.outageEnd.prepare(ctx, tx, key)
 		if err != nil {
