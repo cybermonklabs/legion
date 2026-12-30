@@ -4,13 +4,14 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
-var _ = declareRow(func(s *server) routeRow {
-	return routeRow{
-		Method: http.MethodPost, Pattern: "/going-lines", Caller: callerRule{Kind: callerPerson}, Versions: onlyV2,
-		Sight:    sightOwn,
-		Resource: "going-lines", Kind: kindComputation, NoRequestKey: true,
+var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
+	return core.RouteRow{
+		Method: http.MethodPost, Pattern: "/going-lines", Caller: core.CallerRule{Kind: core.CallerPersonForAPI}, Versions: core.OnlyV2ForAPI,
+		Sight:    core.SightOwnForAPI,
+		Resource: "going-lines", Kind: core.KindComputationForAPI, NoRequestKey: true,
 		Description: "Name the first line of the command bar for the words a person typed: search when they name a thing " +
 			"to find, ask when they ask a question, do when they ask to change what Dispatch holds, and file when they ask " +
 			"only for new issues. An issue key alone is search with no decision. Other words cost two typed-decision calls, " +
@@ -18,13 +19,13 @@ var _ = declareRow(func(s *server) routeRow {
 			"a question from a search. The server keeps no cache and no budget for them, so a page asks only after a pause " +
 			"in typing, and never twice for the same words. When the decisions give no answer within 500 ms the line is " +
 			"ask and decided is false. context is the page, as a command-bar run takes it. It writes nothing.",
-		Handler:     s.postGoingLine,
-		GoingExempt: goingWriteReadAsPost,
-		Body:        requestBody{Kind: bodyJSON, Type: goingLineInput{}},
-		Shape:       routeShape{Status: http.StatusOK, Response: goingLine{}},
-		Scope:       scopeDeployment,
+		Handler:     (&server{Server: s}).postGoingLine,
+		GoingExempt: core.GoingWriteReadAsPost,
+		Body:        core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: goingLineInput{}},
+		Shape:       core.RouteShape{Status: http.StatusOK, Response: goingLine{}},
+		Scope:       core.ScopeDeploymentForAPI,
 		Refusals: []apicode.Refusal{
-			undeclaredKeyRefusal, goingWordsBlankRefusal, valuePastBoundRefusal, bodyProjectMalformedRefusal,
+			core.UndeclaredKeyRefusal, goingWordsBlankRefusal, core.ValuePastBoundRefusal, bodyProjectMalformedRefusal,
 		},
 	}
 })

@@ -19,7 +19,9 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/commitid"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -64,53 +66,53 @@ type preparedPullObservation struct {
 }
 
 func (s *server) checkPreparedPull(w http.ResponseWriter, r *http.Request) {
-	writer, err := s.requestWriter(r, nil)
+	writer, err := s.RequestWriter(r, nil)
 	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+		s.WriteAuthenticationError(w, r, err)
 		return
 	}
 	ctx, issue := r.Context(), r.PathValue("key")
-	if hidesIssue(ctx, issue) {
-		writeError(w, r, apicode.IssueNotFound, "issue not found")
+	if access.HidesIssue(ctx, issue) {
+		core.WriteError(w, r, apicode.IssueNotFound, "issue not found")
 		return
 	}
-	input := v2Body[preparedPullCheckInput](r)
-	decoded, _ := decodedV2(r)
-	if err := input.validate(decoded.members); err != nil {
-		s.writeHandlerError(w, r, err)
+	input := core.V2Body[preparedPullCheckInput](r)
+	decoded, _ := core.DecodedV2(r)
+	if err := input.validate(decoded.Members); err != nil {
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	answer, err := s.readPreparedPullCheck(ctx, writer, issue, input)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	WriteJSON(w, http.StatusOK, answer)
+	core.WriteJSON(w, http.StatusOK, answer)
 }
 
 func (input preparedPullCheckInput) validate(members map[string]json.RawMessage) error {
 	if _, _, err := refs.SplitGitHubRepo(input.Repository); err != nil || strings.HasSuffix(strings.ToLower(input.Repository), ".git") {
-		return errorf(apicode.RunReportInput, "repository must name owner/repo")
+		return core.Errorf(apicode.RunReportInput, "repository must name owner/repo")
 	}
 	if input.Generation < 1 || input.Attempt == nil || *input.Attempt < 0 ||
 		!preparedPullNonblank(input.Branch) || !preparedPullNonblank(input.Task) || len(input.Inputs) == 0 {
-		return errorf(apicode.RunReportInput, "a positive generation, nonnegative attempt, branch, task and nonempty saved inputs are required")
+		return core.Errorf(apicode.RunReportInput, "a positive generation, nonnegative attempt, branch, task and nonempty saved inputs are required")
 	}
 	for key := range members {
 		switch strings.ToLower(key) {
 		case "number":
 			if input.Number == nil || *input.Number < 1 || *input.Number > math.MaxInt32 {
-				return errorf(apicode.RunReportInput, "number must be a positive pull request number")
+				return core.Errorf(apicode.RunReportInput, "number must be a positive pull request number")
 			}
 		case "head":
 			if input.Head == nil || !preparedPullCommit(*input.Head) {
-				return errorf(apicode.RunReportInput, "head must be a nonzero whole commit SHA")
+				return core.Errorf(apicode.RunReportInput, "head must be a nonzero whole commit SHA")
 			}
 		}
 	}
 	for name, sha := range input.Inputs {
 		if !preparedPullNonblank(name) || !preparedPullCommit(sha) {
-			return errorf(apicode.RunReportInput, "each saved input must have a name and a nonzero whole commit SHA")
+			return core.Errorf(apicode.RunReportInput, "each saved input must have a name and a nonzero whole commit SHA")
 		}
 	}
 	return nil
@@ -124,7 +126,7 @@ func preparedPullCommit(sha string) bool {
 	return commitid.Valid(sha) && !commitid.Zero(sha)
 }
 
-func (s *server) readPreparedPullCheck(ctx context.Context, writer issueWriter, issue string, input preparedPullCheckInput) (preparedPullCheckResult, error) {
+func (s *server) readPreparedPullCheck(ctx context.Context, writer core.IssueWriter, issue string, input preparedPullCheckInput) (preparedPullCheckResult, error) {
 	answer := func(reason string) (preparedPullCheckResult, error) {
 		return preparedPullCheckResult{Reason: reason}, nil
 	}
@@ -139,7 +141,7 @@ func (s *server) readPreparedPullCheck(ctx context.Context, writer issueWriter, 
 	if err != nil {
 		return answer("repository_mismatch")
 	}
-	client := s.deps.GitHub
+	client := s.Deps.GitHub
 	listToken, err := client.RepositoryToken(ctx, owner, repo)
 	if err != nil {
 		return answer("pull_unavailable")
@@ -201,8 +203,8 @@ func (s *server) readPreparedPullCheck(ctx context.Context, writer issueWriter, 
 	return preparedPullCheckResult{Reason: "prepared", Pull: &current.preparedPull, PreparedPlacementSupported: true}, nil
 }
 
-func (s *server) preparedPullBasis(ctx context.Context, writer issueWriter, issue string, input preparedPullCheckInput, evidence *delivery.PullRequestHead) (basis preparedPullBasis, reason string, err error) {
-	pool, err := s.readyPool()
+func (s *server) preparedPullBasis(ctx context.Context, writer core.IssueWriter, issue string, input preparedPullCheckInput, evidence *delivery.PullRequestHead) (basis preparedPullBasis, reason string, err error) {
+	pool, err := s.ReadyPool()
 	if err != nil {
 		return basis, "", err
 	}
@@ -210,13 +212,13 @@ func (s *server) preparedPullBasis(ctx context.Context, writer issueWriter, issu
 		var project string
 		err := tx.QueryRow(ctx, `select project_key from issues where key = $1`, issue).Scan(&project)
 		if errors.Is(err, pgx.ErrNoRows) {
-			return errorf(apicode.IssueNotFound, "issue not found")
+			return core.Errorf(apicode.IssueNotFound, "issue not found")
 		}
 		if err != nil {
 			return err
 		}
-		if !writer.provesProjectDaemon(project) {
-			return errorf(apicode.RunReportForbidden, "only the issue's own proved daemon may check the saved inputs")
+		if !writer.ProvesProjectDaemon(project) {
+			return core.Errorf(apicode.RunReportForbidden, "only the issue's own proved daemon may check the saved inputs")
 		}
 		basis.plan, err = workflowstore.NewestPlan(ctx, tx, issue)
 		if err != nil {
@@ -245,7 +247,7 @@ func (s *server) preparedPullBasis(ctx context.Context, writer issueWriter, issu
 			return nil
 		}
 		basis.repository = refs.RepoKey(*repository)
-		basis.heads, err = s.deps.Attributor.HeadsAttributedTo(ctx, tx, issue, delivery.HeadAnswers{}, nil, nil)
+		basis.heads, err = s.Deps.Attributor.HeadsAttributedTo(ctx, tx, issue, delivery.HeadAnswers{}, nil, nil)
 		if err != nil || evidence == nil {
 			return err
 		}
@@ -290,7 +292,7 @@ func (basis preparedPullBasis) conflictsWithRecorded(pull preparedPullObservatio
 }
 
 func (s *server) readPreparedPullEvidence(ctx context.Context, observed preparedPullObservation) (delivery.PullRequestHead, string) {
-	pull, err := s.deps.Attributor.ReadOriginalTaskPull(ctx, s.deps.Store.Pool, s.deps.GitHub, observed.Repository, observed.Number, s.clock().Now())
+	pull, err := s.Deps.Attributor.ReadOriginalTaskPull(ctx, s.Deps.Store.Pool, s.Deps.GitHub, observed.Repository, observed.Number, s.Clock().Now())
 	if err != nil {
 		return delivery.PullRequestHead{}, "pull_unavailable"
 	}

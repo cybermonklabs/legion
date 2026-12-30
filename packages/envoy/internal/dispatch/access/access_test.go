@@ -71,6 +71,7 @@ func seededCallers() []seededCaller {
 		{"alice", cookie(alice), model.Viewer{Person: alice, Open: true, Sees: []string{"PUB"}, AnyPrivate: true}},
 		{"bob", cookie(bob), model.Viewer{Person: bob, Restricted: true, Sees: []string{"OTHER", "PRIV"}, AnyPrivate: true}},
 		{"carol", cookie(carol), model.Viewer{Person: carol, Open: true, Sees: []string{"PRIV", "PUB"}, AnyPrivate: true}},
+		{"carol's command bar run at her sign-in", commandBarRun(func(a *model.Actor) { a.ID = carol }), model.Viewer{Person: carol, Open: true, Sees: []string{"PRIV", "PUB"}, AnyPrivate: true}},
 		{"dave", cookie(dave), model.Viewer{Person: dave, Open: true, Sees: []string{"OTHER", "PUB"}, AnyPrivate: true}},
 		{"carol's token naming PRIV", personalToken(carol, "PRIV"), model.Viewer{Person: carol, Open: true, Sees: []string{"PRIV", "PUB"}, AnyPrivate: true, Lists: []string{"PRIV"}}},
 		{"alice's token naming PRIV", personalToken(alice, "PRIV"), model.Viewer{Person: alice, Open: true, Sees: []string{"PUB"}, AnyPrivate: true, Lists: []string{"PRIV"}}},
@@ -152,7 +153,7 @@ func TestCredentialSeesAgreesWithTheSQLRule(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: Resolve: %v", caller.name, err)
 		}
-		credential := Credential{Browser: caller.actor.Kind == "user" && caller.actor.Act == nil}
+		credential := Credential{Browser: !readsAsAgent(caller.actor)}
 		if caller.actor.Credential != nil {
 			credential.Listed = caller.actor.Credential.Projects
 		}

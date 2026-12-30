@@ -23,6 +23,8 @@ const (
 	historyFullTurns = 8
 	historyByteLimit = 2 << 20
 	historyTooLarge  = "HISTORY_TOO_LARGE: the saved history is more than 2 MiB"
+	killedUnended    = "AGENT_KILLED: the work on this run stopped three times without an end"
+	killedAlone      = "AGENT_KILLED: the command-bar worker died three times while working on this run alone"
 
 	// TakeUpWindow is how long a run whose lease ran out stays open to Claim before Recover
 	// stops it with Continue. A run has no time limit: its holder renews the lease while it
@@ -156,7 +158,7 @@ func claim(ctx context.Context, pool *store.Pool, instance string, limit int64,
 			return nil, fmt.Errorf("lease run %s: %w", c.id, err)
 		}
 		if kills >= stopsToEnd {
-			return nil, commitEnd(ctx, tx, c.id, End{State: "failed", Reason: "AGENT_KILLED: the work on this run stopped three times without an end"})
+			return nil, commitEnd(ctx, tx, c.id, End{State: "failed", Reason: killedUnended})
 		}
 		if err := ensureGoingRunInteraction(ctx, tx, c.id); err != nil {
 			return nil, err
@@ -587,7 +589,7 @@ func ReleaseInstance(ctx context.Context, pool *store.Pool, instance string, cra
 		}
 		if kills >= stopsToEnd {
 			return 1, alone, commitEnd(ctx, tx, runs[0], End{
-				State: "failed", Reason: "AGENT_KILLED: the command-bar worker died three times while working on this run alone",
+				State: "failed", Reason: killedAlone,
 			})
 		}
 	}

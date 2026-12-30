@@ -59,7 +59,6 @@ func TestHundredSmallEditsAddATenthOfTheVersionTextBytes(t *testing.T) {
 	run := versionSizeKnob(t, versionSizeRunEnv, 300, 4)
 	database := storetest.Open(t)
 	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{Env: map[string]string{
-		"DISPATCH_TEST_HOOKS":                 "1",
 		"DISPATCH_TEST_VERSION_PASS_INTERVAL": "200ms",
 		"DISPATCH_TEXT_TREE_FILL":             "off",
 	}})

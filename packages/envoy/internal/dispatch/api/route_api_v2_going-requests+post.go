@@ -6,12 +6,13 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
-var _ = declareRow(func(s *server) routeRow {
-	return routeRow{
-		Method: http.MethodPost, Pattern: "/going-requests", Caller: callerRule{Kind: callerAuthor}, Versions: onlyV2,
-		Sight: sightFiltered,
+var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
+	return core.RouteRow{
+		Method: http.MethodPost, Pattern: "/going-requests", Caller: core.CallerRule{Kind: core.CallerAuthorForAPI}, Versions: core.OnlyV2ForAPI,
+		Sight: core.SightFilteredForAPI,
 		Description: fmt.Sprintf("Ask a question of what Dispatch holds: records the question and "+
 			"answers 201 with its run - whose ends_at is the end of the run's lease, which the server answering "+
 			"it renews while the run works, so a run has no time limit - and answers it behind that, each frame of the answer stored for GET "+
@@ -26,13 +27,13 @@ var _ = declareRow(func(s *server) routeRow {
 			"credential may read when the search runs. With no model configured the run is recorded all the same and its "+
 			"stream carries the error frame %s.", contracts.GoingWordsMax,
 			apicode.GoingAskerNamesNobody.Name(), contracts.GoingErrorNoModelConfigured),
-		Handler:  s.createGoingRequestV2,
-		Resource: "going-requests", Kind: kindCollection, Key: "{id}",
-		Body:  requestBody{Kind: bodyJSON, Type: createGoingRequestInput{}},
-		Shape: routeShape{Status: http.StatusCreated, Response: goingRequest{}},
-		Scope: scopeProjectInBody,
-		Refusals: []apicode.Refusal{undeclaredKeyRefusal, goingAskerNamesNobodyRefusal, goingWordsBlankRefusal,
-			valuePastBoundRefusal, bodyProjectMalformedRefusal,
+		Handler:  (&server{Server: s}).createGoingRequestV2,
+		Resource: "going-requests", Kind: core.KindCollectionForAPI, Key: "{id}",
+		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: createGoingRequestInput{}},
+		Shape: core.RouteShape{Status: http.StatusCreated, Response: goingRequest{}},
+		Scope: core.ScopeProjectInBodyForAPI,
+		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal, goingAskerNamesNobodyRefusal, goingWordsBlankRefusal,
+			core.ValuePastBoundRefusal, bodyProjectMalformedRefusal,
 			apicode.Refusal{Condition: apicode.GoingProjectOutOfReach, Code: apicode.ProjectNotFound}},
 	}
 })
