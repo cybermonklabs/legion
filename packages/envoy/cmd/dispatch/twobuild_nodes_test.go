@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os/exec"
 	"slices"
 	"strconv"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestTwoBuildsLeaveADocumentsNodeTheCensusNamesAndItsCureClears(t *testing.T) {
@@ -134,22 +136,23 @@ func TestTwoBuildsLeaveADocumentsNodeTheCensusNamesAndItsCureClears(t *testing.T
 			awaitThisBuildsCure(t, builds, ref)
 		}
 		var ticks []string
-		written := 0
-		for _, line := range current.serverLines() {
-			if line.Message != "dispatch: block index" {
-				continue
+		testwait.Until(t, fmt.Sprintf("this build's block-index ticks (object_nodes=) to log at least the %d node(s) the orders left: no envoy-dispatch backfill-graph-store ran after those rows were made, so this build's own passes have to be what cured them",
+			len(forTheTick)), func() (withOutput[int], bool) {
+			ticks = nil
+			written := 0
+			for _, line := range current.serverLines() {
+				if line.Message != "dispatch: block index" {
+					continue
+				}
+				ticks = append(ticks, line.Raw)
+				count, _ := line.Field("object_nodes")
+				if nodes, err := strconv.Atoi(count); err == nil {
+					written += nodes
+				}
 			}
-			ticks = append(ticks, line.Raw)
-			count, _ := line.Field("object_nodes")
-			if nodes, err := strconv.Atoi(count); err == nil {
-				written += nodes
-			}
-		}
+			return readWith(written, current.Output), written >= len(forTheTick)
+		})
 		t.Logf("this build's block-index ticks: %q", ticks)
-		if written < len(forTheTick) {
-			t.Errorf("this build's block-index ticks (object_nodes=) wrote %d node(s) in all, want at least the %d the orders left: no envoy-dispatch backfill-graph-store ran after those rows were made, so this build's own passes have to be what cured them",
-				written, len(forTheTick))
-		}
 	})
 }
 
