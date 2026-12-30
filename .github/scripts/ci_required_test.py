@@ -180,6 +180,49 @@ sh_test rule //pkg/nested:unit
         self.assertEqual([], self.select(head, rows, mode=('larger',)).stdout.splitlines())
         self.assertNotIn('workspace_gazelle_test', (self.root / 'query').read_text())
 
+    def test_a_change_gazelle_reads_beyond_build_files_selects_gazelle(self):
+        self.write('gazelle', json.dumps({'type': 'RULE', 'rule': {'name': '//:gazelle_test', 'ruleClass': 'workspace_gazelle_test'}}))
+        self.write('pkg/lib.go', 'package pkg\n\nimport "fmt"\n')
+        self.write('pkg/README.md')
+        self.write('pkg/testdata/fixture.go', 'package fixture\n')
+        self.write('gen/testdata/wrapped/BUILD.bazel')
+        self.write('gen/testdata/wrapped/case_test.go', 'package wrapped\n')
+        self.write('patches/gazelle-order-importpaths.patch')
+        base = self.base = self.commit()
+        cases = (
+            ('pkg/lib.go', 'package pkg\n\nimport "strings"\n', '//pkg:BUILD.bazel', True),
+            ('pkg/go.sum', '', '//pkg:BUILD.bazel', True),
+            ('pkg/static/page.html', '', '//pkg:BUILD.bazel', True),
+            ('pkg/old', None, '//pkg:BUILD.bazel', True),
+            ('gen/testdata/wrapped/case_test.go', 'package wrapped\n\nimport "testing"\n',
+             '//gen/testdata/wrapped:BUILD.bazel', True),
+            ('patches/gazelle-order-importpaths.patch', 'changed', '//:BUILD.bazel', True),
+            ('pkg/README.md', 'changed', '//pkg:BUILD.bazel', False),
+            ('pkg/testdata/fixture.go', 'package fixture\n\nimport "os"\n', '//pkg:BUILD.bazel', False),
+            ('pkg/nested/notes.md', '', '//pkg/nested:BUILD', False),
+            ('scripts/notes.md', '', '//scripts:BUILD', False),
+        )
+        heads = []
+        for path, data, _, _ in cases:
+            self.git('checkout', '-q', '--detach', base)
+            if data is None:
+                (self.root / path).unlink()
+            else:
+                self.write(path, data)
+            heads.append(self.commit())
+        for (path, _, build, selected), head in zip(cases, heads):
+            with self.subTest(path=path):
+                self.git('checkout', '-q', '--detach', head)
+                package = build.partition(':')[0]
+                workspace = self.comparison(f'source file {build}\n')
+                result = self.select(head, f'source file {build}\nsh_test rule {package}:unit\n')
+                query = (self.root / 'query').read_text()
+                larger = self.select(head, f'source file {build}\n', mode=('larger',))
+                self.git('worktree', 'remove', '--force', str(workspace))
+                self.assertEqual(['//:gazelle_test'] * selected + [f'{package}:unit'], result.stdout.splitlines())
+                self.assertEqual(selected, 'workspace_gazelle_test' in query)
+                self.assertEqual('', larger.stdout)
+
     def test_fence_inputs_select_only_the_model_from_its_package(self):
         root = 'packages/envoy/internal/dispatch'
         model = root + '/legion/fencemodel'
