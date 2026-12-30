@@ -82,6 +82,7 @@ go_test(
         "coverage_head_test.go",
         "coverage_main_statement_test.go",
         "coverage_oracle_test.go",
+        "coverage_reader_test.go",
         "coverage_rows_test.go",
         "coverage_scale_test.go",
         "coverage_sources_hooks_test.go",
