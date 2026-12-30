@@ -65,7 +65,7 @@ func readCatalog(ctx context.Context, databaseURL string) (catalogFacts, error) 
 			select '(' || quote_ident(a.attname) || ')', a.attacl from pg_attribute a
 				where a.attrelid = 'public.schema_migrations'::regclass and a.attnum > 0 and not a.attisdropped
 		) o cross join lateral aclexplode(o.acl) x
-		where o.part = '' or x.privilege_type <> 'SELECT' or pg_get_userbyid(x.grantee) <> 'dispatch_reader'
+		where o.part = '' or x.privilege_type <> 'SELECT' or x.is_grantable or pg_get_userbyid(x.grantee) <> 'dispatch_reader'
 		group by o.part, x.grantee`, facts.versionRights); err != nil {
 		return catalogFacts{}, fmt.Errorf("read the rights on schema_migrations: %w", err)
 	}

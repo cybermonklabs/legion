@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -18,6 +19,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/dbcompare"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
@@ -125,7 +127,7 @@ func cutBaseline(ctx context.Context, log io.Writer, in cutInputs) (string, erro
 	if err != nil {
 		return "", err
 	}
-	makers, others, roles := roleMakers(source, in.cut, in.guards)
+	makers, others, last, roles := byPlace(source, in.cut, in.guards)
 	making, err := guardStatements(source, in.cut, makers)
 	if err != nil {
 		return "", err
@@ -134,11 +136,15 @@ func cutBaseline(ctx context.Context, log io.Writer, in cutInputs) (string, erro
 	if err != nil {
 		return "", err
 	}
+	judging, err := guardStatements(source, in.cut, last)
+	if err != nil {
+		return "", err
+	}
 	dumped, err := guardStatements(source, in.cut, in.dumped)
 	if err != nil {
 		return "", err
 	}
-	if err := refuseUnknownKinds(source, in.cut, slices.Concat(making, guarded, dumped), roles); err != nil {
+	if err := refuseUnknownKinds(source, in.cut, slices.Concat(making, guarded, judging, dumped), roles); err != nil {
 		return "", err
 	}
 	prefixDir := filepath.Join(scratch, "prefix")
@@ -189,7 +195,15 @@ func cutBaseline(ctx context.Context, log io.Writer, in cutInputs) (string, erro
 	if err := clusterInKeyOrder(ctx, first.URL()); err != nil {
 		return "", err
 	}
-	if err := refuseWhatNoBaselineCarries(ctx, first.URL(), public, roles); err != nil {
+	noFiles := filepath.Join(scratch, "no-files")
+	if err := copyFiles(files, nil, noFiles); err != nil {
+		return "", err
+	}
+	lost, err := lostWithTheVersionTable(ctx, in.server, first.URL(), noFiles)
+	if err != nil {
+		return "", err
+	}
+	if err := refuseWhatNoBaselineCarries(ctx, first.URL(), public, roles, lost); err != nil {
 		return "", err
 	}
 	if err := refuseUndeclaredDefaults(ctx, in.server, first.URL(), slices.Concat(making, guarded)); err != nil {
@@ -199,16 +213,19 @@ func cutBaseline(ctx context.Context, log io.Writer, in cutInputs) (string, erro
 	if err != nil {
 		return "", err
 	}
-	var sections [3]string
-	for i, section := range []string{"pre-data", "data"} {
-		if sections[i], err = dumpSection(ctx, first.URL(), section); err != nil {
-			return "", err
-		}
-	}
-	if sections[2], err = dumpPostData(ctx, first.URL(), updates); err != nil {
+	preData, err := dumpSection(ctx, first.URL(), "pre-data")
+	if err != nil {
 		return "", err
 	}
-	objects, rights, err := splitRights(sections[0])
+	objects, rights, err := splitRights(preData)
+	if err != nil {
+		return "", err
+	}
+	data, err := dumpSection(ctx, first.URL(), "data")
+	if err != nil {
+		return "", err
+	}
+	laterObjects, laterRights, err := dumpPostData(ctx, first.URL(), updates)
 	if err != nil {
 		return "", err
 	}
@@ -221,12 +238,16 @@ func cutBaseline(ctx context.Context, log io.Writer, in cutInputs) (string, erro
 		text.WriteString(statement + ";\n")
 	}
 	text.WriteString(objects)
+	text.WriteString(data)
+	text.WriteString(laterObjects)
 	for _, statement := range guarded {
 		text.WriteString(statement + ";\n")
 	}
 	text.WriteString(rights)
-	text.WriteString(sections[1])
-	text.WriteString(sections[2])
+	text.WriteString(laterRights)
+	for _, statement := range judging {
+		text.WriteString(statement + ";\n")
+	}
 	baseline := text.String()
 	if strings.Contains(pgmigrate.WithoutComments(baseline), "CONCURRENTLY") {
 		return "", errors.New("the baseline holds CONCURRENTLY, which no statement of its one transaction may run")
@@ -488,13 +509,13 @@ var whatTheDumpDrops = []string{
 		where ` + madeObjects("'pg_namespace'::regclass", "n.oid", "n.nspname") + ` and n.nspowner <> (select oid from pg_catalog.pg_roles where rolname = current_user)`,
 }
 
-func refuseWhatNoBaselineCarries(ctx context.Context, databaseURL string, before publicSchema, roles []string) error {
+func refuseWhatNoBaselineCarries(ctx context.Context, databaseURL string, before publicSchema, roles, lost []string) error {
 	conn, err := testdb.Connect(ctx, urlFlag, databaseURL)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = conn.Close(ctx) }()
-	var refused []string
+	refused := slices.Clone(lost)
 	read := func(query string, args ...any) error {
 		rows, err := conn.Query(ctx, query+" order by 1", args...)
 		if err != nil {
@@ -527,6 +548,48 @@ func refuseWhatNoBaselineCarries(ctx context.Context, databaseURL string, before
 		return fmt.Errorf("the replay made what no baseline carries, and no proof would find: %s", strings.Join(refused, "; "))
 	}
 	return nil
+}
+
+func lostWithTheVersionTable(ctx context.Context, server, databaseURL, noFiles string) ([]string, error) {
+	scratch, err := testdb.CreateScratch(ctx, server, "template0", "baseline_cut")
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = scratch.Drop(ctx, server) }()
+	if err := replay(ctx, scratch.URL(), os.DirFS(noFiles)); err != nil {
+		return nil, err
+	}
+	without := append(slices.Clone(dumpFlags), "--schema-only", "--no-privileges")
+	whole := slices.DeleteFunc(slices.Clone(without), func(flag string) bool { return strings.HasPrefix(flag, "--exclude-table=") })
+	surplus := map[string]int{}
+	count := func(databaseURL string, flags []string, by int) error {
+		dump, err := dbcompare.Dump(ctx, databaseURL, flags...)
+		if err != nil {
+			return err
+		}
+		if dump, err = withoutSessionLines(dump); err != nil {
+			return err
+		}
+		for line := range strings.Lines(dump) {
+			if line = strings.TrimSpace(line); line != "" && !strings.HasPrefix(line, "--") {
+				surplus[line] += by
+			}
+		}
+		return nil
+	}
+	if err := errors.Join(count(databaseURL, whole, 1), count(databaseURL, without, -1),
+		count(scratch.URL(), whole, -1), count(scratch.URL(), without, 1)); err != nil {
+		return nil, fmt.Errorf("read what the dump loses with schema_migrations: %w", err)
+	}
+	var lost []string
+	for _, line := range slices.Sorted(maps.Keys(surplus)) {
+		if surplus[line] > 0 {
+			lost = append(lost, "schema_migrations, which the dump leaves out, has what the runner does not make: "+line)
+		} else if surplus[line] < 0 {
+			lost = append(lost, "schema_migrations, which the dump leaves out, lacks what the runner makes: "+line)
+		}
+	}
+	return lost, nil
 }
 
 var defaultPrivileges = regexp.MustCompile(`(?i)^alter\s+default\s+privileges\b`)
