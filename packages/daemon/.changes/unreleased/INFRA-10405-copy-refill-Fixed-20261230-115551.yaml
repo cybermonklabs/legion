@@ -1,10 +1,11 @@
 kind: Fixed
 body: >-
   The first boot on a release that marks a project's copy of Dispatch's issues for a refill takes the
-  refill again: it empties the project's copy and writes every issue the boot's listing shows, and logs
+  refill again: it empties the project's copy, discards any repository recovery the last run staged or
+  published and did not yet fold into it, writes every issue the boot's listing shows, and logs
   "workflow: the first boot on this release refilled the copy of Dispatch's issues from the listing".
   Since the boot's listing moved to task admission, the mark stayed unstamped and the copy kept the rows
   the release before left, among them parents and issues Dispatch no longer lists.
-time: 2026-12-30T11:55:51Z
+time: 2026-12-30T18:28:43Z
 custom:
     Issue: INFRA-10405-copy-refill

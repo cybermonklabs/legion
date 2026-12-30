@@ -167,8 +167,14 @@ func (s *Postgres) TakeDispatchRefill(ctx context.Context, tx pgx.Tx, project st
 	if tag.RowsAffected() == 0 {
 		return nil, false, nil
 	}
-	rows, err := tx.Query(ctx, `with removed as (delete from dispatch_issues where project = $1 returning key)
-		select key from removed order by key`, project)
+	rows, err := tx.Query(ctx, `with published as (
+			select key from published_dispatch_recovery_rows where project = $1
+		), discarded as (
+			update dispatch_recovery_generations set state = 'discarded' where project = $1 and state in ('preparing', 'published')
+		), removed as (
+			delete from dispatch_issues where project = $1 returning key
+		)
+		select key from removed union select key from published order by key`, project)
 	if err != nil {
 		return nil, false, fmt.Errorf("empty the Dispatch copy of %s: %w", project, err)
 	}
