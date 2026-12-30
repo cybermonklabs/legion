@@ -8,6 +8,7 @@ import {
   readFileSync,
   writeSync,
 } from "node:fs";
+import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { actorActText, type SessionAnswer } from "@legion/contracts";
 import { urlForText } from "@legion/contracts/log-text";
@@ -350,7 +351,7 @@ const OMITTED_FILE = "answers.omitted";
 function readCacheFile(directory: string, url: string): SessionAnswersCache | undefined {
   try {
     const filePath = join(directory, CACHE_FILE);
-    const fd = openSync(filePath, constants.O_RDONLY);
+    const fd = openSync(filePath, constants.O_RDONLY | constants.O_NOFOLLOW);
     try {
       const value: unknown = JSON.parse(readFileSync(fd, "utf-8"));
       if (
@@ -379,7 +380,11 @@ function readCacheFile(directory: string, url: string): SessionAnswersCache | un
             "size" in record &&
             size === record.size
           ) {
-            return undefined;
+            const recordGen = "gen" in record ? record.gen : undefined;
+            const fileGen = "_gen" in value ? value._gen : undefined;
+            if (recordGen === fileGen) {
+              return undefined;
+            }
           }
         } catch {}
         return {
@@ -750,7 +755,11 @@ export async function readSessionAnswers(
                       const { ino, size } = fstatSync(fd);
                       writeAtomically(
                         join(directory, OMITTED_FILE),
-                        JSON.stringify({ ino: String(ino), size })
+                        JSON.stringify({
+                          ino: String(ino),
+                          size,
+                          ...(typeof parsed._gen === "string" ? { gen: parsed._gen } : {}),
+                        })
                       );
                     }
                   } finally {
@@ -778,7 +787,7 @@ export async function readSessionAnswers(
           if (directory !== undefined) {
             try {
               mkdirSync(directory, { recursive: true, mode: 0o700 });
-              writeAtomically(join(directory, CACHE_FILE), JSON.stringify(cache));
+              writeAtomically(join(directory, CACHE_FILE), JSON.stringify({ ...cache, _gen: randomUUID() }));
             } catch {}
           }
           return { cache };

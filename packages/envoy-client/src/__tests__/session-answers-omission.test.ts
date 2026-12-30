@@ -104,9 +104,12 @@ describe("readSessionAnswers omission with a read-only cache file", () => {
       const record = omittedFile(root, session);
       expect(existsSync(record)).toBe(true);
       const recordData = JSON.parse(readFileSync(record, "utf8"));
+      const fileData = JSON.parse(readFileSync(file, "utf8"));
       const fileStat = statSync(file);
       expect(recordData.ino).toBe(String(fileStat.ino));
       expect(recordData.size).toBe(fileStat.size);
+      expect(typeof recordData.gen).toBe("string");
+      expect(recordData.gen).toBe(fileData._gen);
 
       respond = failure;
       const inProcess = await readSessionAnswers(options);
@@ -132,7 +135,7 @@ describe("readSessionAnswers omission with a read-only cache file", () => {
     }
   });
 
-  test("a new successful list clears the invalidation record", async () => {
+  test("an old record does not suppress a new list", async () => {
     const root = stateDir();
     const session = newSession();
     const dispatch = dispatchAt();
@@ -202,5 +205,49 @@ describe("readSessionAnswers omission with a read-only cache file", () => {
     });
     expect(fromB.source).toBe("cache");
     expect(fromB.text).toContain("newest words");
+  });
+
+  test("equal-length replacements are not suppressed by an older record", async () => {
+    const root = stateDir();
+    const session = newSession();
+    const dispatch = dispatchAt();
+    const wordA: SessionAnswer = {
+      kind: "message",
+      relation: "sent_you_a_message",
+      id: "m-recent",
+      at: "2026-10-27T10:00:00Z",
+      author: { kind: "user", id: "cy@example.com" },
+      text: "alpha answer",
+      owner: null,
+      ref: null,
+      href: "/agents/ses/live",
+    };
+    const wordB: SessionAnswer = { ...wordA, text: "bravo answer" };
+
+    let respond: () => Response = () => listed(session, [wordA]);
+    const { fetchImpl } = fakeDispatchFetch({ handler: () => respond() });
+    const options = { session, dispatch, env: envAt(root), fetchImpl, now: () => NOW };
+
+    await readSessionAnswers(options);
+    const file = cacheFile(root, session);
+    chmodSync(file, 0o400);
+    try {
+      respond = omissionFor(session);
+      await readSessionAnswers(options);
+    } finally {
+      chmodSync(file, 0o600);
+    }
+
+    for (const item of [wordB, wordA, wordB, wordA, wordB]) {
+      respond = () => listed(session, [item]);
+      clearSessionState(session);
+      await readSessionAnswers(options);
+
+      clearSessionState(session);
+      respond = failure;
+      const cached = await readSessionAnswers(options);
+      expect(cached.source).toBe("cache");
+      expect(cached.text).toContain(item.text);
+    }
   });
 });
