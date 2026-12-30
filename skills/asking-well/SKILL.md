@@ -33,6 +33,7 @@ Apply `skill://plain-words` to the question, facts and choices.
 Replace terms the person may not know with plain words or define them in plain words on first use.
 
 - **Decision.** Ask for one decision or act.
+  Before asking how to keep, route or repair an item, check whether an approved decision requires keeping it.
   First state the outcome, cost or risk the person controls. Give the facts they need before asking the question.
   For a standalone ask, read the text limits in `skill://asking-well/references/sending.md#standalone-ask` before drafting.
 
@@ -43,15 +44,14 @@ Replace terms the person may not know with plain words or define them in plain w
   Link each record you name with words that describe it.
 
 - **Choices.** Give each real choice its own option, with its consequence and cost there rather than in the question.
-  If the decision is how to keep, route or repair an item and the person can delete it, give them a `Delete the item` option.
-  Say what the item will stop doing if they choose deletion.
+  If the person decides whether an item stays, offer deletion. Say what stops and let them name the items to delete.
+  For alert routing, offer `Delete selected policies` unless a requirement says they must all stay.
   In an ask for authority, offer the stock tool or no new write as an option wherever it is a real choice, even when a design that agents approved excludes it.
   In each option, say which person-approved requirement it leaves unmet, and mark each guarantee, kept or dropped, that only an agent proposed.
   Offering an option changes no requirement and permits no act.
   Approval of a design does not replace the person's approval of the exact public write.
   Use no fixed count unless your role prompt requires one.
-  Leave options empty for an open-ended question unless deletion is a real choice.
-  If the person must choose which items to delete, offer deletion and let them name the items in their reply.
+  Leave options empty for other open-ended questions.
 
 - **Requested act.** Say what only the person can do, its effect and how to do it.
   Leave the options empty or offer `Done` and `Can't` as completion responses, not alternative decisions.
