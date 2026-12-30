@@ -1,0 +1,15 @@
+# service-end-route-writes-under-one-limit: both writes of an end share one time limit, so a broker's database that stalls takes the login's.
+# package: ./cmd/cipherd/
+# must fail: TestTheEndRouteAcrossTwoDatabases/two-databases/the-brokers-database-is-away
+--- a/packages/envoy/internal/cipher/api/handlers_nats_ends.go
++++ b/packages/envoy/internal/cipher/api/handlers_nats_ends.go
+@@ -251,7 +251,8 @@
+ 		end.Kind, end.Record = serviceends.KindAccount, account.Address
+ 	}
+ 	// A caller that goes away after the first half still gets the second one.
+-	ctx := context.WithoutCancel(r.Context())
++	ctx, cancel := s.clock.WithTimeout(context.WithoutCancel(r.Context()), endBrokerLimit)
++	defer cancel()
+ 	met, atBroker := s.endAtTheBroker(ctx, end)
+ 	stored, atLogin := s.endAtTheLogin(ctx, end)
+ 	if atBroker != nil || atLogin != nil {

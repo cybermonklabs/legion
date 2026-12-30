@@ -17,7 +17,7 @@ const approvalDir = envoyDir + "/internal/cipher/approval"
 
 const varies = "(varies)"
 
-var refusalWriters = map[string]string{"writeError": "", "writePageRefusal": "pageRefusal", "writeHoldRefusal": "holdRefusal", "writeHoldNoRow": "holdNoRow", "writePathRefusal": "pathRefusal", "writeLifetimeRefusal": "lifetimeRefusal", "writeSuccessorRefusal": "successorRefusal", "writeSessionRefusal": "sessionRefusal"}
+var refusalWriters = map[string]string{"writeError": "", "writePageRefusal": "pageRefusal", "writeHoldRefusal": "holdRefusal", "writeHoldNoRow": "holdNoRow", "writePathRefusal": "pathRefusal", "writeLifetimeRefusal": "lifetimeRefusal", "writeSuccessorRefusal": "successorRefusal", "writeSessionRefusal": "sessionRefusal", "writeEndUnconfirmed": "natsEndUnconfirmed"}
 
 var pageAnswerers = map[string]string{"WriteRateLimited": approvalDir}
 
@@ -135,6 +135,7 @@ var credentialLabels = map[string]string{
 	"edgeListenerAuth":  "Edge listener identity token",
 	"signInAuth":        "Broker sign-in session",
 	"operatorAuth":      "NATS writer hold operator's platform token",
+	"endAuth":           "NATS writer hold operator's platform token",
 	"sessionMoveAuth":   "Platform token of the operator or of a session-move entry",
 	"holdReadAuth":      "NATS writer hold operator or read-only Google caller",
 }

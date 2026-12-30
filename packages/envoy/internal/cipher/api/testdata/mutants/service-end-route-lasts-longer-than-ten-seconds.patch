@@ -1,0 +1,14 @@
+# service-end-route-lasts-longer-than-ten-seconds: the steps of an end add up to more than the time in which its caller has to lose its authority.
+# package: ./internal/cipher/api/
+# must fail: TestTheEndCallIsOverWithinTenSeconds
+--- a/packages/envoy/internal/cipher/api/handlers_nats_ends.go
++++ b/packages/envoy/internal/cipher/api/handlers_nats_ends.go
+@@ -29,7 +29,7 @@
+ 	// endJudgeLimit is for one read in each database, both at once.
+ 	endJudgeLimit = time.Second
+ 	// endBrokerLimit is the longest: that write waits for each write of a right that began before it.
+-	endBrokerLimit = 4 * time.Second
++	endBrokerLimit = 6 * time.Second
+ 	// endLoginLimit is for two rows that no other work holds for long.
+ 	endLoginLimit = 3 * time.Second
+ 	// endAnswerLimit is for a caller that reads its answer slowly, or never.

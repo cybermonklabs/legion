@@ -1,0 +1,15 @@
+# service-end-trade-states-no-subject: the open answer of a trade does not name the pod or the account of a token that it takes.
+# package: ./internal/cipher/api/
+# must fail: TestTheOpenAnswerOfATradeAndOfAPaneCallClosesWithItsOrigins/a_trade_of_a_pod
+# must fail: TestTheOpenAnswerOfATradeAndOfAPaneCallClosesWithItsOrigins/a_trade_of_a_Google_account
+# must fail: TestTheOpenAnswerOfATradeAndOfAPaneCallClosesWithItsOrigins/a_persons_sign_in_on_a_Google_account
+--- a/packages/envoy/internal/cipher/oauth/exchange.go
++++ b/packages/envoy/internal/cipher/oauth/exchange.go
+@@ -710,7 +710,6 @@
+ 		}
+ 		if err == nil {
+ 			session.Origin, err = p.platformOrigin(subjectTokenType, subjectToken)
+-			openanswer.State(ctx, session.Origin.Platform())
+ 		}
+ 		if p.exchange.ActorPilot != nil && tt.Actor != "" && actor["email"] == p.exchange.ActorPilot.Account {
+ 			return "", oauth2.ErrInvalidGrant.WithHint("The actor pilot account cannot sign a person in.")
