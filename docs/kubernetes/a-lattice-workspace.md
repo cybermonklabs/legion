@@ -32,7 +32,10 @@ Watchman watches the issue workspace with `watch` rather than `watch-project`, s
 If the disk already holds the issue workspace, provisioning runs `jj workspace update-stale` and `jj lattice fetch`.
 Otherwise it tries `vwsd restore --working-copy --replace` to restore the last recorded issue save and fence the previous save lease.
 With `--replace`, `vwsd restore` exits 3 when the server reports no saved head for the workspace.
-Only that exit starts `jj lattice init`, which checks out the default Lattice line, adds the GitHub repository as `origin`, and starts from the issue branch if GitHub already has it.
+Only that exit starts `jj lattice init` and `jj lattice fetch`.
+A new workspace starts from the issue branch's `@lattice` bookmark when the server has imported that branch.
+It starts from the default `@lattice` bookmark when GitHub has no issue branch.
+If GitHub has the issue branch and the server has yet to import it, provisioning stops and names the branch.
 Any other restore failure stops provisioning and reports the error from `vwsd`.
 
 The launcher starts a save round every five seconds.
@@ -49,10 +52,15 @@ Changes that a completed save did not capture can still disappear with the pod's
 The launcher runs `jj lattice fetch` every minute to refresh the `@lattice` remote bookmarks.
 Rebase or merge from the relevant bookmark, for example `main@lattice`, when your branch needs the updated line.
 
-Publish to GitHub with `jj git push --remote origin --bookmark <branch>` or `jj git push --remote origin --change <revision>`.
-The role's GitHub credential helper authenticates the push.
-The work read that protects release counts commits under Lattice remote bookmarks or GitHub's `origin` refs as already held.
+Publish to GitHub with `jj lattice publish --branch <branch> --expect-git-head <head> -r <revision>`.
+Read the branch's current head with `git ls-remote https://github.com/<owner>/<name> refs/heads/<branch>`.
+Use `absent` for a new branch or the head from your last publish when that commit is still the expected tip.
+The role's GitHub credential helper authenticates the publish.
+Legion applies the author step and checks the commits' messages and added content before the server sends them to GitHub.
+The work read that protects release counts commits under `@lattice` or the `@origin` bookmarks that publishing records as already held.
 It checks the issue workspace and the linked task copies for unpublished work.
+The shared repository saves the GitHub head and its native commit ID after publishing.
+The release check uses that pair to recognise a merged pull request after a pod replacement, including when the issue branch has moved.
 
 ## Turning it off
 
@@ -60,5 +68,6 @@ Remove the repository from `runtime.kubernetes.sandbox.lattice.repositories`.
 A live pod keeps its Lattice workspace.
 The issue's next pod uses a Git checkout and starts from branches on GitHub.
 During an update round, push the work you want the replacement to pick up before answering that the pod can be replaced.
-If the only copy of an edit is in a recorded save, run `vwsd restore --working-copy` for that workspace into a fresh path with the repository's Lattice address and credentials, then publish the recovered commit to GitHub before starting from it in the Git checkout.
+If the only copy of an edit is in a recorded save, run `vwsd restore --working-copy` into a fresh path with the repository's Lattice address and credentials.
+Publish the recovered commit with the command and lease above before starting from it in the Git checkout.
 For a linked task copy, restore the standalone issue workspace and use the task's recorded commit from the shared operation log.

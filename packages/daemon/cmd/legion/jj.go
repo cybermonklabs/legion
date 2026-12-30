@@ -43,7 +43,7 @@ func jjStepped(words []string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-func runJJ(ctx context.Context, args []string, _, stderr io.Writer) int {
+func runJJ(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	if status, runs := startWrapper(ctx, "jj", jjUsage, args, stderr); !runs {
 		return status
 	}
@@ -58,8 +58,11 @@ func runJJ(ctx context.Context, args []string, _, stderr io.Writer) int {
 		next, chain = pick.run, pick.chain
 	}
 	env := withVariable(os.Environ(), wrappedJJAt, chain.String())
+	if push := readJJPush(jjArgs); push.lattice && !push.help {
+		return runLatticePublish(ctx, stdout, stderr, next, env, push)
+	}
 	value, set := os.LookupEnv(runtime.RoleIdentitiesVariable)
-	if jjCompleting() || !set || os.Getenv(wrappedJJStepped) == jjStepped(jjArgs) {
+	if jjCompleting() || os.Getenv(wrappedJJStepped) == jjStepped(jjArgs) || !set && os.Getenv(workspace.LatticeServerEnv) == "" {
 		return execWrapped("legion jj", next, jjArgs, env, nil, stderr)
 	}
 	line, read := jjArgs, false
@@ -70,7 +73,10 @@ func runJJ(ctx context.Context, args []string, _, stderr io.Writer) int {
 		}
 	}
 	push := readJJPush(line)
-	if !push.steps() {
+	if push.lattice && !push.help {
+		return runLatticePublish(ctx, stdout, stderr, next, env, push)
+	}
+	if !push.steps() || !set {
 		return execWrapped("legion jj", next, jjArgs, withVariable(env, wrappedJJStepped, jjStepped(jjArgs)), nil, stderr)
 	}
 	table, why := runtime.ReadRoleIdentities(value)
@@ -315,10 +321,14 @@ func jjStartingWith[T any](items []T, id func(T) string, short string) []T {
 }
 
 func (s *jjStep) setAuthors(heads []string) error {
+	return s.setAuthorsOutside(heads, "::remote_bookmarks()")
+}
+
+func (s *jjStep) setAuthorsOutside(heads []string, held string) error {
 	if len(heads) == 0 {
 		return nil
 	}
-	set, err := s.readSet(heads)
+	set, err := s.readSet(heads, held)
 	if err != nil {
 		return err
 	}
@@ -347,7 +357,7 @@ func (s *jjStep) setAuthors(heads []string) error {
 			for _, tip := range tips {
 				now = append(now, tip.commit)
 			}
-			if set, err = s.readSet(now); err != nil {
+			if set, err = s.readSet(now, held); err != nil {
 				return err
 			}
 		}
@@ -379,8 +389,8 @@ func (s *jjStep) misauthored(c jjSetCommit) bool {
 	return ok && c.email != identity.Email
 }
 
-func (s *jjStep) readSet(heads []string) ([]jjSetCommit, error) {
-	commits, err := s.readEach(jjWords("(::(", jjCommitIDs(heads), ") ~ ::remote_bookmarks()) & mutable()"))
+func (s *jjStep) readSet(heads []string, held string) ([]jjSetCommit, error) {
+	commits, err := s.readEach(jjWords("(::(", jjCommitIDs(heads), ") ~ "+held+") & mutable()"))
 	if err != nil {
 		return nil, err
 	}

@@ -750,8 +750,8 @@ So before you start the older daemon, remove `<state_dir>/bin/git`. Before you r
 The `jj` in `bin/` runs `legion jj --after <state_dir>/bin` (`packages/daemon/cmd/legion/jj.go`).
 The daemon writes it at boot, unless the first `jj` on the daemon's own `PATH` is the worker
 image's wrapper, `/opt/legion/bin/jj`, which expands each command as jj does and hands each one
-that it expands into a `jj git push` to `legion jj` itself. In that case the daemon writes no
-`jj` and removes one that an earlier boot wrote.
+that it expands into `jj git push` or `jj lattice publish` to `legion jj` itself.
+In that case the daemon writes no `jj` and removes one that an earlier boot wrote.
 `legion jj` runs the next `jj` on `PATH` after `bin/`, a host's own jj wrapper included.
 It reads a command as jj 0.45, 0.46 and 0.48 do (`packages/daemon/cmd/legion/jj_expand.go`): an
 alias's words in place of its command word, an alias of an alias the same way, and
@@ -767,8 +767,7 @@ comes back into `bin/jj` with the words `legion jj` ran it with (below).
 Any other command, a bare `jj` included, first costs one `jj config list` process (below).
 A push that the step runs on costs one read of the push's configuration as well, unless the read
 of the aliases expanded it and it names no `-R` (below).
-Every command that jj does not run as a `jj git push` runs through that `jj` with the role's own
-words, byte for byte.
+Commands outside `jj git push` and `jj lattice publish` run through that `jj` with the role's own words.
 Where `legion jj` cannot expand a command, it prints one line,
 `legion jj: could not expand <what>: <why>; the command runs as written`, and the command runs
 with the role's own words and no step: an alias that is no list of strings, a table-form alias
@@ -983,7 +982,10 @@ command in a pane fails until the operator deletes it.
 So before you start the older daemon, remove `<state_dir>/bin/jj`. Before you run an older
 `legion controller start`, remove the `bin/jj` of its state directory too.
 
-No leak guard runs in a pane's `git` or `jj`.
+In a pod with a Lattice workspace, the `jj` wrapper checks `jj lattice publish` before the Lattice server sends the commit to GitHub.
+The wrapper reads one revision, sets the authors of the unpublished commits from their `Legion-Role` trailers, and runs the configured leak rules over the changes from the lease base.
+See [A Lattice workspace](kubernetes/a-lattice-workspace.md#following-the-default-line-and-publishing) for the command and the lease.
+
 In a pod, the worker image's pre-push hook clears with no check a push that can only write to a
 local path, and runs the leak guard over every other push.
 Legion's leak-guard wrappers and its pre-push hook are the worker image's, root-owned under
@@ -992,8 +994,8 @@ a shared box has no such boundary: the daemon, its panes and the operator are on
 wrapper put first on a pane's `PATH` would be one the pane can replace, and a `core.hooksPath`
 pinned for it one the pane can override.
 A copy of them here would read as a guard and hold nothing.
-What a pane does run the guard in is `legion gh`, the same binary, which resolves the shared
-public leak check from the pane's own `PUBLIC_LEAK_CHECK` and runs any private-name rules the pane's launch hands it.
+`legion gh` resolves the shared public leak check from the pane's own `PUBLIC_LEAK_CHECK`
+and runs any private-name rules the pane's launch hands it.
 The daemon resolves the shared check once per launch in its own
 environment, so every pane of this deployment runs the check the machine the daemon runs on
 holds, found where the daemon finds it.

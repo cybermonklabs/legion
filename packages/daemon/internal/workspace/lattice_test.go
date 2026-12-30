@@ -106,7 +106,7 @@ func TestLatticeReleaseReadRecognizesAnEarlierPublishedHead(t *testing.T) {
 		case !slices.Contains(args, "log"):
 			return "", fmt.Errorf("unexpected read %q", args)
 		case slices.Contains(args, `commit_id ++ " " ++ empty`):
-			return held + " false", nil
+			return held + " true", nil
 		case slices.Contains(args, "--config-file"):
 			body, err := os.ReadFile(args[slices.Index(args, "--config-file")+1])
 			if err != nil || strings.Contains(string(body), "commit_id("+merged+")") {

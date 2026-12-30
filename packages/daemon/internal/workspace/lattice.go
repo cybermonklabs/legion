@@ -102,7 +102,7 @@ func initLatticeWorkspace(ctx context.Context, run Runner, request Request, ws W
 	}
 	staged := ws
 	staged.Dir, staged.Clone = stage, stage
-	if err := provisionLatticeGit(ctx, run, request, staged); err != nil {
+	if err := startLatticeWorkspace(ctx, run, request, staged); err != nil {
 		return err
 	}
 	if err := RecordCreated(stage, time.Now()); err != nil {
@@ -111,45 +111,140 @@ func initLatticeWorkspace(ctx context.Context, run Runner, request Request, ws W
 	return os.Rename(stage, ws.Dir)
 }
 
-func provisionLatticeGit(ctx context.Context, run Runner, request Request, ws Workspace) (err error) {
-	url := GitHubURL(ws.Repo)
-	add := []string{"jj", "git", "remote", "add", "origin", url, "-R", ws.Dir}
-	result, err := run.Run(ctx, Command{Argv: add, Dir: ws.Dir, Clone: ws.Clone, Timeout: run.Timeout(), migrateFreshRepoConfig: true})
-	if _, err := checkedResult(add, result, err); err != nil {
+func startLatticeWorkspace(ctx context.Context, run Runner, request Request, ws Workspace) error {
+	fetch := []string{"jj", "lattice", "fetch", "-R", ws.Dir}
+	result, err := run.Run(ctx, Command{Argv: fetch, Dir: ws.Dir, Clone: ws.Clone, Timeout: run.Timeout(), migrateFreshRepoConfig: true})
+	if _, err := checkedResult(fetch, result, err); err != nil {
 		return err
 	}
+	rows, err := readBookmark(ctx, run, ws, ws.Bookmark)
+	if err != nil {
+		return err
+	}
+	row := rows.lattice
+	if row.conflict {
+		return fmt.Errorf("remote bookmark %s@lattice is conflicted %s", ws.Bookmark, row.sides())
+	}
+	if row.present {
+		if _, err := RunCheckedIn(ctx, run, ws, []string{"jj", "bookmark", "track", latticeRow(ws.Bookmark)}); err != nil {
+			return err
+		}
+		_, err := RunCheckedIn(ctx, run, ws, []string{"jj", "new", byCommitID(row.added[0])})
+		return err
+	}
+	if err := checkLatticeBranchImport(ctx, run, request, ws); err != nil {
+		return err
+	}
+	_, err = RunCheckedIn(ctx, run, ws, []string{"jj", "new", latticeRow(ws.DefaultBranch)})
+	return err
+}
+
+func checkLatticeBranchImport(ctx context.Context, run Runner, request Request, ws Workspace) (err error) {
 	credential, err := request.Source.open(ws.Repo, ws.Bookmark, ws.DefaultBranch)
 	if err != nil {
 		return err
 	}
 	defer func() { err = errors.Join(err, OutsideVolume(credential.remove())) }()
 	run = taskRestoreRunner{Runner: run, credential: credential, env: merge(credential.env, isolatedGitConfig)}
-	found, err := latticeHasOriginBranch(ctx, run, ws, ws.Bookmark)
-	if err != nil || !found {
-		return err
+	head, err := latticeOriginHead(ctx, run, ws, ws.Bookmark)
+	if err == nil && head != "" {
+		return latticeBranchNotImported(ws.Bookmark)
 	}
-	if err := fetchLatticeBranch(ctx, run, ws, ws.Bookmark); err != nil {
-		return err
-	}
-	if _, err := RunCheckedIn(ctx, run, ws, []string{"jj", "bookmark", "track", originRow(ws.Bookmark)}); err != nil {
-		return err
-	}
-	_, err = RunCheckedIn(ctx, run, ws, []string{"jj", "new", jjString(ws.Bookmark)})
 	return err
 }
 
-func latticeHasOriginBranch(ctx context.Context, run Runner, ws Workspace, bookmark string) (bool, error) {
+func latticeOriginHead(ctx context.Context, run Runner, ws Workspace, bookmark string) (string, error) {
 	tip, _, err := originStartTips(func(args ...string) (string, error) {
 		args[1] = GitHubURL(ws.Repo)
 		result, err := RunChecked(ctx, run, append([]string{"git"}, args...), nil, ws.Clone)
 		return result.Stdout, err
 	}, "refs/heads/"+bookmark, "")
-	return tip != "", err
+	return tip, err
 }
 
-func fetchLatticeBranch(ctx context.Context, run Runner, ws Workspace, bookmark string) error {
-	_, err := RunChecked(ctx, run, []string{"jj", "git", "fetch", "--remote", "origin", "--branch", exactName(bookmark), "-R", ws.Clone}, nil, ws.Clone)
-	return err
+func latticeBranchNotImported(branch string) error {
+	return fmt.Errorf("GitHub branch %s exists. A Lattice workspace starts from that branch only after the server imports it", branch)
+}
+
+func latticeRow(name string) string {
+	return jjString(name) + "@lattice"
+}
+
+// LatticeRepositoryDir locates the shared .jj/repo from a Lattice working copy.
+func LatticeRepositoryDir(dir string) (string, error) {
+	repo, err := workspaceRepository(filepath.Join(dir, ".jj"))
+	if err != nil {
+		return "", err
+	}
+	marker := filepath.Join(repo, "store", "lattice.toml")
+	info, err := os.Lstat(marker)
+	if err != nil {
+		return "", err
+	}
+	if !info.Mode().IsRegular() {
+		return "", fmt.Errorf("the Lattice store marker %s is not a regular file", marker)
+	}
+	return filepath.Clean(repo), nil
+}
+
+const latticePublished = "legion-published"
+
+// RecordLatticePublish keeps the GitHub head paired with the native commit in the saved repository.
+func RecordLatticePublish(repo, git, native string) error {
+	if len(git) != 40 || !commitID.MatchString(git) || len(native) != 64 || !commitID.MatchString(native) {
+		return errors.New("Lattice publish did not yield a pair of full Git and native commit ids")
+	}
+	root, err := os.OpenRoot(repo)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	dir := filepath.Join(latticePublished, git)
+	if err := root.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	file, err := root.OpenFile(filepath.Join(dir, native), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if errors.Is(err, fs.ErrExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return file.Close()
+}
+
+// LatticePublishedCommits reads the native commits recorded for an exact GitHub head.
+func LatticePublishedCommits(repo, git string) ([]string, error) {
+	if len(git) != 40 || !commitID.MatchString(git) {
+		return nil, fmt.Errorf("%q is not a full GitHub commit id", git)
+	}
+	root, err := os.OpenRoot(repo)
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	dir, err := root.Open(filepath.Join(latticePublished, git))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer dir.Close()
+	entries, err := dir.ReadDir(-1)
+	if err != nil {
+		return nil, err
+	}
+	var ids []string
+	for _, entry := range entries {
+		id := entry.Name()
+		if !entry.Type().IsRegular() || len(id) != 64 || !commitID.MatchString(id) {
+			return nil, fmt.Errorf("invalid published Lattice commit entry %q for %s", id, git)
+		}
+		ids = append(ids, id)
+	}
+	slices.Sort(ids)
+	return ids, nil
 }
 
 func hasLatticeStore(dir string) (bool, error) {
@@ -250,11 +345,28 @@ func (r jjRead) nativeMergedHeads(heads []string) ([]string, error) {
 			native = append(native, head)
 		}
 	}
+	if len(git) == 0 {
+		return native, nil
+	}
 	mapped, err := r.mapLatticeIDs("git", git)
 	if err != nil {
 		return nil, err
 	}
-	return append(native, slices.DeleteFunc(mapped, func(id string) bool { return id == "" })...), nil
+	repo, err := LatticeRepositoryDir(r.dir)
+	if err != nil {
+		return nil, err
+	}
+	for i, id := range git {
+		if mapped[i] != "" {
+			native = append(native, mapped[i])
+		}
+		published, err := LatticePublishedCommits(repo, id)
+		if err != nil {
+			return nil, err
+		}
+		native = append(native, published...)
+	}
+	return native, nil
 }
 
 func (r jjRead) gitWorkIDs(head string, changed bool, work []string) (string, bool, []string, error) {
@@ -299,14 +411,30 @@ func provisionLatticeTask(ctx, checkout context.Context, run Runner, issue, task
 			return task, removeCheckoutMarker(task.Dir)
 		}
 	} else {
-		if restore {
-			found, err := latticeHasOriginBranch(ctx, run, issue, task.Bookmark)
-			if err != nil || !found {
+		if _, err := RunCheckedIn(ctx, run, issue, []string{"jj", "lattice", "fetch"}); err != nil {
+			return Workspace{}, err
+		}
+		rows, err := readBookmark(ctx, run, task, task.Bookmark)
+		if err != nil {
+			return Workspace{}, err
+		}
+		if !rows.origin.present && !rows.lattice.present && !rows.local.present {
+			head, err := latticeOriginHead(ctx, run, issue, task.Bookmark)
+			if err != nil || restore && head == "" {
 				return Workspace{}, err
 			}
-		}
-		if err := fetchLatticeBranch(ctx, run, issue, task.Bookmark); err != nil {
-			return Workspace{}, err
+			if head != "" {
+				published, err := LatticePublishedCommits(filepath.Join(issue.Clone, ".jj", "repo"), head)
+				if err != nil {
+					return Workspace{}, err
+				}
+				if len(published) == 0 {
+					return Workspace{}, latticeBranchNotImported(task.Bookmark)
+				}
+				if _, err := runCheckedOnClone(ctx, run, issue.Clone, "bookmark", "create", task.Bookmark, "-r", byCommitID(published[0])); err != nil {
+					return Workspace{}, err
+				}
+			}
 		}
 		if err := createWorkspace(ctx, run, task, log); err != nil {
 			return Workspace{}, err

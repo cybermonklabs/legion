@@ -205,6 +205,7 @@ case " $* " in
         exit 4
         ;;
     *" workspace root "*) printf '%s\n' "$PWD" ;;
+    *" config get lattice.repo "*) printf 'acme/widgets\n' ;;
     *" config get revset-aliases.trunk()"*) printf '%s\n' '"main"@lattice' ;;
     *" metaedit "*)
         [ "$JJ_EMAIL" = "100000001+legion-implementer[bot]@users.noreply.github.com" ] || exit 1
@@ -215,10 +216,13 @@ case " $* " in
     *" log "*" change_id "*|*" log "*" -T change_id"*)
         printf 'testchange\000%s\000false\000false\000%s\000implementer\000' "$NATIVE_HEAD" 'old@example.test'
         ;;
-    *" log "*" description "*)
-        printf '%s\000%s\000%s\000%s\000' "$NATIVE_HEAD" 'Test <old@example.test>' 'Test <old@example.test>' "$MESSAGE"
+    *" log "*"json(description)"*)
+        printf '"%s"\t"%s"\t"%s"\t"%s"\n' "$NATIVE_HEAD" 'Test <old@example.test>' 'Test <old@example.test>' "$MESSAGE"
         ;;
     *" log "*) printf '%s\n' "$NATIVE_HEAD" ;;
+    *" diff "*"json(status)"*)
+        printf '"added"\t"README"\t"file"\n'
+        ;;
     *" diff "*)
         printf 'diff --git a/README b/README\n--- a/README\n+++ b/README\n@@ -0,0 +1 @@\n+%s\n' "$ADDED"
         ;;
@@ -236,11 +240,20 @@ esac
 				lease = "absent"
 			}
 			head := strings.Repeat("a", 40)
+			state := t.TempDir()
+			cache := filepath.Join(state, "legion-gh", "visibility")
+			if err := os.MkdirAll(cache, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			key := sha256.Sum256([]byte("acme/widgets"))
+			if err := os.WriteFile(filepath.Join(cache, hex.EncodeToString(key[:])+".json"), []byte(`{"visibility":"public"}`), 0o600); err != nil {
+				t.Fatal(err)
+			}
 			cmd := legionCommand(t, dir, map[string]string{
 				rolePushVariable: rolePushTable, "PUBLIC_LEAK_CHECK": checker,
 				"BASE": strings.Repeat("b", 64), "NATIVE_HEAD": strings.Repeat("c", 64),
 				"GIT_HEAD": head, "MESSAGE": tc.message, "ADDED": tc.added, "LEASE": lease,
-				"PUBLISH_CALLS": calls,
+				"PUBLISH_CALLS": calls, "XDG_STATE_HOME": state,
 			}, "jj", "--real", jj, "--", "lattice", "publish", "--branch", "topic", "--expect-git-head", lease, "-r", "@")
 			var stdout, stderr bytes.Buffer
 			cmd.Stdout, cmd.Stderr = &stdout, &stderr
@@ -267,6 +280,39 @@ esac
 				t.Errorf("exited %d, want %d: %s", got, tc.want, &stderr)
 			}
 		})
+	}
+}
+
+func TestLatticePublishReadsTheRealJujutsuDiff(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	fixture := fixturegit.Isolated(t, t.TempDir())
+	jj := fixturegit.CompiledJJ(t)
+	git := fixturegit.CompiledGit(t)
+	fixture.Run(dir, append([]string{git}, fixturegit.InitWorkTree("", "main")[1:]...)...)
+	path := filepath.Join(dir, "doc with spaces")
+	if err := os.WriteFile(path, []byte("held line\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fixture.Run(dir, git, "add", ".")
+	fixture.Run(dir, git, "commit", "-qm", "the base")
+	if err := os.WriteFile(path, []byte("held line\n++ b/doc with spaces\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fixture.Run(dir, git, "commit", "-qam", "add a header-like line")
+	head := fixture.Run(dir, git, "rev-parse", "HEAD")
+	fixture.Run(dir, jj, "git", "init", "--colocate")
+	step := &jjStep{next: jj, env: fixture.Env, push: jjPush{options: []string{"-R", dir}}}
+	var records []leakguard.Record
+	if err := step.nativePublishDiff(head, func(record leakguard.Record) error {
+		records = append(records, record)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	want := leakguard.Record{Label: "doc with spaces", Path: "doc with spaces", Text: "++ b/doc with spaces", FirstLine: 2}
+	if len(records) != 1 || records[0] != want {
+		t.Fatalf("Jujutsu diff records = %+v, want only %+v", records, want)
 	}
 }
 
