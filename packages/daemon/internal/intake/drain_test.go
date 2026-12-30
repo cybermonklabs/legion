@@ -332,7 +332,7 @@ func drainReviewEvent(delivery string, number int, id int64, head string, submit
 
 func drainWorkflowRunEvent(delivery string, run int64, updated time.Time) drainEvent {
 	id := strconv.FormatInt(run, 10)
-	return drainWebhookEnvelope(delivery, drainSubjectPrefix+".workflow.ci_yaml.completed", "workflow CI completed on "+drainRepo, map[string]string{
+	return drainWebhookEnvelope(delivery, drainSubjectPrefix+".default_branch.workflow.ci_yaml.completed.push", "workflow CI completed on "+drainRepo, map[string]string{
 		"kind": "workflow", "action": "completed", "repo": drainRepo, "workflow": "CI", "path": ".github/workflows/ci.yaml",
 		"branch": "main", "head_branch": "main", "status": "completed", "conclusion": "success", "run_id": id, "run_attempt": "1",
 		"head_sha": "main-" + id, "pr_numbers": "", "run_started_at": updated.Format(time.RFC3339), "updated_at": updated.Format(time.RFC3339),

@@ -1,12 +1,11 @@
-// The whole-daemon test that the plugin's ask for its agent's task answers a phase worker whose
-// issue gave its admission slot back for another worker's declared wait, on the tasks rig
-// (tasksRig, tasks_rig_test.go).
 package daemon
 
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -18,25 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// R42 of dispatch://INFRA-3570, in the scenario of its check v-silence-sweep: two steps of one
-// issue, each with its own task and agent; the first agent declares a wait of two hours; the second
-// agent's first turn carried no task text, so it sits between turns without its task while the
-// daemon records its open step. The first agent's wait gives the whole issue's admission slot back
-// (blockers.waitsOf reads a declared wait by issue, admit.releaseSlotsForWaits marks the release),
-// and the second agent's plugin then asks the daemon for its task (POST /legion/v1/claims/task).
-// The daemon answers it the resume task of its own step (D4), with no delivery id: the answer
-// writes no start row, holds no slot and starts no attempt, so the release does not stand in its
-// way. The agent that declared the wait is answered nothing while its wait stands (D2).
-//
-// The agent of b confirms the delivery of its first task (agent_start names it) and ends the turn
-// without working it, as a turn whose input lost the task's text leaves the daemon's record: the
-// daemon holds b's step open and its claim idle, with no task pending.
-//
-// It fails on the release before this one, where PhaseWorkerTask answered nothing for any worker of
-// an issue released for a wait (workflow/claim_task.go: `issue.ReleasedForWaitAt != nil`), so the
-// route answered D6 with no task and b never learned its task; a single-node run of the check saw
-// the same answer (twice, five minutes apart) for the agent whose first task the staging seam
-// withheld.
 func TestTheAskOfAWorkerWithNoTaskIsAnsweredWhileAnotherWorkerOfItsIssueWaits(t *testing.T) {
 	t.Parallel()
 	r := newTasksRig(t, false)
@@ -51,20 +31,31 @@ func TestTheAskOfAWorkerWithNoTaskIsAnsweredWhileAnotherWorkerOfItsIssueWaits(t 
 	if status != http.StatusOK {
 		t.Fatalf("a's agent declaring a wait of two hours = %d %s, want 200", status, body)
 	}
+	var declared api.WaitResponse
+	if err := json.Unmarshal(body, &declared); err != nil || declared.Wait == nil {
+		t.Fatalf("the answer to a's agent's declaration, %s, names no wait: %v", body, err)
+	}
 	waiter.endTurn()
 	asker.endTurn()
+	waiter.waitState(supervise.StateIdle)
 	asker.waitState(supervise.StateIdle)
 
-	released := func() bool {
-		var marked bool
-		err := r.st.Pool().QueryRow(context.Background(),
-			`select released_for_wait_at is not null and not exists (select 1 from slots where issue = $1) from issues where key = $1`,
-			r.key).Scan(&marked)
-		return err == nil && marked
+	judged := func() bool {
+		return slices.ContainsFunc(loggedLines(t, r.logs.String(), "admission: pass"), func(line map[string]any) bool {
+			began, err := time.Parse(time.RFC3339Nano, fmt.Sprint(line["began"]))
+			return err == nil && began.After(declared.Wait.DeclaredAt)
+		})
 	}
-	if !testwait.Holds(stepRecordsWait, 50*time.Millisecond, released) {
-		t.Fatalf("%s still holds its admission slot after a's agent declared its wait, want it given back for the wait: the premise of this test\n%s",
-			r.key, r.diagnose())
+	if !testwait.Holds(stepRecordsWait, 50*time.Millisecond, judged) {
+		t.Fatalf("no admission pass began after a's agent declared its wait at %s, so nothing judged %s's slot\n%s",
+			declared.Wait.DeclaredAt, r.key, r.diagnose())
+	}
+	var kept bool
+	if err := r.st.Pool().QueryRow(context.Background(),
+		`select released_for_wait_at is null and exists (select 1 from slots where issue = $1) from issues where key = $1`,
+		r.key).Scan(&kept); err != nil || !kept {
+		t.Fatalf("%s gave its admission slot back for a's wait while b's step is open (%v), want it kept: the premise of this test\n%s",
+			r.key, err, r.diagnose())
 	}
 	var pending int
 	if err := r.st.Pool().QueryRow(context.Background(), `select count(*) from pending_task_deliveries where claim_token = $1`,
@@ -87,7 +78,7 @@ func TestTheAskOfAWorkerWithNoTaskIsAnsweredWhileAnotherWorkerOfItsIssueWaits(t 
 	}
 	answer := ask(asker)
 	if answer.Task == "" || answer.DeliveryID != "" {
-		t.Fatalf("the ask of b's agent, idle with its step open and no task, while a's wait gave %s's slot back, was answered %+v: "+
+		t.Fatalf("the ask of b's agent, idle with its step open and no task, while a's wait stands and %s keeps its slot, was answered %+v: "+
 			"want the resume task of b's step and no delivery id", r.key, answer)
 	}
 	if step, ok := taskStepOf(shimwire.Prompt{Message: answer.Task}); !ok || step.task != "b" || step.place != 1 || step.phase != string(phase.Implementing) {
