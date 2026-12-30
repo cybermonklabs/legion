@@ -109,7 +109,7 @@ The receiver's settings, health policy, metrics and shutdown order are in `cmd/i
   The machine's durable acknowledges those records without relaying them. A session that returns with no resume point of its own can start after the recorded floor.
   In the fixed naming mode a relay restart that makes the consumer again records that floor too, before its delete, so where a stop, a crash or the end of the receive term cuts it between its delete and its create, the next create of the session starts no later than that floor plus 1, whatever resume point the registration sends.
   A restart that cannot write the record deletes nothing.
-  The restart's write holds only over the record it read: where another writer's record came first, the restart reads the consumer and the record again.
+  The restart's write holds only over the record it read: where another writer's record came first, the restart reads the consumer again, and the record too unless the consumer is gone.
   Once the consumer exists again, the listener puts the record back as the restart found it, unless a later record was written; where that write fails, or the restarting listener stops first, the floor stays and a later create can repeat messages.
   A record put back names when it was first written (`since`), and a create counts its life from then, and a restart's record that was left behind (`restart` marks it) is put back by no later restart.
   A position that a restart found past the stream's end stays judged so for the retries of its create and for a deregistration after a failed restart, since the restart's own record moves the stream's end.
@@ -197,6 +197,7 @@ The receiver's settings, health policy, metrics and shutdown order are in `cmd/i
   It takes either on any delivery, so a relay of an earlier build has no notice refused for the epoch it does not name.
   Where the frame names the registration's projects in `Envoy-Projects`, sorted, each once and with one space between them (`relayNoticeProjects`), the message is the stored event as those projects cut it, and the socket's token then judges and cuts that result.
   The session gets the event of both cuts itself if its frame fits the max payload without the header, and otherwise the notice that such a frame has, with the `issued_at` of the relay's notice and with a holder epoch only where that one names it (`claimedNotice.replacement`, [Envoy's invariants](../ARCHITECTURE.md#invariants)).
+  The relay does not learn that the event went out in the notice's place, and the session answers it on the notice's reply subject, so the message counts in `refused` under `too_large`, and neither its receipt nor its completion counts ("Outcomes", below).
   A header that is repeated, in another case or no such list holds the notice as one that cannot be read, and the socket strips every case of the header before a frame reaches the host.
   Where the frame names no projects, the message is the stored one as the socket's own token cuts it, and its notice goes on as it came.
   A claimed notice whose read fails or names another message, or that is neither, is held: answered `nak`, never `done`, and not counted, so the message stays unacknowledged and the relay sends it again after its nak delay; the socket logs one WARN when a run of such holds starts and one INFO when it verifies a notice again.
@@ -1070,7 +1071,7 @@ The relay log records name each reading ("Relay log records", below): `relay_sta
 A reader of the log takes the highest of these that belong to one stream as that stream's H: no record names the stream, and the sequences of a stream made again start low.
 The relay's first receipt for a sequence at or below its stream's H counts in `envoy_session_delivery_handover_receipts_total`, whatever the frame's delivery count, because an earlier relay could have framed that message and counted its receipt.
 Every other first receipt counts as `received`, and a later receipt for the same message in the same relay, in any of its runs, counts nothing; a copy whose first answer comes while no client entry of the message is open is a new delivery, which counts a receipt only where the relay counted none for that message ("Outcomes", `refused`, above).
-In one case a later receipt in the same relay counts again: the server lost the session's consumer, and a registration with no resume point made it again, from a start below messages that the relay had completed and a floor had passed.
+In one case a later receipt in the same relay counts again: the server lost the session's consumer, and a registration made it again from a start below messages that the relay had completed and a floor had passed, because it had no resume point or because the session's resume record lowered its start.
 The relay has forgotten those messages by then, and its boundary stays where it was, because no create of the relay's own made that consumer.
 So each of them comes again and counts `received` and `done` a second time.
 `PriorDelivered` is the consumer's delivered position as a start read it, or, where the start had messages put back, as its last update answered.
