@@ -188,12 +188,19 @@ func TestCase_E1_TheEndDoesNotWaitForReceiptsPastItsBound(t *testing.T) {
 func TestASecondEndWaitsForTheFirst(t *testing.T) {
 	t.Parallel()
 	for _, run := range []struct {
-		name  string
-		bound time.Duration
-		lasts time.Duration
+		name                 string
+		first, second, comes time.Duration
+		silent               bool
+		lasts                time.Duration
+		says                 time.Duration
+		reads                bool
 	}{
-		{"without a deadline", 0, 4 * time.Second},
-		{"with a deadline", time.Second, time.Second},
+		{name: "without a deadline", comes: time.Second, lasts: 4 * time.Second, says: 4*time.Second - 2*lag, reads: true},
+		{name: "with a shorter deadline", first: 20 * time.Second, second: time.Second, comes: time.Second, silent: true, lasts: time.Second, says: 500 * time.Millisecond},
+		{name: "with a shorter deadline than the library's own", second: time.Second, comes: time.Second, silent: true, lasts: time.Second, says: 500 * time.Millisecond},
+		{name: "with a shorter deadline once the goodbye has no answer", first: 20 * time.Second, second: time.Second, comes: 11 * time.Second, silent: true, lasts: time.Second, says: -time.Second},
+		{name: "with a longer deadline", first: 8 * time.Second, second: time.Minute, comes: time.Second, silent: true, lasts: 7 * time.Second, says: 3 * time.Second},
+		{name: "without a deadline while nobody answers", first: 8 * time.Second, comes: time.Second, silent: true, lasts: 7 * time.Second, says: 3 * time.Second},
 	} {
 		t.Run(run.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -202,23 +209,30 @@ func TestASecondEndWaitsForTheFirst(t *testing.T) {
 				r.svc.store(reviewer, "one")
 				r.start(t)
 				after(time.Second)
-				go r.End(context.Background())
-				after(time.Second)
-
-				ctx := context.Background()
-				if run.bound > 0 {
-					var cancel context.CancelFunc
-					ctx, cancel = context.WithTimeout(ctx, run.bound)
-					defer cancel()
+				if run.silent {
+					r.svc.with(func() { r.svc.treat = func(request, int) *treatment { return &treatment{loseRequest: true} } })
+				} else {
+					time.AfterFunc(run.comes+run.lasts-4*lag, func() { endHandlesAll(r, r.host.open(reviewer)) })
 				}
-				time.AfterFunc(4*time.Second-4*lag, func() { endHandlesAll(r, r.host.open(reviewer)) })
+				first, cancelFirst := bounded(t, run.first)
+				defer cancelFirst()
+				go r.End(first)
+				after(run.comes)
+
+				second, cancelSecond := bounded(t, run.second)
+				defer cancelSecond()
 				asked := time.Now()
-				r.End(ctx)
+				r.End(second)
 				pushWithin(t, "the second end", time.Since(asked), run.lasts-lag, run.lasts+lag)
 				after(time.Minute)
-				if unread := r.svc.unread(reviewer); (unread == 0) != (run.bound == 0) {
+				if unread := r.svc.unread(reviewer); (unread == 0) != run.reads {
 					t.Errorf("%d messages are unread after the end", unread)
 				}
+				said := goodbyes(r)
+				if len(said) == 0 {
+					t.Fatal("no goodbye goes out")
+				}
+				pushWithin(t, "the first goodbye goes", said[0].At.Sub(asked), run.says-lag, run.says+lag)
 			})
 		})
 	}
