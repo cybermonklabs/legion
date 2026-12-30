@@ -94,6 +94,13 @@ type TaskWorkflowImportReceipt struct {
 	Plan string `json:"plan_id"`
 }
 
+// HasTaskImport says whether issue's workflow was imported. An issue is imported once, so Import then
+// writes nothing: it answers the saved receipt, or refuses another import.
+func HasTaskImport(ctx context.Context, tx pgx.Tx, issue string) (imported bool, err error) {
+	err = tx.QueryRow(ctx, `select exists (select 1 from workflow_task_imports where issue_key = $1)`, issue).Scan(&imported)
+	return imported, err
+}
+
 func (w *TaskWorkflow) Import(ctx context.Context, tx pgx.Tx, input TaskWorkflowImport, actor model.Actor, at time.Time) (TaskWorkflowImportReceipt, bool, error) {
 	answer := TaskWorkflowImportReceipt{ID: input.ID, Plan: input.Plan.ID}
 	body, err := json.Marshal(input)

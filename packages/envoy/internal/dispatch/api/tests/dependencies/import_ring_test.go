@@ -37,3 +37,19 @@ func TestAnImportThatBindsAChildClosesNoRing(t *testing.T) {
 		roles.send("import a plan that binds a child", roles.importRequest("issue", delegated(roles)))
 	})
 }
+
+//nolint:paralleltest // The rig turns on the process-wide writer of qualified plan needs.
+func TestAnImportSentAgainReadsItsReceiptFirst(t *testing.T) {
+	rig := newDependencyRig(t)
+	kind := kindNamed(t, "an import of a plan that needs an issue")
+	roles := kind.seed(t, rig, "AGAIN")
+	request := repeated(t, kind.request(roles))
+	saved := apitest.DecodeBody[workflowstore.TaskWorkflowImportReceipt](t, roles.send("import the plan", request()))
+	holder := holdTree(t, rig.Database, roles.key("issue root"))
+	answer := start(t, rig.Handler, request(), nil).answers(t)
+	holder.release(t)
+	apitest.WantStatus(t, "the import sent again", answer, http.StatusOK)
+	if again := apitest.DecodeBody[workflowstore.TaskWorkflowImportReceipt](t, answer); again != saved {
+		t.Errorf("the import sent again answered %+v, want %+v", again, saved)
+	}
+}

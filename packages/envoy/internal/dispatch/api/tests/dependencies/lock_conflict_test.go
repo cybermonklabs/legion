@@ -185,6 +185,15 @@ func TestTheBootRepairReopensOnceTheTreeIsFree(t *testing.T) {
 	requireStatusOf(t, roles, "issue root", "in_progress")
 }
 
+func (roles dependencyRoles) comingKey() string {
+	roles.t.Helper()
+	var key string
+	if err := roles.rig.Database.Pool.QueryRow(roles.t.Context(), `select key || '-' || next_number from projects where key = $1`, roles.project).Scan(&key); err != nil {
+		roles.t.Fatal(err)
+	}
+	return key
+}
+
 //nolint:paralleltest // it installs the process's default log.
 func TestAnIssueCreatedAfterTheRoundsIsAConflict(t *testing.T) {
 	logged := apitest.CaptureLog(t)
@@ -256,15 +265,35 @@ func TestAnIssueCreatedAfterTheRoundsIsAConflict(t *testing.T) {
 	})
 	t.Run("the coming key of the new issue itself is refused each time", func(t *testing.T) {
 		roles := planting("issue")(t, rig, "COMING")
-		var own string
-		if err := rig.Database.Pool.QueryRow(t.Context(), `select key || '-' || next_number from projects where key = $1`, roles.project).Scan(&own); err != nil {
-			t.Fatal(err)
-		}
-		create := creating("v2", func(dependencyRoles) map[string]any { return map[string]any{"needs": []string{own}, "priority": 2} })
+		create := creating("v2", func(roles dependencyRoles) map[string]any {
+			return map[string]any{"needs": []string{roles.comingKey()}, "priority": 2}
+		})
 		for range 2 {
 			apitest.WantCode(t, rig.Serve(create(roles)), "NEEDS_INPUT")
 		}
 	})
+	for i, create := range []struct {
+		name, version, refusal string
+		body                   func(dependencyRoles) map[string]any
+	}{
+		{"with no parent", "v1", "DEPENDENCY_CYCLE", func(roles dependencyRoles) map[string]any {
+			return map[string]any{"blocked_by": []string{roles.key("issue")}}
+		}},
+		{"with a parent", "v2", "ISSUE_CYCLE", func(roles dependencyRoles) map[string]any {
+			return map[string]any{"needs": []string{roles.key("issue")}, "parent": roles.key("issue"), "priority": 2}
+		}},
+	} {
+		t.Run("a new issue "+create.name+" that takes the key which its blocker's plan binds closes a ring", func(t *testing.T) {
+			roles := planting("issue").then(func(roles dependencyRoles) {
+				roles.plant("child", "issue")
+				roles.selects("issue", delegated(roles))
+			})(t, rig, fmt.Sprintf("BOUND%d", i))
+			apitest.SeedExec(t, rig.Database, "a plan that binds the coming key", `
+				update workflow_nodes set attributes = replace(attributes::text, $2, $3)::jsonb
+				where kind = 'plan' and attributes->>'issue' = $1`, roles.key("issue"), roles.key("child"), roles.comingKey())
+			apitest.WantCode(t, rig.Serve(creating(create.version, create.body)(roles)), create.refusal)
+		})
+	}
 }
 
 func (roles dependencyRoles) waitsOnTooManyTrees(role string) {
