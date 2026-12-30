@@ -569,16 +569,20 @@ func TestAListingThatAsksWhichIssuesShowsThemAndOneThatAsksHowManyCountsThem(t *
 
 func TestIssuesThatAreAskedForByAGroupAreListedInTheirGroups(t *testing.T) {
 	rows := []map[string]any{
-		{"key": "OPS-1", "title": "Quote commas", "status": "todo", "assignee": "gus@example.com", "project": "OPS", "labels": []any{"bug"}},
-		{"key": "OPS-2", "title": "Nightly backup", "status": "todo", "project": "OPS", "labels": []any{"bug"}},
-		{"key": "OPS-3", "title": "Harbour light", "status": "todo", "assignee": "ana@example.com", "project": "FERRY", "labels": []any{"alert", "bug"}},
-		{"key": "OPS-4", "title": "Second ferry", "status": "todo", "assignee": "gus@example.com", "project": "FERRY", "labels": []any{"alert", "bug"}},
+		{"key": "OPS-1", "title": "Quote commas", "status": "todo", "priority": nil, "assignee": "gus@example.com", "labels": []any{"bug"}},
+		{"key": "OPS-2", "title": "Nightly backup", "status": "todo", "priority": nil, "assignee": nil, "labels": []any{"bug"}},
+		{"key": "FERRY-3", "title": "Harbour light", "status": "todo", "priority": nil, "assignee": "ana@example.com", "labels": []any{"alert", "bug"}},
+		{"key": "FERRY-4", "title": "Second ferry", "status": "todo", "priority": nil, "assignee": "gus@example.com", "labels": []any{"alert", "bug"}},
+	}
+	saved, err := json.Marshal(map[string]any{"items": rows, "total": len(rows)})
+	if err != nil {
+		t.Fatal(err)
 	}
 	for _, c := range []struct{ words, group, shape, title, column, order string }{
-		{"list all issues grouped by assignee", "assignee", shapeTable, "Issues by assignee", "assignee", "OPS-3 OPS-1 OPS-4 OPS-2"},
-		{"which issues are open, per project", "project", "none", "Issues by project", "project", "OPS-3 OPS-4 OPS-1 OPS-2"},
-		{"list the issues by label", "label", shapeTable, "Issues by label", "labels", "OPS-3 OPS-4 OPS-1 OPS-2"},
-		{"list the issues by status", "status", shapeTable, "Issues", "status", "OPS-1 OPS-2 OPS-3 OPS-4"},
+		{"list all issues grouped by assignee", "assignee", shapeTable, "Issues by assignee", "assignee", "FERRY-3 FERRY-4 OPS-1 OPS-2"},
+		{"which issues are open, per project", "project", "none", "Issues by project", "project", "FERRY-3 FERRY-4 OPS-1 OPS-2"},
+		{"list the issues by label", "label", shapeTable, "Issues by label", "labels", "FERRY-3 FERRY-4 OPS-1 OPS-2"},
+		{"list the issues by status", "status", shapeTable, "Issues", "status", "FERRY-3 FERRY-4 OPS-1 OPS-2"},
 	} {
 		run := &fakeRun{}
 		a := newAnswer(run, Request{Words: c.words, Now: noon})
@@ -590,24 +594,25 @@ func TestIssuesThatAreAskedForByAGroupAreListedInTheirGroups(t *testing.T) {
 		if len(run.drawn) != 1 {
 			t.Fatalf("%q drew %+v, want one table", c.words, run.drawn)
 		}
-		drawn := run.drawn[0]
-		spec, err := json.Marshal(drawn)
+		spec, err := json.Marshal(run.drawn[0])
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := going.ParseRunBlock(spec); err != nil {
-			t.Errorf("%q: the table is refused: %v", c.words, err)
-		}
-		listed, err := drawn.Chain.Run(rows)
+		block, err := going.ParseRunBlock(spec)
 		if err != nil {
-			t.Fatal(err)
+			t.Fatalf("%q: the table is refused: %v", c.words, err)
 		}
-		keys := make([]string, len(listed))
-		for at, row := range listed {
+		table, err := block.Draw([]going.Result{{Step: 1, Call: 1, Tool: "dispatch_get", Status: 200, Body: saved}})
+		if err != nil {
+			t.Errorf("%q: the table is not drawn: %v", c.words, err)
+			continue
+		}
+		keys := make([]string, len(table.Rows))
+		for at, row := range table.Rows {
 			keys[at] = fmt.Sprint(row["key"])
 		}
-		if got := strings.Join(keys, " "); got != c.order || drawn.Title != c.title || !slices.Contains(drawn.Columns, "key") || !slices.Contains(drawn.Columns, c.column) {
-			t.Errorf("%q lists %s under %q with the columns %v, want %s under %q with %s", c.words, got, drawn.Title, drawn.Columns, c.order, c.title, c.column)
+		if got := strings.Join(keys, " "); got != c.order || table.Title != c.title || table.Rows[0][c.column] == nil {
+			t.Errorf("%q lists %s under %q, and its first row is %v; want %s under %q with a %s", c.words, got, table.Title, table.Rows[0], c.order, c.title, c.column)
 		}
 	}
 }
