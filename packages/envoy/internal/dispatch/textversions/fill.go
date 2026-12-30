@@ -176,6 +176,8 @@ type filler struct {
 	maxSweepBytes int64
 	maxStaleMarks int
 	sweepWritten  func(ctx context.Context, tx pgx.Tx, result sweepResult)
+
+	maxEndsItems, maxEndsVersions int
 }
 
 // progress counts the batches' work since the last progress line, which since names.
@@ -202,6 +204,9 @@ func newFiller(pool txBeginner, horizon *events.Horizon, c clock.Clock, reachMar
 		maxSweepRows:  sweepRows,
 		maxSweepBytes: sweepBytes,
 		maxStaleMarks: sweepStaleMarks,
+
+		maxEndsItems:    endsItems,
+		maxEndsVersions: endsVersions,
 	}
 }
 
@@ -341,8 +346,9 @@ const (
 	// lockCursorQuery locks the fill's cursor row for the batch's transaction, so two fills write
 	// one after the other: the second reads the cursor the first moved. It reads the rules
 	// version stored too, which a batch of a later rules version reads again from (rereadBatch),
-	// and the row's token, which each mark of the pass carries (lockedCursor).
-	lockCursorQuery = `select event_id, event_at, reach, rules, token from public.search_text_versions_fill where id = 1 for update`
+	// the row's token, which each mark of the pass carries, and whether every version has its end
+	// (lockedCursor).
+	lockCursorQuery = `select event_id, event_at, reach, rules, token, ends_written from public.search_text_versions_fill where id = 1 for update`
 	// createCursorQuery creates the cursor row where none is: no event written, no reach, the
 	// holder $1 and this build's rules version $2. It names its columns, as an earlier build's
 	// does, so the row's token is the column's default, a new one.
@@ -675,6 +681,7 @@ type lockedCursor struct {
 	eventAt, reach *time.Time
 	rules          int
 	token          uuid.UUID
+	endsWritten    bool
 }
 
 // lockCursor locks the cursor row for tx, creating it at no event where none is, with the fill's
@@ -683,7 +690,7 @@ type lockedCursor struct {
 func (f *filler) lockCursor(ctx context.Context, tx pgx.Tx) (lockedCursor, error) {
 	for attempt := 0; ; attempt++ {
 		var row lockedCursor
-		err := tx.QueryRow(ctx, lockCursorQuery).Scan(&row.event, &row.eventAt, &row.reach, &row.rules, &row.token)
+		err := tx.QueryRow(ctx, lockCursorQuery).Scan(&row.event, &row.eventAt, &row.reach, &row.rules, &row.token, &row.endsWritten)
 		switch {
 		case err == nil:
 			return row, nil

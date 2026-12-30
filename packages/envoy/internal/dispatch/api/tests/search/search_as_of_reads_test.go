@@ -94,12 +94,11 @@ func TestTheComparisonOfOneProjectReadsNoTextOfAnother(t *testing.T) {
 }
 
 // Neither condition changes an answer, since a later step drops the texts of other kinds and projects
-// again. Without them the ranking reads each version of every kind that holds the words, and looks for
-// a newer version of each text of every project.
+// again. Without them the ranking reads each version of every kind that holds the words, and, while
+// versions lack their ends, looks for a newer version of each text of every project.
 func TestTheRankingAtACutReadsNoVersionOfAnotherKindOrProject(t *testing.T) {
 	t.Parallel()
 	built := newCutReadsCorpus(t, cutReadsCounts, false)
-	at := store.TextVersions{Cut: built.cut.Time()}
 	_, vocabulary := asOfSyntheticItems()
 	text := strings.Join(vocabulary[:100], " OR ")
 	planned := func(sql string, parameters core.SearchParametersForTest) (read, lookedUp float64) {
@@ -134,14 +133,24 @@ func TestTheRankingAtACutReadsNoVersionOfAnotherKindOrProject(t *testing.T) {
 		if ofKind == all || ofProject == withWords || ofProject == 0 {
 			t.Fatalf("the corpus holds %v versions, %v of kind %s, %v of those with one of the words and %v of those in the project: the counts cannot tell the conditions apart", all, ofKind, name, withWords, ofProject)
 		}
-		sql := core.SearchAsOfWordsQueryForTest(at, parameters.Kinds)
-		if read, lookedUp := planned(sql, parameters); read != ofKind || lookedUp != ofProject {
-			t.Errorf("a search of one project for %s reads %v versions and looks for a newer one of %v, want the %v of that kind and the %v of them with one of the words in the project", name, read, lookedUp, ofKind, ofProject)
-		}
-		without := strings.ReplaceAll(sql, core.SearchAsOfTextsOfProjectForTest, "")
-		without = strings.ReplaceAll(without, "v.kind in ('"+name+"')", "not (v."+core.SearchKindsExclusionForTest(parameters.Kinds)+")")
-		if read, lookedUp := planned(without, parameters); read != all || lookedUp != withWords {
-			t.Errorf("the control without the two conditions reads %v versions for %s and looks for a newer one of %v, want all %v and the %v with one of the words", read, name, lookedUp, all, withWords)
+		for _, at := range []store.TextVersions{{Cut: built.cut.Time()}, {Cut: built.cut.Time(), EndsMissing: true}} {
+			looks := func(texts float64) float64 {
+				if at.EndsMissing {
+					return texts
+				}
+				return 0
+			}
+			sql := core.SearchAsOfWordsQueryForTest(at, parameters.Kinds)
+			if read, lookedUp := planned(sql, parameters); read != ofKind || lookedUp != looks(ofProject) {
+				t.Errorf("a search of one project for %s, ends missing %t, reads %v versions and looks for a newer one of %v, want the %v of that kind and %v, of the %v of them with one of the words in the project",
+					name, at.EndsMissing, read, lookedUp, ofKind, looks(ofProject), ofProject)
+			}
+			without := strings.ReplaceAll(sql, core.SearchAsOfTextsOfProjectForTest, "")
+			without = strings.ReplaceAll(without, "v.kind in ('"+name+"')", "not (v."+core.SearchKindsExclusionForTest(parameters.Kinds)+")")
+			if read, lookedUp := planned(without, parameters); read != all || lookedUp != looks(withWords) {
+				t.Errorf("the control without the two conditions, ends missing %t, reads %v versions for %s and looks for a newer one of %v, want all %v and %v, of the %v with one of the words",
+					at.EndsMissing, read, name, lookedUp, all, looks(withWords), withWords)
+			}
 		}
 	}
 }

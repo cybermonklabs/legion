@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  A search at a past time (`as_of`, or a token that carries one) no longer looks for a newer version
+  of each text that holds its words: each stored version now has its end.
+  After the upgrade, the process that fills the keyword table writes the ends of the versions stored
+  before, in batches that rest between them. It logs `dispatch: the keyword fill wrote the ends of
+  the versions stored before them` when it is done. Until then, such a search takes as long as before.
+  A search of one project at a past time tests a phrase only on the documents of that project.
+time: 2026-12-30T19:30:00Z
+custom:
+  Issue: INFRA-7377

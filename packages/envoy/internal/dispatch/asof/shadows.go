@@ -408,9 +408,10 @@ var MachineryTables = map[string]string{
 		"and the test of the latest version at the cut still decide which version the cut holds, " +
 		"so a stamp of a later version never makes a cut trust that version's count. " +
 		"It holds no Dispatch content.",
-	"search_text_versions_fill": "It holds the cursor of the keyword table's fill, the time the fill reached and the token its pass's marks carry. " +
+	"search_text_versions_fill": "It holds the cursor of the keyword table's fill, the time the fill reached, the token its pass's marks carry " +
+		"and whether every version has its end. " +
 		"That reach decides whether a search at a cut is answered or refused (store.TextVersionsAt), " +
-		"and that token which marks the keyword relation counts (store.TextVersions.SQL). " +
+		"that token which marks the keyword relation counts, and the last whether it reads the ends (store.TextVersions.SQL). " +
 		"It holds no Dispatch content.",
 	"session_projects_filled": "It records that the fill of session_projects finished, which decides whether the session rule " +
 		"(access.SessionClause) reads a session's project pairs. A search's owner rule for a comment or an ask of no project " +

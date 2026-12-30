@@ -325,7 +325,7 @@ func (r *runner) fillUnder(ctx context.Context, hold *duty.Hold) {
 	case <-r.cfg.Events:
 	default:
 	}
-	pass := &specVectorPass{}
+	ends, pass := &endsPass{}, &specVectorPass{}
 	// reread and failWait are the waits last used after a held horizon and after a failed pass;
 	// zero starts each from its base (Next).
 	var reread, failWait time.Duration
@@ -353,7 +353,17 @@ func (r *runner) fillUnder(ctx context.Context, hold *duty.Hold) {
 			if due > 0 {
 				until = r.fill.clock.Now().Add(due)
 			}
-			fillFirst, err := r.specVectors(held, pass, until)
+			fillFirst, err := r.ends(held, ends, until)
+			if ctx.Err() != nil || r.lost(held, hold, err) {
+				return
+			}
+			if err != nil {
+				r.fill.logger.Error("dispatch: a batch of the keyword versions' ends failed; it tries again after the fill's next pass", "error", err)
+			}
+			if fillFirst {
+				continue
+			}
+			fillFirst, err = r.specVectors(held, pass, until)
 			if ctx.Err() != nil || r.lost(held, hold, err) {
 				return
 			}
