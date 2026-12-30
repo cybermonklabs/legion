@@ -24,6 +24,8 @@ from collections.abc import Iterator
 
 import pytest
 
+from incremental_watch import _library
+
 CRATE = pathlib.Path(__file__).parent.parent
 PROGRAMS = CRATE / "tests/programs"
 MAGIC = b"WATCH\0\0\1"
@@ -1801,7 +1803,8 @@ def test_a_program_that_the_stage_has_open_is_not_looked_at(stage: Stage, progra
     )
     assert without.stdout.splitlines() == expected
     assert stage.run(programs["stress"], "locks", tmp_path).stdout.splitlines() == expected
-    assert stage.kinds("U") == [f"{tmp_path / name}: it was not looked at" for name in names]
+    said = ("it was not looked at", _library.NOT_STARTED)
+    assert stage.kinds("U") == [f"{tmp_path / name}: {why}" for name in names for why in said]
 
 
 @uses("open")
@@ -2040,7 +2043,7 @@ def looks(names: str, *yes: Note | Limit, to_come: str = "") -> None:
     into it."""
     cell(names, "yes", asks("file"), *yes, to_come=to_come)
     cell(names, "no", asks("absent"), to_come=to_come)
-    cell(names, "error", RIGHTS)
+    cell(names, "error", Note("o", "10*closed"))
 
 
 STATS = "stat stat64 lstat lstat64 fstatat fstatat64 statx __xstat __xstat64 __lxstat __lxstat64 __fxstatat"

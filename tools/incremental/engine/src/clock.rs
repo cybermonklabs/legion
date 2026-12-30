@@ -42,6 +42,20 @@ fn changed(there: &Metadata) -> Time {
     (there.ctime(), there.ctime_nsec())
 }
 
+/// Whether what has this time of its file system can have changed at `since` or later. A time without nanoseconds is of a file
+/// system that keeps whole seconds, or steps of two: what has it can have changed at any moment in them.
+pub fn is_since((seconds, nanos): (i64, i64), since: SystemTime) -> bool {
+    let step = if nanos == 0 { 2 } else { 0 };
+    (seconds + step, nanos) >= time_of(since)
+}
+
+/// Whether a file that had this time when somebody looked at it can change again and keep the time. `looked` is from before that
+/// look, and what was read after it may be kept for the file's stamp only where this says no: a later change could be behind
+/// the reader.
+pub fn is_young(changed: (i64, i64), looked: SystemTime) -> bool {
+    is_since(changed, looked - 5 * TICK)
+}
+
 /// Where the times of file systems can be had.
 #[derive(Clone, Debug)]
 pub struct Clock {
@@ -462,6 +476,19 @@ mod tests {
         let (coarse, late) = (coarse.after(&paths), said.after(&paths));
         fs::remove_dir_all(&dir).unwrap();
         assert_eq!((is_after, nowhere, coarse, late), (Some(true), None, None, None));
+    }
+
+    /// What was read of a young file is kept for no later look. A time in whole seconds says so for as long as its step can last.
+    #[test]
+    fn a_time_says_whether_the_next_change_can_have_it_too() {
+        let at = |nanos: u64| SystemTime::UNIX_EPOCH + Duration::from_secs(100) + Duration::from_nanos(nanos);
+        let second = 1_000_000_000;
+        assert!(is_young((100, 5), at(5)) && is_young((100, 5), at(10_000_005)), "within the longest tick");
+        assert!(!is_young((100, 5), at(60_000_000)), "that tick is over");
+        assert!(is_young((100, 0), at(second / 2)) && is_young((100, 0), at(3 * second / 2)), "whole seconds, or two");
+        assert!(!is_young((100, 0), at(2 * second + 60_000_000)), "both are over");
+        assert!(is_since((100, 0), at(second / 2)), "it can have changed after that half of the second");
+        assert!(!is_since((100, 5), at(second / 2)) && !is_since((100, 0), at(2 * second + 1)));
     }
 
     /// A clock with steps of 10 ms or more gives times whose nanoseconds are a multiple of that, and such a time does not

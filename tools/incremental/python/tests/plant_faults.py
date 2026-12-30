@@ -268,7 +268,7 @@ FAULTS = {
     ),
     "a listing counts as an import's once one import listed the directory": (
         "    if (out == 1) return;\n",
-        "    if (out == 1) return (void)seen_before(hash_of(1469598103934665603u ^ (unsigned char)kind, path, strlen(path)));\n",
+        "    if (out == 1) return (void)seen_before(hash_of(hash_of(1469598103934665603u ^ (unsigned char)kind, path, strlen(path)), \"\", 0));\n",
         "counts_beside_an_import or started_python",
     ),
     "a rename leaves its old name there": (
@@ -322,8 +322,8 @@ FAULTS = {
         "cell_of_the_table and tmpfile and yes",
     ),
     "a place along PATH where no program was notes nothing": (
-        "if (can_start(AT_FDCWD, into, 0)) return 1;",
-        "if (!K4(SYS_faccessat, AT_FDCWD, into, X_OK, 0)) return 1;",
+        "            if (can_start(AT_FDCWD, into, 0)) return 1;",
+        "            if (!K4(SYS_faccessat, AT_FDCWD, into, X_OK, 0)) return 1;",
         "(cell_of_the_table and path and yes) or refused_depended",
     ),
     "a failed exec notes nothing": (
@@ -498,7 +498,7 @@ FAULTS = {
     "a look of a row notes nothing where it worked": (
         "    case LOOK:\n        if (answer >= 0)",
         "    case LOOK:\n        if (0)",
-        "cell_of_the_table and chmod",
+        "cell_of_the_table and yes and (utime or statfs)",
     ),
     "syscall() finds no row by its number": (
         "if (numbered[i].number == number) return &numbered[i];",

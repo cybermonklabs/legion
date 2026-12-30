@@ -263,8 +263,13 @@ pub fn is_through_proc(path: &[u8], follows: bool) -> bool {
 /// on the way.
 fn open_plainly(path: &[u8], flags: c_int) -> Result<File, i32> {
     const RESOLVE_NO_MAGICLINKS: u64 = 2;
+    open_by(path, flags, RESOLVE_NO_MAGICLINKS)
+}
+
+/// Opens what a path leads to, without a look into it, on a way that `resolve` allows.
+fn open_by(path: &[u8], flags: c_int, resolve: u64) -> Result<File, i32> {
     let name = cstr(path).ok_or(ENOENT)?;
-    let how = [(O_PATH | O_CLOEXEC | flags) as u64, 0, RESOLVE_NO_MAGICLINKS];
+    let how = [(O_PATH | O_CLOEXEC | flags) as u64, 0, resolve];
     let fd = unsafe { syscall(SYS_openat2, AT_FDCWD, name.as_ptr(), how.as_ptr(), size_of_val(&how)) };
     if fd < 0 { Err(errno()) } else { Ok(unsafe { File::from_raw_fd(fd as c_int) }) }
 }
@@ -428,6 +433,46 @@ pub fn link(path: &[u8], there: &Result<stat64, i32>) -> Got {
         },
         Err(error) => from(error.raw_os_error().unwrap_or(EIO)),
     }
+}
+
+/// The links that the kernel goes through on its way to this path, each by a name without another link in it.
+pub fn links(path: &[u8], follow: bool) -> Vec<Vec<u8>> {
+    const RESOLVE_NO_SYMLINKS: u64 = 4;
+    // Most paths have none, and that is one call. It fails for the first thing in the way: with one of these, that is no link.
+    if let Ok(_) | Err(ENOENT | ENOTDIR | EACCES) =
+        open_by(path, if follow { 0 } else { O_NOFOLLOW }, RESOLVE_NO_SYMLINKS)
+    {
+        return Vec::new();
+    }
+    let parts = |path: &[u8]| -> Vec<Vec<u8>> {
+        path.split(|byte| *byte == b'/').filter(|part| !matches!(*part, b"" | b".")).rev().map(<[u8]>::to_vec).collect()
+    };
+    let (mut at, mut todo, mut found) = (Vec::new(), parts(path), Vec::new());
+    while let Some(part) = todo.pop() {
+        if part == b".." {
+            at.truncate(at.iter().rposition(|byte| *byte == b'/').unwrap_or(0));
+            continue;
+        }
+        let next = [&at[..], b"/", &part].concat();
+        let to = if follow || !todo.is_empty() {
+            std::fs::read_link(Path::new(OsStr::from_bytes(&next))).ok()
+        } else {
+            None
+        };
+        let Some(to) = to.map(|to| to.into_os_string().into_encoded_bytes()) else {
+            at = next;
+            continue;
+        };
+        if found.len() == 40 {
+            break; // the kernel gives up there too
+        }
+        found.push(next);
+        if to.starts_with(b"/") {
+            at.clear();
+        }
+        todo.extend(parts(&to));
+    }
+    found
 }
 
 /// The names in a directory with what each is, without `without`: the answer to [`Ask::Dir`].

@@ -128,7 +128,7 @@ class _Load:
     def read(self, path: str) -> None:
         self.note("file", path)
 
-    load = hand_on = read
+    load = hand_on = read_if_filled = read
 
     def linked(self, source: str, made: str) -> None: ...
 

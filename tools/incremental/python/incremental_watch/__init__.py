@@ -60,11 +60,15 @@ Nothing names these:
 - the size of a file that a started program asks for and does not read:
   `subprocess.run(["test", "-s", "words.txt"])`;
 - a look past `os`, or by a name that was taken from it before `install`: `posix.stat("maybe.txt")`;
+- the rights of a file or directory, or its owner, where a look at it gives them:
+  `os.stat("tool").st_mode`, when a `chmod` follows. What `os.access` says is compared;
 - that a directory on the way can be searched, where it was: `open("data/words.txt")`, when a
   `chmod a-x data` follows. The stage would fail, or do without the file;
 - the extended attributes of a file: `os.getxattr("words.txt", "user.note")`;
 - the file system that a path is on: `shutil.disk_usage("data").free`;
 - a file that Python's own `ssl` reads: `context.load_verify_locations("ca.pem")`;
+- a database that SQLite opens beside another one, where the process was not started with the
+  library: `connection.execute("attach database 'more.db' as more")`;
 - a shared library that is looked for by its name alone and is not there: `ctypes.CDLL("libx.so")`;
 - what a shared library reads while it is loaded, before anybody calls it: a constructor in C++;
 - the content of a module that was imported before the stage and that a library or a pickle takes by

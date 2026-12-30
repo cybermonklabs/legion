@@ -719,7 +719,7 @@ static long looked(long answer, int dir, const char *path, const void *from) {
     if (answer >= 0) {
         note_at('l', LOOKS, dir, path, from);
         struct stat s;
-        if (!in_stage && listening() && path && (is_plain_shell() || in_a_place_for_programs(path))
+        if (!in_stage && listening() && path && strchr(path, '/') && (is_plain_shell() || in_a_place_for_programs(path))
             && !K4(SYS_newfstatat, dir, path, &s, 0) && S_ISREG(s.st_mode))
             note_rights(X_OK, K4(SYS_faccessat, dir, path, X_OK, 0) == 0, 0, dir, path, from);
     } else if (error == ENOENT || error == ENOTDIR) note_at('s', LOOKS, dir, path, from);
@@ -869,6 +869,7 @@ static long looked_stat(long answer, mode_t mode, int dir, const char *path, con
 static long answered(int worked, int dir, const char *path, const void *from) {
     if (worked) note_at('l', LOOKS, dir, path, from);
     else if (errno == ENOENT || errno == ENOTDIR) note_at('s', LOOKS, dir, path, from);
+    else closed_above(errno, dir, path, from);
     return worked;
 }
 
@@ -1711,7 +1712,8 @@ static const char *runs_by(int dir, const char *path, char *room) {
 
 // Whether the kernel can start this program, as far as its file and what that names to run it say. Where not, what that
 // depends on is noted: an s for a name with nothing there, an o for the right to run it or to search a directory on the way,
-// and an r for each file that names the next one.
+// and an r for each file that names the next one. A file that this process has open is not opened here: to close it would
+// give up its locks.
 static int can_start(int dir, const char *path, int depth) {
     struct stat s;
     long got = K4(SYS_newfstatat, dir, path, &s, 0);
@@ -1719,7 +1721,7 @@ static int can_start(int dir, const char *path, int depth) {
     if (!S_ISREG(s.st_mode)) return note_at('l', 0, dir, path, NULL), 0;
     if (K4(SYS_faccessat, dir, path, X_OK, 0)) return note_rights(X_OK, 0, 0, dir, path, NULL), 0;
     char *room = depth < 5 ? take_room() : NULL;
-    const char *next = room ? runs_by(dir, path, room) : NULL;
+    const char *next = room && !held_here(&s, room) ? runs_by(dir, path, room) : NULL;
     int can = !next || !*next || can_start(AT_FDCWD, next, depth + 1);
     if (!can) note_at('r', 0, dir, path, NULL);
     give_room(room);
@@ -1730,7 +1732,7 @@ static const char NOT_STARTED[] = "it did not start, and nobody knows what that 
 
 // After a start that failed. A file in a format that the kernel does not know (ENOEXEC) is what it is by its content.
 static void not_started(int error, int dir, const char *path) {
-    if (!path || !*path || error == EFAULT) return;
+    if (!path || error == EFAULT || !*path) return;
     if (!can_start(dir, path, 0)) return;
     note_at('r', 0, dir, path, NULL);
     if (error != ENOEXEC) say_whole('U', (struct part){"", 0}, dir, path, NOT_STARTED);
@@ -1771,6 +1773,7 @@ static int find(const char *file, char *into) {
             memcpy(into, at, n);
             size_t m = n ? (into[n] = '/', n + 1) : 0;
             memcpy(into + m, file, length + 1);
+            if (installed(into) && K4(SYS_faccessat, AT_FDCWD, into, X_OK, 0) == 0) return 1;
             if (can_start(AT_FDCWD, into, 0)) return 1;
         }
         if (!at[n]) return put('p', &(struct part){file, length}, 1), 0;

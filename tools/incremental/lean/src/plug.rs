@@ -22,8 +22,8 @@ use crate::opens;
 use crate::project::{Lib, Project, sha256};
 use crate::rule::{self, Uses};
 use incremental::message::{
-    Answer, Asked, Asks, Complete, Do, Ended, Full, Given, Group, Handed, Observer, Question, Ran, Seen, Side, Two,
-    Unit, Used,
+    Answer, Asked, Asks, Complete, Do, Ended, Full, Given, Group, Handed, Observer, Own, Question, Ran, Seen, Side,
+    Two, Unit, Used,
 };
 use incremental::plugin::{Event, Plugin};
 use incremental::views;
@@ -438,6 +438,8 @@ impl Shared {
         ran.asked = compiled.asked;
         let at_root = |path| incremental::place::Below { place: String::new(), path };
         ran.touched = compiled.touched.into_iter().map(at_root).collect();
+        // Nobody knows where: this stands for each place.
+        ran.own = compiled.wrote_unsaid.then(|| Box::new(Own { changed: vec!["/".to_owned()], ..Own::default() }));
         ran.asked.extend(loads.into_iter().map(Input::asked));
         ran.asked.push(Asked::Got(own("toolchain", ""), self.toolchain()));
         ran.asked.push(Asked::Got(own("inputs", name), self.inputs(node).map_or(Answer::Unknown, Answer::Found)));

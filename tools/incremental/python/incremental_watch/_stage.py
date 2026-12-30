@@ -45,6 +45,10 @@ class Record(TypedDict):
 
     files: list[str]
     """Whose content was read, or that were looked for and are not there."""
+    hollow: list[str]
+    """Those of `files` that were not there or had nothing in them, where that was the same to who
+    read them. The stage can have made and removed them. A host that asks for their content alone
+    runs the stage once more than it has to, where an empty file comes or goes."""
     links: list[str]
     """Where it was asked whether something is there, or where a link points."""
     dirs: list[str]
@@ -181,6 +185,7 @@ class Seen:
         self.listed: set[str] = set()  # what it saw in a list before it wrote or removed it
         self.absent: set[str] = set()  # what it saw that is not there before it made the file
         self.again: set[str] = set()  # what it wrote and then read
+        self.hollow: set[str] = set()  # not there or empty, which was the same to who read it
         self.before: set[str] = set()  # what it saw in a directory that it then made
         # For each directory that it made, how many `reads`, `links` and `lists` there were then.
         self.then: dict[str, tuple[int, int, int]] = {}
@@ -237,6 +242,7 @@ class Seen:
 
     def read(self, path: str, *, is_to_change: bool = False) -> None:
         self._looks_at_own(path, is_to_change=is_to_change)
+        self.hollow.discard(path)
         if path not in self.wrote:
             _find_askers(path)
         if path in self.wrote:
@@ -248,6 +254,13 @@ class Seen:
                 return
         if self.got.get(path) == _hooks.NOTHING and there(path) is not None:
             self.found(path, _hooks.SOMETHING)
+
+    def read_if_filled(self, path: str) -> None:
+        is_first = path not in self.reads and path not in self.links
+        is_hollow = is_first or path in self.hollow
+        self.read(path)
+        if is_hollow:
+            self.hollow.add(path)
 
     def found(self, path: str, what: int) -> None:
         if self.got.setdefault(path, what) != what:
@@ -557,7 +570,7 @@ class _Forked:
     def read(self, path: str) -> None:
         self._tell(b"r", path)
 
-    load = hand_on = read
+    load = hand_on = read_if_filled = read
 
     def linked(self, source: str, made: str) -> None: ...  # the library hears it
 
@@ -997,6 +1010,19 @@ def _merge(seen: Seen, notes: _library.Notes) -> None:
 def _hear_path(seen: Seen, kind: str, path: str) -> None:
     if _places.is_installed(path + "/"):
         return
+    if path.endswith("-shm") and path[:-4] + "-wal" in seen.reads:
+        return  # only an index of what SQLite reads there, and readers write into it
+    if (
+        path in seen.hollow
+    ):  # Python said what SQLite reads, and here its own code is heard doing it
+        if kind not in "sl":
+            _hear_change(seen, kind, path)
+            seen.hollow.add(path)
+        return
+    _hear_change(seen, kind, path)
+
+
+def _hear_change(seen: Seen, kind: str, path: str) -> None:
     if kind in "wabmg":
         _hear_right(seen, kind, path)
     if kind == "r":
@@ -1177,7 +1203,7 @@ def _record(seen: Seen, outs: tuple[str, ...]) -> Record:
     counts = _Counts(seen, outs, _files)
     short = _places.short
     temporary = os.path.join(os.path.realpath(tempfile.gettempdir()), "")
-    files, left = list[str](), list[str]()
+    files, left, hollow = list[str](), list[str](), list[str]()
     for path in {**seen.reads, **before.reads}:
         if counts(path):
             is_changed = (
@@ -1185,6 +1211,11 @@ def _record(seen: Seen, outs: tuple[str, ...]) -> Record:
                 or path in seen.removed
                 or (seen.is_deaf and _is_newer(path, seen.began))
             )
+            # A stage before it can have asked for more.
+            is_hollow = all(path in one.hollow for one in (seen, before) if path in one.reads)
+            if is_hollow and not (is_changed and _is_filled(path)):
+                hollow.append(path)
+                is_changed = False
             (left if is_changed else files).append(path)
 
     def is_kept_there(path: str) -> bool:
@@ -1268,6 +1299,7 @@ def _record(seen: Seen, outs: tuple[str, ...]) -> Record:
         seen.since[path] = min(moment, seen.since.get(path, moment))
     return {
         "files": sorted(map(short, files)),
+        "hollow": sorted(map(short, hollow)),
         "links": sorted(map(short, links)),
         "dirs": sorted(map(short, dirs)),
         "before_python": sorted(
@@ -1560,6 +1592,11 @@ def _is_of_others(address: object, began: int) -> bool:
     return not is_own and there(path) is not None and not _is_newer(path, began)
 
 
+def _is_filled(path: str) -> bool:
+    found = there(path)
+    return found is not None and found.st_size > 0
+
+
 def _is_newer(path: str, moment: int) -> bool:
     found = there(path)
     return found is not None and found.st_ctime_ns >= moment - _TICK_NS
@@ -1594,6 +1631,10 @@ def _leave(seen: Seen, outs: tuple[str, ...]) -> None:
             is_declared = path in _files or path in _dirs
             is_left = is_all or _kept.is_kept(path)
             if is_left or (is_left is None and is_some and not is_declared):
+                if found is seen.reads and path in seen.hollow and path not in left:
+                    _earlier.hollow.add(path)
+                elif found is seen.reads and path not in seen.hollow:
+                    _earlier.hollow.discard(path)
                 left[path] = None
                 _earlier.found(path, seen.got.get(path, _hooks.SOMETHING))
                 _earlier.since.setdefault(path, seen.since.get(path, seen.began))

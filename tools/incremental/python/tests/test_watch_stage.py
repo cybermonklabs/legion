@@ -219,6 +219,10 @@ def test_a_file_that_was_not_there_and_that_it_made_has_two_right_answers(
     record = stage(lambda: eval(make))
     assert (root / "it").is_file()
     expected = ({"left": ["it"]}, {"it": None}) if MAKES[make] else ({}, {})
+    if "sqlite3" in make:
+        beside = ["it-journal", "it-wal"]
+        said = {**expected[0], "files": beside, "hollow": beside}
+        expected = (said, {"it": None, **dict.fromkeys(beside)})
     assert (used(record), record["got"]) == expected
 
 
@@ -2780,16 +2784,28 @@ def test_without_the_library_a_program_is_said(stage: Finish) -> None:
     ]
 
 
+def of_database(name: str, kind: str) -> dict[str, list[str]]:
+    """What a record has of one beside which nothing lies. `kind` is where the database itself is."""
+    beside = [f"{name}-journal", f"{name}-wal"]
+    files = [name, *beside] if kind == "files" else beside
+    return (
+        {"left": [name], "files": files, "hollow": beside}
+        if kind == "left"
+        else {"files": files, "hollow": beside}
+    )
+
+
 @pytest.mark.parametrize(
     ("name", "said"),
     [
-        ("words.db", {"left": ["words.db"]}),
-        ("file:words.db?mode=ro", {"files": ["words.db"]}),
-        ("file:words.db?mode=rw", {"left": ["words.db"]}),
+        ("words.db", of_database("words.db", "left")),
+        ("file:words.db?mode=ro", of_database("words.db", "files")),
+        ("file:words.db?mode=rw", of_database("words.db", "left")),
+        ("file:words.db?mode=ro&immutable=1", {"files": ["words.db"]}),
         ("file:no.db?mode=ro", {"files": ["no.db"]}),
         ("file:no.db?mode=rw", {"files": ["no.db"]}),
-        ("file:{root}/words%2Edb?mode=ro", {"files": ["words.db"]}),
-        ("new.db", {"left": ["new.db"]}),
+        ("file:{root}/words%2Edb?mode=ro", of_database("words.db", "files")),
+        ("new.db", of_database("new.db", "left")),
         (":memory:", {}),
         ("", {}),
         ("file:x?mode=memory", {}),
@@ -2806,6 +2822,189 @@ def test_a_database_counts_for_what_is_in_it(
             sqlite3.connect(name.format(root=root), uri=True).close()
 
     assert used(stage(work)) == said
+
+
+class Words:
+    """A database with one word, and a stage that reads it: with a connection that can write, as
+    Python gives it, or with one that can't."""
+
+    def __init__(self, root: pathlib.Path, stage: Finish, name: str) -> None:
+        self.root, self._stage, self._name = root, stage, name
+        self.path = root / "words.db"
+
+    def make(self, mode: str) -> None:
+        with contextlib.closing(sqlite3.connect(self.path)) as made:
+            made.execute(f"pragma journal_mode={mode}").fetchall()
+            made.execute("create table words(word)")
+            made.execute("insert into words values ('old')")
+            made.commit()
+
+    def read(self) -> str:
+        with contextlib.closing(sqlite3.connect(self._name, uri=True)) as reads:
+            ((word,),) = reads.execute("select word from words").fetchall()
+        return word
+
+    def in_a_stage(self) -> tuple[str, watch.Record, dict[str, bytes | None]]:
+        """What it reads, its record, and what is in each file then that the record has."""
+        found: list[str] = []
+        record = self._stage(lambda: found.append(self.read()))
+        return found[0], record, self.now(record)
+
+    def now(self, record: watch.Record) -> dict[str, bytes | None]:
+        """Of a file that is empty, and of none, the same where the record says so."""
+        found = dict[str, bytes | None]()
+        for path in (*record["files"], *record["left"]):
+            at = self.root / path
+            found[path] = at.read_bytes() if at.exists() else None
+            if path in record["hollow"]:
+                found[path] = found[path] or b""
+        return found
+
+    def is_changed_and_killed(self, word: str) -> None:
+        """A program that is killed right after its change. The database is as it was."""
+        before = self.path.read_bytes()
+        in_a_new_process(
+            f"""
+            import os, sqlite3
+            if not os.fork():
+                base = sqlite3.connect("words.db")
+                base.execute("update words set word = '{word}'")
+                base.commit()
+                os.kill(os.getpid(), 9)
+            os.wait()
+            """,
+            self.root,
+        )
+        assert self.path.read_bytes() == before, "this shows nothing"
+
+
+@pytest.fixture(params=["words.db", "file:words.db?mode=ro"])
+def words(request: pytest.FixtureRequest, root: pathlib.Path, stage: Finish) -> Words:
+    return Words(root, stage, request.param)
+
+
+def test_what_a_killed_program_changed_of_a_database_counts(words: Words) -> None:
+    """In write-ahead mode it lies beside the database until somebody puts it in."""
+    words.make("wal")
+    holder = sqlite3.connect(words.path)  # else the stage itself puts it in when it closes
+    holder.execute("select * from words").fetchall()
+    word, record, then = words.in_a_stage()
+    assert (word, words.now(record)) == ("old", then)
+    words.is_changed_and_killed("new")  # where nothing was
+    assert words.now(record) != then
+    word, record, then = words.in_a_stage()
+    assert (word, words.now(record)) == ("new", then)
+    words.is_changed_and_killed("newer")  # more of it
+    assert words.now(record) != then
+    word, record, then = words.in_a_stage()
+    assert word == "newer"
+    holder.close()  # it puts them into the database, which gives the same words
+    assert not (words.root / "words.db-wal").exists()
+    assert words.now(record) != then
+    word, record, then = words.in_a_stage()
+    assert (word, words.now(record)) == ("newer", then), "one more run, and then none"
+
+
+def test_what_a_killed_program_left_beside_a_database_that_nobody_has_open_counts(
+    words: Words,
+) -> None:
+    """Where nothing was when the stage looked."""
+    words.make("wal")
+    word, record, then = words.in_a_stage()
+    for path in words.root.glob("words.db-*"):  # a reader leaves empty ones
+        assert path.name == "words.db-shm" or not path.stat().st_size
+        path.unlink()
+    assert (word, words.now(record)) == ("old", then)
+    words.is_changed_and_killed("new")
+    assert words.now(record) != then
+    word, record, then = words.in_a_stage()
+    assert (word, words.now(record)) == ("new", then), "one more run, and then none"
+
+
+def test_who_only_opens_a_database_changes_nothing(words: Words) -> None:
+    """In write-ahead mode each reader makes an empty file beside it, and the last one removes it."""
+    words.make("wal")
+    word, record, then = words.in_a_stage()
+    assert (word, words.now(record)) == ("old", then), "its own"
+    with contextlib.closing(sqlite3.connect(words.path)) as notebook:
+        notebook.execute("select * from words").fetchall()
+        assert (words.root / "words.db-wal").stat().st_size == 0
+        assert words.now(record) == then
+        _, while_open, then_open = words.in_a_stage()
+        assert words.now(while_open) == then_open
+    assert not (words.root / "words.db-wal").exists()
+    assert (words.now(record), words.now(while_open)) == (then, then_open)
+
+
+def test_what_a_program_that_was_killed_did_not_finish_counts(
+    root: pathlib.Path, stage: Finish
+) -> None:
+    """The next one who opens the database takes it back, by what lies beside it."""
+    words = Words(root, stage, "words.db")
+    words.make("delete")
+    with contextlib.closing(sqlite3.connect(words.path)) as changes:
+        changes.execute("update words set word = 'new'")
+        # SQLite removes it as the last step of the change.
+        os.link(root / "words.db-journal", root / "kept")
+        changes.commit()
+    word, record, then = words.in_a_stage()
+    assert (word, words.now(record)) == ("new", then)
+    os.link(root / "kept", root / "words.db-journal")
+    assert words.now(record) != then
+    word, record, then = words.in_a_stage()
+    assert (word, words.now(record)) == ("old", then), "one more run, and then none"
+
+
+def test_what_a_stage_itself_left_beside_a_database_counts(
+    root: pathlib.Path, stage: Finish
+) -> None:
+    """Where somebody else has the database open, the change stays beside it."""
+    words = Words(root, stage, "words.db")
+    words.make("wal")
+
+    def work() -> None:
+        with contextlib.closing(sqlite3.connect(words.path)) as changes:
+            changes.execute("update words set word = 'new'")
+            changes.commit()
+
+    with contextlib.closing(sqlite3.connect(words.path)) as holder:
+        holder.execute("select * from words").fetchall()
+        record = stage(work)
+        assert (root / "words.db-wal").stat().st_size
+        assert record["left"] == ["words.db", "words.db-wal"]
+        assert record["hollow"] == ["words.db-journal"]
+
+
+def test_what_a_stage_reads_itself_beside_a_database_counts_where_it_is_empty(
+    root: pathlib.Path, stage: Finish
+) -> None:
+    def work() -> None:
+        sqlite3.connect("words.db").close()
+        with contextlib.suppress(FileNotFoundError):
+            open("words.db-wal").close()
+
+    assert stage(work)["hollow"] == ["words.db-journal"]
+
+
+def test_what_lies_beside_a_database_to_which_a_link_leads_counts(
+    root: pathlib.Path, stage: Finish
+) -> None:
+    (root / "data").mkdir()
+    sqlite3.connect(root / "data/words.db").close()
+    (root / "link.db").symlink_to("data/words.db")
+    record = stage(lambda: sqlite3.connect("link.db").close())
+    assert record["hollow"] == ["data/words.db-journal", "data/words.db-wal"]
+
+
+def test_what_is_not_there_beside_a_database_is_no_line_for_the_user(
+    root: pathlib.Path, stage: Finish
+) -> None:
+    sqlite3.connect(root / "words.db").close()
+    (root / "words.db-wal").write_bytes(b"one")
+    record = stage(lambda: sqlite3.connect("file:words.db?mode=ro", uri=True).close())
+    assert record["files"] == ["words.db", "words.db-journal", "words.db-wal"]
+    read = [line.partition(":")[0] for line in watch.explain(record) if ": it read" in line]
+    assert read == ["words.db", "words.db-wal"]
 
 
 @pytest.mark.parametrize("opens", ["ctypes.CDLL(None)", "ctypes.CDLL('libm.so.6')"])

@@ -3,6 +3,7 @@ stages one after the other."""
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
@@ -10,6 +11,7 @@ import pathlib
 import shlex
 import shutil
 import socket
+import sqlite3
 import subprocess
 import sys
 import textwrap
@@ -124,8 +126,26 @@ def compiled(where: pathlib.Path, text: str, *flags: str) -> str:
 
 def test_a_database_of_the_stage(stages: Stages) -> None:
     (one,) = stages("import sqlite3; sqlite3.connect('file:words.txt?mode=ro', uri=True).close()")
-    assert one["files"] == ["words.txt"]
+    assert one["files"] == ["words.txt", "words.txt-journal", "words.txt-wal"]
     assert one["missed"] + one["unheard"] == []
+
+
+@pytest.mark.parametrize("mode", ["ro", "rwc"])
+def test_what_lies_beside_a_database_whose_own_code_is_heard(mode: str, root: pathlib.Path, stages: Stages) -> None:
+    """The code of SQLite makes the empty files and takes them away: that is no use of its own."""
+    with contextlib.closing(sqlite3.connect(root / "big.db")) as one:
+        one.execute("pragma journal_mode=wal")
+        one.execute("create table t (a)")
+    text = f"""
+        import contextlib, sqlite3
+        with contextlib.closing(sqlite3.connect("file:big.db?mode={mode}", uri=True)) as one:
+            one.execute("select * from t").fetchall()
+    """
+    for record in stages(text, text):
+        beside = {kind: [path for path in record[kind] if "db-" in path] for kind in ("files", "hollow", "links", "left")}
+        both = ["big.db-journal", "big.db-wal"]
+        assert beside == {"files": both, "hollow": both, "links": [], "left": []}
+        assert record["missed"] + record["unheard"] == []
 
 
 READS = """
