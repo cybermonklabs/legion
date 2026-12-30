@@ -9,9 +9,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
+	"github.com/sjawhar/envoy/internal/rolenotice"
 	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 const (
@@ -189,6 +192,235 @@ func TestASessionThatReplacesAnotherReceivesItsUnreadMessages(t *testing.T) {
 			copiesRequireEach(t, received, handoverNew, role...)
 		})
 	})
+}
+
+func TestASecretRequestReceiptStaysWithTheSessionItReached(t *testing.T) {
+	t.Parallel()
+	rig := newCopiesRig(t)
+	setTakeoverFaults(t, rig.harness.config, takeoverFaultSet{relayCopy: copiesRelayCopyHeld(handoverRole)})
+	enrolled, _, role := rig.handoverUnread(t, handoverOld, handoverOldProcess, "agent", 0, handoverRole)
+
+	const brokerAccount = "system:serviceaccount:example-broker:cipherd"
+	issuer := newClusterIssuer(t)
+	route := apiAuth(listenerAPIAuth{
+		token: rigSharedToken, verifier: issuer.verifier, accounts: []string{brokerAccount, listenerListedSubject},
+		wakeAccount: brokerAccount, logger: rig.harness.config.logger,
+	}, rig.mux)
+	broker := "Bearer " + issuer.token(t, brokerAccount)
+	shared := "Bearer " + rigSharedToken
+	otherAccount := "Bearer " + issuer.token(t, listenerListedSubject)
+	send := func(credential string, body listenerwire.MessageBody) string {
+		t.Helper()
+		request := bearerPost("/v1/messages/send", credential, marshalled(t, listenerwire.SendRequest{
+			MessageBody: body, TargetSession: handoverOld,
+		}))
+		recorder := httptest.NewRecorder()
+		route.ServeHTTP(recorder, request)
+		var response listenerwire.SendResponse
+		if err := json.Unmarshal(recorder.Body.Bytes(), &response); recorder.Code != http.StatusOK || err != nil || response.EventID == "" || response.Recipient != handoverOld {
+			t.Fatalf("send to the enrolled session = HTTP %d %s (%v); want its receipt and event ID", recorder.Code, recorder.Body.String(), err)
+		}
+		return response.EventID
+	}
+
+	const sender = "ses_handover_sender"
+	rig.register(t, sender, nil)
+	direct := send(shared, listenerwire.MessageBody{
+		Source: "agent", SourceSession: sender, Message: "An unread message from another agent.",
+	})
+	now := rig.listenerClock.Now()
+	dropped := listenerTestEnvelope(contracts.RoleTopicPrefix+handoverRole, "expired-role-message")
+	dropped.SourceSession = handoverOld
+	letter, _ := keptRoleDeadLetter(handoverRole, bus.StoredMessage{
+		Sequence: 1, Time: now.Add(-time.Hour),
+	}, dropped, now, rolenotice.Drop{Reason: rolenotice.Expired})
+	if _, err := rig.harness.client.JS().Publish(letter.Topic, marshalListenerEnvelope(t, letter)); err != nil {
+		t.Fatalf("store the dead letter for the enrolled session: %v", err)
+	}
+	var receipts, ordinary []string
+	for _, state := range []string{"expired", "denied"} {
+		payload := marshalled(t, map[string]string{
+			"type": "secret-request", "request_id": "request-" + state, "state": state,
+		})
+		body := listenerwire.MessageBody{Source: "envoy", Message: "secret request " + state, Payload: &payload}
+		receipts = append(receipts, send(broker, body))
+		ordinary = append(ordinary, send(shared, body), send(otherAccount, body))
+	}
+	ordinary = append(ordinary, send(broker, listenerwire.MessageBody{
+		Source: "envoy", Message: "An ordinary message from the broker's account.",
+	}))
+	replayPayload := `{"type":"secret-request","request_id":"request-replayed","state":"expired"}`
+	replay := listenerwire.MessageBody{
+		Source: "envoy", Message: "secret request expired", Payload: &replayPayload, IdempotencyKey: "stored-broker-receipt",
+	}
+	replayedBroker := send(broker, replay)
+	send(shared, replay)
+	replay.IdempotencyKey = "stored-ordinary-send"
+	replayedOrdinary := send(shared, replay)
+	send(broker, replay)
+	want := append(append([]string{direct, letter.EventID, replayedBroker, replayedOrdinary}, receipts...), ordinary...)
+	seqs := copiesSeqs(t, receiveFrames(t, enrolled, len(want)), want...)
+	rig.requireUnacknowledged(t, handoverOld, seqs, want...)
+	rig.stopCleanly(t, handoverOld, handoverOldProcess, enrolled, handoverRole)
+
+	successor := rig.startTaker(t, handoverNew)
+	rig.claimReplacing(t, handoverNew, handoverRole, handoverOld, "")
+	received := rig.watch(t, successor, handoverNew, handoverRole, append(role, direct, letter.EventID)...)
+	rig.sweepPass()
+	for event, n := range rig.watch(t, successor, handoverNew, handoverRole) {
+		received[event] += n
+	}
+	t.Run("unmarked receipt-shaped messages still hand over", func(t *testing.T) {
+		copiesRequireEach(t, received, handoverNew, ordinary...)
+		for _, event := range ordinary {
+			if n := rig.handedOverCopies(t, handoverNew, event); n != 1 {
+				t.Errorf("the successor holds %d copies of ordinary send %s; want one", n, event)
+			}
+		}
+	})
+	t.Run("replay keeps the first publication's delivery scope", func(t *testing.T) {
+		copiesRequireNone(t, received, handoverNew, replayedBroker)
+		copiesRequireEach(t, received, handoverNew, replayedOrdinary)
+		if broker, ordinary := rig.handedOverCopies(t, handoverNew, replayedBroker), rig.handedOverCopies(t, handoverNew, replayedOrdinary); broker != 0 || ordinary != 1 {
+			t.Errorf("stored after replay and takeover: broker=%d ordinary=%d; want 0 and 1", broker, ordinary)
+		}
+		for _, event := range []string{replayedBroker, replayedOrdinary} {
+			if n := rig.handedOverCopies(t, handoverOld, event); n != 1 {
+				t.Errorf("the first session holds %d copies of replayed event %s; want one", n, event)
+			}
+		}
+	})
+	t.Run("the successor received the unread agent message", func(t *testing.T) {
+		copiesRequireEach(t, received, handoverNew, direct)
+	})
+	t.Run("the successor received the unread Envoy dead letter", func(t *testing.T) {
+		copiesRequireEach(t, received, handoverNew, letter.EventID)
+	})
+	t.Run("the enrolled session received each receipt once", func(t *testing.T) {
+		for _, receipt := range receipts {
+			if n := rig.handedOverCopies(t, handoverOld, receipt); n != 1 {
+				t.Errorf("the enrolled session's own subject holds %d copies of receipt %s; want one", n, receipt)
+			}
+		}
+	})
+	t.Run("the successor received no broker receipt", func(t *testing.T) {
+		copiesRequireNone(t, received, handoverNew, receipts...)
+		for _, receipt := range receipts {
+			if n := rig.handedOverCopies(t, handoverNew, receipt); n != 0 {
+				t.Errorf("the successor's own subject holds %d copies of receipt %s; want none", n, receipt)
+			}
+		}
+	})
+}
+
+func TestOnlyTheRecordedLegacyControllerNoticeIsRetiredOnTakeover(t *testing.T) {
+	t.Parallel()
+	const role = "legion-demo-controller"
+	const key = "legion-outbox:73:1797665400123456:r2"
+	now := time.Now()
+	legacy := listenerTestEnvelope(contracts.RoleTopicPrefix+role, contracts.RoleForwardDedupePrefix+key)
+	legacy.Source = "agent"
+	legacy.SourceSession = "legion-daemon:DEMO"
+	legacy.PayloadSummary = "triage on DEMO-2"
+	legacy.Payload = `{"kind":"triage","origin":"daemon","class":"wake","key":"` + key + `"}`
+	for _, row := range []struct {
+		name   string
+		edit   func(*contracts.Envelope)
+		proved bool
+		want   takenKind
+	}{
+		{"marked automatic notice", func(*contracts.Envelope) {}, true, takenNone},
+		{"old unmarked automatic notice", func(item *contracts.Envelope) {
+			item.DedupeKey = "envoy.role.forward.publish.legion-outbox:73"
+			item.Payload = `{"kind":"triage"}`
+		}, true, takenNone},
+		{"no-session role send with the same metadata", func(item *contracts.Envelope) {
+			item.SourceSession = ""
+		}, false, takenRoleCopy},
+		{"unverified session that names the daemon", func(*contracts.Envelope) {}, false, takenRoleCopy},
+		{"deliberate send with the same text and payload", func(item *contracts.Envelope) {
+			item.SourceSession = "ses_helpful_agent"
+		}, false, takenRoleCopy},
+		{"same daemon with a different key", func(item *contracts.Envelope) {
+			item.DedupeKey = contracts.RoleForwardDedupePrefix + "legion-outbox:74"
+		}, true, takenRoleCopy},
+		{"same key and text without the provenance", func(item *contracts.Envelope) {
+			item.Payload = `{"kind":"triage","origin":"daemon"}`
+		}, true, takenRoleCopy},
+		{"Dispatch feed", func(item *contracts.Envelope) {
+			item.Source = "dispatch"
+			item.SourceSession = ""
+			item.DedupeKey = "dispatch.controller.feed.DEMO"
+		}, false, takenRoleCopy},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			item := legacy
+			row.edit(&item)
+			stored := bus.StoredMessage{
+				Subject: contracts.LegacyAgentSubject(handoverOld),
+				Data:    marshalListenerEnvelope(t, item), Time: now,
+				Keep: bus.Keep{Receipts: row.proved},
+			}
+			_, got := takenMessage(stored, bus.TakeoverRecord{Role: role, Previous: handoverOld}, true, now)
+			if got != row.want {
+				t.Errorf("takeover classified the stored frame as %v, want %v", got, row.want)
+			}
+		})
+	}
+}
+
+func TestOrdinaryControllerPublishesResemblingOldNoticesSurviveHandover(t *testing.T) {
+	t.Parallel()
+	const role = "legion-demo-controller"
+	rig := newCopiesRig(t)
+	rig.deps.legionKeyPolicy = legionKeyObserve
+	setTakeoverFaults(t, rig.harness.config, takeoverFaultSet{relayCopy: copiesRelayCopyHeld(role)})
+	old, _, expected := rig.handoverUnread(t, handoverOld, handoverOldProcess, "agent", 0, role)
+	sender := "ses_handover_controller_sender"
+	rig.register(t, sender, nil)
+	var sent []string
+	for _, row := range []struct{ session, key string }{
+		{"", "legion-outbox:91"},
+		{sender, "legion-outbox:92"},
+	} {
+		payload := `{"kind":"triage","origin":"daemon","class":"wake","key":"` + row.key + `"}`
+		body, err := json.Marshal(listenerwire.PublishRequest{
+			Topic: contracts.RoleTopicPrefix + role,
+			Keep:  new(false),
+			MessageBody: listenerwire.MessageBody{
+				Source: "agent", SourceSession: row.session, DedupeKey: row.key,
+				Message: "triage on DEMO-2", Payload: &payload,
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		recorder := httptest.NewRecorder()
+		rig.mux.ServeHTTP(recorder, postJSON("/v1/messages/publish", string(body)))
+		var answer struct {
+			EventID string `json:"event_id"`
+			Holder  string `json:"holder"`
+		}
+		if err := json.Unmarshal(recorder.Body.Bytes(), &answer); recorder.Code != http.StatusOK ||
+			err != nil || answer.Holder != handoverOld || answer.EventID == "" {
+			t.Fatalf("publish by %q = %d %s (%v), want an accepted message for %s",
+				row.session, recorder.Code, recorder.Body.String(), err, handoverOld)
+		}
+		sent = append(sent, answer.EventID)
+	}
+	seqs := copiesSeqs(t, receiveFrames(t, old, len(sent)), sent...)
+	rig.requireUnacknowledged(t, handoverOld, seqs, sent...)
+	rig.stopCleanly(t, handoverOld, handoverOldProcess, old, role)
+
+	successor := rig.startTaker(t, handoverNew)
+	rig.claimReplacing(t, handoverNew, role, handoverOld, "")
+	received := rig.watch(t, successor, handoverNew, role, append(expected, sent...)...)
+	copiesRequireEach(t, received, handoverNew, sent...)
+	for _, event := range sent {
+		if n := rig.handedOverCopies(t, handoverNew, event); n != 1 {
+			t.Errorf("the successor holds %d copies of ordinary publish %s; want one", n, event)
+		}
+	}
 }
 
 func TestTheHandoverHoldsForEachRoleAndForTheMessagesAPersonSent(t *testing.T) {

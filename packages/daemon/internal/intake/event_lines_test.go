@@ -254,6 +254,7 @@ func TestTheReadThatSettlesALostUpdateWritesTheLineOfItsAnswer(t *testing.T) {
 func answerLinesOnFreshNames(t *testing.T) {
 	lines := eventlinetest.Install(t, eventline.Daemon, "CAPTURE", time.Hour)
 	pool := migratedPool(t)
+	seedGiveUpIssue(t, pool)
 	cutover(t, pool, consumernames.CutoverDone)
 	js, stream, _ := freshJetStream(t)
 	spec := freshSpec(t, &lockedBuffer{}, js)
@@ -299,6 +300,7 @@ func answerLinesOnFreshNames(t *testing.T) {
 func answerLinesOnFixedNames(t *testing.T) {
 	lines := eventlinetest.Install(t, eventline.Daemon, "CAPTURE", 20*time.Millisecond)
 	pool := migratedPool(t)
+	seedGiveUpIssue(t, pool)
 	js, stream := testJetStream(t)
 	spec := boundSpec(&lockedBuffer{}, 2, time.Nanosecond)
 	spec.HandlerLimit, _ = HandlerLimitFor(spec.AckWait)

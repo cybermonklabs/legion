@@ -12,14 +12,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
-	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
-
-const giveUpNoticeDelay = time.Minute
-
-const giveUpNoticeNames = 100
 
 const ConsumerMovedPastError = "the consumer moved past it without delivering it again"
 
@@ -326,11 +320,7 @@ func (s *Postgres) GiveUpIntakeMessage(ctx context.Context, tx pgx.Tx, project s
 	if err != nil {
 		return IntakeFailure{}, false, fmt.Errorf("give up intake record %d: %w", id, err)
 	}
-	given, err := s.countGiveUp(ctx, tx, project, failure, now)
-	if err != nil {
-		return IntakeFailure{}, false, err
-	}
-	return given, true, nil
+	return failure, true, nil
 }
 
 func (s *Postgres) RecordUndecodable(ctx context.Context, tx pgx.Tx, message IntakeMessage, delivered int, decodeError string, now time.Time) (IntakeFailure, bool, error) {
@@ -349,11 +339,7 @@ func (s *Postgres) RecordUndecodable(ctx context.Context, tx pgx.Tx, message Int
 	if err != nil {
 		return IntakeFailure{}, false, fmt.Errorf("record %s's undecodable message %d: %w", message.Consumer, message.StreamSeq, err)
 	}
-	given, err := s.countGiveUp(ctx, tx, message.Project, failure, now)
-	if err != nil {
-		return IntakeFailure{}, false, err
-	}
-	return given, true, nil
+	return failure, true, nil
 }
 
 func (s *Postgres) GiveUpGoneKeptReview(ctx context.Context, tx pgx.Tx, id int64, lastError string, now time.Time) (IntakeFailure, bool, error) {
@@ -383,81 +369,24 @@ func (s *Postgres) GiveUpGoneKeptReview(ctx context.Context, tx pgx.Tx, id int64
 	if _, err := tx.Exec(ctx, `delete from kept_pull_request_facts where id = $1`, id); err != nil {
 		return IntakeFailure{}, false, fmt.Errorf("delete the gone kept review %d: %w", id, err)
 	}
-	given, err := s.countGiveUp(ctx, tx, failure.Project, failure, now)
-	if err != nil {
-		return IntakeFailure{}, false, err
-	}
-	return given, true, nil
+	return failure, true, nil
 }
 
-func (s *Postgres) countGiveUp(ctx context.Context, tx pgx.Tx, project string, failure IntakeFailure, now time.Time) (IntakeFailure, error) {
-	given := []IntakeFailure{failure}
-	if err := s.countGiveUps(ctx, tx, project, given, now); err != nil {
-		return IntakeFailure{}, err
+func ReadIntakeFailurePayload(ctx context.Context, tx pgx.Tx, failure IntakeFailure) ([]byte, error) {
+	var payload []byte
+	if err := tx.QueryRow(ctx, `select payload from intake_failures where project = $1 and id = $2`,
+		failure.Project, failure.ID).Scan(&payload); err != nil {
+		return nil, fmt.Errorf("read the payload of intake failure %d: %w", failure.ID, err)
 	}
-	return given[0], nil
+	return payload, nil
 }
 
-func (s *Postgres) countGiveUps(ctx context.Context, tx pgx.Tx, project string, failures []IntakeFailure, now time.Time) error {
-	if len(failures) == 0 {
-		return nil
-	}
-	session, err := s.ControllerSession(ctx, tx, project)
-	if err != nil || session == "" {
-		return err
-	}
-	for i := range failures {
-		failure := &failures[i]
-		named := NoticeGiveUp{ID: failure.ID, Consumer: failure.Consumer, Subject: storetext.Text(failure.Subject)}
-		notice, err := s.countIntakeGiveUp(ctx, tx, project, named, now)
-		if err != nil {
-			return err
-		}
-		if _, err := tx.Exec(ctx, `update intake_failures set notice_id = $2 where id = $1`, failure.ID, notice); err != nil {
-			return fmt.Errorf("keep notice %d on intake record %d: %w", notice, failure.ID, err)
-		}
-		failure.NoticeID = notice
+func DropSweptIntakeFailure(ctx context.Context, tx pgx.Tx, failure IntakeFailure) error {
+	if _, err := tx.Exec(ctx, `delete from intake_failures where project = $1 and id = $2 and give_up_reason = $3`,
+		failure.Project, failure.ID, string(GiveUpConsumerMovedPast)); err != nil {
+		return fmt.Errorf("delete the unowned intake failure %d: %w", failure.ID, err)
 	}
 	return nil
-}
-
-func (s *Postgres) countIntakeGiveUp(ctx context.Context, tx pgx.Tx, project string, giveUp NoticeGiveUp, now time.Time) (int64, error) {
-	if err := treelock.ProjectRead(ctx); err != nil {
-		return 0, err
-	}
-	if err := pg.TakeLock(ctx, tx, pg.KeyIntakeGiveUpNotice, project); err != nil {
-		return 0, fmt.Errorf("lock %s's intake-gave-up notice: %w", project, err)
-	}
-	row, err := scanOutbox(tx.QueryRow(ctx, `select `+outboxColumns+` from outbox
-		where kind = '`+string(OutboxKindControllerNotice)+`' and project = $1 and payload->>'kind' = $2 and lease_until is null and attempts = 0
-		order by id limit 1 for update`, project, string(IntakeGaveUpNotice)))
-	if errors.Is(err, pgx.ErrNoRows) {
-		opened, err := NewOutboxRow(project, ControllerNotice{Kind: IntakeGaveUpNotice, Count: 1, GiveUps: []NoticeGiveUp{giveUp}}, now.Add(giveUpNoticeDelay))
-		if err != nil {
-			return 0, fmt.Errorf("open %s's intake-gave-up notice: %w", project, err)
-		}
-		return s.EnqueueID(ctx, tx, opened)
-	}
-	if err != nil {
-		return 0, fmt.Errorf("read %s's intake-gave-up notice: %w", project, err)
-	}
-	payload, err := DecodeOutboxPayload(row)
-	if err != nil {
-		return 0, fmt.Errorf("read %s's intake-gave-up notice: %w", project, err)
-	}
-	notice, _ := payload.(ControllerNotice)
-	notice.Count++
-	if len(notice.GiveUps) < giveUpNoticeNames {
-		notice.GiveUps = append(notice.GiveUps, giveUp)
-	}
-	counted, err := NewOutboxRow(row.Issue, notice, row.NextAt)
-	if err != nil {
-		return 0, fmt.Errorf("count a give-up in %s's intake-gave-up notice %d: %w", project, row.ID, err)
-	}
-	if _, err := tx.Exec(ctx, `update outbox set payload = $2 where id = $1`, row.ID, string(counted.Payload)); err != nil {
-		return 0, fmt.Errorf("count a give-up in %s's intake-gave-up notice %d: %w", project, row.ID, err)
-	}
-	return row.ID, nil
 }
 
 func (s *Postgres) ClearIntakeFailure(ctx context.Context, tx pgx.Tx, project, consumer string, streamSeq uint64, storedAt time.Time) (bool, error) {
@@ -539,9 +468,6 @@ func (s *Postgres) SweepPassedFailures(ctx context.Context, tx pgx.Tx, project s
 		return nil, fmt.Errorf("give up %s's open failures its consumers moved past: %w", project, err)
 	}
 	slices.SortFunc(given, inStreamOrder)
-	if err := s.countGiveUps(ctx, tx, project, given, now); err != nil {
-		return nil, err
-	}
 	return given, nil
 }
 

@@ -44,17 +44,35 @@ func (w *workflowRuntime) enqueueOutbox(ctx context.Context, issue string, paylo
 		}
 		rows = append(rows, row)
 	}
-	if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
+	written := false
+	err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
 		for _, row := range rows {
-			if err := w.records.Enqueue(ctx, tx, row); err != nil {
+			added, err := enqueueOutboxRow(ctx, tx, w.records, row)
+			if err != nil {
 				return fmt.Errorf("enqueue a %s row of %s: %w", row.Kind, issue, err)
 			}
+			written = written || added
 		}
 		return nil
-	}); err != nil {
-		return false, err
+	})
+	return err == nil && written, err
+}
+
+func enqueueOutboxRow(ctx context.Context, tx pgx.Tx, records record.Store, row record.OutboxRow) (bool, error) {
+	if row.Kind == record.OutboxKindNotice {
+		payload, err := record.DecodeOutboxPayload(row)
+		if err != nil {
+			return false, err
+		}
+		if notice, ok := payload.(record.Notice); ok && notice.Update != nil {
+			queued, err := records.MarkProcessed(ctx, tx, "update-stalled-notice-queued", row.Issue+"/"+notice.Update.Round)
+			if err != nil || !queued {
+				return false, err
+			}
+		}
 	}
-	return true, nil
+	err := records.Enqueue(ctx, tx, row)
+	return err == nil, err
 }
 
 func (w *workflowRuntime) newOutbox(publisher notify.Roles, sup *supervisor, trees outboxTrees, steps []record.DesignStep, controllerLaunched bool) *outbox {

@@ -31,6 +31,9 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		"results=standing keeps each check's newest result and the evidence its state uses, with result_count for its complete history. " +
 		"check=<block id> returns just that check with its complete history, or no checks when the ID is not in the document. Give at most one of results or check. " +
 		"With results=standing, comparisons=none omits the list of comparison bases and per-subject evidence, without changing the overall result. " +
+		"verification=approved reads the standing approved version even for a root whose project has no design gates. " +
+		"It reports the version of those checks as approved_verification_version and the current document version as live_verification_version. " +
+		"If no approved version stands, the read returns no checks. A historical read cannot use verification=approved. " +
 		"The check's text drops every word that writes a URL with a scheme, including bare URLs and autolinks. It keeps dispatch:// addresses as written. " +
 		"Other Markdown links keep their text and lose their targets. Dispatch-Trees: 1 also returns text_tree for the check and observed_tree for each result, with links and references kept. " +
 		"Results come newest first by insertion time, or created_at for older rows, then by id descending. Their created_at is the historical timestamp shared with result.recorded. " +

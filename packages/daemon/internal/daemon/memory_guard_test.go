@@ -134,7 +134,7 @@ func TestMemoryGuardAKillReportedTwiceIsOneNoteOnTheReportingRolesTopic(t *testi
 	}
 }
 
-func TestMemoryGuardAControllerKillReportedTwiceIsOneNoticeOnTheControllersRoleTopic(t *testing.T) {
+func TestMemoryGuardAControllerKillIsRecordedOnceWithoutWakingTheController(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	pool := isolatedOutboxPool(t)
@@ -165,22 +165,11 @@ func TestMemoryGuardAControllerKillReportedTwiceIsOneNoticeOnTheControllersRoleT
 			t.Fatalf("run %d: %v", run, err)
 		}
 	}
-	const topic = controllerRoleTopic
-	published := publisher.publishes()
-	if len(published) != 1 || published[0].topic != topic || published[0].message != "memory-guard-kill on LEGION" {
-		t.Fatalf("published %+v, want one notice on %s as memory-guard-kill on LEGION", published, topic)
+	if published := publisher.publishes(); len(published) != 0 {
+		t.Fatalf("published %+v, want the controller's automatic copy consumed", published)
 	}
-	notice, ok := published[0].payload.(record.Notice)
-	if !ok || notice.Kind != record.MemoryGuardKillNotice || notice.Role != claim.RoleController {
-		t.Fatalf("the published payload is %#v, want a memory-guard-kill notice of the controller", published[0].payload)
-	}
-	const reason = "The launcher's memory guard stopped one of your processes with SIGKILL because your pod was near its memory limit: " +
-		"`python3` (pid 4242) held 812.40 MiB of anonymous memory while the pod's anonymous memory read 3.13 GiB of its 4.00 GiB limit. " +
-		"Your session and the pod's other processes go on. " +
-		"Do not run the same program again unchanged: bound its output (a page, a limit, a stream), " +
-		"or send heavy work where your deployment's instructions say."
-	if notice.Reason != reason {
-		t.Fatalf("the notice's reason is %q, want %q", notice.Reason, reason)
+	if rows := outboxRows(t, pool); rows != 0 {
+		t.Fatalf("outbox holds %d rows after the memory guard fact was processed, want none", rows)
 	}
 }
 

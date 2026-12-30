@@ -7,37 +7,10 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
-
-type askRoundHook struct {
-	round  string
-	asked  func()
-	called bool
-}
-
-func (a *askRoundHook) Start(context.Context, time.Duration, bool) (ProjectReleaseResponse, bool, error) {
-	return ProjectReleaseResponse{}, false, nil
-}
-
-func (a *askRoundHook) Read(context.Context) (ProjectReleaseResponse, bool, error) {
-	return ProjectReleaseResponse{}, false, nil
-}
-
-func (a *askRoundHook) AskRound() string {
-	if !a.called {
-		a.called = true
-		a.asked()
-	}
-	return a.round
-}
-
-func (a *askRoundHook) Answer(context.Context, claim.Token, string, uint64, string) error {
-	return nil
-}
 
 func TestASecretRouteDoesNotActForAGenerationThatBeganAfterItsAuthentication(t *testing.T) {
 	t.Parallel()
@@ -85,9 +58,8 @@ func TestASecretRouteDoesNotActForAGenerationThatBeganAfterItsAuthentication(t *
 			if err := machine.Handle(h.ctx, supervise.PodUpdateOpen{Claim: token, Round: testUpdateRound, Reasons: "image"}); err != nil {
 				t.Fatalf("open the update round: %v", err)
 			}
-		}, func(t *testing.T, h *harness, token claim.Token, old claim.RegisterResponse, advance func()) func() *httptest.ResponseRecorder {
-			h.serveWith(Options{Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, Log: quiet,
-				ProjectRelease: &askRoundHook{round: "project:release", asked: advance}})
+		}, func(t *testing.T, h *harness, token claim.Token, old claim.RegisterResponse, _ func()) func() *httptest.ResponseRecorder {
+			h.serveWith(Options{Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, Log: quiet})
 			return func() *httptest.ResponseRecorder {
 				return h.readyForUpdate(claim.ReadyForUpdateRequest{
 					ClaimToken: token, SessionID: session, Secret: old.Secret, Generation: old.Generation + 1,

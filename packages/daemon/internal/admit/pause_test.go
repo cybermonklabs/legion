@@ -72,7 +72,7 @@ func TestAPausedProjectPromotesNothingUntilItsPauseEnds(t *testing.T) {
 	if len(reads) != 0 {
 		t.Fatalf("admission asked Dispatch to refresh %v while the project was paused", reads)
 	}
-	tickNoticeOf(t, pool, testProject)
+	assertControllerNotices(t, pool, nil)
 
 	endTestPause(t, pool, pause, fixedNow)
 	tick(t, pool, admission, "resumed-tick")
@@ -87,6 +87,7 @@ func TestAPausedProjectPromotesNothingUntilItsPauseEnds(t *testing.T) {
 	if starts := architectStarts(t, pool, waiting); starts != 1 || !slices.Contains(reads, waiting) {
 		t.Fatalf("after the pause %s has %d architect starts and Dispatch reads %v, want one start and a fresh read", waiting, starts, reads)
 	}
+	assertControllerNotices(t, pool, nil)
 }
 
 func TestTheResumesPassPromotesAndQueuesNoTickNotice(t *testing.T) {

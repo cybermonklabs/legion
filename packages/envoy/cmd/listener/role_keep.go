@@ -1659,6 +1659,12 @@ func judgeKeptRoleCopy(cfg listenerDeliveryHandlerConfig, role, holder string, e
 	}
 	item := frame.Envelope()
 	at := now()
+	if stored.Keep.Receipts && retiredControllerNotice(item, role, stored.MsgID) {
+		return keptCopyVerdict{step: keptCopyEnd, item: item, report: func() {
+			cfg.logger.Info("listener ended a retired Legion controller notice in the kept role lane",
+				slog.String("role", role), slog.String("event_id", item.EventID), slog.Uint64("sequence", stored.Sequence))
+		}}
+	}
 	if isWithdrawnFrame(item.DedupeKey, stored.MsgID, role) {
 		return keptCopyVerdict{step: keptCopyEnd, item: item, report: func() {
 			cfg.logger.Info("listener kept role lane holds a withdrawn forward; nothing is forwarded for it",
@@ -1702,6 +1708,13 @@ func judgeKeptRoleCopy(cfg listenerDeliveryHandlerConfig, role, holder string, e
 	verdict := beforeForward(item, holder, entry, seen)
 	switch verdict.kind {
 	case forwardAllowed:
+		if _, controller := bus.ControllerNoticeLane(role); controller && item.SourceDedupeKey == "" {
+			original := takenFrameOriginal(item, stored.MsgID, role)
+			if original.DedupeKey != item.DedupeKey &&
+				oldControllerOutboxKey.MatchString(strings.TrimPrefix(original.DedupeKey, bus.PublishDedupePrefix)) {
+				item.SourceDedupeKey = original.DedupeKey
+			}
+		}
 		return keptCopyVerdict{step: keptCopyForward, item: item, at: at}
 	case forwardModeUnadvertised, forwardModeUnreadable:
 		report := keptRoleRefusalReport(cfg, role, holder, item, stored.MsgID, verdict, untold)

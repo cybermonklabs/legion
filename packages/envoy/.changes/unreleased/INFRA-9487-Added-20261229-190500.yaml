@@ -1,0 +1,5 @@
+kind: Added
+body: An agent with broker enrollment can send a native task to an exact Envoy session. The current recipient registration claims the task and confirms delivery after its model receives the input.
+time: 2026-12-29T19:05:00Z
+custom:
+  Issue: INFRA-9487

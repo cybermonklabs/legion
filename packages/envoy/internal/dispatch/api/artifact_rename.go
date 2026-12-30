@@ -63,7 +63,7 @@ func (s *server) renameArtifactTo(w http.ResponseWriter, r *http.Request, actor 
 	held, err := core.LookupArtifactByNameOrSlug(r.Context(), tx, target, name)
 	switch {
 	case err == nil && held.ID != artifact.ID:
-		s.WriteHandlerError(w, r, artifactNameTakenRefusal(name, held))
+		s.WriteHandlerError(w, r, core.ArtifactNameTakenRefusal(name, held))
 		return model.Artifact{}, false
 	case err != nil && !errors.Is(err, pgx.ErrNoRows):
 		s.WriteHandlerError(w, r, err)
@@ -102,12 +102,6 @@ func (s *server) renameArtifactTo(w http.ResponseWriter, r *http.Request, actor 
 	}
 	s.Publish(r.Context(), event)
 	return renamed, true
-}
-
-func artifactNameTakenRefusal(name string, artifact model.Artifact) error {
-	return core.Errorf(apicode.ArtifactNameTaken,
-		"%q names artifact %s (%s) of this owner; a document's name is its own here: give it another name",
-		name, artifact.Slug, artifact.Name)
 }
 
 func renameRoleNameRefusal(name, slug, role string) error {

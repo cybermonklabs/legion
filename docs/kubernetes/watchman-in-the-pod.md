@@ -43,7 +43,7 @@ A virtual-mode pod runs none: its workspace is a vwsd mount, whose `vws` working
 - **Where watchman runs.**
   Any client of watchman's socket can register a trigger, a command watchman runs as itself whenever a file the trigger names changes, and every role reaches the socket.
   So watchman runs where a role could run that command itself, never as the launcher, which holds every role's launcher token:
-  `legion launcher watchman` is the init of a user, mount, PID and IPC namespace of its own, or in a microVM pod a user, mount and IPC namespace, covered as the launcher's workspace read and the init of the git lock sweep's pack are (`containEveryRoleCover`), and watchman runs in the role's own unprivileged user namespace nested in it.
+  `legion launcher watchman` is the init of its own user, mount, process and IPC namespaces, or user, mount and IPC namespaces in a microVM pod. The launcher covers private role paths, as it does for the Git lock sweep's pack (`containEveryRoleCover`), and Watchman runs in the role's unprivileged user namespace nested in it.
   Every directory a role's namespace covers, the roles directory with every launcher token among them, is an empty filesystem there, and the rest of `/legion` is as the container mounted it.
   watchman saves no state between starts (`--no-save-state`), so a trigger lasts only as long as the watchman it was registered with.
   The roles of an issue are no boundary against each other, since each writes the shared clone and its configuration, and watchman's directory is not one either: every role can read its log and reach its socket.
@@ -64,8 +64,7 @@ A virtual-mode pod runs none: its workspace is a vwsd mount, whose `vws` working
 
 - **What walks the tree once more.**
   A jj snapshot made without watchman leaves no clock in the tree state, and the next jj command through watchman then reads the whole tree once.
-  The launcher's own workspace read, which decides whether the pod still holds unpushed work ([Releasing a pod nothing uses](releasing-a-pod-nothing-uses.md#releasing-a-pod-nothing-uses)), is such a snapshot on purpose: it runs jj with no configuration a role wrote, and it does not lean on watchman to find work it would otherwise lose.
-  So does a role's jj run with `--config fsmonitor.backend=none`.
+  A role's `jj` command with `--config fsmonitor.backend=none` makes such a snapshot.
 
 - **inotify.**
   watchman watches each directory of the tree with inotify.

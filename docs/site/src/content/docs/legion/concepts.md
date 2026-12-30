@@ -1035,10 +1035,10 @@ and the agent is kept. The count and the notice's mark stay with the task, so a 
 drops the count nor tells twice, and a notice whose write failed is told at a later sweep. When a
 phase worker runs out of a budget, its claim fails without holding its task.
 The workflow core owes the worker another start until `launch_failure_limit` failed attempts of
-the same run. At the limit, the architect receives `worker-restarts-stopped` and can escalate to
-the controller for a retry. A root's architect that runs out goes to the controller. The controller
-restarts the tree if it finds no cause or the cause is gone. Otherwise it asks whether to park the
-tree. A child's architect that runs out holds nothing. The architect above it is told and takes
+the same run. At the limit, the architect receives `worker-restarts-stopped` and diagnoses the failure.
+The architect opens a Dispatch ask if a person needs to retry the claim.
+The daemon recovers a failed root architect and logs a failure it cannot recover.
+A child's architect that runs out holds nothing. The architect above it is told and takes
 the child's notices. The daemon starts the child's architect again, with fresh budgets, at the
 child's next phase start.
 [Troubleshooting](/legion/legion/troubleshooting/) shows how to see each of these.

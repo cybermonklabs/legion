@@ -809,13 +809,20 @@ func (s *server) moveThreadReadIn(ctx context.Context, tx pgx.Tx, actor model.Ac
 	if err := store.LockOwner(ctx, tx, store.ProjectOwner(project)); err != nil {
 		return nil, err
 	}
-	if _, err := tx.Exec(ctx, `
+	var publicThreadID string
+	err = tx.QueryRow(ctx, `
 		update user_threads set read_through = least($3::text::timestamptz, now())
-		where `+threadReadMoves, login, threadID, readThrough); err != nil {
+		where `+threadReadMoves+`
+		returning case when assignee_enrollment_private then '' else thread_id::text end`,
+		login, threadID, readThrough).Scan(&publicThreadID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
 		return nil, err
 	}
 	event := core.ProjectOwner(project).Event(
-		"user_thread_state.updated", actor, model.UserThreadStateEventPayload{Login: login, ThreadID: threadID},
+		"user_thread_state.updated", actor, model.UserThreadStateEventPayload{Login: login, ThreadID: publicThreadID},
 	)
 	return &event, nil
 }

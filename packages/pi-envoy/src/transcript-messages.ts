@@ -5,7 +5,6 @@ import {
 } from "@legion/contracts/agent-stream";
 import type { AgentStreamEvent } from "@legion/pi-shared/agent-stream";
 import { readOnce, STORED_SOURCE, storedFacts, storedTag } from "@legion/pi-shared/read-once";
-import { CONTROLLER_START_TAG } from "@legion/pi-shared/startup-turn";
 
 export const DISPATCH_FIRST_ENTRY = "envoy-dispatch-first";
 
@@ -22,6 +21,7 @@ interface RuntimeContextRecord {
 }
 
 export const USER_TURN_ORIGIN_ENTRY = "envoy-user-turn-origin";
+export const LEGACY_CONTROLLER_START_TAG = "legion:controller-start";
 export type LegionTurnOrigin = "legion-controller" | "legion-daemon";
 export type UserTurnOrigin = LegionTurnOrigin | "interactive" | "dispatch" | "rpc" | "ordinary";
 
@@ -296,10 +296,6 @@ export function nativeUserTurn(message: unknown): message is NativeUserTurn {
   );
 }
 
-export function isControllerStartTurn(turn: NativeUserTurn): boolean {
-  return turn.role === "user" && storedTag(turn) === CONTROLLER_START_TAG;
-}
-
 const typedSkillTurn = readOnce((value: object): NativeUserTurn | undefined => {
   const entry = fields(value);
   if (entry === undefined) return undefined;
@@ -352,7 +348,8 @@ export class UserTurnOrigins {
       const origin = data?.origin;
       if (
         typeof data?.message_entry_id === "string" &&
-        (origin === "legion-daemon" ||
+        (origin === "legion-controller" ||
+          origin === "legion-daemon" ||
           origin === "interactive" ||
           origin === "dispatch" ||
           origin === "rpc" ||
@@ -403,7 +400,7 @@ export class UserTurnOrigins {
       this.#observed.size === 0 ? undefined : this.#observed.get(userTurnKey(message));
     if (observed !== undefined) observed.bound = true;
     const existing = this.#written.get(id);
-    if (!dispatch && existing !== "dispatch" && isControllerStartTurn(message)) {
+    if (!dispatch && existing !== "dispatch" && storedTag(message) === LEGACY_CONTROLLER_START_TAG) {
       return "legion-controller";
     }
     if (existing !== undefined) return dispatch ? "dispatch" : existing;
