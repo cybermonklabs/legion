@@ -47,8 +47,8 @@ function seenOf({ plan, subagents, turn }: AgentConversation): Seen {
   };
 }
 
-function lostSight(before: Seen["turn"], now: Seen["turn"]): boolean {
-  return before?.running === true && before.stoppable && now?.running === false && !now.stoppable;
+function mayStillRun(before: Seen["turn"], now: Seen["turn"]): boolean {
+  return before?.running === true && now?.running === false && !now.stoppable;
 }
 
 function waitingQuestions({ historyMessages, messages, results }: AgentConversation): string[] {
@@ -220,7 +220,7 @@ export function useLiveAnnouncement(
       }, ANNOUNCE_GAP_MS);
       return;
     }
-    if (before !== null && lostSight(before.turn, now.turn)) {
+    if (before !== null && mayStillRun(before.turn, now.turn)) {
       held.seen = { ...now, turn: before.turn };
     }
     if (before === null || status !== "live") return;

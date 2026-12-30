@@ -386,11 +386,32 @@ test("a turn that the view loses sight of is not said to end until it does", asy
   expect(heard()).toEqual([TURN_ENDED, TURN_ENDED]);
 });
 
-test("the end of a turn that never could be stopped is said", async () => {
-  const unstoppable = { reason: "this session has no stop path", stoppable: false };
-  await liveView([said("Ready.", 1_000, 1), { ...running(2), ...unstoppable }]);
+test("a turn that lost its stop path, and then its watch, is not said to end", async () => {
+  await liveView([said("Ready.", 1_000, 1), running(2)]);
   const heard = listen();
-  live({ ...idle(3), ...unstoppable });
+  await onFakeClock(async () => {
+    live({ ...running(3), reason: "this session has no stop path", stoppable: false });
+    live(outOfSight(4));
+    await tick(ANNOUNCE_GAP_MS);
+    expect(heard()).toEqual([]);
+    live(running(5));
+    live(idle(6));
+    await tick(ANNOUNCE_GAP_MS);
+  });
+  expect(heard()).toEqual([TURN_ENDED]);
+});
+
+test("a turn that the view never saw end is said to have ended once another turn runs", async () => {
+  await liveView([said("Ready.", 1_000, 1), running(2)]);
+  const heard = listen();
+  await onFakeClock(async () => {
+    live(outOfSight(3));
+    live(outOfSight(4));
+    await tick(ANNOUNCE_GAP_MS);
+    expect(heard()).toEqual([]);
+    live(running(5, "turn-2"));
+    await tick(ANNOUNCE_GAP_MS);
+  });
   expect(heard()).toEqual([TURN_ENDED]);
 });
 
