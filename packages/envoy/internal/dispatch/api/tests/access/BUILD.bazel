@@ -13,6 +13,7 @@ go_test(
         "access_log_test.go",
         "admitted_reads_rls_test.go",
         "agent_follow_references_test.go",
+        "agent_reference_names_test.go",
         "agent_reference_tags_test.go",
         "agent_token_expiry_test.go",
         "agent_token_mint_test.go",
