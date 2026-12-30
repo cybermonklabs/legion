@@ -17,6 +17,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/kepttriggers"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/hubtest"
 	"github.com/sjawhar/envoy/internal/dispatch/upkeep"
@@ -100,7 +101,7 @@ func TestACommittedWriteWakesTheUpkeepOnItsNotification(t *testing.T) {
 func TestEachOwedWriteIsAppliedOnce(t *testing.T) {
 	for _, batches := range []string{"one batch", "two batches"} {
 		t.Run(batches, func(t *testing.T) {
-			f := openFixture(t, true)
+			f := openFixture(t, false)
 			f.api(t)
 			w, _ := f.worker(t)
 			must(t, w.Activate(t.Context()))
@@ -117,9 +118,12 @@ func TestEachOwedWriteIsAppliedOnce(t *testing.T) {
 				drain(t, w, f)
 				requireQueue(t, f, issue.Key, currentText(t, f, issue.Key))
 			}
+			exec(t, f.Pool, kepttriggers.DropSQL)
 			f.title(t, issue.Key, "Original title")
 			a := queuedWrite(t, f, issue.Key)
 			a.outcome = "satisfied"
+			returnedAt := textAt(t, f, `select written_at::text from search_upkeep_marks where source = 'issue_text' and key = $1
+				order by id desc limit 1`, issue.Key)
 			f.title(t, issue.Key, "Original title")
 			f.named(t, issue)
 			drain(t, w, f)
@@ -130,8 +134,49 @@ func TestEachOwedWriteIsAppliedOnce(t *testing.T) {
 			if got := textAt(t, f, `select embedded_hash from embeddings where kind = 'issue' and id = $1 and embedding is not null`, issue.Key); got != hash(original) {
 				t.Fatalf("stored vector hash = %q, want original %q", got, hash(original))
 			}
+			if n := number(t, f, `select count(*) from embeddings where kind = 'issue' and id = $1
+				and text_snapshot = $2 and content_hash = $3 and pending_since = $4::text::timestamptz`,
+				issue.Key, original, hash(original), returnedAt); n != 1 {
+				t.Fatalf("the vector's row does not hold the text that the issue went back to at %s", returnedAt)
+			}
 		})
 	}
+	t.Run("a satisfied edit is superseded", func(t *testing.T) {
+		f := openFixture(t, false)
+		f.api(t)
+		w, _ := f.worker(t)
+		must(t, w.Activate(t.Context()))
+		issue := f.create(t, "Original title", "The spec.")
+		drain(t, w, f)
+		original := currentText(t, f, issue.Key)
+		saveVector(t, f, issue.Key, original)
+		drain(t, w, f)
+		exec(t, f.Pool, `delete from search_upkeep_enqueues`)
+
+		f.title(t, issue.Key, "A different title")
+		b := queuedWrite(t, f, issue.Key)
+		f.title(t, issue.Key, "Original title")
+		a := queuedWrite(t, f, issue.Key)
+		a.outcome = "satisfied"
+		f.title(t, issue.Key, "The final title")
+		c := queuedWrite(t, f, issue.Key)
+		current := currentText(t, f, issue.Key)
+		storedAt := textAt(t, f, `select pending_since::text from embeddings where kind = 'issue' and id = $1`, issue.Key)
+		queuedAt := textAt(t, f, `select written_at::text from search_upkeep_marks
+			where source = 'issue_text' and key = $1 order by id desc limit 1`, issue.Key)
+		drain(t, w, f)
+		requireAudits(t, f, b, a, c)
+		if n := number(t, f, `select count(*) from embeddings where kind = 'issue' and id = $1
+			and text_snapshot = $2 and content_hash = $3 and embedded_hash = $4
+			and pending_since = $5::text::timestamptz`, issue.Key, current, hash(current), hash(original), storedAt); n != 1 {
+			t.Error("a superseded satisfied edit replaced the kept trigger's current text, hash or pending time")
+		}
+		if n := number(t, f, `select count(*) from embedding_queue where kind = 'issue' and id = $1
+			and text_snapshot = $2 and content_hash = $3 and pending_since = $4::text::timestamptz`,
+			issue.Key, current, hash(current), queuedAt); n != 1 {
+			t.Error("the queue did not keep the final text, hash and pending time")
+		}
+	})
 }
 
 func TestOneBatchAppliesManyIssuesAsEachAlone(t *testing.T) {

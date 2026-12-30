@@ -766,9 +766,11 @@ func passesDifference(got, want []passTables) string {
 	return strings.Join(lines, "\n")
 }
 
+var ownerColumns = []string{"copied_owner_required", "copied_parties", "copied_project_keys", "target_owner_required", "target_parties", "target_project_keys"}
+
 // rowsDifference is how the rows got and want differ, each row known by its project and issue: a
 // row one holds and the other does not, and each column of a row both hold where the two differ. A
-// column that main's row lacks may stand in got where it is null.
+// column that main's row lacks may stand in got where it says whose row it is.
 func rowsDifference(what string, got, want []json.RawMessage) []string {
 	byKey := func(rows []json.RawMessage) (map[string]map[string]json.RawMessage, []string, error) {
 		keyed := map[string]map[string]json.RawMessage{}
@@ -813,7 +815,7 @@ func rowsDifference(what string, got, want []json.RawMessage) []string {
 			}
 		}
 		for column, value := range gotRows[key] {
-			if _, held := columns[column]; !held && string(value) != "null" {
+			if _, held := columns[column]; !held && !slices.Contains(ownerColumns, column) {
 				lines = append(lines, fmt.Sprintf("%s: %s has the column %s (%s), which main's row lacks", what, key, column, value))
 			}
 		}
