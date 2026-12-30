@@ -1510,7 +1510,7 @@ func (q *taskIssueQueue) parentParkOfRead(ctx context.Context, snapshot dispatch
 		}
 		hint := intake.IssueHint{Issue: snapshot.Issue, Kind: "issue.updated", Event: source.EventID, Revision: source.Sequence, Lifecycle: true}
 		named, err := intake.ReadTaskStopEvent(ctx, q.work.dispatch.IssueEvent, hint)
-		if err != nil || !provenParentPark(named, snapshot.Status) || named.Issue.ActorSession != source.Actor.ID {
+		if err != nil || !provenParentPark(named, snapshot.Status) {
 			return nil, "", err
 		}
 		park, after = &named, source.Sequence
@@ -1532,7 +1532,7 @@ func (q *taskIssueQueue) parentParkOfRead(ctx context.Context, snapshot dispatch
 }
 
 func provenParentPark(event intake.TaskStopEvent, status string) bool {
-	return event.Change.ParentParked && event.Issue.Status == status
+	return event.Change.ParentParked && event.ActorProven && event.Issue.Status == status
 }
 
 func statusSourceOfRead(snapshot dispatch.WorkflowSnapshot, local record.Issue) (dispatch.WorkflowStatus, *dispatch.WorkflowPeopleSource) {
