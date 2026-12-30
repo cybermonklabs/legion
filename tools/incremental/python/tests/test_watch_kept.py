@@ -968,6 +968,40 @@ def test_what_a_later_function_of_the_stage_finds_is_no_state_before_it(
     assert stage(tables.again)["files"] == ["table.txt"]
 
 
+def test_what_a_stage_leaves_in_its_own_copy_of_a_module_no_other_one_gets(
+    root: pathlib.Path, stage: Finish
+) -> None:
+    source = textwrap.dedent(WAYS["a name of the module"]) + "def asks(): return text\n"
+    file = str(root / "tables.py")
+    for _ in range(20):  # a later copy can lie where an earlier one was
+        for name, files in (("use", ["table.txt"]), ("asks", [])):
+            copy = types.ModuleType("tables")
+            copy.__file__ = file
+            exec(compile(source, file, "exec"), vars(copy))
+            assert stage(getattr(copy, name))["files"] == files
+
+
+def test_a_copy_leads_to_modules_and_classes_that_stay(
+    root: pathlib.Path, stage: Finish, load: Callable[..., types.ModuleType]
+) -> None:
+    kept = load("texts = {}\nclass Table:\n    text = None", "kept")
+    source = """
+        def puts(): kept.texts['a'] = open('table.txt').read()
+        def asks(): return kept.texts
+        def puts_there(): Table.text = open('own.txt').read()
+        def asks_there(): return Table.text
+        def asks_nothing(): return 1
+    """
+    copies = [{"kept": kept, "Table": kept.Table, "__name__": "tables"} for _ in range(5)]
+    for copy in copies:
+        exec(compile(textwrap.dedent(source), str(root / "tables.py"), "exec"), copy)
+    stage(copies[0]["puts"])
+    assert stage(copies[1]["asks"])["files"] == ["table.txt"]
+    stage(copies[2]["puts_there"])
+    assert "own.txt" in stage(copies[3]["asks_there"])["files"]
+    assert stage(copies[4]["asks_nothing"])["files"] == []
+
+
 def test_a_generator_of_an_earlier_stage_goes_on(
     stage: Finish, load: Callable[..., types.ModuleType]
 ) -> None:

@@ -4,6 +4,9 @@ A module can keep what it read for the first stage, such as a table that is load
 at such a thing by a name. So as each piece of the project's code runs for the first time in a
 stage, what its names lead to is noted, and it is compared when the stage is over. What a line of
 that code assigns counts whatever came out.
+
+A host can send each stage a copy of a module. Nobody else gets what the stage leaves there. But
+such a copy leads to modules and classes that stay.
 """
 
 from __future__ import annotations
@@ -17,12 +20,21 @@ import operator
 import sys
 import threading
 import types
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping, Set
 from typing import Any, NamedTuple
 
 from incremental_watch._assigns import Target, targets
 from incremental_watch._hooks import caller
-from incremental_watch._things import Name, Space, Things, TooMuchError, address, all_in, names_in
+from incremental_watch._things import (
+    Name,
+    Space,
+    Things,
+    TooMuchError,
+    address,
+    all_in,
+    module_of,
+    names_in,
+)
 
 # With one of these, code gets at a name that it does not have: in any module, in its own one, and
 # in one that it has in its hand.
@@ -49,10 +61,8 @@ _C_CODE = tuple(importlib.machinery.EXTENSION_SUFFIXES)
 class _Code(NamedTuple):
     """What is the same each time that it runs."""
 
-    code: types.CodeType  # so that nothing else gets its address
     asked: frozenset[str]
     tails: frozenset[str]
-    inner: tuple[int, ...]
     is_method: bool
     is_all: bool
     is_all_of_one: bool
@@ -64,10 +74,8 @@ def _read(code: types.CodeType) -> _Code:
     first, _, more = code.co_qualname.partition(".")
     asked = frozenset((*code.co_names, first))
     return _Code(
-        code,
         asked,
         frozenset(map(_tail, asked)),
-        tuple(address(one) for one in code.co_consts if type(one) is types.CodeType),
         is_method=bool(more and code.co_argcount),
         is_all=not _IN_ITS_OWN.isdisjoint(asked),
         is_all_of_one=not _IN_ONE.isdisjoint(asked),
@@ -95,10 +103,12 @@ class Reach:
         self._files: dict[str, bool] = {}
         self._found: object = None  # what `modules` gave
         self._known: dict[int, Space] = {}  # the same, by the addresses of the names
+        self._by_name: dict[object, Space] = {}
         self._by_tail: dict[str, list[Space]] = {}  # and by the last part of their names
         self._not_heard: list[Space] = []  # and those of them that are C code
         self._of_project: set[object] = set()  # how they are called
-        self._codes: dict[int, _Code] = {}
+        # A copy of some code is equal to it.
+        self._codes: dict[tuple[types.CodeType, str], _Code] = {}
         self._tool: int | None = None
         # What earlier stages changed for those after them.
         self._left_names: set[Name] = set()
@@ -111,7 +121,8 @@ class Reach:
         self._is_too_much = False
         self._before = self._things()
         self._after: Things | None = None
-        self._ran: set[int] = set()  # the code that ran
+        # The code that ran. While it is here, nothing else gets its address.
+        self._ran: dict[int, tuple[types.CodeType, _Code]] = {}
         self._inner: set[int] = set()  # and the code that lies in it
         self._asked: dict[int, _Asked] = {}  # by the address of the module's names
         self._in_things: dict[int, Space] = {}  # the modules to which things lead
@@ -187,22 +198,21 @@ class Reach:
             self._is_too_much = True
 
     def _note(self, code: types.CodeType, frame: types.FrameType, space: Space) -> None:
-        at = address(code)
-        if (read := self._codes.get(at)) is None:
-            read = self._codes[at] = _read(code)
+        if (read := self._codes.get((code, code.co_qualname))) is None:
+            read = self._codes[code, code.co_qualname] = _read(code)
         # Of a function that another one made, and for which nobody who ran had a name.
-        is_strange = bool(code.co_freevars) and at not in self._inner
-        self._ran.add(at)
-        self._inner.update(read.inner)
+        is_strange = bool(code.co_freevars) and address(code) not in self._inner
+        self._ran[address(code)] = code, read
+        self._inner.update(address(one) for one in code.co_consts if type(one) is types.CodeType)
         self._find_modules()
         self._of_project.add(space.get("__name__"))
         if code.co_name == "<module>":
             self._known_at_import[address(space)] = len(self._before.holds)
-        if is_strange or read.is_method:
-            values = [frame.f_locals.get(name) for name in code.co_freevars if is_strange]
-            if read.is_method:  # it can be that of another class
-                one = frame.f_locals.get(code.co_varnames[0])
-                values.append(one if issubclass(type(one), type) else type(one))
+        if read.is_method:  # it can be that of another class
+            one = frame.f_locals.get(code.co_varnames[0])
+            self._ask_for_class(one if issubclass(type(one), type) else type(one))
+        if is_strange and address(space) in self._known:
+            values = [frame.f_locals.get(name) for name in code.co_freevars]
             self._values += values
             self._before.follow(values)
         others = [one for tail in read.tails for one in self._by_tail.get(tail, ())]
@@ -217,8 +227,8 @@ class Reach:
         """It is heard before the line runs, and so also if that fails."""
         try:
             self._times[address(code), line] += 1
-            by_line = self._codes[address(code)].targets
-            is_same = [self._assigns(one, caller(1)) for one in by_line.get(line, ())]
+            _, read = self._ran[address(code)]
+            is_same = [self._assigns(one, caller(1)) for one in read.targets.get(line, ())]
             is_enough = all(is_same) or self._times[address(code), line] >= _MOST_TIMES
         except Exception:
             self._is_too_much = True
@@ -251,6 +261,7 @@ class Reach:
             return
         self._found, self._not_heard = found, list[Space]()
         self._known = {address(space): space for space in found.values()}
+        self._by_name = {space.get("__name__"): space for space in found.values()}
         self._by_tail = collections.defaultdict(list)
         for space in found.values():
             self._of_project.add(space.get("__name__"))
@@ -270,30 +281,49 @@ class Reach:
             if at in done and (done[at] or not is_all):
                 continue
             done[at] = is_all
-            if (asked := self._asked.get(at)) is None:
-                asked = self._asked[at] = _Asked(space)
-            # A name for which somebody asked already can have another value by now.
-            new: Iterable[str] = ()
-            if asked.names is not None and is_all:
-                new, asked.names = [one for one in all_in(space) if one not in asked.names], None
-            elif asked.names is not None:
-                new = read.asked - asked.names
-                asked.names |= new
-            for name, module in self._before.look_at(space, new):
-                if address(names_in(module)) in self._known:
-                    asked.modules[name] = names_in(module)
-            if asked.modules:
-                names = asked.modules if is_all else asked.modules.keys() & read.asked
-                left += [(asked.modules[name], read.is_all_of_one) for name in names]
-            for module in self._before.modules:
-                if (where := address(names_in(module))) in self._known:
-                    self._in_things[where] = names_in(module)
-            self._before.modules.clear()
+            ask = self._ask if at in self._known else self._ask_in_copy
+            left += [
+                (one, read.is_all_of_one) for one in ask(space, None if is_all else read.asked)
+            ]
             left = left or [
                 (one, read.is_all_of_one)
                 for where, one in self._in_things.items()
                 if where not in done
             ]
+
+    def _ask(self, space: Space, names: Set[str] | None) -> list[Space]:
+        """Gives the names of the modules to which these lead."""
+        asked = self._asked.setdefault(address(space), _Asked(space))
+        # A name for which somebody asked already can have another value by now.
+        new: Iterable[str] = ()
+        if asked.names is not None and names is None:
+            new, asked.names = [one for one in all_in(space) if one not in asked.names], None
+        elif asked.names is not None and names is not None:
+            new = names - asked.names
+            asked.names |= names
+        for name, module in self._before.look_at(space, new):
+            if address(names_in(module)) in self._known:
+                asked.modules[name] = names_in(module)
+        for module in self._before.modules:
+            if (where := address(names_in(module))) in self._known:
+                self._in_things[where] = names_in(module)
+        self._before.modules.clear()
+        given = asked.modules if names is None else asked.modules.keys() & names
+        return [asked.modules[name] for name in given]
+
+    def _ask_in_copy(self, space: Space, names: Set[str] | None) -> list[Space]:
+        modules = list[Space]()
+        for value in map(space.get, all_in(space) if names is None else names):
+            if issubclass(type(value), types.ModuleType):
+                modules.append(names_in(value))
+            elif issubclass(type(value), type):
+                self._ask_for_class(value)
+        return [one for one in modules if address(one) in self._known]
+
+    def _ask_for_class(self, kind: type) -> None:
+        """Where it is from, if that module stays."""
+        if (home := self._by_name.get(module_of(kind))) is not None:
+            self._ask(home, {_qualified(kind).partition(".")[0]})
 
     def imported(self, space: Space) -> None:
         """The stage imported this module of the project. What the import put there is no change."""
@@ -304,7 +334,7 @@ class Reach:
         self._assigned_names = {one for one in self._assigned_names if one[0] != where}
         asked = self._asked.setdefault(where, _Asked(space))
         if asked.names is not None:
-            asked.names.update(*(self._codes[at].asked for at in self._ran))
+            asked.names.update(*(read.asked for _, read in self._ran.values()))
         now = self._things()
         try:
             now.look_at(space, all_in(space) if asked.names is None else asked.names)
@@ -355,9 +385,10 @@ class Reach:
         if self._is_unknown() or self._after is None:
             return None
         names, things = self._after.changed_since(self._before)
-        whole = {at for at, name in self._assigned_names if name is None}
+        assigned = {one for one in self._assigned_names if one[0] in self._asked}
+        whole = {at for at, name in assigned if name is None}
         names |= {one for one in self._before.names.keys() | self._after.names if one[0] in whole}
-        names |= {(at, name) for at, name in self._assigned_names if name is not None}
+        names |= {(at, name) for at, name in assigned if name is not None}
         things |= self._assigned_things & self._before.holds.keys()
         # Such a function counts its call before its code runs, so before anybody looks at it.
         things |= {at for at, code in self._after.cached.items() if code in self._ran}
@@ -368,6 +399,9 @@ class Reach:
     def is_left_to_all(self) -> None:
         self._left_names.clear()
         self._left_things.clear()
+
+
+_qualified: Callable[[type], str] = type.__dict__["__qualname__"].__get__
 
 
 def _tail(name: str) -> str:

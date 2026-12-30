@@ -28,7 +28,7 @@ _MOST_BYTES = 1 << 26
 # As `id`, of which Python tells each audit hook.
 address: Callable[[object], int] = object.__hash__
 # Of a class, without the code that its own class can put there.
-_module_of: Callable[[type], object] = type.__dict__["__module__"].__get__
+module_of: Callable[[type], object] = type.__dict__["__module__"].__get__
 names_of: Callable[[type], Mapping[str, Any]] = type.__dict__["__dict__"].__get__
 _all_of: Callable[[type], tuple[type, ...]] = type.__dict__["__mro__"].__get__
 names_in: Callable[[types.ModuleType], Space] = vars(types.ModuleType)["__dict__"].__get__
@@ -126,7 +126,7 @@ class Things:
         if issubclass(kind, logging.Filterer):
             return []  # it leads to all others, and changes with each message
         if issubclass(kind, type):
-            if not self._is_followed(_module_of(value)):
+            if not self._is_followed(module_of(value)):
                 return []
             bases = [one for one in _all_of(value) if one is not value]
             named = list(names_of(value).items())
