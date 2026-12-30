@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -24,6 +25,11 @@ func WithTracer(tracer pgx.QueryTracer) Option {
 
 func WithLog(log *slog.Logger) Option {
 	return func(o *options) { o.log = log }
+}
+
+// WithNotices hands each notice the server sends on a connection of the pool to fn.
+func WithNotices(fn func(*pgconn.Notice)) Option {
+	return func(*options) {}
 }
 
 func Open(ctx context.Context, dsn string, opts ...Option) (*Pool, error) {

@@ -70,6 +70,7 @@ go_test(
         "statement_test.go",
         "tx_test.go",
         "typed_rows_test.go",
+        "ways_back_test.go",
     ],
     case_caps = "//bazel/casecap/fragments:packages/daemon/internal/platform/pg/pg_test.tsv",
     embed = [":pg"],

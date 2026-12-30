@@ -26,9 +26,9 @@ type recordedVersion struct {
 // step is one migration the runner takes back, in the order it runs.
 type step struct {
 	Migration migrations.Migration
-	// WayBack is the SQL the step runs, its begin and commit taken off; "" for a migration that
-	// carries no way back.
-	WayBack string
+	// WayBack holds the statements the step runs, its begin and commit taken off; nil for a
+	// migration that carries no way back.
+	WayBack []string
 	// Refusal says why the step cannot run; "" where it can.
 	Refusal string
 }
@@ -38,7 +38,7 @@ func migrationName(m migrations.Migration) string { return strings.TrimSuffix(m.
 // selectSteps selects the migrations the store recorded and the target does not hold, newest first
 // by what the store recorded (order by applied_at desc, version desc), and refuses a selection
 // that is not the way from a newer release to an earlier one.
-func selectSteps(recorded []recordedVersion, target []int, newer []migrations.Migration) ([]step, []string) {
+func selectSteps(recorded []recordedVersion, target []int, newer []migrations.Migration, keeping map[int]Keeping) ([]step, []string) {
 	byVersion := make(map[int]migrations.Migration, len(newer))
 	for _, m := range newer {
 		byVersion[m.Version] = m
@@ -70,7 +70,7 @@ func selectSteps(recorded []recordedVersion, target []int, newer []migrations.Mi
 			continue
 		}
 		selected[r.Version] = true
-		steps = append(steps, stepOf(m))
+		steps = append(steps, stepOf(m, keeping[r.Version]))
 	}
 	if selected[treeRun] && !selected[doneByChecks] {
 		name := strconv.Itoa(doneByChecks)
@@ -82,7 +82,8 @@ func selectSteps(recorded []recordedVersion, target []int, newer []migrations.Mi
 	return steps, refusals
 }
 
-func stepOf(m migrations.Migration) step {
+// stepOf reads the step of m, which the table NoWayBack classifies as keeping (0: no entry).
+func stepOf(m migrations.Migration, keeping Keeping) step {
 	block, err := migrations.WayBackOf(m)
 	switch {
 	case errors.Is(err, migrations.ErrNoWayBack):

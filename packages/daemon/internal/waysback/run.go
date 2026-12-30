@@ -239,15 +239,15 @@ func (r *runner) inTransaction(ctx context.Context, tx *pg.MigrationTx, write bo
 	if recorded == nil {
 		r.refuse("the database records no migration: it holds no schema_version")
 	}
-	steps, refusals := selectSteps(recorded, r.o.Manifest.Migrations, r.newer)
+	steps, refusals := selectSteps(recorded, r.o.Manifest.Migrations, r.newer, NoWayBack)
 	r.refusals = append(r.refusals, refusals...)
 	shared := false
 	for _, s := range steps {
-		r.result.Selected = append(r.result.Selected, Selected{Version: s.Migration.Version, Name: s.Migration.Name, WayBack: s.WayBack != ""})
+		r.result.Selected = append(r.result.Selected, Selected{Version: s.Migration.Version, Name: s.Migration.Name, WayBack: s.WayBack != nil})
 		if s.Refusal != "" {
 			r.refuse("%s: %s", migrationName(s.Migration), s.Refusal)
 		}
-		shared = shared || s.WayBack != ""
+		shared = shared || s.WayBack != nil
 	}
 
 	discovered, err := projectsOf(ctx, tx)
@@ -280,8 +280,8 @@ func (r *runner) inTransaction(ctx context.Context, tx *pg.MigrationTx, write bo
 
 	known := slices.Clone(r.o.Manifest.OutboxKinds)
 	for _, s := range steps {
-		if s.Migration.Version == dropOutboxKinds && s.WayBack != "" {
-			known = append(known, restoredKinds(s.WayBack)...)
+		if s.Migration.Version == dropOutboxKinds && s.WayBack != nil {
+			known = append(known, restoredKinds(s.WayBack, func(int) bool { return true })...)
 		}
 	}
 	scope := keys
@@ -325,9 +325,11 @@ func (r *runner) inTransaction(ctx context.Context, tx *pg.MigrationTx, write bo
 func (r *runner) write(ctx context.Context, tx *pg.MigrationTx, steps []step, keys, known, scope []string) (int, error) {
 	for _, p := range r.procedures {
 		for _, key := range keys {
-			sql, _ := checkProcedure(p.text, key)
-			if _, err := tx.Exec(ctx, sql, pgx.QueryExecModeSimpleProtocol); err != nil {
-				return r.refusedBy(fmt.Sprintf("the procedure %s for project %s", p.file, key), err)
+			statements, _ := checkProcedure(p.text, key)
+			for _, sql := range statements {
+				if _, err := tx.ExecStatement(ctx, sql); err != nil {
+					return r.refusedBy(fmt.Sprintf("the procedure %s for project %s", p.file, key), err)
+				}
 			}
 			_, _ = fmt.Fprintf(r.out, "ran %s for %s\n", p.file, key)
 		}
@@ -343,12 +345,14 @@ func (r *runner) write(ctx context.Context, tx *pg.MigrationTx, steps []step, ke
 	var versions []int64
 	for _, s := range steps {
 		versions = append(versions, int64(s.Migration.Version))
-		if s.WayBack == "" {
+		if s.WayBack == nil {
 			continue
 		}
 		began := time.Now()
-		if _, err := tx.Exec(ctx, s.WayBack, pgx.QueryExecModeSimpleProtocol); err != nil {
-			return r.refusedBy(migrationName(s.Migration), err)
+		for _, sql := range s.WayBack {
+			if _, err := tx.ExecStatement(ctx, sql); err != nil {
+				return r.refusedBy(migrationName(s.Migration), err)
+			}
 		}
 		_, _ = fmt.Fprintf(r.out, "ran the way back of %s in %s\n", migrationName(s.Migration), time.Since(began).Round(time.Millisecond))
 	}
@@ -429,29 +433,6 @@ func projectsOf(ctx context.Context, tx *pg.MigrationTx) ([]string, error) {
 		return nil, fmt.Errorf("read the projects of the database: %w", err)
 	}
 	return pgx.CollectRows(rows, pgx.RowTo[string])
-}
-
-var kindLiteral = regexp.MustCompile(`'([^']+)'`)
-
-// restoredKinds reads the kinds the way back of 20261207062440_drop_outbox_kinds puts back.
-func restoredKinds(wayBack string) []string {
-	var kinds []string
-	lower := strings.ToLower(wayBack)
-	for at := strings.Index(lower, "insert into outbox_kinds"); at >= 0; {
-		end := strings.IndexByte(lower[at:], ';')
-		if end < 0 {
-			end = len(lower) - at
-		}
-		for _, match := range kindLiteral.FindAllStringSubmatch(wayBack[at:at+end], -1) {
-			kinds = append(kinds, match[1])
-		}
-		next := strings.Index(lower[at+end:], "insert into outbox_kinds")
-		if next < 0 {
-			break
-		}
-		at += end + next
-	}
-	return kinds
 }
 
 // outboxCounts counts, or deletes, the queued rows of each kind outside known, of the projects of
@@ -537,7 +518,7 @@ func (r *runner) printPlan(steps []step) {
 		switch {
 		case s.Refusal != "":
 			what = "refused: " + s.Refusal
-		case s.WayBack == "":
+		case s.WayBack == nil:
 			what = "carries no way back; stays recorded"
 		}
 		_, _ = fmt.Fprintf(w, "  %s: %s\n", migrationName(s.Migration), what)

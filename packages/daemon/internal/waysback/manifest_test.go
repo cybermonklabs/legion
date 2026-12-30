@@ -51,6 +51,15 @@ func TestTheManifestRefusesWhatItCannotTrust(t *testing.T) {
 		{"an empty outbox kind", `{"format":1,"revision":"af2e0f8545044c2cd0e6648b43bbc5961682c943","migrations":[1],"outboxKinds":[""],"procedures":[]}`, "kind"},
 		{"a procedure with a short feature commit", `{"format":1,"revision":"af2e0f8545044c2cd0e6648b43bbc5961682c943","migrations":[1],"outboxKinds":["notice"],"procedures":[{"file":"generation_way_back.sql","feature":"2f32bb82","applies":true}]}`, "generation_way_back.sql"},
 		{"a procedure twice", `{"format":1,"revision":"af2e0f8545044c2cd0e6648b43bbc5961682c943","migrations":[1],"outboxKinds":["notice"],"procedures":[{"file":"generation_way_back.sql","feature":"2f32bb827b3b2fb5e24eedeca618163c37b103e3","applies":true},{"file":"generation_way_back.sql","feature":"2f32bb827b3b2fb5e24eedeca618163c37b103e3","applies":false}]}`, "generation_way_back.sql"},
+		{"a procedure with no applies", `{"format":1,"revision":"af2e0f8545044c2cd0e6648b43bbc5961682c943","migrations":[1],"outboxKinds":["notice"],"procedures":[{"file":"generation_way_back.sql","feature":"2f32bb827b3b2fb5e24eedeca618163c37b103e3"}]}`, "applies"},
+		{"a procedure whose applies is null", `{"format":1,"revision":"af2e0f8545044c2cd0e6648b43bbc5961682c943","migrations":[1],"outboxKinds":["notice"],"procedures":[{"file":"generation_way_back.sql","feature":"2f32bb827b3b2fb5e24eedeca618163c37b103e3","applies":null}]}`, "applies"},
+		{"a procedure whose applies is a string", `{"format":1,"revision":"af2e0f8545044c2cd0e6648b43bbc5961682c943","migrations":[1],"outboxKinds":["notice"],"procedures":[{"file":"generation_way_back.sql","feature":"2f32bb827b3b2fb5e24eedeca618163c37b103e3","applies":"true"}]}`, "applies"},
+		{"a procedure with no file", `{"format":1,"revision":"af2e0f8545044c2cd0e6648b43bbc5961682c943","migrations":[1],"outboxKinds":["notice"],"procedures":[{"feature":"2f32bb827b3b2fb5e24eedeca618163c37b103e3","applies":true}]}`, "file"},
+		{"a null procedure", `{"format":1,"revision":"af2e0f8545044c2cd0e6648b43bbc5961682c943","migrations":[1],"outboxKinds":["notice"],"procedures":[null]}`, "procedure"},
+		{"no procedures key", `{"format":1,"revision":"af2e0f8545044c2cd0e6648b43bbc5961682c943","migrations":[1],"outboxKinds":["notice"]}`, "procedures"},
+		{"null procedures", `{"format":1,"revision":"af2e0f8545044c2cd0e6648b43bbc5961682c943","migrations":[1],"outboxKinds":["notice"],"procedures":null}`, "procedures"},
+		{"no format key", `{"revision":"af2e0f8545044c2cd0e6648b43bbc5961682c943","migrations":[1],"outboxKinds":["notice"],"procedures":[]}`, "format"},
+		{"null outbox kinds", `{"format":1,"revision":"af2e0f8545044c2cd0e6648b43bbc5961682c943","migrations":[1],"outboxKinds":null,"procedures":[]}`, "outboxKinds"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

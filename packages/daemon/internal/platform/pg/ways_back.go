@@ -4,6 +4,7 @@ import (
 	"context"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 // WaysBack runs fn in one read-committed transaction under the schema lock, on a session of its
@@ -27,4 +28,9 @@ func (p *Pool) ReadWaysBack(ctx context.Context, fn func(ctx context.Context, tx
 	return TransactRaw(ctx, begins{p}, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		return fn(ctx, &MigrationTx{tx: tx})
 	})
+}
+
+// ExecStatement runs one statement of a way back.
+func (t *MigrationTx) ExecStatement(ctx context.Context, sql string) (pgconn.CommandTag, error) {
+	return t.tx.Exec(ctx, sql, pgx.QueryExecModeSimpleProtocol)
 }

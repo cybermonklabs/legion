@@ -60,6 +60,10 @@ echo "Case: the previous release named by its commit"
 run "$previous" "$candidate"
 check "the checker replays from that commit" "$(is "$rc|$recorded" "0|--replay $previous $candidate")"
 
+echo "Case: the previous release named by its commit in upper case"
+run "${previous^^}" "$candidate"
+check "the checker replays from that commit, in lower case" "$(is "$rc|$recorded" "0|--replay $previous $candidate")"
+
 echo "Case: the previous release named by its version, as the release job names it"
 run 1.2.3 "$candidate"
 check "the checker replays from the release's tag" "$(is "$rc|$recorded" "0|--replay refs/tags/legion-v1.2.3 $candidate")"

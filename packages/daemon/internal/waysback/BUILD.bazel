@@ -1,11 +1,15 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 
+# gazelle:resolve go github.com/pganalyze/pg_query_go/v6 @com_github_pganalyze_pg_query_go_v6//:pg_query_native
+
 go_library(
     name = "waysback",
     srcs = [
         "build.go",
         "features.go",
         "manifest.go",
+        "nowayback.go",
+        "rules.go",
         "run.go",
         "select.go",
         "sql.go",
@@ -27,14 +31,21 @@ go_test(
         "build_test.go",
         "features_test.go",
         "manifest_test.go",
+        "nowayback_test.go",
+        "plan_test.go",
+        "rules_test.go",
         "select_test.go",
+        "sql_scan_nocgo_test.go",
+        "sql_scan_test.go",
         "sql_test.go",
     ],
     data = ["//packages/daemon/internal/store:testdata/ways-back/legion-v30.47.0.json"],  # keep
     embed = [":waysback"],
     tools = ["git"],  # keep
     deps = [
+        "//packages/daemon/internal/record",
         "//packages/daemon/internal/store",
         "//packages/daemon/internal/store/migrations",
+        "@com_github_pganalyze_pg_query_go_v6//:pg_query_native",
     ],
 )

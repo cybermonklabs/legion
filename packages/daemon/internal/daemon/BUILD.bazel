@@ -319,6 +319,7 @@ go_test(
         "//packages/daemon/internal/treelock",
         "//packages/daemon/internal/wait",
         "//packages/daemon/internal/wakepace",
+        "//packages/daemon/internal/waysback",
         "//packages/daemon/internal/workerevent",
         "//packages/daemon/internal/workflow",
         "//packages/daemon/internal/workflow/workflowtest",

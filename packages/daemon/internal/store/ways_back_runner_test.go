@@ -3,6 +3,7 @@ package store
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"slices"
@@ -15,10 +16,13 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/waysback"
 )
 
@@ -59,7 +63,9 @@ func everyVersion(int) bool { return true }
 func runTheRunner(t *testing.T, st *Store, o waysback.Options) (waysback.Result, string) {
 	t.Helper()
 	var out bytes.Buffer
-	o.DSN = st.Pool().Config().ConnString()
+	if o.DSN == "" {
+		o.DSN = st.Pool().Config().ConnString()
+	}
 	o.Out = &out
 	if o.SQLFiles == nil {
 		o.SQLFiles = SQLFiles()
@@ -67,6 +73,19 @@ func runTheRunner(t *testing.T, st *Store, o waysback.Options) (waysback.Result,
 	result := waysback.Run(t.Context(), o)
 	t.Logf("the runner (plan %t) exited %d and printed:\n%s", o.Plan, result.Code, out.String())
 	return result, out.String()
+}
+
+// sideSession is a session of its own on st's database, named application.
+func sideSession(t *testing.T, st *Store, application string) *pgx.Conn {
+	t.Helper()
+	config := st.Pool().Config().ConnConfig.Copy()
+	config.RuntimeParams["application_name"] = application
+	conn, err := pgx.ConnectConfig(t.Context(), config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close(context.Background()) })
+	return conn
 }
 
 func selectedNames(result waysback.Result) []string {
@@ -189,18 +208,37 @@ func TestTheRunnerRefusesTheWaysBackToLegionV30470AndChangesNothing(t *testing.T
 
 func TestTheRunnerRefusesAMigrationThatAsksForARestoreBeforeAnyWrite(t *testing.T) {
 	t.Parallel()
-	st := migratedStore(t)
-	restore := plantedMigration(plantedVersion+1, "restore_only", "It carries no way back: a rollback past it needs the database restored from a backup taken before it applied.")
-	restore.SQL += "create table runner_restore (id int);\n"
-	newer := plantWithTable(plantedVersion+2, "newer_table", "runner_newer", 3)
-	set := plantMigrations(t, st, restore, newer)
-	before := databaseState(t, st)
-	result, out := runTheRunner(t, st, waysback.Options{Manifest: runnerManifest(runnerVersions(t, everyVersion)), Migrations: set})
-	if result.Code != waysback.ExitRefused || !strings.Contains(out, restore.Name[:len(restore.Name)-len(".up.sql")]) || !strings.Contains(out, "restored from a backup") {
-		t.Fatalf("the runner exited %d, want 3 and a refusal that names %s and quotes its restore", result.Code, restore.Name)
-	}
-	if extra, missing := shapeDiff(databaseState(t, st), before); len(extra)+len(missing) > 0 {
-		t.Fatalf("the runner changed the store before it refused: extra %q; missing %q", extra, missing)
+	for _, tc := range []struct {
+		name, header string
+		says         []string
+	}{
+		{"a header that asks for a restore", "It carries no way back: a rollback past it needs the database restored from a backup taken before it applied.",
+			[]string{"restored from a backup", "NoWayBack"}},
+		// The runner does not read this as a restore: the table classifies each migration instead.
+		{"a header that asks for a snapshot in other words", "Recover the store from the pre-upgrade snapshot. It carries no way back.", []string{"NoWayBack"}},
+		{"a header that says nothing of a restore", "It carries no way back.", []string{"NoWayBack"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			st := migratedStore(t)
+			restore := plantedMigration(plantedVersion+1, "restore_only", tc.header)
+			restore.SQL += "create table runner_restore (id int);\n"
+			newer := plantWithTable(plantedVersion+2, "newer_table", "runner_newer", 3)
+			set := plantMigrations(t, st, restore, newer)
+			before := databaseState(t, st)
+			result, out := runTheRunner(t, st, waysback.Options{Manifest: runnerManifest(runnerVersions(t, everyVersion)), Migrations: set})
+			if result.Code != waysback.ExitRefused || !strings.Contains(out, strings.TrimSuffix(restore.Name, ".up.sql")) {
+				t.Fatalf("the runner exited %d, want 3 and a refusal that names %s", result.Code, restore.Name)
+			}
+			for _, say := range tc.says {
+				if !strings.Contains(out, say) {
+					t.Errorf("the refusal does not say %q", say)
+				}
+			}
+			if extra, missing := shapeDiff(databaseState(t, st), before); len(extra)+len(missing) > 0 {
+				t.Fatalf("the runner changed the store before it refused: extra %q; missing %q", extra, missing)
+			}
+		})
 	}
 }
 
@@ -245,8 +283,8 @@ func TestTheRunnerRefusesWhileADaemonHoldsAProjectOfTheDatabase(t *testing.T) {
 		t.Fatalf("the runner exited %d while project OTHER's daemon runs, want 3 and a refusal naming OTHER", result.Code)
 	}
 	plan, out := runTheRunner(t, st, waysback.Options{Manifest: manifest, Plan: true})
-	if plan.Code != waysback.ExitDone || len(plan.Daemons) != 1 || !strings.Contains(plan.Daemons[0], "OTHER") || !strings.Contains(out, "OTHER") {
-		t.Fatalf("plan mode exited %d and found daemons %q, want 0 and the daemon of OTHER as a finding", plan.Code, plan.Daemons)
+	if plan.Code != waysback.ExitRefused || len(plan.Daemons) != 1 || !strings.Contains(plan.Daemons[0], "OTHER") || !strings.Contains(out, "OTHER") {
+		t.Fatalf("plan mode exited %d and found daemons %q, want 3, as the run refuses, and the daemon of OTHER", plan.Code, plan.Daemons)
 	}
 	if !slices.Contains(rowsAsText(t, st, `select version::text from schema_version`), "20261230032324") {
 		t.Fatal("a refused run took 20261230032324 back")
@@ -254,6 +292,7 @@ func TestTheRunnerRefusesWhileADaemonHoldsAProjectOfTheDatabase(t *testing.T) {
 	if err := hold.Release(ctx); err != nil {
 		t.Fatal(err)
 	}
+	holdsGone(t, st)
 	if result, _ := runTheRunner(t, st, waysback.Options{Manifest: manifest}); result.Code != waysback.ExitDone {
 		t.Fatalf("the runner exited %d once OTHER's daemon stopped, want 0", result.Code)
 	}
@@ -471,8 +510,12 @@ func TestTheRunnerRunsEachProcedureWhoseFeatureTheTargetLacks(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		if result, _ := runTheRunner(t, st, waysback.Options{Manifest: runnerManifest(head(t), "check_look_way_back.sql"), Projects: []string{"LEGION"}}); result.Code != waysback.ExitDone {
+		result, out := runTheRunner(t, st, waysback.Options{Manifest: runnerManifest(head(t), "check_look_way_back.sql"), Projects: []string{"LEGION"}})
+		if result.Code != waysback.ExitDone {
 			t.Fatalf("the runner exited %d, want 0", result.Code)
+		}
+		if runs := strings.Count(out, "ran check_look_way_back.sql for "); runs != 1 || !strings.Contains(out, "ran check_look_way_back.sql for LEGION\n") {
+			t.Fatalf("the runner ran check_look_way_back.sql %d times, want once, for LEGION", runs)
 		}
 		if got, want := rowsAsText(t, st, `select issue || ' ' || serving_check_look || ' ' || (serving_check_opened_at is null) from claims order by issue`),
 			[]string{"LEGION-208 0 true", "LEGION-209 2 false", "OTHER-208 2 false"}; !slices.Equal(got, want) {
@@ -531,36 +574,245 @@ func TestTheRunnerRunsEachProcedureWhoseFeatureTheTargetLacks(t *testing.T) {
 	})
 }
 
-func TestTheRunnerDeletesQueuedRowsOfKindsTheTargetDoesNotKnow(t *testing.T) {
+func belowTaskway(t *testing.T) []int {
+	return runnerVersions(t, func(v int) bool { return v != 20261230032324 })
+}
+
+// holdsGone waits until no session on st's database is named as a daemon's hold: a released hold's
+// server session can stay in pg_stat_activity for a moment after its client closed it.
+func holdsGone(t *testing.T, st *Store) {
+	t.Helper()
+	testwait.Until(t, "the released hold's session to end", func() (bool, bool) {
+		left := rowsAsText(t, st, `select application_name from pg_stat_activity where datname = current_database() and application_name like 'legion % boot %'`)
+		return true, len(left) == 0
+	})
+}
+
+func TestTheRunnerRefusesAQueuedRowOfAKindWithNoRuleAndDeletesTheKindsItsRulesDelete(t *testing.T) {
 	t.Parallel()
-	belowTaskway := func(t *testing.T) []int { return runnerVersions(t, func(v int) bool { return v != 20261230032324 }) }
-	for _, refused := range []bool{false, true} {
-		t.Run("refused "+strconv.FormatBool(refused), func(t *testing.T) {
-			t.Parallel()
-			st := migratedStore(t)
-			known := queueOutbox(t, st, "notice", "LEGION-1", `{}`)
-			newer := queueOutbox(t, st, "kind_of_a_newer_release", "LEGION-1", `{}`)
-			newerOther := queueOutbox(t, st, "kind_of_a_newer_release", "ACME-4", `{}`)
-			o := waysback.Options{Manifest: runnerManifest(belowTaskway(t))}
-			want := waysback.ExitDone
-			if refused {
-				o.Migrations = plantMigrations(t, st, plantWithTable(plantedVersion+1, "refusing", "runner_refusing", 1,
-					"do $$ begin raise exception using errcode = 'LGW99', message = 'refuses after the deletes'; end $$;"))
-				want = waysback.ExitRefused
+	st := migratedStore(t)
+	known := queueOutbox(t, st, "notice", "LEGION-1", `{}`)
+	// The targets of these tests decode no gateway_class; waysback.OutboxRules deletes it.
+	gateway := queueOutbox(t, st, "gateway_class", "LEGION-1", `{}`)
+	newer := queueOutbox(t, st, "kind_of_a_newer_release", "ACME-4", `{}`)
+	before := databaseState(t, st)
+	for _, plan := range []bool{true, false} {
+		result, out := runTheRunner(t, st, waysback.Options{Manifest: runnerManifest(belowTaskway(t)), Plan: plan})
+		if result.Code != waysback.ExitRefused || !strings.Contains(out, "kind_of_a_newer_release") || !strings.Contains(out, "OutboxRules") {
+			t.Fatalf("plan %t: the runner exited %d, want 3 and a refusal that names kind_of_a_newer_release and the table", plan, result.Code)
+		}
+	}
+	if extra, missing := shapeDiff(databaseState(t, st), before); len(extra)+len(missing) > 0 {
+		t.Fatalf("a refused run changed the store: extra %q; missing %q", extra, missing)
+	}
+	execAll(t, st, `delete from outbox where id = `+strconv.FormatInt(newer, 10))
+	result, out := runTheRunner(t, st, waysback.Options{Manifest: runnerManifest(belowTaskway(t))})
+	if result.Code != waysback.ExitDone {
+		t.Fatalf("with no row of a kind that has no rule the runner exited %d, want 0", result.Code)
+	}
+	if !queued(t, st, known) || queued(t, st, gateway) {
+		t.Errorf("after the run notice queued %t, want true; gateway_class queued %t, want false", queued(t, st, known), queued(t, st, gateway))
+	}
+	if result.Deleted["gateway_class"] != 1 || !strings.Contains(out, "gateway_class") {
+		t.Errorf("the runner reports deleting %v, want the 1 row of gateway_class", result.Deleted)
+	}
+}
+
+func TestTheRunnersDeletesAreUndoneByALaterRefusal(t *testing.T) {
+	t.Parallel()
+	st := migratedStore(t)
+	gateway := queueOutbox(t, st, "gateway_class", "LEGION-1", `{}`)
+	set := plantMigrations(t, st, plantWithTable(plantedVersion+1, "refusing", "runner_refusing", 1,
+		"do $$ begin raise exception using errcode = 'LGW99', message = 'refuses after the deletes'; end $$;"))
+	if result, _ := runTheRunner(t, st, waysback.Options{Manifest: runnerManifest(belowTaskway(t)), Migrations: set}); result.Code != waysback.ExitRefused {
+		t.Fatalf("the runner exited %d, want 3", result.Code)
+	}
+	if !queued(t, st, gateway) {
+		t.Fatal("the delete of a gateway_class row stayed after a later way back refused")
+	}
+}
+
+func TestTheRunnerHoldsEveryDaemonOfTheDatabaseOff(t *testing.T) {
+	t.Parallel()
+	t.Run("a daemon of another project beside a run for one project", func(t *testing.T) {
+		t.Parallel()
+		ctx := t.Context()
+		st := migratedStore(t)
+		legion := queueOutbox(t, st, "state_change", "LEGION", fmt.Sprintf(generationOnly, "LEGION"))
+		infra := queueOutbox(t, st, "state_change", "INFRA", fmt.Sprintf(generationOnly, "INFRA"))
+		hold, err := st.TakeProject(ctx, "LEGION", ProjectLockOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		o := waysback.Options{Manifest: runnerManifest(runnerVersions(t, everyVersion), "generation_way_back.sql"), Projects: []string{"INFRA"}}
+		for _, plan := range []bool{true, false} {
+			o.Plan = plan
+			if result, out := runTheRunner(t, st, o); result.Code != waysback.ExitRefused || !strings.Contains(out, "LEGION") {
+				t.Fatalf("plan %t: with LEGION's daemon running the run for INFRA exited %d, want 3 and a refusal naming LEGION", plan, result.Code)
 			}
-			result, out := runTheRunner(t, st, o)
-			if result.Code != want {
-				t.Fatalf("the runner exited %d, want %d", result.Code, want)
+		}
+		if !queued(t, st, legion) || !queued(t, st, infra) {
+			t.Fatal("a refused run deleted a queued state change")
+		}
+		if err := hold.Release(ctx); err != nil {
+			t.Fatal(err)
+		}
+		holdsGone(t, st)
+		o.Plan = false
+		if result, _ := runTheRunner(t, st, o); result.Code != waysback.ExitDone {
+			t.Fatalf("once LEGION's daemon stopped the run for INFRA exited %d, want 0", result.Code)
+		}
+		if !queued(t, st, legion) || queued(t, st, infra) {
+			t.Errorf("after the run for INFRA: LEGION's row queued %t, want true; INFRA's queued %t, want false", queued(t, st, legion), queued(t, st, infra))
+		}
+	})
+
+	t.Run("a write in flight under the leader gate", func(t *testing.T) {
+		t.Parallel()
+		ctx := t.Context()
+		st := migratedStore(t)
+		execAll(t, st, `insert into leader (project, epoch) values ('OTHER', 1)`)
+		writer := sideSession(t, st, "a daemon's write")
+		tx, err := writer.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock_shared(1208002, hashtext('OTHER'))`); err != nil {
+			t.Fatal(err)
+		}
+		for _, plan := range []bool{true, false} {
+			if result, out := runTheRunner(t, st, waysback.Options{Manifest: runnerManifest(belowTaskway(t)), Plan: plan}); result.Code != waysback.ExitRefused || !strings.Contains(out, "OTHER") {
+				t.Fatalf("plan %t: with a write of OTHER in flight the runner exited %d, want 3 and a refusal naming OTHER", plan, result.Code)
 			}
-			if !queued(t, st, known) {
-				t.Error("the runner deleted a queued row of a kind the target knows")
-			}
-			if gone := !queued(t, st, newer) && !queued(t, st, newerOther); gone == refused {
-				t.Errorf("rows of a kind the target does not know gone: %t; want %t", gone, !refused)
-			}
-			if !refused && (result.Deleted["kind_of_a_newer_release"] != 2 || !strings.Contains(out, "kind_of_a_newer_release")) {
-				t.Errorf("the runner reports deleting %v, want the 2 rows of kind_of_a_newer_release", result.Deleted)
-			}
+		}
+		if err := tx.Rollback(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if result, _ := runTheRunner(t, st, waysback.Options{Manifest: runnerManifest(belowTaskway(t))}); result.Code != waysback.ExitDone {
+			t.Fatalf("once the write ended the runner exited %d, want 0", result.Code)
+		}
+	})
+
+	t.Run("a daemon that lost its hold commits nothing after the run", func(t *testing.T) {
+		t.Parallel()
+		st := migratedStore(t)
+		execAll(t, st, `insert into leader (project, epoch, boot) values ('LEGION', 3, 9)`)
+		if result, _ := runTheRunner(t, st, waysback.Options{Manifest: runnerManifest(belowTaskway(t))}); result.Code != waysback.ExitDone {
+			t.Fatalf("the runner exited %d, want 0", result.Code)
+		}
+		if got := rowsAsText(t, st, `select project || ' ' || epoch || ' ' || coalesce(boot::text, 'none') from leader`); !slices.Equal(got, []string{"LEGION 4 none"}) {
+			t.Fatalf("after the run the leader rows read %q, want LEGION's epoch moved on to 4 with no boot", got)
+		}
+	})
+
+	t.Run("a daemon that starts while the ways back run", func(t *testing.T) {
+		t.Parallel()
+		ctx := t.Context()
+		st := migratedStore(t)
+		gate := sideSession(t, st, "the test's gate")
+		if _, err := gate.Exec(ctx, `select pg_advisory_lock(4242)`); err != nil {
+			t.Fatal(err)
+		}
+		set := plantMigrations(t, st, plantWithTable(plantedVersion+1, "waits", "runner_waits", 1, "select pg_advisory_xact_lock(4242);"))
+		type ran struct {
+			result waysback.Result
+			out    string
+		}
+		done := make(chan ran, 1)
+		go func() {
+			result, out := runTheRunner(t, st, waysback.Options{Manifest: runnerManifest(runnerVersions(t, everyVersion)), Migrations: set})
+			done <- ran{result, out}
+		}()
+		testwait.Until(t, "the way back to wait on the test's gate", func() (bool, bool) {
+			waiting := rowsAsText(t, st, `select 'waits' from pg_locks where locktype = 'advisory' and not granted and classid = 0 and objid = 4242 and objsubid = 1
+				and database = (select oid from pg_database where datname = current_database())`)
+			return true, len(waiting) == 1
 		})
+		newcomer := sideSession(t, st, "legion NEWCOMER boot 1 pid 7 host test")
+		if _, err := newcomer.Exec(ctx, `select pg_advisory_lock(hashtextextended('legion.daemon:NEWCOMER', 0))`); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := gate.Exec(ctx, `select pg_advisory_unlock(4242)`); err != nil {
+			t.Fatal(err)
+		}
+		var got ran
+		select {
+		case got = <-done:
+		case <-testwait.Context(t).Done():
+			t.Fatal("the runner did not return")
+		}
+		if got.result.Code != waysback.ExitRefused || !strings.Contains(got.out, "NEWCOMER") {
+			t.Fatalf("with a daemon of NEWCOMER started during the run the runner exited %d, want 3 and a refusal naming NEWCOMER", got.result.Code)
+		}
+		if !slices.Equal(rowsAsText(t, st, `select count(*)::text from runner_waits`), []string{"1"}) {
+			t.Fatal("the refused run kept its way back's drop of runner_waits")
+		}
+	})
+}
+
+func TestTheRunnerKeepsNoWriteOfAProcedureThatCommitsAfterACarriageReturn(t *testing.T) {
+	t.Parallel()
+	st := migratedStore(t)
+	execAll(t, st, `create table runner_escape (id int)`)
+	queueOutbox(t, st, "notice", "LEGION-1", `{}`)
+	files := SQLFiles()
+	files["generation_way_back.sql"] = "insert into runner_escape values (2); -- a comment\rCOMMIT;\rselect 2;\n"
+	set := plantMigrations(t, st, plantWithTable(plantedVersion+1, "refusing", "runner_refusing", 1,
+		"do $$ begin raise exception using errcode = 'LGW99', message = 'refuses after the procedure'; end $$;"))
+	result, out := runTheRunner(t, st, waysback.Options{Manifest: runnerManifest(runnerVersions(t, everyVersion), "generation_way_back.sql"), Migrations: set, SQLFiles: files})
+	if result.Code != waysback.ExitRefused || !strings.Contains(out, "generation_way_back.sql") || !strings.Contains(out, "COMMIT") {
+		t.Fatalf("the runner exited %d, want 3 and a refusal that names generation_way_back.sql and its COMMIT", result.Code)
+	}
+	if got := rowsAsText(t, st, `select count(*)::text from runner_escape`); !slices.Equal(got, []string{"0"}) {
+		t.Fatalf("runner_escape holds %v rows after the refusal, want 0", got)
+	}
+}
+
+func TestTheRunnerRunsAProcedureForEachProjectOfEveryTableThatNamesOne(t *testing.T) {
+	t.Parallel()
+	st := migratedStore(t)
+	execAll(t, st, `insert into state_publication (project) values ('OTHER')`,
+		`insert into flow_boots (project, first_boot_at) values ('FLOW', now())`,
+		`insert into state_admission_blocks (project, block) values ('BLOCKS', '{}')`)
+	result, _ := runTheRunner(t, st, waysback.Options{Manifest: runnerManifest(belowTaskway(t), "generation_way_back.sql")})
+	if result.Code != waysback.ExitDone {
+		t.Fatalf("the runner exited %d, want 0", result.Code)
+	}
+	i := slices.IndexFunc(result.Procedures, func(p waysback.ProcedureRun) bool { return p.File == "generation_way_back.sql" })
+	if i < 0 || !slices.Equal(result.Procedures[i].Projects, []string{"BLOCKS", "FLOW", "OTHER"}) {
+		t.Fatalf("the runner reports the procedures %+v, want generation_way_back.sql for BLOCKS, FLOW and OTHER", result.Procedures)
+	}
+}
+
+func TestTheRunnerPrintsEachNoticeOfAWayBack(t *testing.T) {
+	t.Parallel()
+	st := migratedStore(t)
+	noticing := plantWithTable(plantedVersion+1, "noticing", "runner_noticing", 1,
+		"do $$ begin raise notice 'the issues to set back to todo: %', 'LEGION-7, LEGION-9'; end $$;")
+	set := plantMigrations(t, st, noticing)
+	result, out := runTheRunner(t, st, waysback.Options{Manifest: runnerManifest(runnerVersions(t, everyVersion)), Migrations: set})
+	if result.Code != waysback.ExitDone {
+		t.Fatalf("the runner exited %d, want 0", result.Code)
+	}
+	if !strings.Contains(out, "the issues to set back to todo: LEGION-7, LEGION-9") || !strings.Contains(out, "NOTICE from "+strings.TrimSuffix(noticing.Name, ".up.sql")) {
+		t.Fatalf("the output does not hold the way back's notice under the name of %s", noticing.Name)
+	}
+}
+
+func TestTheRunnerSaysTheOutcomeIsUnknownWhereTheCommitsReplyIsLost(t *testing.T) {
+	t.Parallel()
+	st := migratedStore(t)
+	proxied, fault := testdb.CommitFaults(t, st.Pool().Config().ConnString())
+	fired := fault.Cut("legion ways-back", testdb.CutAfterCommitRefusing)
+	result, out := runTheRunner(t, st, waysback.Options{DSN: proxied, Manifest: runnerManifest(belowTaskway(t))})
+	testdb.Met(t, fired)
+	if result.Code != waysback.ExitError || !errors.Is(result.Err, pg.ErrCommitOutcomeUnknown) {
+		t.Fatalf("the runner exited %d with %v, want 1 and %v", result.Code, result.Err, pg.ErrCommitOutcomeUnknown)
+	}
+	if !strings.Contains(out, "--plan") || strings.Contains(out, "changed nothing") {
+		t.Errorf("the output does not tell the operator to read the state with --plan, or says the run changed nothing")
+	}
+	if slices.Contains(rowsAsText(t, st, `select version::text from schema_version`), "20261230032324") {
+		t.Fatal("the store holds 20261230032324: the test's premise, a commit that landed, does not hold")
 	}
 }

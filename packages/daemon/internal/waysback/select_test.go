@@ -47,15 +47,15 @@ func TestTheRunnerSelectsBySetsAndOrdersByWhatTheStoreApplied(t *testing.T) {
 	// The earlier release held 1, 2 and 4. 3 landed late, under the newer release, below 4; 5 and 6 came
 	// with it, 3 and 5 in one moment.
 	recorded := []recordedVersion{{4, at(2)}, {1, at(1)}, {5, at(3)}, {6, at(4)}, {2, at(1)}, {3, at(3)}}
-	steps, refusals := selectSteps(recorded, []int{1, 2, 4}, newer)
+	steps, refusals := selectSteps(recorded, []int{1, 2, 4}, newer, map[int]Keeping{2: Kept, 5: Kept})
 	if len(refusals) != 0 {
 		t.Fatalf("the selection refused %q", refusals)
 	}
 	if got, want := stepNames(steps), []string{"0006_f.up.sql", "0005_e.up.sql", "0003_c.up.sql"}; !slices.Equal(got, want) {
 		t.Fatalf("the selection ran %q, want %q: the late 3 by the sets, and 5 before 3 at one moment", got, want)
 	}
-	if steps[1].WayBack != "" || steps[0].WayBack != "drop table f;\ndelete from schema_version where version = 6;" {
-		t.Fatalf("the ways back read %q and %q; want 0006_f's without begin and commit, and none for 0005_e", steps[0].WayBack, steps[1].WayBack)
+	if want := []string{"drop table f;", "delete from schema_version where version = 6;"}; steps[1].WayBack != nil || !slices.Equal(steps[0].WayBack, want) {
+		t.Fatalf("the ways back read %q and %q; want 0006_f's statements without begin and commit, and none for 0005_e", steps[0].WayBack, steps[1].WayBack)
 	}
 }
 
@@ -74,7 +74,7 @@ func TestTheRunnerRefusesASelectionThatIsNotAnEarlierRelease(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			_, refusals := selectSteps(tc.recorded, tc.target, newer)
+			_, refusals := selectSteps(tc.recorded, tc.target, newer, nil)
 			if !slices.ContainsFunc(refusals, func(refusal string) bool { return strings.Contains(refusal, tc.says) }) {
 				t.Fatalf("the selection refused %q, want a refusal naming %s", refusals, tc.says)
 			}
@@ -89,7 +89,7 @@ func TestTheRunnerRefusesTheBlockAThatStep4OfTheGuideAdds(t *testing.T) {
 		withWayBack(doneByChecks, "20261201223437_done_by_checks", "drop table done;"),
 		withWayBack(treeRun, "20261204000400_tree_run", "drop table runs;"),
 	}
-	_, refusals := selectSteps([]recordedVersion{{doneByChecks, at}, {treeRun, at}}, []int{doneByChecks}, newer)
+	_, refusals := selectSteps([]recordedVersion{{doneByChecks, at}, {treeRun, at}}, []int{doneByChecks}, newer, nil)
 	if !slices.ContainsFunc(refusals, func(refusal string) bool {
 		return strings.Contains(refusal, "20261201223437_done_by_checks") && strings.Contains(refusal, "step 4")
 	}) {
@@ -105,22 +105,43 @@ func TestTheRunnerMarksEachStepItCannotRun(t *testing.T) {
 		withWayBack(2, "0002_placeholder", "update outbox set payload = '{}' where project = '<PROJECT>';"),
 		withNoWayBack(3, "0003_restore", "A rollback past it needs the database restored from a backup."),
 		withNoWayBack(4, "0004_kept", "Earlier daemons ignore the column."),
+		withNoWayBack(5, "0005_unclassified", "Earlier daemons ignore the column."),
+		withNoWayBack(6, "0006_snapshot", "Recover the store from the pre-upgrade snapshot."),
+		withNoWayBack(7, "0007_classified_restore", "Earlier daemons cannot read the table it rewrites."),
+		withNoWayBack(8, "0008_kept_but_asks", "A rollback past it needs the database restored from a backup."),
+		// The last paragraph of its header is no way back, and does not say it carries none.
+		plantedMigration(9, "0009_malformed", "begin;", "drop table i;", "", "Earlier daemons ignore the column."),
 	}
-	steps, refusals := selectSteps([]recordedVersion{{1, at}, {2, at}, {3, at}, {4, at}}, []int{1}, newer)
+	keeping := map[int]Keeping{4: Kept, 7: Restore, 8: Kept, 9: Kept}
+	recorded := []recordedVersion{{1, at}, {2, at}, {3, at}, {4, at}, {5, at}, {6, at}, {7, at}, {8, at}, {9, at}}
+	steps, refusals := selectSteps(recorded, []int{1}, newer, keeping)
 	if len(refusals) != 0 {
 		t.Fatalf("the selection refused %q", refusals)
 	}
 	refused := map[string]string{}
 	for _, s := range steps {
-		refused[s.Migration.Name] = s.Refusal
+		refused[strings.TrimSuffix(s.Migration.Name, ".up.sql")] = s.Refusal
 	}
-	if !strings.Contains(refused["0002_placeholder.up.sql"], "<PROJECT>") {
-		t.Errorf("0002_placeholder is refused for %q, want its <PROJECT>", refused["0002_placeholder.up.sql"])
+	for name, says := range map[string][]string{
+		"0002_placeholder": {"<PROJECT>"},
+		// No entry of the table, and a sentence that asks for a restore: the refusal quotes it.
+		"0003_restore": {"NoWayBack", "restored from a backup"},
+		// No entry of the table, and no sentence the runner reads as a restore.
+		"0005_unclassified":       {"NoWayBack"},
+		"0006_snapshot":           {"NoWayBack"},
+		"0007_classified_restore": {"restore"},
+		// The table keeps it, and its header asks for a restore: the runner trusts neither alone.
+		"0008_kept_but_asks": {"restored from a backup"},
+		// The table keeps it, and the runner still refuses a header it cannot read.
+		"0009_malformed": {"holds no way back"},
+	} {
+		for _, say := range says {
+			if !strings.Contains(refused[name], say) {
+				t.Errorf("%s is refused for %q, want a refusal that says %q", name, refused[name], say)
+			}
+		}
 	}
-	if !strings.Contains(refused["0003_restore.up.sql"], "restored from a backup") {
-		t.Errorf("0003_restore is refused for %q, want the header's restore quoted", refused["0003_restore.up.sql"])
-	}
-	if refused["0004_kept.up.sql"] != "" {
-		t.Errorf("0004_kept, which carries no way back and asks for no restore, is refused for %q", refused["0004_kept.up.sql"])
+	if refused["0004_kept"] != "" {
+		t.Errorf("0004_kept, which the table keeps and whose header asks for no restore, is refused for %q", refused["0004_kept"])
 	}
 }

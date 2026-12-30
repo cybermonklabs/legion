@@ -187,74 +187,77 @@ func outsideATransaction(w []string, code string) string {
 // refusal that says why they cannot run inside the runner's one transaction. comments says whether
 // a comment line may stand in text: in a migration's way back an inner comment marks a part that
 // runs only in some rollbacks, while a procedure's comments only explain it.
-func prepare(text string, comments bool) (sql, refusal string) {
+func prepare(text string, comments bool) (statements []string, refusal string) {
 	for line := range strings.SplitSeq(text, "\n") {
 		trimmed := strings.TrimSpace(line)
 		switch {
 		case !comments && strings.HasPrefix(trimmed, "--"):
-			return "", fmt.Sprintf("an inner comment marks an optional part of it (%q), and the runner cannot tell whether that part runs in this rollback", trimmed)
+			return nil, fmt.Sprintf("an inner comment marks an optional part of it (%q), and the runner cannot tell whether that part runs in this rollback", trimmed)
 		case strings.HasPrefix(trimmed, `\`):
-			return "", fmt.Sprintf("it holds the psql command %q, which only psql runs", trimmed)
+			return nil, fmt.Sprintf("it holds the psql command %q, which only psql runs", trimmed)
 		}
 	}
-	statements, err := split(text)
+	parsed, err := split(text)
 	if err != nil {
-		return "", fmt.Sprintf("it does not parse: %v", err)
+		return nil, fmt.Sprintf("it does not parse: %v", err)
 	}
 	from, to := 0, len(text)
-	if len(statements) > 0 && isBegin(statements[0].words()) {
-		from = statements[0].end
-		statements = statements[1:]
+	if len(parsed) > 0 && isBegin(parsed[0].words()) {
+		from = parsed[0].end
+		parsed = parsed[1:]
 	}
-	if n := len(statements); n > 0 && isCommit(statements[n-1].words()) {
-		to = statements[n-1].start
-		statements = statements[:n-1]
+	if n := len(parsed); n > 0 && isCommit(parsed[n-1].words()) {
+		to = parsed[n-1].start
+		parsed = parsed[:n-1]
 	}
-	if len(statements) == 0 {
-		return "", "it holds no statement"
+	if len(parsed) == 0 {
+		return nil, "it holds no statement"
 	}
-	for _, s := range statements {
+	for _, s := range parsed {
 		w := s.words()
 		if control := transactionControl(w); control != "" {
-			return "", fmt.Sprintf("it holds %s beside its leading BEGIN and trailing COMMIT, so it is no single transaction the runner can run inside its own", control)
+			return nil, fmt.Sprintf("it holds %s beside its leading BEGIN and trailing COMMIT, so it is no single transaction the runner can run inside its own", control)
 		}
 		if outside := outsideATransaction(w, s.code); outside != "" {
-			return "", fmt.Sprintf("it holds %s, which PostgreSQL runs only outside a transaction block", outside)
+			return nil, fmt.Sprintf("it holds %s, which PostgreSQL runs only outside a transaction block", outside)
 		}
 		if len(w) > 0 && w[0] == "do" {
 			for _, body := range s.bodies {
 				inner, err := split(body)
 				if err != nil {
-					return "", fmt.Sprintf("its DO block does not parse: %v", err)
+					return nil, fmt.Sprintf("its DO block does not parse: %v", err)
 				}
 				for _, in := range inner {
 					if iw := in.words(); len(iw) > 0 && (iw[0] == "commit" || iw[0] == "rollback") {
-						return "", fmt.Sprintf("its DO block holds %s, which would end the runner's transaction", strings.ToUpper(iw[0]))
+						return nil, fmt.Sprintf("its DO block holds %s, which would end the runner's transaction", strings.ToUpper(iw[0]))
 					}
 				}
 			}
 		}
 	}
-	return strings.TrimSpace(text[from:to]), ""
+	return []string{strings.TrimSpace(text[from:to])}, ""
 }
 
 // checkBlock returns the SQL of a way back to run inside the runner's transaction, its leading
 // begin and trailing commit taken off, or a refusal that says why it cannot run there.
-func checkBlock(block string) (sql, refusal string) {
+func checkBlock(block string) (statements []string, refusal string) {
 	if strings.Contains(block, "<PROJECT>") {
-		return "", "its way back holds <PROJECT>: it runs once for each project with that project's key, and a migration's way back runs once for the schema every project of the database shares, so run it by hand as the guide says"
+		return nil, "its way back holds <PROJECT>: it runs once for each project with that project's key, and a migration's way back runs once for the schema every project of the database shares, so run it by hand as the guide says"
 	}
 	return prepare(block, false)
 }
 
 // checkProcedure returns the SQL of a procedure of packages/daemon/internal/store for one project,
 // its begin and commit taken off.
-func checkProcedure(text, project string) (sql, refusal string) {
-	sql, refusal = prepare(text, true)
+func checkProcedure(text, project string) (statements []string, refusal string) {
+	statements, refusal = prepare(text, true)
 	if refusal != "" {
-		return "", refusal
+		return nil, refusal
 	}
-	return strings.ReplaceAll(sql, "<PROJECT>", project), ""
+	for i := range statements {
+		statements[i] = strings.ReplaceAll(statements[i], "<PROJECT>", project)
+	}
+	return statements, ""
 }
 
 var (
