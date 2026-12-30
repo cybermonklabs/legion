@@ -3,12 +3,16 @@
 package main
 
 import (
+	"bytes"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -61,6 +65,66 @@ func (w speedWindow) String() string {
 	at := func(share float64) time.Duration { return sorted[min(len(sorted)-1, int(share*float64(len(sorted))))] }
 	return fmt.Sprintf("%d reads: p50 %v, p90 %v, p99 %v, max %v; /livez %d asks, max %v; every place working in %.0f%% of %d samples",
 		len(w.reads), at(0.5), at(0.9), p99(w.reads), sorted[len(sorted)-1], len(w.livez), slices.Max(w.livez), 100*w.full(), len(w.working))
+}
+
+// windowCost is what the server and its agent spent over one window: their CPU time, and the
+// server's collections and their pauses, so a window's latency can be read beside them.
+type windowCost struct {
+	serverCPU, agentCPU time.Duration
+	collections         uint32
+	paused              time.Duration
+}
+
+func (c windowCost) String() string {
+	return fmt.Sprintf("server CPU %v, agent CPU %v, %d collections of the server pausing it %v",
+		c.serverCPU.Round(time.Millisecond), c.agentCPU.Round(time.Millisecond), c.collections, c.paused)
+}
+
+// costNow reads the CPU time the server and its agent have spent, and the server's collections
+// and their pauses so far (its profiler's memstats).
+func (s *runServer) costNow(t *testing.T) windowCost {
+	t.Helper()
+	agent, _ := s.agentPID(t)
+	cost := windowCost{serverCPU: processCPU(t, s.command.Process.Pid), agentCPU: processCPU(t, agent)}
+	answer, err := http.Get("http://" + s.profiler + "/debug/vars")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = answer.Body.Close() }()
+	var vars struct {
+		Memstats struct {
+			NumGC        uint32
+			PauseTotalNs uint64
+		} `json:"memstats"`
+	}
+	if err := json.NewDecoder(answer.Body).Decode(&vars); err != nil {
+		t.Fatalf("read the server's memstats: %v", err)
+	}
+	cost.collections, cost.paused = vars.Memstats.NumGC, time.Duration(vars.Memstats.PauseTotalNs)
+	return cost
+}
+
+func (c windowCost) since(before windowCost) windowCost {
+	return windowCost{serverCPU: c.serverCPU - before.serverCPU, agentCPU: c.agentCPU - before.agentCPU,
+		collections: c.collections - before.collections, paused: c.paused - before.paused}
+}
+
+// processCPU is the user and system CPU time process pid has spent, from /proc/<pid>/stat.
+func processCPU(t *testing.T, pid int) time.Duration {
+	t.Helper()
+	stat, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
+	if err != nil {
+		t.Fatal(err)
+	}
+	fields := strings.Fields(string(stat[bytes.LastIndexByte(stat, ')')+1:]))
+	var user, system int64
+	if _, err := fmt.Sscan(fields[11], &user); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fmt.Sscan(fields[12], &system); err != nil {
+		t.Fatal(err)
+	}
+	return time.Duration(user+system) * 10 * time.Millisecond
 }
 
 // timeWindow times the fixed read at path as alice, one after another over one connection, at
@@ -184,8 +248,10 @@ func TestRunsLeaveTheServerItsSpeed(t *testing.T) { //nolint:paralleltest // it 
 	if err := s.round(t, nil); err != nil {
 		t.Fatalf("the round before the windows: %v\n%s", err, s.outputTail())
 	}
+	before := s.costNow(t)
 	idle := s.timeWindow(t, fixed)
-	t.Logf("c29 idle: %s", idle)
+	idleCost := s.costNow(t).since(before)
+	t.Logf("c29 idle: %s; %s", idle, idleCost)
 	if control {
 		delay := max(time.Millisecond, 3*p99(idle.reads))
 		if err := os.WriteFile(delayFile, []byte(delay.String()), 0o600); err != nil {
@@ -208,15 +274,17 @@ func TestRunsLeaveTheServerItsSpeed(t *testing.T) { //nolint:paralleltest // it 
 		return states.total("working"), states.total("working") >= runBoundsPlaces
 	})
 	calls := s.model.calls.Load()
+	before = s.costNow(t)
 	loaded := s.timeWindow(t, fixed)
+	loadedCost := s.costNow(t).since(before)
 	calls = s.model.calls.Load() - calls
 	close(stop)
 	feeding.Wait()
 	if feedErr != nil {
 		t.Fatalf("the runs of the loaded window: %v\n%s", feedErr, s.outputTail())
 	}
-	t.Logf("c29 loaded: %s; %d decisions answered and %d runs planned while it was timed or fed",
-		loaded, calls, planned)
+	t.Logf("c29 loaded: %s; %s; %d decisions answered and %d runs planned while it was timed or fed; this machine runs %d CPUs",
+		loaded, loadedCost, calls, planned, runtime.NumCPU())
 	t.Logf("c29: the loaded p99 is %.2f times the idle p99 (bound: below 2)", float64(p99(loaded.reads))/float64(p99(idle.reads)))
 
 	if full := loaded.full(); full < speedFullShare {
