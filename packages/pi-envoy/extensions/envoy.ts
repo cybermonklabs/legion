@@ -3783,12 +3783,15 @@ function* acceptPersonTurn(
     const earlier = earlierAttempts(owner, identity);
     const wasTaken = ({ accepted }: ShownAttempt): boolean =>
       earlier.some((attempt) => accepted.includes(attempt));
-    if (relayOpen(owner) && !owner.attempts.has(key) && earlier.length > 0) {
+    if (
+      relayOpen(owner) &&
+      !owner.attempts.has(key) &&
+      held.mayBeRepeat === "until-read" &&
+      earlier.length > 0
+    ) {
       const shown = yield* awaited(shownAttemptOf(owner, delivery).catch(() => undefined));
       if (held.cancellation.signal.aborted) return undefined;
-      if (held.mayBeRepeat !== "yes") {
-        held.mayBeRepeat = shown === undefined || wasTaken(shown) ? "yes" : "no";
-      }
+      held.mayBeRepeat = shown === undefined || wasTaken(shown) ? "yes" : "no";
     }
     if (relayOpen(owner) && owner.attempts.has(key)) {
       const { shown, view, ended } = yield* awaited(readRecorded());

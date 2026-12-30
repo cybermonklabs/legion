@@ -648,6 +648,20 @@ test.each([
 );
 
 test(
+  "a Retry of a message whose card may have shown says so without a read of Dispatch",
+  inRow(async () => {
+    const first = await afterAnUnsavedCard("card-lost-first");
+    const dispatch = new RecordedDispatch(first.dispatch);
+    const host = await bootRecordedHost("card-lost", first.journal, { dispatch });
+    const inbox = host.relay(2, personMail({ attempt: 2 }));
+    await settlement(host, inbox);
+    expect(dispatch.reads).toEqual([]);
+    expect(host.settled(inbox)).toEqual(["done"]);
+    expect(saidOf(host)).toEqual([`${WORDS}\n${MAY_BE_A_REPEAT}`]);
+  })
+);
+
+test(
   "a Stop while Dispatch is asked what became of the earlier attempt tells the Retry's person that its outcome is not known",
   inRow(async () => {
     const first = await afterAnUnsavedLine("line-lost-stopped-first");
