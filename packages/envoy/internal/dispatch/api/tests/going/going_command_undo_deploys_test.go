@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 
@@ -19,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
+	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -35,9 +37,16 @@ type undoDeployRig struct {
 	created string
 }
 
-func newUndoDeployRig(t *testing.T) undoDeployRig {
+func newUndoDeployRig(t *testing.T, closing func()) undoDeployRig {
 	t.Helper()
 	rig := undoDeployRig{CloseDeployRig: testserver.NewCloseDeployRig(t, "", true, false)}
+	canonical, gate := *api.ServerGoingWritesForTest(rig.Served), http.NewServeMux()
+	gate.Handle("/", canonical)
+	gate.HandleFunc(http.MethodPatch+" "+strings.Replace(goingtools.Issue, "{key}", rig.Key, 1), func(w http.ResponseWriter, r *http.Request) {
+		closing()
+		canonical.ServeHTTP(w, r)
+	})
+	*api.ServerGoingWritesForTest(rig.Served) = gate
 	witness := headerCommandWitness(rig.Handler, rig.Database, rig.Served, t.Context())
 	path, client := witness.Propose(t, "Publish the tide tables, then close the older issue",
 		agentwire.PlanChange{Tool: "dispatch_issue", Arguments: apitest.CommandJSON(t, map[string]string{
@@ -122,7 +131,7 @@ func advisoryKeyHolders(t *testing.T, database *store.Store, keys ...string) []u
 
 func TestAnUndoThatWaitsForItsRunHoldsOffNoDeploy(t *testing.T) {
 	t.Parallel()
-	rig := newUndoDeployRig(t)
+	rig := newUndoDeployRig(t, func() {})
 	rig.stop(t)
 	guard, err := core.ServerSerializeGoingWritesForTest(rig.Served.Server, t.Context(), rig.run.ID)
 	if err != nil {
@@ -152,17 +161,13 @@ func TestAnUndoThatWaitsForItsRunHoldsOffNoDeploy(t *testing.T) {
 
 func TestAnUndoAndACallInFlightOfItsRunBothFinish(t *testing.T) {
 	t.Parallel()
-	rig := newUndoDeployRig(t)
 	writing, resumed := make(chan struct{}), make(chan struct{})
 	resume := sync.OnceFunc(func() { close(resumed) })
 	defer resume()
-	canonical, gate := *api.ServerGoingWritesForTest(rig.Served), http.NewServeMux()
-	gate.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+	rig := newUndoDeployRig(t, func() {
 		close(writing)
 		<-resumed
-		canonical.ServeHTTP(w, r)
 	})
-	*api.ServerGoingWritesForTest(rig.Served) = gate
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	called := e4CallPlanAsynchronously(ctx, rig.client, rig.rowCall(1))
