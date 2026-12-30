@@ -630,7 +630,7 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
     return key
   }
 
-  const isDue = (row: WatchedRow | StoredPrompt): boolean => isAnswered || row.awaitsAnswer !== true
+  const isDue = (_row: WatchedRow | StoredPrompt): boolean => true
 
   const standingLeft = async (engine: WriterHost | undefined): Promise<readonly WatchedRow[]> => {
     const standing: WatchedRow[] = []
