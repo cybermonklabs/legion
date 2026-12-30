@@ -321,11 +321,11 @@ func (run *issueStateRun) open(ctx context.Context, tx pgx.Tx, preparation *issu
 		}
 	}
 	if !change.DryRun && !preparation.reading {
-		seeds, err := withIssueBlockers(ctx, tx, locks.rankSeeds)
+		_, err := withIssueBlockers(ctx, tx, locks.rankSeeds)
 		if err != nil {
 			return opening, err
 		}
-		if opening.rankProjects, err = core.LockRankProjects(ctx, tx, seeds); err != nil {
+		if opening.rankProjects, err = core.LockRankProjects(ctx, tx, locks.rankSeeds); err != nil {
 			return opening, err
 		}
 	}
