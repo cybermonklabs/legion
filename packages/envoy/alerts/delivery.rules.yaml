@@ -49,6 +49,17 @@ rules:
         value: 120
         reason: The 2 minutes in which the probe may send nothing. The 10-minute range keeps the samples from before a failed scrape, the absent clause fires for a probe whose process ended, and a probe whose sends the listener refuses has no accepted send, so it fires too.
 
+  - name: envoy_probe_native_heartbeat_unanswered
+    summary: The delivery probe's session on the native path has had no standing heartbeat for 80 seconds.
+    expr: time() - min(last_over_time(envoy_probe_native_heartbeat_missing_since_timestamp_seconds[30s]) > ${standing}) > ${seconds}
+    for: 0s
+    params:
+      standing:
+        value: 0
+        reason: The gauge is 0 while the session's last heartbeat stands, and otherwise the send time of its first heartbeat with no answer, or the moment from which it could send none. A probe with no such session, and one whose session the broker does not offer the native path, serve no sample, so neither fires.
+      seconds:
+        value: 80
+        reason: The rule fires at most 80 s, and one 30-second evaluation, after the first heartbeat with no answer, so within 110 s and inside 2 minutes. The 10-second scrape that first carries the send time comes inside the 80 s. The read service has about 70 s to answer one of the session's next tries, which are at most 40 s apart, before the alert, since the last scrape can be 10 s old. The 30-second range outlasts a failed scrape, and ends a series that has gone without a staleness marker.
   - name: envoy_waiting_items_near_full
     summary: The waiting-items store has used more than 70 percent of its byte limit.
     expr: max(envoy_waiting_items_bytes / envoy_waiting_items_limit_bytes) > ${fraction}
