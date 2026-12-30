@@ -332,3 +332,26 @@ func TestAMachineLoginIsJudgedByWhenItRunsOut(t *testing.T) {
 		})
 	}
 }
+
+func TestEndsAnswersEachPodAndEachAccountAsItIsStored(t *testing.T) {
+	t.Parallel()
+	s := fixture(t)
+	stored, err := s.Ends(t.Context())
+	require.NoError(t, err)
+	require.Empty(t, stored)
+	want := []serviceends.End{
+		end(serviceends.KindPod, podUID, cutoff),
+		end(serviceends.KindPod, otherPod, cutoff.Add(time.Second)),
+		end(serviceends.KindAccount, account, cutoff.Add(time.Minute)),
+	}
+	want[1].Reason, want[1].By = "another reason", "another operator"
+	for _, end := range want {
+		storeEnd(t, s, end)
+	}
+	stored, err = s.Ends(t.Context())
+	require.NoError(t, err)
+	for i := range stored {
+		stored[i].At = stored[i].At.UTC()
+	}
+	require.Equal(t, want, stored)
+}
