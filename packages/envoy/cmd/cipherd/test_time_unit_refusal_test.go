@@ -14,9 +14,12 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/backends"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
+	"github.com/sjawhar/envoy/internal/cipher/wire"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -58,6 +61,17 @@ func TestBrokerWithTestTimeUnitStartsLocallyAndStillRefusesProduction(t *testing
 			},
 		})
 		requireHealthy(t, broker.Addr)
+	})
+	t.Run("gives a token request at the test's give-up its whole time", func(t *testing.T) {
+		t.Parallel()
+		broker, err := clock.ParseDeadline(strings.TrimPrefix(giveUpLine(t), giveUpSetting))
+		if err != nil {
+			t.Fatal(err)
+		}
+		end, _ := testwait.GiveUpAt(t)
+		if left, bounded := broker.Within(clocktest.New(end), wire.OAuthDeadline); bounded && left < wire.OAuthDeadline {
+			t.Errorf("a token request at the test's give-up has %s in the broker, want the %s that it has in production", left, wire.OAuthDeadline)
+		}
 	})
 	brokerRefusesOnEveryStore(t, binary, "refuses ", func(b secretstore.Backend) []brokerRefusalRow {
 		rows := []brokerRefusalRow{
