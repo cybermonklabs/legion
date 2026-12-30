@@ -73,6 +73,7 @@ internal/dispatch/api/core.(*Server).recordUnsubscribeRequest
 internal/dispatch/api/core.(*Server).respondWithExistingExternalIssue
 internal/dispatch/api/core.(*Server).storeArtifact
 internal/dispatch/api/core.(*Server).writeIssueAttempt
+internal/dispatch/app.Invitations.SignInPasskey
 internal/dispatch/architecture.(*Importer).project
 internal/dispatch/architecture.(*Importer).recordFailure
 internal/dispatch/delivery.(*Attributor).AttributePullRequests
