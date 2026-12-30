@@ -157,7 +157,7 @@ export function resendable(deleted: PostDeletion | null | undefined): boolean {
   return deleted === null || deleted === undefined;
 }
 
-export const duplicateText = `Delivered by an earlier attempt, so not delivered again ${unlessRestarted}`;
+export const duplicateText = `Already sent by an earlier attempt, so not sent again ${unlessRestarted}`;
 
 export const endedByDeleteText = "Ended by the post's delete";
 

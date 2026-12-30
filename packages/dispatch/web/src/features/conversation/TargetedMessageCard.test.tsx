@@ -14,7 +14,7 @@ import type { MessageDelivery } from "../../api/types";
 import { deliveryAttempts } from "../agents/attempts";
 import { messageDeliveryFields, momentOnPage } from "../agents/delivery-fixture";
 import type { PostDeletion } from "../refs/post-marks";
-import { answeredWithErrorGuidance, duplicateText, safeRetryGuidance } from "./delivery";
+import { answeredWithErrorGuidance, safeRetryGuidance } from "./delivery";
 import { type TargetedMessageAttempt, TargetedMessageCard } from "./TargetedMessageCard";
 
 function attempt(overrides: Partial<TargetedMessageAttempt> = {}): TargetedMessageAttempt {
@@ -147,16 +147,24 @@ for (const [capabilities, reason] of [
   });
 }
 
-test("a duplicate attempt says the listener already had the message", () => {
-  const view = render(
-    card({ attempts: [attempt({ delivery: "steer", state: "sent", duplicate: true })] })
-  );
-  try {
-    expect(screen.getByText(duplicateText)).toBeTruthy();
-  } finally {
-    view.unmount();
+test.each([
+  ["headline", []],
+  ["attempt history", [attempt({ attempt: 2, delivery: "steer", state: "sent" })]],
+] as const)(
+  "the %s of a duplicate attempt says it was already sent, never delivered",
+  (_, later) => {
+    const duplicate = attempt({ delivery: "steer", state: "sent", duplicate: true });
+    const view = render(card({ attempts: [duplicate, ...later] }));
+    try {
+      const words =
+        "Already sent by an earlier attempt, so not sent again unless the session restarted since it was sent";
+      expect(view.container.textContent).toContain(words);
+      expect(view.container.textContent).not.toMatch(/deliver/iu);
+    } finally {
+      view.unmount();
+    }
   }
-});
+);
 
 test("an ordinary sent attempt still reads as sent", () => {
   const view = render(card({ attempts: [attempt({ delivery: "steer", state: "sent" })] }));
