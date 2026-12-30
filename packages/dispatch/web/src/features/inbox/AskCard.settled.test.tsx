@@ -122,7 +122,7 @@ for (const [state, ask] of [
       const reply = await screen.findByRole("textbox", { name: "Reply" });
       const form = reply.closest("form");
       if (form === null) throw new Error("the reply box stands in no form");
-      const reaches = await within(form).findByRole("button", { name: "Recipients" });
+      const reaches = await within(form).findByRole("button", { name: "Reaches 1" });
       const line = reaches.closest<HTMLElement>("[data-ask-box-controls]");
       if (line === null) throw new Error("Reaches stands on no control line");
       expect(within(line).getByRole("button", { name: /^Reply$/ })).toBeTruthy();
@@ -141,7 +141,7 @@ test("a framed card's Change answer draws Reaches on the line of Save answer and
     const save = await screen.findByRole("button", { name: "Save answer" });
     const line = save.closest<HTMLElement>("[data-ask-box-controls]");
     if (line === null) throw new Error("Save answer stands on no control line");
-    expect(await within(line).findByRole("button", { name: "Recipients" })).toBeTruthy();
+    expect(await within(line).findByRole("button", { name: "Reaches 1" })).toBeTruthy();
     expect(within(line).getByRole("button", { name: "Cancel" })).toBeTruthy();
   } finally {
     view.unmount();

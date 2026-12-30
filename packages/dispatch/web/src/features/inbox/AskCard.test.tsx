@@ -2530,8 +2530,6 @@ test("Cancel of Request changes hands the focus back to Request changes and keep
     await waitFor(() => expect(box).toHaveFocus());
     await user.type(box, reason);
     await user.tab();
-    expect(scope.getByRole("button", { name: "Recipients" })).toHaveFocus();
-    await user.tab();
     expect(scope.getByRole("button", { name: "Cancel" })).toHaveFocus();
     await user.keyboard("{Enter}");
     await waitFor(() => expect(scope.queryByRole("button", { name: "Cancel" })).toBeNull());

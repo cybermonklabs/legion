@@ -208,10 +208,8 @@ export function AskRecipients({
   const subscribed = !useContext(ReferenceReadsHeld);
   const human = useIsHuman({ subscribed });
   const readsSubscribers = subscription !== undefined && human;
-  const [opened, setOpened] = useState(false);
-  const listed = !disclosure || opened;
   const subscribersQuery = useQuery({
-    enabled: readsSubscribers && listed,
+    enabled: readsSubscribers,
     queryKey: ["subscribers", subscription?.id],
     queryFn: () => {
       if (subscription === undefined) {
@@ -239,6 +237,8 @@ export function AskRecipients({
     (confirming.askId !== askId ||
       (confirming.kind === "subscriber" && confirming.subscription.id !== subscription?.id));
   if (asksAnother) setConfirming(undefined);
+  const [opened, setOpened] = useState(false);
+  const listed = !disclosure || opened;
   const text = useAgentText(confirming?.sessionId);
   const [unfollowUnsettled, holdUnfollowThrough] = useReadBound(["ask-thread", askId]);
   const [unsubscribeUnsettled, holdUnsubscribeThrough] = useReadBound([
@@ -264,13 +264,10 @@ export function AskRecipients({
   const unfollowing = unfollow.variables;
   const unsubscribing = unsubscribe.variables;
 
-  const deferred = readsSubscribers && !listed && subscribersQuery.data === undefined;
   if (
     followers.length === 0 &&
     issueRows.length === 0 &&
     subscribers.length === 0 &&
-    !deferred &&
-    !opened &&
     !subscribersQuery.isError &&
     ![unfollow, unsubscribe].some((press) => press.isPending || press.isError)
   ) {

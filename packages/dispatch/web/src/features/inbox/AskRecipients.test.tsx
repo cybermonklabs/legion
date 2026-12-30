@@ -1595,37 +1595,3 @@ test("reachRows reads a role route nobody holds as reaching nobody, not as unkno
   expect(reach.unknownRoute).toBe(false);
   expect(reachLabel(reach)).toBe("Reaches 0");
 });
-
-test("a closed Reaches says Recipients and reads no subscribers, and opening it reads them once and counts every recipient", async () => {
-  const page = await renderRecipients({
-    props: { disclosure: true, followers: [followers[0] as AskFollower] },
-    subscribers: [subscriber("b0b0b0b0b0b0b0b0", "Platform PO")],
-  });
-  try {
-    const reaches = screen.getByRole("button", { name: "Recipients" });
-    expect(reaches).toHaveAttribute("aria-expanded", "false");
-    expect(page.getIssueSubscribers).not.toHaveBeenCalled();
-    await page.user.click(reaches);
-    expect(await screen.findByRole("button", { name: "Reaches 2" })).toHaveAttribute(
-      "aria-expanded",
-      "true"
-    );
-    expect(page.getIssueSubscribers).toHaveBeenCalledTimes(1);
-  } finally {
-    page.unmount();
-  }
-});
-
-test("a closed Reaches of an ask no session follows stays drawn until it opens, and stays drawn when the read finds nobody", async () => {
-  const page = await renderRecipients({ props: { disclosure: true, followers: [] } });
-  try {
-    await page.user.click(screen.getByRole("button", { name: "Recipients" }));
-    expect(await screen.findByRole("button", { name: "Reaches 0" })).toHaveAttribute(
-      "aria-expanded",
-      "true"
-    );
-    expect(page.getIssueSubscribers).toHaveBeenCalledTimes(1);
-  } finally {
-    page.unmount();
-  }
-});
