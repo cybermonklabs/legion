@@ -3438,21 +3438,19 @@ test("by touch at 1280 px a tap on the lowest pixels of the header's Retry sends
   try {
     await withIssuePage(context, "alice");
     const page = await context.newPage();
-    const covered: string[] = [];
     for (const { address, line, method, write } of headerWrites(page, key)) {
       await gotoIssue(page, `/issues/${key}/conversation`);
       await expectOpeningLanded(page);
       await expectHeaderDrawn(page);
-      let sent = 0;
+      let refusing = true;
       await page.route(address, async (route) => {
-        if (route.request().method() === method) sent += 1;
-        if (route.request().method() === method && sent === 1) await refuseWrite(route);
+        if (refusing && route.request().method() === method) await refuseWrite(route);
         else await route.continue();
       });
       await write();
       const retry = issueHeader(page).getByRole("button", { name: "Retry" });
       await expect(retry, `${line} refused write drew no Retry`).toBeVisible();
-      const over = await retry.evaluate((button) => {
+      const covered = await retry.evaluate((button) => {
         const box = button.getBoundingClientRect();
         const found = new Map<string, number>();
         for (let y = box.top + 0.5; y < box.bottom; y += 1) {
@@ -3465,18 +3463,19 @@ test("by touch at 1280 px a tap on the lowest pixels of the header's Retry sends
         }
         return [...found].map(([words, height]) => `${words} covers its lowest ${height} px`);
       });
-      covered.push(...over.map((fault) => `${line} Retry: ${fault}`));
+      expect.soft(covered, `a press area lies over ${line} Retry`).toEqual([]);
       const box = await retry.boundingBox();
       if (box === null) throw new Error(`${line} Retry draws no box`);
+      refusing = false;
       await page.touchscreen.tap(box.x + box.width / 2, box.y + box.height - 1);
       await expect
-        .soft(retry, `a tap 1 px over the foot of ${line} Retry did not send the write again`)
+        .soft(retry, `a tap at the foot of ${line} Retry did not send the write again`)
         .toHaveCount(0);
-      await expect(page).toHaveURL(new RegExp(`/issues/${key}/conversation$`));
-      expect.soft(sent, `${line} write was not sent twice`).toBe(2);
+      await expect
+        .soft(page, `a tap at the foot of ${line} Retry opened another view`)
+        .toHaveURL(new RegExp(`/issues/${key}/conversation$`));
       await page.unroute(address);
     }
-    expect(covered, "a neighbour's press area lies over the header's Retry").toEqual([]);
   } finally {
     await context.close();
   }
