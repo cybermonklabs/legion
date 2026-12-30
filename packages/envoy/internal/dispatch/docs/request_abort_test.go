@@ -2,6 +2,7 @@ package docs
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -213,7 +214,13 @@ func TestAClientsCloseDuringARoomsLoadFailsNoRoom(t *testing.T) {
 			}
 			return err
 		}},
-		{"the checks of an edit loaded before its lock", true, edit},
+		{"the fork of an edit loaded before its lock", true, edit},
+		{"the checks of a table row's deletion loaded before its lock", true, func(ctx context.Context, service *Service, artifactID string) error {
+			return inWrite(ctx, service, func(joined context.Context) error {
+				_, err := service.ApplyOps(joined, artifactID, []model.EditOp{{Op: "delete_row", Block: "table", Index: json.RawMessage("1")}}, alice, &model.EditPrecondition{Document: "token"})
+				return err
+			})
+		}},
 		{"a write's fork", false, func(ctx context.Context, service *Service, artifactID string) error {
 			return inWrite(ctx, service, func(joined context.Context) error {
 				_, err := service.coldDocument(joined, &liveWrite{artifactID: artifactID, clientID: crdt.NewClientID()})
