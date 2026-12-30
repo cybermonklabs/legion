@@ -545,9 +545,7 @@ func TestTaskIssueQueueAcceptsOnlyTheCanonicalDependencySubject(t *testing.T) {
 	consumers := startTaskQueueReceiver(t, ctx, r, client, queue.offer)
 	defer consumers.Close()
 	publish := func(projectInSubject string) (int64, uint64) {
-		event := report.TaskDependencyWake{
-			ID: r.freshID(), IssueKey: issue, Project: project, Type: report.TaskDependencyChangedEvent,
-		}
+		event := report.NewTaskDependencyWake(r.freshID(), issue, project)
 		raw, err := json.Marshal(event)
 		if err != nil {
 			t.Fatal(err)
