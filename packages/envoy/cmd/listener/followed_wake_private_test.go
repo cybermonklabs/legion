@@ -293,8 +293,8 @@ func TestAStoppedAgentIsWokenByTheNoticesThatALiveOneGets(t *testing.T) {
 		putWakeFollower(t, rig.harness, id, issueWild, true)
 	}
 	wakes := startFollowedWakeRig(t, rig.harness, rig.deps.known, rig.private)
-	wakes.hand(t, subject, public, shared, tokenless, identified, named, unheard, earlier)
 	wakes.hand(t, subject, private)
+	wakes.hand(t, subject, public, shared, tokenless, identified, named, unheard, earlier)
 }
 
 func TestAListenerWithoutAPrivateListLeavesTheWakesItCannotJudgeToTheOthers(t *testing.T) {
