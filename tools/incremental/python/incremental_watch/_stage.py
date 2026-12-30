@@ -159,6 +159,8 @@ class Seen:
         self.searched: set[str] = set()
         self.missed: dict[str, None] = {}
         self.unheard: dict[str, None] = {}
+        self.in_forks: dict[str, None] = {}  # whose C code the processes loaded that it forked
+        self.forks: set[str] = set()  # those that did not say yet that they tell the library
         self.of_process: set[str] = set()  # of both, what each later stage says for itself
         self.is_deaf = False  # a program ran that nobody heard
         self.removed: set[str] = set()
@@ -367,6 +369,9 @@ class Seen:
     def line_number(self) -> None:
         self.missed[_LINE] = None
 
+    def c_code(self, owner: str) -> None:
+        _c_code.loaded(owner)
+
     def unread(self, program: str, why: str) -> None:
         self.missed[_UNREAD.format(program, why)] = None
 
@@ -386,6 +391,9 @@ class _Forked:
 
     def __init__(self, library: _library.Library) -> None:
         self._note = library.note
+
+    def is_here(self, number: str) -> None:
+        self._tell(b"k", number)
 
     def _tell(self, kind: bytes, path: str) -> None:
         with _hooks.quiet():
@@ -455,6 +463,9 @@ class _Forked:
 
     def line_number(self) -> None: ...
 
+    def c_code(self, owner: str) -> None:
+        self._tell(b"c", owner)
+
     def unread(self, program: str, why: str) -> None: ...
 
     def failed(self, error: Exception) -> None:
@@ -465,6 +476,7 @@ _held: _library.Library | None = None
 _programs: str | None = None  # the path of the library
 _keep: str | None = None
 _starting = threading.Lock()
+_forks = itertools.count()
 _places: Places
 _scratch = ""
 _files: frozenset[str] = frozenset()
@@ -487,7 +499,7 @@ def install(own: Iterable[str], keep: str | None = None, programs: str | None = 
     _held, _keep, _programs = None, keep, programs
     _hooks.install(tuple(os.path.join(path, "") for path in own))
     if not _knows_forks:
-        os.register_at_fork(after_in_child=_in_a_fork)
+        os.register_at_fork(before=_before_a_fork, after_in_child=_in_a_fork)
         _knows_forks = True
 
 
@@ -508,10 +520,30 @@ def _hear_programs(began: int) -> bool:
     return True
 
 
+class _Fork(threading.local):
+    """The one that this thread makes, and in it that process itself."""
+
+    number = ""
+
+
+_fork = _Fork()
+
+
+def _before_a_fork() -> None:
+    told = _hooks.listener
+    if isinstance(told, Seen) and _notes is not None:
+        _fork.number = str(next(_forks))
+        told.forks.add(_fork.number)
+
+
 def _in_a_fork() -> None:
     told = _hooks.listener
     if isinstance(told, Seen):
-        _hooks.listener = None if _held is None or _notes is None else _Forked(_held)
+        _hooks.listener = None
+        if _held is not None and _notes is not None:
+            forked = _Forked(_held)
+            forked.is_here(_fork.number)
+            _hooks.listener = forked
 
 
 def before_stages(root: str, scratch: str) -> None:
@@ -643,9 +675,11 @@ def _settle() -> Seen | None:
         if replaced := _hooks.replaced():
             seen.missed[_hooks.REPLACED.format(replaced)] = None
             seen.of_process.add(_hooks.REPLACED.format(replaced))
-        if (_held is None or _programs is not None) and (unheard := _c_code.unheard()):
+        if unheard := _c_code.unheard():
             seen.unheard[unheard] = None
             seen.of_process.add(unheard)
+        if unheard := _c_code.unheard_in_forks(seen.in_forks):
+            seen.unheard[unheard] = None
     _notes = None
     return seen
 
@@ -705,12 +739,18 @@ def _merge(seen: Seen, path: str) -> None:
             seen.network(())
         elif kind == "F":
             seen.failed(text)
+        elif kind == "c":
+            seen.in_forks[text] = None
+        elif kind == "k":
+            seen.forks.discard(text)
         elif kind == "n":
             folder, *entries = text.split("\0")[:-1]
             seen.had(normal(folder), {one[1:]: _KINDS[one[0]] for one in entries})
         else:
             _hear_path(seen, kind, normal(text))
     programs.end()
+    if seen.forks:
+        seen.unwatched(_hooks.FORKED, "it did not say that it can be heard")
 
 
 def _hear_path(seen: Seen, kind: str, path: str) -> None:

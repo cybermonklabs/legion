@@ -933,7 +933,11 @@ def test_what_a_change_fails_for_counts(
         record = stage(work)
     finally:
         os.close(names["at"])
-    assert (record["files"], record["links"], record["missed"]) == ([], links, [])
+    assert (record["files"], record["links"], record["missed"] + record["unheard"]) == (
+        [],
+        links,
+        [],
+    )
 
 
 def test_what_is_in_a_file_goes_on_under_its_other_name(root: pathlib.Path, stage: Finish) -> None:
@@ -1889,7 +1893,7 @@ def test_only_the_projects_own_code_can_make_a_parameter_of_a_variable(stage: Fi
 
     record = stage(work)
     assert "COLUMNS" in record["variables"]
-    assert record["of_project"] == record["missed"] == []
+    assert record["of_project"] == record["missed"] + record["unheard"] == []
     assert stage(lambda: os.getenv("PWD"))["missed"] == [
         "it asked for PWD, which is not compared: each session has its own"
     ]
@@ -2133,10 +2137,12 @@ def test_an_import_system_that_somebody_changed_is_said(root: pathlib.Path) -> N
         watch.begin(os.getcwd(), "/tmp")
         sys.path.insert(0, None)
         import colorsys
-        print(watch.finish_stage()["missed"])
+        record = watch.finish_stage()
+        print(record["missed"] + record["unheard"])
         watch.begin(os.getcwd(), "/tmp")
         system._path_stat = lambda path, real=system._path_stat: real(path)
-        print(watch.finish_stage()["missed"])
+        record = watch.finish_stage()
+        print(record["missed"] + record["unheard"])
     """
     first, second = in_a_new_process(program, root).splitlines()
     assert first == "[]" and "the import system's look at a directory" in second
@@ -2175,7 +2181,7 @@ def test_a_stage_whose_directory_is_gone_is_heard(root: pathlib.Path, stage: Fin
         record = stage(work)
     finally:
         os.chdir(root)
-    assert (record["files"], record["missed"]) == (["words.txt"], [])
+    assert (record["files"], record["missed"] + record["unheard"]) == (["words.txt"], [])
 
 
 def test_the_code_of_a_path_runs_as_often_as_without_the_watch(stage: Finish) -> None:
@@ -2838,9 +2844,17 @@ def test_the_process_that_counts_for_multiprocessing_is_no_program_of_the_stage(
         watch.begin(os.getcwd(), ".scratch")
         resource_tracker.ensure_running()
         watch.pause()
-        print(watch.finish_stage()["missed"])
+        record = watch.finish_stage()
+        print(record["missed"] + record["unheard"])
     """
     assert in_a_new_process(program, root) == "[]\n"
+
+
+def test_a_compiled_module_that_one_in_python_replaced_is_named(stage: Finish) -> None:
+    """As `cv2` does. Python announces each compiled module with its path."""
+    file = "/lib/site-packages/fast/fast.so"
+    (said,) = stage(lambda: sys.audit("import", "fast", file, None, None, None))["unheard"]
+    assert said.endswith(": fast")
 
 
 @pytest.mark.parametrize(

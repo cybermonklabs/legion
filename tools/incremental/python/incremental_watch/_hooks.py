@@ -100,6 +100,9 @@ class Listener(Protocol):
     def looks_in(self, folder: str) -> bool:
         """Whether a look for a module in this directory can count."""
 
+    def c_code(self, owner: str) -> None:
+        """The process loads C code of this package, or this shared library."""
+
     def look_for(self, folder: str, module: str, names: Collection[str] | None = None) -> None:
         """`names` are those in the directory, where somebody knows them."""
 
@@ -153,6 +156,8 @@ _import_system: Any = importlib._bootstrap_external
 _FINDS = importlib.machinery.FileFinder.find_spec.__code__
 _path_time: Callable[[str], os.stat_result] | None = None
 NOTHING, SOMETHING = 0, -1
+FORKED = "a process that it forked"
+"""The program that such a process is, in words for the user."""
 _OF_LOADERS = {"create_module", "exec_module", "load_module", "get_code", "get_source", "get_data"}
 KEEPS_COUNT = "resource_tracker import main"  # in the command of such a process
 
@@ -477,8 +482,12 @@ def _hear(event: str, given: tuple[Any, ...]) -> None:
             # The shared one: of a module in Python there is no path.
             library = given[event == "import"]
             is_name = isinstance(library, str | bytes)
-            if event == "ctypes.dlopen":
-                _c_code.opens(os.fsdecode(library) if is_name else "the C library")
+            if event == "import":
+                owner = _c_code.package(given[0], library)
+            else:
+                owner = os.path.basename(os.fsdecode(library)) if is_name else "the C library"
+            if owner:
+                told.c_code(owner)
             if is_name and os.sep in os.fsdecode(library):
                 told.read(whole(library))
         elif event == "sqlite3.connect":
@@ -491,7 +500,7 @@ def _hear(event: str, given: tuple[Any, ...]) -> None:
         elif event in _STARTS:
             if event == "subprocess.Popen":
                 given = _with_words(given)
-            program = _program(given[0]) if given else "a process that it forked"
+            program = _program(given[0]) if given else FORKED
             if event == "subprocess.Popen" and "/" not in program:
                 told.search(program)
             if event == "os.system":

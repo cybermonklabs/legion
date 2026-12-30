@@ -120,7 +120,7 @@ def compiled(where: pathlib.Path, text: str, *flags: str) -> str:
 def test_a_database_of_the_stage(stages: Stages) -> None:
     (one,) = stages("import sqlite3; sqlite3.connect('file:words.txt?mode=ro', uri=True).close()")
     assert one["files"] == ["words.txt"]
-    assert one["missed"] == []
+    assert one["missed"] + one["unheard"] == []
 
 
 def test_the_library_comes_as_a_stage_starts_its_first_program(
@@ -234,7 +234,11 @@ def test_a_look_by_an_entry_of_a_directory_is_a_read(
     (root / "notes/deep").mkdir()
     for one in stages(*[LISTS.format(place, look)] * 2):
         files = [file for file in one["files"] if file != "notes"]  # which it opens to list it
-        assert (files, one["dirs"], one["missed"]) == (["notes/one.txt"], ["notes"], [])
+        assert (files, one["dirs"], one["missed"] + one["unheard"]) == (
+            ["notes/one.txt"],
+            ["notes"],
+            [],
+        )
 
 
 def test_an_entry_of_which_nobody_asks_more_than_its_kind_is_no_read(stages: Stages) -> None:
@@ -254,7 +258,7 @@ def test_an_entry_that_is_gone_when_it_is_asked_is_a_look_that_found_nothing(
         except FileNotFoundError:
             pass
     """)
-    assert one["files"] == [] and one["missed"] == []
+    assert one["files"] == [] and one["missed"] + one["unheard"] == []
 
 
 def test_a_module_from_a_directory_that_was_listed_is_no_read(
@@ -324,7 +328,7 @@ def test_a_program(stages: Stages) -> None:
     assert one["searched"] == ["cat"]
     assert "PATH" not in one["variables"]
     assert one["links"] == []
-    assert one["missed"] == []
+    assert one["missed"] + one["unheard"] == []
 
 
 @pytest.mark.parametrize(
@@ -349,7 +353,7 @@ def test_what_a_program_and_those_that_it_starts_use(stages: Stages, starts: str
     assert "words.txt" in one["files"]
     assert "notes" in one["dirs"]
     assert "maybe.txt" in one["links"]
-    assert one["missed"] == []
+    assert one["missed"] + one["unheard"] == []
 
 
 def test_a_program_that_lists_a_directory_above_the_project(
@@ -433,7 +437,7 @@ def test_a_directory_where_a_program_puts_its_file_is_as_it_saw_it(
         assert (one["files"], one["links"]) == ([], ["notes/no"])
         assert one["left"] == [path for path in one["got"] if path == "notes/own.txt"]
         assert one["as_of"].keys() == {"notes", "notes/no"}
-        assert one["missed"] == []
+        assert one["missed"] + one["unheard"] == []
 
 
 @pytest.mark.parametrize("change", ["touch notes/other", "rm notes/one.txt"])
@@ -490,6 +494,59 @@ def test_what_a_forked_process_uses(stages: Stages, starts: str) -> None:
     assert one["files"] == ["words.txt"]
     assert one["dirs"] == ["notes"]
     assert "LEVEL" in one["variables"]
+
+
+FORKS = """
+    import ctypes, os, signal
+    child = os.fork()
+    if not child:
+        {}
+        os.kill(os.getpid(), signal.SIGKILL)
+    os.waitpid(child, 0)
+"""
+
+
+def test_what_a_forked_process_used_before_it_was_killed(stages: Stages) -> None:
+    (one,) = stages(FORKS.format("open('words.txt').read()"))
+    assert (one["files"], one["unheard"]) == (["words.txt"], [])
+
+
+def test_a_forked_process_that_says_nothing_is_named(root: pathlib.Path, library: str) -> None:
+    dies = """
+        import os, signal
+        from incremental_watch import _stage
+        _stage._Forked.is_here = lambda *_: os.kill(os.getpid(), signal.SIGKILL)
+    """
+    starts = "import subprocess; subprocess.run(['cat', 'words.txt'], check=True)"
+    ((one, after), _) = do(root, library, FORKS.format(""), starts, before=dies)
+    said = "nobody watched what a process that it forked used: it did not say that it can be heard"
+    assert (one["unheard"], after["unheard"]) == ([said], [])
+
+
+def test_c_code_that_a_forked_process_loads_is_named(root: pathlib.Path, stages: Stages) -> None:
+    """The process of the stage and its later stages do not have it."""
+    made = compiled(root.parent, OWN_CALLS, "-shared", "-fPIC")
+    one, after = stages(FORKS.format(f"ctypes.CDLL({made!r}).look(b'words.txt')"), "1")
+    assert "words.txt" not in one["files"]
+    assert one["unheard"] == [
+        "C code that was loaded in a process that it forked can have read files, "
+        "and nobody hears it: made"
+    ]
+    assert after["unheard"] == []
+
+
+def test_a_fork_that_c_code_makes_is_not_silent(stages: Stages) -> None:
+    (one,) = stages("""
+        import ctypes, os
+        child = ctypes.CDLL(None).fork()
+        if not child:
+            open('words.txt').read()
+            os._exit(0)
+        os.waitpid(child, 0)
+    """)
+    assert one["unheard"] == [
+        "C code that was loaded can have read files, and nobody hears it: the C library"
+    ]
 
 
 LOOKS_FOR = {
@@ -607,7 +664,7 @@ def test_a_program_that_was_not_found_is_not_named(stages: Stages) -> None:
             pass
         subprocess.run(['sh', 'no-such-script.sh'])
     """)
-    assert one["missed"] == []
+    assert one["missed"] + one["unheard"] == []
     assert one["files"] == ["no-such-program", "no-such-script.sh"]
 
 
