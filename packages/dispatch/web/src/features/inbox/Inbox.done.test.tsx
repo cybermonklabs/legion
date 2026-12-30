@@ -1203,6 +1203,23 @@ test("below the split width `o` on a focused answered row opens the ask's own pa
   }
 });
 
+test("below the split width Shift+O on a focused answered row opens the ask's own page in a new tab", async () => {
+  const user = userEvent.setup();
+  const opened = spyOn(window, "open").mockImplementation(() => null);
+  restores.push(opened);
+  doneReads({ answers: () => answersPage([answerEntry()]) });
+  const { unmount } = renderInbox("/?show=done");
+  try {
+    await waitFor(() => expect(rowIds()).toEqual(["ask-1"]));
+    expect(row("ask-1").querySelector("[data-inbox-owner]")).toBeNull();
+    row("ask-1").focus();
+    await user.keyboard("{Shift>}O{/Shift}");
+    expect(opened).toHaveBeenCalledWith("/issues/CORE-1/asks/ask-1", "_blank", "noopener");
+  } finally {
+    unmount();
+  }
+});
+
 function pane(): HTMLElement {
   return screen.getByTestId("inbox-pane");
 }
