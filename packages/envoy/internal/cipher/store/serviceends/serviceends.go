@@ -108,6 +108,19 @@ func (s Store) Ended(ctx context.Context, origins ...Origin) ([]bool, error) {
 	return ended(ctx, s.Pool, origins)
 }
 
+// Ends answers each pod and each account that has ended.
+func (s Store) Ends(ctx context.Context) ([]End, error) {
+	rows, err := s.Pool.Query(ctx, `select kind, record, reason, ended_by, ended_at from service_ends order by kind, record`)
+	if err != nil {
+		return nil, fmt.Errorf("serviceends: read the ended pods and accounts: %w", err)
+	}
+	stored, err := pgx.CollectRows(rows, pgx.RowToStructByPos[End])
+	if err != nil {
+		return nil, fmt.Errorf("serviceends: read the ended pods and accounts: %w", err)
+	}
+	return stored, nil
+}
+
 type querier interface {
 	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
 }

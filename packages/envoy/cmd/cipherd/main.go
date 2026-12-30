@@ -2072,8 +2072,9 @@ func checkSignInClient(ctx context.Context, signIn approval.SignIn, arm oidc.Wai
 // (issuerKeysCommand, issuer_keys.go), `profiles check` (profilesCommand, profilescheck.go),
 // `approvals count` (approvalsCommand, approvals.go), `policy-config` (policyConfigCommand,
 // policyconfig.go), `policy-head` (policyHeadCommand, policyhead.go), `policy-addresses`
-// (policyAddressesCommand, policyaddresses.go) and `end-restored-rights`
-// (endRestoredRightsCommand, end_restored_rights.go).
+// (policyAddressesCommand, policyaddresses.go), `end-restored-rights`
+// (endRestoredRightsCommand, end_restored_rights.go) and `reconcile-service-ends`
+// (reconcileServiceEndsCommand, reconcile_service_ends.go).
 const (
 	endSessionsCommand = "end-sessions"
 	versionsCommand    = "versions"
@@ -2109,6 +2110,11 @@ func runSubcommand(ctx context.Context, args []string, stdout, stderr io.Writer)
 			return 2
 		}
 		return oldSessions(ctx, stdout, stderr)
+	case reconcileServiceEndsCommand:
+		if !noArgument(args, stderr) {
+			return 2
+		}
+		return runReconcileServiceEnds(ctx, stdout, stderr)
 	case profilesCommand:
 		if len(args) < 2 || args[1] != profilesCheckCommand {
 			fmt.Fprintln(stderr, profilesCheckUsage)
@@ -2136,8 +2142,8 @@ func runSubcommand(ctx context.Context, args []string, stdout, stderr io.Writer)
 			removedAirlockCheckCommand, profilesCheckForm)
 		return 2
 	}
-	fmt.Fprintf(stderr, "broker: unknown subcommand %q; the subcommands are %s <login>, %s, %s, %s, %s add|activate <id>|list, %s, %s, %s, %s, %s, %s and %s, and broker with no argument serves\n",
-		args[0], endSessionsCommand, versionsCommand, revokeDispatchSignInsCommand, oldSessionsCommand, issuerKeysCommand, profilesCheckForm, approvalsCountForm, policyConfigForm, policyHeadForm, judgeDispatchCheckCommand, policyAddressesForm, endRestoredRightsForm)
+	fmt.Fprintf(stderr, "broker: unknown subcommand %q; the subcommands are %s <login>, %s, %s, %s, %s add|activate <id>|list, %s, %s, %s, %s, %s, %s, %s and %s, and broker with no argument serves\n",
+		args[0], endSessionsCommand, versionsCommand, revokeDispatchSignInsCommand, oldSessionsCommand, issuerKeysCommand, profilesCheckForm, approvalsCountForm, policyConfigForm, policyHeadForm, judgeDispatchCheckCommand, policyAddressesForm, endRestoredRightsForm, reconcileServiceEndsCommand)
 	return 2
 }
 
