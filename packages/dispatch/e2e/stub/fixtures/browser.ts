@@ -3,7 +3,7 @@ import type { Page } from "@playwright/test";
 import { isLiveSocketUrl } from "../../live-socket-watch";
 import { answerTo, type LiveClientFrame } from "../live-frames";
 
-export async function answerTheBuildPoll(page: Page, origin: string): Promise<void> {
+export async function answerTheBuildPoll(page: Page, origin = ""): Promise<void> {
   await page.route(`${origin}/api/v1/dashboard/builds`, async (route) => {
     if (route.request().method() !== "GET") return route.fallback();
     const entry = await page.evaluate(() => {

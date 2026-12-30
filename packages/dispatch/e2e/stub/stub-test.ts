@@ -27,6 +27,8 @@ import {
 import { recordingPath } from "./recordings";
 import { stubRecording } from "./selection";
 
+export { answerTheBuildPoll };
+
 function fulfil(route: Route, { body, headers, status }: ReplayedAnswer): Promise<void> {
   return route.fulfill({
     body,

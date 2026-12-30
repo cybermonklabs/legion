@@ -11,6 +11,9 @@ the HTTP archives that `bun run e2e:stub:record` captures under `e2e/__recording
 The projects use Chromium, WebKit and Firefox.
 Install them with `bun run e2e:install`.
 
+The recording contract check derives stored-text display-tree requirements from every active API schema.
+Recorded event payloads use the same field inventory, including fields declared only in v2.
+
 A stubbed row asserts what the browser does with a fixed answer. Four kinds of claim stay on the
 real stack: what the server decides, a read of the row's own write, a frame the server sends, and
 a clock. A stubbed row skips only inside its own body: a `describe`-level skip whose condition
