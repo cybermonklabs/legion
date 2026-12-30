@@ -11,6 +11,7 @@ go_library(
     srcs = [
         "agent_artifacts.go",
         "agent_pods.go",
+        "agent_roster.go",
         "agent_tokens.go",
         "agents.go",
         "agents_known.go",
