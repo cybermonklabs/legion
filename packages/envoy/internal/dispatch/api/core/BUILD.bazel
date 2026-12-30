@@ -334,6 +334,7 @@ go_library(
         "search_record.go",
         "search_request.go",
         "search_rerank.go",
+        "search_rerank_passage.go",
         "search_status_comment.go",
         "seen_target.go",
         "server.go",

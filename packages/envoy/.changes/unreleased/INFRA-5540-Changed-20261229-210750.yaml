@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  A search with a reranker set now gives it two parts of each result: its opening, and the passage of its text that best matches the words of the query. The result takes the better of the two scores. Before, the reranker read only the first 600 characters, so it could not see a match further down a long document.
+time: 2026-12-29T21:07:50Z
+custom:
+  Issue: INFRA-5540

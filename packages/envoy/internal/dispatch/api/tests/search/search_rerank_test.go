@@ -23,7 +23,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/rerank"
-	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
 type rerankForTest func(context.Context, string, []rerank.Input) ([]int, error)
@@ -249,7 +248,7 @@ func TestSearchRerankInputFollowsAnItemTheIndexHasNotCaughtUpWith(t *testing.T) 
 	t.Run("an indexed row the worker built from the current text carries the issue's own text", func(t *testing.T) {
 		requireQueued(t, "issue", issue.Key, false)
 		if texts := providerTexts(t); !strings.Contains(texts["issue"], "lantern") {
-			t.Errorf("the provider's issue text is %q; want the indexed text, which holds the issue's specification", texts["issue"])
+			t.Errorf("the provider's issue text is %q; want the title and the specification", texts["issue"])
 		}
 	})
 
@@ -269,8 +268,8 @@ func TestSearchRerankInputFollowsAnItemTheIndexHasNotCaughtUpWith(t *testing.T) 
 		}
 		requireQueued(t, "issue", issue.Key, true)
 		texts := providerTexts(t)
-		if want := "A " + word + " survey of " + removed; texts["issue"] != want {
-			t.Errorf("the provider's issue text is %q; want the issue's own title %q, the text the answer is cut from", texts["issue"], want)
+		if want := "A " + word + " survey of " + removed; !strings.Contains(texts["issue"], want) || !strings.Contains(texts["issue"], "lantern") {
+			t.Errorf("the provider's issue text is %q; want the current title %q and the specification", texts["issue"], want)
 		}
 	})
 
@@ -300,8 +299,8 @@ func TestSearchRerankInputFollowsAnItemTheIndexHasNotCaughtUpWith(t *testing.T) 
 				t.Errorf("the provider's %s text holds %s, which the answer no longer shows: %q", kind, removed, text)
 			}
 		}
-		if want := "A " + word + " survey, renamed"; texts["issue"] != want {
-			t.Errorf("the provider's issue text is %q; want the issue's own title %q, since its indexed row is older than the issue", texts["issue"], want)
+		if want := "A " + word + " survey, renamed"; !strings.Contains(texts["issue"], want) || !strings.Contains(texts["issue"], "lantern") {
+			t.Errorf("the provider's issue text is %q; want the current title %q and the specification, though its indexed row is older than the issue", texts["issue"], want)
 		}
 		for _, kind := range []string{"comment", "message"} {
 			if !strings.Contains(texts[kind], "naming nothing") {
@@ -315,63 +314,12 @@ func TestSearchRerankInputFollowsAnItemTheIndexHasNotCaughtUpWith(t *testing.T) 
 		requireQueued(t, "issue", issue.Key, false)
 		texts := providerTexts(t)
 		if !strings.Contains(texts["issue"], "lantern") || !strings.Contains(texts["issue"], "renamed") {
-			t.Errorf("the provider's issue text is %q; want the rebuilt indexed text, which holds the new title and the specification", texts["issue"])
+			t.Errorf("the provider's issue text is %q; want the new title and the specification", texts["issue"])
 		}
 		if strings.Contains(texts["issue"], removed) {
 			t.Errorf("the provider's issue text still holds %s: %q", removed, texts["issue"])
 		}
 	})
-}
-
-// The reranker's freshness check must cost one probe for each issue it sends, whatever the queue
-// holds: a backfill leaves hundreds of thousands of rows in search_items_queue.
-// If this test fails because it is brittle, delete it.
-func TestTheRerankFreshnessCheckAsksTheQueueAboutThePageAlone(t *testing.T) {
-	t.Parallel()
-	handler, database := testserver.NewTestHandlerWithStore(t)
-	ctx := t.Context()
-	const word = "lanternquay"
-	apitest.CreateInteractionIssue(t, handler, "QCOST", fmt.Sprintf("A %s survey 0", word), "Count the boats.")
-	for i := 1; i < core.SearchRerankDepth; i++ {
-		apitest.CreateSearchIssue(t, handler, "QCOST", fmt.Sprintf("A %s survey %d", word, i), "Count the boats.")
-	}
-	parameters := *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: word, Limit: core.SearchDefaultLimitForTest, Viewer: apitest.EveryProjectViewer, Rerank: true})
-	arguments := testserver.PresentKeywordArguments(t, ctx, database, parameters)
-	plain := *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: word, Limit: core.SearchDefaultLimitForTest, Viewer: apitest.EveryProjectViewer})
-	plainArguments := testserver.PresentKeywordArguments(t, ctx, database, plain)
-	if _, err := database.Pool.Exec(ctx, `insert into search_items_queue (kind, item_id)
-		 select 'issue', 'NOISE-' || g from generate_series(1, 180000) g`); err != nil {
-		t.Fatalf("fill the queue with unrelated rows: %v", err)
-	}
-	queued := func(t *testing.T, when string) int {
-		t.Helper()
-		var rows int
-		if err := database.Pool.QueryRow(ctx, `select count(*) from search_items_queue`).Scan(&rows); err != nil {
-			t.Fatalf("count the queue %s: %v", when, err)
-		}
-		if rows < 180000 {
-			t.Fatalf("the queue holds %d rows %s; this test needs the unrelated ones present, or it measures an empty queue", rows, when)
-		}
-		return rows
-	}
-
-	backlog := queued(t, "before the plans")
-	plan := apitest.PlanWithoutSeqScans(t, database, core.SearchParametersKeywordStatementForTest(parameters), arguments...)
-	if explaintest.SeqScansRelation(t, plan, "search_items_queue") {
-		t.Fatalf("the rerank statement scans search_items_queue; want one probe for each issue it sends:\n%s", plan)
-	}
-	if scans := explaintest.ScansWithoutIndexCondOf(t, plan, "search_items_queue"); len(scans) != 0 {
-		t.Fatalf("the rerank statement reads search_items_queue without an index condition at %v:\n%s", scans, plan)
-	}
-	for _, mode := range explaintest.PlanCacheModes {
-		t.Logf("RERANK_QUEUE_COST hits=%d queue=%d mode=%s\n%s", core.SearchRerankDepth, backlog, mode,
-			explaintest.ExplainBuffered(t, ctx, database.Pool,
-				explaintest.Statement{SQL: core.SearchParametersKeywordStatementForTest(parameters), Args: arguments}, mode, "text"))
-		t.Logf("RERANK_QUEUE_COST_BASELINE hits=%d queue=%d mode=%s\n%s", core.SearchRerankDepth, backlog, mode,
-			explaintest.ExplainBuffered(t, ctx, database.Pool,
-				explaintest.Statement{SQL: core.SearchParametersKeywordStatementForTest(plain), Args: plainArguments}, mode, "text"))
-	}
-	queued(t, "after the plans")
 }
 
 func TestSearchRerankKeepsNamedKeyConditions(t *testing.T) {

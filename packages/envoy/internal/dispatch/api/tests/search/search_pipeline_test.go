@@ -45,7 +45,10 @@ var searchPipelineChanges = map[string]func(*api.SearchPipelineInputsForTest){
 	"RerankerTimeout":    func(inputs *api.SearchPipelineInputsForTest) { inputs.RerankerTimeout = time.Second },
 	"RerankerDepth":      func(inputs *api.SearchPipelineInputsForTest) { inputs.RerankerDepth = core.SearchRerankDepth },
 	"RerankerCharacters": func(inputs *api.SearchPipelineInputsForTest) { inputs.RerankerCharacters = core.SearchRerankCharacters },
-	"RerankEverySearch":  func(inputs *api.SearchPipelineInputsForTest) { inputs.RerankEverySearch = true },
+	"RerankerPassage": func(inputs *api.SearchPipelineInputsForTest) {
+		inputs.RerankerPassage = core.SearchRerankPassageCharacters
+	},
+	"RerankEverySearch": func(inputs *api.SearchPipelineInputsForTest) { inputs.RerankEverySearch = true },
 }
 
 func TestEachPipelineInputChangesTheVersion(t *testing.T) {

@@ -753,3 +753,11 @@ func NewSearchPageForTest(f SearchPageFieldsForTest) *searchPage {
 func SearchPageInputsForTest(v *searchPage) *[]rerank.Input { return &v.inputs }
 
 var SearchRerankingFinishPageForTest = SearchReranking.finishPage
+
+var (
+	BestRerankPassageForTest             = bestRerankPassage
+	RerankOpeningForTest                 = rerankOpening
+	RerankPassagesForTest                = rerankPassages
+	RerankTermsForTest                   = rerankTerms
+	SearchPageExcerptRerankInputsForTest = (*searchPage).excerptRerankInputs
+)
