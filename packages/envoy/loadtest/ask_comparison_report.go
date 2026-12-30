@@ -131,12 +131,13 @@ type askComparisonReport struct {
 }
 
 type askComparisonReportOptions struct {
-	sides  map[string]int
-	needs  []string
-	judge  bool
-	notes  []string
-	out    string
-	blocks []askComparisonBlock
+	sides        map[string]int
+	needs        []string
+	judge        bool
+	judgeOverlap bool
+	notes        []string
+	out          string
+	blocks       []askComparisonBlock
 }
 
 func runAskComparisonReport(args []string, stdout, stderr io.Writer) int {
@@ -174,7 +175,7 @@ func runAskComparisonReport(args []string, stdout, stderr io.Writer) int {
 	case len(report.Outside) > 0:
 		_, _ = fmt.Fprintln(stdout, "\n\nResult: outside its bounds")
 		return 3
-	case opts.judge:
+	case opts.judge || opts.judgeOverlap:
 		_, _ = fmt.Fprintln(stdout, "\nResult: pass, inside every bound")
 	default:
 		_, _ = fmt.Fprintln(stdout, "\nResult: pass; no bound was judged")
@@ -206,6 +207,8 @@ func askComparisonReportArgs(args []string, stdout, stderr io.Writer) (opts askC
 	})
 	fs.BoolVar(&opts.judge, "judge", false, fmt.Sprintf("hold the head to its bounds: the start and the create without its search to %d ms at p95 and %d ms at p99, the read to %d and %d, the create to %d ms beyond the merge base at p95; and at %d a minute, in place of the merge base, at most 1 in 20 comparisons not made and at least 9 in 10 refusals in time",
 		askComparisonStartP95Ms, askComparisonStartP99Ms, askComparisonReadP95Ms, askComparisonReadP99Ms, askComparisonBeyondBase, askComparisonShareRate))
+	fs.BoolVar(&opts.judgeOverlap, "judge-overlap", false, fmt.Sprintf("hold the head to what its comparisons may cost the creates beside them: fewer than %d more creates than at the merge base that waited for a connection, and the create without its search at most %d ms slower at the median",
+		askComparisonMoreWaits, askComparisonBeyondBase))
 	fs.Func("note", "a line that the report begins with; repeatable", func(value string) error {
 		opts.notes = append(opts.notes, value)
 		return nil
@@ -286,6 +289,13 @@ func reportAskComparison(opts askComparisonReportOptions) (askComparisonReport, 
 			report.Failed = append(report.Failed, err.Error())
 		}
 		report.Outside = outside
+	}
+	if opts.judgeOverlap {
+		outside, err := judgeAskComparisonOverlap(sides)
+		if err != nil {
+			report.Failed = append(report.Failed, err.Error())
+		}
+		report.Outside = append(report.Outside, outside...)
 	}
 	return report, nil
 }
@@ -372,17 +382,34 @@ func judgeAskComparison(sides map[string]askComparisonSide, rate float64) (outsi
 
 const askComparisonMoreWaits = 3
 
+func overlapOfAskComparison(head, base askComparisonSide) (waits int, median int64, measured bool) {
+	if len(head.CreateAloneMs) == 0 || len(base.CreateAloneMs) == 0 {
+		return 0, 0, false
+	}
+	return head.PoolWaits - base.PoolWaits, nearestRank(head.CreateAloneMs, 50) - nearestRank(base.CreateAloneMs, 50), true
+}
+
+func judgeAskComparisonOverlap(sides map[string]askComparisonSide) (outside []string, err error) {
+	waits, median, measured := overlapOfAskComparison(sides[askComparisonHead], sides[askComparisonBase])
+	if !measured {
+		return nil, errors.New("the head or the merge base has no create, so what the comparisons cost the creates is not known")
+	}
+	const remedy = "bound how many reads of the nearest questions run at one time, and measure again"
+	if waits >= askComparisonMoreWaits {
+		outside = append(outside, fmt.Sprintf("%d more creates waited for a connection at the head than at the merge base, not fewer than %d: %s", waits, askComparisonMoreWaits, remedy))
+	}
+	if median > askComparisonBeyondBase {
+		outside = append(outside, fmt.Sprintf("the create without its search took %d ms more at the head than at the merge base at the median, over %d: %s", median, askComparisonBeyondBase, remedy))
+	}
+	return outside, nil
+}
+
 func printAskComparisonOverlap(out io.Writer, sides []askComparisonSide) {
-	head := slices.IndexFunc(sides, func(s askComparisonSide) bool { return s.Side == askComparisonHead })
-	base := slices.IndexFunc(sides, func(s askComparisonSide) bool { return s.Side == askComparisonBase })
-	if head < 0 || base < 0 || len(sides[head].CreateAloneMs) == 0 || len(sides[base].CreateAloneMs) == 0 {
-		return
+	bySide := map[string]askComparisonSide{}
+	for _, side := range sides {
+		bySide[side.Side] = side
 	}
-	waits := sides[head].PoolWaits - sides[base].PoolWaits
-	median := nearestRank(sides[head].CreateAloneMs, 50) - nearestRank(sides[base].CreateAloneMs, 50)
-	verdict := "the comparisons did not slow the creates"
-	if waits >= askComparisonMoreWaits || median > askComparisonBeyondBase {
-		verdict = "THE COMPARISONS SLOWED THE CREATES: bound how many reads of the nearest questions run at one time, and measure again"
+	if waits, median, measured := overlapOfAskComparison(bySide[askComparisonHead], bySide[askComparisonBase]); measured {
+		_, _ = fmt.Fprintf(out, "Head less merge base: %+d creates that waited for a connection, %+d ms at the median of the create without its search.\n", waits, median)
 	}
-	_, _ = fmt.Fprintf(out, "Head less merge base: %+d creates that waited for a connection, %+d ms at the median of the create without its search; %s.\n", waits, median, verdict)
 }

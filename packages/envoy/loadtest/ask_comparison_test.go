@@ -592,7 +592,17 @@ func TestAskComparisonReportJudgesTheSides(t *testing.T) {
 		{"a control that is quick at p95", allNeeds, func(b []askComparisonBlock) { setLast(b[control].CreateAloneMs, 100, 500) }, 1, "took 500 ms at p95, not over 500"},
 		{"blocks at two rates", nil, func(b []askComparisonBlock) { b[base].RatePerMinute = 18 }, 1, "does not compare with the first"},
 		{"a block given twice", nil, func(b []askComparisonBlock) { b[head+1].Pair = 1 }, 1, "block 1 of head is given twice"},
-		{"creates that waited for a connection", nil, func(b []askComparisonBlock) { b[head].PoolWaits, b[base].PoolWaits = 4, 1 }, 0, "+3 creates that waited for a connection, +0 ms at the median of the create without its search; THE COMPARISONS SLOWED THE CREATES"},
+		{"an overlap that nobody judges", nil, func(b []askComparisonBlock) { b[head].PoolWaits, b[base].PoolWaits = 4, 1 }, 0, "+3 creates that waited for a connection, +0 ms at the median of the create without its search."},
+		{"an overlap at its bounds", []string{"-judge-overlap"}, func(b []askComparisonBlock) {
+			b[head].PoolWaits, b[base].PoolWaits = 3, 1
+			setLast(b[head].CreateAloneMs, 60, 120)
+			setLast(b[head+1].CreateAloneMs, 60, 120)
+		}, 0, "Result: pass, inside every bound"},
+		{"creates that waited for a connection", []string{"-judge-overlap"}, func(b []askComparisonBlock) { b[head].PoolWaits, b[base].PoolWaits = 4, 1 }, 3, "3 more creates waited for a connection at the head than at the merge base, not fewer than 3"},
+		{"creates slower at the median", []string{"-judge-overlap"}, func(b []askComparisonBlock) {
+			setLast(b[head].CreateAloneMs, 60, 121)
+			setLast(b[head+1].CreateAloneMs, 60, 121)
+		}, 3, "took 21 ms more at the head than at the merge base at the median, over 20"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			blocks := []askComparisonBlock{askComparisonReportBlock(askComparisonHead, 1), askComparisonReportBlock(askComparisonHead, 2),

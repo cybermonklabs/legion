@@ -286,8 +286,11 @@ case_second() {
   called '^block head-1 creates 200 of 200 rate 180 on 1 after base$'
   grep -qx 'DISPATCH_ASK_COMPARE_MODEL_TOKENS_PER_MINUTE=3250000' "$ASK_WORK"/env-head-* || fail 'the head has not ten times the token limit'
   cmp -s "$ASK_WORK/verdicts-given" "$TEST_BUCKET/example-build/inputs/verdicts" || fail 'run 2 changed the verdicts'
-  called '^report .*-need made-but-for-time'
-  not_called '^report .*-judge'
+  called '^report .*-judge-overlap -need made-but-for-time'
+  not_called '^report .*-judge '
+  TEST_VERDICT=3 run_script 3 2
+  blocks_are ''
+  said 'outside its bounds'
 }
 
 case_third() {

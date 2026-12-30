@@ -14,7 +14,8 @@ with loadgen ask-comparison. ask-comparison-job.yaml runs it in a Kubernetes Job
       not kept yet
   1   20 questions each at the head, the merge base and the negative control, on today's number of
       answered questions
-  2   200 questions each at the head and the merge base, at 180 a minute, on ten times that number
+  2   200 questions each at the head and the merge base, at 180 a minute, on ten times that number,
+      judged by what the comparisons cost the creates beside them
   3   5,000 questions a side at 180 a minute on each database, then 1,000 at the head at 18 a minute
       on today's, each judged; it begins with 200 at the negative control, and stops if those are
       not slow
@@ -456,7 +457,7 @@ fetch_block() {
 build "$ASK_BASE_COMMIT"
 case $step in
   1) measure_part first today 18 20 1 20 false -need comparisons-made,refusal,slow-control-median ;;
-  2) measure_part overlap tenfold 180 200 1 0 false -need made-but-for-time ;;
+  2) measure_part overlap tenfold 180 200 1 0 false -judge-overlap -need made-but-for-time ;;
   3)
     measure_part tenfold tenfold 180 5000 1 200 true -judge -need slow-control-p95
     measure_part today today 180 5000 1 0 false -judge
