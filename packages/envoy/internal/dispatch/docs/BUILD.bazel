@@ -283,6 +283,7 @@ go_test(
         "block_index_fence_test.go",
         "block_index_older_read_test.go",
         "block_index_pace_test.go",
+        "block_index_replaced_read_test.go",
         "block_index_roll_owner_lock_test.go",
         "block_index_test.go",
         "block_index_writers_test.go",
@@ -697,6 +698,7 @@ go_test(
         "//packages/envoy/internal/dispatch/docs/docstest",
         "//packages/envoy/internal/dispatch/docs/docstest/schemapage",
         "//packages/envoy/internal/dispatch/duty",
+        "//packages/envoy/internal/dispatch/duty/dutytest",
         "//packages/envoy/internal/dispatch/events",
         "//packages/envoy/internal/dispatch/graphcensus",
         "//packages/envoy/internal/dispatch/graphstore",
@@ -781,7 +783,6 @@ go_test_part(
         anchored(["TestAnUploadPastTheDecodeCapRebuildsTheDocument"]),
         "-test.v",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_norace_rebuild_test.tsv",
     shared = True,
 )
 
@@ -806,7 +807,6 @@ go_test_part(
         anchored(_PLACEMENT_REBUILD),
         "-test.v",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_norace_placement_test.tsv",
     shared = True,
 )
 
@@ -844,7 +844,6 @@ go_test_part(
         anchored(_EDIT_REBUILD),
         "-test.v",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_edit_rebuild_test.tsv",
     deadline = 120,
     tags = [
         "cpu:3",

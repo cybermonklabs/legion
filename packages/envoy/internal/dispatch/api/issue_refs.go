@@ -56,6 +56,15 @@ func (s *server) issueRefKeys(ctx context.Context, ref string) ([]string, error)
 	return issueRefKeysOn(ctx, s.deps.Store.Pool, ref)
 }
 
+func validateIssueRef(ref string) error {
+	ref = strings.TrimSpace(ref)
+	if text.IsIssueKey(ref) {
+		return nil
+	}
+	_, _, err := externalRef(ref)
+	return err
+}
+
 func issueRefKeysOn(ctx context.Context, q queryer, ref string) ([]string, error) {
 	ref = strings.TrimSpace(ref)
 	if text.IsIssueKey(ref) {
