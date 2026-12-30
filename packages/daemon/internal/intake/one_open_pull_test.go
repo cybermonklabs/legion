@@ -317,6 +317,7 @@ func TestAMessageThatArrivedBeforeTheBreakIsHandledOnceAtItsFirstDelivery(t *tes
 	deliveries := make(chan string, 4)
 	twoAtOnce := readsWith{r.consumer(t, time.Minute), []jetstream.PullConsumeOpt{jetstream.PullMaxMessages(2)}}
 	r.publish(t, 2)
+	atFirst := r.conn.Stats().InMsgs
 	r.read(t, twoAtOnce, func(message jetstream.Msg) {
 		metadata, err := message.Metadata()
 		if err != nil {
@@ -337,12 +338,16 @@ func TestAMessageThatArrivedBeforeTheBreakIsHandledOnceAtItsFirstDelivery(t *tes
 	if err := r.conn.Flush(); err != nil {
 		t.Fatal(err)
 	}
+	arrived := r.conn.Stats().InMsgs - atFirst
 	r.breaks(t, 1, r.conn)
 	close(release)
 	for i := range 2 {
 		if got, want := testwait.Receive(t, "a handled message", deliveries), fmt.Sprintf("notifications.pull.%d, delivery 1", i); got != want {
-			t.Errorf("handled %q, want %q", got, want)
+			t.Errorf("handled %q, want %q; %d of 2 messages were in the client when the connection broke", got, want, arrived)
 		}
+	}
+	if arrived != 2 {
+		t.Logf("COUNT %d of 2 messages were in the client when the connection broke", arrived)
 	}
 	if info := r.info(t); info.NumAckPending != 0 || info.NumRedelivered != 0 || len(deliveries) != 0 {
 		t.Errorf("%d messages are unacknowledged, %d redelivered and %d handled again, want none", info.NumAckPending, info.NumRedelivered, len(deliveries))
