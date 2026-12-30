@@ -28,6 +28,7 @@ import type {
 import { afterComponents } from "../../components/after-components";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { Timestamp } from "../../components/list/age";
+import { QueryError } from "../../components/QueryError";
 import { useSending } from "../../hooks/useSending";
 import { useNearCards } from "../../lib/near-cards";
 import {
@@ -703,7 +704,15 @@ function AskThreadBody({
   );
   if (read.isPending) return <LoadingSkeleton label="Opening the thread" />;
   if (read.isLoadingError) {
-    return <p className={`mt-2 text-sm ${dangerText}`}>Could not load this thread.</p>;
+    return (
+      <div className="mt-2">
+        <QueryError
+          message="Could not load this thread."
+          onRetry={() => void read.refetch()}
+          retrying={read.isFetching}
+        />
+      </div>
+    );
   }
   return (
     <div

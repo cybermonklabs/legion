@@ -954,6 +954,73 @@ test.each(DONE_SURFACES)(
   }
 );
 
+function before(first: Element, second: Element): boolean {
+  return (first.compareDocumentPosition(second) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0;
+}
+
+for (const [surface, pane] of DONE_SURFACES) {
+  for (const dismissed of [false, true]) {
+    test(`an answered item in Done whose ask read fails keeps its head, with More's Open page and Copy reference${dismissed ? " and Move to Inbox" : ""}, and its record, with the failure and Retry between them, in ${surface}${dismissed ? ", its thread dismissed" : ""}`, async () => {
+      const user = userEvent.setup();
+      const widthWas = widenToReadingPane();
+      doneReads({
+        answers: () => answersPage([answerEntry({ event_id: 101 })]),
+        dismissed: dismissed ? [dismissedAskThread("ask-1", "2026-10-08T04:00:00Z")] : [],
+        issue: async () => CORE_1_READ,
+      });
+      const getAsk = spyOn(api, "getAsk").mockRejectedValue(
+        new ApiError(503, { error: "Dispatch could not read this ask just now." })
+      );
+      restores.push(getAsk);
+      const { unmount } = renderInbox("/?show=done", { pane });
+      try {
+        const alert = await screen.findByRole("alert");
+        expect(alert).toHaveTextContent(
+          dismissed
+            ? "Could not load this thread."
+            : "Could not load the ask: Dispatch could not read this ask just now."
+        );
+        const record = await waitFor(() => {
+          const found = document.querySelector('[data-done-record="ask-1"]');
+          if (found === null) throw new Error("no record of the answers");
+          return found;
+        });
+        const heads = document.querySelectorAll<HTMLElement>("[data-ask-card-head]");
+        expect(heads).toHaveLength(1);
+        const head = heads[0] as HTMLElement;
+        expect(within(head).getByRole("link", { name: /CORE-1/ })).toHaveAttribute(
+          "href",
+          "/issues/CORE-1"
+        );
+        expect(before(head, alert)).toBe(true);
+        expect(before(alert, record)).toBe(true);
+        const dismiss = head.querySelector('[data-inbox-dismiss="reply:ask-1"]');
+        if (dismissed) expect(dismiss?.getAttribute("aria-label")).toMatch(/^Move to Inbox/);
+        else expect(dismiss).toBeNull();
+        await user.click(within(head).getByRole("button", { name: /^More/ }));
+        const menu = within(head).getByRole("menu");
+        expect(within(menu).getByRole("menuitem", { name: "Open page" })).toHaveAttribute(
+          "href",
+          "/issues/CORE-1/asks/ask-1"
+        );
+        expect(menu).toHaveTextContent("Copy reference");
+
+        const reads = getAsk.mock.calls.length;
+        getAsk.mockResolvedValue(askRead(answeredQuestion(SHIP_ANSWER), [SHIP_ANSWER]));
+        await user.click(within(alert).getByRole("button", { name: "Retry" }));
+        await waitFor(() => expect(getAsk.mock.calls.length).toBeGreaterThan(reads));
+        await waitFor(() =>
+          expect(document.querySelector('[data-ask-card="ask-1"] [data-ask-record]')).not.toBeNull()
+        );
+        expect(screen.queryByRole("alert")).toBeNull();
+      } finally {
+        unmount();
+        widthWas();
+      }
+    });
+  }
+}
+
 test("a mark made through a personal token draws no Agreed and leaves Agree unpressed", async () => {
   const widthWas = widenToReadingPane();
   const earlier = "2026-10-08T02:00:00Z";

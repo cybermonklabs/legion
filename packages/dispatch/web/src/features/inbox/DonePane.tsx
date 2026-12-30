@@ -8,21 +8,18 @@ import { CappedGroup } from "../../components/CappedGroup";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { Timestamp } from "../../components/list/age";
 import { LabelPill, Pill } from "../../components/Pill";
+import { QueryError } from "../../components/QueryError";
 import { textMutedOnCanvas } from "../../theme/classes";
-import {
-  borderDefault,
-  dangerText,
-  linkText,
-  textPrimaryOnCanvas,
-} from "../../theme/shell-classes";
+import { borderDefault, linkText, textPrimaryOnCanvas } from "../../theme/shell-classes";
 import { ASK_CHANGE_ANSWER_SELECTOR } from "../ask-body/AskCompletionCard";
+import { issuePriority } from "../issue/issue-priority";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { PostPreview } from "../refs/PostBody";
 import { EditedMark } from "../refs/PostMarks";
 import { postDeletion } from "../refs/post-marks";
 import { WHOLE_TEXT } from "../refs/task-comments";
 import { textSourceOf } from "../refs/text-references";
-import type { ThreadHeadProps } from "../threads/ThreadHead";
+import { ThreadHead, type ThreadHeadProps } from "../threads/ThreadHead";
 import { AskCard, type AskCardHead } from "./AskCard";
 import {
   DoneActLine,
@@ -33,10 +30,10 @@ import {
 } from "./DoneControls";
 import { answeredThroughApproveToken, REQUEST_CHANGES } from "./done";
 import { DONE_WORDS } from "./done-words";
-import type { AnsweredAsk } from "./list-row";
+import { type AnsweredAsk, answeredReferenceRoute, rowType } from "./list-row";
 import { PaneFrame } from "./PaneDocument";
 import { PANE_FILL, usePaneScroll } from "./pane-scroll";
-import { AskThreadPane } from "./ThreadPane";
+import { AskThreadPane, PaneCard } from "./ThreadPane";
 import { ThreadRowCard } from "./ThreadRowCard";
 
 const WORDS = DONE_WORDS.record;
@@ -77,10 +74,30 @@ function DoneAskCard({
     return <LoadingSkeleton label={WORDS.loadingAsk} />;
   }
   if (thread.isLoadingError) {
+    const [newest] = answered.entries;
     return (
-      <p className={`text-sm ${dangerText}`}>
-        {WORDS.askFailed} {thread.error.message}
-      </p>
+      <div className={pane === null ? undefined : PANE_FILL} data-answer-card={answered.id}>
+        <PaneCard>
+          <ThreadHead
+            dismissThread={answered.thread}
+            issueStatus={issue.data?.status}
+            kind={rowType({ answered, kind: "answered" })}
+            mark={mark}
+            openPage={newest.ref}
+            owner={newest.owner}
+            priority={issue.data === undefined ? undefined : issuePriority(issue.data)}
+            reference={answeredReferenceRoute(answered)}
+          />
+          <div className="px-4 pt-3 pb-4 max-md:px-3">
+            <QueryError
+              message={`${WORDS.askFailed} ${thread.error.message}`}
+              onRetry={() => void thread.refetch()}
+              retrying={thread.isFetching}
+            />
+            {children}
+          </div>
+        </PaneCard>
+      </div>
     );
   }
   const owner = answered.entries[0].owner.document;
