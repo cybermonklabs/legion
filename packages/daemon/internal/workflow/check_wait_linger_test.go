@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"reflect"
+	"slices"
 	"testing"
 	"time"
 
@@ -16,9 +17,9 @@ func TestALingerKeepsOnlyTheOpenChecksWaitingWorkerReachable(t *testing.T) {
 	rig.apply("pending", intake.CheckReport{Issue: "LEGION-209", Look: 1, Verdict: "pending", Summary: "the deploy is still missing", WakeAt: &wake})
 	before := productionCheck(t, rig.pool, "LEGION-209")
 	rig.apply("root-close", intake.DispatchIssue{Key: "LEGION-208", Seq: 2, Type: "issue.closed", Status: "done", Title: "root", Rank: "U"})
-	stops := superviseRowsOf(t, rig.pool, "LEGION-209", "end_session")
+	stops := slices.Concat(superviseRowsOf(t, rig.pool, "LEGION-209", "issue_close"), superviseRowsOf(t, rig.pool, "LEGION-209", "end_session"))
 	if len(stops) == 0 {
-		t.Fatal("the linger spared every role, want only the checking worker spared")
+		t.Fatal("neither the child's close nor its root's ended a role, want only the checking worker spared")
 	}
 	for _, stop := range stops {
 		if stop.Role == claim.RoleTester {
