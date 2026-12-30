@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 type callerValueCheck struct {
@@ -253,7 +254,7 @@ var callerValueChecks = []callerValueCheck{
 	callerAuthority("PATCH /api/v2/asks/{id}", "the body's asked_of, which hands the ask to a person (askAskedOfAuthority)",
 		func(t *testing.T, v callerVary) callerReply {
 			built := v.fresh(t)
-			v.Exec(t, `update asks set author = $2::jsonb where id = $1::uuid`, v.mount.pathValue(built.send.target, "{id}"), v.Recorded(t, built))
+			facts.SetAuthor(t, v.w.database.Pool, "ask", v.mount.pathValue(built.send.target, "{id}"), v.Recorded(t, built))
 			return v.Send(t, callerBodyEdited(t, built.send, func(body map[string]any) {
 				delete(body, "asked_of")
 				body["question"] = "Which way does the tour go now?"
