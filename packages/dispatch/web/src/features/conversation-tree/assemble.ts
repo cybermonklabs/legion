@@ -22,7 +22,7 @@ export interface TreeRow {
 }
 
 export function isRemoved(state: NodeState): boolean {
-  return state === "gone";
+  return state === "gone" || state === "rejected" || state === "withdrawn" || state === "deleted";
 }
 
 export interface MapEntry {
@@ -164,7 +164,9 @@ export function assembleTree(nodes: readonly ConversationNode[]): AssembledTree 
         ? null
         : rowIdOf(node.parent.kind, node.parent.id);
     let parent = above !== null && drafts.has(above) && above !== draft.id ? above : null;
-    const answeredAt = parent === null ? undefined : drafts.get(parent)?.node.answer?.at;
+    const answer = parent === null ? undefined : drafts.get(parent)?.node.answer;
+    const first = answer?.first_at;
+    const answeredAt = first !== undefined && isTimestamp(first) ? first : answer?.at;
     if (parent !== null && answeredAt !== undefined && madeAfterAnswer(draft, answeredAt)) {
       parent = answerRowId(parent);
     }
@@ -331,8 +333,17 @@ export function rootOf(tree: AssembledTree, id: string): string | undefined {
   return row?.id;
 }
 
+export function closedOf(row: TreeRow): ConversationNode["resolution"] {
+  return row.kind === "question" && row.node.answer === undefined ? row.node.resolution : undefined;
+}
+
 export function isOpenQuestion(row: TreeRow): boolean {
-  return row.kind === "question" && row.node.answer === undefined && !isRemoved(row.state);
+  return (
+    row.kind === "question" &&
+    row.node.answer === undefined &&
+    closedOf(row) === undefined &&
+    !isRemoved(row.state)
+  );
 }
 
 export function askedBy(row: TreeRow, reader: string | undefined): boolean {
