@@ -47,12 +47,11 @@ import {
   turnPlace,
 } from "./history-model";
 import { comparePlaces, type HistoryPlace } from "./history-place";
-import { HistoryTasks } from "./history-tasks";
+import { HistoryReadLine, HistoryTasks } from "./history-tasks";
 import { useOutlineWriter } from "./outline-writer";
 import { authorText, pageChrome } from "./page-structure";
-import { ANSWER_LINES, CONTROL_LABELS } from "./page-words";
+import { ANSWER_LINES, CONTROL_LABELS, STATE_LINES } from "./page-words";
 import { scrollingAncestor } from "./scroll-box";
-import { failedLines, SOURCE_LINES } from "./tree-read-state";
 
 const PAGE = 200;
 
@@ -439,18 +438,26 @@ export function IssueHistory({
     readsOnForThread: landingUnread && log.hasNextPage && !readFailed,
   });
   const logFailed = standsFailed(log);
-  const partsFailed = failedLines([
-    [comments, SOURCE_LINES.comments],
-    [messages, SOURCE_LINES.messages],
-    [asks, SOURCE_LINES.asks],
-  ]);
-  const partsNotRefreshed = (
-    [
-      ["comments", comments],
-      ["messages", messages],
-      ["questions", asks],
-    ] as const
-  ).filter(([, read]) => read.isError && read.data !== undefined);
+  const parts = [
+    {
+      queryKey: ["comments", issueKey],
+      read: comments,
+      unread: STATE_LINES.comments_unreadable,
+      what: "comments",
+    },
+    {
+      queryKey: ["issue-messages", issueKey],
+      read: messages,
+      unread: STATE_LINES.messages_unreadable,
+      what: "messages",
+    },
+    {
+      queryKey: ["asks", issueKey],
+      read: asks,
+      unread: STATE_LINES.asks_unreadable,
+      what: "questions",
+    },
+  ];
   const saysFailure = logFailed || nextPageFailed;
   const failed = saysFailure ? (
     <div ref={failure}>
@@ -501,23 +508,8 @@ export function IssueHistory({
         {CONTROL_LABELS.history}
       </h2>
       {nextPageFailed ? null : failed}
-      {partsFailed.map((part) => (
-        <DetailsErrorLine
-          failure={part.failure}
-          key={part.key}
-          message={part.message}
-          onRetry={part.retry}
-          retrying={part.retrying}
-        />
-      ))}
-      {partsNotRefreshed.map(([what, read]) => (
-        <DetailsErrorLine
-          failure={read.errorUpdateCount}
-          key={what}
-          message={`Could not refresh the ${what}. Showing what was last loaded.`}
-          onRetry={() => void read.refetch({ cancelRefetch: false })}
-          retrying={read.isFetching}
-        />
+      {parts.map((part) => (
+        <HistoryReadLine {...part} heading={heading} key={part.what} />
       ))}
       <HistoryTasks
         handoffId={addressedHandoff?.id}
