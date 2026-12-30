@@ -1192,7 +1192,7 @@ func deferPastWindow(events []*batchEvent) []outcome {
 // delivery that a fast batch's answer covered (graphWrite.batched) is written only while that take
 // holds the hold, as its destination is. They
 // take no owner row - this statement runs on a pooled connection with no transaction of its own
-// - and each is repeat-safe under the store's two partial repeat keys, which is what a record
+// - and each is repeat-safe under the store's repeat keys, which is what a record
 // that is retried needs.
 //
 // A write that fails leaves the events it covered (one owner's, or the batch end's remainder) as
@@ -2566,11 +2566,11 @@ const deliveryRankCutoverSummary = "delivery rank: one board order across projec
 
 func payloadSummary(event model.Event, slug string) string {
 	if event.Type == model.ControllerFeedEventType {
-		body := payloadString(event.Payload, "text")
-		if payload, ok := event.Payload.(model.ControllerFeedEventPayload); ok {
-			body = payload.Text
+		feed, err := model.ControllerFeed.Payload(event)
+		if err != nil {
+			return contracts.DispatchPayloadSummary(event.Project, event.Type, "")
 		}
-		first, _, _ := strings.Cut(body, "\n")
+		first, _, _ := strings.Cut(feed.Text, "\n")
 		if first == "" {
 			return contracts.DispatchPayloadSummary(event.Project, event.Type+":", "")
 		}
@@ -2590,19 +2590,21 @@ func payloadSummary(event model.Event, slug string) string {
 		// "claimed", "takeover", "forced", "released", or "closed": why the holder changed.
 		detail = payloadString(event.Payload, "reason")
 	case event.Type == "handoff.recorded":
-		// The phase and version (a JSON number decodes to float64, which %v prints as 2), never a
-		// body: the event carries none.
-		values, _ := event.Payload.(map[string]any)
-		detail = fmt.Sprintf("%v version %v", values["phase"], values["version"])
+		// The phase and version, never a body: the event carries none.
+		if handoff, err := model.HandoffRecorded.Payload(event); err == nil {
+			detail = fmt.Sprintf("%s version %d", handoff.Phase, handoff.Version)
+		}
 	case event.Type == "step.recorded":
-		detail = stepSummary(event.Payload)
+		if step, err := model.StepRecorded.Payload(event); err == nil {
+			detail = stepSummary(step)
+		}
 	case event.Type == "plan.recorded":
-		// The run the plan is of and its source, with the owner's version where it has one. A
-		// JSON number decodes to float64, which %v prints as 2.
-		values, _ := event.Payload.(map[string]any)
-		detail = fmt.Sprintf("generation %v %v", values["generation"], values["source"])
-		if version, holds := values["version"]; holds && version != nil {
-			detail += fmt.Sprintf(" version %v", version)
+		// The run the plan is of and its source, with the owner's version where it has one.
+		if plan, err := model.PlanRecorded.Payload(event); err == nil {
+			detail = fmt.Sprintf("generation %d %s", plan.Generation, plan.Source)
+			if plan.Version != nil {
+				detail += fmt.Sprintf(" version %d", *plan.Version)
+			}
 		}
 	case strings.HasPrefix(event.Type, "ask."):
 		detail = text.HeadRunes(payloadString(event.Payload, "question"), 120)
@@ -2627,23 +2629,21 @@ func payloadSummary(event model.Event, slug string) string {
 
 // stepSummary is what a step.recorded's summary says of the run: its role and place, or its kind
 // for a retro or a merge, which no plan places, and what this write moved of it: its start, or its
-// result with the step a failed or stopped run returned its task to. A JSON number decodes to
-// float64, which %v prints as 2. The names changed carries are workflowstore's attributes, which
-// this package may not import; TestAStepSummaryReadsChangedAsTheStoreNamesIt holds them to it.
-func stepSummary(payload any) string {
-	values, _ := payload.(map[string]any)
-	run := fmt.Sprintf("%v step %v", values["role"], values["step"])
-	if kind, _ := values["kind"].(string); kind != "step" {
-		run = kind
+// result with the step a failed or stopped run returned its task to. The names changed carries are
+// workflowstore's attributes, which this package may not import;
+// TestAStepSummaryReadsChangedAsTheStoreNamesIt holds them to it.
+func stepSummary(step model.StepRecordedEventPayload) string {
+	run := fmt.Sprintf("%s step %d", step.Role, step.Step)
+	if step.Kind != "step" {
+		run = step.Kind
 	}
-	changed, _ := values["changed"].([]any)
 	switch {
-	case slices.Contains(changed, any("result")):
-		run += fmt.Sprintf(" %v", values["result"])
-		if back, holds := values["returned_to"]; holds && back != nil {
-			run += fmt.Sprintf(", back to step %v", back)
+	case slices.Contains(step.Changed, "result"):
+		run += " " + step.Result
+		if step.ReturnedTo != nil {
+			run += fmt.Sprintf(", back to step %d", *step.ReturnedTo)
 		}
-	case slices.Contains(changed, any("started_at")):
+	case slices.Contains(step.Changed, "started_at"):
 		run += " started"
 	}
 	return run
