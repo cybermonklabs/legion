@@ -105,15 +105,36 @@ var (
 
 var turnTestCode = regexp.MustCompile(`_test\.go$|test/[^/]+\.go$|/(storetest|apitest)/`)
 
+type turnFrame struct {
+	function, file string
+}
+
+type judgedTurnFrame struct {
+	name        string
+	opens, test bool
+}
+
+var judgedTurnFrames sync.Map
+
+func judgeTurnFrame(frame turnFrame) judgedTurnFrame {
+	if known, ok := judgedTurnFrames.Load(frame); ok {
+		return known.(judgedTurnFrame)
+	}
+	name, ours := strings.CutPrefix(frame.function, "github.com/sjawhar/envoy/")
+	name = turnClosure.ReplaceAllString(name, "")
+	test := turnTestCode.MatchString(frame.file)
+	judged := judgedTurnFrame{name: name, opens: test || ours && !turnFrames.MatchString(name), test: test}
+	judgedTurnFrames.Store(frame, judged)
+	return judged
+}
+
 func turnOpener() (opener string, test bool) {
 	callers := make([]uintptr, 64)
 	frames := runtime.CallersFrames(callers[:runtime.Callers(2, callers)])
 	for {
 		frame, more := frames.Next()
-		name, ours := strings.CutPrefix(frame.Function, "github.com/sjawhar/envoy/")
-		name = turnClosure.ReplaceAllString(name, "")
-		if test := turnTestCode.MatchString(frame.File); test || ours && !turnFrames.MatchString(name) {
-			return name, test
+		if judged := judgeTurnFrame(turnFrame{function: frame.Function, file: frame.File}); judged.opens {
+			return judged.name, judged.test
 		}
 		if !more {
 			return fmt.Sprintf("a function outside the module (%s)", frame.Function), false
