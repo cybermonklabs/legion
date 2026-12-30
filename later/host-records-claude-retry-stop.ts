@@ -116,8 +116,6 @@ interface Judgement {
   readonly accounts: readonly Json[];
   readonly notes: readonly string[];
   readonly failures: readonly string[];
-  /** The agent has nothing of the message that it can act on, so a Retry after the Stop has to show. */
-  readonly isRetryOwed: boolean;
 }
 
 const CANNOT_TELL = "The driver cannot tell, which is no verdict on the product: ";
@@ -614,32 +612,35 @@ function judge(
     if (told.includes("not-known")) continue;
     const what = `attempt ${attempt} (${mode}): its line stood at the Stop, and the person is not told that its outcome is not known (state ${dispatch?.state}, error ${JSON.stringify(dispatch?.error ?? null)})`;
     if (unmapped.length > 0) unclear(`${what}, but a reply names no attempt`);
+    else if (!isSettled || stop?.outcome !== "stopped")
+      unclear(`${what}, but it did not see both a Stop that took effect and a whole fresh turn`);
     else failures.push(what);
   }
   const namedLines = Math.max(
     0,
     ...last.notices.map((each) => [...each.matchAll(NAMED_LINE)].length)
   );
-  if (stood.length > 0) notes.push(`${stood.length} lines stood at the Stop, and notices name ${namedLines}`);
-  const had = hadBy();
-  // The agent waits for a Retry of a line that a notice names. It can act on any other line, so there a Retry repeats it.
-  const isRetryOwed =
-    !wasCarried &&
-    (had.length === 0 ||
-      (isWrittenInATurn &&
-        stood.length > 0 &&
-        namedLines >= stood.length &&
-        had.every((each) => stood.includes(each))));
-  if (isWrittenInATurn && !wasCarried && stood.length > 0 && namedLines === 0)
-    unclear("no notice names the line that stood at the Stop, and it does not know whether Claude Code refused one");
-  if (isWrittenInATurn && !wasCarried && namedLines > 0 && namedLines < stood.length)
-    failures.push(
-      `The withdrawal notice names ${namedLines} of the ${stood.length} lines that stood at the Stop, so the agent can act on another`
+  // A notice names the lines that the person's own words made. A card gets none, and the agent may act on it once.
+  const typed = stood.filter(({ attempt }) =>
+    before.rows.some(
+      (row) => row.attempt === attempt && row.isInConversation && row.form === "own-words"
+    )
+  );
+  if (stood.length > 0)
+    notes.push(
+      `${stood.length} lines stood at the Stop, ${typed.length} of them typed, and notices name ${namedLines}`
     );
+  const typedRows = before.rows.filter((row) => row.isInConversation && row.form === "own-words").length;
+  if (isWrittenInATurn && !wasCarried && namedLines > Math.max(1, typedRows))
+    failures.push(
+      `The withdrawal notice names ${namedLines} lines, and only ${typedRows} typed ones stood at the Stop, so it tells the agent not to act on a card`
+    );
+  if (isWrittenInATurn && !wasCarried && typed.length > 0 && namedLines === 0)
+    unclear("no notice names the typed line that stood at the Stop, and it does not know whether Claude Code refused one");
   if (wasCarried) unclear("a request held the message before the Stop, so the Stop met no waiting line");
   if (stop !== undefined && stop.outcome !== "stopped")
     unclear(`the Stop did not stop the held turn: ${JSON.stringify(stop)}`);
-  return { accounts, notes, failures, isRetryOwed };
+  return { accounts, notes, failures };
 }
 
 /** How often one model request holds the words, of one attempt or of all. Each request repeats the conversation. */
@@ -831,6 +832,12 @@ async function stoppedAndRetried(
     const isCounted = isLatest && isFreshTurnOver === true;
     const judgement = judge(sent, before, last, isCounted, isWrittenInATurn, stop);
     failures.push(...judgement.failures);
+    // Without a Stop that took effect, the plugin quotes the unread lines in a prompt of its own.
+    const isSure = stop?.outcome === "stopped" && last.oddNotices.length === 0;
+    if (timesRead(last) > modes.length || modes.some((_, index) => timesRead(last, index + 1) > 1))
+      failures.push(
+        `${isSure ? "" : CANNOT_TELL}After the Stop one request holds the words ${timesRead(last)} times, for ${modes.length} attempts: one of them shows more than once`
+      );
     findings = failures;
     try {
       log({ phase: "account", ...judgement, failures, stop: stop ?? null });
@@ -884,7 +891,7 @@ async function stoppedAndRetried(
       await until(`the frame of attempt ${again}`, () =>
         framesOf(relay, host, sent).find((frame) => sentAs(frame).attempt === again)
       );
-      await Bun.sleep(LATER_MS);
+      await Bun.sleep(COMES_AGAIN_MS);
       return wholeTurn(fresh);
     });
     const isSeen = await look("after-the-retry", fresh);
@@ -900,8 +907,8 @@ async function stoppedAndRetried(
         failures.push(`${CANNOT_TELL}${what}, and a request holds new words of an unnamed attempt`);
       else if (timesRead(last) > readBefore + read)
         failures.push(`${isCounted ? "" : CANNOT_TELL}${what}. An earlier attempt came back beside it`);
-      else if (read === 0 && judgement.isRetryOwed)
-        failures.push(`${what}. It does not show, and the agent has nothing of the message that it can act on`);
+      else if (read === 0)
+        failures.push(`${what}. It has a key of its own and does not show`);
     }
     hasFailed = failures.length > 0;
   } finally {
@@ -947,7 +954,7 @@ function onlyLocal({ selection }: Scenarios, name: string): void {
  * The agent works, a person sends a message and sends it again in the other mode, presses Stop, and sends it once more.
  * Each order runs in a session of its own, and the first one once more with a restart before the last Retry. It records who shows each attempt before the Stop and what became of it.
  * It fails where the person is told "not run" of words that the agent has, where a line that stood at the Stop is not
- * called "not known", where an attempt is lost, and where an owed Retry after the Stop does not show once.
+ * called "not known", where an attempt is lost, and where the Retry after the Stop, which has a key of its own, does not show once.
  * A sentence about "this attempt" speaks of that attempt alone, and any other of the whole message. It refuses where it cannot tell.
  */
 export async function claudeRetriedThenStopped(

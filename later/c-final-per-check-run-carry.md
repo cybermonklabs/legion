@@ -1,6 +1,6 @@
 # Part C: run-or-carry list for the frozen candidate
 
-- Candidate: `fed742864339e58171a3646a99fc901474842cb4` (not pushed yet). This list was first made for `494bfce5`. `9dea2775` then changed three lines in `copiedFollows`, and `fed74286` changed about 20 lines in `extensions/envoy.ts`, as the last three rows of the next table say. No row's decision changes by either. It holds main `06f2ab4dcf8e55502d9f8d943893a9fb95f4332f`.
+- Candidate: `39aaf09edf24c70b459cd449c282aaedef511149`. It differs from `fed742864339e58171a3646a99fc901474842cb4` only in the unit test file `host-records-stop-returns.test.ts`. This list was first made for `494bfce5`. `9dea2775` then changed three lines in `copiedFollows`, and `fed74286` changed about 20 lines in `extensions/envoy.ts`, as the last three rows of the next table say. No row's decision changes by either. It holds main `06f2ab4dcf8e55502d9f8d943893a9fb95f4332f`.
 - Prior tested head: `b40986ef56c578e16e561fb891a7f379b04260d6`, on main `85babb4cd3fa44a0d047af4af58c1374dac9c974`.
 - Driver: `f108a8cb0a26bcda5b8499f15825fedc5e9bf64d` for the rows still to run. The carried rows name their runs.
 - Authority: spec v50, Verification v44, and the architect's bar in dispatch://INFRA-8612/comment/b8f0d1a0-5978-46ee-a6ec-9d403f6cffdf. The bar says: "your runs on `b40986ef` count for each row that these five don't touch. At the pushed head: the rows with a Stop or a Retry of a typed message, the fork, and one plain pass over the rest of the list's first rows."
