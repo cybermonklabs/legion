@@ -42,6 +42,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/aws"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
+	"github.com/sjawhar/envoy/internal/cipher/wire"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -539,8 +540,11 @@ func brokerGivingUpInCluster(t *testing.T) (binary, giveUp string) {
 	}), giveUpLine(t)
 }
 
+const giveUpSetting = "BROKER_TEST_GIVE_UP="
+
 func giveUpLine(t *testing.T) string {
-	return "BROKER_TEST_GIVE_UP=" + clock.DeadlineAt(testwait.GiveUpAt(t)).String()
+	end, bounded := testwait.GiveUpAt(t)
+	return giveUpSetting + clock.DeadlineAt(end.Add(wire.OAuthDeadline), bounded).String()
 }
 
 func refusedBrokerEnv(t *testing.T, env []string) []string {
@@ -741,11 +745,30 @@ func startBroker(t *testing.T, options brokerOptions) *brokerProcess {
 		case <-p.Exited:
 		case <-time.After(stopWait(t)):
 		}
+		if said := p.untoldPaths(); t.Failed() && said != "" {
+			t.Logf("the broker at %s could not tell these paths and lists:\n%s", p.Addr, said)
+		}
 	})
 	if !options.NoWaitForListening {
 		p.AwaitListening(t)
 	}
 	return p
+}
+
+var untoldPathMessages = []string{
+	"broker: a token request could not be told its session's mail path",
+	"broker: an introspection could not read its session's mail path",
+	"broker: an introspection could not read the list of projects that its session holds",
+}
+
+func (p *brokerProcess) untoldPaths() string {
+	var said strings.Builder
+	for line := range strings.Lines(p.Log()) {
+		if record, ok := logRecord(line); ok && slices.Contains(untoldPathMessages, fmt.Sprint(record["message"])) {
+			said.WriteString(line)
+		}
+	}
+	return said.String()
 }
 
 func (p *brokerProcess) Log() string {
