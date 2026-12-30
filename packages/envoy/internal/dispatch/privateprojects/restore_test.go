@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -139,6 +140,16 @@ func (r *rig) newestRow(t *testing.T, key string) string {
 		`select coalesce((select revision || ' ' || state from project_privacy_preparations
 			where project_key = $1 order by revision desc limit 1), 'no row')`, key).Scan(&row))
 	return row
+}
+
+func (r *rig) revisions(t *testing.T, key string) []int64 {
+	t.Helper()
+	rows, err := r.database.Pool.Query(t.Context(),
+		`select revision from project_privacy_preparations where project_key = $1 order by revision`, key)
+	require.NoError(t, err)
+	revisions, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+	require.NoError(t, err)
+	return revisions
 }
 
 func (r *rig) requireCurrentEntry(t *testing.T, key string) {
@@ -437,8 +448,6 @@ func TestAProjectThatStaysLockedIsRepairedSoonAfterItsRelease(t *testing.T) {
 	require.NoError(t, <-compared)
 }
 
-// The alert's line is written before the repair commits, so a process that dies at the commit has
-// written it.
 func TestARepairThatDoesNotCommitHasWrittenItsLine(t *testing.T) {
 	r := newPublicRig(t)
 	r.putByHand(t, "ONE")
@@ -450,7 +459,6 @@ func TestARepairThatDoesNotCommitHasWrittenItsLine(t *testing.T) {
 	require.Contains(t, r.alerts(t), restoredLine+": ONE")
 }
 
-// The event of a repair reaches this process's own readers once it is stored.
 func TestARepairPublishesItsEvent(t *testing.T) {
 	r := newPublicRig(t)
 	r.putByHand(t, "ONE")
@@ -591,10 +599,26 @@ func TestNoWriteBeforeTheFirstPassOpensARestoredProject(t *testing.T) {
 			t.Run(before.name+", then "+strings.Join(writes, " and "), func(t *testing.T) {
 				r := newPublicRig(t)
 				before.run(t, r)
-				r.restoredBeforePrivate(t)
+				backedUp := r.revisions(t, "ONE")
+				backup := r.backup(t)
+				r.setVisibility(t, "ONE", "private")
+				r.finishSwitch(t, "ONE")
+				r.process(t, &logtest.Buffer{}).pass(t.Context())
+				r.requireKeys(t, "ONE")
+				var lost []int64
+				for _, revision := range r.revisions(t, "ONE") {
+					if !slices.Contains(backedUp, revision) {
+						lost = append(lost, revision)
+					}
+				}
+				require.NotEmpty(t, lost)
+				r.restore(t, backup)
+				require.Equal(t, backedUp, r.revisions(t, "ONE"))
 				for _, visibility := range writes {
 					r.setVisibility(t, "ONE", visibility)
-					require.NotEqual(t, strings.Fields(r.value(t, "ONE"))[0], strings.Fields(r.newestRow(t, "ONE"))[0], "the restored database gave the lost switch's revision to another one")
+					for _, revision := range r.revisions(t, "ONE") {
+						require.NotContains(t, lost, revision, "the restored database reused a lost switch's revision after setting ONE %s", visibility)
+					}
 				}
 				writer := r.restarted(t)
 				writer.pass(t.Context())

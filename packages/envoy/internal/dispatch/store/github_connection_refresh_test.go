@@ -2,8 +2,12 @@ package store
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptrace"
+	"net/http/httptest"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -154,6 +158,128 @@ func TestARefreshOutcomeEndsReleasesOrNeverAsks(t *testing.T) {
 		if claimed || tokens != (row.wantState == "connected" && row.prepare == "") {
 			t.Errorf("%s: tokens kept %t, claim held %t", name, tokens, claimed)
 		}
+	}
+}
+
+func TestARealGitHubRefreshAtItsRequestsLimitKeepsOnlyUnsentTokens(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	for _, phase := range []string{"before a connection", "waiting for a connection", "after a connection"} {
+		t.Run(phase, func(t *testing.T) {
+			connections, c := expiredConnection(t, database)
+			principal := auth.Principal{Issuer: c.Issuer, Subject: c.Subject}
+			readTokens := func() (access, refresh *string, claimed bool) {
+				t.Helper()
+				if err := database.Pool.QueryRow(t.Context(), `select access_token, refresh_token,
+					refresh_claimant is not null or refresh_claim_until is not null
+					from github_connections where issuer = $1 and subject = $2`, c.Issuer, c.Subject).Scan(&access, &refresh, &claimed); err != nil {
+					t.Fatal(err)
+				}
+				return
+			}
+			access, refresh, _ := readTokens()
+			if access == nil || refresh == nil {
+				t.Fatal("the original connection holds no token pair")
+			}
+			start := time.Date(2026, time.December, 1, 0, 0, 0, 0, time.UTC)
+			runs := clocktest.New(start)
+			request, end := (runlimit.Limit{Clock: runs, Until: start.Add(10 * time.Minute)}).End(t.Context())
+			defer end()
+			waiting, received, release := make(chan struct{}, 1), make(chan struct{}, 1), make(chan struct{})
+			var requests atomic.Int64
+			github := httptest.NewUnstartedServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+				requests.Add(1)
+				received <- struct{}{}
+				<-release
+			}))
+			if phase != "after a connection" {
+				github.TLS = &tls.Config{GetConfigForClient: func(*tls.ClientHelloInfo) (*tls.Config, error) {
+					waiting <- struct{}{}
+					<-release
+					return nil, nil
+				}}
+				github.StartTLS()
+			} else {
+				github.Start()
+			}
+			t.Cleanup(github.Close)
+			defer close(release)
+			var connected atomic.Bool
+			request = httptrace.WithClientTrace(request, &httptrace.ClientTrace{
+				GetConn: func(string) {
+					if phase == "before a connection" {
+						runs.Advance(10 * time.Minute)
+					}
+				},
+				GotConn: func(httptrace.GotConnInfo) { connected.Store(true) },
+			})
+			provider := githuboauth.New("Iv1.client", "client-secret-not-a-secret", github.URL, github.URL)
+			type outcome struct {
+				connection GitHubConnection
+				err        error
+			}
+			answered := make(chan outcome, 1)
+			go func() {
+				next, err := connections.Refresh(request, c, provider)
+				answered <- outcome{next, err}
+			}()
+			switch phase {
+			case "waiting for a connection":
+				testwait.Receive(t, "the refresh's TLS handshake before connection handoff", waiting)
+				runs.Advance(10 * time.Minute)
+			case "after a connection":
+				testwait.Receive(t, "the token endpoint to receive the refresh", received)
+				runs.Advance(10 * time.Minute)
+			}
+			result := testwait.Receive(t, "the real refresh to settle after its request's limit", answered)
+			unsent := phase != "after a connection"
+			wantState := GitHubReconnectRequired
+			if unsent {
+				wantState = GitHubConnected
+			}
+			if !errors.Is(request.Err(), context.DeadlineExceeded) || !errors.Is(result.err, context.DeadlineExceeded) {
+				t.Errorf("the refresh at its request's limit: %v; request %v, want deadline exceeded", result.err, request.Err())
+			}
+			if errors.Is(result.err, githuboauth.ErrUnsent) != unsent || errors.Is(result.err, githuboauth.ErrClient) || errors.Is(result.err, githuboauth.ErrRefused) {
+				t.Errorf("the refresh's error: %v, want unsent %t and no provider refusal", result.err, unsent)
+			}
+			if result.connection.State != wantState || result.connection.ConnectionGeneration != c.ConnectionGeneration || result.connection.TokenGeneration != c.TokenGeneration {
+				t.Errorf("the refresh returned state %s at generations %d/%d, want %s at %d/%d",
+					result.connection.State, result.connection.ConnectionGeneration, result.connection.TokenGeneration,
+					wantState, c.ConnectionGeneration, c.TokenGeneration)
+			}
+			stored, err := connections.Get(t.Context(), principal)
+			if err != nil || stored.State != wantState || stored.ConnectionGeneration != c.ConnectionGeneration || stored.TokenGeneration != c.TokenGeneration {
+				t.Errorf("the stored connection is %s at generations %d/%d, %v; want %s at %d/%d",
+					stored.State, stored.ConnectionGeneration, stored.TokenGeneration, err, wantState, c.ConnectionGeneration, c.TokenGeneration)
+			}
+			keptAccess, keptRefresh, claimed := readTokens()
+			if claimed {
+				t.Error("the refresh's claim is still held")
+			}
+			if unsent {
+				if keptAccess == nil || keptRefresh == nil || *keptAccess != *access || *keptRefresh != *refresh {
+					t.Error("the unsent refresh changed the original stored token pair")
+				} else {
+					owner := githubConnectionOwner(c.ReaderKey)
+					openedAccess, accessErr := connections.seal.open(owner, githubAccessToken, *keptAccess)
+					openedRefresh, refreshErr := connections.seal.open(owner, githubRefreshToken, *keptRefresh)
+					if accessErr != nil || refreshErr != nil || openedAccess != "throwaway_access" || openedRefresh != "throwaway_refresh" {
+						t.Error("the unsent refresh no longer opens to the original access and refresh tokens")
+					}
+				}
+				if connected.Load() || requests.Load() != 0 {
+					t.Errorf("the unsent refresh got a connection %t and sent %d requests, want neither", connected.Load(), requests.Load())
+				}
+			} else {
+				if keptAccess != nil || keptRefresh != nil {
+					t.Error("the refresh with an unknown outcome kept a token")
+				}
+				if !connected.Load() || requests.Load() != 1 {
+					t.Errorf("the unknown refresh got a connection %t and sent %d requests, want a connection and one request", connected.Load(), requests.Load())
+				}
+			}
+		})
 	}
 }
 
