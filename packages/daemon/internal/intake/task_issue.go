@@ -1016,6 +1016,8 @@ func taskIssueHint(project string, message jetstream.Msg, outsideIssue func(stri
 	return hint, true, nil
 }
 
+const IssueWorkerUnsettledLine = "intake: the issue worker could not settle the notification"
+
 func (c *Consumers) handoffIssue(ctx context.Context, message jetstream.Msg, metadata *jetstream.MsgMetadata, run consumerRun, progress *consumerProgress) bool {
 	handoff := c.spec.HandoffIssue
 	if handoff == nil {
@@ -1040,7 +1042,7 @@ func (c *Consumers) handoffIssue(ctx context.Context, message jetstream.Msg, met
 			return
 		}
 		if err != nil {
-			logMessage(c.spec.Logger, slog.LevelWarn, "intake: the issue worker could not settle the notification", message,
+			logMessage(c.spec.Logger, slog.LevelWarn, IssueWorkerUnsettledLine, message,
 				"issue", hint.Issue, "revision", hint.Revision, "event", hint.Event, "error", err)
 			c.returnDispatchMessage(message, metadata)
 			return
