@@ -144,8 +144,10 @@ An events subscription first receives `events_start` with the decimal id it star
 `replay_complete`, then `event` frames with their id and event. A page that has no cursor adopts
 `events_start.since`, so the next subscription resumes without a gap. `replay_complete` is true
 when the subscription resumed from an id at or below the log's head: Dispatch replays every event
-after it, so the page refreshes only what those events change. It is false with no resume, and for
-a resume above the head (a log that was reset), whose replay cannot cover the gap: then the page
+after it, so the page refreshes only what those events change. It is false with no resume, for
+a resume above the head (a log that was reset), whose replay cannot cover the gap, and for a resume
+from before the reader lost a project, whose events the replay leaves out, or by a limited member, for
+whom Dispatch cannot tell: then the page
 refreshes everything it holds but the per-source question-map bindings, the
 `GET /api/v1/references/questions` read of an ask, a comment or a message, which says only which
 document a text no read named belongs to. The map of each shown document is refreshed, and so are
@@ -154,6 +156,7 @@ and message lists among them; a change of project access, whose own refresh name
 question-map read, still reaches each binding. An agent subscription receives `agent` frames
 whose `event` is `responder`, `replay`, or `frame`; their `data` is the session's JSON. Either kind
 may receive `ended` with `behind` or `dropped`; subscribe that view again at once. An events view
+also ends `behind` when its reader stops seeing a project, and no event tells which one. An events view
 that ends with no `events_start` since it was sent is one Dispatch could not start, which it ends a
 second after each subscription while its database does not answer: subscribe it again after a
 backoff from 1 s, doubling up to 30 s, as after an events `error`, and refresh what the page holds

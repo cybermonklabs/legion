@@ -16,9 +16,9 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 	"github.com/sjawhar/envoy/internal/pglisten"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -111,7 +111,7 @@ type lostProjectRig struct {
 func newLostProjectRig(t *testing.T, noticeLost bool) *lostProjectRig {
 	t.Helper()
 	database := storetest.Open(t)
-	seedPeople(t, database, "alice", "bob", "carol")
+	seedPeople(t, database, "alice", "bob", "carol", "dave")
 	fake := clocktest.New(time.Now())
 	var hub *pglisten.Hub
 	listening := make(chan struct{}, 1)
@@ -236,11 +236,11 @@ func TestALostProjectTellsThePageToReadAgain(t *testing.T) {
 	}
 	hidden := func(t *testing.T, rig *lostProjectRig) { rig.hideVault(t) }
 	for _, tc := range []struct {
-		name  string
-		seen  []func(*testing.T, *lostProjectRig)
-		lost  func(*testing.T, *lostProjectRig)
-		group bool
-		quiet bool
+		name     string
+		seen     []func(*testing.T, *lostProjectRig)
+		lost     func(*testing.T, *lostProjectRig)
+		group    bool
+		everyone bool
 	}{
 		{name: "a person taken off the list", seen: []func(*testing.T, *lostProjectRig){hidden, listed(access.PrincipalPerson, "bob")},
 			lost: unlisted(access.PrincipalPerson, "bob")},
@@ -256,19 +256,20 @@ func TestALostProjectTellsThePageToReadAgain(t *testing.T) {
 				})
 			}, group: true},
 		{name: "a new owner", seen: []func(*testing.T, *lostProjectRig){owner("bob"), hidden}, lost: owner("alice")},
-		{name: "the project made private", lost: hidden},
+		{name: "the project made private", lost: hidden, everyone: true},
 		{name: "the person made a limited member", lost: func(t *testing.T, rig *lostProjectRig) {
 			rig.write(t, "make bob a limited member", func(tx pgx.Tx, _ *events.Broker, _ model.Actor) error {
 				_, err := access.SetMemberKind(t.Context(), tx, "bob", model.MemberRestricted, noWaitRestriction)
 				return err
 			})
-		}, quiet: true},
+		}},
 	} {
 		prepared := func(t *testing.T, noticeLost bool) *lostProjectRig {
 			t.Helper()
 			rig := newLostProjectRig(t, noticeLost)
 			seedMember(t, rig.database, rig.served.deps, "bob", "full", "OPEN")
 			seedMember(t, rig.database, rig.served.deps, "carol", "restricted", "OPEN")
+			seedMember(t, rig.database, rig.served.deps, "dave", "full", "OPEN")
 			for _, prepare := range tc.seen {
 				prepare(t, rig)
 			}
@@ -323,21 +324,19 @@ func TestALostProjectTellsThePageToReadAgain(t *testing.T) {
 				}
 			})
 		}
-		if tc.quiet {
-			continue
-		}
 		t.Run(tc.name+"/while the page is away", func(t *testing.T) {
 			t.Parallel()
 			rig := prepared(t, false)
 			since := eventHead(t, rig.database)
 			tc.lost(t, rig)
 			last := seedEvents(t, rig.database, rig.public, 1, 0)
-			for login, rereads := range map[string]int{"bob": 1, "carol": map[bool]int{true: 1}[tc.group], "alice": map[bool]int{true: 1}[tc.group]} {
+			for login, readsAgain := range map[string]bool{"bob": true, "carol": true, "dave": tc.group || tc.everyone, "alice": tc.group} {
 				page := openFeedPage(t, rig.liveSocketRig, login)
 				page.subscribe(t, &since)
 				page.through(t, last)
-				if page.ends != 0 || page.rereads != rereads {
-					t.Errorf("%s's subscription ended %d times and told the page %d times to read again, want 0 and %d", login, page.ends, page.rereads, rereads)
+				if page.ends != 0 || page.rereads != map[bool]int{true: 1}[readsAgain] {
+					t.Errorf("%s's subscription ended %d times and told the page %d times to read again, want no end and to read again: %t",
+						login, page.ends, page.rereads, readsAgain)
 				}
 			}
 		})

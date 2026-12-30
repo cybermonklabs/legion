@@ -45,8 +45,10 @@ func projectsSeen(viewer model.Viewer) []string {
 	return viewer.Sees
 }
 
+// lostProjectBeforeResume says that a limited member may have lost a project since any id: no event records when a
+// person's limit began, so the log cannot tell whether the page saw more before it.
 func (s *server) lostProjectBeforeResume(ctx context.Context, stream liveStreamer, viewer model.Viewer, since int64) (bool, error) {
-	if live, ok := stream.(*liveSubscriptionStream); ok && live.socket.lostProjectAfter(since) {
+	if live, ok := stream.(*liveSubscriptionStream); ok && live.socket.lostProjectAfter(since) || viewer.Restricted {
 		return true, nil
 	}
 	if viewerSeesEveryRow(viewer) {
@@ -55,8 +57,8 @@ func (s *server) lostProjectBeforeResume(ctx context.Context, stream liveStreame
 	return s.projectLostSince(ctx, viewer, since)
 }
 
-// markProjectLost keeps where a subscription stood when its reader lost a project, since the event log does not show
-// every loss: a change of a person's member kind writes no event.
+// markProjectLost keeps where a subscription stood when its reader lost a project, so that this socket's next start says
+// so whatever way the project was lost.
 func (socket *liveSocket) markProjectLost(after int64) {
 	socket.readMu.Lock()
 	defer socket.readMu.Unlock()

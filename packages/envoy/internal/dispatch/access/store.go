@@ -789,9 +789,8 @@ func projectChangeEvent(key, change, visibility string, by model.Actor) model.Ev
 // recordProjectChanges writes, in tx, the server's own record of each project.access_changed of
 // eventIDs (project_access_changes): principal, which the change named, and the owner and visibility
 // of the event's project as tx left them. The payload names neither the principal nor the owner,
-// since every reader of the project's events reads it; a live resume, which a later slice adds, is
-// to read this record to tell whether a change in its gap moved what its caller sees, and no route
-// serves it.
+// since every reader of the project's events reads it; a live resume reads this record to tell
+// whether a change in its gap took a project from its caller, and no route serves it.
 func recordProjectChanges(ctx context.Context, tx pgx.Tx, eventIDs []int64, principal string) error {
 	if _, err := tx.Exec(ctx, `
 		insert into project_access_changes (event_id, principal, owner, visibility)

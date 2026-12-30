@@ -33,7 +33,7 @@ func TestACheckRefusesAContextThatNamesNoViewer(t *testing.T) {
 			return err
 		},
 		"a page of live events": func(ctx context.Context) error {
-			page, err := (&socketEventDelivery{server: served, ctx: ctx}).visiblePage([]relayedEvent{{Event: model.Event{ID: 1}}})
+			page, err := (&socketEventDelivery{server: served, ctx: ctx}).visiblePage([]relayedEvent{{Event: model.Event{ID: 1}}}, 0)
 			if err != nil && len(page) != 0 {
 				t.Error("a refused check still answers the page")
 			}

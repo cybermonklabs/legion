@@ -266,6 +266,8 @@ The three share one module, which pins their dependency versions, and one image;
   A document socket checks the protected document row before incoming appends and outgoing bytes, using the admission credential rather than the append's author.
   A scoped document reader checks changed content as well as access changes, since its newest writer can change the row's protection without an access-list notice.
   Sockets that can read every row share the public path without another per-batch database read.
+  An events view whose reader stops seeing a project ends, and its next start says that the replay is not complete, so the page reads again all that it holds: the event that took the project away is one the reader may no longer read.
+  A page that was away learns of it from the event log. No event records when a person's limit began, so a limited member's page reads all again at each resume.
   An event page that is read for a viewer with hidden rows is never kept, and its tag is taken of the projected bytes, since a session or an item can become hidden with no new event.
   The event of a person's own agent mark reaches them whether its session is visible, hidden or missing, so its absence never says that a session exists.
   Row security gives that event by login and knows no scopes, so each statement that reads the log for a recipient applies `ownMarksInSight` before its limit: a credential without the person scope gets the mark only on a session that it may see.
