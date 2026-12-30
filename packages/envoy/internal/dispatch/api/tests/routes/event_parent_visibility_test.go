@@ -46,10 +46,11 @@ func TestAnEventThatDoesNotDecodeConcealsAPrivateIssue(t *testing.T) {
 	public := rig.Issue(t, apitest.BrokerTestProject, "Public issue", nil)
 	dial := liveSocketsOf(t, rig)
 	after := apitest.EventHead(t, rig.Database)
-	inside, outside := dial(t, true), dial(t, false)
+	inside := dial(t, true)
 	testserver.SubscribeEvents(t, inside, "events", nil)
-	testserver.SubscribeEvents(t, outside, "events", nil)
 	rig.MakePrivate(t)
+	outside := dial(t, false)
+	testserver.SubscribeEvents(t, outside, "events", nil)
 
 	references := fmt.Sprintf(`[{"kind":"issue","id":%q,"project":%q}]`, private, apitest.PrivateTestProject)
 	broken := map[int64]string{}
