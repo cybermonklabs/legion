@@ -585,13 +585,18 @@ service_test rule //packages/envoy/sub:smoke
                          result.stdout.splitlines())
 
 
-class GazelleInputsTest(RequiredFixture):
+class GazelleInputsTest(unittest.TestCase):
     def assert_named(self, paths):
-        for path in paths:
-            self.write(path)
-        self.git('add', '-A')
         inputs = runpy.run_path(str(SCRIPT))['GAZELLE_INPUTS']
-        self.assertEqual(set(), set(paths) - set(self.git('ls-files', '-z', '--', *inputs).split('\0')))
+        env = dict(os.environ, GIT_CONFIG_NOSYSTEM='1', GIT_CONFIG_GLOBAL=os.devnull)
+        with tempfile.TemporaryDirectory() as work:
+            for path in paths:
+                Path(work, path).parent.mkdir(parents=True, exist_ok=True)
+                Path(work, path).touch()
+            for args in (('init', '-q'), ('add', '-A')):
+                subprocess.run(['git', '-C', work, *args], env=env, check=True)
+            listed = subprocess.check_output(['git', '-C', work, 'ls-files', '-z', '--', *inputs], env=env, text=True)
+        self.assertEqual(set(), set(paths) - set(listed.split('\0')))
 
     def test_gazelle_inputs_name_each_patch_of_gazelle_and_rules_go(self):
         patches = []
@@ -602,15 +607,15 @@ class GazelleInputsTest(RequiredFixture):
                 if override['module_name'] in ('gazelle', 'rules_go'):
                     patches += override.get('patches', [])
         self.assertTrue(patches)
-        self.assert_named(['/'.join(['tree', *filter(None, label.partition('//')[2].split(':'))]) for label in patches])
+        self.assert_named(['/'.join(filter(None, label.partition('//')[2].split(':'))) for label in patches])
 
     def test_gazelle_inputs_name_each_file_type_of_gazelle_files(self):
         calls = [{keyword.arg: keyword.value for keyword in node.keywords}
                  for node in ast.walk(ast.parse((REPO / 'bazel/go/all_files.bzl').read_text())) if isinstance(node, ast.Call)]
         [srcs] = [call['srcs'] for call in calls
                   if 'srcs' in call and 'name' in call and ast.unparse(call['name']) == "'gazelle_files'"]
-        [exclude] = [keyword.value.left for keyword in srcs.keywords if keyword.arg == 'exclude']
-        self.assertEqual(['**/testdata/**/*.go'], ast.literal_eval(exclude))
+        [exclude] = [keyword.value for keyword in srcs.keywords if keyword.arg == 'exclude']
+        self.assertEqual("['**/testdata/**/*.go'] + exclude", ast.unparse(exclude))
         elsewhere = {'**/*.go', '**/BUILD', '**/BUILD.bazel'}
         include = set(ast.literal_eval(srcs.args[0]))
         self.assertLess(elsewhere, include)
