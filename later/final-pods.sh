@@ -19,11 +19,11 @@ USAGE = '''Usage: final-pods.sh pi|claude PRODUCT_SHA QUALIFIED_DRIVER_SHA MATRI
 W = '/legion/workspaces/cybermonklabs/legion/infra-8612'
 T = Path('/legion/scratch/tmp/tester/later')
 QUALIFIER = T / 'remote-qualify.sh'
-QUALIFIER_SHA256 = 'd798856e958050887394c1e042c9283078aa9128d693306165ffe99346902f1d'
+QUALIFIER_SHA256 = '206083bd1e591c6fe01ade5f2189f51f4a2a37349cfb780678a3369aaa440e6a'
 # The public half only. The tester session holds the identity that opens the evidence.
 RECIPIENT = 'age1nlrk0euwychjjvgwhmuyekf68n0fjqwf3lmmtspj697634k0a5uqwk36jt'
 AGE_PACKAGE = '1.1.1-1ubuntu0.24.04.3'
-CLAUDE = '2.1.311'
+CLAUDE = '2.1.355'
 LIB = 'scripts/e2e/lib'
 TRAILERS = '\n\nLegion-Role: tester\nOmp-Session: 01a2bbc0-4be7-7b53-8a6f-e776d3cfb65d'
 DRIVER_FILE = re.compile(r'(^|/)host-records[^/]*(/|$)')

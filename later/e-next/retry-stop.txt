@@ -1,0 +1,7 @@
+retry-stop-terminal-311|claude||2.1.311||stop/retried-then-stopped|
+retry-stop-bridge-311|claude||2.1.311||stop/retried-then-stopped-by-bridge|
+retry-stop-terminal-355|claude||2.1.355||stop/retried-then-stopped|
+retry-stop-bridge-355|claude||2.1.355||stop/retried-then-stopped-by-bridge|
+retry-stop-terminal-358|claude||2.1.358||stop/retried-then-stopped|
+retry-stop-bridge-358|claude||2.1.358||stop/retried-then-stopped-by-bridge|
+stop-on-line-311|claude||2.1.311||stop/stopped-on-its-line|
