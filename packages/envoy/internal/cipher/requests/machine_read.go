@@ -725,6 +725,10 @@ func (m *Machine) auditRelease(ctx context.Context, grantID string, checked gran
 			if err := m.awaitGoogleTokens(ctx, read); err != nil {
 				return err
 			}
+		case lockTimedOut(err):
+			if err := m.awaitAuditLocks(ctx, read); err != nil {
+				return err
+			}
 		default:
 			return err
 		}
