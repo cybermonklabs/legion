@@ -1314,14 +1314,25 @@ for (const surface of [
         "ledger"
       );
       await expect(button).toBeHidden();
-      await page.keyboard.press("q");
+      await page.keyboard.press("Control+Alt+q");
       await expect(page).toHaveURL(new RegExp(`${path}$`));
+      if (testInfo.project.name !== "iphone") {
+        await expect(editor).toHaveAttribute("contenteditable", "true");
+        await paragraph.click();
+        await selectWords(paragraph, "ledger");
+        await expect.poll(() => page.evaluate(() => getSelection()?.toString())).toBe("ledger");
+        await page.keyboard.press("q");
+        await expect(editor.getByText("The q moves first.", { exact: true })).toBeVisible();
+        await expect(page).toHaveURL(new RegExp(`${path}$`));
+        await page.keyboard.press("Control+z");
+        await expect(paragraph).toBeVisible();
+      }
     }
     await selectWords(paragraph, "ledger");
     await expect(button).toBeVisible({ timeout: 5_000 });
     const block = await paragraph.getAttribute("data-block-id");
     if (testInfo.project.name === "iphone" || surface !== "Spec") await button.click();
-    else await page.keyboard.press("q");
+    else await page.keyboard.press("Control+Alt+q");
     const form =
       projectDocument !== undefined
         ? page.locator("[data-margin-composer]")
@@ -1522,14 +1533,18 @@ test("a saved project quote links to the saved block without anchoring to its li
 }) => {
   await seedProject();
   const { artifact } = await createProjectDocument(PROJECT, {
-    content: "The **ledger** moves first.\n\nThe other paragraph stays.",
+    content: "The **ledger** moves first.\n\nThe **ledger** moves first.\n\nThe other paragraph stays.",
     name: "Order.md",
   });
-  const [original] = await getArtifactBlocks(artifact.id);
+  const [, original] = await getArtifactBlocks(artifact.id);
   if (original === undefined) throw new Error("Expected the selected live block");
   const path = `/projects/${PROJECT}/documents/${artifact.slug}?version=1`;
   await page.goto(path);
-  const paragraph = page.getByTestId("version-view").getByText("The ledger moves first.");
+  const repeated = page
+    .getByTestId("version-view")
+    .getByText("The ledger moves first.", { exact: true });
+  await expect(repeated).toHaveCount(2);
+  const paragraph = repeated.nth(1);
   await expect(paragraph).toBeVisible();
   const block = await paragraph.getAttribute("data-block-id");
   if (block === null) throw new Error("Expected a saved block address");
@@ -1562,14 +1577,26 @@ test("a saved project quote links to the saved block without anchoring to its li
   await form.getByRole("button", { name: "Send", exact: true }).click();
   const response = await sent;
   expect(response.ok()).toBe(true);
-  expect(await response.json()).toMatchObject({
-    anchor: null,
-    body: expect.stringContaining(reference),
+  const stored = await response.json();
+  expect(stored).toMatchObject({ anchor: null, body: expect.stringContaining(reference) });
+  const preview = await page.request.get(
+    `/api/v1/references?${new URLSearchParams({ to: reference, view: "node" })}`,
+    { headers: { "Dispatch-Trees": "1" } }
+  );
+  expect(preview.status()).toBe(200);
+  expect(await preview.json()).toMatchObject({
+    node: {
+      block_id: block,
+      pin: { ref: reference, text: "The **ledger** moves first.", version: 1 },
+    },
   });
-  const link = page.getByRole("link", { name: "Source document" });
+  const link = page
+    .getByTestId(`margin-comment-${stored.id}`)
+    .getByRole("link", { name: "Source document", exact: true });
   await expect(link).toHaveAttribute("href", `${path}#b-${block}`);
   await link.click();
   await expect(paragraph).toHaveClass(/dispatch-mark-pulse/);
+  await expect(repeated.first()).not.toHaveClass(/dispatch-mark-pulse/);
 });
 
 for (const mode of ["live", "saved", "live across an empty paragraph"] as const) {
@@ -1616,28 +1643,29 @@ for (const mode of ["live", "saved", "live across an empty paragraph"] as const)
         if (selection === null) throw new Error("Expected a browser selection");
         const atBoundary = (range: Range) =>
           range.startContainer === root && range.startOffset === boundary;
-        const select = () => {
-          const range = document.createRange();
-          range.setStart(root, boundary);
-          range.setEnd(end, endWord + "follows".length);
-          selection.removeAllRanges();
-          selection.addRange(range);
-          const actual = selection.getRangeAt(0);
-          return { atChildBoundary: atBoundary(actual), text: actual.toString() };
+        const range = document.createRange();
+        range.setStart(root, boundary);
+        range.setEnd(end, endWord + "follows".length);
+        selection.removeAllRanges();
+        selection.addRange(range);
+        const selectedRange = selection.getRangeAt(0);
+        const initial = {
+          atChildBoundary: atBoundary(selectedRange),
+          text: selectedRange.toString(),
         };
-        const initial = select();
         const beforeQuote = (event: MouseEvent) => {
           if (
             !(event.target instanceof Element) ||
-            event.target.closest('.dispatch-action-bar button[aria-keyshortcuts="q"]') === null
+            !event.target.closest(".dispatch-action-bar button")?.textContent?.startsWith("Quote reply")
           ) {
             return;
           }
           document.removeEventListener("click", beforeQuote, true);
-          const wasAtChildBoundary =
-            selection.rangeCount === 1 && atBoundary(selection.getRangeAt(0));
-          // Preserve the editor-root representation of the same selected words through the click.
-          console.log(`editor-root-quote:${JSON.stringify({ ...select(), wasAtChildBoundary })}`);
+          const actual = selection.rangeCount === 1 ? selection.getRangeAt(0) : undefined;
+          console.log(`editor-root-quote:${JSON.stringify({
+            atChildBoundary: actual !== undefined && atBoundary(actual),
+            text: actual?.toString() ?? "",
+          })}`);
         };
         document.addEventListener("click", beforeQuote, true);
         return initial;
@@ -1652,11 +1680,14 @@ for (const mode of ["live", "saved", "live across an empty paragraph"] as const)
     await page
       .locator(".dispatch-action-bar:visible")
       .getByRole("button", { name: "Quote reply" })
-      .click();
+      .dispatchEvent("click");
     const actionSelection = JSON.parse(
       (await boundaryAtClick).text().slice("editor-root-quote:".length)
     );
-    expect(actionSelection).toMatchObject(selected);
+    expect(actionSelection).toEqual({
+      atChildBoundary: true,
+      text: expect.stringMatching(/^The ledger moves first\.\s*The mirror follows$/),
+    });
     const form = page.locator("[data-margin-composer]");
     const field = form.getByRole("textbox", { name: "Comment", exact: true });
     await expect(field).toBeFocused();
@@ -1741,32 +1772,30 @@ for (const boundary of ["start", "end", "both", "both with empty paragraphs"] as
         const document = root.ownerDocument;
         const selection = document.getSelection();
         if (selection === null) throw new Error("Expected a browser selection");
-        const select = () => {
-          const range = document.createRange();
-          range.setStart(boundary === "end" ? word : root, boundary === "end" ? 0 : startIndex);
-          range.setEnd(
-            boundary === "start" ? word : root,
-            boundary === "start" ? "ledger".length : endIndex
-          );
-          selection.removeAllRanges();
-          selection.addRange(range);
-          const actual = selection.getRangeAt(0);
-          return {
-            startsAtRoot: actual.startContainer === root && actual.startOffset === startIndex,
-            endsAtRoot: actual.endContainer === root && actual.endOffset === endIndex,
-            text: actual.toString(),
-          };
-        };
-        const initial = select();
+        const describe = (actual: Range) => ({
+          startsAtRoot: actual.startContainer === root && actual.startOffset === startIndex,
+          endsAtRoot: actual.endContainer === root && actual.endOffset === endIndex,
+          text: actual.toString(),
+        });
+        const range = document.createRange();
+        range.setStart(boundary === "end" ? word : root, boundary === "end" ? 0 : startIndex);
+        range.setEnd(
+          boundary === "start" ? word : root,
+          boundary === "start" ? "ledger".length : endIndex
+        );
+        selection.removeAllRanges();
+        selection.addRange(range);
+        const initial = describe(selection.getRangeAt(0));
         const beforeQuote = (event: MouseEvent) => {
           if (
             !(event.target instanceof Element) ||
-            event.target.closest('.dispatch-action-bar button[aria-keyshortcuts="q"]') === null
+            !event.target.closest(".dispatch-action-bar button")?.textContent?.startsWith("Quote reply")
           ) {
             return;
           }
           document.removeEventListener("click", beforeQuote, true);
-          console.log(`single-block-quote:${JSON.stringify(select())}`);
+          const actual = selection.rangeCount === 1 ? describe(selection.getRangeAt(0)) : null;
+          console.log(`single-block-quote:${JSON.stringify(actual)}`);
         };
         document.addEventListener("click", beforeQuote, true);
         return initial;
@@ -1789,7 +1818,7 @@ for (const boundary of ["start", "end", "both", "both with empty paragraphs"] as
     await page
       .locator(".dispatch-action-bar:visible")
       .getByRole("button", { name: "Quote reply" })
-      .click();
+      .dispatchEvent("click");
     expect(JSON.parse((await atClick).text().slice("single-block-quote:".length))).toEqual(
       selection
     );
@@ -1800,6 +1829,7 @@ for (const boundary of ["start", "end", "both", "both with empty paragraphs"] as
     const quote = `> ${markdown}\n>\n> [Source document](${reference})\n\n`;
     const reply = "What moves next?";
     await expectQuoted(field, quote);
+    await expect(form.getByRole("button", { name: /^(Ask|Suggest)$/ })).toHaveCount(0);
     await page.keyboard.insertText(reply);
     const sent = page.waitForResponse(
       (response) =>

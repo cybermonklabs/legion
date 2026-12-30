@@ -19,7 +19,7 @@ import type {
   DeliveryCapability,
 } from "../../api/types";
 import { newSendKey } from "../../lib/send-key";
-import { draftParties } from "../refs/party-references";
+import { loadDraftParties, partyReferenceCandidates } from "../refs/party-references";
 import { ownWords } from "../threads/quote-reply";
 import {
   keyExpired,
@@ -33,7 +33,13 @@ import {
 import { SAME_ADDRESS_SEND_WORDS, SEND_KIND_WORDS } from "../writes/write-words";
 import { type CarriedBlock, textareaValue } from "./block-spans";
 import type { SeededMention } from "./composer-draft";
-import type { ComposerAnchor, ComposerKind, ComposerOwner, ReplyTarget } from "./composer-model";
+import {
+  type ComposerAnchor,
+  type ComposerKind,
+  type ComposerOwner,
+  type ReplyTarget,
+  sameAnchor,
+} from "./composer-model";
 import type { ComposerWords } from "./composer-words";
 import { ADDRESS_WORDS, DELIVERY_COMMANDS, MOVED_SEND_WORDS } from "./send-words";
 
@@ -76,21 +82,6 @@ export function sameStatement(
   b: StatementAnchor | undefined
 ): boolean {
   return a?.artifact === b?.artifact && a?.quote === b?.quote;
-}
-
-export function sameAnchor(a: ComposerAnchor | undefined, b: ComposerAnchor | undefined): boolean {
-  if (a === undefined || b === undefined) return a === b;
-  return (
-    a.artifact === b.artifact &&
-    a.mark_id === b.mark_id &&
-    (a.mark_id !== undefined ||
-      (a.quote === b.quote &&
-        a.occurrence === b.occurrence &&
-        a.source_snapshot === b.source_snapshot &&
-        a.block_range?.block_id === b.block_range?.block_id &&
-        a.block_range?.from === b.block_range?.from &&
-        a.block_range?.to === b.block_range?.to))
-  );
 }
 
 export interface SentRequest {
@@ -312,7 +303,7 @@ export function requestFor(
   return { ...next, sendKey: newSendKey() };
 }
 
-function attempt(
+async function attempt(
   sent: SentRequest & { readonly owner: Exclude<ComposerOwner, { kind: "session" }> },
   bounds: WriteBounds
 ): Promise<unknown> {
@@ -357,11 +348,18 @@ function attempt(
       bounds
     );
   }
-  const parties = draftParties(body);
+  const candidates = partyReferenceCandidates(body);
+  let named = false;
+  if (candidates.length > 0) {
+    bounds.signal?.throwIfAborted();
+    const { draftParties } = await loadDraftParties();
+    bounds.signal?.throwIfAborted();
+    named = draftParties(body, candidates).named;
+  }
   const baseBody = kind === "suggestion" && body.trim() === "" ? "Suggested replacement." : body;
   const plan =
-    !parties.named || pickedDelivery === undefined
-      ? deliveryPlan(baseBody, parties.named ? plainDelivery : undefined)
+    !named || pickedDelivery === undefined
+      ? deliveryPlan(baseBody, named ? plainDelivery : undefined)
       : { body: baseBody, delivery: pickedDelivery };
   const comment: CreateCommentInput = {
     body: plan.body,
@@ -371,7 +369,7 @@ function attempt(
         ? { ask_id: replyTo.id }
         : { reply_to: replyTo.id }),
     ...(kind === "suggestion" ? { suggestion: { replace_with: replacement } } : {}),
-    ...(parties.named ? { delivery: plan.delivery ?? plainDelivery } : {}),
+    ...(named ? { delivery: plan.delivery ?? plainDelivery } : {}),
   };
   const input = replyTo === null ? { ...comment, anchor: selection } : comment;
   return owner.kind === "issue"

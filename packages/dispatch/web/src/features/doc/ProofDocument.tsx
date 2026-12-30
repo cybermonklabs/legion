@@ -774,6 +774,7 @@ export function ProofDocument({
       : []),
     ...(definable ? [defineKey(root, () => editorRef.current)] : []),
     documentQuoteKey(() => editorRef.current, quoteReply),
+    documentQuoteKey(() => editorRef.current, quoteReply, true),
   ]);
   useEffect(() => {
     setOpenDecisionIndex((current) => Math.min(current, Math.max(openBlockAsks.length - 1, 0)));

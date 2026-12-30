@@ -10,7 +10,12 @@ import { useHeldThroughPress } from "../../hooks/useHeldThroughPress";
 import { useSending } from "../../hooks/useSending";
 import { highlightRing, textPrimaryOnSurface } from "../../theme/classes";
 import { borderDefault, textMutedOnSurfaceMuted } from "../../theme/shell-classes";
-import type { ComposerAnchor, ComposerKind, ComposerOwner } from "../conversation/composer-model";
+import {
+  type ComposerAnchor,
+  composerAnchorKey,
+  type ComposerKind,
+  type ComposerOwner,
+} from "../conversation/composer-model";
 import { useHeldSend, useHeldSends } from "../conversation/held-sends";
 import { DraftOffer, KIND_WORDS } from "../conversation/KeptDraftOffers";
 import { MentionComposer } from "../conversation/MentionComposer";
@@ -138,7 +143,7 @@ export function MarginComposerSlot({
         stoppedAside={stoppedAside}
         takeAutoFocus={takeAutoFocus}
         onKindChange={
-          composer.anchor === undefined || composer.anchor.source_snapshot !== undefined
+          composer.anchor?.mark_id === undefined
             ? undefined
             : (kind) => onKindChange(artifact, kind)
         }
@@ -166,7 +171,7 @@ export function MarginKeptDrafts({
         <DraftOffer
           body={away.draft.body}
           drop={{ label: "Discard my draft", press: () => onDiscard(away) }}
-          key={`${away.anchor.mark_id ?? ""}:${away.anchor.occurrence ?? ""}:${away.anchor.block_range?.block_id ?? ""}:${away.anchor.block_range?.from ?? ""}:${away.anchor.quote}`}
+          key={composerAnchorKey(away.anchor)}
           lead={`You wrote this draft${away.kind === undefined || away.kind === "comment" ? "" : ` as ${KIND_WORDS[away.kind]},`} for the words “${away.anchor.quote}”. It is kept here, and offered in the next compose you open on this document:`}
           replacement={away.draft.replacement}
         />

@@ -2,8 +2,10 @@ package core
 
 import (
 	"context"
+	"errors"
 
 	"fmt"
+	"math"
 
 	"net/http"
 
@@ -13,11 +15,14 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -250,6 +255,12 @@ func (s *Server) BlockReferenceNode(ctx context.Context, who model.Actor, query 
 		}
 	}
 	if ref.Pin != 0 {
+		if ref.Pin <= math.MaxInt32 && pmdoc.IsSavedQuoteBlockID(ref.Block) {
+			saved, err := s.savedQuoteBlockNode(ctx, document, query.ID, ref)
+			if err != nil || saved.Pin != nil {
+				return saved, err
+			}
+		}
 		node, current, err := refs.Node(ctx, pool, who, "block", query.ID, true)
 		if err != nil {
 			return model.GraphNode{}, err
@@ -287,6 +298,35 @@ func (s *Server) BlockReferenceNode(ctx context.Context, who model.Actor, query 
 		node.Text, err = s.visiblePlanMarkdown(ctx, pool, node.Text)
 	}
 	return node, err
+}
+
+func (s *Server) savedQuoteBlockNode(ctx context.Context, document model.GraphNode, nodeID string, ref text.Ref) (model.GraphNode, error) {
+	pool := s.Deps.Store.Pool
+	_, stored, err := s.LoadVersion(ctx, pool, document.ID, ref.Pin)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return model.GraphNode{}, nil
+	}
+	if err != nil || stored == nil {
+		return model.GraphNode{}, err
+	}
+	markdown, err := s.visiblePlanMarkdown(ctx, pool, stored.Text)
+	if err != nil {
+		return model.GraphNode{}, err
+	}
+	body, found, err := pmdoc.SavedQuoteBlockText(markdown, ref.Block)
+	if err != nil || !found {
+		return model.GraphNode{}, err
+	}
+	address := refs.BlockRef(document.Ref, ref.Block) + "@v" + strconv.Itoa(ref.Pin)
+	return model.GraphNode{
+		Kind: "block", ID: nodeID, BlockID: ref.Block, Ref: address,
+		IssueKey: document.IssueKey, Project: document.Project, Document: document.Ref,
+		Parent: &model.NodeParent{
+			Kind: "artifact", ID: document.ID, Ref: document.Ref, NamedDocument: document.NamedDocument,
+		},
+		ParentVersion: &ref.Pin, State: graphstore.StateLive, Visibility: document.Visibility,
+		Pin: &model.BlockPin{Version: ref.Pin, Ref: address, Text: body, State: model.BlockPinSaved},
+	}, nil
 }
 
 func (s *Server) blockWithText(ctx context.Context, who model.Actor, address string) (model.GraphNode, bool, error) {

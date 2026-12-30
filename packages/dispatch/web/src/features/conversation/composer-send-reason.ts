@@ -68,6 +68,7 @@ export function elsewhereReasonOf(
 }
 
 interface SubmitReasonInput {
+  readonly awaitingSeed?: boolean;
   readonly refusedKind: boolean;
   readonly deletedReply: string | undefined;
   readonly elsewhereReason: string | undefined;
@@ -83,6 +84,7 @@ interface SubmitReasonInput {
 export function resolveSubmitReason(
   outbound: DeliveryPlan,
   {
+    awaitingSeed,
     refusedKind,
     deletedReply,
     elsewhereReason,
@@ -102,7 +104,7 @@ export function resolveSubmitReason(
     (changed === undefined ? undefined : refusalWords.editChanged) ??
     (offered === undefined ? undefined : "Use your draft or discard it before you send.") ??
     preparedRefusal ??
-    draftRefusal(kind, body, replacement, outbound, refusalWords)
+    (awaitingSeed ? undefined : draftRefusal(kind, body, replacement, outbound, refusalWords))
   );
 }
 

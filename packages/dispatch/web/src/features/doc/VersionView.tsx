@@ -1,6 +1,5 @@
 import { decodeBlockId } from "@legion/contracts/dispatch-block-ref";
 import type { DocumentJSON, YDoc } from "@legion/proof-editor";
-import { versionBlockIds } from "@legion/proof-editor/display";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { useLocation } from "react-router-dom";
@@ -150,19 +149,17 @@ export function VersionView({
       if (tree === undefined) {
         editor.setMarkdown(markdown);
       }
-      const versionTree =
-        tree === undefined ? undefined : versionBlockIds(tree, editor.view.state.schema);
       const embedded =
         highlighted === undefined
           ? undefined
           : embedHighlight(
-              versionTree ?? (editor.view.state.doc.toJSON() as DocumentJSON),
+              tree ?? (editor.view.state.doc.toJSON() as DocumentJSON),
               highlighted
             );
       if (embedded !== undefined) {
         editor.setDocumentJSON(embedded);
-      } else if (versionTree !== undefined) {
-        editor.setDocumentJSON(versionTree);
+      } else if (tree !== undefined) {
+        editor.setDocumentJSON(tree);
       }
       editor.reveal();
       setHighlightMissing(highlighted !== undefined && embedded === undefined);

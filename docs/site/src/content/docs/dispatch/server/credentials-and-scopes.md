@@ -90,7 +90,9 @@ Approve-only tokens cannot mint or update personal tokens because that would put
 Keep the approve-only ask-kind check outside keyed replay, so a token cannot receive a stored answer to a non-approval ask or claim its key.
 
 Keep delegated request keys separate by subject session and acting session, so neither an ordinary token nor another delegated subject of the same owner can replay the recorded actor.
-Refuse a delegated comment on an issue or a document whose body names a session or role outside code, because Dispatch would deliver the comment to that party; the reply to the token's own delivery delivers to nobody that its body names.
+Refuse a delegated comment on an issue or a document whose authored prose names a session or role that would receive delivery.
+Links in quotes, code and footnote definitions remain citations.
+A reply to the token's own delivery sends to nobody named in its body.
 Keep each GET whose read class writes state closed to a delegated token, because what it writes is none of the text answers that the token may write.
 
 For command-plan review and reversal, use your own current sign-in in a browser, including when retrying a keyed request.

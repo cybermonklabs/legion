@@ -1601,7 +1601,7 @@ export const dispatchToolSpecs = /* @__PURE__ */ lazyToolSpecs(() => [
         .string({ max: DISPATCH_EVENT_BODY_MAX })
         .describe(
           `Pass the person's words, with or instead of selected options. Limit: ${DISPATCH_EVENT_BODY_MAX} UTF-16 code units. ` +
-            "Valid dispatch://agent/<id> and dispatch://role/<name> links outside code notify those targets. Links in option labels do not."
+            "Valid dispatch://agent/<id> and dispatch://role/<name> links in authored prose notify those targets. Links in quotes, code, footnote definitions and option labels remain citations."
         )
         .optional(),
       edited_at: z
@@ -1735,11 +1735,11 @@ export const dispatchToolSpecs = /* @__PURE__ */ lazyToolSpecs(() => [
         .describe(
           "Add role:<name>, session:<id> or person:<login> targets. Use lowercase letters, digits or hyphens in role names. " +
             "Session IDs may use letters, digits, underscores or hyphens. For a person who has signed in, use a lowercase email with a dotted domain, such as bob@example.com. " +
-            "List each target once. Outside code formatting, body links dispatch://agent/<id> and dispatch://role/<name> also send the comment. " +
+            "List each target once. Body links dispatch://agent/<id> and dispatch://role/<name> in authored prose also send the comment. Links in quotes, code and footnote definitions remain citations. " +
             "The limit is 10 distinct role or session targets across the list and body. Person mentions put the thread in the person's Inbox and do not count toward the limit. " +
             "Dispatch uses steer to deliver comment cards, not typed input. " +
             "Dispatch can retry temporary delivery failures. Read each attempt's state and role holder in the result. " +
-            "Kept means Envoy queued the attempt. Correct a refused target, or put the reference in code."
+            "Kept means Envoy queued the attempt. Correct a refused target, or put the reference in a quote or code."
         )
         .optional(),
       images: imagesArgument(

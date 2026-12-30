@@ -1709,7 +1709,7 @@ func (s *Server) ServeArtifactVersion(w http.ResponseWriter, r *http.Request, ar
 		hash := sha256.Sum256([]byte(markdown))
 		sha := hex.EncodeToString(hash[:])
 		version.SHA256 = &sha
-		reader := s.readVersionDisplayTrees(r.Context(), WantsDisplayTrees(r))
+		reader := s.readVersionDisplayTrees(r.Context(), WantsDisplayTrees(r), !options.Blocks)
 		version.Authors = VisibleVersionAuthors(ctx, artifact.Project, version.Authors)
 		answer := ArtifactVersionText{Markdown: markdown, Version: version, Blocks: blocks}
 		reader.Text(&answer.MarkdownTree, markdown)

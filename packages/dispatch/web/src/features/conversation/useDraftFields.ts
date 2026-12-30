@@ -5,12 +5,11 @@ import {
   type AskOptionDraft,
   type Draft,
   emptyAskOption,
+  freshHostedDraft,
+  freshSeededDraft,
   openingSeeds,
   type SeededMention,
-  seededDraft,
-  seedHostedDraft,
 } from "./composer-draft";
-import type { ComposerOwner } from "./composer-model";
 import type { MentionFieldChange, MentionFieldHandle } from "./MentionField";
 import type { SentRequest } from "./send-request";
 import { appendInFocusedTextarea, appendToDraft, markHostEdit } from "./textarea-edit";
@@ -22,7 +21,6 @@ interface DraftFieldsInput {
   readonly followedBlocksRef: RefObject<FollowedBlocks | undefined>;
   readonly hostSeedsRef: RefObject<readonly SeededMention[]>;
   readonly hosted: boolean;
-  readonly owner: ComposerOwner;
   readonly previousBodyRef: RefObject<string>;
   readonly replaceDraft: (draft: Draft) => void;
   readonly replacement: string;
@@ -40,7 +38,6 @@ export function useDraftFields({
   followedBlocksRef,
   hostSeedsRef,
   hosted,
-  owner,
   previousBodyRef,
   replaceDraft,
   replacement,
@@ -90,11 +87,11 @@ export function useDraftFields({
   };
   const clearDraft = () => {
     if (hosted) {
-      const seed = seedHostedDraft("", seedMentions[0]);
+      const seed = freshHostedDraft(seedMentions[0]);
       hostSeedsRef.current = seed.seeds;
       replaceDraft({ body: seed.body });
     } else {
-      replaceDraft({ body: seededDraft(seedMentions, "", owner) });
+      replaceDraft({ body: freshSeededDraft(seedMentions) });
     }
     setAskOptions([emptyAskOption()]);
   };

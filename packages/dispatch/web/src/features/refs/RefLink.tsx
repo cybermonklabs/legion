@@ -7,7 +7,6 @@ import {
   wordsAreAddress,
   wordsFormatting,
 } from "@legion/contracts/dispatch-mentions";
-import { isVersionBlockId } from "@legion/proof-editor/display";
 import { createContext, type ReactNode, useContext, useLayoutEffect, useState } from "react";
 
 import { dispatchOrigins, hereHref } from "../../api/origins";
@@ -91,23 +90,17 @@ export function RefLink({
     address
   );
   const href = useReferenceHref(route);
-  const savedBlock =
-    documentBlock &&
-    "block" in route &&
-    route.block?.pin !== undefined &&
-    isVersionBlockId(route.block.id);
-  const unlink = missing && !savedBlock;
   useLayoutEffect(() => {
-    if (anchor instanceof HTMLAnchorElement && href !== undefined && !unlink) {
+    if (anchor instanceof HTMLAnchorElement && href !== undefined && !missing) {
       anchor.setAttribute("href", href);
     }
-  }, [anchor, href, unlink]);
+  }, [anchor, href, missing]);
   useLayoutEffect(() => {
-    if (anchor === undefined || !unlink) {
+    if (anchor === undefined || !missing) {
       return;
     }
     return unlinkMissingReference(anchor);
-  }, [anchor, unlink]);
+  }, [anchor, missing]);
   const wordedMarked = useContext(WordedLinksMarked);
   const issueKey = issueOfRoute(route);
   const issue: IssueMark | undefined =

@@ -53,12 +53,15 @@ export function useDocumentQuoteReply(
         : undefined;
     const start = firstContentNode ?? selection.startContainer;
     const element = start instanceof Element ? start : start.parentElement;
-    const host = element?.closest(`[data-proof-block-type]${BLOCK_ID_SELECTOR}`);
-    const id =
-      range?.block_id ??
-      (host ?? element?.closest(BLOCK_ID_SELECTOR))?.getAttribute(BLOCK_ID_ATTRIBUTE);
+    const host =
+      (version === undefined
+        ? element?.closest(`[data-proof-block-type]${BLOCK_ID_SELECTOR}`)
+        : undefined) ?? element?.closest(BLOCK_ID_SELECTOR);
+    const id = range?.block_id ?? host?.getAttribute(BLOCK_ID_ATTRIBUTE);
     const block =
-      id == null ? undefined : withBlock(documentRoute(artifact), id, version?.toString());
+      id == null || (version !== undefined && !/^saved-quote-[0-9a-f]{64}$/u.test(id))
+        ? undefined
+        : withBlock(documentRoute(artifact), id, version?.toString());
     const source = buildDispatchReference(block ?? route);
     const quoteBlocks = [...blocks, `[Source document](${source})`];
     if (key !== null) {
@@ -92,11 +95,15 @@ export function useDocumentQuoteReply(
 
 export function documentQuoteKey(
   editor: () => EditorHandle | undefined,
-  quote: DocumentQuoteReply
+  quote: DocumentQuoteReply,
+  editing = false
 ): KeyBinding {
   const selected = () => {
     const view = editor()?.view;
-    if (view === undefined || view.dom.closest("[hidden]") !== null) return undefined;
+    if (view === undefined || view.editable !== editing || view.dom.closest("[hidden]") !== null) {
+      return undefined;
+    }
+    if (editing && !view.hasFocus()) return undefined;
     const active = view.dom.ownerDocument.activeElement;
     if (
       active instanceof HTMLSelectElement ||
@@ -107,15 +114,15 @@ export function documentQuoteKey(
     const range = documentQuoteRange(view.dom);
     if (range !== undefined) return { range, view };
   };
-  return {
-    ...quoteReplyKey(
-      "Quote selected document words in a reply",
-      () => {
-        const selection = selected();
-        if (selection !== undefined) quote(selection.view, selection.range);
-      },
-      () => selected() !== undefined
-    ),
-    inEditable: true,
-  };
+  const binding = quoteReplyKey(
+    "Quote selected document words in a reply",
+    () => {
+      const selection = selected();
+      if (selection !== undefined) quote(selection.view, selection.range);
+    },
+    () => selected() !== undefined
+  );
+  return editing
+    ? { ...binding, id: "quote-reply-in-editor", inEditable: true, keys: "$mod+Alt+q" }
+    : binding;
 }

@@ -108,12 +108,18 @@ export function blockQuoteRange(
     start = doc.resolve(Math.max(from, first.start()));
     end = doc.resolve(Math.min(to, last.end()));
   }
-  if (!start.sameParent(end) || !start.parent.isTextblock || start.pos >= end.pos) return undefined;
-  const id = blockIdOf(start.parent);
+  if (!start.sameParent(end) || start.pos >= end.pos) return undefined;
+  const { parent: block, parentOffset: localFrom } = start;
+  const localTo = end.parentOffset;
+  const blockType = block.type.name;
+  if (blockType !== "paragraph" && blockType !== "heading" && blockType !== "code_block") {
+    return undefined;
+  }
+  const id = blockIdOf(block);
   if (id === null) return undefined;
-  const quote = start.parent
-    .textBetween(start.parentOffset, end.parentOffset, "", " ")
-    .replaceAll("\u0000", "\uFFFD");
-  if (quote.trim() === "") return undefined;
-  return { block_id: id, from: start.parentOffset, to: end.parentOffset, quote };
+  const { text: quote } = indexedQuoteText(block.cut(localFrom, localTo));
+  if (quote.length !== localTo - localFrom || quote.trim() === "" || /\p{Surrogate}/u.test(quote)) {
+    return undefined;
+  }
+  return { block_id: id, from: localFrom, to: localTo, quote };
 }

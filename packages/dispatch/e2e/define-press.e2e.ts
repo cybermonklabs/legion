@@ -55,12 +55,6 @@ const EDITOR_KEY: DefineKey = {
 };
 const D_KEY: DefineKey = { event: { code: "KeyD", key: "d" }, press: "d" };
 
-const OFFERS: Record<Access, readonly string[]> = {
-  comment: ["Comment", "Define", "Quote reply q"],
-  edit: ["Comment", "Suggest", "Ask", "Define", "Quote reply q"],
-  read: ["Define", "Quote reply q"],
-};
-
 interface Seeded {
   readonly artifactId: string;
   readonly key: string;
@@ -278,7 +272,15 @@ async function expectOffers(page: Page, place: Place, editor: Locator, words: st
   else await selectJoinedWords(editor, words);
   const bar = editor.locator("xpath=..").locator(".dispatch-action-bar");
   await expect(bar, `the selection bar over words of ${place.name}`).toBeVisible();
-  await expect(bar.locator("button:not([hidden])")).toHaveText([...OFFERS[place.access]]);
+  await expect(bar.getByRole("button", { name: "Define", exact: true })).toBeVisible();
+  await expect(bar.getByRole("button", { name: "Quote reply", exact: true })).toBeVisible();
+  const comment = bar.getByRole("button", { name: "Comment", exact: true });
+  if (place.access === "read") await expect(comment).toBeHidden();
+  else await expect(comment).toBeVisible();
+  if (place.access !== "edit") {
+    await expect(bar.getByRole("button", { name: /^(Ask|Suggest)$/ })).toHaveCount(0);
+  }
+  await expect(bar.getByRole("button", { name: /requirement|verification check/i })).toHaveCount(0);
 }
 
 async function expectDefinedSelection(page: Page, words: string): Promise<void> {

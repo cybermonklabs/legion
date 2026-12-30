@@ -51,7 +51,8 @@ function getAnchorBox(view: EditorView, range: MarkRange) {
 
 export function positionBar(bar: HTMLElement, view: EditorView, range: MarkRange | Range): void {
   try {
-    const anchorBox = "from" in range ? getAnchorBox(view, range) : range.getBoundingClientRect();
+    const quoted = !("from" in range);
+    const anchorBox = quoted ? range.getBoundingClientRect() : getAnchorBox(view, range);
     if (typeof bar.getBoundingClientRect !== "function") return;
     if (typeof view.dom.getBoundingClientRect !== "function") return;
     const barRect = bar.getBoundingClientRect();
@@ -81,8 +82,50 @@ export function positionBar(bar: HTMLElement, view: EditorView, range: MarkRange
             Math.min(center - barRect.width / 2, viewportW - barRect.width - MARGIN)
           );
     bar.style.left = `${left}px`;
-    bar.style.top = `${top}px`;
+    const clearTop = quoted
+      ? clearOfFlagStrip(
+          view.dom.ownerDocument,
+          { top, left, bottom: top + barRect.height, right: left + barRect.width },
+          minTop,
+          maxTop
+        )
+      : top;
+    bar.style.top = `${clearTop}px`;
   } catch {}
+}
+
+function clearOfFlagStrip(
+  document: Document,
+  bounds: Pick<DOMRect, "top" | "bottom" | "left" | "right">,
+  minTop: number,
+  maxTop: number
+): number {
+  const height = bounds.bottom - bounds.top;
+  let top = bounds.top;
+  for (const strip of document.querySelectorAll(".mark-mobile-strip-selection")) {
+    const other = strip.getBoundingClientRect();
+    if (
+      other.height <= 0 ||
+      other.right <= bounds.left ||
+      other.left >= bounds.right ||
+      other.bottom <= top ||
+      other.top >= top + height
+    ) {
+      continue;
+    }
+    const above = other.top - height - MARGIN;
+    const below = other.bottom + MARGIN;
+    if (above >= minTop) top = above;
+    else if (below <= maxTop) top = below;
+  }
+  return top;
+}
+
+function placeTouchBar(bar: HTMLElement): void {
+  bar.style.bottom = "";
+  const bounds = bar.getBoundingClientRect();
+  const top = clearOfFlagStrip(bar.ownerDocument, bounds, MARGIN, bounds.top);
+  if (top !== bounds.top) bar.style.bottom = `${window.innerHeight - top - bounds.height}px`;
 }
 
 const controllers = new WeakMap<EditorView, ActionBarController>();
@@ -122,10 +165,15 @@ class ActionBarController {
   private readonly editButtons: HTMLButtonElement[] = [];
   private commentButton: HTMLButtonElement | undefined;
   private quoteButton: HTMLButtonElement | undefined;
+  private quoteShortcut: HTMLElement | undefined;
   private lastQuote: Range | undefined;
   private definedRange: MarkRange | null = null;
   private readonly positionRead = createFrameRead(() => {
-    if (this.destroyed || this.bar.style.display === "none" || this.isTouchSelection()) return;
+    if (this.destroyed || this.bar.style.display === "none") return;
+    if (this.isTouchSelection()) {
+      if (this.lastQuote !== undefined) placeTouchBar(this.bar);
+      return;
+    }
     const anchor = this.lastQuote ?? this.lastRange;
     if (anchor !== null) positionBar(this.bar, this.view, anchor);
   });
@@ -251,7 +299,12 @@ class ActionBarController {
     const offersMarks = range !== null && offersActions(view, range, this.defines);
     for (const button of this.editButtons) button.hidden = !offersMarks || access !== "edit";
     if (this.commentButton) this.commentButton.hidden = !offersMarks || access === "read";
-    if (this.quoteButton) this.quoteButton.hidden = quote === undefined;
+    if (this.quoteButton && this.quoteShortcut) {
+      this.quoteButton.hidden = quote === undefined;
+      this.quoteShortcut.hidden = view.editable;
+      if (view.editable) this.quoteButton.removeAttribute("aria-keyshortcuts");
+      else this.quoteButton.setAttribute("aria-keyshortcuts", "q");
+    }
     if (!sameRange(range, this.definedRange)) this.definedRange = null;
     this.lastRange = range;
     this.lastQuote = quote;
@@ -267,6 +320,7 @@ class ActionBarController {
     }
 
     this.clearSelectionSettleTimer();
+    this.bar.style.bottom = "";
     delete this.bar.dataset.touch;
     this.bar.style.display = "flex";
     this.positionRead.schedule();
@@ -310,6 +364,7 @@ class ActionBarController {
         this.bar.style.left = "";
         this.bar.style.top = "";
         this.bar.style.display = "flex";
+        if (this.lastQuote !== undefined) this.positionRead.schedule();
       },
       Math.max(0, TOUCH_SELECTION_SETTLE_DELAY - elapsed)
     );
@@ -433,10 +488,10 @@ class ActionBarController {
         this.hideBar();
         quote(this.view, range);
       });
-      this.quoteButton.setAttribute("aria-keyshortcuts", "q");
       const shortcut = document.createElement("kbd");
       shortcut.textContent = "q";
       shortcut.setAttribute("aria-hidden", "true");
+      this.quoteShortcut = shortcut;
       this.quoteButton.append(" ", shortcut);
       this.bar.appendChild(this.quoteButton);
     }

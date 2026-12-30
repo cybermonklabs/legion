@@ -50,4 +50,3 @@ export type {
   ReferenceTarget,
 } from "./reference-titles";
 export { isTaskFormCommentParagraph } from "./task-form-comment";
-export { isVersionBlockId, versionBlockIds } from "./version-block-ids";

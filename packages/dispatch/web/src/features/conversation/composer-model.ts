@@ -60,6 +60,31 @@ export type ComposerAnchor =
       readonly source_snapshot: string;
     };
 
+function anchorIdentity(anchor: ComposerAnchor): readonly (string | number | undefined)[] {
+  if (anchor.mark_id !== undefined) return [anchor.artifact, anchor.mark_id];
+  const range = anchor.block_range;
+  return [
+    anchor.artifact,
+    anchor.occurrence,
+    range?.block_id,
+    range?.from,
+    range?.to,
+    anchor.source_snapshot,
+    anchor.quote,
+  ];
+}
+
+export function composerAnchorKey(anchor: ComposerAnchor): string {
+  return JSON.stringify(anchorIdentity(anchor));
+}
+
+export function sameAnchor(a: ComposerAnchor | undefined, b: ComposerAnchor | undefined): boolean {
+  if (a === undefined || b === undefined) return a === b;
+  const first = anchorIdentity(a);
+  const second = anchorIdentity(b);
+  return first.length === second.length && first.every((value, index) => value === second[index]);
+}
+
 export interface AnchorRefusal {
   readonly markId: string;
   readonly text: string;

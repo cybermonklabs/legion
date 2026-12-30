@@ -528,9 +528,7 @@ const PRESET_REMARK_PLUGINS: ReadonlySet<MilkdownPlugin> = new Set(
 
 const commonmarkPreset = commonmark.filter((plugin) => !PRESET_REMARK_PLUGINS.has(plugin));
 
-const gfmPreset = outlinerGfm
-  .filter((plugin) => !PRESET_REMARK_PLUGINS.has(plugin))
-  .map((plugin) => (plugin === tableEditingPlugin ? proofTableEditingPlugin : plugin));
+const gfmPreset = outlinerGfm.filter((plugin) => !PRESET_REMARK_PLUGINS.has(plugin));
 
 async function theConstruction(
   root: HTMLElement,
@@ -555,7 +553,13 @@ async function theConstruction(
     .use(commonmarkPreset)
     .use(opts.nativeLinkPath === undefined ? [] : nativeDispatchLinkSchema(opts.nativeLinkPath))
     .use(clipboardPastePlugin)
-    .use(gfmPreset)
+    .use(
+      gfmPreset.map((plugin) =>
+        plugin === tableEditingPlugin
+          ? proofTableEditingPlugin(proofMarks && opts.onQuoteReply !== undefined)
+          : plugin
+      )
+    )
     .use(
       milkdownRemarkPlugins({
         rawHtml: "refuse",

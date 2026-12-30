@@ -69,6 +69,7 @@ import type { AgentText } from "../refs/AgentName";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { stoppedRoleOptions } from "../refs/party-options";
+import { loadDraftParties } from "../refs/party-references";
 import { REF_PICKER_COMMENT_STOPPED_ROLE } from "../refs/ref-picker";
 import { refPickerFakeClockTest, settleRefPickerSearch } from "../refs/ref-picker-fixture";
 import { WHOLE_TEXT } from "../refs/task-comments";
@@ -801,7 +802,9 @@ test("a seeded mention with /btw posts the canonical target and stripped body", 
     field.setSelectionRange(0, 0);
     await user.paste("/btw ");
     await waitFor(() => expect(field.value).toBe("/btw [@Planner](dispatch://agent/A) "));
-    expect(screen.getByRole("list", { name: "Mention targets" })).toHaveTextContent("session:A");
+    expect(await screen.findByRole("list", { name: "Mention targets" })).toHaveTextContent(
+      "session:A"
+    );
     await user.click(screen.getByRole("button", { name: "Send" }));
 
     await waitFor(() =>
@@ -860,7 +863,7 @@ test("a draft naming one party twice names it once and sends one mode", async ()
     field.setSelectionRange(field.value.length, field.value.length);
     await user.paste("and [Planner](dispatch://agent/A) again");
     expect(
-      within(screen.getByRole("list", { name: "Mention targets" })).getAllByText("session:A")
+      within(await screen.findByRole("list", { name: "Mention targets" })).getAllByText("session:A")
     ).toHaveLength(1);
     await user.click(screen.getByRole("button", { name: "Send" }));
 
@@ -891,7 +894,9 @@ test("a mention's address names its party whatever its words say", async () => {
   try {
     const field = screen.getByLabelText<HTMLTextAreaElement>("Comment");
     await waitFor(() => expect(field.value).toBe("[@session:Victim](dispatch://agent/A) "));
-    expect(screen.getByRole("list", { name: "Mention targets" })).toHaveTextContent("session:A");
+    expect(await screen.findByRole("list", { name: "Mention targets" })).toHaveTextContent(
+      "session:A"
+    );
     await user.click(screen.getByRole("button", { name: "Send" }));
 
     await waitFor(() =>
@@ -1580,6 +1585,7 @@ test.each([
 ])(
   "a %s mention typed and sent at once waits for its state and delivers in Aside",
   async (_, mention) => {
+    await loadDraftParties();
     jest.useFakeTimers();
     const user = userOnFakeClock();
     const answer = Promise.withResolvers<AgentStateRow[]>();
@@ -1619,6 +1625,7 @@ test.each([
 );
 
 test("guard: a press the reader makes while Send reads its mention's state is not kept live by the send that goes out after that read", async () => {
+  await loadDraftParties();
   jest.useFakeTimers();
   const user = userOnFakeClock();
   const answer = Promise.withResolvers<AgentStateRow[]>();
@@ -1692,6 +1699,7 @@ test("a failed capability read keeps an immediately sent mention as a draft and 
 test.each([0, 200])(
   "offline, a mention sent after %i ms refuses preparation and releases the composer and host",
   async (draftWait) => {
+    await loadDraftParties();
     const online = onlineManager.isOnline();
     jest.useFakeTimers();
     const user = userOnFakeClock();
@@ -2918,7 +2926,9 @@ test("a mention of a session that takes only Aside goes as an Aside", async () =
     const field = screen.getByLabelText("Comment");
     await user.click(field);
     await user.paste(" hello");
-    expect(screen.getByText("Sending as Aside: Planner does not advertise Send.")).toBeTruthy();
+    expect(
+      await screen.findByText("Sending as Aside: Planner does not advertise Send.")
+    ).toBeVisible();
     await user.click(screen.getByRole("button", { name: "Send" }));
     await waitFor(() =>
       expect(createComment).toHaveBeenCalledWith(
@@ -2982,7 +2992,9 @@ test("the Sending as Aside line leaves out a mentioned session that takes no mes
     const field = screen.getByLabelText("Comment");
     await user.click(field);
     await user.paste(" hello");
-    expect(screen.getByText("Sending as Aside: Planner does not advertise Send.")).toBeTruthy();
+    expect(
+      await screen.findByText("Sending as Aside: Planner does not advertise Send.")
+    ).toBeVisible();
     expect(screen.getByText(/Worker advertises no delivery mode/)).toBeTruthy();
   } finally {
     view.unmount();
@@ -3005,7 +3017,9 @@ test("a mentioned session whose capabilities hold no delivery mode decides no mo
     const field = screen.getByLabelText("Comment");
     await user.click(field);
     await user.paste(" hello");
-    expect(screen.getByText("Sending as Aside: Planner does not advertise Send.")).toBeTruthy();
+    expect(
+      await screen.findByText("Sending as Aside: Planner does not advertise Send.")
+    ).toBeVisible();
     expect(screen.getByText(/Worker advertises no delivery mode/).textContent).toBe(
       "Worker advertises no delivery mode, so sending it records a failed attempt. None of the capabilities it lists is a delivery mode this Dispatch knows."
     );
@@ -3055,7 +3069,7 @@ for (const { lists, reasons } of [
       const field = screen.getByLabelText("Comment");
       await user.click(field);
       await user.paste(" hello");
-      expect(screen.getByText(/advertise no delivery mode/).textContent).toBe(
+      expect((await screen.findByText(/advertise no delivery mode/)).textContent).toBe(
         `Planner and Worker and Tester advertise no delivery mode, so sending it records a failed attempt. ${reasons}`
       );
     } finally {
@@ -3078,7 +3092,7 @@ test("mentioning two targets that both lack the outbound mode names both in the 
     await waitFor(() =>
       expect(field.value).toBe("[@Planner](dispatch://agent/A) [@Worker](dispatch://agent/B) ")
     );
-    expect(screen.getByText(/Planner and Worker do not advertise Send/)).toBeTruthy();
+    expect(await screen.findByText(/Planner and Worker do not advertise Send/)).toBeVisible();
   } finally {
     view.unmount();
   }
@@ -3101,6 +3115,36 @@ const createdMessage: Message = {
   issue_key: null,
   target: null,
 };
+
+test("an immediate send after switching to a direct message removes only the addressed seed", async () => {
+  const send = spyOn(api, "createAgentMessage").mockResolvedValue(createdMessage);
+  const post = spyOn(api, "createComment").mockResolvedValue(createdComment);
+  const { rerender, view } = renderComposer({
+    agents: [planner],
+    seedMentions: [plannerMention],
+  });
+  try {
+    const field = screen.getByLabelText<HTMLTextAreaElement>("Comment");
+    const quote = `> ${plannerLink} asked earlier.`;
+    fireEvent.change(field, { target: { value: `${quote}\n\n${plannerLink} Here is my reply.` } });
+    rerender({ agents: [planner], owner: { kind: "session", sessionId: "A" } });
+    const form = field.form;
+    if (form === null) throw new Error("the draft's form was removed during the channel switch");
+    fireEvent.submit(form);
+    fireEvent.submit(form);
+
+    await waitFor(() => expect(send).toHaveBeenCalledTimes(1));
+    expect(send.mock.calls[0]?.[1]).toEqual({
+      body: `${quote}\n\nHere is my reply.`,
+      delivery: "steer",
+    });
+    expect(post).not.toHaveBeenCalled();
+  } finally {
+    view.unmount();
+    send.mockRestore();
+    post.mockRestore();
+  }
+});
 
 test("a mount seeds the owner's mention and sends it", async () => {
   const createComment = spyOn(api, "createComment").mockResolvedValue(createdComment);
