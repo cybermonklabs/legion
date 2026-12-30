@@ -71,7 +71,7 @@ func TestIssueCIWaitReadsWithinReaderLimitsAtVolume(t *testing.T) {
 
 	const query = "SELECT project, issue_key, repo, number, head_sha, job_id, status FROM events.issue_ci_jobs(project = 'TL', issue_key = 'TL-96')"
 	const want = "TL\tTL-96\ta/target\t96\tffffffffffffffffffffffffffffffffffffffff\t9000001\tcompleted"
-	if got := timelineRows(t, store, query); got != want {
+	if got := store.Query(t, telemetrytest.DispatchReader, query); got != want {
 		t.Fatalf("target job = %q, want %q", got, want)
 	}
 	pruned := timedRead(t, store, telemetrytest.DispatchReader, query)

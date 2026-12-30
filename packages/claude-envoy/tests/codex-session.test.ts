@@ -32,7 +32,7 @@ import type { ChannelConnection, ChannelTopicSubscription } from "../src/channel
 import { startCodexAgentStream } from "../src/codex/codex-agent-stream"
 import { askSideQuestion, codexProcessEnv, fitArgument, queueMessage } from "../src/codex/codex-cli"
 import { CodexRollout } from "../src/codex/codex-history"
-import type { CodexInboxItem } from "../src/codex/codex-inbox"
+import { type CodexInboxItem, NO_DELIVERIES } from "../src/codex/codex-inbox"
 import { withSharedCodexMutation } from "../src/codex/codex-owner"
 import { processStarted, processStartedLater } from "../src/codex/codex-process-reads"
 import { callingThread } from "../src/codex/codex-server"
@@ -375,7 +375,7 @@ describe("the Codex live view", () => {
       })
       const rollout = new CodexRollout(
         "rollout.jsonl",
-        "inbox",
+        NO_DELIVERIES,
         () => {},
         async () => undefined,
       )
@@ -458,10 +458,12 @@ describe("the Codex live view", () => {
     expect(messages[2]?.["parts"]).toEqual([
       {
         argsText: '{\n  "cmd": "ls"\n}',
+        kind: "execute",
         title: "ls",
         toolCallId: "c1",
         toolName: "exec_command",
         type: "tool-call",
+        view: { command: "ls", kind: "execute" },
       },
     ])
     expect(messages[3]).toMatchObject({ dispatchMessageId: "message-2" })
@@ -1011,6 +1013,106 @@ describe("the Codex router of a person's messages", () => {
     await session.router.route(frame("btw", "question"))
     await until("the Codex side-turn error reply", () => session.replies.length === 1)
     expect(await recordedTakes(session.takeDirectory, "s1")).toEqual(new Set())
+  })
+
+  test("answerBtw: a late Codex answer after shutdown still leaves its reply and note", async () => {
+    const askHold = Promise.withResolvers<string>()
+    const stateFile = userTurnStateFile(directory, `router-${Math.random()}`)
+    const takeDirectory = `${stateFile}.takes`
+    const replies: DeliveryReplyArgs[] = []
+    const warnings: string[] = []
+    const router = createCodexUserTurnRouter({
+      ask: () => askHold.promise,
+      deliver: async () => {},
+      dispatch: async () =>
+        ({
+          acceptMessageDelivery: async (id: string) => ({
+            body: "question",
+            delivery: "steer",
+            message_id: id,
+          }),
+          acceptCommentDelivery: async (id: string) => ({
+            body: "question",
+            delivery: "steer",
+            comment_id: id,
+          }),
+        }) as unknown as DispatchClient,
+      taken: async (take) => {
+        await recordTakenMessage(takeDirectory, take).catch((error) => warnings.push(String(error)))
+      },
+      reply: async (_delivery, result) => {
+        replies.push(result)
+      },
+      sessionId: () => "s1",
+      state: userTurnState(stateFile, await readUserTurnState(stateFile)),
+      warn: (text) => {
+        warnings.push(text)
+      },
+    })
+    const write = await router.prepare(
+      frame("btw", "held question"),
+      () => undefined,
+      () => undefined,
+    )
+    write?.handoff()
+    await router.answersPosted()
+    await router.idle()
+    askHold.resolve("late answer")
+    await until("the late reply", () => replies.length > 0)
+    expect(replies).toHaveLength(1)
+    expect(replies[0]?.body).toBe("late answer")
+    await until("the note of the late answer", async () =>
+      (await recordedTakes(takeDirectory, "s1")).has("33333333-3333-4333-8333-333333333333"),
+    )
+  })
+
+  test("answerBtw: a late Codex rejection after shutdown still leaves its error reply", async () => {
+    const askHold = Promise.withResolvers<string>()
+    const stateFile = userTurnStateFile(directory, `router-${Math.random()}`)
+    const takeDirectory = `${stateFile}.takes`
+    const replies: DeliveryReplyArgs[] = []
+    const warnings: string[] = []
+    const router = createCodexUserTurnRouter({
+      ask: () => askHold.promise,
+      deliver: async () => {},
+      dispatch: async () =>
+        ({
+          acceptMessageDelivery: async (id: string) => ({
+            body: "question",
+            delivery: "steer",
+            message_id: id,
+          }),
+          acceptCommentDelivery: async (id: string) => ({
+            body: "question",
+            delivery: "steer",
+            comment_id: id,
+          }),
+        }) as unknown as DispatchClient,
+      taken: async (take) => {
+        await recordTakenMessage(takeDirectory, take).catch((error) => warnings.push(String(error)))
+      },
+      reply: async (_delivery, result) => {
+        replies.push(result)
+      },
+      sessionId: () => "s1",
+      state: userTurnState(stateFile, await readUserTurnState(stateFile)),
+      warn: (text) => {
+        warnings.push(text)
+      },
+    })
+    const write = await router.prepare(
+      frame("btw", "held question"),
+      () => undefined,
+      () => undefined,
+    )
+    write?.handoff()
+    await router.answersPosted()
+    await router.idle()
+    askHold.reject(new Error("ask failed after shutdown"))
+    await until("the error reply", () => replies.length > 0)
+    expect(replies).toHaveLength(1)
+    expect(replies[0]?.error).toContain("ask failed after shutdown")
+    expect(await recordedTakes(takeDirectory, "s1")).toEqual(new Set())
   })
 })
 
