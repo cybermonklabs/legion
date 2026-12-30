@@ -67,8 +67,6 @@ It refuses with `<tag> holds no store migration` where `<tag>` names no release,
 1. Read the header of each migration the command printed, and take the steps they ask for before its way back, such as a list to save from a read or an issue to let reach its next step's start.
    Read "The SQL that belongs to no migration" below as well, and take here the steps its entries place while this release still runs, such as the Dispatch check that `attestation_record_way_back.sql` says to stop requiring before the daemon goes back.
    The command prints none of those procedures, so this step is the only place a rollback meets them.
-   Do not roll back past `20261224031757_task_workflow_imports`.
-   Once a project's work is in Dispatch's task workflow, Dispatch holds its current work, and no earlier release can take it back: keep that project on the task release.
 
 2. Stop every project's daemon on that database, and keep each stopped until the last step.
 
@@ -84,7 +82,6 @@ It refuses with `<tag> holds no store migration` where `<tag>` names no release,
    Use `PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -v ON_ERROR_STOP=1`, as [Reaching the daemon's database by hand](reaching-the-daemons-database-by-hand.md#reaching-the-daemons-database-by-hand) says.
    Run them separately unless their procedure requires a grouped transaction.
    The saved-workspace ways back require one transaction for their selected group blocks, not separate executions.
-   The headers of `20261225183748_issue_stopped_by` and `20261225041905_issue_stopped_by` each require one transaction for every printed way back from the first through their own, as each header says.
    Complete any prerequisite ways back before that group, as their headers require.
    Keep the other ways back in their printed order.
    A way back that holds `<PROJECT>` runs once for each project that rolls back, with `<PROJECT>` that project's key: `project` in its `legion.yaml`, the part of each of its issue keys before the hyphen, such as `LEGION`.
@@ -93,7 +90,7 @@ It refuses with `<tag> holds no store migration` where `<tag>` names no release,
    Fix what the error names, as the paragraphs above that way back say, before continuing.
    Rerun a failed grouped transaction from its beginning, not from the statement that failed.
    Rerun an ungrouped way back before the next one.
-   Where a way back refuses work that only the release the rollback leaves can resolve, as those of `20261213172834_claim_pod_replacement_hold` and `20261209072212_children_wait_owner` refuse an open preparation or a wait beside another task, and those of the two `issue_stopped_by` migrations refuse a stop their target cannot keep or a queued row their target cannot read (SQLSTATE `LGW04`), start that release again: its `Migrate` applies again each migration whose way back deleted its version row (each of the 26 from `legion-v30.0.2` does), though what those ways back deleted stays deleted.
+   Where a way back refuses work that only the release the rollback leaves can resolve, as those of `20261213172834_claim_pod_replacement_hold` and `20261209072212_children_wait_owner` refuse an open preparation or a wait beside another task, those of the two `issue_stopped_by` migrations refuse a stop their target cannot keep or a queued row their target cannot read (SQLSTATE `LGW04`), and that of `20261229143831_kept_forgotten` refuses an approval that its target could lose, start that release again: its `Migrate` applies again each migration whose way back deleted its version row (each of the 26 from `legion-v30.0.2` does), though what those ways back deleted stays deleted.
    Resolve what the refusal names with it running, then start again from step 1.
 
 6. Take the steps that come after the ways back: those that each printed migration's header asks for after its way back, such as issues of a saved list to set back to `todo`.

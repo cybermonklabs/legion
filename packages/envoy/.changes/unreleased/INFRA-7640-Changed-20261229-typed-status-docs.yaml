@@ -1,0 +1,5 @@
+kind: Changed
+body: Dispatch uses typed status-list entries and a shared status-event decoder, preserving stored answer bytes and delivery decisions. Crafted document marks and image embeds use typed objects without changing their stored form.
+time: 2026-12-29T12:00:00Z
+custom:
+  Issue: INFRA-7640

@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/natsconn"
 )
 
 // The CI intake writes one envoy.durable_ack line for each answer it sends dispatch-ci, once the
@@ -26,14 +27,14 @@ import (
 // refused as a copy of one applied or parked for a missing handler, and of a held message; give_up,
 // and no ack, for the acknowledgement of a message it will never apply, parked poison or undecodable
 // or refused for its subject; and nak for each hand-back, with a delay or without, held or not. A
-// copy of a held message, which the intake skips, and a message whose metadata does not parse get
-// no answer and so no line. Each row runs an intake of its own and stops it before it reads the
-// lines, so every answer the intake sent has its line by then. Each message of a row is a clause of
-// its own, and so is a line at a sequence no answer of the row was sent for. Mutants, each failing
-// its own message's clause: a held message's answers write no line; a failed commit's hand-back
-// writes none; the hand-back at the stop writes none; the poison park writes ack; the refusal for
-// its subject writes ack; the skipped copy of a held message writes nak; the message whose metadata
-// does not parse writes a line.
+// copy of a held message, which the intake skips, and a message whose metadata does not parse, which
+// its reader passes over as one of another consumer, get no answer and so no line. Each row runs an
+// intake of its own and stops it before it reads the lines, so every answer the intake sent has its
+// line by then. Each message of a row is a clause of its own, and so is a line at a sequence no
+// answer of the row was sent for. Mutants, each failing its own message's clause: a held message's
+// answers write no line; a failed commit's hand-back writes none; the hand-back at the stop writes
+// none; the poison park writes ack; the refusal for its subject writes ack; the skipped copy of a
+// held message writes nak; the message whose metadata does not parse writes a line.
 //
 //nolint:paralleltest // eventlinetest.Install replaces the process's Log.
 func TestTheCIIntakeWritesALineForEachAnswerToItsDurable(t *testing.T) {
@@ -232,7 +233,7 @@ func TestTheCIIntakeWritesALineForEachAnswerToItsDurable(t *testing.T) {
 
 	t.Run("a message whose metadata does not parse", func(t *testing.T) {
 		lines := eventlinetest.Install(t, eventline.Dispatch, "replica-a", time.Hour)
-		r := newCIRig(t, ciLinesRegistry(nil), ciRigOptions{})
+		r := newCIRig(t, ciLinesRegistry(nil), ciRigOptions{clientLogs: true})
 		r.tuning.fetchWait = time.Second
 		var answered atomic.Bool
 		pulls, err := r.admin.Subscribe("$JS.API.CONSUMER.MSG.NEXT."+bus.Stream+"."+ciRigDurable, func(pull *natsgo.Msg) {
@@ -249,17 +250,19 @@ func TestTheCIIntakeWritesALineForEachAnswerToItsDurable(t *testing.T) {
 		if err := r.admin.Flush(); err != nil {
 			t.Fatalf("flush the watch of the intake's pulls: %v", err)
 		}
-		failed := make(chan struct{})
-		fail := sync.OnceFunc(func() { close(failed) })
-		failOnTheMessage := func(_ context.Context, _ int, err error) {
-			if errors.Is(err, natsgo.ErrMsgNoReply) {
-				fail()
+		noFetchFails := func(running context.Context, _ int, err error) {
+			if err != nil && running.Err() == nil {
+				t.Errorf("a fetch of the intake = %v, want the message with no metadata passed over", err)
 			}
 		}
-		r.tuning.afterFetch.Store(&failOnTheMessage)
+		r.tuning.afterFetch.Store(&noFetchFails)
 		_, stop := r.start()
-		testwait.Receive(t, "the intake's fetch to fail on the message with no metadata", failed)
-		r.awaitFetches(2)
+		testwait.Until(t, "the intake's reader to say that it passed over the message with no metadata", func() ([]map[string]any, bool) {
+			lines := loggedRecords(r.logs)
+			return lines, slices.ContainsFunc(lines, func(line map[string]any) bool {
+				return line["msg"] == natsconn.ForeignDeliveryLine && line["consumer"] == ciRigDurable && line["reply"] == ""
+			})
+		})
 		after := r.publishDelivery(ciTestKind, "after", `{}`)
 		r.awaitAckFloor(after)
 		stop()
