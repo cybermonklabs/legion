@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  The Envoy image holds `/usr/local/bin/envoy-role-service`, which takes role sends over NATS on `envoy.roles.v1.send.<kind>.<identity>[.<context>]`, checks each against the caller that the NATS auth callout proved, and passes it on to one listener, which serves it as its own publish route would. It answers `delivered`, `stored`, `refused` or `unavailable`, stores nothing, and serves `/healthz`, `/readyz` and `/metrics` on `ENVOY_ROLE_LISTEN_ADDR` (`:9040`). `envoy_role_service_sends_total` counts each send by its caller's kind, outcome and reason, and `envoy_role_service_ready` says what `/readyz` says. The image's label `org.cybermonklabs.envoy.role-rules` is `0`: its listener takes role sends from the role service, so a deployment can refuse an image without the label. `packages/envoy/cmd/role-service/README.md` lists the service's settings, each reason with what an operator does for it, and the order of a move to the service and back.
+time: 2026-12-27T17:00:00Z
+custom:
+    Issue: INFRA-9913
