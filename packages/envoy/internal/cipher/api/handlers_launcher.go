@@ -198,9 +198,12 @@ func writePodPersonRefusal(w http.ResponseWriter, err error) (answered, unavaila
 // namespace and the person. It is also a request whose decision read a roster that names another
 // person than the reading its authentication took (requests.Machine.Create): the pod sends it
 // again, its authentication reads the roster afresh, and the request is decided on that one
-// reading; the log line says the roster moved. Either way the answer names the operation alone, as
-// every unavailable answer does (answerUnavailable). Any other err it leaves to the caller. op
-// names the operation.
+// reading; the log line says the roster moved. It is also a grant one of whose names' requesters
+// tag names a Google group with no read two hours old or newer (requests.RequesterGroupUnread), at
+// its release and at a request that would reuse it: the list may still name the session's person,
+// so the grant is paused, not ended, and the session sends the call again; the log line names the
+// name. Each way the answer names the operation alone, as every unavailable answer does
+// (answerUnavailable). Any other err it leaves to the caller. op names the operation.
 func rosterUnavailable(w http.ResponseWriter, op string, err error) bool {
 	if !errors.Is(err, podperson.ErrRosterUnavailable) {
 		return false
