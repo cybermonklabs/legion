@@ -201,8 +201,16 @@ export function AgentConversationPage({
   const pinned = usePinnedAgents().includes(sessionId);
   const writePin = useAgentPinWrite();
 
-  const { conversation, hasReplayOrCommands, history, replayedIds, replays, responding, status } =
-    useAgentStream(sessionId);
+  const {
+    conversation,
+    hasReplayOrCommands,
+    history,
+    pictureReports,
+    replayedIds,
+    replays,
+    responding,
+    status,
+  } = useAgentStream(sessionId);
   const { plan, subagents, turn } = conversation;
   const [holdLine, setHoldLine] = useState<LineHold>();
   const lineHold = useCallback((hold: LineHold | null) => setHoldLine(() => hold ?? undefined), []);
@@ -546,6 +554,7 @@ export function AgentConversationPage({
           front={threadFront}
           history={history}
           lineHold={lineHold}
+          pictureReports={pictureReports}
           modes={modes}
           notice={texts?.notice}
           onPickMode={setPicked}

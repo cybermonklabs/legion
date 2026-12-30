@@ -1,6 +1,7 @@
 import { describe, expect, setSystemTime, test } from "bun:test";
 import {
   AGENT_STREAM_LIMITS,
+  type AgentStreamFrame,
   type AgentStreamHistoryPage,
   isAgentStreamHistoryCursor,
   type TranscriptSources,
@@ -9,6 +10,7 @@ import {
 import { assistant, ids, materializedHistory, SESSION } from "../test/history-pages";
 import type { AgentStreamHistoryRead, AgentStreamHistorySource } from "./agent-stream";
 import { AgentStreamChildren } from "./agent-stream-children";
+import type { AgentStreamToolDescriber } from "./agent-stream-tools";
 
 const { historyMessages } = AGENT_STREAM_LIMITS;
 
@@ -27,6 +29,56 @@ async function page(
   const answer = await children.history(SESSION, before);
   if (answer === undefined) throw new Error(`Expected a page for ${before}`);
   return answer;
+}
+
+const commandRun = (command: string) => [
+  {
+    content: [{ arguments: { command }, id: "call-1", name: "bash", type: "toolCall" }],
+    role: "assistant",
+    timestamp: 1,
+  },
+  {
+    content: [{ text: `ran ${command}`, type: "text" }],
+    isError: false,
+    role: "toolResult",
+    timestamp: 2,
+    toolCallId: "call-1",
+    toolName: "bash",
+  },
+];
+
+const describing: AgentStreamToolDescriber = {
+  call: ({ arguments: args }) => ({
+    kind: "execute",
+    view: {
+      command:
+        typeof args === "object" && args !== null && "command" in args ? String(args.command) : "",
+      kind: "execute",
+    },
+  }),
+  result: () => ({ view: { exitCode: 2, kind: "execute" } }),
+  started: () => 5,
+};
+
+const DESCRIBED: Readonly<Record<string, true>> = {
+  endedAt: true,
+  kind: true,
+  startedAt: true,
+  status: true,
+  view: true,
+};
+
+function withoutDescriptions(frames: readonly AgentStreamFrame[]): unknown {
+  return JSON.parse(
+    JSON.stringify(frames, function (key, value: unknown) {
+      const holder: unknown = this;
+      const inPart =
+        typeof holder === "object" &&
+        holder !== null &&
+        ("toolCallId" in holder || "output" in holder);
+      return inPart && Object.hasOwn(DESCRIBED, key) ? undefined : value;
+    })
+  );
 }
 
 describe("a subagent's transcript", () => {
@@ -162,6 +214,99 @@ describe("a subagent's transcript", () => {
       expect(children.owns(foreign)).toBe(true);
       expect(await children.history(SESSION, foreign)).toBeUndefined();
     }
+  });
+
+  test("a page without a describer carries no tool fields, and one with a describer carries them and nothing else new", async () => {
+    const plain = new AgentStreamChildren();
+    const described = new AgentStreamChildren({ describeTools: () => describing });
+    const rows = commandRun("ls");
+    const before = await page(plain, plain.cursor("/sessions/parent/Scout.jsonl", recorded(rows)));
+    const after = await page(
+      described,
+      described.cursor("/sessions/parent/Scout.jsonl", recorded(rows))
+    );
+
+    expect(before.frames).toEqual([
+      {
+        kind: "message",
+        message: {
+          at: 1,
+          historyTie: expect.any(String),
+          id: "a1",
+          parts: [
+            {
+              argsText: '{\n  "command": "ls"\n}',
+              title: "ls",
+              toolCallId: "call-1",
+              toolName: "bash",
+              type: "tool-call",
+            },
+          ],
+          role: "assistant",
+          streaming: false,
+        },
+        seq: expect.any(Number),
+        v: 1,
+      },
+      {
+        kind: "tool-result",
+        result: { at: 2, isError: false, output: "ran ls", toolCallId: "call-1", toolName: "bash" },
+        seq: expect.any(Number),
+        v: 1,
+      },
+    ]);
+    expect(withoutDescriptions(after.frames)).toEqual(JSON.parse(JSON.stringify(before.frames)));
+    expect(
+      after.frames.flatMap((frame) => (frame.kind === "message" ? frame.message.parts : []))
+    ).toEqual([
+      {
+        argsText: '{\n  "command": "ls"\n}',
+        kind: "execute",
+        startedAt: 5,
+        title: "ls",
+        toolCallId: "call-1",
+        toolName: "bash",
+        type: "tool-call",
+        view: { command: "ls", kind: "execute" },
+      },
+    ]);
+    expect(after.frames.find((frame) => frame.kind === "tool-result")).toMatchObject({
+      result: { endedAt: 2, status: "completed", view: { exitCode: 2, kind: "execute" } },
+    });
+  });
+
+  test("each child's page is described by the describer of its own record, and a child whose describer knows nothing carries nothing, also when two children use the same call id", async () => {
+    const asked: string[] = [];
+    const knowing = "/sessions/parent/Scout.jsonl";
+    const children = new AgentStreamChildren({
+      describeTools: (record) => {
+        asked.push(record);
+        return record === knowing
+          ? describing
+          : { call: () => ({}), result: () => ({}), started: () => undefined };
+      },
+    });
+    const parts = async (record: string, command: string) =>
+      (await page(children, children.cursor(record, recorded(commandRun(command))))).frames.flatMap(
+        (frame) => (frame.kind === "message" ? frame.message.parts : [])
+      );
+
+    expect(await parts(knowing, "ls")).toEqual([
+      expect.objectContaining({ kind: "execute", startedAt: 5, toolCallId: "call-1" }),
+    ]);
+    expect(await parts("/sessions/parent/Wren.jsonl", "pwd")).toEqual([
+      {
+        argsText: '{\n  "command": "pwd"\n}',
+        title: "pwd",
+        toolCallId: "call-1",
+        toolName: "bash",
+        type: "tool-call",
+      },
+    ]);
+    expect(await parts(knowing, "ls")).toEqual([
+      expect.objectContaining({ kind: "execute", view: { command: "ls", kind: "execute" } }),
+    ]);
+    expect(new Set(asked)).toEqual(new Set([knowing, "/sessions/parent/Wren.jsonl"]));
   });
 
   test("a cursor of the session's own history is not a child's", () => {
