@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"slices"
@@ -61,9 +62,10 @@ func TestSandboxHostsMatchMountDigest(t *testing.T) {
 	}
 }
 
-// The mounted hosts file names no runner, so the sandbox's hostname must be one it maps. Else
-// each lookup of it goes to a nameserver that no action in a network namespace reaches, and
-// Bazel's musl git waits out a 5 s resolver timeout for every reflog entry and default identity.
+// The mounted hosts file names no runner, so the sandbox's hostname must be one it maps to a
+// loopback address. Else, where git has no identity configured, its lookup of the hostname goes
+// to a nameserver that no action in a network namespace reaches, and Bazel's musl git waits out
+// a 5 s resolver timeout.
 func TestSandboxHostnameIsMappedByTheMountedHosts(t *testing.T) {
 	want, configured := os.LookupEnv("LEGION_SANDBOX_HOSTNAME")
 	if !configured {
@@ -83,13 +85,21 @@ func TestSandboxHostnameIsMappedByTheMountedHosts(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read /etc/hosts: %v", err)
 	}
+	mapped := false
 	for _, line := range strings.Split(string(hosts), "\n") {
 		line, _, _ = strings.Cut(line, "#")
-		if fields := strings.Fields(line); len(fields) > 1 && slices.Contains(fields[1:], hostname) {
-			return
+		fields := strings.Fields(line)
+		if len(fields) < 2 || !slices.Contains(fields[1:], hostname) {
+			continue
 		}
+		if address, err := netip.ParseAddr(fields[0]); err != nil || !address.IsLoopback() {
+			t.Errorf("/etc/hosts maps the sandbox hostname %q to %q, which is no loopback address", hostname, fields[0])
+		}
+		mapped = true
 	}
-	t.Errorf("/etc/hosts maps no address to the sandbox hostname %q:\n%s", hostname, hosts)
+	if !mapped {
+		t.Errorf("/etc/hosts maps no address to the sandbox hostname %q:\n%s", hostname, hosts)
+	}
 }
 
 func TestNoInterfaceButLoopbackIsUp(t *testing.T) {

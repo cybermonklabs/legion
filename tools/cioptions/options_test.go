@@ -15,6 +15,7 @@ import (
 	"crypto/sha256"
 	"fmt"
 	"maps"
+	"net/netip"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -540,9 +541,11 @@ func TestAnOptionThatBuildAndTestDoNotShareIsReported(t *testing.T) {
 
 // This test checks what the candidate's option generator installs while pull-request CI
 // still uses the comparison base's setup-bazel. The canary checks what the sandbox mounts.
-// The fixture names no runner, so the sandbox must give each action a hostname the fixture
-// maps: a hostname that only a nameserver resolves costs Bazel's musl git a 5 s resolver timeout
-// per lookup inside a network namespace.
+// The fixture names no runner, so the sandbox must give each action a hostname that the fixture
+// maps to a loopback address. Else, where git has no identity configured, its lookup of the
+// hostname goes to a nameserver that no action in a network namespace reaches, and Bazel's musl
+// git waits out a 5 s resolver timeout. Every line that names the hostname option is compared,
+// so a later negation of it fails the test.
 func TestSandboxRCInstallsPinnedHosts(t *testing.T) {
 	actionDir := filepath.Join("..", "..", filepath.FromSlash(setupBazel))
 	mountDir := t.TempDir()
@@ -557,9 +560,14 @@ func TestSandboxRCInstallsPinnedHosts(t *testing.T) {
 	mapsLocalhost := false
 	for _, line := range strings.Split(string(fixture), "\n") {
 		line, _, _ = strings.Cut(line, "#")
-		if fields := strings.Fields(line); len(fields) > 1 && slices.Contains(fields[1:], "localhost") {
-			mapsLocalhost = true
+		fields := strings.Fields(line)
+		if len(fields) < 2 || !slices.Contains(fields[1:], "localhost") {
+			continue
 		}
+		if address, err := netip.ParseAddr(fields[0]); err != nil || !address.IsLoopback() {
+			t.Fatalf("hosts fixture maps localhost to %q, which is no loopback address", fields[0])
+		}
+		mapsLocalhost = true
 	}
 	if !mapsLocalhost {
 		t.Fatal("hosts fixture does not map localhost, the hostname --sandbox_fake_hostname gives each sandboxed action")
@@ -579,7 +587,7 @@ func TestSandboxRCInstallsPinnedHosts(t *testing.T) {
 	}
 	var lines []string
 	for _, line := range strings.Split(string(out), "\n") {
-		for _, option := range []string{"--sandbox_fake_hostname", "LEGION_SANDBOX_HOSTNAME", "--sandbox_add_mount_pair=", "--test_env=LEGION_SANDBOX_HOSTS_DIGEST="} {
+		for _, option := range []string{"sandbox_fake_hostname", "LEGION_SANDBOX_HOSTNAME", "--sandbox_add_mount_pair=", "--test_env=LEGION_SANDBOX_HOSTS_DIGEST="} {
 			if strings.Contains(line, option) {
 				lines = append(lines, line)
 				break
