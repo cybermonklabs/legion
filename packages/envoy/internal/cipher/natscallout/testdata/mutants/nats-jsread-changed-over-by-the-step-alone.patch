@@ -5,12 +5,12 @@
 # must fail: TestAKindStaysInTheGlobalAccountUntilTheSettingNamesIt/session
 --- a/packages/envoy/internal/cipher/natscallout/decide.go
 +++ b/packages/envoy/internal/cipher/natscallout/decide.go
-@@ -568,7 +568,7 @@
+@@ -578,7 +578,7 @@
  		return Decision{}, err
  	}
  	if entry.Kind == config.NATSJSRead {
--		changedOver := layout.Step != natslayout.StepNone && deps.Changed.Has(natsgrant.KindJSRead)
-+		changedOver := layout.Step != natslayout.StepNone
- 		if refused := refusedReader(req.User, changedOver); refused != nil {
+-		if refused := refusedReader(req.User, changed.Has(natsgrant.KindJSRead)); refused != nil {
++		if refused := refusedReader(req.User, layout.Step != natslayout.StepNone); refused != nil {
  			return Decision{}, refused
  		}
+ 	}

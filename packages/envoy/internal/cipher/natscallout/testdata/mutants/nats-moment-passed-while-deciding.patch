@@ -1,0 +1,15 @@
+# nats-moment-passed-while-deciding: a sign-in that is decided over its kind's moment is answered in the account that the kind has left.
+# package: ./internal/cipher/natscallout/
+# must fail: TestASignInDecidedOverItsKindsMomentIsDecidedAgain/over_the_moment
+--- a/packages/envoy/internal/cipher/natscallout/callout.go
++++ b/packages/envoy/internal/cipher/natscallout/callout.go
+@@ -356,9 +356,6 @@
+ 			return Decision{}, budgetRefusal("the wait for a decision slot")
+ 		}
+ 		decision, err := a.decide(ctx, a.deps, a.services, req)
+-		if !decision.Until.IsZero() && !a.deps.now().Before(decision.Until) {
+-			decision, err = a.decide(ctx, a.deps, a.services, req)
+-		}
+ 		refused := asRefusal(err)
+ 		if refused == nil && ctx.Err() != nil {
+ 			refused = budgetRefusal("the answer")

@@ -15,6 +15,7 @@ load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_test", "go_test
 # gazelle:exclude layout_live_names_live_test.go
 # gazelle:exclude layout_live_test.go
 # gazelle:exclude layout_mixed_places_live_test.go
+# gazelle:exclude layout_moment_live_test.go
 # gazelle:exclude layout_reader_census_live_test.go
 # gazelle:exclude layout_reader_live_test.go
 # gazelle:exclude layout_todays_operations_live_test.go
@@ -226,6 +227,7 @@ _LAYOUTLIVE_PARTS = {
     "layoutlive_imports_test": ["TestEachImportCarriesOnlyItsDeclaredOperation"],
     "layoutlive_live_names_test": ["TestAHostsReadAimedAtASessionReachesNoSession"],
     "layoutlive_mixed_places_test": ["TestAMessageThatNoStoreKeepsArrivesOnceInEachMixOfPlaces"],
+    "layoutlive_moment_test": ["TestAKindChangesOverAtItsMomentWithinSeconds"],
     "layoutlive_operations_test": ["TestEveryOperationTodaysGrantsAllowSucceedsFromBothPlaces"],
     "layoutlive_push_test": [
         "TestNoAimedEphemeralReachesAnotherAccount",
@@ -256,6 +258,7 @@ go_test(
         "layout_live_names_live_test.go",
         "layout_live_test.go",
         "layout_mixed_places_live_test.go",
+        "layout_moment_live_test.go",
         "layout_reader_census_live_test.go",
         "layout_reader_live_test.go",
         "layout_todays_operations_live_test.go",
@@ -297,6 +300,7 @@ go_test(
         "//packages/envoy/internal/testwait",
         "//packages/envoy/listenerwire/native",
         "//packages/envoy/natscensus",
+        "//packages/envoy/natsconn",
         "//packages/envoy/natscred",
         "//packages/envoy/natsgrant",
         "//packages/envoy/natslayout",
