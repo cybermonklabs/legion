@@ -144,6 +144,20 @@ func seedResolvedAsks(t *testing.T, handler http.Handler, deps core.Deps) (spec 
 	return spec
 }
 
+// historyText reads document's text with its blocks, which a read builds from the document's
+// stored history (a room loaded from Postgres when none is open), not from a saved version, and
+// fails the test unless the read answers 200.
+func historyText(t *testing.T, handler http.Handler, document string) string {
+	t.Helper()
+	response := apitest.TextRead(t, handler, "/api/v1/artifacts/"+document+"/text?blocks=true", true)
+	if response.Code != http.StatusOK {
+		t.Fatalf("read %s's text with its blocks: %d %s, want 200", document, response.Code, response.Body.String())
+	}
+	return apitest.DecodeBody[struct {
+		Markdown string `json:"markdown"`
+	}](t, response).Markdown
+}
+
 // requireNamesBothCounts fails the test unless words, the refusal of a write naming a count of
 // deletes above the document's, name the count sent and the document's, say that no read gives
 // such a count, and do not say the document was deleted since the read.
@@ -154,10 +168,12 @@ func requireNamesBothCounts(t *testing.T, what string, words string, sent, docum
 		return
 	}
 	for _, part := range []string{
-		"delete_count " + strconv.FormatInt(sent, 10),
-		"count of deletes is " + strconv.FormatInt(document, 10),
+		"names delete_count " + strconv.FormatInt(sent, 10) + ",",
+		"count of deletes is " + strconv.FormatInt(document, 10) + ",",
 		"no read of a document gives a count above its own",
+		"nothing was written",
 		"not the number of deletes in this change",
+		"Read the document again and send the count it prints.",
 	} {
 		if !strings.Contains(words, part) {
 			t.Errorf("%s: the refusal reads %q, want it to hold %q", what, words, part)
@@ -313,6 +329,9 @@ func TestEveryContentWriteRefusesACountNoReadPrinted(t *testing.T) {
 		what := fmt.Sprintf("%s from %s naming count %d", route.name, caller.name, count)
 		body := route.body(words)
 		body["delete_count"] = count
+		text := historyText(t, handler, route.document)
+		updates, versions, _ := apitest.DocumentMutationCounts(t, database, route.document)
+		newest := apitest.NewestVersionMarkdown(t, database, route.document)
 		if route.rebuild {
 			broken.FailNextLoad(route.document)
 		}
@@ -322,14 +341,18 @@ func TestEveryContentWriteRefusesACountNoReadPrinted(t *testing.T) {
 		if after := apitest.ReadPageWriteState(t, database, route.document); after != before {
 			t.Fatalf("%s answered %d and left the document's history at %+v, want %+v as it stood", what, response.Code, after, before)
 		}
+		if afterUpdates, afterVersions, _ := apitest.DocumentMutationCounts(t, database, route.document); afterUpdates != updates || afterVersions != versions {
+			t.Fatalf("%s answered %d and moved the document from %d updates and %d versions to %d and %d, want nothing written",
+				what, response.Code, updates, versions, afterUpdates, afterVersions)
+		}
+		if version := apitest.NewestVersionMarkdown(t, database, route.document); version != newest {
+			t.Fatalf("%s: the newest version reads %q, want %q as it stood", what, version, newest)
+		}
 		if err := deps.Docs.Evict(context.Background(), route.document); err != nil {
 			t.Fatalf("evict %s's room: %v", route.document, err)
 		}
-		if text := apitest.AgentText(t, handler, route.document); strings.Contains(text, words) {
-			t.Fatalf("%s: a room loaded from Postgres reads %q, holding the write", what, text)
-		}
-		if version := apitest.NewestVersionMarkdown(t, database, route.document); strings.Contains(version, words) {
-			t.Fatalf("%s: the newest version holds the write: %q", what, version)
+		if after := historyText(t, handler, route.document); after != text {
+			t.Fatalf("%s: the room loaded again from Postgres reads %q, want %q as it stood", what, after, text)
 		}
 		got, text := testserver.RefusalOf(t, response)
 		if response.Code != status || got != code {

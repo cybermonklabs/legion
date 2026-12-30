@@ -142,6 +142,7 @@ func TestEveryCallerWritesAtTheCurrentCount(t *testing.T) {
 					{name: "with no count to a document at count 1", deleted: true},
 					{name: "with no count to a document at count 0", stored: true},
 					{name: "made at count 0 to a document at count 1 with the check off", deleted: true, precondition: madeAt(0), checkOff: true, stored: true},
+					{name: "made at count 2 to a document at count 1 with the check off", deleted: true, precondition: madeAt(2), checkOff: true, stored: true},
 				} {
 					number++
 					artifactID := write.seed(t, database, service, number)
