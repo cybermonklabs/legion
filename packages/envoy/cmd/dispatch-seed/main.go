@@ -44,14 +44,10 @@
 // Usage:
 //
 //	go run ./cmd/dispatch-seed --database-url <url> [--profile expert-press] [--scale <f>] [--no-migrate]
-//	go run ./cmd/dispatch-seed --plan [--profile expert-press] [--scale <f>]
-//
-// --plan prints the counts of searchable items as JSON without reading or writing a database.
 package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -88,7 +84,6 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	profile := flags.String("profile", "", "use expert-press instead of the default measurement corpus")
 	scale := flags.Float64("scale", 1, fmt.Sprintf("multiplier on the selected corpus, from %g to %g; 0.01 seeds about 200 issues in the default corpus", minScale, maxScale))
 	noMigrate := flags.Bool("no-migrate", false, "do not migrate the database or build its search indexes; use it as somebody else migrated it")
-	plan := flags.Bool("plan", false, "print searchable item counts as JSON without a database")
 	inboxReader := flags.String("inbox-reader", "", "with expert-press, give this login a heavy reader's Inbox: 150 open asks waiting on it, 600 Inbox threads (80 unread), 40 agent conversations (10 unread), 1,000 dismissed threads and 300 answered asks")
 	if err := flags.Parse(args); err != nil {
 		if !errors.Is(err, flag.ErrHelp) {
@@ -102,18 +97,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "dispatch-seed: %d unexpected argument(s), not printed, since one can be a database URL and its password; the command takes flags alone: give the database as --database-url\n", flags.NArg())
 		return 2
 	}
-	if *plan {
-		forbidden := false
-		flags.Visit(func(f *flag.Flag) {
-			if f.Name == "database-url" || f.Name == "no-migrate" {
-				fmt.Fprintf(stderr, "dispatch-seed: --%s cannot be used with --plan\n", f.Name)
-				forbidden = true
-			}
-		})
-		if forbidden {
-			return 2
-		}
-	} else if err := pgdsnflag.CheckFlag("--database-url", *databaseURL); err != nil {
+	if err := pgdsnflag.CheckFlag("--database-url", *databaseURL); err != nil {
 		fmt.Fprintf(stderr, "dispatch-seed: %v\n", err)
 		return 2
 	}
@@ -129,19 +113,6 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	if login != "" && (*profile != expertPressProfile || strings.ContainsAny(login, " \t\n") || !strings.Contains(login, "@")) {
 		_, _ = fmt.Fprintln(stderr, "dispatch-seed: --inbox-reader takes a login such as reader@example.com, with --profile expert-press")
 		return 2
-	}
-	if *plan {
-		sizes := seedSizes(*profile, *scale)
-		sizes.inboxReader = model.CanonicalLogin(login)
-		counts, err := planSearch(ctx, sizes)
-		if err == nil {
-			err = json.NewEncoder(stdout).Encode(counts)
-		}
-		if err != nil {
-			fmt.Fprintf(stderr, "dispatch-seed: %v\n", err)
-			return 1
-		}
-		return 0
 	}
 	if err := Seed(ctx, Options{DatabaseURL: *databaseURL, Profile: *profile, Scale: *scale, Migrate: !*noMigrate,
 		InboxReader: login, Out: stdout}); err != nil {
