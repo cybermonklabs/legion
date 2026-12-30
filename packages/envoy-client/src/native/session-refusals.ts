@@ -12,7 +12,7 @@ export interface Refusal extends Pace {
 export interface Refusals {
   readonly pending: ReadonlyMap<string, Refusal>;
   readonly reasons: ReadonlyMap<string, SessionRefuseReason>;
-  /** Until when the service has closed a refusal that left `pending` without its answer. */
+  /** Until when the service has closed a refusal that left `pending` without its answer, while that time still runs. */
   readonly closed: ReadonlyMap<string, number>;
 }
 
@@ -66,9 +66,9 @@ export function answer(state: Refusals, id: string, store: string): Refusals {
   return { ...state, pending };
 }
 
-export function restore(state: Refusals, store: string): Refusals {
+export function restore(state: Refusals, store: string, now: number): Refusals {
   const pending = new Map(state.pending);
-  const closed = new Map(state.closed);
+  const closed = new Map([...state.closed].filter(([, until]) => now < until));
   for (const [id, refusal] of pending) {
     if (refusal.store === store) continue;
     pending.delete(id);
