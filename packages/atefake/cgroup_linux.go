@@ -154,7 +154,7 @@ func processGroupMembers(ctx context.Context, pgid int) ([]groupMember, error) {
 		}
 		dir := "/proc/" + name
 		state, parent, err := readTaskStat(dir + "/stat")
-		if errors.Is(err, os.ErrNotExist) {
+		if exitedDuringScan(err) {
 			continue
 		}
 		if err != nil {
@@ -162,8 +162,8 @@ func processGroupMembers(ctx context.Context, pgid int) ([]groupMember, error) {
 		}
 		stopped := stoppedTask(state)
 		if stopped {
-			tasks, err := os.ReadDir(dir + "/task")
-			if errors.Is(err, os.ErrNotExist) {
+			tasks, err := procReadDir(dir + "/task")
+			if exitedDuringScan(err) {
 				continue
 			}
 			if err != nil {
@@ -174,7 +174,7 @@ func processGroupMembers(ctx context.Context, pgid int) ([]groupMember, error) {
 					continue
 				}
 				state, _, err := readTaskStat(dir + "/task/" + task.Name() + "/stat")
-				if errors.Is(err, os.ErrNotExist) {
+				if exitedDuringScan(err) {
 					continue
 				}
 				if err != nil {
@@ -191,8 +191,17 @@ func processGroupMembers(ctx context.Context, pgid int) ([]groupMember, error) {
 	return members, nil
 }
 
+var (
+	procReadDir  = os.ReadDir
+	procReadFile = os.ReadFile
+)
+
+func exitedDuringScan(err error) bool {
+	return errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ESRCH)
+}
+
 func readTaskStat(path string) (byte, int, error) {
-	data, err := os.ReadFile(path)
+	data, err := procReadFile(path)
 	if err != nil {
 		return 0, 0, err
 	}
