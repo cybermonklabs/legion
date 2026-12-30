@@ -2,10 +2,14 @@ package main
 
 import (
 	"context"
+	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/eventline"
+	"github.com/sjawhar/envoy/eventline/eventlinetest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
@@ -286,8 +290,11 @@ func requireOriginCopiesEnded(t *testing.T, harness listenerDeliveryHarness, lev
 // acknowledges it, logs and counts its end, and sends the session its next message. Its dead letter
 // says that a session may have received the message, at this first delivery too: the delivery count
 // starts at 1 again when the session registers again, so it cannot show that the session received nothing.
+// The dead letter's line names the message's sequence and that delivery.
+//
+//nolint:paralleltest // eventlinetest.Install replaces the process's Log.
 func TestTheRelayEndsAFormsRoleMessageItCannotCopy(t *testing.T) {
-	t.Parallel()
+	lines := eventlinetest.Install(t, eventline.Listener, "relay-ends-a-form", time.Hour)
 	const role, reader, holder, sender = "form-relay", "ses_form_relay_old", "ses_form_relay_new", "ses_form_relay_sender"
 	rig := newRelayRigUnowned(t, relayPauseFirst, relayPauseMax)
 	met := countOutcomes(rig)
@@ -320,6 +327,15 @@ func TestTheRelayEndsAFormsRoleMessageItCannotCopy(t *testing.T) {
 		t.Fatalf("the sender has the dead letters %+v, want one of %s", letters, item.EventID)
 	}
 	requireOriginLetter(t, letters[0], "role "+role, letterText{hides: []string{reader, holder}, role: true, received: true})
+	var ended []string
+	for _, entry := range lines.Entries(t) {
+		if entry["event"] == "envoy.delivery" && entry["outcome"] == "dead_letter" {
+			ended = append(ended, fmt.Sprintf("%v of %v %v at delivery %v", entry["stream_seq"], entry["recipient_kind"], entry["recipient"], entry["delivery_count"]))
+		}
+	}
+	if want := []string{fmt.Sprintf("%d of role %s at delivery 1", ack.Sequence, role)}; !slices.Equal(ended, want) {
+		t.Errorf("the dead letter's lines are %q, want %q", ended, want)
+	}
 }
 
 // The end of a copy that is too large counts a dead letter each time the bus confirms one: none

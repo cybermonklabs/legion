@@ -2037,7 +2037,7 @@ The listener writes an `envoy.delivery` line for each outcome that `envoy_sessio
 
 - `expired` with `reason` `kept_hour` (`keptRoleDroppedReport`) and `dead_letter` (`reportKeptCopyEnd`), in `role_keep.go`: one role line for the kept copy, at its stored sequence, with `delivery_count` 0.
 
-- `dead_letter` for a message whose copy does not fit the bus with its origin header (`endedOriginCopy.end`, `origin_copy.go`): one line with `delivery_count` 0, at the sequence of the message that the listener ended, or 0 for one that core NATS delivered, which has none.
+- `dead_letter` for a message whose copy does not fit the bus with its origin header (`endedOriginCopy.end`, `origin_copy.go`): one line at the sequence of the message that the listener ended, or 0 for one that core NATS delivered, which has none, with `delivery_count` 0, or that of the delivery the session's relay took over (`takeOverFrame`).
   Its recipient is the role, or the session where the message was for no role, that the `sent_to` of the listener's own log line names.
 
 An outcome of a role message, a role subject or a role mark as `roleframe.Read` reads it, is the role recipient's, named by the role; every other outcome is the session's, named by its session id.

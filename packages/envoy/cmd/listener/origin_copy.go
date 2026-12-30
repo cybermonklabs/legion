@@ -88,6 +88,7 @@ type endedOriginCopy struct {
 	role, replaced string
 	subject        string
 	sequence       uint64
+	delivered      uint64
 	item           contracts.Envelope
 	refusal        error
 }
@@ -100,7 +101,7 @@ func (e endedOriginCopy) sentTo() string {
 }
 
 func (e endedOriginCopy) counted() countedDelivery {
-	return countedDelivery{streamSeq: e.sequence, subject: e.subject, role: e.role, session: e.replaced}
+	return countedDelivery{streamSeq: e.sequence, subject: e.subject, role: e.role, session: e.replaced, deliveryCount: e.delivered}
 }
 
 func (e endedOriginCopy) told() (addressed, received string) {
