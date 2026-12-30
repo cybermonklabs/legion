@@ -929,7 +929,6 @@ func TestIncrementalRenderLayoutRecordsBlocksAndSize(t *testing.T) {
 func layoutSize(l *Layout) int {
 	size := int(unsafe.Sizeof(*l)) + cap(l.ends)*int(unsafe.Sizeof(uint32(0))) + cap(l.flags)*int(unsafe.Sizeof(blockFlags(0)))
 	size += cap(l.marked)*int(unsafe.Sizeof(int32(0))) + cap(l.charges)*int(unsafe.Sizeof(blockCharge{}))
-	size += cap(l.readerRefused)*int(unsafe.Sizeof(0)) + cap(l.readerErrors)*int(unsafe.Sizeof(error(nil)))
 	labels := func(records []blockLabels) int {
 		held := cap(records) * int(unsafe.Sizeof(blockLabels{}))
 		for _, record := range records {

@@ -39,9 +39,9 @@ func (s *Service) newSparseBatch(write *liveWrite, txn *crdt.Transaction, fragme
 		return nil, documentSchemaError(err)
 	}
 	write.blockWork().streamedPass("BlockIDCensus")
-	if strictRepair && len(census.RepairBlocks()) > 0 {
-		if err := layout.TransactionReaderError(); err != nil {
-			return nil, documentSchemaError(err)
+	if strictRepair && census.StrictReaderRefuses() && len(census.RepairBlocks()) > 0 {
+		if _, err := treeOfTransaction(txn, fragment); err != nil {
+			return nil, err
 		}
 	}
 	bounds, err := finder.BlockBounds(make([]pmdoc.Range, 0, census.Blocks()))
@@ -72,7 +72,7 @@ func (s *Service) newSparseBatch(write *liveWrite, txn *crdt.Transaction, fragme
 	if write != nil {
 		write.forkTreeReads++
 	}
-	if layout.TransactionReaderRefused() {
+	if census.StrictReaderRefuses() {
 		done := write.wholeRenderAt("ReadUnshared", wholeCauseRefusedContent)
 		write.countWholeRead("ReadUnshared")
 		err := batch.fillAll()
@@ -103,7 +103,7 @@ func (b *sparseBatch) fill(index int) error {
 	if element == nil {
 		return fmt.Errorf("%w: top-level child %d is not an element", pmdoc.ErrStandIn, index)
 	}
-	block, _, err := pmdoc.ReadBlockInTransaction(b.txn, element)
+	block, err := pmdoc.ReadBlockInTransaction(b.txn, element)
 	if err != nil {
 		return documentSchemaError(err)
 	}

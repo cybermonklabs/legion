@@ -346,7 +346,7 @@ func (s *incrementalParitySide) fill(index int) error {
 	if index < 0 || index >= len(s.elements) || s.elements[index] == nil {
 		return ErrStandIn
 	}
-	block, _, err := ReadBlockInTransaction(s.txn, s.elements[index])
+	block, err := ReadBlockInTransaction(s.txn, s.elements[index])
 	if err != nil {
 		return err
 	}

@@ -18,7 +18,6 @@ const (
 	causeSpansPastTheBudget = "table spans past their budget"
 	causeBlankEmptyCode     = "a blank empty code block"
 	causeBlockRefused       = "a block does not read, validate or render"
-	causeRefusedContent     = "content the transaction reader refuses"
 	causeFirstBlockChanged  = "the document's first block changed"
 )
 
@@ -43,9 +42,6 @@ func (l *Layout) AgentSplice(markdown string, offsets []BlockOffset, runs []Bloc
 
 func (l *Layout) spliceRendering(markdown string, offsets []BlockOffset, runs []BlockRun, read func(int) (*Node, error), agent bool) (string, []BlockOffset, *Layout, bool, string, []int) {
 	if agent && l != nil {
-		if l.TransactionReaderRefused() {
-			return "", nil, nil, false, causeRefusedContent, nil
-		}
 		if l.holdsFlaggedBlock() {
 			return "", nil, nil, false, verbatimTextCause, nil
 		}

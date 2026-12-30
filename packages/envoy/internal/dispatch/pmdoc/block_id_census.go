@@ -17,6 +17,8 @@ type BlockIDCensus struct {
 	slots    []uint32
 	repeated map[uint32]uint32
 	repair   []int
+
+	strictRefused bool
 }
 
 var censusSeed = maphash.MakeSeed()
@@ -47,6 +49,10 @@ func (c BlockIDCensus) Count(id string) int {
 // RepairBlocks returns the top-level ordinals whose missing or repeated IDs a
 // whole-document stamp would replace. The returned slice belongs to the census.
 func (c BlockIDCensus) RepairBlocks() []int { return c.repair }
+
+// StrictReaderRefuses reports whether the walk passed text content that
+// ReadInTransaction refuses and the readers of untouched blocks pass over.
+func (c BlockIDCensus) StrictReaderRefuses() bool { return c.strictRefused }
 
 func (c BlockIDCensus) id(index int) string {
 	return c.ids[index>>censusChunkBits][index&(censusChunk-1)]
@@ -191,6 +197,7 @@ func (f *LiveFinder) BlockIDCensus() (BlockIDCensus, error) {
 	if err := walk.run(); err != nil {
 		return BlockIDCensus{}, err
 	}
+	census.strictRefused = walk.live.strictRefused
 	census.index(stamped)
 	return census, nil
 }

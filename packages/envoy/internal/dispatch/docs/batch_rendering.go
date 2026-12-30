@@ -68,7 +68,7 @@ func heldBatchLayout(write *liveWrite) (*pmdoc.Layout, string) {
 
 func measureOwedIndexTotals(batch *sparseBatch, write *liveWrite) error {
 	layout := batch.layout
-	if layout == nil || layout.BlocksMeasured() || layout.HoldsDocumentTotals() || layout.TransactionReaderRefused() {
+	if layout == nil || layout.BlocksMeasured() || layout.HoldsDocumentTotals() || batch.census.StrictReaderRefuses() {
 		return nil
 	}
 	if write != nil && !write.owedIndex && !write.totalsMeasured {
@@ -112,6 +112,9 @@ func beforeLayoutOf(write *liveWrite, held *pmdoc.Layout) *pmdoc.Layout {
 func spliceWritten(held *layoutRendering, missing string, sparse *sparseBatch, after *pmdoc.SparseDocument) (*renderedTree, string) {
 	if held == nil || held.layout == nil {
 		return nil, missing
+	}
+	if sparse.census.StrictReaderRefuses() {
+		return nil, wholeCauseRefusedContent
 	}
 	runs, _ := sparse.runs(after)
 	layout := held.layout

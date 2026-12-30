@@ -1,9 +1,7 @@
 package pmdoc
 
 import (
-	"errors"
 	"math"
-	"slices"
 )
 
 type Layout struct {
@@ -21,9 +19,6 @@ type Layout struct {
 	records     *layoutRecords
 	wholeCause  string
 	census      *[]blockCarryUnit
-
-	readerRefused []int
-	readerErrors  []error
 }
 
 type blockCharge struct {
@@ -230,42 +225,6 @@ func (l *Layout) start(index int) int {
 		return 0
 	}
 	return int(l.ends[index-1]) + len("\n\n")
-}
-
-// WithTransactionReaderRefusals returns the layout carrying the live blocks
-// whose text ReadInTransaction refuses: ascending top-level indexes and, in
-// parallel, the strict refusal recorded when each was read or flagged. Both
-// slices become the layout's and must not change afterwards; the receiver is
-// never modified.
-func (l *Layout) WithTransactionReaderRefusals(refused []int, failures []error) *Layout {
-	if l == nil || slices.Equal(l.readerRefused, refused) && slices.EqualFunc(l.readerErrors, failures, func(a, b error) bool {
-		return errors.Is(a, b) && errors.Is(b, a)
-	}) {
-		return l
-	}
-	next := *l
-	next.readerRefused = refused
-	next.readerErrors = failures
-	return &next
-}
-
-// TransactionReaderRefused reports whether the layout holds a block whose live
-// text ReadInTransaction refuses.
-func (l *Layout) TransactionReaderRefused() bool {
-	return l != nil && len(l.readerRefused) > 0
-}
-
-// TransactionReaderError is the first recorded strict-reader refusal in
-// document order, read from the layout alone.
-func (l *Layout) TransactionReaderError() error {
-	if l != nil {
-		for _, err := range l.readerErrors {
-			if err != nil {
-				return err
-			}
-		}
-	}
-	return nil
 }
 
 type BlockEdit uint8

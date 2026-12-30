@@ -346,3 +346,71 @@ func TestAnEditOfTheSameTextOverABlockWithNoID(t *testing.T) {
 		})
 	}
 }
+
+// TestAnEditBesideContentTheStrictReaderRefuses: a browser leaves content in one paragraph that a
+// read passes over and a write's strict reader refuses. An edit of another paragraph is refused in
+// that reader's words, and one that deletes the paragraph is taken. A caller that named the document
+// it had read is refused the deletion too while a block still needs an id.
+func TestAnEditBesideContentTheStrictReaderRefuses(t *testing.T) {
+	t.Parallel()
+	const holder = "Charlie paragraph holds"
+	for _, content := range []struct {
+		name, refusal string
+		value         any
+	}{
+		{"a string embed", "unsupported Yjs text embed string", "an embedded string"},
+		{"binary content", "unsupported Yjs text content *crdt.ContentBinary", []byte{1, 2, 3}},
+		{"a list of values", "unsupported Yjs text content *crdt.ContentAny", []any{"one", 2.0}},
+	} {
+		for _, named := range []bool{false, true} {
+			for _, unstamped := range []bool{false, true} {
+				t.Run(fmt.Sprintf("%s/names the document it read %t/a block holds no id %t", content.name, named, unstamped), func(t *testing.T) {
+					t.Parallel()
+					service, artifactID := readPointGuardWarmService(t)
+					readPointGuardBrowserWrites(t, service, artifactID, holder, func(txn *crdt.Transaction, run *crdt.YXmlText) {
+						run.InsertEmbed(txn, 0, content.value, nil)
+					})
+					if unstamped {
+						readPointGuardBrowserAddsParagraph(t, service, artifactID, readPointGuardNewParagraph)
+					}
+					tree, err := service.docTree(context.Background(), artifactID)
+					if err != nil {
+						t.Fatalf("read the document: %v", err)
+					}
+					apply := func(op model.EditOp) error {
+						var precondition *model.EditPrecondition
+						if named {
+							token, err := service.currentToken(context.Background(), artifactID)
+							if err != nil {
+								t.Fatalf("read the document's token: %v", err)
+							}
+							precondition = &model.EditPrecondition{Document: token}
+						}
+						return joinedWrite(service, func(ctx context.Context) error {
+							_, err := service.ApplyOps(ctx, artifactID, []model.EditOp{op}, readPointGuardAgent, precondition)
+							return err
+						})
+					}
+					requireRefused := func(what string, err error) {
+						t.Helper()
+						if !errors.Is(err, ErrDocSchema) || !strings.Contains(err.Error(), content.refusal) {
+							t.Errorf("%s answers %v, want the refusal %q", what, err, content.refusal)
+						}
+					}
+					requireRefused("an edit of another paragraph", apply(model.EditOp{Op: "replace", Find: "Bravo paragraph holds", With: "Bravo paragraph now holds"}))
+					err = apply(model.EditOp{Op: "delete", Block: tree.Children[2].ID()})
+					if named && unstamped {
+						requireRefused("the deletion", err)
+						return
+					}
+					if err != nil {
+						t.Fatalf("delete the paragraph that holds the content: %v", err)
+					}
+					if live := documentText(t, service, artifactID); strings.Contains(live, holder) || !strings.Contains(live, "Bravo paragraph holds") {
+						t.Errorf("the document renders\n%s\nwant every paragraph but the deleted one", live)
+					}
+				})
+			}
+		}
+	}
+}

@@ -2449,7 +2449,7 @@ func (s *Service) runEditBatch(ctx context.Context, artifactID string, txn *crdt
 		if err := working(); err != nil {
 			return err
 		}
-		if sparse.layout.TransactionReaderRefused() {
+		if sparse.census.StrictReaderRefuses() {
 			whole, err := valid.Whole()
 			if err != nil {
 				return err
@@ -2862,7 +2862,7 @@ func (s *Service) storableSparseRendering(ctx context.Context, tx pgx.Tx, room s
 					readErr = fmt.Errorf("%w: stored ask holder %d is not an element", pmdoc.ErrSchema, index)
 					return false
 				}
-				block, _, readErr = pmdoc.ReadBlockInTransaction(txn, element)
+				block, readErr = pmdoc.ReadBlockInTransaction(txn, element)
 				if readErr != nil {
 					return false
 				}
