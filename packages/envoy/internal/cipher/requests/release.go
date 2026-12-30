@@ -792,7 +792,7 @@ func releasedNames(read []releasedName) []string {
 // every end of the enrollment holding it takes the row (enroll's endEnrollment). Only then does a
 // statement of its own read that the grant is unrevoked, unexpired and still held by the
 // enrollment checkRelease read, and that the enrollment is unrevoked and its lease live
-// (enrollment_lease_live). So a revoke, an end of the enrollment or an adoption that committed
+// (enrollment_lease_live, grantReleaseLive). So a revoke, an end of the enrollment or an adoption that committed
 // during the reads, or that commits while the lock is waited on, and a lease that lapsed during the
 // reads, answers ErrGrantNotLive and writes no row, and the caller gives back what it minted; a
 // writer that comes after the lock waits for this commit. enrollment_lease_live measures the lease
@@ -842,14 +842,7 @@ func (m *Machine) auditGrantUsed(ctx context.Context, grantID string, checked gr
 	if _, err := tx.Exec(ctx, `select 1 from grants where id=$1 for share`, grantID); err != nil {
 		return err
 	}
-	var live bool
-	err = tx.QueryRow(ctx, `select g.enrollment_id=e.id and g.revoked_at is null and (g.expires_at is null or g.expires_at > clock_timestamp())
-			and e.revoked_at is null and enrollment_lease_live(e.lease_expires_at)
-		from grants g, enrollments e where g.id=$1 and e.id=$2`, grantID, checked.enrollmentID).Scan(&live)
-	if errors.Is(err, pgx.ErrNoRows) || err == nil && !live {
-		return ErrGrantNotLive
-	}
-	if err != nil {
+	if err := grantReleaseLive(ctx, tx, grantID, checked.enrollmentID); err != nil {
 		return err
 	}
 	for _, released := range read {
@@ -865,4 +858,25 @@ func (m *Machine) auditGrantUsed(ctx context.Context, grantID string, checked gr
 	}
 	m.logger().Info(ReleasedMessage, attrs...)
 	return nil
+}
+
+// rowQuerier is what grantReleaseLive takes to run inside a transaction or straight on the pool.
+type rowQuerier interface {
+	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+}
+
+// grantReleaseLive answers ErrGrantNotLive unless grantID is unrevoked, unexpired at the
+// statement's own moment (clock_timestamp()) and still held by enrollmentID, and that enrollment
+// is unrevoked with its lease live (enrollment_lease_live). auditGrantUsed reads it under the
+// grant's lock before it writes the grant.used row, and auditRelease reads it once more after the
+// recipient check that follows that row, which can wait on the worker while the grant ends.
+func grantReleaseLive(ctx context.Context, q rowQuerier, grantID, enrollmentID string) error {
+	var live bool
+	err := q.QueryRow(ctx, `select g.enrollment_id=e.id and g.revoked_at is null and (g.expires_at is null or g.expires_at > clock_timestamp())
+			and e.revoked_at is null and enrollment_lease_live(e.lease_expires_at)
+		from grants g, enrollments e where g.id=$1 and e.id=$2`, grantID, enrollmentID).Scan(&live)
+	if errors.Is(err, pgx.ErrNoRows) || err == nil && !live {
+		return ErrGrantNotLive
+	}
+	return err
 }
