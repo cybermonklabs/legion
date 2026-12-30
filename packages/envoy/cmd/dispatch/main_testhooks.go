@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/oidc"
@@ -72,6 +73,24 @@ func appTestHooks(boot bootConfig, built *routes.AppContextOptions) {
 	built.TestHooksEnabled = true
 	built.SafeDeleteHooks = boot.SafeDeleteHooks
 	built.BeforeDeliveryCommit = beforeDeliveryCommit(boot.DeliveryCommit)
+}
+
+// processIDTestHook gives the forget hook this process's serving registration ID, by which each
+// process acknowledges a forget call.
+func processIDTestHook(registered func() string, built *routes.AppContextOptions) {
+	if testHooksOff {
+		return
+	}
+	built.TestHookProcessID = registered
+}
+
+// registrationTestHooks makes the registration notify the test hooks' fanout at its
+// deregistration. Only the test hooks listen there, so a process without them sends nothing.
+func registrationTestHooks(registration *processes.Registration) {
+	if testHooksOff {
+		return
+	}
+	registration.AnnounceDeregistration()
 }
 
 const deliveryHoldMessage = "test hold: delivery write held before commit"

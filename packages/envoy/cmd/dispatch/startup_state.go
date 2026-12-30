@@ -68,9 +68,6 @@ type startupState struct {
 	observer     *accesslog.Observer
 	accessLines  *accesslog.Lines
 	registration *processes.Registration
-	// announceDeregistration is set where the test hooks are on (buildAppContext), and makes the
-	// registration notify the test hooks' fanout at its deregistration (joinProcessRegistry).
-	announceDeregistration bool
 
 	runner          jobRunner
 	leaseCallers    *store.LeaseCallers

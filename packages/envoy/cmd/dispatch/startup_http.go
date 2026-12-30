@@ -111,8 +111,8 @@ func (state *startupState) joinProcessRegistry() (*processes.Registration, error
 		FileStore:          state.fileStore != nil,
 		MergeableReadSince: state.mergeableReadSince,
 	}, state.release.DashboardAssets, state.gate)
-	if err == nil && state.announceDeregistration {
-		registration.AnnounceDeregistration()
+	if err == nil {
+		registrationTestHooks(registration)
 	}
 	return registration, err
 }
