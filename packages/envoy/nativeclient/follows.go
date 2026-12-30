@@ -295,16 +295,10 @@ func (f *follows) hostList(changes []followChange, known bool, now time.Time) {
 	var numbers []uint64
 	if known {
 		for _, c := range changes {
-			waits := f.waitingAnswer(c.number)
-			if waits != nil && (c.ends || waits.refused != nil) {
-				continue
-			}
 			if !c.ends {
 				topics, numbers = append(topics, c.topic), append(numbers, c.number)
 			}
-			if waits == nil || f.adoption != nil {
-				f.addChange(c)
-			}
+			f.addChange(c)
 		}
 	}
 	if a := f.adoption; a != nil {
@@ -326,13 +320,10 @@ func (f *follows) hostList(changes []followChange, known bool, now time.Time) {
 	f.sendsWhole(topics, numbers, now)
 }
 
-func (f *follows) waitingAnswer(number uint64) *followAnswer {
-	for _, n := range f.news {
-		if at := slices.IndexFunc(n.answered, func(a followAnswer) bool { return a.number == number }); at >= 0 {
-			return &n.answered[at]
-		}
-	}
-	return nil
+func (f *follows) strikesAChange() bool {
+	return slices.ContainsFunc(f.news, func(n *followNews) bool {
+		return slices.ContainsFunc(n.answered, func(a followAnswer) bool { return a.number != 0 })
+	})
 }
 
 func (f *follows) givesUp() {
@@ -405,7 +396,7 @@ func (f *follows) next(now time.Time) (due followDue) {
 		f.news = slices.Delete(f.news, at, at+1)
 		f.recovers(now)
 	}
-	if f.asksHost && !f.asked {
+	if f.asksHost && !f.asked && !f.strikesAChange() {
 		due.asksHost, f.asked = true, true
 	}
 	for _, c := range f.changes {

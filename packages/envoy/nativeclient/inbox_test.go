@@ -399,7 +399,7 @@ func (w *mailWorld) pump() {
 			if w.now.Before(w.quiet) {
 				w.fails("a read goes %s before the service's wait is over", w.quiet.Sub(w.now))
 			}
-			if w.now.Before(w.readBy) {
+			if w.now.Before(w.readBy) && !(w.storeIsOut && w.box.store != w.store) {
 				w.fails("a read goes %s before the pause after a put-off is over", w.readBy.Sub(w.now))
 			}
 			if len(r.After) == 0 && r.Reach < w.dropped {
@@ -777,7 +777,7 @@ func (w *mailWorld) happens(event string) (happened bool) {
 		w.shut = false
 		w.sign++
 		w.connects()
-	case "the mailbox store is restored":
+	case "the mailbox store is restored", "the mailbox store is restored without a heartbeat":
 		if w.store == storeTwo {
 			return false
 		}
@@ -794,7 +794,9 @@ func (w *mailWorld) happens(event string) (happened bool) {
 		w.losses++
 		w.gaps = nil
 		w.notes(native.SessionMailPageGap{GapID: callID(w.losses), Kind: native.SessionMailGapKindLost, Session: me, MailboxID: w.store, Since: w.losses})
-		w.hears(w.heartbeat())
+		if event == "the mailbox store is restored" {
+			w.hears(w.heartbeat())
+		}
 	case "the log is restored":
 		if w.log == logTwo {
 			return false
@@ -1045,13 +1047,14 @@ func (w *mailWorld) hears(h boxBeat) {
 func (w *mailWorld) takesPage(p native.SessionMailPage) {
 	asked, b := *w.mail, w.box
 	w.mail, w.answeredRead = nil, asked.number
-	if asked.made == nil && asked.store != "" && asked.store != w.store {
+	if asked.store != "" && asked.store != p.MailboxID {
 		b.paged(asked.number, &native.SessionCallAnswer[native.SessionMailPage]{Refusal: &native.SessionCallRefusal{
 			Code: native.SessionCallRefusalOtherMailbox, MailboxID: w.store,
 		}}, w.now)
 		return
 	}
-	if _, wait := w.namesWait(); p.RetryAfterMs != 0 {
+	dropped := w.shut || asked.sign != w.sign || b.read.stale || asked.known != b.store && p.MailboxID != b.store
+	if _, wait := w.namesWait(); p.RetryAfterMs != 0 && (!dropped || p.GapsFull || b.store == "" || b.store == p.MailboxID) {
 		w.quiet, w.pageWaitStore = w.now.Add(wait), p.MailboxID
 	}
 	if p.GapsFull {
@@ -1061,7 +1064,6 @@ func (w *mailWorld) takesPage(p native.SessionMailPage) {
 		return fmt.Sprint(b.reading, b.number, b.copies, b.own, b.more, b.pastGaps)
 	}
 	answered, stands, saved := b.answered, b.stands, slices.Clone(b.saved)
-	dropped := w.shut || asked.sign != w.sign || b.read.stale || asked.known != b.store && p.MailboxID != b.store
 	before, items := reading(), len(b.items)
 	number, store := b.number.Seq, b.store
 	_, err := b.paged(asked.number, &native.SessionCallAnswer[native.SessionMailPage]{Result: &p}, w.now)
@@ -1334,7 +1336,7 @@ func (w *mailWorld) key() string {
 	}
 	b := w.box
 	var s strings.Builder
-	fmt.Fprint(&s, b.reading, b.number.Seq, b.copies, b.own, b.shown, b.heard, b.answered.Seq, b.reach, b.readReach, b.readWanted, b.more, later(b.until), b.otherStore, "|", later(b.restUntil), b.gapHeard, b.saved, "|")
+	fmt.Fprint(&s, b.reading, b.number.Seq, b.copies, b.own, b.shown, b.heard, b.answered.Seq, b.reach, b.readReach, b.readWanted, b.readForOther, b.more, later(b.until), b.otherStore, "|", later(b.restUntil), b.gapHeard, b.saved, "|")
 	fmt.Fprint(&s, b.reads, w.shut, b.pastGaps, b.placeFell, b.sentMost, b.readStore == b.store, b.stands, w.mark, w.answerGap, w.answeredRead != 0, later(w.receiptAfter), w.placesSentTo, w.highestSent, w.pageWaitStore, "|")
 	fmt.Fprint(&s, w.answeredBeat != nil, w.proven, w.word != 0, w.word == w.recovery, slices.Sorted(maps.Keys(w.unread)), slices.Sorted(maps.Keys(w.savedOnce)),
 		w.storeIsOut, w.named, w.first, w.stood, w.dropped, w.low, w.left, w.long, "|")
@@ -1481,6 +1483,12 @@ func mailStarts() map[string][]string {
 		"a receipt's answer is late, and the records are restored": slices.Concat(twoAreOpen, []string{
 			"the host handles the oldest", "the receipt's answer is lost", "the records are restored", "the list gate shuts", "the list gate opens",
 		}),
+		"the row is full, and a live copy names another mailbox": slices.Concat(twoAreOpen, []string{
+			"the mailbox store is restored without a heartbeat", "a copy is stored", "the live copy arrives",
+		}),
+		"a live copy names another mailbox while a page of the first is on its way": {
+			"the page comes", "a gap is told", "the service makes the page", "the mailbox store is restored without a heartbeat", "a copy is stored", "the live copy arrives",
+		},
 		"a message has two numbers, and their page is dropped": {
 			"the page comes", "a copy is stored", "the live copy is lost", "a message gets a second number", "the live copy is lost", "a heartbeat", "the list gate shuts", "the page comes", "the list gate opens",
 		},
@@ -1637,7 +1645,7 @@ func TestInbox_GP_AGapThatIsWithTheHostIsNotReadAgain(t *testing.T) {
 func boxState(b *inbox) string {
 	var s strings.Builder
 	fmt.Fprint(&s, b.online, b.reads, b.listDue, b.sign, b.first, b.pastGaps, b.readStore, b.run, b.handingIn, b.restUntil, b.pauses, b.gapHeard,
-		b.saved, b.calls, b.read, b.readReach, b.readWanted, b.receipt, b.sent, b.toldHandled,
+		b.saved, b.calls, b.read, b.readReach, b.readWanted, b.readForOther, b.receipt, b.sent, b.toldHandled,
 		b.confirmedGaps, b.receipts, b.hostNumber, b.beatAt, b.nothingMissing)
 	if b.readAfter != nil {
 		fmt.Fprint(&s, *b.readAfter)

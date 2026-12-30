@@ -822,7 +822,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 
 - What a session of `nativeclient` tells its host about its topics comes from comparing the service's list with the one that the host has saved.
   The saved list counts as it will stand once the waiting saves are through (`willHave`): a save can fail and come again after the next answer, and what the host has by then would not show that a topic was lost.
-  An answer that waits for its save counts in the same way when the host gives its topics, since the host can still give a change that this save strikes.
+  The host is asked for its topics only once no waiting save answers one of its changes: it would give a change that the save then strikes, and after that nobody would ask for the topic again.
   Lists that wait behind one save are joined and the last one is compared, but a topic that one of them lacked is told as back all the same, since its messages were not copied for a while.
   After a move the service names topics of the old path that no call carried, and it names them once, so the save of that answer already holds a follow for each one that has to wait and a notice for each refusal.
   A list of another stay is not compared, so the library remembers what came with it without a word until the service says that the move brought it.

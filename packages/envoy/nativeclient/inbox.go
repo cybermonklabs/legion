@@ -126,6 +126,7 @@ type inbox struct {
 	readStore      string
 	readReach      uint64
 	readWanted     bool
+	readForOther   bool
 	receipt        boxCall
 	placeFell      bool
 	sent           native.SessionReceiptRequest
@@ -330,7 +331,8 @@ func (c *boxCall) refused(r native.SessionCallRefusal, now time.Time, spread fun
 }
 
 func (b *inbox) readDue(now time.Time) bool {
-	if !b.online || !b.reads || b.listDue || !b.read.isDue(now) || now.Before(b.restUntil) && !b.otherStore || now.Before(b.until) {
+	isForOther := b.otherStore || b.readForOther
+	if !b.online || !b.reads || b.listDue || !b.read.isDue(now) || now.Before(b.restUntil) && !isForOther || now.Before(b.until) {
 		return false
 	}
 	if b.reading == noReading {
@@ -342,7 +344,7 @@ func (b *inbox) readDue(now time.Time) bool {
 	if b.handing != nil && b.handingIn == b.run {
 		return false
 	}
-	return b.reading == readingAgain || b.otherStore || b.isFree(now) && b.isMore()
+	return b.reading == readingAgain || isForOther || b.isFree(now) && b.isMore()
 }
 
 func (b *inbox) owes() bool {
@@ -410,6 +412,7 @@ func (b *inbox) nextRead(now time.Time) *native.SessionMailRequest {
 	if b.readAfter != nil || b.reach != 0 {
 		request.MailboxID = b.store
 	}
+	b.readForOther = b.readForOther || b.otherStore
 	b.gapHeard, b.otherStore = false, false
 	b.readWanted, b.readReach, b.readStore = true, b.reach, b.store
 	request.RequestID = callID(b.call(&b.read, now))
@@ -646,7 +649,7 @@ func (b *inbox) paged(number uint64, a *native.SessionCallAnswer[native.SessionM
 	if err != nil {
 		return false, err
 	}
-	b.readWanted = false
+	b.readWanted, b.readForOther = false, false
 	if reach > b.readReach && store == b.store {
 		b.reach = max(b.reach, reach)
 	}
@@ -729,6 +732,7 @@ func (b *inbox) moves(store string, now time.Time) (moved bool) {
 func (b *inbox) entersStore(now time.Time) {
 	b.run++
 	b.hostNumber, b.enteredAt, b.restUntil = 0, now, time.Time{}
+	b.readForOther = false
 	if b.placeFell {
 		b.receipt, b.placeFell = boxCall{at: now}, false
 	}

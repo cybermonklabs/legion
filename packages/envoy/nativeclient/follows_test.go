@@ -218,6 +218,13 @@ func (w *followWorld) pump() {
 			w.token = true
 		}
 		if due.asksHost {
+			for _, n := range w.core.news {
+				for _, a := range n.answered {
+					if c, waits := w.disk.pending[a.topic]; waits && (c.number == a.number || slices.ContainsFunc(c.before, func(old followChange) bool { return old.number == a.number })) {
+						w.fails("the host is asked for its topics, and a save that waits strikes its change of %s", a.topic)
+					}
+				}
+			}
 			if w.asked {
 				w.fails("the host is asked for its list a second time")
 			}
@@ -686,7 +693,7 @@ func (w *followWorld) comes(c *airList, a native.SessionCallAnswer[native.Sessio
 		}
 	}
 	w.pump()
-	if b := c.request.Base; counts && list != nil && a.Result.Status == native.SessionListStatusChanged && b != nil && !c.request.Whole && !w.asked && !w.over &&
+	if b := c.request.Base; counts && list != nil && a.Result.Status == native.SessionListStatusChanged && b != nil && !c.request.Whole && !w.asked && !w.core.asksHost && !w.over &&
 		(b.LogID == list.LogID && list.ListSeq < b.ListSeq || c.request.Start && isMarked && b.LogID != list.LogID) {
 		w.fails("%s:%d comes for %s:%d, and the host is not asked for its topics", list.LogID, list.ListSeq, b.LogID, b.ListSeq)
 	}
@@ -1215,6 +1222,9 @@ func (w *followWorld) isSettled() {
 			w.fails("the host has ended the session, and the service still has its list")
 		}
 		return
+	}
+	if w.core.asksHost {
+		w.fails("the host is to be asked for its topics, and it is not")
 	}
 	if w.names {
 		w.fails("the names are wanted, and no sign-in has gone out")

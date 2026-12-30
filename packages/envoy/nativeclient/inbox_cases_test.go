@@ -5354,26 +5354,31 @@ func TestInbox_GP1_TheGapOfALaterPageStandsBehindAMessageThatWasPutOff(t *testin
 	w.hears("copy 2; copy 2; " + gapKey(gap.GapID) + "; copy 3")
 }
 
-func TestInbox_LV12_ASecondWordOfALeftMailboxBringsOneMoreRead(t *testing.T) {
+func TestInbox_LV12_ASecondWordOfAnotherMailboxBringsOneMoreRead(t *testing.T) {
 	t.Parallel()
-	w := newInboxCase(t, 16)
-	w.page(pageOf(1))
-	w.confirms()
-	w.beats(boxBeat{store: storeTwo})
-	w.pump()
-	inTwo := pageOf(5)
-	inTwo.MailboxID = storeTwo
-	w.page(inTwo)
-	w.confirms()
-	w.calls = nil
-	w.livesAs(1, 2, "another", storeOne)
-	w.livesAs(2, 3, "one more", storeOne)
-	w.sees("mail after=map[ses_a:5] reach=0", "")
-	w.page(inTwo)
-	w.sees("mail after=map[ses_a:5] reach=0; mail after=map[ses_a:5] reach=0", "")
-	w.page(inTwo)
-	w.after(time.Minute)
-	w.sees("mail after=map[ses_a:5] reach=0; mail after=map[ses_a:5] reach=0", "")
+	for _, second := range []string{storeOne, "m3"} {
+		t.Run("the second word names "+second, func(t *testing.T) {
+			t.Parallel()
+			w := newInboxCase(t, 16)
+			w.page(pageOf(1))
+			w.confirms()
+			w.beats(boxBeat{store: storeTwo})
+			w.pump()
+			inTwo := pageOf(5)
+			inTwo.MailboxID = storeTwo
+			w.page(inTwo)
+			w.confirms()
+			w.calls = nil
+			w.livesAs(1, 2, "another", storeOne)
+			w.livesAs(2, 3, "one more", second)
+			w.sees("mail after=map[ses_a:5] reach=0", "")
+			w.page(inTwo)
+			w.sees("mail after=map[ses_a:5] reach=0; mail after=map[ses_a:5] reach=0", "")
+			w.page(inTwo)
+			w.after(time.Minute)
+			w.sees("mail after=map[ses_a:5] reach=0; mail after=map[ses_a:5] reach=0", "")
+		})
+	}
 }
 
 func TestInbox_HB13_AMessageFromTheMailboxBeforeCountsUnderItsNewNumber(t *testing.T) {
@@ -5404,6 +5409,46 @@ func TestInbox_HB13_AMessageFromTheMailboxBeforeCountsUnderItsNewNumber(t *testi
 			if at := w.b.atHost(); at != 2 {
 				t.Fatalf("at_host names %d, want 2, the higher new number of the two messages that the host has", at)
 			}
+		})
+	}
+}
+
+func TestInbox_LV12_TheReadForAnotherMailboxGoesAgainUntilItsPageComes(t *testing.T) {
+	t.Parallel()
+	isLost := func(w *inboxCase) { w.mail = nil }
+	waits := func(ms uint64) func(w *inboxCase) {
+		return func(w *inboxCase) { w.isRefused(native.SessionCallRefusalUnavailable, ms) }
+	}
+	for _, run := range []struct {
+		name   string
+		holds  func(w *inboxCase)
+		answer func(w *inboxCase)
+		pauses []time.Duration
+	}{
+		{"a full row and a named wait", func(*inboxCase) {}, waits(7000), []time.Duration{7 * time.Second, 7 * time.Second}},
+		{"a full row and a lost answer", func(*inboxCase) {}, isLost, []time.Duration{5 * time.Second, 10 * time.Second, 20 * time.Second}},
+		{"a not now and a named wait", func(w *inboxCase) { w.says(2, boxNotNow) }, waits(1000), []time.Duration{time.Second, time.Second}},
+	} {
+		t.Run(run.name, func(t *testing.T) {
+			t.Parallel()
+			w := newInboxCase(t, 2)
+			w.page(pageOf(2, 1, 2))
+			run.holds(w)
+			w.calls = nil
+			w.livesAs(6, 7, "another", storeTwo)
+			w.sees("mail after=map[ses_a:2] reach=0", "copy 1; copy 2")
+			for _, pause := range run.pauses {
+				w.calls = nil
+				run.answer(w)
+				w.after(pause - time.Nanosecond)
+				w.sees("", "copy 1; copy 2")
+				w.after(time.Nanosecond)
+				w.sees("mail after=map[ses_a:2] reach=0", "copy 1; copy 2")
+			}
+			w.calls = nil
+			w.page(pageOf(2))
+			w.after(2 * time.Second)
+			w.sees("", "copy 1; copy 2")
 		})
 	}
 }
