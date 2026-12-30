@@ -1,0 +1,293 @@
+import { DISPATCH_AS_OF_HEADER } from "@legion/contracts/dispatch-api-limits";
+import type { MeInbox, MeInboxEntry } from "@legion/contracts/dispatch-api-v2";
+
+import type { Actor, AskRead, CommentWithTrees, MyReplyRow } from "../../../../web/src/api/types";
+import {
+  answers,
+  type Endpoint,
+  getEndpoint,
+  named,
+  singleQuery,
+  UnmodelledQuery,
+  UnmodelledRequest,
+} from "../endpoint";
+import type { AskThread, ThreadReply, World } from "../world";
+import { agentStates } from "./agents";
+
+function tree(text: string) {
+  return { content: [{ content: [{ text, type: "text" }], type: "paragraph" }], type: "doc" };
+}
+
+function actor(who: Actor): Actor {
+  return who.kind === "user" ? { ...who, proven: true } : who;
+}
+
+function answeredAt(thread: AskThread): string {
+  return new Date(Date.parse(thread.at) + 500).toISOString();
+}
+
+function canonicalLogin(value: string): string {
+  return value
+    .replace(/^\p{White_Space}+|\p{White_Space}+$/gu, "")
+    .replace(/[A-Z]/gu, (letter) => letter.toLowerCase());
+}
+
+function isOwnWrite(author: Actor, login: string): boolean {
+  if (author.kind !== "user") return false;
+  const writer = author.id.replace(/^[ \t\n\v\f\r]+|[ \t\n\v\f\r]+$/gu, "");
+  const stored = Array.from(writer, (letter) => (letter === "\u0130" ? "i" : letter.toLowerCase()));
+  return stored.join("") === login;
+}
+
+function previewLine(body: string): string {
+  const mark = body.startsWith("\uFEFF") ? "\uFEFF" : "";
+  const rest = body.slice(mark.length);
+  const first =
+    rest
+      .split("\n")
+      .map((line) => line.replace(/^[ \t\r]+/u, ""))
+      .find((line) => /\P{White_Space}/u.test(line)) ?? "";
+  const preview = rest.startsWith(first) ? mark + first : first;
+  const characters = [...preview];
+  return characters.length > 160 ? `${characters.slice(0, 159).join("")}…` : preview;
+}
+
+function row(thread: AskThread, login: string): MyReplyRow | undefined {
+  if (thread.answer === null) return undefined;
+  const answer = {
+    at: answeredAt(thread),
+    author: { id: thread.answer.by, kind: "user" } satisfies Actor,
+    body: thread.answer.selected.join(", "),
+    id: thread.id,
+    kind: "answer",
+  };
+  const writes = [
+    {
+      at: thread.at,
+      author: thread.author,
+      body: thread.question,
+      id: thread.id,
+      kind: "question",
+    },
+    answer,
+    ...thread.replies.map((reply) => ({ ...reply, kind: "reply" })),
+  ].sort((left, right) => Date.parse(left.at) - Date.parse(right.at));
+  const joinIndex = writes.findIndex(({ author }) => isOwnWrite(author, login));
+  const joined = writes[joinIndex];
+  if (joined === undefined) return undefined;
+
+  const later = writes.slice(joinIndex + 1);
+  const replies = later.filter(
+    ({ author, kind }) => kind !== "question" && !isOwnWrite(author, login)
+  );
+  const last = replies.at(-1);
+  if (last === undefined) return undefined;
+  if (canonicalLogin(answer.author.id) === login && Date.parse(last.at) < Date.parse(answer.at)) {
+    return undefined;
+  }
+
+  let through = thread.readThrough ?? joined.at;
+  for (const { at, author } of [joined, ...later]) {
+    if (isOwnWrite(author, login) && Date.parse(at) > Date.parse(through)) through = at;
+  }
+  const unread = writes.filter(
+    ({ at, author }) => !isOwnWrite(author, login) && Date.parse(at) > Date.parse(through)
+  ).length;
+  const firstLine = previewLine(last.body);
+  return {
+    ask_type: "question",
+    issue: { key: thread.issue.key, title: thread.issue.title },
+    kind: "ask",
+    priority_from: null,
+    project: thread.issue.project,
+    read_through: through,
+    ref: `/issues/${thread.issue.key}/asks/${thread.id}`,
+    reply: {
+      author: actor(last.author),
+      created_at: last.at,
+      first_line: firstLine,
+      first_line_tree: tree(firstLine),
+      id: last.id,
+      kind: last.kind,
+    },
+    resolved_priority: null,
+    root_author: actor(thread.author),
+    subject: thread.question,
+    subject_tree: tree(thread.question),
+    thread_id: thread.id,
+    unread: unread > 0,
+    unread_count: unread,
+    version: replies.length,
+  };
+}
+
+function replyRows(world: World, issue?: string): MyReplyRow[] {
+  const login = canonicalLogin(world.signedInAs.login);
+  return world.threads
+    .filter((thread) => issue === undefined || thread.issue.key === issue)
+    .map((thread) => row(thread, login))
+    .filter((row) => row !== undefined)
+    .sort((left, right) => Date.parse(right.reply.created_at) - Date.parse(left.reply.created_at));
+}
+
+export const myReplies = getEndpoint(
+  "/api/v1/me/replies",
+  (world, ask) => {
+    const kinds = singleQuery(ask, "kind")?.split(",") ?? ["reply"];
+    if (kinds.some((kind) => kind !== "reply" && kind !== "agent")) {
+      throw new UnmodelledQuery(`unknown reply kind: ${kinds.join(",")}`);
+    }
+    const state = singleQuery(ask, "state") ?? "unread";
+    if (state !== "unread" && state !== "inbox") {
+      throw new UnmodelledQuery(`expected state=unread or state=inbox, got ${state}`);
+    }
+    const rawLimit = singleQuery(ask, "limit");
+    const limit = rawLimit === undefined ? 0 : Number(rawLimit);
+    if (rawLimit !== undefined && (!/^\d+$/u.test(rawLimit) || limit < 1 || limit > 200)) {
+      throw new UnmodelledQuery(`invalid reply limit: ${rawLimit}`);
+    }
+    const issue = singleQuery(ask, "issue");
+    const rows = kinds.includes("reply")
+      ? replyRows(world, issue).filter((row) => state === "inbox" || row.unread)
+      : [];
+    return {
+      as_of: world.at,
+      limit,
+      offset: 0,
+      rows: limit > 0 ? rows.slice(0, limit) : rows,
+      total: rows.length,
+    };
+  },
+  ["issue", "kind", "limit", "state"]
+);
+
+export const myInbox: Endpoint = {
+  answer: (world, ask) => {
+    const shape = singleQuery(ask, "shape") ?? "list";
+    if (shape !== "list" && shape !== "counts") {
+      throw new UnmodelledQuery(`unknown Inbox shape: ${shape}`);
+    }
+    const rows = replyRows(world);
+    const threadsUnread = rows.filter((thread) => thread.unread).length;
+    const byType: Record<string, number> = {};
+    if (threadsUnread > 0) byType.question = threadsUnread;
+    const counts = {
+      asks_waiting: world.asksWaiting,
+      by_type: byType,
+      needs_you: world.asksWaiting + threadsUnread,
+      threads_unread: threadsUnread,
+    };
+    const items: MeInboxEntry[] =
+      shape === "counts"
+        ? []
+        : rows.map(
+            (thread): MeInboxEntry => ({
+              at: thread.reply.created_at,
+              kind: "thread",
+              thread,
+              type: "question",
+            })
+          );
+    const body: MeInbox = { counts, items, ...(shape === "list" ? { total: items.length } : {}) };
+    return { ...answers(body), headers: { [DISPATCH_AS_OF_HEADER]: world.at } };
+  },
+  method: "GET",
+  path: "/api/v2/me/inbox",
+  queries: ["shape"],
+};
+
+function answerOf(thread: AskThread) {
+  if (thread.answer === null) return null;
+  return {
+    at: answeredAt(thread),
+    selected: [...thread.answer.selected],
+    selected_trees: thread.answer.selected.map(tree),
+    text: null,
+    user: thread.answer.by,
+  };
+}
+
+function reply(thread: AskThread, given: ThreadReply): CommentWithTrees {
+  return {
+    anchor: null,
+    answers: null,
+    artifact_id: null,
+    ask_id: thread.id,
+    author: actor(given.author),
+    body: given.body,
+    body_tree: tree(given.body),
+    created_at: given.at,
+    deleted_at: null,
+    deleted_by: null,
+    deliveries: [],
+    edited_at: null,
+    id: given.id,
+    issue_key: thread.issue.key,
+    mentions: [],
+    reply_block: null,
+    reply_to: null,
+    resolved: false,
+    resolved_at: null,
+    resolved_by: null,
+    suggestion: null,
+    turn: null,
+  };
+}
+
+function detail(thread: AskThread, world: World): AskRead {
+  const answer = answerOf(thread);
+  return {
+    answers: answer === null ? [] : [answer],
+    ask: {
+      anchor: null,
+      answer: answer === null ? null : { ...answer, id: `b${thread.options.length + 2}` },
+      artifact_id: null,
+      asked_of: null,
+      asked_of_at: null,
+      asked_of_by: null,
+      author: actor(thread.author),
+      block_id: null,
+      created_at: thread.at,
+      edited_at: null,
+      id: thread.id,
+      issue_key: thread.issue.key,
+      kind: "question",
+      multiple: false,
+      opened_event_id: 1,
+      options: thread.options.map((label, index) => ({
+        id: `b${index + 2}`,
+        label,
+        label_tree: tree(label),
+      })),
+      question: thread.question,
+      question_tree: tree(thread.question),
+      referenced_by_count: 0,
+      revision: answer === null ? 1 : 2,
+      state: answer === null ? "open" : "answered",
+      urgency: "med",
+      waiting_on_person: world.signedInAs.login,
+    },
+    claimant: null,
+    edits: [],
+    followers:
+      thread.author.kind === "session" ? [{ session_id: thread.author.id, since: thread.at }] : [],
+    replies: thread.replies.map((given) => reply(thread, given)),
+    route: null,
+    route_holder: null,
+    route_status: null,
+    route_status_reason: null,
+  };
+}
+
+const askDetail: Endpoint = {
+  answer: (world, ask) => {
+    const { id } = named(askDetail, ask);
+    const thread = world.threads.find((held) => held.id === id);
+    if (thread === undefined) throw new UnmodelledRequest("ask absent from the fixture");
+    return answers(detail(thread, world));
+  },
+  method: "GET",
+  path: "/api/v1/asks/{id}",
+};
+
+export const threadEndpoints: readonly Endpoint[] = [askDetail, agentStates];
