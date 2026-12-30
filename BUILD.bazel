@@ -678,6 +678,7 @@ tool_harness_test(
     ],
     data = [".github/scripts/workflow_files_test.py"] + glob([
         ".github/**/action.y*ml",
+        ".github/scripts/ci-steps/*.sh",
         ".github/workflows/*.y*ml",
     ]),
     tags = ["block-network"],
