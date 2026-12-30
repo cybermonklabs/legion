@@ -70,8 +70,8 @@ func TestACopyGoesOnOnlyWithTheScrubThatWroteIt(t *testing.T) {
 			}
 			foreign := opts
 			foreign.CopyID = "scrub-rules-again"
-			if err := c.run(foreign); err == nil || !strings.Contains(err.Error(), "the scrub of another copy id has written this database") {
-				t.Errorf("a second copy id over the scrubbed database ended with %v, want a refusal", err)
+			if err := c.run(foreign); err == nil || !strings.Contains(err.Error(), `copy "scrub-rules-again"`) || !strings.Contains(err.Error(), `go on with -copy-id "scrub-rules", or restore the dump afresh`) {
+				t.Errorf("a second copy id over the scrubbed database ended with %v, want a refusal that names both ids and what to do", err)
 			}
 			if err := c.run(opts); err != nil {
 				t.Errorf("the copy with what scrubbed it: %v", err)
