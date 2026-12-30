@@ -334,6 +334,10 @@ function describe(event: DispatchEvent): string | SentencePart[] {
       return `Approved ${event.payload.name} v${event.payload.version}`;
     case "artifact.changes_requested":
       return `Changes requested on ${event.payload.name} v${event.payload.version}`;
+    case "artifact.digest":
+      return event.payload.approval_current
+        ? `Approval of the requirements and checks of ${event.payload.name} stands`
+        : `Requirements and checks approved with ${event.payload.name} changed`;
     case "artifact.version":
       return `Saved ${event.payload.name} v${event.payload.version.number}`;
     case "artifact.human_edited":

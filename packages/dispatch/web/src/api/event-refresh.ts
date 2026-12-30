@@ -341,6 +341,7 @@ function movesApprovalGate(event: DispatchEvent): boolean {
   switch (event.type) {
     case "artifact.approved":
     case "artifact.changes_requested":
+    case "artifact.digest":
       return true;
     case "ask.opened":
     case "ask.edited":
@@ -936,6 +937,7 @@ export const QUESTION_MAP_RULES: Record<
   "artifact.approved": "none",
   "artifact.changes_requested": "none",
   "artifact.created": "none",
+  "artifact.digest": "none",
   "artifact.human_edited": "none",
   "artifact.removed": "delete",
   "artifact.renamed": "none",
@@ -1468,6 +1470,14 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
       { queryKey: ["decisions", key] },
       issueSummaryOf(key, event),
       referencePanel(issueReference)
+    );
+    return targets;
+  }
+  if (event.type === "artifact.digest") {
+    targets.push(
+      { queryKey: ["artifacts", key] },
+      { queryKey: ["artifact", event.payload.artifact_id] },
+      inboxRowsOf(key)
     );
     return targets;
   }

@@ -483,6 +483,18 @@ export type DispatchEvent =
       readonly type: "artifact.changes_requested";
       readonly payload: ArtifactReviewEventPayload;
     })
+  | (DispatchEventBase & {
+      readonly type: "artifact.digest";
+      readonly payload: {
+        readonly artifact_id: string;
+        readonly name: string;
+        readonly version: number;
+        readonly content_sha256: string;
+        readonly approval_current: boolean;
+        readonly approved_version?: number;
+        readonly approved_sha256?: string;
+      };
+    })
   | (DispatchEventBase & { readonly type: "ask.opened"; readonly payload: AskEventPayload })
   | (DispatchEventBase & {
       readonly type: "ask.anchor_refreshed";

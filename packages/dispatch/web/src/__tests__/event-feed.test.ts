@@ -2245,6 +2245,13 @@ const eventsByType: Record<EventType, DispatchEvent> = {
     ask_id: "ask-1",
   }),
   "artifact.created": event("artifact.created", { artifact: { id: "artifact-3" } }),
+  "artifact.digest": event("artifact.digest", {
+    artifact_id: "artifact-3",
+    name: "spec.md",
+    version: 1,
+    content_sha256: "a".repeat(64),
+    approval_current: false,
+  }),
   "artifact.renamed": event("artifact.renamed", {
     artifact: { id: "artifact-3", name: "Launch notes" },
     previous_name: "Lanuch notes",

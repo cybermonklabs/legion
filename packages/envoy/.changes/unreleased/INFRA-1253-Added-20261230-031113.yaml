@@ -1,0 +1,17 @@
+kind: Added
+body: |-
+  An approval of the spec of an issue with requirement or check nodes binds a stored snapshot of
+  the issue's spec query. An approval request on that spec stores the snapshot of the head and
+  names the spec alone, at its `query_revision`; `include_verification` adds no document there.
+  The review that answers it, or a review with no request open, stores the revision in
+  `artifact_reviews.query_revision` (migration 20261230022044). `POST /api/v2/artifacts/{id}/reviews`
+  takes `query_revision` as a guard: a review that would bind another revision, or none, is 409
+  SNAPSHOT_MOVED with nothing written. A bound approval reads `query_revision`, `current_sha256` and
+  `digest_owed: false`, and stands while its snapshot's digest is the head's, whatever the
+  document's version; the latest review still decides, so a request for changes outranks it. A
+  write that changes the digest of an issue whose approval is bound appends `artifact.digest` in its
+  transaction, a node write and the maintenance sweep's reconcile alike, and so does a review that
+  approves a snapshot the head has left. Every other issue and approval answers as before.
+time: 2026-12-30T03:11:13Z
+custom:
+  Issue: INFRA-1253

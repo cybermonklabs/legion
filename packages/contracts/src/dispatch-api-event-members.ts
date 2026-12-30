@@ -9,6 +9,7 @@ export const EVENT_TYPE_MEMBERS: Record<EventType, EventTextEffect> = {
   "artifact.approved": "no_text",
   "artifact.changes_requested": "no_text",
   "artifact.created": "no_text",
+  "artifact.digest": "no_text",
   "artifact.human_edited": "no_text",
   "artifact.removed": "no_text",
   "artifact.renamed": "no_text",

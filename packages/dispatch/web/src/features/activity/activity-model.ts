@@ -221,6 +221,10 @@ function describe(
       return `approved ${event.payload.name} v${event.payload.version}`;
     case "artifact.changes_requested":
       return `requested changes on ${event.payload.name} v${event.payload.version}`;
+    case "artifact.digest":
+      return event.payload.approval_current
+        ? `kept the approval of the requirements and checks of ${event.payload.name}`
+        : `changed the requirements and checks approved with ${event.payload.name}`;
     case "comment.edited":
       return `edited a comment on ${event.payload.artifact_name}`;
     case "comment.deleted":
