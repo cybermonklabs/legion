@@ -80,7 +80,7 @@ func (k *claudeKeeper) fillList(f *keptFile, transcriptRow []byte) error {
 		return err
 	}
 	missing, begins := bytes.CutPrefix(f.seen, list)
-	if words != ompsessions.KeeperTranscriptCovered || len(list) > ompsessions.KeeperSourcesMaxBytes || !begins || len(missing) == 0 {
+	if words != ompsessions.KeeperTranscriptCovered || len(list) > ompsessions.KeeperSourcesMaxBytes || !begins {
 		return nil
 	}
 	if err := os.MkdirAll(filepath.Dir(f.path), 0o700); err != nil {
@@ -106,21 +106,35 @@ func (k *claudeKeeper) settleOpening(conversation string) error {
 	if k.stale || errors.Is(claim, ompsessions.ErrStaleKeeper) {
 		return fmt.Errorf("keep Claude Code session %s: %w", conversation, ompsessions.ErrStaleKeeper)
 	}
-	path, settled := k.sources.path, claim == nil && k.session == conversation && k.sources.path != ""
-	if !settled {
-		path = ompsessions.KeeperSourcesPath(k.find(conversation))
+	found := k.find(conversation)
+	if claim != nil || k.session != conversation || k.sources.path == "" || found != "" && !sameFile(found, k.transcript.path) {
 		k.unsettled = append(k.unsettled, conversation)
+		return k.markList(conversation, ompsessions.KeeperSourcesPath(found))
 	}
+	list, _, err := readList(k.sources.path)
+	if errors.Is(err, os.ErrNotExist) || err == nil && len(list) <= ompsessions.KeeperSourcesMaxBytes && bytes.HasPrefix(list, k.sources.seen) {
+		return nil
+	}
+	return k.markList(conversation, k.sources.path)
+}
+
+func sameFile(one, other string) bool {
+	first, err := os.Stat(one)
+	if err != nil {
+		return false
+	}
+	second, err := os.Stat(other)
+	return err == nil && os.SameFile(first, second)
+}
+
+func (k *claudeKeeper) markList(conversation, path string) error {
 	if path == "" {
 		return nil
 	}
 	mark := ompsessions.KeeperIncompleteSources(conversation)
-	list, _, err := readHead(path, math.MaxInt64)
-	cut := len(list) > 0 && list[len(list)-1] != '\n'
-	switch {
-	case settled && errors.Is(err, os.ErrNotExist):
-		return nil
-	case err == nil && (cut || bytes.Contains(list, mark) || settled && bytes.HasPrefix(list, k.sources.seen)):
+	list, _, err := readList(path)
+	cut := len(list) > 0 && len(list) <= ompsessions.KeeperSourcesMaxBytes && list[len(list)-1] != '\n'
+	if err == nil && (cut || bytes.Contains(list, mark)) {
 		return nil
 	}
 	if err = appendToList(path, mark); err == nil {

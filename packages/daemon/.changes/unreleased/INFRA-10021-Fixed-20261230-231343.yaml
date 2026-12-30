@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  An agent run that the launcher refuses because it cannot hold the namespace of the role comes to an
+  end. Once the launcher has ended the processes of the role, it saves the conversation a last time
+  and takes the next start.
+time: 2026-12-30T23:13:43Z
+custom:
+  Issue: INFRA-10021

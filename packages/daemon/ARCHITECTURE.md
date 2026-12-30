@@ -73,19 +73,6 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   Agent-run support is enabled at boot only for configured roles or a recorded living agent run, before the runtime advertises it.
   An interruption is marked as told by the runner only when both the ended process and its living replacement were agent runs.
 
-- The launcher's keeper of saved conversations takes a fence for each conversation of the run, and it reads that its generation still holds the claim before it turns to another conversation, a new one or one it left; a launcher whose claim a later generation took then saves nothing more.
-  Each conversation's source list goes with its transcript: the keeper claims, saves and reads both again under that conversation's fence, and a list whose row holds entries already goes on growing where the transcript beside it is no longer saved.
-  When the keeper first changes to a conversation that an earlier launcher saved, the disk can lack the end of that conversation's list, also from the middle of an entry.
-  The keeper appends that end only where the list on the disk is within its limit and is an exact beginning of the saved one, and the transcript there holds no words beyond its row.
-  It never replaces the file, because the plugin can be writing to it, and it reads the list after the transcript, so an entry that the plugin writes meanwhile keeps its place.
-  Claude Code's plugin takes the sources of a running conversation from the list on the disk alone, and its hook writes to that list as the program opens the conversation.
-  So a run that opens another conversation first waits for the keeper (`keptProgram`), and then the list on the disk holds each saved entry, or says that sources may be missing, or ends in a cut line, which the plugin reads the same way, or is absent.
-  Where the missing end does not reach a list that is there, or the database does not answer, the keeper appends the entry that says that sources may be missing, and the run opens the conversation.
-  It takes away a list that does not take that entry, and where it can do neither, the run does not open the conversation.
-  Without an answer of the database it writes that entry also where there is no list, and for the rest of the run it puts nothing back on that list: a cut line there can be the plugin's own, and can begin as a saved entry does.
-  Where a later launcher holds the claim, the run does not open the conversation, as a start under that claim is refused too.
-  The run waits for each save that the keeper takes before this one and for this one, at most 10 seconds each, so about 20 seconds where one save already runs.
-
 - A command of the role holds its generation before it makes its home, and no command starts for a generation that has ended, so a stop that reads no child and a next start cannot run beside the commands of the generation before them.
   Each command builds its home in a directory of its own, which goes when the command ends; the directory that holds those homes goes with the last command out.
   A command's process group is ended while the leader is not yet reaped, because a reaped leader's ID is free and the kill could otherwise reach another group.
@@ -454,6 +441,7 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   An ownership upgrade that first adds the source list, or a detected unfenced transcript write, also invalidates completeness.
   The source callback reports local bytes and how the local transcript compares with its saved row; `ReconcileKeeperSources` in `internal/ompsessions/keeper_sources.go` decides valid prefixes, pending reservations and durable loss.
   It uses bytes read before the transaction, so disk work holds no database lock.
+  Where the database gives no answer before a run opens another conversation, `settleOpening` in `internal/launcher/claude_sources.go` decides that the list on the disk has a loss.
   The opening then adds whole transcript and host-record lines that the row lacks, up to the first invalid UTF-8 or zero-byte line, and restores the rows before the agent starts.
   So the file begins with the exact bytes of its row, except where the two really differ and the local file is taken: the first save then replaces the row.
   Where a transcript and its row really differ, each with a line that the other lacks in that place, the one whose file was written later is taken: after a rewrite, the disk of a lost node can come back as it was before it.
@@ -480,6 +468,19 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   A valid source-list extension read after the acquisition snapshot survives restore and stays remembered even if the file is cut before the next save.
   A shortened running list records incomplete evidence before transcript bytes advance; a shorter list can be restored as whole only when the saved transcript already covers the local transcript.
   An unfenced keeper saves and restores no source list and removes the local list only when it restores a transcript from its row.
+
+- The launcher's keeper of saved conversations takes a fence for each conversation of the run, and it reads that its generation still holds the claim before it turns to another conversation, a new one or one it left; a launcher whose claim a later generation took then saves nothing more.
+  Each conversation's source list goes with its transcript: the keeper claims, saves and reads both again under that conversation's fence, and a list whose row holds entries already goes on growing where the transcript beside it is no longer saved.
+  When the keeper first changes to a conversation that an earlier launcher saved, the disk can lack the end of that conversation's list, also from the middle of an entry.
+  The keeper appends that end only where the list on the disk is within its limit and is an exact beginning of the saved one, and the transcript there holds no words beyond its row.
+  It never replaces the file, because the plugin can be writing to it, and it reads the list after the transcript, so an entry that the plugin writes meanwhile keeps its place.
+  Claude Code's plugin takes the sources of a running conversation from the list on the disk alone, and its hook writes to that list as the program opens the conversation.
+  So a run that opens another conversation first waits for the keeper (`keptProgram`), and then the list beside the transcript holds each saved entry, or says that sources may be missing, or ends in a cut line, which the plugin reads the same way, or is absent.
+  The run waits for the save that the keeper is taking, for any that the program asks for meanwhile and for the one of this opening, but for no other periodic save.
+  A list beyond its limit gets the entry that says that sources may be missing whatever its end holds, because the keeper does not read that far.
+  Where the database does not answer, or the transcript is not the file that the database names, the keeper adds that entry also where there is no list, and for the rest of the run it puts nothing back on that list: a cut line there can be the plugin's own, and can begin as a saved entry does.
+  The keeper takes away a list that does not take that entry.
+  At each try the run does not open the conversation where a later launcher holds the claim, as a start under that claim is refused too, or where the list neither takes that entry nor can be taken away.
 
 - Before a requested save answers that transcript rows or host records are saved, it reads them back from the database and compares them with the file.
   On one connection it reads back only the records behind the prefix that it confirmed last, where the new prefix extends that one; a new connection starts again from the first byte, since it can reach a restored database.

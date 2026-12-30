@@ -399,8 +399,10 @@ func TestTheSavedSourcesOfAConversationAreOnTheDiskBeforeTheProgramOpensIt(t *te
 			if tc.local != "" {
 				write(t, list, tc.local, time.Now())
 			}
-			if err := os.Symlink(project, filepath.Join(filepath.Dir(project), "-scripted")); err != nil {
-				t.Fatal(err)
+			for _, name := range []string{"-again", "-scripted"} {
+				if err := os.Symlink(project, filepath.Join(filepath.Dir(project), name)); err != nil {
+					t.Fatal(err)
+				}
 			}
 			k, comesBack := r.claimedKeeper("", "role-p", 2), func() {}
 			k.clock = clocktest.New(time.Now())

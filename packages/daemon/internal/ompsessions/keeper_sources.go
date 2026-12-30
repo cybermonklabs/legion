@@ -59,7 +59,8 @@ func KeeperIncompleteSources(session string) []byte {
 }
 
 // ReconcileKeeperSources gives the entries that a saved list has to hold beside what a keeper saw, and whether it still waits for its first one.
-// It alone decides what a loss is: it keeps each entry that it knows and adds the one that says that sources may be missing.
+// It decides what a loss is: it keeps each entry that it knows and adds the one that says that sources may be missing.
+// Where the database gives no answer before a run opens another conversation, settleOpening of the launcher decides one too.
 func ReconcileKeeperSources(session string, saved []byte, pending bool, local KeeperSourceEvidence) ([]byte, bool) {
 	known, savedWhole := KeeperSourceLines(saved)
 	content := local.Content[:min(len(local.Content), KeeperSourcesMaxBytes)]

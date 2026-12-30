@@ -401,10 +401,27 @@ func (k *claudeKeeper) follow(conversation string) bool {
 }
 
 func (k *claudeKeeper) prepare(ctx context.Context, conversation string) error {
-	if k == nil || k.claimFence == nil || !k.follow(conversation) {
+	if k == nil || k.claimFence == nil || conversation == "" {
 		return nil
 	}
-	opening := keeperOpening{conversation: conversation, settled: make(chan error, 1)}
+	if !claudelaunch.IsSessionID(conversation) {
+		return fmt.Errorf("keep Claude Code session %q: this is no session id", conversation)
+	}
+	if !k.follow(conversation) {
+		return nil
+	}
+	err := k.awaitOpening(ctx, keeperOpening{conversation: conversation, settled: make(chan error, 1)})
+	if err != nil {
+		k.mu.Lock()
+		if k.heard == conversation {
+			k.heard = ""
+		}
+		k.mu.Unlock()
+	}
+	return err
+}
+
+func (k *claudeKeeper) awaitOpening(ctx context.Context, opening keeperOpening) error {
 	select {
 	case k.openings <- opening:
 	case <-ctx.Done():
@@ -722,6 +739,15 @@ func (k *claudeKeeper) run() {
 	ticker := clock.NewTicker(clk, saveInterval, false)
 	defer ticker.Stop()
 	for {
+		select {
+		case call := <-k.requests:
+			k.serve(call)
+			continue
+		case opening := <-k.openings:
+			opening.settled <- k.settleOpening(opening.conversation)
+			continue
+		default:
+		}
 		select {
 		case <-k.quit:
 			return

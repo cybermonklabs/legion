@@ -1032,6 +1032,7 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart, mar
 				m.mu.Lock()
 				m.child = active
 				m.mu.Unlock()
+				go keeper.run()
 				go m.wait(active.cmd, active)
 				_ = m.state()
 				return refuse(err)
