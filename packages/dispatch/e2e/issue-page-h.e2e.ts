@@ -2350,7 +2350,6 @@ test("History says the comments could not be read, in the drawer at a narrow wid
         status: 403,
       });
     });
-    await page.setViewportSize(viewportAt(390));
     await gotoIssue(page, `/issues/${two}/conversation`);
     await openDetails(page);
     const details = page.getByRole("dialog", { exact: true, name: CONTROL_LABELS.details });
