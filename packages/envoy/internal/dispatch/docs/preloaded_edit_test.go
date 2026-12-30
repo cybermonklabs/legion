@@ -652,12 +652,13 @@ func TestAnEditWhoseCatchUpQueryFailsAnswersUnavailable(t *testing.T) {
 	t.Parallel()
 	timeout := &pgconn.PgError{Code: pgerrcode.QueryCanceled, Message: "canceling statement due to statement timeout"}
 	for _, row := range []struct {
-		name  string
-		ops   func(tree *pmdoc.Node) []model.EditOp
-		fails int
+		name        string
+		conditional bool
+		ops         func(tree *pmdoc.Node) []model.EditOp
+		fails       int
 	}{
 		{name: "a text edit", fails: 1, ops: func(*pmdoc.Node) []model.EditOp { return replaceOp("Alpha", "Able") }},
-		{name: "a table row delete", ops: func(tree *pmdoc.Node) []model.EditOp {
+		{name: "a table row delete with a precondition", conditional: true, ops: func(tree *pmdoc.Node) []model.EditOp {
 			return []model.EditOp{{Op: "delete_row", Block: tree.Children[0].ID(), Index: []byte("1")}}
 		}},
 	} {
@@ -670,7 +671,11 @@ func TestAnEditWhoseCatchUpQueryFailsAnswersUnavailable(t *testing.T) {
 			seedServiceText(t, service, artifactID, "| Key | Value |\n| --- | --- |\n| delete | row |\n| retain | row |\n\nAlpha paragraph.\n")
 			closeDocumentRoom(t, service, artifactID)
 			ops := row.ops(persistedProofTree(t, database, artifactID))
-			loaded, release, err := service.LoadBeforeLock(context.Background(), artifactID, false)
+			var precondition *model.EditPrecondition
+			if row.conditional {
+				precondition = &model.EditPrecondition{Document: tokenOfStored(t, database, artifactID)}
+			}
+			loaded, release, err := service.LoadBeforeLock(context.Background(), artifactID, row.conditional)
 			if err != nil {
 				t.Fatalf("the load before the lock: %v", err)
 			}
@@ -682,7 +687,7 @@ func TestAnEditWhoseCatchUpQueryFailsAnswersUnavailable(t *testing.T) {
 			defer tx.Rollback(context.Background())
 			joined, ledger := service.Join(loaded, catchUpFaultTx{Tx: tx, fault: timeout})
 			defer ledger.Discard()
-			if _, err := service.ApplyOps(joined, artifactID, ops, preloadedAgent, nil); !errors.Is(err, ErrServiceUnavailable) || !errors.Is(err, timeout) {
+			if _, err := service.ApplyOps(joined, artifactID, ops, preloadedAgent, precondition); !errors.Is(err, ErrServiceUnavailable) || !errors.Is(err, timeout) {
 				t.Fatalf("the edit whose catch-up query failed answered %v, want ErrServiceUnavailable (503 DOC_SERVICE_UNAVAILABLE) with the query's own error", err)
 			}
 			if failed := loggedLines(logs.String(), `msg="dispatch: a document room failed"`); len(failed) != row.fails {
