@@ -567,7 +567,6 @@ go_test(
     embed = [":core"],
     deps = [
         "//packages/envoy/internal/dispatch/api/apicode",
-        "//packages/envoy/internal/dispatch/encoding",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/texttrees",
