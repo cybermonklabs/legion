@@ -1483,6 +1483,8 @@ func newRequestMachine(cfg config.Config, st *store.Store, current *policy.Curre
 		GitHubAppFieldRequesters: cfg.PolicyConfiguration.GitHubAppFieldRequesters,
 		GitHubAppFieldSecrets:    cfg.PolicyConfiguration.GitHubAppFieldSecrets,
 		Groups:                   groupReader,
+		BoxRequesterRoles:        cfg.BoxRequesterRoles,
+		PodRequesterRoles:        cfg.PodRequesterRoles,
 	}
 	m.Chain = requests.NewChainVerifier(st, cfg.PublicURL, time.Duration(cfg.ProofSkewSeconds)*time.Second, m.Policy)
 	m.Chain.Groups = groupReader
