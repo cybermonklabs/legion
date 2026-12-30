@@ -217,6 +217,10 @@ export function live(turn: Turn, copy: SessionLiveCopy, own: boolean, connection
     (connection !== undefined && connection !== turn.state.version)
   )
     return;
+  if (!own) {
+    countDropped(turn);
+    return;
+  }
   const id = "message_id" in copy.copy ? copy.copy.message_id : undefined;
   const known =
     id !== undefined &&
@@ -225,13 +229,12 @@ export function live(turn: Turn, copy: SessionLiveCopy, own: boolean, connection
   const next = isNext(turn.state.mailbox, copy, {
     firstList: turn.state.follows.firstList,
     now: turn.now,
-    isOwn: own,
     isFree: free(turn.state),
     isKnown: known,
     hasWaiting: hasWaiting(turn.state),
   });
   update(turn, { mailbox: next.state });
-  if (own && "log_id" in copy.copy)
+  if ("log_id" in copy.copy)
     update(turn, { follows: underLog(turn.state.follows, copy.copy.log_id) });
   if (before !== next.state.store) movedStore(turn);
   if ("message_id" in copy.copy && copy.mailbox_id === next.state.store)
@@ -241,10 +244,12 @@ export function live(turn: Turn, copy: SessionLiveCopy, own: boolean, connection
     update(turn, { counters: { ...turn.state.counters, live: turn.state.counters.live + 1 } });
   } else if (next.kind === "known" && copy.copy.kind !== "gap")
     reapply(turn, copy.copy, copy.mailbox_id);
-  else
-    update(turn, {
-      counters: { ...turn.state.counters, dropped: turn.state.counters.dropped + 1 },
-    });
+  else countDropped(turn);
+}
+
+export function countDropped(turn: Turn): void {
+  const { counters } = turn.state;
+  update(turn, { counters: { ...counters, dropped: counters.dropped + 1 } });
 }
 
 export function word(turn: Turn, call: number, answer: HostWord): void {

@@ -22,9 +22,9 @@ import {
 } from "./mailbox";
 import { hostIsDone } from "./row";
 import { forgetMail, free, hasWaiting } from "./session-delivery";
+import { elsewhereUntil } from "./session-elsewhere";
 import { paced } from "./session-refusals";
 import { askSignIn, needsSignIn } from "./session-rights";
-import { elsewhereUntil } from "./session-elsewhere";
 import {
   isHeldElsewhere,
   lane,
@@ -81,7 +81,7 @@ export function callRead(turn: Turn): void {
     isFree: free(turn.state),
     hasWaiting: hasWaiting(turn.state),
     listDue: isMailHeld(turn.state.follows),
-    until: turn.state.mailbox.otherStores === undefined ? turn.state.hostPause : undefined,
+    until: turn.state.hostPause,
     gaps: turn.state.gapDemand !== undefined,
   });
   if (demand === undefined) {

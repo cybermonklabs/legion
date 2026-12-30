@@ -1,0 +1,135 @@
+import { expect, test } from "bun:test";
+import { Bench, copy, ID, NOW, page, read, receipt } from "../../test/native/session-judge/cases";
+import type { SessionAnswer, SessionRequest } from "../../test/native/session-judge/types";
+
+const tooEarly = (verb: string) =>
+  `calls: a call that has heard of another mailbox goes again before its pause (${verb})`;
+const named: SessionRequest = {
+  verb: "mail",
+  request: { mailbox_id: "mailbox-1", after: new Map([[copy(1).session, 1n]]) },
+};
+const refuse: SessionRequest = {
+  verb: "refuse",
+  request: {
+    mailbox_id: "mailbox-1",
+    session: copy(1).session,
+    seq: 1n,
+    reason: { kind: "host_refused" },
+  },
+};
+
+function hears(b: Bench, call: number, request: SessionRequest, store = "mailbox-2"): void {
+  const answer: SessionAnswer = {
+    request_id: call.toString(16).padStart(32, "0"),
+    refusal: { code: "other_mailbox", mailbox_id: store },
+  };
+  b.judge.answered(call, answer, request, [], b.seen);
+}
+
+function begins(): Bench {
+  const b = new Bench();
+  b.signed();
+  b.read([copy(1)]);
+  return b;
+}
+
+/** @internal The read that names no mailbox shows the first one again. */
+function returns(b: Bench): void {
+  b.answer(b.send(read), page([copy(1)]));
+}
+
+for (const request of [named, receipt(1), refuse])
+  test(`after other_mailbox a ${request.verb} for the same mailbox goes 5, 10 and 20 seconds later`, () => {
+    const b = begins();
+    let at = NOW;
+    for (const pause of [0, 5_000, 10_000, 20_000]) {
+      const early = new Bench();
+      Object.assign(early, { ...b, judge: b.judge.copy(), requests: new Map(b.requests) });
+      early.now = at + pause - 1;
+      if (pause > 0) {
+        early.send(request);
+        expect(early.judge.faults).toContain(tooEarly(request.verb));
+      }
+      at += pause;
+      b.now = at;
+      hears(b, b.send(request), request);
+      expect(b.judge.faults).not.toContain(tooEarly(request.verb));
+      returns(b);
+    }
+  });
+
+test("a new connection lets one such call go at once, and the count goes on", () => {
+  const b = begins();
+  hears(b, b.send(receipt(1)), receipt(1));
+  returns(b);
+  b.judge.connects(b.now);
+  b.answer(b.send(read), page([copy(1)]));
+  hears(b, b.send(receipt(1)), receipt(1));
+  expect(b.judge.faults).not.toContain(tooEarly("receipt"));
+  returns(b);
+  b.now = NOW + 9_999;
+  b.send(receipt(1));
+  expect(b.judge.faults).toContain(tooEarly("receipt"));
+});
+
+test("an answer that says how such a call went ends the count, and no page of a read without a name does", () => {
+  const b = begins();
+  hears(b, b.send(receipt(1)), receipt(1));
+  returns(b);
+  b.now = NOW + 5_000;
+  const place = { seq: 1n, log_id: "log-1", log_seq: 2n };
+  b.answer(b.send(receipt(1)), {
+    mailbox_id: "mailbox-1",
+    log_id: "log-1",
+    places: new Map([[copy(1).session, place]]),
+  });
+  b.send(receipt(1));
+  expect(b.judge.faults).not.toContain(tooEarly("receipt"));
+});
+
+const still = "silence: the reads stand still for two minutes, and the host does not hear of it";
+const nothing =
+  "silence: the host hears of a standstill, and nothing has stood still for two minutes";
+
+/** @internal The host has handled message 1, which the service has confirmed, and the library may have forgotten it. A page shows it once
+ * more after 60 seconds, and a read is owed all the time. */
+function showsAgain(): Bench {
+  const b = begins();
+  b.judge.given({ kind: "unreadable", messageId: ID(1), reason: { kind: "unreadable" } }, b.seen);
+  b.judge.said(ID(1), "done", false, b.now);
+  b.host = { ...b.host, handled: new Set([ID(1)]) };
+  b.answer(b.send(receipt(1)), {
+    mailbox_id: "mailbox-1",
+    log_id: "log-1",
+    places: new Map([[copy(1).session, { seq: 1n, log_id: "log-1", log_seq: 2n }]]),
+  });
+  b.judge.rests(b.seen);
+  b.judge.live("mailbox-1", 3n, ID(3));
+  const call = b.send(read);
+  b.now = NOW + 60_000;
+  b.answer(call, page([copy(1)]));
+  b.send(named);
+  return b;
+}
+
+for (const [seconds, faults] of [
+  [119, [nothing]],
+  [120, []],
+  [180, []],
+] as const)
+  test(`where a page shows only what may be forgotten, the host may hear of the standstill after ${seconds} seconds: ${faults.length === 0}`, () => {
+    const b = showsAgain();
+    b.now = NOW + seconds * 1_000;
+    b.judge.silent(true, b.seen);
+    expect(b.judge.faults.filter((fault) => fault.startsWith("silence"))).toEqual([...faults]);
+  });
+
+test("where a page shows only what may be forgotten, the host has to hear two minutes after it", () => {
+  const b = showsAgain();
+  b.now = NOW + 179_999;
+  b.judge.rests(b.seen);
+  expect(b.judge.faults).not.toContain(still);
+  b.now = NOW + 180_000;
+  b.judge.rests(b.seen);
+  expect(b.judge.faults).toContain(still);
+});

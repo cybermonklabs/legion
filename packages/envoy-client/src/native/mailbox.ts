@@ -63,7 +63,6 @@ export interface Mailbox {
 export interface LiveGate {
   readonly firstList: SessionListBase | undefined;
   readonly now: number;
-  readonly isOwn: boolean;
   readonly isFree: boolean;
   readonly isKnown: boolean;
   readonly hasWaiting: boolean;
@@ -138,20 +137,22 @@ export function reread(state: Mailbox): Mailbox {
   };
 }
 
+function withWaitOf(state: Mailbox, store: string): Mailbox {
+  const { wait, ...rest } = state;
+  return wait?.store === store ? state : rest;
+}
+
 export function otherMailbox(state: Mailbox, store: string): Mailbox {
   if (state.store === store) return state;
   if (state.store === undefined) {
-    const { wait, ...rest } = state;
-    const storeFrom = state.reads;
-    return { ...rest, store, storeFrom, ...(wait?.store === store ? { wait } : {}) };
+    return { ...withWaitOf(state, store), store, storeFrom: state.reads };
   }
   return state.leftStores.has(store) ? hearOther(state, store) : move(state, store);
 }
 
 /** @internal The answer to a call that went out after `pages` pages names the present mailbox. */
 export function endWait(state: Mailbox, store: string, pages: number): Mailbox {
-  const { wait, ...rest } = state;
-  return wait === undefined || wait.store === store || pages < wait.page ? state : rest;
+  return state.wait !== undefined && pages < state.wait.page ? state : withWaitOf(state, store);
 }
 
 function hearOther(state: Mailbox, name: string): Mailbox {
@@ -175,7 +176,7 @@ function move(state: Mailbox, store: string): Mailbox {
       state.passed.filter((one) => isUnfinished(state, one))
     );
   leftStores.delete(store);
-  const { answered, sentPlace, otherStores, wait, ...rest } = state;
+  const { answered, sentPlace, otherStores, ...rest } = withWaitOf(state, store);
   return {
     ...rest,
     store,
@@ -206,9 +207,8 @@ export function isNext(
   gate: LiveGate
 ): {
   readonly state: Mailbox;
-  readonly kind: "give" | "known" | "read" | "mailbox" | "drop";
+  readonly kind: "give" | "known" | "read" | "mailbox";
 } {
-  if (!gate.isOwn) return { state, kind: "drop" };
   const { copy, mailbox_id: store } = live;
   const observed = "message_id" in copy ? drop(state, store, [copy]) : state;
   if (state.store === undefined)
@@ -329,8 +329,8 @@ export function readWanted(
     readonly gaps?: boolean;
   }
 ): ReadCall | undefined {
-  if (options.listDue || (!state.isReadOwed && options.now < (options.until ?? 0)))
-    return undefined;
+  const canWait = !state.isReadOwed && state.otherStores === undefined;
+  if (options.listDue || (canWait && options.now < (options.until ?? 0))) return undefined;
   if (isWaiting(state, options.now)) return undefined;
   const checkingStore = state.otherStores !== undefined;
   const fromPlace = isFromStartOwed(state);
@@ -371,11 +371,14 @@ export function giveUpRead(state: Mailbox, call: ReadCall): Mailbox {
 }
 
 export function pageShown<Receipt extends ReceiptCall>(
+  state: Mailbox,
   receipt: Receipt,
   read: ReadCall,
   page: SessionMailPage,
-  session: string
+  now: number
 ): Receipt {
+  if (!isReadHeard(state, read, now)) return receipt;
+  const { session } = state;
   const named = page.gaps.filter((gap) => receipt.gaps.some((one) => sameGap(one, gap)));
   const lower =
     read.after.has(session) || receipt.mailbox_id !== page.mailbox_id
