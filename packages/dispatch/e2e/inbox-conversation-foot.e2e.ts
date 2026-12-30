@@ -5,7 +5,9 @@ import {
   createAsk,
   createComment,
   createIssue,
+  createIssueArtifact,
   createProject,
+  editArtifact,
   getInbox,
   requestApproval,
   withOpenedAsk,
@@ -580,7 +582,11 @@ for (const config of WINDOWS) {
   });
 }
 
-async function expectOneSendLine(card: Locator, what: string): Promise<void> {
+async function expectOneSendLine(
+  card: Locator,
+  what: string,
+  reachesAt: "send row" | "above the box" = "send row"
+): Promise<void> {
   const row = await foot(card)
     .locator("[data-ask-box-controls]")
     .evaluate((line) => {
@@ -605,17 +611,21 @@ async function expectOneSendLine(card: Locator, what: string): Promise<void> {
       };
     });
   const reaches = row.parts.find((part) => part.reaches);
-  if (reaches === undefined) throw new Error(`${what}: the send row holds no Reaches`);
-  expect(reaches.name, `${what}: Reaches names its count`).toMatch(/^Reaches \d/);
+  expect(
+    reaches?.name ?? "",
+    `${what}: Reaches names its count in the send row only when it stands there`
+  ).toMatch(reachesAt === "send row" ? /^Reaches \d/ : /^$/);
+  const first = reaches ?? row.parts[0];
+  if (first === undefined) throw new Error(`${what}: the send row holds no button`);
   for (const part of row.parts) {
     expect(
-      Math.abs(part.middle - reaches.middle),
-      `${what}: ${part.name} on the line of Reaches`
+      Math.abs(part.middle - first.middle),
+      `${what}: ${part.name} on the line of ${first.name}`
     ).toBeLessThanOrEqual(1);
     expect(part.right, `${what}: ${part.name} inside the send row`).toBeLessThanOrEqual(
       row.lineRight + 0.5
     );
-    if (part.reaches || part.decline) continue;
+    if (reaches === undefined || part.reaches || part.decline) continue;
     expect(part.left, `${what}: Reaches left of ${part.name}`).toBeGreaterThanOrEqual(
       reaches.right - 0.5
     );
@@ -638,6 +648,64 @@ for (const config of WINDOWS) {
       foot(card).getByRole("button", { name: "Send request for changes" })
     ).toBeVisible();
     await expectOneSendLine(card, `${config.width} px request for changes`);
+  });
+}
+
+for (const config of WINDOWS) {
+  // SLOW(>=2s): an approval of two documents seeded with two versions of each, then the older one read.
+  test(`at ${config.width} px with an older version picked, Approve names the versions it approves and the send row stays on one line`, async ({
+    page,
+  }) => {
+    await seedProject();
+    const issue = await createIssue({
+      project: "FOOT",
+      spec: LONG_SPEC,
+      title: "Ledger cluster move",
+    });
+    const checks = await createIssueArtifact(issue.key, {
+      content: "# How to check\n\nCount the refused leases.\n",
+      name: "verification.md",
+    });
+    for (const [artifact, find] of [
+      [issue.primary_artifact_id, "# Ledger cluster move"],
+      [checks.artifact.id, "# How to check"],
+    ] as const) {
+      await editArtifact(
+        artifact,
+        {
+          ops: [{ find, op: "replace", with: `${find}, second draft` }],
+          summary: "A second draft",
+        },
+        agent
+      );
+    }
+    const { ask } = withOpenedAsk(
+      await requestApproval(
+        issue.primary_artifact_id,
+        { include_verification: true, summary: "The mirror-first plan." },
+        agent
+      )
+    );
+    const card = await openItem(page, config, { card: "article[data-ask-card]", row: ask.id });
+    const approve = foot(card).getByRole("button", { name: /^Approve/ });
+    await expect(approve).toHaveText("Approve");
+    await expect(approve).toBeEnabled();
+    const versions = card.getByRole("combobox", { name: /^Version \d$/ });
+    await versions.selectOption("1");
+    await expect(card.getByRole("combobox", { name: "Version 1" })).toBeVisible();
+    await expect(approve, "Approve names what it approves").toHaveText("Approve v2");
+    await expect(approve).toHaveAttribute("title", "Approves spec.md v2 and verification.md v2");
+    await expect(
+      foot(card)
+        .locator("[data-ask-box-head]")
+        .getByRole("button", { name: /^Reaches \d/ }),
+      "Reaches makes room in the send row"
+    ).toBeVisible();
+    await expectOneSendLine(card, `${config.width} px with version 1 picked`, "above the box");
+
+    await versions.selectOption("2");
+    await expect(approve, "the approved version is read again").toHaveText("Approve");
+    await expectOneSendLine(card, `${config.width} px with version 2 picked again`);
   });
 }
 

@@ -66,6 +66,7 @@ export interface AskCardProps {
   documents?: ReactNode;
   // biome-ignore lint/plugin/free-element-prop: Approve and Request changes, which the Inbox draws and the card holds at its foot
   approvalFoot?: (foot: { held: boolean; note: () => string }) => ReactNode;
+  approvalNamesVersion?: boolean;
   getAskThread?: (id: string) => Promise<AskRead>;
   initialThread?: AskRead;
   initialThreadUpdatedAt?: number;
@@ -96,6 +97,7 @@ export const AskCard = memo(function AskCard({
   documentLoading = false,
   documents,
   approvalFoot,
+  approvalNamesVersion = false,
   getAskThread: getThread = getAskThread,
   initialThread,
   initialThreadUpdatedAt,
@@ -266,6 +268,7 @@ export const AskCard = memo(function AskCard({
       documentPanel={documentPanel}
       documents={documents}
       approvalFoot={approvalFoot}
+      approvalNamesVersion={approvalNamesVersion}
       holdsFoot={
         paneHoldsFoot &&
         head !== undefined &&

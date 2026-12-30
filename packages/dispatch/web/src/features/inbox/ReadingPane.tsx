@@ -94,12 +94,14 @@ function columnHead({ ask, viewer }: Pick<PaneFlowProps, "ask" | "viewer">): Ask
 }
 
 function ApprovalFoot({
+  approvesVersion,
   artifact,
   ask,
   held,
   note,
   onAnswered,
 }: {
+  approvesVersion: number | undefined;
   artifact: Artifact;
   ask: InboxRow;
   held: boolean;
@@ -109,6 +111,7 @@ function ApprovalFoot({
   const documents = useRequestDocuments(ask.approval, true);
   return (
     <ApprovalRequestReview
+      approvesVersion={approvesVersion}
       artifact={artifact}
       ask={ask}
       documents={documents}
@@ -120,17 +123,26 @@ function ApprovalFoot({
 }
 
 function approvalFoot({
+  approvesVersion,
   artifact,
   ask,
   onAnswered,
 }: {
+  approvesVersion: number | undefined;
   artifact: Artifact | undefined;
   ask: InboxRow;
   onAnswered: AskAnswered;
 }): ((foot: { held: boolean; note: () => string }) => ReactNode) | undefined {
   if (artifact === undefined || ask.approval === undefined) return undefined;
   return ({ held, note }) => (
-    <ApprovalFoot artifact={artifact} ask={ask} held={held} note={note} onAnswered={onAnswered} />
+    <ApprovalFoot
+      approvesVersion={approvesVersion}
+      artifact={artifact}
+      ask={ask}
+      held={held}
+      note={note}
+      onAnswered={onAnswered}
+    />
   );
 }
 
@@ -511,6 +523,10 @@ function ApprovalBody({
           versions: shownVersions,
         };
   const oneLine = documentLine !== undefined;
+  const approvesVersion = documents.find(
+    ({ document }) =>
+      document.artifact_id === shown?.artifact.id && document.version !== shown.version
+  )?.document.version;
 
   return (
     <PaneFrame content={content} head={null} scroller={scroller}>
@@ -519,8 +535,9 @@ function ApprovalBody({
         approvalFoot={
           artifact === undefined && !failed
             ? () => <HeldApprove />
-            : approvalFoot({ artifact, ask, onAnswered })
+            : approvalFoot({ approvesVersion, artifact, ask, onAnswered })
         }
+        approvalNamesVersion={approvesVersion !== undefined}
         approvalState={
           <ApprovalLines
             afterDocument={approval.artifact_id}

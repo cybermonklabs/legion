@@ -678,6 +678,40 @@ test("the version picker lists every version of the shown document, and picking 
   }
 });
 
+for (const [request, approval, names, says] of [
+  ["one document", specApproval, "Approve v4", "Approves spec.md v4"],
+  [
+    "two documents",
+    twoDocumentApproval,
+    "Approve v4",
+    "Approves spec.md v4 and verification.md v2",
+  ],
+] as const) {
+  test(`with an older version of ${request} picked, Approve names what it approves, until the newest is picked again`, async () => {
+    const user = userEvent.setup();
+    const { view } = renderApproval(approval());
+    const approve = () => screen.getByRole("button", { name: /^Approve/ });
+
+    try {
+      expect(await screen.findByLabelText("Document version 4")).toBeInTheDocument();
+      await waitFor(() => expect(approve()).not.toHaveAttribute("aria-disabled", "true"));
+      expect(approve()).toHaveTextContent(/^Approve$/);
+      expect(approve()).not.toHaveAttribute("title");
+
+      await user.selectOptions(screen.getByRole("combobox", { name: "Version 4" }), "3");
+      expect(await screen.findByLabelText("Document version 3")).toBeInTheDocument();
+      expect(approve()).toHaveAccessibleName(names);
+      expect(approve()).toHaveAttribute("title", says);
+
+      await user.selectOptions(screen.getByRole("combobox", { name: "Version 3" }), "4");
+      expect(await screen.findByLabelText("Document version 4")).toBeInTheDocument();
+      expect(approve()).toHaveTextContent(/^Approve$/);
+    } finally {
+      view.unmount();
+    }
+  });
+}
+
 test("the change count and Next change follow the document and version the reader chose", async () => {
   const user = userEvent.setup();
   const { view } = renderApproval(twoDocumentApproval());
@@ -829,7 +863,10 @@ test("a pick of a second document is drawn only once its reviews are read, and t
     await waitFor(() => expect(getArtifactVersion).toHaveBeenCalledWith("artifact-v", 2));
 
     expect(screen.getByRole("status", { name: "Opening verification.md" })).toBeInTheDocument();
-    expectDrawnStands(["[data-approval-marking]", "spec.md v4: 2 changes since v3"], ["true", "false"]);
+    expectDrawnStands(
+      ["[data-approval-marking]", "spec.md v4: 2 changes since v3"],
+      ["true", "false"]
+    );
     expect(screen.queryByLabelText("Document version 2")).toBeNull();
 
     await act(async () => held.resolve());

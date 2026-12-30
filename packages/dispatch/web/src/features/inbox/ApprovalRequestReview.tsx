@@ -47,6 +47,7 @@ import { formRefusalVersionsOf } from "./useAskAnswerForm";
 const APPROVAL_REQUEST_WORDS = Object.freeze({
   approve: "Approve",
   approved: "Approved",
+  approves: "Approves",
   approving: "Approving…",
   awaiting: "Awaiting approval",
   documents: "Documents of this request",
@@ -190,6 +191,11 @@ export function RequestDocumentList({
   );
 }
 
+function approvesWords(documents: readonly RequestDocument[]): string {
+  const named = documents.map(({ document }) => `${document.name} v${document.version}`);
+  return `${APPROVAL_REQUEST_WORDS.approves} ${named.join(" and ")}`;
+}
+
 const APPROVE_LOOK = `${dsControlBox} font-semibold ${primaryButtonBg} ${primaryButtonEnabledHoverBg} ${primaryButtonDisabled}`;
 
 export function HeldApprove(): ReactNode {
@@ -207,6 +213,7 @@ export function HeldApprove(): ReactNode {
 }
 
 export function ApprovalRequestReview({
+  approvesVersion,
   artifact,
   ask,
   documents,
@@ -214,6 +221,7 @@ export function ApprovalRequestReview({
   note,
   onAnswered,
 }: {
+  approvesVersion?: number | undefined;
   artifact: Artifact;
   ask: InboxRow;
   documents: readonly RequestDocument[];
@@ -325,9 +333,14 @@ export function ApprovalRequestReview({
               });
             })
           )}
+          title={approvesVersion === undefined ? undefined : approvesWords(documents)}
           type="button"
         >
-          {pending ? APPROVAL_REQUEST_WORDS.approving : APPROVAL_REQUEST_WORDS.approve}
+          {pending
+            ? APPROVAL_REQUEST_WORDS.approving
+            : approvesVersion === undefined
+              ? APPROVAL_REQUEST_WORDS.approve
+              : `${APPROVAL_REQUEST_WORDS.approve} v${approvesVersion}`}
         </button>
       ) : null}
       {approve.late === undefined ? null : (

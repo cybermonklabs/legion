@@ -245,6 +245,7 @@ export interface AskBodyProps {
   documents?: ReactNode;
   // biome-ignore lint/plugin/free-element-prop: Approve and Request changes, which the Inbox draws and the card holds at its foot
   approvalFoot?: (foot: { held: boolean; note: () => string }) => ReactNode;
+  approvalNamesVersion?: boolean;
   holdsFoot?: boolean;
   framed?: boolean;
 
@@ -274,6 +275,7 @@ export function AskBody({
   documentPanel,
   documents,
   approvalFoot,
+  approvalNamesVersion = false,
   holdsFoot = false,
 
   documentLink,
@@ -435,8 +437,9 @@ export function AskBody({
   const [askerOpen, setAskerOpen] = useState(false);
   const [recipientsHeld, setRecipientsHeld] = useState(false);
   const typed = useAnswerWords(words).trim() !== "";
-  const [reachesAbove, setReachesAbove] = useState(typed);
-  if (reachesAbove !== typed && !recipientsHeld) setReachesAbove(typed);
+  const fillsSendRow = typed || approvalNamesVersion;
+  const [reachesAbove, setReachesAbove] = useState(fillsSendRow);
+  if (reachesAbove !== fillsSendRow && !recipientsHeld) setReachesAbove(fillsSendRow);
   const rewriting = useAskRewrite({
     ask: displayedAsk,
     inBlock,
