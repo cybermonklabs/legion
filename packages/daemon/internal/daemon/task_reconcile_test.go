@@ -1023,3 +1023,7 @@ func (e *stoppedTaskEvent) IssueEvent(_ context.Context, issue string, id int64)
 	}
 	return e.raw, true, nil
 }
+
+func (e *stoppedTaskEvent) EventsPage(_ context.Context, issue string, after int64) (dispatch.EventPage, error) {
+	return storedEventsPage(issue, after, []json.RawMessage{e.raw})
+}
