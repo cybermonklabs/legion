@@ -382,7 +382,7 @@ func (s *server) readableGoingFrames(r *http.Request, admitted model.Actor, id, 
 			return nil, err
 		}
 	}
-	texts := make([]string, len(frames))
+	texts := make([]core.GoingSaid, len(frames))
 	for at := range frames {
 		if frames[at].Name == goingEndFrame {
 			if frames[at], err = goingKnownEnd(frames[at]); err != nil {
@@ -393,7 +393,7 @@ func (s *server) readableGoingFrames(r *http.Request, admitted model.Actor, id, 
 			return nil, err
 		}
 	}
-	hides, err := reader.NamesHidden(r.Context(), typed, texts)
+	hides, err := reader.SaidHidden(r.Context(), typed, texts)
 	if err != nil {
 		return nil, err
 	}

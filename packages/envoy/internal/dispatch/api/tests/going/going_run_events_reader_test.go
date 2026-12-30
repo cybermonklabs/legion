@@ -50,7 +50,7 @@ func replayEvents(t *testing.T, handler http.Handler, path, token, cursor string
 	return told
 }
 
-func TestAReplayOfARunNamesNoIssueOrProjectThatItsReaderMayNotSee(t *testing.T) {
+func TestAReplayOfARunNamesNoIssueThatItsReaderMayNotSee(t *testing.T) {
 	t.Parallel()
 	w := testserver.NewCommandWitness(t)
 	issue, private := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry work"), w.VaultIssue(t)
@@ -64,10 +64,10 @@ func TestAReplayOfARunNamesNoIssueOrProjectThatItsReaderMayNotSee(t *testing.T) 
 	if len(whole) != 6 || !strings.HasPrefix(whole[5], "end ") {
 		t.Fatalf("control: alice reads the events %q, want the five that were stored and the end", whole)
 	}
-	seen := []string{whole[0], whole[3], whole[5]}
+	seen := []string{whole[0], whole[2], whole[3], whole[5]}
 	check := func(reader string, handler http.Handler, token string) {
 		t.Helper()
-		for cursor, want := range map[string][]string{"": seen, "1": seen[1:], "2": seen[1:], "4": seen[2:]} {
+		for cursor, want := range map[string][]string{"": seen, "1": seen[1:], "2": seen[1:], "4": seen[3:]} {
 			if told := replayEvents(t, handler, path, token, cursor); !slices.Equal(told, want) {
 				t.Errorf("%s replays after event %q\n%q\nwant\n%q", reader, cursor, told, want)
 			}
@@ -174,12 +174,13 @@ func TestAKeyThatThePersonTypedReleasesNoOtherWords(t *testing.T) {
 	private := w.VaultIssue(t)
 	token := w.FerryToken(t)
 	unfound := "I cannot find " + private + ". Which issue do you mean?"
+	const project = "I found no issue in VAULT that fits. Which issues do you mean?"
 	paths := map[string]string{}
 	for _, reply := range []string{
 		"[" + private + " — Vault work](dispatch://" + private + ") is the issue.",
 		"[Vault work](dispatch://" + private + "/spec) is the spec.",
 		private + " is done already.",
-		"I found no issue in VAULT that fits. Which issues do you mean?",
+		project,
 		unfound + " It was Vault work.",
 		unfound,
 	} {
@@ -212,10 +213,10 @@ func TestAKeyThatThePersonTypedReleasesNoOtherWords(t *testing.T) {
 		}
 	}
 	check("control: alice", w.Alice, "", func(string) bool { return true })
-	onlyUnfound := func(reply string) bool { return reply == unfound }
-	check("a token for "+apitest.CommandWitnessProject+" alone", w.Handler, token, onlyUnfound)
+	unfoundOrProject := func(reply string) bool { return reply == unfound || reply == project }
+	check("a token for "+apitest.CommandWitnessProject+" alone", w.Handler, token, unfoundOrProject)
 	w.LeaveVault(t, private)
-	check("alice, who lost VAULT,", w.Alice, "", onlyUnfound)
+	check("alice, who lost VAULT,", w.Alice, "", unfoundOrProject)
 }
 
 func TestTheEventOfARefusedUndoNamesNoIssue(t *testing.T) {

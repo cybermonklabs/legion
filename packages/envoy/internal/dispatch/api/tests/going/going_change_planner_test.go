@@ -535,10 +535,7 @@ func TestAFaultInARowsChecksIsNotAMissingApproval(t *testing.T) {
 
 func unseenIssue(t *testing.T, w testserver.CommandWitness) string {
 	t.Helper()
-	unseen := testserver.CreateTestIssue(t, w.Bob, "MOAT", "Moat work")
-	apitest.SeedExec(t, w.Db, "make MOAT private", `update projects set owner = $1, visibility = 'private' where key = 'MOAT'`, apitest.CommandWitnessBob)
-	apitest.RequireCommandStatus(t, "alice never reads "+unseen, apitest.DispatchRequest(t, w.Alice, http.MethodGet, "/api/v2/issues/"+unseen, nil, ""), http.StatusNotFound)
-	return unseen
+	return hiddenProjectIssue(t, w, "MOAT")
 }
 
 func runTells(t *testing.T, w testserver.CommandWitness, path string, ended bool) (planCode int, said string) {
@@ -572,7 +569,12 @@ func proposeFrom(t *testing.T, planner *core.AgentListener, run agentwire.Claime
 
 func claimPlanned(t *testing.T, w testserver.CommandWitness, planner *core.AgentListener, says, instance string) (string, agentwire.ClaimedRun, *core.ChangeWorkForTest) {
 	t.Helper()
-	path := w.Ask(t, api.GoingRunInputForTest{Words: says, Line: "do"})
+	return claimAsked(t, w, planner, api.GoingRunInputForTest{Words: says, Line: "do"}, instance)
+}
+
+func claimAsked(t *testing.T, w testserver.CommandWitness, planner *core.AgentListener, input api.GoingRunInputForTest, instance string) (string, agentwire.ClaimedRun, *core.ChangeWorkForTest) {
+	t.Helper()
+	path := w.Ask(t, input)
 	claim, refusal := core.AgentListenerClaimForTest(planner, t.Context(), agentwire.ClaimRequest{Instance: instance})
 	if refusal != nil || claim.Run == nil || apitest.CommandBarRuns+"/"+claim.Run.ID != path {
 		t.Fatalf("claim %s: %+v, %v", path, claim, refusal)
@@ -881,24 +883,24 @@ func TestANameThePlannerOnlyAskedWithIsNoNameItRead(t *testing.T) {
 		t.Run(fmt.Sprintf("an issue holds the label %t", labelled), func(t *testing.T) {
 			t.Parallel()
 			ctx, w := t.Context(), testserver.NewCommandWitness(t)
-			unseenIssue(t, w)
+			unseen := unseenIssue(t, w)
 			issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry work")
 			if labelled {
-				apitest.SeedExec(t, w.Db, "label the ferry work MOAT", `update issues set labels = array['MOAT'] where key = $1`, issue)
+				apitest.SeedExec(t, w.Db, "label the ferry work with the hidden key", `update issues set labels = array[$2] where key = $1`, issue, unseen)
 			}
 			planner := core.ServerChangePlannerForTest(w.Server.Server, ctx)
-			path, run, work := claimPlanned(t, w, planner, "list the ferry work labelled MOAT", "planner-asked")
-			issues, _, err := work.Issues(ctx, changeplan.Filter{Project: apitest.CommandWitnessProject, Labels: []string{"MOAT"}})
+			path, run, work := claimPlanned(t, w, planner, "list the ferry work labelled "+unseen, "planner-asked")
+			issues, _, err := work.Issues(ctx, changeplan.Filter{Project: apitest.CommandWitnessProject, Labels: []string{unseen}})
 			if err != nil || (len(issues) == 1) != labelled {
 				t.Fatalf("control: the planner lists %+v, %v; want the labelled issue listed %t", issues, err, labelled)
 			}
-			const words = "Read the ferry work labelled MOAT"
+			words := "Read the ferry work labelled " + unseen
 			if err := core.ChangeWorkReplyForTest(work, ctx, words); err != nil {
 				t.Fatal(err)
 			}
 			endPlanned(t, planner, run, agentwire.StateDone)
 			if _, said := runTells(t, w, path, true); strings.Contains(said, words) != labelled {
-				t.Errorf("the run whose planner asked with MOAT tells alice %s; want %q shown %t", said, words, labelled)
+				t.Errorf("the run whose planner asked with %s tells alice %s; want %q shown %t", unseen, said, words, labelled)
 			}
 		})
 	}

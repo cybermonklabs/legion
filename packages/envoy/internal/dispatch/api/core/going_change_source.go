@@ -67,7 +67,10 @@ func (w *changeWork) read(ctx context.Context, path string, query url.Values, in
 }
 
 func (w *changeWork) noteRead(ctx context.Context, reader model.Actor, before model.Viewer, path string, query url.Values, answer []byte) error {
-	answered, returned := goingNamesIn(string(answer)), goingIdentityNames(path, answer)
+	if path == goingProjectList {
+		return nil
+	}
+	answered, returned := goingNamesIn(goingAnswerWords(answer)), goingIdentityNames(path, answer)
 	seen, mentioned, err := w.a.S.namesSeen(ctx, reader, append(goingNamesIn(query.Encode()), answered...), before)
 	if err != nil {
 		return err
