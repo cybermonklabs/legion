@@ -145,8 +145,10 @@ func sameRuleset(a, b windowReadinessPolicy) bool {
 // Of the rows before it, each whose ruleset the read gave unchanged stays as it is, so its
 // recorded_at does not move; a deletion, or a newer revision than the read's, stays too. Each other
 // ruleset the read gave is written, and each row of a ruleset the read did not give goes: GitHub no
-// longer applies it. Where the copy changed, row windowRulesReadID takes the time of the write, so
-// the copy's version (policyAt) moves on. It reports whether the copy changed.
+// longer applies it. A deletion the read did not give stays, so that an edit of the ruleset delivered
+// later finds it and does not bring the ruleset back (recordReadinessPolicy). Where the copy changed,
+// row windowRulesReadID takes the time of the write, so the copy's version (policyAt) moves on. It
+// reports whether the copy changed.
 func recordWindowRulesRead(ctx context.Context, tx pgx.Tx, repo string, started time.Time, rulesets []githubapp.BranchRulesetSnapshot) (bool, error) {
 	if err := lockReadinessPolicy(ctx, tx, repo); err != nil {
 		return false, err
@@ -167,7 +169,7 @@ func recordWindowRulesRead(ctx context.Context, tx pgx.Tx, repo string, started 
 			delete(want, p.ID)
 		case found && (sameRuleset(p, next) || p.Action == "deleted" || p.UpdatedAt.After(next.UpdatedAt)):
 			delete(want, p.ID)
-		case !found:
+		case !found && p.Action != "deleted":
 			if _, err := tx.Exec(ctx, `delete from merge_window_readiness_policy_fences where repo = $1 and ruleset_id = $2`, repo, p.ID); err != nil {
 				return false, err
 			}

@@ -29,10 +29,11 @@ type windowReadinessPolicy struct {
 }
 
 // recordReadinessPolicy writes the ruleset of a repository_ruleset event (rulesetWitness) into the
-// repository's copy of its rulesets, over an earlier revision. A deletion always replaces it. A
-// witness of the same revision replaces it only where it carries the ruleset, not its id alone, and
-// never replaces a deletion: GitHub gives a deleted ruleset's id to no other ruleset, so an edit
-// delivered after the deletion is older than it.
+// repository's copy of its rulesets, over an earlier revision. A deletion always replaces it, and
+// nothing replaces a deletion: GitHub gives a deleted ruleset's id to no other ruleset, so an edit
+// delivered after the deletion is older than it, whatever revision it names. A witness of the same
+// revision replaces it only where it carries the ruleset, not its id alone, and carries its rules
+// where the stored witness does.
 func recordReadinessPolicy(ctx context.Context, tx pgx.Tx, source windowSource) error {
 	witness := rulesetWitness(source)
 	if witness.ID <= 0 {
@@ -45,10 +46,13 @@ func recordReadinessPolicy(ctx context.Context, tx pgx.Tx, source windowSource) 
 		values ($1, $2, clock_timestamp(), $3)
 		on conflict (repo, ruleset_id) do update set recorded_at = excluded.recorded_at, witness = excluded.witness
 		where excluded.witness->>'action' = 'deleted'
-			or (merge_window_readiness_policy_fences.witness->>'updated_at')::timestamptz < (excluded.witness->>'updated_at')::timestamptz
-			or (merge_window_readiness_policy_fences.witness->>'updated_at')::timestamptz = (excluded.witness->>'updated_at')::timestamptz
-				and coalesce(excluded.witness->>'enforcement', '') <> ''
-				and merge_window_readiness_policy_fences.witness->>'action' is distinct from 'deleted'`, source.repo, witness.ID, witness)
+			or merge_window_readiness_policy_fences.witness->>'action' is distinct from 'deleted' and (
+				(merge_window_readiness_policy_fences.witness->>'updated_at')::timestamptz < (excluded.witness->>'updated_at')::timestamptz
+				or (merge_window_readiness_policy_fences.witness->>'updated_at')::timestamptz = (excluded.witness->>'updated_at')::timestamptz
+					and coalesce(excluded.witness->>'enforcement', '') <> ''
+					and (coalesce(jsonb_typeof(excluded.witness->'rules'), 'null') <> 'null'
+						or coalesce(jsonb_typeof(merge_window_readiness_policy_fences.witness->'rules'), 'null') = 'null'))`,
+		source.repo, witness.ID, witness)
 	return err
 }
 

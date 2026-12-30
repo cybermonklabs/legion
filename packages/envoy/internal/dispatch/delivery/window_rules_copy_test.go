@@ -16,17 +16,21 @@ import (
 
 // windowRuleReads counts the reads of the rules the fake GitHub takes: each list of the rulesets
 // (one read at a server start) and each read of the rules of a branch (the read this change
-// removed).
-func windowRuleReads(fake *windowTestGitHub) *atomic.Int32 {
-	var reads atomic.Int32
+// removed) in reads, and each read of one ruleset (the start's read of each listed ruleset, or the
+// intake's read for a delivery without the ruleset) in rulesets.
+func windowRuleReads(fake *windowTestGitHub) (reads, rulesets *atomic.Int32) {
+	reads, rulesets = new(atomic.Int32), new(atomic.Int32)
 	fake.mu.Lock()
 	defer fake.mu.Unlock()
 	fake.recordRequest = func(req *http.Request) {
-		if strings.Contains(req.URL.Path, "/rules/branches/") || strings.HasSuffix(req.URL.Path, "/rulesets") {
+		switch path := req.URL.Path; {
+		case strings.Contains(path, "/rules/branches/") || strings.HasSuffix(path, "/rulesets"):
 			reads.Add(1)
+		case strings.Contains(path, "/rulesets/"):
+			rulesets.Add(1)
 		}
 	}
-	return &reads
+	return reads, rulesets
 }
 
 var windowRulesetDeliveries atomic.Int64
@@ -52,11 +56,21 @@ func windowRulesetEvent(t *testing.T, action string, id int64, enforcement strin
 	if rules == nil {
 		rules = []map[string]any{}
 	}
+	return windowRulesetEventAt(t, action, id, enforcement, "2026-09-03T12:03:00Z", rules)
+}
+
+// windowRulesetEventAt is a repository_ruleset delivery of ruleset id at revision updatedAt. A nil
+// rules leaves the rules out of the ruleset, as a delivery that carries the ruleset without them.
+func windowRulesetEventAt(t *testing.T, action string, id int64, enforcement, updatedAt string, rules []map[string]any) *contracts.Envelope {
+	t.Helper()
+	ruleset := map[string]any{"id": id, "target": "branch", "enforcement": enforcement, "updated_at": updatedAt,
+		"conditions": map[string]any{"ref_name": map[string]any{"include": []string{"~DEFAULT_BRANCH"}, "exclude": []string{}}}}
+	if rules != nil {
+		ruleset["rules"] = rules
+	}
 	return windowRulesetEnvelope(t, map[string]any{
 		"action": action, "repository": map[string]any{"full_name": "acme/widgets", "default_branch": "main"},
-		"repository_ruleset": map[string]any{"id": id, "target": "branch", "enforcement": enforcement, "updated_at": "2026-09-03T12:03:00Z",
-			"conditions": map[string]any{"ref_name": map[string]any{"include": []string{"~DEFAULT_BRANCH"}, "exclude": []string{}}},
-			"rules":      rules},
+		"repository_ruleset": ruleset,
 	})
 }
 
@@ -83,18 +97,27 @@ func TestWindowRulesAreReadOnceAtEachStart(t *testing.T) {
 	ctx := t.Context()
 	r, fake := newReadinessTestReconcile(t)
 	fake.pulls = []map[string]any{readinessTestPull("MERGEABLE", "base")}
-	reads := windowRuleReads(fake)
+	reads, rulesetReads := windowRuleReads(fake)
 	primeReadiness(t, r)
-	for range 2 {
-		if err := r.Pass(ctx); err != nil {
-			t.Fatal(err)
-		}
-		if err := r.sweepGitHubReadiness(ctx); err != nil {
-			t.Fatal(err)
-		}
+	if err := r.Pass(ctx); err != nil {
+		t.Fatal(err)
 	}
-	if n := reads.Load(); n != 1 {
-		t.Fatalf("one process read the rules %d times in two passes and two sweeps, want once", n)
+	atStart := rulesetReads.Load()
+	if atStart == 0 {
+		t.Fatal("the start's read listed the rulesets and read none of them")
+	}
+	if err := r.sweepGitHubReadiness(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Pass(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.sweepGitHubReadiness(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if n, m := reads.Load(), rulesetReads.Load(); n != 1 || m != atStart {
+		t.Fatalf("one process listed the rulesets %d times and read %d single rulesets in two passes and two sweeps, want one list and the %d reads of the start",
+			n, m, atStart)
 	}
 	repository, err := ReadWindowRepository(ctx, r.pool, "acme/widgets")
 	if err != nil || repository == nil || !slices.Equal(repository.RequiredChecks, []string{"CodeQL", "ci-ok"}) || !repository.Rules.Read {
@@ -178,6 +201,84 @@ func TestWindowRulesetEventIsInEffectWithNoRead(t *testing.T) {
 	}
 }
 
+// A deleted ruleset stays deleted. GitHub gives its id to no other ruleset, so each edit of it that
+// arrives after the deletion is older than the deletion, whatever revision the edit names. A read at
+// a server start that no longer lists the ruleset keeps the deletion, so that an edit delivered
+// after that read finds it too.
+//
+// Fails where an edit with a later revision than the deletion's brings the ruleset back, or where a
+// start's read drops the deletion and a late edit then writes the ruleset again.
+func TestADeletedRulesetStaysDeleted(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	r, _ := newWindowTestReconcile(t, &windowTestCI{})
+	if err := r.Pass(ctx); err != nil {
+		t.Fatal(err)
+	}
+	in := windowRulesIntake(t, r)
+	route := func(event *contracts.Envelope) {
+		t.Helper()
+		if _, err := in.route(ctx, nil, event); err != nil {
+			t.Fatal(err)
+		}
+	}
+	without71 := func(when string) {
+		t.Helper()
+		repository, err := ReadWindowRepository(ctx, r.pool, "acme/widgets")
+		if err != nil || repository == nil || !slices.Equal(repository.RequiredChecks, []string{"CodeQL", "ci-ok"}) {
+			t.Fatalf("%s, the repository's rules = %+v, %v; want the rules without ruleset 71", when, repository, err)
+		}
+		var action string
+		if err := r.pool.QueryRow(ctx, `select witness->>'action' from merge_window_readiness_policy_fences
+			where repo = 'acme/widgets' and ruleset_id = 71`).Scan(&action); err != nil || action != "deleted" {
+			t.Fatalf("%s, the copy holds ruleset 71 as %q, %v; want its deletion", when, action, err)
+		}
+	}
+	route(windowRulesetEventAt(t, "created", 71, "active", "2026-09-03T12:03:00Z", []map[string]any{windowCheckRule("merge-bot", 99)}))
+	route(windowRulesetEventAt(t, "deleted", 71, "active", "2026-09-03T12:03:00Z", []map[string]any{windowCheckRule("merge-bot", 99)}))
+	route(windowRulesetEventAt(t, "edited", 71, "active", "2026-09-03T12:09:00Z", []map[string]any{windowCheckRule("merge-bot", 99)}))
+	without71("after an edit with a later revision than the deletion")
+	r.rulesMu.Lock()
+	r.rulesRead = nil // a new server start: the next pass reads the rulesets once
+	r.rulesMu.Unlock()
+	if err := r.Pass(ctx); err != nil {
+		t.Fatal(err)
+	}
+	without71("after a start's read that does not list ruleset 71")
+	route(windowRulesetEventAt(t, "edited", 71, "active", "2026-09-03T12:02:00Z", []map[string]any{windowCheckRule("merge-bot", 99)}))
+	without71("after an edit older than the deletion, delivered after the start's read")
+}
+
+// A delivery that carries a ruleset without its rules, at the revision the copy already holds with
+// its rules, leaves the rules in the copy: it says nothing new of what the ruleset requires.
+//
+// Fails where such a delivery replaces the stored rules with none.
+func TestARulesetWithoutItsRulesKeepsTheStoredRulesOfItsRevision(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	r, fake := newWindowTestReconcile(t, &windowTestCI{})
+	if err := r.Pass(ctx); err != nil {
+		t.Fatal(err)
+	}
+	fake.app.handle("GET /repos/acme/widgets/rulesets/71", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+	})
+	in := windowRulesIntake(t, r)
+	for _, event := range []*contracts.Envelope{
+		windowRulesetEventAt(t, "created", 71, "active", "2026-09-03T12:03:00Z", []map[string]any{windowCheckRule("merge-bot", 99)}),
+		windowRulesetEventAt(t, "edited", 71, "active", "2026-09-03T12:03:00Z", nil),
+	} {
+		if _, err := in.route(ctx, nil, event); err != nil {
+			t.Fatal(err)
+		}
+	}
+	repository, err := ReadWindowRepository(ctx, r.pool, "acme/widgets")
+	if err != nil || repository == nil || !slices.Equal(repository.RequiredChecks, []string{"CodeQL", "ci-ok", "merge-bot"}) || !repository.Rules.Read {
+		t.Fatalf("after the ruleset came again without its rules, at the same revision, the repository's rules = %+v, %v; want merge-bot of ruleset 71, read",
+			repository, err)
+	}
+}
+
 // A repository whose rulesets no read at a server start recorded has its rules unread: the
 // readiness of its pull requests holds no rules and names why. A later sweep reads them again, and
 // the first read that succeeds is the only one.
@@ -189,7 +290,7 @@ func TestWindowRulesWithNoCopyAreNotRead(t *testing.T) {
 	r, fake := newReadinessTestReconcile(t)
 	fake.pulls = []map[string]any{readinessTestPull("MERGEABLE", "base")}
 	fake.refuseRulesets = true
-	reads := windowRuleReads(fake)
+	reads, _ := windowRuleReads(fake)
 	logs := &logtest.Buffer{}
 	r.logger = slog.New(slog.NewTextHandler(logs, nil))
 	_ = r.sweepGitHubReadiness(ctx)
@@ -238,7 +339,7 @@ func TestWindowRulesetEventWithoutItsBodyReadsTheRulesetOnce(t *testing.T) {
 			"conditions": map[string]any{"ref_name": map[string]any{"include": []string{"~DEFAULT_BRANCH"}}},
 			"rules":      []any{windowCheckRule("lint", 7)}})
 	})
-	reads := windowRuleReads(fake)
+	reads, _ := windowRuleReads(fake)
 	omitted := func(revision string) *contracts.Envelope {
 		full := windowRulesetEnvelope(t, map[string]any{
 			"action": "edited", "repository": map[string]any{"full_name": "acme/widgets", "default_branch": "main"},
