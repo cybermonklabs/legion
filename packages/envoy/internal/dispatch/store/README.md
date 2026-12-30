@@ -143,42 +143,58 @@ With `ON_ERROR_STOP`, psql stops at the failed statement and the file's open tra
 `//packages/envoy/internal/dispatch/store/cmd/coldmigration:coldmigration_test` counts the shared-buffer blocks that the migration of an empty database hits or reads, and fails above `coldMigrationBound`; it times nothing, and its result is cached on its inputs.
 The bound is the 20 s figure of a calibration, rounded down to a thousand.
 A calibration is `coldmigration --calibrate`, race-built and run against Bazel's PostgreSQL 18 in three CI jobs, each on an `ubuntu-24.04-arm` runner of its own, by pushing a branch whose name ends in `-cold-migration-calibration` and whose one extra commit copies `cmd/coldmigration/calibration.workflow.yaml` into `.github/workflows/`; the job with the lowest 20 s figure sets the figures.
-The bound stands on the calibration of `42638c27` ([run 52123040831](https://github.com/cybermonklabs/legion/actions/runs/52123040831), job 161172135763): T 5.758143099 s and B 506,396 blocks for the 124 migrations of the set as built, T_r 13.406912364 s and B_r 744,304 blocks for the whole set's 845 files without its baselines, T_t 5.738568395 s and B_t 285,296 blocks for their newest 300 files, and c 2.011443692 × 10⁻⁵ s a block, the dearer of T_r / B_r and T_t / B_t.
-The n s figure is the lower of B × n / T and B + (n − T) / c: 816,713 blocks for 12 s and 1,214,437 for 20 s, so the bound is 1,214,000.
-The calibration of `77796506` ([run 52350308786](https://github.com/cybermonklabs/legion/actions/runs/52350308786)) gave higher figures, at the lowest (job 161915984832) 1,107,978 blocks for 12 s and 1,627,119 for 20 s; the earlier ones stay, since they are the stricter ones and runners of this class differ by about 30 %.
-A new baseline needs a new calibration, and so do changes of the runner or of the tests' PostgreSQL since the last calibration that together make the target `coldmigration_test` run more than a quarter longer for the same migrations on the same machine; up to there the bound still stands for at most 20 s, by the calibration of `77796506`.
+The bound stands on the calibration of `44d6183d` ([run 52492620068](https://github.com/cybermonklabs/legion/actions/runs/52492620068), job 162394294075): T 2.826302242 s and B 760,299 blocks for the 74 migrations of the set as built, T_r 14.811826300 s and B_r 917,643 blocks for the whole set's 955 files without its baselines, T_t 5.937797400 s and B_t 363,259 blocks for their newest 300 files, and c 1.634590581 × 10⁻⁵ s a block, the dearer of T_r / B_r and T_t / B_t.
+The n s figure is the lower of B × n / T and B + (n − T) / c: 1,321,521 blocks for 12 s and 1,810,941 for 20 s, so the bound is 1,810,000.
+A new baseline needs a new calibration, and so does a change of the runner or of the tests' PostgreSQL that makes the target `coldmigration_test` run longer for the same migrations on the same machine, by more than two runs differ anyway.
 A change that only adds migrations needs none.
-The next cut (`baseline cut`, below) is due by 2027-01-10, the day the count reaches the 12 s figure: at `b2f840f1`, on 2026-12-28, it was 568,398 blocks for 132 migrations, and the set adds about 18,340 blocks a day.
-That rate is 19.29 files a day, from 560 ordinary files on `main` at `2a5eadb3` on 2026-12-12 and 830 at `5e9d58cd` on 2026-12-26, times 950.99 blocks a file, B_t / 300.
+The next cut (`baseline cut`, below) is due by 2027-01-17, the day the count reaches the 12 s figure: at `44d6183d`, on 2026-12-29, it was 760,299 blocks for 74 migrations, and the set adds about 28,130 blocks a day.
+At that rate the count passes the bound, and the test fails, on 2027-02-04.
+That rate is 23.24 files a day, from 560 ordinary files on `main` at `2a5eadb3` on 2026-12-12 and 955 at `34d30140` on 2026-12-29, times 1,210.86 blocks a file, B_t / 300.
+The newest baseline alone takes about 683,000 of those blocks, so a cut gains little until many files stand after the baseline.
+Its blocks take less time than those of the files that it replaces: about 195,000 of them come from its grants, one for each column, which touch blocks that memory already holds.
 
 **An empty database starts from the newest baseline.**
-A baseline is one schema file in place of the older files that it names: `20261223055711_baseline.up.sql` for 722 files through `20261222051742`; the older `20261222175100_baseline.up.sql` names 467 of them.
+A baseline is one schema file in place of the older files that it names: `20261229092756_baseline.up.sql` for 882 files through `20261228183200`; the older `20261223055711_baseline.up.sql` names 722 of them and `20261222175100_baseline.up.sql` 467.
 A database whose `schema_migrations` records no version runs the newest baseline's statements in one transaction, and then applies, in version order, each file that the baseline does not name, also one merged later with a lower version.
 Every other database never runs the baseline's statements: it applies each file it lacks, and records the baseline once it records every file the baseline names.
 
 Before cutting a baseline, run `baseline inventory` (`cmd/baseline`) on each deployed database's `schema_migrations`, and cut no higher than the highest cut eligible on all of them.
 Cut the next baseline by the due date above, well before a cold migration of the whole set passes `coldMigrationBound` (`cmd/coldmigration/cold_migration_time_test.go`), because each cold start of the store's tests pays for that work.
-The next cut ends no later than `20261224025203_issues_claimed`, until `cmd/baseline` carries what its dump leaves out.
-`20261224031500_role_statement_timeout` gives the server's role a `statement_timeout` in its database, which the dump does not hold, and neither the cut nor its proof reports the loss.
-`20261224052013_dispatch_reader_columns` grants columns to the role `dispatch_reader`, and the cut refuses each prefix that holds it.
-The runner grants that role columns of `schema_migrations` after each run, and the cut refuses those grants too, so it needs a server that has no role `dispatch_reader`.
+A file merged late with a low number can limit a cut: no deployed database holds it until its release runs, so cut from a commit before its merge, or wait for that release; a file that a cut leaves out runs after the baseline.
+A baseline carries the rights that its files give.
+`pg_dump` writes each `GRANT` and `REVOKE` that a clean server shows, and the baseline repeats from the files what no dump holds: the statements of `20261224052013_dispatch_reader_columns` that make the role `dispatch_reader` where the server has none and that revoke rights from it, the one of `20261224031500_role_statement_timeout` that gives the server's role its `statement_timeout` in the database, and those of `20261130131125_pull_request_texts` that refuse a database of another encoding or collation.
+The two that revoke its rights on the tables and sequences of schema `public` run after the baseline's tables and before its grants, because a default right that names this schema opens each table to the role as it is made.
+A clean server shows nothing of a statement that acts on what a server or a deployment had before, or that gives a right which the default already gives, so neither the replay nor the proof notices when a baseline lacks it.
+The cut therefore takes only the kinds of statement that `carried` lists (`cmd/baseline/varying.go`) and refuses every other one, with its file, before it replays anything.
+Add a kind to `carried` where `pg_dump` writes its work, or else declare the statement in `guards`, which makes the baseline repeat it.
+The proof refuses a baseline that does not repeat a declared statement.
+A statement that the cut's parser cannot read, such as a form that PostgreSQL 18 brought, passes only where `guards` declares it or it begins with `ALTER TABLE`, `CREATE FUNCTION` or `CREATE OR REPLACE FUNCTION`.
+Inside a `DO` block that `guards` does not declare, the cut takes one form of `GRANT`, `GRANT SELECT (<columns>) ON <table>` to a role that a covered file makes, on any table but `schema_migrations`, and refuses a block that holds any other `GRANT`, a `REVOKE`, or the words of a statement on roles or default privileges.
+So it misses a statement that a block builds from parts, a statement that stands behind a quoted text which begins like such a grant, whatever a function does that a file makes and then calls, and a `GRANT` that a block makes only under a condition that a clean server does not meet, other than that the role exists.
+After the replay the cut also refuses, by the object and the role, each right on a table, a column, a sequence, a function, a type or a schema that names a role other than `PUBLIC` and `dispatch_reader`, and each change of an owner's own rights, since a server can lack the one role and give the other another name; it refuses comments, default privileges, rights on the database and other owners too.
+It reads no right on `schema_migrations`, since the runner gives those after each run.
+The proof compares the rights and the roles' settings in the database in both of its halves.
 A cut replays on copies of `template0`, and a shipped cut's exact bytes come back only on a server whose `template0` has the encoding `UTF8` and the libc collation `en_US.utf8`.
 Preserve the replayed files' index-build order because PostgreSQL breaks equal-cost plan ties in index OID order.
 `baseline prove` does not compare the order of an upgraded database's indexes, because an upgraded database builds a late migration of a lower version after those of higher versions; so a plan test on a fresh database does not settle which of two equal-cost indexes an upgraded one picks.
+The runner adds the update of the extension `vector` to the end of a baseline that covers it, since an empty database can already hold an older `vector`, which `create extension if not exists` leaves as it is.
 Keep the baseline's recomputing `UPDATE`s after index creation and before triggers: a HOT-updated row can give a later index `indcheckxmin`, excluding it from plans while an older transaction ID exists anywhere on the server, and the triggers must not fire on the recomputation.
 If a run commits its baseline but fails or stops before finishing the subsequent vacuums, rerunning migration does not repeat them because the versions are already recorded.
-With `statement_timeout` at 0, run `VACUUM (INDEX_CLEANUP ON) <table>` for each rewritten table whose vacuum did not finish, for this baseline of `embeddings_rate_limit`, `graph_nodes` and `graph_tuples`: the run stops at its first failure and names only that table; pruning alone cannot free dead items, and a plain `VACUUM` can skip index cleanup while they sit on fewer than 2% of the table's pages.
+With `statement_timeout` at 0, run `VACUUM (INDEX_CLEANUP ON) <table>` for each rewritten table whose vacuum did not finish, for the newest baseline of `embeddings_rate_limit`, `graph_nodes`, `graph_tuples`, `meaning_vectors_fill` and `search_items_bm25_terms_fill`: the run stops at its first failure and names only that table; pruning alone cannot free dead items, and a plain `VACUUM` can skip index cleanup while they sit on fewer than 2% of the table's pages.
 PostgreSQL sets no page all-visible while it holds a dead item, so until that vacuum the table's index-only scans also read the heap.
-The newest baseline, `20261223055711`, rewrites `meaning_vectors_fill` too.
+The runner's vacuum also leaves dead rows, without an error, while a snapshot that reaches back before the baseline's commit is open in the database, such as one of an automatic `ANALYZE`: at most the 1,017 rows that the newest baseline rewrites in those five tables.
+No answer changes by it, and a later autovacuum or the `VACUUM` above removes them.
 
 The files the baseline names stay in the set, and neither their statements nor the baseline's are edited (above, "Migration guardrails").
 `cmd/baseline` makes each cut and proves it: `baseline inventory` judges a deployed database's `schema_migrations` against the set and names the highest eligible cut, `baseline cut` builds a baseline from a replay of a commit's files through the cut, and `baseline prove` compares a database built from each baseline with one its source commit's whole set built.
+The proof compares each database's schema after a `pg_dump` and one load of its own, because PostgreSQL parses some dumped expressions back into another form of the same meaning.
 `baseline_prove_test` runs in the full suite.
 For the Bazel proof, repository loading fetches the pinned history and verifies each pinned commit's archive and Go dependencies.
 An offline build action compiles the historical drivers.
 The test runs these binaries against its own PostgreSQL server.
 The pins are in `cmd/baseline/history_pins.json`: `sources` holds the source commit of each baseline and `release` the release of the newest one, each with the SHA-256 that `git -c tar.umask=0002 archive --format=tar <commit> -- packages/envoy | sha256sum` prints.
 The file's `main` is a commit of `main` whose history holds every pin, and its `depth` is one more than `git rev-list --count <oldest pin>..<main>`.
+`baseline_prove_test` lists that file, `history-fixture.sh` and `history_fixture.bzl` in its `data`, so a change to one of them reaches the test.
 Each driver states its commit, and the test refuses a missing driver and one of another commit.
 The upgrade proof first migrates database C with the newest baseline's pinned pre-baseline release, then moves C forward with this build and compares it with a fresh database of this build.
 The cut builds each table's indexes in the order the files built them, since the planner reads them in that order and keeps the first of two plans of equal cost, and the history proof compares that order too.
@@ -314,7 +330,7 @@ A removal needs that pin at the release that its waiver names, or at a newer one
 If the pin is older, move it in the same pull request.
 `bazel/dispatch_release_archives.bzl` then still holds the old release's archive, and Bazel builds the new release from Git until the archive step of [`CONTRIBUTING.md`](../../../../../CONTRIBUTING.md) is done for it.
 For a table that no release ever used, the waiver names a release that has already shipped.
-The author of the removal also runs `dispatch_twobuild_previous_test` [against the newest release](../../../cmd/dispatch/compatibility-testing.md), and names the result on the pull request.
+The author of the removal also runs `dispatch_twobuild_previous_test` against the newest release, with `--repo_env=TWO_BUILDS_PREVIOUS=<full commit>` ([the two-build scenarios](../../../scripts/README.md#the-two-build-scenarios)), and names the result on the pull request.
 For a same-name view replacement, run the `previous-release` subtest with a shipped build that uses the view's read interface.
 Neither test uses every table and column, so a pass does not prove that no use is left.
 
@@ -338,7 +354,7 @@ Kubernetes marks a rollout as failed at the Deployment's progress deadline but t
 
 A read-only token can carry a cut, the past time that its reads answer as of (`internal/dispatch/asof`).
 Under a cut the pool refuses each connection that it hands out and each copy, because a connection sends statements that nothing binds, and a copy writes: the pool asks its decorators first (`Conn.CheckContext`), and the cut decorator answers `asof.RefusedAtCutError`.
-`Acquire`, `AcquireFunc`, `ReadSnapshot`, `Listener`, `Dedicated`, `CopyFrom`, `BeginTx` with a begin query of the caller's own (`pgx.TxOptions.BeginQuery`, which sets its own access mode) and a transaction's `CopyFrom` and `Prepare` return that error, a transaction's `Conn` and `LargeObjects` panic with it, and `AcquireAllIdle` takes no connection.
+`Acquire`, `AcquireFunc`, `ReadSnapshot` on the system pool, `Listener`, `Dedicated`, `CopyFrom`, `BeginTx` with a begin query of the caller's own (`pgx.TxOptions.BeginQuery`, which sets its own access mode) and a transaction's `CopyFrom` and `Prepare` return that error, a transaction's `Conn` and `LargeObjects` panic with it, and `AcquireAllIdle` takes no connection.
 The pools that `Outbox` and `TextTrees` hand out, and the delivery relay's, send through the shared pool's decorators.
 
 [Two builds at once](../../../../../docs/site/src/content/docs/dispatch/server/processes.md#two-builds-at-once) gives the compatibility rules for the other shared surfaces.
@@ -358,7 +374,8 @@ Grant the role nothing else: no table privilege, no write, no sequence, no defau
 `schema_migrations` is the runner's table, so the runner grants the role its named columns after each run's migrations (`read_role.go`).
 The cutover grants the named columns of earlier migrations, and an approved later column where a deployed database has it already.
 The later grant migrations grant the rest, `20261226015608_dispatch_reader_task_run_starts` and `20261227104800_dispatch_reader_run_report_columns` among them, and no grants Job runs after them.
-A fresh database and a deployed one end with the same access, except where a migration with a lower number than `20261224052013` merges after it: a deployed database runs it after the cutover, and the columns it adds stay unreadable there unless it grants them itself where the role exists, as `20261223090100_event_recipients` does, or a later migration grants them.
+The newest baseline holds the cutover, so a fresh database and a deployed one both run a migration that merges late, with a lower number than `20261224052013`, after the cutover.
+The cutover grants nothing of what such a migration adds, so the migration grants its columns itself where the role exists, as `20261223090100_event_recipients` does, or a later migration grants them.
 A deployed database also keeps a column that only an earlier text of an edited migration made, and a fresh database never shows it: grant it where it stands, and test the grant on a database that holds the column.
 The cutover grants a table only where it stands, so a release that first drops a table does not stop it.
 A rollback that runs the down file of `20261223070200` or `20261223070300` must also delete two `schema_migrations` rows.
@@ -546,6 +563,45 @@ A write from outside the store's pools, such as the release before's during a ro
 The queue's trigger signals `dispatch_events` with the empty payload, as each event insert does: Postgres folds equal notifications of one transaction into one, so a channel of its own would add a second one to each write that both appends an event and queues a row.
 Keep an issue's status and `updated_at`, and graph visibility and `made_by`, out of `search_items` and read them live, so changing them does not rewrite the item's row.
 For each partial event index serving a shadow, keep a predicate the shadow's condition implies; PostgreSQL otherwise cannot use that partial index.
+
+## Row security
+
+No server runs a statement as `dispatch_app` yet: each request works on the system pool as the login that owns the tables, and the server's own access checks decide what an answer shows.
+`Open` gives that pool the whole of `DISPATCH_POOL_SIZE_SHARED`, so a server that opens a request pool must first give its system pool the smaller part that `divideShared` names.
+
+On a deployment whose service login is `NOCREATEROLE`, a database administrator creates `dispatch_app` and `dispatch_row_limited` and grants `dispatch_app` to the service login (`WITH SET TRUE, INHERIT FALSE`) before the migrations run.
+Dump the database with `pg_dump --enable-row-security` as a login that does not own the tables: `pg_dump` switches row security off by default, and PostgreSQL then refuses such a login the table `issues`.
+Row security on `issues` is enabled without `FORCE`, and a second policy gives every login but `dispatch_app` each row that it had, so that a server of the build before keeps working during a roll.
+`dispatch_request_role()` also reads `session_user`, because a function that runs as its owner sees neither `current_user` nor the `role` setting of a connection that logged in as `dispatch_app`.
+`20261225194950_issue_row_security` sets a `lock_timeout` of three seconds, because its exclusive lock on `issues` waits for each open read and later reads wait behind it.
+
+Each connection of a request pool starts as `dispatch_app`, and each transaction sets the role again, so a reset of a connection gives no request the owner's rights.
+A transaction takes the role that `dispatch_role_for_build()` names for the step of its build (`buildStep` in `viewer.go`), so that a later release can take a right from `dispatch_app` while servers of an earlier step still answer.
+The request pool hands out no connection, copy or separate pool, because a statement on one would run outside the viewer.
+A statement whose arguments name an execution mode or a result format costs two more round trips there, because pgx puts neither in a batch.
+A repeatable-read transaction resolves its viewer inside its own snapshot (`WithTransactionViewerSource`), because grants read before it could admit a reader who had lost the access by then; so `ReadSnapshot` sends its first batch there in a round trip of its own.
+
+In a policy or an owner-run function, read the viewer's projects as `project_key in (select unnest((select dispatch_viewer_projects())))`, which PostgreSQL runs once for each place in a statement that reads the table, and keeps as a hash table.
+Without the inner `select`, the planner also runs the function while it plans, and `= any((select dispatch_viewer_projects())::text[])` compares each row with each project in turn.
+`dispatch_viewer_projects()` and `dispatch_privacy_active()` read `projects` as their owner, so that a policy on `projects` can call them and cannot hide from them the private project that they look for.
+
+PostgreSQL tests a condition ahead of a policy only where it knows that the condition cannot disclose a hidden row, and only such a condition can search an index: a leakproof operator, as `=` on text is, between the column and another column, a parameter or a value that is already computed.
+`issues.key = coalesce(a.issue_key, b.issue_key)` and `issues.key = payload->>'issue'` are not such conditions and can read every issue: compute the value first, in a subquery with `offset 0`, and compare the column with that.
+A text match (`search @@ query`) is not leakproof in any form, so a statement of a request pool finds issues by text through `dispatch_issue_search_keys()`, which searches as the owner and returns only the keys of issues that the viewer can read.
+Declare a function `parallel safe` where it and each function that it calls only read, if a policy or a request pool's statement calls it: PostgreSQL takes a function with no parallel word as unsafe, and then runs no part of such a statement in parallel.
+
+`AsOwnerIn`, `QueueAsOwner` and `AsOwner` run a statement of a request as the tables' owner, for rows that its caller does not see, such as the check that a new parent link makes no cycle; the answer must name nothing of a hidden row that was reached this way.
+They run only under an `OwnerRule` that the route declares, and a transaction that they cannot give back to `dispatch_app` is rolled back.
+A decorator that wraps a transaction must implement `WrappedTx`, or the store cannot find the transaction's role and runs a rule without switching to the owner.
+`dispatch_app` cannot execute the raw inheritance traversal, because that returns hidden ancestors; `dispatch_issue_inherited_values` returns only values derived for subjects that the viewer can read.
+
+Set `security_invoker` on each view, also on one that a later migration replaces, because a view otherwise reads its tables as its owner, past every policy.
+In a migration that makes a `security definer` function, revoke `EXECUTE` from `PUBLIC`, which PostgreSQL grants on each new function, and pin `search_path` to `pg_catalog, public, pg_temp`.
+
+Read a delivery-rank revision with `IssueRankRevisionOf` or `ProjectRankRevisionOf` (`rank_revisions.go`): the two tables hold no project, so no policy can judge their rows, and these answer a request only for what its viewer sees, and null otherwise.
+A list that is read only at a past time takes the stored number, `StoredIssueRankRevision`, because the shadow of the table answers there.
+Record in an event the stored number, `StoredIssueRankRevision` or `StoredProjectRankRevision`, because a null there makes the whole payload null.
+While a project is private, the one who creates another project does not see the new one yet, so the event of its creation would fail.
 
 ## Statement classes
 
@@ -764,6 +820,32 @@ No search reads `meaning_vectors` yet.
 The default partition can hold multiple projects and has no HNSW index; a search routed there must use an exact project-filtered scan.
 After a move to another project an owner's vectors stay in the old partition at least until the owner repair, or until a write of their source copies them, so until then an indexed search of the new project does not find them.
 
+Every database login can read the names, bounds and constraints of all tables, and those of a partition hold its project's key.
+So a project that is private, or whose latest privacy preparation is not cancelled, has no partition, and its vectors stand in the default partition.
+The pass that makes the partitions moves such a project's vectors out to the default partition, and back into a partition once the project may have one.
+Both ways go in steps that commit on their own, and a later pass goes on from the step where one stopped, also after a switch halfway.
+After 5 s on one project a pass looks after the others, in both directions.
+Do not let it stop for the build of a graph: until that build ended, a half-moved private project would keep its key in names, and the moved vectors of a half-moved public one would stay out of reach.
+A walk through a project's vectors passes over those that a writer holds, and the next walk takes them.
+A walk that moved nothing ends the project's turn if more vectors are left than the last step may take: any at all on the way out, and more than a batch on the way back, where the attach takes the rest.
+A later pass goes on. Without that rule the walks would follow each other for as long as the writer holds the vectors, and the pass would not end.
+During a move out, a read of `meaning_vectors` finds only the vectors that have moved; during a move back, it finds only those that have not, until the partition is attached with all of them.
+Each step that makes a name with the project's key holds the project's owner lock (`LockOwner`) from its question whether the project is hidden to its commit, because a switch takes that lock too: once `MeaningVectorNamesHoldKey` answers no for a private project, no later step may make one.
+A move back takes the lock on the default partition only for its last few vectors and the attach, which reads the default partition once.
+A step that needs an exclusive lock on the partition or the default partition first locks both `in share update exclusive mode`, before any advisory lock and with a `lock_timeout` above `deadlock_timeout`, so that PostgreSQL cancels a routine autovacuum there.
+Only then does it take its advisory locks and ask for the exclusive lock within 500 ms.
+Keep that order, although advisory locks come first elsewhere: every write of the project waits for its owner lock, and none waits for a lock in that mode, which conflicts with a vacuum and with no write.
+The two steps that make a name, the one that makes the table and the attach, take the project's owner lock among them; the detach and the drop of the graph take none.
+Under that lock the attach moves at most one batch, and with more left it goes back to the batches.
+It counts what is left between that first lock and the owner lock, so that a large project gets its table without waiting and no writer waits for the count.
+Do not count earlier: the count's own lock on the default partition stays until the step commits, and the step would then wait for another server's attach while that one waits for it.
+The statement that moves them counts again under the lock, and moves none if more than a batch is left, because a writer can have committed vectors during the wait.
+Look for the project's vectors in the order of the primary key: the table's statistics are from before the batches, so without `order by` the planner can read the vectors of every other project in the default partition before it finds the few that are left, while the project's writers wait.
+The drop of an emptied partition has the longer limit itself instead, because autovacuum cleans the partition's TOAST table on its own, `lock table` cannot reach that table, and nobody else waits for a detached one.
+An autovacuum against wraparound is not cancelled, nor is the build of a graph: the step gives up, and a later pass goes on from there.
+So the key of a project made private while its graph is built stands in names until that build ends.
+While a release rolls out, a server of a release without this rule can make the partition again; the next pass of a newer server takes it away.
+
 `select progress_at from meaning_vectors_fill;` answers when the fill's row last changed, by a batch, a pause or a resume: a resume that measures the database's load over a past hour reads it first, to tell whether that hour can hold the fill's own batches.
 `progress_at` records changes of the row alone, not the partitions' first graph builds that run once the fill is done, or that a pause lets finish.
 Until the fill first changes after migration `20261221001222`, it holds the time of that migration, which can be later than the last batch.
@@ -783,7 +865,19 @@ Two transactions that lock the same rows in different orders can each hold a row
 An insert of several rows takes their keys in the same order, because another insert of the same key waits for it.
 A statement that locks with `skip locked` waits for no row and needs no order.
 
-Queue an owner repair for every owner that an attach moves, because a delete planned before the attach can miss the moved copy.
+While a vector stands in a detached partition, the triggers that delete or clear its copy, and the repair of its owner, do not reach it.
+So each move compares the vectors with their sources and queues an owner repair where the source or the owner's place in the project is gone.
+On the way out a batch does so for the vectors that it moves, and on the way back the comparison follows the attach.
+A batch out also leaves out a vector whose source is gone or has no vector, because no writer can change that while the batch holds the owner's key.
+Let it leave out a vector for no other reason: a move of an issue to another project and the deletion of a comment take no owner key, so the batch moves those vectors and queues the repair of their owner.
+It first tries the owners' keys, exclusively, and compares in a later statement, because a statement that did both would compare with a snapshot from before the keys.
+On the way out the vectors of an owner whose key a writer holds stay for the next walk: the batch would wait for the copy that the writer has written, while the writer can wait for the key of another owner that the batch holds.
+Every writer of a source takes the owner's key first, and a batch of the owner repair tries it too, so a batch out and a repair leave each other's owner for a later turn.
+On the way back the batches take no owner key and pass over only the rows that another transaction has locked; a repair that waits for such a batch gives way after 100 ms and tries again.
+After the attach nothing moves any more, so the comparison queues each owner whose key it does not get.
+Do not queue every owner that moves: the repair job takes `MeaningVectorOwnerRepairBatch` owners a minute, oldest first, so a large project would hold up the repairs of all others.
+The table `<partition>_unchecked` keeps the place of the comparison on the way back, from the attach to its end, so a stop does not lose it.
+The last step of an attach queues each owner that it moves under its lock, because a delete planned before the attach can miss the moved copy; those are at most the few vectors that were left.
 Queue one for every owner that changes project too, because the delete and clear triggers read only the owner's project and the project that the row names.
 Keep `force_custom_plan` on the sync and the delete and clear triggers of `embeddings`, because a generic plan locks every partition before it prunes them.
 PostgreSQL allows no column list on a trigger with transition tables, so the clear trigger runs after every update of `embeddings` and must return at once when no vector was cleared.
