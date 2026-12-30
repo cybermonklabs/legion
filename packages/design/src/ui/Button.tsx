@@ -36,6 +36,7 @@ export { buttonLook };
 
 const WRAPS =
   "h-auto! min-h-9 min-w-0 max-w-full shrink! whitespace-normal! text-left wrap-anywhere md:min-h-7";
+const LINK_WRAPS = "max-w-full whitespace-normal! text-left";
 
 interface ShownReason {
   readonly id: string;
@@ -77,6 +78,7 @@ export function PressButton({
   const reason = typeof refused === "string" ? { id: ownReasonId, words: refused } : refused;
   const tooltips = useTooltipsOn();
   const held = pending || reason !== undefined;
+  const wraps = variant === "link" || variant === "link-danger" ? LINK_WRAPS : WRAPS;
   const nativeFocus = variant === "secondary-compact" || variant === "secondary-small";
   const description = [describedBy, reason?.id].filter((id) => id !== undefined).join(" ");
   return (
@@ -87,7 +89,7 @@ export function PressButton({
         aria-busy={pending || undefined}
         aria-describedby={description === "" ? undefined : description}
         aria-disabled={held || undefined}
-        className={`${isStandard(variant) ? buttonLook(variant, square) : OWN_LOOK[variant]}${wrap ? ` ${WRAPS}` : ""}`}
+        className={`${isStandard(variant) ? buttonLook(variant, square) : OWN_LOOK[variant]}${wrap ? ` ${wraps}` : ""}`}
         data-design-focus={nativeFocus ? undefined : ""}
         onClick={(event) => {
           if (held) {
@@ -121,7 +123,7 @@ export type ButtonProps = PressProps & { readonly children: string } & (
         readonly icon?: IconName;
         readonly wrap?: boolean;
       }
-    | { readonly variant: OwnLookVariant; readonly icon?: never }
+    | { readonly variant: OwnLookVariant; readonly icon?: never; readonly wrap?: boolean }
   );
 
 export function Button({ children, icon, ...props }: ButtonProps) {

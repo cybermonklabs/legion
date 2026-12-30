@@ -16,8 +16,7 @@ import {
 } from "./AskThread";
 import { QuoteRecoveryPlace, useQuoteRecovery } from "./quote-recovery-place";
 
-const LINE =
-  "mt-3 flex items-center any-pointer-coarse:min-h-11 [&>button]:max-w-full [&>button]:whitespace-normal";
+const LINE = "mt-3 flex items-center any-pointer-coarse:min-h-11";
 
 type AskThreadDisclosureProps = Pick<
   AskThreadProps,
@@ -82,6 +81,7 @@ export function AskThreadDisclosure({
             ref={retry}
             title={message}
             variant="link"
+            wrap
           >
             Replies unavailable — retry
           </Button>
@@ -127,6 +127,7 @@ export function AskThreadDisclosure({
           onClick={() => setComposerOpen((open) => !open)}
           ref={toggle}
           variant="link"
+          wrap
         >
           Write a reply
         </Button>
