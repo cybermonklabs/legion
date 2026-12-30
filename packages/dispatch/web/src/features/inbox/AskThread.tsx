@@ -412,7 +412,7 @@ export function AskReplyComposer({
               busy={writing ? "Replying…" : uploading ? "Reply" : undefined}
               className={reaches === undefined ? "self-start" : "ml-auto"}
               held={held}
-              look="secondary-compact"
+              look={inFoot ? "card" : "secondary-compact"}
               onRefusedPress={refusedPress.reply}
               refusal={refusal}
               refusalShownBy={reasonId.reply}
@@ -455,6 +455,7 @@ export function AskReplyComposer({
               if (replyHeld()) event.preventDefault();
               else props.onPaste?.(event);
             }}
+            placeholder={inFoot ? "Reply" : undefined}
             rows={inFoot ? 1 : props.rows}
             sharedDraft={{ askId: ask.id, store: "reply" }}
             writing={dispatchWritingBox("ask-thread-reply", "comment")}
