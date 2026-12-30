@@ -65,7 +65,7 @@ func TestAChangeSetReadTwoInstallsOvertakeAnswers503(t *testing.T) {
 	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "notes.md", text+"A paragraph of the later version.\n")
 	read := func() *httptest.ResponseRecorder {
 		t.Helper()
-		return apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/artifacts/"+notes.ID+"/changes?from=1&to=2", nil, "alice")
+		return apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/artifacts/"+notes.Artifact.ID+"/changes?version_from=1&version_to=2", nil, "alice")
 	}
 	schemas := []pmdoc.BlockSchema{
 		pmdoctest.CalloutKindCreatableSince(t, 1), pmdoctest.CalloutKindCreatableSince(t, pmdoc.BuiltSchemaVersion()+1),

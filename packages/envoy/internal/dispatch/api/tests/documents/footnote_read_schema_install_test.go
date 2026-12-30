@@ -21,42 +21,45 @@ import (
 //nolint:paralleltest // It installs block schemas for the whole process (pmdoctest.UseBlockSchema).
 func TestAFootnoteDocumentReadTwoInstallsOvertakeAnswers503InsteadOfAPartial200(t *testing.T) {
 	pmdoctest.UseBlockSchema(t, pmdoctest.CalloutKindCreatableSince(t, pmdoc.BuiltSchemaVersion()+1))
-	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: time.Hour, BrowserPeers: true})
-	apitest.CreateReferenceAPIProject(t, handler, "CORE")
-	issue := apitest.CreateReferenceAPIIssue(t, handler, "CORE")
-	const paragraph = "A plain paragraph reads the note[^k1] too."
-	notes := testserver.UploadIssueDocument(t, handler, issue.Key, "notes.md", "Intro paragraph.\n\n"+paragraph+"\n\n"+apitest.FootnoteDefinedOutside)
-	paragraphID := testserver.BlockIDsByText(t, handler, notes.ID)[paragraph]
-	if paragraphID == "" {
-		t.Fatal("the uploaded document lists no footnote-calling paragraph")
-	}
-	service := deps.Docs.(*docs.Service)
-	peer := apitest.ConnectBrowserPeer(t, service, notes.ID)
-	testcleanup.Add(t, peer.Close)
-	if _, err := database.Pool.Exec(t.Context(), `
-		update artifact_versions set renderer_version = null where artifact_id = $1
-	`, notes.ID); err != nil {
-		t.Fatalf("leave the document's text to its checked resident read: %v", err)
-	}
-	block := refs.BlockRef("dispatch://"+issue.Key+"/artifact/"+notes.Slug, paragraphID)
-	read := func(target string) *httptest.ResponseRecorder {
-		t.Helper()
-		request := httptest.NewRequest(http.MethodGet, target, nil)
-		request.Header.Set("X-Dispatch-User", "alice")
-		request.Header.Set("Dispatch-Trees", "1")
-		response := httptest.NewRecorder()
-		handler.ServeHTTP(response, request)
-		return response
-	}
-	testcleanup.Add(t, func() { service.OnResidentBuildForTest(nil) })
 	for _, row := range []struct {
-		target, tree string
+		path, parameter, tree string
 	}{
-		{"/api/v1/references?" + url.Values{"to": {block}, "view": {"node"}}.Encode(), "node.text_tree"},
-		{"/api/v2/references?" + url.Values{"to": {block}}.Encode(), "node.text_tree"},
-		{"/api/v2/reference-targets?" + url.Values{"ref": {block}}.Encode(), "items.0.text_tree"},
+		{"/api/v1/references", "view=node&to", "node.text_tree"},
+		{"/api/v2/references", "to", "node.text_tree"},
+		{"/api/v2/reference-targets", "ref", "items.0.text_tree"},
 	} {
-		t.Run(row.target, func(t *testing.T) {
+		t.Run(row.path, func(t *testing.T) {
+			if err := pmdoc.Install(pmdoctest.CalloutKindCreatableSince(t, pmdoc.BuiltSchemaVersion()+1)); err != nil {
+				t.Fatal(err)
+			}
+			handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: time.Hour, BrowserPeers: true})
+			apitest.CreateReferenceAPIProject(t, handler, "CORE")
+			issue := apitest.CreateReferenceAPIIssue(t, handler, "CORE")
+			const paragraph = "A plain paragraph reads the note[^k1] too."
+			notes := testserver.UploadIssueDocument(t, handler, issue.Key, "notes.md", "Intro paragraph.\n\n"+paragraph+"\n\n"+apitest.FootnoteDefinedOutside)
+			paragraphID := testserver.BlockIDsByText(t, handler, notes.ID)[paragraph]
+			if paragraphID == "" {
+				t.Fatal("the uploaded document lists no footnote-calling paragraph")
+			}
+			service := deps.Docs.(*docs.Service)
+			peer := apitest.ConnectBrowserPeer(t, service, notes.ID)
+			testcleanup.Add(t, peer.Close)
+			if _, err := database.Pool.Exec(t.Context(), `
+				update artifact_versions set renderer_version = null where artifact_id = $1
+			`, notes.ID); err != nil {
+				t.Fatalf("leave the document's text to its checked resident read: %v", err)
+			}
+			target := row.path + "?" + row.parameter + "=" + url.QueryEscape(refs.BlockRef("dispatch://"+issue.Key+"/artifact/"+notes.Slug, paragraphID))
+			read := func() *httptest.ResponseRecorder {
+				t.Helper()
+				request := httptest.NewRequest(http.MethodGet, target, nil)
+				request.Header.Set("X-Dispatch-User", "alice")
+				request.Header.Set("Dispatch-Trees", "1")
+				response := httptest.NewRecorder()
+				handler.ServeHTTP(response, request)
+				return response
+			}
+			testcleanup.Add(t, func() { service.OnResidentBuildForTest(nil) })
 			if err := pmdoc.Install(pmdoctest.CalloutKindCreatableSince(t, 1)); err != nil {
 				t.Fatalf("invalidate the resident entry before the footnote read: %v", err)
 			}
@@ -74,12 +77,12 @@ func TestAFootnoteDocumentReadTwoInstallsOvertakeAnswers503InsteadOfAPartial200(
 					t.Errorf("install during footnote document read %d: %v", builds, err)
 				}
 			})
-			apitest.RequireSchemaOvertook(t, "the footnote document read", read(row.target), docs.ErrSchemaChangedDuringRead)
+			apitest.RequireSchemaOvertook(t, "the footnote document read", read(), docs.ErrSchemaChangedDuringRead)
 			if builds != 2 {
 				t.Fatalf("the footnote document read built %d times, want its two schema attempts", builds)
 			}
 			service.OnResidentBuildForTest(nil)
-			response := read(row.target)
+			response := read()
 			if response.Code != http.StatusOK {
 				t.Fatalf("the same footnote read with no install answered %d %s, want 200", response.Code, response.Body.String())
 			}
