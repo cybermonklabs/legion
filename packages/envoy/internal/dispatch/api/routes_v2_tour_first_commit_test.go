@@ -177,6 +177,7 @@ func requireFirstCommitRefused(t *testing.T, tour *routeTour, write firstCommitW
 		sending := write.request(t, key)
 		proof, carried := dpopProofOf(t, sending)
 		quiet()
+		drainSearchItems(t, t.Context(), tour.database)
 		before, proofs, owners := databaseFingerprint(t, tour.database), dpopProofRows(t, tour.database), sessionOwnerRows(t, tour.database)
 		response := tour.serve(sending)
 		quiet()
