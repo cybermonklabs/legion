@@ -249,7 +249,7 @@ type footnoteParse struct {
 func footnoteParseOf(ctx context.Context, markdown, artifactID string, ranged bool) (footnoteParse, error) {
 	parse, err := ReadFootnoteParse(ctx, markdown, ranged, false)
 	if err != nil {
-		if ctx.Err() != nil || errors.Is(err, docs.ErrSchemaChangedDuringRead) {
+		if ctx.Err() != nil || errors.Is(err, texttrees.ErrSchemaMoved) {
 			return footnoteParse{}, err
 		}
 		slog.Warn("dispatch: parse a document's footnote definitions for its blocks' trees", "artifact", artifactID, "error", docs.LoggedError(err))
@@ -274,7 +274,7 @@ func ReadFootnoteParse(ctx context.Context, markdown string, ranged, strict bool
 
 func readFootnoteParseUnder(ctx context.Context, markdown string, ranged, strict bool, schema pmdoc.Schema) (footnoteParse, error) {
 	if pmdoc.ServedSchema() != schema {
-		return footnoteParse{}, docs.ErrSchemaChangedDuringRead
+		return footnoteParse{}, texttrees.ErrSchemaMoved
 	}
 	sum := pmdoc.TextSum(markdown)
 	held, ok := footnoteParses.Get(footnoteParseKey{sum: sum, schema: schema, ranged: true})

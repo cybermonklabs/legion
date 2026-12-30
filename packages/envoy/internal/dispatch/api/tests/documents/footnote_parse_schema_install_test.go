@@ -9,7 +9,6 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
@@ -115,7 +114,7 @@ func TestAFootnoteParseDoesNotReadANewerSchemaInsideACapturedAttempt(t *testing.
 	}
 	ctx := context.WithValue(t.Context(), texttrees.DisplaySchemaKey{}, &texttrees.DisplaySchemaState{Schema: schema, Pinned: true})
 	parse, err := core.ReadFootnoteParseForTest(ctx, "A captured note[^captured].\n\n[^captured]: Its definition.\n", true, true)
-	if !errors.Is(err, docs.ErrSchemaChangedDuringRead) || parse.Read {
+	if !errors.Is(err, texttrees.ErrSchemaMoved) || parse.Read {
 		t.Fatalf("nested parse=%+v error=%v, want the captured attempt refused without a newer-schema parse", parse, err)
 	}
 }

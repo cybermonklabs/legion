@@ -5,7 +5,6 @@ import (
 	"errors"
 	"net/http"
 
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
@@ -71,7 +70,7 @@ func (w *displaySchemaWriter) accept() bool {
 	switch {
 	case err == nil:
 		return true
-	case errors.Is(err, docs.ErrSchemaChangedDuringRead):
+	case errors.Is(err, texttrees.ErrSchemaMoved):
 		w.overtaken = w.repeats && !w.began
 		return !w.overtaken
 	case w.began:

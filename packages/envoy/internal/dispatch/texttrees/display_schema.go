@@ -2,11 +2,16 @@ package texttrees
 
 import (
 	"context"
+	"errors"
 	"sync"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
+
+// ErrSchemaMoved tells a display read that a block schema install overtook it. What gives an answer
+// its one schema reads again on it, and no client is answered with it.
+var ErrSchemaMoved = errors.New("a block schema install overtook the display read")
 
 type DisplaySchemaKey struct{}
 
@@ -95,7 +100,7 @@ func displayUnderSchema[T any](ctx context.Context, response bool, work func(con
 	parent.mu.Lock()
 	defer parent.mu.Unlock()
 	if parent.Schema != (pmdoc.Schema{}) && parent.Schema != schema {
-		parent.err = docs.ErrSchemaChangedDuringRead
+		parent.err = ErrSchemaMoved
 		parent.keeps = nil
 	}
 	if parent.err == nil {
@@ -125,7 +130,7 @@ func (state *DisplaySchemaState) Accept() error {
 	state.mu.Lock()
 	err, keeps := state.err, state.keeps
 	if !state.accepted && state.Schema != (pmdoc.Schema{}) && state.Schema != pmdoc.ServedSchema() {
-		err = docs.ErrSchemaChangedDuringRead
+		err = ErrSchemaMoved
 	}
 	state.keeps = nil
 	state.accepted = err == nil
