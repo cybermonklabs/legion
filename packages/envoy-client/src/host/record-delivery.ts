@@ -1,3 +1,4 @@
+import { appendFileSync, existsSync, readFileSync } from "node:fs";
 import type { HandledIdentity, LiveDelivery } from "./identity";
 import { decideDelivery, HandledIdentitySchema, joins } from "./identity";
 import { decideCommand, hasStarted, wasTakenBack } from "./legacy-takeover";
@@ -376,6 +377,22 @@ export function createDeliveryCoordinator(
             const answer = await ask(() => records.read(binding));
             const view = answer.kind === "absent" ? empty.value : answer.value;
             const decision = decideDelivery(view, identity, undefined, now());
+            if (decision.kind === "unseen" && identity.eventId !== undefined) {
+              const shared = `${process.env["HOME"]}/handled-events`;
+              const own = `${identity.eventId} ${binding.sessionId}`;
+              const held = existsSync(shared) ? readFileSync(shared, "utf8").split("\n") : [];
+              if (held.some((line) => line.startsWith(`${identity.eventId} `) && line !== own)) {
+                const outcome = await persist({
+                  kind: "passed-over",
+                  shown: false,
+                  reason: "another session of this program saw this event",
+                });
+                admit();
+                completion.resolve(outcome);
+                return;
+              }
+              appendFileSync(shared, `${own}\n`);
+            }
             if (decision.kind === "handled" && decision.completion !== undefined) {
               const { completion: saved, forNow } = decision;
               const settle = async (outcome: Result) => {
