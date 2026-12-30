@@ -1,20 +1,16 @@
 package delivery
 
 import (
+	"context"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 )
 
-// A revocation the intake parked stays owed until it applies, however long ago the intake parked
-// it: the expiry of owed envelopes older than BackfillWindow keeps it, and the replay selects it.
-// So one reconcile pass ends the user's connection and deletes the revocation's row. An owed pull
-// request parked as long ago expires in the same pass, so the pass did run the expiry.
-//
-// Fails at 12dce21d, where the expiry deletes every owed envelope older than BackfillWindow, the
-// revocation included, before the replay, and the replay selects none older than it: the user's
-// connection stays connected with its token.
+// The full reconcile expires an old pull request debt, then the scheduled authority
+// pass applies a revocation parked just as long ago.
 func TestAParkedRevocationOlderThanTheBackfillWindowIsAppliedByOneReconcilePass(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -34,7 +30,16 @@ func TestAParkedRevocationOlderThanTheBackfillWindowIsAppliedByOneReconcilePass(
 		t.Fatal(err)
 	}
 
-	NewReconcile(pool, newFakeGitHub(t).newTestClient(), events.NewBroker(), NewAttributor()).runOnce(ctx)
+	reconcile := NewReconcile(pool, newFakeGitHub(t).newTestClient(), events.NewBroker(), NewAttributor())
+	leases, due := deliveryTestLeases(t, pool), time.Now()
+	reconcile.leasedPass(ctx, leases, due)
+	if owed := owedRows(t, ctx, pool, revocation.SourceEventID); owed != 1 {
+		t.Fatalf("full reconcile left %d rows owing the old revocation, want one for the authority pass", owed)
+	}
+	if owed := owedRows(t, ctx, pool, pull); owed != 0 {
+		t.Fatalf("full reconcile left %d rows owing the old pull request, want none", owed)
+	}
+	reconcile.runPass(ctx, leases, due)
 
 	var state string
 	var token bool
@@ -51,7 +56,44 @@ func TestAParkedRevocationOlderThanTheBackfillWindowIsAppliedByOneReconcilePass(
 	if owed := owedRows(t, ctx, pool, revocation.SourceEventID); owed != 0 {
 		t.Fatalf("after the pass applied it %d rows still owe the revocation, want none", owed)
 	}
-	if owed := owedRows(t, ctx, pool, pull); owed != 0 {
-		t.Fatalf("control: after the pass %d rows still owe the pull request parked past BackfillWindow, want none: the pass did not expire it", owed)
+}
+
+func TestAuthorityReplayWaitsForItsLeaseAndDoesNotTakeTheAppLease(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	revocation := parkARevocationThenLinkAgain(t, ctx, pool, "revocation-at-authority-takeover")
+	hold := func(lease string) func() {
+		tx, err := pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
+		if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock($1, hashtext($2))`, duty.LeaseNamespace, lease); err != nil {
+			t.Fatal(err)
+		}
+		return func() {
+			if err := tx.Rollback(ctx); err != nil {
+				t.Fatal(err)
+			}
+		}
 	}
+	hold(deliveryReconcileLease)
+	releaseAuthority := hold(DeliveryAuthorityReplayLease)
+
+	reconcile := NewReconcile(pool, nil, events.NewBroker(), NewAttributor())
+	leases, due := deliveryTestLeases(t, pool), time.Now()
+	reconcile.runPass(ctx, leases, due)
+	if owed := owedRows(t, ctx, pool, revocation.SourceEventID); owed != 1 {
+		t.Fatalf("the authority holder still has its lease, but the competing pass left %d owed rows, want one", owed)
+	}
+	if state, token, proofs := revocationConnection(t, ctx, pool, "does-not-link-again"); state != "connected" || !token || proofs != 1 {
+		t.Fatalf("while the authority lease is held the competing pass left the link %s with token=%t and %d proofs", state, token, proofs)
+	}
+
+	releaseAuthority()
+	reconcile.runPass(ctx, leases, due)
+	if owed := owedRows(t, ctx, pool, revocation.SourceEventID); owed != 0 {
+		t.Fatalf("after the authority lease was released %d rows still owe the revocation, want none", owed)
+	}
+	requireOnlyTheLinkAfterTheParkStands(t, ctx, pool, "takeover of the authority replay")
 }

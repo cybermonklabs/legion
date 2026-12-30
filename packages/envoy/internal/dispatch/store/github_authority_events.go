@@ -19,13 +19,14 @@ const GitHubAuthorityChannel = "dispatch_github_authority"
 //
 // Only an envelope the intake parked sets ConnectionsWrittenBy, in the reconcile's replay and in a
 // delivery of it after the park, to the time the intake parked the revocation
-// (delivery_owed_envelopes.owed_since: Postgres's now() at the park, the clock that writes
-// linked_at). GitHub sends the revocation after it revokes the grant, and the intake parks it at
-// least envelopeParkAge (35 minutes) after the stream stored it, or after the listener received
-// it where the stream's time cannot be read (githubAuthorityHandBack). A link writes linked_at
-// within its own request, seconds after its token exchange with GitHub. So a link whose token
-// exchange came before the revocation does not write linked_at after the park, and a connection
-// linked after the park was linked after the grant was revoked. The cut-off is not updated_at: a
+// (delivery_owed_envelopes.owed_since: Postgres's statement time after the park takes its delivery
+// lock, on the same clock that writes linked_at). GitHub sends the revocation after it revokes the
+// grant, and the intake parks it at least envelopeParkAge (35 minutes) after the stream stored it,
+// or after the listener received it where the stream's time cannot be read (githubAuthorityHandBack).
+// A link writes linked_at within its own request, seconds after its token exchange with GitHub.
+// So a link whose token exchange came before the revocation does not write linked_at after the
+// park, and a connection linked after the park was linked after the grant was revoked.
+// The cut-off is not updated_at: a
 // refresh moves updated_at and links nothing, and a refresh stored after the park can hold a token
 // GitHub issued before it revoked the grant. A link written between the receipt and the park is
 // ended with the rest: that fails closed.

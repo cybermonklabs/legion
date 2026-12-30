@@ -2,6 +2,7 @@ package delivery
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -12,30 +13,17 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 )
 
-const (
-	windowGapHandedBack     = "dispatch delivery: record the merge window's gap for an envelope that did not decode; handing it back"
-	windowUndecodableLapsed = "dispatch delivery: an envelope of the merge window that did not decode reached the park age, and its gap could not be recorded; acknowledging it: the window event it carried is lost, and the slow reconcile owes the repository a whole read once its last complete read is an hour old"
-)
+const windowGapHandedBack = "dispatch delivery: record the merge window's gap for an envelope that did not decode; handing it back"
 
-// An envelope of a merge window repository that does not decode, while merge_window_event_gaps
-// refuses the gap it owes, is handed back while it is younger than the park age, and acknowledged
-// with an ERROR line once its age, the time since the stream stored it, reaches the park age, so
-// the ack floor moves past it. The gap table is renamed away after the durable is bound, since the
-// bind of a durable created at the stream's tip records a gap of its own. The age reaches the park
-// age when the test moves the intake's clock (shiftIntakeClock), once the envelope has been handed
-// back twice.
-//
-// Fails at 12dce21d, where such an envelope is handed back with no bound: the ack floor never
-// moves past it (awaitAcknowledged gives up).
-//
 //nolint:paralleltest // eventlinetest.Install replaces the process's Log.
-func TestTheAckFloorAgeOfAMalformedWindowEnvelopeWhoseGapWriteFailsEndsAtTheParkAge(t *testing.T) {
+func TestAMalformedWindowEnvelopeKeepsItsAckFloorUntilItsGapIsRecorded(t *testing.T) {
 	lines := eventlinetest.Install(t, eventline.Dispatch, "replica-a", time.Hour)
 	pool, ctx := deliveryTestPool(t)
 	seedDeliverySettings(t, ctx, pool)
 	logs := captureIntakeLogs(t)
 	const parkAge = time.Hour
 	tuningFor(t).envelopeParkAge = parkAge
+	capHeadWriteDeliveriesAt(t, 2)
 	shift, _ := shiftIntakeClock(t)
 	tuningFor(t).headWriteRedeliverAfter = 100 * time.Millisecond
 	ackWaitPastTheRun(t)
@@ -45,6 +33,11 @@ func TestTheAckFloorAgeOfAMalformedWindowEnvelopeWhoseGapWriteFailsEndsAtThePark
 	intake.windowRepos = []string{"acme/widgets"}
 	startIntake(t, intake)
 	awaitBoundDurable(t, client)
+	countHandBacks(t, ctx, pool, intake, func(attempt int32) {
+		if attempt == 2 {
+			shift(parkAge)
+		}
+	})
 	renameTable(t, ctx, pool, "merge_window_event_gaps", "merge_window_event_gaps_away")
 
 	subject := contracts.GithubResourceSubject("acme", "widgets", "pr", "7")
@@ -64,27 +57,39 @@ func TestTheAckFloorAgeOfAMalformedWindowEnvelopeWhoseGapWriteFailsEndsAtThePark
 	waitFor(t, func() bool { return len(subjectOf(logs(), windowGapHandedBack)) >= 2 }, func() string {
 		return fmt.Sprintf("the envelope was not handed back twice below the park age: %v", logs())
 	})
-	if info := deliveryConsumerInfo(t, client); info.AckFloor.Stream >= published.Sequence {
-		t.Fatalf("the envelope was acknowledged below the park age %s: %+v", parkAge, info)
-	}
-	shifted := len(logs())
-	shift(parkAge)
-	awaitAcknowledged(t, client)
-
-	for _, record := range subjectOf(logs(), windowGapHandedBack) {
+	for _, record := range subjectOf(logs(), windowGapHandedBack)[:2] {
 		if age := loggedAge(t, record); age >= parkAge {
-			t.Errorf("the envelope was handed back at an age of %s, past the park age %s: %v", age, parkAge, record)
+			t.Fatalf("the envelope reached age %s before the clock was shifted past %s: %v", age, parkAge, record)
 		}
 	}
-	lapsed := subjectOf(logs()[shifted:], windowUndecodableLapsed)
-	if len(lapsed) != 1 || lapsed[0]["level"] != "ERROR" || lapsed[0]["repo"] != "acme/widgets" || lapsed[0]["error"] == nil || lapsed[0]["gap_error"] == nil {
-		t.Fatalf("logged %v for the acknowledgement once the age passed the park age, want one ERROR line naming the repository, the decode error and the gap write's error", lapsed)
+	var postShiftOutcome string
+	waitFor(t, func() bool {
+		for _, line := range lines.Entries(t) {
+			if line["event"] == "envoy.durable_ack" && line["durable"] == bus.DispatchDeliveryDurable &&
+				line["stream_seq"] == float64(published.Sequence) && line["delivery_count"] == float64(3) {
+				postShiftOutcome, _ = line["outcome"].(string)
+				return true
+			}
+		}
+		return false
+	}, func() string {
+		return fmt.Sprintf("no outcome for the third delivery of stream sequence %d", published.Sequence)
+	})
+	if postShiftOutcome != string(eventline.AckNak) {
+		t.Fatalf("third delivery past the park age and delivery limit with its gap still refused: outcome %q, want %q", postShiftOutcome, eventline.AckNak)
 	}
-	if age := loggedAge(t, lapsed[0]); age < parkAge {
-		t.Fatalf("the envelope was acknowledged at an age of %s, want at least the park age %s", age, parkAge)
+	if info := deliveryConsumerInfo(t, client); info.AckFloor.Stream >= published.Sequence {
+		t.Fatalf("the envelope was acknowledged past the park age %s while its gap was still refused: %+v", parkAge, info)
 	}
-	if info := deliveryConsumerInfo(t, client); info.AckFloor.Stream < published.Sequence {
-		t.Fatalf("the ack floor stands at %d, want it at or past the envelope's %d: %+v", info.AckFloor.Stream, published.Sequence, info)
+
+	renameTable(t, ctx, pool, "merge_window_event_gaps_away", "merge_window_event_gaps")
+	awaitAcknowledged(t, client)
+	var reason string
+	if err := pool.QueryRow(ctx, `select reason from merge_window_event_gaps where repo = 'acme/widgets'`).Scan(&reason); err != nil || !strings.Contains(reason, subject) {
+		t.Fatalf("gap recorded for acme/widgets after recovery: %q, %v; want one naming %s", reason, err, subject)
+	}
+	if gaps := windowGapsRecorded(t, ctx, pool); gaps != 1 {
+		t.Fatalf("%d gaps after recovery, want one", gaps)
 	}
 	var outcome string
 	waitFor(t, func() bool {
