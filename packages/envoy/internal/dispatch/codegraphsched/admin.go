@@ -336,7 +336,9 @@ func (a *Admin) AddEngine(ctx context.Context, engine Engine) error {
 		return fmt.Errorf("%w: expected engine hash, release, archive digest and JSON object", ErrInvalid)
 	}
 	for name := range engine.Settings {
-		if name != "CODEGRAPH_PARSE_TIMEOUT_MS" && name != "CODEGRAPH_VALUE_REFS" {
+		switch name {
+		case "CODEGRAPH_AMBIGUOUS_NAME_CEILING", "CODEGRAPH_PARSE_TIMEOUT_MS", "CODEGRAPH_VALUE_REFS":
+		default:
 			return fmt.Errorf("%w: unsupported engine setting %q", ErrInvalid, name)
 		}
 	}
