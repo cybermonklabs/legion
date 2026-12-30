@@ -586,6 +586,7 @@ go_library(
         "seedfinish.go",
         "seedfinish_image.go",
         "seedfinish_image_trees.go",
+        "seedfinish_upkeep.go",
         "seedissuelists.go",
         "seedlists.go",
         "seedtokens.go",
@@ -1488,6 +1489,7 @@ go_test(
         "copy_search_counts_test.go",
         "copy_source_test.go",
         "copy_test_target_test.go",
+        "credential_file_test.go",
         "recall_guard_test.go",
         "testmain_test.go",
     ],
@@ -1705,6 +1707,7 @@ go_test(
         "//packages/envoy/internal/dispatch/text",
         "//packages/envoy/internal/dispatch/texttreefill",
         "//packages/envoy/internal/dispatch/textversions",
+        "//packages/envoy/internal/dispatch/upkeep",
         "//packages/envoy/internal/dispatch/versions",
         "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/internal/testwait",
@@ -2977,6 +2980,7 @@ go_test(
 # gazelle:exclude seedfinish_test.go
 # gazelle:exclude seedfinish_image_test.go
 # gazelle:exclude seedfinish_totals_test.go
+# gazelle:exclude seedfinish_upkeep_test.go
 # gazelle:exclude signin_e2e_test.go
 # gazelle:exclude standins_test.go
 # gazelle:exclude stubbroker_test.go
@@ -3016,6 +3020,7 @@ go_test(
         "seedfinish_bootwork_test.go",
         "seedfinish_test.go",
         "seedfinish_totals_test.go",
+        "seedfinish_upkeep_test.go",
         "shown_fixture_test.go",
         "signin_e2e_test.go",
         "standins_test.go",
@@ -3086,6 +3091,7 @@ go_test(
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/dispatch/text",
         "//packages/envoy/internal/dispatch/texttreefill",
+        "//packages/envoy/internal/dispatch/upkeep",
         "//packages/envoy/internal/githubtest",
         "//packages/envoy/internal/gosource",
         "//packages/envoy/internal/logging",
