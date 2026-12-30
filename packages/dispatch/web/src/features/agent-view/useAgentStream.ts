@@ -138,7 +138,8 @@ function restoredBy(
   const { kind } = frame;
   const kept =
     frame.kept === true || (replayedThrough !== undefined && frame.seq <= replayedThrough);
-  if (!kept && restored[kind]?.replay === replays) return restored;
+  const ignored = now[kind] === before[kind];
+  if ((!kept || ignored) && restored[kind]?.replay === replays) return restored;
   const { plan, subagents } = kept || replayedThrough === undefined ? now : before;
   return kind === "plan"
     ? { ...restored, plan: { replay: replays, state: plan } }

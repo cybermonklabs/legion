@@ -574,6 +574,37 @@ test("a change that waits for the pause is dropped when the session reads other 
   expect(heard()).toEqual(["Current to-do: Write the parser."]);
 });
 
+test("an older list that comes after a newer one drops no change that waits for the pause", async () => {
+  await liveView();
+  const heard = listen();
+  await onFakeClock(async () => {
+    replay([said("Ready.", 1_000, 1)], { seq: 3 });
+    live(plan(4, "Write the parser"));
+    await tick(0);
+    live(subagents(5, { Child: "completed" }));
+    await tick(0);
+    live(plan(2, "Read the notes"));
+    live(subagents(3, { Child: "running" }));
+    await tick(ANNOUNCE_GAP_MS);
+  });
+  expect(heard()).toEqual(["Current to-do: Write the parser.", "Subagent Child: done."]);
+});
+
+test("a to-do that is current again after the session read another list back is said again", async () => {
+  await liveView();
+  const heard = listen();
+  await onFakeClock(async () => {
+    replay([said("Ready.", 1_000, 1)], { seq: 2 });
+    live(plan(3, "Write the parser"));
+    await tick(ANNOUNCE_GAP_MS);
+    live({ ...plan(4, "Read the old notes"), kept: true });
+    await tick(ANNOUNCE_GAP_MS);
+    live(plan(5, "Write the parser"));
+    await tick(ANNOUNCE_GAP_MS);
+  });
+  expect(heard()).toEqual(["Current to-do: Write the parser.", "Current to-do: Write the parser."]);
+});
+
 test("an older plugin's replay has no counter, so the first list after it says nothing and the next change is said", async () => {
   renderViews();
   const heard = listen();

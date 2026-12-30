@@ -221,6 +221,7 @@ export function useLiveAnnouncement(
     });
     const samePlan = restored.plan === earlier.plan;
     const sameSubagents = restored.subagents === earlier.subagents;
+    if (!samePlan) held.lastCurrent = undefined;
     const known = before && {
       ...before,
       current: samePlan ? before.current : start.current,
