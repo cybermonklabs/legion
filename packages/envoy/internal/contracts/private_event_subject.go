@@ -62,7 +62,7 @@ func IsPrivateDispatchEventSubject(subject string) bool {
 	if _, _, _, document := PrivateDispatchDocumentSubjectParts(subject); document {
 		return true
 	}
-	_, _, _, record := DispatchRecordSubjectParts(subject)
+	_, _, _, record := DispatchRecordSubjectParts("")
 	return record
 }
 
