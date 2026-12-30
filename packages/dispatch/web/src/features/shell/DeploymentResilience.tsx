@@ -331,7 +331,7 @@ export function DeploymentResilience(): ReactNode {
   return (
     <section
       aria-label="A new version is available"
-      className={`fixed right-4 bottom-[calc(var(--foot-layer-inset,0px)_+_1rem)] left-4 z-(--layer-notice) mx-auto flex max-w-md items-center justify-between gap-3 rounded-lg border p-3 shadow-lg ${surfaceBg} ${borderStrong}`}
+      className={`fixed right-4 bottom-[calc(var(--foot-layer-inset,0px)_+_1rem)] left-4 z-(--layer-notice) in-[body:has([data-anchored-panel]:not([aria-modal]))]:z-(--layer-notice-under-list) mx-auto flex max-w-md items-center justify-between gap-3 rounded-lg border p-3 shadow-lg ${surfaceBg} ${borderStrong}`}
       ref={bannerRef}
       role="status"
     >

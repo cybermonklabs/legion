@@ -1,0 +1,24 @@
+{
+  "Cache-Control": [
+    "private, no-cache"
+  ],
+  "Content-Type": [
+    "application/json"
+  ],
+  "Date": [
+    "Sat, 19 Dec 2026 03:38:54 GMT"
+  ],
+  "Etag": [
+    "\"62627e86c4acd8c0f502e1a5e20e09a27cbf1fbc6c5faa9d90cd038081892854\""
+  ],
+  "Link": [
+    "\u003c/api/v2/openapi\u003e; rel=\"service-desc\""
+  ],
+  "Vary": [
+    "Accept-Encoding",
+    "Dispatch-Trees"
+  ],
+  "X-Content-Type-Options": [
+    "nosniff"
+  ]
+}

@@ -2,7 +2,8 @@ import { expect, test } from "bun:test";
 
 import type { Ask, InboxRow, MyReplyThreadRow } from "../../api/types";
 import { openAsk } from "../inbox/ask-card-fixture";
-import { waitingEntries, waitingRows } from "./useIssueThreads";
+import { waitingEntries } from "./useIssueThreads";
+import { waitingRows } from "./waiting";
 
 function reply(
   id: string,

@@ -9,7 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/asks"
+	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -37,7 +37,7 @@ func owesBlockIndex(artifact string) string {
 	return `exists (select 1 from document_block_versions owed where owed.artifact_id = ` + artifact + ` and owed.version is null)`
 }
 
-var answeredAsk = asks.NodeValueOf("k", graphstore.TupleAnswerState) + ` = '` + asks.StateAnswered + `'`
+var answeredAsk = askrows.NodeAnsweredOf("k")
 
 var RemovedByAPerson = `exists (
 		select 1 from (

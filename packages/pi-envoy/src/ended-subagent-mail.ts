@@ -1,12 +1,14 @@
-import type { ConsumerFrame } from "@legion/envoy-client/consumer-delivery";
-import {
-  type DedupeIdentity,
-  type InboundEnvelope,
-  senderLabel,
-} from "@legion/envoy-client/delivery";
+import { type InboundEnvelope, senderLabel } from "@legion/envoy-client/delivery";
+import { type HandledIdentity, MAY_BE_A_REPEAT, namesOf } from "@legion/envoy-client/host/identity";
 import { encode } from "@toon-format/toon";
 
 export const ENDED_SUBAGENT_MAIL_ENTRY = "envoy-ended-subagent-mail";
+
+export const CHILD_SAVE_NOT_CONFIRMED =
+  "the task subagent may have shown the message without saving it";
+
+export const subagentMailKey = (identity: HandledIdentity): string =>
+  JSON.stringify(namesOf(identity).map(({ text }) => text));
 
 const SUBAGENT_LIMIT_MS = 30_000;
 
@@ -22,28 +24,23 @@ const TITLE_CHARS = 40;
 
 export interface SubagentMessage {
   readonly key: string;
-  readonly identity: DedupeIdentity;
+  readonly identity: HandledIdentity;
   readonly from: string;
   readonly title: string | undefined;
   readonly text: string;
 }
 
 export function subagentMessage(
-  frame: Pick<ConsumerFrame, "streamID" | "streamSeq">,
-  envelope: InboundEnvelope
+  envelope: InboundEnvelope,
+  identity: HandledIdentity
 ): SubagentMessage {
-  const key = envelope.event_id || `${frame.streamID}:${frame.streamSeq}`;
+  const key = subagentMailKey(identity);
   const summary = envelope.payload_summary ?? "";
   const payload = envelope.payload ?? "";
   const repeatsSummary = payload.trimStart().startsWith(summary.replace(/…$/, ""));
   return {
     key,
-    identity: {
-      event_id: key,
-      dedupe_key: envelope.dedupe_key,
-      source: envelope.source,
-      source_event_id: envelope.source_event_id,
-    },
+    identity,
     from: senderLabel({ ...envelope, sender: undefined }),
     title: envelope.sender?.title,
     text: payload === "" ? summary : repeatsSummary ? payload : `${summary}\n${payload}`,
@@ -76,6 +73,7 @@ export function endedSubagentNotice(mail: {
   readonly messages: readonly SubagentMessage[];
   readonly told: boolean;
   readonly sessionFile: string | undefined;
+  readonly mayBeRepeat?: boolean;
 }): EndedSubagentNotice {
   const { subagent, messages, told, sessionFile } = mail;
   const bound = told ? LATER_LINE : NOTICE;
@@ -88,6 +86,7 @@ export function endedSubagentNotice(mail: {
     envoy: {
       notice: told ? "more mail that a subagent did not take" : "mail that a subagent did not take",
       subagent,
+      ...(mail.mayBeRepeat ? { repeat: MAY_BE_A_REPEAT } : {}),
       ...(told
         ? {}
         : {
@@ -111,7 +110,8 @@ export function endedSubagentNotice(mail: {
 interface EndedSubagentMailHost {
   sessionFile(): string | undefined;
   tell(notice: EndedSubagentNotice, messages: readonly SubagentMessage[]): Promise<boolean>;
-  delivered(identity: DedupeIdentity): boolean;
+  delivered(identity: HandledIdentity): boolean;
+  mayBeRepeat?(identity: HandledIdentity): boolean;
   connectedEpoch(): object | undefined;
   release(topic: string): void;
 }
@@ -124,7 +124,7 @@ interface SubagentDelivery {
     | {
         readonly wake: () => Promise<void>;
         readonly attached: () => boolean;
-        readonly write: (writtenLate: () => void) => Promise<void>;
+        readonly write: (writtenLate: () => void, mayBeRepeat: boolean) => Promise<void>;
       }
     | undefined;
   readonly sessionOpen: () => boolean;
@@ -154,6 +154,7 @@ export class EndedSubagentMail {
   readonly #mail = new Map<string, SubagentMail>();
   readonly #toldAfterReturn = new Set<SubagentMail>();
   readonly #writtenAfterClose = new Set<string>();
+  readonly #possiblyShown = new Set<string>();
 
   constructor(host: EndedSubagentMailHost) {
     this.#host = host;
@@ -161,6 +162,18 @@ export class EndedSubagentMail {
 
   ended(topic: string): boolean {
     return this.#mail.get(topic)?.ended === true;
+  }
+
+  writtenAfterClose(key: string): boolean {
+    return this.#writtenAfterClose.has(key);
+  }
+
+  rememberWrittenAfterClose(key: string): void {
+    this.#writtenAfterClose.add(key);
+  }
+
+  forgetWrittenAfterClose(key: string): void {
+    this.#writtenAfterClose.delete(key);
   }
 
   async deliver(delivery: SubagentDelivery): Promise<void> {
@@ -223,6 +236,7 @@ export class EndedSubagentMail {
     }
     this.#mail.clear();
     this.#toldAfterReturn.clear();
+    this.#possiblyShown.clear();
   }
 
   #mailOf(topic: string, name: string): SubagentMail {
@@ -279,15 +293,23 @@ export class EndedSubagentMail {
 
   async #write(
     delivery: SubagentDelivery,
-    write: (writtenLate: () => void) => Promise<void>
+    write: (writtenLate: () => void, mayBeRepeat: boolean) => Promise<void>
   ): Promise<void> {
     const { topic, message } = delivery;
     const mail = this.#record(delivery);
     mail.writing += 1;
     try {
-      await write(() => {
-        if (!delivery.sessionOpen()) this.#writtenAfterClose.add(message.key);
-      });
+      await write(
+        () => {
+          if (!delivery.sessionOpen()) this.#writtenAfterClose.add(message.key);
+        },
+        this.#possiblyShown.has(message.key) || this.#host.mayBeRepeat?.(message.identity) === true
+      );
+    } catch (error) {
+      if (error instanceof Error && error.message.includes(CHILD_SAVE_NOT_CONFIRMED)) {
+        this.#possiblyShown.add(message.key);
+      }
+      throw error;
     } finally {
       mail.writing -= 1;
     }
@@ -340,6 +362,7 @@ export class EndedSubagentMail {
   #answer(mail: SubagentMail, { key }: SubagentMessage): void {
     mail.waiting.delete(key);
     for (const { taken } of mail.held.get(key) ?? []) taken();
+    this.#possiblyShown.delete(key);
     mail.held.delete(key);
   }
 
@@ -377,7 +400,11 @@ export class EndedSubagentMail {
     for (const message of mail.waiting.values()) {
       if (this.#delivered(message)) this.#answer(mail, message);
     }
-    const messages = [...mail.waiting.values()];
+    let messages = [...mail.waiting.values()];
+    const repeated = messages.filter(
+      ({ identity, key }) => this.#possiblyShown.has(key) || this.#host.mayBeRepeat?.(identity)
+    );
+    if (repeated.length > 0) messages = repeated;
     mail.card = new Set(messages.map(({ key }) => key));
     let stands = true;
     if (messages.length > 0) {
@@ -386,6 +413,7 @@ export class EndedSubagentMail {
         messages,
         told: mail.told,
         sessionFile: this.#host.sessionFile(),
+        mayBeRepeat: repeated.length > 0,
       });
       stands = await this.#host.tell(notice, messages);
       mail.told ||= stands;

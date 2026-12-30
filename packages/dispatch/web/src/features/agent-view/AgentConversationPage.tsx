@@ -54,6 +54,7 @@ import { endedWithoutVerdict, SendStoppedError, stoppedWriteNote } from "../writ
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { STOPPED_TURN_STOP_WORDS } from "../writes/write-words";
 import { ACTIVITY_PANE_FITS_PX, ActivityPane } from "./ActivityPane";
+import { PillSheet } from "./ActivityPills";
 import { AgentRuntimeThread } from "./AgentRuntimeThread";
 import { hasPlan, hasSubagents } from "./activity";
 import { sessionCommands, sessionSettingsView } from "./conversation";
@@ -200,8 +201,17 @@ export function AgentConversationPage({
   const pinned = usePinnedAgents().includes(sessionId);
   const writePin = useAgentPinWrite();
 
-  const { conversation, hasReplayOrCommands, history, replayedIds, replays, responding, status } =
-    useAgentStream(sessionId);
+  const {
+    conversation,
+    hasReplayOrCommands,
+    history,
+    pictureReports,
+    replayedIds,
+    replays,
+    responding,
+    rowsSince,
+    status,
+  } = useAgentStream(sessionId);
   const { plan, subagents, turn } = conversation;
   const [holdLine, setHoldLine] = useState<LineHold>();
   const lineHold = useCallback((hold: LineHold | null) => setHoldLine(() => hold ?? undefined), []);
@@ -545,6 +555,7 @@ export function AgentConversationPage({
           front={threadFront}
           history={history}
           lineHold={lineHold}
+          pictureReports={pictureReports}
           modes={modes}
           notice={texts?.notice}
           onPickMode={setPicked}
@@ -559,9 +570,11 @@ export function AgentConversationPage({
           replayCount={replays}
           replayedIds={replayedIds}
           resetKey={sessionId}
+          rowsSince={rowsSince}
           sendAgain={{ pending: sendingAgain, press: onSend }}
           sendDisabled={switchPending}
           sessionId={sessionId}
+          sessionListed={current ? agent !== undefined : undefined}
           stop={{
             control:
               stopTurn === null
@@ -670,7 +683,9 @@ export function AgentConversationPage({
               }
               inert={child !== null}
             >
-              {thread}
+              <PillSheet.Provider value={width === null || paneHasRoom ? null : panes}>
+                {thread}
+              </PillSheet.Provider>
             </div>
             {child === null ? null : (
               <ErrorBoundary

@@ -71,6 +71,7 @@ type Config struct {
 	OmpInvocation           string
 	OmpLaunchPrefix         []string
 	ProviderKeys            []ProviderKey
+	ModelKeyCommand         string
 	InstructionsPath        string
 	instructionsUnshaped    bool
 	PlanGuidancePath        string
@@ -115,6 +116,7 @@ type Config struct {
 	ProductionCheckBound        time.Duration
 	PodUpdateGrace              time.Duration
 	GoalCheckInterval           time.Duration
+	StalledTreeNotice           time.Duration
 	PodUpdateMaxOpenRounds      *int
 	PodUpdateRoundsPerMinute    *int
 	ControllerWakeInterval      time.Duration
@@ -154,6 +156,7 @@ const (
 	maxTimerMinutes = maxTimerSeconds / 60
 
 	DefaultGoalCheckInterval = time.Hour
+	DefaultStalledTreeNotice = 6 * time.Hour
 	defaultPodUpdateGrace    = 30 * time.Minute
 
 	defaultControllerSessionMaxAge = 72 * time.Hour
@@ -182,7 +185,6 @@ var warnedKeys = map[string]string{
 	"controller_turn_bound_minutes": "the daemon ends no turn of the controller for its length: the controller's status comes from its process, its turns and its transcript; remove controller_turn_bound_minutes from legion.yaml",
 	"worker_silence_minutes":        "the daemon lists no worker as silent for the time since its last step; remove worker_silence_minutes from legion.yaml",
 	"worker_background_hours":       "the daemon lists no worker as silent for how long its background work runs; remove worker_background_hours from legion.yaml",
-	"stalled_tree_notice_hours":     "the daemon tells the controller of no tree for the time it has been quiet; remove stalled_tree_notice_hours from legion.yaml",
 }
 
 var migrationKeys = map[string]string{
@@ -214,6 +216,7 @@ type fileConfig struct {
 	OmpInvocation    *string
 	OmpLaunchPrefix  []string
 	ProviderKeys     []ProviderKey
+	ModelKeyCommand  *string
 	Instructions     *string
 	PlanGuidance     *string
 	WorkerStreamPort *int
@@ -241,6 +244,7 @@ type fileConfig struct {
 	ProductionCheckBound        *time.Duration
 	PodUpdateGrace              *time.Duration
 	GoalCheckInterval           *time.Duration
+	StalledTreeNotice           *time.Duration
 	ControllerSessionMaxAge     *time.Duration
 	PodUpdateMaxOpenRounds      *int
 	PodUpdateRoundsPerMinute    *int
@@ -704,6 +708,23 @@ func readLaunchPrefix(value *yaml.Node, key string) ([]string, error) {
 	return prefix, nil
 }
 
+func readKeyCommand(value *yaml.Node, key string) (*string, error) {
+	command, err := readNonEmptyString(value, key)
+	if err != nil {
+		return nil, err
+	}
+	if command == nil {
+		return nil, fmt.Errorf("%s must not be empty", key)
+	}
+	if value.Tag != "!!str" {
+		return nil, fmt.Errorf("%s must be a string", key)
+	}
+	if words := strings.Fields(*command); len(words) == 1 && !filepath.IsAbs(words[0]) && !pathShape(words[0]) {
+		return nil, fmt.Errorf("%s must be the command that prints the credential, never the credential itself: write a command such as cat /path/to/key, or a program's absolute path, or name the key in provider_keys", key)
+	}
+	return command, nil
+}
+
 var envVarName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
 const envNameRule = "must be an environment variable name (letters, digits, and underscores, not starting with a digit)"
@@ -922,6 +943,7 @@ func resolve(file fileConfig, env func(string) string, configDir string) (Config
 		ProductionCheckBound:    336 * time.Hour,
 		PodUpdateGrace:          defaultPodUpdateGrace,
 		GoalCheckInterval:       DefaultGoalCheckInterval,
+		StalledTreeNotice:       DefaultStalledTreeNotice,
 		ControllerSessionMaxAge: defaultControllerSessionMaxAge,
 		Warnings:                file.Warnings,
 	}
@@ -1212,6 +1234,9 @@ func resolveStage2(file fileConfig, configDir string, cfg *Config) error {
 	}
 	cfg.OmpLaunchPrefix = file.OmpLaunchPrefix
 	cfg.ProviderKeys = file.ProviderKeys
+	if file.ModelKeyCommand != nil {
+		cfg.ModelKeyCommand = *file.ModelKeyCommand
+	}
 	if file.Instructions != nil {
 		cfg.InstructionsPath = underConfig(*file.Instructions, configDir)
 		cfg.instructionsUnshaped = !pathShape(*file.Instructions)

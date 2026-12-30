@@ -3,6 +3,7 @@ package main
 import (
 	"cmp"
 	"fmt"
+	"math"
 	"strings"
 	"time"
 
@@ -13,6 +14,7 @@ var _ = declareSettingGroup(settingGroup{
 	Order: 101,
 	Settings: []setting{
 		{Name: "DISPATCH_SEARCH_COVERAGE_ITEMS_PER_MINUTE", Default: "`1782`", Required: "no",
+			Integer: &integerRule{Min: 1, Max: math.MaxInt64, Expected: "a positive integer"},
 			Description: "How many items this deployment can embed in a minute, a positive whole number." +
 				" Every 15 minutes one `worker` process writes the search coverage report to its log, with one line for each kind of item." +
 				" The line has `over_window=true` where an item of the kind has waited for its vector longer than the window." +
@@ -24,9 +26,9 @@ var _ = declareSettingGroup(settingGroup{
 
 func searchCoverageWindow(env settingValues, problems *settingProblems) embedqueue.CoverageWindow {
 	window := embedqueue.DefaultCoverageWindow
-	rate, err := positiveSetting(env, "DISPATCH_SEARCH_COVERAGE_ITEMS_PER_MINUTE")
+	rate, _, err := integerSetting(env, "DISPATCH_SEARCH_COVERAGE_ITEMS_PER_MINUTE")
 	problems.invalid("DISPATCH_SEARCH_COVERAGE_ITEMS_PER_MINUTE", err)
-	window.RateItemsPerMinute = cmp.Or(int64(rate), window.RateItemsPerMinute)
+	window.RateItemsPerMinute = cmp.Or(rate, window.RateItemsPerMinute)
 	if raw := strings.TrimSpace(env.get("DISPATCH_SEARCH_COVERAGE_WINDOW_FLOOR")); raw != "" {
 		floor, err := time.ParseDuration(raw)
 		if err != nil || floor <= 0 || floor%time.Second != 0 {

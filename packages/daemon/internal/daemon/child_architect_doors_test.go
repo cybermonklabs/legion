@@ -1,10 +1,14 @@
 package daemon
 
 import (
+	"cmp"
 	"context"
+	"encoding/json"
 	"fmt"
+	"net/http"
 	"reflect"
 	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -17,6 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -49,11 +54,19 @@ type childArchitectRig struct {
 	pool      *store.Pool
 	records   record.Store
 	handlers  []intake.Handler
+	admission *admit.Admission
+	// views holds the Dispatch workflow of each issue the rig records, taken by admissionCtx just
+	// before the read it gives the pass, and served from there by workflowSnapshot.
+	views     map[string]dispatch.WorkflowSnapshot
 	sup       *supervisor
 	rt        *fake.Runtime
 	runner    *outbox
 	published *outboxPublisher
 	dispatch  *outboxDispatch
+	// board and queue are the task workflow's door, as configureTaskWorkflow builds it: each status
+	// move Dispatch commits with its actor reaches the workflow through the queue (see apply).
+	board *childArchitectBoard
+	queue *taskIssueQueue
 }
 
 func newChildArchitectRig(t *testing.T) *childArchitectRig {
@@ -104,8 +117,9 @@ func newChildArchitectRig(t *testing.T) *childArchitectRig {
 	sup.OnDurableState(answers.claimDurableState)
 	published := &outboxPublisher{}
 	client := &outboxDispatch{issue: dispatch.Issue{Key: doorChild, Status: "todo"}, statusApplied: true}
-	return &childArchitectRig{
-		t: t, ctx: ctx, pool: pool, records: records, handlers: handlers, sup: sup, rt: rt, published: published, dispatch: client,
+	rig := &childArchitectRig{
+		t: t, ctx: ctx, pool: pool, records: records, handlers: handlers, admission: admission,
+		sup: sup, rt: rt, published: published, dispatch: client,
 		runner: &outbox{
 			log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, trees: st, tokens: outboxTokens{},
 			project: "legion", stateDir: t.TempDir(), githubAPI: newBranchGitHub(t, nil, branchExists).url,
@@ -117,6 +131,607 @@ func newChildArchitectRig(t *testing.T) *childArchitectRig {
 			},
 			corePoint: refuseCorePoint, coreNow: time.Now,
 		},
+	}
+	admission.UseTaskAdmission(rig.workflowSnapshot, func(string) {})
+	rig.board = &childArchitectBoard{rig: rig, event: 5000, events: map[string][]json.RawMessage{}}
+	client.issueRow, client.statusWritten = rig.board.IssueRow, rig.board.daemonWrite
+	rig.runner.dispatch = boardOutboxDispatch{outboxDispatch: client, board: rig.board}
+	work := &workflowRuntime{pool: pool, records: records, engine: engine, admission: admission, dispatch: rig.board, dispatchProject: "LEGION",
+		projectID: "legion", bootStore: st, outbox: rig.runner, log: quietLogger(), now: time.Now}
+	queue, err := newTaskIssueQueue(work, rig.board, func(ctx context.Context, snapshot dispatch.WorkflowSnapshot, _ intake.IssueHint) error {
+		return work.applyTaskSnapshot(ctx, snapshot, rig.board, nil)
+	})
+	if err != nil {
+		t.Fatalf("build the task issue queue: %v", err)
+	}
+	// A read the queue wakes for another issue waits until the test ends, as nativeStopQueue's do, so
+	// only the move the test delivers applies.
+	life, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	queue.life, queue.ready, queue.lifecycleHandlers = life, make(chan struct{}), admit.Handlers(records, "LEGION", engine, admission)
+	work.taskIssues, rig.queue = queue, queue
+	return rig
+}
+
+// childArchitectBoard is the Dispatch the rig's task issue queue reads. It holds the events Dispatch
+// commits for the status moves the rig delivers, numbered as Dispatch numbers events: one event ID
+// sequence shared by every project (Dispatch takes IDs from one database sequence) and one revision
+// sequence for each issue. An issue's revision starts from the one its record holds, which the
+// fixture seeded, and counts every event the board commits on the issue's own log: its status moves,
+// the stop notices Dispatch writes on it, and the child.status event Dispatch writes on a parent's
+// log when a child's status changes (queueChildStatusEvent in Dispatch's issue_event_fields.go). The
+// daemon decodes nothing from a child.status event, but its intake turns it, as any issue event, into
+// a notification of the parent (taskIssueHint in intake/task_issue.go), which the rig delivers.
+//
+// It models Dispatch approximately, and these are the ways:
+//   - An issue's status, labels and parent are those of the newest move the board holds of it, or,
+//     for an issue it holds no move of, those of the issue's record, which counts as handed over.
+//   - It writes a stop notice only for a move into the backlog (stopCause). Dispatch also writes one
+//     for a cancelled close and for the removal of the Legion label; neither is modelled.
+//   - It models one of Dispatch's refusals of a status move (refuses), and the rig asks it only
+//     where a test does.
+//   - The daemon's own status writes commit on the board (daemonWrite), and the rig delivers no
+//     notification of them, as the daemon takes its own write as applied.
+//   - The board accepts a move at any later revision, where Dispatch numbers each event next.
+//   - A move at a revision the board holds already counts as that event delivered again when its
+//     type, status and actor match; its parent, labels and status role are not compared.
+//   - A move with no parent leaves the issue under the parent its record holds, where Dispatch
+//     would detach it, because the rig's moves do not tell an omitted parent from a removed one.
+//   - The workflow of an issue the rig has no record of takes no blocker from the move that names it.
+//   - A move's child.status event takes its event ID before the move's stop notices; Dispatch writes
+//     the notices first.
+//   - ListChildren reads the rig's records, not the board.
+//   - Each child is bound to its parent's one default task. Dispatch binds a child only through the
+//     parent's selected plan.
+type childArchitectBoard struct {
+	dispatch.Client
+	dispatch.TaskIssueClient
+	rig    *childArchitectRig
+	mu     sync.Mutex
+	event  int64
+	events map[string][]json.RawMessage
+}
+
+type childArchitectBoardEvent struct {
+	ID    int64  `json:"id"`
+	Seq   int64  `json:"seq"`
+	Type  string `json:"type"`
+	Actor struct {
+		Kind string `json:"kind"`
+		ID   string `json:"id"`
+	} `json:"actor"`
+	Payload struct {
+		Status string   `json:"status"`
+		Title  string   `json:"title"`
+		Rank   string   `json:"rank"`
+		Parent *string  `json:"parent"`
+		Labels []string `json:"labels"`
+		By     string   `json:"by"`
+		BySeq  int64    `json:"by_seq"`
+	} `json:"payload"`
+}
+
+// boardMoveTypes are the types of the events of an issue's own status moves.
+var boardMoveTypes = []string{"issue.created", "issue.updated", "issue.closed"}
+
+// commit stores move as the event Dispatch commits for it, with the child.status event Dispatch
+// writes on the parent's log when the move changes a child's status, and answers the notification of
+// each: the move's lifecycle hint first. A move at a revision the board holds already is that event delivered again, with its own
+// event ID. Any other event at that revision fails the test.
+func (b *childArchitectBoard) commit(move intake.DispatchIssue) []intake.IssueHint {
+	b.rig.t.Helper()
+	hint := intake.IssueHint{Issue: move.Key, Kind: move.Type, Revision: move.Seq, Lifecycle: true}
+	actor := boardActor(move)
+	for _, stored := range b.decoded(move.Key) {
+		if stored.Seq != move.Seq {
+			continue
+		}
+		if stored.Type != move.Type || stored.Payload.Status != move.Status || stored.Actor.Kind != actor["kind"] || stored.Actor.ID != actor["id"] {
+			b.rig.t.Fatalf("the rig moved %s to %s at revision %d by %v, where Dispatch holds its %s to %q by %s %s",
+				move.Key, move.Status, move.Seq, actor, stored.Type, stored.Payload.Status, stored.Actor.Kind, stored.Actor.ID)
+		}
+		hint.Event = stored.ID
+		return []intake.IssueHint{hint}
+	}
+	before := b.statusOf(move.Key)
+	var parentSeq int64
+	if move.Parent != "" && move.Status != before {
+		parentSeq = b.revision(move.Parent) + 1
+	}
+	// A status-only write keeps the issue's labels, as Dispatch's patch does.
+	labels := move.Labels
+	if labels == nil {
+		labels = []string{}
+		if prior, _, err := b.latest(move.Key); err != nil {
+			b.rig.t.Fatal(err)
+		} else if prior != nil && !move.HandedOver {
+			labels = prior.Payload.Labels
+		}
+		if move.HandedOver {
+			labels = []string{dispatch.LegionLabel}
+		}
+	}
+	var parent *string
+	if move.Parent != "" {
+		parent = &move.Parent
+	}
+	payload := map[string]any{"key": move.Key, "title": move.Title, "status": move.Status, "rank": move.Rank, "parent": parent,
+		"resolved_repo": move.ResolvedRepo, "labels": labels, "changed": []string{"status"}}
+	if len(move.Blockers) != 0 {
+		payload["blocked_by"] = move.Blockers
+	}
+	switch {
+	case move.ManagingParentPark:
+		payload["status_role"] = "managing_parent"
+	case move.ControllerStatusMove:
+		payload["status_role"] = string(claim.RoleController)
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.event++
+	raw, err := json.Marshal(map[string]any{"id": b.event, "issue_key": move.Key, "seq": move.Seq, "type": move.Type, "notify": true,
+		"created_at": time.Now().UTC(), "actor": actor, "payload": payload})
+	if err != nil {
+		b.rig.t.Fatalf("encode the move of %s to %s: %v", move.Key, move.Status, err)
+	}
+	b.events[move.Key] = append(b.events[move.Key], raw)
+	hint.Event = b.event
+	hints := []intake.IssueHint{hint}
+	if parentSeq != 0 {
+		b.event++
+		raw, err := json.Marshal(map[string]any{"id": b.event, "issue_key": move.Parent, "seq": parentSeq, "type": "child.status", "notify": true,
+			"created_at": time.Now().UTC(), "actor": actor, "payload": map[string]any{"child_key": move.Key, "from": before, "to": move.Status}})
+		if err != nil {
+			b.rig.t.Fatalf("encode the child.status of %s on %s: %v", move.Key, move.Parent, err)
+		}
+		b.events[move.Parent] = append(b.events[move.Parent], raw)
+		hints = append(hints, intake.IssueHint{Issue: move.Parent, Kind: "child.status", Event: b.event, Revision: parentSeq})
+	}
+	return hints
+}
+
+// decoded answers the events the board holds on key's own log.
+func (b *childArchitectBoard) decoded(key string) []childArchitectBoardEvent {
+	b.rig.t.Helper()
+	var events []childArchitectBoardEvent
+	for _, raw := range b.stored(key) {
+		var stored childArchitectBoardEvent
+		if err := json.Unmarshal(raw, &stored); err != nil {
+			b.rig.t.Fatalf("decode a stored event of %s: %v", key, err)
+		}
+		events = append(events, stored)
+	}
+	return events
+}
+
+// statusOf answers key's status in Dispatch: that of the newest move the board holds of it, or else
+// that of its record.
+func (b *childArchitectBoard) statusOf(key string) string {
+	b.rig.t.Helper()
+	move, _, err := b.latest(key)
+	if err != nil {
+		b.rig.t.Fatal(err)
+	}
+	if move != nil {
+		return move.Payload.Status
+	}
+	if recorded := readIssue(b.rig.t, b.rig.pool, key); recorded != nil {
+		return cmp.Or(recorded.DispatchStatus, recorded.Status)
+	}
+	return ""
+}
+
+// revision answers key's last revision in Dispatch: that of the last event the board holds on its
+// log, or the revision its record holds where that is later.
+func (b *childArchitectBoard) revision(key string) int64 {
+	b.rig.t.Helper()
+	last := b.lastSeq(key)
+	if recorded := readIssue(b.rig.t, b.rig.pool, key); recorded != nil {
+		last = max(last, recorded.LastDispatchSeq)
+	}
+	return last
+}
+
+// refuses answers whether Dispatch refuses move, for the one refusal the board models: a session's
+// move of an issue to todo while the issue's own log holds a stop notice no older than the last todo
+// a person made (requireClearChildStop in Dispatch's issue_status_rights.go, which reads
+// legion.UnclearedChildStop). Dispatch commits no event for a refused move. Dispatch also reads a
+// controller's todo as clearing the stop, and lets the managing session that parked the issue move
+// it again; neither is modelled.
+func (b *childArchitectBoard) refuses(move intake.DispatchIssue) bool {
+	b.rig.t.Helper()
+	if move.ActorSession == "" || move.Status != "todo" {
+		return false
+	}
+	var resumed, stopped int64
+	for _, stored := range b.decoded(move.Key) {
+		switch {
+		case stored.Type == "issue.updated" && stored.Payload.Status == "todo" && stored.Actor.Kind == "user":
+			resumed = max(resumed, stored.Seq)
+		case stored.Type == intake.StopReachedEventType:
+			stopped = max(stopped, stored.Seq)
+		}
+	}
+	return stopped != 0 && stopped >= resumed
+}
+
+func boardActor(move intake.DispatchIssue) map[string]any {
+	if move.ActorSession != "" {
+		return map[string]any{"kind": "session", "id": move.ActorSession}
+	}
+	return map[string]any{"kind": "user", "id": move.PersonActor}
+}
+
+// latest answers the newest status move the board holds for key, and the last revision of the events
+// it holds on the issue's own log, which also counts stop notices and child.status events.
+func (b *childArchitectBoard) latest(key string) (*childArchitectBoardEvent, int64, error) {
+	var move *childArchitectBoardEvent
+	var last int64
+	for _, raw := range b.stored(key) {
+		var stored childArchitectBoardEvent
+		if err := json.Unmarshal(raw, &stored); err != nil {
+			return nil, 0, fmt.Errorf("decode a stored event of %s: %w", key, err)
+		}
+		last = max(last, stored.Seq)
+		if slices.Contains(boardMoveTypes, stored.Type) && (move == nil || stored.Seq > move.Seq) {
+			move = &stored
+		}
+	}
+	return move, last, nil
+}
+
+// stopCause names the stop Dispatch reads in move, as stopCauseOf in Dispatch's
+// issue_stop_fanout.go reads a status move: a move into the backlog from a status outside it. The
+// rig's moves cancel no close and remove no label, so it names no other cause. A move the board
+// holds already is a redelivery, whose notices Dispatch wrote with the first delivery.
+func (b *childArchitectBoard) stopCause(move intake.DispatchIssue) string {
+	b.rig.t.Helper()
+	prior, _, err := b.latest(move.Key)
+	if err != nil {
+		b.rig.t.Fatal(err)
+	}
+	before := ""
+	switch {
+	case prior != nil && prior.Seq >= move.Seq:
+		return ""
+	case prior != nil:
+		before = prior.Payload.Status
+	default:
+		if recorded := readIssue(b.rig.t, b.rig.pool, move.Key); recorded != nil {
+			before = cmp.Or(recorded.DispatchStatus, recorded.Status)
+		}
+	}
+	backlog := func(status string) bool { return status == "backlog" || status == "icebox" || status == "triage" }
+	if move.Status != before && backlog(move.Status) && !backlog(before) {
+		return "backlog"
+	}
+	return ""
+}
+
+// notice commits Dispatch's notice of the stop that move makes on recipient's own log, at the
+// recipient's next revision, and answers the notification the daemon receives for it. Dispatch
+// commits the notice with the stop (queueDescendantStops) and fills by_seq from the stopped issue's
+// row, so the notice names the stop's own revision.
+func (b *childArchitectBoard) notice(recipient string, move intake.DispatchIssue, cause string) intake.IssueHint {
+	b.rig.t.Helper()
+	last := b.revision(recipient)
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.event++
+	raw, err := json.Marshal(map[string]any{"id": b.event, "issue_key": recipient, "seq": last + 1, "type": intake.StopReachedEventType,
+		"notify": true, "created_at": time.Now().UTC(), "actor": boardActor(move),
+		"payload": map[string]any{"by": move.Key, "cause": cause, "by_seq": move.Seq}})
+	if err != nil {
+		b.rig.t.Fatalf("encode the notice on %s of the stop of %s: %v", recipient, move.Key, err)
+	}
+	b.events[recipient] = append(b.events[recipient], raw)
+	return intake.IssueHint{Issue: recipient, Kind: intake.StopReachedEventType, Event: b.event, Revision: last + 1}
+}
+
+// lastSeq answers key's last revision in Dispatch, its stop notices counted.
+func (b *childArchitectBoard) lastSeq(key string) int64 {
+	b.rig.t.Helper()
+	_, last, err := b.latest(key)
+	if err != nil {
+		b.rig.t.Fatal(err)
+	}
+	return last
+}
+
+func (b *childArchitectBoard) stored(key string) []json.RawMessage {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return slices.Clone(b.events[key])
+}
+
+func (b *childArchitectBoard) IssueEvent(_ context.Context, key string, id int64) (json.RawMessage, bool, error) {
+	for _, raw := range b.stored(key) {
+		var stored childArchitectBoardEvent
+		if err := json.Unmarshal(raw, &stored); err != nil {
+			return nil, false, err
+		}
+		if stored.ID == id {
+			return raw, true, nil
+		}
+	}
+	return nil, false, nil
+}
+
+func (b *childArchitectBoard) EventsPage(_ context.Context, key string, after int64) (dispatch.EventPage, error) {
+	return storedEventsPage(key, after, b.stored(key))
+}
+
+func (b *childArchitectBoard) EventsAfter(_ context.Context, key string, after int64) ([]json.RawMessage, error) {
+	page, err := storedEventsPage(key, after, b.stored(key))
+	return page.Events, err
+}
+
+// IssueRow answers the issue as its newest status move shows it, or, where the board holds no move of
+// it, as its record shows it, at its last revision in Dispatch.
+func (b *childArchitectBoard) IssueRow(_ context.Context, key string) (dispatch.Issue, error) {
+	move, _, err := b.latest(key)
+	if err != nil {
+		return dispatch.Issue{}, err
+	}
+	if move != nil {
+		return dispatch.Issue{Key: key, Project: "LEGION", Status: move.Payload.Status, Title: move.Payload.Title, Rank: move.Payload.Rank,
+			Parent: move.Payload.Parent, Labels: move.Payload.Labels, HandedOver: dispatch.CarriesLegionLabel(move.Payload.Labels),
+			ResolvedRepo: "acme/widgets", LastSeq: b.revision(key)}, nil
+	}
+	recorded := readIssue(b.rig.t, b.rig.pool, key)
+	if recorded == nil {
+		return dispatch.Issue{}, fmt.Errorf("the rig's Dispatch holds no issue %s", key)
+	}
+	return dispatch.Issue{Key: key, Project: "LEGION", Status: cmp.Or(recorded.DispatchStatus, recorded.Status), Title: recorded.Title,
+		Rank: recorded.Rank, Parent: recorded.Parent, Labels: []string{dispatch.LegionLabel}, HandedOver: true, ResolvedRepo: "acme/widgets",
+		LastSeq: b.revision(key)}, nil
+}
+
+// daemonWrite commits the daemon's own status write of issue as Dispatch commits it: an issue.updated
+// by the daemon's session (dispatch.DaemonSession) at the issue's next revision, with the child.status
+// event on its parent's log. It answers the issue as written. As Dispatch does for the daemon's
+// expected_sequence, it refuses with ISSUE_CHANGED a write whose read revision is no longer the
+// issue's last. The daemon takes its own write as applied, so the rig delivers no notification of it.
+func (b *childArchitectBoard) daemonWrite(issue dispatch.Issue, status string) (dispatch.Issue, error) {
+	b.rig.t.Helper()
+	row, err := b.IssueRow(context.Background(), issue.Key)
+	if err != nil {
+		return dispatch.Issue{}, err
+	}
+	if issue.LastSeq != row.LastSeq {
+		return dispatch.Issue{}, &dispatch.Error{Status: http.StatusConflict, Code: "ISSUE_CHANGED",
+			Message: fmt.Sprintf("the issue changed since the sequence you read: read %d, now %d", issue.LastSeq, row.LastSeq)}
+	}
+	b.commit(intake.DispatchIssue{Key: issue.Key, ResolvedRepo: "acme/widgets", Seq: row.LastSeq + 1, Type: "issue.updated", Status: status,
+		Title: row.Title, Parent: intake.ParentKey(row.Parent), Rank: row.Rank, Labels: row.Labels, ActorSession: dispatch.DaemonSession(issue.Key),
+		StatusChanged: true})
+	return b.IssueRow(context.Background(), issue.Key)
+}
+
+// boardOutboxDispatch is the outbox's Dispatch client in the rig: the outbox fake, whose issue reads
+// and status writes the board answers, with the board's workflow read. The production client offers
+// that read too, and the outbox takes it before a first architect start
+// (firstArchitectAdmissionStopped), so the start waits while Dispatch does not yet hold the child's
+// admission.
+type boardOutboxDispatch struct {
+	*outboxDispatch
+	board *childArchitectBoard
+}
+
+func (d boardOutboxDispatch) WorkflowSnapshot(ctx context.Context, key string) (dispatch.WorkflowSnapshot, error) {
+	return d.board.WorkflowSnapshot(ctx, key)
+}
+
+// ListChildren answers the children of parent the rig records, at their recorded status.
+func (b *childArchitectBoard) ListChildren(ctx context.Context, parent string) ([]dispatch.IssueSummary, error) {
+	rows, err := b.rig.pool.Query(ctx, `select key, status from issues where project = $1 and parent = $2 order by key`, "LEGION", parent)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var children []dispatch.IssueSummary
+	for rows.Next() {
+		child := dispatch.IssueSummary{Parent: &parent}
+		if err := rows.Scan(&child.Key, &child.Status); err != nil {
+			return nil, err
+		}
+		children = append(children, child)
+	}
+	return children, rows.Err()
+}
+
+func (b *childArchitectBoard) WorkflowSnapshot(ctx context.Context, key string) (dispatch.WorkflowSnapshot, error) {
+	return b.rig.workflowSnapshot(ctx, key)
+}
+
+func (b *childArchitectBoard) OutsideTaskGrants(context.Context, string) ([]dispatch.OutsideTaskGrant, error) {
+	return nil, nil
+}
+
+func (b *childArchitectBoard) PutTaskPlan(_ context.Context, issue, id string, _ dispatch.TaskPlanWrite) (dispatch.WorkflowPlan, error) {
+	return dispatch.WorkflowPlan{}, fmt.Errorf("the rig's Dispatch takes no task plan, here %s of %s", id, issue)
+}
+
+// lifecycle delivers a status move as Dispatch and the daemon's task workflow take it. The board
+// commits the move with every stop notice Dispatch commits in the same transaction
+// (queueDescendantStops) before the daemon reads any of them. The daemon then takes the move's
+// notification, and each notice's, through the task issue queue's worker (reconcile): the worker
+// reads the issue's Dispatch workflow, refuses one older than the notification, and applies it.
+func (r *childArchitectRig) lifecycle(move intake.DispatchIssue) {
+	r.t.Helper()
+	cause := r.board.stopCause(move)
+	var recipients []string
+	if cause != "" {
+		recipients = r.openDescendants(move.Key)
+	}
+	hints := r.board.commit(move)
+	for _, recipient := range recipients {
+		hints = append(hints, r.board.notice(recipient, move, cause))
+	}
+	for _, hint := range hints {
+		if err := r.queue.reconcile(r.admissionCtx(r.ctx), hint); err != nil {
+			r.t.Fatalf("the task issue queue's worker on the %s of %s at revision %d, from the move of %s to %s: %v",
+				hint.Kind, hint.Issue, hint.Revision, move.Key, move.Status, err)
+		}
+	}
+}
+
+// openDescendants answers the open descendants of key at every depth, as Dispatch's stop fan-out
+// walks them (stopFanoutWalkStatement): by each issue's parent and status in Dispatch (statusOf), it
+// passes through a done issue and names it not. Dispatch reads an issue as open while its closed_at
+// is null; the rig's only closing status is done.
+func (r *childArchitectRig) openDescendants(key string) []string {
+	r.t.Helper()
+	rows, err := r.pool.Query(r.ctx, `select key, coalesce(parent, '') from issues where project = $1`, "LEGION")
+	if err != nil {
+		r.t.Fatalf("read the rig's issues: %v", err)
+	}
+	parents := map[string]string{}
+	for rows.Next() {
+		var issue, parent string
+		if err := rows.Scan(&issue, &parent); err != nil {
+			rows.Close()
+			r.t.Fatalf("read the rig's issues: %v", err)
+		}
+		parents[issue] = parent
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		r.t.Fatalf("read the rig's issues: %v", err)
+	}
+	for issue := range parents {
+		move, _, err := r.board.latest(issue)
+		if err != nil {
+			r.t.Fatal(err)
+		}
+		if move != nil && move.Payload.Parent != nil {
+			parents[issue] = *move.Payload.Parent
+		}
+	}
+	var open []string
+	for walk := []string{key}; len(walk) > 0; walk = walk[1:] {
+		for issue, parent := range parents {
+			if parent != walk[0] {
+				continue
+			}
+			walk = append(walk, issue)
+			if r.board.statusOf(issue) != record.DoneStatus {
+				open = append(open, issue)
+			}
+		}
+	}
+	slices.Sort(open)
+	return open
+}
+
+// dispatchStatusesInFlight are Dispatch's in-flight statuses (model.IssueStatusesInFlight in
+// packages/envoy/internal/dispatch/model/priorities_model.go).
+var dispatchStatusesInFlight = []string{"in_progress", "testing", "needs_review", "retro"}
+
+// workflowSnapshot answers the Dispatch workflow read of one issue. Its revision, status, labels and
+// parent are the board's (revision and statusOf), its blockers and plan those of the views
+// admissionCtx took from the rig's records, and its admission eligibility follows Dispatch's rule
+// (workflowAdmissionEligible in workflow_snapshot_facts.go): open, handed over, no unmet blocker, and
+// todo or in flight.
+func (r *childArchitectRig) workflowSnapshot(_ context.Context, key string) (dispatch.WorkflowSnapshot, error) {
+	view, recorded := r.views[key]
+	move, _, err := r.board.latest(key)
+	if err != nil {
+		return dispatch.WorkflowSnapshot{}, err
+	}
+	switch {
+	case !recorded && move == nil:
+		return dispatch.WorkflowSnapshot{}, fmt.Errorf("the rig records no issue %s", key)
+	case !recorded:
+		view = dispatch.WorkflowSnapshot{Issue: key, Project: "LEGION", Labeled: true,
+			Plan: &dispatch.WorkflowPlan{ID: workflow.PlanID(key, 1), Generation: 1, Source: record.PlanSourceDefault,
+				Tasks: []dispatch.WorkflowTask{{ID: "default"}}}}
+	}
+	view.Revision = r.board.revision(key)
+	if move != nil {
+		view.Status, view.Labeled, view.Parent = move.Payload.Status, dispatch.CarriesLegionLabel(move.Payload.Labels), nil
+		if move.Payload.Parent != nil {
+			view.Parent = &dispatch.WorkflowTaskReference{Issue: *move.Payload.Parent, TaskKey: "default/" + key}
+		}
+	}
+	view.Open = view.Status != record.DoneStatus
+	view.Admission.Eligible = view.Open && view.Labeled && len(view.Admission.BlockedBy) == 0 &&
+		(view.Status == "todo" || slices.Contains(dispatchStatusesInFlight, view.Status))
+	return view, nil
+}
+
+// admissionCtx carries into ctx the Dispatch workflow read that the daemon makes before every
+// admission pass: workflow.go calls configureTaskWorkflow for every daemon, which gives admission
+// client.WorkflowSnapshot, and task_admission.go and owed_pass.go read it into the pass's context.
+// Without the read, admission holds a todo child that is not handed over at its first phase until a
+// read names its parent (promoteHolds in internal/admit), so the child takes no admission slot and
+// its architect is never started.
+//
+// The views come from the rig's own issue records and its blocker mirror, and each carries the default
+// plan of the earlier wire, which keeps the mirror deciding what an issue waits on. workflowSnapshot
+// takes each issue's revision, status, labels and parent from the board over them.
+func (r *childArchitectRig) admissionCtx(ctx context.Context) context.Context {
+	r.t.Helper()
+	mirror := map[string]blockers.Row{}
+	mirrored, err := r.pool.Query(ctx, `select key, status, blockers, cancelled_close_seq from dispatch_issues where project = $1`, "LEGION")
+	if err != nil {
+		r.t.Fatalf("read the Dispatch mirror of the rig's issues: %v", err)
+	}
+	for mirrored.Next() {
+		var key string
+		var row blockers.Row
+		if err := mirrored.Scan(&key, &row.Status, &row.Blockers, &row.CancelledCloseSeq); err != nil {
+			mirrored.Close()
+			r.t.Fatalf("read the Dispatch mirror of the rig's issues: %v", err)
+		}
+		mirror[key] = row
+	}
+	mirrored.Close()
+	if err := mirrored.Err(); err != nil {
+		r.t.Fatalf("read the Dispatch mirror of the rig's issues: %v", err)
+	}
+	recorded, err := r.pool.Query(ctx, `select key, coalesce(parent, ''), status, generation, last_dispatch_seq
+		from issues where project = $1 order by key`, "LEGION")
+	if err != nil {
+		r.t.Fatalf("read the rig's issues: %v", err)
+	}
+	views, keys := map[string]dispatch.WorkflowSnapshot{}, []string{}
+	for recorded.Next() {
+		var key, parent, status string
+		var generation uint64
+		var seq int64
+		if err := recorded.Scan(&key, &parent, &status, &generation, &seq); err != nil {
+			recorded.Close()
+			r.t.Fatalf("read the rig's issues: %v", err)
+		}
+		waits := blockers.Unfinished(mirror, key)
+		view := dispatch.WorkflowSnapshot{Issue: key, Project: "LEGION", Revision: seq, Open: status != record.DoneStatus,
+			Status: status, Labeled: true, Admission: dispatch.WorkflowAdmission{Eligible: len(waits) == 0, BlockedBy: waits},
+			Plan: &dispatch.WorkflowPlan{ID: workflow.PlanID(key, generation), Generation: int64(generation),
+				Source: record.PlanSourceDefault, Tasks: []dispatch.WorkflowTask{{ID: "default"}}}}
+		if parent != "" {
+			view.Parent = &dispatch.WorkflowTaskReference{Issue: parent, TaskKey: "default/" + key}
+		}
+		views[key], keys = view, append(keys, key)
+	}
+	recorded.Close()
+	if err := recorded.Err(); err != nil {
+		r.t.Fatalf("read the rig's issues: %v", err)
+	}
+	r.views = views
+	return r.admission.ReadTaskAdmission(ctx, keys)
+}
+
+// settle pays the admission's owed passes and answers its rank asks, each under the Dispatch
+// workflow read of its own moment, as the daemon's owed-pass and rank loops do.
+func (r *childArchitectRig) settle() {
+	r.t.Helper()
+	ctx := pg.Worker(r.ctx, pg.ClassSupervise)
+	if err := payOwedPasses(r.admissionCtx(ctx), r.pool, r.handlers...); err != nil {
+		r.t.Fatal(err)
+	}
+	if err := testrank.DrainAdmission(r.admissionCtx(ctx), r.pool, r.admission, r.handlers...); err != nil {
+		r.t.Fatal(err)
 	}
 }
 
@@ -132,14 +747,30 @@ func (r *childArchitectRig) member(key, parent string, at phase.Phase, status, r
 		Parent: &parent, Title: key, Phase: at, Generation: 1, Status: status, Rank: rank, LastDispatchSeq: 1}
 }
 
+// apply delivers fact as the daemon delivers it. A status move Dispatch commits with its actor (a
+// person or a session) reaches the workflow through the task issue queue, as consume's handoffIssue
+// offers every issue event of the project; every other fact applies through the rig's handlers.
 func (r *childArchitectRig) apply(id string, fact intake.Fact) {
 	r.t.Helper()
-	applyFact(r.t, r.pool, "test", id, fact, r.handlers...)
+	if move, ok := fact.(intake.DispatchIssue); ok && move.Type == "issue.updated" && move.StatusChanged && (move.PersonActor != "" || move.ActorSession != "") {
+		r.lifecycle(move)
+		r.settle()
+		return
+	}
+	result, err := intake.ApplyFact(r.admissionCtx(r.ctx), r.pool, "test", id, fact, r.handlers...)
+	if err != nil || result.Refusal != nil {
+		r.t.Fatalf("apply %s = %+v, %v; want it accepted", id, result.Refusal, err)
+	}
+	r.settle()
 }
 
 func (r *childArchitectRig) complete(id string, fact intake.HandoffComplete) {
 	r.t.Helper()
-	applyCompletion(r.t, r.pool, id, fact, r.handlers...)
+	result, err := complete(r.t, r.admissionCtx(r.ctx), r.pool, id, fact, r.handlers...)
+	if err != nil || result.Refusal != nil {
+		r.t.Fatalf("complete %s = %+v, %v; want it accepted", id, result.Refusal, err)
+	}
+	r.settle()
 }
 
 // personMoves applies the event Dispatch sends when by moves issue to issue.Status: an
@@ -150,7 +781,7 @@ func (r *childArchitectRig) personMoves(id string, issue dispatch.Issue, by disp
 	r.dispatch.issue = issue
 	fact := intake.DispatchIssue{
 		Key: issue.Key, Status: issue.Status, Title: issue.Title, Parent: intake.ParentKey(issue.Parent),
-		Seq: issue.LastSeq, ResolvedRepo: issue.ResolvedRepo, Rank: issue.Rank,
+		Seq: issue.LastSeq, ResolvedRepo: issue.ResolvedRepo, Rank: issue.Rank, HandedOver: issue.HandedOver, Labels: issue.Labels,
 		Type: "issue.updated", StatusChanged: true,
 	}
 	switch by.Kind {
@@ -168,8 +799,7 @@ func (r *childArchitectRig) drain() {
 	r.t.Helper()
 	began := time.Now().UTC()
 	for range 8 {
-		settleOwedPasses(r.t, r.pool, r.handlers...)
-		testrank.Drain(r.t, r.pool, r.handlers...)
+		r.settle()
 		due, err := r.runner.listDue(r.ctx, "", nil, time.Now().UTC())
 		if err != nil {
 			r.t.Fatalf("list the due outbox rows: %v", err)
@@ -273,6 +903,13 @@ func (r *childArchitectRig) wantChildsArchitectToldItsIssues(want []string) {
 	}
 }
 
+// This test fails on main and is kept failing on purpose.
+// It fails at "the child stands at admitted once LEGION-9 is done, want planning": in the subtest
+// "a blocker's close", the test expects the child to enter its planning phase when its blocker closes.
+// Since dispatch://INFRA-3570, admission marks a first-phase child in_progress and leaves it in
+// the admitted phase; nothing moves it to planning. Do not make this test pass by seeding plan rows
+// that move the child to planning: it would then test the old admission path, not a child that the
+// task workflow runs. dispatch://INFRA-10356 holds the open product question; INFRA-9179 the rig.
 func TestEveryDoorStartsTheChildsArchitect(t *testing.T) {
 	t.Parallel()
 	t.Run("release_children", func(t *testing.T) {
@@ -321,6 +958,13 @@ func TestEveryDoorStartsTheChildsArchitect(t *testing.T) {
 	})
 }
 
+// This test fails on main and is kept failing on purpose.
+// It fails at "the architect of … was published [child-status …]": the test expects the
+// architect above the child to be told once that the child started its planning phase.
+// Since dispatch://INFRA-3570, admission marks a first-phase child in_progress and leaves it in
+// the admitted phase; nothing moves it to planning. Do not make this test pass by seeding plan rows
+// that move the child to planning: it would then test the old admission path, not a child that the
+// task workflow runs. dispatch://INFRA-10356 holds the open product question; INFRA-9179 the rig.
 func TestAChildsStartTellsTheArchitectAboveItOnce(t *testing.T) {
 	t.Parallel()
 	const parent = "LEGION-5"
@@ -347,7 +991,8 @@ func TestAChildsStartTellsTheArchitectAboveItOnce(t *testing.T) {
 			}
 
 			rig.personMoves("release", dispatch.Issue{Key: doorChild, Status: "todo", Title: doorChild, Parent: new(parent), Rank: "V",
-				ResolvedRepo: "acme/widgets", LastSeq: 2}, dispatch.Actor{Kind: "session", ID: "ses-parent-architect"})
+				ResolvedRepo: "acme/widgets", LastSeq: 2, HandedOver: true, Labels: []string{dispatch.LegionLabel}},
+				dispatch.Actor{Kind: "session", ID: "ses-parent-architect"})
 			rig.drain()
 			if _, err := rig.pool.Exec(rig.ctx, `update outbox set next_at = now() where kind = 'notice' and issue in ($1, $2)`, doorChild, parent); err != nil {
 				t.Fatalf("bring the notices of %s and %s due: %v", doorChild, parent, err)
@@ -379,7 +1024,8 @@ func TestAChildsStartTellsTheArchitectAboveItOnce(t *testing.T) {
 }
 
 func childAt(status string, seq int64) dispatch.Issue {
-	return dispatch.Issue{Key: doorChild, Status: status, Title: doorChild, Parent: new(doorRoot), Rank: "V", ResolvedRepo: "acme/widgets", LastSeq: seq}
+	return dispatch.Issue{Key: doorChild, Status: status, Title: doorChild, Parent: new(doorRoot), Rank: "V", ResolvedRepo: "acme/widgets", LastSeq: seq,
+		HandedOver: true, Labels: []string{dispatch.LegionLabel}}
 }
 
 func doorSessionFile(session string) string { return fmt.Sprintf("/sessions/%s.jsonl", session) }
