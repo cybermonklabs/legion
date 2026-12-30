@@ -790,7 +790,7 @@ func TestAPublishersCopyForASessionLeavesRoomForLaterHeaders(t *testing.T) {
 	batch := func(item contracts.Envelope, _ string) error {
 		small := sizeEnvelope(owner, "p")
 		small.EventID, small.DedupeKey = item.Topic, item.Topic
-		outcome := <-window().(BatchSender).PublishBatchAsync(testnats.Context(t), []contracts.Envelope{item, small}).Outcome
+		outcome := <-window().PublishBatchAsync(testnats.Context(t), []contracts.Envelope{item, small}).Outcome
 		var stopped *BatchStopError
 		if errors.As(outcome.Err, &stopped) && outcome.Sent == 0 {
 			return stopped.Cause

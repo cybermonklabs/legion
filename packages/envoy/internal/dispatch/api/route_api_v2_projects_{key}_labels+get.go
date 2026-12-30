@@ -6,33 +6,34 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
 type projectLabelsAnswer struct {
 	Labels []string `json:"labels" required:"true" nullable:"false"`
 }
 
-var _ = declareRow(func(s *server) routeRow {
-	return routeRow{
-		Method: http.MethodGet, Pattern: "/projects/{key}/labels", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
-		Sight: sightPath,
-		Read:  readNoHistory,
+var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
+	return core.RouteRow{
+		Method: http.MethodGet, Pattern: "/projects/{key}/labels", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
+		Sight: core.SightPathForAPI,
+		Read:  core.ReadNoHistory,
 		Description: "List the distinct label names used by open or closed issues in one project, in first occurrence " +
 			"order of that project's issue list. Return no issue rows. 404 PROJECT_NOT_FOUND for a project that does not exist.",
-		Handler:  s.listProjectLabels,
-		Resource: "labels", Kind: kindReport,
-		Shape:    routeShape{Status: http.StatusOK, Response: projectLabelsAnswer{}},
-		Refusals: []apicode.Refusal{undeclaredKeyRefusal, projectMissingRefusal},
+		Handler:  (&server{Server: s}).listProjectLabels,
+		Resource: "labels", Kind: core.KindReportForAPI,
+		Shape:    core.RouteShape{Status: http.StatusOK, Response: projectLabelsAnswer{}},
+		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal, core.ProjectMissingRefusal},
 	}
 })
 
 func (s *server) listProjectLabels(w http.ResponseWriter, r *http.Request) {
 	key := r.PathValue("key")
-	if _, err := s.loadProject(r.Context(), s.deps.Store.Pool, key); err != nil {
-		s.writeHandlerError(w, r, err)
+	if _, err := s.LoadProject(r.Context(), s.Deps.Store.Pool, key); err != nil {
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	rows, err := s.deps.Store.Pool.Query(r.Context(), `
+	rows, err := s.Deps.Store.Pool.Query(r.Context(), `
 		select i.label
 		from (
 			select distinct on (item.label collate "C")
@@ -40,17 +41,17 @@ func (s *server) listProjectLabels(w http.ResponseWriter, r *http.Request) {
 			from issues i
 			cross join lateral unnest(i.labels) with ordinality as item(label, position)
 			where i.project_key = $1
-			order by item.label collate "C", `+issueListOrder+`, item.position
+			order by item.label collate "C", `+core.IssueListOrder+`, item.position
 		) i
-		order by `+issueListOrder+`, i.position`, key)
+		order by `+core.IssueListOrder+`, i.position`, key)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	labels, err := pgx.CollectRows(rows, pgx.RowTo[string])
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	WriteJSON(w, http.StatusOK, projectLabelsAnswer{Labels: labels})
+	core.WriteJSON(w, http.StatusOK, projectLabelsAnswer{Labels: labels})
 }
