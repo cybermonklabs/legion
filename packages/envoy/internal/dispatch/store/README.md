@@ -16,8 +16,9 @@ Data work that could outlast it runs outside a migration, in committed batches t
 
 ## Migration guardrails
 
-A migration that has run on a deployed database is not changed; a later migration corrects it.
-Before that, or where it fails on a deployed database, an edit with its `replaces` line is allowed, and its author says what a database keeps that ran the first text.
+A migration that has run in production is not changed; a later migration corrects it.
+Where it has run on other deployed databases alone, an edit that keeps its first identity in a `replaces` line can be reviewed if a later migration restores each of them and a test reaches the same end from every history.
+Before it has run on any, or where it fails on a deployed database, an edit with its `replaces` line is allowed, and its author says what a database keeps that ran the first text.
 The author writes it in the header of the edited file, and the reviewer asks for a later migration that clears it where it matters.
 An edit that repairs a failed concurrent index build keeps the line `-- pgmigrate:non-transactional`, the index's name and its table; otherwise the failed build's invalid index stays.
 A run that was killed can leave a finished index that no version records, and an edit does not replace it: the author looks at the table's indexes first, and where it stands, a later migration corrects it.
