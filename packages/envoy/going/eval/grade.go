@@ -861,7 +861,7 @@ func (r *documentReading) blockSpans(block StoredBlock) ([]textSpan, error) {
 }
 
 func blockPlaces(text string, schemaVersion int) ([]pmdoc.BlockOffset, error) {
-	if err := pmdoc.AdmitDeclared(schemaVersion); err != nil {
+	if err := pmdoc.AdmitDeclared(schemaVersion, text); err != nil {
 		return nil, fmt.Errorf("eval: read the blocks of the document's newest version: %w", err)
 	}
 	tree, err := pmdoc.Parse(text)

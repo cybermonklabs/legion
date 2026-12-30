@@ -1062,6 +1062,66 @@ test("a retried upload whose file is not kept moves its key and is kept nowhere"
   });
 });
 
+test("a row says whether the tab stores it, which is whether a reload brings it back", async () => {
+  await onFakeClock(async () => {
+    const tab = keptTab();
+    const files = heldFiles();
+    const before = new Writes(signedIn(), tab.page(), files);
+    const send = spyOn(api, "send").mockImplementation(
+      () => Promise.withResolvers<never>().promise
+    );
+    const setItem = tab.storage.setItem;
+    tab.storage.setItem = (name, value) => {
+      if (value.includes("Too large to store")) throw new Error("QuotaExceededError");
+      setItem(name, value);
+    };
+    const out = (label: string, stored?: false) =>
+      void before
+        .run({
+          detail: null,
+          kind: plainWrite,
+          label,
+          presentation: "indicator",
+          request: { ...patch },
+          stored,
+        })
+        .catch(() => {});
+    const stored = () =>
+      before
+        .rows()
+        .filter((write) => write.stored)
+        .map((write) => write.label);
+    try {
+      out("Stored");
+      out("Never stored", false);
+      out("Too large to store");
+      for (const name of ["stored.md", "refused.md"]) {
+        const file = new File(["body"], name);
+        void uploadWrite(before, file, () => Promise.reject(verdict)).catch(() => {});
+      }
+      await settle();
+      expect(before.rows()).toHaveLength(5);
+      expect(stored()).toEqual(["Stored"]);
+
+      const [first = "", second = ""] = files.pending();
+      await files.release(first);
+      await files.release(second, false);
+      await settle();
+      expect(before.rows()).toHaveLength(5);
+      expect(stored()).toEqual(["Stored", "Upload of stored.md"]);
+
+      const after = new Writes(signedIn(), tab.page(), files);
+      after.resume("alice");
+      await settle();
+      expect(after.rows().map((write) => write.label)).toEqual(stored());
+      expect(after.rows().map((write) => write.stored)).toEqual([true, true]);
+    } finally {
+      send.mockRestore();
+      tab.close();
+    }
+  });
+});
+
 test("a write of another login is dropped, kept or in flight", async () => {
   await onFakeClock(async () => {
     const tab = keptTab();
