@@ -1,9 +1,8 @@
 import { afterEach, expect, jest, test } from "bun:test";
-import { newDpopKey } from "@legion/cipher-client/dpop";
-import type { BrokerToken } from "@legion/cipher-client/token-client";
-import { decodeSignInAuthority } from "@legion/contracts/envoy-native";
 import { turn } from "@legion/test-fixtures/fake-clock";
 import { ProtocolHandler } from "@nats-io/nats-core/internal";
+import { rightsTo } from "../../test/native/hub-bench";
+import { pathToken } from "../../test/native/path-token";
 import { endsBeforeConnect, fakeConnection, VIOLATION } from "../__tests__/nats-keeper-stand-ins";
 import {
   type BrokerNatsCredential,
@@ -18,7 +17,6 @@ import {
   type TransportFactoryInput,
 } from "./transport-path";
 
-const key = await newDpopKey();
 const capabilities: NativePathCapabilities = {
   host: "claude",
   durableRecords: true,
@@ -28,47 +26,14 @@ const capabilities: NativePathCapabilities = {
   listenerSocket: false,
   codexTakeBackApproved: false,
 };
-const authority: BrokerToken["authority"] =
-  decodeSignInAuthority(
-    JSON.stringify({
-      authority: {
-        scope: "named",
-        read_only: false,
-        approve_only: false,
-        projects: [],
-        binding_generation: 0,
-        on_behalf_of: "service:example",
-      },
-    })
-  ) ?? null;
+
 function snapshot(number: number, path: string, renewsAt = Date.now() + 3_600_000): NatsToken {
-  return {
-    key,
-    session: "ses_current",
-    renewsAt,
-    token: {
-      accessToken: `token-${number}`,
-      tokenType: "DPoP",
-      expiresAt: new Date(Date.now() + 7_200_000),
-      credentialId: "credential",
-      credentialExpiresAt: null,
-      scope: "",
-      approveRequest: null,
-      path,
-      pathPlace: null,
-      pathProblem: "",
-      listDiffers: "",
-      authority,
-    },
-  };
+  return { ...pathToken(`token-${number}`, path), session: "ses_current", renewsAt };
 }
 
-function ofAnotherList(number: number): NatsToken {
+function ofAnotherList(number: number, listDiffers = "projects"): NatsToken {
   const given = snapshot(number, "native");
-  return {
-    ...given,
-    token: { ...given.token, pathProblem: "another_list", listDiffers: "projects" },
-  };
+  return { ...given, token: { ...given.token, pathProblem: "another_list", listDiffers } };
 }
 
 afterEach(() => jest.useRealTimers());
@@ -305,6 +270,7 @@ async function nativeHost(...answers: readonly NatsToken[]) {
   const shown: string[] = [];
   let held: NatsToken | undefined;
   let isRenewalDue = false;
+  let session = "ses_current";
   let input: TransportFactoryInput<object> | undefined;
   let first: BrokerNatsCredential | undefined;
   const show = (credential: BrokerNatsCredential | undefined): boolean => {
@@ -314,7 +280,7 @@ async function nativeHost(...answers: readonly NatsToken[]) {
     return true;
   };
   const dial = async (): Promise<BrokerNatsCredential> => {
-    const credential = brokerNatsCredential({}, "ses_current", undefined, undefined, input?.tokens);
+    const credential = brokerNatsCredential({}, () => session, undefined, undefined, input?.tokens);
     await credential.ready();
     show(credential);
     return credential;
@@ -346,6 +312,7 @@ async function nativeHost(...answers: readonly NatsToken[]) {
     },
     startRelay: async (given) => {
       paths.push("relay");
+      input = given;
       given.connection(true);
       return connection;
     },
@@ -373,7 +340,11 @@ async function nativeHost(...answers: readonly NatsToken[]) {
     dial,
     signIn,
     first,
+    movesTo: (next: string) => {
+      session = next;
+    },
     drops: () => input?.connection(false),
+    stands: () => input?.connection(true),
     makesRenewalDue: () => {
       isRenewalDue = true;
     },
@@ -455,5 +426,103 @@ test("a first sign-in refused for another list of projects asks for one more tok
   await turn();
   expect(host.shown).toEqual(["token-1", "token-1", "token-2"]);
   expect(host.paths).toEqual(["native", "relay"]);
+  await host.controller.close();
+});
+
+test.each([
+  ["projects", "token-1"],
+  ["access", "token-1"],
+  ["projects access", "token-1"],
+  ["identity", "token-2"],
+  ["projects identity", "token-2"],
+  ["projects access identity", "token-2"],
+  ["", "token-2"],
+])("after a drop, an answer whose list differs in '%s' shows %s", async (listDiffers, token) => {
+  const host = await nativeHost(snapshot(1, "native"), ofAnotherList(2, listDiffers));
+  host.drops();
+  expect(endsBeforeConnect(() => host.show(host.first))).toBe(true);
+  await turn();
+  expect(host.show(host.first)).toBe(true);
+  expect(host.shown).toEqual(["token-1", token]);
+  await host.controller.close();
+});
+
+test("an admitted token is shown again after a dial that got no answer, and not after a refusal", async () => {
+  const host = await nativeHost(snapshot(1, "native"), ofAnotherList(2));
+  host.drops();
+  expect(endsBeforeConnect(() => host.show(host.first))).toBe(true);
+  await turn();
+  expect(host.show(host.first)).toBe(true);
+  expect(host.show(host.first)).toBe(true);
+  host.first?.refused(ProtocolHandler.toError(VIOLATION));
+  expect(host.show(host.first)).toBe(true);
+  expect(host.show(host.first)).toBe(true);
+  expect(host.shown).toEqual(["token-1", "token-1", "token-1", "token-2", "token-2"]);
+  await host.controller.close();
+});
+
+test("once the admitted token stands again, the next renewal brings the answer with the other list", async () => {
+  const host = await nativeHost(snapshot(1, "native"), ofAnotherList(2));
+  host.renewsForAnotherCaller();
+  host.drops();
+  expect(host.show(host.first)).toBe(true);
+  expect(host.shown).toEqual(["token-1", "token-1"]);
+  expect(host.first?.needsReconnect()).toBe(false);
+  host.first?.admitted();
+  host.stands();
+  await host.first?.renew();
+  expect(host.first?.needsReconnect()).toBe(true);
+  expect(host.first?.listDiffers()).toBe("projects");
+  await host.controller.close();
+});
+
+test("an admitted token is shown again by the next native connection, after an answer with no path closed the one it stood on", async () => {
+  jest.useFakeTimers();
+  const unread = snapshot(2, "");
+  const host = await nativeHost(
+    snapshot(1, "native"),
+    { ...unread, token: { ...unread.token, pathProblem: "try_again" } },
+    ofAnotherList(3)
+  );
+  host.drops();
+  expect(endsBeforeConnect(() => host.show(host.first))).toBe(true);
+  await turn();
+  expect(host.controller.status().kind).toBe("unknown");
+  jest.advanceTimersByTime(30_000);
+  await turn();
+  expect(host.paths).toEqual(["native", "native"]);
+  expect(host.shown).toEqual(["token-1", "token-1"]);
+  expect(host.controller.status()).toEqual({ kind: "connected", path: "native" });
+  await host.controller.close();
+});
+
+test("a token that stood on the relay is not shown on native, where the answer has another list", async () => {
+  const host = await nativeHost(snapshot(1, "legacy"), ofAnotherList(2));
+  await host.signIn();
+  host.drops();
+  await expect(host.signIn()).rejects.toThrow();
+  await turn();
+  expect(host.paths).toEqual(["relay", "native"]);
+  expect(host.shown).toEqual(["token-1", "token-2"]);
+  await host.controller.close();
+});
+
+test.each([
+  ["another session", "ses_next", "person:someone"],
+  ["another person", "ses_current", "person:another"],
+])("after a drop, an answer for %s shows its own token", async (_whose, session, person) => {
+  const given = ofAnotherList(2);
+  const authority = { ...rightsTo("ACME"), on_behalf_of: person };
+  const host = await nativeHost(snapshot(1, "native"), {
+    ...given,
+    session,
+    token: { ...given.token, authority },
+  });
+  host.movesTo(session);
+  host.drops();
+  expect(endsBeforeConnect(() => host.show(host.first))).toBe(true);
+  await turn();
+  expect(host.show(host.first)).toBe(true);
+  expect(host.shown).toEqual(["token-1", "token-2"]);
   await host.controller.close();
 });

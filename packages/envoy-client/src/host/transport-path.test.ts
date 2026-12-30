@@ -1,8 +1,8 @@
 import { afterEach, expect, jest, test } from "bun:test";
-import { newDpopKey } from "@legion/cipher-client/dpop";
 import type { BrokerToken } from "@legion/cipher-client/token-client";
 import { decodeSignInAuthority } from "@legion/contracts/envoy-native";
 import { turn } from "@legion/test-fixtures/fake-clock";
+import { pathToken } from "../../test/native/path-token";
 import type { NatsToken, NatsTokenFunctions } from "../nats-credential";
 import {
   createTransportPath,
@@ -13,7 +13,6 @@ import {
   tokenPathRequest,
 } from "./transport-path";
 
-const key = await newDpopKey();
 const capabilities: NativePathCapabilities = {
   host: "claude",
   durableRecords: true,
@@ -42,25 +41,8 @@ function token(
   pathProblem = "",
   rights: BrokerToken["authority"] = authority
 ): NatsToken {
-  return {
-    session: "ses_current",
-    key,
-    renewsAt: Date.now() + 3_600_000,
-    token: {
-      accessToken: `token-${++number}`,
-      tokenType: "DPoP",
-      expiresAt: new Date(Date.now() + 7_200_000),
-      credentialId: "credential",
-      credentialExpiresAt: null,
-      scope: "",
-      approveRequest: null,
-      path,
-      pathPlace: null,
-      pathProblem,
-      listDiffers: "",
-      authority: rights,
-    },
-  };
+  const given = pathToken(`token-${++number}`, path, pathProblem);
+  return { ...given, session: "ses_current", token: { ...given.token, authority: rights } };
 }
 
 afterEach(() => jest.useRealTimers());

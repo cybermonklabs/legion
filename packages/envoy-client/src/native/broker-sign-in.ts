@@ -143,6 +143,7 @@ function tokensOfOneRights(
     tokens: {
       tradeBeforeRedial: shared.tradeBeforeRedial,
       stood: (token) => shared.stood?.(token),
+      refused: (token) => shared.refused?.(token),
       trade: async (signal, waitForReady) => {
         const token = await shared.trade(signal, waitForReady);
         if (!areStill(token)) {
