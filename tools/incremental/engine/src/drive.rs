@@ -151,19 +151,20 @@ pub enum Now {
 /// outputs are put back is decided by what the run puts there, which the store has. Nor is a unit known whose record rests
 /// on the load of the project, as no load starts.
 pub fn status(engine: &mut Engine, wanted: &[String]) -> Result<BTreeMap<String, Now>> {
-    status_from(engine, wanted, Vec::new())
+    status_from(engine, wanted, Vec::new(), Vec::new())
 }
 
-/// [`status`], after what the start of the run writes before any unit (`start`, [`Engine::foresee_start`]): each unit is
-/// decided from what lies there then.
+/// [`status`], after what the start of the run writes before any unit (`start`) and the directories whose owner write bit it
+/// sets (`writable`, [`Engine::foresee_start`]): each unit is decided from what lies there then.
 pub fn status_from(
     engine: &mut Engine,
     wanted: &[String],
     start: Vec<(PathBuf, StartPut)>,
+    writable: Vec<PathBuf>,
 ) -> Result<BTreeMap<String, Now>> {
     // Nothing runs here, so a look serves each decision until it returns.
     engine.with_shared_looks(|engine| {
-        let now = engine.foresee_start(start).and_then(|()| statuses(engine, wanted));
+        let now = engine.foresee_start(start, writable).and_then(|()| statuses(engine, wanted));
         engine.forget_foreseen();
         now
     })

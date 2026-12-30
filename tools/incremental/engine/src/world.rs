@@ -1408,9 +1408,15 @@ impl World {
     /// directories on the way to what it puts. The content of each file comes from the file that it is a copy of, as the
     /// run finds it, which is there now; nothing that the host says of a content is taken.
     ///
+    /// The run can also put things in each directory of `writable`, whose owner write bit the start sets: what is in it
+    /// stays as the start leaves it ([`World::foresee_writable`]).
+    ///
     /// Fails where such a file can't be read, and where a place is in, or goes through, a place that is foreseen already:
     /// nobody could say what lies there then.
-    pub fn foresee_start(&self, puts: Vec<(PathBuf, StartPut)>) -> Result<()> {
+    pub fn foresee_start(&self, puts: Vec<(PathBuf, StartPut)>, writable: Vec<PathBuf>) -> Result<()> {
+        for dir in writable {
+            self.foresee_writable(dir);
+        }
         let given: BTreeMap<PathBuf, StartPut> = puts.into_iter().collect();
         // In the order of their parts, each path below a path comes right after it.
         let mut roots: Vec<&Path> = Vec::new();

@@ -2418,10 +2418,11 @@ impl<'a> Engine<'a> {
         self.world.forget_foreseen();
     }
 
-    /// What the start of the run writes before any unit, as a status foresees it ([`World::foresee_start`]). Nothing is
-    /// written, and nothing of it gets into a record: only a status that runs nothing foresees it.
-    pub fn foresee_start(&self, puts: Vec<(PathBuf, foreseen::StartPut)>) -> Result<()> {
-        self.world.foresee_start(puts)
+    /// What the start of the run writes before any unit, and the directories whose owner write bit it sets, as a status
+    /// foresees them ([`World::foresee_start`]). Nothing is written, and nothing of it gets into a record: only a status that
+    /// runs nothing foresees it.
+    pub fn foresee_start(&self, puts: Vec<(PathBuf, foreseen::StartPut)>, writable: Vec<PathBuf>) -> Result<()> {
+        self.world.foresee_start(puts, writable)
     }
 
     /// The unit that puts back an output that an answer rests on that a record of this unit has, where the world can not
