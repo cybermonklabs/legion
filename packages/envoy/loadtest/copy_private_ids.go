@@ -564,7 +564,14 @@ func scrubPrivateIDs(ctx context.Context, database *store.Store, privateProjects
 			return nil, fmt.Errorf("drop the meaning vectors partition of %s, whose rows its new key holds: %w", r.old, err)
 		}
 	}
+	restorePins, err := x.pauseReviewPins(ctx, tx)
+	if err != nil {
+		return nil, err
+	}
 	if err := x.rewriteRows(ctx, tx, tables, x.renamedKeys(privateProjects), private); err != nil {
+		return nil, err
+	}
+	if err := restorePins(); err != nil {
 		return nil, err
 	}
 	if err := x.rewriteEventReferences(ctx, tx, x.renamedKeys(privateProjects)); err != nil {
@@ -1268,6 +1275,10 @@ func (x *copyPrivateIDs) issueKey(key string) string {
 		return key
 	}
 	return x.key(project) + "-" + number
+}
+
+func (x *copyPrivateIDs) pauseReviewPins(ctx context.Context, tx pgx.Tx) (func() error, error) {
+	return pauseTriggers(ctx, tx, []string{"artifact_reviews_content_sha256_update"}, nil)
 }
 
 func pauseKeptByTriggers(ctx context.Context, tx pgx.Tx, pause bool) (func() error, error) {
