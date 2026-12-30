@@ -47,6 +47,7 @@ const (
 	AgentQuestionNotice       NoticeKind = "agent-question"
 	ProviderErrorsNotice      NoticeKind = "provider-errors"
 	ArchitectStalledNotice    NoticeKind = "architect-stalled"
+	TreeStalledNotice         NoticeKind = "tree-stalled"
 	PodWaitHeldNotice         NoticeKind = "pod-wait-held"
 	MemoryGuardKillNotice     NoticeKind = "memory-guard-kill"
 	ProjectPausedNotice       NoticeKind = "project-paused"
