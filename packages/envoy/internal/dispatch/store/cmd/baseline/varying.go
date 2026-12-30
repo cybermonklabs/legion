@@ -251,6 +251,14 @@ type guard struct {
 	role       string
 }
 
+// guards declares the statements that a cut repeats in its baseline (guardStatements). pg_dump
+// writes each GRANT and REVOKE that a clean server shows, and the baseline repeats from the files
+// what no dump holds: the statements of 20261224052013_dispatch_reader_columns that make the role
+// dispatch_reader where the server has none and that revoke rights from it, the one of
+// 20261224031500_role_statement_timeout that gives the server's role its statement_timeout in the
+// database, the one of 20261230125920_one_process_maintenance that gives the database its
+// max_parallel_maintenance_workers (from the first cut that covers that file), and those of
+// 20261130131125_pull_request_texts that refuse a database of another encoding or collation.
 var guards = []guard{
 	{
 		file: "20261130131125_pull_request_texts.up.sql",
