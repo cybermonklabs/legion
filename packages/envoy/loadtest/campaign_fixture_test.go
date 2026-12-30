@@ -138,7 +138,7 @@ func (tc *testCampaign) prepareRecall(_ context.Context, server string, v *campa
 		if err != nil {
 			return "", "", err
 		}
-		writeRecallRetention(tc.t, filepath.Join(stage, "packages/envoy/internal/dispatch/api", name), data, 0o600)
+		writeRecallRetention(tc.t, filepath.Join(stage, "packages/envoy/internal/dispatch/api/core", name), data, 0o600)
 	}
 	return stage, identity.BinarySHA256, nil
 }
@@ -1322,7 +1322,7 @@ func (f *fakeCampaignTools) ImageDigest(_ context.Context, image, tag string) (s
 	return image + "-" + tag + testDigest, nil
 }
 
-func (f *fakeCampaignTools) UnruledTables(context.Context, string) ([]string, error) {
+func (f *fakeCampaignTools) UnruledTables(context.Context, string, string, string) ([]string, error) {
 	return f.unruled, nil
 }
 

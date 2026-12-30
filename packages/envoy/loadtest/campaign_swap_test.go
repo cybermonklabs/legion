@@ -348,8 +348,8 @@ func TestCampaignDryRunEndsWithNoSwapWhereItsTableHoldsNoShapeToHostIt(t *testin
 	tc.start[slices.Index(tc.start, "-table")+1] = writeShapeTable(t, t.TempDir(), table)
 	err := tc.run(append(dropFlags(testDryRunStart(tc.start), "-aprime-sql"), "-one-recall-check", "-no-controls")...)
 	st := tc.stateNow()
-	if err != nil || st.Outcome == nil || st.Outcome.Named == "" {
-		t.Fatalf("the dry run with no %s ended with %v and %+v, want a named shape; it printed:\n%s", campaignSwapShape, err, st.Outcome, &tc.out)
+	if err != nil || st.Outcome == nil || st.Outcome.Ended == "" {
+		t.Fatalf("the dry run with no %s ended with %v and %+v, want its runs ended; it printed:\n%s", campaignSwapShape, err, st.Outcome, &tc.out)
 	}
 	if b, err := os.ReadFile(filepath.Join(tc.state, campaignResultFile)); err != nil || strings.Contains(string(b), campaignSwapShape) {
 		t.Errorf("%s names a shape its table does not hold (%v):\n%s", campaignResultFile, err, b)
