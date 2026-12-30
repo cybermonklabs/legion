@@ -192,6 +192,10 @@ func TestReadyzNamesAnIncompletePassOrAbsentAssets(t *testing.T) {
 			requireStartingRoutes(t, p)
 			releaseResult(t, env, 0, "", "migrate")
 			waitReadyz(t, p)
+			const notFound = "{\"code\":\"STATIC_NOT_FOUND\",\"error\":\"not found\"}\n"
+			if body := p.call(t, http.MethodGet, "/assets/unpublished.js", "", http.StatusNotFound); string(body) != notFound {
+				t.Errorf("an asset no build published answers %q, want %q", body, notFound)
+			}
 		})
 	}
 }
