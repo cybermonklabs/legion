@@ -2319,7 +2319,7 @@ name answers held at introspection, which the NATS auth service and the Envoy li
 they refuse the person's own tokens; and the enrollment's own session routes refuse the held
 person.
 Dispatch reads no hold on any broker token yet, so a token minted before the hold can still read
-Dispatch as the session until it expires, `BROKER_ACCESS_TOKEN_SECONDS` (900 s by default), as a
+Dispatch as the session until it expires, `BROKER_ACCESS_TOKEN_SECONDS` (540 s by default), as a
 person's own token minted before a hold can; it writes nothing there.
 The holder's enrollment renews as every session's does, through a hold and an outage of Dispatch
 alike, so a hold that ends finds the box still enrolled; what the key admits is held at each use
@@ -2330,7 +2330,7 @@ A name whose holder's hold has run out while that holder's enrollment of it is s
 renewed for the holder by such a trade, not taken by the trader, until the sweep deletes the
 lapsed row (`oauthstore/store.go`); after that the name is unheld, and its next claim takes it.
 Ending the enrollment refuses the next such trade; a token already minted lives out its own
-lifetime, `BROKER_ACCESS_TOKEN_SECONDS` (900 s by default).
+lifetime, `BROKER_ACCESS_TOKEN_SECONDS` (540 s by default).
 Nothing ties such a token to a sign-in either: a revoke of the person's sign-in, which ends
 everything that sign-in gave, ends none of these tokens, since the sign-in gave none of them.
 The broker logs each such trade at INFO once it has committed:
@@ -2630,7 +2630,7 @@ with what narrows it and how its credential goes in:
 | `elevenlabs` | an API key | swaps it in | `api.elevenlabs.io` | `xi-api-key` | 12 hours |
 | `anthropic` | an Anthropic organization's token by workload identity federation (`anthropic-federation`) | mints the token at Anthropic's token exchange and swaps it in; the kind's `allow` is `GET`, `POST` and `DELETE` under `/v1/organizations/` | `api.anthropic.com` | `Authorization` | 1 hour |
 | `evals` | a ClickHouse login's password | swaps it in, at a private destination | `transcript-store.<tailnet>.ts.net` | `X-ClickHouse-Key` | 12 hours |
-| `dispatch` | a CI run's results token, or a person's approve token, which the broker mints and holds | swaps it in with a DPoP proof, at a private destination | `dispatch.<tailnet>.ts.net` | `Authorization` | 15 minutes |
+| `dispatch` | a CI run's results token, or a person's approve token, which the broker mints and holds | swaps it in with a DPoP proof, at a private destination | `dispatch.<tailnet>.ts.net` | `Authorization` | the lesser of `BROKER_ACCESS_TOKEN_SECONDS` and 15 minutes |
 
 An `anthropic-federation` secret is minted as its type says ([Requests and grants](#requests-and-grants)):
 the broker reads the Google identity token of the account `BROKER_SERVICE_ACCOUNT_SECRETS` binds to
@@ -2775,7 +2775,8 @@ at start (`broker: the approve capability`, with the host and the grant digest, 
 A session on such a box trades the person's sign-in, asking for
 `requested_token_type=urn:envoy:params:oauth:token-type:proxy-placeholder`, and is answered a
 placeholder (`agent-secrets-placeholder-approve-…`) of a grant of that person and session that
-lasts 15 minutes, with the proxy's URL, its authority and the one host under `proxy`. Nobody
+lasts the lesser of `BROKER_ACCESS_TOKEN_SECONDS` and 15 minutes, with the proxy's URL, its
+authority and the one host under `proxy`. Nobody
 approves the grant: the sign-in is its authority, and revoking the sign-in ends it. Only a person's
 sign-in is granted the placeholder. The proxy mints a token for the grant on each broker pod, of
 the scope `approve` and the project scope person and bound to that pod's key, at the grant's first
