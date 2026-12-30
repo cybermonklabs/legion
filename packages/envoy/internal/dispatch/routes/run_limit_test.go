@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
@@ -156,7 +157,7 @@ func TestAHeldRootHandlerEndsAtTheRunLimitAndALiveSocketGoesOn(t *testing.T) {
 	if started := readFrame(t, conn, "the event feed's events_start"); started.Type != "events_start" {
 		t.Fatalf("the socket's first frame = %s, want events_start", started.Data)
 	}
-	var frame api.LiveEventFrame
+	var frame core.LiveEventFrame
 	delivered := readFrame(t, conn, "an event committed after the run limit")
 	if err := json.Unmarshal(delivered.Data, &frame); err != nil || delivered.Type != "event" || !strings.Contains(string(frame.Event), `"AFTER"`) {
 		t.Errorf("the socket's frame after the run limit = %s (%v), want AFTER's event", delivered.Data, err)
