@@ -1377,7 +1377,12 @@ for (const outcome of ["holds the ask", "fails"] as const) {
       const head = within(await waitFor(() => threadCardHead(ask.id)));
       await head.findByRole("button", { name: /^More for CORE-1/u });
       expect(getMyInbox).toHaveBeenCalledTimes(1);
-      expect(head.queryAllByRole("button", { name: /Snooze/u })).toEqual([]);
+      expect(
+        head
+          .queryAllByRole("button", { name: /Snooze/u })
+          .map((button) => button.getAttribute("aria-label") ?? button.textContent),
+        "the Snooze controls the head draws"
+      ).toEqual([]);
       await act(async () => {
         if (outcome === "fails") {
           list.reject(new ApiError(503, { code: "OVERLOADED", error: "unavailable" }));
@@ -1399,7 +1404,12 @@ for (const outcome of ["holds the ask", "fails"] as const) {
         )
       );
       if (outcome === "fails") {
-        expect(head.queryAllByRole("button", { name: /Snooze/u })).toEqual([]);
+        expect(
+          head
+            .queryAllByRole("button", { name: /Snooze/u })
+            .map((button) => button.getAttribute("aria-label") ?? button.textContent),
+          "the Snooze controls the head draws"
+        ).toEqual([]);
       } else {
         expect(await head.findAllByLabelText(/^Snooze CORE-1: /u)).toHaveLength(1);
       }
