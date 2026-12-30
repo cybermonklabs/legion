@@ -841,7 +841,8 @@ func TestABareRunIDLeadsWithAnUploadedFileThatHoldsIt(t *testing.T) {
 	}
 	delete(query, "kind")
 	answer := w.search(t, query)
-	if got, want := w.named(answer), []string{"holds-it.log", "meaning alone", "links-to-it.log"}; !slices.Equal(got, want) {
+	want := append([]string{"holds-it.log"}, slices.DeleteFunc(slices.Clone(control), func(name string) bool { return name == "holds-it.log" })...)
+	if got := w.named(answer); !slices.Equal(got, want) {
 		t.Errorf("results = %q, want %q", got, want)
 	}
 	requireCounts(t, answer, 3)
