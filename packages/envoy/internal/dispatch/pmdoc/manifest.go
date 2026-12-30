@@ -139,6 +139,10 @@ func (m *compiledManifest) install() {
 	active.Store(m)
 }
 
+func (m *compiledManifest) writesDefault(block string, attr BlockAttribute) bool {
+	return attr.Default != nil && !attr.Server && !m.uncreatable[Element{Kind: AttributeElement, Block: block, Name: attr.Name}]
+}
+
 // Install makes value, read from the node store, the installed manifest. The store holds the
 // typed blocks alone: the nodes and marks of the Proof schema are this build's own, the ones its
 // parser and renderer know, so value is installed with the embedded manifest's. A value whose
