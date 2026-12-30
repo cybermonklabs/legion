@@ -351,7 +351,11 @@ _CI_REQUIRED_PARTS = [
             "pyyaml",
         ],
     )
-    for group in ["pins", "calls", "modules"]
+    for group in [
+        "pins",
+        "calls",
+        "modules",
+    ]
 ]
 
 # keep
