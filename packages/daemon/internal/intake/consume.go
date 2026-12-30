@@ -795,9 +795,6 @@ func readOneByOne(ctx context.Context, consumer jetstream.Consumer, names consum
 			case <-ctx.Done():
 				return nil
 			case <-changed:
-				if conn.IsClosed() {
-					return stopped
-				}
 			}
 		}
 	}
