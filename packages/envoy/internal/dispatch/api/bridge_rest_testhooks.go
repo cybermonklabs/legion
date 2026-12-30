@@ -253,6 +253,8 @@ var ServerGateCredentialCreationStatesForTest = (*server).gateCredentialCreation
 
 var ServerGateDelegatedWriteForTest = (*server).gateDelegatedWrite
 
+var ServerGateDeliveryAnswerForTest = (*server).gateDeliveryAnswer
+
 var ServerGoingGrantOfForTest = (*server).GoingGrantOf
 
 var ServerHoldToSightClassForTest = (*server).holdToSightClass
@@ -260,6 +262,8 @@ var ServerHoldToSightClassForTest = (*server).holdToSightClass
 var ServerHoldToSightForTest = (*server).holdToSight
 
 var ServerIssueEventBasisForTest = (*server).issueEventBasis
+
+var ServerJudgeDeliveryAnswerForTest = (*server).judgeDeliveryAnswer
 
 var ServerJudgeSightForTest = (*server).judgeSight
 

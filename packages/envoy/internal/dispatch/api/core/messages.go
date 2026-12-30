@@ -37,7 +37,7 @@ func MessageReplyInputRefusal(inReplyTo, block, quote *string, occurrence *int) 
 	return ReplyQuoteRefusal(apicode.InvalidMessage, "in_reply_to_block", block, quote, occurrence)
 }
 
-func MessageReplyParentRefusal(ctx context.Context, q Queryer, inReplyTo *string, key, session string) error {
+func (s *Server) MessageReplyParentRefusal(ctx context.Context, q Queryer, inReplyTo *string, key, session string) error {
 	if inReplyTo == nil {
 		return nil
 	}
@@ -53,6 +53,9 @@ func MessageReplyParentRefusal(ctx context.Context, q Queryer, inReplyTo *string
 	if key == "" {
 		err = q.QueryRow(ctx, `select exists (select 1 from comments where id = $1 and direct_session_id = $2)`,
 			*inReplyTo, session).Scan(&found)
+		if err == nil && found {
+			found, err = s.seesNamedDirectPost(ctx, q, *inReplyTo)
+		}
 	} else {
 		err = q.QueryRow(ctx, `select exists (select 1 from comments where id = $1 and issue_key = $2)`,
 			*inReplyTo, key).Scan(&found)
@@ -97,7 +100,7 @@ func ThreadDelivery(ctx context.Context, q Queryer, key, id string, recipientSQL
 
 // IssueMessageComment is the comment that a message of the issue is stored as. byPerson says whether a
 // person writes it, asked only of a reply that names no target: that one goes to its thread's recipient.
-func IssueMessageComment(ctx context.Context, q Queryer, key string, input CreateMessageInput, byPerson func() bool) (CommentInput, error) {
+func (s *Server) IssueMessageComment(ctx context.Context, q Queryer, key string, input CreateMessageInput, byPerson func() bool) (CommentInput, error) {
 	target, delivery, err := ValidateMessageDelivery(input.Target, input.Delivery)
 	if err != nil {
 		return CommentInput{}, err
@@ -108,7 +111,7 @@ func IssueMessageComment(ctx context.Context, q Queryer, key string, input Creat
 	if err := MessageReplyInputRefusal(input.InReplyTo, input.InReplyToBlock, input.Quote, input.Occurrence); err != nil {
 		return CommentInput{}, err
 	}
-	if err := MessageReplyParentRefusal(ctx, q, input.InReplyTo, key, ""); err != nil {
+	if err := s.MessageReplyParentRefusal(ctx, q, input.InReplyTo, key, ""); err != nil {
 		return CommentInput{}, err
 	}
 	if target == nil && input.InReplyTo != nil && byPerson() {

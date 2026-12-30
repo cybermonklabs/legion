@@ -3,6 +3,8 @@
 package rest_test
 
 import (
+	"bytes"
+	"encoding/json"
 	"io"
 	"maps"
 	"net/http"
@@ -15,10 +17,12 @@ import (
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 func requireGatePassed(t *testing.T, what string, response *httptest.ResponseRecorder) {
@@ -540,6 +544,60 @@ func TestAnAnswerToADirectPostThatNamesMentionsStoresNothing(t *testing.T) {
 				}
 				if named != 0 {
 					t.Errorf("S's answer %s mentions %d parties, want none", reply, named)
+				}
+			})
+		}
+	}
+}
+
+func TestTheGateOfADirectPostsAnswerIsJudgedAtItsLayer(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewDirectPostRig(t)
+	post := rig.Post(t, "v1", apitest.DirectSession, "A direct post to S")
+	rig.WrittenIn(t, post)
+	issue := apitest.CreateInteractionIssue(t, rig.Handler, "REL", "An issue beside the conversation", "before").Key
+	comment := testserver.PostID(t, rig.AnsweredComment(t, "/api/v1/issues/"+issue+"/comments", map[string]any{"body": "A comment on the issue"}))
+	actor := model.Actor{Kind: "session"}
+	caller := *core.NewRuleCallerForTest(core.RuleCallerFieldsForTest{Actor: actor, Viewer: *model.ServerViewer})
+	mentions := []map[string]any{{"target": "session:" + apitest.StrangerSession}}
+
+	for _, route := range rig.GatedRoutes(t) {
+		body := route.BodyMethod("body", "The answer", 1)
+		for _, row := range []struct {
+			name, post, session, refused string
+			body                         map[string]any
+		}{
+			{name: "the session of the conversation", post: post, session: apitest.DirectSession, body: body},
+			{name: "a session that wrote in it", post: post, session: apitest.ConversationWriter, body: body},
+			{name: "a session outside it", post: post, session: apitest.StrangerSession, body: body, refused: route.Forbidden},
+			{name: "a session outside it on a post of an issue", post: comment, session: apitest.StrangerSession, body: body},
+			{name: "the session of the conversation with mentions", post: post, session: apitest.DirectSession, body: withMember(body, "mentions", mentions),
+				refused: map[bool]string{true: "MENTION_INPUT"}[route.Answers]},
+		} {
+			t.Run(route.Name()+"/"+row.name, func(t *testing.T) {
+				sent, err := json.Marshal(withMember(row.body, "actor", apitest.SessionActorOf(row.session)))
+				if err != nil {
+					t.Fatal(err)
+				}
+				request := httptest.NewRequest(route.Method, route.Path(row.post, 1), bytes.NewReader(sent))
+				request.SetPathValue("id", row.post)
+				request = core.AdmitCallerForTest(request, *core.NewResolvedCallerForTest(core.ResolvedCallerFieldsForTest{Actor: actor}))
+				request = testserver.VersionedRequest(route.ApiRouteForTest, request.WithContext(core.WithHeldViewerForTest(request.Context(), core.RuleCallerViewerForTest(&caller))))
+				gate := testserver.GateVerdict(t, func(next http.HandlerFunc) http.HandlerFunc {
+					return api.ServerGateDeliveryAnswerForTest(rig.Served, route.ApiRouteForTest, next)
+				}, request)
+				if code := api.HandlerRefusalCodeForTest(&gate.Refusal); gate.Passed != (row.refused == "") || code != row.refused {
+					t.Errorf("the gate passes %t and refuses with %q, want the refusal %q", gate.Passed, code, row.refused)
+				}
+				judged, err := api.ServerJudgeDeliveryAnswerForTest(rig.Served, request.Context(), rig.Database.Pool, caller,
+					core.NewRuleStepForTest(core.RuleStepFieldsForTest{Route: &route.ApiRouteForTest, Path: core.StepPathForTest{"id": row.post}}), sent)
+				judge := testserver.JudgeVerdict(t, rig.Served, request, judged, err)
+				if atCall := api.LayerJudgementAtCallForTest(&judged); atCall != nil {
+					if gate.Passed || atCall.Code.Name() != api.HandlerRefusalCodeForTest(&gate.Refusal) {
+						t.Errorf("the judge leaves %s to the call, and the gate answers %+v", atCall.Code.Name(), gate)
+					}
+				} else if judge != gate {
+					t.Errorf("the gate answers %+v and its judge %+v, want one answer", gate, judge)
 				}
 			})
 		}

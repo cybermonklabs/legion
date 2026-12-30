@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -26,6 +27,51 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
+
+// TestAReplyNamesOnlyADirectPostItsWriterReads: once a conversation is private, a person outside it
+// who names its post in a reply is answered as for an id that no post holds, also on the repeat of
+// the request's key, and stores nothing. The person who began it still replies there.
+func TestAReplyNamesOnlyADirectPostItsWriterReads(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewDirectPostRig(t)
+	rig.PrivateConversations(t)
+	post := rig.Post(t, "v1", apitest.DirectSession, apitest.DirectText("A post of alice's private conversation"))
+	for _, route := range []struct{ version, collection, field, refusal string }{
+		{"v1", "messages", "in_reply_to", "MESSAGE_INPUT"},
+		{"v2", "messages", "in_reply_to", "MESSAGE_INPUT"},
+		{"v1", "comments", "reply_to", "INVALID_COMMENT"},
+		{"v2", "comments", "reply_to", "INVALID_COMMENT"},
+	} {
+		t.Run(route.version+" "+route.collection, func(t *testing.T) {
+			reply := func(login, named, key string) *httptest.ResponseRecorder {
+				request := apitest.UnreadableStateAtABrowser(login)(t, http.MethodPost, "/api/"+route.version+"/agents/"+apitest.DirectSession+"/"+route.collection,
+					map[string]any{"body": apitest.DirectText("A reply"), "delivery": "btw", route.field: named})
+				request.Header.Set(contracts.IdempotencyKeyHeader, key)
+				response := httptest.NewRecorder()
+				rig.Handler.ServeHTTP(response, request)
+				return response
+			}
+			before, missing := directPostCount(t, rig), uuid.NewString()
+			hiddenKey, unknownKey := uuid.NewString(), uuid.NewString()
+			for _, turn := range []string{"first", "repeated"} {
+				hidden, unknown := reply("mallory", post, hiddenKey), reply("mallory", missing, unknownKey)
+				if code, _ := apitest.UnreadableRowRefusal(hidden); hidden.Code != http.StatusBadRequest || code != route.refusal {
+					t.Errorf("the %s reply to a post its writer does not read: status=%d body=%s, want 400 %s", turn, hidden.Code, hidden.Body.String(), route.refusal)
+				}
+				if hidden.Code != unknown.Code || hidden.Body.String() != unknown.Body.String() || apitest.Replayed(hidden) != apitest.Replayed(unknown) {
+					t.Errorf("the %s reply to a post its writer does not read answers %d %s (replayed %t), and one to an unknown id %d %s (replayed %t), want one answer", turn,
+						hidden.Code, hidden.Body.String(), apitest.Replayed(hidden), unknown.Code, unknown.Body.String(), apitest.Replayed(unknown))
+				}
+			}
+			if after := directPostCount(t, rig); after != before {
+				t.Errorf("the refused replies stored rows: %s, then %s", before, after)
+			}
+			if taken := reply("alice", post, uuid.NewString()); taken.Code != http.StatusCreated {
+				t.Errorf("the reply of the person who began the conversation: status=%d body=%s, want 201", taken.Code, taken.Body.String())
+			}
+		})
+	}
+}
 
 // TestADirectPostNamesNoOwnedItem: a direct post names no item an issue or a document owns. At
 // POST /agents/{session_id}/comments, at each version, a reply_to naming an issue's comment, a

@@ -431,6 +431,7 @@ func judgedRouteTargetDrives(targets hiddenTargetFixtures) map[string]judgedRout
 	commentPair := targets.byPath[core.ProjectPathCommentForTest]
 	askPair := targets.byPath[core.ProjectPathAskForTest]
 	messagePair := targets.byPath[core.ProjectPathMessageForTest]
+	directPair := hiddenTargetPair{of: core.ProjectPathMessageForTest, hidden: matrixMessageID(matrixDirectMessage), missing: capabilityMissingID}
 
 	return map[string]judgedRouteTargetDrive{
 		"POST /api/v2/issues/{key}/asks": {
@@ -650,6 +651,14 @@ func judgedRouteTargetDrives(targets hiddenTargetFixtures) map[string]judgedRout
 					name:     "in_reply_to",
 					argument: "in_reply_to",
 					pair:     messagePair,
+					valueOf:  asString,
+					base:     map[string]any{"session": apitest.UnreadableRowRecipient, "delivery": "btw", "body": "A reply."},
+					refused:  map[string]any{"body": "   "},
+				},
+				{
+					name:     "in_reply_to-of-anothers-conversation",
+					argument: "in_reply_to",
+					pair:     directPair,
 					valueOf:  asString,
 					base:     map[string]any{"session": apitest.UnreadableRowRecipient, "delivery": "btw", "body": "A reply."},
 					refused:  map[string]any{"body": "   "},

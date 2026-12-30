@@ -51,7 +51,7 @@ func (s *server) postIssueMessage(w http.ResponseWriter, r *http.Request, input 
 		return
 	}
 	key := r.PathValue("key")
-	comment, err := core.IssueMessageComment(r.Context(), s.Deps.Store.Pool, key, input, func() bool {
+	comment, err := s.IssueMessageComment(r.Context(), s.Deps.Store.Pool, key, input, func() bool {
 		actor, err := s.RecordedActor(r, caller, human, input.Actor)
 		return err == nil && actor.Kind == "user"
 	})
@@ -86,14 +86,14 @@ func (s *server) createAgentMessage(w http.ResponseWriter, r *http.Request) {
 }
 
 // agentMessageRefusal is what refuses a message to session before the comment it is stored as is read.
-func agentMessageRefusal(ctx context.Context, q core.Queryer, session string, input createAgentMessageInput) error {
+func (s *server) agentMessageRefusal(ctx context.Context, q core.Queryer, session string, input createAgentMessageInput) error {
 	if !core.ValidDelivery(input.Delivery) {
 		return core.InputErrorf("delivery", apicode.MessageInput, "delivery must be one of btw, aside, steer")
 	}
 	if err := core.MessageReplyInputRefusal(input.InReplyTo, input.InReplyToBlock, input.Quote, input.Occurrence); err != nil {
 		return err
 	}
-	return core.MessageReplyParentRefusal(ctx, q, input.InReplyTo, "", session)
+	return s.MessageReplyParentRefusal(ctx, q, input.InReplyTo, "", session)
 }
 
 func (input createAgentMessageInput) directPost() directPostInput {
@@ -105,7 +105,7 @@ func (input createAgentMessageInput) directPost() directPostInput {
 
 func (s *server) sendAgentMessage(w http.ResponseWriter, r *http.Request, actor model.Actor, input createAgentMessageInput) {
 	r = core.AsMessageRoute(r, true)
-	if err := agentMessageRefusal(r.Context(), s.Deps.Store.Pool, r.PathValue("session_id"), input); err != nil {
+	if err := s.agentMessageRefusal(r.Context(), s.Deps.Store.Pool, r.PathValue("session_id"), input); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}

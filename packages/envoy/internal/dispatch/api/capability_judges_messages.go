@@ -1,7 +1,6 @@
 package api
 
 import (
-	"cmp"
 	"context"
 	apiMoveContext "context"
 
@@ -33,13 +32,8 @@ func (s *server) judgeAgentMessage(ctx context.Context, q core.Queryer, caller c
 	}
 	input := step.Decoded.Body.(createAgentMessageInput)
 	return core.JudgeOnMessageRoute(ctx, func(ctx context.Context) (*core.RuleAtCall, error) {
-		if err := agentMessageRefusal(ctx, q, step.Path.PathValue("session_id"), input); err != nil {
+		if err := s.agentMessageRefusal(ctx, q, step.Path.PathValue("session_id"), input); err != nil {
 			return nil, err
-		}
-		if parent := input.InReplyTo; parent != nil {
-			if _, sees, err := core.ReadCallerRow(ctx, q, core.ProjectPathMessageForAPI, core.StepPath{"id": *parent}, caller.Viewer); err != nil || !sees {
-				return nil, cmp.Or(err, core.ErrStepTargetUnreadable)
-			}
 		}
 		session, err := core.RequestSessionID(step.Path)
 		if err != nil {

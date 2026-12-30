@@ -16,7 +16,7 @@ func (s *Server) judgeIssueMessage(ctx context.Context, q Queryer, caller RuleCa
 	input := step.Decoded.Body.(CreateMessageInput)
 	key := step.Path.PathValue("key")
 	return JudgeOnMessageRoute(ctx, func(ctx context.Context) (*RuleAtCall, error) {
-		comment, err := IssueMessageComment(ctx, q, key, input, func() bool {
+		comment, err := s.IssueMessageComment(ctx, q, key, input, func() bool {
 			writer, err := IssueWriterOf(ctx, q, caller, input.Actor)
 			return err == nil && writer.Actor.Kind == "user"
 		})

@@ -1,6 +1,7 @@
 package core
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -325,6 +326,11 @@ func (s *Server) normalizeCommentThreadTarget(
 		parent, err := s.loadOwnedComment(ctx, q, owner, *input.ReplyTo)
 		if err != nil {
 			return CommentThreadTarget{}, refs.ItemRepair{}, err
+		}
+		if owner.SessionID != nil {
+			if sees, err := s.seesNamedDirectPost(ctx, q, parent.ID); err != nil || !sees {
+				return CommentThreadTarget{}, refs.ItemRepair{}, cmp.Or(err, error(errReplyOutsideOwner))
+			}
 		}
 		if parent.DeletedAt != nil {
 			return CommentThreadTarget{}, refs.ItemRepair{}, DeletedPostError(refs.ItemComment)

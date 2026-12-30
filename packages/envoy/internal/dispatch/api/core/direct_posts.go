@@ -229,6 +229,16 @@ func (s *Server) sessionReadsDirectPost(r *http.Request, id, session string) (bo
 	return SeesDirectPost(r.Context(), s.Deps.Store.Pool, id, viewer)
 }
 
+// seesNamedDirectPost says whether the request's caller reads the direct post that a reply names. One
+// that the caller does not read answers as an id that no post holds.
+func (s *Server) seesNamedDirectPost(ctx context.Context, q Queryer, id string) (bool, error) {
+	viewer, err := s.RequestViewer(ctx)
+	if err != nil {
+		return false, ViewerReadRefusal(err)
+	}
+	return SeesDirectPost(ctx, q, id, viewer)
+}
+
 func SeesDirectPost(ctx context.Context, q Queryer, id string, viewer model.Viewer) (bool, error) {
 	if access.SeesEveryRow(viewer) {
 		return true, nil
