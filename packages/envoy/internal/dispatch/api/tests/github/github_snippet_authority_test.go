@@ -456,7 +456,9 @@ func TestPublicSnippetUsesTheSameColdInstallationReadsDuringRevocationCutoffOuta
 	restore, acknowledged, _ := deliverSnippetRevocationDuringCutoffOutage(t, rig, snippetRevocationEnvelope(t))
 	lookups, mints := rig.github.installationLookups.Load(), rig.github.installationMints.Load()
 	total, user := rig.github.Count(), snippetUserGraphQL(rig, "alice")
+	allBefore := rig.github.totalRequests.Load()
 	answer, _ = snippetAnswer(t, rig.response(t, 1, "alice", snippetCommit, "cold.go"))
+	t.Logf("measure: %s made %d GitHub requests in total", t.Name(), rig.github.totalRequests.Load()-allBefore)
 	requireLines(t, answer, snippetCommit, 10, 12)
 	lookupCount, mintCount := rig.github.installationLookups.Load()-lookups, rig.github.installationMints.Load()-mints
 	graphQLCount, userCount := rig.github.Count()-total, snippetUserGraphQL(rig, "alice")-user

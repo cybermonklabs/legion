@@ -665,3 +665,69 @@ func TestPublicSnippetDefersColdAppReadForAParkedRevocation(t *testing.T) {
 		t.Errorf("the normal cold App fetch after settlement made %d GitHub HTTP requests, %d with Alice's token, want three App requests", sent, withUser)
 	}
 }
+
+// TestMeasurePrivateSnippetDuringLiveRevocationCutoffOutage measures, for the replay floor's
+// per-path table, the GitHub requests of a cached private snippet whose proof expired while a
+// revocation of its user cannot read its cutoff (red-team finding 4).
+func TestMeasurePrivateSnippetDuringLiveRevocationCutoffOutage(t *testing.T) {
+	t.Parallel()
+	rig := newSnippetAuthorityRig(t, "PRIVATE")
+	rig.Connect(t, "alice", 10)
+	answer, _ := snippetAnswer(t, rig.response(t, 1, "alice", snippetCommit, "main.go"))
+	requireLines(t, answer, snippetCommit, 10, 12)
+	staleSnippetProof(t, rig, "alice")
+	restore, acknowledged, _ := deliverSnippetRevocationDuringCutoffOutage(t, rig, snippetRevocationEnvelope(t))
+	total, graphQL, user := rig.github.totalRequests.Load(), rig.github.Count(), snippetUserGraphQL(rig, "alice")
+	answer, _ = snippetAnswer(t, rig.response(t, 1, "alice", snippetCommit, "main.go"))
+	t.Logf("measure: private snippet with an expired proof during a revocation cutoff outage made %d GitHub requests in total, %d GraphQL (%d with Alice's token); snippet served %t",
+		rig.github.totalRequests.Load()-total, rig.github.Count()-graphQL, snippetUserGraphQL(rig, "alice")-user, answer.Snippet != nil)
+	restore()
+	acknowledged()
+}
+
+// TestColdPublicSnippetAddsNoReadsDuringAnOrdinaryRevocationWriteFailure measures, for the replay
+// floor's per-path table, a cold public snippet after a revocation whose ordinary write failed and
+// parked (main measures the same snippet while its revocation retries).
+func TestColdPublicSnippetAddsNoReadsDuringAnOrdinaryRevocationWriteFailure(t *testing.T) {
+	t.Parallel()
+	rig := newSnippetAuthorityRig(t, "PUBLIC")
+	rig.Connect(t, "alice", 10)
+	answer, _ := snippetAnswer(t, rig.response(t, 0, "alice", snippetCommit, "main.go"))
+	requireLines(t, answer, snippetCommit, 10, 12)
+	apitest.SeedExec(t, rig.database, "refuse and count application of the revocation", `
+		create sequence ordinary_revocation_attempts;
+		create function refuse_public_snippet_revocation() returns trigger language plpgsql as $$
+		begin
+			perform nextval('ordinary_revocation_attempts');
+			raise exception 'the fixture refuses the connection update';
+		end $$;
+		create trigger refuse_public_snippet_revocation before update on github_connections
+			for each statement execute function refuse_public_snippet_revocation()`)
+
+	envelope := snippetRevocationEnvelope(t)
+	publisher, stop := startSnippetRevocationIntake(t, rig, delivery.WithTestAuthorityParkAge(time.Nanosecond))
+	item, err := publisher.PublishAckWithin(testwait.Context(t), envelope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	testwait.Eventually(t, "the failed revocation to park and be acknowledged", func() bool {
+		info, err := publisher.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)
+		return err == nil && info.AckFloor.Stream >= item.Sequence
+	})
+	stop()
+	if err := publisher.JS().DeleteMsg(bus.Stream, item.Sequence); err != nil {
+		t.Fatalf("remove the revocation from the stream: %v", err)
+	}
+	apitest.SeedExec(t, rig.database, "make the owed table unreadable",
+		`alter table delivery_owed_envelopes rename to delivery_owed_envelopes_unavailable`)
+
+	lookups, mints := rig.github.installationLookups.Load(), rig.github.installationMints.Load()
+	total, user := rig.github.Count(), snippetUserGraphQL(rig, "alice")
+	allBefore := rig.github.totalRequests.Load()
+	answer, body := snippetAnswer(t, rig.response(t, 1, "alice", snippetCommit, "cold.go"))
+	t.Logf("measure: %s made %d GitHub requests in total; snippet served %t (%s)", t.Name(), rig.github.totalRequests.Load()-allBefore, answer.Snippet != nil, body)
+	lookupCount, mintCount := rig.github.installationLookups.Load()-lookups, rig.github.installationMints.Load()-mints
+	graphQLCount, userCount := rig.github.Count()-total, snippetUserGraphQL(rig, "alice")-user
+	t.Logf("cold public snippet made %d lookups, %d mints and %d GraphQL requests (%d with Alice's token)",
+		lookupCount, mintCount, graphQLCount, userCount)
+}
