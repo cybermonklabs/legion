@@ -170,7 +170,7 @@ func TestADescribedGroupIsPlannedBesideTheIssuesTheRequestNames(t *testing.T) {
 		},
 		"only the named issue": {
 			words:   "close DEMO-12",
-			yes:     map[string]bool{"op:status": true, "described": true, "DEMO-32": true},
+			yes:     map[string]bool{"op:status": true, "described": true, "DEMO-12": true, "DEMO-32": true},
 			choices: map[string]string{"status:DEMO-12": "done"},
 			want:    []string{`{"issue":"DEMO-12","status":"done"}`},
 		},

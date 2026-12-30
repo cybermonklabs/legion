@@ -85,7 +85,7 @@ func TestItsSubIssuesAreThePagesAlsoWhenAPlaceIsNamed(t *testing.T) {
 	source := scripted{issues: board(demo("DEMO-1", nil), demo("DEMO-2", nil)),
 		under:   map[string][]Issue{"DEMO-1": {demo("DEMO-3", nil)}},
 		yes:     map[string]bool{"op:parent": true, "this": true, "children": true, "moves": true, "DEMO-3": true},
-		choices: map[string]string{"parent:DEMO-3": "DEMO-2"},
+		choices: map[string]string{"parent:DEMO-3": "DEMO-2", "parent:" + group: "DEMO-2"},
 	}
 	got := planned(t, source, Request{Words: "move its sub-issues under DEMO-2", Issue: "DEMO-1", Project: "DEMO"})
 	if want := []string{`{"issue":"DEMO-3","parent":"DEMO-2"}`}; !slices.Equal(got, want) {
@@ -203,7 +203,7 @@ func TestReleasingAnIssueNeitherClosesNorUnassignsIt(t *testing.T) {
 func TestOnlyTheParentMovesWhenOnlyItIsAskedFor(t *testing.T) {
 	t.Parallel()
 	source := scripted{issues: board(demo("DEMO-1", nil), demo("DEMO-2", nil)), under: map[string][]Issue{"DEMO-1": {demo("DEMO-3", nil)}},
-		yes:     map[string]bool{"op:parent": true, "op:status": true, "this": true, "children": true, "DEMO-3": true},
+		yes:     map[string]bool{"op:parent": true, "op:status": true, "this": true, "children": true, "DEMO-1": true, "DEMO-3": true},
 		scores:  map[string]float64{"moves": 0},
 		choices: map[string]string{"parent:DEMO-1": "DEMO-2", "parent:DEMO-3": "DEMO-2", "status:DEMO-3": "done"},
 	}

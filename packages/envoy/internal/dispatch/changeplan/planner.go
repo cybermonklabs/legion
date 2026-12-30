@@ -161,28 +161,30 @@ func Plan(ctx context.Context, source Source, request Request) (Outcome, error) 
 }
 
 type planner struct {
-	ctx      context.Context
-	source   Source
-	request  Request
-	typed    string
-	said     string
-	planned  map[string]bool
-	waits    map[string][]string
-	freed    map[string][]string
-	latest   []string
-	unknown  []string
-	done     []string
-	issues   map[string]*Issue
-	named    []string
-	projects []string
-	people   []Person
-	labels   []string
-	targets  []string
-	children map[string]bool
-	grouped  bool
-	created  []draftIssue
-	texts    map[string]string
-	changes  []agentwire.PlanChange
+	ctx       context.Context
+	source    Source
+	request   Request
+	typed     string
+	said      string
+	planned   map[string]bool
+	waits     map[string][]string
+	freed     map[string][]string
+	latest    []string
+	unknown   []string
+	done      []string
+	issues    map[string]*Issue
+	named     []string
+	projects  []string
+	people    []Person
+	labels    []string
+	targets   []string
+	children  map[string]bool
+	grouped   bool
+	empty     []string
+	notParent map[string]bool
+	created   []draftIssue
+	texts     map[string]string
+	changes   []agentwire.PlanChange
 }
 
 func (p *planner) plan() (*agentwire.PlanProposal, error) {
@@ -221,12 +223,19 @@ func (p *planner) plan() (*agentwire.PlanProposal, error) {
 		return nil, err
 	}
 	switch count := len(p.changes); {
+	case count == 0 && len(p.empty) != 0:
+		return nil, ask("%s", strings.Join(p.empty, " "))
 	case count == 0 && len(p.targets) == 0:
 		return nil, ask("Which issue do you mean?")
 	case count == 0:
 		return nil, ask("I found nothing to change on %s. What should be different?", joined(p.targets))
 	case count > goingplan.MaxRows:
 		return nil, ask("That is %d changes, and one plan holds %d. Which issues come first?", count, goingplan.MaxRows)
+	}
+	for _, empty := range p.empty {
+		if err := p.source.Note(p.ctx, "Left out: "+strings.TrimSuffix(empty, ".")); err != nil {
+			return nil, err
+		}
 	}
 	if err := p.noteUnplanned(asked); err != nil {
 		return nil, err

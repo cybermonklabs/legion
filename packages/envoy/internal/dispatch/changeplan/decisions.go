@@ -152,22 +152,24 @@ func (p *planner) target(asked intent) error {
 	if len(asked.fields) == 0 {
 		return nil
 	}
-	if asked.perhapsDescribed && len(p.targets) != 0 {
-		var err error
-		if asked.described, err = p.settleTargets(); err != nil {
+	settled := (asked.perhapsDescribed || asked.children) && len(p.targets) != 0
+	if settled {
+		others, parent, err := p.settleTargets()
+		if err != nil {
 			return err
 		}
+		asked.described, asked.children = others, asked.children || parent
 	}
 	pointed := len(p.targets) != 0
 	if len(p.named) == 0 && p.request.Issue == "" {
 		asked.children = false
 	}
 	if !pointed && !asked.children && !asked.described {
-		if p.request.Issue != "" {
+		if p.request.Issue != "" && !settled {
 			add(p.request.Issue)
 			return nil
 		}
-		if asked.this && p.request.Project != "" {
+		if asked.this && p.request.Project != "" && !settled {
 			return ask("Which issue do you mean? Give its key, or ask from its page.")
 		}
 		asked.described = !asked.create
@@ -182,14 +184,23 @@ func (p *planner) target(asked intent) error {
 			if err != nil {
 				return err
 			}
+			kept := 0
 			if err := p.keepMatching(children, func(key string) {
 				p.children[key] = !slices.Contains(p.targets, key)
 				add(key)
+				kept++
 			}); err != nil {
 				return err
 			}
 			if err := p.source.Note(p.ctx, "Read the sub-issues of "+parent); err != nil {
 				return err
+			}
+			switch {
+			case kept != 0 || p.notParent[parent]:
+			case len(children) == 0:
+				p.empty = append(p.empty, parent+" has no sub-issues.")
+			default:
+				p.empty = append(p.empty, parent+" has no sub-issue that fits.")
 			}
 		}
 		p.grouped = !pointed && !asked.mixed
@@ -208,35 +219,46 @@ func (p *planner) target(asked intent) error {
 	if err != nil {
 		return err
 	}
-	if err := p.keepMatching(candidates, add); err != nil {
+	kept := 0
+	if err := p.keepMatching(candidates, func(key string) {
+		add(key)
+		kept++
+	}); err != nil {
 		return err
 	}
+	empty := strings.Join(append(slices.Clone(p.empty), ""), " ")
 	if len(p.targets) == 0 && !asked.create && all > len(candidates) {
-		return ask("I looked at the %d issues closest to your words, out of %d in %s, and none fits. Which issue do you mean? A label, a status or a person narrows it.", len(candidates), all, filter.Project)
+		return ask("%sI looked at the %d issues closest to your words, out of %d in %s, and none fits. Which issue do you mean? A label, a status or a person narrows it.", empty, len(candidates), all, filter.Project)
 	}
 	if len(p.targets) == 0 && !asked.create {
-		return ask("I found no issue in %s that fits. Which issues do you mean?", filter.Project)
+		return ask("%sI found no issue in %s that fits. Which issues do you mean?", empty, filter.Project)
+	}
+	if kept == 0 {
+		p.empty = append(p.empty, "I found no issue in "+filter.Project+" that fits the issues you describe.")
 	}
 	p.grouped = !pointed && !asked.mixed
 	return nil
 }
 
-func (p *planner) settleTargets() (others bool, err error) {
+func (p *planner) settleTargets() (others, parent bool, err error) {
 	questions := map[string]agentloop.Question{
 		"others": noul("Does `request` ask to change further existing issues, beside those in `issues` and their sub-issues, which it describes in words and not by key, such as every open bug, the triage issues or the login bugs? Words such as this, it or here mean the open page's issue."),
 	}
 	for _, key := range p.targets {
 		questions[key] = noul("Does `request` ask to change issue `issues.%s` itself? Answer no when it only names it as the parent, the place or the blocker of the issues it asks to change.", key)
+		questions["children:"+key] = noul("Does `request` ask to change the sub-issues or children that issue `issues.%s` has now, as a group or by a description such as the open ones under it? Answer no when it only asks to put issues under it.", key)
 	}
 	found, err := p.decide(map[string]any{"issues": p.shown(p.targets)}, questions)
 	if err != nil {
-		return false, err
+		return false, false, err
 	}
-	others = found.yes("others")
-	if others {
-		p.targets = slices.DeleteFunc(p.targets, func(key string) bool { return !found.yes(key) })
+	p.notParent = map[string]bool{}
+	for _, key := range p.targets {
+		p.notParent[key] = !found.yes("children:" + key)
+		parent = parent || found.yes("children:"+key)
 	}
-	return others, nil
+	p.targets = slices.DeleteFunc(p.targets, func(key string) bool { return !found.yes(key) })
+	return found.yes("others"), parent, nil
 }
 
 func (p *planner) candidates(filter Filter, assignee string) (kept []Issue, all int, err error) {
@@ -332,7 +354,7 @@ func (p *planner) filter() (Filter, string, error) {
 }
 
 func (p *planner) keepMatching(candidates []Issue, add func(string)) error {
-	return p.match(candidates, "", "Is issue `issues.%s` one of the issues that `request` describes and asks to change? Compare its labels, title, status, priority and assignee as they are now with the description. Every status but done is open. A label can name the kind or the subject.", add)
+	return p.match(candidates, "", "Is issue `issues.%s` one of the issues that `request` describes and asks to change? Compare its labels, title, status, priority, assignee and parent as they are now with the description. A parent that `request` asks it to get is part of the change, not of the description. Every status but done is open. A label can name the kind or the subject.", add)
 }
 
 func (p *planner) mention(asked intent) error {
@@ -661,6 +683,16 @@ func (p *planner) blocks(asked intent) error {
 		}
 	}
 	if len(questions) == 0 {
+		named := p.targets
+		if len(named) == 0 {
+			named = about
+		}
+		switch {
+		case len(named) == 1:
+			p.empty = append(p.empty, named[0]+" has no blockers.")
+		case len(named) > 1:
+			p.empty = append(p.empty, listed(named)+" have no blockers.")
+		}
 		return nil
 	}
 	found, err := p.decide(map[string]any{"issues": p.shown(about)}, questions)
