@@ -292,19 +292,10 @@ function createLink(): SessionLink {
   let connecting: Promise<boolean> | undefined
 
   const sleep = async (ms: number): Promise<boolean> => {
-    let left = ms
-    let at = Date.now()
-    while (host !== undefined) {
-      try {
-        await host.sleep(left)
-      } catch {}
-      const now = Date.now()
-      left -= Math.max(0, now - at)
-      at = now
-      if (left <= 0) return true
-      if (!(await probe())) return false
-    }
-    return false
+    try {
+      await host?.sleep(ms)
+    } catch {}
+    return true
   }
 
   const fetch = async (route: string, body: string | undefined): Promise<string | undefined> => {
