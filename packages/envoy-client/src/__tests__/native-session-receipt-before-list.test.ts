@@ -55,6 +55,7 @@ for (const [name, signsIn] of SIGN_INS) {
     rig.word("m1", "handled");
     expect(rig.calls("receipt")).toHaveLength(receipts + 1);
     expect(currentReceipt(rig).places.get(session)?.seq).toBe(1n);
+    expect(currentReceipt(rig).log_id).toBe("l1");
     expect(rig.calls("list")).toHaveLength(lists);
   });
 
