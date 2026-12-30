@@ -539,9 +539,9 @@ var (
 		KeyCapturedAt: "eebcf0e7",
 		Statements:    []Statement{{Tried, Session, deferredIndexSQL}}, unlockSQL: deferredIndexUnlock,
 	}
-	// The change log's SQL functions take DeliveryChangeLog's key (SQLFunctions), and so does Go,
-	// ahead of a session-group write (delivery's queueLockChanges): it is a row with a take, and
-	// the registry times that take alone, not the functions'.
+	// The change log's SQL functions take DeliveryChangeLog's key (SQLFunctions), and so does Go in a
+	// test process, ahead of a session-group write (delivery's queueLockChanges, tagged testhooks):
+	// it is a row with a take, and the registry times that take alone, not the functions'.
 	DeliveryChangeLog = Row{
 		Name: "delivery-change-log", Key: pair(literal(6900), literal(0)), Modes: Exclusive, Scopes: Transaction, Extent: Deployment,
 		Guards:     "The order of delivery change sequence numbers as seen by a reader's watermark.",
