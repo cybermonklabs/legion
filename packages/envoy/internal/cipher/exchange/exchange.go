@@ -204,7 +204,7 @@ func NewSet(listings []Listing) (*Set, error) {
 		}
 		for _, session := range listing.Session.Names() {
 			if other, fixed := fixedBy[session]; fixed {
-				return nil, fmt.Errorf("exchange: %s: %s fixes the same session name, and one name belongs to one identity", listing.Where, other)
+				return nil, fmt.Errorf("exchange: %s: %s fixes the session %q too, and one name belongs to one identity", listing.Where, other, session)
 			}
 			fixedBy[session] = listing.Where
 			set.reservations = append(set.reservations, Reservation{Session: session, Principal: listing.Principal})
@@ -301,15 +301,19 @@ func CheckGrant(where, person, project string, job JobProjects, session FixedSes
 			return fmt.Errorf("exchange: %s: the person is required, since a token acts for someone unless its entry names a job list", where)
 		}
 	}
-	names := session.Names()
-	if !account || !job.Listed() {
+	var names []string
+	switch {
+	case session == "":
+	case account && job.Listed():
+		names = session.Names()
+	default:
 		names = []string{string(session)}
 	}
 	for i, name := range names {
 		switch {
 		case PersonPodNamed(name):
 			return fmt.Errorf("exchange: %s names a session %s", where, PersonPodSessionRule)
-		case session != "" && !ValidSession(name):
+		case !ValidSession(name):
 			return fmt.Errorf("exchange: %s: %s", where, SessionRule)
 		case slices.Contains(names[:i], name):
 			return fmt.Errorf("exchange: %s: the entry fixes the session %q twice; list each session once", where, name)
