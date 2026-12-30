@@ -262,7 +262,7 @@ func forgeOnALaneWindow(t *testing.T, adminURL string, proxy *testnats.Proxy, da
 			actor = model.Actor{Kind: "user", ID: "alice"}
 		}
 		written[i] = model.Event{IssueKey: new(issue), Type: "message.created", Actor: actor,
-			Payload: model.Message{ID: fmt.Sprintf("%s-forged-%02d", issue, i+1), IssueKey: new(issue), Body: fmt.Sprintf("%s-forged-%02d-only", issue, i+1)}}
+			Payload: model.MessageEventPayload{Message: model.Message{ID: fmt.Sprintf("%s-forged-%02d", issue, i+1), IssueKey: new(issue), Body: fmt.Sprintf("%s-forged-%02d-only", issue, i+1)}}}
 	}
 	held := proxy.Withhold("", fmt.Sprintf("%s-forged-%02d-only", issue, len(written)))
 	t.Cleanup(held.Drop)
@@ -384,7 +384,7 @@ func TestASessionsForgedCommitAnswerCountsNoOutboxEventPublished(t *testing.T) {
 			awaitReplyPath(t, path, "the outbox's reply path confirmed", confirmedAndOpen)
 			runOutboxOn(t, path, sharedClientAs(t, server.URL(), dispatchSeed), database, broker, 200)
 			earlier := []model.Event{{IssueKey: new("T-2"), Type: "message.created", Actor: model.Actor{Kind: "session", ID: "outbox-writer"},
-				Payload: model.Message{ID: "T-2-earlier", IssueKey: new("T-2"), Body: "sent before the lanes commit"}}}
+				Payload: model.MessageEventPayload{Message: model.Message{ID: "T-2-earlier", IssueKey: new("T-2"), Body: "sent before the lanes commit"}}}}
 			appendEvents(t, database, broker, earlier)
 			testwait.Until(t, "the outbox publishing under its take, so the lanes' events commit after it", func() (int, bool) {
 				published := len(publishedOf(t, database, earlier))
@@ -521,7 +521,7 @@ func TestAGrantWithdrawnMidScanStopsTheScanUntilTheReplyPathConnectsAgain(t *tes
 				actor = model.Actor{Kind: "user", ID: "alice"}
 			}
 			written = append(written, model.Event{IssueKey: new(issue), Type: "message.created", Actor: actor,
-				Payload: model.Message{ID: fmt.Sprintf("%s-withdrawn-%02d", issue, i), IssueKey: new(issue), Body: fmt.Sprintf("%s %02d %s", issue, i, marker)}})
+				Payload: model.MessageEventPayload{Message: model.Message{ID: fmt.Sprintf("%s-withdrawn-%02d", issue, i), IssueKey: new(issue), Body: fmt.Sprintf("%s %02d %s", issue, i, marker)}}})
 		}
 	}
 	appendEvents(t, database, broker, written)

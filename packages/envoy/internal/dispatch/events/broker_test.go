@@ -50,6 +50,15 @@ func TestAnchorRefreshEventsDoNotWakeAgents(t *testing.T) {
 	}
 }
 
+func scannedPayload(t *testing.T, kind, raw string) any {
+	t.Helper()
+	payload, err := model.DecodeEventPayload(kind, []byte(raw))
+	if err != nil {
+		t.Fatalf("decode %s: %v", kind, err)
+	}
+	return payload
+}
+
 func TestQuietSeparatesAnAgentsActivityFromBookkeeping(t *testing.T) {
 	t.Parallel()
 	broker := NewBroker()
@@ -86,18 +95,14 @@ func TestQuietSeparatesAnAgentsActivityFromBookkeeping(t *testing.T) {
 		},
 		{
 			name: "that targeted message as the outbox scanned it",
-			event: model.Event{Type: "message.created", Actor: person, Payload: map[string]any{
-				"id":     "d7657c0d-71b9-43d5-8783-a5d98f7812e0",
-				"target": "5a660655-04ad-4ce0-8a9b-93dd03c412b7",
-			}},
+			event: model.Event{Type: "message.created", Actor: person, Payload: scannedPayload(t, "message.created",
+				`{"id":"d7657c0d-71b9-43d5-8783-a5d98f7812e0","target":"5a660655-04ad-4ce0-8a9b-93dd03c412b7"}`)},
 			quiet: true,
 		},
 		{
 			name: "a message the outbox scanned that names no session",
-			event: model.Event{Type: "message.created", Actor: person, Payload: map[string]any{
-				"id":     "d7657c0d-71b9-43d5-8783-a5d98f7812e0",
-				"target": nil,
-			}},
+			event: model.Event{Type: "message.created", Actor: person, Payload: scannedPayload(t, "message.created",
+				`{"id":"d7657c0d-71b9-43d5-8783-a5d98f7812e0","target":null}`)},
 			quiet: false,
 		},
 		{
@@ -264,13 +269,13 @@ func TestAppendSequencesArtifactOwnedEvents(t *testing.T) {
 		ArtifactID: new(artifactID),
 		Type:       "comment.created",
 		Actor:      model.Actor{Kind: "user", ID: "alice"},
-		Payload:    map[string]any{},
+		Payload:    model.CommentEventPayload{},
 	})
 	second := appendEvent(t, database, broker, model.Event{
 		ArtifactID: new(artifactID),
 		Type:       "comment.resolved",
 		Actor:      model.Actor{Kind: "user", ID: "alice"},
-		Payload:    map[string]any{},
+		Payload:    model.CommentEventPayload{},
 	})
 	issueEvent := appendEvent(t, database, broker, model.Event{
 		IssueKey: new("PP-1"),
@@ -342,7 +347,7 @@ func TestAppendRejectsEventsWithoutAValidOwnerOrAgentTarget(t *testing.T) {
 	}{
 		{
 			name:  "neither owner nor agent target",
-			event: model.Event{Type: "comment.created", Actor: model.Actor{Kind: "user", ID: "alice"}, Payload: map[string]any{}},
+			event: model.Event{Type: "comment.created", Actor: model.Actor{Kind: "user", ID: "alice"}, Payload: model.CommentEventPayload{}},
 			want:  "ownerless event requires session target",
 		},
 		{
@@ -377,7 +382,7 @@ func TestAppendRejectsEventsWithoutAValidOwnerOrAgentTarget(t *testing.T) {
 				ArtifactID: new(unlinkedID),
 				Type:       "comment.created",
 				Actor:      model.Actor{Kind: "user", ID: "alice"},
-				Payload:    map[string]any{},
+				Payload:    model.CommentEventPayload{},
 			},
 			want: "at most one owner",
 		},
@@ -387,7 +392,7 @@ func TestAppendRejectsEventsWithoutAValidOwnerOrAgentTarget(t *testing.T) {
 				ArtifactID: new(linkedID),
 				Type:       "comment.created",
 				Actor:      model.Actor{Kind: "user", ID: "alice"},
-				Payload:    map[string]any{},
+				Payload:    model.CommentEventPayload{},
 			},
 			want: "lock unlinked artifact for event",
 		},
@@ -691,7 +696,7 @@ func TestConcurrentAppendsKeepOwnerSequencesDense(t *testing.T) {
 			name: "project document",
 			event: func() model.Event {
 				return model.Event{ArtifactID: new(artifactID), Type: "comment.created",
-					Actor: model.Actor{Kind: "user", ID: "alice"}, Payload: map[string]any{}}
+					Actor: model.Actor{Kind: "user", ID: "alice"}, Payload: model.CommentEventPayload{}}
 			},
 			match:    `artifact_id = $1::uuid`,
 			lastSeq:  `select last_seq from artifacts where id = $1`,
@@ -701,7 +706,7 @@ func TestConcurrentAppendsKeepOwnerSequencesDense(t *testing.T) {
 			name: "issue",
 			event: func() model.Event {
 				return model.Event{IssueKey: new("DD-1"), Type: "comment.created",
-					Actor: model.Actor{Kind: "user", ID: "alice"}, Payload: map[string]any{}}
+					Actor: model.Actor{Kind: "user", ID: "alice"}, Payload: model.CommentEventPayload{}}
 			},
 			match:    `issue_key = $1`,
 			lastSeq:  `select last_seq from issues where key = $1`,
@@ -851,7 +856,7 @@ func TestAppendsOnOneOwnerCommitInIDOrder(t *testing.T) {
 	}{
 		{name: "issue", event: issueUpdated("PP-1")},
 		{name: "unlinked artifact", event: model.Event{
-			ArtifactID: new(artifactID), Type: "comment.created", Actor: actor, Payload: map[string]any{},
+			ArtifactID: new(artifactID), Type: "comment.created", Actor: actor, Payload: model.CommentEventPayload{},
 		}},
 		{name: "project", event: model.Event{
 			ProjectKey: new("PP"), Type: "project.updated", Actor: actor, Payload: map[string]any{},

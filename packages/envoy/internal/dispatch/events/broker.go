@@ -339,10 +339,6 @@ func recordOwnerKey(eventType, want, issue string) (string, error) {
 func agentEventSessionID(e model.Event) (string, error) {
 	var target string
 	switch payload := e.Payload.(type) {
-	case model.Message:
-		if payload.Target != nil {
-			target = *payload.Target
-		}
 	case model.MessageEventPayload:
 		if payload.Target != nil {
 			target = *payload.Target
@@ -427,7 +423,7 @@ func Quiet(e model.Event) bool {
 		return true
 	}
 	if e.Type == "message.created" || e.Type == "message.answered" {
-		if targetedMessage(e.Payload) {
+		if targetedMessage(model.DecodedEventPayload(e)) {
 			return true
 		}
 	}
@@ -508,9 +504,6 @@ func targetedMessage(payload any) bool {
 	switch message := payload.(type) {
 	case model.MessageEventPayload:
 		return message.Target != nil
-	case map[string]any:
-		_, targeted := message["target"].(string)
-		return targeted
 	case model.UndecodedEventPayload:
 		return model.StoredPayloadString(message, "target") != ""
 	default:

@@ -443,7 +443,7 @@ func TestASinglePublishTimingOutAfterTheStopIsReleasedNotBackedOff(t *testing.T)
 	written := scene.append(t, 2, 0, 0, 0)
 	other := appendEvent(t, scene.database, scene.broker, model.Event{
 		IssueKey: new("T-2"), Type: "message.created", Actor: model.Actor{Kind: "session", ID: "lane-writer"},
-		Payload: model.Message{ID: "lane-message-single", IssueKey: new("T-2"), Body: "lane-single-only"},
+		Payload: model.MessageEventPayload{Message: model.Message{ID: "lane-message-single", IssueKey: new("T-2"), Body: "lane-single-only"}},
 	})
 	otherSubjects := []string{
 		contracts.LegacyDispatchIssueSubject("T-2", "message.created"),
@@ -504,7 +504,7 @@ func TestARunCutsBeforeASubjectOnlyASinglePublishTakes(t *testing.T) {
 		}
 		written[index] = model.Event{
 			IssueKey: new("T-1"), Type: eventType, Actor: model.Actor{Kind: "session", ID: "lane-writer"},
-			Payload: model.Message{ID: fmt.Sprintf("lane-message-%03d", number), IssueKey: new("T-1"), Body: fmt.Sprintf("lane-event-%03d-only", number)},
+			Payload: model.MessageEventPayload{Message: model.Message{ID: fmt.Sprintf("lane-message-%03d", number), IssueKey: new("T-1"), Body: fmt.Sprintf("lane-event-%03d-only", number)}},
 		}
 	}
 	written = appendEvents(t, scene.database, scene.broker, written...)

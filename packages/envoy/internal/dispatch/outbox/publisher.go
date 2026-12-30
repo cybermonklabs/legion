@@ -1764,15 +1764,16 @@ func eventDestinations(item *batchEvent, look lookup) (*destinations, error) {
 	if _, undecoded := event.Payload.(model.UndecodedEventPayload); undecoded {
 		return d, nil
 	}
-	targeted := (event.Type == "message.created" || event.Type == "message.answered") &&
-		payloadString(event.Payload, "target") != ""
+	message, _ := messageOf(event)
+	targeted := (event.Type == "message.created" || event.Type == "message.answered") && textOf(message.Target) != ""
 	var eventIntents []eventIntent
 	if targeted || carriesMentionIntents(event) {
 		eventIntents = look.intentsOfEvent(event.ID)
 	}
 	d.intentTargets = intentTargetsOf(eventIntents)
 	if len(eventIntents) > 0 && !targeted {
-		d.commentID = payloadString(event.Payload, "id")
+		comment, _ := commentOf(event)
+		d.commentID = comment.ID
 	}
 	routing := item.routing
 	// Add one destination per pending attempt-1 delivery intent of this event that this build
@@ -1937,7 +1938,8 @@ func addFollowerRoutes(event model.Event, look lookup, d *destinations) error {
 	case "ask.answered", "ask.handed_back":
 		askID = payloadString(event.Payload, "id")
 	case "comment.created", "comment.resolved", "comment.reopened", "comment.edited", "comment.deleted":
-		askID = payloadString(event.Payload, "ask_id")
+		comment, _ := commentOf(event)
+		askID = textOf(comment.AskID)
 	}
 	if askID == "" {
 		return nil
@@ -2035,10 +2037,11 @@ func addPrimaryDocumentAuthors(event model.Event, routing routing, look lookup, 
 // ids an event asks for answers no row at all (wanted), so an ask made per session would register
 // no id and the resolved pass would find nothing read for it.
 func failedMentionsOf(event model.Event, look lookup) ([]string, error) {
-	if event.Type != "comment.edited" || !payloadHasMentions(event.Payload) {
+	comment, _ := commentOf(event)
+	if event.Type != "comment.edited" || len(comment.Mentions) == 0 {
 		return nil, nil
 	}
-	return look.failedMentionSessions(payloadString(event.Payload, "id"))
+	return look.failedMentionSessions(comment.ID)
 }
 
 // eventThread names the comment thread a comment event belongs to, for the read of who left it
@@ -2048,15 +2051,16 @@ func failedMentionsOf(event model.Event, look lookup) ([]string, error) {
 // ask's thread is its followers' (addFollowerRoutes), and so does a new comment that heads a
 // thread, which nobody can have left yet.
 func eventThread(event model.Event) string {
-	if payloadString(event.Payload, "ask_id") != "" {
+	comment, _ := commentOf(event)
+	if textOf(comment.AskID) != "" {
 		return ""
 	}
-	if replyTo := payloadString(event.Payload, "reply_to"); replyTo != "" {
+	if replyTo := textOf(comment.ReplyTo); replyTo != "" {
 		return replyTo
 	}
 	switch event.Type {
 	case "comment.edited", "comment.deleted", "comment.resolved", "comment.reopened":
-		return payloadString(event.Payload, "id")
+		return comment.ID
 	}
 	return ""
 }
@@ -2229,8 +2233,9 @@ func addAuthorRoutes(event model.Event, routing routing, look lookup, d *destina
 
 	switch event.Type {
 	case "comment.created", "comment.edited", "comment.deleted":
-		switch replyTo := payloadString(event.Payload, "reply_to"); {
-		case payloadString(event.Payload, "ask_id") != "":
+		comment, _ := commentOf(event)
+		switch replyTo := textOf(comment.ReplyTo); {
+		case textOf(comment.AskID) != "":
 			// An ask's thread reaches the ask's followers (addFollowerRoutes).
 		case replyTo != "":
 			recipients, err := look.commentRecipients(replyTo)
@@ -2294,12 +2299,12 @@ func addAuthorRoutes(event model.Event, routing routing, look lookup, d *destina
 		// New threads persist a reply's reply_to as the thread root. Walking from the comment
 		// still finds the root for legacy nested rows. A root author that left the thread hears
 		// neither (threadLeave).
-		if commentID := payloadString(event.Payload, "id"); commentID != "" {
+		if comment, _ := commentOf(event); comment.ID != "" {
 			leave, err := readThreadLeave(event, look, d, readFailedMentions)
 			if err != nil {
 				return err
 			}
-			author, found, err := look.rootCommentAuthor(commentID)
+			author, found, err := look.rootCommentAuthor(comment.ID)
 			if err != nil {
 				return err
 			}
@@ -2308,7 +2313,8 @@ func addAuthorRoutes(event model.Event, routing routing, look lookup, d *destina
 			}
 		}
 	case "message.created", "message.answered", "message.edited", "message.deleted":
-		if inReplyTo := payloadString(event.Payload, "in_reply_to"); inReplyTo != "" {
+		message, _ := messageOf(event)
+		if inReplyTo := textOf(message.InReplyTo); inReplyTo != "" {
 			if err := considerLoaded(look.messageAuthor(inReplyTo)); err != nil {
 				return err
 			}
@@ -2317,7 +2323,7 @@ func addAuthorRoutes(event model.Event, routing routing, look lookup, d *destina
 		"thread.follower_added", "thread.follower_removed":
 		// The target is the unsubscribed, added, or removed session itself, carried directly
 		// in the payload — there is no thread or ask to walk to find it.
-		if sessionID := payloadString(event.Payload, "session_id"); sessionID != "" {
+		if sessionID := followerSession(event); sessionID != "" {
 			consider(sessionID)
 		}
 	case "artifact.human_edited":
@@ -2341,8 +2347,8 @@ func addAuthorRoutes(event model.Event, routing routing, look lookup, d *destina
 // comment on a whole project artifact. The author lookup decides whether that artifact is a document.
 func commentedDocument(event model.Event) string {
 	document := ""
-	if values, ok := event.Payload.(map[string]any); ok {
-		document = payloadString(values["anchor"], "artifact_id")
+	if comment, ok := commentOf(event); ok && comment.Anchor != nil {
+		document = comment.Anchor.ArtifactID
 	}
 	if document == "" && event.ArtifactID != nil {
 		document = *event.ArtifactID
@@ -2509,18 +2515,20 @@ func envelope(event model.Event, slug string, record *recordIssue) (contracts.En
 		item.InReplyTo = payloadString(event.Payload, "id")
 	}
 	if event.Type == "comment.created" || event.Type == "comment.answered" {
-		if replyTo := payloadString(event.Payload, "reply_to"); replyTo != "" {
+		comment, _ := commentOf(event)
+		if replyTo := textOf(comment.ReplyTo); replyTo != "" {
 			item.InReplyTo = replyTo
 		}
 		// An ask reply is correlated to the question, not the thread root.
-		if askID := payloadString(event.Payload, "ask_id"); askID != "" {
+		if askID := textOf(comment.AskID); askID != "" {
 			item.InReplyTo = askID
 		}
 	}
 	if event.Type == "message.created" || event.Type == "message.answered" {
 		// A message reply correlates to the original message so the recipient's
 		// TOON renders "re: <message ref>" and the payload carries reply_body.
-		if inReplyTo := payloadString(event.Payload, "in_reply_to"); inReplyTo != "" {
+		message, _ := messageOf(event)
+		if inReplyTo := textOf(message.InReplyTo); inReplyTo != "" {
 			item.InReplyTo = inReplyTo
 		}
 	}
@@ -2563,7 +2571,7 @@ func payloadSummary(event model.Event, slug string) string {
 		detail = text.HeadRunes(askAnswerText(event.Payload), 120)
 	case event.Type == "subscription.removed", event.Type == "ask.follower_added", event.Type == "ask.follower_removed",
 		event.Type == "thread.follower_added", event.Type == "thread.follower_removed":
-		detail = payloadString(event.Payload, "session_id")
+		detail = followerSession(event)
 	case event.Type == "issue.claimed", event.Type == "issue.released":
 		// "claimed", "takeover", "forced", "released", or "closed": why the holder changed.
 		detail = payloadString(event.Payload, "reason")
@@ -2586,9 +2594,11 @@ func payloadSummary(event model.Event, slug string) string {
 		detail = text.HeadRunes(payloadString(event.Payload, "question"), 120)
 	case event.Type == "message.created", event.Type == "message.answered",
 		event.Type == "message.edited", event.Type == "message.deleted":
-		detail = payloadString(event.Payload, "body")
+		message, _ := messageOf(event)
+		detail = message.Body
 	case strings.HasPrefix(event.Type, "comment."), strings.HasPrefix(event.Type, "suggestion."):
-		detail = payloadString(event.Payload, "body")
+		comment, _ := commentOf(event)
+		detail = comment.Body
 	case event.Type == "project.updated" && event.Actor.SameAs(model.DeliveryRankCutoverActor):
 		// The delivery-rank cutover's event carries the project row as every project.updated does,
 		// so its summary names the rule that changed (api.DeliveryRankCutover).
@@ -2627,17 +2637,9 @@ func stepSummary(payload any) string {
 	return run
 }
 
-// payloadHasMentions reports whether a comment payload names a mention at all (mentions[]), as
-// the batch decodes the payload from JSON: a comment that names none has no delivery intent and no
-// attempt, so none is read for it (eventDestinations, failedMentionsOf).
-func payloadHasMentions(payload any) bool {
-	values, _ := payload.(map[string]any)
-	mentions, _ := values["mentions"].([]any)
-	return len(mentions) > 0
-}
-
 func carriesMentionIntents(event model.Event) bool {
-	return (event.Type == "comment.created" || event.Type == "comment.edited") && payloadHasMentions(event.Payload)
+	comment, _ := commentOf(event)
+	return (event.Type == "comment.created" || event.Type == "comment.edited") && len(comment.Mentions) > 0
 }
 
 func intentTargetsOf(intents []eventIntent) []string {
@@ -2648,6 +2650,32 @@ func intentTargetsOf(intents []eventIntent) []string {
 		}
 	}
 	return targets
+}
+
+func commentOf(event model.Event) (model.CommentEventPayload, bool) {
+	comment, ok := model.DecodedEventPayload(event).(model.CommentEventPayload)
+	return comment, ok
+}
+
+func messageOf(event model.Event) (model.MessageEventPayload, bool) {
+	message, ok := model.DecodedEventPayload(event).(model.MessageEventPayload)
+	return message, ok
+}
+
+func followerSession(event model.Event) string {
+	switch payload := model.DecodedEventPayload(event).(type) {
+	case model.ThreadFollowerEventPayload:
+		return payload.SessionID
+	default:
+		return payloadString(payload, "session_id")
+	}
+}
+
+func textOf(value *string) string {
+	if value == nil {
+		return ""
+	}
+	return *value
 }
 
 func payloadString(payload any, key string) string {

@@ -387,19 +387,20 @@ var inboxRecipientVisibleQuery = `select exists (select 1 from asks a` + inboxsq
 	where a.id = $2 and ` + inboxsql.InboxListedAsks("$1", "$3") + ` and ` + inboxsql.AskedOfPersonExpression + ` = $4)`
 
 func (s *Server) AddRecordedWriteRecipients(ctx context.Context, event model.Event, add func(model.WriteRecipient)) error {
-	payload, _ := event.Payload.(map[string]any)
-	id, _ := payload["id"].(string)
-	if (event.Type == "comment.created" && id != "") || event.Type == "comment.delivery" {
-		commentID, filter := id, ""
-		args := []any{id}
+	post := writtenPostOf(event)
+	if (event.Type == "comment.created" && post.id != "") || event.Type == "comment.delivery" {
+		commentID, filter := post.id, ""
+		args := []any{post.id}
 		if event.Type == "comment.delivery" {
-			commentID, _ = payload["comment_id"].(string)
-			target, _ := payload["target"].(string)
-			attempt, _ := payload["attempt"].(float64)
-			if commentID == "" || target == "" || attempt == 0 {
+			receipt, err := model.CommentDeliveryEvent.Payload(event)
+			if err != nil {
+				return err
+			}
+			if receipt.CommentID == "" || receipt.Target == "" || receipt.Attempt == 0 {
 				return errors.New("comment delivery event has no attempt identity")
 			}
-			filter, args = " and target = $2 and attempt = $3", []any{commentID, target, int(attempt)}
+			commentID = receipt.CommentID
+			filter, args = " and target = $2 and attempt = $3", []any{commentID, receipt.Target, receipt.Attempt}
 		}
 		rows, err := s.Deps.Store.Pool.Query(ctx, `select target, session_id, state, attempt, delivery from comment_deliveries where comment_id = $1`+filter+` order by target, attempt`, args...)
 		if err != nil {
@@ -424,16 +425,19 @@ func (s *Server) AddRecordedWriteRecipients(ctx context.Context, event model.Eve
 			return err
 		}
 	}
-	if (event.Type == "message.created" && id != "") || event.Type == "message.delivery" {
-		messageID, filter := id, ""
-		args := []any{id}
+	if (event.Type == "message.created" && post.id != "") || event.Type == "message.delivery" {
+		messageID, filter := post.id, ""
+		args := []any{post.id}
 		if event.Type == "message.delivery" {
-			messageID, _ = payload["message_id"].(string)
-			attempt, _ := payload["attempt"].(float64)
-			if messageID == "" || attempt == 0 {
+			receipt, err := model.MessageDeliveryEvent.Payload(event)
+			if err != nil {
+				return err
+			}
+			if receipt.MessageID == "" || receipt.Attempt == 0 {
 				return errors.New("message delivery event has no attempt identity")
 			}
-			filter, args = " and d.attempt = $2", []any{messageID, int(attempt)}
+			messageID = receipt.MessageID
+			filter, args = " and d.attempt = $2", []any{messageID, receipt.Attempt}
 		}
 		rows, err := s.Deps.Store.Pool.Query(ctx, `select coalesce(m.target, ''), d.session_id, d.state, d.attempt, d.delivery from messages m join message_deliveries d on d.message_id = m.id where m.id = $1`+filter+` order by d.attempt`, args...)
 		if err != nil {
@@ -462,14 +466,12 @@ func (s *Server) AddRecordedWriteRecipients(ctx context.Context, event model.Eve
 			return err
 		}
 	}
-	if err := s.addHumanWriteRecipients(ctx, event, payload, add); err != nil {
+	if err := s.addHumanWriteRecipients(ctx, event, post, add); err != nil {
 		return err
 	}
-	askID := ""
+	askID := post.askID
 	if strings.HasPrefix(event.Type, "ask.") {
-		askID = id
-	} else {
-		askID, _ = payload["ask_id"].(string)
+		askID = post.id
 	}
 	if askID == "" {
 		return nil
@@ -499,6 +501,31 @@ func (s *Server) AddRecordedWriteRecipients(ctx context.Context, event model.Eve
 		add(model.WriteRecipient{Kind: "person", ID: *person, State: "inbox"})
 	}
 	return nil
+}
+
+type writtenPost struct {
+	id, askID, replyTo, answeredBy string
+}
+
+func writtenPostOf(event model.Event) writtenPost {
+	switch payload := model.DecodedEventPayload(event).(type) {
+	case model.CommentEventPayload:
+		return writtenPost{id: payload.ID, askID: Deref(payload.AskID), replyTo: Deref(payload.ReplyTo)}
+	case model.CommentDeliveryEventPayload:
+		return writtenPost{askID: Deref(payload.AskID)}
+	case model.MessageEventPayload:
+		return writtenPost{id: payload.ID}
+	case map[string]any:
+		var post writtenPost
+		post.id, _ = payload["id"].(string)
+		post.askID, _ = payload["ask_id"].(string)
+		post.replyTo, _ = payload["reply_to"].(string)
+		if answer, ok := payload["answer"].(map[string]any); ok && event.Type == "ask.answered" {
+			post.answeredBy, _ = answer["user"].(string)
+		}
+		return post
+	}
+	return writtenPost{}
 }
 
 func mergeWriteVary(header http.Header, lines []string) {
@@ -632,17 +659,16 @@ func (s *Server) recoveredPostRecipients(ctx context.Context, fresh any, current
 	return s.WriteRecipients(ctx, []int64{eventID})
 }
 
-func (s *Server) addHumanWriteRecipients(ctx context.Context, event model.Event, payload map[string]any, add func(model.WriteRecipient)) error {
-	id, _ := payload["id"].(string)
-	if id == "" {
+func (s *Server) addHumanWriteRecipients(ctx context.Context, event model.Event, post writtenPost, add func(model.WriteRecipient)) error {
+	if post.id == "" {
 		return nil
 	}
-	comment := model.Comment{ID: id}
-	if ask, _ := payload["ask_id"].(string); ask != "" {
-		comment.AskID = &ask
+	comment := model.Comment{ID: post.id}
+	if post.askID != "" {
+		comment.AskID = &post.askID
 	}
-	if reply, _ := payload["reply_to"].(string); reply != "" {
-		comment.ReplyTo = &reply
+	if post.replyTo != "" {
+		comment.ReplyTo = &post.replyTo
 	}
 	thread := CommentThread(comment)
 	message := event.Type == "message.created" || event.Type == "message.answered"
@@ -651,16 +677,12 @@ func (s *Server) addHumanWriteRecipients(ctx context.Context, event model.Event,
 		if event.Actor.Kind == "user" {
 			writer = model.CanonicalLogin(event.Actor.ID)
 		}
-		if event.Type == "ask.answered" {
-			if answer, ok := payload["answer"].(map[string]any); ok {
-				if user, _ := answer["user"].(string); user != "" {
-					writer = model.CanonicalLogin(user)
-				}
-			}
+		if post.answeredBy != "" {
+			writer = model.CanonicalLogin(post.answeredBy)
 		}
 		prefix, threadID := "", "$1::uuid"
 		if message {
-			prefix, threadID, thread = MessageThreadCTE, "(select id from thread where in_reply_to is null)", id
+			prefix, threadID, thread = MessageThreadCTE, "(select id from thread where in_reply_to is null)", post.id
 		}
 		rows, err := s.Deps.Store.Pool.Query(ctx, prefix+`
 			select u.login
@@ -694,7 +716,7 @@ func (s *Server) addHumanWriteRecipients(ctx context.Context, event model.Event,
 		rows, err := s.Deps.Store.Pool.Query(ctx, MessageThreadCTE+`
 			select lower(root.author->>'id') from messages root join thread on thread.id = root.id
 			where `+rootFilter+`
-		`, id)
+		`, post.id)
 		if err != nil {
 			return err
 		}

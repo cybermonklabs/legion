@@ -293,9 +293,7 @@ func TestClaimantRouteReachesTheSessionHoldingTheIssue(t *testing.T) {
 			claim: &claimant,
 			arrange: func(t *testing.T, database *store.Store) (model.Event, string) {
 				doc := seedDocument(t, database, issue, "spec", claimant, []model.Actor{claimant})
-				return model.Event{IssueKey: issue, Type: "comment.created", Actor: alice, Payload: map[string]any{
-					"id": commentID, "anchor": anchorOn(doc),
-				}}, ""
+				return model.Event{IssueKey: issue, Type: "comment.created", Actor: alice, Payload: model.CommentEventPayload{Comment: model.Comment{ID: commentID, Anchor: anchorOn(doc)}}}, ""
 			},
 			want: []string{issueTopic + "comment.created", claimantTopic},
 		},
@@ -472,9 +470,7 @@ func TestClaimantRouteReachesTheSessionHoldingTheIssue(t *testing.T) {
 			claim: &claimant,
 			arrange: func(t *testing.T, database *store.Store) (model.Event, string) {
 				doc := seedDocument(t, database, nil, "plan", writer, []model.Actor{writer})
-				return model.Event{ArtifactID: new(doc), Project: "TT", Type: "comment.created", Actor: alice, Payload: map[string]any{
-					"id": commentID,
-				}}, "plan"
+				return model.Event{ArtifactID: new(doc), Project: "TT", Type: "comment.created", Actor: alice, Payload: model.CommentEventPayload{Comment: model.Comment{ID: commentID}}}, "plan"
 			},
 			want: []string{"notifications.dispatch.document.TT.plan.comment.created", writerTopic},
 		},
@@ -494,15 +490,15 @@ func TestClaimantRouteReachesTheSessionHoldingTheIssue(t *testing.T) {
 			if err != nil {
 				t.Fatalf("encode payload: %v", err)
 			}
-			event.Payload = nil
-			if err := json.Unmarshal(raw, &event.Payload); err != nil {
+			if event.Payload, err = model.DecodeEventPayload(event.Type, raw); err != nil {
 				t.Fatalf("decode payload: %v", err)
 			}
+			comment, _ := commentOf(event)
 			for sessionID, outcome := range tc.deliveries {
-				seedMentionDelivery(t, database, payloadString(event.Payload, "id"), sessionID, outcome)
+				seedMentionDelivery(t, database, comment.ID, sessionID, outcome)
 			}
 			if event.Type == "comment.created" {
-				seedIntents(t, database, event, payloadString(event.Payload, "id"))
+				seedIntents(t, database, event, comment.ID)
 			}
 			var holder string
 			if tc.claim != nil && tc.claim.Kind == "session" {

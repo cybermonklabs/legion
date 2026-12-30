@@ -87,7 +87,7 @@ func TestAnEventThatIsNotDueIsReadOnlyAsABlockerOfItsOwner(t *testing.T) {
 	message := func(issue, body string) model.Event {
 		return appendEvent(t, database, broker, model.Event{
 			IssueKey: new(issue), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
-			Payload: model.Message{ID: "5a660655-04ad-4ce0-8a9b-93dd03c412b7", IssueKey: new(issue), Body: body},
+			Payload: model.MessageEventPayload{Message: model.Message{ID: "5a660655-04ad-4ce0-8a9b-93dd03c412b7", IssueKey: new(issue), Body: body}},
 		})
 	}
 	waiting := message("T-1", "waiting")
@@ -191,9 +191,9 @@ func seedUnpublishedEvents(t *testing.T, database *store.Store, broker *events.B
 			IssueKey: new("T-1"),
 			Type:     "message.created",
 			Actor:    model.Actor{Kind: "user", ID: "alice"},
-			Payload: model.Message{
+			Payload: model.MessageEventPayload{Message: model.Message{
 				ID: fmt.Sprintf("message-%d", index), IssueKey: new("T-1"), Body: "read me",
-			},
+			}},
 		})
 		ids = append(ids, event.ID)
 	}

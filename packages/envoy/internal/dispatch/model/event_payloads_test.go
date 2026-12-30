@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -86,6 +87,12 @@ func TestRoutingPayloadRecordingsKeepNamedTargetsAndQuiet(t *testing.T) {
 	}
 }
 
+var retiredPayloadMembers = map[reflect.Type][]string{
+	reflect.TypeFor[CommentEventPayload](): {"suppressed_authors"},
+}
+
+var readOnlyPayloadMembers = []string{"anchor_block", "anchor_block_error"}
+
 func TestEveryEventTypeHasStoredPayloadRecordings(t *testing.T) {
 	t.Parallel()
 	paths, err := filepath.Glob("testdata/event_payloads/*.json")
@@ -96,7 +103,7 @@ func TestEveryEventTypeHasStoredPayloadRecordings(t *testing.T) {
 	for _, kind := range contracts.DispatchEventTypes {
 		known[kind] = false
 	}
-	declaredMembers := map[string]map[string]bool{}
+	recordedMembers := map[reflect.Type]map[string]bool{}
 	for _, path := range paths {
 		if strings.HasSuffix(path, "event_payloads_sources.json") {
 			continue
@@ -128,8 +135,9 @@ func TestEveryEventTypeHasStoredPayloadRecordings(t *testing.T) {
 			if err := json.Unmarshal(recorded.Payload, &members); err != nil {
 				t.Fatal(err)
 			}
-			if declaredMembers[recorded.Type] == nil {
-				declaredMembers[recorded.Type] = map[string]bool{}
+			shape := reflect.TypeOf(stored.value)
+			if recordedMembers[shape] == nil {
+				recordedMembers[shape] = map[string]bool{}
 			}
 			value, err := json.Marshal(stored.value)
 			if err != nil {
@@ -139,19 +147,16 @@ func TestEveryEventTypeHasStoredPayloadRecordings(t *testing.T) {
 			if err := json.Unmarshal(value, &roundTrip); err != nil {
 				t.Fatal(err)
 			}
+			if strings.Contains(path, "-writer") && !reflect.DeepEqual(recordedJSON(t, recorded.Payload), recordedJSON(t, value)) {
+				t.Errorf("%s (%s): the declared payload stores %s, not what its writer stored", path, recorded.Type, value)
+			}
 			for name, before := range members {
-				declaredMembers[recorded.Type][name] = true
+				recordedMembers[shape][name] = true
+				if slices.Contains(retiredPayloadMembers[shape], name) {
+					continue
+				}
 				if after, exists := roundTrip[name]; !exists || !reflect.DeepEqual(recordedJSON(t, before), recordedJSON(t, after)) {
 					t.Errorf("%s (%s): declared payload lost or changed stored member %s", path, recorded.Type, name)
-				}
-			}
-			shape := reflect.TypeOf(stored.value)
-			for index := range shape.NumField() {
-				name, _, _ := strings.Cut(shape.Field(index).Tag.Get("json"), ",")
-				if name != "" && name != "-" {
-					if _, seen := declaredMembers[recorded.Type][name]; !seen {
-						declaredMembers[recorded.Type][name] = false
-					}
 				}
 			}
 		}
@@ -164,10 +169,19 @@ func TestEveryEventTypeHasStoredPayloadRecordings(t *testing.T) {
 			t.Errorf("%s (%s): stored value changed on round trip", path, recorded.Type)
 		}
 	}
-	for kind, members := range declaredMembers {
-		for name, seen := range members {
-			if !seen {
-				t.Errorf("%s: no recording holds declared member %s", kind, name)
+	for shape, members := range recordedMembers {
+		for _, field := range reflect.VisibleFields(shape) {
+			name, _, _ := strings.Cut(field.Tag.Get("json"), ",")
+			if name == "" || name == "-" {
+				continue
+			}
+			if readOnly := slices.Contains(readOnlyPayloadMembers, name); readOnly == members[name] {
+				t.Errorf("%s: member %s: read-only %t, in a recording %t", shape.Name(), name, readOnly, members[name])
+			}
+		}
+		for _, name := range retiredPayloadMembers[shape] {
+			if !members[name] {
+				t.Errorf("%s: no recording holds retired member %s", shape.Name(), name)
 			}
 		}
 	}

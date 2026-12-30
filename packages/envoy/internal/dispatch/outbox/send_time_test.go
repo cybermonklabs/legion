@@ -451,7 +451,7 @@ func TestAnIntentNewerThanItsEventIsTimedFromTheEvent(t *testing.T) {
 	seedIssue(t, database, "T-1", nil)
 	event := appendEvent(t, database, broker, model.Event{
 		IssueKey: new("T-1"), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
-		Payload: model.Message{ID: uuid.NewString(), IssueKey: new("T-1"), Body: "left by an older build"},
+		Payload: model.MessageEventPayload{Message: model.Message{ID: uuid.NewString(), IssueKey: new("T-1"), Body: "left by an older build"}},
 	})
 	var created time.Time
 	if err := database.Pool.QueryRow(ctx, `
@@ -537,7 +537,7 @@ func TestTheOutboxCountsEachEventItPublishes(t *testing.T) {
 	message := func(body string) model.Event {
 		return appendEvent(t, database, broker, model.Event{
 			IssueKey: new("T-1"), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
-			Payload: model.Message{ID: uuid.NewString(), IssueKey: new("T-1"), Body: body},
+			Payload: model.MessageEventPayload{Message: model.Message{ID: uuid.NewString(), IssueKey: new("T-1"), Body: body}},
 		})
 	}
 	first, second := message("first"), message("second")
@@ -574,7 +574,7 @@ func TestARecordOfAnEventAlreadyClosedAddsNothing(t *testing.T) {
 	message := func(body string) model.Event {
 		return appendEvent(t, database, broker, model.Event{
 			IssueKey: new("T-1"), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
-			Payload: model.Message{ID: uuid.NewString(), IssueKey: new("T-1"), Body: body},
+			Payload: model.MessageEventPayload{Message: model.Message{ID: uuid.NewString(), IssueKey: new("T-1"), Body: body}},
 		})
 	}
 	record := func(event model.Event, counter *metrics.Counter) error {
@@ -640,7 +640,7 @@ func TestAnEventOfABatchWhoseHoldIsLostCountsOnceMarked(t *testing.T) {
 	seedIssue(t, database, "T-1", nil)
 	event := appendEvent(t, database, events.NewBroker(), model.Event{
 		IssueKey: new("T-1"), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
-		Payload: model.Message{ID: uuid.NewString(), IssueKey: new("T-1"), Body: "batched"},
+		Payload: model.MessageEventPayload{Message: model.Message{ID: uuid.NewString(), IssueKey: new("T-1"), Body: "batched"}},
 	})
 	registry, counter := publishedCounter()
 	deps := Deps{Store: database, EventsPublished: counter}
@@ -694,7 +694,7 @@ func TestOutboxSendTimeShowsAStalledDelivery(t *testing.T) {
 
 	event := appendEvent(t, database, broker, model.Event{
 		IssueKey: new("T-1"), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
-		Payload: model.Message{ID: uuid.NewString(), IssueKey: new("T-1"), Body: "stalled"},
+		Payload: model.MessageEventPayload{Message: model.Message{ID: uuid.NewString(), IssueKey: new("T-1"), Body: "stalled"}},
 	})
 	broker.Publish(event)
 	waitFor(t, "the event's sends made and held unanswered", func() bool { return len(publisher.sent()) > 0 })

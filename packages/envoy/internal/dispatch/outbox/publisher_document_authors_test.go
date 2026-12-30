@@ -69,8 +69,8 @@ func agentTopics(topics []string) []string {
 	return agents
 }
 
-func anchorOn(artifactID string) map[string]any {
-	return map[string]any{"artifact_id": artifactID, "mark_id": "mark-1", "quote": "Text", "version": 1}
+func anchorOn(artifactID string) *model.Anchor {
+	return &model.Anchor{ArtifactID: artifactID, MarkID: "mark-1", Quote: "Text", Version: 1}
 }
 
 func TestACommentOnADocumentReachesTheSessionsThatWroteIt(t *testing.T) {
@@ -91,9 +91,7 @@ func TestACommentOnADocumentReachesTheSessionsThatWroteIt(t *testing.T) {
 			name: "a person's comment on a passage of an issue's document reaches the session that wrote it",
 			arrange: func(t *testing.T, database *store.Store) (model.Event, string) {
 				doc := seedDocument(t, database, new("T-1"), "notes", writer, []model.Actor{writer})
-				return model.Event{IssueKey: new("T-1"), Type: "comment.created", Actor: alice, Payload: map[string]any{
-					"id": "00000000-0000-0000-0000-000000000001", "anchor": anchorOn(doc),
-				}}, ""
+				return model.Event{IssueKey: new("T-1"), Type: "comment.created", Actor: alice, Payload: model.CommentEventPayload{Comment: model.Comment{ID: "00000000-0000-0000-0000-000000000001", Anchor: anchorOn(doc)}}}, ""
 			},
 			wantAgents: []string{"notifications.agent.session-writer"},
 		},
@@ -101,10 +99,7 @@ func TestACommentOnADocumentReachesTheSessionsThatWroteIt(t *testing.T) {
 			name: "a person's suggestion on an issue's document reaches the session that wrote it",
 			arrange: func(t *testing.T, database *store.Store) (model.Event, string) {
 				doc := seedDocument(t, database, new("T-1"), "notes", writer, []model.Actor{writer})
-				return model.Event{IssueKey: new("T-1"), Type: "comment.created", Actor: alice, Payload: map[string]any{
-					"id": "00000000-0000-0000-0000-000000000002", "anchor": anchorOn(doc),
-					"suggestion": map[string]any{"replace_with": "Other text."},
-				}}, ""
+				return model.Event{IssueKey: new("T-1"), Type: "comment.created", Actor: alice, Payload: model.CommentEventPayload{Comment: model.Comment{ID: "00000000-0000-0000-0000-000000000002", Anchor: anchorOn(doc), Suggestion: &model.Suggestion{ReplaceWith: "Other text."}}}}, ""
 			},
 			wantAgents: []string{"notifications.agent.session-writer"},
 		},
@@ -112,9 +107,7 @@ func TestACommentOnADocumentReachesTheSessionsThatWroteIt(t *testing.T) {
 			name: "a person's comment on a whole project document reaches the session that wrote it",
 			arrange: func(t *testing.T, database *store.Store) (model.Event, string) {
 				doc := seedDocument(t, database, nil, "plan", writer, []model.Actor{writer})
-				return model.Event{ArtifactID: new(doc), Project: "TT", Type: "comment.created", Actor: alice, Payload: map[string]any{
-					"id": "00000000-0000-0000-0000-000000000003",
-				}}, "plan"
+				return model.Event{ArtifactID: new(doc), Project: "TT", Type: "comment.created", Actor: alice, Payload: model.CommentEventPayload{Comment: model.Comment{ID: "00000000-0000-0000-0000-000000000003"}}}, "plan"
 			},
 			wantAgents: []string{"notifications.agent.session-writer"},
 		},
@@ -133,9 +126,7 @@ func TestACommentOnADocumentReachesTheSessionsThatWroteIt(t *testing.T) {
 				`, creator).Scan(&image); err != nil {
 					t.Fatalf("create image: %v", err)
 				}
-				return model.Event{ArtifactID: new(image), Project: "TT", Type: "comment.created", Actor: alice, Payload: map[string]any{
-					"id": "00000000-0000-0000-0000-000000000014",
-				}}, "diagram"
+				return model.Event{ArtifactID: new(image), Project: "TT", Type: "comment.created", Actor: alice, Payload: model.CommentEventPayload{Comment: model.Comment{ID: "00000000-0000-0000-0000-000000000014"}}}, "diagram"
 			},
 			wantAgents: []string{},
 		},
@@ -144,9 +135,7 @@ func TestACommentOnADocumentReachesTheSessionsThatWroteIt(t *testing.T) {
 			arrange: func(t *testing.T, database *store.Store) (model.Event, string) {
 				doc := seedDocument(t, database, new("T-1"), "notes", writer,
 					[]model.Actor{writer}, []model.Actor{editor, bob}, []model.Actor{writer, editor})
-				return model.Event{IssueKey: new("T-1"), Type: "comment.created", Actor: alice, Payload: map[string]any{
-					"id": "00000000-0000-0000-0000-000000000004", "anchor": anchorOn(doc),
-				}}, ""
+				return model.Event{IssueKey: new("T-1"), Type: "comment.created", Actor: alice, Payload: model.CommentEventPayload{Comment: model.Comment{ID: "00000000-0000-0000-0000-000000000004", Anchor: anchorOn(doc)}}}, ""
 			},
 			wantAgents: []string{"notifications.agent.session-writer", "notifications.agent.session-editor"},
 		},
@@ -154,9 +143,7 @@ func TestACommentOnADocumentReachesTheSessionsThatWroteIt(t *testing.T) {
 			name: "a document only people wrote reaches no session",
 			arrange: func(t *testing.T, database *store.Store) (model.Event, string) {
 				doc := seedDocument(t, database, new("T-1"), "notes", alice, []model.Actor{alice}, []model.Actor{bob})
-				return model.Event{IssueKey: new("T-1"), Type: "comment.created", Actor: model.Actor{Kind: "user", ID: "carol"}, Payload: map[string]any{
-					"id": "00000000-0000-0000-0000-000000000005", "anchor": anchorOn(doc),
-				}}, ""
+				return model.Event{IssueKey: new("T-1"), Type: "comment.created", Actor: model.Actor{Kind: "user", ID: "carol"}, Payload: model.CommentEventPayload{Comment: model.Comment{ID: "00000000-0000-0000-0000-000000000005", Anchor: anchorOn(doc)}}}, ""
 			},
 			wantAgents: []string{},
 		},
@@ -164,9 +151,7 @@ func TestACommentOnADocumentReachesTheSessionsThatWroteIt(t *testing.T) {
 			name: "a version whose authors are JSON null credits no one and stops nothing",
 			arrange: func(t *testing.T, database *store.Store) (model.Event, string) {
 				doc := seedDocument(t, database, new("T-1"), "notes", writer, nil, []model.Actor{editor})
-				return model.Event{IssueKey: new("T-1"), Type: "comment.created", Actor: alice, Payload: map[string]any{
-					"id": "00000000-0000-0000-0000-000000000013", "anchor": anchorOn(doc),
-				}}, ""
+				return model.Event{IssueKey: new("T-1"), Type: "comment.created", Actor: alice, Payload: model.CommentEventPayload{Comment: model.Comment{ID: "00000000-0000-0000-0000-000000000013", Anchor: anchorOn(doc)}}}, ""
 			},
 			wantAgents: []string{"notifications.agent.session-writer", "notifications.agent.session-editor"},
 		},
@@ -174,9 +159,7 @@ func TestACommentOnADocumentReachesTheSessionsThatWroteIt(t *testing.T) {
 			name: "a person's edit of their comment on a passage reaches the document's writer",
 			arrange: func(t *testing.T, database *store.Store) (model.Event, string) {
 				doc := seedDocument(t, database, new("T-1"), "notes", writer, []model.Actor{writer})
-				return model.Event{IssueKey: new("T-1"), Type: "comment.edited", Actor: alice, Payload: map[string]any{
-					"id": "00000000-0000-0000-0000-000000000006", "anchor": anchorOn(doc),
-				}}, ""
+				return model.Event{IssueKey: new("T-1"), Type: "comment.edited", Actor: alice, Payload: model.CommentEventPayload{Comment: model.Comment{ID: "00000000-0000-0000-0000-000000000006", Anchor: anchorOn(doc)}}}, ""
 			},
 			wantAgents: []string{"notifications.agent.session-writer"},
 		},
@@ -184,9 +167,7 @@ func TestACommentOnADocumentReachesTheSessionsThatWroteIt(t *testing.T) {
 			name: "a person's delete of their comment on a passage reaches the document's writer",
 			arrange: func(t *testing.T, database *store.Store) (model.Event, string) {
 				doc := seedDocument(t, database, new("T-1"), "notes", writer, []model.Actor{writer})
-				return model.Event{IssueKey: new("T-1"), Type: "comment.deleted", Actor: alice, Payload: map[string]any{
-					"id": "00000000-0000-0000-0000-000000000016", "anchor": anchorOn(doc),
-				}}, ""
+				return model.Event{IssueKey: new("T-1"), Type: "comment.deleted", Actor: alice, Payload: model.CommentEventPayload{Comment: model.Comment{ID: "00000000-0000-0000-0000-000000000016", Anchor: anchorOn(doc)}}}, ""
 			},
 			wantAgents: []string{"notifications.agent.session-writer"},
 		},
@@ -194,10 +175,7 @@ func TestACommentOnADocumentReachesTheSessionsThatWroteIt(t *testing.T) {
 			name: "an author the comment mentions is left to the mention that reached it, the other authors reached",
 			arrange: func(t *testing.T, database *store.Store) (model.Event, string) {
 				doc := seedDocument(t, database, new("T-1"), "notes", writer, []model.Actor{writer, editor})
-				return model.Event{IssueKey: new("T-1"), Type: "comment.created", Actor: alice, Payload: map[string]any{
-					"id": "00000000-0000-0000-0000-000000000007", "anchor": anchorOn(doc),
-					"mentions": mentionsOf("session-writer"),
-				}}, ""
+				return model.Event{IssueKey: new("T-1"), Type: "comment.created", Actor: alice, Payload: model.CommentEventPayload{Comment: model.Comment{ID: "00000000-0000-0000-0000-000000000007", Anchor: anchorOn(doc), Mentions: mentionOf("session-writer")}}}, ""
 			},
 			deliveries: map[string]string{"session-writer": "sent"},
 			wantAgents: []string{"notifications.agent.session-editor"},
@@ -206,10 +184,7 @@ func TestACommentOnADocumentReachesTheSessionsThatWroteIt(t *testing.T) {
 			name: "an author whose mention failed is reached by the author route",
 			arrange: func(t *testing.T, database *store.Store) (model.Event, string) {
 				doc := seedDocument(t, database, new("T-1"), "notes", writer, []model.Actor{writer, editor})
-				return model.Event{IssueKey: new("T-1"), Type: "comment.created", Actor: alice, Payload: map[string]any{
-					"id": "00000000-0000-0000-0000-000000000015", "anchor": anchorOn(doc),
-					"mentions": mentionsOf("session-writer"),
-				}}, ""
+				return model.Event{IssueKey: new("T-1"), Type: "comment.created", Actor: alice, Payload: model.CommentEventPayload{Comment: model.Comment{ID: "00000000-0000-0000-0000-000000000015", Anchor: anchorOn(doc), Mentions: mentionOf("session-writer")}}}, ""
 			},
 			deliveries: map[string]string{"session-writer": "failed"},
 			wantAgents: []string{"notifications.agent.session-writer", "notifications.agent.session-editor"},
@@ -219,10 +194,7 @@ func TestACommentOnADocumentReachesTheSessionsThatWroteIt(t *testing.T) {
 			claimant: "session-claimant",
 			arrange: func(t *testing.T, database *store.Store) (model.Event, string) {
 				doc := seedDocument(t, database, new("T-1"), "notes", writer, []model.Actor{writer, editor})
-				return model.Event{IssueKey: new("T-1"), Type: "comment.created", Actor: alice, Payload: map[string]any{
-					"id": "00000000-0000-0000-0000-000000000016", "anchor": anchorOn(doc),
-					"mentions": mentionsOf("session-writer"),
-				}}, ""
+				return model.Event{IssueKey: new("T-1"), Type: "comment.created", Actor: alice, Payload: model.CommentEventPayload{Comment: model.Comment{ID: "00000000-0000-0000-0000-000000000016", Anchor: anchorOn(doc), Mentions: mentionOf("session-writer")}}}, ""
 			},
 			deliveries: map[string]string{"session-writer": "failed"},
 			wantAgents: []string{"notifications.agent.session-claimant", "notifications.agent.session-writer"},
@@ -237,10 +209,7 @@ func TestACommentOnADocumentReachesTheSessionsThatWroteIt(t *testing.T) {
 			claimant: "session-claimant",
 			arrange: func(t *testing.T, database *store.Store) (model.Event, string) {
 				doc := seedDocument(t, database, new("T-1"), "notes", writer, []model.Actor{writer, editor})
-				return model.Event{IssueKey: new("T-1"), Type: "comment.created", Actor: alice, Payload: map[string]any{
-					"id": "00000000-0000-0000-0000-000000000018", "anchor": anchorOn(doc),
-					"mentions": mentionsOf("session-writer"),
-				}}, ""
+				return model.Event{IssueKey: new("T-1"), Type: "comment.created", Actor: alice, Payload: model.CommentEventPayload{Comment: model.Comment{ID: "00000000-0000-0000-0000-000000000018", Anchor: anchorOn(doc), Mentions: mentionOf("session-writer")}}}, ""
 			},
 			deliveries: map[string]string{"session-writer": "sent"},
 			wantAgents: []string{"notifications.agent.session-claimant"},
@@ -250,10 +219,7 @@ func TestACommentOnADocumentReachesTheSessionsThatWroteIt(t *testing.T) {
 			claimant: "session-claimant",
 			arrange: func(t *testing.T, database *store.Store) (model.Event, string) {
 				doc := seedDocument(t, database, new("T-1"), "notes", writer, []model.Actor{writer, editor})
-				return model.Event{IssueKey: new("T-1"), Type: "comment.edited", Actor: alice, Payload: map[string]any{
-					"id": "00000000-0000-0000-0000-000000000017", "anchor": anchorOn(doc),
-					"mentions": mentionsOf("session-writer"),
-				}}, ""
+				return model.Event{IssueKey: new("T-1"), Type: "comment.edited", Actor: alice, Payload: model.CommentEventPayload{Comment: model.Comment{ID: "00000000-0000-0000-0000-000000000017", Anchor: anchorOn(doc), Mentions: mentionOf("session-writer")}}}, ""
 			},
 			deliveries: map[string]string{"session-writer": "failed"},
 			wantAgents: []string{"notifications.agent.session-claimant", "notifications.agent.session-writer"},
@@ -267,9 +233,7 @@ func TestACommentOnADocumentReachesTheSessionsThatWroteIt(t *testing.T) {
 			arrange: func(t *testing.T, database *store.Store) (model.Event, string) {
 				doc := seedDocument(t, database, nil, "plan", writer, []model.Actor{writer})
 				root := seedDocumentComment(t, database, doc, model.Actor{Kind: "session", ID: "session-root"})
-				return model.Event{ArtifactID: new(doc), Project: "TT", Type: "comment.created", Actor: alice, Payload: map[string]any{
-					"id": "00000000-0000-0000-0000-000000000008", "reply_to": root,
-				}}, "plan"
+				return model.Event{ArtifactID: new(doc), Project: "TT", Type: "comment.created", Actor: alice, Payload: model.CommentEventPayload{Comment: model.Comment{ID: "00000000-0000-0000-0000-000000000008", ReplyTo: new(root)}}}, "plan"
 			},
 			wantAgents: []string{"notifications.agent.session-root", "notifications.agent.session-writer"},
 		},
@@ -285,9 +249,7 @@ func TestACommentOnADocumentReachesTheSessionsThatWroteIt(t *testing.T) {
 					t.Fatalf("create document ask: %v", err)
 				}
 				seedFollower(t, database, askID, "session-asker")
-				return model.Event{ArtifactID: new(doc), Project: "TT", Type: "comment.created", Actor: alice, Payload: map[string]any{
-					"id": "00000000-0000-0000-0000-000000000009", "ask_id": askID,
-				}}, "plan"
+				return model.Event{ArtifactID: new(doc), Project: "TT", Type: "comment.created", Actor: alice, Payload: model.CommentEventPayload{Comment: model.Comment{ID: "00000000-0000-0000-0000-000000000009", AskID: new(askID)}}}, "plan"
 			},
 			wantAgents: []string{"notifications.agent.session-asker"},
 		},
@@ -295,9 +257,7 @@ func TestACommentOnADocumentReachesTheSessionsThatWroteIt(t *testing.T) {
 			name: "a comment on the issue's conversation, which names no document, reaches no document's writer",
 			arrange: func(t *testing.T, database *store.Store) (model.Event, string) {
 				seedDocument(t, database, new("T-1"), "spec", writer, []model.Actor{writer})
-				return model.Event{IssueKey: new("T-1"), Type: "comment.created", Actor: alice, Payload: map[string]any{
-					"id": "00000000-0000-0000-0000-000000000010",
-				}}, ""
+				return model.Event{IssueKey: new("T-1"), Type: "comment.created", Actor: alice, Payload: model.CommentEventPayload{Comment: model.Comment{ID: "00000000-0000-0000-0000-000000000010"}}}, ""
 			},
 			wantAgents: []string{},
 		},
@@ -305,9 +265,7 @@ func TestACommentOnADocumentReachesTheSessionsThatWroteIt(t *testing.T) {
 			name: "an agent's comment reaches no author, the commenter included",
 			arrange: func(t *testing.T, database *store.Store) (model.Event, string) {
 				doc := seedDocument(t, database, new("T-1"), "notes", writer, []model.Actor{writer, editor})
-				return model.Event{IssueKey: new("T-1"), Type: "comment.created", Actor: writer, Payload: map[string]any{
-					"id": "00000000-0000-0000-0000-000000000011", "anchor": anchorOn(doc),
-				}}, ""
+				return model.Event{IssueKey: new("T-1"), Type: "comment.created", Actor: writer, Payload: model.CommentEventPayload{Comment: model.Comment{ID: "00000000-0000-0000-0000-000000000011", Anchor: anchorOn(doc)}}}, ""
 			},
 			wantAgents: []string{},
 		},
@@ -318,13 +276,14 @@ func TestACommentOnADocumentReachesTheSessionsThatWroteIt(t *testing.T) {
 			seedIssue(t, database, "T-1", nil)
 			event, slug := tc.arrange(t, database)
 			event.ID = 100
+			comment, _ := commentOf(event)
 			for sessionID, outcome := range tc.deliveries {
-				seedMentionDelivery(t, database, payloadString(event.Payload, "id"), sessionID, outcome)
+				seedMentionDelivery(t, database, comment.ID, sessionID, outcome)
 			}
 			event.CreatedAt = fixtureTime
 			event.Notify = events.NewBroker().Notify(event)
 			if event.Type == "comment.created" && len(tc.deliveries) > 0 {
-				seedIntents(t, database, event, payloadString(event.Payload, "id"))
+				seedIntents(t, database, event, comment.ID)
 			}
 			publisher := &recordingPublisher{}
 			if err := publish(context.Background(), Deps{Store: database, Publisher: publisher}, event, slug, routing{claimant: tc.claimant}, map[string]struct{}{}); err != nil {
@@ -360,7 +319,7 @@ func TestAddAuthorRoutesSkipsTheCommenterAmongTheDocumentsWriters(t *testing.T) 
 		IssueKey: new("T-1"),
 		Type:     "comment.created",
 		Actor:    writer,
-		Payload:  map[string]any{"id": "00000000-0000-0000-0000-000000000012", "anchor": anchorOn(doc)},
+		Payload:  model.CommentEventPayload{Comment: model.Comment{ID: "00000000-0000-0000-0000-000000000012", Anchor: anchorOn(doc)}},
 	}
 	if got := routeTopics(t, database, event, addAuthorRoutes); !slices.Equal(got, []string{"notifications.agent.session-editor"}) {
 		t.Fatalf("author routes = %v, want the document's other writer alone", got)

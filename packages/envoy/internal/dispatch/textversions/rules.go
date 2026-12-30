@@ -11,6 +11,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
@@ -275,9 +276,25 @@ func deletedPostVersion(kind string) rule {
 }
 
 func decodePost(e event, kind string) (postPayload, *string, bool, error) {
+	stored, err := model.DecodeEventPayload(e.Type, e.Payload)
+	if err != nil {
+		return postPayload{}, nil, false, fmt.Errorf("%w: %v", errUnreadablePayload, err)
+	}
 	var p postPayload
-	if err := decodePayload(e, &p); err != nil {
-		return postPayload{}, nil, false, err
+	switch post := model.DecodedEventPayload(model.Event{Payload: stored}).(type) {
+	case model.CommentEventPayload:
+		p = postPayload{ID: &post.ID, IssueKey: post.IssueKey, Body: &post.Body, BodyTruncated: post.BodyTruncated}
+	case model.MessageEventPayload:
+		p = postPayload{ID: &post.ID, IssueKey: post.IssueKey, Body: &post.Body, BodyTruncated: post.BodyTruncated}
+	default:
+		if err := decodePayload(e, &p); err != nil {
+			return postPayload{}, nil, false, err
+		}
+	}
+	if p.Body != nil && *p.Body == "" {
+		if body := model.StoredPayloadMembers(e.Payload)["body"]; body == nil || string(body) == "null" {
+			p.Body = nil
+		}
 	}
 	if p.ID == nil || *p.ID == "" {
 		return postPayload{}, nil, false, missing("id")

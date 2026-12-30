@@ -3,6 +3,7 @@ package textversionstest
 import (
 	"context"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -215,9 +216,18 @@ func (issue WrittenIssue) Event(eventType, title string) model.Event {
 }
 
 func (issue WrittenIssue) postEvent(eventType, id, body string) model.Event {
-	key := issue.Key
-	return model.Event{IssueKey: &key, Type: eventType, Actor: author,
-		Payload: map[string]any{"id": id, "issue_key": key, "body": body}}
+	return PostEvent(issue.Key, eventType, id, body, false)
+}
+
+// PostEvent is the event of a comment or a message on the issue key, whose body it holds cut or whole.
+func PostEvent(key, eventType, id, body string, cut bool) model.Event {
+	event := model.Event{IssueKey: &key, Type: eventType, Actor: author}
+	if strings.HasPrefix(eventType, "message.") {
+		event.Payload = model.MessageEventPayload{Message: model.Message{ID: id, IssueKey: &key, Body: body}, BodyTruncated: cut}
+	} else {
+		event.Payload = model.CommentEventPayload{Comment: model.Comment{ID: id, IssueKey: &key, Body: body}, BodyTruncated: cut}
+	}
+	return event
 }
 
 func (issue WrittenIssue) askEvent(eventType, id, question string, answer *model.AskAnswer) model.Event {

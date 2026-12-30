@@ -36,6 +36,9 @@ func declareEventPayload[T any](kind string) EventPayload[T] {
 	return EventPayload[T]{kind: kind}
 }
 
+// Type is the event type that the declaration names.
+func (declaration EventPayload[T]) Type() string { return declaration.kind }
+
 // New constructs an event of the declared type with its owner's addressing fields.
 func (declaration EventPayload[T]) New(owner Event, actor Actor, payload T) Event {
 	return Event{IssueKey: owner.IssueKey, ArtifactID: owner.ArtifactID, ProjectKey: owner.ProjectKey,
@@ -80,34 +83,50 @@ func DecodeEventPayload(kind string, raw []byte) (any, error) {
 	return payload, nil
 }
 
+// DecodedEventPayload is the Go value of an event's payload, whether just written or read back, for a
+// reader that serves several event types and switches on the value's type. A payload that did not decode
+// is an UndecodedEventPayload, and one of a type with no declaration is the value json.Unmarshal gives.
+func DecodedEventPayload(event Event) any {
+	if stored, ok := event.Payload.(storedEventPayload); ok {
+		return stored.value
+	}
+	return event.Payload
+}
+
 // StoredPayloadString reads a string member by its exact JSON name, including after a decode fails.
 func StoredPayloadString(payload any, key string) string {
 	if values, ok := payload.(map[string]any); ok {
 		value, _ := values[key].(string)
 		return value
 	}
+	var value string
+	_ = json.Unmarshal(StoredPayloadMembers(payload)[key], &value)
+	return value
+}
+
+// StoredPayloadMembers is a payload's JSON object by its exact member names, whichever Go form holds
+// the payload, for a reader that withholds and so may not depend on a decode. It is nil for no object.
+func StoredPayloadMembers(payload any) map[string]json.RawMessage {
 	fields, object := payload.(map[string]json.RawMessage)
-	if !object {
-		var raw json.RawMessage
-		switch stored := payload.(type) {
-		case interface{ StoredJSON() json.RawMessage }:
-			raw = stored.StoredJSON()
-		case json.RawMessage:
-			raw = stored
-		default:
-			var err error
-			raw, err = json.Marshal(payload)
-			if err != nil {
-				return ""
-			}
-		}
-		if err := json.Unmarshal(raw, &fields); err != nil {
-			return ""
+	if object {
+		return fields
+	}
+	var raw json.RawMessage
+	switch stored := payload.(type) {
+	case interface{ StoredJSON() json.RawMessage }:
+		raw = stored.StoredJSON()
+	case json.RawMessage:
+		raw = stored
+	default:
+		var err error
+		if raw, err = json.Marshal(payload); err != nil {
+			return nil
 		}
 	}
-	var value string
-	_ = json.Unmarshal(fields[key], &value)
-	return value
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		return nil
+	}
+	return fields
 }
 
 type storedEventPayload struct {

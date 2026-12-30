@@ -76,7 +76,7 @@ func TestAnUnreachableNATSReleasesTheBatchAndSendsNothingAfterIt(t *testing.T) {
 	event := seedRoutedCommentReply(t, database, broker)
 	next := appendEvent(t, database, broker, model.Event{
 		IssueKey: new("T-1"), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
-		Payload: model.Message{ID: "5a660655-04ad-4ce0-8a9b-93dd03c412b7", IssueKey: new("T-1"), Body: "Next"},
+		Payload: model.MessageEventPayload{Message: model.Message{ID: "5a660655-04ad-4ce0-8a9b-93dd03c412b7", IssueKey: new("T-1"), Body: "Next"}},
 	})
 	unreachable := fmt.Errorf("bus: %w: waiting for NATS to reconnect: context deadline exceeded", envoybustest.ErrUnavailable)
 	publisher := &countingPublisher{fail: unreachable}
@@ -226,8 +226,7 @@ func publishOnce(t *testing.T, database *store.Store, publisher Publisher, event
 	if err != nil {
 		t.Fatalf("encode payload: %v", err)
 	}
-	event.Payload = nil
-	if err := json.Unmarshal(raw, &event.Payload); err != nil {
+	if event.Payload, err = model.DecodeEventPayload(event.Type, raw); err != nil {
 		t.Fatalf("decode payload: %v", err)
 	}
 	route := "role:reviewer"

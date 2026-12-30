@@ -275,8 +275,12 @@ func TestNoCommentTellsOfAnEventWhileALaterReleaseSendsItsPost(t *testing.T) {
 				t.Fatalf("begin the end of the event's copy: %v", err)
 			}
 			defer tx.Rollback(t.Context())
+			var payload any = model.CommentEventPayload{Comment: model.Comment{ID: post.ID}}
+			if row.kind == message {
+				payload = model.MessageEventPayload{Message: model.Message{ID: post.ID}}
+			}
 			event, err := (*api.ServerDepsForTest(rig.server)).Events.Append(t.Context(), tx,
-				core.OwnerEventForTest(core.IssueOwnerForTest(rig.issue), row.kind+".created", model.Actor{Kind: "user", ID: "alice"}, map[string]any{"id": post.ID}))
+				core.OwnerEventForTest(core.IssueOwnerForTest(rig.issue), row.kind+".created", model.Actor{Kind: "user", ID: "alice"}, payload))
 			if err != nil {
 				t.Fatalf("append the event of the %s: %v", row.kind, err)
 			}

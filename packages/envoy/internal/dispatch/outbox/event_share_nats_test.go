@@ -264,7 +264,7 @@ func TestRunPublishesAStandInForAnEventNATSRefuses(t *testing.T) {
 		t.Fatalf("the stand-in's event id is %q, want %q", envelope.EventID, want)
 	}
 	want := payloadSummary(model.Event{
-		IssueKey: new("T-1"), Type: "comment.created", Payload: map[string]any{"body": body},
+		IssueKey: new("T-1"), Type: "comment.created", Payload: model.CommentEventPayload{Comment: model.Comment{Body: body}},
 	}, "")
 	if envelope.PayloadSummary != want {
 		t.Fatalf("the stand-in's payload_summary is %q, want the refused event's %q", envelope.PayloadSummary, want)

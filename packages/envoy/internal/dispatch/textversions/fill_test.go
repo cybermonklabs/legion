@@ -402,9 +402,12 @@ func TestAFillStopsAtAnEventItsRulesCannotRead(t *testing.T) {
 			var event int64
 			textversionstest.Commit(t, database, func(tx pgx.Tx) {
 				appended, err := broker.Append(t.Context(), tx, model.Event{IssueKey: &key, Type: "comment.created",
-					Actor: model.Actor{Kind: "user", ID: "alice"}, Payload: map[string]any{"id": uuid.NewString(), "issue_key": key}})
+					Actor: model.Actor{Kind: "user", ID: "alice"}, Payload: model.CommentEventPayload{Comment: model.Comment{ID: uuid.NewString(), IssueKey: &key}}})
 				if err != nil {
 					t.Fatalf("append the unreadable event: %v", err)
+				}
+				if _, err := tx.Exec(t.Context(), `update events set payload = payload - 'body' where id = $1`, appended.ID); err != nil {
+					t.Fatalf("take the body from the unreadable event: %v", err)
 				}
 				event = appended.ID
 			})
@@ -498,8 +501,7 @@ func TestOnlyAnIDTheFillCastsMustBeAUUID(t *testing.T) {
 	}
 	post := func(eventType string, cut bool) func(id string) model.Event {
 		return func(id string) model.Event {
-			return model.Event{IssueKey: &key, Type: eventType, Actor: actor, Payload: map[string]any{
-				"id": id, "issue_key": key, "body": "The verifiers read the old key until Monday.", "body_truncated": cut}}
+			return textversionstest.PostEvent(key, eventType, id, "The verifiers read the old key until Monday.", cut)
 		}
 	}
 	type testCase struct {

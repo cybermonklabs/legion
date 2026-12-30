@@ -31,7 +31,7 @@ func earlierEventAndComment(t *testing.T, database *store.Store, broker *events.
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	earlier = appendEvent(t, database, broker, model.Event{
 		IssueKey: new("T-1"), Type: "message.created", Actor: alice,
-		Payload: model.Message{ID: "6b1b1c5e-0d3a-4c38-9b7e-0a5f8a0c0101", IssueKey: new("T-1"), Body: "earlier"},
+		Payload: model.MessageEventPayload{Message: model.Message{ID: "6b1b1c5e-0d3a-4c38-9b7e-0a5f8a0c0101", IssueKey: new("T-1"), Body: "earlier"}},
 	})
 	commentID = seedComment(t, database, "T-1", alice, "@s1 look", nil)
 	comment = appendEvent(t, database, broker, model.Event{
@@ -130,9 +130,9 @@ func TestTheCopyRuleReadsTheNewestEventOfADocumentOrAProject(t *testing.T) {
 				broker := events.NewBroker()
 				of, lastSeq := owner.seed(t, database)
 				earlier, comment := of, of
-				earlier.Type, earlier.Actor, earlier.Payload = "message.created", alice, map[string]any{"body": "earlier"}
+				earlier.Type, earlier.Actor, earlier.Payload = "message.created", alice, model.MessageEventPayload{Message: model.Message{Body: "earlier"}}
 				earlier = appendEvent(t, database, broker, earlier)
-				comment.Type, comment.Actor, comment.Payload = "comment.created", alice, map[string]any{"body": "@s1 look"}
+				comment.Type, comment.Actor, comment.Payload = "comment.created", alice, model.CommentEventPayload{Comment: model.Comment{Body: "@s1 look"}}
 				comment = appendEvent(t, database, broker, comment)
 				if _, err := database.Pool.Exec(ctx, `
 					update events set owed_keys = '{}', owed_seq = (`+lastSeq+`) - $2 where id = $1

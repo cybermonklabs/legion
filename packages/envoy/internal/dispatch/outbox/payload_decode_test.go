@@ -3,6 +3,7 @@ package outbox
 import (
 	"encoding/json"
 	"log/slog"
+	"maps"
 	"reflect"
 	"strings"
 	"testing"
@@ -399,6 +400,78 @@ func TestUndecodedPayloadSummaryNamesNoMember(t *testing.T) {
 			if item.PayloadSummary != want {
 				t.Errorf("%s %s: summary=%q, want %q", kind, raw, item.PayloadSummary, want)
 			}
+		}
+	}
+}
+
+func TestPostReadersReadWrittenAndStoredPayloadsAlike(t *testing.T) {
+	t.Parallel()
+	person := model.Actor{Kind: "user", ID: "alice"}
+	read := func(event model.Event) map[string]any {
+		item, err := envelope(event, "", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		kind, id, delivered := deliveredItem(event)
+		comment, session, reached := mentionReached(event)
+		return map[string]any{
+			"roles": addressedRoles(event), "thread": eventThread(event), "document": commentedDocument(event),
+			"mentions": carriesMentionIntents(event), "summary": item.PayloadSummary, "reply": item.InReplyTo,
+			"follower": followerSession(event), "delivered": []any{kind, id, delivered}, "reached": []any{comment, session, reached},
+		}
+	}
+	none := map[string]any{
+		"roles": []string(nil), "thread": "", "document": "", "mentions": false, "reply": "",
+		"follower": "", "delivered": []any{"", "", false}, "reached": []any{"", "", false},
+	}
+	for _, tc := range []struct {
+		kind    string
+		payload any
+		want    map[string]any
+	}{
+		{"comment.created", model.CommentEventPayload{Comment: model.Comment{
+			ID: "c-1", Body: "look", ReplyTo: new("c-0"), Anchor: anchorOn("doc-1"),
+			Mentions: []model.Mention{{Target: "role:reviewer", Delivery: "steer"}},
+		}}, map[string]any{
+			"roles": []string{"reviewer"}, "thread": "c-0", "document": "doc-1", "mentions": true, "reply": "c-0",
+			"summary": "TEST-1 comment created: look", "delivered": []any{"comment", "c-1", true},
+		}},
+		{"comment.answered", model.CommentEventPayload{Comment: model.Comment{ID: "c-2", Body: "yes", ReplyTo: new("c-1"), AskID: new("a-1")}}, map[string]any{
+			"reply": "a-1", "summary": "TEST-1 comment answered: yes", "delivered": []any{"comment", "c-2", true},
+		}},
+		{"comment.delivery", model.CommentDeliveryEventPayload{CommentID: "c-1", State: model.DeliveryStateSent, SessionID: new(" s-1 ")}, map[string]any{
+			"summary": "TEST-1 comment delivery", "delivered": []any{"comment", "", false}, "reached": []any{"c-1", "s-1", true},
+		}},
+		{"message.created", model.MessageEventPayload{Message: model.Message{
+			ID: "m-1", Body: "go", Target: new("role:reviewer"), InReplyTo: new("m-0"),
+		}}, map[string]any{
+			"roles": []string{"reviewer"}, "reply": "m-0", "summary": "TEST-1 message created: go",
+		}},
+		{"thread.follower_added", model.ThreadFollowerEventPayload{CommentID: "c-1", SessionID: "s-1", By: person}, map[string]any{
+			"follower": "s-1", "summary": "TEST-1 thread follower_added: s-1",
+		}},
+	} {
+		want := maps.Clone(none)
+		maps.Copy(want, tc.want)
+		event := model.Event{ID: 42, Type: tc.kind, IssueKey: new("TEST-1"), Project: "TEST", Actor: person, Payload: tc.payload}
+		if got := read(event); !reflect.DeepEqual(got, want) {
+			t.Errorf("written %s = %v, want %v", tc.kind, got, want)
+		}
+		raw, err := json.Marshal(tc.payload)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if event.Payload, err = model.DecodeEventPayload(tc.kind, raw); err != nil {
+			t.Fatal(err)
+		}
+		if got := read(event); !reflect.DeepEqual(got, want) {
+			t.Errorf("stored %s = %v, want %v", tc.kind, got, want)
+		}
+		event.Payload = model.UndecodedEventPayload(raw)
+		undecoded := maps.Clone(none)
+		undecoded["summary"], _, _ = strings.Cut(want["summary"].(string), ":")
+		if got := read(event); !reflect.DeepEqual(got, undecoded) {
+			t.Errorf("undecoded %s = %v, want %v", tc.kind, got, undecoded)
 		}
 	}
 }

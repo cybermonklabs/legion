@@ -394,8 +394,8 @@ func TestReportUnsubscribeRequestReturnsNotFoundForInvalidOrOtherEventID(t *test
 		"session_id": apitest.BrokerTestSession, "by": session, "topics": []string{api.IssueSubscriberBaseForTest(fixture.Issue) + ".>"},
 		"request_event_id": ownReq.ID, "reported": true,
 	}, time.Time{})
-	ownOther := testserver.SeedUnsubscribeEvent(t, rig.Database, own, "thread.follower_added", session, map[string]any{
-		"session_id": apitest.BrokerTestSession, "by": session,
+	ownOther := testserver.SeedUnsubscribeEvent(t, rig.Database, own, "thread.follower_added", session, model.ThreadFollowerEventPayload{
+		SessionID: apitest.BrokerTestSession, By: session,
 	}, time.Time{})
 	var issueCreatedID int64
 	if err := rig.Database.Pool.QueryRow(context.Background(), `

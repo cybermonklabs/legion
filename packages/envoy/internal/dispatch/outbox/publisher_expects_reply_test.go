@@ -43,7 +43,7 @@ func TestNoEventEnvelopeSaysAnythingAboutAReply(t *testing.T) {
 			name: "a comment",
 			event: model.Event{
 				ID: 4, IssueKey: new("T-1"), Type: "comment.created", CreatedAt: fixtureTime,
-				Payload: map[string]any{"id": "comment-9", "body": "Slice 3 is pushed."},
+				Payload: model.CommentEventPayload{Comment: model.Comment{ID: "comment-9", Body: "Slice 3 is pushed."}},
 			},
 		},
 	} {
