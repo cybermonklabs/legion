@@ -4,7 +4,7 @@
 // the head of an installed parent's pull request whose head is a fork's commit: for a check with no
 // ci_repo, the parent's record where the CI serving's record of the parent holds a fact of the
 // commit (Dispatch's own record knows the commit, or the listener holds a record of the parent's
-// pull request there), and else the fork's (ciRecordHead). Main named that head by the parent, so it
+// pull request there), and else the fork's (SelectCIRecords). Main named that head by the parent, so it
 // stored such a fallback under the parent; that result keeps its key where the check reads the
 // parent's record, and stands nowhere where it reads the fork's. The results route finds a
 // supersession marked under either key through the same lookup the settler reads.

@@ -1,6 +1,7 @@
 package delivery
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -53,10 +54,12 @@ type writerRig struct {
 type writerPull struct {
 	repo     string
 	number   int
+	pullID   int64
 	headRepo string
 	headID   int64
 	deleted  bool
 	headRef  string
+	baseRef  string
 	title    string
 	body     string
 	commits  []string
@@ -66,6 +69,10 @@ type writerPull struct {
 func (p writerPull) key() string { return fmt.Sprintf("%s#%d", p.repo, p.number) }
 
 func (p writerPull) sha() string { return fmt.Sprintf("%040d", 4200000+p.number) }
+
+func (p writerPull) githubID() int64 {
+	return cmp.Or(p.pullID, testPullRequestID(p.repo, p.number))
+}
 
 func (p writerPull) url() string {
 	return fmt.Sprintf("https://github.com/%s/pull/%d", p.repo, p.number)
@@ -85,11 +92,11 @@ func (p writerPull) json() map[string]any {
 		state = "open"
 	}
 	return map[string]any{
-		"id":     testPullRequestID(p.repo, p.number),
+		"id":     p.githubID(),
 		"number": p.number, "title": p.title, "body": p.body, "html_url": p.url(),
 		"state": state, "merged": false, "updated_at": writerReadAt,
 		"head": map[string]any{"ref": p.headRef, "sha": p.sha(), "repo": head},
-		"base": map[string]any{"ref": "main", "repo": repositoryJSON(p.repo, testRepositoryID(p.repo))},
+		"base": map[string]any{"ref": cmp.Or(p.baseRef, "main"), "repo": repositoryJSON(p.repo, testRepositoryID(p.repo))},
 	}
 }
 
@@ -97,7 +104,7 @@ func (p writerPull) envelope(withID bool) map[string]string {
 	payload := map[string]string{
 		"kind": "pr", "action": "edited", "repo": p.repo, "number": strconv.Itoa(p.number),
 		"title": p.title, "body": p.body, "head_ref": p.headRef, "head_repo": p.headRepo,
-		"head_sha": p.sha(), "base_ref": "main", "state": "open", "merged": "false", "url": p.url(),
+		"head_sha": p.sha(), "base_ref": cmp.Or(p.baseRef, "main"), "state": "open", "merged": "false", "url": p.url(),
 		"updated_at": writerReadAt,
 	}
 	if withID && p.headID != 0 {
@@ -311,6 +318,36 @@ func (r *writerRig) event(p writerPull, withID bool) error {
 	intake := newIntake(tuningFor(r.t), nil, r.pool, nil, r.client, events.NewBroker(), nil, NewAttributor())
 	_, err := intake.recordPullRequestHead(r.ctx, p.envelope(withID), p.number)
 	return err
+}
+
+func (r *writerRig) webhook(p writerPull, action, updatedAt string) {
+	r.t.Helper()
+	repositoryID := testRepositoryID(p.repo)
+	pull := p.json()
+	pull["updated_at"] = updatedAt
+	payload := envelopePayload(r.t, map[string]any{
+		"action":       action,
+		"repository":   repositoryJSON(p.repo, repositoryID),
+		"pull_request": pull,
+	})
+	if payload["pull_repository_id"] != strconv.FormatInt(repositoryID, 10) ||
+		payload["pull_request_id"] != strconv.FormatInt(p.githubID(), 10) {
+		r.t.Fatalf("%s event for %s omitted or changed the parent and pull request IDs: %v", action, p.key(), payload)
+	}
+	headID, hasHeadID := payload["head_repo_id"]
+	_, hasHeadName := payload["head_repo"]
+	deleted, hasDeleted := payload["head_repo_deleted"]
+	if p.deleted {
+		if deleted != "true" || hasHeadID || hasHeadName {
+			r.t.Fatalf("%s event for %s with head.repo null: %v; want the deletion marker without a head name or ID", action, p.key(), payload)
+		}
+	} else if hasDeleted || payload["head_repo"] != p.headRepo || headID != strconv.FormatInt(p.headID, 10) {
+		r.t.Fatalf("%s event for %s with a live fork: %v; want the fork name and ID", action, p.key(), payload)
+	}
+	intake := newIntake(tuningFor(r.t), nil, r.pool, nil, r.client, events.NewBroker(), nil, NewAttributor())
+	if _, err := intake.pullRequestWriter().recordPullRequestHead(r.ctx, payload, p.number); err != nil {
+		r.t.Fatalf("write the %s event for %s: %v", action, p.key(), err)
+	}
 }
 
 // eventThrough is the parent's event of p sent at updatedAt, attributed with client's GitHub.
@@ -803,7 +840,6 @@ func TestARenamedThenDeletedForkKeepsTheIssue(t *testing.T) {
 func TestAnEditedPullRequestKeepsVerifiedCreditAfterItsForkIsDeleted(t *testing.T) {
 	t.Parallel()
 	r := newWriterRig(t, true)
-	intake := newIntake(tuningFor(t), nil, r.pool, nil, r.client, events.NewBroker(), nil, NewAttributor())
 	checkCredit := func(step string, p writerPull, want string) {
 		t.Helper()
 		var title string
@@ -817,42 +853,14 @@ func TestAnEditedPullRequestKeepsVerifiedCreditAfterItsForkIsDeleted(t *testing.
 				step, p.key(), title, creditedTo(issue), p.title, want)
 		}
 	}
-	writeEvent := func(p writerPull, action, updatedAt string) {
-		t.Helper()
-		repositoryID := testRepositoryID(p.repo)
-		pull := p.json()
-		pull["updated_at"] = updatedAt
-		payload := envelopePayload(t, map[string]any{
-			"action":       action,
-			"repository":   repositoryJSON(p.repo, repositoryID),
-			"pull_request": pull,
-		})
-		if payload["pull_repository_id"] != strconv.FormatInt(repositoryID, 10) ||
-			payload["pull_request_id"] != strconv.FormatInt(testPullRequestID(p.repo, p.number), 10) {
-			t.Fatalf("%s event for %s omitted or changed the parent and pull request IDs: %v", action, p.key(), payload)
-		}
-		headID, hasHeadID := payload["head_repo_id"]
-		_, hasHeadName := payload["head_repo"]
-		deleted, hasDeleted := payload["head_repo_deleted"]
-		if p.deleted {
-			if deleted != "true" || hasHeadID || hasHeadName {
-				t.Fatalf("%s event for %s with head.repo null: %v; want the deletion marker without a head name or ID", action, p.key(), payload)
-			}
-		} else if hasDeleted || payload["head_repo"] != p.headRepo || headID != strconv.FormatInt(p.headID, 10) {
-			t.Fatalf("%s event for %s with a live fork: %v; want the fork name and ID", action, p.key(), payload)
-		}
-		if _, err := intake.pullRequestWriter().recordPullRequestHead(r.ctx, payload, p.number); err != nil {
-			t.Fatalf("write the %s event for %s: %v", action, p.key(), err)
-		}
-	}
 
 	unverified := writerPull{repo: parentRepo, number: 1601, deleted: true, headRef: "legion/" + r.issue, title: "First seen after deletion"}
-	writeEvent(unverified, "edited", writerLaterAt)
+	r.webhook(unverified, "edited", writerLaterAt)
 	checkCredit("edited event for a fork with no verified history", unverified, "")
 
 	verified := writerPull{repo: parentRepo, number: 1602, headRepo: forkRepo, headID: writerForkID,
 		headRef: "legion/" + r.issue, title: "Before the fork was deleted"}
-	writeEvent(verified, "opened", writerStoredAt)
+	r.webhook(verified, "opened", writerStoredAt)
 	checkCredit("opened event with a live fork", verified, r.issue)
 
 	verified.deleted, verified.title = true, "After the fork was deleted"
@@ -868,8 +876,92 @@ func TestAnEditedPullRequestKeepsVerifiedCreditAfterItsForkIsDeleted(t *testing.
 	}
 
 	verified.title = "Edited after the fork was deleted"
-	writeEvent(verified, "edited", writerLaterAt)
+	r.webhook(verified, "edited", writerLaterAt)
 	checkCredit("edited event with a deleted verified fork", verified, r.issue)
+}
+
+func TestADeletedForkEditKeepsCreditFromCommitTrailers(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name       string
+		repo       string
+		baseRef    string
+		credited   bool
+		incomplete bool
+	}{
+		{name: "stored commit keys", repo: parentRepo, baseRef: "main", credited: true},
+		{name: "missing commit keys for the new base", repo: parentRepo, baseRef: "release", credited: true, incomplete: true},
+		{name: "deletion without a verified fork clears credit", repo: forkRepo, baseRef: "main"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newWriterRig(t, true)
+			p := r.serve(writerPull{repo: tc.repo, number: 1608, headRepo: forkRepo, headID: writerForkID,
+				headRef: "popup-fix", title: "Fix the popup", commits: []string{"Draw it\n\nDispatch: " + r.issue}})
+			if err := r.refresh(p); err != nil {
+				t.Fatalf("refresh the live head of %s: %v", p.key(), err)
+			}
+			requirePullProviderIDs(t, r.ctx, r.pool, p.repo, p.number, testRepositoryID(p.repo), p.githubID())
+			if row := r.row(p.repo, p.number); row.issue != r.issue || row.source != string(sourceCommitMessage) ||
+				row.headRepo != forkRepo || row.headRepoID != writerForkID || !row.read || !row.complete {
+				t.Fatalf("after refresh, %s = %+v; want a complete read crediting %s by its commit trailer with repository ID %d", p.key(), row, r.issue, writerForkID)
+			}
+			keys, err := storedCommitKeys(r.ctx, r.pool, p.repo, p.number, p.sha(), "main")
+			if err != nil || keys == nil || len(keys.trailerKeys) != 1 || keys.trailerKeys[0] != r.issue {
+				t.Fatalf("after refresh, %s's stored commit keys for main = %+v, %v; want the trailer for %s", p.key(), keys, err, r.issue)
+			}
+
+			p.deleted, p.baseRef, p.title = true, tc.baseRef, "Describe the popup fix"
+			r.serve(p)
+			r.webhook(p, "edited", writerLaterAt)
+
+			want := writerWant{headRepo: forkRepo, headRepoID: writerForkID, incomplete: tc.incomplete, commits: 1}
+			source := sourceNone
+			if tc.credited {
+				want.issue = r.issue
+				source = sourceCommitMessage
+			}
+			r.check("deleted head's edit", p, want)
+			if row := readHead(t, r.ctx, r.pool, p.repo, p.number); row.BaseRef != tc.baseRef || row.AttributionSource != string(source) {
+				t.Errorf("the deleted head's edit stored base %q and attribution source %q, want %q and %q",
+					row.BaseRef, row.AttributionSource, tc.baseRef, source)
+			}
+		})
+	}
+}
+
+func TestADeletedForkCannotBorrowAnotherPullRequestsVerifiedFork(t *testing.T) {
+	t.Parallel()
+	for _, name := range []string{"event", "refresh"} {
+		t.Run(name, func(t *testing.T) {
+			const originalID, replacementID = 17001, 17002
+			r := newWriterRig(t, true)
+			p := r.serve(writerPull{number: 1609, pullID: originalID, headRepo: forkRepo, headID: writerForkID,
+				headRef: "popup-fix", title: "Original pull request"})
+			if err := r.refresh(p); err != nil {
+				t.Fatalf("refresh the original pull request at %s: %v", p.key(), err)
+			}
+			requirePullProviderIDs(t, r.ctx, r.pool, p.repo, p.number, testRepositoryID(p.repo), originalID)
+			if row := r.row(p.repo, p.number); row.issue != "" || row.headRepo != forkRepo || row.headRepoID != writerForkID {
+				t.Fatalf("original pull request %d at %s = %+v; want no credit and verified fork %s with ID %d",
+					originalID, p.key(), row, forkRepo, writerForkID)
+			}
+
+			p.pullID, p.deleted, p.headRef, p.title = replacementID, true, "legion/"+r.issue, "Replacement pull request"
+			r.serve(p)
+			for _, step := range []string{"first", "repeat"} {
+				if name == "event" {
+					r.webhook(p, "edited", writerLaterAt)
+				} else if err := r.refresh(p); err != nil {
+					t.Fatalf("%s refresh of the replacement pull request at %s: %v", step, p.key(), err)
+				}
+				requirePullProviderIDs(t, r.ctx, r.pool, p.repo, p.number, testRepositoryID(p.repo), replacementID)
+				if row := r.row(p.repo, p.number); row.issue != "" {
+					t.Errorf("the %s %s credited replacement pull request %d at %s to %s using the original pull request %d's fork",
+						step, name, replacementID, p.key(), row.issue, originalID)
+				}
+			}
+		})
+	}
 }
 
 func TestADeletedForkRefreshKeepsCreditWithOnlyAHeldRepositoryID(t *testing.T) {
@@ -1523,31 +1615,59 @@ func TestAParentWriteEndsTheForksCommitPullHold(t *testing.T) {
 	}
 }
 
-// TestTheMoveIntoASurvivorThatCreditsNobodyRecordsNoMove is red-team finding 11: a fork-keyed row
-// moved onto a survivor under the parent that credits nobody records no move, and leaves the survivor
-// unread so its refresh judges it once.
+// TestTheMoveIntoASurvivorThatCreditsNobodyRecordsNoMove keeps the dropped row's credit
+// until the surviving parent row has been read again.
 func TestTheMoveIntoASurvivorThatCreditsNobodyRecordsNoMove(t *testing.T) {
 	t.Parallel()
 	r := newWriterRig(t, false)
-	readAt := time.Now().Add(-time.Hour)
-	storeForkKeyedRow(t, r.ctx, r.pool, 541, parentURL(541), "open", r.issue, readAt)
-	survivor := writerPull{repo: parentRepo, number: 541, headRepo: forkRepo, headID: writerForkID, headRef: "legion/work", title: "the work"}
+	const number = 541
+	readAt, err := time.Parse(time.RFC3339, writerStoredAt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	survivor := writerPull{repo: parentRepo, number: number, headRepo: forkRepo, headID: writerForkID,
+		headRef: "legion/work", title: "The work", commits: []string{"Do the work"}}
+	storeForkKeyedRow(t, r.ctx, r.pool, number, survivor.url(), "open", r.issue, readAt)
+	if _, err := r.pool.Exec(r.ctx, `
+		update pull_request_heads set head_sha = $3, title = $4, attribution_source = 'title_body'
+		where repo = $1 and number = $2`, forkRepo, number, survivor.sha(), r.issue+": The work"); err != nil {
+		t.Fatalf("store the fork-keyed row's old title: %v", err)
+	}
 	r.seed(survivor, writerSeed{headRepo: forkRepo, headRepoID: writerForkID})
 	r.serve(survivor)
-	moves := len(attributionEvents(t, r.ctx, r.pool, r.issue))
 	reconcile := NewReconcile(r.pool, r.client, events.NewBroker(), NewAttributor())
-	if _, _, err := reconcile.moveParentPullRequests(r.ctx); err != nil {
-		t.Fatalf("the move: %v", err)
+	if moved, _, err := reconcile.moveParentPullRequests(r.ctx); err != nil || moved != 1 {
+		t.Fatalf("the parent move answered %d, %v; want one moved row", moved, err)
 	}
-	if after := len(attributionEvents(t, r.ctx, r.pool, r.issue)); after != moves {
-		t.Errorf("the move recorded %d attribution moves, want none", after-moves)
+	if after := len(attributionEvents(t, r.ctx, r.pool, r.issue)); after != 0 {
+		t.Errorf("the move recorded %d attribution events, want zero before refresh", after)
 	}
-	row := r.row(parentRepo, 541)
-	if !row.found || row.read || row.issue != "" {
-		t.Errorf("the survivor (%s, 541) = %+v, want it credited to nobody and unread", parentRepo, row)
+	row := r.row(parentRepo, number)
+	if !row.found || row.read || row.issue != r.issue || row.source != string(sourceTitleBody) {
+		t.Errorf("after the move, the survivor %s = %+v, want it credited to %s from the old title and unread", survivor.key(), row, r.issue)
 	}
-	if r.row(forkRepo, 541).found {
+	if r.row(forkRepo, number).found {
 		t.Error("the fork-keyed row is still stored")
+	}
+
+	due, err := listDueParentPullRequests(r.ctx, r.pool, readAt.Add(-time.Second), ParentPullRequestBatch)
+	if err != nil || len(due) != 1 || due[0].Repo != parentRepo || due[0].Number != number || due[0].CheckedAt != nil {
+		t.Fatalf("parent heads due immediately after the move = %+v, %v; want only %s", due, err, survivor.key())
+	}
+	if err := r.refresh(survivor); err != nil {
+		t.Fatalf("refresh the surviving parent row: %v", err)
+	}
+	r.check("after refresh of the survivor", survivor, writerWant{
+		headRepo: forkRepo, headRepoID: writerForkID, readVia: forkRepo, commits: 1,
+	})
+	history := attributionEvents(t, r.ctx, r.pool, r.issue)
+	if len(history) != 1 {
+		t.Fatalf("the refresh left %d attribution events, want one loss of %s", len(history), r.issue)
+	}
+	loss := history[0].Payload
+	if loss.Repo != parentRepo || loss.Number != number || loss.URL != survivor.url() ||
+		creditedTo(loss.From) != r.issue || loss.To != nil || loss.Source != string(sourceNone) {
+		t.Errorf("after refresh, attribution event = %+v; want %s losing %s", loss, r.issue, survivor.key())
 	}
 }
 

@@ -205,7 +205,7 @@ func TestAPreSwitchResultsReadOfAParentsHeadListsTheForksCheckRunsAlone(t *testi
 // TestEveryReaderTakesTheParentsListenerRecordForAParentScopedCheckBeforeTheSwitch: before the CI
 // serving switch, a check whose ci_repo names the parent reads, at a parent's pull request whose head
 // is the fork's commit, the listener's record of the parent's pull request at the results route, the
-// settler and the gate alike: each takes the record ciRecordHead names, and of the parent's record,
+// settler and the gate alike: each takes the record SelectCIRecords names, and of the parent's record,
 // the keys of the parent's pull requests at the head. So the three answer the parent's verdict where
 // the parent's record and the fork's disagree, either way round.
 //

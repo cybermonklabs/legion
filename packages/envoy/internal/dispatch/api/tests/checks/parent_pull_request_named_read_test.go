@@ -289,9 +289,48 @@ func TestScopedCIRecordDoesNotFallBackToAnotherRepository(t *testing.T) {
 		if err != nil || got.Repo != tc.want {
 			t.Errorf("no candidate with ci_repo %q: repository %q, err=%v, want %q", tc.scope, got.Repo, err, tc.want)
 		}
-		direct := core.CiRecordHeadForTest(head, tc.scope, []delivery.NewestHead{head}, nil, nil, nil)
-		if direct.Repo != tc.want {
-			t.Errorf("nonmatching candidate with ci_repo %q: repository %q, want %q", tc.scope, direct.Repo, tc.want)
+		choices := core.SelectCIRecords(head, tc.scope, []delivery.NewestHead{head}, nil, nil, nil)
+		if tc.want == "" {
+			if len(choices) != 0 {
+				t.Errorf("nonmatching candidate with ci_repo %q: chose %+v, want no record", tc.scope, choices)
+			}
+		} else if len(choices) != 1 || choices[0].Repo != tc.want {
+			t.Errorf("nonmatching candidate with ci_repo %q: chose %+v, want %q", tc.scope, choices, tc.want)
+		}
+	}
+}
+
+func TestSelectCIRecordsPrefersApplyingCurrentRowsThenLowestNumber(t *testing.T) {
+	t.Parallel()
+	fork := delivery.NewestHead{Repo: "acme/widgets", Number: 5, HeadSHA: "h1"}
+	parent := delivery.NewestHead{Repo: "acme-upstream/widgets", HeadRepo: "acme/widgets", Number: 70, HeadSHA: "h1"}
+	other := delivery.NewestHead{Repo: "acme/third", Number: 3, HeadSHA: "h1"}
+	a := delivery.NewestHead{Repo: "a/x", Number: 5, HeadSHA: "h1"}
+	b := delivery.NewestHead{Repo: "b/x", Number: 5, HeadSHA: "h1"}
+	isParent := func(row delivery.NewestHead) bool { return row.Number == 70 }
+	for _, tc := range []struct {
+		name             string
+		rows             []delivery.NewestHead
+		scope            string
+		applies, current func(delivery.NewestHead) bool
+		want             delivery.NewestHead
+	}{
+		{"lowest number", []delivery.NewestHead{parent, fork}, "", nil, nil, fork},
+		{"only applicable row", []delivery.NewestHead{fork, parent}, "", isParent, nil, parent},
+		{"parent scope", []delivery.NewestHead{other, parent}, parent.Repo, nil, nil, parent},
+		{"fork scope", []delivery.NewestHead{other, parent}, fork.Repo, nil, nil, parent},
+		{"current before former", []delivery.NewestHead{fork, parent}, "", nil, isParent, parent},
+		{"byte order breaks ties", []delivery.NewestHead{b, a}, "", nil, nil, a},
+		{"none applicable", []delivery.NewestHead{fork, parent}, "", func(delivery.NewestHead) bool { return false }, nil, delivery.NewestHead{}},
+		{"none in scope", []delivery.NewestHead{fork}, other.Repo, nil, nil, delivery.NewestHead{}},
+	} {
+		choices := core.SelectCIRecords(tc.rows[0], tc.scope, tc.rows, tc.applies, tc.current, nil)
+		var first delivery.NewestHead
+		if len(choices) > 0 && len(choices[0].Rows) > 0 {
+			first = choices[0].Rows[0]
+		}
+		if first != tc.want {
+			t.Errorf("%s: selected row %+v, want %+v", tc.name, first, tc.want)
 		}
 	}
 }

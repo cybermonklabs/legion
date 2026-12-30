@@ -223,7 +223,7 @@ func (c *ComparisonReader) namedBasisHolds(ctx context.Context, issueKey string,
 // CI-absent result Dispatch wrote after it verified the job's absence in the CI record the check
 // reads (resultCIRecords), is at a head a basis compared names under both scope and the result's
 // repository (repo): a parent's pull request whose head is the fork's commit, whose CI record the
-// check's ci_repo chose (ciRecordHead). Under a ci_repo of the parent, only that CI, or the fallback
+// check's ci_repo chose (SelectCIRecords). Under a ci_repo of the parent, only that CI, or the fallback
 // its absence allows, stands at the head; a recorded result does not, since the head is named by its
 // commit repository, unless the results writer recorded it under the issue's link to that pull
 // request (LinkedParentHeadRecorded). Whether the fallback counts is the CI's to say (subjectState's

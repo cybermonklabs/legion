@@ -198,6 +198,9 @@ func (s *Server) DeriveCIResults(ctx context.Context, reader *ComparisonReader, 
 		records.listener = true
 		if gate == nil && len(bridgeSubjects) > 0 {
 			listenerPulls = make(CiRecordPullRequests)
+			if reader.at != NoCommitNamed {
+				records.namedFallbackSubjects = bridgeSubjects
+			}
 			for _, subject := range bridgeSubjects {
 				listenerPulls.Add(subject.Repo, subject.Sha, subject.PullRequests)
 			}
@@ -935,14 +938,15 @@ func (r ciRecordSelection) readKey() ciRecordReadKey {
 }
 
 type ciRecordHeads struct {
-	reader   *ComparisonReader
-	issueKey string
-	inGate   bool
-	evidence cievents.Reader
-	listener bool
-	rows     []delivery.AttributedHead
-	rowsRead bool
-	known    map[ciHeadKey]bool
+	reader                *ComparisonReader
+	issueKey              string
+	inGate                bool
+	evidence              cievents.Reader
+	listener              bool
+	namedFallbackSubjects map[ciHeadKey]CheckStateHead
+	rows                  []delivery.AttributedHead
+	rowsRead              bool
+	known                 map[ciHeadKey]bool
 }
 
 const CiScopedRecordMissing = "Dispatch holds no pull request that identifies the check's CI repository at this commit."
@@ -978,19 +982,22 @@ func (r *ciRecordHeads) selections(ctx context.Context, head delivery.NewestHead
 			open[ciPullKey(row.Repo, row.Number)] = open[ciPullKey(row.Repo, row.Number)] || row.Open
 		}
 	}
-	// A former head admitted for CI absence keeps its parent's pull request record.
-	// A different pull request at the same commit cannot replace that record.
-	// See ciScopedBridgeHead and ciUnscopedBridgeHead.
-	if !strings.EqualFold(head.CommitRepo(), head.Repo) && head.Number != 0 && !heldAtCommit {
-		candidates = []delivery.NewestHead{head}
-		open[ciPullKey(head.Repo, head.Number)] = true
+	current := func(candidate delivery.NewestHead) bool { return open[ciPullKey(candidate.Repo, candidate.Number)] }
+	if !heldAtCommit {
+		subject, found := r.namedFallbackSubjects[ciHeadKeyOf(head.CommitRepo(), head.HeadSHA)]
+		switch {
+		case found && HasCIAbsenceAt(&check, subject.Repo, subject.Sha, head.Repo, scope):
+			candidates, current = CiRecordCandidates(subject)
+		case !strings.EqualFold(head.CommitRepo(), head.Repo) && head.Number != 0:
+			candidates = []delivery.NewestHead{head}
+			open[ciPullKey(head.Repo, head.Number)] = true
+		}
 	}
 	row, target := r.gateRow(head)
 	if target {
 		head = row.Newest()
 		candidates = []delivery.NewestHead{head}
 	}
-	current := func(candidate delivery.NewestHead) bool { return open[ciPullKey(candidate.Repo, candidate.Number)] }
 	choices := SelectCIRecords(head, scope, candidates, nil, current, func(repo string) (bool, error) {
 		if r.evidence == nil {
 			if !r.listener {
@@ -1032,7 +1039,11 @@ func (r *ciRecordHeads) fact(ctx context.Context, repo, sha string, candidates [
 	if r.evidence != nil {
 		return ParentCheckEvidence(ctx, r.evidence, repo, sha)
 	}
-	return ListenerCIFacts(ctx, r.reader.server.Deps.Store.Pool, candidates)(repo)
+	fact, err := ListenerCIFacts(ctx, r.reader.server.Deps.Store.Pool, candidates)(repo)
+	if err != nil {
+		r.reader.server.Log().Warn("dispatch: could not read the CI record's repository", "repo", repo, "head", sha, "error", err)
+	}
+	return fact, err
 }
 
 func ciPullKey(repo string, number int) string {
@@ -1073,16 +1084,6 @@ func (r CiRecordChoice) HasPull(repo string, number int) bool {
 	return slices.ContainsFunc(r.Rows, func(row delivery.NewestHead) bool {
 		return row.Number == number && strings.EqualFold(row.Repo, repo)
 	})
-}
-
-func ciRecordHead(head delivery.NewestHead, scope string, candidates []delivery.NewestHead, applies, current func(delivery.NewestHead) bool,
-	hasFact func(repo string) (bool, error),
-) delivery.NewestHead {
-	choices := SelectCIRecords(head, scope, candidates, applies, current, hasFact)
-	if len(choices) == 0 {
-		return delivery.NewestHead{}
-	}
-	return choices[0].NewestHead
 }
 
 // SelectCIRecords groups eligible pull requests by CI repository, preferring current rows and

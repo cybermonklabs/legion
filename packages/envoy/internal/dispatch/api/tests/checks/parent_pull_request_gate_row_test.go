@@ -33,12 +33,12 @@ func gateFailsBuild(t *testing.T, r *parentMatrixRig, repo string, number int) b
 // #90 and a parent's #70 whose head is the same fork commit are both attributed to the issue, and the
 // fork's record and the parent's give opposite verdicts, either way round. #90's gate reads the
 // fork's record, as main's read of a pull request in its own repository does, and #70's gate reads
-// the parent's, which holds a fact of the commit (ciRecordHead).
+// the parent's, which holds a fact of the commit (SelectCIRecords).
 //
 // Control: #70's gate answers the parent's verdict.
 //
-// Mutant: the gate takes the record CIHeadFor chooses among every pull request at the commit, the
-// lowest-numbered #70's, so #90's gate answers the parent's verdict (M-GateRowIgnored).
+// Mutant: the gate reads the lowest-numbered pull request at the commit, #70, so #90's gate
+// answers the parent's verdict (M-GateRowIgnored).
 func TestAForksOwnPullRequestsGateReadsItsOwnCIRecordBesideAParentsAtItsCommit(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct{ fork, parent string }{{"success", "failure"}, {"failure", "success"}} {
@@ -93,13 +93,13 @@ func TestAParentsStatusAloneDoesNotHideTheForksCheckRun(t *testing.T) {
 // TestEachParentsGateReadsItsOwnCIRecordAtAForkCommitTheyShare: two parents' pull requests whose head
 // is one fork commit, #70 of acme-upstream/widgets and #80 of acme/third, are both attributed to the
 // issue, and their CI records give opposite verdicts, either way round. Each gate reads its own pull
-// request's record, which holds a fact of the commit (ciRecordHead), and answers that record's
+// request's record, which holds a fact of the commit (SelectCIRecords), and answers that record's
 // verdict.
 //
 // Control: #70's gate answers #70's verdict.
 //
-// Mutant: the gate takes the record CIHeadFor chooses among every pull request at the commit, the
-// lowest-numbered #70's, so #80's gate answers #70's verdict (M-GateRowIgnored).
+// Mutant: the gate reads the lowest-numbered pull request at the commit, #70, so #80's gate
+// answers #70's verdict (M-GateRowIgnored).
 func TestEachParentsGateReadsItsOwnCIRecordAtAForkCommitTheyShare(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct{ first, second string }{{"success", "failure"}, {"failure", "success"}} {

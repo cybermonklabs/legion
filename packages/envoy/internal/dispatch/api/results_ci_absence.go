@@ -156,7 +156,7 @@ func (s *server) resultCIRecords(ctx context.Context, check resolvedCheck, teste
 	case len(tested.candidates) == 1:
 		result.repo = tested.Repo
 	case len(result.records) == 1:
-		result.repo = result.records[0].Repo
+		result.repo = refs.RepoKey(result.records[0].Repo)
 	default:
 		return ciResultRecords{}, refused(fmt.Sprintf("ci_repo %s does not identify a unique CI record at commit %s", scope, sha))
 	}
@@ -165,7 +165,7 @@ func (s *server) resultCIRecords(ctx context.Context, check resolvedCheck, teste
 
 // ciScopedRowRepo is the repository, as its row spells it, that a pull request at subject is keyed
 // under where the check's ci_repo (scope) names it and it is not subject's commit repository: a
-// parent's, whose CI record the check reads at subject (ciRecordHead). It is "" where scope names no
+// parent's, whose CI record the check reads at subject. It is "" where scope names no
 // repository, names subject's, or names none of its pull requests' keys.
 func ciScopedRowRepo(subject core.CheckStateSubject, scope string) string {
 	if scope == "" || strings.EqualFold(scope, subject.Repo) {

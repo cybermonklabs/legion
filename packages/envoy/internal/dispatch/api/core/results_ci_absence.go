@@ -333,7 +333,7 @@ func (s *Server) bridgeCIHeads(ctx context.Context, issue string, reader *Compar
 }
 
 // recordAt is h as record's CI record holds it, where record is the repository whose record a check
-// reads at h (ciRecordHead): h itself where record is h's commit repository, and else the head of the
+// reads at h (SelectCIRecords): h itself where record is h's commit repository, and else the head of the
 // pull requests at h keyed under record, a parent's, in the parent's record.
 func (h CheckStateHead) recordAt(record string) CheckStateHead {
 	if strings.EqualFold(record, h.Repo) {

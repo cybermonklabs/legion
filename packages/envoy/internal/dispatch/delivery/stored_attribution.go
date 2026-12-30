@@ -706,7 +706,8 @@ func (a *Attributor) completedAttribution(ctx context.Context, tx pgx.Tx, pr Del
 
 func observedHeadIdentity(in identityIn) identityOut {
 	// Compare the IDs even if the observed name is now the pull request's repository.
-	if in.headID > 0 && in.stored.id > 0 && in.headID != in.stored.id {
+	if !differentPullRequestIDs(in.pullID, in.stored.pullID) &&
+		in.headID > 0 && in.stored.id > 0 && in.headID != in.stored.id {
 		return identityOut{answer: identityOther, fork: true, writeName: in.stored.name, writeID: in.stored.id, refusedID: in.headID}
 	}
 	return headIdentity(in)

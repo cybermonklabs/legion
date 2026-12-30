@@ -461,9 +461,9 @@ func (r *Reconcile) moveParentRow(ctx context.Context, row parentRowCandidate, i
 	if _, err := tx.Exec(ctx, settleMoveQuery, row.repo, row.number, row.revision); err != nil {
 		return false, failed(err)
 	}
-	var survivor string
-	err = tx.QueryRow(ctx, `select repo from pull_request_heads where lower(repo) = lower($1) and number = $2 order by repo limit 1`,
-		row.urlRepo, row.number).Scan(&survivor)
+	var survivor, survivorState string
+	err = tx.QueryRow(ctx, `select repo, state from pull_request_heads where lower(repo) = lower($1) and number = $2 order by repo limit 1`,
+		row.urlRepo, row.number).Scan(&survivor, &survivorState)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return false, failed(err)
 	}
@@ -480,8 +480,9 @@ func (r *Reconcile) moveParentRow(ctx context.Context, row parentRowCandidate, i
 		return false, failed(err)
 	}
 	var droppedIssue *string
+	var droppedHead storedHead
 	if survivor != "" {
-		droppedIssue, _, _, err = headIssueBefore(ctx, tx, row.repo, row.number)
+		droppedIssue, droppedHead, _, err = headIssueBefore(ctx, tx, row.repo, row.number)
 		if err != nil {
 			return false, failed(err)
 		}
@@ -507,14 +508,17 @@ func (r *Reconcile) moveParentRow(ctx context.Context, row parentRowCandidate, i
 	} else {
 		leftUnread := out.refusedID == 0 && keptIssue == nil && droppedIssue != nil
 		broker := r.events
+		var preservedIssue *string
 		if out.refusedID > 0 {
 			broker = nil
-		} else if broker != nil && leftUnread && out.answer == identitySame && out.writeID > 0 {
+		} else if leftUnread && (survivorState == "open" || survivorState == "merged") && out.answer == identitySame && out.writeID > 0 &&
+			!differentPullRequestIDs(payload.ID, droppedHead.pullID) && !differentPullRequestIDs(payload.ID, locked.pullID) {
 			canRestore, _, err := RepositoryIDHeld(ctx, tx, *droppedIssue, out.writeID)
 			if err != nil {
 				return false, failed(err)
 			}
 			if canRestore {
+				preservedIssue = droppedIssue
 				broker = nil
 			}
 		}
@@ -528,9 +532,11 @@ func (r *Reconcile) moveParentRow(ctx context.Context, row parentRowCandidate, i
 				head_repo = coalesce(nullif($4, ''), head_repo),
 				head_repo_id = case when $4 <> '' then nullif($5::bigint, 0) else head_repo_id end,
 				checked_at = case when $6 then null else checked_at end,
-				unread_marks = case when $6 then nextval('pull_request_unread_marks') else unread_marks end
+				unread_marks = case when $6 then nextval('pull_request_unread_marks') else unread_marks end,
+				issue_key = coalesce($7::text, issue_key),
+				attribution_source = case when $7::text is not null then $8::text else attribution_source end
 			where repo = $1 and number = $2
-		`, survivor, row.number, readVia, out.writeName, out.writeID, leftUnread); err != nil {
+		`, survivor, row.number, readVia, out.writeName, out.writeID, leftUnread, preservedIssue, droppedHead.source); err != nil {
 			return false, failed(err)
 		}
 		if _, err := tx.Exec(ctx, `select check_states_owe_pull_request($1, $2)`, survivor, row.number); err != nil {

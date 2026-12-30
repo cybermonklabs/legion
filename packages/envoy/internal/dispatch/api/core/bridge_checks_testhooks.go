@@ -218,8 +218,6 @@ func ServerNamedBasisHeadsFaultForTest(s *Server) *func() error {
 	return &s.namedBasisHeadsFault
 }
 
-var CiRecordHeadForTest = ciRecordHead
-
 func CiRecordHeadsOfForTest(ctx context.Context, head delivery.NewestHead, scope string, check displaymodel.CheckBlock) (delivery.NewestHead, error) {
 	heads := ciRecordHeads{reader: &ComparisonReader{}, rowsRead: true}
 	selected, err := heads.of(ctx, head, scope, check)

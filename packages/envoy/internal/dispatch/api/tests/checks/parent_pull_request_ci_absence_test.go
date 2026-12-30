@@ -153,28 +153,40 @@ func newParentAbsenceRigOf(t *testing.T, listener bool, checks string, parentFac
 		}
 		return r
 	}
+	r := newParentAbsenceListenerRig(t, checks, true)
+	r.seedParentHead(t, matrixShapes[0], matrixHolders[1])
+	if parentFact {
+		r.records.set(parentAbsenceState(matrixParent))
+	}
+	if forkSuccess {
+		r.records.set(parentAbsenceState(matrixFork, parentAbsenceJob("success")))
+	} else {
+		r.records.set(parentAbsenceState(matrixFork))
+	}
+	return r
+}
+
+func newParentAbsenceListenerRig(t *testing.T, checks string, parentInstalled bool) *parentAbsenceRig {
+	t.Helper()
 	records := &parentAbsenceRecords{}
 	rig := testserver.NewCheckStatesRigOf(t, checks, apitest.CheckStatesRigOptions{}, apitest.SettlerServerOptions{CiRecords: records}, nil)
-	github := githubtest.NewCounter(t, githubtest.Spec{Handle: parentAbsenceGitHub(rig).ServeHTTP})
+	mux := parentAbsenceGitHub(rig)
+	if !parentInstalled {
+		mux.HandleFunc("GET /repos/"+matrixParent+"/installation", func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusNotFound)
+			fmt.Fprint(w, `{"message":"Not Found"}`)
+		})
+	}
+	github := githubtest.NewCounter(t, githubtest.Spec{Handle: mux.ServeHTTP})
 	options := testserver.TestServerOptions{Store: rig.Database}
 	options.App = &auth.AppConfig{ClientID: "Iv1.route", PEM: apitest.FixtureAppPEM(t)}
 	options.GithubAPIBase = github.URL()
 	options.StagedCI, options.CiRecords = true, records
 	route, _, deps, served := testserver.NewRegisteredTestServer(t, options)
-	r := &parentAbsenceRig{
+	return &parentAbsenceRig{
 		parentMatrixRig: &parentMatrixRig{CheckStatesRig: rig, route: route, served: served, gate: api.NewGateReader(deps, nil)},
 		records:         records,
 	}
-	r.seedParentHead(t, matrixShapes[0], matrixHolders[1])
-	if parentFact {
-		records.set(parentAbsenceState(matrixParent))
-	}
-	if forkSuccess {
-		records.set(parentAbsenceState(matrixFork, parentAbsenceJob("success")))
-	} else {
-		records.set(parentAbsenceState(matrixFork))
-	}
-	return r
 }
 
 // parentAbsenceGitHub is GitHub as the results route's server reads it in the listener mode: the App
@@ -395,9 +407,9 @@ func TestAParentScopedFallbackRecordedAsTheParentsBeforeTheRollKeepsItsKeyAndSta
 	}
 }
 
-func newSharedParentAbsenceRig(t *testing.T, listener bool) *parentAbsenceRig {
+func newSharedParentAbsenceRig(t *testing.T, listener bool, checks string) *parentAbsenceRig {
 	t.Helper()
-	r := newParentAbsenceRig(t, listener)
+	r := newParentAbsenceRigOf(t, listener, checks, true, true)
 	apitest.WriteHead(t, r.Database, matrixParent, 71, apitest.EachHeadH1, "open", "")
 	r.Exec(t, `update pull_request_heads set head_ref = 'fix', head_repo = $1, head_repo_id = 4243
 		where repo = $2 and number = 71`, matrixThird, matrixParent)
@@ -472,7 +484,7 @@ func TestParentScopedFallbackStoredUnderTheParentStandsAtBothForksSharedCommit(t
 	for _, mode := range parentAbsenceModes {
 		t.Run(mode.name, func(t *testing.T) {
 			t.Parallel()
-			r := newSharedParentAbsenceRig(t, mode.listener)
+			r := newSharedParentAbsenceRig(t, mode.listener, parentAbsenceChecks)
 			id := storedParentAbsence(t, r.CheckStatesRig, "pa", apitest.EachHeadH1, matrixParent)
 			wantSharedParentAbsence(t, r, id)
 		})
@@ -484,7 +496,7 @@ func TestParentScopedFallbackAtTwoForksSharedCommitIsRecordedUnderTheParent(t *t
 	for _, mode := range parentAbsenceModes {
 		t.Run(mode.name, func(t *testing.T) {
 			t.Parallel()
-			r := newSharedParentAbsenceRig(t, mode.listener)
+			r := newSharedParentAbsenceRig(t, mode.listener, parentAbsenceChecks)
 
 			response := r.recordFallback(t)
 			if response.Code != http.StatusCreated {
@@ -494,5 +506,133 @@ func TestParentScopedFallbackAtTwoForksSharedCommitIsRecordedUnderTheParent(t *t
 			id := apitest.DecodeBody[apitest.RecordedResult](t, response).Result.ID
 			wantSharedParentAbsence(t, r, id)
 		})
+	}
+}
+
+func TestMixedCaseParentScopedFallbackUsesCanonicalKeyAtTwoForksSharedCommit(t *testing.T) {
+	t.Parallel()
+	const spelledParent = "Acme-Upstream/Widgets"
+	checks := apitest.CheckStatesBlock("pa", apitest.CiCheckOrdinary+` ci_check="`+apitest.CheckStatesJob+`" ci_repo="`+spelledParent+`"`, "The parent runs the unit job.")
+	for _, mode := range parentAbsenceModes {
+		t.Run(mode.name, func(t *testing.T) {
+			t.Parallel()
+			r := newSharedParentAbsenceRig(t, mode.listener, checks)
+			r.Exec(t, `update pull_request_heads set repo = $1 where repo = $2 and number in (70, 71)`, spelledParent, matrixParent)
+
+			response := r.recordFallback(t)
+			if response.Code != http.StatusCreated {
+				t.Fatalf("POST results for the parent-scoped pass: status=%d body=%s, want 201", response.Code, response.Body.String())
+			}
+			id := apitest.DecodeBody[apitest.RecordedResult](t, response).Result.ID
+			requireAbsenceResultAt(t, r, id, matrixParent)
+			named := apitest.CheckOf(t, readResultsAt(t, r.route, r.Issue, apitest.EachHeadH1), "pa").PassStands
+			if named.Answer != "yes" || !slices.Equal(named.Results, []string{id}) {
+				t.Errorf("before the counted run, the named read answers %+v, want yes on fallback %s", named, id)
+			}
+
+			r.failParent()
+			r.settle(t)
+			wantParentAbsenceSuperseded(t, r, id)
+			failed := apitest.CheckOf(t, readResultsAt(t, r.route, r.Issue, apitest.EachHeadH1), "pa")
+			if failed.PassStands.Answer != "no" || slices.Contains(failed.PassStands.Results, id) ||
+				failed.CI == nil || failed.CI.State != model.CIStateFail || failed.CI.Result != "ci-run:912" {
+				t.Errorf("with the counted run, the named read answers %+v with CI %+v, want no on failed run 912", failed.PassStands, failed.CI)
+			}
+
+			if r.records != nil {
+				r.records.set(parentAbsenceState(matrixParent))
+			} else {
+				r.Exec(t, `with removed_run as (
+					delete from ci_check_runs where check_run_id = 912
+				), removed_workflow as (
+					delete from ci_workflow_runs where check_suite_id = 912
+				)
+				delete from ci_check_suites where check_suite_id = 912`)
+			}
+			r.settle(t)
+			for _, fork := range []string{matrixFork, matrixThird} {
+				row, held := apitest.PublishedRow(t, r.Database, r.Issue, fork, apitest.EachHeadH1, "pa")
+				if !held || row.State == "yes" {
+					t.Errorf("after removing run 912, the settler publishes %+v at %s (held %t), want the fallback to stay superseded", row, fork, held)
+				}
+			}
+			named = apitest.CheckOf(t, readResultsAt(t, r.route, r.Issue, apitest.EachHeadH1), "pa").PassStands
+			if named.Answer == "yes" || slices.Contains(named.Results, id) {
+				t.Errorf("after removing run 912, the named read answers %+v, want fallback %s to stay superseded", named, id)
+			}
+			response = r.recordFallback(t)
+			if code, detail := testserver.RefusalOf(t, response); response.Code != http.StatusConflict || code != "CHECK_PROVED_BY_CI" ||
+				!strings.Contains(detail, "already observed a counted CI run") {
+				t.Errorf("POST results after removing run 912: status=%d body=%s, want 409 CHECK_PROVED_BY_CI for the counted run",
+					response.Code, response.Body.String())
+			}
+		})
+	}
+}
+
+func TestForkScopedFallbackStandsAtTheFormerHeadsOfAnUninstalledParent(t *testing.T) {
+	t.Parallel()
+	const check = "unit"
+	const head = apitest.EachHeadH1
+	checks := apitest.CheckStatesBlock(check, apitest.CiCheckOrdinary+` ci_check="`+apitest.CheckStatesJob+`" ci_repo="`+matrixFork+`"`, "The fork runs the unit job.")
+	r := newParentAbsenceListenerRig(t, checks, false)
+	testserver.SetDefaultRepository(t, r.Handler, apitest.CiJobProject, matrixFork)
+	movedAt := time.Now().Add(time.Hour)
+	for _, number := range []int{70, 71} {
+		apitest.WriteHead(t, r.Database, matrixParent, number, head, "open", r.Issue)
+		pushHead(t, r.Database, matrixParent, number, head, eachHeadH2, r.Issue, movedAt)
+	}
+	r.Exec(t, `update pull_request_heads set head_repo = $1, head_repo_id = 4242, read_via = $1
+		where repo = $2 and number in (70, 71)`, matrixFork, matrixParent)
+	var former int
+	if err := r.Database.Pool.QueryRow(t.Context(), `
+		select count(*) from pull_request_former_heads f join pull_request_heads h using (repo, number)
+		where f.repo = $1 and f.number in (70, 71) and f.head_sha = $2
+			and h.head_sha = $3 and h.read_via = $4 and h.state = 'open'`,
+		matrixParent, head, eachHeadH2, matrixFork).Scan(&former); err != nil || former != 2 {
+		t.Fatalf("fixture: %d open parent pull requests read through the fork moved from %s to %s, want 2 (err=%v)",
+			former, head, eachHeadH2, err)
+	}
+	r.records.set(parentAbsenceState(matrixFork))
+	r.records.set(siblingListenerRecord(matrixFork))
+
+	response := r.recordFallbackOf(t, check)
+	if response.Code != http.StatusCreated {
+		t.Fatalf("POST results at %s after both parent pull requests moved: status=%d body=%s, want 201", head, response.Code, response.Body.String())
+	}
+	id := apitest.DecodeBody[apitest.RecordedResult](t, response).Result.ID
+	requireAbsenceResultAt(t, r, id, matrixFork)
+	r.Owe(t, r.Issue)
+	events := eventsAt(apitest.EventsOfCheck(testserver.SettleOwed(t, r.CheckStatesRig), check, head), matrixFork, head)
+	if len(events) != 1 || events[0].State() != "yes" || !slices.Equal(events[0].Payload.Results, []string{id}) ||
+		!slices.Equal(events[0].Payload.PullRequests, []int{70, 71}) {
+		t.Errorf("the settler publishes %+v at %s, want one yes on fallback %s for pull requests 70 and 71", events, head, id)
+	}
+	named := apitest.CheckOf(t, readResultsAt(t, r.route, r.Issue, head), check)
+	if named.PassStands.Answer != "yes" || named.PassStands.Commit != head || !slices.Equal(named.PassStands.Results, []string{id}) {
+		t.Errorf("GET results?at=%s answers %+v with CI %+v, want yes on fallback %s verified by the former pull requests",
+			head, named.PassStands, named.CI, id)
+	}
+
+	r.records.set(siblingListenerRecord(matrixFork, parentAbsenceJob("failure")))
+	failed := apitest.CheckOf(t, readResultsAt(t, r.route, r.Issue, head), check)
+	if failed.PassStands.Answer != "no" || slices.Contains(failed.PassStands.Results, id) ||
+		failed.CI == nil || failed.CI.State != model.CIStateFail || failed.CI.Result != "ci-run:912" {
+		t.Errorf("GET results?at=%s after former #71 fails answers %+v with CI %+v, want no on failed run 912",
+			head, failed.PassStands, failed.CI)
+	}
+}
+
+func requireAbsenceResultAt(t *testing.T, r *parentAbsenceRig, id, wantRepo string) {
+	t.Helper()
+	var repo, head string
+	var absent bool
+	if err := r.Database.Pool.QueryRow(t.Context(), `select coalesce(commit_repo, ''), commit_sha, ci_absent from check_results where id = $1::uuid`, id).
+		Scan(&repo, &head, &absent); err != nil {
+		t.Fatalf("read fallback %s: %v", id, err)
+	}
+	if repo != wantRepo || head != apitest.EachHeadH1 || !absent {
+		t.Fatalf("fallback %s stored at %q@%s with ci_absent=%t, want %q@%s with ci_absent=true",
+			id, repo, head, absent, wantRepo, apitest.EachHeadH1)
 	}
 }

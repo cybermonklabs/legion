@@ -930,7 +930,7 @@ func (p checkStatesPlacement) at(result displaymodel.CheckResult, repo, head str
 // the head's state takes it under a ci_repo that names the link, or under none. Where another
 // repository's current pull request holds that pull request's former head, the subject of the
 // commit is current and carries both rows (core.CheckStateSubjects), so the open placement answers for
-// the former row too (review of 0b0561a4, blocker 3).
+// the former row too.
 func (p checkStatesPlacement) linkedParentRecorded(result displaymodel.CheckResult) bool {
 	if slices.ContainsFunc(p.heads, func(head delivery.AttributedHead) bool { return core.LinkedParentHeadRecorded(head, result) }) {
 		return true
@@ -944,7 +944,7 @@ func (p checkStatesPlacement) linkedParentRecorded(result displaymodel.CheckResu
 // former head of a parent's pull request the issue links whose head is another repository's commit
 // (core.LinkedParentRecordedAt). The lifetime lookup (core.CheckStateSubjects) keeps that pull request's row
 // repository and number on former; main named the former head by the parent and published the
-// result there (review of 49e9b5cf, finding 4).
+// result there.
 func (p checkStatesPlacement) linkedParentFormerRecorded(result displaymodel.CheckResult, former *core.CheckStateSubject) bool {
 	return slices.ContainsFunc(former.PullRequests, func(pr core.CheckStatePullRequest) bool {
 		return pr.IsFormer && slices.ContainsFunc(p.heads, func(head delivery.AttributedHead) bool {

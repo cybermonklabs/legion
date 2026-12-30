@@ -3084,6 +3084,27 @@ func (w identityWant) check(t *testing.T, row string, got identityOut) {
 	}
 }
 
+func TestObservedHeadIdentityRejectsAnotherForkOnlyForTheSamePullRequest(t *testing.T) {
+	t.Parallel()
+	const storedPullID, replacementPullID = 201, 202
+	const observedForkID = identityForkID + 1
+	stored := identityStored(identityFork, identityForkID, identityIssue)
+	stored.pullID = storedPullID
+	in := identityIn{
+		rowKey: identityFork, pullRepo: identityParent,
+		headName: identityFork, headID: observedForkID, pullID: storedPullID,
+		stored: stored, source: identityGitHubRead,
+	}
+	if got := observedHeadIdentity(in); got.refusedID != observedForkID {
+		t.Errorf("same pull request: refusal = %d, want %d", got.refusedID, observedForkID)
+	}
+	in.pullID = replacementPullID
+	got := observedHeadIdentity(in)
+	if got.refusedID != 0 || got.writeID != observedForkID || got.keptIssue != "" {
+		t.Errorf("replacement pull request: identity = %+v, want the observed fork with no refusal or inherited issue", got)
+	}
+}
+
 // TestHeadIdentityOfABaseHeadNamingNoHeadRepositoryIsNeverSame pins the answer for a case the
 // signed tables leave out (review of 274c8866, "Sites"): the payload names no head repository and
 // the stored head name is the row's own key. No source may answer same there, or a payload that
@@ -3357,42 +3378,6 @@ func TestTheCIRecordOfAHeadIsThePullRequestsWhereItHoldsAFact(t *testing.T) {
 		got := parent.CIRecordRepo(func(repo string) (bool, error) { asked = append(asked, repo); return tc.fact, tc.err })
 		if got != tc.want || fmt.Sprint(asked) != "["+parent.Repo+"]" {
 			t.Errorf("%s: CIRecordRepo = %q after asking %v, want %q after asking [%s]", tc.name, got, asked, tc.want, parent.Repo)
-		}
-	}
-}
-
-func TestCIHeadForChoosesAnApplyingCurrentHeadOfTheLowestNumber(t *testing.T) {
-	t.Parallel()
-	head := func(repo, headRepo string, number int) NewestHead {
-		return NewestHead{Repo: repo, HeadRepo: headRepo, Number: number, HeadSHA: "h1"}
-	}
-	fork5 := head("acme/widgets", "acme/widgets", 5)
-	parent70 := head("acme-upstream/widgets", "acme/widgets", 70)
-	third3 := head("acme/third", "acme/third", 3)
-	all := func(NewestHead) bool { return true }
-	for _, tc := range []struct {
-		name             string
-		heads            []NewestHead
-		scope            string
-		applies, current func(NewestHead) bool
-		want             string
-	}{
-		{"the lowest number", []NewestHead{parent70, fork5}, "", all, all, "acme/widgets#5"},
-		{"an applying head before a lower one it does not apply to", []NewestHead{fork5, parent70}, "", func(h NewestHead) bool { return h.Number == 70 }, all, "acme-upstream/widgets#70"},
-		{"a head in the scope before a lower one out of it", []NewestHead{third3, parent70}, "acme-upstream/widgets", all, all, "acme-upstream/widgets#70"},
-		{"a fork scope names the parent's pull request by its head", []NewestHead{third3, parent70}, "acme/widgets", all, all, "acme-upstream/widgets#70"},
-		{"a current head before a lower former one", []NewestHead{fork5, parent70}, "", all, func(h NewestHead) bool { return h.Number == 70 }, "acme-upstream/widgets#70"},
-		{"ties by repository in byte order", []NewestHead{head("b/x", "b/x", 5), head("a/x", "a/x", 5)}, "", all, all, "a/x#5"},
-		{"none applying", []NewestHead{fork5, parent70}, "", func(NewestHead) bool { return false }, all, ""},
-		{"none in scope", []NewestHead{fork5}, "acme/third", all, all, ""},
-	} {
-		got, found := CIHeadFor(tc.heads, tc.scope, tc.applies, tc.current)
-		answer := ""
-		if found {
-			answer = fmt.Sprintf("%s#%d", got.Repo, got.Number)
-		}
-		if answer != tc.want {
-			t.Errorf("%s: CIHeadFor = %q, want %q", tc.name, answer, tc.want)
 		}
 	}
 }

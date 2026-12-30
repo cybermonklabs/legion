@@ -99,6 +99,11 @@ func (r *ciBackfillRun) run(ctx context.Context) int {
 		fmt.Fprintf(r.err, "ci-backfill: %v\n", err)
 		return 1
 	}
+	heads, lookups, err := r.installedHeads(ctx, heads)
+	if err != nil {
+		fmt.Fprintf(r.err, "ci-backfill: %v\n", err)
+		return 1
+	}
 	r.installations = map[string]*backfillInstallation{}
 	var missing []string
 	for _, h := range heads {
@@ -175,7 +180,7 @@ func (r *ciBackfillRun) run(ctx context.Context) int {
 			noCI++
 		}
 	}
-	held, err := stillHeld(ctx, r.pool)
+	held, err := stillHeld(ctx, r.pool, lookups)
 	if err != nil {
 		fmt.Fprintf(r.err, "ci-backfill: count the open heads still held: %v\n", err)
 		return 1
@@ -197,6 +202,37 @@ func (r *ciBackfillRun) run(ctx context.Context) int {
 		}
 	}
 	return 0
+}
+
+func (r *ciBackfillRun) installedHeads(ctx context.Context, heads []backfillHead) ([]backfillHead, map[string]error, error) {
+	lookups := make(map[string]error)
+	var readable []backfillHead
+	for _, h := range heads {
+		key := strings.ToLower(h.repo)
+		lookupErr, checked := lookups[key]
+		if !checked {
+			if err := r.pace.open(ctx); err != nil {
+				return nil, nil, err
+			}
+			owner, name, _ := strings.Cut(h.repo, "/")
+			_, lookupErr = r.github.RepositoryInstallation(ctx, owner, name)
+			switch {
+			case errors.Is(lookupErr, githubapp.ErrNoInstallation):
+				fmt.Fprintf(r.out, "ci-backfill: skip %s because the GitHub App has no installation there\n", h.repo)
+			case lookupErr != nil:
+				if err := ctx.Err(); err != nil {
+					return nil, nil, err
+				}
+				fmt.Fprintf(r.err, "ci-backfill: read the GitHub App installation for %s: %v\n", h.repo, lookupErr)
+				r.failed = true
+			}
+			lookups[key] = lookupErr
+		}
+		if lookupErr == nil {
+			readable = append(readable, h)
+		}
+	}
+	return readable, lookups, nil
 }
 
 func (r *ciBackfillRun) owners() []string {
@@ -395,7 +431,7 @@ func laneAdmits(ctx context.Context, pool *store.Pool) (int64, error) {
 
 const stillHeldHeads = `select lower(repo), head_sha from pull_request_heads where state = 'open' union select lower(pull_request_head_repository(repo, head_repo, read_via)), head_sha from pull_request_heads where state = 'open'`
 
-func stillHeld(ctx context.Context, pool *store.Pool) (int, error) {
+func stillHeld(ctx context.Context, pool *store.Pool, lookups map[string]error) (int, error) {
 	rows, err := pool.Query(ctx, stillHeldHeads)
 	if err != nil {
 		return 0, err
@@ -409,6 +445,9 @@ func stillHeld(ctx context.Context, pool *store.Pool) (int, error) {
 	}
 	held := 0
 	for _, h := range heads {
+		if errors.Is(lookups[h.repo], githubapp.ErrNoInstallation) {
+			continue
+		}
 		head, err := cievents.Read(ctx, pool, h.repo, h.sha)
 		if err != nil {
 			return 0, err

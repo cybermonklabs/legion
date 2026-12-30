@@ -727,7 +727,7 @@ func unreadMarksMade(ctx context.Context, db store.Queryer) (int64, error) {
 func storedHeadOf(ctx context.Context, db store.Queryer, repoFull string, number int) (storedHead, error) {
 	var stored storedHead
 	err := db.QueryRow(ctx, storedHeadOfQuery, repoFull, number).
-		Scan(&stored.name, &stored.readVia, &stored.id, &stored.issueKey, &stored.own, &stored.refusedID)
+		Scan(&stored.name, &stored.readVia, &stored.id, &stored.issueKey, &stored.own, &stored.refusedID, &stored.pullID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return storedHead{}, nil
 	}
@@ -744,7 +744,7 @@ func storedHeadIdentityID(row string) string {
 var storedHeadOfQuery = `
 	select coalesce(nullif(h.head_repo, ''), nullif(h.read_via, ''), ''), coalesce(h.read_via, ''), ` + storedHeadIdentityID("h") + `,
 		coalesce(h.issue_key, ''), coalesce(pull_request_heads_moves_to(h.repo, h.number, h.url, h.read_via), ''),
-		coalesce(h.head_repository_refused_id, 0)
+		coalesce(h.head_repository_refused_id, 0), coalesce(h.pull_request_id, 0)
 	from pull_request_heads h where lower(h.repo) = lower($1) and h.number = $2 order by h.repo limit 1`
 
 func writeHeadLifetime(ctx context.Context, tx pgx.Tx, head PullRequestHead) error {
@@ -896,9 +896,9 @@ func headIssueBefore(ctx context.Context, tx pgx.Tx, repoFull string, number int
 	var locked storedHead
 	err := tx.QueryRow(ctx, `
 		select h.issue_key, coalesce(nullif(h.head_repo, ''), nullif(h.read_via, ''), ''), coalesce(h.read_via, ''),
-			`+storedHeadIdentityID("h")+`, coalesce(h.head_repository_refused_id, 0)
+			`+storedHeadIdentityID("h")+`, coalesce(h.head_repository_refused_id, 0), coalesce(h.pull_request_id, 0), h.attribution_source
 		from pull_request_heads h where h.repo = $1 and h.number = $2 for no key update
-	`, repoFull, number).Scan(&issue, &locked.name, &locked.readVia, &locked.id, &locked.refusedID)
+	`, repoFull, number).Scan(&issue, &locked.name, &locked.readVia, &locked.id, &locked.refusedID, &locked.pullID, &locked.source)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, storedHead{}, false, nil
 	}
@@ -1037,12 +1037,14 @@ func headLaidRules(complete, hasMerge, hasReadVia, hasHeadRepo, fromEvent, repla
 	checked := "case when " + readConflict + " then null else excluded.checked_at end"
 	facts = "case when " + readConflict + " then stored.facts_at else excluded.checked_at end"
 	headSHA, baseRef, headRef := "excluded.head_sha", "excluded.base_ref", "excluded.head_ref"
-	readVia := "case when " + hasReadVia + " then excluded.read_via else stored.read_via end"
+	replaceHeadRepo := "(" + hasHeadRepo + " or " + compare.otherPull + ")"
+	replaceReadVia := "(" + hasReadVia + " or (" + compare.otherPull + " and not (" + hasHeadRepo + ")))"
+	readVia := "case when " + replaceReadVia + " then excluded.read_via else stored.read_via end"
 	issue := "case when " + complete + " then excluded.issue_key when " + compare.otherPull + " then null else stored.issue_key end"
 	judged := compare.rule(issue)
 	rule := "case when excluded.checked_at is null then stored.attribution_rule else " + judged + " end"
 	if fromEvent != "" {
-		readVia = "case when " + fromEvent + " then null when " + hasReadVia + " then excluded.read_via else stored.read_via end"
+		readVia = "case when " + fromEvent + " then null when " + replaceReadVia + " then excluded.read_via else stored.read_via end"
 		noNewer := headEventNotNewer(fromEvent)
 		unordered := "(" + noNewer + " and " + stateDiffers + " and " + writeState + " <> " + compare.merged + ")"
 		state = "case when " + unordered + " then 'open' else excluded.state end"
@@ -1075,8 +1077,8 @@ func headLaidRules(complete, hasMerge, hasReadVia, hasHeadRepo, fromEvent, repla
 		rule,
 		complete,
 		readVia,
-		"case when " + hasHeadRepo + " then excluded.head_repo else stored.head_repo end",
-		"case when " + hasHeadRepo + " then excluded.head_repo_id else stored.head_repo_id end",
+		"case when " + replaceHeadRepo + " then excluded.head_repo else stored.head_repo end",
+		"case when " + replaceHeadRepo + " then excluded.head_repo_id else stored.head_repo_id end",
 	}, guard, facts
 }
 
@@ -1217,8 +1219,10 @@ var upsertHeadQuery = `
 			case when ` + upsertHeadSameIdentity + ` then stored.pull_repository_id end) end,
 		pull_request_id = ` + upsertHeadPullID + `,
 		held_repository_id = case when $30::boolean then stored.held_repository_id else excluded.held_repository_id end,
-		head_repository_refused_id = case when $28::bigint is null or ` + upsertHeadReplaced + `
-			then stored.head_repository_refused_id else excluded.head_repository_refused_id end,
+		head_repository_refused_id = case
+			when ` + upsertHeadOtherPull + ` then excluded.head_repository_refused_id
+			when $28::bigint is null or ` + upsertHeadReplaced + ` then stored.head_repository_refused_id
+			else excluded.head_repository_refused_id end,
 		ci_head_version = case when ` + upsertHeadPush + `
 			then coalesce(stored.ci_head_version, 0) + 1 else stored.ci_head_version end,
 		ci_read_sha = case when ` + upsertHeadPush + ` then null else stored.ci_read_sha end,
@@ -1227,11 +1231,12 @@ var upsertHeadQuery = `
 			then excluded.attribution_source when ` + upsertHeadOtherPull + ` then 'none' else stored.attribution_source end,
 		title = excluded.title,
 		url = excluded.url,
-		verified_head_repository = coalesce(excluded.verified_head_repository, stored.verified_head_repository),
+		verified_head_repository = case when ` + upsertHeadOtherPull + ` then excluded.verified_head_repository
+			else coalesce(excluded.verified_head_repository, stored.verified_head_repository) end,
 		verified_repository_head_sha = case when excluded.verified_head_repository is not null
-			then excluded.verified_repository_head_sha else stored.verified_repository_head_sha end,
+			then excluded.verified_repository_head_sha when not ` + upsertHeadOtherPull + ` then stored.verified_repository_head_sha end,
 		verified_repository_event_at = case when excluded.verified_head_repository is not null
-			then excluded.verified_repository_event_at else stored.verified_repository_event_at end,
+			then excluded.verified_repository_event_at when not ` + upsertHeadOtherPull + ` then stored.verified_repository_event_at end,
 		pull_request_author = coalesce(stored.pull_request_author, excluded.pull_request_author),
 		base_sha = case when ` + upsertHeadKeepsBase + ` then stored.base_sha else excluded.base_sha end,
 		base_sha_head = case when ` + upsertHeadKeepsBase + ` then stored.base_sha_head else excluded.base_sha_head end,
@@ -1471,38 +1476,6 @@ func (h NewestHead) ScopedRepo(scope string) string {
 		return h.CommitRepo()
 	}
 	return scope
-}
-
-func lowerHead(a, b NewestHead) bool {
-	if a.Number != b.Number {
-		return a.Number < b.Number
-	}
-	return a.Repo < b.Repo
-}
-
-// CIHeadFor is the head whose CI record answers a check at its commit: among heads (all at that
-// commit), those the check applies to (applies) and whose repositories name its ci_repo scope where
-// it has one (Names), current heads before former ones (current), then the lowest Number, ties by
-// Repo in byte order. false where none is.
-func CIHeadFor(heads []NewestHead, scope string, applies, current func(NewestHead) bool) (NewestHead, bool) {
-	var best NewestHead
-	found := false
-	for _, head := range heads {
-		if !applies(head) || (scope != "" && !head.Names(scope)) {
-			continue
-		}
-		switch {
-		case !found:
-			best, found = head, true
-		case current(head) != current(best):
-			if current(head) {
-				best = head
-			}
-		case lowerHead(head, best):
-			best = head
-		}
-	}
-	return best, found
 }
 
 const headCIReadWholeColumns = `ci_read_whole_sha, ci_read_whole_asks`
@@ -2652,7 +2625,8 @@ func headInOwnRepository(repoFull, headRepo string) bool {
 type storedHead struct {
 	name, readVia, own string
 	id, refusedID      int64
-	issueKey           string
+	pullID             int64
+	issueKey, source   string
 }
 
 func (s storedHead) sameRow(other storedHead) bool {
@@ -2685,7 +2659,7 @@ const (
 // write saw them, and the stored row (stored).
 type identityIn struct {
 	rowKey, pullRepo, headName string
-	headID                     int64
+	headID, pullID             int64
 	stored                     storedHead
 	source                     identitySource
 }
@@ -2706,12 +2680,15 @@ func (out identityOut) needsForkIdentity(heldID, observedID int64) bool {
 	return out.fork && out.refusedID == 0 && heldID <= 0 && (out.answer != identityOther || observedID <= 0)
 }
 
-// headIdentity is the one rule every writer of a head row asks of its head (INFRA-3663): a pull
+// headIdentity is the one rule every writer of a head row asks of its head: a pull
 // request whose head is its own repository's is held to the row's key; one whose head is another
 // repository's is held to that repository, known by its GitHub id where the row holds one, so a
 // renamed fork is the same fork and a new fork of the old name is another.
 func headIdentity(in identityIn) identityOut {
 	stored := in.stored
+	if differentPullRequestIDs(in.pullID, stored.pullID) {
+		stored = storedHead{}
+	}
 	if stored.refusedID > 0 && (in.headName == "" || in.headID <= 0 || in.headID != stored.id) {
 		return identityOut{answer: identityOther, fork: true, writeName: stored.name, writeID: stored.id,
 			refusedID: cmp.Or(in.headID, stored.refusedID)}
@@ -2764,6 +2741,10 @@ func headIdentity(in identityIn) identityOut {
 	return out
 }
 
+func differentPullRequestIDs(a, b int64) bool {
+	return a > 0 && b > 0 && a != b
+}
+
 // storedPassIdentity is the stored pass's view of a pull request's head (AttributePullRequests):
 // the head repository its stored inputs were read with (delivery_pull_requests.attribution_head_repo)
 // against the row of its head. It answers false where the inputs name none.
@@ -2789,7 +2770,7 @@ const (
 // identityRecheck accepts a changed row only when its head identity and attribution still agree.
 // An unchanged row still needs its attribution checked.
 func identityRecheck(first, second identityOut, read, locked storedHead, judged func(heldName, keptIssue string) bool) recheckOutcome {
-	if read.sameRow(locked) {
+	if read.pullID == locked.pullID && read.sameRow(locked) {
 		if judged(first.heldName, first.keptIssue) {
 			return recheckSameRow
 		}
@@ -3220,7 +3201,7 @@ type payloadAttribution struct {
 }
 
 func payloadIdentity(key string, stored storedHead, payload pullRequestPayload) identityIn {
-	in := identityIn{rowKey: key, pullRepo: payload.Base.Repo.FullName, stored: stored, source: identityGitHubRead}
+	in := identityIn{rowKey: key, pullRepo: payload.Base.Repo.FullName, pullID: payload.ID, stored: stored, source: identityGitHubRead}
 	if payload.Head.Repo != nil {
 		in.headName, in.headID = payload.Head.Repo.FullName, payload.Head.Repo.ID
 	}
@@ -3848,7 +3829,8 @@ func (w pullRequestWriter) recordPullRequestHead(ctx context.Context, payload ma
 	if err != nil {
 		return nil, markHeadNotStored(err)
 	}
-	in := identityIn{rowKey: repoFull, pullRepo: repoFull, headName: payload["head_repo"], stored: stored, source: identityEvent}
+	eventIDs := envelopePullIdentity(payload)
+	in := identityIn{rowKey: repoFull, pullRepo: repoFull, headName: payload["head_repo"], pullID: eventIDs.pullID, stored: stored, source: identityEvent}
 	in.headID, _ = strconv.ParseInt(payload["head_repo_id"], 10, 64)
 	out := headIdentity(in)
 	deleted := in.headName == "" && payload["head_repo_deleted"] == "true"
@@ -3857,7 +3839,7 @@ func (w pullRequestWriter) recordPullRequestHead(ctx context.Context, payload ma
 		HeadRef: payload["head_ref"],
 		pull:    PullRequestKey{Repo: repoFull, Number: number},
 		row:     PullRequestKey{Repo: repoFull, Number: number},
-		ids:     envelopePullIdentity(payload),
+		ids:     eventIDs,
 	}
 	read := payload["body_truncated"] != "true"
 	if inputs, carried := attributiontext.ParseBodyInputs(payload["body_inputs"]); !read && carried {
@@ -3874,12 +3856,8 @@ func (w pullRequestWriter) recordPullRequestHead(ctx context.Context, payload ma
 	head, base := payload["head_sha"], payload["base_ref"]
 	at := commitHead{sha: head, base: base, merged: payload["merged"] == "true", baseEvent: true}
 	switch {
-	case deleted:
-		attributionRepo := ""
-		if useIdentity {
-			attributionRepo = headRepo
-		}
-		if attributed, err = w.attributor.headAttribution(ctx, w.log, w.pool, facts, attributionRepo); err != nil {
+	case deleted && !useIdentity:
+		if attributed, err = w.attributor.headAttribution(ctx, w.log, w.pool, facts, ""); err != nil {
 			return nil, markHeadNotStored(err)
 		}
 		attributed.complete = true
