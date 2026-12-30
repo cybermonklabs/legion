@@ -1960,7 +1960,7 @@ func requirePagePolicy(t *testing.T, what, host, scripts, frame string, fallback
 		t.Errorf("%s: sent %d enforced policies, want %d (%q)", what, len(policies), wantCount, policies)
 		return
 	}
-	for _, policy := range policies {
+	for index, policy := range policies {
 		seen := map[string]bool{}
 		for directive := range strings.SplitSeq(policy, ";") {
 			fields := strings.Fields(directive)
@@ -1968,11 +1968,26 @@ func requirePagePolicy(t *testing.T, what, host, scripts, frame string, fallback
 				continue
 			}
 			name := fields[0]
+			if index == 1 && name != "script-src" && name != "worker-src" && name != "report-uri" {
+				t.Errorf("%s: fallback script and worker policy adds %s", what, name)
+			}
 			if seen[name] {
 				t.Errorf("%s: duplicate %s directive in %q", what, name, policy)
 			}
 			seen[name] = true
 		}
+	}
+	ordinary := policySources(policies[0], "default-src")
+	if !slices.Equal(ordinary, []string{"'self'"}) {
+		t.Errorf("%s: default sources are %q, want same-origin only", what, ordinary)
+	}
+	for _, directive := range []string{"connect-src", "font-src"} {
+		if sources := policySources(policies[0], directive); !slices.Equal(sources, ordinary) {
+			t.Errorf("%s: %s is %q, want the default sources %q", what, directive, sources, ordinary)
+		}
+	}
+	if sources := policySources(policies[0], "style-src"); !slices.Equal(sources, append(slices.Clone(ordinary), "'unsafe-inline'")) {
+		t.Errorf("%s: style-src is %q, want the default sources plus inline styles", what, sources)
 	}
 	expectedScriptCode := strings.Fields(scripts)
 	scriptResources := func(policy string) []string {
@@ -1988,19 +2003,13 @@ func requirePagePolicy(t *testing.T, what, host, scripts, frame string, fallback
 		})
 	}
 	if fallback {
-		ordinary := policySources(policies[0], "default-src")
 		scripts := slices.Compact(scriptResources(policies[0]))
 		workers := slices.Compact(policySources(policies[0], "worker-src"))
-		if len(ordinary) == 0 || !slices.Equal(scripts, ordinary) || !slices.Equal(workers, ordinary) {
+		if !slices.Equal(scripts, ordinary) || !slices.Equal(workers, ordinary) {
 			t.Errorf("%s: the first fallback policy must restrict scripts and workers to the document's default sources, got scripts %q, workers %q, default %q", what, scripts, workers, ordinary)
 		}
 		requireResourcePaths(t, what, "script-src", scriptResources(policies[1]), "", "/assets/", "/push-label.js")
 		requireResourcePaths(t, what, "worker-src", policySources(policies[1], "worker-src"), "", "/assets/", "/sw.js")
-		for _, directive := range []string{"media-src", "default-src"} {
-			if media := policyDirective(policies[1], directive); media != "" {
-				t.Errorf("%s: fallback script and worker policy also limits media through %q", what, media)
-			}
-		}
 	} else {
 		requireResourcePaths(t, what, "script-src", scriptResources(policies[0]), host, "/assets/", "/push-label.js")
 		requireResourcePaths(t, what, "worker-src", policySources(policies[0], "worker-src"), host, "/assets/", "/sw.js")
@@ -2044,6 +2053,18 @@ func requireResourcePaths(t *testing.T, what, directive string, sources []string
 			}
 		}
 	}
+}
+
+func pagePolicyOutsideScriptsAndWorkers(policy string) []string {
+	var directives []string
+	for text := range strings.SplitSeq(policy, ";") {
+		fields := strings.Fields(text)
+		if len(fields) != 0 && fields[0] != "script-src" && fields[0] != "worker-src" {
+			directives = append(directives, strings.Join(fields, " "))
+		}
+	}
+	slices.Sort(directives)
+	return directives
 }
 
 func policySources(policy, name string) []string {
@@ -2214,6 +2235,7 @@ func TestAPolicyNamesTheAddressItsPageWasAskedAt(t *testing.T) {
 		}
 		requirePageHeaders(t, "GET / at "+strconv.Quote(host), host, response, framedByNoSite, script)
 	}
+	namedPolicy := pagePolicyOutsideScriptsAndWorkers(served("dispatch.example", "").Header().Get("Content-Security-Policy"))
 	for _, host := range []string{
 		"100.64.0.1", "10.1.2.3:8766", "[::1]:8766", "[fd7a:115c:a1e0::1]", "dispatch_dev.example", "dispatch.example.", "dispatch.example:port",
 		"a.example; script-src *", "a.example,b.example", "*.example", "'unsafe-inline'", "a.example/uploads", "",
@@ -2238,6 +2260,9 @@ func TestAPolicyNamesTheAddressItsPageWasAskedAt(t *testing.T) {
 			{"GET / revalidated", revalidated},
 		} {
 			requirePagePolicy(t, fmt.Sprintf("%s at %q", answer.what, host), host, scriptSources(script), framedByNoSite.policy, true, answer.response.Header())
+			if got := pagePolicyOutsideScriptsAndWorkers(answer.response.Header().Get("Content-Security-Policy")); !slices.Equal(got, namedPolicy) {
+				t.Errorf("%s at %q: policy outside script and worker sources is %q, want the named-host policy %q", answer.what, host, got, namedPolicy)
+			}
 			for _, header := range []struct{ name, want string }{
 				{"Strict-Transport-Security", "max-age=31536000; includeSubDomains"},
 				{"X-Content-Type-Options", "nosniff"},
