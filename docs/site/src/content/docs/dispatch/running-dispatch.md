@@ -81,6 +81,14 @@ A missing redelivery bucket does not end Dispatch's boot.
 It fails the sweep's open, and the next sweep tries again.
 The error names the bucket's stream and the topology Job; Dispatch creates nothing while it waits.
 
+Set the broker's `BROKER_NATS_STREAMS_OPERATOR_MADE=true` only after every program beside the NATS auth service starts with `ENVOY_STREAMS_OPERATOR_MADE=1`.
+The auth service then removes stream create, update, delete and restore permissions from every client's grant but the operator's and the topology Job's, the session listener's among them.
+The topology Job keeps the create and update of the streams in its table, by name.
+The two audit drills, `audit-drill` and `audit-drill-control`, keep the delete of `audit/drill`, a stream that cannot exist.
+From then on the topology Job still makes the redelivery bucket, but no program's start makes a missing notification stream, whichever step an error names.
+So the hub must hold every store that a running program needs before you turn the setting on.
+The [hub guide](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/infra/docs/nats-hub.md#the-auth-service) says how to make such a store later ("The stores that the Job does not make").
+
 People sign in through a Cognito sign-in pool or with Google directly by default, and Dispatch
 names each person by their lowercase email. `DISPATCH_IDENTITY=iap` names people from the
 assertion Google Cloud's Identity-Aware Proxy signs instead
@@ -1651,10 +1659,10 @@ files and configuration that its servers will use:
    to change it). It does not wait for server registration.
 
 With the step off or unset, a server runs migrations and release passes before it listens.
-Concurrent migration runners take turns so a migration applies once.
 A migration baseline takes the place of the files it covers on an empty database only.
 A database that records no version runs the newest baseline and then each file the baseline does not cover; a database that records any version applies each file it lacks and never runs a baseline.
 The files a baseline covers stay in the release.
+Concurrent migration runners take turns so a migration applies once.
 Each attempt waits for a lock up to the [default migration lock timeout](/legion/dispatch/reference/limits/).
 If a lock holder outlasts the migration's attempts, the run fails and names the migration and what it waited on; let the holder finish and try again.
 A failed release pass fails `migrate` or that start in the same way, and during a roll the earlier version keeps serving.
@@ -1843,7 +1851,7 @@ is. Dispatch judges every recorded migration again before each one it applies, s
 finds such a row only then, because another server recorded it meanwhile, stops before that
 migration and keeps the ones it applied. A refused database that ran another branch's or an earlier
 commit's migration, or an edit of one, and need not keep its data, such as a test or preview database, is reset: drop it,
-create it empty, install the `vector` extension and create the role `dispatch_reader` where the server's login may not, and migrate it from the release's newest baseline, with `envoy-dispatch migrate`
+create it empty, install the `vector` extension and create the roles `dispatch_reader`, `dispatch_app` and `dispatch_row_limited` where the server's login may not, let that login take `dispatch_app` (`GRANT dispatch_app TO <login> WITH SET TRUE, INHERIT FALSE`), and migrate it from the release's newest baseline, with `envoy-dispatch migrate`
 or a start with the step off. This includes a
 fresh preview or development database that a newer build created, where that build recorded as
 applied a text that the older build's file neither is nor names: the older build refuses it, and you
