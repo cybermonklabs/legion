@@ -877,21 +877,20 @@ func (w *workflowRuntime) takeTaskReadmission(ctx context.Context, m *supervise.
 	return m.TakeTaskReadmission(ctx, readmitted)
 }
 
-// taskStartDue reads the claim's task issue again: the wake pacing held its task process start
-// (supervise.ErrTaskStartPaced), and its turn has come. The read is offered at once, since the reconcile
-// loop runs a deferred read only at its retry interval, which is longer than a turn of the pacing. It runs
-// on the claim's machine, so it offers the read on its own goroutine and does not wait for it. A read the
-// queue does not take now waits for that retry (deferRead), as the held pod start does.
 func (w *workflowRuntime) taskStartDue(c supervise.Claim) {
 	q := w.taskIssues
 	if q == nil || c.Issue == "" {
 		return
 	}
-	hint := intake.IssueHint{Issue: c.Issue, Reload: true}
+	// The machine's lock is held here. The reads are offered at once, since the reconcile loop runs a
+	// deferred read only at its retry interval, which is longer than a turn of the pacing.
 	go func() {
 		ctx := context.Background()
-		if !q.offer(ctx, hint, q.retryAfter(ctx, hint)) {
-			q.deferRead(hint)
+		for _, issue := range append(q.outsideOfTeam(c.Issue), c.Issue) {
+			hint := intake.IssueHint{Issue: issue, Reload: true}
+			if !q.offer(ctx, hint, q.retryAfter(ctx, hint)) {
+				q.deferRead(hint)
+			}
 		}
 	}()
 }

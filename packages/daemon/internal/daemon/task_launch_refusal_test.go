@@ -54,6 +54,7 @@ type pacedLaunchDispatch struct {
 	dispatch.TaskPlanClient
 	mu       sync.Mutex
 	snapshot *dispatch.WorkflowSnapshot
+	own      *dispatch.WorkflowSnapshot
 	team     func() (dispatch.WorkflowSnapshot, error)
 	unread   error
 	event    json.RawMessage
@@ -73,9 +74,16 @@ func (d *pacedLaunchDispatch) WorkflowSnapshot(_ context.Context, issue string) 
 	if d.unread != nil {
 		return dispatch.WorkflowSnapshot{}, d.unread
 	}
-	shown := *d.snapshot
+	shown := *d.of(issue)
 	shown.Tasks, shown.Attempts = slices.Clone(shown.Tasks), slices.Clone(shown.Attempts)
 	return shown, nil
+}
+
+func (d *pacedLaunchDispatch) of(issue string) *dispatch.WorkflowSnapshot {
+	if d.own != nil && issue == d.own.Issue {
+		return d.own
+	}
+	return d.snapshot
 }
 
 func (d *pacedLaunchDispatch) IssueEvent(context.Context, string, int64) (json.RawMessage, bool, error) {
@@ -119,12 +127,13 @@ func (d *pacedLaunchDispatch) ConfirmTaskLaunch(_ context.Context, issue, attemp
 	if err := d.refuse(sent); err != nil {
 		return report.Confirmation{}, err
 	}
-	at := slices.IndexFunc(d.snapshot.Attempts, func(a dispatch.WorkflowAttempt) bool { return a.ID == attempt })
+	held := d.of(issue)
+	at := slices.IndexFunc(held.Attempts, func(a dispatch.WorkflowAttempt) bool { return a.ID == attempt })
 	if at < 0 {
 		return report.Confirmation{}, unknownLaunch
 	}
 	placement := report.Placement{Workspace: "issue", PlaceKey: issue, Repository: sent.Repository, PullRequest: sent.PullRequest, Revision: sent.Revision}
-	launches := slices.Clone(d.snapshot.Attempts[at].Launches)
+	launches := slices.Clone(held.Attempts[at].Launches)
 	row := slices.IndexFunc(launches, func(l dispatch.WorkflowLaunch) bool { return l.Number == number })
 	if row < 0 {
 		row = len(launches)
@@ -134,7 +143,7 @@ func (d *pacedLaunchDispatch) ConfirmTaskLaunch(_ context.Context, issue, attemp
 		return report.Confirmation{}, staleLaunch
 	}
 	launches[row].Session = cmp.Or(sent.Session, launches[row].Session)
-	d.snapshot.Attempts[at].Launches = launches
+	held.Attempts[at].Launches = launches
 	return report.Confirmation{ReportWriteRoute: report.DurableWriteRoute, Placement: &placement}, nil
 }
 
