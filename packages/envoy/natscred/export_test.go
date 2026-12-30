@@ -32,24 +32,37 @@ func SessionDecision(renewal func(*cipherclient.Token) time.Time, presented *cip
 	return credential.onToken(conn)
 }
 
+// ServiceOn is Service on clk, whose keeper logs in again as late as it can: at the draw 0.
 func ServiceOn(reader TokenReader, clk clock.Clock) (nats.Option, Keeper) {
+	return ServiceDrawing(reader, clk, latest)
+}
+
+// ServiceDrawing is Service on clk, whose keeper draws from draw, or from its own draw where draw is nil.
+func ServiceDrawing(reader TokenReader, clk clock.Clock, draw func() float64) (nats.Option, Keeper) {
 	option, keeper := Service(reader)
-	keeper.(*serviceCredential).clock = clk
+	credential := keeper.(*serviceCredential)
+	credential.clock = clk
+	if draw != nil {
+		credential.draw = draw
+	}
 	return option, keeper
 }
+
+func latest() float64 { return 0 }
 
 // ServiceLivingOn is Service on a hub that ends each login life after it began, whose keeper starts
 // to log in again renewBefore its end.
 func ServiceLivingOn(reader TokenReader, life, renewBefore time.Duration) (nats.Option, Keeper) {
 	option, keeper := Service(reader)
 	credential := keeper.(*serviceCredential)
-	credential.life, credential.renewBefore = life, renewBefore
+	credential.life, credential.renewBefore, credential.draw = life, renewBefore, latest
 	return option, keeper
 }
 
 func StepDownOn(reader TokenReader, clk clock.Clock) (nats.Option, Keeper) {
 	option, keeper := StepDown(reader)
-	keeper.(*serviceCredential).clock = clk
+	credential := keeper.(*serviceCredential)
+	credential.clock, credential.draw = clk, latest
 	return option, keeper
 }
 

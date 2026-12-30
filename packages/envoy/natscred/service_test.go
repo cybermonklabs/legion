@@ -240,21 +240,52 @@ func TestAServiceKeeperLogsInAgainBeforeTheHubEndsItsLogin(t *testing.T) {
 }
 
 // A hub that draws the length of each service login can end a login at seven tenths of
-// natscred.LoginLife, 10 minutes 30 seconds after it began. On a token that lives an hour, the keeper
-// starts to log in again 2 minutes before that, 8 minutes 30 seconds after the login, and not 2
-// minutes before the full 15 minutes.
+// natscred.LoginLife, 10 minutes 30 seconds after it began. The keeper starts to log in again 2 to 4
+// minutes before that, as its own draw says, and not before the full 15 minutes. The draw does not
+// move the renewal of the token itself, 10 minutes before it expires.
 func TestAServiceKeeperLogsInAgainBeforeTheShortestLoginTheHubDraws(t *testing.T) {
+	for name, row := range map[string]struct {
+		tokenLeft time.Duration
+		draw      float64
+		renews    time.Duration
+	}{
+		"at the draw 0":                         {time.Hour, 0, 8*time.Minute + 30*time.Second},
+		"at the middle of the draw":             {time.Hour, 0.5, 7*time.Minute + 30*time.Second},
+		"at the end of the draw":                {time.Hour, 1, 6*time.Minute + 30*time.Second},
+		"at the token's renewal, at the draw 0": {12 * time.Minute, 0, 2 * time.Minute},
+		"at the token's renewal, at its end":    {12 * time.Minute, 1, 2 * time.Minute},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fake := clocktest.New(time.Unix(time.Now().Unix(), 0))
+			fake.AwaitArmedAt(t, "the keeper's wait to log in again",
+				keepOn(t, fake, fake.Now().Add(row.tokenLeft), func() float64 { return row.draw }).Add(row.renews))
+		})
+	}
+}
+
+// Two copies of a service that logged in at the same moment log in again at different ones.
+func TestTwoServiceKeepersThatLoggedInTogetherLogInAgainApart(t *testing.T) {
+	loggedIn := time.Unix(time.Now().Unix(), 0)
+	var renews [2]time.Time
+	for i := range renews {
+		fake := clocktest.New(loggedIn)
+		keepOn(t, fake, loggedIn.Add(time.Hour), nil)
+		renews[i] = fake.AwaitArmed(t, "the keeper's wait to log in again", 1)[0]
+		require.WithinRange(t, renews[i], loggedIn.Add(6*time.Minute+30*time.Second), loggedIn.Add(8*time.Minute+30*time.Second))
+	}
+	require.NotEqual(t, renews[0], renews[1], "both keepers log in again at the same moment")
+}
+
+func keepOn(t *testing.T, fake *clocktest.Fake, tokenExpires time.Time, draw func() float64) (loggedIn time.Time) {
+	t.Helper()
 	rig := newRig(t, nil, (&presented{}).serviceToken)
-	fake := clocktest.New(time.Now())
-	token := platformToken(daemonAccount, fake.Now().Add(time.Hour))
-	option, keeper := natscred.ServiceOn(readerFunc(func() (string, error) { return token, nil }), fake)
+	token := platformToken(daemonAccount, tokenExpires)
+	option, keeper := natscred.ServiceDrawing(readerFunc(func() (string, error) { return token, nil }), fake, draw)
 	nc, err := nats.Connect(rig.url, option, nats.Name("daemon"), nats.Timeout(10*time.Second))
 	require.NoError(t, err, "the service's token was refused:\n%s", rig.log.String())
-	defer nc.Close()
-	loggedIn := fake.Now()
+	t.Cleanup(nc.Close)
 	go keeper.Keep(t.Context(), nc)
-	fake.AwaitArmedAt(t, "the keeper's wait to log in again 2 minutes before the shortest login the hub draws ends",
-		loggedIn.Add(8*time.Minute+30*time.Second))
+	return fake.Now()
 }
 
 // The auth service's answer names the end of each login. With the shortest draw, a login on a token of

@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  A daemon that connects to NATS with a service token (`NATS_DAEMON_SERVICE_TOKEN_FILE`) logs in again
+  2 to 4 minutes before the shortest login that the hub can give ends, at a time that it draws anew
+  for each login. On a token with 15 minutes or more left that is 6 minutes 30 seconds to 8 minutes 30
+  seconds after a login, where it was always 8 minutes 30 seconds.
+time: 2026-12-30T12:30:00Z
+custom:
+  Issue: INFRA-9582

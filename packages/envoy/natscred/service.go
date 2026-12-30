@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"math/rand/v2"
 	"os"
 	"strings"
 	"sync"
@@ -101,12 +102,18 @@ func ShortestCalloutLife(left time.Duration) time.Duration {
 	return left * 7 / 10
 }
 
-// ServiceLoginRenewBefore is how long before the shortest login the hub can give ends
-// (ShortestCalloutLife) a service's keeper starts to log in again, on the same token or a later one:
+// ServiceLoginRenewBefore is the least time before the shortest login the hub can give ends
+// (ShortestCalloutLife) that a service's keeper starts to log in again, on the same token or a later one:
 // the hub ends each login at most LoginLife after it began however long the token lives, and NATS
 // renews no login on a live connection. From then the keeper probes once a second until the hub
 // admits a token or the connection logs in again.
 const ServiceLoginRenewBefore = 2 * time.Minute
+
+// ServiceLoginRenewSpread is how much earlier than ServiceLoginRenewBefore a service's keeper can
+// start to log in again. The keeper draws the time anew for each login, evenly over the spread, so
+// that copies of a service that logged in together need not be away together at the next login. The
+// hub's own draw cannot part them, since the keeper never waits for the end it sets.
+const ServiceLoginRenewSpread = 2 * time.Minute
 
 const servicePoll = time.Second
 
@@ -142,7 +149,7 @@ func RoleStorage(reader TokenReader) (nats.Option, Keeper) {
 }
 
 func serviceCredentialOf(reader TokenReader, user string) (nats.Option, Keeper) {
-	credential := &serviceCredential{user: user, reader: reader}
+	credential := &serviceCredential{user: user, reader: reader, draw: rand.Float64}
 	return allOf(nats.UserInfoHandler(credential.userInfo), nats.IgnoreAuthErrorAbort()), credential
 }
 
@@ -151,6 +158,7 @@ type serviceCredential struct {
 	reader            TokenReader
 	clock             clock.Clock
 	life, renewBefore time.Duration
+	draw              func() float64
 
 	mu        sync.Mutex
 	presented map[string]presentation
@@ -215,8 +223,13 @@ func (c *serviceCredential) loginEnd(loggedIn, expiry time.Time) time.Time {
 	return loggedIn.Add(ShortestCalloutLife(min(cmp.Or(c.life, LoginLife), expiry.Sub(loggedIn))))
 }
 
-func (c *serviceCredential) renewal(loggedIn, expiry time.Time) time.Time {
-	token, login := expiry.Add(-ServiceRenewBefore), c.loginEnd(loggedIn, expiry).Add(-cmp.Or(c.renewBefore, ServiceLoginRenewBefore))
+func (c *serviceCredential) drawEarlier() time.Duration {
+	return time.Duration(c.draw() * float64(ServiceLoginRenewSpread))
+}
+
+func (c *serviceCredential) renewal(loggedIn, expiry time.Time, earlier time.Duration) time.Time {
+	token := expiry.Add(-ServiceRenewBefore)
+	login := c.loginEnd(loggedIn, expiry).Add(-cmp.Or(c.renewBefore, ServiceLoginRenewBefore) - earlier)
 	if login.Before(token) {
 		return login
 	}
@@ -236,16 +249,16 @@ func (c *serviceCredential) Keep(ctx context.Context, nc *nats.Conn) {
 	connected := nc.StatusChanged(nats.CONNECTED)
 	defer nc.RemoveStatusListener(connected)
 	loggedIn, since := c.clk().Now(), time.Time{}
-	mine := c.presentedFor(since, loggedIn)
+	mine, earlier := c.presentedFor(since, loggedIn), c.drawEarlier()
 	login := func() {
-		since, loggedIn = loggedIn, c.clk().Now()
+		since, loggedIn, earlier = loggedIn, c.clk().Now(), c.drawEarlier()
 		mine = c.presentedFor(since, loggedIn)
 	}
 	for {
 		expiry, err := ExpiryOf(mine)
 		wait := servicePoll
 		if err == nil {
-			wait = c.renewal(loggedIn, expiry).Sub(c.clk().Now())
+			wait = c.renewal(loggedIn, expiry, earlier).Sub(c.clk().Now())
 		}
 		relogged, live := c.await(ctx, connected, wait)
 		switch {

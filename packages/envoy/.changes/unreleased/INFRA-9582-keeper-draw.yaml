@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  A service that connects to NATS with a platform token, as Dispatch and the listener do, draws when it
+  logs in again: 2 to 4 minutes before the shortest login that the hub can give ends, anew for each
+  login. That is 6 minutes 30 seconds to 8 minutes 30 seconds after a login on a token with 15 minutes
+  or more left, where it was always 8 minutes 30 seconds. So two copies that logged in at the same
+  moment do not log in again together each time. The move to a later token stays 10 minutes before the
+  token expires.
+time: 2026-12-30T12:30:00Z
+custom:
+  Issue: INFRA-9582

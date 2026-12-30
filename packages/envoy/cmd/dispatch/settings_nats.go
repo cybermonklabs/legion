@@ -31,8 +31,8 @@ var _ = declareSettingGroup(settingGroup{
 			Description: "File holding the platform identity token Dispatch presents to a NATS hub whose connections the auth service admits (user `service`, the token as the password): a token of an issuer the auth service trusts, such as a projected Kubernetes ServiceAccount token for the NATS audience, read afresh at each connect. Set beside a seed variable, it refuses startup naming both." +
 				" The secrets broker uses the corresponding `BROKER_NATS_SERVICES` entry to grant Dispatch access. " +
 				fmt.Sprintf("The hub ends each NATS login %g minutes after it began, or when the token expires if that is sooner; a hub that draws the length of each login can end it at seven tenths of that. ", natscred.LoginLife.Minutes()) +
-				fmt.Sprintf("Dispatch logs in again on the same token %g minutes before that shortest end, and starts trying to reconnect with a later token %g minutes before the token expires. ",
-					natscred.ServiceLoginRenewBefore.Minutes(), natscred.ServiceRenewBefore.Minutes()) +
+				fmt.Sprintf("Dispatch logs in again on the same token %g to %g minutes before that shortest end, at a time it draws anew for each login, and starts trying to reconnect with a later token %g minutes before the token expires. ",
+					natscred.ServiceLoginRenewBefore.Minutes(), (natscred.ServiceLoginRenewBefore+natscred.ServiceLoginRenewSpread).Minutes(), natscred.ServiceRenewBefore.Minutes()) +
 				"Dispatch refuses any other NATS credential variable set with this file and names both variables."},
 		{Name: "NATS_SERVICE_GOOGLE_AUDIENCE", Required: "no",
 			Description: "Audience of the Google identity token this VM's metadata server mints, which Dispatch presents to a NATS hub whose connections the auth service admits, as `NATS_SERVICE_TOKEN_FILE` presents a file's. Set beside another credential variable, it refuses startup naming both."},

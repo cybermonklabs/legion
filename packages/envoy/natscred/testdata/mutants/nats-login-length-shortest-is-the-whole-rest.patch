@@ -4,7 +4,7 @@
 # must fail: TestTheShortestLoginIsSevenTenthsOfTheRestFromTwoMinutes/2_minutes
 --- a/packages/envoy/natscred/service.go
 +++ b/packages/envoy/natscred/service.go
-@@ -98,7 +98,7 @@
+@@ -99,7 +99,7 @@
  	if left < 2*time.Minute {
  		return left
  	}
@@ -12,4 +12,4 @@
 +	return left
  }
  
- // ServiceLoginRenewBefore is how long before the shortest login the hub can give ends
+ // ServiceLoginRenewBefore is the least time before the shortest login the hub can give ends
