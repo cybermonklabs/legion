@@ -362,39 +362,106 @@ func TestForgetDropsACommentListBegunBeforeIt(t *testing.T) {
 	}
 }
 
-// A list read that read its basis (the issue's last event) before the forget hook, and takes the
-// list answers' generation after it, keeps no answer: after a restore the same basis can come again
-// with other rows behind it. The hook runs when the feed's basis statement has ended, before the
-// read goes on. The read after the hook builds its answer again, and that answer is kept.
+// A list read that read its basis (the first statement its ETag and its answer come from) before
+// the forget hook, and takes the list answers' generation after it, keeps no answer: after a
+// restore the same basis can come again with other rows behind it. Each of the five list reads that
+// keep an answer runs the hook when its basis statement has ended, before the read goes on. The
+// read after the hook builds its answer again, and that answer is kept.
 func TestForgetDropsAListAnswerWhoseBasisWasReadBeforeIt(t *testing.T) {
 	t.Parallel()
-	after := &afterStatement{}
-	handler, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Settle: time.Hour, Tracer: after})
-	key, _, feed := apitest.ListTargets(t, handler, "FGTD", 2)
-	readAgain := func() uint64 {
-		answered := core.ListAnswerCacheAnsweredForTest(served.ListAnswers)
-		testserver.ListRead(t, handler, feed, apitest.ListReadOptions{Trees: true})
-		return core.ListAnswerCacheAnsweredForTest(served.ListAnswers) - answered
-	}
-	forgot := false
-	after.arm(func(query pgx.TraceQueryStartData) bool {
+	// The event feeds' basis is the issue's last event (issueEventBasis). The comment lists' basis is
+	// the owner's comment watermark and last event (ReadCommentListBasis), one statement for an
+	// issue and another for a document.
+	eventBasis := func(query pgx.TraceQueryStartData, key string) bool {
 		return strings.HasPrefix(query.SQL, "select i.last_seq") && slices.Contains(query.Args, any(key))
-	}, func(ctx context.Context) {
-		if status, body := core.ServerRunTestHookForTest(served.Server, ctx, core.TestHookCall{Hook: core.HookForgetDatabase}); status != http.StatusOK {
-			t.Errorf("the forget hook answered %d %s, want 200", status, body)
+	}
+	issueCommentBasis := func(query pgx.TraceQueryStartData, key string) bool {
+		return strings.Contains(query.SQL, "left join issues i on i.key = $1") &&
+			strings.Contains(query.SQL, "from comment_watermarks where issue_key = $1") && len(query.Args) == 1 && query.Args[0] == any(key)
+	}
+	documentCommentBasis := func(query pgx.TraceQueryStartData, id string) bool {
+		return strings.Contains(query.SQL, "exists(select 1 from artifacts where id = $1)") &&
+			strings.Contains(query.SQL, "from comment_watermarks where artifact_id = $1") && len(query.Args) == 1 && query.Args[0] == any(id)
+	}
+	// issueList reads a list of the issue: its owner, the value its basis statement names, is the key.
+	issueList := func(version, list string) func(*testing.T, http.Handler, string, string) (string, string) {
+		return func(_ *testing.T, _ http.Handler, _, key string) (string, string) {
+			return "/api/" + version + "/issues/" + key + "/" + list, key
 		}
-		forgot = true
-	})
-	testserver.ListRead(t, handler, feed, apitest.ListReadOptions{Trees: true})
-	if !forgot {
-		t.Fatalf("the read of %s ran no basis statement, so the hook did not run after it", feed)
 	}
-	if written := readAgain(); written != 0 {
-		t.Errorf("after the hook, a read of %s was answered %d times from the answer of a read whose basis was read before the hook, want 0", feed, written)
+	// documentComments reads the comments of a project document: its owner is the document's id.
+	documentComments := func(t *testing.T, handler http.Handler, project, _ string) (string, string) {
+		id := documentWithComment(t, handler, project)
+		return "/api/v2/artifacts/" + id + "/comments", id
 	}
-	if written := readAgain(); written != 1 {
-		t.Errorf("control: a second read of %s after the hook was answered %d times from a kept answer, want 1", feed, written)
+	for _, list := range []struct {
+		name, project string
+		// target gives the list's address and its owner, given the project and its issue with comments.
+		target func(t *testing.T, handler http.Handler, project, key string) (target, owner string)
+		// basis accepts the list's basis statement for the owner.
+		basis func(query pgx.TraceQueryStartData, owner string) bool
+	}{
+		{"the v1 event feed", "FGTD", issueList("v1", "events"), eventBasis},
+		{"the v2 event feed", "FGTE", issueList("v2", "events"), eventBasis},
+		{"the v2 comment list", "FGTF", issueList("v2", "comments"), issueCommentBasis},
+		{"the v2 document comment list", "FGTG", documentComments, documentCommentBasis},
+		{"the v1 comment list", "FGTH", issueList("v1", "comments"), issueCommentBasis},
+	} {
+		t.Run(list.name, func(t *testing.T) {
+			t.Parallel()
+			after := &afterStatement{}
+			handler, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Settle: time.Hour, Tracer: after})
+			target, owner := list.target(t, handler, list.project, apitest.IssueWithComments(t, handler, list.project, 2))
+			read := func() {
+				t.Helper()
+				if response := testserver.ListRead(t, handler, target, apitest.ListReadOptions{Trees: true}); response.Code != http.StatusOK {
+					t.Fatalf("GET %s answered %d %s, want 200", target, response.Code, response.Body.String())
+				}
+			}
+			readAgain := func() uint64 {
+				t.Helper()
+				answered := core.ListAnswerCacheAnsweredForTest(served.ListAnswers)
+				read()
+				return core.ListAnswerCacheAnsweredForTest(served.ListAnswers) - answered
+			}
+			forgot := false
+			after.arm(func(query pgx.TraceQueryStartData) bool {
+				return list.basis(query, owner)
+			}, func(ctx context.Context) {
+				if status, body := core.ServerRunTestHookForTest(served.Server, ctx, core.TestHookCall{Hook: core.HookForgetDatabase}); status != http.StatusOK {
+					t.Errorf("the forget hook answered %d %s, want 200", status, body)
+				}
+				forgot = true
+			})
+			read()
+			if !forgot {
+				t.Fatalf("the read of %s ran no basis statement, so the hook did not run after it", target)
+			}
+			if written := readAgain(); written != 0 {
+				t.Errorf("after the hook, a read of %s was answered %d times from the answer of a read whose basis was read before the hook, want 0", target, written)
+			}
+			if written := readAgain(); written != 1 {
+				t.Errorf("control: a second read of %s after the hook was answered %d times from a kept answer, want 1", target, written)
+			}
+		})
 	}
+}
+
+// documentWithComment uploads a document to the project, comments on it, and gives its id.
+func documentWithComment(t *testing.T, handler http.Handler, project string) string {
+	t.Helper()
+	uploaded := apitest.DecodeBody[struct {
+		Artifact struct {
+			ID string `json:"id"`
+		} `json:"artifact"`
+	}](t, apitest.WriteAs(t, handler, http.MethodPost, "/api/v1/projects/"+project+"/artifacts",
+		map[string]any{"name": "notes.md", "content": "# Notes\n\nThe notes.\n"}, http.StatusCreated))
+	if uploaded.Artifact.ID == "" {
+		t.Fatalf("the upload of notes.md to %s answered no artifact id", project)
+	}
+	apitest.WriteAs(t, handler, http.MethodPost, "/api/v1/artifacts/"+uploaded.Artifact.ID+"/comments",
+		map[string]any{"body": "A remark on the notes."}, http.StatusCreated)
+	return uploaded.Artifact.ID
 }
 
 // afterStatement is a pgx tracer that runs then once, in the goroutine of the statement, when the
