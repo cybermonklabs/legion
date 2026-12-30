@@ -207,7 +207,8 @@ func TestTaskImportOrdersCustodyWithAReleasedArchitectStart(t *testing.T) {
 				if _, err := st.PutClaimAndDelivery(ctx, current, delivery); err != nil {
 					t.Fatal(err)
 				}
-				deliveries = fmt.Sprintf(`, "deliveries":[{"id":%q,"claim_token":%q,"role":"implementer",
+				// The legacy capture is to_jsonb of the pending_task_deliveries row, so the delivery's key is delivery_id.
+				deliveries = fmt.Sprintf(`, "deliveries":[{"delivery_id":%q,"claim_token":%q,"role":"implementer",
 					"generation":1,"entry":7,"plan_task":"build"}]`, deliveryID, owner.Token)
 			}
 			machine, _, err := createPinnedForTest(t, r.sup, ctx, current)
@@ -425,6 +426,14 @@ func TestTaskImportOrdersCustodyWithAReleasedArchitectStart(t *testing.T) {
 			if err != nil || !found || old.Claim != owner.Token || old.Session != owner.Session ||
 				old.ProcessGeneration != owner.Generation || old.BindingID != binding || old.EndedAt == nil {
 				t.Fatalf("the completed release did not record the exact old launch ended: %+v, found %t, %v", old, found, err)
+			}
+			if tc.release != "" {
+				// The release took back the delivery's confirmation and kept it, so only the import's binding retires it.
+				stored, found, err := st.ReadClaim(ctx, owner.Token)
+				if err != nil || !found || stored.Pending == nil || stored.Pending.ID != deliveryID || stored.Pending.TaskLaunch == nil ||
+					*stored.Pending.TaskLaunch != old.TaskLaunch || stored.Pending.TaskLaunchProof != old.TaskLaunchProof {
+					t.Fatalf("the import must bind the kept positional delivery to the ended launch: %+v, found %t, %v", stored.Pending, found, err)
+				}
 			}
 			snapshot := dispatch.WorkflowSnapshot{Issue: owner.Issue, Project: "LEGION", Repository: new(repository), Open: true,
 				Attempts: []dispatch.WorkflowAttempt{{ID: custodyTestAttempt, TaskKey: "build", TeamRun: team, Current: true,
