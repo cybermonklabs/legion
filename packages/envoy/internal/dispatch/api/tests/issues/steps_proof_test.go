@@ -447,7 +447,7 @@ func TestAPersonsReplayOfItsDaemonsWriteToItsOwnRunIsRefused(t *testing.T) {
 // TestAnotherDaemonsReplayOfAMakersKeyedAnswerIsRefused: a key's answer is kept per person, so the
 // broker tokens of two daemons of one person reach one stored answer. The run's maker, OTH's daemon,
 // sends a keyed body with no actor that proposes another pull request than the one its run holds;
-// the run keeps its own, and the maker's write is a 200. ACME's daemon proves its own session, and
+// the run keeps its own, and the maker's write is a 200. BRK's daemon proves its own session, and
 // it reaches that answer (control: its other body under the key is 422 KEY_REUSED). Its write of
 // that body is refused, since only the maker's proven daemon adds or changes a run's pull request
 // (workflowstore.requireStepPullRequestWriter); so its repeat is 403 STEP_WRITER in the handler's
@@ -479,7 +479,7 @@ func TestAnotherDaemonsReplayOfAMakersKeyedAnswerIsRefused(t *testing.T) {
 			id := uuid.NewString()
 			path := "/api/v2/issues/" + issue + "/steps/" + id
 			testserver.RequireStepWrite(t, send(maker, path, apitest.WithFields(identity, map[string]any{"repo": "acme/widgets", "pull_request": 12}), "made-"+uuid.NewString()))
-			body := apitest.WithFields(apitest.WithFields(identity, route.facts), map[string]any{"pull_request": 13})
+			body := apitest.WithFields(apitest.WithFields(identity, route.facts), map[string]any{"repo": "acme/widgets", "pull_request": 13})
 			delete(body, "actor")
 			key := "maker-" + uuid.NewString()
 			first := send(maker, path+route.suffix, body, key)
