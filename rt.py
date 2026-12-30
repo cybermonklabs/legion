@@ -148,11 +148,13 @@ if __name__ == '__main__':
             search(port, rows[n], 0); status, text, _ = get(port, '/_held'); held = json.loads(text)['statements'] if status == 200 else {}
             if not held: bad = 1; print(f'PROVES NOTHING: row {n} holds no statement'); continue
             for which, sql in held.items():
-                new = form['change'](which, sql, rows[n]) if 'change' in form else sql; settings = form.get('SETTINGS', [])
+                settings = form.get('SETTINGS', [])
+                try: new = form['change'](which, sql, rows[n]) if 'change' in form else sql
+                except Exception as e: bad = 1; print(f'TRY {name} row {n} {which} REFUSED: its change ends in {type(e).__name__}: {str(e)[:300]}'); continue
                 if new == sql and not settings: continue
                 got = [get(port, '/_try', body=b) for b in (dict(Name=which, Times=2), dict(Name=which, SQL=new, Settings=settings, Times=2, Plan=True), dict(Name=which, Times=2), dict(Name=which, SQL=new, Settings=settings, Times=2))]; wrong = next((g for g in got if g[0] != 200), None)
                 if wrong: bad = 1; print(f'TRY {name} row {n} {which} REFUSED: {wrong[1][:400]}'); continue
-                a1, b1, a2, b2 = (json.loads(g[1]) for g in got); same = len({x['sha'] for x in (a1, b1, a2, b2)}) == 1; bad |= not same
-                print(f"TRY {name} row {n} {which}: {at(a1['ms'] + a2['ms'], .5):.0f} ms now, {at(b1['ms'] + b2['ms'], .5):.0f} ms so ({', '.join(f'{m:.0f}' for m in b1['ms'] + b2['ms'])}) | rows {'the same' if same else 'NOT THE SAME'}, {b1['rows']}", flush=True); explained(f'{name} row {n} {which}', b1['plan']); out.write(json.dumps(dict(n=n, which=which, was=[a1, a2], now=[b1, b2])) + '\n'); out.flush()
+                a1, b1, a2, b2 = (json.loads(g[1]) for g in got); tried = (a1, b1, a2, b2); whole = len({x['sha'] for x in tried}) == 1; same = whole or b1['rows'] == 1 and len({x.get('set') for x in tried}) == 1; bad |= not same
+                print(f"TRY {name} row {n} {which}: {at(a1['ms'] + a2['ms'], .5):.0f} ms now, {at(b1['ms'] + b2['ms'], .5):.0f} ms so ({', '.join(f'{m:.0f}' for m in b1['ms'] + b2['ms'])}) | rows {'the same, byte for byte' if whole else 'the same members in another order' if same else 'NOT THE SAME'}, {b1['rows']}", flush=True); explained(f'{name} row {n} {which}', b1['plan']); out.write(json.dumps(dict(n=n, which=which, was=[a1, a2], now=[b1, b2])) + '\n'); out.flush()
         print(f"TRY {name} ends{', with a row refused or not the same' if bad else ''}"); sys.exit(0)
     sys.exit(__doc__)

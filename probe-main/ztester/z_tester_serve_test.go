@@ -3,6 +3,7 @@
 package ztester_test
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"crypto/sha256"
@@ -27,6 +28,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -357,8 +359,41 @@ type zTried struct {
 	MS   []float64       `json:"ms"`
 	Rows int             `json:"rows"`
 	SHA  string          `json:"sha"`
+	Set  string          `json:"set"`
 	Same bool            `json:"same"`
 	Plan json.RawMessage `json:"plan,omitempty"`
+}
+
+// zAsSets writes a JSON object with each of its lists in one order, so that two objects that hold the same
+// members in another order are one text. A list inside a member keeps its order, a repeated member stays
+// repeated, and any other value is given back as it came.
+func zAsSets(value []byte) []byte {
+	text := bytes.TrimPrefix(value, []byte{1})
+	var object map[string]json.RawMessage
+	if json.Unmarshal(text, &object) != nil || object == nil {
+		return value
+	}
+	for key, held := range object {
+		var members []json.RawMessage
+		if json.Unmarshal(held, &members) != nil || members == nil {
+			continue
+		}
+		packed := make([]string, len(members))
+		for index, member := range members {
+			var one bytes.Buffer
+			if json.Compact(&one, member) != nil {
+				return value
+			}
+			packed[index] = one.String()
+		}
+		slices.Sort(packed)
+		object[key] = json.RawMessage("[" + strings.Join(packed, ",") + "]")
+	}
+	sorted, err := json.Marshal(object)
+	if err != nil {
+		return value
+	}
+	return sorted
 }
 
 // zTry runs a statement with the arguments of the held one of that name, or the held one itself, under
@@ -383,7 +418,7 @@ func (z *zTrace) zTry(ctx context.Context, database *store.Store, name, sql stri
 		}
 	}
 	for range times {
-		began, sum, count := time.Now(), sha256.New(), 0
+		began, sum, count, sets := time.Now(), sha256.New(), 0, [][]byte(nil)
 		rows, err := tx.Query(ctx, sql, kept.args...)
 		if err != nil {
 			return tried, err
@@ -393,6 +428,9 @@ func (z *zTrace) zTry(ctx context.Context, database *store.Store, name, sql stri
 			for _, value := range rows.RawValues() {
 				_, _ = fmt.Fprintf(sum, "%d:%t:", len(value), value == nil)
 				_, _ = sum.Write(value)
+				if len(rows.RawValues()) == 1 {
+					sets = append(sets, bytes.Clone(value))
+				}
 			}
 		}
 		if err := rows.Err(); err != nil {
@@ -402,6 +440,13 @@ func (z *zTrace) zTry(ctx context.Context, database *store.Store, name, sql stri
 		text := hex.EncodeToString(sum.Sum(nil))[:16]
 		tried.Same = tried.Same && (tried.SHA == "" || tried.SHA == text)
 		tried.SHA, tried.Rows = text, count
+		set := sha256.New()
+		for _, value := range sets {
+			held := zAsSets(value)
+			_, _ = fmt.Fprintf(set, "%d:", len(held))
+			_, _ = set.Write(held)
+		}
+		tried.Set = hex.EncodeToString(set.Sum(nil))[:16]
 	}
 	if plan {
 		var text []byte
