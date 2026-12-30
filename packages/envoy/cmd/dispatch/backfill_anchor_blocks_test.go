@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest/schemapage"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
@@ -196,7 +197,7 @@ func (w *anchorCommandWorld) peerEdit(t *testing.T, text string, change func(*pm
 	document := crdt.New()
 	peer := docstest.Dial(t,
 		"ws"+strings.TrimPrefix(server.URL, "http")+"/ws/doc/"+w.artifactID+
-			"?schema_version="+strconv.Itoa(pmdoc.SchemaVersion()),
+			"?"+schemapage.Query(),
 		http.Header{"X-Dispatch-User": []string{"alice"}}, w.artifactID, document)
 	t.Cleanup(peer.Close)
 	if _, err := peer.AwaitAuthentication(t, strconv.Itoa(pmdoc.SchemaVersion())); err != nil {

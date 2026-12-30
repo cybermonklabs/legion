@@ -769,6 +769,9 @@ func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, 
 		if err != nil {
 			return err
 		}
+		if err := working(); err != nil {
+			return err
+		}
 		if upload, err = upload.withoutImageLinksWhereTooLarge(markdown, currentMarkdown, working); err != nil {
 			return err
 		}
@@ -829,6 +832,9 @@ func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, 
 				}
 				reanchors = append(reanchors, reanchor{mark: mark, place: place, attrs: marks[keys[index]].Attrs})
 			}
+			if err := working(); err != nil {
+				return err
+			}
 		}
 		write := target
 		if len(reanchors) > 0 {
@@ -856,6 +862,9 @@ func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, 
 		}
 		if held := joinedLiveWrite(ctx, artifactID); held != nil {
 			held.recordUploadVerdicts(anchors, decided)
+		}
+		if err := working(); err != nil {
+			return err
 		}
 		var updateErr error
 		transact(func(transaction *crdt.Transaction) {

@@ -368,6 +368,15 @@ func (a *readingAlign) pairValue(x, y int) readingValue {
 	if r.forced[x] >= 0 || r.forcedBy[y] >= 0 || live.kind[x] != next.kind[y] {
 		return readingNone
 	}
+	if r.childless(x, y) {
+		switch {
+		case r.same(x, y):
+			return a.weight
+		case r.editable(x, y):
+			return 1
+		}
+		return readingNone
+	}
 	key := [2]int{x, y}
 	if value, known := a.values[key]; known {
 		return value
@@ -398,8 +407,6 @@ func (a *readingAlign) pairValue(x, y int) readingValue {
 			value = readingValue(kept) * a.weight
 		}
 	case !r.editable(x, y):
-	case len(live.children[x]) == 0 && len(next.children[y]) == 0:
-		value = 1
 	case !a.childrenPairWithin(x, y):
 	default:
 		if inside, _, ok := a.place(live.children[x], next.children[y], true, false); ok {
@@ -411,6 +418,10 @@ func (a *readingAlign) pairValue(x, y int) readingValue {
 	}
 	a.values[key] = value
 	return value
+}
+
+func (r *readings) childless(x, y int) bool {
+	return len(r.live.children[x]) == 0 && len(r.next.children[y]) == 0
 }
 
 func (a *readingAlign) childrenPairWithin(x, y int) bool {
@@ -687,11 +698,17 @@ func (a *readingAlign) pairRank(x, y int) readingRank {
 	if !a.charge(1) {
 		return readingRank{}
 	}
+	r, rank := a.r, readingRank{}
+	if r.childless(x, y) {
+		if r.carries(x, y) && (r.forced[x] < 0 || !r.same(x, y)) {
+			rank.carry++
+		}
+		return rank
+	}
 	pair := [2]int{x, y}
 	if rank, known := a.ranks[pair]; known {
 		return rank
 	}
-	r, rank := a.r, readingRank{}
 	if r.same(x, y) {
 		live := r.live
 		if !a.charge(live.end[x] - x + 1) {
