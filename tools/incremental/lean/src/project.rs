@@ -440,10 +440,12 @@ impl Project {
         let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0) };
         // SAFETY: a descriptor that the call above just gave, and that nothing else owns.
         let handle = i32::try_from(fd).ok().filter(|fd| *fd >= 0).map(|fd| unsafe { OwnedFd::from_raw_fd(fd) });
-        let thread = std::thread::spawn(move || {
+        let ends = move || {
             let _ = std::io::copy(&mut side.from, &mut std::io::sink());
             let _ = side.child.wait();
-        });
+        };
+        // Where the system gives no more threads, it is ended at once.
+        let Ok(thread) = std::thread::Builder::new().spawn(ends) else { return };
         *self.ending.lock().unwrap_or_else(PoisonError::into_inner) = Some(Ending { thread, handle });
     }
 
@@ -562,6 +564,18 @@ mod tests {
         for lines in ["A\t0\nB\t0", "A\t0", "A\n", "A\t2\n", "A\tx\n", "\n\n", "A\t0\n"] {
             assert_eq!(Module::of_lines(lines, vec![whole("x")], &libs), None, "{lines:?}");
         }
+    }
+
+    #[test]
+    fn where_no_thread_can_wait_for_lakeside_it_is_ended_at_once() {
+        let mut child = Command::new("sleep").arg("60").stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+        let pid = child.id().cast_signed();
+        let (to, from) = (child.stdin.take(), BufReader::new(child.stdout.take().unwrap()));
+        let project = Project { side: Mutex::new(Some(Side { child, to, from })), ..Project::of(Vec::new()) };
+        assert_eq!(crate::refused_threads::refused(0, 1, || project.end_lakeside()), ((), 1));
+        let ended = unsafe { libc::waitpid(pid, std::ptr::null_mut(), libc::WNOHANG) };
+        assert_eq!(ended, -1, "it is gone, and somebody waited for it");
+        project.wait_for_lakeside();
     }
 
     /// Once it was told to end, `lakeside` is waited for as soon as it ends, not only at the end of the run: else the recorder

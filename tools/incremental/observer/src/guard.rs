@@ -119,6 +119,8 @@ struct Running {
 pub struct Guard {
     shared: Arc<Shared>,
     running: OnceLock<Running>,
+    /// Held by the one that makes it.
+    makes: Mutex<()>,
 }
 
 fn lock<T>(what: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -128,7 +130,7 @@ fn lock<T>(what: &Mutex<T>) -> MutexGuard<'_, T> {
 impl Guard {
     pub fn new(filter: Filter) -> Self {
         let shared = Shared { filter, taken: Mutex::default(), held: Mutex::default(), is_on: AtomicBool::new(false) };
-        Self { shared: Arc::new(shared), running: OnceLock::new() }
+        Self { shared: Arc::new(shared), running: OnceLock::new(), makes: Mutex::default() }
     }
 
     /// Whether anything was ever traced.
@@ -137,7 +139,7 @@ impl Guard {
     }
 
     /// The process of this thread is about to set such a handler. Comes back once each thread of it is traced, or with false
-    /// where the kernel refuses that, as where another process traces it.
+    /// where the kernel refuses that, as where another process traces it, or gives no thread for it.
     pub fn holds(&self, tid: i32) -> bool {
         let pid = mem::group(tid);
         lock(&self.shared.held).contains(&pid) || self.ask(|| Order::Hold(pid), None)
@@ -150,7 +152,7 @@ impl Guard {
     }
 
     /// What the kernel will give for this call, in which the recorder holds the thread. Nothing where the kernel refuses to
-    /// trace the thread, as where another process does.
+    /// trace the thread, as where another process does, or gives no thread for it.
     ///
     /// The thread has a signal from here to its stop, or what the kernel takes for one. So the call has to be one that
     /// waits for nothing, and on a hasty kernel the answer has to come after [`crate::notify`]'s `hold_fast`.
@@ -158,7 +160,7 @@ impl Guard {
         let ((say, gave), (lets, goes_on)) = (channel(), channel());
         let asked = Asked { call: (nr, next), gave: say, goes_on };
         let is_told = self.ask(|| Order::Tell(tid, asked), None);
-        is_told.then(|| Told { gave, _goes_on: lets, tid, by: self.running().tid })
+        self.running.get().filter(|_| is_told).map(|running| Told { gave, _goes_on: lets, tid, by: running.tid })
     }
 
     /// The recorder has taken this call and lets it go on. Says whether it can wait.
@@ -174,19 +176,23 @@ impl Guard {
         can_wait
     }
 
-    fn running(&self) -> &Running {
-        self.running.get_or_init(|| {
+    /// Nothing where the system gives no more threads. The next one who asks tries again.
+    fn running(&self) -> Option<&Running> {
+        let _alone = lock(&self.makes);
+        if self.running.get().is_none() {
             let ((orders, ordered), (say, said), shared) = (channel(), channel(), self.shared.clone());
-            let thread = std::thread::spawn(move || {
+            let serves = move || {
                 let _ = say.send(unsafe { gettid() });
                 Tracer { shared, leaving: HashSet::new(), awaited: Vec::new(), asked: HashMap::new() }.serve(&ordered);
-            });
-            Running { orders, tid: said.recv().unwrap_or(0), thread: Some(thread) }
-        })
+            };
+            let thread = std::thread::Builder::new().spawn(serves).ok()?;
+            let _ = self.running.set(Running { orders, tid: said.recv().unwrap_or(0), thread: Some(thread) });
+        }
+        self.running.get()
     }
 
     fn ask(&self, order: impl FnOnce() -> Order, within: Option<Duration>) -> bool {
-        let running = self.running();
+        let Some(running) = self.running() else { return false };
         let (say, said) = channel();
         if running.orders.send((order(), say)).is_err() {
             return false;

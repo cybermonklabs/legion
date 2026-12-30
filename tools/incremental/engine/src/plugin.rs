@@ -790,14 +790,16 @@ impl Drop for Reading {
 }
 
 /// Reads the lines of a program in a thread of its own, each as a message. A `ran` line gets the times of the file systems
-/// of its outputs when it comes ([`Ran::said_at`]), and not when the engine takes it: an output can change in between.
+/// of its outputs when it comes ([`Ran::said_at`]), and not when the engine takes it: an output can change in between. Where the system
+/// gives no more threads, the one message is that.
 pub(crate) fn read_lines<T: DeserializeOwned + Send + 'static>(
     from: impl Read + Send + 'static,
     clock: Arc<Mutex<Option<Clock>>>,
     ran: fn(&mut T) -> Option<&mut Ran<Named>>,
 ) -> Receiver<Result<T>> {
     let (say, said) = channel();
-    std::thread::spawn(move || {
+    let refused = say.clone();
+    let reads = move || {
         for line in BufReader::new(from).split(b'\n') {
             let mut one = line.on("its output").and_then(|line| {
                 let _reading = Reading(profile::clock_ns());
@@ -820,7 +822,10 @@ pub(crate) fn read_lines<T: DeserializeOwned + Send + 'static>(
                 return;
             }
         }
-    });
+    };
+    if let Err(error) = std::thread::Builder::new().spawn(reads).on("the thread that reads its output") {
+        let _ = refused.send(Err(error));
+    }
     said
 }
 

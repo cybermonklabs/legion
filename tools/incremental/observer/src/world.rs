@@ -1381,12 +1381,15 @@ impl World {
     /// Takes one stopped call. A fault of the recorder itself goes into the record, and is never a call that nobody
     /// read.
     pub fn take(&self, call: &Call) {
-        self.has_moved(call.tid);
         self.calls.fetch_add(1, Relaxed);
-        self.surely(call, || self.read(call));
+        self.surely(call, || {
+            self.has_moved(call.tid);
+            self.read(call);
+        });
     }
 
-    fn surely(&self, call: &Call, what: impl FnOnce()) {
+    /// Does this for a call. Where it fails, the record says so.
+    pub fn surely(&self, call: &Call, what: impl FnOnce()) {
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(what))
             .unwrap_or_else(|_| self.blind(format!("the recorder failed at call {}", call.nr)));
     }
@@ -2578,10 +2581,17 @@ fn look_again(answers: &[Answers], items: &[Item]) -> HashMap<usize, (There, The
     if threads < 2 {
         return places.iter().map(look).collect();
     }
+    let look_at = |part: &[usize]| part.iter().map(look).collect::<Vec<_>>();
     std::thread::scope(|scope| {
         let parts = places.chunks(places.len().div_ceil(threads));
-        let parts: Vec<_> = parts.map(|part| scope.spawn(move || part.iter().map(look).collect::<Vec<_>>())).collect();
-        parts.into_iter().flat_map(|part| part.join().expect("a look that fails is an answer and no panic")).collect()
+        let begin = |part| (part, std::thread::Builder::new().spawn_scoped(scope, move || look_at(part)));
+        let parts: Vec<_> = parts.map(begin).collect();
+        // Where the system gives no more threads, this one looks itself.
+        let found = |(part, thread): (_, std::io::Result<std::thread::ScopedJoinHandle<_>>)| {
+            thread
+                .map_or_else(|_| look_at(part), |one| one.join().expect("a look that fails is an answer and no panic"))
+        };
+        parts.into_iter().flat_map(found).collect()
     })
 }
 
