@@ -586,7 +586,9 @@ func (p *admittedParkRig) openGate(t *testing.T, r *idleWakeRig, key string) (id
 	return architect, grant
 }
 
-const admittedParkHeldTask = ":::plan_task{#held role=\"tester\" merges=\"false\"}\nOriginal work an outside team holds.\n:::\n"
+func admittedParkHeldTask(role claim.Role) string {
+	return ":::plan_task{#held role=\"" + string(role) + "\" merges=\"false\"}\nOriginal work an outside team holds.\n:::\n"
+}
 
 func (p *admittedParkRig) release(t *testing.T, tree admittedParkTree) {
 	t.Helper()
@@ -596,7 +598,7 @@ func (p *admittedParkRig) release(t *testing.T, tree admittedParkTree) {
 	if tree.outside == "" {
 		plan = p.registerPlan(t, p.idleWakeRig, tree.root, architect, grant, markdown)
 	} else {
-		plan = p.uploadPlan(t, tree.root, markdown+admittedParkHeldTask)
+		plan = p.uploadPlan(t, tree.root, markdown+admittedParkHeldTask(claim.RoleTester))
 		p.unseen(t, func() {
 			p.registerPlanAt(t, p.idleWakeRig, tree.root, architect, grant, plan)
 			p.takeHeld(t, tree, tree.root)
@@ -714,7 +716,7 @@ func (p *admittedParkRig) takeHeld(t *testing.T, tree admittedParkTree, source s
 func (p *admittedParkRig) holdOutside(t *testing.T, tree admittedParkTree) {
 	t.Helper()
 	architect := p.currentArchitect(t, tree.child)
-	plan := p.uploadPlan(t, tree.child, admittedParkHeldTask)
+	plan := p.uploadPlan(t, tree.child, admittedParkHeldTask(claim.RoleReviewer))
 	p.unseen(t, func() {
 		p.registerPlanAt(t, p.idleWakeRig, tree.child, architect, p.currentGrant(t, tree.child, tree.root), plan)
 		p.takeHeld(t, tree, tree.child)
@@ -745,7 +747,7 @@ func (p *admittedParkRig) holdOutside(t *testing.T, tree admittedParkTree) {
 			return slices.Contains(slices.Collect(maps.Values(l.env)), hold.attempt)
 		})
 		if match < 0 {
-			match = slices.IndexFunc(launched, func(l admittedParkLaunch) bool { return l.issue == hold.source })
+			match = slices.IndexFunc(launched, func(l admittedParkLaunch) bool { return l.role == attempt.Definition.Role })
 		}
 		if match < 0 {
 			match = i
