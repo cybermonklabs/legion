@@ -252,7 +252,6 @@ var copyTargetServerColumns = map[string][]string{
 	"check_state_sets":      {"pull_checks"},
 	"check_states":          {"ci_result_id", "ci_log_url", "ci_job_name"},
 	"pull_request_heads":    {"base_sha", "base_sha_head", "base_sha_ref", "verified_repository_head_sha", "pull_request_author", "verified_head_repository"},
-	"workflow_nodes":        {"plan_cancellation_answers"},
 	"workflow_run_launches": {"agent_key", "placement", "review_base", "scope_end", "review_comparison", "end_result"},
 	"workflow_run_reports":  {"result_pull_request", "protected_test_evidence", "historical_body", "task_decision"},
 }
