@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/fanout/look/judge.go b/packages/envoy/internal/fanout/look/judge.go
+--- a/packages/envoy/internal/fanout/look/judge.go
++++ b/packages/envoy/internal/fanout/look/judge.go
+@@ -97,7 +97,7 @@
+ 		return Uncounted
+ 	case standing != nil && standing.StoredAt == known.StoredAt:
+ 		return NoLoss
+-	case standing != nil || verdict == Above || verdict == Missing:
++	case standing != nil || verdict == Missing:
+ 		return Sign
+ 	}
+ 	return verdict

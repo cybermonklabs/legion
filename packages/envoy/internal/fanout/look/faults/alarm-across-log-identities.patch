@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/fanout/look/judge.go b/packages/envoy/internal/fanout/look/judge.go
+--- a/packages/envoy/internal/fanout/look/judge.go
++++ b/packages/envoy/internal/fanout/look/judge.go
+@@ -293,7 +293,7 @@
+ func (j Judge) Row(list native.FanoutListEntry, passed Known, log Bounds) RowState {
+ 	return RowState{
+ 		Lost:  !j.young(list.StoredAt, log),
+-		Older: list.LogID == log.ID && passed.LogID == log.ID && passed.Seq > list.LogSeq,
++		Older: passed.LogID == log.ID && passed.Seq > list.LogSeq,
+ 	}
+ }
+ 
