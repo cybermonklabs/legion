@@ -60,7 +60,7 @@ A project the store holds no visibility of is left out until a row marks it publ
 A Dispatch row of no project is left out of the Dispatch views; its `owner` and `parties` say who may read it. A daemon's or the listener's row of no project is kept.
 A check result names two issues: Dispatch appends its `result.recorded` and `result.retracted` on the check's issue, and the payload's `issue` names the issue it was recorded on, whose session recorded it.
 Each view that reads a result keeps it only where both issues' projects are marked public (migration `20261224025000_result_recording_project`), so a private issue's key, session and commit never reach `legion_reader` through a public issue's check.
-A Dispatch event that arrived on a private subject (`private.<PROJECT>.` in front) is left out of the two public views that read `events.dispatch_events` itself, `events.dispatch_events_public` and `events.project_deploys_public`, whatever state the store holds for its project (migration `20261230034100_private_event_public_views`).
+A Dispatch event that arrived on a private subject (`private.<PROJECT>.` in front) is left out of the two public views that read `events.dispatch_events` itself, `events.dispatch_events_public` and `events.project_deploys_public`, whatever state the store holds for its project (migration `20261230034100_private_event_public_views`); where it is a deploy's newest write, the second view leaves out the deploy.
 Every other public view of Dispatch's events reads a table filled from that one, which does not hold the subject, and decides by the state the store holds for the project.
 GitHub's and the CI lane's rows name a repository and no project: GitHub's payload names none, and no table of these lanes reads one. Their views keep a row only when its repository, `owner/name` in lower case, is none of `events.private_repositories`: the repositories of the projects not marked public, as Dispatch's newest snapshot of each project lists them. GitHub's view reads a row's repository as `named_repository`, which takes the repository of a CI delivery's copy or marker from its payload, and keeps no row that names no repository. A project's repositories are those Dispatch counts as its own: its default repository (`projects.default_repo`) and each repository one of its issues names (`issues.repo`), the two every issue of the project resolves to. So a public project's repository and a repository of no project show, and a private project's repository does not, even where a public project names it too. Before Dispatch's first snapshot the store knows no project's repositories, so these views show no row. A repository set as a project's default, or named by one of its issues, while Dispatch runs reaches the store with the next snapshot row Dispatch stores of the project (below), and its rows show until then.
 At each boot, once the migrations apply, Dispatch reads every project's visibility and stores it as a snapshot row (`is_snapshot` 1, `telemetry.Run`). It reads them in one REPEATABLE READ, READ ONLY transaction, each project with Hp, the id of the newest of its `project.created` and `project.access_changed` events that transaction sees, 0 for none, as the row's `event_id`. Hp is the project's own, not the log's newest id: Dispatch's event ids are not in commit order, but each write of a project's visibility takes the project's lock before it takes its event's id, so the project's visibility events are in commit order, and a change the read did not see carries an id above Hp and outranks the snapshot when it lands.
@@ -624,6 +624,7 @@ The repositories of the projects not marked public, each project's as its newest
 
 `events.dispatch_events`' rows under the private rule: a row of a project marked public; no row of no project; no row that arrived on a private subject; and no `result.recorded` or `result.retracted` whose payload's `issue` is of a project not marked public. `legion_reader` reads Dispatch's events here.
 Until ClickHouse merges the table under it, the view can hold an event twice: count an event once with `uniqExact(event_id)`, or keep one row of each with `LIMIT 1 BY event_id`.
+An event that arrived on its public subject and later on its private one shows its public copy until that merge, which keeps the later insert; from then on the view holds no row of it.
 
 | Column | Type | Meaning |
 | --- | --- | --- |
@@ -3902,7 +3903,10 @@ One row for each project and deploy, the row as its newest `deploy.written` left
 
 ### events.project_deploys_public
 
-`events.project_deploys`' rows of projects marked public, made from the `deploy.written` events that arrived on no private subject: `deploy_id` holds the row as the newest of those left it, and `current` marks the newest deploy among them.
+`events.project_deploys`' rows of projects marked public, each only where its newest `deploy.written` arrived on no private subject: a deploy whose newest write is private has no row, not the row an earlier public write left.
+`current` is as `events.project_deploys` marks it, over the left-out deploys too, each in the repository and program its newest write names: where a program's deployed build is left out, no row of that repository and program is current.
+The view judges the subject last: a rule on it in `PREWHERE` would run before `FINAL` folds an event's two copies and before the newest write is picked, so an earlier public row would stand in for a private one.
+It takes `repo` and `program` from the deploys it keeps, not from the keys it groups by: ClickHouse can run a reader's condition on such a key before the left-out deploys are gone, and the error of a condition that fails can print the value.
 
 | Column | Type | Meaning |
 | --- | --- | --- |

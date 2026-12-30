@@ -36,6 +36,12 @@ func deployFrameOfAA(deploy int64, at time.Time) map[string]any {
 		RecordedAt: at, RecordedBy: person}}
 }
 
+func deployFrameOf(project string, deploy int64, at time.Time) map[string]any {
+	frame := deployFrameOfAA(deploy, at)
+	frame["project"] = project
+	return frame
+}
+
 func eventLaneRow(t *testing.T, id int64, subject string, frame map[string]any) map[string]string {
 	t.Helper()
 	event := map[string]any{"id": id, "actor": person}
@@ -58,8 +64,10 @@ func TestAPrivateLaneEventReachesNoPublicViewOfTheEvents(t *testing.T) {
 	if err := telemetry.StoreSnapshot(t.Context(), store.Client(telemetrytest.Schema), []telemetry.Visibility{
 		{Project: "AA", Visibility: model.ProjectPublic, EventID: 1},
 		{Project: "BB", Visibility: model.ProjectPublic, EventID: 2},
+		{Project: "CC", Visibility: model.ProjectPublic, EventID: 3},
+		{Project: "DD", Visibility: model.ProjectPublic, EventID: 4},
 	}); err != nil {
-		t.Fatalf("store the snapshot of AA and BB: %v", err)
+		t.Fatalf("store the snapshot of AA, BB, CC and DD: %v", err)
 	}
 	t.Run("while the store still holds its project as public", func(t *testing.T) {
 		first := time.Date(2026, 12, 29, 10, 0, 0, 0, time.UTC)
@@ -82,20 +90,85 @@ func TestAPrivateLaneEventReachesNoPublicViewOfTheEvents(t *testing.T) {
 		if got, want := store.Query(t, telemetrytest.DispatchReader, fmt.Sprintf(deploys, "")), "1\t0\n2\t1"; got != want {
 			t.Fatalf("the store holds deploys %q of AA, want both, with the private lane's current, %q", got, want)
 		}
-		for _, view := range []struct{ name, rule, read, want string }{
-			{"dispatch_events_public", "\n    AND NOT startsWith(subject, 'private.')", fmt.Sprintf(events, "_public"), "99201\n99202\n99203"},
-			{"dispatch_events_public", "\n    AND NOT startsWith(subject, 'private.')", fresh, "3"},
-			{"project_deploys_public", "\n            AND NOT startsWith(subject, 'private.')", fmt.Sprintf(deploys, "_public"), "1\t1"},
+		for _, view := range []struct{ name, rule, without, read, want string }{
+			{"dispatch_events_public", "\n    AND NOT startsWith(subject, 'private.')", "", fmt.Sprintf(events, "_public"), "99201\n99202\n99203"},
+			{"dispatch_events_public", "\n    AND NOT startsWith(subject, 'private.')", "", fresh, "3"},
+			{"project_deploys_public", "NOT hidden", "1", fmt.Sprintf(deploys, "_public"), "1\t0"},
 		} {
 			if got := store.Query(t, telemetrytest.Reader, view.read); got != view.want {
 				t.Errorf("legion_reader's %s = %q, want the public lane's rows alone, %q", view.read, got, view.want)
 			}
-			restore := changedView(t, store, view.name, view.rule, "")
+			restore := changedView(t, store, view.name, view.rule, view.without)
 			if got := store.Query(t, telemetrytest.Reader, view.read); got == view.want {
 				t.Errorf("control: with events.%s made without its rule on the subject, %s still answers %q", view.name, view.read, got)
 			}
 			restore()
 		}
+	})
+	t.Run("as the newest write of a deploy with an earlier public one", func(t *testing.T) {
+		const lane = "notifications.dispatch.project.CC.deploy.written"
+		first := time.Date(2026, 12, 29, 10, 0, 0, 0, time.UTC)
+		insertPrivateIssueRows(t, store,
+			eventLaneRow(t, 99211, lane, deployFrameOf("CC", 1, first)),
+			eventLaneRow(t, 99212, lane, deployFrameOf("CC", 2, first.Add(time.Hour))),
+			eventLaneRow(t, 99213, contracts.PrivateSubject("CC", lane), deployFrameOf("CC", 2, first.Add(time.Hour))),
+		)
+		if got, want := store.Query(t, telemetrytest.DispatchReader, "SELECT deploy_id, event_id, current FROM events.project_deploys WHERE project = 'CC' ORDER BY deploy_id"), "1\t99211\t0\n2\t99213\t1"; got != want {
+			t.Fatalf("the store holds deploys %q of CC, want deploy 2 current as its private write left it, %q", got, want)
+		}
+		for _, control := range []struct{ what, from, to, read, want string }{
+			{"picks each deploy's newest write among the public ones alone", "WHERE issue_key = ''", "WHERE NOT startsWith(subject, 'private.') AND issue_key = ''",
+				"SELECT count() FROM events.project_deploys_public WHERE project = 'CC' AND deploy_id = 2", "0"},
+			{"picks the current deploy among the shown ones alone", "argMax(deploy_id, (deployed_at, deploy_id))", "argMaxIf(deploy_id, (deployed_at, deploy_id), NOT hidden)",
+				"SELECT deploy_id, current FROM events.project_deploys_public WHERE project = 'CC' AND deploy_id = 1", "1\t0"},
+		} {
+			if got := store.Query(t, telemetrytest.Reader, control.read); got != control.want {
+				t.Errorf("legion_reader's %s = %q, want %q", control.read, got, control.want)
+			}
+			restore := changedView(t, store, "project_deploys_public", control.from, control.to)
+			if got := store.Query(t, telemetrytest.Reader, control.read); got == control.want {
+				t.Errorf("control: events.project_deploys_public that %s still answers %q to %s", control.what, got, control.read)
+			}
+			restore()
+		}
+	})
+	t.Run("in the later of its two copies, before and after a merge", func(t *testing.T) {
+		const (
+			lane = "notifications.dispatch.project.DD.deploy.written"
+			read = "SELECT deploy_id, current FROM events.project_deploys_public WHERE project = 'DD' ORDER BY deploy_id"
+			want = "1\t0"
+			rule = "PREWHERE project IN (SELECT project_key FROM events.public_projects)"
+		)
+		exec := func(statement string) {
+			t.Helper()
+			if err := store.Client(telemetrytest.Admin).Exec(t.Context(), statement); err != nil {
+				t.Fatalf("%s: %v", statement, err)
+			}
+		}
+		exec("SYSTEM STOP MERGES events.dispatch_events")
+		private := contracts.PrivateSubject("DD", lane)
+		older := deployFrameOf("DD", 1, time.Date(2026, 12, 29, 10, 0, 0, 0, time.UTC))
+		newer := deployFrameOf("DD", 2, time.Date(2026, 12, 29, 11, 0, 0, 0, time.UTC))
+		insertPrivateIssueRows(t, store, eventLaneRow(t, 99221, private, older), eventLaneRow(t, 99222, lane, newer))
+		insertPrivateIssueRows(t, store, eventLaneRow(t, 99221, lane, older), eventLaneRow(t, 99222, private, newer))
+		readWithStored := func(rows string) {
+			t.Helper()
+			if got := store.Query(t, telemetrytest.DispatchReader, "SELECT count() FROM events.dispatch_events WHERE project = 'DD'"); got != rows {
+				t.Fatalf("the store holds %s rows of DD's two events, want %s", got, rows)
+			}
+			if got := store.Query(t, telemetrytest.Reader, read); got != want {
+				t.Errorf("with %s rows of DD's two events, legion_reader's %s = %q, want %q", rows, read, got, want)
+			}
+		}
+		readWithStored("4")
+		restore := changedView(t, store, "project_deploys_public", rule, rule+"\n            AND NOT startsWith(subject, 'private.')")
+		if got := store.Query(t, telemetrytest.Reader, read); got == want {
+			t.Errorf("control: events.project_deploys_public that drops a private copy before FINAL still answers %q to %s", got, read)
+		}
+		restore()
+		exec("SYSTEM START MERGES events.dispatch_events")
+		exec("OPTIMIZE TABLE events.dispatch_events FINAL")
+		readWithStored("2")
 	})
 	t.Run("once the store holds its project's switch to private", func(t *testing.T) {
 		const read = "SELECT count() FROM events.issue_events_public WHERE project = 'BB'"

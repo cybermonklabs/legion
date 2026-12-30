@@ -5,23 +5,27 @@ FROM events.dispatch_events
 PREWHERE project_key IN (SELECT project_key FROM events.public_projects)
     AND NOT startsWith(subject, 'private.')
     AND (type NOT IN ('result.recorded', 'result.retracted') OR JSONExtractString(payload, 'issue') = ''
-        OR splitByChar('-', JSONExtractString(payload, 'issue'))[1] IN (SELECT project_key FROM events.public_projects));
+        OR splitByChar('-', JSONExtractString(payload, 'issue'))[1] IN (SELECT project_key FROM events.public_projects))
+    AND (type NOT IN ('issue.updated', 'issue.closed') OR JSONExtractString(payload, 'cause', 'kind') != 'status'
+        OR splitByChar('-', JSONExtractString(payload, 'cause', 'issue'))[1] IN (SELECT project_key FROM events.public_projects));
 
 CREATE OR REPLACE VIEW events.project_deploys_public
 DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
-SELECT project, d.1 AS deploy_id, repo, program, d.2 AS commit_sha, d.3 AS deployed_at, d.4 AS source, d.5 AS run_id,
+SELECT project, d.1 AS deploy_id, d.15 AS repo, d.16 AS program, d.2 AS commit_sha, d.3 AS deployed_at, d.4 AS source, d.5 AS run_id,
     d.6 AS run_attempt, d.7 AS url, d.8 AS recorded_at, d.9 AS recorded_by, d.10 AS generation, d.11 AS image_digest,
     d.12 AS config_fingerprint, d.13 AS written_at, d.14 AS event_id, toUInt8(d.1 = current_id) AS current
 FROM (
-    SELECT project, repo, program,
-        groupArray(CAST((deploy_id, commit_sha, deployed_at, source, run_id, run_attempt, url, recorded_at, recorded_by,
-                generation, image_digest, config_fingerprint, written_at, last_event_id)
+    SELECT project,
+        groupArrayIf(CAST((deploy_id, commit_sha, deployed_at, source, run_id, run_attempt, url, recorded_at, recorded_by,
+                generation, image_digest, config_fingerprint, written_at, last_event_id, repo, program)
             AS Tuple(UInt64, String, DateTime64(6, 'UTC'), String, Nullable(UInt64), Nullable(UInt32), String,
-                DateTime64(6, 'UTC'), String, Nullable(UInt64), Nullable(String), Nullable(String), DateTime64(3, 'UTC'), UInt64))) AS deploys,
+                DateTime64(6, 'UTC'), String, Nullable(UInt64), Nullable(String), Nullable(String), DateTime64(3, 'UTC'), UInt64,
+                String, String)), NOT hidden) AS deploys,
         argMax(deploy_id, (deployed_at, deploy_id)) AS current_id
     FROM (
         SELECT project, JSONExtractUInt(payload, 'id') AS deploy_id,
             argMax(payload, event_id) AS last_payload,
+            startsWith(argMax(subject, event_id), 'private.') AS hidden,
             max(event_id) AS last_event_id,
             argMax(issued_at, event_id) AS written_at,
             JSONExtractString(last_payload, 'repo') AS repo,
@@ -40,7 +44,6 @@ FROM (
             JSONExtract(last_payload, 'config_fingerprint', 'Nullable(String)') AS config_fingerprint
         FROM events.dispatch_events FINAL
         PREWHERE project IN (SELECT project_key FROM events.public_projects)
-            AND NOT startsWith(subject, 'private.')
         WHERE issue_key = '' AND type = 'deploy.written'
         GROUP BY project, deploy_id
     )
