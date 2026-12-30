@@ -68,7 +68,7 @@ func runCopyCensus(ctx context.Context, pool *store.Pool, recoveryPoint, writeTa
 
 	rec := &copyRecord{
 		Schema:    copySchema,
-		StartedAt: recoveryPoint.Add(time.Duration(math.Floor(time.Since(recoveryPoint).Seconds())) * time.Second),
+		StartedAt: recoveryPoint.Add(time.Duration(math.Floor(float64(time.Since(recoveryPoint))))),
 		Clone: copyClone{
 			Instance:        targetInfo.Instance,
 			RecoveryPoint:   recoveryPoint,
