@@ -8,6 +8,7 @@ import importlib
 import inspect
 import os
 import pathlib
+import posix
 import random
 import shutil
 import socket
@@ -980,6 +981,17 @@ def test_what_nobody_could_hear_is_said_later_if_a_module_has_it(
     after = stage(lambda: None)
     assert after[kind] == [said]
     assert after["earlier_missed"] == after["missed"]
+
+
+def test_a_function_that_was_replaced_for_an_earlier_stage_alone_is_not_said_later(
+    stage: Finish, load: Callable[..., types.ModuleType], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tables = load(WAYS["a dictionary"])
+    with monkeypatch.context() as patched:
+        patched.setattr(os, "stat", posix.stat)
+        assert len(stage(tables.use)["missed"]) == 1
+    later = stage(tables.use)
+    assert (later["files"], later["missed"], later["earlier_missed"]) == (["table.txt"], [], [])
 
 
 def test_what_nobody_could_hear_between_two_stages_is_said_later(

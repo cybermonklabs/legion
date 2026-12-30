@@ -537,6 +537,26 @@ def test_the_names_of_a_directory_that_it_moved_away_are_not_its_own(
     assert used(stage(work)) == {"dirs": ["notes"], "left": ["notes"]}
 
 
+@pytest.mark.parametrize("is_other_there", [False, True])
+def test_a_name_that_was_there_only_as_the_stage_listed_it_is_no_name_of_its_begin(
+    is_other_there: bool, root: pathlib.Path, stage: Finish
+) -> None:
+    (root / "notes").mkdir()
+    os.utime(root / "notes", (1, 1))
+
+    def work() -> None:
+        (root / "notes/own.txt").write_text("own")
+        with _hooks.quiet():
+            if is_other_there:
+                (root / "notes/other.txt").write_text("")
+        os.listdir("notes")
+        os.path.exists("notes/no")
+        with _hooks.quiet():
+            (root / "notes/other.txt").unlink(missing_ok=True)
+
+    assert stage(work)["as_of"].keys() == (set() if is_other_there else {"notes/no"})
+
+
 @pytest.mark.parametrize(
     ("before", "expected"),
     [
@@ -960,6 +980,18 @@ def test_what_a_change_fails_for_counts(
         links,
         [],
     )
+
+
+@pytest.mark.parametrize("folder", ["host", "src"])
+def test_a_file_whose_rights_or_times_the_host_sets_is_none_that_the_stage_asked_for(
+    folder: str, root: pathlib.Path, stage: Finish
+) -> None:
+    (root / "words.txt").write_text("")
+    (root / "times.txt").write_text("")
+    source = "import os\nos.chmod('words.txt', 0o600), os.utime('times.txt')"
+    code = compile(source, str(root / folder / "code.py"), "exec")
+    links = stage(lambda: exec(code, {}))["links"]
+    assert links == ([] if folder == "host" else ["times.txt", "words.txt"])
 
 
 def test_what_is_in_a_file_goes_on_under_its_other_name(root: pathlib.Path, stage: Finish) -> None:
@@ -3002,6 +3034,22 @@ def test_what_a_stage_reads_itself_beside_a_database_counts_where_it_is_empty(
             open("words.db-wal").close()
 
     assert stage(work)["hollow"] == ["words.db-journal"]
+
+
+def test_what_a_stage_empties_itself_beside_a_database_was_not_empty_for_it(
+    root: pathlib.Path, stage: Finish
+) -> None:
+    (root / "words.db-wal").write_text("")
+
+    def work() -> None:
+        sqlite3.connect("words.db").close()
+        open("words.db-wal", "w").close()
+
+    record = stage(work)
+    assert (record["hollow"], record["left"]) == (
+        ["words.db-journal"],
+        ["words.db", "words.db-wal"],
+    )
 
 
 def test_what_lies_beside_a_database_to_which_a_link_leads_counts(

@@ -231,6 +231,16 @@ def test_a_directory_whose_names_somebody_else_changed_is_not(
     assert found["as_of"] == {}
 
 
+@pytest.mark.parametrize(("noted", "is_same"), [("da\0", True), ("fa\0", False)])
+def test_a_directory_in_the_place_of_a_file_is_another_name(
+    noted: str, is_same: bool, root: pathlib.Path
+) -> None:
+    (root / "there/a").mkdir(parents=True)
+    (root / "there/own").write_text("x")
+    found = record(root, f"n~/there\0{noted}", "w~/there/own", "d~/there")
+    assert found["as_of"].keys() == ({"there"} if is_same else set())
+
+
 def test_what_is_installed_and_what_the_host_keeps_does_not_count(root: pathlib.Path) -> None:
     found = record(
         root, "r/usr/lib/x", "r/etc/passwd", "d/usr/share", "r/bin/sh", "s/lib/y", "r~/.host/state"
