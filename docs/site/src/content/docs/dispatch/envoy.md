@@ -345,6 +345,10 @@ Slack's `url_verification` challenge included, and answers `401` to one that doe
 The standalone intake receiver also serves `/webhook/slack`: it checks the raw signature against its own `ENVOY_SLACK_SIGNING_SECRET` and stores the request before it answers.
 Nothing delivers a mention it stores to a session until the intake processor runs, so keep the app's request URL on the listener until then.
 
+A session with a broker token gets a mention only while the listener holds the list of private projects that Dispatch writes, since a
+Slack message names no project. Until that list stands, the mention waits. After 72 hours the stream drops it, and the session is not told.
+So a listener without Dispatch gives such a session no mention. `envoy_private_projects_absent` reads 1 there.
+
 The two history scopes are what a thread read needs: Slack's `conversations.replies`, which an
 agent calls to read the thread of a mention posted inside one, needs
 `channels:history` in a public channel and `groups:history` in a private one, and answers

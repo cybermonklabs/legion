@@ -51,6 +51,20 @@ go_test(
 
 # keep
 go_control_run_test(
+    name = "control_doubled_field_read",
+    size = "small",
+    timeout = "short",
+    deadline = 60,
+    filter = "TestStoredFrameDoor/team_topic_in_another_case",
+    library = ":copyrules",
+    message = "stored-frame door refusal = \"\", want \"forged_topic\"",
+    patch = "faults/doubled_field_read.patch",
+    services = [],
+    test = ":copyrules_test",
+)
+
+# keep
+go_control_run_test(
     name = "control_github_body_measured",
     size = "small",
     timeout = "short",
@@ -99,6 +113,7 @@ control_run_inventory_test(
     patches = glob(["faults/*.patch"]),
     roots = ["packages/envoy/internal/copyrules/faults/"],
     runs = [
+        ":control_doubled_field_read",
         ":control_github_body_measured",
         ":control_topic_word_for_word",
         ":control_unreadable_role_skips",
