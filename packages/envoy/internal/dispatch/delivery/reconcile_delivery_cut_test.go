@@ -1246,6 +1246,9 @@ func TestAnInFlightMergeDeletesAnOlderRowAndKeepsTheWinningReceipt(t *testing.T)
 	if claimed, err := effectClaimed(ctx, pool, effectPullRequest); err != nil || !claimed {
 		t.Errorf("the receipt after the guarded delete is present = %t, %v, want true, nil", claimed, err)
 	}
+	if stored, err := handle(older); !stored || err != nil || !mergeOf42Stored(t, ctx, pool) {
+		t.Errorf("after the labels return to the measured population, the replay answered %t, %v, want the row restored", stored, err)
+	}
 }
 
 func TestReviewInFlightInclusionAfterExclusion(t *testing.T) {
