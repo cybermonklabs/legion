@@ -53,7 +53,7 @@ func testWaitingProductionChecker(t *testing.T, standing string) {
 	roles := []claim.Role{claim.RoleImplementer}
 	parents := map[string]string{}
 	if standing == "done" {
-		seeds = append(seeds, idleRigSeed{name: "running-tree", roles: roles, withoutTask: true})
+		seeds = append(seeds, idleRigSeed{name: "running-tree", roles: roles})
 	}
 	for _, ending := range []string{"pending", "pass", "fail"} {
 		name := standing + "-" + ending
