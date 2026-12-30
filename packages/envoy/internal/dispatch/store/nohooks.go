@@ -14,13 +14,19 @@ type requestObservation struct{}
 
 func newRequestObservation() requestObservation { return requestObservation{} }
 
-func (requestObservation) observed(tx pgx.Tx, _ *txRole) pgx.Tx { return tx }
+func (requestObservation) observed(tx pgx.Tx, _ *viewerSettings) pgx.Tx { return tx }
+
+func (requestObservation) observer(*viewerSettings, *txRole) txObserver { return txObserver{} }
+
+type txObserver struct{}
+
+func (txObserver) see(context.Context, string, []any) {}
+
+func (txObserver) seeBatch(context.Context, *pgx.Batch) {}
+
+func seenBatch(_ context.Context, _ pgx.Tx, batch *pgx.Batch) *pgx.Batch { return batch }
 
 func (requestObservation) observeBatch(context.Context, *viewerSettings, []*pgx.QueuedQuery) {}
-
-func unobserved(tx pgx.Tx) pgx.Tx { return tx }
-
-func observeUnnamed(context.Context, pgx.Tx, *pgx.Batch) {}
 
 // NoteMountedRoute does nothing: only a build with the test hooks has an observer of mounted routes.
 func NoteMountedRoute(string) {}
