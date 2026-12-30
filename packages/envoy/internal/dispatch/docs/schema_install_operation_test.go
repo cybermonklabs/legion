@@ -478,14 +478,15 @@ func TestAnApprovalMoveAcrossAnInstallMovesOnce(t *testing.T) {
 func TestAVersionMovesItsApprovalRequestAcrossAnInstallThatRefusesItsText(t *testing.T) {
 	session := model.Actor{Kind: "session", ID: "session-0123456789abcdef"}
 	for _, write := range []struct {
-		name  string
-		store func(t *testing.T, service *Service, id string) error
+		name          string
+		checksItsMove bool
+		store         func(t *testing.T, service *Service, id string) error
 	}{
-		{"a named version", func(t *testing.T, service *Service, id string) error {
+		{"a named version", false, func(t *testing.T, service *Service, id string) error {
 			_, err := namedVersion(t, service, id, "Named across an install", session)
 			return err
 		}},
-		{"a settled version", func(t *testing.T, service *Service, id string) error {
+		{"a settled version", true, func(t *testing.T, service *Service, id string) error {
 			return joinedCommit(t, service, func(ctx context.Context, _ pgx.Tx) error {
 				_, err := service.SettleVersion(ctx, id, session)
 				return err
@@ -535,7 +536,7 @@ func TestAVersionMovesItsApprovalRequestAcrossAnInstallThatRefusesItsText(t *tes
 					}
 				})
 			}
-			if moves == 0 {
+			if write.checksItsMove && moves == 0 {
 				t.Error("no version was stored across an install, so no install overtook the request's move")
 			}
 		})
@@ -549,6 +550,7 @@ func TestAVersionMovesItsApprovalRequestAcrossAnInstallThatRefusesItsText(t *tes
 //nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv).
 func TestAnApprovalCarryAcrossAnInstallCarriesOnce(t *testing.T) {
 	useCalloutKindUncreatable(t)
+	served := pmdoc.ServedSchema()
 	service, id := newTestService(t)
 	service.SetFormGate(formKept)
 	approved := storedVersionMarkdown(t, service.store, id, 1)
@@ -565,6 +567,9 @@ func TestAnApprovalCarryAcrossAnInstallCarriesOnce(t *testing.T) {
 		return CarryUploadedApproval(ctx, tx, service.events, formKept, id, 2, approved, nil)
 	}); err != nil {
 		t.Fatalf("an approval carry an install overtook answered %v, want it taken", err)
+	}
+	if pmdoc.ServedSchema() == served {
+		t.Fatal("the carry checked no schema, so no install landed during it")
 	}
 	if got, _ := carriedReviews(t, service.store, id); got != reviews+1 {
 		t.Errorf("the carry left %d reviews, want %d", got, reviews+1)

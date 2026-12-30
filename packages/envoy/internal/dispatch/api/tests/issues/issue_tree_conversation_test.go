@@ -562,7 +562,7 @@ func TestConversationPagesReadEveryNodeOnceWhilePostsArrive(t *testing.T) {
 		t.Fatalf("decode the first page's cursor %s: %v", raw, err)
 	}
 	stale.Node.ID = uuid.NewString()
-	refused := c.request(*api.TreeCursorEncodeForTest(stale), asReader("alice", false))
+	refused := c.request(*api.TreeCursorEncodeForTest(stale, nil), asReader("alice", false))
 	if refused.Code != http.StatusBadRequest || !strings.Contains(refused.Body.String(), "read the first page again") {
 		t.Fatalf("a cursor after a node the issue does not hold: status=%d body=%s, want 400", refused.Code, refused.Body.String())
 	}

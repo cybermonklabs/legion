@@ -62,18 +62,34 @@ func closeIssue(t *testing.T, service *Service, id string) (string, error) {
 	if after, stored := newestVersion(t, service, id); after != before && stored != prepared {
 		t.Errorf("the close showed its caller %q and stored %q", prepared, stored)
 	}
-	if shown, _, err := service.TextWithBlocks(t.Context(), id); err != nil || shown != prepared {
-		t.Errorf("after the close the room reads %q (%v), want the %q that the close showed its caller", shown, err, prepared)
+	want := spelledByTheServedSchema(t, prepared)
+	if shown, _, err := service.TextWithBlocks(t.Context(), id); err != nil || shown != want {
+		t.Errorf("after the close the room reads %q (%v), want the %q that the close showed its caller", shown, err, want)
 	}
 	return prepared, nil
 }
 
-// A close that an install overtakes at any of its schema checks stores what the same close stores
+func spelledByTheServedSchema(t *testing.T, markdown string) string {
+	t.Helper()
+	tree, err := pmdoc.ParseRendering(markdown)
+	if err != nil {
+		t.Fatalf("read the close's text under the served schema: %v", err)
+	}
+	spelled, _, err := renderTreeWithOffsets(tree)
+	if err != nil {
+		t.Fatalf("render the close's text under the served schema: %v", err)
+	}
+	return spelled
+}
+
+// A close that an install overtakes while it stamps or renders stores what the same close stores
 // after the install: one text in the installed schema's spelling, each typed ask opened once and
-// each approval request moved once. The new spelling of a stored text is no change of its content.
+// each approval request moved once. An install after the close's last render leaves what the same
+// close leaves before the install. The new spelling of a stored text is no change of its content.
 //
 //nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv).
 func TestACloseAcrossAnInstallStoresWhatACloseAfterItStores(t *testing.T) {
+	const noInstall, lastRender = -1, 2
 	for _, document := range []struct {
 		name, typed string
 		steps       int
@@ -119,10 +135,15 @@ func TestACloseAcrossAnInstallStoresWhatACloseAfterItStores(t *testing.T) {
 				record.shown = mintedAskID.ReplaceAllString(shown, ":::ask{#minted")
 				return record, checks >= at
 			}
-			var later closeRecord
-			t.Run("the close follows the install", func(t *testing.T) { later, _ = write(t, 0) })
-			if strings.Count(later.shown, calloutKindDefault) != 2 {
-				t.Fatalf("the close after the install shows %q, want both callouts in the installed schema's spelling", later.shown)
+			var earlier, later closeRecord
+			closed := false
+			t.Run("the close precedes the install", func(t *testing.T) { earlier, _ = write(t, noInstall) })
+			t.Run("the close follows the install", func(t *testing.T) { later, closed = write(t, 0) })
+			if !closed {
+				return
+			}
+			if strings.Contains(earlier.shown, calloutKindDefault) || strings.Count(later.shown, calloutKindDefault) != 2 {
+				t.Fatalf("the close before the install shows %q and after it %q, want both callouts in the installed schema's spelling after it alone", earlier.shown, later.shown)
 			}
 			if typed := strings.SplitN(document.typed, "\n", 3); strings.Count(later.shown, typed[min(1, len(typed)-1)]) != 1 {
 				t.Fatalf("the close after the install shows %q, want the typed %q once", later.shown, document.typed)
@@ -130,13 +151,18 @@ func TestACloseAcrossAnInstallStoresWhatACloseAfterItStores(t *testing.T) {
 			overtaken := 0
 			for at, installed := 1, true; installed; at++ {
 				t.Run(fmt.Sprintf("an install at check %d", at), func(t *testing.T) {
+					installed = false
 					var record closeRecord
 					if record, installed = write(t, at); !installed {
 						return
 					}
 					overtaken++
-					if record != later {
-						t.Errorf("the overtaken close left\n  %+v\nwant what the close after the install leaves\n  %+v", record, later)
+					want := later
+					if at > lastRender {
+						want = earlier
+					}
+					if record != want {
+						t.Errorf("the overtaken close left\n  %+v\nwant\n  %+v", record, want)
 					}
 				})
 			}

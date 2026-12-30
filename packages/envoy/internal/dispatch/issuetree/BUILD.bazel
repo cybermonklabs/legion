@@ -1,6 +1,7 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
 _FIXTURE_BOUNDS = ["TestTreeProductionFixtureBounds"]
+
 _CONVERSATION_SCALE = [
     "TestConversationReadsAnIssueOf5000PersonPostsInTime",
     "TestConversationReadsAnIssueOfAgentThreadsInTime",
