@@ -146,7 +146,9 @@ export function WaitingPanel({
   return createPortal(
     <div
       className={`fixed w-[294px] overflow-y-auto ${layer} ${
-        late || failure !== undefined ? `shadow-lg ${look} ${card}` : "opacity-0"
+        late || failure !== undefined || searchBox !== undefined
+          ? `shadow-lg ${look} ${card}`
+          : "opacity-0"
       } ${searchBox === undefined ? "" : className}`}
       data-palette={searchBox === undefined ? undefined : palette}
       id={id}

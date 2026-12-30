@@ -246,6 +246,22 @@ const statusFunnel = (page: Page) => page.getByRole("button", { name: /^Filter S
 const statusSearch = (page: Page) => page.getByRole("combobox", { name: "Search Status" });
 const statusList = (page: Page) => page.getByRole("listbox", { name: "Status options" });
 
+const watchFirstDraw = (page: Page, field: string) =>
+  page.evaluateHandle((field) => {
+    const draws: { readonly loading: boolean; readonly seen: boolean }[] = [];
+    const watch = new MutationObserver(() => {
+      const box = document.querySelector(field);
+      if (box === null) return;
+      watch.disconnect();
+      draws.push({
+        loading: document.body.innerText.includes("Loading…"),
+        seen: box.checkVisibility({ opacityProperty: true, visibilityProperty: true }),
+      });
+    });
+    watch.observe(document.body, { childList: true, subtree: true });
+    return draws;
+  }, field);
+
 for (const [by, open] of [
   ["its first letter", (page: Page) => statusFunnel(page).focus()],
   ["a press", (page: Page) => statusFunnel(page).click()],
@@ -262,12 +278,16 @@ for (const [by, open] of [
       await expect(page.getByText("First opening row")).toBeVisible();
       await panels.asked;
       const search = statusSearch(page);
+      const firstDraw = await watchFirstDraw(page, '[role="combobox"][aria-label="Search Status"]');
       await open(page);
       await page.keyboard.type("in x");
       await page.keyboard.press("Backspace");
       await page.keyboard.type("pr");
       await expect(search).toHaveValue("in pr");
       await expect(search).toBeFocused();
+      expect(await firstDraw.jsonValue(), "what stands there as the search comes").toEqual([
+        { loading: false, seen: true },
+      ]);
       await expect(page.getByRole("status").filter({ hasText: "Loading…" })).toBeVisible();
       await expect(statusList(page)).toHaveCount(0);
 

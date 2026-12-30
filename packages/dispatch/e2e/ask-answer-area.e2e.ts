@@ -15,7 +15,7 @@ import { askCard, inboxRow, readingView } from "./inbox-pane";
 import { asSession } from "./inbox-threads";
 import { type KeyedWrite, keptWrites, watchWrites } from "./keyed-writes";
 import { hasReadingPane } from "./reading-pane";
-import { openRefPicker, pickReference } from "./ref-picker";
+import { openFresh, openRefPicker, pickReference } from "./ref-picker";
 import { resetDatabase } from "./reset";
 import { spendPageClock } from "./round-trips";
 import { pasteFile } from "./sends";
@@ -346,8 +346,54 @@ test("a decision block's answer area picks a session the same way and asks back 
   }
 });
 
-// SLOW(>=2s): the conversation is drawn, and its list opened and pressed at three widths.
-test("the middle of a session's row picks the session on a narrow screen, and Documents stands beside it @phone", async ({
+function referenceFields(page: Page, issueKey: string, askId: string) {
+  return [
+    {
+      field: page
+        .locator("#issue-conversation-panel")
+        .getByTestId(`ask-${askId}`)
+        .getByLabel("Your answer"),
+      path: `/issues/${issueKey}/conversation`,
+      where: "the answer box",
+    },
+    {
+      field: page.getByTestId("agent-composer").locator("textarea"),
+      path: `/agents/${planner.session_id}/live`,
+      where: "an agent's composer",
+    },
+  ];
+}
+
+async function openPlannerRow(field: Locator) {
+  const list = await openFresh(field, "Ask @");
+  const row = list.getByRole("option", { name: /^Planner\b/ });
+  const documents = row.getByRole("button", { exact: true, name: "Documents" });
+  await expect(documents).toBeVisible();
+  await row.scrollIntoViewIfNeeded();
+  return { documents, list, row };
+}
+
+function drawnName(button: Locator): Promise<"a cut word" | "the sign" | "the word"> {
+  return button.evaluate((node) => {
+    const word = document.createTreeWalker(node, NodeFilter.SHOW_TEXT).nextNode();
+    const sign = node.querySelector("svg");
+    const letters = document.createRange();
+    letters.selectNodeContents(word ?? node);
+    const endsShown = (box: DOMRect | undefined, owner: Element | null | undefined) =>
+      box === undefined || owner == null
+        ? 0
+        : [box.left + 1, box.right - 1].filter((x) =>
+            owner.contains(document.elementFromPoint(x, box.top + box.height / 2))
+          ).length;
+    const wordEnds = endsShown(letters.getBoundingClientRect(), word?.parentElement);
+    const signEnds = endsShown(sign?.getBoundingClientRect(), sign?.parentElement);
+    if (wordEnds === 2 && signEnds === 0) return "the word";
+    return wordEnds === 0 && signEnds === 2 ? "the sign" : "a cut word";
+  });
+}
+
+// SLOW(>=2s): two pages are drawn, and the list of each opened and pressed at three widths.
+test("the middle of a session's row picks the session on a narrow screen, and Documents stands beside it as a whole word or a sign @phone", async ({
   browser,
   hasTouch,
 }) => {
@@ -355,28 +401,57 @@ test("the middle of a session's row picks the session on a narrow screen, and Do
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
-    await page.goto(`/issues/${issue.key}/conversation`);
-    const field = page
-      .locator("#issue-conversation-panel")
-      .getByTestId(`ask-${ask.id}`)
-      .getByLabel("Your answer");
-    for (const width of [320, 375, 390]) {
-      await page.setViewportSize({ height: 844, width });
-      const list = await openRefPicker(field, "Ask @");
-      const row = list.getByRole("option", { name: /^Planner\b/ });
-      const documents = row.getByRole("button", { name: "Documents" });
-      await expect(documents).toBeVisible();
-      const past = await row.evaluate((node) => {
-        const box = node.getBoundingClientRect();
-        const button = node.querySelector("button")?.getBoundingClientRect();
-        return button === undefined ? Number.NaN : button.left - (box.left + box.width / 2);
-      });
-      expect(
-        past,
-        `at ${width} px a finger on the middle of the row reaches Documents`
-      ).toBeGreaterThan(16);
-      await (hasTouch ? row.tap() : row.click());
-      await expect(field).toHaveValue(`Ask ${plannerMention}`);
+    for (const { field, path, where } of referenceFields(page, issue.key, ask.id)) {
+      await page.goto(path);
+      for (const width of [320, 375, 390]) {
+        await page.setViewportSize({ height: 844, width });
+        const { documents, row } = await openPlannerRow(field);
+        const past = await row.evaluate((node) => {
+          const box = node.getBoundingClientRect();
+          const button = node.querySelector("button")?.getBoundingClientRect();
+          return button === undefined ? Number.NaN : button.left - (box.left + box.width / 2);
+        });
+        const at = `${where}, ${width} px`;
+        expect(
+          Math.round(past),
+          `${at}: a finger on the middle of the row reaches Documents`
+        ).toBeGreaterThanOrEqual(20);
+        expect(await drawnName(documents), at).not.toBe("a cut word");
+        await (hasTouch ? row.tap() : row.click());
+        await expect
+          .poll(async () => (await field.inputValue()).trim(), { message: at })
+          .toBe(`Ask ${plannerMention}`);
+      }
+    }
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): two pages are drawn, and the list of each opened and pressed twice.
+test("on a wide touch screen a finger just above or below Documents opens the documents of the session", async ({
+  browser,
+}) => {
+  const { ask, issue } = await seedOpenAsk();
+  const alice = await asUser(browser, "alice", {
+    hasTouch: true,
+    viewport: { height: 900, width: 1280 },
+  });
+  try {
+    const page = await alice.newPage();
+    for (const { field, path, where } of referenceFields(page, issue.key, ask.id)) {
+      await page.goto(path);
+      for (const off of [-21, 21]) {
+        const at = `${where}, ${off} px from the middle of Documents`;
+        const { documents, list } = await openPlannerRow(field);
+        expect(await drawnName(documents), at).toBe("the word");
+        const box = await documents.boundingBox();
+        if (box === null) throw new Error(`${at}: Documents has no box`);
+        expect(box.height / 2, `${at}: the press lands on the button's own box`).toBeLessThan(20);
+        await page.touchscreen.tap(box.x + box.width / 2, box.y + box.height / 2 + off);
+        await expect(list.getByTestId("ref-picker-no-parts"), at).toBeVisible();
+        await expect(field, at).toHaveValue("Ask @");
+      }
     }
   } finally {
     await alice.close();

@@ -1,4 +1,4 @@
-import { Listbox, ListboxRow } from "@legion/design/ui";
+import { Icon, Listbox, ListboxRow } from "@legion/design/ui";
 import { type ReactNode, useId, useLayoutEffect, useRef } from "react";
 import { Timestamp, useRelativeTimeTick } from "../../components/list/age";
 import { relativeTimeLabel } from "../../components/list/relative-time";
@@ -119,17 +119,28 @@ export function RefPartsControl({
   row: RefPickerRow;
   words?: RefPickerWords;
 }): ReactNode {
+  const tooltips = useTooltips();
   if (row.parts === undefined) return null;
+  const { control } = words.parts[row.parts.kind];
   return (
     <button
-      className={`max-w-[calc(50%-1.25rem)] shrink-0 truncate rounded-md px-2 py-1 text-xs font-medium ${textOptionDescription}`}
+      className={`relative isolate flex max-w-[calc(50%-1.25rem)] shrink-0 items-center justify-center rounded-md text-xs font-medium any-pointer-coarse:before:absolute any-pointer-coarse:before:inset-x-0 any-pointer-coarse:before:-z-1 any-pointer-coarse:before:top-1/2 any-pointer-coarse:before:h-11 any-pointer-coarse:before:-translate-y-1/2 ${textOptionDescription}`}
       onClick={(event) => {
         event.stopPropagation();
         picker.openParts(row.id);
       }}
       type="button"
     >
-      {words.parts[row.parts.kind].control}
+      <span className="flex h-6 min-w-0 flex-wrap overflow-hidden">
+        <span
+          aria-hidden="true"
+          className="flex h-6 w-0 grow items-center justify-center overflow-hidden"
+          title={tooltips ? control : undefined}
+        >
+          <Icon name="chevron-right" />
+        </span>
+        <span className="whitespace-nowrap px-2 py-1">{control}</span>
+      </span>
     </button>
   );
 }
