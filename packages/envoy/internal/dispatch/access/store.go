@@ -746,6 +746,9 @@ func TieSession(ctx context.Context, pool *store.Pool, session, login string) er
 		if err := lockSessionTie(ctx, tx, session, login); err != nil {
 			return err
 		}
+		if _, err := tx.Exec(ctx, `update session_owners set login = login where session_id = $1`, session); err != nil {
+			return err
+		}
 		_, err := tx.Exec(ctx, `
 			with written as (
 				insert into session_owners (session_id, login, first_at)
