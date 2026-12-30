@@ -2,8 +2,8 @@ kind: Fixed
 body: |-
   A project release now reads the workspace of a pod whose agent the pod's launcher runs.
   Before, the daemon asked a role shim for that read, and such an agent has none. The release
-  either could not count the agent's unpushed commits, or deleted the pod of an idle agent without
-  asking it to push. The release now asks the agent when the launcher finds unpushed commits or
+  asked the agent to push even with nothing unpushed, and then deleted the pod without a count of
+  its unpushed commits. The release now asks the agent when the launcher finds unpushed commits or
   cannot read the workspace. It reads through the launcher once more after the stop when the last
   read was not made. The line of a pod that no launcher read says only that, and no longer says
   that no role ran in the pod.
