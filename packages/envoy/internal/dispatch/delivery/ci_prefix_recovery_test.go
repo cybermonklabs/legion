@@ -185,7 +185,7 @@ func TestDedicatedCICopyOutageReadsEachMissedObjectOnce(t *testing.T) {
 	start := func() func() {
 		t.Helper()
 		ctx, cancel := context.WithCancel(t.Context())
-		stop, err := StartDedicatedCIIntake(ctx, connect, r.pool, storetest.RawLeases(t, r.pool), nil, CIWindow{})
+		stop, err := startDedicatedCIIntake(ctx, connect, r.pool, storetest.RawLeases(t, r.pool), nil, CIWindow{}, shortCIIntakeWaits)
 		if err != nil {
 			cancel()
 			t.Fatal(err)

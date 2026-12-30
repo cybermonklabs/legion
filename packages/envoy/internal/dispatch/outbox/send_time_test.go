@@ -12,12 +12,14 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -144,7 +146,7 @@ func awaitObserved(t testing.TB, rig timedRig, destination string, want float64)
 	})
 }
 
-var sendKinds = []string{sendOwnerTopic, sendSession, sendTaskDependency, sendRoleForward, sendRoleKept}
+var sendKinds = []string{sendOwnerTopic, sendSession, sendTaskDependency, sendRoleForward, sendRoleKept, sendOther}
 
 func runChains(deps Deps, sender bus.Sender, chains []*chain) <-chan struct{} {
 	done := make(chan struct{})
@@ -160,9 +162,9 @@ func oneSend(event *batchEvent, dest destination) *chain {
 }
 
 // Each send that reaches a destination is observed once, under its destination's kind: the owner's
-// topic family, each session's agent subject - one whose first send NATS refused is observed once,
-// when its stand-in reaches it - another issue's wake, and a role's forward to its holder. A send
-// that fails is not.
+// topic family, each session's agent subject in every form of its name - one whose first send NATS
+// refused is observed once, when its stand-in reaches it - another issue's wake, and a role's forward
+// to its holder. A send that fails is not.
 func TestOutboxCountsEachReachedDestinationByKind(t *testing.T) {
 	t.Parallel()
 	fake := clocktest.New(time.Date(2026, 12, 18, 9, 0, 0, 0, time.UTC))
@@ -173,19 +175,25 @@ func TestOutboxCountsEachReachedDestinationByKind(t *testing.T) {
 	holder := contracts.LegacyAgentSubject(roleHolder)
 	sender := newHeldSender()
 	sender.refuse[second] = true
-	done := runChains(rig.deps, sender, []*chain{
+	forms := append(slices.Clone(sessionForms),
+		contracts.AgentSubject(contracts.NoProject, namedSession), dispatchForm(t, contracts.NoProject, namedSession))
+	chains := []*chain{
 		oneSend(event, destination{subject: topic}),
 		oneSend(event, destination{subject: first}),
 		oneSend(event, destination{subject: second}),
 		oneSend(event, destination{subject: failing}),
 		oneSend(event, destination{subject: wake}),
 		oneSend(event, destination{subject: roleTopic, role: "reviewer", forward: &roleForward{holder: roleHolder, resolvedAt: rig.clock.Now()}}),
-	})
-	for range 6 {
+	}
+	for _, form := range forms {
+		chains = append(chains, oneSend(event, destination{subject: form}))
+	}
+	done := runChains(rig.deps, sender, chains)
+	for range chains {
 		testwait.Receive(t, "each send to be made", sender.sent)
 	}
 	fake.Advance(time.Second)
-	for _, subject := range []string{topic, first, second, wake, holder} {
+	for _, subject := range append([]string{topic, first, second, wake, holder}, forms...) {
 		sender.answer(t, subject, nil)
 	}
 	sender.answer(t, failing, fmt.Errorf("%w: no", bus.ErrNotAcknowledged))
@@ -193,9 +201,381 @@ func TestOutboxCountsEachReachedDestinationByKind(t *testing.T) {
 	for _, want := range []struct {
 		destination string
 		count       float64
-	}{{sendOwnerTopic, 1}, {sendSession, 2}, {sendTaskDependency, 1}, {sendRoleForward, 1}, {sendRoleKept, 0}} {
+	}{{sendOwnerTopic, 1}, {sendSession, 2 + float64(len(forms))}, {sendTaskDependency, 1}, {sendRoleForward, 1}, {sendRoleKept, 0}, {sendOther, 0}} {
 		if count, sum, _ := sendSeries(t, rig.registry, want.destination, "1"); count != want.count || sum != want.count {
 			t.Errorf("destination %s observed %v sends summing %v s, want %v of 1 s each", want.destination, count, sum, want.count)
+		}
+	}
+}
+
+func TestSendsToAnUnknownSubjectAreTimedApartFromSessions(t *testing.T) {
+	t.Parallel()
+	const sessionSends, unknownSends, misnamedSends = 4, 3, 3
+	for _, row := range []struct {
+		name   string
+		window int
+		answer func(t *testing.T, sender *laneStateSender)
+	}{
+		{"one at a time", 1, func(t *testing.T, sender *laneStateSender) {
+			for range sessionSends {
+				synctest.Wait()
+				sender.answerSingles()
+			}
+			synctest.Wait()
+			if len(sender.batches) != 0 || len(sender.plain) != sessionSends+unknownSends+misnamedSends {
+				t.Fatalf("the pass opened %d batches and sent %d alone, want no batch and all %d alone",
+					len(sender.batches), len(sender.plain), sessionSends+unknownSends+misnamedSends)
+			}
+		}},
+		{"in fast batches", DefaultLaneWindow, func(t *testing.T, sender *laneStateSender) {
+			synctest.Wait()
+			if len(sender.batches) != 3 || len(sender.plain) != 0 {
+				t.Fatalf("the pass opened %d batches and sent %d alone, want a batch for each of the 3 subjects and none alone",
+					len(sender.batches), len(sender.plain))
+			}
+			for range 3 {
+				batch := <-sender.batches
+				batch.answer <- bus.BatchOutcome{Sent: len(batch.items), Stored: len(batch.items)}
+			}
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				rig := newTimedRig(clocktest.New(time.Date(2026, 12, 18, 9, 0, 0, 0, time.UTC)))
+				rig.deps.LaneWindow = row.window
+				sender := &laneStateSender{batches: make(chan laneStateBatch, 3)}
+				to := func(owner, subject string, count int) *chain {
+					return laneStateChainOf(owner, slices.Repeat([]destination{{subject: subject}}, count)...)
+				}
+				chains := []*chain{
+					to("T-1", contracts.LegacyAgentSubject("s1"), sessionSends),
+					to("T-2", "notifications.legion.TT.T-2", unknownSends),
+					to("T-3", "notifications.agent.TT.s1.extra", misnamedSends),
+				}
+				done := runChains(rig.deps, sender, chains)
+				row.answer(t, sender)
+				<-done
+				for _, c := range chains {
+					for index, send := range c.sends {
+						if send.state != reached {
+							t.Errorf("send %d to %s settled in state %d (%v), want it reached", index, send.dest.subject, send.state, send.err)
+						}
+					}
+				}
+				want := map[string]float64{sendSession: sessionSends, sendOther: unknownSends + misnamedSends}
+				for _, kind := range sendKinds {
+					if count, _, _ := sendSeries(t, rig.registry, kind, "1"); count != want[kind] {
+						t.Errorf("%v sends are timed as %s, want %v", count, kind, want[kind])
+					}
+				}
+			})
+		})
+	}
+}
+
+func TestASendOfAnUnforeseenKindIsTimedAsOther(t *testing.T) {
+	t.Parallel()
+	begin := time.Date(2026, 12, 18, 9, 0, 0, 0, time.UTC)
+	rig := newTimedRig(clocktest.New(begin))
+	rig.deps.observeSend("unforeseen", begin, begin.Add(time.Second))
+	want := map[string]float64{sendOther: 1}
+	for _, kind := range sendKinds {
+		if count, sum, _ := sendSeries(t, rig.registry, kind, "1"); count != want[kind] || sum != want[kind] {
+			t.Errorf("destination %s observed %v sends summing %v s, want %v of 1 s", kind, count, sum, want[kind])
+		}
+	}
+}
+
+func TestEveryPlainDestinationTheOutboxProducesHasAStatedKind(t *testing.T) {
+	t.Parallel()
+	t.Run("every event type on every owner", func(t *testing.T) {
+		t.Parallel()
+		walkEveryTypeOnEveryOwner(t)
+	})
+	t.Run("a pass over stored events", func(t *testing.T) {
+		t.Parallel()
+		timeAPassOverStoredEvents(t)
+	})
+}
+
+const (
+	ownerTopicLabel = "publish owner topic"
+	taskWakeLabel   = "publish task dependency wake"
+)
+
+var sessionLabels = []string{
+	"publish route",
+	"publish claimant route to",
+	"publish primary document author route to",
+	"publish author route to",
+	"publish follower route to",
+	"publish answer party route to",
+	"publish claim change to",
+	"publish unsubscribe request to",
+}
+
+func statedKind(dest destination) (kind string, stated bool) {
+	switch {
+	case dest.label == ownerTopicLabel:
+		return sendOwnerTopic, true
+	case dest.label == taskWakeLabel:
+		return sendTaskDependency, true
+	case slices.Contains(sessionLabels, dest.label):
+		return sendSession, true
+	}
+	return "", false
+}
+
+type distinctLookup struct{}
+
+func (distinctLookup) followers(string) ([]string, error) { return []string{"probe-follower"}, nil }
+
+func (distinctLookup) rootCommentAuthor(string) (model.Actor, bool, error) {
+	return model.Actor{Kind: "session", ID: "probe-root-author"}, true, nil
+}
+
+func (distinctLookup) messageAuthor(string) (model.Actor, bool, error) {
+	return model.Actor{Kind: "session", ID: "probe-message-author"}, true, nil
+}
+
+func (distinctLookup) documentAuthors(string) ([]string, error) {
+	return []string{"probe-document-credit"}, nil
+}
+
+func (distinctLookup) commentRecipients(string) ([]threadRecipient, error) {
+	return []threadRecipient{{sessionID: "probe-thread-member", fromThread: true}, {sessionID: "probe-thread-credit"}}, nil
+}
+
+func (distinctLookup) primaryDocumentAuthors(string) ([]string, error) {
+	return []string{"probe-primary-credit"}, nil
+}
+
+func (distinctLookup) failedMentionSessions(string) ([]string, error) { return nil, nil }
+
+func (distinctLookup) threadLeaves(string) ([]string, error) { return nil, nil }
+
+func (distinctLookup) intentsOfEvent(int64) []eventIntent { return nil }
+
+type walkedPayload struct {
+	name    string
+	payload map[string]any
+}
+
+func walkedPayloads() []walkedPayload {
+	const (
+		id       = "00000000-0000-0000-0000-00000000e001"
+		thread   = "00000000-0000-0000-0000-00000000e002"
+		document = "00000000-0000-0000-0000-00000000e003"
+		message  = "00000000-0000-0000-0000-00000000e004"
+		ask      = "00000000-0000-0000-0000-00000000e005"
+	)
+	with := func(key string, value any) map[string]any { return map[string]any{"id": id, key: value} }
+	return []walkedPayload{
+		{"no key a route reads", map[string]any{"id": id}},
+		{"ask_id", with("ask_id", ask)},
+		{"reply_to", with("reply_to", thread)},
+		{"anchor.artifact_id", with("anchor", map[string]any{"artifact_id": document})},
+		{"in_reply_to", with("in_reply_to", message)},
+		{"session_id", with("session_id", "probe-named-session")},
+		{"named_targets", with("named_targets", []any{"session:probe-answer-party", "role:probe-role"})},
+		{"previous_claim", with("previous_claim", map[string]any{"actor": map[string]any{"kind": "session", "id": "probe-previous-claimant"}})},
+		{"artifact_id", with("artifact_id", document)},
+		{"target", with("target", "session:probe-target")},
+		{"quiet", with("quiet", true)},
+	}
+}
+
+var walkedActors = []struct {
+	name  string
+	actor model.Actor
+}{
+	{"a person's", model.Actor{Kind: "user", ID: "alice"}},
+	{"an agent's", model.Actor{Kind: "session", ID: "probe-actor"}},
+}
+
+var walkedRoutings = []struct {
+	name    string
+	routing routing
+}{
+	{"routed to a session and claimed by another", routing{route: new("session:probe-route"), claimant: "probe-claimant"}},
+	{"neither routed nor claimed", routing{}},
+}
+
+type producedKinds struct {
+	sends    map[string]float64
+	labels   map[string]bool
+	reported map[string]bool
+}
+
+func newProducedKinds() producedKinds {
+	return producedKinds{sends: map[string]float64{}, labels: map[string]bool{}, reported: map[string]bool{}}
+}
+
+func (p producedKinds) add(t *testing.T, walked string, list []destination) {
+	t.Helper()
+	for _, dest := range list {
+		if dest.intent != nil || dest.role != "" {
+			continue
+		}
+		p.labels[dest.label] = true
+		want, stated := statedKind(dest)
+		p.sends[want]++
+		got := plainSendKind(dest.subject)
+		if (stated && got == want) || p.reported[dest.label] {
+			continue
+		}
+		p.reported[dest.label] = true
+		t.Errorf("%s goes to %s (%q), which is timed as %q, want the kind its producer states, %q (stated: %t)",
+			walked, dest.subject, dest.label, got, want, stated)
+	}
+}
+
+func walkEveryTypeOnEveryOwner(t *testing.T) {
+	broker := events.NewBroker()
+	produced := newProducedKinds()
+	for _, owner := range []struct {
+		name   string
+		event  model.Event
+		slug   string
+		record *recordIssue
+	}{
+		{name: "an issue", event: model.Event{IssueKey: new("T-1"), Project: "TT"}},
+		{name: "an issue with no stored project", event: model.Event{IssueKey: new("T-1")}},
+		{name: "a document", event: model.Event{ArtifactID: new("00000000-0000-0000-0000-00000000e003"), Project: "TT"}, slug: "guide"},
+		{name: "a project", event: model.Event{ProjectKey: new("TT"), Project: "TT"}},
+		{name: "no owner, as a record of an issue", record: &recordIssue{key: "T-1", project: "TT"}},
+	} {
+		for _, eventType := range contracts.DispatchEventTypes {
+			if owner.record != nil && !slices.Contains(model.RecordEventTypes, eventType) {
+				continue
+			}
+			for _, actor := range walkedActors {
+				for _, variant := range walkedPayloads() {
+					event := owner.event
+					event.ID, event.Type, event.Actor, event.Payload = 1, eventType, actor.actor, variant.payload
+					event.Notify = broker.Notify(event)
+					walked := fmt.Sprintf("%s %s with %s on %s", actor.name, eventType, variant.name, owner.name)
+					published, asksUnfollow := asPublished(event)
+					carried, err := envelope(published, owner.slug, owner.record)
+					if err != nil {
+						t.Fatalf("%s: build its envelope: %v", walked, err)
+					}
+					for _, routed := range walkedRoutings {
+						item := &batchEvent{item: carried, delivered: recordedSet{}, pendingEvent: pendingEvent{
+							event: published, asksUnfollow: asksUnfollow, record: owner.record, routing: routed.routing,
+						}}
+						selected, err := eventDestinations(item, distinctLookup{})
+						if err != nil {
+							t.Fatalf("%s, %s: select its destinations: %v", walked, routed.name, err)
+						}
+						produced.add(t, walked+", "+routed.name, selected.list)
+					}
+				}
+			}
+		}
+	}
+	for _, label := range append(slices.Clone(sessionLabels), ownerTopicLabel) {
+		if !produced.labels[label] {
+			t.Errorf("no event of the walk takes the producer labelled %q, so its subjects go unchecked", label)
+		}
+	}
+}
+
+func timeAPassOverStoredEvents(t *testing.T) {
+	const routed = "session-routed"
+	ctx := t.Context()
+	database := storetest.Open(t)
+	rig := newTimedRig(clocktest.New(fixtureTime))
+	seedIssue(t, database, "T-1", new("session:"+routed))
+	if _, err := database.Pool.Exec(ctx, `
+		insert into issues (key, project_key, number, title, created_by, rank) values
+			('T-2', 'TT', 2, 'The parent', '{"kind":"user","id":"alice"}', 'V'),
+			('T-3', 'TT', 3, 'The team that holds the task', '{"kind":"user","id":"alice"}', 'W'),
+			('T-4', 'TT', 4, 'The joined pull request', '{"kind":"user","id":"alice"}', 'X');
+		update issues set parent_key = 'T-2' where key = 'T-1';
+		insert into workflow_task_slots (issue_key, task_key, task_id, attempt)
+		values ('T-1', 'default/work', 'work', '00000000-0000-0000-0000-00000000a001');
+		insert into workflow_task_attempts (issue_key, id, task_key, task_id, team_run, team_project, plan_id, plan_version, task)
+		values ('T-1', '00000000-0000-0000-0000-00000000a001', 'default/work', 'work', gen_random_uuid(), 'TT', 'plan', 1,
+			'{"id":"work","role":"implementer","team_issue":"T-3"}');
+		insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key, merge_commit_sha, merged_at,
+			pull_repository_id, pull_request_id)
+		values ('acme/widgets', 1, repeat('a', 40), 'legion/input', 'main', 'merged', 'T-4', repeat('b', 40), now(), 7, 71),
+			('acme/widgets', 2, repeat('b', 40), 'legion/joined', 'main', 'merged', 'T-1', repeat('c', 40), now(), 7, 72);
+	`); err != nil {
+		t.Fatalf("seed the issues T-1's events wake: %v", err)
+	}
+	alice, daemon := model.Actor{Kind: "user", ID: "alice"}, model.Actor{Kind: "session", ID: "legion-daemon:TT"}
+	guide := seedDocument(t, database, nil, "guide", alice)
+	message := func() model.Event {
+		return model.Event{IssueKey: new("T-1"), Type: "message.created", Actor: alice, Payload: model.MessageEventPayload{Message: model.Message{ID: uuid.NewString()}}}
+	}
+	written := appendEvents(t, database, rig.broker,
+		message(),
+		model.Event{ArtifactID: &guide, Type: "artifact.version", Actor: alice, Payload: map[string]any{"artifact_id": guide}},
+		model.Event{ProjectKey: new("TT"), Type: "project.updated", Actor: alice, Payload: model.ProjectUpdatedEventPayload{}},
+		model.Event{Type: model.PlanRecordedEventType, Actor: daemon, Payload: model.PlanRecordedEventPayload{
+			PlanRecord: model.PlanRecord{ID: recordPlanID, Issue: "T-1", Generation: 1, Source: "default",
+				Tasks: []model.PlanTask{{ID: "default", Steps: []string{"implement"}}}},
+			Changed: []string{"issue", "generation", "source", "tasks"},
+		}},
+		model.Event{IssueKey: new("T-1"), Type: report.TaskChangedEvent, Actor: daemon, Payload: report.TaskChanged{Task: "work"}},
+		model.Event{IssueKey: new("T-1"), Type: "pull_request.finalized", Actor: daemon, Payload: model.PullRequestFinalizedEventPayload{
+			Repository: "acme/widgets", Number: 2, State: "merged", Base: "main",
+			Head: strings.Repeat("b", 40), Merge: strings.Repeat("c", 40),
+		}},
+	)
+
+	rig.deps.Store, rig.deps.Publisher = database, &recordingPublisher{}
+	outbox := holding(t, rig.deps)
+	pending, stopped, _, err := readBatch(ctx, rig.deps, outbox.instance)
+	if err != nil || stopped || len(pending) != len(written) {
+		t.Fatalf("read %d events (stopped: %t, %v), want the %d written in one batch", len(pending), stopped, err, len(written))
+	}
+	batch := make([]*batchEvent, len(pending))
+	for index, item := range pending {
+		batch[index] = &batchEvent{pendingEvent: item, delivered: recordedSetOf(item.destinations)}
+	}
+	if err := resolveDestinations(ctx, rig.deps, batch); err != nil {
+		t.Fatalf("resolve the batch's destinations: %v", err)
+	}
+	produced := newProducedKinds()
+	reaches := map[string]bool{}
+	for _, event := range batch {
+		if event.resolveErr != nil {
+			t.Fatalf("resolve the destinations of the stored %s: %v", event.event.Type, event.resolveErr)
+		}
+		produced.add(t, "a stored "+event.event.Type, event.destinationsOf)
+		for _, dest := range event.destinationsOf {
+			reaches[dest.subject] = true
+		}
+	}
+	want := []string{
+		contracts.LegacyDispatchIssueSubject("T-1", "message.created"),
+		contracts.DispatchIssueSubject("TT", "T-1", "message.created"),
+		"notifications.dispatch.document.TT.guide.artifact.version",
+		"notifications.dispatch.project.TT.project.updated",
+		contracts.DispatchRecordSubject("TT", "T-1", model.PlanRecordedEventType),
+		contracts.LegacyAgentSubject(routed),
+	}
+	for _, issue := range []string{"T-1", "T-2", "T-3", "T-4"} {
+		want = append(want, contracts.DispatchIssueSubject("TT", issue, report.TaskDependencyChangedEvent))
+	}
+	for _, subject := range want {
+		if !reaches[subject] {
+			t.Errorf("no stored event goes to %s, so its producer goes unchecked", subject)
+		}
+	}
+
+	outbox.scan(ctx, unfenced{})
+	for _, event := range written {
+		if publishedAt(t, database, event.ID) == nil {
+			t.Errorf("the pass left the %s, event %d, unpublished", event.Type, event.ID)
+		}
+	}
+	for _, kind := range sendKinds {
+		if count, _, _ := sendSeries(t, rig.registry, kind, "1"); count != produced.sends[kind] {
+			t.Errorf("the pass timed %v sends as %s, want the %v its producers state", count, kind, produced.sends[kind])
 		}
 	}
 }
@@ -272,7 +652,7 @@ func TestOutboxSendTimeIsTakenWhenItsAnswerIsRead(t *testing.T) {
 			})
 			forward := &roleForward{holder: roleHolder, resolvedAt: begin, service: &serviceSend{role: "reviewer"}}
 			testwait.Receive(t, "the role service's answer", forward.send(t.Context(), rig.deps, nil, eventCreated(1, begin).item, nil))
-			for _, series := range []string{sendOwnerTopic, sendSession, sendRoleForward, sendRoleKept} {
+			for _, series := range sendKinds {
 				want := 0.0
 				if series == kind {
 					want = 1
