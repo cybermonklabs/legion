@@ -67,9 +67,9 @@ func sessionUseClass(table string) (RowSecurityTable, error) {
 
 // SessionUseKnownTargetsSQL is the second projects of a stored row, with those that a session it waits for is known to have
 // used by the time of its words in place of the marks. A project that the session only counts as having used is among them
-// for a new row and not for an old one. A null list stays null, and a null or another reserved key stays in the list. A
-// table that can hold no mark gives its own second projects, in the type of its target column, and one without second
-// projects gives an empty list. The statement needs the rights of the tables' owner.
+// where nothing but an origin is unknown, since the decision will add it then. A null list stays null, and a null or
+// another reserved key stays in the list. A table that can hold no mark gives its own second projects, in the type of its
+// target column, and one without second projects gives an empty list. The statement needs the rights of the tables' owner.
 func SessionUseKnownTargetsSQL(table, alias string) (string, error) {
 	class, err := sessionUseClass(table)
 	switch {
@@ -83,7 +83,7 @@ func SessionUseKnownTargetsSQL(table, alias string) (string, error) {
 		targets := "t." + class.TargetColumn()
 		return "(select case when " + targets + " is not null then public.session_use_unmarked(" + targets + ") || array(select used.key from (" + lines +
 			") line cross join lateral public.session_use_facts(line.session_id) facts cross join lateral jsonb_each(facts.counted_times) used where used.key in (" + judgedProjectsSQL +
-			") and (line.waits <> 'old' or used.key = any(facts.used_projects)) and (used.value = 'null'::jsonb or line.written_at is null" +
+			") and (line.waits = 'origin' or used.key = any(facts.used_projects)) and (used.value = 'null'::jsonb or line.written_at is null" +
 			" or line.written_at >= (used.value #>> '{}')::timestamptz)) end from (select " + alias + ".*) t)", nil
 	case class.HasTargets() && len(class.CustomKeyColumns) == 0:
 		return alias + "." + class.TargetColumn(), nil
