@@ -614,8 +614,8 @@ func TestAWriteNamesARecipientOnlyToWhoMaySeeIt(t *testing.T) {
 
 func TestARepeatIsJudgedForTheCallerOfThatMoment(t *testing.T) {
 	t.Parallel()
-	w := newAgentWorld(t, func(*agentWorld) {})
-	key := uuid.NewString()
+	w := newAgentWorld(t, func(w *agentWorld) { w.claimedBy(t, w.SeenWaiting, secretAgent) })
+	key, claimKey := uuid.NewString(), uuid.NewString()
 	apitest.SeedExec(t, w.Rig.Database, "route the issue", `update issues set route = $2 where key = $1`, w.Seen.Issue, "role:"+openRole)
 	send := func() *httptest.ResponseRecorder {
 		return apitest.KeyedRequest(t, w.Rig.Handler, http.MethodPost, "/api/v1/issues/"+w.Seen.Issue+"/comments", map[string]any{
@@ -632,7 +632,18 @@ func TestARepeatIsJudgedForTheCallerOfThatMoment(t *testing.T) {
 		}
 		requireNamesNoSecret(t, "the comment's answer, "+what, response.Body.String())
 	}
+	claim := func() *httptest.ResponseRecorder {
+		return apitest.KeyedRequest(t, w.Rig.Handler, http.MethodPost, "/api/v1/issues/"+w.SeenWaiting+"/claim", map[string]any{}, apitest.SightOutsider, claimKey)
+	}
+	for _, what := range []string{"first", "again"} {
+		response := claim()
+		claimRefusalOf(t, "the claim's answer, "+what, response, "ISSUE_CLAIMED")
+		requireNamesNoSecret(t, "the claim's answer, "+what, response.Body.String())
+	}
 	w.HiddenNoLonger(t)
+	if shown := claim(); !strings.Contains(claimRefusalOf(t, "the claim once no project is private", shown, "ISSUE_CLAIMED").Error, secretAgent) {
+		t.Errorf("the same claim once no project is private: %s, want its holder", shown.Body)
+	}
 	if shown := send(); !apitest.Replayed(shown) || !strings.Contains(shown.Body.String(), secretAgent) {
 		t.Errorf("the same request once no project is private: %s, want the holder of the role", shown.Body)
 	}
