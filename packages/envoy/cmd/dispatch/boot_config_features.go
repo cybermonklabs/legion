@@ -65,6 +65,8 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 	boot = collectBootIdentityAgentSecrets(env, boot, problems)
 	collectResultsGitHub(env, &boot, problems)
 	var err error
+	boot.ConversationTreeOff, err = fillOff(env, "DISPATCH_CONVERSATION_TREE")
+	problems.invalid("DISPATCH_CONVERSATION_TREE", err)
 	boot.InvocationsDeclared, err = strictOnOffSetting(env, "DISPATCH_INVOCATIONS")
 	problems.invalid("DISPATCH_INVOCATIONS", err)
 	boot = collectBootIssuesCreateScope(env, boot, problems)
