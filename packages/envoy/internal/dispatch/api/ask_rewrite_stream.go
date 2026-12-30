@@ -32,8 +32,8 @@ func (s *server) streamAskRewrite(w http.ResponseWriter, r *http.Request) {
 	person, _ := core.PersonLogin(actor)
 	var started *time.Time
 	var invalid bool
-	if values := r.URL.Query(); values.Has("at") {
-		at, err := time.Parse(time.RFC3339Nano, values.Get("at"))
+	if value := core.V2Query[askRewriteStreamQuery](r).At; value != nil {
+		at, err := time.Parse(time.RFC3339Nano, *value)
 		started = &at
 		invalid = err != nil
 	}

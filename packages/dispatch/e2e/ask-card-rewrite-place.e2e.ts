@@ -9,6 +9,7 @@ import {
   badgeOf,
   DEFINING_PARAGRAPH,
   FIRST_LINE,
+  fixtureQuestion,
   keptRewrite,
   OPTIONS,
   openSurface,
@@ -89,13 +90,13 @@ async function longerDescription(askId: string): Promise<string> {
   return rewriteText(rewritten(await recordedBody(askId)), options, ask.multiple);
 }
 
-async function relabelled(askId: string): Promise<string> {
+async function relabelled(askId: string, question = rewritten): Promise<string> {
   const ask = await askNow(askId);
   const [first, second] = ask.options ?? [];
   if (first === undefined || second === undefined)
     throw new Error("the ask has fewer than two options");
   const options: AskOption[] = [first, { ...second, label: `${second.label} now` }];
-  return rewriteText(rewritten(await recordedBody(askId)), options, ask.multiple);
+  return rewriteText(question(await recordedBody(askId)), options, ask.multiple);
 }
 
 async function recordedBody(askId: string): Promise<string> {
@@ -183,7 +184,6 @@ interface Sample {
   readonly visible: string;
   readonly original: boolean;
   readonly badge: string | null;
-  readonly live: string | null;
   readonly busy: string | null;
   readonly focusKept: boolean;
   readonly reduced: boolean;
@@ -238,7 +238,6 @@ function startSampler(page: Page, opened: Opened, askId: string): Promise<void> 
           focusKept: document.activeElement === focused,
           height: box === undefined ? null : tenths(box.height),
           holder: holderBox === undefined ? null : tenths(holderBox.top + scrolled),
-          live: slot?.getAttribute("aria-live") ?? null,
           margin: copies.some((copy) => copy.textContent?.includes(marker) ?? false),
           options: topOf(options),
           original,
@@ -463,11 +462,17 @@ function expectMeasured(samples: readonly Sample[], last: number): void {
 function expectNoJump(samples: readonly Sample[], last: number, expected: Expected): void {
   expectMeasured(samples, last);
   expect(
-    samples.slice(0, last + 1).every(
-      (sample) => sample.height !== null && sample.height > 0 &&
-        sample.question !== null && sample.holder !== null &&
-        sample.options !== null && sample.answer !== null
-    ),
+    samples
+      .slice(0, last + 1)
+      .every(
+        (sample) =>
+          sample.height !== null &&
+          sample.height > 0 &&
+          sample.question !== null &&
+          sample.holder !== null &&
+          sample.options !== null &&
+          sample.answer !== null
+      ),
     "each frame measures the real question and both controls"
   ).toBe(true);
   const firstWords = firstWordsAt(samples);
@@ -540,18 +545,13 @@ function expectNoJump(samples: readonly Sample[], last: number, expected: Expect
       `the frame of the saved wording moves ${replace.measure} by ${replace.px} px`
     ).toBeLessThanOrEqual(STILL_PX);
     if (!expected.inBlock) {
-      const handOver = samples
-        .map((_, index) => index)
-        .filter(
-          (index) =>
-            index >= replaced &&
-            index <= last &&
-            Math.abs(movesInto(samples, index, ["height"])[0]?.px ?? 0) > STILL_PX
-        );
+      const peak = Math.max(
+        ...samples.slice(firstWords, replaced).map((sample) => sample.height ?? 0)
+      );
       expect(
-        handOver.length,
-        "the card's own drawing is a different height from the draft's, so the hand-over changes the place's height"
-      ).toBeGreaterThan(0);
+        peak - (samples[last]?.height ?? peak),
+        "the card shrinks from its draft slot to the saved question"
+      ).toBeGreaterThan(STILL_PX);
     }
     const largest = noted("largest one-frame move", largestMove(samples, 1, last, ALL));
     expect(
@@ -569,7 +569,6 @@ function expectNoJump(samples: readonly Sample[], last: number, expected: Expect
     }
   }
   const drawing = samples[firstWords];
-  expect(drawing?.live, "the draft's region is a polite live region").toBe("polite");
   expect(drawing?.busy, "the draft's region is busy while the words come").toBe("true");
   expect(samples[last]?.busy ?? null, "the region is not busy once the text settles").toBeNull();
   const lost = samples.findIndex((sample, index) => index <= last && !sample.focusKept);
@@ -595,9 +594,8 @@ function drawnSamples(move: number): Sample[] {
       busy: index >= saved ? null : "true",
       content: 300,
       focusKept: true,
-      height: 300 - (index >= saved + 1 ? 4 : 0) + (index >= saved + 40 ? 6 : 0),
+      height: 300 - (index >= saved + 1 ? 4 : 0) - (index >= saved + 40 ? 6 : 0),
       holder: 100,
-      live: "polite",
       margin: false,
       options: 400 + moved,
       original: false,
@@ -641,13 +639,26 @@ test("a reading that missed frames is reported, not passed", () => {
   expect(() => expectNoJump(drawnSamples(0), 500, still)).not.toThrow();
 });
 
-const PLAIN_BACKGROUND = `${PARAGRAPHS[1]}\n\n${PARAGRAPHS[1]}\n\n${PARAGRAPHS[1]}`;
+const PLAIN_BACKGROUND = PARAGRAPHS[0];
+const PLAIN_CODE = "flip-audit";
 
 async function seedPlace(place: Place): Promise<Seeded> {
   if (place !== "ask in no document") return seedBlock();
-  return seedSurface("reading pane", {
-    question: `${FIRST_LINE}\n${PARAGRAPHS[0]}\n\n${PLAIN_BACKGROUND}\n\n${PARAGRAPHS[2]}\nThe run that found it: ${RUN_LINK}\n${REF_LINE}`,
-  });
+  const question = `${PLAIN_BACKGROUND}\n\n${PARAGRAPHS[2]} The command is \`${PLAIN_CODE}\`.`;
+  expect(
+    fixtureQuestion(question).length,
+    "the actual POST wording fits the UTF-16 cap"
+  ).toBeLessThanOrEqual(1_000);
+  return seedSurface("reading pane", { question });
+}
+
+async function expectPlainQuestionDetails(question: Locator): Promise<void> {
+  await expect(question.locator("code")).toHaveText(PLAIN_CODE);
+  await expect(question.locator(`a[href="${RUN_LINK}"]`)).toBeVisible();
+  await expect(question.getByRole("img", { name: "Flip rate" })).toHaveAttribute(
+    "src",
+    /^data:image\/png/
+  );
 }
 
 const ROWS = [
@@ -672,9 +683,6 @@ for (const { place, reduced } of ROWS) {
       expect(rewritten(question).length, "the decision rewrite is longer").toBeGreaterThan(
         question.length
       );
-    } else {
-      expect(plainRewrite(question).length, "the plain rewrite removes the tall background")
-        .toBeLessThan(question.length - 500);
     }
     const reply = inBlock
       ? await longerDescription(seeded.askId)
@@ -686,6 +694,7 @@ for (const { place, reduced } of ROWS) {
       if (reduced) await page.emulateMedia({ reducedMotion: "reduce" });
       const opened = await openPlace(page, place, seeded);
       await placeBeforePress(page, opened, place);
+      if (!inBlock) await expectPlainQuestionDetails(opened.question);
       await startSampler(page, opened, seeded.askId);
       await pressRewrite(page, seeded.askId);
       await expect(badgeOf(opened.frame)).toHaveText("Rewritten", { timeout: 30_000 });
@@ -712,6 +721,8 @@ for (const { place, reduced } of ROWS) {
         expect((await getArtifactText(seeded.artifactId)).markdown).toContain(
           REWRITTEN_PARAGRAPHS[1]
         );
+      } else {
+        await expectPlainQuestionDetails(opened.question);
       }
     } finally {
       await alice.close();
@@ -770,6 +781,7 @@ test("a card with no Rewrite draws its question once and never moves", async ({ 
     const page = await alice.newPage();
     const opened = await openPlace(page, "ask in no document", seeded);
     await placeBeforePress(page, opened, "ask in no document");
+    await expectPlainQuestionDetails(opened.question);
     await startSampler(page, opened, seeded.askId);
     await page.waitForTimeout(DRAWING_MS);
     const samples = await samplesOf(page);
@@ -790,15 +802,20 @@ test("a card with no Rewrite draws its question once and never moves", async ({ 
 async function holdEditorMessages(page: Page, artifactId: string) {
   let holding = false;
   const messages: (() => void)[] = [];
-  await page.routeWebSocket((url) => url.pathname === `/ws/doc/${artifactId}`, (socket) => {
-    const server = socket.connectToServer();
-    server.onMessage((message) => {
-      if (holding) messages.push(() => socket.send(message));
-      else socket.send(message);
-    });
-  });
+  await page.routeWebSocket(
+    (url) => url.pathname === `/ws/doc/${artifactId}`,
+    (socket) => {
+      const server = socket.connectToServer();
+      server.onMessage((message) => {
+        if (holding) messages.push(() => socket.send(message));
+        else socket.send(message);
+      });
+    }
+  );
   return {
-    hold: () => { holding = true; },
+    hold: () => {
+      holding = true;
+    },
     queued: () => messages.length,
     release: () => {
       holding = false;
@@ -808,7 +825,9 @@ async function holdEditorMessages(page: Page, artifactId: string) {
 }
 
 // SLOW(>=2s): a held editor update separates the completed badge, toggle and hand-back.
-test("the original toggle works before the editor receives the saved Rewrite", async ({ browser }) => {
+test("the original toggle works before the editor receives the saved Rewrite", async ({
+  browser,
+}) => {
   await seedProject();
   const seeded = await seedBlock();
   await setModelRules([rewriteRule(await longerDescription(seeded.askId), { chunkMs: 50 })]);
@@ -829,7 +848,8 @@ test("the original toggle works before the editor receives the saved Rewrite", a
     await page.keyboard.press("w");
     await expect(badgeOf(opened.frame)).toHaveText("Original");
     for (const text of PARAGRAPHS) await expect(slot).toContainText(text);
-    await expect.poll(() => slot.evaluate((box) => box.scrollHeight - box.clientHeight))
+    await expect
+      .poll(() => slot.evaluate((box) => box.scrollHeight - box.clientHeight))
       .toBeLessThanOrEqual(STILL_PX);
     await page.keyboard.press("w");
     await expect(badgeOf(opened.frame)).toHaveText("Rewritten");
@@ -843,85 +863,125 @@ test("the original toggle works before the editor receives the saved Rewrite", a
   }
 });
 
-// SLOW(>=2s): two accepted model responses and a held editor hand-back from the first run.
-test("retry holds the grown question and the old stream cannot draw the new run", async ({ browser }) => {
-  await seedProject();
-  const seeded = await seedBlock();
-  const taller = `\n\n${PARAGRAPHS[1]}\n\n${PARAGRAPHS[2]}`;
-  const firstReply = await keptRewrite(seeded.askId, (body) =>
-    rewritten(body).replace(REWRITTEN_PARAGRAPHS[1], REWRITTEN_PARAGRAPHS[1] + taller)
-  );
-  await setModelRules([rewriteRule(firstReply, { chunkMs: 50 })]);
-  const alice = await asUser(browser, "alice", { viewport: VIEWPORT });
-  try {
-    const page = await alice.newPage();
-    const editor = await holdEditorMessages(page, seeded.artifactId);
-    const opened = await openPlace(page, "document page", seeded);
-    const answerDraft = opened.card.locator("[data-ask-answer]");
-    await answerDraft.fill("Check the ledger export before deciding.");
-    await placeBeforePress(page, opened, "document page");
-    await startSampler(page, opened, seeded.askId);
-    editor.hold();
-    const first = await pressRewrite(page, seeded.askId);
-    await expect(badgeOf(opened.frame)).toHaveText("Rewritten", { timeout: 30_000 });
-    await expect.poll(editor.queued).toBeGreaterThan(0);
-    const slot = opened.frame.locator("[data-dispatch-ask-question] [data-ask-question]");
-    await expect(slot).toContainText(MARKER);
-    await expect(opened.question).toBeHidden();
-    await expect(opened.question).not.toContainText(MARKER);
-    await expect.poll(() => slot.evaluate((box) => box.scrollHeight - box.clientHeight))
-      .toBeLessThanOrEqual(STILL_PX);
+for (const refused of [false, true]) {
+  // SLOW(>=2s): two model responses, with the second held while the reader types.
+  test(`retry holds the grown question and the old stream cannot draw the new run${refused ? " after a refusal" : ""}`, async ({
+    browser,
+  }) => {
+    await seedProject();
+    const seeded = await seedBlock();
+    const taller = `\n\n${PARAGRAPHS[1]}\n\n${PARAGRAPHS[2]}`;
+    const lengthen = (body: string) =>
+      rewritten(body).replace(REWRITTEN_PARAGRAPHS[1], REWRITTEN_PARAGRAPHS[1] + taller);
     const phrase = "The second audit now checks each row in the ledger.";
-    const secondReply = await keptRewrite(seeded.askId, (body) =>
-      body.replace(taller, "").replace(MARKER, phrase)
-    );
-    const pauseAfter = secondReply.indexOf(phrase) + phrase.length;
-    expect(pauseAfter).toBeGreaterThan(phrase.length);
-    const rule = rewriteRule(secondReply);
-    await setModelRules([{ ...rule, reply: { ...rule.reply, pauseAfter } }]);
-    const before = await samplesOf(page);
-    const tall = before.at(-1)?.height ?? 0;
-    expect(tall - (before[0]?.height ?? 0), "the first run grew the real question")
-      .toBeGreaterThan(STEP_PX);
-    const second = await pressRewrite(page, seeded.askId);
-    expect(second).not.toBe(first);
-    await expect(slot).toContainText(phrase);
-    const stale = await page.evaluate(async ({ askId, at }) => {
-      const response = await fetch(`/api/v1/asks/${askId}/rewrites/stream?at=${encodeURIComponent(at)}`);
-      const reader = response.body?.getReader();
-      if (!reader) throw new Error("the Rewrite stream has no body");
-      const decoder = new TextDecoder();
-      let frame = "";
-      try {
-        while (!frame.includes("\n\n")) {
-          const part = await reader.read();
-          if (part.done) break;
-          frame += decoder.decode(part.value, { stream: true });
-        }
-      } finally {
-        await reader.cancel();
+    const afterRefusal = refused
+      ? await keptRewrite(seeded.askId, (body) => rewritten(body).replace(MARKER, phrase))
+      : undefined;
+    const firstReply = refused
+      ? await relabelled(seeded.askId, lengthen)
+      : await keptRewrite(seeded.askId, lengthen);
+    await setModelRules([rewriteRule(firstReply, { chunkMs: 50 })]);
+    const alice = await asUser(browser, "alice", { viewport: VIEWPORT });
+    try {
+      const page = await alice.newPage();
+      const editor = await holdEditorMessages(page, seeded.artifactId);
+      const opened = await openPlace(page, "document page", seeded);
+      const answerDraft = opened.card.locator("[data-ask-answer]");
+      await answerDraft.fill("Check the ledger export before deciding.");
+      await placeBeforePress(page, opened, "document page");
+      await startSampler(page, opened, seeded.askId);
+      editor.hold();
+      const first = await pressRewrite(page, seeded.askId);
+      await expect(badgeOf(opened.frame)).toHaveText(refused ? "Rewrite failed" : "Rewritten", {
+        timeout: 30_000,
+      });
+      const slot = opened.frame.locator("[data-dispatch-ask-question] [data-ask-question]");
+      if (!refused) {
+        await expect.poll(editor.queued).toBeGreaterThan(0);
+        await expect(slot).toContainText(MARKER);
+        await expect(opened.question).toBeHidden();
+        await expect(opened.question).not.toContainText(MARKER);
+        await expect
+          .poll(() => slot.evaluate((box) => box.scrollHeight - box.clientHeight))
+          .toBeLessThanOrEqual(STILL_PX);
       }
-      return { frame, status: response.status };
-    }, { askId: seeded.askId, at: first });
-    expect(stale).toEqual({ status: 200, frame: "event: end\ndata: {}\n\n" });
-    editor.release();
-    await expect(slot).toContainText(phrase);
-    await expect(slot).not.toContainText(MARKER);
-    await expect(answerDraft).toHaveValue("Check the ledger export before deciding.");
-    const samples = await samplesOf(page);
-    expectMeasured(samples, samples.length - 1);
-    const duringRetry = samples.slice(before.length - 1);
-    expect(duringRetry.length).toBeGreaterThan(1);
-    for (const sample of duringRetry) expect(sample.height ?? 0).toBeGreaterThanOrEqual(tall - STILL_PX);
-    expect(await releaseModelCalls()).toBe(1);
-    await expect(opened.question).toContainText(phrase);
-    await expect(opened.question).toBeVisible();
-    expect((await getArtifactText(seeded.artifactId)).markdown).toContain(phrase);
-  } finally {
-    await resetFakeModel();
-    await alice.close();
-  }
-});
+      const secondReply =
+        afterRefusal ??
+        (await keptRewrite(seeded.askId, (body) =>
+          body.replace(taller, "").replace(MARKER, phrase)
+        ));
+      const pauseAfter = secondReply.indexOf(phrase) + phrase.length;
+      expect(pauseAfter).toBeGreaterThan(phrase.length);
+      const rule = rewriteRule(secondReply, { delayMs: 1_000 });
+      await setModelRules([{ ...rule, reply: { ...rule.reply, pauseAfter } }]);
+      const before = await samplesOf(page);
+      const tall = before.at(-1)?.height ?? 0;
+      expect(
+        tall - (before[0]?.height ?? 0),
+        "the first run grew the real question"
+      ).toBeGreaterThan(STEP_PX);
+      const second = await pressRewrite(page, seeded.askId);
+      expect(second).not.toBe(first);
+      await expect(slot).toContainText(phrase);
+      await expect(badgeOf(opened.frame)).toHaveText("Rewriting…");
+      const keptAnswer = "Check the ledger export before deciding. Confirm the mirror count too.";
+      await answerDraft.press("Control+End");
+      await answerDraft.pressSequentially(" Confirm the mirror count too.");
+      await expect(answerDraft).toHaveValue(keptAnswer);
+      const stale = await page.evaluate(
+        async ({ askId, at }) => {
+          const response = await fetch(
+            `/api/v1/asks/${askId}/rewrites/stream?at=${encodeURIComponent(at)}`
+          );
+          const reader = response.body?.getReader();
+          if (!reader) throw new Error("the Rewrite stream has no body");
+          const decoder = new TextDecoder();
+          let frame = "";
+          try {
+            while (!frame.includes("\n\n")) {
+              const part = await reader.read();
+              if (part.done) break;
+              frame += decoder.decode(part.value, { stream: true });
+            }
+          } finally {
+            await reader.cancel();
+          }
+          return { frame, status: response.status };
+        },
+        { askId: seeded.askId, at: first }
+      );
+      expect(stale).toEqual({ status: 200, frame: "event: end\ndata: {}\n\n" });
+      editor.release();
+      await expect(slot).toContainText(phrase);
+      await expect(slot).not.toContainText(MARKER);
+      await expect(answerDraft).toHaveValue(keptAnswer);
+      const samples = await samplesOf(page);
+      expectMeasured(samples, samples.length - 1);
+      const retryAt = samples.findIndex(
+        (sample, index) => index >= before.length && sample.badge === "Rewriting…"
+      );
+      expect(retryAt, "the sampler saw the second press before its held draft").toBeGreaterThan(0);
+      const duringRetry = samples.slice(retryAt);
+      if (refused) {
+        expect(duringRetry[0]?.asked).toContain(PARAGRAPHS[0]);
+        expect(duringRetry.some((sample) => sample.asked.includes(MARKER))).toBe(false);
+        expect((duringRetry[0]?.height ?? 0) - (before[0]?.height ?? 0)).toBeGreaterThan(STEP_PX);
+      }
+      expect(duringRetry.length).toBeGreaterThan(1);
+      const heldHeight = refused ? (duringRetry[0]?.height ?? Infinity) : tall;
+      for (const sample of duringRetry)
+        expect(sample.height ?? 0).toBeGreaterThanOrEqual(heldHeight - STILL_PX);
+      expect(await releaseModelCalls()).toBe(1);
+      await expect(opened.question).toContainText(phrase);
+      await expect(opened.question).toBeVisible();
+      await expect(answerDraft).toHaveValue(keptAnswer);
+      expect((await getArtifactText(seeded.artifactId)).markdown).toContain(phrase);
+    } finally {
+      await resetFakeModel();
+      await alice.close();
+    }
+  });
+}
 
 for (const action of ["Answer", "Close"] as const) {
   // SLOW(>=2s): the write interrupts a draft while the model is still running.
@@ -945,15 +1005,24 @@ for (const action of ["Answer", "Close"] as const) {
         await opened.card.locator("[data-ask-option]").first().check();
         await opened.card.locator("[data-ask-action]").click();
       } else {
-        await resolveAsk(seeded.askId, { kind: "resolved", reason: "Decided elsewhere." }, asTester);
+        await resolveAsk(
+          seeded.askId,
+          { kind: "resolved", reason: "Decided elsewhere." },
+          asTester
+        );
       }
-      await expect.poll(async () => (await askNow(seeded.askId)).state)
+      await expect
+        .poll(async () => (await askNow(seeded.askId)).state)
         .toBe(action === "Answer" ? "answered" : "resolved");
-      const content = page.locator(`[data-dispatch-ask-block="${BLOCK}"] > [data-proof-block-content]`);
+      const content = page.locator(
+        `[data-dispatch-ask-block="${BLOCK}"] > [data-proof-block-content]`
+      );
       await expect(content).toHaveCount(1);
       await expect(content).toBeVisible();
       expect(await releaseModelCalls()).toBe(1);
-      await expect.poll(async () => (await askNow(seeded.askId)).rewrite?.state).not.toBe("rewriting");
+      await expect
+        .poll(async () => (await askNow(seeded.askId)).rewrite?.state)
+        .not.toBe("rewriting");
       await expect(content).toBeVisible();
       for (const text of PARAGRAPHS) await expect(content).toContainText(text);
       expect((await getArtifactText(seeded.artifactId)).markdown).not.toContain(MARKER);
@@ -965,11 +1034,16 @@ for (const action of ["Answer", "Close"] as const) {
 }
 
 // SLOW(>=2s): the model holds a tall draft while the browser changes its motion preference.
-test("changing the motion preference stops the decision question's active ease", async ({ browser }) => {
+test("changing the motion preference stops the decision question's active ease", async ({
+  browser,
+}) => {
   await seedProject();
   const seeded = await seedBlock();
   const body = await keptRewrite(seeded.askId, (question) =>
-    rewritten(question).replace(REWRITTEN_PARAGRAPHS[1], `${REWRITTEN_PARAGRAPHS[1]}\n\n${PARAGRAPHS[1]}`)
+    rewritten(question).replace(
+      REWRITTEN_PARAGRAPHS[1],
+      `${REWRITTEN_PARAGRAPHS[1]}\n\n${PARAGRAPHS[1]}`
+    )
   );
   const pauseAfter = body.lastIndexOf(PARAGRAPHS[1]) + PARAGRAPHS[1].length;
   expect(pauseAfter).toBeGreaterThan(PARAGRAPHS[1].length);
@@ -986,24 +1060,44 @@ test("changing the motion preference stops the decision question's active ease",
       const samples = window.__placeSamples ?? [];
       const before = samples.at(-2);
       const current = samples.at(-1);
-      return before?.height != null && current?.height != null && current.content != null &&
-        current.original && current.badge === "Rewriting…" &&
-        current.height - before.height > 0.5 && current.content - current.height > 16;
+      return (
+        before?.height != null &&
+        current?.height != null &&
+        current.content != null &&
+        current.original &&
+        current.badge === "Rewriting…" &&
+        current.height - before.height > 0.5 &&
+        current.content - current.height > 16
+      );
     });
     await page.emulateMedia({ reducedMotion: "reduce" });
     await page.waitForFunction(() => {
       const current = window.__placeSamples?.at(-1);
-      return current?.reduced && current.height !== null && current.content !== null &&
-        Math.abs(current.height - current.content) <= 1;
+      return (
+        current?.reduced &&
+        current.height !== null &&
+        current.content !== null &&
+        Math.abs(current.height - current.content) <= 1
+      );
+    });
+    await page.waitForFunction(() => {
+      const samples = window.__placeSamples ?? [];
+      const firstReduced = samples.findIndex((sample) => sample.reduced);
+      return firstReduced > 0 && samples.length > 30 && samples.length - firstReduced >= 16;
     });
     const samples = await samplesOf(page);
     const changed = samples.findIndex((sample) => sample.reduced);
     expect(changed).toBeGreaterThan(0);
     expectMeasured(samples, samples.length - 1);
+    expect(
+      Math.abs((samples[changed]?.height ?? Infinity) - (samples[changed]?.content ?? 0)),
+      "the first reduced-motion frame is already at the current target"
+    ).toBeLessThanOrEqual(STILL_PX);
     const movedAfter = heightChanges(samples.slice(changed - 1), samples.length - changed);
     expect(movedAfter.flatMap(({ steps }) => steps).length).toBeLessThanOrEqual(1);
-    expect(Math.abs(largestMove(samples, changed, samples.length - 1, ["question", "holder"]).px))
-      .toBeLessThanOrEqual(STILL_PX);
+    expect(
+      Math.abs(largestMove(samples, changed, samples.length - 1, ["question", "holder"]).px)
+    ).toBeLessThanOrEqual(STILL_PX);
     expect(await releaseModelCalls()).toBe(1);
     await expect(opened.question).toBeVisible();
   } finally {

@@ -197,25 +197,29 @@ test("a draft whose stream drops leaves the card on the ask's read until the rea
     await waitFor(() => expect(streams.reads).toHaveLength(1));
     act(() => streams.reads[0]?.give(draftFrame({ body: "Ship the rel" })));
     expect(await card().findByText("Ship the rel")).toBeTruthy();
+    const read = Promise.withResolvers<AskRead>();
+    getAsk.mockReturnValue(read.promise);
+    const readsBefore = getAsk.mock.calls.length;
     act(() => streams.reads[0]?.drop());
     expect(await card().findByText(ask.question)).toBeTruthy();
     expect(card().queryByText("Ship the rel")).not.toBeInTheDocument();
     expect(card().getByRole("status").textContent).toBe("Rewriting…");
+    await waitFor(() => expect(getAsk.mock.calls.length).toBeGreaterThan(readsBefore));
 
-    const rewritten = "Ship it today, or hold it a week?";
-    rerender(
-      keyedCard({
-        ...ask,
-        question: rewritten,
-        rewrite: {
-          at: "2026-10-08T00:06:00Z",
-          by: "person",
-          original: agentWording,
-          state: "rewritten",
-        },
-      })
-    );
-    expect(await card().findByText(rewritten)).toBeTruthy();
+    const rewritten = openAsk({
+      question: "Ship it today, or hold it a week?",
+      rewrite: {
+        at: "2026-10-08T00:06:00Z",
+        by: "person",
+        original: agentWording,
+        state: "rewritten",
+      },
+    });
+    act(() => {
+      read.resolve(thread(rewritten));
+      rerender(keyedCard(rewritten));
+    });
+    expect(await card().findByText(rewritten.question)).toBeTruthy();
   } finally {
     view.unmount();
     streams.readStream.mockRestore();

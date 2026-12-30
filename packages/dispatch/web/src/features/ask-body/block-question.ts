@@ -1,15 +1,34 @@
 import { createContext, useLayoutEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 
-export const BlockQuestionSlot = createContext<HTMLElement | null>(null);
+import { renderWithEngine } from "../refs/markdown-engine";
 
-function words(text: string): string[] {
-  const plain = text
-    .replace(/!\[[^\]]*\]\([^)]*\)/gu, " ")
-    .replace(/\]\([^)]*\)/gu, "]")
+export const BlockQuestionSlot = createContext<{
+  readonly slot: HTMLElement | null;
+  readonly editorQuestion: string;
+} | null>(null);
+
+function comparable(text: string): string {
+  return text
     .replace(/\bdispatch:\/\//giu, "")
-    .toLowerCase();
-  return plain.match(/[\p{L}\p{N}]+/gu) ?? [];
+    .normalize("NFC")
+    .replace(/\s+/gu, " ")
+    .trim();
+}
+
+function drawnQuestion(content: Element): string {
+  const parts = Array.from(content.children).filter(
+    (child) => !child.hasAttribute("data-proof-block-type")
+  );
+  if (parts.at(-1)?.tagName === "UL") parts.pop();
+  if (content.childElementCount === 0) return content.textContent ?? "";
+  return parts
+    .map((part) => {
+      const text = part.cloneNode(true) as Element;
+      for (const br of text.querySelectorAll("br")) br.replaceWith(" ");
+      return text.textContent;
+    })
+    .join(" ");
 }
 
 function drawnHeight(text: Element, width: number): number {
@@ -35,45 +54,53 @@ function drawnHeight(text: Element, width: number): number {
 export function useBlockDraws(
   frame: Element | null,
   wording: string | undefined,
-  replaced: string | undefined
+  editorQuestion?: string
 ): boolean {
-  const [drawn, setDrawn] = useState<{ frame: Element; wording: string }>();
+  const [drawn, setDrawn] = useState<{
+    frame: Element;
+    wording: string;
+    editorQuestion: string | undefined;
+  }>();
   useLayoutEffect(() => {
     if (frame === null || wording === undefined) return undefined;
-    const wanted = words(wording);
-    const previous = words(replaced ?? "");
-    let start = 0;
-    while (start < wanted.length && previous[start] === wanted[start]) start++;
-    let tail = 0;
-    while (
-      tail < Math.min(wanted.length, previous.length) - start &&
-      previous.at(-1 - tail) === wanted.at(-1 - tail)
-    ) {
-      tail++;
-    }
-    const changed = wanted.slice(Math.max(0, start - 2), wanted.length - tail + 2);
-    const before = new Set(previous);
-    const telling = [...new Set(wanted)].filter((word) => !before.has(word));
+    let wanted = editorQuestion === undefined ? undefined : comparable(wording);
     const check = (): void => {
       const content = frame.querySelector(":scope > [data-proof-block-content]");
-      const text = Array.from(content?.children ?? [], (child) => child.textContent).join(" ");
-      const actual = words(text || content?.textContent || "");
-      const present = new Set(actual);
       const matches =
-        telling.length === 0
-          ? changed.length === 0 || ` ${actual.join(" ")} `.includes(` ${changed.join(" ")} `)
-          : telling.every((word) => present.has(word));
+        content !== null &&
+        wanted !== undefined &&
+        comparable(editorQuestion ?? drawnQuestion(content)) === wanted;
       setDrawn((last) => {
-        if (!matches || content === null) return undefined;
-        return last?.frame === frame && last.wording === wording ? last : { frame, wording };
+        if (!matches) return undefined;
+        return last?.frame === frame &&
+          last.wording === wording &&
+          last.editorQuestion === editorQuestion
+          ? last
+          : { frame, wording, editorQuestion };
       });
     };
+    const stop =
+      editorQuestion === undefined
+        ? renderWithEngine(wording, undefined, "space", "text", ({ parsed }) => {
+            wanted =
+              parsed === undefined
+                ? undefined
+                : comparable(parsed.textBetween(0, parsed.content.size, " ", " "));
+            check();
+          })
+        : undefined;
     check();
     const watch = new MutationObserver(check);
     watch.observe(frame, { characterData: true, childList: true, subtree: true });
-    return () => watch.disconnect();
-  }, [frame, wording, replaced]);
-  return frame === null || (drawn?.frame === frame && drawn.wording === wording);
+    return () => {
+      watch.disconnect();
+      stop?.();
+    };
+  }, [editorQuestion, frame, wording]);
+  return (
+    frame === null ||
+    (drawn?.frame === frame && drawn.wording === wording && drawn.editorQuestion === editorQuestion)
+  );
 }
 
 interface Placement {
@@ -82,7 +109,9 @@ interface Placement {
   readonly editorReady: boolean;
   readonly growing: boolean;
   readonly original: string | undefined;
+  readonly readingDraft: boolean;
   readonly root: Element | null;
+  readonly saved: string;
   readonly slot: HTMLElement | null;
 }
 
@@ -92,24 +121,34 @@ export function useBlockQuestionPlacement({
   editorReady,
   growing,
   original,
+  readingDraft,
   root,
+  saved,
   slot,
 }: Placement): {
   readonly wording: string | undefined;
   readonly ref: (box: HTMLElement | null) => void;
 } {
   const [box, setBox] = useState<HTMLElement | null>(null);
-  const [held, setHeld] = useState<{ askId: string; text: string }>();
+  const [held, setHeld] = useState<{ askId: string; text: string | undefined }>();
   const previousStep = useRef(0);
-  const received = original ?? draft;
-  const wording = received ?? (held?.askId === askId ? held.text : undefined);
+  const own = held?.askId === askId ? held : undefined;
+  const received = original ?? draft ?? (!editorReady && own !== undefined ? saved : undefined);
+  const wording = received ?? (growing && own?.text !== undefined ? saved : own?.text);
   useLayoutEffect(() => {
-    if (slot === null) {
+    if (
+      slot === null ||
+      (!growing && editorReady && own?.text === undefined && received === undefined)
+    ) {
       setHeld(undefined);
-    } else if (received !== undefined) {
-      setHeld({ askId, text: received });
+    } else if (received !== undefined || readingDraft) {
+      setHeld((last) =>
+        last?.askId === askId && (received === undefined || last.text === received)
+          ? last
+          : { askId, text: received }
+      );
     }
-  }, [askId, received, slot]);
+  }, [askId, editorReady, growing, own?.text, readingDraft, received, slot]);
 
   const frame = slot?.parentElement;
   useLayoutEffect(() => {
@@ -117,12 +156,16 @@ export function useBlockQuestionPlacement({
     const editor = frame.querySelector(":scope > [data-proof-block-content]");
     if (editor === null) return undefined;
     previousStep.current = 0;
-    box.style.height = `${drawnHeight(editor, box.getBoundingClientRect().width)}px`;
+    box.style.setProperty(
+      "--ask-question-height",
+      `${drawnHeight(editor, box.getBoundingClientRect().width)}px`
+    );
     box.style.overflow = "clip";
     frame.setAttribute("data-ask-original", "");
     return () => {
       frame.removeAttribute("data-ask-original");
-      box.style.removeProperty("height");
+      box.style.removeProperty("--ask-question-height");
+      box.style.removeProperty("--ask-question-target");
       box.style.removeProperty("overflow");
     };
   }, [box, frame]);
@@ -132,6 +175,11 @@ export function useBlockQuestionPlacement({
     const drawing = box.firstElementChild;
     if (drawing === null) return undefined;
     const returning = !growing && original === undefined && draft === undefined;
+    const handingBack = returning && editorReady;
+    if (handingBack) {
+      box.style.setProperty("--ask-question-height", `${box.getBoundingClientRect().height}px`);
+      box.style.removeProperty("--ask-question-target");
+    }
     const motion = window.matchMedia?.("(prefers-reduced-motion: reduce)");
     const options = root?.querySelector("fieldset:has([data-ask-option])");
     let pending = 0;
@@ -140,12 +188,15 @@ export function useBlockQuestionPlacement({
       if (!box.isConnected) return;
       const current = box.getBoundingClientRect();
       const editor = frame.querySelector(":scope > [data-proof-block-content]");
-      if (editor === null || (returning && !editorReady)) return;
+      if (editor === null) return;
       const natural = drawing.getBoundingClientRect().height;
-      const height = returning
+      const height = handingBack
         ? drawnHeight(editor, current.width)
-        : growing ? Math.max(current.height, natural) : natural;
+        : growing || returning
+          ? Math.max(current.height, natural)
+          : natural;
       if (height <= 0) return;
+      if (!handingBack) box.style.setProperty("--ask-question-target", `${height}px`);
       const difference = height - current.height;
       const reduced = motion?.matches === true;
       const fits = Math.abs(difference) <= 0.5;
@@ -153,17 +204,21 @@ export function useBlockQuestionPlacement({
       const optionsFit =
         optionsHeight === undefined ||
         Math.abs(optionsHeight - (options?.getBoundingClientRect().height ?? 0)) <= 0.5;
-      if (returning && (reduced || (fits && optionsFit))) {
+      if (handingBack && (reduced || (fits && optionsFit))) {
         flushSync(() => setHeld(undefined));
       } else if (!fits) {
         const limit = previousStep.current === 0 ? 8 : Math.min(8, previousStep.current + 1);
         const step = Math.min(limit, Math.max(0.5, Math.abs(difference) / 8));
         previousStep.current = reduced ? 0 : step;
-        box.style.height = `${reduced ? height : current.height + Math.sign(difference) * step}px`;
+        box.style.setProperty(
+          "--ask-question-height",
+          `${reduced ? height : current.height + Math.sign(difference) * step}px`
+        );
         if (!reduced) schedule();
       } else {
         previousStep.current = 0;
-        if (returning) schedule();
+        if (reduced) box.style.setProperty("--ask-question-height", `${height}px`);
+        if (handingBack) schedule();
       }
     };
     function schedule(): void {

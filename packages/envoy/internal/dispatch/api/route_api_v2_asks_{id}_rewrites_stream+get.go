@@ -26,7 +26,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"an ask of a project the caller does not read answers as one that does not exist, 404 NOT_FOUND.",
 		Handler:  (&server{Server: s}).streamAskRewrite,
 		Resource: "stream", Kind: core.KindStreamForAPI,
-		Query:    askRewriteStreamQuery{},
+		Query: askRewriteStreamQuery{},
 		Shape: core.RouteShape{
 			Status:             http.StatusOK,
 			Opaque:             "the draft is a text/event-stream of event:/data: frames, not one JSON body",

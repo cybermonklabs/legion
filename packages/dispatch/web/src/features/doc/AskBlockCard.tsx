@@ -47,6 +47,14 @@ export const AskBlockCard = memo(function AskBlockCard({
   served,
 }: AskBlockCardProps): ReactNode {
   const facts = askBlockFacts(host.node, served);
+  const editorQuestion = host.node.children
+    .filter((child) => child.type.name === "paragraph")
+    .map((paragraph) =>
+      paragraph.textBetween(0, paragraph.content.size, undefined, (leaf) =>
+        leaf.type.name === "hardbreak" ? "\n" : ""
+      )
+    )
+    .join(" ");
   useLayoutEffect(() => {
     host.header.parentElement?.setAttribute("data-dispatch-ask-state", facts.state);
   }, [host, facts.state]);
@@ -142,7 +150,7 @@ export const AskBlockCard = memo(function AskBlockCard({
             )
           ) : hosted ? (
             <BlockInstructionsSlot.Provider value={instructionsSlot}>
-              <BlockQuestionSlot.Provider value={questionSlot}>
+              <BlockQuestionSlot.Provider value={{ editorQuestion, slot: questionSlot }}>
                 <AskCard
                   ask={ask}
                   frame="block"

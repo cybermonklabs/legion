@@ -1266,6 +1266,16 @@ html[data-issue-page-drawn]
   width: var(--ask-measure-width);
 }
 
+.proof-typed-block-ask > [data-dispatch-ask-question] > [data-ask-question] {
+  height: var(--ask-question-height, auto);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .proof-typed-block-ask > [data-dispatch-ask-question] > [data-ask-question] {
+    height: var(--ask-question-target, var(--ask-question-height, auto));
+  }
+}
+
 :is(.dispatch-markdown, .dispatch-doc[data-read-only="true"])
   .proof-typed-block-ask[data-dispatch-ask-malformed="true"]
   > [data-proof-block-content]

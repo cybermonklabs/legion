@@ -48,8 +48,10 @@ export interface AskRewrite {
   readonly draft: string | undefined;
   readonly instructions: RewriteInstructions | undefined;
   readonly original: TextWording | undefined;
+  readonly readingDraft: boolean;
   readonly revealing: boolean;
   readonly running: boolean;
+  readonly shownRewrite: TextRewrite | undefined;
   readonly start: (keyTarget?: Element | null) => void;
   readonly startWithInstructions: (keyTarget?: Element | null) => void;
   readonly toggleOriginal: (() => void) | undefined;
@@ -141,10 +143,12 @@ export function useAskRewrite({
     compareTimestamps(shownRewrite.at, startedRun) === 0
       ? `/api/v1/asks/${ask.id}/rewrites/stream?at=${encodeURIComponent(startedRun)}`
       : null;
+  const refreshWording = () => readAgain(ask);
   const streamed = useModelDraft<{ readonly body: string } | null>(
     draftPath,
-    () => readAgain(ask),
-    typeof startedRun === "string" ? startedRun : undefined
+    refreshWording,
+    typeof startedRun === "string" ? startedRun : undefined,
+    refreshWording
   );
   const failed = shownRewrite?.state === "failed";
   const settled =
@@ -218,8 +222,10 @@ export function useAskRewrite({
           }
         : undefined,
     original,
+    readingDraft: draftPath !== null,
     revealing: reveal.revealing,
     running: rewriteRunning,
+    shownRewrite,
     start: (keyTarget) => send(undefined, keyTarget),
     startWithInstructions: openBox,
     toggleOriginal: shownRewrite?.state === "rewritten" ? toggleOriginal : undefined,

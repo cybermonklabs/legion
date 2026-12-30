@@ -144,6 +144,7 @@ func TestARewriteStreamReadsOnlyTheRequestedRun(t *testing.T) {
 			{"?at=" + url.QueryEscape(second.Format(time.RFC3339Nano)), `draft {"body":"The second run"}`},
 			{"?at=" + url.QueryEscape(first.Format(time.RFC3339Nano)), "end {}"},
 			{"?at=invalid", "end {}"},
+			{"?at=", "end {}"},
 			{"", `draft {"body":"The second run"}`},
 		} {
 			request, err := http.NewRequest(http.MethodGet, served.URL+version+"/asks/"+id+"/rewrites/stream"+trial.query, nil)
