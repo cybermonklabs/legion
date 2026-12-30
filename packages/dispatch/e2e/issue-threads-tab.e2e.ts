@@ -24,6 +24,7 @@ import {
   getMyState,
   listMyReplies,
   putIssueState,
+  replyToCommentDelivery,
   resolveAsk,
   resolveComment,
 } from "./api";
@@ -37,8 +38,15 @@ import {
   shutDisplayMenu,
 } from "./filters";
 import { nextFrames } from "./frames";
-import { asSession, OTHER_SESSION, replyRowId, THREAD_SESSION } from "./inbox-threads";
+import {
+  asSession,
+  OTHER_SESSION,
+  replyRowId,
+  sessionActor,
+  THREAD_SESSION,
+} from "./inbox-threads";
 import { sql } from "./psql";
+import { refPicker } from "./ref-picker";
 import { sqlLiteral } from "./seed";
 import { expect, test } from "./test";
 import { expectNothingLater, expectQueriesSettled, watchLoad } from "./traffic";
@@ -2144,6 +2152,65 @@ test("the open thread's pane resolves and reopens its comment, and New thread in
       await expect(pane(page).locator("[data-inbox-thread-turn]").getByText(body)).toBeVisible();
       if (width === 1440) await expect(row(page, written)).toBeVisible();
       await picture(page, testInfo, `threads-new-sent-${width}.png`);
+    }
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): it writes a thread to a live session and replies as the session, at two widths.
+test("New thread names a live session with @, and the session's reply shows in that thread with no reload, at each width", async ({
+  browser,
+}) => {
+  await setLiveSessions([THREAD_SESSION]);
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: ISSUE_TITLE });
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    for (const [width, height] of [
+      [1440, 900],
+      [390, 844],
+    ] as const) {
+      await page.setViewportSize({ height, width });
+      await page.goto(threadsAt(issue.key));
+      await page.getByRole("button", { exact: true, name: "New thread" }).click();
+      const writing = page.getByRole("region", { exact: true, name: "New thread" });
+      const field = writing.getByRole("textbox", { exact: true, name: "Comment" });
+      await field.pressSequentially("@Release");
+      await refPicker(writing)
+        .getByRole("option", { name: new RegExp(`^${THREAD_SESSION.title}\\b`, "u") })
+        .first()
+        .click();
+      await field.press("End");
+      await field.pressSequentially(` audit the mirror clocks at ${width} px.`);
+      await writing
+        .getByRole("form", { name: "Comment composer" })
+        .getByRole("button", { exact: true, name: "Send" })
+        .click();
+      await expect
+        .poll(() => new URL(page.url()).pathname, `the new thread opens at ${width} px`)
+        .toMatch(/\/threads\/[0-9a-f-]{36}$/);
+      const written = new URL(page.url()).pathname.split("/").at(-1) ?? "";
+      expect(
+        ((await getComment(written)).comment.mentions ?? []).map((mention) => mention.target),
+        `the new thread names the session at ${width} px`
+      ).toContain(`session:${THREAD_SESSION.session_id}`);
+      await expect(pane(page)).toBeVisible();
+      await page.evaluate(() => {
+        document.documentElement.dataset.kept = "before the reply";
+      });
+
+      const answer = `The mirror clocks agree at ${width} px.`;
+      await replyToCommentDelivery(written, { attempt: 1, body: answer }, sessionActor());
+      await expect(
+        pane(page).locator("[data-inbox-thread-turn]").getByText(answer),
+        `the session's reply shows in the open thread at ${width} px`
+      ).toBeVisible();
+      expect(
+        await page.evaluate(() => document.documentElement.dataset.kept),
+        `the reply came with no reload at ${width} px`
+      ).toBe("before the reply");
     }
   } finally {
     await alice.close();
