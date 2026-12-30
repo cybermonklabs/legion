@@ -205,7 +205,8 @@ function move(state: Mailbox, store: string): Mailbox {
   };
 }
 
-export const pageWait = ({ waits }: Mailbox): number | undefined => waits[0]?.until;
+export const pageWait = ({ waits }: Mailbox): number | undefined =>
+  waits.length === 0 ? undefined : Math.max(...waits.map(({ until }) => until));
 
 const isWaiting = (state: Mailbox, now: number): boolean => now < (pageWait(state) ?? now);
 

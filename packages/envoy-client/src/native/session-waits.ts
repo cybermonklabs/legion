@@ -52,7 +52,7 @@ export function blocked(before: Pace, now: number): Pace {
 export function regular(before: Pace, now: number): Pace {
   const { blockedAt, refused, ...rest } = before;
   if (blockedAt === undefined) return before;
-  if (rest.wait === undefined) return rest;
+  if (rest.wait === undefined) return opened(rest, now);
   const until = Math.max(now, rest.closedUntil ?? now);
   return { ...rest, wait: cutTo({ ...rest.wait, tries: 0 }, until) };
 }
@@ -81,7 +81,15 @@ export function heard(pace: Pace, now: number): Pace {
   return pace.wait === undefined ? pace : { wait: startAgain(pace.wait, now) };
 }
 
-/** @internal After the nth list in a row that another program has overtaken: the first retry goes at once, and the next ones wait. */
+export function readAtOnce(before: Pace, now: number): Pace | undefined {
+  const { refused } = before;
+  if ((refused ?? 0) >= 2) return undefined;
+  const pace = unmoved(before, opened(before, now), now);
+  if (refused === undefined || pace.wait === undefined) return pace;
+  return { ...pace, refused, wait: { ...pace.wait, tries: refused } };
+}
+
+/** @internal After the nth list in a row that has to go again: the first retry goes at once, and the next ones wait. */
 export function overtaken(
   before: Pace,
   nth: number,

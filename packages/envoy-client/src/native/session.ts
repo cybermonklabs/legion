@@ -1,5 +1,6 @@
 import type { HeartbeatMail } from "@legion/contracts/envoy-native";
 import {
+  chain,
   change,
   type Follows,
   heartbeat as followsBeat,
@@ -33,6 +34,7 @@ import {
   takeCapabilities,
   word,
 } from "./session-delivery";
+import { isAnswerBeingSaved } from "./session-news";
 import { paced, reconnect as reconnectRefusals } from "./session-refusals";
 import {
   type HeartbeatFence,
@@ -90,6 +92,7 @@ export function newSession(inputs: {
     watched: { mail: undefined, changes: new Map() },
     unfit: new Set(),
     changedTries: 0,
+    lostTries: 0,
     ready: false,
   };
 }
@@ -349,10 +352,10 @@ function stampChanges(turn: Turn): void {
   update(turn, { changeSince: new Map(times) });
 }
 
-const unanswered = ({ news }: Follows, { id, before }: PendingChange): readonly string[] =>
-  [id, ...before.map((earlier) => earlier.id)].filter(
-    (one) => !news.some((entry) => entry.news.answered.includes(one))
-  );
+const unanswered = (follows: Follows, word: PendingChange): readonly string[] =>
+  chain(word)
+    .map(({ id }) => id)
+    .filter((id) => !isAnswerBeingSaved(follows, id));
 
 function save(turn: Turn): void {
   if (!turn.state.row.entries.some(({ item }) => "gap" in item))
@@ -399,11 +402,10 @@ function watch(turn: Turn): void {
     { what: "host", since: host ?? Infinity },
   ].filter(({ since }) => Number.isFinite(since));
   const { changeSince, follows } = turn.state;
-  const topics = [...follows.changes.values()].flatMap((word) => {
-    const open = unanswered(follows, word);
-    const since = Math.min(...open.map((id) => changeSince.get(id) ?? turn.now));
-    return open.includes(word.id) ? [{ topic: word.topic, since }] : [];
-  });
+  const topics = [...follows.changes.values()].map((word) => ({
+    topic: word.topic,
+    since: Math.min(...unanswered(follows, word).map((id) => changeSince.get(id) ?? turn.now)),
+  }));
   const result = observe(turn.state.watched, candidates, topics, turn.now);
   update(turn, { watched: result.state });
   for (const notice of result.notices) turn.acts.push({ kind: "tell", notice });

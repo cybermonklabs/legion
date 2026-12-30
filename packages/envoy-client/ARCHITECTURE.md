@@ -433,6 +433,8 @@ A receipt that is answered with a mailbox that was left waits with growing pause
 A list that finds another program's list goes again at once the first time, and then with growing pauses until it is stored or nothing is left to send.
 A wish that has to wait for a save of the host is still left to send, and a list with nothing left to send takes the pause of those tries with it.
 That row of tries outlives a new connection, which only lets the next one go at once, because two programs that take turns would otherwise never slow down.
+A list that hears `no_list` is followed by its whole list at once, because without a list in force the session's mail stops.
+Where ordinary lists hear it again and again and each whole list between them is stored, the wish waits with growing pauses after that whole list, and never the recovery.
 A finished receipt and refusal go out before the end of the session's presence, and nothing goes out after it.
 They stay open until their answers or the bound, because the actor takes back a request that the step no longer waits for.
 An end for good waits for the answer to a sign-in that is out, because that answer can name another list, and it begins none.
@@ -441,7 +443,8 @@ From the host's word on a heartbeat owes no sign-in either, or the end would go 
 A receipt and a refusal wait for the first page of the connection and for no list, since they speak of the mailbox and not of the topics.
 An end for good goes after them, except on a connection without a page whose sign-in is owed: there none can go, so the end waits for the open calls alone.
 It waits for no receipt or refusal whose pause ends only after the time that the host gave for the end, unless that call is out or has something to say that none has said yet: it could not go in that time.
-For the same reason it waits for none while the first page itself cannot be asked for within that time.
+For the same reason it waits for none while the first page itself cannot be asked for within that time, whether a pause of the library's own or the wait of a page holds the read.
+After `bad_request` to the first read it does wait: the next regular heartbeat lets that read go, and the step cannot know when that comes.
 
 The tests of session mail have a stand-in of the read service of their own (`test/native/session-mail/`).
 It takes encoded requests, gives encoded answers and imports nothing of `src/native`, so what the library decides is held against the words of the calls and not against itself.
