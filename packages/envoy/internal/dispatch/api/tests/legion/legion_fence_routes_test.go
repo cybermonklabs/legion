@@ -47,6 +47,8 @@ func fenceOuterRefusal(route core.ApiRouteForTest) string {
 	switch {
 	case browser:
 		return apicode.BrowserSignInRequired.Name()
+	case route.Caller.Kind == core.CallerPrivacyStoreForTest:
+		return apicode.PrivacyStoreRequired.Name()
 	case api.CallerRuleAlternativeForTest(route.Caller) != core.ControllerRuleForTest &&
 		slices.ContainsFunc(api.CallerRuleScopesForTest(route.Caller), func(scope string) bool { return scope != model.ScopeLegionStatus }):
 		return apicode.OAuthScopeRequired.Name()
@@ -116,7 +118,7 @@ func fenceWalkPath(route core.ApiRouteForTest, fixture apitest.ProjectFixture) s
 //   - the two raise rows (fenceRaiseRoutes), sent a raise to 3 and no key, whose handler runs:
 //     the comparison passes over them, and their caller check admits the project's daemon;
 //   - the rows no daemon credential passes (fenceOuterRefusal), each answering its outer layer's
-//     own code; the walk must meet each of the three codes at least once, or the derivation reads
+//     own code; the walk must meet each of the four codes at least once, or the derivation reads
 //     no row it was written for.
 //
 // It also holds each write route the walk built to the fence's wrapper as routeHandler mounts it
@@ -197,7 +199,7 @@ func TestEveryWriteRouteIsBehindTheFence(t *testing.T) {
 	if raises != len(fenceRaiseRoutes) {
 		t.Errorf("the walk met %d of the raise rows %v, want both mounted", raises, fenceRaiseRoutes)
 	}
-	for _, code := range []string{apicode.BrowserSignInRequired.Name(), apicode.OAuthScopeRequired.Name(), apicode.ProjectScopeDeployment.Name()} {
+	for _, code := range []string{apicode.BrowserSignInRequired.Name(), apicode.OAuthScopeRequired.Name(), apicode.PrivacyStoreRequired.Name(), apicode.ProjectScopeDeployment.Name()} {
 		if outside[code] == 0 {
 			t.Errorf("the walk met no write route whose outer layer answers %s (fenceOuterRefusal), want one at least", code)
 		}
