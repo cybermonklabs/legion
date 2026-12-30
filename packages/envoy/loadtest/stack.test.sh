@@ -426,7 +426,7 @@ EOF
 
 case_replay_reuse() (
   rig replay-reuse
-  local record=$BIN/envoy-dispatch.json dbs=$ROOT/dbs key template prepared fixture_migration fixture_ledger answer command
+  local record=$BIN/envoy-dispatch.json dbs=$ROOT/dbs key template prepared fixture_migration fixture_ledger answer command upkeep_table=f upkeep_counted=f
   cp -- "$fixtures/build-record-migrate-step.json" "$record"
   identify_record
   key=$(jq -r '.dispatch_binary_sha256[:16]' "$record")
@@ -448,6 +448,8 @@ case_replay_reuse() (
         ;;
       'select max(version)'*) printf '%s\n' "$fixture_migration" ;;
       'select coalesce(json_agg(version order by version)'*) printf '%s\n' "$fixture_ledger" ;;
+      "select to_regclass('public.search_upkeep_state')"*) printf '%s\n' "$upkeep_table" ;;
+      'select marking and activated_at is not null from public.search_upkeep_state') printf '%s\n' "$upkeep_counted" ;;
       'select to_regclass'*) echo f ;;
       'drop database if exists '*) rm -f -- "$dbs/${2##* }" ;;
       'create database '*' template '*)
@@ -471,6 +473,7 @@ case_replay_reuse() (
     case $* in
       'replay-checksum -db dispatch') printf '{"md5":"old-pair"}\n' ;;
       'replay-creator-sql -seed-dump-sha256 fake-dump') echo 'select loadtest_fixture_preparation()' ;;
+      'seed-finish -pg postgres://'*"/$template?sslmode=disable -only search_upkeep") printf 'first count\n' >>"$trace" ;;
       *) fail "unexpected loadgen: $*" ;;
     esac
   }
@@ -486,7 +489,8 @@ case_replay_reuse() (
   cmd_replay_prepare
   jq -e --argjson v "$fixture_migration" '.seed_dump_sha256 == "fake-dump" and .migration_before == $v' "$prepared" >/dev/null ||
     fail "replay-prepare did not record the seed at the migration its database holds: $(<"$prepared")"
-  grep -qx launch "$trace" || fail 'replay-prepare recorded a template without starting the build under test'
+  [ "$(grep -xE 'launch|first count' "$trace")" = $'launch\nfirst count' ] ||
+    fail "replay-prepare recorded a template without the search upkeep's first count by the build under test: $(<"$trace")"
 
   : >"$trace"
   cmd_replay_prepare
@@ -497,6 +501,14 @@ case_replay_reuse() (
   if (cmd_reset_replay) 2>"$ROOT/notes"; then fail 'reset --replay skipped the actual template ledger'; fi
   expect_trace ''
   fixture_ledger=$full_ledger
+  upkeep_table=t
+  : >"$dbs/dispatch_seed"
+  for command in cmd_replay_prepare cmd_reset_replay cmd_reset; do
+    if ("$command") 2>"$ROOT/notes"; then fail "$command took a template that owes the search upkeep's first count"; fi
+    grep -qF 'owes the first count of the search upkeep' "$ROOT/notes" || fail "$command does not say which count its template owes: $(<"$ROOT/notes")"
+    expect_trace ''
+  done
+  upkeep_table=f
 
   fixture_migration=99999999999999
   if (cmd_replay_prepare) 2>"$ROOT/notes"; then fail 'replay-prepare took a build older than the seed database'; fi
@@ -591,6 +603,7 @@ case_seed_reuse() (
         if [[ $(<"$ROOT/ledger.json") == error ]]; then return 1; fi
         cat -- "$ROOT/ledger.json"
         ;;
+      "select to_regclass('public.search_upkeep_state')"*) echo f ;;
       'select count(*) from events') echo 8000 ;;
       'drop database '* | 'create database '*) printf '%s\n' "$2" >>"$trace" ;;
       *) fail "unexpected SQL: $*" ;;
@@ -880,6 +893,7 @@ BASH
       'select max(version)'*) echo 2 ;;
       'select coalesce(json_agg'*) echo '[1,2]' ;;
       'select json_build_object('*) echo '{}' ;;
+      "select to_regclass('public.search_upkeep_state')"*) echo f ;;
       'select count(*) from events') echo 8000 ;;
       *'create role dispatch_app '*) : >"$ROOT/request-roles" ;;
       'drop database '* | 'create database '* | 'alter database '*) printf '%s\n' "$2" >>"$trace" ;;
