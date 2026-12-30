@@ -27,10 +27,19 @@ var (
 		"today", "tonight", "tomorrow", "yesterday"}
 	monthWords = []string{"january", "february", "march", "april", "may", "june", "july", "august", "september",
 		"october", "november", "december"}
+	plainWords = wordSet(`a about above after again against all also an and any anybody anyone anything anywhere are as
+		at be because been before being below between both but by can could did do does doing down during each either
+		else ever every everybody everyone everything everywhere few for from further had has have having he her here
+		hers him his how if in into is it its itself just may me might more most much must my neither no nobody nor not
+		nothing now nowhere of off on once one only onto or other our ours out over own per she should so some somebody
+		someone something somewhere still such than that the their theirs them then there these they this those through
+		to too under until up upon us very via was we were what when where whether which while who whom whose why will
+		with within without would yet you your yours
+		ask asked asking asks block blocks file filed files filing http https issue issues link mailto mark marked open
+		page paragraph quote quoted raise raised read reads relate related relates report reported request requested
+		requests said say says select selected separate separately spec text www`)
 )
 
-// unsaid lists the facts in written that said does not give: issue keys, numbers, days and months,
-// email addresses, handles, and capitalised names inside a sentence. Words count as given in any case.
 func unsaid(written, said string) []string {
 	var missing []string
 	add := func(fact string) {
@@ -91,6 +100,57 @@ func unsaid(written, said string) []string {
 		}
 	}
 	return missing
+}
+
+func unsupported(written, said string) []string {
+	var roots []string
+	for _, word := range lettersPattern.FindAllString(said, -1) {
+		roots = append(roots, wordRoot(word))
+	}
+	var missing []string
+	for _, word := range lettersPattern.FindAllString(written, -1) {
+		folded := strings.ToLower(word)
+		if plainWords[folded] || utf8.RuneCountInString(folded) < 3 || slices.Contains(missing, folded) {
+			continue
+		}
+		root := wordRoot(folded)
+		if !slices.ContainsFunc(roots, func(given string) bool { return sameRoot(root, given) }) {
+			missing = append(missing, folded)
+		}
+	}
+	return missing
+}
+
+func wordRoot(word string) string {
+	word = strings.ToLower(word)
+	for _, suffix := range []string{"ingly", "edly", "ings", "ing", "ied", "ies", "ed", "es", "er", "ly", "s"} {
+		if root, cut := strings.CutSuffix(word, suffix); cut && utf8.RuneCountInString(root) >= 3 {
+			if suffix == "ied" || suffix == "ies" {
+				root += "y"
+			}
+			word = root
+			break
+		}
+	}
+	if trimmed, cut := strings.CutSuffix(word, "e"); cut && utf8.RuneCountInString(trimmed) >= 3 {
+		return trimmed
+	}
+	return word
+}
+
+func sameRoot(one, other string) bool {
+	if utf8.RuneCountInString(one) > utf8.RuneCountInString(other) {
+		one, other = other, one
+	}
+	return one == other || (utf8.RuneCountInString(one) >= 4 && strings.HasPrefix(other, one))
+}
+
+func wordSet(words string) map[string]bool {
+	set := map[string]bool{}
+	for _, word := range strings.Fields(words) {
+		set[word] = true
+	}
+	return set
 }
 
 func plainNumber(digits string) string {

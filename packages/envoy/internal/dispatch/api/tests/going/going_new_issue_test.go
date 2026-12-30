@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -135,6 +136,30 @@ func TestARefusedCreateFilesNothingAndTheRunSaysWhy(t *testing.T) {
 		t.Fatalf("the run's plan is %+v, want its one row to say which issue the new one copies", run.Plan)
 	}
 	w.Unchanged(t, before)
+}
+
+func TestAFilingEndNamesACodeAndDispatchWritesItsWords(t *testing.T) {
+	t.Parallel()
+	w := testserver.NewCommandWitness(t)
+	path := w.Ask(t, fileIssueInput(newIssueWords, &api.GoingContextInputForTest{Project: apitest.CommandWitnessProject}))
+	client, lease := testserver.E4Lease(t, w.Server, strings.TrimPrefix(path, apitest.CommandBarRuns+"/"))
+	end := func(reason string) error {
+		return client.End(t.Context(), agentwire.EndRequest{Run: lease.Run, LeaseToken: lease.LeaseToken, State: agentwire.StateFailed, Reason: reason})
+	}
+	written := core.GoingNewIssueNotFiledForTest + ": " + core.GoingEndWords[core.GoingNewIssueNotFiledForTest]
+	for _, told := range []string{core.GoingNewIssueNotFiledForTest + ": the upstream call broke", written, "NEW_ISSUE_LOST"} {
+		var refusal *agentwire.Error
+		if err := end(told); !errors.As(err, &refusal) || refusal.Code != agentwire.CodeBadRequest {
+			t.Errorf("an end that names %q answered %v, want %s", told, err, agentwire.CodeBadRequest)
+		}
+	}
+	if err := end(core.GoingNewIssueNotFiledForTest); err != nil {
+		t.Fatalf("an end that names the code %s: %v", core.GoingNewIssueNotFiledForTest, err)
+	}
+	run := w.Ends(t, path)
+	if run.StopReason == nil || *run.StopReason != written {
+		t.Fatalf("the run's reason is %v, want %q, which Dispatch writes", run.StopReason, written)
+	}
 }
 
 func TestAFiledIssueTakesTheDeploymentsRoute(t *testing.T) {
@@ -321,7 +346,7 @@ func TestAFilingRunPlansOneNewIssueAndNothingElse(t *testing.T) {
 		_, err := client.Call(t.Context(), request)
 		refused(tc.name, err)
 		if err := client.End(t.Context(), agentwire.EndRequest{Run: request.Run, LeaseToken: request.LeaseToken, State: agentwire.StateFailed,
-			Reason: (*core.NewGoingFilingFailedForTest(core.GoingFilingFailedFieldsForTest{Code: core.GoingNewIssueNotFiledForTest})).Error()}); err != nil {
+			Reason: core.GoingNewIssueNotFiledForTest}); err != nil {
 			t.Fatalf("%s: end the run: %v", tc.name, err)
 		}
 	}
@@ -497,6 +522,31 @@ func TestAFilingFilesNothingOfARecordThePersonLosesWhileItIsWritten(t *testing.T
 	before := w.Issues(t)
 
 	path := w.Ask(t, fileIssueInput("file an issue about this paragraph", &api.GoingContextInputForTest{Project: apitest.CommandWitnessProject, Block: block}))
+	run := w.Ends(t, path)
+	want := core.GoingNewIssueSourceGoneForTest + ": " + core.GoingEndWords[core.GoingNewIssueSourceGoneForTest]
+	if run.State != "failed" || run.StopReason == nil || *run.StopReason != want {
+		t.Fatalf("the run is %s %v, want it failed with %q", run.State, run.StopReason, want)
+	}
+	w.Unchanged(t, before)
+}
+
+func TestAFilingCreatesNothingOfARecordThePersonLosesBeforeItsCreate(t *testing.T) {
+	t.Parallel()
+	w := testserver.NewCommandWitness(t)
+	testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "The ferry's watch")
+	block, revoke := w.VaultBlock(t, "The launch code is violet-tide.\n")
+	testserver.ScriptChangeModels(t, w.Server, &apitest.ScriptedDecisions{}, `{"title":"Change the violet-tide launch code","spec":"The launch code is violet-tide."}`)
+	path := w.Ask(t, fileIssueInput("file an issue about this paragraph", &api.GoingContextInputForTest{Project: apitest.CommandWitnessProject, Block: block}))
+	planner, claim := w.PlannerClaims(t, time.Minute)
+	work := core.NewChangeWorkForTest(core.ChangeWorkFieldsForTest{A: planner, Run: claim})
+	if state, err := core.ChangeWorkProposeFilingForTest(work, t.Context(), apitest.CommandWitnessAlice); state != "" || err != nil {
+		t.Fatalf("propose the filing: state %q, %v", state, err)
+	}
+	revoke(t.Fatalf)
+	before := w.Issues(t)
+	w.Requeue(t, path)
+	testserver.RunChangePlanner(t, w.Server)
+
 	run := w.Ends(t, path)
 	want := core.GoingNewIssueSourceGoneForTest + ": " + core.GoingEndWords[core.GoingNewIssueSourceGoneForTest]
 	if run.State != "failed" || run.StopReason == nil || *run.StopReason != want {

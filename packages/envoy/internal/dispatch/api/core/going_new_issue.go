@@ -85,11 +85,32 @@ func (w *changeWork) fileIssue(ctx context.Context, login string, plan *goingpla
 		if state != "" || err != nil {
 			return state, err
 		}
+	} else if err := w.keptSourcesHeld(ctx); err != nil {
+		return "", err
 	}
 	if err := w.carryFiling(ctx, login); err != nil {
 		return "", err
 	}
 	return w.endFiling(ctx)
+}
+
+func (w *changeWork) keptSourcesHeld(ctx context.Context) error {
+	pool := w.a.S.Deps.Store.Pool
+	if key, err := goingFiledIssue(ctx, pool, w.run.ID); err != nil || key != "" {
+		return err
+	}
+	kept, err := goingKeptFilingOf(ctx, pool, w.run.ID)
+	if err != nil {
+		return err
+	}
+	gone, err := w.sourcesGone(ctx, kept.Sources)
+	if err != nil {
+		return err
+	}
+	if gone {
+		return goingFilingFailed{code: goingNewIssueSourceGone}
+	}
+	return nil
 }
 
 func (w *changeWork) proposeFiling(ctx context.Context, login string) (string, error) {
