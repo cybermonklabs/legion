@@ -18,6 +18,33 @@ The `ALTER TABLE` that adds them takes ACCESS EXCLUSIVE, so a session that holds
 `baseline prove` compares graph facts by `dbcompare.GraphFactPosition`: an insert that selects its facts with no `order by` numbers them in the order in which it reads the rows, and an upgraded database can hold the same rows in another order than a new one.
 It keeps the sequence number of a graph fact in the comparison unless its predicate's history holds only schema values with no source event: a finding's sequence number orders it within its lens.
 
+**A migration that makes a table, a partition or a view gives it a class.**
+Add its entry to `RowSecurityClasses` in [`row_security_classes.go`](row_security_classes.go): whose rows it holds, and which row gives each of them its project.
+`TestEveryTableIsClassedForRowSecurity` compares the list with the catalog of a migrated database, and joins each table to the parents that its entry names.
+`TestTheDatabaseHoldsWhatTheGeneratorRenders` compares each generated function and trigger with the one that a migrated database holds.
+The triggers of a table are made from its entry.
+After a change of an entry, write them with `go test ./internal/dispatch/store -run '^TestContentRowSecurityMigrationMatchesRegistry$' -update-content-row-security`.
+A file that `main` holds stays as it is: the changed function goes into a new migration.
+
+**A row whose source nobody stores is closed, and its save is never refused.**
+An entry says in `Required` when a row names a source. Where no such row is stored, the trigger writes the closed mark `!` (`NobodyTarget`), which no reader has among their projects.
+The closed mark `!` stands in a row's home key or among its target projects, and nowhere else: a row with `!` as its home has no owner and no parties, and neither `owner`, `parties` nor `target_parties` ever holds it.
+`copied_project_keys` holds it only where the server wrote it, into a copy that nothing can work out again, as that of a Going run, request or plan. No trigger removes such a mark.
+A trigger never copies the mark from a source, because the copy would keep it after the source has come. The copy stays unfinished instead, and the next trigger that runs for the row reads the source again.
+A source that is stored and has no keys yet gives no mark: the row waits for its keys.
+Set `Late` on an edge where a save can write the row before its source: the insert of the source then replaces the mark.
+
+**Keys that the key fill gives are never decided from a row that is not there yet.**
+In a table with `Writer`, an entry that names no project takes the project of a session: of the agent that wrote it, of the agent that a message goes to, or of the agent whose conversation a file is put into. A delivery also takes the project of the agent that wrote its error text, and a definition that of the agent that answered it (`awaitedTextAuthorStep`). While that session has no row in `agent_sessions`, or a row without a project, the entry keeps no keys, and what its trigger found out about the recipient is not kept either (`awaitedSessionStep`).
+The key fill makes the rows of the sessions and gives them their projects before it begins the entry's table. From that beginning on (`key_fills.started_at` of the table) a session without a project is known to have none, and the entry belongs to its writer alone.
+A function that reads `agent_sessions` needs an entry in `sessionEntries` (`row_security_awaited_session_test.go`), or a reason why the lack of a row decides nothing.
+The source of an issue that an agent holds has no target projects while its request stores no source of the kind `session` (`unnamedHolderStep`): the answer can name that agent, and once the agent lets the issue go, no row says who held it.
+A source that names an agent has to be written before the one of the issue, and a source that is finished stays finished when an agent takes the issue later.
+
+**A transaction that deletes a row after the rows below it takes that row for itself first.**
+A trigger shares the row that it takes keys from (`for key share`). That conflicts with the delete of the row and with a change of a unique key of it, and with no other update.
+The removal of a document (`api/artifact_removal.go`) is the one place that deletes in this order.
+
 The digests in `testdata/older_migration_bodies.txt` are `migrationBodyChecksum` of each file that `testdata/older_migrations.txt` lists, at commit `8e961beb11c11a026ebb7451afc514909a70033c`; never refresh one to make a changed migration pass.
 
 `envoy-dispatch` must refuse a subcommand that it does not know rather than serve: an image that predates the subcommand would otherwise boot, and with the migrate step off migrate, when a deployment asks it for that subcommand.
@@ -278,9 +305,12 @@ The migration-lock test refuses ACCESS EXCLUSIVE, which a new column, a new chec
 It allows that lock to a migration that `testdata/lock_form_migrations.txt` names, which it runs beside a holder of each table that the migration locks.
 It refuses such a migration that leaves a table as it was: Postgres takes the lock of `add column if not exists` before it looks for the column.
 Such a migration that locks one table or view sets `lock_timeout` to at most 3 s first, because every later request for the table queues behind its wait.
-One that locks several never waits: behind `set local lock_timeout` its first statement is one `lock table … nowait` for all of them, and the runner tries again after a refusal.
+One that locks several never waits: behind `set local lock_timeout` it opens with `lock table … nowait` for all of them, one statement for each mode, and the runner tries again after a refusal.
 A partitioned table counts as several, and `lock table` on the parent takes its partitions.
 A migration that stops the reads of a table in `busy_tables.txt` locks no other table, since those tables are seldom free together.
+Many functions go into a file of their own ahead of the one that installs their triggers, as `20261229080210` and `20261229080211` do, since a function locks no table and would keep the tables locked while it is made.
+That file only adds functions: one that a trigger calls already changes in the file that holds the locks.
+The tables of `contentStampedAlone` get their triggers in a file each, from `20261229080212` on, since their writers seldom leave them free at one moment.
 In the release of that code, do not drop or rename a table or column, change a column type in place, or tighten a constraint that a running build can violate, except for the derived-table replacement below.
 
 - Add a `NOT NULL` column with a default and have the release that ships it write the column on every insert.
@@ -509,7 +539,18 @@ A step that is cut off logs a warning, and its join starts again from the beginn
 After two in a row on one index, an ERROR line names the index and the time, and that process leaves the index alone for an hour.
 A step that fails otherwise logs an ERROR line, and the process goes on with the other indexes.
 
-A `VACUUM` of `search_items` waits for a running step, and a concurrent index build of any table does too, so a step ends before such a build gives up (`store.SearchIndexStepTimeout`).
+PostgreSQL ends an automatic `VACUUM` or `ANALYZE` that blocks another session for longer than `deadlock_timeout` (1 second by default), unless it prevents a transaction ID wraparound, and the next one starts from the beginning.
+A `VACUUM` of `search_items` takes a bm25 index's lock for each round of dead rows and in the clean-up of the index, and an `ANALYZE` takes it in the same clean-up.
+It does not have the lock for the whole clean-up: it writes the index's memory out before it takes the lock, and frees old pages after it has given the lock back.
+So a step first looks in `pg_locks`, and leaves an index to a `VACUUM` or an `ANALYZE` that has the index's lock or waits for it; the job goes on with the other indexes, and with this one at a later poll.
+Such a step does not wait for the index's lock; its two reads of the segment counts can wait a moment for a page that the `VACUUM` changes, which ends no `VACUUM`.
+A step can still end an automatic one in two moments, and a later poll then sees its successor:
+- When the `VACUUM` or the `ANALYZE` takes the lock between the look and the step's own request.
+- When it writes the index's memory out in its clean-up, which takes about a second, while a step that has joined waits to publish.
+
+After 30 minutes in which a process has left one index to them, a WARN line `dispatch: this process has long left a search index to a VACUUM or an ANALYZE of search_items` names the index and how long ago the process first found one of them there, which need not be the same one all that time.
+
+A `VACUUM` or an `ANALYZE` of `search_items` waits for a running step, and a concurrent index build of any table does too, so a step ends before such a build gives up (`store.SearchIndexStepTimeout`).
 Before a `REINDEX` by hand of one of these indexes without `CONCURRENTLY`, take the lease in the same session, with `statement_timeout` at 0: `select pg_advisory_lock(1280266064, hashtext('search-index-compaction'))`.
 Without it the `REINDEX` can wait for a step for minutes, and every search and every write of `search_items` waits behind it.
 
@@ -607,6 +648,29 @@ A list that is read only at a past time takes the stored number, `StoredIssueRan
 Record in an event the stored number, `StoredIssueRankRevision` or `StoredProjectRankRevision`, because a null there makes the whole payload null.
 While a project is private, the one who creates another project does not see the new one yet, so the event of its creation would fail.
 
+### How the triggers find and lock rows
+
+These rules hold in the generator (`row_security_*.go`), and a change of it has to keep them.
+
+- A migration takes the locks of several tables at once or none, and never waits for one while it holds another, because that could end a person's save as a deadlock (`lockAtOnce`). A file for one table may wait.
+- The conditions that let an index find the rows of a propagation stand before the edge's own condition, because PostgreSQL can check conditions in the order in which they are written (`lookupHints`).
+- The trigger reads an artifact by its address or by its id in one of two statements, chosen by the slash that every address has, because one condition for both reads the table through a bitmap (`eachSearch`).
+- The markers of a row are decided before its sources are read. An item that is committed between the two reads then leaves the marker beside its keys, which hides the row until the next trigger; in the other order the row would have neither (`markerSteps`).
+- A trigger takes the lock of a value, such as a commit or the number of a pull request, in a statement of its own, so that the reads after it see what the holder left (`stampValueSteps`).
+- One new version of a conversation's file at a time passes its keys on, because two files whose comments link to each other would each hold a comment that the other one needs (`conversationFileLockSQL`).
+- A new row whose primary key is stored already takes the stored keys, after a lock in a statement of its own. If the holder deleted the row, the new one gets keys of its own (`storedKeysSQL`).
+- An insert of a link has a short way, for a row whose sources each stand once with one project and nothing else. At any doubt the full way judges the row from the start, and only the full way sets up its many variables (`plainStampSQL`).
+- A link whose source has no keys is left to the key fill while the fill of its table has not begun. The source stays locked until the commit, so either the source's first keys reach the row or the fill still has to come (`withoutKeysSQL`).
+- An update that only completes a row's keys passes nothing on, and takes no stronger lock on the row, while no fill of the tables below has begun: a row below that reads those keys waits for them itself, and its fill reads them. Such an update gives a row its first home or owner, or its first list of second projects while its home, its owner, its parties and the columns by which other rows find it stay as they are. Every other change of keys passes on at once (`firstKeys`).
+- While `dispatch.key_fill` is set and `JudgedTriggers` names a trigger of the table, the propagation also counts the rows in which more than the keys changed. It reads each row as it stood before with a query in `returning` (`storedRow`): PostgreSQL 17 has no `old` there.
+- While the key fill works, it locks those rows in a separate statement before comparing them, so a change that another writer commits during the wait is not counted as the fill's own.
+- An update leaves a row that lacks its source rule to the fill, because its item can be in a transaction that is not committed yet (`leftToFill`).
+- A table whose trigger needs what a later migration makes gets no trigger before that migration, because the key fill would pass over a row with the keys of an earlier form (`contentStampedLater`).
+- What a writer sees is judged by the list of projects alone, because a session can name a project that Dispatch does not hold (`writerKeysSQL`).
+- A policy reads the reader's projects in a subquery that names no column of the row: PostgreSQL then hashes the list once, and it can copy the policy of a partitioned table onto a partition (`seesProject`, `seesProjects`).
+- A batch of the key fill carries conditions that are always true, because PostgreSQL expects half a percent of the table for a range of blocks and would read the sources whole at each batch (`fillRows`).
+- No migration names a table of `RowSecurityClasses` that only marks a fill that has ended, because another migration can drop it first.
+
 ## Statement classes
 
 `ClassOf` says from a statement's text alone what the statement does to rows: it reads, locks, writes, copies in, or writes only the tables of a request's own bookkeeping.
@@ -616,7 +680,7 @@ A select of a function that writes is a write, and one of a function that locks 
 `cmd/sqlfunctions` lists both kinds from the `create`, `alter ... rename` and `drop function` statements of the migrations, and passes over the baselines, whose files it reads.
 `TestTheFunctionListIsTheMigratedDatabases` reads each function of a migrated database with libpg_query, so it fails where a migration makes or replaces a function in another way, such as an `EXECUTE` of a built string, and the list lacks it or has another class for it.
 
-A bookkeeping table (`sqlclass.BookkeepingTables`) has no trigger whose function writes, and no delete or update of its rows cascades to a table that is not on that list: such a write would not show in the statement's class.
+A bookkeeping table (`sqlclass.BookkeepingTables`) has no trigger whose function writes a table that is not on that list, and no delete or update of its rows cascades to a table that is not on that list: such a write would not show in the statement's class.
 
 `testdata/classof_sent.tsv.zst` holds the statements that the server sent while its tests ran, each with its class, but none that differs from a shorter one only in a constant or a repeated clause, and no utility statement, such as a `create` or a `savepoint`, that is a write.
 A test holds `ClassOf` to the class and to libpg_query's parse of each one.

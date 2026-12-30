@@ -53,6 +53,10 @@ begin
 end
 $$;
 
+alter function public.file_text_search_items_queue() security definer;
+alter function public.file_text_search_items_queue() set search_path = pg_catalog, public, pg_temp;
+revoke all on function public.file_text_search_items_queue() from public;
+
 create trigger file_text_search_items_queue
   after insert or delete or update of state, text on file_text
   for each row execute function file_text_search_items_queue();
