@@ -1690,7 +1690,9 @@ func (m *sessionRelays) relayReturned(ctx context.Context, run *relayRun) {
 // the run's first restart that registration's new epoch would then only wake the run, and the
 // restart's pull would drop the wake (relayRun.dropWake).
 // Each branch starts its call budget (relayRestartCallBudget) on the relay's clock after taking
-// the session's lock. The pull it starts is not one of those calls: it lasts as long as the run, so
+// the session's lock. A restart whose last call got no answer has spent that budget with its filter
+// on the consumer, so the check of that filter gets relaySettleLeast more (settleTime), and the lock
+// is held that much longer. The pull it starts is not one of those calls: it lasts as long as the run, so
 // it is started under the run's context, ctx, which only the run's end ends. A pull of a run that
 // has ended sends nothing (bus.SessionConsumers.Pull), and the restart returns relayEnded
 // (restartFailed); a pull started after the budget ran out, which a settle whose read of the
@@ -1785,6 +1787,7 @@ func (m *sessionRelays) restart(ctx context.Context, run *relayRun) (bus.Session
 	}
 	at := m.delivery.mark()
 	run.attemptedAt.Store(at)
+	callsEnd := m.clk().Now().Add(relayRestartCallBudget())
 	callCtx, cancel := clock.WithShownTimeout(m.clk(), ctx, relayRestartCallBudget())
 	defer cancel()
 	locked := bus.WithLockHeld(callCtx)
@@ -1812,7 +1815,9 @@ func (m *sessionRelays) restart(ctx context.Context, run *relayRun) (bus.Session
 	var holds bool
 	var settleLost error
 	if err == nil || !consumerCallAnswered(err) {
-		holds, settleLost = m.settleFilter(locked, sessionID, revision)
+		settling, cancelSettle := m.settleTime(ctx, callCtx, callsEnd)
+		holds, settleLost = m.settleFilter(bus.WithLockHeld(settling), sessionID, revision)
+		cancelSettle()
 	}
 	var publish func()
 	if err == nil && settleLost == nil && !holds {
@@ -1864,6 +1869,16 @@ func (m *sessionRelays) recordLastFloor(ctx context.Context, sessionID string, s
 
 func relayRestartCallBudget() time.Duration {
 	return storeRequestWaitOr(sessionConsumerCallTimeout)
+}
+
+const relaySettleLeast = time.Second
+
+func (m *sessionRelays) settleTime(ctx, restart context.Context, ends time.Time) (context.Context, context.CancelFunc) {
+	least := storeRequestWaitOr(relaySettleLeast)
+	if ends.Sub(m.clk().Now()) >= least {
+		return restart, func() {}
+	}
+	return clock.WithShownTimeout(m.clk(), ctx, least)
 }
 
 func (m *sessionRelays) restarted(run *relayRun, at uint64, start bus.SessionConsumerStart, filter []string) (started bus.SessionConsumerStart, publish func()) {

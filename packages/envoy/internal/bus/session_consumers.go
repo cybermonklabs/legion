@@ -82,6 +82,12 @@ var ErrConsumerLimitReached = errors.New("bus: the stream holds as many consumer
 
 var ErrConsumerWriteUnconfirmed = errors.New("bus: the hub answered a session consumer write that JetStream is temporarily unavailable, which leaves open whether the write was made")
 
+// ErrRestartUpdated goes before the error of a restart that failed after the server took an update of
+// the session's consumer. That update wrote the restart's filter, which can be older than the one
+// that another process stored meanwhile, so the caller sets the filter from the session's newest row
+// whatever the error itself says.
+var ErrRestartUpdated = errors.New("bus: the restart had already updated the session's consumer")
+
 const clusterNotAvailable jetstream.ErrorCode = 10008
 
 var ErrSessionConsumerNotFound = errors.New("bus: no session consumer")
@@ -534,6 +540,9 @@ func (s *SessionConsumers) steppedRestart(ctx context.Context, sessionID string,
 	ctx, taken := withConsumerSteps(ctx)
 	start, err := s.restartAtFloor(ctx, sessionID, subjects, drops)
 	start.Steps = taken.steps
+	if err != nil && taken.updated {
+		err = fmt.Errorf("%w: %w", ErrRestartUpdated, err)
+	}
 	return start, err
 }
 
@@ -1745,6 +1754,9 @@ type consumerResponse struct {
 
 func (s *SessionConsumers) upsert(ctx context.Context, name string, config jetstream.ConsumerConfig, action string) (*jetstream.ConsumerInfo, error) {
 	info, err := s.client.upsertConsumer(ctx, name, config, action)
+	if err == nil && action == "update" {
+		tookUpdate(ctx)
+	}
 	var refused *jetstream.APIError
 	if !errors.As(err, &refused) {
 		return info, err

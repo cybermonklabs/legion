@@ -337,6 +337,79 @@ func TestTheLostConsumersDeliveredPositionOutlivesAnotherProcesssConsumer(t *tes
 	}
 }
 
+// Another listener stores a topic and makes the consumer again between the two updates of a restart,
+// whose second update then takes that topic off the consumer. The restart reads the consumer again,
+// and where that read is refused, or gets no answer within the restart's time, it still sets the
+// filter from the session's newest row. Controls: a relay that takes the refusal for a restart which
+// wrote nothing, and one that sets the filter in what is left of the restart's time.
+func TestARefusedRestartCorrectsTheFilterItWrote(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name       string
+		mode       consumernames.Mode
+		moved      bool
+		unanswered bool
+	}{
+		{name: "fixed names", mode: consumernames.ModeFixed},
+		{name: "fixed names, and the read gets no answer within the restart's time", mode: consumernames.ModeFixed, unanswered: true},
+		{name: "fixed names, and the refused read follows another process's write of the resume record", mode: consumernames.ModeFixed, moved: true},
+		{name: "fresh names", mode: consumernames.ModeFresh},
+		{name: "fresh names, and the read gets no answer within the restart's time", mode: consumernames.ModeFresh, unanswered: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			r := newRestartRig(t, row.mode)
+			r.leavesMessage(t)
+			before, consumers := r.info(t), r.deps.consumers.consumers
+			var atTheRead []string
+			refuseNextRead := func() {
+				consumers.SetInfoFault(func(name string) error {
+					consumers.SetInfoFault(nil)
+					stands, err := r.harness.client.JS().ConsumerInfo(bus.Stream, name)
+					if err != nil {
+						t.Errorf("read the consumer at the restart's refused read: %v", err)
+						return err
+					}
+					atTheRead = stands.Config.FilterSubjects
+					if row.unanswered {
+						r.fake.Set(r.fake.Now().Add(relayRestartCallBudget()))
+						return context.DeadlineExceeded
+					}
+					return &jetstream.APIError{Code: 503, ErrorCode: 10008, Description: "JetStream system temporarily unavailable"}
+				})
+			}
+			var made time.Time
+			consumers.SetRequeueHold(func(context.Context) error {
+				consumers.SetRequeueHold(nil)
+				r.vanishes(t)
+				r.follows(t, heldAdded)
+				if err := r.createsConsumer(t, before.Name, before.Config, before.Config.OptStartSeq, append(slices.Clone(before.Config.FilterSubjects), heldAdded)); err != nil {
+					t.Errorf("make the consumer again on another process's behalf: %v", err)
+				}
+				made = r.info(t).Created
+				if !row.moved {
+					refuseNextRead()
+					return nil
+				}
+				r.holdsMessage(t)
+				r.recordsFirst(t, refuseNextRead)
+				return nil
+			})
+			failed := r.restart(t)
+			if failed.pull != nil || failed.outcome != relayRetry || atTheRead == nil || slices.Contains(atTheRead, heldAdded) {
+				t.Fatalf("the plant did not take: the restart's outcome is %v, with a pull: %t, and the consumer filtered %q at its refused read; want a retry, and a filter from before the topic %s", failed.outcome, failed.pull != nil, atTheRead, heldAdded)
+			}
+			after := r.info(t)
+			if !after.Created.Equal(made) {
+				t.Fatalf("the plant did not take: the consumer was made at %s, want the other process's of %s", after.Created, made)
+			}
+			if !slices.Contains(after.Config.FilterSubjects, heldAdded) {
+				t.Errorf("after the refused restart the consumer filters %q, want the topic stored since the restart's read, %s", after.Config.FilterSubjects, heldAdded)
+			}
+		})
+	}
+}
+
 // A restart that finds another process's consumer and deletes it itself does not say whether the
 // session has one, so a session that the gauge counts stays counted while the create is refused.
 // Control: a restart whose last look is the consumer it found takes the session off the gauge.
@@ -374,11 +447,12 @@ func TestARestartThatDeletesTheFoundConsumerLeavesTheSessionCounted(t *testing.T
 func TestASessionWhoseConsumerCannotBeMadeAgainCountsAsWithoutOne(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name    string
-		deletes bool
+		name                string
+		deletes, afterwards bool
 	}{
-		{"the consumer is gone at the restart's update", false},
-		{"the restart deletes the consumer itself", true},
+		{name: "the consumer is gone at the restart's update"},
+		{name: "the restart deletes the consumer itself", deletes: true},
+		{name: "the restart deletes the consumer after its update, and the session's row is newer than its filter", deletes: true, afterwards: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -386,13 +460,24 @@ func TestASessionWhoseConsumerCannotBeMadeAgainCountsAsWithoutOne(t *testing.T) 
 			r.leavesMessage(t)
 			name, consumers := r.info(t).Name, r.deps.consumers.consumers
 			missing := seriesValue(t, r.met, consumerMissingMetric)
-			if row.deletes {
+			switch {
+			case row.afterwards:
+				consumers.SetRequeueHold(func(context.Context) error {
+					consumers.SetRequeueHold(nil)
+					r.follows(t, heldAdded)
+					r.leavesRequest(t)
+					return nil
+				})
+			case row.deletes:
 				leavePullRequest(t, r.relayRig, landedCreateSession)
-			} else {
+			default:
 				consumers.SetRequeueFault(func() bool { r.vanishes(t); return false })
 			}
-			consumers.SetCreateFault(func(string) error { return errCreateRefused })
 			for try := range 3 {
+				consumers.SetCreateFault(func(string) error {
+					consumers.SetCreateFault(nil)
+					return errCreateRefused
+				})
 				failed := r.restart(t)
 				consumers.SetRequeueFault(nil)
 				if _, err := r.harness.client.JS().ConsumerInfo(bus.Stream, name); failed.pull != nil || failed.outcome != relayRetry || !errors.Is(err, natsgo.ErrConsumerNotFound) {

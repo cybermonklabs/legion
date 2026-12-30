@@ -155,6 +155,12 @@ func (r *landedCreateRig) restart(t *testing.T) landedRestart {
 func (r *landedCreateRig) restartUnread(t *testing.T, answer []byte) landedRestart {
 	t.Helper()
 	refuse := refuseStreamReadAfterCreate(t, r.stall, r.deps.consumers.consumers, r.admin, answer)
+	if answer == nil {
+		refuse = func() {
+			testwait.Next(t, "the restart to read the stream after its create", &r.stall.dropped, func(request droppedRequest) bool { return request.subject == "$JS.API.STREAM.INFO."+bus.Stream })
+			r.fake.Set(r.fake.Now().Add(relayRestartCallBudget()))
+		}
+	}
 	restarted := make(chan landedRestart, 1)
 	go func() {
 		start, pull, outcome := r.relays.restart(testwait.Context(t), r.run)
@@ -255,6 +261,7 @@ func TestALandedCreateKeepsItsFactsForTheRelaysNextStart(t *testing.T) {
 	const (
 		unreadable    = "the stream's read is not decodable"
 		refused       = "the stream's read is refused"
+		unanswered    = "the stream's read gets no answer within the restart's time"
 		anotherStream = "the stream is made again before the create"
 		nameless      = "the stream names no identity"
 		namelessStart = "the stream names no identity at the relay's first start either"
@@ -266,7 +273,7 @@ func TestALandedCreateKeepsItsFactsForTheRelaysNextStart(t *testing.T) {
 		recovered     = "an earlier restart's create is recovered, and its consumer cannot be given its filter"
 	)
 	for _, mode := range []consumernames.Mode{consumernames.ModeFixed, consumernames.ModeFresh} {
-		rows := []string{unreadable, refused, anotherStream, nameless, namelessStart, anotherCreate, ended, belowFirst, filterHeld}
+		rows := []string{unreadable, refused, unanswered, anotherStream, nameless, namelessStart, anotherCreate, ended, belowFirst, filterHeld}
 		if mode == consumernames.ModeFresh {
 			rows = append(rows, uncorrected, recovered)
 		}
@@ -290,6 +297,9 @@ func TestALandedCreateKeepsItsFactsForTheRelaysNextStart(t *testing.T) {
 				case unreadable:
 					r.deps.consumers.afterStoredRowRead = addTopic
 					failed = r.restartUnread(t, []byte("{"))
+				case unanswered:
+					r.deps.consumers.afterStoredRowRead = addTopic
+					failed = r.restartUnread(t, nil)
 				case anotherStream, nameless, namelessStart:
 					if row != anotherStream {
 						r.nameStream(t, "")
@@ -355,7 +365,7 @@ func TestALandedCreateKeepsItsFactsForTheRelaysNextStart(t *testing.T) {
 				if view.started {
 					t.Errorf("the restart that gives the relay no start started it: %+v", view)
 				}
-				if row == unreadable || row == refused {
+				if row == unreadable || row == refused || row == unanswered {
 					if !slices.Contains(created.Config.FilterSubjects, heldAdded) {
 						t.Errorf("the created consumer filters %q, want the topic stored since the restart's read, %s", created.Config.FilterSubjects, heldAdded)
 					}
@@ -407,7 +417,7 @@ func TestALandedCreateKeepsItsFactsForTheRelaysNextStart(t *testing.T) {
 				var filter []string
 				r.relays.beforeStartRecord = func(observationPoint) { filter = r.info(t).Config.FilterSubjects }
 				next := r.restart(t)
-				if row != unreadable && row != refused && row != anotherCreate && !slices.Equal(filter, replaced.Config.FilterSubjects) {
+				if row != unreadable && row != refused && row != unanswered && row != anotherCreate && !slices.Equal(filter, replaced.Config.FilterSubjects) {
 					t.Errorf("the consumer filters %q when the relay starts on it, before its pull; want the session's own, %q", filter, replaced.Config.FilterSubjects)
 				}
 				if next.pull == nil || next.start.StreamID != r.streamID(t) {
