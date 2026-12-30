@@ -310,7 +310,7 @@ func TestACommitHoldsAMergeIsReadOnceAndKeptForGood(t *testing.T) {
 		want   HoldAnswer
 		stored bool
 	}{{after, Holds, true}, {before, DoesNotHold, true}, {unread, HoldUnknown, false}} {
-		if got, stored, before := branches.CommitHolds(ctx, pool, client, "acme/widgets", row.commit, merge, now, false); got != row.want || stored != row.stored || before != HoldUnknown {
+		if got, stored, before, _ := branches.CommitHolds(ctx, pool, client, "acme/widgets", row.commit, merge, now, false); got != row.want || stored != row.stored || before != HoldUnknown {
 			t.Fatalf("CommitHolds(%s, %s) = %v, stored %t, before %v; want %v, stored %t, before unknown", row.commit, merge, got, stored, before, row.want, row.stored)
 		}
 	}
@@ -338,13 +338,13 @@ func TestACommitHoldsAMergeIsReadOnceAndKeptForGood(t *testing.T) {
 	}
 
 	later := now.Add(24 * time.Hour)
-	if got, stored, observed := branches.CommitHolds(ctx, pool, client, "Acme/Widgets", after, merge, later, false); got != Holds || stored || observed != Holds {
+	if got, stored, observed, _ := branches.CommitHolds(ctx, pool, client, "Acme/Widgets", after, merge, later, false); got != Holds || stored || observed != Holds {
 		t.Fatalf("CommitHolds(%s) a day later = %v, stored %t, before %v; want Holds read from storage", after, got, stored, observed)
 	}
-	if got, stored, observed := branches.CommitHolds(ctx, pool, client, "acme/widgets", before, merge, later, false); got != DoesNotHold || stored || observed != DoesNotHold {
+	if got, stored, observed, _ := branches.CommitHolds(ctx, pool, client, "acme/widgets", before, merge, later, false); got != DoesNotHold || stored || observed != DoesNotHold {
 		t.Fatalf("CommitHolds(%s) a day later = %v, stored %t, before %v; want DoesNotHold read from storage", before, got, stored, observed)
 	}
-	if got, stored, observed := branches.CommitHolds(ctx, pool, client, "acme/widgets", unread, merge, later, false); got != HoldUnknown || stored || observed != HoldUnknown {
+	if got, stored, observed, _ := branches.CommitHolds(ctx, pool, client, "acme/widgets", unread, merge, later, false); got != HoldUnknown || stored || observed != HoldUnknown {
 		t.Fatalf("CommitHolds(%s) again = %v, stored %t, before %v; want HoldUnknown, stored nowhere", unread, got, stored, observed)
 	}
 	for commit, want := range map[string]int32{after: 1, before: 1, unread: 2} {
@@ -363,7 +363,7 @@ func TestAHeldAncestryAnswerKeepsItsOriginalStoredObservation(t *testing.T) {
 		mustEncode(t, w, map[string]any{"status": "behind"})
 	})
 	branches, now := &Branches{}, time.Now()
-	answer, stored, before := branches.CommitHolds(ctx, pool, fake.newTestClient(), "acme/widgets", commit, merge, now, true)
+	answer, stored, before, _ := branches.CommitHolds(ctx, pool, fake.newTestClient(), "acme/widgets", commit, merge, now, true)
 	if answer != Holds || stored || before != HoldUnknown {
 		t.Fatalf("read-only ancestry = %v, stored %t, before %v; want holds, unstored, originally unknown", answer, stored, before)
 	}
@@ -377,7 +377,7 @@ func TestAHeldAncestryAnswerKeepsItsOriginalStoredObservation(t *testing.T) {
 		!StoreCommitHoldAnswer(ctx, pool, "acme/widgets", commit, merge, Holds, now) {
 		t.Fatal("the held immutable answers could not be stored")
 	}
-	answer, stored, before = branches.CommitHolds(ctx, pool, nil, "acme/widgets", commit, merge, now, true)
+	answer, stored, before, _ = branches.CommitHolds(ctx, pool, nil, "acme/widgets", commit, merge, now, true)
 	if answer != DoesNotHold || stored || before != DoesNotHold {
 		t.Fatalf("conflicting held answer replaced stored no: answer %v stored %t before %v", answer, stored, before)
 	}

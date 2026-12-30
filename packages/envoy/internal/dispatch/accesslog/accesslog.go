@@ -884,6 +884,15 @@ func LogID(ctx context.Context) string {
 	return rec.logID
 }
 
+// Logger is slog.Default() with log_id set to the request's LogID, so each line it writes joins
+// the request's access line. Where no request made ctx it is slog.Default() itself.
+func Logger(ctx context.Context) *slog.Logger {
+	if id := LogID(ctx); id != "" {
+		return slog.Default().With(fieldLogID, id)
+	}
+	return slog.Default()
+}
+
 // MarkedClosedByClient reports whether ctx's request was marked closed by its client
 // (MarkClosedByClient, which ClosedByClient calls), so its line names StatusClientClosed. A
 // search's record reads it, so the record of a search and the line of its request name one

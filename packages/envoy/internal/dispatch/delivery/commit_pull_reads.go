@@ -3,6 +3,7 @@ package delivery
 import (
 	"context"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"hash/fnv"
 	"strings"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -82,6 +84,32 @@ type commitPullEntry struct {
 	claimed time.Time
 	until   time.Time
 	ended   uint64
+	failed  EarlierReadError
+}
+
+// EarlierReadError is the failure of a read that an earlier request made and a hold or a stored
+// row keeps. LogID is that request's log_id, empty where no request made the read, and Cause is its
+// error's text, empty where only the row of an incomplete write names the read
+// (UnattributedHead.ReadID).
+type EarlierReadError struct{ LogID, Cause string }
+
+func (e EarlierReadError) Error() string { return "an earlier read of it failed" }
+
+func failedRead(ctx context.Context, err error) EarlierReadError {
+	if err == nil {
+		return EarlierReadError{}
+	}
+	return EarlierReadError{LogID: accesslog.LogID(ctx), Cause: err.Error()}
+}
+
+func (e EarlierReadError) seenBy(ctx context.Context) error {
+	switch {
+	case e.Cause == "":
+		return nil
+	case e.LogID != "" && e.LogID == accesslog.LogID(ctx):
+		return errors.New(e.Cause)
+	}
+	return e
 }
 
 const commitPullReadSweepAt = 1024
@@ -117,6 +145,19 @@ func (c *CommitPullReads) Held(repoFull, sha string, now time.Time) CommitPullHo
 	return c.heldLocked(commitPullKey{repo: repoFull, sha: sha}, now)
 }
 
+// HeldWithFailure answers the hold as Held does, with the failure a failed hold keeps: an
+// EarlierReadError, or a plain error where ctx's own request made the read.
+func (c *CommitPullReads) HeldWithFailure(ctx context.Context, repoFull, sha string, now time.Time) (CommitPullHold, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	key := commitPullKey{repo: repoFull, sha: sha}
+	hold := c.heldLocked(key, now)
+	if hold != CommitPullFailed {
+		return hold, nil
+	}
+	return hold, c.holds[key].failed.seenBy(ctx)
+}
+
 func (c *CommitPullReads) Refuses(repoFull, sha string, now time.Time) bool {
 	return c.Held(repoFull, sha, now) != CommitPullUnheld
 }
@@ -143,18 +184,20 @@ func (c *CommitPullReads) CompletedSince(repoFull, sha string, now time.Time, ma
 }
 
 func (c *CommitPullReads) Complete(repoFull, sha string, claimed time.Time) (time.Time, bool) {
-	return c.end(repoFull, sha, claimed, CommitPullCompleted)
+	return c.end(repoFull, sha, claimed, CommitPullCompleted, EarlierReadError{})
 }
 
-func (c *CommitPullReads) Fail(repoFull, sha string, claimed time.Time) {
-	c.end(repoFull, sha, claimed, CommitPullFailed)
+// Fail ends the claim as failed and keeps err with ctx's request, for the reads that answer from
+// the hold (HeldWithFailure).
+func (c *CommitPullReads) Fail(ctx context.Context, repoFull, sha string, claimed time.Time, err error) {
+	c.end(repoFull, sha, claimed, CommitPullFailed, failedRead(ctx, err))
 }
 
 func (c *CommitPullReads) Release(repoFull, sha string, claimed time.Time) {
-	c.end(repoFull, sha, claimed, CommitPullUnheld)
+	c.end(repoFull, sha, claimed, CommitPullUnheld, EarlierReadError{})
 }
 
-func (c *CommitPullReads) end(repoFull, sha string, claimed time.Time, hold CommitPullHold) (time.Time, bool) {
+func (c *CommitPullReads) end(repoFull, sha string, claimed time.Time, hold CommitPullHold, failed EarlierReadError) (time.Time, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	key := commitPullKey{repo: repoFull, sha: sha}
@@ -170,7 +213,7 @@ func (c *CommitPullReads) end(repoFull, sha string, claimed time.Time, hold Comm
 		c.completions++
 		entry.ended = c.completions
 	}
-	entry.hold = hold
+	entry.hold, entry.failed = hold, failed
 	c.holds[key] = entry
 	return entry.until, true
 }

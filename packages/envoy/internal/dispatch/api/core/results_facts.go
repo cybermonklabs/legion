@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
 	"maps"
 	"slices"
 	"strings"
@@ -13,10 +12,12 @@ import (
 
 	"golang.org/x/sync/errgroup"
 
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 	"github.com/sjawhar/envoy/poolguard"
 )
@@ -52,6 +53,18 @@ type predicateAnswer struct {
 }
 
 var errCloseFactMissing = errors.New("the close's snapshot holds no answer of a fact its decision reads")
+
+const (
+	commitPullsFact   = "the pull requests of a commit"
+	commitHoldFact    = "whether a commit holds a merge"
+	defaultBranchFact = "the default branch of a repository"
+	mergedPullFact    = "a merged pull request"
+)
+
+var (
+	errAttributionIncomplete = errors.New("its stored attribution is incomplete")
+	errMergeIncomplete       = errors.New("what Dispatch stores of its merge is incomplete")
+)
 
 type closeKeySet struct {
 	heads      map[delivery.CloseHeadQuery]bool
@@ -254,17 +267,39 @@ func (f *liveFacts) KeepFetched(ctx context.Context) {
 	f.keepFetched(ctx, f.fetched)
 }
 
+func (f *liveFacts) unread(ctx context.Context, dependency string, err error, key ...any) {
+	if err == nil || ctx.Err() != nil {
+		return
+	}
+	request, fact := f.requestOf(ctx), fmt.Sprintln(append([]any{dependency}, key...)...)
+	if request.unread[fact] {
+		return
+	}
+	keepAnswer(&request.unread, fact, true)
+	fields := append(append([]any{"dependency", dependency}, key...), "error", err)
+	if earlier, held := errors.AsType[delivery.EarlierReadError](err); held {
+		fields = append(fields, "earlier_read", earlier.LogID)
+		if earlier.Cause != "" {
+			fields = append(fields, "earlier_error", earlier.Cause)
+		}
+	}
+	accesslog.Logger(ctx).Warn("dispatch: a results read could not learn a fact its answer rests on", fields...)
+}
+
 func (f *liveFacts) Heads(ctx context.Context, issue string) ([]delivery.AttributedHead, error) {
 	s := f.server
 	heads, err := s.Deps.Attributor.HeadsAttributedTo(ctx, s.Deps.Store.Pool, issue, f.answers, nil, nil)
 	if err == nil && f.gateHeads != nil {
 		heads, err = f.gateHeads.Heads(ctx, s, issue, heads)
 	}
+	f.unread(ctx, "the pull request heads of an issue", err, "issue", issue)
 	return heads, err
 }
 
 func (f *liveFacts) NewestHead(ctx context.Context, issue string) (delivery.NewestHead, bool, error) {
-	return delivery.NewestPullRequestHead(ctx, f.server.Deps.Store.Pool, issue, f.answers)
+	head, found, err := delivery.NewestPullRequestHead(ctx, f.server.Deps.Store.Pool, issue, f.answers)
+	f.unread(ctx, "the newest pull request head of an issue", err, "issue", issue)
+	return head, found, err
 }
 
 func (f *liveFacts) Predicate(ctx context.Context, repo, sha, issue string) predicateAnswer {
@@ -290,12 +325,15 @@ func (f *liveFacts) predicate(ctx context.Context, repo, sha, issue string) pred
 	switch {
 	case err != nil:
 		return predicateAnswer{failed: true}
-	case stored && !unattributed:
+	case stored && len(unattributed) == 0:
 		return predicateAnswer{learned: true}
 	}
 	pair := [2]string{repo, sha}
 	if failed, asked := f.askedPulls[pair]; asked {
-		return predicateAnswer{failed: failed || unattributed}
+		if !failed {
+			_ = f.unattributed(ctx, repo, sha, unattributed)
+		}
+		return predicateAnswer{failed: failed || len(unattributed) > 0}
 	}
 	if s.ResultsClaiming != nil {
 		s.ResultsClaiming(ctx, repo, sha)
@@ -306,15 +344,18 @@ func (f *liveFacts) predicate(ctx context.Context, repo, sha, issue string) pred
 	}
 	f.askedPulls[pair] = discovered.failed
 	failed := discovered.failed
-	if !failed && (unattributed || discovered.recheck) {
+	if !failed && (len(unattributed) > 0 || discovered.recheck) {
 		_, unattributed, err = f.headStoredAt(ctx, repo, sha, issue)
-		failed = err != nil || unattributed
+		_ = f.unattributed(ctx, repo, sha, unattributed)
+		failed = err != nil || len(unattributed) > 0
 	}
 	return predicateAnswer{learned: discovered.learned || failed, failed: failed}
 }
 
 func (f *liveFacts) IssueRepository(ctx context.Context, issue string) RepositoryAnswer {
-	return CheckIssueRepository(ctx, f.server.Deps.Store.Pool, issue)
+	repo, err := refs.IssueRepository(ctx, f.server.Deps.Store.Pool, issue)
+	f.unread(ctx, "the repository of an issue", err, "issue", issue)
+	return RepositoryAnswer{Repo: repo, answered: err == nil}
 }
 
 func (f *liveFacts) OnBranch(ctx context.Context, repo, branch, sha string) delivery.BranchAnswer {
@@ -337,6 +378,7 @@ func (f *liveFacts) OnBranch(ctx context.Context, repo, branch, sha string) deli
 	if observed.Stored {
 		f.storedShared = true
 	}
+	f.unreadBranch(ctx, answer, observed, key)
 	return answer
 }
 
@@ -356,11 +398,27 @@ func (f *liveFacts) fillOnBranch(ctx context.Context, repo, branch, sha string) 
 		keepAnswer(&f.Observed, query, observed.Answer)
 		keepAnswer(&f.branchRows, query, true)
 	}
+	f.unreadBranch(ctx, answer, observed, key)
 	return answer, observed.Stored
 }
 
+func (f *liveFacts) unreadBranch(ctx context.Context, answer delivery.BranchAnswer, observed delivery.BranchObservation, key [3]string) {
+	if answer == delivery.BranchUnknown || answer == delivery.BranchUnseen {
+		f.unread(ctx, defaultBranchFact, observed.DefaultBranchErr, "repo", key[0])
+		f.unread(ctx, "whether a commit is on a branch", observed.Err, "repo", key[0], "branch", key[1], "commit", key[2])
+	}
+}
+
 func (f *liveFacts) ExactOnBranch(ctx context.Context, repo, branch, sha string) delivery.BranchAnswer {
-	return f.server.exactBranchAnswer(ctx, repo, branch, sha)
+	contains, err := f.server.ExactResultCommitOnBranch(ctx, repo, branch, sha)
+	f.unread(ctx, "whether a commit is on the current head of a branch", err, "repo", strings.ToLower(repo), "branch", branch, "commit", sha)
+	switch {
+	case err != nil:
+		return delivery.BranchUnknown
+	case contains:
+		return delivery.BranchCarries
+	}
+	return delivery.BranchDoesNotCarry
 }
 
 func (f *liveFacts) PrefetchDefaultBranch(ctx context.Context, check displaymodel.CheckBlock, compared comparison) {
@@ -419,19 +477,27 @@ func (f *liveFacts) PrefetchDefaultBranch(ctx context.Context, check displaymode
 }
 
 func (f *liveFacts) Merges(ctx context.Context, issue string) ([]delivery.MergedPullRequest, error) {
-	return f.server.Deps.Attributor.MergeOfIssue(ctx, f.server.Deps.Store.Pool, issue, f.answers)
+	pulls, err := f.server.Deps.Attributor.MergeOfIssue(ctx, f.server.Deps.Store.Pool, issue, f.answers)
+	f.unread(ctx, "the merged pull requests of an issue", err, "issue", issue)
+	return pulls, err
 }
 
 func (f *liveFacts) MergesIn(ctx context.Context, issue, repo string) ([]delivery.MergedPullRequest, error) {
-	return f.server.Deps.Attributor.MergeIn(ctx, f.server.Deps.Store.Pool, issue, repo, f.answers)
+	pulls, err := f.server.Deps.Attributor.MergeIn(ctx, f.server.Deps.Store.Pool, issue, repo, f.answers)
+	f.unread(ctx, "the merged pull requests an issue links in a repository", err, "issue", issue, "repo", strings.ToLower(repo))
+	return pulls, err
 }
 
 func (f *liveFacts) LinkedRepositories(ctx context.Context, issue string) ([]LinkedRepository, error) {
-	return f.server.LinkedRepositories(ctx, f.server.Deps.Store.Pool, issue)
+	links, err := f.server.LinkedRepositories(ctx, f.server.Deps.Store.Pool, issue)
+	f.unread(ctx, "the repositories an issue links", err, "issue", issue)
+	return links, err
 }
 
 func (f *liveFacts) Landings(ctx context.Context, repo, branch string) ([]delivery.MergedPullRequest, error) {
-	return delivery.LandingOf(ctx, f.server.Deps.Store.Pool, repo, branch, f.answers)
+	pulls, err := delivery.LandingOf(ctx, f.server.Deps.Store.Pool, repo, branch, f.answers)
+	f.unread(ctx, "the merged pull requests from a branch", err, "repo", strings.ToLower(repo), "branch", branch)
+	return pulls, err
 }
 
 func (f *liveFacts) MergedPull(ctx context.Context, repo string, number int) (refreshedMerge, bool) {
@@ -440,8 +506,8 @@ func (f *liveFacts) MergedPull(ctx context.Context, repo string, number int) (re
 		f.answers.Add(refresh.pulls)
 	}
 	pull, found, err := delivery.MergedPullRequestOf(ctx, s.Deps.Store.Pool, repo, number, f.answers)
+	f.unread(ctx, mergedPullFact, err, "repo", strings.ToLower(repo), "number", number)
 	if err != nil {
-		slog.Warn("dispatch: read a refreshed merged pull request", "repo", repo, "number", number, "error", err)
 		return refreshedMerge{}, true
 	}
 	return refreshedMerge{pull: pull, found: found}, true
@@ -464,7 +530,7 @@ func (f *liveFacts) refreshMerge(ctx context.Context, repo string, number int, f
 	if refresh.outcome == mergeUnstored && (f.readOnly && fill || !f.readOnly && asked) {
 		switch stored, err := f.storeFetched(ctx, refresh.pulls); {
 		case err != nil:
-			slog.Warn("dispatch: store the merged pull request a close request read", "repo", repo, "number", number, "error", err)
+			accesslog.Logger(ctx).Warn("dispatch: store the merged pull request a close request read", "repo", repo, "number", number, "error", err)
 		case stored:
 			refresh.outcome = mergeStored
 		}
@@ -481,7 +547,7 @@ func (f *liveFacts) fetchMerge(ctx context.Context, repo string, number int) mer
 		pulls, err := s.Deps.Attributor.ReadPullRequestHead(ctx, s.Deps.Store.Pool, s.Deps.ResultsGitHubForAPI(), &f.messages, repo, number, s.ResultsNow(), f.answers)
 		switch {
 		case err != nil:
-			slog.Warn("dispatch: read a merged pull request a results read orders", "repo", repo, "number", number, "error", err)
+			f.unread(ctx, mergedPullFact, err, "repo", strings.ToLower(repo), "number", number)
 			return mergeRefresh{outcome: mergeLookupFailed}
 		case len(pulls.Heads) == 0 || pulls.Refused():
 			return mergeRefresh{outcome: mergeLookupFailed, pulls: pulls}
@@ -489,14 +555,13 @@ func (f *liveFacts) fetchMerge(ctx context.Context, repo string, number int) mer
 		return mergeRefresh{outcome: mergeUnstored, pulls: pulls}
 	}
 	err := s.Deps.Attributor.RefreshPullRequestHead(ctx, s.Deps.Store.Pool, s.Deps.ResultsGitHubForAPI(), s.Deps.Events, &f.messages, repo, number, s.ResultsNow())
-	if err != nil {
-		slog.Warn("dispatch: refresh a merged pull request a results read orders", "repo", repo, "number", number, "error", err)
-	}
 	var unstored *delivery.UnstoredHead
 	switch {
 	case errors.As(err, &unstored):
+		accesslog.Logger(ctx).Warn("dispatch: store a merged pull request a results read orders", "repo", repo, "number", number, "error", err)
 		return mergeRefresh{outcome: mergeUnstored, pulls: unstored.Pulls}
 	case err != nil:
+		f.unread(ctx, mergedPullFact, err, "repo", strings.ToLower(repo), "number", number)
 		return mergeRefresh{outcome: mergeLookupFailed}
 	}
 	f.storedShared = true
@@ -569,7 +634,7 @@ func (f *liveFacts) markRefusedPullsUnread(ctx context.Context, issue string, bl
 					and h.issue_key = $3
 					and ($4::text <> 'open' or h.issue_key is distinct from $5::text)
 			`, head.Repo, head.Number, issue, head.State, head.IssueKey); err != nil {
-				f.server.Log().Warn("dispatch: leave a refused pull request unread", "issue", issue,
+				accesslog.Logger(ctx).Warn("dispatch: leave a refused pull request unread", "issue", issue,
 					"repo", head.Repo, "number", head.Number, "error", err)
 			}
 		}
@@ -597,7 +662,7 @@ func (f *liveFacts) applyClosedPull(ctx context.Context, issue string, pulls del
 	}
 	keepAnswer(&request.applied, row, accepted)
 	if !accepted {
-		s.Log().Warn("dispatch: a close needs a closed pull request whose fetched answer was not stored",
+		accesslog.Logger(ctx).Warn("dispatch: a close needs a closed pull request whose fetched answer was not stored",
 			"issue", issue, "repo", head.Repo, "number", head.Number, "error", err)
 		return false, written > 0
 	}
@@ -615,7 +680,7 @@ func (f *liveFacts) fillPredicate(ctx context.Context, issue, repo, sha string) 
 	}
 	states, err := f.storedHeadStates(ctx, held.pulls.Heads)
 	if err != nil {
-		slog.Warn("dispatch: read the stored states of the pull requests a close's read-only discovery named", "repo", repo, "commit", sha, "error", err)
+		accesslog.Logger(ctx).Warn("dispatch: read the stored states of the pull requests a close's read-only discovery named", "repo", repo, "commit", sha, "error", err)
 		return false, false
 	}
 	neutral := held.pulls
@@ -641,7 +706,7 @@ func (f *liveFacts) fillPredicate(ctx context.Context, issue, repo, sha string) 
 	stored = true
 	if len(neutral.Heads) > 0 {
 		if stored, err = f.storeFetched(ctx, neutral); err != nil {
-			slog.Warn("dispatch: store the pull requests a close's read-only discovery named", "repo", repo, "commit", sha, "error", err)
+			accesslog.Logger(ctx).Warn("dispatch: store the pull requests a close's read-only discovery named", "repo", repo, "commit", sha, "error", err)
 		}
 	}
 	for _, head := range eventful {
@@ -655,15 +720,21 @@ func (f *liveFacts) fillPredicate(ctx context.Context, issue, repo, sha string) 
 }
 
 func (f *liveFacts) MergedRow(ctx context.Context, repo string, number int) (delivery.MergedPullRequest, bool, error) {
-	return delivery.MergedPullRequestOf(ctx, f.server.Deps.Store.Pool, repo, number, f.answers)
+	pull, found, err := delivery.MergedPullRequestOf(ctx, f.server.Deps.Store.Pool, repo, number, f.answers)
+	f.unread(ctx, mergedPullFact, err, "repo", strings.ToLower(repo), "number", number)
+	return pull, found, err
 }
 
 func (f *liveFacts) ContainingMerges(ctx context.Context, issue, repo string) ([]workflowstore.ContainingMerge, error) {
-	return childContainingMerges(ctx, f.server.Deps.Store.Pool, issue, repo)
+	merges, err := childContainingMerges(ctx, f.server.Deps.Store.Pool, issue, repo)
+	f.unread(ctx, "the merges that contain an issue's work", err, "issue", issue, "repo", strings.ToLower(repo))
+	return merges, err
 }
 
 func (f *liveFacts) Uncontained(ctx context.Context, repo string, pulls []delivery.MergedPullRequest) ([]delivery.MergedPullRequest, error) {
-	return delivery.WithoutContainedMerges(ctx, f.server.Deps.Store.Pool, repo, pulls)
+	kept, err := delivery.WithoutContainedMerges(ctx, f.server.Deps.Store.Pool, repo, pulls)
+	f.unread(ctx, "which merges of a repository contain each other", err, "repo", strings.ToLower(repo))
+	return kept, err
 }
 
 func (f *liveFacts) Holds(ctx context.Context, repo, commit, merge string) delivery.HoldAnswer {
@@ -675,12 +746,11 @@ func (f *liveFacts) Holds(ctx context.Context, repo, commit, merge string) deliv
 			return answer
 		}
 		stored, err := delivery.StoredCommitHold(ctx, s.Deps.Store.Pool, repo, commit, merge)
-		if err != nil {
-			slog.Warn("dispatch: read whether a commit holds a merge", "repo", repo, "commit", commit, "merge", merge, "error", err)
-		}
+		f.unread(ctx, commitHoldFact, err, "repo", key[0], "commit", commit, "merge", merge)
 		return stored
 	}
-	answer, stored, before := s.Branches.CommitHolds(ctx, s.Deps.Store.Pool, s.Deps.ResultsGitHubForAPI(), repo, commit, merge, s.ResultsNow(), f.readOnly)
+	answer, stored, before, err := s.Branches.CommitHolds(ctx, s.Deps.Store.Pool, s.Deps.ResultsGitHubForAPI(), repo, commit, merge, s.ResultsNow(), f.readOnly)
+	f.unread(ctx, commitHoldFact, err, "repo", key[0], "commit", commit, "merge", merge)
 	keepAnswer(&f.holdRows, key, before)
 	if stored {
 		f.storedShared = true
@@ -697,12 +767,13 @@ func (f *liveFacts) fillDefaultBranch(ctx context.Context, repo string) (string,
 }
 
 func (f *liveFacts) defaultBranch(ctx context.Context, repo string, write *delivery.BranchWrite) (string, delivery.RepositoryRead) {
-	s := f.server
+	s, key := f.server, strings.ToLower(repo)
 	if f.readOnly {
-		return s.Branches.ReadDefaultBranchOf(ctx, s.Deps.ResultsGitHubForAPI(), f.branchCarry(ctx), repo, s.ResultsNow())
+		branch, read, err := s.Branches.ReadDefaultBranchOf(ctx, s.Deps.ResultsGitHubForAPI(), f.branchCarry(ctx), repo, s.ResultsNow())
+		f.unread(ctx, defaultBranchFact, err, "repo", key)
+		return branch, read
 	}
 	request := f.requestOf(ctx)
-	key := strings.ToLower(repo)
 	if answer, held := request.defaults[key]; held {
 		if answer.read == delivery.RepositoryReadable {
 			return answer.branch, answer.read
@@ -714,7 +785,8 @@ func (f *liveFacts) defaultBranch(ctx context.Context, repo string, write *deliv
 		keepAnswer(&request.defaults, key, defaultBranchAnswer{branch: branch, read: read})
 		return branch, read
 	}
-	branch, read := s.Branches.DefaultBranchOf(ctx, s.Deps.ResultsGitHubForAPI(), write, repo, s.ResultsNow())
+	branch, read, err := s.Branches.DefaultBranchOf(ctx, s.Deps.ResultsGitHubForAPI(), write, repo, s.ResultsNow())
+	f.unread(ctx, defaultBranchFact, err, "repo", key)
 	keepAnswer(&request.defaults, key, defaultBranchAnswer{branch: branch, read: read})
 	return branch, read
 }
@@ -725,7 +797,7 @@ func (f *liveFacts) CISource(ctx context.Context, _ []provedCI) ciSource {
 
 func (f *liveFacts) liveCI(ctx context.Context) *liveCISource {
 	source := f.server.ciSourceOf(f.server.Deps.Store.Pool, f.requestOf(ctx))
-	source.requests = !f.readOnly
+	source.facts, source.requests = f, !f.readOnly
 	if f.reader != nil {
 		source.asked = f.reader.asked
 	}
@@ -742,7 +814,7 @@ func (f *liveFacts) readMissedCI(ctx context.Context, issue string, misses []mis
 		if _, err := answerCI(ctx, f.liveCI(ctx), NoCommitNamed, func(context.Context) ([]delivery.AttributedHead, error) {
 			return miss.attributed, nil
 		}, issue, miss.proved, nil); err != nil {
-			slog.Warn("dispatch: read the CI the close's stored view reads", "issue", issue, "error", err)
+			accesslog.Logger(ctx).Warn("dispatch: read the CI the close's stored view reads", "issue", issue, "error", err)
 		}
 	}
 	return f.requestOf(ctx).ciAnswers() > before
@@ -751,6 +823,7 @@ func (f *liveFacts) readMissedCI(ctx context.Context, issue string, misses []mis
 func (f *liveFacts) Deploys(ctx context.Context, repo string) currentDeploysAnswer {
 	var answer currentDeploysAnswer
 	answer.deploys, answer.err = delivery.CurrentDeploys(ctx, f.server.Deps.Store.Pool, repo)
+	f.unread(ctx, "the current deploys of a repository", answer.err, "repo", strings.ToLower(repo))
 	return answer
 }
 
@@ -791,7 +864,7 @@ func (f *liveFacts) keepFetched(ctx context.Context, reads map[[2]string]commitP
 			return
 		}
 		stored, unattributed, err := f.headStoredAt(keeping, pair[0], pair[1], read.issue)
-		if err != nil || (stored && !unattributed) {
+		if err != nil || (stored && len(unattributed) == 0) {
 			continue
 		}
 		claimed := f.server.ResultsNow()
@@ -850,7 +923,7 @@ func (f *liveFacts) prefetchCommitPulls(ctx context.Context, checks []displaymod
 			}
 			stored, unattributed, err := delivery.HeadStoredAt(s.storedHeadsReadOn(ctx, repo, result.CommitSHA),
 				s.Deps.Store.Pool, repo, result.CommitSHA, result.CheckIssueKey, f.answers)
-			if err == nil && (!stored || unattributed) {
+			if err == nil && (!stored || len(unattributed) > 0) {
 				reads = append(reads, commitPullRead{repo: repo, sha: result.CommitSHA, issue: result.CheckIssueKey, order: len(reads)})
 			}
 		}
@@ -908,7 +981,7 @@ func (f *liveFacts) readAnsweredElsewhere(ctx context.Context, checks []displaym
 	slices.Sort(shas)
 	answered, err := delivery.AnsweredCommitPulls(ctx, f.server.Deps.Store.Pool, slices.Compact(shas), f.server.ResultsNow())
 	if err != nil {
-		slog.Warn("dispatch: read which result commits' pull requests a read of any process stored", "error", err)
+		accesslog.Logger(ctx).Warn("dispatch: read which result commits' pull requests a read of any process stored", "error", err)
 		return
 	}
 	f.answeredElsewhere = answered
@@ -938,13 +1011,15 @@ func (f *liveFacts) discover(ctx context.Context, repo, sha, issue string, read 
 		}
 		return f.storeClaimed(ctx, nil, repo, sha, issue, now, read)
 	}
-	switch s.CommitPulls.Held(repo, sha, now) {
+	hold, failure := s.CommitPulls.HeldWithFailure(ctx, repo, sha, now)
+	switch hold {
 	case delivery.CommitPullCompleted:
 		if !s.CommitPulls.CompletedSince(repo, sha, now, f.completionMark) {
 			return commitDiscovery{}
 		}
 		return commitDiscovery{learned: true, recheck: true}
 	case delivery.CommitPullFailed:
+		f.unread(ctx, commitPullsFact, failure, "repo", strings.ToLower(repo), "commit", sha)
 		return commitDiscovery{failed: true}
 	}
 	return f.answerAlone(ctx, repo, sha, issue, now, read)
@@ -989,24 +1064,21 @@ func (f *liveFacts) storeClaimed(ctx, recordOn context.Context, repo, sha, issue
 	if storeErr == nil && s.ResultsStored != nil {
 		s.ResultsStored(ctx, repo, sha)
 	}
-	if readErr != nil {
-		logFailedDiscovery(repo, sha, readErr)
-	}
-	failed := readErr != nil || unattributedPast(pulls, sha, issue)
+	failure := f.discoveryFailure(context.WithoutCancel(ctx), repo, sha, issue, pulls, readErr)
 	switch {
 	case storeErr != nil:
-		slog.Warn("dispatch: store the pull requests GitHub named for a result's commit",
+		accesslog.Logger(ctx).Warn("dispatch: store the pull requests GitHub named for a result's commit",
 			"repo", repo, "commit", sha, "error", storeErr)
 		f.answers.Add(pulls)
 		f.unstore(repo, sha, pulls)
-		if failed {
-			claims.Fail(repo, sha, claimed)
+		if failure != nil {
+			claims.Fail(ctx, repo, sha, claimed, failure)
 			return commitDiscovery{learned: true, failed: true}
 		}
 		claims.Release(repo, sha, claimed)
 		return commitDiscovery{learned: true, recheck: unattributedAt(pulls, sha)}
-	case failed:
-		claims.Fail(repo, sha, claimed)
+	case failure != nil:
+		claims.Fail(ctx, repo, sha, claimed, failure)
 		return commitDiscovery{learned: written > 0, failed: true}
 	case !pulls.AtHead && f.holdsUntilHeadMoves(ctx, repo, pulls):
 		if _, accepted := claims.Complete(repo, sha, claimed); accepted {
@@ -1034,7 +1106,7 @@ func (f *liveFacts) holdsUntilHeadMoves(ctx context.Context, repo string, pulls 
 	if f.eventsArrive == nil {
 		arrive, err := delivery.PullRequestEventsArrive(ctx, f.server.Deps.Store.Pool)
 		if err != nil {
-			slog.Warn("dispatch: read whether GitHub's pull request deliveries arrive", "error", err)
+			accesslog.Logger(ctx).Warn("dispatch: read whether GitHub's pull request deliveries arrive", "error", err)
 			if ctx.Err() != nil {
 				return false
 			}
@@ -1055,7 +1127,7 @@ func (f *liveFacts) recordAnswered(ctx, recordOn context.Context, repo, sha stri
 	}
 	renamed := s.Branches.RepositoryFacts(f.branchCarry(ctx), repo).Renamed
 	if err := delivery.RecordCommitPullAnswered(recordOn, s.Deps.Store.Pool, repo, sha, notBefore, s.ResultsNow(), renamed); err != nil {
-		slog.Warn("dispatch: record for every process that a result commit's pull requests are stored",
+		accesslog.Logger(ctx).Warn("dispatch: record for every process that a result commit's pull requests are stored",
 			"repo", repo, "commit", sha, "error", err)
 	}
 }
@@ -1068,41 +1140,67 @@ func (f *liveFacts) answerAlone(ctx context.Context, repo, sha, issue string, no
 	f.answers.Add(pulls)
 	f.unstore(repo, sha, pulls)
 	learned := len(pulls.Heads) > 0
-	if readErr != nil {
-		logFailedDiscovery(repo, sha, readErr)
-		return commitDiscovery{learned: learned, failed: true}
-	}
-	if unattributedPast(pulls, sha, issue) {
+	if f.discoveryFailure(ctx, repo, sha, issue, pulls, readErr) != nil {
 		return commitDiscovery{learned: learned, failed: true}
 	}
 	return commitDiscovery{learned: learned, recheck: unattributedAt(pulls, sha)}
 }
 
+func (f *liveFacts) discoveryFailure(ctx context.Context, repo, sha, issue string, pulls delivery.CommitPulls, readErr error) error {
+	f.unread(ctx, commitPullsFact, readErr, "repo", strings.ToLower(repo), "commit", sha)
+	return errors.Join(readErr, f.unattributed(ctx, repo, sha, unattributedPast(pulls, sha, issue)))
+}
+
+func (f *liveFacts) unattributed(ctx context.Context, repo, sha string, heads []delivery.UnattributedHead) error {
+	fetched, _ := f.requestOf(ctx).pullsAt(repo, sha)
+	var failures []error
+	for _, head := range heads {
+		var unread []*delivery.UnreadCommitsError
+		for _, own := range fetched.pulls.Heads {
+			if own.UnreadCommits != nil && own.HeadSHA == head.HeadSHA && mergeRowOf(own.Repo, own.Number) == mergeRowOf(head.Repo, head.Number) {
+				unread = append(unread, own.UnreadCommits)
+			}
+		}
+		if len(unread) == 0 {
+			unread = append(unread, &delivery.UnreadCommitsError{Repo: head.Repo, Number: head.Number, Err: attributionIncomplete(head.ReadID)})
+		}
+		for _, failure := range unread {
+			f.unread(ctx, "the attribution of a pull request", failure.Err, "repo", strings.ToLower(failure.Repo), "number", failure.Number, "head", head.HeadSHA)
+			failures = append(failures, failure)
+		}
+	}
+	return errors.Join(failures...)
+}
+
+func attributionIncomplete(readID string) error {
+	if readID == "" {
+		return errAttributionIncomplete
+	}
+	return fmt.Errorf("%w: %w", errAttributionIncomplete, delivery.EarlierReadError{LogID: readID})
+}
+
 func unattributedAt(pulls delivery.CommitPulls, sha string) bool {
 	return slices.ContainsFunc(pulls.Heads, func(head delivery.PullRequestHead) bool {
-		return (head.State == "open" || head.State == "merged") && head.HeadSHA == sha && !head.AttributionComplete
+		return openOrMerged(head) && head.HeadSHA == sha && !head.AttributionComplete
 	})
 }
 
-func unattributedPast(pulls delivery.CommitPulls, sha, issueKey string) bool {
-	return slices.ContainsFunc(pulls.Heads, func(head delivery.PullRequestHead) bool {
-		return (head.State == "open" || head.State == "merged") && head.HeadSHA != sha &&
-			!head.AttributionComplete && (head.IssueKey == nil || *head.IssueKey != issueKey)
-	})
+func unattributedPast(pulls delivery.CommitPulls, sha, issueKey string) []delivery.UnattributedHead {
+	var past []delivery.UnattributedHead
+	for _, head := range pulls.Heads {
+		row := delivery.UnattributedHead{Repo: head.Repo, Number: head.Number, HeadSHA: head.HeadSHA}
+		if openOrMerged(head) && head.HeadSHA != sha && !head.AttributionComplete &&
+			(head.IssueKey == nil || *head.IssueKey != issueKey) && !slices.Contains(past, row) {
+			past = append(past, row)
+		}
+	}
+	return past
 }
 
-func logFailedDiscovery(repo, sha string, err error) {
-	slog.Info("dispatch: GitHub did not answer the pull requests of a result's commit",
-		"repo", repo, "commit", sha, "error", err)
-}
-
-func (f *liveFacts) headStoredAt(ctx context.Context, repo, sha, issueKey string) (stored, unattributed bool, err error) {
+func (f *liveFacts) headStoredAt(ctx context.Context, repo, sha, issueKey string) (stored bool, unattributed []delivery.UnattributedHead, err error) {
 	s := f.server
 	stored, unattributed, err = delivery.HeadStoredAt(s.storedHeadsReadOn(ctx, repo, sha), s.Deps.Store.Pool, repo, sha, issueKey, f.answers)
-	if err != nil {
-		slog.Warn("dispatch: read the stored pull request heads of a commit",
-			"repo", repo, "commit", sha, "error", err)
-	}
+	f.unread(ctx, "the stored pull request heads of a commit", err, "repo", strings.ToLower(repo), "commit", sha)
 	return stored, unattributed, err
 }
 

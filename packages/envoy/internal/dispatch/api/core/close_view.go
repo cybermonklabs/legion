@@ -620,12 +620,12 @@ func (f *viewFacts) Predicate(_ context.Context, repo, sha, issue string) predic
 	return predicateAnswer{failed: true}
 }
 
-func (f *viewFacts) IssueRepository(_ context.Context, issue string) RepositoryAnswer {
+func (f *viewFacts) IssueRepository(ctx context.Context, issue string) RepositoryAnswer {
 	if !f.closingIssue(issue) {
 		return RepositoryAnswer{}
 	}
 	scan := repoScan{Resolved: f.facts.Repo, TooDeep: f.facts.RepoTooDeep}
-	return scan.answer(issue)
+	return scan.answer(ctx, issue)
 }
 
 func (f *viewFacts) OnBranch(_ context.Context, repo, branch, sha string) delivery.BranchAnswer {

@@ -332,7 +332,7 @@ func TestALateHolderCannotRecordAnAnswerOverAReplacementFailure(t *testing.T) {
 		if !api.ServerCommitPullsForTest(served).Claim(repo, sha, again) {
 			t.Fatal("the replacement holder was refused after the first claim lapsed")
 		}
-		api.ServerCommitPullsForTest(served).Fail(repo, sha, again)
+		api.ServerCommitPullsForTest(served).Fail(t.Context(), repo, sha, again, context.DeadlineExceeded)
 	}
 	apitest.ReadResults(t, handler, issue)
 	(*api.ServerResultsClaimedForTest(served)) = nil

@@ -57,6 +57,7 @@ go_test(
         "results_after_merge_test.go",
         "results_branch_newest_test.go",
         "results_carry_test.go",
+        "results_causes_test.go",
         "results_check_branches_test.go",
         "results_check_words_unit_test.go",
         "results_ci_app_test.go",

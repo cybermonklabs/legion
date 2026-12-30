@@ -55,6 +55,12 @@ So two equal values mean the same search only within one process.
 To trace a result read that used a secrets broker token, join its access line by `log_id` to the `dispatch: broker-backed GitHub token used` line and, where GitHub compared the commits, the `dispatch: broker-backed GitHub comparison answered` line.
 Join the token line's `grant_id` to `grant` on the broker's `broker: released a grant` line, and that line's `request` to `request_id` on the broker's `broker: grant log` decision line.
 
+When a results read answers that something is not known because a read it needs failed, it logs one `dispatch: a results read could not learn a fact its answer rests on` line for each fact it could not learn, with the `log_id` of its access line.
+On that line `dependency` and the fields after it, such as `repo`, `commit`, `branch`, `number` or `issue`, name the fact, and `error` says why.
+Where the answer relied on a failure that an earlier read left, `earlier_read` is that request's `log_id`, empty where no request made the read, and `earlier_error` is its error.
+The line has no `earlier_error` where the earlier read stored a pull request without its commit messages and only that row names the read.
+To find the earlier request's access line and its own line for the failure, search for the value of `earlier_read` as `log_id`.
+
 ## Access writer
 
 A log pipe that stops reading holds no request on its access line or on a diagnostic written to that pipe.

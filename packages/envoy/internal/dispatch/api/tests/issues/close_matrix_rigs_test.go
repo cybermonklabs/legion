@@ -133,8 +133,8 @@ func (rig closeRig) expectEvery(t *testing.T, answer string) {
 
 func closeUnstoredPredicate(t *testing.T, database *store.Store, repo, sha, issue string) {
 	t.Helper()
-	if stored, unattributed, err := delivery.HeadStoredAt(t.Context(), database.Pool, repo, sha, issue, delivery.HeadAnswers{}); err != nil || stored || unattributed {
-		t.Fatalf("durable discovery predicate at %s = %t, %t, %v; want false, false, nil", sha, stored, unattributed, err)
+	if stored, unattributed, err := delivery.HeadStoredAt(t.Context(), database.Pool, repo, sha, issue, delivery.HeadAnswers{}); err != nil || stored || len(unattributed) > 0 {
+		t.Fatalf("durable discovery predicate at %s = %t, %+v, %v; want false, none, nil", sha, stored, unattributed, err)
 	}
 }
 

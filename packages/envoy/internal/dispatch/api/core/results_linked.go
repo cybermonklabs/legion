@@ -3,7 +3,6 @@ package core
 import (
 	"context"
 
-	"log/slog"
 	"slices"
 	"strings"
 
@@ -170,9 +169,6 @@ func (c *ComparisonReader) linkedMergeCandidates(ctx context.Context, issueKey s
 	}
 	links, err := c.facts.LinkedRepositories(ctx, issueKey)
 	answer := linkedMergesAnswer{read: err == nil}
-	if err != nil {
-		slog.Warn("dispatch: read linked repositories for merged work", "issue", issueKey, "error", err)
-	}
 	for _, link := range links {
 		set := c.mergesIn(ctx, issueKey, link.Repo, true)
 		answer.read = answer.read && set.read

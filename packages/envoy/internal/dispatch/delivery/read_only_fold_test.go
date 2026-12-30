@@ -630,7 +630,7 @@ func foldRead(ctx context.Context, q store.Queryer, attributor *Attributor, answ
 		return describeAttributedHeads(heads), err
 	case "HeadStoredAt":
 		stored, unattributed, err := HeadStoredAt(ctx, q, args[0], args[1], args[2], answers)
-		return fmt.Sprintf("stored %t, unattributed for %s %t", stored, args[2], unattributed), err
+		return fmt.Sprintf("stored %t, unattributed for %s %t", stored, args[2], len(unattributed) > 0), err
 	case "mergeOfIssueQuery":
 		merged, err := attributor.MergeOfIssue(ctx, q, args[0], answers)
 		return fmt.Sprintf("%+v", merged), err

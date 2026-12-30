@@ -154,8 +154,8 @@ func closeFactsMatchOneKeyReads(t *testing.T, ctx context.Context, q store.Query
 		at := slices.IndexFunc(facts.Predicates, func(fact CloseHeadFact) bool {
 			return strings.EqualFold(fact.Repo, key.Repo) && fact.Commit == key.Commit
 		})
-		if at < 0 || facts.Predicates[at].Stored != stored || facts.Predicates[at].Unattributed != unattributed {
-			t.Errorf("%s: the snapshot's predicate at %s@%s = %+v (found %t), want HeadStoredAt's stored %t, unattributed %t",
+		if at < 0 || facts.Predicates[at].Stored != stored || facts.Predicates[at].Unattributed != (len(unattributed) > 0) {
+			t.Errorf("%s: the snapshot's predicate at %s@%s = %+v (found %t), want HeadStoredAt's stored %t, unattributed %+v",
 				view, key.Repo, key.Commit, facts.Predicates, at >= 0, stored, unattributed)
 		}
 	}

@@ -1402,8 +1402,8 @@ func TestACloseIgnoresAHeldDiscoveryOutsideItsChecksRepository(t *testing.T) {
 			finish()
 		}
 	}()
-	if stored, unattributed, err := delivery.HeadStoredAt(t.Context(), database.Pool, linked, apitest.HeadCommit, issue, delivery.HeadAnswers{}); err != nil || stored || unattributed {
-		t.Fatalf("durable unrelated discovery predicate = %t, %t, %v; want false, false, nil", stored, unattributed, err)
+	if stored, unattributed, err := delivery.HeadStoredAt(t.Context(), database.Pool, linked, apitest.HeadCommit, issue, delivery.HeadAnswers{}); err != nil || stored || len(unattributed) > 0 {
+		t.Fatalf("durable unrelated discovery predicate = %t, %+v, %v; want false, none, nil", stored, unattributed, err)
 	}
 	if check := apitest.CheckOf(t, apitest.ReadResults(t, handler, issue), "k1"); check.PassStands.Answer != "yes" ||
 		len(check.PassStands.Subjects) != 1 || check.PassStands.Subjects[0].Basis.Commit != merged {
