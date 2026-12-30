@@ -671,25 +671,6 @@ func handoffReport(issue, session, word string) string {
 	return fmt.Sprintf(`{"schemaVersion": 1, "phase": %q, "issue": %q, "summary": "written by %s"}`, word, issue, session)
 }
 
-func (r *stepRecordsRig) writeHandoffBodyOf(issue, session, word, body string) (string, int) {
-	t := r.t
-	t.Helper()
-	status, answer := r.agent(http.MethodPost, "/api/v1/issues/"+issue+"/handoffs/"+word, map[string]any{
-		"actor": map[string]string{"kind": "session", "id": session}, "body": body,
-	})
-	if status != http.StatusCreated {
-		t.Fatalf("write the %s handoff of %s as %s = %d %s, want 201", word, issue, session, status, answer)
-	}
-	var written struct {
-		ID      string `json:"id"`
-		Version int    `json:"version"`
-	}
-	if err := json.Unmarshal(answer, &written); err != nil || written.ID == "" {
-		t.Fatalf("decode the written handoff %s: %v", answer, err)
-	}
-	return written.ID, written.Version
-}
-
 func (r *stepRecordsRig) send(request *http.Request) (int, []byte) {
 	r.t.Helper()
 	response, err := (&http.Client{Timeout: testwait.Remaining(r.t)}).Do(request)
