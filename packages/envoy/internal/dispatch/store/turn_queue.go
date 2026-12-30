@@ -224,6 +224,9 @@ func (q *turnQueue) claim(t *turn, locks []turnLock, mode turnMode, reached int)
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	ask := turnAsk{rank: reached + 1, several: len(locks) > 1}
+	if locks[0].advisory.OnlyTried {
+		ask.rank = turnRankOnlyTried
+	}
 	if locks[0].ofOwner() {
 		ask = turnAsk{rank: turnRanks[locks[0].owner.Kind], several: true}
 		for _, lock := range locks[1:] {

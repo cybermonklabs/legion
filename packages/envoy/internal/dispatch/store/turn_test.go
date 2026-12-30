@@ -775,7 +775,7 @@ func TestAWriterInLineTakesEachOtherLockWhereItsOpeningAsksForIt(t *testing.T) {
 	database, issues := openTestStore(t), turnIssues(2)
 	process := newTurnProcess(t, database, "turn-order", defaultTurnLimits)
 	project := ProjectOwner("TRN")
-	links := AdvisoryLock{Key: "hashtextextended('turn-test-z:' || $1, 0)", Arg: "one"}
+	links := AdvisoryLock{Key: "hashtextextended('turn-test-z:' || $1 || ':' || $2, 0)", Arg: "one", Second: "two"}
 	settings := AdvisoryLock{Key: "hashtext('turn-test-a'), 0"}
 	rank := AdvisoryLock{Key: "hashtext('turn-test-0:' || $1)", Arg: "TRN"}
 	release := holdOutside(t, database, project)
@@ -803,6 +803,59 @@ func TestAWriterInLineTakesEachOtherLockWhereItsOpeningAsksForIt(t *testing.T) {
 	}
 	if !slices.Equal(stood, want) {
 		t.Errorf("the writer stood in line for\n%s\nwant\n%s", strings.Join(stood, "\n"), strings.Join(want, "\n"))
+	}
+	requireTurnCommit(t, tx)
+	process.requireNobodyLeft()
+}
+
+func TestAWriterNeverWaitsInLineWithOrForALockThatItOnlyTries(t *testing.T) {
+	t.Parallel()
+	database, issue, project := openTestStore(t), IssueOwner("TRN-1"), ProjectOwner("TRN")
+	process := newTurnProcess(t, database, "turn-only-tried", defaultTurnLimits)
+	last := AdvisoryLock{Key: "hashtext('turn-test-last:' || $1)", Arg: "TRN", OnlyTried: true}
+	free := func(tx pgx.Tx) bool {
+		t.Helper()
+		var taken bool
+		if err := tx.QueryRow(testwait.Context(t), `select pg_try_advisory_xact_lock(hashtext('turn-test-last:' || $1))`, last.Arg).Scan(&taken); err != nil {
+			t.Fatalf("try the last lock in the other process: %v", err)
+		}
+		return taken
+	}
+	other, err := database.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = other.Rollback(context.Background()) })
+	release := holdOutside(t, database, project)
+	writer := process.start(turnRequestContext(t), "the writer", func(ctx context.Context, tx pgx.Tx) error {
+		if err := LockOwner(ctx, tx, issue); err != nil {
+			return err
+		}
+		if err := LockAdvisory(ctx, tx, last); err != nil {
+			return err
+		}
+		return LockOwner(ctx, tx, project)
+	})
+	process.awaitCounts("the writer in line for the project", turnCounts{inLine: 1})
+	awaitBackendsAtAnAdvisoryLock(t, database, process.name, 1)
+	if !free(other) {
+		t.Fatal("the writer holds the last lock while it stands in line for the project")
+	}
+	release()
+	if err := LockOwners(testwait.Context(t), other, issue, project); err != nil {
+		t.Fatalf("the holder of the last lock takes the owners that the writer had: %v", err)
+	}
+	process.awaitCounts("the writer in line for the owners", turnCounts{inLine: 1})
+	awaitBackendsAtAnAdvisoryLock(t, database, process.name, 1)
+	requireTurnCommit(t, other)
+	tx := process.granted(writer, "the writer")
+	after, err := database.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = after.Rollback(context.Background()) })
+	if free(after) {
+		t.Error("the writer works without the last lock")
 	}
 	requireTurnCommit(t, tx)
 	process.requireNobodyLeft()
