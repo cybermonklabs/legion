@@ -69,6 +69,7 @@ go_test(
         "task_launch_identity_test.go",
         "task_legacy_plan_custody_test.go",
         "task_plan_selection_fences_test.go",
+        "task_plan_v1_refusals_test.go",
         "task_progress_worker_hooks_test.go",
         "task_pull_binding_read_test.go",
         "task_pull_binding_test.go",
