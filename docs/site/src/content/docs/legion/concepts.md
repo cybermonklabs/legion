@@ -1021,6 +1021,8 @@ The retro holds no other issue. The linger of a finished tree ends at its deadli
 with no retro: Legion hands over each child that waits and closes the rest of the tree. Only the
 retro's agent and its pod stay. When the last retro of a tree past its linger ends, the tree
 closes one hour later, so that a finding the retro sent at its end still wakes the root architect.
+A retro that is still queued when Legion begins to clean up its finished tree does not start: it is
+lost, and the daemon's log names its issue.
 
 ## Supervision
 

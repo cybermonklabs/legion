@@ -561,7 +561,6 @@ type Machine struct {
 	keptPlace wakepace.KeptPlace
 	// taskStartLet says the wake pacing let out the task process start it held; the next start spends it.
 	taskStartLet bool
-	// pacedAfterClose says the start that the wake pacing holds, or let out, outlives its issue's close.
 	pacedAfterClose bool
 
 	timers                map[TimerKind]armed
