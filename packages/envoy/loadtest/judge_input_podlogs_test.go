@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"compress/gzip"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"go/ast"
@@ -28,39 +29,106 @@ func TestJudgeInputReadsRequestLinesFromPodLogs(t *testing.T) {
 	}
 }
 
-func TestJudgeInputReadsTheCompactionSweepsPassesInTheWindow(t *testing.T) {
-	t.Parallel()
-	const sweep = `level=INFO msg="dispatch: document compaction sweep" candidates=%d compacted=%d rows_deleted=%d left_to_queue=%d forgotten=%d`
-	withSweeps := func(t *testing.T, logs map[string][]string) string {
-		t.Helper()
-		dir := judgeInputFixture(t)
-		for name, lines := range logs {
-			f, err := os.OpenFile(filepath.Join(dir, name), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
-			if err != nil {
-				t.Fatal(err)
-			}
-			for _, line := range lines {
-				if _, err := fmt.Fprintln(f, line); err != nil {
-					t.Fatal(err)
-				}
-			}
-			if err := f.Close(); err != nil {
-				t.Fatal(err)
-			}
-		}
-		writeJudgeStepJSON(t, dir, backgroundStartFile, backgroundFile{Phase: backgroundPhaseStart, Multiple: 1, At: winStart})
-		return dir
-	}
-	report := func(t *testing.T, dir string) string {
-		t.Helper()
-		in, run, err := readJudgeInput(dir)
+// stepWithPodLines is the judge's fixture step with the lines added to the named pods' logs.
+func stepWithPodLines(t *testing.T, logs map[string][]string) string {
+	t.Helper()
+	dir := judgeInputFixture(t)
+	for name, lines := range logs {
+		f, err := os.OpenFile(filepath.Join(dir, name), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
 		if err != nil {
 			t.Fatal(err)
 		}
-		return renderReportMarkdown(reportOf(in, run, runJudgeMeasures(in)))
+		for _, line := range lines {
+			if _, err := fmt.Fprintln(f, line); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := f.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeJudgeStepJSON(t, dir, backgroundStartFile, backgroundFile{Phase: backgroundPhaseStart, Multiple: 1, At: winStart})
+	return dir
+}
+
+func reportOfStep(t *testing.T, dir string) string {
+	t.Helper()
+	in, run, err := readJudgeInput(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return renderReportMarkdown(reportOf(in, run, runJudgeMeasures(in)))
+}
+
+// TestJudgeInputReadsTheUpkeepsRecountsThatRanInTheWindow: each daily recount that ran in part of the
+// window stands in judge-input.json and the report with its pod, its start and its end, whatever of the
+// two its log lacks; one that ended before the window does not, and a line that does not read leaves the
+// recounts unmeasured and the request lines as they are.
+func TestJudgeInputReadsTheUpkeepsRecountsThatRanInTheWindow(t *testing.T) {
+	t.Parallel()
+	const started, ended = ` level=INFO msg="dispatch embedqueue: upkeep recount started" timeout=30m0s`, ` level=INFO msg="dispatch embedqueue: upkeep recounted" elapsed_ms=`
+	const failed = ` level=ERROR msg="dispatch embedqueue: upkeep recount failed; it runs again later" error="lock timeout" retryIn=1m0s`
+	dir := stepWithPodLines(t, map[string][]string{
+		"final-metrics-pod.log": {
+			"time=2026-12-01T11:40:00Z" + started, "time=2026-12-01T11:59:59Z" + ended + "1199000",
+			"time=2026-12-01T12:10:00Z" + failed,
+			"time=2026-12-01T12:20:00Z" + started, "time=2026-12-01T12:20:30Z" + failed,
+			"time=2026-12-01T12:25:00Z" + started,
+		},
+		"final-metrics-pod-b.log": {
+			"time=2026-12-01T12:04:00Z" + ended + "300000",
+			"time=2026-12-01T12:15:00Z" + started, "time=2026-12-01T12:19:00Z" + ended + "240000",
+		},
+	})
+	at := func(minute, second int) *time.Time {
+		return new(winStart.Add(time.Duration(minute)*time.Minute + time.Duration(second)*time.Second))
+	}
+	want := []upkeepRecountPass{
+		{Pod: "pod-b", Start: at(-1, 0), End: at(4, 0)},
+		{Pod: "pod", End: at(10, 0), Error: "lock timeout"},
+		{Pod: "pod-b", Start: at(15, 0), End: at(19, 0)},
+		{Pod: "pod", Start: at(20, 0), End: at(20, 30), Error: "lock timeout"},
+		{Pod: "pod", Start: at(25, 0)},
+	}
+	if r := readAssembledInput(t, dir).Background.UpkeepRecount; r == nil || r.Unmeasured != "" || !reflect.DeepEqual(r.Passes, want) {
+		got, _ := json.Marshal(r)
+		t.Errorf("the recounts' reading is %s, want the five that ran in the window, by their first time", got)
+	}
+	if md, want := reportOfStep(t, dir), "The search upkeep's daily recount ran in the window 5 times: pod-b from 2026-12-01T11:59:00Z to 2026-12-01T12:04:00Z; "+
+		"pod failed at 2026-12-01T12:10:00Z before its start: lock timeout; pod-b from 2026-12-01T12:15:00Z to 2026-12-01T12:19:00Z; "+
+		"pod from 2026-12-01T12:20:00Z, failed at 2026-12-01T12:20:30Z: lock timeout; pod from 2026-12-01T12:25:00Z, with no end in its log."; !strings.Contains(md, want) {
+		t.Errorf("REPORT.md lacks %q:\n%s", want, md)
 	}
 
-	dir := withSweeps(t, map[string][]string{
+	none := stepWithPodLines(t, nil)
+	readAssembledInput(t, none)
+	if md, want := reportOfStep(t, none), "The search upkeep's daily recount did not run in the window."; !strings.Contains(md, want) {
+		t.Errorf("REPORT.md lacks %q:\n%s", want, md)
+	}
+	for name, c := range map[string]struct{ line, where string }{
+		"an end with no start and no duration": {"time=2026-12-01T12:20:00Z" + ended + "long", "line 6 (at 2026-12-01T12:20:00Z), a line of the search upkeep's recount, does not read"},
+		"a line of the recount it does not know": {`time=2026-12-01T12:20:00Z level=INFO msg="dispatch embedqueue: upkeep recount paused"`,
+			"line 6 (at 2026-12-01T12:20:00Z), a line of the search upkeep's recount, does not read"},
+		"a line cut short": {`time=2026-12-01T12:20:00Z level=INFO msg="dispatch embedqueue: upkeep recount star`, "line 6, a line of the search upkeep's recount, does not read"},
+	} {
+		dir := stepWithPodLines(t, map[string][]string{"final-metrics-pod.log": {c.line}})
+		j := readAssembledInput(t, dir)
+		if r := j.Background.UpkeepRecount; r == nil || !strings.Contains(r.Unmeasured, "final-metrics-pod.log's "+c.where) || len(r.Passes) != 0 {
+			t.Errorf("%s: the recounts' reading is %+v, want it unmeasured, naming %q", name, r, c.where)
+		}
+		if _, has := j.RequestLineP95[familyIssueRead]; !has {
+			t.Errorf("%s: request_line_p95 = %+v, want the request lines read beside the unread line", name, j.RequestLineP95)
+		}
+		if md, want := reportOfStep(t, dir), "The search upkeep's daily recount in the window: unmeasured, since final-metrics-pod.log's "+c.where; !strings.Contains(md, want) {
+			t.Errorf("%s: REPORT.md lacks %q:\n%s", name, want, md)
+		}
+	}
+}
+
+func TestJudgeInputReadsTheCompactionSweepsPassesInTheWindow(t *testing.T) {
+	t.Parallel()
+	const sweep = `level=INFO msg="dispatch: document compaction sweep" candidates=%d compacted=%d rows_deleted=%d left_to_queue=%d forgotten=%d`
+	dir := stepWithPodLines(t, map[string][]string{
 		"final-metrics-pod.log": {
 			"time=2026-12-01T11:59:59Z " + fmt.Sprintf(sweep, 9, 9, 90, 0, 0),
 			"time=2026-12-01T12:20:00.25Z " + fmt.Sprintf(sweep, 5, 3, 40, 1, 1),
@@ -84,27 +152,27 @@ func TestJudgeInputReadsTheCompactionSweepsPassesInTheWindow(t *testing.T) {
 	}) {
 		t.Errorf("the compaction sweep's reading is %+v, want the three passes in the window, in time order: %+v", s, want)
 	}
-	if md, want := report(t, dir), "The server's compaction sweep ran 3 passes in the window: at 2026-12-01T12:05:00Z, failed: list the documents to compact: timeout; "+
+	if md, want := reportOfStep(t, dir), "The server's compaction sweep ran 3 passes in the window: at 2026-12-01T12:05:00Z, failed: list the documents to compact: timeout; "+
 		"at 2026-12-01T12:20:00Z, 3 compacted of 5 candidates (40 rows deleted, 1 left to the queue, 1 forgotten); at 2026-12-01T12:30:00Z, 2 compacted of 2 candidates"; !strings.Contains(md, want) {
 		t.Errorf("REPORT.md lacks %q:\n%s", want, md)
 	}
 
-	none := withSweeps(t, nil)
+	none := stepWithPodLines(t, nil)
 	if s := readAssembledInput(t, none).Background.CompactionSweep; s == nil || s.Unmeasured != "" || len(s.Passes) != 0 {
 		t.Errorf("a step whose pods' logs hold no sweep line read the sweep as %+v, want no pass, measured", s)
 	}
-	if md, want := report(t, none), "The server's compaction sweep ran no pass in the window."; !strings.Contains(md, want) {
+	if md, want := reportOfStep(t, none), "The server's compaction sweep ran no pass in the window."; !strings.Contains(md, want) {
 		t.Errorf("REPORT.md lacks %q:\n%s", want, md)
 	}
 
-	bare := withSweeps(t, nil)
+	bare := stepWithPodLines(t, nil)
 	if err := os.Remove(filepath.Join(bare, "final-metrics-pod.log")); err != nil {
 		t.Fatal(err)
 	}
 	if s := readAssembledInput(t, bare).Background.CompactionSweep; s == nil || !strings.Contains(s.Unmeasured, "final-metrics-<pod>.log") || len(s.Passes) != 0 {
 		t.Errorf("a step with no pod log read the sweep as %+v, want it unmeasured naming final-metrics-<pod>.log", s)
 	}
-	if md, want := report(t, bare), "The server's compaction sweep in the window: unmeasured, since the step holds no final-metrics-<pod>.log"; !strings.Contains(md, want) {
+	if md, want := reportOfStep(t, bare), "The server's compaction sweep in the window: unmeasured, since the step holds no final-metrics-<pod>.log"; !strings.Contains(md, want) {
 		t.Errorf("REPORT.md lacks %q:\n%s", want, md)
 	}
 
@@ -118,7 +186,7 @@ func TestJudgeInputReadsTheCompactionSweepsPassesInTheWindow(t *testing.T) {
 		"a line cut short": {`time=2026-12-01T12:20:00Z level=INFO msg="dispatch: document compaction sweep" candidates=1 compac`,
 			"final-metrics-pod.log's line 7, a compaction sweep line, does not read"},
 	} {
-		dir := withSweeps(t, map[string][]string{
+		dir := stepWithPodLines(t, map[string][]string{
 			"final-metrics-pod.log":   {"time=2026-12-01T12:10:00Z " + fmt.Sprintf(sweep, 1, 1, 1, 0, 0), c.line},
 			"final-metrics-pod-b.log": {"time=2026-12-01T12:15:00Z " + fmt.Sprintf(sweep, 2, 2, 2, 0, 0)},
 		})
@@ -129,7 +197,7 @@ func TestJudgeInputReadsTheCompactionSweepsPassesInTheWindow(t *testing.T) {
 		if _, has := j.RequestLineP95[familyIssueRead]; !has {
 			t.Errorf("%s: request_line_p95 = %+v, want the request lines read beside the unread sweep line", name, j.RequestLineP95)
 		}
-		if md, want := report(t, dir), "The server's compaction sweep in the window: unmeasured, since "+c.where; !strings.Contains(md, want) {
+		if md, want := reportOfStep(t, dir), "The server's compaction sweep in the window: unmeasured, since "+c.where; !strings.Contains(md, want) {
 			t.Errorf("%s: REPORT.md lacks %q:\n%s", name, want, md)
 		}
 	}
@@ -201,6 +269,8 @@ func TestEachReaderOfAPodLogReadsItsMembersWholeAndRefusesACutOne(t *testing.T) 
 	others := strings.Join([]string{
 		strings.TrimSpace(sentBatchLine(4990, 5100, 850, 5100)),
 		`time=2026-12-01T12:02:00Z level=INFO msg="dispatch: document compaction sweep" candidates=5 compacted=3 rows_deleted=40 left_to_queue=1 forgotten=1`,
+		`time=2026-12-01T12:02:05Z level=INFO msg="dispatch embedqueue: upkeep recount started" timeout=30m0s`,
+		`time=2026-12-01T12:02:06Z level=INFO msg="dispatch embedqueue: upkeep recounted" elapsed_ms=1000`,
 		`time=2026-12-01T12:02:10Z level=INFO msg="dispatch: index upkeep started" table=public.meaning_vectors_p_acme statement=rebuild index=i busy_cores=2`,
 		`time=2026-12-01T12:02:30Z level=INFO msg="dispatch: committed a searchable write" kind=issue id=LGA-1 committed_at=2026-12-01T12:02:30Z`,
 		`time=2026-12-01T12:02:31Z level=INFO msg="dispatch: live delivery unstamped" total=7`,
@@ -221,14 +291,14 @@ func TestEachReaderOfAPodLogReadsItsMembersWholeAndRefusesACutOne(t *testing.T) 
 			t.Fatal(err)
 		}
 		writeJudgeStepJSON(t, dir, judgeProcessesFile, judgeProcessRecord{Address: "10.0.0.1:8080", Pod: "dispatch-a", FinalLog: log})
-		requests, sweep, batches, requestsErr := readStepPodLogs(dir, window, "")
+		logs, logsErr := readStepPodLogs(dir, window, "")
 		procs, procsErr := readEnvoyProcesses(dir)
 		connections, sizes, found, bootErr := readRolesBootLine(path)
 		search, searchErr := readStepFamilyLines(dir, familySearch, window)
 		kept, keptErr := keepLines(dir, []keptPeriod{{Name: "hour", From: window.From, To: window.To, Logs: finalLogPrefix, GapAfterS: 60}}, filepath.Join(dir, keptLinesGzFile))
 		upkeep, upkeepErr := summarizeUpkeep([]string{path})
 		return map[string]reading{
-			"judge-input's lines":         {[]any{requests, sweep, batches}, requestsErr},
+			"judge-input's lines":         {[]any{logs}, logsErr},
 			"judge-input's final metrics": {[]any{procs}, procsErr},
 			"the sizing's boot line":      {[]any{connections, sizes, found}, bootErr},
 			"prewarm-report":              {[]any{search}, searchErr},

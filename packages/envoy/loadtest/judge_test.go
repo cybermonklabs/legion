@@ -2529,9 +2529,10 @@ func TestReportCarriesEachReadingsMinuteSeries(t *testing.T) {
 
 // TestJudgePostsTheQueueCountsStatementBesideTheCPULines: the count's statement, as the window's
 // pg_stat_statements read it, is posted right after the CPU lines, its calls and its total time,
-// each ungated, and judged as measured: a fixture whose reading holds the statement gives every
-// line of the same fixture without it, the CPU lines and every statement line among them, the same
-// value, state and reason, and the fixture without it holds the two lines unmeasured.
+// then the statements of the server's two recounts, each recount by itself, all
+// ungated and judged as measured: a fixture whose reading holds the statements gives every
+// line of the same fixture without them, the CPU lines and every statement line among them, the same
+// value, state and reason, and the fixture without them holds their lines unmeasured.
 func TestJudgePostsTheQueueCountsStatementBesideTheCPULines(t *testing.T) {
 	t.Parallel()
 	fixture := func(withStatement bool) judgeInput {
@@ -2539,8 +2540,11 @@ func TestJudgePostsTheQueueCountsStatementBesideTheCPULines(t *testing.T) {
 		in.CPU = &cloudsqlCPUFile{Source: cloudsqlCPUSource, Samples: 60, UtilizationP95: 0.5, UtilizationMax: 0.7}
 		in.CPUFile, in.CPUMinutesExpected = cloudsqlCPUFileName, 60
 		in.QueueCount = &pgQueueCount{Table: "search_items_queue", IntervalS: 1, Seconds: []queueCountSecond{{At: winStart, Count: 12}}, Missed: []time.Time{}}
-		in.QueueCountStatements = []rankedStatement{}
+		in.QueueCountStatements, in.RecountStatements = []rankedStatement{}, &recountStatements{Coverage: []rankedStatement{}, Upkeep: []rankedStatement{}}
 		if withStatement {
+			in.RecountStatements.Coverage = []rankedStatement{{QueryID: 10, CallsIncrease: 6, TotalExecTimeIncrease: 900, SharedBlksReadIncrease: 70}}
+			in.RecountStatements.Upkeep = []rankedStatement{{QueryID: 11, CallsIncrease: 1, TotalExecTimeIncrease: 60000, SharedBlksReadIncrease: 5000},
+				{QueryID: 12, CallsIncrease: 1, TotalExecTimeIncrease: 40, SharedBlksReadIncrease: 2}}
 			count := rankedStatement{QueryID: 9, Query: "select count(*) from search_items_queue", CallsIncrease: 3600, TotalExecTimeIncrease: 1800, RowsIncrease: 3600}
 			in.QueueCountStatements = []rankedStatement{count}
 			in.Statements = append(in.Statements, count)
@@ -2550,10 +2554,16 @@ func TestJudgePostsTheQueueCountsStatementBesideTheCPULines(t *testing.T) {
 	with, without := runJudgeMeasures(fixture(true)), runJudgeMeasures(fixture(false))
 	cpu := slices.IndexFunc(with, func(m measure) bool { return m.ID == measureDBCPUMax })
 	var next []string
-	for _, m := range with[cpu+1 : min(cpu+3, len(with))] {
+	recounts := map[string]float64{
+		"db.search_coverage_recount.calls": 6, "db.search_coverage_recount.total_exec_time": 900, "db.search_coverage_recount.shared_blks_read": 70,
+		"db.search_upkeep_recount.calls": 2, "db.search_upkeep_recount.total_exec_time": 60040, "db.search_upkeep_recount.shared_blks_read": 5002,
+	}
+	for _, m := range with[cpu+1 : min(cpu+9, len(with))] {
 		next = append(next, m.ID)
 	}
-	if want := []string{"db.search_items_queue.count.calls", "db.search_items_queue.count.total_exec_time"}; cpu < 0 || !slices.Equal(next, want) {
+	if want := []string{"db.search_items_queue.count.calls", "db.search_items_queue.count.total_exec_time",
+		"db.search_coverage_recount.calls", "db.search_coverage_recount.total_exec_time", "db.search_coverage_recount.shared_blks_read",
+		"db.search_upkeep_recount.calls", "db.search_upkeep_recount.total_exec_time", "db.search_upkeep_recount.shared_blks_read"}; cpu < 0 || !slices.Equal(next, want) {
 		t.Fatalf("the lines after the CPU lines are %v, want %v", next, want)
 	}
 	ungatedValue(t, with, "db.search_items_queue.count.calls", 3600)
@@ -2563,8 +2573,12 @@ func TestJudgePostsTheQueueCountsStatementBesideTheCPULines(t *testing.T) {
 	}
 	ungatedUnmeasured(t, without, "db.search_items_queue.count.calls", "pg_stat_statements holds no call")
 	ungatedUnmeasured(t, without, "db.search_items_queue.count.total_exec_time", "pg_stat_statements holds no call")
+	for id, want := range recounts {
+		ungatedValue(t, with, id, want)
+		ungatedUnmeasured(t, without, id, "pg_stat_statements holds no statement of ")
+	}
 	for _, m := range without {
-		if m.ID == "db.search_items_queue.count.calls" || m.ID == "db.search_items_queue.count.total_exec_time" {
+		if _, recount := recounts[m.ID]; recount || m.ID == "db.search_items_queue.count.calls" || m.ID == "db.search_items_queue.count.total_exec_time" {
 			continue
 		}
 		if got := measureByID(t, with, m.ID); !reflect.DeepEqual(got, m) {
