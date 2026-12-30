@@ -18,8 +18,9 @@ func TestThePackageHandsOutNoRawHandle(t *testing.T) {
 	names, leaks := readRoomAPI(t, ".")
 	require.Empty(t, leaks, "public API mentions raw types")
 	want := []string{
-		"BucketMissing", "ConnectPrivateProjects", "ConnectRoleService", "ConnectRooms", "ConnectsAsStaticUser", "DispatchPostEventID", "ErrClosed", "ErrLostWithConnection", "ErrNoDeadline", "ErrNoResponders", "ErrNobodyListens", "ErrNotRoleServiceEndpoint", "ErrNotRoomSubject", "ErrReconnecting", "ErrRefused", "ErrRepliesDropped", "ErrTooLarge", "KeptAttemptMsgID",
+		"BucketMissing", "ConnectPrivateProjects", "ConnectPrivateProjectsReader", "ConnectRoleService", "ConnectRooms", "ConnectsAsStaticUser", "DispatchPostEventID", "ErrClosed", "ErrLostWithConnection", "ErrNoDeadline", "ErrNoResponders", "ErrNobodyListens", "ErrNotRoleServiceEndpoint", "ErrNotRoomSubject", "ErrPrivateProjectsUnsynced", "ErrReconnecting", "ErrRefused", "ErrRepliesDropped", "ErrTooLarge", "KeptAttemptMsgID",
 		"PrivateProjects", "PrivateProjects.AwaitConnected", "PrivateProjects.Close", "PrivateProjects.Connected", "PrivateProjects.Sync",
+		"PrivateProjectsReader", "PrivateProjectsReader.Close", "PrivateProjectsReader.Connected", "PrivateProjectsReader.Read",
 		"PrivateProjectsSync", "PrivateProjectsSync.Compared", "PrivateProjectsSync.Deleted", "PrivateProjectsSync.Put", "PrivateProjectsSync.Unexplained",
 		"ProjectPrivacy", "ProjectPrivacy.Explained", "ProjectPrivacy.Newest", "ProjectPrivacy.NewestState", "PublishDedupePrefix",
 		"QueueBound", "QueueBound.Bytes", "QueueBound.Messages",

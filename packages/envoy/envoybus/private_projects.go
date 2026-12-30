@@ -2,6 +2,7 @@ package envoybus
 
 import (
 	"context"
+	"errors"
 
 	"github.com/sjawhar/envoy/internal/bus"
 )
@@ -9,6 +10,56 @@ import (
 var ErrRefused error = bus.ErrPublishDenied
 
 func BucketMissing(err error) bool { return bus.BucketMissing(err) }
+
+// ErrPrivateProjectsUnsynced means the bucket has no live completion marker.
+var ErrPrivateProjectsUnsynced error = bus.ErrPrivateProjectsUnsynced
+
+// PrivateProjectsReader reads the listener's private-project snapshot.
+type PrivateProjectsReader struct {
+	client *bus.Client
+}
+
+// ConnectPrivateProjectsReader starts a reconnecting connection using the service
+// credential supplied by environment. The credential needs read access to the
+// listener's private-projects bucket and reply subscriptions under inboxPrefix.
+func ConnectPrivateProjectsReader(name string, urls []string, environment func(string) (string, bool), inboxPrefix string) (*PrivateProjectsReader, error) {
+	if inboxPrefix == "" {
+		return nil, errors.New("the private projects reader needs an inbox prefix")
+	}
+	options := append(connectOptions(name, environment), bus.WithInboxPrefix(inboxPrefix))
+	client, err := bus.Connect(urls, options...)
+	if err != nil {
+		return nil, err
+	}
+	return &PrivateProjectsReader{client: client}, nil
+}
+
+// Connected reports whether the reader has a live NATS connection.
+func (p *PrivateProjectsReader) Connected() bool { return p.client.Connected() }
+
+// Close stops the reader's connection and reconnect attempts.
+func (p *PrivateProjectsReader) Close() { p.client.Close() }
+
+// Read returns a sorted snapshot within ten seconds or the caller's earlier
+// deadline. A synchronized bucket with no private projects returns an empty,
+// non-nil slice. A missing, unsynchronized, or denied snapshot returns an error.
+func (p *PrivateProjectsReader) Read(ctx context.Context) ([]string, error) {
+	ctx, cancel := context.WithTimeout(ctx, bus.RequestTimeout)
+	defer cancel()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	conn := p.client.ConnectedConn()
+	if conn == nil {
+		return nil, bus.ErrReconnecting
+	}
+	kv, err := bus.OpenPrivateProjectsSnapshot(ctx, conn)
+	if err != nil {
+		return nil, err
+	}
+	_, projects, err := bus.ReadPrivateProjectsSnapshot(ctx, kv)
+	return projects, err
+}
 
 type PrivateProjects struct {
 	writer *bus.PrivateProjects

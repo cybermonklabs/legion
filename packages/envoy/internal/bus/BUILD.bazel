@@ -54,6 +54,7 @@ go_library(
         "operator_made.go",
         "origin_fit.go",
         "payload_size.go",
+        "private_projects_reader.go",
         "private_projects_writer.go",
         "publish_transport.go",
         "reach.go",

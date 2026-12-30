@@ -301,7 +301,7 @@ func (p *privateProjects) refresh(ctx context.Context) {
 		if complete {
 			p.recordRead(projects, "")
 		}
-	case !p.seenSynced && !p.operatorMade && (bus.BucketMissing(err) || errors.Is(err, errPrivateProjectsUnsynced)):
+	case !p.seenSynced && !p.operatorMade && (bus.BucketMissing(err) || errors.Is(err, bus.ErrPrivateProjectsUnsynced)):
 		if bus.BucketMissing(err) {
 			p.kv, p.kvConn, p.haveListed = bus.KeyValue{}, nil, false
 		}
@@ -310,7 +310,7 @@ func (p *privateProjects) refresh(ctx context.Context) {
 		p.kv, p.kvConn, p.haveListed = bus.KeyValue{}, nil, false
 		p.view.Store(nil)
 		p.failed(err)
-	case errors.Is(err, errPrivateProjectsUnsynced):
+	case errors.Is(err, bus.ErrPrivateProjectsUnsynced):
 		p.view.Store(nil)
 		p.failed(err)
 	case errors.Is(err, bus.ErrPublishDenied):
@@ -397,11 +397,7 @@ func (p *privateProjects) read(ctx context.Context, conn *nats.Conn) ([]string, 
 		return nil, false, errors.New("the listener has no NATS connection")
 	}
 	if !p.kv.Opened() || p.kvConn != conn {
-		js, err := bus.JetStreamOn(conn, nats.MaxWait(bus.RequestTimeout))
-		if err != nil {
-			return nil, false, fmt.Errorf("open the private projects' JetStream: %w", err)
-		}
-		kv, err := bus.OpenKeyValue(ctx, conn, js, bus.PrivateProjectsBucket)
+		kv, err := bus.OpenPrivateProjectsSnapshot(ctx, conn)
 		if err != nil {
 			return nil, false, err
 		}
@@ -415,28 +411,13 @@ func (p *privateProjects) read(ctx context.Context, conn *nats.Conn) ([]string, 
 		p.haveListed = true
 		return view.projects, false, nil
 	}
-	listed, entries, err := p.kv.HeldEntries(ctx, ">")
+	listed, projects, err := bus.ReadPrivateProjectsSnapshot(ctx, p.kv)
 	if err != nil {
 		return nil, false, err
 	}
-	projects := make([]string, 0, len(entries))
-	synced := false
-	for _, entry := range entries {
-		if entry.Key() == bus.PrivateProjectsSyncedKey {
-			synced = true
-			continue
-		}
-		projects = append(projects, entry.Key())
-	}
-	if !synced {
-		return nil, false, errPrivateProjectsUnsynced
-	}
-	slices.Sort(projects)
 	p.listed, p.haveListed = listed, true
-	return slices.Compact(projects), true, nil
+	return projects, true, nil
 }
-
-var errPrivateProjectsUnsynced = fmt.Errorf("the bucket holds no %q completion marker", bus.PrivateProjectsSyncedKey)
 
 type privateHold struct {
 	named  []string

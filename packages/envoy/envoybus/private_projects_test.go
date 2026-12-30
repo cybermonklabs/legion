@@ -826,3 +826,76 @@ func TestAnUnreadPrivateProjectsListingChangesNoMetadata(t *testing.T) {
 		})
 	}
 }
+
+func TestPrivateProjectsReaderRequiresASynchronizedSnapshot(t *testing.T) {
+	t.Parallel()
+	const inboxPrefix = "_INBOX_envoy._session_watch"
+	withoutInbox, err := envoybus.ConnectPrivateProjectsReader(t.Name(), nil, nil, "")
+	require.ErrorContains(t, err, "inbox prefix")
+	require.Nil(t, withoutInbox)
+
+	readSeed, readPublic := testnats.User(t)
+	deniedSeed, deniedPublic := testnats.User(t)
+	grant := dispatchGrant(false)
+	grant.Publish.Allow = append(grant.Publish.Allow, natsgrant.PrivateProjectsRead()...)
+	grant.Subscribe = testnats.GrantRules{Allow: []string{inboxPrefix + ".>"}}
+	denied := grant
+	denied.Publish.Deny = append(slices.Clone(grant.Publish.Deny), "$JS.API.STREAM.MSG.GET.KV_envoy_private_projects")
+	hub := testnats.StartGranted(t,
+		testnats.GrantedUser{Public: readPublic, Grant: grant},
+		testnats.GrantedUser{Public: deniedPublic, Grant: denied},
+	)
+	admin := adminOf(t, hub)
+	_, err = admin.AddStream(&nats.StreamConfig{Name: bus.Stream, Subjects: []string{"notifications.>"}, Storage: nats.MemoryStorage})
+	require.NoError(t, err)
+	readerFor := func(seed string) *envoybus.PrivateProjectsReader {
+		reader, err := envoybus.ConnectPrivateProjectsReader(t.Name(), []string{hub.URL()}, func(key string) (string, bool) {
+			if key == bus.NkeySeedEnvVar {
+				return seed, true
+			}
+			return "", false
+		}, inboxPrefix)
+		require.NoError(t, err)
+		t.Cleanup(reader.Close)
+		testwait.Eventually(t, "the private projects reader to connect", reader.Connected)
+		return reader
+	}
+	reader := readerFor(readSeed)
+	ctx := testnats.Context(t)
+	projects, err := reader.Read(ctx)
+	require.True(t, envoybus.BucketMissing(err), "read of an absent bucket returned %v", err)
+	require.Nil(t, projects)
+
+	require.NoError(t, bustest.ProvisionPrivateProjects(admin, 1))
+	bucket, err := admin.KeyValue("envoy_private_projects")
+	require.NoError(t, err)
+	_, err = bucket.Put("PUBLIC", []byte("private"))
+	require.NoError(t, err)
+	projects, err = reader.Read(ctx)
+	require.ErrorIs(t, err, envoybus.ErrPrivateProjectsUnsynced)
+	require.Nil(t, projects)
+
+	require.NoError(t, bucket.Delete("PUBLIC"))
+	_, err = bucket.Put("synced", []byte("complete"))
+	require.NoError(t, err)
+	projects, err = reader.Read(ctx)
+	require.NoError(t, err)
+	require.Equal(t, []string{}, projects, "a synchronized bucket with no private projects returns an explicit empty slice")
+
+	for _, key := range []string{"SECOND", "FIRST"} {
+		_, err := bucket.Put(key, []byte("private"))
+		require.NoError(t, err)
+	}
+	projects, err = reader.Read(ctx)
+	require.NoError(t, err)
+	require.Equal(t, []string{"FIRST", "SECOND"}, projects)
+
+	projects, err = readerFor(deniedSeed).Read(ctx)
+	require.ErrorIs(t, err, envoybus.ErrRefused)
+	require.Nil(t, projects)
+
+	require.NoError(t, bucket.Delete("synced"))
+	projects, err = reader.Read(ctx)
+	require.ErrorIs(t, err, envoybus.ErrPrivateProjectsUnsynced)
+	require.Nil(t, projects)
+}
