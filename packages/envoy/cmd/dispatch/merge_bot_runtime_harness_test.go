@@ -797,12 +797,10 @@ func (h *mergeBotRuntime) cli(args ...string) string {
 	return out
 }
 
-var runtimeInactiveStepLine = runtimeMutation{runtimeBot + "bot.go", "b.Step(ctx)", "b.Step(ctx)\n\t\tslog.Info(\"runtime inactive bot step completed\")"}
-
 func runtimeOverlayMutations(component string, printInactive bool, control runtimeControl) []runtimeMutation {
 	var mutations []runtimeMutation
 	if component == "server" && printInactive {
-		mutations = append(mutations, runtimeInactiveStepLine)
+		mutations = append(mutations, runtimeMutation{runtimeBot + "bot.go", "b.Step(ctx)", "b.Step(ctx)\n\t\tslog.Info(\"runtime inactive bot step completed\")"})
 	}
 	if control.Component == component {
 		mutations = append(mutations, control.Mutations...)
