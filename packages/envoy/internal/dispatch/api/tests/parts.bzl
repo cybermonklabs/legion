@@ -211,6 +211,10 @@ _PARTS = {
         ["dependency_random_writes"],
         check = _SKIPS_CHECK,
     ),
+    "dependency_tree_limit_test": _part(
+        ["dependency_tree_limit"],
+        check = _SKIPS_CHECK,
+    ),
     "dependency_unrelated_trees_test": _part(
         ["dependency_unrelated_trees"],
         check = _SKIPS_CHECK,
