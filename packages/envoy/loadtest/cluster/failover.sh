@@ -13,7 +13,7 @@ cmd_failover() {
   dispatch_env_split "$@"
   graph_bound_split ${REST_ARGS[@]+"${REST_ARGS[@]}"}
   flag_differs_split ${REST_ARGS[@]+"${REST_ARGS[@]}"}
-  parse "$UP_VALUE_FLAGS instance earlier-part delete-after tool-configmap tool-key scratch-sql-image reuse-copy failover-lead failover-tail failover-wait harness-commit intake-merge intake-requirement production-flags $SQL_PROXY_FLAGS $REPLAY_MIX_VALUE_FLAGS" \
+  parse "$UP_VALUE_FLAGS instance earlier-part delete-after tool-configmap tool-key scratch-sql-image reuse-copy private-projects failover-lead failover-tail failover-wait harness-commit intake-merge intake-requirement production-flags $SQL_PROXY_FLAGS $REPLAY_MIX_VALUE_FLAGS" \
     "$UP_BOOLEAN_FLAGS make-regional drop-neighbours keep-earlier" ${REST_ARGS[@]+"${REST_ARGS[@]}"}
   positional 0 "no positional arguments"
   inst=${OPT[instance]:-} part=${OPT[earlier-part]:-} delete_after=${OPT[delete-after]:-} reuse=${OPT[reuse-copy]:-}
@@ -30,6 +30,7 @@ cmd_failover() {
     die "failover: --delete-after <time> is required: when the deployment's sweeper deletes that clone (UTC YYYY-MM-DDTHH:MM:SSZ, at most $SCRATCH_DELETE_AFTER_MAX_HOURS hours ahead)"
   scratch_sql_check failover clone "$inst" "$part" "$delete_after"
   [ -f "$reuse" ] || die "failover: --reuse-copy '$reuse' is not a file: the copy.json of the copy that the instance holds"
+  private_projects_check failover
   [ -n "${OPT[legion-sample]:-}" ] ||
     die "failover: --legion-sample FILE is required: its replay of production's day runs the Legion daemons' stand-in on that day's whole read lines"
   valid commit "${OPT[harness-commit]:-}" ||
