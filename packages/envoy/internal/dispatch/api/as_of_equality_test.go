@@ -648,10 +648,11 @@ func withAsOfValue(t *testing.T, target, value string) string {
 // past the cut (fillTextVersionsPast), each route is read with as_of at the cut. The as_of read
 // is held to the read at the cut by asOfComparison, and every statement it sends is held to the
 // writes a read may make (asOfReadWrites): the DPoP proof's replay row, a personal token's
-// last_used_at and the caches Dispatch rebuilds. The callers' sessions were tied when they were
-// verified, so before the rows a read-only token of a session no request has tied reads the first
-// route with as_of (asOfRig.untiedCaller): its read must send its session's tie, and that insert
-// must be one an as_of read may make.
+// last_used_at and the caches Dispatch rebuilds. The callers' sessions were tied and their uses
+// recorded when they were verified, so before the rows a read-only token of a session no request
+// has tied reads the first route with as_of (asOfRig.untiedCaller): its read must send its
+// session's tie and the record of the session's first use, and those writes must be ones an as_of
+// read may make (asOfFirstUseTables). A read whose use is on record writes none of them.
 //
 // Each route is then read once more, with no as_of, by a fifth caller: a read-only token whose
 // cut is the harness's cut and that is otherwise alice's read-only token that holds person
@@ -728,12 +729,14 @@ func TestEveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen(t *testing.T) {
 		t.Fatalf("%s as %s, %s: status %d, want 200: %s", asOfEqualityRows[0].route, untied.name, first.target, answer.status, abbreviateAnswer(answer.body))
 	}
 	statements := rig.statements.take()
-	if !slices.ContainsFunc(statements, func(statement string) bool {
-		return strings.Contains(strings.ToLower(statement), "insert into session_owners")
-	}) {
-		t.Fatalf("%s as %s: the as_of read sent no insert into session_owners among its %d statements, want its session's tie", asOfEqualityRows[0].route, untied.name, len(statements))
+	for _, first := range []string{"insert into session_owners", "insert into public.session_use_own_records"} {
+		if !slices.ContainsFunc(statements, func(statement string) bool {
+			return strings.Contains(strings.ToLower(statement), first)
+		}) {
+			t.Fatalf("%s as %s: the as_of read sent no %s among its %d statements, want its session's tie and first use", asOfEqualityRows[0].route, untied.name, first, len(statements))
+		}
 	}
-	if problems := asOfReadWrites(statements); len(problems) > 0 {
+	if problems := asOfReadWrites(statements, asOfFirstUseTables...); len(problems) > 0 {
 		t.Errorf("%s as %s, %s:\n  %s", asOfEqualityRows[0].route, untied.name, first.target, strings.Join(problems, "\n  "))
 	}
 	t.Logf("the cut is %s; %d rows, %d callers and the token cut at the cut; the comment %s reserved for %s",
@@ -874,8 +877,13 @@ var (
 	lastUsedAtOnly = regexp.MustCompile(`(?is)^\s*update\s+agent_tokens\s+set\s+last_used_at\s*=\s*now\(\)\s+where\b`)
 )
 
-func asOfReadWrites(statements []string) []string {
+var asOfFirstUseTables = []string{"agent_sessions", "session_use_sessions", "session_use_own_records", "session_use_state", "session_use_floor_losses"}
+
+func asOfReadWrites(statements []string, firstUse ...string) []string {
 	allowed := map[string]bool{"dpop_proofs": true, "text_trees": true, "route_roster": true, "search_records": true}
+	for _, table := range firstUse {
+		allowed[table] = true
+	}
 	var problems []string
 	proofSpent := false
 	for _, statement := range statements {

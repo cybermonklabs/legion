@@ -1,7 +1,6 @@
 package api
 
 import (
-	"slices"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
@@ -31,14 +30,11 @@ func canonicalUseAnswer(answer ciphertoken.Introspection) ciphertoken.Introspect
 	if !answer.Active || answer.Session == "" || answer.SessionUse != nil {
 		return answer
 	}
-	var projects *[]string
-	if answer.Projects != nil {
-		projects = new(slices.Clone(answer.Projects))
-	}
+	projects := append([]string{}, answer.Projects...)
 	answer.SessionUse = &oauthwire.SessionUse{
 		Session: answer.Session, Principal: new("api-fixture:" + answer.Person + ":" + answer.Service),
 		Person: new(answer.Person), Service: new(answer.Service), HeldFor: new("api-fixture-holder"),
-		ProjectScope: new(answer.ProjectScope), Projects: projects,
+		ProjectScope: new(answer.ProjectScope), Projects: &projects,
 	}
 	return answer
 }

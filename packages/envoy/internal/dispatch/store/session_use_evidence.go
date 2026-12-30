@@ -1090,7 +1090,8 @@ func reconcileBrokerEvidencePlacement(ctx context.Context, tx pgx.Tx, session st
 }
 
 // readHeldUse says whether a use is on record already, by the number of its own record or in the broker's words, which
-// have the number zero, and whether the session's row is built from its evidence.
+// have the number zero, and whether the session's row has all that the use gives it: the row is built from its evidence,
+// and a use that a request proved has taken the row's place from the broker.
 func readHeldUse(ctx context.Context, tx pgx.Tx, own oauthwire.OwnSessionUse, proven *oauthwire.SessionUse) (number int64, held, whole bool, err error) {
 	body, identity, err := ownIdentity(own)
 	if err != nil {
@@ -1101,7 +1102,7 @@ func readHeldUse(ctx context.Context, tx pgx.Tx, own oauthwire.OwnSessionUse, pr
 		return 0, false, false, err
 	}
 	err = tx.QueryRow(ctx, `select coalesce(case when not told.use then record.number end,0), told.use or record.number is not null,
-			exists(select from public.agent_sessions where id=$1 and session_use_times is not null)
+			exists(select from public.agent_sessions where id=$1 and session_use_times is not null and ($2::jsonb='null' or broker_use_placement is false))
 		from (select exists(select from public.session_use_broker_records where session_id=$1 and kind in ('use','issued_without_yes')
 			and payload->'principal'=$2::jsonb->'principal' and payload->'person'=$2::jsonb->'person' and payload->'service'=$2::jsonb->'service'
 			and payload->'held_for'=$2::jsonb->'held_for' and payload->'project_scope'=$2::jsonb->'project_scope' and payload->'projects'=$2::jsonb->'projects') as use) told
@@ -1217,11 +1218,11 @@ func RecordProvenSessionUse(ctx context.Context, tx pgx.Tx, use SessionUse, prov
 	if settled, err = writeEvidencedUse(ctx, tx, use, repeated); err != nil {
 		return 0, false, err
 	}
-	if _, err := tx.Exec(ctx, `update public.agent_sessions set broker_use_placement=false where id=$1 and broker_use_placement is distinct from false`, proven.Session); err != nil {
-		return 0, false, err
-	}
 	if repeated {
 		return number, settled, nil
+	}
+	if _, err := tx.Exec(ctx, `update public.agent_sessions set broker_use_placement=false where id=$1 and broker_use_placement is distinct from false`, proven.Session); err != nil {
+		return 0, false, err
 	}
 	inserted := false
 	if !held {
