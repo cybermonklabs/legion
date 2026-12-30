@@ -911,7 +911,7 @@ func TestEveryVersionThePreviousReleaseWroteReadsBackTheSame(t *testing.T) {
 	releasePlanIndex = world.holdPlanIndexGap(t, builds.database, previous, current)
 	currentReading := readEvery(reads, world.readThroughPlanIndexGap(t, builds.database, current))
 	requireSuccessesNameTheirCaller(t, builds.currentName(), currentReading)
-	currentReading = manifest.withCompatibleAbsentMarker(builds.build.commit, currentReading)
+	currentReading = manifest.withoutNewAbsentMarkers(currentReading)
 	previousReading := readEvery(reads, world.readThroughPlanIndexGap(t, builds.database, previous))
 	world.requirePlanTaskIdentities(t, "the current build after the pass", currentReading)
 	world.requirePlanTaskIdentities(t, "the previous build beside it after the pass", previousReading)
