@@ -493,7 +493,6 @@ type Message struct {
 	Target         string
 	SourceSession  string
 	Text           string
-	Payload        string
 	InReplyTo      string
 	IdempotencyKey string
 	LiveOnly       bool
@@ -508,9 +507,6 @@ func (p *HTTPPublisher) Send(ctx context.Context, m Message) error {
 			Source: "agent", SourceSession: m.SourceSession, Message: m.Text, IdempotencyKey: m.IdempotencyKey,
 		},
 		TargetSession: m.Target,
-	}
-	if m.Payload != "" {
-		send.Payload = &m.Payload
 	}
 	if m.InReplyTo != "" {
 		send.InReplyTo = &m.InReplyTo

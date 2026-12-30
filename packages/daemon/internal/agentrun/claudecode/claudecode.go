@@ -90,7 +90,6 @@ func (c *Claude) Command() agentrun.Command {
 		Argv: c.settings.Adapter,
 		Environment: append(env,
 			"CLAUDE_CODE_EXECUTABLE="+c.settings.Claude,
-			"CLAUDE_CODE_MAX_MCP_DESCRIPTION_LENGTH=65536",
 			"CLAUDE_CODE_THINKING_DISPLAY=summarized",
 			"CLAUDE_CODE_TMPDIR="+c.settings.Temporary,
 			launcherwire.SocketVariable+"="+c.settings.Socket,

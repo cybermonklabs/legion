@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/store"
-	"github.com/sjawhar/legion/daemon/internal/taskway"
 )
 
 func taskLaunchDefinition(snapshot dispatch.WorkflowSnapshot, attempt dispatch.WorkflowAttempt) dispatch.WorkflowTask {
@@ -37,17 +36,9 @@ func taskLaunchDefinition(snapshot dispatch.WorkflowSnapshot, attempt dispatch.W
 	return definition
 }
 
-type taskTextOptions struct {
-	CommentReviews bool
-	TaskByCommand  bool
-}
-
-func renderTaskLaunchBrief(snapshot dispatch.WorkflowSnapshot, attempt dispatch.WorkflowAttempt, launch store.SavedTaskLaunch, confirmed report.Confirmation, options taskTextOptions) (string, error) {
+func renderTaskLaunchBrief(snapshot dispatch.WorkflowSnapshot, attempt dispatch.WorkflowAttempt, launch store.SavedTaskLaunch, confirmed report.Confirmation, commentReviews bool) string {
 	p, reviewBase := *confirmed.Placement, confirmed.ReviewBase
 	definition := taskLaunchDefinition(snapshot, attempt)
-	if options.TaskByCommand && taskRuntimeRole(definition.Role) != claim.RoleImplementer {
-		return "", fmt.Errorf("the text of task %s of %s: the text of the role %q is not ready for an agent that gets its task with a command", launch.Task, launch.Issue, definition.Role)
-	}
 	var text strings.Builder
 	fmt.Fprintf(&text, "Work on task %s of %s as %s.", launch.Task, launch.Issue, definition.Role)
 	if p.Revision != "" {
@@ -62,7 +53,7 @@ func renderTaskLaunchBrief(snapshot dispatch.WorkflowSnapshot, attempt dispatch.
 			text.WriteString("\n\n`" + shellprefix.LegionProgram + " review-read diff` reads the recorded pull request range. If it fails, record its diagnostic and the evidence you could read. Do not substitute another comparison.")
 			if p.RepositoryID > 0 && p.PullID > 0 && commitid.Valid(p.Revision) && !commitid.Zero(p.Revision) {
 				fmt.Fprintf(&text, "\n\nPost your own GitHub review with `gh api repos/%s/pulls/%d/reviews`. Set `commit_id` to `%s` and supply the review `body` and inline `comments`.", p.Repository, p.PullRequest, p.Revision)
-				if options.CommentReviews {
+				if commentReviews {
 					text.WriteString(" Set `event` to `COMMENT`.")
 				} else {
 					text.WriteString(" Set `event` to `APPROVE` for a passing review or `REQUEST_CHANGES` for a failing review.")
@@ -103,10 +94,6 @@ func renderTaskLaunchBrief(snapshot dispatch.WorkflowSnapshot, attempt dispatch.
 		}
 	}
 	writePrecedingTaskReview(&text, snapshot, attempt, confirmed)
-	if options.TaskByCommand {
-		text.WriteString("\n\n" + taskway.ReportSection)
-		return text.String(), nil
-	}
 
 	at := phase.Phase("step")
 	switch claim.Role(definition.Role) {
@@ -126,7 +113,7 @@ func renderTaskLaunchBrief(snapshot dispatch.WorkflowSnapshot, attempt dispatch.
 	}
 	encoded, _ := json.Marshal(identity)
 	fmt.Fprintf(&text, "\n\nTask report identity: %s", encoded)
-	return text.String(), nil
+	return text.String()
 }
 
 func writeTaskBriefSection(text *strings.Builder, heading, body string) {

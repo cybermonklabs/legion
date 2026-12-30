@@ -25,7 +25,6 @@ import (
 	"net"
 	"os"
 	"path/filepath"
-	"slices"
 	"sync"
 	"time"
 
@@ -47,10 +46,6 @@ const (
 // ErrProgramEnded when the program ended by itself, and does not start it again. Each other error is
 // from before the first call of Daemon.Changed: the agent did not start. It is journal.ErrInUse when
 // another launcher runs this agent. That one keeps its socket and its program.
-//
-// When the program ended by itself, Run returns only after each report that the agent saved has its
-// final answer, however long that takes: the next agent would do the work of such a report again. The
-// end of ctx also ends that wait, because Dispatch must not hold back an order to end the agent.
 //
 // When the journal could not be saved in time, the error also says of how many turns it lacks the end,
 // and Run returns that error after the end of ctx too. The next run ends the turn whose start is in the
@@ -170,8 +165,7 @@ func (r *runner) run(ctx context.Context, listener net.Listener) error {
 	work.Go(func() { r.keep(life) })
 
 	process, conn, exited, err := r.start(ctx)
-	ran := err == nil
-	if ran {
+	if err == nil {
 		err = r.watch(ctx, conn, exited)
 	}
 
@@ -191,30 +185,10 @@ func (r *runner) run(ctx context.Context, listener net.Listener) error {
 	r.interrupt()
 	r.caughtUp(life)
 	r.tellOnce(life)
-	if ran {
-		r.tellReports(ctx)
-	}
 	if ctx.Err() != nil {
 		return nil
 	}
 	return err
-}
-
-func (r *runner) tellReports(ctx context.Context) {
-	for failures := 1; r.owesReport(); failures++ {
-		if backoff.Sleep(ctx, backoff.Wait(retryDelay, failures)) != nil {
-			return
-		}
-		r.tellOnce(ctx)
-	}
-}
-
-func (r *runner) owesReport() bool {
-	requests, _ := r.savedRequests()
-	return slices.ContainsFunc(requests, func(saved savedRequest) bool {
-		_, report := saved.request.(launcherwire.SavedReport)
-		return report && !saved.answered
-	})
 }
 
 func (r *runner) recover(ctx context.Context) error {

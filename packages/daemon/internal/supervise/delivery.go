@@ -379,9 +379,6 @@ func pendingID(p *Delivery) string {
 }
 
 func (m *Machine) queue(ctx context.Context, request RequestDeliver) error {
-	if request.TaskLaunch == nil && m.deps.TaskByCommand != nil && m.deps.TaskByCommand(m.claim) {
-		return &RefusedError{State: m.claim.State, Request: "deliver", Err: ErrTaskByCommand}
-	}
 	id := request.ID
 	if request.PhaseAssignment && len(m.workAdvance.IDs) != 0 {
 		return &RefusedError{State: m.claim.State, Request: "deliver", Err: ErrDeliveryPending}
@@ -1004,7 +1001,7 @@ func (m *Machine) AskExactTask(asker Claim, id string, launch claim.TaskLaunch, 
 	return AskedTask{Task: p.Task, DeliveryID: id}
 }
 
-func (m *Machine) AdoptQueuedTaskDelivery(ctx context.Context, id string, request RequestDeliver, byCommand bool) error {
+func (m *Machine) AdoptQueuedTaskDelivery(ctx context.Context, id string, request RequestDeliver) error {
 	m.mu.Lock()
 	defer m.unlock()
 	pending := m.claim.Pending
@@ -1021,9 +1018,6 @@ func (m *Machine) AdoptQueuedTaskDelivery(ctx context.Context, id string, reques
 	}
 	if sent {
 		return ErrDeliveryPending
-	}
-	if byCommand {
-		return m.retirePending(ctx)
 	}
 	launch := *request.TaskLaunch
 	next := Delivery{ID: id, Role: pending.Role, QueuedAt: pending.QueuedAt,

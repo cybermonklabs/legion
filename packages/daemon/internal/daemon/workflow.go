@@ -81,9 +81,6 @@ type workflowRuntime struct {
 	grants                                                  *credential.Grants
 	projectID                                               string
 	dispatchProject                                         string
-	agentRuns                                               *taskwayRuns
-	agentProgramRole                                        func(claim.Role) bool
-	custodyRefusals                                         taskCustodyRefusals
 	stateDir                                                string
 	log                                                     *slog.Logger
 	acts                                                    paneActs

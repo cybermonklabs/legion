@@ -3343,8 +3343,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			}
 		}
 		var task *supervise.RequestDeliver
-		byCommand := machine.TakesTasksByCommand()
-		if carriesTask && !byCommand {
+		if carriesTask {
 			kept, err := keptJSON(payload.Kept)
 			if err != nil {
 				return err
@@ -3520,10 +3519,6 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 					Paced: true}, r.handlers...); err != nil {
 				return fmt.Errorf("tell the running architect of %s its issues: %w", issue.Key, err)
 			}
-		}
-		if byCommand && carriesTask {
-			r.logger().Warn("outbox start words were not sent because the task comes from Dispatch",
-				"claim", token, "row", row.ID, "kind", row.Kind)
 		}
 		return nil
 	case "end_session", "step_stop":

@@ -23,7 +23,6 @@ type EndedWork struct {
 	TookBackEarlierOutOfMemory bool                   `json:"tookBackEarlierOutOfMemory,omitempty"`
 	Earlier                    *EndedWork             `json:"earlier,omitempty"`
 	Generation                 uint64                 `json:"generation"`
-	AgentRun                   bool                   `json:"agentRun,omitempty"`
 	Turn                       bool                   `json:"turn,omitempty"`
 	TaskTurn                   bool                   `json:"taskTurn,omitempty"`
 	Background                 bool                   `json:"background,omitempty"`
@@ -36,7 +35,6 @@ type EndedWork struct {
 func (e EndedWork) Tells() bool { return e.Cause != "" && !e.Told }
 
 func (e EndedWork) joined(newer EndedWork) EndedWork {
-	newer.AgentRun = newer.AgentRun && e.AgentRun
 	newer.Turn = newer.Turn || e.Turn
 	newer.TaskTurn = newer.TaskTurn || e.TaskTurn
 	newer.Background = newer.Background || e.Background
@@ -127,7 +125,7 @@ func (m *Machine) recordEnd(ctx context.Context, cause string, death runtime.Dea
 	}
 	state := m.endState()
 	ended := EndedWork{Cause: cause, Death: death, FromOutside: fromOutside, Displaced: displaced, Died: died,
-		Generation: m.claim.Generation, Turn: state == StateWorking, AgentRun: m.agentRun()}
+		Generation: m.claim.Generation, Turn: state == StateWorking}
 	if p := m.claim.Pending; p != nil {
 		taken := m.cutTurnOf != "" && p.ID == m.cutTurnOf
 		ended.TaskTurn = taken || (ended.Turn && !p.ConfirmedAt.IsZero())
