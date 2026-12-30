@@ -1,6 +1,7 @@
 import type { UseQueryResult } from "@tanstack/react-query";
 
 type Read = Pick<UseQueryResult, "data" | "isFetched" | "isFetching" | "refetch">;
+type ItemRead = Read & Pick<UseQueryResult, "fetchStatus" | "isError">;
 
 export interface FirstRead {
   readonly failed: boolean;
@@ -22,4 +23,11 @@ export function firstRead(...reads: readonly Read[]): FirstRead | undefined {
     },
     retrying: failed.some((read) => read.isFetching),
   };
+}
+
+export function firstReadOfItem(read: ItemRead, held: boolean): FirstRead | undefined {
+  if (held) return undefined;
+  if (read.data === undefined) return firstRead(read);
+  if (!read.isError && read.fetchStatus === "idle") return undefined;
+  return { failed: read.isError, retry: () => void read.refetch(), retrying: read.isFetching };
 }
