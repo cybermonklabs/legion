@@ -93,7 +93,7 @@ func TestAnUnreachableNATSReleasesTheBatchAndSendsNothingAfterIt(t *testing.T) {
 			event := seedRoutedCommentReply(t, database, broker)
 			next := appendEvent(t, database, broker, model.Event{
 				IssueKey: new("T-1"), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
-				Payload: model.Message{ID: "5a660655-04ad-4ce0-8a9b-93dd03c412b7", IssueKey: new("T-1"), Body: "Next"},
+				Payload: model.MessageEventPayload{Message: model.Message{ID: "5a660655-04ad-4ce0-8a9b-93dd03c412b7", IssueKey: new("T-1"), Body: "Next"}},
 			})
 			publisher := &countingPublisher{fail: row.fail}
 			outbox := outboxOn(database, publisher, broker)
@@ -292,8 +292,7 @@ func publishOnce(t *testing.T, database *store.Store, publisher Publisher, event
 	if err != nil {
 		t.Fatalf("encode payload: %v", err)
 	}
-	event.Payload = nil
-	if err := json.Unmarshal(raw, &event.Payload); err != nil {
+	if event.Payload, err = model.DecodeEventPayload(event.Type, raw); err != nil {
 		t.Fatalf("decode payload: %v", err)
 	}
 	route := "role:reviewer"
@@ -336,9 +335,9 @@ func TestEveryDenialNamesItsDestination(t *testing.T) {
 	})
 	claim := appendEvent(t, database, broker, model.Event{
 		IssueKey: new("T-1"), Type: "issue.claimed", Actor: model.Actor{Kind: "user", ID: "alice"},
-		Payload: map[string]any{
-			"key":            "T-1",
-			"previous_claim": map[string]any{"actor": map[string]any{"kind": "session", "id": "claimant"}},
+		Payload: model.IssueClaimEventPayload{
+			Key:      "T-1",
+			Previous: &model.IssueClaim{Actor: model.Actor{Kind: "session", ID: "claimant"}},
 		},
 	})
 	failTopics := map[string]error{roleTopic: denial(roleTopic)}
@@ -438,7 +437,7 @@ func TestASingleRoleAcknowledgementAdmitsNoBatchedSessionRecipient(t *testing.T)
 	database := storetest.Open(t)
 	event := seedRoutedCommentReply(t, database, events.NewBroker())
 	unmark(t, database, event.ID)
-	event.Payload = map[string]any{"id": "reply"}
+	event.Payload = model.CommentEventPayload{Comment: model.Comment{ID: "reply"}}
 	deps := Deps{Store: database}
 	holder := holding(t, deps).instance
 	holding(t, deps)

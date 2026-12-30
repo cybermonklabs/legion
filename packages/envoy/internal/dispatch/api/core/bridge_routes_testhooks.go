@@ -285,8 +285,6 @@ const StoredSuccessorValueForTest = StoredSuccessorValue
 
 const SuccessorRelForTest = SuccessorRel
 
-type UserIssueStateForTest = UserIssueState
-
 var V2AsOfForTest = v2AsOf
 
 var V2IssueListTextKeyNameForTest = v2IssueListTextKey.Name

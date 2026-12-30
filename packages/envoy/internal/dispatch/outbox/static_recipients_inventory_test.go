@@ -147,7 +147,25 @@ type namedPayload struct {
 	payload any
 }
 
-func pairPayloads() []namedPayload {
+func declaredPayload(t *testing.T, eventType string, payload any) (any, error) {
+	t.Helper()
+	members, ok := payload.(map[string]any)
+	if !ok {
+		return payload, nil
+	}
+	raw, err := json.Marshal(members)
+	if err != nil {
+		t.Fatalf("encode the members of a %s: %v", eventType, err)
+	}
+	stored, err := model.DecodeEventPayload(eventType, raw)
+	if err != nil {
+		return nil, fmt.Errorf("the members %s of a %s: %w", raw, eventType, err)
+	}
+	return model.DecodedEventPayload(model.Event{Type: eventType, Payload: stored}), nil
+}
+
+func pairPayloads(t *testing.T, eventType string) []namedPayload {
+	t.Helper()
 	const (
 		id       = "00000000-0000-0000-0000-00000000e001"
 		thread   = "00000000-0000-0000-0000-00000000e002"
@@ -156,7 +174,8 @@ func pairPayloads() []namedPayload {
 		ask      = "00000000-0000-0000-0000-00000000e005"
 	)
 	with := func(key string, value any) map[string]any { return map[string]any{"id": id, key: value} }
-	return []namedPayload{
+	var declared []namedPayload
+	for _, variant := range []namedPayload{
 		{"no key a route reads", map[string]any{"id": id}},
 		{"ask_id", with("ask_id", ask)},
 		{"reply_to", with("reply_to", thread)},
@@ -174,7 +193,12 @@ func pairPayloads() []namedPayload {
 			"by_person": true,
 			"nodes":     []any{map[string]any{"author": map[string]any{"kind": "session", "id": "probe-node-author"}}},
 		}},
+	} {
+		if payload, err := declaredPayload(t, eventType, variant.payload); err == nil {
+			declared = append(declared, namedPayload{variant.name, payload})
+		}
 	}
+	return declared
 }
 
 var pairActors = []struct {
@@ -198,7 +222,7 @@ func walkThePairs(t *testing.T) {
 	taken := map[staticPair]string{}
 	for _, eventType := range contracts.DispatchEventTypes {
 		for _, actor := range pairActors {
-			for _, variant := range pairPayloads() {
+			for _, variant := range pairPayloads(t, eventType) {
 				for _, routed := range pairRoutings {
 					event := model.Event{ID: 1, IssueKey: new("T-1"), Project: "TT", Type: eventType, Actor: actor.actor, Payload: variant.payload}
 					event.Notify = broker.Notify(event)
@@ -280,7 +304,7 @@ func walkTheArms(t *testing.T) {
 	broker := events.NewBroker().RecordRecipients()
 	for _, eventType := range contracts.DispatchEventTypes {
 		for _, actor := range pairActors {
-			for _, variant := range pairPayloads() {
+			for _, variant := range pairPayloads(t, eventType) {
 				event := model.Event{ID: 1, IssueKey: new("T-1"), Project: "TT", Type: eventType, Actor: actor.actor, Payload: variant.payload}
 				event.Notify = broker.Notify(event)
 				walked := fmt.Sprintf("%s %s with %s", actor.name, eventType, variant.name)
@@ -315,7 +339,8 @@ func walkTheArms(t *testing.T) {
 						t.Errorf("%s: the lookup path takes arm %s, which recipients.Arms does not admit", walked, route)
 					}
 				}
-				targeted := (eventType == "message.created" || eventType == "message.answered") && payloadString(event.Payload, "target") != ""
+				message, _ := messageOf(event)
+				targeted := (eventType == "message.created" || eventType == "message.answered") && textOf(message.Target) != ""
 				if want := event.Notify && !targeted && eventType != model.ControllerFeedEventType; admitted["1"] != want {
 					t.Errorf("%s (notifies: %t, targeted: %t): recipients.Arms admits the route arm: %t, want %t",
 						walked, event.Notify, targeted, admitted["1"], want)
@@ -325,7 +350,7 @@ func walkTheArms(t *testing.T) {
 	}
 	for _, eventType := range []string{"comment.created", "comment.edited", "comment.deleted"} {
 		event := model.Event{ID: 1, IssueKey: new("T-1"), Project: "TT", Type: eventType, Actor: pairActors[0].actor,
-			Payload: map[string]any{"id": "00000000-0000-0000-0000-00000000e001", "reply_to": "not-a-uuid"}}
+			Payload: model.CommentEventPayload{Comment: model.Comment{ID: "00000000-0000-0000-0000-00000000e001", ReplyTo: new("not-a-uuid")}}}
 		event.Notify = broker.Notify(event)
 		admitted := admittedArms(t, event)
 		for _, route := range []string{"4a", "4b"} {
@@ -624,6 +649,11 @@ func walkTheWholeSet(t *testing.T) {
 func appendWorldEvent(t *testing.T, database *store.Store, broker *events.Broker, walked string, event model.Event) model.Event {
 	t.Helper()
 	ctx := t.Context()
+	payload, err := declaredPayload(t, event.Type, event.Payload)
+	if err != nil {
+		t.Fatalf("%s: %v", walked, err)
+	}
+	event.Payload = payload
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the append of %s: %v", walked, err)
@@ -851,6 +881,11 @@ func insertPendingMentionIntent(t *testing.T, database *store.Store, event model
 // Bypass the broker so recipient selection happens at publish, not commit.
 func insertUnmarkedEvent(t *testing.T, database *store.Store, event model.Event) model.Event {
 	t.Helper()
+	declared, err := declaredPayload(t, event.Type, event.Payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	event.Payload = declared
 	event.Notify = events.NewBroker().Notify(event)
 	actor, err := json.Marshal(event.Actor)
 	if err != nil {

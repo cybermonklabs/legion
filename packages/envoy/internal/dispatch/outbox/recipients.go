@@ -82,10 +82,13 @@ func takesClaimantRoute(event model.Event, claimant string) bool {
 }
 
 func ruledEvent(event model.Event) recipients.Event {
+	var payload recipients.Payload
+	if opened, err := model.AskOpened.Payload(event); err == nil {
+		payload.Under, payload.AskedOf = opened.Under, textOf(opened.AskedOf)
+	}
 	return recipients.Event{
 		Type: event.Type, Notify: event.Notify, ActorKind: event.Actor.Kind, ActorID: event.Actor.ID,
-		IssueKey: event.IssueKey, ArtifactID: event.ArtifactID,
-		Payload: recipients.Payload{Under: payloadString(event.Payload, "under"), AskedOf: payloadString(event.Payload, "asked_of")},
+		IssueKey: event.IssueKey, ArtifactID: event.ArtifactID, Payload: payload,
 	}
 }
 

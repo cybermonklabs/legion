@@ -58,8 +58,8 @@ type Event struct {
 	Payload              Payload
 }
 
-// Payload holds the fields of an event's payload that the arms read, each as the outbox's lookup
-// path reads it from the stored JSON: a field of another JSON type reads as absent.
+// Payload holds the fields of an event's payload that the arms read, each from the JSON that the
+// event's insert stores: a field of another JSON type reads as absent.
 type Payload struct {
 	ID, AskID, ReplyTo, InReplyTo, SessionID, ArtifactID, Target string
 	// AnchorArtifactID is anchor.artifact_id.
