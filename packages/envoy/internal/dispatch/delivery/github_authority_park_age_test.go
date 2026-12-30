@@ -437,6 +437,31 @@ func TestAParkedRevocationCutoffWaitsForAnInFlightPark(t *testing.T) {
 	requireOnlyTheLinkAfterTheParkStands(t, ctx, pool, "the redelivery concurrent with the park")
 }
 
+func TestARevocationThatAlreadyAppliedDoesNotAcquireDebt(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	revocation := revocationWithExistingLinks(t, ctx, pool, "revocation-applied-before-a-retry-parked")
+	revocation.IssuedAt = time.Now().Add(-2 * time.Hour).UnixMilli()
+	relinkRevokedUser(t, ctx, pool)
+	applyingPool, _ := oneConnectionPool(t, pool)
+	parkingPool, _ := oneConnectionPool(t, pool)
+	applying := &Intake{pool: applyingPool, events: events.NewBroker(), heldDurable: heldDurable{tuning: tuningFor(t)}}
+	if _, err := applying.route(ctx, nil, revocation); err != nil {
+		t.Fatal(err)
+	}
+	if state, token, proofs := revocationConnection(t, ctx, pool, "links-again"); state != "reconnect_required" || token || proofs != 0 {
+		t.Fatalf("control: the applying intake left status=%s token=%t proofs=%d, want an applied revocation", state, token, proofs)
+	}
+	parking := &Intake{pool: parkingPool, heldDurable: heldDurable{tuning: tuningFor(t)}}
+	msg := &natsgo.Msg{Subject: revocation.Topic, Sub: &natsgo.Subscription{}}
+	if parking.githubAuthorityHandBack(ctx, msg, revocation, errGitHubAuthorityNotApplied) {
+		t.Fatal("the intake handed back a delivery whose authority effect already committed")
+	}
+	if owed := owedRows(t, ctx, pool, revocation.SourceEventID); owed != 0 {
+		t.Fatalf("the stale failed attempt created %d owed rows for an already applied delivery", owed)
+	}
+}
+
 // A delivery of a GitHub authority envelope whose stream metadata gives no time takes the
 // envelope's age from its receipt by the listener (the envelope's IssuedAt): an envelope received
 // longer ago than the park age is parked and acknowledged, one received since is handed back, and

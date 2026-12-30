@@ -21,6 +21,17 @@ import (
 
 var errGitHubAuthorityNotApplied = errors.New("the authority a GitHub event ends was not stored")
 
+type gitHubRevocationCutoffError struct {
+	userID int64
+	err    error
+}
+
+func (e *gitHubRevocationCutoffError) Error() string {
+	return "read the parked revocation's cutoff: " + e.err.Error()
+}
+
+func (e *gitHubRevocationCutoffError) Unwrap() error { return e.err }
+
 var gitHubAuthorityActor = model.Actor{Kind: "system", ID: "github-events"}
 
 const (
@@ -81,23 +92,38 @@ func endGitHubAuthority(ctx context.Context, pool *store.Pool, broker *events.Br
 		return false, ended, err
 	}
 	defer rollbackOnItsOwnContext(ctx, tx)
-	if err := lockAuthorityDelivery(ctx, tx, deliveryIDOf(ctx)); err != nil {
+	guid := deliveryIDOf(ctx)
+	if err := lockAuthorityDelivery(ctx, tx, guid); err != nil {
 		return false, ended, err
 	}
 	claimed, err := claimEffect(ctx, tx, effectGitHubAuthority)
-	if err != nil || !claimed {
+	if err != nil {
 		return false, ended, err
+	}
+	if !claimed {
+		if change.GitHubUserID == 0 {
+			return false, ended, nil
+		}
+		if err := store.ClearPendingGitHubRevocation(ctx, tx, guid); err != nil {
+			return false, ended, fmt.Errorf("clear the applied revocation's gate: %w", err)
+		}
+		return false, ended, tx.Commit(ctx)
 	}
 	if change.GitHubUserID > 0 {
 		read, cancel := context.WithTimeout(ctx, cutoffTimeout)
-		change.ConnectionsWrittenBy, err = owedSince(read, tx, deliveryIDOf(ctx))
+		change.ConnectionsWrittenBy, err = owedSince(read, tx, guid)
 		cancel()
 		if err != nil {
-			return false, ended, fmt.Errorf("read the parked revocation's cutoff: %w", err)
+			return false, ended, &gitHubRevocationCutoffError{userID: change.GitHubUserID, err: err}
 		}
 	}
 	if ended, err = store.EndGitHubAuthority(ctx, tx, change); err != nil {
 		return false, ended, err
+	}
+	if change.GitHubUserID > 0 {
+		if err := store.ClearPendingGitHubRevocation(ctx, tx, guid); err != nil {
+			return false, ended, fmt.Errorf("clear the revocation's gate: %w", err)
+		}
 	}
 	var invalidated []model.Event
 	if len(change.RepositoryIDs) > 0 || change.EveryRepository {
@@ -125,24 +151,50 @@ func lockAuthorityDelivery(ctx context.Context, tx pgx.Tx, guid string) error {
 	return store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock(hashtextextended('github-authority-delivery:' || $1, 0))`, guid)
 }
 
-func (in *Intake) parkGitHubAuthority(ctx context.Context, envelope *contracts.Envelope, subject string, cause error) (bool, error) {
-	ctx, cancel := in.tuning.clock.WithTimeout(ctx, min(in.tuning.messageTimeout, owedWriteMost))
+func (in *Intake) parkGitHubAuthority(ctx context.Context, envelope *contracts.Envelope, subject string, cause error) (saved, settled bool, err error) {
+	event, ok, err := contracts.DecodeGitHubAuthorityEvent(*envelope)
+	if err != nil {
+		return false, false, err
+	}
+	guid, received := envelope.SourceEventID, envelopeReceivedAt(envelope)
+	settled, err = in.writeUnsettledGitHubAuthority(ctx, guid, func(ctx context.Context, tx pgx.Tx) error {
+		stored, err := saveOwedEnvelope(ctx, tx, guid, subject, envelope.Payload, cause.Error(), received)
+		if err != nil {
+			return err
+		}
+		saved = stored
+		if ok && event.Kind == contracts.GitHubAuthorityKindAuthorization && event.Action == "revoked" {
+			var cutoff *gitHubRevocationCutoffError
+			return store.RecordPendingGitHubRevocation(ctx, tx, guid, event.GitHubUserID, received, !errors.As(cause, &cutoff))
+		}
+		return nil
+	})
+	return saved && err == nil, settled, err
+}
+
+func (in *Intake) keepPendingGitHubRevocation(ctx context.Context, envelope *contracts.Envelope, userID int64) (bool, error) {
+	return in.writeUnsettledGitHubAuthority(ctx, envelope.SourceEventID, func(ctx context.Context, tx pgx.Tx) error {
+		return store.RecordPendingGitHubRevocation(ctx, tx, envelope.SourceEventID, userID, envelopeReceivedAt(envelope), false)
+	})
+}
+
+func (in *Intake) writeUnsettledGitHubAuthority(ctx context.Context, guid string, write func(context.Context, pgx.Tx) error) (settled bool, err error) {
+	ctx, cancel := in.tuning.clock.WithTimeout(withDeliveryID(ctx, guid), min(in.tuning.messageTimeout, owedWriteMost))
 	defer cancel()
 	tx, err := duty.BeginFenced(ctx, in.pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
 		return false, err
 	}
 	defer rollbackOnItsOwnContext(ctx, tx)
-	guid := envelope.SourceEventID
 	if err := lockAuthorityDelivery(ctx, tx, guid); err != nil {
 		return false, err
 	}
-	saved, err := saveOwedEnvelope(ctx, tx, guid, subject, envelope.Payload, cause.Error(), envelopeReceivedAt(envelope))
-	if err != nil {
+	settled, err = effectClaimed(ctx, tx, effectGitHubAuthority)
+	if err != nil || settled {
+		return settled, err
+	}
+	if err := write(ctx, tx); err != nil {
 		return false, err
 	}
-	if err := tx.Commit(ctx); err != nil {
-		return false, err
-	}
-	return saved, nil
+	return false, tx.Commit(ctx)
 }

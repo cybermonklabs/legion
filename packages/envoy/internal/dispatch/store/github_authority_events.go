@@ -89,6 +89,26 @@ func EndGitHubAuthority(ctx context.Context, tx pgx.Tx, change GitHubAuthorityCh
 	return ended, nil
 }
 
+// RecordPendingGitHubRevocation keeps a revocation and its reader gate until the delivery applies.
+func RecordPendingGitHubRevocation(ctx context.Context, tx pgx.Tx, guid string, userID int64, received time.Time, cachedAppOnly bool) error {
+	var receivedAt *time.Time
+	if !received.IsZero() {
+		receivedAt = &received
+	}
+	_, err := tx.Exec(ctx, `
+		insert into github_revocations_pending as pending (delivery_guid, github_user_id, received_at, cached_app_only)
+		values ($1, $2, coalesce($3::timestamptz, statement_timestamp()), $4)
+		on conflict (delivery_guid) do update set cached_app_only = true
+		where excluded.cached_app_only and not pending.cached_app_only`, guid, userID, receivedAt, cachedAppOnly)
+	return err
+}
+
+// ClearPendingGitHubRevocation ends the gate of the exact revocation being committed.
+func ClearPendingGitHubRevocation(ctx context.Context, tx pgx.Tx, guid string) error {
+	_, err := tx.Exec(ctx, `delete from github_revocations_pending where delivery_guid = $1`, guid)
+	return err
+}
+
 func (s GitHubSnippets) Generations(ctx context.Context, repositories []string) (map[string]int64, error) {
 	rows, err := s.Pool.Query(ctx, `select repository, generation from github_repository_generations
 		where repository = any($1::text[])`, repositories)
