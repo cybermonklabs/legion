@@ -652,7 +652,7 @@ test.describe("the middle-width Inbox", () => {
       [768, 28],
       [PHONE_LAYOUT_WIDTH, 28],
     ] as const) {
-      await page.setViewportSize({ height: 768, width });
+      await page.setViewportSize({ height: 300, width });
       await page.goto("/?type=question,reply");
       await expect(page.locator("[data-inbox-row]")).toHaveCount(asks.length + 1);
       await page.getByRole("button", { exact: true, name: "Inbox options" }).tap();
