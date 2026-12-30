@@ -9,6 +9,7 @@ import {
 import { type ExperimentMembers, publishedExperimentMembers } from "../../model/surface-steps";
 import { iso } from "../../selection";
 import {
+  answerNamesExperiment,
   experimentOf,
   type MlflowReader,
   type RunRecord,
@@ -331,12 +332,6 @@ interface StatusRow {
 const neverRead = "its record is not read yet";
 const metrics: ReadonlySet<string> = new Set(recordMetrics);
 
-/** Whether `reason` names `experiment` as a whole word, as a reason in its own words may. */
-function namesExperiment(reason: string, experiment: string): boolean {
-  const escaped = experiment.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  return new RegExp(`(?:^|[^\\w-])${escaped}(?:$|[^\\w-])`).test(reason);
-}
-
 /**
  * The stored record of each selected experiment over `[from, to)`, with the source that feeds it
  * and nothing else. A reading at `to` is outside the window. The readings are as stored: nothing
@@ -412,18 +407,17 @@ export function readExperimentRecord(
         recordExperiment: record ?? experiment,
       });
   }
-  // Each run's line in the whole record's reason names its experiment once. A reason in its own
-  // words that names the experiment already (an experiment that keeps no record, or MLflow's answer)
-  // stands alone; any other, and one this read wraps, which says "its record", is named before it.
-  const lineOf = new Map<RecordRun, string>();
-  const namedLine = (reason: string, experiment: string, wrapped: boolean) =>
-    !wrapped && namesExperiment(reason, experiment) ? reason : `${experiment}: ${reason}`;
+  // Each run's line in the whole record's reason names its experiment once, decided by the code
+  // that wrote the reason, never by its words: the reason of an experiment that keeps no record
+  // (`recordExperimentOf`) and the reader's answers that name the experiment
+  // (`answerNamesExperiment`) stand alone; every other reason is named before it.
+  const lines: string[] = [];
   for (const { experiment, status, run, resolved, recordExperiment } of chosen.values()) {
     if (!status) {
       const reason = resolved.reason ?? neverRead;
-      const named = namedLine(reason, recordExperiment, false);
-      notCurrent.push(named);
-      const entry = {
+      const line = resolved.reason ?? `${recordExperiment}: ${neverRead}`;
+      notCurrent.push(line);
+      runs.push({
         experiment: recordExperiment,
         runId: null,
         runName: null,
@@ -431,9 +425,8 @@ export function readExperimentRecord(
         readings: [],
         reason,
         version: null,
-      };
-      runs.push(entry);
-      lineOf.set(entry, named);
+      });
+      lines.push(line);
       continue;
     }
     if (status.observedAt !== null)
@@ -468,13 +461,24 @@ export function readExperimentRecord(
       version = shown.version;
     const pastRead = readAt !== null && to > readAt;
     if (pastRead) notCurrent.push(`${recordExperiment}'s record was last read at ${iso(readAt)}`);
-    const reason =
-      shown.reason === null || !pastRead
-        ? shown.reason
-        : from >= readAt && kept.state === "read"
-          ? `its record was last read at ${iso(readAt)}, at or before the window's start, so the window is not read yet`
-          : `as of the last read of its record, at ${iso(readAt)}: ${shown.reason}`;
-    const entry = {
+    // Past the read, the run's reason under its own heading says "its record". Its line in the
+    // whole record's reason says "the record" where the answer it wraps names the experiment, so
+    // that line names it once.
+    const named = shown.reason !== null && answerNamesExperiment(shown.reason, recordExperiment);
+    let reason = shown.reason;
+    let line = reason === null || named ? reason : `${recordExperiment}: ${reason}`;
+    if (shown.reason !== null && pastRead) {
+      if (from >= readAt && kept.state === "read") {
+        reason = `its record was last read at ${iso(readAt)}, at or before the window's start, so the window is not read yet`;
+        line = `${recordExperiment}: ${reason}`;
+      } else {
+        reason = `as of the last read of its record, at ${iso(readAt)}: ${shown.reason}`;
+        line = named
+          ? `as of the last read of the record, at ${iso(readAt)}: ${shown.reason}`
+          : `${recordExperiment}: ${reason}`;
+      }
+    }
+    runs.push({
       experiment: recordExperiment,
       ...ofRun,
       readings: shown.readings.map((reading) => ({
@@ -484,9 +488,8 @@ export function readExperimentRecord(
       })),
       reason,
       version: shown.version === null ? null : iso(shown.version),
-    };
-    runs.push(entry);
-    if (reason !== null) lineOf.set(entry, namedLine(reason, recordExperiment, pastRead));
+    });
+    if (line !== null) lines.push(line);
   }
   const unknown = runs.filter((run) => run.reason !== null);
   return {
@@ -494,17 +497,13 @@ export function readExperimentRecord(
       metrics: [...recordMetrics],
       runs,
       // With every run unknown, each run's own reason is the whole record's: one run may be
-      // not read yet while another holds no reading in the window.
+      // not read yet while another holds no reading in the window. Every run then has a line.
       reason:
         unknown.length < runs.length || runs.length === 0
           ? null
           : runs.length === 1
             ? (runs[0]?.reason ?? null)
-            : [
-                ...new Set(
-                  runs.map((run) => lineOf.get(run) ?? `${run.experiment}: ${run.reason}`)
-                ),
-              ].join("; "),
+            : [...new Set(lines)].join("; "),
     },
     source: {
       observedAt: observedAt === null ? null : iso(observedAt),

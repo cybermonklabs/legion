@@ -103,6 +103,28 @@ class Unknown extends Error {
   }
 }
 
+/** The reader's answers that name the experiment the read asked for, in the reader's own words. */
+const notAnId = (experiment: string) =>
+  `${JSON.stringify(experiment)} is not an experiment ID: 2 to 30 lower-case letters, digits and hyphens, a letter first`;
+/** MLflow's answer when `mlflowExperiment` holds no active run for `experiment`. */
+export const noActiveRun = (experiment: string, mlflowExperiment: string) =>
+  `MLflow holds no active run for experiment ${experiment} in ${mlflowExperiment}`;
+const moreThanOneRun = (experiment: string) =>
+  `MLflow holds more than one run for experiment ${experiment}, and the experiment launcher gives an ID one run`;
+
+/**
+ * Whether `reason` is one of this reader's answers for `experiment` that names it already, so a
+ * caller that names each experiment before its reason need not name it twice. Only these answers
+ * name it; every other reason of the reader is in fixed words.
+ */
+export function answerNamesExperiment(reason: string, experiment: string): boolean {
+  return (
+    reason === notAnId(experiment) ||
+    reason === moreThanOneRun(experiment) ||
+    reason.startsWith(noActiveRun(experiment, ""))
+  );
+}
+
 /**
  * Makes MLflow readers with the settings in `env`, which it checks once, here. A reader gets its
  * credential on its first read, and all its reads use it; when it gets none, each of its reads is
@@ -154,11 +176,7 @@ export function createMlflowReaders(
               "no credential for MLflow: set ACTIVITY_MLFLOW_AUDIENCE or ACTIVITY_MLFLOW_TOKEN_FILE",
               "read"
             );
-          if (!experimentId.test(experiment))
-            throw new Unknown(
-              `${JSON.stringify(experiment)} is not an experiment ID: 2 to 30 lower-case letters, digits and hyphens, a letter first`,
-              "answer"
-            );
+          if (!experimentId.test(experiment)) throw new Unknown(notAnId(experiment), "answer");
           return await readRun(
             experiment,
             {
@@ -214,16 +232,8 @@ async function readRun(
     }
   );
   const [run, second] = runs;
-  if (!run)
-    throw new Unknown(
-      `MLflow holds no active run for experiment ${experiment} in ${mlflow.experiment}`,
-      "answer"
-    );
-  if (second)
-    throw new Unknown(
-      `MLflow holds more than one run for experiment ${experiment}, and the experiment launcher gives an ID one run`,
-      "answer"
-    );
+  if (!run) throw new Unknown(noActiveRun(experiment, mlflow.experiment), "answer");
+  if (second) throw new Unknown(moreThanOneRun(experiment), "answer");
   const named: RunName = {
     runId: run.info.run_id,
     runName: run.info.run_name,

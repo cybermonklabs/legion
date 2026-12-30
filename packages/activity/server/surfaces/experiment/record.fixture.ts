@@ -1,6 +1,6 @@
 import { type Model, openModel } from "../../model";
 import { prepareSurfaces, surfaceGenerationRead, writeSurfaces } from "../../model/surface-steps";
-import type { MlflowReader, RunRecord } from "../../sources/mlflow";
+import { type MlflowReader, noActiveRun, type RunRecord } from "../../sources/mlflow";
 import { migrations } from "./index";
 import { recordRefresh } from "./record";
 
@@ -111,7 +111,7 @@ export const noRun = (experiment: string): Extract<RunRecord, { state: "unknown"
   runId: null,
   runName: null,
   repository: null,
-  reason: `MLflow holds no active run for experiment ${experiment}`,
+  reason: noActiveRun(experiment, "fixture-exp"),
   failure: "answer",
 });
 

@@ -266,20 +266,69 @@ test("each reason names an experiment that keeps no record once, in its own word
     for (const name of [oak, mixed]) expect(times(text, name)).toBe(1);
 });
 
-test("an answer of MLflow that names its experiment is named once in the record's reason, and a wrapped one after the name", async () => {
+test("an answer of MLflow that names its experiment is named once in the record's reason, inside the read and past it", async () => {
   using opened = model([oak, wren]);
   await refresh(opened, fakeReader({ [oak]: noRun(oak), "wren-one": noRun("wren-one") }).reader);
-  const times = (text: string | null, name: string) => (text ?? "").split(name).length - 1;
+  const times = (text: string | null, part: string) => (text ?? "").split(part).length - 1;
+  const readAt = new Date(firstRead).toISOString();
 
   for (const selected of [
     [oak, wren],
     [wren, oak],
   ]) {
     const inRead = readExperimentRecord(opened.db, selected, span.from, span.to);
-    for (const name of [oak, "wren-one"]) expect(times(inRead.record.reason, name)).toBe(1);
-    // Past the read, each reason says "its record", so the experiment comes before it.
     const past = readExperimentRecord(opened.db, selected, span.from, secondRead);
-    for (const run of past.record.runs)
-      expect(past.record.reason).toContain(`${run.experiment}: ${run.reason}`);
+    for (const name of [oak, "wren-one"]) {
+      expect(times(inRead.record.reason, name)).toBe(1);
+      expect(times(past.record.reason, name)).toBe(1);
+    }
+    // Past the read, each line still gives the time of that read.
+    expect(times(past.record.reason, readAt)).toBe(2);
   }
+});
+
+test("a reason that does not name its experiment gets the name before it, also when the ID is a word of that reason", async () => {
+  const [notRead, noReading, failed] = ["read", "window", "refused"];
+  using opened = model([notRead, noReading, failed]);
+  await refresh(
+    opened,
+    fakeReader({
+      [notRead]: noRun(notRead),
+      [noReading]: { ...wrenRecord, experiment: noReading },
+      [failed]: { ...noRun(failed), reason: "MLflow refused the read: HTTP 503", failure: "read" },
+    }).reader
+  );
+  opened.db.run("DELETE FROM experiment_record_status WHERE experiment = ?", [notRead]);
+  opened.db.run("DELETE FROM experiment_record_runs WHERE experiment = ?", [notRead]);
+  const afterReadings = Date.parse("2033-05-02T07:31:00Z");
+  const selected = [notRead, noReading, failed];
+
+  const { record, source } = readExperimentRecord(
+    opened.db,
+    selected,
+    afterReadings,
+    afterReadings + 3_600_000
+  );
+
+  expect(record.runs.map((run) => run.experiment)).toEqual(selected);
+  for (const run of record.runs) {
+    // Each ID is a word of its own run's reason, so a rule that reads words would drop the name.
+    expect(run.reason ?? "").toMatch(new RegExp(`\\b${run.experiment}\\b`));
+    expect(record.reason).toContain(`${run.experiment}: ${run.reason}`);
+  }
+  for (const run of [record.runs[0], record.runs[2]])
+    expect(source.reason).toContain(`${run?.experiment}: ${run?.reason}`);
+});
+
+test("an answer that names another ID gets the experiment's own name before it", async () => {
+  using opened = model([oak, wren]);
+  const longer = noRun(`${oak}-2`).reason;
+  await refresh(
+    opened,
+    fakeReader({ [oak]: { ...noRun(oak), reason: longer }, "wren-one": noRun("wren-one") }).reader
+  );
+
+  const { record } = readExperimentRecord(opened.db, [oak, wren], span.from, span.to);
+
+  expect(record.reason).toContain(`${oak}: ${longer}`);
 });
