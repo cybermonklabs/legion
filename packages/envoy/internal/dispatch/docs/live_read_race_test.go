@@ -6,6 +6,7 @@ import (
 	"math/rand/v2"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -177,6 +178,67 @@ func newPeeredService(t *testing.T, markdown string) (*Service, string, string) 
 	server := httptest.NewServer(http.HandlerFunc(service.ServeHTTP))
 	testcleanup.Add(t, server.Close)
 	return service, artifactID, server.URL
+}
+
+// TestAPeeredServicesTemplateHoldsTheRowsCreateDocumentWrites holds newPeeredService's start to
+// newTestService's: a database cloned from peeredDocument holds what createDocument writes on a
+// new database, every column of the document's project, issue, artifact and version but the ones
+// each write draws afresh, and as many rows in every table, the issue triggers' included.
+func TestAPeeredServicesTemplateHoldsTheRowsCreateDocumentWrites(t *testing.T) {
+	t.Parallel()
+	made := storetest.Open(t)
+	createDocument(t, made, "# First")
+	cloned := storetest.OpenFilled(t, peeredDocument)
+	want, got := peeredStartRows(t, made), peeredStartRows(t, cloned)
+	if !slices.Equal(got, want) {
+		t.Fatalf("a database cloned from the peered template holds\n%s\nwant what createDocument writes:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+}
+
+// peeredStartRows reads, in database, the count of rows of every table, then each row of the tables
+// createDocument writes, without the artifact's slug, the ref_key made of it, and the columns of a
+// type each write draws afresh (a uuid or a time).
+func peeredStartRows(t *testing.T, database *store.Store) []string {
+	t.Helper()
+	ctx := t.Context()
+	rows, err := database.Pool.Query(ctx, `
+		select c.relname, (xpath('/row/n/text()', query_to_xml(format('select count(*) as n from %I.%I', n.nspname, c.relname), false, true, '')))[1]::text
+		from pg_class c join pg_namespace n on n.oid = c.relnamespace
+		where n.nspname = 'public' and c.relkind in ('r', 'p')
+		order by c.relname`)
+	if err != nil {
+		t.Fatalf("count the rows of each table: %v", err)
+	}
+	var lines []string
+	for rows.Next() {
+		var table, count string
+		if err := rows.Scan(&table, &count); err != nil {
+			t.Fatalf("read a table's row count: %v", err)
+		}
+		lines = append(lines, table+" holds "+count)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("count the rows of each table: %v", err)
+	}
+	if len(lines) == 0 {
+		t.Fatal("the database lists no table")
+	}
+	for _, table := range []string{"projects", "issues", "artifacts", "artifact_versions"} {
+		var held string
+		if err := database.Pool.QueryRow(ctx, `
+			select coalesce(jsonb_agg(kept order by kept::text), '[]')::text
+			from (select (select coalesce(jsonb_object_agg(field.key, field.value), '{}')
+			              from jsonb_each(to_jsonb(t)) as field
+			              where field.key not in ('slug', 'ref_key') and field.key not in (
+			                  select attname from pg_attribute
+			                  where attrelid = $1::text::regclass
+			                    and atttypid in ('uuid'::regtype, 'timestamptz'::regtype, 'timestamp'::regtype))) as kept
+			      from `+table+` t) held`, table).Scan(&held); err != nil {
+			t.Fatalf("read the rows of %s: %v", table, err)
+		}
+		lines = append(lines, table+" "+held)
+	}
+	return lines
 }
 
 func firstBlockID(t *testing.T, service *Service, artifactID string) string {
