@@ -6,42 +6,43 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
 )
 
 var searchCoverageReaderSQL = `select ` + access.EveryProjectClause("$1")
 
 func (s *server) searchCoverage(w http.ResponseWriter, r *http.Request) {
-	viewer, err := s.callerViewer(r)
+	viewer, err := s.CallerViewer(r)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	var everyProject bool
-	if err := s.deps.Store.Pool.QueryRow(r.Context(), searchCoverageReaderSQL, access.VisibilityArgument(viewer)).Scan(&everyProject); err != nil {
-		s.writeHandlerError(w, r, err)
+	if err := s.Deps.Store.Pool.QueryRow(r.Context(), searchCoverageReaderSQL, access.VisibilityArgument(viewer)).Scan(&everyProject); err != nil {
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	if !everyProject {
-		writeError(w, r, apicode.NotFound,
+		core.WriteError(w, r, apicode.NotFound,
 			"no search coverage report is this credential's to read: the report counts the items of every project, and this credential may not read every project")
 		return
 	}
 	identity := ""
-	if s.deps.Embedder != nil {
-		identity = s.deps.Embedder.Identity()
+	if s.Deps.Embedder != nil {
+		identity = s.Deps.Embedder.Identity()
 	}
-	report, err := embedqueue.Coverage(r.Context(), s.deps.Store, identity)
+	report, err := embedqueue.Coverage(r.Context(), s.Deps.Store, identity)
 	switch {
 	case errors.Is(err, embedqueue.ErrCoverageTimedOut):
-		s.writeHandlerError(w, r, errorf(apicode.SearchCoverageTimeout,
+		s.WriteHandlerError(w, r, core.Errorf(apicode.SearchCoverageTimeout,
 			"the search coverage statement did not finish within its %s bound, so its counts are unknown: this is not a count of zero; try again later", embedqueue.CoverageStatementTimeout()))
 	case errors.Is(err, embedqueue.ErrCoverageFoldBehind):
-		s.writeHandlerError(w, r, errorf(apicode.SearchCoverageFoldBehind,
+		s.WriteHandlerError(w, r, core.Errorf(apicode.SearchCoverageFoldBehind,
 			"%s; try again later", embedqueue.ErrCoverageFoldBehind))
 	case err != nil:
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 	default:
-		WriteJSON(w, http.StatusOK, report)
+		core.WriteJSON(w, http.StatusOK, report)
 	}
 }

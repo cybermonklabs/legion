@@ -2,6 +2,33 @@ import { cutText } from "@legion/contracts/text-cut";
 
 import type { DisplayTree } from "../../api/types";
 
+export function sameDisplayTree(a: DisplayTree | undefined, b: DisplayTree | undefined): boolean {
+  if (a === b) return true;
+  const pending: [unknown, unknown][] = [[a, b]];
+  for (let pair = pending.pop(); pair !== undefined; pair = pending.pop()) {
+    const [left, right] = pair;
+    if (left === right) continue;
+    if (
+      typeof left !== "object" ||
+      typeof right !== "object" ||
+      left === null ||
+      right === null ||
+      Array.isArray(left) !== Array.isArray(right)
+    ) {
+      return false;
+    }
+    const keys = Object.keys(left);
+    if (keys.length !== Object.keys(right).length) return false;
+    for (const key of keys) {
+      if (!Object.hasOwn(right, key)) return false;
+      const child = Reflect.get(left, key);
+      const other = Reflect.get(right, key);
+      if (child !== other) pending.push([child, other]);
+    }
+  }
+  return true;
+}
+
 function textOf(node: DisplayTree): string | undefined {
   return typeof node.text === "string" ? node.text : undefined;
 }
