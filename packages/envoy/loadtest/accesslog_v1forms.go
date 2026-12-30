@@ -156,7 +156,9 @@ func v1FormsReportOf(lines []accessLine, mix *routeMix, sent map[string]summaryR
 	var last []accessLine
 	for _, rt := range mix.Routes {
 		if rt.form == nil || !rt.form.whole {
-			return rep, fmt.Errorf("route mix %s: %s names no %s. Add %s so the load test reads each response body to its end", mix.Source, rt.Name, wholeWord, wholeWord)
+			return rep, fmt.Errorf("route mix %s: %s names no %s. -v1-forms requires %s rows with %s or %s before %s."+
+				" The load test checks response keys and records the issue count",
+				mix.Source, rt.Name, wholeWord, issueListV1Route, encodingIdentity, encodingGzip, wholeWord)
 		}
 		issues, counted := counts[rt.Caller]
 		if !counted {
