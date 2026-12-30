@@ -44,7 +44,7 @@ const (
 )
 
 // agentEndBound is how long the launcher waits, after an order to end the run, for the runner to send
-// its last ends and to return. The runner itself keeps to ten seconds. A run whose program ended by
+// its last ends and to return. The runner itself keeps to twelve seconds. A run whose program ended by
 // itself has no such limit: its runner returns when each saved report has its final answer.
 const agentEndBound = 15 * time.Second
 

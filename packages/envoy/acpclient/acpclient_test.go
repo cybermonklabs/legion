@@ -661,6 +661,41 @@ func TestWhatWasReadBeforeCloseComes(t *testing.T) {
 	}
 }
 
+func TestTheAgentsLinesComeAlsoAfterAFailedWrite(t *testing.T) {
+	t.Parallel()
+	a, clientEnd := startAgent(t, resumeAndLoad, nil)
+	rw := &brokenInput{Conn: clientEnd}
+	h := newRecorder()
+	h.holdAt(1)
+	c, err := Connect(t.Context(), rw, Options{Handler: h})
+	if err != nil {
+		t.Fatalf("Connect = %v", err)
+	}
+	const all = backlogSize + 100
+	go func() {
+		defer func() { _ = a.conn.Close() }()
+		for i := range all {
+			if a.tryUpdate(fmt.Sprintf(chunk, fmt.Sprint(i))) != nil {
+				return
+			}
+		}
+	}()
+	fill(t, c)
+	rw.broken.Store(true)
+	if err := c.Notify(t.Context(), "_x/y", nil); !errors.Is(err, io.ErrClosedPipe) {
+		t.Fatalf("Notify = %v, want the write's own cause", err)
+	}
+	h.release()
+	select {
+	case <-c.Drained():
+	case <-time.After(wait):
+		t.Fatalf("the handler did not have the last updates within %s", wait)
+	}
+	if n := h.count(); n != all {
+		t.Fatalf("the handler got %d of the %d updates", n, all)
+	}
+}
+
 func TestCloseEndsAConnectionWhoseHandlerIsStuck(t *testing.T) {
 	t.Parallel()
 	h := newRecorder()
