@@ -90,6 +90,9 @@ The verify loop answers the webhook listener's requests for CI evidence. With `E
   A pass that lost the lease `ci-reconcile` to another process must not clear the request or give the head up (`duty.BeginFenced`), because the other process's pass can have read the head since.
   The stamp of a read that no request asked for does not show that the facts of the head's suites were recorded.
 
+- The end of a whole read must not clear a request that was made while it ran, also one for the same commit: GitHub can list a check run after the read asked for the runs.
+  So the end compares `pull_request_heads.ci_read_whole_asks` with the count that it took before the read.
+
 - GitHub counts no `304` against the primary rate limit, so a repeated read sends the `ETag` of the last answer that the client kept, unless it is `githubapp.Unconditional`.
   The client keeps no answer over `responseLimit`, so an unchanged page over that size costs a full request each time.
   The `Link` header of a kept page can be stale, so after a full page that GitHub answered `304`, some listings also ask for the next page.
@@ -97,7 +100,9 @@ The verify loop answers the webhook listener's requests for CI evidence. With `E
   The read of a pull request that a verify stop rests on is never conditional (`githubapp.Unconditional`), so each is GitHub's whole answer of that moment.
 
 - A stale or unavailable listener mark leaves stamped heads alone until a new read is requested or their records are due. The pass still reads known heads that have no current stamp.
-  A failed GitHub head read or workflow read records a retry deadline for that head version in PostgreSQL, so a successor waits for the same deadline. A new head version clears that retry state. CI record expiry is handled at the record's deadline.
+  A failed GitHub head read or a failed workflow listing for a requested whole read records a retry deadline for that head version in PostgreSQL, so a successor waits for the same deadline.
+  A new head version clears that retry state.
+  CI record expiry is handled at the record's deadline.
 
 - `kvwatch.BackoffScanIdleTimeout` must stay shorter than nats.go's first heartbeat check of an ordered consumer, 10 seconds after the create.
   Otherwise nats.go can create the consumer of a stalled read again before the watcher retires it, and a consumer that delivered nothing starts again at the stream's first sequence.
@@ -128,12 +133,13 @@ The verify loop answers the webhook listener's requests for CI evidence. With `E
 
 - The `records` count on the `ci reconcile pass` line includes writes that are not repairs.
 
-- `read_requests_read` and `read_request_requests` on the `ci reconcile pass` line count one process's reads alone, and a process that answers read requests and runs no pass writes no such line.
+- `read_requests_read` and `read_request_requests` on the `ci reconcile pass` line count one process's reads since its previous report.
 
 - A pass that records itself in `ci_reconcile_passes` writes its start and its end on contexts of their own, because the pass's context can have expired when the pass ends, and a write on it would record nothing.
   A start write that a shutdown cancelled could also lose the id of a row that Postgres had already committed.
   The outcome `cancelled` keeps a later reader from taking a pass that a shutdown cut short for a finished one.
   No one signal shows that a pass with no end still runs: a killed process counts as live for a while, a session that the database has not closed still holds the lease, and neither shows that a later pass has started.
+  An idle schedule observation records a completed row only while it holds the same lease in its write transaction.
 
 - A pass also records in that row what it owed before it read any head: the event time of the oldest pull request head that still needed a CI read, and the number of such heads with no event time.
   That read has no limit, so the pass's bounded selection cannot hide the oldest head.

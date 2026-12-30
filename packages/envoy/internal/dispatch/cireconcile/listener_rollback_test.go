@@ -4,7 +4,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/cirecord"
 )
 
 func TestAfterListenerRollbackAStampedHeadWaitsForKnownExpiry(t *testing.T) {
@@ -72,11 +72,11 @@ func TestAStaleMarkLeftByARolledBackListenerDoesNotKeepThePassBesideAMarkingList
 
 	h.listHead()
 	settlements := h.subscribe()
-	h.putOlderListenerRecord(cistore.State{
-		Checks: map[string]cistore.Check{
+	h.putOlderListenerRecord(cirecord.State{
+		Checks: map[string]cirecord.Check{
 			"deploy": {Name: "deploy", CheckRunID: 1, Status: "in_progress", ObservedAt: "2026-11-05T03:01:00Z"},
 		},
-		Suites:      map[string]cistore.Suite{},
+		Suites:      map[string]cirecord.Suite{},
 		LastEventAt: h.ciClock.Now().UnixMilli(),
 	})
 	h.github.setCheckRuns(gitHubRepository, headSHA, unfinished(checkRun(1, "deploy", "in_progress", "", otherApp, "2026-11-05T03:01:00Z")))
@@ -125,11 +125,11 @@ func TestAfterARollbackDispatchsOwnReadOfAStaleMarkedRecordDoesNotKeepThePassBes
 	h.seedHead(gitHubRepository, stale.number, stale.sha, "open", longAgo)
 
 	h.listHead()
-	h.putOlderListenerRecord(cistore.State{
-		Checks: map[string]cistore.Check{
+	h.putOlderListenerRecord(cirecord.State{
+		Checks: map[string]cirecord.Check{
 			"deploy": {Name: "deploy", CheckRunID: 1, Status: "in_progress", ObservedAt: "2026-11-05T03:01:00Z"},
 		},
-		Suites:      map[string]cistore.Suite{},
+		Suites:      map[string]cirecord.Suite{},
 		LastEventAt: h.ciClock.Now().UnixMilli(),
 	})
 	h.github.setCheckRuns(gitHubRepository, headSHA, unfinished(checkRun(1, "deploy", "in_progress", "", otherApp, "2026-11-05T03:01:00Z")))

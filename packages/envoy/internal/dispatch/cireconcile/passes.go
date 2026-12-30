@@ -82,8 +82,45 @@ func (r *Reconciler) endPass(id int64, c *counts, at *stop, cancelled bool) {
 		c.restRequests, c.records, c.heads, c.unread, owedReadAt, oldestOwed, owedUndated); err != nil {
 		r.Logger.Warn("ci reconcile pass recorded no end", "pass", id, "error", err)
 	}
+	r.prunePassHistory(ctx)
+}
+
+func (r *Reconciler) prunePassHistory(ctx context.Context) {
 	if _, err := r.Pool.Exec(ctx, prunePasses, PassRetention.Seconds()); err != nil {
 		r.Logger.Warn("ci reconcile passes older than the retention were not pruned", "error", err)
+	}
+}
+
+func (r *Reconciler) recordIdleSchedule(ctx context.Context, owed *owedRead) {
+	if r.Instance == nil {
+		return
+	}
+	instance := r.Instance()
+	if instance == "" {
+		return
+	}
+	ctx, cancel := context.WithTimeout(ctx, scheduleRetry)
+	defer cancel()
+	inserted := false
+	err := pgx.BeginFunc(ctx, r.Pool, func(tx pgx.Tx) error {
+		took, err := duty.TryTransactionLease(ctx, tx, Lease)
+		if err != nil || !took {
+			return err
+		}
+		_, err = tx.Exec(ctx, `insert into ci_reconcile_passes
+			(instance, started_at, ended_at, outcome, rest_requests, records, heads, heads_known,
+			 owed_read_at, oldest_owed_event_at, owed_undated)
+			values ($1, now(), now(), $2, 0, 0, 0, 0, $3, $4, $5)`,
+			instance, string(outcomeComplete), owed.readAt, owed.oldest, owed.undated)
+		inserted = err == nil
+		return err
+	})
+	if err != nil {
+		r.Logger.Warn("ci reconcile recorded no idle observation", "instance", instance, "error", err)
+		return
+	}
+	if inserted {
+		r.prunePassHistory(ctx)
 	}
 }
 

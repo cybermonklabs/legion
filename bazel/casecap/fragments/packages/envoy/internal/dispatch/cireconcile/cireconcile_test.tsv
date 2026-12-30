@@ -30,7 +30,6 @@
 ["TestAListedCommitStatusMapsEachFieldAndANullLinkAndDescriptionAsEmpty"]	300
 ["TestAListenersGiveUpStopClearsOnlyAfterWholeAndCurrentReads"]	300
 ["TestAMovedPullRequestRetiresItsRunningSuiteVerifyEpisode"]	300
-["TestANewProcessBesideABucketWhoseNewestMarkIsOlderThanAnHourReadsEachHeldHeadAtEachPass"]	300
 ["TestANewProcessBesideAListenerThatMarkedARecordInTheLastHourClearsNoStamp"]	300
 ["TestANewerStopWinsOverTheTakeUpsEarlierEvidence"]	300
 ["TestAPassBeforeItsProcessIsRegisteredRecordsNothing"]	300
@@ -38,7 +37,6 @@
 ["TestAPassCutShortByItsDeadlineRecordsThatItsBoundEndedIt"]	300
 ["TestAPassHeldOpenReadsAsRunning"]	300
 ["TestAPassKeysRecordsByTheNameGitHubGivesTheRepository"]	300
-["TestAPassNamesAProjectDefaultTheAppIsMissingFromOnceAnHour"]	300
 ["TestAPassReadsAnUnreadHeadNoWebhookReachedAndItSettles"]	300
 ["TestAPassStampsAHeadItsWebhooksRecordedWithNoGitHubRead"]	300
 ["TestAPassTakesUpAnOpenHeadOnlyOnceItsGraceHasRunOutAndOnlyAtANewCommit"]	300
@@ -46,13 +44,10 @@
 ["TestAPermanentVerifyFailureGivesItsEpisodeUpAtOnceUntilANewEpisode"]	300
 ["TestAProcessBackFromALeaseGapWhoseReadOfTheMarksFailsClearsNoStamp"]	300
 ["TestAProcessReadsAHeadWhoseFinishedMarkedRecordHidesANewerRunningRunInItsFirstPass"]	300
-["TestAProcessStartedAfterARollbackReadsAgainTheHeadsAnotherProcessStamped"]	300
-["TestAProcessThatServedBesideTheOlderListenerReadsAgainTheHeadsItsPassesStampedBesideAMarkingListener"]	300
 ["TestAProcessThatStartsBehindAHeldBacklogRepairsACompletedHeadInItsFirstPass"]	300
 ["TestAProcessThatStartsBehindMoreRecordsThanItsBoundReadsRepairsTheOlderRecordsThatWaitOnAnEnd"]	300
 ["TestAProcessWhoseOnlyUnreadHeadIsCarriedAndWaitsOnAnEndReadsItInItsFirstPass"]	300
 ["TestAProcessWhoseReadOfTheMarksFailsReadsEachHeldHeadAtEachPassAndClearsNoStamp"]	300
-["TestAProcessWhoseReadsOfTheMarksFailForAnHourLeavesTheMarkingMode"]	300
 ["TestARateLimitOnAVerifyReadWritesNoAnswerAndCountsNoFailure"]	300
 ["TestAReadGitHubFailedIsLeftUnreadAndOneItRefusesIsGivenUp"]	300
 ["TestAReadLeavesVerdictRunsAndTheVerdictAppsSuiteOutOfTheRecord"]	300
@@ -89,7 +84,6 @@
 ["TestAStampFromItsReadReadsTheRecordFromTheBucketsLeader"]	300
 ["TestAStampFromItsReadTakesTheRecordsExpiryAndKeepsALaterDeadline"]	300
 ["TestAStampFromItsReadThatCannotBeWrittenLeavesTheHeadToItsWait"]	300
-["TestAStampedHeadTheOlderRoundReadsIsReadAgainOnceTheListenerMovesForward"]	300
 ["TestAStartReadWhoseMarksReadFailedJudgesOnlyAHeadItsRowsSpellingFindsCarried"]	300
 ["TestATTLOldRunningSuiteRetirementStaysStopped"]	300
 ["TestATakeUpLimitedOrCanceledAfterItsWholeReadKeepsTheStop"]	300
@@ -101,15 +95,10 @@
 ["TestAVerifyRequestOfAFormerHeadEndsItsEpisodeWithNoGiveUp"]	300
 ["TestAWholeReadThatChangesTheRecordRetiresOnlyItsOwnSuccessor"]	300
 ["TestAWorkflowRunWaitingForApprovalHoldsTheHeadUntilItsRunIsRead"]	300
-["TestAfterALeaseMoveAndAFailedReadOfTheMarksThePassReadsAgainAHeadStampedBesideMarks"]	300
-["TestAfterALeaseMoveThePassReadsTheHeadsAnotherProcessStampedBesideAMarkingListener"]	300
-["TestAfterALeaseMoveUnderAnHourThePassReadsAgainAHeadStampedBesideMarksTheOlderListenerOverwrote"]	300
 ["TestAfterARollbackDispatchsOwnReadOfAStaleMarkedRecordDoesNotKeepThePassBesideAMarkingListener"]	300
 ["TestAfterTheCIBucketIsCreatedAgainTheVerifyListingIsTheNewBuckets"]	300
-["TestAfterTheListenerIsRolledBackBelow6376AHeadStampedBesideAMarkingListenerIsReadAgain"]	300
 ["TestAfterTheNATSServerRestartsTheVerifyWatchResumesWithNoNewWatch"]	300
 ["TestAnEmptyCompleteVerifyReadAnswersTheRequest"]	300
-["TestAnInstallationWhoseRepositoriesCannotBeReadLeavesTheOthersChecked"]	300
 ["TestAnObsoleteStoppedHeadKeepsTheUnrecordedWait"]	300
 ["TestBesideAListenerThatMarksRecordsAnUnmarkedHeadWaitsAndNoOpenPullRequestIsListed"]	300
 ["TestBesideAnOlderListenerAForkHeadWaitingForApprovalNeitherSettlesNorWaits"]	300

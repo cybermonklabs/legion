@@ -28,6 +28,9 @@ export function isTargetedPost<
 
 export const MOVED_BTW_REFUSAL = `The message was not sent: ${MOVED_SESSION_REASON}`;
 
+export const SHOWN_BEFORE_UPDATE_REFUSAL =
+  "This message reached the agent's session before its plugin was updated, so it was not shown again. If the agent did not act on it, or you want it to act once more, send the words as a new message.";
+
 export const MOVED_COMMAND_REFUSAL =
   "The message was not sent: this session closed before the command ran.";
 
@@ -62,14 +65,40 @@ function personRecords(entry: object): readonly HostRecord[] {
   });
 }
 
-function dispatchMessage({ source, person }: HandledIdentity): string | undefined {
-  return source === "dispatch" && isTargetedPost(person) ? person.id : undefined;
+function dispatchPost({ source, person }: HandledIdentity): HandledIdentity["person"] {
+  return source === "dispatch" && isTargetedPost(person) ? person : undefined;
+}
+
+interface AwaitedRows {
+  readonly binding: Binding;
+  readonly attempts: Map<string, { readonly message: string; from: number }>;
+  readonly rows: object[];
 }
 
 interface HandledWalk {
   readonly messages: Set<string>;
   readonly projections: Map<string, RecordProjection>;
-  awaitingRow: { readonly binding: Binding; readonly messages: Set<string> } | undefined;
+  awaited: AwaitedRows | undefined;
+}
+
+function dropAttempts({ attempts }: AwaitedRows, message: string): void {
+  for (const [key, attempt] of attempts) if (attempt.message === message) attempts.delete(key);
+}
+
+function readAwaitedRows({ awaited, messages }: HandledWalk): void {
+  if (awaited === undefined) return;
+  const { attempts, rows } = awaited;
+  for (const [index, row] of rows.entries()) {
+    const open = [...attempts.values()].filter(({ from }) => from <= index);
+    if (open.length === 0) continue;
+    const tag = storedTag(row);
+    const found = open.find(({ message }) => message === tag)?.message;
+    if (found === undefined) continue;
+    messages.add(found);
+    dropAttempts(awaited, found);
+  }
+  rows.length = 0;
+  for (const attempt of attempts.values()) attempt.from = 0;
 }
 
 function applyRecord(walk: HandledWalk, record: HostRecord): void {
@@ -81,14 +110,18 @@ function applyRecord(walk: HandledWalk, record: HostRecord): void {
   const applied = prepared.kind === "found" ? prepared.value.commit() : prepared;
   if (applied.kind !== "found") return;
 
-  if (walk.awaitingRow === undefined || !sameBinding(walk.awaitingRow.binding, binding)) {
-    walk.awaitingRow = { binding, messages: new Set() };
+  let { awaited } = walk;
+  if (awaited === undefined || !sameBinding(awaited.binding, binding)) {
+    readAwaitedRows(walk);
+    awaited = { binding, attempts: new Map(), rows: [] };
+    walk.awaited = awaited;
   }
   if (record.kind === "acceptance-attempt") {
-    const accepted = dispatchMessage(record.payload.identity);
-    if (accepted !== undefined && !walk.messages.has(accepted)) {
-      walk.awaitingRow.messages.add(accepted);
-    }
+    const accepted = dispatchPost(record.payload.identity);
+    if (accepted === undefined || walk.messages.has(accepted.id)) return;
+    const attempt = handledAttemptKey(accepted.id, accepted.attempt);
+    if (awaited.attempts.has(attempt)) return;
+    awaited.attempts.set(attempt, { message: accepted.id, from: awaited.rows.length });
     return;
   }
   let completionId: string;
@@ -96,18 +129,22 @@ function applyRecord(walk: HandledWalk, record: HostRecord): void {
   else if (record.kind === "display-confirmed") completionId = record.payload.completionId;
   else return;
   const completion = applied.value.completionById.get(completionId);
-  if (completion?.shown !== true) return;
-  const shown = dispatchMessage(completion.identity);
-  if (shown === undefined) return;
-  walk.messages.add(shown);
-  walk.awaitingRow.messages.delete(shown);
+  const ended = completion === undefined ? undefined : dispatchPost(completion.identity);
+  if (completion === undefined || ended === undefined) return;
+  if (completion.shown === true) {
+    walk.messages.add(ended.id);
+    dropAttempts(awaited, ended.id);
+  } else if (completion.shown === false && completion.outcome.kind !== "stop-not-known") {
+    awaited.attempts.delete(handledAttemptKey(ended.id, ended.attempt));
+  }
+  if (awaited.attempts.size === 0) awaited.rows.length = 0;
 }
 
 const handled = grownFold<HandledWalk>(
   () => ({
     messages: new Set(),
     projections: new Map(),
-    awaitingRow: undefined,
+    awaited: undefined,
   }),
   (walk, entry) => {
     if (typeof entry !== "object" || entry === null) return;
@@ -118,37 +155,18 @@ const handled = grownFold<HandledWalk>(
       for (const record of personRecords(entry)) applyRecord(walk, record);
       return;
     }
-    const awaiting = walk.awaitingRow?.messages;
-    if (awaiting === undefined || awaiting.size === 0) return;
-    const tag = storedTag(type === "message" ? field(entry, "message") : entry);
-    if (tag !== undefined && awaiting.delete(tag)) walk.messages.add(tag);
+    if (walk.awaited === undefined || walk.awaited.attempts.size === 0) return;
+    const holder = type === "message" ? field(entry, "message") : entry;
+    if (typeof holder === "object" && holder !== null && "tag" in holder) {
+      walk.awaited.rows.push(holder);
+    }
   }
 );
-
-function handledRecord(
-  entry: unknown
-): { readonly messageId: string; readonly attempt: number } | undefined {
-  const data = customData(entry, HANDLED_ATTEMPT_ENTRY);
-  if (typeof data !== "object" || data === null) return undefined;
-  if (!("message_id" in data) || typeof data.message_id !== "string") return undefined;
-  if (!("attempt" in data) || typeof data.attempt !== "number") return undefined;
-  return { attempt: data.attempt, messageId: data.message_id };
-}
-
-const attempts = grownFold(
-  () => new Set<string>(),
-  (keys, entry) => {
-    const record = handledRecord(entry);
-    if (record !== undefined) keys.add(handledAttemptKey(record.messageId, record.attempt));
-  }
-);
-
-export function handledAttempts(entries: readonly unknown[]): Set<string> {
-  return new Set(attempts(entries));
-}
 
 export function handledMessages(entries: readonly unknown[]): ReadonlySet<string> {
-  return handled(entries).messages;
+  const walk = handled(entries);
+  readAwaitedRows(walk);
+  return walk.messages;
 }
 
 export type TypedInputOutcome =

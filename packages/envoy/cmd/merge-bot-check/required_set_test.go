@@ -455,7 +455,7 @@ jobs:
 func TestRequiredSetPackageJobs(t *testing.T) {
 	t.Parallel()
 	const prepare = `  prepare-packages:
-    if: github.event_name == 'pull_request' && !github.event.pull_request.draft && !inputs.selection
+    if: github.event_name == 'pull_request' && !github.event.pull_request.draft && (!inputs.selection || inputs.selection == 'required')
     runs-on: ubuntu-24.04
     steps: [{run: 'prepare'}]
 `
@@ -511,7 +511,8 @@ func TestRequiredSetPackageJobs(t *testing.T) {
 		{"ci ignores worker", ciNeeds, "    needs: [prepare-packages]\n", 1, `job "ci" must have needs`},
 		{"ci repeats worker", ciNeeds, "    needs: [package-part, package-part]\n", 1, `job "ci" must have needs`},
 		{"prepare threshold", "!inputs.selection", "!inputs.selection && github.event.pull_request.changed_files >= 6", 1, `job "prepare-packages" must run with if:`},
-		{"prepare ignores selection", " && !inputs.selection", "", 1, `job "prepare-packages" must run with if:`},
+		{"prepare ignores selection", " && (!inputs.selection || inputs.selection == 'required')", "", 1, `job "prepare-packages" must run with if:`},
+		{"prepare skips explicit required", "(!inputs.selection || inputs.selection == 'required')", "!inputs.selection", 1, `job "prepare-packages" must run with if:`},
 		{"worker on push", "github.event_name == 'pull_request' && needs.", "needs.", 1, `job "package-part" must run with if:`},
 		{"worker on empty parts", "outputs.parts != ''", "outputs.parts == ''", 1, `job "package-part" must run with if:`},
 		{"ci skips after skipped helpers", ciJoinCondition, ciReadyCondition, 1, `job "ci" must run with if:`},

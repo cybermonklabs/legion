@@ -187,6 +187,59 @@ func TestReconcileReopenResetsSharedReadBackoff(t *testing.T) {
 	}
 }
 
+func TestReconcileReopenIgnoresUnpublishedRetry(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, verdictAppID)
+	h.reconciler.now = time.Now
+	h.reconciler.retryNow = nil
+	h.listHead()
+	r := h.reconciler
+	unread := func() []unreadHead {
+		t.Helper()
+		heads, err := r.unreadHeads(h.ctx, UnreadGrace, 2, r.waitingHeads(r.clock(), false))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return heads
+	}
+	original := unread()
+	if len(original) != 1 {
+		t.Fatalf("before failing the retry writes, got %d unread heads, want one", len(original))
+	}
+	refused, cancel := context.WithCancel(h.ctx)
+	cancel()
+	for _, want := range []time.Duration{10 * time.Minute, 20 * time.Minute} {
+		if got := r.holdHeadAfterFailure(refused, original[0], true); got != want {
+			t.Fatalf("retry after a refused write = %s, want %s", got, want)
+		}
+	}
+	if heads := unread(); len(heads) != 0 {
+		t.Fatalf("local wait did not hold its own version, got %d unread heads", len(heads))
+	}
+	h.exec(`update pull_request_heads set opened_at = coalesce(opened_at, now()) + interval '1 second'
+		where repo = $1 and number = 7`, gitHubRepository)
+	work, err := r.schedule(h.ctx)
+	if err != nil || !work.ready() {
+		t.Errorf("reopened head is held by its previous version's local wait: %+v, %v", work, err)
+	}
+	heads := unread()
+	if len(heads) != 1 || heads[0].headVersion.Int64 != original[0].headVersion.Int64+1 {
+		t.Errorf("local wait excluded the reopened version: %+v", heads)
+		heads, err = r.unreadHeads(h.ctx, UnreadGrace, 2, pendingHeads{})
+		if err != nil || len(heads) != 1 {
+			t.Fatalf("read the reopened version without the prior version's wait: %+v, %v", heads, err)
+		}
+	}
+	if got := r.holdHeadAfterFailure(h.ctx, heads[0], true); got != 10*time.Minute {
+		t.Errorf("first retry of the reopened version = %s, want 10 minutes", got)
+	}
+	var workflows int
+	if err := h.pool.QueryRow(h.ctx, `select ci_reconcile_workflow_failures
+		from pull_request_heads where repo = $1 and number = 7`, gitHubRepository).Scan(&workflows); err != nil || workflows != 1 {
+		t.Fatalf("published workflow failures = %d, %v, want one", workflows, err)
+	}
+}
+
 func TestReconcileProcessesRecordExpiryWhileGitHubRetryWaits(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, verdictAppID)

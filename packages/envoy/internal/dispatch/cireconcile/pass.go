@@ -30,6 +30,7 @@ type unreadHead struct {
 	expiresAt        pgtype.Timestamptz
 	readCarried      bool
 	wholeAsked       bool
+	wholeAsks        int64
 	expired          bool
 	via              string
 	readFailures     int
@@ -43,15 +44,16 @@ const (
 	wholeReadVia     = `(h.ci_read_whole_sha = h.head_sha and h.read_via is not null and lower(h.read_via) <> lower(h.repo))`
 	headsQuerySelect = `
 	select h.repo, h.number, h.head_sha, h.ci_head_version, ` + currentCIStamp + `, h.ci_record_expires_at,
-	  h.ci_read_whole_sha is not distinct from h.head_sha, coalesce(h.ci_record_expires_at <= now(), false),
+	  h.ci_read_whole_sha is not distinct from h.head_sha, h.ci_read_whole_asks, coalesce(h.ci_record_expires_at <= now(), false),
 	  case when ` + wholeReadVia + ` then h.read_via else '' end,
 	  h.ci_reconcile_read_failures, h.ci_reconcile_workflow_failures
 	from pull_request_heads h
-	left join unnest($6::text[], $7::bigint[], $8::text[], $9::timestamptz[]) as r(repo, number, sha, read_at)
-	  on r.repo = h.repo and r.number = h.number and r.sha = h.head_sha` + headsOpen
-	headsQueryOrder = headsDue + retryDue + `coalesce($10::timestamptz, now())
+	left join unnest($7::text[], $8::bigint[], $9::text[], $10::bigint[], $11::timestamptz[]) as r(repo, number, sha, version, read_at)
+	  on r.repo = h.repo and r.number = h.number and r.sha = h.head_sha
+	  and r.version is not distinct from h.ci_head_version` + headsOpen
+	headsQueryOrder = headsDue + retryDue + `coalesce($12::timestamptz, now())
 	order by r.read_at nulls first, h.event_at desc nulls last, h.repo, h.number
-	limit $5`
+	limit $6`
 	unreadHeadsQuery = headsQuerySelect + headsUnread + headsQueryOrder
 
 	headsOpen = `
@@ -61,12 +63,13 @@ const (
 	headsDue    = `
 	  and (h.event_at is null or h.event_at <= now() - make_interval(secs => $1))
 	  and not exists (
-		select 1 from unnest($2::text[], $3::bigint[], $4::text[]) as w(repo, number, sha)
-		where w.repo = h.repo and w.number = h.number and w.sha = h.head_sha)`
+		select 1 from unnest($2::text[], $3::bigint[], $4::text[], $5::bigint[]) as w(repo, number, sha, version)
+		where w.repo = h.repo and w.number = h.number and w.sha = h.head_sha
+		  and w.version is not distinct from h.ci_head_version)`
 	retryDue = ` and coalesce(h.ci_reconcile_retry_at, '-infinity') <= `
 
 	owedHeads = `
-	from pull_request_heads h` + headsOpen + headsUnread + headsDue + retryDue + `coalesce($5::timestamptz, now())`
+	from pull_request_heads h` + headsOpen + headsUnread + headsDue + retryDue + `coalesce($6::timestamptz, now())`
 	owedHeadsQuery = `
 	select now(), min(h.event_at), count(*) filter (where h.event_at is null), count(*)` + owedHeads
 )
@@ -80,8 +83,8 @@ const notLeftUnread = `(h.ci_read_sha = h.head_sha or h.ci_record_expires_at > `
 
 func (r *Reconciler) unreadHeads(ctx context.Context, grace time.Duration, limit int, pending pendingHeads) ([]unreadHead, error) {
 	rows, err := r.Pool.Query(ctx, unreadHeadsQuery, grace.Seconds(),
-		pending.waitRepos, pending.waitNumbers, pending.waitSHAs, limit,
-		pending.readRepos, pending.readNumbers, pending.readSHAs, pending.readTimes, r.retryClock())
+		pending.waitRepos, pending.waitNumbers, pending.waitSHAs, pending.waitVersions, limit,
+		pending.readRepos, pending.readNumbers, pending.readSHAs, pending.readVersions, pending.readTimes, r.retryClock())
 	if err != nil {
 		return nil, err
 	}
@@ -90,7 +93,7 @@ func (r *Reconciler) unreadHeads(ctx context.Context, grace time.Duration, limit
 	for rows.Next() {
 		var head unreadHead
 		if err := rows.Scan(&head.repo, &head.number, &head.sha, &head.headVersion, &head.stamped, &head.expiresAt,
-			&head.wholeAsked, &head.expired, &head.via, &head.readFailures, &head.workflowFailures); err != nil {
+			&head.wholeAsked, &head.wholeAsks, &head.expired, &head.via, &head.readFailures, &head.workflowFailures); err != nil {
 			return nil, err
 		}
 		heads = append(heads, head)
@@ -107,7 +110,7 @@ type owedRead struct {
 
 func (r *Reconciler) readOwed(ctx context.Context, grace time.Duration, pending pendingHeads, c *counts) {
 	var owed owedRead
-	if err := r.Pool.QueryRow(ctx, owedHeadsQuery, grace.Seconds(), pending.waitRepos, pending.waitNumbers, pending.waitSHAs, r.retryClock()).
+	if err := r.Pool.QueryRow(ctx, owedHeadsQuery, grace.Seconds(), pending.waitRepos, pending.waitNumbers, pending.waitSHAs, pending.waitVersions, r.retryClock()).
 		Scan(&owed.readAt, &owed.oldest, &owed.undated, &owed.enumerated); err != nil {
 		if !r.cutShort(ctx, c) {
 			r.Logger.Warn("ci reconcile read no oldest owed head", "error", err)
@@ -461,35 +464,30 @@ func (r *Reconciler) leaveUnread(ctx context.Context, head unreadHead) {
 }
 
 func (r *Reconciler) answerWholeRead(ctx context.Context, head unreadHead) error {
-	return r.endWholeRead(ctx, head, func(tx pgx.Tx) error {
+	return duty.WriteFenced(ctx, r.Pool, pgx.TxOptions{}, func(tx pgx.Tx) error {
+		if err := r.clearWholeReadInTx(ctx, tx, head); err != nil {
+			return err
+		}
 		return r.markPullRequest(ctx, tx, head.repo, head.number, head.sha)
 	})
 }
 
-func (r *Reconciler) endWholeRead(ctx context.Context, head unreadHead, beside func(pgx.Tx) error) error {
-	tx, err := duty.BeginFenced(ctx, r.Pool, pgx.TxOptions{})
-	if err != nil {
-		return err
-	}
-	defer rollbackOnItsOwnContext(ctx, tx)
-	if err := delivery.ClearCIWholeRead(ctx, tx, head.repo, head.number, head.sha); err != nil {
-		return err
-	}
+func (r *Reconciler) clearWholeReadInTx(ctx context.Context, tx pgx.Tx, head unreadHead) error {
 	if head.readFailures != 0 || head.workflowFailures != 0 {
 		if _, err := tx.Exec(ctx, `update pull_request_heads set `+clearRetry+`
-			where repo = $1 and number = $2 and head_sha = $3 and ci_head_version is not distinct from $4::bigint`,
-			head.repo, head.number, head.sha, head.headVersion); err != nil {
+			where repo = $1 and number = $2 and head_sha = $3 and ci_read_whole_sha = $3
+			  and ci_head_version is not distinct from $4::bigint and ci_read_whole_asks = $5`,
+			head.repo, head.number, head.sha, head.headVersion, head.wholeAsks); err != nil {
 			return err
 		}
 	}
-	if err := beside(tx); err != nil {
-		return err
-	}
-	return tx.Commit(ctx)
+	return delivery.ClearCIWholeRead(ctx, tx, head.repo, head.number, head.sha, head.wholeAsks)
 }
 
 func (r *Reconciler) clearWholeRead(ctx context.Context, head unreadHead) {
-	if err := r.endWholeRead(ctx, head, func(pgx.Tx) error { return nil }); err != nil {
+	if err := duty.WriteFenced(ctx, r.Pool, pgx.TxOptions{}, func(tx pgx.Tx) error {
+		return r.clearWholeReadInTx(ctx, tx, head)
+	}); err != nil {
 		r.Logger.Warn("ci reconcile did not clear the whole-read request of a head it read whole", "repository", head.repo, "pr", head.number, "sha", head.sha, "error", err)
 	}
 }

@@ -32,6 +32,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natscred"
+	"github.com/sjawhar/envoy/natslevel"
 )
 
 func startService(t *testing.T, url string, keys testnats.CalloutKeys, deps Deps, decide DecideFunc) *Service {
@@ -492,7 +493,7 @@ func TestOneStoppedReplicaDelaysNoConnection(t *testing.T) {
 		require.NoError(t, err)
 		defer hung.Close()
 		received := make(chan struct{})
-		_, err = hung.QueueSubscribe(authSubject, queueGroup, func(*nats.Msg) { close(received) })
+		_, err = hung.QueueSubscribe(authSubject, natslevel.Queue(0), func(*nats.Msg) { close(received) })
 		require.NoError(t, err)
 		require.NoError(t, hung.FlushWithContext(testnats.Context(t)))
 
@@ -554,7 +555,7 @@ func TestEveryAdmittedUserExpiresWithin900Seconds(t *testing.T) {
 	const late = time.Minute
 	keys := testnats.NewCalloutKeys(t)
 	wire := newAuthWire(t, keys)
-	url := testnats.StartWithCallout(t, keys, wire.static)
+	url := startPatientCallout(t, keys, wire.static)
 	wire.listen(t, url)
 
 	issued := time.Now().Truncate(time.Second)

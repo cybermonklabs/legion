@@ -64,6 +64,7 @@ type workflowRuntime struct {
 	controllerP0                                            bool
 	recordStore                                             *record.Postgres
 	stateRun                                                string
+	selectedClaims                                          *selectedClaimPublication
 	bootSchemaVersion                                       int64
 	issueLocks                                              *issuelock.Locks
 	gatedSteps                                              []record.DesignStep

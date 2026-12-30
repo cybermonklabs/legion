@@ -85,9 +85,11 @@ const tables = [
   "doc_room_state",
   "artifact_versions",
   "artifact_version_forms",
+  "artifact_version_pass_owed",
   "artifacts",
   "issue_external_links",
   "issues",
+  "issue_continuations",
   "issue_folds",
   "issues_never_appended",
   "projects",
@@ -132,6 +134,7 @@ const tables = [
   "block_grammar_owed",
   "doc_compaction_owed",
   "request_keys",
+  "request_invocations",
   "session_moves",
   "session_owners",
   "session_projects",
@@ -222,6 +225,9 @@ const tablesIfPresent = [
   "pull_request_item_heads",
   "pull_request_items",
   "live_undelivered_marks_owed",
+  "session_use_restore_jobs",
+  "session_use_waiting",
+  "session_use_propagation",
   "writing_check_events",
   "word_questions",
   "ask_rewrites",
@@ -296,6 +302,10 @@ const rewrites = [
     table: "podview_metric_refreshes",
     set: "attempted_at = '-infinity', held_until = '-infinity'",
   },
+  {
+    table: "artifact_version_pass_sweep",
+    set: "after_artifact = NULL, marked = 0, finished_at = now(), left_rows = NULL, left_at = NULL",
+  },
 ];
 
 function scopedTables(): string {
@@ -318,6 +328,8 @@ const keptQuestionRevisions =
   "a key's kept question-map revision (migration 20261203165018_question_map_revisions): the sum of the key's rows, which rises with each write of what the key names and keeps rising from where it stood when the key is deleted and taken again, as the next scenario takes an issue key or a project key again, since no row is deleted but by a fold. A reader holding a question-map tag, as a page an earlier scenario left open can, is answered unchanged while the revisions the tag holds stand (internal/dispatch/api/question_map_etag.go): emptied, a key taken again would count up from 0 through the revisions an earlier scenario's tag holds";
 const keptAskCounts =
   "the kept ask counts and the marks and pending rows that say which of them no longer hold (migration 20261221015400_backlink_counts): the reset empties each of the twelve tables the count reads by DELETE, never TRUNCATE (the closure's deletes, and storeDeletes for graph_nodes and graph_tuples), and each DELETE fires that table's statement or row marking trigger (ENABLE ALWAYS), which marks each ask the deleted rows name or leaves a pending row that reaches it, so each count the reset changes is marked, a read answers it live, and the server's worker counts it again; a delete here would take the marks the reset wrote and leave a count of the rows it removed standing as exact, and the guards refuse any delete but the worker's (internal/dispatch/refs/kept_counts.go)";
+const keptWorkflowStepOrder =
+  "the projection of step runs and their counts: the reset deletes the workflow nodes and tuples, and their triggers empty the projection. Deleting it in that same statement would interfere with those triggers";
 const kept: Readonly<Record<string, string>> = {
   dashboard_builds: keptBuildAssets,
   dashboard_assets: keptBuildAssets,
@@ -326,6 +338,8 @@ const kept: Readonly<Record<string, string>> = {
     "the registry of live server processes (migration 0135): a process registers once, at boot, and GET /api/v1/dashboard/builds reads the builds the live ones serve from it",
   server_process_excerpts_owed_by_document:
     "each live server process's registration that it reads the excerpts a document owes from reference_excerpt_owed (migration 20261205112557), written with its server_processes row at boot and kept with it: emptied, every live process would read as a build before it, and each version that owes its document would also set every mention row null (internal/dispatch/processes)",
+  server_process_fence_protocols:
+    "each live server process's registration that it checks the Legion fence (migration 20261202165325), written with its server_processes row at boot and kept with it: emptied, every live process would read as a build before the fence, and every raise of a fence would answer 503 FENCE_NOT_CHECKED (internal/dispatch/processes)",
   server_process_keyword_spec_vectors:
     "each live server process's registration of how it reads the keyword table's issue versions (migration 20261202072449), written with its server_processes row at boot and kept with it: emptied, every live process would read as a build before it, and the keyword table's pass would narrow nothing (internal/dispatch/processes)",
   server_process_rank_lock_order:
@@ -354,6 +368,11 @@ const kept: Readonly<Record<string, string>> = {
   embeddings_rate_limit:
     "the embedder's token bucket, which the migration seeds and the server only updates (internal/dispatch/embedqueue/claim.go)",
   search_items_bm25_terms_fill: keptFillRecord,
+  workflow_step_order: keptWorkflowStepOrder,
+  workflow_step_groups: keptWorkflowStepOrder,
+  workflow_step_counts: keptWorkflowStepOrder,
+  workflow_step_fill:
+    "the singleton that migration inserts to track the step order fill. Readiness requires this row to say the fill is done",
   search_builtin_ranking:
     "a table that the server neither reads nor writes, whatever its migration's header says (migration 20261225134546_search_builtin_ranking)",
   meaning_vectors_fill:
@@ -413,6 +432,22 @@ const keptIfPresent: Readonly<Record<string, string>> = {
     "from when the record of session uses is complete (migration 20261229080204): an operator sets it by hand, and no scenario writes it",
   server_process_session_recording:
     "each live server process's registration that it records session uses (migration 20261229080304), written with its server_processes row at boot and kept with it: emptied, every live process would read as a build before it, and the key fill could not start (internal/dispatch/processes)",
+  session_use_state:
+    "the session-use record's one row, which its migration inserts: without it every read of the record fails and no use gets a number",
+  session_use_census:
+    "the session census's one row, which its migration inserts: without it the census never ends, and ReadSessionUseState, which joins it to session_use_state, finds no row",
+  session_use_broker_records:
+    "the broker's numbered rows: session_use_state keeps the newest number held, and the broker sends only later rows, so an emptied row does not come back",
+  session_use_historical_accounts:
+    "the projects of each account that a kept broker row names, gathered over time: the broker sends only those of now, so an emptied row loses the earlier ones",
+  session_use_own_records:
+    "Dispatch's own numbered rows: the hub's list names those the broker has not confirmed, so an emptied row reads as lost in a restore and can close its session",
+  session_use_floor_losses:
+    "the rows asked of the broker: it repeats its answer until Dispatch accepts it, and Dispatch refuses an answer to a row that is not here",
+  session_use_closures:
+    "the sessions closed for good: agent_sessions keeps restore_closed, and a replayed closing is not applied again",
+  session_use_sessions:
+    "the sessions that the census, a use, a broker batch or the waiting job entered, with their seals: session_use_census keeps that it is complete, so an emptied list reads as every session sealed",
   row_security_switch:
     "the row policies' one switch row, which its migration inserts: a trigger raises on any delete or truncate, so a reset that empties it fails",
   github_repository_identity_cursor:
@@ -670,8 +705,6 @@ async function resetQuietDatabase(): Promise<void> {
     await quiesceDocuments();
     return;
   }
-  // Only a hook quiets the document rooms of a running server, and a room could write into the
-  // emptied tables.
   const servers = dispatchProcesses.slice(0, harnessProcessCount);
   for (const server of servers) await stopProcess(server);
   try {

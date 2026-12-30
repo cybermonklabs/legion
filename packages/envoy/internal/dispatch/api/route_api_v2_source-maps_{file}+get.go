@@ -4,13 +4,14 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
-var _ = declareRow(func(s *server) routeRow {
-	return routeRow{
-		Method: http.MethodGet, Pattern: "/source-maps/{file}", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
-		Sight: sightDeployment,
-		Read:  readNoHistory,
+var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
+	return core.RouteRow{
+		Method: http.MethodGet, Pattern: "/source-maps/{file}", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
+		Sight: core.SightDeploymentForAPI,
+		Read:  core.ReadNoHistory,
 		Description: "The hidden source map of one chunk of a dashboard build, to any signed-in caller: a browser " +
 			"sign-in or a bearer token. {file} is the chunk's file name with .map added, matching " +
 			"^[A-Za-z0-9._-]+\\.js\\.map$ (index-<hash>.js.map for the chunk /assets/index-<hash>.js); the map is " +
@@ -24,14 +25,14 @@ var _ = declareRow(func(s *server) routeRow {
 			"SOURCE_MAP_NOT_FOUND for a name that is no chunk's map and for one no build stored. A process reads " +
 			"at most 4 maps at once; a read that cannot start within 3 s, and one whose read of the database does " +
 			"not end within 3 s, answer 503 SOURCE_MAPS_BUSY with Retry-After: 1.",
-		Handler:  s.getSourceMap,
-		Resource: "source-maps", Kind: kindBytes, Key: "{file}",
-		Shape: routeShape{
+		Handler:  (&server{Server: s}).getSourceMap,
+		Resource: "source-maps", Kind: core.KindBytesForAPI, Key: "{file}",
+		Shape: core.RouteShape{
 			Status:             http.StatusOK,
 			Opaque:             "a source map is the JSON the web build wrote (Source Map Revision 3), stored and written as it stands",
 			OpaqueContentTypes: []string{"application/json"},
-			Also:               []routeAnswer{{Status: http.StatusNotModified}},
+			Also:               []core.RouteAnswer{{Status: http.StatusNotModified}},
 		},
-		Refusals: []apicode.Refusal{undeclaredKeyRefusal, sourceMapMissingRefusal, sourceMapsBusyRefusal},
+		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal, sourceMapMissingRefusal, sourceMapsBusyRefusal},
 	}
 })

@@ -4,6 +4,8 @@ import (
 	"context"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgtype"
+
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
 )
@@ -17,13 +19,14 @@ const (
 var unrecordedBackoff = retry.Backoff{Base: UnrecordedRetry, Cap: UnrecordedRetryMax}
 
 type headKey struct {
-	repo   string
-	number int
-	sha    string
+	repo    string
+	number  int
+	sha     string
+	version pgtype.Int8
 }
 
 func (h unreadHead) key() headKey {
-	return headKey{repo: h.repo, number: h.number, sha: h.sha}
+	return headKey{repo: h.repo, number: h.number, sha: h.sha, version: h.headVersion}
 }
 
 type headWait struct {
@@ -55,14 +58,16 @@ func (r *Reconciler) besideMarks(now time.Time) bool {
 }
 
 type pendingHeads struct {
-	waitRepos   []string
-	waitNumbers []int64
-	waitSHAs    []string
-	waitSeconds []float64
-	readRepos   []string
-	readNumbers []int64
-	readSHAs    []string
-	readTimes   []time.Time
+	waitRepos    []string
+	waitNumbers  []int64
+	waitSHAs     []string
+	waitVersions []pgtype.Int8
+	waitSeconds  []float64
+	readRepos    []string
+	readNumbers  []int64
+	readSHAs     []string
+	readVersions []pgtype.Int8
+	readTimes    []time.Time
 }
 
 func (r *Reconciler) waitingHeads(now time.Time, marks bool) pendingHeads {
@@ -87,6 +92,7 @@ func (r *Reconciler) waitingHeads(now time.Time, marks bool) pendingHeads {
 			pending.waitRepos = append(pending.waitRepos, key.repo)
 			pending.waitNumbers = append(pending.waitNumbers, int64(key.number))
 			pending.waitSHAs = append(pending.waitSHAs, key.sha)
+			pending.waitVersions = append(pending.waitVersions, key.version)
 			recheckAt := due
 			if marks && wait.failures == 0 && wait.workflowFailures == 0 && r.markedAt.Add(MarkWindow).Before(due) {
 				recheckAt = r.markedAt.Add(MarkWindow)
@@ -98,6 +104,7 @@ func (r *Reconciler) waitingHeads(now time.Time, marks bool) pendingHeads {
 			pending.readRepos = append(pending.readRepos, key.repo)
 			pending.readNumbers = append(pending.readNumbers, int64(key.number))
 			pending.readSHAs = append(pending.readSHAs, key.sha)
+			pending.readVersions = append(pending.readVersions, key.version)
 			pending.readTimes = append(pending.readTimes, wait.readAt)
 		}
 	}
@@ -152,7 +159,6 @@ func (r *Reconciler) clearHeadRetry(ctx context.Context, head unreadHead) {
 	}
 }
 
-// retryClock is nil in production, so replicas write and compare deadlines on PostgreSQL's clock.
 func (r *Reconciler) retryClock() *time.Time {
 	if r.retryNow == nil {
 		return nil
@@ -162,7 +168,7 @@ func (r *Reconciler) retryClock() *time.Time {
 }
 
 func (r *Reconciler) writeHeadRetry(ctx context.Context, head unreadHead, after *time.Duration, failures, workflowFailures int) bool {
-	_, err := duty.ExecFenced(ctx, r.Pool, `
+	tag, err := duty.ExecFenced(ctx, r.Pool, `
 		update pull_request_heads
 		set ci_reconcile_retry_at = coalesce($5::timestamptz, clock_timestamp()) + $6::interval,
 		    ci_reconcile_read_failures = $7, ci_reconcile_workflow_failures = $8
@@ -172,7 +178,7 @@ func (r *Reconciler) writeHeadRetry(ctx context.Context, head unreadHead, after 
 	if err != nil && ctx.Err() == nil {
 		r.Logger.Warn("ci reconcile did not record a head's retry deadline", "repository", head.repo, "pr", head.number, "sha", head.sha, "error", err)
 	}
-	return err == nil
+	return err == nil && tag.RowsAffected() != 0
 }
 
 func (r *Reconciler) headRetryNextPass(head unreadHead) {

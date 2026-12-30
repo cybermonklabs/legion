@@ -38,7 +38,7 @@ func (r *seedRun) settleOwedWork(ctx context.Context) error {
 		return err
 	}
 	// kept for one release: decisions-step
-	if err := r.checkNoAsksOwed(ctx); err != nil {
+	if err := r.checkNoObjectsOwed(ctx); err != nil {
 		return err
 	}
 	if err := r.checkNoIssueAsksOwed(ctx); err != nil {
@@ -84,13 +84,13 @@ func (r *seedRun) checkKeywordFillCaughtUp(ctx context.Context) error {
 }
 
 // kept for one release: decisions-step
-func (r *seedRun) checkNoAsksOwed(ctx context.Context) error {
-	owed, err := graphcensus.AsksOwed(ctx, r.database)
+func (r *seedRun) checkNoObjectsOwed(ctx context.Context) error {
+	owed, err := graphcensus.ObjectsOwed(ctx, r.database)
 	if err != nil {
-		return fmt.Errorf("ask graphcensus.AsksOwed whether the seed left an ask or a follower naming no node: %w", err)
+		return fmt.Errorf("ask graphcensus.ObjectsOwed whether the seed left a row with no node: %w", err)
 	}
 	if owed {
-		return errors.New("the seed left the asks backfill owed: graphcensus.AsksOwed answers true, so an ask, an ask follower or an object of the store names no node, and a server's boot would run graphcensus.BackfillAsks over the seeded rows before it served")
+		return errors.New("the seed left the object backfill owed: graphcensus.ObjectsOwed answers true, so an issue, a document, an ask or a message has no node, and a server's boot would run graphcensus.BackfillObjects over the seeded rows before it served")
 	}
 	return nil
 }

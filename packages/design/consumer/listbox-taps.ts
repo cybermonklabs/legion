@@ -1,10 +1,12 @@
 import { expect, type Page } from "@playwright/test";
+import { expectInsideTheWindow, windowOfThePage } from "./rows";
 
 export async function tapListbox(page: Page, width: number, hybrid: boolean) {
   await page.setViewportSize({ width, height: 900 });
   await page.goto("/#listbox");
   const input = page.getByRole("combobox", { name: "Search labels" });
   await expect(input).toBeVisible();
+  await windowOfThePage(page, width);
   expect(await page.evaluate(() => ({
     touch: matchMedia("(any-pointer: coarse)").matches,
     mouse: matchMedia("(pointer: fine)").matches,
@@ -13,6 +15,7 @@ export async function tapListbox(page: Page, width: number, hybrid: boolean) {
   // real touch events directly to keep the mixed-pointer launch setting intact.
   const session = hybrid ? await page.context().newCDPSession(page) : undefined;
   const tap = async (x: number, y: number) => {
+    await expectInsideTheWindow(page, { x, y }, "the listbox page");
     if (!session) return page.touchscreen.tap(x, y);
     await session.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y }] });
     await session.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });

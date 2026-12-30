@@ -137,6 +137,46 @@ func waitForRow(t *testing.T, pool *store.Pool, instance string) int64 {
 	})
 }
 
+func TestIdleScheduleDoesNotDisplaceRunningPass(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, verdictAppID)
+	h.listHead()
+	instance := registerProcess(t, h.pool, 0)
+	h.reconciler.Instance = func() string { return instance }
+	release, _, started := holdLease(t, h.pool, func(context.Context) {
+		h.reconciler.beginPass()
+	})
+	testwait.Receive(t, "the start of the leased pass", started)
+	id := waitForRow(t, h.pool, instance)
+	if got := passOf(t, recent(t, h.pool), id).State; got != PassStateRunning {
+		t.Fatalf("leased pass before closing the pull request = %s, want running", got)
+	}
+	h.exec(`update pull_request_heads set state = 'closed' where repo = $1 and number = 7`, gitHubRepository)
+	other := h.replica()
+	idle := registerProcess(t, h.pool, 0)
+	other.Instance = func() string { return idle }
+	before := h.github.count()
+	other.runScheduled(h.ctx, nil)
+	if got := passOf(t, recent(t, h.pool), id).State; got != PassStateRunning {
+		t.Errorf("leased pass while a replica observes no owed work = %s, want running", got)
+	}
+	within, err := Passes(h.ctx, h.pool, processes.LiveWindow, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := passOf(t, within, id).State; got != PassStateRunning {
+		t.Errorf("leased pass in bounded history = %s, want running", got)
+	}
+	release()
+	other.runScheduled(h.ctx, nil)
+	if passes := recent(t, h.pool); len(passes) == 0 || passes[0].Instance != idle || passes[0].State != outcomeComplete {
+		t.Errorf("idle observation with the lease free has no completed receipt: %+v", passes)
+	}
+	if got := h.github.count(); got != before {
+		t.Errorf("idle observations sent %d GitHub requests, want zero", got-before)
+	}
+}
+
 func TestAPassHeldOpenReadsAsRunning(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, verdictAppID)

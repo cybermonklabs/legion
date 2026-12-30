@@ -18,10 +18,11 @@ const readSchedule = `
 	with unread as (
 		select h.event_at, greatest(now(), h.event_at + make_interval(secs => $1),
 			now() + make_interval(secs => w.wait_seconds),
-			now() + (h.ci_reconcile_retry_at - coalesce($6::timestamptz, now()))) as due_at
+			now() + (h.ci_reconcile_retry_at - coalesce($7::timestamptz, now()))) as due_at
 		from pull_request_heads h
-		left join unnest($2::text[], $3::bigint[], $4::text[], $5::float8[]) as w(repo, number, sha, wait_seconds)
-		  on w.repo = h.repo and w.number = h.number and w.sha = h.head_sha` + headsOpen + headsUnread + `
+		left join unnest($2::text[], $3::bigint[], $4::text[], $5::bigint[], $6::float8[]) as w(repo, number, sha, version, wait_seconds)
+		  on w.repo = h.repo and w.number = h.number and w.sha = h.head_sha
+		  and w.version is not distinct from h.ci_head_version` + headsOpen + headsUnread + `
 	)
 	select now(), least(min(due_at), (select min(coalesce(h.ci_record_expires_at, now()))` + expiryHeads + `)),
 		min(event_at) filter (where due_at <= now()),
@@ -43,7 +44,8 @@ func (r *Reconciler) schedule(ctx context.Context) (readScheduleResult, error) {
 	result := readScheduleResult{started: time.Now()}
 	ctx, cancel := context.WithTimeout(ctx, scheduleRetry)
 	defer cancel()
-	err := r.Pool.QueryRow(ctx, readSchedule, UnreadGrace.Seconds(), pending.waitRepos, pending.waitNumbers, pending.waitSHAs, pending.waitSeconds, r.retryClock()).
+	err := r.Pool.QueryRow(ctx, readSchedule, UnreadGrace.Seconds(), pending.waitRepos, pending.waitNumbers,
+		pending.waitSHAs, pending.waitVersions, pending.waitSeconds, r.retryClock()).
 		Scan(&result.owed.readAt, &next, &result.owed.oldest, &result.owed.undated, &result.owed.enumerated)
 	if err != nil {
 		return readScheduleResult{}, err
@@ -82,13 +84,13 @@ func (r *Reconciler) runScheduled(ctx context.Context, leases duty.Leases) time.
 		return r.scheduleAgain(ctx, err)
 	}
 	if !work.ready() {
-		r.recordIdleSchedule(started, &work.owed)
+		r.recordIdleSchedule(ctx, &work.owed)
+		r.report(&counts{owed: &work.owed}, nil, time.Since(started))
 		return work.next(time.Time{})
 	}
 
 	period := r.period()
 	due := time.Now()
-	// ExclusiveFenced uses Unix time to mark the shared period.
 	periodEnd := time.Unix(0, due.UnixNano()/int64(period)*int64(period)).Add(period)
 	ran := duty.ExclusiveFenced(ctx, r.Logger, leases, Lease, due, period, func(ctx context.Context) {
 		r.Pass(ctx)
@@ -120,10 +122,4 @@ func (r *Reconciler) scheduleAgain(ctx context.Context, err error) time.Time {
 	}
 	r.Logger.Warn("ci reconcile did not read its next owed head or record expiry", "error", err)
 	return time.Now().Add(scheduleRetry)
-}
-
-func (r *Reconciler) recordIdleSchedule(started time.Time, owed *owedRead) {
-	c := counts{owed: owed}
-	r.endPass(r.beginPass(), &c, nil, false)
-	r.report(&c, nil, time.Since(started))
 }

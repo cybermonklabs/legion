@@ -195,10 +195,9 @@ type Reconciler struct {
 	// nothing.
 	Pace       time.Duration
 	VerifyPace time.Duration
-	// PassTimeout is how long one pass may run, which its caller sets to the interval its loop
-	// runs the pass on, and that loop's period (serve). A pass that has not taken up every head it
-	// set out to take up by then ends where it stands, logs its one line and leaves the rest for the
-	// next pass. Zero is unbounded. A rate limit GitHub answers as the bound falls is still written
+	// PassTimeout is the bound on a pass and the shared period between read attempts.
+	// A pass that reaches the bound leaves the remaining heads owed. Zero leaves the pass unbounded.
+	// A rate limit GitHub answers as the bound falls is still written
 	// to the shared ledger after it, for up to githubapp's LimitRecordTimeout (5 s), so a pass's last
 	// write can end that much past PassTimeout.
 	PassTimeout time.Duration
@@ -229,7 +228,7 @@ type Reconciler struct {
 	VerifyLeases    duty.Leases
 	VerifyEvery     time.Duration
 	now             func() time.Time
-	retryNow        func() time.Time // Test clock for PostgreSQL retry deadlines.
+	retryNow        func() time.Time
 	passClock       clock.Clock
 	verifyPaceMu    sync.Mutex
 	verifySlotAt    time.Time
@@ -250,12 +249,9 @@ type Reconciler struct {
 	// its episode was retired, so a failed delete can be retried without another read or stop.
 	// Only Verify touches it. Each listing drops entries whose requests it no longer holds.
 	verifyCurrentness map[verifyCurrentnessKey]verifyCurrentness
-	// headWaits tracks unread heads whose reads failed or whose records still do not carry them.
-	// markedAt is the latest webhook mark read from the CI bucket. markCursor is where the
-	// last successful read of those marks ended.
-	headWaits  map[headKey]headWait
-	markedAt   time.Time
-	markCursor cistore.MarksCursor
+	headWaits         map[headKey]headWait
+	markedAt          time.Time
+	markCursor        cistore.MarksCursor
 	// githubNames is the name GitHub gives each row's repository, as a head's read answered it
 	// (learnGitHubName), keyed by the row's name. startRead says the first pass that took up
 	// heads has read their records and rollups (readStart).
@@ -265,9 +261,8 @@ type Reconciler struct {
 	// readRequestsRead counts the read requests this process's verify loop answered with a whole
 	// read since the last pass line, and readRequestCalls the GitHub requests every read of a read
 	// request sent meanwhile, answered or not. The pass line reports both and starts them again
-	// (report). A process that answers read requests and runs no pass never writes a pass line, so
-	// each answer's requests are also on the verify loop's own line for it ("ci verify read a held
-	// head from GitHub"). They are atomic: the verify loop and the pass run apart.
+	// (report). Each answer's requests are also on the verify loop's own log line for it
+	// ("ci verify read a held head from GitHub"). They are atomic because verification and reconciliation run apart.
 	readRequestsRead atomic.Int64
 	readRequestCalls atomic.Int64
 }
@@ -383,8 +378,6 @@ func (r *Reconciler) perPass() int {
 	return UnreadPerPass
 }
 
-// period is the period of the loop the pass runs in, the interval it runs the pass on:
-// PassTimeout, which its caller sets to that interval (cmd/dispatch), else Interval.
 func (r *Reconciler) period() time.Duration {
 	if r.PassTimeout > 0 {
 		return r.PassTimeout

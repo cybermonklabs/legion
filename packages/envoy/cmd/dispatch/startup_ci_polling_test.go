@@ -11,10 +11,11 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/cievidence"
+	"github.com/sjawhar/envoy/cirecord"
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
@@ -39,7 +40,6 @@ func TestLegacyCIPollingRetriesModeReadWithoutWake(t *testing.T) {
 		github := startCIReconcileGitHub(t)
 		_, pem := githubtest.Key(t)
 		boot := bootConfig{
-			CIReconcileAtStart:      true,
 			CIReconcilePassDeadline: clock.DeadlineAt(testwait.GiveUpAt(t)),
 			GitHubAPIBase:           github.URL,
 			VerdictAppID:            ciReconcileVerdictApp,
@@ -74,15 +74,15 @@ func TestLegacyCIPollingRetriesModeReadWithoutWake(t *testing.T) {
 			}
 		}
 
-		key := cistore.Key(ciReconcileOwner, ciReconcileName, "7", ciReconcileHeadSHA)
+		key := cirecord.Key(ciReconcileOwner, ciReconcileName, "7", ciReconcileHeadSHA)
 		awaitCIReconcileHeadRecord(t, ciStateBucket(t, natsURL), key)
 		testwait.Until(t, "the legacy verify loop to start its request watch", func() (string, bool) {
-			consumers, err := bus.ListConsumers(t.Context(), client.Connection(), "KV_"+bus.CIStateBucket)
+			consumers, err := envoybustest.ListConsumers(t.Context(), client.Connection(), "KV_"+cievidence.BucketName)
 			if err != nil {
 				return err.Error(), false
 			}
 			for _, consumer := range consumers {
-				if strings.HasSuffix(consumer.Config.FilterSubject, "."+bus.CIStateBucket+".verify.*.*.*.*") {
+				if strings.HasSuffix(consumer.Config.FilterSubject, "."+cievidence.BucketName+".verify.*.*.*.*") {
 					return consumer.Name, true
 				}
 			}
@@ -213,9 +213,10 @@ const legacyReconcileTestInstance = "da45d8e1-84da-4628-a86f-43c5c959cfe9"
 
 func waitForIdleLegacyReconcile(t *testing.T, database *store.Store, after time.Time) time.Time {
 	t.Helper()
-	var readAt time.Time
-	testwait.WithinPolling(t, 8*time.Second, 20*time.Millisecond, "legacy CI reconcile to finish its idle read of head deadlines", func() bool {
-		err := database.Pool.QueryRow(t.Context(), `
+	ctx := testwait.Context(t)
+	return testwait.Until(t, "legacy CI reconcile to finish its idle read of head deadlines", func() (time.Time, bool) {
+		var readAt time.Time
+		err := database.Pool.QueryRow(ctx, `
 			select owed_read_at from ci_reconcile_passes
 			where instance = $1 and outcome = 'complete' and heads_known = 0 and owed_read_at > $2
 			order by owed_read_at limit 1
@@ -223,20 +224,13 @@ func waitForIdleLegacyReconcile(t *testing.T, database *store.Store, after time.
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			t.Fatalf("read the idle CI reconcile receipt: %v", err)
 		}
-		return err == nil
+		return readAt, err == nil
 	})
-	return readAt
 }
 
 func waitForLegacyReconcileRecord(t *testing.T, natsURL string) {
 	t.Helper()
-	bucket := ciStateBucket(t, natsURL)
-	key := cistore.Key(ciReconcileOwner, ciReconcileName, "7", ciReconcileHeadSHA)
-	testwait.WithinPolling(t, 12*time.Second, 50*time.Millisecond, "legacy CI reconcile to write the newly owed head's record", func() bool {
-		_, err := bucket.Get(key)
-		return err == nil
-	})
-	awaitCIReconcileHeadRecord(t, bucket, key)
+	awaitCIReconcileHeadRecord(t, ciStateBucket(t, natsURL), cirecord.Key(ciReconcileOwner, ciReconcileName, "7", ciReconcileHeadSHA))
 }
 
 func startLegacyPollingForTest(t *testing.T, s *startupState) func() {

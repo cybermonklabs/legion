@@ -17,8 +17,8 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 
+	"github.com/sjawhar/envoy/cirecord"
 	"github.com/sjawhar/envoy/githubrate"
-	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
@@ -681,11 +681,11 @@ func TestAHeadWhoseUnmarkedRecordItsReadNamesIsStampedAndNotReadAgain(t *testing
 	advance := h.clockAt(h.ciClock.Now())
 	h.besideAListenerThatMarksRecords()
 	h.listHead()
-	h.putOlderListenerRecord(cistore.State{
-		Checks: map[string]cistore.Check{
+	h.putOlderListenerRecord(cirecord.State{
+		Checks: map[string]cirecord.Check{
 			"test": {Name: "test", CheckRunID: 1, Status: "completed", Conclusion: "failure", ObservedAt: "2026-11-05T03:01:00Z"},
 		},
-		Suites:      map[string]cistore.Suite{},
+		Suites:      map[string]cirecord.Suite{},
 		LastEventAt: h.ciClock.Now().UnixMilli(),
 	})
 	h.github.setCheckRuns(gitHubRepository, headSHA,
@@ -915,9 +915,9 @@ func TestReadRequestCallsCountUnderTheCIVerifyCallerKind(t *testing.T) {
 		t.Fatalf("the read request was not answered: %+v", listed)
 	}
 	core, _ := counter.Own(strconv.FormatInt(h.github.installationID(), 10))
-	if core[VerifyCaller] != 2 || core[githubrate.Other] != 0 {
-		t.Fatalf("the read request's calls counted %v, want its two reads (check runs, check suites) under %s and none under %s",
-			core, VerifyCaller, githubrate.Other)
+	if len(core) != 1 || core[VerifyCaller] != 2 {
+		t.Fatalf("the read request's calls counted %v, want only its two reads (check runs, check suites) under %s",
+			core, VerifyCaller)
 	}
 }
 
@@ -1137,7 +1137,7 @@ func (h *harness) expireRecord(repository string, number int64, sha string) {
 	if !ok {
 		h.t.Fatalf("%q is no owner/name", repository)
 	}
-	if err := h.ciBucket().Purge(cistore.Key(owner, name, strconv.FormatInt(number, 10), sha)); err != nil {
+	if err := h.ciBucket().Purge(cirecord.Key(owner, name, strconv.FormatInt(number, 10), sha)); err != nil {
 		h.t.Fatalf("expire the record of %s#%d at %s: %v", repository, number, sha, err)
 	}
 	h.exec(`update pull_request_heads set ci_record_expires_at = now() - interval '1 second' where repo = $1 and number = $2`, repository, number)
@@ -1327,13 +1327,13 @@ func (w *probingWriter) look(owner, repo, number, sha string) (failing, carried 
 	return w.failing[key], w.carried[key]
 }
 
-func (w *probingWriter) CarriesHead(owner, repo, number, sha string) (cistore.Carriage, error) {
+func (w *probingWriter) CarriesHead(owner, repo, number, sha string) (cirecord.Carriage, error) {
 	failing, carried := w.look(owner, repo, number, sha)
 	switch {
 	case failing:
-		return cistore.Carriage{}, errNoProbe
+		return cirecord.Carriage{}, errNoProbe
 	case carried:
-		return cistore.Carriage{Carried: true, Created: time.Now()}, nil
+		return cirecord.Carriage{Carried: true, Created: time.Now()}, nil
 	}
 	return w.Writer.CarriesHead(owner, repo, number, sha)
 }
@@ -1836,11 +1836,11 @@ func TestPassRecoversExpiredStampedHeadsWithoutPollingHealthyOnes(t *testing.T) 
 		h := newHarness(t, verdictAppID)
 		h.besideAListenerThatMarksRecords()
 		h.listHead()
-		h.putOlderListenerRecord(cistore.State{
-			Checks: map[string]cistore.Check{
+		h.putOlderListenerRecord(cirecord.State{
+			Checks: map[string]cirecord.Check{
 				"ci-ok": {Name: "ci-ok", CheckRunID: 1, Status: "completed", Conclusion: "success", ObservedAt: "2026-11-05T03:01:00Z"},
 			},
-			Suites:      map[string]cistore.Suite{},
+			Suites:      map[string]cirecord.Suite{},
 			LastEventAt: h.ciClock.Now().UnixMilli(),
 		})
 		h.issueInRepository(gitHubRepository, 7)
@@ -1884,10 +1884,6 @@ func TestPassRecoversExpiredStampedHeadsWithoutPollingHealthyOnes(t *testing.T) 
 		h.requireMarks(moved.Load(), map[string]int{}, "a read that failed at a head its pull request left while GitHub answered")
 	})
 
-	// A head GitHub refuses for good (404) is given up: stamped at its head and marked given up
-	// (ci_gave_up_sha), so subsequent passes leave it out at that commit. The issue holding its
-	// pull request is marked whether or not the bucket holds a record of the head. The deadline is
-	// cleared only when no record remains so it cannot outlive the bucket's retention.
 	for _, row := range []struct {
 		name            string
 		marking, record bool
@@ -1906,11 +1902,11 @@ func TestPassRecoversExpiredStampedHeadsWithoutPollingHealthyOnes(t *testing.T) 
 			}
 			h.listHead()
 			if row.record {
-				h.putOlderListenerRecord(cistore.State{
-					Checks: map[string]cistore.Check{
+				h.putOlderListenerRecord(cirecord.State{
+					Checks: map[string]cirecord.Check{
 						"ci-ok": {Name: "ci-ok", CheckRunID: 1, Status: "completed", Conclusion: "success", ObservedAt: "2026-11-05T03:01:00Z"},
 					},
-					Suites:      map[string]cistore.Suite{},
+					Suites:      map[string]cirecord.Suite{},
 					LastEventAt: h.ciClock.Now().UnixMilli(),
 				})
 			}

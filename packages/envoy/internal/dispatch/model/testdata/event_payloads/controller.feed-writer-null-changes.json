@@ -1,0 +1,13 @@
+{
+  "type": "controller.feed",
+  "payload": {
+    "project": "ACME",
+    "write": {
+      "event_type": "issue.updated",
+      "event_id": 1006,
+      "actor": {"kind": "system", "id": "example-controller"}
+    },
+    "changes": null,
+    "text": "No recorded change details"
+  }
+}
