@@ -329,6 +329,8 @@ fn a_unit_that_read_what_a_maker_removes_or_makes_anew_later_in_the_run_is_not_k
 
 /// The list of `maker` changes more than once in a run: `b` is made anew and then gone, or gone, back and gone again. Each
 /// time `reader` is decided again after it, or the run says that the next run starts it: it is never kept on a state between.
+/// Where the run names `reader` for the next run, and `reader` then finds all as it read it, the next run keeps it; and the
+/// run after that keeps all.
 #[test]
 fn a_unit_that_read_what_a_maker_lists_and_then_removes_in_the_same_run_is_not_kept_on_it() {
     let mut wrong = Vec::new();
@@ -377,6 +379,18 @@ fn a_unit_that_read_what_a_maker_lists_and_then_removes_in_the_same_run_is_not_k
                 wrong.push(format!(
                     "kept on a state between: {what}: reader holds {read:?}, there is {now:?}: {ends:?}"
                 ));
+            }
+            let is_named = later.iter().any(|unit| unit == "reader");
+            plugin.started.borrow_mut().clear();
+            let next = scratch.drive(&mut plugin);
+            let started = plugin.started.borrow().iter().flatten().filter(|one| one.unit == "reader").count();
+            if is_named && read == now && (next["reader"] != KEPT || started > 0) {
+                wrong
+                    .push(format!("named, found all as it read it, and not kept: {what}: started {started}: {next:?}"));
+            }
+            let rest = scratch.drive(&mut plugin);
+            if !rest.values().all(|end| *end == KEPT) {
+                wrong.push(format!("not at rest after the next run: {what}: {rest:?}"));
             }
         }
     }
