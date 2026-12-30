@@ -1502,7 +1502,7 @@ test.skipIf(withoutPython)(
         "    ;;",
         "  '')",
         '    [ -n "$DATABASE_URL" ] || { echo "DATABASE_URL required" >&2; exit 1; }',
-        `    env | grep -E '^(DATABASE_URL|DISPATCH_NATS_DISABLED|ENVOY_ACCOUNT_TOKEN_FILE|ENVOY_TOKEN|ENVOY_URL|NATS_URLS)=' | LC_ALL=C sort >>${JSON.stringify(seen)}`,
+        `    env | grep -E '^(DATABASE_URL|DISPATCH_NATS_DISABLED|ENVOY_ACCOUNT_TOKEN_FILE|ENVOY_MACHINE_ID|ENVOY_TOKEN|ENVOY_URL|NATS_URLS)=' | LC_ALL=C sort >>${JSON.stringify(seen)}`,
         `    echo 'msg="dispatch: listening"' "addr=127.0.0.1:$DISPATCH_PORT"`,
         "    ;;",
         "  *) exit 2 ;;",
@@ -1523,7 +1523,7 @@ test.skipIf(withoutPython)(
     const result = bash(
       [
         "set -euo pipefail",
-        "root=$1 evidence=$2 work=$2 R=$2 services_env=$2/services-env timeout_hook=",
+        "root=$1 evidence=$2 work=$2 R=$2 services_env=$2/services-env timeout_hook= tag=t",
         '. "$root/scripts/e2e/lib/rig.sh"',
         ...["fail", "service_value", "announced", "start_listening", "start_dispatch"].map(fn),
         'rig_program() { printf -v "$1" %s "$evidence/server"; }',
@@ -1539,6 +1539,7 @@ test.skipIf(withoutPython)(
     expect(readFileSync(seen, "utf8").trimEnd().split("\n")).toEqual([
       "settings",
       `DATABASE_URL=${database}`,
+      "ENVOY_MACHINE_ID=t",
       `ENVOY_TOKEN=${token}`,
       "ENVOY_URL=http://127.0.0.1:7",
       `NATS_URLS=${nats}`,

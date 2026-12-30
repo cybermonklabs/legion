@@ -37,6 +37,10 @@ type nativeChildRig struct {
 func newNativeChildRig(t *testing.T) *nativeChildRig {
 	t.Helper()
 	rig := newChildArchitectRig(t)
+	// The native worker reads its own board (nativeStopBoard), so the outbox keeps the fake's own
+	// Dispatch here: on the child-architect board too, the child would have two histories.
+	rig.dispatch.issueRow, rig.dispatch.statusWritten = nil, nil
+	rig.runner.dispatch = rig.dispatch
 	board := &nativeStopBoard{events: map[int64]json.RawMessage{}, children: map[string][]dispatch.IssueSummary{}}
 	return &nativeChildRig{childArchitectRig: rig, board: board, queue: nativeStopQueue(t, rig.pool, rig.records, board, rig.handlers...)}
 }

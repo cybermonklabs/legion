@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  The reads of a person's own threads and `GET /api/v2/me/inbox` show generated status comments by the same project access that selected their rows, including when access changes during a request.
+time: 2026-12-29T07:30:02.000000000Z
+custom:
+    Issue: status-comment-inbox

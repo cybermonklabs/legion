@@ -133,6 +133,10 @@ type bridge struct {
 	heldBack                   bool
 }
 
+// SessionVariable tells Claude Code which session this bridge started, so that claude-envoy knows whose input only the bridge
+// writes (packages/claude-envoy/hooks/session-hook.ts). A claude that an agent starts inherits it, and compares it with its own id.
+const SessionVariable = "LEGION_CLAUDE_BRIDGE_SESSION"
+
 func Run(ctx context.Context, cfg Config) (int, error) {
 	logOut := cfg.Log
 	if logOut == nil {
@@ -157,7 +161,7 @@ func Run(ctx context.Context, cfg Config) (int, error) {
 	defer closeInbox()
 
 	cmd := exec.Command(cfg.Argv[0], cfg.Argv[1:]...)
-	cmd.Env = append(slices.Clone(cfg.Env), InboxVariable+"="+inbox.path, InboxStopVariable+"="+inbox.path)
+	cmd.Env = append(slices.Clone(cfg.Env), InboxVariable+"="+inbox.path, InboxStopVariable+"="+inbox.path, SessionVariable+"="+cfg.SessionID)
 	cmd.Stderr = logOut
 	setParentDeathSignal(cmd)
 	stdin, err := cmd.StdinPipe()

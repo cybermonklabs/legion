@@ -60,6 +60,29 @@ func TestCallLineNamesCallerAccountRouteAndRateHeaders(t *testing.T) {
 	}
 }
 
+func TestRESTCommitCallLineNamesTheTemplate(t *testing.T) {
+	for _, row := range []struct {
+		name, head, route string
+	}{
+		{"SHA-1", strings.Repeat("a", 40), "/repos/{owner}/{repo}/commits/{sha}/check-runs"},
+		{"SHA-256", strings.Repeat("a", 64), "/repos/{owner}/{repo}/commits/{sha}/check-runs"},
+		{"malformed neighbor", strings.Repeat("a", 63), "/repos/{owner}/{repo}/commits/" + strings.Repeat("a", 63) + "/check-runs"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			r := newRuledRig(t, callLineRules(), Options{GitHubAPIHost: boundHost})
+			r.answerWith(conditionalAnswer(http.StatusOK, http.Header{}, `{}`))
+			path := "/repos/acme/a/commits/" + row.head + "/check-runs"
+			answer, body := r.get(r.client(workerPlaceholder), "https://"+boundHost+path, "Authorization", "Bearer "+workerPlaceholder)
+			if answer.StatusCode != http.StatusOK {
+				t.Fatalf("the call answered %d %q; want 200", answer.StatusCode, body)
+			}
+			if got := r.logs.callsAtLeast(t, 1)[0].fields["route"]; got != row.route {
+				t.Errorf("the call line's route = %#v; want %q", got, row.route)
+			}
+		})
+	}
+}
+
 // TestOldUserStillWorks: a client using the default agent-secrets user or any other
 // unattributed user is carried as before. Its call line omits the session, machine and
 // invocation. The route still templates the run number and omits the query, and GitHub's

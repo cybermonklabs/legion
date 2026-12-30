@@ -774,9 +774,9 @@ func filterOnLists(t *testing.T, rig *sessionConsumerRig, sessionID string, list
 func TestARelayWithholdsAListThatWaitsForItsConfirmation(t *testing.T) {
 	t.Parallel()
 	rig := newRelayRigUnowned(t, relayPauseFirst, relayPauseMax)
-	addStreamSubject(t, rig.harness.client.JS(), bus.ListTopicPrefix+">")
+	addStreamSubject(t, rig.harness.client.JS(), native.SessionListPrefix+">")
 	const sessionID = "ses_list_unconfirmed"
-	lists := []string{bus.ListTopicPrefix + sessionID, bus.ListTopicPrefix + "ses_list_unconfirmed_other"}
+	lists := []string{native.SessionListPrefix + sessionID, native.SessionListPrefix + "ses_list_unconfirmed_other"}
 	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
 	filterOnLists(t, rig.sessionConsumerRig, sessionID, lists...)
 	ctx := testwait.Context(t)
@@ -806,10 +806,10 @@ func TestARelayWithholdsAListThatWaitsForItsConfirmation(t *testing.T) {
 func TestARelayRestartLeavesOutAFollowOfAListThatAnEarlierListenerStored(t *testing.T) {
 	t.Parallel()
 	rig := newRelayRigPatient(t)
-	addStreamSubject(t, rig.harness.client.JS(), bus.ListTopicPrefix+">")
+	addStreamSubject(t, rig.harness.client.JS(), native.SessionListPrefix+">")
 	const sessionID = "ses_restart_list"
 	const followed = "notifications.dispatch.issue.RESTARTLIST.>"
-	lists := []string{bus.ListTopicPrefix + sessionID, bus.ListTopicPrefix + "ses_restart_list_other"}
+	lists := []string{native.SessionListPrefix + sessionID, native.SessionListPrefix + "ses_restart_list_other"}
 	standIn := startSessionStandIn(t, rig.url, sessionID, answerDone)
 	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
 	before, beforeSeq := rig.storeEvent(t, contracts.LegacyAgentSubject(sessionID))
@@ -3388,7 +3388,7 @@ func bindTestDurable(t *testing.T, rig *relayRig, name, subject string) {
 	if _, err := rig.harness.client.JS().AddConsumer(bus.Stream, &config); err != nil {
 		t.Fatalf("create the listener's durable: %v", err)
 	}
-	subscription, err := rig.harness.client.Subscribe(subject, bus.Stream, name, uncancelled(jetStreamDeliveryHandler(rig.harness.config)), natsgo.ManualAck())
+	subscription, err := rig.harness.client.Subscribe(bus.PushConsumer{Stream: bus.Stream, Name: name, FilterSubject: subject}, uncancelled(jetStreamDeliveryHandler(rig.harness.config)))
 	if err != nil {
 		t.Fatalf("bind the listener's durable: %v", err)
 	}
@@ -4046,16 +4046,29 @@ func testPausedProbeNakPacing(t *testing.T, phase string) {
 func TestDecodeStoredEnvelopeTakesWhatASendNowRefuses(t *testing.T) {
 	t.Parallel()
 	const past = 1 << 53
-	body := []byte(`{"event_id":"e1","source":"agent","source_event_id":"s1","topic":"notifications.agent.INFRA.x","dedupe_key":"d1","issued_at":1700000000,"payload_summary":"p","trace_id":"t1","expires_at":9007199254740992,"github_body":"x"}`)
-	var item contracts.Envelope
-	if err := decodeStoredEnvelope(body, &item); err != nil {
-		t.Fatalf("decodeStoredEnvelope = %v; want the stored message", err)
-	}
-	if item.ExpiresAt == nil || *item.ExpiresAt != past || item.GithubBody != "x" {
-		t.Fatalf("the stored message expires at %v with the body %q, want %d and x", item.ExpiresAt, item.GithubBody, past)
-	}
-	if err := item.ValidateSend(); err == nil {
-		t.Fatal("a send takes the message, so it is no message that a send refuses")
+	for _, row := range []struct {
+		name, members string
+		read          func(contracts.Envelope) bool
+	}{
+		{"a time past every whole double and a body of one character", `"expires_at":9007199254740992,"github_body":"x"`, func(item contracts.Envelope) bool {
+			return item.ExpiresAt != nil && *item.ExpiresAt == past && item.GithubBody == "x"
+		}},
+		{"a holder epoch below 1", `"holder_epoch":0`, func(item contracts.Envelope) bool {
+			return item.HolderEpoch != nil && *item.HolderEpoch == 0
+		}},
+	} {
+		body := []byte(`{"event_id":"e1","source":"agent","source_event_id":"s1","topic":"notifications.agent.INFRA.x","dedupe_key":"d1","issued_at":1700000000,"payload_summary":"p","trace_id":"t1",` + row.members + `}`)
+		var item contracts.Envelope
+		if err := decodeStoredEnvelope(body, &item); err != nil {
+			t.Errorf("%s: decodeStoredEnvelope = %v; want the stored message, since a refusal hands it to nobody", row.name, err)
+			continue
+		}
+		if !row.read(item) {
+			t.Errorf("%s: the stored message reads as %+v, want the values it holds", row.name, item)
+		}
+		if err := item.ValidateSend(); err == nil {
+			t.Errorf("%s: a send takes the message, so it is no message that a send refuses", row.name)
+		}
 	}
 }
 
