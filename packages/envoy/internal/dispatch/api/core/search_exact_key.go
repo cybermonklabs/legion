@@ -66,6 +66,7 @@ func (s *Server) readIssueKey(ctx context.Context, parameters SearchParameters, 
 	if ctx, parameters.Viewer, err = SnapshotViewerOf(ctx, tx); err != nil {
 		return displaymodel.SearchResponse{}, false, err
 	}
+	deadline = parameters.boundClock().Now().Add(bound)
 	projects := make([]string, len(keys))
 	for index, key := range keys {
 		projects[index], _, _ = strings.Cut(key, "-")
