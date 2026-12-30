@@ -486,6 +486,10 @@ for (const place of PHONE_PLACES) {
     for (const [index, offer] of place.offers.entries()) {
       await expect(acts.nth(index)).toHaveAccessibleName(offer);
     }
+    const pageActs = page
+      .locator("button:visible")
+      .filter({ hasText: /^(?:Comment|Flag|Suggest|Ask|Define)$/ });
+    await expect(pageActs).toHaveText(place.offers.filter((offer) => offer !== "Quote reply"));
     await bar.getByRole("button", { name: "Define", exact: true }).tap();
     await expect(popover(page)).toHaveAttribute("aria-label", named(ACCESS_WORDS));
   });
