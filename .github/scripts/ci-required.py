@@ -42,6 +42,9 @@ GUIDES = {
 }
 GUIDE_DIRS = {'docs/kubernetes', 'docs/rollbacks', 'docs/testing', 'docs/site/src/content/docs/dispatch/server'}
 
+DESIGN_ROOTS = ('packages/dispatch/web/src/', 'packages/proof-editor/src/')
+DESIGN_CONFIGS = {'.gitignore', '.ignore', 'biome.json', 'biome.jsonc', 'biome.design.jsonc'}
+
 GAZELLE_INPUTS = (
     '.bazelignore', '.bazelrc', 'REPO.bazel', 'WORKSPACE', 'WORKSPACE.bazel', 'go.work',
     *(':(glob)**/' + name for name in (
@@ -58,6 +61,8 @@ CENSUS = DISPATCH_API + '/tests/issues'
 CENSUS_INPUTS = DISPATCH_API + '/testdata/issue_key_census_inputs.txt'
 FENCE = DISPATCH + '/legion/fencemodel'
 GUIDE_TEST = 'bun_test_semantic_line_breaks_guides'
+DESIGN_TEST = 'check_biome_design'
+DESIGN_RULES_TEST = 'check_biome_design_test'
 FENCE_TEST = 'formal_model_dispatch_fence'
 CENSUS_TEST = 'issue_key_census_test'
 GRANT = 'packages/envoy/natsgrant'
@@ -68,7 +73,8 @@ GRANT_RENDERS = {
 PIN = 'packages/daemon'
 PIN_TEST = 'worker_omp_pin_test'
 PIN_INPUTS = {'', 'bazel/tools'}
-RELATED_TESTS = {f'//scripts:{GUIDE_TEST}', f'//{FENCE}:{FENCE_TEST}', f'//{CENSUS}:{CENSUS_TEST}', f'//{PIN}:{PIN_TEST}',
+RELATED_TESTS = {*(f'//scripts:{name}' for name in (GUIDE_TEST, DESIGN_TEST, DESIGN_RULES_TEST)),
+                 f'//{FENCE}:{FENCE_TEST}', f'//{CENSUS}:{CENSUS_TEST}', f'//{PIN}:{PIN_TEST}',
                  *(f'//{package}:{name}' for package, names in GRANT_RENDERS.items() for name in names)}
 FENCE_INPUTS = {FENCE, 'tests/models', *(DISPATCH + '/' + name for name in (
     'legion', 'api', 'api/apicode', 'api/core', 'store', 'processes',
@@ -111,6 +117,9 @@ def changed_inputs(base, head):
     files = git('diff', '--name-status', '--no-renames', '--ignore-submodules=none', '-z', base, head, '--')
     before, old_paths = tree_files(base)
     after, paths = tree_files(head)
+    for package in after:
+        if package == 'scripts/biome-design' or package.startswith('scripts/biome-design/'):
+            sys.exit(f'Design plugins must stay in //scripts, not //{package}')
     packages, modules, native = set(), set(), set()
     script_tests = set()
     entries = False
@@ -125,6 +134,13 @@ def changed_inputs(base, head):
         parents = [parent.as_posix() if parent.parts else '' for parent in PurePosixPath(path).parents]
         boundary = PurePosixPath(path).name in ('BUILD', 'BUILD.bazel')
         build_changed |= boundary
+        if path.startswith(DESIGN_ROOTS) or path in DESIGN_CONFIGS:
+            script_tests.add(DESIGN_TEST)
+            if PurePosixPath(path).name in DESIGN_CONFIGS:
+                script_tests.add(DESIGN_RULES_TEST)
+        if (path in ('bun.lock', 'scripts/package.json', 'scripts/check-biome-design.sh', 'MODULE.bazel') or
+                (path.startswith('scripts/biome-design/') and path.endswith('.grit'))):
+            script_tests.add(DESIGN_RULES_TEST)
         for tree in ([after] if status == 'A' and not boundary else [before, after]):
             package = next((parent for parent in parents if parent in tree), None)
             if package is None or tree[package] not in ('100644', '100755'):

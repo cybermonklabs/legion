@@ -344,6 +344,163 @@ class RequiredTest(RequiredFixture):
         self.comparison(root)
         self.assertIn(f'The change removes the package of {target}', self.select(removed, root, fails=True).stderr)
 
+    def test_design_rules_and_the_biome_pin_select_the_real_config_test(self):
+        inputs = runpy.run_path(str(SCRIPT))['changed_inputs']
+        with contextlib.chdir(self.root):
+            for path in ('bun.lock', 'scripts/package.json',
+                         'scripts/biome-design/native-control.grit', 'scripts/biome-design/extra/rule.grit',
+                         'scripts/check-biome-design.sh'):
+                with self.subTest(path=path):
+                    self.write(path)
+                    head = self.commit()
+                    self.assertEqual({'check_biome_design_test'}, inputs(self.base, head)[-1])
+                    self.base = head
+
+    def test_design_lint_runs_for_ignore_and_config_changes(self):
+        inputs = runpy.run_path(str(SCRIPT))['changed_inputs']
+        with contextlib.chdir(self.root):
+            for path in ('biome.design.jsonc', '.gitignore', 'packages/dispatch/web/src/.gitignore',
+                         'packages/proof-editor/src/ui/biome.jsonc', 'packages/dispatch/web/src/biome.json',
+                         'packages/proof-editor/src/ui/.ignore'):
+                with self.subTest(path=path):
+                    self.write(path)
+                    head = self.commit()
+                    self.assertEqual({'check_biome_design', 'check_biome_design_test'}, inputs(self.base, head)[-1])
+                self.base = head
+
+    def test_design_lint_leaves_symlinks_and_pattern_classes_to_biome(self):
+        inputs = runpy.run_path(str(SCRIPT))['changed_inputs']
+        self.write('packages/proof-editor/BUILD')
+        root = 'packages/proof-editor/src'
+        self.write(f'{root}/panel.tsx', 'export const panel = <span />;')
+        (self.root / root / '.gitignore').symlink_to('panel.tsx')
+        self.write(f'{root}/generated/.gitignore', '/panel[[:digit:]].tsx\n')
+        base = self.commit()
+        with contextlib.chdir(self.root):
+            for path in (f'{root}/panel.tsx', f'{root}/generated/panel1.tsx'):
+                with self.subTest(path=path):
+                    self.write(path, 'export const panel = <button />;')
+                    self.git('add', '-f', '--', path)
+                    head = self.commit()
+                    self.assertEqual({'check_biome_design'}, inputs(base, head)[-1])
+                base = head
+
+    def test_design_lint_runs_even_when_git_ignores_sources(self):
+        inputs = runpy.run_path(str(SCRIPT))['changed_inputs']
+        self.write('.gitignore', '*.BACKUP.*\ndist/\n')
+        for package, sources in [('dispatch', 'web/src'), ('proof-editor', 'src')]:
+            root = f'packages/{package}'
+            self.write(f'{root}/BUILD')
+            self.write(f'{root}/.gitignore', f'/{sources}/parent-ignored.tsx\n!/{sources}/panel.BACKUP.tsx\n')
+            self.write(f'{root}/{sources}/.gitignore', '/source-ignored.tsx\n')
+            base = self.commit()
+            for name in ('parent-ignored.tsx', 'panel.BACKUP.tsx', 'source-ignored.tsx', 'dist/panel.css'):
+                with self.subTest(root=root, name=name), contextlib.chdir(self.root):
+                    path = f'{root}/{sources}/{name}'
+                    self.write(path, 'export const button = <button />;')
+                    self.git('add', '-f', '--', path)
+                    head = self.commit()
+                    self.assertEqual({'check_biome_design'}, inputs(base, head)[-1])
+                base = head
+
+    def test_design_plugins_cannot_hide_behind_a_package_boundary(self):
+        inputs = runpy.run_path(str(SCRIPT))['changed_inputs']
+        for boundary in ('BUILD', 'experimental/BUILD.bazel'):
+            with self.subTest(boundary=boundary), contextlib.chdir(self.root):
+                self.git('checkout', '-q', '--detach', self.base)
+                self.write('scripts/biome-design/experimental/uncovered.grit')
+                self.write('scripts/biome-design/' + boundary)
+                head = self.commit()
+                with self.assertRaisesRegex(SystemExit, 'scripts/biome-design'):
+                    inputs(self.base, head)
+
+    def test_design_lint_leaves_deletions_and_exclusions_to_the_wrapper(self):
+        inputs = runpy.run_path(str(SCRIPT))['changed_inputs']
+        web = 'packages/dispatch/web/src'
+        self.write('packages/dispatch/BUILD')
+        self.write('packages/proof-editor/BUILD')
+        self.write(web + '/panel.tsx')
+        self.write(web + '/panel.test.tsx')
+        base = self.commit()
+        self.write(web + '/panel.test.tsx', 'edited')
+        edited = self.commit()
+        (self.root / web / 'panel.tsx').unlink()
+        deleted = self.commit()
+        for path in ('__tests__/widget.ts', '__fixtures__/component.tsx', 'fixtures/site.css', 'tests/other.js',
+                     'panel.e2e.ts', 'panel.spec.mjs'):
+            self.write('packages/proof-editor/src/' + path)
+        excluded = self.commit()
+        with contextlib.chdir(self.root):
+            for start, end in ((base, edited), (edited, deleted), (deleted, excluded)):
+                with self.subTest(start=start):
+                    self.git('checkout', '-q', '--detach', end)
+                    self.assertEqual({'check_biome_design'}, inputs(start, end)[-1])
+
+    def test_design_sources_select_only_the_design_check_in_required_ci(self):
+        design = '//scripts:check_biome_design'
+        guides = '//scripts:bun_test_semantic_line_breaks_guides'
+        self.results(f'source file //scripts:BUILD\nbun_test rule {design}\nbun_test rule {guides}\n'
+                     'bun_test rule //scripts:other', path='script_tests')
+        web = 'packages/dispatch/web/src'
+        editor = 'packages/proof-editor/src'
+        for directory in ('packages/dispatch', 'packages/proof-editor', web + '/child'):
+            self.write(directory + '/BUILD')
+        self.write(web + '/panel.tsx')
+        self.base = self.commit()
+        self.write(web + '/panel.tsx', 'changed')
+        changed = self.commit()
+        self.write(web + '/panel.tsx')
+        self.write(editor + '/style.css')
+        added = self.commit()
+        self.write(web + '/panel.tsx', 'changed')
+        self.write('CONTRIBUTING.md')
+        both = self.commit()
+        self.git('checkout', '-q', '--detach', self.base)
+        self.write(web + '/child/unit.ts')
+        nested = self.commit()
+        self.git('checkout', '-q', '--detach', self.base)
+        self.write(web + '/readme.txt')
+        self.write(editor + '/panel.tsx.bak')
+        non_sources = self.commit()
+        self.git('checkout', '-q', '--detach', self.base)
+        for path in (web + '-old/panel.tsx', editor + '2/style.css', 'packages/design/theme.ts'):
+            self.write(path)
+        unrelated = self.commit()
+        dispatch = 'source file //packages/dispatch:BUILD\n'
+        proof = 'source file //packages/proof-editor:BUILD\n'
+        combined = dispatch + proof + 'source file //:BUILD.bazel\n'
+        workspace = self.comparison('')
+        for head, rows, tests in (
+            (changed, dispatch, [design]),
+            (added, proof, [design]),
+            (both, combined, [guides, design]),
+            (nested, f'source file //{web}/child:BUILD\n', [design]),
+            (non_sources, dispatch + proof, [design]),
+            (unrelated, combined, []),
+        ):
+            with self.subTest(head=head):
+                self.git('checkout', '-q', '--detach', head)
+                self.results(rows, path=workspace / 'results')
+                self.assertEqual(tests, self.select(head, rows).stdout.splitlines())
+        self.git('checkout', '-q', '--detach', both)
+        self.assertEqual('', self.select(both, combined, mode=('larger',)).stdout)
+
+    def test_design_lint_selects_every_path_under_either_source_tree(self):
+        inputs = runpy.run_path(str(SCRIPT))['changed_inputs']
+        roots = {'packages/dispatch': 'web/src', 'packages/proof-editor': 'src'}
+        for package in roots:
+            self.write(f'{package}/BUILD')
+        base = self.commit()
+        with contextlib.chdir(self.root):
+            for package, source in roots.items():
+                for name in ('readme.txt', 'panel.tsx.bak', 'README', 'child/BUILD.bazel'):
+                    path = f'{package}/{source}/{name}'
+                    with self.subTest(path=path):
+                        self.write(path)
+                        head = self.commit()
+                        self.assertEqual({'check_biome_design'}, inputs(base, head)[-1])
+                    base = head
+
     def test_rename_deletion_and_root(self):
         (self.root / 'pkg/old').rename(self.root / 'scripts/new\n-file')
         (self.root / 'pkg/nested/removed').unlink()
@@ -705,6 +862,18 @@ go_test rule //{root}/api/tests/issues:issue_key_census_test
         head = self.commit()
         kept = f'source file //{daemon}:BUILD.bazel\n'
         self.comparison(kept + f'tool_harness_test rule {target}\n')
+        self.results(kept, path='present')
+        result = self.select(head, kept, fails=True)
+        self.assertIn(f'Bazel lists no small nonmanual test at {target}', result.stderr)
+
+    def test_a_scripts_change_that_drops_the_design_check_fails(self):
+        target = '//scripts:check_biome_design'
+        self.write('scripts/BUILD.bazel')
+        self.base = self.commit()
+        self.write('scripts/BUILD.bazel', 'no design check')
+        head = self.commit()
+        kept = 'source file //scripts:BUILD.bazel\nbun_test rule //scripts:check_biome_design_test\n'
+        self.comparison(kept + f'bun_test rule {target}\n')
         self.results(kept, path='present')
         result = self.select(head, kept, fails=True)
         self.assertIn(f'Bazel lists no small nonmanual test at {target}', result.stderr)

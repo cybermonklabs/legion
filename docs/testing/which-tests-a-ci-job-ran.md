@@ -16,7 +16,7 @@ Remove a label from `KNOWN_FAILURES` with its repair.
 The required check fails if a required test from the comparison base still exists under the same rule label but is no longer a small, non-manual test.
 Keep a small test at that label and add larger coverage under a new label, or first get an exception for that exact label reviewed and merged separately in `DEMOTION_EXCEPTIONS` on `main`.
 The check reports other removed or renamed tests without blocking the change.
-When a change selects the write-fence model, the issue key census part, the guide layout test, the natsgrant render tests or the worker pin test (`CONTRIBUTING.md` says which changes select them), the check fails if the change removes that test's package or if Bazel does not list that test as a small, non-manual test.
+When a change selects the write-fence model, the issue key census part, the guide layout test, the natsgrant render tests, the worker pin test, or the design check or its test (`CONTRIBUTING.md` says which changes select them), the check fails if the change removes that test's package or if Bazel does not list that test as a small, non-manual test.
 It also fails if a change to the package of one of these tests drops that test, or if a change selects the census part and the census package does not exist.
 Bazel need not list a label that `DEMOTION_EXCEPTIONS` names.
 The census part's own check fails unless the part ran `TestTheIssueKeyCensusPartsHoldEveryRow` by that name.
