@@ -340,7 +340,7 @@ func stCheck(c stCase) stOutcome {
 			continue
 		}
 		if ph.Conclusion != jh.Conclusion {
-			o.violations = append(o.violations, fmt.Sprintf("head %s published conclusion %q, judged %q", h, ph.Conclusion, jh.Conclusion))
+			o.violations = append(o.violations, fmt.Sprintf("head %s published conclusion %q, judged %q", jh.Head, ph.Conclusion, jh.Conclusion))
 		}
 		for k, p := range ph.PullRequests {
 			j := jh.PullRequests[k]
@@ -352,6 +352,7 @@ func stCheck(c stCase) stOutcome {
 			}
 			settled := c.baseSettled(j.Number)
 			baseOverlay := j.Kind == mergewindow.NotJudged && settled
+			confirmed := mergewindow.ConfirmedHoldersForTest(j)
 			if j.Kind == mergewindow.NotJudged && !settled {
 				o.unsettled++
 				if m, place, ok := c.member(j.Number); ok && jh.Head == "hU" && m.own == ownStrictGreen && realized[place].base {
@@ -361,13 +362,19 @@ func stCheck(c stCase) stOutcome {
 			switch {
 			case p.Number != j.Number:
 				o.violations = append(o.violations, fmt.Sprintf("at %s #%d published in the place of #%d", jh.Head, p.Number, j.Number))
-			case baseOverlay && strings.Contains(j.Line, " merges first: wait for it to merge,"):
+			case baseOverlay && len(confirmed) > 0:
 				o.confirmed++
 				if !reflect.DeepEqual(p, j) || len(j.Unread) == 0 || ph.Conclusion != "failure" ||
-					ph.Title != jh.Title || !strings.HasPrefix(ph.Title, "Held by ") ||
-					!strings.Contains(ph.Summary, j.Line) {
+					ph.Title != jh.Title || !strings.Contains(ph.Summary, j.Line) {
 					o.violations = append(o.violations, fmt.Sprintf("#%d at %s published %q (%s), want failure with title %q and unchanged judged line %q",
-						j.Number, h, ph.Title, ph.Conclusion, jh.Title, j.Line))
+						j.Number, jh.Head, ph.Title, ph.Conclusion, jh.Title, j.Line))
+				}
+				titleWords := strings.Fields(strings.ReplaceAll(ph.Title, ",", " "))
+				for _, holder := range confirmed {
+					if !slices.Contains(titleWords, fmt.Sprintf("#%d", holder.Number)) {
+						o.violations = append(o.violations, fmt.Sprintf("#%d at %s published %q without holder #%d",
+							j.Number, jh.Head, ph.Title, holder.Number))
+					}
 				}
 			case baseOverlay && p.Kind == mergewindow.ConflictsWithBase:
 				o.published++
