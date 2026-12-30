@@ -14,9 +14,19 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
+// The persisted shapes of a run. A build claims the runs whose shape is at most its Shape.
+const (
+	// AskShape is the shape of a run in Ask: each row of its plans waits for the person.
+	AskShape = 1
+	// AutoReviewShape is the shape of a run in Auto-review: a plan of it can hold rows Auto-review
+	// approved beside rows that wait for the person, which a build that claims only AskShape runs
+	// would end as done, so only a build that knows Auto-review claims it.
+	AutoReviewShape = 2
+)
+
 const (
 	// Shape is the highest persisted run shape this package can claim.
-	Shape         = 1
+	Shape         = AutoReviewShape
 	RunsChannel   = "dispatch_going_runs"
 	EventsChannel = "dispatch_going_run_events"
 	FrameBatch    = 256
@@ -82,7 +92,8 @@ type Run struct {
 	FinishedAt   *time.Time `json:"finished_at"`
 }
 
-// NewRun names the validated request. Create derives its conversation from Continues.
+// NewRun names the validated request. Create derives its conversation from Continues. An empty
+// Mode takes the mode of the run it continues, else the person's saved mode (SavedMode).
 type NewRun struct {
 	ID, Login, Words        string
 	Context                 *Context
@@ -117,6 +128,7 @@ func Create(ctx context.Context, tx pgx.Tx, run NewRun, grant Grant) (Run, error
 	}
 
 	conversation := run.ID
+	var continuedMode string
 	if run.Continues != nil {
 		var state string
 		var latest bool
@@ -124,9 +136,9 @@ func Create(ctx context.Context, tx pgx.Tx, run NewRun, grant Grant) (Run, error
 		// this also holds if two start transactions began in a different order than they locked.
 		err := tx.QueryRow(ctx, `
 			select coalesce(r.conversation_id, r.id)::text, r.state,
-			  not exists (select 1 from going_runs n where n.continues = r.id)
+			  not exists (select 1 from going_runs n where n.continues = r.id), coalesce(r.mode, '')
 			from going_runs r where `+visibleRun,
-			*run.Continues, run.Login, kept.Seconds()).Scan(&conversation, &state, &latest)
+			*run.Continues, run.Login, kept.Seconds()).Scan(&conversation, &state, &latest, &continuedMode)
 		if err != nil {
 			return Run{}, err
 		}
@@ -136,6 +148,16 @@ func Create(ctx context.Context, tx pgx.Tx, run NewRun, grant Grant) (Run, error
 		if !Ended(state) {
 			return Run{}, ErrNotEnded
 		}
+	}
+	if run.Mode == "" {
+		run.Mode = continuedMode
+	}
+	if run.Mode == "" {
+		saved, err := SavedMode(ctx, tx, run.Login)
+		if err != nil {
+			return Run{}, err
+		}
+		run.Mode = saved
 	}
 
 	var chip any
@@ -154,7 +176,7 @@ func Create(ctx context.Context, tx pgx.Tx, run NewRun, grant Grant) (Run, error
 		values ($1::uuid, $2, $3, $4::jsonb, $5::uuid, $6::uuid, nullif($7, ''), $8, $9, nullif($10, ''),
 		  'queued', $11, $12, $13, $14)
 		returning `+runColumns,
-		run.ID, run.Login, run.Words, chip, conversation, run.Continues, run.Kind, run.Level, run.Mode, run.Line, Shape,
+		run.ID, run.Login, run.Words, chip, conversation, run.Continues, run.Kind, run.Level, run.Mode, run.Line, shapeOf(run.Mode),
 		run.Origin.Client(), run.Origin.CallerKind(), run.Origin.CallerID()))
 	if err != nil {
 		return Run{}, fmt.Errorf("record the run: %w", err)

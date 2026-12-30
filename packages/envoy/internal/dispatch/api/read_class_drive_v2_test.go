@@ -118,6 +118,7 @@ func init() {
 	read("/lens-kinds", "/lens-kinds", `\bfrom\s+graph_nodes\s+catalogued\b`)
 	read("/going-runs/{id}", "/going-runs/$goingRun", `\bfrom\s+going_runs\s+r\s+where\b`)
 	read("/going-runs/{id}/events", "/going-runs/$goingRun/events", `\bfrom\s+going_run_events\b`)
+	read("/me/approval-mode", "/me/approval-mode", `\bfrom\s+user_going_settings\s+where\s+login\b`)
 	readRowDrives["GET /api/v2/going-runs/{id}/plan"] = rowDrive{
 		target:    "/api/v2/going-runs/$goingRun/plan",
 		statement: statementOf(`\bfrom\s+going_plans\s+p\b`),

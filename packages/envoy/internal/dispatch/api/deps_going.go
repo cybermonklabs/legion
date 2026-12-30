@@ -15,6 +15,14 @@ type goingDeps struct {
 	// ChangeWriter writes the words of a planned change that the person did not give. A server
 	// with it and a Decider turns command-bar requests into plans.
 	ChangeWriter ChangeWriter
+	// WouldDeliver says whether a change's event would reach an agent session, and on which owner
+	// subjects it is sent, so that Auto-review makes its row wait (cmd/dispatch:
+	// outbox.WouldDeliver). Nil makes every such row wait.
+	WouldDeliver DeliveryRule
+	// WouldDeliverStored is WouldDeliver over the events a write stored in its open transaction,
+	// which Auto-review checks before the write of a row it passed commits (cmd/dispatch:
+	// outbox.WouldDeliverStored). Nil puts every such row back to wait.
+	WouldDeliverStored StoredDeliveryRule
 	// GoingFrozenSearch, where a test process sets it (cmd/dispatch:
 	// DISPATCH_TEST_GOING_FROZEN_SEARCH, under the test hooks), gives the card's seeding search
 	// production's frozen answer to the question in place of the local search (goingSearch). Nil
@@ -33,6 +41,10 @@ type GoingDepsInput struct {
 	Decider *Decider
 	// ChangeWriter writes a planned change's missing words; see Deps.ChangeWriter.
 	ChangeWriter ChangeWriter
+	// WouldDeliver is Auto-review's delivery rule; see Deps.WouldDeliver.
+	WouldDeliver DeliveryRule
+	// WouldDeliverStored is its rule over stored events; see Deps.WouldDeliverStored.
+	WouldDeliverStored StoredDeliveryRule
 	// GoingFrozenSearch is the card's frozen seeding search; see Deps.GoingFrozenSearch.
 	GoingFrozenSearch *GoingFrozenSearch
 	GoingRunEvents    *GoingRunEventSignal

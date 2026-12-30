@@ -51,6 +51,9 @@
     "reason": {
       "type": "string"
     },
+    "review": {
+      "$ref": "#/components/schemas/GoingPlanRowReview"
+    },
     "row": {
       "type": "integer"
     },

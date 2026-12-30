@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/modelpace"
+	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/podview"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
@@ -179,6 +180,8 @@ func (startup *startupState) configureRuntime() {
 	if answerer != nil {
 		built.Answerer = answerer
 		built.ChangeWriter = changeWriter
+		built.WouldDeliver = outbox.WouldDeliver
+		built.WouldDeliverStored = outbox.WouldDeliverStored
 		built.AnswerModel = boot.Writing.CommandBarModel.Deployment
 	}
 	if boot.PodView.Enabled() {

@@ -56,7 +56,23 @@ type Row struct {
 	Needs     []int                 `json:"needs"`
 	Created   string                `json:"created,omitempty"`
 	Reason    string                `json:"reason,omitempty"`
+	Review    *RowReview            `json:"review,omitempty"`
 	Observation
+}
+
+// The outcomes of Auto-review's judgment of a row.
+const (
+	ReviewPassed = "passed"
+	ReviewWaits  = "waits"
+)
+
+// RowReview is how Auto-review judged a row of a run in that mode: passed, so the row was written
+// with no wait, or waits for the person, and why. NeedsRow names the earlier row whose wait a row
+// that needs it waits for. A plan of a run in Ask has none.
+type RowReview struct {
+	Outcome  string `json:"outcome" enum:"passed,waits"`
+	Reason   string `json:"reason" enum:"asked,not_asked,unsure,needs,always_waits,agent_session,text"`
+	NeedsRow *int   `json:"needs_row,omitempty"`
 }
 
 // Plan is the persisted, person-visible review and execution state of one proposal.

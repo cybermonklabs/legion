@@ -227,7 +227,10 @@ func TestTheGoingCatalogueChecksABodyAgainstTheSchemaItsRouteNames(t *testing.T)
 
 const goingAddedRoute = "POST /api/v2/issues/{key}/notes"
 
-var goingUnattended = []string{}
+var goingUnattended = []string{
+	"DELETE /api/v2/asks/{id}/followers/{session_id}", "DELETE /api/v2/issues/{key}/claim", "PATCH /api/v2/issues/{key}",
+	"POST /api/v2/issues", "PUT /api/v2/asks/{id}/followers/{session_id}", "PUT /api/v2/issues/{key}/claim",
+}
 
 func goingRouteNamed(t *testing.T, routes []apiRoute, name string) apiRoute {
 	t.Helper()

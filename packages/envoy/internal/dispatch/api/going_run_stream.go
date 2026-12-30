@@ -208,11 +208,7 @@ func (s *server) createGoingRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	mode := input.Mode
-	switch mode {
-	case "":
-		mode = "ask"
-	case "ask", "auto_review":
-	default:
+	if mode != "" && !goingrun.KnownMode(mode) {
 		writeError(w, r, apicode.RunModeUnknown, "mode must be ask or auto_review")
 		return
 	}

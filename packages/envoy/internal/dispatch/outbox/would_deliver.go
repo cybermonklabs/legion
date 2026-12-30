@@ -1,0 +1,158 @@
+package outbox
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/outbox/threadreach"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+)
+
+const wouldDeliverRoutingSQL = `
+	select coalesce(i.route, ai.route), ` + threadreach.IssueSessionClaimantSQL + `,
+	       coalesce(ar.slug, ''), coalesce(i.project_key, ar.project_key, '')
+	from (select $1::text as issue_key, $2::uuid as artifact_id) e
+	left join issues i on i.key = e.issue_key
+	left join artifacts ar on ar.id = e.artifact_id
+	left join issues ai on ai.key = ar.issue_key
+`
+
+// WouldDeliver reports whether event, were its actor to write it now, would reach an agent
+// session: whether the destinations the publisher selects for it (eventDestinations) hold a
+// session's own subject or a role's topic. The selection reads the routing a batch would read of
+// the event's owner now, with the recipients a batch's lookups would read, and the payload decoded
+// from JSON as a batch decodes a stored event's. routeSet is the route the write that appends
+// event sets on its issue ("" clears it), nil for a write that sets none: a batch reads the route
+// when it publishes the event, so the write's own event goes to the route it sets. notify says
+// whether the broker would mark the event as one that notifies (events.Broker.Notify). It also
+// answers the owner subjects the publisher sends the event on for whoever follows its owner
+// (ownerSubjects), none for a quiet event: no recipient lookup names who listens there, and a
+// session that subscribed to one of them hears the event too, so the caller asks the listener. It
+// writes nothing. An event that names no issue, document or project reaches nobody.
+func WouldDeliver(ctx context.Context, db store.Queryer, notify func(model.Event) bool, event model.Event, routeSet *string) (bool, []string, error) {
+	if event.IssueKey == nil && event.ArtifactID == nil && event.ProjectKey == nil && event.Project == "" {
+		return false, nil, nil
+	}
+	event.Notify = notify(event)
+	encoded, err := json.Marshal(event.Payload)
+	if err != nil {
+		return false, nil, fmt.Errorf("encode the payload of a %s event: %w", event.Type, err)
+	}
+	event.Payload = nil
+	if err := json.Unmarshal(encoded, &event.Payload); err != nil {
+		return false, nil, fmt.Errorf("decode the payload of a %s event: %w", event.Type, err)
+	}
+	if members, ok := event.Payload.(map[string]any); ok {
+		delete(members, "mentions")
+	}
+	item := &batchEvent{pendingEvent: pendingEvent{event: event}}
+	var project string
+	err = db.QueryRow(ctx, wouldDeliverRoutingSQL, event.IssueKey, event.ArtifactID).Scan(
+		&item.routing.route, &item.routing.claimant, &item.slug, &project)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return false, nil, fmt.Errorf("read the routing of a %s event: %w", event.Type, err)
+	}
+	if routeSet != nil {
+		item.routing.route = nil
+		if *routeSet != "" {
+			item.routing.route = routeSet
+		}
+	}
+	if item.event.Project == "" && event.ProjectKey != nil {
+		item.event.Project = *event.ProjectKey
+	}
+	if item.event.Project == "" {
+		item.event.Project = project
+	}
+	if item.item, err = envelope(item.event, item.slug, nil); err != nil {
+		return false, nil, fmt.Errorf("build the envelope of a %s event: %w", event.Type, err)
+	}
+	reaches, err := reachAgentSession(ctx, db, []*batchEvent{item})
+	if err != nil {
+		return false, nil, err
+	}
+	return reaches, heardOwnerSubjects(item), nil
+}
+
+// WouldDeliverStored is WouldDeliver over the events stored with ids, read through db as the
+// publisher reads them, also from the transaction that stored them before it commits: whether one
+// reaches an agent session, and the owner subjects each is sent on. An event stored as reaching
+// nobody (events.ReachesNobody) is sent nowhere; an event with no owner is sent to the session it
+// targets, so it reaches one; and an id db holds no row of, such as one an attempt that rolled back
+// stored, is left out.
+func WouldDeliverStored(ctx context.Context, db store.Queryer, ids []int64) (bool, []string, error) {
+	if len(ids) == 0 {
+		return false, nil, nil
+	}
+	items, err := readEvents(ctx, db, ids)
+	if err != nil {
+		return false, nil, fmt.Errorf("read the stored events: %w", err)
+	}
+	var owned []*batchEvent
+	var owners []string
+	for _, item := range items {
+		if item.reachesNobody {
+			continue
+		}
+		if item.event.IssueKey == nil && item.event.ArtifactID == nil && item.event.ProjectKey == nil {
+			return true, nil, nil
+		}
+		if item.item, err = envelope(item.event, item.slug, nil); err != nil {
+			return false, nil, fmt.Errorf("build the envelope of stored event %d: %w", item.event.ID, err)
+		}
+		owned = append(owned, item)
+		owners = append(owners, heardOwnerSubjects(item)...)
+	}
+	reaches, err := reachAgentSession(ctx, db, owned)
+	if err != nil {
+		return false, nil, err
+	}
+	return reaches, owners, nil
+}
+
+// heardOwnerSubjects is the owner subjects item is sent on that a session subscribed to one of them
+// hears: none for a quiet event (events.Quiet), whose envelope says so and which a session's client
+// drops from a topic it subscribed to.
+func heardOwnerSubjects(item *batchEvent) []string {
+	if events.Quiet(item.event) {
+		return nil
+	}
+	return ownerSubjects(item.event, item.item)
+}
+
+func reachAgentSession(ctx context.Context, db store.Queryer, items []*batchEvent) (bool, error) {
+	want := newWanted()
+	for _, item := range items {
+		_, _ = eventDestinations(item, want)
+	}
+	found, err := loadLookups(ctx, db, want)
+	if err != nil {
+		return false, fmt.Errorf("read the recipients of %d events: %w", len(items), err)
+	}
+	for _, item := range items {
+		selected, err := eventDestinations(item, found)
+		if err != nil {
+			return false, fmt.Errorf("list the destinations of a %s event: %w", item.event.Type, err)
+		}
+		for _, destination := range selected.list {
+			if reachesSession(destination.subject) {
+				return true, nil
+			}
+		}
+	}
+	return false, nil
+}
+
+func reachesSession(subject string) bool {
+	return strings.HasPrefix(subject, contracts.RoleTopicPrefix) || strings.HasPrefix(subject, agentSubjectPrefix)
+}
+
+var agentSubjectPrefix = strings.TrimSuffix(contracts.LegacyAgentSubject("-"), "-")

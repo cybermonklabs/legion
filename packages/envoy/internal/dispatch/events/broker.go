@@ -223,6 +223,7 @@ func (b *Broker) QueueAppendWithLogins(batch *store.WriteBatch, e model.Event, l
 		if err := row.Scan(&event.ID, &event.Seq, &event.CreatedAt, &threadLogins, &closedAt, &rankRevision, &unmet); err != nil {
 			return fmt.Errorf("insert event: %w", err)
 		}
+		batch.StoredEvent(event.ID)
 		if logins != nil {
 			withLogins, err := withThreadLogins(event.Payload, threadLogins)
 			if err != nil {

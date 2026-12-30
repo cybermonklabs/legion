@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
@@ -43,7 +44,7 @@ func (s *server) loadAskOwner(ctx context.Context, q queryer, askID string) (own
 	return ownerOf(issueKey, artifactID), nil
 }
 
-func (s *server) loadAskOwnerAndScope(ctx context.Context, q queryer, askID string) (owner, string, error) {
+func (s *server) loadAskOwnerAndScope(ctx context.Context, q store.Queryer, askID string) (owner, string, error) {
 	if hidesID(ctx, askID) {
 		return owner{}, "", pgx.ErrNoRows
 	}

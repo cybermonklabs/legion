@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/jackc/pgx/v5"
 
@@ -270,6 +271,27 @@ func (a *AgentListener) callApprovedRow(ctx context.Context, request agentwire.C
 		}
 		mutation.sequence = &issue.LastSeq
 	}
+	autoReviewed := row.Review != nil && row.Review.Outcome == goingplan.ReviewPassed
+	var waitsAgain string
+	var storing sync.Mutex
+	var stored []int64
+	writeCtx := ctx
+	if autoReviewed {
+		writeCtx = store.WithStoredEvents(ctx, func(id int64) {
+			storing.Lock()
+			defer storing.Unlock()
+			stored = append(stored, id)
+		})
+	}
+	if autoReviewed && row.Class == goingtools.Claim {
+		mutation.beforeIssue = func(ctx context.Context, tx pgx.Tx) error {
+			reason, err := a.s.autoReviewHolds(ctx, tx, row, model.CanonicalLogin(caller.actor.ID))
+			if err == nil && reason != "" {
+				waitsAgain, err = reason, errAutoReviewWaits()
+			}
+			return err
+		}
+	}
 	mutation.keep = func(ctx context.Context, tx pgx.Tx, effect *goingplan.Effect, status int) error {
 		if err := goingrun.LockLease(ctx, tx, request.Run, request.LeaseToken); err != nil {
 			return err
@@ -291,6 +313,19 @@ func (a *AgentListener) callApprovedRow(ctx context.Context, request agentwire.C
 		if err := goingplan.CheckVisibility(ctx, reader.lookups, row); err != nil {
 			return err
 		}
+		if autoReviewed {
+			storing.Lock()
+			ids := slices.Clone(stored)
+			storing.Unlock()
+			reason, err := a.s.autoReviewWritten(ctx, tx, row, model.CanonicalLogin(caller.actor.ID), ids)
+			if err != nil {
+				return err
+			}
+			if reason != "" {
+				waitsAgain = reason
+				return errAutoReviewWaits()
+			}
+		}
 		if err := goingrun.LockLease(ctx, tx, request.Run, request.LeaseToken); err != nil {
 			return err
 		}
@@ -301,7 +336,10 @@ func (a *AgentListener) callApprovedRow(ctx context.Context, request agentwire.C
 		landing.Effect = effect
 		return goingplan.KeepLanding(ctx, tx, request.Run, landing, "done")
 	}
-	answer := a.s.serveGoingWrite(ctx, caller, calls[0], mutation)
+	answer := a.s.serveGoingWrite(writeCtx, caller, calls[0], mutation)
+	if waitsAgain != "" {
+		return none, a.autoReviewWaitsAgain(ctx, request, *plan, row.Number, waitsAgain)
+	}
 	landings, err = goingplan.Landings(ctx, guard, request.Run)
 	if err != nil {
 		return none, goingWorkerError(agentwire.CallCall, request.Run, err)

@@ -1,6 +1,6 @@
 {
   "post": {
-    "description": "Queue a command-bar run with the caller's own sign-in or personal token. A follow-up must name the caller's latest ended run in that conversation.",
+    "description": "Queue a command-bar run with the caller's own sign-in or personal token. A follow-up must name the caller's latest ended run in that conversation. mode, ask or auto_review, sets the run's approval mode; with none, the run takes the mode of the run it continues, else the caller's saved approval mode (GET /api/v2/me/approval-mode).",
     "operationId": "postApiV2GoingRuns",
     "parameters": [
       {

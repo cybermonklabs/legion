@@ -51,6 +51,7 @@ go_library(
         "role_undelivered_notes.go",
         "send_answer.go",
         "send_time.go",
+        "would_deliver.go",
         "write_recipients.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/outbox",
@@ -187,6 +188,7 @@ go_test(
         "throughput_test.go",
         "unsubscribe_request_test.go",
         "window_test.go",
+        "would_deliver_test.go",
         "write_recipients_test.go",
     ],
     # Every test but the rows that run alone (ALONE), which outbox_alone_test runs, and the reader
