@@ -152,6 +152,10 @@ export interface ClaudeWorkDeps extends WorkDeps {
   readonly transcriptCursor?: (agentId: string) => string | undefined
 }
 
+export function isSubagentRow(row: Fields): boolean {
+  return row["isSidechain"] === true || row["agentId"] !== undefined
+}
+
 export class ClaudeWork {
   readonly #deps: ClaudeWorkDeps
   readonly #subagents: Subagents
@@ -176,7 +180,7 @@ export class ClaudeWork {
 
   row(raw: Fields): void {
     const row = fields(raw)
-    if (row === undefined || row["isSidechain"] === true || row["agentId"] !== undefined) return
+    if (row === undefined || isSubagentRow(row)) return
     const at = timeOf(row["timestamp"])
     switch (row["type"]) {
       case "assistant":

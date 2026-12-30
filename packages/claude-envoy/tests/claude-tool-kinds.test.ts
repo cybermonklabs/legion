@@ -451,6 +451,49 @@ test("a result the mod reports before its row is read still carries the record's
   }
 })
 
+test("a subagent's row in the session's own file does not describe the session's call of the same id", async () => {
+  const { configDir, file } = await session()
+  const live = running(undefined, SESSION, {
+    now: () => STARTED,
+    transcript: { configDir, sessionId: SESSION },
+  })
+  const written = (content: string) => ({
+    newTodos: [{ content, status: "completed" }],
+    oldTodos: [],
+  })
+  const todos = written("the session's").newTodos
+  const call = CALL("toolu_todo", "TodoWrite", { todos }, "p-4", "p-3")
+  try {
+    await live.control(SESSION, watchRequest)
+    await settle()
+    await appendFile(
+      file,
+      lines([
+        call,
+        RESULT("toolu_todo", written("the session's"), "p-5", "p-4"),
+        {
+          ...RESULT("toolu_todo", written("the subagent's"), "s-1", "p-4"),
+          agentId: "ab12cd34ef56gh78i",
+          isSidechain: true,
+        },
+      ]),
+    )
+    await until("the rows were read", () =>
+      live.frames(SESSION).some((frame) => frame.kind === "plan" && frame.entries.length > 0),
+    )
+    live.mod.push(call as never, liveResult("p-5", "toolu_todo", "TodoWrite"))
+    const view = await until("the live result's view", () => {
+      const result = results(live.frames(SESSION)).findLast(
+        (each) => each.toolCallId === "toolu_todo",
+      )
+      return result?.view
+    })
+    expect(view).toMatchObject({ changes: [{ content: "the session's", to: "completed" }] })
+  } finally {
+    live.runner.stop()
+  }
+})
+
 const CHILD = "ab12cd34ef56gh78i"
 
 test("a subagent's page carries the kinds and views of that subagent's own record", async () => {

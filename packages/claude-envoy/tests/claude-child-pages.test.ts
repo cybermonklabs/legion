@@ -468,6 +468,21 @@ test("an agent id that is not a plain word never becomes a record path", async (
   }
 })
 
+test("a subagent's record that went before its first page was asked for is warned about", async () => {
+  const { childFile, options } = await record(lines([childRow("c-0", null, 100, "only row")]))
+  const live = running(undefined, SESSION, options)
+  try {
+    const cursor = await cursorFor(live)
+    await rm(childFile)
+    expect(drawn(await page(live, cursor, "_INBOX.gone-first"))).toEqual([])
+    expect(
+      live.warnings.filter((warning) => warning.startsWith(CHILD_RECORD_READ_FAILED)),
+    ).not.toEqual([])
+  } finally {
+    live.runner.stop()
+  }
+})
+
 test("the warning for a subagent's record that is gone names that record", async () => {
   const { childFile, options } = await record(lines([childRow("c-0", null, 100, "only row")]))
   const live = running(undefined, SESSION, options)

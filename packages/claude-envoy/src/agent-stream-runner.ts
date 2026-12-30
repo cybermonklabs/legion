@@ -38,7 +38,7 @@ import {
   type ClaudeTranscriptFollower,
   followClaudeTranscriptEvents,
 } from "./claude-transcript-events"
-import { ClaudeWork } from "./claude-work"
+import { ClaudeWork, isSubagentRow } from "./claude-work"
 import { controlSubscription } from "./control-subscription"
 import type { waitForTranscript } from "./legion-claim"
 import type { BridgeTurn, PaneCardInbox } from "./legion-inbox"
@@ -431,7 +431,7 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
       row: (row) => {
         if (!current()) return
         work.row(row)
-        const record = claudeToolRecord(row)
+        const record = isSubagentRow(row) ? undefined : claudeToolRecord(row)
         if (record !== undefined) toolRecords.keep(record)
         children?.follow(work.followed())
       },

@@ -1123,7 +1123,7 @@ export function createClaudeTranscript(options: TranscriptOptions): ClaudeTransc
   let pending = new Map<string, ClaudeRowIdentity>()
   let writing: ReadonlyMap<string, ClaudeRowIdentity> | undefined
   let reading: Promise<ClaudeTranscriptRead | undefined> | undefined
-  let seenTranscript = false
+  let seenTranscript = child !== undefined
   let path: string | undefined
   let native: JsonlIndex<NativeRow> | undefined
   let identities: JsonlIndex<ClaudeRowIdentity> | undefined
