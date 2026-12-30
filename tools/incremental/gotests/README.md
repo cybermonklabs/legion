@@ -127,15 +127,13 @@ A result counts in another checkout too, since a record names each file by its p
 A test that knows where the project is can give another result there, or still look into the first checkout.
 So a test rests on the place of the project, and runs once in each checkout, if it can know the place.
 
-The engine's recorder hears of each whole path below the root, of each question to the kernel for the directory of the process, and of a look at `/proc/self/environ` or at the maps there.
+The engine's recorder hears of each whole path below the root, of each question to the kernel for the directory of the process, and of a look at `/proc/<pid>/environ` or at the maps there.
 It can't hear who reads the variable `PWD`, which names the directory of the test here as it does under `go test`.
 The plug-in hears that, and says so to the engine (`"hears": ["PWD"]`). Without that, the engine would run every test once in each checkout.
-A test can know the place if it did one of these:
+A test that read `PWD` or all of its variables can know the place.
+So a test that starts a program rests on it too, except if it gives the program a list of variables of its own: Go's `os/exec` reads all of them for the program.
 
-- It read `PWD`, or all of its variables.
-- It started a program. Nobody can tell whether the program read `PWD`.
-
-All tests of a binary with C code of the project or of a module rest on the place for the same reason.
+All tests of a binary with C code of the project or of a module rest on the place: nobody can tell whether the C code read `PWD`.
 
 The path of the test binary, `os.Args[0]`, does not name the place: the binary is in the plug-in's own directory, and a test that prints the path shows another one than under `go test`.
 

@@ -33,7 +33,7 @@ import (
 //	itself the os package or the syscall package gave the path of the test binary to the kernel
 //
 // Of text and amount the test depends on the whole binary (kindWhole), and of total, mask and child on the processors of the
-// machine (kindTotal). For child and pwd see knowsPlace, and for itself see usesItself.
+// machine (kindTotal). For pwd see knowsPlace, and for itself see usesItself.
 //
 //go:embed asked
 var askedFiles embed.FS
@@ -245,10 +245,10 @@ func (s standing) find(place string) (ids []int32, known bool) {
 
 // knowsPlace says whether these looks show that a test can know where the project is, where the engine's recorder can't tell. The
 // recorder hears of each whole path below the root and of each question for the directory of a process. But the plug-in names
-// that directory in PWD, as go test does, and nothing outside a process shows that it reads a variable: a program that the test
-// started can have done it.
+// that directory in PWD, as go test does, and nothing outside a process shows that it reads a variable. A program that the test
+// starts gets PWD only from a test that read it.
 func knowsPlace(looks []marks.Seen) bool {
-	return slices.ContainsFunc(looks, func(one marks.Seen) bool { return one[0] == "child" || one[0] == "pwd" })
+	return slices.ContainsFunc(looks, func(one marks.Seen) bool { return one[0] == "pwd" })
 }
 
 // asked gives the questions that stand for what these looks show of the program and the machine.

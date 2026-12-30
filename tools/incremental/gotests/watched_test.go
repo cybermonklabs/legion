@@ -1316,6 +1316,15 @@ func starts(t *testing.T, name string, args ...string) {
 	learned(t, string(out), err)
 }
 
+// The program gets no variable of the test's process.
+func startsAlone(t *testing.T, name string, args ...string) {
+	t.Helper()
+	cmd := exec.Command(name, args...)
+	cmd.Env = []string{"ALONE=1"}
+	out, err := cmd.Output()
+	learned(t, string(out), err)
+}
+
 func TestGetwd(t *testing.T)          { at, err := os.Getwd(); learned(t, at, err) }
 func TestSyscallGetwd(t *testing.T)   { at, err := syscall.Getwd(); learned(t, at, err) }
 func TestAbs(t *testing.T)            { at, err := filepath.Abs("."); learned(t, at, err) }
@@ -1387,6 +1396,10 @@ func TestEnv(t *testing.T)           { starts(t, "env") }
 func TestPwd(t *testing.T)           { starts(t, "pwd") }
 func TestShell(t *testing.T)         { starts(t, "sh", "-c", "echo $PWD") }
 func TestCatEnviron(t *testing.T)    { starts(t, "cat", "/proc/self/environ") }
+func TestParentEnviron(t *testing.T) { startsAlone(t, "cat", fmt.Sprintf("/proc/%d/environ", os.Getpid())) }
+func TestParentCwd(t *testing.T)     { startsAlone(t, "readlink", fmt.Sprintf("/proc/%d/cwd", os.Getpid())) }
+func TestAloneCat(t *testing.T)      { startsAlone(t, "cat", "data.txt") }
+func TestAlonePrintenv(t *testing.T) { startsAlone(t, "env") }
 func TestStartsTrue(t *testing.T)    { starts(t, "true") }
 func TestStartsCat(t *testing.T)     { starts(t, "cat", "data.txt") }
 
@@ -1432,8 +1445,8 @@ func TestInAnotherCheckoutEachTestRunsThatCanKnowWhereItIs(t *testing.T) {
 			t.Errorf("%s passes in this checkout, and the engine says %q", test, line)
 		}
 	}
-	if len(said) != 35 {
-		t.Errorf("%d tests, want 35", len(said))
+	if len(said) != 39 {
+		t.Errorf("%d tests, want 39", len(said))
 	}
 }
 
