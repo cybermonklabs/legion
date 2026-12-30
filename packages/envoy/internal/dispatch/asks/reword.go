@@ -16,7 +16,7 @@ import (
 
 // Wording is the words of an ask as an edit leaves them.
 type Wording struct {
-	QuestionRef *model.AskQuestionRef
+	Attachments *model.AskAttachments
 	Question    string
 	Options     []model.AskOption
 	Multiple    bool
@@ -47,7 +47,7 @@ func Reword(ctx context.Context, u *Unsent, lock store.OwnerLock, id string, wor
 	}
 	previous := current.ask.Previous()
 	next := current
-	next.ask.QuestionRef = wording.QuestionRef
+	next.ask.Attachments = wording.Attachments
 	next.ask.Question, next.ask.Options = wording.Question, wording.Options
 	next.ask.Multiple, next.ask.Urgency = wording.Multiple, wording.Urgency
 	next.ask.EditedAt = timestamp(&editedAt)
@@ -57,9 +57,9 @@ func Reword(ctx context.Context, u *Unsent, lock store.OwnerLock, id string, wor
 	`, wording.Question, options, wording.Multiple, wording.Urgency, editedAt); err != nil {
 		return Ask{}, nil, err
 	}
-	if wording.QuestionRef != current.ask.QuestionRef {
+	if !sameAttachments(wording.Attachments, current.ask.Attachments) {
 		if err := u.queue(ctx, func(b *store.WriteBatch) error {
-			queueQuestionRef(b, id, wording.QuestionRef)
+			queueAttachments(b, id, wording.Attachments)
 			return nil
 		}); err != nil {
 			return Ask{}, nil, err
@@ -115,15 +115,37 @@ func wordsChanged(previous model.AskEditPrevious, ask Ask) bool {
 	})
 }
 
-func queueQuestionRef(b *store.WriteBatch, askID string, ref *model.AskQuestionRef) {
-	if ref == nil {
-		b.Queue("clear ask reference "+askID, `delete from ask_question_refs where ask_id = $1`, askID)
+// sameAttachments says that two records of an ask's attachments hold the same.
+func sameAttachments(a, b *model.AskAttachments) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return a.Ref == b.Ref && sameOffset(a.FooterAt, b.FooterAt) && slices.Equal(a.Pictures, b.Pictures) &&
+		sameOffset(a.PicturesAt, b.PicturesAt)
+}
+
+func sameOffset(a, b *int) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return *a == *b
+}
+
+// queueAttachments writes the record of an ask's attachments, or removes it where attached is nil.
+func queueAttachments(b *store.WriteBatch, askID string, attached *model.AskAttachments) {
+	if attached == nil {
+		b.Queue("clear ask attachments "+askID, `delete from ask_attachments where ask_id = $1`, askID)
 		return
 	}
-	b.Queue("save ask reference "+askID, `
-		insert into ask_question_refs (ask_id, target, footer_at) values ($1, $2, $3)
-		on conflict (ask_id) do update set target = excluded.target, footer_at = excluded.footer_at
-	`, askID, ref.Target, ref.FooterAt)
+	pictures := attached.Pictures
+	if pictures == nil {
+		pictures = []string{}
+	}
+	b.Queue("save ask attachments "+askID, `
+		insert into ask_attachments (ask_id, ref, footer_at, pictures, pictures_at) values ($1, $2, $3, $4, $5)
+		on conflict (ask_id) do update set ref = excluded.ref, footer_at = excluded.footer_at,
+			pictures = excluded.pictures, pictures_at = excluded.pictures_at
+	`, askID, attached.Ref, attached.FooterAt, pictures, attached.PicturesAt)
 }
 
 func (u *Unsent) queueOpen(ctx context.Context, what, id, sql string, args ...any) error {

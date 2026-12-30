@@ -397,6 +397,74 @@ try {
           assert.equal(ask.question, stored);
         }
       );
+      if (!previousServer) {
+        // The candidate server records what an ask attaches. An older server has no such record,
+        // so these two cases run on the candidate server alone.
+        await check(
+          "a picture the wording shows stays attached through a reword that does not show it",
+          async () => {
+            const key = await issue("Reword past a picture the wording shows");
+            const shown = `![north-buoy.png](dispatch://${key}/artifact/north-buoy-png@v1)`;
+            const wording = `Is this the buoy? ${shown}`;
+            const opened = await good(
+              candidate,
+              "ask",
+              "--issue",
+              key,
+              "--question",
+              wording,
+              "--image",
+              pictureA
+            );
+            const id = /^Asked ([0-9a-f-]{36}) on /m.exec(opened)?.[1];
+            assert.ok(id, opened);
+            const route = `/api/v1/asks/${id}`;
+            assert.equal((await api("GET", route)).ask.question, wording);
+            const changed = join(work, `${key}-reword.md`);
+            await Bun.write(changed, afterWording);
+            await good(candidate, "edit-ask", "--ask", id, "--question-file", changed);
+            assert.equal((await api("GET", route)).ask.question, `${afterWording}\n\n${shown}`);
+          }
+        );
+        await check(
+          "--clear-images keeps a paragraph of pictures the author typed",
+          async () => {
+            const key = await issue("Clear the pictures past a typed one");
+            await good(
+              candidate,
+              "ask",
+              "--issue",
+              key,
+              "--question",
+              "Upload the south buoy.",
+              "--image",
+              pictureB
+            );
+            const typed = `${beforeWording}\n\n![south-buoy.png](dispatch://${key}/artifact/south-buoy-png@v1)`;
+            const attached = `![north-buoy.png](dispatch://${key}/artifact/north-buoy-png@v1)`;
+            const opened = await good(
+              candidate,
+              "ask",
+              "--issue",
+              key,
+              "--question",
+              typed,
+              "--image",
+              pictureA
+            );
+            const id = /^Asked ([0-9a-f-]{36}) on /m.exec(opened)?.[1];
+            assert.ok(id, opened);
+            const route = `/api/v1/asks/${id}`;
+            assert.equal((await api("GET", route)).ask.question, `${typed}\n\n${attached}`);
+            await good(candidate, "edit-ask", "--ask", id, "--clear-images");
+            assert.equal((await api("GET", route)).ask.question, typed);
+            const changed = join(work, `${key}-reword.md`);
+            await Bun.write(changed, afterWording);
+            await good(candidate, "edit-ask", "--ask", id, "--question-file", changed);
+            assert.equal((await api("GET", route)).ask.question, afterWording);
+          }
+        );
+      }
       if (previousServer) {
         await check(
           "older server refuses a 967-unit ask whose pictures exceed its rendered question limit",
@@ -440,7 +508,7 @@ try {
       await stack.stop();
     }
   }
-  assert.equal(count, 17, "UNKNOWN: some rollout cases did not run");
+  assert.equal(count, 19, "UNKNOWN: some rollout cases did not run");
   assert.deepEqual(failures, []);
 } finally {
   await rm(work, { recursive: true, force: true });

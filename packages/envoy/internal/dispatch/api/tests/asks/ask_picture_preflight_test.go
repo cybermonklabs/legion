@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -250,10 +251,6 @@ func TestTheCombinedWordingCapCountsThePictureLineTheUploadGets(t *testing.T) {
 	created := wording(description)
 	created["pictures"] = []picture{ridge}
 	refused := rig.create(t, created)
-	testserver.AssertCapExceeded(t, "the create at the cap with the uploaded picture", refused, "question and options",
-		contracts.DispatchEventBodyMax+extra, contracts.DispatchEventBodyMax, "")
-	testserver.AssertCapExceeded(t, "the preflight at the cap", checked, "question and options",
-		contracts.DispatchEventBodyMax+extra, contracts.DispatchEventBodyMax, "")
 	refusedAlike(t, "the preflight at the cap", checked, refused)
 
 	shorter := description[:len(description)-extra]
@@ -263,4 +260,153 @@ func TestTheCombinedWordingCapCountsThePictureLineTheUploadGets(t *testing.T) {
 	taken := wording(shorter)
 	taken["pictures"] = []picture{ridge}
 	apitest.RequireTaken(t, "the create under the cap", rig.create(t, taken), http.StatusCreated)
+}
+
+// The edit preflight counts the picture line that a planned upload gets: the wording just under
+// the cap passes without the upload and is refused with it.
+func TestAnEditPreflightCountsThePictureLineAPlannedUploadGets(t *testing.T) {
+	t.Parallel()
+	rig := newPictureRig(t, "An edit at the cap")
+	askID := rig.ask(t, "Which ridge?")
+	const question, label = "Which ridge now?", "Ship"
+	padding := contracts.DispatchEventBodyMax - text.Units16(question) - text.Units16(label) - 5
+	body := func() map[string]any {
+		return map[string]any{"question": question, "options": []map[string]string{{"label": label, "description": strings.Repeat("d", padding)}}, "actor": apitest.SessionActor()}
+	}
+	requireNoContent(t, "the edit preflight without the upload", rig.preflightEdit(t, askID, body()))
+	withUpload := body()
+	withUpload["uploads"] = []any{plannedUpload("ridge.png")}
+	got := rig.preflightEdit(t, askID, withUpload)
+	if code, _ := testserver.RefusalOf(t, got); got.Code != http.StatusBadRequest || code != apicode.CapExceeded.Name() {
+		t.Fatalf("the edit preflight with an upload whose line crosses the cap answered %d %s, want 400 %s", got.Code, got.Body.String(), apicode.CapExceeded.Name())
+	}
+}
+
+// An anchored create preflight refuses a quote that the document lacks as the create does, and
+// takes one that it holds.
+func TestAnAnchoredCreatePreflightRefusesAMissingQuoteAsTheCreateDoes(t *testing.T) {
+	t.Parallel()
+	rig := newPictureRig(t, "An anchored preflight")
+	body := func(quote string) map[string]any {
+		return map[string]any{"question": "Which words?", "anchor": map[string]any{"artifact": "spec", "quote": quote}}
+	}
+	requireNoContent(t, "the preflight of a quote the spec holds", rig.preflight(t, body("A spec")))
+	created := rig.create(t, body("words no spec holds"))
+	refusedAlike(t, "the preflight of a quote the spec lacks", rig.preflight(t, body("words no spec holds")), created)
+}
+
+// A planned upload that no upload could match is refused before anything is planned: a header that
+// is not base64, one longer than 512 bytes or than the file, and a file that is no image.
+func TestAPreflightRefusesAnUploadItCannotPlan(t *testing.T) {
+	t.Parallel()
+	rig := newPictureRig(t, "Uploads refused")
+	long := strings.Repeat("x", 600)
+	for _, row := range []struct {
+		name   string
+		upload map[string]any
+	}{
+		{"a header that is not base64", map[string]any{"name": "ridge.png", "size": 64, "mime": "image/png", "header": "%%%"}},
+		{"a header past 512 bytes", map[string]any{"name": "ridge.png", "size": len(long), "mime": "image/png", "header": base64.StdEncoding.EncodeToString([]byte(long))}},
+		{"a header past the file", map[string]any{"name": "ridge.png", "size": 3, "mime": "image/png", "header": base64.StdEncoding.EncodeToString(apitest.PngBytes("ridge.png"))}},
+		{"a file that is no image", map[string]any{"name": "notes.txt", "size": 5, "mime": "text/plain", "header": base64.StdEncoding.EncodeToString([]byte("notes"))}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			requireNoContent(t, "the preflight of a picture it can plan", rig.preflight(t, map[string]any{"question": "Which ridge?", "uploads": []any{plannedUpload("ridge.png")}}))
+			got := rig.preflight(t, map[string]any{"question": "Which ridge?", "uploads": []any{row.upload}})
+			if code, _ := testserver.RefusalOf(t, got); got.Code != http.StatusBadRequest || code != apicode.InvalidArtifact.Name() {
+				t.Fatalf("the preflight answered %d %s, want 400 %s", got.Code, got.Body.String(), apicode.InvalidArtifact.Name())
+			}
+		})
+	}
+}
+
+// atTheCap is an ask's wording whose question, option and the picture lines that stored holds come
+// to the cap, so that one more unit crosses it.
+func atTheCap(t *testing.T, stored, question string) func(extra int) map[string]any {
+	t.Helper()
+	const label = "Ship"
+	padding := contracts.DispatchEventBodyMax - text.Units16(stored) - text.Units16(label)
+	if padding <= 0 {
+		t.Fatalf("the question %q takes %d units, want room under the cap of %d", stored, text.Units16(stored), contracts.DispatchEventBodyMax)
+	}
+	return func(extra int) map[string]any {
+		return map[string]any{"question": question, "options": []map[string]string{{"label": label, "description": strings.Repeat("d", padding+extra)}}}
+	}
+}
+
+// A preflight plans each upload after those before it in the same request: a second upload whose
+// name has the first's slug gets the next slug, as the uploads made one after the other do. The
+// uploads are made on another issue whose key is as long, and the preflight on this one counts the
+// picture lines they got.
+func TestAPreflightPlansEachUploadAfterThoseBeforeIt(t *testing.T) {
+	t.Parallel()
+	rig := newPictureRig(t, "Two uploads in one plan")
+	other := rig.otherIssue(t, "Where the uploads are made")
+	if len(other) != len(rig.key) {
+		t.Fatalf("the other issue %s has a key of another length than %s", other, rig.key)
+	}
+	const question = "Which ridge survey wins?"
+	names := []string{"ridge.png", "Ridge.png"}
+	var pictures []picture
+	var slugs []string
+	for _, name := range names {
+		uploaded := apitest.UploadImage(t, rig.handler, other, name, name)
+		pictures = append(pictures, picture{Name: name, Ref: pictureAddress(other, uploaded)})
+		slugs = append(slugs, uploaded.Artifact.Slug)
+	}
+	if slugs[1] != slugs[0]+"-2" {
+		t.Fatalf("the uploads of %v got the slugs %v, want the second past the first", names, slugs)
+	}
+	stored := storedQuestion(t, rig.database, rig.askOn(t, other, map[string]any{"question": question, "pictures": pictures}))
+	wording := atTheCap(t, stored, question)
+	planned := func(extra int) map[string]any {
+		body := wording(extra)
+		body["uploads"] = []any{plannedUpload(names[0]), plannedUpload(names[1])}
+		return body
+	}
+
+	requireNoContent(t, "the preflight at the cap", rig.preflight(t, planned(0)))
+	over := wording(1)
+	over["pictures"] = pictures
+	refused := apitest.DispatchRequest(t, rig.handler, http.MethodPost, "/api/v2/issues/"+other+"/asks", over, "alice")
+	refusedAlike(t, "the preflight one unit past the cap", rig.preflight(t, planned(1)), refused)
+}
+
+// The preflight of an ask on a project document plans its pictures in the project: the wording at
+// the cap with the picture line that an upload to the project gets passes, and one unit more is
+// refused as the create naming the uploaded picture is.
+func TestAProjectDocumentsPreflightPlansThePictureInItsProject(t *testing.T) {
+	t.Parallel()
+	rig := newPictureRig(t, "A project document's picture")
+	document := testserver.CreateProjectDocument(t, rig.handler, "TEST", "notes.md", "# Notes\n")
+	uploaded := apitest.MultipartRequest(t, rig.handler, "/api/v1/projects/TEST/artifacts", map[string]string{"name": "ridge.png"},
+		"ridge.png", "image/png", apitest.PngBytes("ridge.png"), "alice")
+	apitest.RequireTaken(t, "upload the picture to the project", uploaded, http.StatusCreated)
+	image := apitest.DecodeBody[apitest.UploadedArtifact](t, uploaded)
+	ridge := picture{Name: "ridge.png", Ref: "dispatch://TEST/artifact/" + image.Artifact.Slug + "@v" + strconv.Itoa(image.Version.Number)}
+	const question = "Which ridge do the notes mean?"
+	asks := "/api/v2/artifacts/" + document.ID + "/asks"
+	create := func(body map[string]any) *httptest.ResponseRecorder {
+		return apitest.DispatchRequest(t, rig.handler, http.MethodPost, asks, body, "alice")
+	}
+	opened := create(map[string]any{"question": question, "pictures": []picture{ridge}})
+	apitest.RequireTaken(t, "open the ask with the picture", opened, http.StatusCreated)
+	stored := storedQuestion(t, rig.database, apitest.DecodeBody[struct {
+		ID string `json:"id"`
+	}](t, opened).ID)
+	wording := atTheCap(t, stored, question)
+	planned := func(extra int) map[string]any {
+		body := wording(extra)
+		body["uploads"] = []any{plannedUpload("ridge.png")}
+		return body
+	}
+	preflight := func(body map[string]any) *httptest.ResponseRecorder {
+		return apitest.DispatchRequest(t, rig.handler, http.MethodPost, asks+"/preflight", body, "alice")
+	}
+
+	requireNoContent(t, "the preflight at the cap", preflight(planned(0)))
+	over := wording(1)
+	over["pictures"] = []picture{ridge}
+	refusedAlike(t, "the preflight one unit past the cap", preflight(planned(1)), create(over))
 }

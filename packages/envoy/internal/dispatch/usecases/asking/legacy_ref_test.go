@@ -24,9 +24,9 @@ func legacyQuestion(wording, target string) string {
 }
 
 // requireInferred holds the inference to the footer that ends question.
-func requireInferred(t *testing.T, what, question string, ref *model.AskQuestionRef) {
+func requireInferred(t *testing.T, what, question string, ref *model.AskAttachments) {
 	t.Helper()
-	if ref == nil || ref.Target != legacyTarget || ref.FooterAt == nil || question[*ref.FooterAt:] != "\n\nRef: "+legacyTarget {
+	if ref == nil || ref.Ref != legacyTarget || ref.FooterAt == nil || question[*ref.FooterAt:] != "\n\nRef: "+legacyTarget {
 		t.Fatalf("%s: inferred %+v from %q, want %s with its footer", what, ref, question, legacyTarget)
 	}
 }
@@ -80,7 +80,7 @@ func TestALegacyFooterWhoseTargetTheAskDoesNotHoldInfersNothing(t *testing.T) {
 		ID: "8f14e45f-ceea-467a-9575-a1f2c3d4e5f6", Author: model.Actor{Kind: "session", ID: "session-legacy"},
 		Question: legacyQuestion("Which way?", legacyTarget),
 	}
-	infer := func(held ...refs.Target) *model.AskQuestionRef {
+	infer := func(held ...refs.Target) *model.AskAttachments {
 		t.Helper()
 		ref, err := (&Asks{}).heldLegacyRef(t.Context(), heldEdges(held), ask)
 		if err != nil {

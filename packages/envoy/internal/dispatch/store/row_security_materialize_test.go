@@ -58,7 +58,7 @@ func TestContentRowSecurityMigrationMatchesRegistry(t *testing.T) {
 	}
 	matchCoverageStamps(t)
 	matchIssueListStamps(t)
-	matchAskQuestionRefStamps(t)
+	matchAskAttachmentStamps(t)
 }
 
 func matchContentMigration(t *testing.T, path, rendered string) {
@@ -146,11 +146,11 @@ func matchIssueListStamps(t *testing.T) {
 	matchContentMigration(t, path, triggersAtOnce(written))
 }
 
-func matchAskQuestionRefStamps(t *testing.T) {
+func matchAskAttachmentStamps(t *testing.T) {
 	t.Helper()
-	const path = "migrations/20261230082337_ask_question_refs.up.sql"
+	const path = "migrations/20261230082337_ask_attachments.up.sql"
 	written, _, _ := strings.Cut(heldMigration(t, path), "lock table ")
-	rendered, err := RowSecurityAskQuestionRefsSQL()
+	rendered, err := RowSecurityAskAttachmentsSQL()
 	if err != nil {
 		t.Fatal(err)
 	}

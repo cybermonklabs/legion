@@ -46,7 +46,10 @@ go_test(
     name = "asking_test",
     size = "small",
     timeout = "short",
-    srcs = ["legacy_ref_test.go"],
+    srcs = [
+        "attachments_test.go",
+        "legacy_ref_test.go",
+    ],
     embed = [":asking"],
     deps = [
         "//packages/envoy/internal/dispatch/asks",

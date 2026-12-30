@@ -61,9 +61,9 @@ func knownStatement(ctx context.Context, opened bool, columns, joins, where stri
 	if opened {
 		event = events.AskOpenedEventIDSQL(ctx)
 	}
-	return `select ` + placedColumns + `, ` + refs.AskScopeColumn("a", "sp") + `::text, ` + refs.AskBlockHeldSQL("a") + `, ` + event + `, qr.target, qr.footer_at` + columns + `
+	return `select ` + placedColumns + `, ` + refs.AskScopeColumn("a", "sp") + `::text, ` + refs.AskBlockHeldSQL("a") + `, ` + event + `, atc.ref, atc.footer_at, atc.pictures, atc.pictures_at` + columns + `
 		` + placedFrom + `
-		left join ask_question_refs qr on qr.ask_id = a.id
+		left join ask_attachments atc on atc.ask_id = a.id
 		` + refs.AskScopeJoin("a", "sp") + joins + `
 		where ` + where
 }
@@ -71,12 +71,13 @@ func knownStatement(ctx context.Context, opened bool, columns, joins, where stri
 func scanKnown(row pgx.Row, extra ...any) (known, error) {
 	var ask known
 	var scope *string
-	var target *string
-	var footerAt *int
+	var ref *string
+	var footerAt, picturesAt *int
+	var pictures []string
 	var err error
-	ask.ask, err = scanPlaced(row, append([]any{&scope, &ask.blockHeld, &ask.opened, &target, &footerAt}, extra...)...)
-	if target != nil {
-		ask.ask.QuestionRef = &model.AskQuestionRef{Target: *target, FooterAt: footerAt}
+	ask.ask, err = scanPlaced(row, append([]any{&scope, &ask.blockHeld, &ask.opened, &ref, &footerAt, &pictures, &picturesAt}, extra...)...)
+	if ref != nil {
+		ask.ask.Attachments = &model.AskAttachments{Ref: *ref, FooterAt: footerAt, Pictures: pictures, PicturesAt: picturesAt}
 	}
 	if scope != nil {
 		ask.scope = *scope

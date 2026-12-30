@@ -852,7 +852,7 @@ type Ask struct {
 	Author          Actor              `json:"author"`
 	Kind            string             `json:"kind"`
 	Question        string             `json:"question"`
-	QuestionRef     *AskQuestionRef    `json:"-"`
+	Attachments     *AskAttachments    `json:"-"`
 	Options         []AskOption        `json:"options"`
 	Multiple        bool               `json:"multiple"`
 	Urgency         string             `json:"urgency" closedset:"urgency"`
@@ -877,11 +877,20 @@ type Ask struct {
 	Rewrite           *TextRewrite       `json:"rewrite,omitempty"`
 }
 
-// AskQuestionRef records an explicit reference and the byte offset of its footer when it added one.
-// An empty target records that the author attached no reference.
-type AskQuestionRef struct {
-	Target   string
+// AskAttachments records what an ask's author attached apart from its wording, and where in the
+// stored question Dispatch rendered it, so that a later edit takes back what Dispatch added and none
+// of what the author wrote. An empty Ref records that the author attached no reference, and no
+// Pictures that the author attached no picture.
+type AskAttachments struct {
+	Ref string
+	// FooterAt is the byte offset of the footer that Dispatch added for Ref, or nil where the wording
+	// cites Ref itself or Ref is empty.
 	FooterAt *int
+	// Pictures are the picture lines of the attached pictures, in order.
+	Pictures []string
+	// PicturesAt is the byte offset where the paragraph of picture lines that Dispatch added begins,
+	// the end of what comes before it, or nil where the wording shows every picture.
+	PicturesAt *int
 }
 
 // AskAnchorArtifact is the document containing an ask's quoted anchor.

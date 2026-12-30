@@ -266,8 +266,9 @@ export function createRequest(
         path: `/api/v2/issues/${issue}/comments`,
       };
     case "question":
+      // The text is the question as its author wrote it: Dispatch infers no reference from it.
       return {
-        body: { question: text, ...place, ...responds },
+        body: { authored_question: text, question: text, ...place, ...responds },
         method: "POST",
         path: `/api/v2/issues/${issue}/asks`,
       };

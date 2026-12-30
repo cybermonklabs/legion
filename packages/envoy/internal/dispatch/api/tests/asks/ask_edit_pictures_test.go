@@ -224,3 +224,75 @@ func TestAnEditPreflightTakesANullUrgencyAsThePatchDoes(t *testing.T) {
 	apitest.RequireTaken(t, "the edit with a null urgency", patch(nil), http.StatusOK)
 	refusedAlike(t, "the edit preflight with an urgency outside the set", rig.preflightEdit(t, askID, edit("whenever")), patch("whenever"))
 }
+
+// authoredAsk opens the session's ask as the current CLI does, with its authored wording and its
+// pictures apart, and answers its id.
+func (rig pictureRig) authoredAsk(t *testing.T, wording string, pictures ...picture) string {
+	t.Helper()
+	return rig.askOn(t, rig.key, map[string]any{"question": wording, "authored_question": wording, "pictures": pictures})
+}
+
+// A picture that the new ask's wording shows is attached all the same: the ask stores the wording
+// as written, and a reword that no longer shows the picture ends with it.
+func TestAnAttachedPictureTheWordingShowsStaysAttachedThroughAReword(t *testing.T) {
+	t.Parallel()
+	rig := newPictureRig(t, "A picture the wording shows")
+	ridge := rig.upload(t, "ridge.png")
+	paragraph := rig.paragraphOf(t, ridge)
+	wording := "Which ridge? This one: " + paragraph
+	askID := rig.authoredAsk(t, wording, ridge)
+	requireQuestion(t, "the new ask", rig, askID, wording)
+	if row := attachedRecordOf(t, rig.database, askID); !row.found || len(row.pictures) != 1 || row.pictures[0] != paragraph || row.picturesAt != nil {
+		t.Fatalf("the new ask recorded %+v, want the picture %q attached and none added", row, paragraph)
+	}
+
+	apitest.RequireTaken(t, "reword the ask", rig.edit(t, askID, map[string]any{"question": "Which ridge now?"}), http.StatusOK)
+	requireQuestion(t, "after the reword", rig, askID, "Which ridge now?\n\n"+paragraph)
+}
+
+// A new ask whose wording ends with a paragraph of pictures the author typed, and which attaches
+// another picture: an edit that clears the pictures takes away the attached one alone, and a later
+// reword does not take the typed ones for attached ones.
+func TestClearingPicturesKeepsAPictureParagraphTheAuthorTyped(t *testing.T) {
+	t.Parallel()
+	rig := newPictureRig(t, "A typed picture paragraph")
+	ridge, cliff := rig.upload(t, "ridge.png"), rig.upload(t, "cliff.png")
+	attached := rig.paragraphOf(t, ridge)
+	wording := "Which ridge?\n\n" + rig.paragraphOf(t, cliff)
+	askID := rig.authoredAsk(t, wording, ridge)
+	requireQuestion(t, "the new ask", rig, askID, wording+"\n\n"+attached)
+
+	apitest.RequireTaken(t, "clear the pictures", rig.edit(t, askID, map[string]any{"pictures": []picture{}}), http.StatusOK)
+	requireQuestion(t, "after the clear", rig, askID, wording)
+	if row := attachedRecordOf(t, rig.database, askID); !row.found || len(row.pictures) != 0 || row.picturesAt != nil {
+		t.Fatalf("the clear recorded %+v, want no pictures", row)
+	}
+
+	apitest.RequireTaken(t, "reword the ask", rig.edit(t, askID, map[string]any{"question": "Which ridge now?"}), http.StatusOK)
+	requireQuestion(t, "after the reword", rig, askID, "Which ridge now?")
+}
+
+// A block ask's references are its document's: each edit route and the edit preflight refuse a
+// reference, and the question stays.
+func TestABlockAskRefusesAReference(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: 20 * time.Millisecond})
+	issue, askID := apitest.SeedBlockAsk(t, handler, "A block ask's reference", "decision", apitest.TransportAsk, "Which transport?")
+	apitest.AwaitNoSettlementOwed(t, database)
+	before := testserver.ReadBlockAsk(t, handler, askID).Question
+	target := "dispatch://" + issue.Key + "/spec"
+	for _, path := range []string{"/api/v1/asks/" + askID, "/api/v2/asks/" + askID, "/api/v2/asks/" + askID + "/preflight"} {
+		method := http.MethodPatch
+		if strings.HasSuffix(path, "/preflight") {
+			method = http.MethodPost
+		}
+		refused := apitest.SessionRequest(t, handler, method, path, map[string]any{"ref": target, "actor": apitest.SessionActor()})
+		if code, _ := testserver.RefusalOf(t, refused); refused.Code != http.StatusBadRequest || code != apicode.AskBlockText.Name() {
+			t.Errorf("%s %s: status=%d body=%s, want 400 %s", method, path, refused.Code, refused.Body.String(), apicode.AskBlockText.Name())
+		}
+	}
+	apitest.AwaitNoSettlementOwed(t, database)
+	if after := testserver.ReadBlockAsk(t, handler, askID).Question; after != before {
+		t.Errorf("the question is %q after the refusals, want %q", after, before)
+	}
+}

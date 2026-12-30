@@ -1,22 +1,31 @@
--- A reference supplied separately from the question is editable independently of its text.
+-- What an ask attaches apart from the words of its question: a reference, and pictures. Dispatch renders them into the
+-- stored question, a footer for a reference that the wording does not cite and a paragraph of the pictures that it does
+-- not show, and records here where it put each, so that an edit takes back what Dispatch added and none of what the
+-- author wrote. An ask without a row was written before this table, and its first edit infers the row.
 -- A row takes the project of its ask into project_key, as the other rows about an ask do: its stamp sets it, and
--- asks_row_security_propagate passes an ask's project on to it. From the lock on, RowSecurityAskQuestionRefsSQL renders
+-- asks_row_security_propagate passes an ask's project on to it. From the lock on, RowSecurityAskAttachmentsSQL renders
 -- this file (TestContentRowSecurityMigrationMatchesRegistry).
-create table public.ask_question_refs (
+create table public.ask_attachments (
   ask_id uuid primary key references public.asks(id) on delete cascade,
-  target text not null,
+  -- The reference, or '' where the author attached none.
+  ref text not null default '',
+  -- The byte offset of the footer that Dispatch added for ref, or null where the wording cites it.
   footer_at bigint,
+  -- The picture lines of the attached pictures, in order.
+  pictures text[] not null default '{}',
+  -- The byte offset where the paragraph of pictures that Dispatch added begins, or null where it added none.
+  pictures_at bigint,
   project_key text
 );
 
-grant select (ask_id, target, footer_at, project_key) on public.ask_question_refs to dispatch_reader;
+grant select (ask_id, ref, footer_at, pictures, pictures_at, project_key) on public.ask_attachments to dispatch_reader;
 
-lock table "public"."ask_question_refs"
+lock table "public"."ask_attachments"
   in share row exclusive mode nowait;
-create or replace function public.ask_question_refs_row_security_stamp() returns trigger
+create or replace function public.ask_attachments_row_security_stamp() returns trigger
 language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
 declare
-  t public.ask_question_refs%rowtype;
+  t public.ask_attachments%rowtype;
   k record;
   recorded_writer record;
   replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true; copy_pending boolean := false;
@@ -43,7 +52,7 @@ new.project_key := k.key_project_key;
 return new;
 end
 $$;
-revoke all on function public.ask_question_refs_row_security_stamp() from public;
+revoke all on function public.ask_attachments_row_security_stamp() from public;
 create or replace function public.asks_row_security_propagate() returns trigger
 language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
 declare started text[]; passed bigint;
@@ -74,7 +83,7 @@ else
   if not (new.project_key is distinct from old.project_key or new.id is distinct from old.id) then return null; end if;
   if old.project_key is null and new.project_key is not null then
     started := array(select fill.table_name from public.key_fills fill where fill.started_at is not null);
-    if not (started && array['definitions', 'going_request_sources', 'search_text_versions', 'embeddings', 'answer_agreements', 'ask_block_state', 'ask_block_texts', 'ask_blocks', 'ask_followers', 'ask_question_refs', 'ask_rewrites', 'embedding_window_states', 'going_events', 'item_person_mentions', 'push_waits', 'search_items', 'user_ask_snooze', 'user_threads', 'write_suggestions']) then return null; end if;
+    if not (started && array['definitions', 'going_request_sources', 'search_text_versions', 'embeddings', 'answer_agreements', 'ask_block_state', 'ask_block_texts', 'ask_blocks', 'ask_followers', 'ask_attachments', 'ask_rewrites', 'embedding_window_states', 'going_events', 'item_person_mentions', 'push_waits', 'search_items', 'user_ask_snooze', 'user_threads', 'write_suggestions']) then return null; end if;
   end if;
   perform 1 from public.asks held where held.ctid = new.ctid for update;
 if (started is null or 'going_request_sources' = any(started)) then
@@ -237,18 +246,18 @@ if current_setting('dispatch.key_fill', true) <> '' then
   perform set_config('dispatch.keys_passed_ask_followers', (coalesce(nullif(current_setting('dispatch.keys_passed_ask_followers', true), ''), '0')::bigint + passed)::text, true);
 end if;
 end if;
-if (started is null or 'ask_question_refs' = any(started)) then
-update public.ask_question_refs t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.ask_id;
+if (started is null or 'ask_attachments' = any(started)) then
+update public.ask_attachments t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.ask_id;
 get diagnostics passed = row_count;
 if current_setting('dispatch.key_fill', true) <> '' then
-  perform set_config('dispatch.keys_passed_ask_question_refs', (coalesce(nullif(current_setting('dispatch.keys_passed_ask_question_refs', true), ''), '0')::bigint + passed)::text, true);
+  perform set_config('dispatch.keys_passed_ask_attachments', (coalesce(nullif(current_setting('dispatch.keys_passed_ask_attachments', true), ''), '0')::bigint + passed)::text, true);
 end if;
 end if;
-if (new.id is distinct from old.id) and (started is null or 'ask_question_refs' = any(started)) then
-update public.ask_question_refs t set "project_key" = t."project_key" from (select (old).*) p where p.id = t.ask_id;
+if (new.id is distinct from old.id) and (started is null or 'ask_attachments' = any(started)) then
+update public.ask_attachments t set "project_key" = t."project_key" from (select (old).*) p where p.id = t.ask_id;
 get diagnostics passed = row_count;
 if current_setting('dispatch.key_fill', true) <> '' then
-  perform set_config('dispatch.keys_passed_ask_question_refs', (coalesce(nullif(current_setting('dispatch.keys_passed_ask_question_refs', true), ''), '0')::bigint + passed)::text, true);
+  perform set_config('dispatch.keys_passed_ask_attachments', (coalesce(nullif(current_setting('dispatch.keys_passed_ask_attachments', true), ''), '0')::bigint + passed)::text, true);
 end if;
 end if;
 if (started is null or 'ask_rewrites' = any(started)) then
@@ -382,5 +391,5 @@ return null;
 end
 $$;
 revoke all on function public.asks_row_security_propagate() from public;
-create or replace trigger zz_row_security_stamp before insert or update of "ask_id", "project_key" on public.ask_question_refs for each row execute function public.ask_question_refs_row_security_stamp();
-create or replace trigger zz_row_security_stamp_unfilled before update on public.ask_question_refs for each row when ((old.project_key is null) and (new.project_key is null)) execute function public.ask_question_refs_row_security_stamp();
+create or replace trigger zz_row_security_stamp before insert or update of "ask_id", "project_key" on public.ask_attachments for each row execute function public.ask_attachments_row_security_stamp();
+create or replace trigger zz_row_security_stamp_unfilled before update on public.ask_attachments for each row when ((old.project_key is null) and (new.project_key is null)) execute function public.ask_attachments_row_security_stamp();

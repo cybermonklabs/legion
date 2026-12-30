@@ -242,8 +242,12 @@ func ownerNotNamedStep() core.CapabilityStepAnswer {
 	return inputNotResolvedStep("issue", "the command takes the issue or project of a call that names neither from the session it runs in: name one")
 }
 
+// addedTo names the text that a command adds lines to: one for each picture. An ask's pictures and
+// reference are members of their own (uploadedPictures).
 var addedTo = map[string]string{"dispatch_comment": "body", "dispatch_message": "body"}
 
+// addLines gives a text the lines that the command adds to it, which a rule on its length counts
+// and a rule on a blank text does not meet. A picture's line names the upload the command makes.
 func (call *commandCall) addLines(command string) {
 	member := addedTo[command]
 	_, sent := call.arguments[member].(string)

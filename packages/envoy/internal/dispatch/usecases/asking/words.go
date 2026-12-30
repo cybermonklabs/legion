@@ -3,7 +3,9 @@ package asking
 import (
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
+	"unicode"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -18,37 +20,90 @@ const questionRefPrefix = "\n\nRef: "
 
 var questionPictureLine = regexp.MustCompile(`^!\[(?:\\[\\\[\]\x60]|[^\\\[\]\x60\r\n])*\]\((dispatch://[^[:space:]()]+/artifact/[^[:space:]()]+@v[1-9][0-9]*)\)$`)
 
-// QuestionWithRef attaches a reference and marks where it added a footer, if the question did not cite it.
-func QuestionWithRef(question, target string) (string, *model.AskQuestionRef) {
-	if target == "" {
-		return question, nil
+// RenderQuestion is the question that Dispatch stores for wording and its attachments: the wording
+// as written, then a footer for a reference that the wording does not cite, then a paragraph of the
+// attached pictures that it does not show. The record it returns says where it rendered each.
+func RenderQuestion(wording, ref string, pictures []string) (string, *model.AskAttachments) {
+	attached := &model.AskAttachments{Ref: ref, Pictures: slices.Clone(pictures)}
+	if attached.Pictures == nil {
+		attached.Pictures = []string{}
 	}
-	ref := &model.AskQuestionRef{Target: target}
-	for _, span := range text.DispatchSpans(question) {
-		if question[span[0]:span[1]] == target {
-			return question, ref
+	question := wording
+	if ref != "" && !citesRef(question, ref) {
+		attached.FooterAt = new(len(question))
+		question += questionRefPrefix + ref
+	}
+	shown := shownPictures(question)
+	var missing []string
+	for _, line := range pictures {
+		if !shown[pictureAddress(line)] {
+			missing = append(missing, line)
 		}
 	}
-	ref.FooterAt = new(len(question))
-	return question + questionRefPrefix + target, ref
+	if len(missing) > 0 {
+		question = strings.TrimRightFunc(question, unicode.IsSpace)
+		attached.PicturesAt = new(len(question))
+		question = withQuestionPictures(question, strings.Join(missing, "\n"))
+	}
+	return question, attached
 }
 
-func questionWithoutRef(question string, ref *model.AskQuestionRef) string {
-	if ref == nil || ref.FooterAt == nil {
-		return question
+func citesRef(question, ref string) bool {
+	for _, span := range text.DispatchSpans(question) {
+		if question[span[0]:span[1]] == ref {
+			return true
+		}
 	}
-	at := *ref.FooterAt
-	if at < 0 || at >= len(question) {
-		return question
-	}
-	rest, found := strings.CutPrefix(question[at:], questionRefPrefix+ref.Target)
-	if !found || (rest != "" && !strings.HasPrefix(rest, "\n\n![")) {
-		return question
-	}
-	return question[:at] + rest
+	return false
 }
 
-func legacyRefFooter(question string) *model.AskQuestionRef {
+// wordingOf is question without what Dispatch added to it as attached records: first the
+// paragraph of pictures, then the reference footer, each only where question still ends with what
+// Dispatch added there. Text that no longer ends so is the author's, and stays.
+func wordingOf(question string, attached *model.AskAttachments) string {
+	if attached == nil {
+		return question
+	}
+	if at := attached.PicturesAt; at != nil {
+		body, paragraph := splitQuestionPictures(question)
+		if paragraph != "" && len(body) == *at && picturesAttached(paragraph, attached.Pictures) {
+			question = body
+		}
+	}
+	if at := attached.FooterAt; at != nil && *at >= 0 && *at <= len(question) && question[*at:] == questionRefPrefix+attached.Ref {
+		question = question[:*at]
+	}
+	return question
+}
+
+// picturesAttached says that each line of paragraph is a picture line that the ask has attached.
+func picturesAttached(paragraph string, pictures []string) bool {
+	for line := range strings.SplitSeq(paragraph, "\n") {
+		if !slices.Contains(pictures, line) {
+			return false
+		}
+	}
+	return true
+}
+
+// legacyAttachments is what an ask that has no record of its attachments, one written before the
+// record was, is taken to have attached: the paragraph of picture lines that ends its question, and
+// a reference footer before it (legacyRefFooter).
+func legacyAttachments(question string, ref *model.AskAttachments) *model.AskAttachments {
+	attached := &model.AskAttachments{Pictures: []string{}}
+	if ref != nil {
+		attached.Ref, attached.FooterAt = ref.Ref, ref.FooterAt
+	}
+	if body, paragraph := splitQuestionPictures(question); paragraph != "" {
+		attached.Pictures = strings.Split(paragraph, "\n")
+		attached.PicturesAt = new(len(body))
+	}
+	return attached
+}
+
+// legacyRefFooter is the reference footer that ends question before its paragraph of pictures, as an
+// older CLI wrote it, with its offset: a footer in code, or naming a party, is none.
+func legacyRefFooter(question string) *model.AskAttachments {
 	body, _ := splitQuestionPictures(question)
 	at := strings.LastIndex(body, questionRefPrefix)
 	if at < 0 {
@@ -59,7 +114,7 @@ func legacyRefFooter(question string) *model.AskQuestionRef {
 	if !valid || ref.IsParty() || text.InCode(text.CodeRanges(body), at+2) {
 		return nil
 	}
-	return &model.AskQuestionRef{Target: target, FooterAt: &at}
+	return &model.AskAttachments{Ref: target, FooterAt: &at}
 }
 
 func exactQuestionRef(target string) (text.Ref, bool) {
@@ -124,53 +179,6 @@ func shownPictures(question string) map[string]bool {
 		})
 	}
 	return shown
-}
-
-// withPictures ends question with a paragraph of the picture lines, in order, but for a line whose
-// picture question already shows, which it does not show twice. question is kept as written.
-func withPictures(question string, lines []string) string {
-	shown := shownPictures(question)
-	var missing []string
-	for _, line := range lines {
-		if !shown[pictureAddress(line)] {
-			missing = append(missing, line)
-		}
-	}
-	return withQuestionPictures(question, strings.Join(missing, "\n"))
-}
-
-func keepQuestionPictures(question, pictures string) string {
-	if pictures == "" {
-		return question
-	}
-	shown := shownPictures(question)
-	var missing []string
-	for line := range strings.SplitSeq(pictures, "\n") {
-		if !shown[pictureAddress(line)] {
-			missing = append(missing, line)
-		}
-	}
-	if len(missing) == 0 {
-		return question
-	}
-	body, supplied := splitQuestionPictures(question)
-	if supplied != "" {
-		missing = append([]string{supplied}, missing...)
-	}
-	return withQuestionPictures(body, strings.Join(missing, "\n"))
-}
-
-func questionWithRefBeforePictures(question, target string) (string, *model.AskQuestionRef) {
-	rendered, ref := QuestionWithRef(question, target)
-	if ref == nil || ref.FooterAt == nil {
-		return rendered, ref
-	}
-	body, pictures := splitQuestionPictures(question)
-	if pictures == "" {
-		return rendered, ref
-	}
-	*ref.FooterAt = len(body)
-	return withQuestionPictures(body+questionRefPrefix+target, pictures), ref
 }
 
 // MaxQuestionUnits is the length of a new ask's question, in UTF-16 code units.

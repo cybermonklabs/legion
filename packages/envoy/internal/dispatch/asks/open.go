@@ -27,7 +27,7 @@ type New struct {
 
 	Author         model.Actor
 	Kind, Question string
-	QuestionRef    *model.AskQuestionRef
+	Attachments    *model.AskAttachments
 	Options        []model.AskOption
 	Multiple       bool
 	Urgency        string
@@ -91,7 +91,7 @@ func Open(ctx context.Context, u *Unsent, lock store.OwnerLock, new New) (Ask, *
 	ask := Ask{
 		ID: new.ID, IssueKey: new.IssueKey, ArtifactID: new.ArtifactID, Author: new.Author, Kind: new.Kind,
 		Question: new.Question, Options: new.Options, Multiple: new.Multiple, Urgency: new.Urgency,
-		QuestionRef: new.QuestionRef,
+		Attachments: new.Attachments,
 		Anchor:      new.Anchor, Approval: new.Approval, AskedOf: new.AskedOf, State: StateOpen, CreatedAt: new.At,
 	}
 	if ask.Options == nil {
@@ -162,8 +162,8 @@ func Open(ctx context.Context, u *Unsent, lock store.OwnerLock, new New) (Ask, *
 				anchor, kind, approval, created_at, asked_of, node_kind, node_address, turn)
 			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)
 		`, append(row, nodeKind, nodeAddress, openingTurn(new))...)
-		if ask.QuestionRef != nil {
-			queueQuestionRef(b, ask.ID, ask.QuestionRef)
+		if ask.Attachments != nil {
+			queueAttachments(b, ask.ID, ask.Attachments)
 		}
 		return nil
 	}); err != nil {

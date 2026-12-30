@@ -16,22 +16,25 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-// attachedRef is an ask's row in ask_question_refs, where it has one.
-type attachedRef struct {
-	found    bool
-	target   string
-	footerAt *int64
+// attachedRecord is an ask's row in ask_attachments, where it has one.
+type attachedRecord struct {
+	found      bool
+	ref        string
+	footerAt   *int64
+	pictures   []string
+	picturesAt *int64
 }
 
-func attachedRefOf(t *testing.T, database *store.Store, askID string) attachedRef {
+func attachedRecordOf(t *testing.T, database *store.Store, askID string) attachedRecord {
 	t.Helper()
-	var row attachedRef
-	err := database.Pool.QueryRow(t.Context(), `select target, footer_at from ask_question_refs where ask_id = $1`, askID).Scan(&row.target, &row.footerAt)
+	var row attachedRecord
+	err := database.Pool.QueryRow(t.Context(), `select ref, footer_at, pictures, pictures_at from ask_attachments where ask_id = $1`, askID).
+		Scan(&row.ref, &row.footerAt, &row.pictures, &row.picturesAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return row
 	}
 	if err != nil {
-		t.Fatalf("read the reference row of ask %s: %v", askID, err)
+		t.Fatalf("read the attachments row of ask %s: %v", askID, err)
 	}
 	row.found = true
 	return row
@@ -63,8 +66,8 @@ func TestAReferenceTheWordingCitesGetsItsFooterWhenARewordDropsIt(t *testing.T) 
 	askID := rig.askOn(t, rig.key, map[string]any{"question": cited, "ref": target})
 
 	requireQuestion(t, "the new ask", rig, askID, cited)
-	if row := attachedRefOf(t, rig.database, askID); !row.found || row.target != target || row.footerAt != nil {
-		t.Fatalf("the new ask's reference row = %+v, want %s attached with no footer", row, target)
+	if row := attachedRecordOf(t, rig.database, askID); !row.found || row.ref != target || row.footerAt != nil {
+		t.Fatalf("the new ask's attachments row = %+v, want %s attached with no footer", row, target)
 	}
 	if edges := mentionEdges(t, rig.database, askID, target); edges != 1 {
 		t.Fatalf("the new ask has %d edges to %s, want the one its wording makes", edges, target)
@@ -73,16 +76,16 @@ func TestAReferenceTheWordingCitesGetsItsFooterWhenARewordDropsIt(t *testing.T) 
 	apitest.RequireTaken(t, "reword the ask without the reference", rig.edit(t, askID, map[string]any{"question": "Which way now?"}), http.StatusOK)
 	reworded := "Which way now?\n\nRef: " + target
 	requireQuestion(t, "after the reword", rig, askID, reworded)
-	row := attachedRefOf(t, rig.database, askID)
-	if !row.found || row.target != target || row.footerAt == nil || *row.footerAt != int64(strings.LastIndex(reworded, "\n\nRef: ")) {
-		t.Fatalf("the reworded ask's reference row = %+v, want %s with the footer it stores", row, target)
+	row := attachedRecordOf(t, rig.database, askID)
+	if !row.found || row.ref != target || row.footerAt == nil || *row.footerAt != int64(strings.LastIndex(reworded, "\n\nRef: ")) {
+		t.Fatalf("the reworded ask's attachments row = %+v, want %s with the footer it stores", row, target)
 	}
 	if edges := mentionEdges(t, rig.database, askID, target); edges != 1 {
 		t.Fatalf("the reworded ask has %d edges to %s, want the one its footer makes", edges, target)
 	}
 }
 
-// An ask an older server stored, whose question ends with a `Ref:` line and which has no reference
+// An ask an older server stored, whose question ends with a `Ref:` line and which has no attachments
 // row, keeps that line through a reword only while the ask holds its edge to the line's target.
 func TestALegacyFooterIsKeptOnlyWhileTheAskHoldsItsEdge(t *testing.T) {
 	t.Parallel()
@@ -90,8 +93,8 @@ func TestALegacyFooterIsKeptOnlyWhileTheAskHoldsItsEdge(t *testing.T) {
 	target := "dispatch://" + rig.otherIssue(t, "The legacy target")
 	legacy := func() string {
 		askID := rig.ask(t, "Which way?\n\nRef: "+target)
-		if row := attachedRefOf(t, rig.database, askID); row.found {
-			t.Fatalf("the ask opened with a plain question holds the reference row %+v, want none, as an older server left it", row)
+		if row := attachedRecordOf(t, rig.database, askID); row.found {
+			t.Fatalf("the ask opened with a plain question holds the attachments row %+v, want none, as an older server left it", row)
 		}
 		if edges := mentionEdges(t, rig.database, askID, target); edges != 1 {
 			t.Fatalf("the ask has %d edges to %s, want the one its question makes", edges, target)
@@ -115,4 +118,69 @@ func TestALegacyFooterIsKeptOnlyWhileTheAskHoldsItsEdge(t *testing.T) {
 		apitest.RequireTaken(t, "reword "+row.name, rig.edit(t, row.askID, map[string]any{"question": "Which way now?"}), http.StatusOK)
 		requireQuestion(t, "after the reword of "+row.name, rig, row.askID, row.want)
 	}
+}
+
+// An ask an older server stored with a reference footer and a paragraph of pictures has no
+// attachments row. Its first reword infers both, once, and records them; a later edit reads the
+// record, so that clearing the pictures keeps the footer, and a new wording keeps the reference.
+func TestALegacyAsksFirstRewordRecordsWhatItAttached(t *testing.T) {
+	t.Parallel()
+	rig := newPictureRig(t, "A legacy ask's attachments")
+	target := "dispatch://" + rig.otherIssue(t, "The legacy target")
+	ridge := rig.upload(t, "ridge.png")
+	paragraph := rig.paragraphOf(t, ridge)
+	askID := rig.ask(t, "Which way?\n\nRef: "+target, ridge)
+	requireQuestion(t, "the legacy ask", rig, askID, "Which way?\n\nRef: "+target+"\n\n"+paragraph)
+	if row := attachedRecordOf(t, rig.database, askID); row.found {
+		t.Fatalf("the ask opened as an older client opens it holds the attachments row %+v, want none", row)
+	}
+
+	apitest.RequireTaken(t, "reword the legacy ask", rig.edit(t, askID, map[string]any{"question": "Which way now?"}), http.StatusOK)
+	footed := "Which way now?\n\nRef: " + target
+	requireQuestion(t, "after the first reword", rig, askID, footed+"\n\n"+paragraph)
+	row := attachedRecordOf(t, rig.database, askID)
+	if !row.found || row.ref != target || row.footerAt == nil || *row.footerAt != int64(len("Which way now?")) ||
+		len(row.pictures) != 1 || row.pictures[0] != paragraph || row.picturesAt == nil || *row.picturesAt != int64(len(footed)) {
+		t.Fatalf("the first reword recorded %+v, want %s with its footer at %d and the picture %q at %d",
+			row, target, len("Which way now?"), paragraph, len(footed))
+	}
+
+	apitest.RequireTaken(t, "clear the pictures", rig.edit(t, askID, map[string]any{"pictures": []picture{}}), http.StatusOK)
+	requireQuestion(t, "after the clear", rig, askID, footed)
+	if row := attachedRecordOf(t, rig.database, askID); !row.found || row.ref != target || len(row.pictures) != 0 || row.picturesAt != nil {
+		t.Fatalf("the clear recorded %+v, want %s with no pictures", row, target)
+	}
+	apitest.RequireTaken(t, "reword again", rig.edit(t, askID, map[string]any{"question": "Which way, finally?"}), http.StatusOK)
+	requireQuestion(t, "after the second reword", rig, askID, "Which way, finally?\n\nRef: "+target)
+}
+
+// An ask whose author typed a `Ref:` paragraph, sent as authored wording as the conversation tree
+// sends it, attaches no reference: a reword without that paragraph does not bring it back.
+func TestATypedRefParagraphIsTheAuthorsWording(t *testing.T) {
+	t.Parallel()
+	rig := newPictureRig(t, "A typed Ref paragraph")
+	target := "dispatch://" + rig.otherIssue(t, "The typed target")
+	typed := "Which way?\n\nRef: " + target
+	askID := rig.askOn(t, rig.key, map[string]any{"question": typed, "authored_question": typed})
+	requireQuestion(t, "the new ask", rig, askID, typed)
+	if row := attachedRecordOf(t, rig.database, askID); !row.found || row.ref != "" || row.footerAt != nil {
+		t.Fatalf("the new ask recorded %+v, want no reference attached", row)
+	}
+	if edges := mentionEdges(t, rig.database, askID, target); edges != 1 {
+		t.Fatalf("the new ask has %d edges to %s, want the one its wording makes", edges, target)
+	}
+
+	apitest.RequireTaken(t, "reword the ask without the paragraph", rig.edit(t, askID, map[string]any{"question": "Which way now?"}), http.StatusOK)
+	requireQuestion(t, "after the reword", rig, askID, "Which way now?")
+}
+
+// A wording that cites a longer address than the attached reference, one that begins with it, does
+// not cite the reference: the ask gets the footer.
+func TestAWordingThatCitesALongerAddressGetsTheFooter(t *testing.T) {
+	t.Parallel()
+	rig := newPictureRig(t, "A longer address cited")
+	target := "dispatch://" + rig.otherIssue(t, "The referenced issue")
+	question := "See " + target + "/spec first."
+	askID := rig.askOn(t, rig.key, map[string]any{"question": question, "ref": target})
+	requireQuestion(t, "the new ask", rig, askID, question+"\n\nRef: "+target)
 }

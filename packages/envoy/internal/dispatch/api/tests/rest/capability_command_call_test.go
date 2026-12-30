@@ -235,7 +235,10 @@ func TestACheckReadsEachFormOfAnArgumentAsTheCommandSendsIt(t *testing.T) {
 		{name: "an ask whose question holds its reference", command: "dispatch_ask", class: person,
 			targets: map[string]string{"issue": commented}, policy: map[string]any{"question": atTheBound("Does dispatch://" + anchors + " hold? "), "ref": "dispatch://" + anchors},
 			want: apitest.WantAllowed(),
-			sent: commandRequest{method: http.MethodPost, path: "/api/v2/issues/" + commented + "/asks", body: map[string]any{"question": atTheBound("Does dispatch://" + anchors + " hold? "), "ref": "dispatch://" + anchors}}},
+			sent: commandRequest{method: http.MethodPost, path: "/api/v2/issues/" + commented + "/asks", body: map[string]any{
+				"question":          atTheBound("Does dispatch://"+anchors+" hold? ") + "\n\nRef: dispatch://" + anchors,
+				"authored_question": atTheBound("Does dispatch://" + anchors + " hold? "), "ref": "dispatch://" + anchors,
+			}}},
 		{name: "an ask that the line of its reference takes past the bound", command: "dispatch_ask", class: person,
 			targets: map[string]string{"issue": commented}, policy: map[string]any{"question": atTheBound("Which way? "), "ref": "dispatch://" + anchors},
 			want: apitest.WantAllowed(),

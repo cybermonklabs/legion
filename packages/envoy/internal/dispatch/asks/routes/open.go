@@ -242,20 +242,25 @@ func NewAskOf(input CreateAskInput, questionSent, picturesPending bool) (asking.
 	if err := refuseAskRef(input.Ref); err != nil {
 		return asking.NewAsk{}, err
 	}
-	ask.Question, ask.QuestionRef = asking.QuestionWithRef(ask.Question, input.Ref)
-	if input.AuthoredQuestion != nil && ask.QuestionRef == nil {
-		ask.QuestionRef = &model.AskQuestionRef{}
-	}
+	var pictures []string
 	if len(input.Pictures) > 0 && !picturesPending {
-		lines, err := askPictureLines(input.Pictures)
-		if err != nil {
+		if pictures, err = askPictureLines(input.Pictures); err != nil {
 			return asking.NewAsk{}, err
 		}
+	}
+	// A request that sends its authored wording, or a reference apart from it, comes from a client
+	// that knows the record of attachments, and its ask has one. Without either, the question is one
+	// that an older client rendered: it takes its pictures as before, and an edit infers what the ask
+	// attached (asking.Edit).
+	switch {
+	case input.AuthoredQuestion != nil || input.Ref != "":
+		ask.Question, ask.Attachments = asking.RenderQuestion(ask.Question, input.Ref, pictures)
+	case len(pictures) > 0:
 		ask.Question = strings.TrimRightFunc(ask.Question, unicode.IsSpace)
 		if ask.Question != "" {
 			ask.Question += "\n\n"
 		}
-		ask.Question += strings.Join(lines, "\n")
+		ask.Question += strings.Join(pictures, "\n")
 	}
 	if questionSent && !picturesPending {
 		if err := asking.RefuseEmptyQuestion(ask.Question); err != nil {
