@@ -64,6 +64,7 @@ type mailbox struct {
 	done       map[string]uint64
 	handled    *native.SessionHandled
 	answered   spot
+	stands     spot
 	reach      uint64
 	more       bool
 	until      time.Time
@@ -84,7 +85,8 @@ func (m *mailbox) moved(store string) bool {
 	}
 	m.store, m.otherStore = store, false
 	m.connected()
-	m.copies, m.answered, m.reach = nil, spot{}, 0
+	m.copies, m.answered, m.stands, m.reach = nil, spot{}, spot{}, 0
+	m.more, m.until = false, time.Time{}
 	for id := range m.done {
 		m.done[id] = 0
 	}
@@ -208,28 +210,33 @@ func (m *mailbox) isNewer(c seenCopy) bool {
 }
 
 func (m *mailbox) place() (at spot, moves bool) {
-	at = m.answered
 	for _, c := range m.copies {
 		if c.Seq > m.number.Seq {
 			break
 		}
 		if !m.isDone(c.id) {
-			return at, at.Seq > m.answered.Seq
+			if at.Seq < m.answered.Seq && m.answered.Seq < c.Seq {
+				at = m.answered
+			}
+			return at, at.Seq > m.stands.Seq
 		}
 		at = c.spot
 	}
-	return m.number, m.number.Seq > m.answered.Seq
+	return m.number, m.number.Seq > m.stands.Seq
 }
 
 func (m *mailbox) isWithin(at spot) bool {
 	if m.reading == noReading || at.Seq > m.number.Seq {
 		return false
 	}
-	return at == m.number || slices.ContainsFunc(m.copies, func(c seenCopy) bool { return c.spot == at })
+	return at == m.number || at == m.answered || slices.ContainsFunc(m.copies, func(c seenCopy) bool { return c.spot == at })
 }
 
 func (m *mailbox) confirmed(at spot, reads bool) {
-	m.answered = at
+	m.stands = at
+	if at.Seq > m.answered.Seq {
+		m.answered = at
+	}
 	m.forget(reads)
 }
 

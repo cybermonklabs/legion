@@ -28,6 +28,8 @@ type boxItem struct {
 	old    bool
 	given  uint64
 	page   bool
+	slept  bool
+	saved  bool
 }
 
 type boxCall struct {
@@ -82,10 +84,14 @@ type boxDue struct {
 type inbox struct {
 	*mailbox
 	limits boxLimits
+	slept  bool
+	knows  func(gapID string) bool
 
 	online    bool
-	listed    bool
+	reads     bool
+	sign      uint64
 	first     listNumber
+	pagedIn   uint64
 	items     []*boxItem
 	run       uint64
 	handing   *boxItem
@@ -95,22 +101,26 @@ type inbox struct {
 	saved     []native.SessionGapID
 	refusals  map[string]*boxRefusal
 
-	calls         uint64
-	read          boxCall
-	readAfter     *uint64
-	readReach     uint64
-	readWanted    bool
-	receipt       boxCall
-	sentHandled   *native.SessionHandled
-	toldHandled   *native.SessionHandled
-	sentGaps      []native.SessionGapID
-	confirmedGaps []native.SessionGapID
-	receipts      uint64
-	hostNumber    uint64
+	calls          uint64
+	read           boxCall
+	readAfter      *uint64
+	readReach      uint64
+	readWanted     bool
+	receipt        boxCall
+	sent           native.SessionReceiptRequest
+	toldHandled    *native.SessionHandled
+	confirmedGaps  []native.SessionGapID
+	receipts       uint64
+	hostNumber     uint64
+	beatAt         time.Time
+	nothingMissing time.Time
 }
 
 func newInbox(session string, limits boxLimits) *inbox {
-	return &inbox{mailbox: newMailbox(session), limits: limits, refusals: map[string]*boxRefusal{}}
+	return &inbox{
+		mailbox: newMailbox(session), limits: limits, refusals: map[string]*boxRefusal{},
+		knows: func(string) bool { return false },
+	}
 }
 
 func gapKey(id string) string { return "gap " + id }
@@ -135,29 +145,61 @@ func (b *inbox) connect(now time.Time) {
 	b.run++
 	b.connected()
 	b.online, b.restUntil = true, time.Time{}
-	b.restart(now)
+	b.restart(now, false)
 }
 
 func (b *inbox) disconnect() {
 	b.run++
 	b.connected()
-	b.online, b.listed = false, false
-	b.restart(time.Time{})
+	b.online = false
+	b.restart(time.Time{}, false)
 }
 
-func (b *inbox) restart(now time.Time) {
+func (b *inbox) restart(now time.Time, sameConnection bool) {
 	b.dropWaiting()
 	for _, i := range b.items {
 		i.old = true
 	}
-	b.read.connected(now)
-	b.receipt.connected(now)
+	for _, c := range []*boxCall{&b.read, &b.receipt} {
+		if sameConnection && c.number != 0 {
+			c.stale = true
+		} else {
+			c.connected(now)
+		}
+	}
 	for _, r := range b.refusals {
 		r.connected(now)
 	}
 }
 
-func (b *inbox) list(first listNumber) { b.listed, b.first = true, first }
+func (b *inbox) opens(sign uint64, first listNumber) {
+	if sign != b.sign {
+		b.shuts()
+		b.sign = sign
+	}
+	b.reads, b.first = true, first
+}
+
+func (b *inbox) shuts() {
+	if b.reads {
+		b.reads = false
+		b.resets()
+	}
+}
+
+func (b *inbox) resets() {
+	b.again()
+	b.dropWaiting()
+	b.read.stale = true
+}
+
+func (b *inbox) readsAgain(at time.Time) {
+	b.resets()
+	b.restUntil = at
+	if !b.read.named || b.read.at.Before(at) {
+		b.read.at = at
+	}
+}
 
 func (b *inbox) isFree(now time.Time) bool {
 	return b.count(open) < b.limits.open && b.count(waiting) == 0 && b.count(putOff) == 0 && !now.Before(b.restUntil)
@@ -237,7 +279,7 @@ func (c *boxCall) refused(r native.SessionCallRefusal, now time.Time, spread fun
 }
 
 func (b *inbox) readDue(now time.Time) bool {
-	if !b.online || !b.listed || !b.read.isDue(now) || now.Before(b.restUntil) || now.Before(b.until) {
+	if !b.online || !b.reads || !b.read.isDue(now) || now.Before(b.restUntil) || now.Before(b.until) {
 		return false
 	}
 	if b.reading == noReading {
@@ -256,20 +298,7 @@ func (b *inbox) isMore() bool {
 func (b *inbox) next(now time.Time) (due boxDue) {
 	due.gives = b.giveNext(now)
 	if b.readDue(now) {
-		b.readAfter = nil
-		request := native.SessionMailRequest{Reach: b.reach, After: map[string]uint64{}}
-		if b.reading == readingStands {
-			after := b.number.Seq
-			b.readAfter, request.After[b.session] = &after, after
-		}
-		if b.readAfter != nil || b.reach != 0 {
-			request.MailboxID = b.store
-		}
-		b.gapHeard, b.otherStore = false, false
-		b.confirmedGaps = nil
-		b.readWanted, b.readReach = true, b.reach
-		request.RequestID = callID(b.call(&b.read, now))
-		due.mail = &request
+		due.mail = b.nextRead(now)
 	}
 	if !b.online || b.reading == noReading {
 		return due
@@ -281,29 +310,52 @@ func (b *inbox) next(now time.Time) (due boxDue) {
 			})
 		}
 	}
-	if at, wanted := b.confirms(); wanted && b.receipt.isDue(now) {
-		if !b.isSafe(at) {
-			due.unsafe = true
-			b.again()
-			b.receipt.tries++
-			b.read.at = now.Add(b.limits.spread(doubled(b.limits.repeat, b.receipt.tries-1, b.limits.repeatMost)))
-			b.receipt.at = b.read.at
-			return due
-		}
-		b.sentHandled, b.sentGaps = b.handled, slices.Clone(b.saved)
-		request := native.SessionReceiptRequest{
-			RequestID: callID(b.call(&b.receipt, now)), MailboxID: b.store, LogID: b.log,
-			Places: map[string]native.SessionPlace{}, Gaps: b.sentGaps,
-		}
-		if at.Seq != 0 {
-			request.Places[b.session] = at
-		}
-		if b.handled != nil && !sameHandled(b.handled, b.toldHandled) {
-			request.Handled = b.handled
-		}
-		due.receipt = &request
-	}
+	due.receipt, due.unsafe = b.nextReceipt(now)
 	return due
+}
+
+func (b *inbox) nextRead(now time.Time) *native.SessionMailRequest {
+	b.readAfter = nil
+	request := native.SessionMailRequest{Reach: b.reach, After: map[string]uint64{}}
+	if b.reading == readingStands {
+		after := b.number.Seq
+		b.readAfter, request.After[b.session] = &after, after
+	}
+	if b.readAfter != nil || b.reach != 0 {
+		request.MailboxID = b.store
+	}
+	b.gapHeard, b.otherStore = false, false
+	b.confirmedGaps = nil
+	b.readWanted, b.readReach = true, b.reach
+	request.RequestID = callID(b.call(&b.read, now))
+	return &request
+}
+
+func (b *inbox) nextReceipt(now time.Time) (request *native.SessionReceiptRequest, unsafe bool) {
+	at, wanted := b.confirms()
+	if !wanted || !b.receipt.isDue(now) {
+		return nil, false
+	}
+	if !b.isSafe(at) {
+		b.receipt.at = now.Add(b.limits.spread(doubled(b.limits.repeat, b.receipt.tries, b.limits.repeatMost)))
+		b.receipt.tries++
+		if b.reading == readingStands {
+			b.readsAgain(b.receipt.at)
+		}
+		return nil, true
+	}
+	b.sent = native.SessionReceiptRequest{
+		RequestID: callID(b.call(&b.receipt, now)), MailboxID: b.store, LogID: b.log,
+		Places: map[string]native.SessionPlace{}, Gaps: slices.Clone(b.saved),
+	}
+	if at.Seq != 0 {
+		b.sent.Places[b.session] = at
+	}
+	if !sameHandled(b.handled, b.toldHandled) {
+		b.sent.Handled = b.handled
+	}
+	sent := b.sent
+	return &sent, false
 }
 
 func sameHandled(a, b *native.SessionHandled) bool {
@@ -316,7 +368,7 @@ func (b *inbox) confirms() (at spot, wanted bool) {
 }
 
 func (b *inbox) isSafe(at spot) bool {
-	if at.Seq <= b.answered.Seq {
+	if at.Seq == 0 {
 		return true
 	}
 	for _, i := range b.items {
@@ -379,23 +431,26 @@ func (b *inbox) gave(key string, given uint64, failed bool, now time.Time) {
 
 func (b *inbox) atHost() uint64 { return b.hostNumber }
 
-func (b *inbox) said(key string, given uint64, word boxWord, reason native.SessionRefuseReason, now time.Time) {
+func (b *inbox) said(key string, given uint64, word boxWord, reason native.SessionRefuseReason, now time.Time) (sleptIsSaved bool) {
 	at := slices.IndexFunc(b.items, func(i *boxItem) bool { return i.key == key })
 	if at < 0 || b.items[at].state != open || b.items[at].given != given {
-		return
+		return false
 	}
 	i := b.items[at]
 	if word == boxNever && (i.gap != nil || i.reason != nil) {
 		word = boxNotNow
 	}
-	if word == boxNotNow {
-		b.putsOff(at, now)
-		return
+	if word == boxNotNow && !i.saved {
+		b.putsOff(i, now)
+		return false
 	}
-	b.remove(at)
+	b.items = slices.Delete(b.items, at, at+1)
 	switch {
 	case i.gap != nil:
-		b.saved = append(b.saved, native.SessionGapID{Session: i.gap.Session, GapID: i.gap.GapID})
+		if !i.saved {
+			b.savesGap(native.SessionGapID{Session: i.gap.Session, GapID: i.gap.GapID})
+		}
+		return i.slept && word == boxHandled
 	case i.reason != nil:
 		b.refuse(i, *i.reason, now)
 	case word == boxNever:
@@ -403,54 +458,68 @@ func (b *inbox) said(key string, given uint64, word boxWord, reason native.Sessi
 	default:
 		b.finished(i.key, true)
 	}
+	return false
 }
 
-func (b *inbox) remove(at int) {
-	b.items = slices.Delete(b.items, at, at+1)
+func (b *inbox) savesGap(id native.SessionGapID) {
+	if !slices.Contains(b.saved, id) {
+		b.saved = append(b.saved, id)
+	}
 }
 
-func (b *inbox) putsOff(at int, now time.Time) {
-	i := b.items[at]
+func (b *inbox) answerGapIsSaved(id native.SessionGapID, _ time.Time) {
+	b.savesGap(id)
+	b.sent.Gaps = slices.DeleteFunc(slices.Clone(b.sent.Gaps), func(sent native.SessionGapID) bool { return sent == id })
+	for _, i := range b.items {
+		i.saved = i.saved || i.key == gapKey(id.GapID)
+	}
+	b.items = slices.DeleteFunc(b.items, func(i *boxItem) bool { return i.saved && i.state != open })
+}
+
+func (b *inbox) putsOff(i *boxItem, now time.Time) {
+	i.state = putOff
 	b.restUntil = now.Add(b.limits.putOff)
 	if i.old || b.reading == readingAgain {
-		b.again()
-		b.read.stale = true
-		if !b.read.named || b.read.at.Before(b.restUntil) {
-			b.read.at = b.restUntil
-		}
-		b.remove(at)
-		b.dropWaiting()
-		return
+		b.readsAgain(b.restUntil)
 	}
-	i.state = putOff
 }
 
 func (b *inbox) dropWaiting() {
 	b.items = slices.DeleteFunc(b.items, func(i *boxItem) bool { return i.state != open })
 }
 
-func (b *inbox) paged(number uint64, a *native.SessionCallAnswer[native.SessionMailPage], now time.Time) (told error) {
+func (b *inbox) paged(number uint64, a *native.SessionCallAnswer[native.SessionMailPage], now time.Time) (first, hasNewGap bool, told error) {
 	if a == nil || !b.read.ends(number) {
-		return nil
+		return false, false, nil
 	}
+	stale := b.read.stale
 	switch r := a.Refusal; {
 	case r != nil && r.Code == native.SessionCallRefusalOtherMailbox:
-		b.moves(r.MailboxID, now)
-		return nil
+		if !b.moves(r.MailboxID, now) && stale {
+			b.read.at = now
+		}
+		return false, false, nil
 	case r != nil:
 		b.read.refused(*r, now, b.limits.spread)
-		return nil
-	}
-	if b.read.stale {
+		return false, false, nil
+	case a.Result.GapsFull:
+		b.read.refused(native.SessionCallRefusal{Code: native.SessionCallRefusalUnavailable, RetryAfterMs: a.Result.RetryAfterMs}, now, b.limits.spread)
+		if !stale {
+			b.takesGaps(a.Result.Gaps, false)
+		}
+		return false, false, nil
+	case stale:
 		b.read = boxCall{at: now}
-		b.until = b.waitUntil(a.Result.RetryAfterMs, now)
-		return nil
+		if b.store == "" || b.store == a.Result.MailboxID {
+			b.until = b.waitUntil(a.Result.RetryAfterMs, now)
+		}
+		return false, false, nil
 	}
 	reach, other := b.reach, b.otherStore
 	store := b.store
 	fresh, err := b.page(*a.Result, b.readAfter, b.waitUntil(a.Result.RetryAfterMs, now), b.holds)
 	if err != nil {
-		return err
+		return false, false, err
 	}
 	b.readWanted = false
 	if reach > b.readReach && store == b.store {
@@ -458,15 +527,13 @@ func (b *inbox) paged(number uint64, a *native.SessionCallAnswer[native.SessionM
 	}
 	b.otherStore = other
 	if store != "" && store != b.store {
-		b.run++
-		b.hostNumber = 0
-		b.restart(now)
+		b.entersStore(now)
 	}
 	for _, c := range a.Result.Copies {
 		b.observed(c)
 	}
 	for _, i := range b.items {
-		if i.store == b.store {
+		if i.copy != nil && i.store == b.store {
 			b.takes(seenCopy{spot{Seq: i.seq, LogID: i.copy.LogID, LogSeq: i.copy.LogSeq}, i.key})
 		}
 	}
@@ -478,17 +545,35 @@ func (b *inbox) paged(number uint64, a *native.SessionCallAnswer[native.SessionM
 		slices.ContainsFunc(a.Result.Gaps, func(g native.SessionMailPageGap) bool { return gapKey(g.GapID) == i.key })) {
 		b.handingIn = b.run
 	}
-	for _, g := range a.Result.Gaps {
-		isGap := func(told native.SessionGapID) bool { return told.GapID == g.GapID }
-		if !b.holds(gapKey(g.GapID)) && !slices.ContainsFunc(b.saved, isGap) && !slices.ContainsFunc(b.confirmedGaps, isGap) {
-			b.items = append(b.items, &boxItem{key: gapKey(g.GapID), gap: &g})
-		}
-	}
+	first = b.isFirst()
+	b.pagedIn = b.sign
+	hasNewGap = b.takesGaps(a.Result.Gaps, b.slept)
 	for _, c := range fresh {
 		b.put(c, true, now)
 	}
 	b.forget(false)
-	return nil
+	return first, hasNewGap, nil
+}
+
+func (b *inbox) isFirst() bool {
+	return b.pagedIn != b.sign || b.slept && !slices.ContainsFunc(b.items, func(i *boxItem) bool { return i.slept })
+}
+
+func (b *inbox) takesGaps(gaps []native.SessionMailPageGap, slept bool) (hasUnsaved bool) {
+	for _, g := range gaps {
+		isGap := func(told native.SessionGapID) bool { return told.GapID == g.GapID }
+		if b.knows(g.GapID) || slices.ContainsFunc(b.saved, isGap) || slices.ContainsFunc(b.confirmedGaps, isGap) {
+			continue
+		}
+		at := slices.IndexFunc(b.items, func(i *boxItem) bool { return i.key == gapKey(g.GapID) })
+		if at >= 0 {
+			hasUnsaved = hasUnsaved || !slept || b.items[at].slept
+		} else {
+			hasUnsaved = true
+			b.items = append(b.items, &boxItem{key: gapKey(g.GapID), gap: &g, page: true, slept: slept})
+		}
+	}
+	return hasUnsaved
 }
 
 func (b *inbox) waitUntil(wait uint64, now time.Time) time.Time {
@@ -498,33 +583,52 @@ func (b *inbox) waitUntil(wait uint64, now time.Time) time.Time {
 	return now.Add(max(time.Second, b.limits.spread(waitOf(wait).wait)))
 }
 
-func (b *inbox) moves(store string, now time.Time) {
+func (b *inbox) moves(store string, now time.Time) (moved bool) {
 	if !b.moved(store) {
-		return
+		return false
 	}
+	b.entersStore(now)
+	return true
+}
+
+func (b *inbox) entersStore(now time.Time) {
 	b.run++
 	b.hostNumber = 0
-	b.restart(now)
+	b.restart(now, true)
 }
 
 func (b *inbox) receipted(number uint64, a *native.SessionCallAnswer[native.SessionPlaces], now time.Time) {
 	if a == nil || !b.receipt.ends(number) {
 		return
 	}
+	stale := b.receipt.stale
 	switch r := a.Refusal; {
 	case r != nil && r.Code == native.SessionCallRefusalOtherMailbox:
-		b.moves(r.MailboxID, now)
+		if !b.moves(r.MailboxID, now) && stale {
+			b.receipt.at = now
+		}
 	case r != nil:
 		b.receipt.refused(*r, now, b.limits.spread)
-	default:
+	case stale:
 		b.receipt = boxCall{at: now}
-		b.receipts++
-		b.toldHandled = b.sentHandled
-		b.confirmedGaps = append(b.confirmedGaps, b.sentGaps...)
-		b.saved = slices.DeleteFunc(b.saved, func(g native.SessionGapID) bool { return slices.Contains(b.sentGaps, g) })
-		if place, reads := a.Result.Places[b.session]; reads {
-			b.confirmed(place, b.read.number != 0)
-		}
+	default:
+		b.isReceived(*a.Result, now)
+	}
+}
+
+func (b *inbox) isReceived(p native.SessionPlaces, now time.Time) {
+	b.receipts++
+	if b.sent.Handled != nil {
+		b.toldHandled = b.sent.Handled
+	}
+	b.confirmedGaps = append(b.confirmedGaps, b.sent.Gaps...)
+	b.saved = slices.DeleteFunc(b.saved, func(g native.SessionGapID) bool { return slices.Contains(b.sent.Gaps, g) })
+	place, isRead := p.Places[b.session]
+	if isRead {
+		b.confirmed(place, b.read.number != 0)
+	}
+	if place.Seq >= b.sent.Places[b.session].Seq {
+		b.receipt = boxCall{at: now}
 	}
 }
 
@@ -545,14 +649,21 @@ func (b *inbox) refusalAnswered(id string, number uint64, a *native.SessionCallA
 }
 
 type boxBeat struct {
+	at       time.Time
+	unknown  bool
 	store    string
 	newest   uint64
 	gaps     bool
 	receipts uint64
+	confirms bool
 }
 
 func (b *inbox) beats(h boxBeat, now time.Time) {
-	if !b.online {
+	if !h.at.After(b.beatAt) {
+		return
+	}
+	b.beatAt = h.at
+	if !b.online || h.unknown {
 		return
 	}
 	release := func(c *boxCall) {
@@ -577,6 +688,14 @@ func (b *inbox) beats(h boxBeat, now time.Time) {
 	if h.gaps && !hasGap && h.receipts == b.receipts {
 		b.gapHeard = true
 	}
+	if h.confirms && !h.gaps && !hasGap && b.hostHasAll(h.newest) {
+		b.nothingMissing = h.at
+	}
+}
+
+func (b *inbox) hostHasAll(newest uint64) bool {
+	return b.reading == readingStands && newest <= b.number.Seq && !b.isMore() &&
+		b.handing == nil && b.count(waiting) == 0 && b.count(putOff) == 0
 }
 
 func (b *inbox) wake(now time.Time) (at time.Time) {
