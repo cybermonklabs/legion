@@ -4,20 +4,21 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
-var _ = declareRow(func(s *server) routeRow {
-	return routeRow{
-		Method: http.MethodGet, Pattern: "/definitions/{id}", Caller: callerRule{Kind: callerPerson},
-		Sight: sightOwn,
-		Read:  readNoHistory,
+var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
+	return core.RouteRow{
+		Method: http.MethodGet, Pattern: "/definitions/{id}", Caller: core.CallerRule{Kind: core.CallerPersonForAPI},
+		Sight: core.SightOwnForAPI,
+		Read:  core.ReadNoHistory,
 		Description: "One of the caller's own definitions (POST /definitions). It is defining until the model finishes, " +
 			"then defined or failed. The asking session's answer appears once it comes. Another person's definition " +
 			"or one that does not exist answers 404 DEFINITION_NOT_FOUND. It needs the person scope.",
-		Handler:  s.getDefinition,
-		Resource: "definitions", Kind: kindItem, Key: "{id}",
-		Shape:    routeShape{Status: http.StatusOK, Response: definitionRead{}},
-		IDs:      &idRoute{Reason: "a definition's id: a uuid of one person's definition, of no kind a prefix resolves"},
-		Refusals: []apicode.Refusal{undeclaredKeyRefusal, actingSessionMismatchRefusal, definitionMissingRefusal},
+		Handler:  (&server{Server: s}).getDefinition,
+		Resource: "definitions", Kind: core.KindItemForAPI, Key: "{id}",
+		Shape:    core.RouteShape{Status: http.StatusOK, Response: core.DefinitionRead{}},
+		IDs:      &core.IdRoute{Reason: "a definition's id: a uuid of one person's definition, of no kind a prefix resolves"},
+		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal, core.ActingSessionMismatchRefusal, definitionMissingRefusal},
 	}
 })
