@@ -12,6 +12,7 @@ FINDER = "Find an earlier Full CI run"
 CALLER = "Larger package tests"
 LARGER = CALLER + " / "
 TESTS = LARGER + "ci"
+TESTED_WORKFLOW = ".github/workflows/ci.yaml"
 VERDICTS = {"success", "failure", "timed_out"}
 DECIDED = {"success", "failure"}
 PAGE = 100
@@ -75,11 +76,18 @@ def covers(run, jobs):
     return any(job["status"] != "completed" for job in current.values())
 
 
-def earlier_run(call, repository, head, own):
+def tested(run, repository):
+    for workflow in run.get("referenced_workflows") or []:
+        if workflow.get("path", "").split("@")[0] == f"{repository}/{TESTED_WORKFLOW}":
+            return workflow.get("sha")
+    return None
+
+
+def earlier_run(call, repository, head, merge, own):
     query = urllib.parse.urlencode({"head_sha": head, "event": "pull_request"})
     runs = listed(call, f"/repos/{repository}/actions/workflows/{WORKFLOW}/runs?{query}", "workflow_runs")
     for run in sorted(runs, key=lambda run: run["id"], reverse=True):
-        if run["id"] >= own or run["head_sha"] != head:
+        if run["id"] >= own or run["head_sha"] != head or tested(run, repository) != merge:
             continue
         if covers(run, listed(call, f"/repos/{repository}/actions/runs/{run['id']}/jobs?filter=all", "jobs")):
             return run
@@ -99,15 +107,16 @@ def main(env=os.environ, call=None):
     repository = env["GITHUB_REPOSITORY"]
     remove_label(call, repository, env["PR_NUMBER"])
     try:
-        found = earlier_run(call, repository, env["HEAD_SHA"], int(env["GITHUB_RUN_ID"]))
+        found = earlier_run(call, repository, env["HEAD_SHA"], env["GITHUB_SHA"], int(env["GITHUB_RUN_ID"]))
     except Exception as error:
         print(f"::warning::Could not read the earlier Full CI runs of this head, so this run tests it: {error}")
         found = None
     if found:
-        print(f"::notice::An earlier Full CI run on this head, {found['html_url']}, is testing it or has a result, "
-              f"so this run starts no tests. To test a later head, push it and add the {LABEL} label.")
+        print(f"::notice::An earlier Full CI run of the same merge commit of this head and base, {found['html_url']}, "
+              "is testing it or has a result, so this run starts no tests. "
+              f"To test a later head, push it and add the {LABEL} label.")
     else:
-        print("No earlier Full CI run on this head is running or has a verdict, so this run tests it.")
+        print("No earlier Full CI run of this merge commit is running or has a verdict, so this run tests it.")
     with open(env["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
         output.write(f"run={'false' if found else 'true'}\n")
     return 0

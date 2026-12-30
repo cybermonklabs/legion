@@ -959,6 +959,7 @@ sh_test rule //pkg/new:moved
         self.assertEqual('Find an earlier Full CI run', finder['name'])
         self.assertEqual(finder['name'], script.FINDER)
         self.assertEqual(larger['name'], script.CALLER)
+        self.assertEqual(f'./{script.TESTED_WORKFLOW}', larger['uses'])
         name = yaml.safe_load((WORKFLOWS / 'ci.yaml').read_text())['jobs']['ci']['name']
         for draft_value, shown in [(False, 'ci'), (True, 'ci (not run)')]:
             with self.subTest(draft=draft_value):

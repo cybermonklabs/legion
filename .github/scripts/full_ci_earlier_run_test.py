@@ -18,6 +18,8 @@ SPEC.loader.exec_module(earlier)
 
 HEAD = "a" * 40
 OTHER = "b" * 40
+MERGE = "c" * 40
+OTHER_MERGE = "d" * 40
 REPOSITORY = "owner/repo"
 FINDER = "Find an earlier Full CI run"
 CALLER = "Larger package tests"
@@ -29,8 +31,11 @@ def job(name, status="completed", conclusion=None, attempt=1):
     return {"name": name, "status": status, "conclusion": conclusion, "run_attempt": attempt}
 
 
-def run(identifier, status="completed", head=HEAD, attempt=1):
+def run(identifier, status="completed", head=HEAD, attempt=1, merge=MERGE, path=".github/workflows/ci.yaml"):
+    workflows = [] if merge is None else [{"path": f"{REPOSITORY}/{path}@{merge}", "sha": merge,
+                                           "ref": "refs/pull/42/merge"}]
     return {"id": identifier, "status": status, "head_sha": head, "run_attempt": attempt,
+            "referenced_workflows": workflows,
             "html_url": f"https://github.com/{REPOSITORY}/actions/runs/{identifier}"}
 
 
@@ -126,22 +131,32 @@ class EarlierRunTest(unittest.TestCase):
             [run(5), run(9), run(3, head=OTHER)],
             {5: SKIPPED_RUN, 9: [tests("success")], 3: [tests("success")]},
         )
-        self.assertIsNone(earlier.earlier_run(github, REPOSITORY, HEAD, 9))
-        self.assertEqual(9, earlier.earlier_run(github, REPOSITORY, HEAD, 10)["id"])
+        self.assertIsNone(earlier.earlier_run(github, REPOSITORY, HEAD, MERGE, 9))
+        self.assertEqual(9, earlier.earlier_run(github, REPOSITORY, HEAD, MERGE, 10)["id"])
+
+    def test_only_earlier_runs_of_the_same_merge_count(self):
+        github = FakeGitHub(
+            [run(4), run(5, merge=OTHER_MERGE), run(6, merge=None), run(7, path=".github/workflows/other.yaml")],
+            {identifier: [tests("success")] for identifier in (4, 5, 6, 7)},
+        )
+        self.assertEqual(4, earlier.earlier_run(github, REPOSITORY, HEAD, MERGE, 8)["id"])
+        self.assertIsNone(earlier.earlier_run(github, REPOSITORY, HEAD, "e" * 40, 8))
+        read = {path for method, path in github.calls if "/jobs" in path}
+        self.assertEqual({f"/repos/{REPOSITORY}/actions/runs/4/jobs?filter=all&per_page=100&page=1"}, read)
 
     def test_a_cancelled_run_does_not_hide_an_older_verdict(self):
         github = FakeGitHub([run(4), run(7)], {4: [tests("failure")], 7: [tests("cancelled")]})
-        self.assertEqual(4, earlier.earlier_run(github, REPOSITORY, HEAD, 8)["id"])
+        self.assertEqual(4, earlier.earlier_run(github, REPOSITORY, HEAD, MERGE, 8)["id"])
 
     def test_a_cancelled_rerun_does_not_hide_an_earlier_attempts_verdict(self):
         attempts = [finder(), tests("success"), finder(attempt=2), tests("cancelled", attempt=2)]
         github = FakeGitHub([run(4)], {4: attempts})
-        self.assertEqual(4, earlier.earlier_run(github, REPOSITORY, HEAD, 8)["id"])
+        self.assertEqual(4, earlier.earlier_run(github, REPOSITORY, HEAD, MERGE, 8)["id"])
 
     def test_every_page_of_runs_is_read(self):
         runs = [run(identifier) for identifier in range(1, 151)]
         github = FakeGitHub(runs, {1: [tests("success")]})
-        self.assertEqual(1, earlier.earlier_run(github, REPOSITORY, HEAD, 200)["id"])
+        self.assertEqual(1, earlier.earlier_run(github, REPOSITORY, HEAD, MERGE, 200)["id"])
         pages = [path for method, path in github.calls if "/workflows/" in path]
         self.assertEqual(2, len(pages))
 
@@ -200,7 +215,7 @@ class MainTest(unittest.TestCase):
     def setUp(self):
         self.directory = self.enterContext(tempfile.TemporaryDirectory())
         self.output = Path(self.directory, "output")
-        self.env = {"GITHUB_REPOSITORY": REPOSITORY, "HEAD_SHA": HEAD, "GITHUB_RUN_ID": "10",
+        self.env = {"GITHUB_REPOSITORY": REPOSITORY, "HEAD_SHA": HEAD, "GITHUB_SHA": MERGE, "GITHUB_RUN_ID": "10",
                     "PR_NUMBER": "42", "GITHUB_OUTPUT": str(self.output)}
 
     def main(self, github):
@@ -218,6 +233,17 @@ class MainTest(unittest.TestCase):
         output, printed = self.main(FakeGitHub([run(6)], {6: [tests("cancelled")]}))
         self.assertEqual("run=true\n", output)
         self.assertNotIn("::warning::", printed)
+
+    def test_a_verdict_on_another_base_does_not_stop_the_tests(self):
+        output, printed = self.main(FakeGitHub([run(6, merge=OTHER_MERGE)], {6: [tests("success")]}))
+        self.assertEqual("run=true\n", output)
+        self.assertNotIn("::warning::", printed)
+
+    def test_a_run_that_does_not_know_its_merge_tests_the_head(self):
+        del self.env["GITHUB_SHA"]
+        output, printed = self.main(FakeGitHub([run(6)], {6: [tests("success")]}))
+        self.assertEqual("run=true\n", output)
+        self.assertIn("::warning::Could not read the earlier Full CI runs", printed)
 
     def test_a_failed_read_tests_the_head(self):
         for error in (urllib.error.HTTPError("https://api.github.com", 502, "Bad Gateway", {}, None),
