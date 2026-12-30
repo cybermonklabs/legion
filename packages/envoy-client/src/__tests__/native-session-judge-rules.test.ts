@@ -1,17 +1,7 @@
 import { expect, test } from "bun:test";
-import {
-  Bench,
-  copy,
-  ID,
-  list,
-  page,
-  read,
-  receipt,
-  start,
-} from "../../test/native/session-judge/cases";
-import { rightsAt, SESSION } from "../../test/native/session-judge/context";
-import type { SessionRequest } from "../../test/native/session-judge/types";
 import { encodeSessionMailRequest, sessionServiceSubject } from "@legion/contracts/envoy-native";
+import { Bench, copy, ID, read, receipt, start } from "../../test/native/session-judge/cases";
+import { rightsAt, SESSION } from "../../test/native/session-judge/context";
 
 const has = (b: Bench, rule: string) => b.judge.faults.some((fault) => fault.includes(rule));
 

@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { describe, expect, test } from "bun:test";
 import {
   ack,
   copy,
@@ -9,6 +9,7 @@ import {
   messages,
   page,
   Rig,
+  reconnect,
   STORED,
   saveAll,
   session,
@@ -158,6 +159,22 @@ test("LO3: foreign-log live copy causes a null-base sign-in before one read", ()
   expect(rig.calls("mail")).toHaveLength(2);
 });
 
+test("rule 13: a live copy of another log leaves the reading, so a copy that was put off comes once, and before it", () => {
+  const rig = new Rig().start().answer("mail", page([copy(1), copy(2)]));
+  rig.word("m2", "not-now");
+  const live = { mailbox_id: "m1", copy: copy(3, { log_id: "l2" }) };
+  rig.event({ kind: "live", own: true, live }).run();
+  rig.answer("list", { ...STORED, list: { ...list, log_id: "l2", list_seq: 2n } });
+  rig.advance(5_000);
+  expect(messages(rig)).toEqual(["m1", "m2", "m2"]);
+  expect(rig.calls("mail")).toHaveLength(2);
+  expect(rig.last("mail").request).toEqual(
+    expect.objectContaining({
+      request: expect.objectContaining({ after: new Map([[session, 2n]]), reach: 3n }),
+    })
+  );
+});
+
 test("LO7: a lower first list in a restored log admits otherwise-next live mail", () => {
   const rig = idle();
   rig
@@ -243,7 +260,7 @@ test("LO9: replaces_wanted signs in once without a host change or predecessor na
 });
 
 for (const heartbeat of [false, true]) {
-  test(`LO10: ${heartbeat ? "heartbeat begun before a list answer cannot lower the accepted list" : "late older list answer cannot raise the lowered first threshold"}`, () => {
+  test(`LO10: ${heartbeat ? "heartbeat begun before a list answer cannot lower the accepted list" : "late older list answer changes neither the lower base nor the first threshold"}`, () => {
     const rig = idle();
     rig.event({ kind: "changes", changes: [{ id: "x", topic: "X", kind: "follow" }] }).run();
     const old = rig.last("list");
@@ -268,7 +285,8 @@ for (const heartbeat of [false, true]) {
           },
         })
         .run();
-    expect(rig.state.follows.firstList?.list_seq).toBe(heartbeat ? 1n : 0n);
+    expect(rig.state.follows.base?.list_seq).toBe(heartbeat ? 9n : 0n);
+    expect(rig.state.follows.firstList?.list_seq).toBe(1n);
   });
 }
 
@@ -323,4 +341,75 @@ test("FO27 v34: changed rights preserve a nonempty whole recovery through its re
   expect(rig.calls("list")).toHaveLength(lists + 1);
   expect(rig.last("list").request).toEqual(before);
   expect(rig.acts.filter(({ kind }) => kind === "whole")).toEqual([]);
+});
+
+describe("rule 13: the pause of a put-off copy holds no first read of another mailbox", () => {
+  const moved = (rig: Rig, mailbox_id = "m2"): Rig =>
+    rig
+      .event({
+        kind: "heartbeat",
+        fence: heartbeatFence(rig.state),
+        mail: { ...known(), mailbox_id },
+      })
+      .run();
+  const reads = (rig: Rig) => rig.calls("mail").length;
+
+  test("where the host put it off before the mailbox changed", () => {
+    const rig = reconnect(new Rig().start().answer("mail", page([copy(1), copy(2)])));
+    rig.answer("list", STORED).answer("mail", page([copy(1), copy(2)]));
+    const before = reads(rig);
+    rig.advance(10_000).word("m2", "not-now").advance(11_000);
+    expect(reads(rig)).toBe(before);
+    moved(rig);
+    expect(reads(rig)).toBe(before + 1);
+    expect(rig.last("mail").request).toEqual(
+      expect.objectContaining({
+        request: expect.objectContaining({ after: new Map() }),
+      })
+    );
+  });
+
+  test("where the host puts it off after that, while the read waits for a sign-in", () => {
+    const rig = new Rig().start().answer("mail", page([copy(1), copy(2)]));
+    rig.event({ kind: "rights" }).event({ kind: "up" }).run();
+    moved(rig);
+    const before = reads(rig);
+    rig.word("m2", "not-now").answer("list", STORED);
+    expect(reads(rig)).toBe(before + 1);
+  });
+
+  test("nor the read that asks which is the present one, once a mailbox that was left is named again", () => {
+    const rig = new Rig().start().answer("mail", page([copy(1), copy(2)]));
+    moved(rig).answer("mail", page([copy(1, { message_id: "x" })], 1n, { mailbox_id: "m2" }));
+    const before = reads(rig);
+    rig.word("m2", "not-now");
+    expect(reads(rig)).toBe(before);
+    moved(rig, "m1");
+    expect(reads(rig)).toBe(before + 1);
+    expect(rig.last("mail").request).toEqual({ verb: "mail", request: { after: new Map() } });
+  });
+
+  test("nor does the pause of a copy of the present mailbox hold that read", () => {
+    const other = page([copy(1, { message_id: "x" })], 1n, { mailbox_id: "m2" });
+    const rig = moved(new Rig().start().answer("mail", page([copy(1), copy(2)])));
+    reconnect(rig.answer("mail", other)).answer("list", STORED).answer("mail", other);
+    const before = reads(rig);
+    rig.word("x", "not-now");
+    expect(reads(rig)).toBe(before);
+    moved(rig, "m1");
+    expect(reads(rig)).toBe(before + 1);
+    expect(rig.last("mail").request).toEqual({ verb: "mail", request: { after: new Map() } });
+  });
+
+  test("and the message that was put off still comes five seconds later", () => {
+    const rig = new Rig().start().answer("mail", page([copy(1), copy(2)]));
+    rig.event({ kind: "rights" }).event({ kind: "up" }).run();
+    moved(rig);
+    rig.advance(1_000).word("m2", "not-now").answer("list", STORED);
+    rig.answer("mail", page([copy(4, { message_id: "m2" })], 4n, { mailbox_id: "m2" }));
+    rig.advance(5_999);
+    expect(messages(rig)).toEqual(["m1", "m2"]);
+    rig.advance(6_000);
+    expect(messages(rig)).toEqual(["m1", "m2", "m2"]);
+  });
 });

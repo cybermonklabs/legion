@@ -1,18 +1,18 @@
 import { expect, test } from "bun:test";
-import { SessionService } from "../../test/native/session-mail/service";
+import {
+  encodeSessionMailRequest,
+  ROLE_AUTHORITY_HEADER,
+  sessionServiceSubject,
+} from "@legion/contracts/envoy-native";
 import { Timeline } from "../../test/native/role-mail-runs/timeline";
 import { Bench, NOW, page, read } from "../../test/native/session-judge/cases";
 import { rightsAt, SESSION } from "../../test/native/session-judge/context";
-import {
-  encodeSessionMailRequest,
-  sessionServiceSubject,
-  ROLE_AUTHORITY_HEADER,
-} from "@legion/contracts/envoy-native";
+import { SessionService } from "../../test/native/session-mail/service";
 import { play } from "../../test/native/session-orders/events";
-import { startAt } from "../../test/native/session-orders/starts";
-import { World } from "../../test/native/session-orders/world";
 import { changes } from "../../test/native/session-orders/host-side";
-import { NEXT_TOPIC } from "../../test/native/session-orders/events";
+import { startAt } from "../../test/native/session-orders/starts";
+import { NEXT_TOPIC } from "../../test/native/session-orders/topic-events";
+import { World } from "../../test/native/session-orders/world";
 
 const request = (id: string) => ({
   subject: sessionServiceSubject("mail", SESSION, rightsAt(1).context),
