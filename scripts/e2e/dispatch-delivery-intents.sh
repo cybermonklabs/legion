@@ -374,6 +374,7 @@ environment = {
     "DISPATCH_SERVER_URL": os.environ["DINTENTS_SERVER_URL"],
     "DISPATCH_SIGNING_KEY": os.environ["DINTENTS_SIGNING_KEY"],
     "DISPATCH_WEB_DIST": os.environ["DINTENTS_WEB_DIST"],
+    "ENVOY_MACHINE_ID": "dispatch-delivery-intents",
     "ENVOY_URL": os.environ["DINTENTS_ENVOY_URL"],
     "NATS_URLS": os.environ["DINTENTS_NATS_URLS"],
 }

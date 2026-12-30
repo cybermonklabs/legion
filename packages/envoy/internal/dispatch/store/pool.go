@@ -556,13 +556,12 @@ func rawHealthConn(conn net.Conn) net.Conn {
 // held only while something subscribes to them, the events outbox's listener, the process's shared
 // listener hub (pglisten.Hub, on which the document rooms' room sync and cmd/dispatch's woken
 // background loops are registered, one connection for all of their channels) and the document
-// rooms' NOTIFY sender - and a sixth, the
-// test hooks' (api/test_hooks_fanout.go), under DISPATCH_TEST_HOOKS alone, which production never
-// sets. Each connection is hijacked as soon as it is opened, so it leaves with its caller and the
-// pool holds none between dials: what one bounds is dials in flight, not connections held. A
-// caller redialling while another dials waits that dial out, which is what a loop that dials and
-// then waits for notifications for the life of the process can afford, and what the sender's
-// first send after a failure can afford too.
+// rooms' NOTIFY sender - and a sixth, the test hooks' (api/test_hooks_fanout.go), in dispatchd-test
+// alone, the build with -tags testhooks that production never runs. Each connection is hijacked as
+// soon as it is opened, so it leaves with its caller and the pool holds none between dials: what one
+// bounds is dials in flight, not connections held. A caller redialling while another dials waits
+// that dial out, which is what a loop that dials and then waits for notifications for the life of
+// the process can afford, and what the sender's first send after a failure can afford too.
 const listenerPoolSize = 1
 
 // Listener returns one connection of its own for LISTEN, from a one-connection pool opened from the
@@ -588,8 +587,8 @@ func (p *Pool) Listener(ctx context.Context) (*pgx.Conn, error) {
 // (poolguard.ErrNestedAcquire) for the reason the other separate pools are: a connection that belongs to no
 // shared-pool caller cannot close the cycle the guard prevents, so a request holding one of the
 // shared pool's transactions may use one. The hub and room-sync sender keep their exact names
-// because room sync discovers members by prefix. Other production listeners and the test hooks
-// include the shared pool's application name, if set.
+// because room sync discovers members by prefix. Other production listeners include the shared
+// pool's application name, if set.
 func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn, error) {
 	if err := p.conn.CheckContext(ctx, "Dedicated"); err != nil {
 		return nil, err
@@ -601,12 +600,6 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 		if kind != hubListener && kind != roomSyncSenderListener {
 			applicationName = p.applicationName(applicationName)
 		}
-	} else if applicationName == TestHooksListenerApplicationName {
-		row := PoolRow{Name: "listener: test hooks", Roles: roles.All}
-		if err := row.checkRoles(p.roles); err != nil {
-			return nil, err
-		}
-		applicationName = p.applicationName(applicationName)
 	}
 	conn, err := p.Listener(ctx)
 	if err != nil {
@@ -678,8 +671,8 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 //     include api.
 //   - search-word-counts-fill: the search word counts' walk (api.RunSearchWordCountsFill), on a
 //     caller of its own in a process whose roles include worker.
-//   - parent-status-repair-once-ready, retire-plain-refresh-tokens, restore-decided-wordings and
-//     fill-review-content-hashes: the four sequential boot repairs (bootRepairJobs in
+//   - parent-status-repair-once-ready, retire-plain-refresh-tokens and
+//     fill-review-content-hashes: the three sequential boot repairs (bootRepairJobs in
 //     cmd/dispatch), which share one caller.
 //   - merge-window-reconcile: the merge window reconcile (delivery.WindowReconcile).
 //   - merge-window-github-readiness-repair: event-driven reads that can run while a census holds its lease.
@@ -1066,7 +1059,7 @@ func RegistryPoolSize() int32 { return registryPoolSize }
 // ListenerConnections counts the production listener rows for all roles: the shared hub,
 // room-sync sender, event relay, delivery hub and outbox LISTEN. The event relay and delivery
 // hub hold their listeners only while subscribed, including while a live view is open.
-// The test hooks' fan-out is not included because production never enables it.
+// The test hooks' fan-out is not included because only dispatchd-test holds one.
 const ListenerConnections = int(poolKindCount - hubListener)
 
 // HNSWFreezeConnections counts the one direct per-pass connection on which hnswfreeze
@@ -1166,17 +1159,16 @@ var productionPoolSizes = PoolLimits{
 var minimumPoolSizes = PoolLimits{Shared: 2, Rooms: 1, RoomAppends: 1, Leases: 4, Outbox: 1, Relay: 1, Compaction: 1, TextTrees: 1, Horizon: 1, GitHubGraphQLBulk: 1, GitHubGraphQLTargeted: 1}
 
 // testHooksListenerConnections is the listener connection a process holds beyond
-// ListenerConnections under DISPATCH_TEST_HOOKS: the test hooks' fan-out
-// (api/test_hooks_fanout.go). No deployment sets the hooks, so ConnectionsPerProcess leaves it out;
-// DISPATCH_TEST_POOL_BUDGET applies only to a test process, which runs with the hooks, so its
-// budget counts this connection.
+// ListenerConnections in dispatchd-test: the test hooks' fan-out (api/test_hooks_fanout.go). No
+// deployment runs dispatchd-test, so ConnectionsPerProcess leaves it out; DISPATCH_TEST_POOL_BUDGET
+// applies only to a test process, which runs dispatchd-test, so its budget counts this connection.
 const testHooksListenerConnections = 1
 
 // ConnectionsPerTestProcess is the most connections one Dispatch process a test starts opens at
 // production's pool sizes: ConnectionsPerProcess and the test hooks' listener
-// (testHooksListenerConnections), which a process started with DISPATCH_TEST_HOOKS=1 holds. For a
-// process started without the hooks it is one more than it opens, an upper bound. It is the
-// smallest connection budget that keeps production's sizes (ScaledPoolSizes).
+// (testHooksListenerConnections), which dispatchd-test holds. For a production build a test starts
+// it is one more than that build opens, an upper bound. It is the smallest connection budget that
+// keeps production's sizes (ScaledPoolSizes).
 const ConnectionsPerTestProcess = ConnectionsPerProcess + testHooksListenerConnections
 
 // unscaledConnections is what a process given a connection budget reserves outside PoolLimits,
