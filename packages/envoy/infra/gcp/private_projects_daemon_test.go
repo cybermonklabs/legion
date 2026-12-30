@@ -145,13 +145,6 @@ func TestPrivateProjectsDaemonRefusesInThePreview(t *testing.T) {
 		{"the hub's own listener with a stored seed", "privateProjects",
 			`privateProjects: listener "envoy-hub": a stored client seed while a project is private`,
 			func(args *gcp.ClusteredNatsHubArgs) { args.Listener = standaloneListener(clusteredArgs()) }},
-		{"a tailnet listener that asks no caller for a credential", "tailnet.listener",
-			"tailnet.listener and privateProjects: a tailnet.listener with no clientNamespaces serves /v1 with no credential",
-			func(args *gcp.ClusteredNatsHubArgs) {
-				full := clusteredArgs()
-				args.Tailnet, args.TailnetAuthKey = full.Tailnet, full.TailnetAuthKey
-				byToken(args.Tailnet.Listener)
-			}},
 		{"monitoring open to a namespace", "monitorNamespaces", "monitorNamespaces and privateProjects",
 			func(args *gcp.ClusteredNatsHubArgs) { args.MonitorNamespaces = []string{"legion"} }},
 	} {

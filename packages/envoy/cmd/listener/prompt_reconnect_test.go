@@ -89,7 +89,7 @@ func TestAListenersConnectionIsBackAtOnceAfterItsLoginEnds(t *testing.T) {
 				return connection, err == nil
 			})
 			t.Cleanup(connection.close)
-			hub.RequireBackAfterTwoCuts(t, row.connection, connection.connected)
+			hub.RequireBackAfterTwoCuts(t, row.connection+bus.PrivacyRequiredSuffix, connection.connected)
 		})
 	}
 }
