@@ -39,6 +39,7 @@ interface ProbeSettings {
   readonly secondUrl?: string;
   readonly insecureEnvironment?: boolean;
   readonly caFile?: string;
+  readonly limitMs?: number;
 }
 
 async function probe(
@@ -63,7 +64,7 @@ async function probe(
   if (settings.trusted !== false) env.NODE_EXTRA_CA_CERTS = settings.caFile ?? cert;
   else delete env.NODE_EXTRA_CA_CERTS;
   const child = Bun.spawn([process.execPath, client], { env, stdout: "pipe", stderr: "pipe" });
-  const timer = setTimeout(() => child.kill("SIGKILL"), 12_000);
+  const timer = setTimeout(() => child.kill("SIGKILL"), settings.limitMs ?? 12_000);
   try {
     const [code, stdout, stderr] = await Promise.all([
       child.exited,
@@ -422,7 +423,7 @@ describe("session NATS transports against nats-server", () => {
 
   test("a tls:// server that offers TLS without requiring it admits the client over TLS, again after a reconnect", async () => {
     useRowGuard(HANDSHAKE_GUARD_MS);
-    const result = await probe(tlsUrl, { reconnect: true });
+    const result = await probe(tlsUrl, { reconnect: true, limitMs: 4_000 });
     expect(result).toEqual({ code: 0, stdout: "delivered\n", stderr: "" });
     const connections = await closedConnections(tlsMonitor, 2);
     expect(connections.map((one) => one.tls_version)).toEqual(["1.3", "1.3"]);
