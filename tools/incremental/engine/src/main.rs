@@ -66,11 +66,12 @@ collect   removes records that nobody used for 30 days or that were replaced 16 
 --answers a JSON list of lines {\"accept\": <an --accept of the run>, \"program\": [<path from the root>, <argument>...],
           \"says\": <text>}: the program says what the accepted gap rests on, such as the version and settings of a server.
           It runs before the first unit and after the last, in the root, with PATH and the --give variables alone. A record
-          rests on the digest of its bytes, its arguments and what it said, so one made without that runs once more. Where it
-          fails, says nothing or takes more than 10 s, no unit that rests on it is kept; the line names its exit, its time and
-          its says, never its output. Where it says something else after the last unit, the run withdraws its records that
-          rest on it. Such a record holds for another run only once its run found the same answer after its last unit: a run
-          killed before then leaves none that holds. The run ends with \"<n> units <says>\" for each line
+          rests on the digest of its bytes, its arguments and what it said, made with the key as for a variable, so one made
+          without that or with another key runs once more. Where it fails, says nothing or takes more than 10 s, no unit
+          that rests on it is kept; the line names its exit, its time and its says, never its output. Where it says
+          something else after the last unit, the run withdraws its records that rest on it. Such a record holds for another
+          run only once its run found the same answer after its last unit: a run killed before then leaves none that holds.
+          The run ends with \"<n> units <says>\" for each line
 
 Exit status 0: every unit has a result, or no answer differs. 1: a unit has none, or an answer differs.
 2: the engine could not do its work, or not all of it, which it says.";
@@ -359,7 +360,8 @@ fn ask_after(options: &Options, engine: &Engine, ends: &BTreeMap<String, End>, n
         let resting: Vec<&(Rc<Record>, bool)> = records.iter().filter(|(record, _)| rests_on(record)).collect();
         let why = match answers::ask(line, &root, &variables) {
             Ok(again) if again == digest => {
-                held.insert(digest.to_owned());
+                // The store notes it as the records have it, with the key.
+                held.insert(engine.world().answer_digest(digest)?);
                 None
             }
             Ok(_) => Some("another answer after the last unit".to_owned()),

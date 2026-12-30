@@ -1267,7 +1267,7 @@ impl World {
     pub fn hide(&self, question: &Question, answer: Answer) -> Result<Answer> {
         if let (Question::Accepted(what), Answer::Found(text)) = (question, &answer)
             && text == ACCEPTED
-            && let Some(said) = self.said.answer(what)
+            && let Some(said) = self.said_answer(what)?
         {
             return Ok(said);
         }
@@ -1276,6 +1276,27 @@ impl World {
         self.hide_with(Key::random)?;
         let hidden = self.hidden.get().map(|hidden| hidden.value(name, value));
         Ok(hidden.map_or(Answer::Unknown, Answer::Found))
+    }
+
+    /// The answer to an accepted text that rests on what a program of `--answers` said, as it goes into a store:
+    /// `accepted <digest>`, the digest made with the key ([`Hidden::answer`]); or unknown where the program gave none. `None`
+    /// where no line takes the text.
+    fn said_answer(&self, what: &str) -> Result<Option<Answer>> {
+        let Some(said) = self.said.answer(what) else { return Ok(None) };
+        let Answer::Found(text) = &said else { return Ok(Some(said)) };
+        let Some(digest) = text.strip_prefix(ACCEPTED).and_then(|rest| rest.strip_prefix(' ')) else {
+            return Ok(Some(said));
+        };
+        Ok(Some(Answer::Found(format!("{ACCEPTED} {}", self.answer_digest(digest)?))))
+    }
+
+    /// What stands in a store for the plain digest of a program's answer: one made with the key of `--key`, or with the
+    /// store's own key where the run has none, as for a variable ([`Hidden::answer`]).
+    pub fn answer_digest(&self, digest: &str) -> Result<String> {
+        // Without an engine there is no store to have a key of, and nothing that it could be the same as.
+        self.hide_with(Key::random)?;
+        let hidden = self.hidden.get().ok_or_else(|| Error::new("no key to hide the answer of a program with"))?;
+        Ok(hidden.answer(digest))
     }
 
     /// The variables that the plug-in gets beside `PATH`, or `None` where it gets all.
@@ -1477,7 +1498,8 @@ impl World {
                 return Some(now);
             }
             Question::Accepted(what) if accept::takes(&self.accepted, what) => {
-                return Some(self.said.answer(what).unwrap_or_else(|| Answer::Found(ACCEPTED.to_owned())));
+                let said = self.said_answer(what).unwrap_or(Some(Answer::Unknown));
+                return Some(said.unwrap_or_else(|| Answer::Found(ACCEPTED.to_owned())));
             }
             Question::Accepted(_) => return Some(Answer::Absent),
             Question::Place(name) => return Some(self.places.location(name).map_or(Answer::Absent, Answer::Found)),
