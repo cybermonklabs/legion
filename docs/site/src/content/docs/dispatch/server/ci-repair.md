@@ -20,7 +20,8 @@ A stream identity change or insufficient receipt coverage leaves the record unkn
 
 ## How it reads
 
-Each delivery reconcile pass scans at most 128 candidate receipt rows and sends at most 100 GitHub requests, including credentials and redirects.
+Each delivery reconcile pass scans at most 128 candidate receipt rows and has a budget of 100 GitHub requests, including credentials and REST redirects.
+GraphQL redirects spend from the budget when the repair has a live rate reading for the request. Without a reading, the hops share the original query's slot.
 It sends object requests one at a time under the existing reconcile lease.
 The durable cursor resumes unfinished work; it stays open for late receipts during the coverage window.
 

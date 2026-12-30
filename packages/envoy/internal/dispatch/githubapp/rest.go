@@ -120,8 +120,10 @@ func repairResource(ctx context.Context) string {
 type graphQLRepairKey struct{}
 
 type graphQLRepair struct {
-	scope    string
-	noteSent func()
+	scope          string
+	noteSent       func()
+	sent           bool
+	countRedirects bool
 }
 
 func (c *Client) admitRepair(req *http.Request, scope, resource string) (*githubrate.RepairTicket, error) {
@@ -221,21 +223,29 @@ func (c *Client) buildREST() error {
 			}
 		}
 		if call == nil {
-			if repair, ok := req.Context().Value(graphQLRepairKey{}).(graphQLRepair); ok {
+			if repair, ok := req.Context().Value(graphQLRepairKey{}).(*graphQLRepair); ok {
 				path := strings.TrimPrefix(req.URL.EscapedPath(), prefix)
 				resource := restResource(path)
-				if path == "/graphql" {
+				// A replayed POST still carries the GraphQL operation after a redirect.
+				if req.Method == http.MethodPost || path == "/graphql" {
 					resource = githubrate.GraphQL
 				}
 				ticket, err := c.admitRepair(req, repair.scope, resource)
 				if err != nil {
 					return nil, err
 				}
-				if err := spendRequest(req.Context(), req, ticket); err != nil {
-					return nil, err
+				// Without a reading, GraphQL spends one pass slot for the whole query.
+				repair.countRedirects = repair.countRedirects || ticket != nil
+				if !repair.sent || repair.countRedirects {
+					if err := spendRequest(req.Context(), req, ticket); err != nil {
+						return nil, err
+					}
 				}
 				req = req.WithContext(ticket.Context(req.Context()))
-				repair.noteSent()
+				if !repair.sent {
+					repair.noteSent()
+					repair.sent = true
+				}
 			}
 			return counted.RoundTrip(req)
 		}

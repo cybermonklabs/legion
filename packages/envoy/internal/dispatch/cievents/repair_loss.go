@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/lanerepair"
 )
 
@@ -427,8 +428,11 @@ func (s *RepairStep) processLossReceipts(ctx context.Context, page []lossReceipt
 				}
 			}
 			seen[key] = true
-			pass.started++
-			if sent, err := s.readExpiredReceipt(ctx, r.receiptDebt, interiorThrough != 0); err != nil {
+			sent, err := s.readExpiredReceipt(ctx, r.receiptDebt, interiorThrough != 0)
+			if sent || !errors.Is(err, githubapp.ErrRepairRateCeiling) {
+				pass.started++
+			}
+			if err != nil {
 				var databaseErr *receiptDatabaseError
 				if errors.As(err, &databaseErr) {
 					pass.databaseFailed = true

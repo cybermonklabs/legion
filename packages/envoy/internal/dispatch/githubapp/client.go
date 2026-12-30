@@ -1770,7 +1770,7 @@ func (c *Client) send(ctx context.Context, scope, target, token string, body []b
 	if !repair {
 		noteSent()
 	} else {
-		request = request.WithContext(context.WithValue(request.Context(), graphQLRepairKey{}, graphQLRepair{scope: scope, noteSent: noteSent}))
+		request = request.WithContext(context.WithValue(request.Context(), graphQLRepairKey{}, &graphQLRepair{scope: scope, noteSent: noteSent}))
 	}
 	began := c.limitClock.Now()
 	response, err := c.http.Do(request)
