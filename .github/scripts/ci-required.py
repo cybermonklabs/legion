@@ -23,10 +23,26 @@ NATIVE_VETS = {
     'packages/envoy/infra/frontdoor-tailscale/servetest': 'go1.27.4',
 }
 
+# Trees of a module at the repository's root whose Go files no vet here reads.
+ROOT_WITHOUT_VETS = {
+    'bazel',  # //bazel/go:nogo vets its programs where Bazel compiles them
+    'packages/envoy-client/test/fixtures',  # packages with planted failures, whose reports are the fixtures
+    'packages/pi-legion/scripts/skill-scenarios',  # programs that a scenario builds in a repository it prepares
+    'scripts/e2e/lib',  # single-file programs that a live test builds in another tree
+}
+
 CHANGELOG_LIST = Path(__file__).absolute().parents[1] / 'changelog-packages'
 CHANGELOG_PACKAGES = CHANGELOG_LIST.read_text().split() if CHANGELOG_LIST.is_file() else []
 CHANGELOG_ENTRY = re.compile(r'(.+)/\.changes/unreleased/[^/]+\.yaml')
 CHANGELOG_TEST = '//:changelog_fragments_test'
+
+GAZELLE_INPUTS = (
+    '.bazelignore', '.bazelrc', 'REPO.bazel', 'WORKSPACE', 'WORKSPACE.bazel', 'go.work',
+    *(':(glob)**/' + name for name in (
+        '*MODULE.bazel', '*.bzl', 'gazelle*.patch', 'default.pgo', 'go.mod', 'go.sum', '*.proto',
+        '*.[chsSm]', '*.cc', '*.cpp', '*.cxx', '*.hh', '*.hpp', '*.hxx', '*.mm',
+    )),
+)
 
 DEMOTION_EXCEPTIONS = set()
 
@@ -42,7 +58,6 @@ PUBLISH_ORDER = {
 }
 
 KNOWN_FAILURES = {
-    '//packages/daemon/internal/core/workflow:workflow_test',
     '//packages/dispatch:e2e_cross_build_previous_store',
     '//packages/envoy-client:bun_test_dispatch',
     '//packages/envoy/internal/dispatch/delivery:delivery_test_shard_13',
@@ -57,7 +72,6 @@ KNOWN_FAILURES = {
     '//scripts:parent_waits_retry_echo_test',
     '//scripts:parent_waits_retry_person_test',
     '//scripts:parent_waits_testing_echoes_test',
-    '//scripts:sub_architect_test',
 }
 
 
@@ -86,6 +100,7 @@ def changed_inputs(base, head):
     after, paths = tree_files(head)
     packages, modules, native = set(), set(), set()
     entries = False
+    build_changed = False
     fields = iter(files.split('\0')[:-1])
     for status, path in zip(fields, fields, strict=True):
         entry = CHANGELOG_ENTRY.fullmatch(path)
@@ -95,6 +110,7 @@ def changed_inputs(base, head):
             continue
         parents = [parent.as_posix() if parent.parts else '' for parent in PurePosixPath(path).parents]
         boundary = PurePosixPath(path).name in ('BUILD', 'BUILD.bazel')
+        build_changed |= boundary
         for tree in ([after] if status == 'A' and not boundary else [before, after]):
             package = next((parent for parent in parents if parent in tree), None)
             if package is None or tree[package] not in ('100644', '100755'):
@@ -104,12 +120,20 @@ def changed_inputs(base, head):
             packages.add(package)
         if module := next((parent for parent in parents if parent in VETS), None):
             modules.add(module)
+        if path in ('go.mod', 'go.sum') and root_module(paths):
+            modules.update(VETS)
+            native.update(tree for tree in NATIVE_VETS if tree in paths and f'{tree}/go.mod' not in paths)
         tree = old_paths if status == 'D' else paths
         for parent in parents:
             if parent in NATIVE_VETS or str(PurePosixPath(parent, 'go.mod')) in tree:
                 native.add(parent)
                 break
-    return packages & before.keys(), packages & after.keys(), modules, native, paths, before, after, entries
+    return packages & before.keys(), packages & after.keys(), modules, native, paths, before, after, entries, build_changed
+
+
+def root_module(paths):
+    """Whether the Go trees are packages of one module at the repository's root, not modules of a workspace."""
+    return 'go.mod' in paths and 'go.work' not in paths
 
 
 def owners(base, head):
@@ -139,6 +163,17 @@ def vet_status_pipe():
     return descriptor
 
 
+def has_no_vet(path, paths):
+    """Whether a Go file of the module at the repository's root lies in no tree with a vet, a reason to have none, or a
+    go.mod of its own."""
+    for parent in PurePosixPath(path).parents[:-1]:
+        tree = parent.as_posix()
+        if (tree in VETS or tree in NATIVE_VETS or tree in ROOT_WITHOUT_VETS or parent.name == 'testdata'
+                or f'{tree}/go.mod' in paths):
+            return False
+    return True
+
+
 def vet_native_modules(modules, paths, status_pipe):
     for module in sorted(modules):
         directory = Path(module)
@@ -146,11 +181,16 @@ def vet_native_modules(modules, paths, status_pipe):
             continue
         if module not in NATIVE_VETS:
             prefix = f'{module}/' if module else ''
-            if any(path.startswith(prefix) and path.endswith('.go') for path in paths):
-                sys.exit(f'Go module {module!r} needs vet coverage in the base selector first')
+            files = [path for path in paths if path.startswith(prefix) and path.endswith('.go')]
+            if not module and root_module(paths):
+                files = [path for path in files if paths[path] != '040000' and has_no_vet(path, paths)]
+            if files:
+                sys.exit(f'Go module {module!r} needs vet coverage in the base selector first: {files[0]}')
             continue
         manifest = directory / 'go.mod'
-        for part in (*reversed(manifest.parents), manifest, directory / 'go.sum'):
+        if str(manifest) not in paths and root_module(paths):
+            manifest = Path('go.mod')
+        for part in (*reversed(directory.parents), directory, manifest, manifest.with_name('go.sum')):
             if part.is_symlink():
                 sys.exit(f'Symlink in native vet path: {part}')
         if module not in paths:
@@ -176,20 +216,24 @@ def vet_native_modules(modules, paths, status_pipe):
                 sys.exit(f'go list found no packages in {module}')
 
 
-def query_labels(packages, mode, *, cwd=None, models=(), extra_test=None):
+def query_labels(packages, mode, *, cwd=None, models=(), extra_test=None, gazelle=False):
     changed = packages
     packages = packages | {label[2:].partition(':')[0] for label in models}
     patterns = [f'//{package}:*' for package in sorted(packages)]
     if extra_test is not None:
         patterns.append(extra_test)
-    if not patterns:
+    if not patterns and not gazelle:
         return set()
+    pool = f'set({" ".join(patterns)})'
+    gazelle_rule = 'workspace_gazelle_test'
+    if gazelle:
+        pool += f' union kind("^{gazelle_rule} rule$", //:*)'
     if mode == 'rules':
         rules = 'kind(".* rule$", $pool)'
     else:
         sizes = '^small$' if mode == 'required' else '^(medium|large|enormous)$'
         rules = f'attr(size, "{sizes}", kind(".*_test rule$", $pool))'
-    query = f'let pool = set({" ".join(patterns)}) in {rules} ' + r'union filter(":BUILD(\.bazel)?$", $pool)'
+    query = f'let pool = {pool} in {rules} ' + r'union filter(":BUILD(\.bazel)?$", $pool)'
     base_bazel = os.environ.get('LEGION_TARGET_BAZEL') if cwd else None
     rows = subprocess.check_output([
         base_bazel or os.environ.get('BAZEL') or 'bazel', 'query', '--package_path=%workspace%', '--nokeep_going',
@@ -202,7 +246,10 @@ def query_labels(packages, mode, *, cwd=None, models=(), extra_test=None):
         rule = entry.get('rule')
         label = (rule or entry['sourceFile'])['name']
         package, _, target = label.removeprefix('//').partition(':')
-        if (not label.startswith('//') or (package not in packages and label != extra_test)
+        extra = label == extra_test or (
+            gazelle and package == '' and rule is not None and rule['ruleClass'] == gazelle_rule
+        )
+        if (not label.startswith('//') or (package not in packages and not extra)
                 or not re.fullmatch(r'[^\s:*]+', target)):
             sys.exit(f'Unexpected Bazel result: {row!r}')
         if entry['type'] == 'SOURCE_FILE' and target in ('BUILD', 'BUILD.bazel'):
@@ -211,7 +258,7 @@ def query_labels(packages, mode, *, cwd=None, models=(), extra_test=None):
             labels.add(label)
         elif entry['type'] == 'RULE' and rule['ruleClass'].endswith('_test'):
             tags = [attr for attr in rule.get('attribute', []) if attr['name'] == 'tags']
-            if (package in changed or label in models or label == extra_test) and not any(
+            if (package in changed or label in models or extra) and not any(
                 'manual' in attr.get('stringListValue', []) for attr in tags
             ):
                 labels.add(label)
@@ -222,11 +269,11 @@ def query_labels(packages, mode, *, cwd=None, models=(), extra_test=None):
     return labels
 
 
-def base_tests(base, packages, models):
+def base_tests(base, packages, models, gazelle):
     workspace = os.environ.get('GITHUB_WORKSPACE')
     if not workspace or git('-C', workspace, 'rev-parse', 'HEAD').strip() != base:
         sys.exit('GITHUB_WORKSPACE does not match the comparison base')
-    return query_labels(packages, 'required', cwd=workspace, models=models) - KNOWN_FAILURES
+    return query_labels(packages, 'required', cwd=workspace, models=models, gazelle=gazelle) - KNOWN_FAILURES
 
 
 def check_demotions(missing, packages):
@@ -251,16 +298,46 @@ def workspace_changed(base, head):
                     'packages/daemon/docker/worker.Dockerfile'))
 
 
+def gazelle_changed(base, head):
+    diff = ('--no-renames', '--ignore-submodules=none', '-z', base, head, '--')
+    if git('diff', '--name-only', *diff, *GAZELLE_INPUTS):
+        return True
+    fields = iter(git('diff', '--name-status', *diff).split('\0')[:-1])
+    changes = list(zip(fields, fields, strict=True))
+    for commit, statuses in ((head, 'AMT'), (base, 'D')):
+        changed = [(status, path) for status, path in changes
+                   if status in statuses and (path.endswith('.go') or status in 'AD')]
+        if not changed:
+            continue
+        builds, paths = tree_files(commit)
+        go = {path.rpartition('/')[0] for path in paths if path.endswith('.go')}
+        for status, path in changed:
+            parents = [parent.as_posix() if parent.parts else '' for parent in PurePosixPath(path).parents]
+            if path.endswith('.go'):
+                package = next((parent for parent in parents if parent in builds), '')
+                if 'testdata' not in PurePosixPath(path.removeprefix(package + '/' if package else '')).parts[:-1]:
+                    return True
+            scope = False
+            for directory in reversed(parents):
+                scope = (scope and directory not in builds) or directory in go
+            if scope and status in 'AD':
+                return True
+    return False
+
+
 def select(base, head, mode='required'):
     status_pipe = vet_status_pipe()
-    before, packages, modules, native, paths, old_tree, new_tree, entries = changed_inputs(base, head)
+    before, packages, modules, native, paths, old_tree, new_tree, entries, build_changed = changed_inputs(base, head)
     models, previous = set(), set()
+    gazelle = mode == 'required' and (build_changed or gazelle_changed(base, head))
     if mode == 'required':
         changed = before | packages
         models = model_targets(changed, new_tree)
-        previous = base_tests(base, before, model_targets(changed, old_tree))
-    guard = '//bazel/go:check_go_work_sum' if workspace_changed(base, head) else None
-    labels = query_labels(packages, mode, models=models, extra_test=guard)
+        previous = base_tests(base, before, model_targets(changed, old_tree), gazelle)
+    guard = None
+    if workspace_changed(base, head):
+        guard = '//bazel/go:check_go_mod_tidy' if root_module(paths) else '//bazel/go:check_go_work_sum'
+    labels = query_labels(packages, mode, models=models, extra_test=guard, gazelle=gazelle)
     for package in sorted(packages):
         print(f'Changed package: //{package}', file=sys.stderr)
     if mode == 'required':
