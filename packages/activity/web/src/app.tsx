@@ -35,16 +35,19 @@ function currentAddress() {
   return readAddress(pathname, search, resolveSurface(pathname)?.queryParameters);
 }
 
-// The name of what the pages show, as the page header and the scope control both say it.
 function scopeLabel(scope: Scope) {
-  return scope.kind === "roots"
-    ? scope.roots.join(" + ")
-    : scope.kind === "project"
-      ? `${scope.project} project`
-      : scope.kind === "experiments"
-        ? `Experiments: ${scope.ids.join(" + ")}`
-        : "All projects";
+  switch (scope.kind) {
+    case "roots":
+      return `${scope.roots.length === 1 ? "Issue tree" : "Issue trees"}: ${scope.roots.join(" + ")}`;
+    case "project":
+      return `Project: ${scope.project}`;
+    case "experiments":
+      return `${scope.ids.length === 1 ? "Experiment" : "Experiments"}: ${scope.ids.join(" + ")}`;
+    case "all":
+      return "All projects";
+  }
 }
+
 function ScopePicker({
   scope,
   commit,
@@ -102,8 +105,11 @@ function ScopePicker({
         setOpen(next);
       }}
     >
-      <PopoverTrigger aria-label={`Change scope: ${label}`} className={secondaryButtonCompact}>
-        Change scope
+      <PopoverTrigger
+        aria-label={`Change scope: ${label}`}
+        className={`${secondaryButtonCompact} max-w-full min-w-0 text-start`}
+      >
+        <span className="wrap-anywhere whitespace-normal">{label}</span>
       </PopoverTrigger>
       <PopoverPopup align="end" className="picker-popup">
         <form onSubmit={submit}>
@@ -415,16 +421,25 @@ export function App() {
                   </span>
                 </div>
               </div>
-              <div
-                className={`mt-1 flex flex-wrap items-center gap-2 text-sm ${textMutedOnSurface}`}
-              >
-                <span className="min-w-0 wrap-anywhere">{scopeLabel(selection.scope)}</span>
+              <div className="mt-1 flex flex-wrap items-center gap-2">
                 <ScopePicker
                   scope={selection.scope}
                   commit={(values) =>
                     update(scopeKeys, values, scopeReset(selectionFrom(values).scope))
                   }
                 />
+                {"from" in selection.window && (
+                  <p className={`min-w-0 wrap-anywhere text-xs tabular-nums ${textMutedOnSurface}`}>
+                    <time dateTime={selection.window.from}>
+                      {selection.window.from.replace("T", " ").slice(0, -1)}
+                    </time>{" "}
+                    to{" "}
+                    <time dateTime={selection.window.to}>
+                      {selection.window.to.replace("T", " ").slice(0, -1)}
+                    </time>{" "}
+                    UTC
+                  </p>
+                )}
               </div>
             </header>
           )}

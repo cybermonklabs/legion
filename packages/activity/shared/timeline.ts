@@ -9,6 +9,7 @@ import {
 } from "./contract";
 
 export const activityResolutionMs = 60_000;
+export const timelineCompactionsParam = "compactions";
 
 const countFormat = new Intl.NumberFormat();
 
@@ -242,6 +243,7 @@ export const timelineSchema = summarySchema
     density: buckets,
     issues: pageSchema(issueRowSchema),
     experiments: pageSchema(experimentRowSchema).optional(),
+    recordedCompactions: count.optional(),
   })
   .refine(({ density, issues, experiments, receipt }) => {
     if (

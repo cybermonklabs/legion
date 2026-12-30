@@ -27,6 +27,7 @@ import {
   rolesSchema,
   sessionsSchema,
   type Timeline,
+  timelineCompactionsParam,
   timelinePageSchema,
 } from "../../../../shared/timeline";
 import { isStaleGeneration } from "../../api";
@@ -689,11 +690,12 @@ function TimelineRows({
 }
 
 function TimelineView({ selection, setSelection, onWindowRead, ask }: SurfaceProps) {
+  const experimentScope = selection.scope.kind === "experiments";
   const query = useActivityPages(
     timelinePath,
     timelinePageSchema,
     selection,
-    {},
+    experimentScope ? {} : { [timelineCompactionsParam]: "1" },
     (page) => page.experiments ?? page.issues
   );
   // The chart's chunk loads while the data is on its way, not after it: on a cold page the two
@@ -725,7 +727,6 @@ function TimelineView({ selection, setSelection, onWindowRead, ask }: SurfacePro
       ) ?? [],
     [query.data]
   );
-  const experimentScope = selection.scope.kind === "experiments";
   const groupNoun = experimentScope ? "experiment" : "issue";
   const zoomScope = JSON.stringify(selection.scope);
   const [zoomState, setZoomState] = useState<{
@@ -818,6 +819,13 @@ function TimelineView({ selection, setSelection, onWindowRead, ask }: SurfacePro
                 ? "Session count unknown"
                 : countLabel(first.totals.sessions, "linked session")}
             </span>
+            {first.recordedCompactions !== undefined && (
+              <span>
+                {first.recordedCompactions > 0
+                  ? countLabel(first.recordedCompactions, "recorded compaction")
+                  : "Compaction count unverified"}
+              </span>
+            )}
             {sessionCountUnknown ? (
               <span>Active effort: Unknown</span>
             ) : (

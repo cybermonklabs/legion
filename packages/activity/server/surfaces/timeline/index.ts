@@ -21,6 +21,7 @@ import {
   sessionRowSchema,
   sessionsSchema,
   summarySchema,
+  timelineCompactionsParam,
   timelinePageSchema,
   transcriptSchema,
 } from "../../../shared/timeline";
@@ -671,15 +672,24 @@ export function routes({
       schema: timelinePageSchema,
       summary:
         "Read activity in the selected window. Issues and experiments are ordered by active effort (model and tools) in the window, highest first, then by key. The first page has the totals and the density; a later page (with `cursor`) has only its rows.",
-      parameters: [cursorParameter, { ...generationParameter, required: false }],
+      parameters: [
+        cursorParameter,
+        { ...generationParameter, required: false },
+        {
+          name: timelineCompactionsParam,
+          description: "Use 1 to include recorded scope compactions on the first issue page.",
+        },
+      ],
       handle(context) {
         const generation = param(context.url, "generation", identifier);
+        const compactions = param(context.url, timelineCompactionsParam, z.literal("1")) === "1";
+        const identifiers = compactions ? [timelineCompactionsParam] : [];
         if (context.selection.scope.kind === "experiments") {
           return withPage(
             model,
             context,
             experimentPosition,
-            [],
+            identifiers,
             (page) => {
               const read = new TimelineRead(model, page.read);
               const groups = read.experiments(page.after, pageSize + 1);
@@ -717,7 +727,7 @@ export function routes({
           model,
           context,
           issuePosition,
-          [],
+          identifiers,
           (page) => {
             const read = new TimelineRead(model, page.read);
             const issues = read.issues(page.after, pageSize + 1);
@@ -755,6 +765,7 @@ export function routes({
               density,
               bucketMs: read.bucketMs,
               issues: rows,
+              ...(compactions && { recordedCompactions: read.recordedCompactions() }),
             };
           },
           generation,

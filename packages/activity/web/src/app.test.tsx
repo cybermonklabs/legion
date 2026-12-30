@@ -2,15 +2,19 @@ import { afterEach, expect, mock, spyOn, test } from "bun:test";
 import { until } from "@legion/test-fixtures/wait";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { z } from "zod";
+import type { ExperimentList } from "../../server/surfaces/experiment/contract";
 import { receiptSchema, selectionFrom } from "../../shared/contract";
 import { registerDom } from "../test/dom";
 import { readActivity } from "./api";
 import type { SurfaceDescriptor, SurfaceProps } from "./surface";
 import { startAsk } from "./surfaces/ask/api";
+import { fixture as experimentFixture } from "./surfaces/experiment/page.fixture";
 
 const { act, fireEvent, getConfig, render, waitFor, within } = await registerDom(
   "http://activity.test/probe?root=DEMO-3&related=DEMO-11&from=2025-01-01T00:00:00.000Z&to=2025-01-02T00:00:00.000Z"
 );
+// Load the views after DOM registration so React can mount their portals.
+const { default: experiment } = await import("./surfaces/experiment");
 
 function Probe({ selection, ask }: SurfaceProps) {
   return (
@@ -32,11 +36,13 @@ function Probe({ selection, ask }: SurfaceProps) {
 }
 
 const probe: SurfaceDescriptor = { path: "/probe", label: "Probe", order: 1, Component: Probe };
+const views = [probe, experiment];
 mock.module("./routes", () => ({
-  surfaces: [probe],
-  resolveSurface: (path: string) => (path === "/" || path === "/probe" ? probe : undefined),
+  surfaces: views,
+  resolveSurface: (path: string) =>
+    views.find((view) => view.path === path) ?? (path === "/" ? probe : undefined),
 }));
-// The shell must load after the page registry is replaced, and React DOM after the DOM registration.
+// The shell loads after the page registry is replaced.
 const { App } = await import("./app");
 
 const fetchSpy = spyOn(globalThis, "fetch");
@@ -142,6 +148,140 @@ test("Ctrl+K opens the drawer on the experiment selection", async () => {
   expect(fireEvent.keyDown(document.body, { key: "k", ctrlKey: true })).toBe(false);
   await page.findByRole("dialog", { name: "Ask Activity" });
   expect(drawerSelection()).toBe("Experiments: exp-alpha + exp-beta");
+});
+
+test("the shared scope control shows the selected kind and keeps exact custom bounds visible", async () => {
+  const from = "2025-02-01T16:22:18.123Z";
+  const to = "2025-02-03T03:51:29.678Z";
+  history.replaceState(null, "", `/probe?root=ORIOLE-17&related=ORIOLE-39&from=${from}&to=${to}`);
+  const page = renderShell();
+  const trigger = page.getByRole("button", { name: /change scope.*ORIOLE-17/i });
+  expect(trigger.textContent).toMatch(/issue tree.*ORIOLE-17.*ORIOLE-39/i);
+  expect([...document.querySelectorAll("header time")].map((time) => time.textContent)).toEqual([
+    expect.stringMatching(/2025-02-01.*16:22:18\.123/),
+    expect.stringMatching(/2025-02-03.*03:51:29\.678/),
+  ]);
+  fireEvent.click(trigger);
+  fireEvent.change(await page.findByRole("combobox", { name: "Scope type" }), {
+    target: { value: "project" },
+  });
+  const input = page.getByRole("textbox", { name: "Project key" });
+  const apply = page.getByRole("button", { name: "Apply scope" });
+  fireEvent.change(input, { target: { value: "oriole/17" } });
+  fireEvent.click(apply);
+  expect(await page.findByRole("alert")).toBeDefined();
+  expect(new URLSearchParams(location.search).get("root")).toBe("ORIOLE-17");
+  fireEvent.change(input, { target: { value: "oriole-17" } });
+  fireEvent.click(apply);
+  expect(Object.fromEntries(new URLSearchParams(location.search))).toEqual({
+    project: "ORIOLE-17",
+    from,
+    to,
+  });
+  const project = page.getByRole("button", { name: /change scope.*ORIOLE-17/i });
+  expect(project.textContent).toMatch(/project.*ORIOLE-17|ORIOLE-17.*project/i);
+});
+
+test("the shared scope and window follow page links, Back, and header Ask", async () => {
+  history.replaceState(null, "", "/probe?project=ORIOLE-17&hours=168");
+  fetchSpy.mockResolvedValueOnce(Response.json(experimentList));
+  const page = renderShell();
+  const nav = within(page.getAllByRole("navigation", { name: "Activity views" })[0]!);
+  fireEvent.click(nav.getByRole("link", { name: "Experiment" }), { button: 0 });
+  expect(location.pathname).toBe(experiment.path);
+  expect(Object.fromEntries(new URLSearchParams(location.search))).toEqual({
+    project: "ORIOLE-17",
+    hours: "168",
+  });
+  fireEvent.click(page.getByRole("button", { name: /switch to all projects/i }));
+  await act(async () => history.back());
+  await waitFor(() => {
+    expect(Object.fromEntries(new URLSearchParams(location.search))).toEqual({
+      project: "ORIOLE-17",
+      hours: "168",
+    });
+  });
+  fireEvent.click(page.getByRole("button", { name: "Ask" }));
+  const drawer = within(await page.findByRole("dialog", { name: "Ask Activity" }));
+  expect(drawerSelection()).toContain("ORIOLE-17");
+  expect(drawer.getByText(/last 7 days/i)).toBeDefined();
+});
+
+const listWindow = { from: "2025-02-02T01:00:00.123Z", to: "2025-02-02T02:00:00.456Z" };
+const experimentList: ExperimentList = {
+  items: [{ label: "Wren", experiment: "wren-one", sessions: 4, sessions_unknown: null }],
+  total: 1,
+  limit: 50,
+  offset: 0,
+  window: listWindow,
+  total_unknown: null,
+};
+
+test.each([
+  { scope: "project=ORIOLE-17", search: "hours=24", period: "24 hours" },
+  { scope: "root=ORIOLE-17&related=ORIOLE-39", search: "hours=168", period: "7 days" },
+  {
+    scope: "root=ORIOLE-17",
+    search: "from=2025-02-02T00:00:00.789Z&to=2025-02-02T03:00:00.321Z",
+    period: "custom dates",
+  },
+])("the shared scope changes explicitly when browsing and selecting experiments over $period", async ({
+  scope,
+  search,
+}) => {
+  const window = Object.fromEntries(new URLSearchParams(search));
+  history.replaceState(null, "", `${experiment.path}?${scope}&${search}`);
+  await fetchSpy.withImplementation(
+    Object.assign(
+      async (input: string | URL | Request) => {
+        const url = new URL(String(input), location.href);
+        if (url.pathname.endsWith("/list")) return Response.json(experimentList);
+        return Response.json(experimentFixture());
+      },
+      { preconnect: globalThis.fetch.preconnect }
+    ),
+    async () => {
+      const page = renderShell();
+      expect(fetchSpy.mock.calls).toHaveLength(0);
+      expect(page.queryByRole("button", { name: "wren-one" })).toBeNull();
+      fireEvent.click(page.getByRole("button", { name: /switch to all projects/i }));
+      expect(Object.fromEntries(new URLSearchParams(location.search))).toEqual({
+        scope: "all",
+        ...window,
+      });
+      fireEvent.click(await page.findByRole("button", { name: "wren-one" }));
+      await page.findByRole("region", { name: "Summary" });
+      expect(Object.fromEntries(new URLSearchParams(location.search))).toEqual({
+        experiment: "wren-one",
+        ...window,
+      });
+      expect(
+        fetchSpy.mock.calls.map(([input]) => {
+          const url = new URL(String(input), location.href);
+          url.searchParams.delete("limit");
+          url.searchParams.delete("offset");
+          return [url.pathname, Object.fromEntries(url.searchParams)];
+        })
+      ).toEqual([
+        ["/api/experiment/list", { scope: "all", ...window }],
+        ["/api/experiment", { experiment: "wren-one", ...window }],
+      ]);
+    }
+  );
+});
+
+test("a linked Experiment session explicitly switches the shared scope and keeps the rolling window", async () => {
+  history.replaceState(null, "", `${experiment.path}?experiment=wren-one&hours=168`);
+  fetchSpy.mockResolvedValueOnce(Response.json(experimentFixture()));
+  const page = renderShell();
+  await page.findByRole("region", { name: "Summary" });
+  fireEvent.click(page.getByRole("button", { name: "prover" }));
+  const link = page.getByRole("link", { name: /FIXTURE-1/ }) as HTMLAnchorElement;
+  expect(Object.fromEntries(new URL(link.href).searchParams)).toEqual({
+    root: "FIXTURE-1",
+    hours: "168",
+  });
+  expect(link.textContent).toMatch(/issue tree/i);
 });
 
 const revisionNotice = "The app was updated. Reload the page.";

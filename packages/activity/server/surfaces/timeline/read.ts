@@ -295,6 +295,14 @@ export class TimelineRead {
     if (scope.kind === "all" && this.prepared) return this.targets("all", [""]);
     if (scope.kind === "project" && this.prepared)
       return this.targets("project", [scope.project], "");
+    if (scope.kind === "roots" && this.prepared) {
+      return {
+        sql: `SELECT '' AS rowKey, t.host, t.session_id, t.from_at, t.to_at
+          FROM scoped s CROSS JOIN timeline_ties t
+          ON t.kind = 'issue' AND t.target = s.issue_key`,
+        values: {},
+      };
+    }
     return {
       sql:
         scope.kind === "experiments"
@@ -519,11 +527,33 @@ export class TimelineRead {
     return result;
   }
 
+  private preparedRootWork() {
+    if (this.receipt.scope.kind !== "roots" || !this.prepared) return undefined;
+    const shared = this.all(`WITH ${this.scoped}
+      SELECT 1 FROM scoped s CROSS JOIN timeline_ties t
+      ON t.kind = 'issue' AND t.target = s.issue_key
+      WHERE t.from_at < $to AND t.to_at > $from
+      GROUP BY t.host, t.session_id HAVING min(t.target) <> max(t.target) LIMIT 1`);
+    if (shared.length > 0) return undefined;
+
+    const keys = this.all<{ issue_key: string }>(
+      `WITH ${this.scoped} SELECT issue_key FROM scoped`
+    ).map(({ issue_key }) => issue_key);
+    return targetWork(
+      this.db,
+      this.receipt.generation,
+      "issue",
+      keys,
+      this.selection.from,
+      this.selection.to
+    )?.map((row) => ({ ...row, rowKey: "" }));
+  }
+
   totals(density: boolean): { totals: Summary["totals"]; buckets: number[] } {
     const counts = this.all<{ count: number }>(
       `WITH ${this.scoped} SELECT count(*) AS count FROM scoped`
     );
-    const measures = this.metrics(this.scopePopulation(), density).get("");
+    const measures = this.metrics(this.scopePopulation(), density, this.preparedRootWork()).get("");
     const { buckets, ...totals } = measures ?? this.emptyMeasures(density);
     const count = counts[0]?.count ?? 0;
     return {
@@ -612,6 +642,20 @@ export class TimelineRead {
       WHERE at >= $from AND at < $to ORDER BY key, bucket, kind`,
       { keys: JSON.stringify(keys) }
     );
+  }
+
+  recordedCompactions(): number {
+    const periods = this.prepared
+      ? `SELECT from_at, to_at FROM timeline_ties
+          WHERE kind = 'issue' AND (target, host, session_id) = (m.issue_key, m.host, m.session_id)`
+      : this.members("(issue_key, host, session_id) = (m.issue_key, m.host, m.session_id)");
+    return this.all<{ count: number }>(`WITH ${this.scoped}
+      SELECT count(*) AS count FROM (
+        SELECT DISTINCT m.host, m.session_id, m.id
+        FROM scoped s CROSS JOIN ${this.markerTable} m ON m.issue_key = s.issue_key
+        WHERE m.kind = 'compaction' AND m.at >= $from AND m.at < $to
+          AND EXISTS (SELECT 1 FROM (${periods}) p WHERE m.at >= p.from_at AND m.at < p.to_at)
+      )`)[0]?.count ?? 0;
   }
 
   emptyMeasures(density = true): Measures {

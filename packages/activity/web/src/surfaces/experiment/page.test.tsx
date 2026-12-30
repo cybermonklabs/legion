@@ -1849,7 +1849,7 @@ test("paging after a rolling first page keeps the exact window that the first an
   }
 });
 
-test("the chooser reads the current list on the next page and opens the item with the displayed bounds", async () => {
+test("the chooser reads the current list on the next page and opens the item with the requested rolling window", async () => {
   const window = { from: "2026-12-26T09:09:00.456Z", to: "2026-12-27T09:09:00.456Z" };
   const items = Array.from({ length: 51 }, (_, index) =>
     listItem(`exp-${String(index + 1).padStart(3, "0")}`, 90 - index)
@@ -1868,7 +1868,9 @@ test("the chooser reads the current list on the next page and opens the item wit
     fireEvent.click(within(view.container).getByRole("button", { name: "Next" }));
     await waitFor(() => expect(labelsOf(view.container)).toEqual(["exp-050", "exp-051"]));
     fireEvent.click(within(view.container).getByRole("button", { name: "exp-051" }));
-    expect(chosen).toEqual([{ scope: { kind: "experiments", ids: ["exp-051"] }, window }]);
+    expect(chosen).toEqual([
+      { scope: { kind: "experiments", ids: ["exp-051"] }, window: { hours: 24 } },
+    ]);
     expect(
       asked.map(({ searchParams }) => ({
         hours: searchParams.get("hours"),
