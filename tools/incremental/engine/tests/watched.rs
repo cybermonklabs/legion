@@ -1114,3 +1114,160 @@ kill $!
     assert_eq!(project.records("one")[0]["complete"], json!(true));
     assert_eq!(project.ran(), NONE);
 }
+
+/// A unit reads a file twice through links, and nobody declared it. Somebody turns one of the links after the first time and turns it
+/// back after the second. The recorder looks at the file once for the unit, and all is at the end as it was at that look. So only the
+/// time of the link says that the unit can have read something else. The same without a turn, and turned and turned back between two
+/// runs, keeps the unit.
+#[test]
+fn an_undeclared_file_behind_a_link_that_was_turned_and_turned_back_while_the_unit_ran_runs_it() {
+    let waits = |word: &str| format!("while ! test -e memory/{word}; do sleep 0.01; done");
+    for (path, link, [there, elsewhere]) in [
+        ("l/in", "l", ["v1", "v2"]),
+        ("l/s/in", "l", ["v1", "v2"]),
+        ("ll/in", "ll", ["l", "v2"]),
+        ("ll/in", "l", ["v1", "v2"]),
+    ] {
+        let line = format!(
+            "cat {path}; : > memory/first; {}; cat {path}; : > memory/second; {}",
+            waits("turned"),
+            waits("back")
+        );
+        let line: &'static str = format!("twice=shell:{line}").leak();
+        let mut project = Project::new(&[line], &["--watch", "--give", "HAND_OUT", "--accept", "plug-in"]);
+        project.hands_out = true;
+        for (dir, text) in [("v1", "1"), ("v2", "2")] {
+            project.scratch.write(&format!("{dir}/in"), text);
+            project.scratch.write(&format!("{dir}/s/in"), text);
+        }
+        for (to, at) in [("v1", "l"), ("l", "ll")] {
+            std::os::unix::fs::symlink(to, project.scratch.path(at)).unwrap();
+        }
+        let turn = |to: &str| {
+            std::os::unix::fs::symlink(to, project.scratch.path("next")).unwrap();
+            fs::rename(project.scratch.path("next"), project.scratch.path(link)).unwrap();
+        };
+        std::thread::sleep(Duration::from_millis(60));
+        // Gives what the unit read, where it ran.
+        let run = |turns: bool| {
+            let _ = fs::remove_dir_all(project.scratch.path("memory"));
+            fs::create_dir(project.scratch.path("memory")).unwrap();
+            let is_over = std::sync::atomic::AtomicBool::new(false);
+            std::thread::scope(|scope| {
+                scope.spawn(|| {
+                    for (seen, done, to) in [("first", "turned", elsewhere), ("second", "back", there)] {
+                        while !project.scratch.path(&format!("memory/{seen}")).exists() {
+                            if is_over.load(std::sync::atomic::Ordering::Relaxed) {
+                                return;
+                            }
+                            std::thread::sleep(Duration::from_millis(2));
+                        }
+                        if turns {
+                            turn(to);
+                        }
+                        project.scratch.write(&format!("memory/{done}"), "");
+                    }
+                });
+                let ran = project.ran();
+                is_over.store(true, std::sync::atomic::Ordering::Relaxed);
+                (!ran.is_empty()).then(|| project.records("twice")[0]["outputs"].to_string())
+            })
+        };
+        let read =
+            |found: Option<String>, what: &str| found.is_some_and(|found| found.contains(&format!("\"{what}\"")));
+        let case = format!("{path} by {link}");
+        assert!(read(run(true), "12"), "{case}: it did not read both, so this shows nothing");
+        assert!(read(run(false), "11"), "{case}: it read something else in between");
+        assert_eq!(run(false), None, "{case}: nothing changed");
+        turn(elsewhere);
+        turn(there);
+        assert_eq!(run(false), None, "{case}: it leads there again");
+        turn(elsewhere);
+        assert!(read(run(false), "22"), "{case}: it leads elsewhere");
+    }
+}
+
+/// The same for a file, which somebody writes, or puts another one in its place, and undoes that. The unit before this one read the file too,
+/// so what it holds is known in this run, and at the end only its time says that it was another one for a while.
+#[test]
+fn an_undeclared_file_that_was_another_one_for_a_while_while_the_unit_ran_runs_it() {
+    let waits = |word: &str| format!("while ! test -e memory/{word}; do sleep 0.01; done");
+    for (how, does, undoes) in [
+        ("written", "echo 2 > in", "echo 1 > in"),
+        ("with its old time", "touch -r in old; echo 2 > in; touch -r old in", "echo 1 > in; touch -r old in"),
+        ("another one in its place", "mv in old; echo 2 > in", "mv old in"),
+    ] {
+        let line =
+            format!("cat in; : > memory/first; {}; cat in; : > memory/second; {}", waits("changed"), waits("back"));
+        let line: &'static str = format!("twice=shell:{line}").leak();
+        let mut project =
+            Project::new(&["before=shell:cat in", line], &["--watch", "--give", "HAND_OUT", "--accept", "plug-in"]);
+        project.hands_out = true;
+        project.scratch.write("in", "1\n");
+        std::thread::sleep(Duration::from_millis(60));
+        // Gives what the unit read, where it ran.
+        let run = |changes: bool| {
+            let _ = fs::remove_dir_all(project.scratch.path("memory"));
+            fs::create_dir(project.scratch.path("memory")).unwrap();
+            let is_over = std::sync::atomic::AtomicBool::new(false);
+            std::thread::scope(|scope| {
+                scope.spawn(|| {
+                    for (seen, done, line) in [("first", "changed", does), ("second", "back", undoes)] {
+                        while !project.scratch.path(&format!("memory/{seen}")).exists() {
+                            if is_over.load(std::sync::atomic::Ordering::Relaxed) {
+                                return;
+                            }
+                            std::thread::sleep(Duration::from_millis(2));
+                        }
+                        if changes {
+                            let mut sh = Command::new("/bin/sh");
+                            assert!(
+                                sh.args(["-c", line]).current_dir(project.scratch.path("")).status().unwrap().success()
+                            );
+                        }
+                        project.scratch.write(&format!("memory/{done}"), "");
+                    }
+                });
+                let ran = project.ran();
+                is_over.store(true, std::sync::atomic::Ordering::Relaxed);
+                let has_run = ran.iter().any(|unit| unit == "twice");
+                has_run.then(|| project.records("twice")[0]["outputs"].to_string())
+            })
+        };
+        let read =
+            |found: Option<String>, what: &str| found.is_some_and(|found| found.contains(&format!("\"{what}\"")));
+        assert!(read(run(true), "1\\n2\\n"), "{how}: it did not read both, so this shows nothing");
+        assert!(read(run(false), "1\\n1\\n"), "{how}: it read something else in between");
+        assert_eq!(run(false), None, "{how}: nothing changed");
+    }
+}
+
+/// A tool can set its link anew in each run, or change its time or its owner. The link leads where it led, so the unit comes to rest, and
+/// a link that leads elsewhere still runs it.
+#[test]
+fn a_unit_that_changes_a_link_on_its_way_itself_comes_to_rest() {
+    for own in [
+        "rm l; ln -s v1 l",
+        "ln -s v1 next; mv -T next l",
+        "touch -h l",
+        "chown -h $(id -u) l",
+        "ln -P l other; rm other",
+    ] {
+        let line: &'static str = format!("own=shell:cat l/in; {own}; cat l/in; {own}").leak();
+        let project = Project::new(&[line], &["--watch", "--give", "HAND_OUT", "--accept", "plug-in"]);
+        for (dir, text) in [("v1", "1"), ("v2", "2")] {
+            project.scratch.write(&format!("{dir}/in"), text);
+        }
+        let turn = |to: &str| {
+            let _ = fs::remove_file(project.scratch.path("l"));
+            std::os::unix::fs::symlink(to, project.scratch.path("l")).unwrap();
+        };
+        turn("v1");
+        assert_eq!(project.ran(), ["own"], "{own}");
+        assert_eq!(project.ran(), Vec::<String>::new(), "{own}: nothing else changed");
+        turn("v1");
+        assert_eq!(project.ran(), Vec::<String>::new(), "{own}: a new link that leads there too");
+        turn("v2");
+        assert_eq!(project.ran(), ["own"], "{own}: it leads elsewhere");
+    }
+}
