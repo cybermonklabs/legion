@@ -46,7 +46,7 @@ create table public.key_fill_control (
   first_started_at timestamptz,
   size_at_first_start bigint,
   graph_tuples_paused_at timestamptz,
-  go_on integer not null default 0,
+  go_on bigint not null default 0,
   stopped_because text,
   last_repair text,
   waits_for text,
