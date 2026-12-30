@@ -1,0 +1,10 @@
+name = "link_earlier"
+defaultTargets = ["D", "X"]
+
+[[lean_lib]]
+name = "D"
+precompileModules = true
+moreLinkArgs = ["-Lnative/a", "-Lnative/b", "-lfoo"]
+
+[[lean_lib]]
+name = "X"

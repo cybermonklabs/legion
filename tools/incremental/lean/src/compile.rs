@@ -1,0 +1,1597 @@
+//! One compile of a module, as `lake build` runs it (`Lake.Module.buildLean`): the setup file with the parts of each module
+//! that the compile loads, `lean` with the flags that Lake gives by default, the files put in their places, and what the
+//! compile's read record says that it used.
+//!
+//! The setup file has the bytes of Lake's (`Lake.setupText`): Lean's JSON printer is ported here, and the lines of a
+//! module in it are written once and copied into every setup that names the module so.
+
+use crate::dec::Dec;
+use crate::graph::{Edge, Graph, Node};
+use crate::opens::{self, Began};
+use crate::project::{Lib, Module, Project, hex, sha256};
+use incremental::message::{Asked, Output, Question};
+use incremental::place::{Below, ROOT};
+use incremental::{Error, Result};
+use serde_json::Value;
+use std::borrow::Cow;
+use std::cell::LazyCell;
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::fmt::Write as _;
+use std::io::{ErrorKind, Write as _};
+use std::os::unix::fs::MetadataExt as _;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::rc::Rc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock};
+use std::time::Instant;
+
+/// What one compile gives.
+#[derive(Clone, Debug, Default)]
+pub struct Compiled {
+    /// Why it failed: Lean's errors, joined by `; `.
+    pub failed: Option<String>,
+    /// Its files by part (`olean`, `ilean`, `c`, `olean.server`, `olean.private`, `ir.sig`, `ir`, `qcontrib`, `log`), each
+    /// as the engine names it. With the full record of the compile (`qtrace`) its key record (`qkeys`) is one too.
+    pub outputs: BTreeMap<String, Output>,
+    /// What its read record says that it used besides its imports, its source and its own directory.
+    pub asked: Vec<Asked>,
+    /// The paths below the root that it made, took away or renamed, and that no output of it stands for: what
+    /// compile-time code wrote (`IO.FS.writeFile`, `createDir`, `removeFile`). The engine takes them for the order
+    /// alone ([`incremental::message::Ran::touched`]).
+    pub touched: Vec<String>,
+    /// Whether it may have written elsewhere too, by itself or by a program ([`incremental::message::Own::changed`]).
+    pub wrote_unsaid: bool,
+    /// The bytes of its key record, whose file goes with the compile's directory where it is no output.
+    pub keys: Option<Vec<u8>>,
+    /// What may be missing from what it says that it used, each a sentence.
+    pub missing: Vec<String>,
+    /// How long it took, all included.
+    pub took_ms: u64,
+}
+
+impl Compiled {
+    fn failed(why: impl Into<String>, start: Instant) -> Self {
+        Self { failed: Some(why.into()), took_ms: millis(start), ..Self::default() }
+    }
+}
+
+fn millis(start: Instant) -> u64 {
+    u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX)
+}
+
+/// The version of the read record that `lean` writes (`Lean.ReadRecord.version`).
+const READ_RECORD: u64 = 10;
+
+/// The width of the lines of a setup file (`Lean.Json.pretty`).
+const WIDTH: usize = 80;
+
+/// Compiles the module at `node` of `graph`, whose imports are compiled. With `is_full`, `lean` also writes the full record of
+/// what it asked, with the answers, which is for a check alone ([`crate::check`]). When it returns, the files are in their
+/// places and the clock of their file system has moved past them.
+pub fn compile(project: &Project, graph: &Graph, node: usize, is_full: bool) -> Result<Compiled> {
+    let start = Instant::now();
+    let me = graph.nodes.get(node).ok_or_else(|| Error::new(format!("there is no module {node}")))?;
+    let Some(at) = me.module else {
+        return Err(Error::new(format!("{} is a module of the toolchain", me.name)));
+    };
+    let module = &project.modules[at];
+    let lib = project.lib(module);
+    if let Some(why) = lib.unsupported.as_ref().or(module.clash.as_ref()).or(me.problem.as_ref()) {
+        return Ok(Compiled::failed(why.clone(), start));
+    }
+    // The text that `lean` gets, which its identity holds; the imports are of the text that the header was read from.
+    let source = std::fs::read(&module.source).map_err(|error| on(&module.source, error))?;
+    if sha256(&source) != me.sha256 || source.len() as u64 != me.size {
+        return Ok(Compiled::failed("its source changed since its header was read", start));
+    }
+    let setup = match Setup::of(project, graph, node) {
+        Ok(setup) => setup,
+        Err(why) => return Ok(Compiled::failed(why, start)),
+    };
+    let mut setup = setup;
+    let libs = match loaded(project, graph, node) {
+        Ok(libs) => libs,
+        Err(why) => return Ok(Compiled::failed(why, start)),
+    };
+    setup.libs = libs.iter().map(|(load, _)| load.clone()).collect();
+    let identity = identity(project, graph, node, &me.sha256, &libs)?;
+    let files = Files::of(lib, module);
+    let stage = Stage::new(lib, &module.name)?;
+    let staged = |file: &Path| stage.dir.join(file.file_name().expect("each file has a name"));
+    let setup_file = staged(&files.setup);
+    std::fs::write(&setup_file, setup.text()).map_err(|error| on(&setup_file, error))?;
+    let stamps = stage.dir.join("reads.stamps");
+    std::fs::write(&stamps, setup.stamps()).map_err(|error| on(&stamps, error))?;
+    let reads = stage.dir.join("reads.lean.json");
+    // The flags of `Lake.Module.buildLean` and `compileLeanModule`, in their order.
+    let mut args: Vec<String> = lib.lean_args.clone();
+    args.push(format!("--reads={}", reads.display()));
+    args.push(format!("--qcontrib={}", staged(&files.part("qcontrib")).display()));
+    if is_full {
+        args.push(format!("--qtrace={}", staged(&files.part("qtrace")).display()));
+    }
+    args.push(format!("--qkeys={}", staged(&files.qkeys).display()));
+    args.push(format!("--qtimes={}", staged(&files.qtimes).display()));
+    args.push(format!("--qtrace-identity={identity}"));
+    args.push(format!("--reads-stamps={}", stamps.display()));
+    if let Some(file) = &project.runtime_stamps {
+        args.push(format!("--runtime-stamps={}", file.display()));
+    }
+    args.extend(["--stdin".to_owned(), module.source_name.clone()]);
+    args.extend(["-o".to_owned(), staged(&files.part("olean")).display().to_string()]);
+    args.extend(["-i".to_owned(), staged(&files.part("ilean")).display().to_string()]);
+    let postponed = me.is_module && lib.postpone_compile;
+    if !postponed {
+        args.extend(["-c".to_owned(), staged(&files.part("c")).display().to_string()]);
+    }
+    args.extend(["--setup".to_owned(), setup_file.display().to_string(), "--json".to_owned()]);
+    let began = Began::now(&project.root, &stamps)?;
+    let ran = run(project, lib, &args, source.clone())?;
+    let log = Log::of(&ran, &module.source_name);
+    if let Some(errors) = log.failed() {
+        return Ok(Compiled::failed(errors, start));
+    }
+    let mut missing = Vec::new();
+    let is_another = std::fs::read(&module.source).map(|now| now != source).unwrap_or(true);
+    if is_another {
+        missing.push("its source changed while it compiled".to_owned());
+    }
+    let handed = LazyCell::new(|| setup.paths().collect::<HashSet<String>>());
+    let is_handed = |path: &str| handed.contains(path);
+    let (mut asked, touched, unread, wrote_unsaid) =
+        reads_of(project, &reads, is_handed, &stage.dir, &setup_file, &began);
+    missing.extend(unread);
+    if is_another {
+        // Its text came to the compile another way, so no list has this file. The engine names it to the user.
+        asked.push(Asked::Alone(Question::File(project.name(&module.source).display().to_string())));
+    }
+    let keys = std::fs::read(staged(&files.qkeys)).ok();
+    match &keys {
+        Some(keys) => missing.extend(check_keys(keys, &identity, project.runtime_digest.as_deref())),
+        None => missing.push("it wrote no key record".to_owned()),
+    }
+    // Each part that the compile wrote. Lean writes the `.olean` and the `.ilean` of each.
+    if let Some(part) = ["olean", "ilean"].iter().find(|part| !staged(&files.part(part)).exists()) {
+        return Ok(Compiled::failed(format!("it wrote no .{part}"), start));
+    }
+    let all = ["olean", "ilean", "c", "olean.server", "olean.private", "ir.sig", "ir", "qcontrib"];
+    let mut parts: Vec<&str> = all.into_iter().filter(|part| staged(&files.part(part)).exists()).collect();
+    if !parts.contains(&"qcontrib") {
+        missing.push("it wrote no contribution record".to_owned());
+    }
+    std::fs::write(staged(&files.part("log")), log.text()).map_err(|error| on(&stage.dir, error))?;
+    parts.push("log");
+    if is_full {
+        parts.extend(["qkeys", "qtrace"].into_iter().filter(|part| staged(&files.part(part)).exists()));
+    }
+    let mut outputs = BTreeMap::new();
+    for part in &parts {
+        outputs.insert((*part).to_owned(), output_of(project, lib, part, &files.part(part))?);
+    }
+    files.clear()?;
+    let mut placed = Vec::new();
+    for part in &parts {
+        let file = files.part(part);
+        publish(&staged(&file), &file)?;
+        placed.push(file);
+    }
+    // Lake keeps these beside the outputs, which no build reads
+    for file in [&files.setup, &files.qtimes] {
+        if staged(file).exists() {
+            publish(&staged(file), file)?;
+        }
+    }
+    incremental::clock::settle(&placed);
+    Ok(Compiled { failed: None, outputs, asked, touched, wrote_unsaid, keys, missing, took_ms: millis(start) })
+}
+
+/// Writes the setup file of the module at `node` where Lake keeps it (`ir/<module>.setup.json`), for a module whose
+/// outputs were put back. Lake writes that file with each compile, and `lake build` from nothing therefore leaves one
+/// for every module; outputs that come from the store bring none, and the file of an earlier compile in this directory
+/// is of the source that compiled then, not of the one these outputs are of: after an edit that is taken back, the
+/// source goes A, B, A, the outputs of A come back, and the file is still of B's compile. The text is the one that a
+/// compile of this module gives `lean` (`--setup`).
+///
+/// No store can hold the file: it names the files of the directory it was written in, so the one of another checkout
+/// would be wrong here. A module that compiled wrote its own, and one that was kept has the file of the compile or of
+/// the putting back that left its outputs here, so neither is asked for.
+///
+/// A file that holds this text already is left alone, so that nothing is written where nothing changed. It says why
+/// there is none where the module's setup can not be told, and writes nothing then.
+pub fn write_setup(project: &Project, graph: &Graph, node: usize) -> std::result::Result<(), String> {
+    let me = graph.nodes.get(node).ok_or_else(|| format!("there is no module {node}"))?;
+    let at = me.module.ok_or_else(|| format!("{} is a module of the toolchain", me.name))?;
+    let module = &project.modules[at];
+    let lib = project.lib(module);
+    let file = Files::of(lib, module).setup;
+    let mut setup = Setup::of(project, graph, node)?;
+    setup.libs = loaded(project, graph, node)?.into_iter().map(|(load, _)| load).collect();
+    let text = setup.text();
+    if std::fs::read_to_string(&file).is_ok_and(|then| then == text) {
+        return Ok(());
+    }
+    if let Some(dir) = file.parent() {
+        std::fs::create_dir_all(dir).map_err(|error| format!("{}: {error}", dir.display()))?;
+    }
+    std::fs::write(&file, text).map_err(|error| format!("{}: {error}", file.display()))
+}
+
+fn on(path: &Path, error: impl std::fmt::Display) -> Error {
+    Error::new(format!("{}: {error}", path.display()))
+}
+
+/// The shared libraries that the compile of the module at `node` loads, in their order, each with the SHA-256 of its
+/// bytes, or why they are not known.
+fn loaded(
+    project: &Project,
+    graph: &Graph,
+    node: usize,
+) -> std::result::Result<Vec<(crate::native::Load, String)>, String> {
+    let mut libs = Vec::new();
+    for load in crate::native::plan(project, graph, node)?.iter() {
+        let digest = project.digests.of(&load.file);
+        let digest = digest.map_err(|_| format!("it loads {}, which is not there", load.file.display()))?;
+        libs.push((load.clone(), digest));
+    }
+    Ok(libs)
+}
+
+/// The compile identity that [`compile`] gives `lean` for the module at `node` (`--qtrace-identity`). With `libs` false it
+/// leaves out the libraries that the compile loads: that is only for a check that has to find the difference.
+pub fn compile_identity(project: &Project, graph: &Graph, node: usize, libs: bool) -> Result<String> {
+    let me = graph.nodes.get(node).filter(|me| me.module.is_some());
+    let me = me.ok_or_else(|| Error::new(format!("{node} is no module of the project")))?;
+    let libs = if libs { loaded(project, graph, node).map_err(Error::new)? } else { Vec::new() };
+    identity(project, graph, node, &me.sha256, &libs)
+}
+
+/// The output `file`, the part `part` of a module of `lib`, as the engine names it:
+/// the place of its directory, and its path from there. The part says which place it is, since one of the two directories
+/// can be inside the other.
+pub(crate) fn output_of(project: &Project, lib: &Lib, part: &str, file: &Path) -> Result<Output> {
+    let (kind, dir) = if part == "c" { ("ir ", &lib.ir_dir) } else { ("lib ", &lib.lib_dir) };
+    let place = project.places.iter().find(|(name, rel)| name.starts_with(kind) && project.root.join(rel) == *dir);
+    match (place, file.strip_prefix(dir)) {
+        (Some((name, _)), Ok(path)) => {
+            Ok(Output::Path(Below { place: name.clone(), path: path.display().to_string() }))
+        }
+        _ => Err(Error::new(format!("no place of the project holds {}", file.display()))),
+    }
+}
+
+/// The files of a module's compile, as Lake names them (`Lake.Module.oleanFile` and the others).
+pub(crate) struct Files {
+    /// The path of the module's files in its library's directory, without an ending.
+    lib: String,
+    /// The same in the directory of its C files.
+    ir: String,
+    setup: PathBuf,
+    qkeys: PathBuf,
+    qtimes: PathBuf,
+}
+
+impl Files {
+    pub(crate) fn of(lib: &Lib, module: &Module) -> Self {
+        let lib_base = lib.lib_dir.join(&module.path).display().to_string();
+        let ir = lib.ir_dir.join(&module.path).display().to_string();
+        let setup = PathBuf::from(format!("{ir}.setup.json"));
+        let qkeys = PathBuf::from(format!("{lib_base}.qkeys"));
+        let qtimes = PathBuf::from(format!("{lib_base}.qtimes"));
+        Self { lib: lib_base, ir, setup, qkeys, qtimes }
+    }
+
+    /// The file of a part.
+    pub(crate) fn part(&self, part: &str) -> PathBuf {
+        match part {
+            "c" | "bc" | "ltar" => PathBuf::from(format!("{}.{part}", self.ir)),
+            "log" => PathBuf::from(format!("{}.log.json", self.lib)),
+            _ => PathBuf::from(format!("{}.{part}", self.lib)),
+        }
+    }
+
+    /// Removes what an earlier compile of the module left (`Lake.Module.clearOutputArtifacts`), with the files in which
+    /// Lake keeps their hashes and the trace that describes them, so that nothing describes the files that come now.
+    /// Lake's record of the outputs' stamps stays: it no longer fits their files, and the trace is gone.
+    fn clear(&self) -> Result<()> {
+        let gone = |file: PathBuf| match std::fs::remove_file(&file) {
+            Err(error) if error.kind() != ErrorKind::NotFound => Err(on(&file, error)),
+            _ => Ok(()),
+        };
+        gone(self.part("trace"))?;
+        let hashed =
+            ["ltar", "olean", "olean.server", "olean.private", "ilean", "ir.sig", "ir", "c", "bc", "reads.json"];
+        for part in hashed.into_iter().chain(["qcontrib"]) {
+            gone(self.part(part))?;
+            gone(PathBuf::from(format!("{}.hash", self.part(part).display())))?;
+        }
+        gone(PathBuf::from(format!("{}.commit", self.part("ltar").display())))?;
+        for part in ["qkeys", "qtrace", "qtimes"] {
+            gone(self.part(part))?;
+        }
+        Ok(())
+    }
+}
+
+/// Puts `staged` at `file` by a rename, or else by a copy that is then renamed over it (`Lake.publishFile`).
+fn publish(staged: &Path, file: &Path) -> Result<()> {
+    if let Some(dir) = file.parent() {
+        std::fs::create_dir_all(dir).map_err(|error| on(dir, error))?;
+    }
+    if std::fs::rename(staged, file).is_ok() {
+        return Ok(());
+    }
+    let new = PathBuf::from(format!("{}.{}.new", file.display(), std::process::id()));
+    std::fs::copy(staged, &new).map_err(|error| on(&new, error))?;
+    std::fs::rename(&new, file).map_err(|error| on(file, error))?;
+    std::fs::remove_file(staged).map_err(|error| on(staged, error))
+}
+
+/// The directory of one compile, new and empty, which goes when the compile ends.
+struct Stage {
+    dir: PathBuf,
+}
+
+/// How many compiles this process began, for the names of their directories.
+static STAGES: AtomicU64 = AtomicU64::new(0);
+
+impl Stage {
+    fn new(lib: &Lib, name: &str) -> Result<Self> {
+        std::fs::create_dir_all(&lib.stages).map_err(|error| on(&lib.stages, error))?;
+        let count = STAGES.fetch_add(1, Ordering::Relaxed);
+        let dir = lib.stages.join(format!("{name}.{}.{count}", std::process::id()));
+        // One that is there is of an earlier process with this number, which ended.
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir(&dir).map_err(|error| on(&dir, error))?;
+        Ok(Self { dir })
+    }
+}
+
+impl Drop for Stage {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+/// The compile identity (`Lake.Usage.compileIdentity`): the SHA-256 of the canonical JSON of what the library shares with
+/// the keys that the source decides.
+fn identity(
+    project: &Project,
+    graph: &Graph,
+    node: usize,
+    source_sha: &str,
+    libs: &[(crate::native::Load, String)],
+) -> Result<String> {
+    let me = &graph.nodes[node];
+    let module = &project.modules[me.module.expect("a module of the project")];
+    let lib = project.lib(module);
+    let Json::Obj(mut fields) = Json::of(&lib.identity) else {
+        return Err(Error::new("lakeside gave an identity that is no object"));
+    };
+    let import = |edge: &Edge| {
+        Json::Obj(BTreeMap::from([
+            ("importAll".to_owned(), Json::Bool(edge.all)),
+            ("isExported".to_owned(), Json::Bool(edge.public)),
+            ("isMeta".to_owned(), Json::Bool(edge.meta)),
+            ("module".to_owned(), Json::Str(graph.nodes[edge.node].name.clone())),
+        ]))
+    };
+    let is_init = |edge: Option<&Edge>, meta: bool| {
+        edge.is_some_and(|edge| graph.nodes[edge.node].name == "Init" && !edge.all && edge.public && edge.meta == meta)
+    };
+    let prelude = !(is_init(me.imports.first(), false) && is_init(me.imports.get(1), true));
+    let flags = if me.is_module { &lib.identity_flags_module } else { &lib.identity_flags };
+    fields.insert("module".to_owned(), Json::of(&module.components));
+    fields.insert("source".to_owned(), Json::Str(format!("sha256:{source_sha}:{}", me.size)));
+    fields.insert("source_name".to_owned(), Json::Str(module.source_name.clone()));
+    fields.insert("is_module".to_owned(), Json::Bool(me.is_module));
+    fields.insert("prelude".to_owned(), Json::Bool(prelude));
+    fields.insert("imports".to_owned(), Json::Arr(me.imports.iter().map(import).collect()));
+    fields.insert("lean_flags".to_owned(), Json::Arr(flags.iter().map(|flag| Json::Str(flag.clone())).collect()));
+    // `pluginInitFnName`: from the file's name without `lib` and `_shared`
+    let plugin = |(load, sha): &(crate::native::Load, String)| {
+        let stem = load.file.file_stem().map(|stem| stem.to_string_lossy().into_owned()).unwrap_or_default();
+        let stem = stem.strip_prefix("lib").unwrap_or(&stem);
+        let stem = stem.strip_suffix("_shared").unwrap_or(stem);
+        Json::Obj(BTreeMap::from([
+            ("initFn".to_owned(), Json::Str(format!("initialize_{stem}"))),
+            ("sha256".to_owned(), Json::Str(sha.clone())),
+        ]))
+    };
+    let plugins = libs.iter().filter(|(load, _)| load.plugin).map(plugin).collect();
+    let dynlibs = libs.iter().filter(|(load, _)| !load.plugin).map(|(_, sha)| Json::Str(sha.clone())).collect();
+    fields.insert("plugins".to_owned(), Json::Arr(plugins));
+    fields.insert("dynlibs".to_owned(), Json::Arr(dynlibs));
+    let mut text = String::new();
+    compress(&Json::Obj(fields), &mut text);
+    Ok(sha256(text.as_bytes()))
+}
+
+/// What a key record says of its compile that has to be as the plug-in gave it, each that is not as a sentence: that it
+/// can be read, its identity and its runtime (`Lean.ModuleUsage.Keys.encode`). Whether it loaded each import by its name, and what it says went wrong in the recording, are
+/// for the reader of its keys (`crate::plug`).
+fn check_keys(bytes: &[u8], identity: &str, runtime: Option<&str>) -> Vec<String> {
+    let said = || -> Result<String> {
+        let mut from = Dec::open(bytes, b"QKEY", crate::keys::VERSION)?;
+        from.take(32)?;
+        from.name()?;
+        Ok(hex(from.bytes()?))
+    };
+    let (said, keys) = match (said(), crate::keys::read(bytes)) {
+        (Ok(said), Ok(keys)) => (said, keys),
+        (Err(error), _) | (_, Err(error)) => {
+            return vec![format!("its key record can not be read: {error}")];
+        }
+    };
+    let mut missing = Vec::new();
+    if said != identity {
+        missing.push(format!("its key record is of the compile {said}, and this one is {identity}"));
+    }
+    if keys.runtime.map(hex).as_deref() != runtime {
+        missing.push("it ran with another Lean runtime than the one that was there when this build began".to_owned());
+    }
+    missing
+}
+
+/// What `lean` did.
+struct Ran {
+    stdout: String,
+    stderr: String,
+    code: i64,
+}
+
+/// Runs `lean` as `compileLeanModule` runs it: in the package's directory, with no variable but `LEAN_PATH` and those of
+/// the project's compiles, and the source on its input.
+fn run(project: &Project, lib: &Lib, args: &[String], source: Vec<u8>) -> Result<Ran> {
+    let mut command = Command::new(&project.lean);
+    command.args(args).current_dir(&lib.package_dir).env_clear().env("LEAN_PATH", &project.lean_path);
+    command.envs(project.env.iter().map(|(name, value)| (name, value)));
+    command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = command.spawn().map_err(|error| on(&project.lean, error))?;
+    let mut to = child.stdin.take().expect("it is a pipe");
+    let writer = std::thread::spawn(move || to.write_all(&source));
+    let out = child.wait_with_output().map_err(|error| on(&project.lean, error))?;
+    // A compile that ends before it read its input has its own error.
+    let _ = writer.join();
+    let code = match (out.status.code(), std::os::unix::process::ExitStatusExt::signal(&out.status)) {
+        (Some(code), _) => i64::from(code),
+        (None, Some(signal)) => 128 + i64::from(signal),
+        (None, None) => -1,
+    };
+    Ok(Ran {
+        stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
+        stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
+        code,
+    })
+}
+
+/// The log of a compile as Lake makes it from what `lean` printed (`Lake.logLeanOutput`).
+struct Log {
+    /// Each entry: its level and its text.
+    entries: Vec<(&'static str, String)>,
+}
+
+impl Log {
+    fn of(ran: &Ran, source_name: &str) -> Self {
+        let mut entries = Vec::new();
+        let mut text = String::new();
+        for line in ran.stdout.split('\n') {
+            if let Some((level, message)) = message_of(line, source_name) {
+                if !text.is_empty() {
+                    entries.push(("info", format!("stdout:\n{text}")));
+                    text.clear();
+                }
+                if let Some(level) = level {
+                    entries.push((level, message));
+                }
+            } else if !(text.is_empty() && line.is_empty()) {
+                text.push_str(line);
+                text.push('\n');
+            }
+        }
+        if !text.is_empty() {
+            entries.push(("info", format!("stdout:\n{text}")));
+        }
+        if !ran.stderr.is_empty() {
+            entries.push(("info", format!("stderr:\n{}", ran.stderr.trim_ascii())));
+        }
+        // Lake fails the compile on either; it says so in an entry of its own but where Lean's errors say it.
+        let has_errors = entries.iter().any(|(level, _)| *level == "error");
+        if ran.code != 0 && !(ran.code == 1 && has_errors) || ran.code == 0 && has_errors {
+            entries.push(("error", format!("Lean exited with code {}", ran.code)));
+        }
+        Self { entries }
+    }
+
+    /// The errors, if it failed.
+    fn failed(&self) -> Option<String> {
+        let errors: Vec<&str> =
+            self.entries.iter().filter(|(level, _)| *level == "error").map(|(_, m)| m.trim()).collect();
+        (!errors.is_empty()).then(|| errors.join("; "))
+    }
+
+    /// The text of the log file: Lake's entries from `info` on, as JSON.
+    fn text(&self) -> String {
+        let entry = |(level, message): &(&str, String)| {
+            Json::Obj(BTreeMap::from([
+                ("level".to_owned(), Json::Str((*level).to_owned())),
+                ("message".to_owned(), Json::Str(message.clone())),
+            ]))
+        };
+        let mut text = String::new();
+        compress(&Json::Arr(self.entries.iter().map(entry).collect()), &mut text);
+        text
+    }
+}
+
+/// A line of `lean --json` as Lake logs it (`Lake.LogEntry.ofSerialMessage`): its level, or none for a silent message,
+/// and its text. None for a line that is no message.
+fn message_of(line: &str, source_name: &str) -> Option<(Option<&'static str>, String)> {
+    let Ok(Value::Object(message)) = serde_json::from_str::<Value>(line) else {
+        return None;
+    };
+    let level = match message.get("severity")?.as_str()? {
+        "information" => "info",
+        "warning" => "warning",
+        "error" => "error",
+        _ => return None,
+    };
+    let pos = message.get("pos")?;
+    let (row, column) = (pos.get("line")?.as_u64()?, pos.get("column")?.as_u64()?);
+    let data = message.get("data")?.as_str()?.trim_ascii();
+    let caption = message.get("caption").and_then(Value::as_str).unwrap_or("").trim_ascii();
+    let text = if caption.is_empty() { data.to_owned() } else { format!("{caption}:\n{data}") };
+    let silent = message.get("isSilent").and_then(Value::as_bool).unwrap_or(false);
+    Some(((!silent).then_some(level), format!("{source_name}:{row}:{column}: {text}")))
+}
+
+/// The parts of a module that a setup names, by the kind of its slot (`Lake.SlotFiles.slot`) and what the setup hands of
+/// it (`Lake.HandedSlot.rows?`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Rows {
+    /// The `.olean` of a file without the `module` header.
+    Legacy,
+    /// The public parts of a file with it.
+    Public,
+    /// All its parts.
+    All,
+    /// Its `.olean` alone.
+    Olean,
+    /// Its `.olean` and its IR.
+    OleanIr,
+    /// Its IR alone.
+    IrOnly,
+}
+
+/// The kind of a slot (`Lake.SlotKind`).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Legacy,
+    Module,
+    All,
+}
+
+impl Rows {
+    /// How many there are.
+    const COUNT: usize = Self::IrOnly as usize + 1;
+
+    /// The slot of a module, at the private level or not (`Lake.SlotFiles.slot`).
+    fn slot(is_module: bool, all: bool) -> Self {
+        match (is_module, all) {
+            (false, _) => Self::Legacy,
+            (true, true) => Self::All,
+            (true, false) => Self::Public,
+        }
+    }
+
+    fn kind(self) -> Kind {
+        match self {
+            Self::All => Kind::All,
+            Self::Public => Kind::Module,
+            _ => Kind::Legacy,
+        }
+    }
+
+    /// The endings of the parts, in the rows of `setup.json`.
+    fn parts(self) -> &'static [&'static [&'static str]] {
+        match self {
+            Self::Legacy => &[&["olean"]],
+            Self::Public => &[&["olean", "olean.server"], &["ir.sig", "ir"]],
+            Self::All => &[&["olean", "olean.server", "olean.private"], &["ir.sig", "ir"]],
+            Self::Olean => &[&["olean"], &[]],
+            Self::OleanIr => &[&["olean"], &["ir.sig", "ir"]],
+            Self::IrOnly => &[&[], &["ir.sig", "ir"]],
+        }
+    }
+}
+
+/// The level at which a module imports (`Lake.ImporterLevel`).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Level {
+    Legacy,
+    Module,
+    ModuleAtServer,
+}
+
+/// A module that the slot walk has queued (`Lake.SlotQueued`).
+struct Queued {
+    node: usize,
+    all: bool,
+    meta: bool,
+}
+
+/// The walk of `Lake.walkSlots` for a build's `lean`, on the modules of the project.
+struct Walk<'a> {
+    graph: &'a Graph,
+}
+
+impl Walk<'_> {
+    fn is_project(&self, edge: &Edge) -> bool {
+        self.graph.nodes[edge.node].module.is_some()
+    }
+
+    fn imports(&self, node: usize) -> &[Edge] {
+        &self.graph.nodes[node].imports
+    }
+
+    fn slot(&self, node: usize, all: bool) -> Rows {
+        Rows::slot(self.graph.nodes[node].is_module, all)
+    }
+
+    /// `Lake.enqueueSlots`.
+    fn enqueue(&self, non_module: bool, all: bool, meta: bool, node: usize, queue: &mut Vec<Queued>) {
+        for edge in self.imports(node).iter().filter(|edge| self.is_project(edge)) {
+            let reachable = all || edge.public;
+            let next_all = non_module || all && edge.all;
+            let next_meta = meta || reachable && edge.meta;
+            if reachable || next_meta {
+                queue.push(Queued { node: edge.node, all: next_all, meta: next_meta });
+            }
+        }
+    }
+
+    /// The slots of every module of the project that the module `root` at `level` loads (`Lake.walkSlots`, for `.build`).
+    fn slots(&self, root: usize, level: Level) -> Vec<(usize, Rows)> {
+        let non_module = level == Level::Legacy;
+        let direct: Vec<&Edge> =
+            self.imports(root).iter().filter(|edge| self.is_project(edge) && edge.node != root).collect();
+        let count = self.graph.nodes.len();
+        let mut slots: Vec<Option<Rows>> = vec![None; count];
+        let mut queue = Vec::new();
+        for edge in &direct {
+            // `addDirectSlotM`: a plain import leaves a slot that is there
+            if non_module || edge.all {
+                slots[edge.node] = Some(self.slot(edge.node, true));
+            } else {
+                slots[edge.node].get_or_insert_with(|| self.slot(edge.node, false));
+            }
+            let meta = level == Level::ModuleAtServer || edge.meta;
+            self.enqueue(non_module, non_module || edge.all, meta, edge.node, &mut queue);
+        }
+        let (mut all_visited, mut meta_visited) = (vec![false; count], vec![false; count]);
+        while let Some(Queued { node, all, meta }) = queue.pop() {
+            let existing = slots[node];
+            let again = existing.is_none_or(|slot| {
+                slot.kind() != Kind::Legacy && (all && !all_visited[node] || meta && !meta_visited[node])
+            });
+            if !again {
+                continue;
+            }
+            all_visited[node] |= all;
+            meta_visited[node] |= meta;
+            let want_all = all_visited[node] || existing.is_some_and(|slot| slot.kind() == Kind::All);
+            slots[node] = Some(self.slot(node, want_all));
+            self.enqueue(non_module, all, meta, node, &mut queue);
+        }
+        let slots = slots.into_iter().enumerate().filter_map(|(node, slot)| Some((node, slot?)));
+        if non_module {
+            return slots.collect();
+        }
+        let mut meta_reached = meta_visited;
+        direct.iter().filter(|edge| edge.meta).for_each(|edge| meta_reached[edge.node] = true);
+        let data_reached = if level == Level::ModuleAtServer {
+            self.data(direct.iter().map(|edge| (edge.node, edge.all)).collect())
+        } else {
+            HashSet::new()
+        };
+        // `handedSlot` and `HandedSlot.rows?`: only a module-system file's public slot is handed in part
+        let hand = |(node, slot): (usize, Rows)| {
+            let handed = match (slot.kind(), level) {
+                (Kind::Module, Level::ModuleAtServer) if data_reached.contains(&node) => Rows::Public,
+                (Kind::Module, Level::ModuleAtServer) => Rows::IrOnly,
+                (Kind::Module, _) if meta_reached[node] => Rows::OleanIr,
+                (Kind::Module, _) => Rows::Olean,
+                _ => slot,
+            };
+            (node, handed)
+        };
+        slots.map(hand).collect()
+    }
+
+    /// The modules whose data the loader reads at the `.server` level (`Lake.dataWalk`).
+    fn data(&self, mut queue: Vec<(usize, bool)>) -> HashSet<usize> {
+        let (mut seen, mut seen_all) = (HashSet::new(), HashSet::new());
+        while let Some((node, all)) = queue.pop() {
+            if (if all { &seen_all } else { &seen }).contains(&node) {
+                continue;
+            }
+            seen.insert(node);
+            if all {
+                seen_all.insert(node);
+            }
+            for edge in self.imports(node).iter().filter(|edge| self.is_project(edge)) {
+                if edge.public || all {
+                    queue.push((edge.node, all && edge.all));
+                }
+            }
+        }
+        seen
+    }
+}
+
+/// The text of a setup file for the module at `node` that names what its compile would load of the project today, without
+/// native code, or why it can not be compiled.
+pub fn setup_of(project: &Project, graph: &Graph, node: usize) -> std::result::Result<String, String> {
+    Setup::of(project, graph, node).map(|setup| setup.text())
+}
+
+/// The setup of a compile (`Lake.mkModuleSetup`, `Lean.ModuleSetup`), without what no library that is compiled here has:
+/// plugins and shared libraries.
+struct Setup {
+    name: String,
+    package: Option<String>,
+    is_module: bool,
+    options: Json,
+    /// The entry of each module that it loads, from the last name to the first, as Lean prints an object.
+    entries: Vec<Arc<Entry>>,
+    /// The shared libraries that the compile loads, in their order ([`crate::native::loads`]).
+    libs: Vec<crate::native::Load>,
+}
+
+impl Setup {
+    /// The setup of the module `node`. Fails, with the reason, where a module that it imports can not be compiled.
+    fn of(project: &Project, graph: &Graph, node: usize) -> std::result::Result<Self, String> {
+        let me = &graph.nodes[node];
+        let module = &project.modules[me.module.expect("a module of the project")];
+        let lib = project.lib(module);
+        let level = match (me.is_module, lib.in_server) {
+            (false, _) => Level::Legacy,
+            (true, false) => Level::Module,
+            (true, true) => Level::ModuleAtServer,
+        };
+        let mut slots = Walk { graph }.slots(node, level);
+        for other in slots.iter().map(|(at, _)| &graph.nodes[*at]) {
+            if let Some(why) = &other.problem {
+                return Err(format!("it imports {}, which can not be compiled: {why}", other.name));
+            }
+        }
+        let shared = graph.entries.get_or_init(|| Entries::new(&graph.nodes));
+        // An object's keys in the order of Lean's `RBNode` of texts, from the last
+        slots.sort_unstable_by_key(|(at, _)| Reverse(shared.rank[*at]));
+        // `toolchainBoundaryListed`: the graph has an import only of a module of the project or of the toolchain's
+        // manifest, and a module with any other has its problem, so each setup made here names all its compile loads.
+        let entries = slots.iter().map(|(at, rows)| shared.entry(project, graph, *at, *rows)).collect();
+        Ok(Self {
+            name: module.name.clone(),
+            package: lib.package_id.clone(),
+            is_module: me.is_module,
+            options: Json::of(&lib.options),
+            entries,
+            libs: Vec::new(),
+        })
+    }
+
+    /// Every file that it hands the compile, as `Lake.handedName` names them.
+    fn paths(&self) -> impl Iterator<Item = String> + '_ {
+        let libs = self.libs.iter().map(|load| load.file.display().to_string());
+        self.entries.iter().flat_map(|entry| entry.paths().cloned()).chain(libs)
+    }
+
+    /// The device, inode and state of each file that it hands the compile, as Lake writes them for `lean --reads-stamps`.
+    fn stamps(&self) -> String {
+        let mut text = String::new();
+        // Each library first, where its path is its own real path (`lib` lines of `Lake.Module.recBuildLean`)
+        for file in self.libs.iter().map(|load| &load.file) {
+            let path = file.display().to_string();
+            let is_real = file.canonicalize().is_ok_and(|real| real == *file);
+            if let (true, false, Ok(meta)) = (is_real, path.contains(['\t', '\n']), std::fs::metadata(file)) {
+                let _ = writeln!(text, "lib\t{path}\t{}\t{}\t{}", meta.dev(), meta.ino(), state_of(&meta));
+            }
+        }
+        self.entries.iter().for_each(|entry| text.push_str(&entry.stamps()));
+        text
+    }
+
+    /// The fields of the setup but `importArts`, by their keys (`ModuleSetup`'s `ToJson`).
+    fn fields(&self) -> BTreeMap<String, Json> {
+        let path = |load: &crate::native::Load| Json::Str(load.file.display().to_string());
+        let plugin = |load: &crate::native::Load| Json::Obj(BTreeMap::from([("path".to_owned(), path(load))]));
+        let mut fields = BTreeMap::from([
+            ("name".to_owned(), Json::Str(self.name.clone())),
+            ("isModule".to_owned(), Json::Bool(self.is_module)),
+            ("dynlibs".to_owned(), Json::Arr(self.libs.iter().filter(|load| !load.plugin).map(path).collect())),
+            ("plugins".to_owned(), Json::Arr(self.libs.iter().filter(|load| load.plugin).map(plugin).collect())),
+            ("options".to_owned(), self.options.clone()),
+            ("importArtsComplete".to_owned(), Json::Bool(true)),
+            ("toolchainByName".to_owned(), Json::Bool(true)),
+        ]);
+        if let Some(package) = &self.package {
+            fields.insert("package".to_owned(), Json::Str(package.clone()));
+        }
+        fields
+    }
+
+    /// The whole setup as Lean holds it.
+    fn json(&self) -> Json {
+        let mut fields = self.fields();
+        let arts = self.entries.iter().map(|entry| (entry.name.clone(), entry.json.clone())).collect();
+        fields.insert("importArts".to_owned(), Json::Obj(arts));
+        Json::Obj(fields)
+    }
+
+    /// The text of the setup file (`Lake.setupText`). Where the entries go on lines of their own, as they do once a setup
+    /// names more than a few modules, each is copied from its text. Else the setup is printed whole.
+    fn text(&self) -> String {
+        // `{` and `}`, each entry, and `, ` between two
+        let flat = 2 + self.entries.iter().map(|entry| entry.flat + 2).sum::<usize>() - 2;
+        // The object of `importArts`, on a line of its own at the column 1, breaks where it does not fit with the comma
+        // after it. Then nothing of the setup fits on a line.
+        if self.entries.is_empty() || 1 + flat < WIDTH {
+            return pretty(&render(&self.json()), WIDTH, 0, 0);
+        }
+        let mut fields = self.fields();
+        // its place among the keys
+        fields.insert("importArts".to_owned(), Json::Null);
+        let mut text = String::from("{");
+        for (at, (key, value)) in fields.iter().rev().enumerate() {
+            if at > 0 {
+                text.push_str(",\n ");
+            }
+            if key == "importArts" {
+                text.push_str("\"importArts\":\n {");
+                for (at, entry) in self.entries.iter().enumerate() {
+                    if at > 0 {
+                        text.push_str(",\n  ");
+                    }
+                    text.push_str(if at + 1 == self.entries.len() { &entry.last } else { &entry.inner });
+                }
+                text.push('}');
+            } else {
+                let after = if at + 1 == fields.len() { "}" } else { "," };
+                text.push_str(&pretty_in(&key_value(key, value), 1, after));
+            }
+        }
+        text.push('}');
+        text
+    }
+}
+
+/// The state of a file as the runtime's read record writes it (`Lake.stateOf`).
+fn state_of(meta: &std::fs::Metadata) -> String {
+    let kind = if meta.is_dir() {
+        "dir"
+    } else if meta.is_file() {
+        "file"
+    } else if meta.file_type().is_symlink() {
+        "link"
+    } else {
+        "other"
+    };
+    format!("{kind}:{}:{}.{:09}:{}.{:09}", meta.len(), meta.mtime(), meta.mtime_nsec(), meta.ctime(), meta.ctime_nsec())
+}
+
+/// The entry of one module in the setups that name it with the same parts: its JSON, and its text, which goes on lines of
+/// its own at the column 2, before a comma or before the end of `importArts`.
+struct Entry {
+    name: String,
+    /// The paths of its parts, in their rows.
+    rows: Vec<Vec<String>>,
+    json: Json,
+    /// The width of its text on one line.
+    flat: usize,
+    /// Its text before a comma.
+    inner: String,
+    /// Its text as the last of `importArts`.
+    last: String,
+    /// See [`Entry::stamps`].
+    stamps: OnceLock<String>,
+}
+
+/// What the setups of a graph share.
+pub(crate) struct Entries {
+    /// The entry of each module with each of its parts, once a compile was handed it.
+    of: Vec<[OnceLock<Arc<Entry>>; Rows::COUNT]>,
+    /// The place of each module's name among all.
+    rank: Vec<usize>,
+}
+
+impl Entries {
+    fn new(nodes: &[Node]) -> Self {
+        let mut by_name: Vec<usize> = (0..nodes.len()).collect();
+        by_name.sort_unstable_by(|one, two| nodes[*one].name.cmp(&nodes[*two].name));
+        let mut rank = vec![0; nodes.len()];
+        by_name.into_iter().enumerate().for_each(|(place, node)| rank[node] = place);
+        Self { of: nodes.iter().map(|_| std::array::from_fn(|_| OnceLock::new())).collect(), rank }
+    }
+
+    fn entry(&self, project: &Project, graph: &Graph, node: usize, rows: Rows) -> Arc<Entry> {
+        self.of[node][rows as usize].get_or_init(|| Arc::new(Entry::of(project, &graph.nodes[node], rows))).clone()
+    }
+}
+
+impl Entry {
+    fn of(project: &Project, node: &Node, rows: Rows) -> Self {
+        let module = &project.modules[node.module.expect("a module of the project")];
+        let base = project.lib(module).lib_dir.join(&module.path).display().to_string();
+        let rows: Vec<Vec<String>> =
+            rows.parts().iter().map(|row| row.iter().map(|part| format!("{base}.{part}")).collect()).collect();
+        let arts = Json::Arr(rows.iter().map(|row| Json::Arr(row.iter().cloned().map(Json::Str).collect())).collect());
+        let json = Json::Obj(BTreeMap::from([
+            ("arts".to_owned(), arts),
+            ("contrib".to_owned(), Json::Str(format!("{base}.qcontrib"))),
+            ("origin".to_owned(), Json::Str("workspace".to_owned())),
+        ]));
+        let doc = key_value(&node.name, &json);
+        Self {
+            name: node.name.clone(),
+            rows,
+            flat: flat(&doc),
+            inner: pretty_in(&doc, 2, ","),
+            last: pretty_in(&doc, 2, "},"),
+            json,
+            stamps: OnceLock::new(),
+        }
+    }
+
+    fn paths(&self) -> impl Iterator<Item = &String> {
+        self.rows.iter().flatten()
+    }
+
+    /// The lines of its files in the stamps of a compile. A module's files are made before anything imports it, so they are
+    /// looked at once, as in Lake, which has the stamps from when it hashed the files. Where a file is another one by then,
+    /// `lean` only writes down that it loaded it.
+    fn stamps(&self) -> Cow<'_, str> {
+        if let Some(text) = self.stamps.get() {
+            return Cow::Borrowed(text);
+        }
+        let (mut text, mut has_all) = (String::new(), true);
+        for path in self.paths().filter(|path| !path.contains(['\t', '\n'])) {
+            match std::fs::metadata(path) {
+                Ok(meta) => {
+                    let _ = writeln!(text, "{path}\t{}\t{}\t{}", meta.dev(), meta.ino(), state_of(&meta));
+                }
+                Err(_) => has_all = false,
+            }
+        }
+        if has_all { Cow::Borrowed(self.stamps.get_or_init(|| text)) } else { Cow::Owned(text) }
+    }
+}
+
+/// A JSON value as Lean holds it (`Lean.Json`): the keys of an object in the order of their bytes.
+#[derive(Clone, Debug, PartialEq)]
+enum Json {
+    Null,
+    Bool(bool),
+    Num(String),
+    Str(String),
+    Arr(Vec<Json>),
+    Obj(BTreeMap<String, Json>),
+}
+
+impl Json {
+    fn of(value: &Value) -> Self {
+        match value {
+            Value::Null => Self::Null,
+            Value::Bool(value) => Self::Bool(*value),
+            Value::Number(number) => Self::Num(number.to_string()),
+            Value::String(text) => Self::Str(text.clone()),
+            Value::Array(values) => Self::Arr(values.iter().map(Self::of).collect()),
+            Value::Object(fields) => {
+                Self::Obj(fields.iter().map(|(key, value)| (key.clone(), Self::of(value))).collect())
+            }
+        }
+    }
+}
+
+/// A text in quotes, as Lean writes it (`Lean.Json.renderString`): `"`, `\`, a new line and a return with a backslash,
+/// another character below 32 as `\u00..`, all others as they are.
+fn quoted(text: &str, out: &mut String) {
+    out.push('"');
+    for c in text.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            c if u32::from(c) < 0x20 => {
+                let _ = write!(out, "\\u{:04x}", u32::from(c));
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+}
+
+/// `Lean.Json.compress`: on one line, without spaces, the keys of an object in their order.
+fn compress(json: &Json, out: &mut String) {
+    match json {
+        Json::Null => out.push_str("null"),
+        Json::Bool(value) => out.push_str(if *value { "true" } else { "false" }),
+        Json::Num(number) => out.push_str(number),
+        Json::Str(text) => quoted(text, out),
+        Json::Arr(values) => {
+            out.push('[');
+            for (at, value) in values.iter().enumerate() {
+                if at > 0 {
+                    out.push(',');
+                }
+                compress(value, out);
+            }
+            out.push(']');
+        }
+        Json::Obj(fields) => {
+            out.push('{');
+            for (at, (key, value)) in fields.iter().enumerate() {
+                if at > 0 {
+                    out.push(',');
+                }
+                quoted(key, out);
+                out.push(':');
+                compress(value, out);
+            }
+            out.push('}');
+        }
+    }
+}
+
+/// A document of Lean's printer (`Std.Format`), with what a JSON value needs of it: no text has a new line in it, and
+/// every group puts all its lines on lines of their own, or none.
+enum Doc {
+    Nil,
+    Line,
+    /// A text and its width in characters.
+    Text(String, usize),
+    Nest(usize, Rc<Doc>),
+    Append(Rc<Doc>, Rc<Doc>),
+    Group(Rc<Doc>),
+}
+
+fn text(text: impl Into<String>) -> Rc<Doc> {
+    let text = text.into();
+    let width = text.chars().count();
+    Rc::new(Doc::Text(text, width))
+}
+
+fn append(one: Rc<Doc>, two: Rc<Doc>) -> Rc<Doc> {
+    Rc::new(Doc::Append(one, two))
+}
+
+/// `Std.Format.joinSep` with `"," ++ Format.line`.
+fn join(docs: Vec<Rc<Doc>>) -> Rc<Doc> {
+    let mut docs = docs.into_iter();
+    let Some(first) = docs.next() else {
+        return Rc::new(Doc::Nil);
+    };
+    docs.fold(first, |done, doc| append(append(done, append(text(","), Rc::new(Doc::Line))), doc))
+}
+
+/// `Std.Format.bracket`.
+fn bracket(open: &str, doc: Rc<Doc>, close: &str) -> Rc<Doc> {
+    Rc::new(Doc::Group(Rc::new(Doc::Nest(open.chars().count(), append(append(text(open), doc), text(close))))))
+}
+
+fn quoted_text(key: &str) -> Rc<Doc> {
+    let mut out = String::new();
+    quoted(key, &mut out);
+    text(out)
+}
+
+/// A key and its value in an object (`renderKV` of `Lean.Json.render`).
+fn key_value(key: &str, value: &Json) -> Rc<Doc> {
+    let head = append(append(quoted_text(key), text(":")), Rc::new(Doc::Line));
+    Rc::new(Doc::Group(append(head, render(value))))
+}
+
+/// `Lean.Json.render`: an object's keys from the last to the first.
+fn render(json: &Json) -> Rc<Doc> {
+    match json {
+        Json::Null => text("null"),
+        Json::Bool(value) => text(if *value { "true" } else { "false" }),
+        Json::Num(number) => text(number.clone()),
+        Json::Str(value) => quoted_text(value),
+        Json::Arr(values) => bracket("[", join(values.iter().map(render).collect()), "]"),
+        Json::Obj(fields) => {
+            bracket("{", join(fields.iter().rev().map(|(key, value)| key_value(key, value)).collect()), "}")
+        }
+    }
+}
+
+/// How wide a document is on one line.
+fn flat(doc: &Rc<Doc>) -> usize {
+    measure(std::iter::once((doc.clone(), true)), usize::MAX)
+}
+
+/// How wide these documents are, in their order, each on one line where its flag says so, up to the first line that
+/// breaks, or until they are wider than `width` (`spaceUptoLine'` of `Std.Format`).
+fn measure(mut docs: impl Iterator<Item = (Rc<Doc>, bool)>, width: usize) -> usize {
+    // The parts of the document being measured, the next last.
+    let mut stack: Vec<(Rc<Doc>, bool)> = Vec::new();
+    let mut space = 0usize;
+    while let Some((doc, flatten)) = stack.pop().or_else(|| docs.next()) {
+        match &*doc {
+            Doc::Nil => {}
+            Doc::Line if flatten => space += 1,
+            Doc::Line => return space,
+            Doc::Text(_, width) => space = space.saturating_add(*width),
+            Doc::Nest(_, inner) => stack.push((inner.clone(), flatten)),
+            Doc::Append(one, two) => {
+                stack.push((two.clone(), flatten));
+                stack.push((one.clone(), flatten));
+            }
+            Doc::Group(inner) => stack.push((inner.clone(), true)),
+        }
+        if space > width {
+            return space;
+        }
+    }
+    space
+}
+
+/// A document to print, at its indentation.
+struct Item {
+    doc: Rc<Doc>,
+    indent: usize,
+}
+
+/// A group of `Std.Format`'s printer: whether its lines are spaces (`None` outside of any group), and its documents, the
+/// next last.
+struct Group {
+    flatten: Option<bool>,
+    items: Vec<Item>,
+}
+
+/// `Std.Format.pretty` with the width `width`, from the column `column`, the lines indented by `indent`.
+fn pretty(doc: &Rc<Doc>, width: usize, column: usize, indent: usize) -> String {
+    print(vec![Item { doc: doc.clone(), indent }], width, column)
+}
+
+/// The text of `doc` at the column `column` and indented as far, where `after` follows it up to the next line: as one
+/// of the keys of a setup that goes on lines of their own, or one of its entries of `importArts`.
+fn pretty_in(doc: &Rc<Doc>, column: usize, after: &str) -> String {
+    let items = vec![Item { doc: text(after), indent: column }, Item { doc: doc.clone(), indent: column }];
+    let mut out = print(items, WIDTH, column);
+    out.truncate(out.len() - after.len());
+    out
+}
+
+/// The printer of `Std.Format` (`be`, `pushGroup`), for documents of [`Doc`]. `items` are the next last.
+fn print(items: Vec<Item>, width: usize, column: usize) -> String {
+    let mut out = String::new();
+    let mut column = column;
+    let mut groups = vec![Group { flatten: None, items }];
+    while let Some(group) = groups.last_mut() {
+        let Some(item) = group.items.pop() else {
+            groups.pop();
+            continue;
+        };
+        let flatten = group.flatten == Some(true);
+        match &*item.doc {
+            Doc::Nil => {}
+            Doc::Text(text, width) => {
+                out.push_str(text);
+                column += width;
+            }
+            Doc::Line if flatten => {
+                out.push(' ');
+                column += 1;
+            }
+            Doc::Line => {
+                out.push('\n');
+                out.extend(std::iter::repeat_n(' ', item.indent));
+                column = item.indent;
+            }
+            Doc::Nest(by, inner) => group.items.push(Item { doc: inner.clone(), indent: item.indent + by }),
+            Doc::Append(one, two) => {
+                group.items.push(Item { doc: two.clone(), indent: item.indent });
+                group.items.push(Item { doc: one.clone(), indent: item.indent });
+            }
+            Doc::Group(inner) if flatten => group.items.push(Item { doc: inner.clone(), indent: item.indent }),
+            Doc::Group(inner) => {
+                // It is flat where it fits on one line with all that follows it up to the next line (`pushGroup`).
+                let room = width.saturating_sub(column);
+                let rest = groups.iter().rev().flat_map(|group| {
+                    let flatten = group.flatten == Some(true);
+                    group.items.iter().rev().map(move |item| (item.doc.clone(), flatten))
+                });
+                let fits = measure(std::iter::once((inner.clone(), true)).chain(rest), room) <= room;
+                groups
+                    .push(Group { flatten: Some(fits), items: vec![Item { doc: inner.clone(), indent: item.indent }] });
+            }
+        }
+    }
+    out
+}
+
+/// What a compile made for itself: files and directories at random names, and what it made in such a directory.
+/// What it does with these is no input, as for Lake (`ModuleReads.classify`).
+#[derive(Default)]
+struct Scratch {
+    /// Each by its path, device and inode: another file can get the inode of one that is gone.
+    made: HashSet<(String, String, String)>,
+    /// The directories, each with the names that the compile made there.
+    dirs: HashMap<String, Vec<String>>,
+}
+
+/// `path` lexically normalized (`Lean.ReadRecord.normalizePath`): `.` and empty parts dropped, `..` with the part before
+/// it; none for a `..` with no part before it.
+fn normalize(path: &str) -> Option<String> {
+    let mut out: Vec<&str> = Vec::new();
+    for part in path.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                out.pop()?;
+            }
+            part => out.push(part),
+        }
+    }
+    let body = out.join("/");
+    Some(if path.starts_with('/') { format!("/{body}") } else { body })
+}
+
+/// The directory of `path` and its name there.
+fn split_path(path: &str) -> (String, String) {
+    match path.rsplit_once('/') {
+        Some(("", name)) => ("/".to_owned(), name.to_owned()),
+        Some((dir, name)) => (dir.to_owned(), name.to_owned()),
+        None => (String::new(), path.to_owned()),
+    }
+}
+
+impl Scratch {
+    /// What the rows of a read record say that the compile made for itself.
+    fn of(rows: &[Vec<String>]) -> Self {
+        let mut scratch = Self::default();
+        let mut rows: Vec<&Vec<String>> = rows.iter().collect();
+        // a directory comes before what is in it
+        rows.sort_by_key(|row| row.first().map_or(0, |path| path.chars().count()));
+        for row in rows {
+            let [path, op, _, state, dev, ino, created, _] = row.as_slice() else {
+                continue;
+            };
+            if created != "1" {
+                continue;
+            }
+            let Some(path) = normalize(path) else {
+                continue;
+            };
+            let (dir, name) = split_path(&path);
+            if op != "mktemp" && !scratch.dirs.contains_key(&dir) {
+                continue;
+            }
+            scratch.made.insert((path.clone(), dev.clone(), ino.clone()));
+            if let Some(names) = scratch.dirs.get_mut(&dir) {
+                names.push(name);
+            }
+            if state.starts_with("dir:") {
+                scratch.dirs.insert(path, Vec::new());
+            }
+        }
+        scratch
+    }
+
+    /// Whether this row of a read record is of something that the compile made for itself.
+    fn has(&self, path: &str, op: &str, state: &str, dev: &str, ino: &str) -> bool {
+        let Some(path) = normalize(path) else {
+            return false;
+        };
+        let is_made = self.made.contains(&(path.clone(), dev.to_owned(), ino.to_owned()));
+        let is_inside = self.dirs.contains_key(&split_path(&path).0);
+        // the record does not say where it went
+        if op == "rename" {
+            return false;
+        }
+        if ["remove", "rmdir", "link"].contains(&op) {
+            return is_inside || is_made;
+        }
+        if op == "readdir" && is_made {
+            // a list of what others put there too is an input
+            let listed: String = state.chars().skip(5).collect();
+            let mut names: Vec<&str> = listed.split('/').filter(|name| !name.is_empty()).collect();
+            names.sort_unstable();
+            let mut made: Vec<&str> = self.dirs.get(&path).into_iter().flatten().map(String::as_str).collect();
+            made.sort_unstable();
+            return names == made;
+        }
+        is_made || is_inside && dev.is_empty()
+    }
+}
+
+/// Whether `path`, however it is spelled, goes through a directory in which the kernel says what is there: it can be
+/// something else for each process.
+fn of_kernel(path: &str) -> bool {
+    if !path.starts_with('/') {
+        return false;
+    }
+    let mut there: Vec<&str> = Vec::new();
+    for part in path.split('/') {
+        match part {
+            "" | "." => continue,
+            ".." => {
+                there.pop();
+            }
+            part => there.push(part),
+        }
+        if ["proc", "sys", "dev"].contains(there.first().unwrap_or(&"")) {
+            return true;
+        }
+    }
+    false
+}
+
+/// What the read record at `file` says that the compile used, besides the files `handed`, its directory `stage` and its
+/// setup file, what it made or changed, what no question can stand for, and whether it may have written elsewhere too.
+fn reads_of(
+    project: &Project,
+    file: &Path,
+    is_handed: impl Fn(&str) -> bool,
+    stage: &Path,
+    setup_file: &Path,
+    began: &Began,
+) -> (Vec<Asked>, Vec<String>, Vec<String>, bool) {
+    let bad = |why: &str| (Vec::new(), Vec::new(), vec![why.to_owned()], true);
+    let Some(record) = std::fs::read_to_string(file).ok().and_then(|text| serde_json::from_str::<Value>(&text).ok())
+    else {
+        return bad("it left no list of the files that it read");
+    };
+    if record.get("version").and_then(Value::as_u64) != Some(READ_RECORD) {
+        return bad("its list of read files has another version");
+    }
+    let Some(rows) =
+        record.get("reads").and_then(|reads| serde_json::from_value::<Vec<Vec<String>>>(reads.clone()).ok())
+    else {
+        return bad("its list of read files is damaged");
+    };
+    let scratch = Scratch::of(&rows);
+    // What a program does is in no list. The toolchain's solver reads the file that it is given, and tactics give it one
+    // that the compile made. Lake trusts every program of the toolchain.
+    let solver = project.sysroot.join("bin").join("cadical").display().to_string();
+    let (stage, setup_file) = (stage.display().to_string(), setup_file.display().to_string());
+    let inside = format!("{stage}/");
+    let mut used: Vec<Asked> = Vec::new();
+    let mut seen: HashSet<(u8, String)> = HashSet::new();
+    let mut missing = Vec::new();
+    let mut touched: Vec<String> = Vec::new();
+    let (mut knows_place, mut wrote_unsaid) = (false, false);
+    for row in &rows {
+        let [path, op, phases, state, dev, ino, created, read] = row.as_slice() else {
+            return bad("its list of read files is damaged");
+        };
+        if op == "getenv" {
+            // the compile's environment is fixed (`compileLeanModule`), and its identity holds each variable but these
+            // three, which name the places of the toolchain and the project
+            if state != "unset" && ["LEAN_PATH", "LD_LIBRARY_PATH", "PATH"].contains(&path.as_str()) {
+                missing.push(format!("it read the variable {path}"));
+            }
+            continue;
+        }
+        if *path == setup_file || path.starts_with(&inside) || *path == stage {
+            continue;
+        }
+        if scratch.has(path, op, state, dev, ino) {
+            continue;
+        }
+        // What it made, took away or moved where no directory of its own holds it: compile-time code writes such a
+        // file (`IO.FS.writeFile`, `createDir`, `removeFile`), and no output of the module stands for it. They are
+        // there for the order alone: whoever asks about such a path reads from this compile, and the engine decides
+        // that one again at its end (`Ran::touched`). A rename says only where it came from, and the record has no
+        // row of a write by a program that the compile ran, so this is what Lean saw, not all that happened.
+        if created == "1" || ["remove", "rmdir", "rename", "link", "chmod"].contains(&op.as_str()) {
+            let name = project.name(Path::new(path)).display().to_string();
+            if !Path::new(&name).is_absolute() && !touched.contains(&name) {
+                touched.push(name);
+            }
+        }
+        if (phases == "h" || path.ends_with(".so")) && is_handed(path) {
+            continue;
+        }
+        if state == "varied" || read == "varied" {
+            missing.push(format!("{path} changed while it compiled, or it asked who holds a lock on it"));
+            // The engine looks which of the two it was, and says it where it changed.
+            if of_kernel(path) {
+                continue;
+            }
+        }
+        if state.starts_with("other") || of_kernel(path) {
+            missing.push(format!("no question stands for what it read from {path}"));
+            continue;
+        }
+        let op = if op == "exec" && *path == solver { "open" } else { op.as_str() };
+        let name = project.name(Path::new(path)).display().to_string();
+        // An object that the loader mapped after the compile began, such as a library that a loaded one needs, is in the
+        // record with its bytes (`dlopen`), and so is each place where the loader looked for it (`dlsearch`): nothing,
+        // the names in a `glibc-hwcaps` directory, or what is there. A search that the record could not bind has no
+        // device, and no question stands for it (Lake's `searchCheck`).
+        let asked = match op {
+            "open" | "digest" | "exists" | "mmap" | "dlopen" if state == "absent" => (0, name),
+            "open" | "digest" | "exists" | "mmap" => (1, name),
+            "dlopen" if !read.is_empty() => (1, name),
+            "dlsearch" if dev.is_empty() && state == "absent" => (0, name),
+            "dlsearch" if !dev.is_empty() && state.starts_with("list:") => (2, name),
+            "dlsearch" if !dev.is_empty() && (!read.is_empty() || !state.starts_with("file:")) => (1, name),
+            "readdir" => (2, name),
+            _ => {
+                missing.push(format!("no question stands for `{op}` of {path}"));
+                // Most of these write: into a file that was there, to a place that no row names (a rename), or as a program,
+                // which can write anywhere.
+                wrote_unsaid = true;
+                continue;
+            }
+        };
+        if seen.insert(asked.clone()) {
+            used.push(match asked {
+                (0, name) => {
+                    let nothing = opens::nothing_at(&project.root.join(&name));
+                    Asked::Got(Question::File(name), nothing)
+                }
+                (1, name) => Asked::Alone(Question::File(name)),
+                (_, name) => Asked::Alone(Question::Dir(name)),
+            });
+        }
+        // The import header and the loader look where this program says. The module's own code can have a path from anywhere.
+        let did = row[1].as_str();
+        if phases == "h" {
+            continue;
+        }
+        let name = project.name(Path::new(path)).display().to_string();
+        // The record has each path whole. So nobody knows whether this one was given from the root, or whole, and then a
+        // compile elsewhere reads here too.
+        knows_place |= !Path::new(&name).is_absolute();
+        let is_absent = state == "absent";
+        // That it is there, its bytes and the names in a directory are in the other answer, and so is that nothing is at a
+        // path; which error it was there is in none, whichever way the compile looked, the loader's `dlopen` among them.
+        if !is_absent && !["open", "digest", "mmap"].contains(&did) {
+            continue;
+        }
+        let answer = opens::answer(&project.root.join(&name));
+        if is_absent && !began.is_missing_as_before(&name) {
+            missing.push(format!("nobody can tell why {path} was missing while it compiled"));
+        }
+        if !is_absent && !began.opens_as_before(&name) {
+            missing.push(format!("nobody can tell how {path} could be opened while it compiled"));
+        }
+        if seen.insert((3, name.clone())) {
+            used.push(Asked::Got(Question::Own(opens::OPENS.to_owned(), name), answer));
+        }
+    }
+    if knows_place {
+        used.push(Asked::Alone(Question::Place(ROOT.to_owned())));
+    }
+    (used, touched, missing, wrote_unsaid)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn obj(fields: &[(&str, Json)]) -> Json {
+        Json::Obj(fields.iter().map(|(key, value)| ((*key).to_owned(), value.clone())).collect())
+    }
+
+    fn strs(texts: &[&str]) -> Json {
+        Json::Arr(texts.iter().map(|text| Json::Str((*text).to_owned())).collect())
+    }
+
+    #[test]
+    fn compress_escapes_as_lean() {
+        let mut out = String::new();
+        compress(&obj(&[("b", Json::Str("a\"\\\n\r\t\u{1}é".to_owned())), ("a", Json::Num("1".to_owned()))]), &mut out);
+        assert_eq!(out, "{\"a\":1,\"b\":\"a\\\"\\\\\\n\\r\\u0009\\u0001é\"}");
+    }
+
+    /// The setup that Lake wrote for `Garden.Box.All` in a build of the garden from nothing with r27, with a neutral path of
+    /// exactly the length of the one at which it built: the length decides where Lean's printer breaks the lines.
+    const BOX_ALL: &str = "{\"toolchainByName\": true,\n \"plugins\": [],\n \"package\": \"garden\",\n \"options\": {},\n \"name\": \"Garden.Box.All\",\n \"isModule\": true,\n \"importArtsComplete\": true,\n \"importArts\":\n {\"Garden.Box.A\":\n  {\"origin\": \"workspace\",\n   \"contrib\":\n   \"/home/someone/projects-012345/garden/.lake/build/lib/lean/Garden/Box/A.qcontrib\",\n   \"arts\":\n   [[\"/home/someone/projects-012345/garden/.lake/build/lib/lean/Garden/Box/A.olean\",\n     \"/home/someone/projects-012345/garden/.lake/build/lib/lean/Garden/Box/A.olean.server\",\n     \"/home/someone/projects-012345/garden/.lake/build/lib/lean/Garden/Box/A.olean.private\"],\n    [\"/home/someone/projects-012345/garden/.lake/build/lib/lean/Garden/Box/A.ir.sig\",\n     \"/home/someone/projects-012345/garden/.lake/build/lib/lean/Garden/Box/A.ir\"]]}},\n \"dynlibs\": []}";
+
+    fn entry_json(base: &str, rows: Rows) -> Json {
+        let arts = rows
+            .parts()
+            .iter()
+            .map(|row| {
+                strs(
+                    &row.iter()
+                        .map(|part| format!("{base}.{part}"))
+                        .collect::<Vec<_>>()
+                        .iter()
+                        .map(String::as_str)
+                        .collect::<Vec<_>>(),
+                )
+            })
+            .collect();
+        obj(&[
+            ("arts", Json::Arr(arts)),
+            ("contrib", Json::Str(format!("{base}.qcontrib"))),
+            ("origin", Json::Str("workspace".to_owned())),
+        ])
+    }
+
+    fn setup_of(name: &str, entries: &[(&str, &str, Rows)]) -> Setup {
+        let mut entries: Vec<Arc<Entry>> = entries
+            .iter()
+            .map(|(name, base, rows)| {
+                let json = entry_json(base, *rows);
+                let doc = key_value(name, &json);
+                let rows =
+                    rows.parts().iter().map(|row| row.iter().map(|part| format!("{base}.{part}")).collect()).collect();
+                Arc::new(Entry {
+                    name: (*name).to_owned(),
+                    rows,
+                    flat: flat(&doc),
+                    inner: pretty_in(&doc, 2, ","),
+                    last: pretty_in(&doc, 2, "},"),
+                    json,
+                    stamps: OnceLock::new(),
+                })
+            })
+            .collect();
+        entries.sort_unstable_by(|one, two| two.name.cmp(&one.name));
+        Setup {
+            name: name.to_owned(),
+            package: Some("garden".to_owned()),
+            is_module: true,
+            options: Json::Obj(BTreeMap::new()),
+            entries,
+            libs: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn a_setup_has_the_bytes_of_lakes() {
+        let base = "/home/someone/projects-012345/garden/.lake/build/lib/lean/Garden/Box/A";
+        let setup = setup_of("Garden.Box.All", &[("Garden.Box.A", base, Rows::All)]);
+        assert_eq!(pretty(&render(&setup.json()), WIDTH, 0, 0), BOX_ALL);
+        assert_eq!(setup.text(), BOX_ALL);
+    }
+
+    #[test]
+    fn the_copied_entries_are_the_whole_print() {
+        // Paths of every length around the width, so that each kind of break comes up.
+        for length in [1, 5, 20, 40, 55, 60, 62, 64, 66, 68, 70, 72, 74, 76, 78, 80, 90, 120] {
+            for count in [0, 1, 2, 3, 7] {
+                let entries: Vec<(String, String, Rows)> = (0..count)
+                    .map(|at| {
+                        let rows =
+                            [Rows::Legacy, Rows::All, Rows::Public, Rows::Olean, Rows::OleanIr, Rows::IrOnly][at % 6];
+                        (format!("M.N{at}"), format!("/{}", "d".repeat(length + at)), rows)
+                    })
+                    .collect();
+                let named: Vec<(&str, &str, Rows)> =
+                    entries.iter().map(|(name, base, rows)| (name.as_str(), base.as_str(), *rows)).collect();
+                let setup = setup_of("M", &named);
+                assert_eq!(setup.text(), pretty(&render(&setup.json()), WIDTH, 0, 0), "{length} {count}");
+            }
+        }
+    }
+
+    #[test]
+    fn scratch_is_what_the_compile_made() {
+        let row = |path: &str, op: &str, state: &str, dev: &str, created: &str| {
+            [path, op, "", state, dev, "7", created, ""].map(str::to_owned).to_vec()
+        };
+        let rows = vec![row("/tmp/x", "mktemp", "dir:", "1", "1"), row("/tmp/x/a", "open", "file:1", "1", "1")];
+        let scratch = Scratch::of(&rows);
+        assert!(scratch.has("/tmp/x/a", "open", "file:1", "1", "7"));
+        assert!(scratch.has("/tmp/x/b", "remove", "", "", ""));
+        assert!(!scratch.has("/tmp/y", "open", "file:1", "1", "7"));
+        assert!(!scratch.has("/tmp/x/a", "rename", "", "1", "7"));
+    }
+
+    #[test]
+    fn kernel_paths() {
+        assert!(of_kernel("/proc/self/maps"));
+        assert!(of_kernel("/a/../dev/null"));
+        assert!(!of_kernel("/work/proc"));
+        assert!(!of_kernel("proc/x"));
+    }
+}

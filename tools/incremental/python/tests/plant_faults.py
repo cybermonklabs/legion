@@ -1,0 +1,539 @@
+"""Plants one fault at a time in what the library does inside, where no exported function can be taken out for it, and runs
+the tests that are to see it: each of them has to fail. One line per fault and failed test, with its message.
+
+    python tests/plant_faults.py <scratch directory> [<fault>...]"""
+
+from __future__ import annotations
+
+import pathlib
+import sys
+import time
+import xml.etree.ElementTree as ElementTree
+
+from leave_out import SOURCE, TESTS, build, failed, pytest
+
+LOCK = """static void put(char kind, const struct part *parts, int count) {
+    static _Atomic int busy;
+    while (atomic_exchange(&busy, 1)) {}
+    struct place *p = enter();
+    if (p) put_in(p, kind, parts, count), leave();
+    atomic_store(&busy, 0);
+}"""
+
+# name: (what the source says, what the fault makes of it, the tests that are to see it)
+FAULTS = {
+    "no listing is the import system's": (
+        "unsigned found = text ? asker(text, (size_t)size) : 0;",
+        "unsigned found = 0;",
+        "started_python",
+    ),
+    "every listing is the import system's": (
+        "unsigned found = text ? asker(text, (size_t)size) : 0;",
+        "unsigned found = LISTS;",
+        "started_python",
+    ),
+    "who looks for the installed packages lists the project": (
+        "for (int i = 0; i < 2; i++) {\n        size_t end",
+        "for (int i = 0; i < 0; i++) {\n        size_t end",
+        "started_python or installed_packages",
+    ),
+    "a listing for the installed packages notes no place": (
+        "had & PACKAGES ? 2 : 1;",
+        "had & PACKAGES ? 1 : 1;",
+        "installed_packages",
+    ),
+    "no library is of the project": (
+        "int project = !installed(info->dlpi_name);",
+        "int project = 0;",
+        "of_the_project",
+    ),
+    "the stage process leaves out nothing that Python announced": (
+        "    announced = had & ~what;\n    return !!(had & what);",
+        "    return 0;",
+        "what_python_announces",
+    ),
+    "sys._getframe clears the mark": (
+        '!strcmp(event, "sys._getframe") ||',
+        '!strcmp(event, "sys._getframe_not") ||',
+        "what_python_announces",
+    ),
+    "no audit hook in the stage process": (
+        "hooked = add && add(hear_python, NULL) == 0;",
+        "hooked = 0;",
+        "built_into_the_interpreter",
+    ),
+    "execveat names /proc/self/fd": (
+        "if (me && verdict >= 0) say('X', me, dir, path);",
+        "if (me && verdict >= 0) say('X', me, AT_FDCWD, examined);",
+        "a_started_program_has_the_library",
+    ),
+    "notes grow past RLIMIT_FSIZE": (
+        "return K4(SYS_prlimit64, 0, RLIMIT_FSIZE, 0, &limit) || limit.rlim_cur == RLIM_INFINITY || size <= limit.rlim_cur;",
+        "return &limit != NULL;",
+        "may_not_grow",
+    ),
+    "a note changes errno": (
+        "    give_room(room);\n    errno = before;\n}",
+        "    give_room(room);\n    errno = 99;\n}",
+        "errno",
+    ),
+    "no library has the mark": (
+        "verdict = memory_has_mark(info) ? OWN_CALLS : HEARD;",
+        "verdict = HEARD;",
+        "own_calls or loaded_later",
+    ),
+    "a started program sees the variables": (
+        "char **gone[2] = {watch, ours && !value[self_size] ? preload : NULL};",
+        "char **gone[2] = {NULL, NULL};",
+        "does_not_see_the_library",
+    ),
+    "the library hears every program": (
+        "static int deaf(int given, const char *path, int depth) {\n",
+        "static int deaf(int given, const char *path, int depth) {\n    if (path) return 0;\n",
+        "can_not_be_heard or more_rights or script",
+    ),
+    "a #! line is not followed": (
+        "room[1] == '!' && depth < 4",
+        "room[1] == '!' && depth < 0",
+        "script",
+    ),
+    "a killed writer is not stepped over": (
+        "uint64_t past = at + ((4 + (theirs & ~TAKEN) + 7) & ~7ull);",
+        "uint64_t past = at;",
+        "killed",
+    ),
+    "two writers can take one place": (
+        "if (atomic_compare_exchange_strong(head, &theirs, (uint32_t)size | TAKEN)) {",
+        "if ((atomic_store(head, (uint32_t)size | TAKEN), 1)) {",
+        "200_threads",
+    ),
+    "a note takes a lock": (
+        "static void put(char kind, const struct part *parts, int count) {\n    struct place *p = enter();\n"
+        "    if (p) put_in(p, kind, parts, count), leave();\n}",
+        LOCK,
+        "signal_handler or fork_while",
+    ),
+    "a note is written past the map": ("if (at + total > p->length || (", "if ((", "no_place"),
+    "the map is 1 GiB or nothing": (
+        "for (; length >= 1ull << 22; length >>= 4) {",
+        "for (; length >= 1ull << 30; length >>= 4) {",
+        "little_address_space",
+    ),
+    "the notes grow by a descriptor kept open": (
+        "int fd = (int)K3(SYS_openat, AT_FDCWD, PATH_OF(p), O_RDWR | O_CLOEXEC);",
+        "int fd = 3;",
+        "closes_all",
+    ),
+    "the notes grow where the disk has no room": (
+        "    if (got < 0) return 0;\n    while (ready < want",
+        "    while (ready < want",
+        "full_disk",
+    ),
+    "watch_begin does not say why": (
+        "    if (fd < 0) return -fd;\n",
+        "    if (fd < 0) return 0;\n",
+        "says_why",
+    ),
+    "notes that can not be opened are used": (
+        "    int fd = (int)K3(SYS_openat, AT_FDCWD, path, O_RDWR | O_CLOEXEC);\n    if (fd < 0) return NULL;\n",
+        "    int fd = (int)K3(SYS_openat, AT_FDCWD, path, O_RDWR | O_CLOEXEC);\n    if (fd < 0) return into->notes = NULL, into;\n",
+        "can_not_be_opened",
+    ),
+    "started programs get no library": (
+        "if (!p || !self_size || verdict < 0 || verdict == OTHER_MACHINE",
+        "if (1 || !p || !self_size || verdict < 0 || verdict == OTHER_MACHINE",
+        "a_started_program_has_the_library",
+    ),
+    "a name that PATH gives nowhere is not noted": (
+        "if (!at[n]) return put('p', &(struct part){file, length}, 1), 0;",
+        "if (!at[n]) return 0;",
+        "gives_nowhere",
+    ),
+    "a container is not noted": (
+        '!strcmp(name, "docker")',
+        '!strcmp(name, "docker-not")',
+        "container",
+    ),
+    "a new stage does not note the libraries again": (
+        "    atomic_store(&here, p);\n    look_at_libraries(1);",
+        "    atomic_store(&here, p);\n    look_at_libraries(0);",
+        "in_each_stage",
+    ),
+    "a program that the process has open is opened": (
+        "int fd = given >= 0 || !room || held_here(&s, (char *)room)",
+        "int fd = given >= 0 || !room",
+        "not_looked_at",
+    ),
+    "a path that was refused with EFAULT is read": (
+        "if (answer < 0 && (error == EFAULT || error == EBADF)) left_out(what, dir, from);",
+        "if (0) left_out(what, dir, from);",
+        "can_not_be_read",
+    ),
+    "a named pipe is opened": (
+        "if (got < 0 || !S_ISREG(s.st_mode)) return 0;",
+        "if (got < 0) return 0;",
+        "named_pipe",
+    ),
+    "the variables are read without a copy": (
+        "if (count < 0 || !starts_readable(me, envp, (size_t)count, room)) return NULL;",
+        "if (count < 0) return NULL;",
+        "can_not_be_read",
+    ),
+    "a relative path is kept by its name": (
+        "!seen_before(hash_of(hash_of(hash, whole, (size_t)size), more, strlen(more)))",
+        "!seen_before(hash_of(hash_of(hash, path, strlen(path)), more, strlen(more)))",
+        "relative_name_in_another_directory",
+    ),
+    "a program that needs the sanitizer's library gets this one": (
+        "if (verdict == HEARD && needs_sanitizer(fd, h, e->e_phnum, room + 9216)) verdict = SANITIZER;",
+        "",
+        "can_not_be_heard",
+    ),
+    "a function is found again by dlsym while it is being found": (
+        "if (finding) return dl_iterate_phdr(find_in_c_library, &w), w.found;",
+        "",
+        "dlsym_opens",
+    ),
+    "system hands on the preload that it lent first": (
+        "return theirs ? *tail == ':' && !strcmp(tail + 1, theirs) : !*tail;",
+        "return 1;",
+        "preload_of_the_moment",
+    ),
+    "an append is a write anew": (
+        "(((flags) & O_ACCMODE) == O_WRONLY && !((flags) & O_APPEND))",
+        "((flags) & O_ACCMODE) == O_WRONLY",
+        "says_how",
+    ),
+    "an open that failed to make a file is a write": (
+        "(unnamed || looks || KIND(flags) == 'w' || KIND(flags) == 'a'))",
+        "(unnamed || looks))",
+        "failed_to_make",
+    ),
+    "an open that asks for a directory reads the file that is there": (
+        "int looks = (flags & O_DIRECTORY) && ",
+        "int looks = 0 && (flags & O_DIRECTORY) && ",
+        "asks_for_a_directory",
+    ),
+    "a failed call notes s without a look": (
+        "kind = there == -ENOENT || there == -ENOTDIR ? 's' : 'l';",
+        "kind = ((void)there, 's');",
+        "failed_for_the_new_name or asks_for_a_directory",
+    ),
+    "a failed call notes nothing": (
+        "else failed_at(errno, kind == 'g', what, dir, path, from);",
+        "else left_out(what, dir, from);",
+        "cell_of_the_table and mkdir and no",
+    ),
+    "a failed rename notes only its new name": (
+        "} else failed_at(error, 0, 0, od, old, from), failed_at(error, 1, 0, nd, new, from);",
+        "} else failed_at(error, 1, 0, nd, new, from);",
+        "cell_of_the_table and rename and no",
+    ),
+    "a failed link notes only its new name": (
+        "failed_at(error, 0, 0, od, old, from), failed_at(error, 0, 0, nd, new, from);",
+        "(void)old, failed_at(error, 0, 0, nd, new, from);",
+        "cell_of_the_table and link and no",
+    ),
+    "a directory that was not empty is no listing": (
+        "else if (error == ENOTEMPTY) kind = 'd';",
+        "else if (error == ENOTEMPTY) kind = 'l';",
+        "cell_of_the_table and rmdir and error",
+    ),
+    "a name that was there notes nothing": (
+        "} else if (error == EEXIST || error == EISDIR || (error == ENOTEMPTY && !lists)) kind = 'l';",
+        "} else if (error == ENOTEMPTY && !lists) kind = 'l';",
+        "failed_to_make",
+    ),
+    "the names from after a change are those from before": (
+        "s.st_size >= LARGE || nanoseconds(s.st_mtim) >= old",
+        "s.st_size >= LARGE || nanoseconds(s.st_mtim) < 0 * old",
+        "noted_once",
+    ),
+    "the names are read before each call": (
+        "if (there != -ENOENT && (there || !replaces)) return;",
+        "if (there != -ENOENT && (there || (0 && !replaces))) return;",
+        "where_none_is_new",
+    ),
+    "the names from before what Python announces are noted too": (
+        "(in_stage && interpreters > 0 && from_interpreter(from))) return;",
+        "(0 && from)) return;",
+        "what_python_announces_are_not",
+    ),
+    "a walk with FTW_CHDIR names its whole path from the directory of the moment": (
+        "f && (walking.flags & FTW_CHDIR) ? path + f->base : path",
+        "path",
+        "listing_is_noted",
+    ),
+    "a listing counts as an import's once one import listed the directory": (
+        "    if (out == 1) return;\n",
+        "    if (out == 1) return (void)seen_before(hash_of(1469598103934665603u ^ (unsigned char)kind, path, strlen(path)));\n",
+        "counts_beside_an_import or started_python",
+    ),
+    "a rename leaves its old name there": (
+        "note_at(swapped ? 'w' : 'g', 0, od, old, from);",
+        "(void)old;",
+        "new_name_is_noted or syscall_with",
+    ),
+    "two names that were swapped take each other away": (
+        "note_at(swapped ? 'w' : 'g', 0, od, old, from);",
+        "note_at('g', 0, od, old, from);",
+        "swapped",
+    ),
+    "a removal that Python announced is noted again": (
+        'else if (!strcmp(rest, "remove") || !strcmp(rest, "rmdir")) now = REMOVES;',
+        "",
+        "removal_that_python_announces",
+    ),
+    "a path that was there before is not noted again": (
+        "    if (size >= 0) forget_the_other_side(1469598103934665603u, kind, whole, (size_t)size);\n",
+        "",
+        "made_again",
+    ),
+    "watch_note notes a path that was there before not again": (
+        "    forget_the_other_side(seed, kind, text, size);\n",
+        "",
+        "notes_a_path_again",
+    ),
+    "each look of Python in the process of a stage is one by an entry": (
+        "        if (entries[i] == (uintptr_t)from) return 1;",
+        "        if (from_interpreter(from)) return 1;",
+        "another_look_in_a_directory",
+    ),
+    "a look by an entry is left out": (
+        "        if (entries[i] == (uintptr_t)from) return 1;",
+        "        if (0) return 1;",
+        "by_an_entry_of_os_scandir",
+    ),
+    "a look by an entry that found nothing is not told": (
+        "if (listening() && (!answer || error == ENOENT || error == ENOTDIR)) {",
+        "if (listening() && !answer) {",
+        "by_an_entry_of_os_scandir",
+    ),
+    "what Python announced from an open directory is noted": (
+        "    announced = had & ~what;\n    return !!(had & what);",
+        "    announced = had & ~what;\n    return dir == AT_FDCWD && (had & what);",
+        "announced_from_an_open_directory",
+    ),
+    "a look from an open directory is noted": (
+        "    if (what == LOOKS || hooked != 1) return 1;",
+        "    if (what == LOOKS || hooked != 1) return dir == AT_FDCWD;",
+        "another_look_in_a_directory",
+    ),
+    "what Python announced before the watch's own listing is lost": (
+        "    if (!on && own_listing) announced = announced_before;",
+        "    if (!on && own_listing) (void)announced_before;",
+        "watch_lists_in_an_audit_hook",
+    ),
+    "a look that found something notes nothing": (
+        "    if (answer >= 0) note_at('l', LOOKS, dir, path, from);\n    else if",
+        "    if (0) note_at('l', LOOKS, dir, path, from);\n    else if",
+        "cell_of_the_table and yes and (stat or access)",
+    ),
+    "a readlink that found what is no link notes nothing": (
+        "answered(answer >= 0 || errno == EINVAL, AT_FDCWD, p, FROM);",
+        "answered(answer >= 0, AT_FDCWD, p, FROM);",
+        "cell_of_the_table and readlink and error",
+    ),
+    "an unnamed file notes nothing of its directory": (
+        "if (unnamed && answer >= 0) note_at",
+        "if (unnamed && answer >= 0 && 0) note_at",
+        "cell_of_the_table and tmpfile and yes",
+    ),
+    "a place along PATH where no program was notes nothing": (
+        "if (got == -ENOENT || got == -ENOTDIR) failed_at((int)-got, 0, 0, AT_FDCWD, into, NULL);\n"
+        "            else note_at('l', 0, AT_FDCWD, into, NULL);",
+        "(void)got;",
+        "cell_of_the_table and path and yes",
+    ),
+    "a failed exec notes nothing": (
+        "    if (me) failed_at(before, 0, 0, AT_FDCWD, path, NULL);\n    errno = before;",
+        "    errno = before;",
+        "cell_of_the_table and (execve or execv or execl) and no",
+    ),
+    "a failed spawn notes nothing": (
+        "if (answer && path && listening()) failed_at(answer, 0, 0, AT_FDCWD, path, NULL);",
+        "(void)0;",
+        "cell_of_the_table and posix_spawn and no",
+    ),
+    "a walk from a path that is not there notes nothing": (
+        "if (answer == -1) failed_at(errno, 0, 0, AT_FDCWD, path_, NULL);",
+        "(void)path_;",
+        "cell_of_the_table and ftw and no",
+    ),
+    "fts notes no entry that it could not look at": (
+        "    FTSENT *e = real_(f);\n"
+        "    if (e && e->fts_info == FTS_D) note_at('d', LISTS, AT_FDCWD, e->fts_accpath, NULL);\n"
+        "    else if (e && ",
+        "    FTSENT *e = real_(f);\n"
+        "    if (e && e->fts_info == FTS_D) note_at('d', LISTS, AT_FDCWD, e->fts_accpath, NULL);\n"
+        "    else if (0 && ",
+        "cell_of_the_table and fts_read and no",
+    ),
+    "chdir notes nothing where it worked": (
+        "        note_at('l', 0, AT_FDCWD, left, from);",
+        "        (void)from;",
+        "cell_of_the_table and chdir and yes",
+    ),
+    "chdir names the directory from the one that it went into": (
+        "        note_at('l', 0, AT_FDCWD, left, from);",
+        "        note_at('l', 0, AT_FDCWD, path, from);",
+        "cell_of_the_table and chdir and yes",
+    ),
+    "a failed chdir notes nothing": (
+        "} else if (answer < 0) failed_at(error, 0, 0, AT_FDCWD, path, from);",
+        "}",
+        "cell_of_the_table and chdir and (no or error)",
+    ),
+    "dlopen looks at nothing first": (
+        "if (!listening() || !file || !strchr(file, '/') || strchr(file, '$')) return;",
+        "if (1) return;",
+        "cell_of_the_table and dlopen and (no or error)",
+    ),
+    "dlopen goes on to the real one from its own return address": (
+        '"    jmp *%rax\\n"\n        ".size dlopen, .-dlopen\\n"',
+        '"    sub $8, %rsp\\n    call *%rax\\n    add $8, %rsp\\n    ret\\n"\n        ".size dlopen, .-dlopen\\n"',
+        "runpath_and_origin",
+    ),
+    "dlmopen into another namespace is not named": (
+        "else if (listening() && file && strchr(file, '/')) say_whole('U'",
+        "else if (0 && file && strchr(file, '/')) say_whole('U'",
+        "cell_of_the_table and dlmopen",
+    ),
+    "a started Python's look for a module notes nothing": (
+        "if (!answer && S_ISDIR(mode)) asked_for_module(dir, path, from), errno = error;",
+        "(void)mode;",
+        "looks_for_a_module",
+    ),
+    "the module is not the one that find_spec looks for": (
+        'void *module = local_of(back, "fullname");',
+        'void *module = python.attribute(code, "co_name");',
+        "looks_for_a_module",
+    ),
+    "a path through a link of the process's own is noted as named": (
+        "long got = at ? led_to(link, to) : -1;",
+        "long got = -1;",
+        "through_a_link_of_the_process",
+    ),
+    "a link of the process's own that leads to no path is followed": (
+        "if (got <= 0 || into[0] != '/' || (got >= 10 && !memcmp(into + got - 10, \" (deleted)\", 10))) return -1;",
+        "if (got <= 0) return -1;",
+        "link_of_the_process_that_leads_to_no_path",
+    ),
+    "an open does not look whether its path is a symbolic link": (
+        "return opened_as(answer, answer, flags, dir, path, from);",
+        "return opened_as(answer, -1, flags, dir, path, from);",
+        "write_through_a_symbolic_link",
+    ),
+    "a write through a symbolic link is noted for the link": (
+        "note_at(KIND(flags), 0, size > 0 ? AT_FDCWD : dir, size > 0 ? room : path, from);",
+        "note_at(KIND(flags), 0, dir, path, from);",
+        "write_through_a_symbolic_link",
+    ),
+    "fopen tells no descriptor of its own": (
+        "answer ? fileno(answer) : -1",
+        "answer ? 0 : -1",
+        "write_through_a_symbolic_link and fopen",
+    ),
+    "a hard link reads nothing of its old name": (
+        "if (answer == 0) note_at('r', 0, od, old, from), note_at('w', 0, nd, new, from);",
+        "if (answer == 0) note_at('w', 0, nd, new, from);",
+        "hard_link_reads",
+    ),
+    "a rename reads nothing of its old name": (
+        "        note_at('r', 0, od, old, from);\n        if (swapped)",
+        "        if (swapped)",
+        "rename_reads_the_old_name",
+    ),
+    "a cut that keeps some of the file is noted as a cut to nothing": (
+        "note_at(length ? 'b' : 'w', CUTS, AT_FDCWD, path, from);",
+        "note_at('w', CUTS, AT_FDCWD, path, from);",
+        "truncate-keep or cut_that_python_announces",
+    ),
+    "os.truncate is not announced": (
+        'else if (!strcmp(rest, "truncate")) now = CUTS;',
+        "else if (0) now = CUTS;",
+        "cut_that_python_announces",
+    ),
+    "syscall() with the number of truncate notes nothing": (
+        "case SYS_truncate: cut(answer, first, (long long)a[1], from); break;",
+        "case SYS_truncate: break;",
+        "syscall-truncate",
+    ),
+    "a look of a row notes nothing where it worked": (
+        "    case LOOK:\n        if (answer >= 0)",
+        "    case LOOK:\n        if (0)",
+        "cell_of_the_table and chmod",
+    ),
+    "syscall() finds no row by its number": (
+        "if (numbered[i].number == number) return &numbered[i];",
+        "if (0) return &numbered[i];",
+        "cell_of_the_table and syscall-chmod",
+    ),
+    "a temporary file that was made notes nothing": (
+        "if (as == TEMP ? answer >= 0 : answer != 0) note_at(",
+        "if (0) note_at(",
+        "cell_of_the_table and (mkstemp or mkdtemp)",
+    ),
+    "the name that mktemp gave is not noted": (
+        "case NAME: if (answer && path && *path) failed_at(ENOENT, 0, 0, dir, path, from); break;",
+        "case NAME: break;",
+        "cell_of_the_table and mktemp",
+    ),
+    "a program that uses io_uring is not named": (
+        "case RING: if (answer >= 0) name_ring(); break;",
+        "case RING: break;",
+        "cell_of_the_table and io_uring",
+    ),
+    "__secure_getenv of an old program notes no variable": (
+        "REAL_OF(__secure_getenv, \"GLIBC_2.2.5\", NULL);\n    note_at('v', 0, AT_FDCWD, n, FROM);",
+        'REAL_OF(__secure_getenv, "GLIBC_2.2.5", NULL);',
+        "cell_of_the_table and __secure_getenv",
+    ),
+    "an append is a read": (
+        "     : ((flags) & O_ACCMODE) == O_WRONLY ? 'a' \\",
+        "     : ((flags) & O_ACCMODE) == O_WRONLY ? 'b' \\",
+        "write_at_the_end or open_says_how or (cell_of_the_table and (open-append or fopen-a))",
+    ),
+}
+
+
+def ran(report: pathlib.Path) -> int:
+    """How many of the tests in the report ran, that is were not skipped."""
+    return sum(
+        not list(case.iter("skipped")) for case in ElementTree.parse(report).iter("testcase")
+    )
+
+
+def main() -> int:
+    scratch = pathlib.Path(sys.argv[1])
+    scratch.mkdir(parents=True, exist_ok=True)
+    source = SOURCE.read_text()
+    chosen = sys.argv[2:] or list(FAULTS)
+    unseen = not_run = 0
+    for number, name in enumerate(chosen):
+        old, new, tests = FAULTS[name]
+        if source.count(old) != 1:
+            raise SystemExit(f"{name}: not once in watch.c: {old!r}")
+        started = time.monotonic()
+        library = scratch / f"fault-{number}.so"
+        build(source.replace(old, new), library)
+        pytest(library, scratch / f"fault-{number}.xml", str(TESTS), "-k", tests)
+        bad = failed(scratch / f"fault-{number}.xml")
+        verdict = (
+            "SEEN"
+            if bad
+            else "NOT SEEN"
+            if ran(scratch / f"fault-{number}.xml")
+            else "NOT RUN (each test skipped)"
+        )
+        unseen += verdict == "NOT SEEN"
+        not_run += verdict.startswith("NOT RUN")
+        print(f"{name} ({time.monotonic() - started:.0f} s): {verdict} by -k {tests!r}", flush=True)
+        for test, message in sorted(bad.items()):
+            print(f"    {test}: {message[:300]}", flush=True)
+    print(f"{len(chosen) - unseen - not_run} of {len(chosen)} faults seen, {not_run} not run")
+    return 1 if unseen or not_run else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

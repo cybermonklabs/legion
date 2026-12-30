@@ -1,0 +1,569 @@
+//! A project in a scratch directory, with a plug-in made of closures.
+#![allow(missing_docs, dead_code)]
+
+use incremental::Result;
+use incremental::clock::{Clock, settle};
+use incremental::drive::{End, drive};
+use incremental::engine::Engine;
+use incremental::foreseen::Entry;
+use incremental::message::{
+    Answer, Asked, Asker, Claim, Complete, Do, Ended, Full, Given, Group, Handed, Observer, Output, PutAnswer,
+    Question, Ran, ToPut, Two, Unit, Use, Why,
+};
+use incremental::plugin::{Event, Plugin, StartsLater, WithoutRun};
+use incremental::store::{Maker, Store};
+use incremental::world::World;
+use serde::Serialize;
+use serde_json::{Value, json};
+use std::cell::{Cell, RefCell};
+use std::collections::{BTreeMap, VecDeque};
+use std::ffi::OsStr;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant, SystemTime};
+
+/// A program that a test starts. It gets the few variables that any program needs, as the test has them, and the test names
+/// each other one itself. So it does the same in every session, and nothing of a session gets into a store: a session can
+/// have a password among its variables.
+pub fn program(path: impl AsRef<OsStr>) -> Command {
+    let mut program = Command::new(path);
+    program.env_clear();
+    program
+        .envs(["PATH", "HOME", "LANG", "TMPDIR"].into_iter().filter_map(|name| Some((name, std::env::var_os(name)?))));
+    program
+}
+
+/// The program of the engine, as [`program`] starts it.
+pub fn engine_program() -> Command {
+    program(env!("CARGO_BIN_EXE_incremental-engine"))
+}
+
+pub struct Scratch(PathBuf);
+
+impl Scratch {
+    pub fn new() -> Self {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let name = format!("incremental-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed));
+        let dir = std::env::temp_dir().join(name);
+        fs::create_dir_all(dir.join("project")).unwrap();
+        Self(dir)
+    }
+
+    pub fn path(&self, path: &str) -> PathBuf {
+        self.0.join("project").join(path)
+    }
+
+    pub fn write(&self, path: &str, text: &str) {
+        let path = self.path(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    }
+
+    pub fn read(&self, path: &str) -> String {
+        fs::read_to_string(self.path(path)).unwrap()
+    }
+
+    pub fn store_dir(&self) -> PathBuf {
+        self.0.join("store")
+    }
+
+    pub fn store(&self) -> Store {
+        Store::open(&self.store_dir()).unwrap()
+    }
+
+    pub fn engine<'a>(&self, plugin: &'a mut Closures) -> Engine<'a> {
+        plugin.root = Some(self.path(""));
+        Engine::new(World::new(self.path("")), self.store(), Some(plugin), Maker::default()).unwrap()
+    }
+
+    /// An engine for a host that gives all answers.
+    pub fn engine_of_host<'a>(&self) -> Engine<'a> {
+        Engine::new(World::new(self.path("")), self.store(), None, Maker::default()).unwrap()
+    }
+
+    /// Settles all units with a new engine.
+    pub fn drive(&self, plugin: &mut Closures) -> BTreeMap<String, End> {
+        drive(&mut self.engine(plugin), &[], 4).unwrap()
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+type AnswerWith<'a> = Box<dyn FnMut(Option<&str>, &Question) -> Given + 'a>;
+type RunWith<'a> = Box<dyn FnMut(&str) -> Ran + 'a>;
+type DiffersWith<'a> = Box<dyn FnMut(&Two) -> Option<Vec<Group>> + 'a>;
+type ClaimWith<'a> = Box<dyn FnMut(&str, Use) -> Claim + 'a>;
+type PutWith<'a> = Box<dyn FnMut(&str, &[ToPut]) -> Vec<PutAnswer> + 'a>;
+
+/// A unit, its output, what lies there once it is put back, what the file has in it where it is one, and how many questions
+/// came before.
+pub type PutBack = (String, String, Vec<(PathBuf, Entry)>, Option<String>, usize);
+
+/// What a plug-in does with the units that the next run starts.
+pub type HearsLater<'a> = Box<dyn FnMut(&[StartsLater]) -> Result<bool> + 'a>;
+
+/// Each unit may be kept and nothing is known of it before, except where `answer` says something else than `null`.
+pub struct Closures<'a> {
+    pub version: &'a str,
+    pub units: Vec<Unit>,
+    pub answer: AnswerWith<'a>,
+    pub run: RunWith<'a>,
+    /// Where two answers differ. It does not know, where no test says it.
+    pub differs: DiffersWith<'a>,
+    /// All two answers that it was asked about.
+    pub compared: RefCell<Vec<Two>>,
+    /// What each process shares. A question alone gets the answer that it has when the process starts, where `root` is known.
+    pub shared: Vec<Asked>,
+    /// The root of the project, which [`Scratch::engine`] sets.
+    pub root: Option<PathBuf>,
+    /// Each question that was asked, with the asker.
+    pub asked: RefCell<Vec<(Option<String>, Question)>>,
+    /// For each request for several askers: who asks, and how many questions.
+    pub many: RefCell<Vec<Vec<(String, usize)>>>,
+    /// Each value that the engine handed back.
+    pub handed: RefCell<Vec<Handed>>,
+    /// Each request to run units.
+    pub started: RefCell<Vec<Vec<Do>>>,
+    /// What [`Plugin::ended`] says.
+    pub ended: Cell<u64>,
+    /// The places that it names.
+    pub places: BTreeMap<String, String>,
+    /// What [`Plugin::look`] said, each time that it was not what it said before.
+    pub looks: Vec<(Option<u64>, Option<Vec<PathBuf>>)>,
+    /// What it does at the start of each request for answers, as a plug-in that looks at the project once for each.
+    pub begin: Option<Box<dyn FnMut() + 'a>>,
+    /// Why no later run may use what ended, if there is a reason ([`Plugin::vouch`]).
+    pub refuses: Option<&'static str>,
+    /// Whether its runs replace an output that can't be read ([`Plugin::replaces_unread`]).
+    pub replaces_unread: bool,
+    /// What it read before the engine asked anything, and since when.
+    pub loaded: Option<(Instant, SystemTime, Vec<Question>)>,
+    /// What it says when units are claimed, where it knows of other runs. It says [`Claim::Mine`] else.
+    pub claim: Option<ClaimWith<'a>>,
+    /// Each unit that the engine claimed or let go, in turn.
+    pub claims: RefCell<Vec<String>>,
+    /// What it does with the units that the next run starts ([`Plugin::starts_next_run`]). Without it, the engine says a line.
+    pub hears_later: Option<HearsLater<'a>>,
+    /// Each unit that ended without a run, with how many requests to run units came before the engine said so.
+    pub without_run: RefCell<Vec<(usize, WithoutRun)>>,
+    /// What [`Plugin::foresees`] said, in turn.
+    pub foreseen: Vec<PutBack>,
+    /// What it says of the outputs that would be put back ([`Plugin::before_put`]). Without it, it has no word for them.
+    pub before_put: Option<PutWith<'a>>,
+    /// Each time that [`Plugin::before_put`] was asked: the unit, and the names of its outputs.
+    pub puts_asked: RefCell<Vec<(String, Vec<String>)>>,
+    /// Where it takes the times of the file systems of the outputs when a unit ended, which the engine gives.
+    clock: Option<Clock>,
+    /// How many requests it takes at a time.
+    pub takes: usize,
+    /// The unit whose end comes only once nothing else is there to tell and the engine waits for it alone.
+    pub slowest: Option<String>,
+    /// How many questions were asked when the first end of that unit came.
+    pub asked_by_slowest: Option<usize>,
+    events: VecDeque<Event>,
+    last: VecDeque<Event>,
+}
+
+impl<'a> Closures<'a> {
+    pub fn new(
+        units: Vec<Unit>,
+        answer: impl FnMut(Option<&str>, &Question) -> Given + 'a,
+        run: impl FnMut(&str) -> Ran + 'a,
+    ) -> Self {
+        Self {
+            version: "1",
+            units,
+            answer: Box::new(answer),
+            run: Box::new(run),
+            differs: Box::new(|_| None),
+            compared: RefCell::default(),
+            shared: Vec::new(),
+            root: None,
+            asked: RefCell::default(),
+            many: RefCell::default(),
+            handed: RefCell::default(),
+            started: RefCell::default(),
+            ended: Cell::new(0),
+            places: BTreeMap::new(),
+            looks: Vec::new(),
+            begin: None,
+            refuses: None,
+            replaces_unread: false,
+            loaded: None,
+            claim: None,
+            claims: RefCell::default(),
+            hears_later: None,
+            without_run: RefCell::default(),
+            foreseen: Vec::new(),
+            before_put: None,
+            puts_asked: RefCell::default(),
+            clock: None,
+            takes: 1,
+            slowest: None,
+            asked_by_slowest: None,
+            events: VecDeque::new(),
+            last: VecDeque::new(),
+        }
+    }
+
+    /// As a plug-in does: it waits until the clock moved after the unit's writes, and the line comes.
+    fn ends(&self, ran: &mut Ran) {
+        if let Some(clock) = &self.clock {
+            settle(&clock.paths(&ran.wrote()));
+            ran.said_at = Some(clock.take(&ran.wrote()));
+        }
+    }
+
+    pub fn times(&self, question: &Question) -> usize {
+        self.asked.borrow().iter().filter(|(_, asked)| asked == question).count()
+    }
+
+    fn answer_now(&mut self, asker: Option<&str>, questions: Vec<Question>, values: Vec<Handed>) -> Vec<Given> {
+        self.handed.borrow_mut().extend(values);
+        let mut given = Vec::new();
+        for question in questions {
+            self.asked.borrow_mut().push((asker.map(str::to_owned), question.clone()));
+            given.push(match ((self.answer)(asker, &question), question) {
+                (Given::Answer(Answer::Unknown), Question::Units(None)) => value(json!(self.units)),
+                (Given::Answer(Answer::Unknown), Question::Asks(_)) => value(json!({})),
+                (given, _) => given,
+            });
+        }
+        given
+    }
+}
+
+impl Plugin for Closures<'_> {
+    fn name(&self) -> &str {
+        "closures"
+    }
+
+    fn version(&self) -> &str {
+        self.version
+    }
+
+    fn takes(&self) -> usize {
+        self.takes
+    }
+
+    fn ended(&self) -> u64 {
+        self.ended.get()
+    }
+
+    fn places(&self) -> BTreeMap<String, String> {
+        self.places.clone()
+    }
+
+    fn replaces_unread(&self) -> bool {
+        self.replaces_unread
+    }
+
+    fn loaded(&self) -> Option<(Instant, SystemTime, Vec<Question>)> {
+        self.loaded.clone()
+    }
+
+    fn look(&mut self, number: Option<u64>, put: Option<Vec<PathBuf>>) {
+        if self.looks.last().is_none_or(|(before, _)| *before != number) {
+            self.looks.push((number, put));
+        }
+    }
+
+    fn answer(&mut self, asker: Option<&str>, questions: Vec<Question>, values: Vec<Handed>) -> Result<Vec<Given>> {
+        if let Some(begin) = &mut self.begin {
+            begin();
+        }
+        Ok(self.answer_now(asker, questions, values))
+    }
+
+    fn answer_many(&mut self, asks: Vec<Asker>) -> Result<Vec<Vec<Given>>> {
+        let sizes = asks.iter().map(|one| (one.asker.clone(), one.questions.len()));
+        self.many.borrow_mut().push(sizes.collect());
+        if let Some(begin) = &mut self.begin {
+            begin();
+        }
+        Ok(asks.into_iter().map(|one| self.answer_now(Some(&one.asker), one.questions, Vec::new())).collect())
+    }
+
+    fn vouch(&mut self, _: &[&str]) -> Option<String> {
+        self.refuses.map(str::to_owned)
+    }
+
+    fn differs(&mut self, two: Vec<Two>) -> Result<Vec<Option<Vec<Group>>>> {
+        self.compared.borrow_mut().extend(two.iter().cloned());
+        Ok(two.iter().map(|two| (self.differs)(two)).collect())
+    }
+
+    fn start(&mut self, id: u64, units: Vec<Do>) -> Result<()> {
+        self.started.borrow_mut().push(units.clone());
+        let shared = format!("process {}", self.started.borrow().len());
+        let world = self.root.clone().map(World::new);
+        let got = |one: &Asked| match (one, &world) {
+            (Asked::Alone(question), Some(world)) => {
+                world.answer(question).map_or_else(|| one.clone(), |answer| Asked::Got(question.clone(), answer))
+            }
+            _ => one.clone(),
+        };
+        let shares: Vec<Asked> = self.shared.iter().map(got).collect();
+        let is_slow = units.iter().any(|one| self.slowest.as_ref() == Some(&one.unit));
+        for unit in units {
+            let mut ran = (self.run)(&unit.unit);
+            if !self.shared.is_empty() {
+                ran.shared.push(shared.clone());
+            }
+            if self.slowest.as_ref() == Some(&unit.unit) {
+                self.last.push_back(Event::Ran(ran));
+            } else {
+                self.ends(&mut ran);
+                self.events.push_back(Event::Ran(ran));
+            }
+        }
+        let events = if is_slow { &mut self.last } else { &mut self.events };
+        if !self.shared.is_empty() {
+            events.push_back(Event::Shared(shared, shares));
+        }
+        events.push_back(Event::Done(id));
+        Ok(())
+    }
+
+    fn event(&mut self, until: Option<Instant>) -> Result<Option<Event>> {
+        let event = self.events.pop_front();
+        if event.is_some() || until.is_some() {
+            return Ok(event);
+        }
+        let mut event = self.last.pop_front();
+        if event.is_some() {
+            self.asked_by_slowest.get_or_insert(self.asked.borrow().len());
+        }
+        // It ends now, and could write until now.
+        if let Some(Event::Ran(ran)) = &mut event {
+            self.ends(ran);
+        }
+        Ok(event)
+    }
+
+    fn clock(&mut self, clock: &Clock) {
+        self.clock = Some(clock.clone());
+    }
+
+    fn claim(&mut self, units: &[&str], what: Use) -> Result<Vec<Claim>> {
+        let Some(claim) = &mut self.claim else { return Ok(vec![Claim::Mine; units.len()]) };
+        let mut said = Vec::new();
+        for unit in units {
+            said.push(claim(unit, what));
+            self.claims.borrow_mut().push(format!("{unit} {what:?} {:?}", said[said.len() - 1]));
+        }
+        Ok(said)
+    }
+
+    fn let_go(&mut self, units: &[&str]) -> Result<()> {
+        if self.claim.is_some() {
+            self.claims.borrow_mut().extend(units.iter().map(|unit| format!("{unit} let go")));
+        }
+        Ok(())
+    }
+
+    fn ended_without_run(&mut self, units: Vec<WithoutRun>) -> Result<()> {
+        let started = self.started.borrow().len();
+        self.without_run.borrow_mut().extend(units.into_iter().map(|unit| (started, unit)));
+        Ok(())
+    }
+
+    fn starts_next_run(&mut self, units: &[StartsLater]) -> Result<bool> {
+        self.hears_later.as_mut().map_or(Ok(false), |hears| hears(units))
+    }
+
+    fn before_put(&mut self, unit: &str, puts: &[ToPut]) -> Result<Option<Vec<PutAnswer>>> {
+        let names = puts.iter().map(|put| put.name.clone()).collect();
+        self.puts_asked.borrow_mut().push((unit.to_owned(), names));
+        Ok(self.before_put.as_mut().map(|answer| answer(unit, puts)))
+    }
+
+    fn foresees(&mut self, unit: &str, output: &str, entries: &[(PathBuf, Entry)], file: Option<&Path>) -> Result<()> {
+        let before = self.asked.borrow().len();
+        let text = file.map(|file| fs::read_to_string(file).unwrap());
+        self.foreseen.push((unit.to_owned(), output.to_owned(), entries.to_vec(), text, before));
+        Ok(())
+    }
+
+    fn restart(&mut self) -> Result<()> {
+        self.events.clear();
+        self.last.clear();
+        Ok(())
+    }
+}
+
+pub fn own(kind: &str, of: &str) -> Question {
+    Question::Own(kind.to_owned(), of.to_owned())
+}
+
+pub fn file(path: &str) -> Question {
+    Question::File(path.to_owned())
+}
+
+pub fn unit(name: &str) -> Unit {
+    needs(name, &[])
+}
+
+/// Waits until what was written up to now counts as written before a load that begins next. To the engine a load begins
+/// 50 ms before the time that it works out for it, and that time is too early by as long as this thread stood still between
+/// two looks at a clock: 12 ms were seen on a busy machine. After a shorter wait a run can end as one that read too early. That
+/// is right, costs one more run, and is not what these tests ask.
+pub fn before_a_load() {
+    std::thread::sleep(Duration::from_millis(500));
+}
+
+pub fn needs(name: &str, needs: &[&str]) -> Unit {
+    let needs = needs.iter().map(|need| (*need).to_owned()).collect();
+    Unit {
+        unit: name.to_owned(),
+        asker: None,
+        standpoint: None,
+        needs,
+        after: Vec::new(),
+        makes: false,
+        needed_alone: false,
+        beside: None,
+        time_ms: None,
+        carry_runs: 0,
+        writes: Vec::new(),
+        sees: None,
+        views: BTreeMap::new(),
+    }
+}
+
+pub fn asker(name: &str, asker: &str) -> Unit {
+    Unit { asker: Some(asker.to_owned()), ..unit(name) }
+}
+
+/// Yes to "may it be kept", and `null` to all else.
+pub fn yes(question: &Question) -> Given {
+    match question {
+        Question::MayKeep(_) => found("yes"),
+        _ => Given::Answer(Answer::Unknown),
+    }
+}
+
+pub fn found(text: &str) -> Given {
+    Given::Answer(Answer::Found(text.to_owned()))
+}
+
+pub fn full() -> Full {
+    Full {
+        answer: None,
+        text: None,
+        value: None,
+        file: None,
+        by_asker: false,
+        rests_on: Vec::new(),
+        complete: Complete::default(),
+    }
+}
+
+pub fn value(value: Value) -> Given {
+    Given::Full(Full { value: Some(value), ..full() })
+}
+
+pub fn by_asker() -> Given {
+    Given::Full(Full { by_asker: true, ..full() })
+}
+
+pub fn layer(text: &str, rests_on: &[Question]) -> Given {
+    let answer = Some(Answer::Found(text.to_owned()));
+    Given::Full(Full { answer, rests_on: rests_on.to_vec(), complete: Complete::Yes, ..full() })
+}
+
+/// An answer that only the ends of units change.
+pub fn steady(text: &str) -> Given {
+    layer(text, &[Question::Made(())])
+}
+
+/// A unit that is done, and asked these questions.
+pub fn done(unit: &str, asked: Vec<Asked>) -> Ran {
+    Ran {
+        unit: unit.to_owned(),
+        ended: Ended::Done,
+        word: None,
+        outputs: BTreeMap::new(),
+        asked,
+        parts: Vec::new(),
+        used: None,
+        touched: Vec::new(),
+        own: None,
+        sets: Vec::new(),
+        shared: Vec::new(),
+        complete: Complete::Yes,
+        observed_by: Some(Observer::PlugIn),
+        took_ms: 1,
+        said_at: None,
+    }
+}
+
+pub fn got(question: Question, text: &str) -> Asked {
+    Asked::Got(question, Answer::Found(text.to_owned()))
+}
+
+pub fn with_path(mut ran: Ran, name: &str, path: &str) -> Ran {
+    ran.outputs.insert(name.to_owned(), Output::Path(path.into()));
+    ran
+}
+
+pub const KEPT: End = End::Kept(Observer::PlugIn);
+pub const RESTORED: End = End::Restored(Observer::PlugIn);
+
+/// Whether a unit ran because the answer to this question is another one.
+pub fn ran_for(end: &End, question: &Question) -> bool {
+    matches!(end, End::Ran(Why::Changed { question: changed, .. }, _) if changed == question)
+}
+
+/// Whether a unit ran because its record may not be used, for a reason of this kind ([`kind_of`]) that has these words.
+pub fn ran_without(end: &End, kind: &str, words: &str) -> bool {
+    matches!(end, End::Ran(Why::Excluded(why), _) if kind_of(why) == kind && why.why.contains(words))
+}
+
+/// The kind of a reason as a message has it, with its gap behind a slash where it has one. What a record misses has only a gap.
+pub fn kind_of(reason: &impl Serialize) -> String {
+    let said = serde_json::to_value(reason).unwrap();
+    let words: Vec<&str> = ["kind", "gap"].into_iter().filter_map(|name| said[name].as_str()).collect();
+    words.join("/")
+}
+
+pub fn names(dir: &Path) -> Vec<String> {
+    let names = fs::read_dir(dir).unwrap().map(|entry| entry.unwrap().file_name().into_string().unwrap());
+    let mut names: Vec<String> = names.collect();
+    names.sort();
+    names
+}
+
+/// Runs all units, and then keeps them all.
+/// Runs all, and says how each unit ended, and why the next run starts each of which this one says so.
+pub fn drive_and_later(scratch: &Scratch, plugin: &mut Closures) -> (BTreeMap<String, End>, BTreeMap<String, Why>) {
+    let mut engine = scratch.engine(plugin);
+    let ends = drive(&mut engine, &[], 4).unwrap();
+    let starts = engine.later().iter().filter(|(_, later)| later.starts);
+    (ends, starts.map(|(unit, later)| (unit.clone(), later.why.clone())).collect())
+}
+
+/// After a run that said why the next one starts `one`: that one starts it once, for this reason, says it of no unit, and the
+/// one after it keeps all.
+pub fn the_next_run_starts(scratch: &Scratch, plugin: &mut Closures, one: &str, why: &Why) {
+    plugin.started.borrow_mut().clear();
+    let (ends, later) = drive_and_later(scratch, plugin);
+    let started = plugin.started.borrow().iter().flatten().filter(|unit| unit.unit == one).count();
+    assert_eq!((started, &later), (1, &BTreeMap::new()), "{ends:?}");
+    assert!(matches!(&ends[one], End::Ran(because, _) if because == why), "{why:?}: {ends:?}");
+    let ends = scratch.drive(plugin);
+    assert!(ends.values().all(|end| *end == KEPT), "{ends:?}");
+}
+
+pub fn runs_then_keeps(scratch: &Scratch, plugin: &mut Closures) {
+    let first = scratch.drive(plugin);
+    assert!(first.values().all(|end| *end == End::Ran(Why::NoRecord, None)), "{first:?}");
+    let second = scratch.drive(plugin);
+    assert!(second.values().all(|end| *end == KEPT), "{second:?}");
+}

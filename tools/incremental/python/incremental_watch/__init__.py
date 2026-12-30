@@ -1,0 +1,115 @@
+"""Hears what a stage uses and did not declare: files, directories, variables and programs.
+
+A host is a program that runs the stages of a project in Python. It starts the process in which
+stages run with the variables of `environment`, calls `install` and `before_stages` there, and for
+each stage `begin`, `pause` when the stage's own code is over, and `finish_stage`, which gives what
+the stage used as a `Record`. `explain` puts one in words. In the process that loads the project it
+calls `load_begins` and `load_is_over`, and asks `questions`.
+
+This package decides nothing and keeps nothing: what a record means for the next run is up to the
+engine. It knows nothing of the host.
+
+Its limits, each with the smallest example. What a stage takes in one of these ways can change, and
+the stage is kept. `missed` in its record, or `explain`, names each of the first kind:
+
+- a variable that a started program takes and that neither its command nor its script names:
+  `python -m tool`, where `tool.py` has `os.environ["LEVEL"]`;
+- what an earlier stage of the same process read and left in C code, or in a library that got it
+  after it was read: `random.seed(open("seed.txt").read())`, then `random.random()` in a later one;
+- where the end of a file was at which it only writes: `open("log.txt", "a").tell()`;
+- the number of a line in the source: `work.__code__.co_firstlineno`, when a line is put above it.
+  Only `missed_in` says so, for a host that has the code of the stage in a pickle;
+- all variables at once: `dict(os.environ)`;
+- the names in a directory above the project, where a program lists them, but for the four that bun
+  looks for there: `subprocess.run(["ls", ".."])`;
+- a variable that is another one in each session: `os.environ["PWD"]`;
+- what came over the network, and what a container read: `docker run image`;
+- what C code reads by itself and each started program, where the process was not started with the
+  library: `pyarrow.parquet.read_table("words.parquet")`, `subprocess.run(["cat", "words.txt"])`.
+  `missed` has the name of each package with C code that was loaded, and of each program;
+- where it was, what a program read that cannot have the library, such as one of Go, one that was
+  linked without the C library, or one that calls the kernel by itself, and what a library in the
+  process reads by such calls.
+
+Nothing names these:
+
+- a file of the system or of what is installed: `open("/etc/hosts")`. What a link in there leads to
+  is that too, also where it lies in the project;
+- what is no file, directory, variable or program: `time.time()`, `os.cpu_count()`;
+- what only one of its own changes needs, without which the stage would fail: the directory of what
+  it makes or removes, `os.remove("logs/old.txt")`, and that no other thing is in the same place;
+- whether a file or directory is there that it then makes, or writes from nothing, itself, and what
+  others put into such a directory later: `if os.path.exists("out"): shutil.rmtree("out")`, and then
+  `os.mkdir("out")`;
+- the time of a file, of which only the content counts: `os.path.getmtime("words.txt")`;
+- the size of a file that a started program asks for and does not read:
+  `subprocess.run(["test", "-s", "words.txt"])`;
+- a look past `os`, or by a name that was taken from it before `install`: `posix.stat("maybe.txt")`;
+- the rights of a file or directory: `os.access("tool", os.X_OK)`, when a `chmod` follows;
+- the extended attributes of a file: `os.getxattr("words.txt", "user.note")`;
+- the file system that a path is on: `shutil.disk_usage("data").free`;
+- a file that Python's own `ssl` reads: `context.load_verify_locations("ca.pem")`;
+- a database that SQLite opens beside another one, where the process was not started with the
+  library: `connection.execute("attach database 'more.db' as more")`;
+- a shared library that is looked for by its name alone and is not there: `ctypes.CDLL("libx.so")`;
+- the content of a module that was imported before the stage and that a library or a pickle takes by
+  its name: `pickle.load(file)`; an import statement of the project is up to the host;
+- a module that is added to an archive on `sys.path`: `code.zip`;
+- a variable that C code takes without the C library's `getenv`: `environ[0]`;
+- a call of the kernel whose number C code computes, or that is another one than `openat`:
+  `syscall(SYS_openat2, ...)`;
+- the line of a class: `Table.__firstlineno__`;
+- what a thread does when its stage is over.
+
+One thing counts that the stage does not use: the name that it gives to `open` beside an `opener`,
+as a path from the working directory, whatever the opener takes it for.
+"""
+
+from __future__ import annotations
+
+from incremental_watch._explain import explain
+from incremental_watch._library import NO_LIBRARY, environment
+from incremental_watch._library import write as write_library
+from incremental_watch._load import (
+    asked_by_libraries,
+    load_begins,
+    load_goes_on,
+    load_is_over,
+    load_missed,
+    load_was_relative,
+    questions,
+)
+from incremental_watch._places import modules_like_pythons
+from incremental_watch._revision import revision
+from incremental_watch._stage import (
+    Record,
+    before_stages,
+    begin,
+    finish_stage,
+    install,
+    missed_in,
+    pause,
+)
+
+__all__ = [
+    "NO_LIBRARY",
+    "Record",
+    "asked_by_libraries",
+    "before_stages",
+    "begin",
+    "environment",
+    "explain",
+    "finish_stage",
+    "install",
+    "load_begins",
+    "load_goes_on",
+    "load_is_over",
+    "load_missed",
+    "load_was_relative",
+    "missed_in",
+    "modules_like_pythons",
+    "pause",
+    "questions",
+    "revision",
+    "write_library",
+]

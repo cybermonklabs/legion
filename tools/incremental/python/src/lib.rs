@@ -1,0 +1,1201 @@
+//! Trial: the engine as a module of Python. It decides and stores inside the process that calls it, and asks that process by
+//! calls, with no program beside it while nothing has to run.
+//!
+//! What is the same as in the program: the whole library `incremental`, its order (`drive`), its store and its records. What
+//! is another: [`Inside`] stands where `plugin::Program` stands, and the recorder starts with the first unit that runs.
+
+mod contents;
+mod unchanged;
+
+use incremental::clock::Clock;
+use incremental::drive::{End, Now, drive, status_from};
+use incremental::engine::Engine;
+use incremental::foreseen::{Entry, StartPut};
+use incremental::hidden::Key;
+use incremental::message::{
+    Claim, Do, Given, Handed, Kept, Observer, PutAnswer, Question, Ran, ToPut, Unplaced, Use, Why,
+};
+use incremental::plugin::{Event, Plugin, StartsLater, WithoutRun, watched};
+use incremental::profile::{self, Class, Span};
+use incremental::say::{because, seen};
+use incremental::start::{Pipes, Plain, Start, Started, Watch, recorder};
+use incremental::store::{self, Maker, Store};
+use incremental::world::{self, World};
+use incremental::{Error, Result};
+use incremental::{accept, aside};
+use pyo3::create_exception;
+use pyo3::exceptions::{PyRuntimeError, PyValueError};
+use pyo3::prelude::*;
+use pyo3::types::{PyBytes, PyDict};
+use pythonize::{depythonize, pythonize};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::ffi::OsString;
+use std::io::ErrorKind;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant, SystemTime};
+
+create_exception!(
+    incremental_python,
+    ReadTooEarly,
+    PyRuntimeError,
+    "A unit made something anew that the host had read before the run: what it was used for may have the old one."
+);
+
+/// What a host says of the units that it runs, in the words of `message::Reply`.
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Said {
+    Ran(Box<Ran>),
+    Done(u64),
+}
+
+/// What the host is asked to run, in the words of `message::Request`.
+#[derive(Serialize)]
+struct Work<'a> {
+    id: u64,
+    units: &'a [Do],
+}
+
+type Times = Arc<Mutex<Option<Clock>>>;
+
+/// Where a host says what became of the units.
+#[pyclass(frozen)]
+struct Sink {
+    to: Mutex<Sender<Result<Said>>>,
+    clock: Times,
+}
+
+#[pymethods]
+impl Sink {
+    /// Takes `{"ran": …}` or `{"done": …}`. An output has the time of this call, as a line has the time when it comes.
+    fn say(&self, py: Python, said: Bound<PyAny>) -> PyResult<()> {
+        let mut said: Said = depythonize(&said)?;
+        py.detach(|| {
+            if let Said::Ran(ran) = &mut said
+                && let Some(clock) = self
+                    .clock
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .as_ref()
+            {
+                ran.said_at = Some(clock.take(ran.outputs.values()));
+            }
+            let _ = self
+                .to
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .send(Ok(said));
+        });
+        Ok(())
+    }
+
+    /// Ends the call that settles: nothing more is decided.
+    fn stop(&self) {
+        let _ = self
+            .to
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .send(Err(Error::new("it was told to stop")));
+    }
+}
+
+/// What starts the program that starts the units. The recorder is made with the first unit that runs.
+enum Starter {
+    Watched(Watch),
+    Plain(Plain),
+}
+
+/// The process that called, as a plug-in.
+struct Inside {
+    host: Py<PyAny>,
+    name: String,
+    version: String,
+    takes: usize,
+    /// Whether the host's `answer` takes the outputs that were put back ([`Plugin::look`]), which it says with `takes_put`.
+    takes_put: bool,
+    /// The number of the engine's looks, and where it put outputs since the last question ([`Plugin::look`]).
+    look: (Option<u64>, Option<Vec<PathBuf>>),
+    loaded: (Instant, SystemTime, Vec<Question>),
+    root: PathBuf,
+    from: Receiver<Result<Said>>,
+    events: VecDeque<Event>,
+    open: HashMap<u64, HashSet<String>>,
+    ended: u64,
+    /// What starts the program that starts the units, until it did: the recorder, or nobody that watches.
+    starter: Option<Starter>,
+    command: Vec<OsString>,
+    process: Option<(Box<dyn Started>, Option<Pipes>)>,
+    clock: Times,
+    /// Whether the host says which units no other run in this project works on.
+    claims: bool,
+    /// Whether the host wants to hear of a unit that ends without a run before `settle` returns.
+    hears_ends: bool,
+    /// Whether the host says itself which units the next run starts ([`Plugin::starts_next_run`]).
+    hears_later: bool,
+    /// Whether the host wants to hear before outputs of a unit are put back ([`Plugin::outputs_come_back`]).
+    hears_put_backs: bool,
+    /// Whether the host wants to hear what an output holds that a run would put back ([`Plugin::foresees`]).
+    foresees: bool,
+    /// Whether the host says of each output that a run would put back whether it is put back ([`Plugin::before_put`]).
+    asks_before_put: bool,
+}
+
+fn python(error: impl std::fmt::Display) -> Error {
+    Error::new(format!("the host: {error}"))
+}
+
+impl Inside {
+    fn end(mut self) -> Result<()> {
+        let _span = Span::new(Class::End);
+        let Some((mut process, pipes)) = self.process.take() else {
+            return Ok(());
+        };
+        drop(pipes);
+        match process.wait()? {
+            None => Ok(()),
+            Some(how) => Err(Error::new(format!(
+                "what starts the units ended with {how}"
+            ))),
+        }
+    }
+
+    fn take(&mut self, said: Said) -> Result<()> {
+        let event = match said {
+            Said::Ran(ran) => {
+                if !self.open.values_mut().any(|units| units.remove(&ran.unit)) {
+                    return Err(python(format!(
+                        "it says that {} ended, which does not run",
+                        ran.unit
+                    )));
+                }
+                self.ended += 1;
+                match &mut self.process {
+                    Some((process, _)) => watched(
+                        &mut **process,
+                        &self.root,
+                        &BTreeMap::new(),
+                        &mut self.events,
+                        *ran,
+                    ),
+                    None => Event::Ran(*ran),
+                }
+            }
+            Said::Done(id) => match self.open.remove(&id) {
+                None => {
+                    return Err(python(format!(
+                        "no request that is open has the number {id}"
+                    )));
+                }
+                Some(units) if units.is_empty() => Event::Done(id),
+                Some(units) => {
+                    let units: Vec<String> = units.into_iter().collect();
+                    return Err(python(format!(
+                        "it did not say how these ended: {}",
+                        units.join(", ")
+                    )));
+                }
+            },
+        };
+        self.events.push_back(event);
+        Ok(())
+    }
+}
+
+impl Plugin for Inside {
+    fn name(&self) -> &str {
+        &self.name
+    }
+
+    fn version(&self) -> &str {
+        &self.version
+    }
+
+    fn takes(&self) -> usize {
+        self.takes
+    }
+
+    fn ended(&self) -> u64 {
+        self.ended
+    }
+
+    fn loaded(&self) -> Option<(Instant, SystemTime, Vec<Question>)> {
+        Some(self.loaded.clone())
+    }
+
+    fn look(&mut self, number: Option<u64>, put: Option<Vec<PathBuf>>) {
+        self.look = (number, put);
+    }
+
+    fn answer(
+        &mut self,
+        _: Option<&str>,
+        questions: Vec<Question>,
+        _: Vec<Handed>,
+    ) -> Result<Vec<Given>> {
+        let count = questions.len();
+        let span = Span::new(Class::Plugin);
+        let put = self.look.1.take();
+        // A host that does not take the outputs that were put back may not answer from what it read of them before. It gets
+        // no number of a look for such a question, which says that nothing it kept holds, so it reads them anew.
+        let number = if put.as_ref().is_some_and(|put| !put.is_empty()) && !self.takes_put {
+            None
+        } else {
+            self.look.0
+        };
+        let takes_put = self.takes_put;
+        let answers: Vec<Given> = Python::attach(|py| {
+            let asked = {
+                let _span = Span::new(Class::Text);
+                pythonize(py, &questions)?
+            };
+            let host = self.host.bind(py);
+            let answers = if takes_put {
+                host.call_method1("answer", (asked, number, put))?
+            } else {
+                host.call_method1("answer", (asked, number))?
+            };
+            let _span = Span::new(Class::Text);
+            PyResult::Ok(depythonize(&answers)?)
+        })
+        .map_err(python)?;
+        drop(span);
+        profile::note("requests", 1);
+        if answers.len() != count {
+            return Err(python(format!(
+                "it gave {} answers to {count} questions",
+                answers.len()
+            )));
+        }
+        Ok(answers)
+    }
+
+    fn start(&mut self, id: u64, units: Vec<Do>) -> Result<()> {
+        if let Some(starter) = self.starter.take() {
+            let _span = Span::new(Class::Start);
+            let mut process = match starter {
+                Starter::Watched(watch) => recorder(watch)?.start(&self.command, &self.root)?,
+                Starter::Plain(mut plain) => plain.start(&self.command, &self.root)?,
+            };
+            let pipes = process.pipes();
+            self.process = Some((process, pipes));
+        }
+        self.open
+            .insert(id, units.iter().map(|unit| unit.unit.clone()).collect());
+        Python::attach(|py| {
+            let work = pythonize(py, &Work { id, units: &units })?;
+            self.host.bind(py).call_method1("run", (work,))?;
+            PyResult::Ok(())
+        })
+        .map_err(python)
+    }
+
+    fn event(&mut self, until: Option<Instant>) -> Result<Option<Event>> {
+        loop {
+            if let Some(event) = self.events.pop_front() {
+                return Ok(Some(event));
+            }
+            let _span = Span::new(Class::Plugin);
+            let said = match until {
+                None => self.from.recv().map_err(|_| RecvTimeoutError::Disconnected),
+                Some(until) => self
+                    .from
+                    .recv_timeout(until.saturating_duration_since(Instant::now())),
+            };
+            match said {
+                Ok(said) => self.take(said?)?,
+                Err(RecvTimeoutError::Timeout) => return Ok(None),
+                Err(RecvTimeoutError::Disconnected) => return Err(python("it is gone")),
+            }
+        }
+    }
+
+    fn claim(&mut self, units: &[&str], what: Use) -> Result<Vec<Claim>> {
+        if !self.claims {
+            return Ok(vec![Claim::Mine; units.len()]);
+        }
+        let _span = Span::new(Class::Plugin);
+        let said: Vec<Claim> = Python::attach(|py| {
+            let asked = (units.to_vec(), pythonize(py, &what)?);
+            PyResult::Ok(depythonize(
+                &self.host.bind(py).call_method1("claim", asked)?,
+            )?)
+        })
+        .map_err(python)?;
+        if said.len() != units.len() {
+            return Err(python(format!(
+                "it said {} times whether it has {} units",
+                said.len(),
+                units.len()
+            )));
+        }
+        Ok(said)
+    }
+
+    fn let_go(&mut self, units: &[&str]) -> Result<()> {
+        if !self.claims {
+            return Ok(());
+        }
+        let _span = Span::new(Class::Plugin);
+        Python::attach(|py| {
+            self.host
+                .bind(py)
+                .call_method1("let_go", (units.to_vec(),))
+                .map(drop)
+        })
+        .map_err(python)
+    }
+
+    fn outputs_come_back(&mut self, unit: &str) -> Result<()> {
+        if !self.hears_put_backs {
+            return Ok(());
+        }
+        let _span = Span::new(Class::Plugin);
+        Python::attach(|py| {
+            self.host
+                .bind(py)
+                .call_method1("outputs_come_back", (unit,))
+                .map(drop)
+        })
+        .map_err(python)
+    }
+
+    fn ended_without_run(&mut self, units: Vec<WithoutRun>) -> Result<()> {
+        if !self.hears_ends {
+            return Ok(());
+        }
+        let _span = Span::new(Class::Plugin);
+        let units: Vec<(Told, u64)> = units
+            .into_iter()
+            .map(|one| {
+                let took_ms = one.took.as_millis().try_into().unwrap_or(u64::MAX);
+                (ended(one.unit, one.end, one.restored), took_ms)
+            })
+            .collect();
+        Python::attach(|py| {
+            self.host
+                .bind(py)
+                .call_method1("ended_without_run", (pythonize(py, &units)?,))
+                .map(drop)
+        })
+        .map_err(python)
+    }
+
+    fn starts_next_run(&mut self, units: &[StartsLater]) -> Result<bool> {
+        if !self.hears_later {
+            return Ok(false);
+        }
+        let _span = Span::new(Class::Plugin);
+        Python::attach(|py| {
+            self.host
+                .bind(py)
+                .call_method1("starts_next_run", (pythonize(py, units)?,))
+                .map(|_| true)
+        })
+        .map_err(python)
+    }
+
+    fn foresees(
+        &mut self,
+        unit: &str,
+        output: &str,
+        entries: &[(PathBuf, Entry)],
+        file: Option<&Path>,
+    ) -> Result<()> {
+        if !self.foresees {
+            return Ok(());
+        }
+        let _span = Span::new(Class::Plugin);
+        let files = entries
+            .iter()
+            .filter(|(_, entry)| !matches!(entry, Entry::Tree(..)))
+            .map(|(below, _)| below.as_os_str())
+            .collect::<Vec<_>>();
+        Python::attach(|py| {
+            self.host
+                .bind(py)
+                .call_method1("foresees", (unit, output, files, file.map(Path::as_os_str)))
+                .map(drop)
+        })
+        .map_err(python)
+    }
+
+    fn before_put(&mut self, unit: &str, puts: &[ToPut]) -> Result<Option<Vec<PutAnswer>>> {
+        if !self.asks_before_put {
+            return Ok(None);
+        }
+        let _span = Span::new(Class::Plugin);
+        let outputs: Vec<(&str, &std::ffi::OsStr, Option<&std::ffi::OsStr>)> = puts
+            .iter()
+            .map(|put| {
+                (
+                    put.name.as_str(),
+                    put.at.as_os_str(),
+                    put.file.as_deref().map(Path::as_os_str),
+                )
+            })
+            .collect();
+        Python::attach(|py| {
+            let answers = self
+                .host
+                .bind(py)
+                .call_method1("before_put", (unit, outputs))?;
+            PyResult::Ok(Some(depythonize::<Vec<PutAnswer>>(&answers)?))
+        })
+        .map_err(python)
+    }
+
+    fn restart(&mut self) -> Result<()> {
+        // Trial: the units of a host cannot be ended from here yet.
+        Err(python("it cannot start anew"))
+    }
+
+    fn clock(&mut self, clock: &Clock) {
+        *self.clock.lock().unwrap_or_else(PoisonError::into_inner) = Some(clock.clone());
+    }
+}
+
+/// All that a call says, as the program gets it from its command line and from the first line of its plug-in.
+struct Asked {
+    does_run: bool,
+    /// Whether a call that runs nothing keeps the digests of the files that it read ([`Engine::keep_digests`]).
+    saves: bool,
+    /// The file in which the host keeps the stamps of the files that were read, where it names one ([`Store::keep_stamps_in`]).
+    stamps: Option<PathBuf>,
+    store: PathBuf,
+    root: PathBuf,
+    wanted: Vec<String>,
+    jobs: usize,
+    watch: bool,
+    given: Vec<String>,
+    accepted: Vec<String>,
+    command: Vec<OsString>,
+    name: String,
+    version: String,
+    /// What the host read of the project before, and since when.
+    loaded: (Instant, SystemTime, Vec<Question>),
+    /// Other stores whose results serve too, and to which nothing is written ([`Store::also_from`]).
+    keep_from: Vec<PathBuf>,
+    /// With which the values of variables are hidden ([`World::hiding`]).
+    key: Option<Key>,
+    plain: Vec<String>,
+    /// The directories of the host's own cache, whose links in place of outputs are its checkouts ([`World::checking_out`]).
+    checkouts: Vec<PathBuf>,
+    /// What the start of the run writes before any unit, which a status foresees ([`StartPut`]).
+    start: Vec<(PathBuf, StartPut)>,
+    /// The directories whose owner write bit the start of the run sets, which a status foresees.
+    writable: Vec<PathBuf>,
+}
+
+/// What became of a unit: how, its name, and why.
+type Told = (String, String, Reason);
+
+/// Why, for the host: of a unit that a run would run the same as `host.run` gives, so that the host can say it in words of
+/// its own, and else a text.
+#[derive(Serialize)]
+#[serde(untagged)]
+enum Reason {
+    Text(String),
+    Why(Why),
+    /// The outputs that a run puts back, or put back.
+    Restores {
+        restores: Vec<String>,
+    },
+    /// An output that can not be put in its place, or whose place can not be read.
+    Unplaced {
+        unplaced: Unplaced,
+    },
+}
+
+fn whole(
+    asked: Asked,
+    host: Py<PyAny>,
+    from: Receiver<Result<Said>>,
+    clock: Times,
+) -> Result<Vec<Told>> {
+    let open = Span::new(Class::Open);
+    // A look that runs nothing leaves the project as it found it: no store where none is, and no key where none is.
+    let (mut store, apart) = if asked.does_run {
+        (Store::open_to_run(&asked.store)?, None)
+    } else {
+        Store::open_for_look(&asked.store)?
+    };
+    // A look where no store is writes none of the host's files either.
+    if let (Some(path), None) = (&asked.stamps, &apart) {
+        store.keep_stamps_in(path.clone());
+    }
+    let _apart = apart;
+    let key = match asked.key.clone() {
+        None if !asked.does_run => Some(store::key_for_look(&asked.store)?),
+        key => key,
+    };
+    for other in &asked.keep_from {
+        store.also_from(other)?;
+    }
+    for refused in &store.refused {
+        aside::tell(&format!("not used: {refused}"));
+    }
+    let root = asked
+        .root
+        .canonicalize()
+        .map_err(|error| Error::new(format!("{}: {error}", asked.root.display())))?;
+    let world = World::new(root)
+        .accepting(asked.accepted.clone())
+        .starting(Some(asked.given.clone()), asked.command.clone())
+        .hiding(key, asked.plain.clone())
+        .checking_out(asked.checkouts.clone());
+    // A host that claims its units shuts out other runs unit by unit, and who only asks shuts out nobody.
+    let claims = Python::attach(|py| host.bind(py).hasattr("claim")).map_err(python)?;
+    let hears_ends =
+        Python::attach(|py| host.bind(py).hasattr("ended_without_run")).map_err(python)?;
+    let hears_later =
+        Python::attach(|py| host.bind(py).hasattr("starts_next_run")).map_err(python)?;
+    let hears_put_backs =
+        Python::attach(|py| host.bind(py).hasattr("outputs_come_back")).map_err(python)?;
+    let foresees = Python::attach(|py| host.bind(py).hasattr("foresees")).map_err(python)?;
+    let asks_before_put =
+        Python::attach(|py| host.bind(py).hasattr("before_put")).map_err(python)?;
+    let begins = store.begins_alone()?;
+    // Only who is alone here can tell what a killed engine left from what a living one is at.
+    let put_back = || store.put_back(world.root());
+    let (_lock, left) = if !asked.does_run {
+        let alone = world.lock_if_alone()?;
+        let left = alone.as_ref().map(|_| put_back()).transpose()?;
+        // Not by closing it alone: a program that is being started can have it too.
+        if let Some(alone) = alone {
+            alone.unlock().map_err(python)?;
+        }
+        (None, left)
+    } else if claims {
+        let (lock, left) = world.lock_beside(put_back)?;
+        (Some(lock), left)
+    } else {
+        (Some(world.lock()?), Some(put_back()?))
+    };
+    drop(begins);
+    for (path, was) in left.unwrap_or_default() {
+        aside::tell(&format!(
+            "{} was changed by a check that was killed, and since; it was {}",
+            path.display(),
+            was.display()
+        ));
+    }
+    let starter = if asked.command.is_empty() {
+        None // the host starts the units itself
+    } else if asked.watch {
+        Some(Starter::Watched(Watch {
+            given: asked.given,
+            accepted: asked.accepted,
+            stamps: store.stamps()?,
+            unmarked: false,
+            ..Watch::default()
+        }))
+    } else {
+        Some(Starter::Plain(Plain {
+            given: Some(asked.given),
+        }))
+    };
+    // Once, so that every question after it costs nothing: a host says with `takes_put` that its `answer` takes the outputs
+    // that were put back. One that does not say so is called with two arguments, as before.
+    let takes_put = Python::attach(|py| {
+        let said = host.bind(py).getattr("takes_put").ok();
+        said.and_then(|said| said.extract::<bool>().ok())
+            .unwrap_or(false)
+    });
+    let mut plugin = Inside {
+        host,
+        name: asked.name,
+        version: asked.version,
+        takes: asked.jobs,
+        takes_put,
+        look: (None, None),
+        loaded: asked.loaded,
+        root: world.place(""),
+        from,
+        events: VecDeque::new(),
+        open: HashMap::new(),
+        ended: 0,
+        starter,
+        command: asked.command,
+        process: None,
+        clock,
+        claims,
+        hears_ends,
+        hears_later,
+        hears_put_backs,
+        foresees,
+        asks_before_put,
+    };
+    drop(open);
+    let mut engine = Engine::new(world, store, Some(&mut plugin), Maker::default())?;
+    let told = if asked.does_run {
+        let ends = drive(&mut engine, &asked.wanted, asked.jobs)?;
+        let told = |(unit, end): (String, End)| {
+            let restores = engine.restored(&unit);
+            ended(unit, end, restores)
+        };
+        ends.into_iter().map(told).collect()
+    } else {
+        let now = status_from(&mut engine, &asked.wanted, asked.start, asked.writable)?;
+        if asked.saves {
+            engine.keep_digests();
+        }
+        now.into_iter().map(|(unit, now)| is(unit, now)).collect()
+    };
+    for why in engine.clocks() {
+        aside::tell(&format!("nothing here can be kept: {why}"));
+    }
+    profile::note("questions_to_the_plug_in", engine.counts().asked as u64);
+    profile::note("paths_followed", engine.followed() as u64);
+    profile::note("paths_looked_at", engine.paths_looked_at() as u64);
+    {
+        let _span = profile::Span::new(profile::Class::Free);
+        drop(engine);
+    }
+    plugin.end()?;
+    for (one, what) in accept::unfit() {
+        aside::tell(&accept::unfit_line(&one, &what));
+    }
+    Ok(told)
+}
+
+/// Settles units, or says what would become of each, with the project's own process as the plug-in: `host.began(sink)` gives
+/// it the way to say what became of a unit, `host.answer(questions, look, put)` gives the answers, and `host.run(work)` begins
+/// to run units and comes back at once. While `look` is the same number, what the host read of the project for one answer serves
+/// the others ([`Plugin::look`]); where it is `None`, nothing does. Where it is another number and `put` a list of paths, the
+/// engine put outputs back there since the last question and nothing else was written; where `put` is `None`, anything can
+/// have been.
+///
+/// `host.outputs_come_back(unit)`, where the host has it, comes right before outputs of a unit are put back, also while others
+/// run. A host that notes its own writes knows by it when the engine wrote.
+///
+/// `command` starts the units, and starts itself with the first one that runs. Where it is empty the host starts them, and
+/// then nobody can watch. Where `watch` is true it runs under the general
+/// recorder, which says what each unit used beside what the host says. Where it is false nobody watches, and a unit is kept
+/// only where the host vouches for its record.
+///
+/// `loaded` holds questions about what the host read of the project before this call and answers from, and `loaded_since`
+/// how many nanoseconds ago it began to, and the system's time then in nanoseconds. Where a unit makes one of these anew,
+/// this raises `ReadTooEarly` ([`Plugin::loaded`]), with its text, that unit, what it made and the units that were restored.
+///
+/// A call that runs nothing keeps the digests of the files that it had to read, so that the next one does not read them
+/// again, but where `saves` is false: a host's dry run may promise that it writes nothing.
+///
+/// A call that runs nothing says to a host that has the method `foresees` what the outputs hold that a run would put back:
+/// `host.foresees(unit, output, files, file)`, with the name of the output and each file and link in it by its path below
+/// the place of the output, or the empty path where the output is a file. Then `file` is one with its content, which the host
+/// may read and not change, and else `None`. It comes before the host is asked anything of a unit behind that one, so that a
+/// host that lists a directory for an answer lists it as the run finds it.
+///
+/// A host that has the method `before_put` says of the outputs of a unit that the run would put back whether it does,
+/// before anything of the unit is written, in a call that runs and in one that runs nothing alike: `host.before_put(unit,
+/// outputs)`, with each output as `(name, path, file)`, where `file` is the store's file of what would be put there where
+/// it is one file, which the host may read and not change, and else `None`, gives for each in order `"put"`, which says that
+/// what stands there may go, a symbolic link too, `{"refuse": words}`, where nothing of the unit is put back and it fails
+/// with these words ([`Unplaced`], step `"refused"`), or `{"leave": note}`, where what stands there stays as it is and the
+/// unit is kept, and the note is said once as a warning of the logger `incremental`. It is asked only where an output is
+/// not in its place. For a host without the method each is put back, but nothing is put over a symbolic link that stands
+/// where the result has a file or a directory: the unit runs.
+///
+/// `checkouts` names the directories of the host's own cache. A symbolic link into one of them where an output is, which the
+/// host's checkout put there, is its copy of a content: a `ran` line's output is kept as that content, and a result whose
+/// output is not in its place is put back over such a link ([`World::checking_out`]).
+///
+/// `start` says, to a call that runs nothing, what the start of the run writes before any unit: each as `(path, what,
+/// with)`, where the path is where the entry stands, through no link, and `what` is `"gone"` (it is removed, with all below
+/// it), `"dir"` (a directory that holds what is given below it and nothing else), `"file"` or `"program"` (a file with the
+/// bytes of the file `with`, which the owner may run where it is a program), `"link"` (a link that leads to `with`) or
+/// `"writable"` (the directory there gets its owner write bit, and what is in it stays). Each unit is decided from what lies
+/// there then, and the host is to answer its own questions from it too. Nothing of it is written. A call that runs refuses
+/// it: its start writes before it is called.
+///
+/// `stamps` names the file in which the host keeps the stamps of the files that were read, for runs and for calls that run
+/// nothing; the store's own are then neither read nor written. A file that is not there, can not be read or is damaged is
+/// as none, and one that can not be written is not written: a stamp is only a reason not to read a file again.
+///
+/// Gives for each unit how it ended or would end, its name, and why ([`Reason`]).
+#[pyfunction]
+#[pyo3(signature = (*, does_run, store, root, wanted, jobs, watch, given, accepted, command, name, version, host, loaded, loaded_since, keep_from = Vec::new(), key = None, plain = Vec::new(), saves = true, checkouts = Vec::new(), start = Vec::new(), stamps = None))]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "they are named where it is called"
+)]
+fn settle(
+    py: Python,
+    does_run: bool,
+    store: PathBuf,
+    root: PathBuf,
+    wanted: Vec<String>,
+    jobs: usize,
+    watch: bool,
+    given: Vec<String>,
+    accepted: Vec<String>,
+    command: Vec<OsString>,
+    name: String,
+    version: String,
+    host: Py<PyAny>,
+    loaded: Bound<PyAny>,
+    loaded_since: (u64, u64),
+    keep_from: Vec<PathBuf>,
+    key: Option<Vec<u8>>,
+    plain: Vec<String>,
+    saves: bool,
+    checkouts: Vec<PathBuf>,
+    start: Vec<(PathBuf, String, Option<PathBuf>)>,
+    stamps: Option<PathBuf>,
+) -> PyResult<Py<PyAny>> {
+    if does_run && !start.is_empty() {
+        return Err(PyValueError::new_err(
+            "a run is not told what its start writes: it writes it before the engine is called",
+        ));
+    }
+    let mut writable = Vec::new();
+    let mut puts = Vec::new();
+    for (path, what, with) in start {
+        let put = match (what.as_str(), with) {
+            ("writable", None) => {
+                writable.push(path);
+                continue;
+            }
+            ("gone", None) => StartPut::Gone,
+            ("dir", None) => StartPut::Dir,
+            ("file", Some(from)) => StartPut::File(from, false),
+            ("program", Some(from)) => StartPut::File(from, true),
+            ("link", Some(to)) => {
+                StartPut::Link(std::os::unix::ffi::OsStrExt::as_bytes(to.as_os_str()).to_vec())
+            }
+            (what, with) => {
+                return Err(PyValueError::new_err(format!(
+                    "{}: the start writes no {what:?} with {with:?}",
+                    path.display()
+                )));
+            }
+        };
+        puts.push((path, put));
+    }
+    let began = Instant::now();
+    let (since, then) = moment(loaded_since);
+    let loaded = (since, then, depythonize(&loaded)?);
+    profile::begin();
+    let (to, from) = channel();
+    let clock = Times::default();
+    let sink = Sink {
+        to: Mutex::new(to),
+        clock: Arc::clone(&clock),
+    };
+    host.bind(py).call_method1("began", (sink,))?;
+    let asked = Asked {
+        does_run,
+        saves,
+        stamps,
+        store,
+        root,
+        wanted,
+        jobs,
+        watch,
+        given,
+        accepted,
+        command,
+        name,
+        version,
+        loaded,
+        keep_from,
+        key: key_of(key)?,
+        plain,
+        checkouts,
+        start: puts,
+        writable,
+    };
+    let told = py.detach(|| whole(asked, host, from, clock));
+    if profile::is_on() {
+        profile::write(began);
+    }
+    let told = told.map_err(|error| match error.early() {
+        Some(early) => ReadTooEarly::new_err((
+            error.to_string(),
+            early.unit.clone(),
+            early.read.clone(),
+            early.restored.clone(),
+        )),
+        None => PyRuntimeError::new_err(error.to_string()),
+    })?;
+    Ok(pythonize(py, &told)?.unbind())
+}
+
+/// The digests of what a pickle holds and of the places of its code in the source files ([`contents::contents`]).
+/// `random` holds the names that differ in each process, `is_named(name, number)` says whether a class of that name lies at
+/// that address, and `places` names the directories that may lie elsewhere, one that lies in another one first.
+#[pyfunction]
+#[pyo3(signature = (pickle, *, random, is_named, places))]
+fn pickle_digests(
+    pickle: &[u8],
+    random: HashSet<String>,
+    is_named: Bound<PyAny>,
+    places: Vec<Vec<u8>>,
+) -> PyResult<(String, String)> {
+    let mut is_named = |name: &str, number: u64| {
+        let told = is_named.call1((name, number)).and_then(|is| is.is_truthy());
+        told.map_err(|error| error.to_string())
+    };
+    let leaves = contents::Leaves {
+        random: &random,
+        is_named: &mut is_named,
+        places: &places,
+    };
+    contents::contents(pickle, leaves).map_err(PyValueError::new_err)
+}
+
+/// What the host put into the newest record of each of these units with a question of its own of this kind: the second text of
+/// the question. A unit whose newest record has none is left out.
+#[pyfunction]
+fn noted(
+    py: Python,
+    store: PathBuf,
+    kind: String,
+    units: Vec<String>,
+) -> PyResult<HashMap<String, String>> {
+    let found = py.detach(|| {
+        let Some(store) = Store::open_there(&store)? else {
+            return Ok(HashMap::new());
+        };
+        let of = |unit: &String| {
+            let record = store.records(unit).first()?;
+            let mut notes = record.notes.iter().flat_map(|list| list.iter());
+            notes.find_map(|note| match store.facts.question(*note) {
+                Question::Own(own, text) if *own == kind => Some(text.clone()),
+                _ => None,
+            })
+        };
+        Ok(units
+            .into_iter()
+            .filter_map(|unit| of(&unit).map(|text| (unit, text)))
+            .collect())
+    });
+    found.map_err(|error: Error| PyRuntimeError::new_err(error.to_string()))
+}
+
+/// The newest record of a good run of this unit, to be carried to another machine ([`Store::packed`]), or `None`: `name` and
+/// `bytes` of its file, the names of the `objects` of its outputs, the name `first` under which it is withdrawn, why it was
+/// `withdrawn` here, and why no record of this store may be used (`off`). The last two are `None` where nothing forbids it.
+#[pyfunction]
+fn packed<'py>(
+    py: Python<'py>,
+    store: PathBuf,
+    unit: String,
+) -> PyResult<Option<Bound<'py, PyDict>>> {
+    let found = py.detach(|| match Store::open_there(&store)? {
+        Some(store) => store.packed(&unit),
+        None => Ok(None),
+    });
+    let Some(one) = found.map_err(|error: Error| PyRuntimeError::new_err(error.to_string()))?
+    else {
+        return Ok(None);
+    };
+    let said = PyDict::new(py);
+    said.set_item("name", one.name)?;
+    said.set_item("bytes", PyBytes::new(py, &one.bytes))?;
+    said.set_item("objects", one.objects.into_iter().collect::<Vec<_>>())?;
+    said.set_item("first", one.first)?;
+    said.set_item("withdrawn", one.withdrawn)?;
+    said.set_item("off", one.off)?;
+    Ok(Some(said))
+}
+
+/// The output with this name of each good run that has a record in the store: its unit, and the file of the store that has its
+/// content ([`Store::outputs_named`]). Empty where there is no store.
+#[pyfunction]
+fn outputs_named(py: Python, store: PathBuf, name: String) -> PyResult<Vec<(String, PathBuf)>> {
+    let found = py.detach(|| match Store::open_there(&store)? {
+        Some(store) => Ok(store.outputs_named(&name)?.into_iter().collect()),
+        None => Ok(Vec::new()),
+    });
+    found.map_err(|error: Error| PyRuntimeError::new_err(error.to_string()))
+}
+
+/// Removes the records of each unit that nobody wrote or used for so many seconds, every complete record of a unit beyond
+/// the `newest` newest of its plug-in and version, every record that is not complete, and the objects that nothing names any
+/// more ([`Store::collect`]). How many of each it removed.
+///
+/// `newest` is the caller's promise about results, which can be larger than the sixteen a decision reads, and is sixteen
+/// where the caller gives none. `age_s` is of the UNIT: a unit that was used within it keeps its `newest` records, however
+/// old they are.
+#[pyfunction]
+#[pyo3(signature = (store, age_s, newest = store::LOOKED_AT))]
+fn collect(py: Python, store: PathBuf, age_s: u64, newest: usize) -> PyResult<(usize, usize)> {
+    let found = py.detach(|| match Store::open_there(&store)? {
+        Some(mut store) => {
+            let gone = store.collect(Duration::from_secs(age_s), newest)?;
+            Ok((gone.records, gone.objects))
+        }
+        None => Ok((0, 0)),
+    });
+    found.map_err(|error: Error| PyRuntimeError::new_err(error.to_string()))
+}
+
+/// What the newest record of each of these units asked of the world, as a list in JSON of its questions without their answers.
+/// Those of the host's own are left out, and so is a unit without a record.
+#[pyfunction]
+fn asked(py: Python, store: PathBuf, units: Vec<String>) -> PyResult<HashMap<String, String>> {
+    let found = py.detach(|| {
+        let Some(store) = Store::open_there(&store)? else {
+            return Ok(HashMap::new());
+        };
+        let of = |unit: &String| {
+            let record = store.records(unit).first()?;
+            let notes = record.notes.iter().flat_map(|list| list.iter());
+            let questions = notes.map(|note| store.facts.question(*note));
+            let questions: Vec<&Question> = questions
+                .filter(|question| !matches!(question, Question::Own(..)))
+                .collect();
+            serde_json::to_string(&questions).ok()
+        };
+        Ok(units
+            .into_iter()
+            .filter_map(|unit| of(&unit).map(|text| (unit, text)))
+            .collect())
+    });
+    found.map_err(|error: Error| PyRuntimeError::new_err(error.to_string()))
+}
+
+/// When the user gave the result of each of these units, in milliseconds since 1970, where its newest record is of no run
+/// (`"observed_by": "user"`). Each other unit is left out.
+#[pyfunction]
+fn given_by_hand(py: Python, store: PathBuf, units: Vec<String>) -> PyResult<HashMap<String, u64>> {
+    let found = py.detach(|| {
+        let Some(store) = Store::open_there(&store)? else {
+            return Ok(HashMap::new());
+        };
+        let of = |unit: &String| {
+            let record = store.records(unit).first()?;
+            (record.observed_by == Some(Observer::User)).then_some(record.at_ms)
+        };
+        Ok(units
+            .into_iter()
+            .filter_map(|unit| of(&unit).map(|at| (unit, at)))
+            .collect())
+    });
+    found.map_err(|error: Error| PyRuntimeError::new_err(error.to_string()))
+}
+
+/// Whether the outputs of the newest record of each of these units are in their places as that run left them, also where the
+/// unit has to run for another reason. A unit without a record is left out.
+#[pyfunction]
+fn outputs_in_place(
+    py: Python,
+    store: PathBuf,
+    root: PathBuf,
+    units: Vec<String>,
+) -> PyResult<HashMap<String, bool>> {
+    let found = py.detach(|| {
+        let Some(store) = Store::open_there(&store)? else {
+            return Ok(HashMap::new());
+        };
+        let world = World::new(root);
+        let of = |unit: &String| {
+            let record = store.records(unit).first()?;
+            let has = |kept: &Kept| match kept {
+                Kept::Path(path, content) => matches!(world.has(path, content), Ok(true)),
+                Kept::Text(_) => true,
+            };
+            Some(record.outputs.values().all(has))
+        };
+        Ok(units
+            .into_iter()
+            .filter_map(|unit| of(&unit).map(|is| (unit, is)))
+            .collect())
+    });
+    found.map_err(|error: Error| PyRuntimeError::new_err(error.to_string()))
+}
+
+/// Names files that this process never opens from now on: those of a database that the host has open ([`world::never_open`]).
+#[pyfunction]
+fn never_open(paths: Vec<PathBuf>) {
+    paths.into_iter().for_each(world::never_open);
+}
+
+/// The files whose content was read here since the last call; the first call gives none ([`world::files_read`]).
+#[pyfunction]
+fn files_read() -> Vec<PathBuf> {
+    world::files_read()
+}
+
+/// The digest of a file's bytes, read as the engine reads each file: this process loses no lock of `fcntl(2)` by it, as it
+/// does when it opens the file itself and closes it. `None` where the file is there and was not read ([`world::never_open`]),
+/// and with `unwritten` also where somebody has it open for writing.
+#[pyfunction]
+#[pyo3(signature = (path, *, unwritten = false))]
+fn file_digest(py: Python, path: PathBuf, unwritten: bool) -> PyResult<Option<String>> {
+    let read = || {
+        if unwritten {
+            world::Object::File(&path).digest()
+        } else {
+            world::copy(&path, None)
+        }
+    };
+    match py.detach(read) {
+        Err(error) if error.kind() == ErrorKind::ResourceBusy => Ok(None),
+        found => Ok(Some(found?)),
+    }
+}
+
+/// Notes a run of `settle` in which nothing ran and nothing was put back, for [`unchanged`]: `asked` is what `settle` was
+/// given and what the host answered ([`unchanged::Asked`]), and `read` what the host read since `read_since`. False where
+/// something that it read changed since, or can have.
+#[pyfunction]
+#[pyo3(signature = (path, asked, *, read, read_since, key = None))]
+fn note_unchanged(
+    py: Python,
+    path: PathBuf,
+    asked: Bound<PyAny>,
+    read: Bound<PyAny>,
+    read_since: (u64, u64),
+    key: Option<Vec<u8>>,
+) -> PyResult<bool> {
+    let key = key_of(key)?;
+    let (then, at) = moment(read_since);
+    let (asked, read) = (depythonize(&asked)?, depythonize(&read)?);
+    py.detach(|| unchanged::note(&path, asked, key, read, then, at))
+        .map_err(|error| PyRuntimeError::new_err(error.to_string()))
+}
+
+/// What the host said of the run that is noted at `path`, where a run now would keep every unit too. It needs no host, and
+/// gives `None` where it can't tell ([`unchanged::unchanged`]).
+#[pyfunction]
+#[pyo3(signature = (path, same, *, key = None))]
+fn unchanged_since(
+    py: Python,
+    path: PathBuf,
+    same: Vec<String>,
+    key: Option<Vec<u8>>,
+) -> PyResult<Option<String>> {
+    let key = key_of(key)?;
+    profile::begin();
+    let began = Instant::now();
+    let said = py.detach(|| unchanged::unchanged(&path, &same, key));
+    if profile::is_on() {
+        profile::write(began);
+    }
+    said.map_err(|error| PyRuntimeError::new_err(error.to_string()))
+}
+
+/// The key that the host gave, which has 32 bytes.
+fn key_of(bytes: Option<Vec<u8>>) -> PyResult<Option<Key>> {
+    let key = |bytes: Vec<u8>| {
+        Key::new(&bytes).ok_or_else(|| PyValueError::new_err("the key has not 32 bytes"))
+    };
+    bytes.map(key).transpose()
+}
+
+/// The moment so many nanoseconds ago, which the system's clock gave as the second number.
+fn moment((age, then): (u64, u64)) -> (Instant, SystemTime) {
+    let now = Instant::now();
+    let since = now.checked_sub(Duration::from_nanos(age)).unwrap_or(now);
+    (since, SystemTime::UNIX_EPOCH + Duration::from_nanos(then))
+}
+
+// The words of the program (`main.rs`), so that a run says the same in both forms.
+
+fn told(how: &str, unit: String, why: String) -> Told {
+    (how.to_owned(), unit, Reason::Text(why))
+}
+
+/// `restores` has the outputs that the run put back, where it did.
+fn ended(unit: String, end: End, restores: Vec<String>) -> Told {
+    match end {
+        End::Kept(by) => told("kept", unit, seen(by).to_owned()),
+        End::Restored(_) => ("restored".to_owned(), unit, Reason::Restores { restores }),
+        End::Ran(why, None) => told("ran", unit, because(&why)),
+        End::Ran(why, Some(word)) => told("ran", format!("{unit} ({word})"), because(&why)),
+        End::Failed(why, word) => told(
+            "failed",
+            unit,
+            format!("{word}; it ran, because {}", because(&why)),
+        ),
+        End::CannotRun(why) => told("no run", unit, why),
+        End::Unplaced(unplaced) => ("failed".to_owned(), unit, Reason::Unplaced { unplaced }),
+    }
+}
+
+fn is(unit: String, now: Now) -> Told {
+    match now {
+        Now::Holds(by) => told("holds", unit, seen(by).to_owned()),
+        Now::Restores(_, restores) => ("restores".to_owned(), unit, Reason::Restores { restores }),
+        Now::Runs(why) => ("runs".to_owned(), unit, Reason::Why(why)),
+        Now::Waits(need) => told("waits", unit, format!("it needs {need}")),
+        Now::Unknown => told(
+            "unknown",
+            unit,
+            "it rests on the load of the project".to_owned(),
+        ),
+        Now::Unplaced(unplaced) => ("unplaced".to_owned(), unit, Reason::Unplaced { unplaced }),
+    }
+}
+
+/// What build this module is of: `watch`, the revision of the package `incremental_watch` that lay beside this crate when
+/// it was built (`build.rs`), and `commit`, the commit that the build said it came from (`INCREMENTAL_COMMIT`), which is
+/// an empty text where no build said. The module and that package decide together, and two builds of them do not fail to
+/// work with each other, they answer differently: a host asks the package for its own revision
+/// (`incremental_watch.revision()`), compares, and starts nothing where the two differ.
+#[pyfunction]
+fn revision<'py>(py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
+    let of = PyDict::new(py);
+    of.set_item("watch", env!("INCREMENTAL_WATCH_REVISION"))?;
+    of.set_item("commit", env!("INCREMENTAL_COMMIT"))?;
+    Ok(of)
+}
+
+/// The shared object of `watch/watch.c`, compiled for this target, or `None` where it could not be: then programs that a
+/// stage starts are not watched.
+#[pyfunction]
+fn watch_library(py: Python) -> Option<Bound<PyBytes>> {
+    WATCH_LIBRARY.map(|library| PyBytes::new(py, library))
+}
+
+#[cfg(watch_library)]
+const WATCH_LIBRARY: Option<&[u8]> = Some(include_bytes!(concat!(env!("OUT_DIR"), "/watch.so")));
+#[cfg(not(watch_library))]
+const WATCH_LIBRARY: Option<&[u8]> = None;
+
+/// Gives a note of the engine ([`aside`]) to the logging of Python, as a warning of the logger `incremental`: the host's
+/// handlers show it as they show each line of their own, with what they do to a byte that a terminal takes as a command.
+/// Where Python does not take it, it goes to the error output with each such byte written as an escape.
+fn logged(text: &str) {
+    let taken = Python::attach(|py| {
+        let logger = py
+            .import("logging")?
+            .call_method1("getLogger", ("incremental",))?;
+        logger.call_method1("warning", ("%s", text))?;
+        PyResult::Ok(())
+    });
+    if taken.is_err() {
+        eprintln!("{}", text.escape_debug());
+    }
+}
+
+/// The module.
+#[pymodule]
+fn incremental_python(module: &Bound<PyModule>) -> PyResult<()> {
+    aside::tell_by(logged);
+    module.add_class::<Sink>()?;
+    module.add("ReadTooEarly", module.py().get_type::<ReadTooEarly>())?;
+    // A host that answers from what it read before asks for it: a module without it would put outputs back in silence.
+    module.add("TELLS_PUT_BACKS", true)?;
+    module.add_function(wrap_pyfunction!(pickle_digests, module)?)?;
+    module.add_function(wrap_pyfunction!(noted, module)?)?;
+    module.add_function(wrap_pyfunction!(asked, module)?)?;
+    module.add_function(wrap_pyfunction!(packed, module)?)?;
+    module.add_function(wrap_pyfunction!(outputs_named, module)?)?;
+    module.add_function(wrap_pyfunction!(collect, module)?)?;
+    module.add_function(wrap_pyfunction!(file_digest, module)?)?;
+    module.add_function(wrap_pyfunction!(given_by_hand, module)?)?;
+    module.add_function(wrap_pyfunction!(outputs_in_place, module)?)?;
+    module.add_function(wrap_pyfunction!(never_open, module)?)?;
+    module.add_function(wrap_pyfunction!(files_read, module)?)?;
+    module.add_function(wrap_pyfunction!(note_unchanged, module)?)?;
+    module.add_function(wrap_pyfunction!(unchanged_since, module)?)?;
+    module.add_function(wrap_pyfunction!(watch_library, module)?)?;
+    module.add_function(wrap_pyfunction!(revision, module)?)?;
+    module.add_function(wrap_pyfunction!(settle, module)?)
+}
