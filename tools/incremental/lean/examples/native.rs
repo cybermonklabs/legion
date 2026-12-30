@@ -132,7 +132,8 @@ fn ours(
                 let step = &steps[at];
                 let identity = native::identity(&project, step);
                 let paths = native::paths_of(&project, step);
-                let linked = native::run(&project, step, paths).map_err(|error| error.to_string())?;
+                let linked =
+                    native::run(&project, step, paths, &Default::default()).map_err(|error| error.to_string())?;
                 if let Some(why) = linked.failed {
                     return Err(format!("{} failed: {why}", step.name));
                 }

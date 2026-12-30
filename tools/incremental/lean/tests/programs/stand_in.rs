@@ -38,12 +38,34 @@ const LINKS: &str = "-- links ";
 /// The start of a line of a source whose compile goes on only once this file has this text: `-- waits until FILE has TEXT`.
 const WAITS: &str = "-- waits until ";
 
+/// The start of a line of a source whose compile then waits so many milliseconds: `-- pauses MS`.
+const PAUSES: &str = "-- pauses ";
+
+/// The start of a line of a source whose compile writes a text into a file in place, so that it stays the same file, and
+/// gives it back the time of its bytes: `-- writes FILE with TEXT`.
+const WRITES: &str = "-- writes ";
+
+/// The same, where another file with that text and that time takes the name: `-- replaces FILE with TEXT`.
+const REPLACES: &str = "-- replaces ";
+
 /// Makes a link in one step, whatever was there.
 fn link(path: &Path, to: &str) {
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     let new = path.with_extension("new");
     std::os::unix::fs::symlink(to, &new).unwrap();
     fs::rename(new, path).unwrap();
+}
+
+/// Gives a file at a path this text and the time of the bytes that were there: the same file, or another one.
+fn rewrite(path: &Path, text: &str, is_same: bool) {
+    let was = fs::metadata(path).unwrap().modified().unwrap();
+    let at = if is_same { path.to_owned() } else { path.with_extension("new") };
+    let mut file = fs::OpenOptions::new().write(true).create(true).truncate(true).open(&at).unwrap();
+    file.write_all(format!("{text}\n").as_bytes()).unwrap();
+    file.set_modified(was).unwrap();
+    if !is_same {
+        fs::rename(at, path).unwrap();
+    }
 }
 
 fn sha256(bytes: &[u8]) -> String {
@@ -137,8 +159,16 @@ fn lean(args: &[String]) {
             std::thread::sleep(std::time::Duration::from_millis(1));
         }
     }
+    if let Some(pause) = source.lines().find_map(|line| line.strip_prefix(PAUSES)?.parse().ok()) {
+        std::thread::sleep(std::time::Duration::from_millis(pause));
+    }
     for (path, to) in source.lines().filter_map(|line| line.strip_prefix(LINKS)?.split_once(" to ")) {
         link(Path::new(path), to);
+    }
+    for (way, is_same) in [(WRITES, true), (REPLACES, false)] {
+        for (path, text) in source.lines().filter_map(|line| line.strip_prefix(way)?.split_once(" with ")) {
+            rewrite(Path::new(path), text, is_same);
+        }
     }
     for file in ["-o", "-i", "-c"] {
         fs::write(after(file), &source).unwrap();
