@@ -1,4 +1,3 @@
-import { TooltipsOff } from "@legion/design/ui";
 import { createContext, type ReactNode, useContext } from "react";
 
 type Words<Key extends string> = { readonly [key in Key]: string };
@@ -74,7 +73,7 @@ export function PageWordsProvider({
 }): ReactNode {
   return (
     <SurfaceContext.Provider value={words}>
-      <TooltipsOff>{children}</TooltipsOff>
+      {children}
     </SurfaceContext.Provider>
   );
 }

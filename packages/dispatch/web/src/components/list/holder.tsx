@@ -10,6 +10,7 @@ import { pageInkText } from "../../theme/shell-classes";
 import { pillClassName, usePillWrapped } from "../Pill";
 import { TruncatedText } from "../TruncatedText";
 import { type PageWords, usePageWords, useTooltips } from "../tooltips";
+import { DeferredTooltip } from "@legion/design/ui/deferred-tooltip";
 import { exactTimeLabel, Timestamp } from "./age";
 
 type ClaimRegistry = Pick<AgentRegistry, "lastSeen" | "state" | "titles">;
@@ -145,7 +146,7 @@ export function ClaimChip({
   };
   const space = inDetails ? " " : null;
   return (
-    <span
+    <DeferredTooltip label={claimTitle()}><span
       className={
         inDetails
           ? `block min-w-0 max-w-full py-1 text-sm [overflow-wrap:anywhere] xl:py-0 ${pageInkText}`
@@ -247,7 +248,7 @@ export function ClaimChip({
           </>
         ) : null}
       </ChipGroup>
-    </span>
+    </span></DeferredTooltip>
   );
 }
 
