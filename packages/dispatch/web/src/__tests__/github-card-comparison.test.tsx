@@ -37,7 +37,7 @@ type NewsCase = `${'focus' | 'notice'}-news-${(typeof newsOffsets)[number]}`;
 
 type Check = 'empty' | 'pending' | 'success' | 'failure';
 type PullState = 'open' | 'merged' | 'closed';
-type Timing = 'control' | 'early-ci-fails' | 'ci-without-dispatch-event' | 'head-lag' | 'finalization-lag' | 'merge-without-finalized' | 'failed-pull-read' | 'failed-check-read' | 'age' | 'busy-ci' | 'busy-with-durable' | 'settled-idle' | 'never-settles' | 'visible-focus' | 'short-focus' | 'warm-mount' | 'burst-ci' | 'whole-with-unrecorded-failure' | 'warm-whole' | 'whole-then-focus' | 'whole-to-incomplete' | 'lost-whole' | 'two-cards' | 'hidden' | 'rapid-ci' | 'old-head-event' | 'age-reopen' | 'rate-limit' | 'retry-with-notice' | 'remount-after-notice' | `${'residual' | 'settled'}-${ResidualMinutes}` | (typeof roundElevenCases)[number] | (typeof roundTwelveCases)[number] | (typeof roundFourteenCases)[number] | (typeof roundFifteenCases)[number] | (typeof storedRecordCases)[number] | NewsCase;
+type Timing = 'control' | 'early-ci-fails' | 'ci-without-dispatch-event' | 'head-lag' | 'finalization-lag' | 'merge-without-finalized' | 'failed-pull-read' | 'failed-check-read' | 'age' | 'busy-ci' | 'busy-with-durable' | 'settled-idle' | 'never-settles' | 'visible-focus' | 'short-focus' | 'warm-mount' | 'burst-ci' | 'whole-with-unrecorded-failure' | 'warm-whole' | 'whole-then-focus' | 'whole-to-incomplete' | 'lost-whole' | 'two-cards' | 'hidden' | 'rapid-ci' | 'old-head-event' | 'age-reopen' | 'rate-limit' | 'retry-with-notice' | 'remount-after-notice' | `${'residual' | 'settled'}-${ResidualMinutes}` | (typeof roundElevenCases)[number] | (typeof roundTwelveCases)[number] | (typeof roundFourteenCases)[number] | (typeof roundFifteenCases)[number] | (typeof storedRecordCases)[number] | (typeof coldMixedCases)[number] | NewsCase;
 const roundElevenCases = [
   'trigger-burst', 'unchanged-trigger-burst', 'same-pull-alias', 'tight-mixed',
   'whole-false-during-read', 'accepted-then-former-head', 'lost-reopen-signal', 'pull-without-notice',
@@ -46,6 +46,7 @@ const roundTwelveCases = ['case-unfurls', 'obsolete-check-in-ready-batch', 'chec
 const roundFourteenCases = ['pagination-cooldown', 'cached-workflow'] as const;
 const roundFifteenCases = ['mixed-loss', 'workflow-prefix-invalidation'] as const;
 const storedRecordCases = ['stored-flap', 'stored-confirmed', 'stored-flap-then-notice'] as const;
+const coldMixedCases = ['cold-mixed-manual', 'cold-mixed-check-sources'] as const;
 type CardObservation = { link: string | null; state: string; checks: string; observedHead: string; unfurl: string | null };
 type Entry = { body: string; validated: number; stale: boolean };
 type Hit = { path: string; proxy: 'stored' | 'cache' | 'upstream' | 'kept'; upstream?: 200 | 304 | 503; cacheControl: string | undefined; source: string | undefined; at: number; chargedBody?: string; reader?: 'other' };
@@ -201,6 +202,7 @@ const cases: Timing[] = [
   ...roundFourteenCases,
   ...roundFifteenCases,
   ...storedRecordCases,
+  ...coldMixedCases,
   ...residualMinutes.map((minute): Timing => `residual-${minute}`),
   ...residualMinutes.map((minute): Timing => `settled-${minute}`),
   ...newsOffsets.flatMap((offset): NewsCase[] => [`focus-news-${offset}`, `notice-news-${offset}`]),
@@ -242,6 +244,45 @@ test.each(cases)('GitHub card comparison %s', (name) => inABrowser(async () => {
     fake.prime(PULL_PATH);
     fake.prime(UNFURL_PATH);
     fake.updatePull(A, 'merged');
+  }
+  const coldMixed = coldMixedCases.some((row) => row === name);
+  if (coldMixed) {
+    const check = `repos/${REPO}/commits/${A}/check-runs?per_page=100&page=1`;
+    const workflow = `repos/${REPO}/actions/runs?head_sha=${A}&per_page=100&page=1`;
+    const read = fake.read.bind(fake);
+    fake.result(A, 'success', true);
+    if (name === 'cold-mixed-manual') {
+      let metadataReady = false;
+      const body = fake.body.bind(fake);
+      fake.body = (path, stored = false) => {
+        if (path === check) return { check_runs: [
+          { id: 20, name: 'Build', status: 'completed', conclusion: 'success' },
+          { id: 21, name: 'Manual', status: 'completed', conclusion: 'failure', check_suite: { id: 99 }, app: { id: 15368 } },
+        ] };
+        if (path === workflow && metadataReady) return { total_count: 1, workflow_runs: [
+          { check_suite_id: 99, event: 'workflow_dispatch', path: '.github/workflows/manual.yml' },
+        ] };
+        return body(path, stored);
+      };
+      fake.read = async (path, init) => {
+        const response = await read(path, init);
+        if (path === workflow && !metadataReady) {
+          metadataReady = true;
+          fake.invalidate(A);
+        }
+        return response;
+      };
+    } else {
+      fake.missingFailure = true;
+    }
+    const readLists = fake.read.bind(fake);
+    fake.read = async (path, init) => {
+      const response = await readLists(path, init);
+      if (path === check && response.headers.get('X-Dispatch-Source') === 'stored') {
+        fake.result(A, 'success', false);
+      }
+      return response;
+    };
   }
   const github = spyOn(api, 'githubRest').mockImplementation((path, init) => fake.read(path, init));
   const visibility = Object.getOwnPropertyDescriptor(document, 'visibilityState');
@@ -321,7 +362,7 @@ test.each(cases)('GitHub card comparison %s', (name) => inABrowser(async () => {
     expect(fake.hits.some((hit) => hit.path === PULL_PATH)).toBe(true);
     expect(initial.observedHead).toBe('a');
     expect(initial.link).toContain('Pull A');
-    expect(initial.checks).toBe(startsSettled ? 'success' : 'pending');
+    if (!coldMixed) expect(initial.checks).toBe(startsSettled ? 'success' : 'pending');
     if (mountUnfurl(name)) expect(initial.unfurl).toContain('Unfurl Pull A');
     const at = async (offset: number) => {
       const remaining = started + offset - Date.now();
@@ -368,6 +409,13 @@ test.each(cases)('GitHub card comparison %s', (name) => inABrowser(async () => {
     };
 
     switch (name) {
+      case 'cold-mixed-manual':
+      case 'cold-mixed-check-sources':
+        await at(29_500);
+        intermediate = inspect();
+        await at(31_000);
+        verified = inspect();
+        break;
       case 'control':
         await at(2_000); fake.result(A, 'success'); check(A);
         break;
@@ -1067,6 +1115,19 @@ test.each(cases)('GitHub card comparison %s', (name) => inABrowser(async () => {
       pull: adjacentReads.pull === undefined ? null : adjacentReads.pull - started,
       checks: adjacentReads.checks === undefined ? null : adjacentReads.checks - started,
     } })}`);
+    if (coldMixed) {
+      const expected = name === 'cold-mixed-manual' ? 'success' : 'failure';
+      expect(verified?.checks).toBe(expected);
+      expect(end.checks).toBe(expected);
+      expect(initial.checks).toBe(baseline ? expected : 'absent');
+      expect(intermediate?.checks).toBe(baseline ? expected : 'absent');
+      if (!baseline) {
+        expect(listReads()[0]).toMatchObject({ proxy: 'stored', source: undefined });
+        expect(refreshGaps.find((refresh) => refresh.verify)).toMatchObject({ at: 29_999, gap: 30_000 });
+        expect(verdicts[0]).toMatchObject({ verdict: expected, verifyPending: false });
+        expect(verdicts[0]?.at ?? -1).toBeGreaterThanOrEqual(29_999);
+      }
+    }
     if (!baseline) {
       for (const [path, gap] of Object.entries(pageGaps)) {
         if (gap !== null && (path.includes('check-runs?') || path.includes('actions/runs?'))) expect(gap, path).toBeGreaterThanOrEqual(30_000);

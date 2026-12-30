@@ -224,7 +224,7 @@ export function GitHubLink({ link }: { link: ExternalLink }): ReactNode {
       const previous = client.getQueryState<{
         kept: boolean;
         whole: boolean;
-        verdict: string;
+        verdict: string | undefined;
         noticeGeneration: number | undefined;
         verifyPending: boolean;
         provisionalWhole: boolean;
@@ -260,11 +260,8 @@ export function GitHubLink({ link }: { link: ExternalLink }): ReactNode {
       if (head.kept && previous?.data !== undefined) {
         return { ...previous.data, kept: true, ...completeness };
       }
-      // Until the verification, a pass whose pages came from both sources keeps the card's verdict,
-      // since its two lists may describe the head at different moments. With no verdict yet it shows
-      // its own. A pass entirely from the stored record shows that record's verdict.
-      if (verifyPending && head.mixed && previous?.data !== undefined) {
-        return { verdict: previous.data.verdict, kept: false, ...completeness };
+      if (verifyPending && head.mixed) {
+        return { verdict: previous?.data?.verdict, kept: head.kept, ...completeness };
       }
       const checkRuns = newestCheckRuns(head.checkRuns, head.workflowRuns);
       const pending = checkRuns.some(

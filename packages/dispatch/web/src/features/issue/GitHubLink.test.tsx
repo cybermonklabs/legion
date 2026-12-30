@@ -91,7 +91,7 @@ const sourcedPull = "https://github.com/owner/repository/pull/7";
 type ListRead = { path: string; headers: unknown; at: number };
 
 for (const stored of ["check runs", "workflow runs", "both lists"] as const) {
-  test(`a first check pass with stored ${stored} shows its own verdict and reads GitHub thirty seconds after its last page`, () =>
+  test(`a first check pass with stored ${stored} waits for verification at the read floor`, () =>
     inABrowser(async () => {
       jest.useFakeTimers();
       const listReads: ListRead[] = [];
@@ -119,14 +119,20 @@ for (const stored of ["check runs", "workflow runs", "both lists"] as const) {
         </QueryClientProvider>
       );
       try {
-        // With no verdict before it, the pass shows its own: the stored record's or GitHub's.
-        await within(view.container).findByText(`checks: ${stored === "workflow runs" ? "failure" : "success"}`);
+        await tick(100);
+        const card = within(view.container);
+        if (stored === "both lists") {
+          expect(card.getByText("checks: success")).toBeDefined();
+        } else {
+          expect(card.queryByText(/^checks:/)).toBeNull();
+        }
         expect(listReads.map(({ path, headers }) => [path, headers])).toEqual([[checkPage, {}], [workflowPage, {}]]);
         expect(client.getQueryData(["github-link-checks", sourcedPull, "abc123"]))
           .toMatchObject({ verifyPending: true, whole: false });
         const lastPage = listReads.at(-1)?.at ?? 0;
         await tick(lastPage + 29_500 - Date.now());
         expect(listReads).toHaveLength(2);
+        if (stored !== "both lists") expect(card.queryByText(/^checks:/)).toBeNull();
         await tick(1_000);
         await within(view.container).findByText("checks: failure");
         expect(listReads.slice(2).map(({ path, headers }) => [path, headers]))
