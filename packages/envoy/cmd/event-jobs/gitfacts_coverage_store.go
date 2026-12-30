@@ -536,7 +536,7 @@ func (s *replicatedCoverageStore) nameHeld(ctx context.Context, name repositoryN
 		if err != nil {
 			return false, fmt.Errorf("read which projects name repository %d at %s: %w", name.RepositoryID, replica.address, err)
 		}
-		if len(rows) < 2 && !slices.Contains(rows, name) {
+		if !slices.Contains(rows, name) {
 			return false, nil
 		}
 	}

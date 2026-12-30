@@ -2521,7 +2521,7 @@ func TestCoverageNamesARepositoryBeforeItsRows(t *testing.T) {
 		{"OneNamed", []repositoryName{{7, coverageProject}}, false, "", append([]string{"name 4242"}, published...)},
 		{"BothNamed", []repositoryName{{7, coverageProject}, {coverageID, coverageProject}}, false, "", published},
 		{"NamedByAnotherProject", []repositoryName{{7, "OTHER"}, {coverageID, coverageProject}}, false, "", append([]string{"name 7"}, published...)},
-		{"NamedByTwoOtherProjects", []repositoryName{{7, "OTHER"}, {7, "THIRD"}, {coverageID, coverageProject}}, false, "", published},
+		{"NamedByTwoOtherProjects", []repositoryName{{7, "OTHER"}, {7, "THIRD"}, {coverageID, coverageProject}}, false, "", append([]string{"name 7"}, published...)},
 		{"OneReplicaLacksTheName", nil, true, "the name of repository 7 in EXAMPLE is not on every replica", []string{"name 7"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {

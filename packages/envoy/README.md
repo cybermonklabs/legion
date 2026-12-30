@@ -115,11 +115,14 @@ Where the first is not met, nobody may report that a repository had no proof mer
   That writer must be shown to meet this first.
 
 - One project registers a repository, and keeps it.
-  Once a second project has a row for the same repository ID, the coverage of both stays unknown (`published_elsewhere`), also after the registry is corrected.
+  Once a second project names the same repository ID, the coverage of both stays unknown, also after the registry is corrected.
   While the registry's newest version gives a repository to two projects, no reader is served its coverage.
+  A reader gets the fault `withheld` in both cases; only this job and an administrator can read which one it is (`fault` and `registration` in `events.git_merge_newest`).
 
-- Whatever else writes coverage rows first stores each repository ID with its project in `events.git_merge_repository_projects`, on every replica, as this job does.
-  A reader's query learns of another project only from that table.
+- Each repository ID is in `events.git_merge_repository_projects` with its project, on every replica, before the project's first row about it.
+  This job stores it there, and the event store refuses the rows of any login that does not: the constraint `named` refuses a claim, a commit, a confirmation or a fact without that name, and the constraint `on_every_replica` refuses a name without a quorum of every replica.
+  A constraint checks inserts only, so whoever restores a table, attaches or drops a partition or deletes rows keeps the names complete.
+  What a reader's query knows of other projects comes from that table and from the registry; it changes neither the reader's counters nor the text of a refusal.
 
 - Every merge since a repository's `start_at` needs a row in `events.git_merge_proofs`.
 

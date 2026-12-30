@@ -5,6 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"regexp"
 	"slices"
@@ -81,14 +84,26 @@ var (
 )
 
 type liveCoverage struct {
-	t      *testing.T
-	live   *telemetrytest.Store
-	admin  []*telemetry.Client
-	login  telemetry.Login
-	worlds int64
+	t          *testing.T
+	live       *telemetrytest.Store
+	admin      []*telemetry.Client
+	login      telemetry.Login
+	worlds     int64
+	statements []string
+	root       string
 }
 
 func startLiveCoverage(t *testing.T, repositories ...string) *liveCoverage {
+	t.Helper()
+	l := connectLiveCoverage(t)
+	for _, statement := range l.statements {
+		l.exec(0, statement)
+	}
+	l.register(repositories...)
+	return l
+}
+
+func connectLiveCoverage(t *testing.T) *liveCoverage {
 	t.Helper()
 	options := telemetrytest.EnvOptions()
 	options.Replicas, options.WithoutCI = 2, true
@@ -116,15 +131,19 @@ func startLiveCoverage(t *testing.T, repositories ...string) *liveCoverage {
 	}
 	for statement := range strings.SplitSeq(schemaComment.ReplaceAllString(text+";\n"+coverageGrants, ""), ";") {
 		if statement = strings.TrimSpace(statement); coverageObject.MatchString(statement) {
-			l.exec(0, statement)
+			l.statements = append(l.statements, statement)
 		}
 	}
+	return l
+}
+
+func (l *liveCoverage) register(repositories ...string) {
+	l.t.Helper()
 	for _, repository := range repositories {
 		l.exec(0, "INSERT INTO events.code_repositories (version, project, repository, former_names, start_at) VALUES (1, "+quote(coverageProject)+", "+
 			quote(repository)+", [], "+quote(minute(0).Format(millisLayout))+")")
 	}
 	l.sync("code_repositories")
-	return l
 }
 
 func (l *liveCoverage) exec(server int, statement string) {
@@ -921,4 +940,331 @@ func TestMergeCoverageMovesLive(t *testing.T) {
 			})
 		}
 	}
+}
+
+func TestMergeCoverageNamesLive(t *testing.T) {
+	const repository, unnamed = "example-org/coverage-names", 990001
+	l := startLiveCoverage(t, repository)
+	w := l.world(t, repository)
+	w.land(1, 10)
+	w.mustRun(60)
+	ctx, id, fact := t.Context(), uint64(unnamed), w.store.stored[0].coverageFactRow
+	fact.RepositoryID, fact.FactID, fact.Version = id, uuid.NewString(), uuid.NewString()
+	row := l.rival(w)
+	row.RepositoryID, row.Facts, row.Segments = &id, []namedFact{}, []coverageInterval{{RegistrationVersion: 1, RepositoryID: &id, Ref: row.Ref, From: stampOf(minute(0)), Until: stampOf(minute(1)), State: "partial", Reason: "ref_log_gap"}}
+	confirmation := claimOf(row)
+	confirmation.Phase = "confirm"
+	rows := map[string]func(s *replicatedCoverageStore) error{
+		"claim":  func(s *replicatedCoverageStore) error { return s.send(ctx, claimOf(row)) },
+		"commit": func(s *replicatedCoverageStore) error { return s.send(ctx, row) },
+		"confirmation": func(s *replicatedCoverageStore) error {
+			return s.insert(ctx, publicationRows, "deduplicate_insert = 'disable'", "", rowsBody([]publicationRow{confirmation}))
+		},
+		"fact": func(s *replicatedCoverageStore) error {
+			return s.insert(ctx, factRows, "deduplicate_insert = 'disable'", "", rowsBody([]coverageFactRow{fact}))
+		},
+	}
+	refused := func(when string) {
+		t.Helper()
+		for n := range l.admin {
+			store := l.store()
+			store.replicas[0] = store.replicas[n]
+			for what, send := range rows {
+				if err := send(store); !telemetry.IsCode(err, 469) || !strings.Contains(err.Error(), "`named`") {
+					t.Errorf("%s, a %s through replica %d = %v; want a refusal by the constraint named", when, what, n+1, err)
+				}
+			}
+			if got := l.live.QueryOn(t, l.live.Servers()[n], telemetrytest.Admin, "SELECT (SELECT count() FROM "+publicationRows+" WHERE repository_id = 990001) + (SELECT count() FROM "+
+				factRows+" WHERE repository_id = 990001)"); got != "0" {
+				t.Errorf("%s, replica %d holds %s of the refused rows", when, n+1, got)
+			}
+		}
+	}
+	refused("without a name")
+	name := string(rowsBody([]repositoryName{{id, coverageProject}}))
+	for _, quorum := range []string{"0", "1"} {
+		err := l.store().replicas[0].client.Exec(ctx, "INSERT INTO "+nameRows+" SETTINGS insert_quorum = "+quorum+", insert_quorum_parallel = 0 FORMAT JSONEachRow\n"+name)
+		if !telemetry.IsCode(err, 469) || !strings.Contains(err.Error(), "`on_every_replica`") {
+			t.Errorf("a name with a quorum of %s = %v; want a refusal by the constraint on_every_replica", quorum, err)
+		}
+	}
+	l.exec(1, "SYSTEM STOP FETCHES "+nameRows)
+	var unconfirmed *unconfirmedInsert
+	if err := l.impatientStore().name(ctx, coverageProject, []uint64{id}); !errors.As(err, &unconfirmed) {
+		t.Errorf("a name that one replica does not fetch = %v; want an unconfirmed insert", err)
+	}
+	refused("while one replica alone holds the name")
+	l.exec(1, "SYSTEM START FETCHES "+nameRows)
+	if err := l.store().name(ctx, coverageProject, []uint64{id}); err != nil {
+		t.Fatal(err)
+	}
+	for _, what := range []string{"fact", "claim", "commit", "confirmation"} {
+		if err := rows[what](l.store()); err != nil {
+			t.Errorf("a %s once every replica holds the name = %v; want it stored", what, err)
+		}
+	}
+	l.wantServed(t, w.repo, "2 1 ")
+}
+
+var (
+	coverageTable  = regexp.MustCompile(`^CREATE TABLE(?: IF NOT EXISTS)? events\.(\w+) \(`)
+	coverageEngine = regexp.MustCompile(`(ENGINE = Replicated\w*MergeTree)(?:\(([^)]*)\))?`)
+)
+
+func (l *liveCoverage) onReplica(statement, replica string) string {
+	table := coverageTable.FindStringSubmatch(statement)
+	if table == nil {
+		return statement
+	}
+	return coverageEngine.ReplaceAllStringFunc(statement, func(engine string) string {
+		parts := coverageEngine.FindStringSubmatch(engine)
+		arguments := quote(l.root+"/"+table[1]) + ", " + quote(replica)
+		if parts[2] != "" {
+			arguments += ", " + parts[2]
+		}
+		return parts[1] + "(" + arguments + ")"
+	})
+}
+
+func startReplaceableCoverage(t *testing.T, repositories ...string) *liveCoverage {
+	t.Helper()
+	l := connectLiveCoverage(t)
+	l.root = "/clickhouse/tables/coverage_" + uuid.NewString()
+	for server := range l.admin {
+		l.exec(server, "DROP DATABASE events SYNC")
+	}
+	for server := range l.admin {
+		l.exec(server, "CREATE DATABASE events ENGINE = Atomic")
+		for _, statement := range l.statements {
+			l.exec(server, l.onReplica(statement, "replica-"+strconv.Itoa(server+1)))
+		}
+	}
+	l.register(repositories...)
+	return l
+}
+
+const publicationsTable = "git_merge_publications"
+
+var replaceableTables = []string{publicationsTable, "git_merge_fact_versions", "git_merge_repository_projects"}
+
+func (l *liveCoverage) replace(ctx context.Context, replica string, behind bool) error {
+	var statements []string
+	for _, table := range replaceableTables {
+		statements = append(statements, "DROP TABLE events."+table+" SYNC")
+	}
+	for _, table := range slices.Backward(replaceableTables) {
+		for _, statement := range l.statements {
+			if found := coverageTable.FindStringSubmatch(statement); found != nil && found[1] == table {
+				statements = append(statements, l.onReplica(statement, replica))
+			}
+		}
+		if table != publicationsTable || !behind {
+			statements = append(statements, "SYSTEM SYNC REPLICA events."+table)
+		}
+	}
+	for _, statement := range statements {
+		if err := l.admin[1].Exec(ctx, statement); err != nil {
+			return fmt.Errorf("%s: %w", statement, err)
+		}
+	}
+	return nil
+}
+
+func (l *liveCoverage) relayed(t *testing.T, before func()) *replicatedCoverageStore {
+	t.Helper()
+	store := l.impatientStore()
+	direct := store.replicas[0].client
+	var once sync.Once
+	relay := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		statement, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Error(err)
+		}
+		if strings.HasPrefix(string(statement), "INSERT INTO "+publicationRows+" ") && strings.Contains(string(statement), `"phase":"confirm"`) {
+			once.Do(before)
+		}
+		answer, err := direct.Query(r.Context(), string(statement))
+		var refusal *telemetry.Error
+		if errors.As(err, &refusal) {
+			w.Header().Set("X-ClickHouse-Exception-Code", strconv.Itoa(refusal.Code))
+			w.WriteHeader(refusal.Status)
+			answer = refusal.Detail
+		} else if err != nil {
+			w.WriteHeader(http.StatusBadGateway)
+			answer = err.Error()
+		}
+		if _, err := io.WriteString(w, answer); err != nil {
+			t.Error(err)
+		}
+	}))
+	t.Cleanup(relay.Close)
+	store.replicas[0].client = telemetry.NewClient(relay.URL, l.login)
+	return store
+}
+
+func (l *liveCoverage) unconfirmed(t *testing.T, repository string) (*coverageWorld, coverageStream) {
+	t.Helper()
+	w := l.world(t, repository)
+	w.land(1, 10)
+	w.mustRun(60)
+	second := l.rival(w)
+	for _, row := range []publicationRow{claimOf(second), second} {
+		if err := l.store().send(t.Context(), row); err != nil {
+			t.Fatal(err)
+		}
+	}
+	l.wantServed(t, repository, "2 0 publication_unconfirmed")
+	return w, coverageStream{coverageProject, repository}
+}
+
+func (l *liveCoverage) wantRows(t *testing.T, repository, want string) {
+	t.Helper()
+	for n, server := range l.live.Servers() {
+		if got := l.live.QueryOn(t, server, telemetrytest.Admin, "SELECT arrayStringConcat(groupArray(row), ' ') FROM (SELECT toString(seq) || ' ' || phase AS row FROM "+publicationRows+
+			" WHERE repo = "+quote(repository)+" ORDER BY seq, phase)"); got != want {
+			t.Errorf("replica %d holds the rows %q of %s, want %q", n+1, got, repository, want)
+		}
+	}
+}
+
+const (
+	twoConfirmed   = "1 claim 1 commit 1 confirm 2 claim 2 commit 2 confirm"
+	threeConfirmed = twoConfirmed + " 3 claim 3 commit 3 confirm"
+)
+
+func TestMergeCoverageReplacementsLive(t *testing.T) {
+	repository := func(name string) string { return "example-org/replaced-" + name }
+	l := startReplaceableCoverage(t, repository("control"), repository("before"), repository("between"), repository("steady"))
+	ctx := t.Context()
+	steady := l.world(t, repository("steady"))
+	steady.land(1, 10)
+	steady.mustRun(60)
+
+	t.Run("ControlTheSameReplicas", func(t *testing.T) {
+		w, stream := l.unconfirmed(t, repository("control"))
+		if base, err := l.store().base(ctx, stream); err != nil || base.Seq != 2 || base.fault != "" {
+			t.Fatalf("the recovery = %+v, %v; want number 2 without a fault", base, err)
+		}
+		l.wantServed(t, w.repo, "2 1 ")
+	})
+
+	t.Run("BeforeTheConfirmation", func(t *testing.T) {
+		w, stream := l.unconfirmed(t, repository("before"))
+		recovering := l.store()
+		if err := l.replace(ctx, "replica-3", false); err != nil {
+			t.Fatal(err)
+		}
+		_, err := recovering.base(ctx, stream)
+		wantRefusal(t, err, "and the run began with")
+		l.wantServed(t, w.repo, "2 0 publication_unconfirmed")
+		l.wantRows(t, w.repo, strings.TrimSuffix(twoConfirmed, " 2 confirm"))
+		l.wantServed(t, steady.repo, "1 1 ")
+		w.mustRun(120)
+		l.wantServed(t, w.repo, "3 1 ")
+		l.wantRows(t, w.repo, threeConfirmed)
+		l.wantServed(t, steady.repo, "1 1 ")
+	})
+
+	t.Run("BetweenTheCheckAndTheConfirmation", func(t *testing.T) {
+		w, stream := l.unconfirmed(t, repository("between"))
+		recovering := l.relayed(t, func() {
+			if err := l.replace(ctx, "replica-4", false); err != nil {
+				t.Error(err)
+			}
+		})
+		recovering.quorumTimeout, recovering.settleFor = 20*time.Second, 20*time.Second
+		base, err := recovering.base(ctx, stream)
+		if err != nil || base.Seq != 2 || base.fault != "" {
+			t.Fatalf("the recovery = %+v, %v; want number 2, which the new replica holds too", base, err)
+		}
+		l.wantServed(t, w.repo, "2 1 ")
+		l.wantRows(t, w.repo, twoConfirmed)
+		l.wantServed(t, steady.repo, "1 1 ")
+		wantRefusal(t, recovering.publish(ctx, l.rival(w), nil, nil, base.facts), "and the run began with")
+		if newest := w.newest(); newest.Seq != 2 {
+			t.Fatalf("number %d is committed by a run whose replicas were replaced, want none after number 2", newest.Seq)
+		}
+		w.mustRun(120)
+		l.wantServed(t, w.repo, "3 1 ")
+		l.wantServed(t, steady.repo, "1 1 ")
+	})
+}
+
+func TestMergeCoverageLateReplacementsLive(t *testing.T) {
+	repository := func(name string) string { return "example-org/late-" + name }
+	l := startReplaceableCoverage(t, repository("behind"), repository("held"), repository("steady"))
+	ctx := t.Context()
+	steady := l.world(t, repository("steady"))
+	steady.land(1, 10)
+	steady.mustRun(60)
+
+	t.Run("TheNewReplicaHasNoRowsYet", func(t *testing.T) {
+		w, stream := l.unconfirmed(t, repository("behind"))
+		recovering := l.relayed(t, func() {
+			err := l.admin[0].Exec(ctx, "SYSTEM STOP REPLICATED SENDS "+publicationRows)
+			if err := errors.Join(err, l.replace(ctx, "replica-3", true)); err != nil {
+				t.Error(err)
+			}
+		})
+		_, err := recovering.base(ctx, stream)
+		wantRefusal(t, err, "the confirmation of number 2 is unresolved")
+		for _, repo := range []struct{ name, first string }{{w.repo, "2\t1\t"}, {steady.repo, "1\t1\t"}} {
+			if got := l.served(t, repo.name); got[0] != repo.first || got[1] != "" {
+				t.Errorf("%s is %q while the new replica has no rows; want %q and no answer", repo.name, got, repo.first)
+			}
+		}
+		if err := w.run(120); err == nil {
+			t.Error("a run published while one replica has no rows")
+		}
+		l.exec(0, "SYSTEM START REPLICATED SENDS "+publicationRows)
+		l.sync(publicationsTable)
+		testwait.Until(t, "both replicas to serve the recovered publication", func() (string, bool) {
+			got := strings.Join(l.served(t, w.repo), " and ")
+			return got, got == "2\t1\t and 2\t1\t"
+		})
+		l.wantRows(t, w.repo, twoConfirmed)
+		w.mustRun(180)
+		l.wantServed(t, w.repo, "3 1 ")
+		l.wantServed(t, steady.repo, "1 1 ")
+	})
+
+	t.Run("TheConfirmationArrivesAfterTheNextRun", func(t *testing.T) {
+		w, stream := l.unconfirmed(t, repository("held"))
+		reached, release, answered := make(chan struct{}), make(chan struct{}), make(chan error, 1)
+		let := sync.OnceFunc(func() { close(release) })
+		defer let()
+		late := l.relayed(t, func() {
+			close(reached)
+			<-release
+		})
+		go func() {
+			_, err := late.base(ctx, stream)
+			answered <- err
+		}()
+		select {
+		case <-reached:
+		case err := <-answered:
+			t.Fatalf("the recovery = %v before it sent its confirmation", err)
+		}
+		if err := l.replace(ctx, "replica-4", false); err != nil {
+			t.Fatal(err)
+		}
+		w.mustRun(120)
+		l.wantServed(t, w.repo, "3 1 ")
+		let()
+		wantRefusal(t, <-answered, "changed while it was read")
+		l.wantServed(t, w.repo, "3 1 ")
+		l.wantRows(t, w.repo, threeConfirmed)
+
+		again := l.rival(w)
+		again.Seq = 2
+		for _, row := range []publicationRow{claimOf(again), again} {
+			if err := late.send(ctx, row); err != nil {
+				t.Errorf("a late %s of number 2 = %v; want the success that stores nothing", row.Phase, err)
+			}
+		}
+		l.wantServed(t, w.repo, "3 1 ")
+		l.wantRows(t, w.repo, threeConfirmed)
+		l.wantServed(t, steady.repo, "1 1 ")
+	})
 }

@@ -61,9 +61,12 @@ CONTAINER_PARTS = {
 REPLICA_PARTS = {
     "event_jobs_merge_coverage_bases_test": ["TestMergeCoverageBasesLive"],
     "event_jobs_merge_coverage_commits_test": ["TestMergeCoverageCommitsLive"],
+    "event_jobs_merge_coverage_late_replacements_test": ["TestMergeCoverageLateReplacementsLive"],
     "event_jobs_merge_coverage_moves_test": ["TestMergeCoverageMovesLive"],
+    "event_jobs_merge_coverage_names_test": ["TestMergeCoverageNamesLive"],
     "event_jobs_merge_coverage_proofs_test": ["TestMergeCoverageProofsLive"],
     "event_jobs_merge_coverage_publications_test": ["TestMergeCoveragePublicationsLive"],
+    "event_jobs_merge_coverage_replacements_test": ["TestMergeCoverageReplacementsLive"],
     "event_jobs_merge_coverage_results_test": ["TestMergeCoverageResultsLive"],
     "event_jobs_merge_coverage_sources_test": ["TestMergeCoverageSourcesLive"],
     "event_jobs_merge_coverage_states_test": ["TestMergeCoverageStatesLive"],
