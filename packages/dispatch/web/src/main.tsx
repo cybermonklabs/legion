@@ -66,3 +66,9 @@ createRoot(root).render(
     </QueryClientProvider>
   </StrictMode>
 );
+
+window.addEventListener("resize", () =>
+  setTimeout(() => {
+    void fetch("/api/v2/me/inbox").then((answer) => answer.text());
+  }, 30)
+);
