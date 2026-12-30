@@ -24,8 +24,10 @@ import (
 const copyStepScrubRules = "scrub-rules"
 
 // copyScrubSources is the code that decides which rows a scrub takes as private and what stands in
-// their place. The digest also holds copyServerVocabulary, the words that the scrub keeps. What the
-// scrub calls in Dispatch's own packages is in neither, nor are the triggers that the multiply pauses.
+// their place. The digest also holds copyServerVocabulary, the words that the scrub keeps whatever the
+// database holds. It holds neither the role names and the schema's check and enum words, which the scrub
+// reads from the database and keeps too, nor what the scrub calls in Dispatch's own packages, nor the
+// triggers that the multiply pauses.
 //
 //go:embed copy_checkpoint.go copy_private_ids.go copy_private_text.go copy_references.go copy_rename.go
 //go:embed copy_rules.go copy_scrub.go copy_version_forms.go copy_version_text.go copy_vocabulary.go

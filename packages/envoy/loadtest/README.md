@@ -231,6 +231,8 @@ External (Cloud SQL) copies use `--recovery-point`/`--build-start`, or `--reuse-
 Before its scrub's first write, a copy records digests of the scrub's code and rules, its seed and its `--private-projects`.
 A resumed or reused copy whose scrub left no such record, or was made with others, is refused: restore the dump afresh and copy it under a new copy id.
 Any change to the scrub's code, paused triggers or kept words, other than to a comment, makes earlier copies refuse; `start --reuse-copy`, `snapshot`, `copy --resume` and `tenfold` also hold a finished copy to the projects that are private today, which `--private-projects` names.
+The digests cover neither what the scrub calls in Dispatch's own packages, above all the document reader, nor the migrations, whose check and enum words the scrub keeps.
+Before another image reuses a copy, compare both between the two commits; where they differ in what the scrub uses, restore the dump afresh and scrub it again.
 A database that holds one copy's census refuses every other copy id before it applies a migration or changes a row, since a second would move the times again and lose what the first recorded of the indexes and constraints it dropped.
 Go on with the copy id that the refusal names, or restore the dump afresh and copy it under a new one; a restore that no copy has counted takes any id.
 The copy's two probe projects, `PROBEA` and `PROBEB`, are public, since production has no private project and Dispatch answers by other paths while one exists.
