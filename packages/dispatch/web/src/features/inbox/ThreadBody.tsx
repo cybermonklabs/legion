@@ -527,7 +527,7 @@ function ThreadTurns({
           <HeldFoot held>
             {newest === undefined ? (
               awaitsReplyBox && thread.reply.id !== threadId ? (
-                <FootLineRoom />
+                <div />
               ) : null
             ) : (
               <FootConversation
