@@ -1,4 +1,4 @@
-import { captureCommand } from "../../lib/commands.ts";
+import { captureKeyedDispatchCreate, dispatchCreateKey } from "../../lib/commands.ts";
 import type { ProxyConfig } from "../../lib/config.ts";
 import { proxySession } from "../../lib/failure-report.ts";
 import { object, text } from "../dispatch/shape.ts";
@@ -17,20 +17,14 @@ import type { FollowAction, FollowDue, FollowInspection } from "./types.ts";
 interface DispatchNotification {
   session(): string;
   checkIdentity(session: string): Promise<void>;
-  post(path: string, body: Record<string, unknown>): Promise<unknown>;
+  post(path: string, body: Record<string, unknown>, key: string): Promise<unknown>;
 }
 
 const ownNotification: DispatchNotification = {
   session: proxySession,
   checkIdentity: requireDispatchSession,
-  async post(path, body) {
-    const result = await captureCommand(
-      ["dispatch", "api", "--method", "POST", "--path", path, "--body-file", "-"],
-      {
-        timeoutMs: 30_000,
-        stdin: JSON.stringify(body),
-      }
-    );
+  async post(path, body, key) {
+    const result = await captureKeyedDispatchCreate(path, key, body, { timeoutMs: 30_000 });
     if (result.code !== 0) throw new Error("Dispatch could not confirm the follow-through comment");
     return JSON.parse(result.stdout) as unknown;
   },
@@ -161,9 +155,21 @@ export function createDispatchInspector(
           throw new Error("Dispatch follow-through requires a separate session recipient");
         await notification.checkIdentity(session);
         if (beforeWrite && !(await beforeWrite())) return;
+        const post = (path: string, body: Record<string, unknown>) =>
+          notification.post(
+            path,
+            body,
+            dispatchCreateKey(
+              "follow-through",
+              mark,
+              path,
+              target,
+              retry ? String(retry.attempt) : "initial"
+            )
+          );
         if (retry) {
           const written = row(
-            await notification.post(`/api/v1/comments/${retry.id}/deliveries`, {
+            await post(`/api/v1/comments/${retry.id}/deliveries`, {
               actor: { kind: "session", id: session },
               target,
               delivery: retry.mode,
@@ -183,7 +189,7 @@ export function createDispatchInspector(
           return deliveryAttemptRef(retry.ref, written.attempt);
         }
         const written = row(
-          await notification.post(`${scope.path}/comments`, {
+          await post(`${scope.path}/comments`, {
             ask_id: scope.ask,
             actor: { kind: "session", id: session },
             mentions: [{ target }],

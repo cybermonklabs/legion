@@ -118,9 +118,11 @@ function fixture(
     identityFailure?: boolean;
     message?: Record<string, unknown>;
     issueComment?: Record<string, unknown>;
+    nextDeliveryAttempt?: number;
   } = {}
 ) {
   const operations: unknown[] = [];
+  const keys: (string | undefined)[] = [];
   const inspect = createDispatchInspector(
     async (_, path) => {
       if (path === `/api/v1/asks/${askId}`)
@@ -215,13 +217,14 @@ function fixture(
         if (options.identityFailure)
           throw new Error("Dispatch says this credential belongs to the owner");
       },
-      post: async (path, body) => {
+      post: async (path, body, key?: string) => {
         operations.push(["post", path, body]);
+        keys.push(key);
         if (path === `/api/v1/comments/${commentId}/deliveries`)
           return {
             comment_id: commentId,
             target: "session:agent-asker",
-            attempt: 2,
+            attempt: options.nextDeliveryAttempt ?? 2,
             state: "pending",
           };
         return {
@@ -232,7 +235,7 @@ function fixture(
       },
     }
   );
-  return { inspect, operations };
+  return { inspect, operations, keys };
 }
 
 test("only a post-answer comment by the asker advances a question", async () => {
@@ -620,6 +623,47 @@ test("a proven unsent proxy comment offers redelivery of the same mention", asyn
     cause: { reason: "message_not_delivered", evidence: receipt },
   });
   expect(ambiguous.operations).toEqual([]);
+});
+
+test("a Dispatch follow-through create reuses its own key and separates later delivery attempts", async () => {
+  async function createKey(previousAttempt?: number) {
+    const { inspect, keys } = fixture(
+      previousAttempt === undefined
+        ? {}
+        : {
+            replies: [
+              {
+                ...comment,
+                author: { kind: "session", id: "agent-proxy", proven: true },
+                body: `Please post your next action on this answer.\n\n${askRef}\n\n[owner-proxy follow ${mark} for session:agent-asker]`,
+                deliveries: [
+                  {
+                    ...comment.deliveries[0],
+                    attempt: previousAttempt,
+                    delivery: "btw",
+                    state: "failed",
+                    stopped_at: after,
+                  },
+                ],
+              },
+            ],
+            nextDeliveryAttempt: previousAttempt + 1,
+          }
+    );
+    const result = await inspect(question, mark, config);
+    const action = result.action ?? result.retries?.[0];
+    if (!action) throw new Error("Expected a Dispatch create");
+    await action.send(mark);
+    expect(keys).toEqual([expect.stringMatching(/^[A-Za-z0-9._:-]{1,128}$/)]);
+    return keys[0];
+  }
+  const commentKey = await createKey();
+  const firstRetryKey = await createKey(1);
+  const nextAttemptKey = await createKey(2);
+  expect(await createKey()).toBe(commentKey);
+  expect(await createKey(1)).toBe(firstRetryKey);
+  expect(await createKey(2)).toBe(nextAttemptKey);
+  expect(new Set([commentKey, firstRetryKey, nextAttemptKey]).size).toBe(3);
 });
 
 test.each([false, true])(
