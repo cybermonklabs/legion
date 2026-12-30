@@ -67,6 +67,7 @@ go_test(
         "kv_read_test.go",
         "lanes_test.go",
         "level_test.go",
+        "listener_fixture_test.go",
         "move_rows_test.go",
         "natsgrant_jsapi_live_test.go",
         "natsgrant_live_test.go",
@@ -84,13 +85,7 @@ go_test(
         "task_bucket_test.go",
         "webhook_ci_stream_test.go",
     ],
-    data = glob(
-        [
-            "*.go",
-            "testdata/**",
-        ],
-        exclude = ["*_test.go"],
-    ) + [
+    data = glob(["testdata/**"]) + [
         "//packages/contracts:fixtures/session-grant.json",  # keep
     ],
     embed = [":natsgrant"],
