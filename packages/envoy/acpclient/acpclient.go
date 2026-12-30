@@ -160,7 +160,6 @@ type Conn struct {
 	arrived   uint64
 	delivered uint64
 	err       error
-	broken    chan struct{}
 
 	endOnce sync.Once
 	ended   chan struct{}
@@ -185,7 +184,6 @@ func Connect(ctx context.Context, rw io.ReadWriteCloser, o Options) (*Conn, erro
 		queue: make(chan notification, backlogSize),
 		ended: make(chan struct{}),
 
-		broken:  make(chan struct{}),
 		drained: make(chan struct{}),
 	}
 	c.cond = sync.NewCond(&c.mu)
@@ -204,7 +202,6 @@ func Connect(ctx context.Context, rw io.ReadWriteCloser, o Options) (*Conn, erro
 		// its next write for ever.
 		_ = toSDK.CloseWithError(errConnEnded)
 		c.end(nil)
-		_ = rw.Close()
 	}()
 
 	client := o.Client
@@ -231,7 +228,8 @@ func Connect(ctx context.Context, rw io.ReadWriteCloser, o Options) (*Conn, erro
 // Agent is the agent's name, version and capabilities, as the agent stated them.
 func (c *Conn) Agent() acp.InitializeResponse { return c.agent }
 
-// Done closes when the connection ends.
+// Done closes when the connection ends. What the agent wrote before still comes, until its output ends
+// or the caller calls Close.
 func (c *Conn) Done() <-chan struct{} { return c.ended }
 
 // Drained closes when the agent's output has ended and the handler has had each notification of it.
@@ -248,7 +246,7 @@ func (c *Conn) Err() error {
 // returns, and after Done closes, because no update is dropped. A caller that frees what its
 // handler touches frees it from the handler, never from the goroutine that closed the connection.
 func (c *Conn) Close() error {
-	c.setErr(errClosedByCaller)
+	c.end(errClosedByCaller)
 	return c.rw.Close()
 }
 
@@ -355,15 +353,10 @@ func (c *Conn) split(r io.Reader, w *io.PipeWriter) {
 			continue
 		}
 		if next, ok := c.queued(line); ok {
-			if !c.take(next) {
-				_ = w.CloseWithError(c.Err())
-				return
-			}
+			c.take(next)
 			continue
 		}
-		if _, err := w.Write(append(line, '\n')); err != nil {
-			return
-		}
+		_, _ = w.Write(append(line, '\n'))
 	}
 
 	// The cause is kept before the pipe ends, because the SDK's end reads it.
@@ -436,22 +429,13 @@ func (c *Conn) read(params json.RawMessage) Update {
 	return update
 }
 
-// take puts one notification into the queue once it has room, and is false where the connection ended
-// before. While the queue has room it takes each one, also after the end, because no update is dropped.
-func (c *Conn) take(n notification) bool {
-	select {
-	case c.queue <- n:
-	default:
-		select {
-		case c.queue <- n:
-		case <-c.broken:
-			return false
-		}
-	}
+// take puts one notification into the queue once it has room, also after the end, because no update
+// is dropped.
+func (c *Conn) take(n notification) {
+	c.queue <- n
 	c.mu.Lock()
 	c.arrived++
 	c.mu.Unlock()
-	return true
 }
 
 // errNoHead is behind a FaultEnvelope whose params are an object without what every update states.
@@ -528,7 +512,7 @@ func (c *Conn) arrivedCount() uint64 {
 
 // fail ends the connection with err as its cause.
 func (c *Conn) fail(err error) {
-	c.setErr(err)
+	c.end(err)
 	_ = c.rw.Close()
 }
 
@@ -540,7 +524,6 @@ func (c *Conn) setErr(err error) {
 	c.mu.Lock()
 	if c.err == nil {
 		c.err = err
-		close(c.broken)
 	}
 	c.cond.Broadcast()
 	c.mu.Unlock()
@@ -566,7 +549,7 @@ type agentInput struct{ c *Conn }
 func (w agentInput) Write(p []byte) (int, error) {
 	n, err := w.c.rw.Write(p)
 	if err != nil {
-		w.c.fail(fmt.Errorf("acpclient: writing to the agent: %w", err))
+		w.c.end(fmt.Errorf("acpclient: writing to the agent: %w", err))
 	}
 	return n, err
 }
