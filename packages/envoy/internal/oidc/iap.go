@@ -99,14 +99,13 @@ func (v *IAPVerifier) Verify(ctx context.Context, raw string) (Claims, error) {
 	return claims, nil
 }
 
-// MaxNumericDate is the last second of the year 9999 in UTC, the last that RFC 3339 text in UTC can name.
-const MaxNumericDate = 253402300799
+const maxNumericDate = 253402300799
 
 func numericDate(name string, seconds *float64) (time.Time, error) {
 	switch {
 	case seconds == nil:
 		return time.Time{}, fmt.Errorf("%w: the assertion carries no %s", ErrMalformed, name)
-	case !(*seconds >= 0 && *seconds <= MaxNumericDate):
+	case !(*seconds >= 0 && *seconds <= maxNumericDate):
 		return time.Time{}, fmt.Errorf("%w: the assertion's %s is not a time from 1970 to 9999", ErrMalformed, name)
 	}
 	return time.Unix(int64(*seconds), 0), nil

@@ -223,13 +223,16 @@ func keyFunc(ctx context.Context, keys identity.KeySource) jwt.Keyfunc {
 	}
 }
 
+// lastExpiry is the last second of the year 9999 in UTC, the last that RFC 3339 text in UTC can name.
+const lastExpiry = 253402300799
+
 // endless reports whether claims name an exp outside the range that the exchange takes: null, one that is
-// read as 0, or one after oidc.MaxNumericDate. An exp that is absent, that is no number or that has passed
+// read as 0, or one after lastExpiry. An exp that is absent, that is no number or that has passed
 // is left to the checks that follow.
 func endless(claims jwt.MapClaims) bool {
 	_, named := claims["exp"]
 	exp, err := claims.GetExpirationTime()
-	return named && err == nil && (exp.Int64() == 0 || exp.Int64() > oidc.MaxNumericDate)
+	return named && err == nil && (exp.Int64() == 0 || exp.Int64() > lastExpiry)
 }
 
 var errIssuerNotTaken = errors.New("oauth: the subject token's iss names no issuer the exchange takes")
