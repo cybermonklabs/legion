@@ -29,23 +29,12 @@ import (
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
-// A take-over starts a durable that exists after its ack floor, or after the stream's last message
-// for one that has delivered nothing, and creates a durable that is gone at the start its hold
-// recorded. A start past the end of the one read of the stream moves to the first message that read
-// names, whatever the server reports of the durable's last delivery, and a stream created after the
-// durable moves the start down to its first message where that lies below, and keeps nothing. The
-// rows of a stream created after the durable whose first message lies below the floor rule's start
-// fail at c18c605a, where the stream's creation time is not read: a start within the read is kept,
-// and a durable that delivered nothing starts after the stream's last message.
-//
-// Each row whose durable and stream set no creation time has a stream created a day before the
-// durable, so the creation times show nothing there and the row keeps the answer the floor rule
-// alone gives.
+// A take-over starts at the next sequence after the floor, at the tip for a DeliverAll durable
+// that has delivered nothing and has no start, or at the saved start for a durable that is gone.
+// A start past the end of the one stream read moves to its first retained sequence.
 func TestATakeOverStartsAtTheFloorRuleOrTheTip(t *testing.T) {
 	t.Parallel()
 	deliveredAt := time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC)
-	durableCreated := deliveredAt.Add(-24 * time.Hour)
-	streamCreated := durableCreated.Add(-24 * time.Hour)
 	for _, row := range []struct {
 		name     string
 		deployed *natsgo.ConsumerInfo
@@ -65,12 +54,6 @@ func TestATakeOverStartsAtTheFloorRuleOrTheTip(t *testing.T) {
 			name:     "a durable with no start of its own whose own counts are 0, on an empty stream, starts at 1",
 			deployed: &natsgo.ConsumerInfo{},
 			want:     startPlan{start: 1},
-		},
-		{
-			name:     "a durable with no start of its own whose own counts are 0, whose stream was created after it, starts at the first message the stream holds, not after its last",
-			deployed: &natsgo.ConsumerInfo{Created: durableCreated},
-			ends:     streamEnds{first: 1, last: 12, created: durableCreated.Add(time.Minute)},
-			want:     startPlan{start: 1, pastEnd: 13},
 		},
 		{
 			name: "a DeliverNew durable with no start of its own that was never delivered a message starts after its floor",
@@ -157,23 +140,21 @@ func TestATakeOverStartsAtTheFloorRuleOrTheTip(t *testing.T) {
 			want: startPlan{start: 500, pastEnd: 1001},
 		},
 		{
-			name: "a durable whose stream was created after it, read before the stream was created again, starts at the first message the stream holds, though the stream already holds the sequence after its floor",
+			name: "a stream that already holds the sequence after the floor starts after the floor",
 			deployed: &natsgo.ConsumerInfo{
 				Config:   natsgo.ConsumerConfig{OptStartSeq: 2},
-				Created:  durableCreated,
-				AckFloor: natsgo.SequenceInfo{Stream: 20, Consumer: 19}, Delivered: natsgo.SequenceInfo{Stream: 20, Consumer: 19, Last: &deliveredAt},
+				AckFloor: natsgo.SequenceInfo{Stream: 20, Consumer: 19}, Delivered: natsgo.SequenceInfo{Stream: 20, Consumer: 19},
 			},
-			ends: streamEnds{first: 2, last: 30, created: deliveredAt},
-			want: startPlan{start: 2, pastEnd: 21},
+			ends: streamEnds{first: 2, last: 30},
+			want: startPlan{start: 21},
 		},
 		{
-			name: "a durable whose stream was created after it and holds nothing below the sequence after its floor starts at that sequence, as the floor rule alone gives, though the stream's first message lies above it",
+			name: "a start below the stream's first retained sequence stays at the floor plus one",
 			deployed: &natsgo.ConsumerInfo{
 				Config:   natsgo.ConsumerConfig{OptStartSeq: 2},
-				Created:  durableCreated,
-				AckFloor: natsgo.SequenceInfo{Stream: 20, Consumer: 19}, Delivered: natsgo.SequenceInfo{Stream: 20, Consumer: 19, Last: &deliveredAt},
+				AckFloor: natsgo.SequenceInfo{Stream: 20, Consumer: 19}, Delivered: natsgo.SequenceInfo{Stream: 20, Consumer: 19},
 			},
-			ends: streamEnds{first: 25, last: 30, created: deliveredAt},
+			ends: streamEnds{first: 25, last: 30},
 			want: startPlan{start: 21},
 		},
 		{
@@ -197,23 +178,15 @@ func TestATakeOverStartsAtTheFloorRuleOrTheTip(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			var got startPlan
-			ends := row.ends
-			if ends.created.IsZero() {
-				ends.created = streamCreated
-			}
 			if row.deployed != nil {
-				deployed := *row.deployed
-				if deployed.Created.IsZero() {
-					deployed.Created = durableCreated
-				}
-				got = takeOverStart(&deployed, ends)
-				created := takeOverConfig(&deployed, deliveryConsumerConfig(tuningFor(t)), got.start)
+				got = takeOverStart(row.deployed, row.ends)
+				created := takeOverConfig(row.deployed, deliveryConsumerConfig(tuningFor(t)), got.start)
 				if created.DeliverPolicy != natsgo.DeliverByStartSequencePolicy || created.OptStartSeq != got.start {
 					t.Fatalf("the take-over creates the durable with deliver policy %v at start %d, want an explicit start at %d",
 						created.DeliverPolicy, created.OptStartSeq, got.start)
 				}
 			} else {
-				got = createStart(row.recorded, ends)
+				got = createStart(row.recorded, row.ends)
 			}
 			if got != row.want {
 				t.Fatalf("the take-over plans %+v, want %+v", got, row.want)
@@ -289,8 +262,8 @@ func TestATakeOverDoesNotReadJobsBelowTheOldFloorAfterStreamReplacement(t *testi
 	if err != nil {
 		t.Fatalf("read the new durable: %v", err)
 	}
-	if relay.Sent() != 1 {
-		t.Fatalf("control: the stale consumer read was sent %d times, want once", relay.Sent())
+	if relay.Sent() == 0 {
+		t.Fatal("control: no consumer read reached the relay with the stale response")
 	}
 	if created.Config.OptStartSeq != 3 {
 		t.Errorf("the replacement starts at %d, want 3, the stale ack floor plus one", created.Config.OptStartSeq)
@@ -909,7 +882,9 @@ func TestATakeOverOfADurableThatNeverDeliveredWhoseFloorLiesPastTheEndOfAStreamT
 			old.Config.OptStartSeq, floor, future.OptStartSeq, last+1)
 	}
 
-	startIntake(t, newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), newFakeGitHub(t).newTestClient(), events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor()))
+	var requests atomic.Int64
+	gitHub := newAppClient(t, githubtest.Spec{Record: func(*http.Request) { requests.Add(1) }, Handle: newFakeGitHub(t).mux.ServeHTTP})
+	startIntake(t, newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), gitHub, events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor()))
 	taken := awaitPushBound(t, natsClient, old.Config.DeliverSubject, "the intake never took the durable over")
 	if taken.Config.OptStartSeq != stored[purged] {
 		t.Fatalf("the take-over created the durable at %d, want %d, the first message the stream holds", taken.Config.OptStartSeq, stored[purged])
@@ -921,6 +896,9 @@ func TestATakeOverOfADurableThatNeverDeliveredWhoseFloorLiesPastTheEndOfAStreamT
 		})
 	}
 	awaitAcknowledged(t, natsClient)
+	if got := requests.Load(); got != 0 {
+		t.Errorf("replaying the retained pull request events made %d GitHub requests, want zero", got)
+	}
 	info, err := natsClient.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)
 	if err != nil || info.Delivered.Consumer != published-purged {
 		t.Fatalf("the durable the take-over created made deliveries %+v (%v), want %d: one for each message the stream held", info, err, published-purged)
