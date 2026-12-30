@@ -56,7 +56,6 @@ if [ "$mode" = graph ]; then
   cp -R . "$work/pristine/"
   chmod -R u+w "$work/pristine"
 
-  # The image has no file of a dropped module, which a module that stays can still name by path.
   cp go.work go.work.sum "$work/worker/"
   mapfile -t drops < "$worker_drops"
   (cd "$work/worker" && "$go" work edit "${drops[@]}" && uses_of) > "$out/worker/uses"
@@ -75,6 +74,9 @@ if [ "$mode" = graph ]; then
   (download_all "$work/worker" worker)
 
   find . -name go.mod -print | LC_ALL=C sort | sed 's|/go\.mod$||' > "$work/modules"
+  while IFS= read -r dir; do
+    (cd "$dir" && GOWORK=off "$go" mod download all) || refuse "GOWORK=off go mod download all could not finish in $dir"
+  done < "$work/modules"
   cd "$work/pristine"
   while IFS= read -r dir; do
     mkdir -p "$out/modules/$dir"

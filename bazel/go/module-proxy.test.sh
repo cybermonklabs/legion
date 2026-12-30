@@ -168,7 +168,9 @@ run_graph() {
     '[ "$command" != "mod download all" ]'
   run_graph "graph: a -dropuse flag that names no used module is refused" 1 "a -dropuse flag did not remove a module" "" -dropuse=./c
   run_graph "graph: a dropped module that a module of the worker image needs fails the action" 1 "could not finish in the worker workspace" \
-    '[ "$command" != "mod download all" ] || [ -f b/go.mod ]'
+    '[ "$command" != "mod download all" ] || [ ! -f go.work ] || [ -f b/go.mod ]'
+  run_graph "graph: a module that go.work does not use fails the action where its own download fails" 1 "GOWORK=off go mod download all could not finish in ./unused" \
+    '[ "$command" != "mod download all" ] || [ "$GOWORK:${PWD##*/}" != off:unused ]'
   mkdir "$work/outside"
   printf 'module example.com/outside\n' > "$work/outside/go.mod"
   run_graph "graph: an absolute use path is refused where its directory exists" 1 "go.work: use path must stay inside the workspace: $work/outside" \

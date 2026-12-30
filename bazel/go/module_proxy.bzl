@@ -35,16 +35,17 @@ When these sums name no version, the output is an empty proxy tree and no module
 
 graph: no proxy, but what Go's module commands make of the workspace files, for
 //bazel/go:check_go_work_sum to compare with the committed ones. The action runs `go mod download
-all` in the root workspace and in the worker image's (worker_drops), which holds the files of the
-modules that stay and no others, then `GOWORK=off go mod tidy -diff` in each module that has a
-go.sum, and `go work sync`. It keeps the go.work.sum of each workspace, the modules each uses, and
-each module's tidy diff and go.mod after the sync.
+all` in the root workspace, in the worker image's (worker_drops), which holds the files of the
+modules that stay and no others, and with GOWORK=off in each module. Then it runs `GOWORK=off go mod
+tidy -diff` in each module that has a go.sum, and `go work sync`. It keeps the go.work.sum of each
+workspace, the modules each uses, and each module's tidy diff and go.mod after the sync.
 Sync and tidy read go.mod files selected by package imports, so the action takes skeleton, the
 workspace's Go files cut after their imports (go_import_skeleton). The skeleton, not the sources,
 is its input, so an edit below a file's imports leaves its key as it was.
 The commands run here and not in the test because they need the modules: a test that ran them
-would take every module as an input. The action fails where a command fails, since a cached result
-must never hold a failure of the network, and where a use path of go.work leaves the workspace.
+would take every module as an input. The action fails where a command cannot finish, since a cached
+result must never hold a failure of the network, and where a use path of go.work leaves the
+workspace.
 
 go_import_skeleton: that skeleton, written by tools/go-import-skeleton from srcs' .go
 files, at their paths, with each go.mod whole (a nested module's go.mod marks where its parent's
