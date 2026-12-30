@@ -1,13 +1,12 @@
 package main
 
 import (
-	"slices"
-	"strings"
 	"testing"
 
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -15,11 +14,8 @@ func TestListenerPrivateRecordFilterUpgradePreservesItsDurableAndUnreadMessages(
 	t.Parallel()
 	rig := newDurableRig(t, consumernames.ModeFixed, bus.WithReplicas(1))
 	js := rig.client.JS()
-	oldSubjects := slices.DeleteFunc(slices.Clone(bus.StreamSubjects()), func(subject string) bool {
-		return strings.HasPrefix(subject, "private.")
-	})
 	config := listenerDurableConfig(rig.client, rig.durable)
-	config.FilterSubject, config.FilterSubjects = "", oldSubjects
+	config.FilterSubject, config.FilterSubjects = "", bus.StreamSubjects()
 	config.DeliverPolicy, config.MaxAckPending = nats.DeliverAllPolicy, 1
 	if _, err := js.AddConsumer(bus.Stream, &config); err != nil {
 		t.Fatal(err)
@@ -70,6 +66,7 @@ func TestListenerPrivateRecordFilterUpgradePreservesItsDurableAndUnreadMessages(
 	if after.Config.FilterSubject != consumerFilterAll || len(after.Config.FilterSubjects) != 0 {
 		t.Fatalf("the upgraded durable takes %q and %v, want every subject", after.Config.FilterSubject, after.Config.FilterSubjects)
 	}
+	bustest.CarryPrivateRecords(t, js)
 	publish("private.BB.notifications.dispatch.record.BB.BB-1.plan.recorded", "unread-private-plan")
 	publish("private.BB.notifications.dispatch.record.BB.BB-1.step.recorded", "unread-private-step")
 	if err := unacked.AckSync(); err != nil {

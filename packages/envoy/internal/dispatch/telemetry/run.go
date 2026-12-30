@@ -3,7 +3,6 @@ package telemetry
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"log/slog"
 	"slices"
@@ -88,7 +87,7 @@ func Run(ctx context.Context, cfg Config, lock Lock, snapshot func(context.Conte
 				err = fmt.Errorf("read each project's visibility: %w", err)
 			} else if err = StoreSnapshot(ctx, client, projects); err == nil {
 				slog.Info(SnapshotLine, "projects", len(projects))
-				return &Snapshot{client: client, rows: byProject(projects), proofBudget: recordProofBudget}
+				return &Snapshot{client: client}
 			}
 		}
 		if ctx.Err() != nil {
@@ -102,49 +101,25 @@ func Run(ctx context.Context, cfg Config, lock Lock, snapshot func(context.Conte
 }
 
 // Snapshot keeps the snapshot rows of events.project_visibility at what Dispatch's database holds.
-// rows is each project as the last pass that stored its visibility, or else the boot, read it; the
-// next pass captures the private records of the projects that are public there.
-type Snapshot struct {
-	client      *Client
-	rows        map[string]Visibility
-	proofBudget time.Duration
-}
-
-func byProject(projects []Visibility) map[string]Visibility {
-	rows := make(map[string]Visibility, len(projects))
-	for _, project := range projects {
-		rows[project.Project] = project
-	}
-	return rows
-}
+type Snapshot struct{ client *Client }
 
 // Update stores a snapshot row for each project that read answers otherwise than the store holds
 // it, or that has no snapshot row yet, and returns how many it stored. It compares with the store,
 // not with what this process stored before, since several processes write these rows and ClickHouse
 // keeps the later insert, which can be of an earlier read: any process whose pass succeeds then
 // corrects such a row, whether or not its writer still does. It reads the store first, so read is
-// later than the read behind every row it saw. It returns zero where a read or the visibility write
-// fails.
-//
+// later than the read behind every row it saw. On error, Update returns zero.
 // Two processes can store a project's snapshot at one event id in one millisecond. Where such rows
 // are the project's newest and list different repositories, Update stores the project again even
 // when the list it read of them is right: the views can take the other row, and a merge can keep it.
-//
-// Between the two reads it captures the private records that have no proof (captureRecords), so read
-// is later than each of them, and after the visibility write it stores the proofs of those whose
-// project read answers public. A failed capture or proof never skips the visibility write. read must
-// begin its source observation when called, not return an older one. The records' timelines are
-// marked changed before their proofs are stored: a stored proof is never captured again, so a mark
-// that came after it and failed would be lost.
 func (s *Snapshot) Update(ctx context.Context, read func(context.Context) ([]Visibility, error)) (int, error) {
 	held, err := heldVisibilities(ctx, s.client)
 	if err != nil {
 		return 0, err
 	}
-	candidates, captureErr := s.captureRecords(ctx)
 	current, err := read(ctx)
 	if err != nil {
-		return 0, errors.Join(captureErr, err)
+		return 0, err
 	}
 	var changed []Visibility
 	for _, project := range current {
@@ -156,10 +131,9 @@ func (s *Snapshot) Update(ctx context.Context, read func(context.Context) ([]Vis
 		changed = append(changed, project)
 	}
 	if err := StoreSnapshot(ctx, s.client, changed); err != nil {
-		return 0, errors.Join(captureErr, err)
+		return 0, err
 	}
-	s.rows = byProject(current)
-	return len(changed), errors.Join(captureErr, s.publishRecords(ctx, candidates, s.rows))
+	return len(changed), nil
 }
 
 const heldVisibilitiesStatement = `SELECT
@@ -201,109 +175,6 @@ func heldVisibilities(ctx context.Context, client *Client) (map[string]heldVisib
 		held[row.Project] = row
 	}
 	return held, nil
-}
-
-const (
-	recordProofBudget  = time.Second
-	recordCaptureBatch = 1000
-)
-
-type recordPublication struct {
-	Project    string `json:"project"`
-	ProjectKey string `json:"project_key"`
-	Issue      string `json:"issue_key"`
-	EventID    uint64 `json:"event_id"`
-	Type       string `json:"type"`
-	Subject    string `json:"subject"`
-}
-
-func (s *Snapshot) captureRecords(ctx context.Context) ([]recordPublication, error) {
-	var projects []string
-	for key, project := range s.rows {
-		if project.Visibility == "public" {
-			projects = append(projects, quote(key))
-		}
-	}
-	if len(projects) == 0 {
-		return nil, nil
-	}
-	slices.Sort(projects)
-	captureCtx, cancel := context.WithTimeout(ctx, s.proofBudget)
-	defer cancel()
-	answer, err := s.client.Query(captureCtx, fmt.Sprintf(`SELECT DISTINCT project, project_key, issue_key, event_id, type, subject
-FROM events.dispatch_records
-WHERE project IN (%s)
-    AND project_key = project
-    AND match(project, '^[A-Z][A-Z0-9]{1,9}$')
-    AND match(issue_key, '^[A-Z][A-Z0-9]*-[0-9]+$')
-    AND type IN ('plan.recorded', 'step.recorded')
-    AND subject = concat('private.', project, '.notifications.dispatch.record.', project, '.', issue_key, '.', type)
-    AND (project, project_key, issue_key, event_id, type, subject) NOT IN (
-        SELECT project, project_key, issue_key, event_id, type, subject FROM events.dispatch_record_publications WHERE project IN (%s))
-ORDER BY project, issue_key, event_id, type, subject
-LIMIT %d BY project
-SETTINGS max_execution_time = %d, max_result_bytes = 20000000,
-    result_overflow_mode = 'throw', timeout_overflow_mode = 'throw'
-FORMAT JSONEachRow`, strings.Join(projects, ", "), strings.Join(projects, ", "), recordCaptureBatch, int(s.proofBudget.Seconds())))
-	if err != nil {
-		return nil, fmt.Errorf("capture private records before the visibility read: %w", err)
-	}
-	var captured []recordPublication
-	decoder := json.NewDecoder(strings.NewReader(answer))
-	for decoder.More() {
-		if err := captureCtx.Err(); err != nil {
-			return nil, fmt.Errorf("decode captured private records: %w", err)
-		}
-		var row recordPublication
-		if err := decoder.Decode(&row); err != nil {
-			return nil, fmt.Errorf("decode a captured private record: %w", err)
-		}
-		captured = append(captured, row)
-	}
-	if err := captureCtx.Err(); err != nil {
-		return nil, fmt.Errorf("decode captured private records: %w", err)
-	}
-	return captured, nil
-}
-
-type timelineMark struct {
-	Project string `json:"project"`
-	Issue   string `json:"issue_key"`
-}
-
-func (s *Snapshot) publishRecords(ctx context.Context, captured []recordPublication, observed map[string]Visibility) error {
-	var marks, proofs strings.Builder
-	markRows, proofRows := json.NewEncoder(&marks), json.NewEncoder(&proofs)
-	marked := make(map[timelineMark]bool)
-	for _, record := range captured {
-		if observed[record.Project].Visibility != "public" {
-			continue
-		}
-		if mark := (timelineMark{Project: record.Project, Issue: record.Issue}); !marked[mark] {
-			marked[mark] = true
-			if err := markRows.Encode(mark); err != nil {
-				return err
-			}
-		}
-		if err := proofRows.Encode(record); err != nil {
-			return err
-		}
-	}
-	if proofs.Len() == 0 {
-		return nil
-	}
-	insert := func(statement string) error {
-		insertCtx, cancel := context.WithTimeout(ctx, s.proofBudget)
-		defer cancel()
-		return s.client.Exec(insertCtx, statement)
-	}
-	if err := insert("INSERT INTO events.timeline_changes (project, issue_key) FORMAT JSONEachRow\n" + marks.String()); err != nil {
-		return fmt.Errorf("mark the timelines of the records to prove: %w", err)
-	}
-	if err := insert("INSERT INTO events.dispatch_record_publications (project, project_key, issue_key, event_id, type, subject) FORMAT JSONEachRow\n" + proofs.String()); err != nil {
-		return fmt.Errorf("store exact public record proofs: %w", err)
-	}
-	return nil
 }
 
 // snapshotRow is one row of events.project_visibility as StoreSnapshot inserts it. Repositories is

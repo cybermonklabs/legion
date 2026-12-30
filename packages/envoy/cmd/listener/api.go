@@ -3470,7 +3470,6 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 			refuseUnproven(err)
 			return
 		}
-		// Admitted, this registration is the session's newest.
 		superseded = false
 		released, err := hold.releaseRefusedRoles(ctx, d.registry)
 		defer func() {

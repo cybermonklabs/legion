@@ -1,6 +1,0 @@
-kind: Fixed
-custom:
-  Issue: INFRA-7332
-body: |-
-  Start timeline storage write buffers small and grow them with the nested data
-  they hold, so a full refresh stays within its existing memory bound.

@@ -85,14 +85,14 @@ The daemon's `internal/ompsessions` takes its owned servers from its runfiles al
 Its tests start PostgreSQL 16.16, PostgreSQL 18.7 and PgBouncer 1.25.2 as child processes, each on a unix socket in a directory of the test's own, so `ompsessions_test` and `ompsessions_left_settings_test` run in the sandbox and are cached; without those variables the tests fail under Bazel or `GITHUB_ACTIONS=true`, and skip elsewhere.
 
 A ClickHouse service that restores a state keeps its server's files in a private directory in `/dev/shm`, because on a busy disk the restore waits for each of its many small writes.
-`clickhouse_claims`, `clickhouse_ci_wait_volume` and `clickhouse_github_use_volume` stay on the disk: each serves one target, whose time limit leaves room for a slow restore, and the last two have the largest prepared stores.
+`clickhouse_ci_wait_volume` and `clickhouse_github_use_volume` stay on the disk: each serves one target, whose time limit leaves room for a slow restore, and theirs are the largest prepared stores.
 `bazel/clickhouse/BUILD.bazel` gives each of the others the room, in MiB, that its server may fill.
 `clickhouse_migrated_in_memory` is `clickhouse_migrated` under another name, for the listener's event-store parts.
 A server gets its room where the free space of `/dev/shm` still holds it after every test server that runs there has filled its own.
 The servers that run there share the directory `/dev/shm/legion-test-servers-<uid>`: each has a folder `<MiB>.<random>` in it, and the launcher of that server holds a lock on it.
 The launchers count and take room under the lock of the directory, so of two that start together only one can take the last of it.
 Without room, the launcher logs why in one line and uses the test's disk directory, where only the settings that turn syncs off protect the test from a busy disk.
-A container has 64 MiB of `/dev/shm` by default, room for one or two such servers and for none of `clickhouse_volume_timeline` or `clickhouse_before_private_records`; give a remote run of many of these targets more, for example `--shm 8Gi` with `$LEGION_REMOTE_TEST`.
+A container has 64 MiB of `/dev/shm` by default, room for one or two such servers and for none of `clickhouse_volume_timeline`; give a remote run of many of these targets more, for example `--shm 8Gi` with `$LEGION_REMOTE_TEST`.
 Where `TEST_TMPDIR` is in memory already, as on GitHub Actions, the files stay there.
 Both routes use the same replicated fixture and table settings.
 The single-server services set Keeper's `max_log_file_size` to 0, because Keeper otherwise reserves 100 MiB of empty space for its log, more than the 64 MiB of `/dev/shm` that a container has by default.
@@ -125,7 +125,6 @@ The `state_before_*` targets apply only the migrations older than their cutoff, 
 `clickhouse_migrated`, `clickhouse_migrated_in_memory`, `clickhouse_volume_migrated` and `clickhouse_volume_timeline` use `//bazel/clickhouse:state_migrated`.
 `clickhouse_before_phase_session_end`, `clickhouse_before_starting_state`, `clickhouse_before_unknown_intervals` and `clickhouse_volume_before_check_attempts` each use the cutoff fixture of their name.
 `clickhouse_claims` caps the server at 3.2 GiB of memory, the services with `volume` in their name at 1.6 GiB, and the others at 819 MiB.
-`clickhouse_claims` also uses `//bazel/clickhouse:state_migrated`, and `clickhouse_before_private_records` uses the cutoff fixture of its name.
 Each service that restores a state sets `TELEMETRY_CLICKHOUSE_STATE` so the first `telemetrytest.Start` keeps the restored store and `Migrate` skips migrations already applied.
 A later `Start` in the same binary, for example under `-test.count` or in a second top-level test, clears the store, and the test applies the migrations that it needs again, unless it sets `KeepSchema`.
 So a test saves that time only where it is the first of its target to start the store, or where the tests of the target share one store.
@@ -136,10 +135,9 @@ The server starts even if a reader fails or the launcher cannot write the warnin
 The server still checks its executable, and the read and restore count against the test's time limit.
 The `clickhouse` service starts empty and each test applies its migrations.
 The test of one migration applies the migrations up to that one and no later one, with `migrateThrough` in `telemetry/store_test.go`, so that its time does not grow with each new migration.
-Seven tests apply all of them on purpose.
+Four tests apply all of them on purpose.
 `TestLegionReaderReadsNoCICopyOfAPrivateRepository` and `TestAResultStoredBeforeCheckAttemptsReachesNoPublicView` each ask what the newest public views show of a row stored earlier.
 `TestAStoredRecoveredLaunchStartsAtItsPostUntilItsMarkAndRefresh` and `TestAStoredVisitAfterAPhaseVisitStartsInsideItUntilItsMarkAndRefresh` each ask what a whole upgrade leaves of the visits stored before it: no migration may change them.
-`TestPrivateRecordsReachTheUpgradedEventStore` reads the upgraded store through `telemetry.Run`, which applies every migration as a starting server does, and `TestAStoreWithoutThePrivateRecordsUpgradesToAFreshOne` and `TestAStoreWithoutTheStageVisitRepairsUpgradesToAFreshOne` each compare an upgraded store with a fresh one.
 `TestLaterMigrationsKeepTheStoredRowsAndTypeNewOnes` guards what those tests do not see: it takes a store with rows through the newest migrations, counts every table's rows before and after them, and reads the fields of what arrives after them.
 When its whole target takes more than 20 s on a calm machine, move its start forward: give the target a prepared state with a later cutoff, and set `laterMigrationsStart` to that cutoff.
 Then also run the timeline's refresh once after the last migration, over the rows that the older release stored: today the test leaves that out for its time.

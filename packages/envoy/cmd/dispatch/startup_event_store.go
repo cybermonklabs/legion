@@ -85,8 +85,8 @@ const (
 
 const (
 	eventStoreProjectsLine       = "dispatch: the ClickHouse event store holds each project's changed visibility and repositories"
-	eventStoreProjectsFailedLine = "dispatch: an update of the projects' visibility and repositories and of the public records in the ClickHouse event store did not finish; Dispatch tries again"
-	eventStoreProjectsCaughtUp   = "dispatch: the updates of the projects' visibility and repositories and of the public records in the ClickHouse event store finish again"
+	eventStoreProjectsFailedLine = "dispatch: the ClickHouse event store's copy of each project's visibility and repositories is behind; Dispatch tries again"
+	eventStoreProjectsCaughtUp   = "dispatch: the ClickHouse event store's copy of each project's visibility and repositories is current again"
 )
 
 func runEventStore(ctx context.Context, cfg telemetry.Config, database *store.Store, wake <-chan struct{}) {

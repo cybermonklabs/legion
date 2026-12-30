@@ -420,7 +420,7 @@ const DispatchMergeBotRunnerDurable = "merge-bot-runner-events"
 // Connect, reads (natsgrant.ClickHouse), over the subjects whose owners publish their own facts
 // (ClickHouseDurableConfig). The reader binds only a durable that exists, and its grant creates
 // none, so the listener whose user holds the session consumers' calls creates it at its start when
-// it is absent (EnsureClickHouseDurable).
+// it is absent (EnsureClickHouseDurable), and never updates it.
 const ClickHouseDurable = "clickhouse-notifications"
 
 // ListenerDurable is the durable consumer of the stream that the listener of machine machineID
@@ -775,12 +775,9 @@ func ParseKeptRoleSubject(subject string) (role string, keepFor time.Duration, o
 
 const streamDuplicateWindow = contracts.DeliveryDuplicateWindow
 
-const privateRecordFilter = contracts.PrivatePrefix + "*." + contracts.DispatchRecordTopicPrefix + ">"
-
 var streamSubjects = []string{
 	"notifications.agent.>",
 	DispatchTopicPrefix + ">",
-	privateRecordFilter,
 	"notifications.github.>",
 	"notifications.slack.>",
 	"notifications.legion.>",
@@ -1005,31 +1002,35 @@ func StreamCarriedSubjects() []string {
 	return slices.Clone(streamCarriedSubjects)
 }
 
-// StreamCaptures reads a publish topic literally; only the stream's filters interpret NATS wildcard tokens.
+// StreamCaptures reports whether the stream retains a publish to topic: some subject this binary
+// compiles into the stream matches it. Every such subject is a literal prefix followed by `.>`
+// (TestEveryStreamSubjectIsALiteralPrefixAndWildcard), which matches a literal topic exactly when
+// the topic extends that prefix by at least one token, so no subject is split. A topic is read
+// literally: a `*` or `>` in it is a character of the topic, not a wildcard, which is what nats.go
+// publishes it as.
 func StreamCaptures(topic string) bool {
-	return subjectsCapture(streamCarriedSubjects, topic)
+	for _, subject := range streamCarriedSubjects {
+		prefix := strings.TrimSuffix(subject, ">")
+		if len(topic) > len(prefix) && strings.HasPrefix(topic, prefix) {
+			return true
+		}
+	}
+	return false
 }
 
 func subjectsCapture(subjects []string, topic string) bool {
+	topicTokens := strings.Split(topic, ".")
 	return slices.ContainsFunc(subjects, func(subject string) bool {
-		remaining := topic
-		for {
-			token, rest, more := strings.Cut(subject, ".")
-			topicToken, topicRest, topicMore := strings.Cut(remaining, ".")
+		subjectTokens := strings.Split(subject, ".")
+		for index, token := range subjectTokens {
 			if token == ">" {
-				return true
+				return len(topicTokens) > index
 			}
-			if token != "*" && token != topicToken {
+			if index >= len(topicTokens) || (token != "*" && token != topicTokens[index]) {
 				return false
 			}
-			if !more {
-				return !topicMore
-			}
-			if !topicMore {
-				return false
-			}
-			subject, remaining = rest, topicRest
 		}
+		return len(subjectTokens) == len(topicTokens)
 	})
 }
 
@@ -1042,14 +1043,10 @@ func readStreamSubjects(js nats.JetStreamContext) ([]string, error) {
 	return info.Config.Subjects, nil
 }
 
-// streamConfigGeneration is stamped on the stream by every write of this build. From
-// generation 10 the writer keeps allow_batched as the stream holds it, which a writer of a lower
-// generation drops, so such a writer leaves the stream alone (newerBuild). Generation 11 adds the
-// private form of a Legion run's records (privateRecordFilter) to the stream's subjects. ClickHouse
-// and the sessions that follow a project's records read it, and the retention durable keeps it
-// under this generation's name, because a retention durable that exists is not given other filters
-// (ensureRetentionDurable).
-const streamConfigGeneration = 11
+// streamConfigGeneration is stamped on the stream by every write of this build. From this
+// generation the writer keeps allow_batched as the stream holds it, which a writer of a lower
+// generation drops, so such a writer leaves the stream alone (newerBuild).
+const streamConfigGeneration = 10
 
 const streamGenerationKey = "dispatch.stream-generation"
 
@@ -1154,12 +1151,10 @@ func purgeLegacyRoleMessages(js nats.JetStreamContext) error {
 	return nil
 }
 
-const legacyConsumerFilter = "notifications.>"
-
 func consumerFilterSubjects(subjects []string) []string {
 	lanes := slices.Concat(listenerOwnStreamLanes, readerOwnStreamLanes)
 	return slices.DeleteFunc(slices.Clone(subjects), func(subject string) bool {
-		return !SubjectContains(legacyConsumerFilter, subject) || slices.ContainsFunc(lanes, func(lane string) bool {
+		return slices.ContainsFunc(lanes, func(lane string) bool {
 			return subjectsOverlap(subject, lane)
 		})
 	})
@@ -1185,7 +1180,7 @@ func migrateLegacyConsumerFilters(ctx context.Context, js nats.JetStreamContext,
 		if err != nil {
 			return err
 		}
-		if info.Config.FilterSubject != legacyConsumerFilter {
+		if info.Config.FilterSubject != "notifications.>" {
 			continue
 		}
 		config := info.Config

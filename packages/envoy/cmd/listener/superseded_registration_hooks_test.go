@@ -268,7 +268,7 @@ func TestARegistrationThatFailedStopsNoLaterNarrowing(t *testing.T) {
 			arm()
 			c.rig.harness.sessionClock.Advance(time.Millisecond)
 
-			requireStatus(t, c.registerAnotherPerson(t, proof, both...), http.StatusServiceUnavailable, "the registration whose record the store refuses")
+			requireStatus(t, c.registerAnotherPerson(t, proof, both...), http.StatusBadRequest, "the registration whose record the store refuses")
 			if !reached {
 				t.Fatal("the registration never came to write its record")
 			}
@@ -303,41 +303,38 @@ func TestASupersededRegistrationRenewsNothingInAListOutage(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			holder, blind := newOutageHolder(t, true)
-			relaying, registry := holder.deps.sessions, holder.deps.registry
-			entry, err := relaying.Get(privIntruder)
+			entries := &bucketWriteProbe{}
+			holder, blind := newOutageHolder(t, true, session.WithSessionBucketWrap(entries.wrap))
+			sessions, registry := holder.deps.sessions, holder.deps.registry
+			entry, err := sessions.Get(privIntruder)
 			if err != nil {
 				t.Fatalf("read the session's entry: %v", err)
 			}
 			entry.Projects = []string{"INFRA", "OPS"}
-			if err := relaying.Put(privIntruder, entry); err != nil {
+			if err := sessions.Put(privIntruder, entry); err != nil {
 				t.Fatalf("name a project more in the session's entry: %v", err)
 			}
+			elsewhere, err := session.OpenSessionRegistry(t.Context(), holder.harness.client.Conn, session.WithSessionReplicas(1))
+			if err != nil {
+				t.Fatalf("open another listener's session registry: %v", err)
+			}
+			t.Cleanup(elsewhere.StopWatch)
 			var reached atomic.Bool
 			var newer session.EntryCredential
-			entries := &bucketWriteProbe{beforeUpdate: func(key string) {
+			narrowing := func(key string) {
 				if key != privIntruder || !reached.CompareAndSwap(false, true) || !superseded {
 					return
 				}
 				entry.AdmissionToken, entry.Projects = "newer", []string{"INFRA"}
-				if err := relaying.Put(privIntruder, entry); err != nil {
+				if err := elsewhere.Put(privIntruder, entry); err != nil {
 					t.Errorf("store the newer registration: %v", err)
 				}
 				var err error
-				if newer, err = relaying.ReadCredential(testwait.Context(t), privIntruder); err != nil {
+				if newer, err = elsewhere.ReadCredential(testwait.Context(t), privIntruder); err != nil {
 					t.Errorf("read the newer registration: %v", err)
 				}
-			}}
-			sessions, err := session.OpenSessionRegistry(t.Context(), holder.harness.client.Conn, session.WithSessionReplicas(1), session.WithSessionBucketWrap(entries.wrap))
-			if err != nil {
-				t.Fatalf("open the refusing listener's session registry: %v", err)
 			}
-			t.Cleanup(sessions.StopWatch)
-			testwait.Eventually(t, "the refusing listener's cache to hold the session's two projects", func() bool {
-				held, err := sessions.Get(privIntruder)
-				return err == nil && len(held.Projects) == 2
-			})
-			holder.deps.sessions = sessions
+			entries.set(func() { entries.beforeUpdate = narrowing })
 			roles := []string{holder.own, holder.unnamed}
 			before := map[string]store.RoleClaim{}
 			for _, role := range roles {
@@ -355,7 +352,7 @@ func TestASupersededRegistrationRenewsNothingInAListOutage(t *testing.T) {
 					t.Errorf("%s was renewed: %t, want %t", role, renewed, !superseded)
 				}
 			}
-			if after, err := relaying.ReadCredential(testwait.Context(t), privIntruder); superseded && (err != nil || !after.StoredAt.Equal(newer.StoredAt)) {
+			if after, err := elsewhere.ReadCredential(testwait.Context(t), privIntruder); superseded && (err != nil || !after.StoredAt.Equal(newer.StoredAt)) {
 				t.Errorf("the session's entry was stored at %v (%v), want the newer registration's of %v", after.StoredAt, err, newer.StoredAt)
 			}
 		})

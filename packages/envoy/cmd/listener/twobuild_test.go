@@ -40,7 +40,7 @@ func tbTargets() []mpTarget {
 	subjects := bus.StreamSubjects()
 	var targets []mpTarget
 	for _, subject := range subjects {
-		if bus.StreamFilterLaneOf(subject) != "" || strings.HasPrefix(subject, contracts.PrivatePrefix) {
+		if bus.StreamFilterLaneOf(subject) != "" {
 			continue
 		}
 		prefix := strings.TrimSuffix(subject, ">")
@@ -235,10 +235,9 @@ func tbRequireQuietDelivery(t *testing.T, serving *mpNATSSession, messages []mpM
 // active and the other build standby; a SIGTERM of the plain pod makes the other build active; a
 // plain pod starts as its standby; a SIGKILL of the other build makes the plain build active again.
 // A message is published every 40 ms, cycling through the subjects the plain build's stream stores
-// (tbTargets), but for the private records, which a session follows by their public topics. Before
-// either signal, publishing pauses once each subject has a message in the standby window, so durable
-// copy acknowledgements can settle while the role checks continue. Publishing resumes after the
-// signal; each session takes each of its messages exactly once.
+// (tbTargets). Before either signal, publishing pauses once each subject has a message in the
+// standby window, so durable copy acknowledgements can settle while the role checks continue.
+// Publishing resumes after the signal; each session takes each of its messages exactly once.
 // The subject only the other build adds has no session here: a session following it is
 // TestTwoBuildsAnOlderPodRelaysATopicOnlyTheNewerBuildsSubjectCaptures's.
 func TestTwoBuildsSkipOrDoubleNoMessage(t *testing.T) {

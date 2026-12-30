@@ -136,8 +136,6 @@ func dropRefusedStored(ctx context.Context, d *listenerDeps, hold *edgeTopicHold
 	return nil
 }
 
-// recordedAccess is what says which projects' frames sessionID is relayed, read before a registration
-// of the session is judged, so that whatever is written after that judgement differs from it.
 type recordedAccess struct {
 	entry     session.EntryCredential
 	admission *edgeAdmission
@@ -152,20 +150,11 @@ func readRecorded(ctx context.Context, d *listenerDeps, sessionID string) (held 
 	return held
 }
 
-// storedUnderWay says whether entry was stored by a registration that has yet to name its principal
-// in the session's record, which names none since unnamedSince. One that fails before it does leaves
-// the two so, and the entry counts only for as long as a registration can take.
 func (d *listenerDeps) storedUnderWay(entry session.EntryCredential, unnamedSince time.Time) bool {
 	return entry.StoredAt.After(unnamedSince) &&
 		d.clk().Now().Before(unnamedSince.Add(d.registrationBudgetOr()+knownRecordWriteBound()))
 }
 
-// narrowRecorded holds the session to the projects named by the token of a registration that was
-// judged after held was read. It narrows only what held names, and answers superseded, with nothing
-// narrowed, where another registration or a role claim wrote either since or is under way. The entry
-// goes first: an entry another listener's registration replaced must not leave this listener's
-// admission narrower than it, since an edge relay gives every frame back while the two differ
-// (edgeProjects). An entry that could not be read or written leaves the admission narrowed.
 func narrowRecorded(ctx context.Context, d *listenerDeps, sessionID string, held recordedAccess, named []string) (kept []string, superseded bool, err error) {
 	if d.consumers != nil && !d.consumers.admissions.stands(sessionID, held.admission) {
 		return nil, true, nil

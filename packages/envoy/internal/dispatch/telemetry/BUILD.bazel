@@ -56,39 +56,6 @@ CONTAINER_PARTS = {
     "telemetry_containers_one_record_test": [
         "TestOneRecord",
     ],
-    "telemetry_containers_private_records_test": [
-        "TestPrivateRecordsReachTheUpgradedEventStore",
-    ],
-    "telemetry_containers_private_record_derivatives_test": [
-        "TestPrivateRecordPublicDerivatives",
-    ],
-    "telemetry_containers_private_record_derivatives_late_refresh_test": [
-        "TestARefreshThatBeganBeforeTheUpgradeAndEndsAfterIt",
-    ],
-    "telemetry_containers_private_record_derivatives_marks_test": [
-        "TestAPublicReadChoosesByEachRowsMark",
-    ],
-    "telemetry_containers_private_record_derivatives_summaries_test": [
-        "TestThePublicSummariesCountOpenAndWaitingVisitsByEachRowsMark",
-    ],
-    "telemetry_containers_private_record_derivatives_migration_test": [
-        "TestPrivateRecordPublicDerivativesUpgrade",
-    ],
-    "telemetry_containers_private_record_derivatives_proof_marks_test": [
-        "TestAStoredProofMarksItsTimelineAlsoWhenItsViewFails",
-    ],
-    "telemetry_containers_private_record_derivatives_stopped_upgrade_test": [
-        "TestAnUpgradeStoppedAtTheTimelineRefreshKeepsPublicVisitSegments",
-    ],
-    "telemetry_containers_private_record_derivatives_subsequent_test": [
-        "TestPrivateRecordPublicDerivativesSubsequentIngress",
-    ],
-    "telemetry_containers_upgrade_without_private_records_test": [
-        "TestAStoreWithoutThePrivateRecordsUpgradesToAFreshOne",
-    ],
-    "telemetry_containers_upgrade_without_stage_visit_repairs_test": [
-        "TestAStoreWithoutTheStageVisitRepairsUpgradesToAFreshOne",
-    ],
     "telemetry_containers_design_gate_test": [
         "TestADesignGateChangeOfNoStepEndsEveryStepsGateSpan",
     ],
@@ -455,7 +422,6 @@ CONTAINER_PARTS = {
     ],
     "telemetry_containers_public_view_isolation_projects_test": [
         "TestAReadersConditionsSeeNoHiddenRowOfAProjectPublicView",
-        "TestAReadersConditionsSeeNoHiddenRecord",
     ],
     "telemetry_containers_public_view_isolation_derived_test": [
         "TestADerivedPublicViewOfIssuesReturnsItsPublicRowsAlone",
@@ -533,17 +499,6 @@ _PART_BUDGETS = {
     "telemetry_containers_phase_session_end_test": ("small", 60),
     "telemetry_containers_prerequisite_edges_test": ("medium", 120),
     "telemetry_containers_private_credit_refresh_test": ("small", 60),
-    "telemetry_containers_private_record_derivatives_late_refresh_test": ("small", 60),
-    "telemetry_containers_private_record_derivatives_marks_test": ("small", 60),
-    "telemetry_containers_private_record_derivatives_summaries_test": ("small", 60),
-    "telemetry_containers_private_record_derivatives_migration_test": ("small", 60),
-    "telemetry_containers_private_record_derivatives_proof_marks_test": ("small", 60),
-    "telemetry_containers_private_record_derivatives_stopped_upgrade_test": ("small", 60),
-    "telemetry_containers_private_record_derivatives_subsequent_test": ("small", 60),
-    "telemetry_containers_private_record_derivatives_test": ("small", 60),
-    "telemetry_containers_private_records_test": ("small", 60),
-    "telemetry_containers_upgrade_without_private_records_test": ("medium", 150),
-    "telemetry_containers_upgrade_without_stage_visit_repairs_test": ("medium", 150),
     "telemetry_containers_private_rows_test": ("small", 60),
     "telemetry_containers_project_deploys_public_test": ("small", 60),
     "telemetry_containers_project_deploys_test": ("small", 60),
@@ -683,17 +638,6 @@ _CLICKHOUSE_SERVICE = {
     "telemetry_containers_one_record_test": _EXPANDED_MIGRATED_CLICKHOUSE,
     "telemetry_containers_phase_session_end_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_private_repository_migration_test": _EXPANDED_CLICKHOUSE,
-    "telemetry_containers_private_record_derivatives_late_refresh_test": ("clickhouse_before_private_records", 1500),
-    "telemetry_containers_private_record_derivatives_marks_test": ("clickhouse_volume_timeline", 2500),
-    "telemetry_containers_private_record_derivatives_summaries_test": ("clickhouse_volume_timeline", 2500),
-    "telemetry_containers_private_record_derivatives_migration_test": ("clickhouse_before_private_records", 1500),
-    "telemetry_containers_private_record_derivatives_proof_marks_test": ("clickhouse_volume_timeline", 2500),
-    "telemetry_containers_private_record_derivatives_stopped_upgrade_test": ("clickhouse_before_private_records", 1500),
-    "telemetry_containers_private_record_derivatives_subsequent_test": ("clickhouse_volume_timeline", 2500),
-    "telemetry_containers_private_record_derivatives_test": ("clickhouse_volume_timeline", 2500),
-    "telemetry_containers_private_records_test": ("clickhouse_before_private_records", 1500),
-    "telemetry_containers_upgrade_without_private_records_test": ("clickhouse_before_private_records", 1500),
-    "telemetry_containers_upgrade_without_stage_visit_repairs_test": ("clickhouse_before_private_records", 1500),
     "telemetry_containers_prerequisite_edges_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_private_credit_refresh_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_private_rows_test": _EXPANDED_MIGRATED_CLICKHOUSE,
@@ -782,8 +726,6 @@ go_test(
         "linear_views_test.go",
         "no_loss_test.go",
         "prerequisite_edges_test.go",
-        "private_records_test.go",
-        "private_records_unmarked_test.go",
         "project_deploys_test.go",
         "projection_by_kind_time_test.go",
         "public_view_isolation_derived_test.go",
@@ -842,7 +784,6 @@ go_test(
         "//packages/envoy/envoybus/envoybustest",
         "//packages/envoy/githubrate",
         "//packages/envoy/githubrateevents",
-        "//packages/envoy/internal/bus",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/displaymodel",
         "//packages/envoy/internal/dispatch/mergebot/mergebotstore",
@@ -960,10 +901,7 @@ _CONTAINER_BINARY = "telemetry_containers_acceptance_edges_test"
             "telemetry_containers_github_use_timeout_boundary_test",
             "telemetry_containers_github_use_private_stops_test",
             "telemetry_containers_github_use_one_hold_test",
-        ] else []) + ([
-            "//packages/contracts:fixtures/dispatch-events/plan-recorded.json",
-            "//packages/contracts:fixtures/dispatch-events/step-recorded.json",
-        ] if name == "telemetry_containers_private_records_test" else []),
+        ] else []),
         deadline = budget[1],
         env = {"TELEMETRY_GITHUB_USE_REQUIRE_SEED": "1"} if github_use_volume else {},
         services = [

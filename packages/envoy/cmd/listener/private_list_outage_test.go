@@ -228,10 +228,13 @@ func TestFallbackDeregistrationKeepsTheSamePrivateOutageForHeldAndAbsentStatedRo
 	}
 }
 
-func newPrivateOutageRig(t *testing.T) (rig *privateRig, blind, see func()) {
+func newPrivateOutageRig(t *testing.T, sessionOptions ...session.SessionRegistryOption) (rig *privateRig, blind, see func()) {
 	t.Helper()
 	var offset atomic.Int64
-	rig = newPrivateRigWith(t, privateRigOptions{now: func() time.Time { return time.Now().Add(time.Duration(offset.Load())) }})
+	rig = newPrivateRigWith(t, privateRigOptions{
+		now:   func() time.Time { return time.Now().Add(time.Duration(offset.Load())) },
+		relay: newRelayRigUnownedAs(t, relayPauseFirst, relayPauseMax, nil, sessionOptions...),
+	})
 	blind = func() { offset.Store(int64(privateProjectsStale + time.Minute)) }
 	see = func() {
 		offset.Store(0)
@@ -255,9 +258,9 @@ type outageHolder struct {
 	own, unnamed string
 }
 
-func newOutageHolder(t *testing.T, laned bool) (holder outageHolder, blind func()) {
+func newOutageHolder(t *testing.T, laned bool, sessionOptions ...session.SessionRegistryOption) (holder outageHolder, blind func()) {
 	t.Helper()
-	rig, blind, _ := newPrivateOutageRig(t)
+	rig, blind, _ := newPrivateOutageRig(t, sessionOptions...)
 	holder = outageHolder{privateRig: rig, own: "legion-infra-infra-3-architect", unnamed: epochRouteRole}
 	requireStatus(t, holder.register(t, holdingProcess, nil, nil), http.StatusOK, "the registration before the outage")
 	mustGrantEpochRole(t, rig.deps.registry, privIntruder, holdingProcess, holder.own)

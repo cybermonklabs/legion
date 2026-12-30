@@ -10,6 +10,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/session"
@@ -101,6 +102,7 @@ func TestAPrivateRecordThatExpiresIsALossToTheSessionsThatFollowItsPublicForm(t 
 	follower.join(t, expiryFollower, follow)
 	elsewhere.join(t, expiryNamed, other)
 	event := routed(t, issueEvent("PRIV", "plan.recorded", map[string]string{"body": "private"}), privateRecord, "")
+	bustest.CarryPrivateRecords(t, rig.harness.client.JS())
 	sequence := rig.storeRaw(t, privateRecord, event)
 	rig.pass(t, walkedAge)
 	follower.requireOwed(t, "with the record still stored", sequence)

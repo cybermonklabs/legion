@@ -569,23 +569,10 @@ The three share one module, which pins their dependency versions, and one image;
   A head's read observations keep their individual ordering against webhooks even when suites and statuses share a compare-and-swap; a group too large to store writes nothing before the per-item refusal path runs.
 
 - Where `DISPATCH_CLICKHOUSE_URL` is set, each Dispatch process whose roles include `worker` applies Legion's event store schema to that ClickHouse at boot (`internal/dispatch/telemetry`, whose `REFERENCE.md` lists each table), in the background and under a Postgres advisory key of its own, so a ClickHouse that is down holds neither the boot nor the Postgres migrations.
-  Only `worker` needs the schema login and writes migration versions, project-visibility snapshots, exact public-release proofs for stored private records and the change marks of their issues.
+  Only `worker` needs the schema login and writes migration versions and each project's visibility, which the public views use to hide private projects' rows.
   An `api` process reads the store's views with the URL and read login alone, without a schema login.
-  Public record views and record-derived issue events use one physical-record eligibility rule: canonical public records, or validated private records with their exact publication proof.
-  Stage derivation applies that rule before choosing each run's latest payload, merging launches or calculating intervals, using one audience-aware calculation for authorized and public reads.
-  The heavy rule views carry the audience as a grouping key in one plain calculation, so a bounded refresh computes both arrays without nested parameterized-view analysis.
-  Shared inputs feed both audiences; reader wrappers and stored tuple fields omit the discriminator.
-  Existing bounded refreshes store public visits, intervals and visit-segment cuts separately from authorized arrays, and mark each row that has them (`public_ready`).
-  A row from before that split keeps its public history: the public reads its authorized arrays, but only while the store holds no private record of its issue, which each read asks again.
-  The worker marks the affected issue changed before it stores the proof, because a stored proof is never captured again.
-  The proof's view marks the issue once more, so a refresh that ran between the two does not leave it out.
-  Current public-project, repository and check-result gates remain read-time restrictions.
-  A proof certifies only an identity captured before a fresh source visibility read that finds its project public; neither a delayed snapshot insert nor a new record inherits another record's proof.
-  Candidate capture and proof failures leave visibility refresh running, and neither reader role may select the proof table or the internal audience helpers.
   Every other row is the reader's: Redpanda Connect, on the configuration the schema ships, reads the owners' subjects of the bus through a JetStream durable for each stream, and the typed tables keep one row for each event under its owner's id, because the bus delivers at least once.
   The schema is the repository's, forward only, applied once per version, and records each version in `events.legion_schema_versions`.
-  The designated listener migrates the existing notification reader durable additively in place; its create-only ensure never replaces a deployed durable.
-  Private record publication requires compatible deployed readers and the applied typed-view migration, not merely updated declarations.
 
 - Dispatch's daemon-state transport is generated from the daemon's exported JSON Schemas; the fields it takes are listed in `packages/contracts/scripts/gen-go-daemon-state.ts`, and observations retain their own conversions.
   Frozen producer fixtures are checked strictly for drift, while live decoding accepts additive members and unknown event kinds.
@@ -796,6 +783,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A private record that passes is then cut for its reader as its public form is, and in the list of expired messages it is judged by the same two rules.
   For a public one there are two rules: an edge's relay and its socket share one, since an edge passes only its sessions' own projects and holds no list of private ones, and an ordinary listener keeps its own.
   A registration with a broker's token that leaves out a project that the entry or an edge's admission names narrows both once, before its topics are judged, where the listener can read the session's known-session record and the recorded key or proof allows the registration.
+  It writes the entry before the admission: where a newer registration has replaced the entry, the admission must stay as wide as that entry, since an edge gives every frame back while the two differ.
   So no later refusal or failure leaves the access of an earlier token in place, whatever the consumer's filter still matches, unless this listener's copy of the entry still lacks what another replica has just stored; then the session's next registration narrows it.
   If the narrowing itself fails, the registration is answered 503, and the entry keeps the earlier projects until a retry narrows it.
   An entry left with no project reads as one whose scope nothing recorded, never as a token of no project's, which every token is shown; the write lands only while the entry carries the admission token, broker-token mark and projects its first read found, so a registration admitted since, or a role claim's credential naming other projects recorded since, keeps its own token's projects.
@@ -913,6 +901,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Message routing and other topic families compare the old and project forms through `contracts.TopicForms`.
   Go code tells a per-session form and its session only through `contracts.PerSessionFormOf`; a statement or configuration that reads one builds its pattern from the form's native prefix, or a test holds its literal to that prefix.
   Private routing is no `TopicForms` synonym: a session consumer's filter expands canonical record interests statically into their private physical forms, independent of current visibility or authorized projects, and the relay validates the wrapper, inner record subject and carried project, issue and type before enforcing the per-message private-project gate.
+  That filter names the private form whether or not a subject of the stream takes it, so once the stream does, a session gets those records with no new registration.
   A record on a private subject needs no listing: its validated lane names the project, whether or not the private-project listing does, and the three gates above judge it by the session's projects.
   A service's session, which has no projects, gets each valid private record from an ordinary listener.
   A copy that was first published on a private subject is judged as that record, whatever subject it arrives on.

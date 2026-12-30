@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -41,6 +42,7 @@ func TestDispatchGrantPublishesOnlyThePrivateRecordFamily(t *testing.T) {
 		Name: bus.Stream, Subjects: bus.StreamCarriedSubjects(), Storage: natsgo.MemoryStorage,
 	})
 	require.NoError(t, err)
+	bustest.CarryPrivateRecords(t, js)
 
 	conn, refusals := streamNamesConnection(t, server.URL(), seed, "dispatch")
 	denied, deniedRefusals := streamNamesConnection(t, server.URL(), deniedSeed, "dispatch without private records")

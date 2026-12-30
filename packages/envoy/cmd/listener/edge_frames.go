@@ -305,9 +305,6 @@ type edgeAdmissions struct {
 	admitted map[string]*edgeAdmission
 }
 
-// edgeAdmission is one admission of a session: its pointer tells it from every other. An admission
-// is recorded before the session's entry is stored, and unstored says the entry may still be
-// missing.
 type edgeAdmission struct {
 	projects []string
 	at       time.Time
@@ -345,9 +342,6 @@ func (a *edgeAdmissions) held(sessionID string) *edgeAdmission {
 	return a.admitted[sessionID]
 }
 
-// stands says whether held, read before a registration was judged, is still the session's
-// admission: another one is newer, and one whose entry is not stored yet belongs to a registration
-// or a role claim that is under way.
 func (a *edgeAdmissions) stands(sessionID string, held *edgeAdmission) bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()

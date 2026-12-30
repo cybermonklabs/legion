@@ -17,7 +17,6 @@ func TestStreamCarriedSubjectsAreMainsList(t *testing.T) {
 	require.Equal(t, []string{
 		"notifications.agent.>",
 		"notifications.dispatch.>",
-		"private.*.notifications.dispatch.record.>",
 		"notifications.github.>",
 		"notifications.slack.>",
 		"notifications.legion.>",

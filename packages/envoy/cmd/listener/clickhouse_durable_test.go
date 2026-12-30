@@ -12,24 +12,16 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-type countedCreates struct {
-	asked      int
-	migrated   int
-	ensureErr  error
-	migrateErr error
-}
+type countedCreates struct{ asked int }
 
 func (c *countedCreates) EnsureClickHouseDurable(context.Context) error {
 	c.asked++
-	return c.ensureErr
-}
-
-func (c *countedCreates) MigrateClickHousePrivateRecordFilter(context.Context) error {
-	c.migrated++
-	return c.migrateErr
+	return nil
 }
 
 func TestOnlyAListenerThatHoldsTheConsumerCallsCreatesClickHousesDurable(t *testing.T) {
@@ -56,8 +48,8 @@ func TestOnlyAListenerThatHoldsTheConsumerCallsCreatesClickHousesDurable(t *test
 			var logs bytes.Buffer
 			creates := &countedCreates{}
 			asked, unread := ensureClickHouseDurable(t.Context(), slog.New(slog.NewTextHandler(&logs, nil)), row.edge, row.host, row.holds, creates)
-			if creates.asked != row.asked || creates.migrated != row.asked || asked != (row.asked == 1) || unread != row.unread {
-				t.Fatalf("the start ensured %d times, migrated %d times (reported %t, unread %t), want %d each (unread %t)", creates.asked, creates.migrated, asked, unread, row.asked, row.unread)
+			if creates.asked != row.asked || asked != (row.asked == 1) || unread != row.unread {
+				t.Fatalf("the start asked for the durable %d times (reported %t, unread %t), want %d (unread %t)", creates.asked, asked, unread, row.asked, row.unread)
 			}
 			warned := strings.Contains(logs.String(), "level=WARN")
 			if warned != (row.warned != "") {
@@ -70,31 +62,55 @@ func TestOnlyAListenerThatHoldsTheConsumerCallsCreatesClickHousesDurable(t *test
 	}
 }
 
-func TestClickHouseDurableStartupReportsAFailureAndMigratesOnlyAnEnsuredDurable(t *testing.T) {
+// TestAStartLeavesPrivateRecordsOutOfClickHousesDurable: the stream takes a private record and then a
+// public one, and the durable gets the public one alone, whether the listener's start made the
+// durable or found the one of an earlier build.
+func TestAStartLeavesPrivateRecordsOutOfClickHousesDurable(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name                  string
-		ensureErr, migrateErr error
-		migrations            int
-		failed                bool
-		warned                string
+		name  string
+		found []string
 	}{
-		{"an ensured durable is migrated", nil, nil, 1, false, ""},
-		{"a durable that could not be ensured is not migrated", errors.New("nats: timeout"), nil, 0, true, ""},
-		{"a failed migration is reported", nil, errors.New("private filters overlap"), 1, true, "private filters overlap"},
+		{"which it makes", nil},
+		{"which it finds", []string{"notifications.dispatch.>"}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			var logs bytes.Buffer
-			client := &countedCreates{ensureErr: row.ensureErr, migrateErr: row.migrateErr}
-			asked, failed := ensureClickHouseDurable(t.Context(), slog.New(slog.NewTextHandler(&logs, nil)), nil, false,
-				func(context.Context) (bool, error) { return true, nil }, client)
-			if !asked || failed != row.failed || client.asked != 1 || client.migrated != row.migrations {
-				t.Fatalf("startup = asked %t, failed %t, %d ensures, %d migrations; want asked, failed %t, 1 ensure, %d migrations",
-					asked, failed, client.asked, client.migrated, row.failed, row.migrations)
+			ctx := testwait.Context(t)
+			client, err := bus.ConnectOwningStream([]string{testnats.URL(t)}, bus.WithReplicas(1))
+			if err != nil {
+				t.Fatalf("connect: %v", err)
 			}
-			if row.warned != "" && (!strings.Contains(logs.String(), "level=WARN") || !strings.Contains(logs.String(), row.warned)) {
-				t.Fatalf("startup did not report %q: %s", row.warned, logs.String())
+			t.Cleanup(client.Close)
+			js := client.JS()
+			bustest.CarryPrivateRecords(t, js)
+			if row.found != nil {
+				earlier := bus.ClickHouseDurableConfig()
+				earlier.FilterSubjects = row.found
+				if _, err := js.AddConsumer(bus.Stream, &earlier); err != nil {
+					t.Fatalf("make the earlier build's durable: %v", err)
+				}
+			}
+			granted := func(context.Context) (bool, error) { return true, nil }
+			if asked, unread := ensureClickHouseDurable(ctx, slog.New(slog.DiscardHandler), nil, false, granted, client); !asked || unread {
+				t.Fatalf("the start asked for the durable: %t, and read no grant: %t", asked, unread)
+			}
+			const public = "notifications.dispatch.record.PUB.PUB-1.plan.recorded"
+			for _, subject := range []string{"private.PRIV.notifications.dispatch.record.PRIV.PRIV-1.plan.recorded", public} {
+				if _, err := js.Publish(subject, []byte("{}")); err != nil {
+					t.Fatalf("store %s: %v", subject, err)
+				}
+			}
+			reader, err := js.PullSubscribe("", bus.ClickHouseDurable, natsgo.Bind(bus.Stream, bus.ClickHouseDurable))
+			if err != nil {
+				t.Fatalf("read the durable: %v", err)
+			}
+			messages, err := reader.Fetch(1, natsgo.Context(ctx))
+			if err != nil || len(messages) != 1 || messages[0].Subject != public {
+				t.Fatalf("the durable's first message: %v (%v), want the one on %s", messages, err, public)
+			}
+			if info, err := js.ConsumerInfo(bus.Stream, bus.ClickHouseDurable); err != nil || info.NumPending != 0 {
+				t.Fatalf("the durable after the public record: %+v (%v), want nothing more", info, err)
 			}
 		})
 	}

@@ -330,7 +330,7 @@ func runTwo(t *testing.T, client *telemetry.Client) int {
 // which it reads through its public view; and Dispatch's views (dispatchReadViews), each read
 // through its public view too. events.github_rate's malformed count,
 // events.github_rate_malformed, names no project, and legion_reader reads it.
-var readerWithheld = slices.Concat([]string{"bus", "bus_in", "dispatch_events", "dispatch_events_history", "dispatch_records", "dispatch_record_publications", "project_visibility", "project_visibility_ranked", "public_projects",
+var readerWithheld = slices.Concat([]string{"bus", "bus_in", "dispatch_events", "dispatch_events_history", "dispatch_records", "project_visibility", "project_visibility_ranked", "public_projects",
 	"private_repositories", "legion_state_events", "legion_worker_events", "github_deliveries", "envoy_delivery_ends",
 	"ci_jobs", "ci_runs", "ci_markers", "github_rate", "github_rate_hour_cells", "github_rate_stream_hours", "github_rate_stream_days",
 	"github_rate_hour_callers", "github_rate_listed_callers", "github_rate_holds", "github_rate_readings", githubUseEngine, "code_repositories",
@@ -340,10 +340,6 @@ var readerWithheld = slices.Concat([]string{"bus", "bus_in", "dispatch_events", 
 	"ci_run_requests", "ci_job_steps", "repository_ci_heads", "repository_ci_double_runs", "repository_ci_queue_moves", "pull_request_reviews"}, timelineViews,
 	versionsBlockersViews, acceptanceEdgesViews, projectDeploysViews, prerequisiteEdgesObjects, repositoryCIViews, reviewRoundsViews, dispatchReadViews, storedCIObjects,
 	storedBlockerObjects)
-
-var definerOnlyObjects = []string{"dispatch_record_publications", "private_record_issues", "dispatch_records_public_eligible", "dispatch_records_for",
-	"issue_events_by_audience", "stage_visits_by_audience", "issue_intervals_by_audience", "issue_timeline_by_audience", "stage_visit_versions_by_audience",
-	"issue_segment_figures_by_audience", "issue_stage_figures_by_audience", "stage_stats_by_audience", "issue_type_summaries_by_audience", "stored_visit_segments_by_audience"}
 
 var storedCIObjects = []string{"issue_ci_rows", "pull_request_heads_of", "issue_ci_run_attempts_of", "issue_ci_jobs_of", "issue_ci_runs_of",
 	"issue_ci_summary_of", "issue_design_gate_holds_of", "stored_visit_segments", "visit_segment_rows"}
@@ -434,11 +430,24 @@ func sampleArguments(t *testing.T, store *telemetrytest.Store) (map[string]strin
 	return arguments, problems
 }
 
+// The reader roles' grants and limits. legion_dispatch_reader reads every table and view of the
+// migrations, a parameterized view with a sample value for each parameter (sampleArguments);
+// legion_reader reads each but readerWithheld, the views among them, and is refused each of
+// readerWithheld (ACCESS_DENIED), each refusal's control being legion_dispatch_reader's answer to
+// the same query. A view with a parameter no sample stands for fails the test, so no view goes
+// unread: the control is a view of the test's own with such a parameter. The migrations load no
+// row of the repository list. legion_dispatch_reader reads under Dispatch's read limits, which a
+// query can lower, cannot raise, and cannot take away by setting one to 0, which ClickHouse reads
+// as no limit; a read past a limit fails, and no query of it runs on more than 2 threads. Each
+// limit's control is the same query as legion_reader, which runs under no such limit and answers
+// it. Both roles carry the join setting (query_plan_join_swap_table = 0) and read with the query
+// condition cache off (use_query_condition_cache = 0) with no setting on the query; their control
+// is the admin login.
 func TestTheReaderRolesReadTheStoreUnderTheirLimits(t *testing.T) {
 	store := migratedStore(t)
 	tables := strings.Fields(store.Query(t, telemetrytest.Admin, "SELECT name FROM system.tables WHERE database = 'events' AND engine != 'MaterializedView' ORDER BY name"))
 	made := slices.Concat([]string{"dispatch_events_public", "dispatch_records_public", "bus_freshness", "legion_schema_versions", "github_rate_malformed"},
-		readerWithheld, definerOnlyObjects, slices.Collect(maps.Keys(telemetrytest.TypedTables)))
+		readerWithheld, slices.Collect(maps.Keys(telemetrytest.TypedTables)))
 	for _, lane := range laneViews {
 		made = append(made, lane.view)
 	}
@@ -458,17 +467,6 @@ func TestTheReaderRolesReadTheStoreUnderTheirLimits(t *testing.T) {
 	}
 	for _, table := range tables {
 		read := "SELECT count() FROM events." + table + arguments[table]
-		if slices.Contains(definerOnlyObjects, table) {
-			authorized := strings.Replace(read, "audience = "+sampleValues["String"], "audience = 'authorized'", 1)
-			for _, login := range []telemetry.Login{telemetrytest.Reader, telemetrytest.DispatchReader} {
-				for _, query := range []string{read, authorized} {
-					if _, err := store.Client(login).Query(t.Context(), query); !telemetry.IsCode(err, accessDenied) {
-						t.Errorf("%s: %s = %v, want ACCESS_DENIED", login.User, query, err)
-					}
-				}
-			}
-			continue
-		}
 		count := store.Query(t, telemetrytest.DispatchReader, read)
 		if table == "code_repositories" && count != "0" {
 			t.Errorf("the migration populated the repository list: %s rows", count)
@@ -480,10 +478,6 @@ func TestTheReaderRolesReadTheStoreUnderTheirLimits(t *testing.T) {
 		if _, err := store.Client(telemetrytest.Reader).Query(t.Context(), read); !telemetry.IsCode(err, accessDenied) {
 			t.Errorf("legion_reader reading events.%s = %v, want ACCESS_DENIED", table, err)
 		}
-	}
-	const callersRights = "SELECT arraySort(groupArray(name)) FROM system.tables WHERE database = 'events' AND notEmpty(parameterized_view_parameters) AND name IN ('%s') AND create_table_query NOT LIKE '%%SQL SECURITY INVOKER%%'"
-	if got := store.Query(t, telemetrytest.Admin, fmt.Sprintf(callersRights, strings.Join(definerOnlyObjects, "', '"))); got != "[]" {
-		t.Errorf("the helpers %s take a parameter and run as their definer, want each to run with its caller's rights", got)
 	}
 	if err := store.Client(telemetrytest.Admin).Exec(t.Context(), "CREATE VIEW events.limits_control AS SELECT {n:UInt8} AS n"); err != nil {
 		t.Fatalf("control: make a view of a parameter no sample stands for: %v", err)

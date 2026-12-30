@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"reflect"
@@ -14,6 +15,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -134,6 +136,30 @@ func TestABroadRecordInterestIsKeptWhileAnotherProjectIsPrivate(t *testing.T) {
 	}
 }
 
+// TestASessionGetsPrivateRecordsOnceTheStreamTakesThem: a session registers for a project's records
+// while the stream takes no private one. Once the stream does, the session gets the next private
+// record with no new registration.
+func TestASessionGetsPrivateRecordsOnceTheStreamTakesThem(t *testing.T) {
+	t.Parallel()
+	const private = "private.PRIV.notifications.dispatch.record.PRIV.PRIV-1.plan.recorded"
+	url := testnats.URL(t)
+	deployNewerBuildsStreamOf(t, url, slices.DeleteFunc(bus.StreamCarriedSubjects(), func(subject string) bool {
+		return bus.SubjectsOverlap(subject, contracts.PrivatePrefix+">")
+	}))
+	rig := newPrivateRigWith(t, privateRigOptions{url: url})
+	standIn := startSessionStandIn(t, rig.url, privOwner, answerDone)
+	requireStatus(t, rig.subscribe(t, rig.namedToken(privOwner, "PRIV"), privOwner, "notifications.dispatch.record.PRIV.>"), http.StatusOK, "the registration before the stream takes a private record")
+	public := storePrivateRecord(t, rig, "notifications.dispatch.record.PRIV.PRIV-1.plan.recorded", "PRIV", "PRIV-1", "plan.recorded", "public-plan")
+	requireFrames(t, standIn.receive(t, 1), public)
+	if name, err := rig.harness.client.JS().StreamNameBySubject(private); !errors.Is(err, natsgo.ErrNoMatchingStream) {
+		t.Fatalf("stream %q (%v) takes %s before the lane is there", name, err, private)
+	}
+
+	later := storePrivateRecord(t, rig, private, "PRIV", "PRIV-1", "plan.recorded", "private-plan")
+
+	requireFrames(t, standIn.receive(t, 1), later)
+}
+
 func storePrivateRecord(t *testing.T, rig *privateRig, subject, project, issue, typ, identity string) contracts.Envelope {
 	t.Helper()
 	return storeRecordOn(t, rig.relayRig, subject, project, issue, typ, identity)
@@ -153,7 +179,11 @@ func storeRecordOn(t *testing.T, rig *relayRig, subject, project, issue, typ, id
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := rig.harness.client.JS().Publish(subject, data); err != nil {
+	js := rig.harness.client.JS()
+	if strings.HasPrefix(subject, contracts.PrivatePrefix) {
+		bustest.CarryPrivateRecords(t, js)
+	}
+	if _, err := js.Publish(subject, data); err != nil {
 		t.Fatalf("store %s: %v", subject, err)
 	}
 	return item
@@ -629,6 +659,7 @@ func TestARelaySocketCutsAPrivateRecordForItsOwnToken(t *testing.T) {
 	subject := contracts.PrivateSubject("PRIV", canonical)
 	hidden := "PUB-" + strings.Repeat("9", limit)
 	data := outboxFrame(t, issueEvent("PRIV", "plan.recorded", nil), `{"tasks":[{"id":"a","child_issue":"`+hidden+`"}]}`, canonical)
+	bustest.CarryPrivateRecords(t, client.JS())
 	ack, err := client.JS().Publish(subject, data)
 	if err != nil {
 		t.Fatal(err)
