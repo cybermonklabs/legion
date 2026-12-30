@@ -2351,7 +2351,8 @@ esac
         """When npm has a version but no GitHub release tag exists (manual first
         publication), the automatic planner compares packed content against the
         registry archive.  Identical bytes skip with resolved_version set to the
-        npm version.  Changed bytes allocate a version past npm's."""
+        npm version.  Changed bytes allocate a version past npm's.
+        A failed registry lookup or comparison must refuse the plan."""
         workspace = self.work / "npm-no-tag"
         workspace.mkdir()
         origin = workspace / "origin.git"
@@ -2372,67 +2373,89 @@ esac
         bin_dir.mkdir()
         (bin_dir / "gh").write_text("#!/usr/bin/env bash\nexit 1\n")
         (bin_dir / "gh").chmod(0o755)
-        # npm stub: view returns 0.0.1, pack creates a minimal tarball.
-        npm_calls = workspace / "npm-calls.log"
-        (bin_dir / "npm").write_text(
-            '#!/usr/bin/env bash\n'
-            'printf "%s\\n" "$*" >> "' + str(npm_calls) + '"\n'
-            'case "$1" in\n'
-            '  view) printf \'"0.0.1"\\n\' ;;\n'
-            '  pack)\n'
-            '    dest=""\n'
-            '    for arg in "$@"; do\n'
-            '      if [ "$prev" = "--pack-destination" ]; then dest="$arg"; fi\n'
-            '      prev="$arg"\n'
-            '    done\n'
-            '    mkdir -p "$dest"\n'
-            '    tdir=$(mktemp -d)\n'
-            '    mkdir -p "$tdir/package"\n'
-            '    printf \'{"name":"@sjawhar/pi-cipher","version":"0.0.1"}\\n\' > "$tdir/package/package.json"\n'
-            '    tar -czf "$dest/sjawhar-pi-cipher-0.0.1.tgz" -C "$tdir" package\n'
-            '    rm -rf "$tdir"\n'
-            '    ;;\n'
-            '  *) printf \'{"error":{"code":"EUNKNOWN"}}\\n\'; exit 1 ;;\n'
-            'esac\n')
-        (bin_dir / "npm").chmod(0o755)
-        # Copy release-plan.sh to a temp scripts dir so we can place a
-        # controlled release-pack-decision.sh alongside it.
+        # Copy release-plan.sh so we can place a controlled pack-decision alongside.
         plan_scripts = workspace / "scripts"
         plan_scripts.mkdir()
         shutil.copy(SCRIPTS / "release-plan.sh", plan_scripts / "release-plan.sh")
-        for decision in ("unchanged", "changed"):
-            with self.subTest(decision=decision):
-                npm_calls.unlink(missing_ok=True)
-                notes.unlink(missing_ok=True)
-                (plan_scripts / "release-pack-decision.sh").write_text(
-                    '#!/usr/bin/env bash\nprintf "%s\\n" "' + decision + '"\n')
-                (plan_scripts / "release-pack-decision.sh").chmod(0o755)
-                result = subprocess.run(
-                    ["bash", str(plan_scripts / "release-plan.sh"),
-                     "pi-cipher-v", "plugins/pi-cipher", str(notes),
-                     "--npm", "@sjawhar/pi-cipher"],
-                    capture_output=True, text=True, cwd=str(repo),
-                    env=git_env | {"GITHUB_REPOSITORY": "example/project",
-                                   "PATH": f"{bin_dir}:{os.environ['PATH']}"})
-                output = dict(line.split("=", 1) for line in result.stdout.splitlines() if "=" in line)
-                if decision == "unchanged":
-                    self.assertEqual(result.returncode, 0, result.stderr)
-                    self.assertEqual(output.get("skip"), "true",
-                                     f"identical bytes must skip, got: {result.stdout}")
-                    self.assertEqual(output.get("previous"), "0.0.1",
-                                     f"previous must be the npm version, got: {result.stdout}")
-                    self.assertEqual(output.get("resolved_version"), "0.0.1",
-                                     f"resolved_version must be the npm version, got: {result.stdout}")
-                else:
-                    self.assertEqual(result.returncode, 0, result.stderr)
-                    self.assertEqual(output.get("skip"), "false",
-                                     f"changed bytes must plan, got: {result.stdout}")
-                    self.assertEqual(output.get("version"), "0.0.2",
-                                     f"version must be past npm, got: {result.stdout}")
-                    self.assertEqual(output.get("previous"), "0.0.0",
-                                     f"previous must stay 0.0.0, got: {result.stdout}")
-                    self.assertEqual(output.get("resolved_version"), "0.0.2",
-                                     f"resolved_version must match version, got: {result.stdout}")
+        common_env = git_env | {"GITHUB_REPOSITORY": "example/project",
+                                "PATH": f"{bin_dir}:{os.environ['PATH']}"}
+
+        def run_plan():
+            return subprocess.run(
+                ["bash", str(plan_scripts / "release-plan.sh"),
+                 "pi-cipher-v", "plugins/pi-cipher", str(notes),
+                 "--npm", "@sjawhar/pi-cipher"],
+                capture_output=True, text=True, cwd=str(repo), env=common_env)
+
+        # --- Fault 1: npm lookup failure (ETIMEDOUT) must refuse ---
+        with self.subTest("npm_lookup_failure"):
+            (bin_dir / "npm").write_text(
+                '#!/usr/bin/env bash\n'
+                'printf \'{"error":{"code":"ETIMEDOUT"}}\\n\'\n'
+                'exit 1\n')
+            (bin_dir / "npm").chmod(0o755)
+            result = run_plan()
+            self.assertNotEqual(result.returncode, 0,
+                                 f"ETIMEDOUT must refuse: {result.stdout}")
+            self.assertIn("refusing to plan", result.stderr)
+
+        # --- Fault 2: npm view OK but comparison fails must refuse ---
+        with self.subTest("comparison_failure"):
+            (bin_dir / "npm").write_text(
+                '#!/usr/bin/env bash\n'
+                'printf \'"1.0.0"\\n\'\n')
+            (bin_dir / "npm").chmod(0o755)
+            (plan_scripts / "release-pack-decision.sh").write_text(
+                '#!/usr/bin/env bash\n'
+                'printf "download failed\\n" >&2\n'
+                'exit 1\n')
+            (plan_scripts / "release-pack-decision.sh").chmod(0o755)
+            result = run_plan()
+            self.assertNotEqual(result.returncode, 0,
+                                 f"comparison failure must refuse: {result.stdout}")
+            self.assertIn("pack comparison", result.stderr)
+
+        # --- Unchanged: identical bytes skip with npm version ---
+        with self.subTest("unchanged"):
+            notes.unlink(missing_ok=True)
+            (bin_dir / "npm").write_text(
+                '#!/usr/bin/env bash\n'
+                'printf \'"0.0.1"\\n\'\n')
+            (bin_dir / "npm").chmod(0o755)
+            (plan_scripts / "release-pack-decision.sh").write_text(
+                '#!/usr/bin/env bash\nprintf "unchanged\\n"\n')
+            (plan_scripts / "release-pack-decision.sh").chmod(0o755)
+            result = run_plan()
+            output = dict(line.split("=", 1) for line in result.stdout.splitlines() if "=" in line)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(output.get("skip"), "true",
+                             f"identical bytes must skip, got: {result.stdout}")
+            self.assertEqual(output.get("previous"), "0.0.1",
+                             f"previous must be the npm version, got: {result.stdout}")
+            self.assertEqual(output.get("resolved_version"), "0.0.1",
+                             f"resolved_version must be the npm version, got: {result.stdout}")
+
+        # --- Changed: different bytes plan past npm version ---
+        with self.subTest("changed"):
+            notes.unlink(missing_ok=True)
+            (bin_dir / "npm").write_text(
+                '#!/usr/bin/env bash\n'
+                'printf \'"0.0.1"\\n\'\n')
+            (bin_dir / "npm").chmod(0o755)
+            (plan_scripts / "release-pack-decision.sh").write_text(
+                '#!/usr/bin/env bash\nprintf "changed\\n"\n')
+            (plan_scripts / "release-pack-decision.sh").chmod(0o755)
+            result = run_plan()
+            output = dict(line.split("=", 1) for line in result.stdout.splitlines() if "=" in line)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(output.get("skip"), "false",
+                             f"changed bytes must plan, got: {result.stdout}")
+            self.assertEqual(output.get("version"), "0.0.2",
+                             f"version must be past npm, got: {result.stdout}")
+            self.assertEqual(output.get("previous"), "0.0.0",
+                             f"previous must stay 0.0.0, got: {result.stdout}")
+            self.assertEqual(output.get("resolved_version"), "0.0.2",
+                             f"resolved_version must match version, got: {result.stdout}")
 
     def test_noisy_prebuild_does_not_alter_decision(self):
         """Prebuild stdout must not appear in the captured decision."""

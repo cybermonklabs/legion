@@ -158,41 +158,37 @@ if [ -z "$content_decision" ] && [ ${#npm_packages[@]} -gt 0 ] && [ "$#" -eq 0 ]
     pre_build_args=(--pre-build "$pre_build_script")
   fi
   if [ "$previous" = 0.0.0 ]; then
-    # Check whether the package already exists on npm (manual first publication
-    # without a GitHub release tag).  When the registry holds a version whose
-    # bytes match the current source, skip instead of allocating a redundant
-    # patch.  When the bytes differ, plan normally.
+    # Look up the registry to decide whether this is a first release or a
+    # manual publication without a tag.  A genuine E404 means the package
+    # is not on npm: skip immediately without a second query.  A non-E404
+    # failure (ETIMEDOUT, auth, network) is not safe to infer from: refuse
+    # the plan so the caller sees the error instead of a silent reservation.
     npm_published=''
     for name in "${npm_packages[@]}"; do
-      if npm_result=$(npm view --json --prefer-online "$name" version 2>/dev/null); then
+      if npm_result=$(npm view --json --prefer-online "$name" version); then
         npm_published=$(jq -er 'strings' <<< "$npm_result") || true
         if [ -n "$npm_published" ]; then break; fi
+      elif jq -e '.error.code == "E404"' >/dev/null <<< "$npm_result"; then
+        printf 'release-plan.sh: %s is not on npm and has no prior release; skipping\n' "$name" >&2
+        skip_release false
+      else
+        printf 'release-plan.sh: npm lookup failed for %s; refusing to plan without registry state\n' "$name" >&2
+        exit 1
       fi
     done
-    if [ -n "$npm_published" ]; then
-      npm_prev_dest="$work/npm-prev"
-      mkdir -p "$npm_prev_dest"
-      npm_downloaded=false
-      for name in "${npm_packages[@]}"; do
-        if npm pack "$name@$npm_published" --pack-destination "$npm_prev_dest" >/dev/null 2>&1; then
-          npm_downloaded=true
-          break
-        fi
-      done
-      if $npm_downloaded; then
-        npm_prev_tgz=("$npm_prev_dest"/*.tgz)
-        content_decision=$("$root/release-pack-decision.sh" "${pre_build_args[@]}" --previous-tarball "${npm_prev_tgz[0]}" "$package" "${npm_packages[@]}") || {
-          printf 'release-plan.sh: pack comparison against npm %s failed for %s\n' "$npm_published" "$package" >&2
-          exit 1
-        }
-        if [ "$content_decision" = unchanged ]; then
-          previous=$npm_published
-        fi
-      else
-        content_decision=changed
-      fi
-    else
-      content_decision=changed
+    if [ -z "$npm_published" ]; then
+      printf 'release-plan.sh: npm returned no valid version for %s; refusing to plan\n' "${npm_packages[0]}" >&2
+      exit 1
+    fi
+    # Compare against the published archive.  release-pack-decision.sh
+    # validates the version format, downloads the archive and runs the
+    # hash comparison.  A download failure exits non-zero.
+    content_decision=$("$root/release-pack-decision.sh" "${pre_build_args[@]}" "$package" "$npm_published" "${npm_packages[@]}") || {
+      printf 'release-plan.sh: pack comparison against npm %s failed for %s\n' "$npm_published" "$package" >&2
+      exit 1
+    }
+    if [ "$content_decision" = unchanged ]; then
+      previous=$npm_published
     fi
   else
     content_decision=$("$root/release-pack-decision.sh" "${pre_build_args[@]}" "$package" "$previous" "${npm_packages[@]}") || {
