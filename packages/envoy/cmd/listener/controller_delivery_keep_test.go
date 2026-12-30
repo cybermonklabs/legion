@@ -1356,7 +1356,7 @@ func TestAStaleHandoverPendingNoticeIsDeclinedAfterAControllerClaim(t *testing.T
 	require.Equal(t, framePass, rig.relays.controllerDeliveryFrame(ctx, recipient, "stream", older).action)
 }
 
-func serveKeptControllerDelivery(t *testing.T, client *bus.Client, gate *dispatchstore.ControllerDeliveryGate) *nats.Subscription {
+func serveKeptControllerDelivery(t *testing.T, client *bus.Client, gate *dispatchstore.ControllerDeliveryGate, reservations ...func(bus.ControllerDeliveryReserveRequest)) *nats.Subscription {
 	t.Helper()
 	ctx := testwait.Context(t)
 	sub, err := client.ServeControllerDelivery(ctx, func(ctx context.Context, operation string, data []byte) bus.ControllerDeliveryAnswer {
@@ -1367,6 +1367,9 @@ func serveKeptControllerDelivery(t *testing.T, client *bus.Client, gate *dispatc
 			})
 		case bus.ControllerDeliveryReserveOperation:
 			return keptDeliveryTestReply(data, func(req bus.ControllerDeliveryReserveRequest) (any, error) {
+				for _, observe := range reservations {
+					observe(req)
+				}
 				return struct{}{}, gate.Reserve(ctx, req.SessionID, req.Epoch, req.Permit)
 			})
 		case bus.ControllerDeliveryFinishOperation:

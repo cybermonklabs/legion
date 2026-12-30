@@ -126,6 +126,27 @@ func (rig historicalMailTestRig) quarantine(t *testing.T, delivery *jetstream.Ms
 	require.False(t, answer.Settled)
 }
 
+func historicalHandoverPrincipals(t *testing.T, rig historicalMailTestRig, principals map[string]string) jetstream.KeyValue {
+	t.Helper()
+	ctx := t.Context()
+	known, err := rig.js.CreateKeyValue(ctx, jetstream.KeyValueConfig{Bucket: bus.KnownSessionBucket})
+	require.NoError(t, err)
+	for sessionID, principal := range principals {
+		writeHistoricalHandoverPrincipal(t, known, sessionID, principal)
+	}
+	return known
+}
+
+func writeHistoricalHandoverPrincipal(t *testing.T, known jetstream.KeyValue, sessionID, principal string) {
+	t.Helper()
+	body, err := json.Marshal(map[string]any{
+		"session_id": sessionID, "principal": principal, "principal_recorded": true, "last_seen": time.Now().UnixMilli(),
+	})
+	require.NoError(t, err)
+	_, err = known.Put(t.Context(), sessionID, body)
+	require.NoError(t, err)
+}
+
 func (rig historicalMailTestRig) delivery() store.HistoricalDispatchMailDelivery {
 	return store.HistoricalDispatchMailDelivery{
 		StreamID: rig.request.StreamID, Sequence: rig.request.Sequence,
@@ -669,10 +690,81 @@ func TestHistoricalDispatchMailOperator(t *testing.T) {
 		require.NoError(t, rig.database.Pool.QueryRow(ctx, `select permit_id from historical_dispatch_mail`).Scan(&boundPermit))
 		require.Equal(t, permit.ID, boundPermit)
 	})
+	t.Run("pending handover cannot authorize an operator redirect", func(t *testing.T) {
+		ctx := t.Context()
+		rig := setupHistoricalMailTest(t, false)
+		rig.quarantine(t, nil)
+		known := historicalHandoverPrincipals(t, rig, map[string]string{historicalTestSuccessor: "user:historical-owner"})
+		_, err := known.Get(ctx, historicalTestSession)
+		require.ErrorIs(t, err, jetstream.ErrKeyNotFound)
+		handover := bus.HandoverSubject(historicalTestRole, historicalTestSession, historicalTestSuccessor)
+		require.NoError(t, rig.client.WriteHandoverRecord(ctx, handover, bus.TakeoverRecord{
+			Role: historicalTestRole, Previous: historicalTestSession, ClaimedAt: rig.stored.Time.UnixMilli(),
+		}))
+		before, err := rig.stream.Info(ctx)
+		require.NoError(t, err)
+		in := rig.delivery()
+		in.AuthorizationKind = "verified-deliberate"
+		in.DestinationSessionID = historicalTestSuccessor
+		_, err = rig.gate.DeliverHistoricalDispatchMail(ctx, rig.client, in)
+		require.ErrorIs(t, err, store.ErrHistoricalDispatchMailDenied, "a pending handover must withhold the operator redirect")
+		var unbound bool
+		require.NoError(t, rig.database.Pool.QueryRow(ctx, `
+			select authorization_ref is null and permit_id is null and delivered_sequence is null
+			from historical_dispatch_mail where stream_id = $1 and stream_sequence = $2`,
+			in.StreamID, in.Sequence).Scan(&unbound))
+		require.True(t, unbound)
+		_, err = rig.client.LastStoredMessage(ctx, contracts.LegacyAgentSubject(historicalTestSuccessor))
+		require.ErrorIs(t, err, nats.ErrMsgNotFound)
+		after, err := rig.stream.Info(ctx)
+		require.NoError(t, err)
+		require.Equal(t, before.State.LastSeq, after.State.LastSeq)
+	})
+	t.Run("operator rechecks a bound successor principal before publishing", func(t *testing.T) {
+		ctx := t.Context()
+		rig := setupHistoricalMailTest(t, false)
+		rig.quarantine(t, nil)
+		known := historicalHandoverPrincipals(t, rig, map[string]string{
+			historicalTestSession: "user:historical-owner", historicalTestSuccessor: "user:historical-owner",
+		})
+		handover := bus.HandoverSubject(historicalTestRole, historicalTestSession, historicalTestSuccessor)
+		require.NoError(t, rig.client.WriteHandoverRecord(ctx, handover, bus.TakeoverRecord{
+			Role: historicalTestRole, Previous: historicalTestSession, ClaimedAt: rig.stored.Time.UnixMilli(),
+		}))
+		record, err := rig.client.LastStoredMessage(ctx, handover)
+		require.NoError(t, err)
+		stream, err := rig.client.HistoricalMailStreamFromLeader(ctx)
+		require.NoError(t, err)
+		permit, err := rig.client.PrepareDeliveryPermit(ctx, "historical-mail-successor-before-send")
+		require.NoError(t, err)
+		in := rig.delivery()
+		in.DestinationSessionID = historicalTestSuccessor
+		subject := contracts.LegacyAgentSubject(historicalTestSuccessor)
+		_, err = rig.database.Pool.Exec(ctx, `
+			update historical_dispatch_mail set authorization_kind = $1, authorization_ref = $2,
+				authorized_by = $3, authorized_at = now(), destination_subject = $4,
+				delivery_stream_id = $5, delivery_stream_epoch = $6, permit_id = $7, permit_sequence = $8,
+				handover_role = $9, handover_sequence = $10
+			where stream_id = $5 and stream_sequence = $11`,
+			in.AuthorizationKind, in.AuthorizationRef, in.Operator, subject, stream.ID, stream.Epoch,
+			permit.ID, permit.Sequence, historicalTestRole, record.Sequence, in.Sequence)
+		require.NoError(t, err)
+		writeHistoricalHandoverPrincipal(t, known, historicalTestSuccessor, "user:another-person")
+		_, err = rig.gate.DeliverHistoricalDispatchMail(ctx, rig.client, in)
+		require.ErrorIs(t, err, store.ErrHistoricalDispatchMailDenied, "the bound successor's changed principal must withhold the publish")
+		_, err = rig.client.LastStoredMessage(ctx, subject)
+		require.ErrorIs(t, err, nats.ErrMsgNotFound)
+		after, err := rig.stream.Info(ctx)
+		require.NoError(t, err)
+		require.Equal(t, permit.Sequence, after.State.LastSeq)
+	})
 	t.Run("operator command delivers to the verified successor", func(t *testing.T) {
 		ctx := t.Context()
 		rig := setupHistoricalMailTest(t, false)
 		rig.quarantine(t, nil)
+		historicalHandoverPrincipals(t, rig, map[string]string{
+			historicalTestSession: "user:historical-owner", historicalTestSuccessor: "user:historical-owner",
+		})
 		handover := bus.HandoverSubject(historicalTestRole, historicalTestSession, historicalTestSuccessor)
 		require.NoError(t, rig.client.WriteHandoverRecord(ctx, handover, bus.TakeoverRecord{
 			Role: historicalTestRole, Previous: historicalTestSession, ClaimedAt: rig.stored.Time.UnixMilli(),

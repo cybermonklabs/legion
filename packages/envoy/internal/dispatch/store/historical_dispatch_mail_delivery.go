@@ -3,6 +3,7 @@ package store
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
@@ -18,6 +19,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/session"
 )
 
 var (
@@ -282,12 +284,43 @@ func historicalMailSuccessor(ctx context.Context, tx pgx.Tx, client *bus.Client,
 		sequence, err := client.ReadHistoricalMailHandover(ctx, role, previous, successor)
 		switch {
 		case err == nil:
+			if err := verifyHistoricalHandoverPrincipal(ctx, client, previous, successor); err != nil {
+				return "", 0, err
+			}
 			return role, sequence, nil
 		case !errors.Is(err, bus.ErrHistoricalMailCoordinates):
 			return "", 0, err
 		}
 	}
 	return "", 0, ErrHistoricalDispatchMailDenied
+}
+
+func verifyHistoricalHandoverPrincipal(ctx context.Context, client *bus.Client, previous, successor string) error {
+	known, err := bus.OpenKeyValue(ctx, client.Connection(), client.JS(), bus.KnownSessionBucket)
+	if err != nil {
+		return fmt.Errorf("%w: open the known-session store: %v", ErrHistoricalDispatchMailUnknown, err)
+	}
+	cutoff := time.Now().Add(-session.KnownSessionRetention).UnixMilli()
+	var principal string
+	for _, id := range []string{previous, successor} {
+		entry, err := known.ReadFromLeader(ctx, id)
+		if err != nil {
+			return fmt.Errorf("%w: read the session's principal: %v", ErrHistoricalDispatchMailUnknown, err)
+		}
+		if entry.Kind != bus.LeaderPut {
+			return ErrHistoricalDispatchMailDenied
+		}
+		var record session.KnownSession
+		if err := json.Unmarshal(entry.Value, &record); err != nil {
+			return fmt.Errorf("%w: decode the known-session record: %v", ErrHistoricalDispatchMailUnknown, err)
+		}
+		if !record.PrincipalRecorded || record.Principal == "" || record.LastSeen < cutoff ||
+			(principal != "" && record.Principal != principal) {
+			return ErrHistoricalDispatchMailDenied
+		}
+		principal = record.Principal
+	}
+	return nil
 }
 
 func (g *ControllerDeliveryGate) sendBoundHistoricalMail(ctx context.Context, client *bus.Client, in HistoricalDispatchMailDelivery, attempt historicalMailAttempt) (uint64, error) {
@@ -313,16 +346,16 @@ func (g *ControllerDeliveryGate) sendBoundHistoricalMail(ctx context.Context, cl
 			}
 			return client.CommitHistoricalKeptMail(broker, attempt.stream, attempt.permit, attempt.effect, cursor)
 		}
+		if operatorQuarantine {
+			if err := verifyHistoricalOperatorOriginal(broker, client, in, attempt); err != nil {
+				return err
+			}
+		}
 		if attempt.handoverRole != "" {
 			if _, err := controllerProjectionReady(tx.QueryRow(broker, controllerDeliveryInitialized+` for update`)); err != nil {
 				return err
 			}
 			if err := verifyHistoricalMailSuccessor(broker, tx, client, attempt); err != nil {
-				return err
-			}
-		}
-		if operatorQuarantine {
-			if err := verifyHistoricalOperatorOriginal(broker, client, in, attempt); err != nil {
 				return err
 			}
 		}
@@ -350,7 +383,7 @@ func verifyHistoricalMailSuccessor(ctx context.Context, tx pgx.Tx, client *bus.C
 	if err != nil || sequence != attempt.handoverSequence {
 		return ErrHistoricalDispatchMailDenied
 	}
-	return nil
+	return verifyHistoricalHandoverPrincipal(ctx, client, previous, successor)
 }
 
 func (g *ControllerDeliveryGate) finishHistoricalMailAttempt(ctx context.Context, in HistoricalDispatchMailDelivery, attempt historicalMailAttempt, sequence uint64) (bool, error) {

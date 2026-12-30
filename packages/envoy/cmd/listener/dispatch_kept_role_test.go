@@ -142,7 +142,12 @@ func TestAnEventDispatchRoutedToAnUnheldRoleReachesTheRolesNextHolder(t *testing
 	if err := gate.Initialize(ctx, nil); err != nil {
 		t.Fatalf("initialize the role delivery gate: %v", err)
 	}
-	serveKeptControllerDelivery(t, harness.client, gate)
+	var forwards atomic.Int32
+	serveKeptControllerDelivery(t, harness.client, gate, func(req bus.ControllerDeliveryReserveRequest) {
+		if req.SessionID == holder {
+			forwards.Add(1)
+		}
+	})
 	broker := events.NewBroker()
 	event := outboxRoleEvent(t, database, broker, key, role)
 	runOutbox(t, harness, database, broker)
@@ -195,6 +200,9 @@ func TestAnEventDispatchRoutedToAnUnheldRoleReachesTheRolesNextHolder(t *testing
 	}
 	if len(copies) != 1 {
 		t.Fatalf("the drain forwarded %d copies, want the one Dispatch kept", len(copies))
+	}
+	if attempts := forwards.Load(); attempts != 1 {
+		t.Fatalf("guarded forward attempts = %d, want exactly one", attempts)
 	}
 }
 
