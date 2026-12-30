@@ -178,7 +178,7 @@ func readArguments(path string) (json.RawMessage, error) {
 
 func (w questionWork) Write(ctx context.Context, system, input string, onText func(string) error) (string, error) {
 	if proser := w.a.Proser; proser != nil {
-		return w.checked(ctx, func(ctx context.Context) (string, int, error) { return proser.Prose(ctx, system, input, onText) })
+		return w.checked(ctx, []string{system, input}, func(ctx context.Context) (string, int, error) { return proser.Prose(ctx, system, input, onText) })
 	}
 	return w.Work.Write(ctx, system, input)
 }
@@ -216,9 +216,13 @@ func (w questionWork) Show(ctx context.Context, frame string, data any) error {
 	if err := w.saveSources(ctx); err != nil {
 		return err
 	}
-	_, err = w.a.Wire.Frames(ctx, agentwire.FramesRequest{Run: w.run.ID, LeaseToken: w.run.LeaseToken, Frames: []agentwire.Frame{shown}})
+	answer, err := w.a.Wire.Frames(ctx, agentwire.FramesRequest{Run: w.run.ID, LeaseToken: w.run.LeaseToken, Frames: []agentwire.Frame{shown}})
 	if refusal := refusalOf(err); refusal != nil {
 		return refusal
+	}
+	if answer.Unsaved {
+		w.unsaved.Store(true)
+		return w.saveSources(ctx)
 	}
 	return nil
 }

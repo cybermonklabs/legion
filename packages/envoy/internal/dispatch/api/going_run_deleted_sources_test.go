@@ -19,7 +19,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/changeplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingagent"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
+	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -185,8 +188,152 @@ func TestWhatAPersonLosesDuringAReadStaysASourceOfIt(t *testing.T) {
 	}
 }
 
+type streamingWriter struct{ recordedWriter }
+
+func (w *streamingWriter) Run(context.Context, going.Request, func(going.Event) error) error {
+	return nil
+}
+
+func (w *streamingWriter) Prose(ctx context.Context, system, input string, _ func(string) error) (string, int, error) {
+	return w.Write(ctx, system, input)
+}
+
+func TestAnAnswerThatNamesAProjectOfTheListIsWithheldOnceItsReaderLosesTheProject(t *testing.T) {
+	t.Parallel()
+	writesOfTheVault := func(t *testing.T, run claimedQuestion) error {
+		_, err := run.Write(t.Context(), "rules", "Dispatch found no issue\nVAULT holds none.", nil)
+		return err
+	}
+	for name, tc := range map[string]struct {
+		before  func(*testing.T, claimedQuestion) error
+		reply   string
+		streams bool
+		kept    bool
+	}{
+		"by its key":  {reply: "It holds VAULT."},
+		"by its name": {reply: "The vault is called Harbour code " + harbourCode + "."},
+		"in the title of a table": {reply: "There are none.", before: func(t *testing.T, run claimedQuestion) error {
+			return run.Show(t.Context(), question.FrameBlock, going.BlockData{Kind: "table", Title: "Issues in VAULT"})
+		}},
+		"in what the writer was given":            {reply: "It has no issues.", before: writesOfTheVault},
+		"in what a writer that streams was given": {reply: "It has no issues.", before: writesOfTheVault, streams: true},
+		"not at all":                      {reply: "Only " + commandWitnessProject + " moves goods.", kept: true},
+		"only as a part of a longer word": {reply: "The thief vaulted the gate.", kept: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			w := newCommandWitness(t)
+			createTestIssue(t, w.alice, commandWitnessProject, "Ferry work")
+			createTestIssue(t, w.alice, "VAULT", "Vault work")
+			seedExec(t, w.db, "name the vault", `update projects set name = $1 where key = 'VAULT'`, "Harbour code "+harbourCode)
+			w.server.deps.ChangeWriter = &recordedWriter{answer: tc.reply}
+			if tc.streams {
+				w.server.deps.Answerer = &streamingWriter{recordedWriter{answer: tc.reply}}
+			}
+			run := w.claimed(t, w.bob, "what does the vault hold")
+			run.reads(t, "/api/v2/projects?limit=200", "VAULT")
+			if tc.before != nil {
+				if err := tc.before(t, run); err != nil {
+					t.Fatal(err)
+				}
+			}
+			run.finishes(t, tc.reply)
+			if reply := barRunReply(t, w.bob, run.run.ID); reply != tc.reply {
+				t.Fatalf("while bob sees VAULT he reads %q", reply)
+			}
+			w.setVisibility(t, "VAULT", model.ProjectPrivate, commandWitnessAlice)
+			want := goingWordsHidden
+			if tc.kept {
+				want = tc.reply
+			}
+			if reply := barRunReply(t, w.bob, run.run.ID); reply != want {
+				t.Errorf("after bob lost VAULT he reads %q, want %q", reply, want)
+			}
+		})
+	}
+}
+
+func TestAShownTableNamedAfterAListedProjectIsWithheldThoughNoReplyFollows(t *testing.T) {
+	t.Parallel()
+	w := newCommandWitness(t)
+	createTestIssue(t, w.alice, commandWitnessProject, "Ferry work")
+	createTestIssue(t, w.alice, "VAULT", "Vault work")
+	run := w.claimed(t, w.bob, "what does the vault hold")
+	run.reads(t, "/api/v2/projects?limit=200", "VAULT")
+	if err := run.Show(t.Context(), question.FrameBlock, going.BlockData{Kind: "table", Title: "Issues in VAULT"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, refusal := run.a.end(t.Context(), agentwire.EndRequest{Run: run.run.ID, LeaseToken: run.run.LeaseToken, State: agentwire.StateFailed}); refusal != nil {
+		t.Fatal(refusal)
+	}
+	if says := barRunSays(t, w.bob, run.run.ID); !strings.Contains(says, "Issues in VAULT") {
+		t.Fatalf("while bob sees VAULT the run's events do not show its table:\n%s", says)
+	}
+	w.setVisibility(t, "VAULT", model.ProjectPrivate, commandWitnessAlice)
+	if says := barRunSays(t, w.bob, run.run.ID); strings.Contains(says, "Issues in VAULT") || !strings.Contains(says, goingWordsHidden) {
+		t.Errorf("after bob lost VAULT the events of a run that showed a table named after it and ended with no reply are:\n%s", says)
+	}
+}
+
+func TestAListedProjectThatItsReaderNeverSawStopsNoRunOfTheirs(t *testing.T) {
+	t.Parallel()
+	w := newCommandWitness(t)
+	createTestIssue(t, w.alice, commandWitnessProject, "Ferry work")
+	createTestIssue(t, w.alice, "VAULT", "Vault work")
+	w.setVisibility(t, "VAULT", model.ProjectPrivate, commandWitnessAlice)
+	const reply = "Dispatch holds nothing of VAULT that you can see."
+	w.server.deps.ChangeWriter = &recordedWriter{answer: reply}
+	run := w.claimed(t, w.bob, "what does VAULT hold")
+	run.reads(t, "/api/v2/projects?limit=200", "VAULT")
+	if _, err := run.Write(t.Context(), "rules", "The question: what does VAULT hold", nil); err != nil {
+		t.Fatalf("the writer of bob's answer is refused: %v", err)
+	}
+	run.finishes(t, reply)
+	if got := barRunReply(t, w.bob, run.run.ID); got != reply {
+		t.Errorf("bob reads %q", got)
+	}
+}
+
+func TestAReaderWhomNoListOfProjectsNamesLosesWhatTheyReadOfEach(t *testing.T) {
+	t.Parallel()
+	for _, path := range []string{"/api/v2/projects", "/api/v2/priorities"} {
+		t.Run(path, func(t *testing.T) {
+			t.Parallel()
+			db := storetest.Open(t)
+			w := newCookieCommandWitness(t, db, false, func(options *testServerOptions) {
+				options.identity = identity.CookieIdentity{SigningKey: testSigningKey, Sessions: peoplestore.NewPgSessionStore(db.Pool)}
+			})
+			createTestIssue(t, w.alice, "VAULT", "Vault work")
+			createTestIssue(t, w.alice, commandWitnessProject, "Ferry work")
+			seedExec(t, w.db, "work in both projects", `update issues set status = 'in_progress'`)
+			seedExec(t, w.db, "forget bob", `delete from people where email = $1`, commandWitnessBob)
+			run := w.claimed(t, w.bob, "what is there")
+			run.reads(t, path, "VAULT")
+			run.finishes(t, "It holds VAULT.")
+			if reply := barRunReply(t, w.bob, run.run.ID); reply != "It holds VAULT." {
+				t.Fatalf("while every project is open bob reads %q", reply)
+			}
+			w.setVisibility(t, "VAULT", model.ProjectPrivate, commandWitnessAlice)
+			requireCommandStatus(t, "an issue of the project that bob lost", dispatchRequest(t, w.bob, http.MethodGet, "/api/v2/issues/VAULT-1", nil, ""), http.StatusNotFound)
+			if reply := barRunReply(t, w.bob, run.run.ID); reply != goingWordsHidden {
+				t.Errorf("an answer from what bob lost is shown to him: %q", reply)
+			}
+		})
+	}
+}
+
 func TestNoModelIsGivenWordsWhoseSourceTheirPersonLost(t *testing.T) {
 	t.Parallel()
+	for path, held := range map[string]string{"/api/v2/issues/VAULT-1": harbourCode, "/api/v2/projects?limit=200": "VAULT"} {
+		t.Run(path, func(t *testing.T) {
+			t.Parallel()
+			requireNoModelIsGivenWhatIsLost(t, path, held)
+		})
+	}
+}
+
+func requireNoModelIsGivenWhatIsLost(t *testing.T, path, held string) {
+	t.Helper()
 	w := newCommandWitness(t)
 	createTestIssue(t, w.alice, commandWitnessProject, "Ferry work")
 	createTestIssue(t, w.alice, "VAULT", "Harbour code "+harbourCode)
@@ -201,12 +348,12 @@ func TestNoModelIsGivenWordsWhoseSourceTheirPersonLost(t *testing.T) {
 		Kind: agentloop.SystemOne, BaseURL: provider.URL,
 		Token: func(context.Context) (string, error) { return "dispatch-test-key", nil },
 	}}}
-	run.reads(t, "/api/v2/issues/VAULT-1", harbourCode)
+	run.reads(t, path, held)
 	calls := map[string]func() error{
-		"the writer of a change":  func() error { _, err := run.work.Write(t.Context(), "rules", harbourCode); return err },
-		"the writer of an answer": func() error { _, err := run.Write(t.Context(), "rules", harbourCode, nil); return err },
+		"the writer of a change":  func() error { _, err := run.work.Write(t.Context(), "rules", held); return err },
+		"the writer of an answer": func() error { _, err := run.Write(t.Context(), "rules", held, nil); return err },
 		"the decision model": func() error {
-			_, err := run.Decide(t.Context(), json.RawMessage(`{"request":"`+harbourCode+`"}`), question.AsksQuestions())
+			_, err := run.Decide(t.Context(), json.RawMessage(`{"request":"`+held+`"}`), question.AsksQuestions())
 			return err
 		},
 	}

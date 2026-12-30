@@ -465,6 +465,9 @@ func (a *AgentListener) step(ctx context.Context, req agentwire.StepRequest) (ag
 	}
 	if req.Kind == agentwire.StepModel && a.plans {
 		if lease := a.leases.of(req.Run, req.LeaseToken); lease != nil {
+			if err := lease.sources.passOnFrames(req.Frames...); err != nil {
+				return agentwire.StepAnswer{}, goingWorkerError(agentwire.CallStep, req.Run, err)
+			}
 			body, err := lease.sources.take()
 			if err != nil {
 				return agentwire.StepAnswer{}, goingWorkerError(agentwire.CallStep, req.Run, err)
@@ -508,8 +511,20 @@ func (a *AgentListener) frames(ctx context.Context, req agentwire.FramesRequest)
 	if _, refusal := a.authorizeCall(ctx, agentwire.CallRequest{Run: req.Run, LeaseToken: req.LeaseToken}); refusal != nil {
 		return agentwire.FramesAnswer{}, refusal
 	}
+	var lease *goingLease
+	if a.plans {
+		if lease = a.leases.of(req.Run, req.LeaseToken); lease != nil {
+			if err := lease.sources.passOnFrames(req.Frames...); err != nil {
+				return agentwire.FramesAnswer{}, goingWorkerError(agentwire.CallFrames, req.Run, err)
+			}
+		}
+	}
 	seq, err := goingrun.Append(ctx, a.s.deps.Store.Pool, req.Run, req.LeaseToken, goingFrames(req.Frames))
-	return agentwire.FramesAnswer{Sequence: seq}, goingWorkerError(agentwire.CallFrames, req.Run, err)
+	answer := agentwire.FramesAnswer{Sequence: seq}
+	if lease != nil {
+		answer.Unsaved = lease.sources.wantsSaving()
+	}
+	return answer, goingWorkerError(agentwire.CallFrames, req.Run, err)
 }
 
 func goingFramesValid(frames []agentwire.Frame) bool {

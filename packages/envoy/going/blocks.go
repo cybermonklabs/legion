@@ -73,6 +73,7 @@ const (
 	FieldResolvedPriority = "resolved_priority"
 	FieldPriorityFrom     = "priority_from"
 	FieldProject          = "project"
+	FieldClaim            = "claim"
 )
 
 var priorityNow = []string{FieldResolvedPriority, FieldPriorityFrom}
@@ -440,7 +441,9 @@ func (b RunBlock) Draw(results []Result) (BlockData, error) {
 }
 
 func flattened(rows []map[string]any, columns ...string) []map[string]any {
-	read := slices.DeleteFunc(slices.Clone(columns), func(column string) bool { return !strings.Contains(column, ".") && column != FieldProject })
+	read := slices.DeleteFunc(slices.Clone(columns), func(column string) bool {
+		return !strings.Contains(column, ".") && column != FieldProject && column != FieldClaim
+	})
 	if len(read) == 0 {
 		return rows
 	}

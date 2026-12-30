@@ -8,14 +8,14 @@ import (
 )
 
 type goingReadRows struct {
-	kind, id, replies, item, issueQuery string
-	nothing, events, unheld, open, own  bool
+	kind, id, replies, item, issueQuery          string
+	nothing, events, unheld, open, own, projects bool
 }
 
 var goingReadSourcesByHand = map[string]goingReadRows{
 	"/api/v1/whoami":          {nothing: true},
 	"/api/v2/me":              {nothing: true},
-	"/api/v2/projects":        {nothing: true, unheld: true, open: true},
+	"/api/v2/projects":        {nothing: true, unheld: true, open: true, projects: true},
 	"/api/v1/agents":          {kind: sourceSession, id: "session_id", unheld: true, open: true},
 	"/api/v2/ci-verification": {issueQuery: "issue"},
 	"/api/v2/repositories/{owner}/{repo}/snippet": {own: true},

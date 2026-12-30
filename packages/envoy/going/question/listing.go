@@ -47,9 +47,11 @@ const (
 
 var statuses = []string{"triage", "backlog", "icebox", "todo", "in_progress", "testing", "needs_review", "retro", "done"}
 
+// A grouping whose held is set leaves out the items that do not hold its field, and held says so
+// of those it counts.
 type grouping struct {
-	field, per, words string
-	time              bool
+	field, per, words, held string
+	time                    bool
 }
 
 var groupings = map[string]grouping{
@@ -58,13 +60,13 @@ var groupings = map[string]grouping{
 	"assignee":       {field: "assignee", words: "by assignee"},
 	"label":          {field: "labels", words: "by label"},
 	"project":        {field: "project", words: "by project"},
-	"parent":         {field: "parent", words: "by parent"},
-	"claim":          {field: "claim.actor.origin.session_title", words: "by claim holder"},
-	"closed_week":    {field: "closed_at", per: going.PerWeek, words: "closed per week", time: true},
+	"parent":         {field: "parent", words: "by parent", held: "that have a parent"},
+	"claim":          {field: going.FieldClaim, words: "by claim holder"},
+	"closed_week":    {field: "closed_at", per: going.PerWeek, words: "closed per week", held: "that are closed", time: true},
 	"created_week":   {field: "created_at", per: going.PerWeek, words: "created per week", time: true},
-	"closed_month":   {field: "closed_at", per: going.PerMonth, words: "closed per month", time: true},
+	"closed_month":   {field: "closed_at", per: going.PerMonth, words: "closed per month", held: "that are closed", time: true},
 	"created_month":  {field: "created_at", per: going.PerMonth, words: "created per month", time: true},
-	"closed_day":     {field: "closed_at", per: going.PerDay, words: "closed per day", time: true},
+	"closed_day":     {field: "closed_at", per: going.PerDay, words: "closed per day", held: "that are closed", time: true},
 	"created_day":    {field: "created_at", per: going.PerDay, words: "created per day", time: true},
 	"ask_state":      {field: "state", words: "by state"},
 	"ask_waiting_on": {field: "waiting_on_person", words: "by the person they wait on"},
@@ -482,6 +484,11 @@ func (a *answer) shapeListing(found decisions, asks bool, scope, parent string) 
 		subject += " of " + scope
 		titled += " of " + scope
 	}
+	saysClosed := group.field == "closed_at" && (slices.Contains(words, "closed") || strings.Contains(noun, " closed "))
+	if group.held != "" && !saysClosed {
+		subject += " " + group.held
+		l.countable = false
+	}
 	l.described = append(l.described, subject)
 	if grouped {
 		if group.time {
@@ -515,8 +522,6 @@ func groupColumn(id string, group grouping) string {
 	switch {
 	case group.per != "":
 		return group.per
-	case id == "claim":
-		return "claim"
 	case id == "label":
 		return "label"
 	}
@@ -560,11 +565,11 @@ func (a *answer) show(ctx context.Context, l listing) error {
 	if err != nil {
 		return err
 	}
-	itemsAsked := l.items && l.shape != shapeChart
+	itemsAsked, byGroup := l.items && l.shape != shapeChart, grouped
 	group, within := groupings[l.group], ""
 	groups, unheld := l.chain.Run(l.rows)
 	// No row holds the group's field where nobody holds a claim, so all the rows are one group.
-	if one := unheld != nil || len(groups) == 1; grouped && (unheld != nil || l.shape != shapeChart && (itemsAsked && !l.asks || one)) {
+	if one := unheld != nil || len(groups) == 1; grouped && (unheld != nil || l.shape != shapeChart && (itemsAsked || one)) {
 		grouped, l.chain = false, l.filters()
 		if !one {
 			within = group.field
@@ -582,6 +587,8 @@ func (a *answer) show(ctx context.Context, l listing) error {
 	}
 	a.citeRows(matched, l.asks)
 	switch {
+	case grouped && len(groups) == 0:
+		return nil
 	case grouped:
 		kind := going.BlockTable
 		if l.shape == shapeChart {
@@ -594,9 +601,12 @@ func (a *answer) show(ctx context.Context, l listing) error {
 		}
 		chain := append(slices.Clone(l.chain), going.Transform{Op: going.TransformCount, As: noun})
 		return a.draw(ctx, going.RunBlock{Kind: going.BlockMetric, Title: l.title, Steps: refs, Chain: chain, Field: noun, Label: sentenceCase(noun)}, 1)
-	case (itemsAsked || l.shape == shapeTable) && len(matched) > 0 && !l.asks:
-		chain, order := append(slices.Clone(l.chain), going.Transform{Op: going.TransformSort, Field: "key", Order: "asc"}), "key"
-		columns := []string{"key", "title", "status", "assignee", "priority"}
+	case (itemsAsked || l.shape == shapeTable) && len(matched) > 0 && (!l.asks || byGroup):
+		columns, order := []string{"key", "title", "status", "assignee", "priority"}, "key"
+		if l.asks {
+			columns, order = askColumns(matched), "issue"
+		}
+		chain := append(slices.Clone(l.chain), going.Transform{Op: going.TransformSort, Field: columns[0], Order: "asc"})
 		if within != "" {
 			chain, order = append(chain, going.Transform{Op: going.TransformSort, Field: within, Order: "asc"}), groupColumn(l.group, group)
 			if !slices.Contains(columns, within) {
@@ -609,6 +619,16 @@ func (a *answer) show(ctx context.Context, l listing) error {
 		return a.draw(ctx, going.RunBlock{Kind: going.BlockTable, Title: l.title, Steps: refs, Chain: chain, Columns: columns}, len(matched))
 	}
 	return nil
+}
+
+// askColumns are the columns of a table of asks. A row whose ask waits on nobody holds no
+// waiting_on_person, and a table is refused a column that none of its rows holds.
+func askColumns(rows []map[string]any) []string {
+	columns := []string{"issue_key", "question", "state"}
+	if slices.ContainsFunc(rows, func(row map[string]any) bool { return row["waiting_on_person"] != nil }) {
+		columns = append(columns, "waiting_on_person")
+	}
+	return columns
 }
 
 // countFact says how many items the answer is about. It gives a number only when the server

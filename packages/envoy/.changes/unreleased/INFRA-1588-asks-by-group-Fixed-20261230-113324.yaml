@@ -1,5 +1,5 @@
 kind: Fixed
-body: "A question to the command bar for a list of asks by state, by project or by the person they wait on, such as \"list all asks by state\", now draws the table of how many asks each group has. It drew no table before."
+body: "A question to the command bar for a list of asks by state, by project or by the person they wait on, such as \"list all asks by state\", now draws a table of the asks in those groups. A list of issues by claim holder has the column \"Claimed by\", where it had the name of a field. Where a question groups the issues by parent or by the time they were closed, the answer says that it counts only the issues that have a parent or are closed: it said that there were 0 issues where none had a parent."
 time: 2026-12-30T11:33:24Z
 custom:
   Issue: INFRA-1588

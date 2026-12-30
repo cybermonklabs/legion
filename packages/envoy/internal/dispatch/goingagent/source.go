@@ -295,13 +295,15 @@ func (w *Work) Write(ctx context.Context, system, input string) (string, error) 
 	if w.a.Writer == nil {
 		return "", errNoWriter
 	}
-	return w.checked(ctx, func(ctx context.Context) (string, int, error) { return w.a.Writer.Write(ctx, system, input) })
+	return w.checked(ctx, []string{system, input}, func(ctx context.Context) (string, int, error) { return w.a.Writer.Write(ctx, system, input) })
 }
 
 var errNoWriter = &agentwire.Error{Code: agentwire.CodeCallRefused, Message: "no writing model is configured"}
 
-func (w *Work) checked(ctx context.Context, write func(context.Context) (string, int, error)) (string, error) {
-	check := &grantCheck{w: w, request: w.request(agentwire.KindGrant)}
+func (w *Work) checked(ctx context.Context, words []string, write func(context.Context) (string, int, error)) (string, error) {
+	request := w.request(agentwire.KindGrant)
+	request.Arguments, _ = json.Marshal(agentwire.GrantWords{Words: words})
+	check := &grantCheck{w: w, request: request}
 	if err := check.run(ctx); err != nil {
 		return "", err
 	}
@@ -324,8 +326,11 @@ type grantCheck struct {
 }
 
 func (c *grantCheck) run(ctx context.Context) error {
-	_, refusal := c.w.call(ctx, c.request)
+	answer, refusal := c.w.call(ctx, c.request)
 	if refusal == nil {
+		if answer.Unsaved {
+			c.w.unsaved.Store(true)
+		}
 		return nil
 	}
 	c.mu.Lock()

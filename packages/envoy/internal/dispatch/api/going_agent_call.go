@@ -63,10 +63,7 @@ func (a *AgentListener) callWith(ctx context.Context, request agentwire.CallRequ
 		}
 		return a.decisionCall(ctx, request, woken)
 	case agentwire.KindGrant:
-		if refusal := a.sourcesSeen(ctx, request, caller); refusal != nil {
-			return answer, refusal
-		}
-		return agentwire.CallAnswer{Status: http.StatusOK}, nil
+		return a.grantCall(ctx, request, caller)
 	case agentwire.KindRoute:
 		answer, refusal = a.routeCall(ctx, request, caller, try)
 	case agentwire.KindReadType:

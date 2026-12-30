@@ -424,6 +424,7 @@ type FramesRequest struct {
 
 type FramesAnswer struct {
 	Sequence int64 `json:"sequence"`
+	Unsaved  bool  `json:"unsaved,omitempty"`
 }
 
 type CallRequest struct {
@@ -445,6 +446,10 @@ type CallRequest struct {
 	Read       string           `json:"read,omitempty"`
 	Last       bool             `json:"last,omitempty"`
 	Named      *Error           `json:"named,omitempty"`
+}
+
+type GrantWords struct {
+	Words []string `json:"words,omitempty"`
 }
 
 type DecisionRequest struct {

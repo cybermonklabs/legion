@@ -107,6 +107,30 @@ func TestATableShowsTheProjectThatAnIssuesKeyTells(t *testing.T) {
 	}
 }
 
+func TestATableShowsWhoHoldsTheClaimOfAnIssue(t *testing.T) {
+	issues := issueList(t, 2, "DEMO", []map[string]any{
+		{"key": "DEMO-1", "claim": map[string]any{"actor": map[string]any{"kind": "session", "id": "s-1", "origin": map[string]any{"session_title": "First agent"}}}},
+		{"key": "DEMO-2", "claim": map[string]any{"actor": map[string]any{"kind": "session", "id": "s-2"}}},
+		{"key": "DEMO-3", "claim": nil}, {"key": "DEMO-4"}})
+	const steps = `{"kind":"table","title":"Claims","steps":[{"step":2,"call":1}],`
+	if got, err := draw(t, steps+`"columns":["key","claim"]}`, issues); err != nil ||
+		got != `[{"claim":"First agent","key":"DEMO-1"},{"claim":"s-2","key":"DEMO-2"},{"claim":null,"key":"DEMO-3"},{"claim":null,"key":"DEMO-4"}]` {
+		t.Errorf("the table of the issues with their claims drew %s, %v", got, err)
+	}
+	if got, err := draw(t, steps+`"chain":[{"op":"filter","field":"claim","present":true},{"op":"group","field":"claim.actor.origin.session_title","as":"claim"},{"op":"count","as":"issues"}]}`, issues); err != nil ||
+		!strings.Contains(got, `{"claim":"First agent","issues":1}`) {
+		t.Errorf("the table of the claims by holder drew %s, %v", got, err)
+	}
+	if got, err := draw(t, steps+`"chain":[{"op":"group","field":"claim"},{"op":"count","as":"issues"},{"op":"sort","field":"claim"}]}`, issues); err != nil ||
+		got != `[{"claim":"First agent","issues":1},{"claim":"none","issues":2},{"claim":"s-2","issues":1}]` {
+		t.Errorf("the count of the claims of each holder drew %s, %v", got, err)
+	}
+	if got, err := draw(t, steps+`"chain":[{"op":"filter","field":"claim","present":true},{"op":"sort","field":"claim","order":"desc"}],"columns":["key","claim"]}`, issues); err != nil ||
+		got != `[{"claim":"s-2","key":"DEMO-2"},{"claim":"First agent","key":"DEMO-1"}]` {
+		t.Errorf("the claimed issues in the order of their holders drew %s, %v", got, err)
+	}
+}
+
 func TestAChartOrATableTakesTheColumnsItsChainMakes(t *testing.T) {
 	const chain = `"chain":[{"op":"filter","field":"status","is_not":"done"},{"op":"group","field":"priority"},{"op":"count","as":"issues"},{"op":"sort","field":"priority"}]`
 	const steps = `"steps":[{"step":4,"call":1,"rows":""},{"step":5,"call":1,"rows":""}]`

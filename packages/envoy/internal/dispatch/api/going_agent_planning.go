@@ -2,6 +2,8 @@ package api
 
 import (
 	"context"
+	"encoding/json"
+	"net/http"
 	"net/url"
 	"strings"
 	"sync"
@@ -199,6 +201,25 @@ func (a *AgentListener) sourcesSeen(ctx context.Context, request agentwire.CallR
 	a.leases.refuse(request.Run, request.LeaseToken, refusal)
 	a.s.goingRunEvents.Notify("")
 	return refusal
+}
+
+func (a *AgentListener) grantCall(ctx context.Context, request agentwire.CallRequest, caller resolvedCaller) (agentwire.CallAnswer, *agentwire.Error) {
+	var given agentwire.GrantWords
+	if len(request.Arguments) != 0 && json.Unmarshal(request.Arguments, &given) != nil {
+		return agentwire.CallAnswer{}, goingAgentRefusal(agentwire.CodeBadRequest, "a grant names the words a writer is given, or none")
+	}
+	lease := a.leases.of(request.Run, request.LeaseToken)
+	if lease != nil {
+		lease.sources.passOn(strings.Join(given.Words, "\n"))
+	}
+	if refusal := a.sourcesSeen(ctx, request, caller); refusal != nil {
+		return agentwire.CallAnswer{}, refusal
+	}
+	answer := agentwire.CallAnswer{Status: http.StatusOK}
+	if lease != nil {
+		answer.Unsaved = lease.sources.wantsSaving()
+	}
+	return answer, nil
 }
 
 func (a *AgentListener) plannerRead(ctx context.Context, request agentwire.CallRequest, caller resolvedCaller) (agentwire.CallAnswer, *agentwire.Error) {
