@@ -270,6 +270,50 @@ test.describe("with a touch screen", () => {
     expect(await targetsKeepOff(page)).toEqual([]);
   });
 
+  for (const { found, gap, height, title } of [
+    { found: [], gap: 0, height: 28, title: "a press area 8 px over its own note is allowed" },
+    {
+      found: ['Subject: it lies over the words "Note obscured"'],
+      gap: -21,
+      height: 28,
+      title: "a button over the whole of its own note is reported",
+    },
+    {
+      found: [
+        'Subject: its press area reaches more than 8 px past its face over the words "Note obscured"',
+      ],
+      gap: 0,
+      height: 20,
+      title: "a press area 12 px over its own note is reported",
+    },
+  ]) {
+    test(`at 1280 px ${title}`, async ({ page }) => {
+      await open(page, 1280);
+      const media = await pointers(page);
+      expect(media.anyCoarse, "UNKNOWN: (any-pointer: coarse) does not match").toBe(true);
+      await textButtons(page)
+        .getByRole("button", { name: SHORT_NAME, exact: true })
+        .evaluate(
+          (shared, { gap, height }) => {
+            const button = shared.cloneNode(true) as HTMLButtonElement;
+            button.textContent = "Subject";
+            button.setAttribute("aria-describedby", "planted-note");
+            button.style.height = `${height}px`;
+            const note = document.createElement("p");
+            note.id = "planted-note";
+            note.textContent = "Note obscured";
+            note.style.cssText = `font: 12px/14px sans-serif; margin: ${gap}px 0 0`;
+            const place = document.createElement("div");
+            place.style.cssText = "display: grid; justify-items: start; padding: 40px";
+            place.append(button, note);
+            document.querySelector("main")?.append(place);
+          },
+          { gap, height }
+        );
+      expect(await targetsKeepOff(page)).toEqual(found);
+    });
+  }
+
   test("a text button keeps a 44 px target", async ({ page }) => {
     await open(page, 1440);
     const media = await pointers(page);
