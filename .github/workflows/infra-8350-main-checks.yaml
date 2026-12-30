@@ -1,0 +1,104 @@
+name: INFRA-8350 main checks at 1314cfa08990
+# One run of the tests of c-native-clock-main, c-registry-split-main and c-map-test-main at main commit M_SHA,
+# by Verification v53's scratch route: this commit has M_SHA as its only parent and adds only this file.
+'on':
+  push:
+    branches:
+    - scratch/INFRA-8350-main-1314cfa08990
+permissions:
+  contents: read
+jobs:
+  main-checks:
+    runs-on: ubuntu-24.04
+    cache-mode: read
+    timeout-minutes: 150
+    env:
+      M_SHA: 1314cfa08990f39f5dea20ff0141d76b3083a1ce
+      TESTS: >-
+        //tools/moves/cmd/legion-carry:native_clock_test
+        //tools/moves/cmd/legion-carry:native_clock_build_test
+        //tools/moves/registry:registry_test
+        //tools/moves/registry:registry_fold_test
+        //tools/moves/registry:registry_format_test
+    steps:
+    - name: Free disk space
+      run: |
+        sudo rm -rf -- /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+        df -h /
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        fetch-depth: 0
+        filter: blob:none
+        persist-credentials: false
+    - name: Check that this commit is M plus this file
+      shell: bash
+      run: |
+        set -euo pipefail
+        o=$RUNNER_TEMP/bazel-bep; mkdir -p "$o"
+        head=$(git rev-parse HEAD); [[ $head == "$GITHUB_SHA" ]]
+        git rev-list --parents -n 1 HEAD | tee "$o/commit-parents.txt"
+        [[ $(git rev-list --parents -n 1 HEAD) == "$head $M_SHA" ]]
+        git diff --name-status "$M_SHA" HEAD | tee "$o/commit-diff.txt"
+        [[ $(cat "$o/commit-diff.txt") == $'A\t.github/workflows/infra-8350-main-checks.yaml' ]]
+        git merge-base --is-ancestor "$M_SHA" origin/main && echo "M is on origin/main $(git rev-parse origin/main)" | tee "$o/on-main.txt"
+        { nproc; free -m; uname -a; } > "$o/machine.txt"
+    - uses: ./.github/actions/setup-bazel
+      with:
+        host-go: 'true'
+        export-go-env: 'true'
+    - name: Run the tests
+      shell: bash
+      run: |
+        set -euo pipefail
+        o=$RUNNER_TEMP/bazel-bep; read -ra tests <<< "$TESTS"
+        cmd=(bazel test --config=ci --nocache_test_results "--repo_env=LEGION_BASE_SHA=$M_SHA" --repo_env=REGISTRY_MODE=head "--repo_env=REGISTRY_HEAD_SHA=$GITHUB_SHA" "${tests[@]}" "--build_event_json_file=$o/bep.json" "--execution_log_json_file=$RUNNER_TEMP/exec.json" --noexecution_log_sort)
+        printf '%q ' "${cmd[@]}" > "$o/command.txt"; echo >> "$o/command.txt"
+        status=0; "${cmd[@]}" 2>&1 | tee "$RUNNER_TEMP/bazel.log" || status=${PIPESTATUS[0]}
+        echo "$status" | tee "$o/bazel-exit.txt"
+        exit "$status"
+    - name: Collect the reports
+      if: always()
+      shell: bash
+      run: |
+        set -euo pipefail
+        o=$RUNNER_TEMP/bazel-bep; logs=$(bazel info --config=ci bazel-testlogs); read -ra tests <<< "$TESTS"
+        for t in "${tests[@]}"; do
+          p=${t#//}; p=${p/://}; mkdir -p "$o/testlogs/$p"
+          for f in test.log test.xml; do if [[ -f $logs/$p/$f ]]; then cp -- "$logs/$p/$f" "$o/testlogs/$p/$f"; else echo "no $p/$f"; fi; done
+        done
+        gzip -c "$RUNNER_TEMP/bazel.log" > "$o/bazel.log.gz"
+        gzip -c "$RUNNER_TEMP/exec.json" > "$o/execution-log.json.gz"
+        python3 - "$RUNNER_TEMP/exec.json" <<'PY' > "$o/spawns.tsv"
+        import json, sys
+        row = {}
+        def flush():
+            if row: print(*(row.get(k, '') for k in ('mnemonic', 'targetLabel', 'runner', 'cacheHit', 'exitCode', 'status')), sep='\t')
+            row.clear()
+        for line in open(sys.argv[1]):
+            if line.startswith('}'):
+                flush(); continue
+            if line.startswith('  "'):
+                k, _, v = line.strip().rstrip(',').partition(': ')
+                k = k.strip('"')
+                if k in ('mnemonic', 'targetLabel', 'runner', 'cacheHit', 'exitCode', 'status'): row[k] = json.loads(v)
+        flush()
+        PY
+        wc -l "$o/spawns.tsv"
+        python3 - "$o/spawns.tsv" <<'PY'
+        import collections, sys
+        counts = collections.Counter()
+        for line in open(sys.argv[1]):
+            row = line.rstrip('\n').split('\t')
+            counts[tuple(row[i] if i < len(row) else '' for i in (0, 2, 3, 4))] += 1
+        for row, count in counts.most_common(40):
+            print(count, *row, sep='\t')
+        PY
+        grep -E '^(NativeClockCarry|RegistryGazelleCache|RegistryFormatComparison|TestRunner)' "$o/spawns.tsv" || true
+        cp "$(bazel info --config=ci bazel-bin)/tools/moves/registry/format_report.json" "$o/" || true
+    - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+      if: always()
+      with:
+        name: bazel-bep
+        path: ${{ runner.temp }}/bazel-bep/
+        retention-days: 14
+        if-no-files-found: error
