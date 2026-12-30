@@ -26,7 +26,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"which the record holds as sent answers the record and writes nothing. A body naming neither, one naming " +
 			"one alone, and a name outside its form are 400 STEP_INPUT naming the field, an id whose record is a run " +
 			"of another issue 409 STEP_OTHER_ISSUE, and a write that names no identity to an id no record has 404 " +
-			"STEP_NOT_FOUND; 403 PROJECT_SCOPE for an issue that does not exist: the writer's broker token names its project, and the write resolves to none.",
+			"STEP_NOT_FOUND; 403 PROJECT_SCOPE for an issue that does not exist: the writer's broker token names its project, and the write resolves to no project.",
 		Handler:                (&server{Server: s}).putIssueStepExperimentV2,
 		AuthorizeStoredSuccess: (&server{Server: s}).authorizeStoredStepExperiment,
 		Resource:               "experiment", Kind: core.KindSingletonForAPI,
