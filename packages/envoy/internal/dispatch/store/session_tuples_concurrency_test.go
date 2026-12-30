@@ -45,10 +45,12 @@ const sessionTuplePlaceFirst = `insert into agent_sessions(id, person, project_k
 	values($1,'carol','ALPHA',true,'{ALPHA}')`
 
 func TestSessionTuplesProof06ConcurrentInsertBothOrders(t *testing.T) {
+	t.Parallel()
 	for _, existing := range []string{"row", "absent", "node"} {
 		for _, first := range []string{"tuple", "session"} {
 			for _, count := range []int{0, 201} {
 				t.Run(fmt.Sprintf("%s/%s/%d", existing, first, count), func(t *testing.T) {
+					t.Parallel()
 					database, _ := openSessionTuplesStore(t)
 					ctx := testwait.Context(t)
 					session := "concurrent"
