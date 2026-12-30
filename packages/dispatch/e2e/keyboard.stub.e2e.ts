@@ -286,9 +286,9 @@ boardTest(
       "Shift+Enter",
       "Tab",
       "Shift+Tab",
-      "Control+M",
+      "Ctrl+M",
       "Tab",
-      "Control+M",
+      "Ctrl+M",
       "Shift+Tab",
     ]);
     await expect(writing.locator('li[data-enabled="true"]')).toHaveCount(15);
@@ -303,8 +303,8 @@ boardTest(
       ],
       ["Indent a list item", ["Tab"]],
       ["Outdent a list item", ["Shift+Tab"]],
-      ["Leave a list to the next control", ["Control+M", "Tab"]],
-      ["Leave a list to the previous control", ["Control+M", "Shift+Tab"]],
+      ["Leave a list to the next control", ["Ctrl+M", "Tab"]],
+      ["Leave a list to the previous control", ["Ctrl+M", "Shift+Tab"]],
     ] as const) {
       const row = writing.getByRole("listitem").filter({ hasText: label });
       await expect(row.locator("kbd"), label).toHaveText([...keys]);
