@@ -92,6 +92,7 @@ export async function handed(
   );
 }
 
+/** Kills the host, runs `between`, and resumes the session without a hold. */
 export async function restart(
   host: Host,
   between: () => Promise<void> = async () => {}
@@ -134,7 +135,7 @@ export async function sideQuestion(scenarios: Scenarios, host: Host): Promise<vo
   for (const cut of [
     {
       name: "before-question",
-      hold: "findRow",
+      holds: ["findRow"],
       asked: 0,
       answers: 0,
       recorded: 0,
@@ -142,7 +143,7 @@ export async function sideQuestion(scenarios: Scenarios, host: Host): Promise<vo
     },
     {
       name: "before-answer",
-      hold: undefined,
+      holds: [],
       asked: 1,
       answers: 0,
       recorded: 0,
@@ -150,15 +151,23 @@ export async function sideQuestion(scenarios: Scenarios, host: Host): Promise<vo
     },
     {
       name: "answered-unrecorded",
-      hold: "append",
+      holds: ["append"],
       asked: 1,
       answers: 1,
       recorded: 0,
       end: "passed-over",
     },
     {
+      name: "answered-and-owed",
+      holds: ["after-append", "append"],
+      asked: 1,
+      answers: 1,
+      recorded: 0,
+      end: "answered-side-question",
+    },
+    {
       name: "recorded-unsettled",
-      hold: "after-append",
+      holds: ["after-append", "append", "after-append"],
       asked: 1,
       answers: 1,
       recorded: 1,
@@ -168,8 +177,9 @@ export async function sideQuestion(scenarios: Scenarios, host: Host): Promise<vo
     await handled(scenarios, host, `${cut.name}-link`);
     await offered();
     const words = tag(`side-${cut.name}`);
-    const from = jsonl(await host.file("events")).length;
-    if (cut.hold === "findRow") await host.control(cut.hold);
+    let from = jsonl(await host.file("events")).length;
+    const [firstHold] = cut.holds;
+    if (cut.asked === 0 && firstHold !== undefined) await host.control(firstHold);
     else model.hold(words);
     const { id } = await relay.person(host.id, words, "btw");
     const delivery = await relay.delivery(host.id, words);
@@ -178,11 +188,20 @@ export async function sideQuestion(scenarios: Scenarios, host: Host): Promise<vo
       await until("the side question to reach the model", () =>
         asked(words) > 0 ? true : undefined
       );
-    if (cut.asked > 0 && cut.hold) {
-      await host.control(cut.hold, "hold", eventId);
+    if (cut.asked > 0 && firstHold !== undefined) {
+      await host.control(firstHold, "hold", eventId);
       model.release(words);
     }
-    if (cut.hold) await scenarios.boundary(host, cut.hold, from, eventId);
+    for (const [index, operation] of cut.holds.entries()) {
+      if (index > 0) {
+        from = jsonl(await host.file("events")).length;
+        await host.control(operation, "hold", eventId);
+      }
+      await scenarios.boundary(host, operation, from, eventId);
+    }
+    await until("the answer that the plugin sends before the cut", async () =>
+      (await answers(id)) >= cut.answers ? true : undefined
+    );
     const completed = async (): Promise<Json[]> =>
       jsonl(await host.stored("records")).filter(
         (row) => row.kind === "completion" && row.payload.identity.person?.id === id
