@@ -1158,6 +1158,8 @@ const MeaningFilteredFirstSearchForTest = meaningFilteredFirstSearch
 
 const MeaningFilteredIndexesMissingForTest = meaningFilteredIndexesMissing
 
+const MeaningFilteredKeptForTest = meaningFilteredKept
+
 type MeaningFilteredOutcomeForTest = meaningFilteredOutcome
 
 const MeaningFilteredPassForTest = meaningFilteredPass
@@ -1187,6 +1189,8 @@ const MeaningItemReleaseForTest = meaningItemRelease
 const MeaningItemSavepointForTest = meaningItemSavepoint
 
 type MeaningItemSeenForTest = meaningItemSeen
+
+const MeaningKeptItemForTest = meaningKeptItem
 
 const MeaningOtherHelperForTest = meaningOtherHelper
 
@@ -1239,6 +1243,8 @@ var MeaningVectorReachedForTest = meaningVectorReached
 var MeaningVectorReadProjectsForTest = meaningVectorReadProjects
 
 const MeaningVectorRowsBatchForTest = meaningVectorRowsBatch
+
+var MeaningWalkBreakEvenVectorsForTest = meaningWalkBreakEvenVectors
 
 const MeaningWalkItemForTest = meaningWalkItem
 
