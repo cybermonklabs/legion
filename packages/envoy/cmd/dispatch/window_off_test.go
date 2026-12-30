@@ -550,12 +550,6 @@ func (g *windowOffGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	switch label {
 	case "GET /app/installations", "GET /app/hook/deliveries":
 		window, answer = false, `[]`
-	case "GET " + windowOffRepoPath + "/actions/workflows/.github/workflows/ci-results-push.yaml/runs",
-		"GET " + windowOffRepoPath + "/actions/workflows/.github/workflows/ci-results.yaml/runs":
-		window, answer = false, `{"total_count":0,"workflow_runs":[]}`
-	case "GET " + windowOffRepoPath + "/actions/workflows/.github/workflows/ci-results-push.yaml",
-		"GET " + windowOffRepoPath + "/actions/workflows/.github/workflows/ci-results.yaml":
-		window, answer = false, `{"state":"active"}`
 	case "GET /app":
 		window, answer = false, `{"id":1,"slug":"window-off"}`
 	case "GET " + windowOffRepoPath + "/installation", "GET /app/installations/1":

@@ -63,6 +63,8 @@ var bootReadsGappedAtH1 = bootReadsContext{bootReadsH1, bootReadsGapped}
 var bootReadsRequiredAtH3 = bootReadsContext{bootReadsH3, bootReadsRequired}
 var bootReadsMergeGroupedAtM = bootReadsContext{bootReadsMergeGroupHead, bootReadsMergeGrouped}
 
+var bootReadsScheduledHead = strings.Repeat("f6", 20)
+
 const bootReadsSuiteA int64 = 61001
 const bootReadsWorkflowA int64 = 62001
 const bootReadsRunR1 int64 = 63001
@@ -73,6 +75,8 @@ const bootReadsSuiteW int64 = 61006
 const bootReadsWorkflowW int64 = 62006
 const bootReadsRunR3 int64 = 63006
 const bootReadsRunW2 int64 = 63007
+const bootReadsSuiteScheduled int64 = 61007
+const bootReadsWorkflowScheduled int64 = 62007
 const bootReadsBaseS int64 = 71_000_000
 const bootReadsBaseP int64 = 73_000_000
 const bootReadsBaseN int64 = 75_000_000

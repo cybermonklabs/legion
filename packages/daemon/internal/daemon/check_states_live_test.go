@@ -189,8 +189,8 @@ func newStatesProof(t *testing.T, cases []statesCase) *statesProof {
 	if r.pane != nil {
 		r.awaitStatesTesterPane()
 	}
-	r.github.awaitReconcileToken(time.Time{}, statesWait)
-	r.note("the stand-in of GitHub was sent the CI-results repair's listing of the CI-results runs")
+	r.awaitReconcilePass(statesWait)
+	r.note("Dispatch logged the end of its delivery reconcile's first pass")
 	r.note("listener %s (GitHub webhook route, CI record in %s with an age limit of %s); Dispatch %s (database of its own, events on %s, delivery reconcile pass every %s, GitHub App at the stand-in %s); daemon booted at dispatch_url %s",
 		r.listener.base, statesCIBucket, statesRecordLifetime, r.dispatch.base, natsURL, statesReconcileInterval, r.github.url, r.cfg.DispatchURL)
 	return r

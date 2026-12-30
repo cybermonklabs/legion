@@ -20,6 +20,7 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/cievidence"
+	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -60,7 +61,6 @@ type bootReadsLoop struct {
 
 var bootReadsLoops = []bootReadsLoop{
 	{"the delivery reconcile", bootReadsDeliveryPassLine, false},
-	{"the CI-results repair", `msg="dispatch: CI-results repair pass"`, false},
 	{"the webhook redelivery sweep", `msg="webhook redelivery sweep"`, false},
 	{"the GitHub rate reading", `"msg":"github_rate_reading"`, false},
 	{"the merge-group cancel, which writes its start and no pass", `msg="dispatch: merge group cancel on"`, false},
@@ -126,6 +126,7 @@ func bootReadsMainStep(t *testing.T, approvalCheck bool, files []string) {
 	s.deliverH1()
 	s.repairOwedObjects()
 	s.markedFlow()
+	s.completeCIResultsRun()
 	s.readResultsAndWindow()
 	s.assert(approvalCheck)
 }
@@ -672,6 +673,22 @@ func (s *bootReadsServer) awaitMarked(what string, want cievidence.Status) {
 	s.t.Logf("%s: the record holds ci/marked as %+v", what, want)
 }
 
+func (s *bootReadsServer) completeCIResultsRun() {
+	t := s.t
+	t.Helper()
+	run := bootReadsWorkflowRunObject(bootReadsScheduledHead, bootReadsWorkflowScheduled, bootReadsSuiteScheduled, 1, "success", s.base, s.base.Add(time.Minute))
+	run["path"], run["event"], run["head_branch"] = ".github/workflows/ci-results.yaml", "schedule", "main"
+	s.listener.postGitHubWebhook(t, contracts.GithubWorkflowRun, map[string]any{
+		"action": "completed", "workflow_run": run, "repository": bootReadsRepository(),
+	})
+	subject := contracts.GithubWorkflowSubject(bootReadsOwner, bootReadsName, "ci-results.yaml", "completed")
+	if _, err := s.lane.js.GetLastMsg(testnatsstream.NotificationsStream, subject); err != nil {
+		t.Fatalf("the listener relayed no %s for the delivery intake: %v", subject, err)
+	}
+	testnats.AwaitConsumed(t, s.lane.js, testnatsstream.NotificationsStream, consumernames.DispatchDeliveryDurable, "Dispatch's delivery intake to take the CI-results run's envelope")
+	s.awaitDeliveryPass()
+}
+
 func (s *bootReadsServer) readResultsAndWindow() {
 	t := s.t
 	t.Helper()
@@ -725,9 +742,6 @@ func (s *bootReadsServer) assert(approvalCheck bool) {
 			switch {
 			case r.Kind == githubtest.GraphQLCheckSuites:
 				counts["the merge window's reads of Dispatch's own approval check"]++
-			case r.Kind == githubtest.WorkflowRuns && strings.Contains(r.Path, "/actions/workflows/"):
-				counts["the CI-results repair's listings of workflow runs"]++
-				t.Logf("the CI-results repair's listing: %s", bootReadsTarget(r))
 			case !bootReadsCIKind(r.Kind) && r.Kind != githubtest.WorkflowRuns:
 				continue
 			case s.github.ownCheckWrite(r):
@@ -754,6 +768,19 @@ func (s *bootReadsServer) assert(approvalCheck bool) {
 		}
 		if len(unnamed) > 0 {
 			t.Errorf("the fake took %d requests for check runs, check suites, statuses or rollups that this test does not name:\n%s", len(unnamed), strings.Join(unnamed, "\n"))
+		}
+	})
+
+	t.Run("a completed run of ci-results.yaml costs no request for the run or for a workflow file", func(t *testing.T) {
+		run := fmt.Sprintf("%s/actions/runs/%d", bootReadsRepoPath, bootReadsWorkflowScheduled)
+		var asked []string
+		for _, r := range requests {
+			if r.Path == run || strings.HasPrefix(r.Path, run+"/") || strings.Contains(r.Path, "/actions/workflows/") {
+				asked = append(asked, bootReadsTarget(r))
+			}
+		}
+		if len(asked) > 0 {
+			t.Errorf("the fake took %d such requests, want none:\n%s", len(asked), strings.Join(asked, "\n"))
 		}
 	})
 
