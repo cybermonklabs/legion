@@ -35,7 +35,7 @@ jobs:
   larger:
     name: Larger package tests
     needs: earlier-run
-    if: needs.earlier-run.outputs.run != 'false'
+    if: ${{ !cancelled() && needs.earlier-run.result != 'skipped' && needs.earlier-run.outputs.run != 'false' }}
     uses: ./.github/workflows/ci.yaml
     with:
       selection: larger

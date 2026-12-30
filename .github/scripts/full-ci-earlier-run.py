@@ -1,29 +1,37 @@
 import json
 import os
 import sys
+import time
 import urllib.parse
 import urllib.request
 
 WORKFLOW = "ci-full.yaml"
 LABEL = "full-ci"
 FINDER = "Find an earlier Full CI run"
-LARGER = "Larger package tests / "
+CALLER = "Larger package tests"
+LARGER = CALLER + " / "
 TESTS = LARGER + "ci"
 VERDICTS = {"success", "failure", "timed_out"}
+DECIDED = {"success", "failure"}
 PAGE = 100
+BUDGET = 120
 
 
-def client(env):
+def client(env, budget=BUDGET, clock=time.monotonic):
     api = env.get("GITHUB_API_URL", "https://api.github.com")
     headers = {
         "Accept": "application/vnd.github+json",
         "Authorization": f"Bearer {env['GH_TOKEN']}",
         "X-GitHub-Api-Version": "2022-11-28",
     }
+    deadline = clock() + budget
 
     def call(method, path):
+        left = deadline - clock()
+        if left <= 0:
+            raise TimeoutError(f"GitHub did not answer within {budget} s")
         request = urllib.request.Request(api + path, method=method, headers=headers)
-        with urllib.request.urlopen(request, timeout=30) as response:
+        with urllib.request.urlopen(request, timeout=min(30, left)) as response:
             body = response.read()
         return json.loads(body) if body else None
 
@@ -46,8 +54,12 @@ def covers(run, jobs):
         return True
     if run["status"] == "completed":
         return False
-    return any(job["status"] != "completed" and (job["name"] == FINDER or job["name"].startswith(LARGER))
-               for job in jobs)
+    latest = {job["name"]: job for job in sorted(jobs, key=lambda job: job["run_attempt"])}.values()
+    called = [job for job in latest if job["name"] == CALLER or job["name"].startswith(LARGER)]
+    if called:
+        return any(job["status"] != "completed" for job in called)
+    return any(job["name"] == FINDER and (job["status"] != "completed" or job["conclusion"] in DECIDED)
+               for job in latest)
 
 
 def earlier_run(call, repository, head, own):
@@ -56,7 +68,7 @@ def earlier_run(call, repository, head, own):
     for run in sorted(runs, key=lambda run: run["id"], reverse=True):
         if run["id"] >= own or run["head_sha"] != head:
             continue
-        if covers(run, listed(call, f"/repos/{repository}/actions/runs/{run['id']}/jobs", "jobs")):
+        if covers(run, listed(call, f"/repos/{repository}/actions/runs/{run['id']}/jobs?filter=all", "jobs")):
             return run
     return None
 
@@ -79,8 +91,8 @@ def main(env=os.environ, call=None):
         print(f"::warning::Could not read the earlier Full CI runs of this head, so this run tests it: {error}")
         found = None
     if found:
-        print(f"::notice::Full CI already ran on this head in {found['html_url']}, so this run starts no tests. "
-              f"To test a later head, push it and add the {LABEL} label.")
+        print(f"::notice::An earlier Full CI run on this head, {found['html_url']}, is testing it or has a result, "
+              f"so this run starts no tests. To test a later head, push it and add the {LABEL} label.")
     else:
         print("No earlier Full CI run on this head is running or has a verdict, so this run tests it.")
     with open(env["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:

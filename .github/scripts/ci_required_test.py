@@ -1,5 +1,6 @@
 import importlib.util
 import json
+import math
 import os
 import re
 import subprocess
@@ -21,9 +22,34 @@ def load_tests(loader, tests, pattern):
     return unittest.TestSuite(case for suite in tests for case in suite if case.id().rpartition('.')[0] not in separate)
 
 
-def github_expression(expression, context):
-    tokens = re.findall(r"==|!=|&&|\|\||[()]|'[^']*'|[\w.-]+", expression)
-    if ''.join(tokens) != ''.join(expression.split()):
+def github_number(value):
+    if value is None or isinstance(value, (bool, int, float)):
+        return float(value or 0)
+    if isinstance(value, str):
+        try:
+            return float(value) if value.strip() else 0.0
+        except ValueError:
+            return math.nan
+    return math.nan
+
+
+def github_truthy(value):
+    if isinstance(value, float) and math.isnan(value):
+        return False
+    return value not in (None, False, 0, '')
+
+
+def github_unwrap(expression):
+    expression = expression.strip()
+    if expression.startswith('${{') and expression.endswith('}}'):
+        expression = expression[3:-2]
+    return expression
+
+
+def github_value(expression, context, status=None):
+    expression = github_unwrap(expression)
+    tokens = re.findall(r"==|!=|&&|\|\||[()!]|'[^']*'|[\w.-]+", expression)
+    if re.sub(r'\s', '', ''.join(tokens)) != re.sub(r'\s', '', expression):
         raise ValueError(f'unsupported expression: {expression}')
     position = 0
 
@@ -37,6 +63,8 @@ def github_expression(expression, context):
 
     def operand():
         token = take()
+        if token == '!':
+            return not github_truthy(operand())
         if token == '(':
             value = either()
             if take() != ')':
@@ -44,20 +72,30 @@ def github_expression(expression, context):
             return value
         if token.startswith("'"):
             return token[1:-1]
-        if token in ('true', 'false'):
-            return token == 'true'
+        if token in ('true', 'false', 'null'):
+            return {'true': True, 'false': False, 'null': None}[token]
+        if peek() == '(':
+            take()
+            if take() != ')':
+                raise ValueError(f'unsupported call in expression: {expression}')
+            return status[token]
         value = context
         for part in token.split('.'):
             value = value.get(part) if isinstance(value, dict) else None
         return value
 
+    def equal(left, right):
+        if isinstance(left, str) and isinstance(right, str):
+            return left.lower() == right.lower()
+        if type(left) is type(right):
+            return left == right
+        return github_number(left) == github_number(right)
+
     def comparison():
         left = operand()
         while peek() in ('==', '!='):
             negate = take() == '!='
-            right = operand()
-            same = left.lower() == right.lower() if isinstance(left, str) and isinstance(right, str) else left == right
-            left = same != negate
+            left = equal(left, operand()) != negate
         return left
 
     def both():
@@ -65,7 +103,7 @@ def github_expression(expression, context):
         while peek() == '&&':
             take()
             right = comparison()
-            value = bool(value) and bool(right)
+            value = right if github_truthy(value) else value
         return value
 
     def either():
@@ -73,13 +111,26 @@ def github_expression(expression, context):
         while peek() == '||':
             take()
             right = both()
-            value = bool(value) or bool(right)
+            value = value if github_truthy(value) else right
         return value
 
     result = either()
     if position != len(tokens):
         raise ValueError(f'trailing tokens in expression: {expression}')
-    return bool(result)
+    return result
+
+
+def github_if(expression, context, results=(), cancelled=False):
+    status = {
+        'always': True,
+        'cancelled': cancelled,
+        'failure': not cancelled and 'failure' in results,
+        'success': not cancelled and all(result == 'success' for result in results),
+    }
+    expression = github_unwrap(expression)
+    if not re.search(r'\b(?:always|cancelled|failure|success)\s*\(', expression):
+        expression = f'success() && ({expression})'
+    return github_truthy(github_value(expression, context, status))
 
 
 
@@ -885,19 +936,55 @@ sh_test rule //pkg/new:moved
             ({'action': 'opened', 'pull_request': draft}, False),
         ]:
             with self.subTest(event=event):
-                self.assertEqual(starts, github_expression(finder['if'], {'github': {'event': event}}))
-        for output, starts in [('false', False), ('true', True), ('', True)]:
-            with self.subTest(output=output):
-                needs = {'needs': {'earlier-run': {'outputs': {'run': output}}}}
-                self.assertEqual(starts, github_expression(larger['if'], needs))
-        self.assertNotRegex(larger['if'], r'always\(\)|cancelled\(\)|failure\(\)')
+                self.assertEqual(starts, github_if(finder['if'], {'github': {'event': event}}))
+        for result, output, cancelled, starts in [
+            ('success', 'false', False, False),
+            ('success', 'true', False, True),
+            ('success', '', False, True),
+            ('success', None, False, True),
+            ('failure', None, False, True),
+            ('cancelled', None, False, True),
+            ('skipped', None, False, False),
+            ('success', 'true', True, False),
+            ('failure', None, True, False),
+        ]:
+            with self.subTest(result=result, output=output, cancelled=cancelled):
+                outputs = {} if output is None else {'run': output}
+                needs = {'needs': {'earlier-run': {'result': result, 'outputs': outputs}}}
+                self.assertEqual(starts, github_if(larger['if'], needs, results=[result], cancelled=cancelled))
         spec = importlib.util.spec_from_file_location('full_ci_earlier_run', SCRIPT.with_name('full-ci-earlier-run.py'))
         script = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(script)
         self.assertEqual('ci-full.yaml', script.WORKFLOW)
+        self.assertEqual('Find an earlier Full CI run', finder['name'])
         self.assertEqual(finder['name'], script.FINDER)
-        self.assertEqual(larger['name'] + ' / ', script.LARGER)
+        self.assertEqual(larger['name'], script.CALLER)
+        name = yaml.safe_load((WORKFLOWS / 'ci.yaml').read_text())['jobs']['ci']['name']
+        for draft_value, shown in [(False, 'ci'), (True, 'ci (not run)')]:
+            with self.subTest(draft=draft_value):
+                event = {'github': {'event_name': 'pull_request', 'event': {'pull_request': {'draft': draft_value}}}}
+                self.assertEqual(shown, github_value(name, event))
+                if not draft_value:
+                    self.assertEqual('Larger package tests / ci', f"{larger['name']} / {github_value(name, event)}")
+        self.assertEqual('Larger package tests / ci', script.TESTS)
         self.assertIn(f"github.event.label.name == '{script.LABEL}'", finder['if'])
+
+    def test_the_expression_evaluator_follows_github(self):
+        for expression, value in [
+            ('null == false', True),
+            ("'Full-CI' == 'full-ci'", True),
+            ("'false' == false", False),
+            ("github.missing == ''", True),
+            ('!null', True),
+            ("'ci' && 'x'", 'x'),
+            ("false || 'y'", 'y'),
+        ]:
+            with self.subTest(expression=expression):
+                self.assertEqual(value, github_value(expression, {'github': {}}))
+        self.assertFalse(github_if('true', {}, results=['failure']))
+        self.assertTrue(github_if('${{ failure() }}', {}, results=['success', 'failure']))
+        self.assertTrue(github_if('always()', {}, results=['failure'], cancelled=True))
+        self.assertFalse(github_if('!cancelled()', {}, cancelled=True))
 
     def test_migration_only_change_requires_both_migration_checks(self):
         self.check_migration_selection(change_envoy=False)

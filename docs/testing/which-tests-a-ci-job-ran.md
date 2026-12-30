@@ -21,6 +21,8 @@ The separate `Full CI` workflow is not required for merging.
 Its `Larger package tests` job runs the non-manual medium, large and enormous tests of the changed packages without omissions for failures on `main`.
 It runs when a pull request is opened or marked ready for review, or when the `full-ci` label is added; a later push alone starts no run, so to test a later head, add the `full-ci` label.
 Its first job, `Find an earlier Full CI run`, removes that label and skips `Larger package tests` when an earlier run on the same head is still running or has a result; its log names that run.
+If that job cannot read the earlier runs or fails, `Larger package tests` still runs.
+On a pull request from a fork, its token cannot remove the label, and its log says so.
 After merging, `Main cache` checks the test inventory and selects the affected targets, including small tests omitted from the required check.
 A merge-bot staging push and a push to `main` build first, and run the tests only after a build without a failure.
 The `bazel-bep` artifact contains Bazel's Build Event Protocol (BEP) records: `bep.json` for the tests and `build.json` for the build.
