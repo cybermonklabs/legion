@@ -762,7 +762,7 @@ This table lists what this Compose deployment requires or sets.
 | `DATABASE_URL` | Compose requires the URL of an external PostgreSQL server because it does not run PostgreSQL. |
 | `DISPATCH_SERVER_URL` | Compose requires a value. |
 | `NATS_URLS` | Compose requires a value even when `DISPATCH_NATS_DISABLED=1`. |
-| `DISPATCH_MACHINE_ID` | Optional. The machine id of Dispatch's NATS grant, which Dispatch reads as `ENVOY_MACHINE_ID`: the outbox's NATS connection takes its replies under the inbox that it keys, and the outbox sends a lane's events in fast batches. Missing or empty, the outbox takes its replies under `_INBOX.` and sends one publish at a time. It is a line of its own beside the listener's `ENVOY_MACHINE_ID` in the same `compose/.env`, so the listener's id does not set it before the hub's grant holds the inbox. |
+| `DISPATCH_MACHINE_ID` | Optional. The machine id of Dispatch's NATS grant, which Dispatch reads as `ENVOY_MACHINE_ID`: the outbox's NATS connection takes its replies under the inbox that it keys, and the outbox sends a lane's events in fast batches where the stream allows them (`allow_batched`), which the listener does not turn on. Missing or empty, the outbox takes its replies under `_INBOX.` and sends one publish at a time. It is a line of its own beside the listener's `ENVOY_MACHINE_ID` in the same `compose/.env`, so the listener's id does not set it before the hub's grant holds the inbox. |
 | `ENVOY_ALLOW_REMOTE_NATS` | Compose sets `1`. |
 | `DISPATCH_AGENT_TOKEN` | Compose requires a value. |
 | `DISPATCH_LISTEN_HOST` | Compose defaults to `127.0.0.1` and direct tailnet access needs the host's Tailscale IPv4 address (`tailscale ip -4`), never `0.0.0.0`. |
