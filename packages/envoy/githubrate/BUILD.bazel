@@ -4,6 +4,7 @@ go_library(
     name = "githubrate",
     srcs = [
         "events.go",
+        "gitanswer.go",
         "githubrate.go",
         "graphql_quota.go",
         "limits.go",
@@ -23,6 +24,7 @@ go_test(
     srcs = [
         "counting_test.go",
         "events_test.go",
+        "gitanswer_test.go",
         "githubrate_test.go",
         "graphql_bound_test.go",
         "limits_test.go",

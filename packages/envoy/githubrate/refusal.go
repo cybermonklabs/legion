@@ -118,19 +118,27 @@ func parseRuleBody(body []byte) ruleBody {
 	return read
 }
 
-func decodeRuleBody(reader io.Reader, compressed bool) (ruleBody, bool) {
+func peekRuleBody(reader io.Reader, compressed bool) ([]byte, bool) {
 	wire := &io.LimitedReader{R: reader, N: limitPeek + 1}
 	reader = wire
 	if compressed {
 		gz, err := gzip.NewReader(wire)
 		if err != nil {
-			return ruleBody{}, false
+			return nil, false
 		}
 		defer gz.Close()
 		reader = gz
 	}
 	body, err := io.ReadAll(io.LimitReader(reader, limitPeek+1))
 	if err != nil || wire.N == 0 || len(body) > limitPeek {
+		return nil, false
+	}
+	return body, true
+}
+
+func decodeRuleBody(reader io.Reader, compressed bool) (ruleBody, bool) {
+	body, whole := peekRuleBody(reader, compressed)
+	if !whole {
 		return ruleBody{}, false
 	}
 	return parseRuleBody(body), true
@@ -191,11 +199,13 @@ func readRefusal(response *http.Response, graphQL bool, finish func(quotaBodyRes
 	observeQuotaBody(response, parse, finish)
 }
 
-// AnswerReading is the refusal rule's reading of one of GitHub's answers (ReadAnswer).
+// AnswerReading is the refusal rule's reading of one of GitHub's answers (ReadAnswer, or
+// ReadGitAnswer for one of github.com's).
 type AnswerReading struct {
 	mu     sync.Mutex
 	status int
 	header http.Header
+	git    bool
 	done   bool
 	result quotaBodyResult
 }
@@ -236,6 +246,9 @@ func (r *AnswerReading) Class() (class string, gap bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if !r.done {
+		if r.git {
+			return gitKind(r.status, r.header, ruleBody{}).RefusalClass(), true
+		}
 		if isRefusalStatus(r.status) {
 			return ruleKind(r.status, r.header, ruleBody{}).RefusalClass(), true
 		}
