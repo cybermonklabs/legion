@@ -1,6 +1,6 @@
 -- Registrations accepted.
 --
--- Parameters: window_start and window_end, the window; entries, the copy (schemas.md).
+-- Parameters: window_start and window_end, the window; entries, the copy.
 -- Answers one row: the listener's registration records (`envoy census record` of kind
 -- `registration`) whose own timestamps lie in the window and whose answer was committed with
 -- status 200.
