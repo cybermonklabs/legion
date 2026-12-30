@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/clock"
 )
 
@@ -26,7 +27,7 @@ type githubActionsTransport struct {
 	installation       int64
 	credential         string
 	lookedUpRepository bool
-	relayValidator     bool
+	validateFreshCopy  bool
 }
 
 func (t *githubActionsTransport) RoundTrip(r *http.Request) (*http.Response, error) {
@@ -36,30 +37,30 @@ func (t *githubActionsTransport) RoundTrip(r *http.Request) (*http.Response, err
 	request := githubHeaders(r.Header)
 	authorization := request[githubHeaderName("Authorization")]
 	key := githubHash(t.enrollment, t.profile, strconv.FormatInt(t.installation, 10), string(authorization[:]), r.URL.EscapedPath(), r.URL.RawQuery)
-	if !githubActionsCacheRequest(r, t.relayValidator) {
-		t.cache.invalidateFresh(key)
-		defer t.cache.invalidateFresh(key)
-		return t.base.RoundTrip(r)
+	if !githubActionsCacheRequest(r, t.validateFreshCopy) {
+		return t.revalidate(r, key)
 	}
 	if t.lookedUpRepository {
 		t.cache.invalidateFresh(key)
-	}
-	now := t.clock.Now()
-	var entry *githubEntry
-	if !t.lookedUpRepository {
-		entry = t.cache.get(key, request, now)
-	}
-	if entry != nil {
-		t.result.cache = "fresh"
-		t.result.freshAge = max(0, t.clock.Now().Sub(entry.fresh.readAt))
+	} else if entry, age := t.cache.get(key, request, t.clock); entry != nil {
 		header := entry.header.Clone()
-		for name := range header {
-			if strings.HasPrefix(strings.ToLower(name), "x-ratelimit-") {
-				delete(header, name)
-			}
+		conditional := githubActionsHasValidator(r.Header)
+		if conditional && !githubActionsValidatorMatches(r.Header, header) {
+			t.cache.release(entry)
+			return t.revalidate(r, key)
 		}
-		for _, name := range []string{"RateLimit", "RateLimit-Limit", "RateLimit-Remaining", "RateLimit-Reset", "RateLimit-Policy", "Retry-After"} {
-			header.Del(name)
+		t.result.cache = "fresh"
+		t.result.freshAge = age
+		cipheraddr.StripGitHubActionsQuotaHeaders(header)
+		if conditional {
+			t.cache.release(entry)
+			header.Del("Content-Length")
+			header.Del("Content-Type")
+			header.Del("Content-Encoding")
+			return &http.Response{
+				StatusCode: http.StatusNotModified, Status: "304 Not Modified",
+				Header: header, Body: http.NoBody,
+			}, nil
 		}
 		header.Set("Content-Length", strconv.Itoa(len(entry.body)))
 		answer := &http.Response{
@@ -99,11 +100,11 @@ func (t *githubActionsTransport) RoundTrip(r *http.Request) (*http.Response, err
 	return answer, nil
 }
 
-func githubActionsCacheRequest(r *http.Request, relayValidator bool) bool {
+func githubActionsCacheRequest(r *http.Request, validateFreshCopy bool) bool {
 	if r.Body != nil && r.Body != http.NoBody {
 		return false
 	}
-	if !relayValidator && (len(r.Header.Values("If-None-Match")) != 0 || len(r.Header.Values("If-Modified-Since")) != 0) {
+	if !validateFreshCopy && githubActionsHasValidator(r.Header) {
 		return false
 	}
 	for _, name := range []string{"Cache-Control", "Pragma", "Cookie", "Range", "If-Match", "If-Unmodified-Since", "If-Range"} {
@@ -112,6 +113,37 @@ func githubActionsCacheRequest(r *http.Request, relayValidator bool) bool {
 		}
 	}
 	return true
+}
+
+func (t *githubActionsTransport) revalidate(r *http.Request, key githubDigest) (*http.Response, error) {
+	t.cache.invalidateFresh(key)
+	defer t.cache.invalidateFresh(key)
+	return t.base.RoundTrip(r)
+}
+
+func githubActionsHasValidator(header http.Header) bool {
+	return len(header.Values("If-None-Match")) != 0 || len(header.Values("If-Modified-Since")) != 0
+}
+
+func githubActionsValidatorMatches(request, saved http.Header) bool {
+	tags := request.Values("If-None-Match")
+	dates := request.Values("If-Modified-Since")
+	if len(tags) == 1 && len(dates) == 0 {
+		if values := saved.Values("ETag"); len(values) != 1 || tags[0] != values[0] {
+			return false
+		}
+		tag := strings.TrimPrefix(tags[0], "W/")
+		return len(tag) >= 2 && tag[0] == '"' && tag[len(tag)-1] == '"' &&
+			!strings.ContainsFunc(tag[1:len(tag)-1], func(c rune) bool { return c <= ' ' || c == '"' || c == '\x7f' })
+	}
+	if len(tags) == 0 && len(dates) == 1 {
+		if values := saved.Values("Last-Modified"); len(values) != 1 || dates[0] != values[0] {
+			return false
+		}
+		_, err := http.ParseTime(dates[0])
+		return err == nil
+	}
+	return false
 }
 
 func githubActionsFreshness(header http.Header) time.Duration {

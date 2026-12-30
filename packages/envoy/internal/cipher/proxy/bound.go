@@ -786,7 +786,7 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 				base: conditional, cache: s.githubActionsCache, clock: s.clock, result: result,
 				enrollment: info.grant.EnrollmentID, profile: chosen.name, installation: actionsInstallation, credential: value,
 				lookedUpRepository: lookedUpRepository,
-				relayValidator: r.Header.Get(cipheraddr.GitHubRelayValidatorHeader) == "true" &&
+				validateFreshCopy: r.Header.Get(cipheraddr.GitHubRelayValidatorHeader) == "true" &&
 					!httpguts.HeaderValuesContainsToken(r.Header["Connection"], cipheraddr.GitHubRelayValidatorHeader),
 			}
 		}

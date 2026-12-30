@@ -249,9 +249,10 @@ func (c *githubConditionalCache) growBody(entry *githubEntry, buffer []byte, cap
 	return grown, true
 }
 
-func (c *githubConditionalCache) get(key githubDigest, request githubRequestHeaders, now time.Time) *githubEntry {
+func (c *githubConditionalCache) get(key githubDigest, request githubRequestHeaders, clock clock.Clock) (*githubEntry, time.Duration) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	now := clock.Now()
 	ttl := c.ttl
 	if ttl == 0 {
 		ttl = githubCacheTTL
@@ -265,13 +266,22 @@ func (c *githubConditionalCache) get(key githubDigest, request githubRequestHead
 	}
 	for _, element := range c.entries[key] {
 		entry := element.Value.(*githubEntry)
-		if (entry.fresh.until.IsZero() || now.Before(entry.fresh.until)) && entry.matches(request) {
-			c.lru.MoveToFront(element)
-			entry.refs++
-			return entry
+		if !entry.matches(request) {
+			continue
 		}
+		var age time.Duration
+		if !entry.fresh.until.IsZero() {
+			selected := clock.Now()
+			if !selected.Before(entry.fresh.until) {
+				continue
+			}
+			age = max(0, selected.Sub(entry.fresh.readAt))
+		}
+		c.lru.MoveToFront(element)
+		entry.refs++
+		return entry, age
 	}
-	return nil
+	return nil, 0
 }
 
 func (c *githubConditionalCache) invalidateFresh(key githubDigest) {
@@ -495,7 +505,7 @@ func (t *githubConditionalTransport) RoundTrip(r *http.Request) (*http.Response,
 	request := githubHeaders(r.Header)
 	authorization := request[githubHeaderName("Authorization")]
 	key := githubHash(t.grant, string(authorization[:]), r.URL.EscapedPath(), r.URL.RawQuery)
-	entry := t.cache.get(key, request, t.clock.Now())
+	entry, _ := t.cache.get(key, request, t.clock)
 	sent := r
 	if entry != nil {
 		sent = r.Clone(r.Context())
@@ -530,7 +540,7 @@ func (t *githubConditionalTransport) rememberActionsCopy(r *http.Request, reques
 	}
 	authorization := request[githubHeaderName("Authorization")]
 	key := githubHash(t.grant, string(authorization[:]), r.URL.EscapedPath(), r.URL.RawQuery)
-	if entry := t.cache.get(key, request, t.clock.Now()); entry != nil {
+	if entry, _ := t.cache.get(key, request, t.clock); entry != nil {
 		t.cache.release(entry)
 		return
 	}

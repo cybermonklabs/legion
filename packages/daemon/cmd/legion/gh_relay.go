@@ -304,8 +304,16 @@ func (r *ghRelay) ServeHTTP(w http.ResponseWriter, request *http.Request) {
 	}
 	defer response.Body.Close()
 	ghRelayStripHopHeaders(response.Header)
+	var cacheMarker string
+	if response.StatusCode == http.StatusNotModified {
+		cacheMarker = r.actionsCacheMarker(upstream, response)
+	}
 	response, capture := cache.response(response)
 	defer capture.release()
+	if cacheMarker != "" && response.StatusCode == http.StatusOK {
+		cipheraddr.StripGitHubActionsQuotaHeaders(response.Header)
+		response.Header.Set(cipheraddr.GitHubActionsCacheHeader, cacheMarker)
+	}
 	for name, values := range response.Header {
 		w.Header()[name] = values
 	}

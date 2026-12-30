@@ -77,12 +77,31 @@ func (r *ghRelay) roundTrip(request *http.Request) (*http.Response, error) {
 		}
 	}
 	observed := response
-	if githubAPI && r.quota.viaAirlock && response != nil && response.StatusCode == http.StatusOK && request.Method == http.MethodGet &&
-		strings.HasPrefix(response.Header.Get(cipheraddr.GitHubActionsCacheHeader), "hit, age=") {
+	if r.actionsCacheMarker(request, response) != "" {
 		observed = nil
 	}
 	r.owner.call.observe(r.kind, request, observed, err)
 	return response, err
+}
+
+func (r *ghRelay) actionsCacheMarker(request *http.Request, response *http.Response) string {
+	if response == nil || !r.quota.viaAirlock || request.Method != http.MethodGet || !ghQuotaAPI(request) {
+		return ""
+	}
+	switch response.StatusCode {
+	case http.StatusOK:
+	case http.StatusNotModified:
+		if request.Header.Get(cipheraddr.GitHubRelayValidatorHeader) != "true" {
+			return ""
+		}
+	default:
+		return ""
+	}
+	marker := response.Header.Get(cipheraddr.GitHubActionsCacheHeader)
+	if !strings.HasPrefix(marker, "hit, age=") {
+		return ""
+	}
+	return marker
 }
 
 type ghQuotaReceipt struct {

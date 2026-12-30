@@ -1,6 +1,7 @@
 package cipheraddr
 
 import (
+	"net/http"
 	"net/url"
 	"regexp"
 	"strings"
@@ -11,8 +12,20 @@ const AirlockProxyUser = "agent-secrets"
 // GitHubActionsCacheHeader marks an Actions state response served from Airlock's local cache.
 const GitHubActionsCacheHeader = "Cipher-Proxy-GitHub-Cache"
 
-// GitHubRelayValidatorHeader identifies a validator added by the local Legion relay.
+// GitHubRelayValidatorHeader lets a matching validator be answered by a fresh Actions copy.
 const GitHubRelayValidatorHeader = "Cipher-Proxy-GitHub-Relay-Validator"
+
+// StripGitHubActionsQuotaHeaders removes quota metadata from a saved response.
+func StripGitHubActionsQuotaHeaders(header http.Header) {
+	for name := range header {
+		if strings.HasPrefix(strings.ToLower(name), "x-ratelimit-") {
+			delete(header, name)
+		}
+	}
+	for _, name := range []string{"RateLimit", "RateLimit-Limit", "RateLimit-Remaining", "RateLimit-Reset", "RateLimit-Policy", "Retry-After"} {
+		header.Del(name)
+	}
+}
 
 var githubActionsStatePath = regexp.MustCompile(`^/(?:repos/[^/]+/[^/]+|repositories/[0-9]+)/(?:actions/(?:runs(?:/[0-9]+(?:/attempts/[0-9]+)?(?:/jobs)?)?|workflows/[^/]+/runs|jobs/[0-9]+)|commits/[^/]+/check-runs)$`)
 

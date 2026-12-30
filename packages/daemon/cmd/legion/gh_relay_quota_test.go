@@ -74,24 +74,30 @@ func TestLegionGhRelaysActionsValidatorsWithoutReplayingHitMarker(t *testing.T) 
 	const validator = "Cipher-Proxy-Github-Relay-Validator"
 	proxy.relayReplies("api.github.com", http.MethodGet, path,
 		ghRelayReply{Status: http.StatusOK, Body: ghRelayBody,
-			Headers: http.Header{"Etag": {ghRelayETag}, marker: {"hit, age=1s, use legion gh wait-ci"}}},
+			Headers: http.Header{"Etag": {ghRelayETag}, "X-Ratelimit-Remaining": {"0"}, marker: {"hit, age=1s, use legion gh wait-ci"}}},
+		ghRelayReply{Status: http.StatusNotModified, Headers: http.Header{marker: {"hit, age=3s, use legion gh wait-ci"}}},
 		ghRelayReply{Status: http.StatusNotModified})
 	ghRelaySetRequests(t, env, ghRelayRequest{URI: path})
 	first := ghRelayRun(t, env, "api", "--include", path[1:])
 	second := ghRelayRun(t, env, "api", "--include", path[1:])
+	third := ghRelayRun(t, env, "api", "--include", path[1:])
 	sent := proxy.relayTake()
-	if len(sent) != 2 || first.code != 0 || second.code != 0 ||
-		!strings.HasSuffix(first.stdout, ghRelayBody) || !strings.HasSuffix(second.stdout, ghRelayBody) {
-		t.Fatalf("the two reads sent %d requests and exited %d and %d", len(sent), first.code, second.code)
+	if len(sent) != 3 || first.code != 0 || second.code != 0 || third.code != 0 ||
+		!strings.HasSuffix(first.stdout, ghRelayBody) || !strings.HasSuffix(second.stdout, ghRelayBody) ||
+		!strings.HasSuffix(third.stdout, ghRelayBody) {
+		t.Fatalf("three reads sent %d requests and exited %d, %d and %d", len(sent), first.code, second.code, third.code)
 	}
 	if got := sent[1].headers.Get(validator); got != "true" || sent[1].headers.Get("If-None-Match") != ghRelayETag {
 		t.Errorf("repeat sent relay marker %q and validator %q", got, sent[1].headers.Get("If-None-Match"))
 	}
 	if !strings.Contains(strings.ToLower(first.stdout), strings.ToLower(marker)+":") ||
-		strings.Contains(strings.ToLower(second.stdout), strings.ToLower(marker)+":") {
-		t.Errorf("the replay marker should describe the first response only, got %q and %q", first.stdout, second.stdout)
+		!strings.Contains(strings.ToLower(second.stdout), "hit, age=3s") ||
+		strings.Contains(strings.ToLower(second.stdout), "x-ratelimit-remaining:") ||
+		strings.Contains(strings.ToLower(third.stdout), strings.ToLower(marker)+":") {
+		t.Errorf("a fresh 304 must keep its current cache marker and omit quota headers: %q, %q and %q", first.stdout, second.stdout, third.stdout)
 	}
-	ghRelayWantTotals(t, second.lines(t), 0, 1)
+	ghRelayWantTotals(t, second.lines(t), 0, 0)
+	ghRelayWantTotals(t, third.lines(t), 0, 1)
 }
 
 func TestLegionGhQuotaReceiptsFromChildRelay(t *testing.T) {

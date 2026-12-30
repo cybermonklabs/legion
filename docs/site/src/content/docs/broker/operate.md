@@ -4463,6 +4463,7 @@ Each replica has a separate 16 MiB cache and stores complete HTTP `200` answers 
 An eligible answer can be reused for up to 60 seconds from receipt of its headers.
 The `Cipher-Proxy-GitHub-Cache` header gives the copy's age.
 Airlock serves a copy without contacting GitHub and omits the original rate-limit headers.
+When a validator from the Legion relay matches a fresh copy, Airlock can answer with HTTP `304`, and the relay serves its stored body.
 Send `Cache-Control: no-cache` to revalidate the answer with GitHub.
 
 ### GitHub calls and repeats
