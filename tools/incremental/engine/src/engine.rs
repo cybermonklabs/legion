@@ -1,8 +1,10 @@
 //! What both ways to run the engine share: which units hold, and the records of what ran.
 
+use crate::back;
 use crate::clock::Clock;
 use crate::decide::{Decision, Entry, Failure, decide, holds};
 use crate::facts::{Facts, Map, Note, NoteNo, Notes, QuestionNo, Set};
+use crate::left::{Goes, Left, Leftovers};
 use crate::load;
 use crate::makers::Makers;
 use crate::message::{
@@ -136,9 +138,11 @@ pub struct Engine<'a> {
     out: BTreeMap<String, u64>,
     /// The outputs that were put back in their places as the result of a unit was given out ([`Engine::restored`]).
     restored: BTreeMap<String, BTreeSet<String>>,
+    /// The files that were put back in this round, whatever leads to them.
+    back: back::Back,
     /// The outputs of each unit that the plug-in left as they are where they would have been put back, the last time the
     /// engine looked at what it puts back of that unit ([`PutAnswer::Leave`]).
-    left: HashMap<String, BTreeSet<String>>,
+    left: HashMap<String, BTreeMap<String, Below>>,
     /// The notes of the plug-in for what it left, each said once.
     left_told: BTreeSet<String>,
     /// The units whose result was given out last with nothing put back, as the plug-in left each output that was not in its
@@ -194,6 +198,8 @@ pub struct Engine<'a> {
     is_beside: bool,
     /// Whether an output of a settled unit was gone or another one then.
     is_old: bool,
+    /// Whether an output of somebody went in this run with what a result had left ([`Engine::look_after`]).
+    lost_an_output: bool,
     /// Whether [`Engine::look_back`] was called.
     looks_back: bool,
     /// How often it had all units of this run decided once more.
@@ -273,6 +279,8 @@ struct Held {
     turn: u64,
     number: u64,
     kept: Option<(Observer, BTreeMap<String, Kept>)>,
+    /// Whether [`Engine::hold`] said to restore it.
+    is_put_back: bool,
     record: Option<Rc<Record>>,
     again: Option<Record>,
     /// Whether the record on which it holds rests on the load of the project ([`Engine::rests_on_the_load`]).
@@ -577,6 +585,7 @@ impl<'a> Engine<'a> {
             forces_all: false,
             out: BTreeMap::new(),
             restored: BTreeMap::new(),
+            back: back::Back::default(),
             left: HashMap::new(),
             left_told: BTreeSet::new(),
             as_is: BTreeSet::new(),
@@ -608,6 +617,7 @@ impl<'a> Engine<'a> {
             is_careful: false,
             is_beside: false,
             is_old: false,
+            lost_an_output: false,
             looks_back: false,
             looked_back: 0,
             ended_by: HashMap::new(),
@@ -2142,6 +2152,7 @@ impl<'a> Engine<'a> {
                     }
                     Verdict::Run(_) => None,
                 };
+                let is_put_back = matches!(verdict, Verdict::Restore { .. });
                 let seen = if kept.is_none() { self.seen(&candidate) } else { Map::default() };
                 let on_load = on_load && kept.is_some();
                 if kept.is_none() {
@@ -2153,7 +2164,7 @@ impl<'a> Engine<'a> {
                 // does not start again, all that is known is from before that run.
                 let open = self.held.remove(unit).filter(|old| is_own || old.kept.is_none() && !old.ended);
                 let held = match open {
-                    Some(old) => Held { kept, record, again, on_load, ..old },
+                    Some(old) => Held { kept, is_put_back, record, again, on_load, ..old },
                     None => {
                         let (ended, moved, meanwhile, changed) = (false, false, None, Vec::new());
                         Held {
@@ -2169,6 +2180,7 @@ impl<'a> Engine<'a> {
                             turn,
                             number,
                             kept,
+                            is_put_back,
                             record,
                             again,
                             ended,
@@ -3008,8 +3020,8 @@ impl<'a> Engine<'a> {
 
     /// How the outputs of a unit that [`Engine::hold`] said to restore are put in their places, as the run puts them there
     /// and a status foresees it: each that is not there, with its place, its content and the directory that is made
-    /// writable for it first, where one is. `writable` has the directories that are made writable before. It checks all
-    /// before anything is written, and changes nothing.
+    /// writable for it first, where one is. `writable` has the directories that are made writable before, and what goes of
+    /// `left` is in nobody's way. It checks all before anything is written, and changes nothing.
     ///
     /// Where the content of an output can't be read for another reason than that it is not there, nobody can tell what would
     /// be put over it. So nothing is, and the unit fails, or it runs where the plug-in says that a run replaces it
@@ -3025,6 +3037,7 @@ impl<'a> Engine<'a> {
         outputs: &BTreeMap<String, Kept>,
         ats: &[Option<At>],
         writable: &mut BTreeSet<PathBuf>,
+        left: &Leftovers,
     ) -> Result<Placing> {
         self.left.remove(unit);
         if let Some(why) = self.other_maker(unit, outputs, ats) {
@@ -3093,12 +3106,12 @@ impl<'a> Engine<'a> {
                 if self.left_told.insert(note.clone()) {
                     crate::aside::tell(&note);
                 }
-                self.left.entry(unit.to_owned()).or_default().insert(name.clone());
+                self.left.entry(unit.to_owned()).or_default().insert(name.clone(), path.clone());
                 continue;
             }
             let is_tree = world::kind_of(content).0 == world::Kind::Tree;
             let dir_goes = is_tree || self.dir_is_its_own(unit, name, path, &at);
-            match foreseen::can_put(&at, is_tree, dir_goes, writable) {
+            match if left.takes(&at) { Ok(None) } else { foreseen::can_put(&at, is_tree, dir_goes, writable) } {
                 Ok(chmod) => {
                     writable.extend(chmod.clone());
                     puts.push(Put { name: name.clone(), at, content: content.clone(), chmod, dir_goes });
@@ -3117,7 +3130,7 @@ impl<'a> Engine<'a> {
     /// finds it not there and asks again.
     fn without_left(&self, unit: &str, mut outputs: BTreeMap<String, Kept>) -> BTreeMap<String, Kept> {
         if let Some(left) = self.left.get(unit) {
-            outputs.retain(|name, _| !left.contains(name));
+            outputs.retain(|name, _| !left.contains_key(name));
         }
         outputs
     }
@@ -3125,10 +3138,14 @@ impl<'a> Engine<'a> {
     /// What the run does with the result of a unit that [`Engine::hold`] said to restore, as a status foresees it. Nothing
     /// is written: from now on until [`Engine::forget_foreseen`], what the world answers about each output that is put
     /// back is what the run finds once it is back, and the plug-in is told what that is ([`Plugin::foresees`]).
-    pub fn foresee(&mut self, unit: &str, outputs: &BTreeMap<String, Kept>) -> Result<Foresight> {
+    /// `left` is what [`Engine::what_is_left`] says of the units that are decided together.
+    pub fn foresee(&mut self, unit: &str, outputs: &BTreeMap<String, Kept>, left: &Leftovers) -> Result<Foresight> {
+        if let Some(unsure) = left.unsure.get(unit) {
+            return Ok(Foresight::Runs(self.is_unsure(unsure)));
+        }
         let mut writable = self.world.foreseen_writable();
         let ats = self.ats_of(outputs);
-        let puts = match self.placing(unit, outputs, &ats, &mut writable)? {
+        let puts = match self.placing(unit, outputs, &ats, &mut writable, left)? {
             Placing::Runs(why) => return Ok(Foresight::Runs(why)),
             Placing::Unplaced(unplaced) => return Ok(Foresight::Unplaced(unplaced)),
             Placing::Keeps => return Ok(Foresight::Keeps),
@@ -3141,8 +3158,7 @@ impl<'a> Engine<'a> {
             }
         }
         // The run takes away what other results of the unit left, and what is foreseen has no word for that.
-        let is_taken = |(_, path, content): (String, Below, String)| self.to_clear(&path, &content).is_some();
-        let mut is_told = puts.is_empty() || !self.of_others(unit, outputs).into_iter().any(is_taken);
+        let mut is_told = !left.goes.contains_key(unit);
         for put in &puts {
             let entries = self.store.entries(&put.content).on(&put.content)?.unwrap_or_default();
             if let Some(plugin) = self.plugin.as_deref_mut() {
@@ -3295,11 +3311,19 @@ impl<'a> Engine<'a> {
         let number = self.store.withdrawn()?.number;
         let (mut given, mut before) = (Vec::with_capacity(units.len()), HashMap::new());
         let mut back: HashMap<&str, Vec<String>> = HashMap::new();
+        self.back.begins();
+        let left = self.what_is_left(units.iter().copied(), number);
+        self.clear_left(&left)?;
         for unit in units {
             let held = self.held.get(*unit).and_then(|held| Some((held.number, &held.kept.as_ref()?.1)));
             let (decided, outputs) = held.ok_or_else(|| Error::new(format!("{unit} has no result to give out")))?;
             if decided != number {
                 given.push((self.has_to_run(unit, withdrawn()), Duration::ZERO));
+                continue;
+            }
+            if let Some(unsure) = left.unsure.get(*unit) {
+                let why = self.is_unsure(unsure);
+                given.push((self.has_to_run(unit, why), Duration::ZERO));
                 continue;
             }
             let (outputs, began) = (outputs.clone(), Instant::now());
@@ -3324,12 +3348,23 @@ impl<'a> Engine<'a> {
             };
             given.push((placed, began.elapsed()));
         }
+        if !left.goes.is_empty() {
+            self.look_after(&left);
+        }
         if self.store.withdrawn()?.number != number {
             self.unsettle(before);
             for (unit, (one, _)) in units.iter().zip(&mut given).filter(|(_, (one, _))| matches!(one, Ok(None))) {
                 *one = self.has_to_run(unit, withdrawn());
             }
             return Ok(given);
+        }
+        // One unit can write over what was put back for one before it. So this comes after all of them.
+        let changed = self.back.changed();
+        for (unit, (one, _)) in units.iter().zip(&mut given).filter(|(_, (one, _))| matches!(one, Ok(None))) {
+            if let Some((output, at)) = changed.get(*unit) {
+                self.unsettle(HashMap::from([(*unit, before.remove(*unit).flatten())]));
+                *one = self.has_to_run(unit, self.is_not_as_put(output, at));
+            }
         }
         for (unit, _) in units.iter().zip(&given).filter(|(_, (one, _))| matches!(one, Ok(None))) {
             self.out.insert((*unit).to_owned(), number);
@@ -3345,6 +3380,17 @@ impl<'a> Engine<'a> {
             }
         }
         Ok(given)
+    }
+
+    /// Why a unit runs of which this output, or a file in it, is not what the engine has just put there.
+    fn is_not_as_put(&self, output: &str, at: &Path) -> Why {
+        let gap = Gap::OutputChanged { output: output.to_owned() };
+        let at = at.strip_prefix(self.world.root()).unwrap_or(at).display();
+        let why = format!(
+            "its output {output} was put back, and {at} was taken away or changed right after that; it runs again by itself, \
+             and nobody has to do anything"
+        );
+        Why::Excluded(Excluded::new(NotUsed::Output(gap), why))
     }
 
     /// Notes that this unit runs, whose result was to be given out ([`Engine::is_decided_again`]).
@@ -3382,7 +3428,7 @@ impl<'a> Engine<'a> {
         outputs: &BTreeMap<String, Kept>,
         ats: &[Option<At>],
     ) -> Result<std::result::Result<Vec<String>, Placed>> {
-        let puts = match self.placing(unit, outputs, ats, &mut BTreeSet::new())? {
+        let puts = match self.placing(unit, outputs, ats, &mut BTreeSet::new(), &Leftovers::default())? {
             Placing::Runs(why) => return Ok(Err(Ok(Some(why)))),
             Placing::Unplaced(unplaced) => return Ok(Err(Err(unplaced))),
             Placing::Keeps => return Ok(Ok(Vec::new())),
@@ -3395,7 +3441,7 @@ impl<'a> Engine<'a> {
         {
             plugin.outputs_come_back(unit)?;
         }
-        let mut names = Vec::with_capacity(puts.len());
+        let (mut names, mut back) = (Vec::with_capacity(puts.len()), Vec::with_capacity(puts.len()));
         for Put { name, at, content, chmod, dir_goes } in puts {
             let write = self.writes_at(&at);
             self.note_put(unit, &at);
@@ -3411,38 +3457,112 @@ impl<'a> Engine<'a> {
             match self.store.restore(&content, &at, dir_goes)? {
                 Ok(true) => {
                     self.world.wrote(write);
+                    back.push((name.clone(), at));
                     names.push(name);
                 }
                 Ok(false) => return Ok(Err(Ok(Some(Why::OutputLost(name))))),
                 Err(refused) => return Ok(Err(Err(Unplaced::put(&name, &refused.path, &refused.error)))),
             }
         }
-        if !names.is_empty() {
-            for (name, path, content) in self.of_others(unit, outputs) {
-                if let Some(at) = self.to_clear(&path, &content) {
-                    self.note_put(unit, &at);
-                }
-                if let Err((at, error)) = self.clear(&path, &content) {
-                    return Ok(Err(Err(Unplaced::put(&name, &at, &error))));
-                }
-            }
-        }
+        // One output can lie in another one, or at its place by another path. So this comes after all of them.
+        back.iter().for_each(|(name, at)| self.back.note(unit, name, at));
         Ok(Ok(names))
     }
 
-    /// The outputs that other results of this unit have at places where this one has none, each with its name and its content.
-    /// Where the engine puts a result back, it takes away what is still there of them ([`Engine::clear`]), as a run would not
-    /// leave it now: only a file that is as such a result had it, and that no other unit makes. A directory stays.
-    fn of_others(&self, unit: &str, outputs: &BTreeMap<String, Kept>) -> Vec<(String, Below, String)> {
-        let is_here = |path: &Below| outputs.values().any(|kept| is_at(kept, path));
-        let of = |(name, kept): (&String, &Kept)| {
-            let Kept::Path(path, content) = kept else { return None };
-            let one = BTreeMap::from([(name.clone(), kept.clone())]);
-            let is_its = !is_here(path) && self.other_maker(unit, &one, &self.ats_of(&one)).is_none();
-            is_its.then(|| (name.clone(), path.clone(), content.clone()))
-        };
+    /// What other results left of those of these units whose results are put back: files that are as such a result had them, at
+    /// places where the one of now has nothing. Which of them go, and of which units nobody can tell whose such a file is, as an
+    /// output that somebody has may be it by another path ([`Left`]). A directory stays.
+    ///
+    /// The other units of the round have the outputs with which they are given out, and one that is settled those of now: what older
+    /// results of it had, it does not have any more. Of each other unit nobody knows which result is wanted, so each counts
+    /// that the store has.
+    pub fn what_is_left<'u>(&self, units: impl Iterator<Item = &'u str>, number: u64) -> Leftovers {
+        let held = units.filter_map(|unit| Some((unit, self.held.get(unit).filter(|held| held.number == number)?)));
+        let round: BTreeMap<&str, (bool, &BTreeMap<String, Kept>)> =
+            held.filter_map(|(unit, held)| Some((unit, (held.is_put_back, &held.kept.as_ref()?.1)))).collect();
+        let mut left = Left::new(self.world.places(), &self.store);
+        for (unit, (_, outputs)) in round.iter().filter(|(_, (is_put_back, _))| *is_put_back) {
+            self.add_left(&mut left, unit, outputs);
+        }
+        self.whose_is_left(left, &round.into_iter().map(|(unit, (_, outputs))| (unit, Some(outputs))).collect())
+    }
+
+    /// Adds the files that other results of this unit left at places where this one has none.
+    fn add_left(&self, left: &mut Left, unit: &str, outputs: &BTreeMap<String, Kept>) {
         let waiting = self.store.waiting(unit);
-        self.outputs_of(unit).chain(&waiting).flatten().filter_map(of).collect()
+        for (name, kept) in self.outputs_of(unit).chain(&waiting).flatten() {
+            if let Kept::Path(path, content) = kept
+                && !outputs.values().any(|kept| is_at(kept, path))
+                && self.is_as_left(path, content)
+                && let Some(place) = self.world.places().at(&Below { path: String::new(), ..path.clone() })
+            {
+                left.add(&place, path, unit, name, content);
+            }
+        }
+    }
+
+    /// Whose these files are. A unit in `now` has these outputs, or none where the project does not have it any more.
+    fn whose_is_left(&self, mut left: Left, now: &BTreeMap<&str, Option<&BTreeMap<String, Kept>>>) -> Leftovers {
+        if left.is_empty() {
+            return Leftovers::default();
+        }
+        let places = self.world.places();
+        now.iter().for_each(|(unit, outputs)| left.has(unit, outputs.iter().flat_map(|all| all.values()), true));
+        for (unit, settled) in self.settled.iter().filter(|(unit, _)| !now.contains_key(unit.as_str())) {
+            left.has(unit, settled.outputs.values(), true);
+            // Those are not among its outputs of now.
+            let as_they_are = self.left.get(unit).into_iter().flat_map(|left| left.values());
+            as_they_are.filter_map(|path| places.at(path)).for_each(|at| left.has_left(unit, &at));
+        }
+        self.store.each_output(|unit, outputs| {
+            if !now.contains_key(unit) && !self.settled.contains_key(unit) {
+                left.has(unit, outputs.values(), false);
+            }
+        });
+        left.found(self.lost_an_output)
+    }
+
+    /// Why a unit runs of which another result left this file, which can be somebody's.
+    fn is_unsure(&self, (output, at, why): &(String, PathBuf, String)) -> Why {
+        let at = at.strip_prefix(self.world.root()).unwrap_or(at).display();
+        let why = format!("another result of it left {at}, and {why}");
+        Why::Excluded(Excluded::new(NotUsed::Output(Gap::OutputLeft { output: output.clone() }), why))
+    }
+
+    /// Takes away the files that go, before the first output of the round is put back, so that none is in the way of another unit.
+    /// First the plug-in is asked about each unit, and nothing goes of one of which nothing comes back. It is asked once more as the
+    /// outputs come back, as it is after a status. A file that can't be taken away keeps no unit from being put back.
+    fn clear_left(&mut self, left: &Leftovers) -> Result<()> {
+        for (unit, goes) in &left.goes {
+            let Some((_, outputs)) = self.held.get(unit).and_then(|held| held.kept.clone()) else { continue };
+            let ats = self.ats_of(&outputs);
+            let Placing::Puts(_) = self.placing(unit, &outputs, &ats, &mut BTreeSet::new(), left)? else { continue };
+            for one in goes {
+                self.note_put(unit, &one.at);
+                if let Err(error) = self.clear(one) {
+                    crate::aside::tell(&format!(
+                        "{}, which another result of {unit} left, stays: {error}",
+                        one.at.display()
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Looks whether an output is gone that was there before files went that results had left. No path is known by which that can
+    /// be. If it is so all the same, all units are decided again, and in this run no such file goes any more.
+    fn look_after(&mut self, left: &Leftovers) {
+        if !left.there.iter().all(|at| at.exists()) {
+            self.moved();
+            (self.is_old, self.lost_an_output) = (true, true);
+        }
+    }
+
+    /// Whether an output of a settled unit is not there any more, so that all units have to be decided again
+    /// ([`Engine::takes_old`]).
+    pub fn is_old(&self) -> bool {
+        self.is_old
     }
 
     /// The outputs of all results of this unit, however many there are: another project with this store can have made more of
@@ -3453,39 +3573,17 @@ impl<'a> Engine<'a> {
 
     /// Takes away the files of units that the project does not have any more, for a language whose tools find a file that no
     /// unit makes now. The language says which units these are: for others such a file is a person's result. Only a file goes
-    /// that is still as a run of such a unit left it, and that no other unit has as an output. Gives how many went.
+    /// that is still as a run of such a unit left it, and that no result of another unit has as an output or in one. Gives how
+    /// many went.
     pub fn clear_gone(&mut self, units: &BTreeSet<String>) -> Result<usize> {
-        let mut left: Vec<(Below, String)> = Vec::new();
-        for unit in units {
-            let waiting = self.store.waiting(unit);
-            for kept in self.outputs_of(unit).chain(&waiting).flat_map(BTreeMap::values) {
-                if let Kept::Path(path, content) = kept
-                    && matches!(self.world.has(path, content), Ok(true))
-                {
-                    left.push((path.clone(), content.clone()));
-                }
-            }
+        let mut left = Left::new(self.world.places(), &self.store);
+        units.iter().for_each(|unit| self.add_left(&mut left, unit, &BTreeMap::new()));
+        let left = self.whose_is_left(left, &units.iter().map(|unit| (unit.as_str(), None)).collect());
+        let mut went = 0;
+        for one in left.goes.values().flatten() {
+            went += usize::from(self.clear(one).on(one.at.display())?);
         }
-        if !left.is_empty() {
-            let at = |path: &Below| (path.place.clone(), path.path.clone());
-            let theirs: HashSet<(String, String)> = left.iter().map(|(path, _)| at(path)).collect();
-            let mut stay: HashSet<(String, String)> = HashSet::new();
-            for unit in self.store.units().filter(|unit| !units.contains(*unit)) {
-                let waiting = self.store.waiting(unit);
-                let own = self.store.records(unit).iter().map(|record| &record.outputs);
-                let paths = own.chain(&waiting).flat_map(BTreeMap::values).filter_map(|kept| match kept {
-                    Kept::Path(path, _) => Some(at(path)),
-                    Kept::Text(_) => None,
-                });
-                stay.extend(paths.filter(|path| theirs.contains(path)));
-            }
-            left.retain(|(path, _)| !stay.contains(&at(path)));
-        }
-        let mut gone = 0;
-        for (path, content) in left {
-            gone += usize::from(self.clear(&path, &content).map_err(|(_, error)| error).on(&path)?);
-        }
-        Ok(gone)
+        Ok(went)
     }
 
     /// Notes that the engine changes what is at this path for this unit, for whoever runs now and looks there ([`Races`]).
@@ -3496,20 +3594,29 @@ impl<'a> Engine<'a> {
         }
     }
 
-    /// Takes this file away if it is as a result had it. Says whether it did, or where it can not.
-    fn clear(&mut self, path: &Below, content: &str) -> std::result::Result<bool, (PathBuf, std::io::Error)> {
-        let Some(at) = self.to_clear(path, content) else { return Ok(false) };
-        let write = self.writes_at(&at);
-        fs::remove_file(&at).map_err(|error| (at, error))?;
+    /// Takes this file away if it is still as the result left it, and says whether it did. Somebody can have changed it since the
+    /// engine found whose it is, and then it is his. Each file that a result left goes through here, also one of a unit that is gone.
+    fn clear(&mut self, one: &Goes) -> std::io::Result<bool> {
+        // This forgets the look at it from before.
+        let write = self.writes_at(&one.at);
+        let goes = self.is_as_left(&one.path, &one.content);
+        if goes {
+            fs::remove_file(&one.at)?;
+        }
         self.world.wrote(write);
-        Ok(true)
+        Ok(goes)
     }
 
-    /// Where this file is, if it is as a result had it.
-    fn to_clear(&self, path: &Below, content: &str) -> Option<PathBuf> {
+    /// Whether the file at this path is as a result had it. A link where the result had a file is somebody's, as in
+    /// [`Engine::link_in_place`].
+    fn is_as_left(&self, path: &Below, content: &str) -> bool {
         let places = self.world.places();
-        let at = places.at(path).filter(|at| places.is_below(path) && at.is_file())?;
-        matches!(self.world.has(path, content), Ok(true)).then_some(at)
+        let Some(at) = places.at(path).filter(|_| places.is_below(path)) else { return false };
+        let can_be_its = match world::kind_of(content).0 {
+            world::Kind::Link => at.is_symlink(),
+            _ => at.is_file() && !self.world.is_link_of_no_checkout(path),
+        };
+        can_be_its && matches!(self.world.has(path, content), Ok(true))
     }
 
     /// The outputs of this unit that this engine put back in their places, in all its passes. The others were there: a host
