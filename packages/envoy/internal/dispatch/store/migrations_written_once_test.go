@@ -132,6 +132,7 @@ const firstOfRequestRoles = "20261225163000"
 var writtenAgain = map[string]string{
 	"function artifacts_row_security_propagate":                        "the first one knows doc_room_state without its key columns, and would refuse every change of a document's keys if it wrote them",
 	"function comment_side_table_watermark":                            "the release that made it answers for a table without error_author, which a later release adds",
+	"function events_row_security_stamp":                               "the release that made it knows no node.changed, and leaves such an event to the readers of every project",
 	"function issue_facts_row_security_stamp":                          "the release that made it stores a name that is no issue without a mark, and a later one marks it",
 	"function issue_filings_row_security_stamp":                        "the release that made it stores a name that is no issue without a mark, and a later one marks it",
 	"function check_results_row_security_propagate":                    "the first one knows check_result_supersessions without its key columns, and would refuse every change of a result's keys if it wrote them",

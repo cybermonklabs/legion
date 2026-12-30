@@ -35,7 +35,10 @@ RANKERS = {
 _READS_REST_ON = ["TestNoTwoDocumentsHoldOneAddress"]
 
 # keep
-_TABLE_CLASSES = ["TestEveryTableStatesItsClass"]
+_TABLE_CLASSES = [
+    "TestEveryTableStatesItsClass",
+    "TestTheTwoListsOfClassesAgree",
+]
 
 # keep
 _OWN_SERVER = ["TestContentSchemaProducersGrantOnlyNamedReaderColumns"]

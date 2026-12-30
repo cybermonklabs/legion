@@ -404,6 +404,7 @@ func contentWriterKeyCase() rowSecurityKeyCase {
 			seedContentProjects(t, database)
 			for _, use := range []SessionUse{
 				{Session: "writer", Person: "carol", Project: "ALPHA", Projects: []string{"ALPHA"}, Broker: true},
+				{Session: "writer", Person: "carol", Project: "GAMMA", Projects: []string{"GAMMA"}, Broker: true},
 				{Session: "recipient", Person: "dave", Project: "BETA", Projects: []string{"BETA"}, Broker: true},
 			} {
 				if _, err := RecordSessionUse(context.Background(), database.Pool, use); err != nil {

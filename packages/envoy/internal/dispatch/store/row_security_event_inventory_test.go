@@ -143,6 +143,7 @@ var dispatchEventInventory = []eventRepoInventoryRule{
 	{kind: "message.delivery", sample: model.MessageDeliveryEventPayload{}},
 	{kind: "message.edited", sample: model.MessageEventPayload{}},
 	{kind: "message.withdrawn", sample: model.MessageWithdrawnEventPayload{}},
+	{kind: "node.changed", sample: model.NodeChangedEventPayload{}},
 	{kind: "plan.recorded", sample: model.PlanRecordedEventPayload{}, repoHandling: "owned by its issue (issue_key); a task's repository and pull_request are those of the issue's own work, and event_visibility.go leaves out each need, child and input of a hidden issue"},
 	{kind: "priority.updated", sample: model.PriorityEventPayload{}},
 	{kind: "project.access_changed", sample: model.ProjectAccessEventPayload{}},

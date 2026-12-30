@@ -100,12 +100,13 @@ func TestAStopOfTheKeyFillIsKeptInAServerThatEnds(t *testing.T) {
 	ctx, end := context.WithCancel(t.Context())
 	batches := 0
 	fill := keyFill{table: guardedParent, around: func(_ context.Context, batch func() (bool, error)) (bool, error) {
-		if batches++; batches != 4 {
-			return batch()
+		if batches++; batches == 4 {
+			changeRow(t, database, olderServer)
 		}
-		changeRow(t, database, olderServer)
 		done, err := batch()
-		end()
+		if errors.Is(err, ErrKeyFillOlderServer) {
+			end()
+		}
 		return done, err
 	}}
 	requireOlderServerStop(t, database, database.fillKeys(ctx, discardLog, classes, []keyFill{fill}))
@@ -137,13 +138,13 @@ func TestTheGuidesStatementFindsTheProjectOfASessionThatOnlyAMigrationNamed(t *t
 	}
 	fill()
 	for _, statement := range []string{
-		`insert into agent_sessions (id, person) values ('migrated', null), ('own', 'carol')`,
+		`insert into agent_sessions (id, person, target_project_keys) values ('listed', null, '{SEEDA}'), ('migrated', null, '{}'), ('own', 'carol', '{}')`,
 		`insert into events (type, issue_key, seq, actor, payload, notify)
 			select 'issue.updated', 'KEYCASE-1', 2000 + row_number() over (), jsonb_build_object('kind', 'session', 'id', session, 'project', 'SEEDB'), '{}', false
-			from unnest(array['migrated', 'own']) session`,
+			from unnest(array['listed', 'migrated', 'own']) session`,
 		`insert into asks (id, issue_key, author, question) values ('9f000000-0000-4000-8000-000000000004', 'KEYCASE-1', '{"kind":"user","id":"carol"}', 'Which store?')`,
-		`insert into definitions (person, ask_id, words, writer, agent_question, agent_answer, agent_answered_at)
-			values ('carol', '9f000000-0000-4000-8000-000000000004', '{store}', 'migrated', 'What is the store?', 'Words of the agent', now())`,
+		`insert into definitions (id, person, ask_id, words, writer, agent_question, agent_answer, agent_answered_at)
+			values ('9f000000-0000-4000-8000-000000000005', 'carol', '9f000000-0000-4000-8000-000000000004', '{store}', 'migrated', 'What is the store?', 'Words of the agent', now())`,
 	} {
 		contentExec(t, database, statement)
 	}
@@ -152,8 +153,8 @@ func TestTheGuidesStatementFindsTheProjectOfASessionThatOnlyAMigrationNamed(t *t
 	changeRow(t, database, stepsToBeginAgain(t))
 	fill()
 	contentWant(t, database, answer, "t")
-	contentWant(t, database, `select string_agg(concat_ws(' ', id, coalesce(person, 'nobody'), target_project_keys), ', ' order by id) from agent_sessions where id in ('migrated', 'own')`,
-		"migrated nobody {SEEDB}, own carol {SEEDB}")
+	contentWant(t, database, `select string_agg(concat_ws(' ', id, coalesce(person, 'nobody'), target_project_keys), ', ' order by id) from agent_sessions where id in ('listed', 'migrated', 'own')`,
+		"listed nobody {SEEDA,SEEDB}, migrated nobody {SEEDB}, own carol {SEEDB}")
 }
 
 func stepsToBeginAgain(t *testing.T) string {
