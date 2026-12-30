@@ -675,7 +675,17 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
     (routeIsInbox(location.pathname) && inboxFillsViewport);
   const inboxOnPhone = phoneViewport && routeIsInbox(location.pathname);
   const [pageNavigation, setPageNavigation] = useState(0);
-  const holdNavigation = useCallback(() => {
+  const menuButton = useRef<HTMLButtonElement>(null);
+  const menuMovedTo = useRef<HTMLButtonElement>(undefined);
+  const openNavigation = useCallback(() => {
+    menuMovedTo.current = undefined;
+    setNavigationOpen(true);
+  }, []);
+  const holdNavigation = useCallback((button: HTMLButtonElement) => {
+    if (menuButton.current !== null) {
+      menuMovedTo.current = button;
+      if (document.activeElement === menuButton.current) button.focus({ preventScroll: true });
+    }
     setPageNavigation((count) => count + 1);
     return () => setPageNavigation((count) => count - 1);
   }, []);
@@ -744,13 +754,14 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
     initialFocusRef: closeButtonRef,
     onClose: () => setNavigationOpen(false),
     open: navigationOpen && (isCompactViewport || issueFrame),
+    restoreFocusTo: () => menuMovedTo.current,
   });
   const shellNavigation = useMemo<ShellNavigation | undefined>(
     () =>
       (issueFrame && !railFits) || inboxOnPhone
-        ? { hold: holdNavigation, onOpen: () => setNavigationOpen(true), open: navigationOpen }
+        ? { hold: holdNavigation, onOpen: openNavigation, open: navigationOpen }
         : undefined,
-    [holdNavigation, inboxOnPhone, issueFrame, navigationOpen, railFits]
+    [holdNavigation, inboxOnPhone, issueFrame, navigationOpen, openNavigation, railFits]
   );
   const navigate = useNavigate();
   const goTo = (path: string) => {
@@ -1051,7 +1062,8 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
                 aria-expanded={navigationOpen}
                 aria-label="Open navigation"
                 className={`rounded-lg px-3 py-2 text-sm font-medium ${railHoverBg}`}
-                onClick={() => setNavigationOpen(true)}
+                onClick={openNavigation}
+                ref={menuButton}
                 type="button"
               >
                 Menu
@@ -1084,7 +1096,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
         {iconRailShown ? (
           <ShellIconRail
             navigationOpen={navigationOpen}
-            onOpenNavigation={() => setNavigationOpen(true)}
+            onOpenNavigation={openNavigation}
             project={routeProject}
             user={user}
           />
