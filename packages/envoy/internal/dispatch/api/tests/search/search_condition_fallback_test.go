@@ -418,7 +418,7 @@ func TestAnAuthorsBroadenedSearchThatRunsOutOfTimeIsNoEmptyAnswer(t *testing.T) 
 					if response.Code != http.StatusServiceUnavailable || !strings.Contains(response.Body.String(), `"SEARCH_TIMEOUT"`) {
 						t.Fatalf("the search answered %d %s, want 503 SEARCH_TIMEOUT: alice's three comments hold its words", response.Code, response.Body.String())
 					}
-					if slices.ContainsFunc(recorder.Statements(), func(sql string) bool { return strings.HasPrefix(sql, "rollback to savepoint search_broadened_read") }) {
+					if slices.ContainsFunc(recorder.Statements(), func(sql string) bool { return strings.HasPrefix(sql, "rollback to savepoint ") }) {
 						t.Error("the search went back to its first, empty read, so only a page that found no time kept it from an empty answer")
 					}
 					return
