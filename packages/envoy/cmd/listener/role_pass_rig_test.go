@@ -430,6 +430,16 @@ func (r *passRig) released(t *testing.T, sessionID, role string) {
 	}
 }
 
+func (r *passRig) holderReads(t *testing.T) (everything func()) {
+	t.Helper()
+	startSessionStandIn(t, r.url, passHolder, answerDone)
+	return func() {
+		t.Helper()
+		sent := r.stored(t, contracts.LegacyAgentSubject(passHolder))
+		awaitAcked(t, r.deps.consumers.consumers, passHolder, sent[len(sent)-1].Sequence)
+	}
+}
+
 func (r *passRig) forgetsItsForwards(t *testing.T) {
 	t.Helper()
 	delivery := *r.deps.delivery

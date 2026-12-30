@@ -132,8 +132,10 @@ func TestAKeptEventThatMayBeStoredAlreadyIsAnsweredMaybeStoredWhereNATSCannotRea
 			reads := bustest.StartUnreadableReads(t, testnats.URL(t))
 			rig := newPassRigWith(t, rolePassMaxInFlight, privateRigOptions{url: reads.URL()})
 			item := passEvent(passRole)
+			everything := rig.holderReads(t)
 			rig.claimed(t, passHolder, passRole, "INFRA")
 			rig.send(t, passOf(t, passDispatch(), item)).require(t, "the event, for a live holder", http.StatusOK)
+			everything()
 			rig.released(t, passHolder, passRole)
 			rig.forgetsItsForwards(t)
 			readable := rig.deps.delivery
