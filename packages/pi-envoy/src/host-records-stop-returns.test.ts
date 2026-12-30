@@ -931,8 +931,7 @@ test.each([
       expect(typedRows(first.journal)).toEqual([]);
       expect(runsIn(cwd)).toBe("");
       expect(recorded(first.journal)).toBe("stop-not-known");
-      expect(dispatch.replies[0]).toEqual(toldNotKnown());
-      expect(dispatch.replies).toEqual(dispatch.replies.map(() => toldNotKnown()));
+      expect(dispatch.replies).toEqual([toldNotKnown()]);
     })()
 );
 

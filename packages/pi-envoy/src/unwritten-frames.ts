@@ -6,7 +6,7 @@ import {
   repeats,
   STILL_HELD,
 } from "@legion/envoy-client/host/identity";
-import { isTargetedPost } from "@legion/pi-shared/dispatch-user-turn";
+import { handledAttemptKey, isTargetedPost } from "@legion/pi-shared/dispatch-user-turn";
 import type { ContentBlock } from "@legion/pi-shared/pi-types";
 import type { HandledOutcome } from "./host-records";
 import { type HeldReplayNotice, type ReplayNotices, writtenNoticeId } from "./missed-messages";
@@ -102,6 +102,7 @@ export class UnwrittenFrames {
   #cards: UnwrittenCard[] = [];
   readonly #turns = new Map<string, UnwrittenTurn>();
   readonly #untold = new Set<WithdrawnTurn>();
+  readonly #stopReports = new Map<string, Promise<HandledOutcome>>();
   #notices: HeldNotice[] = [];
   readonly #handedNotices = new Set<string>();
   readonly #unwrittenNotices = new Set<string>();
@@ -421,6 +422,16 @@ export class UnwrittenFrames {
     );
   }
 
+  #reportStop(turn: HandedTurn, withdrawn: boolean): Promise<HandledOutcome> {
+    const attempt = handledAttemptKey(turn.delivery.id, turn.delivery.attempt);
+    const earlier = this.#stopReports.get(attempt);
+    if (earlier !== undefined) return earlier;
+    const report = this.#host.tellStopped(turn, withdrawn);
+    this.#stopReports.set(attempt, report);
+    report.catch(() => this.#stopReports.delete(attempt));
+    return report;
+  }
+
   async #tellStopped(
     messageID: string,
     turn: HandedTurn,
@@ -428,7 +439,7 @@ export class UnwrittenFrames {
     keep: () => void
   ): Promise<void> {
     try {
-      const outcome = await this.#host.tellStopped(turn, withdrawn);
+      const outcome = await this.#reportStop(turn, withdrawn);
       this.#host.turnWithdrawn(turn.sessionID, messageID);
       await turn.claim.settle(outcome);
     } catch (error) {

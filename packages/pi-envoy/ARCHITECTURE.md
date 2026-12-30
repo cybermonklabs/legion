@@ -93,12 +93,14 @@ claude-envoy is the same design for Claude Code.
   Once Oh My Pi queues an untagged card, the plugin cannot take that copy back, so a Stop leaves it out instead of calling it withdrawn.
   Where Dispatch is still asked for the message, its answer decides: an accepted message is taken back then, and the Stop's answer waits for it.
   That Stop is saved on the attempt at the press, so a kill before Dispatch's answer leaves the message taken back.
-  A Stop names a message as withdrawn only once the records hold the withdrawal of its newest attempt made up to the press, the one that Dispatch marks as not run, and no copy of that attempt has shown or still waits, since the person would otherwise read "not run" of words that the agent has.
+
+- A Stop names a message as withdrawn only once the records hold the withdrawal of its newest attempt made up to the press, the one that Dispatch marks as not run, and no copy of that attempt has shown or still waits, since the person would otherwise read "not run" of words that the agent has.
   The same possible-repeat fact that adds the warning to a recovered card or typed Retry makes its Stop outcome `stop-not-known`.
   It stays unknown even where this process takes back its waiting copy before Pi gets it.
   A possible-repeat typed turn leaves the unwritten-turn list before its bounded Stop save, so idle heartbeats cannot answer it first.
   The held-input path uses the same save-before-answer order.
   A Stop answer remains pending until its completion record saves; a failed completion save retries through the same Stop notice path instead of losing the frame.
+  Every copy of an attempt that a Stop took back shares one report to Dispatch (`#reportStop` in `src/unwritten-frames.ts`): a refused report is sent again once for all of them, and one that Dispatch took is not sent again, also where the save after it failed.
   The answer waits at most `STOP_SAVE_WAIT_MS` for those records, and the person of each message that it leaves out is told that the outcome is not known, which the record then says too (`stop-not-known`).
   Where Dispatch refuses to say what a Stop told the person, nobody knows it, so the message neither runs nor shows and counts as a failed delivery, and after the last try the agent gets the notice of a message that was not shown.
   On a host without `withdrawQueued` a Stop takes no message back: it aborts the turn, and keeps a shell command from its start while that start is still being saved.
