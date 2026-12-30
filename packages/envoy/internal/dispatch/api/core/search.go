@@ -449,10 +449,6 @@ type SearchKinds uint8
 const SearchNoKind = SearchKinds(1<<len(SearchIndexedKinds) - 1)
 
 func (k SearchKinds) exclusion() string {
-	return k.exclusionOn("kind")
-}
-
-func (k SearchKinds) exclusionOn(column string) string {
 	if k == 0 {
 		return ""
 	}
@@ -462,20 +458,15 @@ func (k SearchKinds) exclusionOn(column string) string {
 			left = append(left, "'"+kind+"'")
 		}
 	}
-	return column + " in (" + strings.Join(left, ", ") + ")"
+	return "kind in (" + strings.Join(left, ", ") + ")"
 }
 
 func (k SearchKinds) versionsOn(column string) string {
-	read := make([]string, 0, len(SearchIndexedKinds))
-	for index, kind := range SearchIndexedKinds {
-		if k&(1<<index) == 0 && index != searchDocumentKind {
-			read = append(read, "'"+kind+"'")
-		}
-	}
+	read := (k | 1<<searchDocumentKind).ranked()
 	if len(read) == 0 {
 		return "false"
 	}
-	return column + " in (" + strings.Join(read, ", ") + ")"
+	return column + " in ('" + strings.Join(read, "', '") + "')"
 }
 
 func (k SearchKinds) candidateKinds() SearchKinds {

@@ -53,9 +53,10 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"and other_headers where an answer came; absent for an embedder other than Azure's and in a " +
 			"record an older build stored); total_us, embed_us (the time " +
 			"of the query embedding it waited for, null where none ran or where it ended before collecting it; a " +
-			"search embeds beside its bm25_read step, or at a past time beside its words_read step, which ranks the " +
-			"texts by its words, so the two overlap, and its embed_wait step is how long it then waited for the " +
-			"embedding), " +
+			"search embeds beside its bm25_read step, or at a past time beside its words_read step, so the two " +
+			"overlap, and its embed_wait step is how long it then waited for the embedding; words_read ranks the " +
+			"texts by the query's words, and a search at a past time has it where it runs by meaning, names no " +
+			"status, author or start time, and holds a word to rank by), " +
 			"less_embed_us (total_us less the time it waited for its embedding: its embed_wait step where it has " +
 			"one, embed_us otherwise), status (ok, failed, timed_out or " +
 			"canceled), http_status (the status the route answered, 499 where the request's access-log line names " +

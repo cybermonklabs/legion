@@ -138,7 +138,7 @@ func TestTheRankingAtACutReadsNoVersionOfAnotherKindOrProject(t *testing.T) {
 			t.Errorf("a search of one project for %s reads %v versions and looks for a newer one of %v, want the %v of that kind and the %v of them with one of the words in the project", name, read, lookedUp, ofKind, ofProject)
 		}
 		without := strings.ReplaceAll(sql, core.SearchAsOfTextsOfProjectForTest, "")
-		without = strings.ReplaceAll(without, "v.kind in ('"+name+"')", "not ("+core.SearchKindsExclusionOnForTest(parameters.Kinds, "v.kind")+")")
+		without = strings.ReplaceAll(without, "v.kind in ('"+name+"')", "not (v."+core.SearchKindsExclusionForTest(parameters.Kinds)+")")
 		if read, lookedUp := planned(without, parameters); read != all || lookedUp != withWords {
 			t.Errorf("the control without the two conditions reads %v versions for %s and looks for a newer one of %v, want all %v and the %v with one of the words", read, name, lookedUp, all, withWords)
 		}

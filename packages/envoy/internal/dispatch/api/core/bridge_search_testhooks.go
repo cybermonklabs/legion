@@ -376,8 +376,6 @@ var SearchKeywordFallbackOutcomeForTest = searchKeywordFallbackOutcome
 
 var SearchKindsRankedForTest = SearchKinds.ranked
 
-var SearchKindsExclusionOnForTest = SearchKinds.exclusionOn
-
 const SearchListKeywordForTest = searchListKeyword
 
 const SearchListTitleForTest = searchListTitle

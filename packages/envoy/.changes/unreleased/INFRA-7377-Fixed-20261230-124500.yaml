@@ -5,7 +5,8 @@ body: |-
   its words, and dropped the other kinds and projects at the end.
   A search that names only projects its reader may not see compares no text and embeds nothing.
   Before, that held for one project, and not for several.
-  The record of a search at a past time has a step `words_read`, the ranking of its words.
+  The record of a search by meaning at a past time has a step `words_read`, the ranking of its words,
+  where the search names no status, author or start time and holds a word to rank by.
 time: 2026-12-30T12:45:00Z
 custom:
   Issue: INFRA-7377
