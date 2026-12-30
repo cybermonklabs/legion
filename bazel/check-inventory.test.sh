@@ -145,6 +145,7 @@ echo "test inventory: complete"
 exit 1
 INVENTORY
 
+sed 's|bazel/sh/timed_service.bzl|bazel/sh/defs.bzl|' "$script_dir/bazel_patterns.py" > "$root/bazel/bazel_patterns.py"
 printf 'original\n' > "$root/bazel/slow_tests.py"
 git -C "$root" add bazel/slow_tests.py
 git -C "$root" commit -q -am "base with saved comparison graph support"
@@ -154,6 +155,7 @@ git -C "$root" commit -q -am "teach the checker to count moved shards"
 reviewed=$(git -C "$root" rev-parse HEAD)
 reviewed_blob=$(git -C "$root" rev-parse HEAD:bazel/slow_tests.py)
 printf 'candidate\n' > "$root/bazel/slow_tests.py"
+cp "$script_dir/bazel_patterns.py" "$root/bazel/"
 
 cat > "$root/bazel/test-inventory.sh" <<'INVENTORY'
 #!/usr/bin/env bash
@@ -183,7 +185,7 @@ scratch_cache() { [[ $1 == "$TMPDIR/"* ]] && echo true || echo false; }
 echo "case: a change to a checker file"
 check "the base tree's graph query and checker both run Bazel" "$(is "$(commands base-tree)" "build info query")"
 check "the current checker runs in the candidate checkout without querying again" "$(is "$(commands candidate)" build)"
-check "the clean candidate gets both saved graphs" "$(is "$(<"$RULE_LOG.count")" 4)"
+check "the clean candidate reuses both graphs from the reader that names bazel/sh/defs.bzl" "$(is "$(<"$RULE_LOG.count")" 4)"
 check "the candidate's snapshot is queried and replayed" "$(is "$(commands head-tree)" "build info query")"
 check "both replays read the committed graphs for their own tree and the comparison base" \
   "$(is "$(LC_ALL=C sort "$RULE_LOG")" $'base-tree\t//a:base_test\t//a:base_test\nhead-tree\t//a:candidate_test\t//a:base_test')"
