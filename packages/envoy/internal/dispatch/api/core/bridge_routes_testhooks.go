@@ -18,11 +18,15 @@ import (
 // What the tests of routes alone borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.
 
+type ActorInputForTest = ActorInput
+
 var AnswerNotModifiedForTest = AnswerNotModified
 
 var ApiRouteBodyLimitForTest = ApiRoute.BodyLimitForAPI
 
 var ApiRouteRichRefusalsForTest = ApiRoute.RichRefusals
+
+func ApiRouteStoresNothingForTest(v *ApiRoute) bool { return v.StoresNothing }
 
 var ApiRouteTagsItsAnswersForTest = ApiRoute.TagsItsAnswers
 
@@ -62,7 +66,7 @@ const CallerIssueCloserForTest = CallerIssueCloserForAPI
 
 const CallerIssueCreatorForTest = CallerIssueCreatorForAPI
 
-func CallerKindFactsAuthForTest(v *callerKindFacts) string { return v.Auth }
+func CallerKindFactsAuthForTest(v *CallerKindFacts) string { return v.Auth }
 
 type CallerKindFactsFieldsForTest struct {
 	Auth                string
@@ -78,29 +82,29 @@ type CallerKindFactsFieldsForTest struct {
 	Services            ServiceList
 }
 
-type CallerKindFactsForTest = callerKindFacts
+type CallerKindFactsForTest = CallerKindFacts
 
-var CallerKindFactsLacksForTest = callerKindFacts.Lacks
+var CallerKindFactsLacksForTest = CallerKindFacts.Lacks
 
-func CallerKindFactsLateGateForTest(v *callerKindFacts) func(s *Server, route ApiRoute, next http.HandlerFunc) http.HandlerFunc {
+func CallerKindFactsLateGateForTest(v *CallerKindFacts) func(s *Server, route ApiRoute, next http.HandlerFunc) http.HandlerFunc {
 	return v.LateGate
 }
 
-func CallerKindFactsLateRefusesForTest(v *callerKindFacts) CallerRefusal { return v.LateRefuses }
+func CallerKindFactsLateRefusesForTest(v *CallerKindFacts) CallerRefusal { return v.LateRefuses }
 
-func CallerKindFactsLateRefusesUnlistedForTest(v *callerKindFacts) bool { return v.LateRefusesUnlisted }
+func CallerKindFactsLateRefusesUnlistedForTest(v *CallerKindFacts) bool { return v.LateRefusesUnlisted }
 
-func CallerKindFactsNameForTest(v *callerKindFacts) string { return v.Name }
+func CallerKindFactsNameForTest(v *CallerKindFacts) string { return v.Name }
 
-func CallerKindFactsOwnSessionForTest(v *callerKindFacts) bool { return v.OwnSession }
+func CallerKindFactsOwnSessionForTest(v *CallerKindFacts) bool { return v.OwnSession }
 
-func CallerKindFactsOwnSessionOfForTest(v callerKindFacts) bool { return v.OwnSession }
+func CallerKindFactsOwnSessionOfForTest(v CallerKindFacts) bool { return v.OwnSession }
 
-func CallerKindFactsPathForTest(v *callerKindFacts) string { return v.Path }
+func CallerKindFactsPathForTest(v *CallerKindFacts) string { return v.Path }
 
-func CallerKindFactsScopeRefusesForTest(v *callerKindFacts) CallerRefusal { return v.ScopeRefuses }
+func CallerKindFactsScopeRefusesForTest(v *CallerKindFacts) CallerRefusal { return v.ScopeRefuses }
 
-func CallerKindFactsSocketGateForTest(v *callerKindFacts) func(s *Server, next http.HandlerFunc) http.HandlerFunc {
+func CallerKindFactsSocketGateForTest(v *CallerKindFacts) func(s *Server, next http.HandlerFunc) http.HandlerFunc {
 	return v.SocketGate
 }
 
@@ -193,14 +197,12 @@ const KindLogForTest = KindLogForAPI
 
 var LeaveOutForTest = LeaveOut
 
-var LoadCheckResultsForTest = LoadCheckResults
-
 var MarkCISupersessionForTest = markCISupersession
 
 const NearCopyChecksPageMaxForTest = NearCopyChecksPageMax
 
-func NewCallerKindFactsForTest(f CallerKindFactsFieldsForTest) *callerKindFacts {
-	return &callerKindFacts{Auth: f.Auth, code: f.Code, LateGate: f.LateGate, LateRefuses: f.LateRefuses, LateRefusesUnlisted: f.LateRefusesUnlisted, message: f.Message, Name: f.Name, OwnSession: f.OwnSession, Refuses: f.Refuses, RefusesUnlisted: f.RefusesUnlisted, Services: f.Services}
+func NewCallerKindFactsForTest(f CallerKindFactsFieldsForTest) *CallerKindFacts {
+	return &CallerKindFacts{Auth: f.Auth, code: f.Code, LateGate: f.LateGate, LateRefuses: f.LateRefuses, LateRefusesUnlisted: f.LateRefusesUnlisted, Message: f.Message, Name: f.Name, OwnSession: f.OwnSession, Refuses: f.Refuses, RefusesUnlisted: f.RefusesUnlisted, Services: f.Services}
 }
 
 func NewCiSupersedingRunForTest(f CiSupersedingRunFieldsForTest) *ciSupersedingRun {
@@ -274,6 +276,8 @@ func RouteRegistryRowsForTest(v *routeRegistry) *[]func(*Server) RouteRow { retu
 type RunReportRecoveryForTest = RunReportRecovery
 
 type SeenDocumentKeyForTest = seenDocumentKey
+
+var ServerCallerReadsRowForTest = (*Server).CallerReadsRow
 
 var ServerGateDaemonWriterForTest = (*Server).gateDaemonWriter
 

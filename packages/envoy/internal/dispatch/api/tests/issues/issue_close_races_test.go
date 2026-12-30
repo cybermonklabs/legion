@@ -140,7 +140,6 @@ func TestADecisionAnsweredJustBeforeTheCloseTakesTheIssueLeavesItsCopyAnswered(t
 		wrapper.API = documents
 		return wrapper
 	})
-	apitest.RegisterTwoBuilds(t, database)
 	issue, decision, copied := decisionWithCopy(t, handler, documents)
 
 	var answered answeredDecision
@@ -159,7 +158,7 @@ func TestADecisionAnsweredJustBeforeTheCloseTakesTheIssueLeavesItsCopyAnswered(t
 	if err := documents.SettleIssueDocuments(context.Background(), issue.Key); err != nil {
 		t.Fatalf("settle the reopened issue's documents: %v", err)
 	}
-	requireLiveTree(t, documents, copied, `state="answered"`, `answered_by="alice"`, decisionSelected, `answer="`+decisionAnswer+`"`, `copied_from="`+decision+`"`)
+	requireAnsweredDecisionAndCopy(t, handler, database, documents, issue.PrimaryArtifactID, decision, copied, answered)
 }
 
 func TestClosingAnIssueLeavesTheSettledAnswerInADecisionsCopy(t *testing.T) {
@@ -190,8 +189,6 @@ func TestClosingAnIssueLeavesTheSettledAnswerInADecisionsCopy(t *testing.T) {
 }
 
 const decisionAnswer = "Ship it this week."
-
-const decisionSelected = `selected="[&#x22;Yes&#x22;]"`
 
 type answeredDecision struct {
 	row, spec string
