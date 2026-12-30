@@ -152,6 +152,10 @@ func copyFilledColumns(ctx context.Context, pool *store.Pool, except []string) (
 // it write these tables too. A scrub that goes on after a stop empties them again: a migration runs
 // before it, and one that replaces a key trigger turns it on and can then write a private key.
 func emptyStoredKeys(ctx context.Context, pool *store.Pool, colTypes map[string]map[string]colTypeInfo, checkpoint *copyScrubCheckpoint) error {
+	const stage = "stored keys"
+	if done, err := checkpoint.stage(ctx, stage, nil); err != nil || done {
+		return err
+	}
 	tables, err := keyTriggerTables(ctx, pool)
 	if err != nil {
 		return err
@@ -163,10 +167,6 @@ func emptyStoredKeys(ctx context.Context, pool *store.Pool, colTypes map[string]
 		}
 		return nil
 	}); err != nil {
-		return err
-	}
-	const stage = "stored keys"
-	if done, err := checkpoint.stage(ctx, stage, nil); err != nil || done {
 		return err
 	}
 	tx, err := pool.Begin(ctx)
