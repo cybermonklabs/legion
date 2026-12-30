@@ -3671,7 +3671,7 @@ for (const { ask, name } of [
   { ask: issueAsk({ id: "ask-a" }), name: "a question" },
   { ask: decisionAsk({ id: "ask-a" }), name: "a decision" },
 ]) {
-  for (const from of ["the scroller", "the head's issue link", "nothing in the pane"] as const) {
+  for (const from of ["the scroller", "the head's More", "nothing in the pane"] as const) {
     test(`the read of ${name}'s thread lands with the focus on ${from}: the pane keeps a focus it held, scrolls nothing and takes none it did not hold`, async () => {
       const read = Promise.withResolvers<AskRead>();
       const getAsk = spyOn(api, "getAsk").mockImplementation(() => read.promise);
@@ -3685,7 +3685,8 @@ for (const { ask, name } of [
           const held =
             from === "the scroller"
               ? opening
-              : within(opening).getByRole("link", { name: /^CORE-1/ });
+              : opening.querySelector<HTMLElement>("[data-ask-more]");
+          if (held === null) throw new Error("the opening head draws no More");
           act(() => held.focus());
           expect(held).toHaveFocus();
         }

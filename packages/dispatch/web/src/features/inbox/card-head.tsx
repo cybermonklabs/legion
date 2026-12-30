@@ -56,7 +56,7 @@ export function CardHead({
         ref={band}
       >
         {stacked ? <HeadIssuePlace drawn={drawn} /> : null}
-        <HeadControlsPlace below={stacked} drawn={drawn} />
+        <HeadControlsPlace drawn={drawn} />
         <HeadKindPlace drawn={drawn} />
         <HeadRefusalPlace drawn={drawn} />
       </div>

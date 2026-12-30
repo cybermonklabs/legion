@@ -88,7 +88,7 @@ export function PaneItemHead({
         }
         data-pane-head-second={oneLine ? undefined : ""}
       >
-        <HeadControlsPlace below={!oneLine} drawn={drawn} />
+        <HeadControlsPlace drawn={drawn} />
       </div>
     </div>
   );

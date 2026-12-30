@@ -1524,7 +1524,16 @@ async function holdsByline(card: Locator, before: BylineSpots, what: string): Pr
 }
 
 // SLOW(>=2s): six questions seeded, each read at 390, 1024 or 1440 through a held rewrite
-test("while a card is rewriting, rewritten or failed, its byline keeps asked and the time, and the question and first control stay where they were, at 390, 1024 and 1440 px", async ({
+async function expectOneHeadLine(card: Locator, width: number, at: string): Promise<void> {
+  if (width < 1024) return;
+  await expect(card.locator("[data-pane-head-second]"), `${at}: no second head line`).toHaveCount(
+    0
+  );
+  const line = await boxOf(card.locator("[data-pane-head-line]"), `${at}: the head's line`);
+  expect(line.height, `${at}: the head's one line`).toBe(44);
+}
+
+test("while a card is rewriting, rewritten or failed, its byline keeps asked and the time, the question and first control stay where they were, and from 1024 px its head keeps one line, at 390, 1024 and 1440 px", async ({
   page,
 }) => {
   await setLiveSessions([LONG_ASKER]);
@@ -1559,15 +1568,18 @@ test("while a card is rewriting, rewritten or failed, its byline keeps asked and
     await rewriteAsk(ids.kept);
     await expect(badgeOf(kept)).toHaveText("Rewriting…");
     await holdsByline(kept, before, `${width} px rewriting`);
+    await expectOneHeadLine(kept, width, `${width} px rewriting`);
     await expect.poll(releaseModelCalls).toBeGreaterThan(0);
     await expect(badgeOf(kept)).toHaveText("Rewritten", { timeout: 20_000 });
     await holdsByline(kept, before, `${width} px rewritten`);
+    await expectOneHeadLine(kept, width, `${width} px rewritten`);
 
     const broken = await openCard(page, width, ids.broken);
     const unbroken = await bylineSpots(broken, `${width} px before a failed rewrite`);
     await rewriteAsk(ids.broken);
     await expect(badgeOf(broken)).toHaveText("Rewrite failed", { timeout: 20_000 });
     await holdsByline(broken, unbroken, `${width} px failed`);
+    await expectOneHeadLine(broken, width, `${width} px failed`);
   }
 });
 

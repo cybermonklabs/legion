@@ -459,13 +459,7 @@ export function HeadIssuePlace({
   );
 }
 
-export function HeadControlsPlace({
-  below = false,
-  drawn,
-}: {
-  below?: boolean;
-  drawn: DrawnHead;
-}): ReactNode {
+export function HeadControlsPlace({ drawn }: { drawn: DrawnHead }): ReactNode {
   const tooltips = useTooltips();
   const inReadingView = useContext(ReadingViewSlotsContext) !== null;
   const { controlsRef, head, refusalHost, stacked } = drawn;
@@ -482,7 +476,7 @@ export function HeadControlsPlace({
     wrap && dismiss !== undefined
       ? "@max-[24rem]/askhead:basis-full @max-[30rem]/askhead:pointer-coarse:-mr-2"
       : "";
-  const place = below ? "ds-press-below col-span-2 row-start-2" : "";
+  const place = `${drawn.phone ? "ds-press-below" : ""} ${stacked ? "col-span-2 row-start-2" : ""}`;
   return (
     <span
       className={
