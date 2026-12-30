@@ -4,9 +4,65 @@ import (
 	"context"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
+
+// A new issue with a link locks its key and then the link's address, so a removal that locked them the other way round
+// could deadlock with it.
+func TestARemovalLocksTheKeysThatItLeavesBeforeAnAddress(t *testing.T) {
+	t.Parallel()
+	const repo, number = "acme/removed", 932
+	database := storetest.Open(t)
+	ctx := testwait.Context(t)
+	claimMarkExec(t, database.Pool, `alter table delivery_pull_requests disable trigger user`)
+	for spelled, words := range map[string]struct{ keys, cited []string }{
+		repo:          {keys: []string{hiddenIssueKey}, cited: []string{}},
+		repo + ".git": {keys: []string{}, cited: []string{"https://github.com/acme/removed/issues/9"}},
+	} {
+		claimMarkExec(t, database.Pool, `insert into delivery_pull_requests (repo, number, title, url, author, attribution_title_keys, attribution_cited_issues,
+				attribution_branch_keys, attribution_commit_keys, attribution_body_trailer_keys, attribution_commit_trailer_keys,
+				attribution_title_only_keys, attribution_head_repo)
+			values ($1::text, $2, 'Work', 'https://github.com/acme/removed/pull/932', 'octocat', $3, $4, '{}', '{}', '{}', '{}', '{}', $1::text)`,
+			spelled, number, words.keys, words.cited)
+	}
+	claimMarkExec(t, database.Pool, `alter table delivery_pull_requests enable trigger user`)
+
+	holder, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = holder.Rollback(context.Background()) }()
+	claimMarkExec(t, holder, `select pg_advisory_xact_lock($1, `+store.ValueLockKey("issues", "$2::text")+`)`, store.ValueLockNamespace, hiddenIssueKey)
+	removed := make(chan error, 1)
+	go func() {
+		removed <- pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
+			if err := LockPullRequestHead(ctx, tx, repo, number); err != nil {
+				return err
+			}
+			_, err := tx.Exec(ctx, `delete from delivery_pull_requests where repo = $1 and number = $2`, repo, number)
+			return err
+		})
+	}()
+	storetest.WaitForLockWaiters(t, holder, 1)
+	var early int
+	if err := database.Pool.QueryRow(ctx, `select count(*) from pg_locks where locktype = 'advisory' and granted and mode = 'ShareLock'
+		and classid = $1 and database = (select oid from pg_database where datname = current_database())`, store.ValueLockNamespace).Scan(&early); err != nil {
+		t.Fatal(err)
+	}
+	if early != 0 {
+		t.Errorf("the removal waits for the key that it leaves and holds %d locks on addresses, want none", early)
+	}
+	if err := holder.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := testwait.Receive(t, "the removal to commit", removed); err != nil {
+		t.Fatal(err)
+	}
+}
 
 func TestItemClaimMarkOnlyLinkCommitsWhileItemChildAndGrandchildAreHeld(t *testing.T) {
 	t.Parallel()

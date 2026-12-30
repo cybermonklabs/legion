@@ -55,6 +55,7 @@ go_test(
         "issue_collaborators_test.go",
         "issue_components_test.go",
         "issue_continuation_token_test.go",
+        "issue_create_deadlock_test.go",
         "issue_create_gated_steps_test.go",
         "issue_create_named_key_test.go",
         "issue_create_repeatable_read_test.go",
