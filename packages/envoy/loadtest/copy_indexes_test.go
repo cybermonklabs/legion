@@ -308,6 +308,56 @@ func TestACopyOfTheBuildBeforeResumesWithGraphTuplesIndexesLive(t *testing.T) {
 	}
 }
 
+// TestACopyMappedByTheBuildBeforeKeepsItsSourcesOrder stops a copy once graph_tuples is cut into
+// parts and takes back the step that spans the replicas' numbers, so the copy stands as a build
+// without that step left it: mapped, shifted, and with no replica. The part that holds TUP-1's newer
+// tuple is then written before the part with the older one, as one of the connections that share the
+// parts can do. The server takes the newest tuple by seq, and finds the newer one in the replica too.
+func TestACopyMappedByTheBuildBeforeKeepsItsSourcesOrder(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := context.Background()
+	writeTupleSource(t, ctx, database)
+	opts := tupleCopyOptions("tuple-order", 2)
+	opts.RowShardBlocks, opts.WriteWorkers = 1, 1
+	if err := (copyProgress{pool: database.Pool, copyID: opts.CopyID}).ensure(ctx); err != nil {
+		t.Fatal(err)
+	}
+	exec := func(statements ...string) {
+		t.Helper()
+		for _, statement := range statements {
+			if _, err := database.Pool.Exec(ctx, statement); err != nil {
+				t.Fatalf("%s: %v", statement, err)
+			}
+		}
+	}
+	exec(`insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
+		select case when n in (1, 400) then 'issue' else 'page' end, case when n in (1, 400) then 'TUP-1' else 'loadtest-between' end, 'state', 'value',
+			case n when 400 then 'newer' else 'older' end, timestamptz '2020-01-01 00:00Z' + n * interval '1 minute', '{"kind": "user", "id": "alice"}', 0
+		from generate_series(1, 400) n order by n`,
+		`alter table public.loadtest_copy_progress add constraint loadtest_stop check (step <> 'pause triggers')`)
+	if _, err := copyDatabase(ctx, newStoreTestCopyTarget(t, database), opts); err == nil || !strings.Contains(err.Error(), "loadtest_stop") {
+		t.Fatalf("the copy to stop before its first replica ended with %v", err)
+	}
+	exec(`alter table public.loadtest_copy_progress drop constraint loadtest_stop`,
+		`delete from public.loadtest_copy_progress where step = 'number spans'`,
+		`drop table loadtest_copy.number_spans`,
+		`update loadtest_copy.shards set number = -number where table_name = 'graph_tuples'`)
+	if _, err := copyDatabase(ctx, newStoreTestCopyTarget(t, database), opts); err != nil {
+		t.Fatalf("the resumed copy: %v", err)
+	}
+	var issues, newer int
+	if err := database.Pool.QueryRow(ctx, `select count(*), count(*) filter (where newest = 'newer') from (
+			select distinct on (from_id) to_id as newest from graph_tuples
+			where from_kind = 'issue' and kind = 'state' and to_kind = 'value' and at < timestamptz '2021-01-01'
+			order by from_id, seq desc) n`).Scan(&issues, &newer); err != nil {
+		t.Fatal(err)
+	}
+	if issues != 2 || newer != 2 {
+		t.Errorf("%d issues hold the state, and the newest of %d is the newer one, want 2 of 2: TUP-1 and its replica", issues, newer)
+	}
+}
+
 // TestTheCopyRefusesAnIndexThatIsNotTheOneItDropped builds graph_tuples' dropped indexes, puts
 // another index under the name of one, and runs the builds again: they end only with every index
 // as it was recorded, so the check names that index and the step stays unrecorded.
