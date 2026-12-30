@@ -43,6 +43,7 @@ func TestProjectStoredOrderCountsOnlyOwnAndPublicProjects(t *testing.T) {
 		{"a hidden write records no other writer's move", storedOrderLeavesAnotherWritersMoveToIt},
 		{"a return to the announced order is announced", storedOrderAnnouncesAReturnAtItsNewRevision},
 		{"deliveries that move it and return it", storedOrderAnnouncesDeliveriesThatReturnIt},
+		{"an order that cannot be read", storedOrderAnnouncesTheRevisionOfAnUnreadOrder},
 		{"a limited member reads what they see", storedOrderReadCountsWhatItsReaderSees},
 		{"its event is cut for its reader", storedOrderEventIsCutForItsReader},
 		{"a delivered blocker moves the orders that count it", storedOrderFollowsADeliveryThatItCounts},
@@ -730,6 +731,89 @@ func storedOrderAnnouncesAReturnAtItsNewRevision(t *testing.T) {
 	r.publishOrders(t)
 	if got := len(rankOrderPublications(t, r.database, "QUEUE")); got != count+1 {
 		t.Errorf("a second pass published %d order events, want %d", got, count+1)
+	}
+}
+
+func storedOrderAnnouncesTheRevisionOfAnUnreadOrder(t *testing.T) {
+	t.Parallel()
+	r := newStoredOrderRig(t)
+	q := r.issues(t, "QUEUE", "m", "n")
+	h := r.issues(t, "HIDE", "a")
+	r.patch(t, accessOwner, h[0], map[string]any{"needs_add": []string{q[1]}})
+	seedExec(t, r.database, "blockers in a circle, which the API refuses", `insert into issue_links (issue_key, kind, target_key)
+		values ($1, 'blocked_by', $2), ($2, 'blocked_by', $1)`, q[0], q[1])
+	r.publishOrders(t)
+
+	type update struct {
+		notify   bool
+		revision int64
+		order    *model.ProjectRankOrder
+		stored   string
+	}
+	updatesAfter := func(head int64) []update {
+		t.Helper()
+		rows, err := r.database.Pool.Query(t.Context(), `
+			select notify, (payload->>'rank_revision')::bigint, payload->'rank_order', row_to_json(e)::text from events e
+			where id > $1 and project_key = 'QUEUE' and type = 'project.updated' order by seq`, head)
+		if err != nil {
+			t.Fatal(err)
+		}
+		updates, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (update, error) {
+			var u update
+			err := row.Scan(&u.notify, &u.revision, &u.order, &u.stored)
+			return u, err
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return updates
+	}
+	settled := func(after string) (revision int64) {
+		t.Helper()
+		var wakes int
+		if err := r.database.Pool.QueryRow(t.Context(), `select (select count(*) from delivery_rank_order_wakes),
+			(select revision from delivery_rank_project_revisions where project_key = 'QUEUE')`).Scan(&wakes, &revision); err != nil {
+			t.Fatal(err)
+		}
+		if wakes != 0 {
+			t.Errorf("%s left %d wakes, want none", after, wakes)
+		}
+		return revision
+	}
+	requireRevisionAlone := func(what string, head, before int64) (revision int64) {
+		t.Helper()
+		revision = settled(what)
+		updates := updatesAfter(head)
+		if len(updates) != 1 {
+			t.Fatalf("%s sent %d messages %+v, want one", what, len(updates), updates)
+		}
+		if u := updates[0]; u.order != nil || u.notify || u.revision != revision || revision <= before || strings.Contains(u.stored, "HIDE") {
+			t.Errorf("%s sent %+v at revision %d, was %d; want a quiet message of the new revision with no order and no word of HIDE", what, u, revision, before)
+		}
+		return revision
+	}
+
+	head, before := eventHead(t, r.database), settled("the first order")
+	r.turnPrivate(t, "HIDE")
+	private := requireRevisionAlone("HIDE's switch to private", head, before)
+
+	head = eventHead(t, r.database)
+	r.turnPublic(t, "HIDE")
+	public := settled("HIDE's switch to public")
+	if updates := updatesAfter(head); len(updates) != 0 || public <= private {
+		t.Errorf("HIDE's switch to public, after which no project is private, sent %+v at revision %d after %d; want no message", updates, public, private)
+	}
+
+	head = eventHead(t, r.database)
+	r.turnPrivate(t, "HIDE")
+	private = requireRevisionAlone("HIDE's second switch to private", head, public)
+
+	head = eventHead(t, r.database)
+	r.patch(t, accessOwner, q[0], map[string]any{"needs_remove": []string{q[1]}})
+	r.publishOrders(t)
+	updates := updatesAfter(head)
+	if len(updates) != 1 || updates[0].order == nil || updates[0].order.Revision <= private || !slices.Equal(updates[0].order.Keys, []string{q[0], q[1]}) {
+		t.Errorf("the change that opens the circle sent %+v; want one message with the order %v after revision %d", updates, q, private)
 	}
 }
 
