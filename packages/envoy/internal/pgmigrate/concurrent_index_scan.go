@@ -11,6 +11,25 @@ const (
 	concurrentDropHead  = dropShape + " [RESTRICT]"
 )
 
+// ConcurrentIndexBuild is the build a marked migration's one statement reads as: CREATE [UNIQUE]
+// INDEX CONCURRENTLY IF NOT EXISTS <Index> ON [ONLY] [<Schema>.]<Table>, each name as PostgreSQL
+// folds it, with Schema empty where the statement names none.
+type ConcurrentIndexBuild struct {
+	Schema, Table, Index string
+	Unique               bool
+}
+
+// ReadConcurrentIndexBuild reads sql with the scanner Load reads a marked migration with, and
+// answers false for a marked drop and for any text the scanner refuses.
+func ReadConcurrentIndexBuild(sql string) (ConcurrentIndexBuild, bool) {
+	statement, err := scanConcurrentIndex(sql)
+	if err != nil || statement.Drop {
+		return ConcurrentIndexBuild{}, false
+	}
+	build := statement.Build
+	return ConcurrentIndexBuild{Schema: build.Relation.Schemaname, Table: build.Relation.Relname, Index: build.Idxname, Unique: build.Unique}, true
+}
+
 func scanConcurrentIndex(sql string) (concurrentStatement, error) {
 	var admitted concurrentStatement
 	var statement []sqlToken
