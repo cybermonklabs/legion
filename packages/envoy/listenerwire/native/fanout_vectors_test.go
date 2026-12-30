@@ -488,7 +488,9 @@ func TestFanoutNumberFields(t *testing.T) {
 	walks := map[string]numberWalk{
 		"CopyHeader": header,
 		"CopyBody": jsonNumberWalk(t, messages,
-			func(raw []byte) (native.CopyBody, error) { return native.DecodeCopyBody(native.SessionMailCopyKindMessage, raw) },
+			func(raw []byte) (native.CopyBody, error) {
+				return native.DecodeCopyBody(native.SessionMailCopyKindMessage, raw)
+			},
 			func(body native.CopyBody) ([]byte, error) { return body.Encode(native.SessionMailCopyKindMessage) }),
 		"RemovalBody":  jsonNumberWalk(t, removals, native.DecodeRemovalBody, native.RemovalBody.Encode),
 		"FanoutGap":    jsonNumberWalk(t, vectors.Forms["FanoutGap"].Valid, native.DecodeFanoutGap, native.FanoutGap.Encode),
