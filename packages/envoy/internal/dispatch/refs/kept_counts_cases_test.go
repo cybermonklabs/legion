@@ -363,6 +363,41 @@ func (w *keptWorld) tupleWritten(block, kind, toKind, toID, away string) {
 	w.change(marks, func() { w.write(`delete from graph_tuples where from_id = $1`, from) })
 }
 
+// TestARequestReadsTheKeptCountOnlyWhereItSeesEveryProject: a kept count holds the links of every project, so a request that
+// misses one counts what it sees itself.
+//
+// Control: leave keptCountReader out of the kept read's checks.
+func TestARequestReadsTheKeptCountOnlyWhereItSeesEveryProject(t *testing.T) {
+	t.Parallel()
+	w := newKeptWorld(t)
+	requests := storetest.Request(t, w.database).Pool
+	w.write(`insert into projects (key, name, default_assignee, owner, visibility) values ('HUSH', 'Hush', 'alice', 'alice', 'private')`)
+	w.settle()
+	w.asWorker(`update backlink_counts set count = count + 100 where target_id = $1`, w.ids.ask)
+	for _, reader := range []struct {
+		name   string
+		viewer store.Viewer
+		kept   bool
+	}{
+		{"a full member who sees every project", store.Viewer{Person: "alice", Sees: []string{"HUSH", "KEPT"}, Open: true}, true},
+		{"a full member who misses HUSH", store.Viewer{Person: "bob", Sees: []string{"KEPT"}, Open: true}, false},
+		{"a limited member of every project", store.Viewer{Person: "bob", Sees: []string{"HUSH", "KEPT"}}, false},
+	} {
+		request := *w
+		request.ctx = store.WithViewer(w.ctx, reader.viewer)
+		for _, ids := range w.reads() {
+			kept, live := request.kept(requests, keptAlice, ids, keptChecks{}), request.live(requests, keptAlice, ids)
+			if reader.kept && slices.Contains(ids, w.ids.ask) {
+				if kept[w.ids.ask] < 100 {
+					t.Errorf("%s reads %v of %v, want the stored count, which is 100 too high", reader.name, kept, ids)
+				}
+			} else if !maps.Equal(kept, live) {
+				t.Errorf("%s reads %v of %v, want what they see themselves, %v", reader.name, kept, ids, live)
+			}
+		}
+	}
+}
+
 func TestTheKeptCountsOwnTablesChangeOnlyThroughTheWorker(t *testing.T) {
 	t.Parallel()
 	w := newKeptWorld(t)

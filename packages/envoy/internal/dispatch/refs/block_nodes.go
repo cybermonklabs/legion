@@ -597,8 +597,6 @@ func (b *BlockIndexing) assertedLink(link indexedLink, writer model.Actor) graph
 	}
 }
 
-// queueBlockRefs deletes the links the version dropped and proposes to its insert only the ones that do not stand with
-// the same types (unheldReference says why, and why both compare with `not in`).
 func (b BlockIndexing) queueBlockRefs(batch *store.WriteBatch) {
 	pairs := b.pairs
 	blockIDs := make([]string, len(pairs))

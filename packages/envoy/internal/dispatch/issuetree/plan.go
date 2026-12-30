@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
-// planIssues has offset 0 so that the few blockers of an issue are read first, and not each issue of the tree searched among them.
 var planIssues = `with recursive held(key,title,status,parent,path,visible,closed,rank) as (
 	select i.key,i.title,i.status,''::text,array[i.key],true,(i.closed_at is not null or i.status='done'),''::text collate "C"
 	from issues i where i.key=$1

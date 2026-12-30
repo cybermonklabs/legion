@@ -11,7 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// sourceReadable gives each rule the id as a column, since a caller's idExpr can be computed (edgeFrom; see sourceKey).
 func sourceReadable(kindExpr, idExpr string, byRefKey bool, viewer func() string) string {
 	var sql strings.Builder
 	sql.WriteString(`(select (case source_end.kind`)
@@ -26,8 +25,6 @@ func sourceReadable(kindExpr, idExpr string, byRefKey bool, viewer func() string
 	return sql.String()
 }
 
-// sourceKey is the one row source_key, whose id is a computed key. Under a row policy PostgreSQL searches an index for a
-// key that stands in a column, but checks a condition that computes its key on every row that the policy admits.
 func sourceKey(key string) string {
 	return `(select ` + key + ` as id offset 0) source_key`
 }

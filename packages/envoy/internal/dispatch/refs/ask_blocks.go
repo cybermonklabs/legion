@@ -460,9 +460,16 @@ func planAskIfOwed(ctx context.Context, q store.Queryer, askID string, origins t
 // (ReferencedBy) keeps it once overall, as it does for a comment citing the document from two
 // blocks. The arm over the document's blocks reads their ids once and then ask_block_refs by its
 // index of targets for each id, as keyedBlockArm reads every link table.
+//
+// seen names the acting credential, bound by the read these arms belong to: an ask or a part of
+// one that the acting person may not see cites nothing here, and neither does a part that cites
+// one of the document's blocks the acting person may not see. Each predicate is bound where the
+// gate keeps it (gatedKind, authorOnlyGate): the block's is, and an ask's is not, since the store
+// reserves no ask for its author, so every ask is one the acting person may see. An ask's link is
+// no depends_on edge, so each row answers a null dependency kind, the read's last column.
 func asksCitingTheDocument(param, seen string) string {
 	ask := `'` + string(ItemAsk) + `', r.ask_id::text, max(r.created_at), max(r.source_seq), `
-	visibleAsk := VisibleKind(string(ItemAsk), `r.ask_id::text`, seen) + ` and ` + VisibleKind(ItemAsk.BlockKind(), `r.from_node`, seen)
+	visibleAsk := gatedKind(string(ItemAsk), `r.ask_id::text`, seen) + ` and ` + gatedKind(ItemAsk.BlockKind(), `r.from_node`, seen)
 	return `select r.kind, ` + ask + `null::text, null::text
 		from ` + itemBlockLinks(ItemAsk) + `
 		where ` + itemBlockCurrent + ` and ` + visibleAsk + ` and r.to_kind = 'artifact' and r.to_id = ` + param + `
@@ -476,7 +483,7 @@ func asksCitingTheDocument(param, seen string) string {
 			where ` + itemBlockCurrent + ` and ` + visibleAsk + ` and r.to_kind = 'block' and r.to_id = k.node_id
 			offset 0
 		) r
-		where ` + VisibleKind("block", "k.node_id", seen) + `
+		where ` + gatedKind("block", "k.node_id", seen) + `
 		group by r.kind, r.ask_id, r.to_id`
 }
 
