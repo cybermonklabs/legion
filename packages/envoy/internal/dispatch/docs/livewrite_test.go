@@ -110,6 +110,8 @@ type lostCommitAnswerTx struct {
 	answer error
 }
 
+func (tx lostCommitAnswerTx) Unwrapped() pgx.Tx { return tx.Tx }
+
 func (tx lostCommitAnswerTx) Commit(ctx context.Context) error {
 	if err := tx.Tx.Commit(ctx); err != nil {
 		return err
