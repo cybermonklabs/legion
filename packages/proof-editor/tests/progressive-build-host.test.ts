@@ -115,6 +115,64 @@ describe("the host's own node views", () => {
       }
     });
   });
+
+  for (const [part, fails, ends] of [
+    [
+      "two plugins fail",
+      (view: EditorView, end: () => never) => {
+        const failing = () => new Plugin({ view: () => ({ destroy: end }) });
+        view.setProps({ plugins: [...(view.props.plugins ?? []), failing(), failing()] });
+      },
+      true,
+    ],
+    [
+      "a node view fails",
+      (view: EditorView, end: () => never) => {
+        const paragraph = () => {
+          const dom = view.dom.ownerDocument.createElement("p");
+          return { contentDOM: dom, destroy: end, dom };
+        };
+        view.setProps({ nodeViews: { ...view.props.nodeViews, paragraph } });
+      },
+      false,
+    ],
+  ] as const) {
+    test(`give their own failure, and the rest of the editor ends, when ${part} to end`, async () => {
+      const update = await theDocumentAsAnUpdate();
+      await withDomWindow(async (window) => {
+        const sizes = installWindowResizeObserver();
+        const warn = spyOn(console, "warn").mockImplementation(() => {});
+        try {
+          const failure = new Error("the host has no node views");
+          const late = new Error("a part failed to end");
+          const built = Promise.withResolvers<{ controls: Element[]; view: EditorView }>();
+          const { building, root } = startTheBuild(window, update, {
+            beforeBuild: (view) => {
+              fails(view, () => {
+                throw late;
+              });
+              const controls = [...root.querySelectorAll("button")].filter(sizes.watched);
+              built.resolve({ controls, view });
+              throw failure;
+            },
+          });
+
+          await expect(building).rejects.toBe(failure);
+          const { controls, view } = await built.promise;
+          expect(controls).toHaveLength(2);
+          expect(controls.filter(sizes.watched)).toEqual([]);
+          expect(root.childElementCount).toBe(0);
+          expect(root.style.display).toBe("");
+          expect(view.isDestroyed).toBe(ends);
+          await endOfTask();
+          expect(warn.mock.calls.map(([, error]) => error)).toEqual([late, late]);
+        } finally {
+          warn.mockRestore();
+          sizes.restore();
+        }
+      });
+    });
+  }
 });
 
 async function withStandIn<T>(
