@@ -1637,7 +1637,7 @@ func (rig *relayRig) storeEnrolledSend(t *testing.T, sessionID, epoch, message, 
 	payload := payloadJSON(t, map[string]any{"event": event, "delivery": map[string]any{"attempt": 1, "mode": "steer"}})
 	item := contracts.AgentSendEnvelope(sessionID, message+":steer", contracts.Message{Source: "dispatch", Text: text, Payload: &payload})
 	item.Topic = subject
-	ack, err := client.PublishEnrolledDirectSend(ctx, item, listenerwire.DirectSend{MessageID: message, Attempt: 1}, epoch)
+	ack, err := client.PublishEnrolledDirectSend(ctx, subject, item, bus.KeyedMsgID(item, contracts.LegacyAgentSubject(sessionID)), listenerwire.DirectSend{MessageID: message, Attempt: 1}, epoch)
 	if err != nil || ack.Duplicate || ack.Sequence == 0 {
 		t.Fatalf("store the Send: %+v, %v", ack, err)
 	}
