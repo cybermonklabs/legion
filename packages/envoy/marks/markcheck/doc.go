@@ -28,8 +28,11 @@
 //
 // # Targets
 //
+// operator_cases_test holds each case that calls the operator's program. That program takes longer to build than all else
+// here, and each control builds again what its patch reaches. So no other test has it, and no control of another test.
+//
 // CI refuses a new test whose limit is above 60 seconds. So cases_test and waketime_cases_test run in parts, and
-// markcheck_test and waketime_test name all parts of each. A runner that takes no test_suite needs the parts' own
+// markcheck_test and waketime_test name every target. A runner that takes no test_suite needs the parts' own
 // names: cases_test, cases_test_shard_2 and so on. With --test_filter a part runs every case that matches and not
 // only its share, so it is for one case or a few: all of TestLoss, or both cases of waketime_cases_test, take one part
 // to its limit. A control repeats the environment of its test, which for a test in parts holds

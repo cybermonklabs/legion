@@ -3,7 +3,6 @@ package markcheck
 import (
 	"cmp"
 	"fmt"
-	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -11,14 +10,11 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/marks"
 	"github.com/sjawhar/envoy/topology"
 )
-
-func TestMain(m *testing.M) { os.Exit(cmdtest.Main(m)) }
 
 func (c *rigCase) counts(standing int) {
 	c.t.Helper()

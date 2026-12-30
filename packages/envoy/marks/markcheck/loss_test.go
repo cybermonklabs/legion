@@ -27,37 +27,6 @@ import (
 	"github.com/sjawhar/envoy/topology"
 )
 
-var news = statement{topics: []string{"news"}}
-
-func (c *rigCase) asleep(sessions ...string) (tells func()) {
-	c.t.Helper()
-	var agents []*agent
-	for _, session := range sessions {
-		agents = append(agents, c.agent(session, news))
-		c.holdsRole(session, roleOf(session))
-	}
-	c.owns(agents...)
-	c.freezes(sessions...)
-	reached, tells := c.hold("fanout-1 writes waits")
-	c.publishes(directPrefix+sessions[0], "waiting")
-	reached()
-	return tells
-}
-
-func (c *rigCase) started(o *owner, sessions ...string) {
-	c.t.Helper()
-	for _, session := range sessions {
-		testwait.Eventually(c.t, session+" is started", func() bool {
-			return o.book.see(session).State == marks.AgentRunning && c.agents[session].begun() > 0
-		})
-		testwait.Eventually(c.t, "no mark of "+session+" stands", func() bool {
-			standing, _ := c.standing(o.owner, session)
-			return !standing.Counts()
-		})
-		require.Equal(c.t, 1, c.agents[session].begun(), session+" is started once")
-	}
-}
-
 func (c *rigCase) marksAgain(o *owner, sessions ...string) {
 	c.t.Helper()
 	for _, session := range sessions {
@@ -70,12 +39,6 @@ func (c *rigCase) marksAgain(o *owner, sessions ...string) {
 	}
 	o.hasNoRoom.Store(false)
 	c.started(o, sessions...)
-}
-
-func (a *agent) begun() int {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	return a.starts
 }
 
 func (c *rigCase) hearsAll(sessions ...string) {
@@ -134,21 +97,6 @@ func (c *rigCase) putsBack(held []*jetstream.RawStreamMsg) {
 		}
 		return true
 	})
-}
-
-func (c *rigCase) losesKey(at key) {
-	c.t.Helper()
-	require.NotEmpty(c.t, c.text(at))
-	c.removes(at)
-}
-
-func (c *rigCase) removes(at key) {
-	c.t.Helper()
-	ctx, cancel := c.context()
-	defer cancel()
-	store, err := c.js.Stream(ctx, at.store)
-	require.NoError(c.t, err)
-	require.NoError(c.t, store.DeleteMsg(ctx, c.numberOf(at)))
 }
 
 func (c *rigCase) takesNext(store, reader string) (taken func() string) {
@@ -275,17 +223,6 @@ func unreadable(served *metrics.Registry, stream string) int {
 	return count
 }
 
-func (c *rigCase) reportsIncomplete(owner string, isIt bool) {
-	c.t.Helper()
-	line := fmt.Sprintf("envoy_marks_owner_incomplete{owner=%q} 0", owner)
-	if isIt {
-		line = strings.TrimSuffix(line, "0") + "1"
-	}
-	testwait.Eventually(c.t, "fan-out reports: "+line, func() bool {
-		return strings.Contains(string(c.fanout.served.Text("envoy_marks_owner_incomplete")), line+"\n")
-	})
-}
-
 func completeKey(owner string) key { return key{marksStore, native.MarkKindComplete + "." + owner} }
 
 func rolesKey(owner, session string) key {
@@ -294,16 +231,6 @@ func rolesKey(owner, session string) key {
 
 func mailKey(owner, session string) key {
 	return key{fanoutStore, native.MarkKindMail + "." + owner + "." + session}
-}
-
-func fourAsleep(t *testing.T) (c *rigCase, other *owner, tells func()) {
-	c = begin(t)
-	foreign := c.agent("c1", statement{owner: ownerB, topics: []string{"news"}})
-	c.holdsRole("c1", roleOf("c1"))
-	other = c.startOwner("owner-b", ownerB, newBook(foreign))
-	other.suspends("c1")
-	testwait.Eventually(t, "the agent of the other owner is frozen", foreign.frozen)
-	return c, other, c.asleep("a1", "a2", "a3")
 }
 
 func TestLoss1TheMarksAreLostWhileEveryPartRuns(t *testing.T) {
@@ -356,29 +283,6 @@ func TestLoss2TheMarksAreLostWhileTheOwnerIsStopped(t *testing.T) {
 	})
 	c.owner = c.startOwner("owner-2", ownerA, c.owner.book, func(o *owner) { o.hasNoRoom.Store(true) })
 	c.marksAgain(c.owner, "a1", "a2", "a3")
-}
-
-func TestLoss3TheMarksAreLostAndTheOwnerNeverComesBack(t *testing.T) {
-	t.Parallel()
-	operatorsProgram(t)
-	c, _, tells := fourAsleep(t)
-	c.owner.ends()
-	c.lose(marksStore)
-	tells()
-	c.reportsIncomplete(ownerA, true)
-	c.reportsIncomplete(ownerB, false)
-	c.keepsRoles(errMarked, "a1", "a2", "a3")
-	c.roles.between(func() { c.roles.isOff.Store(true) })
-	time.Sleep(c.ages.hold / 2)
-	closed := time.Now()
-	c.operates("marks", "complete", "--owner-is-gone", ownerA)
-	c.roles.isOff.Store(false)
-	c.holdsRoles(func(string) time.Time { return closed }, "a1", "a2", "a3")
-	for _, session := range []string{"a1", "a2", "a3"} {
-		c.eventuallyTakes(roleOf(session), claimer)
-		require.GreaterOrEqual(t, time.Since(closed), c.ages.hold, "the role of "+session+" is kept for its time after its mark became absent")
-	}
-	c.reportsIncomplete(ownerA, false)
 }
 
 func losesAsleep(t *testing.T, loses func(*rigCase)) {
@@ -1137,14 +1041,6 @@ func (c *rigCase) cannotOpen(member, block int) {
 	c.cluster.AwaitStreamStored(c.t, "$G", marksStore, 3, summary.LastSeq)
 }
 
-func (c *rigCase) writes(owner, session string, mark native.Mark) {
-	c.t.Helper()
-	mark.ID, mark.At, mark.Host = newID(), time.Now(), "host"
-	text, err := native.EncodeMark(mark)
-	require.NoError(c.t, err)
-	c.puts(markKey(owner, session), string(text))
-}
-
 func TestLoss13AReaderOfTheOwnerThatStandsStillIsTold(t *testing.T) {
 	t.Parallel()
 	c := begin(t, func(w *world) { w.marksLimit = 100_000 })
@@ -1199,55 +1095,6 @@ func TestLoss13AReaderOfTheOwnerThatStandsStillIsTold(t *testing.T) {
 	c.leads(good, marksStore, reader)
 	require.Equal(t, native.MarkEndResumed, c.ended("a2").Reason, "the owner finds the mark once another server leads its reader")
 	testwait.Eventually(t, "the report ends", func() bool { return c.owner.stalled.Load() == nil })
-}
-
-func TestLoss14NoAgentFreezesWhileItsOwnerCountsAsGone(t *testing.T) {
-	t.Parallel()
-	operatorsProgram(t)
-	c := begin(t, func(w *world) { w.comparesEachMinute = true })
-	a := c.agent("a1", statement{topics: []string{"news"}})
-	c.owns(a)
-	c.passes(2)
-	c.owner.isBehind.Store(true)
-	c.operates("marks", "complete", "--owner-is-gone", ownerA)
-	c.owner.suspends("a1")
-	c.stands("a1")
-	time.Sleep(3 * c.compareEvery())
-	require.Nil(t, c.mail(ownerA, "a1"), "fan-out says nothing yet")
-	require.False(t, a.frozen())
-	c.owner.isBehind.Store(false)
-	c.freezesAtLast("a1")
-	c.owner.ends()
-	c.losesKey(markKey(ownerA, "a1"))
-	c.publishes(topicPrefix+"news", "now")
-	testwait.Eventually(t, "fan-out says under the lost mark that mail waits", func() bool {
-		answer := c.mail(ownerA, "a1")
-		return answer != nil && answer.State == native.AnswerStateWaits
-	})
-}
-
-func TestLoss15AnOwnerThatIsBackSaysSoBeforeItsMarksAreRight(t *testing.T) {
-	t.Parallel()
-	operatorsProgram(t)
-	c := begin(t)
-	c.sleepers("a1")
-	c.owner.ends()
-	c.lose(marksStore)
-	c.operates("marks", "complete", "--owner-is-gone", ownerA)
-	reached, release := c.hold("owner-2 sets the mark of a1")
-	c.owner = c.startOwner("owner-2", ownerA, c.owner.book)
-	reached()
-	isGone := func() bool {
-		ctx, cancel := c.context()
-		defer cancel()
-		reading, err := c.roles.store.Read(ctx, ownerA, "a1")
-		require.NoError(t, err)
-		require.True(t, reading.IsComplete())
-		return reading.IsOwnerGone()
-	}
-	testwait.Eventually(t, "the owner takes away the word that it is gone", func() bool { return !isGone() })
-	release()
-	c.started(c.owner, "a1")
 }
 
 func TestLoss16ALateEndOfALostStoreEndsNoMarkOfTheNextOne(t *testing.T) {

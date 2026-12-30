@@ -3,9 +3,6 @@ package markcheck
 import (
 	"context"
 	"fmt"
-	"os"
-	"os/exec"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -15,11 +12,12 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/marks"
 )
+
+var news = statement{topics: []string{"news"}}
 
 type rigCase struct {
 	*world
@@ -406,28 +404,6 @@ func (c *rigCase) movesBack(session string) {
 	require.NoError(c.t, c.reads.ends(ctx, session, a.listID, "mover"))
 }
 
-func operatorsProgram(t *testing.T) string {
-	t.Helper()
-	return cmdtest.BuildCommand(t, cmdtest.Command{Name: "envoy-infra", Dir: "../../infra", Target: "./cmd/envoy-infra"})
-}
-
-func (c *rigCase) operates(args ...string) string {
-	c.t.Helper()
-	seed := filepath.Join(c.t.TempDir(), "seed")
-	require.NoError(c.t, os.WriteFile(seed, []byte(c.seeds[endTool]), 0o600))
-	at := 2
-	args = slices.Concat([]string{"fanout"}, args[:at], []string{"--servers", c.cluster.URL(), "--seed-file", seed}, args[at:])
-	printed, err := exec.CommandContext(testwait.Context(c.t), operatorsProgram(c.t), args...).CombinedOutput()
-	require.NoError(c.t, err, string(printed))
-	return string(printed)
-}
-
-func (c *rigCase) operatorEnds(session string) {
-	c.t.Helper()
-	printed := c.operates("marks", "end", "--look-again-after", "0s", ownerA, session)
-	require.Regexp(c.t, "(?m)^the store holds: mark[.]"+ownerA+"[.]"+session+", ended at [^ ]+: "+native.MarkEndOperator+"$", printed)
-}
-
 func roleOf(session string) string { return "role-of-" + session }
 
 const claimer = "z9"
@@ -515,4 +491,97 @@ func (c *rigCase) text(at key) string {
 
 func markKey(owner, session string) key {
 	return key{marksStore, native.MarkKindMark + "." + owner + "." + session}
+}
+
+func (c *rigCase) sleepers(sessions ...string) {
+	c.t.Helper()
+	var agents []*agent
+	for _, session := range sessions {
+		agents = append(agents, c.agent(session, statement{}))
+		c.holdsRole(session, roleOf(session))
+	}
+	c.owns(agents...)
+	c.freezes(sessions...)
+	c.keepsRoles(errMarked, sessions...)
+}
+
+func (c *rigCase) startedBy(reason string, sessions ...string) {
+	c.t.Helper()
+	for _, session := range sessions {
+		testwait.Eventually(c.t, "the owner starts "+session, func() bool { return !c.agents[session].frozen() })
+		switch reason {
+		case native.MarkEndOperator, native.MarkEndSession, native.MarkEndMoved:
+			require.Contains(c.t, c.owner.book.see(session).whys, "mark: ended: "+reason)
+		default:
+			require.Equal(c.t, reason, c.ended(session).Reason)
+		}
+	}
+}
+
+func (c *rigCase) asleep(sessions ...string) (tells func()) {
+	c.t.Helper()
+	var agents []*agent
+	for _, session := range sessions {
+		agents = append(agents, c.agent(session, news))
+		c.holdsRole(session, roleOf(session))
+	}
+	c.owns(agents...)
+	c.freezes(sessions...)
+	reached, tells := c.hold("fanout-1 writes waits")
+	c.publishes(directPrefix+sessions[0], "waiting")
+	reached()
+	return tells
+}
+
+func (c *rigCase) started(o *owner, sessions ...string) {
+	c.t.Helper()
+	for _, session := range sessions {
+		testwait.Eventually(c.t, session+" is started", func() bool {
+			return o.book.see(session).State == marks.AgentRunning && c.agents[session].begun() > 0
+		})
+		testwait.Eventually(c.t, "no mark of "+session+" stands", func() bool {
+			standing, _ := c.standing(o.owner, session)
+			return !standing.Counts()
+		})
+		require.Equal(c.t, 1, c.agents[session].begun(), session+" is started once")
+	}
+}
+
+func (a *agent) begun() int {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.starts
+}
+
+func (c *rigCase) losesKey(at key) {
+	c.t.Helper()
+	require.NotEmpty(c.t, c.text(at))
+	c.removes(at)
+}
+
+func (c *rigCase) removes(at key) {
+	c.t.Helper()
+	ctx, cancel := c.context()
+	defer cancel()
+	store, err := c.js.Stream(ctx, at.store)
+	require.NoError(c.t, err)
+	require.NoError(c.t, store.DeleteMsg(ctx, c.numberOf(at)))
+}
+
+func fourAsleep(t *testing.T) (c *rigCase, other *owner, tells func()) {
+	c = begin(t)
+	foreign := c.agent("c1", statement{owner: ownerB, topics: []string{"news"}})
+	c.holdsRole("c1", roleOf("c1"))
+	other = c.startOwner("owner-b", ownerB, newBook(foreign))
+	other.suspends("c1")
+	testwait.Eventually(t, "the agent of the other owner is frozen", foreign.frozen)
+	return c, other, c.asleep("a1", "a2", "a3")
+}
+
+func (c *rigCase) writes(owner, session string, mark native.Mark) {
+	c.t.Helper()
+	mark.ID, mark.At, mark.Host = newID(), time.Now(), "host"
+	text, err := native.EncodeMark(mark)
+	require.NoError(c.t, err)
+	c.puts(markKey(owner, session), string(text))
 }

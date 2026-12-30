@@ -38,7 +38,7 @@ go_library(
 
 _REPORT_ENV = {"PROMTOOL_RUNFILE": "$(rlocationpath @promtool_linux_amd64//:promtool)"}
 
-_ENV = _REPORT_ENV | {"ENVOY_TEST_BINARIES": json.encode({
+_OPERATOR_ENV = _REPORT_ENV | {"ENVOY_TEST_BINARIES": json.encode({
     "command": "envoy-infra",
     "binaries": [{
         "flags": [],
@@ -66,17 +66,17 @@ go_test(
         "ends_test.go",
         "hour_test.go",
         "loss_test.go",
+        "main_test.go",
         "report_test.go",
         "suspend_test.go",
     ],
     data = [
         "//packages/envoy/alerts:delivery.rules.yaml",
-        "//packages/envoy/infra/cmd/envoy-infra",
         "@promtool_linux_amd64//:promtool",
     ],  # keep
     deadline = 60,  # keep
     embed = [":markcheck"],
-    env = _ENV,  # keep
+    env = _REPORT_ENV,  # keep
     shards = len(_LATER_SHARDS) + 1,  # keep
     tags = _TAGS,
     deps = [
@@ -97,9 +97,41 @@ go_test(
     ],
 )
 
+# keep
+go_test(
+    name = "operator_cases_test",
+    size = "small",
+    srcs = [
+        "main_test.go",
+        "operator_test.go",
+        "report_test.go",
+    ],
+    data = [
+        "//packages/envoy/alerts:delivery.rules.yaml",
+        "//packages/envoy/infra/cmd/envoy-infra",
+        "@promtool_linux_amd64//:promtool",
+    ],  # keep
+    deadline = 60,  # keep
+    embed = [":markcheck"],
+    env = _OPERATOR_ENV,  # keep
+    tags = _TAGS,
+    deps = [
+        "//packages/envoy/alertrules",
+        "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/listenerwire/native",
+        "//packages/envoy/marks",
+        "@com_github_nats_io_nats_go//jetstream",
+        "@com_github_stretchr_testify//require",
+    ],
+)
+
 test_suite(
     name = "markcheck_test",
-    tests = [":cases_test"] + [":cases_test_shard_%d" % n for n in _LATER_SHARDS],
+    tests = [
+        ":cases_test",
+        ":operator_cases_test",
+    ] + [":cases_test_shard_%d" % n for n in _LATER_SHARDS],
 )
 
 _WAKETIME_TAGS = [
@@ -146,6 +178,7 @@ test_suite(
     tags = ["manual"],
     tests = [
         ":cases_test",
+        ":operator_cases_test",
         ":waketime_cases_test",
         ":waketime_cases_test_shard_2",
         ":waketime_cases_test_shard_3",
@@ -276,12 +309,6 @@ _FAULTS = [
         "the mark stands until the agent's presence is stored",
     ),
     (
-        "end-by-somebody-else-goes-by-its-age",
-        "//packages/envoy/marks/markstore",
-        "TestEnds1AnEndStaysUntilItsOwnerIsBack",
-        "no end by somebody else goes by its age",
-    ),
-    (
         "end-from-before-the-restore",
         "//packages/envoy/internal/fanout/marks",
         "TestLoss6TheLogComesBackWithTheEndOfAnEarlierAgent",
@@ -322,12 +349,6 @@ _FAULTS = [
         ":markcheck",
         "TestSuspend8AHandoverInAnotherSliceWakesTheSuccessor",
         "the handover wakes the successor",
-    ),
-    (
-        "hold-from-the-last-sight-of-an-unknown-mark",
-        ":markcheck",
-        "TestLoss3TheMarksAreLostAndTheOwnerNeverComesBack",
-        "is kept for its time after its mark became absent",
     ),
     (
         "list-of-another-log",
@@ -408,12 +429,6 @@ _FAULTS = [
         "no agent is started for nothing",
     ),
     (
-        "missing-list-is-an-end",
-        "//packages/envoy/internal/fanout/marks",
-        "TestEnds2ASessionsOwnEndWhileFanOutIsStopped",
-        "a mark without a list gets its answer",
-    ),
-    (
         "missing-mark-is-absent",
         "//packages/envoy/marks",
         "TestLoss2TheMarksAreLostWhileTheOwnerIsStopped",
@@ -444,21 +459,9 @@ _FAULTS = [
         "the successor is started and has the later copy",
     ),
     (
-        "no-word-of-an-incomplete-owner",
-        "//packages/envoy/internal/fanout/marks",
-        "TestLoss3TheMarksAreLostAndTheOwnerNeverComesBack",
-        "fan-out reports: envoy_marks_owner_incomplete",
-    ),
-    (
         "nothing-waits-beside-an-unreadable-complete",
         "//packages/envoy/internal/fanout/marks",
         "TestLoss8ACompleteThatTheStoresLeaderCannotRead",
-        "fan-out says nothing yet",
-    ),
-    (
-        "nothing-waits-under-an-owner-that-is-gone",
-        "//packages/envoy/internal/fanout/marks",
-        "TestLoss14NoAgentFreezesWhileItsOwnerCountsAsGone",
         "fan-out says nothing yet",
     ),
     (
@@ -546,12 +549,6 @@ _FAULTS = [
         "STREAM.INFO.KV_envoy_fanout",
     ),
     (
-        "owner-that-is-back-waits-for-its-records",
-        "//packages/envoy/marks/markowner",
-        "TestLoss15AnOwnerThatIsBackSaysSoBeforeItsMarksAreRight",
-        "the owner takes away the word that it is gone",
-    ),
-    (
         "place-of-the-slice-is-that-of-each-session",
         ":markcheck",
         "TestSuspend8NoAgentIsFrozenWhileASessionThatItReplacedIsBehind",
@@ -588,12 +585,6 @@ _FAULTS = [
         "the role service says nothing yet",
     ),
     (
-        "role-is-free-at-the-end",
-        ":markcheck",
-        "TestEnds1EndsWhileFanOutRuns",
-        "the role of a3 is kept",
-    ),
-    (
         "role-service-counts-no-unreadable-mark",
         ":markcheck",
         "TestLoss8AnEndThatOnlyTheRoleServiceReadsAndCannotRead",
@@ -604,12 +595,6 @@ _FAULTS = [
         ":markcheck",
         "TestLoss12TheNewStoreOfTheRoleServiceHoldsTheSameWordsAtTheSamePlace",
         "a1 is started",
-    ),
-    (
-        "role-waits-for-fan-out",
-        ":markcheck",
-        "TestEnds1EndsWhileFanOutIsStopped",
-        "the role of a2 is kept",
     ),
     (
         "sessions-of-every-owner-wait",
@@ -715,18 +700,69 @@ _FAULTS = [
     ),
 ]
 
+_OPERATOR_FAULTS = [
+    (
+        "end-by-somebody-else-goes-by-its-age",
+        "//packages/envoy/marks/markstore",
+        "TestEnds1AnEndStaysUntilItsOwnerIsBack",
+        "no end by somebody else goes by its age",
+    ),
+    (
+        "hold-from-the-last-sight-of-an-unknown-mark",
+        ":markcheck",
+        "TestLoss3TheMarksAreLostAndTheOwnerNeverComesBack",
+        "is kept for its time after its mark became absent",
+    ),
+    (
+        "missing-list-is-an-end",
+        "//packages/envoy/internal/fanout/marks",
+        "TestEnds2ASessionsOwnEndWhileFanOutIsStopped",
+        "a mark without a list gets its answer",
+    ),
+    (
+        "no-word-of-an-incomplete-owner",
+        "//packages/envoy/internal/fanout/marks",
+        "TestLoss3TheMarksAreLostAndTheOwnerNeverComesBack",
+        "fan-out reports: envoy_marks_owner_incomplete",
+    ),
+    (
+        "nothing-waits-under-an-owner-that-is-gone",
+        "//packages/envoy/internal/fanout/marks",
+        "TestLoss14NoAgentFreezesWhileItsOwnerCountsAsGone",
+        "fan-out says nothing yet",
+    ),
+    (
+        "owner-that-is-back-waits-for-its-records",
+        "//packages/envoy/marks/markowner",
+        "TestLoss15AnOwnerThatIsBackSaysSoBeforeItsMarksAreRight",
+        "the owner takes away the word that it is gone",
+    ),
+    (
+        "role-is-free-at-the-end",
+        ":markcheck",
+        "TestEnds1EndsWhileFanOutRuns",
+        "the role of a3 is kept",
+    ),
+    (
+        "role-waits-for-fan-out",
+        ":markcheck",
+        "TestEnds1EndsWhileFanOutIsStopped",
+        "the role of a2 is kept",
+    ),
+]
+
 [
     go_control_run_test(
         name = "control_" + fault.replace("-", "_"),
         size = "small",
         deadline = 60,
-        env = _ENV | _SHARD_ENV,
+        env = env,
         filter = case,
         library = library,
         message = message,
         patch = "faults/%s.patch" % fault,
         tags = _TAGS,
-        test = ":cases_test",
+        test = test,
         test_args = [
             "-test.run=^%s$" % case,
             "-test.v",
@@ -734,7 +770,11 @@ _FAULTS = [
             "-test.timeout=%ds" % _LIMITS.get(case, 20),
         ],
     )
-    for fault, library, case, message in _FAULTS
+    for faults, test, env in [
+        (_FAULTS, ":cases_test", _REPORT_ENV | _SHARD_ENV),
+        (_OPERATOR_FAULTS, ":operator_cases_test", _OPERATOR_ENV),
+    ]
+    for fault, library, case, message in faults
 ]
 
 _HEAVY_FAULTS = [
@@ -777,7 +817,7 @@ _HEAVY_FAULTS = [
 control_inventory_test(
     name = "control_inventory_test",
     size = "small",
-    controls = [":control_" + fault[0].replace("-", "_") for fault in _FAULTS + _HEAVY_FAULTS],
+    controls = [":control_" + fault[0].replace("-", "_") for fault in _FAULTS + _OPERATOR_FAULTS + _HEAVY_FAULTS],
     patches = glob(["faults/*.patch"]),
     roots = [package_name() + "/"],
 )
