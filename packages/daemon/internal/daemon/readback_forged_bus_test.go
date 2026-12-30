@@ -25,12 +25,25 @@ func TestAForgedDispatchEventAppliesNothing(t *testing.T) {
 
 	returned := func(t *testing.T, delivered busEvent) {
 		t.Helper()
-		testwait.Eventually(t, fmt.Sprintf("the issue worker's answer to dispatch-%d", delivered.ID), func() bool {
-			return len(r.lines(intake.IssueWorkerUnsettledLine, map[string]any{"issue": delivered.Key, "event": delivered.ID})) > 0 ||
-				len(r.lines(intake.DispatchEventNotStoredLine, map[string]any{"issue": delivered.Key, "event_id": intake.DispatchEventID(delivered.ID)})) > 0
+		testwait.Eventually(t, fmt.Sprintf("the issue worker's return of dispatch-%d", delivered.ID), func() bool {
+			return len(r.lines(intake.IssueWorkerUnsettledLine, map[string]any{"issue": delivered.Key, "event": delivered.ID})) > 0
 		})
 		if r.processed(delivered.ID) {
 			t.Fatalf("processed_events holds dispatch-%d, which Dispatch does not store for %s, want no record of it", delivered.ID, delivered.Key)
+		}
+	}
+	dropped := func(t *testing.T, delivered busEvent) {
+		t.Helper()
+		r.handled(r.publish(delivered))
+		if r.processed(delivered.ID) {
+			t.Fatalf("processed_events holds dispatch-%d, which Dispatch does not store for %s, want no record of it", delivered.ID, delivered.Key)
+		}
+		lines := r.lines(intake.DispatchEventNotStoredLine, map[string]any{"issue": delivered.Key, "event_id": intake.DispatchEventID(delivered.ID)})
+		if len(lines) != 1 || lines[0]["level"] != "WARN" {
+			t.Fatalf("lines %q naming %s and dispatch-%d = %v, want exactly one at WARN", intake.DispatchEventNotStoredLine, delivered.Key, delivered.ID, lines)
+		}
+		if reads := r.board.idReadsOf(delivered.ID); len(reads) == 0 || reads[0].Issue != delivered.Key {
+			t.Fatalf("the fake's reads of event %d = %v, want the issue worker to look it up under %s", delivered.ID, reads, delivered.Key)
 		}
 	}
 	readNothing := func(t *testing.T, delivered busEvent) {
@@ -75,11 +88,7 @@ func TestAForgedDispatchEventAppliesNothing(t *testing.T) {
 		r.store(genuine)
 		forgery := genuine
 		forgery.ID = r.freshID()
-		r.publish(forgery)
-		returned(t, forgery)
-		if reads := r.board.idReadsOf(forgery.ID); len(reads) == 0 || reads[0].Issue != copied {
-			t.Fatalf("the fake's reads of event %d = %v, want the issue worker to look it up under %s", forgery.ID, reads, copied)
-		}
+		dropped(t, forgery)
 		if r.handoverPending(copied) {
 			t.Fatalf("a person's handover of %s is pending, want none: Dispatch stores no event of id %d", copied, forgery.ID)
 		}
@@ -95,11 +104,7 @@ func TestAForgedDispatchEventAppliesNothing(t *testing.T) {
 		r.store(own)
 		onOther := r.approval(other, "spec-"+other, 1, 2, busPerson)
 		onOther.ID = own.ID
-		r.publish(onOther)
-		returned(t, onOther)
-		if reads := r.board.idReadsOf(own.ID); len(reads) == 0 || reads[0] != (liveDispatchIDRead{Issue: other, ID: own.ID}) {
-			t.Fatalf("the fake's reads of event %d = %v, want the issue worker to look it up under %s", own.ID, reads, other)
-		}
+		dropped(t, onOther)
 		if r.handoverPending(other) {
 			t.Fatalf("a person's handover of %s is pending, want none: Dispatch stores event %d for %s, not %s", other, own.ID, stored, other)
 		}
