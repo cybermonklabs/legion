@@ -1375,7 +1375,7 @@ A `nats-*.patch` is a NATS mutant.
 It lives in the `testdata/mutants` of one of the packages the script's `NATS_MUTANT_PACKAGES` names:
 `natsgrant`, `natslayout`, `natslayout/reviewed`, `natslayout/verify`, `natscensus`, `internal/cipher/natscallout`,
 `internal/cipher/sessionpath`, `internal/cipher/api`, `internal/cipher/oauth`, `internal/cipherclient`,
-`natscred`, `internal/bus`, `internal/visible`, `internal/catchup/mailrules`, `internal/catchup/stores`, `internal/catchup`, `internal/catchup/calls`, `internal/catchup/chains`, `internal/catchup/copies`, `internal/catchup/duties`, `internal/catchup/forms`, `internal/catchup/lists`, `internal/catchup/topics`, `listenerwire/native`, `infra/core`, `infra/gcp`, `infra/barrierread` and `infra/census`.
+`natscred`, `internal/bus`, `internal/visible`, `internal/catchup/mailrules`, `internal/catchup/stores`, `internal/catchup`, `internal/catchup/calls`, `internal/catchup/chains`, `internal/catchup/copies`, `internal/catchup/duties`, `internal/catchup/forms`, `internal/catchup/lists`, `internal/catchup/search`, `internal/catchup/topics`, `listenerwire/native`, `infra/core`, `infra/gcp`, `infra/barrierread` and `infra/census`.
 Its header names each package whose tests must fail, each followed by its tests:
 
 ```text

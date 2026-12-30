@@ -1,0 +1,14 @@
+# nats-search-taken-name-ends-the-page: the first name that is in use ends the page.
+# package: ./internal/catchup/search/
+# must fail: TestTheNamesOfTheReaders/a_name_that_is_in_use_is_passed_over
+--- a/packages/envoy/internal/catchup/search/reader.go
++++ b/packages/envoy/internal/catchup/search/reader.go
+@@ -82,7 +82,7 @@
+ 		made, err := r.readers.open(ctx, readerName(at), from, filters)
+ 		if errors.Is(err, jetstream.ErrConsumerExists) {
+ 			r.free(at)
+-			continue
++			return nil, ErrBusy
+ 		}
+ 		r.made = append(r.made, at)
+ 		if err != nil {

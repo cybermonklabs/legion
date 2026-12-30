@@ -1,0 +1,14 @@
+# nats-search-longer-answer-is-reached: the page says that it has looked as far as the longest answer of the leader.
+# package: ./internal/catchup/search/
+# must fail: TestAFirstPageCountsEachFilterApart/the_page_reaches_as_far_as_the_shorter_of_the_two_answers
+--- a/packages/envoy/internal/catchup/search/first.go
++++ b/packages/envoy/internal/catchup/search/first.go
+@@ -151,7 +151,7 @@
+ }
+ 
+ func (r *run) complete(counts []counted) bool {
+-	state := slices.MinFunc(counts, func(a, b counted) int { return cmp.Compare(a.LastSeq, b.LastSeq) })
++	state := slices.MaxFunc(counts, func(a, b counted) int { return cmp.Compare(a.LastSeq, b.LastSeq) })
+ 	if len(state.Missing) > missingMost {
+ 		return false
+ 	}

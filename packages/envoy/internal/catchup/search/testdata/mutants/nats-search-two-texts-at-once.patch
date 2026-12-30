@@ -1,0 +1,14 @@
+# nats-search-two-texts-at-once: the pages of one copy of the service read two texts at once.
+# package: ./internal/catchup/search/
+# must fail: TestTwoPagesReadOneTextAtATime
+--- a/packages/envoy/internal/catchup/search/search.go
++++ b/packages/envoy/internal/catchup/search/search.go
+@@ -21,7 +21,7 @@
+ 
+ const (
+ 	readerNames = 12
+-	textsAtOnce = 1
++	textsAtOnce = 2
+ )
+ 
+ // ErrBusy means that each of the twelve names of a reader is in use.

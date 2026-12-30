@@ -1,0 +1,14 @@
+# nats-search-texts-without-an-end: the texts leave no time for the second look at the log.
+# package: ./internal/catchup/search/
+# must fail: TestAPageEndsWithinFifteenSeconds
+--- a/packages/envoy/internal/catchup/search/run.go
++++ b/packages/envoy/internal/catchup/search/run.go
+@@ -19,7 +19,7 @@
+ 
+ const (
+ 	pageFor    = 15 * time.Second
+-	workFor    = 13 * time.Second
++	workFor    = 16 * time.Second
+ 	searchFor  = 10 * time.Second
+ 	silentFor  = 5 * time.Second
+ 	readWithin = 3 * time.Second

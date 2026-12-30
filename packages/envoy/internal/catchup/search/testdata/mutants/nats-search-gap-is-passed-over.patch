@@ -1,0 +1,15 @@
+# nats-search-gap-is-passed-over: numbers that the reader steps over are neither asked for nor named.
+# package: ./internal/catchup/search/
+# must fail: TestHowAPageBehindAPlaceEnds/numbers_are_missing_between_two_entries
+# must fail: TestHowAPageBehindAPlaceEnds/the_server_of_the_reader_steps_over_a_message_that_the_leader_has
+--- a/packages/envoy/internal/catchup/search/run.go
++++ b/packages/envoy/internal/catchup/search/run.go
+@@ -161,7 +161,7 @@
+ 			if count++; one.count != count || one.Seq <= r.reached {
+ 				return nil
+ 			}
+-			if r.gap(ctx, min(one.Seq-1, r.last)); r.ended() {
++			if r.reached = min(one.Seq-1, r.last); r.ended() {
+ 				return nil
+ 			}
+ 			if r.meet(ctx, one.Message, false); r.ended() {

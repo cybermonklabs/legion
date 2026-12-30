@@ -1,0 +1,14 @@
+# nats-search-missing-once-is-missing: a number counts as missing although the leader has said so only once.
+# package: ./internal/catchup/search/
+# must fail: TestHowAPageBehindAPlaceEnds/the_leader_lacks_an_entry_for_a_moment
+--- a/packages/envoy/internal/catchup/search/run.go
++++ b/packages/envoy/internal/catchup/search/run.go
+@@ -97,7 +97,7 @@
+ 		}
+ 		r.tail(ctx)
+ 	}
+-	r.again(ctx, r.lacking)
++	r.missing = append(r.missing, r.lacking...)
+ 	r.fetch(ctx)
+ 	return nil
+ }

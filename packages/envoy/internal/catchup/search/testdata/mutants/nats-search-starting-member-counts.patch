@@ -1,0 +1,14 @@
+# nats-search-starting-member-counts: the answer of a server counts that names itself leader without a time since when.
+# package: ./internal/catchup/search/
+# must fail: TestAStartingMemberEndsNoPage
+--- a/packages/envoy/internal/bus/stream_values.go
++++ b/packages/envoy/internal/bus/stream_values.go
+@@ -194,7 +194,7 @@
+ var errNotLeader = errors.New("the copy of the stream that answered is not its leader")
+ 
+ func leaderRuleHolds(cluster *jetstream.ClusterInfo, replicas int) bool {
+-	return answeredByLeader(cluster) == nil && (cluster.LeaderSince != nil || replicas <= 1)
++	return answeredByLeader(cluster) == nil
+ }
+ 
+ func leaderInfo(ctx context.Context, api JetStreamAPI, stream string, request any) (leaderAnswer, error) {

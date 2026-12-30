@@ -100,6 +100,7 @@ go_library(
         "subscribe_accepted.go",
         "takeover.go",
         "testhooks.go",
+        "topic_state.go",
         "window_answers.go",
         "window_batch.go",
         "write_admission.go",

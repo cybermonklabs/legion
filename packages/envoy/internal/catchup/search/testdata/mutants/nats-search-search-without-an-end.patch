@@ -1,0 +1,15 @@
+# nats-search-search-without-an-end: the search takes what is left of the page instead of ten seconds.
+# package: ./internal/catchup/search/
+# must fail: TestHowAFirstPageEnds/ten_seconds_are_over
+# must fail: TestHowAPageBehindAPlaceEnds/ten_seconds_are_over
+--- a/packages/envoy/internal/catchup/search/run.go
++++ b/packages/envoy/internal/catchup/search/run.go
+@@ -20,7 +20,7 @@
+ const (
+ 	pageFor    = 15 * time.Second
+ 	workFor    = 13 * time.Second
+-	searchFor  = 10 * time.Second
++	searchFor  = 12 * time.Second
+ 	silentFor  = 5 * time.Second
+ 	readWithin = 3 * time.Second
+ 	missAgain  = time.Second

@@ -1,0 +1,14 @@
+# nats-search-another-text-under-the-right: the page brings the text of another subject than the one whose right was judged.
+# package: ./internal/catchup/search/
+# must fail: TestHowAPageBehindAPlaceEnds/another_message_stands_at_the_number
+--- a/packages/envoy/internal/catchup/search/run.go
++++ b/packages/envoy/internal/catchup/search/run.go
+@@ -303,7 +303,7 @@
+ 		}
+ 		m, err := r.read(ctx, one.Seq)
+ 		switch {
+-		case err == nil && m.Subject == one.Subject:
++		case err == nil:
+ 			r.found = append(r.found, found{Message: m, read: true})
+ 			r.size += sizeOf(m)
+ 		case nothingThere(err):

@@ -1,0 +1,13 @@
+# nats-search-early-page-hides-missing-numbers: a first page that ends early does not name the numbers without an entry.
+# package: ./internal/catchup/search/
+# must fail: TestHowAFirstPageEnds/a_page_that_ends_early_names_them_up_to_its_end
+--- a/packages/envoy/internal/catchup/search/first.go
++++ b/packages/envoy/internal/catchup/search/first.go
+@@ -171,6 +171,6 @@
+ 	if len(state.Missing) > missingMost {
+ 		return false, nil
+ 	}
+-	r.early, r.missing = true, state.Missing
++	r.early = true
+ 	return true, nil
+ }

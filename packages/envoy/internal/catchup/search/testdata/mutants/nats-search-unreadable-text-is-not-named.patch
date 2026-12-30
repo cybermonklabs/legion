@@ -1,0 +1,13 @@
+# nats-search-unreadable-text-is-not-named: a message whose text the leader cannot read is left out without a word.
+# package: ./internal/catchup/search/
+# must fail: TestHowAPageBehindAPlaceEnds/a_text_that_the_leader_cannot_read
+--- a/packages/envoy/internal/catchup/search/run.go
++++ b/packages/envoy/internal/catchup/search/run.go
+@@ -307,7 +307,6 @@
+ 			r.found = append(r.found, found{Message: m, read: true})
+ 			r.size += sizeOf(m)
+ 		case nothingThere(err):
+-			numbers, r.lacked = append(numbers, one.Seq), r.clock.Now()
+ 		default:
+ 			r.endBefore(one.Seq)
+ 		}

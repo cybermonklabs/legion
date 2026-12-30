@@ -1,0 +1,15 @@
+# nats-search-page-that-did-not-move: a page that has looked at nothing goes out, and the caller asks the same again.
+# package: ./internal/catchup/search/
+# must fail: TestHowAFirstPageEnds/the_right_to_the_first_entry_of_the_log_cannot_be_read
+# must fail: TestHowAPageBehindAPlaceEnds/the_right_to_the_first_entry_cannot_be_read
+--- a/packages/envoy/internal/catchup/search/run.go
++++ b/packages/envoy/internal/catchup/search/run.go
+@@ -384,7 +384,7 @@
+ 	page.Reached = math.MaxUint64
+ 	page = page.Before(r.reached + 1)
+ 	page.More = r.early || r.reached < r.last
+-	if page.More && page.Reached < asked {
++	if page.More && page.Reached == 0 && asked == 0 {
+ 		return Page{}, ErrNotMoved
+ 	}
+ 	return page, nil

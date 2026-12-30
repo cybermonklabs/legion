@@ -1,0 +1,14 @@
+# nats-search-text-that-did-not-come-is-passed-over: the page goes on behind a message whose text has not come.
+# package: ./internal/catchup/search/
+# must fail: TestHowAPageBehindAPlaceEnds/a_text_does_not_come
+--- a/packages/envoy/internal/catchup/search/run.go
++++ b/packages/envoy/internal/catchup/search/run.go
+@@ -308,8 +308,6 @@
+ 			r.size += sizeOf(m)
+ 		case nothingThere(err):
+ 			numbers, r.lacked = append(numbers, one.Seq), r.clock.Now()
+-		default:
+-			r.endBefore(one.Seq)
+ 		}
+ 	}
+ 	r.again(ctx, numbers)

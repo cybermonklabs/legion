@@ -1,0 +1,15 @@
+# nats-search-count-is-not-compared: a first page counts as whole as soon as nothing waits, without the count of the leader.
+# package: ./internal/catchup/search/
+# must fail: TestHowAFirstPageEnds/fewer_came_than_the_leader_counts
+# must fail: TestHowAFirstPageEnds/a_damaged_one_shows_without_the_filter
+--- a/packages/envoy/internal/catchup/search/first.go
++++ b/packages/envoy/internal/catchup/search/first.go
+@@ -147,7 +147,7 @@
+ 			held++
+ 		}
+ 	}
+-	return held < c.Messages
++	return held > c.Messages
+ }
+ 
+ func (r *run) complete(counts []counted) bool {

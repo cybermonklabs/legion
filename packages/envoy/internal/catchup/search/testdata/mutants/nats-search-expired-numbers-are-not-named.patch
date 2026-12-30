@@ -1,0 +1,15 @@
+# nats-search-expired-numbers-are-not-named: the page does not say that messages behind the place have expired.
+# package: ./internal/catchup/search/
+# must fail: TestHowAPageBehindAPlaceEnds/messages_behind_the_place_have_expired
+# must fail: TestHowAPageBehindAPlaceEnds/messages_expire_while_the_page_begins
+--- a/packages/envoy/internal/catchup/search/run.go
++++ b/packages/envoy/internal/catchup/search/run.go
+@@ -374,7 +374,7 @@
+ 	}
+ 	page := Page{LogID: r.at.Name, Unreadable: ranges(missing), Withheld: r.withheld, Texts: r.texts}
+ 	if r.question.After != nil {
+-		if asked = r.question.After.Seq + 1; begins > asked {
++		if asked = r.question.After.Seq + 1; begins > asked && first == 0 {
+ 			page.Expired = &Range{asked, begins - 1}
+ 		}
+ 	}

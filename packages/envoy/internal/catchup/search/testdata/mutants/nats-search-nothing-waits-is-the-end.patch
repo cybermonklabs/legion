@@ -1,0 +1,15 @@
+# nats-search-nothing-waits-is-the-end: a page is at the end of the log as soon as nothing waits, also where its server is behind.
+# package: ./internal/catchup/search/
+# must fail: TestHowAPageBehindAPlaceEnds/nothing_waits_and_the_leader_has_one
+# must fail: TestHowAPageBehindAPlaceEnds/no_entry_for_five_seconds_and_the_leader_has_one
+--- a/packages/envoy/internal/catchup/search/run.go
++++ b/packages/envoy/internal/catchup/search/run.go
+@@ -250,7 +250,7 @@
+ 	}
+ 	var numbers []uint64
+ 	for seq := r.reached + 1; seq <= r.last; seq++ {
+-		if _, err := r.read(ctx, seq); !nothingThere(err) {
++		if _, err := r.read(ctx, seq); err != nil && !nothingThere(err) {
+ 			return
+ 		}
+ 		numbers = append(numbers, seq)

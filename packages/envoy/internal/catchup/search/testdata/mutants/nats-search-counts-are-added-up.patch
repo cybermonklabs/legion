@@ -1,0 +1,18 @@
+# nats-search-counts-are-added-up: the counts of the filters are added up, so a newer message of one fills the place of one that is missing.
+# package: ./internal/catchup/search/
+# must fail: TestAFirstPageCountsEachFilterApart/a_newer_message_of_the_first_filter_comes_between_the_two_counts
+--- a/packages/envoy/internal/catchup/search/first.go
++++ b/packages/envoy/internal/catchup/search/first.go
+@@ -71,7 +71,11 @@
+ 			}
+ 			until = r.clock.Now().Add(listens)
+ 		}
+-		if counts != nil && !slices.ContainsFunc(counts, func(c counted) bool { return c.lacks(came) }) {
++		sum := uint64(0)
++		for _, c := range counts {
++			sum += c.Messages
++		}
++		if counts != nil && uint64(len(came)) >= sum {
+ 			return r.complete(counts), nil
+ 		}
+ 		if r.stopped {

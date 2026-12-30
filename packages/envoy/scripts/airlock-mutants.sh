@@ -33,6 +33,7 @@ NATS_MUTANT_PACKAGES=(
 	internal/catchup/duties
 	internal/catchup/forms
 	internal/catchup/lists
+	internal/catchup/search
 	internal/catchup/topics
 	listenerwire/native
 	infra/core
@@ -77,8 +78,8 @@ A nats-*.patch lives in the testdata/mutants of natsgrant, natslayout, natslayou
 natslayout/verify, natscensus, internal/cipher/natscallout, internal/cipher/sessionpath,
 internal/cipher/api, internal/cipher/oauth, internal/cipherclient, natscred, internal/bus,
 internal/catchup/mailrules, internal/catchup/stores, internal/catchup, internal/catchup/calls, internal/catchup/chains,
-internal/catchup/copies, internal/catchup/duties, internal/catchup/forms, internal/catchup/lists, internal/catchup/topics,
-internal/visible, listenerwire/native, infra/core, infra/gcp, infra/barrierread or infra/census.
+internal/catchup/copies, internal/catchup/duties, internal/catchup/forms, internal/catchup/lists, internal/catchup/search,
+internal/catchup/topics, internal/visible, listenerwire/native, infra/core, infra/gcp, infra/barrierread or infra/census.
 Its header names each package whose tests must fail,
 `# package: ./<dir>/` (a directory of packages/envoy, such as ./natsgrant/ or ./infra/core/),
 each followed by its `# must fail: <Test>` lines; a test may be a subtest, Test<Name>/<row> or

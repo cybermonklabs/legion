@@ -1,0 +1,16 @@
+# nats-search-unanswered-making-is-forgotten: a reader whose making got no answer is not deleted.
+# package: ./internal/catchup/search/
+# must fail: TestTheNamesOfTheReaders/a_making_without_an_answer_is_followed_by_a_deletion
+--- a/packages/envoy/internal/catchup/search/reader.go
++++ b/packages/envoy/internal/catchup/search/reader.go
+@@ -84,7 +84,9 @@
+ 			r.free(at)
+ 			continue
+ 		}
+-		r.made = append(r.made, at)
++		if err == nil {
++			r.made = append(r.made, at)
++		}
+ 		if err != nil {
+ 			return nil, fmt.Errorf("search: make the reader %s: %w", readerName(at), err)
+ 		}

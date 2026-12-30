@@ -42,6 +42,7 @@ The three share one module, which pins their dependency versions, and one image;
   `internal/catchup/lists` keeps one session's list right across the log, its copy and fan-out's row.
   `internal/catchup/copies` reads one stored entry of a mailbox, and says what of it a session may get.
   `internal/catchup/chains` reads what a session lacks of one mailbox, and gives out only copies that fit without a doubt.
+  `internal/catchup/search` looks through the log for the stored messages of a topic, page by page, and never says that it has looked further than it has.
   `internal/catchup/duties` does what one replica at a time does for all sessions.
   `internal/catchup/calls` answers what a session asks, and knows no subject, login or metric.
   `internal/catchup` holds those: the logins, the subscriptions, the places and the metrics.

@@ -1,0 +1,14 @@
+# nats-search-log-is-looked-at-once: a page stands although the log became another one while it searched.
+# package: ./internal/catchup/search/
+# must fail: TestHowAPageBehindAPlaceEnds/the_log_becomes_another_one
+--- a/packages/envoy/internal/catchup/search/run.go
++++ b/packages/envoy/internal/catchup/search/run.go
+@@ -77,7 +77,7 @@
+ 	if err != nil {
+ 		return Page{}, fmt.Errorf("search: read the log's identity again: %w", err)
+ 	}
+-	if now.Name != at.Name {
++	if now.Name == "" {
+ 		return Page{}, bus.ErrStreamIdentityChanged
+ 	}
+ 	if now.Info.State.LastSeq < max(r.last, r.reached) {

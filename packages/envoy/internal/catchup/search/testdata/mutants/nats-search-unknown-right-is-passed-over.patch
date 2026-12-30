@@ -1,0 +1,15 @@
+# nats-search-unknown-right-is-passed-over: the page goes on behind a message whose right cannot be read.
+# package: ./internal/catchup/search/
+# must fail: TestHowAFirstPageEnds/a_right_cannot_be_read
+# must fail: TestHowAPageBehindAPlaceEnds/a_right_cannot_be_read
+--- a/packages/envoy/internal/catchup/search/run.go
++++ b/packages/envoy/internal/catchup/search/run.go
+@@ -206,7 +206,7 @@
+ 
+ func (r *run) meet(ctx context.Context, m Message, read bool) {
+ 	if !r.judge(ctx, m, read) {
+-		r.reached, r.stopped = m.Seq-1, true
++		r.reached = m.Seq
+ 		return
+ 	}
+ 	r.reached = m.Seq
