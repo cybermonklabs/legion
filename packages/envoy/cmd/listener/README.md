@@ -142,7 +142,7 @@ It opens the gate before the read that a policy change is judged by, and the cha
 A marker that the pod cannot read, or that says the cutover is done, still refuses all three.
 The exception is a read that the NATS grant refuses: as for the listener beside Dispatch, that refusal means no marker and opens the gate.
 A resubscription that such a marker refuses is tried again after 1 s (`durablePoll`) in the same term, until the lease's 3 s bound on a lost receive connection ends that term.
-Fresh names and a host's listener have no such gate.
+Fresh names, a host's listener and a listener with `ENVOY_NO_SESSION_CONSUMER_GRANT=true` have no such gate.
 The interest registry also opens a read handle on the replacement connection before it restarts its watch, so a failed watch does not stop a live session's relay from reading its row.
 Rows read through that handle do not enter the cache until the watch has reopened with its matching epoch.
 Interest-row writes still use the watch's handle.
@@ -386,6 +386,8 @@ An answer to the CI copies stream's identity read from a copy that is not the st
 That answer supplies no epoch; the start waits for the leader's answer.
 
 Meanwhile the pod is live (`/livez` 204) and not ready (`/healthz` `503 starting`, or `503 unhealthy` naming the refusal while a connect waits out a refused credential), `/v1` stays closed, and a SIGTERM or SIGINT ends it at once, since the start installs no handler for either until `/v1` serves.
+`host:Listener` waits at most 90 s for its health check unless `waitForHealthy: false`, so `pulumi up` fails when the listener takes longer to become ready.
+ECS replaces an `aws:WebhookListener` task whose health check keeps failing.
 
 The listener state bucket's grant refusal ends nothing either: the pod delivers without a lease ("Without the grant: no-lease mode" below).
 With `ENVOY_STREAMS_OPERATOR_MADE=1` a missing listener state bucket is no such refusal: the pod stays up and unready, and tries again on the 1 to 30 s backoff.
@@ -403,7 +405,7 @@ Each try logs `listener state bucket missing, and this process makes no store; r
   The durable need not be subscribed: a holder waiting out an old build must be ready so the roll can retire that build.
   An unanswered start read keeps the process live and unready.
   The answer carries any reported failure in `error`, `receive_failing_ms` and `missing_buckets`, without a `role`.
-  An unadmitted fresh selection answers `503 not_ready`, with `bucket`, `key`, `reason` and `cutover`.
+  An unadmitted fresh selection answers `503 not_ready`, with `bucket`, `key`, `reason` and `cutover`; one that the listener cannot read answers `503 starting`, with the error once `/v1` is open.
   An identity token issuer it has not read yet keeps it nowhere: the pod becomes ready, reads the issuer in the background, and answers that issuer's tokens `503` with `Retry-After: 1` and the code `identity_unchecked` until it has read it (`refuseIdentityToken`), a check made in `apiAuth` before any route runs.
   Every answer, `starting` included, carries `oidc` and `google`: `false` until the listener has read that issuer, `true` after, `null` for a pair not configured; they never decide the status (`issuer_health.go`).
   The start's cache warm-up waits are bounded at 30 s each and can open `/v1` with an incomplete interest or session copy.
@@ -598,7 +600,8 @@ After dropping its new subscription and reading again after 250 ms, the holder r
 If the move is still refused, it receives on the durable's existing subject and logs a WARN.
 
 After a replaced connection or reconnect in place, the holder checks the durable before correcting its policy.
-Another policy or another deliver subject ends its subscription, and it waits again under the same lease term.
+Another policy, or a push binding on another subject, ends its subscription, and it waits again under the same lease term.
+After a reconnect in place, another deliver subject does so too when nothing is bound to it; after a replaced connection, the pod binds that subject and its term goes on.
 A durable bound on this pod's subject under this build's policy can be its own dead connection, so the pod subscribes beside it at once.
 Without a reconnect, another policy is a failed bind attempt of an old build: the holder corrects it at its next self-health check, up to 30 s later, without ending its subscription.
 Until then the durable has the old build's 60 s ack wait.
