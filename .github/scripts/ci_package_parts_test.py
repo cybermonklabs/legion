@@ -57,6 +57,16 @@ class RoutingTest(unittest.TestCase):
                                  '//packages/envoy/internal/dispatch/apiv2:test'])
         self.assert_parts(infra=[WRITER], other=[DISPATCH])
 
+    def test_dispatch_and_listener_share_work_with_existing_api_part(self):
+        listener = '//packages/envoy/cmd/listener:listener_multiprocess_election_6_to_10_test'
+        sibling = '//packages/envoy/cmd/listener-tools:test'
+        bus = '//packages/envoy/internal/bus:test'
+        self.assert_parts(infra=[WRITER], programs=[DISPATCH, sibling], api=[listener, API],
+                          vets=['//packages/envoy:go_vet_linux'], other=[bus])
+        self.assert_parts(programs=[DISPATCH, listener], other=[API])
+        self.assert_parts(programs=['//packages/envoy/cmd/dispatch-seed:test', listener],
+                          api=[API], tools=['//:check'], scripts=['//packages/envoy/scripts:smoke_test'], other=[])
+
     def test_listener_with_infrastructure_and_client(self):
         listener = 'packages/envoy/cmd/listener'
         client = 'packages/envoy-client'
@@ -65,11 +75,23 @@ class RoutingTest(unittest.TestCase):
                           client=[f'//{client}:bun_test'], programs=[f'//{listener}:test'],
                           other=['//packages/envoy/internal/bus:test', '//packages/envoy:go_vet_linux'])
         packages = {listener, client, infra}
-        for package in packages:
+        for package in [listener, infra]:
             with self.subTest(package=package):
                 self.assertEqual(ROUTER['plan'](packages - {package}), [])
         self.assertEqual(ROUTER['plan']({listener + '-old', client, infra}), [])
         self.assertEqual(ROUTER['plan']({listener, client, 'packages/envoy/infrastructure'}), [])
+        self.assertEqual(ROUTER['plan']({'', *packages}), ['infra', 'client', 'tools', 'programs', 'other'])
+
+    def test_listener_with_infrastructure_without_client(self):
+        listener = 'packages/envoy/cmd/listener'
+        infra = 'packages/envoy/infra/core'
+        self.assert_parts(infra=[f'//{infra}:test'], programs=[f'//{listener}:test'],
+                          other=['//packages/envoy/internal/bus:test', '//packages/envoy:go_vet_linux'])
+        for packages in [{listener}, {infra}, {listener + '-old', infra},
+                         {listener, 'packages/envoy/infrastructure'}]:
+            with self.subTest(packages=packages):
+                self.assertEqual(ROUTER['plan'](packages), [])
+        self.assertEqual(ROUTER['plan']({'', listener, infra}), ROUTER['plan']({'', listener}))
 
     def test_listener_with_both_plugins_and_client(self):
         listener = 'packages/envoy/cmd/listener'
