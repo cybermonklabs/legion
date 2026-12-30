@@ -1918,13 +1918,24 @@ function installDispatchReply(
       });
     }
     try {
-      await postDeliveryReply(
+      const notice = await postDeliveryReply(
         await dispatchConfigFor(replySessionID),
         replySessionID,
         delivery,
         result,
         PI_ENVOY_USER_AGENT
       );
+      if (notice !== undefined && later.hostSessionID() === replySessionID) {
+        void pi.sendMessage(
+          {
+            customType: "envoy-message",
+            content: envoyNoticeText({ notice, [delivery.resource]: delivery.id }),
+            display: true,
+            details: LOCAL_ENVOY_NOTICE,
+          },
+          { deliverAs: "steer", triggerTurn: false }
+        );
+      }
     } catch (error) {
       if (!(error instanceof DispatchWriteLandedError)) throw error;
       logger.warn("envoy: a reply landed on Dispatch, which gave no copy of its answer", {

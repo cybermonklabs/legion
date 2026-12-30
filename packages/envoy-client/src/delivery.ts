@@ -144,19 +144,20 @@ export type DeliveryReplyArgs = Readonly<Pick<MessageReplyInput, "command_outcom
   readonly followUp?: boolean;
 };
 
+/** Posts what a session answers to a delivery, and answers what Dispatch tells that session of its answer. */
 export async function postDeliveryReply(
   config: Pick<ActiveDispatchConfig, "url" | "credential">,
   sessionId: string,
   delivery: DispatchDelivery,
   result: DeliveryReplyArgs,
   userAgent?: string
-): Promise<void> {
+): Promise<string | undefined> {
   const { followUp, ...reply } = result;
   const client = new DispatchClient(config.url, config.credential, fetch, {
     deadlineMs: DISPATCH_IN_PROCESS_DEADLINE_MS,
     userAgent,
   });
-  await client.deliveryReply(
+  const { notice } = await client.deliveryReply(
     delivery.resource,
     delivery.id,
     {
@@ -170,6 +171,7 @@ export async function postDeliveryReply(
       ...(delivery.direct === true ? { direct: true } : {}),
     }
   );
+  return notice;
 }
 
 export interface Arrival<Message> {

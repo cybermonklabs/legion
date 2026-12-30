@@ -16237,6 +16237,49 @@ describe("envoy OMP extension", () => {
     ]);
   });
 
+  test("tells the session that the author of a comment does not get its answer", async () => {
+    process.env.DISPATCH_URL = "http://dispatch.test";
+    process.env.DISPATCH_TOKEN = DISPATCH_TOKEN;
+    const notice = "The sender does not get this answer.";
+    globalThis.fetch = standInFetch(async (input) => {
+      const path = new URL(input.toString()).pathname;
+      if (path === "/v1/interests/subscribe") {
+        return response({
+          session_id: "ses_delivery",
+          machine_id: "test",
+          dir: "/tmp",
+          topics: ["notifications.agent.ses_delivery"],
+          delivery: consumerDelivery("ses_delivery", { streamID: TEST_STREAM_ID }),
+        });
+      }
+      return response(path.endsWith("/reply") ? { notice } : {});
+    });
+    const { default: envoyExtension }: EnvoyModule = await import(
+      "./envoy.ts?comment-answer-notice"
+    );
+    const fixture = createPi();
+    await envoyExtension(fixture.pi);
+    await fixture.handlers.get("session_start")?.(
+      {},
+      {
+        ...sessionContext("ses_delivery"),
+        runEphemeralTurn: async () => ({ replyText: "Comment reply." }),
+      }
+    );
+    const agent = natsState.controls.get("notifications.agent.ses_delivery");
+    if (agent === undefined) throw new Error("agent subject was not subscribed");
+
+    agent.push(targetedCommentEnvelope("btw", "comment-btw"));
+    await until("the notice", () => fixture.deliveries.length === 1);
+
+    expect(fixture.deliveries).toEqual([
+      expect.objectContaining({
+        content: expect.stringContaining(notice),
+        options: { deliverAs: "steer", triggerTurn: false },
+      }),
+    ]);
+  });
+
   describe("a reply that landed with no answer", () => {
     const REPLY = "/api/v1/comments/33333333-3333-4333-8333-333333333333/reply";
     const LANDED = "envoy: a reply landed on Dispatch, which gave no copy of its answer";

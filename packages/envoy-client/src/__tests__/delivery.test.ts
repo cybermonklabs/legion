@@ -794,6 +794,39 @@ describe("renderInbound dispatch events", () => {
     }
   });
 
+  test.each(["message", "comment"] as const)(
+    "a session hears what Dispatch says of its answer to a %s",
+    async (resource) => {
+      const notice = "The sender does not get this answer.";
+      const answers = [{ notice }, {}];
+      const server = Bun.serve({
+        port: 0,
+        fetch: keyedLayer(() => Response.json(answers.shift())),
+      });
+      const answer = () =>
+        postDeliveryReply(
+          { url: `http://127.0.0.1:${server.port}`, credential: bearerCredential(REPLY_TOKEN) },
+          reader,
+          {
+            resource,
+            id: "post-1",
+            attempt: 1,
+            mode: "btw",
+            replyFields: {},
+            issueKey: null,
+            body: "status?",
+          },
+          { body: "green" }
+        );
+      try {
+        expect(await answer()).toBe(notice);
+        expect(await answer()).toBeUndefined();
+      } finally {
+        server.stop(true);
+      }
+    }
+  );
+
   // If this test fails because it is brittle, delete it.
   test.each([false, true])(
     "a delivery reply ends at its named minute, after silence alone: %j",

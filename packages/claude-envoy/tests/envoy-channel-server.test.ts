@@ -328,6 +328,7 @@ async function paneSendHarness(
     readonly host?: "Claude Code" | "Codex"
     readonly acceptGate?: { readonly messageId: string; readonly waiting: Promise<void> }
     readonly acceptedBody?: string
+    readonly answerNotice?: string
     readonly replyGate?: Promise<void>
     readonly pictureGate?: Promise<void>
     readonly stateDirectory?: string
@@ -387,12 +388,12 @@ async function paneSendHarness(
         if (request.method === "POST" && repliedTo !== undefined) {
           replies.push({ messageId: repliedTo, query: search, request: read })
           await options.replyGate
-          return Response.json({})
+          return Response.json({ notice: options.answerNotice })
         }
         const commentReplied = /^\/api\/v1\/comments\/[^/]+\/(?:direct-replies|reply)$/.test(path)
         if (request.method === "POST" && commentReplied) {
           commentReplies.push({ path, query: search, request: read })
-          return Response.json({})
+          return Response.json({ notice: options.answerNotice })
         }
         const commentId = /^\/api\/v2\/comments\/([^/]+)\/deliveries\/1\/state$/.exec(path)?.[1]
         if (request.method === "PUT" && commentId !== undefined) {
@@ -638,6 +639,7 @@ for (const first of ["Send", "card"] as const) {
 }
 
 const DIRECT_POST = "77777777-7777-4777-8777-777777777777"
+const SESSION_FILE = "88888888-8888-4888-8888-888888888888"
 
 for (const host of ["Claude Code", "Codex"] as const) {
   // If this test fails because it is brittle, delete it.
@@ -750,6 +752,42 @@ for (const [name, frame, route] of [
         `/api/v1/comments/${DIRECT_POST}/${route}`,
       ])
       expect(commentReplies[0]?.request).toMatchObject({ attempt: 1, body: "which file?" })
+    } finally {
+      await stop()
+    }
+  })
+}
+
+for (const [resource, frame] of [
+  [
+    "message",
+    listenerSend("asked", { messageId: DIRECT_POST, recipient: "ses_claude", mode: "btw" }),
+  ],
+  [
+    "comment",
+    personPostFrame({
+      session: "ses_claude",
+      eventId: "evt-asked",
+      postId: DIRECT_POST,
+      body: "which file?",
+      mode: "btw",
+      owner: { direct_session_id: null, issue_key: null, artifact_id: SESSION_FILE },
+    }),
+  ],
+] as const) {
+  test(`the session is told that the sender does not get its answer to a ${resource}`, async () => {
+    const answerNotice = "The sender does not get this answer."
+    const { firstWrite, nats, writes, stop } = await paneSendHarness({
+      host: "Codex",
+      answerNotice,
+    })
+    firstWrite.resolve()
+    try {
+      relayed(nats, 1, frame)
+      await waitFor(async () => writes.length === 1, "the notice")
+      expect(writes[0]).toMatchObject({ status: true })
+      expect(writes[0]?.content).toContain(answerNotice)
+      expect(writes[0]?.content).toContain(DIRECT_POST)
     } finally {
       await stop()
     }

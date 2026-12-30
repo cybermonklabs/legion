@@ -445,7 +445,9 @@ export const WRITE_ROWS = {
       notice: z.string().optional(),
     })
   ),
-  deliveryReply: /* @__PURE__ */ lazySchema("WRITE_ROWS.deliveryReply", () => writeObject({})),
+  deliveryReply: /* @__PURE__ */ lazySchema("WRITE_ROWS.deliveryReply", () =>
+    writeObject({ notice: z.string().optional() })
+  ),
   acceptMessageDelivery: /* @__PURE__ */ lazySchema("WRITE_ROWS.acceptMessageDelivery", () =>
     writeObject({
       message_id: z.string(),

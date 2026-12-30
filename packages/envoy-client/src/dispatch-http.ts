@@ -2173,14 +2173,14 @@ export class DispatchClient {
     id: string,
     input: Readonly<Record<string, unknown>>,
     options: { readonly followUp?: boolean; readonly direct?: boolean } = {}
-  ): Promise<void> {
+  ): Promise<{ readonly notice?: string | undefined }> {
     const route =
       resource === "message"
         ? ["messages", id, "reply"]
         : options.direct === true
           ? ["comments", id, "direct-replies"]
           : ["comments", id, "reply"];
-    await this.#write("POST", ["api", "v1", ...route], WRITE_ROWS.deliveryReply, input, {
+    return this.#write("POST", ["api", "v1", ...route], WRITE_ROWS.deliveryReply, input, {
       query: options.followUp === true ? { follow_up: "true" } : undefined,
     });
   }

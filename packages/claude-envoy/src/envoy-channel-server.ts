@@ -568,7 +568,7 @@ export async function postDispatchReply(
   result: DeliveryReplyArgs,
   userAgent: string,
   acceptingSessionId?: string,
-): Promise<void> {
+): Promise<string | undefined> {
   const config = (
     await sessionDispatchSettings(configFile, process.env, {
       cwd: identity.directory,
@@ -579,10 +579,9 @@ export async function postDispatchReply(
   const replySessionId = identity.id
   if (result.command_outcome !== undefined && replySessionId !== acceptingSessionId) {
     const { command_outcome: _, ...ordinaryReply } = result
-    await postDeliveryReply(config, replySessionId, delivery, ordinaryReply, userAgent)
-    return
+    return await postDeliveryReply(config, replySessionId, delivery, ordinaryReply, userAgent)
   }
-  await postDeliveryReply(config, replySessionId, delivery, result, userAgent)
+  return await postDeliveryReply(config, replySessionId, delivery, result, userAgent)
 }
 
 export const DELIVERY_FAILED_LINE = "envoy-channel: a delivery failed — "
@@ -1531,22 +1530,34 @@ type ChannelSessionLater = ChannelSessionLaterOf<UserTurnState>
 interface DispatchRepliesContext {
   readonly identity: Pick<SessionIdentity, "id" | "directory">
   readonly options: Pick<DispatchSessionOptions, "userAgent" | "configFile">
+  readonly tell: (content: string) => void
 }
 
 function dispatchReplies(context: DispatchRepliesContext) {
-  const { identity, options } = context
+  const { identity, options, tell } = context
   const userAgent = options.userAgent ?? CLAUDE_ENVOY_USER_AGENT
-  const reply: UserTurnRouterOptions["reply"] = (target, result, acceptingSessionId) =>
-    postDispatchReply(identity, options.configFile, target, result, userAgent, acceptingSessionId)
-  const deliveryReply: ChannelReply = (target, result, recipient) =>
-    postDispatchReply(
-      { id: recipient, directory: identity.directory },
+  const post = async (
+    session: Pick<SessionIdentity, "id" | "directory">,
+    target: DispatchDelivery,
+    result: DeliveryReplyArgs,
+    acceptingSessionId?: string,
+  ): Promise<void> => {
+    const notice = await postDispatchReply(
+      session,
       options.configFile,
       target,
       result,
       userAgent,
-      recipient,
+      acceptingSessionId,
     )
+    if (notice !== undefined && session.id === identity.id) {
+      tell(envoyNoticeText({ notice, [target.resource]: target.id }))
+    }
+  }
+  const reply: UserTurnRouterOptions["reply"] = (target, result, acceptingSessionId) =>
+    post(identity, target, result, acceptingSessionId)
+  const deliveryReply: ChannelReply = (target, result, recipient) =>
+    post({ id: recipient, directory: identity.directory }, target, result, recipient)
   return { reply, deliveryReply }
 }
 
@@ -1656,7 +1667,17 @@ function installChannelSetup<Host extends object, Mod>(
   const followSession = options.followSession
   const lostConnections = new WeakSet<ChannelConnection>()
   const watchedConnections = new WeakSet<ChannelConnection>()
-  const { reply, deliveryReply } = dispatchReplies({ identity, options })
+  const { reply, deliveryReply } = dispatchReplies({
+    identity,
+    options,
+    tell: (content) => {
+      showStatus(content).catch((error: unknown) => {
+        sessionStderr(
+          `envoy-channel: ${content} (the session could not be told — ${messageFor(error)})\n`,
+        )
+      })
+    },
+  })
   const userTopics = new Set<string>()
   const vars = newChannelSessionState({
     directSubject,
