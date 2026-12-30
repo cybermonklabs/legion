@@ -625,7 +625,20 @@ test("a result longer than a frame shows is cut the same way when its failure co
   }
 })
 
-test("the live view keeps no more of a result it may redraw as failed than a frame shows", async () => {
+const HEAP_TEST =
+  "the live view keeps no more of a result it may redraw as failed than a frame shows"
+
+test(HEAP_TEST, async () => {
+  if (process.env["CODEX_HEAP_TEST_ALONE"] === undefined) {
+    const alone = Bun.spawn(
+      [process.execPath, "test", "--timeout=60000", import.meta.path, "-t", HEAP_TEST],
+      { env: { ...process.env, CODEX_HEAP_TEST_ALONE: "1" }, stderr: "pipe", stdout: "ignore" },
+    )
+    const report = await new Response(alone.stderr).text()
+    expect(report).toContain(" 1 pass")
+    expect(await alone.exited).toBe(0)
+    return
+  }
   const results = 200
   const chars = 400_000
   const held = async (failing: boolean): Promise<number> => {
@@ -659,14 +672,12 @@ test("the live view keeps no more of a result it may redraw as failed than a fra
       ]
     }).flat()
     await writeFile(path, rollout(lines))
-    Bun.gc(true)
-    const before = heapStats().heapSize
     const host = viewer()
     try {
       await host.watch()
       await host.follow(path, join(directory, "inbox"))
       Bun.gc(true)
-      return heapStats().heapSize - before
+      return heapStats().heapSize
     } finally {
       await host.stop()
     }

@@ -3,6 +3,8 @@
 package core
 
 import (
+	"context"
+
 	"time"
 
 	"github.com/sjawhar/envoy/going/agentwire"
@@ -50,6 +52,19 @@ func ChangeWorkSourcesForTest(v *changeWork) *goingSourceList { return &v.source
 
 var CheckGoingArgumentsForTest = CheckGoingArguments
 
+var GoingCLIOnlyForTest = GoingCLIOnly
+
+func GoingAnswerItemsErrForTest(v *goingAnswerItems) error { return v.err }
+
+type GoingAnswerItemsFieldsForTest struct {
+	Ctx    context.Context
+	Q      Queryer
+	Reader any
+	Sees   []byte
+}
+
+var GoingBarCallerForTest = GoingBarCaller
+
 const GoingCallTimeForTest = GoingCallTime
 
 type GoingDocumentBaseForTest = goingDocumentBase
@@ -66,6 +81,8 @@ const GoingGrantSourceLostForTest = goingGrantSourceLost
 
 var GoingKeepLinkWordsForTest = goingKeepLinkWords
 
+var GoingOneOfArgumentsForTest = goingOneOfArguments
+
 const GoingPlanSummaryWordsForTest = GoingPlanSummaryWords
 
 func GoingReadRowsNothingForTest(v *goingReadRows) bool { return v.nothing }
@@ -75,6 +92,8 @@ func GoingReadRowsUnheldForTest(v *goingReadRows) bool { return v.unheld }
 var GoingReadSourcesForTest = goingReadSources
 
 const GoingReplyFrameForTest = GoingReplyFrame
+
+var GoingRequestBodyForTest = GoingRequestBody
 
 type GoingRosterForTest = goingRoster
 
@@ -134,3 +153,9 @@ func QuestionWorkRunForTest(v *QuestionWork) agentwire.ClaimedRun { return v.run
 const SourceProjectForTest = sourceProject
 
 var WithoutWordsForTest = WithoutWords
+
+func NewGoingAnswerItemsForTest(f GoingAnswerItemsFieldsForTest) *goingAnswerItems {
+	return &goingAnswerItems{ctx: f.Ctx, q: f.Q, reader: f.Reader, sees: f.Sees}
+}
+
+var PlanBackendAskForTest = (*PlanBackend).ask

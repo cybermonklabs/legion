@@ -15,6 +15,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
@@ -294,7 +295,8 @@ func (s *Store) readMessages(ctx context.Context, q Querier) error {
 }
 
 func (s *Store) readAsks(ctx context.Context, q Querier) error {
-	rows, err := q.Query(ctx, `select id::text, coalesce(issue_key, ''), coalesce(artifact_id::text, ''), question, state, answer from asks`)
+	rows, err := q.Query(ctx, `select a.id::text, coalesce(a.issue_key, ''), coalesce(a.artifact_id::text, ''), a.question, a.row_state, a.row_answer
+		from `+askrows.Unchecked(askrows.ID, askrows.IssueKey, askrows.ArtifactID, askrows.Question, askrows.RowState, askrows.RowAnswer)+` a`)
 	if err != nil {
 		return fmt.Errorf("eval: read the asks: %w", err)
 	}
