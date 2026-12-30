@@ -112,18 +112,3 @@ func procCommAndParent(pid int) (comm string, parent int, err error) {
 	}
 	return comm, parent, nil
 }
-
-var nearestHarness = func(names ...string) string {
-	found := ""
-	_, _, _ = walkAncestors(func(_ int, comm string) bool {
-		name := harnessName(comm)
-		for _, wanted := range names {
-			if name == wanted {
-				found = name
-				return true
-			}
-		}
-		return false
-	})
-	return found
-}

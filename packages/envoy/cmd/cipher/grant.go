@@ -107,6 +107,9 @@ func cmdGrantRevoke(args []string, stdout, stderr io.Writer) int {
 		return exitUsageError
 	}
 	grantID := positional[0]
+	if sessionRefused("agent-secrets "+form, stderr) {
+		return 1
+	}
 	if requestSessionID() != "" || inSession(keyDir()) {
 		return grantRevokeInSession(form, grantID, stdout, stderr)
 	}
