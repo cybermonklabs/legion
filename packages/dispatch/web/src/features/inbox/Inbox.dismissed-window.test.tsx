@@ -526,10 +526,10 @@ describe("the Dismissed window", () => {
   });
 
   test.each([
-    ["the item the reader opened below the split width", "phone page"],
-    ["the list the reader hid", "page"],
+    ["an item open in the list's place on a phone", "phone page"],
+    ["the list hidden beside the item", "page"],
   ] as const)(
-    "with %s in the list's place, a step near the end of the loaded rows reads the next page once, and a step on the last of them waits for that page and goes on",
+    "with %s, a step near the end of the loaded rows reads the next page once, and a step on the last of them waits for that page and goes on",
     async (_, where) => {
       const nextPage = Promise.withResolvers<void>();
       const view = openDismissed(() => [dismissedThreads(40), dismissedThreads(3, 41)], where, {
