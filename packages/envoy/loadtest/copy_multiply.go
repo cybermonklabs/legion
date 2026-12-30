@@ -1745,6 +1745,9 @@ func (mp *copyMultiplier) rebuild(ctx context.Context) error {
 	if err := settlePersonAnswers(ctx, tx); err != nil {
 		return err
 	}
+	if err := settleNewerTables(ctx, tx); err != nil {
+		return err
+	}
 	if _, err := tx.Exec(ctx, `insert into doc_compaction_owed (artifact_id) select artifact_id from doc_updates group by artifact_id having count(*) > 1`); err != nil {
 		return fmt.Errorf("name the documents owing a compaction: %w", err)
 	}
