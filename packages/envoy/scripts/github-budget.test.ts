@@ -636,7 +636,10 @@ describe("the hour", () => {
             String(at[place] ?? 0),
           ]),
         }));
-        return Response.json({ status: "success", data: { resultType: "matrix", result } });
+        return Response.json({
+          status: "success",
+          data: { resultType: "matrix", result: result.length === 0 ? null : result },
+        });
       },
     });
     return { asked, endpoint: `http://127.0.0.1:${server.port}` };
@@ -697,6 +700,16 @@ describe("the hour", () => {
     expect(asked[0]?.authorization).toBe("Bearer a-token");
     expect(asked[0]?.query).toContain("envoy_dispatch_github_requests_total");
     expect(from).toBeGreaterThan(0);
+  });
+
+  test("reads the null of Managed Prometheus as no request", async () => {
+    const { endpoint } = prometheus([
+      { installation: "11", resource: "core", caller: "api", at: { 1: 1 } },
+    ]);
+    const out = join(directory(), "hour.json");
+    const { code, stderr } = await run(argv(endpoint, out), { METRICS_ACCESS_TOKEN: "a-token" });
+    expect({ code, stderr }).toEqual({ code: 0, stderr: "" });
+    expect(JSON.parse(readFileSync(out, "utf8")).installations.A.search.requests).toEqual({});
   });
 
   test("fails for an installation with no name, a short range and a missing token", async () => {

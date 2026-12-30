@@ -1028,7 +1028,8 @@ async function readRange(
   } catch {
     return fail(`the metrics endpoint answered no JSON: ${body.slice(0, 500)}`);
   }
-  const { result } = fields(answer.data, "the metrics answer's data");
+  const data = fields(answer.data, "the metrics answer's data");
+  const result = data.result === null ? [] : data.result;
   if (answer.status !== "success" || !Array.isArray(result))
     return fail(`the metrics endpoint answered no range: ${body.slice(0, 500)}`);
   return result.map((each) => {
