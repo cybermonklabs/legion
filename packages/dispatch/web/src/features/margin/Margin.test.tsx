@@ -591,7 +591,7 @@ test("Margin hides an open composer when navigating to a different artifact", as
     await screen.findByText("No comments, asks, or suggestions on this document.");
     await user.click(screen.getByRole("button", { name: "Open ask composer" }));
     await screen.findByRole("form", { name: "Comment composer" });
-    await user.click(screen.getByRole("button", { name: "Open second issue" }));
+    await user.click(screen.getByText("Open second issue"));
 
     await waitFor(() =>
       expect(screen.queryByRole("form", { name: "Comment composer" })).not.toBeInTheDocument()
@@ -1121,7 +1121,11 @@ test("a pending margin card keeps its place when a later-started document read m
   const client = new DispatchQueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
-  const pending = { ...unanchoredAsk, id: "ask-opened-later", question: "Who publishes the notes?" };
+  const pending = {
+    ...unanchoredAsk,
+    id: "ask-opened-later",
+    question: "Who publishes the notes?",
+  };
   const answered: Ask = {
     ...unanchoredAsk,
     answer: { at: "2026-09-10T00:01:00Z", selected: ["Ship"], text: null, user: "alice" },
@@ -1636,7 +1640,7 @@ test("composeForMark rejects when the composer is dismissed unsaved", async () =
   try {
     await user.click(screen.getByRole("button", { name: "Compose first" }));
     await screen.findByRole("form", { name: "Comment composer" });
-    await user.click(screen.getByRole("button", { name: "Compose second" }));
+    await user.click(screen.getByText("Compose second"));
     await waitFor(() =>
       expect(screen.getByLabelText("First composer outcome").textContent).toBe(
         "replaced by a newer composer"
@@ -1961,10 +1965,10 @@ test("the margin removes the composer's mark when the composer is cancelled or r
     );
     await screen.findByLabelText("Question");
 
-    await user.click(screen.getByRole("button", { name: "Compose second" }));
+    await user.click(screen.getByText("Compose second"));
     await waitFor(() => expect(fake.removed).toEqual(["m-1-ask"]));
 
-    await user.click(screen.getByRole("button", { name: "Reopen the document" }));
+    await user.click(screen.getByText("Reopen the document"));
 
     await user.click(
       within(screen.getByRole("form", { name: "Comment composer" })).getByLabelText("Comment")
@@ -1993,13 +1997,13 @@ test("a compose closed while its document's editor is still binding takes its ma
   try {
     await user.click(screen.getByRole("button", { name: "Compose first" }));
     const composer = await screen.findByRole("form", { name: "Comment composer" });
-    await user.click(screen.getByRole("button", { name: "Close the document's editor" }));
+    await user.click(screen.getByText("Close the document's editor"));
     await user.click(within(composer).getByRole("button", { name: "Close" }));
     await waitFor(() =>
       expect(screen.getByLabelText("First composer outcome").textContent).toBe("composer closed")
     );
     const whileBinding = removed();
-    await user.click(screen.getByRole("button", { name: "Bind the reopened editor" }));
+    await user.click(screen.getByText("Bind the reopened editor"));
     expect({ bound: removed(), whileBinding }).toEqual({
       bound: { first: [], reopened: ["m-1"] },
       whileBinding: { first: [], reopened: [] },
@@ -2062,7 +2066,7 @@ test("a newer compose while the open compose's send is out brings that compose b
     await user.click(pinned);
     await waitFor(() => expect(pinned).toHaveAttribute("aria-selected", "true"));
 
-    await user.click(screen.getByRole("button", { name: "Compose second" }));
+    await user.click(screen.getByText("Compose second"));
     await waitFor(() =>
       expect(screen.getByLabelText("Second composer outcome").textContent).toBe(
         "the open composer's send is out"
@@ -2153,7 +2157,7 @@ test("a compose after leaving a document mid-send opens, and that send's landing
     await user.paste("why?");
     await user.click(within(first).getByRole("button", { name: "Send" }));
     await waitFor(() => expect(createComment).toHaveBeenCalledTimes(1));
-    await user.click(screen.getByRole("button", { name: "Open second issue" }));
+    await user.click(screen.getByText("Open second issue"));
     await waitFor(() =>
       expect(screen.getByLabelText("First composer outcome").textContent).toBe("saved")
     );
@@ -2238,7 +2242,7 @@ test("a compose left mid-send keeps its draft, its refusal and its mark for the 
     await user.click(within(first).getByRole("button", { name: "Send" }));
     await waitFor(() => expect(createComment).toHaveBeenCalledTimes(1));
 
-    await user.click(screen.getByRole("button", { name: "Open second issue" }));
+    await user.click(screen.getByText("Open second issue"));
     await waitFor(() =>
       expect(screen.queryByRole("form", { name: "Comment composer" })).not.toBeInTheDocument()
     );
@@ -2308,9 +2312,7 @@ test("a newer compose on a document whose send is out waits on it, after visits 
   );
   const goTo = async (document: "first" | "second", quote: string) => {
     await user.click(
-      screen.getByRole("button", {
-        name: document === "first" ? "Back to the first issue" : "Open second issue",
-      })
+      screen.getByText(document === "first" ? "Back to the first issue" : "Open second issue")
     );
     const shown = await screen.findByRole("form", { name: "Comment composer" });
     await waitFor(() => expect(within(shown).getByText(quote)).toBeTruthy());
@@ -2324,7 +2326,7 @@ test("a newer compose on a document whose send is out waits on it, after visits 
     await user.click(within(first).getByRole("button", { name: "Send" }));
     await waitFor(() => expect(createComment).toHaveBeenCalledTimes(1));
 
-    await user.click(screen.getByRole("button", { name: "Open second issue" }));
+    await user.click(screen.getByText("Open second issue"));
     await waitFor(() =>
       expect(screen.queryByRole("form", { name: "Comment composer" })).not.toBeInTheDocument()
     );
@@ -2415,7 +2417,7 @@ test("a compose on another document leaves the first open with its mark, and eac
     await user.click(within(opened).getByLabelText("Comment"));
     await user.paste("On the first");
 
-    await user.click(screen.getByRole("button", { name: "Open second issue" }));
+    await user.click(screen.getByText("Open second issue"));
     await waitFor(() =>
       expect(screen.queryByRole("form", { name: "Comment composer" })).not.toBeInTheDocument()
     );
@@ -2427,12 +2429,12 @@ test("a compose on another document leaves the first open with its mark, and eac
       removed: removed(),
     }).toEqual({ outcome: "idle", removed: { first: [], second: [] } });
 
-    await user.click(screen.getByRole("button", { name: "Back to the first issue" }));
+    await user.click(screen.getByText("Back to the first issue"));
     const back = await screen.findByRole("form", { name: "Comment composer" });
     await waitFor(() => expect(within(back).getByText("selected")).toBeTruthy());
     expect(within(back).getByLabelText<HTMLTextAreaElement>("Comment").value).toBe("On the first");
 
-    await user.click(screen.getByRole("button", { name: "Compose second" }));
+    await user.click(screen.getByText("Compose second"));
     await waitFor(() =>
       expect(screen.getByLabelText("First composer outcome").textContent).toBe(
         "replaced by a newer composer"
@@ -2443,7 +2445,7 @@ test("a compose on another document leaves the first open with its mark, and eac
       removed: removed(),
     }).toEqual({ outcome: "idle", removed: { first: ["m-1"], second: [] } });
 
-    await user.click(screen.getByRole("button", { name: "Open second issue" }));
+    await user.click(screen.getByText("Open second issue"));
     const stillOpen = await screen.findByRole("form", { name: "Comment composer" });
     await waitFor(() => expect(within(stillOpen).getByText("elsewhere")).toBeTruthy());
     await user.click(within(stillOpen).getByRole("button", { name: "Close" }));
@@ -2491,7 +2493,7 @@ test("a newer compose on the document offers the open compose's draft beside it,
     await user.click(within(first).getByLabelText("Comment"));
     await user.paste("why?");
 
-    await user.click(screen.getByRole("button", { name: "Compose second" }));
+    await user.click(screen.getByText("Compose second"));
     await waitFor(() =>
       expect(
         within(screen.getByRole("form", { name: "Comment composer" })).getByText("second")
@@ -2503,7 +2505,7 @@ test("a newer compose on the document offers the open compose's draft beside it,
     await user.click(screen.getByRole("button", { name: "Use my draft" }));
     expect(shown()).toEqual({ field: "why?", offered: false, readOnly: false, sendRefused: false });
 
-    await user.click(screen.getByRole("button", { name: "Compose first" }));
+    await user.click(screen.getByText("Compose first"));
     await screen.findByText(offerLine("second"));
     await user.click(screen.getByRole("button", { name: "Discard my draft" }));
     await waitFor(() => expect(screen.queryByText(offerLine("second"))).toBeNull());
@@ -2555,7 +2557,7 @@ test("a stopped compose that gives way to a newer one is offered saying it may h
 
   try {
     await screen.findByText(stoppedNote);
-    await user.click(screen.getByRole("button", { name: "Compose second" }));
+    await user.click(screen.getByText("Compose second"));
     const offer = (await screen.findByText(offerLine("selected"))).closest('[role="status"]');
     expect({
       draft: offer?.textContent?.includes("Stopped words") ?? false,
@@ -2625,7 +2627,7 @@ test("Use my draft puts back an ask's options and settings with its question, of
     await user.click(first.getByLabelText("Option 2 label"));
     await user.paste("Hold");
 
-    await user.click(screen.getByRole("button", { name: "Compose second" }));
+    await user.click(screen.getByText("Compose second"));
     await screen.findByText(
       "You wrote this draft as an ask, for other words: “selected”. It is kept here:"
     );
@@ -2675,7 +2677,7 @@ test("a suggestion compose that offers a draft when its issue closes stays with 
     const first = await screen.findByRole("form", { name: "Comment composer" });
     await user.click(within(first).getByLabelText("Comment"));
     await user.paste("why?");
-    await user.click(screen.getByRole("button", { name: "Compose second" }));
+    await user.click(screen.getByText("Compose second"));
     await screen.findByText(offerLine("selected"));
     const second = screen.getByRole("form", { name: "Comment composer" });
     const kinds = within(second).getByRole("group", { name: "Kind" });
@@ -3036,7 +3038,11 @@ test("Back to a document margin cannot restore an answered ask from a read that 
     project: documentArtifact.project,
     slug: documentArtifact.slug,
   });
-  const otherPath = buildProjectPath({ kind: "document", project: other.project, slug: other.slug });
+  const otherPath = buildProjectPath({
+    kind: "document",
+    project: other.project,
+    slug: other.slug,
+  });
   const question = { ...anchoredAsk, artifact_id: documentArtifact.id, issue_key: null };
   const pending = { ...unanchoredAsk, artifact_id: documentArtifact.id, issue_key: null };
   const answered: Ask = {
@@ -3098,9 +3104,7 @@ test("Back to a document margin cannot restore an answered ask from a read that 
     expect(screen.getByLabelText("Current path").textContent).toBe(path);
     expect(await marginAskCard(pending.id, "needs-you")).toBeVisible();
     expect(
-      document.querySelector(
-        `[data-margin-item="${question.id}"][data-margin-section="needs-you"]`
-      )
+      document.querySelector(`[data-margin-item="${question.id}"][data-margin-section="needs-you"]`)
     ).toBeNull();
   } finally {
     stale.resolve([answered, pending]);
@@ -3936,7 +3940,7 @@ test.each(["removed", "disabled", "hidden", "focus moved", "own compact dialog"]
         expect(dialog.contains(document.activeElement), "the compose opened no dialog").toBe(true);
       }
       expect(screen.queryByRole("form", { name: "Comment composer" })).toBe(null);
-      const elsewhere = screen.getByRole("button", { name: "Elsewhere" });
+      const elsewhere = screen.getByText("Elsewhere");
       await act(async () => {
         if (loss === "removed") source.remove();
         else if (loss === "disabled") source.setAttribute("disabled", "");

@@ -21,6 +21,7 @@ import {
   setGatedSteps,
 } from "./api";
 import { setDefaultFont } from "./default-font";
+import type { PageReading } from "./editor";
 import { pickFromList } from "./filters";
 import { openWithFloats, routeFloats, seedRefusedMove } from "./foot-floats";
 import {
@@ -108,10 +109,10 @@ function writesField(request: Request, key: string, field: string): boolean {
   return typeof body === "object" && body !== null && field in body;
 }
 
-function reviewActions(scope: Locator): Locator {
+function reviewActions(scope: Locator, { behindDialog = false }: PageReading = {}): Locator {
   const sources = Object.values(ACTION_WORDS).map((pattern) => pattern.source);
   return scope
-    .getByRole("button")
+    .getByRole("button", { includeHidden: behindDialog })
     .filter({ hasText: new RegExp(sources.join("|")) })
     .and(scope.locator(':not([role="dialog"] *)'));
 }
@@ -2883,7 +2884,7 @@ test("a change request sent after the header's actions went leaves the focus on 
 
     await reviewArtifact(seeded.specArtifactId, { state: "approved" }, { login: "bob" });
     await expect(
-      reviewActions(header),
+      reviewActions(header, { behindDialog: true }),
       "the header still draws an action once bob answered the request"
     ).toHaveCount(0);
     await expect(dialog, "bob's answer shut the Request changes dialog").toBeVisible();

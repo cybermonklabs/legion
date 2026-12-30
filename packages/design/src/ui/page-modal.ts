@@ -1,14 +1,23 @@
 import { holdModal, innermostOf, partsOver } from "./layers";
 
+const EDITOR = '[contenteditable]:not([contenteditable="false"])';
+
 const pageModals = new Set<HTMLElement>();
 const covered = new Set<Element>();
 let behind = new Set<Element>();
 let watcher: MutationObserver | null = null;
 
-function partsBeside(kept: readonly Element[], around: Element): Element[] {
+function partsBeside(
+  modal: HTMLElement,
+  kept: readonly Element[],
+  around: Element = document.body
+): Element[] {
   return [...around.children].flatMap((part) => {
-    if (kept.includes(part)) return [];
-    return kept.some((one) => part.contains(one)) ? partsBeside(kept, part) : [part];
+    if (part === modal || kept.includes(part)) return [];
+    if (part.matches(EDITOR)) return part.contains(modal) ? [] : [part];
+    return [modal, ...kept].some((one) => part.contains(one))
+      ? partsBeside(modal, kept, part)
+      : [part];
   });
 }
 
@@ -23,10 +32,7 @@ function coverPage(): void {
   behind = new Set(
     modal === null
       ? []
-      : partsBeside(
-          [modal, ...partsOver(modal), ...document.querySelectorAll("[aria-live]")],
-          document.body
-        )
+      : partsBeside(modal, [...partsOver(modal), ...document.querySelectorAll("[aria-live]")])
   );
   for (const part of covered) {
     if (behind.has(part)) continue;
