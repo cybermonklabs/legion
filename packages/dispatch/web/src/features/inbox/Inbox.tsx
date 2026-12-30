@@ -2924,7 +2924,7 @@ function InboxBody({
       label: "Next row",
       palette: false,
       run: (event) => move(1, event, undefined, mode === "columns" && !done),
-      when: () => presented.current.length > 0,
+      when: () => listRef.current?.querySelector(ROW_SELECTOR) != null,
     },
     {
       effect: "moves the reader",
@@ -2933,7 +2933,7 @@ function InboxBody({
       label: "Previous row",
       palette: false,
       run: (event) => move(-1, event, undefined, mode === "columns" && !done),
-      when: () => presented.current.length > 0,
+      when: () => listRef.current?.querySelector(ROW_SELECTOR) != null,
     },
     {
       effect: "moves the reader",

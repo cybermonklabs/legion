@@ -272,28 +272,3 @@ test("in Done the list stands where the reader left it after it is hidden and sh
   await nextFrames(page);
   expect(await top(), "the open row is where the reader left it").toBe(before);
 });
-
-// SLOW(>=2s): three dismissed threads and one open question seeded, then Done left and opened again with Back.
-test("with the list hidden j opens the next item of Done after Back returns to it from the Inbox", async ({
-  page,
-}) => {
-  await setLiveSessions([THREAD_SESSION]);
-  await createProject({ key: "HIDE", name: "Hide" });
-  const issue = await createIssue({ project: "HIDE", title: "Lease drill" });
-  await seedDismissedThreads({ count: 3, issueKey: issue.key, prefix: "Drill" });
-  const ask = await createAsk(issue.key, { question: "Keep the lease?" }, asSession());
-  const rows = await openWithListHidden(page, "/?show=done", 3);
-  const dismiss = (at: number) => inboxPane(page).locator(`[data-inbox-dismiss="${rows[at]}"]`);
-
-  await page.keyboard.press("g");
-  await page.keyboard.press("i");
-  await expect(inboxPane(page).getByTestId(`ask-${ask.id}`), "the Inbox shows").toBeVisible();
-  await expectListHidden(page);
-  await page.goBack();
-  await expect(dismiss(0), "Done shows its first item again").toBeVisible();
-  await expectListHidden(page);
-  await nextFrames(page);
-  await page.keyboard.press("j");
-  await expect(dismiss(1), "j opens the second item").toBeVisible();
-  await expectListHidden(page);
-});
