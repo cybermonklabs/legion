@@ -175,43 +175,6 @@ fn a_process_that_outlives_its_unit_is_named_and_its_unit_has_no_record() {
     worker.end();
 }
 
-/// The kernel cuts the name of a program at 15 bytes, here in the middle of the last letter, so what it says of the process is no
-/// text. The process is there all the same, and what it does counts as that of any other one.
-#[test]
-fn a_program_whose_name_ends_in_half_a_letter_is_seen_as_any_other() {
-    let mut bad = Vec::new();
-    for name in ["aaaaaaaaaaaaaau", "aaaaaaaaaaaaaaü"] {
-        let (scratch, settings) = ready("half-a-letter");
-        let program = scratch.at.join(name);
-        std::os::unix::fs::symlink("/bin/sh", &program).expect("a second name");
-        // It keeps the first line that it reads, and gives that to whoever asks.
-        scratch.write("helps", "while read what; do test -n \"$kept\" || read kept < $what; echo $kept; done\n");
-        let starts = format!("starts {} helps", program.display());
-        let mut worker = start(&settings, &scratch.at);
-        let before = [&starts, "begin one", "ask a.txt", "end one", "begin two", "ask b.txt", "end two"];
-        let within = ["begin three", &starts, "ask c.txt", "end three", "begin four", "ask d.txt", "end four"];
-        for order in before.into_iter().chain(within) {
-            assert_eq!(worker.ask(order), "ok", "{name}: {order}");
-        }
-        let mut lists = Lists::default();
-        for (unit, wants, is_left) in
-            [("one", "a.txt", false), ("two", "a.txt", false), ("three", "c.txt", true), ("four", "c.txt", false)]
-        {
-            let seen = worker.watched.seen(unit, &[], &[]);
-            let has_it = files(&lists.all(&seen)).contains(&wants.to_owned());
-            let is_named = seen.gaps.iter().any(|gap| gap.contains("left the process"));
-            if !has_it || is_named != is_left {
-                bad.push(format!(
-                    "{name}, {unit}: has {wants} {has_it}, names what it left {is_named}, all gaps {:?}",
-                    seen.gaps
-                ));
-            }
-        }
-        worker.end();
-    }
-    assert!(bad.is_empty(), "{bad:#?}");
-}
-
 /// What a unit leaves running can still change what the unit made, and by another thread than its first one as well. By the
 /// first answer that one has ended, and so has the shell that started the process in the second scene.
 #[test]
@@ -719,6 +682,35 @@ fn what_a_helper_read_for_one_unit_counts_for_the_next() {
         &["begin one", "begin two", "helper", "ask a.txt", "end one", "ask b.txt", "end two"],
         "helper-while-two",
     );
+}
+
+/// The kernel cuts the name of a program behind 15 bytes, also in the middle of a letter. What is no text then is still a
+/// process, which can hold what it read.
+#[test]
+fn a_helper_whose_name_is_cut_in_the_middle_of_a_letter_counts_as_any_other() {
+    for (program, name) in [("abcdefghijklmno", "helper-named"), ("abcdefghijklmn\u{e9}", "helper-cut")] {
+        for is_first in [true, false] {
+            let (scratch, settings) = ready(name);
+            std::os::unix::fs::symlink("/bin/sh", scratch.at.join(program)).unwrap();
+            let line = "while read what; do test -n \"$kept\" || read kept < $what; echo $kept; done";
+            scratch.write("helper.sh", line);
+            let mut worker = start(&settings, &scratch.at);
+            let starts = format!("starts {} helper.sh", scratch.at.join(program).display());
+            let begins = if is_first { [&*starts, "begin one"] } else { ["begin one", &*starts] };
+            for order in begins.into_iter().chain(["ask a.txt", "end one", "begin two", "ask b.txt", "end two"]) {
+                assert_eq!(worker.ask(order), "ok", "{order}");
+            }
+            let one = worker.watched.seen("one", &[], &[]);
+            let runs_on = one.gaps.iter().any(|gap| gap.contains("left the process"));
+            assert_eq!(runs_on, !is_first, "{program}: {:?}", one.gaps);
+            let mut lists = Lists::default();
+            drop(lists.all(&one));
+            let two = worker.watched.seen("two", &[], &[]);
+            let has = files(&lists.all(&two)).contains(&"a.txt".to_owned());
+            assert!(has, "{program}, started first: {is_first}: `two` got what was in a.txt");
+            worker.end();
+        }
+    }
 }
 
 #[test]

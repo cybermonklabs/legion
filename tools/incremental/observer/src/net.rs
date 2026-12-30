@@ -66,7 +66,8 @@ pub fn is_here(at: SocketAddr) -> bool {
     }
     // A machine can be set so that a socket may have any address there is.
     let any = format!("/proc/sys/net/ipv{}/ip_nonlocal_bind", if ip.is_ipv4() { 4 } else { 6 });
-    has_address(at) == Ok(true) && std::fs::read_to_string(any).map_or(true, |set| set.trim() == "0")
+    let is_missing = |error: std::io::Error| error.kind() == std::io::ErrorKind::NotFound;
+    has_address(at) == Ok(true) && std::fs::read_to_string(any).map_or_else(is_missing, |set| set.trim() == "0")
 }
 
 /// Where a connection to this address goes: one to the empty address goes to this machine.
@@ -129,17 +130,18 @@ pub fn holders(tables: &Path, protocol: i32, at: SocketAddr) -> Result<Vec<u64>,
 /// closed connections that keep one for a while. A kernel that has no such counts passes for one with a port left. `tables`
 /// as for [`listeners`].
 pub fn has_ports(tables: &Path) -> Result<bool, i32> {
-    let text = match std::fs::read_to_string(tables.join("sockstat")) {
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(true),
-        text => text.map_err(|error| error.raw_os_error().unwrap_or(EIO))?,
+    let read = |path: &Path| match std::fs::read_to_string(path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        text => text.map(Some).map_err(|error| error.raw_os_error().unwrap_or(EIO)),
     };
+    let Some(text) = read(&tables.join("sockstat"))? else { return Ok(true) };
     let count = |row: &str, name: &str| {
         let mut words = text.lines().find_map(|line| line.strip_prefix(row))?.split_ascii_whitespace();
         words.find(|word| *word == name)?;
         words.next()?.parse::<u32>().ok()
     };
     let there = count("sockets:", "used").zip(count("TCP:", "tw")).map(|(used, closed)| used + closed).ok_or(EIO)?;
-    let range = std::fs::read_to_string("/proc/sys/net/ipv4/ip_local_port_range").unwrap_or_default();
+    let range = read(Path::new("/proc/sys/net/ipv4/ip_local_port_range"))?.unwrap_or_default();
     let range: Vec<u32> = range.split_ascii_whitespace().filter_map(|port| port.parse().ok()).collect();
     Ok(range.len() != 2 || there < (range[1] + 1).saturating_sub(range[0]) / 2)
 }

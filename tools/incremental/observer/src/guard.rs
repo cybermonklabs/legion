@@ -430,7 +430,8 @@ fn seize(pid: i32) -> bool {
 
 /// Whether the process ignores this signal, and no other one waits that it has a handler for.
 fn is_ignored(tid: i32, signal: c_int) -> bool {
-    let set = |key: &str| mem::signals(tid, key).unwrap_or(0);
+    let Ok(said) = mem::text_of(format!("/proc/{tid}/status")) else { return false };
+    let set = |key: &str| mem::set_in(&said, key).unwrap_or(0);
     let bit = 1u64 << (signal - 1);
     let caught = set("SigCgt");
     let is_none = [SIGCHLD, SIGCONT, SIGURG, SIGWINCH].contains(&signal) || set("SigIgn") & bit != 0;
