@@ -162,15 +162,6 @@ filegroup(
     visibility = ["//scripts/search-measure:__pkg__"],
 )
 
-filegroup(
-    name = "corpus_copy_inputs",
-    srcs = [
-        "corpus-copy.sh",
-        "corpus-copy-tables.txt",
-    ] + glob(["testdata/corpus-copy/pgdump/*.sql.gz"]),
-    visibility = ["//scripts/search-measure:__pkg__"],
-)
-
 exports_files(
     ["fixtures/github/push.json"],
     visibility = [

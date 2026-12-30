@@ -24,12 +24,6 @@ for line in "${lines[@]}"; do
   tables+=("$table")
   listed["$table"]=$kind
 done
-# These come in embeddings.sql.gz, because one dump run reads one snapshot. Between two runs, a
-# waiting text can get its vector and lose its queue row: the copy would then hold the vector of the
-# text before, with nothing to show that it is old.
-waiting_tables=(embedding_queue search_upkeep_switched)
-waiting_found=() waiting_needed=f
-declare -A created_at=()
 
 source_path= account= night= pg_data= port= migrate= migrations_dir= rewrite= report= omit=
 pg_bin=${PG_BIN:-}
@@ -194,43 +188,12 @@ list_local() {
     done
   done
 }
-fetch_dump() {
-  local day=$1 table=$2 item object generation
-  item=${objects[$day/$table]}
-  if [[ $source_path == gs://* ]]; then
-    object=$prefix$day/$table.sql.gz
-    generation=${item%%$'\n'*}
-    [[ $generation =~ ^[0-9]+$ && -n ${item#*$'\n'} ]] || return 4
-    dumps[$table]=$work/$day-$table.sql.gz
-    if [[ ! -f ${dumps[$table]} ]]; then
-      storage_get "$storage_url/$(uri "$object")?alt=media&generation=$generation" --output "${dumps[$table]}"
-    fi
-    created_at[$table]=${item#*$'\n'}
-  else
-    dumps[$table]=$item
-  fi
-}
-
-removal_dump_shape() (
-  waiting_found=("${waiting_tables[@]}")
-  waiting_needed=t
-  filter_dump embeddings removal
-)
-
 missing_files() {
   local table
   missing=()
   for table in "${tables[@]}"; do
     [[ ${listed[$table]} == optional || ${objects[$1/$table]+yes} ]] || missing+=("$table")
   done
-  if ((${#missing[@]} == 1)) && [[ ${missing[0]} == embedding_issue_sources ]]; then
-    fetch_dump "$1" embeddings
-    if removal_dump_shape; then
-      missing=()
-    else
-      printf 'Night %s cannot omit embedding_issue_sources: %s\n' "$1" "$(<"$work/copy-refusal")" >&2
-    fi
-  fi
 }
 choose_files() {
   local day chosen= entry table item object generation created
@@ -279,30 +242,29 @@ choose_files() {
   for table in "${tables[@]}"; do
     [[ ${objects[$chosen/$table]+yes} ]] || continue
     [[ $table == schema_migrations ]] || data_tables+=("$table")
-    fetch_dump "$chosen" "$table"
+    item=${objects[$chosen/$table]}
     if [[ $source_path == gs://* ]]; then
       object=$prefix$chosen/$table.sql.gz
-      item=${objects[$chosen/$table]}
-      generation=${item%%$'\n'*} created=${created_at[$table]}
+      generation=${item%%$'\n'*} created=${item#*$'\n'}
+      [[ $generation =~ ^[0-9]+$ && -n $created ]] || return 4
+      storage_get "$storage_url/$(uri "$object")?alt=media&generation=$generation" --output "$work/$table.sql.gz"
+      dumps[$table]=$work/$table.sql.gz
       json --arg name "$object" --arg generation "$generation" --arg timeCreated "$created" \
         '{kind:"file",$name,$generation,$timeCreated}'
     else
+      dumps[$table]=$item
       json --arg name "$chosen/$table.sql.gz" '{kind:"file",$name,generation:null,timeCreated:null}'
     fi
   done
 }
 
 filter_dump() {
-  local table=$1 mode=$2 known=$1 needed=
-  if [[ $table == embeddings ]]; then
-    known+=" ${waiting_found[*]}"
-    [[ $waiting_needed != t ]] || needed=${waiting_found[*]}
-  fi
-  gunzip -c -- "${dumps[$table]}" | LC_ALL=C awk -v table="$table" -v mode="$mode" -v known="$known" -v needed="$needed" '
+  local table=$1 mode=$2
+  gunzip -c -- "${dumps[$table]}" | LC_ALL=C awk -v table="$table" -v mode="$mode" '
     BEGIN {
       ident = "([a-z_][a-z_0-9]*|\"[a-z_][a-z_0-9]*\")"
+      header = "^COPY public\\." table " \\(" ident "(, " ident ")*\\) FROM stdin;$"
       nul = sprintf("%c", 0)
-      for (i = split(known, names, " "); i > 0; i--) header[names[i]] = "^COPY public\\." names[i] " \\(" ident "(, " ident ")*\\) FROM stdin;$"
     }
     function refuse(reason) {
       print table ".sql.gz: " reason > "/dev/fd/3"
@@ -318,31 +280,15 @@ filter_dump() {
         if (fields[1] !~ /^[0-9]+$/) refuse("invalid migration version")
         print fields[1]
       }
-      if (mode == "removal" && name == "search_upkeep_switched" && $0 != "\\.") {
-        if ($0 != "t" || switched++) refuse("removal shape needs one permanent switch record")
-      }
       if (mode == "rows") print
       next
     }
     /^[[:space:]]*COPY([[:space:]]|$)/ {
-      name = $2
-      if (!sub(/^public\./, "", name) || !(name in header)) {
+      if ($2 != "public." table) {
         if ($2 ~ ("^" ident "\\." ident "$")) refuse("COPY targets another table: " $2)
         refuse("COPY targets another table")
       }
-      if (seen[name]++ || $0 !~ header[name]) refuse("unexpected COPY statement")
-      if (mode == "removal") {
-        columns = $0
-        sub(/^[^(]*\(/, "", columns)
-        sub(/\) FROM stdin;$/, "", columns)
-        gsub(/"/, "", columns)
-        if (name == "search_upkeep_switched" && columns != "id")
-          refuse("removal shape needs the permanent switch record")
-        count = split(columns, names, ", ")
-        for (i = 1; i <= count; i++)
-          if (name == "embeddings" && names[i] ~ /^(next_attempt_at|attempt_count|confirmed_failures|dead|dead_model)$/)
-            refuse("removal shape still has legacy embeddings retry columns")
-      }
+      if (seen++ || $0 !~ header) refuse("unexpected COPY statement")
       if (mode == "versions" && $0 !~ /\(version(,|\))/) refuse("COPY does not list version first")
       if (mode == "rows") print
       copying = 1
@@ -354,12 +300,7 @@ filter_dump() {
       if (mode == "rows") print
     }
     END {
-      if (bad) exit 1
-      if (copying || !seen[table]) refuse("missing or incomplete COPY block")
-      count = split(needed, names, " ")
-      for (i = 1; i <= count; i++) if (!seen[names[i]]) lacking = lacking " " names[i]
-      if (mode == "removal" && !switched) refuse("removal shape needs one permanent switch record")
-      if (lacking) refuse("lacks" lacking ": without them from the same dump run, text that waits for its vector can be lost; use a night whose embeddings.sql.gz holds them")
+      if (!bad && (!seen || copying)) refuse("missing or incomplete COPY block")
     }' 3> "$work/copy-refusal"
 }
 
@@ -400,29 +341,9 @@ apply_migrations() {
   jq -ncR '[inputs|tonumber] | {kind:"versions",versions:.}' < "$work/applied" >> "$report"
 }
 
-read_waiting_tables() {
-  # Until a schema has the switch record, its triggers write each waiting text to embeddings too.
-  waiting_needed=$(psql_copy <<'SQL'
-SELECT to_regclass('public.search_upkeep_switched') IS NOT NULL OR NOT EXISTS (
-  SELECT FROM pg_trigger WHERE tgrelid = 'public.issues'::regclass AND tgname = 'issues_embeddings_enqueue');
-SQL
-  )
-  psql_copy --set=tables="$(IFS=,; printf '%s' "${waiting_tables[*]}")" > "$work/waiting" <<'SQL'
-SELECT name FROM unnest(string_to_array(:'tables', ',')) AS name
-WHERE to_regclass(format('public.%I', name)) IS NOT NULL;
-SQL
-  mapfile -t waiting_found < "$work/waiting"
-  if [[ $waiting_needed == t || -z ${created_at[embeddings]:-} ]]; then return 0; fi
-  # An export dumps its tables one after another, so the schema can move on after an early ledger.
-  [[ ! ${created_at[schema_migrations]} < ${created_at[embeddings]} ]] ||
-    fail 'schema_migrations.sql.gz is older than embeddings.sql.gz, so it cannot show that search upkeep had not switched when embeddings was dumped; use a later night'
-}
-
 prepare_tables() {
   local table missing joined
-  read_waiting_tables
-  local -a restored=("${data_tables[@]}" "${waiting_found[@]}")
-  joined=$(IFS=,; printf '%s' "${restored[*]}")
+  joined=$(IFS=,; printf '%s' "${data_tables[*]}")
   missing=$(psql_copy --set=tables="$joined" <<'SQL'
 SELECT name FROM unnest(string_to_array(:'tables', ',')) AS name
 WHERE NOT EXISTS (
@@ -628,13 +549,8 @@ END $$;
 UPDATE public.embeddings SET model = :'identity'
 WHERE model = (SELECT identity FROM public.embedder_active) AND model <> :'identity';
 UPDATE public.embedder_active SET identity = :'identity';
-SELECT format('TRUNCATE %s', string_agg(rel::text, ', '))
-FROM (
-  SELECT to_regclass('public.' || name) AS rel FROM unnest(ARRAY[
-    'search_coverage_counts', 'search_coverage_deltas', 'search_coverage_issues'
-  ]) AS name
-) AS legacy WHERE rel IS NOT NULL HAVING count(*) > 0
-\gexec
+TRUNCATE public.search_coverage_counts, public.search_coverage_deltas,
+  public.search_coverage_issues;
 COMMIT;
 VACUUM public.embeddings;
 SQL

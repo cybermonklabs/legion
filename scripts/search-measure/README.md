@@ -554,8 +554,6 @@ These builds run first, with the `main` commit first among them.
 Other builds run in groups by embedder identity and embedded text version, in order of first appearance.
 A marked build embeds the whole database again.
 Before reading coverage for a build that has the counts loop (migration `20261124011834`), the Job waits for that server's log to report `coverage counts recounted`, or `coverage counts filled` for an older build with that loop.
-A switched server no longer runs that legacy recount. The Job also accepts a false `search_upkeep_kept_triggers_stand()` probe with `search_upkeep_state.marking` true and `activated_at` nonnull, then waits for the coverage API to report every item current.
-A prepared schema whose probe is still true must finish the legacy recount, even if its permanent switch record has a row.
 A build from before the counts loop answers coverage from live rows and is read at once.
 Restores and vector rewrites disable triggers and empty the counts, so a report read before that first count ends can look complete while holding too few items.
 A build that still runs Dispatch's ten retired one-time fills (`git merge-base --is-ancestor fd07553d <commit>` exits 1) does not start or become ready on a copy whose schema holds migration `20261228100954_drop_finished_fill_tables`.
@@ -602,9 +600,6 @@ Before serving any build on a seeded database (including `round_trip.prepare_vec
 It needs a seed binary that has `--plan`, which the tool commit has.
 The tool commit's migrations run first and drop the tables of the retired fills, so a `seed_commit` there must be `legion-envoy-v54.0.0` or later: the seed of `legion-envoy-v51.8.5` still writes to one of them.
 Add `"round_trip": {}` to dump the seed's tables that `packages/envoy/scripts/corpus-copy-tables.txt` lists, an optional one only where the seed's schema has it, and restore them before serving the builds.
-If the seed's schema has `search_upkeep_switched`, one strict `pg_dump` invocation writes `embeddings`, `embedding_queue` and `search_upkeep_switched` to `embeddings.sql.gz`, even if the record is empty. Without that table it dumps `embeddings` alone.
-After physical removal, `round_trip` omits `embedding_issue_sources` only when the live source has a true permanent switch record, the queue and none of the five legacy embeddings retry/dead columns.
-The restore requires that same positive shape in the combined COPY file before accepting that missing file.
 The restore uses migration files from the run's `main` commit, so use `"seed_commit": "main"` to dump that schema.
 The following options apply only inside a seeded source's `round_trip` object:
 
@@ -616,46 +611,6 @@ The following options apply only inside a seeded source's `round_trip` object:
 
 An export source with `"list_only": true` lists the bucket without restoring it.
 Use it to recover the end inventory when a copy Job ends early.
-
-### Restore checks
-
-Run the standalone restore target:
-
-```bash
-bazel test //scripts/search-measure:unittest_corpus_test --test_output=all
-```
-
-`unittest_corpus_test` runs separate unsharded `small`/`short` targets, including real `CopyJob.round_trip` dump-and-restore cases.
-Each target keeps the 60-second budget.
-The target starts its own PostgreSQL 18 server and runs the shipped `corpus-copy.sh` through `CopyJob.restore`.
-Its migration tree copies only production migrations before `20261229073104`, then adds explicit scratch fixtures for the permanent record, the switched compatibility probe and physical removal.
-Those cases do not read later production migrations or require them to exist.
-The separate `unittest_corpus_membership_repair_test` adds the real `20261229174720` repair migration to that fixture tree.
-It loads owners before a server starts and round-trips completed source repair state, requiring fresh unfinished repair progress at the destination.
-The cases retain waiting text, retry/dead state and the permanent record across restore and identity reset; distinguish legacy from queue-authoritative coverage; refuse split or incomplete dumps; and check legacy bucket ordering.
-The removal cases also rewrite identity with the old coverage tables absent and round-trip the contracted source through real `pg_dump`.
-Migration replay can recreate retired objects, so those assertions distinguish replay from the later identity change on an already retired database.
-Bazel supplies `dispatch-migrate`, PostgreSQL 18 with pgvector and pg_textsearch, `jq`, the restore script/table list, the compressed dump fixtures and the migration files.
-A missing migration binary fails under Bazel and CI rather than skipping.
-The ordinary `copy` tests separately cover the copy runner.
-
-The real-server proof is separate from that standalone target and from `--list`.
-It requires a switched server binary and its matching source tree with the real migrations; synthetic restore migrations cannot substitute for either.
-With those binaries already built, run from the repository root:
-
-```bash
-PGBIN=/absolute/path/to/postgresql18/bin \
-SEARCH_MEASURE_TEST_DISPATCH_MIGRATE=/absolute/path/to/dispatch-migrate \
-SEARCH_MEASURE_TEST_DISPATCH=/absolute/path/to/envoy-dispatch \
-SEARCH_MEASURE_TEST_SERVER_TREE=/absolute/path/to/source \
-  bash scripts/search-measure/unittest.test.sh corpus-server
-```
-
-The proof restores a combined dump with an old issue vector and newer waiting issue text, preserves the queue through an identity reset, and starts the actual switched server with the local dev embedder.
-It calls the real `CopyJob.coverage` stage, checks the newly stored vector's text/hash/model and the emptied queue, and requires current coverage.
-On the same live server its legacy-log-only control must time out without making a coverage request; the fixed stage must succeed again.
-This test exercises the server after contraction; it is not evidence that the producer's exported snapshot is coherent.
-Producer and restore integration must separately exercise the actual exporter output: every allowlisted table shares one snapshot, `embeddings.sql.gz` groups the queue and permanent record only when that snapshot has the record table, and `schema_migrations.sql.gz` is uploaded last.
 
 ### Refusals before Kubernetes
 

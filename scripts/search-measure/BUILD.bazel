@@ -19,7 +19,6 @@ test_suite(
     name = "unittest_test",
     tests = [
         ":unittest_copy_test",
-        ":unittest_corpus_test",
         ":unittest_judge_test",
         ":unittest_measure_test",
         ":unittest_quality_test",
@@ -32,73 +31,6 @@ harness_test(
     src = "unittest.test.sh",
     args = ["copy"],
     data = _UNITTEST_INPUTS,
-)
-
-_CORPUS_CASES = [
-    ("switched_reset", "test_a_switched_night_keeps_its_waiting_text_and_its_switch_record_through_a_reset"),
-    ("empty_record", "test_a_night_with_an_empty_switch_record_restores_as_not_switched"),
-    ("legacy", "test_a_night_from_before_the_switch_record_keeps_its_waiting_and_dead_text_in_embeddings"),
-    ("prepared_record", "test_a_prepared_night_with_a_permanent_record_still_counts_the_legacy_shape"),
-    ("removed_trigger", "test_a_later_schema_without_the_legacy_issue_trigger_keeps_the_waiting_text"),
-    ("removed_live_round_trip", "test_a_removed_live_schema_keeps_queued_work_through_a_later_identity_reset_and_round_trip"),
-    ("removed_dump_validation", "test_a_missing_issue_sources_dump_requires_the_complete_removal_shape"),
-    ("missing_tables", "test_a_night_whose_schema_records_a_switch_is_refused_without_both_tables"),
-    ("split_dump", "test_a_vector_stored_between_two_dump_runs_never_comes_back_as_its_older_text"),
-    ("bucket_order", "test_a_bucket_night_from_before_the_switch_record_needs_a_ledger_dumped_after_embeddings"),
-    ("round_trip_switched", "test_a_round_trip_preserves_switched_waiting_text_dead_retries_and_permanent_record"),
-    ("round_trip_legacy_optional", "test_a_legacy_round_trip_preserves_optional_form_rows"),
-    ("round_trip_legacy_without_optional", "test_a_legacy_round_trip_accepts_a_schema_without_the_optional_forms_table"),
-]
-
-test_suite(
-    name = "unittest_corpus_test",
-    tests = [":unittest_corpus_membership_repair_test"] + [":unittest_corpus_" + name + "_test" for name, _ in _CORPUS_CASES],
-)
-
-[
-    tool_harness_test(
-        name = "unittest_corpus_" + name + "_test",
-        size = "small",
-        timeout = "short",
-        src = "unittest.test.sh",
-        args = [
-            "corpus",
-            method,
-        ],
-        data = _UNITTEST_INPUTS + [
-            "//packages/envoy/cmd/dispatch-migrate",
-            "//packages/envoy/internal/dispatch/store:files_migrations_any",
-            "//packages/envoy/scripts:corpus_copy_inputs",
-        ],
-        env = {
-            "SEARCH_MEASURE_TEST_DISPATCH_MIGRATE": "$(rootpath //packages/envoy/cmd/dispatch-migrate:dispatch-migrate)",
-        },
-        tools = [
-            "jq",
-            "postgresql_server",
-        ],
-    )
-    for name, method in _CORPUS_CASES
-]
-
-tool_harness_test(
-    name = "unittest_corpus_membership_repair_test",
-    size = "small",
-    timeout = "short",
-    src = "unittest.test.sh",
-    args = ["corpus-membership-repair"],
-    data = _UNITTEST_INPUTS + [
-        "//packages/envoy/cmd/dispatch-migrate",
-        "//packages/envoy/internal/dispatch/store:files_migrations_any",
-        "//packages/envoy/scripts:corpus_copy_inputs",
-    ],
-    env = {
-        "SEARCH_MEASURE_TEST_DISPATCH_MIGRATE": "$(rootpath //packages/envoy/cmd/dispatch-migrate:dispatch-migrate)",
-    },
-    tools = [
-        "jq",
-        "postgresql_server",
-    ],
 )
 
 harness_test(

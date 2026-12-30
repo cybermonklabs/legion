@@ -2157,29 +2157,6 @@ It refuses a night with a vector whose `project_key` is null while `embeddings_o
 A table marked `optional` there is restored where the night holds its file, and a night without that file is still whole.
 `artifact_version_forms` is optional, so a restore from an export without it writes each document version with no form row, which reads as a whole version that records no schema version.
 This release writes whole versions only, so such a restore reads each version's text as written; a delta row restored without its form row would read as a file and lose its text.
-Where the night's schema has `search_upkeep_switched`, its `embeddings.sql.gz` must hold `COPY` blocks for `embeddings`, `embedding_queue` and `search_upkeep_switched`, including empty tables.
-One `pg_dump` invocation writes that file; concatenating separate dumps can lose a waiting text when its vector is stored between the dumps.
-The restore does not take the queue or switch record from separate files.
-The producer keeps the existing `<table>.sql.gz` filenames and uses one exported PostgreSQL snapshot for every listed table, including source text, owed work, ownership, embedder identity and `schema_migrations`.
-When that snapshot has no switch-record table, `embeddings.sql.gz` contains only `embeddings`, even if `embedding_queue` exists.
-There is no manifest: `schema_migrations.sql.gz` is uploaded last, and a partial night without all required files is refused.
-The restore accepts a missing `embedding_issue_sources.sql.gz` only when the combined embeddings file contains complete vector, queue and switch-record COPY blocks, exactly one true switch record, and no legacy embeddings retry or dead columns.
-That shape establishes that the old issue-source cache can be omitted, not why its file is absent.
-Missing files alone, a migration ledger alone or a populated record with legacy columns do not establish that shape.
-A legacy bucket night is also refused if its `schema_migrations.sql.gz` is older than its `embeddings.sql.gz`, because schema preparation could have happened between the two.
-
-Ship restore compatibility first, then the schema-aware producer.
-Before permanent-switch schema preparation, the fleet and its oldest rollback build must contain the queue-aware block reader and satisfied-queue repairs, and historical activation and refill must have finished.
-Deploy the repaired window-enqueue function before the release that changes the compatibility probe; an invocation using the old body must not survive that change.
-The permanent switch record is never deleted, including on reset.
-Schema preparation alone does not change coverage's authority: a server still reports the legacy shape while `search_upkeep_kept_triggers_stand()` is true, even if the permanent record already has a row.
-Once that probe is false, queued text takes precedence over the stored vector's earlier text.
-
-`//scripts/search-measure:unittest_corpus_test` runs the restore on PostgreSQL 18 with explicit prepared, switched and physically removed fixtures created in scratch.
-It needs no deployed preparation or contraction migration.
-Its removal cases also change identity after runtime retirement and round-trip the remaining data through real `pg_dump` and restore.
-Ledger replay may recreate retired objects; those cases distinguish replay from a later identity change with the objects absent.
-The separate switched-server embedding and coverage proof is described in [The copy run's restore checks](../../../scripts/search-measure/README.md#restore-checks).
 
 Run `search-smoke.sh` inside the same Job with `--no-snippets`.
 For each query in `--queries` (for example, `search-smoke-queries.txt`), it prints totals, a `took_ms` line, and one `pos kind owner id` line per hit.

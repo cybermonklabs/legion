@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  Corpus restores keep queued embedding text and the permanent upkeep switch record from schema-aware nightly exports, while retaining older exports. Copy identity resets tolerate retired legacy coverage tables without losing queued retries or the switch record. A missing old issue-source export is accepted only with complete vector, queue and permanent-switch evidence and none of the retired vector retry columns. Coverage measurements use the authoritative queue shape after the switch and wait for upkeep's completed activation instead of a retired recount log.
-time: 2026-12-29T09:32:00Z
-custom:
-  Issue: INFRA-7301

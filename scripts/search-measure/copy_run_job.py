@@ -79,7 +79,6 @@ RUN_REFUSAL = re.compile(
 TABLE_LINES = tuple(line.split() for line in (TOOL_TREE / "packages/envoy/scripts/corpus-copy-tables.txt")
                     .read_text(encoding="ascii").splitlines())
 TABLES = tuple(fields[0] for fields in TABLE_LINES)
-WAITING_TABLES = ("embedding_queue", "search_upkeep_switched")
 
 OPTIONAL_TABLES = frozenset(fields[0] for fields in TABLE_LINES if fields[1:] == ["optional"])
 MIGRATIONS_DIR = Path("packages/envoy/internal/dispatch/store/migrations")
@@ -103,13 +102,8 @@ UPDATE public.embeddings SET model = :'identity'
 WHERE embedding IS NOT NULL AND model IS DISTINCT FROM :'identity'
   AND (:'forced'::boolean OR model = (SELECT identity FROM public.embedder_active));
 UPDATE public.embedder_active SET identity = :'identity';
-SELECT format('TRUNCATE %s', string_agg(rel::text, ', '))
-FROM (
-  SELECT to_regclass('public.' || name) AS rel FROM unnest(ARRAY[
-    'search_coverage_counts', 'search_coverage_deltas', 'search_coverage_issues'
-  ]) AS name
-) AS legacy WHERE rel IS NOT NULL HAVING count(*) > 0
-\gexec
+TRUNCATE public.search_coverage_counts, public.search_coverage_deltas,
+  public.search_coverage_issues;
 SELECT 'UPDATE public.search_upkeep_state SET activated_at = NULL, ages_filled_at = NULL, ages_cursor = NULL'
 WHERE to_regclass('public.search_upkeep_state') IS NOT NULL
 \gexec
@@ -118,19 +112,7 @@ SELECT definition FROM copy_hnsw
 COMMIT;
 """
 
-RESTORED_COVERAGE_SQL = r"""
-SELECT to_regclass('public.embedding_queue') IS NOT NULL AS queued,
-       to_regproc('public.search_upkeep_kept_triggers_stand') IS NOT NULL AS probed
-\gset
-\if :probed
-SELECT NOT public.search_upkeep_kept_triggers_stand() AS queued
-\gset
-\endif
-\if :queued
-CREATE TEMP VIEW copy_queue AS SELECT kind, id, text_snapshot, content_hash FROM public.embedding_queue;
-\else
-CREATE TEMP VIEW copy_queue AS SELECT kind, id, text_snapshot, content_hash FROM public.embeddings WHERE false;
-\endif
+RESTORED_COVERAGE_SQL = """
 WITH items AS (
   SELECT e.embedding IS NOT NULL AND e.model = a.identity
       AND e.embedded_hash = encode(sha256(convert_to(t.body, 'UTF8')), 'hex') AS current
@@ -140,27 +122,14 @@ WITH items AS (
   LEFT JOIN public.embedder_active a ON true
   WHERE t.body ~ '[^[:space:]]'
   UNION ALL
-  SELECT e.embedding IS NOT NULL AND e.model = a.identity
-      AND e.embedded_hash = coalesce(q.content_hash, e.content_hash)
-  FROM public.embeddings e FULL JOIN copy_queue q USING (kind, id)
-  LEFT JOIN public.embedder_active a ON true
-  WHERE kind IN ('document_block', 'comment_block', 'message_block', 'ask_part')
-    AND coalesce(q.text_snapshot, e.text_snapshot) ~ '[^[:space:]]'
+  SELECT e.embedding IS NOT NULL AND e.model = a.identity AND e.embedded_hash = e.content_hash
+  FROM public.embeddings e LEFT JOIN public.embedder_active a ON true
+  WHERE e.kind IN ('document_block', 'comment_block', 'message_block', 'ask_part')
+    AND e.text_snapshot ~ '[^[:space:]]'
 )
 SELECT json_build_object('items', count(*), 'current', count(*) FILTER (WHERE current),
                          'not_current', count(*) FILTER (WHERE current IS NOT TRUE))
 FROM items;
-"""
-UPKEEP_COVERAGE_READY_SQL = r"""
-SELECT to_regclass('public.search_upkeep_state') IS NOT NULL
-   AND to_regproc('public.search_upkeep_kept_triggers_stand') IS NOT NULL AS available
-\gset
-\if :available
-SELECT NOT public.search_upkeep_kept_triggers_stand() AND marking AND activated_at IS NOT NULL
-FROM public.search_upkeep_state WHERE id;
-\else
-SELECT false;
-\endif
 """
 TABLE_COUNTS_SQL = """
 SELECT table_name, (xpath('/row/n/text()', query_to_xml(
@@ -308,8 +277,8 @@ SEARCH_DELETION_IDS = {
     "ask_blocks": ("ask_id", "uuid"), "ask_block_texts": ("ask_id", "uuid"),
 }
 RESTORE_PARTS = (
-    "start", "download", "read_versions", "migrate", "prepare", "load", "sequences", "keys", "labels",
-    "projections", "state", "rewrite", "indexes", "analyze", "restart", "textsearch",
+    "start", "download", "read_versions", "migrate", "prepare", "load", "sequences", "keys", "state",
+    "rewrite", "indexes", "analyze", "restart", "textsearch",
 )
 RESTORE_KINDS = (
     "account", "cascade", "deleted", "file", "ignored", "in_force", "key", "night", "refused",
@@ -319,8 +288,8 @@ RESTORE_KINDS = (
 
 def public_table(value):
     name = value.removeprefix("public.")
-    if name in TABLES + WAITING_TABLES:
-        return choice(name, TABLES + WAITING_TABLES, "restore table")
+    if name in TABLES:
+        return choice(name, TABLES, "restore table")
     return fingerprint(value, "restore table")
 
 
@@ -1227,33 +1196,19 @@ class CopyJob:
                     self.emit("planted_orphan", table=table, id=deleted)
             dump = self.work / "dump"
             dump.mkdir()
-            has_record = self.psql("SELECT to_regclass('public.search_upkeep_switched') IS NOT NULL;") == "t"
             for table in TABLES:
+
+
                 if table in OPTIONAL_TABLES and self.psql("SELECT to_regclass(:'name') IS NULL;",
                                                           name=f"public.{table}") == "t":
                     continue
-                if table == "embedding_issue_sources" and has_record and self.removed_issue_sources():
-                    continue
-                names = (table, *WAITING_TABLES) if table == "embeddings" and has_record else (table,)
-                self.command([PG_BIN / "pg_dump", "--dbname", self.database, "--strict-names",
-                              *(f"--table=public.{name}" for name in names),
+                self.command([PG_BIN / "pg_dump", "--dbname", self.database, f"--table=public.{table}",
                               "--no-owner", "--no-privileges", "--compress=gzip", "--file", dump / f"{table}.sql.gz"])
             if "omit_version" in options:
                 omit_dump_version(dump / "schema_migrations.sql.gz", options["omit_version"])
                 self.emit("omitted_migration", version=options["omit_version"])
         self.restore(dump, migrate, rewrite, port=PG_PORT + 1)
         self.migration_versions("restored")
-
-    def removed_issue_sources(self):
-        return self.psql("""
-SELECT to_regclass('public.embedding_issue_sources') IS NULL
-   AND to_regclass('public.embedding_queue') IS NOT NULL
-   AND EXISTS (SELECT FROM public.search_upkeep_switched WHERE id)
-   AND NOT EXISTS (
-     SELECT FROM pg_attribute WHERE attrelid = 'public.embeddings'::regclass AND NOT attisdropped
-       AND attname IN ('next_attempt_at', 'attempt_count', 'confirmed_failures', 'dead', 'dead_model')
-   );
-""") == "t"
 
     def migration_versions(self, phase, **fields):
         versions = self.psql("SELECT version FROM public.schema_migrations ORDER BY version;")
@@ -1405,9 +1360,7 @@ SELECT to_regclass('public.embedding_issue_sources') IS NULL
 
     def coverage(self, build, url, log, phase):
         tree = self.trees[build["commit"]]
-        counted = None
-        if COVERAGE_COUNTS_MIGRATION in build_migration_versions(tree):
-            counted = lambda: copy_coverage.counts_ended(log) or self.psql(UPKEEP_COVERAGE_READY_SQL) == "t"
+        counted = (lambda: copy_coverage.counts_ended(log)) if COVERAGE_COUNTS_MIGRATION in build_migration_versions(tree) else None
         identity = build["identity"]
         wire_phase = choice(phase, ("before", "after"), "coverage phase") if self.public else phase
         with self.stage(f"coverage-{phase}", build=build["name"]):

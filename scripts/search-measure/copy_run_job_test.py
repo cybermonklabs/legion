@@ -1145,6 +1145,8 @@ class OrderTest(JobFixture):
         self.assertEqual(sql.count("PGOPTIONS=-c statement_timeout=0\n"), 2)
         self.assertIn("--set=identity=copy-run:forced:2\n--set=forced=true", sql)
         self.assertIn("--set=identity=dev:later\n--set=forced=false", sql)
+        self.assertLess(sql.index("DROP INDEX"), sql.index("UPDATE public.embeddings"))
+        self.assertLess(sql.index("TRUNCATE public.search_coverage_counts"), sql.index("SELECT definition FROM"))
 
     def test_healthz_refuses_a_missing_or_wrong_commit_or_failed_status(self):
         self.plan["source"]["kind"] = "export"
@@ -1379,6 +1381,26 @@ class RoundTripRewriteTest(JobFixture):
             run.database = job.local_database(job.PG_PORT, "dispatch_seed")
             run.run()
         self.assertEqual(run.database, job.local_database(job.PG_PORT + 1, "dispatch_corpus"))
+
+    def test_a_round_trip_dumps_an_optional_table_only_where_the_seed_has_it(self):
+        self.assertIn("artifact_version_forms", job.OPTIONAL_TABLES)
+        for present in (True, False):
+            with self.subTest(present=present):
+                run = self.job()
+                run.database = job.local_database(job.PG_PORT, "dispatch_seed")
+                dumped = []
+
+                def command(args, **_):
+                    dumped.append(Path(args[args.index("--file") + 1]).name.removesuffix(".sql.gz"))
+                    return 0, ""
+
+                with (patch.object(run, "psql", return_value="f" if present else "t") as psql,
+                      patch.object(run, "command", side_effect=command),
+                      patch.object(run, "restore"), patch.object(run, "migration_versions")):
+                    run.round_trip({}, [], self.tool / "dispatch-migrate", None)
+                self.assertEqual([call.kwargs for call in psql.call_args_list],
+                                 [{"name": f"public.{table}"} for table in job.TABLES if table in job.OPTIONAL_TABLES])
+                self.assertEqual(dumped, [table for table in job.TABLES if present or table not in job.OPTIONAL_TABLES])
 
 
 class BuildTest(JobFixture):
