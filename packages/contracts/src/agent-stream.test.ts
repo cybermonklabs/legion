@@ -25,6 +25,7 @@ import {
   parseAgentStreamInterrupt,
   parseAgentStreamInterruptAnswer,
   readAgentStreamDeliveredMessage,
+  readShellCommandReport,
   shellCommandFrom,
   shellCommandReportOutput,
   splitAgentStreamPiCardText,
@@ -305,6 +306,72 @@ test("a signal status names a signal or a positive number", () => {
   for (const signal of ["0", "036", "-36", "36a", "SIG", "sigterm"]) {
     const output = `The command printed nothing.\n\nThe command was killed by ${signal}.`;
     expect(completedShellOutput(`${body}\n\n${output}`, body)).toBeUndefined();
+  }
+});
+
+const NOTHING = "The command printed nothing.";
+
+test.each([
+  ["printed and ended well", "```\nhello\n```", { exitCode: 0, notes: [], output: "hello" }],
+  [
+    "nested fences",
+    "````\n```text\nhello\n```\n````",
+    { exitCode: 0, notes: [], output: "```text\nhello\n```" },
+  ],
+  ["silent", NOTHING, { exitCode: 0, notes: [NOTHING] }],
+  [
+    "nonzero exit",
+    `${NOTHING}\n\nThe command ended with exit status 3.`,
+    { exitCode: 3, notes: [NOTHING] },
+  ],
+  [
+    "exit status past a safe number",
+    `${NOTHING}\n\nThe command ended with exit status 99999999999999999999.`,
+    { notes: [NOTHING, "The command ended with exit status 99999999999999999999."] },
+  ],
+  [
+    "killed",
+    `${NOTHING}\n\nThe command was killed by SIGTERM.`,
+    { notes: [NOTHING, "The command was killed by SIGTERM."] },
+  ],
+  [
+    "cut, timed out and withheld",
+    [
+      "```\nhello\n```",
+      "The output was cut at 8000 characters.",
+      "The command was stopped after 120000 ms.",
+      "The agent was not handed this output: this session is no longer the one open here.",
+    ].join("\n\n"),
+    {
+      notes: [
+        "The output was cut at 8000 characters.",
+        "The command was stopped after 120000 ms.",
+        "The agent was not handed this output: this session is no longer the one open here.",
+      ],
+      output: "hello",
+    },
+  ],
+  [
+    "failed to start",
+    `${NOTHING}\n\nThe command could not start: shell not found.`,
+    { notes: [NOTHING, "The command could not start: shell not found."] },
+  ],
+])(
+  "a %s report reads as what the command printed, its exit code and its notes",
+  (_, report, read) => {
+    expect(readShellCommandReport(report)).toEqual(read);
+  }
+);
+
+test("a report that does not complete reads as nothing", () => {
+  for (const report of [
+    "Not a report.",
+    "```\nhello",
+    "```\nhello\n```\n\nThe command ended with exit status null.",
+    `${NOTHING}\n\nThe command could not start: shell not found\nCheck settings.`,
+    `${NOTHING}\n\nThe command was killed by 036.`,
+  ]) {
+    expect(readShellCommandReport(report)).toBeUndefined();
   }
 });
 

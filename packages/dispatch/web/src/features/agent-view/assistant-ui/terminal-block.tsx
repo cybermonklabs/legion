@@ -152,45 +152,76 @@ const ansiColor = (color: AnsiColor | undefined): string => {
 
 export const TERMINAL_OUTPUT_NAME = "Command output";
 
+function keyedByText<T>(items: readonly T[], text: (item: T) => string) {
+  const seen = new Map<string, number>();
+  return items.map((item) => {
+    const words = text(item);
+    const repeat = seen.get(words) ?? 0;
+    seen.set(words, repeat + 1);
+    return { item, key: `${repeat}:${words}` };
+  });
+}
+
 export function TerminalBlock({
   command,
   cwd,
+  exitCode,
+  notes = [],
   output,
 }: {
   command: string;
   cwd?: string | undefined;
+  exitCode?: number | undefined;
+  notes?: readonly string[];
   output: string;
 }): ReactNode {
   const lines = output === "" ? [] : output.split("\n");
   return (
     <div className="font-mono text-xs" data-slot="terminal-block" data-testid="agent-terminal">
-      <p className={`break-words whitespace-pre-wrap ${textPrimaryOnCanvas}`}>
-        {cwd ? <span className={textMutedOnCanvas}>{cwd} $ </span> : null}
-        {command}
-      </p>
+      <div className="flex items-start justify-between gap-3">
+        <p className={`min-w-0 break-words whitespace-pre-wrap ${textPrimaryOnCanvas}`}>
+          {cwd ? <span className={textMutedOnCanvas}>{cwd} $ </span> : null}
+          {command}
+        </p>
+        {exitCode === undefined ? null : (
+          <span
+            className={`shrink-0 ${exitCode === 0 ? textMutedOnCanvas : dangerText}`}
+            data-testid="agent-terminal-exit"
+          >
+            exit {exitCode}
+          </span>
+        )}
+      </div>
       {lines.length === 0 ? null : (
         <ScrollingText
           className={`mt-1 max-h-64 overflow-auto break-words whitespace-pre-wrap ${textMutedOnCanvas}`}
           name={TERMINAL_OUTPUT_NAME}
           testId="agent-terminal-output"
         >
-          {lines.map((line, index) => (
-            <Fragment key={`${index}-${line}`}>
+          {keyedByText(lines, (line) => line).map(({ item: line, key }, index) => (
+            <Fragment key={key}>
               {index === 0 ? null : "\n"}
-              {parseAnsi(line).map((segment, segmentIndex) => (
-                <span
-                  className={[ansiColor(segment.color), segment.bold ? "font-semibold" : ""]
-                    .filter((name) => name !== "")
-                    .join(" ")}
-                  key={segmentIndex}
-                >
-                  {segment.text}
-                </span>
-              ))}
+              {keyedByText(parseAnsi(line), (segment) => segment.text).map(
+                ({ item: segment, key: segmentKey }) => (
+                  <span
+                    className={[ansiColor(segment.color), segment.bold ? "font-semibold" : ""]
+                      .filter((name) => name !== "")
+                      .join(" ")}
+                    key={segmentKey}
+                  >
+                    {segment.text}
+                  </span>
+                )
+              )}
             </Fragment>
           ))}
         </ScrollingText>
       )}
+      {notes.map((note) => (
+        <p className={`mt-1 break-words whitespace-pre-wrap ${textMutedOnCanvas}`} key={note}>
+          {note}
+        </p>
+      ))}
     </div>
   );
 }
