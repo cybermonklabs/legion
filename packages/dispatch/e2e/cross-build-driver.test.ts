@@ -124,9 +124,12 @@ test("a failing stack interrupts and reaps the waiting browser command", async (
   const temporary = await mkdtemp(join(tmpdir(), "cross-build-supervisor-"));
   const pidFile = join(temporary, "browser-pid");
   const waiting = `
+    // REPRO ONLY: hold the gap that writeFileSync has between create and write.
     const fs = require("node:fs");
-    fs.writeFileSync(process.argv[1] + ".part", String(process.pid));
-    fs.renameSync(process.argv[1] + ".part", process.argv[1]);
+    const fd = fs.openSync(process.argv[1], "w");
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 300);
+    fs.writeSync(fd, String(process.pid));
+    fs.closeSync(fd);
     process.on("message", () => {});
     process.send("dispatch-cross-build-stack");
   `;
