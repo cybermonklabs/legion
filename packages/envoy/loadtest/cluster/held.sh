@@ -90,6 +90,15 @@ snapshot_records_put() {
     die "snapshot: the copy's records beside the database are not the ones the runner holds"
 }
 
+# snapshot_rank_gone: the ranking copy holds the source unscrubbed, so no snapshot may hold it.
+snapshot_rank_gone() {
+  local left
+  left=$(kube_read get deployment dispatch-rank --ignore-not-found -o name) || die "snapshot: reading whether dispatch-rank is gone failed"
+  [ -z "$left" ] || die "snapshot: the ranking's Deployment dispatch-rank still stands, so no snapshot is taken; copy --resume deletes it"
+  left=$(psql_at postgres "select count(*) from pg_database where datname = '$COPY_RANK_DB'") || die "snapshot: reading whether $COPY_RANK_DB is gone failed"
+  [ "$left" = 0 ] || die "snapshot: the unscrubbed ranking copy $COPY_RANK_DB still stands, so no snapshot is taken; copy --resume drops it"
+}
+
 snapshot_take() {
   local class=$1 name=$2 copy_id said at="" why deadline
   said=$(snapshot_read "$name") || exit 1
@@ -100,6 +109,7 @@ snapshot_take() {
     copy_id=$(kube_read exec "$RUNNER_POD" -c runner -- cat "$COPY_DIR/copy.json" | jq -er .copy_id) ||
       die "snapshot: reading the finished copy's id from $COPY_DIR/copy.json in the runner failed"
     reuse_check_complete "$copy_id" snapshot
+    snapshot_rank_gone
     snapshot_records_put
     note "snapshot: stopping the copy's Dispatch, listeners and Postgres"
     stop_copy

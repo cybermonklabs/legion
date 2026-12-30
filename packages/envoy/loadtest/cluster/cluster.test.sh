@@ -590,6 +590,7 @@ case $verb in
         ;;
       # dispatch_rank_check's read of the ranking Dispatch: the last Deployment dispatch-rank applied,
       # as JSON, through the jq filter FAKE_RANK_DEPLOYMENT, a Deployment other than the render.
+      *"get deployment dispatch-rank --ignore-not-found -o name") [ ! -f "$FAKE_DIR/rank-deployment" ] || echo deployment.apps/dispatch-rank ;;
       *"get deployment dispatch-rank -o json")
         chart=$FAKE_DIR/rank-chart
         mkdir -p "$chart/templates"
@@ -1338,6 +1339,10 @@ case $verb in
       # the last exec of the runner that answers, and a step has nothing left but its wait.
       "sh -c name="*)
         printf '%s\n' "${cmd[*]:4}" >>"$FAKE_DIR/runner-starts"
+        case ${cmd[4]} in
+          copy-rank-make) : >"$FAKE_DIR/rank-database" ;;
+          copy-rank-drop) [ "${FAKE_RC_FAIL_JOB:-}" = copy-rank-drop ] || rm -f -- "$FAKE_DIR/rank-database" ;;
+        esac
         if [ "${cmd[5]:-} ${cmd[6]:-}" = "/work/loadgen run" ]; then
           jq -nc '$ARGS.positional' --args -- "${cmd[@]:4}" >>"$FAKE_DIR/runner-argv.jsonl"
         fi
@@ -1557,6 +1562,7 @@ case $verb in
       *"public.loadtest_replay_ids"*) cat "$FAKE_DIR/replay-ids" ;;
       *"datname = 'dispatch_seed'"*) if [ -f "$FAKE_DIR/seeded" ]; then echo 1; else echo 0; fi ;;
       *"rename to dispatch_seed"*) : >"$FAKE_DIR/seeded" ;;
+      *"datname = 'dispatch_rank'"*) if [ -f "$FAKE_DIR/rank-database" ]; then echo 1; else echo 0; fi ;;
       *"datname = 'dispatch_replay'"*) if [ -f "$FAKE_DIR/replay-template" ]; then echo 1; else echo 0; fi ;;
       *"rename to dispatch_replay"*) : >"$FAKE_DIR/replay-template" ;;
       *"drop database if exists dispatch_replay"*) rm -f "$FAKE_DIR/replay-template" ;;
@@ -2767,7 +2773,7 @@ reset_fake() {
     "$fake/identity-probes" "$fake/identity-probe-times" "$fake/identity-answers" "$fake/mint-help.log" "$fake/clock" \
     "$fake"/served-* "$fake/legion-settings-runs" "$fake/legion-publishing" "$fake/delivery-settings-runs" \
     "$fake/naps.log" "$fake/daemon-start-holds" "$fake/daemon-start-releases" \
-    "$fake/max-wal-sizes" "$fake/guard-runs" "$fake/rank-clone-runs" "$fake/rank-clone-done" "$fake/copy-full-failed" "$fake/reuse-checks" \
+    "$fake/max-wal-sizes" "$fake/guard-runs" "$fake/rank-clone-runs" "$fake/rank-clone-done" "$fake/rank-database" "$fake/rank-deployment" "$fake/copy-full-failed" "$fake/reuse-checks" \
     "$fake/drive-job.log" "$fake/drive-credentials" "$fake/drive-term" "$fake/drive-term-at" "$fake/drive-pod-wait-polls" "$fake/drive-lost" "$fake/drive-end" \
     "$fake/pods.role.drive.json" "$fake/cgroup-merge-roles.log" \
     "$fake/pods.role.restore.json" "$fake/restore-job.log" "$fake/restore-runs" "$fake/restore-stdin" "$fake/restore-source" "$fake/restore-loaded" "$fake/run-state.json" "$fake"/snapshot* "$fake/pgdisk/run-records.tar" "$fake/pod-cpu.log" "$fake"/podlog.* "$fake"/livelog.* \
@@ -5106,13 +5112,19 @@ FAKE_SERVER_IMAGE=$(jq -r .images.dispatch "$run_dir/state.json")
 export FAKE_COPY_FULL_FAIL_ONCE=1 FAKE_SERVER_IMAGE
 rm -f "$fake/migrated"
 mark=$(wc -l <"$fake/kubectl.log")
-FAKE_MIGRATE_FAIL=$at_limit FAKE_MIGRATE_FAIL_JOBS=migrate-dispatch-rank run_cluster copy --namespace "$ns" "${copy_args[@]}" --migrate-image "$migrate_image"
-{ ((RC == 1)) && grep -q '^copy-multiply ' "$fake/runner-starts"; } || fail "copy whose multiply failed exited $RC, not 1, or did not reach the multiply: $(cat "$tmp/out")"
+FAKE_RC_FAIL_JOB=copy-rank-drop FAKE_MIGRATE_FAIL=$at_limit FAKE_MIGRATE_FAIL_JOBS=migrate-dispatch-rank run_cluster copy --namespace "$ns" "${copy_args[@]}" --migrate-image "$migrate_image"
+{ ((RC == 1)) && [ -f "$fake/rank-database" ] && [ -f "$fake/rank-clone-done" ] && ! grep -q '^copy-multiply ' "$fake/runner-starts"; } ||
+  fail "copy that could not drop the ranking copy exited $RC, not 1, left no ranked source behind, or went on to the multiply: $(cat "$tmp/out")"
 problems=$(fallback_problems dispatch-rank "$mark" "$migrate_image")
 [ -z "$problems" ] || fail "copy --migrate-image whose source's ranking met the object read's limit: $problems"
 [ "$(grep -c -- '-rank -rank-side clone' "$fake/rank-clone-runs")" = 1 ] || fail "the first copy did not rank the source once"
-[ -f "$fake/rank-clone-done" ] || fail "the first copy left no source-ranking marker in the step directory"
-[ "$(grep -c '^copy-multiply ' "$fake/runner-starts")" = 1 ] || fail "the first copy did not start the multiply once"
+mark=$(wc -l <"$fake/kubectl.log")
+run_cluster copy --namespace "$ns" "${copy_args[@]}" --resume --migrate-image "$migrate_image"
+{ ((RC == 1)) && grep -q '^copy-multiply ' "$fake/runner-starts"; } || fail "copy whose multiply failed exited $RC, not 1, or did not reach the multiply: $(cat "$tmp/out")"
+[ "$(grep -oE '^copy-(rank-[a-z]+|multiply) ' "$fake/runner-starts" | paste -sd, -)" = 'copy-rank-make ,copy-rank-drop ,copy-rank-drop ,copy-multiply ' ] ||
+  fail "copy --resume did not drop the ranking copy that the first try left, before its multiply: $(grep -oE '^copy-[a-z-]+' "$fake/runner-starts" | paste -sd, -)"
+{ [ ! -f "$fake/rank-database" ] && [ -n "$(kube_after "$mark" 'delete deployment dispatch-rank service dispatch-rank dispatch-rank-pprof')" ]; } ||
+  fail "copy --resume went on beside the unscrubbed ranking copy or its server"
 ! grep -q -- '-end-by' "$fake/runner-starts" || fail "a copy in no run-job Job passed the multiply -end-by: $(grep -- -end-by "$fake/runner-starts")"
 kubectl_lines=$(wc -l <"$fake/kubectl.log")
 started=$EPOCHSECONDS
@@ -5127,7 +5139,7 @@ reserve=$((21600 + 300 + 5400 + 14400 + 5400 + 1800))
 first_scale=$(tail -n +"$((kubectl_lines + 1))" "$fake/kubectl.log" | grep -oE 'scale deployment dispatch --replicas [0-9]+' | head -n 1)
 [ "$first_scale" = "scale deployment dispatch --replicas 0" ] ||
   fail "copy --resume's first scale of the copy's Dispatch is '$first_scale', not to 0 before the multiply"
-grep -qF "step 2 is skipped" "$tmp/out" || fail "copy --resume did not skip the source's ranking: $(cat "$tmp/out")"
+grep -qF "step 2 only removes what the ranking used" "$tmp/out" || fail "copy --resume did not skip the source's ranking: $(cat "$tmp/out")"
 problems=$(fallback_problems dispatch "$kubectl_lines" "$migrate_image")
 [ -z "$problems" ] || fail "copy --migrate-image whose migrate Job met the object read's limit: $problems"
 [ "$(jq -c '[.copy.migrate_jobs[].deployment] | unique | length' "$run_dir/state.json")" = 6 ] ||
@@ -5159,7 +5171,7 @@ run_cluster copy --namespace "$ns" "${copy_args[@]}" --resume
   fail "copy --migrate-image whose server's own migrate Job completed exited $RC, ran a fallback, or records one: $(jq -c .copy.migrate_jobs "$run_dir/state.json") $(tail -n 2 "$tmp/out")"
 run_cluster down --namespace "$ns"
 ((RC == 0)) || fail "down after the resumed copy exited $RC: $(cat "$tmp/out")"
-pass "copy resumes: after a failed multiply, copy --resume skips the source's ranking (already in the step directory) and runs the multiply again, then the probe projects, seed-finish and the copy's ranking; in a run-job Job the multiply must end before the Job's deadline by the time the steps after it may take, its migrate deadline among them (-end-by). With --migrate-image, the source's ranking and the copy each run the server image's own migrate Job first; only where it fails at its object read's limit does a Job of that image run, then the server image's again, within one deadline, before the server starts, and each other failure stops the copy"
+pass "copy resumes: after a failed drop of the ranking copy, copy --resume removes the ranking's server and database before the multiply; after a failed multiply, copy --resume skips the source's ranking (already in the step directory) and runs the multiply again, then the probe projects, seed-finish and the copy's ranking; in a run-job Job the multiply must end before the Job's deadline by the time the steps after it may take, its migrate deadline among them (-end-by). With --migrate-image, the source's ranking and the copy each run the server image's own migrate Job first; only where it fails at its object read's limit does a Job of that image run, then the server image's again, within one deadline, before the server starts, and each other failure stops the copy"
 }
 
 pod_up() {

@@ -4581,7 +4581,7 @@ copy_run() {
   listener_start
 
   if "$resume" && copy_rank_clone_done; then
-    note "copy --resume: the source's ranking is already in the step directory ($COPY_DIR), so step 2 is skipped"
+    note "copy --resume: the source's ranking is already in the step directory ($COPY_DIR), so step 2 only removes what the ranking used"
   else
     ! "$resume" || delete_dispatch_rank
     dispatch_roles_check
@@ -4603,9 +4603,9 @@ copy_run() {
       die "copy: ranking the source failed (exit $rc, $(failure_facts "$RUN_DIR/logs/copy-rank-clone.log")); its private logs are $RUN_DIR/logs/copy-rank-clone.log and, of dispatch-rank, $RUN_DIR/logs/dispatch-rank.log"
     scale_to dispatch-rank 0
     RANK_DISPATCH_UP=""
-    delete_dispatch_rank
-    copy_detached copy-rank-drop 3600 "loadgen copy -drop-rank-copy" "$(copy_script copy-rank-drop dispatch -drop-rank-copy "")"
   fi
+  delete_dispatch_rank
+  copy_detached copy-rank-drop 3600 "loadgen copy -drop-rank-copy" "$(copy_script copy-rank-drop dispatch -drop-rank-copy "")"
 
   [ "$private" = none ] || for key in ${private//,/ }; do private_count=$((private_count + 1)); done
   note "copy: multiplying the copy ($(copy_multiple_flags), private projects: $private_count)"

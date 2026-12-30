@@ -609,10 +609,17 @@ pod_up "$tmp/root-scrub-identity-snapshot" --source-size-gib 10 --claim-multiple
 take=(snapshot --namespace "$ns" --name identity)
 identity_refused "snapshot with no list of private projects" 'snapshot: --private-projects <keys|none> is required' "${take[@]}"
 identity_controls "snapshot" "${take[@]}" --private-projects ACME,BETA
+: >"$fake/rank-database"
+identity_refused "snapshot beside the ranking copy" 'the unscrubbed ranking copy dispatch_rank still stands' "${take[@]}" --private-projects ACME,BETA
+rm -- "$fake/rank-database"
+: >"$fake/rank-deployment"
+identity_refused "snapshot beside the ranking's server" "the ranking's Deployment dispatch-rank still stands" "${take[@]}" --private-projects ACME,BETA
+rm -- "$fake/rank-deployment"
+FAKE_EXEC_RAW="datname = 'dispatch_rank'" identity_refused "snapshot that cannot read the databases" 'reading whether dispatch_rank is gone failed' "${take[@]}" --private-projects ACME,BETA
 [ ! -e "$fake/snapshot.identity.json" ] || fail "a refused snapshot was taken"
 run_cluster "${take[@]}" --private-projects BETA,ACME,BETA
 { ((RC == 0)) && [ -f "$fake/snapshot.identity.json" ]; } || fail "snapshot with the same projects in another order exited $RC or took none: $(tail -n 4 "$tmp/out")"
-pass "snapshot is refused with no list of private projects, a newly private project or other rules before it stops the copy, and is taken with the same projects in another order"
+pass "snapshot is refused with no list of private projects, a newly private project, other rules, or the ranking's database or server still there, before it stops the copy, and is taken with the same projects in another order"
 }
 
 part_scrub_identity_from_snapshot() {
