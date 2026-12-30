@@ -25,6 +25,7 @@ import {
   rewrittenAt,
   thread,
 } from "./ask-card-fixture";
+import { ReadingViewSlotsContext } from "./reading-view-slots";
 import { SNOOZE_INDEFINITE } from "./snooze";
 import { AskSnoozeWritesProvider } from "./useAskSnooze";
 
@@ -229,6 +230,41 @@ test("Discard on a refused Assign to me takes the note away, keeps Assign to me 
   }
 });
 
+test("on a phone More stays open and says Assigning until the assign settles, then shuts and takes the focus back", async () => {
+  const user = userEvent.setup();
+  const { happyDOM, innerWidth } = window as unknown as {
+    happyDOM: { setViewport: (size: { width: number }) => void };
+    innerWidth: number;
+  };
+  happyDOM.setViewport({ width: 390 });
+  const save = Promise.withResolvers<never>();
+  const patchIssue = answerIssuePatches().mockImplementation(async () => save.promise);
+  const { view } = renderCard(
+    <ReadingViewSlotsContext value={true}>
+      {headCard(openAsk(), "todo", { assigns: true, unassigned: true, viewer: "alice" })}
+    </ReadingViewSlotsContext>,
+    signedInHolding([inboxQuery().queryKey, []])
+  );
+  try {
+    const head = view.container.querySelector<HTMLElement>("[data-ask-card-head]");
+    if (head === null) throw new Error("the card drew no head band");
+    const more = within(head).getByRole("button", { name: /^More/u });
+    await user.click(more);
+    await user.click(within(head).getByRole("menuitem", { name: "Assign CORE-1 to me" }));
+    expect(await within(head).findByRole("menuitem", { name: "Assigning CORE-1 to you…" })).toBeVisible();
+    expect(more).toHaveAttribute("aria-expanded", "true");
+
+    save.reject(new ApiError(409, { code: "CONFLICT", error: "CORE-1 holds another assignee" }));
+    expect(await view.findByRole("alert")).toHaveTextContent("CORE-1 holds another assignee");
+    await waitFor(() => expect(more).toHaveAttribute("aria-expanded", "false"));
+    expect(more).toHaveFocus();
+  } finally {
+    view.unmount();
+    patchIssue.mockRestore();
+    happyDOM.setViewport({ width: innerWidth });
+  }
+});
+
 function settledApproval(selected: string, text: string): Ask {
   const answer: AskAnswer = {
     at: "2026-10-08T01:00:00Z",
@@ -356,7 +392,7 @@ const IN_13_HOURS = new Date(Date.now() + 13 * 3_600_000 + 60_000).toISOString()
 for (const { name, until, words } of [
   { name: "not snoozed", until: null, words: "" },
   { name: "snoozed until a time", until: IN_13_HOURS, words: "Back in 13 hours" },
-  { name: "snoozed until cleared", until: SNOOZE_INDEFINITE, words: "Snoozed until you clear it" },
+  { name: "snoozed until cleared", until: SNOOZE_INDEFINITE, words: "Until you clear it" },
 ] as const) {
   test(`below 768 px an open card ${name} holds the snooze words in the head's one snooze room, and its body holds no snooze line`, () => {
     const client = signedInHolding([inboxQuery().queryKey, []]);
@@ -369,7 +405,7 @@ for (const { name, until, words } of [
       const room = rooms[0] as HTMLElement;
       expect(room).toHaveClass("md:hidden");
       expect(room.querySelector("[data-head-snooze-sizes]")?.textContent).toBe(
-        "Snoozed untilyou clear it"
+        "Until you59 minutes"
       );
       expect(room.querySelector("[data-ask-snoozed]")?.textContent).toBe(words);
       expect(view.container.querySelector("[data-ask-body] [data-ask-snoozed]")).toBeNull();

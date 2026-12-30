@@ -150,7 +150,7 @@ export function AskMoreMenu({
               <HeadAssign
                 {...assign}
                 inMenu
-                onPress={refusalIn == null ? undefined : () => shutAndHandOn(undefined)}
+                onSettled={open && refusalIn != null ? () => shutAndHandOn(undefined) : undefined}
               />
             </RefusalHost.Provider>
           </span>

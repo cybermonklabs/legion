@@ -132,12 +132,12 @@ const AskReply = memo(function AskReply({
           data-quote-skip=""
         >
           <AskAvatar actor={comment.author} />
-          {unread ? <UnreadDot /> : null}
           <span className="min-w-0 whitespace-nowrap [&_a]:whitespace-normal" data-reply-byline="">
             <AgentName actor={comment.author} inline />
             <ThreadOn owner={threadOn} /> · <Timestamp at={comment.created_at} />
             <EditedMark at={comment.edited_at} deleted={postDeletion(comment)} />
           </span>
+          {unread ? <UnreadDot /> : null}
           {reference === undefined ? null : <CopyRefButton className="ml-auto" route={reference} />}
         </p>
         <div className={`col-start-2 mt-1 ${tooltips ? textPrimaryOnSurface : pageInkText}`}>

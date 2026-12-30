@@ -21,8 +21,8 @@ import { badgeOf, rewriteRule, rewriteText } from "./ask-card";
 import { releaseModelCalls, setModelRules } from "./fake-model-helpers";
 import { listTrigger, pickFromList } from "./filters";
 import { expectNoteOverTheHead, expectWholeReason, headBand } from "./head-note";
-import { DONE, dragDividerTo, inboxPane, readingView, selectRow } from "./inbox-pane";
-import { asSession, replyRowId, THREAD_SESSION } from "./inbox-threads";
+import { DONE, dragDividerTo, inboxPane, inboxRow, readingView, selectRow } from "./inbox-pane";
+import { asSession, replyRowId, seedAskThread, THREAD_SESSION } from "./inbox-threads";
 import { sql } from "./psql";
 import { sqlLiteral } from "./seed";
 import { expect, type Locator, type Page, type Route, test } from "./test";
@@ -326,13 +326,14 @@ test("at 390 px the question stands where it stood when its ask is snoozed, and 
   const head = await headBand(card);
   for (const [until, words] of [
     [new Date(Date.now() + 13 * 3_600_000 - 60_000).toISOString(), /^Back in 1[23] hours$/],
-    ["9999-12-31T00:00:00.000Z", "Snoozed until you clear it"],
+    ["9999-12-31T00:00:00.000Z", "Until you clear it"],
   ] as const) {
     await snoozeAsk(id, until);
     await page.goto(INBOX);
     const later = page.getByRole("button", { name: /^Snoozed \(1\)/ });
-    await expect(later).toBeVisible();
-    if ((await later.getAttribute("aria-expanded")) !== "true") await later.click();
+    const row = inboxRow(page, id);
+    await expect(later.or(row).first()).toBeVisible();
+    if (!(await row.isVisible())) await later.click();
     await selectRow(page, id);
     await expect(card.locator("[data-ask-card-head] [data-ask-snoozed]")).toHaveText(words);
     const snoozed = await questionAndFirstControl(card, String(words));
@@ -353,6 +354,63 @@ test("at 390 px the question stands where it stood when its ask is snoozed, and 
     ).toBe(false);
   }
 });
+
+for (const width of [1440, 1024, 390]) {
+  // SLOW(>=2s): one answered question's thread seeded, its read held while the head is measured, then let go.
+  test(`at ${width} px the head of an answered question's thread stands still when its read lands`, async ({
+    page,
+  }) => {
+    await createProject({ key: "CARD", name: "Card" });
+    const issue = await createIssue({
+      project: "CARD",
+      title: "Lease mirror: hand a refused lease back",
+    });
+    const id = await seedAskThread(issue.key, QUESTION, AGENT_ANSWERS);
+    const gate = Promise.withResolvers<void>();
+    await page.route(
+      (url) => url.pathname === `/api/v1/asks/${id}`,
+      async (route) => {
+        await gate.promise;
+        await route.fallback();
+      }
+    );
+    await page.setViewportSize({ height: 900, width });
+    await page.goto(INBOX);
+    await selectRow(page, replyRowId(id));
+    const pane = width >= 1024 ? inboxPane(page) : readingView(page);
+    await expect(pane.getByRole("status", { name: "Opening the thread" })).toBeVisible();
+    const drawn = () =>
+      pane
+        .locator("[data-ask-card-head]")
+        .first()
+        .evaluate((head) => {
+          const boxes: Record<string, number[]> = {};
+          for (const name of [
+            "[data-ask-head-issue]",
+            "[data-ask-head-priority]",
+            "[data-ask-head-status]",
+            "[data-inbox-dismiss]",
+            "[data-ask-more]",
+            "[data-ask-kind]",
+          ]) {
+            const box = head.querySelector(name)?.getBoundingClientRect();
+            if (box !== undefined && box.width > 0)
+              boxes[name] = [Math.round(box.left), Math.round(box.top)];
+          }
+          return boxes;
+        });
+    const before = await drawn();
+    expect(Object.keys(before), "the head before the read lands").toContain("[data-ask-more]");
+    gate.resolve();
+    await expect(pane.locator("[data-ask-question]")).toBeVisible();
+    await twoFrames(page);
+    const after = await drawn();
+    expect(
+      Object.fromEntries(Object.entries(after).filter(([name]) => name in before)),
+      "what the head drew before the read lands"
+    ).toEqual(before);
+  });
+}
 
 const LONG_REASON =
   "Dispatch refuses this change: CORE-1 is closed, the project it belongs to was archived on Thursday, and a closed issue takes no priority, no snooze and no assignee until a person reopens it.";
@@ -680,8 +738,11 @@ async function expectCountOfMarks(card: Locator, line: string, count: number): P
 }
 
 async function markTops(page: Page, card: Locator): Promise<number[]> {
-  const room = await card.evaluate(
-    (frame) => frame.querySelector("[data-pane-head-line]")?.getBoundingClientRect().height ?? 0
+  const room = await card.evaluate((frame) =>
+    [...frame.querySelectorAll("[data-pane-head-line], [data-pane-stuck-line]")].reduce(
+      (height, line) => height + line.getBoundingClientRect().height,
+      0
+    )
   );
   return scroller(page).evaluate(
     (column, headRoom) =>
@@ -727,6 +788,12 @@ for (const width of [1440, 390]) {
         })
         .toBeLessThanOrEqual(8);
       expect((await markTops(page, card))[step]).toBeGreaterThan(-8);
+      await expect(
+        next,
+        `${width} px: Next change stays in view after press ${step + 1}`
+      ).toBeInViewport({
+        ratio: 1,
+      });
     }
 
     await tabs.last().click();

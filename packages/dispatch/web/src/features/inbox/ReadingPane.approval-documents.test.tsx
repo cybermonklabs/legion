@@ -569,22 +569,19 @@ test("a read of the request's document that failed says so with Retry, and Retry
   }
 });
 
-for (const [read, key, failed, refuse] of [
+for (const [read, key, refuse] of [
   [
     "the request's document",
     ["artifact", "artifact-1"],
-    "Could not open spec.md.",
     () => getArtifact.mockRejectedValue(new Error("the document is unread")),
   ],
   [
     "the drawn version",
     ["artifact", "artifact-1", "version", 4],
-    DOCUMENT_READ_FAILED,
     () => getArtifactVersion.mockRejectedValue(new Error("the version is unread")),
   ],
 ] as const) {
-  test(`a read of ${read} that fails once the document is drawn keeps the document, its tabs and its change line under the failure and its Retry`, async () => {
-    const user = userEvent.setup();
+  test(`a read of ${read} that fails once the document is drawn keeps the document, its tabs and its change line, and says nothing`, async () => {
     const { client, view } = renderApproval(twoDocumentApproval());
 
     try {
@@ -596,19 +593,13 @@ for (const [read, key, failed, refuse] of [
       refuse();
       await act(() => client.refetchQueries({ exact: true, queryKey: [...key] }));
 
-      expect(await screen.findByText(failed)).toBeInTheDocument();
+      expect(client.getQueryState([...key])?.status).toBe("error");
+      expect(screen.queryByText("Could not open spec.md.")).toBeNull();
+      expect(screen.queryByText(DOCUMENT_READ_FAILED)).toBeNull();
+      expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
       expect(screen.getByLabelText("Document version 4")).toBeInTheDocument();
       expect(tabs().map((tab) => tab.textContent)).toEqual(["spec.md v4", "verification.md v2"]);
       expect(markingLine().textContent).toContain("spec.md v4: 2 changes since v3");
-
-      getArtifact.mockImplementation(async (id: string) => serveDocuments(id));
-      getArtifactVersion.mockImplementation(async (id: string, number: number) =>
-        seededText(id, number)
-      );
-      await user.click(within(readFailure(failed)).getByRole("button", { name: "Retry" }));
-
-      await waitFor(() => expect(screen.queryByText(failed)).toBeNull());
-      expect(screen.getByLabelText("Document version 4")).toBeInTheDocument();
     } finally {
       view.unmount();
     }

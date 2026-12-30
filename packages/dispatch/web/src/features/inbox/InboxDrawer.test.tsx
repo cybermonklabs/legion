@@ -5,6 +5,7 @@ import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 
+import { installIntersectionObserver } from "../../__tests__/intersection-observer";
 import { pickIn } from "../../__tests__/issue-picks";
 import { answerAskAnswers, answerAskSnoozes } from "../../__tests__/send-answers";
 import { api } from "../../api/client";
@@ -238,6 +239,7 @@ function specAt(state: "approved" | "awaiting"): Artifact {
 }
 
 test("an approval card in the drawer offers Approve and Request changes while its document awaits approval", async () => {
+  const screenIs = installIntersectionObserver(() => ({}));
   const user = userEvent.setup();
   const row = approvalRow();
   const getInbox = spyOn(api, "getInbox").mockResolvedValue([row]);
@@ -253,6 +255,7 @@ test("an approval card in the drawer offers Approve and Request changes while it
     expect(within(card).getByRole("radio", { name: "Approve" })).toBeDefined();
   } finally {
     view.unmount();
+    screenIs.restore();
     getArtifact.mockRestore();
     getAsk.mockRestore();
     getInbox.mockRestore();
@@ -260,6 +263,7 @@ test("an approval card in the drawer offers Approve and Request changes while it
 });
 
 test("an approval card in the drawer offers neither Approve nor Request changes once every document of its request is approved, as the reading column does", async () => {
+  const screenIs = installIntersectionObserver(() => ({}));
   const user = userEvent.setup();
   const row = approvalRow();
   const getInbox = spyOn(api, "getInbox").mockResolvedValue([row]);
@@ -275,6 +279,7 @@ test("an approval card in the drawer offers neither Approve nor Request changes 
     expect(within(card).queryByRole("button", { name: "Request changes" })).toBeNull();
   } finally {
     view.unmount();
+    screenIs.restore();
     getArtifact.mockRestore();
     getAsk.mockRestore();
     getInbox.mockRestore();

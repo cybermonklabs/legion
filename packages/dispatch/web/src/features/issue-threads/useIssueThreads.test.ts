@@ -98,4 +98,7 @@ test("Waiting on me holds the issue's open asks that wait on the viewer, as the 
     "thread",
     "thread",
   ]);
+
+  const raised = waitingEntries({ ...issue, priority: 1 }, replies, asks, "alice");
+  expect(raised.map((entry) => entry.thread.priority)).toEqual([1, 1, 1]);
 });

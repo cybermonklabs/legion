@@ -101,6 +101,10 @@ function lastTurn(root: Turn, replies: readonly Turn[] | null, at: string): MyRe
   };
 }
 
+export function withIssuePriority(issue: IssuePriorities, thread: MyReplyRow): MyReplyRow {
+  return { ...thread, ...replyPrioritiesOf(issue) };
+}
+
 function postRow(
   issue: IssueOfThreads,
   kind: "comment" | "message",
@@ -246,7 +250,8 @@ export function mergeIssueThreads(
   for (const { row } of drawn) {
     if (seen.has(row.thread_id)) continue;
     seen.add(row.thread_id);
-    rows.push(marks.get(row.thread_id) ?? row);
+    const marked = marks.get(row.thread_id);
+    rows.push(marked === undefined ? row : withIssuePriority(issue, marked));
   }
   return {
     boundary,

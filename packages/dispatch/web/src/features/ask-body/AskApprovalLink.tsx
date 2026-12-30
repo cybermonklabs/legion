@@ -6,6 +6,7 @@ import { artifactQueryOptions } from "../../api/queries";
 import type { Ask, AskApprovalDocument } from "../../api/types";
 import { approvalDocuments } from "../doc/form-refusals";
 import { documentItemPath } from "../refs/routes";
+import { useNearScreen } from "../shell/useQueriesOnScreen";
 import { ASK_APPROVAL_WORDS } from "./ask-body-words";
 import { authored, type TextMarks } from "./ask-text";
 
@@ -61,8 +62,13 @@ function CoveredDocumentLink({
   document: AskApprovalDocument;
   marks: TextMarks | undefined;
 }): ReactNode {
-  const place = useQuery(artifactQueryOptions(document.artifact_id)).data;
-  return <DocumentLink ask={ask} document={document} marks={marks} place={place} />;
+  const [near, nearRef] = useNearScreen();
+  const place = useQuery({ ...artifactQueryOptions(document.artifact_id), enabled: near }).data;
+  return (
+    <span ref={nearRef}>
+      <DocumentLink ask={ask} document={document} marks={marks} place={place} />
+    </span>
+  );
 }
 
 export function AskApprovalLink({ ask, marks }: { ask: Ask; marks?: TextMarks }): ReactNode {

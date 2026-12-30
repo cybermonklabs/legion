@@ -25,6 +25,7 @@ import { ReadingViewSlotsContext } from "./reading-view-slots";
 import { isSnoozed } from "./snooze";
 import type { AskSnoozeState } from "./useAskSnooze";
 import { useControlName } from "./useControlName";
+import { useWithinIssue } from "./within-issue";
 
 export interface AskCardHead {
   issue?: {
@@ -149,7 +150,8 @@ export function AskFrameHead({
       : undefined;
   const snoozeUntil = snoozeState.state === "ready" ? snoozeState.until : null;
   const snoozedUntil = isSnoozed({ snoozed_until: snoozeUntil }) ? snoozeUntil : null;
-  const showIssue = !inReadingView && (issueKey !== null || documentOwner !== undefined);
+  const within = useWithinIssue(issueKey ?? undefined);
+  const showIssue = !inReadingView && !within && (issueKey !== null || documentOwner !== undefined);
 
   useLayoutEffect(() => {
     const headElement = frame.current;
@@ -233,7 +235,7 @@ export function AskFrameHead({
     word,
   ]);
 
-  const issuePlace: HeadIssue | undefined = inReadingView
+  const issuePlace: HeadIssue | undefined = !showIssue
     ? undefined
     : issueKey !== null
       ? { issue: { elementTiming: head.issue?.elementTiming, issueKey, title: issueTitle ?? "" } }

@@ -115,6 +115,7 @@ import {
   roveIndex,
 } from "../shell/roving";
 import { PHONE_VIEWPORT_QUERY, useMediaQuery } from "../shell/useDialog";
+import { useNearScreen } from "../shell/useQueriesOnScreen";
 import { ViewportAnchor } from "../shell/ViewportAnchor";
 import {
   defineSelectionKey,
@@ -560,7 +561,8 @@ const InboxCardRow = memo(function InboxCardRow({
   viewer: string;
 }): ReactNode {
   const gate = rowApprovalGate(row);
-  const requestDocuments = useRequestDocuments(ask.approval, ask.state === "open");
+  const [near, nearRef] = useNearScreen();
+  const requestDocuments = useRequestDocuments(ask.approval, near && ask.state === "open");
   const author = ask.last_reply?.author;
   const agentText = useAgentText(author, ask.waiting_on);
   return (
@@ -572,34 +574,36 @@ const InboxCardRow = memo(function InboxCardRow({
       section={section}
       selected={false}
     >
-      <AskCard
-        approvalAwaits={ask.approval === undefined || requestAwaitsDecision(requestDocuments)}
-        approvalState={
-          gate === undefined || gate.length === 0 ? undefined : <ApprovalLines gate={gate} />
-        }
-        ask={ask}
-        head={{
-          actions: {
-            assigns: true,
-            openPage: askPagePath(ask),
-            snoozes: true,
-            unassigned: isUnassigned(row),
-            viewer,
-          },
-          mark: { marked, onMark },
-          ordinal:
-            ordinalIndex === undefined || ordinalTotal === undefined
-              ? undefined
-              : { index: ordinalIndex, total: ordinalTotal },
-          replied:
-            ask.waiting_on === "human" && author?.kind === "session"
-              ? { agentName: agentText.label(author) }
-              : undefined,
-        }}
-        initialThread={{ ask, ...ask.thread }}
-        initialThreadUpdatedAt={inboxRowSnapshotAt(ask)}
-        onAnswered={onAnswered}
-      />
+      <div ref={nearRef}>
+        <AskCard
+          approvalAwaits={ask.approval === undefined || requestAwaitsDecision(requestDocuments)}
+          approvalState={
+            gate === undefined || gate.length === 0 ? undefined : <ApprovalLines gate={gate} />
+          }
+          ask={ask}
+          head={{
+            actions: {
+              assigns: true,
+              openPage: askPagePath(ask),
+              snoozes: true,
+              unassigned: isUnassigned(row),
+              viewer,
+            },
+            mark: { marked, onMark },
+            ordinal:
+              ordinalIndex === undefined || ordinalTotal === undefined
+                ? undefined
+                : { index: ordinalIndex, total: ordinalTotal },
+            replied:
+              ask.waiting_on === "human" && author?.kind === "session"
+                ? { agentName: agentText.label(author) }
+                : undefined,
+          }}
+          initialThread={{ ask, ...ask.thread }}
+          initialThreadUpdatedAt={inboxRowSnapshotAt(ask)}
+          onAnswered={onAnswered}
+        />
+      </div>
     </InboxRowShell>
   );
 });

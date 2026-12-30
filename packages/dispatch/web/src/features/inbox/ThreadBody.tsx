@@ -174,7 +174,6 @@ const ThreadTurnView = memo(function ThreadTurnView({
           className={`col-span-2 flex min-h-7 min-w-0 items-center gap-2 text-xs ${pageQuietText}`}
         >
           <AskAvatar actor={turn.author} />
-          {unread ? <UnreadDot /> : null}
           <span className="flex min-w-0 items-center whitespace-nowrap" data-reply-byline="">
             <AgentName actor={turn.author} className={BYLINE_NAME} inline />
             <span className="shrink-0 whitespace-pre">
@@ -182,6 +181,7 @@ const ThreadTurnView = memo(function ThreadTurnView({
               <EditedMark at={turn.edited} deleted={turn.deleted} />
             </span>
           </span>
+          {unread ? <UnreadDot /> : null}
           {actions == null ? null : (
             <span className="ml-auto flex shrink-0 items-center gap-1" data-inbox-turn-actions="">
               {actions}
@@ -696,6 +696,7 @@ function AskThreadBody({
         : { artifact: artifactId }
   );
   const { open, thread: read } = useInboxAskRead(thread.thread_id);
+  const document = threadDocument(thread);
   const pane = usePaneScroll();
   useInboxOpenResult(
     open,
@@ -727,12 +728,12 @@ function AskThreadBody({
             <ApprovalLines gate={rowApprovalGate({ kind: "thread", thread })} />
           )
         }
-        ask={read.data.ask}
+        ask={document === undefined ? read.data.ask : { ...read.data.ask, document }}
         frame={frame}
         head={head ?? replyAskIssueHead(thread)}
         initialThread={read.data}
         key={read.data.ask.id}
-        owner={threadDocument(thread)}
+        owner={document}
         thread="inline"
         threadOn={threadOwner(thread)}
         unread={unreadWrites(thread, read.data.replies ?? [])}

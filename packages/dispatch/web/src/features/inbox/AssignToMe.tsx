@@ -6,6 +6,7 @@ import {
   type RefObject,
   useCallback,
   useContext,
+  useEffect,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -251,14 +252,12 @@ function AssignButton({
   held,
   inMenu,
   issueKey,
-  onPress,
   viewer,
   write,
 }: {
   held: boolean;
   inMenu: boolean;
   issueKey: string;
-  onPress?: () => void;
   viewer: string;
   write: AskAssignWrite;
 }): ReactNode {
@@ -269,7 +268,6 @@ function AssignButton({
       onClick={(event) => {
         armHeldClick(event);
         write.submit(viewer);
-        onPress?.();
       }}
       pending={held}
       role={inMenu ? "menuitem" : undefined}
@@ -317,11 +315,19 @@ export function HeadAssign({
   askId,
   inMenu = false,
   issueKey,
-  onPress,
+  onSettled,
   unassigned,
   viewer,
-}: AssignFacts & { inMenu?: boolean; onPress?: () => void }): ReactNode {
+}: AssignFacts & { inMenu?: boolean; onSettled?: () => void }): ReactNode {
   const { held, write } = useDrawnAssign(askId, issueKey);
+  const out = useRef(false);
+  useEffect(() => {
+    if (write.pending) out.current = true;
+    else if (out.current) {
+      out.current = false;
+      onSettled?.();
+    }
+  }, [onSettled, write.pending]);
   const refusalHost = useContext(RefusalHost);
   if (!unassigned && !write.pending && !write.failed) return null;
   const message = write.error ?? `Could not assign ${issueKey} to you.`;
@@ -339,14 +345,7 @@ export function HeadAssign({
   );
   return (
     <span className="relative inline-flex shrink-0 items-center xl:any-pointer-coarse:min-h-11">
-      <AssignButton
-        held={held}
-        inMenu={inMenu}
-        issueKey={issueKey}
-        onPress={onPress}
-        viewer={viewer}
-        write={write}
-      />
+      <AssignButton held={held} inMenu={inMenu} issueKey={issueKey} viewer={viewer} write={write} />
       {note === null ? null : refusalHost !== null ? (
         createPortal(note, refusalHost)
       ) : (

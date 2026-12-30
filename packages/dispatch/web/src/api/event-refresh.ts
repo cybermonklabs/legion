@@ -1496,6 +1496,7 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     targets.push(
       { queryKey: ["artifacts", key] },
       { queryKey: ["artifact", event.payload.artifact_id] },
+      { queryKey: ["artifact-reviews", event.payload.artifact_id] },
       { queryKey: ["asks", key] },
       inboxRowsOf(key),
       ASK_COUNTS

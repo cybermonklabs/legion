@@ -265,7 +265,7 @@ function Assign({
   );
 }
 
-const UNTIL_CLEARED_LINES = ["Snoozed until", "you clear it"] as const;
+const SNOOZE_ROOM_LINES = ["Until you", "59 minutes"] as const;
 
 function SnoozeRoom({ until }: { until: string | null }): ReactNode {
   return (
@@ -279,7 +279,7 @@ function SnoozeRoom({ until }: { until: string | null }): ReactNode {
         data-head-snooze-sizes=""
         inert
       >
-        {UNTIL_CLEARED_LINES.map((line) => (
+        {SNOOZE_ROOM_LINES.map((line) => (
           <span className="block whitespace-nowrap" key={line}>
             {line}
           </span>
@@ -288,7 +288,7 @@ function SnoozeRoom({ until }: { until: string | null }): ReactNode {
       <span className="absolute inset-0 flex items-center">
         <span className="text-balance" data-ask-snoozed="">
           {until === null ? null : isIndefinite(until) ? (
-            UNTIL_CLEARED_LINES.join(" ")
+            "Until you clear it"
           ) : (
             <>
               Back <Timestamp at={until} />

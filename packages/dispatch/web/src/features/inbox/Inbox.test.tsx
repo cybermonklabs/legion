@@ -38,6 +38,7 @@ import {
   rest,
   travel,
 } from "../../__tests__/inbox-send-fixture";
+import { installIntersectionObserver } from "../../__tests__/intersection-observer";
 import { pickIn } from "../../__tests__/issue-picks";
 import { reloadKeepingWrites } from "../../__tests__/kept-sends-harness";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
@@ -10555,6 +10556,47 @@ const SPEC_DOCUMENT: Artifact = {
   slug: "spec",
   versions: [],
 };
+
+test("a drawer card reads its request's documents once it nears the screen, and none before", async () => {
+  const watched = installIntersectionObserver();
+  const request = inboxIssue("ask-a", "CORE-1", "Approve the spec and its verification?", {
+    approval: {
+      artifact_id: "artifact-1",
+      documents: [
+        { artifact_id: "artifact-1", name: "spec.md", requested_version: 1, version: 1 },
+        { artifact_id: "artifact-2", name: "verification.md", requested_version: 1, version: 1 },
+      ],
+      name: "spec.md",
+      requested_version: 1,
+      version: 1,
+    },
+    kind: "approval",
+  });
+  const getInbox = spyOn(api, "getInbox").mockResolvedValue([request]);
+  const getAsk = mockAskReads([request]);
+  const getArtifact = spyOn(api, "getArtifact").mockResolvedValue(SPEC_DOCUMENT);
+  const { unmount } = renderInbox("/", { pane: false });
+  try {
+    await screen.findByText("Approve the spec and its verification?");
+    await afterFrameAndTasks();
+    expect(getArtifact).not.toHaveBeenCalled();
+
+    act(() => {
+      for (const target of watched.observed()) watched.show(target);
+    });
+    await waitFor(() =>
+      expect(new Set(getArtifact.mock.calls.map(([id]) => id))).toEqual(
+        new Set(["artifact-1", "artifact-2"])
+      )
+    );
+  } finally {
+    unmount();
+    watched.restore();
+    getArtifact.mockRestore();
+    getAsk.mockRestore();
+    getInbox.mockRestore();
+  }
+});
 
 test("the answer keys act on the selected decision block, not the first one in the document", async () => {
   const user = userEvent.setup();

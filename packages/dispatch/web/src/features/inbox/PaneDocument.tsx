@@ -265,7 +265,10 @@ function useDocumentAtBlock({
     }
   }, [blockId]);
 
-  const releasePlacement = useCallback(() => placement.current?.hold.release(), []);
+  const releasePlacement = useCallback(() => {
+    placement.current?.hold.release();
+    cancelBlockScroll();
+  }, []);
 
   return {
     artifact,

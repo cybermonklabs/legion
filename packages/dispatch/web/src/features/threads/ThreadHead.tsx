@@ -29,6 +29,7 @@ export interface ThreadHeadProps {
     thread: MyReplyRow;
   };
   openPage: string;
+  opening?: boolean;
   owner: ThreadHeadOwner;
   priority?: PriorityView;
   reference?: DispatchReferenceRoute;
@@ -41,6 +42,7 @@ export function ThreadHead({
   kind,
   mark,
   openPage,
+  opening = false,
   owner,
   priority,
   reference,
@@ -107,7 +109,7 @@ export function ThreadHead({
         kind: { compact: false, compactInTightHead: false, kind },
         mark: showOwner && mark !== undefined ? { kind: "thread", ...mark } : undefined,
         status:
-          status === undefined && settled?.word === undefined
+          opening || (status === undefined && settled?.word === undefined)
             ? undefined
             : {
                 issue: status,

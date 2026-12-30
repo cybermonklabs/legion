@@ -260,19 +260,25 @@ function MarkingLine({
       ? count
       : `${count}, which ${agentText.label(approved.by)} approved`;
   };
+  if (mark.read === "failed") {
+    return (
+      <div className="mb-2" data-approval-marking="">
+        <QueryError
+          message={markedWords(name, version, mark, counted)}
+          onRetry={mark.retry}
+          retrying={mark.retrying}
+        />
+      </div>
+    );
+  }
   return (
     <p
       // biome-ignore lint/plugin/literal-style: the change line stands at z-[5], over the document's own positioned blocks and under the head's first line (z-10), whose menus must open over it
-      className={`mb-2 flex flex-wrap items-center gap-x-2 text-xs ${textMutedOnSurface} ${onNextChange === undefined ? "" : `sticky top-(--pane-head-line) z-[5] py-1 ${pagePaneBg}`}`}
+      className={`mb-2 flex flex-wrap items-center gap-x-2 text-xs ${textMutedOnSurface} ${onNextChange === undefined ? "" : `sticky top-[var(--pane-head-line,0px)] z-[5] py-1 ${pagePaneBg}`}`}
       data-approval-marking=""
       data-pane-stuck-line={onNextChange === undefined ? undefined : ""}
     >
       {markedWords(name, version, mark, counted)}
-      {mark.read === "failed" ? (
-        <Button onClick={mark.retry} pending={mark.retrying} variant="ghost">
-          Retry
-        </Button>
-      ) : null}
       {onNextChange === undefined ? null : (
         <Button onClick={onNextChange} variant="ghost">
           Next change
@@ -376,10 +382,12 @@ function ApprovalBody({
   const pickedBaselineQuery = useQuery(versionRead(pickedId, pickedBaseline, settled));
   const pickedVersionQuery = useQuery(versionRead(pickedId, pickedVersion, settled));
   const versionUnread =
-    pickedVersionQuery.isError ||
+    pickedVersionQuery.isLoadingError ||
     (pickedVersionQuery.isSuccess && !isText(pickedVersionQuery.data));
   const pickFailed =
-    pickedQuery.isError || versionUnread || (picked !== undefined && latestVersion === undefined);
+    pickedQuery.isLoadingError ||
+    versionUnread ||
+    (picked !== undefined && latestVersion === undefined);
   const pickReady =
     settled &&
     picked !== undefined &&
@@ -538,10 +546,12 @@ function ApprovalBody({
               {pickFailed ? (
                 <QueryError
                   message={
-                    pickedQuery.isError ? `Could not open ${pickedName}.` : DOCUMENT_READ_FAILED
+                    pickedQuery.isLoadingError
+                      ? `Could not open ${pickedName}.`
+                      : DOCUMENT_READ_FAILED
                   }
                   onRetry={() => {
-                    if (pickedQuery.isError || latestVersion === undefined) {
+                    if (pickedQuery.isLoadingError || latestVersion === undefined) {
                       void pickedQuery.refetch();
                     }
                     if (versionUnread) void pickedVersionQuery.refetch();
@@ -619,6 +629,7 @@ function DecisionBody({
       anchoredThread={undefined}
       around={(document, at) => {
         const head = columnHead({ ask, viewer });
+        const drawn = at.ready && at.showsDocument && !wordingHeld;
         return (
           <AskCard
             approvalState={<ApprovalLines gate={rowApprovalGate({ ask, kind: "ask" })} />}
@@ -631,8 +642,8 @@ function DecisionBody({
               ...head,
               actions: {
                 ...head.actions,
-                onShowInDocument: at.showsDocument ? at.skipToBlock : undefined,
-                onSkipToAnswer: at.showsDocument ? at.releasePlacement : undefined,
+                onShowInDocument: drawn ? at.skipToBlock : undefined,
+                onSkipToAnswer: drawn ? at.releasePlacement : undefined,
               },
             }}
             initialThread={{ ask, ...ask.thread }}

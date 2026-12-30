@@ -317,7 +317,7 @@ Some rows in the Inbox are threads rather than open questions:
 
 A thread row shows what the thread is about, who it belongs to, and when it was last written in,
 with a dot while it holds something you have not read. Open the row and the thread is drawn
-whole: every message, each one you have not read marked **New**, and the box to reply at the end.
+whole: every message, each one you have not read marked with a dot, and the box to reply at the end.
 A reply you write here goes exactly where one written on the thread's own page goes.
 
 Reading a thread marks it read and leaves its row in place.

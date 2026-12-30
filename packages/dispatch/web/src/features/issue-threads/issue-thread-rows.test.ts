@@ -172,8 +172,20 @@ test("the reader's own row of a thread, with its read state, stands in for the b
     streams([COMMENTS], true),
     new Map([[built.thread_id, mark]])
   );
-  expect(merged.rows[0]).toBe(mark);
+  expect(merged.rows[0]).toEqual(mark);
   expect(merged.rows.filter((row) => row.unread)).toEqual([mark]);
+});
+
+test("the reader's own row of a thread shows the issue's priority of now, not the one its read held", () => {
+  const source = COMMENTS.threads?.[0];
+  if (source === undefined) throw new Error("the recorded page holds no thread");
+  const built = issueThreadRow({ ...ISSUE, priority: 3 }, { kind: "comment", row: source });
+  const merged = mergeIssueThreads(
+    { ...ISSUE, priority: 1 },
+    streams([COMMENTS], true),
+    new Map([[built.thread_id, { ...built, unread: true }]])
+  );
+  expect(issuePriority(merged.rows[0] as MyReplyRow)).toMatchObject({ level: 1, own: 1 });
 });
 
 test("a thread read twice is drawn once", () => {

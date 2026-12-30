@@ -30,9 +30,10 @@ interface ThreadPaneHeadProps {
 function RowThreadHead({
   ask,
   mark,
+  opening = false,
   sectionBlockId,
   thread,
-}: ThreadPaneHeadProps & { ask?: ThreadHeadAsk }): ReactNode {
+}: ThreadPaneHeadProps & { ask?: ThreadHeadAsk; opening?: boolean }): ReactNode {
   const row = inboxThreadRow(thread);
   return (
     <ThreadHead
@@ -43,6 +44,7 @@ function RowThreadHead({
       kind={threadType(thread)}
       mark={mark}
       openPage={threadPagePath({ sectionBlockId, thread })}
+      opening={opening}
       owner={row.kind === "agent" ? { session: row.session } : threadOwner(row)}
       priority={row.kind === "agent" || row.issue === undefined ? undefined : issuePriority(row)}
       reference={threadReferenceRoute(thread)}
@@ -51,8 +53,8 @@ function RowThreadHead({
 }
 
 function AskRowThreadHead(props: ThreadPaneHeadProps): ReactNode {
-  const ask = useQuery({ ...askThreadQuery(props.thread.thread_id), enabled: false }).data?.ask;
-  return <RowThreadHead {...props} ask={ask} />;
+  const read = useQuery({ ...askThreadQuery(props.thread.thread_id), enabled: false });
+  return <RowThreadHead {...props} ask={read.data?.ask} opening={read.isPending} />;
 }
 
 export function ThreadPaneHead(props: ThreadPaneHeadProps): ReactNode {
