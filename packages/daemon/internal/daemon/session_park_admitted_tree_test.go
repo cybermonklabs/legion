@@ -36,7 +36,8 @@ const (
 	admittedParkSession = "ses-other"
 	admittedParkProven  = "ses-proven-park"
 	admittedParkExit    = 60 * time.Second
-	admittedParkQuiet   = 10 * time.Second
+	admittedParkQuiet   = 3 * time.Second
+	admittedParkSweep   = 2 * time.Second
 	admittedParkRule    = "DISPATCH_PARENT_STATUS_RULE_PROJECTS="
 )
 
@@ -92,62 +93,108 @@ type admittedParkRow struct {
 	stopSeq              int64
 }
 
+func admittedParkWhole(name string) admittedParkOptions {
+	return admittedParkOptions{grandchildren: []string{name}, outsiders: []string{name}, active: []string{name}}
+}
+
+var admittedParkSessionActor = map[string]string{"kind": "session", "id": admittedParkSession}
+
+func (p *admittedParkRig) parkProven(t *testing.T, tree admittedParkTree) {
+	t.Helper()
+	p.setting(t, false)
+	p.park(t, tree, p.provenPark(tree.root), "session:"+admittedParkProven, true, false)
+}
+
 func TestASessionsCommittedParkOfAnAdmittedRootEndsItsOpenChildsWorkerProcess(t *testing.T) {
 	t.Parallel()
-	began := time.Now()
-	parked := []string{"compatibility", "proven", "reverse", "person"}
-	p := newAdmittedParkRigWith(t, admittedParkOptions{grandchildren: parked, outsiders: parked, active: parked},
-		"compatibility", "proven", "reverse", "person", "title", "protected", "withheld")
-	compatibility, proven, reverse, person, title, protected, withheld := p.trees[0], p.trees[1], p.trees[2], p.trees[3], p.trees[4], p.trees[5], p.trees[6]
-	sessionActor := map[string]string{"kind": "session", "id": admittedParkSession}
-	p.step("session-park-compatibility-mode", func(t *testing.T) {
-		p.setting(t, false)
-		p.park(t, compatibility, func(t *testing.T) (int, []byte) {
-			return dispatchAnswerWith(t, p.board.base, http.MethodPatch, "/api/v1/issues/"+compatibility.root,
-				map[string]any{"status": "backlog", "actor": sessionActor}, bearing(scratchAgentToken))
-		}, "session:"+admittedParkSession, false, true)
-	})
-	p.step("proven-session-park", func(t *testing.T) {
-		p.setting(t, false)
-		p.park(t, proven, p.provenPark(proven.root), "session:"+admittedParkProven, true, false)
-	})
-	p.step("lawful-resume-then-replay", func(t *testing.T) {
-		p.resumeThenReplay(t, proven)
-	})
-	p.step("proven-session-park-notice-first", func(t *testing.T) {
-		p.setting(t, false)
-		p.parkInOrder(t, reverse, p.provenPark(reverse.root), "session:"+admittedParkProven, true, false, true)
-	})
-	p.step("person-park", func(t *testing.T) {
-		p.park(t, person, func(t *testing.T) (int, []byte) {
-			return dispatchAnswerWith(t, p.board.base, http.MethodPatch, "/api/v1/issues/"+person.root,
-				map[string]any{"status": "backlog"}, signedInAsThePerson)
-		}, "", false, false)
-	})
-	p.step("withheld-stop-recovered-from-history-across-a-restart", func(t *testing.T) {
-		p.setting(t, false)
-		p.withheld(t, withheld, []admittedParkTree{compatibility, proven, reverse, person})
-	})
-	p.step("a-persons-retitle-of-the-parked-root-keeps-its-stop", func(t *testing.T) {
-		p.setting(t, false)
-		p.parkedEdit(t, reverse, "title", map[string]any{"title": "A person renamed the parked root"}, signedInAsThePerson)
-	})
-	p.step("a-sessions-retitle-of-the-parked-root-keeps-its-stop", func(t *testing.T) {
-		p.setting(t, false)
-		p.parkedEdit(t, reverse, "title", map[string]any{"title": "A session renamed the parked root", "actor": sessionActor}, bearing(scratchAgentToken))
-	})
-	p.step("a-move-between-parked-states-keeps-the-stop", func(t *testing.T) {
-		p.parkedEdit(t, reverse, "status", map[string]any{"status": "icebox"}, signedInAsThePerson)
-	})
-	p.step("session-title-edit-stops-nothing", func(t *testing.T) {
-		p.titleEdit(t, title, map[string]any{"title": "A renamed admitted root", "actor": sessionActor})
-	})
-	p.step("session-park-refused-with-proven-sessions", func(t *testing.T) {
-		dispatchCall(t, p.board.base, http.MethodPut, "/api/v1/projects/"+p.cfg.Project+"/proven-sessions", nil, nil)
-		p.setting(t, true)
-		p.refusedPark(t, protected, map[string]any{"status": "backlog", "actor": sessionActor})
-	})
-	t.Logf("wall time %s", time.Since(began))
+	p := newAdmittedParkRigWith(t, admittedParkWhole("proven"), "proven")
+	p.parkProven(t, p.trees[0])
+}
+
+func TestACompatibilityModeSessionParkOfAnAdmittedRootEndsItsOpenChildsWorkerProcessAndReplaysOnce(t *testing.T) {
+	t.Parallel()
+	p := newAdmittedParkRigWith(t, admittedParkWhole("compatibility"), "compatibility")
+	tree := p.trees[0]
+	p.setting(t, false)
+	p.park(t, tree, func(t *testing.T) (int, []byte) {
+		return dispatchAnswerWith(t, p.board.base, http.MethodPatch, "/api/v1/issues/"+tree.root,
+			map[string]any{"status": "backlog", "actor": admittedParkSessionActor}, bearing(scratchAgentToken))
+	}, "session:"+admittedParkSession, false, true)
+}
+
+func TestASessionsParkWhoseChildNoticeArrivesFirstEndsTheChildOnce(t *testing.T) {
+	t.Parallel()
+	p := newAdmittedParkRigWith(t, admittedParkWhole("reverse"), "reverse")
+	tree := p.trees[0]
+	p.setting(t, false)
+	p.parkInOrder(t, tree, p.provenPark(tree.root), "session:"+admittedParkProven, true, false, true)
+}
+
+func TestAPersonsParkOfAnAdmittedRootEndsItsOpenChildsWorkerProcess(t *testing.T) {
+	t.Parallel()
+	p := newAdmittedParkRig(t, "person")
+	tree := p.trees[0]
+	p.park(t, tree, func(t *testing.T) (int, []byte) {
+		return dispatchAnswerWith(t, p.board.base, http.MethodPatch, "/api/v1/issues/"+tree.root,
+			map[string]any{"status": "backlog"}, signedInAsThePerson)
+	}, "", false, false)
+}
+
+func TestAParkReplayedAfterALawfulResumeStopsNothing(t *testing.T) {
+	t.Parallel()
+	p := newAdmittedParkRig(t, "resume")
+	p.parkProven(t, p.trees[0])
+	p.resumeThenReplay(t, p.trees[0])
+}
+
+func TestAWithheldParkIsRecoveredFromDispatchHistoryAcrossARestart(t *testing.T) {
+	t.Parallel()
+	p := newAdmittedParkRig(t, "parked", "withheld")
+	p.parkProven(t, p.trees[0])
+	p.setting(t, false)
+	p.withheld(t, p.trees[1], p.trees[:1])
+}
+
+func TestAPersonsRetitleOfAParkedRootKeepsItsStop(t *testing.T) {
+	t.Parallel()
+	p := newAdmittedParkRig(t, "retitled")
+	p.parkProven(t, p.trees[0])
+	p.parkedEdit(t, p.trees[0], "title", map[string]any{"title": "A person renamed the parked root"}, signedInAsThePerson)
+}
+
+func TestASessionsRetitleOfAParkedRootKeepsItsStop(t *testing.T) {
+	t.Parallel()
+	p := newAdmittedParkRig(t, "retitled")
+	p.parkProven(t, p.trees[0])
+	p.setting(t, false)
+	p.parkedEdit(t, p.trees[0], "title", map[string]any{"title": "A session renamed the parked root", "actor": admittedParkSessionActor}, bearing(scratchAgentToken))
+}
+
+func TestAMoveBetweenParkedStatesKeepsTheStop(t *testing.T) {
+	t.Parallel()
+	p := newAdmittedParkRig(t, "moved")
+	p.parkProven(t, p.trees[0])
+	p.parkedEdit(t, p.trees[0], "status", map[string]any{"status": "icebox"}, signedInAsThePerson)
+}
+
+func TestASessionsTitleEditOfAnAdmittedRootStopsNothing(t *testing.T) {
+	t.Parallel()
+	p := newAdmittedParkRig(t, "title")
+	p.titleEdit(t, p.trees[0], map[string]any{"title": "A renamed admitted root", "actor": admittedParkSessionActor})
+}
+
+func TestASessionsParkIsRefusedWhereTheProjectHasProvenSessions(t *testing.T) {
+	t.Parallel()
+	p := newAdmittedParkRig(t, "protected")
+	dispatchCall(t, p.board.base, http.MethodPut, "/api/v1/projects/"+p.cfg.Project+"/proven-sessions", nil, nil)
+	p.setting(t, true)
+	p.refusedPark(t, p.trees[0], map[string]any{"status": "backlog", "actor": admittedParkSessionActor})
+}
+
+func TestATaskAddedAfterItsIssuePodWasBuiltStartsAfterThePodsUpdateRound(t *testing.T) {
+	t.Parallel()
+	p := newAdmittedParkRigWith(t, admittedParkOptions{outsiders: []string{"tasks"}}, "tasks")
+	p.tasksRun(t)
 }
 
 func (p *admittedParkRig) provenPark(root string) func(t *testing.T) (int, []byte) {
@@ -346,6 +393,7 @@ func newAdmittedParkRigWith(t *testing.T, options admittedParkOptions, names ...
 	p := &admittedParkRig{pids: t.TempDir(), holds: map[string][]admittedParkHold{}, teams: map[string]admittedParkTeam{}, active: options.active}
 	launchTools, wrap := p.wrapped(t, "legion")
 	p.idleWakeRig = newIdleRigWith(t, idleRigOptions{
+		orphanSweep: admittedParkSweep,
 		configure: func(cfg *config.Config) {
 			cfg.AdmissionCap = 4 * len(names)
 			if options.tokenBroker {
@@ -386,6 +434,7 @@ func newAdmittedParkRigWith(t *testing.T, options admittedParkOptions, names ...
 		launchTools, wrap := p.wrapped(t, "legion-other")
 		p.other = newIdleRigWith(t, idleRigOptions{
 			natsURL:      p.natsURL,
+			orphanSweep:  admittedParkSweep,
 			listenerName: "idlerigother",
 			configure: func(cfg *config.Config) {
 				cfg.AdmissionCap = 4 * len(options.grandchildren)
@@ -493,7 +542,6 @@ func newAdmittedParkRigWith(t *testing.T, options admittedParkOptions, names ...
 			p.holdOutside(t, tree)
 		}
 	}
-	p.tasksRun(t)
 	return p
 }
 
