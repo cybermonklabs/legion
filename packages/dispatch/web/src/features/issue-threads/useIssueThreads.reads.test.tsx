@@ -836,6 +836,48 @@ test("a list that held every thread loads the next page, with no press, when a r
   }
 });
 
+test("a read with no press that fails, after a refetch pushed the last row onto the next page, keeps every row, tries no more by itself, and Show more loads the page", async () => {
+  const next = spyOn(api, "listCommentThreads").mockRejectedValue(absent());
+  try {
+    const client = seededClient({ comments: [commentThread("c-4", 4), commentThread("c-3", 3)] });
+    readSeeds(client);
+    drawThreads(client);
+    const kept = await rowDrawn("reply:c-3");
+    await act(async () => {
+      client.setQueryData(
+        issueCommentThreadsQuery(ISSUE.key).queryKey,
+        page([commentThread("c-5", 5), commentThread("c-4", 4)], true)
+      );
+    });
+    const line = await screen.findByText("Could not load more threads.");
+    expect(line.getAttribute("role")).toBe("alert");
+    const tried = next.mock.calls.length;
+    expect(next.mock.calls.map(([, input]) => input?.before)).toEqual(
+      Array.from({ length: tried }, () => CURSOR)
+    );
+    await rowDrawn("reply:c-5");
+    expect(await rowDrawn("reply:c-3"), "the row pushed past stays").toBe(kept);
+    await act(async () => {
+      const waited = Promise.withResolvers<void>();
+      setTimeout(waited.resolve, 50);
+      await waited.promise;
+    });
+    expect(next.mock.calls.length, "the failed read is not tried again by itself").toBe(tried);
+
+    next.mockResolvedValue({ before: null, remaining: 0, threads: [commentThread("c-3", 3)] });
+    act(() => screen.getByRole("button", { name: /^Show more \(/u }).click());
+    await waitFor(() => expect(screen.queryByText("Could not load more threads.")).toBeNull());
+    expect(next.mock.calls.length).toBe(tried + 1);
+    expect(
+      [...document.querySelectorAll("[data-issue-threads-list] [data-inbox-row]")].map((row) =>
+        row.getAttribute("data-inbox-row")
+      )
+    ).toEqual(["reply:c-5", "reply:c-4", "reply:c-3"]);
+  } finally {
+    next.mockRestore();
+  }
+});
+
 test("Show more after a failed read loads the next page of the read that answered", async () => {
   const lost = spyOn(api, "listCommentThreads").mockRejectedValue(absent());
   const more = spyOn(api, "listMessageThreads").mockResolvedValue({
@@ -1950,6 +1992,37 @@ test("a refresh of the cached list that fails keeps every row, says so with Retr
     await rowDrawn("reply:c-6");
     await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
     expect(await rowDrawn("reply:c-5")).toBe(newest);
+  } finally {
+    refresh.mockRestore();
+  }
+});
+
+test("under Agents, a refresh of the handoffs that fails keeps every handoff row, says so with Retry, and Retry reads the handoffs again and clears the line", async () => {
+  const handoffs = [
+    handoff("handoff-5", "2026-11-26T12:05:00Z"),
+    handoff("handoff-4", "2026-11-26T12:04:00Z"),
+  ];
+  const refresh = spyOn(api, "listHandoffs").mockRejectedValue(absent());
+  try {
+    const client = seededClient({ handoffs });
+    readSeeds(client);
+    drawThreads(client, "&section=agents");
+    const newest = await rowDrawn("handoff:handoff-5");
+    const older = await rowDrawn("handoff:handoff-4");
+    expect(screen.queryByRole("alert")).toBeNull();
+    const key = handoffsQuery(ISSUE.key).queryKey;
+    await act(() => client.invalidateQueries({ queryKey: key }));
+    await waitFor(() => expect(client.getQueryState(key)?.status).toBe("error"));
+    const line = await screen.findByRole("alert");
+    expect(line.textContent).toContain("Couldn't refresh this issue's threads.");
+    expect(await rowDrawn("handoff:handoff-5")).toBe(newest);
+    expect(await rowDrawn("handoff:handoff-4")).toBe(older);
+
+    refresh.mockResolvedValue([handoff("handoff-6", "2026-11-26T12:06:00Z"), ...handoffs]);
+    act(() => inside(line).getByRole("button", { name: "Retry" }).click());
+    await rowDrawn("handoff:handoff-6");
+    await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+    expect(await rowDrawn("handoff:handoff-5")).toBe(newest);
   } finally {
     refresh.mockRestore();
   }
