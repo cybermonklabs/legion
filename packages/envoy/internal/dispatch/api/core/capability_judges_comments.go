@@ -2,12 +2,11 @@ package core
 
 import (
 	"context"
-
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
-	"github.com/sjawhar/envoy/internal/dispatch/inbox"
+	"github.com/sjawhar/envoy/internal/dispatch/inbox/threads"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -72,7 +71,7 @@ func (s *Server) judgeComment(ctx context.Context, q Queryer, caller RuleCaller,
 	if input.Anchor != nil {
 		return s.anchorAtCall(ctx, q, owner, input.Anchor, input.Suggestion != nil)
 	}
-	people, err := VisiblePersonMentions(ctx, q, inbox.MentionWrite{IssueKey: owner.IssueKey, ArtifactID: owner.ArtifactID}, parties.People, parties.explicit)
+	people, err := VisiblePersonMentions(ctx, q, threads.Write{IssueKey: owner.IssueKey, ArtifactID: owner.ArtifactID}, parties.People, parties.Explicit)
 	if err != nil {
 		return nil, err
 	}
@@ -95,7 +94,7 @@ func (s *Server) judgeComment(ctx context.Context, q Queryer, caller RuleCaller,
 			return nil, err
 		}
 	}
-	unknown, err := inbox.UnknownExplicitMention(ctx, q, people, parties.explicit)
+	unknown, err := threads.UnknownExplicitMention(ctx, q, people, parties.Explicit)
 	if err != nil {
 		return nil, err
 	}
