@@ -29,7 +29,6 @@ async function panelOf(trigger: Locator): Promise<string> {
   return panel;
 }
 
-/** The scroll offset of the panel and of each box in it that scrolls. */
 async function scrollsOf(page: Page, panel: string): Promise<number[]> {
   return page
     .locator(panel)
@@ -55,13 +54,6 @@ export type PopoverScene = {
   readonly project: string;
 };
 
-/**
- * The project's Issues list, loaded once for each read of it at the window's size: the design
- * audits of its control bar on the list as loaded, then of its Status filter as it opens, then
- * what stands under each filter's Clear row (`expectFootClean`). The control bar's audits open
- * nothing. The Status filter's audits scroll its list under a finger and put it back, so the
- * row reads that the panel is still open and scrolled as it opened before the foot is read.
- */
 async function listPopovers(
   page: Page,
   project: string,
@@ -82,10 +74,10 @@ async function listPopovers(
   const status = await panelOf(trigger);
   const opened = await scrollsOf(page, status);
   await expectDesignAudits(page, status, "the Issues list's Status filter");
-  await expect(trigger, `${where}: the Status filter stays open through its audits`).toHaveAttribute(
-    "aria-expanded",
-    "true"
-  );
+  await expect(
+    trigger,
+    `${where}: the Status filter stays open through its audits`
+  ).toHaveAttribute("aria-expanded", "true");
   expect(
     await scrollsOf(page, status),
     `${where}: the Status filter's audits leave it scrolled as it opened`
@@ -136,7 +128,6 @@ async function footOf(page: Page, panel: string) {
   });
 }
 
-/** Shows the open `panel`'s Clear row, picking its first choice where nothing is picked yet. */
 async function withClear(page: Page, panel: string): Promise<string> {
   const clear = page.locator(panel).getByRole("button", { name: /^Clear/ });
   if (!(await clear.isVisible())) await page.locator(panel).getByRole("option").first().click();
@@ -150,7 +141,6 @@ async function openFilterWithClear(page: Page, name: "Labels" | "Status"): Promi
   return withClear(page, await panelOf(trigger));
 }
 
-/** What stands under the Clear row of the open Status filter `status`, then of the Labels filter. */
 async function expectFootClean(page: Page, status: string, where: string): Promise<void> {
   const statusFoot = await footOf(page, await withClear(page, status));
   expect(statusFoot, `${where}: the Status filter scrolls and draws its Clear row`).toMatchObject({
@@ -208,8 +198,6 @@ async function pressesAboveClear(page: Page, panel: string): Promise<PressAboveC
   });
 }
 
-/** Under a finger, a press just above each filter's Clear row lands on the choice above it. The
- *  feet of the filters are read on the audits' load (`listPopovers`). */
 async function pressesWithFinger(page: Page, scene: PopoverScene): Promise<void> {
   await page.goto(`/projects/${scene.project}/issues`);
   await expect(page.getByRole("table", { name: "Project issues table" })).toBeVisible();

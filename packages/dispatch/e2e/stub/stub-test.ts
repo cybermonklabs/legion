@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
-import { test as base, type BrowserContext, type Page, type Route } from "@playwright/test";
+import { type BrowserContext, test as base, type Page, type Route } from "@playwright/test";
 
 import { keepTodaysConversation } from "../conversation-option";
 import { isLiveSocketUrl } from "../live-socket-watch";
@@ -68,15 +68,11 @@ function fulfil(route: Route, { body, headers, status }: ReplayedAnswer): Promis
 
 export function stubbed<Scene>(seed: () => Promise<Scene>) {
   const scened = new Set<string>();
-  // How `scene` answers a page of its context: the replay's routes, or the recorder's capture.
   const answerers = new WeakMap<BrowserContext, (page: Page) => Promise<void>>();
   return base.extend<{
     abortsUnanswered: KnownMisses;
     scene: Scene;
     deadRecordingGuard: undefined;
-    /** Opens another page in the row's context, answered as `page` is: from the row's recording,
-     *  or, while recording, captured into it. A row that waits on time in one page can do that
-     *  waiting in several pages at once. */
     stubPage: () => Promise<Page>;
   }>({
     abortsUnanswered: [knownMisses(), { option: true }],
@@ -222,13 +218,17 @@ export function stubbed<Scene>(seed: () => Promise<Scene>) {
     },
     stubPage: async ({ context, scene }, use) => {
       void scene;
+      const opened: Page[] = [];
       await use(async () => {
         const answer = answerers.get(context);
-        if (answer === undefined) throw new Error("`stubPage` needs the row's `scene` to answer it");
-        const opened = await context.newPage();
-        await answer(opened);
-        return opened;
+        if (answer === undefined)
+          throw new Error("`stubPage` needs the row's `scene` to answer it");
+        const another = await context.newPage();
+        opened.push(another);
+        await answer(another);
+        return another;
       });
+      for (const another of opened) await another.close();
     },
   });
 }

@@ -115,8 +115,7 @@ function harContent(body: Buffer, mimeType: string) {
  * sent on, its answer kept in memory, and the page answered with it; every other request goes to
  * the server and is kept nowhere, so a token's mint and a `/api/v2` write reach no file, raw or
  * written. Playwright's own HAR recording filters on the URL alone and writes each request it
- * takes to a raw file before `normalise` reads it. A row's other pages (`stubPage`) record into
- * its first page's `har`.
+ * takes to a raw file before `normalise` reads it.
  */
 export async function captureReads(
   page: Pick<Page, "route">,

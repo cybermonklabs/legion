@@ -32,7 +32,7 @@ import {
 import { COMPACT_VIEWPORT_WIDTH } from "./inbox-threads";
 import { drawnIds } from "./inbox-view";
 import { PHONE_LAYOUT_WIDTH, SPLIT_WIDTH } from "./reading-pane";
-import { settledValue } from "./settled";
+import { settledValue, settlesWithin } from "./settled";
 import { stubbed } from "./stub/stub-test";
 import { expect, type Locator, type Page, type TestInfo } from "./test";
 
@@ -52,65 +52,69 @@ const BAND_AT_MOST = 64;
  * list and the reading pane are both shown and neither covers the other, `phone` where the phone
  * layout's bar stands over the list and the opened item is its phone reading view under its one
  * strip. Anything else is named as found, for the failure. Each read waits two frames of its own,
- * so the reads follow one another with no gap. The page makes the reads in one call, which ends at
- * the first two that agree, or after `expectTimeout` as a poll of them would: the layout read at
- * 337 widths spent one more round trip to the page per width when each read was its own call.
+ * so the reads follow one another with no gap.
  */
 async function layoutNow(page: Page): Promise<string> {
-  const width = page.viewportSize()?.width;
-  const { agreed, layout } = await page.evaluate(async (timeout) => {
-    const twoFrames = () => {
-      const frames = Promise.withResolvers<void>();
-      requestAnimationFrame(() => requestAnimationFrame(() => frames.resolve()));
-      return frames.promise;
-    };
-    const shown = (element: Element | null) =>
-      element?.checkVisibility() === true && element.getBoundingClientRect().width > 0;
-    const read = (): string => {
-      const list = document.querySelector('[data-testid="inbox-list"]');
-      const pane = document.querySelector('[data-testid="inbox-pane"]');
-      const view = document.querySelector('[data-testid="inbox-reading-view"]');
-      const bar = document.querySelector("[data-inbox-phone-bar]");
-      if (view !== null) {
-        if (view.querySelector("[data-inbox-reading-bar]") === null) {
-          return "main's ReadingView (a reading view with no strip) in place of the list";
+  const what = `the layout at ${page.viewportSize()?.width}x${HEIGHT}`;
+  const reads = await settlesWithin(
+    page.evaluate(async (timeout) => {
+      const twoFrames = () => {
+        const frames = Promise.withResolvers<void>();
+        requestAnimationFrame(() => requestAnimationFrame(() => frames.resolve()));
+        return frames.promise;
+      };
+      const shown = (element: Element | null) =>
+        element?.checkVisibility() === true && element.getBoundingClientRect().width > 0;
+      const read = (): string => {
+        const list = document.querySelector('[data-testid="inbox-list"]');
+        const pane = document.querySelector('[data-testid="inbox-pane"]');
+        const view = document.querySelector('[data-testid="inbox-reading-view"]');
+        const bar = document.querySelector("[data-inbox-phone-bar]");
+        if (view !== null) {
+          if (view.querySelector("[data-inbox-reading-bar]") === null) {
+            return "main's ReadingView (a reading view with no strip) in place of the list";
+          }
+          if (bar === null || list === null)
+            return "a phone reading view with no phone bar over a list";
+          if ((bar.compareDocumentPosition(list) & Node.DOCUMENT_POSITION_FOLLOWING) === 0) {
+            return "a phone reading view whose phone bar does not stand over the list";
+          }
+          if (shown(list)) return "a phone reading view beside a shown list";
+          return shown(view) ? "phone" : "a phone reading view that is not shown";
         }
-        if (bar === null || list === null)
-          return "a phone reading view with no phone bar over a list";
-        if ((bar.compareDocumentPosition(list) & Node.DOCUMENT_POSITION_FOLLOWING) === 0) {
-          return "a phone reading view whose phone bar does not stand over the list";
+        if (shown(list) && shown(pane) && list !== null && pane !== null) {
+          if (bar !== null) return "the list and the pane under the phone bar";
+          const left = list.getBoundingClientRect();
+          const right = pane.getBoundingClientRect();
+          if (left.right > right.left + 0.5) {
+            return `the list (${Math.round(left.left)}..${Math.round(left.right)} px) over the pane (${Math.round(right.left)}..${Math.round(right.right)} px)`;
+          }
+          return "side";
         }
-        if (shown(list)) return "a phone reading view beside a shown list";
-        return shown(view) ? "phone" : "a phone reading view that is not shown";
-      }
-      if (shown(list) && shown(pane) && list !== null && pane !== null) {
-        if (bar !== null) return "the list and the pane under the phone bar";
-        const left = list.getBoundingClientRect();
-        const right = pane.getBoundingClientRect();
-        if (left.right > right.left + 0.5) {
-          return `the list (${Math.round(left.left)}..${Math.round(left.right)} px) over the pane (${Math.round(right.left)}..${Math.round(right.right)} px)`;
-        }
-        return "side";
-      }
-      return `neither layout: the list ${shown(list) ? "shown" : "hidden"}, the pane ${pane === null ? "absent" : shown(pane) ? "shown" : "hidden"} and no reading view`;
-    };
-    const end = performance.now() + timeout;
-    await twoFrames();
-    let last = read();
-    while (performance.now() < end) {
+        return `neither layout: the list ${shown(list) ? "shown" : "hidden"}, the pane ${pane === null ? "absent" : shown(pane) ? "shown" : "hidden"} and no reading view`;
+      };
+      const end = performance.now() + timeout;
       await twoFrames();
-      const now = read();
-      if (now === last) return { agreed: true, layout: now };
-      last = now;
-    }
-    return { agreed: false, layout: last };
-  }, expectTimeout);
-  if (!agreed) {
+      let now = read();
+      let last: string;
+      do {
+        last = now;
+        await twoFrames();
+        if (performance.now() > end) return { agreed: false, layout: last };
+        now = read();
+      } while (now !== last);
+      return { agreed: true, layout: now };
+    }, expectTimeout),
+    expectTimeout
+  );
+  if (reads.state === "failed") throw reads.error;
+  if (reads.state === "timed-out" || !reads.value.agreed) {
+    const last = reads.state === "timed-out" ? "" : `; the last read ${reads.value.layout}`;
     throw new Error(
-      `the layout at ${width}x${HEIGHT}: two reads two frames apart never agreed; the last read ${layout}`
+      `${what}: two reads two frames apart never agreed within ${expectTimeout} ms${last}`
     );
   }
-  return layout;
+  return reads.value.layout;
 }
 
 /**
@@ -160,29 +164,32 @@ function columnWidths(page: Page, what: string): Promise<{ list: number; pane: n
   );
 }
 
-/** How many pages read the layout sweep at once. A read waits four frames, and the page draws a
- *  frame on the display's clock, not as fast as it can, so the pages' waits overlap. */
 const SWEEP_PAGES = 3;
 
-/**
- * Reads `layoutNow` at each of `widths` in `pages`, each page over every `pages.length`-th width
- * in turn, upward, so each page crosses the split width once, as one page reading every width
- * does. Returns each width's layout in the order of `widths`.
- */
 async function layoutsAcross(
   pages: readonly Page[],
   widths: readonly number[]
 ): Promise<Map<number, string>> {
+  const span = Math.ceil((widths.length - 1) / pages.length);
   const read = new Map<number, string>();
   const sweeps = await Promise.allSettled(
     pages.map(async (sweeper, index) => {
-      for (const width of widths.filter((_, at) => at % pages.length === index)) {
+      for (const width of widths.slice(index * span, (index + 1) * span + 1)) {
         await sweeper.setViewportSize({ height: HEIGHT, width });
-        read.set(width, await layoutNow(sweeper));
+        const layout = await layoutNow(sweeper);
+        const before = read.get(width);
+        read.set(
+          width,
+          before === undefined || before === layout
+            ? layout
+            : `${before} in one page and ${layout} in the next`
+        );
       }
     })
   );
-  const failed = sweeps.find((sweep) => sweep.status === "rejected");
+  const failed = sweeps.find(
+    (sweep): sweep is PromiseRejectedResult => sweep.status === "rejected"
+  );
   if (failed !== undefined) throw failed.reason;
   return new Map(widths.map((width) => [width, read.get(width) ?? "not read"]));
 }
@@ -192,8 +199,8 @@ async function layoutsAcross(
 // among them. At W - 2 px, W, 1146, 1278 and 1280 px the sidebar is a drawer below 1280 px and
 // docked at 1280 px. At W and at 1280 px the divider keeps the list 320 px and the pane 480 px
 // wide at its default place and at both ends of a drag.
-// SLOW(>=2s): the layout read at 337 widths in `SWEEP_PAGES` pages, five loads read for the
-// sidebar, and six divider places.
+// SLOW(>=2s): the layout read at 337 widths, five loads read for the sidebar, and six divider
+// places.
 async function twoLayouts(
   page: Page,
   stubPage: () => Promise<Page>,
@@ -760,11 +767,9 @@ type Press = "click" | "tap";
  * Loads the Inbox in `size` and presses its third row's age, the part of a row that is neither
  * its owner link nor a control, as a reader opens it. From the split width the column picks a
  * row by itself once the list has drawn, and a press before that pick can land on the pane it
- * opens (`selectRow`), so the press waits for that pick where a column is drawn. `main` draws no
- * column in the side-by-side windows: the wait there ends with no column after 5 s, and the press
- * reads its middle view. Below the split width the phone layout draws no column, so the press
- * waits for none: a column drawn there anyway fails the row's phone layout check. Returns the
- * pressed row's id.
+ * opens (`selectRow`), so from the split width the press waits for that pick where a column is
+ * drawn. `main` draws no column in these windows: the wait there ends with no column, and the
+ * press reads its middle view. Returns the pressed row's id.
  */
 async function openThird(
   page: Page,
@@ -855,6 +860,19 @@ async function row8WithTouch(page: Page, testInfo: TestInfo): Promise<void> {
           `${named}: the item opens in the phone reading view, in the list's place`
         )
         .toBe("phone");
+      expect
+        .soft(
+          await page.evaluate(
+            () =>
+              [...document.querySelectorAll('[data-testid="inbox-pane"]')].filter(
+                (pane) =>
+                  pane.closest('[data-testid="inbox-reading-view"]') === null &&
+                  pane.checkVisibility()
+              ).length
+          ),
+          `${named}: no reading column stands outside the phone reading view`
+        )
+        .toBe(0);
       const strip = view.locator("[data-inbox-reading-bar]");
       for (const name of ["Previous item", "Next item"]) {
         await expect
@@ -963,12 +981,8 @@ function cardParts(page: Page, askId: string): Promise<CardParts | null> {
   }, askId);
 }
 
-/** The card's parts at one of `CARD_WIDTHS`, named by that width. */
 type CardAt = readonly [at: string, parts: CardParts];
 
-/** Opens `ask` at each of `CARD_WIDTHS` in turn and reads the card's parts there once it stands
- *  still. Rows 9 and 10 read the same card from the same load at each width, so one read serves
- *  both: a load of its own for each row read the same parts twice. */
 async function cardAtEachWidth(page: Page, ask: string): Promise<CardAt[]> {
   const cards: CardAt[] = [];
   for (const width of CARD_WIDTHS) {
@@ -1007,7 +1021,7 @@ function row9Card(cards: readonly CardAt[]): void {
 
 // c-fixes row 10: at each Inbox width, and at 1440 px with the divider dragged to each end, the
 // opened question's card takes the whole width of the pane it stands in: its edges stand within
-// 1 px of the pane's content box. At each width it reads the parts row 9 read (`cardAtEachWidth`).
+// 1 px of the pane's content box.
 // A step of the merged card row below.
 async function row10Card(page: Page, scene: LayoutItems, cards: readonly CardAt[]): Promise<void> {
   const ask = scene.asks[0];
@@ -1182,8 +1196,8 @@ async function auditsOnPhone(page: Page): Promise<void> {
   await expectDesignAudits(page, HEAD_AND_LAYOUTS, "the Inbox's phone bar");
 }
 
-// SLOW(>=2s): the layout at 337 widths in three pages, five sidebar loads, divider drags at the
-// split and docked widths, and a selected item widened from the phone layout.
+// SLOW(>=2s): the layout at 337 widths, five sidebar loads, divider drags at the split and docked
+// widths, and a selected item widened from the phone layout.
 test("with a mouse: the Inbox switches layouts once and keeps both columns usable @pr", async ({
   page,
   scene,
