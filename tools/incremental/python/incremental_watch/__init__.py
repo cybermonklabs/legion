@@ -9,6 +9,12 @@ words. In the process that loads the project it calls `load_begins` and `load_is
 This package decides nothing and keeps nothing: what a record means for the next run is up to the
 engine. It knows nothing of the host.
 
+What a stage looks at after it changed that itself, it takes for its own, and its lists leave it out.
+Another stage that runs at the same time can have changed the same place in between. So the record
+says where that was (`own_changed`, `own_seen`, `own_listed`, and `own_lists` for a name that is
+there no more), and from when to when the stage ran, for whoever has the records of all stages of a
+run.
+
 Its limits, each with the smallest example. What a stage takes in one of these ways can change, and
 the stage is kept. `missed` or `unheard` in its record, or `explain`, names each of the first kind:
 
@@ -23,23 +29,34 @@ the stage is kept. `missed` or `unheard` in its record, or `explain`, names each
 - the names in a directory above the project, where a program lists them, but for the four that bun
   looks for there: `subprocess.run(["ls", ".."])`;
 - a variable that is another one in each session: `os.environ["PWD"]`;
-- what came over the network, and what a container read: `docker run image`;
-- what C code reads by itself in the process of the stage, or in one that it forked:
-  `pyarrow.parquet.read_table("words.parquet")`. `unheard` has the name of each package with C code
-  that was loaded, whether it read a file or not;
+- what came over the network, or by a Unix socket that was there before the stage, and what a
+  container read: `docker run image`;
 - what a program read that cannot have the library, such as one of Go, one that was linked without
-  the C library, or one that calls the kernel by itself; and each program, where the host gave
-  `install` no library: `subprocess.run(["cat", "words.txt"])`;
+  the C library, or one that calls the kernel by itself; what a library of C code read that calls
+  the kernel by itself; and what a process did that C code forked, once Python runs in it:
+  `ctypes.CDLL(None).fork()`;
+- each program, and what C code read by itself, where the host gave `install` no library:
+  `subprocess.run(["cat", "words.txt"])`, `pyarrow.parquet.read_table("words.parquet")`. Then
+  `unheard` has the name of each package with C code that was loaded, whether it read a file or not;
 - what a started program reads after it began to watch programs of its own, as a host that runs in a
   stage does.
 
 Nothing names these:
 
+- what an earlier stage of the same process read and found to be what a module has already:
+  `if tables.level != level: tables.level = level`, and then `tables.level` in a later one. An
+  assignment counts whatever came out, but not one that did not run;
+- the same where one line assigns it to more than ten things, for those after the tenth:
+  `for row in tables.rows: row.level = level`;
 - a file of the system or of what is installed: `open("/etc/hosts")`. What a link in there leads to
   is that too, also where it lies in the project;
 - what is no file, directory, variable or program: `time.time()`, `os.cpu_count()`;
+- a Unix socket that is not there, or that another program makes while the stage runs:
+  `connection.connect("service.sock")`;
 - what only one of its own changes needs, without which the stage would fail: the directory of what
   it makes or removes, `os.remove("logs/old.txt")`, and that no other thing is in the same place;
+- that two names are one file, where they were before the stage: it writes `one` and reads that
+  again, and a stage beside it writes `other`, after `ln one other` before the run;
 - whether a file or directory is there that it then makes, or writes from nothing, itself, and what
   others put into such a directory later: `if os.path.exists("out"): shutil.rmtree("out")`, and then
   `os.mkdir("out")`;
@@ -49,18 +66,26 @@ Nothing names these:
 - the size of a file that a started program asks for and does not read:
   `subprocess.run(["test", "-s", "words.txt"])`;
 - a look past `os`, or by a name that was taken from it before `install`: `posix.stat("maybe.txt")`;
-- the rights of a file or directory: `os.access("tool", os.X_OK)`, when a `chmod` follows;
+- the rights of a file or directory, or its owner, where a look at it gives them:
+  `os.stat("tool").st_mode`, when a `chmod` follows. What `os.access` says is compared;
+- that a directory on the way can be searched, where it was: `open("data/words.txt")`, when a
+  `chmod a-x data` follows. The stage would fail, or do without the file;
 - the extended attributes of a file: `os.getxattr("words.txt", "user.note")`;
 - the file system that a path is on: `shutil.disk_usage("data").free`;
 - a file that Python's own `ssl` reads: `context.load_verify_locations("ca.pem")`;
 - a database that SQLite opens beside another one, where the process was not started with the
   library: `connection.execute("attach database 'more.db' as more")`;
 - a shared library that is looked for by its name alone and is not there: `ctypes.CDLL("libx.so")`;
+- what a shared library reads while it is loaded, before anybody calls it: a constructor in C++;
 - the content of a module that was imported before the stage and that a library or a pickle takes by
   its name: `pickle.load(file)`; an import statement of the project is up to the host;
 - a module that is added to an archive on `sys.path`, and the archive from which the host itself
   imports the project: `code.zip`;
 - what a load read before another one began in another thread, as there is one load at a time;
+- what a process used that was forked while the project loads:
+  `multiprocessing.get_context("fork").Pool(1).map(os.path.getsize, ["words.txt"])` in a module;
+- what a started program asks of the C library by a handle of its own:
+  `ctypes.CDLL("libc.so.6").access(b"words.txt", 0)` in a script. In the stage itself it is heard;
 - which library read a file, where a function of the host called it for the project:
   `asked_by_libraries` has it only where the project, or a library that the project called, did.
   Not tried: a pickled object of a library that itself reads and keeps a file while it is unpickled;
@@ -78,7 +103,7 @@ from __future__ import annotations
 
 from incremental_watch._explain import explain
 from incremental_watch._hooks import quiet
-from incremental_watch._library import NO_LIBRARY
+from incremental_watch._library import NO_LIBRARY, NOT_STARTED
 from incremental_watch._library import write as write_library
 from incremental_watch._load import (
     asked_by_libraries,
@@ -103,6 +128,7 @@ from incremental_watch._stage import (
 
 __all__ = [
     "NO_LIBRARY",
+    "NOT_STARTED",
     "Record",
     "asked_by_libraries",
     "before_stages",
