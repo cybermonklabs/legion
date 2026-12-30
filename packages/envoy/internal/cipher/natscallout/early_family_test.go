@@ -39,7 +39,7 @@ func TestEarlyFamilyCallout(t *testing.T) {
 		decision, err := Decide(t.Context(), deps, services, req)
 		require.NoError(t, err)
 		req.UserNkey = userKey
-		user, refused := admit(config.GlobalNATSAccount, inventory, natslevel.Newest(), req, now, decision, nil)
+		user, refused := admit(config.GlobalNATSAccount, inventory, natslevel.Newest(), req, now, decision, nil, nil)
 		require.Nil(t, refused)
 		return deniedPublishes(user)
 	}
