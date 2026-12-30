@@ -8,6 +8,7 @@ import {
 import { keydownHandler } from "@milkdown/prose/keymap";
 import type { EditorState } from "@milkdown/prose/state";
 import type { EditorView } from "@milkdown/prose/view";
+import { resizeObserverOf } from "./scroller-names";
 
 const menus = new WeakMap<EditorView, EditorMenu>();
 const shortcuts = new WeakMap<EditorView, Set<() => boolean>>();
@@ -56,6 +57,18 @@ function keepEditorFocus(button: HTMLButtonElement): void {
   const keep = (event: Event) => event.preventDefault();
   button.addEventListener("pointerdown", keep);
   button.addEventListener("mousedown", keep);
+}
+
+export function onMenuControlResize(
+  view: EditorView,
+  button: HTMLButtonElement,
+  place: () => void
+): () => void {
+  const Sizes = resizeObserverOf(view);
+  if (Sizes === undefined) return () => undefined;
+  const sizes = new Sizes(place);
+  sizes.observe(button);
+  return () => sizes.disconnect();
 }
 
 export function positionMenuControl(

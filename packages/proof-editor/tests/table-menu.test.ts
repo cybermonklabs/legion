@@ -2,10 +2,16 @@ import { expect, test } from "bun:test";
 import { TextSelection, type Transaction } from "@milkdown/kit/prose/state";
 import { selectedRect } from "@milkdown/kit/prose/tables";
 import type { EditorView } from "@milkdown/kit/prose/view";
+import { prosemirrorToYXmlFragment } from "y-prosemirror";
+import * as Y from "yjs";
+import { createProofEditor } from "../src/lib";
+import { createHeadlessProof } from "../src/lib-headless";
+import { withDomWindow } from "./dom-window";
 import { type MarksEditor, withMarksEditor } from "./marks-editor";
-import { control, HOST, items, key, labels, menu } from "./menu-dom";
+import { control, emptyLine, HOST, items, key, LINE, labels, menu } from "./menu-dom";
 import { documentTable, placeInCell, TABLE_ACTIONS, TABLE_DOCUMENT } from "./table-actions";
 import { withTwoEditors } from "./two-editors";
+import { installWindowResizeObserver } from "./window-resize-observer";
 
 const BODY_ACTIONS = [
   "Add row above",
@@ -85,6 +91,39 @@ test("B1: without room, Edit table ends at the first cell's text", async () => {
     expect(pressX >= buttonLeft && pressX < buttonRight).toBe(false);
   });
 });
+
+for (const [name, markdown, putCaret] of [
+  ["Edit table", TABLE_DOCUMENT, (view: EditorView) => placeInCell(view, 2, 1)],
+  ["Insert", LINE, emptyLine],
+] as const) {
+  test(`${name} is placed again when its size changes, until the editor goes`, async () => {
+    const { parseMarkdown } = await createHeadlessProof();
+    const ydoc = new Y.Doc();
+    prosemirrorToYXmlFragment(parseMarkdown(markdown), ydoc.getXmlFragment("prosemirror"));
+    await withDomWindow(async (win) => {
+      const sizes = installWindowResizeObserver();
+      const root = win.document.body.appendChild(win.document.createElement("div"));
+      const handle = await createProofEditor(root as unknown as HTMLElement, {
+        heatMapMode: "hidden",
+        onMarkClick: () => {},
+        onMarkHover: () => {},
+        user: { color: "#0369a1", name: "alice" },
+        ydoc,
+      });
+      putCaret(handle.view);
+      handle.view.focus();
+      handle.setInsertHost(HOST);
+      const button = control(handle.view, name);
+      if (!button) throw new Error(`missing the ${name} button`);
+      button.style.top = "-1px";
+      sizes.resize(button);
+      expect(button.style.top).not.toBe("-1px");
+      await handle.destroy();
+      expect(sizes.watched(button)).toBe(false);
+      sizes.restore();
+    });
+  });
+}
 
 for (const mode of ["no host", "comment", "read"] as const) {
   test(`B2: ${mode} draws no control and does not take Mod+/`, async () => {

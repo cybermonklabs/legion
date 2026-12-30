@@ -580,6 +580,43 @@ test("table menu: a window narrowed across 768 px keeps the button off the cell'
   await expect(tableMenu(page)).toHaveCount(0);
 });
 
+test.describe("with touch on", () => {
+  test.use({ hasTouch: true });
+
+  for (const [from, to] of [
+    [1300, 1260],
+    [1260, 1300],
+  ] as const) {
+    test(`table menu: a window that goes from ${from} to ${to} px keeps the button's press area off the cell's text`, async ({
+      page,
+    }) => {
+      const seeded = await spec.seed(specWithTable(rows, alignment));
+      await page.setViewportSize({ height: 900, width: from });
+      await openDocument(page, seeded);
+      const text = cell(page, 1, 0).locator("p");
+      await placeCaret(page, "after", "A one");
+      const button = async () => {
+        const box = await tableButton(page).boundingBox();
+        if (box === null) throw new Error("the button has no layout");
+        return box;
+      };
+      await expect.poll(async () => (await button()).width).toBe(from < 1280 ? 44 : 28);
+      await page.setViewportSize({ height: 900, width: to });
+      await expect.poll(async () => (await button()).width).toBe(to < 1280 ? 44 : 28);
+      const words = await text.boundingBox();
+      if (words === null) throw new Error("the text has no layout");
+      const { height, y } = await button();
+      await page.touchscreen.tap(words.x + 1, y + height / 2);
+      await expect
+        .poll(() => text.evaluate(() => document.getSelection()?.anchorOffset), {
+          message: "the tap moves the caret from the end of the text to its start",
+        })
+        .toBe(0);
+      await expect(tableMenu(page)).toHaveCount(0);
+    });
+  }
+});
+
 // SLOW(>=2s): Touch places the caret and picks an add and a delete, each with a saved version.
 test("table menu: taps add a row and delete it on a phone @phone @phone-only", async ({ page }) => {
   const document = await spec.seed(specWithTable(rows, alignment));

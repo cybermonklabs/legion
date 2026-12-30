@@ -92,7 +92,7 @@ test.each([...ICON_NAMES])("an icon-only %s button is the markup of IconButton",
   );
 });
 
-test("a held Enter presses a button once, as it presses Button once", () => {
+test("a button stops a repeated Enter, as Button does, and lets the first Enter and a repeated Tab through", () => {
   const { container } = render(<Button>Apply</Button>);
   const stopped = (button: Element, key: string, repeat: boolean) => {
     const event = new KeyboardEvent("keydown", { bubbles: true, cancelable: true, key, repeat });
