@@ -1,0 +1,104 @@
+package natscallout
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"runtime/pprof"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"syscall"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+var (
+	ZZPools                  sync.Map
+	zzDone, zzNs, zzWaitedNs atomic.Int64
+)
+
+func zzCPU() (used, throttled, periods int64) {
+	b, _ := os.ReadFile("/sys/fs/cgroup/cpu.stat")
+	for _, l := range strings.Split(string(b), "\n") {
+		k, v, _ := strings.Cut(l, " ")
+		n, _ := strconv.ParseInt(strings.TrimSpace(v), 10, 64)
+		switch k {
+		case "usage_usec":
+			used = n
+		case "throttled_usec":
+			throttled = n
+		case "nr_throttled":
+			periods = n
+		}
+	}
+	return
+}
+
+func (s *Service) zzWatch() {
+	dir := "/work/follower-evidence/queue"
+	if os.MkdirAll(dir, 0o755) != nil {
+		return
+	}
+	f, err := os.Create(filepath.Join(dir, fmt.Sprintf("%s-%d.jsonl", filepath.Base(os.Args[0]), os.Getpid())))
+	if err != nil {
+		return
+	}
+	out := json.NewEncoder(f)
+	var maxWait, sumSlots, lag int64
+	n := int64(0)
+	last := time.Now()
+	type pool struct{ n, empty, ns, emptyNs int64 }
+	before := map[string]pool{}
+	var ru syscall.Rusage
+	var own int64
+	frozen := 0
+	u0, t0, p0 := zzCPU()
+	for {
+		time.Sleep(5 * time.Millisecond)
+		now := time.Now()
+		lag = max(lag, now.Sub(last).Microseconds()-5000)
+		last = now
+		maxWait = max(maxWait, s.waiting.Load())
+		sumSlots += int64(len(s.slots))
+		if n++; n < 20 {
+			continue
+		}
+		done, ns, waited := zzDone.Swap(0), zzNs.Swap(0), zzWaitedNs.Swap(0)
+		u1, t1, p1 := zzCPU()
+		_ = syscall.Getrusage(syscall.RUSAGE_SELF, &ru)
+		mine := ru.Utime.Nano()/1000 + ru.Stime.Nano()/1000
+		row := map[string]any{"at": now.UTC().Format("15:04:05.000"), "max_wait": maxWait, "slots": sumSlots / n, "done": done,
+			"lag_us": lag, "box_us": u1 - u0, "throttled_us": t1 - t0, "throttled": p1 - p0, "own_us": mine - own}
+		if done > 0 {
+			row["in_slot_us"], row["waited_us"] = ns/done/1000, waited/done/1000
+		}
+		ZZPools.Range(func(k, v any) bool {
+			st := v.(*pgxpool.Pool).Stat()
+			c := pool{st.AcquireCount(), st.EmptyAcquireCount(), int64(st.AcquireDuration()), int64(st.EmptyAcquireWaitTime())}
+			b := before[k.(string)]
+			before[k.(string)] = c
+			if c.n > b.n {
+				row[k.(string)] = map[string]int64{"n": c.n - b.n, "empty": c.empty - b.empty, "wait_us": (c.ns - b.ns) / (c.n - b.n) / 1000, "busy": int64(st.AcquiredConns())}
+			}
+			return true
+		})
+		if done <= 3 && sumSlots/n >= 60 {
+			if frozen++; frozen == 2 || frozen == 4 {
+				if g, err := os.Create(filepath.Join(dir, fmt.Sprintf("%s-%d-%s.stacks", filepath.Base(os.Args[0]), os.Getpid(), now.UTC().Format("150405.000")))); err == nil {
+					_ = pprof.Lookup("goroutine").WriteTo(g, 1)
+					_ = g.Close()
+				}
+			}
+		} else {
+			frozen = 0
+		}
+		if done > 0 || maxWait > 0 {
+			_ = out.Encode(row)
+		}
+		maxWait, sumSlots, lag, n, u0, t0, p0, own = 0, 0, 0, 0, u1, t1, p1, mine
+	}
+}
