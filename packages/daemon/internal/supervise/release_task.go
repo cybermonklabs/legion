@@ -7,11 +7,12 @@ import (
 )
 
 const saveWorkBeforePodEnds = "Push deliverable work to your assigned branch if safe and permitted. If you cannot push work you want to keep there, save it on a new recovery branch from a separate checkout. " +
-	"Record the repository, full branch ref and exact commit on the Dispatch task. If `$LEGION_WORKSPACE` has the same origin, fetch the exact recovery branch there as an origin tracking ref."
+	"Record the repository, full branch ref and exact commit on the Dispatch task. If `$LEGION_WORKSPACE` has the same origin, fetch the exact recovery branch there as an origin tracking ref. " +
+	"When `LEGION_LATTICE_SERVER` is set, push from the Lattice workspace with `jj git push --remote origin --bookmark <branch>`."
 
 func ReleaseTask(round string, deletesAt time.Time) string {
 	at := deletesAt.UTC().Format(time.RFC3339)
-	return fmt.Sprintf(`The daemon releases every pod of this project. It deletes the pod that runs this issue's roles at %[1]s (UTC), and the disk goes with the pod. The disk holds your workspace. The daemon pushes nothing for you. Work that you do not push before %[1]s is lost with the pod.
+	return fmt.Sprintf(`The daemon releases every pod of this project. It deletes the pod that runs this issue's roles at %[1]s (UTC), and the disk goes with the pod. The disk holds your workspace. The daemon pushes nothing for you. Work that you do not push before %[1]s is lost with the pod, unless `+"`LEGION_LATTICE_SERVER`"+` is set: then the next pod restores the workspace from its last save, which the launcher records every five seconds. Push the work in that case too: an edit after the last save is lost, and the next pod starts from a Git checkout if the project turns Lattice off.
 
 The ask is %[2]s. If every asked role of this pod answers, the daemon can delete the pod before that moment. It then deletes the pod once no role is in a turn and each role's last report names no subagent and no background job that runs. Your plugin sends that report at the end of each turn. A turn in progress does not delay that moment.
 
