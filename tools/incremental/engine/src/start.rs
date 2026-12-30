@@ -129,6 +129,11 @@ pub trait Started {
     fn used_by(&mut self, _unit: &str, _files: &[PathBuf], _programs: &[PathBuf]) -> Vec<String> {
         Vec::new()
     }
+    /// Whether anything of a unit looked at one of these paths, in whatever way, or nobody can tell. It has to be asked before
+    /// [`Started::seen`].
+    fn looked_at(&mut self, _unit: &str, _files: &[PathBuf]) -> bool {
+        true
+    }
     /// What its processes used outside the units, where the client accepts [`PLUG_IN`]. It is in the record of a unit only
     /// if the same family of processes did that unit.
     fn beside(&mut self) -> Vec<(Question, Answer)>;
@@ -373,6 +378,10 @@ mod watched {
             self.process.used_by(unit, files, programs)
         }
 
+        fn looked_at(&mut self, unit: &str, files: &[PathBuf]) -> bool {
+            self.process.looked_at(unit, files)
+        }
+
         fn seen(&mut self, unit: &str, made: &[PathBuf], parts: &[PathBuf]) -> Option<Seen> {
             let seen = self.process.seen(unit, made, parts);
             let missing = seen.missing();
@@ -434,6 +443,7 @@ mod watched {
             Ask::Others(path, own) => Question::OthersIn(path, own),
             Ask::May(path, what) => Question::May(path, what),
             Ask::Host(name) => Question::Host(name),
+            Ask::Place(name) => Question::Place(name),
         }
     }
 

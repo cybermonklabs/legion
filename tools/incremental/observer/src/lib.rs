@@ -93,6 +93,9 @@ pub enum Ask {
     Variable(String),
     /// A fact of the machine: one of [`answer::HOST`].
     Host(String),
+    /// Where a place is, with the empty name for the root: the work named a path below it by a whole path, so a result of
+    /// it holds in that checkout alone. The engine gives the answer.
+    Place(String),
 }
 
 /// What was found.
@@ -324,6 +327,14 @@ impl Watched {
     /// and handed to it counts as a use by that other one.
     pub fn used_by(&self, unit: &str, files: &[PathBuf], programs: &[PathBuf]) -> Vec<String> {
         self.world.used_by(unit, files, programs)
+    }
+
+    /// Whether anything that counts for this unit looked at one of these paths: whichever program it was, whether or not
+    /// something was there or the look failed, and also where the unit made that file itself. It is so too where nobody can
+    /// tell: for a unit that nobody marked, where the client does not accept [`PLUG_IN`], and once [`seen`](Self::seen) was
+    /// asked.
+    pub fn looked_at(&self, unit: &str, files: &[PathBuf]) -> bool {
+        self.world.looked_at(unit, files)
     }
 
     /// Whether some process marked the begin of this unit.

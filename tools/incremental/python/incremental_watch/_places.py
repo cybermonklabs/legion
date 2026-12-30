@@ -39,6 +39,12 @@ _OF_A_PACKAGE = re.compile(r"\.(dist-info|egg-info|egg-link|egg)$", re.IGNORECAS
 type _Look = tuple[str, str]
 
 
+@functools.lru_cache(maxsize=1024)
+def _real(path: str) -> str:
+    """Each process asks this again and again for the directories of the system."""
+    return os.path.realpath(path)
+
+
 class Places:
     """What is installed, and what the host keeps for itself. The rest counts.
 
@@ -53,11 +59,13 @@ class Places:
         found = dict.fromkeys(
             os.path.join(place, "")
             for path in (*_SYSTEM, sys.prefix, sys.base_prefix, *self.own)
-            for place in (path, os.path.realpath(path))
+            for place in (path, _real(path))
         )
+        roots = self.root, os.path.join(os.path.realpath(root), "")
         for entry in entries:
-            path = os.path.join(entry, "")
-            if not path.startswith(self.root) and not self.root.startswith(path):
+            path, leads_to = (os.path.join(one, "") for one in (entry, _real(entry)))
+            ways = [(one, root) for one in (path, leads_to) for root in roots]
+            if not any(one.startswith(root) or root.startswith(one) for one, root in ways):
                 found[path] = None
         self._installed = tuple(found)
         self._below = tuple(place for place in found if place.startswith(self.root))
@@ -92,14 +100,30 @@ def places(root: str, own: Iterable[str] = ()) -> Places:
 _places = functools.lru_cache(maxsize=4)(Places)
 
 
+# What leads to a file or directory that a process has open.
+_OPEN = re.compile(
+    r"/(?:proc/(?:self|thread-self|\d+)(?:/task/\d+)?/(?:fd/\d+|cwd|root)"
+    r"|dev/(?:fd/\d+|stdin|stdout|stderr))(?=/|$)"
+)
+
+
 def whole(path: str | bytes | os.PathLike[str] | os.PathLike[bytes]) -> str:
-    """The path from the top of the file system."""
+    """The path from the top of the file system, and not by way of what a process has open: where
+    that leads is known only now."""
     name = path if type(path) is str else os.fsdecode(path)
     if name[:1] != "/":
         try:
             name = f"{posix.getcwd()}/{name}"
         except OSError:  # the directory was deleted, and nothing can be there
             return name
+    while name.startswith(("/proc/", "/dev/")) and (found := _OPEN.match(name)):
+        try:
+            to = posix.readlink(found[0])
+        except OSError:
+            break
+        if to[:1] != "/" or to.endswith(" (deleted)"):  # a pipe, or a file without a name
+            break
+        name = f"{to.rstrip('/')}{name[found.end() :]}" or "/"
     return normal(name)
 
 
@@ -166,7 +190,13 @@ def modules_like_pythons(folder: str) -> list[str]:
     such as `json.py`: a Python that looks there first takes that one. And those that say which
     package is installed there, which `importlib.metadata` looks for in the same places."""
     names = _names(folder)
-    return sorted({*(names & _LIKE_PYTHONS), *filter(_OF_A_PACKAGE.search, names)})
+    like = {name for name in names & _LIKE_PYTHONS if "." in name or _is_package(folder, name)}
+    return sorted({*like, *filter(_OF_A_PACKAGE.search, names)})
+
+
+def _is_package(folder: str, name: str) -> bool:
+    """Not where it holds no code of its own: such a one never goes before another of the name."""
+    return any(there(f"{folder}/{name}/__init__{suffix}") for suffix in _OF_MODULES)
 
 
 def _forms(name: str, names: frozenset[str]) -> list[str]:

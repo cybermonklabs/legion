@@ -17,7 +17,7 @@
 //!
 //! A unit `by:<program>,<program>:<line>` gives the line to a shell, and says that `store` is the memory of these programs. If one
 //! of them is below `tools`, it answers for `tools` too. A unit `startby:<program>,<program>:<what>` is as `start:`, and its part
-//! names these programs too. `me` is this one.
+//! names these programs too. `me` is this one. A unit `unless:` is as `by:`, and its part has no file where it looked at `store/last`.
 
 use serde_json::{Value, json};
 use std::io::{BufRead, Write, stdin, stdout};
@@ -40,6 +40,17 @@ fn work(name: &str, how: &str, what: &str) -> Value {
     let text = |found: std::io::Result<String>| found.unwrap_or_else(|error| error.kind().to_string());
     let found = match how {
         "read" => text(std::fs::read_to_string(what)),
+        // Reads the whole path that stands in the file `what`, as work that knows where the project is.
+        "follow" => {
+            let at = text(std::fs::read_to_string(what));
+            text(std::fs::read_to_string(at.trim()))
+        }
+        // The same with a whole path that it puts together: the file holds the root without its first slash, so no file
+        // holds the path that the call gets, and none holds the root as it stands.
+        "pieces" => {
+            let part = text(std::fs::read_to_string(what));
+            text(std::fs::read_to_string(format!("/{}/data/target.txt", part.trim())))
+        }
         "list" => text(names(what)),
         "told" | "asks" => what.to_owned(),
         "link" => text(std::fs::read_link(what).map(|to| to.display().to_string())),
@@ -51,8 +62,8 @@ fn work(name: &str, how: &str, what: &str) -> Value {
             incremental::clock::settle(&[PathBuf::from(what)]);
             return json!({"file": {"path": what}});
         }
-        "shell" | "by" => {
-            let line = if how == "by" { what.split_once(':').expect("programs and a line").1 } else { what };
+        "shell" | "by" | "unless" => {
+            let line = if how != "shell" { what.split_once(':').expect("programs and a line").1 } else { what };
             let out = std::process::Command::new("/bin/sh").args(["-c", line]).output();
             text(out.map(|out| String::from_utf8_lossy(&out.stdout).into_owned()))
         }
@@ -145,6 +156,11 @@ fn started(unit: &str, what: &str) {
     }
     match what.split_once(':') {
         Some(("read", path)) => drop(std::fs::read(path).expect("the file")),
+        // As `follow` of a unit, but in the program that the unit started: the whole path stands in the file `path`.
+        Some(("follow", path)) => {
+            let at = std::fs::read_to_string(path).expect("the file");
+            drop(std::fs::read(at.trim()).expect("the file that it names"));
+        }
         _ if what == "late" => drop(std::fs::read(&itself)),
         _ if what == "looks-late" => drop(std::fs::symlink_metadata(&itself).expect("its own file")),
         _ if what == "child" => {
@@ -261,12 +277,15 @@ fn main() {
                 let asked = json!([[{"own": ["start", "prog"]}, "yes"]]);
                 ran["parts"] = json!([{"files": ["prog"], "asked": asked, "start": true}]);
             }
-            if ["by", "startby"].contains(&how) {
+            if ["by", "unless", "startby"].contains(&how) {
                 let me = std::env::current_exe().expect("this").display().to_string();
                 let named = what.split(':').next().expect("the programs").split(',');
                 let programs: Vec<&str> = named.map(|one| if one == "me" { &me } else { one }).collect();
                 ran["parts"] = match how {
                     "startby" => json!([{"files": ["prog"], "asked": [], "start": true, "by": programs}]),
+                    "unless" => {
+                        json!([{"files": ["store"], "asked": [], "by": programs, "unless": ["store/last"]}])
+                    }
                     _ if what.starts_with("tools/") => {
                         json!([{"files": ["store"], "asked": [], "by": programs}, {"files": ["tools"], "asked": []}])
                     }

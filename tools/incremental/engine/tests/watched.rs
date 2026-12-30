@@ -12,6 +12,7 @@ use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::fs;
 use std::os::unix::fs::{PermissionsExt, symlink};
+use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -586,6 +587,37 @@ fn the_memory_of_a_program_counts_for_a_unit_in_which_another_program_used_it() 
     assert_eq!(project.ran(), ["handed"]);
 }
 
+/// The memory of a program can also give the result of work that nobody sees then. The plug-in names the file at which the program
+/// looks where that can be, and all of the memory counts for a unit that looked there.
+#[test]
+fn the_memory_of_a_program_counts_as_a_whole_for_a_unit_that_looked_at_the_file_that_the_plug_in_names() {
+    let units = [
+        "plain=unless:/bin/cat:cat store/x",
+        "looks=unless:/bin/cat:cat store/x store/last",
+        "below=unless:/bin/cat,/bin/sh:sh -c 'cat store/x; test -e store/last'",
+        "other=unless:/bin/cat:cat store/x; head -n 1 store/last",
+        "doubts=by:/bin/cat:cat store/x",
+    ];
+    let project = Project::new(&units, &["--watch", "--accept", "plug-in"]);
+    project.scratch.write("store/x", "one\n");
+    project.run();
+    let looked = ["below", "looks", "other"];
+    assert_eq!(project.ran(), ["doubts"], "it is never kept");
+    let says = |unit: &str| {
+        let record = project.records(unit)[0].to_string();
+        (record.contains(r#""store/x""#), record.contains("it answers for what"))
+    };
+    assert_eq!(says("plain"), (false, true));
+    looked.iter().for_each(|unit| assert_eq!(says(unit), (true, false), "{unit}"));
+    assert_eq!(says("doubts"), (true, false), "something is missing in its record, and that can be who used what");
+    project.scratch.write("store/x", "two\n");
+    assert_eq!(project.ran(), ["below", "doubts", "looks", "other"]);
+    // Nothing was there until now.
+    project.scratch.write("store/last", "1\n");
+    assert_eq!(project.ran(), ["below", "doubts", "looks", "other"]);
+    assert_eq!(project.ran(), ["doubts"]);
+}
+
 /// A project with `prog`, the program of each unit `start:`, and two other names of that file: `alias` leads to it, and
 /// `other` is the same file.
 fn with_program(units: &[&'static str]) -> Project {
@@ -931,4 +963,112 @@ fn a_file_that_a_killed_check_changed_is_put_back_with_its_permissions() {
     assert!(scratch.store().put_back(&root).unwrap().is_empty());
     assert_eq!(scratch.read("run.sh"), "was");
     assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o751);
+}
+
+/// Runs the engine under the recorder in `root`, with this store, for these units of the marked plug-in. Gives for each
+/// unit the word that the engine said of it: `kept`, `restored` or `ran`.
+fn in_checkout(store: &Path, root: &Path, units: &[&str], given: &[(&str, String)]) -> BTreeMap<String, String> {
+    let mut engine = Command::new(env!("CARGO_BIN_EXE_incremental-engine"));
+    engine.arg("run").arg("--store").arg(store).arg("--root").arg(root).arg("--watch");
+    // A unit that starts a program names it in a part of its own, for which the plug-in answers.
+    if units.iter().any(|unit| unit.contains("=startby:")) {
+        engine.args(["--accept", "plug-in"]);
+    }
+    for (name, value) in given {
+        engine.args(["--give", name]).env(name, value);
+    }
+    engine.args(["--", env!("CARGO_BIN_EXE_marked-plugin")]).args(units);
+    let ran = engine.output().unwrap();
+    assert!(ran.status.success(), "{}", String::from_utf8_lossy(&ran.stderr));
+    let said = String::from_utf8(ran.stdout).unwrap();
+    let line = |one: &str| {
+        let (word, rest) = one.split_once(' ')?;
+        Some((rest.trim_start().split_once(": ")?.0.to_owned(), word.to_owned()))
+    };
+    said.lines().map(|one| line(one).unwrap_or_else(|| panic!("no line of a unit: {one:?}"))).collect()
+}
+
+/// Two checkouts `a` and `b` of one project with the same bytes, which share a store. Every unit runs in the first. Then
+/// `data/target.txt` of the FIRST changes, so that a unit which reads it by its whole path would give another answer in
+/// the second than its record says. Gives what the engine said of each unit in the second checkout.
+fn in_another_checkout(units: &[&str], given: &dyn Fn(&Path) -> Vec<(&str, String)>) -> BTreeMap<String, String> {
+    let scratch = Scratch::new();
+    for checkout in ["a", "b"] {
+        scratch.write(&format!("{checkout}/data/target.txt"), "A\n");
+        scratch.write(&format!("{checkout}/data/plain.txt"), "the same\n");
+    }
+    let first = scratch.path("a").canonicalize().unwrap();
+    let whole = first.display().to_string();
+    for checkout in ["a", "b"] {
+        // Both checkouts hold the same bytes: the path of the first, whole, and in a piece without its first slash.
+        scratch.write(&format!("{checkout}/data/where.txt"), &format!("{whole}/data/target.txt\n"));
+        scratch.write(&format!("{checkout}/data/part.txt"), &format!("{}\n", whole.trim_start_matches('/')));
+        // The program that a unit `startby:` starts. The same bytes in both checkouts.
+        if units.iter().any(|unit| unit.contains("=startby:")) {
+            let prog = scratch.path(&format!("{checkout}/prog"));
+            fs::copy(env!("CARGO_BIN_EXE_marked-plugin"), &prog).unwrap();
+        }
+    }
+    let store = scratch.store_dir();
+    let said = in_checkout(&store, &first, units, &given(&first));
+    assert!(said.values().all(|word| word == "ran"), "all of them run in the first checkout: {said:?}");
+    scratch.write("a/data/target.txt", "B\n");
+    let second = scratch.path("b").canonicalize().unwrap();
+    in_checkout(&store, &second, units, &given(&first))
+}
+
+#[test]
+fn a_unit_that_named_a_file_of_the_project_by_its_whole_path_runs_in_another_checkout() {
+    let said = in_another_checkout(&["whole=follow:data/where.txt", "plain=read:data/plain.txt"], &|_| Vec::new());
+    assert_eq!(said.get("whole").map(String::as_str), Some("ran"), "{said:?}");
+    assert_ne!(said.get("plain").map(String::as_str), Some("ran"), "the control: it knows no whole path: {said:?}");
+}
+
+#[test]
+fn a_whole_path_that_a_unit_put_together_out_of_pieces_counts_too() {
+    let said = in_another_checkout(&["built=pieces:data/part.txt", "plain=read:data/plain.txt"], &|_| Vec::new());
+    assert_eq!(said.get("built").map(String::as_str), Some("ran"), "{said:?}");
+    assert_ne!(said.get("plain").map(String::as_str), Some("ran"), "the control: {said:?}");
+}
+
+#[test]
+fn a_variable_whose_value_is_the_root_tells_each_unit_where_it_is() {
+    let units = ["plain=read:data/plain.txt"];
+    let said = in_another_checkout(&units, &|root| vec![("WHERE", root.display().to_string())]);
+    assert_eq!(said.get("plain").map(String::as_str), Some("ran"), "{said:?}");
+    let other = in_another_checkout(&units, &|_| vec![("WHERE", "nowhere".to_owned())]);
+    assert_ne!(other.get("plain").map(String::as_str), Some("ran"), "the control: it names no root: {other:?}");
+}
+
+#[test]
+fn an_argument_of_the_plug_in_that_is_the_root_tells_each_unit_where_it_is() {
+    let names_the_root = |says_where: bool| {
+        let scratch = Scratch::new();
+        for checkout in ["a", "b"] {
+            scratch.write(&format!("{checkout}/data/plain.txt"), "the same\n");
+        }
+        let (first, second) = (scratch.path("a").canonicalize().unwrap(), scratch.path("b").canonicalize().unwrap());
+        let told =
+            format!("other=told:{}", if says_where { first.display().to_string() } else { "nowhere".to_owned() });
+        let units = ["plain=read:data/plain.txt", &told];
+        let store = scratch.store_dir();
+        let said = in_checkout(&store, &first, &units, &[]);
+        assert!(said.values().all(|word| word == "ran"), "{said:?}");
+        in_checkout(&store, &second, &units, &[])
+    };
+    let said = names_the_root(true);
+    assert_eq!(said.get("plain").map(String::as_str), Some("ran"), "{said:?}");
+    let other = names_the_root(false);
+    assert_ne!(other.get("plain").map(String::as_str), Some("ran"), "the control: {other:?}");
+}
+
+/// A plug-in can say that only these programs used something, and what they used alone stays out of the record. The place
+/// is no such use: a whole path says where the work is, whichever program named it. Here the program that the plug-in
+/// answers for is the only one that names it, and the unit still holds in its checkout alone.
+#[test]
+fn a_whole_path_of_a_program_that_the_plug_in_answers_for_holds_the_unit_in_its_checkout() {
+    let units = ["started=startby:prog:follow:data/where.txt", "plain=read:data/plain.txt"];
+    let said = in_another_checkout(&units, &|_| Vec::new());
+    assert_eq!(said.get("started").map(String::as_str), Some("ran"), "{said:?}");
+    assert_ne!(said.get("plain").map(String::as_str), Some("ran"), "the control: it knows no whole path: {said:?}");
 }
