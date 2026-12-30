@@ -142,13 +142,18 @@ func TestASearchWhoseDisplayTreesAreHeldAnswersWithinTheReadsBound(t *testing.T)
 	testserver.EndSearchStatementsAt(t, served, bound)
 	*api.ServerSearchFallbackBudgetForTest(served) = fallback
 	api.ServerDetachedForTest(served).Wait()
-	for _, conn := range database.Pool.AcquireAllIdle(t.Context()) {
-		_, err := texttrees.ReadKeysOn(t.Context(), conn, []texttrees.Key{{Mode: pmdoc.DisplayLatest}})
-		conn.Release()
-		if err != nil {
-			t.Fatalf("prepare the read of the display trees: %v", err)
+	func() {
+		for range database.Pool.Stat().IdleConns() {
+			tx, err := database.Pool.Begin(t.Context())
+			if err != nil {
+				t.Fatalf("take an idle connection: %v", err)
+			}
+			defer func() { _ = tx.Rollback(t.Context()) }()
+			if _, err := texttrees.ReadKeysOn(t.Context(), tx, []texttrees.Key{{Mode: pmdoc.DisplayLatest}}); err != nil {
+				t.Fatalf("prepare the read of the display trees: %v", err)
+			}
 		}
-	}
+	}()
 
 	var held atomic.Pointer[tableHold]
 	release := func() {

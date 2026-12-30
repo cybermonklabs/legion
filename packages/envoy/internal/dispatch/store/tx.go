@@ -9,6 +9,8 @@ import (
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 )
 
 // BeforeCommit is a step that a transaction which wrote takes just before COMMIT, inside that
@@ -17,9 +19,9 @@ type BeforeCommit func(ctx context.Context, tx pgx.Tx) error
 
 // BeforeCommitError is the failure of a transaction's BeforeCommit step: the transaction rolled
 // back and its COMMIT was never sent, so nothing it wrote is stored. Err is the step's own failure,
-// which errors.Is and errors.As reach and whose message it keeps. A caller that must tell a write
-// that may have landed from one that did not reads it: a step the caller's deadline ended is
-// still a COMMIT that never ran, though pgx reports the step's statement as sent.
+// which errors.Is and errors.As reach and whose message it keeps. A step the caller's deadline
+// ended is still a COMMIT that never ran, though pgx reports the step's statement as sent. A caller
+// that must tell a write that may have landed from one that did not asks CommitWasNotSent.
 type BeforeCommitError struct {
 	Err error
 }
@@ -27,6 +29,27 @@ type BeforeCommitError struct {
 func (e *BeforeCommitError) Error() string { return e.Err.Error() }
 
 func (e *BeforeCommitError) Unwrap() error { return e.Err }
+
+// CommitNotSentError proves COMMIT was not sent, so none of the transaction's writes can commit.
+// Err retains the cause and its message for callers that also handle cancellation.
+type CommitNotSentError struct {
+	Err error
+}
+
+func (e *CommitNotSentError) Error() string { return e.Err.Error() }
+
+func (e *CommitNotSentError) Unwrap() error { return e.Err }
+
+// CommitWasNotSent reports whether a Commit error proves that COMMIT was never sent.
+// Use it only on a returned COMMIT error, not an arbitrary statement error: a BeforeCommit
+// step can send SQL and still fail before COMMIT. Cancellation alone proves nothing about
+// whether COMMIT reached the server, and this proof does not authorize a retry. A COMMIT that
+// PostgreSQL received and refused stores nothing either, and is not reported here.
+func CommitWasNotSent(err error) bool {
+	var notSent *CommitNotSentError
+	var stepFailed *BeforeCommitError
+	return errors.As(err, &notSent) || errors.As(err, &stepFailed) || pgconn.SafeToRetry(err)
+}
 
 type beforeCommitKey struct{}
 type beforeRequestWriteCommitKey struct{}
@@ -204,6 +227,10 @@ func (t *classedTx) Commit(ctx context.Context) error {
 		t.endSavepoint(true)
 		return err
 	}
+	if accesslog.ClientEnded(ctx) {
+		_ = t.Rollback(ctx)
+		return &CommitNotSentError{Err: ctx.Err()}
+	}
 	wrote := t.state.holdsWrite()
 	if err := t.state.oracle.judge(ctx, t.inner.Conn(), wrote); err != nil {
 		_ = t.Rollback(ctx)
@@ -230,7 +257,7 @@ func (t *classedTx) Rollback(ctx context.Context) error {
 		return err
 	}
 	defer t.state.end()
-	return t.inner.Rollback(ctx)
+	return Rollback(ctx, t.inner)
 }
 
 func (t *classedTx) endSavepoint(keep bool) {

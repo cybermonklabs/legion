@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -28,8 +29,10 @@ func refuseTextSettings(conn *pgx.Conn) error {
 	return nil
 }
 
+const discardTimeout = time.Second
+
 func discard(ctx context.Context, conn *pgxpool.Conn) {
-	closing, cancel := context.WithTimeout(context.WithoutCancel(ctx), snapshotRollbackTimeout)
+	closing, cancel := context.WithTimeout(context.WithoutCancel(ctx), discardTimeout)
 	defer cancel()
 	_ = conn.Conn().Close(closing)
 	conn.Release()

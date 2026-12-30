@@ -1,6 +1,6 @@
 import { JSON_SEQUENCE_MAX } from "./envoy-native-frames";
-import { oneForm, RecordReader } from "./envoy-native-record-reader";
-import { HEARTBEAT_REFUSAL_CODE_PATTERN, requestId } from "./envoy-native-heartbeat";
+import { HEARTBEAT_REFUSAL_CODE_PATTERN } from "./envoy-native-heartbeat";
+import { oneForm, RecordReader, requestId } from "./envoy-native-record-reader";
 import { compareBytes, number, objectText, quoted, textBytes } from "./envoy-native-text";
 
 export const SESSION_CALL_REFUSALS = [
@@ -8,6 +8,7 @@ export const SESSION_CALL_REFUSALS = [
   "bad_request",
   "other_mailbox",
   "no_list",
+  "list_too_large",
 ] as const;
 /** The most bytes of a `mailbox_id` or a `log_id`, which is a text without a meaning for its reader. */
 export const SESSION_STORE_ID_MAX_BYTES = 97;
@@ -70,7 +71,7 @@ export function isWord(value: unknown): value is string {
   return typeof value === "string" && SESSION_WORD_PATTERN.test(value);
 }
 
-export function storeId(reader: RecordReader, key: "mailbox_id" | "log_id"): string {
+export function storeId(reader: RecordReader, key: "mailbox_id" | "log_id" | "list_id"): string {
   return reader.matching(key, (value) => SESSION_STORE_ID_PATTERN.test(value), STORE_ID);
 }
 
@@ -129,4 +130,32 @@ export function answerText<Result>(
       ? ["refusal", refusalText(answer.refusal)]
       : ["result", text(answer.result)],
   ]);
+}
+
+export function texts(reader: RecordReader, key: string): readonly string[] {
+  return reader
+    .array(key)
+    .map((value, i) =>
+      typeof value === "string" ? value : reader.fail(`${key} ${i} is not a string`)
+    );
+}
+
+export function textsText(values: readonly string[]): string {
+  return list(values.map(quoted));
+}
+
+export function words(reader: RecordReader, key: string): readonly string[] {
+  return texts(reader, key).map((value, i) =>
+    isWord(value) ? value : reader.fail(`${key} ${i} is not ${WORD}`)
+  );
+}
+
+export function takenOff(reader: RecordReader): ReadonlyMap<string, readonly string[]> {
+  const topics = reader.object("taken_off");
+  return new Map(
+    topics.names().map((reason) => {
+      if (!isWord(reason)) topics.fail(`a reason is not ${WORD}`);
+      return [reason, texts(topics, reason)];
+    })
+  );
 }
