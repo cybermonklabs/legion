@@ -655,6 +655,33 @@ test("an Unfollow confirmed keeps the focus while its write is out, and a press 
   }
 });
 
+test("an Unfollow held by its write tells a screen reader it is busy, and stops when the write ends", async () => {
+  const out = Promise.withResolvers<void>();
+  const page = await renderRecipients({ removeFollower: () => out.promise });
+  try {
+    const section = screen.getByRole("region", { name: "Recipients" });
+    const unfollow = () =>
+      within(section).getAllByRole("button", { name: /^Unfollow/ })[1] as HTMLButtonElement;
+    expect(unfollow().getAttribute("aria-busy")).toBeNull();
+    act(() => unfollow().focus());
+    await page.user.keyboard("{Enter}");
+    const dialog = screen.getByRole("dialog", { name: "Unfollow" });
+    act(() => within(dialog).getByRole("button", { name: "Confirm" }).focus());
+    await page.user.keyboard("{Enter}");
+    await waitFor(() => expect(unfollow().textContent).toBe("Unfollowing…"));
+    expect(unfollow().getAttribute("aria-busy")).toBe("true");
+    expect(heldNotDisabled(unfollow(), "Unfollow")).toBe(true);
+
+    await act(async () => out.resolve());
+    await waitFor(() => expect(unfollow().getAttribute("aria-busy")).toBeNull());
+    expect(unfollow().textContent).toBe("Unfollow");
+    expect(unfollow().getAttribute("aria-disabled")).toBeNull();
+  } finally {
+    out.resolve();
+    page.unmount();
+  }
+});
+
 test("an Unsubscribe confirmed keeps the focus through its write and the read after it, until that read takes its chip away", async () => {
   const out = Promise.withResolvers<void>();
   const unsubscribed: string[] = [];
@@ -840,6 +867,66 @@ test("AskRecipients says when the subscribers fetch failed and retries it, inste
   }
 });
 
+test.each([
+  {
+    claimant: null,
+    list: "failed",
+    want: "Its answer and replies may still reach them: this page has not read who is subscribed.",
+  },
+  {
+    claimant: null,
+    list: "has no answer yet",
+    want: "Its answer and replies may still reach them: this page has not read who is subscribed.",
+  },
+  {
+    claimant: "a1a1a1a1a1a1a1a1",
+    list: "failed",
+    want: "A person's answer and replies still reach them through the claim.",
+  },
+  {
+    claimant: null,
+    list: "was read before it failed",
+    want: "Its answer and replies still reach them through a subscription that also covers other issues and documents.",
+  },
+  {
+    claimant: null,
+    list: "was read without that agent before it failed",
+    want: "Its answer and replies will no longer reach them.",
+  },
+])(
+  "the dialog that unfollows an agent, where the list of subscribers $list, claims no more than the page read",
+  async ({ claimant, list, want }) => {
+    const unread = new Error("listener unreachable");
+    const kept =
+      list === "was read without that agent before it failed"
+        ? []
+        : [subscriber("a1a1a1a1a1a1a1a1", "Wider", { via: "notifications.dispatch.>" })];
+    const page = await renderRecipients({
+      props: {
+        claimant,
+        followers: [{ session_id: "a1a1a1a1a1a1a1a1", since: "2026-12-29T06:00:00Z" }],
+      },
+      subscribers: list === "failed" ? unread : kept,
+    });
+    try {
+      const section = screen.getByRole("region", { name: "Recipients" });
+      if (list === "has no answer yet") {
+        page.getIssueSubscribers.mockReturnValue(new Promise<never>(() => undefined));
+        await act(async () => void page.queryClient.resetQueries({ queryKey: ["subscribers"] }));
+      } else if (list !== "failed") {
+        page.getIssueSubscribers.mockRejectedValue(unread);
+        await act(() => page.queryClient.refetchQueries({ queryKey: ["subscribers"] }));
+      }
+      await page.user.click(within(section).getByRole("button", { name: "Unfollow" }));
+      expect(screen.getByRole("dialog", { name: "Unfollow" }).querySelector("p")?.textContent).toBe(
+        `Unfollow session:a1a1a1a1… from this ask? ${want} They will be told.`
+      );
+    } finally {
+      page.unmount();
+    }
+  }
+);
+
 test("AskRecipients says the agent list is refilling and claims no count or offline follower", async () => {
   const refilling = new ApiError(503, { code: "ENVOY_REFILLING", error: AGENT_LIST_REFILLING });
   const page = await renderRecipients({ agents: refilling, subscribers: refilling });
@@ -918,6 +1005,50 @@ test.each([
       await page.user.click(claiming as HTMLElement);
       expect(screen.getByRole("dialog", { name: "Unfollow" })).toHaveTextContent(
         "A person's answer and replies still reach them through the claim. They will be told."
+      );
+    } finally {
+      page.unmount();
+    }
+  }
+);
+
+test.each([
+  ["issue", { artifact_id: null, issue_key: "CORE-1" }],
+  ["document", { artifact_id: "artifact-1", issue_key: null }],
+] as const)(
+  "AskRecipients says an unfollowed session still hears the ask on the %s through a wider subscription, whatever else reaches it",
+  async (_noun, owner) => {
+    const wider = { via: "notifications.dispatch.>" };
+    const agents = [
+      subscriber("a1a1a1a1a1a1a1a1", "Wider alone", { ...wider, removable: false }),
+      subscriber("b2b2b2b2b2b2b2b2", "Both", wider),
+      subscriber("c3c3c3c3c3c3c3c3", "Requested", { ...wider, unsubscribe_requested: true }),
+      subscriber("d4d4d4d4d4d4d4d4", "Claiming", { ...wider, unsubscribe_requested: true }),
+      subscriber("e5e5e5e5e5e5e5e5", "Routed", wider),
+    ];
+    const page = await renderRecipients({
+      props: {
+        claimant: "d4d4d4d4d4d4d4d4",
+        followers: agents.map(({ session_id }) => ({ session_id, since: "2026-12-29T04:00:00Z" })),
+        owner,
+        route: "session:e5e5e5e5e5e5e5e5",
+      },
+      subscribers: agents,
+    });
+    try {
+      const section = screen.getByRole("region", { name: "Recipients" });
+      const said: (string | null | undefined)[] = [];
+      for (const unfollow of within(section).getAllByRole("button", { name: "Unfollow" })) {
+        await page.user.click(unfollow);
+        const dialog = screen.getByRole("dialog", { name: "Unfollow" });
+        said.push(dialog.querySelector("p")?.textContent);
+        await page.user.click(within(dialog).getByRole("button", { name: "Cancel" }));
+      }
+      expect(said).toEqual(
+        ["a1a1a1a1", "b2b2b2b2", "c3c3c3c3", "d4d4d4d4", "e5e5e5e5"].map(
+          (id) =>
+            `Unfollow session:${id}… from this ask? Its answer and replies still reach them through a subscription that also covers other issues and documents. They will be told.`
+        )
       );
     } finally {
       page.unmount();

@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  The Dispatch OpenAPI document describes `POST /api/v2/me/capability-checks`, which tells a caller
+  whether its credential may make one command's call. It includes the route's request and answer
+  shapes.
+time: 2026-12-19T04:00:00Z
+custom:
+    Issue: INFRA-7640

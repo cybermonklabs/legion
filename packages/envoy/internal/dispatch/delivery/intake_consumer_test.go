@@ -559,7 +559,7 @@ func TestAConsumerAnotherProcessIsBoundToIsLeftAlone(t *testing.T) {
 	if err != nil {
 		t.Fatalf("pre-create the durable an earlier release left: %v", err)
 	}
-	held, err := holder.Subscribe(legacy.FilterSubjects[0], func(*natsgo.Msg) {}, natsgo.Bind(testnatsstream.NotificationsStream, consumernames.DispatchDeliveryDurable), natsgo.ManualAck())
+	held, err := holder.JS().Subscribe(legacy.FilterSubjects[0], func(*natsgo.Msg) {}, natsgo.Bind(testnatsstream.NotificationsStream, consumernames.DispatchDeliveryDurable), natsgo.ManualAck())
 	if err != nil {
 		t.Fatalf("bind the other process to the durable: %v", err)
 	}
@@ -827,6 +827,21 @@ var consumerGenerations = map[int]map[string]consumerGenerationRow{
 			maxAckPending: 64,
 		},
 	},
+}
+
+func TestGitHubSubjectsKeepTheirRecordedNames(t *testing.T) {
+	t.Parallel()
+	config := deliveryConsumerConfig(&intakeTuning{maxAckPending: intakeMaxAckPending, messageTimeout: intakeMessageTimeout, ackLanding: intakeAckLanding})
+	recorded := consumerGenerations[consumerConfigGeneration][consumernames.DispatchDeliveryDurable]
+	if got := strings.Join(config.FilterSubjects, ","); got != recorded.filterSubjects {
+		t.Errorf("GitHub intake filters = %s, recorded %s", got, recorded.filterSubjects)
+	}
+	if got := deliveryFallbackConfig(config).FilterSubject; got != "notifications.github.>" {
+		t.Errorf("GitHub fallback filter = %q, recorded notifications.github.>", got)
+	}
+	if jobSubject != "notifications.github.*.*.job.>" {
+		t.Errorf("GitHub job filter = %q, recorded notifications.github.*.*.job.>", jobSubject)
+	}
 }
 
 // If this test fails because it is brittle, delete it.

@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/checkapply"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -45,7 +46,7 @@ func recordJoinedApproval(ctx context.Context, tx pgx.Tx, issue, repo string, nu
 }
 
 func (g *GateReader) confirmJoinedApproval(ctx context.Context, issue, repo string, number int, baseRef, base, head string, evidence taskGateResult, wake bool) error {
-	tx, err := g.s.begin(ctx)
+	tx, err := g.s.Begin(ctx)
 	if err != nil {
 		return err
 	}
@@ -83,7 +84,7 @@ func (g *GateReader) confirmJoinedApproval(ctx context.Context, issue, repo stri
 		return err
 	}
 	if !active {
-		return errReportStale
+		return core.ErrReportStale
 	}
 	if confirmed || wake {
 		return g.publishTaskCarry(ctx, tx, held, evidence.sourceTask)
@@ -161,7 +162,7 @@ func (g *GateReader) settleLandedJoinedTask(ctx context.Context, prior *workflow
 	if err != nil {
 		return err
 	}
-	tree, err := g.s.deps.GitHub.CommitTree(ctx, token, owner, repo, pull.Merge)
+	tree, err := g.s.Deps.GitHub.CommitTree(ctx, token, owner, repo, pull.Merge)
 	if err != nil {
 		return err
 	}
@@ -170,7 +171,7 @@ func (g *GateReader) settleLandedJoinedTask(ctx context.Context, prior *workflow
 	if !errors.As(err, &live) {
 		return err
 	}
-	live.checks, err = liveCheckBlocks(ctx, g.s.deps.Store.Pool, g.s.deps.Docs, live.artifact, nil)
+	live.checks, err = core.LiveCheckBlocks(ctx, g.s.Deps.Store.Pool, g.s.Deps.Docs, live.artifact, nil)
 	if err != nil {
 		return err
 	}
@@ -179,7 +180,7 @@ func (g *GateReader) settleLandedJoinedTask(ctx context.Context, prior *workflow
 
 func (g *GateReader) recordLandedTaskCarry(ctx context.Context, prior *workflowstore.TaskWorkflow, pull *workflowstore.TaskPull, source *workflowstore.TaskAttempt, tree string, live *joinedLiveVerification) error {
 	s := g.s
-	tx, err := s.begin(ctx)
+	tx, err := s.Begin(ctx)
 	if err != nil {
 		return err
 	}
@@ -194,7 +195,7 @@ func (g *GateReader) recordLandedTaskCarry(ctx context.Context, prior *workflows
 	current := held.Pull(pull.Repository, pull.Number)
 	work := held.Attempt(source.ID)
 	if !current.Protected || !workflowstore.PlanTask(work.Definition).ProducesWork() || work.Report == nil {
-		return errReportStale
+		return core.ErrReportStale
 	}
 	if !held.JoinedDeliveryOwed(current, work.Report) {
 		return tx.Commit(ctx)

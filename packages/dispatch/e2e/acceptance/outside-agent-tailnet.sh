@@ -124,7 +124,7 @@ skip_from() {
   for name in $rest_rows; do
     [ "$name" = "$from" ] && on=yes
     [ -n "$on" ] || continue
-    row "$name" "the row as outside-agent-acceptance.md states it" "not run: $reason" UNKNOWN
+    row "$name" "-" "not run: $reason" UNKNOWN
   done
 }
 gate() {

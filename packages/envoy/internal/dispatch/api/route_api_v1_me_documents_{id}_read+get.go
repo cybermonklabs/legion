@@ -4,18 +4,21 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-var _ = declareRoute(routeDecl{
+var _ = core.DeclareRoute(core.RouteDecl{
 	Method:      http.MethodGet,
 	Pattern:     "/api/v1/me/documents/{id}/read",
-	Caller:      callerRule{Kind: callerPerson},
-	Sight:       sightUntilPrivate,
+	Caller:      core.CallerRule{Kind: core.CallerPersonForAPI},
+	Sight:       core.SightUntilPrivateForAPI,
 	Description: "The caller's last read version of a document {artifact_id, version, read_at}; version and read_at are null when they have read none.",
-	Handler:     (*server).getDocumentRead,
-	Successor:   successorIs(http.MethodGet, "/me/marks/{kind}/{id}", "kind=document"),
-	ID:          &idRoute{Kind: "artifact", NotFound: apicode.ArtifactNotFound},
-	Read:        readEntry{Writes: readWritesNothing, AsOf: asOfNoHistory},
-	Shape:       routeShape{Status: http.StatusOK, Response: model.DocumentRead{}},
+	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
+		(&server{Server: apiMoveServer}).getDocumentRead(arg0, arg1)
+	},
+	Successor: core.SuccessorIs(http.MethodGet, "/me/marks/{kind}/{id}", "kind=document"),
+	ID:        &core.IdRoute{Kind: "artifact", NotFound: apicode.ArtifactNotFound},
+	Read:      core.ReadEntry{Writes: core.ReadWritesNothingForAPI, AsOf: core.AsOfNoHistoryForAPI},
+	Shape:     core.RouteShape{Status: http.StatusOK, Response: model.DocumentRead{}},
 })
