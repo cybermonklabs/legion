@@ -36,7 +36,20 @@ func keptRelationshipRequest(t *testing.T, rig *privateProjectRig, authorized bo
 	return rig.serve(request)
 }
 
-func requireKeptRelationshipIssue(t *testing.T, before, after []byte, want []string, unkeyedNoOp bool) {
+func requireNoEligibility(t *testing.T, issue []byte) {
+	t.Helper()
+	var members map[string]json.RawMessage
+	if err := json.Unmarshal(issue, &members); err != nil {
+		t.Fatal(err)
+	}
+	for _, member := range []string{"eligible", "unmet_blockers"} {
+		if value, held := members[member]; held {
+			t.Errorf("a /api/v1 answer holds %s %s, want no such member: %s", member, value, issue)
+		}
+	}
+}
+
+func requireKeptRelationshipIssue(t *testing.T, version string, before, after []byte, want []string, unkeyedNoOp bool) {
 	t.Helper()
 	var original, projected map[string]json.RawMessage
 	if err := json.Unmarshal(before, &original); err != nil {
@@ -62,11 +75,17 @@ func requireKeptRelationshipIssue(t *testing.T, before, after []byte, want []str
 	if err := json.Unmarshal(before, &first); err != nil {
 		t.Fatal(err)
 	}
-	if first.Eligible == nil || *first.Eligible || len(first.UnmetBlockers) <= len(want) {
-		t.Fatalf("the first reply names no unmet blocker beside %v, so it has none to hide: %s", want, before)
-	}
-	if !sameBlockerKeys(issue.UnmetBlockers, want) {
-		t.Errorf("the kept reply names the unmet blockers %v, want those that its caller sees, %v", issue.UnmetBlockers, want)
+	if version == "v1" {
+		for _, body := range [][]byte{before, after} {
+			requireNoEligibility(t, body)
+		}
+	} else {
+		if first.Eligible == nil || *first.Eligible || len(first.UnmetBlockers) <= len(want) {
+			t.Fatalf("the first reply names no unmet blocker beside %v, so it has none to hide: %s", want, before)
+		}
+		if !sameBlockerKeys(issue.UnmetBlockers, want) {
+			t.Errorf("the kept reply names the unmet blockers %v, want those that its caller sees, %v", issue.UnmetBlockers, want)
+		}
 	}
 	for field, value := range original {
 		switch field {
@@ -266,9 +285,9 @@ func TestKeptIssueRepliesFilterRelationshipsMadePrivate(t *testing.T) {
 								t.Errorf("the projection changed the cached status entry %s: got %s, want %s", field, entry[field], value)
 							}
 						}
-						requireKeptRelationshipIssue(t, oldEntry["issue"], entry["issue"], []string{visible}, false)
+						requireKeptRelationshipIssue(t, version, oldEntry["issue"], entry["issue"], []string{visible}, false)
 					}
-					requireKeptRelationshipIssue(t, original, projected, []string{visible}, unkeyedNoOp)
+					requireKeptRelationshipIssue(t, version, original, projected, []string{visible}, unkeyedNoOp)
 					if strings.HasPrefix(call.name, "patch") {
 						change := decodeBody[issuePatchAnswer](t, replayed).NeedsChange
 						if change == nil || len(change.Added) != 0 || len(change.Removed) != 0 {
@@ -368,17 +387,24 @@ func TestKeptStatusChangeRepliesOmitChildrenMadePrivate(t *testing.T) {
 
 func TestKeptIssueRepliesOmitUnverifiedRelationshipArrays(t *testing.T) {
 	t.Parallel()
-	for _, statusChange := range []bool{false, true} {
-		t.Run(fmt.Sprintf("status_change=%t", statusChange), func(t *testing.T) {
+	for _, form := range []struct {
+		version      string
+		statusChange bool
+	}{{"v1", false}, {"v1", true}, {"v2", false}, {"v2", true}} {
+		version, statusChange := form.version, form.statusChange
+		t.Run(fmt.Sprintf("%s status_change=%t", version, statusChange), func(t *testing.T) {
 			lost := &failingStatement{marker: "select k.key from unnest($1::text[]) with ordinality"}
 			rig := newPrivateProjectRig(t, testServerOptions{tracer: lost})
 			parent := rig.issue(t, privateTestProject, "Unverified priority parent", map[string]any{"priority": 1})
 			hidden := rig.issue(t, privateTestProject, "Unverified hidden dependency", nil)
 			visible := rig.issue(t, brokerTestProject, "Unverified visible dependency", nil)
 			issue := rig.issue(t, brokerTestProject, "Committed issue", map[string]any{"parent": parent, "needs": []string{hidden, visible}})
-			method, path, body := http.MethodPatch, "/api/v1/issues/"+issue, map[string]any{"title": "Committed renamed issue"}
+			method, path, body := http.MethodPatch, "/api/"+version+"/issues/"+issue, map[string]any{"title": "Committed renamed issue"}
 			if statusChange {
-				method, path, body = http.MethodPost, path+"/status-change", map[string]any{"status": "in_progress"}
+				body = map[string]any{"status": "in_progress", "include_children": true}
+				if version == "v1" {
+					method, path = http.MethodPost, path+"/status-change"
+				}
 			}
 			key := uuid.NewString()
 			initial := keptRelationshipRequest(t, rig, false, method, path, key, body)
@@ -409,7 +435,7 @@ func TestKeptIssueRepliesOmitUnverifiedRelationshipArrays(t *testing.T) {
 					t.Errorf("the kept reply disclosed unverified changed entries: %s", replayed.Body)
 				}
 			}
-			requireKeptRelationshipIssue(t, original, projected, []string{}, false)
+			requireKeptRelationshipIssue(t, version, original, projected, []string{}, false)
 			if after := rig.written(t, issue); after != before {
 				t.Errorf("the failed visibility lookup repeated a committed write: before %s, after %s", before, after)
 			}
@@ -467,7 +493,11 @@ func TestARecoveredAdmissionNamesTheBlockersItsReaderSees(t *testing.T) {
 			}
 			original, granted := admit("grant the admission of an eligible issue")
 			requireNames("the grant", granted, "blocked_by", hidden, visible, hiddenOpen, visibleOpen)
-			requireNames("the grant", granted, "unmet_blockers", hiddenOpen, visibleOpen)
+			if version == "v1" {
+				requireNoEligibility(t, []byte(original))
+			} else {
+				requireNames("the grant", granted, "unmet_blockers", hiddenOpen, visibleOpen)
+			}
 			if text, _ := recover("recover the grant with unchanged access"); text != original {
 				t.Errorf("the recovered grant is %s, want it byte for byte: %s", text, original)
 			}
@@ -475,7 +505,11 @@ func TestARecoveredAdmissionNamesTheBlockersItsReaderSees(t *testing.T) {
 			text, narrowed := recover("recover the grant once two blockers are hidden")
 			requireNames("the recovered grant", narrowed, "blocked_by", visible, visibleOpen)
 			requireNames("the recovered grant", narrowed, "needs", visible, visibleOpen)
-			requireNames("the recovered grant", narrowed, "unmet_blockers", visibleOpen)
+			if version == "v1" {
+				requireNoEligibility(t, []byte(text))
+			} else {
+				requireNames("the recovered grant", narrowed, "unmet_blockers", visibleOpen)
+			}
 			if strings.Contains(text, legionProjectOf(hidden)+"-") {
 				t.Errorf("the recovered grant names an issue of the hidden project %s: %s", legionProjectOf(hidden), text)
 			}
