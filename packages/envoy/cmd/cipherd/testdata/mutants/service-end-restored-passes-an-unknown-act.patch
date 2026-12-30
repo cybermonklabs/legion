@@ -1,0 +1,16 @@
+# service-end-restored-passes-an-unknown-act: an act that this release does not know counts as one that ends nothing.
+# package: ./cmd/cipherd/
+# must fail: TestEndRestoredRightsRefusesWhatItCannotRead/an_act_that_this_release_does_not_know
+# must fail: TestEndRestoredRightsRefusesWhatItCannotRead/an_act_without_its_name
+--- a/packages/envoy/cmd/cipherd/end_restored_rights.go
++++ b/packages/envoy/cmd/cipherd/end_restored_rights.go
+@@ -220,7 +220,8 @@
+ 		}
+ 		end.Kind = serviceends.KindAccount
+ 	default:
+-		return fmt.Errorf("has the act %v, which this release does not know", act)
++		l.otherActs++
++		return nil
+ 	}
+ 	end.Record = record
+ 	at, _ := fields[api.ActAtField].(string)

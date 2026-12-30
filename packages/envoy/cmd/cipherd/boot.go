@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"crypto/tls"
 	"errors"
@@ -8,6 +9,7 @@ import (
 	"net"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/cipher/api"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 )
 
@@ -143,7 +145,15 @@ type brokerStop struct {
 	ShutdownMetrics func(ctx context.Context) error
 	EndServing      func()
 	CloseStore      func()
-	Log             *slog.Logger
+	ActLines        *api.ActLines
+	// TestSecond is how long a second of the shutdown lasts in a test. Zero is a second.
+	TestSecond time.Duration
+	Log        *slog.Logger
+}
+
+// logStopped writes the line by which the reader of a log sees whether it holds each line of this copy on a stored act.
+func logStopped(log *slog.Logger, acts *api.ActLines) {
+	log.Info("broker stopped", "act_lines", acts.Written())
 }
 
 func stop(ctx context.Context, s brokerStop) {
@@ -159,13 +169,14 @@ func stop(ctx context.Context, s brokerStop) {
 		}
 	}
 	s.Log.Info("broker shutting down")
-	shutdownCtx, cancel := context.WithTimeout(ctx, shutdownTimeout)
+	shutdownCtx, cancel := context.WithTimeout(ctx, shutdownTimeout/time.Second*cmp.Or(s.TestSecond, time.Second))
 	defer cancel()
 	airlockDrained := drainBeside(shutdownCtx, s.ShutdownAirlock)
 	edgeDrained := drainBeside(shutdownCtx, s.ShutdownEdge)
 	metricsDrained := drainBeside(shutdownCtx, s.ShutdownMetrics)
-	if err := s.Shutdown(shutdownCtx); err != nil {
-		s.Log.Warn("broker: shutdown", "error", err)
+	overran := s.Shutdown(shutdownCtx)
+	if overran != nil {
+		s.Log.Warn("broker: shutdown", "error", overran)
 	}
 	if s.WaitDetached != nil {
 		if err := s.WaitDetached(shutdownCtx); err != nil {
@@ -183,6 +194,10 @@ func stop(ctx context.Context, s brokerStop) {
 	}
 	s.EndServing()
 	s.CloseStore()
+	// A request that still runs can store one more act.
+	if overran == nil {
+		logStopped(s.Log, s.ActLines)
+	}
 }
 
 func drainBeside(ctx context.Context, shutdown func(context.Context) error) <-chan error {

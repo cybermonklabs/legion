@@ -1,0 +1,15 @@
+# service-end-restored-passes-a-cut-thumbprint: a thumbprint that cannot be read counts as one that an older release left out, so its key is not stored.
+# package: ./cmd/cipherd/
+# must fail: TestEndRestoredRightsRefusesWhatItCannotRead/a_thumbprint_that_is_cut
+# must fail: TestEndRestoredRightsRefusesWhatItCannotRead/a_thumbprint_that_is_no_text
+--- a/packages/envoy/cmd/cipherd/end_restored_rights.go
++++ b/packages/envoy/cmd/cipherd/end_restored_rights.go
+@@ -186,7 +186,7 @@
+ 		return errors.New("names no person")
+ 	}
+ 	thumbprint, named := fields[api.SignInThumbprintField]
+-	if !named {
++	if text, _ := thumbprint.(string); !named || !keyThumbprint.MatchString(text) {
+ 		l.withoutKey = append(l.withoutKey, person)
+ 		return nil
+ 	}

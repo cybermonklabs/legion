@@ -1,14 +1,14 @@
 # service-end-reconcile-takes-an-accounts-earlier-end: of two ends of an account the earlier one wins, so tokens from between them live again.
 # package: ./cmd/cipherd/
 # must fail: TestEachDatabaseGetsTheEndsOfTheOther/two_databases
---- a/packages/envoy/cmd/cipherd/reconcile_service_ends.go
-+++ b/packages/envoy/cmd/cipherd/reconcile_service_ends.go
-@@ -134,7 +134,7 @@
+--- a/packages/envoy/internal/cipher/store/serviceends/serviceends.go
++++ b/packages/envoy/internal/cipher/store/serviceends/serviceends.go
+@@ -208,7 +208,7 @@
  		switch {
  		case i < 0:
  			merged = append(merged, end)
--		case end.Kind == serviceends.KindPod && end.At.Before(merged[i].At), end.Kind == serviceends.KindAccount && end.At.After(merged[i].At):
-+		case end.Kind == serviceends.KindPod && end.At.Before(merged[i].At), end.Kind == serviceends.KindAccount && end.At.Before(merged[i].At):
+-		case end.Kind == KindPod && end.At.Before(merged[i].At), end.Kind == KindAccount && end.At.After(merged[i].At):
++		case end.Kind == KindPod && end.At.Before(merged[i].At), end.Kind == KindAccount && end.At.Before(merged[i].At):
  			merged[i] = end
  		}
  	}
