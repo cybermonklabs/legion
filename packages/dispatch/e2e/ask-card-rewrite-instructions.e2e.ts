@@ -162,9 +162,14 @@ async function expectRuleLine(page: Page, hand: Hand, rule: string): Promise<voi
   if (isPhone(page)) {
     await expect(line).toBeVisible();
     await expect(line).toHaveText(new RegExp(`^${literal(rule)}`));
-    const drawn = await line.boundingBox();
-    const badge = await badgeOf(hand.frame).boundingBox();
-    expect(drawn !== null && badge !== null && drawn.y >= badge.y + badge.height - 1).toBe(true);
+    const gap = await hand.frame.evaluate((frame) => {
+      const [badge, rule] = ["[data-ask-rewrite]", "[data-ask-rewrite-rule]"].map((part) =>
+        frame.querySelector(part)?.getBoundingClientRect()
+      );
+      if (!badge?.height || !rule?.height) return null;
+      return rule.top - badge.bottom;
+    });
+    expect(gap, "the rule stands under the badge").toBeGreaterThanOrEqual(-1);
   } else {
     await expect(line).toBeHidden();
   }
