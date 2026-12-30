@@ -779,6 +779,9 @@ linters:
           list-mode: lax
           files:
             - "**/internal/dispatch/asks/rows/**"
+          # asks/followrows is one select that imports nothing, so that events reads it too.
+          allow:
+            - "github.com/sjawhar/envoy/internal/dispatch/asks/followrows$"
           deny:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/githubapp$", desc: "asks/rows stands below github"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/githubapp/", desc: "asks/rows stands below github"}
