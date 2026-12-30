@@ -618,10 +618,19 @@ _DISPATCH_TEST_PARTS = [
             "TestMergeBotResultsReadsRuntime",
             "TestMergeBotStagingRuntime",
         ],
-        rule = dict(
+        rule = _MERGE_BOT_RUNTIME | dict(
             name = "dispatch_merge_bot_runtime_test",
             case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_merge_bot_runtime_test.tsv",
-        ) | _MERGE_BOT_RUNTIME,
+            # Each case starts a dispatch server, a merge-window worker, a NATS server and a
+            # database clone, and 8 cases run at once (dispatchSlots). Beside other tests on a
+            # machine with 3 or fewer CPUs, the last cases started too late to end before the
+            # deadline. So the target runs alone (bazel/remote/README.md).
+            tags = [
+                "cpu:16",
+                "exclusive-if-local",
+                "resources:memory:2900",
+            ],
+        ),
     ),
     dict(
         cases = ["TestMergeBotStagingRuntimeRecoveryOnTheNextPoll"],
