@@ -128,7 +128,14 @@ func (w *window) payloadLimit() int64 {
 }
 
 func (w *window) checkSend(msg *nats.Msg) error {
-	refused := payloadTooLarge(int64(MessageBytes(msg)), w.payloadLimit())
+	return w.sizeRefusal(payloadTooLarge(int64(MessageBytes(msg)), w.payloadLimit()))
+}
+
+func (w *window) fitSend(msg *nats.Msg, item contracts.Envelope, originDropped func(contracts.Envelope)) error {
+	return w.sizeRefusal(fitWithin(msg, item, originDropped, w.payloadLimit()))
+}
+
+func (w *window) sizeRefusal(refused error) error {
 	if refused == nil {
 		return nil
 	}
