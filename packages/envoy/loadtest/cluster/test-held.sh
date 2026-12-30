@@ -45,7 +45,7 @@ held_args() {
   local fimg
   fimg=ghcr.io/cybermonklabs/legion/loadtest@sha256:$(printf 'f%.0s' {1..64})
   HELD_FLAGS=("${up_args[@]}" --dispatch-commit "$commit_ok" --dump-bucket "$restore_bucket" --dump-prefix "$restore_prefix" --dump-stage-gib 20
-    --private-projects "ACME,BETA" --github-fake sample --github-fake-image "$fimg"
+    --private-projects "ACME,BETA" --public-projects "$public_projects" --github-fake sample --github-fake-image "$fimg"
     --merge-window-no-record "the test's merge window worker has no record of the day"
     --webhook-no-record "the test's day holds no delivery"
     --mix "$replay_mix_file" --rate-multiple 10 --session-multiple 1 --mix-hour peak --duration 2m --probe both --name tf "${embed_args[@]}")
@@ -526,6 +526,154 @@ identity_state() {
   mv -- "$run_dir/state.json.new" "$run_dir/state.json"
 }
 
+public_projects_closed() {
+  local what=$1
+  shift
+  FAKE_COPY_PROJECTS=ACME,ZULU identity_refused "$what, with a project that turned private," 'that are not public in production, as read at' "$@"
+  grep -qE -- "delete the copy: cluster\.sh down --namespace $ns --run [a-z0-9-]+ --discard-copy" "$tmp/out" ||
+    fail "$what, with a project that turned private, does not name the command that deletes the copy: $(cat "$tmp/out")"
+}
+
+public_projects_file_refused() {
+  local what=$1 i now kind words file=$tmp/refused-public-projects.json
+  local -a args
+  shift
+  now=$(date +%s)
+  while IFS='|' read -r kind words; do
+    args=("$@")
+    for ((i = 0; i < ${#args[@]}; i++)); do [ "${args[i]}" != --public-projects ] || break; done
+    args[i + 1]=$file
+    public_projects_at "$now" ACME BETA >"$file"
+    case $kind in
+      missing) args=("${args[@]:0:i}" "${args[@]:i+2}") ;;
+      old) public_projects_at $((now - 86410)) ACME BETA >"$file" ;;
+      future) public_projects_at $((now + 600)) ACME BETA >"$file" ;;
+      empty) public_projects_at "$now" >"$file" ;;
+      other) printf 'ZULU\n' >"$file" ;;
+      gone) rm -f -- "$file" ;;
+    esac
+    identity_refused "$what, with a list of the public projects that is $kind," "$words" "${args[@]}"
+    { no_create && [ ! -f "$fake/lock.json" ]; } || fail "$what created something or took the lock with a list of the public projects that is $kind"
+  done <<'KINDS'
+missing|--public-projects FILE is required
+old|was not read within the last 24 hours
+future|was not read within the last 24 hours
+empty|names no project
+other|is not what public-projects.sql prints
+gone|is not a file
+KINDS
+}
+
+part_public_projects_start() {
+
+local start
+reuse_up "$tmp/root-public-projects-start"
+start=(start --namespace "$ns" --reuse-copy "$reuse_file" --private-projects none)
+FAKE_COPY_PROJECTS=ACME identity_refused "start --reuse-copy with no list of the public projects" '-public-projects FILE is required' "${start[@]}"
+start+=(--public-projects "$public_projects")
+public_projects_closed "start --reuse-copy" "${start[@]}"
+FAKE_COPY_PROJECTS=ACME,BETA run_cluster "${start[@]}"
+((RC == 0)) || fail "start --reuse-copy of a copy whose projects are all public exited $RC: $(tail -n 4 "$tmp/out")"
+pass "start --reuse-copy is refused before it scales a server where a project of the copy turned private in production, names the command that deletes the copy and no project, and goes on where every project is public, though production has one more"
+}
+
+part_public_projects_copy() {
+
+reset_fake
+export LOADTEST_CLUSTER_ROOT=$tmp/root-public-projects-copy
+export "${dsn_sentinel_env[@]}"
+run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok" "${cloudsql_args[@]}"
+((RC == 0)) || fail "up --database cloudsql exited $RC: $(cat "$tmp/out")"
+copy_closed() {
+  local job=$1 words=$2 mark
+  shift 2
+  mark=$(wc -l <"$fake/kubectl.log")
+  FAKE_COPY_PROJECTS=ACME,ZULU run_cluster copy --namespace "$ns" "${copy_args[@]/ACME,BETA/none}" "$@"
+  { ((RC == 1)) && grep -qF "$words ended with 1" "$tmp/out" && [ -e "$fake/runner/refused-$job" ] && grep -qE "delete the copy: cluster.sh down .* --discard-copy" "$tmp/out" && ! grep -qE 'ACME|ZULU' "$tmp/out"; } ||
+    fail "copy $* of a database with a project that turned private exited $RC, did not name the command that deletes it, or names a project: $(cat "$tmp/out")"
+  ! tail -n +"$((mark + 1))" "$fake/kubectl.log" | grep -qE 'scale deployment dispatch(-rank)? --replicas [1-9]' || fail "copy $* started a server on a database with a project that turned private"
+}
+copy_closed copy-rank-make 'loadgen copy -make-rank-copy'
+FAKE_COPY_PROJECTS=ACME,BETA FAKE_COPY_FULL_FAIL_ONCE=1 run_cluster copy --namespace "$ns" "${copy_args[@]/ACME,BETA/none}"
+{ ((RC == 1)) && [ ! -e "$fake/runner/refused-copy-multiply" ] && grep -q '^copy-multiply ' "$fake/runner-starts"; } || fail "copy whose multiply stopped exited $RC or did not reach it: $(tail -n 4 "$tmp/out")"
+copy_closed copy-multiply 'the multiply (loadgen copy)' --resume
+FAKE_COPY_PROJECTS=ACME,BETA FAKE_COPY_FULL_FAIL_ONCE=1 run_cluster copy --namespace "$ns" "${copy_args[@]/ACME,BETA/none}" --resume
+((RC == 0)) || fail "copy --resume of a copy whose projects are all public exited $RC: $(tail -n 4 "$tmp/out")"
+pass "copy and copy --resume are refused before a server starts, dispatch-rank among them, where a project of the database turned private in production, name the command that deletes the copy and no project, and go on where every project is public"
+}
+
+part_public_projects_held() {
+
+local HELD_FLAGS take
+pod_up "$tmp/root-public-projects-held" --source-size-gib 10 --claim-multiple 7
+held_args
+HELD_FLAGS=("${HELD_FLAGS[@]/ACME,BETA/none}")
+identity_state '.copy_up = true'
+for LOADTEST_TENFOLD_STEP in start window; do
+  export LOADTEST_TENFOLD_STEP
+  public_projects_closed "a tenfold's step $LOADTEST_TENFOLD_STEP" tenfold "${HELD_FLAGS[@]}"
+  FAKE_COPY_PROJECTS=ACME,BETA run_cluster_override 'replay_mix_run() { note "the window runs"; }' tenfold "${HELD_FLAGS[@]}"
+  { ((RC == 0)) && { [ "$LOADTEST_TENFOLD_STEP" = start ] || grep -qF 'the window runs' "$tmp/out"; }; } ||
+    fail "a tenfold's step $LOADTEST_TENFOLD_STEP on a copy whose projects are all public exited $RC: $(tail -n 4 "$tmp/out")"
+done
+unset LOADTEST_TENFOLD_STEP
+take=(snapshot --namespace "$ns" --name closed --private-projects none --public-projects "$public_projects")
+identity_state '.snapshot = {name: "earlier"}'
+public_projects_closed "snapshot" "${take[@]}"
+grep -qF "and cluster.sh snapshot --namespace $ns --delete earlier" "$tmp/out" || fail "the refusal does not name the command that deletes the copy's snapshot: $(cat "$tmp/out")"
+[ ! -e "$fake/snapshot.closed.json" ] || fail "a refused snapshot was taken"
+identity_state 'del(.snapshot)'
+FAKE_COPY_PROJECTS=ACME,BETA run_cluster "${take[@]}"
+{ ((RC == 0)) && [ -f "$fake/snapshot.closed.json" ]; } || fail "snapshot of a copy whose projects are all public exited $RC or took none: $(tail -n 4 "$tmp/out")"
+pass "a held tenfold's steps start and window, and snapshot, are refused before they stop or start a server where a project of the copy turned private in production, and go on where every project is public"
+}
+
+part_public_projects_from_snapshot() {
+
+local HELD_FLAGS from records=$tmp/snapshot-records
+reset_fake
+export LOADTEST_CLUSTER_ROOT=$tmp/root-public-projects-from-snapshot FAKE_FAST_SLEEP=$replay_fast_sleep LOADTEST_JOB_DEADLINE_SECONDS=1201
+export "${pod_dsn_env[@]}"
+held_args
+from=(tenfold "${up_args[@]}" --dispatch-commit "$commit_ok" --from-snapshot identity --private-projects none "${HELD_FLAGS[@]:$((${#up_args[@]} + 10))}")
+mkdir -p "$records/stage-logs" "$fake/pgdisk"
+jq -n '{restore: {snapshot: "2026-12-19T03:00:00Z"}, copy: {multiple: 7}, copy_stages: {"copy-multiply": "2026-12-20T10:00:00Z"}}' >"$records/stage-logs/run-records.json"
+jq -n '{metadata: {name: "identity", labels: {"dispatch-loadtest/copy": "lt-earlier"}},
+  status: {creationTime: "2026-12-20T11:00:00Z", readyToUse: true, restoreSize: "20Gi"}}' >"$fake/snapshot.identity.json"
+tar -C "$records" -cf "$fake/pgdisk/run-records.tar" stage-logs
+public_projects_file_refused "tenfold --from-snapshot" "${from[@]}"
+public_projects_closed "tenfold --from-snapshot" "${from[@]}"
+grep -qF "and cluster.sh snapshot --namespace $ns --delete identity" "$tmp/out" || fail "the refusal does not name the command that deletes the snapshot: $(cat "$tmp/out")"
+grep -qF 'HOLD: step start failed with status 1' "$tmp/out" || fail "tenfold --from-snapshot does not name the step that refused the copy: $(grep -F HOLD: "$tmp/out")"
+[ -f "$fake/snapshot.identity.json" ] || fail "a refused copy's snapshot was deleted"
+FAKE_COPY_PROJECTS=ACME,BETA run_cluster "${from[@]}" --hold-before-window
+grep -qF 'HOLD: the copy is ready' "$tmp/out" || fail "tenfold --from-snapshot of a copy whose projects are all public was not held before its window: $(tail -n 4 "$tmp/out")"
+pass "tenfold --from-snapshot is refused before it creates anything with a list of the public projects that is missing, old, from the future, empty or of another form, and before it scales a server where a project of the copy turned private in production, names both commands that delete the copy, deletes nothing of it by itself, and starts the copy where every project is public"
+}
+
+part_public_projects_run_job() {
+
+local image job source flags
+reset_fake
+image=ghcr.io/cybermonklabs/legion/loadtest@sha256:$(printf 'a%.0s' {1..64})
+for source in "--dump-bucket $restore_bucket" "--from-snapshot identity"; do
+  read -r -a flags <<<"$source"
+  job=(run-job --name x --namespace dispatch-scratch --image "$image" --active-deadline-seconds 10 -- tenfold --namespace dispatch-scratch --private-projects none --public-projects "$public_projects" "${flags[@]}")
+  public_projects_file_refused "run-job -- tenfold $source" "${job[@]}"
+  ! grep -q '"kind"' "$tmp/out" || fail "run-job printed a manifest with a list of the public projects that it refused"
+  identity_refused "run-job -- tenfold $source with a project's key" 'run-job: a manifest takes --private-projects none alone' "${job[@]/%none/ACME}"
+done
+run_cluster "${job[@]}"
+((RC == 0)) || fail "run-job with a list of the public projects exited $RC: $(cat "$tmp/out")"
+jq -e --slurpfile file "$public_projects" '([.items[] | select(.kind == "Job")][0].spec.template.spec.containers[0].args | index("--public-projects") as $i | .[$i + 1] == "/etc/loadtest-run-job/public-projects/public-projects.json")
+  and ([.items[] | select(.kind == "ConfigMap")][0].data["public-projects"] | fromjson) == $file[0]' "$tmp/out" >/dev/null ||
+  fail "run-job's Job does not carry the list of the public projects: $(cat "$tmp/out")"
+run_cluster run-job --name x --namespace dispatch-scratch --image "$image" --active-deadline-seconds 10 -- tenfold --namespace dispatch-scratch --seed
+((RC == 0)) || fail "run-job of a made-up seed asks for the public projects: $(cat "$tmp/out")"
+run_cluster status --namespace "$ns"
+pass "run-job prints no manifest for production's data with a list of the public projects that is missing, old, from the future, empty or of another form, carries one that holds, and asks for none with a made-up seed"
+}
+
 part_scrub_identity_resume() {
 
 local resume
@@ -600,7 +748,7 @@ export "${dsn_sentinel_env[@]}"
 reuse=(tenfold "${up_args[@]}" --dispatch-commit "$commit_ok" "${cloudsql_args[@]}" "${embed_args[@]}" --reuse-copy "$reuse_file"
   --github-fake sample --github-fake-image "ghcr.io/cybermonklabs/legion/loadtest@sha256:$(printf 'f%.0s' {1..64})"
   --merge-window-no-record "the test's merge window worker has no record of the day" --webhook-no-record "the test's day holds no delivery"
-  --mix "$replay_mix_file" --rate-multiple 10 --session-multiple 1 --mix-hour peak --duration 2m --name tfi)
+  --mix "$replay_mix_file" --rate-multiple 10 --session-multiple 1 --mix-hour peak --duration 2m --name tfi --public-projects "$public_projects")
 identity_refused "tenfold --reuse-copy with no list of private projects" 'tenfold: --private-projects <keys|none> is required' "${reuse[@]}"
 { no_create && [ ! -f "$fake/lock.json" ]; } || fail "tenfold --reuse-copy with no list of private projects created something or took the lock"
 identity_controls "tenfold --reuse-copy" "${reuse[@]}" --private-projects ACME,BETA

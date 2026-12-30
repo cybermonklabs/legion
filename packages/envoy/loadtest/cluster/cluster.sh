@@ -387,7 +387,7 @@
 #       namespace's ResourceQuotas leave (read as up reads them, above), is refused before anything
 #       is created. state.json's restore.stages and each step's copy-meta.json (restore_stages) give
 #       stage-copy, checksum and load, each with its start, end and bytes, which the log names.
-#   cluster.sh copy --namespace NS --private-projects KEYS|none
+#   cluster.sh copy --namespace NS --private-projects none --public-projects FILE
 #                   [--multiple M | --baseline-documents N --baseline-comments N --baseline-asks N]
 #                   [--recovery-point RFC3339-UTC [--build-start RFC3339-UTC]] [--resume] [--mix FILE]
 #                   [--title-check-accept LIST] [--index-allowance DURATION] [--migrate-image REF@sha256:DIGEST]
@@ -450,6 +450,16 @@
 #       repeats mean nothing, and a refusal prints no key of it. Where --resume finds the multiply
 #       ended, or waits for one that still runs, copy holds the copy to that list and to this
 #       build's privacy rules, as start --reuse-copy does (below), before it starts Dispatch.
+#       --public-projects FILE is what public-projects.sql printed on production in the last 24 hours:
+#       when it was read, and the keys of the public projects. On production's data, step 2, step 3,
+#       copy --resume, start, snapshot and each step of tenfold that starts a server on the finished
+#       copy refuse a missing or older FILE, a --private-projects other than none, and a copy with
+#       a project that is not in FILE: production closed it since the recovery point, so its text
+#       stands in the copy unscrubbed. The refusal gives the number of such projects and no key; the log
+#       names the command that deletes the copy, and nothing deletes it by itself. A project that only
+#       production has stops nothing, and a made-up seed needs no FILE. Each check reads FILE again, so
+#       a run that lasts longer goes on with a newer one in its place, or in a Job with
+#       kubectl patch configmap JOB-files --type merge -p "$(jq -Rs '{data: {"public-projects": .}}' FILE)".
 #       --title-check-accept LIST passes
 #       the multiply's -title-check-accept: comma-separated table.column or schema.table.column
 #       entries, each a column the multiply's title check named, holding a person's own public
@@ -890,7 +900,7 @@
 #       stays up for typing steps and replays named by the caller, held (--keep-for, default 2h,
 #       valid only with --keep) so it does not go stale while they are typed; cluster.sh hold
 #       extends that hold.
-#   cluster.sh start --namespace NS --reuse-copy copy.json --private-projects KEYS|none
+#   cluster.sh start --namespace NS --reuse-copy copy.json --private-projects none --public-projects FILE
 #       Brings a finished copy's Dispatch up again without copying: it guards the target (the
 #       copy's own guard), checks that copy.json's copy-id is a complete copy in the run's
 #       database's public.loadtest_copy_progress (loadgen copy -check-complete, which refuses a
@@ -906,11 +916,12 @@
 #   cluster.sh tenfold --namespace NS <up's flags except the checker and browser-typing flags>
 #                  (--dump-bucket BUCKET --dump-prefix dumps/<snapshot>/ --dump-stage-gib N [restore's flags]
 #                    [--snapshot | --snapshot-class CLASS] [--hold-before-window] [--take-over RUN] | --from-snapshot NAME
-#                   --private-projects KEYS|none [copy's --multiple, --baseline-*, --title-check-accept, --index-allowance,
+#                   --private-projects none --public-projects FILE [copy's --multiple, --baseline-*, --title-check-accept, --index-allowance,
 #                      --migrate-image]
 #                   | --seed [--seed-multiple 1] [--seed-image REF@sha256:DIGEST]
 #                   | --database cloudsql ... (--recovery-point RFC3339 --build-start RFC3339
-#                     --private-projects KEYS|none [copy's flags] | --reuse-copy copy.json --private-projects KEYS|none))
+#                     --private-projects none --public-projects FILE [copy's flags]
+#                     | --reuse-copy copy.json --private-projects none --public-projects FILE))
 #                  --mix FILE --rate-multiple R --session-multiple S --mix-hour day|peak|HH
 #                  [--registered-session-multiple G]
 #                  --duration D [--probe both|one] [--mix-change C]... [--name tenfold]
@@ -1023,10 +1034,10 @@
 #       --worker-replicas for that window alone (with --hold-before-window the hub's claim counts the
 #       run's --duration twice, for these windows), release ends the Job and leaves the run, down removes
 #       it; any other is that command of cluster.sh on the run, with its own flags: start, copy and
-#       snapshot need --private-projects there too. The Job's log holds its output, and no list of
+#       snapshot need --private-projects and --public-projects there too. The Job's log holds its output, and no list of
 #       private projects.
 #       Repeated --mix-change values replace the run's changes for that window, in the given order.
-#   cluster.sh snapshot --namespace NS --private-projects KEYS|none [--snapshot-class CLASS] [--name NAME]
+#   cluster.sh snapshot --namespace NS --private-projects none --public-projects FILE [--snapshot-class CLASS] [--name NAME]
 #                       [--snapshot-ends TIME --snapshot-ends-reason TEXT] | --delete NAME
 #       Takes the snapshot of the run's finished copy, as tenfold's step does, under NAME (default
 #       copy-<run>), once the copy is held to the list and to this build's privacy rules as start
@@ -1038,7 +1049,7 @@
 #       --mix, --schedule or --reuse-copy file, a stand-in's sample (--chat-sample, --gateway-sample,
 #       --broker-sample, --merge-window-sample, --embed-sample, --identity-sample, --legion-sample,
 #       --file-store-sample), --github-fake-graphql-costs,
-#       --webhook-rates, --background-base or --production-peak, one ConfigMap holding them,
+#       --webhook-rates, --background-base, --production-peak or --public-projects, one ConfigMap holding them,
 #       mounted read-only; files
 #       over 1 MiB, alone or together, are refused, since Kubernetes holds one ConfigMap's data to
 #       1 MiB. Carrying a sample needs loadgen sample-filter on PATH or the prebuilt
@@ -4409,8 +4420,46 @@ copy_load_state() {
   fi
 }
 
+PUBLIC_PROJECTS_RUNNER=/work/public-projects.json
+
+# Refuses, before anything is made, a file that loadgen copy would refuse hours later.
+public_projects_check() {
+  local cmd=$1 file=$2 age
+  [ -n "$file" ] || die "$cmd: --public-projects FILE is required on production's data: the projects that are public in production, read with public-projects.sql in the last 24 hours, since production can have closed one of the copy's since its recovery point"
+  [ -f "$file" ] || die "$cmd: --public-projects '$file' is not a file"
+  # shellcheck disable=SC2016 # $now is jq's variable
+  age=$(jq -ser --argjson now "$(now)" 'select(length == 1) | .[0] | select((.public_projects | length) > 0) | $now - (.read_at | fromdateiso8601)' "$file" 2>/dev/null) ||
+    die "$cmd: --public-projects '$file' is not what public-projects.sql prints, or names no project; make it again"
+  ((age >= 0 && age <= 86400)) || die "$cmd: --public-projects '$file' was not read within the last 24 hours; make it again with public-projects.sql"
+}
+
+run_job_public_check() {
+  local i file="" needs="" private=none
+  for ((i = 1; i <= $#; i++)); do
+    case ${!i} in
+      --public-projects) file=${*:i + 1:1} ;;
+      --private-projects) private=${*:i + 1:1} ;;
+      --dump-bucket | --dump-claim | --from-snapshot | --reuse-copy) needs=1 ;;
+    esac
+  done
+  [ -n "$needs$file" ] || return 0
+  [ "$private" = none ] || die "run-job: a manifest takes --private-projects none alone on production's data: the copy finds the projects that were private at the recovery point by itself, and for one that turned private later, delete the copy and take a newer recovery point"
+  public_projects_check run-job "$file"
+}
+
+public_projects_put() {
+  local kept
+  [ -n "${OPT[public-projects]:-}" ] || return 0
+  runner_put "${OPT[public-projects]}" "$PUBLIC_PROJECTS_RUNNER"
+  kept=$(state '.from_snapshot // .snapshot.name // empty') || die "$CMD: reading the copy's snapshot from state.json failed"
+  note "$CMD: loadgen copy checks that each project of the copy is public in production (--public-projects). Where it says to delete the copy: cluster.sh down --namespace $NS --run $RUN --discard-copy${kept:+, and cluster.sh snapshot --namespace $NS --delete $kept}"
+}
+
 copy_script() {
   local marker=$1 db=$2 head=$3 tail=$4 mark="" headp=""
+  case $head in
+    "" | -make-rank-copy | -check-complete) [ -z "" ] || tail="-public-projects $PUBLIC_PROJECTS_RUNNER $tail" ;;
+  esac
   [ -z "$marker" ] || mark="# $marker"$'\n'
   [ -z "$head" ] || headp="$head "
   printf '%sDSN_DBNAME=%s\n%s\n/work/loadgen copy %s%s %s\n' "$mark" "$db" "$COPY_DSN_ENV_PREFIX" "$headp" "$COPY_TARGET" "$tail"
@@ -4591,6 +4640,7 @@ copy_run() {
     ! "$resume" || delete_dispatch_rank
     dispatch_roles_check
     note "copy: making the ranking copy $COPY_RANK_DB of the source (loadgen copy -make-rank-copy)"
+    public_projects_put
     copy_detached copy-rank-make 14400 "loadgen copy -make-rank-copy" "$(copy_script copy-rank-make dispatch -make-rank-copy "")"
     copy_guard copy ", so dispatch-rank was not applied; its message is in the private log named above" "$COPY_RANK_DB"
     pg_parameters_unlogged "$COPY_RANK_DB"
@@ -4634,6 +4684,7 @@ copy_run() {
     tail+=" -end-by $end_by"
   fi
   pg_wal_for_load
+  public_projects_put
   copy_once copy-multiply "$multiply_limit" "the multiply (loadgen copy)" "$(copy_script copy-multiply dispatch "" "$tail")"
   SOURCE_DATA=""
   [ -n "$finished" ] || ! "$resume" || reuse_check_complete "$RUN" "copy --resume"
@@ -6837,7 +6888,7 @@ UP_LAYOUT_FLAGS="layout dispatch-replicas api-replicas api-cpu api-memory api-po
 UP_SAMPLE_FLAGS="chat-sample gateway-sample broker-sample merge-window-sample identity-sample legion-sample file-store-sample"
 UP_VALUE_FLAGS="namespace storage-class dispatch-commit dispatch-image pg-major production-repo pg-volume source-size-gib claim-multiple pg-cpu pg-memory pg-compute-class dispatch-cpu dispatch-memory runner-cpu runner-memory listener-image nats-image nats-volume stored-order-source stored-order-checker-commit browsertype-commit database db-host db-port db-instance db-login-secret prod-address instance-prefix github-fake github-fake-image github-fake-graphql-costs chat-no-record gateway-no-record broker-no-record merge-window-no-record identity-no-record grace-seconds prestop-seconds outbox-lane-window migrate-deadline file-store-no-record file-store-latency mix $UP_SAMPLE_FLAGS $UP_LAYOUT_FLAGS"
 UP_BOOLEAN_FLAGS="no-migrate-job bus-allow-batched attribute-spend"
-REPLAY_MIX_VALUE_FLAGS="mix rate-multiple session-multiple registered-session-multiple mix-hour create-project duration schedule schedule-start-minute probe fault-delay fault-plant kill-at kill rollout-at to-commit to-image drain-at drain rollback-after-ddl fleet fleet-image mix-change merges-per-day merge-views background-multiple embed-sample embed-no-record stub-embed-latency stub-embed-documents-latency phase-duration phase-pending embed-pending background-base webhook-rates webhook-no-record production-peak ci-lane ci-backfill-commit ci-backfill-image ci-backfill-check report-note db-reading tree-fill-wait goroutine-interval"
+REPLAY_MIX_VALUE_FLAGS="public-projects mix rate-multiple session-multiple registered-session-multiple mix-hour create-project duration schedule schedule-start-minute probe fault-delay fault-plant kill-at kill rollout-at to-commit to-image drain-at drain rollback-after-ddl fleet fleet-image mix-change merges-per-day merge-views background-multiple embed-sample embed-no-record stub-embed-latency stub-embed-documents-latency phase-duration phase-pending embed-pending background-base webhook-rates webhook-no-record production-peak ci-lane ci-backfill-commit ci-backfill-image ci-backfill-check report-note db-reading tree-fill-wait goroutine-interval"
 REPLAY_MIX_VALUE_FLAGS+=" pod-clocks"
 
 layout_opts() {
@@ -7770,7 +7821,7 @@ cmd_restore() {
 }
 
 cmd_copy() {
-  parse "namespace run multiple baseline-documents baseline-comments baseline-asks private-projects recovery-point build-start mix migrate-deadline migrate-image title-check-accept index-allowance" "resume" "$@"
+  parse "namespace run multiple baseline-documents baseline-comments baseline-asks private-projects public-projects recovery-point build-start mix migrate-deadline migrate-image title-check-accept index-allowance" "resume" "$@"
   positional 0 "no positional arguments"
   local resume=false snapshot build_start mix=${OPT[mix]:-} write_from="" write_to=""
   [ -z "${OPT[resume]:-}" ] || resume=true
@@ -9507,7 +9558,7 @@ cmd_run_job() {
   fi
   for ((i = 0; i < ${#inner[@]}; i++)); do
     case ${inner[i]} in
-      --mix | --schedule | --reuse-copy | --chat-sample | --gateway-sample | --merge-window-sample | --identity-sample | --broker-sample | --embed-sample | --legion-sample | --file-store-sample | --github-fake-graphql-costs | --webhook-rates | --background-base | --production-peak | --ci-backfill-check)
+      --mix | --schedule | --reuse-copy | --chat-sample | --gateway-sample | --merge-window-sample | --identity-sample | --broker-sample | --embed-sample | --legion-sample | --file-store-sample | --github-fake-graphql-costs | --webhook-rates | --background-base | --production-peak | --public-projects | --ci-backfill-check)
         flag=${inner[i]#--}
         ((i + 1 < ${#inner[@]})) || die "run-job: ${inner[i]} at the end of the cluster.sh args names no file"
         f=${inner[i + 1]}
@@ -9633,7 +9684,7 @@ cmd_run_job() {
 }
 
 cmd_start() {
-  parse "namespace run reuse-copy private-projects migrate-deadline" "" "$@"
+  parse "namespace run reuse-copy private-projects public-projects migrate-deadline" "" "$@"
   positional 0 "no positional arguments"
   local file=${OPT[reuse-copy]:-}
   [ -n "$file" ] || die "start: --reuse-copy <copy.json> is required: the finished copy's copy.json"
@@ -9667,6 +9718,7 @@ reuse_copy_run() {
 reuse_check_complete() {
   local copy_id=$1 who=${2:-start --reuse-copy} script
   copy_load_state
+  public_projects_put
   # shellcheck disable=SC2016 # expanded by the runner's sh
   script=$(copy_script "" dispatch -check-complete '-private-projects "$2" -copy-id "$1"')
   runner_check "$who: checking copy $copy_id is complete on the run's database (loadgen copy -check-complete)" \
