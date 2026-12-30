@@ -1,6 +1,13 @@
 package pmdoc
 
-import "testing"
+import (
+	"strings"
+	"testing"
+
+	"github.com/reearth/ygo/crdt"
+
+	"github.com/sjawhar/envoy/internal/dispatch/text"
+)
 
 type parityWork struct {
 	written, spliced, fromBlocks, unmeasured int
@@ -13,6 +20,43 @@ func parityRow(name string, tree *Node, ops ...func(*Node) parityOp) parityCase 
 		c.ops = append(c.ops, op(tree))
 	}
 	return c
+}
+
+const parityTwice = "Twice "
+
+func doubleParityMarks(txn *crdt.Transaction, fragment *crdt.YXmlFragment) error {
+	var texts []*crdt.YXmlText
+	var collect func(int, crdt.XMLNode) bool
+	collect = func(_ int, child crdt.XMLNode) bool {
+		switch node := child.(type) {
+		case *crdt.YXmlText:
+			texts = append(texts, node)
+		case *crdt.YXmlElement:
+			node.EachChild(collect)
+		}
+		return true
+	}
+	fragment.EachChild(collect)
+	for _, node := range texts {
+		at := 0
+		runs, err := yTextDeltaInTransaction(node)
+		if err != nil {
+			return err
+		}
+		for _, run := range runs {
+			value, _ := run.Insert.(string)
+			length := text.Units16(value)
+			if strings.HasPrefix(value, parityTwice) {
+				again := crdt.Attributes{}
+				for name, attrs := range run.Attributes {
+					again[name+"--AAAAAAAA"] = attrs
+				}
+				node.Format(txn, at, length, again)
+			}
+			at += length
+		}
+	}
+	return nil
 }
 
 func parityItemID(tree *Node, text string) string {
@@ -60,7 +104,31 @@ func parityRegressionRows(t *testing.T) []parityCase {
 		c.work = &work
 		return c
 	}
-	return []parityCase{
+	breakOnly := func() *Node { return &Node{Type: "paragraph", Children: []*Node{{Type: "hardbreak"}}} }
+	twice := func(mark Mark) *Node {
+		return &Node{Type: "paragraph", Children: []*Node{{Type: "text", Text: parityTwice + "marked", Marks: []Mark{mark}}}}
+	}
+	link := Mark{Type: "link", Attrs: MarkAttrs{Core: LinkAttrs{Href: Some("https://example.com")}}}
+	rows := []parityCase{
+		parityRow("an edit after a line break alone that follows an empty first paragraph", document(&Node{Type: "paragraph"}, breakOnly(), paragraph("One."), paragraph("Two.")), replace("Two.", "Deux.")),
+		parityRow("an edit after a line break alone that follows a first paragraph", document(paragraph("Intro."), breakOnly(), paragraph("One."), paragraph("Two.")), replace("Two.", "Deux.")),
+		parityRow("an edit before a line break alone in the last paragraph", document(paragraph("One."), paragraph("Two."), breakOnly()), replace("One.", "Un.")),
+		parityRow("an edit after a first paragraph that holds a line break alone", document(breakOnly(), paragraph("One."), paragraph("Two.")), replace("Two.", "Deux.")),
+		parityRow("a deleted paragraph that holds a line break alone", document(&Node{Type: "paragraph"}, breakOnly(), paragraph("One."), paragraph("Two.")), deleteTop(1)),
+		parityRow("two edits after a deleted line break alone", document(paragraph("Intro."), breakOnly(), paragraph("One."), paragraph("Two.")), deleteTop(1), replace("Two.", "Deux."), replace("One.", "Un.")),
+	}
+	for _, mark := range []Mark{{Type: "strike_through"}, {Type: "strong"}, {Type: "emphasis"}, {Type: "inlineCode"}, link} {
+		rows = append(rows,
+			parityRow("an edit after a text that carries "+mark.Type+" twice", document(paragraph("Intro."), twice(mark), paragraph("One."), paragraph("Two.")), replace("Two.", "Deux.")),
+			parityRow("an edit of the block after a text that carries "+mark.Type+" twice", document(paragraph("Intro."), twice(mark), paragraph("One."), paragraph("Two.")), replace("One.", "Un.")),
+			parityRow("an edit after a first text that carries "+mark.Type+" twice", document(twice(mark), paragraph("One."), paragraph("Two.")), replace("Two.", "Deux.")),
+			parityRow("an edit before a last text that carries "+mark.Type+" twice", document(paragraph("One."), paragraph("Two."), twice(mark)), replace("One.", "Un.")),
+			parityRow("an edit of a text that carries "+mark.Type+" twice", document(paragraph("Intro."), twice(mark), paragraph("One.")), replace("marked", "changed")),
+			parityRow("a deleted text that carries "+mark.Type+" twice", document(paragraph("Intro."), twice(mark), paragraph("One.")), deleteTop(1), replace("One.", "Un.")),
+			parityRow("an edit after a list item that carries "+mark.Type+" twice", document(paragraph("Intro."), bulletList(false, listItem(false, twice(mark))), paragraph("One."), paragraph("Two.")), replace("Two.", "Deux.")),
+		)
+	}
+	return append(rows, []parityCase{
 		parityRow("a quote that ends at a paragraph's trailing white space", parse("Ship it.&#32;\n\nAfter.\n"), replace("Ship it.\n", "Shipped.")),
 		parityRow("a quote that ends at a list item's trailing white space", parse("- Ship it.&#32;\n- Other.\n\nAfter.\n"), replace("Ship it.\n", "Shipped.")),
 		parityRow("a quote that ends at a heading's trailing white space", parse("## Ship it.&#32;\n\nAfter.\n"), replace("Ship it.\n", "Shipped.")),
@@ -84,5 +152,5 @@ func parityRegressionRows(t *testing.T) []parityCase {
 		parityRow("the document's only block, a footnote definition, deleted", parse("[^a]: Note.\n"), deleteTop(0)),
 		doing(parityRow("a plain paragraph inserted first", document(paragraph("First."), paragraph("Second.")), insert("First.", false, "New paragraph.")),
 			parityWork{written: 1, spliced: 1, fromBlocks: 1}),
-	}
+	}...)
 }
