@@ -89,6 +89,8 @@ fn main() {
     let mut helper: Option<std::process::Child> = None;
     let mut lost: Option<(i32, std::io::PipeReader)> = None;
     let mut beside: Option<(i32, std::io::PipeWriter)> = None;
+    let mut listening: Option<(i32, std::io::PipeWriter)> = None;
+    let mut calling: Option<(i32, std::io::PipeWriter)> = None;
     if std::env::args().nth(1).as_deref() == Some("again") {
         println!("ok");
     }
@@ -398,6 +400,65 @@ fn main() {
                 std::thread::spawn(move || while server.accept().is_ok() {});
             }
             "call" => drop(std::os::unix::net::UnixStream::connect(&what).expect("a server")),
+            // A call over TCP, whatever it gets.
+            "tcp-call" => drop(std::net::TcpStream::connect(&what)),
+            // A process of this program in the unit `what` that listens for TCP at the address of the next word, until `ends`.
+            "listens" => {
+                let at = mark_at.as_ref().expect("a mark");
+                let to = words.next().expect("an address").to_owned();
+                let (mut ended, end) = std::io::pipe().expect("a pipe");
+                let (mut there, is_there) = std::io::pipe().expect("a pipe");
+                let child = unsafe { libc::fork() };
+                if child == 0 {
+                    // The other children's pipes: a child that holds one keeps that child from its end.
+                    drop((end, beside.take(), calling.take()));
+                    mark(at, "begin", &what);
+                    let server = std::net::TcpListener::bind(&to).expect("the address");
+                    unsafe { libc::write(is_there.as_raw_fd(), c"x".as_ptr().cast(), 1) };
+                    let _ = std::io::Read::read(&mut ended, &mut [0]);
+                    drop(server);
+                    mark(at, "end", &what);
+                    unsafe { libc::_exit(0) };
+                }
+                drop(is_there);
+                std::io::Read::read_exact(&mut there, &mut [0]).expect("it listens");
+                listening = Some((child, end));
+            }
+            "ends" => {
+                let (child, end) = listening.take().expect("a process that listens");
+                drop(end);
+                unsafe { libc::waitpid(child, std::ptr::null_mut(), 0) };
+            }
+            // A process of this program in the unit `what` that calls the address of the next word over TCP, whatever it gets,
+            // and with a third word `listens` then listens there itself, until `called`. It is no process of another unit, so
+            // that a unit of `listens` is beside it and not below it.
+            "calls" => {
+                let at = mark_at.as_ref().expect("a mark");
+                let to = words.next().expect("an address").to_owned();
+                let listens = words.next() == Some("listens");
+                let (mut ended, end) = std::io::pipe().expect("a pipe");
+                let (mut done, is_done) = std::io::pipe().expect("a pipe");
+                let child = unsafe { libc::fork() };
+                if child == 0 {
+                    drop((end, beside.take(), listening.take()));
+                    mark(at, "begin", &what);
+                    drop(std::net::TcpStream::connect(&to));
+                    let server = listens.then(|| std::net::TcpListener::bind(&to).expect("the address"));
+                    unsafe { libc::write(is_done.as_raw_fd(), c"x".as_ptr().cast(), 1) };
+                    let _ = std::io::Read::read(&mut ended, &mut [0]);
+                    drop(server);
+                    mark(at, "end", &what);
+                    unsafe { libc::_exit(0) };
+                }
+                drop(is_done);
+                std::io::Read::read_exact(&mut done, &mut [0]).expect("it called");
+                calling = Some((child, end));
+            }
+            "called" => {
+                let (child, end) = calling.take().expect("a process that called");
+                drop(end);
+                unsafe { libc::waitpid(child, std::ptr::null_mut(), 0) };
+            }
             "dir" => std::fs::create_dir(&what).expect("a directory"),
             "list" => drop(std::fs::read_dir(&what).expect("a directory").count()),
             "take" => std::fs::remove_file(&what).expect("a file"),
@@ -426,6 +487,14 @@ fn main() {
     }
     // An orphan goes to the process that runs all the tests, and there another recorder takes it for one of its own work.
     if let Some((child, end)) = beside {
+        drop(end);
+        unsafe { libc::waitpid(child, std::ptr::null_mut(), 0) };
+    }
+    if let Some((child, end)) = listening {
+        drop(end);
+        unsafe { libc::waitpid(child, std::ptr::null_mut(), 0) };
+    }
+    if let Some((child, end)) = calling {
         drop(end);
         unsafe { libc::waitpid(child, std::ptr::null_mut(), 0) };
     }

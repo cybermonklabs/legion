@@ -93,7 +93,7 @@ Any of them can also be `null`, and every one about a path is `false` where noth
 - `{"arguments": null}`: a digest of the arguments that your program has.
 - `{"program": "cc"}`: the first file of this name in `PATH` that somebody may execute, and its content as for `file`; `null` where it can't be read.
 - `{"on_path": "cc"}`: the path of that file alone.
-- `{"host": "cpus"}`: a fact of the machine as text: `uname`, `hostname`, `terminal`, `cpus`, `processors`, `memory`, `identity`, `limits`, `nice` or `interfaces`; and `address 10.0.0.5`: `here` or `not here`.
+- `{"host": "cpus"}`: a fact of the machine as text: `uname`, `hostname`, `terminal`, `cpus`, `processors`, `memory`, `identity`, `limits`, `nice` or `interfaces`; `address 10.0.0.5`: `here` or `not here`; and `listens tcp 127.0.0.1:9020`: `nobody` or `somebody`, whether anybody listens for TCP there in the engine's network.
 - `{"output": ["upper", "text"]}`: the content of an output of another unit, as it is named there.
 - `{"accepted": "host: cpus"}`: `accepted` while the client accepts this gap, else `false`; the engine puts it into a record itself.
 - `{"place": "lib"}`: where one of your `places` is, or the root with `""`; the engine puts it into a record itself.

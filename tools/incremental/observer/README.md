@@ -183,6 +183,13 @@ and `0.0.0.0` it is asked only where the machine does not even have those. For a
 refuses an address is the gap `network`: somebody else has it, no port is left, or an error that nothing here explains. Only
 what the kernel says of the call itself, as `EINVAL` for a socket that has an address already, is nothing.
 
+Whether anybody listens for TCP at a port of loopback is the question `{"host":"listens tcp 127.0.0.1:9020"}`, `nobody` or
+`somebody`. A unit has it that calls such a port where nobody listens, so that the call is refused, in the recorder's own
+network. The work's own servers do not count in the answer: a server of the unit itself is its own doing, and one of a unit
+beside it that took the port after the call and before the end of the unit makes the two race. For UDP, for an address that
+is not loopback, and for a unit in a network of its own, that nobody listens stays the gap `network`. A server of somebody
+else that comes after the call and goes before the record is made is not seen, as a file that changes and changes back is not.
+
 A call to a server of the unit's own is no gap, but the kernel has to pick a port for the unit's end of it. Where the network
 has more than half as many sockets as there are ports to pick from, nobody can say that one was left, and that is a gap too.
 
