@@ -22,15 +22,16 @@ to a shared module none of the group's files import runs the action again, which
 directory, and the test's key stays as it was.
 
 Web unit shards (web-test-shards.bzl) are split the same way. One e2e_unit_closure_index action
-reads the shared web sources and writes them and, for each shared module whose walk asked about no
-name above its root that another root could hold, its imports with the names that walk looked for
-and did not find and the directories it listed for a dynamic reader (web/test-reads.bzl). Each
-shard's e2e_group_closure (stack "none") takes those two files and its own tests, walks its tests
-and preloads, and takes a shared module's imports from the index when the module is not one of its
-tests and none of its tests is a name that walk looked for or is under a directory it listed; it
-walks any other module itself. It checks every module's reads by path, in its own root, against
-the files declared for that module in web/test-reads.bzl and its own closure, and copies the
-closure and the declared files into its directory.
+reads the shared web sources and writes them and, for each shared module whose imports name no path
+outside its root by their spelling (an absolute path, or a relative path that leaves the root) and
+whose walk asked about no name above its root that another root could hold, its imports with the
+names that walk looked for and did not find and the directories it listed for a dynamic reader
+(web/test-reads.bzl). Each shard's e2e_group_closure (stack "none") takes those two files and its
+own tests, walks its tests and preloads, and takes a shared module's imports from the index when the
+module is not one of its tests and none of its tests is a name that walk looked for or is under a
+directory it listed; it walks any other module itself. It checks every module's reads by path, in
+its own root, against the files declared for that module in web/test-reads.bzl and its own closure,
+and copies the closure and the declared files into its directory.
 
 e2e_import_closure checks that the rig's runtime imports and declared by-path reads are in its
 input set. The original files stay at their ordinary runfiles paths so the rig can start the shell

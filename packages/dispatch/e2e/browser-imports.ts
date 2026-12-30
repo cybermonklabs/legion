@@ -413,12 +413,15 @@ export interface ImportCache {
   set(path: string, direct: string[]): void;
 }
 
+// The modules the module at path imports. When specifiers is given, each specifier the module names
+// is added to it, without a web unit walk's query.
 function directImports(
   path: string,
   read: Read,
   optionsOf: OptionsOf,
   unit: UnitWalk | undefined,
-  runtimeOnly: boolean
+  runtimeOnly: boolean,
+  specifiers?: Set<string>
 ): string[] {
   const source = read(path);
   if (source === undefined) throw new Error(`Missing module ${path}`);
@@ -426,6 +429,7 @@ function directImports(
   if (unit ? !/\.(?:[cm]?[jt]sx?)$/.test(path) : path.endsWith(".json")) return direct;
   for (const named of dependencies(source, path, unit, runtimeOnly)) {
     const specifier = unit ? (named.split("?", 1)[0] ?? named) : named;
+    specifiers?.add(specifier);
     const workspace = unit?.workspaces.get(workspaceName(specifier));
     if (workspace !== undefined) {
       direct.push(...workspaceModule(specifier, workspace, read));
@@ -680,7 +684,7 @@ function unitInputs(
   const errors: string[] = [];
   for (const path of closure) {
     const module = relative(packageDir, path);
-    const paths = declared[module];
+    const paths = entryOf(declared, module);
     const files = new Set<string>();
     for (const pathRead of paths ?? []) {
       const name = relative(root, resolve(packageDir, pathRead));
@@ -900,8 +904,10 @@ export interface UnitIndexRequest {
 // a shard's files can change. A shard sees the shared files and its own tests: every file the walk
 // read is the same for every shard, so the imports hold for a shard when none of its tests is a file
 // the walk looked for and did not find, or is under a directory it listed. The index leaves out a
-// module whose walk failed or asked about a name above the root that another root could hold, and
-// every module when its root is under a node_modules directory: a group walks those itself.
+// module whose walk failed, whose import names a path outside its root by its spelling (an absolute
+// path, or a relative path that leaves the root), or whose walk asked about a name above the root
+// that another root could hold, and every module when its root is under a node_modules directory: a
+// group walks those itself.
 export function writeUnitIndex(request: UnitIndexRequest, root: string): void {
   const packageDir = join(root, request.directory);
   const read = sharedReader(root, request.files);
@@ -928,11 +934,19 @@ export function writeUnitIndex(request: UnitIndexRequest, root: string): void {
       touched: new Set<string>(),
       probes: new Set<string>(),
       listed: new Set<string>(),
+      specifiers: new Set<string>(),
     };
     trace = current;
     let direct: string[];
     try {
-      direct = directImports(path, traced(read, current), () => bundler, walk, true);
+      direct = directImports(
+        path,
+        traced(read, current),
+        () => bundler,
+        walk,
+        true,
+        current.specifiers
+      );
     } catch {
       continue;
     } finally {
@@ -940,7 +954,14 @@ export function writeUnitIndex(request: UnitIndexRequest, root: string): void {
     }
     const probes = names(current.probes);
     const listed = [...current.listed];
+    // An import that names a path outside the root by its spelling, an absolute path or a relative
+    // path that leaves the root, can name a file under this root that is no file under a shard's
+    // root, and the walk then asks about no name above the root.
     if (
+      [...current.specifiers].some((specifier) => specifier.startsWith("/")) ||
+      [...current.specifiers].some(
+        (specifier) => specifier.startsWith(".") && !underRoot(join(dirname(name), specifier))
+      ) ||
       !probes.every((probe) => underRoot(probe) || ABOVE_EVERY_ROOT.test(probe)) ||
       !listed.every(underRoot)
     )
