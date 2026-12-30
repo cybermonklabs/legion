@@ -1678,3 +1678,75 @@ test("a load of the Threads tab records its first screen from its first row, fro
     await alice.close();
   }
 });
+
+declare global {
+  interface Window {
+    zz: string[];
+  }
+}
+
+for (const run of ["plain-1", "plain-2", "font-1", "font-2", "count-1", "count-2", "both-1", "both-2"]) {
+  test(`zz chip trace ${run} @webkit @firefox`, async ({ browser }, testInfo) => {
+    await createProject({ key: "CHIP", name: "Chip" });
+    const issue = await createIssue({ project: "CHIP", title: "A bar with room for one chip" });
+    await createAsk(issue.key, { question: "Which window does the mirror replay?" });
+    const alice = await asUser(browser, "alice");
+    try {
+      const page = await alice.newPage();
+      await page.addInitScript(() => {
+        localStorage.setItem("dispatch.shell.sidebar:alice", "hidden");
+        window.zz = [];
+        const name = (element: Element | null) =>
+          element === null
+            ? "null"
+            : `${element.tagName}:${(element.getAttribute("aria-label") ?? element.textContent ?? "").slice(0, 30)}`;
+        const say = (words: string) => window.zz.push(`${performance.now().toFixed(0).padStart(6)} ${words}`);
+        let before = "";
+        const look = () => {
+          const strip = document.querySelector("[data-chip-strip]");
+          const bar = strip?.closest('[data-control="control-row"]') ?? null;
+          const box = strip?.parentElement ?? null;
+          const now = [
+            `bar=${bar?.getBoundingClientRect().width.toFixed(1)}`,
+            `box=${box?.getBoundingClientRect().width.toFixed(1)}`,
+            `strip=${strip?.getBoundingClientRect().width.toFixed(1)}`,
+            `words=${bar?.textContent}`,
+            `font=${document.fonts.status}/${[...document.fonts].map((f) => `${f.family}:${f.status}`).join(",")}`,
+            `active=${name(document.activeElement)}`,
+          ].join(" | ");
+          if (now !== before) say(now);
+          before = now;
+          requestAnimationFrame(look);
+        };
+        requestAnimationFrame(look);
+        for (const kind of ["keydown", "focusin", "focusout"]) {
+          document.addEventListener(kind, (event) => say(`${kind} ${name(event.target as Element)}`), true);
+        }
+        document.fonts.addEventListener("loadingdone", () => say("fonts loadingdone"));
+      });
+      await page.setViewportSize({ height: 900, width: 1280 });
+      await page.goto(`/issues/${issue.key}/threads?threads=1&type=question`);
+      const chip = page.getByRole("button", { name: "Remove Type: Question filter" });
+      await chip.focus();
+      await expect(chip).toBeFocused();
+      if (/font|both/.test(run)) {
+        await page.evaluate(async () => {
+          await document.fonts.load('500 14px "Dispatch Inter"', "Type");
+          await document.fonts.ready;
+        });
+      }
+      if (/count|both/.test(run)) {
+        await expect(
+          page.getByRole("group", { name: "Threads section" }).getByRole("button", { name: /Waiting on me.*1/ })
+        ).toBeVisible();
+      }
+      await page.keyboard.press("Shift+S");
+      await page.waitForTimeout(3000);
+      const lines = await page.evaluate(() => window.zz);
+      for (const line of lines) console.log(`ZZ ${testInfo.project.name} ${run} ${line}`);
+      await expect.soft(page.getByRole("button", { name: "1 more filter" })).toBeFocused({ timeout: 1 });
+    } finally {
+      await alice.close();
+    }
+  });
+}
