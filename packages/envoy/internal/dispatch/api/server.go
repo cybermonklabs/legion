@@ -248,7 +248,7 @@ func NewDeps(input DepsInput) (core.Deps, error) {
 	if input.Events == nil {
 		input.Events = events.NewBroker()
 	}
-	var envoyClient *envoy.Client
+	var directory envoy.Directory
 	if envoyURL := strings.TrimSpace(input.EnvoyURL); envoyURL != "" {
 		options := []envoy.Option{envoy.WithToken(input.EnvoyToken)}
 		if input.EnvoyAccountTokenFile != "" {
@@ -266,7 +266,7 @@ func NewDeps(input DepsInput) (core.Deps, error) {
 		if input.Clock != nil {
 			options = append(options, envoy.WithClock(input.Clock))
 		}
-		envoyClient = envoy.New(envoyURL, options...)
+		directory = envoy.New(envoyURL, options...)
 	}
 	gitHub, err := newGitHubDeps(input.GitHubDepsInput, input.Store)
 	if err != nil {
@@ -301,7 +301,7 @@ func NewDeps(input DepsInput) (core.Deps, error) {
 		SearchDeps:               newSearchDeps(input.SearchDepsInput),
 		GoingDeps:                core.GoingDeps(input.GoingDepsInput),
 		RewriteDefine:            input.RewriteDefine,
-		Envoy:                    envoyClient,
+		Envoy:                    directory,
 		Events:                   input.Events,
 		ResolveWriteDestinations: input.ResolveWriteDestinations,
 		GithubDeps:               gitHub,
