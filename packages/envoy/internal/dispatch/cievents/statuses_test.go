@@ -1266,7 +1266,12 @@ func TestAWindowViewReadBeforeACoveredGapClearsIsNotCurrent(t *testing.T) {
 // nor after an answer with no status of the context or a failed answer; another context is
 // untouched; a later delivery, or an answer begun after the marker that holds the context's status,
 // clears the mark. A GraphQL repair begun at the marker for the held second can clear it and
-// supply the new state under the held ID, even though its answer has no numeric ID.
+// supply the new state under the held ID, even though its answer has no numeric ID. An answer of
+// another repair with no id at the held second keeps the marker, even where it repeats the held
+// status's state, target and description; an answer that names the held status by its id clears it.
+// Mutants: an id-less answer of the held second clearing the marker whatever its repair (the
+// overdue repair's repeat clears it; fails); an answer naming the held status by its id leaving the
+// marker (fails).
 func TestAStatusMarkerIsAnIncompleteReadOfItsContext(t *testing.T) {
 	t.Parallel()
 	pool, _ := testPool(t)
@@ -1361,6 +1366,32 @@ func TestAStatusMarkerIsAnIncompleteReadOfItsContext(t *testing.T) {
 	head = readHead(t, pool, testRepo, sha)
 	if gap, ok := head.Touched("ci/legacy"); ok || !reflect.DeepEqual(statusesOf(head, "ci/legacy"), []cievidence.Status{fullCopy.served()}) {
 		t.Errorf("a repair for a superseded marker left gap %+v (%t) and statuses %+v; want %+v",
+			gap, ok, statusesOf(head, "ci/legacy"), fullCopy.served())
+	}
+
+	// The marker dropped its status's id, and GitHub documents no order of a context's statuses
+	// within one second: an id-less answer of a repair other than the marker's that repeats the held
+	// status at its second cannot show that the marker's status is no newer one of that second.
+	marker = seq.take()
+	applyEach(t, pool, statusMarker(t, sha, "ci/legacy", marker))
+	repeated := fullCopy.rest()
+	repeated.ID = nil
+	applyEach(t, pool, repairOf(t, contracts.RepairInput{
+		Kind: contracts.GithubStatusKind, Repo: testRepo, ObjectName: "ci/legacy", Need: "5", HeadSHA: sha,
+		Reason: contracts.RepairOverdue, Boundary: marker, BoundaryEpoch: testEpoch, ReadAt: stamp(80), Status: 200,
+		Phase: contracts.RepairPhaseObject, Body: contracts.StatusListAnswerBody([]contracts.StatusListEntry{repeated}),
+	}, seq.take()))
+	head = readHead(t, pool, testRepo, sha)
+	if _, ok := head.Touched("ci/legacy"); !ok || len(statusesOf(head, "ci/legacy")) != 0 {
+		t.Errorf("an overdue repair's answer with no id repeating the held status at its created_at, begun at the marker, = statuses %+v, touched %t; want the marker kept and no status served",
+			statusesOf(head, "ci/legacy"), ok)
+	}
+	// The REST status list names each status by its id: the held status as the context's newest,
+	// read at or after the marker, shows the marker's status is no newer, so it clears the marker.
+	applyEach(t, pool, statusAnswer(t, sha, "ci/legacy", []testStatus{fullCopy}, marker, stamp(90), seq.take()))
+	head = readHead(t, pool, testRepo, sha)
+	if gap, ok := head.Touched("ci/legacy"); ok || !reflect.DeepEqual(statusesOf(head, "ci/legacy"), []cievidence.Status{fullCopy.served()}) {
+		t.Errorf("control: an answer naming the held status by its id, begun at the marker, left gap %+v (%t) and statuses %+v; want cleared and %+v",
 			gap, ok, statusesOf(head, "ci/legacy"), fullCopy.served())
 	}
 }
