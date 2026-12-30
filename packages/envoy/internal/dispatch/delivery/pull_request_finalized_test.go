@@ -379,7 +379,7 @@ func TestAHeadEvidenceWriteStoresTheMergeAndLeavesTheIssueAtItsRevision(t *testi
 	if _, err := StoreCommitPulls(ctx, pool, events.NewBroker(), readAgain()); err != nil {
 		t.Fatalf("write the merged head again with a broker: %v", err)
 	}
-	want := PullRequestFinalizedEventPayload{Repository: merged.Repo, Number: merged.Number, Head: merged.HeadSHA, Merge: finalizedMerge,
+	want := model.PullRequestFinalizedEventPayload{Repository: merged.Repo, Number: merged.Number, Head: merged.HeadSHA, Merge: finalizedMerge,
 		State: "merged", Base: "main", Protected: true}
 	if found := finalizedPayloads(t, ctx, pool, issue); len(found) != 1 || found[0] != want {
 		t.Fatalf("the next write that records events appended %+v, want the one %+v the evidence write left owed", found, want)

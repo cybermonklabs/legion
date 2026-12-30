@@ -337,7 +337,9 @@ func newCloseEvidenceRig(t *testing.T, project, stored, fetched string, parent, 
 	rig.other = apitest.CreateOutcomeIssue(t, rig.Handler, rig.Project, "The other issue involved in the pull request credit")
 	storedIssue, fetchedIssue := rig.Issue, rig.Issue
 	if needed {
-		rig.Record(t, "k1", "pass", closeEvidenceHead)
+		for range 2 {
+			rig.Record(t, "k1", "pass", closeEvidenceHead)
+		}
 		if moves {
 			storedIssue = rig.other
 		}
@@ -384,29 +386,30 @@ func newCloseEvidenceRig(t *testing.T, project, stored, fetched string, parent, 
 	return rig
 }
 
-func TestAVerifiedCloseCreditsTheMergeItsChecksNeedInItsOwnTransaction(t *testing.T) {
+func TestAVerifiedCloseClosesAtTheRevisionThatItsOwnWriteReaches(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name, project, stored string
 		parent                bool
-		branchChecks          []string
 	}{
 		{name: "closed", project: "VCEB", stored: "closed"},
 		{name: "closed in the fork's parent", project: "VCED", stored: "closed", parent: true},
-		{name: "closed with a default branch check", project: "VCEA", stored: "closed", branchChecks: []string{"k2"}},
 		{name: "open", project: "VCFF", stored: "open"},
 		{name: "merged", project: "VCFG", stored: "merged"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			rig := newCloseEvidenceRig(t, tc.project, tc.stored, "merged", tc.parent, true, true, tc.branchChecks...)
+			rig := newCloseEvidenceRig(t, tc.project, tc.stored, "merged", tc.parent, true, true)
 			expected := rig.Revision(t)
 			otherRevision := apitest.ReadMarkedIssueState(t, rig.Database, rig.other).LastSeq
 			discovery := "/repos/" + apitest.CloseRepo + "/commits/" + closeEvidenceHead + "/pulls"
 			before := closeRequestGets(rig.Github, discovery)
 			published, unsubscribe := api.ServerDepsForTest(rig.Served).Events.Subscribe()
 			defer unsubscribe()
-			record := testserver.WantClosed(t, rig.Close(t, rig.Daemon, uuid.NewString(), expected), core.CloseOutcomeClosedForTest)
+			request := uuid.NewString()
+			answer := rig.Close(t, rig.Daemon, request, expected)
+			first := answer.Body.String()
+			record := testserver.WantClosed(t, answer, core.CloseOutcomeClosedForTest)
 			sent := map[string]int{}
 			for len(published) > 0 {
 				sent[(<-published).Type]++
@@ -443,6 +446,9 @@ func TestAVerifiedCloseCreditsTheMergeItsChecksNeedInItsOwnTransaction(t *testin
 			}
 			if rig.Status(t) != "done" || rig.CloseRecords(t) != 1 {
 				t.Errorf("the close left %s %s with %d close records, want done with one", rig.Issue, rig.Status(t), rig.CloseRecords(t))
+			}
+			if again := rig.Close(t, rig.Daemon, request, expected); again.Code != http.StatusOK || again.Body.String() != first {
+				t.Errorf("the same request again answered %d %s, want the first answer %s", again.Code, again.Body.String(), first)
 			}
 			closeEvidenceTimerPass(t, rig)
 			for _, issue := range []string{rig.Issue, rig.other} {
@@ -772,14 +778,13 @@ func TestAVerifiedCloseRefusesAStoredOpenPullBeforeItsTimerRecovery(t *testing.T
 	}
 }
 
-func TestAVerifiedCloseKeepsANeededAnswerUnreadWhenMarkedDuringItsRead(t *testing.T) {
+func TestAVerifiedCloseLeavesANeededAnswerUnreadWhenMarkedDuringItsRead(t *testing.T) {
 	t.Parallel()
 	rig := newCloseEvidenceRig(t, "VCUA", "open", "merged", false, true, true)
 	apitest.SeedExec(t, rig.Database, "the fully read donor credit", `update pull_request_heads
 		set base_sha = $2, base_sha_head = head_sha, base_sha_unordered = false, read_inputs_digest = 'fully-read'
 		where repo = $1 and number = 91`, rig.repo, apitest.HeadCommit)
-	before := closeEvidenceWithoutReadTime(t, rig)
-	expected, otherRevision := rig.Revision(t), apitest.ReadMarkedIssueState(t, rig.Database, rig.other).LastSeq
+	expected := rig.Revision(t)
 	began := closeEvidenceMarksMade(t, rig)
 	discovery := "/repos/" + apitest.CloseRepo + "/commits/" + closeEvidenceHead + "/pulls"
 	discovered := closeRequestGets(rig.Github, discovery)
@@ -807,27 +812,12 @@ func TestAVerifiedCloseKeepsANeededAnswerUnreadWhenMarkedDuringItsRead(t *testin
 		t.Fatalf("the mark during the GitHub read is %d, want newer than %d", during, began)
 	}
 	letGo()
-	testserver.WantCloseError(t, testwait.Receive(t, "the close whose needed answer was marked", done), apicode.IssueChecksChanged)
+	testserver.WantClosed(t, testwait.Receive(t, "the close whose needed answer was marked", done), core.CloseOutcomeClosedForTest)
 	rig.discoveryAnswer.Store(nil)
-	if after := closeEvidenceWithoutReadTime(t, rig); after != before {
-		t.Fatalf("the marked close changed donor evidence:\nbefore %s\nafter %s", before, after)
-	}
 	if got := apitest.CountRows(t, rig.Database, `select count(*) from pull_request_heads
-		where repo = $1 and number = 91 and state = 'open' and issue_key = $2
-			and attribution_complete and checked_at is null`, rig.repo, rig.other); got != 1 {
-		t.Fatalf("the refused credit left %d complete unread donor rows, want one", got)
-	}
-	for issue, revision := range map[string]int{rig.Issue: expected, rig.other: otherRevision} {
-		if got := apitest.ReadMarkedIssueState(t, rig.Database, issue).LastSeq; got != revision {
-			t.Fatalf("the marked close changed %s's revision from %d to %d", issue, revision, got)
-		}
-		if got := rig.EventCount(t, issue, model.IssuePullRequestAttributionChanged.Type()) + rig.EventCount(t, issue, delivery.FinalizedEventType); got != 0 {
-			t.Fatalf("the marked close wrote %d evidence events on %s, want none", got, issue)
-		}
-	}
-	if rig.Status(t) == "done" || rig.CloseRecords(t) != 0 || (*api.ServerCommitPullsForTest(rig.Served)).Completions() != 0 ||
-		(*api.ServerCommitPullsForTest(rig.Served)).Refuses(apitest.CloseRepo, closeEvidenceHead, api.ServerResultsNowForTest(rig.Served)) {
-		t.Fatal("the unaccepted answer closed the issue, recorded a close, or completed or retained its discovery claim")
+		where repo = $1 and number = 91 and state = 'merged' and issue_key = $2
+			and attribution_complete and checked_at is null`, rig.repo, rig.Issue); got != 1 {
+		t.Fatalf("the marked close left %d complete unread merges, want one", got)
 	}
 	if got := closeRequestGets(rig.Github, discovery) - discovered; got != 1 {
 		t.Fatalf("the marked close fetched its needed answer %d times, want once", got)
@@ -848,7 +838,6 @@ func TestAVerifiedCloseKeepsANeededAnswerUnreadWhenMarkedDuringItsRead(t *testin
 			t.Fatalf("the healthy read wrote %d attribution events on %s, want one", got, issue)
 		}
 	}
-	testserver.WantClosed(t, rig.Close(t, rig.Daemon, uuid.NewString(), rig.Revision(t)), core.CloseOutcomeClosedForTest)
 }
 
 func TestARefusalMarkLeavesAConcurrentlyClosedRowChecked(t *testing.T) {
@@ -1049,7 +1038,7 @@ func TestTheTimerFinalizesTheMergeThatACloseStoredForAnotherIssue(t *testing.T) 
 	}
 }
 
-func TestARefusedCreditMoveKeepsTheDonorIssuesOpenPullBlocker(t *testing.T) {
+func TestARefusedVerifiedCloseKeepsTheCreditItStored(t *testing.T) {
 	t.Parallel()
 	rig := newCloseEvidenceRig(t, "VCER", "open", "open", false, true, true)
 	donor := rig.VerifiedCloseRig
@@ -1057,31 +1046,20 @@ func TestARefusedCreditMoveKeepsTheDonorIssuesOpenPullBlocker(t *testing.T) {
 	donor.ApproveVerification(t, apitest.CheckStatesBlock("k1", apitest.CiCheckOrdinary, "The command exits successfully."))
 	donor.ProtectedMerge(t, 71)
 	donor.Record(t, "k1", "pass", apitest.HeadCommit)
-	donor.Record(t, "k1", "pass", apitest.NearHeadCommit)
-	apitest.SeedExec(t, rig.Database, "fully read donor credit", `update pull_request_heads
-		set base_sha = $2, base_sha_head = head_sha, base_sha_unordered = false, read_inputs_digest = 'fully-read'
-		where repo = $1 and number = 91`, rig.repo, apitest.HeadCommit)
-	before := closeEvidenceWithoutReadTime(t, rig)
-	expected, donorRevision := rig.Revision(t), donor.Revision(t)
-	testserver.WantCloseRefused(t, rig.Close(t, rig.Daemon, uuid.NewString(), expected),
+	testserver.WantCloseRefused(t, donor.Close(t, donor.Daemon, uuid.NewString(), donor.Revision(t)),
 		apicode.ClosePullRequestOpen, rig.repo+"#91")
-	testserver.WantCloseRefused(t, donor.Close(t, donor.Daemon, uuid.NewString(), donorRevision),
+	testserver.WantCloseRefused(t, rig.Close(t, rig.Daemon, uuid.NewString(), rig.Revision(t)),
 		apicode.ClosePullRequestOpen, rig.repo+"#91")
-	if after := closeEvidenceWithoutReadTime(t, rig); after != before {
-		t.Fatalf("the refusal changed the donor's evidence:\nbefore %s\nafter %s", before, after)
+	if got := apitest.CountRows(t, rig.Database, `select count(*) from pull_request_heads
+		where repo = $1 and number = 91 and state = 'open' and issue_key = $2 and head_sha = $3
+		and attribution_complete and checked_at is not null`, rig.repo, rig.Issue, closeEvidenceHead); got != 1 {
+		t.Fatalf("the refusal kept %d open rows credited to %s, want one", got, rig.Issue)
 	}
-	for issue, revision := range map[string]int{rig.Issue: expected, rig.other: donorRevision} {
-		if got := apitest.ReadMarkedIssueState(t, rig.Database, issue).LastSeq; got != revision {
-			t.Fatalf("the refusal moved %s's revision from %d to %d", issue, revision, got)
-		}
-		if got := rig.EventCount(t, issue, model.IssuePullRequestAttributionChanged.Type()); got != 0 {
-			t.Fatalf("the refusal wrote %d attribution events on %s, want none", got, issue)
-		}
-	}
+	testserver.WantClosed(t, donor.Close(t, donor.Daemon, uuid.NewString(), donor.Revision(t)), core.CloseOutcomeClosedForTest)
 	closeEvidenceTimerPass(t, rig)
 	for _, issue := range []string{rig.Issue, rig.other} {
 		if got := rig.EventCount(t, issue, model.IssuePullRequestAttributionChanged.Type()); got != 1 {
-			t.Fatalf("the timer wrote %d attribution events on %s, want one", got, issue)
+			t.Fatalf("%s has %d attribution events after a timer pass, want one", issue, got)
 		}
 	}
 }

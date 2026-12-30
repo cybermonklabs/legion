@@ -295,24 +295,7 @@ type CloseCheckRead struct {
 	Containing   map[[2]string][]workflowstore.ContainingMerge       `json:"-" dispatch:"private"`
 	copies       closeCopies
 	run          *closeRun
-	credited     *closeCheckInputs
 	authorize    CloseAuthority
-}
-
-func (read *CloseCheckRead) credits() *delivery.CloseCredits {
-	if read == nil || read.run == nil {
-		return &delivery.CloseCredits{}
-	}
-	return &read.run.live.credits
-}
-
-// inputsAtClose are the inputs that the closing transaction must find: those that the live read took,
-// or those that the rehearsal of the close's credits left.
-func (read *CloseCheckRead) inputsAtClose() closeCheckInputs {
-	if read.credited != nil {
-		return *read.credited
-	}
-	return read.Inputs
 }
 
 func (read *CloseCheckRead) authorizeWholeReads(ctx context.Context, request *closeRequest) error {
@@ -471,7 +454,7 @@ func (s *Server) runCloseChecks(ctx context.Context, pool *store.Pool, key strin
 	if read.run.requested, err = closeRequestedOf(ctx, key, reader); err != nil {
 		return nil, err
 	}
-	read.run.live.neededHeads, read.run.live.creditsAtClose = map[mergeRow]bool{}, read.Verified
+	read.run.live.neededHeads = map[mergeRow]bool{}
 	for _, check := range checks {
 		bases := slices.Clone(check.ComparedWith)
 		for _, subject := range check.PassStands.Subjects {
@@ -629,7 +612,7 @@ func (s *Server) closePreRunLimit() int {
 func (s *Server) prepareCloseRun(ctx context.Context, q Queryer, key string, read *CloseCheckRead) error {
 	run := read.run
 	for range s.closePreRunLimit() {
-		view, err := s.captureCreditedView(ctx, q, key, read)
+		view, err := s.captureCloseView(ctx, q, key, read, run.queries(read.edit, read.copies))
 		if err != nil {
 			return err
 		}
@@ -680,62 +663,6 @@ func (s *Server) prepareCloseRun(ctx context.Context, q Queryer, key string, rea
 		}
 	}
 	return nil
-}
-
-func (s *Server) captureCreditedView(ctx context.Context, q Queryer, key string, read *CloseCheckRead) (*closeView, error) {
-	for !read.credits().Empty() {
-		view, refused, err := s.rehearseCloseCredits(ctx, key, read)
-		if err != nil || len(refused) == 0 {
-			return view, err
-		}
-		read.run.live.refuseCredits(ctx, key, refused)
-	}
-	read.credited = nil
-	return s.captureCloseView(ctx, q, key, read, read.run.queries(read.edit, read.copies))
-}
-
-func (s *Server) rehearseCloseCredits(ctx context.Context, key string, read *CloseCheckRead) (*closeView, []delivery.PullRequestHead, error) {
-	tx, err := s.Deps.Store.Pool.Begin(ctx)
-	if err != nil {
-		return nil, nil, fmt.Errorf("begin the rehearsal of the credits of %s: %w", key, err)
-	}
-	defer tx.Rollback(ctx)
-	before, _, err := s.ReadCloseCheckInputs(ctx, tx, key, read.Verified)
-	if err != nil {
-		return nil, nil, err
-	}
-	if !read.Inputs.Equal(before) {
-		return nil, nil, ErrStaleCloseChecks
-	}
-	if read.credited == nil {
-		if err := ConfirmContainingMerges(ctx, tx, read.copies.containing); err != nil {
-			return nil, nil, err
-		}
-	}
-	refused, err := read.credits().Rehearse(ctx, tx, s.Deps.Events)
-	if err != nil {
-		if ctx.Err() != nil {
-			return nil, nil, err
-		}
-		s.Log().Warn("dispatch: rehearse the pull requests that a close credits", "issue", key, "error", err)
-		return nil, read.credits().Drop(), nil
-	}
-	if len(refused) > 0 {
-		return nil, refused, nil
-	}
-	view, err := s.captureCloseView(ctx, tx, key, read, read.run.queries(read.edit, read.copies))
-	if err != nil || !view.snapshot.Found {
-		return view, nil, err
-	}
-	inputs, err := view.inputsOf(key, read.Verified)
-	if err != nil {
-		return nil, nil, err
-	}
-	read.credited = &inputs
-	for at := range read.copies.containing {
-		read.copies.containing[at] = view.containing[at]
-	}
-	return view, nil, nil
 }
 
 func (s *Server) fillCloseMisses(ctx context.Context, key string, read *CloseCheckRead, misses closeMisses) (filled, restate, retry bool, err error) {
@@ -945,7 +872,7 @@ func (s *Server) ConfirmCloseCheckRead(ctx context.Context, q Queryer, key strin
 	if moves {
 		return false, closeBasisChanged(key)
 	}
-	if read.basisRefused || !read.inputsAtClose().Equal(inputs) {
+	if read.basisRefused || !read.Inputs.Equal(inputs) {
 		return false, ErrStaleCloseChecks
 	}
 	if read.run != nil && read.Inputs.artifact != "" {

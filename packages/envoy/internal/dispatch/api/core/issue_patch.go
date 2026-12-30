@@ -721,13 +721,6 @@ func (s *Server) PrepareIssueWrite(
 		}
 	}
 
-	credits := verifiedRead.credits()
-	if !credits.Empty() {
-		if err := credits.Lock(ctx, tx); err != nil {
-			return IssueWriteResult{}, err
-		}
-	}
-
 	if err := RefuseMissingIssue(ctx, tx, key); err != nil {
 		return IssueWriteResult{}, err
 	}
@@ -744,7 +737,7 @@ func (s *Server) PrepareIssueWrite(
 		}
 	}
 
-	named := append(make([]string, 0, 3+len(inheriting)), credits.Owners()...)
+	named := make([]string, 0, 3+len(inheriting))
 	unseenFold := fold != nil && fold.unseen
 	if fold != nil && !unseenFold {
 		named = append(named, fold.target)
@@ -875,11 +868,6 @@ func (s *Server) PrepareIssueWrite(
 		}
 		if answered {
 			return IssueWriteResult{Issue: before, PreviousLastSeq: before.LastSeq}, nil
-		}
-		if len(call.Close.credited) > 0 {
-			if before, err = s.LoadIssue(ctx, tx, key); err != nil {
-				return IssueWriteResult{}, err
-			}
 		}
 	}
 	p0Decision, err := decidePatchP0(ctx, tx, call.Writer, before.Project, key, p0, before.Priority, move)
@@ -1304,7 +1292,6 @@ func (s *Server) PrepareIssueWrite(
 				return IssueWriteResult{}, err
 			}
 		}
-		appended = append(call.Close.creditedEvents(), appended...)
 		after, err := s.LoadIssue(ctx, tx, key)
 		if err != nil {
 			return IssueWriteResult{}, err

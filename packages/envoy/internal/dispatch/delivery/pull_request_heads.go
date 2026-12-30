@@ -27,6 +27,29 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
+// IssueRevision is the revision at which a caller expects an issue. Each head write that carries it
+// moves it past the events that the write adds to the issue.
+type IssueRevision struct {
+	Issue string
+	At    int64
+}
+
+func (r *IssueRevision) after(moved []model.Event) (int64, error) {
+	if r == nil {
+		return 0, nil
+	}
+	at := r.At
+	for _, event := range moved {
+		if event.IssueKey == nil || *event.IssueKey != r.Issue {
+			continue
+		}
+		if at++; int64(event.Seq) != at {
+			return 0, fmt.Errorf("%s is at revision %d, not the expected %d", r.Issue, int64(event.Seq)-1, at-1)
+		}
+	}
+	return at, nil
+}
+
 // PullRequestHead is one pull request's current head, as pull_request_heads stores it, and the
 // one shape every writer of that row fills in (UpsertPullRequestHead).
 //
@@ -35,6 +58,9 @@ import (
 // fork its head is in), and 0 for every other pull request and where the read named no id of the
 // head. The write stores it as held_repository_id, null for 0, and the pass over stored rows holds
 // the pull request by it in place of PullRepositoryID (attributionRowColumns).
+//
+// Expected, where a caller sets it, refuses a write that adds an event to its issue at another
+// revision.
 type PullRequestHead struct {
 	Repo                     string
 	Number                   int
@@ -62,6 +88,7 @@ type PullRequestHead struct {
 	FromEvent                bool
 	Before                   string
 	Reopened                 bool
+	Expected                 *IssueRevision
 	attributionCheck         *headAttributionCheck
 	windowClaimKey           string
 	windowClaimRead          bool
@@ -71,7 +98,6 @@ type PullRequestHead struct {
 	readInputs               *string
 	keep                     *keptRead
 	evidenceFence            *[]string
-	joined                   *joinedHeadWrite
 	unreadMarks              int64
 	keptForID                bool
 	creditableByID           bool
@@ -516,8 +542,15 @@ func writePullRequestHead(ctx context.Context, pool *store.Pool, broker *events.
 	if !written.applied && !written.deferred && !keepRejected {
 		return headWritten{repo: written.repo}, nil
 	}
+	reached, err := head.Expected.after(written.moved)
+	if err != nil {
+		return headWritten{}, fmt.Errorf("%w: store the head of %s#%d: %w", ErrHeadNotStored, written.repo, head.Number, err)
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return headWritten{}, fmt.Errorf("%w: store the head of %s#%d: %w", ErrHeadNotStored, written.repo, head.Number, err)
+	}
+	if head.Expected != nil {
+		head.Expected.At = reached
 	}
 	if written.applied {
 		projectionCommitted(ctx, projectionHead, time.Now())
@@ -872,14 +905,6 @@ func writeHeadAttributionAndLinkRead(
 			return nil, err
 		}
 		changes = append(changes, finalized...)
-	}
-	if head.joined != nil {
-		if head.joined.rehearsed {
-			return changes, nil
-		}
-		if head.joined.refuses(changes) {
-			return nil, ErrCloseCreditsMoved
-		}
 	}
 	if err := store.RunWrite(ctx, tx, func(batch *store.WriteBatch) error {
 		if keys := head.commitKeys; keys != nil {
