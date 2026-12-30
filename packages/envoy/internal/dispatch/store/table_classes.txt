@@ -444,6 +444,8 @@ workflow_step_fill open repositories
 workflow_step_groups asker repositories
 workflow_step_order open repositories
 workflow_task_attempt_inputs open repositories
+workflow_task_attempt_keys open repositories
+workflow_task_attempt_keys_fill open repositories
 workflow_task_attempts open repositories
 workflow_task_carried_heads open repositories
 workflow_task_ci_failures open repositories
