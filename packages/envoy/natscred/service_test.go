@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math/rand/v2"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -55,11 +56,7 @@ func renewalOf(t *testing.T, token string, loggedIn time.Time) time.Time {
 	t.Helper()
 	expiry, err := natscred.ExpiryOf(token)
 	require.NoError(t, err)
-	ends := loggedIn.Add(natscred.ShortestCalloutLife(min(natscred.LoginLife, expiry.Sub(loggedIn))))
-	if login := ends.Add(-natscred.ServiceLoginRenewBefore); login.Before(expiry.Add(-natscred.ServiceRenewBefore)) {
-		return login
-	}
-	return expiry.Add(-natscred.ServiceRenewBefore)
+	return loggedIn.Add(natscred.ShortestCalloutLife(min(natscred.LoginLife, expiry.Sub(loggedIn))) - natscred.ServiceLoginRenewBefore)
 }
 
 func awaitRenewalOf(t *testing.T, fake *clocktest.Fake, token string) {
@@ -227,8 +224,8 @@ func TestAServiceKeeperLogsInAgainBeforeTheHubEndsItsLogin(t *testing.T) {
 
 // A hub that draws the length of each service login can end a login at seven tenths of
 // natscred.LoginLife, 10 minutes 30 seconds after it began. On a token that lives an hour, the keeper
-// starts to log in again 2 minutes before that, 8 minutes 30 seconds after the login, and not 2
-// minutes before the full 15 minutes.
+// starts to log in again 2 minutes before that at the latest, 8 minutes 30 seconds after the login,
+// and not 2 minutes before the full 15 minutes.
 func TestAServiceKeeperLogsInAgainBeforeTheShortestLoginTheHubDraws(t *testing.T) {
 	rig := newRig(t, nil, (&presented{}).serviceToken)
 	fake := clocktest.New(time.Now())
@@ -241,6 +238,99 @@ func TestAServiceKeeperLogsInAgainBeforeTheShortestLoginTheHubDraws(t *testing.T
 	go keeper.Keep(t.Context(), nc)
 	fake.AwaitArmedAt(t, "the keeper's wait to log in again 2 minutes before the shortest login the hub draws ends",
 		loggedIn.Add(8*time.Minute+30*time.Second))
+}
+
+type serviceLogin struct{ at, tokenEnds time.Time }
+
+// serviceLogins runs one keeper for each of draws, the second and later ones three minutes after the
+// first, and returns each one's logins over three tokens. Every keeper reads the same tokens: each
+// lives an hour, and the next takes its place replacedBefore its end.
+func serviceLogins(t *testing.T, replacedBefore time.Duration, draws ...func(n int64) int64) [][]serviceLogin {
+	t.Helper()
+	const tokenLife, tokens = time.Hour, 3
+	rig := newRig(t, nil, func(_ context.Context, raw string) (identity.Caller, error) {
+		caller, err := readPlatformToken(raw)
+		caller.IssuedAt = time.Now()
+		caller.Expiry = caller.IssuedAt.Add(tokenLife)
+		return caller, err
+	})
+	began := time.Now().Truncate(time.Second)
+	fake := clocktest.New(began)
+	tokenEnds := func() time.Time {
+		replaced := fake.Now().Sub(began) / (tokenLife - replacedBefore)
+		return began.Add(replaced*(tokenLife-replacedBefore) + tokenLife)
+	}
+	reader := readerFunc(func() (string, error) { return platformToken(daemonAccount, tokenEnds()), nil })
+	logins := make([][]serviceLogin, len(draws))
+	conns := make([]*nats.Conn, len(draws))
+	for i, draw := range draws {
+		if i == 1 {
+			fake.Set(began.Add(3 * time.Minute))
+		}
+		option, keeper := natscred.ServiceDrawing(reader, fake, draw)
+		nc, err := nats.Connect(rig.url, option, nats.Name(fmt.Sprintf("copy %d", i)), nats.Timeout(10*time.Second))
+		require.NoError(t, err, "the service's token was refused:\n%s", rig.log.String())
+		t.Cleanup(nc.Close)
+		conns[i], logins[i] = nc, []serviceLogin{{fake.Now(), tokenEnds()}}
+		go keeper.Keep(t.Context(), nc)
+		fake.AwaitArmed(t, fmt.Sprintf("the keeper of copy %d to wait for its first renewal", i), i+1)
+	}
+	for end := began.Add(tokens * (tokenLife - replacedBefore)); ; {
+		next := slices.MinFunc(fake.AwaitArmed(t, "each keeper to wait for its next renewal", len(draws)), time.Time.Compare)
+		for i, nc := range conns {
+			if int(nc.Stats().Reconnects) == len(logins[i]) {
+				logins[i] = append(logins[i], serviceLogin{fake.Now(), tokenEnds()})
+			}
+		}
+		if next.After(end) {
+			return logins
+		}
+		fake.Set(next)
+	}
+}
+
+// Two copies of a service whose tokens end together do not log in again in step, so one of them
+// serves while the other reconnects.
+func TestTwoServiceKeepersWhoseTokensEndTogetherLogInAgainApart(t *testing.T) {
+	logins := serviceLogins(t, 12*time.Minute, rand.New(rand.NewPCG(1, 1)).Int64N, rand.New(rand.NewPCG(1, 2)).Int64N)
+	for i, each := range logins {
+		require.Greater(t, len(each), 15, "copy %d logged in %d times over three tokens; want a login at least every 8 minutes 30 seconds", i, len(each))
+	}
+	var together []string
+	for _, one := range logins[0] {
+		for _, other := range logins[1] {
+			if apart := one.at.Sub(other.at).Abs(); apart < time.Second {
+				together = append(together, fmt.Sprintf("%v after the start, %v apart", one.at.Sub(logins[0][0].at), apart))
+			}
+		}
+	}
+	require.Empty(t, together, "the two copies logged in within a second of each other %d times of %d", len(together), len(logins[0]))
+}
+
+// Whatever a keeper draws, it logs in again before the hub can end its login, and it leaves the hub
+// at least a minute between two logins. That holds where each token is replaced
+// natscred.ServiceRenewBefore or longer before it ends.
+func TestAServiceKeeperLogsInAgainInTimeWhateverItDraws(t *testing.T) {
+	for _, draw := range []struct {
+		name string
+		draw func(n int64) int64
+	}{
+		{"the earliest moment each time", func(int64) int64 { return 0 }},
+		{"the latest moment each time", func(n int64) int64 { return n - 1 }},
+	} {
+		for _, replacedBefore := range []time.Duration{12 * time.Minute, natscred.ServiceRenewBefore} {
+			t.Run(fmt.Sprintf("%s, a token replaced %v before its end", draw.name, replacedBefore), func(t *testing.T) {
+				logins := serviceLogins(t, replacedBefore, draw.draw)[0]
+				require.Greater(t, len(logins), 10, "the keeper logged in %d times over three tokens", len(logins))
+				for i, login := range logins[1:] {
+					before := logins[i]
+					lasted, shortest := login.at.Sub(before.at), natscred.ShortestCalloutLife(min(natscred.LoginLife, before.tokenEnds.Sub(before.at)))
+					require.Less(t, lasted, shortest, "login %d lasted past the shortest that the hub can give", i+1)
+					require.GreaterOrEqual(t, lasted, time.Minute, "login %d", i+1)
+				}
+			})
+		}
+	}
 }
 
 type readerFunc func() (string, error)
@@ -271,10 +361,10 @@ func TestAServiceKeeperLogsInOnNoTokenDueForRenewalItself(t *testing.T) {
 	due := renewalOf(t, token, fake.Now())
 	expiry, err := natscred.ExpiryOf(token)
 	require.NoError(t, err)
-	require.True(t, due.Equal(expiry.Add(-natscred.ServiceRenewBefore)), "the token's renewal, at %v, comes before the login's", due)
+	require.True(t, due.After(expiry.Add(-natscred.ServiceRenewBefore)), "at the login's renewal, at %v, the token may still be used for another login", due)
 	go keeper.Keep(t.Context(), nc)
 
-	fake.AwaitArmedAt(t, "the keeper's wait for the token's renewal", due)
+	fake.AwaitArmedAt(t, "the keeper's wait for the login's renewal", due)
 	fake.Set(due)
 	fake.AwaitArmedAt(t, "the keeper's wait to read the token again", due.Add(natscred.ServicePoll))
 	require.Equal(t, 1, seen.count(token), "the keeper presented the token due for renewal again")

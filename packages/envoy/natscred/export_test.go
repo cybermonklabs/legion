@@ -32,9 +32,17 @@ func SessionDecision(renewal func(*cipherclient.Token) time.Time, presented *cip
 	return credential.onToken(conn)
 }
 
+func latest(n int64) int64 { return n - 1 }
+
+// ServiceOn is Service on clk, whose keeper draws the latest moment for each login.
 func ServiceOn(reader TokenReader, clk clock.Clock) (nats.Option, Keeper) {
+	return ServiceDrawing(reader, clk, latest)
+}
+
+func ServiceDrawing(reader TokenReader, clk clock.Clock, draw func(n int64) int64) (nats.Option, Keeper) {
 	option, keeper := Service(reader)
-	keeper.(*serviceCredential).clock = clk
+	credential := keeper.(*serviceCredential)
+	credential.clock, credential.draw = clk, draw
 	return option, keeper
 }
 
@@ -49,7 +57,8 @@ func ServiceLivingOn(reader TokenReader, life, renewBefore time.Duration) (nats.
 
 func StepDownOn(reader TokenReader, clk clock.Clock) (nats.Option, Keeper) {
 	option, keeper := StepDown(reader)
-	keeper.(*serviceCredential).clock = clk
+	credential := keeper.(*serviceCredential)
+	credential.clock, credential.draw = clk, latest
 	return option, keeper
 }
 
