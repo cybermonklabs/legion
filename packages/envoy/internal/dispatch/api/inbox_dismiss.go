@@ -325,8 +325,8 @@ func dismissInboxReplyThreads(
 	}
 	events := make([]model.Event, 0, len(moved.keys))
 	for _, project := range moved.keys {
-		events = append(events, core.ProjectOwner(project).Event(
-			"user_thread_state.updated", actor, model.UserThreadStateEventPayload{Login: login},
+		events = append(events, model.UserThreadStateUpdated.New(
+			model.Event{ProjectKey: &project}, actor, model.UserThreadStateEventPayload{Login: login},
 		))
 	}
 	return moved.marked, moved.dismissed, events, nil

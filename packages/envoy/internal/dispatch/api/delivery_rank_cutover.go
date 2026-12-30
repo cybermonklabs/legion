@@ -84,8 +84,8 @@ func (s *server) cutDeliveryRankOver(ctx context.Context, tx pgx.Tx, commit stri
 		return nil, fmt.Errorf("read every project under the lock of project_rank_orders: %w", err)
 	}
 	owners := make([]model.Event, len(projects))
-	for i, key := range projects {
-		owners[i] = core.ProjectOwner(key).Event("project.updated", model.DeliveryRankCutoverActor, nil)
+	for i := range projects {
+		owners[i].ProjectKey = &projects[i]
 	}
 	if err := s.Deps.Events.LockOwners(ctx, tx, owners...); err != nil {
 		return nil, fmt.Errorf("lock every project: %w", err)
@@ -106,7 +106,7 @@ func (s *server) cutDeliveryRankOver(ctx context.Context, tx pgx.Tx, commit stri
 		if err != nil {
 			return nil, fmt.Errorf("read project %s for its project.updated: %w", projects[i], err)
 		}
-		owners[i].Payload = project
+		owners[i] = model.ProjectUpdated.New(owners[i], model.DeliveryRankCutoverActor, model.ProjectUpdatedEventPayload{Project: project})
 	}
 	appended := make([]model.Event, 0, len(owners))
 	if err := store.RunWrite(ctx, tx, func(batch *store.WriteBatch) error {
