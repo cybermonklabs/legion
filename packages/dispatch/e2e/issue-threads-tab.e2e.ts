@@ -2197,15 +2197,22 @@ test("a suggestion opened in the Threads tab shows its replacement in its root t
 });
 
 async function tightHead(scope: Locator): Promise<boolean> {
-  const controls = scope.locator("[data-ask-head-controls]").first();
-  await expect(controls, "the ask's head").toBeVisible();
+  const controls = scope
+    .locator("[data-ask-card-head] [data-ask-head-controls]")
+    .filter({ visible: true });
+  await expect(controls, "the ask's head").toHaveCount(1);
   return controls.evaluate((node) => {
     let box: Element | null = node;
     while (box !== null && !getComputedStyle(box).containerName.includes("askhead")) {
       box = box.parentElement;
     }
     if (box === null) throw new Error("the head stands in no askhead container");
-    return box.getBoundingClientRect().width < 37 * 16;
+    const style = getComputedStyle(box);
+    const room =
+      box.getBoundingClientRect().width -
+      Number.parseFloat(style.paddingLeft) -
+      Number.parseFloat(style.paddingRight);
+    return room < 37 * 16;
   });
 }
 
@@ -2223,12 +2230,14 @@ test("Pin on a thread, an ask and a handoff in the Threads tab is the pin the Co
     const panel = page.locator("#issue-threads-panel");
     const pinIn = async (path: string, ofAsk = false) => {
       await page.goto(path);
-      if (ofAsk && (await tightHead(panel))) {
-        const more = panel.locator("[data-ask-more]");
+      if (ofAsk && (await tightHead(pane(page)))) {
+        const more = pane(page).locator("[data-ask-more]");
         await more.click();
-        await panel.getByRole("menuitem", { exact: true, name: "Pin" }).click();
+        await pane(page).getByRole("menuitem", { exact: true, name: "Pin" }).click();
         await more.click();
-        await expect(panel.getByRole("menuitem", { exact: true, name: "Unpin" })).toBeVisible();
+        await expect(
+          pane(page).getByRole("menuitem", { exact: true, name: "Unpin" })
+        ).toBeVisible();
         await page.keyboard.press("Escape");
         return;
       }
