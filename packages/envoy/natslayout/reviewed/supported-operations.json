@@ -1154,6 +1154,7 @@
     "subject": "$JS.API.STREAM.INFO.ENVOY_CI_RECEIPTS",
     "crosses": true
   },
+  { "kind": "topology", "operation": "kv-put", "subject": "$KV.envoy_privacy_answer.answer", "crosses": true },
 
   {
     "kind": "consumer-age",

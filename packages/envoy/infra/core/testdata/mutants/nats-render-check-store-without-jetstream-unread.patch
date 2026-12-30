@@ -1,0 +1,13 @@
+# nats-render-check-store-without-jetstream-unread: the render's check takes a text whose store account does not say jetstream: enabled.
+# package: ./infra/core/
+# must fail: TestTheRenderCheckRefusesAStoreAccountWithoutJetStream
+--- a/packages/envoy/infra/core/accounts.go
++++ b/packages/envoy/infra/core/accounts.go
+@@ -282,7 +282,6 @@
+ 	if c.placeholders(parsed); len(c.faults) > 0 {
+ 		return errors.Join(c.faults...)
+ 	}
+-	c.stores()
+ 	for _, a := range c.accounts {
+ 		c.deliveries(a)
+ 		c.aliases(a)

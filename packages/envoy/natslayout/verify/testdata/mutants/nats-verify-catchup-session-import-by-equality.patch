@@ -1,15 +1,17 @@
-# nats-verify-catchup-session-import-by-equality: catchup-session-import compares subjects for equality, so an import of one session's subjects, or of more than the session subjects, passes.
+# nats-verify-catchup-session-import-by-equality: catchup-session-import compares subjects for equality, so a crossing of one session's calls, or of more than the sessions' calls, passes.
 # package: ./natslayout/verify/
-# must fail: TestTheVerifierRefuses/catchup-session-import-of-one-session
-# must fail: TestTheVerifierRefuses/catchup-session-wider-import
+# must fail: TestTheVerifierRefuses/catchup-session-of-one-session
+# must fail: TestTheVerifierRefuses/roles-session-of-one-session
+# must fail: TestTheVerifierRefuses/catchup-session-wider
+# must fail: TestTheVerifierRefuses/roles-session-wider
 --- a/packages/envoy/natslayout/verify/rules.go
 +++ b/packages/envoy/natslayout/verify/rules.go
-@@ -965,7 +965,7 @@
- 
+@@ -971,7 +971,7 @@
  func catchupSessionImport(j *judge) {
  	reached := func(subjects ...string) bool {
--		return slices.ContainsFunc(subjects, func(subject string) bool { return natsgrant.SubjectsOverlap(subject, bus.CatchupSessionSubjects) })
-+		return slices.ContainsFunc(subjects, func(subject string) bool { return subject == bus.CatchupSessionSubjects })
+ 		return slices.ContainsFunc(subjects, func(subject string) bool {
+-			return slices.ContainsFunc(natslayout.SessionCallSubjects(), func(call string) bool { return natsgrant.SubjectsOverlap(subject, call) })
++			return slices.Contains(natslayout.SessionCallSubjects(), subject)
+ 		})
  	}
  	for _, a := range j.l.Accounts {
- 		for _, i := range a.ServiceImports {

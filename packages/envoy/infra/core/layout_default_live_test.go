@@ -25,7 +25,7 @@ func TestTheDefaultRenderAnswersAGUsersJetStreamRequest(t *testing.T) {
 	s := startRigServer(t, "layout-default", "", h.text(t, natslayout.Layout{}))
 	h.startCallout(t, []string{s.url}, "")
 	listener := static(t, s.url, rigListener, h.seeds[rigListener])
-	require.Equal(t, natslayout.SourceGlobal, s.account(t, listener.Conn))
+	require.Equal(t, natslayout.GlobalAccount, s.account(t, listener.Conn))
 	js := rigJetStream(t, listener.Conn)
 	_, err := js.CreateStream(rigContext(t), jetstream.StreamConfig{Name: bus.Stream, Subjects: bus.StreamCarriedSubjects(), Storage: jetstream.MemoryStorage})
 	require.NoError(t, err)
@@ -59,8 +59,8 @@ func hearsAnAuditEvent(t *testing.T, store, reader *natsgo.Conn) {
 }
 
 // With no step tag, Cipher's real decisions place every callout kind, the operator in each phase,
-// ClickHouse's reader and a session in the account BROKER_NATS_ACCOUNT names, $G here, each
-// completing one operation: its first reviewed request succeeds on the stores it names, which a
+// ClickHouse's reader and a session in the account BROKER_NATS_ACCOUNT names, $G here, though
+// BROKER_NATS_OWN_ACCOUNT_KINDS names every kind, each completing one operation: its first reviewed request succeeds on the stores it names, which a
 // test-only admin provides; the probe's own subject comes back to it; the audit reader receives the
 // event of a request in that account, and each audit drill's delete is answered; a session receives a
 // delivery. The hold census user is placed in $SYS while the row is held, its CONNZ answered, and
@@ -68,6 +68,7 @@ func hearsAnAuditEvent(t *testing.T, store, reader *natsgo.Conn) {
 func TestTheDefaultPlacesEveryUserAsOnMain(t *testing.T) {
 	t.Parallel()
 	h := newRigHub(t, natslayout.StepNone)
+	h.changed = everyKind(natslayout.StepSession)
 	admin := adminIn("")
 	s := startRigServer(t, "layout-default", "", withStatic(t, h.text(t, natslayout.Layout{}), admin))
 	store := static(t, s.url, admin.name, admin.seed).Conn
@@ -79,7 +80,7 @@ func TestTheDefaultPlacesEveryUserAsOnMain(t *testing.T) {
 		t.Run(entry.kind, func(t *testing.T) {
 			c, err := service(t, s.url, entry.kind, "", "")
 			require.NoError(t, err)
-			require.Equal(t, natslayout.SourceGlobal, s.account(t, c.Conn))
+			require.Equal(t, natslayout.GlobalAccount, s.account(t, c.Conn))
 			switch entry.kind {
 			case natsgrant.KindProbe:
 				subject := natsgrant.HoldProbe().Publish[0]
@@ -104,13 +105,13 @@ func TestTheDefaultPlacesEveryUserAsOnMain(t *testing.T) {
 	t.Run(natsgrant.KindClickHouse, func(t *testing.T) {
 		c, err := callout.clickHouseClient(t, s.url)
 		require.NoError(t, err)
-		require.Equal(t, natslayout.SourceGlobal, s.account(t, c.Conn))
+		require.Equal(t, natslayout.GlobalAccount, s.account(t, c.Conn))
 		completesFirstRequest(t, store, c.Conn, natsgrant.KindClickHouse)
 	})
 	t.Run(natslayout.KindSession, func(t *testing.T) {
 		c, err := callout.sessionClient(t, s.url, "s1")
 		require.NoError(t, err)
-		require.Equal(t, natslayout.SourceGlobal, s.account(t, c.Conn))
+		require.Equal(t, natslayout.GlobalAccount, s.account(t, c.Conn))
 		deliver := bus.DeliverSubject("s1")
 		sub, err := c.SubscribeSync(deliver)
 		require.NoError(t, err)
@@ -127,7 +128,7 @@ func TestTheDefaultPlacesEveryUserAsOnMain(t *testing.T) {
 			defer callout.stop(t)
 			c, err := service(t, s.url, natsgrant.KindOperator, "", "")
 			require.NoError(t, err)
-			require.Equal(t, natslayout.SourceGlobal, s.account(t, c.Conn))
+			require.Equal(t, natslayout.GlobalAccount, s.account(t, c.Conn))
 			completesFirstRequest(t, store, c.Conn, natsgrant.KindOperator)
 
 			census, err := service(t, s.url, natsgrant.KindOperator, natscred.HoldCensusUser, natsgrant.HoldCensusInbox)

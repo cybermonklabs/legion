@@ -44,6 +44,7 @@ import (
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/natslayout"
+	"github.com/sjawhar/envoy/natslayout/reviewed"
 )
 
 const (
@@ -59,9 +60,22 @@ const (
 )
 
 type rigHub struct {
-	keyDir string
-	auth   core.Authorization
-	seeds  map[string]string
+	keyDir  string
+	auth    core.Authorization
+	seeds   map[string]string
+	changed []string
+}
+
+// everyKind is each kind that the reviewed list of placements gives an account of its own at step,
+// and none with no step.
+func everyKind(step natslayout.Step) []string {
+	var kinds []string
+	for _, p := range reviewed.Placements(string(step)) {
+		if !p.Always && !slices.Contains(kinds, p.Kind) {
+			kinds = append(kinds, p.Kind)
+		}
+	}
+	return kinds
 }
 
 func newRigHub(t *testing.T, step natslayout.Step) *rigHub {
@@ -69,7 +83,7 @@ func newRigHub(t *testing.T, step natslayout.Step) *rigHub {
 	keys := testnats.NewCalloutKeys(t)
 	dir := t.TempDir()
 	require.NoError(t, keys.WriteSeeds(dir))
-	h := &rigHub{keyDir: dir, seeds: map[string]string{rigAuth: keys.ServiceSeed}}
+	h := &rigHub{keyDir: dir, seeds: map[string]string{rigAuth: keys.ServiceSeed}, changed: everyKind(step)}
 	keyed := func(name string, kind core.UserKind, machineID string, webhook bool) core.User {
 		seed, key := testnats.User(t)
 		h.seeds[name] = seed
@@ -142,7 +156,7 @@ func withStatic(t *testing.T, text string, users ...*rigStatic) string {
 			{Key: "nkey", Value: u.key},
 			{Key: "permissions", Value: core.Object{{Key: "publish", Value: rules(u.grant.Publish, u.grant.PublishDeny)}, {Key: "subscribe", Value: rules(u.grant.Subscribe, u.grant.SubscribeDeny)}}},
 		}, core.PyJSONOptions{SortKeys: true})
-		if u.account == "" {
+		if u.account == "" || u.account == natslayout.GlobalAccount {
 			anchor := "authorization {\n  users: [\n"
 			require.Contains(t, text, anchor)
 			text = strings.Replace(text, anchor, anchor+"    # "+u.name+"\n    "+entry+"\n", 1)
@@ -308,7 +322,7 @@ func (h *rigHub) startCallout(t *testing.T, urls []string, phase string, service
 	require.NoError(t, err)
 	sessions := startSessionsRoute(t)
 	args := []string{"-keys", h.keyDir, "-nats", strings.Join(urls, ","), "-services", strings.Join(entries, " "), "-service-tokens", tokens,
-		"-account", "$G", "-clickhouse-issuer", issuer, "-introspect", sessions.url}
+		"-account", "$G", "-clickhouse-issuer", issuer, "-introspect", sessions.url, "-own-account-kinds", strings.Join(h.changed, " ")}
 	if phase != "" {
 		args = append(args, "-hold-phase", phase)
 	}
@@ -382,6 +396,13 @@ func service(t *testing.T, url, kind, user, inbox string) (*rigClient, error) {
 		opts = append(opts, natsgo.CustomInboxPrefix(inbox))
 	}
 	return rigConnect(t, url, kind+"/"+user, opts...)
+}
+
+func mustService(t *testing.T, url, kind string) *rigClient {
+	t.Helper()
+	c, err := service(t, url, kind, "", "")
+	require.NoError(t, err, "the callout refused %s", kind)
+	return c
 }
 
 func (c *rigCallout) clickHouseClient(t *testing.T, url string, opts ...natsgo.Option) (*rigClient, error) {

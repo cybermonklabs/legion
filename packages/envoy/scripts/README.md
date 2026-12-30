@@ -1839,7 +1839,10 @@ printed on lines that name it first, `(a1) the pins`, `(a2) the running clients`
   listener pin at or after `--new-form-commit`. The users are read from the hub's `auth.conf`, the
   key of the one ConfigMap the `--hub-statefulset`'s pods mount that holds it, in the shape
   `infra/core`'s `Authorization.Render` writes, each line read whole
-  (`lib/legacy-subjects-gate-publishers.jq`): each user, by its `# <name>` line, whose publish allow
+  (`lib/legacy-subjects-gate-publishers.jq`), with or without the `accounts` block that a hub with
+  the layout step `session` opens with. All users stand in the `authorization` block, in the global
+  account, so an account's entry that names a user is another shape. Each user counts, by its
+  `# <name>` line, whose publish allow
   list can match a notification subject (`notifications.>`, `notifications.<x>.>`, `*.>`, `>`) or
   that has none, which allows every subject, unless one deny entry matches every notification
   subject. A line that only begins as one of Render's, which nats-server can read on past its

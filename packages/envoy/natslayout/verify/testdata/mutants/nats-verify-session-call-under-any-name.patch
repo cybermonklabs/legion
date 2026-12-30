@@ -1,0 +1,17 @@
+# nats-verify-session-call-under-any-name: catchup-session-import takes a session's call into CLIENTS under another name.
+# package: ./natslayout/verify/
+# must fail: TestTheVerifierRefuses/catchup-session-into-clients-under-another-name
+# must fail: TestTheVerifierRefuses/roles-session-into-clients-under-another-name
+# must fail: TestTheVerifierRefuses/catchup-session-into-clients-under-a-prefix
+# must fail: TestTheVerifierRefuses/roles-session-into-clients-under-a-prefix
+--- a/packages/envoy/natslayout/verify/rules.go
++++ b/packages/envoy/natslayout/verify/rules.go
+@@ -985,7 +985,7 @@
+ 		if x.Stream == nil || !reached(x.Stream.Subject, x.Subject) {
+ 			continue
+ 		}
+-		if x.From != natslayout.SessionAccount || x.Account != natslayout.ClientsAccount || x.Subject != x.Stream.Subject || !slices.Contains(natslayout.SessionCallSubjects(), x.Subject) {
++		if x.From != natslayout.SessionAccount || x.Account != natslayout.ClientsAccount || !slices.Contains(natslayout.SessionCallSubjects(), x.Stream.Subject) {
+ 			j.refuse(RuleCatchupSessionImport, x.Account, x.Subject, "it comes from %s and carries a session's call, which crosses whole and under its own name from %s to %s alone", x.From, natslayout.SessionAccount, natslayout.ClientsAccount)
+ 		}
+ 	}
