@@ -254,7 +254,11 @@ func (s *Server) OpenAsk(
 			return model.Ask{}, nil, nil, false
 		}
 	}
-	tx, err := s.Begin(r.Context())
+	var status *string
+	tx, err := s.BeginInTurn(r.Context(), func(ctx context.Context, tx pgx.Tx) (err error) {
+		status, err = s.requireOpenOwnerStatus(ctx, tx, owner)
+		return err
+	})
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return model.Ask{}, nil, nil, false
@@ -262,11 +266,6 @@ func (s *Server) OpenAsk(
 	defer tx.Rollback(r.Context())
 	documentCtx, ledger := s.Deps.Docs.Join(r.Context(), tx)
 	defer ledger.Discard()
-	status, err := s.requireOpenOwnerStatus(r.Context(), tx, owner)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return model.Ask{}, nil, nil, false
-	}
 	var ask model.Ask
 	var issueSpec *string
 	if err := tx.QueryRow(r.Context(), `select gen_random_uuid()::text, now(), `+refs.IssueSpec(`$1::text`), owner.IssueKey).

@@ -190,14 +190,15 @@ func (s *Server) loadAskOwnerForTransition(ctx context.Context, tx pgx.Tx, askID
 	return OwnerOf(issueKey, artifactID), nil
 }
 
-func (s *Server) transitionAskTx(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, id string, transition AskTransition, held *graphstore.Uncaused) (model.Ask, string, bool, error) {
+func (s *Server) LockAskForTransition(ctx context.Context, tx pgx.Tx, id string) error {
 	own, err := s.loadAskOwnerForTransition(ctx, tx, id)
 	if err != nil {
-		return model.Ask{}, "", false, err
+		return err
 	}
-	if err := s.RequireOpenOwner(ctx, tx, own); err != nil {
-		return model.Ask{}, "", false, err
-	}
+	return s.RequireOpenOwner(ctx, tx, own)
+}
+
+func (s *Server) transitionAskTx(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, id string, transition AskTransition, held *graphstore.Uncaused) (model.Ask, string, bool, error) {
 	ask, document, scope, blockHeld, err := readTransitionAsk(ctx, tx, ledger, id)
 	if err != nil {
 		return model.Ask{}, "", false, err

@@ -383,7 +383,7 @@ func (s *server) recordDecline(w http.ResponseWriter, r *http.Request, actor mod
 }
 
 func (s *server) closeAsk(ctx context.Context, id string, actor model.Actor, transition core.AskTransition, readBack core.AskReadBack) (model.Ask, error) {
-	tx, err := s.Begin(ctx)
+	tx, err := s.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) error { return s.LockAskForTransition(ctx, tx, id) })
 	if err != nil {
 		return model.Ask{}, err
 	}
