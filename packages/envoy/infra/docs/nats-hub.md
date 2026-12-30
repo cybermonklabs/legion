@@ -426,6 +426,42 @@ service identity: the broker's entry `topology/-/*=system:serviceaccount:<namesp
 answers its projected token as `topology/<account>` with `natsgrant.Topology()`, and the commands
 connect with the inbox prefix `_INBOX_envoy._topology` (`natsgrant.TopologyInbox`), the grant's one
 subscribe.
+While the broker's `BROKER_NATS_STREAMS_OPERATOR_MADE` is `true`, this service keeps that grant
+whole, and of the logins that the auth service answers, only it and the operator can create or update
+a stream: this service only the streams of the topology table, by name, and it can delete none. A
+static user that holds a copy of the grant does not keep it: with the hub's `streamsOperatorMade`
+input true, the render takes the stream calls out of every static user's rules. So on such a hub, run
+the Job with its service identity.
+
+The two settings take effect apart. A login that the auth service answered keeps its grant until it
+ends, after 15 minutes at most, and a broker replica that still runs without the setting still
+answers with the four stream calls. A static user never asks the auth service: it keeps those calls
+until the hub's `streamsOperatorMade` is true and each server has loaded the new rules. So the hub is
+closed to every other login once each server has loaded the new rules and 15 minutes have passed
+since the last broker replica without the setting stopped.
+
+**The stores that the Job does not make.** With both settings `true`, no other login can make a store
+outside the writer hold: the operator's grant holds a stream create or update only while the hold is
+held. The topology table does not declare `ENVOY_NOTIFICATIONS`, nor the buckets
+`envoy_session_consumers`, `envoy_interests`, `envoy_roles`, `envoy_sessions`,
+`envoy_known_sessions`, `envoy_ci_state`, `legion_agents` and `envoy_dpop_proofs`, so the Job cannot
+make them. Before you set them to `true`, the hub must hold every store that a running program
+needs. When one of these stores except `envoy_session_consumers` is missing later:
+
+1. Set `BROKER_NATS_STREAMS_OPERATOR_MADE` to `false`, and the hub's `streamsOperatorMade` input too.
+2. Make the store. [`envoy-infra buckets create`](buckets.md) makes a copied bucket. The start of the
+   hub's session listener makes the others, and with the input `false` it runs without
+   `ENVOY_STREAMS_OPERATOR_MADE`.
+3. Set both to `true` again.
+
+These steps are for a hub before the layout step `containment`
+([The account layout](#the-account-layout)). At that step the account `CLIENTS` imports no stream
+create or update, so neither the listener nor `buckets create` can make a store in it, with the
+settings on or off.
+
+No program's start makes `envoy_session_consumers`, with the settings on or off: only the operator's
+grant holds its create, and only while the hold is held. A listener needs that bucket only with
+`ENVOY_CONSUMER_NAMES=fresh`.
 
 **What the callout alone does not change.** While the hub has a `sessionUser`, a TCP client presenting
 no credential still becomes it without reaching the auth service, with the session user's grant:
