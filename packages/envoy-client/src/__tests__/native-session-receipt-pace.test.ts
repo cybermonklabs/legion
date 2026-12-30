@@ -62,6 +62,13 @@ describe("HB12: a place that no receipt has named yet goes at once, and one that
     expectAfter(rig, 10_000, 5, 2);
   });
 
+  test("so does the place behind a refused message, which brings no newer handled message", () => {
+    const rig = say(finish(started(), 1), 0);
+    rig.word("m2", "never").answer("refuse", { status: "refused" });
+    expect([sent(rig), placed(rig)]).toEqual([2, 2]);
+    expect(currentReceipt(rig).handled?.message_id).toBe("m1");
+  });
+
   test("so it does when the host was faster than the low answer, and the pauses begin with that place", () => {
     const rig = say(finish(started(), 1, 2, 3), 0);
     expect([sent(rig), placed(rig)]).toEqual([2, 3]);

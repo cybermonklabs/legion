@@ -363,7 +363,7 @@ describe("the computed place", () => {
       0,
       () => 0
     ).state;
-    expect(state.passed).toEqual([]);
+    expect(state.passed).toEqual([spot(45)]);
     expect(state.identities.has("x")).toBe(false);
   });
   test("RD6: a previously hidden id is not treated as handled by its lower number", () => {
@@ -673,7 +673,7 @@ test("RC12: the highest copy that the host handled stays known when a new readin
 test("RC12: the highest handled copy stays known after its receipt was answered", () => {
   let state = complete(page(newMailbox("s"), [copy(1), copy(2)], 2).state, "m1", true);
   state = acknowledge(complete(state, "m2", true), spot(2), [], false, "m1");
-  expect(state.passed).toEqual([]);
+  expect(state.passed).toEqual([spot(2)]);
   expect(handled(state)?.message_id).toBe("m2");
   state = page(cut(state), [], 1).state;
   expect(handled(state)?.message_id).toBe("m2");

@@ -455,6 +455,19 @@ describe("rule 10: a removal is told once", () => {
   });
 });
 
+test("rule 7: a remembered topic in later goes again though the notice of its removal ends the host's marked follow of it", () => {
+  let state = answer(forgotten(remembered(hostList())), changed(without(12)));
+  state = answer(state, changed(list(13, ["T"])));
+  expect(words(state)).toEqual([OFF, BACK]);
+  state = change(answer(state, { status: "no_list" }), [marked("w")]);
+  const later = { topics: ["T"], retry_after_ms: 1_000 };
+  state = answer(state, { status: "stored", list: list(14), refused: [], added: [], later });
+  expect(state.news.at(-1)?.news.changes).toMatchObject([{ topic: "T", kind: "follow" }]);
+  state = saved(state);
+  expect(ids(state)).toHaveLength(1);
+  expect(nextList(state, 1_000)?.add).toEqual(["T"]);
+});
+
 test("rule 10: a topic added back is not one that the notice in the queue takes off", () => {
   const state = saved(answer(remembered(hostList(["T", "U"])), stored(list(20, ["T", "U"]))));
   const asked = tell(answer(beat(state, 9), changed(list(9))), 9);

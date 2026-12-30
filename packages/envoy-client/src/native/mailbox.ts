@@ -112,15 +112,23 @@ export function otherMailbox(state: Mailbox, store: string): Mailbox {
   return move(state, store);
 }
 
-/** Each mailbox that was left keeps the numbers of what is unfinished there: a page can lead back to it. */
+/** The messages that a mailbox still had open when it was left. */
+const heldBy = (leftStores: Mailbox["leftStores"]): ReadonlySet<string | undefined> =>
+  new Set([...leftStores.values()].flat().map(({ message_id }) => message_id));
+
+/**
+ * Each mailbox that was left keeps the numbers of what is unfinished there: a page can lead back to it. Until then its
+ * messages stay known too, since the present mailbox can show them again.
+ */
 function move(state: Mailbox, store: string): Mailbox {
   const leftStores = new Map(state.leftStores);
-  leftStores.delete(store);
   if (state.store !== undefined)
     leftStores.set(
       state.store,
       state.passed.filter((one) => isUnfinished(state, one))
     );
+  const held = heldBy(leftStores);
+  leftStores.delete(store);
   return {
     ...newMailbox(state.session),
     store,
@@ -132,7 +140,7 @@ function move(state: Mailbox, store: string): Mailbox {
     version: state.version + 1,
     identities: new Map(
       [...state.identities]
-        .filter(([, { completed }]) => completed !== undefined)
+        .filter(([id, { completed }]) => completed !== undefined || held.has(id))
         .map(([id, known]) => [id, { ...known, highest: 0n }])
     ),
     savedGaps: state.savedGaps,
@@ -528,18 +536,21 @@ export function acknowledge(
   return readOpen ? next : retire(next);
 }
 
+/** Forgets what both places have passed. The last such place stays as the start of what is finished behind it. */
 function retire(state: Mailbox): Mailbox {
   const { answered, ownPlace } = state;
   if (answered === undefined || ownPlace === undefined || state.reading === "none") return state;
   const settled = ownPlace.seq > answered.seq ? answered : ownPlace;
   const lastHandled = handled(state);
   const isLeft = (seq: bigint): boolean => seq > settled.seq;
+  const held = heldBy(state.leftStores);
   return {
     ...state,
-    passed: state.passed.filter(({ seq }) => isLeft(seq)),
+    passed: [spotOf(settled), ...state.passed.filter(({ seq }) => isLeft(seq))],
     identities: new Map(
       [...state.identities].filter(
-        ([, { highest, completed }]) => completed === undefined || highest === 0n || isLeft(highest)
+        ([id, { highest, completed }]) =>
+          completed === undefined || highest === 0n || isLeft(highest) || held.has(id)
       )
     ),
     ...(lastHandled === null ? {} : { lastHandled }),
