@@ -783,10 +783,10 @@ PostgreSQL allows no column list on a trigger with transition tables, so the cle
 The owner repair first reads, without the owner's key, which copies of the owner are stale and which are missing or differ from their source, and then repairs those in batches of one transaction each.
 A batch holds the owner's key for about 150 ms and one step more, which is a page of deletes with the question after it or one write, so a write of a vector waits for one batch and not for the whole owner.
 So a read can meet an owner whose vectors are repaired in part: a search that reads this table has to expect that.
-The claim takes only entries that were seen before its bound: the start of the oldest open transaction of the Dispatch login, and never later than the claim's own look at those transactions.
+The claim takes only entries that were seen before its bound: the start of the oldest open transaction of the Dispatch login that can write vectors, and never later than the claim's own look at those transactions.
 Without the second half a claim that sees no open transaction would also take an entry that another server saw a moment later, while a transaction that this entry has to wait for is still open.
-So by the read every transaction of the Dispatch login that was open when the entry was seen has ended, and none of them still brings a copy of an older project.
-A copy that is right at the read needs no second look: a move or a deletion of the owner queues an entry, and so does a new owner that has a source, and a writer of a source repairs its copy.
+So by the read every transaction of the Dispatch login that can write vectors and was open when the entry was seen has ended, and none of them still brings a copy of an older project.
+A copy that is right at the read needs no second look: a move of the owner queues an entry, and so does a new owner that has a source, a deletion of the owner removes the copies at its own commit, and a writer of a source repairs its copy.
 A copy that is wrong at the read is decided again under the key: a writer compares the model and the vector alone, so a source that comes back with the same vector leaves the copy as an earlier owner had it.
 So after each page of deletes the batch asks which of the page's ids have a source now, whatever the read found, and writes those too, each id once.
 It asks for the owner in the same statement, because the sources of a deleted document can outlive it, and each of its windows would otherwise cost a write that does nothing.
@@ -798,6 +798,7 @@ Each page is a transaction of its own, because one transaction for the whole rea
 A batch looks up the source of each id too, but of at most 500 ids at a time, and the delete asks for it in a subquery that PostgreSQL cannot turn into a hash of all sources.
 Between the read and a batch other transactions change the owner, so each delete asks its whole condition again, and each write reads the source and the owner again and leaves a copy alone that is right by then.
 Do not let a batch work without the key, or try the key in the statement that deletes: it could read that a source is gone, wait for a writer that restores the source with the same vector, and then delete that vector and its own queue entry.
+A write needs the key as well: a removal of an owner that leaves its sources meets no row lock of the batch, so without the key it could commit beside the write, and the copy would come back.
 The key is also tried once before the read, because a pass would otherwise read a long owner and then find a writer on it.
 An owner with nothing to repair needs no key to end: a writer that comes after the read repairs its own copy.
 An owner gets one turn in a pass, which is its read and then about a second of batches, and further turns only once no other owner waits or the pass has taken its limit of owners.
@@ -814,8 +815,8 @@ If the read had half of the pass already, the owner goes last and the pass ends 
 How far a pass reads a long owner depends on what the database has in its cache.
 The repair deletes only copies whose own id belongs to the owner that is queued, because `owner_id` alone does not tell: a source with a mistake in its id, such as `comment/<id>/x#1`, queues an owner that names no comment, and the part behind the slash is still the id of one.
 Every writer of `meaning_vectors` gives a copy the id of its source, so an entry still reaches all copies of its owner.
-The function `meaning_vectors_repair_owner` stays for the servers of the previous release.
-The previous release's repair tries no key: its locks on the source rows hold it apart from the product's deletes of posts and removal of documents, which delete those rows, but not from a manual SQL statement that hides an owner.
+The function `meaning_vectors_repair_owner` stays for the servers of each release that still calls it.
+It tries no key: its locks on the source rows hold it apart from the product's deletes of posts and removal of documents, which delete those rows, but not from a manual SQL statement that hides an owner.
 So during a rolling release an older server can leave a copy of an owner that such a statement hides at that moment.
 The background sweep passes each owner once and is then done, so it does not delete a copy that an older server leaves behind its cursor.
 No search finds or counts such a copy, because each meaning arm tests the copy's owner and its source row.
