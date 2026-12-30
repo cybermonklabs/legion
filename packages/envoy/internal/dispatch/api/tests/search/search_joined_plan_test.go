@@ -16,22 +16,22 @@ import (
 
 func TestJoinedMeaningPlansKeepOwnerLookupsBounded(t *testing.T) {
 	t.Parallel()
-	fixture := newSearchResultsFixture(t)
+	database, embedder := newSearchResultsFixture(t)
 	ctx := context.Background()
-	vectors, err := fixture.embedder.Embed(ctx, []string{"wombat"}, embed.InputQuery)
+	vectors, err := embedder.Embed(ctx, []string{"wombat"}, embed.InputQuery)
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, author := range []string{"", "alice"} {
 		for _, mode := range []string{"custom", "generic"} {
 			t.Run("author="+author+"/"+mode, func(t *testing.T) {
-				parameters := *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: "wombat", Project: fixture.projects[0], Author: author, Limit: core.SearchDefaultLimitForTest, Viewer: apitest.EveryProjectViewer})
+				parameters := *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: "wombat", Project: searchResultsProjects[0], Author: author, Limit: core.SearchDefaultLimitForTest, Viewer: apitest.EveryProjectViewer})
 				statement := core.SearchStatementsMeaningJoinedForTest(core.SearchKindsStatementsForTest((*core.SearchParametersKindsForTest(&parameters))))
-				arguments := testserver.PresentMeaningArguments(t, ctx, fixture.database, parameters, vectors[0], fixture.embedder.Identity())
+				arguments := testserver.PresentMeaningArguments(t, ctx, database, parameters, vectors[0], embedder.Identity())
 				settings := core.SearchScanSettingsForTest((*core.SearchMeaningScanForTest), core.SearchStatementBoundForTest)
 				var plan json.RawMessage
 				if mode == "generic" {
-					connection, err := fixture.database.Pool.Acquire(ctx)
+					connection, err := database.Pool.Acquire(ctx)
 					if err != nil {
 						t.Fatal(err)
 					}
@@ -39,7 +39,7 @@ func TestJoinedMeaningPlansKeepOwnerLookupsBounded(t *testing.T) {
 					types, literals := apitest.StatementLiterals(t, connection, statement, arguments)
 					plan = explaintest.AnalyzedGenericPlan(t, ctx, connection, "joined_owner_lookup", statement, types, literals, settings...)
 				} else {
-					plan = explaintest.AnalyzedPlanUnder(t, ctx, fixture.database.Pool, statement, settings, arguments...)
+					plan = explaintest.AnalyzedPlanUnder(t, ctx, database.Pool, statement, settings, arguments...)
 				}
 				const bound = 10 * searchResultsItems
 				readWindows := false

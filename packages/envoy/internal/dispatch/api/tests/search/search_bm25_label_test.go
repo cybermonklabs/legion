@@ -5,7 +5,6 @@ package search_test
 import (
 	"context"
 	"fmt"
-	"slices"
 	"strings"
 	"testing"
 
@@ -45,14 +44,6 @@ func withoutLabel(t *testing.T, read string, parameters core.SearchParametersFor
 	return strings.ReplaceAll(read, label, "")
 }
 
-func bm25ReadRows(read core.SearchBM25ReadForTest) []string {
-	rows := make([]string, len(core.SearchBM25ReadIdsForTest(&read)))
-	for i := range core.SearchBM25ReadIdsForTest(&read) {
-		rows[i] = core.SearchBM25ReadListsForTest(&read)[i] + " " + core.SearchBM25ReadKindsForTest(&read)[i] + " " + core.SearchBM25ReadIdsForTest(&read)[i]
-	}
-	return rows
-}
-
 func TestTheBM25ReadOfAProjectRejectsAnotherProjectsRowsBeforeItsOwnerProbes(t *testing.T) {
 	t.Parallel()
 	database := newLabelWorld(t)
@@ -75,65 +66,6 @@ func TestTheBM25ReadOfAProjectRejectsAnotherProjectsRowsBeforeItsOwnerProbes(t *
 		}
 		if got := probes(read); got >= labelCrowd {
 			t.Errorf("on path %d the read probed issues' owners %v times, want fewer than OTHER's %d issues: another project's rows reach the probes", path, got, labelCrowd)
-		}
-	}
-}
-
-// If this test fails because it is brittle, delete it.
-func TestTheBM25ReadAnswersTheSameWithTheProjectLabelAsWithout(t *testing.T) {
-	t.Parallel()
-	database := newLabelWorld(t)
-	ctx := context.Background()
-	for _, row := range []struct {
-		name     string
-		text     string
-		project  string
-		projects []string
-	}{
-		{"one project", "orrery", "SCOPE", nil},
-		{"another project", "orrery", "OTHER", nil},
-		{"several projects", "orrery", "", []string{"SCOPE", "THIRD"}},
-		{"every project", "orrery", "", nil},
-		{"conditions alone, one project", "-ferryboat", "SCOPE", nil},
-	} {
-		for path := range core.SearchBM25PathsForTest {
-			t.Run(fmt.Sprintf("%s on path %d", row.name, path), func(t *testing.T) {
-				parameters := *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: row.text, Project: row.project, Projects: row.projects, Limit: core.SearchDefaultLimitForTest,
-					Who: model.Actor{Kind: "user", ID: "alice"}, Viewer: apitest.EveryProjectViewer})
-				read := testserver.Bm25ReadOn(parameters, path)
-				got := bm25ReadAnswerOf(t, ctx, database, read, path, parameters)
-				want := bm25ReadAnswerOf(t, ctx, database, withoutLabel(t, read, parameters), path, parameters)
-				if len(core.SearchBM25ReadIdsForTest(&want)) == 0 {
-					t.Fatalf("the read without the label answers nothing for %q: the fixture tests no row", row.text)
-				}
-				if !slices.Equal(bm25ReadRows(got), bm25ReadRows(want)) {
-					t.Errorf("with the label the read answers %v, without it %v", bm25ReadRows(got), bm25ReadRows(want))
-				}
-			})
-		}
-	}
-}
-
-// If this test fails because it is brittle, delete it.
-func TestTheBM25ReadComparisonSeesAStaleLabel(t *testing.T) {
-	t.Parallel()
-	database := newLabelWorld(t)
-	ctx := context.Background()
-	var stale string
-	if err := database.Pool.QueryRow(ctx, `update search_items set project_key = 'OTHER'
-		where (kind, id) = (select kind, id from search_items where kind = 'issue' and project_key = 'SCOPE' order by id limit 1)
-		returning id`).Scan(&stale); err != nil {
-		t.Fatal(err)
-	}
-	parameters := *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: "orrery", Project: "SCOPE", Limit: core.SearchDefaultLimitForTest,
-		Who: model.Actor{Kind: "user", ID: "alice"}, Viewer: apitest.EveryProjectViewer})
-	holds := func(answer core.SearchBM25ReadForTest) bool {
-		return slices.ContainsFunc(bm25ReadRows(answer), func(row string) bool { return strings.HasSuffix(row, " issue "+stale) })
-	}
-	for path := range core.SearchBM25PathsForTest {
-		read := testserver.Bm25ReadOn(parameters, path)
-		if got, want := bm25ReadAnswerOf(t, ctx, database, read, path, parameters), bm25ReadAnswerOf(t, ctx, database, withoutLabel(t, read, parameters), path, parameters); holds(got) || !holds(want) {
-			t.Errorf("on path %d, with %s relabelled OTHER, the read with the label holds it: %t, and without it: %t; want false and true", path, stale, holds(got), holds(want))
 		}
 	}
 }

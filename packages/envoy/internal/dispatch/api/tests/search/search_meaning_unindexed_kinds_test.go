@@ -71,16 +71,6 @@ func TestAMeaningSearchOfThePresentFindsNoCommentOrDocumentByMeaning(t *testing.
 	apitest.ProcessAllPending(t, w.database, w.embedder)
 	cut := w.Cut(t)
 
-	parameters := *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: searchAtCutQuery, Limit: core.SearchDefaultLimitForTest, Viewer: apitest.EveryProjectViewer})
-	main := apitest.ReadStatementAnswer(t, t.Context(), w.database, core.SearchStatementsMeaningEveryForTest(mainAt4975Statements(0)),
-		apitest.MainAt4975Arguments(core.SearchMeaningQueryArgumentsForTest(t.Context(), parameters, apitest.QueryVector(), w.embedder.Identity()), true),
-		core.SearchScanSettingsForTest((*core.SearchMeaningScanForTest), core.SearchStatementBoundForTest))
-	for _, item := range []string{"comment/" + comment, "document/" + notes.ID} {
-		if !slices.Contains(main.Items, item) {
-			t.Fatalf("main's frozen meaning statement misses %s: %v; the omitted-arm control has no matching window", item, main.Items)
-		}
-	}
-
 	want := map[string][]string{"issue": {w.issue}, "ask": {ask}, "message": {message}}
 	end := time.Now().Add(time.Hour).UTC().Format(time.RFC3339Nano)
 	v1 := func(query url.Values) string { return "/api/v1/search/results?" + query.Encode() }

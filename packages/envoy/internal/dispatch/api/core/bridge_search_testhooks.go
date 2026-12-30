@@ -108,10 +108,6 @@ func NewSearchEngineForTest(f SearchEngineFieldsForTest) *searchEngine {
 	return &searchEngine{ranked: f.Ranked}
 }
 
-func NewSearchStatementsForTest(f SearchStatementsFieldsForTest) *searchStatements {
-	return &searchStatements{keyword: f.Keyword, meaningEvery: f.MeaningEvery, meaningJoined: f.MeaningJoined, meaningScoped: f.MeaningScoped}
-}
-
 func NewSearchStepClockForTest(f SearchStepClockFieldsForTest) *searchStepClock {
 	return &searchStepClock{name: f.Name, started: f.Started}
 }
@@ -199,8 +195,6 @@ var SearchAsOfIssueStatusOfForTest = searchAsOfIssueStatusOf
 
 var SearchAsOfKeywordLegsForTest = searchAsOfKeywordLegs
 
-var SearchAsOfKeywordQueryForTest = searchAsOfKeywordQuery
-
 var SearchAsOfLiteralForTest = searchAsOfLiteral
 
 const SearchAsOfMessagesOfProjectForTest = searchAsOfMessagesOfProject
@@ -235,8 +229,6 @@ var SearchBM25ConditionWordsQueryForTest = searchBM25ConditionWordsQuery
 
 const SearchBM25CountIndexForTest = searchBM25CountIndex
 
-var SearchBM25CountSQLForTest = searchBM25CountSQL
-
 func SearchBM25DepthsCandidatesForTest(v *searchBM25Depths) *int { return &v.candidates }
 
 func SearchBM25DepthsCutoffForTest(v *searchBM25Depths) *int { return &v.cutoff }
@@ -254,12 +246,6 @@ var SearchBM25NameQueryForTest = searchBM25NameQuery
 const SearchBM25NewestIndexForTest = searchBM25NewestIndex
 
 var SearchBM25OwnerFilterForTest = searchBM25OwnerFilter
-
-func SearchBM25ParamsCountForTest(v *searchBM25Params) int { return v.count }
-
-var SearchBM25ParamsForForTest = searchBM25ParamsFor
-
-type SearchBM25ParamsForTest = searchBM25Params
 
 func SearchBM25ParamsMustOfForTest(v searchBM25Params) int { return v.must }
 
@@ -292,8 +278,6 @@ const SearchBM25ProjectSharesForTest = searchBM25ProjectShares
 func SearchBM25ReadBroadenedForTest(v *searchBM25Read) bool { return v.broadened }
 
 func SearchBM25ReadDeadlineForTest(v *searchBM25Read) *time.Time { return &v.deadline }
-
-func SearchBM25ReadEngineForTest(v *searchBM25Read) searchEngine { return v.engine }
 
 type SearchBM25ReadFieldsForTest struct {
 	Matched *int64
@@ -334,8 +318,6 @@ const SearchConditionWordsFunctionForTest = searchConditionWordsFunction
 const SearchCountWorkMemForTest = searchCountWorkMem
 
 const SearchCountWorkMemSizeForTest = searchCountWorkMemSize
-
-const SearchDocumentKindForTest = searchDocumentKind
 
 const SearchEmbedTimeoutForTest = searchEmbedTimeout
 
@@ -457,8 +439,6 @@ func SearchParametersViewerForTest(v *SearchParameters) *model.Viewer { return &
 
 const SearchPartsGateSQLForTest = searchPartsGateSQL
 
-type SearchProjectScopeForTest = searchProjectScope
-
 var SearchProjectScopeOfReadableForTest = searchProjectScope.ofReadable
 
 type SearchQuerierForTest = searchQuerier
@@ -510,13 +490,6 @@ func SearchStatementsBm25ReadSeveralUntilForTest(v *searchStatements) [2]string 
 func SearchStatementsBm25ReadUntilForTest(v *searchStatements) [2]string { return v.bm25ReadUntil }
 
 var SearchStatementsByKindsForTest = &searchStatementsByKinds
-
-type SearchStatementsFieldsForTest struct {
-	Keyword       string
-	MeaningEvery  string
-	MeaningJoined string
-	MeaningScoped string
-}
 
 type SearchStatementsForTest = searchStatements
 
@@ -574,8 +547,6 @@ const SearchStepNumnodeForTest = searchStepNumnode
 const SearchStepPostMarksForTest = searchStepPostMarks
 
 const SearchStepStatementForTest = searchStepStatement
-
-const SearchTermItemsSQLForTest = searchTermItemsSQL
 
 const SearchTermModeFullForTest = SearchTermModeFull
 
@@ -673,7 +644,6 @@ var (
 	DuplicateScoreQueryForTest               = duplicateScoreQuery
 	FillRelatedItemsForTest                  = fillRelatedItems
 	NearCopyDecimalForTest                   = nearCopyDecimal
-	PresentSearchTxForTest                   = presentSearchTx
 	ProjectedSearchSnippetSQLForTest         = projectedSearchSnippetSQL
 	ReadRelatedTermCountsForTest             = readRelatedTermCounts
 	RelatedAskStatesForTest                  = relatedAskStates
@@ -688,7 +658,6 @@ var (
 	RelatedTermReadOptionsForTest            = relatedTermReadOptions
 	RelatedTermSetSQLForTest                 = relatedTermSetSQL
 	SearchAsOfMeaningQueryForTest            = searchAsOfMeaningQuery
-	SearchAsOfMeaningScopedQueryForTest      = searchAsOfMeaningScopedQuery
 	SearchProjectScopeOfOwnedReadableForTest = searchProjectScope.ofOwnedReadable
 	SearchReadsAfterPageForTest              = searchReads.afterPage
 	SearchTraceEmbedCallsForTest             = (*SearchTrace).embedCalls
@@ -713,8 +682,6 @@ func PageItemsAsksForTest(results []displaymodel.SearchResult) []string {
 func RelatedMatchesIdsForTest(v *relatedMatches) *[]string { return &v.ids }
 
 func RelatedMatchesKindsForTest(v *relatedMatches) *[]string { return &v.kinds }
-
-func RelatedMatchesRanksForTest(v *relatedMatches) *[]float64 { return &v.ranks }
 
 func RelatedRecordReasonForTest(v *relatedRecord) *string { return &v.reason }
 

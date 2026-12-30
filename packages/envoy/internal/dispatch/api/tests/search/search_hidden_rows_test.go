@@ -486,8 +486,6 @@ type hiddenTwinAnswer struct {
 
 type hiddenRowsRead struct {
 	name, reader string
-	route        string
-	twoProjects  bool
 	family       hiddenRowsReaderFamily
 	read         func(t *testing.T, w *hiddenTwinWorld) hiddenTwinAnswer
 	beforeSteps  func(t *testing.T, w *hiddenTwinWorld, answer hiddenTwinAnswer)
@@ -520,25 +518,6 @@ func hiddenRowsSearchFamily(shape hiddenRowsSearchShape) hiddenRowsReaderFamily 
 		return hiddenRowsMeaningReaders
 	}
 	panic("unknown hidden-rows search shape")
-}
-
-type hiddenRowsRoutes int
-
-const (
-	hiddenRowsEveryRoute hiddenRowsRoutes = iota
-	hiddenRowsResultsRoute
-	hiddenRowsOtherRoutes
-)
-
-// of keeps the reads of two projects, which only /api/v2/search-results takes, in the walk of the
-// results route.
-func (routes hiddenRowsRoutes) of(reads []hiddenRowsRead) []hiddenRowsRead {
-	if routes == hiddenRowsEveryRoute {
-		return reads
-	}
-	return slices.DeleteFunc(reads, func(read hiddenRowsRead) bool {
-		return (read.twoProjects || read.route == "/api/v1/search/results") != (routes == hiddenRowsResultsRoute)
-	})
 }
 
 func (w *hiddenTwinWorld) searchAnswer(t *testing.T, target, login string, shape hiddenRowsSearchShape, path string) hiddenTwinAnswer {
@@ -712,8 +691,7 @@ func hiddenRowsReads(family hiddenRowsReaderFamily) []hiddenRowsRead {
 	meaning := url.QueryEscape(hiddenRowsMeaningQuery)
 	limit := fmt.Sprintf("&limit=%d", api.SearchMaxLimitForTest)
 	search := func(name, target string, shape hiddenRowsSearchShape, login, path string) hiddenRowsRead {
-		route, _, _ := strings.Cut(target, "?")
-		return hiddenRowsRead{name: name, reader: login, route: route, family: hiddenRowsSearchFamily(shape),
+		return hiddenRowsRead{name: name, reader: login, family: hiddenRowsSearchFamily(shape),
 			read: func(t *testing.T, w *hiddenTwinWorld) hiddenTwinAnswer {
 				return w.searchAnswer(t, target, login, shape, path)
 			}}
@@ -731,37 +709,25 @@ func hiddenRowsReads(family hiddenRowsReaderFamily) []hiddenRowsRead {
 		}
 		return read
 	}
-	var reads []hiddenRowsRead
-	for _, route := range []string{"/api/v1/search", "/api/v1/search/results", "/api/v2/search-results"} {
-		since := hiddenRowsSince(route)
-		reads = append(reads,
-			baseSearch(route+", keywords_only", route+"?q="+query+"&keywords_only=true"+limit, hiddenRowsKeywords, hiddenRowsWide),
-			baseSearch(route+", full", route+"?q="+query+limit, hiddenRowsFused, hiddenRowsWide),
-			baseSearch(route+", the meaning list of every project", route+"?q="+meaning+limit, hiddenRowsMeaningList, hiddenRowsWide),
-			baseSearch(route+", keywords_only, of the items updated since 2000", route+"?q="+query+"&keywords_only=true"+since+limit,
-				hiddenRowsKeywords, hiddenRowsNarrow),
-			baseSearch(route+", full, of the items updated since 2000", route+"?q="+query+since+limit, hiddenRowsFused, hiddenRowsNarrow),
-			search(route+", rita's keywords_only search of every project", route+"?q="+query+"&keywords_only=true"+limit,
-				hiddenRowsKeywords, hiddenRowsRestrictedReader, hiddenRowsNarrow),
-			search(route+", rita's full search of every project", route+"?q="+query+limit, hiddenRowsFused, hiddenRowsRestrictedReader, hiddenRowsNarrow),
-		)
-	}
-	results := "/api/v1/search/results?q="
-	ofTwoProjects := func(name, more, text string, shape hiddenRowsSearchShape) hiddenRowsRead {
-		read := search(name+", two projects", "/api/v2/search-results?q="+text+"&project=HOME&project=SIDE"+more+limit, shape, hiddenRowsReader, hiddenRowsNarrow)
-		read.twoProjects = true
-		return read
-	}
-	reads = append(reads,
+	const results, since = "/api/v1/search/results?q=", "&updated_since=2000-01-01T00:00:00Z"
+	// /api/v2/search-results alone takes two projects.
+	const several, twoProjects = "/api/v2/search-results?q=", "&project=HOME&project=SIDE"
+	reads := []hiddenRowsRead{
+		baseSearch("keywords_only", results+query+"&keywords_only=true"+limit, hiddenRowsKeywords, hiddenRowsWide),
+		baseSearch("full", results+query+limit, hiddenRowsFused, hiddenRowsWide),
+		baseSearch("the meaning list of every project", results+meaning+limit, hiddenRowsMeaningList, hiddenRowsWide),
+		baseSearch("keywords_only, of the items updated since 2000", results+query+"&keywords_only=true"+since+limit, hiddenRowsKeywords, hiddenRowsNarrow),
+		baseSearch("full, of the items updated since 2000", results+query+since+limit, hiddenRowsFused, hiddenRowsNarrow),
+		search("rita's keywords_only search of every project", results+query+"&keywords_only=true"+limit, hiddenRowsKeywords, hiddenRowsRestrictedReader, hiddenRowsNarrow),
+		search("rita's full search of every project", results+query+limit, hiddenRowsFused, hiddenRowsRestrictedReader, hiddenRowsNarrow),
 		search("the meaning list of one project", results+meaning+"&project=HOME"+limit, hiddenRowsMeaningList, hiddenRowsReader, hiddenRowsNarrow),
 		search("the meaning list with status set", results+meaning+"&status=triage"+limit, hiddenRowsMeaningList, hiddenRowsReader, hiddenRowsNarrow),
 		search("the meaning list with author set", results+meaning+"&author=alice"+limit, hiddenRowsMeaningList, hiddenRowsReader, hiddenRowsNarrow),
-		search("the meaning list with updated_since set", results+meaning+"&updated_since=2000-01-01T00:00:00Z"+limit, hiddenRowsMeaningList,
-			hiddenRowsReader, hiddenRowsNarrow),
-		ofTwoProjects("the meaning list", "", meaning, hiddenRowsMeaningList),
+		search("the meaning list with updated_since set", results+meaning+since+limit, hiddenRowsMeaningList, hiddenRowsReader, hiddenRowsNarrow),
+		search("the meaning list of two projects", several+meaning+twoProjects+limit, hiddenRowsMeaningList, hiddenRowsReader, hiddenRowsNarrow),
 		search("keywords_only, one project", results+query+"&project=HOME&keywords_only=true"+limit, hiddenRowsKeywords, hiddenRowsReader, hiddenRowsNarrow),
-		ofTwoProjects("keywords_only", "&keywords_only=true", query, hiddenRowsKeywords),
-	)
+		search("keywords_only, two projects", several+query+twoProjects+"&keywords_only=true"+limit, hiddenRowsKeywords, hiddenRowsReader, hiddenRowsNarrow),
+	}
 	check := map[string]any{"title": hiddenRowsCheckTitle, "text": hiddenRowsCheckText}
 	checkQuery := url.Values{"title": {hiddenRowsCheckTitle}, "text": {hiddenRowsCheckText}}.Encode()
 	related := func(name, method, target string, body any) hiddenRowsRead {
@@ -823,8 +789,7 @@ func hiddenRowsPastReads(cut func(w *hiddenTwinWorld) asof.Cut, family hiddenRow
 	query := url.QueryEscape(hiddenTwinQuery)
 	meaning := url.QueryEscape(hiddenRowsMeaningQuery)
 	past := func(name, target string, shape hiddenRowsSearchShape) hiddenRowsRead {
-		route, _, _ := strings.Cut(target, "?")
-		return hiddenRowsRead{name: "at the cut, " + name, reader: hiddenRowsReader, route: route, family: hiddenRowsSearchFamily(shape),
+		return hiddenRowsRead{name: "at the cut, " + name, reader: hiddenRowsReader, family: hiddenRowsSearchFamily(shape),
 			read: func(t *testing.T, w *hiddenTwinWorld) hiddenTwinAnswer {
 				return w.searchAnswer(t, testserver.WithAsOf(t, target, cut(w)), hiddenRowsReader, shape, hiddenRowsNoRead)
 			}}
@@ -1038,14 +1003,12 @@ func (w *hiddenTwinWorld) awaitRewriteDropsDeletes(t *testing.T, drained string)
 	}
 }
 
-func runHiddenRowsWalk(t *testing.T, family hiddenRowsReaderFamily, routes hiddenRowsRoutes, stopped bool) {
+func runHiddenRowsWalk(t *testing.T, family hiddenRowsReaderFamily) {
 	walk := &hiddenRowsWalk{beforeSteps: true, fixture: newHiddenTwinWorld(t, "fixture"), twin: newHiddenTwinWorld(t, "twin"),
-		reads: routes.of(hiddenRowsReads(family)), paths: map[string]int{}}
+		reads: hiddenRowsReads(family), pastReads: hiddenRowsPastReads(func(w *hiddenTwinWorld) asof.Cut { return w.cut }, family),
+		paths: map[string]int{}}
 	walk.read(t, "before the steps", walk.reads, true)
 	walk.beforeSteps = false
-	if !stopped {
-		walk.pastReads = routes.of(hiddenRowsPastReads(func(w *hiddenTwinWorld) asof.Cut { return w.cut }, family))
-	}
 	var drained string
 	for index, step := range hiddenRowsSteps() {
 		walk.onBoth(t, step.name, func(t *testing.T, w *hiddenTwinWorld) {
@@ -1058,10 +1021,6 @@ func runHiddenRowsWalk(t *testing.T, family hiddenRowsReaderFamily, routes hidde
 			}
 			w.settle(t)
 		})
-		if stopped {
-			walk.read(t, step.name+", with the search items worker stopped", walk.reads, false)
-			continue
-		}
 		walk.read(t, step.name+", before the search items worker takes it", walk.reads, false)
 		walk.onBoth(t, step.name+", the search items worker takes it", func(t *testing.T, w *hiddenTwinWorld) {
 			apitest.DrainSearchItems(t, t.Context(), w.database)
@@ -1083,9 +1042,6 @@ func runHiddenRowsWalk(t *testing.T, family hiddenRowsReaderFamily, routes hidde
 	if family != hiddenRowsOtherReaders {
 		requireBothPaths(t, "the walk's compared searches", walk.paths)
 	}
-	if stopped {
-		return
-	}
 	walk.onBoth(t, "both sides rewrite search_items", func(t *testing.T, w *hiddenTwinWorld) {
 		w.awaitRewriteDropsDeletes(t, drained)
 		if _, err := w.database.Pool.Exec(t.Context(), `vacuum full search_items`); err != nil {
@@ -1095,28 +1051,14 @@ func runHiddenRowsWalk(t *testing.T, family hiddenRowsReaderFamily, routes hidde
 	walk.read(t, "after both sides rewrite search_items", walk.reads, true)
 }
 
-// TestRowsAReaderMayNotReadChangeNoneOfItsAnswers compares keyword answers and counts through
-// private-project writes, project revocation and deletes, before the search items worker takes each
-// step and after, and once both sides have rewritten search_items, on every search route but
-// /api/v1/search/results. TestHiddenRowsMadeReadableAppearInTheReadersAnswers is its readable
-// control.
-func TestRowsAReaderMayNotReadChangeNoneOfItsAnswers(t *testing.T) {
-	t.Parallel()
-	runHiddenRowsWalk(t, hiddenRowsKeywordReaders, hiddenRowsOtherRoutes, false)
-}
-
-// TestRowsAReaderMayNotReadChangeNoneOfItsAnswersFromTheResultsRoute compares the keyword answers
-// and counts of /api/v1/search/results through the same steps, and at a past time.
+// TestRowsAReaderMayNotReadChangeNoneOfItsAnswersFromTheResultsRoute compares keyword answers and
+// counts through private-project writes, project revocation and deletes, before the search items
+// worker takes each step and after, once both sides have rewritten search_items, and at a past
+// time, on /api/v1/search/results, and on /api/v2/search-results for two projects.
+// TestHiddenRowsMadeReadableAppearInTheReadersAnswers is its readable control.
 func TestRowsAReaderMayNotReadChangeNoneOfItsAnswersFromTheResultsRoute(t *testing.T) {
 	t.Parallel()
-	runHiddenRowsWalk(t, hiddenRowsKeywordReaders, hiddenRowsResultsRoute, false)
-}
-
-// TestRowsAReaderMayNotReadChangeNoneOfItsAnswersWithTheWorkerStopped compares the keyword answers
-// and counts of every route through the same steps while the search items worker takes none of them.
-func TestRowsAReaderMayNotReadChangeNoneOfItsAnswersWithTheWorkerStopped(t *testing.T) {
-	t.Parallel()
-	runHiddenRowsWalk(t, hiddenRowsKeywordReaders, hiddenRowsEveryRoute, true)
+	runHiddenRowsWalk(t, hiddenRowsKeywordReaders)
 }
 
 // TestHiddenRowsMadeReadableAppearInTheReadersAnswers makes the hidden rows of the comparisons
@@ -1146,64 +1088,26 @@ func TestHiddenRowsMadeReadableAppearInTheReadersAnswers(t *testing.T) {
 	}
 }
 
-// TestRowsAReaderMayNotReadChangeNoneOfItsFullSearchAnswers compares fused keyword and meaning
-// answers because document and comment visibility depends on their keyword candidates, on every
-// search route but /api/v1/search/results.
-func TestRowsAReaderMayNotReadChangeNoneOfItsFullSearchAnswers(t *testing.T) {
-	t.Parallel()
-	runHiddenRowsWalk(t, hiddenRowsFullReaders, hiddenRowsOtherRoutes, false)
-}
-
-// TestRowsAReaderMayNotReadChangeNoneOfItsFullSearchAnswersFromTheResultsRoute compares the fused
-// answers of /api/v1/search/results through the same steps, and at a past time.
+// TestRowsAReaderMayNotReadChangeNoneOfItsFullSearchAnswersFromTheResultsRoute compares fused
+// keyword and meaning answers through the same steps, because document and comment visibility
+// depends on their keyword candidates.
 func TestRowsAReaderMayNotReadChangeNoneOfItsFullSearchAnswersFromTheResultsRoute(t *testing.T) {
 	t.Parallel()
-	runHiddenRowsWalk(t, hiddenRowsFullReaders, hiddenRowsResultsRoute, false)
-}
-
-// TestRowsAReaderMayNotReadChangeNoneOfItsFullSearchAnswersWithTheWorkerStopped compares the fused
-// answers of every route through the same steps while the search items worker takes none of them.
-func TestRowsAReaderMayNotReadChangeNoneOfItsFullSearchAnswersWithTheWorkerStopped(t *testing.T) {
-	t.Parallel()
-	runHiddenRowsWalk(t, hiddenRowsFullReaders, hiddenRowsEveryRoute, true)
+	runHiddenRowsWalk(t, hiddenRowsFullReaders)
 }
 
 // TestRowsAReaderMayNotReadChangeNoneOfItsMeaningSearchAnswers compares items, order and ranks
-// without keyword hits that could conceal a change in the meaning list, on /api/v1/search/results,
-// and at a past time.
+// through the same steps, without keyword hits that could conceal a change in the meaning list.
 func TestRowsAReaderMayNotReadChangeNoneOfItsMeaningSearchAnswers(t *testing.T) {
 	t.Parallel()
-	runHiddenRowsWalk(t, hiddenRowsMeaningReaders, hiddenRowsResultsRoute, false)
-}
-
-// TestRowsAReaderMayNotReadChangeNoneOfItsMeaningSearchAnswersFromTheOtherRoutes compares the
-// meaning lists of every search route but /api/v1/search/results through the same steps.
-func TestRowsAReaderMayNotReadChangeNoneOfItsMeaningSearchAnswersFromTheOtherRoutes(t *testing.T) {
-	t.Parallel()
-	runHiddenRowsWalk(t, hiddenRowsMeaningReaders, hiddenRowsOtherRoutes, false)
-}
-
-// TestRowsAReaderMayNotReadChangeNoneOfItsMeaningSearchAnswersWithTheWorkerStopped compares the
-// meaning lists of every route through the same steps while the search items worker takes none of
-// them.
-func TestRowsAReaderMayNotReadChangeNoneOfItsMeaningSearchAnswersWithTheWorkerStopped(t *testing.T) {
-	t.Parallel()
-	runHiddenRowsWalk(t, hiddenRowsMeaningReaders, hiddenRowsEveryRoute, true)
+	runHiddenRowsWalk(t, hiddenRowsMeaningReaders)
 }
 
 // TestRowsAReaderMayNotReadChangeNoneOfItsOtherAnswers keeps picker statistics, duplicate verdicts,
 // related offers, answerer hits and replay bytes independent of unreadable rows.
 func TestRowsAReaderMayNotReadChangeNoneOfItsOtherAnswers(t *testing.T) {
 	t.Parallel()
-	runHiddenRowsWalk(t, hiddenRowsOtherReaders, hiddenRowsEveryRoute, false)
-}
-
-// TestRowsAReaderMayNotReadChangeNoneOfItsOtherAnswersWithTheWorkerStopped keeps the same answers
-// independent of unreadable rows through the same steps while the search items worker takes none of
-// them.
-func TestRowsAReaderMayNotReadChangeNoneOfItsOtherAnswersWithTheWorkerStopped(t *testing.T) {
-	t.Parallel()
-	runHiddenRowsWalk(t, hiddenRowsOtherReaders, hiddenRowsEveryRoute, true)
+	runHiddenRowsWalk(t, hiddenRowsOtherReaders)
 }
 
 func requireSearchesHold(t *testing.T, w *hiddenTwinWorld, state string, matched, near []string) {

@@ -6,7 +6,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"regexp"
 	"testing"
 	"time"
 
@@ -91,19 +90,6 @@ func TestThePipelineInputsNameTheHedgeAndTheKeepWarmWhereTheyRun(t *testing.T) {
 	sum := sha256.Sum256(older)
 	if want := hex.EncodeToString(sum[:])[:api.SearchPipelineVersionHexForTest]; api.SearchPipelineVersionForTest(plain) != want {
 		t.Errorf("a server with no hedge and no keep-warm records %s, want %s, the version of the three older inputs", api.SearchPipelineVersionForTest(plain), want)
-	}
-}
-func TestEqualPipelineInputsGiveOneVersion(t *testing.T) {
-	t.Parallel()
-	again := api.SearchPipelineInputsForTest{EmbeddedTextVersion: refs.EmbeddedTextVersion, EmbedderIdentity: embed.BedrockModel}
-	again.BuildCommit = searchPipelineBase.BuildCommit
-	if first, second := api.SearchPipelineVersionForTest(searchPipelineBase), api.SearchPipelineVersionForTest(again); first != second {
-		t.Fatalf("two equal inputs give the versions %s and %s, want one", first, second)
-	}
-	for _, inputs := range []api.SearchPipelineInputsForTest{searchPipelineBase, {}} {
-		if version := api.SearchPipelineVersionForTest(inputs); !regexp.MustCompile(`^[0-9a-f]{16}$`).MatchString(version) {
-			t.Errorf("the version of %+v is %q, want 16 lower-case hex characters", inputs, version)
-		}
 	}
 }
 

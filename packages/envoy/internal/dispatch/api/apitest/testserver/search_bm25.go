@@ -23,11 +23,6 @@ import (
 func PresentSearchArguments(t testing.TB, ctx context.Context, database *store.Store, parameters core.SearchParametersForTest, arguments []any) []any {
 	t.Helper()
 	apitest.DrainSearchItems(t, ctx, database)
-	return Bm25ReadAnswered(t, ctx, database, parameters, arguments)
-}
-
-func Bm25ReadAnswered(t testing.TB, ctx context.Context, database *store.Store, parameters core.SearchParametersForTest, arguments []any) []any {
-	t.Helper()
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the bm25 read's transaction: %v", err)
@@ -86,7 +81,7 @@ func RequirePresentAnswer(t *testing.T, ctx context.Context, database *store.Sto
 		   and not exists (
 		       select from search_items s
 		        where s.kind || '/' || s.id = i.item
-		          and `+SearchPresentMatches("s", "$2", "$3")+`)`,
+		          and `+searchPresentMatches("s", "$2", "$3")+`)`,
 		got.Items, core.SearchEngineRankedForTest(&engine), core.SearchEngineConditionsForTest(&engine), added).Scan(&unmatched); err != nil {
 		t.Fatalf("read which hits of the page match the query: %v", err)
 	}
@@ -129,7 +124,7 @@ func RequirePresentAnswer(t *testing.T, ctx context.Context, database *store.Sto
 	}
 }
 
-func SearchPresentMatches(alias, words, must string) string {
+func searchPresentMatches(alias, words, must string) string {
 	return `(numnode(plainto_tsquery('english', ` + words + `)) > 0 and ` + alias + `.search @@ ` + core.SearchBM25AnyWordForTest(words) + `
           or numnode(plainto_tsquery('english', ` + words + `)) = 0 and ` + must + ` <> '') and (` + must + ` = '' or ` + alias + `.search @@ ` + must + `::tsquery)`
 }

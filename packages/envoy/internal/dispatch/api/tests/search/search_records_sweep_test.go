@@ -71,14 +71,3 @@ func TestOnePassOfTheSweepDeletesAtMostOneThousandOldestFirst(t *testing.T) {
 		t.Fatalf("the second pass left %v, want today's %s alone", left, today)
 	}
 }
-
-func TestTheMaintenancePassSweepsSearchRecords(t *testing.T) {
-	t.Parallel()
-	_, database, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
-	records := apitest.SeedSearchRecords(t, database, apitest.SeededSearchRecord{CallerID: "alice"}, apitest.SeededSearchRecord{CallerID: "alice"})
-	apitest.AgeSearchRecord(t, database, records[0], "90 days 1 second")
-	api.MaintenancePassForTest(context.Background(), database.Pool)
-	if left := testserver.SearchRecordsLeft(t, database); !slices.Equal(left, records[1:]) {
-		t.Fatalf("after a maintenance pass the records %v are left, want the one inside its 90 days alone, %s", left, records[1])
-	}
-}

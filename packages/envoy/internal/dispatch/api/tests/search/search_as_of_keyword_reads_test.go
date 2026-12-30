@@ -86,11 +86,11 @@ func TestAFullPastTimeDocumentSearchKeepsMainsCandidateJoinReads(t *testing.T) {
 
 	for _, project := range []string{"", fixture.Project} {
 		for _, kind := range []struct {
-			names []string
-			set   core.SearchKindsForTest
+			names    []string
+			comments bool
 		}{
-			{[]string{"document"}, core.SearchNoKindForTest &^ (1 << core.SearchDocumentKindForTest)},
-			{[]string{"document", "comment"}, core.SearchNoKindForTest &^ core.SearchMeaningUnindexedKindsForTest},
+			{[]string{"document"}, false},
+			{[]string{"document", "comment"}, true},
 		} {
 			t.Run(fmt.Sprintf("project=%s/kinds=%s", project, strings.Join(kind.names, "+")), func(t *testing.T) {
 				var oldKeyword explaintest.Statement
@@ -109,15 +109,14 @@ func TestAFullPastTimeDocumentSearchKeepsMainsCandidateJoinReads(t *testing.T) {
 							return strings.Contains(sql, "ranked_page as") && strings.Contains(sql, "document_search")
 						}, cutRoutedPageCheck(0))
 					if !explicit {
-						set := uint8(kind.set)
 						oldKeyword = explaintest.Statement{
-							SQL:  bind(mainAt8853AsOfStatement(mainAt8853AsOfText(false, true, false, set), false, cut.Time(), set)),
+							SQL:  bind(mainAt8853AsOfStatement(false, false, kind.comments, cut.Time())),
 							Args: slices.Clone(live.Args),
 						}
 						meaningArgs := append(slices.Clone(live.Args[:8]), embed.Literal(apitest.QueryVector()), core.SearchMeaningFloorForTest, fixture.Embedder.Identity())
 						meaningArgs = append(meaningArgs, live.Args[8:]...)
 						mainMeaning := explaintest.Statement{
-							SQL:  bind(mainAt8853AsOfStatement(mainAt8853AsOfText(true, true, project != "", set), true, cut.Time(), set)),
+							SQL:  bind(mainAt8853AsOfStatement(true, project != "", kind.comments, cut.Time())),
 							Args: meaningArgs,
 						}
 						mainArtifacts, mainTotal = artifactReads(mainMeaning, (*core.SearchMeaningScanForTest), target+" frozen main full")

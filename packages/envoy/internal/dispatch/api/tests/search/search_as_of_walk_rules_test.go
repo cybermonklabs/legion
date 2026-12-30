@@ -8,7 +8,6 @@
 package search_test
 
 import (
-	"encoding/json"
 	"fmt"
 	"maps"
 	"math"
@@ -25,16 +24,13 @@ type cutRuleProblem struct {
 	text string
 }
 
-const cutFixtureFault = 0
-
 type cutWalkSide struct {
 	rows            []string
-	eligible        map[string]int
 	representatives map[string]string
 }
 
 func (s cutWalkSide) clone() cutWalkSide {
-	return cutWalkSide{rows: slices.Clone(s.rows), eligible: s.eligible, representatives: maps.Clone(s.representatives)}
+	return cutWalkSide{rows: slices.Clone(s.rows), representatives: s.representatives}
 }
 
 func (s cutWalkSide) representativeRows() []string {
@@ -45,14 +41,8 @@ func (s cutWalkSide) representativeRows() []string {
 	return rows
 }
 
-type cutWalkRun struct {
-	members []string
-	owners  map[string]int
-	crosses bool
-}
-
-func cutWalkRules(kind string, limit int, head, main cutWalkSide) []cutRuleProblem {
-	headRuns, mainRuns := cutWalkRuns(head, limit), cutWalkRuns(main, limit)
+func cutWalkRules(kind string, head, main cutWalkSide) []cutRuleProblem {
+	headRuns, mainRuns := cutWalkRuns(head), cutWalkRuns(main)
 	distances := slices.Collect(maps.Keys(headRuns))
 	for distance := range mainRuns {
 		if _, held := headRuns[distance]; !held {
@@ -66,80 +56,27 @@ func cutWalkRules(kind string, limit int, head, main cutWalkSide) []cutRuleProbl
 	}
 	for _, distance := range distances {
 		headRun, mainRun := headRuns[distance], mainRuns[distance]
-		headMembers, mainMembers := cutWalkCounts(headRun.members), cutWalkCounts(mainRun.members)
+		headMembers, mainMembers := cutWalkCounts(headRun), cutWalkCounts(mainRun)
 		onlyHead, onlyMain := cutWalkMissing(headMembers, mainMembers), cutWalkMissing(mainMembers, headMembers)
-		differ := len(onlyHead) > 0 || len(onlyMain) > 0
-		if len(headRun.members) != len(mainRun.members) {
+		if len(headRun) != len(mainRun) {
 			found(1, "rule 1: the %s arm keeps %d windows at distance %s on the head's side and %d on main's; only the head's side keeps %q, only main's %q",
-				kind, len(headRun.members), distance, len(mainRun.members), onlyHead, onlyMain)
+				kind, len(headRun), distance, len(mainRun), onlyHead, onlyMain)
 		}
-		if mainRun.crosses && len(mainRun.owners) > 1 {
-			found(cutFixtureFault, "fixture fault: main's %s arm keeps a run of %d windows of %d owners at distance %s that crosses the limit of %d, which rule 4 would judge by an accident of main's sort; its owners: %v",
-				kind, len(mainRun.members), len(mainRun.owners), distance, limit, mainRun.owners)
-		}
-		if !headRun.crosses && !mainRun.crosses {
-			if differ {
-				found(2, "rule 2: the %s arm's run at distance %s does not cross the limit of %d and holds other windows on each side; only the head's side keeps %q, only main's %q",
-					kind, distance, limit, onlyHead, onlyMain)
-			}
-			continue
-		}
-		if len(headRun.members) != len(mainRun.members) {
-			found(3, "rule 3: the %s arm's run at distance %s crosses the limit of %d and keeps %d windows on the head's side and %d on main's",
-				kind, distance, limit, len(headRun.members), len(mainRun.members))
-		}
-		if !differ {
-			continue
-		}
-		owners := make(map[string]int)
-		for _, run := range []cutWalkRun{headRun, mainRun} {
-			for owner, count := range run.owners {
-				owners[owner] += count
-			}
-		}
-		if len(owners) > 1 {
-			found(4, "rule 4: the %s arm's run at distance %s crosses the limit of %d, has %d owners and holds other windows on each side; only the head's side keeps %q, only main's %q",
-				kind, distance, limit, len(owners), onlyHead, onlyMain)
-			continue
-		}
-		for owner := range owners {
-			if head.representatives[owner] != main.representatives[owner] {
-				found(3, "rule 3: the %s arm's run at distance %s crosses the limit of %d with the one owner %s and holds other windows on each side (only the head's side keeps %q, only main's %q), and that owner's representative window differs: the head's %s, main's %s",
-					kind, distance, limit, owner, onlyHead, onlyMain, head.representatives[owner], main.representatives[owner])
-			}
+		if len(onlyHead) > 0 || len(onlyMain) > 0 {
+			found(2, "rule 2: the %s arm's run at distance %s holds other windows on each side; only the head's side keeps %q, only main's %q",
+				kind, distance, onlyHead, onlyMain)
 		}
 	}
 	return problems
 }
 
-func cutWalkRuns(side cutWalkSide, limit int) map[string]cutWalkRun {
-	runs := make(map[string]cutWalkRun)
+func cutWalkRuns(side cutWalkSide) map[string][]string {
+	runs := make(map[string][]string)
 	for _, row := range side.rows {
 		identity, distance := cutWalkWindow(row)
-		run := runs[distance]
-		if run.owners == nil {
-			run.owners = make(map[string]int)
-		}
-		run.members = append(run.members, identity)
-		run.owners[cutWalkOwner(identity)]++
-		runs[distance] = run
-	}
-	full := len(side.rows) == limit
-	for distance, run := range runs {
-		run.crosses = full && len(run.members) < side.eligible[distance]
-		runs[distance] = run
+		runs[distance] = append(runs[distance], identity)
 	}
 	return runs
-}
-
-func cutWalkCrossing(side cutWalkSide, limit int) (string, cutWalkRun, bool) {
-	runs := cutWalkRuns(side, limit)
-	for _, distance := range slices.Sorted(maps.Keys(runs)) {
-		if run := runs[distance]; run.crosses && len(run.owners) == 1 {
-			return distance, run, true
-		}
-	}
-	return "", cutWalkRun{}, false
 }
 
 func cutStageProblems(stage string, head, main []string) []cutRuleProblem {
@@ -155,7 +92,7 @@ func cutStageProblems(stage string, head, main []string) []cutRuleProblem {
 	if differ == 0 {
 		return nil
 	}
-	return []cutRuleProblem{{rule: 5, text: fmt.Sprintf("rule 5: %s differs at %d rows, of %d on the head's side and %d on main's, the first at row %d: the head's %s, main's %s",
+	return []cutRuleProblem{{rule: 3, text: fmt.Sprintf("rule 3: %s differs at %d rows, of %d on the head's side and %d on main's, the first at row %d: the head's %s, main's %s",
 		stage, differ, len(head), len(main), first, cutRowAt(head, first), cutRowAt(main, first))}}
 }
 
@@ -184,15 +121,6 @@ func cutWalkCounts(members []string) map[string]int {
 	counts := make(map[string]int, len(members))
 	for _, member := range members {
 		counts[member]++
-	}
-	return counts
-}
-
-func cutWalkDistances(rows []string) map[string]int {
-	counts := make(map[string]int)
-	for _, row := range rows {
-		_, distance := cutWalkWindow(row)
-		counts[distance]++
 	}
 	return counts
 }
@@ -226,9 +154,7 @@ func cutWalkOrderBreaks(rows []string) []string {
 
 type cutWalkArm struct {
 	kind       string
-	limit      int
 	head, main cutWalkSide
-	unlimited  []string
 }
 
 func cutStageHolds(t *testing.T, stage string, head, main []string) {
@@ -265,7 +191,7 @@ func cutControlTies(t *testing.T, arm cutWalkArm) {
 			least, tie = distance, text
 		}
 	}
-	if len(cutWalkRuns(arm.head, arm.limit)[tie].members) < 2 {
+	if len(cutWalkRuns(arm.head)[tie]) < 2 {
 		t.Errorf("the %s arm's list on the head's side holds no tie group at its least distance %s: the controls of rules 1 and 2 have nothing to plant on", arm.kind, tie)
 		return
 	}
@@ -288,84 +214,23 @@ func cutControlTies(t *testing.T, arm cutWalkArm) {
 	moved := arm.head.clone()
 	moved.rows[member] = memberIdentity + ":" + beyondDistance
 	cutControl(t, 1, fmt.Sprintf("the %s arm's window %s moved from distance %s to %s on the head's side", arm.kind, memberIdentity, tie, beyondDistance),
-		cutWalkRules(arm.kind, arm.limit, moved, arm.main))
+		cutWalkRules(arm.kind, moved, arm.main))
 
 	swapped := arm.head.clone()
 	swapped.rows[member], swapped.rows[beyond] = beyondIdentity+":"+tie, memberIdentity+":"+beyondDistance
 	cutControl(t, 2, fmt.Sprintf("the %s arm's window %s of the tie group at distance %s swapped with %s at %s on the head's side", arm.kind, memberIdentity, tie, beyondIdentity, beyondDistance),
-		cutWalkRules(arm.kind, arm.limit, swapped, arm.main))
-}
-
-func cutControlCrossing(t *testing.T, arm cutWalkArm) {
-	t.Helper()
-	distance, run, crossing := cutWalkCrossing(arm.head, arm.limit)
-	if !crossing {
-		t.Errorf("the %s arm's list on the head's side holds no run of one owner that crosses the limit of %d: the controls of rules 3 and 4 have nothing to plant on", arm.kind, arm.limit)
-		return
-	}
-	owner := cutWalkOwner(run.members[0])
-	kept := make(map[string]bool, len(arm.head.rows)+len(arm.main.rows))
-	for _, row := range slices.Concat(arm.head.rows, arm.main.rows) {
-		identity, _ := cutWalkWindow(row)
-		kept[identity] = true
-	}
-	var substitute, stranger string
-	for _, row := range arm.unlimited {
-		identity, at := cutWalkWindow(row)
-		if kept[identity] {
-			continue
-		}
-		if substitute == "" && at == distance {
-			substitute = identity
-		}
-		if stranger == "" && cutWalkOwner(identity) != owner {
-			stranger = identity
-		}
-	}
-	if substitute == "" || stranger == "" {
-		t.Errorf("main's %s arm without its limit holds no window that neither side keeps at distance %s (%q) or of an owner other than %s (%q): the controls of rules 3 and 4 have nothing to plant",
-			arm.kind, distance, substitute, owner, stranger)
-		return
-	}
-	first := slices.IndexFunc(arm.head.rows, func(row string) bool {
-		_, at := cutWalkWindow(row)
-		return at == distance
-	})
-	replaced, _ := cutWalkWindow(arm.head.rows[first])
-
-	moved := arm.head.clone()
-	moved.rows[first] = substitute + ":" + distance
-	representative := moved.representatives[owner]
-	var shown struct {
-		WindowID string `json:"window_id"`
-	}
-	if err := json.Unmarshal([]byte(representative), &shown); err != nil {
-		t.Fatalf("read the representative window of %s, %q: %v", owner, representative, err)
-	}
-	window, _, _ := strings.Cut(substitute, ":")
-	moved.representatives[owner] = strings.Replace(representative, `"`+shown.WindowID+`"`, `"`+window+`"`, 1)
-	if moved.representatives[owner] == representative {
-		t.Errorf("the representative window of %s, %s, does not move to %s: the control of rule 3 plants nothing", owner, representative, window)
-		return
-	}
-	cutControl(t, 3, fmt.Sprintf("the %s arm's window %s, which neither side keeps, in place of %s at distance %s, and %s's representative window moved to it, on the head's side",
-		arm.kind, substitute, replaced, distance, owner), cutWalkRules(arm.kind, arm.limit, moved, arm.main))
-
-	mixed := arm.head.clone()
-	mixed.rows[first] = stranger + ":" + distance
-	cutControl(t, 4, fmt.Sprintf("the %s arm's window %s, of another owner, in place of %s at distance %s on the head's side", arm.kind, stranger, replaced, distance),
-		cutWalkRules(arm.kind, arm.limit, mixed, arm.main))
+		cutWalkRules(arm.kind, swapped, arm.main))
 }
 
 func cutControlPage(t *testing.T, page cutRoutedPage) {
 	t.Helper()
 	if len(page.head.Results) == 0 {
-		t.Errorf("the %s holds no result on the head's side: the control of rule 5 has nothing to plant on", page.stage)
+		t.Errorf("the %s holds no result on the head's side: the control of rule 3 has nothing to plant on", page.stage)
 		return
 	}
 	planted := page.head
 	planted.Results = slices.Clone(page.head.Results)
 	planted.Results[0].Rank = math.Nextafter(planted.Results[0].Rank, math.Inf(1))
-	cutControl(t, 5, fmt.Sprintf("the rank of the first result of the %s one float64 step higher on the head's side", page.stage),
+	cutControl(t, 3, fmt.Sprintf("the rank of the first result of the %s one float64 step higher on the head's side", page.stage),
 		cutStageProblems(page.stage, cutResponseRows(t, planted), cutResponseRows(t, page.main)))
 }

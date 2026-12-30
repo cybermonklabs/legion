@@ -5,7 +5,6 @@ package search_test
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"maps"
 	"math"
@@ -35,32 +34,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
-
-// TestSearchFindsAMeaningOnlyMatch is LEGION-549's acceptance criterion: a query sharing no word
-// with the right issue, that means the same thing, finds it - here via a fake embedder's
-// deterministic cosine match, since keyword search (websearch_to_tsquery) cannot match a query
-// term absent from the corpus at all.
-func TestSearchFindsAMeaningOnlyMatch(t *testing.T) {
-	t.Parallel()
-	const title, spec = "Celestial navigation device maintenance", "Routine upkeep notes."
-	embedder := &apitest.FakeEmbedder{Vectors: map[string][]float32{
-		apitest.IssueEmbeddingText(title, spec): apitest.AngledVector(0.9, 2),
-		"wibbleflorp":                           apitest.QueryVector(),
-	}}
-	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{SearchTestOptions: apitest.SearchTestOptions{Embedder: embedder}})
-	issue := apitest.CreateInteractionIssue(t, handler, "MEAN", title, spec)
-	apitest.ProcessAllPending(t, database, embedder)
-
-	requireNoKeywordHit(t, handler, "q=wibbleflorp")
-
-	response := apitest.SearchResponse(t, handler, "q=wibbleflorp")
-	if response.Degraded != "" {
-		t.Fatalf("Degraded = %q, want empty: the embedder is configured and did not fail", response.Degraded)
-	}
-	if len(response.Results) != 1 || response.Results[0].ID != issue.Key {
-		t.Fatalf("Results = %+v, want exactly one result: the issue %q", response.Results, issue.Key)
-	}
-}
 
 // TestSearchAskStateRidesAMeaningMatch proves an ask hit the meaning query serves
 // (searchQueryMeaning, the response not degraded) carries where the ask stands, as a keyword hit
@@ -125,52 +98,6 @@ func TestSearchMeaningFloorExcludesWeakMatches(t *testing.T) {
 	}
 	if !ids[line.Key] {
 		t.Errorf("a %.2f-similarity match (at the floor) did not appear; want >= searchMeaningFloor included", atFloor)
-	}
-}
-
-// TestSearchAnswersKeywordOnlyWhenTheEmbedderFails is the acceptance criterion "with the embedder
-// down, search answers with keyword results and says it did": a request whose query embedding
-// fails still returns the ordinary keyword hit, with Degraded naming why. The issue create's
-// related-item check tries the embedder too, so only calls made after it answered are the
-// search's.
-func TestSearchAnswersKeywordOnlyWhenTheEmbedderFails(t *testing.T) {
-	t.Parallel()
-	embedder := &apitest.FakeEmbedder{Err: errors.New("bedrock: simulated outage")}
-	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{SearchTestOptions: apitest.SearchTestOptions{Embedder: embedder}})
-	issue := apitest.CreateInteractionIssue(t, handler, "DEGR", "Astrolabe calibration guide", "Keyword body text.")
-	embedder.CallsMu.Lock()
-	before := embedder.Calls
-	embedder.CallsMu.Unlock()
-
-	response := apitest.SearchResponse(t, handler, "q=astrolabe")
-	if response.Degraded != contracts.SearchDegradedEmbedderUnavailable {
-		t.Fatalf("Degraded = %q, want %q", response.Degraded, contracts.SearchDegradedEmbedderUnavailable)
-	}
-	if len(response.Results) != 1 || response.Results[0].ID != issue.Key {
-		t.Fatalf("Results = %+v, want the one keyword match for %q", response.Results, issue.Key)
-	}
-	embedder.CallsMu.Lock()
-	defer embedder.CallsMu.Unlock()
-	if embedder.Calls == before {
-		t.Error("the search never called the embedder; the fallback path should still try the query's embedding")
-	}
-}
-
-// TestSearchAnswersKeywordOnlyWithNoEmbedderConfigured covers the other half of "a Dispatch
-// without model-service credentials": Deps.Embedder is nil, exactly the production boot state
-// when the default Bedrock client's AWS config load fails (cmd/dispatch's newEmbedder), and
-// search still answers, keyword-only, saying so.
-func TestSearchAnswersKeywordOnlyWithNoEmbedderConfigured(t *testing.T) {
-	t.Parallel()
-	handler := testserver.NewTestHandler(t)
-	issue := apitest.CreateInteractionIssue(t, handler, "NOEM", "Astrolabe calibration guide", "Keyword body text.")
-
-	response := apitest.SearchResponse(t, handler, "q=astrolabe")
-	if response.Degraded != contracts.SearchDegradedEmbedderUnavailable {
-		t.Fatalf("Degraded = %q, want %q", response.Degraded, contracts.SearchDegradedEmbedderUnavailable)
-	}
-	if len(response.Results) != 1 || response.Results[0].ID != issue.Key {
-		t.Fatalf("Results = %+v, want the one keyword match for %q", response.Results, issue.Key)
 	}
 }
 

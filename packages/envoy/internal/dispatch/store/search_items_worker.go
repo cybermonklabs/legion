@@ -78,8 +78,7 @@ const searchItemsWorkerLease = "search-items-worker"
 // items lock until then, and every process's worker is refused or waits. It covers only those idle
 // gaps: a backend that sends a read to a frozen client, or waits on a lock, is not idle, so a batch
 // that waits behind another writer of search_items is not ended. It is far above the longest gap a
-// batch leaves, the time the client takes to name the items a batch read and to build its write,
-// which api's TestTwoSearchWorkersLockWaitsUnderLoad logs.
+// batch leaves, the time the client takes to name the items a batch read and to build its write.
 const SearchItemsWorkerIdleTimeout = 30 * time.Second
 
 const searchItemsWorkerIdleQuery = `select set_config('idle_in_transaction_session_timeout', $1, true)`

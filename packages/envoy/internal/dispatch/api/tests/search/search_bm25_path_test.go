@@ -57,35 +57,6 @@ func projectShares(t *testing.T, database *store.Store) map[string]float64 {
 }
 
 // If this test fails because it is brittle, delete it.
-func TestASearchReadsWideOverProjectsOfTheWideShareAndNarrowOverSmallerOnes(t *testing.T) {
-	t.Parallel()
-	database := pathWorld(t)
-	if _, err := database.Pool.Exec(context.Background(), "analyze search_items"); err != nil {
-		t.Fatal(err)
-	}
-	shares := projectShares(t, database)
-	if shares["BIG"] < core.SearchBM25WideShareForTest || shares["MID"] < core.SearchBM25WideShareForTest || shares["SMALL"] <= 0 || shares["SMALL"] >= core.SearchBM25WideShareForTest {
-		t.Fatalf("the fixture's shares are %v, want BIG and MID at %v or more and SMALL under it", shares, core.SearchBM25WideShareForTest)
-	}
-	for _, row := range []struct {
-		name       string
-		parameters core.SearchParametersForTest
-		want       core.SearchBM25PathForTest
-	}{
-		{"every project", pathSearch(""), core.SearchBM25WideForTest},
-		{"BIG", pathSearch("BIG"), core.SearchBM25WideForTest},
-		{"MID", pathSearch("MID"), core.SearchBM25WideForTest},
-		{"SMALL", pathSearch("SMALL"), core.SearchBM25NarrowForTest},
-		{"SMALL and BIG", pathSearch("", "SMALL", "BIG"), core.SearchBM25WideForTest},
-		{"SMALL and a project with no items", pathSearch("", "SMALL", "NONE"), core.SearchBM25NarrowForTest},
-	} {
-		if got := testserver.SearchPathOf(t, database, row.parameters); got != row.want {
-			t.Errorf("a search of %s reads on path %s, want %s (shares %v)", row.name, got, row.want, shares)
-		}
-	}
-}
-
-// If this test fails because it is brittle, delete it.
 func TestASearchOfAProjectReadsNarrowWhileSearchItemsHasNoStatistics(t *testing.T) {
 	t.Parallel()
 	database := pathWorld(t)

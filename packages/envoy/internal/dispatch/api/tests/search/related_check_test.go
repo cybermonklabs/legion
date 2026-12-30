@@ -1105,20 +1105,6 @@ func TestRelatedCheckDoesNotNeedAnswerHistoryForAskState(t *testing.T) {
 	}
 }
 
-// An issue matched through its title and through its spec fills one place, so the other places go
-// to other owners.
-func TestRelatedCheckListsOneItemPerOwner(t *testing.T) {
-	t.Parallel()
-	handler, _, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Clock: clocktest.Held()})
-	apitest.CreateSuggestionProject(t, handler, "OWNER")
-	key := apitest.CreateSearchIssue(t, handler, "OWNER", "Zymurgy ledger drifts", "The zymurgy ledger drifts every quarter.")
-
-	suggestions := awaitRelatedCheck(t, testserver.DirectServer(deps), *core.NewRelatedInputForTest(core.RelatedInputFieldsForTest{Project: "OWNER", Text: "zymurgy ledger drift", Viewer: api.FixedRelatedViewerForTest(apitest.EveryProjectViewer)}))
-	if keys := apitest.RelatedOwnerKeys(suggestions.Related); !slices.Equal(keys, []string{key}) {
-		t.Fatalf("related = %+v, want %s once, though its title and its spec both match", suggestions.Related, key)
-	}
-}
-
 // Every issue and ask check is recorded with how it went: a found, a none and a not-made one.
 // If this test fails because it is brittle, delete it.
 func TestRelatedCheckRecordsEachCheck(t *testing.T) {

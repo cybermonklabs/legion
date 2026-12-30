@@ -62,8 +62,6 @@ var RunSearchWordCountsFillOnForTest = runSearchWordCountsFillOn
 
 const SearchAuthorMaxForTest = searchAuthorMax
 
-type SearchFiltersV2ForTest = searchFiltersV2
-
 const SearchItemsDrainFailedForTest = searchItemsDrainFailed
 
 const SearchItemsDrainedForTest = searchItemsDrained
