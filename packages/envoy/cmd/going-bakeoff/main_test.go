@@ -46,7 +46,10 @@ func newStandIn(t *testing.T, delay time.Duration, answer func(c bakeoff.Case, q
 		}
 		time.Sleep(delay)
 		words, _ := asked.State["request"].(string)
-		c := byWords[words]
+		c, known := byWords[words]
+		if !known {
+			c = bakeoff.Case{Words: words, Action: bakeoff.ActionNone, Asks: new(bool)}
+		}
 		answers := map[string]agentloop.Decision{}
 		for id, question := range asked.Questions {
 			decision := agentloop.Decision{Type: question.Type, Confidence: 1}

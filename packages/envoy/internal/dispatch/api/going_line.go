@@ -30,8 +30,7 @@ type goingLine struct {
 }
 
 func (s *server) postGoingLine(w http.ResponseWriter, r *http.Request) {
-	person, ok := s.actingPerson(w, r)
-	if !ok {
+	if _, ok := s.actingPerson(w, r); !ok {
 		return
 	}
 	var input goingLineInput
@@ -53,16 +52,22 @@ func (s *server) postGoingLine(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	WriteJSON(w, http.StatusOK, s.goingLine(r.Context(), person.ID, words, chip))
+	line, decided := question.FirstLine(s.readFirstLine(r.Context(), s.deps.Decider, words, chip))
+	WriteJSON(w, http.StatusOK, goingLine{Line: line, Decided: decided})
 }
 
-func (s *server) goingLine(ctx context.Context, login, words string, chip *goingrun.Context) goingLine {
-	if text.IsIssueKey(words) {
-		return goingLine{Line: question.LineSearch, Decided: true}
-	}
-	decider := s.deps.Decider
-	if decider == nil {
-		return goingLine{Line: question.LineSearch, Decided: true}
+// ReadFirstLine reads the words that a person typed in the command bar on a page, as POST
+// /api/v2/going-lines does before question.FirstLine names the line on top. A key, and any words on
+// a server with no decision model, read as a search with no model call. Other words go to the typed
+// decisions, which have 500 ms in all to answer.
+func ReadFirstLine(ctx context.Context, decider *Decider, words string, page *goingrun.Context) question.Reading {
+	return (&server{}).readFirstLine(ctx, decider, words, page)
+}
+
+func (s *server) readFirstLine(ctx context.Context, decider *Decider, words string, page *goingrun.Context) question.Reading {
+	if text.IsIssueKey(words) || decider == nil {
+		asks := false
+		return question.Reading{Writes: &question.Writes{}, Asks: &asks}
 	}
 	ctx, cancel := context.WithTimeout(ctx, goingLineTime)
 	defer cancel()
@@ -76,14 +81,9 @@ func (s *server) goingLine(ctx context.Context, login, words string, chip *going
 		}
 		return result.Answers, nil
 	}
-	request := changeplan.Request{Words: words, Person: login, Now: s.clock().Now()}
-	if chip != nil {
-		request.Issue, request.Project = chip.Issue, chip.Project
+	request := changeplan.Request{Words: words}
+	if page != nil {
+		request.Issue, request.Project = page.Issue, page.Project
 	}
-	return s.readFirstLine(ctx, decide, request)
-}
-
-func (s *server) readFirstLine(ctx context.Context, decide changeplan.Decide, request changeplan.Request) goingLine {
-	line, decided := question.FirstLine(s.readLine(ctx, decide, request))
-	return goingLine{Line: line, Decided: decided}
+	return s.readLine(ctx, decide, request)
 }

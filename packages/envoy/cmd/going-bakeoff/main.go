@@ -1,8 +1,11 @@
 // Command going-bakeoff measures the command bar's decision model on the decision cases of R13
 // (going/bakeoff/cases.json): for each case, the right action and the right line on top (R2) on at
-// least 95% of the answers, and 95% of the answers in under 500 ms. It reads each case with the
-// server's own code (api.ReadLine through api.Decider, then question.FirstLine), one case at a
-// time, so each time is one case's own.
+// least 95% of the answers, and 95% of the answers in under 500 ms. It reads each case through the
+// server's own function, api.ReadFirstLine with the case's page as the bar sends it, and names the
+// line with question.FirstLine, one case at a time, so each time is one case's own. An answer the
+// server would give with decided false, because no decision came back in its 500 ms, counts as
+// unanswered. One read of other words, which is not scored, opens the connection first, as a
+// running server's connection is already open.
 //
 // Usage:
 //
@@ -32,10 +35,10 @@ import (
 	"github.com/sjawhar/envoy/going/bakeoff"
 	"github.com/sjawhar/envoy/going/question"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
-	"github.com/sjawhar/envoy/internal/dispatch/changeplan"
+	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 )
 
-const asker = "ana@example.com"
+const warmUp = "open the connection to the decision model"
 
 type savedRun struct {
 	Model    string           `json:"model"`
@@ -116,31 +119,22 @@ func measure(ctx context.Context, cases []bakeoff.Case, endpoint, model, keyFile
 	if !measured {
 		return savedRun{}, fmt.Errorf("%s is not a model going/decision_models.json holds, so the server would not use it", model)
 	}
-	decide := func(ctx context.Context, state json.RawMessage, questions map[string]agentloop.Question) (map[string]agentloop.Decision, error) {
-		result, err := decider.Decide(ctx, questions, state)
-		if err != nil {
-			return nil, err
-		}
-		if result.Fault != "" {
-			return nil, fmt.Errorf("the decision model answered with the fault %s", result.Fault)
-		}
-		return result.Answers, nil
-	}
+	api.ReadFirstLine(ctx, decider, warmUp, nil)
 	saved := savedRun{Model: model, Endpoint: endpoint, Started: time.Now().UTC(), Repeats: repeats}
 	for repeat := 1; repeat <= repeats; repeat++ {
 		for i, c := range cases {
 			if ctx.Err() != nil {
 				return savedRun{}, ctx.Err()
 			}
-			request := changeplan.Request{Words: c.Words, Person: asker, Now: time.Now(), Issue: c.Context.Issue, Project: c.Context.Project}
+			page := &goingrun.Context{Path: c.Context.Path, Project: c.Context.Project, Issue: c.Context.Issue, Block: c.Context.Block}
 			started := time.Now()
-			reading := api.ReadLine(ctx, decide, request)
+			reading := api.ReadFirstLine(ctx, decider, c.Words, page)
 			answer := bakeoff.Answer{Case: i, Repeat: repeat, Words: c.Words, Millis: float64(time.Since(started).Microseconds()) / 1000}
 			answer.Line, answer.Decided = question.FirstLine(reading)
 			answer.Asks = reading.Asks
 			switch {
-			case reading.Writes == nil || reading.Asks == nil:
-				answer.Error, answer.Line = "the decision model gave no reading", ""
+			case !answer.Decided:
+				answer.Error, answer.Line = "no decision came back in the server's 500 ms", ""
 			case reading.Writes.Change:
 				answer.Writes = bakeoff.WritesChange
 			case reading.Writes.Create:
@@ -170,7 +164,7 @@ func printReport(w io.Writer, run savedRun, r bakeoff.Report) {
 		if m.Error != "" {
 			got = m.Error
 		}
-		fmt.Fprintf(w, "  miss: case %d, repeat %d, %q: want %s/%s, got %s\n", m.Case, m.Repeat, m.Words, m.WantWrites, m.WantLine, got)
+		fmt.Fprintf(w, "  miss: case %d, repeat %d, %s, %q: want %s/%s, got %s\n", m.Case, m.Repeat, m.Action, m.Words, m.WantWrites, m.WantLine, got)
 	}
 	if r.Meets() {
 		fmt.Fprintln(w, "RESULT: meets both floors of R13")

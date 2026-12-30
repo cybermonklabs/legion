@@ -8,14 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/changeplan"
 )
 
-// ReadLine reads the words with the two typed decisions the first line needs, at the same time:
-// what the words would write, and whether they ask a question. The caller bounds the time, and
-// question.FirstLine turns the reading into the line. A decision that fails, panics or runs out of
-// time is left unread, which FirstLine takes as not decided.
-func ReadLine(ctx context.Context, decide changeplan.Decide, request changeplan.Request) question.Reading {
-	return (&server{}).readLine(ctx, decide, request)
-}
-
 func (s *server) readLine(ctx context.Context, decide changeplan.Decide, request changeplan.Request) question.Reading {
 	writes, asks := make(chan *question.Writes, 1), make(chan *bool, 1)
 	go func() {

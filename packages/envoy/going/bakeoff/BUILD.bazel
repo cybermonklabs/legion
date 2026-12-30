@@ -1,0 +1,15 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "bakeoff",
+    srcs = ["bakeoff.go"],
+    embedsrcs = ["cases.json"],
+    importpath = "github.com/sjawhar/envoy/going/bakeoff",
+    visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "bakeoff_test",
+    srcs = ["bakeoff_test.go"],
+    embed = [":bakeoff"],
+)

@@ -48,6 +48,7 @@ type Context struct {
 	Path    string `json:"path"`
 	Project string `json:"project,omitempty"`
 	Issue   string `json:"issue,omitempty"`
+	Block   string `json:"block,omitempty"`
 }
 
 type Case struct {
@@ -103,6 +104,7 @@ type Miss struct {
 	Case       int    `json:"case"`
 	Repeat     int    `json:"repeat"`
 	Words      string `json:"words"`
+	Action     string `json:"action"`
 	WantWrites string `json:"want_writes"`
 	WantLine   string `json:"want_line"`
 	GotWrites  string `json:"got_writes,omitempty"`
@@ -203,7 +205,7 @@ func Score(cases []Case, answers []Answer) (Report, error) {
 		if writesRight && lineRight {
 			report.Right++
 		} else {
-			report.Misses = append(report.Misses, Miss{Case: a.Case, Repeat: a.Repeat, Words: c.Words, WantWrites: c.Writes(), WantLine: c.Line(),
+			report.Misses = append(report.Misses, Miss{Case: a.Case, Repeat: a.Repeat, Words: c.Words, Action: c.Action, WantWrites: c.Writes(), WantLine: c.Line(),
 				GotWrites: a.Writes, GotLine: a.Line, Error: a.Error})
 		}
 		if !answered {
