@@ -3,7 +3,6 @@ package docs
 import (
 	"context"
 	"fmt"
-	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -96,25 +95,22 @@ const closedSpec = "Ship it after dispatch://CORE-2.\n\n:::ask{#region urgency=\
 func TestHeldVersionBlocksMatchesEveryBlockOfAVersionBehindOnlyInAskStates(t *testing.T) {
 	t.Parallel()
 	database, service := blockIndexService(t)
-	serveTwoBuilds(t, database)
 	ctx := context.Background()
 	spec := createOwedDocument(t, database, service, "CORE-1", "", "spec", closedSpec, "")
+	settleCurrentGeneration(t, service, spec)
+	closer := model.Actor{Kind: "user", ID: "carol"}
+	region := blockAskOn(t, service, spec, "region")
 	if _, err := database.Pool.Exec(ctx, `update issues set closed_at = now() where key = 'CORE-1'`); err != nil {
 		t.Fatalf("close CORE-1: %v", err)
 	}
-	var marked []BlockRef
-	if err := joinedWrite(service, func(ctx context.Context) (err error) {
+	if err := joinedWrite(service, func(ctx context.Context) error {
 		tx, _ := txFromContext(ctx)
 		if err := store.LockOwner(ctx, tx, store.IssueOwner("CORE-1")); err != nil {
 			return fmt.Errorf("lock the issue: %w", err)
 		}
-		marked, err = service.WriteIssueAskStates(ctx, "CORE-1", nil, model.Actor{Kind: "user", ID: "carol"}, true)
-		return err
+		return service.WriteIssueAskStates(ctx, "CORE-1", []model.Ask{withdrawnAsk(region, closer)}, closer, true)
 	}); err != nil {
 		t.Fatalf("write the closed issue's ask states: %v", err)
-	}
-	if want := []BlockRef{{ArtifactID: spec, BlockID: "region"}}; !reflect.DeepEqual(marked, want) {
-		t.Fatalf("the sweep marked %+v, want %+v", marked, want)
 	}
 	closeDocumentRoom(t, service, spec)
 	live, liveBlocks, err := service.TextWithBlocks(ctx, spec)
@@ -133,17 +129,17 @@ func TestHeldVersionBlocksMatchesEveryBlockOfAVersionBehindOnlyInAskStates(t *te
 	for _, block := range liveBlocks {
 		liveIDs[block.ID] = true
 	}
-	var region string
+	var held string
 	for _, block := range blocks {
 		if !liveIDs[block.ID] {
 			t.Fatalf("the version's block %s is under no live block's id: %#v", block.ID, liveBlocks)
 		}
 		if block.ID == "region" {
-			region = markdown[block.From:block.To]
+			held = markdown[block.From:block.To]
 		}
 	}
-	if !strings.Contains(region, "Which region?") || strings.Contains(region, `state="resolved"`) {
-		t.Fatalf("the ask block holds %q, want version 1's text of it, with no resolved state", region)
+	if !strings.Contains(held, "Which region?") || strings.Contains(held, `state="resolved"`) {
+		t.Fatalf("the ask block holds %q, want version 1's text of it, with no resolved state", held)
 	}
 }
 

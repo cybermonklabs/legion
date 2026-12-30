@@ -576,8 +576,6 @@ func TestAForgedServerAttributeOnADecidedBlockCarriesNothing(t *testing.T) {
 		{"state", "resolved", `state="resolved"`},
 		{"answered_by", "mallory", `answered_by="mallory"`},
 		{"answered_at", "2026-01-01T00:00:00Z", `answered_at="2026-01-01T00:00:00Z"`},
-		{"selected", []string{"West"}, `selected="[&#x22;West&#x22;]"`},
-		{"answer", "Pick West.", `answer="Pick West."`},
 		{"invalid", "forged", ""},
 		{"copied_from", "00000000-0000-0000-0000-000000000000", `copied_from="00000000-0000-0000-0000-000000000000"`},
 		{"copied_from_document", "dispatch://TEST/artifact/other", `copied_from_document="dispatch://TEST/artifact/other"`},
@@ -595,12 +593,10 @@ func TestAForgedServerAttributeOnADecidedBlockCarriesNothing(t *testing.T) {
 
 			answerDecisionBlock(t, handler, asks["wave"], "alice", []string{"Two"}, "", nil)
 			setLiveBlockAttributes(t, documents, issue.PrimaryArtifactID, "region", map[string]any{tc.attribute: tc.forged})
-			whileTheReleaseBeforeServes(t, database, func() {
-				named := sessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/versions", map[string]any{"summary": "Name the forged " + tc.attribute, "actor": sessionActor()})
-				if named.Code != http.StatusCreated {
-					t.Fatalf("name the version holding the forged %s: status=%d body=%s", tc.attribute, named.Code, named.Body.String())
-				}
-			})
+			named := sessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/versions", map[string]any{"summary": "Name the forged " + tc.attribute, "actor": sessionActor()})
+			if named.Code != http.StatusCreated {
+				t.Fatalf("name the version holding the forged %s: status=%d body=%s", tc.attribute, named.Code, named.Body.String())
+			}
 			waitForArtifactVersion(t, handler, issue.PrimaryArtifactID, 3)
 			markdown := versionMarkdown(t, handler, issue.PrimaryArtifactID, 3)
 			if !strings.Contains(markdown, "How many regions take the first wave?") {
@@ -649,6 +645,16 @@ func setLiveBlockAttributes(t *testing.T, documents *docs.Service, artifactID, b
 		return nil
 	})
 	peer.barrier(t)
+}
+
+func storeAsTheLatestVersion(t *testing.T, database *store.Store, artifactID, markdown string) {
+	t.Helper()
+	if _, err := database.Pool.Exec(context.Background(), `
+		update artifact_versions set markdown = $2
+		where artifact_id = $1 and number = (select max(number) from artifact_versions where artifact_id = $1)
+	`, artifactID, markdown); err != nil {
+		t.Fatalf("store the text as the latest version: %v", err)
+	}
 }
 
 func settledVersion(t *testing.T, handler http.Handler, documents *docs.Service, artifactID string, number int) {

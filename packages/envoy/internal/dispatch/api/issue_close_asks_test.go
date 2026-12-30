@@ -338,18 +338,14 @@ func (failingSettlement) SettleIssueDocuments(context.Context, string) error {
 
 func TestClosingAnIssueWithdrawsADecisionBlockNotYetSettled(t *testing.T) {
 	t.Parallel()
-	for _, test := range []struct {
-		name                       string
-		settlementFails, twoBuilds bool
-	}{
-		{"settled by the close", false, false},
-		{"settlement fails while another build serves", true, true},
-		{"settlement fails on a fleet of one build", true, false},
-	} {
-		settlementFails := test.settlementFails
-		t.Run(test.name, func(t *testing.T) {
+	for _, settlementFails := range []bool{false, true} {
+		name := "settled by the close"
+		if settlementFails {
+			name = "settlement fails"
+		}
+		t.Run(name, func(t *testing.T) {
 			var documentService *docs.Service
-			handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
+			handler, _ := newInteractionHandler(t, func(database *store.Store) docs.API {
 				documentService = docs.New(docs.Deps{Store: database, Settle: time.Hour})
 				testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), documentService) })
 				if settlementFails {
@@ -357,9 +353,6 @@ func TestClosingAnIssueWithdrawsADecisionBlockNotYetSettled(t *testing.T) {
 				}
 				return documentService
 			})
-			if test.twoBuilds {
-				registerTwoBuilds(t, database)
-			}
 			issue := createInteractionIssue(t, handler, "TEST", "A late decision", "Context\n")
 			edited := sessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
 				"actor": sessionActor(),
@@ -394,8 +387,8 @@ func TestClosingAnIssueWithdrawsADecisionBlockNotYetSettled(t *testing.T) {
 			if id != "" {
 				t.Fatalf("the ask block is ask %s although its settlement failed", id)
 			}
-			if line := askDirective(t, liveTree(t, documentService, issue.PrimaryArtifactID), "late-decision"); !test.twoBuilds && strings.Contains(line, "state=") {
-				t.Fatalf("on a fleet of one build the closed issue's unindexed block holds %.300s, want no state in the document", line)
+			if line := askDirective(t, liveTree(t, documentService, issue.PrimaryArtifactID), "late-decision"); strings.Contains(line, "state=") {
+				t.Fatalf("the closed issue's unindexed block holds %.300s, want no state in the document", line)
 			}
 			if reopened := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]string{"status": "todo"}, "alice"); reopened.Code != http.StatusOK {
 				t.Fatalf("reopen: status=%d body=%s", reopened.Code, reopened.Body.String())
@@ -416,7 +409,7 @@ func TestClosingAnIssueWithdrawsADecisionBlockNotYetSettled(t *testing.T) {
 	}
 }
 
-func TestClosingAnIssueWritesAnAnsweredAsksCopiesWithoutItsWordsWhileAnotherBuildServes(t *testing.T) {
+func TestClosingAnIssueWritesAnAnsweredAsksCopiesWithoutItsWords(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	var documentService *docs.Service
@@ -425,7 +418,6 @@ func TestClosingAnIssueWritesAnAnsweredAsksCopiesWithoutItsWordsWhileAnotherBuil
 		testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), documentService) })
 		return failingSettlement{API: documentService}
 	})
-	registerTwoBuilds(t, database)
 	issue := createInteractionIssue(t, handler, "TEST", "Copies of a long answer", closeDecision)
 	settle := func(what string) {
 		t.Helper()
@@ -453,7 +445,7 @@ func TestClosingAnIssueWritesAnAnsweredAsksCopiesWithoutItsWordsWhileAnotherBuil
 	settle("the copies")
 	awaitSettled(t, database, roomy, crowded)
 	for _, document := range []string{roomy, crowded} {
-		if line := askDirective(t, liveTree(t, documentService, document), "close-decision"); !strings.Contains(line, `state="open" copied_from="`+source+`"`) {
+		if line := askDirective(t, liveTree(t, documentService, document), "close-decision"); !strings.Contains(line, `multiple="false" copied_from="`+source+`"`) {
 			t.Fatalf("the copy on %s reads %.300s before the answer, want it open, naming its source", document, line)
 		}
 	}
@@ -468,28 +460,23 @@ func TestClosingAnIssueWritesAnAnsweredAsksCopiesWithoutItsWordsWhileAnotherBuil
 	if closed := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]string{"status": "done"}, "alice"); closed.Code != http.StatusOK {
 		t.Fatalf("close: status=%d body=%s", closed.Code, closed.Body.String())
 	}
-	for _, document := range []string{roomy, crowded} {
-		line := askDirective(t, liveTree(t, documentService, document), "close-decision")
-		if !strings.Contains(line, `state="answered" answered_by="alice" answered_at="`) || strings.Contains(line, "answer=") || strings.Contains(line, "selected=") {
-			t.Fatalf("the copy on %s reads %.300s after the close's sweep, want who answered and when, without the options chosen or the words", document, line)
+	requireAnswered := func(when string) {
+		t.Helper()
+		for _, document := range []string{roomy, crowded} {
+			line := askDirective(t, liveTree(t, documentService, document), "close-decision")
+			if !strings.Contains(line, `state="answered" answered_by="alice" answered_at="`) || strings.Contains(line, "answer=") || strings.Contains(line, "selected=") {
+				t.Fatalf("the copy on %s reads %.300s after %s, want who answered and when, without the options chosen or the words", document, line, when)
+			}
 		}
 	}
+	requireAnswered("the close's sweep")
 
 	settle("the copies the sweep left owed")
 	awaitSettled(t, database, roomy, crowded)
-	if line := askDirective(t, liveTree(t, documentService, roomy), "close-decision"); !strings.Contains(line, `answer="`+words) || !strings.Contains(line, `selected="[&#x22;Yes&#x22;]"`) {
-		t.Fatalf("the copy in the short document reads %.300s after its settlement, want the answer's words and choice", line)
-	}
-	text := liveTree(t, documentService, crowded)
-	if line := askDirective(t, text, "close-decision"); !strings.Contains(line, `state="answered" answered_by="alice" answered_at="`) || strings.Contains(line, "answer=") || strings.Contains(line, "selected=") {
-		t.Fatalf("the copy in the full document reads %.300s after its settlement, want who answered and when, without the words it has no room for", line)
-	}
-	if len(text) > pmdoc.MaxDocumentBytes {
-		t.Fatalf("the full document is %d bytes after its settlement, past the %d one upload may hold", len(text), pmdoc.MaxDocumentBytes)
-	}
+	requireAnswered("its settlement")
 }
 
-const pastedCloseDecision = ":::ask{#close-decision urgency=\"med\" multiple=\"false\" state=\"open\"}\nShip it?\n\n- Yes: Now.\n- No: Later.\n:::\n"
+const pastedCloseDecision = ":::ask{#close-decision urgency=\"med\" multiple=\"false\"}\nShip it?\n\n- Yes: Now.\n- No: Later.\n:::\n"
 
 func TestClosingAnIssueWithdrawsADecisionBlockPastedUnderARepeatedID(t *testing.T) {
 	t.Parallel()
@@ -508,7 +495,6 @@ func TestClosingAnIssueWithdrawsADecisionBlockPastedUnderARepeatedID(t *testing.
 				}
 				return documentService
 			})
-			registerTwoBuilds(t, database)
 			issue := createInteractionIssue(t, handler, "TEST", "A pasted decision", closeDecision)
 			if err := documentService.SettleIssueDocuments(context.Background(), issue.Key); err != nil {
 				t.Fatalf("settle the spec: %v", err)
@@ -526,7 +512,7 @@ func TestClosingAnIssueWithdrawsADecisionBlockPastedUnderARepeatedID(t *testing.
 				return nil
 			})
 			peer.barrier(t)
-			if live := liveTree(t, documentService, issue.PrimaryArtifactID); strings.Count(live, `#close-decision urgency="med" multiple="false" state="open"`) != 2 {
+			if live := liveTree(t, documentService, issue.PrimaryArtifactID); strings.Count(live, `#close-decision urgency="med" multiple="false"}`) != 2 {
 				t.Fatalf("the document does not hold the pasted copy under the repeated id:\n%s", live)
 			}
 			if asks := documentBlockAsks(t, handler, issue.Key, issue.PrimaryArtifactID); len(asks) != 1 {
@@ -540,9 +526,6 @@ func TestClosingAnIssueWithdrawsADecisionBlockPastedUnderARepeatedID(t *testing.
 			closer := model.Actor{Kind: "user", ID: "alice", Proven: true}
 			requireWithdrawn(t, handler, issue.Key, original, closer)
 			live := liveTree(t, documentService, issue.PrimaryArtifactID)
-			if strings.Contains(live, `state="open"`) {
-				t.Fatalf("a block of the closed issue's live tree still reads open:\n%s", live)
-			}
 			if !settlementFails {
 				pastedAsk := pastedBlockAsk(t, handler, issue.Key, issue.PrimaryArtifactID)
 				requireWithdrawn(t, handler, issue.Key, pastedAsk.ID, closer)
@@ -551,8 +534,8 @@ func TestClosingAnIssueWithdrawsADecisionBlockPastedUnderARepeatedID(t *testing.
 				}
 				return
 			}
-			if strings.Count(live, `#close-decision urgency="med" multiple="false" state="resolved"`) != 2 {
-				t.Fatalf("live tree:\n%s\nwant both blocks under close-decision resolved", live)
+			if strings.Count(live, `#close-decision urgency="med" multiple="false" state="resolved"}`) != 1 || strings.Count(live, `#close-decision urgency="med" multiple="false"}`) != 1 {
+				t.Fatalf("live tree:\n%s\nwant the spec's block under close-decision resolved and the pasted block with no state", live)
 			}
 			if asks := documentBlockAsks(t, handler, issue.Key, issue.PrimaryArtifactID); len(asks) != 1 {
 				t.Fatalf("the document holds %d asks although the paste's settlement failed, want the spec's alone", len(asks))
@@ -683,12 +666,12 @@ type peerInsertDocs struct {
 	once   sync.Once
 }
 
-func (d *peerInsertDocs) WriteIssueAskStates(ctx context.Context, issueKey string, asks []model.Ask, actor model.Actor, markUnindexed bool) ([]docs.BlockRef, error) {
-	written, err := d.API.WriteIssueAskStates(ctx, issueKey, asks, actor, markUnindexed)
-	if err == nil && !markUnindexed && d.insert != nil {
+func (d *peerInsertDocs) WriteIssueAskStates(ctx context.Context, issueKey string, asks []model.Ask, actor model.Actor, stripUnindexed bool) error {
+	err := d.API.WriteIssueAskStates(ctx, issueKey, asks, actor, stripUnindexed)
+	if err == nil && !stripUnindexed && d.insert != nil {
 		d.once.Do(d.insert)
 	}
-	return written, err
+	return err
 }
 
 func TestABrowsersDecisionBlockWrittenDuringTheCloseReadsResolved(t *testing.T) {
@@ -701,7 +684,6 @@ func TestABrowsersDecisionBlockWrittenDuringTheCloseReadsResolved(t *testing.T) 
 		wrapper.API = documentService
 		return wrapper
 	})
-	registerTwoBuilds(t, database)
 	issue := createInteractionIssue(t, handler, "TEST", "A browser writes during the close", closeDecision)
 	awaitIndexedAskBlock(t, handler, issue.PrimaryArtifactID, "close-decision", "Ship it?")
 	awaitSettled(t, database, issue.PrimaryArtifactID)
@@ -724,9 +706,9 @@ func TestABrowsersDecisionBlockWrittenDuringTheCloseReadsResolved(t *testing.T) 
 	}
 	if _, version := documentTexts(t, handler, issue.PrimaryArtifactID); !contains(
 		`#close-decision urgency="med" multiple="false" state="resolved"`,
-		`#peer-decision urgency="low" multiple="false" state="resolved"`,
+		`#peer-decision urgency="low" multiple="false"}`,
 	)(version) {
-		t.Fatalf("the closed issue's settlement left the newest version reading:\n%s\nwant both ask blocks resolved", version)
+		t.Fatalf("the closed issue's settlement left the newest version reading:\n%s\nwant the spec's ask block resolved and the browser's with no state", version)
 	}
 }
 
@@ -1023,9 +1005,9 @@ type countedAskStateWrites struct {
 	writes atomic.Int32
 }
 
-func (c *countedAskStateWrites) WriteIssueAskStates(ctx context.Context, issueKey string, asks []model.Ask, actor model.Actor, markUnindexed bool) ([]docs.BlockRef, error) {
+func (c *countedAskStateWrites) WriteIssueAskStates(ctx context.Context, issueKey string, asks []model.Ask, actor model.Actor, stripUnindexed bool) error {
 	c.writes.Add(1)
-	return c.API.WriteIssueAskStates(ctx, issueKey, asks, actor, markUnindexed)
+	return c.API.WriteIssueAskStates(ctx, issueKey, asks, actor, stripUnindexed)
 }
 
 func TestACloseSweepThatWaitedOutAReopenWritesNothing(t *testing.T) {

@@ -801,7 +801,6 @@ func TestASettlementLogsEachBlockItTakesForACopyOnce(t *testing.T) {
 	t.Parallel()
 	logs, logger := testLogger(slog.LevelInfo)
 	service, original := newTestServiceTo(t, logger)
-	serveTwoBuilds(t, service.store)
 	service.settle = time.Hour
 	asks := copiedAskSource(t, service, original)
 	copied := createIssueDocument(t, service.store, 1, "# Copy")

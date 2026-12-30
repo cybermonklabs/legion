@@ -48,16 +48,6 @@ type settlementReconciliation struct {
 	opened           map[string]string
 	openedTies       map[string]graphstore.Uncaused
 	sources          askBlockSources
-	// kept for one release: roll-window-attributes
-	inStep []answerInStep
-}
-
-// kept for one release: roll-window-attributes
-type answerInStep struct {
-	node            *pmdoc.Node
-	found           pmdoc.BlockValues
-	write, withheld func(*pmdoc.Node) bool
-	repair, event   int
 }
 
 func (r *settlementReconciliation) writeOpenedAskTies(ctx context.Context, tx pgx.Tx, artifactID string, version int, tree *pmdoc.Node, offsets []pmdoc.BlockOffset) error {
@@ -316,108 +306,6 @@ func (r *settlementReconciliation) repairAsk(node *pmdoc.Node, blockID string, s
 	return true
 }
 
-func (r *settlementReconciliation) repairAskInStep(node *pmdoc.Node, blockID string, twoBuilds bool, ask model.Ask, copied string, event *model.Event) bool {
-	// kept for one release: roll-window-attributes
-	found := maps.Clone(node.Attrs.Block)
-	// kept for one release: roll-window-attributes
-	repair, eventAt := len(r.repairs), len(r.events)
-	if event == nil {
-		eventAt = -1
-	}
-	write := askReadableWrite(twoBuilds, ask, copied)
-	if !r.repairAsk(node, blockID, write, event) {
-		return false
-	}
-	// kept for one release: roll-window-attributes
-	if twoBuilds && wroteAnswerWords(found, node) {
-		r.inStep = append(r.inStep, answerInStep{
-			node: node, found: found, write: write, withheld: askReadableWriteWithheld(ask, copied),
-			repair: repair, event: eventAt,
-		})
-	}
-	return true
-}
-
-// kept for one release: roll-window-attributes
-func wroteAnswerWords(found pmdoc.BlockValues, node *pmdoc.Node) bool {
-	before, after := pmdoc.AskOfValues(&found), pmdoc.AskOf(node)
-	if selected, held := after.Selected(); held {
-		if was, had := before.Selected(); !had || !slices.Equal(was, selected) {
-			return true
-		}
-	}
-	answer, held := after.Answer()
-	was, had := before.Answer()
-	return held && (!had || answer != was)
-}
-
-// kept for one release: roll-window-attributes
-func (r *settlementReconciliation) withholdAnswersWithoutRoom(logger *slog.Logger, artifactID string, tree *pmdoc.Node, before string) {
-	if len(r.inStep) == 0 {
-		return
-	}
-	after, err := renderTree(tree)
-	rendered := err == nil
-	if rendered {
-		if err = weighRendering(before, after); err == nil {
-			return
-		}
-	}
-	changes := make([]bool, len(r.inStep))
-	for index, answer := range r.inStep {
-		answer.node.Attrs.Block = maps.Clone(answer.found)
-		changes[index] = answer.withheld(answer.node)
-	}
-	returned := make([]bool, len(r.inStep))
-	if rendered {
-		r.returnAnswersWithRoom(tree, before, returned)
-	}
-	withheld := 0
-	droppedRepairs, droppedEvents := map[int]bool{}, map[int]bool{}
-	for index, answer := range r.inStep {
-		switch {
-		case returned[index]:
-			continue
-		case changes[index]:
-			r.repairs[answer.repair].set = answer.withheld
-		default:
-			droppedRepairs[answer.repair] = true
-			if answer.event >= 0 {
-				droppedEvents[answer.event] = true
-			}
-		}
-		withheld++
-	}
-	logTo(logger).Warn("dispatch: settlement withholds restored answers from their blocks", "room", artifactID,
-		"withheld", withheld, "answers", len(r.inStep), "reason", LoggedError(err))
-	r.repairs = withoutIndexes(r.repairs, droppedRepairs)
-	r.events = withoutIndexes(r.events, droppedEvents)
-	r.inStep = nil
-}
-
-// kept for one release: roll-window-attributes
-func (r *settlementReconciliation) returnAnswersWithRoom(tree *pmdoc.Node, before string, returned []bool) {
-	left, err := renderTree(tree)
-	if err != nil {
-		return
-	}
-	document, was := renderingOf(left), renderingOf(before)
-	for index, answer := range r.inStep {
-		withheld := *answer.node
-		withheld.Attrs.Block = maps.Clone(answer.node.Attrs.Block)
-		answer.write(answer.node)
-		grown, err := grownBy(document, &withheld, answer.node)
-		if err == nil {
-			err = weigh(was, grown)
-		}
-		if err != nil {
-			answer.node.Attrs.Block = withheld.Attrs.Block
-			continue
-		}
-		document, returned[index] = grown, true
-	}
-}
-
 func (r *settlementReconciliation) changedTree() bool {
 	return len(r.repairs) > 0
 }
@@ -560,18 +448,8 @@ func (s *Service) reconcileAskBlocks(
 	}
 
 	actor := credit.actor
-	// kept for one release: roll-window-attributes
 	// kept for one release: stored-ask-state
-	twoBuilds := false
-	// kept for one release: roll-window-attributes
-	// kept for one release: stored-ask-state
-	if len(blocks)+len(invalidBlocks) > 0 {
-		if twoBuilds, err = anotherBuildServes(ctx, tx); err != nil {
-			return settlementReconciliation{}, err
-		}
-	}
-	// kept for one release: stored-ask-state
-	shown, err := shownAsks(ctx, tx, twoBuilds, read)
+	shown, err := shownAsks(ctx, tx, read)
 	if err != nil {
 		return settlementReconciliation{}, err
 	}
@@ -600,10 +478,6 @@ func (s *Service) reconcileAskBlocks(
 				},
 			))
 		}
-		// kept for one release: roll-window-attributes
-		if twoBuilds {
-			continue
-		}
 		unread := withoutStoredAskAttributes
 		// kept for one release: stored-ask-state
 		switch source, copied := sources[invalid.id]; {
@@ -631,7 +505,7 @@ func (s *Service) reconcileAskBlocks(
 		ask, exists := rows[block.id]
 		if !exists {
 			if source, copied := sources[block.id]; copied {
-				if reconciled.repairAskInStep(block.node, block.id, twoBuilds, shown(source.ask), source.document, nil) {
+				if reconciled.repairAsk(block.node, block.id, askReadableWrite(shown(source.ask), source.document), nil) {
 					reconciled.copied = append(reconciled.copied, copiedBlock{blockID: block.id, source: source})
 				}
 				continue
@@ -643,7 +517,7 @@ func (s *Service) reconcileAskBlocks(
 				continue
 			}
 			if issueClosed || owner.Retired {
-				reconciled.repair(block.node, block.id, unindexedAskWrite(twoBuilds))
+				reconciled.repair(block.node, block.id, unindexedAskWrite)
 				if _, stored := credit.askSources.recorded[block.id]; !stored {
 					if unindexed == nil {
 						unindexed = make(map[string]model.Actor)
@@ -685,7 +559,7 @@ func (s *Service) reconcileAskBlocks(
 			reconciled.events = append(reconciled.events, documentAskEvent(
 				owner, artifactID, "ask.opened", blockActor, model.NewAskEventPayload(ask, changes, artifactID),
 			))
-			reconciled.repairAsk(block.node, block.id, askReadableWrite(twoBuilds, ask, ""), nil)
+			reconciled.repairAsk(block.node, block.id, askReadableWrite(ask, ""), nil)
 			continue
 		}
 		reconciled.indexedAskBlocks = append(reconciled.indexedAskBlocks, block.id)
@@ -794,9 +668,9 @@ func (s *Service) reconcileAskBlocks(
 		}
 		if reworded {
 			reconciled.events = append(reconciled.events, repaired)
-			reconciled.repairAskInStep(block.node, block.id, twoBuilds, kept, "", nil)
+			reconciled.repairAsk(block.node, block.id, askReadableWrite(kept, ""), nil)
 		} else {
-			reconciled.repairAskInStep(block.node, block.id, twoBuilds, kept, "", &repaired)
+			reconciled.repairAsk(block.node, block.id, askReadableWrite(kept, ""), &repaired)
 		}
 	}
 	if err := recordAskAuthors(ctx, tx, artifactID, unindexed); err != nil {
@@ -810,7 +684,7 @@ func (s *Service) reconcileAskBlocks(
 		}
 		reconciled.retracted = append(reconciled.retracted, ask)
 	}
-	reconciled.owedCopies, err = owedCopiesOf(ctx, tx, nil, documentAsks{
+	reconciled.owedCopies, err = owedCopiesOf(ctx, tx, documentAsks{
 		artifactID: artifactID, owner: owner, asks: slices.Concat(reconciled.retracted, restoredDecided),
 	})
 	if err != nil {
@@ -1227,12 +1101,9 @@ func clearAskInvalidAttribute(node *pmdoc.Node) bool {
 	return pmdoc.AskOf(node).ClearInvalid()
 }
 
-func unindexedAskWrite(twoBuilds bool) func(*pmdoc.Node) bool {
-	resolve := unindexedAskResolution(twoBuilds)
-	return func(node *pmdoc.Node) bool {
-		changed := clearAskInvalidAttribute(node)
-		return resolve(node) || changed
-	}
+func unindexedAskWrite(node *pmdoc.Node) bool {
+	changed := clearAskInvalidAttribute(node)
+	return withoutStoredAskAttributes(node) || changed
 }
 
 func documentAskEvent(owner artifactOwner, artifactID, eventType string, actor model.Actor, payload any) model.Event {

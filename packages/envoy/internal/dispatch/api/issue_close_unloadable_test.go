@@ -13,12 +13,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 func TestRebuildingAClosedIssuesUnloadableDocumentShowsItsWithdrawnDecisionBlockResolved(t *testing.T) {
 	t.Parallel()
 	f := newRepairFixture(t)
-	registerTwoBuilds(t, f.database)
 	issue := createInteractionIssue(t, f.handler, "TEST", "Rebuilding a closed issue's document", "Context\n")
 	uploaded := sessionRequest(t, f.handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]any{
 		"actor": sessionActor(), "name": "notes.md",
@@ -32,7 +32,7 @@ func TestRebuildingAClosedIssuesUnloadableDocumentShowsItsWithdrawnDecisionBlock
 	}](t, uploaded).Artifact.ID
 	awaitIndexedAskBlock(t, f.handler, notes, "rebuilt-decision", "Ship it?")
 	blockAsk := requireBlockAsk(t, f.handler, issue.Key, notes, "rebuilt-decision")
-	open := `#rebuilt-decision urgency="med" multiple="false" state="open"`
+	open := `#rebuilt-decision urgency="med" multiple="false"}`
 	awaitVersionText(t, f.handler, notes, "the open decision in the latest version", contains(open))
 	awaitSettled(t, f.database, notes)
 
@@ -42,8 +42,7 @@ func TestRebuildingAClosedIssuesUnloadableDocumentShowsItsWithdrawnDecisionBlock
 		t.Fatalf("close beside the unloadable notes: status=%d body=%s", closed.Code, closed.Body.String())
 	}
 	requireWithdrawn(t, f.handler, issue.Key, blockAsk, model.Actor{Kind: "user", ID: "alice", Proven: true})
-	requireRebuildWaitsForOtherBuilds(t, f, notes)
-	deregisterTwoBuilds(t, f)
+	requireRebuildWaitsForAnotherBuild(t, f, notes)
 
 	rebuilt := dispatchRequest(t, f.handler, http.MethodPost, "/api/v1/artifacts/"+notes+"/rebuild", map[string]any{}, "alice")
 	if rebuilt.Code != http.StatusOK {
@@ -65,81 +64,69 @@ func TestRebuildingAClosedIssuesUnloadableDocumentShowsItsWithdrawnDecisionBlock
 	if got := readBlockAsk(t, f.handler, blockAsk); got.State != "open" || got.Resolution != nil {
 		t.Fatalf("ask %s after the reopen = %s %#v, want open with no record", blockAsk, got.State, got.Resolution)
 	}
-	requireLiveTree(t, f.documents, notes, `#rebuilt-decision urgency="med" multiple="false"}`)
+	requireLiveTree(t, f.documents, notes, open)
 	requireLiveText(t, f.handler, notes, `#rebuilt-decision state="open"`)
 }
 
-func TestRebuildingAClosedIssuesDocumentWritesTheAskAttributesAsTheFleetStands(t *testing.T) {
+func TestRebuildingAClosedIssuesDocumentWritesTheAskAttributesAVersionKeeps(t *testing.T) {
 	t.Parallel()
-	for _, twoBuilds := range []bool{false, true} {
-		name := "a fleet of one build"
-		if twoBuilds {
-			name = "two builds serving"
-		}
-		t.Run(name, func(t *testing.T) {
-			f := newRepairFixture(t)
-			if twoBuilds {
-				registerTwoBuilds(t, f.database)
-			}
-			issue := createInteractionIssue(t, f.handler, "TEST", "Rebuilding a closed issue's answered copy", closeDecision)
-			awaitIndexedAskBlock(t, f.handler, issue.PrimaryArtifactID, "close-decision", "Ship it?")
-			source := requireBlockAsk(t, f.handler, issue.Key, issue.PrimaryArtifactID, "close-decision")
-			answerDecisionBlock(t, f.handler, source, "alice", []string{"Yes"}, "Ship it this week.", nil)
-			uploaded := sessionRequest(t, f.handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]any{
-				"actor": sessionActor(), "name": "notes.md",
-				"content": "Notes\n\n:::ask{#rebuilt-decision urgency=\"med\" multiple=\"false\"}\nShip the notes?\n\n- Yes: Now.\n- No: Later.\n:::\n\n" +
-					strings.TrimPrefix(closeDecision, "Context\n\n"),
-			})
-			if uploaded.Code != http.StatusCreated {
-				t.Fatalf("upload the notes: status=%d body=%s", uploaded.Code, uploaded.Body.String())
-			}
-			notes := decodeBody[struct {
-				Artifact model.Artifact `json:"artifact"`
-			}](t, uploaded).Artifact.ID
-			awaitIndexedAskBlock(t, f.handler, notes, "rebuilt-decision", "Ship the notes?")
-			own := requireBlockAsk(t, f.handler, issue.Key, notes, "rebuilt-decision")
-			awaitTextShows(t, f.handler, notes, "the notes' copy of the answered decision", contains(`copied_from="`+source+`"`), nil)
-			awaitSettled(t, f.database, notes)
-			if twoBuilds {
-				serving := liveTree(t, f.documents, notes)
-				requireAskAttributesInStep(t, serving, "rebuilt-decision", readBlockAsk(t, f.handler, own), "", true)
-				requireAskAttributesInStep(t, serving, "close-decision", readBlockAsk(t, f.handler, source), "dispatch://"+issue.Key+"/spec", true)
-			}
-
-			makeDocumentUnloadable(t, f, notes)
-			if closed := dispatchRequest(t, f.handler, http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]string{"status": "done"}, "alice"); closed.Code != http.StatusOK {
-				t.Fatalf("close beside the unloadable notes: status=%d body=%s", closed.Code, closed.Body.String())
-			}
-			requireWithdrawn(t, f.handler, issue.Key, own, model.Actor{Kind: "user", ID: "alice", Proven: true})
-			if twoBuilds {
-				requireRebuildWaitsForOtherBuilds(t, f, notes)
-				deregisterTwoBuilds(t, f)
-			}
-			if rebuilt := dispatchRequest(t, f.handler, http.MethodPost, "/api/v1/artifacts/"+notes+"/rebuild", map[string]any{}, "alice"); rebuilt.Code != http.StatusOK {
-				t.Fatalf("rebuild the notes: status=%d body=%s", rebuilt.Code, rebuilt.Body.String())
-			}
-
-			live := liveTree(t, f.documents, notes)
-			ownRow, sourceRow := readBlockAsk(t, f.handler, own), readBlockAsk(t, f.handler, source)
-			requireAskAttributesInStep(t, live, "rebuilt-decision", ownRow, "", false)
-			requireAskAttributesInStep(t, live, "close-decision", sourceRow, "dispatch://"+issue.Key+"/spec", false)
-			if err := f.documents.SettleIssueDocuments(context.Background(), issue.Key); err != nil {
-				t.Fatalf("settle the rebuilt notes: %v", err)
-			}
-			awaitSettled(t, f.database, notes)
-			_, version := documentTexts(t, f.handler, notes)
-			requireAskAttributesInStep(t, version, "rebuilt-decision", ownRow, "", false)
-			requireAskAttributesInStep(t, version, "close-decision", sourceRow, "dispatch://"+issue.Key+"/spec", false)
-			requireLiveText(t, f.handler, notes,
-				`#rebuilt-decision state="resolved"`,
-				`#close-decision state="answered" answered_by="alice"`,
-			)
-		})
+	f := newRepairFixture(t)
+	issue := createInteractionIssue(t, f.handler, "TEST", "Rebuilding a closed issue's answered copy", closeDecision)
+	awaitIndexedAskBlock(t, f.handler, issue.PrimaryArtifactID, "close-decision", "Ship it?")
+	source := requireBlockAsk(t, f.handler, issue.Key, issue.PrimaryArtifactID, "close-decision")
+	answerDecisionBlock(t, f.handler, source, "alice", []string{"Yes"}, "Ship it this week.", nil)
+	uploaded := sessionRequest(t, f.handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]any{
+		"actor": sessionActor(), "name": "notes.md",
+		"content": "Notes\n\n:::ask{#rebuilt-decision urgency=\"med\" multiple=\"false\"}\nShip the notes?\n\n- Yes: Now.\n- No: Later.\n:::\n\n" +
+			strings.TrimPrefix(closeDecision, "Context\n\n"),
+	})
+	if uploaded.Code != http.StatusCreated {
+		t.Fatalf("upload the notes: status=%d body=%s", uploaded.Code, uploaded.Body.String())
 	}
+	notes := decodeBody[struct {
+		Artifact model.Artifact `json:"artifact"`
+	}](t, uploaded).Artifact.ID
+	awaitIndexedAskBlock(t, f.handler, notes, "rebuilt-decision", "Ship the notes?")
+	own := requireBlockAsk(t, f.handler, issue.Key, notes, "rebuilt-decision")
+	awaitTextShows(t, f.handler, notes, "the notes' copy of the answered decision", contains(`copied_from="`+source+`"`), nil)
+	awaitSettled(t, f.database, notes)
+
+	makeDocumentUnloadable(t, f, notes)
+	if closed := dispatchRequest(t, f.handler, http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]string{"status": "done"}, "alice"); closed.Code != http.StatusOK {
+		t.Fatalf("close beside the unloadable notes: status=%d body=%s", closed.Code, closed.Body.String())
+	}
+	requireWithdrawn(t, f.handler, issue.Key, own, model.Actor{Kind: "user", ID: "alice", Proven: true})
+	if rebuilt := dispatchRequest(t, f.handler, http.MethodPost, "/api/v1/artifacts/"+notes+"/rebuild", map[string]any{}, "alice"); rebuilt.Code != http.StatusOK {
+		t.Fatalf("rebuild the notes: status=%d body=%s", rebuilt.Code, rebuilt.Body.String())
+	}
+
+	live := liveTree(t, f.documents, notes)
+	ownRow, sourceRow := readBlockAsk(t, f.handler, own), readBlockAsk(t, f.handler, source)
+	requireAskAttributesInStep(t, live, "rebuilt-decision", ownRow, "")
+	requireAskAttributesInStep(t, live, "close-decision", sourceRow, "dispatch://"+issue.Key+"/spec")
+	if err := f.documents.SettleIssueDocuments(context.Background(), issue.Key); err != nil {
+		t.Fatalf("settle the rebuilt notes: %v", err)
+	}
+	awaitSettled(t, f.database, notes)
+	_, version := documentTexts(t, f.handler, notes)
+	requireAskAttributesInStep(t, version, "rebuilt-decision", ownRow, "")
+	requireAskAttributesInStep(t, version, "close-decision", sourceRow, "dispatch://"+issue.Key+"/spec")
+	requireLiveText(t, f.handler, notes,
+		`#rebuilt-decision state="resolved"`,
+		`#close-decision state="answered" answered_by="alice"`,
+	)
 }
 
-func requireRebuildWaitsForOtherBuilds(t *testing.T, f repairFixture, document string) {
+func requireRebuildWaitsForAnotherBuild(t *testing.T, f repairFixture, document string) {
 	t.Helper()
+	ctx := context.Background()
+	var instance string
+	if err := f.database.Pool.QueryRow(ctx, `
+		insert into server_processes (instance, commit, schema_version, schema_creatable, heartbeat_at, owner_lock_protocol)
+		values (gen_random_uuid(), 'another-build', $1, $2, now() + interval '1 hour', $3) returning instance::text
+	`, pmdoc.SchemaVersion(), pmdoc.SchemaCreatable(), store.OwnerLockProtocol).Scan(&instance); err != nil {
+		t.Fatalf("register a process of another build: %v", err)
+	}
 	writes := readDocumentWrites(t, f.database, document)
 	versions := versionHashes(t, f.database, document)
 	room := readRoomState(t, f.database, document)
@@ -156,20 +143,12 @@ func requireRebuildWaitsForOtherBuilds(t *testing.T, f repairFixture, document s
 	if after := readRoomState(t, f.database, document); !after.same(room) {
 		t.Fatalf("the refused rebuild changed the room state of %s from %+v to %+v", document, room, after)
 	}
-}
-
-func deregisterTwoBuilds(t *testing.T, f repairFixture) {
-	t.Helper()
-	removed, err := f.database.Pool.Exec(context.Background(), `delete from server_processes where commit in ('the-release-before', 'this-release')`)
-	if err != nil {
-		t.Fatalf("remove the processes registerTwoBuilds added: %v", err)
-	}
-	if removed.RowsAffected() != 2 {
-		t.Fatalf("removed %d processes registerTwoBuilds added, want 2", removed.RowsAffected())
+	if _, err := f.database.Pool.Exec(ctx, `delete from server_processes where instance = $1::uuid`, instance); err != nil {
+		t.Fatalf("remove the other build's process: %v", err)
 	}
 }
 
-func requireAskAttributesInStep(t *testing.T, markdown, blockID string, ask model.Ask, copied string, words bool) {
+func requireAskAttributesInStep(t *testing.T, markdown, blockID string, ask model.Ask, copied string) {
 	t.Helper()
 	tree, err := pmdoc.ParseRendering(markdown)
 	if err != nil {
@@ -189,12 +168,6 @@ func requireAskAttributesInStep(t *testing.T, markdown, blockID string, ask mode
 	if ask.State == "answered" && ask.Answer != nil {
 		want["answered_by"] = ask.Answer.User
 		want["answered_at"] = asks.AnsweredAtValue(ask.Answer.At)
-		if words {
-			want["selected"] = ask.Answer.Selected
-			if ask.Answer.Text != nil {
-				want["answer"] = *ask.Answer.Text
-			}
-		}
 	}
 	if copied != "" {
 		want["copied_from"] = ask.ID

@@ -2212,7 +2212,7 @@
 ["TestClosingAnIssueWithdrawsADecisionBlockPastedUnderARepeatedID"]	300
 ["TestClosingAnIssueWithdrawsADecisionBlockWhoseRoomAnotherProcessLeftBehind"]	300
 ["TestClosingAnIssueWithdrawsItsOpenAsksAndReopeningRestoresThem"]	300
-["TestClosingAnIssueWritesAnAnsweredAsksCopiesWithoutItsWordsWhileAnotherBuildServes"]	300
+["TestClosingAnIssueWritesAnAnsweredAsksCopiesWithoutItsWords"]	300
 ["TestClosingAndReopeningAnswerTheSequenceTheWritePhaseCommitted"]	300
 ["TestClosureBoundHitReadsTheBound"]	300
 ["TestCommandAnswersRequireCapabilityForFailedReceipts"]	300
@@ -3359,7 +3359,7 @@
 ["TestRebuildArtifactRouteNeedsThePersonScopeAndRefusesADocumentThatLoads"]	300
 ["TestRebuildArtifactVersionsSuppliedMarkdownButNotTheLatestVersionSource"]	300
 ["TestRebuildRefsConvergesOnTheLiveIndex"]	300
-["TestRebuildingAClosedIssuesDocumentWritesTheAskAttributesAsTheFleetStands"]	300
+["TestRebuildingAClosedIssuesDocumentWritesTheAskAttributesAVersionKeeps"]	300
 ["TestRebuildingAClosedIssuesUnloadableDocumentShowsItsWithdrawnDecisionBlockResolved"]	300
 ["TestReconnectingBrowserCannotBringBackAHeldEdit"]	300
 ["TestRecordedEmptyMarkdownRemainsValid"]	300
@@ -4507,8 +4507,6 @@
 ["TestVersionChangesRefuseByteEndpointsAfterConversion"]	300
 ["TestWhenTermsMdDropsATermTheDefinitionThatJoinedNextGoverns"]	300
 ["TestWhenTheKeeperMovesOutTheListHoldsTheDefinitionThatJoinedNext"]	300
-["TestWhileTwoBuildsServeAReopenThatRestoresAnAskKeepsTheApprovalCurrent"]	300
-["TestWhileTwoBuildsServeAnAnswerKeepsTheApprovalCurrent"]	300
 ["TestWhoamiAnswersTheScopesEachCredentialHolds"]	300
 ["TestWhoamiNamesHumanPersonalTokenOwnerAndSharedToken"]	300
 ["TestWhoamiNamesReadAndTheCutOfEveryReadOnlyToken"]	300

@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log/slog"
 	"slices"
 	"time"
 
@@ -17,19 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
-
-type BlockRef struct {
-	ArtifactID string
-	BlockID    string
-}
-
-// kept for one release: roll-window-attributes
-func logUnindexedAskBlocks(logger *slog.Logger, issueKey string, blocks []BlockRef) {
-	for _, block := range blocks {
-		logTo(logger).Warn("dispatch: mark resolved an ask block no settlement indexed before its issue closed",
-			"issue", issueKey, "artifact", block.ArtifactID, "block", block.BlockID)
-	}
-}
 
 var errSettleJoined = errors.New("docs: an issue's documents settle outside every transaction")
 
@@ -48,49 +34,39 @@ func isLifecycleWrite(ctx context.Context) bool {
 	return lifecycle
 }
 
-func (s *Service) WriteIssueAskStates(ctx context.Context, issueKey string, asks []model.Ask, actor model.Actor, markUnindexed bool) ([]BlockRef, error) {
+func (s *Service) WriteIssueAskStates(ctx context.Context, issueKey string, asks []model.Ask, actor model.Actor, stripUnindexed bool) error {
 	tx, joined := txFromContext(ctx)
 	if !joined {
-		return nil, errUnjoined
+		return errUnjoined
 	}
-	if len(asks) == 0 && !markUnindexed {
-		return nil, nil
+	if len(asks) == 0 && !stripUnindexed {
+		return nil
 	}
-	// kept for one release: roll-window-attributes
 	// kept for one release: stored-ask-state
-	twoBuilds, err := anotherBuildServes(ctx, tx)
-	if err != nil {
-		return nil, err
-	}
 	given := asksByID(asks)
 	rows, err := tx.Query(ctx, issueDocumentIDs, issueKey)
 	if err != nil {
-		return nil, fmt.Errorf("list the issue's documents: %w", err)
+		return fmt.Errorf("list the issue's documents: %w", err)
 	}
 	documents, err := pgx.CollectRows(rows, pgx.RowTo[string])
 	if err != nil {
-		return nil, fmt.Errorf("list the issue's documents: %w", err)
+		return fmt.Errorf("list the issue's documents: %w", err)
 	}
 	ctx = withLifecycleWrite(withOwnerVerified(ctx))
 	owner := artifactOwner{IssueKey: &issueKey}
-	var unindexed []BlockRef
 	for _, document := range documents {
 		retired, err := retiredUnderOwnerLock(ctx, tx, document)
 		if err != nil {
-			return nil, fmt.Errorf("read whether document %s is retired: %w", document, err)
+			return fmt.Errorf("read whether document %s is retired: %w", document, err)
 		}
 		if retired {
 			continue
 		}
-		marked, err := s.writeDocumentAskStates(ctx, tx, document, owner, given, actor, markUnindexed, twoBuilds)
-		if err != nil {
-			return nil, fmt.Errorf("write the ask states of document %s: %w", document, err)
+		if err := s.writeDocumentAskStates(ctx, tx, document, owner, given, actor, stripUnindexed); err != nil {
+			return fmt.Errorf("write the ask states of document %s: %w", document, err)
 		}
-		unindexed = append(unindexed, marked...)
 	}
-	// kept for one release: roll-window-attributes
-	logUnindexedAskBlocks(s.logger, issueKey, unindexed)
-	return unindexed, nil
+	return nil
 }
 
 func asksByID(asks []model.Ask) map[string]model.Ask {
@@ -108,43 +84,36 @@ func (s *Service) writeDocumentAskStates(
 	owner artifactOwner,
 	asks map[string]model.Ask,
 	actor model.Actor,
-	markUnindexed, twoBuilds bool,
-) ([]BlockRef, error) {
+	stripUnindexed bool,
+) error {
 	given := func(row model.Ask) (model.Ask, bool) {
 		ask, wanted := asks[row.ID]
 		return ask, wanted
 	}
-	var writes *issueAskStateWrites
 	err := s.applyLive(ctx, artifactID, actor, func(doc *crdt.Doc, current pmdoc.ValidDocument, _ func(func(*crdt.Transaction))) error {
 		if current.Node() == nil {
 			s.log().Warn("dispatch: leave the ask blocks of a document outside Proof schema as they are", "artifact", artifactID)
 			return nil
 		}
-		var err error
-		writes, err = readIssueAskStateWrites(ctx, tx, artifactID, owner, current.Node(), given, markUnindexed, twoBuilds)
-		if err != nil || writes.empty() {
+		writes, err := readIssueAskStateWrites(ctx, tx, artifactID, owner, current.Node(), given, stripUnindexed)
+		if err != nil || !writes.changedTree() {
 			return err
 		}
-		_, err = rewriteLive(doc, nil, writes.apply)
-		return err
+		return writes.writeLive(doc, nil)
 	})
 	switch {
 	case err == nil, errors.Is(err, websocket.ErrNoChanges):
+		return nil
 	case errors.Is(err, ErrDocumentUnloadable) && !errors.Is(err, ErrServiceUnavailable):
 		logged := []any{"project", owner.Project, "artifact", artifactID, "error", LoggedError(err)}
 		if owner.IssueKey != nil {
 			logged = []any{"issue", *owner.IssueKey, "artifact", artifactID, "error", LoggedError(err)}
 		}
 		s.log().Warn("dispatch: leave the ask blocks of a document whose history cannot load as they are", logged...)
-		return nil, nil
+		return nil
 	default:
-		return nil, err
+		return err
 	}
-	if writes == nil {
-		return nil, nil
-	}
-	// kept for one release: roll-window-attributes
-	return writes.marked, nil
 }
 
 const reopenOwedAskDocuments = `
@@ -308,15 +277,6 @@ func (s *Service) followVersion(ctx context.Context, tx pgx.Tx, latest ClosedIss
 	return s.carryStandingApproval(ctx, tx, latest.artifactID, latest.version.Number, renderedTree{tree: tree, markdown: latest.stored.Text}, *newest, decisionStepCases{}, eventSink(ctx))
 }
 
-type issueAskStateWrites struct {
-	artifactID string
-	writes     settlementReconciliation
-	// kept for one release: roll-window-attributes
-	repeats []repeatedAskBlock
-	// kept for one release: roll-window-attributes
-	marked []BlockRef
-}
-
 func readIssueAskStateWrites(
 	ctx context.Context,
 	tx pgx.Tx,
@@ -324,26 +284,22 @@ func readIssueAskStateWrites(
 	owner artifactOwner,
 	tree *pmdoc.Node,
 	wanted func(row model.Ask) (model.Ask, bool),
-	markUnindexed, twoBuilds bool,
-) (*issueAskStateWrites, error) {
-	found := &issueAskStateWrites{artifactID: artifactID}
-	blocks, repeats := readableAskBlocks(tree)
-	// kept for one release: roll-window-attributes
-	if markUnindexed && twoBuilds {
-		found.repeats = repeats
-	}
+	stripUnindexed bool,
+) (settlementReconciliation, error) {
+	var writes settlementReconciliation
+	blocks := readableAskBlocks(tree)
 	if len(blocks) == 0 {
-		return found, nil
+		return writes, nil
 	}
 	read, err := readBlockAsks(ctx, tx, artifactID, &owner, blocks, readCopiedAskSources)
 	if err != nil {
-		return nil, err
+		return settlementReconciliation{}, err
 	}
 	rows, sources := read.rows, read.sources
 	// kept for one release: stored-ask-state
-	kept, err := shownAsks(ctx, tx, twoBuilds, read)
+	kept, err := shownAsks(ctx, tx, read)
 	if err != nil {
-		return nil, err
+		return settlementReconciliation{}, err
 	}
 	// kept for one release: stored-ask-state
 	shown := func(ask, row model.Ask) model.Ask {
@@ -355,109 +311,36 @@ func readIssueAskStateWrites(
 	for _, block := range blocks {
 		if row, indexed := rows[block.id]; indexed {
 			if ask, write := wanted(row); write && ask.State != "answered" {
-				found.writes.repairs = append(found.writes.repairs, askRepair(block.id, askReadableWrite(twoBuilds, shown(ask, row), "")))
+				writes.repairs = append(writes.repairs, askRepair(block.id, askReadableWrite(shown(ask, row), "")))
 			}
 			continue
 		}
 		if source, copied := sources[block.id]; copied {
 			if ask, write := wanted(source.ask); write {
-				copyWrite := askReadableWrite(twoBuilds, shown(ask, source.ask), source.document)
-				// kept for one release: roll-window-attributes
-				if twoBuilds && ask.State == "answered" {
-					copyWrite = answeredCopyWrite(ask, source.document)
-				}
-				found.writes.repairs = append(found.writes.repairs, askRepair(block.id, copyWrite))
+				writes.repairs = append(writes.repairs, askRepair(block.id, askReadableWrite(shown(ask, source.ask), source.document)))
 			}
 			continue
 		}
-		if markUnindexed {
-			ref := BlockRef{ArtifactID: artifactID, BlockID: block.id}
-			resolve := unindexedAskResolution(twoBuilds)
-			found.writes.repairs = append(found.writes.repairs, askRepair(block.id, func(node *pmdoc.Node) bool {
-				if !resolve(node) {
-					return false
-				}
-				// kept for one release: roll-window-attributes
-				if twoBuilds {
-					found.marked = append(found.marked, ref)
-				}
-				return true
-			}))
+		if stripUnindexed {
+			writes.repairs = append(writes.repairs, askRepair(block.id, withoutStoredAskAttributes))
 		}
 	}
-	return found, nil
-}
-
-func (w *issueAskStateWrites) empty() bool {
-	// kept for one release: roll-window-attributes
-	if len(w.repeats) > 0 {
-		return false
-	}
-	return len(w.writes.repairs) == 0
-}
-
-func (w *issueAskStateWrites) apply(live *pmdoc.Node) bool {
-	repaired := w.writes.repairLive(live)
-	// kept for one release: roll-window-attributes
-	repeated := markRepeatedAskBlocks(live, w.artifactID, w.repeats)
-	// kept for one release: roll-window-attributes
-	w.marked = append(w.marked, repeated...)
-	return repaired || len(repeated) > 0
+	return writes, nil
 }
 
 func closedIssueAskState(row model.Ask) (model.Ask, bool) {
 	return row, row.State == "resolved" || row.State == "answered"
 }
 
-// kept for one release: roll-window-attributes
-func answeredCopyWrite(ask model.Ask, copied string) func(*pmdoc.Node) bool {
-	whole := askReadableWith(rollWindowAskAttributes(true, ask, copied))
-	withheld := askReadableWriteWithheld(ask, copied)
-	return func(node *pmdoc.Node) bool {
-		if !whole(attributesOf(node)) {
-			return false
-		}
-		return withheld(node)
-	}
-}
-
-// kept for one release: roll-window-attributes
-func resolveUnindexedAskBlock(node *pmdoc.Node) bool {
-	view := pmdoc.AskOf(node)
-	if state, _ := view.State(); state == pmdoc.AskStateResolved {
-		return false
-	}
-	view.SetState(pmdoc.AskStateResolved)
-	return true
-}
-
-func unindexedAskResolution(twoBuilds bool) func(*pmdoc.Node) bool {
-	// kept for one release: roll-window-attributes
-	if twoBuilds {
-		return resolveUnindexedAskBlock
-	}
-	return withoutStoredAskAttributes
-}
-
-func readableAskBlocks(tree *pmdoc.Node) ([]askBlock, []repeatedAskBlock) {
+func readableAskBlocks(tree *pmdoc.Node) []askBlock {
 	var blocks []askBlock
-	// kept for one release: roll-window-attributes
-	var repeats []repeatedAskBlock
 	seen := map[string]struct{}{}
-	index := -1
 	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
 		if !pmdoc.TypeWaitsOnPerson(node.Type) {
 			return true
 		}
-		index++
 		id := node.ID()
 		if _, repeated := seen[id]; repeated {
-			// kept for one release: roll-window-attributes
-			if state, _ := pmdoc.AskOf(node).State(); id != "" && state != pmdoc.AskStateResolved {
-				if _, err := parseAskBlock(node); err == nil {
-					repeats = append(repeats, repeatedAskBlock{index: index, id: id})
-				}
-			}
 			return true
 		}
 		seen[id] = struct{}{}
@@ -466,38 +349,7 @@ func readableAskBlocks(tree *pmdoc.Node) ([]askBlock, []repeatedAskBlock) {
 		}
 		return true
 	})
-	return blocks, repeats
-}
-
-// kept for one release: roll-window-attributes
-type repeatedAskBlock struct {
-	index int
-	id    string
-}
-
-// kept for one release: roll-window-attributes
-func markRepeatedAskBlocks(live *pmdoc.Node, artifactID string, repeats []repeatedAskBlock) []BlockRef {
-	if len(repeats) == 0 {
-		return nil
-	}
-	var marked []BlockRef
-	next, index := 0, -1
-	pmdoc.Walk(live, func(node *pmdoc.Node) bool {
-		if !pmdoc.TypeWaitsOnPerson(node.Type) {
-			return true
-		}
-		index++
-		if index < repeats[next].index {
-			return true
-		}
-		repeat := repeats[next]
-		next++
-		if id := node.ID(); id == repeat.id && resolveUnindexedAskBlock(node) {
-			marked = append(marked, BlockRef{ArtifactID: artifactID, BlockID: repeat.id})
-		}
-		return next < len(repeats)
-	})
-	return marked
+	return blocks
 }
 
 const (

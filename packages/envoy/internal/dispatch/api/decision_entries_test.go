@@ -14,6 +14,7 @@ import (
 	"reflect"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -969,29 +970,41 @@ func TestAnAnsweredAsksVersionMovesWithItsOwnWordsAloneAndNotWithTheServersAttri
 				what, entry.ChangedVersion, entry.ChangedAt, opened, openedAt)
 		}
 	}
-	whileTheReleaseBeforeServes(t, database, func() {
-		answerDecisionBlock(t, handler, askID, "bob", []string{"REST"}, "Plain HTTP until a client streams.", nil)
-		settleIssue(t, documents, issue.Key)
-	})
+	answerDecisionBlock(t, handler, askID, "bob", []string{"REST"}, "Plain HTTP until a client streams.", nil)
+	settleIssue(t, documents, issue.Key)
 	inStep := rowChangedVersion(t, database, asks, "a1")
-	if stored := versionMarkdownAt(t, database, asks.id, inStep); inStep <= opened || !strings.Contains(stored, `state="answered"`) {
-		t.Fatalf("the roll window left a1's row at version %d, holding\n%s\nwant a version past %d whose ask block holds the answer's state", inStep, stored, opened)
+	stored := versionMarkdownAt(t, database, asks.id, inStep)
+	if inStep <= opened || !strings.Contains(stored, `state="answered"`) {
+		t.Fatalf("the answer left a1's row at version %d, holding\n%s\nwant a version past %d whose ask block holds the answer's state", inStep, stored, opened)
 	}
-	requireAtOpened("after the roll window wrote the answer into its block,")
+	opener := askDirective(t, stored, "a1")
+	withWords := strings.TrimSuffix(opener, "}") + ` selected="[&#x22;REST&#x22;]" answer="Plain HTTP until a client streams."}`
+	seedExec(t, database, "version "+strconv.Itoa(inStep)+" holding the answer's words, as an earlier release stored it",
+		`update artifact_versions set markdown = $3 where artifact_id = $1::uuid and number = $2`, asks.id, inStep, strings.Replace(stored, opener, withWords, 1))
+	var text string
+	if err := database.Pool.QueryRow(context.Background(), `
+		update document_block_texts set text = replace(text, $3, $4)
+		where artifact_id = $1::uuid and block_id = 'a1' and version = $2 returning text
+	`, asks.id, inStep, opener, withWords).Scan(&text); err != nil || !strings.Contains(text, withWords) {
+		t.Fatalf("store a1's text at version %d with the answer's words: %v: %s", inStep, err, text)
+	}
+	seedExec(t, database, "the sum of that text",
+		`update document_blocks set text_sha256 = $2 where artifact_id = $1::uuid and block_id = 'a1'`, asks.id, refs.BlockTextSum(text))
+	requireAtOpened("with the answer's words in its block,")
 	editIssueDocumentAs(t, handler, issue.Key, "asks-md", "alice", []map[string]any{{"op": "replace", "find": "A note.", "with": "A note, edited."}})
 	settleIssue(t, documents, issue.Key)
-	oneBuild := rowChangedVersion(t, database, asks, "a1")
-	if stored := versionMarkdownAt(t, database, asks.id, oneBuild); oneBuild <= inStep || strings.Contains(stored, `selected="`) ||
+	withoutWords := rowChangedVersion(t, database, asks, "a1")
+	if stored := versionMarkdownAt(t, database, asks.id, withoutWords); withoutWords <= inStep || strings.Contains(stored, `selected="`) ||
 		strings.Contains(stored, ` answer="`) || !strings.Contains(stored, `state="answered" answered_by="bob" answered_at="`) {
-		t.Fatalf("the first write on one build left a1's row at version %d, holding\n%s\nwant a version past %d whose ask block holds the answer's state, answerer and time and none of its words", oneBuild, stored, inStep)
+		t.Fatalf("the next write left a1's row at version %d, holding\n%s\nwant a version past %d whose ask block holds the answer's state, answerer and time and none of its words", withoutWords, stored, inStep)
 	}
-	requireAtOpened("after the first write on one build took them out,")
-	pointed := strings.Replace(versionMarkdownAt(t, database, asks.id, oneBuild), `:::ask{#a1 `, `:::ask{#a1 shaped="dispatch://`+issue.Key+`/spec#b-r1" `, 1)
+	requireAtOpened("after the next write took them out,")
+	pointed := strings.Replace(versionMarkdownAt(t, database, asks.id, withoutWords), `:::ask{#a1 `, `:::ask{#a1 shaped="dispatch://`+issue.Key+`/spec#b-r1" `, 1)
 	uploadAs(t, handler, issue.Key, "asks.md", pointed, "alice")
 	settleIssue(t, documents, issue.Key)
 	shaped := rowChangedVersion(t, database, asks, "a1")
-	if stored := versionMarkdownAt(t, database, asks.id, shaped); shaped <= oneBuild || !strings.Contains(stored, `shaped="dispatch://`+issue.Key+`/spec#b-r1"`) {
-		t.Fatalf("the write of a shaped pointer left a1's row at version %d, holding\n%s\nwant a version past %d whose ask block holds the pointer", shaped, stored, oneBuild)
+	if stored := versionMarkdownAt(t, database, asks.id, shaped); shaped <= withoutWords || !strings.Contains(stored, `shaped="dispatch://`+issue.Key+`/spec#b-r1"`) {
+		t.Fatalf("the write of a shaped pointer left a1's row at version %d, holding\n%s\nwant a version past %d whose ask block holds the pointer", shaped, stored, withoutWords)
 	}
 	requireAtOpened("after a write that gave its block a shaped pointer,")
 }

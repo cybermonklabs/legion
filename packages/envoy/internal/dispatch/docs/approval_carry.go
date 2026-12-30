@@ -338,11 +338,7 @@ func showsItsAsksState(node *pmdoc.Node, ask, onNode model.Ask, copied string) b
 		!keptAskState(onNode, copied)(attributesOf(node)) ||
 		// kept for one release: stored-ask-state
 		// kept for one release: catch-up
-		!keptAskState(ask, copied)(attributesOf(node)) ||
-		// kept for one release: roll-window-attributes
-		!rollWindowAskAttributesWithheld(ask, copied)(attributesOf(node)) ||
-		// kept for one release: roll-window-attributes
-		!rollWindowAskAttributes(true, ask, copied)(attributesOf(node))
+		!keptAskState(ask, copied)(attributesOf(node))
 }
 
 func attributesOf(node *pmdoc.Node) *pmdoc.Node {

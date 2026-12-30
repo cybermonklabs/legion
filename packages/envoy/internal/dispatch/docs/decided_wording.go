@@ -185,7 +185,7 @@ func owedSettlementsOfRestored(ctx context.Context, tx pgx.Tx, wording restoredW
 		owner:      owner,
 		asks:       []model.Ask{{ID: wording.ask, BlockID: wording.block, BlockArtifactID: wording.document}},
 	}
-	copies, err := lockedCopiesOf(ctx, tx, nil, document)
+	copies, err := lockedCopiesOf(ctx, tx, document)
 	if err != nil {
 		return nil, 0, err
 	}

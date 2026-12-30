@@ -839,17 +839,10 @@ func TestEveryVersionTheRestoreWritesHoldsNoneOfTheEightOnABlockWithNoAskRowThat
 	const rowless = "q-closed"
 	const block = "\n:::ask{#" + rowless + " urgency=\"med\" multiple=\"false\"}\nWas this asked after the close?\n:::\n"
 	const resolved = `state="resolved"`
-	alice := model.Actor{Kind: "user", ID: "alice"}
 	closeAMinuteAhead := func(t *testing.T, issue *restoreIssue) {
 		t.Helper()
 		if _, err := issue.database.Pool.Exec(context.Background(), `update issues set closed_at = now() + interval '1 minute' where key = 'DOC-1'`); err != nil {
 			t.Fatalf("close DOC-1 in the database alone: %v", err)
-		}
-	}
-	serveOneBuild := func(t *testing.T, issue *restoreIssue) {
-		t.Helper()
-		if _, err := issue.database.Pool.Exec(context.Background(), `delete from server_processes where commit in ('the-release-before', 'this-release')`); err != nil {
-			t.Fatalf("leave a fleet of one build: %v", err)
 		}
 	}
 	droppedSpec := func(t *testing.T) (*restoreIssue, *docstest.Peer) {
@@ -863,7 +856,7 @@ func TestEveryVersionTheRestoreWritesHoldsNoneOfTheEightOnABlockWithNoAskRowThat
 		name  string
 		write func(t *testing.T) (*restoreIssue, string)
 	}{
-		{"settled on a fleet of one build", func(t *testing.T) (*restoreIssue, string) {
+		{"settled by this release", func(t *testing.T) (*restoreIssue, string) {
 			issue, browser := droppedSpec(t)
 			closeAMinuteAhead(t, issue)
 			editAsBrowser(t, issue.service, issue.spec, browser, head+block)
@@ -873,42 +866,31 @@ func TestEveryVersionTheRestoreWritesHoldsNoneOfTheEightOnABlockWithNoAskRowThat
 			}
 			return issue, issue.spec
 		}},
-		{"settled resolved while the release before served", func(t *testing.T) (*restoreIssue, string) {
+		{"left resolved in the version an earlier release settled", func(t *testing.T) (*restoreIssue, string) {
 			issue, browser := droppedSpec(t)
 			closeAMinuteAhead(t, issue)
-			serveTwoBuilds(t, issue.database)
 			editAsBrowser(t, issue.service, issue.spec, browser, head+block)
 			settleCurrentGeneration(t, issue.service, issue.spec)
+			writeBlockState(t, issue.service, issue.spec, rowless, pmdoc.AskStateResolved)
+			storeLiveTextAsTheLatestVersion(t, issue.service, issue.spec)
 			if settled := openerOf(issue.latest(issue.spec), rowless); !strings.Contains(settled, resolved) {
-				t.Fatalf("the closed issue's settlement saved alice's block as %q while the release before served, want it %s", settled, resolved)
+				t.Fatalf("the version holds alice's block as %q, want it %s", settled, resolved)
 			}
-			serveOneBuild(t, issue)
 			return issue, issue.spec
 		}},
-		{"left in the decisions document, resolved by the close's sweep while the release before served", func(t *testing.T) (*restoreIssue, string) {
+		{"left resolved in the decisions document by an earlier release's sweep", func(t *testing.T) (*restoreIssue, string) {
 			const section = "\n## Which line names a moved block\n\n:::ask{#q-doc urgency=\"low\" multiple=\"false\"}\nWhich line names a block that moved?\n:::\n"
 			issue := newRestoreIssue(t, head)
 			decisions := issue.document("decisions-md", "decisions.md", false, "decisions", "# Decisions\n"+section)
 			issue.answer(decisions, "q-doc", "The census names each move.")
 			browser := connectBrowser(t, newTestServer(t, issue.service).URL, decisions, "alice")
-			serveTwoBuilds(t, issue.database)
 			editAsBrowser(t, issue.service, decisions, browser, "# Decisions\n"+block+section)
 			waitForLandedAppends(t, issue.service, decisions)
 			closeAMinuteAhead(t, issue)
-			if err := joinedWrite(issue.service, func(ctx context.Context) error {
-				tx, _ := txFromContext(ctx)
-				if _, _, err := lockArtifactOwner(ctx, tx, decisions); err != nil {
-					return err
-				}
-				_, err := issue.service.WriteIssueAskStates(ctx, "DOC-1", nil, alice, true)
-				return err
-			}); err != nil {
-				t.Fatalf("run the close's final sweep: %v", err)
-			}
+			writeBlockState(t, issue.service, decisions, rowless, pmdoc.AskStateResolved)
 			if live := openerOf(residentRoomMarkdown(t, issue.service, decisions), rowless); !strings.Contains(live, resolved) {
-				t.Fatalf("the close's sweep left alice's block as %q in the decisions document's room, want it %s", live, resolved)
+				t.Fatalf("the decisions document's room holds alice's block as %q, want it %s", live, resolved)
 			}
-			serveOneBuild(t, issue)
 			return issue, decisions
 		}},
 	} {
@@ -1026,17 +1008,15 @@ func TestAVersionWrittenOnAFleetOfOneBuildHoldsNoneOfTheEightOnABlockWithNoAskRo
 	if _, err := issue.database.Pool.Exec(ctx, `update issues set closed_at = now() + interval '1 minute' where key = 'DOC-1'`); err != nil {
 		t.Fatalf("close DOC-1 in the database alone: %v", err)
 	}
-	serveTwoBuilds(t, issue.database)
 	editAsBrowser(t, issue.service, issue.spec, alice, head+"\n:::ask{#"+rowless+" urgency=\"med\" multiple=\"false\"}\nWas this asked after the close?\n:::\n")
 	settleCurrentGeneration(t, issue.service, issue.spec)
+	writeBlockState(t, issue.service, issue.spec, rowless, pmdoc.AskStateResolved)
+	storeLiveTextAsTheLatestVersion(t, issue.service, issue.spec)
 	if settled := openerOf(issue.latest(issue.spec), rowless); !strings.Contains(settled, `state="resolved"`) {
-		t.Fatalf("the closed issue's settlement saved alice's block as %q while the release before served, want it resolved", settled)
+		t.Fatalf("the version holds alice's block as %q, want it resolved, as an earlier release's settlement saved it", settled)
 	}
 	if rows := askRowCount(t, issue.service, issue.spec, rowless); rows != 0 {
 		t.Fatalf("alice's block has %d ask rows, want none", rows)
-	}
-	if _, err := issue.database.Pool.Exec(ctx, `delete from server_processes where commit in ('the-release-before', 'this-release')`); err != nil {
-		t.Fatalf("leave a fleet of one build: %v", err)
 	}
 	typeOverRecorded(t, issue.service, issue.spec, alice, "Spec", retitled)
 	waitFor(t, roomWait(t), "the spec's room to take alice's keystroke", func() bool {
