@@ -97,7 +97,7 @@ func Wait[T any](t *testing.T, what string, arrived <-chan T, warnings func() []
 // readiness checks, until the wait's give-up time (testwait.GiveUpAt). A wait that gives up fails
 // as Poll's does: the watch's account of the horizon, which names its holder, is the last reading,
 // and the caller's detail is logged after it.
-func wait[T any](t *testing.T, what string, arrived <-chan T, watch *Watch, detail func() string) T {
+func wait[T any](t testing.TB, what string, arrived <-chan T, watch *Watch, detail func() string) T {
 	t.Helper()
 	returned := false
 	defer func() {

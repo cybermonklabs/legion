@@ -7,10 +7,12 @@ import (
 	"log/slog"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // TestFromLineReadsAStallWarningOfEitherForm renders one stall warning, with the attributes
@@ -106,4 +108,29 @@ func TestSilenceEndsNoWaitOnTheHorizon(t *testing.T) {
 	if got := Wait(t, what, arrived, func() []Warning { return nil }, "dispatch_test_silence", nil, nil); got != "the result" {
 		t.Fatalf("Wait answered %q, want the result", got)
 	}
+}
+
+// TestAWaitOnTheHorizonWakesAsItsValueIsSent: a wait returns as its value is sent, and sleeps no
+// pace of its own. In a synctest bubble the clock moves only while every goroutine there is
+// blocked, and each sender sends only once the wait is blocked, so a wait that slept between two
+// looks at its channel moves the clock, and one that wakes on the send leaves it where it was. A
+// feed read through such waits frame by frame waited one pace for every frame.
+func TestAWaitOnTheHorizonWakesAsItsValueIsSent(t *testing.T) {
+	t.Parallel()
+	testwait.Bubble(t, func(t testing.TB) {
+		began := time.Now()
+		for want := range 3 {
+			arrived := make(chan int, 1)
+			go func() {
+				synctest.Wait()
+				arrived <- want
+			}()
+			if got := wait(t, "a value sent once the wait is blocked", arrived, &Watch{}, nil); got != want {
+				t.Fatalf("wait answered %d, want %d", got, want)
+			}
+		}
+		if moved := time.Since(began); moved != 0 {
+			t.Fatalf("three waits moved the bubble's clock %v, want each to wake on its send", moved)
+		}
+	})
 }
