@@ -830,6 +830,10 @@ func (s *server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 		return
 	}
 	s.publish(ctx, answered.events...)
+	if read, ok := answered.body.(replyRead); ok {
+		read.Notice = s.answerNotice(ctx, "messages", message.Author, message.ID, read.ID)
+		answered.body = read
+	}
 	WriteJSON(w, answered.status, answered.body)
 }
 
@@ -943,25 +947,32 @@ func (s *server) answerAttempt(ctx context.Context, tx pgx.Tx, reply attemptRepl
 		if err != nil {
 			return attemptAnswer{}, err
 		}
-		if _, err := tx.Exec(ctx, `
-			update message_deliveries set state = 'failed', error = $3, error_author = $4, error_event_id = 0 where message_id = $1 and attempt = $2
-		`, message.ID, input.Attempt, withheldReason, errorAuthor); err != nil {
+		var closes bool
+		if err := tx.QueryRow(ctx, `
+			update message_deliveries d set state = 'failed', error = $3, error_author = $4
+			from message_deliveries before
+			where d.message_id = $1 and d.attempt = $2 and before.message_id = d.message_id and before.attempt = d.attempt
+			returning `+store.ErrorClosesSQL,
+			message.ID, input.Attempt, *input.Error, errorAuthor,
+		).Scan(&closes); err != nil {
 			return attemptAnswer{}, err
 		}
-		attempt.State, attempt.Error = model.DeliveryStateFailed, input.Error
-		receipt, err := s.appendEvent(ctx, tx, messageDeliveryReceipt(message, actor, attempt, ""))
+		receipts, err := s.appendReportedError(ctx, tx, closes, *input.Error, func(reason string) model.Event {
+			attempt.State, attempt.Error = model.DeliveryStateFailed, &reason
+			return messageDeliveryReceipt(message, actor, attempt, "")
+		})
 		if err != nil {
 			return attemptAnswer{}, err
 		}
 		updated, err := scanMessageDelivery(tx.QueryRow(ctx, `
-			update message_deliveries set error_event_id = $3 where message_id = $1 and attempt = $2
+			update message_deliveries set `+store.WithholdErrorSQL+` = $3 where message_id = $1 and attempt = $2
 			returning `+messageDeliveryColumns,
-			message.ID, input.Attempt, receipt.ID,
+			message.ID, input.Attempt, receipts[len(receipts)-1].ID,
 		))
 		if err != nil {
 			return attemptAnswer{}, err
 		}
-		answer.body, answer.events = updated, append(answer.events, receipt)
+		answer.body, answer.events = updated, append(answer.events, receipts...)
 	default:
 		if plan.refusal != nil {
 			return attemptAnswer{}, plan.refusal
@@ -998,6 +1009,32 @@ func (s *server) answerAttempt(ctx context.Context, tx pgx.Tx, reply attemptRepl
 		}
 	}
 	return answer, nil
+}
+
+// appendReportedError appends the event with the words of an error that an agent reported on a delivery, as the last of its
+// events. Where the words are closed to a reader of the post, an event before it tells that reader of the failed attempt.
+func (s *server) appendReportedError(
+	ctx context.Context, tx pgx.Tx, closes bool, reported string, receipt func(reason string) model.Event,
+) ([]model.Event, error) {
+	reasons := []string{reported}
+	if closes {
+		restricted, err := s.recipientAccessRequired(ctx, tx)
+		if err != nil {
+			return nil, err
+		}
+		if restricted {
+			reasons = []string{store.WithheldReason, reported}
+		}
+	}
+	events := make([]model.Event, len(reasons))
+	for index, reason := range reasons {
+		event, err := s.appendEvent(ctx, tx, receipt(reason))
+		if err != nil {
+			return nil, err
+		}
+		events[index] = event
+	}
+	return events, nil
 }
 
 func (s *server) keptMessageReplier(ctx context.Context, messageID string, attempt int) (keptRoleReplier, error) {
@@ -1055,7 +1092,8 @@ func (s *server) replyAfterAnswer(
 
 type replyRead struct {
 	shapedMessage
-	Duplicate bool `json:"duplicate,omitempty"`
+	Duplicate bool   `json:"duplicate,omitempty"`
+	Notice    string `json:"notice,omitempty" description:"Says that the sender of the answered message does not get this answer, because it stays in a project that the sender may not see. Absent otherwise."`
 }
 
 func followUpRequested(r *http.Request) (bool, error) {
@@ -1133,10 +1171,8 @@ func (s *server) insertSessionReply(
 	return reply, event, nil
 }
 
-var messageDeliveryColumns = `message_id::text, attempt, delivery, session_id, envelope_id, duplicate, state, ` + model.ReportedErrorSQL + `, ` +
-	model.ReadableAnswerSQL("messages") + `, created_at, requested_by, accepted_at, accepted_as, withdrawn_at`
-
-const withheldReason = "the reason is not shown to you"
+var messageDeliveryColumns = `message_id::text, attempt, delivery, session_id, envelope_id, duplicate, state, ` + store.ReportedErrorSQL("") + ` as error, ` +
+	store.ReadableAnswerSQL("messages") + `, created_at, requested_by, accepted_at, accepted_as, withdrawn_at`
 
 func scanMessageDelivery(row pgx.Row, extra ...any) (model.MessageDelivery, error) {
 	var delivery model.MessageDelivery

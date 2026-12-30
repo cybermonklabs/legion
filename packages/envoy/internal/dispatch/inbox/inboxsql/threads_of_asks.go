@@ -6,7 +6,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // CommentColumns is the comments select list scanComment reads, in scan order.
@@ -61,8 +61,8 @@ func AskThreadComments(asks string) string {
 // CommentDeliveryColumns is the comment_deliveries select list scanCommentDelivery reads, in
 // scan order. Keep CommentMentionColumns and the scope arm in scopedCommentSideTablesQuery
 // aligned with it.
-var CommentDeliveryColumns = `comment_id::text, target, attempt, delivery, session_id, envelope_id, duplicate, state, ` + model.ReportedErrorSQL + `, resolve_error, ` +
-	model.ReadableAnswerSQL("comments") + `, created_at`
+var CommentDeliveryColumns = `comment_id::text, target, attempt, delivery, session_id, envelope_id, duplicate, state, ` + store.ReportedErrorSQL("") + ` as error, resolve_error, ` +
+	store.ReadableAnswerSQL("comments") + `, created_at`
 
 // CommentMentionColumns is the comment_mentions select list that CommentSideTables unions
 // with CommentDeliveryColumns. It must list the same columns in the same order and types as

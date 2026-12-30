@@ -961,7 +961,7 @@ func (s *server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 			s.writeHandlerError(w, r, err)
 			return
 		}
-		answered.body = answerToMention(ctx, reply, comment.ID)
+		answered.body = storedMentionReplyRead{Comment: answerToMention(ctx, reply, comment.ID)}
 	}
 	if err := tx.Commit(ctx); err != nil {
 		s.writeHandlerError(w, r, err)
@@ -971,7 +971,25 @@ func (s *server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 	if posted := answered.posted; posted != nil {
 		s.storeBodyDisplayTrees(ctx, posted.ID, posted.Body)
 	}
+	switch read := answered.body.(type) {
+	case mentionReplyRead:
+		read.Notice = s.answerNotice(ctx, "comments", comment.Author, comment.ID, read.ID)
+		answered.body = read
+	case storedMentionReplyRead:
+		read.Notice = s.answerNotice(ctx, "comments", comment.Author, comment.ID, read.ID)
+		answered.body = read
+	}
 	WriteJSON(w, answered.status, answered.body)
+}
+
+type mentionReplyRead struct {
+	commentWriteResponse
+	Notice string `json:"notice,omitempty" description:"Says that the author of the answered comment does not get this answer, because it stays in a project that the author may not see. Absent otherwise."`
+}
+
+type storedMentionReplyRead struct {
+	model.Comment
+	Notice string `json:"notice,omitempty" description:"Says that the author of the answered comment does not get this answer, because it stays in a project that the author may not see. Absent otherwise."`
 }
 
 type mentionReply struct {
@@ -1111,28 +1129,35 @@ func (s *server) recordMentionError(
 	if err != nil {
 		return mentionAnswer{}, err
 	}
-	if _, err := tx.Exec(ctx, `
-		update comment_deliveries
-		set state = 'failed', error = $4, error_author = $5, error_event_id = 0
-		where comment_id = $1 and target = $2 and attempt = $3
-	`, comment.ID, attempt.Target, attempt.Attempt, withheldReason, errorAuthor); err != nil {
+	var closes bool
+	if err := tx.QueryRow(ctx, `
+		update comment_deliveries d
+		set state = 'failed', error = $4, error_author = $5
+		from comment_deliveries before
+		where d.comment_id = $1 and d.target = $2 and d.attempt = $3
+		  and before.comment_id = d.comment_id and before.target = d.target and before.attempt = d.attempt
+		returning `+store.ErrorClosesSQL,
+		comment.ID, attempt.Target, attempt.Attempt, reported, errorAuthor,
+	).Scan(&closes); err != nil {
 		return mentionAnswer{}, err
 	}
-	attempt.State, attempt.Error = model.DeliveryStateFailed, &reported
-	event, err := s.appendEvent(ctx, tx, commentDeliveryReceipt(comment, actor, attempt))
+	receipts, err := s.appendReportedError(ctx, tx, closes, reported, func(reason string) model.Event {
+		attempt.State, attempt.Error = model.DeliveryStateFailed, &reason
+		return commentDeliveryReceipt(comment, actor, attempt)
+	})
 	if err != nil {
 		return mentionAnswer{}, err
 	}
 	updated, err := scanCommentDelivery(tx.QueryRow(ctx, `
-		update comment_deliveries set error_event_id = $4
+		update comment_deliveries set `+store.WithholdErrorSQL+` = $4
 		where comment_id = $1 and target = $2 and attempt = $3
 		returning `+inboxsql.CommentDeliveryColumns,
-		comment.ID, attempt.Target, attempt.Attempt, event.ID,
+		comment.ID, attempt.Target, attempt.Attempt, receipts[len(receipts)-1].ID,
 	))
 	if err != nil {
 		return mentionAnswer{}, err
 	}
-	return mentionAnswer{status: http.StatusOK, body: updated, events: []model.Event{event}}, nil
+	return mentionAnswer{status: http.StatusOK, body: updated, events: receipts}, nil
 }
 
 func (s *server) insertMentionReply(
@@ -1226,7 +1251,7 @@ func (s *server) insertMentionReply(
 	if !receivedOnly(ctx) {
 		shown.AskWaitingOn = waitingOn
 	}
-	return mentionAnswer{status: http.StatusCreated, body: shown, posted: &reply, events: []model.Event{event}}, nil
+	return mentionAnswer{status: http.StatusCreated, body: mentionReplyRead{commentWriteResponse: shown}, posted: &reply, events: []model.Event{event}}, nil
 }
 
 type answeredDelivery struct {

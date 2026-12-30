@@ -187,6 +187,40 @@ func (s *server) receivingSessionReads(ctx context.Context, sessionID, table, id
 	return access.RecipientMayReadStored(ctx, s.deps.System.Pool, actor, table, id, target)
 }
 
+const answerUnheard = "The sender does not get this answer, because this session has used a project that the sender may not see. A new session can answer."
+
+// answerNotice is what the stored answer to a post says of the post's sender: they may read the post and not the answer.
+// It says nothing where Dispatch could not judge the sender, since the answer is stored in any case.
+func (s *server) answerNotice(ctx context.Context, table string, sender model.Actor, post, answer string) string {
+	unheard, err := s.senderMissesAnswer(ctx, table, sender, post, answer)
+	if err != nil && !errors.Is(err, envoybus.ErrItemUndecided) {
+		s.log().Warn("dispatch: could not tell whether the sender of a post gets its answer", "table", table, "post", post, "answer", answer, "error", err)
+	}
+	if err != nil || !unheard {
+		return ""
+	}
+	return answerUnheard
+}
+
+func (s *server) senderMissesAnswer(ctx context.Context, table string, sender model.Actor, post, answer string) (bool, error) {
+	required, err := s.recipientAccessRequired(ctx, s.deps.System.Pool)
+	if err != nil || !required {
+		return false, err
+	}
+	credential := model.BrowserActor(sender.ID)
+	if sender.Kind == "session" {
+		if credential, err = s.receivingActor(ctx, sender.ID); err != nil {
+			return false, err
+		}
+	}
+	reads, err := access.RecipientMayReadStored(ctx, s.deps.System.Pool, credential, table, post, "")
+	if err != nil || !reads {
+		return false, err
+	}
+	reads, err = access.RecipientMayReadStored(ctx, s.deps.System.Pool, credential, table, answer, "")
+	return err == nil && !reads, err
+}
+
 func (s *server) refuseUnreadRecipient(target, sessionID string, err error, more ...any) error {
 	s.log().Warn("dispatch: could not read a receiving registration before a write",
 		append([]any{"target", target, "session", sessionID, "error", err}, more...)...)

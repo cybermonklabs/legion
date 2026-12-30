@@ -484,7 +484,7 @@ func itemRows(viewer string) string {
 	left join lateral (
 		-- The one accepted attempt wins, even if someone later tried a different mode.
 		select d.session_id, d.state, d.reply_id, d.command_outcome,
-		       d.state = 'failed' and d.error = '` + stoppedBeforeCommand + `' as stopped
+		       d.state = 'failed' and ` + store.ReportedErrorSQL("d.") + ` = '` + stoppedBeforeCommand + `' as stopped
 		from message_deliveries d
 		where d.message_id = m.id and d.accepted_at is not null and cmd.head is not null
 		limit 1

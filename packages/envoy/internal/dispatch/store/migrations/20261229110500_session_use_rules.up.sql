@@ -186,7 +186,8 @@ language sql stable security definer set search_path = pg_catalog, public, pg_te
 $$;
 revoke all on function public.session_use_waits(text, text, timestamptz) from public;
 
-create function public.session_use_judged(source text, identity jsonb, held text[], origins jsonb, written boolean, rewritten boolean)
+create function public.session_use_judged(source text, identity jsonb, held text[], origins jsonb, written boolean, rewritten boolean,
+    inserted boolean)
 returns text[]
 language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
 declare
@@ -200,10 +201,17 @@ declare
   wanted jsonb;
   marks text[] := '{}';
   added text[] := '{}';
+  own text[] := '{}';
+  known text[] := '{}';
+  taken text[];
+  used text[];
+  seen text[] := case when not (nullif(current_setting('dispatch.viewer_open', true), '') is null) then coalesce(public.dispatch_viewer_projects(), '{}') end;
+  hidden text[] := '{}';
   candidates text[];
   origin record;
   waited text;
   cause text;
+  by_viewer boolean;
 begin
   if walked is null and not repairing and not public.session_use_judging() then
     return coalesce(public.session_use_unmarked(held), '{}');
@@ -222,13 +230,24 @@ begin
   else
     candidates := array[walked];
   end if;
+  if inserted and source in ('messages', 'definitions') then
+    hidden := array(select key from unnest(candidates) key where key <> all(seen) order by key);
+    if cardinality(hidden) <> 0 then
+      insert into public.session_use_unseen (message_id, definition_id, session_id, project_keys)
+        select case when source = 'messages' then (identity ->> 'id')::uuid end, case when source = 'definitions' then (identity ->> 'id')::uuid end,
+          given.session, hidden
+        from jsonb_to_recordset(origins) given(entry text, session text, kind text) where given.entry = entry_name and given.kind = 'recipient';
+    end if;
+  end if;
 
   for origin in
     select given.entry, given.session, given.kind, given.writer,
+      case when given.kind <> 'recipient' then '{}'::text[]
+        when inserted and given.entry = entry_name then hidden else coalesce(given.unseen, '{}'::text[]) end as unseen,
       case when rewritten and given.entry = entry_name then null::timestamptz else given.written_at end as written_at, false as lost
-    from jsonb_to_recordset(origins) given(entry text, session text, written_at timestamptz, kind text, writer text)
+    from jsonb_to_recordset(origins) given(entry text, session text, written_at timestamptz, kind text, writer text, unseen text[])
     union all
-    select entry_name, line.key, 'lost', null, null::timestamptz, true from jsonb_each(waiting) line
+    select entry_name, line.key, 'lost', null, '{}'::text[], null::timestamptz, true from jsonb_each(waiting) line
     where not rewritten and not exists(select from jsonb_array_elements(origins) given where given ->> 'session' = line.key)
   loop
     if origin.session is null or origin.session = '' or octet_length(origin.session) > 1024 then
@@ -249,11 +268,21 @@ begin
           when origin.kind = 'recipient' then 'origin' else 'uses' end,
         coalesce((waiting -> origin.session ->> 'since')::timestamptz, clock_timestamp()));
     end if;
-    if cause is null then
-      added := added || array(select line.key from public.session_use_facts(origin.session) facts
-        cross join lateral jsonb_each(facts.project_times) line
-        where line.key = any(candidates) and (line.value = 'null'::jsonb or origin.written_at is null
-          or origin.written_at >= (line.value #>> '{}')::timestamptz));
+    by_viewer := written and seen is not null and origin.kind = 'writer' and origin.entry = entry_name
+      and origin.session = public.dispatch_viewer_session();
+    if cause is null or by_viewer then
+      select coalesce(array_agg(line.key), '{}'), coalesce(array_agg(line.key) filter (where line.key = any(facts.used_projects) and line.key <> all(seen)), '{}')
+        into taken, used from public.session_use_facts(origin.session) facts cross join lateral jsonb_each(facts.project_times) line
+        where line.key = any(candidates) and line.key <> all(origin.unseen) and (line.value = 'null'::jsonb or origin.written_at is null
+          or origin.written_at >= (line.value #>> '{}')::timestamptz);
+    end if;
+    if by_viewer then
+      known := known || used;
+    end if;
+    if cause is null and by_viewer then
+      own := own || taken;
+    elsif cause is null then
+      added := added || taken;
     elsif origin.lost then
       marks := marks || held_marks;
       undecided := undecided || jsonb_build_object('session', origin.session, 'waits', cause);
@@ -262,6 +291,15 @@ begin
         'kind', origin.kind, 'writer', coalesce(origin.writer, 'system'));
     end if;
   end loop;
+
+  if cardinality(known) <> 0 and current_setting('role', true) = 'dispatch_app' then
+    if source = any(array['artifact_versions', 'artifacts', 'broadcasts', 'going_requests', 'graph_nodes', 'messages']) and current_setting('dispatch.viewer_session_proven', true) = 'true'
+      and (coalesce(public.session_use_unmarked(held), '{}') || added) <@ (seen || own || known) then
+      raise exception 'the writing session used a project that its credential does not reach' using errcode = 'DS403';
+    end if;
+    added := added || known;
+  end if;
+  added := added || own;
 
   marks := marks || array(
     select case
@@ -295,4 +333,4 @@ begin
   return array(select distinct key from unnest(coalesce(public.session_use_unmarked(held), '{}') || added || marks) key order by key);
 end
 $$;
-revoke all on function public.session_use_judged(text, jsonb, text[], jsonb, boolean, boolean) from public;
+revoke all on function public.session_use_judged(text, jsonb, text[], jsonb, boolean, boolean, boolean) from public;

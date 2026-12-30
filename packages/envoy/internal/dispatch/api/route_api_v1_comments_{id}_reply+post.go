@@ -43,9 +43,9 @@ var _ = declareRoute(routeDecl{
 	Delegation: delegationCommentReply,
 	ID:         &idRoute{Kind: "comment", NotFound: apicode.CommentNotFound},
 	Shape: routeShape{
-		Status: http.StatusCreated, Response: commentWriteResponse{}, Request: commentReplyInput{},
+		Status: http.StatusCreated, Response: mentionReplyRead{}, Request: commentReplyInput{},
 		Also: []routeAnswer{
-			{Status: http.StatusOK, Body: model.Comment{}},
+			{Status: http.StatusOK, Body: storedMentionReplyRead{}},
 			{Status: http.StatusOK, Body: model.CommentDelivery{}},
 		},
 	},

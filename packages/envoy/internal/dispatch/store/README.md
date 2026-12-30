@@ -1215,6 +1215,25 @@ An old account of the session, or a restore that closed it, only makes a project
 A session whose own uses are unknown still gets what was written to it, unless a use on record refuses it.
 A person's file in the conversation of such a session is stored all the same: the request writes it as the owner (`OwnerStoresWaitingFile`), and its uploader reads it in the answer to the upload and then only once the session is judged.
 
+A message that names a session as its receiver takes, of the projects which that session used, only those that the writing credential saw at the write.
+`session_use_unseen` keeps the others for as long as the message exists, because each later stamp, the walk and the job have to decide the same.
+It is a table and no column of `messages`: a request may read every column there, and these keys tell which hidden projects a session used.
+A message without a line takes every project of its receiver, so a message whose writer nobody could judge stays closed.
+A project that is still being prepared is unseen only to a limited member who does not see it.
+
+A session that is known to have used a project which its credential does not reach stores no message, broadcast, file or going request outside every issue and every project's document.
+The stamp raises `DS403` for it, which a request answers with `SESSION_PROJECT_HIDDEN`, because the stamp is the one place that each way to such a row passes.
+A project that the session only may have used raises nothing: the row waits.
+A write that runs as the owner is exempt, and so is what a session answers to a message that it got (`OwnerAnswersReceivedMessage`).
+
+The words of an error that a session reported on a delivery stand in the event that told of it, and the delivery holds `WithheldReason` and the id of that event (`delivery_errors.go`).
+Everyone who reads the post has to read the state of its delivery, while the event can take the projects of the session.
+`ReportedErrorSQL` gives the words to who may read the event, so each statement that shows or compares `error` goes through it.
+Where a reader of the post may not read the words, an event with the general text precedes the one with the words, and tells that reader of the failure.
+The last step of the key fill moves the words of a delivery whose event holds the same words.
+A delivery whose event is missing or holds other words keeps its own, and takes the projects of the session itself.
+The walk moves the words that an earlier release writes while both run.
+
 `session_use_waiting` holds a line for each row and session that it waits for, with the reason: `uses`, `old` or `origin`.
 Two writers stamp a row again without a request:
 

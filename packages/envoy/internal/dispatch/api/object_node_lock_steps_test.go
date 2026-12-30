@@ -197,7 +197,7 @@ func (r *storeWriterRig) broadcastCopy() storeWriter {
 	}
 }
 
-const attemptRowStatement = "select " + messageDeliveryColumns + " from message_deliveries where message_id = $1 and attempt = $2 for update"
+var attemptRowStatement = "select " + messageDeliveryColumns + " from message_deliveries where message_id = $1 and attempt = $2 for update"
 
 func (r *storeWriterRig) sessionReply() storeWriter {
 	var parent string

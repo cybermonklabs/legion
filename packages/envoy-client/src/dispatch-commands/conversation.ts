@@ -569,12 +569,13 @@ export async function messageCommand(context: CommandContext): Promise<DispatchT
       { body, attempt: 1, actor },
       { followUp: true }
     );
+    const notice = reply.notice === undefined ? "" : ` ${reply.notice}`;
     if (reply.duplicate === true && reply.body === body) {
       return withWriteRecipients(
         {
           text:
             `Dispatch already has this exact text in the conversation (message ${reply.id}); ` +
-            "nothing new was posted. Send different text if you have more to say.",
+            `nothing new was posted. Send different text if you have more to say.${notice}`,
           details: { message: reply.id, in_reply_to: inReplyTo, posted: false, duplicate: true },
         },
         reply
@@ -586,7 +587,7 @@ export async function messageCommand(context: CommandContext): Promise<DispatchT
           text:
             `Message ${inReplyTo} was already answered by message ${reply.id}; Dispatch kept ` +
             "that reply and posted nothing. Wait for their next message rather than answering " +
-            "this one again.",
+            `this one again.${notice}`,
           details: { message: reply.id, in_reply_to: inReplyTo, posted: false },
         },
         reply
@@ -599,9 +600,9 @@ export async function messageCommand(context: CommandContext): Promise<DispatchT
       {
         text:
           follows === undefined
-            ? `Replied to message ${inReplyTo} with message ${reply.id}. ${readBack}`
+            ? `Replied to message ${inReplyTo} with message ${reply.id}. ${readBack}${notice}`
             : `Replied to message ${inReplyTo} with message ${reply.id}, a follow-up threaded ` +
-              `under your reply ${follows}. ${readBack}`,
+              `under your reply ${follows}. ${readBack}${notice}`,
         details: {
           message: reply.id,
           in_reply_to: inReplyTo,

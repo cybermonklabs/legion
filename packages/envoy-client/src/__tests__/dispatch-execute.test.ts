@@ -1597,6 +1597,37 @@ describe("executeDispatchTool", () => {
     );
   });
 
+  test("tells the agent that the sender does not get its answer, also on a repeat", async () => {
+    const parent = "6f1d2c3b-4a5e-4f60-8b7c-9d0e1f2a3b4c";
+    const notice = "The sender does not get this answer.";
+    const answer = async (members: Record<string, unknown>) => {
+      const fetchImpl = async (_: RequestInfo | URL, init?: RequestInit): Promise<Response> =>
+        response({
+          id: "reply-1",
+          issue_key: null,
+          body: JSON.parse(init?.body as string).body,
+          in_reply_to: parent,
+          ...members,
+        });
+      const result = await executeDispatchTool({
+        tool: "dispatch_message",
+        args: { body: "Still running.", in_reply_to: parent },
+        cwd: "/workspace",
+        host: "omp",
+        sessionId: "ses_reader",
+        config,
+        env: {},
+        exec: repoExec("owner/repo"),
+        fetchImpl: fetchImpl as typeof fetch,
+      });
+      return result.text;
+    };
+
+    expect(await answer({ notice })).toEndWith(` ${notice}`);
+    expect(await answer({ notice, duplicate: true })).toEndWith(` ${notice}`);
+    expect(await answer({})).not.toContain(notice);
+  });
+
   // If this test fails because it is brittle, delete it.
   test("says nothing new was posted when Dispatch already has the exact text", async () => {
     const parent = "6f1d2c3b-4a5e-4f60-8b7c-9d0e1f2a3b4c";

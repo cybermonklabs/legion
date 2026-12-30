@@ -985,6 +985,35 @@ func TestTheTraceWritesItsFiveSectionsInOrder(t *testing.T) {
 	})
 }
 
+// An error that an agent reported stands in its event alone. Both scripts show the operator its words, and not the general
+// text that the attempt holds.
+func TestTheAuditShowsTheErrorThatAnAgentReported(t *testing.T) {
+	r := newRig(t)
+	from := time.Now().Add(-time.Minute)
+	r.call(t, http.MethodPost, "/api/v1/projects", "alice", "", map[string]any{"key": "ACME", "name": "Acme"}, http.StatusCreated)
+	issue, _ := createIssue(t, r, "ACME", "Mention", "A mention.\n")
+	mention := r.comment(t, "/api/v1/issues/"+issue+"/comments", "alice", "", map[string]any{
+		"body": "Can you look?", "mentions": []map[string]any{{"target": "session:s-heard"}},
+	})
+	r.publishAll(t)
+	const words = "The model of this session is overloaded."
+	r.call(t, http.MethodPost, "/api/v1/comments/"+mention+"/reply", "", "s-heard", map[string]any{"attempt": 1, "error": words}, http.StatusOK)
+
+	if _, stored := r.query(t, `select error from comment_deliveries where comment_id = $1`, mention); len(stored) != 1 || stored[0]["error"] != store.WithheldReason {
+		t.Fatalf("the attempt holds %v, want the general text alone", stored)
+	}
+	if row := targetRow(t, r.audit(t, from, time.Now().Add(time.Minute)), mention, agent("s-heard")); row["mention_error"] != words {
+		t.Errorf("comments.sql shows %q, want the words of the agent", row["mention_error"])
+	}
+	for _, section := range readResults(t, r.run(t, deliveryaudit.TraceSQL, map[string]string{"comment": mention}), "section") {
+		for _, row := range section.rows {
+			if row["section"] == "comment_deliveries" && row["error"] != words {
+				t.Errorf("trace.sql shows %q, want the words of the agent", row["error"])
+			}
+		}
+	}
+}
+
 // TestCommentsSQLRoleMentionSessionFallsBackToLatestAttempt verifies that comments.sql reads
 // mention_session_id from the latest comment_deliveries attempt when comment_mentions.resolved_session_id
 // is null (a role mention written without a pre-commit listener lookup, dispatch://INFRA-7343 W3).

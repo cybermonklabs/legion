@@ -292,17 +292,22 @@ func (s *server) hiddenCommentRecipients(ctx context.Context, owner owner) (stri
 		select coalesce(string_agg(distinct withheld.name, ' ' order by withheld.name), '')
 		from comments c
 		join comment_deliveries d on d.comment_id = c.id
+		cross join lateral (select `+store.ReportedErrorSQL("d.")+` as words) told
 		cross join lateral (
-			select named.id as name
+			select 'the words of ' || d.error_event_id as name where told.words = '`+store.WithheldReason+`'
+			union all
+			select 'the answer ' || d.reply_id where not exists (select from comments answer where answer.id = d.reply_id)
+			union all
+			select named.id
 			from (
 				select d.session_id
 				union all
-				select found[1] from regexp_matches(concat_ws(' ', d.error, d.resolve_error), $3, 'g') as found
+				select found[1] from regexp_matches(concat_ws(' ', told.words, d.resolve_error), $3, 'g') as found
 			) as named(id)
 			where named.id is not null and not `+access.SessionClause("named.id", "$2")+`
 			union all
 			select 'title of ' || quoted.parts[1]
-			from (values (d.error), (d.resolve_error)) as failure(message)
+			from (values (told.words), (d.resolve_error)) as failure(message)
 			cross join lateral regexp_match(failure.message, $4) as quoted(parts)
 			left join lateral public.session_title_readable(quoted.parts[1], $2::jsonb) stored on true
 			where quoted.parts is not null and case when stored.present then coalesce(stored.title, '') <> quoted.parts[2]

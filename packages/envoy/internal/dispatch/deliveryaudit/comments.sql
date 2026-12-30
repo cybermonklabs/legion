@@ -219,11 +219,13 @@ left join lateral (
            (array_agg(cd.reply_id::text order by cd.attempt desc)
                filter (where cd.delivery = 'btw' and cd.reply_id is not null))[1] as btw_reply_id,
            (array_agg(cd.state order by cd.attempt desc))[1] as state,
-           (array_agg(coalesce(cd.error, cd.resolve_error) order by cd.attempt desc))[1] as error,
+           (array_agg(coalesce(case when cd.error = 'the reason is not shown to you' then coalesce(told.payload ->> 'error', '') else cd.error end,
+               cd.resolve_error) order by cd.attempt desc))[1] as error,
            (array_agg(cd.session_id order by cd.attempt desc))[1] as session_id,
            (array_agg(cd.session_id order by cd.attempt desc)
                filter (where cd.session_id is not null and cd.session_id <> ''))[1] as named_session_id
     from comment_deliveries cd
+    left join events told on told.id = cd.error_event_id
     where cd.comment_id = s.id and cd.target = m.target
 ) attempts on true
 order by s.created_at, s.id, coalesce(t.target, '') collate "C";

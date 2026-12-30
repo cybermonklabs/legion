@@ -1,4 +1,4 @@
-drop function public.session_use_judged(text, jsonb, text[], jsonb, boolean, boolean);
+drop function public.session_use_judged(text, jsonb, text[], jsonb, boolean, boolean, boolean);
 drop function public.session_use_waits(text, text, timestamptz);
 drop function public.session_use_complete();
 drop function public.session_use_judging();

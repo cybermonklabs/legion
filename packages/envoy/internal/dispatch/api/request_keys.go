@@ -132,7 +132,7 @@ func keyedAnswerPost(stored []byte) string {
 	return post.ID
 }
 
-var replayKeptMembers = []string{"advice", "ask_waiting_on", "lost", "duplicate", "people"}
+var replayKeptMembers = []string{"advice", "ask_waiting_on", "lost", "duplicate", "people", "notice"}
 
 func (s *server) writeRefreshed(w http.ResponseWriter, r *http.Request, status int, stored []byte, fresh any) {
 	encoded, err := json.Marshal(fresh)

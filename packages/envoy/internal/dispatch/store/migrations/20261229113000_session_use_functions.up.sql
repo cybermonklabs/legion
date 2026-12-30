@@ -1,6 +1,6 @@
 -- The functions of the next file's triggers. They lock no table, so a refused try of its locks makes none of them again.
 create or replace function public.artifact_reviews_session_origins(given_row jsonb, given_path text[])
-returns table(entry text, session text, written_at timestamptz, kind text, writer text)
+returns table(entry text, session text, written_at timestamptz, kind text, writer text, unseen text[])
 language plpgsql stable security definer set search_path = pg_catalog, public, pg_temp as $$
 #variable_conflict use_column
 begin
@@ -8,22 +8,22 @@ begin
     select 0 as origin_depth, t.* from jsonb_populate_record(null::public.artifact_reviews, given_row) t where 'artifact_reviews:' || jsonb_build_object('id', t.id)::text <> all(given_path)
   )
   select origin.* from (
-    select 'artifact_reviews:' || jsonb_build_object('id', t.id)::text as entry, (case when (t.actor) ->> 'kind' = 'session' then (t.actor) ->> 'id' else (t.actor) -> 'act' ->> 'session' end)::text as session, (t.created_at)::timestamptz as written_at, 'writer'::text as kind, public.session_use_writer(t.actor) as writer
+    select 'artifact_reviews:' || jsonb_build_object('id', t.id)::text as entry, (case when (t.actor) ->> 'kind' = 'session' then (t.actor) ->> 'id' else (t.actor) -> 'act' ->> 'session' end)::text as session, (t.created_at)::timestamptz as written_at, 'writer'::text as kind, public.session_use_writer(t.actor) as writer, null::text[] as unseen
     from given_rows t where (exists (select from public.artifacts file where file.id = t.artifact_id and file.session_id is not null)) and (case when (t.actor) ->> 'kind' = 'session' then (t.actor) ->> 'id' else (t.actor) -> 'act' ->> 'session' end) is not null
     union all
-    select 'artifact_reviews:' || jsonb_build_object('id', t.id)::text as entry, ((select file.session_id from public.artifacts file where file.id = t.artifact_id))::text as session, (t.created_at)::timestamptz as written_at, 'conversation'::text as kind, public.session_use_writer(t.actor) as writer
+    select 'artifact_reviews:' || jsonb_build_object('id', t.id)::text as entry, ((select file.session_id from public.artifacts file where file.id = t.artifact_id))::text as session, (t.created_at)::timestamptz as written_at, 'conversation'::text as kind, public.session_use_writer(t.actor) as writer, null::text[] as unseen
     from given_rows t where exists (select from public.artifacts file where file.id = t.artifact_id and file.session_id is not null and coalesce(file.writer_origin, '') not in ('unseen-session', 'absent-session')
 		and not exists (select from public.artifact_versions first where first.artifact_id = file.id and first.number = 1 and not (coalesce(first.writer_origin, '') not in ('unseen-session', 'absent-session')))) and (true)
     union all
     select above.*
     from given_rows t join public.artifacts p on (p.id = t.artifact_id and p.session_id is null and p.project_key is not null) and (t.origin_depth <> 0 or cardinality(given_path) <> 0)
     cross join lateral public.artifacts_session_origins(jsonb_build_object('created_by', p.created_by, 'id', p.id, 'project_key', p.project_key, 'session_id', p.session_id, 'writer_origin', p.writer_origin), given_path || ('artifact_reviews:' || jsonb_build_object('id', t.id)::text)) above
-  ) origin(entry, session, written_at, kind, writer) where origin.session is null or origin.session <> '';
+  ) origin(entry, session, written_at, kind, writer, unseen) where origin.session is null or origin.session <> '';
 end
 $$;
 revoke all on function public.artifact_reviews_session_origins(jsonb, text[]) from public;
 create or replace function public.artifact_versions_session_origins(given_row jsonb, given_path text[])
-returns table(entry text, session text, written_at timestamptz, kind text, writer text)
+returns table(entry text, session text, written_at timestamptz, kind text, writer text, unseen text[])
 language plpgsql stable security definer set search_path = pg_catalog, public, pg_temp as $$
 #variable_conflict use_column
 begin
@@ -31,22 +31,22 @@ begin
     select 0 as origin_depth, t.* from jsonb_populate_record(null::public.artifact_versions, given_row) t where 'artifact_versions:' || jsonb_build_object('id', t.id)::text <> all(given_path)
   )
   select origin.* from (
-    select 'artifact_versions:' || jsonb_build_object('id', t.id)::text as entry, (case when (t.authors -> -1) ->> 'kind' = 'session' then (t.authors -> -1) ->> 'id' else (t.authors -> -1) -> 'act' ->> 'session' end)::text as session, (t.created_at)::timestamptz as written_at, 'writer'::text as kind, public.session_use_writer(t.authors -> -1) as writer
+    select 'artifact_versions:' || jsonb_build_object('id', t.id)::text as entry, (case when (t.authors -> -1) ->> 'kind' = 'session' then (t.authors -> -1) ->> 'id' else (t.authors -> -1) -> 'act' ->> 'session' end)::text as session, (t.created_at)::timestamptz as written_at, 'writer'::text as kind, public.session_use_writer(t.authors -> -1) as writer, null::text[] as unseen
     from given_rows t where (exists (select from public.artifacts file where file.id = t.artifact_id and file.session_id is not null)) and (case when (t.authors -> -1) ->> 'kind' = 'session' then (t.authors -> -1) ->> 'id' else (t.authors -> -1) -> 'act' ->> 'session' end) is not null
     union all
-    select 'artifact_versions:' || jsonb_build_object('id', t.id)::text as entry, ((select file.session_id from public.artifacts file where file.id = t.artifact_id))::text as session, (t.created_at)::timestamptz as written_at, 'conversation'::text as kind, public.session_use_writer(t.authors -> -1) as writer
+    select 'artifact_versions:' || jsonb_build_object('id', t.id)::text as entry, ((select file.session_id from public.artifacts file where file.id = t.artifact_id))::text as session, (t.created_at)::timestamptz as written_at, 'conversation'::text as kind, public.session_use_writer(t.authors -> -1) as writer, null::text[] as unseen
     from given_rows t where exists (select from public.artifacts file where file.id = t.artifact_id and file.session_id is not null and coalesce(file.writer_origin, '') not in ('unseen-session', 'absent-session')
 		and not exists (select from public.artifact_versions first where first.artifact_id = file.id and first.number = 1 and not (coalesce(first.writer_origin, '') not in ('unseen-session', 'absent-session')))) and (coalesce(t.writer_origin, '') not in ('unseen-session', 'absent-session'))
     union all
     select above.*
     from given_rows t join public.artifacts p on (p.id = t.artifact_id and p.session_id is null and p.project_key is not null) and (t.origin_depth <> 0 or cardinality(given_path) <> 0)
     cross join lateral public.artifacts_session_origins(jsonb_build_object('created_by', p.created_by, 'id', p.id, 'project_key', p.project_key, 'session_id', p.session_id, 'writer_origin', p.writer_origin), given_path || ('artifact_versions:' || jsonb_build_object('id', t.id)::text)) above
-  ) origin(entry, session, written_at, kind, writer) where origin.session is null or origin.session <> '';
+  ) origin(entry, session, written_at, kind, writer, unseen) where origin.session is null or origin.session <> '';
 end
 $$;
 revoke all on function public.artifact_versions_session_origins(jsonb, text[]) from public;
 create or replace function public.artifacts_session_origins(given_row jsonb, given_path text[])
-returns table(entry text, session text, written_at timestamptz, kind text, writer text)
+returns table(entry text, session text, written_at timestamptz, kind text, writer text, unseen text[])
 language plpgsql stable security definer set search_path = pg_catalog, public, pg_temp as $$
 #variable_conflict use_column
 begin
@@ -54,22 +54,22 @@ begin
     select 0 as origin_depth, t.* from jsonb_populate_record(null::public.artifacts, given_row) t where 'artifacts:' || jsonb_build_object('id', t.id)::text <> all(given_path)
   )
   select origin.* from (
-    select 'artifacts:' || jsonb_build_object('id', t.id)::text as entry, (case when (t.created_by) ->> 'kind' = 'session' then (t.created_by) ->> 'id' else (t.created_by) -> 'act' ->> 'session' end)::text as session, (null::timestamptz)::timestamptz as written_at, 'writer'::text as kind, public.session_use_writer(t.created_by) as writer
+    select 'artifacts:' || jsonb_build_object('id', t.id)::text as entry, (case when (t.created_by) ->> 'kind' = 'session' then (t.created_by) ->> 'id' else (t.created_by) -> 'act' ->> 'session' end)::text as session, (null::timestamptz)::timestamptz as written_at, 'writer'::text as kind, public.session_use_writer(t.created_by) as writer, null::text[] as unseen
     from given_rows t where (t.session_id is not null) and (case when (t.created_by) ->> 'kind' = 'session' then (t.created_by) ->> 'id' else (t.created_by) -> 'act' ->> 'session' end) is not null
     union all
-    select 'artifacts:' || jsonb_build_object('id', t.id)::text as entry, (t.session_id)::text as session, (null::timestamptz)::timestamptz as written_at, 'conversation'::text as kind, public.session_use_writer(t.created_by) as writer
+    select 'artifacts:' || jsonb_build_object('id', t.id)::text as entry, (t.session_id)::text as session, (null::timestamptz)::timestamptz as written_at, 'conversation'::text as kind, public.session_use_writer(t.created_by) as writer, null::text[] as unseen
     from given_rows t where t.session_id is not null and coalesce(t.writer_origin, '') not in ('unseen-session', 'absent-session')
 		and not exists (select from public.artifact_versions first where first.artifact_id = t.id and first.number = 1 and not (coalesce(first.writer_origin, '') not in ('unseen-session', 'absent-session')))
     union all
     select above.*
     from given_rows t join public.artifact_versions p on (t.project_key is null and p.artifact_id = t.id and p.number = (select max(newest.number) from public.artifact_versions newest where newest.artifact_id = t.id)) and (t.origin_depth <> 0 or cardinality(given_path) <> 0)
     cross join lateral public.artifact_versions_session_origins(jsonb_build_object('artifact_id', p.artifact_id, 'authors', p.authors, 'created_at', p.created_at, 'id', p.id, 'writer_origin', p.writer_origin), given_path || ('artifacts:' || jsonb_build_object('id', t.id)::text)) above
-  ) origin(entry, session, written_at, kind, writer) where origin.session is null or origin.session <> '';
+  ) origin(entry, session, written_at, kind, writer, unseen) where origin.session is null or origin.session <> '';
 end
 $$;
 revoke all on function public.artifacts_session_origins(jsonb, text[]) from public;
 create or replace function public.asks_session_origins(given_row jsonb, given_path text[])
-returns table(entry text, session text, written_at timestamptz, kind text, writer text)
+returns table(entry text, session text, written_at timestamptz, kind text, writer text, unseen text[])
 language plpgsql stable security definer set search_path = pg_catalog, public, pg_temp as $$
 #variable_conflict use_column
 begin
@@ -77,18 +77,18 @@ begin
     select 0 as origin_depth, t.* from jsonb_populate_record(null::public.asks, given_row) t where 'asks:' || jsonb_build_object('id', t.id)::text <> all(given_path)
   )
   select origin.* from (
-    select 'asks:' || jsonb_build_object('id', t.id)::text as entry, (case when (t.author) ->> 'kind' = 'session' then (t.author) ->> 'id' else (t.author) -> 'act' ->> 'session' end)::text as session, (coalesce(t.edited_at, t.created_at))::timestamptz as written_at, 'writer'::text as kind, public.session_use_writer(t.author) as writer
+    select 'asks:' || jsonb_build_object('id', t.id)::text as entry, (case when (t.author) ->> 'kind' = 'session' then (t.author) ->> 'id' else (t.author) -> 'act' ->> 'session' end)::text as session, (coalesce(t.edited_at, t.created_at))::timestamptz as written_at, 'writer'::text as kind, public.session_use_writer(t.author) as writer, null::text[] as unseen
     from given_rows t where (t.issue_key is null and exists (select from public.artifacts file where file.id = t.artifact_id and file.session_id is not null)) and (case when (t.author) ->> 'kind' = 'session' then (t.author) ->> 'id' else (t.author) -> 'act' ->> 'session' end) is not null
     union all
     select above.*
     from given_rows t join public.artifacts p on (p.id = t.artifact_id) and (t.origin_depth <> 0 or cardinality(given_path) <> 0)
     cross join lateral public.artifacts_session_origins(jsonb_build_object('created_by', p.created_by, 'id', p.id, 'project_key', p.project_key, 'session_id', p.session_id, 'writer_origin', p.writer_origin), given_path || ('asks:' || jsonb_build_object('id', t.id)::text)) above
-  ) origin(entry, session, written_at, kind, writer) where origin.session is null or origin.session <> '';
+  ) origin(entry, session, written_at, kind, writer, unseen) where origin.session is null or origin.session <> '';
 end
 $$;
 revoke all on function public.asks_session_origins(jsonb, text[]) from public;
 create or replace function public.broadcasts_session_origins(given_row jsonb, given_path text[])
-returns table(entry text, session text, written_at timestamptz, kind text, writer text)
+returns table(entry text, session text, written_at timestamptz, kind text, writer text, unseen text[])
 language plpgsql stable security definer set search_path = pg_catalog, public, pg_temp as $$
 #variable_conflict use_column
 begin
@@ -96,18 +96,18 @@ begin
     select 0 as origin_depth, t.* from jsonb_populate_record(null::public.broadcasts, given_row) t where 'broadcasts:' || jsonb_build_object('id', t.id)::text <> all(given_path)
   )
   select origin.* from (
-    select 'broadcasts:' || jsonb_build_object('id', t.id)::text as entry, (case when (t.author) ->> 'kind' = 'session' then (t.author) ->> 'id' else (t.author) -> 'act' ->> 'session' end)::text as session, (t.created_at)::timestamptz as written_at, 'writer'::text as kind, public.session_use_writer(t.author) as writer
+    select 'broadcasts:' || jsonb_build_object('id', t.id)::text as entry, (case when (t.author) ->> 'kind' = 'session' then (t.author) ->> 'id' else (t.author) -> 'act' ->> 'session' end)::text as session, (t.created_at)::timestamptz as written_at, 'writer'::text as kind, public.session_use_writer(t.author) as writer, null::text[] as unseen
     from given_rows t where (case when (t.author) ->> 'kind' = 'session' then (t.author) ->> 'id' else (t.author) -> 'act' ->> 'session' end) is not null
     union all
     select above.*
     from given_rows t join public.messages p on (p.broadcast_id = t.id)
     cross join lateral public.messages_session_origins(jsonb_build_object('author', p.author, 'body', p.body, 'created_at', p.created_at, 'edited_at', p.edited_at, 'id', p.id, 'in_reply_to', p.in_reply_to, 'issue_key', p.issue_key, 'recipient_decided', p.recipient_decided, 'replies_to_block', p.replies_to_block, 'replies_to_quote', p.replies_to_quote, 'target', p.target, 'undelivered_event_ids', p.undelivered_event_ids, 'undelivered_role', p.undelivered_role), given_path || ('broadcasts:' || jsonb_build_object('id', t.id)::text)) above
-  ) origin(entry, session, written_at, kind, writer) where origin.session is null or origin.session <> '';
+  ) origin(entry, session, written_at, kind, writer, unseen) where origin.session is null or origin.session <> '';
 end
 $$;
 revoke all on function public.broadcasts_session_origins(jsonb, text[]) from public;
 create or replace function public.comment_deliveries_session_origins(given_row jsonb, given_path text[])
-returns table(entry text, session text, written_at timestamptz, kind text, writer text)
+returns table(entry text, session text, written_at timestamptz, kind text, writer text, unseen text[])
 language plpgsql stable security definer set search_path = pg_catalog, public, pg_temp as $$
 #variable_conflict use_column
 begin
@@ -115,18 +115,18 @@ begin
     select 0 as origin_depth, t.* from jsonb_populate_record(null::public.comment_deliveries, given_row) t where 'comment_deliveries:' || jsonb_build_object('comment_id', t.comment_id, 'target', t.target, 'attempt', t.attempt)::text <> all(given_path)
   )
   select origin.* from (
-    select 'comment_deliveries:' || jsonb_build_object('comment_id', t.comment_id, 'target', t.target, 'attempt', t.attempt)::text as entry, (case when (t.error_author) ->> 'kind' = 'session' then (t.error_author) ->> 'id' else (t.error_author) -> 'act' ->> 'session' end)::text as session, (null::timestamptz)::timestamptz as written_at, 'writer'::text as kind, public.session_use_writer(t.error_author) as writer
-    from given_rows t where (t.error is not null) and (case when (t.error_author) ->> 'kind' = 'session' then (t.error_author) ->> 'id' else (t.error_author) -> 'act' ->> 'session' end) is not null
+    select 'comment_deliveries:' || jsonb_build_object('comment_id', t.comment_id, 'target', t.target, 'attempt', t.attempt)::text as entry, (case when (t.error_author) ->> 'kind' = 'session' then (t.error_author) ->> 'id' else (t.error_author) -> 'act' ->> 'session' end)::text as session, (null::timestamptz)::timestamptz as written_at, 'writer'::text as kind, public.session_use_writer(t.error_author) as writer, null::text[] as unseen
+    from given_rows t where (t.error is not null and t.error_event_id is null) and (case when (t.error_author) ->> 'kind' = 'session' then (t.error_author) ->> 'id' else (t.error_author) -> 'act' ->> 'session' end) is not null
     union all
     select above.*
     from given_rows t join public.comments p on (p.id = t.comment_id)
     cross join lateral public.comments_session_origins(jsonb_build_object('artifact_id', p.artifact_id, 'author', p.author, 'created_at', p.created_at, 'edited_at', p.edited_at, 'id', p.id, 'issue_key', p.issue_key), given_path || ('comment_deliveries:' || jsonb_build_object('comment_id', t.comment_id, 'target', t.target, 'attempt', t.attempt)::text)) above
-  ) origin(entry, session, written_at, kind, writer) where origin.session is null or origin.session <> '';
+  ) origin(entry, session, written_at, kind, writer, unseen) where origin.session is null or origin.session <> '';
 end
 $$;
 revoke all on function public.comment_deliveries_session_origins(jsonb, text[]) from public;
 create or replace function public.comments_session_origins(given_row jsonb, given_path text[])
-returns table(entry text, session text, written_at timestamptz, kind text, writer text)
+returns table(entry text, session text, written_at timestamptz, kind text, writer text, unseen text[])
 language plpgsql stable security definer set search_path = pg_catalog, public, pg_temp as $$
 #variable_conflict use_column
 begin
@@ -134,18 +134,18 @@ begin
     select 0 as origin_depth, t.* from jsonb_populate_record(null::public.comments, given_row) t where 'comments:' || jsonb_build_object('id', t.id)::text <> all(given_path)
   )
   select origin.* from (
-    select 'comments:' || jsonb_build_object('id', t.id)::text as entry, (case when (t.author) ->> 'kind' = 'session' then (t.author) ->> 'id' else (t.author) -> 'act' ->> 'session' end)::text as session, (coalesce(t.edited_at, t.created_at))::timestamptz as written_at, 'writer'::text as kind, public.session_use_writer(t.author) as writer
+    select 'comments:' || jsonb_build_object('id', t.id)::text as entry, (case when (t.author) ->> 'kind' = 'session' then (t.author) ->> 'id' else (t.author) -> 'act' ->> 'session' end)::text as session, (coalesce(t.edited_at, t.created_at))::timestamptz as written_at, 'writer'::text as kind, public.session_use_writer(t.author) as writer, null::text[] as unseen
     from given_rows t where (t.issue_key is null and exists (select from public.artifacts file where file.id = t.artifact_id and file.session_id is not null)) and (case when (t.author) ->> 'kind' = 'session' then (t.author) ->> 'id' else (t.author) -> 'act' ->> 'session' end) is not null
     union all
     select above.*
     from given_rows t join public.artifacts p on (p.id = t.artifact_id) and (t.origin_depth <> 0 or cardinality(given_path) <> 0)
     cross join lateral public.artifacts_session_origins(jsonb_build_object('created_by', p.created_by, 'id', p.id, 'project_key', p.project_key, 'session_id', p.session_id, 'writer_origin', p.writer_origin), given_path || ('comments:' || jsonb_build_object('id', t.id)::text)) above
-  ) origin(entry, session, written_at, kind, writer) where origin.session is null or origin.session <> '';
+  ) origin(entry, session, written_at, kind, writer, unseen) where origin.session is null or origin.session <> '';
 end
 $$;
 revoke all on function public.comments_session_origins(jsonb, text[]) from public;
 create or replace function public.decision_keeps_session_origins(given_row jsonb, given_path text[])
-returns table(entry text, session text, written_at timestamptz, kind text, writer text)
+returns table(entry text, session text, written_at timestamptz, kind text, writer text, unseen text[])
 language plpgsql stable security definer set search_path = pg_catalog, public, pg_temp as $$
 #variable_conflict use_column
 begin
@@ -153,19 +153,19 @@ begin
     select 0 as origin_depth, t.* from jsonb_populate_record(null::public.decision_keeps, given_row) t where 'decision_keeps:' || jsonb_build_object('artifact_id', t.artifact_id, 'block_id', t.block_id)::text <> all(given_path)
   )
   select origin.* from (
-    select 'decision_keeps:' || jsonb_build_object('artifact_id', t.artifact_id, 'block_id', t.block_id)::text as entry, ((select file.session_id from public.artifacts file where file.id = t.artifact_id))::text as session, (null::timestamptz)::timestamptz as written_at, 'conversation'::text as kind, public.session_use_writer(jsonb_build_object('kind', 'user', 'id', t.kept_by)) as writer
+    select 'decision_keeps:' || jsonb_build_object('artifact_id', t.artifact_id, 'block_id', t.block_id)::text as entry, ((select file.session_id from public.artifacts file where file.id = t.artifact_id))::text as session, (null::timestamptz)::timestamptz as written_at, 'conversation'::text as kind, public.session_use_writer(jsonb_build_object('kind', 'user', 'id', t.kept_by)) as writer, null::text[] as unseen
     from given_rows t where exists (select from public.artifacts file where file.id = t.artifact_id and file.session_id is not null and coalesce(file.writer_origin, '') not in ('unseen-session', 'absent-session')
 		and not exists (select from public.artifact_versions first where first.artifact_id = file.id and first.number = 1 and not (coalesce(first.writer_origin, '') not in ('unseen-session', 'absent-session')))) and (true)
     union all
     select above.*
     from given_rows t join public.artifacts p on (p.id = t.artifact_id and p.session_id is null and p.project_key is not null) and (t.origin_depth <> 0 or cardinality(given_path) <> 0)
     cross join lateral public.artifacts_session_origins(jsonb_build_object('created_by', p.created_by, 'id', p.id, 'project_key', p.project_key, 'session_id', p.session_id, 'writer_origin', p.writer_origin), given_path || ('decision_keeps:' || jsonb_build_object('artifact_id', t.artifact_id, 'block_id', t.block_id)::text)) above
-  ) origin(entry, session, written_at, kind, writer) where origin.session is null or origin.session <> '';
+  ) origin(entry, session, written_at, kind, writer, unseen) where origin.session is null or origin.session <> '';
 end
 $$;
 revoke all on function public.decision_keeps_session_origins(jsonb, text[]) from public;
 create or replace function public.definitions_session_origins(given_row jsonb, given_path text[])
-returns table(entry text, session text, written_at timestamptz, kind text, writer text)
+returns table(entry text, session text, written_at timestamptz, kind text, writer text, unseen text[])
 language plpgsql stable security definer set search_path = pg_catalog, public, pg_temp as $$
 #variable_conflict use_column
 begin
@@ -173,17 +173,17 @@ begin
     select 0 as origin_depth, t.* from jsonb_populate_record(null::public.definitions, given_row) t where 'definitions:' || jsonb_build_object('id', t.id)::text <> all(given_path)
   )
   select origin.* from (
-    select 'definitions:' || jsonb_build_object('id', t.id)::text as entry, (t.writer)::text as session, (t.created_at)::timestamptz as written_at, 'recipient'::text as kind, public.session_use_writer(jsonb_build_object('kind', 'user', 'id', t.person)) as writer
+    select 'definitions:' || jsonb_build_object('id', t.id)::text as entry, (t.writer)::text as session, (t.created_at)::timestamptz as written_at, 'recipient'::text as kind, public.session_use_writer(jsonb_build_object('kind', 'user', 'id', t.person)) as writer, (select held.project_keys from public.session_use_unseen held where held.definition_id = t.id and held.session_id = (t.writer)::text) as unseen
     from given_rows t where t.writer is not null and t.agent_question is not null and (not exists (select from public.artifacts subject where subject.id = t.artifact_id and subject.session_id is null and subject.project_key is not null)
 		and not exists (select from public.asks subject left join public.artifacts document on document.id = subject.artifact_id
 			where subject.id = t.ask_id and (subject.issue_key is not null or document.session_id is null and document.project_key is not null)))
     union all
-    select 'definitions:' || jsonb_build_object('id', t.id)::text as entry, (t.writer)::text as session, (t.agent_answered_at)::timestamptz as written_at, 'writer'::text as kind, 'session:' || t.writer as writer
+    select 'definitions:' || jsonb_build_object('id', t.id)::text as entry, (t.writer)::text as session, (t.agent_answered_at)::timestamptz as written_at, 'writer'::text as kind, 'session:' || t.writer as writer, null::text[] as unseen
     from given_rows t where t.writer is not null and t.agent_answer is not null and (not exists (select from public.artifacts subject where subject.id = t.artifact_id and subject.session_id is null and subject.project_key is not null)
 		and not exists (select from public.asks subject left join public.artifacts document on document.id = subject.artifact_id
 			where subject.id = t.ask_id and (subject.issue_key is not null or document.session_id is null and document.project_key is not null)))
     union all
-    select 'definitions:' || jsonb_build_object('id', t.id)::text as entry, ((select file.session_id from public.artifacts file where file.id = t.artifact_id))::text as session, (t.created_at)::timestamptz as written_at, 'conversation'::text as kind, public.session_use_writer(jsonb_build_object('kind', 'user', 'id', t.person)) as writer
+    select 'definitions:' || jsonb_build_object('id', t.id)::text as entry, ((select file.session_id from public.artifacts file where file.id = t.artifact_id))::text as session, (t.created_at)::timestamptz as written_at, 'conversation'::text as kind, public.session_use_writer(jsonb_build_object('kind', 'user', 'id', t.person)) as writer, null::text[] as unseen
     from given_rows t where exists (select from public.artifacts file where file.id = t.artifact_id and file.session_id is not null and coalesce(file.writer_origin, '') not in ('unseen-session', 'absent-session')
 		and not exists (select from public.artifact_versions first where first.artifact_id = file.id and first.number = 1 and not (coalesce(first.writer_origin, '') not in ('unseen-session', 'absent-session')))) and (true)
     union all
@@ -194,12 +194,12 @@ begin
     select above.*
     from given_rows t join public.artifacts p on (p.id = t.artifact_id and p.session_id is null and p.project_key is not null) and (t.origin_depth <> 0 or cardinality(given_path) <> 0)
     cross join lateral public.artifacts_session_origins(jsonb_build_object('created_by', p.created_by, 'id', p.id, 'project_key', p.project_key, 'session_id', p.session_id, 'writer_origin', p.writer_origin), given_path || ('definitions:' || jsonb_build_object('id', t.id)::text)) above
-  ) origin(entry, session, written_at, kind, writer) where origin.session is null or origin.session <> '';
+  ) origin(entry, session, written_at, kind, writer, unseen) where origin.session is null or origin.session <> '';
 end
 $$;
 revoke all on function public.definitions_session_origins(jsonb, text[]) from public;
 create or replace function public.delivery_intents_session_origins(given_row jsonb, given_path text[])
-returns table(entry text, session text, written_at timestamptz, kind text, writer text)
+returns table(entry text, session text, written_at timestamptz, kind text, writer text, unseen text[])
 language plpgsql stable security definer set search_path = pg_catalog, public, pg_temp as $$
 #variable_conflict use_column
 begin
@@ -214,12 +214,12 @@ begin
     select above.*
     from given_rows t join public.messages p on (t.post_kind in ('message', 'broadcast') and p.id = t.post_id)
     cross join lateral public.messages_session_origins(jsonb_build_object('author', p.author, 'body', p.body, 'created_at', p.created_at, 'edited_at', p.edited_at, 'id', p.id, 'in_reply_to', p.in_reply_to, 'issue_key', p.issue_key, 'recipient_decided', p.recipient_decided, 'replies_to_block', p.replies_to_block, 'replies_to_quote', p.replies_to_quote, 'target', p.target, 'undelivered_event_ids', p.undelivered_event_ids, 'undelivered_role', p.undelivered_role), given_path || ('delivery_intents:' || jsonb_build_object('id', t.id)::text)) above
-  ) origin(entry, session, written_at, kind, writer) where origin.session is null or origin.session <> '';
+  ) origin(entry, session, written_at, kind, writer, unseen) where origin.session is null or origin.session <> '';
 end
 $$;
 revoke all on function public.delivery_intents_session_origins(jsonb, text[]) from public;
 create or replace function public.doc_checkpoints_session_origins(given_row jsonb, given_path text[])
-returns table(entry text, session text, written_at timestamptz, kind text, writer text)
+returns table(entry text, session text, written_at timestamptz, kind text, writer text, unseen text[])
 language plpgsql stable security definer set search_path = pg_catalog, public, pg_temp as $$
 #variable_conflict use_column
 begin
@@ -230,12 +230,12 @@ begin
     select above.*
     from given_rows t join public.artifacts p on (p.id = t.artifact_id)
     cross join lateral public.artifacts_session_origins(jsonb_build_object('created_by', p.created_by, 'id', p.id, 'project_key', p.project_key, 'session_id', p.session_id, 'writer_origin', p.writer_origin), given_path || ('doc_checkpoints:' || jsonb_build_object('artifact_id', t.artifact_id)::text)) above
-  ) origin(entry, session, written_at, kind, writer) where origin.session is null or origin.session <> '';
+  ) origin(entry, session, written_at, kind, writer, unseen) where origin.session is null or origin.session <> '';
 end
 $$;
 revoke all on function public.doc_checkpoints_session_origins(jsonb, text[]) from public;
 create or replace function public.doc_snapshots_session_origins(given_row jsonb, given_path text[])
-returns table(entry text, session text, written_at timestamptz, kind text, writer text)
+returns table(entry text, session text, written_at timestamptz, kind text, writer text, unseen text[])
 language plpgsql stable security definer set search_path = pg_catalog, public, pg_temp as $$
 #variable_conflict use_column
 begin
@@ -246,12 +246,12 @@ begin
     select above.*
     from given_rows t join public.artifacts p on (p.id = t.artifact_id)
     cross join lateral public.artifacts_session_origins(jsonb_build_object('created_by', p.created_by, 'id', p.id, 'project_key', p.project_key, 'session_id', p.session_id, 'writer_origin', p.writer_origin), given_path || ('doc_snapshots:' || jsonb_build_object('artifact_id', t.artifact_id, 'name', t.name)::text)) above
-  ) origin(entry, session, written_at, kind, writer) where origin.session is null or origin.session <> '';
+  ) origin(entry, session, written_at, kind, writer, unseen) where origin.session is null or origin.session <> '';
 end
 $$;
 revoke all on function public.doc_snapshots_session_origins(jsonb, text[]) from public;
 create or replace function public.doc_updates_session_origins(given_row jsonb, given_path text[])
-returns table(entry text, session text, written_at timestamptz, kind text, writer text)
+returns table(entry text, session text, written_at timestamptz, kind text, writer text, unseen text[])
 language plpgsql stable security definer set search_path = pg_catalog, public, pg_temp as $$
 #variable_conflict use_column
 begin
@@ -262,12 +262,12 @@ begin
     select above.*
     from given_rows t join public.artifacts p on (p.id = t.artifact_id)
     cross join lateral public.artifacts_session_origins(jsonb_build_object('created_by', p.created_by, 'id', p.id, 'project_key', p.project_key, 'session_id', p.session_id, 'writer_origin', p.writer_origin), given_path || ('doc_updates:' || jsonb_build_object('artifact_id', t.artifact_id, 'version', t.version)::text)) above
-  ) origin(entry, session, written_at, kind, writer) where origin.session is null or origin.session <> '';
+  ) origin(entry, session, written_at, kind, writer, unseen) where origin.session is null or origin.session <> '';
 end
 $$;
 revoke all on function public.doc_updates_session_origins(jsonb, text[]) from public;
 create or replace function public.document_block_texts_session_origins(given_row jsonb, given_path text[])
-returns table(entry text, session text, written_at timestamptz, kind text, writer text)
+returns table(entry text, session text, written_at timestamptz, kind text, writer text, unseen text[])
 language plpgsql stable security definer set search_path = pg_catalog, public, pg_temp as $$
 #variable_conflict use_column
 begin
@@ -278,12 +278,12 @@ begin
     select above.*
     from given_rows t join public.artifact_versions p on (p.artifact_id = t.artifact_id and p.number = t.version)
     cross join lateral public.artifact_versions_session_origins(jsonb_build_object('artifact_id', p.artifact_id, 'authors', p.authors, 'created_at', p.created_at, 'id', p.id, 'writer_origin', p.writer_origin), given_path || ('document_block_texts:' || jsonb_build_object('artifact_id', t.artifact_id, 'block_id', t.block_id, 'version', t.version)::text)) above
-  ) origin(entry, session, written_at, kind, writer) where origin.session is null or origin.session <> '';
+  ) origin(entry, session, written_at, kind, writer, unseen) where origin.session is null or origin.session <> '';
 end
 $$;
 revoke all on function public.document_block_texts_session_origins(jsonb, text[]) from public;
 create or replace function public.document_indexed_versions_session_origins(given_row jsonb, given_path text[])
-returns table(entry text, session text, written_at timestamptz, kind text, writer text)
+returns table(entry text, session text, written_at timestamptz, kind text, writer text, unseen text[])
 language plpgsql stable security definer set search_path = pg_catalog, public, pg_temp as $$
 #variable_conflict use_column
 begin
@@ -294,12 +294,12 @@ begin
     select above.*
     from given_rows t join public.artifact_versions p on (p.artifact_id = t.artifact_id and p.number = t.version)
     cross join lateral public.artifact_versions_session_origins(jsonb_build_object('artifact_id', p.artifact_id, 'authors', p.authors, 'created_at', p.created_at, 'id', p.id, 'writer_origin', p.writer_origin), given_path || ('document_indexed_versions:' || jsonb_build_object('artifact_id', t.artifact_id, 'version', t.version)::text)) above
-  ) origin(entry, session, written_at, kind, writer) where origin.session is null or origin.session <> '';
+  ) origin(entry, session, written_at, kind, writer, unseen) where origin.session is null or origin.session <> '';
 end
 $$;
 revoke all on function public.document_indexed_versions_session_origins(jsonb, text[]) from public;
 create or replace function public.events_session_origins(given_row jsonb, given_path text[])
-returns table(entry text, session text, written_at timestamptz, kind text, writer text)
+returns table(entry text, session text, written_at timestamptz, kind text, writer text, unseen text[])
 language plpgsql stable security definer set search_path = pg_catalog, public, pg_temp as $$
 #variable_conflict use_column
 begin
@@ -310,10 +310,10 @@ begin
     where 'events:' || jsonb_build_object('id', p.id)::text <> all(given_path)
   )
   select origin.* from (
-    select 'events:' || jsonb_build_object('id', t.id)::text as entry, (case when (t.actor) ->> 'kind' = 'session' then (t.actor) ->> 'id' else (t.actor) -> 'act' ->> 'session' end)::text as session, (t.created_at)::timestamptz as written_at, 'writer'::text as kind, public.session_use_writer(t.actor) as writer
-    from given_rows t where (t.issue_key is null and t.project_key is null and (not (exists (select from public.asks p where t.type like 'ask.%' and p.id::text = coalesce(t.payload ->> 'ask_id', t.payload ->> 'id')) or exists (select from public.comments p where t.type like 'comment.%' and p.id::text = coalesce(t.payload ->> 'comment_id', t.payload ->> 'id')) or exists (select from public.messages p where t.type like 'message.%' and p.id::text = coalesce(t.payload ->> 'message_id', t.payload ->> 'id')) or exists (select from public.issues p where t.type in ('child.added', 'child.status', 'child.removed') and p.key = t.payload ->> 'child_key') or exists (select from public.issues p where t.type in ('step.recorded', 'plan.recorded') and p.key = t.payload ->> 'issue') or exists (select from public.projects p where p.key = t.project_key) or exists (select from public.issues p where p.key = t.issue_key) or exists (select from public.artifacts p where p.id = t.artifact_id and p.session_id is null and p.project_key is not null) or exists (select from public.artifact_versions p where t.type = 'references.published' and p.artifact_id::text = t.payload ->> 'artifact_id' and p.artifact_id = (case when (t.payload ->> 'artifact_id') ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (t.payload ->> 'artifact_id')::uuid end) and p.number::text = t.payload ->> 'version' and p.number = (case when (t.payload ->> 'version') ~ '^-?[0-9]{1,18}$' then (t.payload ->> 'version')::bigint end)) or exists (select from public.messages p where t.type like 'message.%' and p.id::text = coalesce(t.payload ->> 'message_id', t.payload ->> 'id')) or exists (select from public.priority_nodes p where t.type = 'priority.updated' and p.kind = 'priority' and p.id = t.payload ->> 'id')))) and (case when (t.actor) ->> 'kind' = 'session' then (t.actor) ->> 'id' else (t.actor) -> 'act' ->> 'session' end) is not null
+    select 'events:' || jsonb_build_object('id', t.id)::text as entry, (case when (t.actor) ->> 'kind' = 'session' then (t.actor) ->> 'id' else (t.actor) -> 'act' ->> 'session' end)::text as session, (t.created_at)::timestamptz as written_at, 'writer'::text as kind, public.session_use_writer(t.actor) as writer, null::text[] as unseen
+    from given_rows t where (t.issue_key is null and t.project_key is null and (not (exists (select from public.asks p where t.type like 'ask.%' and p.id::text = coalesce(t.payload ->> 'ask_id', t.payload ->> 'id')) or exists (select from public.comments p where t.type like 'comment.%' and p.id::text = coalesce(t.payload ->> 'comment_id', t.payload ->> 'id')) or exists (select from public.messages p where t.type like 'message.%' and p.id::text = coalesce(t.payload ->> 'message_id', t.payload ->> 'id')) or exists (select from public.issues p where t.type in ('child.added', 'child.status', 'child.removed') and p.key = t.payload ->> 'child_key') or exists (select from public.issues p where t.type in ('step.recorded', 'plan.recorded') and p.key = t.payload ->> 'issue') or exists (select from public.projects p where p.key = t.project_key) or exists (select from public.issues p where p.key = t.issue_key) or exists (select from public.artifacts p where p.id = t.artifact_id and p.session_id is null and p.project_key is not null) or exists (select from public.artifact_versions p where t.type = 'references.published' and p.artifact_id::text = t.payload ->> 'artifact_id' and p.artifact_id = (case when (t.payload ->> 'artifact_id') ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (t.payload ->> 'artifact_id')::uuid end) and p.number::text = t.payload ->> 'version' and p.number = (case when (t.payload ->> 'version') ~ '^-?[0-9]{1,18}$' then (t.payload ->> 'version')::bigint end)) or exists (select from public.messages p where t.type like 'message.%' and p.id::text = coalesce(t.payload ->> 'message_id', t.payload ->> 'id')) or exists (select from public.priority_nodes p where t.type = 'priority.updated' and p.kind = 'priority' and p.id = t.payload ->> 'id')) or t.type in ('message.delivery', 'comment.delivery') and t.payload ->> 'error' <> '' and (t.artifact_id is null or exists (select from public.artifacts file where file.id = t.artifact_id and file.session_id is not null)))) and (case when (t.actor) ->> 'kind' = 'session' then (t.actor) ->> 'id' else (t.actor) -> 'act' ->> 'session' end) is not null
     union all
-    select 'events:' || jsonb_build_object('id', t.id)::text as entry, ((select file.session_id from public.artifacts file where file.id = t.artifact_id))::text as session, (t.created_at)::timestamptz as written_at, 'conversation'::text as kind, public.session_use_writer(t.actor) as writer
+    select 'events:' || jsonb_build_object('id', t.id)::text as entry, ((select file.session_id from public.artifacts file where file.id = t.artifact_id))::text as session, (t.created_at)::timestamptz as written_at, 'conversation'::text as kind, public.session_use_writer(t.actor) as writer, null::text[] as unseen
     from given_rows t where exists (select from public.artifacts file where file.id = t.artifact_id and file.session_id is not null and coalesce(file.writer_origin, '') not in ('unseen-session', 'absent-session')
 		and not exists (select from public.artifact_versions first where first.artifact_id = file.id and first.number = 1 and not (coalesce(first.writer_origin, '') not in ('unseen-session', 'absent-session')))) and (t.issue_key is null and t.project_key is null)
     union all
@@ -323,11 +323,11 @@ begin
     union all
     select above.*
     from given_rows t join public.message_deliveries p on (t.type = 'message.delivery' and p.message_id::text = t.payload ->> 'message_id' and p.message_id = (case when (t.payload ->> 'message_id') ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (t.payload ->> 'message_id')::uuid end) and p.attempt::text = t.payload ->> 'attempt')
-    cross join lateral public.message_deliveries_session_origins(jsonb_build_object('attempt', p.attempt, 'error', p.error, 'error_author', p.error_author, 'message_id', p.message_id), given_path || ('events:' || jsonb_build_object('id', t.id)::text)) above
+    cross join lateral public.message_deliveries_session_origins(jsonb_build_object('attempt', p.attempt, 'error', p.error, 'error_author', p.error_author, 'error_event_id', p.error_event_id, 'message_id', p.message_id), given_path || ('events:' || jsonb_build_object('id', t.id)::text)) above
     union all
     select above.*
     from given_rows t join public.comment_deliveries p on (t.type = 'comment.delivery' and p.comment_id::text = t.payload ->> 'comment_id' and p.comment_id = (case when (t.payload ->> 'comment_id') ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (t.payload ->> 'comment_id')::uuid end) and p.attempt::text = t.payload ->> 'attempt' and p.target = t.payload ->> 'target')
-    cross join lateral public.comment_deliveries_session_origins(jsonb_build_object('attempt', p.attempt, 'comment_id', p.comment_id, 'error', p.error, 'error_author', p.error_author, 'target', p.target), given_path || ('events:' || jsonb_build_object('id', t.id)::text)) above
+    cross join lateral public.comment_deliveries_session_origins(jsonb_build_object('attempt', p.attempt, 'comment_id', p.comment_id, 'error', p.error, 'error_author', p.error_author, 'error_event_id', p.error_event_id, 'target', p.target), given_path || ('events:' || jsonb_build_object('id', t.id)::text)) above
     union all
     select above.*
     from given_rows t join public.asks p on (t.type like 'ask.%' and p.id::text = coalesce(t.payload ->> 'ask_id', t.payload ->> 'id'))
@@ -344,12 +344,12 @@ begin
     select above.*
     from given_rows t join public.artifact_versions p on (t.type = 'references.published' and p.artifact_id::text = t.payload ->> 'artifact_id' and p.artifact_id = (case when (t.payload ->> 'artifact_id') ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (t.payload ->> 'artifact_id')::uuid end) and p.number::text = t.payload ->> 'version' and p.number = (case when (t.payload ->> 'version') ~ '^-?[0-9]{1,18}$' then (t.payload ->> 'version')::bigint end))
     cross join lateral public.artifact_versions_session_origins(jsonb_build_object('artifact_id', p.artifact_id, 'authors', p.authors, 'created_at', p.created_at, 'id', p.id, 'writer_origin', p.writer_origin), given_path || ('events:' || jsonb_build_object('id', t.id)::text)) above
-  ) origin(entry, session, written_at, kind, writer) where origin.session is null or origin.session <> '';
+  ) origin(entry, session, written_at, kind, writer, unseen) where origin.session is null or origin.session <> '';
 end
 $$;
 revoke all on function public.events_session_origins(jsonb, text[]) from public;
 create or replace function public.going_plans_session_origins(given_row jsonb, given_path text[])
-returns table(entry text, session text, written_at timestamptz, kind text, writer text)
+returns table(entry text, session text, written_at timestamptz, kind text, writer text, unseen text[])
 language plpgsql stable security definer set search_path = pg_catalog, public, pg_temp as $$
 #variable_conflict use_column
 begin
@@ -360,12 +360,12 @@ begin
     select above.*
     from given_rows t join public.going_runs p on (p.id = t.run_id) and (t.origin_depth <> 0 or cardinality(given_path) <> 0)
     cross join lateral public.going_runs_session_origins(jsonb_build_object('author_login', p.author_login, 'caller_id', p.caller_id, 'caller_kind', p.caller_kind, 'context', p.context, 'continues', p.continues, 'created_at', p.created_at, 'id', p.id, 'writer_decides', p.writer_decides), given_path || ('going_plans:' || jsonb_build_object('run_id', t.run_id, 'plan', t.plan)::text)) above
-  ) origin(entry, session, written_at, kind, writer) where origin.session is null or origin.session <> '';
+  ) origin(entry, session, written_at, kind, writer, unseen) where origin.session is null or origin.session <> '';
 end
 $$;
 revoke all on function public.going_plans_session_origins(jsonb, text[]) from public;
 create or replace function public.going_request_posts_session_origins(given_row jsonb, given_path text[])
-returns table(entry text, session text, written_at timestamptz, kind text, writer text)
+returns table(entry text, session text, written_at timestamptz, kind text, writer text, unseen text[])
 language plpgsql stable security definer set search_path = pg_catalog, public, pg_temp as $$
 #variable_conflict use_column
 begin
@@ -380,12 +380,12 @@ begin
     select above.*
     from given_rows t join public.comments p on (p.id = t.comment_id) and (t.origin_depth <> 0 or cardinality(given_path) <> 0)
     cross join lateral public.comments_session_origins(jsonb_build_object('artifact_id', p.artifact_id, 'author', p.author, 'created_at', p.created_at, 'edited_at', p.edited_at, 'id', p.id, 'issue_key', p.issue_key), given_path || ('going_request_posts:' || jsonb_build_object()::text)) above
-  ) origin(entry, session, written_at, kind, writer) where origin.session is null or origin.session <> '';
+  ) origin(entry, session, written_at, kind, writer, unseen) where origin.session is null or origin.session <> '';
 end
 $$;
 revoke all on function public.going_request_posts_session_origins(jsonb, text[]) from public;
 create or replace function public.going_requests_session_origins(given_row jsonb, given_path text[])
-returns table(entry text, session text, written_at timestamptz, kind text, writer text)
+returns table(entry text, session text, written_at timestamptz, kind text, writer text, unseen text[])
 language plpgsql stable security definer set search_path = pg_catalog, public, pg_temp as $$
 #variable_conflict use_column
 begin
@@ -393,18 +393,18 @@ begin
     select 0 as origin_depth, t.* from jsonb_populate_record(null::public.going_requests, given_row) t where 'going_requests:' || jsonb_build_object('id', t.id)::text <> all(given_path)
   )
   select origin.* from (
-    select 'going_requests:' || jsonb_build_object('id', t.id)::text as entry, (case when (t.author) ->> 'kind' = 'session' then (t.author) ->> 'id' else (t.author) -> 'act' ->> 'session' end)::text as session, (t.created_at)::timestamptz as written_at, 'writer'::text as kind, public.session_use_writer(t.author) as writer
-    from given_rows t where (coalesce(t.writer_decides, (not (exists (select from public.projects p where p.key = t.project and (nullif(current_setting('dispatch.viewer_open', true), '') is null or p.key = any((select public.dispatch_viewer_projects())::text[]))))))) and (case when (t.author) ->> 'kind' = 'session' then (t.author) ->> 'id' else (t.author) -> 'act' ->> 'session' end) is not null
+    select 'going_requests:' || jsonb_build_object('id', t.id)::text as entry, (case when (t.author) ->> 'kind' = 'session' then (t.author) ->> 'id' else (t.author) -> 'act' ->> 'session' end)::text as session, (t.created_at)::timestamptz as written_at, 'writer'::text as kind, public.session_use_writer(t.author) as writer, null::text[] as unseen
+    from given_rows t where (case when (t.author) ->> 'kind' = 'session' then (t.author) ->> 'id' else (t.author) -> 'act' ->> 'session' end) is not null
     union all
     select above.*
     from given_rows t join public.going_request_posts p on (p.request_id = t.id)
     cross join lateral public.going_request_posts_session_origins(jsonb_build_object('comment_id', p.comment_id, 'message_id', p.message_id), given_path || ('going_requests:' || jsonb_build_object('id', t.id)::text)) above
-  ) origin(entry, session, written_at, kind, writer) where origin.session is null or origin.session <> '';
+  ) origin(entry, session, written_at, kind, writer, unseen) where origin.session is null or origin.session <> '';
 end
 $$;
 revoke all on function public.going_requests_session_origins(jsonb, text[]) from public;
 create or replace function public.going_run_events_session_origins(given_row jsonb, given_path text[])
-returns table(entry text, session text, written_at timestamptz, kind text, writer text)
+returns table(entry text, session text, written_at timestamptz, kind text, writer text, unseen text[])
 language plpgsql stable security definer set search_path = pg_catalog, public, pg_temp as $$
 #variable_conflict use_column
 begin
@@ -419,12 +419,12 @@ begin
     select above.*
     from given_rows t join public.going_plans p on (t.name = 'plan' and p.run_id = t.run_id and p.plan::text = t.data ->> 'plan')
     cross join lateral public.going_plans_session_origins(jsonb_build_object('plan', p.plan, 'run_id', p.run_id), given_path || ('going_run_events:' || jsonb_build_object('run_id', t.run_id, 'sequence', t.sequence)::text)) above
-  ) origin(entry, session, written_at, kind, writer) where origin.session is null or origin.session <> '';
+  ) origin(entry, session, written_at, kind, writer, unseen) where origin.session is null or origin.session <> '';
 end
 $$;
 revoke all on function public.going_run_events_session_origins(jsonb, text[]) from public;
 create or replace function public.going_runs_session_origins(given_row jsonb, given_path text[])
-returns table(entry text, session text, written_at timestamptz, kind text, writer text)
+returns table(entry text, session text, written_at timestamptz, kind text, writer text, unseen text[])
 language plpgsql stable security definer set search_path = pg_catalog, public, pg_temp as $$
 #variable_conflict use_column
 begin
@@ -435,17 +435,17 @@ begin
     where 'going_runs:' || jsonb_build_object('id', p.id)::text <> all(given_path)
   )
   select origin.* from (
-    select 'going_runs:' || jsonb_build_object('id', t.id)::text as entry, (case when t.caller_kind = 'session' and octet_length(t.caller_id) < 253 then t.caller_id end)::text as session, (t.created_at)::timestamptz as written_at, 'writer'::text as kind, public.session_use_writer(jsonb_build_object('kind', 'user', 'id', t.author_login)) as writer
-    from given_rows t where case when t.caller_kind = 'session' and octet_length(t.caller_id) < 253 then t.caller_id end is not null and coalesce(t.writer_decides, (not (exists (select from public.issues p where p.key = t.context ->> 'issue' and (nullif(current_setting('dispatch.viewer_open', true), '') is null or p.project_key = any((select public.dispatch_viewer_projects())::text[]))) or exists (select from public.projects p where p.key = t.context ->> 'project' and (nullif(current_setting('dispatch.viewer_open', true), '') is null or p.key = any((select public.dispatch_viewer_projects())::text[]))))))
+    select 'going_runs:' || jsonb_build_object('id', t.id)::text as entry, (case when t.caller_kind = 'session' and octet_length(t.caller_id) < 253 then t.caller_id end)::text as session, (t.created_at)::timestamptz as written_at, 'writer'::text as kind, public.session_use_writer(jsonb_build_object('kind', 'user', 'id', t.author_login)) as writer, null::text[] as unseen
+    from given_rows t where case when t.caller_kind = 'session' and octet_length(t.caller_id) < 253 then t.caller_id end is not null and (coalesce(t.writer_decides, false) or not (exists (select from public.issues p where p.key = t.context ->> 'issue' and (nullif(current_setting('dispatch.viewer_open', true), '') is null or p.project_key = any((select public.dispatch_viewer_projects())::text[])))))
     union all
-    select 'going_runs:' || jsonb_build_object('id', t.id)::text as entry, (null::text)::text as session, (null::timestamptz)::timestamptz as written_at, 'writer'::text as kind, public.session_use_writer(jsonb_build_object('kind', 'user', 'id', t.author_login)) as writer
-    from given_rows t where t.caller_kind = 'session' and octet_length(t.caller_id) >= 253 and coalesce(t.writer_decides, (not (exists (select from public.issues p where p.key = t.context ->> 'issue' and (nullif(current_setting('dispatch.viewer_open', true), '') is null or p.project_key = any((select public.dispatch_viewer_projects())::text[]))) or exists (select from public.projects p where p.key = t.context ->> 'project' and (nullif(current_setting('dispatch.viewer_open', true), '') is null or p.key = any((select public.dispatch_viewer_projects())::text[]))))))
-  ) origin(entry, session, written_at, kind, writer) where origin.session is null or origin.session <> '';
+    select 'going_runs:' || jsonb_build_object('id', t.id)::text as entry, (null::text)::text as session, (null::timestamptz)::timestamptz as written_at, 'writer'::text as kind, public.session_use_writer(jsonb_build_object('kind', 'user', 'id', t.author_login)) as writer, null::text[] as unseen
+    from given_rows t where t.caller_kind = 'session' and octet_length(t.caller_id) >= 253 and (coalesce(t.writer_decides, false) or not (exists (select from public.issues p where p.key = t.context ->> 'issue' and (nullif(current_setting('dispatch.viewer_open', true), '') is null or p.project_key = any((select public.dispatch_viewer_projects())::text[])))))
+  ) origin(entry, session, written_at, kind, writer, unseen) where origin.session is null or origin.session <> '';
 end
 $$;
 revoke all on function public.going_runs_session_origins(jsonb, text[]) from public;
 create or replace function public.graph_nodes_session_origins(given_row jsonb, given_path text[])
-returns table(entry text, session text, written_at timestamptz, kind text, writer text)
+returns table(entry text, session text, written_at timestamptz, kind text, writer text, unseen text[])
 language plpgsql stable security definer set search_path = pg_catalog, public, pg_temp as $$
 #variable_conflict use_column
 begin
@@ -453,8 +453,8 @@ begin
     select 0 as origin_depth, t.* from jsonb_populate_record(null::public.graph_nodes, given_row) t where 'graph_nodes:' || jsonb_build_object('kind', t.kind, 'id', t.id)::text <> all(given_path)
   )
   select origin.* from (
-    select 'graph_nodes:' || jsonb_build_object('kind', t.kind, 'id', t.id)::text as entry, (case when (t.made_by) ->> 'kind' = 'session' then (t.made_by) ->> 'id' else (t.made_by) -> 'act' ->> 'session' end)::text as session, (t.made_at)::timestamptz as written_at, 'writer'::text as kind, public.session_use_writer(t.made_by) as writer
-    from given_rows t where (t.kind = 'interaction' and t.attributes ->> 'source' = 'going_requests' and t.project_key is null) and (case when (t.made_by) ->> 'kind' = 'session' then (t.made_by) ->> 'id' else (t.made_by) -> 'act' ->> 'session' end) is not null
+    select 'graph_nodes:' || jsonb_build_object('kind', t.kind, 'id', t.id)::text as entry, (case when (t.made_by) ->> 'kind' = 'session' then (t.made_by) ->> 'id' else (t.made_by) -> 'act' ->> 'session' end)::text as session, (t.made_at)::timestamptz as written_at, 'writer'::text as kind, public.session_use_writer(t.made_by) as writer, null::text[] as unseen
+    from given_rows t where (t.kind = 'interaction' and t.attributes ->> 'source' = 'going_requests') and (case when (t.made_by) ->> 'kind' = 'session' then (t.made_by) ->> 'id' else (t.made_by) -> 'act' ->> 'session' end) is not null
     union all
     select above.*
     from given_rows t join public.artifacts p on (t.kind in ('artifact', 'document') and (p.ref_key = t.id or p.id::text = t.id)) and (t.origin_depth <> 0 or cardinality(given_path) <> 0)
@@ -487,12 +487,12 @@ begin
     select above.*
     from given_rows t join public.messages p on (t.kind in ('block', 'comment_block', 'ask_block', 'message_block') and t.id like 'message/%' and p.id::text = split_part(split_part(t.id, '#', 1), '/', 2)) and (t.origin_depth <> 0 or cardinality(given_path) <> 0)
     cross join lateral public.messages_session_origins(jsonb_build_object('author', p.author, 'body', p.body, 'created_at', p.created_at, 'edited_at', p.edited_at, 'id', p.id, 'in_reply_to', p.in_reply_to, 'issue_key', p.issue_key, 'recipient_decided', p.recipient_decided, 'replies_to_block', p.replies_to_block, 'replies_to_quote', p.replies_to_quote, 'target', p.target, 'undelivered_event_ids', p.undelivered_event_ids, 'undelivered_role', p.undelivered_role), given_path || ('graph_nodes:' || jsonb_build_object('kind', t.kind, 'id', t.id)::text)) above
-  ) origin(entry, session, written_at, kind, writer) where origin.session is null or origin.session <> '';
+  ) origin(entry, session, written_at, kind, writer, unseen) where origin.session is null or origin.session <> '';
 end
 $$;
 revoke all on function public.graph_nodes_session_origins(jsonb, text[]) from public;
 create or replace function public.graph_tuples_session_origins(given_row jsonb, given_path text[])
-returns table(entry text, session text, written_at timestamptz, kind text, writer text)
+returns table(entry text, session text, written_at timestamptz, kind text, writer text, unseen text[])
 language plpgsql stable security definer set search_path = pg_catalog, public, pg_temp as $$
 #variable_conflict use_column
 begin
@@ -534,25 +534,25 @@ begin
     union all
     select above.*
     from given_rows t join public.graph_nodes p on (t.to_kind <> 'value' and not (t.to_kind = 'person' and t.kind in ('alias_of', 'answered_by', 'authored_by', 'decided_by', 'kept_by', 'removed_by')) and p.kind = case t.to_kind when 'lens_block' then 'block' else t.to_kind end and p.id = t.to_id) and (t.origin_depth <> 0 or cardinality(given_path) <> 0)
-    cross join lateral public.graph_nodes_session_origins(jsonb_build_object('attributes', p.attributes, 'id', p.id, 'kind', p.kind, 'made_at', p.made_at, 'made_by', p.made_by, 'project_key', p.project_key), given_path || ('graph_tuples:' || jsonb_build_object('seq', t.seq)::text)) above
+    cross join lateral public.graph_nodes_session_origins(jsonb_build_object('attributes', p.attributes, 'id', p.id, 'kind', p.kind, 'made_at', p.made_at, 'made_by', p.made_by), given_path || ('graph_tuples:' || jsonb_build_object('seq', t.seq)::text)) above
     union all
     select above.*
     from given_rows t join public.graph_nodes p on (t.to_kind <> 'value' and p.kind = t.from_kind and p.id = t.from_id) and (t.origin_depth <> 0 or cardinality(given_path) <> 0)
-    cross join lateral public.graph_nodes_session_origins(jsonb_build_object('attributes', p.attributes, 'id', p.id, 'kind', p.kind, 'made_at', p.made_at, 'made_by', p.made_by, 'project_key', p.project_key), given_path || ('graph_tuples:' || jsonb_build_object('seq', t.seq)::text)) above
+    cross join lateral public.graph_nodes_session_origins(jsonb_build_object('attributes', p.attributes, 'id', p.id, 'kind', p.kind, 'made_at', p.made_at, 'made_by', p.made_by), given_path || ('graph_tuples:' || jsonb_build_object('seq', t.seq)::text)) above
     union all
     select above.*
     from given_rows t join public.graph_nodes p on (p.kind = t.from_kind and p.id = t.from_id)
-    cross join lateral public.graph_nodes_session_origins(jsonb_build_object('attributes', p.attributes, 'id', p.id, 'kind', p.kind, 'made_at', p.made_at, 'made_by', p.made_by, 'project_key', p.project_key), given_path || ('graph_tuples:' || jsonb_build_object('seq', t.seq)::text)) above
+    cross join lateral public.graph_nodes_session_origins(jsonb_build_object('attributes', p.attributes, 'id', p.id, 'kind', p.kind, 'made_at', p.made_at, 'made_by', p.made_by), given_path || ('graph_tuples:' || jsonb_build_object('seq', t.seq)::text)) above
     union all
     select above.*
     from given_rows t join public.graph_nodes p on (t.to_kind = 'value' and p.kind = t.from_kind and p.id = t.from_id)
-    cross join lateral public.graph_nodes_session_origins(jsonb_build_object('attributes', p.attributes, 'id', p.id, 'kind', p.kind, 'made_at', p.made_at, 'made_by', p.made_by, 'project_key', p.project_key), given_path || ('graph_tuples:' || jsonb_build_object('seq', t.seq)::text)) above
-  ) origin(entry, session, written_at, kind, writer) where origin.session is null or origin.session <> '';
+    cross join lateral public.graph_nodes_session_origins(jsonb_build_object('attributes', p.attributes, 'id', p.id, 'kind', p.kind, 'made_at', p.made_at, 'made_by', p.made_by), given_path || ('graph_tuples:' || jsonb_build_object('seq', t.seq)::text)) above
+  ) origin(entry, session, written_at, kind, writer, unseen) where origin.session is null or origin.session <> '';
 end
 $$;
 revoke all on function public.graph_tuples_session_origins(jsonb, text[]) from public;
 create or replace function public.message_deliveries_session_origins(given_row jsonb, given_path text[])
-returns table(entry text, session text, written_at timestamptz, kind text, writer text)
+returns table(entry text, session text, written_at timestamptz, kind text, writer text, unseen text[])
 language plpgsql stable security definer set search_path = pg_catalog, public, pg_temp as $$
 #variable_conflict use_column
 begin
@@ -560,18 +560,18 @@ begin
     select 0 as origin_depth, t.* from jsonb_populate_record(null::public.message_deliveries, given_row) t where 'message_deliveries:' || jsonb_build_object('message_id', t.message_id, 'attempt', t.attempt)::text <> all(given_path)
   )
   select origin.* from (
-    select 'message_deliveries:' || jsonb_build_object('message_id', t.message_id, 'attempt', t.attempt)::text as entry, (case when (t.error_author) ->> 'kind' = 'session' then (t.error_author) ->> 'id' else (t.error_author) -> 'act' ->> 'session' end)::text as session, (null::timestamptz)::timestamptz as written_at, 'writer'::text as kind, public.session_use_writer(t.error_author) as writer
-    from given_rows t where (t.error is not null) and (case when (t.error_author) ->> 'kind' = 'session' then (t.error_author) ->> 'id' else (t.error_author) -> 'act' ->> 'session' end) is not null
+    select 'message_deliveries:' || jsonb_build_object('message_id', t.message_id, 'attempt', t.attempt)::text as entry, (case when (t.error_author) ->> 'kind' = 'session' then (t.error_author) ->> 'id' else (t.error_author) -> 'act' ->> 'session' end)::text as session, (null::timestamptz)::timestamptz as written_at, 'writer'::text as kind, public.session_use_writer(t.error_author) as writer, null::text[] as unseen
+    from given_rows t where (t.error is not null and t.error_event_id is null) and (case when (t.error_author) ->> 'kind' = 'session' then (t.error_author) ->> 'id' else (t.error_author) -> 'act' ->> 'session' end) is not null
     union all
     select above.*
     from given_rows t join public.messages p on (p.id = t.message_id)
     cross join lateral public.messages_session_origins(jsonb_build_object('author', p.author, 'body', p.body, 'created_at', p.created_at, 'edited_at', p.edited_at, 'id', p.id, 'in_reply_to', p.in_reply_to, 'issue_key', p.issue_key, 'recipient_decided', p.recipient_decided, 'replies_to_block', p.replies_to_block, 'replies_to_quote', p.replies_to_quote, 'target', p.target, 'undelivered_event_ids', p.undelivered_event_ids, 'undelivered_role', p.undelivered_role), given_path || ('message_deliveries:' || jsonb_build_object('message_id', t.message_id, 'attempt', t.attempt)::text)) above
-  ) origin(entry, session, written_at, kind, writer) where origin.session is null or origin.session <> '';
+  ) origin(entry, session, written_at, kind, writer, unseen) where origin.session is null or origin.session <> '';
 end
 $$;
 revoke all on function public.message_deliveries_session_origins(jsonb, text[]) from public;
 create or replace function public.messages_session_origins(given_row jsonb, given_path text[])
-returns table(entry text, session text, written_at timestamptz, kind text, writer text)
+returns table(entry text, session text, written_at timestamptz, kind text, writer text, unseen text[])
 language plpgsql stable security definer set search_path = pg_catalog, public, pg_temp as $$
 #variable_conflict use_column
 begin
@@ -582,10 +582,10 @@ begin
     where 'messages:' || jsonb_build_object('id', p.id)::text <> all(given_path)
   )
   select origin.* from (
-    select 'messages:' || jsonb_build_object('id', t.id)::text as entry, (case when (t.author) ->> 'kind' = 'session' then (t.author) ->> 'id' else (t.author) -> 'act' ->> 'session' end)::text as session, (coalesce(t.edited_at, t.created_at))::timestamptz as written_at, 'writer'::text as kind, public.session_use_writer(t.author) as writer
+    select 'messages:' || jsonb_build_object('id', t.id)::text as entry, (case when (t.author) ->> 'kind' = 'session' then (t.author) ->> 'id' else (t.author) -> 'act' ->> 'session' end)::text as session, (coalesce(t.edited_at, t.created_at))::timestamptz as written_at, 'writer'::text as kind, public.session_use_writer(t.author) as writer, null::text[] as unseen
     from given_rows t where (t.issue_key is null) and (case when (t.author) ->> 'kind' = 'session' then (t.author) ->> 'id' else (t.author) -> 'act' ->> 'session' end) is not null
     union all
-    select 'messages:' || jsonb_build_object('id', t.id)::text as entry, (substring(t.target from 9))::text as session, (coalesce(t.edited_at, t.created_at))::timestamptz as written_at, 'recipient'::text as kind, public.session_use_writer(t.author) as writer
+    select 'messages:' || jsonb_build_object('id', t.id)::text as entry, (substring(t.target from 9))::text as session, (coalesce(t.edited_at, t.created_at))::timestamptz as written_at, 'recipient'::text as kind, public.session_use_writer(t.author) as writer, (select held.project_keys from public.session_use_unseen held where held.message_id = t.id and held.session_id = (substring(t.target from 9))::text) as unseen
     from given_rows t where t.issue_key is null and t.target like 'session:%' and coalesce(t.recipient_decided, 'seen') = 'seen'
     union all
     select above.*
@@ -595,12 +595,12 @@ begin
     select above.*
     from given_rows t join public.asks p on (t.author ->> 'kind' = 'system' and t.author ->> 'id' = 'dispatch-reviewer' and p.id = substring(t.body from '([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}) again, so that')::uuid)
     cross join lateral public.asks_session_origins(jsonb_build_object('artifact_id', p.artifact_id, 'author', p.author, 'created_at', p.created_at, 'edited_at', p.edited_at, 'id', p.id, 'issue_key', p.issue_key), given_path || ('messages:' || jsonb_build_object('id', t.id)::text)) above
-  ) origin(entry, session, written_at, kind, writer) where origin.session is null or origin.session <> '';
+  ) origin(entry, session, written_at, kind, writer, unseen) where origin.session is null or origin.session <> '';
 end
 $$;
 revoke all on function public.messages_session_origins(jsonb, text[]) from public;
 create or replace function public.outbox_role_undelivered_notes_session_origins(given_row jsonb, given_path text[])
-returns table(entry text, session text, written_at timestamptz, kind text, writer text)
+returns table(entry text, session text, written_at timestamptz, kind text, writer text, unseen text[])
 language plpgsql stable security definer set search_path = pg_catalog, public, pg_temp as $$
 #variable_conflict use_column
 begin
@@ -615,12 +615,12 @@ begin
     select above.*
     from given_rows t join public.artifacts p on (p.id = t.artifact_id)
     cross join lateral public.artifacts_session_origins(jsonb_build_object('created_by', p.created_by, 'id', p.id, 'project_key', p.project_key, 'session_id', p.session_id, 'writer_origin', p.writer_origin), given_path || ('outbox_role_undelivered_notes:' || jsonb_build_object('event_id', t.event_id, 'role', t.role)::text)) above
-  ) origin(entry, session, written_at, kind, writer) where origin.session is null or origin.session <> '';
+  ) origin(entry, session, written_at, kind, writer, unseen) where origin.session is null or origin.session <> '';
 end
 $$;
 revoke all on function public.outbox_role_undelivered_notes_session_origins(jsonb, text[]) from public;
 create or replace function public.post_body_history_session_origins(given_row jsonb, given_path text[])
-returns table(entry text, session text, written_at timestamptz, kind text, writer text)
+returns table(entry text, session text, written_at timestamptz, kind text, writer text, unseen text[])
 language plpgsql stable security definer set search_path = pg_catalog, public, pg_temp as $$
 #variable_conflict use_column
 begin
@@ -635,12 +635,12 @@ begin
     select above.*
     from given_rows t join public.messages p on (p.id = t.message_id)
     cross join lateral public.messages_session_origins(jsonb_build_object('author', p.author, 'body', p.body, 'created_at', p.created_at, 'edited_at', p.edited_at, 'id', p.id, 'in_reply_to', p.in_reply_to, 'issue_key', p.issue_key, 'recipient_decided', p.recipient_decided, 'replies_to_block', p.replies_to_block, 'replies_to_quote', p.replies_to_quote, 'target', p.target, 'undelivered_event_ids', p.undelivered_event_ids, 'undelivered_role', p.undelivered_role), given_path || ('post_body_history:' || jsonb_build_object('id', t.id)::text)) above
-  ) origin(entry, session, written_at, kind, writer) where origin.session is null or origin.session <> '';
+  ) origin(entry, session, written_at, kind, writer, unseen) where origin.session is null or origin.session <> '';
 end
 $$;
 revoke all on function public.post_body_history_session_origins(jsonb, text[]) from public;
 create or replace function public.request_keys_session_origins(given_row jsonb, given_path text[])
-returns table(entry text, session text, written_at timestamptz, kind text, writer text)
+returns table(entry text, session text, written_at timestamptz, kind text, writer text, unseen text[])
 language plpgsql stable security definer set search_path = pg_catalog, public, pg_temp as $$
 #variable_conflict use_column
 begin
@@ -694,7 +694,7 @@ begin
     union all
     select above.*
     from given_rows t join public.going_requests p on (t.source_relation = 'going_requests' and p.id::text = t.source_id and p.id = (case when (t.source_id) ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (t.source_id)::uuid end))
-    cross join lateral public.going_requests_session_origins(jsonb_build_object('author', p.author, 'created_at', p.created_at, 'id', p.id, 'project', p.project, 'writer_decides', p.writer_decides), given_path || ('request_keys:' || jsonb_build_object('login', t.login, 'idempotency_key', t.idempotency_key)::text)) above
+    cross join lateral public.going_requests_session_origins(jsonb_build_object('author', p.author, 'created_at', p.created_at, 'id', p.id), given_path || ('request_keys:' || jsonb_build_object('login', t.login, 'idempotency_key', t.idempotency_key)::text)) above
     union all
     select above.*
     from given_rows t join public.going_runs p on (t.source_relation = 'going_runs' and p.id::text = t.source_id and p.id = (case when (t.source_id) ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (t.source_id)::uuid end))
@@ -703,12 +703,12 @@ begin
     select above.*
     from given_rows t join public.messages p on (t.source_relation = 'messages' and p.id::text = t.source_id)
     cross join lateral public.messages_session_origins(jsonb_build_object('author', p.author, 'body', p.body, 'created_at', p.created_at, 'edited_at', p.edited_at, 'id', p.id, 'in_reply_to', p.in_reply_to, 'issue_key', p.issue_key, 'recipient_decided', p.recipient_decided, 'replies_to_block', p.replies_to_block, 'replies_to_quote', p.replies_to_quote, 'target', p.target, 'undelivered_event_ids', p.undelivered_event_ids, 'undelivered_role', p.undelivered_role), given_path || ('request_keys:' || jsonb_build_object('login', t.login, 'idempotency_key', t.idempotency_key)::text)) above
-  ) origin(entry, session, written_at, kind, writer) where origin.session is null or origin.session <> '';
+  ) origin(entry, session, written_at, kind, writer, unseen) where origin.session is null or origin.session <> '';
 end
 $$;
 revoke all on function public.request_keys_session_origins(jsonb, text[]) from public;
 create or replace function public.session_titles_session_origins(given_row jsonb, given_path text[])
-returns table(entry text, session text, written_at timestamptz, kind text, writer text)
+returns table(entry text, session text, written_at timestamptz, kind text, writer text, unseen text[])
 language plpgsql stable security definer set search_path = pg_catalog, public, pg_temp as $$
 #variable_conflict use_column
 begin
@@ -716,14 +716,14 @@ begin
     select 0 as origin_depth, t.* from jsonb_populate_record(null::public.session_titles, given_row) t where 'session_titles:' || jsonb_build_object('session_id', t.session_id)::text <> all(given_path)
   )
   select origin.* from (
-    select 'session_titles:' || jsonb_build_object('session_id', t.session_id)::text as entry, (t.session_id)::text as session, (t.titled_at)::timestamptz as written_at, 'writer'::text as kind, public.session_use_writer(t.writer_actor) as writer
+    select 'session_titles:' || jsonb_build_object('session_id', t.session_id)::text as entry, (t.session_id)::text as session, (t.titled_at)::timestamptz as written_at, 'writer'::text as kind, public.session_use_writer(t.writer_actor) as writer, null::text[] as unseen
     from given_rows t where true
-  ) origin(entry, session, written_at, kind, writer) where origin.session is null or origin.session <> '';
+  ) origin(entry, session, written_at, kind, writer, unseen) where origin.session is null or origin.session <> '';
 end
 $$;
 revoke all on function public.session_titles_session_origins(jsonb, text[]) from public;
 create or replace function public.user_document_reads_session_origins(given_row jsonb, given_path text[])
-returns table(entry text, session text, written_at timestamptz, kind text, writer text)
+returns table(entry text, session text, written_at timestamptz, kind text, writer text, unseen text[])
 language plpgsql stable security definer set search_path = pg_catalog, public, pg_temp as $$
 #variable_conflict use_column
 begin
@@ -731,14 +731,14 @@ begin
     select 0 as origin_depth, t.* from jsonb_populate_record(null::public.user_document_reads, given_row) t where 'user_document_reads:' || jsonb_build_object('login', t.login, 'artifact_id', t.artifact_id)::text <> all(given_path)
   )
   select origin.* from (
-    select 'user_document_reads:' || jsonb_build_object('login', t.login, 'artifact_id', t.artifact_id)::text as entry, ((select file.session_id from public.artifacts file where file.id = t.artifact_id))::text as session, (t.read_at)::timestamptz as written_at, 'conversation'::text as kind, public.session_use_writer(jsonb_build_object('kind', 'user', 'id', t.login)) as writer
+    select 'user_document_reads:' || jsonb_build_object('login', t.login, 'artifact_id', t.artifact_id)::text as entry, ((select file.session_id from public.artifacts file where file.id = t.artifact_id))::text as session, (t.read_at)::timestamptz as written_at, 'conversation'::text as kind, public.session_use_writer(jsonb_build_object('kind', 'user', 'id', t.login)) as writer, null::text[] as unseen
     from given_rows t where exists (select from public.artifacts file where file.id = t.artifact_id and file.session_id is not null and coalesce(file.writer_origin, '') not in ('unseen-session', 'absent-session')
 		and not exists (select from public.artifact_versions first where first.artifact_id = file.id and first.number = 1 and not (coalesce(first.writer_origin, '') not in ('unseen-session', 'absent-session')))) and (true)
     union all
     select above.*
     from given_rows t join public.artifacts p on (p.id = t.artifact_id and p.session_id is null and p.project_key is not null) and (t.origin_depth <> 0 or cardinality(given_path) <> 0)
     cross join lateral public.artifacts_session_origins(jsonb_build_object('created_by', p.created_by, 'id', p.id, 'project_key', p.project_key, 'session_id', p.session_id, 'writer_origin', p.writer_origin), given_path || ('user_document_reads:' || jsonb_build_object('login', t.login, 'artifact_id', t.artifact_id)::text)) above
-  ) origin(entry, session, written_at, kind, writer) where origin.session is null or origin.session <> '';
+  ) origin(entry, session, written_at, kind, writer, unseen) where origin.session is null or origin.session <> '';
 end
 $$;
 revoke all on function public.user_document_reads_session_origins(jsonb, text[]) from public;
@@ -983,7 +983,7 @@ session_use_written := tg_op = 'INSERT' or session_use_rewritten or copy_replaci
 if session_use_marked or nullif(current_setting('dispatch.session_use_project', true), '') is not null or coalesce(current_setting('dispatch.session_use_repair', true), '') = 'on' or session_use_written and public.session_use_judging() then
   if tg_op = 'INSERT' or replacing or was_unfilled then t.writer_origin := recorded_writer.writer_origin; end if;
   new.copied_project_keys := public.session_use_judged('artifact_reviews', jsonb_build_object('id', new.id), new.copied_project_keys,
-    coalesce((select jsonb_agg(to_jsonb(origin)) from public.artifact_reviews_session_origins(jsonb_build_object('actor', t.actor, 'artifact_id', t.artifact_id, 'created_at', t.created_at, 'id', t.id), '{}'::text[]) origin), '[]'::jsonb), session_use_written, session_use_rewritten);
+    coalesce((select jsonb_agg(to_jsonb(origin)) from public.artifact_reviews_session_origins(jsonb_build_object('actor', t.actor, 'artifact_id', t.artifact_id, 'created_at', t.created_at, 'id', t.id), '{}'::text[]) origin), '[]'::jsonb), session_use_written, session_use_rewritten, tg_op = 'INSERT');
 end if;
 t := new;
 if tg_op = 'INSERT' or was_unfilled or replacing then
@@ -1203,7 +1203,7 @@ session_use_written := tg_op = 'INSERT' or session_use_rewritten or copy_replaci
 if session_use_marked or nullif(current_setting('dispatch.session_use_project', true), '') is not null or coalesce(current_setting('dispatch.session_use_repair', true), '') = 'on' or session_use_written and public.session_use_judging() then
   if tg_op = 'INSERT' or replacing or was_unfilled then t.writer_origin := recorded_writer.writer_origin; end if;
   new.copied_project_keys := public.session_use_judged('artifact_versions', jsonb_build_object('id', new.id), new.copied_project_keys,
-    coalesce((select jsonb_agg(to_jsonb(origin)) from public.artifact_versions_session_origins(jsonb_build_object('artifact_id', t.artifact_id, 'authors', t.authors, 'created_at', t.created_at, 'id', t.id, 'writer_origin', t.writer_origin), '{}'::text[]) origin), '[]'::jsonb), session_use_written, session_use_rewritten);
+    coalesce((select jsonb_agg(to_jsonb(origin)) from public.artifact_versions_session_origins(jsonb_build_object('artifact_id', t.artifact_id, 'authors', t.authors, 'created_at', t.created_at, 'id', t.id, 'writer_origin', t.writer_origin), '{}'::text[]) origin), '[]'::jsonb), session_use_written, session_use_rewritten, tg_op = 'INSERT');
 end if;
 t := new;
 if tg_op = 'INSERT' or was_unfilled or replacing then
@@ -1316,7 +1316,7 @@ session_use_written := tg_op = 'INSERT' or session_use_rewritten or copy_replaci
 if session_use_marked or nullif(current_setting('dispatch.session_use_project', true), '') is not null or coalesce(current_setting('dispatch.session_use_repair', true), '') = 'on' or session_use_written and public.session_use_judging() then
   if tg_op = 'INSERT' or replacing or was_unfilled then t.writer_origin := recorded_writer.writer_origin; end if;
   new.copied_project_keys := public.session_use_judged('artifacts', jsonb_build_object('id', new.id), new.copied_project_keys,
-    coalesce((select jsonb_agg(to_jsonb(origin)) from public.artifacts_session_origins(jsonb_build_object('created_by', t.created_by, 'id', t.id, 'project_key', t.project_key, 'session_id', t.session_id, 'writer_origin', t.writer_origin), '{}'::text[]) origin), '[]'::jsonb), session_use_written, session_use_rewritten);
+    coalesce((select jsonb_agg(to_jsonb(origin)) from public.artifacts_session_origins(jsonb_build_object('created_by', t.created_by, 'id', t.id, 'project_key', t.project_key, 'session_id', t.session_id, 'writer_origin', t.writer_origin), '{}'::text[]) origin), '[]'::jsonb), session_use_written, session_use_rewritten, tg_op = 'INSERT');
 end if;
 t := new;
 if tg_op = 'INSERT' or was_unfilled or replacing then
@@ -2057,7 +2057,7 @@ session_use_written := tg_op = 'INSERT' or session_use_rewritten or copy_replaci
   or session_use_recopied and session_use_marked and not (nullif(current_setting('dispatch.session_use_project', true), '') is not null) and not (coalesce(current_setting('dispatch.session_use_repair', true), '') = 'on');
 if session_use_marked or nullif(current_setting('dispatch.session_use_project', true), '') is not null or coalesce(current_setting('dispatch.session_use_repair', true), '') = 'on' or session_use_written and public.session_use_judging() then
   new.copied_project_keys := public.session_use_judged('asks', jsonb_build_object('id', new.id), new.copied_project_keys,
-    coalesce((select jsonb_agg(to_jsonb(origin)) from public.asks_session_origins(jsonb_build_object('artifact_id', t.artifact_id, 'author', t.author, 'created_at', t.created_at, 'edited_at', t.edited_at, 'id', t.id, 'issue_key', t.issue_key), '{}'::text[]) origin), '[]'::jsonb), session_use_written, session_use_rewritten);
+    coalesce((select jsonb_agg(to_jsonb(origin)) from public.asks_session_origins(jsonb_build_object('artifact_id', t.artifact_id, 'author', t.author, 'created_at', t.created_at, 'edited_at', t.edited_at, 'id', t.id, 'issue_key', t.issue_key), '{}'::text[]) origin), '[]'::jsonb), session_use_written, session_use_rewritten, tg_op = 'INSERT');
 end if;
 t := new;
 select * into k from (select home.project as key_project_key, array(select distinct targets.project from (select unnest(source_fact_0_values) as project union all select unnest(t.copied_project_keys) as project) targets where targets.project is not null and targets.project <> '' order by targets.project) as key_target_project_keys, exists(select from (select source_fact_2_parties as parties where source_fact_2_required union all select t.copied_parties as parties where t.copied_owner_required) required) as key_target_owner_required, array(select person from (select distinct unnest(parties) as person from (select source_fact_2_parties as parties where source_fact_2_required union all select t.copied_parties as parties where t.copied_owner_required) source) candidates
@@ -2532,7 +2532,7 @@ session_use_written := tg_op = 'INSERT' or session_use_rewritten or copy_replaci
 if session_use_marked or nullif(current_setting('dispatch.session_use_project', true), '') is not null or coalesce(current_setting('dispatch.session_use_repair', true), '') = 'on' or session_use_written and public.session_use_judging() then
   if tg_op = 'INSERT' or replacing or was_unfilled then t.writer_origin := recorded_writer.writer_origin; end if;
   new.copied_project_keys := public.session_use_judged('broadcasts', jsonb_build_object('id', new.id), new.copied_project_keys,
-    coalesce((select jsonb_agg(to_jsonb(origin)) from public.broadcasts_session_origins(jsonb_build_object('author', t.author, 'created_at', t.created_at, 'id', t.id), '{}'::text[]) origin), '[]'::jsonb), session_use_written, session_use_rewritten);
+    coalesce((select jsonb_agg(to_jsonb(origin)) from public.broadcasts_session_origins(jsonb_build_object('author', t.author, 'created_at', t.created_at, 'id', t.id), '{}'::text[]) origin), '[]'::jsonb), session_use_written, session_use_rewritten, tg_op = 'INSERT');
 end if;
 t := new;
 if tg_op = 'INSERT' or was_unfilled or replacing then
@@ -3409,12 +3409,12 @@ if new.error is not null then
   end if;
 end if;
 session_use_marked := exists (select from unnest(new.copied_project_keys) held(target) where public.session_use_undecided(held.target));
-session_use_rewritten := tg_op = 'UPDATE' and (replacing or (new.error is distinct from old.error or new.error_author is distinct from old.error_author));
+session_use_rewritten := tg_op = 'UPDATE' and (replacing or (new.error is distinct from old.error or new.error_author is distinct from old.error_author or new.error_event_id is distinct from old.error_event_id));
 session_use_written := tg_op = 'INSERT' or session_use_rewritten or copy_replacing
   or session_use_recopied and session_use_marked and not (nullif(current_setting('dispatch.session_use_project', true), '') is not null) and not (coalesce(current_setting('dispatch.session_use_repair', true), '') = 'on');
 if session_use_marked or nullif(current_setting('dispatch.session_use_project', true), '') is not null or coalesce(current_setting('dispatch.session_use_repair', true), '') = 'on' or session_use_written and public.session_use_judging() then
   new.copied_project_keys := public.session_use_judged('comment_deliveries', jsonb_build_object('comment_id', new.comment_id, 'target', new.target, 'attempt', new.attempt), new.copied_project_keys,
-    coalesce((select jsonb_agg(to_jsonb(origin)) from public.comment_deliveries_session_origins(jsonb_build_object('attempt', t.attempt, 'comment_id', t.comment_id, 'error', t.error, 'error_author', t.error_author, 'target', t.target), '{}'::text[]) origin), '[]'::jsonb), session_use_written, session_use_rewritten);
+    coalesce((select jsonb_agg(to_jsonb(origin)) from public.comment_deliveries_session_origins(jsonb_build_object('attempt', t.attempt, 'comment_id', t.comment_id, 'error', t.error, 'error_author', t.error_author, 'error_event_id', t.error_event_id, 'target', t.target), '{}'::text[]) origin), '[]'::jsonb), session_use_written, session_use_rewritten, tg_op = 'INSERT');
 end if;
 t := new;
 if tg_op = 'INSERT' or was_unfilled or replacing then
@@ -3794,7 +3794,7 @@ session_use_written := tg_op = 'INSERT' or session_use_rewritten or copy_replaci
   or session_use_recopied and session_use_marked and not (nullif(current_setting('dispatch.session_use_project', true), '') is not null) and not (coalesce(current_setting('dispatch.session_use_repair', true), '') = 'on');
 if session_use_marked or nullif(current_setting('dispatch.session_use_project', true), '') is not null or coalesce(current_setting('dispatch.session_use_repair', true), '') = 'on' or session_use_written and public.session_use_judging() then
   new.copied_project_keys := public.session_use_judged('comments', jsonb_build_object('id', new.id), new.copied_project_keys,
-    coalesce((select jsonb_agg(to_jsonb(origin)) from public.comments_session_origins(jsonb_build_object('artifact_id', t.artifact_id, 'author', t.author, 'created_at', t.created_at, 'edited_at', t.edited_at, 'id', t.id, 'issue_key', t.issue_key), '{}'::text[]) origin), '[]'::jsonb), session_use_written, session_use_rewritten);
+    coalesce((select jsonb_agg(to_jsonb(origin)) from public.comments_session_origins(jsonb_build_object('artifact_id', t.artifact_id, 'author', t.author, 'created_at', t.created_at, 'edited_at', t.edited_at, 'id', t.id, 'issue_key', t.issue_key), '{}'::text[]) origin), '[]'::jsonb), session_use_written, session_use_rewritten, tg_op = 'INSERT');
 end if;
 t := new;
 select * into k from (select home.project as key_project_key, array(select distinct targets.project from (select unnest(source_fact_0_values) as project union all select unnest(t.copied_project_keys) as project) targets where targets.project is not null and targets.project <> '' order by targets.project) as key_target_project_keys, exists(select from (select source_fact_2_parties as parties where source_fact_2_required union all select t.copied_parties as parties where t.copied_owner_required) required) as key_target_owner_required, array(select person from (select distinct unnest(parties) as person from (select source_fact_2_parties as parties where source_fact_2_required union all select t.copied_parties as parties where t.copied_owner_required) source) candidates
@@ -3884,7 +3884,7 @@ session_use_written := tg_op = 'INSERT' or session_use_rewritten or copy_replaci
 if session_use_marked or nullif(current_setting('dispatch.session_use_project', true), '') is not null or coalesce(current_setting('dispatch.session_use_repair', true), '') = 'on' or session_use_written and public.session_use_judging() then
   if tg_op = 'INSERT' or replacing or was_unfilled then t.writer_origin := recorded_writer.writer_origin; end if;
   new.copied_project_keys := public.session_use_judged('decision_keeps', jsonb_build_object('artifact_id', new.artifact_id, 'block_id', new.block_id), new.copied_project_keys,
-    coalesce((select jsonb_agg(to_jsonb(origin)) from public.decision_keeps_session_origins(jsonb_build_object('artifact_id', t.artifact_id, 'block_id', t.block_id, 'kept_by', t.kept_by), '{}'::text[]) origin), '[]'::jsonb), session_use_written, session_use_rewritten);
+    coalesce((select jsonb_agg(to_jsonb(origin)) from public.decision_keeps_session_origins(jsonb_build_object('artifact_id', t.artifact_id, 'block_id', t.block_id, 'kept_by', t.kept_by), '{}'::text[]) origin), '[]'::jsonb), session_use_written, session_use_rewritten, tg_op = 'INSERT');
 end if;
 t := new;
 if tg_op = 'INSERT' or was_unfilled or replacing then
@@ -4004,7 +4004,7 @@ session_use_written := tg_op = 'INSERT' or session_use_rewritten or copy_replaci
 if session_use_marked or nullif(current_setting('dispatch.session_use_project', true), '') is not null or coalesce(current_setting('dispatch.session_use_repair', true), '') = 'on' or session_use_written and public.session_use_judging() then
   if tg_op = 'INSERT' or replacing or was_unfilled then t.writer_origin := recorded_writer.writer_origin; end if;
   new.copied_project_keys := public.session_use_judged('definitions', jsonb_build_object('id', new.id), new.copied_project_keys,
-    coalesce((select jsonb_agg(to_jsonb(origin)) from public.definitions_session_origins(jsonb_build_object('agent_answer', t.agent_answer, 'agent_answered_at', t.agent_answered_at, 'agent_question', t.agent_question, 'artifact_id', t.artifact_id, 'ask_id', t.ask_id, 'created_at', t.created_at, 'id', t.id, 'person', t.person, 'writer', t.writer), '{}'::text[]) origin), '[]'::jsonb), session_use_written, session_use_rewritten);
+    coalesce((select jsonb_agg(to_jsonb(origin)) from public.definitions_session_origins(jsonb_build_object('agent_answer', t.agent_answer, 'agent_answered_at', t.agent_answered_at, 'agent_question', t.agent_question, 'artifact_id', t.artifact_id, 'ask_id', t.ask_id, 'created_at', t.created_at, 'id', t.id, 'person', t.person, 'writer', t.writer), '{}'::text[]) origin), '[]'::jsonb), session_use_written, session_use_rewritten, tg_op = 'INSERT');
 end if;
 t := new;
 if tg_op = 'INSERT' or was_unfilled or replacing then
@@ -4099,7 +4099,7 @@ session_use_written := tg_op = 'INSERT' or session_use_rewritten or copy_replaci
   or session_use_recopied and session_use_marked and not (nullif(current_setting('dispatch.session_use_project', true), '') is not null) and not (coalesce(current_setting('dispatch.session_use_repair', true), '') = 'on');
 if session_use_marked or nullif(current_setting('dispatch.session_use_project', true), '') is not null or coalesce(current_setting('dispatch.session_use_repair', true), '') = 'on' or session_use_written and public.session_use_judging() then
   new.copied_project_keys := public.session_use_judged('delivery_intents', jsonb_build_object('id', new.id), new.copied_project_keys,
-    coalesce((select jsonb_agg(to_jsonb(origin)) from public.delivery_intents_session_origins(jsonb_build_object('id', t.id, 'post_id', t.post_id, 'post_kind', t.post_kind), '{}'::text[]) origin), '[]'::jsonb), session_use_written, session_use_rewritten);
+    coalesce((select jsonb_agg(to_jsonb(origin)) from public.delivery_intents_session_origins(jsonb_build_object('id', t.id, 'post_id', t.post_id, 'post_kind', t.post_kind), '{}'::text[]) origin), '[]'::jsonb), session_use_written, session_use_rewritten, tg_op = 'INSERT');
 end if;
 t := new;
 if tg_op = 'INSERT' or was_unfilled or replacing then
@@ -4239,7 +4239,7 @@ session_use_written := tg_op = 'INSERT' or session_use_rewritten or copy_replaci
   or session_use_recopied and session_use_marked and not (nullif(current_setting('dispatch.session_use_project', true), '') is not null) and not (coalesce(current_setting('dispatch.session_use_repair', true), '') = 'on');
 if session_use_marked or nullif(current_setting('dispatch.session_use_project', true), '') is not null or coalesce(current_setting('dispatch.session_use_repair', true), '') = 'on' or session_use_written and public.session_use_judging() then
   new.copied_project_keys := public.session_use_judged('doc_checkpoints', jsonb_build_object('artifact_id', new.artifact_id), new.copied_project_keys,
-    coalesce((select jsonb_agg(to_jsonb(origin)) from public.doc_checkpoints_session_origins(jsonb_build_object('artifact_id', t.artifact_id), '{}'::text[]) origin), '[]'::jsonb), session_use_written, session_use_rewritten);
+    coalesce((select jsonb_agg(to_jsonb(origin)) from public.doc_checkpoints_session_origins(jsonb_build_object('artifact_id', t.artifact_id), '{}'::text[]) origin), '[]'::jsonb), session_use_written, session_use_rewritten, tg_op = 'INSERT');
 end if;
 t := new;
 if tg_op = 'INSERT' or was_unfilled or replacing then
@@ -4659,7 +4659,7 @@ session_use_written := tg_op = 'INSERT' or session_use_rewritten or copy_replaci
   or session_use_recopied and session_use_marked and not (nullif(current_setting('dispatch.session_use_project', true), '') is not null) and not (coalesce(current_setting('dispatch.session_use_repair', true), '') = 'on');
 if session_use_marked or nullif(current_setting('dispatch.session_use_project', true), '') is not null or coalesce(current_setting('dispatch.session_use_repair', true), '') = 'on' or session_use_written and public.session_use_judging() then
   new.copied_project_keys := public.session_use_judged('doc_snapshots', jsonb_build_object('artifact_id', new.artifact_id, 'name', new.name), new.copied_project_keys,
-    coalesce((select jsonb_agg(to_jsonb(origin)) from public.doc_snapshots_session_origins(jsonb_build_object('artifact_id', t.artifact_id, 'name', t.name), '{}'::text[]) origin), '[]'::jsonb), session_use_written, session_use_rewritten);
+    coalesce((select jsonb_agg(to_jsonb(origin)) from public.doc_snapshots_session_origins(jsonb_build_object('artifact_id', t.artifact_id, 'name', t.name), '{}'::text[]) origin), '[]'::jsonb), session_use_written, session_use_rewritten, tg_op = 'INSERT');
 end if;
 t := new;
 if tg_op = 'INSERT' or was_unfilled or replacing then
@@ -4743,7 +4743,7 @@ session_use_written := tg_op = 'INSERT' or session_use_rewritten or copy_replaci
   or session_use_recopied and session_use_marked and not (nullif(current_setting('dispatch.session_use_project', true), '') is not null) and not (coalesce(current_setting('dispatch.session_use_repair', true), '') = 'on');
 if session_use_marked or nullif(current_setting('dispatch.session_use_project', true), '') is not null or coalesce(current_setting('dispatch.session_use_repair', true), '') = 'on' or session_use_written and public.session_use_judging() then
   new.copied_project_keys := public.session_use_judged('doc_updates', jsonb_build_object('artifact_id', new.artifact_id, 'version', new.version), new.copied_project_keys,
-    coalesce((select jsonb_agg(to_jsonb(origin)) from public.doc_updates_session_origins(jsonb_build_object('artifact_id', t.artifact_id, 'version', t.version), '{}'::text[]) origin), '[]'::jsonb), session_use_written, session_use_rewritten);
+    coalesce((select jsonb_agg(to_jsonb(origin)) from public.doc_updates_session_origins(jsonb_build_object('artifact_id', t.artifact_id, 'version', t.version), '{}'::text[]) origin), '[]'::jsonb), session_use_written, session_use_rewritten, tg_op = 'INSERT');
 end if;
 t := new;
 if tg_op = 'INSERT' or was_unfilled or replacing then
@@ -4827,7 +4827,7 @@ session_use_written := tg_op = 'INSERT' or session_use_rewritten or copy_replaci
   or session_use_recopied and session_use_marked and not (nullif(current_setting('dispatch.session_use_project', true), '') is not null) and not (coalesce(current_setting('dispatch.session_use_repair', true), '') = 'on');
 if session_use_marked or nullif(current_setting('dispatch.session_use_project', true), '') is not null or coalesce(current_setting('dispatch.session_use_repair', true), '') = 'on' or session_use_written and public.session_use_judging() then
   new.copied_project_keys := public.session_use_judged('document_block_texts', jsonb_build_object('artifact_id', new.artifact_id, 'block_id', new.block_id, 'version', new.version), new.copied_project_keys,
-    coalesce((select jsonb_agg(to_jsonb(origin)) from public.document_block_texts_session_origins(jsonb_build_object('artifact_id', t.artifact_id, 'block_id', t.block_id, 'version', t.version), '{}'::text[]) origin), '[]'::jsonb), session_use_written, session_use_rewritten);
+    coalesce((select jsonb_agg(to_jsonb(origin)) from public.document_block_texts_session_origins(jsonb_build_object('artifact_id', t.artifact_id, 'block_id', t.block_id, 'version', t.version), '{}'::text[]) origin), '[]'::jsonb), session_use_written, session_use_rewritten, tg_op = 'INSERT');
 end if;
 t := new;
 if tg_op = 'INSERT' or was_unfilled or replacing then
@@ -5079,7 +5079,7 @@ session_use_written := tg_op = 'INSERT' or session_use_rewritten or copy_replaci
   or session_use_recopied and session_use_marked and not (nullif(current_setting('dispatch.session_use_project', true), '') is not null) and not (coalesce(current_setting('dispatch.session_use_repair', true), '') = 'on');
 if session_use_marked or nullif(current_setting('dispatch.session_use_project', true), '') is not null or coalesce(current_setting('dispatch.session_use_repair', true), '') = 'on' or session_use_written and public.session_use_judging() then
   new.copied_project_keys := public.session_use_judged('document_indexed_versions', jsonb_build_object('artifact_id', new.artifact_id, 'version', new.version), new.copied_project_keys,
-    coalesce((select jsonb_agg(to_jsonb(origin)) from public.document_indexed_versions_session_origins(jsonb_build_object('artifact_id', t.artifact_id, 'version', t.version), '{}'::text[]) origin), '[]'::jsonb), session_use_written, session_use_rewritten);
+    coalesce((select jsonb_agg(to_jsonb(origin)) from public.document_indexed_versions_session_origins(jsonb_build_object('artifact_id', t.artifact_id, 'version', t.version), '{}'::text[]) origin), '[]'::jsonb), session_use_written, session_use_rewritten, tg_op = 'INSERT');
 end if;
 t := new;
 if tg_op = 'INSERT' or was_unfilled or replacing then
@@ -5718,7 +5718,7 @@ session_use_written := tg_op = 'INSERT' or session_use_rewritten or copy_replaci
 if session_use_marked or nullif(current_setting('dispatch.session_use_project', true), '') is not null or coalesce(current_setting('dispatch.session_use_repair', true), '') = 'on' or session_use_written and public.session_use_judging() then
   if tg_op = 'INSERT' or replacing or was_unfilled then t.writer_origin := recorded_writer.writer_origin; end if;
   new.copied_project_keys := public.session_use_judged('events', jsonb_build_object('id', new.id), new.copied_project_keys,
-    coalesce((select jsonb_agg(to_jsonb(origin)) from public.events_session_origins(jsonb_build_object('actor', t.actor, 'artifact_id', t.artifact_id, 'created_at', t.created_at, 'id', t.id, 'issue_key', t.issue_key, 'payload', t.payload, 'project_key', t.project_key, 'type', t.type), '{}'::text[]) origin), '[]'::jsonb), session_use_written, session_use_rewritten);
+    coalesce((select jsonb_agg(to_jsonb(origin)) from public.events_session_origins(jsonb_build_object('actor', t.actor, 'artifact_id', t.artifact_id, 'created_at', t.created_at, 'id', t.id, 'issue_key', t.issue_key, 'payload', t.payload, 'project_key', t.project_key, 'type', t.type), '{}'::text[]) origin), '[]'::jsonb), session_use_written, session_use_rewritten, tg_op = 'INSERT');
 end if;
 t := new;
 if tg_op = 'INSERT' or was_unfilled or replacing then
@@ -6507,13 +6507,13 @@ if tg_op = 'INSERT' or new.copied_owner_required is null or was_unfilled or (tru
 end if;
 t := new;
 session_use_marked := exists (select from unnest(new.copied_project_keys) held(target) where public.session_use_undecided(held.target));
-session_use_rewritten := tg_op = 'UPDATE' and (replacing or (new.author is distinct from old.author or new.created_at is distinct from old.created_at or new.project is distinct from old.project));
+session_use_rewritten := tg_op = 'UPDATE' and (replacing or (new.author is distinct from old.author or new.created_at is distinct from old.created_at));
 session_use_written := tg_op = 'INSERT' or session_use_rewritten or copy_replacing
   or session_use_recopied and session_use_marked and not (nullif(current_setting('dispatch.session_use_project', true), '') is not null) and not (coalesce(current_setting('dispatch.session_use_repair', true), '') = 'on');
 if session_use_marked or nullif(current_setting('dispatch.session_use_project', true), '') is not null or coalesce(current_setting('dispatch.session_use_repair', true), '') = 'on' or session_use_written and public.session_use_judging() then
   if tg_op = 'INSERT' or replacing or was_unfilled then t.writer_origin := recorded_writer.writer_origin; end if;
   new.copied_project_keys := public.session_use_judged('going_requests', jsonb_build_object('id', new.id), new.copied_project_keys,
-    coalesce((select jsonb_agg(to_jsonb(origin)) from public.going_requests_session_origins(jsonb_build_object('author', t.author, 'created_at', t.created_at, 'id', t.id, 'project', t.project, 'writer_decides', t.writer_decides), '{}'::text[]) origin), '[]'::jsonb), session_use_written, session_use_rewritten);
+    coalesce((select jsonb_agg(to_jsonb(origin)) from public.going_requests_session_origins(jsonb_build_object('author', t.author, 'created_at', t.created_at, 'id', t.id), '{}'::text[]) origin), '[]'::jsonb), session_use_written, session_use_rewritten, tg_op = 'INSERT');
 end if;
 t := new;
 if tg_op = 'INSERT' or was_unfilled or replacing then
@@ -6620,7 +6620,7 @@ session_use_written := tg_op = 'INSERT' or session_use_rewritten or copy_replaci
   or session_use_recopied and session_use_marked and not (nullif(current_setting('dispatch.session_use_project', true), '') is not null) and not (coalesce(current_setting('dispatch.session_use_repair', true), '') = 'on');
 if session_use_marked or nullif(current_setting('dispatch.session_use_project', true), '') is not null or coalesce(current_setting('dispatch.session_use_repair', true), '') = 'on' or session_use_written and public.session_use_judging() then
   new.copied_project_keys := public.session_use_judged('going_run_events', jsonb_build_object('run_id', new.run_id, 'sequence', new.sequence), new.copied_project_keys,
-    coalesce((select jsonb_agg(to_jsonb(origin)) from public.going_run_events_session_origins(jsonb_build_object('data', t.data, 'name', t.name, 'run_id', t.run_id, 'sequence', t.sequence), '{}'::text[]) origin), '[]'::jsonb), session_use_written, session_use_rewritten);
+    coalesce((select jsonb_agg(to_jsonb(origin)) from public.going_run_events_session_origins(jsonb_build_object('data', t.data, 'name', t.name, 'run_id', t.run_id, 'sequence', t.sequence), '{}'::text[]) origin), '[]'::jsonb), session_use_written, session_use_rewritten, tg_op = 'INSERT');
 end if;
 t := new;
 if tg_op = 'INSERT' or was_unfilled or replacing then
@@ -6809,7 +6809,7 @@ session_use_written := tg_op = 'INSERT' or session_use_rewritten or copy_replaci
 if session_use_marked or nullif(current_setting('dispatch.session_use_project', true), '') is not null or coalesce(current_setting('dispatch.session_use_repair', true), '') = 'on' or session_use_written and public.session_use_judging() then
   if tg_op = 'INSERT' or replacing or was_unfilled then t.writer_origin := recorded_writer.writer_origin; end if;
   new.copied_project_keys := public.session_use_judged('going_runs', jsonb_build_object('id', new.id), new.copied_project_keys,
-    coalesce((select jsonb_agg(to_jsonb(origin)) from public.going_runs_session_origins(jsonb_build_object('author_login', t.author_login, 'caller_id', t.caller_id, 'caller_kind', t.caller_kind, 'context', t.context, 'continues', t.continues, 'created_at', t.created_at, 'id', t.id, 'writer_decides', t.writer_decides), '{}'::text[]) origin), '[]'::jsonb), session_use_written, session_use_rewritten);
+    coalesce((select jsonb_agg(to_jsonb(origin)) from public.going_runs_session_origins(jsonb_build_object('author_login', t.author_login, 'caller_id', t.caller_id, 'caller_kind', t.caller_kind, 'context', t.context, 'continues', t.continues, 'created_at', t.created_at, 'id', t.id, 'writer_decides', t.writer_decides), '{}'::text[]) origin), '[]'::jsonb), session_use_written, session_use_rewritten, tg_op = 'INSERT');
 end if;
 t := new;
 if tg_op = 'INSERT' or was_unfilled or replacing then
@@ -6861,7 +6861,7 @@ begin
   exit plain when tg_op <> 'INSERT' or new.copied_project_keys is not null or new.copied_owner_required is not null or new.copied_parties is not null;
   t := new;
   exit plain when ((t.kind = 'session') and (t.id is not null));
-  exit plain when public.session_use_judging() and exists (select from public.graph_nodes_session_origins(jsonb_build_object('attributes', t.attributes, 'id', t.id, 'kind', t.kind, 'made_at', t.made_at, 'made_by', t.made_by, 'project_key', t.project_key), '{}'::text[]));
+  exit plain when public.session_use_judging() and exists (select from public.graph_nodes_session_origins(jsonb_build_object('attributes', t.attributes, 'id', t.id, 'kind', t.kind, 'made_at', t.made_at, 'made_by', t.made_by), '{}'::text[]));
   if ((t.kind = 'project')) then
   select p.key, p.key <> '' into source_project, source_plain from public.projects p where (p.key = t.id);
   exit plain when source_plain is not true or source_project <> coalesce(plain_project, source_project);
@@ -7199,12 +7199,12 @@ if tg_op = 'INSERT' or new.copied_owner_required is null or was_unfilled or (cop
 end if;
 t := new;
 session_use_marked := exists (select from unnest(new.copied_project_keys) held(target) where public.session_use_undecided(held.target));
-session_use_rewritten := tg_op = 'UPDATE' and (replacing or (new.attributes is distinct from old.attributes or new.kind is distinct from old.kind or new.made_at is distinct from old.made_at or new.made_by is distinct from old.made_by or new.project_key is distinct from old.project_key));
+session_use_rewritten := tg_op = 'UPDATE' and (replacing or (new.attributes is distinct from old.attributes or new.kind is distinct from old.kind or new.made_at is distinct from old.made_at or new.made_by is distinct from old.made_by));
 session_use_written := tg_op = 'INSERT' or session_use_rewritten or copy_replacing
   or session_use_recopied and session_use_marked and not (nullif(current_setting('dispatch.session_use_project', true), '') is not null) and not (coalesce(current_setting('dispatch.session_use_repair', true), '') = 'on');
 if session_use_marked or nullif(current_setting('dispatch.session_use_project', true), '') is not null or coalesce(current_setting('dispatch.session_use_repair', true), '') = 'on' or session_use_written and public.session_use_judging() then
   new.copied_project_keys := public.session_use_judged('graph_nodes', jsonb_build_object('kind', new.kind, 'id', new.id), new.copied_project_keys,
-    coalesce((select jsonb_agg(to_jsonb(origin)) from public.graph_nodes_session_origins(jsonb_build_object('attributes', t.attributes, 'id', t.id, 'kind', t.kind, 'made_at', t.made_at, 'made_by', t.made_by, 'project_key', t.project_key), '{}'::text[]) origin), '[]'::jsonb), session_use_written, session_use_rewritten);
+    coalesce((select jsonb_agg(to_jsonb(origin)) from public.graph_nodes_session_origins(jsonb_build_object('attributes', t.attributes, 'id', t.id, 'kind', t.kind, 'made_at', t.made_at, 'made_by', t.made_by), '{}'::text[]) origin), '[]'::jsonb), session_use_written, session_use_rewritten, tg_op = 'INSERT');
 end if;
 t := new;
 select * into k from (select home.project as key_subject_project, case when home.project is null then home.owner end as key_owner, case when home.project is null then home.parties end as key_subject_parties, case when (not (not source_fact_9_exists and not source_fact_10_exists and not source_fact_11_exists and not source_fact_12_exists and not source_fact_13_exists and not source_fact_14_exists and not source_fact_15_exists and not source_fact_16_exists and not source_fact_17_exists and not source_fact_18_exists and not source_fact_19_exists and not source_fact_20_exists and not source_fact_21_exists and not source_fact_22_exists and not source_fact_23_exists and not source_fact_24_exists and not source_fact_25_exists) or ((t.copied_project_keys is null or array_position(t.copied_project_keys, null) is not null) and not (true))) and not (exists (select from (select unnest(source_fact_0_values) as project union all select unnest(source_fact_1_values) as project union all select unnest(source_fact_2_values) as project union all select unnest(source_fact_3_values) as project union all select unnest(source_fact_4_values) as project union all select unnest(source_fact_5_values) as project union all select unnest(source_fact_6_values) as project union all select unnest(source_fact_7_values) as project union all select unnest(source_fact_8_values) as project union all select unnest(t.copied_project_keys) as project) targets where targets.project is not null and targets.project <> '' and public.session_use_undecided(targets.project))) then null::text[] else array(select distinct targets.project from (select unnest(source_fact_0_values) as project union all select unnest(source_fact_1_values) as project union all select unnest(source_fact_2_values) as project union all select unnest(source_fact_3_values) as project union all select unnest(source_fact_4_values) as project union all select unnest(source_fact_5_values) as project union all select unnest(source_fact_6_values) as project union all select unnest(source_fact_7_values) as project union all select unnest(source_fact_8_values) as project union all select unnest(t.copied_project_keys) as project) targets where targets.project is not null and targets.project <> '' order by targets.project) end as key_target_project_keys, exists(select from (select source_fact_26_parties as parties where source_fact_26_required union all select source_fact_27_parties as parties where source_fact_27_required union all select source_fact_28_parties as parties where source_fact_28_required union all select source_fact_29_parties as parties where source_fact_29_required union all select source_fact_30_parties as parties where source_fact_30_required union all select source_fact_31_parties as parties where source_fact_31_required union all select source_fact_32_parties as parties where source_fact_32_required union all select source_fact_33_parties as parties where source_fact_33_required union all select source_fact_34_parties as parties where source_fact_34_required union all select t.copied_parties as parties where t.copied_owner_required) required) as key_target_owner_required, array(select person from (select distinct unnest(parties) as person from (select source_fact_26_parties as parties where source_fact_26_required union all select source_fact_27_parties as parties where source_fact_27_required union all select source_fact_28_parties as parties where source_fact_28_required union all select source_fact_29_parties as parties where source_fact_29_required union all select source_fact_30_parties as parties where source_fact_30_required union all select source_fact_31_parties as parties where source_fact_31_required union all select source_fact_32_parties as parties where source_fact_32_required union all select source_fact_33_parties as parties where source_fact_33_required union all select source_fact_34_parties as parties where source_fact_34_required union all select t.copied_parties as parties where t.copied_owner_required) source) candidates
@@ -7676,7 +7676,7 @@ session_use_written := tg_op = 'INSERT' or session_use_rewritten or copy_replaci
   or session_use_recopied and session_use_marked and not (nullif(current_setting('dispatch.session_use_project', true), '') is not null) and not (coalesce(current_setting('dispatch.session_use_repair', true), '') = 'on');
 if session_use_marked or nullif(current_setting('dispatch.session_use_project', true), '') is not null or coalesce(current_setting('dispatch.session_use_repair', true), '') = 'on' or session_use_written and public.session_use_judging() then
   new.copied_project_keys := public.session_use_judged('graph_tuples', jsonb_build_object('seq', new.seq), new.copied_project_keys,
-    coalesce((select jsonb_agg(to_jsonb(origin)) from public.graph_tuples_session_origins(jsonb_build_object('from_id', t.from_id, 'from_kind', t.from_kind, 'kind', t.kind, 'seq', t.seq, 'to_id', t.to_id, 'to_kind', t.to_kind), '{}'::text[]) origin), '[]'::jsonb), session_use_written, session_use_rewritten);
+    coalesce((select jsonb_agg(to_jsonb(origin)) from public.graph_tuples_session_origins(jsonb_build_object('from_id', t.from_id, 'from_kind', t.from_kind, 'kind', t.kind, 'seq', t.seq, 'to_id', t.to_id, 'to_kind', t.to_kind), '{}'::text[]) origin), '[]'::jsonb), session_use_written, session_use_rewritten, tg_op = 'INSERT');
 end if;
 t := new;
 if tg_op = 'INSERT' or was_unfilled or replacing then
@@ -8409,12 +8409,12 @@ if new.error is not null then
   end if;
 end if;
 session_use_marked := exists (select from unnest(new.copied_project_keys) held(target) where public.session_use_undecided(held.target));
-session_use_rewritten := tg_op = 'UPDATE' and (replacing or (new.error is distinct from old.error or new.error_author is distinct from old.error_author));
+session_use_rewritten := tg_op = 'UPDATE' and (replacing or (new.error is distinct from old.error or new.error_author is distinct from old.error_author or new.error_event_id is distinct from old.error_event_id));
 session_use_written := tg_op = 'INSERT' or session_use_rewritten or copy_replacing
   or session_use_recopied and session_use_marked and not (nullif(current_setting('dispatch.session_use_project', true), '') is not null) and not (coalesce(current_setting('dispatch.session_use_repair', true), '') = 'on');
 if session_use_marked or nullif(current_setting('dispatch.session_use_project', true), '') is not null or coalesce(current_setting('dispatch.session_use_repair', true), '') = 'on' or session_use_written and public.session_use_judging() then
   new.copied_project_keys := public.session_use_judged('message_deliveries', jsonb_build_object('message_id', new.message_id, 'attempt', new.attempt), new.copied_project_keys,
-    coalesce((select jsonb_agg(to_jsonb(origin)) from public.message_deliveries_session_origins(jsonb_build_object('attempt', t.attempt, 'error', t.error, 'error_author', t.error_author, 'message_id', t.message_id), '{}'::text[]) origin), '[]'::jsonb), session_use_written, session_use_rewritten);
+    coalesce((select jsonb_agg(to_jsonb(origin)) from public.message_deliveries_session_origins(jsonb_build_object('attempt', t.attempt, 'error', t.error, 'error_author', t.error_author, 'error_event_id', t.error_event_id, 'message_id', t.message_id), '{}'::text[]) origin), '[]'::jsonb), session_use_written, session_use_rewritten, tg_op = 'INSERT');
 end if;
 t := new;
 if tg_op = 'INSERT' or was_unfilled or replacing then
@@ -8662,7 +8662,7 @@ session_use_written := tg_op = 'INSERT' or session_use_rewritten or copy_replaci
 if session_use_marked or nullif(current_setting('dispatch.session_use_project', true), '') is not null or coalesce(current_setting('dispatch.session_use_repair', true), '') = 'on' or session_use_written and public.session_use_judging() then
   if tg_op = 'INSERT' or replacing or was_unfilled then t.writer_origin := recorded_writer.writer_origin; end if;
   new.copied_project_keys := public.session_use_judged('messages', jsonb_build_object('id', new.id), new.copied_project_keys,
-    coalesce((select jsonb_agg(to_jsonb(origin)) from public.messages_session_origins(jsonb_build_object('author', t.author, 'body', t.body, 'created_at', t.created_at, 'edited_at', t.edited_at, 'id', t.id, 'in_reply_to', t.in_reply_to, 'issue_key', t.issue_key, 'recipient_decided', t.recipient_decided, 'replies_to_block', t.replies_to_block, 'replies_to_quote', t.replies_to_quote, 'target', t.target, 'undelivered_event_ids', t.undelivered_event_ids, 'undelivered_role', t.undelivered_role), '{}'::text[]) origin), '[]'::jsonb), session_use_written, session_use_rewritten);
+    coalesce((select jsonb_agg(to_jsonb(origin)) from public.messages_session_origins(jsonb_build_object('author', t.author, 'body', t.body, 'created_at', t.created_at, 'edited_at', t.edited_at, 'id', t.id, 'in_reply_to', t.in_reply_to, 'issue_key', t.issue_key, 'recipient_decided', t.recipient_decided, 'replies_to_block', t.replies_to_block, 'replies_to_quote', t.replies_to_quote, 'target', t.target, 'undelivered_event_ids', t.undelivered_event_ids, 'undelivered_role', t.undelivered_role), '{}'::text[]) origin), '[]'::jsonb), session_use_written, session_use_rewritten, tg_op = 'INSERT');
 end if;
 t := new;
 if tg_op = 'INSERT' or was_unfilled or replacing then
@@ -8850,7 +8850,7 @@ session_use_written := tg_op = 'INSERT' or session_use_rewritten or copy_replaci
   or session_use_recopied and session_use_marked and not (nullif(current_setting('dispatch.session_use_project', true), '') is not null) and not (coalesce(current_setting('dispatch.session_use_repair', true), '') = 'on');
 if session_use_marked or nullif(current_setting('dispatch.session_use_project', true), '') is not null or coalesce(current_setting('dispatch.session_use_repair', true), '') = 'on' or session_use_written and public.session_use_judging() then
   new.copied_project_keys := public.session_use_judged('outbox_role_undelivered_notes', jsonb_build_object('event_id', new.event_id, 'role', new.role), new.copied_project_keys,
-    coalesce((select jsonb_agg(to_jsonb(origin)) from public.outbox_role_undelivered_notes_session_origins(jsonb_build_object('artifact_id', t.artifact_id, 'event_id', t.event_id, 'role', t.role), '{}'::text[]) origin), '[]'::jsonb), session_use_written, session_use_rewritten);
+    coalesce((select jsonb_agg(to_jsonb(origin)) from public.outbox_role_undelivered_notes_session_origins(jsonb_build_object('artifact_id', t.artifact_id, 'event_id', t.event_id, 'role', t.role), '{}'::text[]) origin), '[]'::jsonb), session_use_written, session_use_rewritten, tg_op = 'INSERT');
 end if;
 t := new;
 if tg_op = 'INSERT' or was_unfilled or replacing then
@@ -8943,7 +8943,7 @@ session_use_written := tg_op = 'INSERT' or session_use_rewritten or copy_replaci
   or session_use_recopied and session_use_marked and not (nullif(current_setting('dispatch.session_use_project', true), '') is not null) and not (coalesce(current_setting('dispatch.session_use_repair', true), '') = 'on');
 if session_use_marked or nullif(current_setting('dispatch.session_use_project', true), '') is not null or coalesce(current_setting('dispatch.session_use_repair', true), '') = 'on' or session_use_written and public.session_use_judging() then
   new.copied_project_keys := public.session_use_judged('post_body_history', jsonb_build_object('id', new.id), new.copied_project_keys,
-    coalesce((select jsonb_agg(to_jsonb(origin)) from public.post_body_history_session_origins(jsonb_build_object('comment_id', t.comment_id, 'id', t.id, 'message_id', t.message_id), '{}'::text[]) origin), '[]'::jsonb), session_use_written, session_use_rewritten);
+    coalesce((select jsonb_agg(to_jsonb(origin)) from public.post_body_history_session_origins(jsonb_build_object('comment_id', t.comment_id, 'id', t.id, 'message_id', t.message_id), '{}'::text[]) origin), '[]'::jsonb), session_use_written, session_use_rewritten, tg_op = 'INSERT');
 end if;
 t := new;
 if tg_op = 'INSERT' or was_unfilled or replacing then
@@ -10298,7 +10298,7 @@ session_use_written := tg_op = 'INSERT' or session_use_rewritten or copy_replaci
   or session_use_recopied and session_use_marked and not (nullif(current_setting('dispatch.session_use_project', true), '') is not null) and not (coalesce(current_setting('dispatch.session_use_repair', true), '') = 'on');
 if session_use_marked or nullif(current_setting('dispatch.session_use_project', true), '') is not null or coalesce(current_setting('dispatch.session_use_repair', true), '') = 'on' or session_use_written and public.session_use_judging() then
   new.copied_project_keys := public.session_use_judged('request_keys', jsonb_build_object('login', new.login, 'idempotency_key', new.idempotency_key), new.copied_project_keys,
-    coalesce((select jsonb_agg(to_jsonb(origin)) from public.request_keys_session_origins(jsonb_build_object('idempotency_key', t.idempotency_key, 'login', t.login, 'recovery', t.recovery, 'source_id', t.source_id, 'source_relation', t.source_relation), '{}'::text[]) origin), '[]'::jsonb), session_use_written, session_use_rewritten);
+    coalesce((select jsonb_agg(to_jsonb(origin)) from public.request_keys_session_origins(jsonb_build_object('idempotency_key', t.idempotency_key, 'login', t.login, 'recovery', t.recovery, 'source_id', t.source_id, 'source_relation', t.source_relation), '{}'::text[]) origin), '[]'::jsonb), session_use_written, session_use_rewritten, tg_op = 'INSERT');
 end if;
 t := new;
 if tg_op = 'INSERT' or was_unfilled or replacing then
@@ -10590,7 +10590,7 @@ session_use_written := tg_op = 'INSERT' or session_use_rewritten or copy_replaci
 if session_use_marked or nullif(current_setting('dispatch.session_use_project', true), '') is not null or coalesce(current_setting('dispatch.session_use_repair', true), '') = 'on' or session_use_written and public.session_use_judging() then
   if tg_op = 'INSERT' or replacing or was_unfilled then t.writer_origin := recorded_writer.writer_origin; end if;
   new.copied_project_keys := public.session_use_judged('session_titles', jsonb_build_object('session_id', new.session_id), new.copied_project_keys,
-    coalesce((select jsonb_agg(to_jsonb(origin)) from public.session_titles_session_origins(jsonb_build_object('session_id', t.session_id, 'titled_at', t.titled_at, 'writer_actor', t.writer_actor), '{}'::text[]) origin), '[]'::jsonb), session_use_written, session_use_rewritten);
+    coalesce((select jsonb_agg(to_jsonb(origin)) from public.session_titles_session_origins(jsonb_build_object('session_id', t.session_id, 'titled_at', t.titled_at, 'writer_actor', t.writer_actor), '{}'::text[]) origin), '[]'::jsonb), session_use_written, session_use_rewritten, tg_op = 'INSERT');
 end if;
 t := new;
 if tg_op = 'INSERT' or was_unfilled or replacing then
@@ -10809,7 +10809,7 @@ session_use_written := tg_op = 'INSERT' or session_use_rewritten or copy_replaci
 if session_use_marked or nullif(current_setting('dispatch.session_use_project', true), '') is not null or coalesce(current_setting('dispatch.session_use_repair', true), '') = 'on' or session_use_written and public.session_use_judging() then
   if tg_op = 'INSERT' or replacing or was_unfilled then t.writer_origin := recorded_writer.writer_origin; end if;
   new.copied_project_keys := public.session_use_judged('user_document_reads', jsonb_build_object('login', new.login, 'artifact_id', new.artifact_id), new.copied_project_keys,
-    coalesce((select jsonb_agg(to_jsonb(origin)) from public.user_document_reads_session_origins(jsonb_build_object('artifact_id', t.artifact_id, 'login', t.login, 'read_at', t.read_at), '{}'::text[]) origin), '[]'::jsonb), session_use_written, session_use_rewritten);
+    coalesce((select jsonb_agg(to_jsonb(origin)) from public.user_document_reads_session_origins(jsonb_build_object('artifact_id', t.artifact_id, 'login', t.login, 'read_at', t.read_at), '{}'::text[]) origin), '[]'::jsonb), session_use_written, session_use_rewritten, tg_op = 'INSERT');
 end if;
 t := new;
 if tg_op = 'INSERT' or was_unfilled or replacing then

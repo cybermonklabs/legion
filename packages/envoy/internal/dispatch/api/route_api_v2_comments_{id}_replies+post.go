@@ -32,9 +32,9 @@ var _ = declareRow(func(s *server) routeRow {
 		Resource: "replies", Kind: kindCollection, Key: "{id}",
 		Body: requestBody{Kind: bodyJSON, Type: commentReplyInput{}},
 		Shape: routeShape{
-			Status: http.StatusCreated, Response: commentWriteResponse{},
+			Status: http.StatusCreated, Response: mentionReplyRead{},
 			Also: []routeAnswer{
-				{Status: http.StatusOK, Body: model.Comment{}},
+				{Status: http.StatusOK, Body: storedMentionReplyRead{}},
 				{Status: http.StatusOK, Body: model.CommentDelivery{}},
 			},
 		},

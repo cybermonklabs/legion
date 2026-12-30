@@ -41,6 +41,12 @@ func configureSessionUse(classes RowSecurityList) {
 	classes["going_request_posts"] = posts
 	events := classes["events"]
 	events.Parents = append(slices.Clone(events.Parents), priorityOfEvent)
+	events.Targets = slices.Clone(events.Targets)
+	for index, edge := range events.Targets {
+		if edge.Table == "message_deliveries" || edge.Table == "comment_deliveries" {
+			events.Targets[index].On += " and nullif(t.payload ->> 'error', '" + WithheldReason + "') is not null"
+		}
+	}
 	classes["events"] = events
 	classes.followSessionUse()
 }

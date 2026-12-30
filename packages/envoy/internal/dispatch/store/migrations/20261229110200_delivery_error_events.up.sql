@@ -12,18 +12,3 @@ begin
   end if;
 end
 $$;
-
--- A kept list of comments is read again once other people may read the words of such an error.
-create function public.comment_error_event_restamped() returns trigger
-language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
-begin
-  update public.comment_deliveries set error_event_id = new.id
-    where comment_id = case when new.payload ->> 'comment_id' ~ '^[0-9a-f-]{36}$' then (new.payload ->> 'comment_id')::uuid end
-      and error_event_id = new.id;
-  return null;
-end
-$$;
-revoke all on function public.comment_error_event_restamped() from public;
-create trigger comment_error_event_restamped after update on public.events
-  for each row when (new.type = 'comment.delivery' and new.copied_project_keys is distinct from old.copied_project_keys)
-  execute function public.comment_error_event_restamped();

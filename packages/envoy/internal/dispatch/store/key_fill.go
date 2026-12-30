@@ -42,7 +42,7 @@ var errKeyFillFirstUseHeld = errors.New("a session's first use holds a key neede
 func rowSecurityKeyFills() []keyFill {
 	fills := RowSecurityClasses.keyFills()
 	retain, repair := joinedRowSecurityKeyFills(fills)
-	last := slices.Concat(retain, liveRowSecurityKeyFills(fills), repair)
+	last := slices.Concat(retain, liveRowSecurityKeyFills(fills), repair, toldErrorKeyFills())
 	for index := range last {
 		last[index].last = true
 	}

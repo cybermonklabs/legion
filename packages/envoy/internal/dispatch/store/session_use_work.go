@@ -192,6 +192,12 @@ func (w sessionUseWork) claim(ctx context.Context, tx pgx.Tx, untried []string) 
 
 func (w sessionUseWork) sweep(ctx context.Context, tx pgx.Tx, table sessionUseWorkTable, claim sessionUseClaim) (sessionUseSwept, error) {
 	var swept sessionUseSwept
+	if toldErrorsSQL[table.name] != "" && len(claim.after) == 0 {
+		moved, err := withholdToldErrors(ctx, tx, table.name)
+		if err != nil || moved != 0 {
+			return sessionUseSwept{progressed: moved != 0}, err
+		}
+	}
 	entries, err := w.page(ctx, tx, table, claim.after)
 	if err != nil {
 		return swept, err

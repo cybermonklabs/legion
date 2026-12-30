@@ -46,9 +46,11 @@ func sessionOriginCatalogue() map[string][]RowSecuritySessionOrigin {
 		and not exists (select from public.asks subject left join public.artifacts document on document.id = subject.artifact_id
 			where subject.id = t.ask_id and (subject.issue_key is not null or document.session_id is null and document.project_key is not null))`
 	eventParents := append(slices.Clone(RowSecurityClasses["events"].Parents), priorityOfEvent)
-	reportedError := `t.type in ('message.delivery', 'comment.delivery') and t.payload ->> 'error' <> '' and (t.artifact_id is null or ` + conversationArtifact + `)`
+	reportedError := `t.type in ('message.delivery', 'comment.delivery') and coalesce(t.payload ->> 'error', '') not in ('', '` + WithheldReason + `') and (t.artifact_id is null or ` + conversationArtifact + `)`
 	eventSource := `t.issue_key is null and t.project_key is null and (` + noneOf(eventParents) + ` or ` + reportedError + `)`
-	errorOfTheRow := "t.error is not null and t.error_event_id is null"
+	errorOf := func(post, id string) string {
+		return "t.error <> '" + WithheldReason + "' and exists (select from public." + post + " post where post.id = t." + id + " and post.issue_key is null"
+	}
 	runWriterSession := `case when t.caller_kind = 'session' and octet_length(t.caller_id) < 253 then t.caller_id end`
 	runIssue := slices.DeleteFunc(slices.Clone(RowSecurityClasses["going_runs"].Parents), func(parent RowSecurityParent) bool { return parent.Table != "issues" })
 	runOffIssue := "(coalesce(t.writer_decides, false) or " + noneOf(runIssue) + ")"
@@ -78,7 +80,8 @@ func sessionOriginCatalogue() map[string][]RowSecuritySessionOrigin {
 			writer("broadcasts", "t.created_at", ""),
 		},
 		"comment_deliveries": {
-			writtenBy("t.error_author", "null::timestamptz", errorOfTheRow),
+			writtenBy("t.error_author", "null::timestamptz", errorOf("comments", "comment_id")+
+				" and exists (select from public.artifacts file where file.id = post.artifact_id and file.session_id is not null))"),
 		},
 		"comments": {
 			writtenBy("t.author", lastWritten, "t.issue_key is null and "+conversationArtifact),
@@ -127,7 +130,7 @@ func sessionOriginCatalogue() map[string][]RowSecuritySessionOrigin {
 			writtenBy("t.made_by", "t.made_at", "t.kind = 'interaction' and t.attributes ->> 'source' = 'going_requests'"),
 		},
 		"message_deliveries": {
-			writtenBy("t.error_author", "null::timestamptz", errorOfTheRow),
+			writtenBy("t.error_author", "null::timestamptz", errorOf("messages", "message_id")+")"),
 		},
 		"messages": {
 			writer("messages", lastWritten, "t.issue_key is null"),

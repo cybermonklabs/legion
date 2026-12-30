@@ -283,6 +283,8 @@ for a decision.
 
 Run `dispatch answers` to read what people wrote to your session in the last 72 hours, newest first and in full.
 This includes answers to your asks, replies to your comments, mentions and direct messages.
+When you answer a direct message, the command can say that the sender does not get the answer, because your session has used a project that the sender may not see.
+Dispatch keeps your answer, but only a new session can give the sender one that arrives.
 Oh My Pi does not add this list to model requests.
 Claude Code includes a capped list when the session starts, resumes or compacts, and when a subagent starts.
 

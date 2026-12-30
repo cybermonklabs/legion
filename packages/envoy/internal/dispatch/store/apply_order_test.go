@@ -1114,7 +1114,15 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 		},
 	},
 	"server_processes.owner_lock_protocol": {meets: "server_processes_owner_lock_legacy_arrival, which refuses protocol 0 from 20261221082654_owner_lock_gate_retired", literal: "1"},
-	"spec_check_results.commit_sha":        {meets: "spec_check_results_commit_sha_check", literal: seedCommitSHA},
+	"session_use_unseen": {
+		meets: "session_use_unseen_check, a message or a definition and never both, and session_use_unseen_project_keys_check, at least one project; " +
+			"the second row's definition named here since the seed leaves nullable columns null",
+		rows: []map[string]string{
+			{"definition_id": "null", "project_keys": "'{SEEDA}'"},
+			{"definition_id": "(select id from definitions order by id limit 1)", "project_keys": "'{SEEDB}'"},
+		},
+	},
+	"spec_check_results.commit_sha": {meets: "spec_check_results_commit_sha_check", literal: seedCommitSHA},
 	"spec_check_run_reads": {
 		meets: "spec_check_run_reads_outcome_check; spec_check_run_reads_reason, a refused read with its reason and no " +
 			"results, and a recorded one with neither",

@@ -442,6 +442,7 @@ export const WRITE_ROWS = {
       body: messageFields.body,
       in_reply_to: messageFields.in_reply_to.optional(),
       duplicate: z.boolean().optional(),
+      notice: z.string().optional(),
     })
   ),
   deliveryReply: /* @__PURE__ */ lazySchema("WRITE_ROWS.deliveryReply", () => writeObject({})),

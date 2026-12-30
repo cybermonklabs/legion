@@ -43,6 +43,8 @@ var schemaNames = map[reflect.Type]string{
 	reflect.TypeOf(rankInput{}):                "IssueRankInput",
 	reflect.TypeOf(issueSummaryDocument{}):     "IssueReferenceSummaryDocument",
 	reflect.TypeOf(replyRead{}):                "MessageReplyResult",
+	reflect.TypeOf(mentionReplyRead{}):         "CommentReplyResult",
+	reflect.TypeOf(storedMentionReplyRead{}):   "StoredCommentReply",
 	reflect.TypeOf(checkResultInput{}):         "RecordCheckResultInput",
 	reflect.TypeOf(carryCheckResultInput{}):    "CarryCheckResultInput",
 	reflect.TypeOf(relatedRequest{}):           "RelatedCheckInput",

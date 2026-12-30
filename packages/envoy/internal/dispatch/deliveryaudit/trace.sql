@@ -47,12 +47,13 @@ select 'comment_deliveries' as section,
        d.delivery,
        coalesce(d.session_id, '') as session_id,
        d.state,
-       coalesce(d.error, '') as error,
+       coalesce(case when d.error = 'the reason is not shown to you' then told.payload ->> 'error' else d.error end, '') as error,
        coalesce(d.resolve_error, '') as resolve_error,
        coalesce(d.envelope_id, '') as envelope_id,
        case when d.duplicate then 'true' else 'false' end as duplicate,
        to_char(d.created_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') as created_at
 from comment_deliveries d
+left join events told on told.id = d.error_event_id
 where d.comment_id = :'comment'::uuid
 order by d.target collate "C", d.attempt;
 
