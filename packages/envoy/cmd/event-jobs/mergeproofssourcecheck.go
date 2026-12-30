@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 )
 
@@ -75,7 +76,7 @@ func checkBoundProofSources(ctx context.Context, store *telemetry.Client, git gi
 			}
 			out, err := lsRemote(binding.Repository, binding.DefaultRef, token)
 			fields := strings.Fields(string(out))
-			if err != nil || len(fields) != 2 || !proofObjectID(fields[0]) || fields[1] != binding.DefaultRef {
+			if err != nil || len(fields) != 2 || !commitid.Valid(fields[0]) || fields[1] != binding.DefaultRef {
 				return fmt.Errorf("the source check could not read the exact ref of repository ID %d", binding.RepositoryID)
 			}
 			slog.InfoContext(ctx, "merge proofs: authorized ref read", "repository_id", binding.RepositoryID, "ref", binding.DefaultRef)

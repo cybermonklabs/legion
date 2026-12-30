@@ -148,6 +148,11 @@ func cloneLayout(layout *Layout) *Layout {
 	clone := *layout
 	clone.ends = slices.Clone(layout.ends)
 	clone.flags = slices.Clone(layout.flags)
+	clone.charges = slices.Clone(layout.charges)
+	clone.labels = slices.Clone(layout.labels)
+	for index := range clone.labels {
+		clone.labels[index].labels = slices.Clone(clone.labels[index].labels)
+	}
 	return &clone
 }
 
@@ -730,7 +735,7 @@ func TestIncrementalRenderGuards(t *testing.T) {
 	t.Run("G4 a footnote definition in the block", func(t *testing.T) {
 		doc := &Node{Type: "doc", Children: []*Node{paragraph("[^b] stays text"), reference, footnoteDefinition("a", paragraph("Note."))}}
 		spliceCase(t, "relabel", doc, map[int]*Node{2: footnoteDefinition("b", paragraph("Note."))}, false)
-		spliceCase(t, "definition text", doc, map[int]*Node{2: footnoteDefinition("a", paragraph("Note, longer."))}, false)
+		spliceCase(t, "definition text", doc, map[int]*Node{2: footnoteDefinition("a", paragraph("Note, longer."))}, true)
 		spliceCase(t, "definition into a paragraph's place", doc, map[int]*Node{0: &Node{Type: "blockquote", Children: []*Node{footnoteDefinition("b", paragraph("x"))}}}, false)
 		spliceCase(t, "the reference's paragraph", doc, map[int]*Node{1: &Node{Type: "paragraph", Children: []*Node{{Type: "text", Text: "See [^a] and "}, {Type: "footnote_reference", Attrs: Attrs{Core: FootnoteAttrs{Label: Some("a")}}}}}}, true)
 	})
@@ -749,13 +754,13 @@ func TestIncrementalRenderGuards(t *testing.T) {
 		if err != nil || !strings.Contains(markdown, "* two") {
 			t.Fatalf("the second list should take the other marker: %q, %v", markdown, err)
 		}
-		spliceCase(t, "the empty paragraph written", doc, map[int]*Node{1: paragraph("between")}, false)
+		spliceCase(t, "the empty paragraph written", doc, map[int]*Node{1: paragraph("between")}, true)
 		spliceCase(t, "text in the second list", doc, map[int]*Node{2: bulletList(false, listItem(false, paragraph("two, more")))}, true)
 		spliceCase(t, "text in the first list", doc, map[int]*Node{0: bulletList(false, listItem(false, paragraph("one"), bulletList(false, listItem(false, paragraph("nested")))))}, true)
-		spliceCase(t, "a list becoming another kind", doc, map[int]*Node{2: {Type: "ordered_list", Attrs: Attrs{Core: OrderedListAttrs{Order: Some(1.0), Spread: Some(false)}}, Children: []*Node{listItem(false, paragraph("two"))}}}, false)
+		spliceCase(t, "a list becoming another kind", doc, map[int]*Node{2: {Type: "ordered_list", Attrs: Attrs{Core: OrderedListAttrs{Order: Some(1.0), Spread: Some(false)}}, Children: []*Node{listItem(false, paragraph("two"))}}}, true)
 		spliceCase(t, "a written paragraph emptied", &Node{Type: "doc", Children: []*Node{
 			bulletList(false, listItem(false, paragraph("one"))), paragraph("between"), bulletList(false, listItem(false, paragraph("two"))),
-		}}, map[int]*Node{1: paragraph("")}, false)
+		}}, map[int]*Node{1: paragraph("")}, true)
 	})
 	t.Run("G6 the span budget", func(t *testing.T) {
 		row := func(kind string, cells ...*Node) *Node { return &Node{Type: kind, Children: cells} }
@@ -775,7 +780,7 @@ func TestIncrementalRenderGuards(t *testing.T) {
 		nearly := &Node{Type: "doc", Children: []*Node{table(1000, 99, 99), paragraph("text"), table(1, 1, 3)}}
 		spliceCase(t, "spans past what is left", nearly, map[int]*Node{2: table(1000, 3, 3)}, false)
 		spliceCase(t, "spans within what is left", nearly, map[int]*Node{2: table(2, 2, 3)}, true)
-		spliceCase(t, "a block that charged spans", nearly, map[int]*Node{0: table(1000, 99, 99)}, false)
+		spliceCase(t, "a block that charged spans", nearly, map[int]*Node{0: table(1000, 99, 99)}, true)
 		spliceCase(t, "beside a block that charged spans", nearly, map[int]*Node{1: paragraph("text, more")}, true)
 	})
 	t.Run("G7 a blank empty code block in a typed block in a spread list", func(t *testing.T) {
@@ -953,11 +958,35 @@ func TestIncrementalRenderLayoutRecordsBlocksAndSize(t *testing.T) {
 			t.Errorf("block %d ends at %d in %q", index, end, markdown)
 		}
 	}
-	if size := layoutSize(layout); size < 5*5 || size > 5*5+72 {
+	if size := layoutSize(layout); size < 5*5 || size > 5*5+int(unsafe.Sizeof(Layout{})) {
 		t.Errorf("layoutSize = %d, want 5 bytes per block and the layout's own fields", size)
 	}
 }
 
 func layoutSize(l *Layout) int {
-	return int(unsafe.Sizeof(*l)) + cap(l.ends)*int(unsafe.Sizeof(uint32(0))) + cap(l.flags)
+	size := int(unsafe.Sizeof(*l)) + cap(l.ends)*int(unsafe.Sizeof(uint32(0))) + cap(l.flags)*int(unsafe.Sizeof(blockFlags(0)))
+	size += cap(l.charges) * int(unsafe.Sizeof(blockCharge{}))
+	labels := func(records []blockLabels) int {
+		held := cap(records) * int(unsafe.Sizeof(blockLabels{}))
+		for _, record := range records {
+			held += cap(record.labels) * int(unsafe.Sizeof(""))
+			for _, label := range record.labels {
+				held += len(label)
+			}
+		}
+		return held
+	}
+	size += labels(l.labels)
+	mapStrings := func(held map[string]bool) int {
+		if len(held) == 0 {
+			return 0
+		}
+		bytes := 64 + len(held)*(int(unsafe.Sizeof(""))+1)*16/7
+		for key := range held {
+			bytes += len(key)
+		}
+		return bytes
+	}
+	size += mapStrings(l.footnotes.keys) + mapStrings(l.footnotes.lowered)
+	return size
 }

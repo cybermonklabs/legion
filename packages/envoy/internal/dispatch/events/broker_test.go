@@ -2,6 +2,7 @@ package events
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"strings"
@@ -50,6 +51,15 @@ func TestAnchorRefreshEventsDoNotWakeAgents(t *testing.T) {
 	}
 }
 
+func scannedPayload(t *testing.T, kind, raw string) any {
+	t.Helper()
+	payload, err := model.DecodeEventPayload(kind, []byte(raw))
+	if err != nil {
+		t.Fatalf("decode %s: %v", kind, err)
+	}
+	return payload
+}
+
 func TestQuietSeparatesAnAgentsActivityFromBookkeeping(t *testing.T) {
 	t.Parallel()
 	broker := NewBroker()
@@ -93,18 +103,14 @@ func TestQuietSeparatesAnAgentsActivityFromBookkeeping(t *testing.T) {
 		},
 		{
 			name: "that targeted message as the outbox scanned it",
-			event: model.Event{Type: "message.created", Actor: person, Payload: map[string]any{
-				"id":     "d7657c0d-71b9-43d5-8783-a5d98f7812e0",
-				"target": "5a660655-04ad-4ce0-8a9b-93dd03c412b7",
-			}},
+			event: model.Event{Type: "message.created", Actor: person, Payload: scannedPayload(t, "message.created",
+				`{"id":"d7657c0d-71b9-43d5-8783-a5d98f7812e0","target":"5a660655-04ad-4ce0-8a9b-93dd03c412b7"}`)},
 			quiet: true,
 		},
 		{
 			name: "a message the outbox scanned that names no session",
-			event: model.Event{Type: "message.created", Actor: person, Payload: map[string]any{
-				"id":     "d7657c0d-71b9-43d5-8783-a5d98f7812e0",
-				"target": nil,
-			}},
+			event: model.Event{Type: "message.created", Actor: person, Payload: scannedPayload(t, "message.created",
+				`{"id":"d7657c0d-71b9-43d5-8783-a5d98f7812e0","target":null}`)},
 			quiet: false,
 		},
 		{
@@ -116,21 +122,47 @@ func TestQuietSeparatesAnAgentsActivityFromBookkeeping(t *testing.T) {
 			quiet: true,
 		},
 		{
-			name: "that ask edit as the outbox scanned it",
-			event: model.Event{Type: "ask.edited", Actor: person, Payload: map[string]any{
-				"id":    "ask-1",
-				"quiet": true,
-			}},
+			name:  "that ask edit as the outbox scanned it",
+			event: model.Event{Type: "ask.edited", Actor: person, Payload: scannedPayload(t, "ask.edited", `{"id":"ask-1","quiet":true}`)},
 			quiet: true,
 		},
 		{
 			name:  "an unnamed version",
-			event: model.Event{Type: "artifact.version", Actor: agent, Payload: map[string]any{"version": map[string]any{"named": false}}},
+			event: model.ArtifactVersion.New(model.Event{}, agent, model.ArtifactVersionEventPayload{}),
 			quiet: true,
 		},
 		{
 			name:  "a named version",
-			event: model.Event{Type: "artifact.version", Actor: agent, Payload: map[string]any{"version": map[string]any{"named": true}}},
+			event: model.ArtifactVersion.New(model.Event{}, agent, model.ArtifactVersionEventPayload{Version: model.Version{Named: true}}),
+			quiet: false,
+		},
+		{
+			name:  "that named version as the outbox scanned it",
+			event: model.Event{Type: "artifact.version", Actor: agent, Payload: scannedPayload(t, "artifact.version", `{"version":{"named":true}}`)},
+			quiet: false,
+		},
+		{
+			name:  "a named version whose payload does not decode",
+			event: model.Event{Type: "artifact.version", Actor: agent, Payload: model.UndecodedEventPayload(`{"version":{"named":true,"number":"2"}}`)},
+			quiet: false,
+		},
+		{
+			name: "an issue update of a board move between equal neighbours",
+			event: model.IssueUpdated.New(model.Event{}, person, model.IssueEventPayload{
+				Changed: []string{"rank"}, Cause: &model.IssueEventCause{Kind: model.IssueEventCauseRank},
+			}),
+			quiet: true,
+		},
+		{
+			name: "that board move as the outbox scanned it",
+			event: model.Event{Type: "issue.updated", Actor: person, Payload: scannedPayload(t, "issue.updated",
+				`{"changed":["rank"],"cause":{"kind":"rank"}}`)},
+			quiet: true,
+		},
+		{
+			name: "an issue update that names only its resolved priority and does not decode",
+			event: model.Event{Type: "issue.updated", Actor: person, Payload: model.UndecodedEventPayload(
+				`{"changed":["resolved_priority"],"priority":"high"}`)},
 			quiet: false,
 		},
 		{
@@ -140,7 +172,7 @@ func TestQuietSeparatesAnAgentsActivityFromBookkeeping(t *testing.T) {
 		},
 		{
 			name:  "that check state as the outbox scanned it",
-			event: model.Event{Type: model.CheckStateChangedEventType, Actor: model.CheckStatesActor, Payload: map[string]any{"issue": "T-1", "quiet": true}},
+			event: model.Event{Type: model.CheckStateChangedEventType, Actor: model.CheckStatesActor, Payload: scannedPayload(t, model.CheckStateChangedEventType, `{"issue":"T-1","quiet":true}`)},
 			quiet: true,
 		},
 		{
@@ -150,7 +182,12 @@ func TestQuietSeparatesAnAgentsActivityFromBookkeeping(t *testing.T) {
 		},
 		{
 			name:  "that change as the outbox scanned it",
-			event: model.Event{Type: model.CheckStateChangedEventType, Actor: model.CheckStatesActor, Payload: map[string]any{"issue": "T-1", "check": "k1", "state": "no", "reason": "no_result"}},
+			event: model.Event{Type: model.CheckStateChangedEventType, Actor: model.CheckStatesActor, Payload: scannedPayload(t, model.CheckStateChangedEventType, `{"issue":"T-1","check":"k1","state":"no","reason":"no_result"}`)},
+			quiet: false,
+		},
+		{
+			name:  "an agent's change of a node whose payload does not decode",
+			event: model.Event{Type: model.NodeChangedEventType, Actor: agent, Payload: model.UndecodedEventPayload(`{"nodes":7,"by_person":false}`)},
 			quiet: false,
 		},
 		{
@@ -196,19 +233,18 @@ func TestQuietSeparatesAnAgentsActivityFromBookkeeping(t *testing.T) {
 		{nil, false},
 	} {
 		what := "an issue update with no changed"
-		mapped := map[string]any{"key": "T-2", "resolved_priority": 0, "priority_from": "T-1"}
 		if resolved.changed != nil {
 			what = fmt.Sprintf("an issue update whose changed is %q", resolved.changed)
-			names := make([]any, len(resolved.changed))
-			for i, field := range resolved.changed {
-				names[i] = field
-			}
-			mapped["changed"] = names
 		}
 		typed := model.IssueEventPayload{Issue: model.Issue{Key: "T-2", ResolvedPriority: new(0), PriorityFrom: new("T-1")}, Changed: resolved.changed}
+		stored, err := json.Marshal(typed)
+		if err != nil {
+			t.Fatal(err)
+		}
 		cases = append(cases,
-			quietCase{name: what, event: model.Event{Type: "issue.updated", Actor: person, Payload: typed}, quiet: resolved.quiet},
-			quietCase{name: what + ", as the outbox scanned it", event: model.Event{Type: "issue.updated", Actor: person, Payload: mapped}, quiet: resolved.quiet},
+			quietCase{name: what, event: model.IssueUpdated.New(model.Event{}, person, typed), quiet: resolved.quiet},
+			quietCase{name: what + ", as the outbox scanned it", event: model.Event{Type: "issue.updated", Actor: person,
+				Payload: scannedPayload(t, "issue.updated", string(stored))}, quiet: resolved.quiet},
 		)
 	}
 	for _, tc := range cases {
@@ -236,9 +272,10 @@ func TestAQuietAskResolutionWakesNobody(t *testing.T) {
 		quiet   bool
 	}{
 		{name: "a closed ask's rewrite", payload: model.AskEventPayload{Ask: resolved, Quiet: true, ThreadLogins: []string{}}, quiet: true},
-		{name: "that rewrite as the outbox scanned it", payload: map[string]any{"id": "ask-1", "state": "resolved", "quiet": true, "thread_logins": []any{}}, quiet: true},
+		{name: "that rewrite as the outbox scanned it", payload: scannedPayload(t, "ask.resolved", `{"id":"ask-1","state":"resolved","quiet":true,"thread_logins":[]}`), quiet: true},
 		{name: "a person's close of an open ask", payload: model.AskEventPayload{Ask: resolved}, quiet: false},
-		{name: "that close as the outbox scanned it", payload: map[string]any{"id": "ask-1", "state": "resolved"}, quiet: false},
+		{name: "that close as the outbox scanned it", payload: scannedPayload(t, "ask.resolved", `{"id":"ask-1","state":"resolved"}`), quiet: false},
+		{name: "a rewrite that did not decode", payload: model.UndecodedEventPayload(`{"id":7,"state":"resolved","quiet":true}`), quiet: false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			event := model.Event{Type: "ask.resolved", Actor: person, Payload: tc.payload}
@@ -278,19 +315,19 @@ func TestAppendSequencesArtifactOwnedEvents(t *testing.T) {
 		ArtifactID: new(artifactID),
 		Type:       "comment.created",
 		Actor:      model.Actor{Kind: "user", ID: "alice"},
-		Payload:    map[string]any{},
+		Payload:    model.CommentEventPayload{},
 	})
 	second := appendEvent(t, database, broker, model.Event{
 		ArtifactID: new(artifactID),
 		Type:       "comment.resolved",
 		Actor:      model.Actor{Kind: "user", ID: "alice"},
-		Payload:    map[string]any{},
+		Payload:    model.CommentEventPayload{},
 	})
 	issueEvent := appendEvent(t, database, broker, model.Event{
 		IssueKey: new("PP-1"),
 		Type:     "issue.updated",
 		Actor:    model.Actor{Kind: "user", ID: "alice"},
-		Payload:  map[string]any{},
+		Payload:  model.IssueEventPayload{},
 	})
 
 	if first.Seq != 1 || second.Seq != 2 {
@@ -357,7 +394,7 @@ func TestAppendRejectsEventsWithoutAValidOwnerOrAgentTarget(t *testing.T) {
 	}{
 		{
 			name:  "neither owner nor agent target",
-			event: model.Event{Type: "comment.created", Actor: model.Actor{Kind: "user", ID: "alice"}, Payload: map[string]any{}},
+			event: model.Event{Type: "comment.created", Actor: model.Actor{Kind: "user", ID: "alice"}, Payload: model.CommentEventPayload{}},
 			want:  "ownerless event requires session target",
 		},
 		{
@@ -392,7 +429,7 @@ func TestAppendRejectsEventsWithoutAValidOwnerOrAgentTarget(t *testing.T) {
 				ArtifactID: new(unlinkedID),
 				Type:       "comment.created",
 				Actor:      model.Actor{Kind: "user", ID: "alice"},
-				Payload:    map[string]any{},
+				Payload:    model.CommentEventPayload{},
 			},
 			want: "at most one owner",
 		},
@@ -402,7 +439,7 @@ func TestAppendRejectsEventsWithoutAValidOwnerOrAgentTarget(t *testing.T) {
 				ArtifactID: new(linkedID),
 				Type:       "comment.created",
 				Actor:      model.Actor{Kind: "user", ID: "alice"},
-				Payload:    map[string]any{},
+				Payload:    model.CommentEventPayload{},
 			},
 			want:   "lock unlinked artifact for event",
 			queues: true,
@@ -559,13 +596,13 @@ func TestChildAndParentPatchesCompleteWithoutDeadlock(t *testing.T) {
 	ctx := testwait.Context(t)
 	broker := NewBroker()
 	childEvent := model.Event{
-		IssueKey: new("PP-2"), Type: "issue.updated", Actor: model.Actor{Kind: "user", ID: "alice"}, Payload: map[string]any{},
+		IssueKey: new("PP-2"), Type: "issue.updated", Actor: model.Actor{Kind: "user", ID: "alice"}, Payload: model.IssueEventPayload{},
 	}
 	childStatus := model.Event{
-		IssueKey: new("PP-1"), Type: "child.status", Actor: model.Actor{Kind: "user", ID: "alice"}, Payload: map[string]any{},
+		IssueKey: new("PP-1"), Type: "child.status", Actor: model.Actor{Kind: "user", ID: "alice"}, Payload: model.ChildStatusEventPayload{},
 	}
 	parentEvent := model.Event{
-		IssueKey: new("PP-1"), Type: "issue.updated", Actor: model.Actor{Kind: "user", ID: "alice"}, Payload: map[string]any{},
+		IssueKey: new("PP-1"), Type: "issue.updated", Actor: model.Actor{Kind: "user", ID: "alice"}, Payload: model.IssueEventPayload{},
 	}
 	childTx, err := database.Pool.Begin(ctx)
 	if err != nil {
@@ -718,7 +755,7 @@ func TestConcurrentAppendsKeepOwnerSequencesDense(t *testing.T) {
 			name: "project document",
 			event: func() model.Event {
 				return model.Event{ArtifactID: new(artifactID), Type: "comment.created",
-					Actor: model.Actor{Kind: "user", ID: "alice"}, Payload: map[string]any{}}
+					Actor: model.Actor{Kind: "user", ID: "alice"}, Payload: model.CommentEventPayload{}}
 			},
 			match:    `artifact_id = $1::uuid`,
 			lastSeq:  `select last_seq from artifacts where id = $1`,
@@ -728,7 +765,7 @@ func TestConcurrentAppendsKeepOwnerSequencesDense(t *testing.T) {
 			name: "issue",
 			event: func() model.Event {
 				return model.Event{IssueKey: new("DD-1"), Type: "comment.created",
-					Actor: model.Actor{Kind: "user", ID: "alice"}, Payload: map[string]any{}}
+					Actor: model.Actor{Kind: "user", ID: "alice"}, Payload: model.CommentEventPayload{}}
 			},
 			match:    `issue_key = $1`,
 			lastSeq:  `select last_seq from issues where key = $1`,
@@ -802,7 +839,7 @@ func seedEventOwners(t *testing.T, database *store.Store) string {
 
 func issueUpdated(key string) model.Event {
 	return model.Event{
-		IssueKey: new(key), Type: "issue.updated", Actor: model.Actor{Kind: "user", ID: "alice"}, Payload: map[string]any{},
+		IssueKey: new(key), Type: "issue.updated", Actor: model.Actor{Kind: "user", ID: "alice"}, Payload: model.IssueEventPayload{},
 	}
 }
 
@@ -878,7 +915,7 @@ func TestAppendsOnOneOwnerCommitInIDOrder(t *testing.T) {
 	}{
 		{name: "issue", event: issueUpdated("PP-1")},
 		{name: "unlinked artifact", event: model.Event{
-			ArtifactID: new(artifactID), Type: "comment.created", Actor: actor, Payload: map[string]any{},
+			ArtifactID: new(artifactID), Type: "comment.created", Actor: actor, Payload: model.CommentEventPayload{},
 		}},
 		{name: "project", event: model.Event{
 			ProjectKey: new("PP"), Type: "project.updated", Actor: actor, Payload: model.ProjectUpdatedEventPayload{},
@@ -977,19 +1014,14 @@ func TestSubscriptionRemovedReportIsStoredPublishedAndPlainRequestIsNot(t *testi
 
 	broker := NewBroker()
 	issue := "TT-1"
-	appendOne := func(actor model.Actor, payload map[string]any) model.Event {
+	appendOne := func(actor model.Actor, payload model.SubscriptionRemovedEventPayload) model.Event {
 		t.Helper()
 		tx, err := database.Pool.Begin(ctx)
 		if err != nil {
 			t.Fatalf("begin tx: %v", err)
 		}
 		defer func() { _ = tx.Rollback(ctx) }()
-		written, err := broker.Append(ctx, tx, model.Event{
-			IssueKey: &issue,
-			Type:     "subscription.removed",
-			Actor:    actor,
-			Payload:  payload,
-		})
+		written, err := broker.Append(ctx, tx, model.SubscriptionRemoved.New(model.Event{IssueKey: &issue}, actor, payload))
 		if err != nil {
 			t.Fatalf("append event: %v", err)
 		}
@@ -1002,10 +1034,10 @@ func TestSubscriptionRemovedReportIsStoredPublishedAndPlainRequestIsNot(t *testi
 	user := model.Actor{Kind: "user", ID: "alice"}
 	session := model.Actor{Kind: "session", ID: "s1"}
 	topics := []string{"notifications.dispatch.issue.TT-1.>"}
-	plain := appendOne(user, map[string]any{"session_id": "s1", "by": user, "topics": topics})
-	withRequestID := appendOne(user, map[string]any{"session_id": "s1", "by": user, "topics": topics, "request_event_id": plain.ID})
-	reportedFalse := appendOne(session, map[string]any{"session_id": "s1", "by": session, "topics": topics, "request_event_id": plain.ID, "reported": false})
-	report := appendOne(session, map[string]any{"session_id": "s1", "by": session, "topics": topics, "request_event_id": plain.ID, "reported": true})
+	plain := appendOne(user, model.SubscriptionRemovedEventPayload{SessionID: "s1", By: user, Topics: topics})
+	withRequestID := appendOne(user, model.SubscriptionRemovedEventPayload{SessionID: "s1", By: user, Topics: topics, RequestEventID: plain.ID})
+	notReported := appendOne(session, model.SubscriptionRemovedEventPayload{SessionID: "s1", By: session, Topics: topics, RequestEventID: plain.ID})
+	report := appendOne(session, model.SubscriptionRemovedEventPayload{SessionID: "s1", By: session, Topics: topics, RequestEventID: plain.ID, Reported: true})
 
 	pending := func(id int64) bool {
 		t.Helper()
@@ -1021,9 +1053,19 @@ func TestSubscriptionRemovedReportIsStoredPublishedAndPlainRequestIsNot(t *testi
 	if pending(report.ID) {
 		t.Fatalf("report event %d is pending for the outbox, want published_at set in the insert", report.ID)
 	}
-	for _, id := range []int64{plain.ID, withRequestID.ID, reportedFalse.ID} {
+	for _, id := range []int64{plain.ID, withRequestID.ID, notReported.ID} {
 		if !pending(id) {
 			t.Fatalf("non-report subscription.removed event %d has published_at set, want pending for the outbox", id)
+		}
+	}
+	for raw, want := range map[string]bool{
+		`{"session_id":"s1","reported":true}`:  true,
+		`{"session_id":"s1","reported":false}`: false,
+		`{"session_id":"s1"}`:                  false,
+		`{"session_id":7,"reported":true}`:     false,
+	} {
+		if got := ReachesNobody("subscription.removed", []byte(raw)); got != want {
+			t.Errorf("a subscription.removed of %s reaches nobody: %t, want %t", raw, got, want)
 		}
 	}
 }
