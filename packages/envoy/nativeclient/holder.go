@@ -26,6 +26,7 @@ type wish struct {
 	seen     *uint64
 	seenRead bool
 	blind    bool
+	answered bool
 }
 
 type holder struct {
@@ -220,6 +221,7 @@ func (h *holder) step() (next time.Time) {
 			h.askLoss, h.losing = false, h.begin(h.newAsk(afterLoss), now)
 		}
 		if h.mayAsk() {
+			h.serveWish(now)
 			if c := h.nextAsk(now); c != nil {
 				h.asking = h.begin(c, now)
 			}
@@ -401,7 +403,7 @@ func (h *holder) mayRead() bool {
 
 func (h *holder) standing() standing {
 	return standing{
-		session: h.s.cfg.Session, instance: h.s.cfg.ClientInstanceID, wanted: h.wanted, held: h.held, epoch: h.epoch, known: h.known.epoch,
+		session: h.s.cfg.Session, instance: h.s.cfg.ClientInstanceID, wanted: h.wanted, held: h.held, epoch: h.epoch,
 		lost: !h.lossBy.IsZero(), forbidden: h.forbidden, wishes: h.wish.open, ending: h.ending,
 	}
 }
@@ -419,13 +421,12 @@ func (h *holder) react(c *call, v verdict) {
 		case letsGo:
 		case !h.known.ended(v.epoch):
 			h.hold(v.epoch, now)
-			h.checkNow = v.doubted
 			if claims {
 				h.endWish(c)
 				h.claimDue = false
 			}
 		case claims:
-			h.heldTooLate(now)
+			h.heldTooLate(c, now)
 		}
 	case pend:
 		h.endEpoch(goneToAnother)
@@ -450,9 +451,7 @@ func (h *holder) react(c *call, v verdict) {
 			h.claimSoon(now, routine)
 		}
 	case claimSoftly:
-		if v.epoch == 0 || v.epoch >= h.epoch {
-			h.endEpoch(claimedAgain)
-		}
+		h.endEpoch(claimedAgain)
 		h.askLoss, h.lossBy = false, time.Time{}
 		if claims {
 			h.claimSoon(now, routine)
@@ -478,9 +477,10 @@ func (h *holder) claimSoon(at time.Time, why purpose) {
 	h.claimDue, h.claimAt, h.claimWhy = true, at, why
 }
 
-func (h *holder) heldTooLate(now time.Time) {
+func (h *holder) heldTooLate(c *call, now time.Time) {
 	lost := !h.lossBy.IsZero()
 	h.askLoss = h.askLoss || lost
+	h.wish.answered = h.wish.open && (lost || c.went.Before(h.known.asked))
 	if h.wish.open || !lost {
 		h.claimInTurn(now)
 	}
@@ -503,6 +503,20 @@ func (h *holder) answers(c *call) bool {
 func (h *holder) endWish(c *call) {
 	if h.answers(c) {
 		h.wish = wish{number: h.wish.number}
+	}
+}
+
+func (h *holder) serveWish(now time.Time) {
+	o := h.known.holder
+	switch {
+	case !h.wish.open || h.releasing:
+	case h.wish.answered && h.hasLease():
+		h.wish, h.claimDue = wish{number: h.wish.number}, false
+	case h.wish.answered && o != nil && o.Session != h.s.cfg.Session:
+		h.wish, h.claimDue = wish{number: h.wish.number}, false
+		h.lose(o)
+	case !h.wish.force && !h.wish.blind && !h.claimDue:
+		h.claimSoon(now, routine)
 	}
 }
 

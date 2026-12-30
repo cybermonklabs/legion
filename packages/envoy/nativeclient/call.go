@@ -34,7 +34,7 @@ type call struct {
 	knew  uint64
 	body  func() ([]byte, error)
 	read  func(raw []byte) (verdict, error)
-	react func(verdict)
+	react func(verdict, bearing)
 
 	since  time.Time
 	went   time.Time
@@ -185,7 +185,6 @@ func (h *holder) send(c *call, now time.Time) {
 	})
 }
 
-// noAnswer notes that c has waited long enough for its open try.
 func (h *holder) noAnswer(c *call, now time.Time) {
 	if c.open != 0 {
 		c.open, c.paused, h.lastCall = 0, false, lastCall{verb: c.verb, answer: "none", at: now}
@@ -258,8 +257,6 @@ func (h *holder) askBlindly() {
 	}
 }
 
-// answered takes the answer to sent, one try of c. Only the last try ends the call or names its wait. That of a
-// claim counts also once the library no longer waits for it.
 func (h *holder) answered(c *call, sent try, raw []byte, err error) {
 	isOpen, now := c.open == sent.number, h.now()
 	switch {
@@ -271,7 +268,7 @@ func (h *holder) answered(c *call, sent try, raw []byte, err error) {
 		}
 		if v, err := c.read(raw); err == nil && (v.do == askHolder || v.do == claimAgain) {
 			c.stop()
-			c.react(v)
+			c.react(v, saysNothing)
 		}
 		return
 	case !isOpen && sent.number != h.lastClaim.number:
@@ -311,24 +308,23 @@ func (h *holder) answered(c *call, sent try, raw []byte, err error) {
 	c.tries, c.since = 0, time.Time{}
 	delete(h.silent, c.key)
 	h.movedAt = now
-	c.react(h.learns(c, sent, v, true))
+	c.react(v, h.learns(c, sent, v, true))
 	h.checkLease()
 	if c.verb == native.RoleCallVerbRead && v.do == forbid {
 		h.checkOwn = false
 	}
 }
 
-// answeredEarlier takes the answer to a try of a claim after the next one has gone. It counts by its epoch alone.
 func (h *holder) answeredEarlier(c *call, sent try, raw []byte) {
 	v, err := c.read(raw)
 	if err != nil || v.do == repeat {
 		return
 	}
-	if v = h.learns(c, sent, v, false); v.do == forbid || !h.known.ended(v.epoch) {
+	if found := h.learns(c, sent, v, false); v.do == forbid || !h.known.ended(v.epoch) {
 		now := h.now()
 		h.lastCall, h.movedAt = lastCall{verb: c.verb, answer: resultOf(raw), at: now}, now
 		c.stop()
-		c.react(v)
+		c.react(v, found)
 	}
 	h.checkLease()
 }
@@ -346,28 +342,34 @@ func (h *holder) said(c *call) {
 	h.saidAt, h.checkNow = h.now(), false
 }
 
-func (h *holder) decided(c *call, v verdict) {
-	names := v.do == lose || v.do == pend
-	switch {
-	case names && c.verb == native.RoleCallVerbClaim && v.overtaken:
-		h.refusedLate(c)
+func (h *holder) asksAgain(c *call) {
+	h.forget(c)
+	if !h.answers(c) {
 		return
-	case names && v.overtaken:
+	}
+	h.asking, c.at = c, h.now()
+	if c.stale {
+		c.at = c.at.Add(h.s.times.PauseLeast)
+	}
+	c.stale = true
+}
+
+func (h *holder) decided(c *call, v verdict, found bearing) {
+	switch {
+	case found >= overtaken && c.why == afterBlind:
+		h.asksAgain(c)
+		return
+	case found >= overtaken && (c.verb == native.RoleCallVerbRead || v.epoch == 0):
 		h.forget(c)
+		h.wish.answered = h.wish.answered || h.answers(c)
 		return
 	}
 	h.said(c)
 	if c.verb == native.RoleCallVerbClaim {
 		h.leaseGone = false
 	}
-	if v.do == holdAndClaim && h.known.ended(v.epoch) {
-		v.do = claimSoftly
-	}
-	if v.do == claimSoftly && v.own && h.known.ended(v.epoch) && !h.lossBy.IsZero() {
-		h.askLoss = c.why != afterLoss && h.losing == nil
-		return
-	}
 	h.react(c, v)
+	h.checkNow = h.checkNow || found == doubted && v.do == hold
 }
 
 func doubled(least time.Duration, n int, most time.Duration) time.Duration {
@@ -397,8 +399,10 @@ func (h *holder) newClaim(why purpose) *call {
 	}
 	if why == renewal {
 		c.wish, c.once = 0, true
+	} else {
+		h.wish.answered = false
 	}
-	c.react = func(v verdict) { h.decided(c, v) }
+	c.react = func(v verdict, found bearing) { h.decided(c, v, found) }
 	return c
 }
 
@@ -409,41 +413,40 @@ func (h *holder) newAsk(why purpose) *call {
 			return native.EncodeRoleLeaseReadRequest(native.RoleLeaseReadRequest{Role: h.role.Name, Project: h.role.Project})
 		},
 	}
-	standing := func() standing {
-		s := h.standing()
-		s.knew = c.knew
-		return s
-	}
-	c.read = func(raw []byte) (verdict, error) { return afterRead(raw, standing()) }
-	c.react = func(v verdict) { h.decided(c, v) }
+	c.read = func(raw []byte) (verdict, error) { return afterRead(raw, h.standing()) }
+	c.react = func(v verdict, found bearing) { h.decided(c, v, found) }
 	if why == afterBlind {
-		c.read = func(raw []byte) (verdict, error) { return afterBlindClaim(raw, standing()) }
+		c.read = func(raw []byte) (verdict, error) { return afterBlindClaim(raw, h.standing()) }
 	}
 	if why == beforeForce {
 		var seen *uint64
 		c.read = func(raw []byte) (v verdict, err error) {
-			v, seen, err = beforeHardClaim(raw, standing())
+			v, seen, err = beforeHardClaim(raw, h.standing())
 			return v, err
 		}
-		c.react = func(v verdict) {
-			h.said(c)
-			if v.do == nothing {
-				switch {
-				case !h.held || !h.known.ended(h.epoch):
-				case seen != nil:
-					h.superseded(h.saidAt)
-				default:
-					h.endEpoch(claimedAgain)
-				}
-				if h.answers(c) {
-					h.wish.seen, h.wish.seenRead = seen, true
-				}
+		c.react = func(v verdict, found bearing) {
+			if found >= overtaken {
+				h.asksAgain(c)
 				return
 			}
-			if h.answers(c) {
-				h.wish.force = false
+			h.said(c)
+			if v.do != nothing {
+				if h.answers(c) {
+					h.wish.force = false
+				}
+				h.react(c, v)
+				return
 			}
-			h.react(c, v)
+			switch {
+			case !h.held:
+			case seen != nil:
+				h.superseded(h.saidAt)
+			default:
+				h.endEpoch(claimedAgain)
+			}
+			if h.answers(c) {
+				h.wish.seen, h.wish.seenRead = seen, true
+			}
 		}
 	}
 	return c
@@ -457,7 +460,7 @@ func (h *holder) newRelease() *call {
 		},
 		read: afterRelease,
 	}
-	c.react = func(v verdict) {
+	c.react = func(v verdict, _ bearing) {
 		h.asking = nil
 		if !h.releases(c) {
 			return
@@ -495,7 +498,7 @@ func (h *holder) newRead(now time.Time) *call {
 			return v, err
 		},
 	}
-	c.react = func(v verdict) {
+	c.react = func(v verdict, _ bearing) {
 		h.forget(c)
 		if v.do != take {
 			h.react(c, v)
@@ -527,7 +530,7 @@ func (h *holder) newEnd(id string, seq uint64, reason *native.DeadLetterReason) 
 		}
 	}
 	c.key = c.verb + id
-	c.react = func(v verdict) {
+	c.react = func(v verdict, _ bearing) {
 		if v.do == settled {
 			delete(h.ends, id)
 			delete(h.unreadable, id)

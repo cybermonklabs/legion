@@ -48,7 +48,7 @@ func TestAClaimCanWinUntilItIsSettled(t *testing.T) {
 			want  bool
 		}{
 			{"no epoch of ours", 0, func(*holder) {}, c.other},
-			{"one that an answer named", 5, func(h *holder) { h.known.epoch = 5 }, c.other},
+			{"one that an answer named", 5, func(h *holder) { h.known = record{epoch: 5} }, c.other},
 			{"one that an earlier look named", 5, func(h *holder) { answerLook(h, start.Add(-time.Minute), 5) }, c.other},
 			{"a new one", 5, func(*holder) {}, c.ofOurs},
 		} {
@@ -404,8 +404,6 @@ func TestNoOrderSettlesAClaimThatCanStillWin(t *testing.T) {
 	}
 }
 
-// Each question finds one of the leases, and no earlier one than the library knew when it asked. The host asks
-// for the role again before each answer, and the session looks for the holder, so that each may tell it something.
 func TestTheHostLastHearsOfTheHighestEpochThatAnAnswerNamed(t *testing.T) {
 	t.Parallel()
 	const second, third = "01a2a80a-e8ad-7241-9081-1218b905bbb0", "01a2a80a-e8ad-7241-9081-1218b905ccc0"
@@ -450,10 +448,11 @@ func TestTheHostLastHearsOfTheHighestEpochThatAnAnswerNamed(t *testing.T) {
 					continue
 				}
 				h.claimed(false)
-				h.lossBy = start
+				h.claimDue, h.lossBy = false, start
 				c := asked[m.call]
 				c.wish = h.wish.number
 				isAnswered(h, c, c.open, raws[claims][lease], nil)
+				h.serveWish(start)
 				if claims == 1 && sessions[lease] != loneSession {
 					unnamed = max(unnamed, lease)
 				} else {
@@ -508,7 +507,7 @@ func TestAnEpochThatIsGoneStaysGoneHoweverOldTheQuestionIs(t *testing.T) {
 	now := time.Now()
 	other := &native.RoleLeaseHolder{Session: "s2", ClientInstanceID: "p2", HolderState: native.HolderLive}
 	r := record{epoch: 9, holder: other, asked: now}
-	if r.takes(try{knew: 9, went: now.Add(-time.Second)}, verdict{named: true}) || r.holder != other {
+	if r.takes(try{knew: 9, went: now.Add(-time.Second)}, verdict{named: true}) != overtaken || r.holder != other {
 		t.Errorf("an older question takes the holder's name from a later one: %+v", r)
 	}
 	if !r.ended(9) {
@@ -527,7 +526,7 @@ func TestARefusalSpeaksOfTheHighestEpochThatWasKnownWhenItsClaimWent(t *testing.
 	h.wanted, h.epoch, h.known = true, 9, record{epoch: 10, over: true, asked: now.Add(-time.Minute)}
 	h.asking = h.newClaim(routine)
 	h.send(h.asking, now)
-	if h.lastClaim.knew != 10 || !h.known.takes(h.lastClaim, verdict{named: true}) {
+	if h.lastClaim.knew != 10 || h.known.takes(h.lastClaim, verdict{named: true}) != counts {
 		t.Errorf("the role had epoch 9 and another session has 10: the claim goes out with %d, and its refusal does not count for %+v", h.lastClaim.knew, h.known)
 	}
 	h.disconnected(true)
@@ -550,7 +549,7 @@ func TestAnAnswerThatAsksNothingOfTheLibraryStillSaysWhoHasTheRole(t *testing.T)
 		raw   []byte
 		want  record
 	}{
-		"a look that confirms the hold":       {held: true, raw: leaseRead(t, native.RoleLeaseRead{Result: native.LeaseResultLease, HolderEpoch: 9, Holder: mine}), want: record{epoch: 9, holder: mine}},
+		"a look that confirms the hold":       {held: true, raw: leaseRead(t, native.RoleLeaseRead{Result: native.LeaseResultLease, HolderEpoch: 9, Holder: mine}), want: record{epoch: 9}},
 		"a look that names the next holder":   {held: true, raw: leaseRead(t, native.RoleLeaseRead{Result: native.LeaseResultLease, HolderEpoch: 10, Holder: other}), want: record{epoch: 10, over: true, holder: other}},
 		"a claim that is not allowed":         {claim: true, raw: claim(native.RoleClaimAnswer{Result: native.RoleClaimResultRefused, Reason: native.RoleClaimRefusalNotAllowed}), want: record{epoch: 9}},
 		"a look that is not allowed":          {raw: leaseRead(t, native.RoleLeaseRead{Result: native.LeaseResultNotAllowed}), want: record{epoch: 9}},

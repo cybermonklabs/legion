@@ -731,8 +731,9 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A role's items go to the host in stored order, at most 16 at one time, and what the host's answers change stands behind one lock (`delivery.go`): the count of its "not now"s and the choice of the next item are one step, or the host could show a message past one that it put off.
   A receipt goes only once the host says that its own record of the item is durable, so a crash between the two brings the item again and loses nothing.
   An answer counts only for the present rights and connection, but for one: a page answered `superseded` or `claim_again` ends the epoch that it was asked under also after the rights have changed.
-  Each try of a claim counts for 12 minutes under those rights, also after its repeat has gone, and by what was known when it went out: an earlier try counts by its epoch alone, and only the last one ends the call or names its wait.
-  What the answers say of the lease stands in one record (`record` in `search.go`): a higher epoch than any known one counts however old its question is, a lower one never does, and between equal ones the later question names the holder.
+  Each try of a claim counts for 12 minutes under those rights, also after its repeat has gone, and by what was known when it went out.
+  An earlier try ends the call with a `held` that still counts or with `not_allowed`; a `held_by_other` ends it, and a named wait holds it back, only as the answer to the last try.
+  What the answers say of the lease stands in one record (`record` in `search.go`), and its one function `takes` says whether an answer counts: a higher epoch than any known one counts however old its question is, a lower one never does, and between equal ones the later question names the holder.
   New rights stop what waits for the host in the step that publishes them: a later stop could end the delivery of a new connection that has read them already.
   What waits also stops before an old connection closes: a close can take long, and until then the host would get messages that were read over it.
   A gap that the host has not saved outlives its connection, and waits until the new read has got to where it was read: else it would pass an older message that the read brings later.
@@ -752,8 +753,12 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A claim that went out can win until it is settled (`search.go`): by its own answer, by a look at the holder that went out ten seconds after it, or by a look that names an epoch no answer had named, where it is the only claim that can have won it.
   A new epoch belongs to one of the claims that were out when the look went, so it settles the last of them only once the others have had their answers, and not because the others have grown old.
   From the moment at which the host ends the session no claim goes out, also none that was only waiting for its turn.
-  A refused claim that went out before the question whose answer last told of the holder, or before a higher epoch was known, says nothing of the holder: what the library knows then decides whether the host hears of a loss or one more claim goes.
-  Where a claim has gone again since, the refusal of the earlier try ends no wish and names nobody: if the session held an epoch when that try went out, the library stops for that epoch and looks for the holder, as after `superseded`.
+  A refused claim that went out before the question whose answer last told of the holder, or before a higher epoch was known, says nothing of the holder.
+  A wish of the host ends with a definite answer to its own claim, or to the look that stands for a claim by force without an answer, and never with the word `lost` alone.
+  A refusal that says nothing of the holder is such an answer too, and so is a `held` for an epoch that has ended, where the library has asked for the holder since: the wish then ends with the hold or the holder that the library knows, and if it knows of neither, one more claim goes (`serveWish` in `holder.go`).
+  A look for a claim by force that does not count is asked again, so that no claim goes by force without an epoch while the library knows of a holder.
+  Where a claim has gone again since, a `held_by_other` for the earlier try ends no wish and names nobody: if the session held an epoch when that try went out, the library stops for that epoch and looks for the holder, as after `superseded`.
+  Where a claim that went out later was refused first, the `held` of the earlier one counts, and the library looks for the holder once: neither answer says which of the two claims the service took first.
   No epoch is held again while a release of it is on its way, since that release could arrive late and free the role: a claim waits until the release is answered, unless the service told every try of it to wait.
 
 - `attributiontext` owns the public pull-request attribution inputs that Dispatch reads.

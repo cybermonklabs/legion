@@ -10,7 +10,6 @@ import (
 
 const claimSettles = 10 * time.Second
 
-// try is one request that went out: when, over which connection, and the highest epoch that was known then.
 type try struct {
 	number uint64
 	went   time.Time
@@ -23,8 +22,6 @@ type find struct {
 	could []try
 }
 
-// record is what the answers have said of the lease: the highest epoch, whether it is over for this process, and
-// the holder by the answer whose question, sent at asked, went out last.
 type record struct {
 	epoch  uint64
 	over   bool
@@ -32,33 +29,44 @@ type record struct {
 	asked  time.Time
 }
 
+type bearing int
+
+const (
+	saysNothing bearing = iota
+	counts
+	doubted
+	overtaken
+)
+
 func (r record) ended(epoch uint64) bool {
 	return epoch == 0 || epoch < r.epoch || epoch == r.epoch && r.over
 }
 
 func (r *record) end(epoch uint64) {
-	if epoch >= r.epoch {
-		r.epoch, r.over = epoch, true
+	if epoch == r.epoch {
+		r.over = true
 	}
 }
 
-// takes takes in what an answer says of the lease, and says whether the holder goes by it. An answer without an
-// epoch speaks of the highest one that was known when its question went. An epoch never comes back, so an answer
-// that finds it gone is right however old its question is.
-func (r *record) takes(sent try, v verdict) bool {
-	epoch := cmp.Or(v.epoch, sent.knew)
-	if !v.named || epoch < r.epoch {
-		return false
-	}
-	if epoch > r.epoch {
+func (r *record) takes(sent try, v verdict) bearing {
+	epoch, found := cmp.Or(v.epoch, sent.knew), counts
+	switch {
+	case !v.named:
+		return saysNothing
+	case epoch < r.epoch:
+		return overtaken
+	case epoch > r.epoch:
+		if v.own && r.holder != nil && sent.went.Before(r.asked) {
+			found = doubted
+		}
 		*r = record{epoch: epoch}
 	}
 	r.over = r.over || !v.own
-	if sent.went.Before(r.asked) {
-		return false
+	if sent.went.Before(r.asked) || v.own && r.over {
+		return overtaken
 	}
 	r.holder, r.asked = v.holder, sent.went
-	return true
+	return found
 }
 
 func without(tries []try, number uint64) []try {
@@ -117,10 +125,7 @@ func (h *holder) settle() {
 	})
 }
 
-// learns takes in what the answer to a request says. What it settles goes by what was known before it. The
-// refusal of an earlier try names no holder, since a later one can still win: it says only that the epoch that
-// was known when it went has gone to somebody else.
-func (h *holder) learns(c *call, sent try, v verdict, isLast bool) verdict {
+func (h *holder) learns(c *call, sent try, v verdict, isLast bool) bearing {
 	switch c.verb {
 	case native.RoleCallVerbRead:
 		h.looked(sent.went, c.could, v)
@@ -134,31 +139,15 @@ func (h *holder) learns(c *call, sent try, v verdict, isLast bool) verdict {
 		if v.named && !v.own {
 			h.known.end(sent.knew)
 		}
-		return v
+		return saysNothing
 	}
-	v.doubted = h.known.holder != nil && !h.standing().owns(h.known.holder) && sent.went.Before(h.known.asked)
-	v.overtaken = !h.known.takes(sent, v)
-	return v
+	return h.known.takes(sent, v)
 }
 
 func (h *holder) checkLease() {
 	if h.hasLease() && h.known.ended(h.epoch) {
 		h.superseded(h.now())
 	}
-}
-
-func (h *holder) refusedLate(c *call) {
-	h.forget(c)
-	if !h.answers(c) || !h.wanted || h.ending || h.hasLease() {
-		return
-	}
-	if o := h.known.holder; o != nil && o.Session != h.s.cfg.Session {
-		h.endWish(c)
-		h.lose(o)
-		return
-	}
-	h.wish.blind = false
-	h.claimSoon(h.now(), routine)
 }
 
 func (h *holder) searches() bool {
