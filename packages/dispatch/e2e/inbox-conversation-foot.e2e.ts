@@ -2018,9 +2018,6 @@ test("replies at the foot stay out of the Inbox drawer at 1440 px: a question's 
   await expect(card, "the question's card in the drawer").toBeVisible();
   await expect(drawer(page).locator("[data-held-foot]"), "no foot in the drawer").toHaveCount(0);
   await expect(card.getByText(/^Reply 4:/), "the newest reply in the card").toBeVisible();
-  await expect(
-    card.getByRole("radio", { name: /^Newest first/ }),
-    "the order control"
-  ).toBeAttached();
+  await expect(card.locator("[data-thread-order]"), "the order control").toBeVisible();
   await expect(card.getByText(/^Show \d+ earlier repl/), "the fold").toBeVisible();
 });
