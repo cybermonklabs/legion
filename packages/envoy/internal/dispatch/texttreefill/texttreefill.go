@@ -80,7 +80,7 @@ type treeSource struct {
 	kind                                                     string
 	row                                                      string
 	texts                                                    []string
-	from, walk, take                                         string
+	from, walk, written, take                                string
 	key, after                                               string
 	pair                                                     bool
 	scan                                                     func(rows pgx.Rows) (owner, id string, texts []string, err error)
@@ -104,9 +104,9 @@ func nodeSource(kind string) treeSource {
 	keys := `array[` + strings.Join(quoted, ",") + `]::text[]`
 	texts := `array(select held.value from jsonb_each_text(stored.attributes) held where held.key = any(` + keys + `) and held.value <> '')`
 	return treeSource{kind: kind, row: `'', stored.id`, texts: []string{texts}, from: `graph_nodes stored`,
-		walk: `stored.kind = '` + kind + `'`,
-		take: inFillWindow(`stored.made_at`) + ` and cardinality(` + texts + `) > 0`,
-		key:  `stored.id`, after: `stored.id > $2::text`, scan: scanNodeTexts}
+		walk:    `stored.kind = '` + kind + `'`,
+		written: `stored.made_at`, take: `cardinality(` + texts + `) > 0`,
+		key: `stored.id`, after: `stored.id > $2::text`, scan: scanNodeTexts}
 }
 
 func findingSource() treeSource {
@@ -119,12 +119,8 @@ func findingSource() treeSource {
 		where lens.kind = '` + graphstore.KindLens + `'
 	) and ` + graphstore.FindingIDSQL("stored.id") + ` and ` + text + ` <> ''`
 	return treeSource{kind: kindFinding, row: `'', stored.id`, texts: []string{text}, from: `graph_nodes stored`,
-		walk: walk, take: inFillWindow(`stored.made_at`),
+		walk: walk, written: `stored.made_at`, take: `true`,
 		key: `stored.id`, after: `stored.id > $2::text`, scan: scanText}
-}
-
-func inFillWindow(written string) string {
-	return written + ` < $1 and ` + written + ` >= $1 - interval '` + fillWindow + `'`
 }
 
 func scanNodeTexts(rows pgx.Rows) (owner, id string, texts []string, err error) {
@@ -138,13 +134,13 @@ var treeSources = withTreeStatements([]treeSource{
 	{kind: kindAsk, row: `'', stored.id::text`,
 		texts: []string{`stored.question`, `stored.options`, `stored.row_answer`, `stored.row_resolution`},
 		from:  askrows.Unchecked(askrows.ID, askrows.Question, askrows.Options, askrows.RowAnswer, askrows.RowResolution, askrows.CreatedAt) + ` stored`,
-		walk:  `true`, take: inFillWindow(`stored.created_at`),
+		walk:  `true`, written: `stored.created_at`, take: `true`,
 		key: `stored.id`, after: `stored.id > $2::uuid`, scan: scanAsk},
 	textSource(kindReview, "artifact_reviews", "reason"),
 	textSource(kindResult, "check_results", "observed"),
 	{kind: kindComponent, row: `stored.project_key, stored.id`, texts: []string{`stored.prose`},
 		from: `components stored join architecture_snapshots snapshot on snapshot.id = stored.snapshot_id`,
-		walk: `true`, take: inFillWindow(`snapshot.imported_at`) + ` and stored.prose <> ''`,
+		walk: `true`, written: `snapshot.imported_at`, take: `stored.prose <> ''`,
 		key: `stored.project_key, stored.id`, after: `(stored.project_key, stored.id) > ($2, $3)`,
 		pair: true, scan: scanText},
 	nodeSource(kindRisk),
@@ -157,7 +153,7 @@ var treeSources = withTreeStatements([]treeSource{
 
 func textSource(kind, table, column string) treeSource {
 	return treeSource{kind: kind, row: `'', stored.id::text`, texts: []string{`stored.` + column}, from: table + ` stored`,
-		walk: `true`, take: inFillWindow(`stored.created_at`) + ` and stored.` + column + ` <> ''`,
+		walk: `true`, written: `stored.created_at`, take: `stored.` + column + ` <> ''`,
 		key: `stored.id`, after: `stored.id > $2::uuid`, scan: scanText}
 }
 
@@ -168,14 +164,15 @@ func withTreeStatements(sources []treeSource) []treeSource {
 		if source.pair {
 			limit = "$4"
 		}
+		taken := source.written + ` < $1 and ` + source.written + ` >= $1 - interval '` + fillWindow + `' and ` + source.take
 		read := `select ` + source.row
 		for _, text := range source.texts {
-			read += `, case when ` + source.take + ` then ` + text + ` end`
+			read += `, case when ` + taken + ` then ` + text + ` end`
 		}
 		read += ` from ` + source.from + ` where ` + source.walk
 		source.firstQuery = read + ` order by ` + source.key + ` limit $2`
 		source.afterQuery = read + ` and ` + source.after + ` order by ` + source.key + ` limit ` + limit
-		count := `select count(*) from ` + source.from + ` where ` + source.walk + ` and ` + source.take
+		count := `select count(*) from ` + source.from + ` where ` + source.walk + ` and ` + taken
 		source.countFirstQuery = count
 		source.countAfterQuery = count + ` and ` + source.after
 	}

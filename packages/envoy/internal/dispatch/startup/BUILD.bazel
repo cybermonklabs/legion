@@ -20,6 +20,7 @@ go_test(
     srcs = [
         "delivery_rank_cutover_test.go",
         "reads_no_message_table_test.go",
+        "session_registry_test.go",
         "started_loop_test.go",
         "started_test.go",
     ],
@@ -48,5 +49,6 @@ go_test(
         "//packages/envoy/internal/dispatch/store/storetest/hubtest",
         "//packages/envoy/internal/testwait",
         "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgxpool",
     ],
 )
