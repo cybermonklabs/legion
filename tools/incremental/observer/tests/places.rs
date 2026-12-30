@@ -71,6 +71,24 @@ fn the_record_names_the_programs_that_learned_where_the_root_is() {
     }
 }
 
+/// A link of the kernel gives the whole path of the directory too, also to a program that comes to it by a link that the work
+/// made. The control: a link that names no place gives none.
+#[test]
+fn a_link_of_the_work_into_proc_tells_where_the_root_is() {
+    for way in ways() {
+        for by in ["/proc/self/cwd", "l/cwd", "./l/cwd"] {
+            let line = format!("unset PWD; ln -s /proc/self l; readlink {by}; rm l");
+            let (said, seen, place) = run(&["/bin/sh", "-c", &line], way, false);
+            assert_eq!(said.trim(), place.display().to_string(), "{way:?}, {by}");
+            assert!(seen.knows_root.contains(&real("/bin/readlink")), "{way:?}, {by}: {:?}", seen.knows_root);
+            assert!(asks_the_place(&seen), "{way:?}, {by}");
+        }
+        let (said, seen, _) = run(&["/bin/sh", "-c", "unset PWD; ln -s f l; readlink l; rm l"], way, false);
+        assert_eq!(said, "f\n", "{way:?}");
+        assert!(!seen.knows_root.contains(&real("/bin/readlink")), "{way:?}: {:?}", seen.knows_root);
+    }
+}
+
 /// The program of the work lies below the root, and is given by its whole path or found in a directory of `PATH` there.
 /// That path is the recorder's start, which the client gave, and names no program. The control: `sh` starts the same
 /// program by that path, and is named.
