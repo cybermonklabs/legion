@@ -9,6 +9,7 @@ import type { ListCall } from "../../src/native/follows";
 export const T = "t";
 export const U = "u";
 export const TOPICS = [T, U] as const;
+export const OWN = "notifications.agent.s";
 export const CLOSED = "private_project";
 const MOST_AHEAD = 1_000_000n;
 
@@ -21,20 +22,29 @@ interface Stored {
   readonly off: readonly string[];
 }
 
-/** The service with its list log, which can lose, repeat and restore, and the other programs of the session. */
 export class ListService {
   log = "l1";
   list: Stored | undefined = { seq: 2_000_010n, topics: [T], off: [] };
   #wantsReplaces = false;
   #isNarrow = false;
+  #isNarrowForEnds = false;
+  #isLossKnown = true;
+  #refusesWhole = false;
+  #waitMs = 30_000;
+  readonly #added = new Set<string>();
   readonly #closed = new Set<string>();
   readonly #unjudged = new Set<string>();
   #before: Stored[] = [{ seq: 2_000_000n, topics: [U], off: [] }];
   #highest = 2_000_010n;
+  #lowest = 8n;
+  #names = 1;
+  logBefore?: string;
+  #proven?: { readonly log: string; readonly seq: bigint };
   #wantsAll = false;
 
   recovers(): void {
     this.#isNarrow = false;
+    this.#isNarrowForEnds = false;
     this.#unjudged.clear();
   }
 
@@ -42,6 +52,24 @@ export class ListService {
     const isChanged = this.#isNarrow !== isNarrow;
     this.#isNarrow = isNarrow;
     return isChanged;
+  }
+
+  hasRoomForOneEnd(isNarrow: boolean): boolean {
+    const isChanged = this.#isNarrowForEnds !== isNarrow;
+    this.#isNarrowForEnds = isNarrow;
+    return isChanged;
+  }
+
+  waits(ms: number): boolean {
+    const isChanged = this.#waitMs !== ms;
+    this.#waitMs = ms;
+    return isChanged;
+  }
+
+  refusesWhole(): boolean {
+    const isNews = !this.#refusesWhole;
+    this.#refusesWhole = true;
+    return isNews;
   }
 
   opens(topic: string): boolean {
@@ -65,12 +93,27 @@ export class ListService {
     if (this.list === undefined) return false;
     this.list = undefined;
     this.#before = [];
+    this.#isLossKnown = true;
     return true;
+  }
+
+  moves(topic: string): boolean {
+    const hadList = this.forgets();
+    const isNews = !this.#added.has(topic);
+    this.#added.add(topic);
+    return hadList || isNews;
   }
 
   goesBack(): boolean {
     if (this.#before.length === 0) return false;
     this.list = this.#before.pop();
+    this.#isLossKnown = true;
+    return true;
+  }
+
+  goesBackUnnoticed(): boolean {
+    if (!this.goesBack()) return false;
+    this.#isLossKnown = false;
     return true;
   }
 
@@ -79,27 +122,52 @@ export class ListService {
     this.#highest = 9n;
     this.list = { seq: 9n, topics: [], off: [] };
     this.#before = [];
+    this.#isLossKnown = true;
     return true;
   }
 
   isRenamed(isRestored: boolean): boolean {
     if (isRestored) this.list = this.#before.pop();
     this.#wantsAll ||= isRestored;
-    this.log = `l${Number(this.log.slice(1)) + 1}`;
-    this.#highest = 8n;
-    if (this.list !== undefined) this.list = { ...this.list, seq: 8n };
-    this.#before = [];
+    this.#names += 1;
+    this.#isNamed(`l${this.#names}`);
     return true;
   }
 
+  isRenamedWithProof(): boolean {
+    const { log, list } = this;
+    if (list === undefined) return false;
+    this.isRenamed(false);
+    this.#proven = { log, seq: list.seq };
+    return true;
+  }
+
+  isNamedBack(): boolean {
+    if (this.log === "l1") return false;
+    this.#isNamed(`l${Number(this.log.slice(1)) - 1}`);
+    return true;
+  }
+
+  #isNamed(log: string): void {
+    this.logBefore = this.log;
+    this.log = log;
+    this.#proven = undefined;
+    this.#highest = this.#lowest;
+    this.#lowest += 100n;
+    if (this.list !== undefined) this.list = { ...this.list, seq: this.#highest };
+    this.#before = [];
+    this.#isLossKnown = true;
+  }
+
   anotherSignsIn(): boolean {
-    return this.#writes(this.list?.topics ?? [], this.list?.off ?? []);
+    return this.#writes(this.list?.topics ?? this.#moved(), this.list?.off ?? []);
   }
 
   anotherChanges(topic: string, isFollowed: boolean): boolean {
-    const { topics = [], off = [] } = this.list ?? {};
+    const { topics = this.#moved(), off = [] } = this.list ?? {};
     if (topics.includes(topic) === isFollowed || (isFollowed && this.#closed.has(topic)))
       return false;
+    this.#added.delete(topic);
     return this.#writes(
       isFollowed ? [...topics, topic] : topics.filter((one) => one !== topic),
       off.filter((one) => one !== topic)
@@ -109,6 +177,7 @@ export class ListService {
   takesOff(topic: string): boolean {
     if (!this.list?.topics.includes(topic)) return false;
     this.#closed.add(topic);
+    this.#added.delete(topic);
     const { topics, off } = this.list;
     return this.#writes(
       topics.filter((one) => one !== topic),
@@ -117,28 +186,35 @@ export class ListService {
   }
 
   judges({ base, start, whole, add, remove, saved }: ListCall): Answer {
-    const own =
-      base?.log_id === this.log && base.list_seq <= this.#highest + MOST_AHEAD
-        ? base.list_seq
-        : undefined;
+    if (whole && this.#refusesWhole) {
+      this.#refusesWhole = false;
+      return { status: "no_list" };
+    }
+    const isProven = base?.log_id === this.#proven?.log && base?.list_seq === this.#proven?.seq;
+    const isOfLog = base?.log_id === this.log && base.list_seq <= this.#highest + MOST_AHEAD;
+    const own = isOfLog ? base.list_seq : base !== null && isProven ? this.list?.seq : undefined;
     const isLost =
-      this.list === undefined || (own === undefined ? this.#wantsAll : own > this.list.seq);
+      this.list === undefined ||
+      (own === undefined ? this.#wantsAll : this.#isLossKnown && own > this.list.seq);
     if (isLost && !whole) return { status: "no_list" };
     if (!isLost && (whole || own !== this.list?.seq))
       return { status: "changed", list: this.#shows(), context_id: "rights" };
     const before = whole ? [] : (this.list?.topics ?? []);
-    const refused: SessionTopicRefusal[] = add
+    const asked = [...new Set([...add, ...(whole ? this.#added : [])])];
+    const refused: SessionTopicRefusal[] = asked
       .filter((topic) => this.#closed.has(topic))
       .map((topic) => ({ topic, reason: CLOSED, instead: `${topic}.open` }));
-    const later = add.filter(
+    const later = asked.filter(
       (topic) => this.#unjudged.has(topic) && !this.#closed.has(topic) && !before.includes(topic)
     );
-    const topics = [...new Set([...before, ...add])].filter(
-      (topic) => !remove.includes(topic) && !this.#closed.has(topic) && !later.includes(topic)
+    const topics = [...new Set([...before, ...asked])].filter(
+      (topic) => ![...remove, ...later, OWN].includes(topic) && !this.#closed.has(topic)
     );
+    if (this.#isNarrowForEnds && !whole && remove.length > 1) return "list_too_large";
     if (this.#isNarrow && topics.length > 1 && topics.length > before.length) {
       if (!whole) return "list_too_large";
-      refused.push(...topics.splice(1).map((topic) => ({ topic, reason: "list_full" })));
+      const cut = topics.splice(1).filter((topic) => add.includes(topic));
+      refused.push(...cut.map((topic) => ({ topic, reason: "list_full" })));
     }
     const named = [...saved, ...add, ...remove];
     const off = [
@@ -146,12 +222,14 @@ export class ListService {
     ];
     this.#writes(topics, whole ? [] : off.filter((one) => !named.includes(one)));
     if (start) this.#wantsReplaces = false;
+    for (const topic of [...named, ...later, ...refused.map((one) => one.topic)])
+      this.#added.delete(topic);
     return {
       status: "stored",
       list: this.#shows(),
-      added: [],
+      added: [...this.#added].filter((topic) => topics.includes(topic)),
       refused,
-      ...(later.length > 0 ? { later: { topics: later, retry_after_ms: 1_000 } } : {}),
+      ...(later.length > 0 ? { later: { topics: later, retry_after_ms: this.#waitMs } } : {}),
     };
   }
 
@@ -170,11 +248,17 @@ export class ListService {
     };
   }
 
+  #moved(): readonly string[] {
+    return [...this.#added].filter((topic) => !this.#closed.has(topic));
+  }
+
   #writes(topics: readonly string[], off: readonly string[]): boolean {
     if (this.list !== undefined) this.#before.push(this.list);
     this.#highest += 1n;
     this.list = { seq: this.#highest, topics, off };
     this.#wantsAll = false;
+    this.#isLossKnown = true;
+    this.#proven = undefined;
     return true;
   }
 

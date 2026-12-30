@@ -1,38 +1,24 @@
-import type { ListMoment } from "../../src/native/follows";
 import type { TopicChange } from "../../src/native/session-news";
+import { ListClock } from "./list-order-clock";
 import type { OpenCall, Sent } from "./list-order-facts";
 import { type Disk, ListHost } from "./list-order-host";
 import { ListJudge } from "./list-order-judge";
 import { ListLibrary } from "./list-order-library";
-import { type Answer, type KnownMail, ListService } from "./list-order-service";
+import { ListService } from "./list-order-service";
+import { type Beat, ListWire, type Try } from "./list-order-wire";
 
-const TURNS_MAX = 80;
+const TURNS_MAX = 100;
 
-interface Try {
-  readonly sent: Sent;
-  answer?: Answer;
-  isLate: boolean;
-  isReplaced: boolean;
-}
-
-interface Beat {
-  readonly at: number;
-  readonly answers: number;
-  readonly fence: ListMoment;
-  readonly mail: KnownMail;
-}
-
-/** One program's list between a service that can lose, repeat and restore, other programs, and a host with a disk. */
 export class ListOrder {
   readonly service = new ListService();
   readonly #host = new ListHost();
   readonly #judge = new ListJudge(this.#host);
+  readonly #clock = new ListClock();
+  readonly #wire = new ListWire();
   #library = new ListLibrary(this.#host.disk);
   #now = 0;
   #isBegun = false;
-  #tries: readonly Try[] = [];
-  #call?: OpenCall & { readonly adds: Set<string>; signInAt?: number };
-  #beats: readonly Beat[] = [];
+  #call?: OpenCall & { readonly adds: Set<string>; signInAt?: number; last?: Sent };
 
   get faults(): readonly string[] {
     return this.#judge.faults;
@@ -44,21 +30,22 @@ export class ListOrder {
     return this.#judge.topics.isTelling;
   }
 
-  /** An act that cannot happen now says so, and changes nothing. */
   play(act: (one: ListOrder) => boolean): boolean {
     this.#now += 1;
-    this.#judge.begins(this.#now);
+    this.#judge.begins(this.#now, this.#clock.now);
     if (!act(this)) return false;
     this.#isBegun = true;
     if (!this.#judge.marks.hasGap) this.#library.gapsAreSaved();
     const isOut = this.#call !== undefined;
-    const next = this.#library.offers(isOut);
-    const last = this.#tries.filter(({ isLate }) => !isLate).at(-1)?.sent.call;
+    const canSend = this.#clock.canSend;
+    const next = canSend ? this.#library.offers(isOut, this.#clock.now) : undefined;
+    const last = this.#call?.last?.call;
     if (this.#library.isHostAsked) this.#host.isAsked();
     this.#judge.sees({
       saves: this.#library.saves,
       isHostAsked: this.#library.isHostAsked,
       isOut,
+      canSend,
       givesLive: (log, list) => this.#library.givesLive(log, list),
       ...(next === undefined ? {} : { next }),
       ...(last === undefined ? {} : { last }),
@@ -66,15 +53,19 @@ export class ListOrder {
     return true;
   }
 
-  /** Nothing fails any more and all answer: first without a word from outside, then with a heartbeat, then on a new
-   * connection. */
+  advances(ms: number): boolean {
+    this.#clock.advances(ms);
+    this.#judge.topics.wishes.at(this.#clock.now);
+    return true;
+  }
+
   heals(): void {
     this.service.recovers();
     this.#settles();
     this.#judge.rests(this.#library.saves, "by itself");
     for (const when of ["after a heartbeat", "on a new connection"]) {
       if (when === "on a new connection") this.play((one) => one.connects("breaks"));
-      this.#beats = [];
+      this.#wire.beats = [];
       this.play((one) => one.beats());
       this.play((one) => one.isBeaten());
       this.#settles();
@@ -95,12 +86,15 @@ export class ListOrder {
       (one) => one.hasSaved(),
       (one) => one.hasGap(false),
       (one) => one.isPastGaps(),
+      (one) => one.#waits(),
     ];
-    for (let turn = 0; turn < TURNS_MAX; turn += 1) {
-      const isMoved = ways.some((act) => this.play(act));
-      if (!isMoved) return;
-    }
+    for (let turn = 0; turn < TURNS_MAX; turn += 1) if (!ways.some((act) => this.play(act))) return;
     this.#judge.neverRests();
+  }
+
+  #waits(): boolean {
+    const wait = Math.max(this.#clock.waitsFor, this.#judge.topics.wishes.waitsFor);
+    return wait > 0 && this.advances(wait);
   }
 
   startsNew(): boolean {
@@ -109,27 +103,27 @@ export class ListOrder {
     this.#host.startsNew();
     return this.#starts(this.#host.disk);
   }
-
   startsMarked(): boolean {
     return !this.#isBegun && this.#starts({ ...this.#host.disk, listWasAsked: true });
   }
-
   startsAgain(hasList: boolean): boolean {
     const { savedList, ...rest } = this.#host.disk;
     if (!hasList && savedList === undefined) return false;
     return this.#starts(hasList ? this.#host.disk : rest);
   }
-
   #starts(disk: Disk): boolean {
     this.#host.starts(disk);
     this.#library = new ListLibrary(disk);
-    this.#leaves();
+    this.#wire.leaves(true);
+    this.#call = undefined;
+    this.#clock.answered();
     this.#judge.starts();
     return true;
   }
-
   connects(why: "breaks" | "rights"): boolean {
-    this.#leaves();
+    this.#wire.leaves();
+    this.#call = undefined;
+    this.#clock.reconnects();
     if (why === "breaks") this.#library.reconnect();
     else {
       this.#judge.changesRights();
@@ -137,75 +131,67 @@ export class ListOrder {
     }
     return true;
   }
-
-  #leaves(): void {
-    this.#tries = [];
-    this.#beats = [];
-    this.#call = undefined;
-  }
-
   wants(topic: string, kind: TopicChange["kind"]): boolean {
     const word = this.#host.wants(topic, kind);
+    if (word === undefined) return false;
     this.#judge.topics.wants(word);
     this.#library.change([word]);
     return true;
   }
 
   asks(isAgain: boolean): boolean {
-    if (isAgain !== (this.#call !== undefined)) return false;
-    const call = this.#library.sends(isAgain);
+    if (!this.#clock.canSend || isAgain !== (this.#call !== undefined)) return false;
+    const call = this.#library.sends(isAgain, this.#clock.now);
     if (call === undefined) return false;
     this.#call ??= { since: this.#now, adds: new Set() };
     if (call.start) this.#call.signInAt ??= this.#now;
     for (const topic of call.add) this.#call.adds.add(topic);
-    const wishes = new Set(this.#judge.topics.wishes.waiting.map(({ id }) => id));
+    const previous = this.#call.last;
+    this.#judge.topics.tries(call);
     const given = call.whole ? this.#judge.given : new Set<string>();
-    const sent = { call, at: this.#now, since: this.#call.since, wishes, given };
-    for (const one of this.#tries) one.isReplaced ||= this.#judge.replaces(call, one.sent);
-    this.#tries = [...this.#tries, { sent, isLate: false, isReplaced: false }];
+    const carried = this.#judge.topics.wishes.carries(call, previous, given);
+    const sent: Sent = { call, at: this.#now, since: this.#call.since, given, ...carried };
+    this.#call.last = sent;
+    for (const one of this.#wire.tries) one.isReplaced ||= this.#judge.replaces(call, one.sent);
+    this.#wire.tries.push({
+      sent,
+      connection: this.#wire.connection,
+      isLate: false,
+      isReplaced: false,
+    });
+    this.#clock.sent();
     return true;
   }
-
   judges(which: "oldest" | "newest"): boolean {
-    const one = this.#tries
+    const one = this.#wire.tries
       .filter(({ answer }) => answer === undefined)
       .at(which === "oldest" ? 0 : -1);
     if (one === undefined) return false;
     one.answer = this.service.judges(one.sent.call);
     return true;
   }
-
   isAnswered(which: "oldest" | "second"): boolean {
-    return this.#answers(this.#onTheWay(false)[which === "oldest" ? 0 : 1]);
+    return this.#answers(this.#wire.takesTry(which));
   }
-
   isAnsweredAgain(): boolean {
-    return this.#answers(this.#onTheWay(true)[0]);
+    return this.#answers(this.#wire.takesTry("late"));
   }
-
   loses(): boolean {
-    return this.#drops(this.#tries.find(({ answer }) => answer !== undefined));
-  }
-
-  #onTheWay(isLate: boolean): readonly Try[] {
-    return this.#tries.filter((one) => one.answer !== undefined && one.isLate === isLate);
-  }
-
-  #drops(one: Try | undefined): boolean {
-    this.#tries = this.#tries.filter((other) => other !== one);
+    const one = this.#wire.tries.find(({ answer }) => answer !== undefined);
+    this.#wire.tries = this.#wire.tries.filter((other) => other !== one);
     return one !== undefined;
   }
-
   #answers(one: Try | undefined): boolean {
     if (one?.answer === undefined) return false;
-    this.#drops(one);
+    if (one.connection !== this.#wire.connection) return true;
     const before = this.#library.answers;
-    this.#library.answer(one.sent.call, one.answer, this.#host.saving?.id);
+    this.#library.answer(one.sent.call, one.answer, this.#host.saving?.id, this.#clock.now);
     const isTaken = this.#library.answers !== before;
     if (one.isReplaced && isTaken) this.#judge.takesReplaced();
     if (one.isLate || one.isReplaced || !(this.#judge.isSure(one.sent) || isTaken)) return true;
-    for (const other of this.#tries) other.isLate = true;
+    for (const other of this.#wire.tries) other.isLate = true;
     this.#call = undefined;
+    this.#clock.answered();
     this.#judge.answered(one.sent, one.answer);
     return true;
   }
@@ -217,11 +203,12 @@ export class ListOrder {
     this.#library.whole(words);
     return true;
   }
-
+  preparesWhole(isKnown: boolean): boolean {
+    return this.#host.preparesWhole(isKnown);
+  }
   putsOff(): boolean {
     return this.#host.putsOff();
   }
-
   saves(): boolean {
     const [first] = this.#library.saves;
     if (this.#host.saving !== undefined || first === undefined) return false;
@@ -229,7 +216,6 @@ export class ListOrder {
     this.#host.gets(first);
     return true;
   }
-
   hasSaved(): boolean {
     const entry = this.#host.saves();
     if (entry === undefined) return false;
@@ -237,7 +223,6 @@ export class ListOrder {
     if (this.#library.saves.some(({ id }) => id === entry.id)) this.#library.saved(entry.id);
     return true;
   }
-
   hasNotSaved(): boolean {
     const entry = this.#host.fails();
     if (entry === undefined) return false;
@@ -247,33 +232,51 @@ export class ListOrder {
   }
 
   beats(): boolean {
-    const { moment: fence } = this.#library;
-    const { answers } = this.#judge;
-    this.#beats = [...this.#beats, { at: this.#now, answers, fence, mail: this.service.beats() }];
+    this.#wire.beats.push({
+      at: this.#now,
+      answers: this.#judge.answers,
+      tooLongCalls: this.#judge.tooLongCalls,
+      fence: this.#library.moment,
+      connection: this.#wire.connection,
+    });
     return true;
   }
-
-  isBeaten(): boolean {
-    const [beat, ...rest] = this.#beats;
+  judgesBeat(newest = false): boolean {
+    const beat = this.#wire.beats.filter(({ mail }) => mail === undefined).at(newest ? -1 : 0);
     if (beat === undefined) return false;
-    this.#beats = rest;
+    beat.mail = this.service.beats();
+    return true;
+  }
+  isBeaten(newest = false): boolean {
+    if (!this.#wire.beats.some(({ mail }) => mail !== undefined)) this.judgesBeat(newest);
+    return this.#hears(this.#wire.takesBeat(newest));
+  }
+  #hears(beat: Beat | undefined): boolean {
+    if (beat?.mail === undefined) return false;
+    if (beat.connection !== this.#wire.connection) return true;
+    if (beat.tooLongCalls !== this.#judge.tooLongCalls) return true;
     this.#judge.beats(beat.mail, beat, this.#call, this.#now);
     this.#library.heartbeat(beat.fence, beat.mail);
     return true;
   }
-
-  hearsOtherLog(): boolean {
-    if (!this.#judge.hearsOtherLog(this.service.log, this.#now)) return false;
-    this.#library.signIn("log");
+  losesBeat(): boolean {
+    return this.#wire.losesBeat();
+  }
+  repeatsBeat(): boolean {
+    return this.#hears(this.#wire.lastBeat);
+  }
+  hearsLog(isOld: boolean): boolean {
+    const log = isOld ? this.service.logBefore : this.service.log;
+    if (log === undefined) return false;
+    this.#judge.hearsOtherLog(log, this.#now);
+    this.#library.hearsLog(log);
     return true;
   }
-
   hasGap(isShown: boolean): boolean {
     if (this.#judge.marks.hasGap === isShown || (isShown && !this.#judge.canRead)) return false;
     this.#judge.marks.hasGap = isShown;
     return true;
   }
-
   isPastGaps(): boolean {
     if (!this.#judge.isPastGaps()) return false;
     this.#library.pastGaps();

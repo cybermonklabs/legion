@@ -201,9 +201,12 @@ test.each([
 test.each([
   ["a follow that the host ended since", [], [follow("f", "T")], unfollow("e", "T"), ["T"]],
   ["an end that the host took back since", ["T"], [unfollow("e", "T")], follow("f", "T"), []],
-] as const)("rule 10: a stored answer to %s tells no change by another program", (_name, topics, words, newer, next) => {
-  const { state, call } = send(change(follows(topics), words));
-  const told = takeAnswer(change(state, [newer]), call, stored(list(12, next)), 0, () => 0);
-  expect(told.news.flatMap(({ news }) => [...news.takenOn, ...news.takenOff])).toEqual([]);
-  expect(told.news.flatMap(({ news }) => news.answered)).toEqual([words[0].id]);
-});
+] as const)(
+  "rule 10: a stored answer to %s tells no change by another program",
+  (_name, topics, words, newer, next) => {
+    const { state, call } = send(change(follows(topics), words));
+    const told = takeAnswer(change(state, [newer]), call, stored(list(12, next)), 0, () => 0);
+    expect(told.news.flatMap(({ news }) => [...news.takenOn, ...news.takenOff])).toEqual([]);
+    expect(told.news.flatMap(({ news }) => news.answered)).toEqual([words[0].id]);
+  }
+);
