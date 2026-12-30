@@ -263,7 +263,9 @@ test("RC7: a refused message that a page shows once more under a higher number i
   const rig = new Rig().start().answer("mail", page([copy(1)]));
   rig.word("m1", "never").answer("refuse", { status: "refused" });
   rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state), mail: known(5n) }).run();
-  expect(rig.last("mail").request).toMatchObject({ request: { after: new Map([[session, 1n]]) } });
+  expect(rig.last("mail").request).toMatchObject({
+    request: expect.objectContaining({ after: new Map([[session, 1n]]) }),
+  });
   const places = new Map([[session, { seq: 5n, log_seq: 50n, log_id: "l1" }]]);
   rig.answer("receipt", { mailbox_id: "m1", log_id: "l1", places });
   rig.answer("mail", page([copy(5, { message_id: "m1" })], 5n));
