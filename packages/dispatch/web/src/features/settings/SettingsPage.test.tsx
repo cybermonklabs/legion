@@ -4,13 +4,17 @@ import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http } from "msw";
 import { MemoryRouter } from "react-router-dom";
+import { COMPOSITION_MARKS } from "../../__tests__/composition-marks";
+import { afterFrameAndTasks } from "../../__tests__/frames";
+import { pressInputMethodKey } from "../../__tests__/input-method-keys";
+import { pickIn } from "../../__tests__/issue-picks";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { answerRequests } from "../../__tests__/network";
+import { stubUnrelatedQueries } from "../../__tests__/settings-page-queries";
 import { api } from "../../api/client";
 import type { CredentialPendingResponse } from "../../api/types";
 import { thePageLeftItThere } from "../doc/readers-place";
 import { ADD_SOURCE_PATH } from "../issue/IssueComponentsLine";
-import * as push from "../push/browser-push";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { SHORTCUTS_SECTION_ID } from "../shell/ShortcutHelp";
 import { ARCHITECTURE_SOURCES_HEADING_ID } from "./ArchitectureSourcesSection";
@@ -32,47 +36,31 @@ function renderPage(
   );
 }
 
-function stubUnrelatedQueries(admin = false) {
-  const deviceQuery = push.pushDeviceQuery;
-  return {
-    getMe: spyOn(api, "getMe").mockResolvedValue({
-      admin,
-      kind: "user",
-      person: "alice",
-      member_kind: "full",
-      scopes: [],
-      cut: null,
-      project: null,
-      project_scope: null,
-      service: null,
-      session: null,
-      sign_in_required: false,
-    }),
-    getCredentialCapabilities: spyOn(api, "getCredentialCapabilities").mockResolvedValue({
-      dispatch_sign_in: false,
-      machine_code_page: false,
-    }),
-    getDeliverySettings: spyOn(api, "getDeliverySettings").mockResolvedValue(null),
-    getLegionDaemon: spyOn(api, "getLegionDaemon").mockResolvedValue(null),
-    getPushPublicKey: spyOn(api, "getPushPublicKey").mockResolvedValue({ public_key: null }),
-    pushDeviceQuery: spyOn(push, "pushDeviceQuery").mockImplementation((login) => ({
-      ...deviceQuery(login),
-      queryFn: async () => ({ subscription: null, on: false }),
-    })),
-    getSignIns: spyOn(api, "getSignIns").mockResolvedValue({ signins: [] }),
-    listAgentTokens: spyOn(api, "listAgentTokens").mockResolvedValue([]),
-    listArchitectureSources: spyOn(api, "listArchitectureSources").mockResolvedValue([]),
-    listProjectDefaultAssignees: spyOn(api, "listProjectDefaultAssignees").mockResolvedValue([]),
-    listProjects: spyOn(api, "listProjects").mockResolvedValue([]),
-    whoAmI: spyOn(api, "whoAmI").mockResolvedValue({
-      event_head: "0",
-      kind: "user",
-      login: "alice",
-    }),
-  };
+const MEMBER = "member@example.com";
+
+function answerOneMember() {
+  const member = { kind: "full" };
+  const writes: unknown[] = [];
+  answerRequests(
+    http.get("/api/v2/members", () =>
+      Response.json({
+        items: [{ email: MEMBER, member_kind: member.kind }],
+        limit: 100,
+        offset: 0,
+        total: 1,
+      })
+    ),
+    http.put("/api/v2/members/:email", async ({ request }) => {
+      const input = (await request.json()) as { member_kind: string };
+      writes.push(input);
+      member.kind = input.member_kind;
+      return Response.json({ email: MEMBER, member_kind: member.kind });
+    })
+  );
+  return { member, writes };
 }
 
-test("Settings requests members only for an administrator", async () => {
+test("Settings tells a person who is not an administrator nothing about members, and requests none", async () => {
   const unrelated = stubUnrelatedQueries();
   const credentials = spyOn(api, "getCredentialPending").mockResolvedValue(null);
   let memberReads = 0;
@@ -89,8 +77,13 @@ test("Settings requests members only for an administrator", async () => {
   try {
     renderPage(queryClient);
     await waitFor(() => expect(queryClient.getQueryData(["me"])).toBeDefined());
+    await import("./MembersSection");
+    await afterFrameAndTasks();
     await waitFor(() => expect(queryClient.isFetching()).toBe(0));
     expect(memberReads).toBe(0);
+    expect(screen.queryByText(/member/i)).toBeNull();
+    expect(screen.queryByText(/loading/i)).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
   } finally {
     cleanup();
     credentials.mockRestore();
@@ -99,11 +92,11 @@ test("Settings requests members only for an administrator", async () => {
 });
 
 test.each([
-  { start: "full", target: "restricted", refused: true },
-  { start: "restricted", target: "full", refused: false },
+  { start: "full", target: "restricted", picked: "Limited member", refused: true },
+  { start: "restricted", target: "full", picked: "Full member", refused: false },
 ])(
   "an administrator changes a member from $start to $target",
-  async ({ start, target, refused }) => {
+  async ({ start, target, picked, refused }) => {
     const user = userEvent.setup();
     const unrelated = stubUnrelatedQueries(true);
     const credentials = spyOn(api, "getCredentialPending").mockResolvedValue(null);
@@ -133,15 +126,124 @@ test.each([
     try {
       renderPage();
       const kind = await screen.findByRole("combobox", { name: `Member kind for ${email}` });
-      expect(kind).toHaveValue(start);
-      await user.selectOptions(kind, target);
+      expect(kind).toHaveTextContent(start === "full" ? /^Full member$/ : /^Limited member$/);
+      await pickIn(user, () => kind, picked);
       if (refused) {
         expect(await screen.findByRole("alert")).toHaveTextContent(
           `Limited members are not available yet. ${email} is still a full member.`
         );
       }
-      await waitFor(() => expect(kind).toHaveValue("full"));
+      await waitFor(() => expect(kind).toHaveTextContent(/^Full member$/));
       expect(writes).toEqual([[email, { member_kind: target }]]);
+    } finally {
+      cleanup();
+      credentials.mockRestore();
+      for (const spy of Object.values(unrelated)) spy.mockRestore();
+    }
+  }
+);
+
+test("while a member's kind is saved every member's list opens and a pick in it writes nothing", async () => {
+  const user = userEvent.setup();
+  const unrelated = stubUnrelatedQueries(true);
+  const credentials = spyOn(api, "getCredentialPending").mockResolvedValue(null);
+  const [first, second] = ["first@example.com", "second@example.com"];
+  const kinds: Record<string, string> = { [first]: "full", [second]: "full" };
+  const saved = Promise.withResolvers<void>();
+  const writes: unknown[] = [];
+  answerRequests(
+    http.get("/api/v2/members", () =>
+      Response.json({
+        items: Object.entries(kinds).map(([email, member_kind]) => ({ email, member_kind })),
+        limit: 100,
+        offset: 0,
+        total: 2,
+      })
+    ),
+    http.put("/api/v2/members/:email", async ({ params, request }) => {
+      const input = (await request.json()) as { member_kind: string };
+      writes.push([params.email, input.member_kind]);
+      await saved.promise;
+      kinds[String(params.email)] = input.member_kind;
+      return Response.json({ email: params.email, member_kind: input.member_kind });
+    })
+  );
+  try {
+    renderPage();
+    const kindOf = (email: string) =>
+      screen.getByRole("combobox", { name: `Member kind for ${email}` });
+    await screen.findByRole("combobox", { name: `Member kind for ${first}` });
+    await pickIn(user, () => kindOf(first), "Limited member");
+    await waitFor(() => expect(writes).toEqual([[first, "restricted"]]));
+    for (const email of [first, second]) {
+      expect(kindOf(email)).toHaveAttribute("aria-disabled", "true");
+      await pickIn(user, () => kindOf(email), "Limited member");
+      expect(kindOf(email)).toHaveAttribute("aria-expanded", "true");
+      await user.keyboard("{Escape}");
+      await waitFor(() => expect(kindOf(email)).toHaveAttribute("aria-expanded", "false"));
+      expect(kindOf(email)).toHaveTextContent(/^Full member$/);
+    }
+
+    saved.resolve();
+    await waitFor(() => expect(kindOf(first)).toHaveTextContent(/^Limited member$/));
+    await waitFor(() => expect(kindOf(second)).not.toHaveAttribute("aria-disabled"));
+    expect(writes).toHaveLength(1);
+    await pickIn(user, () => kindOf(second), "Limited member");
+    await waitFor(() => expect(writes).toHaveLength(2));
+  } finally {
+    saved.resolve();
+    cleanup();
+    credentials.mockRestore();
+    for (const spy of Object.values(unrelated)) spy.mockRestore();
+  }
+});
+
+test("a letter typed over a member's closed kind picks the kind that starts with it at once, and a later read of another kind writes nothing", async () => {
+  const user = userEvent.setup();
+  const unrelated = stubUnrelatedQueries(true);
+  const credentials = spyOn(api, "getCredentialPending").mockResolvedValue(null);
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const { member, writes } = answerOneMember();
+  try {
+    renderPage(queryClient);
+    const kind = await screen.findByRole("combobox", { name: `Member kind for ${MEMBER}` });
+    act(() => kind.focus());
+    await user.keyboard("l");
+    await waitFor(() => expect(writes).toEqual([{ member_kind: "restricted" }]));
+    await waitFor(() => expect(kind).toHaveTextContent(/^Limited member$/));
+    expect(kind).toHaveAttribute("aria-expanded", "false");
+
+    member.kind = "full";
+    await act(() => queryClient.invalidateQueries({ queryKey: ["members"] }));
+    await waitFor(() => expect(kind).toHaveTextContent(/^Full member$/));
+    expect(writes).toHaveLength(1);
+  } finally {
+    cleanup();
+    credentials.mockRestore();
+    for (const spy of Object.values(unrelated)) spy.mockRestore();
+  }
+});
+
+test.each(COMPOSITION_MARKS)(
+  "a letter that an input method takes, marked by %s, writes nothing over a member's closed kind; the same letter alone does",
+  async (_mark, form) => {
+    const user = userEvent.setup();
+    const unrelated = stubUnrelatedQueries(true);
+    const credentials = spyOn(api, "getCredentialPending").mockResolvedValue(null);
+    const { writes } = answerOneMember();
+    try {
+      renderPage();
+      const kind = await screen.findByRole("combobox", { name: `Member kind for ${MEMBER}` });
+      act(() => kind.focus());
+      await afterFrameAndTasks();
+      pressInputMethodKey(kind, "l", form);
+      expect(kind, "a change of the kind is on its way").not.toHaveAttribute("aria-disabled");
+      await afterFrameAndTasks();
+      expect(writes).toEqual([]);
+
+      await user.keyboard("l");
+      await waitFor(() => expect(writes).toEqual([{ member_kind: "restricted" }]));
+      await waitFor(() => expect(kind).toHaveTextContent(/^Limited member$/));
     } finally {
       cleanup();
       credentials.mockRestore();
@@ -213,7 +315,7 @@ test("a Members pager whose page could not be read again says so on both its ste
   try {
     renderPage();
     const kind = await screen.findByRole("combobox", { name: `Member kind for ${member.email}` });
-    await user.selectOptions(kind, "restricted");
+    await pickIn(user, () => kind, "Limited member");
     const words = "the members are out of reach";
     expect(await screen.findByRole("alert")).toHaveTextContent(words);
     const steps = ["Previous members", "Next members"].map((name) =>

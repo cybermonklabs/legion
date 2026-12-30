@@ -519,19 +519,28 @@ test("the project List, the Board and the Agents page open the rows their parame
 }) => {
   await page.setViewportSize({ height: 900, width: 1600 });
   await seedSurfaces();
-  const expectListed = async (address: string, expected: readonly string[], why: string) => {
-    await page.goto(address);
-    await expect(page.getByRole("table", { name: "Project issues table" })).toBeVisible();
-    await expect
-      .poll(
-        () =>
-          page
-            .locator("[data-issue-row]")
-            .evaluateAll((nodes) => nodes.map((node) => node.getAttribute("data-issue-row") ?? "")),
-        { message: why }
-      )
-      .toEqual(expected);
-  };
+  const expectRowsOf =
+    (ready: Locator, attribute: string, readyWithin?: { timeout: number }) =>
+    async (address: string, expected: readonly string[], why: string) => {
+      await page.goto(address);
+      await expect(ready).toBeVisible(readyWithin);
+      await expect
+        .poll(
+          () =>
+            page
+              .locator(`[${attribute}]`)
+              .evaluateAll(
+                (nodes, name) => nodes.map((node) => node.getAttribute(name) ?? ""),
+                attribute
+              ),
+          { message: why }
+        )
+        .toEqual(expected);
+    };
+  const expectListed = expectRowsOf(
+    page.getByRole("table", { name: "Project issues table" }),
+    "data-issue-row"
+  );
   const every = ["CORE-1", "CORE-2", "CORE-3", "CORE-4", "CORE-5", "CORE-6"];
   await expectListed(
     "/projects/CORE/issues?sort=-key",
@@ -575,23 +584,11 @@ test("the project List, the Board and the Agents page open the rows their parame
     "?group= bands the table"
   ).toBeVisible();
 
-  const expectCarded = async (address: string, expected: readonly string[], why: string) => {
-    await page.goto(address);
-    await expect(page.getByRole("region", { exact: true, name: "Project board" })).toBeVisible({
-      timeout: 0,
-    });
-    await expect
-      .poll(
-        () =>
-          page
-            .locator("[data-board-card]")
-            .evaluateAll((nodes) =>
-              nodes.map((node) => node.getAttribute("data-board-card") ?? "")
-            ),
-        { message: why }
-      )
-      .toEqual(expected);
-  };
+  const expectCarded = expectRowsOf(
+    page.getByRole("region", { exact: true, name: "Project board" }),
+    "data-board-card",
+    { timeout: 0 }
+  );
   await openIssuesTab(page, "CORE", "Board");
   await expectCarded(
     "/projects/CORE/issues?label=backend",
