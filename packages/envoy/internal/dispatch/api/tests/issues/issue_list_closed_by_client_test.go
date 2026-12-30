@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -25,17 +26,18 @@ var judgedRouteStatusListings = []struct{ name, target string }{
 	{"GET /api/v2/projects/{key}/issues", "/api/v2/projects/TEST/issues?route_status=live"},
 }
 
-func judgedListingAnswer(t *testing.T, handler http.Handler, ctx context.Context, target, agent string) <-chan *httptest.ResponseRecorder {
+func judgedListingAnswer(t *testing.T, handler http.Handler, ctx context.Context, target, agent string) (reader uint64, answer <-chan *httptest.ResponseRecorder) {
 	t.Helper()
 	request := apitest.NewDispatchRequest(t, http.MethodGet, target, nil, "alice").WithContext(ctx)
 	request.Header.Set("User-Agent", agent)
-	answer := make(chan *httptest.ResponseRecorder, 1)
+	ids, answers := make(chan uint64, 1), make(chan *httptest.ResponseRecorder, 1)
 	go func() {
+		ids <- goroutinetest.ID()
 		response := httptest.NewRecorder()
 		handler.ServeHTTP(response, request)
-		answer <- response
+		answers <- response
 	}()
-	return answer
+	return <-ids, answers
 }
 
 func judgedListingLine(t *testing.T, logged *apitest.LogBuffer, agent string) string {
@@ -92,11 +94,11 @@ func TestAJudgedRouteStatusListingWhoseClientLeftWhileItWaitedIsLoggedClosed(t *
 			const left, stayed = "client-that-left", "client-that-stayed"
 			leaving, leave := context.WithCancel(t.Context())
 			defer leave()
-			leftAnswer := judgedListingAnswer(t, handler, leaving, listing.target, left)
+			leftReader, leftAnswer := judgedListingAnswer(t, handler, leaving, listing.target, left)
 			fake.AwaitArmedAt(t, "the roster fetch's bound", bound)
 			apitest.AwaitCalls(t, calls, 1)
-			stayedAnswer := judgedListingAnswer(t, handler, t.Context(), listing.target, stayed)
-			awaitRosterWaits(t, served, calls, 2)
+			stayedReader, stayedAnswer := judgedListingAnswer(t, handler, t.Context(), listing.target, stayed)
+			awaitRosterWaits(t, calls, leftReader, stayedReader)
 
 			leave()
 			requireListenerUnavailable(t, "the client that left while it waited on the roster fetch",
