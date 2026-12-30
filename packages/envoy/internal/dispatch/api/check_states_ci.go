@@ -35,6 +35,15 @@ func combineCIAnswers(into, answers map[string]core.CheckStateCI) {
 	}
 }
 
+func combineFormerCIFailures(into, former map[string]core.CheckStateCI) {
+	for check, failure := range former {
+		current := into[check]
+		if current.Ci == nil || current.Ci.State != model.CIStatePass {
+			into[check] = core.CombineCIAnswer(current, failure)
+		}
+	}
+}
+
 type ciExpiry struct {
 	byPR map[checkStatePRRow]prExpiry
 }
@@ -260,6 +269,7 @@ func checkStatesListenerCIAt(ctx context.Context, records delivery.CIRecords, he
 	var whole ciWholeReads
 	var overflowed error
 	var failed []error
+	former := make(map[string]core.CheckStateCI)
 	for _, group := range groups {
 		answersAtRecord, groupExpiry, groupWhole, err := checkStatesListenerRecordAt(ctx, records, group.head, group.record.Repo, group.supplemental, group.failureOnly)
 		expiry = expiry.with(groupExpiry.withSharedRecordRows(head, group.record.Repo, recordRepos, listenerFact))
@@ -290,11 +300,16 @@ func checkStatesListenerCIAt(ctx context.Context, records delivery.CIRecords, he
 				}
 			}
 		}
-		combineCIAnswers(answers, answersAtRecord)
+		if group.failureOnly {
+			combineCIAnswers(former, answersAtRecord)
+		} else {
+			combineCIAnswers(answers, answersAtRecord)
+		}
 		if group.primary {
 			whole = whole.with(groupWhole)
 		}
 	}
+	combineFormerCIFailures(answers, former)
 	whole.clear = slices.DeleteFunc(whole.clear, func(row checkStateAnsweredRead) bool {
 		return slices.Contains(whole.ask, row.checkStatePRRow) || slices.Contains(whole.keep, row.checkStatePRRow)
 	})
@@ -555,6 +570,7 @@ func checkStatesCIAt(ctx context.Context, evidence cievents.Reader, dispatch cie
 	}
 	repos, byRepo := checkStatesRecordRepos(head, read, hasFact)
 	answers := make(map[string]core.CheckStateCI, len(read.proved))
+	former := make(map[string]core.CheckStateCI)
 	var failed []error
 	for _, choice := range repos {
 		repo := choice.repo
@@ -573,11 +589,16 @@ func checkStatesCIAt(ctx context.Context, evidence cievents.Reader, dispatch cie
 			groupRead.current, groupRead.failureOnly = false, true
 		}
 		group, err := checkStatesCIRecordAt(ctx, evidence, dispatch, at, groupRead, repo, ciMap)
-		combineCIAnswers(answers, group)
+		if choice.failureOnly {
+			combineCIAnswers(former, group)
+		} else {
+			combineCIAnswers(answers, group)
+		}
 		if err != nil && !choice.failureOnly {
 			failed = append(failed, err)
 		}
 	}
+	combineFormerCIFailures(answers, former)
 	// Store the failures each check proved even when a different check could not finish.
 	if err := read.persistFailures(ctx, head, answers); err != nil {
 		failed = append(failed, err)

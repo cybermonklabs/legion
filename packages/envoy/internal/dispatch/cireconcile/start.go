@@ -100,7 +100,7 @@ func (r *Reconciler) readStart(ctx context.Context, writer Writer, heads []unrea
 		if r.cutShort(ctx, c) {
 			break
 		}
-		rowOwner, rowName, err := refs.SplitGitHubRepo(head.repo)
+		rowOwner, rowName, err := refs.SplitGitHubRepo(head.ordinaryRecordRepo())
 		if err != nil {
 			continue
 		}
@@ -301,7 +301,7 @@ func (r *Reconciler) readRollups(ctx context.Context, heads []unreadHead, record
 		if head.wholeRepo != "" || records[i].carried && !records[i].waits {
 			continue
 		}
-		owner, name, err := refs.SplitGitHubRepo(r.githubName(head.repo))
+		owner, name, err := refs.SplitGitHubRepo(r.githubName(head.ordinaryRecordRepo()))
 		if err != nil {
 			continue
 		}

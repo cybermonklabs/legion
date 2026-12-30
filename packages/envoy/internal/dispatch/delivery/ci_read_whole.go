@@ -80,6 +80,13 @@ const PendingScopedCIRead = `(` + CurrentScopedCIRead + `
 const matchedCIForkRepair = `(h.ci_fork_repair->>'sha' = h.head_sha
 	and h.ci_fork_repair->>'pull_id' = h.pull_request_id::text)`
 
+const onlyCIForkRepair = `(` + matchedCIForkRepair + ` and h.ci_fork_repair->>'only_fork' = 'true')`
+
+// CIOrdinaryRecordRepo selects the fork for a row known only from a fork's commit read-through.
+// An independent parent webhook restores the parent as the ordinary CI record repository.
+const CIOrdinaryRecordRepo = `(case when h.read_via is null and ` + onlyCIForkRepair + `
+	then h.ci_fork_repair->>'repo' else h.repo end)`
+
 const storedCIForkRepair = `
 	update pull_request_heads h
 	set ci_fork_repair = jsonb_build_object(
@@ -91,8 +98,7 @@ const storedCIForkRepair = `
 
 const automaticCIRepairScope = `(
 	(lower(asked.record_repo) = lower(coalesce(h.read_via, h.repo))
-		and (h.read_via is not null or (` + matchedCIForkRepair + `
-			and h.ci_fork_repair->>'only_fork' = 'true') is not true))
+		and (h.read_via is not null or ` + onlyCIForkRepair + ` is not true))
 	or (` + matchedCIForkRepair + ` and h.ci_fork_repair->>'repo' = lower(asked.record_repo))
 )`
 

@@ -35,29 +35,22 @@ type unreadHead struct {
 	wholeRepo   string
 	expired     bool
 	via         string
-	installed   bool
+	recordRepo  string
 }
 
 const (
 	currentCIStamp = `(h.ci_read_sha is not distinct from h.head_sha
 		and h.ci_read_version is not distinct from h.ci_head_version
 		and coalesce(h.ci_read_version, 0) > 0)`
-	// wholeReadVia holds where a row's whole-read request is for another repository than the row's
-	// key: the head's commit repository (pull_request_head_repository: head_repo, else read_via),
-	// whose record each reader takes the head's CI from and asks the whole read for. The read lists
-	// that repository (takeUpWholeReadVia) and keeps the row's key for its lock, its mark and its
-	// clear. A row whose head is its own repository's is read under its key (takeUpHead), as is an
-	// installed row (no read_via) whose own key's record holds the head without a whole run list
-	// (ownRecordPartial).
-	wholeReadVia     = `(h.ci_read_whole_sha = h.head_sha and lower(pull_request_head_repository(h.repo, h.head_repo, h.read_via)) <> lower(h.repo))`
+	wholeReadVia     = `(h.ci_read_whole_sha = h.head_sha and h.read_via is not null)`
 	wholeReadPending = `(h.ci_read_whole_sha is not distinct from h.head_sha or coalesce(` + delivery.PendingScopedCIRead + `, false))`
 	scopedReadVia    = `(` + delivery.PendingScopedCIRead + ` and h.ci_read_whole_scoped->>'repo' <> lower(h.repo))`
 	headsQuerySelect = `
 	select h.repo, h.number, h.head_sha, h.ci_head_version, ` + currentCIStamp + `, h.ci_record_expires_at,
 	  ` + wholeReadPending + `, h.ci_read_whole_asks, coalesce(h.ci_record_expires_at <= now(), false),
 	  case when ` + delivery.PendingScopedCIRead + ` then h.ci_read_whole_scoped->>'repo' else '' end,
-	  case when ` + wholeReadVia + ` then pull_request_head_repository(h.repo, h.head_repo, h.read_via) else '' end,
-	  h.read_via is null
+	  case when ` + wholeReadVia + ` then h.read_via else '' end,
+	  ` + delivery.CIOrdinaryRecordRepo + `
 	from pull_request_heads h
 	left join unnest($6::text[], $7::bigint[], $8::text[], $9::timestamptz[]) as r(repo, number, sha, read_at)
 	  on r.repo = h.repo and r.number = h.number and r.sha = h.head_sha` + headsOpen
@@ -103,7 +96,7 @@ func (r *Reconciler) unreadHeads(ctx context.Context, grace time.Duration, limit
 	for rows.Next() {
 		var head unreadHead
 		if err := rows.Scan(&head.repo, &head.number, &head.sha, &head.headVersion, &head.stamped, &head.expiresAt,
-			&head.wholeAsked, &head.wholeAsks, &head.expired, &head.wholeRepo, &head.via, &head.installed); err != nil {
+			&head.wholeAsked, &head.wholeAsks, &head.expired, &head.wholeRepo, &head.via, &head.recordRepo); err != nil {
 			return nil, err
 		}
 		heads = append(heads, head)
@@ -574,36 +567,14 @@ func (r *Reconciler) takeUp(ctx context.Context, writer Writer, heads []unreadHe
 	return nil, ""
 }
 
-// ownRecordPartial says whether a whole read that a row whose head is another repository's asks is
-// of the row's own record: an installed row (no read_via) whose key's record holds the head
-// without a whole run list (RunsWhole false), or whose run list is whole while the facts of a
-// suite it holds are missing (HoldsEverySuite false), which only a read of that repository brings.
-// That read lists the row's repository at the head under its key with its token, as main read a
-// parent's pull request under the parent. Else the
-// read is of the head's commit repository (takeUpWholeReadVia), whose record each reader takes
-// the head's CI from where the row's key holds no record of it.
-func (r *Reconciler) ownRecordPartial(writer Writer, head unreadHead) bool {
-	if !head.installed {
-		return false
-	}
-	owner, name, err := refs.SplitGitHubRepo(r.githubName(head.repo))
-	if err != nil {
-		return false
-	}
-	record, err := writer.ReadHead(owner, name, strconv.Itoa(head.number), head.sha)
-	return err == nil && record.Found && (!record.RunsWhole() || !record.HoldsEverySuite())
-}
-
 func (r *Reconciler) takeUpHead(ctx context.Context, writer Writer, head unreadHead, c *counts) *stop {
-	if head.wholeRepo != "" {
-		if !strings.EqualFold(head.wholeRepo, head.repo) {
-			head.via = head.wholeRepo
-			return r.takeUpWholeReadVia(ctx, writer, head, c)
-		}
-	} else if head.via != "" && !r.ownRecordPartial(writer, head) {
+	if head.wholeRepo != "" && !strings.EqualFold(head.wholeRepo, head.ordinaryRecordRepo()) {
+		head.via = head.wholeRepo
+	}
+	if head.via != "" {
 		return r.takeUpWholeReadVia(ctx, writer, head, c)
 	}
-	owner, name, err := refs.SplitGitHubRepo(r.githubName(head.repo))
+	owner, name, err := refs.SplitGitHubRepo(r.githubName(head.ordinaryRecordRepo()))
 	if err != nil {
 		c.gaveUp++
 		r.Logger.Warn("ci reconcile gave up a head whose repository name GitHub does not allow", "repository", head.repo, "pr", head.number, "error", err)
@@ -677,7 +648,7 @@ func (r *Reconciler) takeUpHead(ctx context.Context, writer Writer, head unreadH
 		}
 		return nil
 	}
-	if gitHubOwner, gitHubName, ok := r.learnGitHubName(head.repo, answer.suites); ok {
+	if gitHubOwner, gitHubName, ok := r.learnGitHubName(head.ordinaryRecordRepo(), answer.suites); ok {
 		pull.owner, pull.repo = gitHubOwner, gitHubName
 	}
 	before, err := writer.ReadHead(pull.owner, pull.repo, number, head.sha)
@@ -922,7 +893,8 @@ func deadlineText(at pgtype.Timestamptz) string {
 }
 
 const dueHeadsQuery = `
-	select h.repo, h.number, h.head_sha, h.ci_head_version, ` + currentCIStamp + `, h.ci_record_expires_at
+	select h.repo, h.number, h.head_sha, h.ci_head_version, ` + currentCIStamp + `, h.ci_record_expires_at,
+		` + delivery.CIOrdinaryRecordRepo + `
 	from pull_request_heads h
 	where h.state = 'open' and h.head_sha <> '' and h.ci_gave_up_sha is distinct from h.head_sha
 	  and (h.ci_record_expires_at is not null or h.ci_read_sha = h.head_sha)
@@ -940,7 +912,7 @@ func (r *Reconciler) dueHeads(ctx context.Context, limit int) ([]unreadHead, err
 	var heads []unreadHead
 	for rows.Next() {
 		var head unreadHead
-		if err := rows.Scan(&head.repo, &head.number, &head.sha, &head.headVersion, &head.stamped, &head.expiresAt); err != nil {
+		if err := rows.Scan(&head.repo, &head.number, &head.sha, &head.headVersion, &head.stamped, &head.expiresAt, &head.recordRepo); err != nil {
 			return nil, err
 		}
 		heads = append(heads, head)
@@ -1000,8 +972,15 @@ func (r *Reconciler) probeRecord(ctx context.Context, writer Writer, head unread
 }
 
 func (r *Reconciler) recordName(head unreadHead) (owner, name string, ok bool) {
-	owner, name, err := refs.SplitGitHubRepo(r.githubName(head.repo))
+	owner, name, err := refs.SplitGitHubRepo(r.githubName(head.ordinaryRecordRepo()))
 	return owner, name, err == nil
+}
+
+func (h unreadHead) ordinaryRecordRepo() string {
+	if h.recordRepo != "" {
+		return h.recordRepo
+	}
+	return h.repo
 }
 
 func (r *Reconciler) advanceExpiry(ctx context.Context, head unreadHead, expires pgtype.Timestamptz) {
