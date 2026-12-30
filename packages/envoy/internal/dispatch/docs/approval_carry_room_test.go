@@ -154,7 +154,7 @@ func TestARespelledApprovedVersionOfThisRendererRestoresNothingAndRendersNothing
 func TestACheckMarkCarriesAndAChangedCheckDoesNotWithOneApprovedRenderEach(t *testing.T) {
 	t.Parallel()
 	service, id, approved, room := approvedCarryRoomFixture(t, "Context.\n\n:::check{#k1 when=\"before_merge\"}\nThe check passes.\n:::\n")
-	agentEdit(t, service, id, model.EditOp{Op: "retype", Block: "k1", Type: "check", Attributes: map[string]any{"subject": "code"}})
+	agentEdit(t, service, id, model.EditOp{Op: "retype", Block: "k1", Type: "check", Attributes: model.EditAttributes{"subject": json.RawMessage(`"code"`)}})
 	marked := latestVersionNumber(t, service, id)
 	if stored := latestVersionMarkdown(t, service, id); stored != "Context.\n\n:::check{#k1 when=\"before_merge\" subject=\"code\"}\nThe check passes.\n:::\n" {
 		t.Fatalf("the mark edit stored %q, want the check with its subject mark alone added", stored)
