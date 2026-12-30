@@ -10,8 +10,9 @@
 -- To stay on the newer release after a run that stopped, finish this file, then run that release's
 -- migrations, which turn the function off again.
 --
--- Each wait for a lock ends after 500 ms, but for the commit of an issue's words. That commit
--- notifies, so it waits for the notifying commits ahead of it, and a timeout there would end the run.
+-- The switch, and each write of an issue's words, waits at most 500 ms for a lock. The commit of an
+-- issue's words has no such limit: it notifies, so it waits for the notifying commits ahead of it, and
+-- a timeout there would end the run. This file sets no limit for its reads or its last delete either.
 --
 -- A release that carries this migration applies it again when it next runs its migrations: by its
 -- migrate command, by a maintenance command that migrates first, and at a start unless
