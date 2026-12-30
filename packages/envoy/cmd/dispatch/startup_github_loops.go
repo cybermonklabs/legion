@@ -24,7 +24,6 @@ import (
 	mergecancel "github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/redeliver"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/redact"
 )
 
@@ -67,7 +66,7 @@ func (startup *startupState) startGitHubLoops() func() {
 		gitHubReadCopy   *githubreads.Copy
 	)
 	if appCfg != nil && runner.allows(jobGitHubReadsCopy) {
-		attempts := store.NewGitHubReadAttempts(database.Pool)
+		attempts := githubreads.NewAttempts(database.Pool)
 		recordGitHubRead = attempts.Record
 		gitHubReadCopy = &githubreads.Copy{}
 		runner.startJob(jobGitHubReadsCopy, func() { gitHubReadCopy.Run(ctx, attempts.All, gitHubReadsWake, slog.Default()) })
