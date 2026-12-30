@@ -64,8 +64,8 @@ bun_test(
         "fixtures/launcher/*.json",
         "testdata/entry-fixture-examples/**",
     ]) + [
-        "fixtures/dispatch-events/check-state-changed-with-pull-refs.json",
         "fixtures/dispatch-events/check-state-changed.json",
+        "fixtures/dispatch-events/check-state-changed-with-pull-refs.json",
         "fixtures/dispatch-targeted-delivery.json",
         "fixtures/subject-project.json",
         "schemas/launcher.schema.json",
@@ -466,8 +466,8 @@ exports_files(
 filegroup(
     name = "check_state_contract",
     srcs = [
-        "fixtures/dispatch-events/check-state-changed-with-pull-refs.json",
         "fixtures/dispatch-events/check-state-changed.json",
+        "fixtures/dispatch-events/check-state-changed-with-pull-refs.json",
         "src/dispatch-api-issues.ts",
     ],
     visibility = [
