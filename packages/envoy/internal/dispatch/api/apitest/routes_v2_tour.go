@@ -17,15 +17,6 @@ type TourUpload struct {
 	Content     []byte
 }
 
-func WithQueryValue(query url.Values, key, value string) url.Values {
-	with := url.Values{}
-	for name, values := range query {
-		with[name] = slices.Clone(values)
-	}
-	with.Add(key, value)
-	return with
-}
-
 func WithoutMembers(t *testing.T, body []byte, paths []string) json.RawMessage {
 	t.Helper()
 	if len(paths) == 0 {

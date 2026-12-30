@@ -32,10 +32,10 @@ type CreateMessageInput struct {
 	Actor          *model.Actor `json:"actor"`
 }
 
-func MessageBody(body string, blank apicode.Code) (string, error) {
+func MessageBody(body string) (string, error) {
 	body = pmdoc.LineFeeds(body)
 	if strings.TrimSpace(body) == "" {
-		return "", Errorf(blank, "message body is required")
+		return "", Errorf(apicode.InvalidMessage, "message body is required")
 	}
 	if err := BlockBoundError(itemblocks.Check("body", body)); err != nil {
 		return "", err

@@ -490,11 +490,7 @@ const connectedOnlyMark = "connected_only"
 // ConnectedOnlyMarks are the non-null markers for connected-only message delivery.
 var ConnectedOnlyMarks = []string{connectedOnlyMark}
 
-// ConnectedOnlySQL reads message_deliveries.connected_only as a bool, for a select list or a
-// returning clause over that table.
-const ConnectedOnlySQL = "(connected_only is not null)"
-
-// ConnectedOnlyColumn is the message_deliveries.connected_only value a send that asked
+// ConnectedOnlyColumn is the comment_deliveries.connected_only value a send that asked
 // connectedOnly stores: connectedOnlyMark, or null.
 func ConnectedOnlyColumn(connectedOnly bool) *string {
 	if !connectedOnly {

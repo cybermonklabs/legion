@@ -59,8 +59,9 @@ func mainC38ec898Registry(t *testing.T) map[string]nodeKind {
 var mainsCommentScopes = []func() string{
 	sync.OnceValue(func() string { return ScopeColumn("comment", "c.id", "$2") }),
 	sync.OnceValue(func() string {
+		quotedKind, quotedID := replyBlockHolder("c.replies_to_block")
 		return `case
-		         when c.replies_to_block is not null then ` + ReplyBlockScopeColumn("c.replies_to_block", "$2") + `
+		         when c.replies_to_block is not null then ` + ScopeColumnByKind(quotedKind, quotedID, "$2") + `
 		         when c.reply_to is not null then ` + ScopeColumn("comment", "c.reply_to", "$2") + `
 		         when c.ask_id is not null then ` + ScopeColumn("ask", "c.ask_id", "$2") + `
 		       end`

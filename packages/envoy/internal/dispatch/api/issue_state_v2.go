@@ -93,7 +93,7 @@ func parseIssueState(input issues.StateInput) (core.StatusChange, *string, error
 	if input.Reason == nil {
 		return change, nil, nil
 	}
-	reason, err := core.MessageBody(*input.Reason, apicode.InvalidMessage)
+	reason, err := core.MessageBody(*input.Reason)
 	if err != nil {
 		return core.StatusChange{}, nil, err
 	}

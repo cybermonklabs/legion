@@ -311,7 +311,7 @@ func expertPressCapture(t *testing.T, name string, got []byte, fields []expertPr
 
 func writeExpertPressBaseline(t *testing.T, updates map[string]string, head string) {
 	t.Helper()
-	const path = "../../testdata/expert_press_baseline.json"
+	const path = "testdata/expert_press_baseline.json"
 	var committed expertPressWireBaseline
 	if err := json.Unmarshal(expertPressBaselineJSON, &committed); err != nil {
 		t.Fatalf("read expert press baseline: %v", err)

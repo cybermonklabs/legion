@@ -7,11 +7,9 @@ depends_on:
   dispatch-agent-conversations: build
   dispatch-documents: build
   dispatch-events: build
-  dispatch-graph: build
   dispatch-lib: build
   dispatch-model: build
   dispatch-platform: build
-  dispatch-refs: build
   dispatch-store: build
   dispatch-web: build
   test-fixtures: build

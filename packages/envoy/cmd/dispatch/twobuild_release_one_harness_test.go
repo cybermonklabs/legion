@@ -251,16 +251,6 @@ func (l *releaseOneListener) awaitSends(t *testing.T, post string, count int, wi
 	return sends
 }
 
-func (l *releaseOneListener) requireNoSend(t *testing.T, span time.Duration, what string, posts ...string) {
-	t.Helper()
-	testwait.Span(t, span, "a send that is never made leaves no state to wait on, and the builds' relays and sweeps run on their own timers in other processes, which synctest does not reach; so only a span of their passes shows that none of them sent "+strings.Join(posts, " or "))
-	for _, post := range posts {
-		if sends := l.sendsOf(post, ""); len(sends) > 0 {
-			t.Fatalf("%s: the listener answered a send of %s: %+v", what, post, sends)
-		}
-	}
-}
-
 func (l *releaseOneListener) serve(sender string, w http.ResponseWriter, r *http.Request) {
 	body, err := io.ReadAll(r.Body)
 	if err != nil {

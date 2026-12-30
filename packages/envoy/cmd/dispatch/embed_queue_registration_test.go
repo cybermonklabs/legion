@@ -278,16 +278,6 @@ func (f *azureEmbeddingsFake) callsOf(key string) []azureEmbeddingsCall {
 	return of
 }
 
-func (f *azureEmbeddingsFake) textCalls(key string) map[string]int {
-	counts := map[string]int{}
-	for _, call := range f.callsOf(key) {
-		for _, text := range call.texts {
-			counts[text]++
-		}
-	}
-	return counts
-}
-
 func (f *azureEmbeddingsFake) settings(deployment string) map[string]string {
 	return f.settingsKeyed(deployment, fakeAzureEmbedKey)
 }

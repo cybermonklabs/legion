@@ -155,16 +155,6 @@ func ScopeColumnByKind(kind, id, param string) string {
 	return sourceByKind(kind, id, ` as text_scope`, func(scoped string) string { return sourceScope(scoped, visible) })
 }
 
-// ReplyBlockScopeColumn is the document the text of the block a reply answers resolves against,
-// for the reader whose credential param binds: the scope of the item that holds the block
-// (ScopeColumnByKind), as replyBlockHolder reads it from column, the reply's replies_to_block. A
-// block's text is its holder's, so it resolves where its holder's does. It is null for a reply
-// that names no block.
-func ReplyBlockScopeColumn(column, param string) string {
-	kind, id := replyBlockHolder(column)
-	return ScopeColumnByKind(kind, id, param)
-}
-
 func replyBlockHolder(column string) (kind, id string) {
 	return `split_part(` + column + `, '/', 1)`, store.CastableUUID(`split_part(split_part(` + column + `, '/', 2), '#', 1)`)
 }

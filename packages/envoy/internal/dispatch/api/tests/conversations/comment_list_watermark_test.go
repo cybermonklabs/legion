@@ -371,7 +371,7 @@ func TestACommentListsValidatorReadsFewOfTheManyPostsThatOweAnIndex(t *testing.T
 	handler, database := testserver.NewTestHandlerWithStore(t)
 	ctx := context.Background()
 	issue := apitest.CreateInteractionIssue(t, handler, "LATEK", "A short list", "A spec")
-	other := apitest.CreateInteractionIssue(t, handler, "LATEK", "A long list", "A spec")
+	other := apitest.CreateInteractionIssue(t, handler, "LATEL", "A long list", "A spec")
 	if _, err := database.Pool.Exec(ctx, `
 		insert into comments (issue_key, author, body)
 		select $1, '{"kind":"user","id":"alice"}', 'A post that owes its index.' from generate_series(1, $2)

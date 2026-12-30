@@ -683,7 +683,7 @@ func TestTheClaimHoldersLivenessReadNeverAsksForStoppedSessions(t *testing.T) {
 func connectedOnlyFlags(t *testing.T, database *store.Store, messageID string) []bool {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
-		select `+model.ConnectedOnlySQL+` from comment_deliveries where comment_id = $1 order by attempt
+		select connected_only is not null from comment_deliveries where comment_id = $1 order by attempt
 	`, messageID)
 	if err != nil {
 		t.Fatalf("read the connected_only flags of %s: %v", messageID, err)
