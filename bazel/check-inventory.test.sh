@@ -338,4 +338,30 @@ shard_replay "$base" 0000000000000000000000000000000000000000 "$reviewed_blob"
 check "unavailable history stops the comparison" "$(is "$status:$copies" '1:')"
 check "the error names the unavailable history" "$(contains "$output" 'could not check the ancestry')"
 
+echo "case: a passed main inventory separates two moves of the same test budget"
+inventory_base() {
+  sed -e "s/^inventory_start=.*/inventory_start=${5:-$base}/" -e "s/^inventory_checked=.*/inventory_checked=$1/" \
+    -e '/^export LEGION_BASE_SHA=/q' "$script_dir/check-inventory.sh" > "$root/bazel/check-inventory.sh"
+  printf 'printf "%%s:%%s\\n" "$LEGION_BASE_SHA" "${base_rules:+saved}"\n' >> "$root/bazel/check-inventory.sh"
+  GITHUB_EVENT_NAME="$3" GITHUB_REF="$4" LEGION_BASE_SHA="$2" LEGION_BASE_KIND="${6:-merged-range}" \
+    bash "$root/bazel/check-inventory.sh" --base-rules "$RULE_LOG" | tail -n 1
+}
+main=refs/heads/main
+check "the next push checks from the passed inventory without the old base graph" \
+  "$(is "$(inventory_base "$reviewed" "$base" push "$main")" "$reviewed:")"
+check "a pull request keeps its base and graph" \
+  "$(is "$(inventory_base "$reviewed" "$base" pull_request "$main")" "$base:saved")"
+check "another branch keeps its base" \
+  "$(is "$(inventory_base "$reviewed" "$base" push refs/heads/other)" "$base:saved")"
+check "another kind of comparison keeps its base" \
+  "$(is "$(inventory_base "$reviewed" "$base" push "$main" "$base" pull-request)" "$base:saved")"
+check "a newer passed run keeps its base" \
+  "$(is "$(inventory_base "$reviewed" "$reviewed" push "$main")" "$reviewed:saved")"
+check "the checkpoint must follow the base on the first-parent chain" \
+  "$(is "$(inventory_base "$reviewed" "$unrelated" push "$main" "$unrelated")" "$unrelated:saved")"
+check "the checkpoint must precede the candidate on the first-parent chain" \
+  "$(is "$(inventory_base "$unrelated" "$base" push "$main")" "$base:saved")"
+check "the candidate cannot cover its own changes" \
+  "$(is "$(inventory_base "$(git -C "$root" rev-parse HEAD)" "$base" push "$main")" "$base:saved")"
+
 summary "check-inventory.sh"
