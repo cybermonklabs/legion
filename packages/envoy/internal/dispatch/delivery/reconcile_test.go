@@ -29,7 +29,26 @@ func TestDeliveryReconcileReportsProjectRepositoriesWithoutTheApp(t *testing.T) 
 	seedProjectRepository(t, ctx, pool, "PRESENT", "Present", "acme/widgets")
 	seedProjectRepository(t, ctx, pool, "MISSING", "Missing", "acme/gone")
 	fake := newFakeGitHub(t)
-	reconcile := NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor())
+	var inventories, relevant, unrelated atomic.Int32
+	client := func() *githubapp.Client {
+		t.Helper()
+		return newAppClient(t, githubtest.Spec{Handle: func(w http.ResponseWriter, req *http.Request) {
+			switch req.URL.Path {
+			case "/app/installations":
+				inventories.Add(1)
+				_, _ = w.Write([]byte(`[{"id":1,"account":{"login":"Acme"}},{"id":2,"account":{"login":"Other"}}]`))
+				return
+			case "/installation/repositories":
+				if installationIDFromToken(req) == 1 {
+					relevant.Add(1)
+				} else {
+					unrelated.Add(1)
+				}
+			}
+			fake.mux.ServeHTTP(w, req)
+		}})
+	}
+	reconcile := NewReconcile(pool, client(), events.NewBroker(), NewAttributor())
 	records := &logtest.Recorder{}
 	reconcile.log = slog.New(records)
 	now := clocktest.New(time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC))
@@ -55,6 +74,11 @@ func TestDeliveryReconcileReportsProjectRepositoriesWithoutTheApp(t *testing.T) 
 	if got := warnings(); !reflect.DeepEqual(got, []string{"acme/gone"}) {
 		t.Fatalf("first pass reported %v, want acme/gone alone", got)
 	}
+	other := new(ProjectAppCoverage)
+	other.Check(ctx, now.Now(), pool, client(), slog.New(&logtest.Recorder{}), "ci reconcile")
+	if a, b, c := inventories.Load(), relevant.Load(), unrelated.Load(); a != 1 || b != 1 || c != 0 {
+		t.Errorf("within one hour got App inventory=%d, relevant repository lists=%d, unrelated=%d, want 1, 1, 0", a, b, c)
+	}
 	now.Advance(time.Hour - time.Second)
 	reconcile.runOnce(ctx)
 	if got := warnings(); !reflect.DeepEqual(got, []string{"acme/gone"}) {
@@ -64,6 +88,9 @@ func TestDeliveryReconcileReportsProjectRepositoriesWithoutTheApp(t *testing.T) 
 	reconcile.runOnce(ctx)
 	if got := warnings(); !reflect.DeepEqual(got, []string{"acme/gone", "acme/gone"}) {
 		t.Fatalf("pass after an hour reported %v, want both hourly reports", got)
+	}
+	if a, b, c := inventories.Load(), relevant.Load(), unrelated.Load(); a != 2 || b != 2 || c != 0 {
+		t.Errorf("after the next hourly check got App inventory=%d, relevant repository lists=%d, unrelated=%d, want 2, 2, 0", a, b, c)
 	}
 }
 
