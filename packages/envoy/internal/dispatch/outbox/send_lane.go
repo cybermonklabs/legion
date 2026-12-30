@@ -151,7 +151,7 @@ func (l *ownerLanes) place(ctx context.Context, c *chain, window int) error {
 			says := reading.projects[send.dest.lane.project]
 			send.stamp = &says
 		}
-		if private {
+		if private && !strings.Contains(send.dest.subject, ".dispatch.issue.") {
 			i -= c.makePrivate(i)
 		} else {
 			i += c.makePublic(i)
