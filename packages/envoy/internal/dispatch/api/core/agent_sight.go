@@ -28,8 +28,9 @@ func (sight AgentSight) Hides(session string) bool {
 	return !sight.everyone && !seen
 }
 
-// HidesTitle reports whether the caller may not be told the title of session, or where it runs.
-func (sight AgentSight) HidesTitle(session string) bool {
+// HidesConversation reports whether the caller may not read the conversation of session, which its
+// title, the place where it runs and its own reports belong to.
+func (sight AgentSight) HidesConversation(session string) bool {
 	return !sight.everyone && !sight.reads[session]
 }
 

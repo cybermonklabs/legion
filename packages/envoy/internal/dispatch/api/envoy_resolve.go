@@ -90,7 +90,7 @@ func advertisesDelivery(target dispatchenvoy.Session, delivery string) bool {
 	return core.HasCapability(target.Capabilities, delivery)
 }
 
-const listenerNotConfiguredText = core.ListenerUnreachablePrefix + "ENVOY_URL is not configured"
+const listenerNotConfiguredText = core.ListenerNotConfiguredText
 
 const listenerUnreachablePrefix = core.ListenerUnreachablePrefix
 

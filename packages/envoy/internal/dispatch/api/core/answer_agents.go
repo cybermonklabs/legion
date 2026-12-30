@@ -4,12 +4,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"encoding/json/jsontext"
 	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
 	"slices"
-	"strings"
 
 	"github.com/jackc/pgx/v5"
 
@@ -30,131 +30,121 @@ const (
 )
 
 var attemptMemberNames = [attemptMemberCount]string{
-	`"target"`, `"session_id"`, `"envelope_id"`, `"error"`, `"resolve_error"`, `"attempt"`, `"delivery"`, `"message_id"`,
+	"target", "session_id", "envelope_id", "error", "resolve_error", "attempt", "delivery", "message_id",
 }
-
-type attemptMembers [attemptMemberCount]textSpan
 
 type textSpan struct{ start, end int }
 
-func (span textSpan) held() bool { return span.end != 0 }
+type attemptMember struct {
+	textSpan
+	text *string
+}
 
-// attemptPlace is one delivery attempt or one mention of an encoded answer.
+func (member attemptMember) held() bool { return member.end != 0 }
+
 type attemptPlace struct {
 	attemptNames
-	members attemptMembers
+	members [attemptMemberCount]attemptMember
 	message string
 }
 
-// attemptReader finds each delivery attempt and each mention of a valid JSON text in one pass.
 type attemptReader struct {
-	encoded []byte
-	at      int
-	found   []attemptPlace
+	*jsontext.Decoder
+	found []attemptPlace
 }
 
 var (
-	envelopeMember = []byte(attemptMemberNames[memberEnvelope])
+	envelopeMember = []byte(`"envelope_id"`)
 	mentionsMember = []byte(`"mentions":[{`)
 )
 
-func attemptsIn(encoded []byte) []attemptPlace {
-	if !bytes.Contains(encoded, envelopeMember) && !bytes.Contains(encoded, mentionsMember) || !json.Valid(encoded) {
-		return nil
+func attemptsIn(encoded []byte) ([]attemptPlace, error) {
+	if !bytes.Contains(encoded, envelopeMember) && !bytes.Contains(encoded, mentionsMember) {
+		return nil, nil
 	}
-	reader := attemptReader{encoded: encoded}
-	reader.value(true)
-	return reader.found
+	reader := attemptReader{Decoder: jsontext.NewDecoder(bytes.NewReader(encoded), jsontext.AllowDuplicateNames(true))}
+	if err := reader.value(); err != nil {
+		return nil, fmt.Errorf("read the delivery attempts of an answer: %w", err)
+	}
+	return reader.found, nil
 }
 
-func (r *attemptReader) skipSpace() {
-	for r.at < len(r.encoded) && strings.IndexByte(" \t\r\n", r.encoded[r.at]) >= 0 {
-		r.at++
+func (r *attemptReader) value() error {
+	kind := r.PeekKind()
+	if kind != '{' && kind != '[' {
+		return r.SkipValue()
 	}
-}
-
-// another moves to the next value of the list or object that end closes, or past end when none is left.
-func (r *attemptReader) another(end byte) bool {
-	r.skipSpace()
-	switch r.encoded[r.at] {
-	case end:
-		r.at++
-		return false
-	case ',':
-		r.at++
-		r.skipSpace()
+	if _, err := r.ReadToken(); err != nil {
+		return err
 	}
-	return true
-}
-
-func (r *attemptReader) value(kept bool) textSpan {
-	r.skipSpace()
-	start := r.at
-	switch r.encoded[r.at] {
-	case '{':
-		r.object(kept)
-	case '[':
-		r.at++
-		for r.another(']') {
-			r.value(kept)
+	if kind == '{' {
+		if err := r.members(); err != nil {
+			return err
 		}
-	case '"':
-		r.text()
-	default:
-		for r.at < len(r.encoded) && strings.IndexByte(",]} \t\r\n", r.encoded[r.at]) < 0 {
-			r.at++
-		}
-	}
-	return textSpan{start, r.at}
-}
-
-func (r *attemptReader) text() textSpan {
-	start := r.at
-	for r.at++; r.encoded[r.at] != '"'; r.at++ {
-		if r.encoded[r.at] == '\\' {
-			r.at++
-		}
-	}
-	r.at++
-	return textSpan{start, r.at}
-}
-
-func (r *attemptReader) object(kept bool) {
-	var members attemptMembers
-	r.at++
-	for r.another('}') {
-		name := r.text()
-		r.skipSpace()
-		r.at++
-		value := r.value(kept && string(r.encoded[name.start:name.end]) != `"payload"`)
-		for index, known := range attemptMemberNames {
-			if string(r.encoded[name.start:name.end]) == known {
-				members[index] = value
+	} else {
+		for r.PeekKind() != ']' {
+			if err := r.value(); err != nil {
+				return err
 			}
+		}
+	}
+	_, err := r.ReadToken()
+	return err
+}
+
+func (r *attemptReader) members() error {
+	var members [attemptMemberCount]attemptMember
+	for r.PeekKind() != '}' {
+		token, err := r.ReadToken()
+		if err != nil {
+			return err
+		}
+		name := token.String()
+		index := slices.Index(attemptMemberNames[:], name)
+		switch {
+		case name == "payload":
+			err = r.SkipValue()
+		case index < 0:
+			err = r.value()
+		default:
+			members[index], err = r.member()
+		}
+		if err != nil {
+			return err
 		}
 	}
 	attempt := members[memberEnvelope].held() && members[memberAttempt].held()
 	mention := members[memberTarget].held() && members[memberDelivery].held() && !members[memberAttempt].held()
-	if !kept || !members[memberSession].held() || !attempt && !mention {
-		return
+	if !members[memberSession].held() || !attempt && !mention {
+		return nil
 	}
 	r.found = append(r.found, attemptPlace{
 		attemptNames: attemptNames{
-			target:  Deref(r.string(members[memberTarget])),
-			session: r.string(members[memberSession]), envelope: r.string(members[memberEnvelope]),
-			failure: r.string(members[memberError]), resolution: r.string(members[memberResolveError]),
+			target:  Deref(members[memberTarget].text),
+			session: members[memberSession].text, envelope: members[memberEnvelope].text,
+			failure: members[memberError].text, resolution: members[memberResolveError].text,
 		},
 		members: members,
-		message: Deref(r.string(members[memberMessage])),
+		message: Deref(members[memberMessage].text),
 	})
+	return nil
 }
 
-func (r *attemptReader) string(span textSpan) *string {
-	var text *string
-	if span.held() {
-		_ = json.Unmarshal(r.encoded[span.start:span.end], &text)
+func (r *attemptReader) member() (attemptMember, error) {
+	if kind := r.PeekKind(); kind == '{' || kind == '[' {
+		return attemptMember{}, r.value()
 	}
-	return text
+	value, err := r.ReadValue()
+	if err != nil {
+		return attemptMember{}, err
+	}
+	end := int(r.InputOffset())
+	member := attemptMember{textSpan: textSpan{end - len(value), end}}
+	if value.Kind() == '"' {
+		member.text = new(string)
+		err = json.Unmarshal(value, member.text)
+	}
+	return member, err
 }
 
 func agentsOf(attempts []attemptPlace) []string {
@@ -169,12 +159,10 @@ func agentsOf(attempts []attemptPlace) []string {
 	return agents
 }
 
-// readMessageTargets reads the target of each message that an attempt which names a hidden agent is
-// of, since a message's attempt does not carry it.
 func readMessageTargets(ctx context.Context, q Queryer, attempts []attemptPlace, sight AgentSight) error {
 	var messages []string
 	for _, attempt := range attempts {
-		if attempt.message != "" && slices.ContainsFunc(attempt.agents(), sight.Hides) {
+		if attempt.message != "" && (attempt.failure != nil || slices.ContainsFunc(attempt.agents(), sight.Hides)) {
 			messages = append(messages, attempt.message)
 		}
 	}
@@ -217,22 +205,20 @@ func withChanges(encoded []byte, changes []textChange) []byte {
 	return append(shown, encoded[at:]...)
 }
 
-// attemptsShown writes attempts, which attemptsIn found in encoded, as sight lets them be read. Every
-// other byte stays, and a text that names nothing withheld is returned as it came.
 func (s *Server) attemptsShown(encoded []byte, attempts []attemptPlace, sight AgentSight) []byte {
 	if sight.everyone {
 		return encoded
 	}
 	var changes []textChange
-	change := func(span textSpan, before, after *string, none string) {
-		if before == after || !span.held() {
+	change := func(member attemptMember, after *string, none string) {
+		if member.text == after {
 			return
 		}
 		text := []byte(none)
 		if after != nil {
 			text, _ = json.Marshal(*after)
 		}
-		changes = append(changes, textChange{span, text})
+		changes = append(changes, textChange{member.textSpan, text})
 	}
 	for _, attempt := range attempts {
 		shown := attempt.shownTo(sight, s.Deps.RoleSender != nil)
@@ -243,10 +229,10 @@ func (s *Server) attemptsShown(encoded []byte, attempts []attemptPlace, sight Ag
 				session = attempt.session
 			}
 		}
-		change(attempt.members[memberSession], attempt.session, session, noSession)
-		change(attempt.members[memberEnvelope], attempt.envelope, shown.envelope, "null")
-		change(attempt.members[memberError], attempt.failure, shown.failure, "null")
-		change(attempt.members[memberResolveError], attempt.resolution, shown.resolution, "null")
+		change(attempt.members[memberSession], session, noSession)
+		change(attempt.members[memberEnvelope], shown.envelope, "null")
+		change(attempt.members[memberError], shown.failure, "null")
+		change(attempt.members[memberResolveError], shown.resolution, "null")
 	}
 	if len(changes) == 0 {
 		return encoded
@@ -273,15 +259,18 @@ func (s *Server) AnswerShown(r *http.Request, status int, encoded []byte) []byte
 		return encoded
 	}
 	if status >= http.StatusBadRequest {
-		return s.claimRefusalShown(r, encoded)
+		encoded = s.claimRefusalShown(r, encoded)
 	}
-	attempts := attemptsIn(encoded)
+	attempts, err := attemptsIn(encoded)
+	if err != nil {
+		return unreadAnswer(err)
+	}
 	if len(attempts) == 0 {
 		return encoded
 	}
 	sight := s.requestAgentSight(r, agentsOf(attempts))
 	if err := readMessageTargets(r.Context(), s.Deps.Store.Pool, attempts, sight); err != nil {
-		slog.Warn("dispatch: a message's attempts read as attempts at a hidden agent", "error", err)
+		slog.Warn("dispatch: an answer names no role that its messages went to, since it was not read", "error", err)
 	}
 	return s.attemptsShown(encoded, attempts, sight)
 }
@@ -292,7 +281,16 @@ func (s *Server) ListAttemptsShown(encoded ListAnswerBytes, basis CommentListBas
 	if basis.agents.everyone {
 		return encoded
 	}
-	return s.attemptsShown(encoded, attemptsIn(encoded), basis.agents)
+	attempts, err := attemptsIn(encoded)
+	if err != nil {
+		return unreadAnswer(err)
+	}
+	return s.attemptsShown(encoded, attempts, basis.agents)
+}
+
+func unreadAnswer(err error) []byte {
+	slog.Error("dispatch: an answer is left out, since what it tells of agents was not read", "error", err)
+	return []byte("null")
 }
 
 // ShowAgentsByCaller answers each JSON answer of next as AnswerShown leaves it.
@@ -323,7 +321,6 @@ func (w agentsByCaller) WriteJSON(status int, body any) {
 	WriteJSON(w.ResponseWriter, status, json.RawMessage(w.server.AnswerShown(w.request, status, encoded)))
 }
 
-// ReadFrom keeps the server's own copy for a body that holds no JSON answer, such as a file's.
 func (w agentsByCaller) ReadFrom(body io.Reader) (int64, error) {
 	if from, ok := w.ResponseWriter.(io.ReaderFrom); ok {
 		return from.ReadFrom(body)
@@ -331,7 +328,6 @@ func (w agentsByCaller) ReadFrom(body io.Reader) (int64, error) {
 	return io.Copy(WriteOnly{w.ResponseWriter}, body)
 }
 
-// agentsShownBy finds the writer that ShowAgentsByCaller put around w.
 func agentsShownBy(w http.ResponseWriter) (agentsByCaller, bool) {
 	for {
 		switch writer := w.(type) {

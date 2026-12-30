@@ -82,53 +82,47 @@ type IssueClaimedError struct {
 
 const hiddenHolder = "a session that you may not see"
 
-// claimRefusalShown writes the refusal of a claim or of a release as its caller may read it. Where the
-// caller may not be told of the holder, the refusal still says that the issue is claimed, since when,
-// and who can free it.
 func (s *Server) claimRefusalShown(r *http.Request, encoded []byte) []byte {
-	if !bytes.Contains(encoded, []byte(`"claim":{`)) {
+	claimAt, claimEnd, claimed := TopLevelMember(encoded, "claim")
+	errorAt, errorEnd, worded := TopLevelMember(encoded, "error")
+	if !claimed || !worded || bytes.Equal(encoded[claimAt:claimEnd], []byte("null")) {
 		return encoded
+	}
+	tells := func(claim []byte, sentence string) []byte {
+		text, _ := json.Marshal(sentence)
+		return withChanges(encoded, []textChange{{textSpan{claimAt, claimEnd}, claim}, {textSpan{errorAt, errorEnd}, text}})
 	}
 	var refusal struct {
 		Claim model.IssueClaim `json:"claim"`
 		Error string           `json:"error"`
 	}
-	claimAt, claimEnd, claimed := TopLevelMember(encoded, "claim")
-	errorAt, errorEnd, worded := TopLevelMember(encoded, "error")
-	if !claimed || !worded || json.Unmarshal(encoded, &refusal) != nil {
-		return encoded
-	}
 	agents, err := contracts.FindDispatchAgents(encoded[claimAt:claimEnd])
-	if err != nil {
-		return encoded
+	if err = errors.Join(err, json.Unmarshal(encoded, &refusal)); err != nil {
+		slog.Error("dispatch: a claim's refusal names no holder, since it was not read", "error", err)
+		return tells([]byte("null"), hiddenHolder+" holds the claim")
 	}
 	var named []string
-	agents.Hide(func(agent contracts.DispatchWorkflowActor) bool {
+	_, unread := agents.Hide(func(agent contracts.DispatchWorkflowActor) bool {
 		named = append(named, agent.ID)
 		return false
 	})
-	if len(named) == 0 {
+	if len(named) == 0 && !unread {
 		return encoded
 	}
 	sight := s.requestAgentSight(r, named)
 	claim, _ := agents.Hide(func(agent contracts.DispatchWorkflowActor) bool { return sight.Hides(agent.ID) })
-	sentence, holder := refusal.Error, refusal.Claim.Actor
+	holder := refusal.Claim.Actor
 	switch {
 	case holder.Kind == "session" && sight.Hides(holder.ID):
-		sentence = hiddenHolder + claimWithoutLiveness(claimSaid(sentence))
-	case slices.ContainsFunc(named, sight.HidesTitle):
-		if holder.Kind == "session" {
-			sentence = "session " + holder.ID + claimSaid(sentence)
-		}
-		claim = claimWithoutOrigin(claim)
-	default:
-		return encoded
+		return tells(claim, hiddenHolder+claimWithoutLiveness(claimSaid(refusal.Error)))
+	case holder.Kind == "session" && sight.HidesConversation(holder.ID):
+		return tells(claimWithoutOrigin(claim), "session "+holder.ID+claimSaid(refusal.Error))
+	case slices.ContainsFunc(named, sight.HidesConversation):
+		return tells(claimWithoutOrigin(claim), refusal.Error)
 	}
-	text, _ := json.Marshal(sentence)
-	return withChanges(encoded, []textChange{{textSpan{claimAt, claimEnd}, claim}, {textSpan{errorAt, errorEnd}, text}})
+	return encoded
 }
 
-// claimSaid is what a claim refusal says after it named the holder, whose title can hold any words.
 func claimSaid(sentence string) string {
 	at := max(strings.LastIndex(sentence, " claimed this issue at "), strings.LastIndex(sentence, " holds the claim on "))
 	if at < 0 {
@@ -191,7 +185,7 @@ func holderUnread(ctx context.Context, q Queryer, viewer model.Viewer, holder mo
 		return Errorf(apicode.EnvoyUnavailable,
 			"Dispatch could not reach the Envoy listener, so it cannot tell whether %s is still working", hiddenHolder)
 	}
-	if sight.HidesTitle(holder.ID) {
+	if sight.HidesConversation(holder.ID) {
 		holder.Origin = nil
 	}
 	return Errorf(apicode.EnvoyUnavailable, "%s", words(ClaimHolder(holder, "")))

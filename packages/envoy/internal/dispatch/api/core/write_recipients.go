@@ -392,10 +392,6 @@ func (s *Server) WriteRecipients(ctx context.Context, ids []int64) *model.WriteR
 	return answer
 }
 
-// leaveOutHiddenAgents leaves out of answer each session, and each role of a project, that the caller
-// may not be told of. One that a post of the write names itself stays, and reads as one that does not
-// exist. A role that a hidden session holds reads as a role that nobody holds. comments says which
-// posts are comments, whose attempts at an unknown session name none.
 func (s *Server) leaveOutHiddenAgents(ctx context.Context, answer *model.WriteRecipients, comments map[string]bool) error {
 	var sessions, roles []string
 	for _, item := range answer.Items {
@@ -627,7 +623,7 @@ func deliverWriteAnswer(w http.ResponseWriter, r *http.Request, status int, head
 		}
 	}
 	w.Header().Del(canonicalWriteValueHeader)
-	if judging, judged := agentsShownBy(w); judged {
+	if judging, judged := agentsShownBy(w); judged && strings.HasPrefix(w.Header().Get("Content-Type"), "application/json") {
 		shown := judging.server.AnswerShown(judging.request, status, body)
 		if len(shown) != len(body) {
 			w.Header().Del("Content-Length")
