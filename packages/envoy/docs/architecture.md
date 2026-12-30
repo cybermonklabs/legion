@@ -267,10 +267,10 @@ The receiver's settings, health policy, metrics and shutdown order are in `cmd/i
   Dispatch uses `ENVOY_NATS_REPLICAS` only for its webhook redelivery bucket and reads no `ENVOY_STREAM_MAX_BYTES`.
   A start that moves the role lanes off a stream an older listener created with them (`migrateRoleLanesOffStream`) lists the stream's consumers with a paginated request of this repository's own, `$JS.API.CONSUMER.NAMES` with its offset (`bus.StreamConsumerNamesSubject`), on the connection that ensures the stream, which at a start is the one the client is installing, before it is the client's, under the ensure's context and the client's request wait.
   nats.go's listing methods (`ConsumerNames` and the like) end their list at a page that fails, with nothing to say so; a coded, denied or unanswered page, and an answer that holds less than the page its count says it holds, returns its failure to the migration instead, which never reads a failed list as an empty one.
-  The listener's and Dispatch's grants hold the read of the names (`natsgrant.Listener`, `natsgrant.Dispatch`); of the programs that start a stream, no other's grant does.
+  The listener's and Dispatch's grants and that of the listener beside Dispatch hold the read of the names (`natsgrant.Listener`, `natsgrant.Dispatch`, `natsgrant.DispatchListener`); of the programs that start a stream, no other's grant does.
   The measurement grants (`natsgrant.Measure`, `natsgrant.JSRead`) and the operator hold's release hold it too, for reads of their own.
   Dispatch's grant reads no consumer but its own durables, its listener's and the ClickHouse durable's info.
-  The listener beside `envoy-dispatch` shares that grant and owns the stream (`bus.ConnectOwningStream`), so a start of it that migrates a stream still carrying the role lanes lists the names and returns the refusal of the first other consumer's info to its caller, rather than taking the consumers it may not read for none.
+  The listener beside `envoy-dispatch` shares that grant, or has one of its own that reads no consumer but its own durable, and owns the stream (`bus.ConnectOwningStream`), so a start of it that migrates a stream still carrying the role lanes lists the names and returns the refusal of the first other consumer's info to its caller, rather than taking the consumers it may not read for none.
 - JetStream KV bucket `envoy_interests` for session subscriptions (a subscription too large for one NATS message: `internal/kvchunk`)
 - JetStream KV bucket `envoy_sessions` for session host data, plus the `plugin` and `plugin_version` each registration names (the npm package the session registers through and that plugin's build; absent for a session whose plugin predates them).
   The operator's `envoy-infra buckets create` provisions it with the `MaxAge` `bus.SessionBucketMaxAge`; a bucket that exists keeps its own.
@@ -762,7 +762,10 @@ above. A publish on either transport can be denied this way: a core
 publish reads the denial from the connection's last error across its flush (`confirmPublished`,
 `internal/bus/confirm.go`), and a JetStream publish, which the stream acknowledges with nothing
 when the server refuses it, reads the violation the server reported under its own subject
-(`deniedPublish`, `internal/bus/denials.go`). So a topic the stream captures is answered that 403
+(`deniedPublish`, `internal/bus/denials.go`). A connection keeps only its last error, so a request
+that finds another subject's refusal there, while it waits for its answer, takes its own from the
+order in which the connection read them (`refusalOrder`, `internal/bus/refusal_order.go`): one that
+names its subject and came after its publish, never an older one. So a topic the stream captures is answered that 403
 too, and so is `POST /v1/messages/send`, which publishes `notifications.agent.<id>` over
 JetStream. That is a change for a client: such a publish and such a send were the retried `503`
 with `Retry-After: 1` before, and are now a `403` with none, which
@@ -3266,7 +3269,8 @@ seconds, every other read after one.
 
 Each forward and keep the listener stores also names, in `Envoy-Origin-Subject` (`native.HeaderOriginSubject`,
 `bus.Keep.Origin`), the subject the message was first published on: the role subject the role lane read it on, the
-topic a route's request named, and, for a copy of a stored copy (the kept walk's forward, a takeover's copy, a
+topic a route's request named, the subject Dispatch sent it to the role service on for a message of Dispatch's
+that the role service hands over (`roleSend.origin`), and, for a copy of a stored copy (the kept walk's forward, a takeover's copy, a
 successor's hand-over), the origin that copy carries, or the subject it is stored on where it carries none. A
 direct send's own store carries no such header, since it lies on that subject. Each store writes the header in a header map of its own
 (`bus.ForwardKeep`), so it carries the listener's one value and never one the message brought, and no route
@@ -3849,7 +3853,7 @@ stored, the cursor it writes names the copy as one whose forward may have reache
 a forward's claim, so the notice still says so.
 The subject lies under the listener's own kept
 lane. So only a NATS user whose grant publishes every notification topic writes it: `Listener`,
-`Dispatch` (its envoy-listener runs beside envoy-dispatch), and the legacy `ListenerHost` and
+`Dispatch` and `DispatchListener` (its envoy-listener runs beside envoy-dispatch), and the legacy `ListenerHost` and
 `Host` sets built on the listener's (`natsgrant/natsgrant.go`). Dispatch reads it with the
 stream's stored-message read its grant holds; `ListenerHost` and `Host` also subscribe every
 notification topic, so they receive it. No session's own set (`Session`, `SessionPattern`) can
@@ -4078,8 +4082,8 @@ and then decides it. A record that names no consumer delivery, or a consumer tha
 message, is acknowledged and counted `skipped` at once, since the consumer of the session's next
 registration delivers it. Only a listener whose NATS user holds the session consumers' calls
 holds a message (`readsSessionConsumers`, the takeover pass's answer): an edge listener, which
-reports no wake, and the listener beside envoy-dispatch (`natsgrant.Dispatch`) acknowledge it as
-before, and the listeners that hold the calls hold it. A message a listener already holds when the
+reports no wake, and the listener beside envoy-dispatch (`natsgrant.Dispatch` or
+`natsgrant.DispatchListener`) acknowledge it as before, and the listeners that hold the calls hold it. A message a listener already holds when the
 server starts refusing it those calls gets the session's wake at its next delivery, with no read and
 the WARN `listener can no longer read the session's consumer, so the copy it holds reports the
 session's wake`.
