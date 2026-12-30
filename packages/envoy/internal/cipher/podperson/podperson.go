@@ -357,9 +357,15 @@ func reviewPod(ctx context.Context, cluster Cluster, audiences []string, token s
 	return held, review.PodName, nil
 }
 
-// ProvedPod is the Pod whose projected token the CONNECT of a proxy connection verified.
+// ProvedPod is the Pod whose projected token the CONNECT of a proxy connection verified, and when that token expires.
 type ProvedPod struct {
 	Issuer, Subject, Namespace, Name, UID string
+	Expires                               time.Time
+}
+
+// ExpiredAt reports whether the token the CONNECT verified had expired at now; a token of unknown expiry has not.
+func (p ProvedPod) ExpiredAt(now time.Time) bool {
+	return !p.Expires.IsZero() && !now.Before(p.Expires)
 }
 
 type provedPodKey struct{}

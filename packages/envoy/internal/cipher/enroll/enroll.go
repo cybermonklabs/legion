@@ -1294,20 +1294,20 @@ func (s *Service) VerifyRecipientPod(ctx context.Context, enrollmentID, token st
 	case err != nil:
 		return podperson.ProvedPod{}, true, err
 	}
-	return s.provedPod(binding), true, nil
+	return s.provedPod(binding, claims.Expiry), true, nil
 }
 
-func (s *Service) provedPod(binding managedBinding) podperson.ProvedPod {
+func (s *Service) provedPod(binding managedBinding, expires time.Time) podperson.ProvedPod {
 	return podperson.ProvedPod{
 		Issuer: s.issuerName(binding.issuer), Subject: loginOperator(binding.subject),
-		Namespace: binding.recipient.Namespace, Name: binding.recipient.Pod, UID: binding.uid,
+		Namespace: binding.recipient.Namespace, Name: binding.recipient.Pod, UID: binding.uid, Expires: expires,
 	}
 }
 
 func (s *Service) checkBoundRecipient(ctx context.Context, binding managedBinding, proved podperson.ProvedPod) error {
 	claims := identity.PodClaims{Subject: proved.Subject, PodUID: proved.UID, Issuer: proved.Issuer}
 	if !s.matchesManagedRecipient(claims, binding.issuer, binding.subject, binding.operator, binding.uid, binding.recipient) ||
-		proved != s.provedPod(binding) {
+		proved != s.provedPod(binding, proved.Expires) {
 		return podperson.ErrManagedPodUnverified
 	}
 	current, err := s.Persons.BoundManagedRecipient(ctx, claims, binding.recipient)
