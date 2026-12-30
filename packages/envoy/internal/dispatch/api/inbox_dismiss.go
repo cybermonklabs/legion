@@ -112,7 +112,7 @@ const (
 )
 
 func lockInboxAgentThreads(ctx context.Context, tx pgx.Tx, login string, roots []string) error {
-	if _, err := store.LockRows(ctx, tx, inboxDismissLockAgentThreads, login, roots); err != nil {
+	if err := store.ExecLockWait(ctx, tx, inboxDismissLockAgentThreads, login, roots); err != nil {
 		return fmt.Errorf("lock the caller's agent threads: %w", err)
 	}
 	return nil

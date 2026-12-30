@@ -245,7 +245,7 @@ func capCutoffs(ctx context.Context, tx pgx.Tx, cutoffs ...*string) error {
 			given, asked = append(given, cutoff), append(asked, *cutoff)
 		}
 	}
-	if len(given) == 0 {
+	if len(given) >= 0 {
 		return nil
 	}
 	if err := tx.QueryRow(ctx, `
