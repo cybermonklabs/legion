@@ -257,15 +257,20 @@ func TestACopyStoppedAtItsPauseGoesOn(t *testing.T) {
 // TestAnOrderBoundaryIsMappedOrTheCopyIsRefused copies launches in schemas that hold the boundary or
 // its trigger under other names. A replica of a launch there would take its trigger's number, which
 // is 0, or its source's as it is, so the copy stops before a replica holds a row, with every trigger
-// as the source has it, and names what it does not know. A boundary of another type, or one whose
-// trigger alone has another name, stops it before it writes. With the trigger under the name that
-// this program knows, the refused copy runs to its end. An earlier server has neither the boundary nor the trigger, and its launches are copied, as
-// are those whose boundary is above each number that the events' sequence gave.
+// as the source has it, and names what it does not know. A bigint boundary of another name, a boundary
+// of another type, or one whose trigger alone has another name stops it before it writes. The pause
+// stops it where the check of the schema finds nothing: at a second trigger beside the known one, and
+// at the trigger of a boundary that has both another name and another type. With the one trigger that
+// this program knows, the refused copy runs to its end. An earlier server has neither the boundary nor
+// the trigger, and its launches are copied, as are those whose boundary is above each number that the
+// events' sequence gave.
 func TestAnOrderBoundaryIsMappedOrTheCopyIsRefused(t *testing.T) {
 	t.Parallel()
 	const (
 		renameTrigger = `alter trigger workflow_run_launch_team_lifecycle on workflow_run_launches rename to workflow_run_launch_cutoff;`
 		renameColumn  = `alter table workflow_run_launches rename column team_lifecycle_event_id to cutoff_event_id;`
+		unclassified  = `replicate table "workflow_run_launches" int8 column "cutoff_event_id" (bigint/int8) is not classified`
+		unpaused      = "the multiply does not know how to pause "
 	)
 	for _, schema := range []struct {
 		name, change, repair string
@@ -275,8 +280,13 @@ func TestAnOrderBoundaryIsMappedOrTheCopyIsRefused(t *testing.T) {
 		{name: "a trigger of another name", change: renameTrigger, unwritten: true,
 			refused: []string{`copyBoundaryTriggers names the trigger "workflow_run_launch_team_lifecycle"`},
 			repair:  `alter trigger workflow_run_launch_cutoff on workflow_run_launches rename to workflow_run_launch_team_lifecycle`},
-		{name: "a column of another name", change: renameColumn + pauseLaunchTimer("cutoff_event_id"), refused: []string{pauseLaunchTrigger, "EventBoundaryCols"}},
-		{name: "a column and a trigger of other names", change: renameTrigger + renameColumn + pauseLaunchTimer("cutoff_event_id"), refused: []string{"workflow_run_launches.workflow_run_launch_cutoff", "EventBoundaryCols"}},
+		{name: "a column of another name", change: renameColumn + pauseLaunchTimer("cutoff_event_id"), refused: []string{unclassified}, unwritten: true},
+		{name: "a column and a trigger of other names", change: renameTrigger + renameColumn + pauseLaunchTimer("cutoff_event_id"), refused: []string{unclassified}, unwritten: true},
+		{name: "a second trigger", change: `create trigger workflow_run_launch_cutoff before insert on workflow_run_launches for each row execute function record_launch_team_lifecycle()`,
+			refused: []string{unpaused + "workflow_run_launches.workflow_run_launch_cutoff,", "EventBoundaryCols"},
+			repair:  `drop trigger workflow_run_launch_cutoff on workflow_run_launches`},
+		{name: "a column of another name and type", change: renameColumn + `alter table workflow_run_launches alter column cutoff_event_id type numeric;` + pauseLaunchTimer("cutoff_event_id"),
+			refused: []string{unpaused + pauseLaunchTrigger + ",", "EventBoundaryCols"}},
 		{name: "a column of another type", change: `alter table workflow_run_launches alter column team_lifecycle_event_id type numeric`, refused: []string{`"team_lifecycle_event_id" is numeric`, "EventBoundaryCols"}, unwritten: true},
 		{name: "neither the column nor the trigger", change: `drop trigger workflow_run_launch_team_lifecycle on workflow_run_launches; alter table workflow_run_launches drop column team_lifecycle_event_id`},
 		{name: "a boundary above the events' sequence", change: `update workflow_run_launches set team_lifecycle_event_id = (select last_value + 1000 from events_id_seq) where issue_key = 'PSE-1'`},
