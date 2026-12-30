@@ -15,7 +15,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/cirecord"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -50,20 +50,35 @@ func newTwelveHeadGateRig(t *testing.T) gateRig {
 }
 
 type countedEvidence struct {
-	inner cievents.Reader
+	inner cievents.HeadsReader
 	err   error
 	mu    sync.Mutex
 	reads map[string]int
+	calls int
 }
 
 func (c *countedEvidence) Read(ctx context.Context, repo, sha string) (cievents.Head, error) {
 	c.mu.Lock()
+	c.calls++
 	c.reads[repo+"@"+sha]++
 	c.mu.Unlock()
 	if c.err != nil {
 		return cievents.Head{}, c.err
 	}
 	return c.inner.Read(ctx, repo, sha)
+}
+
+func (c *countedEvidence) ReadHeads(ctx context.Context, refs []cievents.HeadRef) ([]cievents.Head, error) {
+	c.mu.Lock()
+	c.calls++
+	for _, ref := range refs {
+		c.reads[ref.Repo+"@"+ref.SHA]++
+	}
+	c.mu.Unlock()
+	if c.err != nil {
+		return nil, c.err
+	}
+	return c.inner.ReadHeads(ctx, refs)
 }
 
 func (r gateRig) counted(err error) (gateRig, *countedEvidence, *logtest.Buffer) {
@@ -317,8 +332,8 @@ func TestTheGateReadsTheRecordAtTheAskedHeadAlone(t *testing.T) {
 	const first, second = "legion/GATE-1-p1", "legion/GATE-1-p2"
 	r := newGateRig(t, ":::check{#c1 negative_control=\"A build whose server does not build.\" ci_check=\"go-checks\" branches=\""+first+" "+second+"\"}\n"+
 		"Each part's server builds at its head.\n:::\n")
-	r.head(t, 70, first, apitest.HeadCommit, nil)
-	r.head(t, 72, second, ciEachHeadH3, nil)
+	r.Head(t, 70, first, apitest.HeadCommit, nil)
+	r.Head(t, 72, second, ciEachHeadH3, nil)
 	r.github.Deliver(t, r.repo, apitest.HeadCommit, apitest.CompletedRun(70, "go-checks", "success"))
 	r, records, logs := r.counted(nil)
 	got, err := r.gate.ResultsAt(t.Context(), r.issue, apitest.HeadCommit, r.repo, r.base, 70)
@@ -465,12 +480,12 @@ type countedRecords struct {
 	reads map[string]int
 }
 
-func (c *countedRecords) Head(ctx context.Context, owner, repo, number, sha string) (cistore.State, bool, error) {
+func (c *countedRecords) Head(ctx context.Context, owner, repo, number, sha string) (cirecord.State, bool, error) {
 	c.mu.Lock()
 	c.reads[fmt.Sprintf("%s/%s#%s@%s", owner, repo, number, sha)]++
 	c.mu.Unlock()
 	if c.err != nil {
-		return cistore.State{}, false, c.err
+		return cirecord.State{}, false, c.err
 	}
 	return c.inner.Head(ctx, owner, repo, number, sha)
 }
@@ -498,9 +513,9 @@ func newLegacyPartCIGateRigOf(t *testing.T, gap bool) gateRig {
 	r := newLegacyGateRig(t, ":::check{#p1 surface=\"cli\" run=\"go test ./...\" branches=\""+partBranch+"\"}\nThe part passes at its own head.\n:::\n\n"+
 		":::check{#c1 negative_control=\"A build whose server does not build.\" ci_check=\"go-checks\" branches=\""+partBranch+"\"}\n"+
 		"The part's server builds at its head.\n:::\n")
-	r.head(t, 70, partBranch, gatePartHeads[70], nil)
-	r.head(t, 71, wholeBranch, gatePartHeads[71], nil)
-	r.head(t, 72, otherBranch, gatePartHeads[72], nil)
+	r.Head(t, 70, partBranch, gatePartHeads[70], nil)
+	r.Head(t, 71, wholeBranch, gatePartHeads[71], nil)
+	r.Head(t, 72, otherBranch, gatePartHeads[72], nil)
 	for number, head := range gatePartHeads {
 		run := apitest.CompletedRun(int64(number), "go-checks", "success")
 		r.legacy.Set(r.repo, head, run)
@@ -642,9 +657,9 @@ func TestTheGateReadsTheRecordByTheOneSelectionInLegacyMode(t *testing.T) {
 			if undecided := row.reason == core.PassStandsReasonRecordUndecidedForTest; undecided != slices.Equal(got.RecordUndecided, []string{"c1"}) {
 				t.Errorf("the gate's record_undecided checks are %v; want c1 named %t", got.RecordUndecided, undecided)
 			}
-			wantKeys := []string{cistore.RevisionKey("acme", "widgets", "70", apitest.HeadCommit)}
+			wantKeys := []string{cirecord.RevisionKey("acme", "widgets", "70", apitest.HeadCommit)}
 			if row.infraHit {
-				wantKeys = append(wantKeys, cistore.RevisionKey("acme", "infra", "9", apitest.HeadCommit))
+				wantKeys = append(wantKeys, cirecord.RevisionKey("acme", "infra", "9", apitest.HeadCommit))
 			}
 			if keys := slices.Sorted(slices.Values(got.RecordKeys)); !slices.Equal(keys, slices.Sorted(slices.Values(wantKeys))) {
 				t.Errorf("the gate's read folded the records %v; want %v", keys, wantKeys)
@@ -773,8 +788,8 @@ func TestTheGatesReadReadsTheRecordAtTheAskedHeadAlone(t *testing.T) {
 	const first, second = "legion/GATE-1-p1", "legion/GATE-1-p2"
 	r := newLegacyGateRig(t, ":::check{#c1 negative_control=\"A build whose server does not build.\" ci_check=\"go-checks\" branches=\""+first+" "+second+"\"}\n"+
 		"Each part's server builds at its head.\n:::\n")
-	r.head(t, 70, first, apitest.HeadCommit, nil)
-	r.head(t, 72, second, ciEachHeadH3, nil)
+	r.Head(t, 70, first, apitest.HeadCommit, nil)
+	r.Head(t, 72, second, ciEachHeadH3, nil)
 	r.legacy.Set(r.repo, apitest.HeadCommit, apitest.CompletedRun(70, "go-checks", "success"))
 	r.legacy.Deliver(t, r.repo, 70, apitest.HeadCommit)
 	r, records, logs := r.countedListener(nil)

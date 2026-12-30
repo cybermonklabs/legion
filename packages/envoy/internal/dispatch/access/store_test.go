@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/model/payloadcases"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -139,9 +140,21 @@ func TestEveryAccessWriteAppendsItsEvent(t *testing.T) {
 			step.checks(t, appended)
 			for _, event := range appended {
 				var stored string
-				if err := database.Pool.QueryRow(ctx, `select type from events where id = $1`, event.ID).Scan(&stored); err != nil || stored != event.Type {
+				var raw []byte
+				if err := database.Pool.QueryRow(ctx, `select type, payload from events where id = $1`, event.ID).Scan(&stored, &raw); err != nil || stored != event.Type {
 					t.Fatalf("event %d stored as %q, %v, want %s committed with the write", event.ID, stored, err, event.Type)
 				}
+				if change, err := model.ProjectAccessChanged.Payload(event); err == nil {
+					payloadcases.Require(t, "../model/testdata/event_payloads/project.access_changed-writer.json", raw, map[string]any{
+						"project": change.Project, "change": change.Change, "visibility": change.Visibility, "rank_revision": *change.RankRevision,
+					})
+					continue
+				}
+				change, err := model.AccessGroupChanged.Payload(event)
+				if err != nil {
+					t.Fatal(err)
+				}
+				payloadcases.Require(t, "../model/testdata/event_payloads/access_group.changed-writer.json", raw, map[string]any{"name": change.Name, "change": change.Change})
 			}
 		})
 	}
@@ -428,5 +441,33 @@ func TestTheMembershipAnswerReadsTheRule(t *testing.T) {
 	}
 	if _, err := Answer(ctx, database.Pool, "NOPE", alice); !errors.Is(err, ErrProjectNotFound) {
 		t.Errorf("Answer(NOPE) = %v, want ErrProjectNotFound", err)
+	}
+}
+
+func TestOwnerAllowedReadRunsInAReadOnlyTransaction(t *testing.T) {
+	ctx := context.Background()
+	database := seedAccess(t)
+	tx, err := database.Pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+
+	for _, test := range []struct {
+		owner string
+		login string
+	}{
+		{"Carol@Example.com", carol},
+		{bob, ""},
+		{newbie, ""},
+	} {
+		login, err := OwnerAllowedRead(ctx, tx, test.owner)
+		if test.login == "" {
+			if login != "" || !errors.Is(err, ErrOwnerNotAllowed) {
+				t.Errorf("OwnerAllowedRead(%q) = %q, %v, want ErrOwnerNotAllowed", test.owner, login, err)
+			}
+		} else if err != nil || login != test.login {
+			t.Errorf("OwnerAllowedRead(%q) = %q, %v, want %q", test.owner, login, err, test.login)
+		}
 	}
 }

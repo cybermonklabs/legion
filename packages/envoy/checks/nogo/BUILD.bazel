@@ -1,0 +1,21 @@
+load("//bazel/go:defs.bzl", "all_files")  # keep
+load("//bazel/go:vet.bzl", "nogo_findings")  # keep
+load("//bazel/sh:defs.bzl", "harness_test")  # keep
+
+all_files()
+
+# keep
+nogo_findings(
+    name = "planted_findings",
+    srcs = glob(["testdata/planted/*.go"]),
+    importpath = "github.com/sjawhar/envoy/checks/nogo/planted",
+)
+
+# keep
+harness_test(
+    name = "nogo_test",
+    size = "small",
+    src = "nogo.test.sh",
+    args = ["$(rootpath :planted_findings)"],
+    data = [":planted_findings"],
+)

@@ -245,7 +245,7 @@ func TestTaskMutationWakesDependentIssues(t *testing.T) {
 				if err := json.Unmarshal([]byte(item.Payload), &wake); err != nil {
 					t.Fatal(err)
 				}
-				if wake.ID != ids[0] || wake.IssueKey != target || wake.Type != dependentChange || wake.Seq != 0 || item.SourceSession != "" {
+				if wake.ID != ids[0] || wake.IssueKey != target || wake.Type != dependentChange || wake.Seq != 1 || item.SourceSession != "" {
 					t.Errorf("the wake for %s did not carry just its target and source event identity: %+v", target, item)
 				}
 				if other, duplicate := keys[item.DedupeKey]; duplicate {

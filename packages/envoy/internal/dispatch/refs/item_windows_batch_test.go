@@ -16,7 +16,7 @@ import (
 // the per-item one: over the same items - comments under an issue and on a document, a message, an
 // ask, a comment whose stored text no longer splits into the blocks its index holds, and ids that
 // name nothing - WriteItemsWindows reports what WriteItemWindows reports for each, and leaves the
-// same windows, window states and block-state rows. Each path runs in a savepoint of one
+// same window rows (embeddings and embedding_queue), window states and block-state rows. Each path runs in a savepoint of one
 // transaction that is rolled back after it, so both start from the same rows.
 func TestWriteItemsWindowsWritesWhatWriteItemWindowsWrites(t *testing.T) {
 	t.Parallel()
@@ -128,7 +128,7 @@ func TestWriteItemsWindowsWritesWhatWriteItemWindowsWrites(t *testing.T) {
 		name             string
 		perItem, batched []string
 	}{
-		{"embeddings", perItem.windows, batched.windows},
+		{"window rows (embeddings and embedding_queue)", perItem.windows, batched.windows},
 		{"embedding_window_states", perItem.states, batched.states},
 		{"block state", perItem.blockStates, batched.blockStates},
 	} {
@@ -168,8 +168,14 @@ func windowWriteOutcome(t *testing.T, tx pgx.Tx, what string, write func() [][]b
 		return values
 	}
 	outcome.windows = read(`
-		select concat_ws(' | ', kind, id, text_snapshot, content_hash, covers::text, project_key)
-		from embeddings where kind in ('comment_block', 'message_block', 'ask_part') order by 1`)
+		select row_text from (
+			select concat_ws(' | ', 'embeddings', kind, id, text_snapshot, content_hash, covers::text, project_key) as row_text
+			from embeddings where kind in ('comment_block', 'message_block', 'ask_part')
+			union all
+			select concat_ws(' | ', 'embedding_queue', kind, id, text_snapshot, content_hash, covers::text, project_key,
+			                 attempt_count, confirmed_failures, dead, dead_model)
+			from embedding_queue where kind in ('comment_block', 'message_block', 'ask_part')
+		) windows order by 1`)
 	outcome.states = read(`
 		select concat_ws(' | ', kind, owner_key, block_state) from embedding_window_states
 		where kind in ('comment_block', 'message_block', 'ask_part') order by 1`)

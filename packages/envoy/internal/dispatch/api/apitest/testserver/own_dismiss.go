@@ -55,7 +55,7 @@ func OwnDismissInventory(f *OwnDismissFixture) []apitest.OwnDismissRow {
 	)
 	rows := []apitest.OwnDismissRow{
 		{Name: "answer", Site: apitest.AnswerSite, Route: v1Answer, Dismisses: true, Drive: f.Answer("v1")},
-		{Name: "answer v2", Site: apitest.CloseSite, Route: v2Answer, Dismisses: true, Drive: f.Answer("v2")},
+		{Name: "answer v2", Site: apitest.AnswerSite, Route: v2Answer, Dismisses: true, Drive: f.Answer("v2")},
 		{Name: "approval review", Site: apitest.ReviewSite, Route: v1Review, Dismisses: true, Drive: f.Review("OWNR", "v1", "approved")},
 		{Name: "approval review v2", Site: apitest.ReviewSite, Route: v2Review, Dismisses: true, Drive: f.Review("OWNV", "v2", "approved")},
 		{Name: "request for changes review", Site: apitest.ReviewSite, Route: v1Review, Dismisses: true, Drive: f.Review("OWNG", "v1", "changes_requested")},
@@ -76,7 +76,7 @@ func OwnDismissInventory(f *OwnDismissFixture) []apitest.OwnDismissRow {
 				apitest.RequireOwnWriteStatus(t, response, http.StatusOK)
 				return apitest.OwnWrite{Person: "alice", RootID: ask.ID}
 			}},
-		{Name: "carried approval", Site: "docs/approval_carry.go#answerApprovalAsk asks.Answered", Route: "POST /api/v1/artifacts/{id}/edits",
+		{Name: "carried approval", Site: "docs/approval_carry.go#answerRequest asks.NowCarried", Route: "POST /api/v1/artifacts/{id}/edits",
 			Drive: func(t *testing.T) apitest.OwnWrite {
 				issue := apitest.CreateInteractionIssue(t, f.Handler, "OWNC", "A carried approval", "A spec")
 				apitest.AssignIssue(t, f.Handler, issue.Key, "bob")
@@ -91,11 +91,11 @@ func OwnDismissInventory(f *OwnDismissFixture) []apitest.OwnDismissRow {
 				}
 				return apitest.OwnWrite{Person: "alice", RootID: request.ID}
 			}},
-		{Name: "restored ask", Site: "docs/ask_blocks.go#restoreRetractedAsk asks.Restored", Route: "document settlement after a document edit",
+		{Name: "restored ask", Site: "docs/ask_blocks.go asks.NowRestored", Route: "document settlement after a document edit",
 			Reason: "the restoration copies an earlier answer from the event log; it does not accept a new answer from the editor"},
-		{Name: "decline", Site: "docs/ask_row.go#PlanAskResolution asks.Resolved", Route: "POST /api/v1/asks/{id}/decline", Dismisses: true, Drive: f.Decline("v1")},
-		{Name: "decline v2", Site: "docs/ask_row.go#PlanAskResolution asks.Resolved", Route: "PUT /api/v2/asks/{id}/state (declined)", Dismisses: true, Drive: f.Decline("v2")},
-		{Name: "the asking session's resolve", Site: "docs/ask_row.go#PlanAskResolution asks.Resolved", Route: "POST /api/v1/asks/{id}/resolve, as the asking session",
+		{Name: "decline", Site: "usecases/asking/endings.go#close asks.NowResolved", Route: "POST /api/v1/asks/{id}/decline", Dismisses: true, Drive: f.Decline("v1")},
+		{Name: "decline v2", Site: "usecases/asking/endings.go#close asks.NowResolved", Route: "PUT /api/v2/asks/{id}/state (declined)", Dismisses: true, Drive: f.Decline("v2")},
+		{Name: "the asking session's resolve", Site: "usecases/asking/endings.go#close asks.NowResolved", Route: "POST /api/v1/asks/{id}/resolve, as the asking session",
 			Drive: func(t *testing.T) apitest.OwnWrite {
 				ask := OpenAskAs(t, f.Handler, f.Issue, apitest.SessionActor()["id"].(string), "Should we ship?")
 				f.SeedAskWithReaderThread(t, f.Issue, ask)
@@ -105,7 +105,7 @@ func OwnDismissInventory(f *OwnDismissFixture) []apitest.OwnDismissRow {
 				apitest.RequireOwnWriteStatus(t, response, http.StatusOK)
 				return apitest.OwnWrite{Person: "alice", RootID: ask}
 			}},
-		{Name: "withdrawal v2", Site: "docs/ask_row.go#PlanAskResolution asks.Resolved", Route: "PUT /api/v2/asks/{id}/state (retracted)",
+		{Name: "withdrawal v2", Site: "usecases/asking/endings.go#close asks.NowResolved", Route: "PUT /api/v2/asks/{id}/state (retracted)",
 			Drive: func(t *testing.T) apitest.OwnWrite {
 				ask := f.CreateAsk(t, "alice", "v1")
 				apitest.CreateThreadComment(t, f.Handler, f.Issue, map[string]any{"body": "I have an update.", "ask_id": ask.ID}, "bob")
@@ -114,22 +114,22 @@ func OwnDismissInventory(f *OwnDismissFixture) []apitest.OwnDismissRow {
 				apitest.RequireOwnWriteStatus(t, response, http.StatusOK)
 				return apitest.OwnWrite{Person: "alice", RootID: ask.ID}
 			}},
-		{Name: "reopened ask", Site: "docs/ask_row.go#WriteRestoredAsks asks.Reopened", Route: "issue reopen",
+		{Name: "reopened ask", Site: "usecases/asking/issue.go#RestoreOfIssue asks.NowReopened", Route: "issue reopen",
 			Reason: "reopen clears an ask's answer; it records no answer by the caller"},
-		{Name: "ask create", Site: "api/asks.go#openAsk insert asks", Route: "POST /api/v1/issues/{key}/asks or /api/v1/artifacts/{id}/asks",
+		{Name: "ask create", Site: "asks/open.go#Open insert asks", Route: "POST /api/v1/issues/{key}/asks or /api/v1/artifacts/{id}/asks",
 			Drive: func(t *testing.T) apitest.OwnWrite {
 				return apitest.OwnWrite{Person: "alice", RootID: f.CreateAsk(t, "alice", "v1").ID}
 			}},
-		{Name: "ask create v2", Site: "api/asks.go#openAsk insert asks", Route: "POST /api/v2/issues/{key}/asks or /api/v2/artifacts/{id}/asks",
+		{Name: "ask create v2", Site: "asks/open.go#Open insert asks", Route: "POST /api/v2/issues/{key}/asks or /api/v2/artifacts/{id}/asks",
 			Drive: func(t *testing.T) apitest.OwnWrite {
 				return apitest.OwnWrite{Person: "alice", RootID: f.CreateAsk(t, "alice", "v2").ID}
 			}},
-		{Name: "approval request", Site: "api/reviews.go#openApprovalAsk insert asks", Route: "POST /api/v1/artifacts/{id}/approval-requests or /api/v2/artifacts/{id}/approval-requests",
+		{Name: "approval request", Site: "asks/open.go#Open insert asks", Route: "POST /api/v1/artifacts/{id}/approval-requests or /api/v2/artifacts/{id}/approval-requests",
 			Drive: func(t *testing.T) apitest.OwnWrite {
 				issue := apitest.CreateInteractionIssue(t, f.Handler, "OWNQ", "A requested spec", "A spec")
 				return apitest.OwnWrite{Person: "alice", RootID: apitest.RequestApproval(t, f.Handler, issue.PrimaryArtifactID).ID}
 			}},
-		{Name: "ask block", Site: "docs/ask_blocks.go#createAskBlock insert asks", Route: "POST /api/v1/artifacts/{id}/edits",
+		{Name: "ask block", Site: "asks/open.go#Open insert asks", Route: "POST /api/v1/artifacts/{id}/edits",
 			Drive: func(t *testing.T) apitest.OwnWrite {
 				issue := apitest.CreateInteractionIssue(t, f.Handler, "OWNB", "A decision block", "Context\n")
 				asks := apitest.InsertDecisionBlocks(t, f.Handler, issue.Key, issue.PrimaryArtifactID, apitest.WaveAsk, 2,
@@ -258,8 +258,6 @@ func OwnDismissInventory(f *OwnDismissFixture) []apitest.OwnDismissRow {
 			Reason: "the rewrite's run starts a thread to the asking session as Dispatch's own reviewer actor; it is no write of the person who pressed Rewrite"},
 		{Name: "ask catch-up", Site: "docs/decision_step_catch_up.go#applyCaughtUpEvent asks.Recorded", Route: "no HTTP route",
 			Reason: "the boot step replays another build's settled ask rather than accepting an answer"},
-		{Name: "ask backfill", Site: "graphcensus/backfill_asks.go#writeAskBatch asks.AnswerFacts", Route: "no HTTP route",
-			Reason: "the backfill states the facts an older ask row already holds; it writes no answer to that row"},
 		{Name: "previous release's Send", Site: "store/storetest/send_request_key_column.go#SendRequestKeyColumnInsert insert messages", Route: "no HTTP route (storetest)",
 			Reason: "a test writes a message as the release before message_send_request_keys stored it, to migrate that row; it is no person's write"},
 	}

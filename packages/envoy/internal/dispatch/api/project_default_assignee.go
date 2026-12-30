@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -16,11 +17,6 @@ import (
 type projectDefaultAssignee struct {
 	Project  string `json:"project"`
 	Assignee string `json:"assignee"`
-}
-
-type projectDefaultAssigneeUpdated struct {
-	projectDefaultAssignee
-	ThreadLogins []string `json:"thread_logins"`
 }
 
 func (s *server) listProjectDefaultAssignees(w http.ResponseWriter, r *http.Request) {
@@ -94,7 +90,7 @@ func (s *server) allowedDefaultAssignee(w http.ResponseWriter, r *http.Request, 
 				"so give a person's email; the default cannot be cleared")
 		return "", false
 	}
-	assignee, err := s.AllowedLogin(r.Context(), sent)
+	assignee, err := core.AllowedLogin(r.Context(), s.Deps.Store.Pool, sent)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return "", false
@@ -112,10 +108,9 @@ func (s *server) writeProjectDefaultAssignee(ctx context.Context, tx pgx.Tx, act
 	if _, err := tx.Exec(ctx, `update projects set default_assignee = $2 where key = $1`, key, assignee); err != nil {
 		return model.Event{}, err
 	}
-	return s.AppendEvent(ctx, tx, core.ProjectOwner(key).Event(
-		"settings.project_default_assignee.updated", actor, projectDefaultAssigneeUpdated{
-			projectDefaultAssignee: projectDefaultAssignee{Project: key, Assignee: assignee},
-			ThreadLogins:           core.MovedLogins(nil, previous, assignee),
+	return s.AppendEvent(ctx, tx, model.ProjectDefaultAssigneeUpdated.New(
+		model.Event{ProjectKey: &key}, actor, model.ProjectDefaultAssigneeEventPayload{
+			Project: key, Assignee: assignee, ThreadLogins: events.MovedLogins(nil, previous, assignee),
 		},
 	))
 }

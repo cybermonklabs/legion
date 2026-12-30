@@ -26,6 +26,8 @@ func resultsLimitedToken() testserver.LimitedToken {
 		ListAnswers: map[string]apitest.LimitedAnswer{
 			"POST /api/v1/projects/{key}/results": {Status: http.StatusBadRequest, Code: "RESULT_INPUT"},
 			"GET /api/v2/openapi":                 {Status: http.StatusOK, Code: ""},
+			"POST /api/v2/me/capability-checks":   {Status: http.StatusOK, Code: ""},
+			"GET /api/v2/me/invocations/{id}":     {Status: http.StatusOK, Code: ""},
 		},
 		Seed: func(t *testing.T, rig *testserver.BrokerTokenRig) {
 			t.Helper()

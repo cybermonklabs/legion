@@ -30,7 +30,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"one, sent with no blocks or with the comment's current blocks where they start, answers the body as it " +
 			"stands and writes nothing. 400 INVALID_COMMENT for an empty body, or blocks naming an id the comment does " +
 			"not hold, naming one twice, or giving a from outside the body, inside a character or out of order, 400 " +
-			"CAP_EXCEEDED past a bound, 404 COMMENT_NOT_FOUND. Otherwise this is the edit PATCH " +
+			"CAP_EXCEEDED past a bound. 404 COMMENT_NOT_FOUND for an id no comment has and, before every rule above, " +
+			"for a comment the caller may not read: one of a project it does not read, or of an agent's conversation " +
+			"that the conversation's rule does not let it read. Otherwise this is the edit PATCH " +
 			"/api/v2/comments/{id} makes, with its projection of the thread's margin record. " +
 			"A process of a build that has no body route answers this method 404 NO_ROUTE.",
 		Handler:  (&server{Server: s}).putCommentBodyV2,
@@ -40,7 +42,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathCommentForAPI, HidesRow: missingCommentV2,
 		IDs: v2CommentIDs(),
 		Refusals: core.DocumentRefusals(
-			core.UndeclaredKeyRefusal, commentMissingRefusal, ifMatchMissingRefusal, core.NotAuthorRefusal, core.CommentInvalidRefusal,
+			core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, commentMissingRefusal, ifMatchMissingRefusal, core.NotAuthorRefusal, core.CommentInvalidRefusal,
 			core.ValuePastBoundRefusal, core.BodyDecisionBlockRefusal, core.PostDeletedRefusal, commentBodyMovedRefusal,
 			core.DocumentPastSizeBoundRefusal,
 		),

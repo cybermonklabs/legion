@@ -23,8 +23,10 @@ import (
 //  2. the lock of every owner found, one statement for all of them (store.LockOwners);
 //  3. for each item found, the read of its text (itemWindowTextStatement, or askForPartsStatement
 //     for an ask) and the read of its block rows (storedItemBlocksStatement);
-//  4. for each item still found, in ids' order, the lock of its windows and the one statement
-//     that writes them (queueWindowsWrite), or, for an item whose stored text no longer splits
+//  4. one write batch (store.RunWrite) holding, for each item still found, in ids' order, what
+//     writeWindows queues for it (queueWindowsBounded: the window input tables' lock, the owner's
+//     search upkeep slot, the lock of its windows, the bounded statement that writes them and the
+//     delete of its dropped queued windows), or, for an item whose stored text no longer splits
 //     into the blocks the index holds, its mark owed a block index (markItemBlocksOwedStatement).
 //
 // The one statement it sends that WriteItemWindows does not is step 3's read of the block rows of
@@ -104,27 +106,27 @@ func WriteItemsWindows(ctx context.Context, tx pgx.Tx, kind ItemKind, ids []stri
 		}
 	}
 
-	writes := &pgx.Batch{}
-	for index, id := range ids {
-		item := items[index]
-		if !item.found {
-			continue
+	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+		for index, id := range ids {
+			item := items[index]
+			if !item.found {
+				continue
+			}
+			blockIDs, aligned := alignedItemBlockIDs(item.stored, item.blocks)
+			if !aligned {
+				b.Queue(fmt.Sprintf("mark %s %s owed a block index", kind, id), markItemBlocksOwedStatement(tables), id)
+				continue
+			}
+			if err := queueWindowsBounded(b, kind.WindowKind(), kind.WindowOwnerKey(id),
+				itemWindows(item.context, item.blocks, blockIDs), clearItemWindowsOwed(tables, id),
+				windowsStatementTimeout); err != nil {
+				return err
+			}
+			written[index] = true
 		}
-		blockIDs, aligned := alignedItemBlockIDs(item.stored, item.blocks)
-		if !aligned {
-			writes.Queue(markItemBlocksOwedStatement(tables), id)
-			continue
-		}
-		if err := queueWindowsWrite(writes, kind.WindowKind(), kind.WindowOwnerKey(id),
-			ItemWindows(item.context, item.blocks, blockIDs), clearItemWindowsOwed(tables, id)); err != nil {
-			return nil, err
-		}
-		written[index] = true
-	}
-	if len(writes.QueuedQueries) > 0 {
-		if err := tx.SendBatch(ctx, writes).Close(); err != nil {
-			return nil, fmt.Errorf("write the windows of %d %s items: %w", len(ids), kind, err)
-		}
+		return nil
+	}); err != nil {
+		return nil, err
 	}
 	return written, nil
 }

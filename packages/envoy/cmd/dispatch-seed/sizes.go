@@ -9,7 +9,7 @@ import (
 type sizes struct {
 	Scale float64
 
-	inboxReader string
+	reader inboxReaderSizes
 
 	// perItem writes each comment and each ask, its index and its windows before the next, as the
 	// seed wrote them before it sent each of those steps for a batch at once (writeCommentsAtOnce,
