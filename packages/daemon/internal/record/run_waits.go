@@ -61,6 +61,14 @@ func (s *Postgres) PutRunWait(ctx context.Context, tx pgx.Tx, ref StepRef, token
 		return fmt.Errorf("declare the wait of %s: the claim no longer owns that open run", ref.describe())
 	}
 	noteRowsWritten(ctx, written)
+	if state := s.state.Load(); state != nil {
+		text, err := json.Marshal(wait.WaitingOn)
+		if err != nil {
+			return err
+		}
+		return s.queueStateChange(ctx, tx, state, keyProject(ref.Issue()), ref.Issue(),
+			[]StateFieldChange{{Field: StateFieldWaitingOn, Old: json.RawMessage("null"), New: text}}, wait.DeclaredAt)
+	}
 	return nil
 }
 
