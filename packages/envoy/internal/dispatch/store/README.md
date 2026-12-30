@@ -255,17 +255,25 @@ A trigger fires for a writer that may not execute its function.
 Turning an existing trigger function over to its owner takes two migrations, because the runner commits each file by itself:
 
 1. The first one only revokes `EXECUTE` on the function from `PUBLIC`.
-   From its commit on nobody makes a new binding.
+   From its commit on only a role that holds the right by name makes a new binding.
 
-2. The second one refuses to run beside a binding that exists, and then says `security definer`, as [`20261229060001`](migrations/20261229060001_check_scope_trigger_owners.up.sql) does.
-   It first looks for each open or prepared transaction that holds a `SHARE ROW EXCLUSIVE` lock on a table, which `create trigger` takes, and raises `lock_not_available` if there is one, so the runner tries again within its budget.
-   In a second statement it looks for a trigger on another owner's table, a temporary one included, that runs a function of `public`.
+2. The second one takes three looks and then says `security definer`, as [`20261229060001`](migrations/20261229060001_check_scope_trigger_owners.up.sql) does.
+   Each look is a statement of its own, and the migration changes nothing beside what one of them finds.
+   The first look is for a role that may execute any trigger function of `public` by name, and for `PUBLIC` on the functions that this file turns over.
+   It comes first, because such a role could make a binding after the other looks.
+   The second look is for an open or prepared transaction that holds a `SHARE ROW EXCLUSIVE` lock on a table that is not the owner's own, or whose owner nobody can read yet, because `create trigger` takes that lock.
+   It raises `lock_not_available`, so the runner tries again within its budget.
+   The third look is for a trigger on another owner's table, a temporary one included, that runs a function of `public`.
    Through such a trigger, the table's owner could run code with the rights of the function's owner.
 
 In one migration, a trigger that an open transaction has made is in no catalog that the migration can read, and it gets the owner's rights when that transaction commits.
-[`20261229060000`](migrations/20261229060000_trigger_functions_closed.up.sql) names the trigger functions of Dispatch's own migrations that `PUBLIC` could execute in the schema immediately before it, so a later migration that turns one of them over needs no first step and no look of its own.
-Its down file grants execution to the same list.
+[`20261229060000`](migrations/20261229060000_trigger_functions_closed.up.sql) names the trigger functions of Dispatch's own migrations that `PUBLIC` could execute in the schema immediately before it.
+It leaves out `workflow_step_order_changed()`, because `20261229230807` drops that one and has run first in production, where a `revoke` on it would fail.
+Its down file grants execution to the same list, and refuses while one of those functions runs as its owner.
 The list does not cover a trigger function added afterward, including one from a migration that merges later with a lower version.
+
+One migration is enough if the file that made the function also revoked `EXECUTE` from `PUBLIC`, or if `20261229060000` lists the function and no later file made it anew.
+Every other function takes two.
 
 ## Rolling releases
 
