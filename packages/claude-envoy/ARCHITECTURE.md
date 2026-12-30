@@ -23,6 +23,9 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
 
 ## Invariants
 
+- A session run by the launcher registers and reports ready before its first message, without a transcript path, since that message creates the transcript.
+  Its role claim keeps the first-turn wait and bound, giving the daemon time to send the first task before kept role messages.
+
 - As in pi-envoy, inbound renders only through `renderInbound`, a person's turn comes only through `acceptUserTurn`, what a Stop told a person is read only through pi-shared's `src/stop-told.ts`, and role records go through `roleHeldBy` and `mayActOnRoleRecord`.
   Claude Code holds a message that waits for the running turn in memory alone, so it has no effect yet: its frame stays open until the message has its row or a Stop withdraws it.
   A repeat of that open frame takes its words from Dispatch's copy of the attempt (`readAttempt` in pi-shared's `src/stop-told.ts`), since Dispatch accepts an attempt once.
