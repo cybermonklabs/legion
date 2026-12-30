@@ -159,7 +159,7 @@ func (c *Credential) Holds(scope string) bool {
 
 // IsPerson reports whether the credential is the person themselves: it holds the person scope
 // (ScopePerson) and is no person's pod's token (PersonPod), whose agent holds that scope but acts
-// for its person and is not that person, as the api's refusePersonPodDecision refuses it a person's own
+// for its person and is not that person, as asks/routes refuses it a person's own
 // decision. A browser's cookie, a personal token holding person and a person-scoped broker token
 // are; a pod's token, an agent's and a nil Credential are not. Every rule that asks whether a
 // write is a person's own, rather than one made for them, reads this.
@@ -261,6 +261,9 @@ type Viewer struct {
 	Lists           []string
 }
 
+// Reads says that the viewer reads the project with the key.
+func (v Viewer) Reads(project string) bool { return v.All || slices.Contains(v.Sees, project) }
+
 // ServerViewer is the server's own read of content that belongs to one owner, which each of its
 // uses gates per viewer where it leaves the server: it sees every project and every party.
 var ServerViewer = &Viewer{Open: true, All: true}
@@ -354,6 +357,11 @@ type Anchor struct {
 	Orphaned   bool    `json:"orphaned"`
 }
 
+// NamesNoBlock says that the anchor is one of no block. A nil anchor is not.
+func (a *Anchor) NamesNoBlock() bool {
+	return a != nil && (a.BlockID == nil || *a.BlockID == "")
+}
+
 // DecodeAnchor decodes a stored anchor row, reading artifact_id only where the stored value is a
 // JSON string. No release writes a non-string artifact_id - the server writes a document's id,
 // which is text - but a row an earlier release wrote could hold one, and a read of such a row
@@ -403,7 +411,7 @@ func DecodeAnchor(data []byte, anchor *Anchor) error {
 // stands behind all of them and no read of a deleted post can answer a mark of another shape. A
 // deleted document's mark, the same two columns of its artifacts row, is read through it too: the
 // row itself (docs.ScanArtifact), the document an ask's write would write
-// (api.askDocument.deletedError), a reference's document (api.loadArtifactsByRefKey), an issue
+// (api.askServer.RefuseDeleted), a reference's document (api.loadArtifactsByRefKey), an issue
 // summary's document (api/issue_summary.go), a question map's document (refs.QuestionMap) and
 // the reference graph's document nodes (refs/graph.go). Both are nil for a post that stands, the
 // time is answered in UTC as every other time a read answers is, and an author that deleted the
@@ -443,26 +451,6 @@ type AccessGroupEventPayload struct {
 }
 
 //carry:part projects_model.go
-
-// GitHubRepositoryInvalidatedEvent is the type of the event that Dispatch's delivery intake
-// appends when a verified GitHub event ends the authority of one or more repositories
-// (delivery's applyGitHubAuthority). Its payload is GitHubRepositoryInvalidatedEventPayload.
-const GitHubRepositoryInvalidatedEvent = "github_repository.invalidated"
-
-// GitHubRepositoryInvalidatedEventPayload is `github_repository.invalidated`: a verified GitHub
-// event moved the invalidation generation of the repositories it names. RepositoryIDs are their
-// numeric GitHub ids as decimal strings, the ids that the snippet route sends in
-// X-Dispatch-Snippet-Repository-ID. EveryRepository is true where the event named every
-// repository, and then RepositoryIDs is empty. A browser deletes each snippet answer it keeps of a
-// named repository, and each kept answer without lines, which names no repository; it withdraws
-// those repositories' drawn snippets, discards a read of them still in flight and asks for none of
-// them again on a body already open. The event grants nothing, and it changes no document. A
-// repository belongs to no project, so the event names no owner: the outbox publishes it
-// nowhere, and it never notifies (events.Quiet).
-type GitHubRepositoryInvalidatedEventPayload struct {
-	RepositoryIDs   []string `json:"repository_ids"`
-	EveryRepository bool     `json:"every_repository"`
-}
 
 // GatedStepCriteria and GatedStepSpec are the two design-gate steps Project.GatedSteps names,
 // each one a document of the root issue: its Verification document and its primary document.
@@ -1061,7 +1049,7 @@ func NewAskEventPayload(ask Ask, changes ReferenceChanges, scopeArtifactID strin
 // as it sends it to a follower, and every copy carries the list, the
 // outbox's stand-in for an event the bus refused among them (it keeps this list whole, whatever
 // its size: outbox's standInWholeFields). Only a person's answer records them
-// (api.recordAnswer, behind POST /api/v1/asks/{id}/answer and PUT /api/v2/asks/{id}/state), and
+// (asking.Asks.Answer, behind POST /api/v1/asks/{id}/answer and PUT /api/v2/asks/{id}/state), and
 // not one an approve-only token makes, so the review route's answer of an approval request, a
 // settlement's restored answer and a carried approval tell no party their text names. Absent when
 // the answer names nobody.
@@ -1240,8 +1228,8 @@ func NewAskEditEventPayload(
 
 // AskOption is an answer choice. ID is the id of the block this option is stored as - the part
 // `dispatch://<key>/ask/<ask id>#b-<id>` names (refs.PlanAskParts) - which every read that shows
-// an ask's options carries (api.applyAskPartIDs) and no write accepts: a caller that sends an
-// option back as it read it has its id emptied (api.validateAskOptions). Absent on a write's own
+// an ask's options carries (asks.Reads) and no write accepts: a caller that sends an
+// option back as it read it has its id emptied (asks/routes). Absent on a write's own
 // response and while the ask's parts are not indexed yet.
 type AskOption struct {
 	ID          string `json:"id,omitempty"`
@@ -1347,9 +1335,9 @@ type AskResolution struct {
 }
 
 // AskResolutionDeclined is the AskResolution kind a person's decline of an ask records, and the
-// one kind that carries DeclineDispatchWords, which docs.WriteAskResolution writes under it. It
+// one kind that carries DeclineDispatchWords, which asks.Resolution writes under it. It
 // is a constant of this package because the four places that write or read it sit in three
-// packages - the write of every resolution (docs), the decline route and the reminder of an
+// packages - the write of every resolution (asks), the decline route and the reminder of an
 // issue's declined asks (api), and the list of what people wrote to a session
 // (sessionanswers) - and api imports the other two, so neither can import api.
 const AskResolutionDeclined = "declined"

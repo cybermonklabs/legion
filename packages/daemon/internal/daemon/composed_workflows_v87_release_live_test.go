@@ -230,7 +230,7 @@ exit 97
 	}) {
 		launches = []string{}
 	}
-	status, state := d.request(http.MethodGet, "/legion/v1/state", nil, true)
+	status, state := untilStateAnswers(t, func() (int, []byte) { return d.request(http.MethodGet, "/legion/v1/state", nil, true) })
 	composedCapture(t, "v87-earlier-binary-state.json", map[string]any{"status": status, "state": json.RawMessage(v87JSONOrString(state))}, secrets...)
 	var loaded struct {
 		Issues map[string]json.RawMessage `json:"issues"`

@@ -2,10 +2,11 @@ import { afterEach, beforeAll, expect, jest, spyOn, test } from "bun:test";
 import { hashKey, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, type RenderResult, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { type ComponentProps, useState } from "react";
+import { type ComponentProps, type ReactNode, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
+import { snippetTree } from "../../__tests__/display-trees";
 import {
   endAsAReload,
   newQueryClient,
@@ -26,7 +27,8 @@ import {
   stopSend,
 } from "../../__tests__/stop-late-write";
 import { ApiError, api, commentBodyRequest } from "../../api/client";
-import type { Comment } from "../../api/types";
+import type { Comment, DisplayTree } from "../../api/types";
+import { TurnFirstScreen } from "../../components/turn-first-screen";
 import { heldSends } from "../conversation/held-sends";
 import { saveCommentEdit } from "../conversation/send-request";
 import { unsentDraftsOf } from "../conversation/unsent-drafts";
@@ -779,6 +781,77 @@ function suggestionThread(overrides: Partial<Comment> = {}): Thread {
   });
   return thread({ replies: [], root: { comment: suggested, kind: "comment" } });
 }
+
+test.each(["comment", "suggestion"] as const)(
+  "a collapsed wordless %s keeps its first-text presentation over an equal tree and updates for a changed tree",
+  async (kind) => {
+    const current =
+      kind === "suggestion"
+        ? suggestionThread({ anchor: null, body: "Hidden note." })
+        : thread({
+            anchor: null,
+            replies: [],
+            root: {
+              comment: comment("root-1", "Hidden note.", root.created_at, { anchor: null }),
+              kind: "comment",
+            },
+          });
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const draw = (tree: DisplayTree): ReactNode => (
+      <MemoryRouter>
+        <QueryClientProvider client={client}>
+          <TurnFirstScreen.Provider value="first-text">
+            <EditableCard
+              actionFailure={undefined}
+              artifactSlug="spec"
+              expanded={false}
+              hovered={false}
+              isClosed={false}
+              onAction={() => {}}
+              onEdit={async () => undefined}
+              onRetryAction={() => {}}
+              onToggle={() => {}}
+              owner={{ key: "CORE-1", kind: "issue" }}
+              pendingAction={false}
+              thread={{
+                ...current,
+                root: {
+                  comment: { ...current.root.comment, body_tree: tree },
+                  kind: "comment",
+                },
+              }}
+              viewerLogin="alice"
+            />
+          </TurnFirstScreen.Provider>
+        </QueryClientProvider>
+      </MemoryRouter>
+    );
+    const empty = snippetTree("");
+    const view = render(draw(empty));
+    try {
+      await afterFrameAndTasks();
+      const card = screen.getByTestId("margin-comment-root-1");
+      const firstText = card.querySelector('[elementtiming="first-text"]');
+      expect(firstText?.textContent).toContain(kind === "suggestion" ? "Replacement" : "alice");
+      expect(card.querySelector("[data-markdown-preview]")?.textContent).toBe("");
+
+      view.rerender(draw(structuredClone(empty)));
+      await afterFrameAndTasks();
+      expect(card.querySelector('[elementtiming="first-text"]')).toBe(firstText);
+      expect(firstText?.isConnected).toBe(true);
+      expect(firstText?.textContent).toContain(kind === "suggestion" ? "Replacement" : "alice");
+
+      view.rerender(draw(snippetTree("Visible note.")));
+      await afterFrameAndTasks();
+      expect(card.querySelector("[data-markdown-preview]")?.textContent).toBe("Visible note.");
+      expect(card.querySelector('[elementtiming="first-text"]')?.textContent).toBe("Visible note.");
+      expect(firstText?.isConnected).toBe(false);
+      expect(card.querySelector("ins")).toBeNull();
+    } finally {
+      view.unmount();
+    }
+  }
+);
 
 test.each(["Accept suggestion", "Reject suggestion"])(
   "%s is held while a write on its card is out: it keeps the focus, says it is busy and sends nothing",

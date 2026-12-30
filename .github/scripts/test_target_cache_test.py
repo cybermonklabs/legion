@@ -345,7 +345,7 @@ esac
         )
         for case, xml, command_status, cached, has_result, execution, accepted, count, failure in (
             ("real report", native, 0, False, True, "passed", True, 1, None),
-            ("required skipped case", skipped, 0, False, True, "passed", False, None, "reports skipped"),
+            ("case the test declared as skipped", skipped, 0, False, True, "passed", True, 1, None),
             ("missing report", None, 0, False, True, "passed", False, None, "missing or nonlocal test.xml"),
             ("failed command", native, 3, False, True, "failed", False, None, "did not exit successfully"),
             ("cached result", native, 0, True, True, "unverified", False, None, "reused, not executed"),
@@ -379,6 +379,146 @@ esac
                     self.assertEqual((self.output / row["report"]).read_text(), skipped)
                 else:
                     self.assertEqual(proof["xml_skips"], [])
+
+    def test_collect_certifies_a_declared_skip_and_refuses_a_skip_of_what_was_asked_for(self):
+        fixtures = self.root
+        declared = (
+            '<testsuite tests="2" skipped="1"><testcase name="TestRan"/>'
+            '<testcase classname="suite" name="TestNeedsFixture"><skipped message="missing fixture"/>'
+            '</testcase></testsuite>'
+        )
+        captures_the_phrase = (
+            '<testsuites><testsuite name="cross-build.e2e.ts" tests="2" skipped="1">'
+            '<testcase name="TestRan"><system-out>Generated test.log (if the file is not UTF-8, then this may be'
+            ' unreadable): printed by the test</system-out></testcase>'
+            '<testcase classname="suite" name="TestNeedsFixture"><skipped message="missing fixture"/></testcase>'
+            '<system-out>Generated test.log (if the file is not UTF-8, then this may be unreadable):</system-out>'
+            '</testsuite></testsuites>'
+        )
+        names_a_case_after_itself = (
+            '<testsuites><testsuite name="TestRan" tests="2" skipped="1">'
+            '<testcase classname="native" name="TestRan"/>'
+            '<testcase classname="suite" name="TestNeedsFixture"><skipped message="missing fixture"/></testcase>'
+            '<system-out>diagnostic\nGenerated test.log (if the file is not UTF-8, then this may be unreadable):'
+            '</system-out></testsuite></testsuites>'
+        )
+        every_case = (
+            '<testsuite tests="1" skipped="1">'
+            '<testcase classname="suite" name="TestNeedsFixture"><skipped message="missing fixture"/>'
+            '</testcase></testsuite>'
+        )
+        wrapper_case = (
+            '<testsuites><testsuite name="wrapper" tests="1" skipped="1">'
+            '<testcase name="wrapper"><skipped message="missing fixture"/></testcase>'
+            '<system-out>Generated test.log (if the file is not UTF-8, then this may be unreadable):'
+            '</system-out></testsuite></testsuites>'
+        )
+        declared_failure = (
+            '<testsuite tests="2" skipped="1" failures="1"><testcase name="TestRan"/>'
+            '<testcase name="TestNeedsFixture"><skipped/></testcase></testsuite>'
+        )
+        reported_failure = (
+            '<testsuite tests="2" skipped="1"><testcase name="TestRan"><failure/></testcase>'
+            '<testcase name="TestNeedsFixture"><skipped/></testcase></testsuite>'
+        )
+        uncounted = (
+            '<testsuite tests="2" skipped="0"><testcase name="TestRan"/>'
+            '<testcase name="TestNeedsFixture"><skipped/></testcase></testsuite>'
+        )
+        outside_a_case = '<testsuite tests="1" skipped="1"><testcase name="TestRan"/><skipped/></testsuite>'
+        inside_a_skip = (
+            '<testsuite tests="2" skipped="1">'
+            '<testcase name="TestNeedsFixture"><skipped><testcase name="TestGhost"/></skipped>'
+            '</testcase></testsuite>'
+        )
+        suite_inside_a_skip = (
+            '<testsuite tests="2" skipped="1">'
+            '<testcase name="TestNeedsFixture"><skipped><testsuite><testcase name="TestGhost"/></testsuite>'
+            '</skipped></testcase></testsuite>'
+        )
+        beside_a_suite = (
+            '<testsuites><testsuite tests="1" skipped="1">'
+            '<testcase name="TestNeedsFixture"><skipped/></testcase></testsuite>'
+            '<testcase name="TestGhost"/></testsuites>'
+        )
+        wrapper_beside_a_skip = (
+            '<testsuites><testsuite name="wrapper"><testcase name="wrapper"/>'
+            '<system-out>Generated test.log (if the file is not UTF-8, then this may be unreadable):'
+            '</system-out></testsuite><testsuite tests="1" skipped="1">'
+            '<testcase name="TestNeedsFixture"><skipped/></testcase></testsuite></testsuites>'
+        )
+        marker = '<system-out>Generated test.log (if the file is not UTF-8, then this may be unreadable):</system-out>'
+        two_wrappers = (
+            f'<testsuites><testsuite name="first"><testcase name="first"/>{marker}</testsuite>'
+            f'<testsuite name="second"><testcase name="second"><skipped/></testcase>{marker}</testsuite></testsuites>'
+        )
+        wrapper_with_properties = (
+            f'<testsuites><testsuite name="wrapper"><properties/><testcase name="wrapper"/>{marker}</testsuite>'
+            '<testsuite tests="1" skipped="1"><testcase name="TestNeedsFixture"><skipped/></testcase>'
+            '</testsuite></testsuites>'
+        )
+        declared_error = (
+            '<testsuite tests="2" skipped="1" errors="1"><testcase name="TestRan"/>'
+            '<testcase name="TestNeedsFixture"><skipped/></testcase></testsuite>'
+        )
+        reported_error = (
+            '<testsuite tests="2" skipped="1"><testcase name="TestRan"><error/></testcase>'
+            '<testcase name="TestNeedsFixture"><skipped/></testcase></testsuite>'
+        )
+        declared_disabled = (
+            '<testsuite tests="2" skipped="1" disabled="1"><testcase name="TestRan"/>'
+            '<testcase name="TestNeedsFixture"><skipped/></testcase></testsuite>'
+        )
+        for case, xml, ran, failure in (
+            ("a case the test declares as skipped", declared, 1, None),
+            ("a case whose output quotes Bazel's log phrase", captures_the_phrase, 1, None),
+            ("a native suite with a case of its own name and the phrase", names_a_case_after_itself, 1, None),
+            ("a generated wrapper with a line before its log beside a skip",
+             wrapper_beside_a_skip.replace("<system-out>Generated", "<system-out>diagnostic\nGenerated"), None,
+             "mixes a Bazel-generated wrapper with other suites"),
+            ("every case skipped", every_case, None, "test.xml reports only skipped cases"),
+            ("the generated wrapper case skipped", wrapper_case, None, "test.xml reports only skipped cases"),
+            ("a declared failure beside a skip", declared_failure, None, "test.xml reports failures cases"),
+            ("a reported failure beside a skip", reported_failure, None, "test.xml contains a failure case"),
+            ("a skip no suite counts", uncounted, None, "skip count does not match"),
+            ("a skip outside a case", outside_a_case, None, "declares a skip outside a test case"),
+            ("a case inside a skip", inside_a_skip, None, "test.xml has a test case outside a suite"),
+            ("a suite inside a skip", suite_inside_a_skip, None, "test.xml has a test case outside a suite"),
+            ("a case beside a suite", beside_a_suite, None, "test.xml has a test case outside a suite"),
+            ("a generated wrapper beside a skip", wrapper_beside_a_skip, None,
+             "mixes a Bazel-generated wrapper with other suites"),
+            ("two generated wrappers, one skipped", two_wrappers, None,
+             "mixes a Bazel-generated wrapper with other suites"),
+            ("a generated wrapper with properties beside a skip", wrapper_with_properties, None,
+             "mixes a Bazel-generated wrapper with other suites"),
+            ("a declared error beside a skip", declared_error, None, "test.xml reports errors cases"),
+            ("a reported error beside a skip", reported_error, None, "test.xml contains a error case"),
+            ("a disabled count beside a skip", declared_disabled, None, "test.xml reports disabled cases"),
+        ):
+            with self.subTest(case):
+                self.root = fixtures / case
+                self.output = self.root / "evidence"
+                self.prepare()
+                self.write_test_result(xml=xml)
+                result = self.command_line("collect", "--tested-checkout", self.tested, "--output", self.output,
+                                           succeeds=failure is None, in_process=True)
+                proof = json.loads((self.output / "proof.json").read_text())
+                self.assertEqual(proof["execution_status"], "passed")
+                if failure is not None:
+                    self.assertEqual(proof["certification_status"], "refused")
+                    self.assertEqual(proof["cases"], {})
+                    self.assertEqual(proof["skipped_cases"], {})
+                    self.assertEqual(len(proof["errors"]), 1, proof["errors"])
+                    self.assertIn(failure, proof["errors"][0])
+                    continue
+                self.assertEqual(proof["certification_status"], "accepted")
+                self.assertEqual(proof["cases"], {LABEL: ran})
+                self.assertEqual(proof["skipped_cases"], {LABEL: 1})
+                self.assertEqual([item["skipped"] for item in proof["report_evidence"][LABEL]], [1])
+                self.assertIn(f"cases={ran} skipped=1", result.stdout)
+                self.assertIn(f"Cases the tests themselves declared as skipped: {LABEL}=1", result.stdout)
+                row, = proof["xml_skips"]
+                self.assertEqual(row["cases"], [{"name": "TestNeedsFixture", "classname": "suite"}])
 
     def test_collect_marks_failed_command_skips_without_an_event_digest_unverified(self):
         self.prepare()
@@ -854,7 +994,7 @@ esac
         fixtures = self.root
         skips = '<testsuite skipped="1"><testcase name="TestOptIn"><skipped/></testcase></testsuite>'
         package = "example.com/proof"
-        for xml, problem in ((skips, "skipped"), (None, "missing or nonlocal test.xml")):
+        for xml, problem in ((skips, "only skipped cases"), (None, "missing or nonlocal test.xml")):
             with self.subTest(problem):
                 self.root = fixtures / problem
                 self.output = self.root / "evidence"
@@ -875,6 +1015,144 @@ esac
                 self.assertEqual(proof["cases"], {})
                 self.assertEqual(len(proof["errors"]), 1, proof["errors"])
                 self.assertIn(problem, proof["errors"][0])
+
+    def test_go_cases_bind_a_declared_skip_and_refuse_a_skip_the_events_deny(self):
+        fixtures = self.root
+        package = "example.com/proof"
+
+        def report(skips, cases=("TestRan", "TestAlso", "TestOptIn")):
+            suites = "".join(
+                f'<testsuite name="{package}.{case}" tests="1" skipped="{int(case in skips)}">'
+                f'<testcase classname="proof" name="{case}">'
+                + ('<skipped message="no fixture"/>' if case in skips else "")
+                + "</testcase></testsuite>"
+                for case in cases
+            )
+            return f"<testsuites>{suites}</testsuites>"
+
+        events = [
+            {"Action": "run", "Package": package, "Test": "TestRan"},
+            {"Action": "pass", "Package": package, "Test": "TestRan", "Elapsed": 0},
+            {"Action": "run", "Package": package, "Test": "TestAlso"},
+            {"Action": "pass", "Package": package, "Test": "TestAlso", "Elapsed": 0},
+            {"Action": "run", "Package": package, "Test": "TestOptIn"},
+            {"Action": "skip", "Package": package, "Test": "TestOptIn", "Elapsed": 0},
+            {"Action": "pass", "Package": package, "Elapsed": 0.1},
+        ]
+        for case, xml, failure in (
+            ("the skip the events declare", report({"TestOptIn"}), None),
+            ("a skip of a case that ran", report({"TestRan", "TestOptIn"}),
+             "native XML skips do not match the Go events"),
+            ("no skip where the events show one", report(set()),
+             "native XML skips do not match the Go events"),
+            ("a skip named in place of the one the events show", report({"TestRan"}),
+             "native XML skips do not match the Go events"),
+            ("a passing case the report leaves out", report({"TestOptIn"}, ("TestRan", "TestOptIn")),
+             "native XML cases do not match the Go events"),
+            ("a passing case the report names in place of one that ran",
+             report({"TestOptIn"}, ("TestRan", "TestOther", "TestOptIn")),
+             "native XML cases do not match the Go events"),
+        ):
+            with self.subTest(case):
+                self.root = fixtures / case
+                self.output = self.root / "evidence"
+                self.prepare(evidence="go-cases")
+                self.write_test_result(xml=xml)
+                bep = self.output / "bep.json"
+                lines = [json.loads(line) for line in bep.read_text().splitlines()]
+                target = {"label": LABEL, "configuration": {"id": "fixture"}}
+                for line in lines:
+                    if "testResult" in line.get("id", {}):
+                        line["testResult"]["testAttemptDurationMillis"] = 100
+                lines.insert(1, {"id": {"targetConfigured": target}, "configured": {"targetKind": "go_test rule"}})
+                bep.write_text("".join(json.dumps(line) + "\n" for line in lines))
+                (self.output / "go-producers-query.jsonl").write_text(json.dumps({
+                    "type": "RULE", "rule": {"name": LABEL, "ruleClass": "go_test"},
+                }) + "\n")
+                (self.output / "go-producers-cquery.jsonl").write_text(json.dumps({
+                    "label": LABEL, "archives": [{"label": LABEL, "name": "proof_test", "importpath": package}],
+                }) + "\n")
+                (self.output / "go-producers.json").write_text(json.dumps({
+                    LABEL: {"kind": "go_test", "native": LABEL, "importpath": package},
+                }))
+                path = self.fake_tool("go", "cat <<'EOF'\n" + "".join(json.dumps(event) + "\n" for event in events) + "EOF\n")
+                with patch.dict(os.environ, PATH=path):
+                    result = self.command_line("collect", "--tested-checkout", self.tested, "--output", self.output,
+                                               succeeds=failure is None, in_process=True)
+                proof = json.loads((self.output / "proof.json").read_text())
+                if failure is not None:
+                    self.assertEqual(proof["cases"], {})
+                    self.assertEqual(len(proof["errors"]), 1, proof["errors"])
+                    self.assertIn(failure, proof["errors"][0])
+                    continue
+                self.assertEqual(proof["errors"], [])
+                self.assertEqual(proof["cases"], {LABEL: 2})
+                self.assertEqual(proof["skipped_cases"], {LABEL: 1})
+                self.assertEqual(proof["report_evidence"][LABEL][0]["nested_case_completeness"], "verified")
+                self.assertIn("cases=2 skipped=1", result.stdout)
+
+    def stopped(self, steps, succeeds=True, labels=LABEL, **environment):
+        variables = {"GITHUB_RUN_ID": "52571754081", "GITHUB_RUN_ATTEMPT": "1", "GITHUB_JOB": "test-target"}
+        variables.update(environment)
+        if steps is not None:
+            variables["STOP_STEPS"] = steps
+        with patch.dict(os.environ, variables):
+            self.command(
+                "stopped", "--reason=cancelled", "--steps-env=STOP_STEPS",
+                "--workflow-sha", self.workflow_sha, f"--tested-sha={self.tested_sha}",
+                f"--labels={labels}", "--request-id=fixture-request", "--evidence=target-exit",
+                "--output", self.output, succeeds=succeeds,
+            )
+        return json.loads((self.output / "stop-reason.json").read_text())
+
+    def test_cancelled_job_records_what_ran_and_what_it_reached(self):
+        self.prepare()
+        (self.output / "bep.json").write_text('{"id": {"started": {}}}\n')
+        record = self.stopped(json.dumps({
+            "checkout-runner": {"outcome": "success", "conclusion": "success"},
+            "exact-bazel": {"outcome": "cancelled", "conclusion": "cancelled"},
+        }))
+        self.assertEqual(record["reason"], "cancelled")
+        self.assertEqual(record["run_id"], "52571754081")
+        self.assertEqual(record["job"], "test-target")
+        self.assertEqual(record["tested_sha"], self.tested_sha)
+        self.assertEqual(record["labels"], [LABEL])
+        self.assertEqual(record["steps"]["exact-bazel"], {"outcome": "cancelled", "conclusion": "cancelled"})
+        self.assertEqual(record["steps"]["checkout-runner"]["outcome"], "success")
+        reached = {item["name"]: item["bytes"] for item in record["evidence_files"]}
+        self.assertIn("request.json", reached)
+        self.assertEqual(reached["bep.json"], len('{"id": {"started": {}}}\n'))
+        self.assertRegex(record["recorded_at"], r"^20[0-9]{2}-[01][0-9]-[0-3][0-9]T[0-9:]{8}Z$")
+
+    def test_cancelled_job_with_no_validated_request_still_records_a_reason(self):
+        record = self.stopped(None)
+        self.assertEqual(record["reason"], "cancelled")
+        self.assertEqual(record["labels"], [LABEL])
+        self.assertEqual(record["steps"], {})
+        self.assertEqual(record["evidence_files"], [])
+        self.command("collect", "--tested-checkout", self.tested, "--output", self.output,
+                     "--bazel-step-outcome=cancelled", succeeds=False)
+        self.assertTrue((self.output / "stop-reason.json").exists())
+
+    def test_stop_record_survives_a_malformed_steps_context(self):
+        for steps in ("", "not json", "[]", '"text"', '{"free-disk": "success"}'):
+            with self.subTest(steps=steps):
+                (self.output / "stop-reason.json").unlink(missing_ok=True)
+                record = self.stopped(steps)
+                self.assertEqual(record["reason"], "cancelled")
+                self.assertIn(record["steps"], (None, {}))
+
+    def test_a_failed_record_write_leaves_no_partial_record_where_the_upload_reads(self):
+        self.output.mkdir(parents=True)
+        (self.output / "stop-reason.txt").write_text("cancellation seen\n")
+        with patch.object(TEST_TARGET.os, "replace", side_effect=OSError("No space left on device")):
+            with patch.dict(os.environ, {"STOP_STEPS": "{}"}):
+                self.command(
+                    "stopped", "--reason=cancelled", "--steps-env=STOP_STEPS",
+                    f"--labels={LABEL}", "--output", self.output, succeeds=False,
+                )
+        self.assertEqual(["stop-reason.txt"], sorted(item.name for item in self.output.iterdir()))
+        self.assertFalse((self.output.parent / "stop-reason.json.part").exists())
 
 
 if __name__ == "__main__":

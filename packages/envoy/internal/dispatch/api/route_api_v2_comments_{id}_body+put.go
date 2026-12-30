@@ -2,12 +2,14 @@ package api
 
 import (
 	"net/http"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
-var _ = declareRow(func(s *server) routeRow {
-	return routeRow{
-		Method: http.MethodPut, Pattern: "/comments/{id}/body", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
-		Sight: sightPath,
+var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
+	return core.RouteRow{
+		Method: http.MethodPut, Pattern: "/comments/{id}/body", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
+		Sight: core.SightPathForAPI,
 		Description: "Replace a comment's body with {body, blocks, actor}, blocks and actor optional, " +
 			"its author alone (403 NOT_AUTHOR), over the body its editor read: " +
 			"If-Match names the ETag GET /api/v2/comments/{id}/body answered. Once the edit holds the comment's owner " +
@@ -28,19 +30,21 @@ var _ = declareRow(func(s *server) routeRow {
 			"one, sent with no blocks or with the comment's current blocks where they start, answers the body as it " +
 			"stands and writes nothing. 400 INVALID_COMMENT for an empty body, or blocks naming an id the comment does " +
 			"not hold, naming one twice, or giving a from outside the body, inside a character or out of order, 400 " +
-			"CAP_EXCEEDED past a bound, 404 COMMENT_NOT_FOUND. Otherwise this is the edit PATCH " +
+			"CAP_EXCEEDED past a bound. 404 COMMENT_NOT_FOUND for an id no comment has and, before every rule above, " +
+			"for a comment the caller may not read: one of a project it does not read, or of an agent's conversation " +
+			"that the conversation's rule does not let it read. Otherwise this is the edit PATCH " +
 			"/api/v2/comments/{id} makes, with its projection of the thread's margin record. " +
 			"A process of a build that has no body route answers this method 404 NO_ROUTE.",
-		Handler:  s.putCommentBodyV2,
-		Resource: "body", Kind: kindSingleton,
-		Body:  requestBody{Kind: bodyJSON, Type: commentBodyInput{}},
-		Shape: routeShape{Status: http.StatusOK, Response: commentBodyV2{}},
-		Scope: scopeProject, ProjectOf: projectPathComment, HidesRow: missingCommentV2,
+		Handler:  (&server{Server: s}).putCommentBodyV2,
+		Resource: "body", Kind: core.KindSingletonForAPI,
+		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: commentBodyInput{}},
+		Shape: core.RouteShape{Status: http.StatusOK, Response: commentBodyV2{}},
+		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathCommentForAPI, HidesRow: missingCommentV2,
 		IDs: v2CommentIDs(),
-		Refusals: documentRefusals(
-			undeclaredKeyRefusal, commentMissingRefusal, ifMatchMissingRefusal, notAuthorRefusal, commentInvalidRefusal,
-			valuePastBoundRefusal, bodyDecisionBlockRefusal, postDeletedRefusal, commentBodyMovedRefusal,
-			documentPastSizeBoundRefusal,
+		Refusals: core.DocumentRefusals(
+			core.UndeclaredKeyRefusal, commentMissingRefusal, ifMatchMissingRefusal, core.NotAuthorRefusal, core.CommentInvalidRefusal,
+			core.ValuePastBoundRefusal, core.BodyDecisionBlockRefusal, core.PostDeletedRefusal, commentBodyMovedRefusal,
+			core.DocumentPastSizeBoundRefusal,
 		),
 	}
 })
