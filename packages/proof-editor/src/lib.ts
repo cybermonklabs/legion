@@ -689,7 +689,13 @@ async function theConstruction(
   };
   applyAccess(currentAccess);
 
-  opts.beforeBuild?.(view);
+  try {
+    opts.beforeBuild?.(view);
+  } catch (error) {
+    view.destroy();
+    void editor.destroy();
+    throw error;
+  }
 
   const collabService = editor.ctx.get(collabServiceCtx);
   relaxAskContentCheck(editor.ctx.get(schemaCtx));

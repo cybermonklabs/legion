@@ -617,6 +617,69 @@ test.describe("with touch on", () => {
   }
 });
 
+const wideRows = ["Head", "Body"].map((row) =>
+  Array.from({ length: 8 }, (_, at) => `${row} column ${at + 1}`)
+);
+
+async function openWideTable(page: Page, press: "click" | "tap") {
+  const alignment = wideRows[0].map(() => plain);
+  await openDocument(page, await spec.seed(specWithTable(wideRows, alignment)));
+  await cell(page, 1, 0).locator("p")[press]();
+  await expect(tableButton(page)).toBeVisible();
+  const unscrolled = await tableButton(page).boundingBox();
+  if (unscrolled === null) throw new Error("the button has no layout");
+  await cell(page, 1, 7).locator("p")[press]();
+  await expectCaretIn(cell(page, 1, 7));
+  await expect(cell(page, 1, 0)).not.toBeInViewport();
+  return unscrolled;
+}
+
+async function expectButtonInReach(page: Page, press: "click" | "tap") {
+  const { x } = await openWideTable(page, press);
+  await expect.poll(async () => (await tableButton(page).boundingBox())?.x).toBe(x);
+  await tableButton(page)[press]();
+  await item(tableMenu(page), "Delete column")[press]();
+  await expectGrid(
+    page,
+    wideRows.map((row) => remove(row, 7))
+  );
+}
+
+// SLOW(>=2s): The caret goes to the last column of a wide table, and the menu deletes the column.
+test("table menu: a window too narrow for the table keeps the button in the mouse's reach in the last column", async ({
+  page,
+}) => {
+  await page.setViewportSize({ height: 900, width: 760 });
+  await expectButtonInReach(page, "click");
+});
+
+// SLOW(>=2s): Touch places the caret in the last column of a wide table and deletes the column.
+test("table menu: a phone keeps the button of a wide table in reach in the last column @phone @phone-only", async ({
+  page,
+}) => {
+  await expectButtonInReach(page, "tap");
+});
+
+// SLOW(>=2s): Forty arrow presses take the caret from the last column to the table's cut edge.
+test("table menu: the button gives way to a caret at the cut edge of a wide table", async ({
+  page,
+}) => {
+  await page.setViewportSize({ height: 900, width: 400 });
+  const { width, x } = await openWideTable(page, "click");
+  for (let press = 0; press < 40; press += 1) await page.keyboard.press("ArrowLeft");
+  const caret = () =>
+    page.evaluate(() => document.getSelection()?.getRangeAt(0).getBoundingClientRect().left ?? 0);
+  await expect.poll(caret).toBeLessThan(x + width);
+  await expect(tableButton(page)).toBeInViewport();
+  await expect
+    .poll(async () => {
+      const button = await tableButton(page).boundingBox();
+      if (button === null) throw new Error("the button has no layout");
+      return Math.max(0, Math.floor(button.x + button.width - (await caret())));
+    })
+    .toBe(0);
+});
+
 // SLOW(>=2s): Touch places the caret and picks an add and a delete, each with a saved version.
 test("table menu: taps add a row and delete it on a phone @phone @phone-only", async ({ page }) => {
   const document = await spec.seed(specWithTable(rows, alignment));
