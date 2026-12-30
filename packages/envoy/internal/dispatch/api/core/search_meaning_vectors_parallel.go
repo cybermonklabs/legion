@@ -941,7 +941,7 @@ func (q *meaningQueue) runItem(ctx context.Context, conn meaningConn, state *mea
 	if savepoint {
 		opening.Queue(meaningItemSavepoint)
 	}
-	QueueLocalSetting(opening, "statement_timeout", strconv.FormatInt(store.StatementTimeout(answer.timeout).Milliseconds(), 10))
+	store.QueueLocalSetting(opening, "statement_timeout", strconv.FormatInt(store.StatementTimeout(answer.timeout).Milliseconds(), 10))
 	if err := conn.SendBatch(ctx, opening).Close(); err != nil {
 		return answer, err
 	}
@@ -958,7 +958,7 @@ func (q *meaningQueue) runItem(ctx context.Context, conn meaningConn, state *mea
 		}
 	}
 	for at := 0; at < len(settings); at += 2 {
-		QueueLocalSetting(batch, settings[at], settings[at+1])
+		store.QueueLocalSetting(batch, settings[at], settings[at+1])
 	}
 	for _, sql := range extra {
 		batch.Queue(sql)
@@ -967,15 +967,15 @@ func (q *meaningQueue) runItem(ctx context.Context, conn meaningConn, state *mea
 	restores := 0
 	if walk {
 		if item.filtered != nil {
-			QueueLocalSetting(batch, "hnsw.max_scan_tuples", meaningScanTuplesRestored)
+			store.QueueLocalSetting(batch, "hnsw.max_scan_tuples", meaningScanTuplesRestored)
 			restores++
 		}
 		for at := len(q.s.MeaningWalkSettings) - 1; at >= 0; at-- {
-			QueueLocalSetting(batch, q.s.MeaningWalkSettings[at].name, q.s.MeaningWalkSettings[at].restore)
+			store.QueueLocalSetting(batch, q.s.MeaningWalkSettings[at].name, q.s.MeaningWalkSettings[at].restore)
 			restores++
 		}
-		QueueLocalSetting(batch, "enable_sort", "on")
-		QueueLocalSetting(batch, "hnsw.ef_search", meaningWalkSearchRestored)
+		store.QueueLocalSetting(batch, "enable_sort", "on")
+		store.QueueLocalSetting(batch, "hnsw.ef_search", meaningWalkSearchRestored)
 		batch.Queue(meaningGraphCheckSQL[item.arm.graph.Key], item.project)
 		restores += 2
 	}
@@ -1036,7 +1036,7 @@ func (q *meaningQueue) conn0Lock(ctx context.Context, conn meaningConn, state *m
 		}
 		state.lowered = true
 	case held == 0 && state.lowered:
-		if _, err := conn.Exec(ctx, localSettingSQL, "lock_timeout", state.lockTimeout); err != nil {
+		if _, err := conn.Exec(ctx, store.LocalSettingSQL, "lock_timeout", state.lockTimeout); err != nil {
 			return err
 		}
 		state.lowered = false
