@@ -19,6 +19,7 @@ import {
   useState,
 } from "react";
 
+import { appKeymap } from "../features/shell/keymap";
 import { inputMethodKey } from "../hooks/inputMethodKey";
 import { pageHairBorder, pagePaperBg } from "../theme/classes";
 import {
@@ -143,7 +144,7 @@ interface MultipleProps extends SharedProps {
 
 interface SingleProps extends SharedProps {
   readonly mode: "single";
-  readonly homeEndMark?: boolean;
+  readonly menuKeys?: boolean;
   readonly onCreate?: (value: string) => boolean;
   readonly onPick: (value: string) => void;
   readonly optionShortcut?: (value: string) => string | undefined;
@@ -194,7 +195,7 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
     wholeWords,
   } = props;
   const single = props.mode === "single";
-  const { homeEndMark, optionShortcut, restoreFocusTo }: Partial<SingleProps> =
+  const { menuKeys, optionShortcut, restoreFocusTo }: Partial<SingleProps> =
     props.mode === "single" ? props : {};
   const optionOfKey = (key: string) =>
     optionShortcut === undefined
@@ -382,6 +383,7 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
     const typed = !event.altKey && event.key.length === 1 && event.key !== " ";
     if (open || (!arrow && !typed)) return;
     if (typed && event.repeat && optionShortcut !== undefined) return;
+    if (menuKeys && typed && appKeymap.effectOf(event.nativeEvent) !== undefined) return;
     event.preventDefault();
     const keyed = typed ? optionOfKey(event.key) : undefined;
     if (keyed !== undefined) {
@@ -521,7 +523,7 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
       return;
     }
     const toEnd = event.key === "End";
-    if (homeEndMark && (toEnd || event.key === "Home") && !modified && !event.shiftKey) {
+    if (menuKeys && (toEnd || event.key === "Home") && !modified && !event.shiftKey) {
       event.preventDefault();
       const row = toEnd ? rows.at(-1) : rows[0];
       if (row !== undefined) markActive(row);

@@ -3,7 +3,7 @@ import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-quer
 // biome-ignore lint/style/noRestrictedImports: this file keeps fireEvent for the bare mouse, pointer and touch presses a draggable parent must not see, which user-event has no form for
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import type { ReactNode } from "react";
+import { type ReactNode, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
 import {
   type Commits,
@@ -330,7 +330,7 @@ test("PriorityControl shows the issue's priority and offers Unset and P0-P3", as
   }
 });
 
-test("the priority list holds a text box that narrows its options to the typed P1, and a pick writes P1", async () => {
+test("the priority list holds a text box that narrows its options to the typed P, and the key 1 writes P1", async () => {
   const patchIssue = answerIssuePatches().mockResolvedValue({ ...issue, priority: 1 });
   const { unmount, user } = renderControl({ priority: 3 });
   try {
@@ -340,9 +340,9 @@ test("the priority list holds a text box that narrows its options to the typed P
     expect(own, "the priority list holds no text box of its own").toHaveLength(1);
     const list = listOf(own[0] as HTMLElement);
     expect(rows(list)).toEqual(["Unset", "P0", "P1", "P2", "✓P3"]);
-    await user.type(own[0] as HTMLElement, "P1");
-    expect(rows(list), `"P1" leaves other options than P1 in the priority list`).toEqual(["P1"]);
-    await user.click(within(list).getByRole("option", { name: "P1" }));
+    await user.type(own[0] as HTMLElement, "P");
+    expect(rows(list), `"P" leaves Unset in the priority list`).toEqual(["P0", "P1", "P2", "✓P3"]);
+    await user.keyboard("1");
     await waitFor(() =>
       expect(patchIssue).toHaveBeenCalledWith("CORE-1", { priority: 1 }, keyedAttempt)
     );
@@ -819,5 +819,56 @@ test("an unset priority's badge says No priority in the muted grey on no fill, u
     expect(classes).toEqual(expect.arrayContaining(textMutedOnSurface.split(" ")));
   } finally {
     none.unmount();
+  }
+});
+
+test("PriorityEditor opens and closes with the page's own state and gives the focus back to the page's element", async () => {
+  const patchIssue = answerIssuePatches().mockResolvedValue({ ...issue, priority: 0 });
+  function Page() {
+    const [open, setOpen] = useState(false);
+    const [card, setCard] = useState<HTMLElement | null>(null);
+    return (
+      <>
+        <button onClick={() => setOpen(true)} ref={setCard} type="button">
+          Card
+        </button>
+        <PriorityControl
+          issueKey={issue.key}
+          onOpenChange={setOpen}
+          open={open}
+          priority={issuePriority({ ...issue, priority: 2, resolved_priority: 2 })}
+          restoreFocusTo={() => card}
+        />
+      </>
+    );
+  }
+  const { unmount } = render(
+    <MemoryRouter>
+      <QueryClientProvider client={new QueryClient()}>
+        <Page />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  const user = userEvent.setup();
+  try {
+    const card = screen.getByRole("button", { name: "Card" });
+    await user.click(card);
+    const list = openPriorityList() as HTMLElement;
+    expect(rows(list)).toEqual(["Unset", "P0", "P1", "✓P2", "P3"]);
+    expect(
+      within(list)
+        .getAllByRole("option")
+        .map((option) => option.getAttribute("aria-keyshortcuts"))
+    ).toEqual([null, "0", "1", "2", "3"]);
+    await user.keyboard("{Escape}");
+    expect(openPriorityList()).toBeNull();
+    expect(card).toHaveFocus();
+    await user.click(card);
+    await user.keyboard("0");
+    await waitFor(() => expect(bodies(patchIssue)).toEqual([{ priority: 0 }]));
+    expect(card).toHaveFocus();
+  } finally {
+    unmount();
+    patchIssue.mockRestore();
   }
 });

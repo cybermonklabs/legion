@@ -590,7 +590,7 @@ export function IssueHeader({
                   ariaDisabled={statusHeld}
                   chevron={false}
                   emptyMessage="No status matches that."
-                  homeEndMark
+                  menuKeys
                   label="Status"
                   marks={statusMarks(shownStatus)}
                   mode="single"

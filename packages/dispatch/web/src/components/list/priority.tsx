@@ -136,7 +136,7 @@ export function PriorityEditor({
           ariaDisabled={disabled}
           chevron={false}
           emptyMessage="No priority matches that."
-          homeEndMark
+          menuKeys
           label={`Priority of ${issueKey}`}
           marks={PRIORITY_MARKS}
           mode="single"
