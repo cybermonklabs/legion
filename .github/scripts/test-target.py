@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 import argparse
 from contextlib import ExitStack
+from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
 import hashlib
 from io import BytesIO
@@ -91,6 +92,70 @@ def prepare(args):
         **base_input,
     })
     (args.output / "labels.txt").write_text("".join(label + "\n" for label in labels))
+
+
+def recorded_steps(variable):
+    """The outcome of each step of the job that GitHub named in `variable`, or None when it holds no map.
+
+    GitHub writes the steps context as a map of step id to a record with `outcome` and `conclusion`.
+    A step that did not run is absent from it. Nothing here may raise: a stop record that fails to
+    write leaves a cancelled job with no account of itself.
+    """
+    try:
+        context = json.loads(os.environ.get(variable) or "{}")
+    except ValueError:
+        return None
+    if not isinstance(context, dict):
+        return None
+    return {
+        name: {"outcome": step.get("outcome"), "conclusion": step.get("conclusion")}
+        for name, step in context.items() if isinstance(step, dict)
+    }
+
+
+def stopped(args):
+    """Record why the job stopped, what had run and what evidence it had reached.
+
+    A cancelled job reaches no verdict, and `collect` refuses a request whose `request.json` the job
+    never wrote. This record is what the run leaves instead, and the upload step needs it to find a
+    file at all. The draft is staged outside the uploaded directory and renamed into place, so the
+    upload takes a whole record or none; when the write fails, `stop-reason.txt`, which the workflow
+    writes first, is the record.
+    """
+    args.output.mkdir(parents=True, exist_ok=True)
+    files = []
+    for item in sorted(args.output.iterdir()):
+        try:
+            size = item.stat().st_size if item.is_file() else None
+        except OSError:
+            size = None
+        files.append({"name": item.name, "bytes": size})
+    steps = recorded_steps(args.steps_env)
+    record = {
+        "reason": args.reason,
+        "recorded_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "run_id": os.environ.get("GITHUB_RUN_ID", ""),
+        "run_attempt": os.environ.get("GITHUB_RUN_ATTEMPT", ""),
+        "job": os.environ.get("GITHUB_JOB", ""),
+        "workflow_sha": args.workflow_sha, "tested_sha": args.tested_sha,
+        **({"base_sha": args.base_sha} if args.base_sha else {}),
+        "request_id": args.request_id, "labels": args.labels.split(), "evidence": args.evidence,
+        "steps": steps, "evidence_files": files,
+    }
+    record_path = args.output / "stop-reason.json"
+    draft = args.output.parent / "stop-reason.json.part"
+    try:
+        write_json(draft, record)
+        os.replace(draft, record_path)
+    except OSError:
+        draft.unlink(missing_ok=True)
+        raise
+    ran = sorted(name for name, step in (steps or {}).items() if step["conclusion"] != "skipped")
+    skipped = sorted(name for name, step in (steps or {}).items() if step["conclusion"] == "skipped")
+    print(f"Stopped: {args.reason}. Steps that ran: {', '.join(ran) if ran else 'none'}.")
+    if skipped:
+        print(f"Steps the job skipped: {', '.join(skipped)}.")
+    print(f"Evidence reached: {', '.join(item['name'] for item in files) if files else 'none'}.")
 
 
 def request_at(output):
@@ -1521,11 +1586,23 @@ def main():
     outcome.add_argument("--bazel-step-outcome", help="outcome of the GitHub Actions step that ran Bazel")
     outcome.add_argument("--replay", action="store_true", help="replay saved evidence into replay-proof.json")
     commands.add_parser("cache")
+    stopped_parser = commands.add_parser("stopped")
+    stopped_parser.add_argument("--reason", required=True, help="why the job stopped, such as cancelled")
+    stopped_parser.add_argument("--steps-env", required=True, help="name of the variable holding GitHub's steps context")
+    stopped_parser.add_argument("--workflow-sha", default="")
+    stopped_parser.add_argument("--tested-sha", default="")
+    stopped_parser.add_argument("--base-sha", default="")
+    stopped_parser.add_argument("--labels", default="")
+    stopped_parser.add_argument("--request-id", default="")
+    stopped_parser.add_argument("--evidence", default="")
     for command in commands.choices.values():
         command.add_argument("--output", type=lambda value: Path(value).resolve(), required=True)
     args = parser.parse_args()
     try:
-        {"prepare": prepare, "check": check, "cache": cache, "stage-base": stage_base, "run": run, "collect": collect}[args.command](args)
+        {
+            "prepare": prepare, "check": check, "cache": cache, "stage-base": stage_base,
+            "run": run, "collect": collect, "stopped": stopped,
+        }[args.command](args)
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
         print(f"test-target: {error}", file=sys.stderr)
         return 1

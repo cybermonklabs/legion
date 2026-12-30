@@ -11,9 +11,11 @@ depends_on:
   dispatch-graph: build
   dispatch-identity: build
   dispatch-lib: build
+  dispatch-model: build
   dispatch-platform: build
   dispatch-pmdoc: build
   dispatch-projects: build
+  dispatch-refs: build
   dispatch-text: build
   dispatch-versions: build
   envoy: build
