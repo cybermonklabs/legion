@@ -94,6 +94,7 @@ func carriedChildStops(t *testing.T, rootKey, childKey string, handOver bool, ca
 	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
 	machineClock := &heldClock{at: start}
 	sup.deps.Clock, sup.deps.Timeouts.Stop, sup.deps.Store = machineClock, stopTimeout, trees
+	sup.deps.TaskClaim, sup.deps.TaskProcessHeld = trees.HasTaskClaim, trees.TaskProcessHeld
 	engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour}, quietLogger(), workflowtest.Core)
 	admission := admit.New(records, engine, 2, "legion", quietLogger())
 	clock := start
@@ -159,23 +160,26 @@ func carriedChildStops(t *testing.T, rootKey, childKey string, handOver bool, ca
 		state != string(supervise.StateWorking) || tree != rootKey {
 		t.Fatalf("the implementer's stored claim at the carry = %s in %s, %v; want working in %s", state, tree, err, rootKey)
 	}
-	startsAtTwo := func(withTask bool) (int, error) {
+	startsAtTwo := func() (int, error) {
 		var starts int
 		err := pool.QueryRow(ctx, `select count(*) from outbox where issue = $1 and kind = 'supervise' and payload->>'op' = 'start'
-		and payload->>'role' = 'implementer' and payload->>'generation' = '2' and (not $2::boolean or coalesce(payload->>'task', '') <> '')`, childKey, withTask).Scan(&starts)
+		and payload->>'role' = 'implementer' and payload->>'generation' = '2'`, childKey).Scan(&starts)
 		return starts, err
 	}
 	mu.Lock()
 	asked := reads[childKey]
 	mu.Unlock()
-	if starts, err := startsAtTwo(false); err != nil || asked == 0 || starts != 0 {
+	if starts, err := startsAtTwo(); err != nil || asked == 0 || starts != 0 {
 		t.Fatalf("the carry asked for %d reads of the carried child's tasks and queued %d starts of the implementer at generation 2, %v; want a read and no start: the read of its tasks starts its worker", asked, starts, err)
 	}
-	if err := startPromoted(ctx, pool, engine, *carried, claim.RoleImplementer); err != nil {
-		t.Fatalf("start the carried child's implementer from the read of its tasks: %v", err)
+	var slots int
+	if err := pool.QueryRow(ctx, `select count(*) from slots where issue = $1`, childKey).Scan(&slots); err != nil || slots != 1 {
+		t.Fatalf("the carried child holds %d admission slots after the carry, %v; want the one its task launches under", slots, err)
 	}
-	if starts, err := startsAtTwo(true); err != nil || starts != 1 {
-		t.Fatalf("the read of the carried child's tasks queued %d starts of the implementer at generation 2, %v; want one", starts, err)
+	w, board := nativeTaskRuntime(trees, sup)
+	read := takeFromTheTaskRead(t, ctx, w, board, *carried, dispatch.WorkflowTask{ID: "implement", Role: string(claim.RoleImplementer), Agent: string(claim.RoleImplementer)})
+	if launch, _ := read.launch(); launch.ProcessGeneration != 0 || len(rt.CallsOf("Resume")) != 0 {
+		t.Fatalf("the task launch while the implementer's turn runs in tree %s = %+v with resumes %+v; want no process started for it", rootKey, launch, rt.CallsOf("Resume"))
 	}
 
 	run("the carry's rows while the implementer's turn runs")
@@ -225,22 +229,18 @@ func carriedChildStops(t *testing.T, rootKey, childKey string, handOver bool, ca
 		got.Session != "ses-implementer" || got.SessionFile != "/tmp/implementer.jsonl" {
 		t.Fatalf("the implementer after its turn = %+v; want its turn ended and its process and session kept until a row ends it", got)
 	}
-	var task string
-	if err := pool.QueryRow(ctx, `select payload->>'task' from outbox where kind = 'supervise' and issue = $1
-				and payload->>'op' = 'start' and payload->>'role' = 'implementer' and (payload->>'generation')::int = 2
-				and coalesce(payload->>'task', '') <> ''`, childKey).Scan(&task); err != nil {
-		t.Fatalf("read the implementer's start at generation 2: %v", err)
-	}
-	if want := resumeTaskOf(t, pool, engine, childKey); !implementerStartHolds(task, want, claim.IssueBranch(childKey)) {
-		t.Fatalf("the implementer's start task = %q, want %q with the implementer's branch preparation", task, want)
-	}
 	run("the carry's rows once the implementer has stopped")
 	if spawns := launchesOf("Spawn", architect); len(spawns) != 1 || spawns[0].Spec.Tree != childKey {
 		t.Fatalf("the architect's launches = %+v; want one, in tree %s", spawns, childKey)
 	}
+	if got := machine.Claim(); !got.RunsNothing() || len(launchesOf("Resume", implementer)) != 0 {
+		t.Fatalf("the implementer once the old tree's end ran = %+v with resumes %+v; want it stopped and not yet relaunched: its relaunch is the task launch's",
+			got, launchesOf("Resume", implementer))
+	}
+	launch, launched := read.launch()
 	resumes := launchesOf("Resume", implementer)
-	if len(resumes) != 1 || resumes[0].Spec.Tree != childKey || resumes[0].Spec.ResumeSessionFile != "/tmp/implementer.jsonl" {
-		t.Fatalf("the implementer's resumes = %+v; want its session resumed once, in tree %s", resumes, childKey)
+	if !launched || launch.Claim != implementer || len(resumes) != 1 || resumes[0].Spec.Tree != childKey || resumes[0].Spec.ResumeSessionFile != "/tmp/implementer.jsonl" {
+		t.Fatalf("the task launch once the implementer stopped = %+v (found %t) with resumes %+v; want its session resumed once, in tree %s", launch, launched, resumes, childKey)
 	}
 	if got := machine.Claim(); got.Tree != childKey {
 		t.Fatalf("the implementer's claim names tree %s, want %s", got.Tree, childKey)
