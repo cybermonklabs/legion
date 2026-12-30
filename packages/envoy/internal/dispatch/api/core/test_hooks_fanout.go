@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package core
 
 import (
@@ -23,7 +25,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/pglisten"
 )
 
@@ -92,7 +93,7 @@ func (f *TestHookFanout) Dial(ctx context.Context) (*pgx.Conn, error) {
 	f.key = 0
 	clear(f.Partial)
 	f.mu.Unlock()
-	conn, err := f.Server.Deps.Store.Pool.Dedicated(ctx, store.TestHooksListenerApplicationName)
+	conn, err := f.Server.Deps.Store.Pool.TestHooksListener(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -168,8 +169,8 @@ func (f *TestHookFanout) heard(payload string) {
 	if err := json.Unmarshal([]byte(strings.Join(partial.pieces, "")), &call); err != nil {
 		ack.Status, ack.Body = testHookFailure(http.StatusInternalServerError, "TEST_HOOK_FAILED", "process "+strconv.Itoa(int(key))+" could not read the call: "+err.Error())
 	} else {
-		if call.Hook == HookForgetDatabase && f.Server.Deps.TestHookProcessID != nil {
-			ack.Process = f.Server.Deps.TestHookProcessID()
+		if call.Hook == HookForgetDatabase && f.Server.Deps.TestHooks.ProcessID != nil {
+			ack.Process = f.Server.Deps.TestHooks.ProcessID()
 		}
 		ctx, cancel := context.WithTimeout(f.Lifetime, testHookTimeout)
 		ack.Status, ack.Body = f.Server.runTestHook(ctx, call)
@@ -241,7 +242,7 @@ func (f *TestHookFanout) call(ctx context.Context, call TestHookCall) (int, []by
 	forget := call.Hook == HookForgetDatabase
 	wait := &TestHookWait{
 		acks: map[string]testHookAck{}, arrived: make(chan struct{}, 1),
-		byProcess: forget && f.Server.Deps.TestHookProcessID != nil,
+		byProcess: forget && f.Server.Deps.TestHooks.ProcessID != nil,
 	}
 	f.mu.Lock()
 	f.Waiting[id] = wait
@@ -263,7 +264,7 @@ func (f *TestHookFanout) call(ctx context.Context, call TestHookCall) (int, []by
 		if err != nil {
 			return f.unanswered(ctx, err, "the test-hook processes could not be read from the registry")
 		}
-		if !slices.Contains(awaited, f.Server.Deps.TestHookProcessID()) {
+		if !slices.Contains(awaited, f.Server.Deps.TestHooks.ProcessID()) {
 			return testHookFailure(http.StatusServiceUnavailable, "TEST_HOOK_UNAVAILABLE",
 				"the process answering the forget hook is absent from the serving registry")
 		}
@@ -403,10 +404,10 @@ type TestHookOK struct {
 func (s *Server) RunTestHookEverywhere(w http.ResponseWriter, r *http.Request, call TestHookCall) {
 	var status int
 	var body []byte
-	if s.TestHooks == nil {
+	if s.Hooks.Fanout == nil {
 		status, body = s.runTestHook(r.Context(), call)
 	} else {
-		status, body = s.TestHooks.call(r.Context(), call)
+		status, body = s.Hooks.Fanout.call(r.Context(), call)
 	}
 	if status == http.StatusOK {
 		WriteJSON(w, http.StatusOK, TestHookOK{OK: true})

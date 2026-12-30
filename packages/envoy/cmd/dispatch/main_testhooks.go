@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
@@ -70,9 +71,10 @@ func appTestHooks(boot bootConfig, built *routes.AppContextOptions) {
 	if testHooksOff {
 		return
 	}
-	built.TestHooksEnabled = true
-	built.SafeDeleteHooks = boot.SafeDeleteHooks
-	built.BeforeDeliveryCommit = beforeDeliveryCommit(boot.DeliveryCommit)
+	built.TestHooks.Enabled = true
+	built.TestHooks.SafeDelete = boot.SafeDeleteHooks
+	built.TestHooks.FrozenSearch = boot.GoingFrozenSearch
+	built.TestHooks.BeforeDeliveryCommit = beforeDeliveryCommit(boot.DeliveryCommit)
 }
 
 // processIDTestHook gives the forget hook this process's serving registration ID, by which each
@@ -81,7 +83,7 @@ func processIDTestHook(registered func() string, built *routes.AppContextOptions
 	if testHooksOff {
 		return
 	}
-	built.TestHookProcessID = registered
+	built.TestHooks.ProcessID = registered
 }
 
 // registrationTestHooks makes the registration notify the test hooks' fanout at its
@@ -124,7 +126,7 @@ func repairTestHooks(deps *core.Deps) {
 	if testHooksOff {
 		return
 	}
-	deps.TestHooksEnabled = true
+	deps.TestHooks.Enabled = true
 }
 
 const deferredIndexBuildDoneLine = "dispatch: deferred index migration pass ended"
@@ -176,4 +178,23 @@ type giveUpTimeouts struct{ at clock.Deadline }
 
 func (g giveUpTimeouts) WithTimeout(ctx context.Context, bound time.Duration) (context.Context, context.CancelFunc) {
 	return g.at.WithTimeout(clock.Real(), ctx, bound)
+}
+
+const blockIndexTestWakeChannel = "dispatch_test_block_index"
+
+type blockIndexTestWake struct{ wake <-chan struct{} }
+
+func blockIndexTestWakeOf(boot bootConfig, wakeFor func(jobID, string) <-chan struct{}) blockIndexTestWake {
+	if !boot.BlockIndexTestWake {
+		return blockIndexTestWake{}
+	}
+	return blockIndexTestWake{wake: wakeFor(jobBlockIndexReconciliation, blockIndexTestWakeChannel)}
+}
+
+func (w blockIndexTestWake) run(ctx context.Context, documents *docs.Service, leases duty.Leases) bool {
+	if w.wake == nil {
+		return false
+	}
+	documents.RunBlockIndexReconciliationOnWake(ctx, leases, w.wake)
+	return true
 }
