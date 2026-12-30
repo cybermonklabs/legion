@@ -867,6 +867,32 @@ func checkReopenedMembers(t *testing.T) {
 	if resumes := resumesOf(rt, earlier); len(resumes) != 0 {
 		t.Fatalf("the member's planner came back on %+v, want it left down: no read of the member's tasks names a task of the planner", resumes)
 	}
+	if m, found := sup.Machine(worker); found {
+		testwait.Returns(t, "TESTER-PROBE the implementer's machine", m.Wait)
+		before := m.Claim()
+		t.Logf("TESTER-PROBE before register: state=%v generation=%d pending=%+v", before.State, before.Generation, before.Pending)
+		if err := m.Handle(ctx, supervise.RequestRegister{Claim: worker, Generation: before.Generation, Session: "ses-implementer", SessionFile: "/tmp/implementer.jsonl"}); err != nil {
+			t.Logf("TESTER-PROBE register: %v", err)
+		}
+		testwait.Returns(t, "TESTER-PROBE the implementer's machine after register", m.Wait)
+		calls := 0
+		daemon.settle(t, sup, rt, root, architect, todo, "TESTER-PROBE the registered implementer's brief", func() bool {
+			calls++
+			held := m.Claim()
+			return calls > 40 || held.Pending != nil && held.Pending.Task != ""
+		}, tick)
+		after := m.Claim()
+		t.Logf("TESTER-PROBE after register (%d settle checks): state=%v pending=%+v", calls, after.State, after.Pending)
+		if p := after.Pending; p != nil {
+			t.Logf("TESTER-PROBE brief text:\n%s", p.Task)
+			want := "Work on task " + importedTaskKey(definition) + " of " + member.Key + " as implementer."
+			if !strings.HasPrefix(p.Task, want) || p.TaskLaunch == nil || *p.TaskLaunch != launch.TaskLaunch {
+				t.Errorf("TESTER-PROBE the registered implementer holds %+v, want the brief rendered from attempt %s (%q...)", p, granted[0], want)
+			}
+		} else {
+			t.Errorf("TESTER-PROBE the registered implementer holds no delivery")
+		}
+	}
 	var left int
 	if err := pool.QueryRow(ctx, `select count(*) from outbox where issue = $1 and kind = 'supervise'`, member.Key).Scan(&left); err != nil {
 		t.Fatal(err)
