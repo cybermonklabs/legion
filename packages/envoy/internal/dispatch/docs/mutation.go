@@ -2593,10 +2593,10 @@ func latestVersion(ctx context.Context, tx pgx.Tx, artifactID string) (latestVer
 			return pending, nil
 		}
 	}
-	return newestVersion(ctx, tx, artifactID)
+	return newestVersionRow(ctx, tx, artifactID)
 }
 
-func newestVersion(ctx context.Context, q versions.Querier, artifactID string) (latestVersionRow, error) {
+func newestVersionRow(ctx context.Context, q versions.Querier, artifactID string) (latestVersionRow, error) {
 	metadata, stored, docUpdateVersion, err := versions.Newest(ctx, q, artifactID)
 	if err != nil {
 		return latestVersionRow{}, fmt.Errorf("read latest document version: %w", err)
@@ -2647,7 +2647,7 @@ func (s *Service) ChangedSinceVersion(ctx context.Context, artifactID, markdown 
 	if err != nil || !changed {
 		return false, err
 	}
-	latest, err := newestVersion(ctx, s.store.Pool, artifactID)
+	latest, err := newestVersionRow(ctx, s.store.Pool, artifactID)
 	if err != nil {
 		return false, err
 	}
