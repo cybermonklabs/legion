@@ -1,7 +1,7 @@
+import { Field, Input } from "@legion/design/ui";
 import type { Column } from "@tanstack/react-table";
 import type { ReactNode } from "react";
 import { surfaceMutedHoverBg, tableFilterActive, textMutedOnCanvas } from "../theme/classes";
-import { borderDefault, surfaceBg } from "../theme/shell-classes";
 import { FUNNEL_PATH } from "./bar-look";
 import { CONTROL, type ControlSize, glyphTarget } from "./control-names";
 import type { RowNoun } from "./DataTable";
@@ -59,15 +59,15 @@ export function ColumnFilter<TData>({
         title={named}
       >
         {() => (
-          <input
-            aria-label={`Filter ${name}`}
-            className={`m-1 rounded-md border px-2 py-1 text-sm ${borderDefault} ${surfaceBg}`}
-            // biome-ignore lint/a11y/noAutofocus: the panel opens to type a filter
-            autoFocus
-            onChange={(event) => column.setFilterValue(event.target.value || undefined)}
-            placeholder={`${name} contains…`}
-            value={value}
-          />
+          <div className="p-1">
+            <Field label={`Filter ${name}`} labelHidden>
+              <Input
+                onChange={(event) => column.setFilterValue(event.target.value || undefined)}
+                placeholder={`${name} contains…`}
+                value={value}
+              />
+            </Field>
+          </div>
         )}
       </PanelTrigger>
     );
