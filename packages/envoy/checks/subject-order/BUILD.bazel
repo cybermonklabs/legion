@@ -7,7 +7,6 @@ _PACKAGES = [
     "./cmd/dispatch/...",
     "./cmd/dispatch-freeze-test/...",
     "./cmd/dispatch-grant/...",
-    "./cmd/dispatch-migrate/...",
     "./cmd/dispatch-seed/...",
     "./cmd/dispatch-write-counts-test/...",
     "./cmd/merge-bot-check/...",

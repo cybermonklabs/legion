@@ -18,6 +18,17 @@ delivery_rank_tests()
 # gazelle:exclude nats-census
 # gazelle:exclude red-at-base
 
+[
+    fail("Design plugins must stay in //scripts, not //scripts/%s" % child)
+    for child in subpackages(
+        include = [
+            "biome-design",
+            "biome-design/**",
+        ],
+        allow_empty = True,
+    )
+]
+
 bun_script_test(
     name = "check_biome_design",
     size = "small",
@@ -32,7 +43,7 @@ bun_script_test(
         "//packages/dispatch:design_lint_sources",
         "//packages/proof-editor:design_lint_sources",
         "@design_lint_base//:base",
-    ] + glob(["biome-design/*.grit"]),
+    ] + glob(["biome-design/**/*.grit"]),
     directory = "",
     env = {"DESIGN_LINT_BASE_STATE": "$(rlocationpath @design_lint_base//:base)"},
     tools = [
@@ -51,8 +62,10 @@ bun_script_test(
     data = [
         "check-biome-design.sh",
         "check-biome-design.test.sh",
+        "//:.gitignore",
+        "//:biome.design.jsonc",
         "//bazel/sh:test-lib.sh",
-    ],
+    ] + glob(["biome-design/**/*.grit"]),
     directory = "",
     tools = [
         "git",
@@ -726,6 +739,33 @@ bun_script_test(
     tools = ["node"],
 )
 
+bun_test(
+    name = "bun_test_generate_role_files",
+    size = "small",
+    timeout = "short",
+    srcs = ["generate-role-files.test.ts"],
+    bun_args = ["scripts/generate-role-files.test.ts"],
+    data = [
+        "activate-role.sh",
+        "codex-skill-transform.ts",
+        "generate-role-files.ts",
+        "install-role-files.sh",
+        "//:.legion/roles/architect.md",
+        "//:.legion/roles/implementer.md",
+        "//:.legion/roles/merger.md",
+        "//:.legion/roles/planner.md",
+        "//:.legion/roles/reviewer.md",
+        "//:.legion/roles/tester.md",
+        "//packages/daemon:docker/worker.Dockerfile",
+        "//packages/pi-legion:extensions/legion.ts",
+        "//packages/pi-legion:package.json",
+        "//packages/pi-shared:srcs",
+        "//skills:tree",
+    ],
+    directory = "",
+    script = None,
+)
+
 filegroup(
     name = "e2e_files",
     srcs = glob(["e2e/**"]),
@@ -767,6 +807,7 @@ tool_harness_test(
 exports_files(
     [
         "bundled-dependencies.ts",
+        "codex-skill-transform.ts",
         "fronted-pack-skills.sh",
         "daemon-contract.sh",
         "pi-plugin-prepack.sh",

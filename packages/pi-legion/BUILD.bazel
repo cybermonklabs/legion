@@ -642,6 +642,11 @@ exports_files(
     visibility = ["//visibility:public"],
 )
 
+exports_files(
+    ["extensions/legion.ts"],
+    visibility = ["//scripts:__pkg__"],
+)
+
 filegroup(
     name = "changelog",
     srcs = [".changie.yaml"] + glob(

@@ -236,6 +236,7 @@ harness_test(
 
 postgres_server(
     name = "server_dispatch",
+    medium_shm_mib = 2048,
     snapshot = ":dispatch_snapshot",
     visibility = ["//visibility:public"],
 )

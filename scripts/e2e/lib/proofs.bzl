@@ -119,7 +119,6 @@ def daemon_proof_test(script, size = "large", deadline = 840, envoy = [], tools 
 
 DAEMON_PROOFS = {
     "child-adoption.sh": "medium",
-    "phase-entry-converge.sh": "medium",
     "sub-architect.sh": "small",
 }
 

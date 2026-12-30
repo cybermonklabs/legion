@@ -190,7 +190,9 @@ jobs:
           selection="$RUNNER_TEMP/selection.txt"
           printf '%s\n' "$BAZEL_DISK_CACHE_TARGETS" > "$selection"
           if [[ "$BAZEL_DISK_CACHE_TARGETS" == '//...' ]]; then
-            python3 -I "$GITHUB_WORKSPACE/.github/scripts/main-cache-parts.py" divide "$selection" "$parts" > /dev/null
+            # build-parts keeps the runner-bound shards in one part: this job runs no test, so their
+            # binary needs one build, not one for each of main-cache's parts of them.
+            python3 -I "$GITHUB_WORKSPACE/.github/scripts/main-cache-parts.py" build-parts "$selection" "$parts" > /dev/null
           else
             # A manual run that names its own targets is one part: the divider reads labels, not patterns.
             mkdir -p "$parts"
