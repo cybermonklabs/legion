@@ -880,17 +880,23 @@ go_test rule //{root}/api/tests/issues:issue_key_census_test
         result = self.select(head, kept, fails=True)
         self.assertIn(f'Bazel lists no small nonmanual test at {target}', result.stderr)
 
-    def test_a_scripts_change_that_drops_the_design_check_fails(self):
-        target = '//scripts:check_biome_design'
+    def drop_design_label(self, dropped, kept):
+        target = f'//scripts:{dropped}'
         self.write('scripts/BUILD.bazel')
         self.base = self.commit()
-        self.write('scripts/BUILD.bazel', 'no design check')
+        self.write('scripts/BUILD.bazel', 'without ' + dropped)
         head = self.commit()
-        kept = 'source file //scripts:BUILD.bazel\nbun_test rule //scripts:check_biome_design_test\n'
-        self.comparison(kept + f'bun_test rule {target}\n')
-        self.results(kept, path='present')
-        result = self.select(head, kept, fails=True)
+        rows = f'source file //scripts:BUILD.bazel\nbun_test rule //scripts:{kept}\n'
+        self.comparison(rows + f'bun_test rule {target}\n')
+        self.results(rows, path='present')
+        result = self.select(head, rows, fails=True)
         self.assertIn(f'Bazel lists no small nonmanual test at {target}', result.stderr)
+
+    def test_a_scripts_change_that_drops_the_design_check_fails(self):
+        self.drop_design_label('check_biome_design', 'check_biome_design_test')
+
+    def test_a_scripts_change_that_drops_the_design_rules_test_fails(self):
+        self.drop_design_label('check_biome_design_test', 'check_biome_design')
 
     def test_a_change_of_a_pin_or_the_tools_selects_the_worker_pin_test(self):
         related = runpy.run_path(str(SCRIPT))['related_targets']

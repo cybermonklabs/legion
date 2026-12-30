@@ -307,7 +307,7 @@ func (w *TaskWorkflow) importedLaunchesPlaced(plan TaskImportPlan, a TaskImportA
 		}
 		switch place.Workspace {
 		case "issue":
-			if place.PlaceKey != branch && place.PlaceKey != w.Issue && (place.PlaceKey != own || placeNamesAnIssue(own)) {
+			if place.PlaceKey != branch && place.PlaceKey != w.Issue && (place.PlaceKey != own || placeNamesAnotherIssue(own, w.Issue)) {
 				return false
 			}
 		case "worktree":
@@ -323,10 +323,10 @@ func (w *TaskWorkflow) importedLaunchesPlaced(plan TaskImportPlan, a TaskImportA
 	return true
 }
 
-func placeNamesAnIssue(key string) bool {
+func placeNamesAnotherIssue(key, issue string) bool {
 	first, _, _ := strings.Cut(key, "/")
 	first, _, _ = strings.Cut(first, ".")
-	return strings.HasPrefix(key, "legion/") || dispatchtext.IsIssueKey(strings.ToUpper(first))
+	return strings.HasPrefix(key, "legion/") || (!strings.EqualFold(first, issue) && dispatchtext.IsIssueKey(strings.ToUpper(first)))
 }
 
 func importedTaskDefinitions(input TaskImportPlan) []PlanTask {

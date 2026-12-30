@@ -130,6 +130,35 @@ func TestAPlanlessWorkflowImportRefusesADifferentPlanIssue(t *testing.T) {
 	(&unbornIssues{tour: tour}).RunOnBase(t, row)
 }
 
+func TestAnImportedLaunchMayBePlacedOnItsTasksBlockOnlyInThePathIssue(t *testing.T) {
+	t.Parallel()
+	tour := testserver.NewRouteTour(t)
+	other := tour.Issue(t).Key
+	for _, test := range []struct {
+		name   string
+		owner  func(issue string) string
+		status int
+	}{
+		{"the block of the path issue's plan", func(issue string) string { return issue }, http.StatusOK},
+		{"the block of another issue's plan", func(string) string { return other }, http.StatusConflict},
+		{"the block of an issue whose key starts with the path issue's", func(issue string) string { return issue + "2" }, http.StatusConflict},
+		{"the block of another issue's plan in lower case", func(string) string { return strings.ToLower(other) }, http.StatusConflict},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			_, request := taskImportOfWorkAlone(t, tour, core.ApiRouteForTest{})
+			body, block := tourBodyMap(t, request.Body), "$/plan-md#work@1"
+			setting(map[string]any{"plan.tasks.0.block_id": block, "attempts.0.launches.0.placement.place_key": block})(body, test.owner(request.Path["key"]))
+			request.Body = body
+			answer := tour.Send(t, tour.MountedRoute(t, "PUT /api/v2/issues/{key}/workflow/import"), request, "")
+			if test.status == http.StatusOK {
+				apitest.WantStatus(t, "import a launch placed on its task's block", answer, http.StatusOK)
+				return
+			}
+			apitest.RequireRefused(t, answer, test.status, "RUN_REPORT_CONFLICT")
+		})
+	}
+}
+
 func TestTheIssueKeyCensusPartsHoldEveryRow(t *testing.T) {
 	t.Parallel()
 	tour := testserver.NewRouteTour(t)
