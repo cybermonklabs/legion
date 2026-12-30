@@ -2243,7 +2243,11 @@ Each server reports the entry at `/varz`, as `metadata."envoy-file"`, and in its
 So a server that has not taken the file of now names another one.
 The entry changes with every change of the file.
 On a hub without a layout step it rolls no pod.
-A program that changes the text of the file writes the entry anew with `natslayout.RenewFileEntry`, which keeps the name.
+A program that changes the text of the file writes the entry anew:
+
+- On a hub without a layout step, with `natslayout.RenewFileEntry`, which keeps the name.
+- On a hub with one, with `natslayout.WithFileEntry` and the name that `hubfile.ConfigMapName` gives for the new text.
+  The ConfigMap's name holds the hash of the text there, and `infra/hubfile` refuses a new text under the old name.
 
 **Before the component writes the entry on a stack,** run a release that knows it everywhere the hub's file is read: `barrier-read`, `step-read` and the legacy-subjects gate.
 An older release refuses a file with the entry.
@@ -2299,6 +2303,7 @@ So on a hub with a layout step (`accountLayout`) no server reloads a changed fil
 - Each pod mounts both in its volume `hub-file`, so a server never starts with one file of a deploy and the other file of another.
 - The config reloader stays beside each server and acts on a renewed WebSocket certificate alone.
 - A change that this page describes as a reload, such as a user or a stage of `routeAuthorization`, restarts the servers too.
+  So `envoy-infra routes record` and `routes check` refuse this hub: bring the routes' password up to a clean `routes check` before the first layout step ([Route authorization](#route-authorization)).
 
 Find the file with `infra/hubfile`, or by hand in the StatefulSet's volume `hub-file`, which is `config` on a hub with no layout step.
 `<name>-config` does not hold it.
@@ -2336,6 +2341,9 @@ A hub that begins with a layout step has no `auth.conf` in `<name>-config` from 
 
 **A held roll.** The component sets no `partition` on the StatefulSet, and keeps one that a stack sets with a Pulumi transform.
 A server below the partition keeps its file, also when it restarts.
+The transform that sets `partition` also sets the annotation `pulumi.com/skipAwait: "true"` on the StatefulSet.
+Without it, Pulumi waits until every server has the new pod template, and the deploy fails after ten minutes.
+With it, a deploy passes before the servers have restarted, so take both out together when the hold ends.
 
 **Going back.** Apply the earlier configuration.
 The earlier text has the earlier name, and the component takes over the ConfigMap that still has it, or makes it again.
@@ -2343,11 +2351,23 @@ A server that still runs that file does not restart.
 To go back to a file without a step, unset `accountLayout` and `dropSharedAuthConf` in one deploy.
 `<name>-config` gets the file before the first server restarts.
 
+**After a deploy whose process was killed,** Pulumi's record may not hold what that deploy wrote.
+A deploy of the earlier file then changes nothing and still passes.
+So go back in three steps:
+
+1. Run `pulumi cancel` if the stack is still locked.
+   A state in a bucket stays locked.
+2. Run `pulumi refresh --target <URN of the StatefulSet>`.
+   A refresh of the whole stack also takes in every other difference, in the middle of a repair.
+3. Deploy the earlier file.
+
 **Old ConfigMaps stay.** Nothing deletes a `<name>-config-<hash>`, because a server that needs it could not start.
 Delete one by hand when no pod and no ControllerRevision of the StatefulSet names it.
 Pulumi makes one that is needed again.
 If one that is still in use was deleted, run `pulumi refresh` and then deploy.
 A deploy alone does not bring it back, and a server that restarts before that cannot start.
+The two bring back only the file of the configuration that you deploy.
+In a held roll, a server below the partition still needs the earlier file, and only a deploy of the earlier configuration brings that one back.
 
 **After a destroy,** `<name>-config` stays too, also for a hub that never had a layout step.
 The component takes over a `<name>-config-<hash>` that is there, and not `<name>-config`.
@@ -2524,6 +2544,14 @@ finished:
 | `routes` | Also `routes: $NATS_ROUTE_URLS` in the `cluster` block. | The reloader applies it: each server presents the credential on the routes it opens. |
 | `authorization` | Also `authorization { user: "route", password: $NATS_ROUTE_PASSWORD }` in the `cluster` block. | The reloader applies it: each server refuses a route that does not present the credential. |
 
+**On a hub with a layout step, no stage is a reload.** Each stage restarts the servers one after
+another, which drops each server's clients
+([A file with accounts comes by a restart](#a-file-with-accounts-comes-by-a-restart)). Each server's
+log then begins after `env`, so `routes record` and `routes check`, below, refuse such a hub, and no
+other command judges a password there. So bring the routes' password through the three stages, up to
+a clean `routes check`, before the first layout step. What this section says of a reload holds on a
+hub without one.
+
 The component renders no TLS for the cluster, so NATS sends each route URL's password unencrypted,
 on every route a server opens. The route URLs name the pods by their headless Service, by the
 absolute name `<n>-<i>.<n>-headless.<namespace>.svc.cluster.local.:6222` with the trailing dot,
@@ -2609,6 +2637,9 @@ envoy-infra routes record --namespace envoy --statefulset envoy-nats --out route
 # once authorization has reached every pod:
 envoy-infra routes check --namespace envoy --statefulset envoy-nats --record routes-record.json
 ```
+
+Both exit 2, before they read a pod, on a hub whose StatefulSet has the volume `hub-file`, as each
+hub with a layout step has. That refusal says nothing of the password.
 
 `routes record` saves each pod's `uid`, its nats container's `restartCount` and `startedAt`, the
 time, and the cluster it read: the kubeconfig context it read through, its cluster's API server,

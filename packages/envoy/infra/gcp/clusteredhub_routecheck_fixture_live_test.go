@@ -325,6 +325,8 @@ func (h *stagedHub) Cluster(context.Context) (routes.Cluster, error) {
 	return routes.Cluster{Context: "local", Server: "https://127.0.0.1"}, nil
 }
 
+func (h *stagedHub) Volumes(context.Context) ([]string, error) { return []string{"config"}, nil }
+
 func (h *stagedHub) Pods(context.Context) ([]routes.Pod, error) {
 	var pods []routes.Pod
 	for i, s := range h.servers {
