@@ -5,6 +5,7 @@ package issues_test
 import (
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"testing"
 	"time"
 
@@ -19,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
+	"github.com/sjawhar/envoy/internal/dispatch/usecases/asking"
 )
 
 func closeRigOnALiveDefaultBranchCheck(t *testing.T) testserver.CloseRig {
@@ -48,6 +50,59 @@ func TestAVerifiedCloseAnInstallOvertakesReadsItsChecksAgain(t *testing.T) {
 	if records, closed := rig.CloseRecords(t), rig.Events(t, "issue.closed"); records != 1 || closed != 0 || rig.Status(t) == "done" {
 		t.Fatalf("%d close answers and %d issue.closed events are stored, status %s; want one answer, no event and an open issue", records, closed, rig.Status(t))
 	}
+}
+
+//nolint:paralleltest // it installs a process-wide block schema.
+func TestATokensCloseAnInstallOvertakesNamesItsPersonAndTokenOnce(t *testing.T) {
+	apitest.UseServedBlockSchema(t)
+	rig := testserver.NewCloseRig(t, "VCPT")
+	rig.ProtectedMerge(t, 70)
+	token := testserver.PersonalTokenHolding(t, rig.Database, model.ScopePerson)
+	act := &model.ActorAct{TokenID: apitest.PersonalTokenID(t, rig.Database, token), TokenName: "probe", Scopes: []string{model.ScopePerson}}
+	testserver.AwaitBackgroundWrites(t, rig.Served)
+	testserver.AwaitSettledDocuments(t, rig.Database)
+	revision := rig.Revision(t)
+	checks := apitest.InstallAtDirectCommit(t, apitest.SchemaWithAttribute(t, "check", "when", apitest.HideFromMarkdown))
+	response := rig.Close(t, testserver.TourBearer(token), uuid.NewString(), revision)
+	docs.OnTransactionSchemaCheckForTest(nil)
+	record := testserver.WantClosed(t, response, core.CloseOutcomeClosedForTest)
+	if checks.Load() < 2 {
+		t.Fatalf("the close reached %d commits, want a repeat after the first", checks.Load())
+	}
+	if want := (core.IssueCloseActorForTest{Kind: "user", ID: "alice"}); record.Actor != want {
+		t.Errorf("the close answered actor %+v, want %+v", record.Actor, want)
+	}
+	if mark := rig.ClosedMark(t); mark == nil || mark.Actor.Kind != "user" || mark.Actor.ID != "alice" || !reflect.DeepEqual(mark.Actor.Act, act) {
+		t.Errorf("the issue.closed marks %+v, want user alice with act %+v", mark, act)
+	}
+	if records, closed := rig.CloseRecords(t), rig.Events(t, "issue.closed"); records != 1 || closed != 1 {
+		t.Errorf("%d close answers and %d issue.closed events are stored, want one of each", records, closed)
+	}
+}
+
+//nolint:paralleltest // it installs a process-wide block schema.
+func TestASweepAnInstallOvertakesWritesHowTheAskEnded(t *testing.T) {
+	apitest.UseServedBlockSchema(t)
+	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Settle: time.Hour})
+	issue := apitest.CreateInteractionIssue(t, handler, "SWEEP", "Swept across an install", apitest.CloseDecision)
+	if err := api.ServerDepsForTest(served).Docs.SettleIssueDocuments(t.Context(), issue.Key); err != nil {
+		t.Fatalf("settle the spec: %v", err)
+	}
+	decision := apitest.RequireBlockAsk(t, handler, issue.Key, issue.PrimaryArtifactID, "close-decision")
+	apitest.SeedExec(t, database, "resolve the ask in its row alone", `
+		update asks set state = 'resolved', resolution = '{"kind":"resolved","reason":"Settled.","actor":{"kind":"user","id":"alice"},"at":"2026-01-01T00:00:00Z"}'
+		where id = $1`, decision)
+	apitest.SeedExec(t, database, "close the issue in its row alone", `update issues set status = 'done', closed_at = now() where key = $1`, issue.Key)
+	checks := apitest.InstallAtDirectCommit(t, apitest.SchemaWithAttribute(t, "check", "when", apitest.HideFromMarkdown))
+	err := api.ServerAskUsesForTest(served).SweepClosed(t.Context(), asking.ClosedIssue{Key: issue.Key, Hold: core.HoldClosedIssueForTest(issue.Key)}, model.Actor{Kind: "user", ID: "alice"})
+	docs.OnTransactionSchemaCheckForTest(nil)
+	if err != nil {
+		t.Fatalf("the sweep: %v", err)
+	}
+	if checks.Load() < 2 {
+		t.Fatalf("the sweep reached %d commits, want a repeat after the first", checks.Load())
+	}
+	apitest.RequireLiveText(t, handler, issue.PrimaryArtifactID, `#close-decision state="resolved"`)
 }
 
 //nolint:paralleltest // it installs a process-wide block schema.

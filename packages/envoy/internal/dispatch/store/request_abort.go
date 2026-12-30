@@ -341,7 +341,8 @@ func countForeignCancels(next pgconn.PgErrorHandler) pgconn.PgErrorHandler {
 // whether COMMIT reached the server.
 //
 // It first clears what the transaction's statements left on the connection (ClearArguments), since
-// pgx would do that just before the COMMIT, and where that fails it sends no COMMIT.
+// pgx would do that just before the COMMIT, and where that fails it sends no COMMIT. The check of a
+// CommitChecked comes after that round trip, with only the COMMIT left to send.
 func Commit(ctx context.Context, tx pgx.Tx) error {
 	err := clearConnection(ctx, tx.Conn(), 'T')
 	if ctx.Err() == context.Canceled {
@@ -351,7 +352,27 @@ func Commit(ctx context.Context, tx pgx.Tx) error {
 		_ = Rollback(ctx, tx)
 		return &CommitNotSentError{Err: err}
 	}
+	if check, held := ctx.Value(commitCheckKey{}).(func() error); held {
+		if err := check(); err != nil {
+			_ = Rollback(ctx, tx)
+			return &BeforeCommitError{Err: err}
+		}
+	}
 	return tx.Commit(ctx)
+}
+
+type commitCheckKey struct{}
+
+// CommitChecked commits tx and calls check with only the database's COMMIT left to send: after every
+// BeforeCommit step, and after Commit cleared the connection. Both send statements, and what check
+// compares can change while they run. An error rolls the transaction back, and CommitChecked
+// returns it as a *BeforeCommitError. A tx that no Pool tracks takes no BeforeCommit step.
+func CommitChecked(ctx context.Context, tx pgx.Tx, check func() error) error {
+	checked := context.WithValue(ctx, commitCheckKey{}, check)
+	if _, tracked := tx.(*trackedTx); tracked {
+		return tx.Commit(checked)
+	}
+	return Commit(checked, tx)
 }
 
 // Rollback rolls tx back on ctx, and once ctx has ended canceled, on a context of its own with

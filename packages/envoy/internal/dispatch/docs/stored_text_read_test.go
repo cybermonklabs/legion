@@ -195,10 +195,17 @@ func TestStoredTextReadReadsTheRoomForAVersionOfAnotherRendererVersion(t *testin
 			service, artifactID := newTestService(t)
 			service.settle = time.Hour
 			seedSettledDocument(t, service, artifactID, looseList)
-			respellLatestVersion(t, service.store, artifactID, respelledLooseList, pmdoc.RendererVersion)
-			if markdown, _, err := service.TextWithToken(context.Background(), artifactID); err != nil || markdown != respelledLooseList {
-				t.Fatalf("with this build's renderer version the read answered %q (%v), want the stored %q",
-					markdown, err, respelledLooseList)
+			if markdown, _, err := service.TextWithToken(context.Background(), artifactID); err != nil || markdown != looseList {
+				t.Fatalf("with this build's renderer version the read answered %q (%v), want %q", markdown, err, looseList)
+			}
+			for _, stored := range []struct {
+				renderer int
+				served   bool
+			}{{pmdoc.RendererVersion, true}, {version.renderer, false}} {
+				respellLatestVersion(t, service.store, artifactID, looseList, stored.renderer)
+				if _, _, served, err := service.storedText(context.Background(), artifactID); err != nil || served != stored.served {
+					t.Fatalf("the text that renderer version %d stored is served %t (%v), want %t", stored.renderer, served, err, stored.served)
+				}
 			}
 			respellLatestVersion(t, service.store, artifactID, respelledLooseList, version.renderer)
 

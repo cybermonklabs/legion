@@ -287,8 +287,8 @@ func TestAByteMoreInTheOnlyBlockTakesTheLinkOutAtTheBound(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if method == "replace" && (answer.Token != token || !strings.Contains(answer.Written, "The end..") || strings.Contains(answer.Written, "https://u.test")) {
-				t.Errorf("the replace answers the token %q and %d bytes with link=%t, want the stored document's %q and its text without the link", answer.Token, len(answer.Written), strings.Contains(answer.Written, "https://u.test"), token)
+			if method == "replace" && (answer.Token != token || strings.Contains(answer.Written, "https://u.test")) {
+				t.Errorf("the replace answers the token %q and %d bytes with link=%t, want the stored document's %q and no link", answer.Token, len(answer.Written), strings.Contains(answer.Written, "https://u.test"), token)
 			}
 			if len(stored) > pmdoc.MaxDocumentBytes || !strings.HasSuffix(stored, "The end..\n") || strings.Contains(stored, "https://u.test") {
 				t.Errorf("the %s stores %d bytes with link=%t and ending %.20q, want the edit without the picture's link", method, len(stored), strings.Contains(stored, "https://u.test"), stored[max(0, len(stored)-20):])

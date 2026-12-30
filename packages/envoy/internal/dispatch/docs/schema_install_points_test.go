@@ -118,8 +118,11 @@ func TestAPlainTextReadOfADocumentOpenedAfterAnInstallAnswersTheInstalledSchema(
 func TestAnEditThatDroppedItsImageLinksKeepsThemWhereAnInstallMakesRoom(t *testing.T) {
 	useCalloutKindUncreatable(t)
 	const link = "https://u.test"
-	const prefix, suffix = ":::callout{#c1}\nInside the callout.\n:::\n\n", "\n\n[![x](i.png)](" + link + ") The end.\n"
+	const prefix, suffix = ":::callout{#c1 title=\"\"}\nInside the callout.\n:::\n\n", "\n\n[![x](i.png)](" + link + ") The end.\n"
 	service, id := newResidentReadService(t, prefix+strings.Repeat("a", pmdoc.MaxDocumentBytes-len(prefix)-len(suffix)-1)+suffix)
+	if before, err := service.Text(context.Background(), id); err != nil || len(before) != pmdoc.MaxDocumentBytes-1 || !strings.Contains(before, link) {
+		t.Fatalf("the document holds %d bytes with link=%t before the edit (%v), want %d with it", len(before), strings.Contains(before, link), err, pmdoc.MaxDocumentBytes-1)
+	}
 	installRespellingSchema(t)
 	installAtSchemaCheck(t, service, 1, func() {
 		if err := pmdoc.Install(pmdoctest.CalloutKindCreatableSince(t, pmdoc.BuiltSchemaVersion()+1)); err != nil {

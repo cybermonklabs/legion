@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -17,7 +18,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const newlyWaitingAsk = ":::ask{#q-install}\nA newly waiting question.\n:::\n"
@@ -125,6 +128,49 @@ func TestARepeatedWriteAnswersOnlyThePeopleItsLastAttemptReached(t *testing.T) {
 				t.Fatalf("%d mentions of the person are stored, want none", recorded)
 			}
 		})
+	}
+}
+
+// The second comment waits for its turn on the issue when the install overtakes the first one, whose
+// next run opens a turn of its own.
+//
+//nolint:paralleltest // it installs a process-wide block schema.
+func TestAWriteAnInstallOvertakesAndTheOneWaitingForItsTurnAreEachStoredOnce(t *testing.T) {
+	apitest.UseServedBlockSchema(t)
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: time.Hour})
+	issue := apitest.CreateInteractionIssue(t, handler, "SCHEMA", "Two writers and an install", "Plain spec.").Key
+	post := func(body string) *httptest.ResponseRecorder {
+		return apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue+"/comments", map[string]any{"body": body}, "alice")
+	}
+	installed := pmdoctest.CalloutKindCreatableSince(t, 2)
+	second := make(chan *httptest.ResponseRecorder, 1)
+	var checks atomic.Int32
+	docs.OnTransactionSchemaCheckForTest(func() {
+		if checks.Add(1) > 1 {
+			return
+		}
+		go func() { second <- post("The second comment.") }()
+		if answer, early := storetest.AwaitWriterInMemory(t, database, "the second comment", second); early {
+			t.Errorf("the second comment ended with %d during the first one's turn, want it to wait", answer.Code)
+			second <- answer
+		}
+		if err := pmdoc.Install(installed); err != nil {
+			t.Errorf("install a schema at the first commit: %v", err)
+		}
+	})
+	testcleanup.Add(t, func() { docs.OnTransactionSchemaCheckForTest(nil) })
+	first := post("The first comment.")
+	other := testwait.Receive(t, "the second comment's answer", second)
+	if first.Code != http.StatusCreated || other.Code != http.StatusCreated {
+		t.Fatalf("the comments = %d %s and %d %s, want 201 for each", first.Code, first.Body.String(), other.Code, other.Body.String())
+	}
+	if reached := checks.Load(); reached != 3 {
+		t.Errorf("the comments reached %d commits, want the first one's two and the second one's", reached)
+	}
+	for _, body := range []string{"The first comment.", "The second comment."} {
+		if stored := apitest.CountRows(t, database, `select count(*) from comments where issue_key = $1 and body = $2`, issue, body); stored != 1 {
+			t.Errorf("%d comments read %q, want one", stored, body)
+		}
 	}
 }
 

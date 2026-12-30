@@ -8,6 +8,8 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/multitracer"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
@@ -107,6 +109,82 @@ func TestAnInstallDuringABeforeCommitStepRepeatsTheTransaction(t *testing.T) {
 			}
 			if rows != 1 || attempt != 2 || !marked || steps != 2 {
 				t.Fatalf("stored rows=%d attempt=%d marked=%t after %d steps, want only the second attempt, marked by the second step", rows, attempt, marked, steps)
+			}
+		})
+	}
+}
+
+type installAtCommitCleanup struct{ install func() }
+
+func (c installAtCommitCleanup) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if data.SQL == store.ClearArguments && conn.PgConn().TxStatus() == 'T' {
+		c.install()
+	}
+	return ctx
+}
+
+func (installAtCommitCleanup) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+// The second statement evicts the first from a statement cache of one, so the commit closes that
+// one's preparation in a round trip of its own before it sends COMMIT (store.Commit).
+//
+//nolint:paralleltest // it installs a process-wide block schema.
+func TestAnInstallDuringTheCleanupBeforeACommitRepeatsTheTransaction(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		ctx  func(ctx context.Context) context.Context
+	}{
+		{"with a BeforeCommit step", func(ctx context.Context) context.Context {
+			return store.WithBeforeCommit(ctx, func(context.Context, pgx.Tx) error { return nil })
+		}},
+		{"with none", func(ctx context.Context) context.Context { return ctx }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			database := serveCalloutKindUncreatable(t)
+			if _, err := database.Pool.Exec(t.Context(), `create table transaction_schema_probe (attempt integer)`); err != nil {
+				t.Fatal(err)
+			}
+			installs := 0
+			evicting := storetest.Reopened(t, database, func(config *pgxpool.Config) {
+				config.ConnConfig.StatementCacheCapacity = 1
+				config.ConnConfig.Tracer = multitracer.New(config.ConnConfig.Tracer, installAtCommitCleanup{func() {
+					if installs++; installs > 1 {
+						return
+					}
+					if err := pmdoc.Install(pmdoctest.CalloutKindCreatableSince(t, 1)); err != nil {
+						t.Errorf("install a schema during the cleanup: %v", err)
+					}
+				}})
+			})
+			attempts := 0
+			if _, err := UnderTransactionSchema(tc.ctx(t.Context()), func(ctx context.Context) (struct{}, error) {
+				attempts++
+				tx, err := evicting.Pool.Begin(ctx)
+				if err != nil {
+					return struct{}{}, err
+				}
+				tx = FenceTransactionSchema(ctx, tx)
+				defer tx.Rollback(ctx)
+				var held int
+				if err := tx.QueryRow(ctx, `select count(*) from transaction_schema_probe`).Scan(&held); err != nil {
+					return struct{}{}, err
+				}
+				if _, err := tx.Exec(ctx, `insert into transaction_schema_probe values ($1)`, attempts); err != nil {
+					return struct{}{}, err
+				}
+				return struct{}{}, tx.Commit(ctx)
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if installs == 0 {
+				t.Fatal("no commit cleared its connection, so no install came during a cleanup")
+			}
+			var rows, attempt int
+			if err := database.Pool.QueryRow(t.Context(), `select count(*), min(attempt) from transaction_schema_probe`).Scan(&rows, &attempt); err != nil {
+				t.Fatal(err)
+			}
+			if rows != 1 || attempt != 2 {
+				t.Fatalf("stored rows=%d attempt=%d, want only the second attempt", rows, attempt)
 			}
 		})
 	}
