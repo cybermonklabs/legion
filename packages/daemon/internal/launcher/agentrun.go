@@ -124,7 +124,7 @@ type agentHost struct {
 }
 
 func (h *agentHost) start(cmd agentrun.Command) (*roleProcess, *os.File, *os.File, error) {
-	process, err := h.m.command(shimwire.LauncherStart{Generation: h.generation, Argv: cmd.Argv}, cmd.Environment)
+	process, err := h.m.command(shimwire.LauncherStart{Generation: h.generation, Argv: cmd.Argv}, cmd.Environment, h.active.agent != "")
 	if err != nil {
 		return nil, nil, nil, err
 	}

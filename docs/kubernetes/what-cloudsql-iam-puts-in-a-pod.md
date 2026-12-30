@@ -127,11 +127,12 @@ The generation's check admits two processes (`sessionPeer`, `internal/launcher/s
   The check finds it in the process table (`memoryguard.Scan`), never from the process that connects.
   It reads the generation's role-init, then the role's shim, then the oldest direct child of the shim whose `/proc/<pid>/exe` is the agent's executable.
   The shim is the oldest direct child of the role-init that runs the launcher's own executable as `worker-shim` (`roleShim`, `internal/launcher/memoryguard.go`), the rule the memory guard uses too.
+  Where the launcher speaks to Oh My Pi itself, over the Agent Client Protocol, there is no shim, and the check takes the oldest direct child of the role-init that runs the agent's executable.
   The first connection that finds the Oh My Pi process pins its pid and its start time.
   Every later connection must come from that pid, with that start time, so a process that takes the pid after Oh My Pi ends is refused.
   In a microVM pod the check also refuses the pinned Oh My Pi process at each connection while it is still dumpable (below).
 
-A Claude Code generation has no agent that connects, so its check admits the launcher alone.
+A Claude Code generation has no agent that connects, and neither has Codex over the Agent Client Protocol, so their check admits the launcher alone.
 The proxy closes every other connection before any dial, writes nothing back, and logs one line, which the container's log shows behind the role's prefix:
 `sessionproxy: refused a connection to <instance> from pid <pid> (<command>): <reason>`.
 `<command>` is the process's `/proc/<pid>/comm`, quoted because the process chooses it, or `?` when it cannot be read.
@@ -150,11 +151,15 @@ No other process of the role passes the check:
 - The shim's other direct children (the secrets renewer and the CodeGraph warm-up) run other executables.
   Oh My Pi's own helpers are its children, not the shim's.
 
+- With no shim, an orphan of Oh My Pi's commands becomes a direct child of the role-init, beside Oh My Pi.
+  Such an orphan is younger than Oh My Pi, and the check takes the oldest.
+
 The start command names the agent's executable as `agentExecutable` (`shimwire.LauncherStart.AgentExecutable`).
 The daemon fills it for every Oh My Pi launch with the first word of the agent's own argv, `/opt/omp/bin/omp` in the image, and leaves it out of a Claude Code launch (`launcherCommand`, `internal/runtime/sandbox/launcher.go`).
 The argv after `--` cannot say it, because a deployment's `setup` wraps the agent in `/bin/sh -c <script> legion-start`.
 While that wrapper runs, the shim's child runs `/bin/sh`, so nothing is pinned until the wrapper's `exec`.
 Under the member, the launcher refuses an Oh My Pi start whose `agentExecutable` is empty or not an absolute path (`newSessionPeer`).
+An order for Oh My Pi over the Agent Client Protocol names the same file as `agent.executable` (`shimwire.LauncherAgentOrder.Executable`), and the launcher refuses one that does not, with or without the member.
 The launcher resolves the path's links before it checks the process.
 For the marked Oh My Pi installation wrapper, it checks the sibling `omp.real` that the wrapper runs.
 It refuses the start if it cannot read the entry or if the marked wrapper's sibling is unsafe or missing.
@@ -175,6 +180,7 @@ Oh My Pi's commands run as uid 1000 in the role's nested user namespace, where t
 Neither the shim nor a plugin can make Oh My Pi so: an `exec` makes a process dumpable again, and Oh My Pi opens its session connection before it loads any plugin.
 So a microVM pod's launcher sets `LEGION_AGENT_PRELOAD` to `/opt/legion/pi-legion/preload/not-dumpable.ts`, pi-legion's preload module in the worker image, in the environment of every generation it starts under role-init, whether or not the database names a writer audience, and takes the variable out of every other generation's environment (`agentPreloadEnv`, `sessionpeer.go`).
 `legion worker-shim` starts the agent's process alone with `--preload=<that path>` appended to its `BUN_OPTIONS`, after any options the pod already sets there, and with `LEGION_NOT_DUMPABLE_PARENT` set to the shim's own pid; the shim's other children start without either (`PreloadedAgentEnv` in `internal/shimwire/agentpreload.go`, from `spawnOnce` in `internal/shim/shim.go`).
+Where no shim is between them, `role-init` does the same with its own pid (`--preloads`, `runRoleShim` in `internal/launcher/roleinit_linux.go`).
 Bun runs the module inside Oh My Pi's process before Oh My Pi's own code (`packages/pi-legion/preload/not-dumpable.ts`).
 The module makes its process not dumpable (`prctl(PR_SET_DUMPABLE, 0)`) only where that process's parent is the pid `LEGION_NOT_DUMPABLE_PARENT` names, which among the processes that carry the option only Oh My Pi's is.
 It then reads the flag back, and where the process is still dumpable it throws, naming what it read, so Oh My Pi fails to start rather than start and be refused at its first connection.

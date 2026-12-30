@@ -72,7 +72,7 @@ func (r *roleCommandRig) stateDir() string { return filepath.Join(r.cover.FixedR
 func (r *roleCommandRig) startProgram(t *testing.T) func() {
 	t.Helper()
 	argv := []string{"/bin/sh", "-c", "echo program > " + filepath.Join(r.cover.Home, "from-program") + "; exec sleep 600"}
-	process, err := r.m.command(shimwire.LauncherStart{Generation: 5, Argv: argv}, os.Environ())
+	process, err := r.m.command(shimwire.LauncherStart{Generation: 5, Argv: argv}, os.Environ(), false)
 	if err != nil {
 		t.Fatal(err)
 	}
