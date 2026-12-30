@@ -3749,8 +3749,12 @@ func TestR175ConvertedRetryCannotRetireReplacementWithCopiedToken(t *testing.T) 
 	}
 	assertLegacyIndex(t, parked, true)
 	after, err := readJSONFile[pendingIndexDeletion](pending)
-	if err != nil || after.Removals[filepath.Base(original)].Directory != witness.Directory {
-		t.Fatalf("replacement changed the converted retry witness: %+v, %v", after, err)
+	kept := after.Removals[filepath.Base(original)]
+	sameWitnesses := slices.EqualFunc(kept.Files, witness.Files, func(first, second legacyFile) bool {
+		return first.Name == second.Name && first.Link == second.Link && first.Size == second.Size && first.Digest == second.Digest
+	})
+	if err != nil || kept.DirectoryToken != witness.DirectoryToken || !sameWitnesses {
+		t.Fatalf("replacement changed the converted retry token or file witnesses: %+v, %v", after, err)
 	}
 }
 

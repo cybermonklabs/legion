@@ -90,6 +90,7 @@ go_test(
         "repair_durability_test.go",
         "retire_descriptor_test.go",
         "retire_identity_test.go",
+        "retire_restart_test.go",
         "retire_route_test.go",
         "retire_test.go",
         "store_decode_test.go",
@@ -98,6 +99,10 @@ go_test(
     ],
     data = glob(["testdata/**"]),
     embed = [":codegraphbases"],
+    tools = [
+        "git",
+        "jj",
+    ],  # keep
     deps = [
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/fixtureenv",

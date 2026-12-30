@@ -225,7 +225,7 @@ func (c Consumer) RetireIndex(ctx context.Context, checkout string) error {
 		return err
 	}
 	queue := filepath.Join(c.Root, pendingDeletions)
-	token, err := checkoutRetirementToken(root, filepath.Join(queue, checkoutHash(root)+".json"))
+	token, err := checkoutRetirementToken(ctx, root, filepath.Join(queue, checkoutHash(root)+".json"))
 	if err != nil {
 		return err
 	}
@@ -276,13 +276,16 @@ func (c Consumer) RetireIndex(ctx context.Context, checkout string) error {
 	return ctx.Err()
 }
 
-func checkoutRetirementToken(root, pending string) (string, error) {
+func checkoutRetirementToken(ctx context.Context, root, pending string) (string, error) {
 	dir, err := unix.Open(root, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 	if err != nil {
 		return "", fmt.Errorf("%w: open checkout %q: %v", errRetirementUnknown, root, err)
 	}
 	defer unix.Close(dir)
 	if err := checkOpenIndexEntry(unix.AT_FDCWD, root, dir, unix.S_IFDIR); err != nil {
+		return "", err
+	}
+	if err := excludeRetirementTokens(ctx, root); err != nil {
 		return "", err
 	}
 	token, err := readRetirementDirectoryToken(dir)
@@ -807,7 +810,11 @@ func (c Consumer) retireCheckedOutIndex(ctx context.Context, checkout, pending s
 		if err := unix.Flock(checkoutDir, unix.LOCK_EX|unix.LOCK_NB); err != nil {
 			return fmt.Errorf("%w: lock checkout %q for its directory token: %v", errRetirementUnknown, checkout, err)
 		}
-		token, publishErr := ensureRetirementDirectoryToken(checkoutDir)
+		publishErr := excludeRetirementTokens(ctx, checkout)
+		var token string
+		if publishErr == nil {
+			token, publishErr = ensureRetirementDirectoryToken(checkoutDir)
+		}
 		if unlockErr := errors.Join(publishErr, unix.Flock(checkoutDir, unix.LOCK_UN)); unlockErr != nil {
 			return fmt.Errorf("%w: publish checkout directory token at %q: %v", errRetirementUnknown, checkout, unlockErr)
 		}
@@ -865,6 +872,8 @@ func (c Consumer) retireCheckedOutIndex(ctx context.Context, checkout, pending s
 			if !completeRetirementDirectoryIdentity(removal) {
 				return fmt.Errorf("%w: pending retirement alias lacks a directory witness (%s)", errRetirementUnknown, retirementPrivatePaths([]string{removal.RequiredAlias}))
 			}
+		}
+		if removal.DirectoryToken != "" {
 			if owner, exists := protectedTokens[removal.DirectoryToken]; exists && owner != name {
 				return fmt.Errorf("%w: pending retirement targets share a directory token (%s)", errRetirementUnknown, retirementPrivatePaths([]string{name}))
 			}
@@ -933,6 +942,7 @@ func (c Consumer) retireCheckedOutIndex(ctx context.Context, checkout, pending s
 		dirty = false
 		return nil
 	}
+	retryGuards := maps.Clone(record.RetryTargets)
 	var failures []error
 	keep := false
 	var cancellation error
@@ -973,9 +983,10 @@ func (c Consumer) retireCheckedOutIndex(ctx context.Context, checkout, pending s
 	}
 	attempt := func(name string, status retirementStatus, scope map[string]retirementRemoval) bool {
 		remember := func(removal retirementRemoval) error {
-			if removal.RequiredAlias != "" {
-				protectedTokens[removal.DirectoryToken] = name
+			if owner, exists := protectedTokens[removal.DirectoryToken]; exists && owner != name {
+				return fmt.Errorf("%w: pending retirement targets share a directory token (%s)", errRetirementUnknown, retirementPrivatePaths([]string{name}))
 			}
+			protectedTokens[removal.DirectoryToken] = name
 			record.Removals[name] = removal
 			delete(record.RetryTargets, name)
 			if c.retirementEnqueueOnly && status.Mode == "shared" && status.State == "ready" {
@@ -1034,7 +1045,7 @@ func (c Consumer) retireCheckedOutIndex(ctx context.Context, checkout, pending s
 			}
 			return ctx, func() {}, nil
 		}
-		err := c.retireDirectory(ctx, checkout, checkoutDir, name, status, scope, removal, retry, record.RetryTargets,
+		err := c.retireDirectory(ctx, checkout, checkoutDir, name, status, scope, removal, retry, retryGuards,
 			protectedTargets, protectedTokens, recorded, scope == nil && cancellation != nil, witnessedHistorical, resume, remember, admit)
 		var deferRetry *retirementDirectoryRetry
 		switch {
@@ -1049,6 +1060,10 @@ func (c Consumer) retireCheckedOutIndex(ctx context.Context, checkout, pending s
 				return false
 			}
 			record.RetryTargets[canonical] = *deferRetry
+			if retryGuards == nil {
+				retryGuards = make(map[string]retirementDirectoryRetry)
+			}
+			retryGuards[canonical] = *deferRetry
 			startDeadline()
 			if err := rememberReceipt(); err != nil {
 				failures = append(failures, err)
@@ -1111,7 +1126,11 @@ func (c Consumer) retireCheckedOutIndex(ctx context.Context, checkout, pending s
 				record.VerificationCheckpoint = nil
 			}
 			receipt := record.Removals[name]
-			record.Removals[name] = retirementRemoval{Directory: receipt.Directory, DirectoryPath: receipt.DirectoryPath, DirectoryToken: receipt.DirectoryToken, DirectoryBirth: receipt.DirectoryBirth, Aliases: receipt.Aliases, RequiredAlias: receipt.RequiredAlias}
+			reset := retirementRemoval{Directory: receipt.Directory, DirectoryPath: receipt.DirectoryPath, DirectoryToken: receipt.DirectoryToken, DirectoryBirth: receipt.DirectoryBirth, Aliases: receipt.Aliases, RequiredAlias: receipt.RequiredAlias}
+			if receipt.RequiredAlias != "" {
+				reset.Files = receipt.ReleasedFiles
+			}
+			record.Removals[name] = reset
 			if !countedRollback {
 				record.ConservativeRollbacks++
 				countedRollback = true
@@ -1190,13 +1209,16 @@ func (c Consumer) retireCheckedOutIndex(ctx context.Context, checkout, pending s
 			dirty, discardedRetry = true, true
 		}
 	}
-	if discardedRetry && (requested || len(record.RetryTargets) == 0 && len(record.Removals) == 0) {
+	if discardedRetry && !requested && len(record.RetryTargets) == 0 && len(record.Removals) == 0 {
 		return finish()
 	}
 	onlyRecovery := !requested && len(recovery) > 0 && len(recovery) == len(record.Removals) && len(record.RetryTargets) == 0
 	blockedRecovery := false
 	hidden := make(map[string]retirementRemoval)
 	for _, name := range recovery {
+		if discardedRetry && c.retirementEnqueueOnly {
+			continue
+		}
 		removal := record.Removals[name]
 		_, _, indexErr := retirementIndexPath(checkout, name, removal, true)
 		if removal.Marker != "" && indexErr != nil && retirementIndexInvisible(checkout, checkoutDir, name, removal) {
@@ -1370,9 +1392,6 @@ func (c Consumer) retireDirectory(ctx context.Context, checkout string, checkout
 	if retrying && directory != retry.Identity {
 		return retry.changed(checkout)
 	}
-	if recorded && requiredAlias != "" && directory != removal.Directory {
-		return fmt.Errorf("%w: converted retirement retry at %q changed directory identity", errRetirementUnknown, path)
-	}
 	discovery := !recorded && !retrying
 	if discovery {
 		// A directory that an active retry holds stays under that retry's
@@ -1465,9 +1484,8 @@ func (c Consumer) retireDirectory(ctx context.Context, checkout string, checkout
 		return persist(record)
 	}
 
-	exclusive := false
 	rememberTarget := func(cause error) error {
-		if !recorded && token != "" && (!retrying || exclusive) {
+		if !recorded && !retrying && token != "" {
 			if err := verifyRetirementIndexToken(checkout, path, token, directory, removal.DirectoryPath); err != nil {
 				return err
 			}
@@ -1528,7 +1546,6 @@ func (c Consumer) retireDirectory(ctx context.Context, checkout string, checkout
 		}
 		return rememberTarget(fmt.Errorf("%w: lock canonical index directory %q: %v", errRetirementUnknown, path, err))
 	}
-	exclusive = true
 	if retrying || discovery {
 		if err := checkDirectoryPath(); err != nil {
 			return err
@@ -1674,6 +1691,9 @@ func (c Consumer) retireDirectory(ctx context.Context, checkout string, checkout
 		(removal.RetryAfterRollback && !removal.Restoring && !removal.Canceled) {
 		return fmt.Errorf("%w: incomplete or conflicting unlink receipt for %q", errRetirementUnknown, path)
 	}
+	if recorded && requiredAlias != "" && !started && removal.Database == nil {
+		return fmt.Errorf("%w: converted retirement retry at %q has no file witness", errRetirementUnknown, path)
+	}
 	if removal.Restoring && !marked {
 		return fmt.Errorf("%w: rollback intent for %q has no durable retirement marker", errRetirementUnknown, path)
 	}
@@ -1780,14 +1800,9 @@ func (c Consumer) retireDirectory(ctx context.Context, checkout string, checkout
 			if !slices.EqualFunc(removal.Files, current, sameLegacyFile) {
 				return fmt.Errorf("%w: original set changed before marking %q", errRetirementUnknown, path)
 			}
-			witnesses := make([]legacyFile, len(current))
-			for i, file := range current {
-				witness, err := witnessRetirementFile(ctx, dir, file)
-				if err != nil {
-					return err
-				}
-				witness.Link = removal.Files[i].Link
-				witnesses[i] = witness
+			witnesses, err := witnessLegacyRetirementSet(ctx, dir, current)
+			if err != nil {
+				return err
 			}
 			if err := verifyRetirementLinks(dir, witnesses, false); err != nil {
 				return err
@@ -1903,11 +1918,24 @@ func (c Consumer) retireDirectory(ctx context.Context, checkout string, checkout
 		}
 	}
 	if !recorded {
-		witness := retirementRemoval{Directory: directory, DirectoryPath: path, DirectoryToken: token}
-		if err := remember(witness); err != nil {
+		removal = retirementRemoval{Directory: directory, DirectoryPath: path, DirectoryToken: token}
+		if retrying {
+			current, err := legacyFiles(dir)
+			if err != nil || !slices.Equal(files, current) {
+				return fmt.Errorf("%w: legacy inventory changed while converting retry at %q: %v", errRetirementUnknown, path, err)
+			}
+			removal.Files, err = witnessLegacyRetirementSet(ctx, dir, current)
+			if err != nil {
+				return err
+			}
+			if err := check(); err != nil {
+				return err
+			}
+			started = true
+		}
+		if err := remember(removal); err != nil {
 			return err
 		}
-		removal.Directory, removal.DirectoryPath, removal.DirectoryToken = directory, path, token
 		recorded = true
 		if retrying && name == ".codegraph-worktree-"+checkoutHash(checkout)[:24] {
 			witnessedHistorical = true

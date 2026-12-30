@@ -15,6 +15,94 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+func excludeRetirementTokens(ctx context.Context, checkout string) error {
+	common, err := retirementGitDirectory(ctx, checkout)
+	if err != nil {
+		return err
+	}
+	if err := appendRetirementTokenExcludes(common); err != nil {
+		var pathErr *os.PathError
+		if errors.As(err, &pathErr) {
+			err = pathErr.Err
+		}
+		return fmt.Errorf("%w: ignore checkout token %q: %w", errRetirementUnknown, filepath.Join(checkout, retirementDirectoryToken), err)
+	}
+	return nil
+}
+
+func appendRetirementTokenExcludes(common string) error {
+	git, err := os.OpenRoot(common)
+	if err != nil {
+		return err
+	}
+	defer git.Close()
+	if err := git.Mkdir("info", 0777); err != nil && !errors.Is(err, os.ErrExist) {
+		return err
+	}
+	info, err := git.OpenRoot("info")
+	if err != nil {
+		return err
+	}
+	defer info.Close()
+	exclude, err := info.OpenFile("exclude", os.O_RDWR|os.O_APPEND|os.O_CREATE|unix.O_NONBLOCK|unix.O_NOFOLLOW, 0666)
+	if err != nil {
+		return err
+	}
+	defer exclude.Close()
+	stat, err := exclude.Stat()
+	if err != nil {
+		return err
+	}
+	if !stat.Mode().IsRegular() {
+		return errors.New("Git info/exclude is not a regular file")
+	}
+	if err := unix.Flock(int(exclude.Fd()), unix.LOCK_EX); err != nil {
+		return err
+	}
+	body, err := io.ReadAll(exclude)
+	if err != nil {
+		return err
+	}
+	rules := retirementDirectoryToken + "\n" + retirementDirectoryToken + ".*.tmp\n"
+	if strings.HasSuffix("\n"+string(body), "\n"+rules) {
+		return nil
+	}
+	if len(body) != 0 && body[len(body)-1] != '\n' {
+		rules = "\n" + rules
+	}
+	if _, err := exclude.WriteString(rules); err != nil {
+		return err
+	}
+	if err := exclude.Sync(); err != nil {
+		return err
+	}
+	dir, err := info.Open(".")
+	if err != nil {
+		return err
+	}
+	defer dir.Close()
+	if err := dir.Sync(); err != nil {
+		return err
+	}
+	return syncDirectory(common)
+}
+
+func witnessLegacyRetirementSet(ctx context.Context, dir int, files []legacyFile) ([]legacyFile, error) {
+	witnesses := make([]legacyFile, 0, len(files))
+	for _, file := range files {
+		if file.Identity.Device != files[0].Identity.Device {
+			return nil, fmt.Errorf("%w: legacy entry %q is on a different device", errRetirementUnknown, file.Name)
+		}
+		witness, err := witnessRetirementFile(ctx, dir, file)
+		if err != nil {
+			return nil, err
+		}
+		witness.Link = retirementLink(file.Name)
+		witnesses = append(witnesses, witness)
+	}
+	return witnesses, nil
+}
+
 func validRetirementDirectoryToken(token string) bool {
 	return len(token) == 32 && strings.IndexFunc(token, func(r rune) bool {
 		return !(r >= '0' && r <= '9' || r >= 'a' && r <= 'f')
