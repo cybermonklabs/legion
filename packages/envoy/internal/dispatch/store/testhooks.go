@@ -107,3 +107,9 @@ func SendRequestStatementForTest(ctx context.Context, q Queryer, sql string, arg
 	rows.Close()
 	return rows.Err()
 }
+
+// SessionUseStatementsForTest returns what RecordSessionUse sends of a session that it knows: the limits of its
+// transaction, the look for the session and the record. The session is the first argument of the last two.
+func SessionUseStatementsForTest() (limit, known, record string) {
+	return limitSessionUse, sessionKnown, recordSessionUse
+}

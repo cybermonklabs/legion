@@ -9,8 +9,6 @@ var AsksWaitingOnForTest = asksWaitingOn
 
 type CommentWriteResponseForTest = CommentWriteResponse
 
-type InboxDocumentForTest = inboxDocument
-
 const LatestReviewsOrderForTest = latestReviewsOrder
 
 const LatestReviewsSelectForTest = latestReviewsSelect

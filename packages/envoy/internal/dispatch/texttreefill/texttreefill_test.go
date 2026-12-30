@@ -381,6 +381,9 @@ func TestEachKindsBatchReadsItsPrimaryKeyInOrder(t *testing.T) {
 			continue
 		}
 		table := strings.Fields(source.from)[0]
+		if source.kind == kindAsk {
+			table = "asks"
+		}
 		for name, query := range map[string]string{"first": source.firstQuery, "after": source.afterQuery} {
 			args := []any{time.Now(), fillBatch}
 			if name == "after" {

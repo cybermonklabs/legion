@@ -99,7 +99,7 @@ func recordSessionUseIn(ctx context.Context, tx pgx.Tx, use SessionUse) (bool, e
 		return false, fmt.Errorf("limit the transaction that records a use of the session %s: %w", use.Session, err)
 	}
 	var known bool
-	if err := tx.QueryRow(ctx, `select exists (select from public.agent_sessions where id = $1)`, use.Session).Scan(&known); err != nil {
+	if err := tx.QueryRow(ctx, sessionKnown, use.Session).Scan(&known); err != nil {
 		return false, fmt.Errorf("read whether the session %s was used before: %w", use.Session, err)
 	}
 	if !known {
@@ -117,6 +117,8 @@ func recordSessionUseIn(ctx context.Context, tx pgx.Tx, use SessionUse) (bool, e
 	}
 	return settled, nil
 }
+
+const sessionKnown = `select exists (select from public.agent_sessions where id = $1)`
 
 const laterUsePlaces = `c.project is not null and (c.broker or held.person = c.person
 	and public.dispatch_session_reader_person(held.person, held.first_at, held.seen_before) is not null)`

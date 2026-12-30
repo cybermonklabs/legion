@@ -406,8 +406,6 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		t.Helper()
 		name := m.Name
 		const positionColumnChecksum = "1cc5ca3b9cdfd7d59a57eee9ab50ecd1d69cf307fb531ea6bc84c845bb559fc2"
-		const issueRowSecurityChecksum = "78c036f960fb42c7fa5ddaca00c848bdfef84ef1fdba28c2b012b74c4d7c32f3"
-		const issuesOpenRoleChecksum = "75d07e2bc2def2f22966385ef2dd677e5a2819b6c5e4ebd4c1d38a4aca200135"
 		existing := map[string]bool{}
 		for relation := range standing {
 			existing[relation] = true
@@ -431,10 +429,7 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 				t.Logf("%s lock on existing relation %s: %s", name, rel, mode)
 				shippedPosition := name == documentBlockPositionMigration &&
 					m.Checksum == positionColumnChecksum && rel == "document_blocks"
-				isolatedIssueRowSecurity := rel == "issues" &&
-					(name == issueRowSecurityMigration && m.Checksum == issueRowSecurityChecksum ||
-						name == issuesOpenRoleMigration && m.Checksum == issuesOpenRoleChecksum)
-				if heldRelations[rel] && mode == "AccessExclusiveLock" && !shippedPosition && !isolatedIssueRowSecurity && !slices.Contains(lockForms, name) {
+				if heldRelations[rel] && mode == "AccessExclusiveLock" && !shippedPosition && !slices.Contains(lockForms, name) {
 					t.Errorf("%s took AccessExclusiveLock on %s, a relation of the held list",
 						name, rel)
 				}
