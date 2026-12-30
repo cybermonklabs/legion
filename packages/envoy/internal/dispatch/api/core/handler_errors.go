@@ -451,6 +451,10 @@ func (s *Server) WriteHandlerError(w http.ResponseWriter, r *http.Request, err e
 		WriteError(w, r, apicode.InvalidMarkdown, err.Error())
 		return
 	}
+	if errors.Is(err, docs.ErrDocumentLive) {
+		WriteError(w, r, apicode.DocumentLive, err.Error())
+		return
+	}
 	if docs.IsTooLarge(err) {
 		WriteError(w, r, apicode.CapExceededTooLarge, err.Error())
 		s.logHandlerError(r, slog.LevelWarn, "dispatch: API refused a document too large to store", err)
@@ -491,6 +495,9 @@ func (s *Server) WriteHandlerError(w http.ResponseWriter, r *http.Request, err e
 	}
 	if errors.Is(err, pgx.ErrNoRows) {
 		WriteError(w, r, apicode.NotFound, "not found")
+		return
+	}
+	if writeSignInUnavailable(w, r, err) {
 		return
 	}
 	WriteError(w, r, apicode.InternalError, "internal server error")
