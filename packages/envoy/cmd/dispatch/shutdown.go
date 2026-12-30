@@ -101,7 +101,11 @@ func (state *startupState) startLogLines() func() {
 	state.diagnostics = accesslog.NewLines(os.Stderr, outcomes, queuedWriteCap, queuedByteCap)
 	state.stopReport = accesslog.NewLines(os.Stderr, outcomes, queuedWriteCap, queuedByteCap)
 	state.log.queue.Store(state.diagnostics)
-	context.AfterFunc(state.signals, state.stopWork)
+	if state.signals.Err() != nil {
+		state.stopWork()
+	} else {
+		context.AfterFunc(state.signals, state.stopWork)
+	}
 	return state.closeLogLines
 }
 

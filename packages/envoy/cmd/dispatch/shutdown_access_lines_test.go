@@ -341,16 +341,24 @@ func TestASignalMovesTheLogToTheStopQueueBeforeItEndsTheWork(t *testing.T) {
 			defer signal(nil)
 			work, cancelWork := context.WithCancelCause(context.Background())
 			defer cancelWork(nil)
-			state := &startupState{log: &switchedLines{}, met: metrics.New(), signals: signals, cancelWork: cancelWork}
+			var atEnd *accesslog.Lines
+			state := &startupState{log: &switchedLines{}, met: metrics.New(), signals: signals}
+			state.cancelWork = func(cause error) {
+				atEnd = state.log.queue.Load()
+				cancelWork(cause)
+			}
 			arrived := errors.New("a signal")
 			if row.early {
 				signal(arrived)
 			}
 			defer state.startLogLines()()
+			if row.early && work.Err() == nil {
+				t.Error("the start went on with its work after the signal")
+			}
 			signal(arrived)
 			testwait.Receive(t, "the signal to end the server's work", work.Done())
-			if state.log.queue.Load() != state.stopReport {
-				t.Error("the work ended while the log still wrote to the ordinary queue")
+			if atEnd != state.stopReport {
+				t.Error("the work ended before the log moved to the stop queue")
 			}
 			if cause := context.Cause(work); cause != arrived {
 				t.Errorf("the work ended because of %v, want the signal", cause)
