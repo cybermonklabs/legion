@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  A rendered text keeps its drawn nodes and a reader's selection when the page gets an equal copy of its display tree and its other rendering inputs stay unchanged. A changed tree, reference or decoration still draws it again. A preview clears its timing mark when a superseded worker paints another text, without reporting that paint as current.
+time: 2026-12-29T20:31:42Z
+custom:
+  Issue: INFRA-7366
