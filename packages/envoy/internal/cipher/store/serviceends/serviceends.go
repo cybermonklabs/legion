@@ -108,6 +108,8 @@ func (s Store) Ended(ctx context.Context, origins ...Origin) ([]bool, error) {
 	return ended(ctx, s.Pool, origins)
 }
 
+func (s Store) Ends(ctx context.Context) ([]End, error) { return nil, nil }
+
 type querier interface {
 	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
 }

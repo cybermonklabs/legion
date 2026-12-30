@@ -91,6 +91,8 @@ type Inspection struct {
 	Binding *LiveBinding
 	// Enrollments is how many enrollments of the pod all calls for it have ended.
 	Enrollments int64
+	// NewLogins and NewEnrollments are how many live machine logins and how many enrollments this call ended.
+	NewLogins, NewEnrollments int
 }
 
 // EndedLogin is a machine login of an Inspection. The sessions that run under it go on.

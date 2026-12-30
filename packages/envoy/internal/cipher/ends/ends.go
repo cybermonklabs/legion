@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/cipher/logindb"
+	"github.com/sjawhar/envoy/internal/cipher/store/serviceends"
 )
 
 const (
@@ -180,6 +181,12 @@ func (s Store) end(ctx context.Context, kind, record, reason, by, cause string) 
 		return Ended{}, err
 	}
 	return ended, nil
+}
+
+func (s Store) Ends(ctx context.Context) ([]serviceends.End, error) { return nil, nil }
+
+func (s Store) Take(ctx context.Context, end serviceends.End) (changed bool, err error) {
+	return false, nil
 }
 
 func (s Store) selectIsEnded() string {
