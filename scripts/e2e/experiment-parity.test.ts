@@ -71,7 +71,8 @@ function answer(bounds: typeof window, fileReason = clockText, runID = clockText
 async function compare(
   dispatch: object,
   prototype: object,
-  recordState: "known" | "unavailable" = "known"
+  recordState: "known" | "unavailable" = "known",
+  cutoff?: string
 ) {
   const path = "/api/v2/projects/SBX/activity/experiments/experiment:week-one";
   const server = Bun.serve({
@@ -81,7 +82,8 @@ async function compare(
       const url = new URL(request.url);
       if (
         url.searchParams.get("from") !== window.from ||
-        url.searchParams.get("to") !== window.to
+        url.searchParams.get("to") !== window.to ||
+        url.searchParams.has("cutoff")
       ) {
         return new Response(null, { status: 400 });
       }
@@ -107,6 +109,7 @@ async function compare(
         window.from,
         "--to",
         window.to,
+        ...(cutoff === undefined ? [] : ["--cutoff", cutoff]),
         "--expect",
         "grades=unavailable",
         "--expect",
@@ -144,6 +147,110 @@ test("parity reads offset timestamps as the requested instants", async () => {
   const result = await compare(dispatch, prototype);
   expect(result.exitCode).toBe(0);
   expect(result.stderr).toBe("");
+});
+
+test("parity compares payload under independently published session and call versions", async () => {
+  const dispatch = answer(window);
+  const prototype = answer(window);
+  prototype.sources.sessions = {
+    ...source,
+    version: "2026-06-02T03:00:00Z",
+    published_at: "2026-06-02T03:00:00Z",
+  };
+  prototype.sources.calls = {
+    ...source,
+    version: "2026-06-02T01:30:00Z",
+    published_at: "2026-06-02T01:30:00Z",
+  };
+  const result = await compare(dispatch, prototype);
+  expect(result.exitCode).toBe(0);
+  expect(result.stdout).toContain("verdict sessions EQUAL:");
+  expect(result.stdout).toContain("verdict calls EQUAL:");
+
+  prototype.cost.model_calls = 1;
+  const changed = await compare(dispatch, prototype);
+  expect(changed.exitCode).toBe(1);
+  expect(changed.stdout).toContain("/cost/model_calls: Dispatch 0, prototype 1");
+});
+
+test.each([
+  ["2026-06-01T22:00:00.000000001-04:00", 0, "verdict calls EQUAL:"],
+  ["2026-06-01T22:00:00-04:00", 2, "verdict calls UNKNOWN:"],
+] as const)("parity checks one call publication against cutoff %s", async (cutoff, code, verdict) => {
+  const prototype = answer(window);
+  prototype.sources.calls = {
+    ...source,
+    version: "2026-06-02T02:00:00.000000001Z",
+    published_at: "2026-06-02T02:00:00.000000001Z",
+  };
+  const result = await compare(answer(window), prototype, "known", cutoff);
+  expect(result.exitCode).toBe(code);
+  expect(result.stdout).toContain(verdict);
+  expect(result.stdout).toContain("verdict sessions EQUAL:");
+  if (code === 2) {
+    expect(result.stdout).toContain("the prototype's sources.calls.version");
+    expect(result.stdout).toContain("after cutoff");
+    expect(result.stdout).toContain("verdict per_proof UNKNOWN:");
+  }
+});
+
+test("parity rejects a future session publication even when both answers name it", async () => {
+  const later = {
+    ...source,
+    version: "9999-01-01T00:00:00Z",
+    published_at: "9999-01-01T00:00:00Z",
+  };
+  const reply = answer(window);
+  reply.sources.sessions = later;
+  const result = await compare(reply, reply);
+  expect(result.exitCode).toBe(2);
+  expect(result.stdout).toContain("verdict sessions UNKNOWN:");
+  expect(result.stdout).toContain("after cutoff");
+  expect(result.stdout).toContain("verdict calls EQUAL:");
+});
+
+test("parity requires a call publication when a call count is zero", async () => {
+  const known = answer(window);
+  const prototype = {
+    ...known,
+    sources: { ...known.sources, calls: { ...source, version: null, published_at: null } },
+  };
+  const result = await compare(known, prototype);
+  expect(result.exitCode).toBe(2);
+  expect(result.stdout).toContain("verdict calls UNKNOWN:");
+  expect(result.stdout).toContain("the prototype's sources.calls.version is null with known numbers");
+  expect(result.stdout).toContain("verdict sessions EQUAL:");
+});
+
+test("parity accepts a null call marker for unavailable numbers and reports the refusal", async () => {
+  const base = answer(window);
+  const unavailable = {
+    ...base,
+    cost: {
+      usd: null,
+      usd_unknown: "store refused the calls read",
+      model_calls: null,
+      unpriced: null,
+      uncosted: null,
+      calls_unknown: "store refused the calls read",
+    },
+    sources: {
+      ...base.sources,
+      calls: {
+        ...source,
+        version: null,
+        published_at: null,
+        reason: "store refused the calls read",
+      },
+    },
+  };
+  const result = await compare(base, unavailable);
+  expect(result.exitCode).toBe(2);
+  expect(result.stdout).toContain("verdict calls UNKNOWN:");
+  expect(result.stdout).toContain("store refused the calls read");
+  expect(result.stdout).not.toContain("sources.calls.version");
+  expect(result.stdout).not.toContain("sources.calls.published_at");
+  expect(result.stdout).toContain("verdict sessions EQUAL:");
 });
 
 test("parity compares changed-path reasons and run IDs as text even when they look like times", async () => {

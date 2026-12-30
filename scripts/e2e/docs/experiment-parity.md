@@ -43,6 +43,11 @@ Each item below names an input and its default, then what it means.
   the window, exact RFC 3339 times, half-open, `from` inclusive.
   `from` must be before `to`; a bound that is no RFC 3339 time, or a `from` at or after `to`, is a usage error
 
+- `--cutoff` — the time immediately before the two requests start
+
+  an optional RFC 3339 instant for a fixed replay or an earlier comparison.
+  The script uses one cutoff for both answers and keeps it local to the command.
+
 - `--expect grades=<state>`, `--expect record=<state>` — required, both
 
   the state the run expects of the grades and of the record, `known` or `unavailable`.
@@ -62,9 +67,9 @@ Numbers, booleans and identifiers compare exactly.
 Numeric comparison uses the original JSON number tokens, so distinct 64-bit integer values stay distinct and equivalent decimal spellings compare equal.
 Timestamps compare as instants to the nanosecond.
 For example, `2026-12-27T00:59:38Z` equals `2026-12-27T00:59:38.000Z`.
-The `version` of `sources.sessions`, `sources.calls`, `sources.grades` and `sources.record` is a time and compares the same way.
+The `version` of `sources.grades` and `sources.record` compares as an instant.
 The `version` of `sources.merges` is the store's opaque publication identifier and compares as text, even where it reads as a time.
-Each `sources.*.published_at` is a time and compares as an instant, in the verdict of its source.
+The `published_at` of `sources.merges`, `sources.grades` and `sources.record` also compares as an instant.
 Each response's `window.from` and `window.to` must match the requested instants.
 Two responses that agree on a different window fail the `item` verdict.
 A member present in one answer and absent from the other differs,
@@ -79,10 +84,15 @@ The script skips the members that only Dispatch sends, and says so once:
 `issues`, `pages`, `telemetry`, and `found_by` and `tie_version` of each session row in `sessions` and in `roles[].top`.
 
 Each `sources.*.observed_at` is the time of that server's own read, so the two may differ.
-The script never compares it across the servers;
-it checks on each side that the window ends before it.
+The script checks on each side that the window ends before it.
 
 ## Members checked on each side alone
+
+Each server's `sources.sessions.version` and `sources.calls.version` must be at or before the comparison cutoff.
+A valid version is required when that side has a known number for the source, including zero.
+`published_at` must name that same instant on that side.
+Dispatch names the newest publication of the session-hour rows it read, and the prototype can name a whole generation.
+The servers can therefore send different valid publication times.
 
 Until the session hours give model time net of failed requests and each tool class's share of tool work,
 Dispatch sends these members as null beside a fixed reason, while the prototype sends a number:
@@ -125,10 +135,10 @@ Under a `DIFFERENT` line, up to 20 differing members print as `<pointer>: Dispat
   `experiment`, `label`, `window`, the count of `notes`, and any member that no other verdict owns
 
 - `sessions` — `total`, `roles`, `sessions` and `others`, without their cost members,
-  with the members checked on each side alone, and `sources.sessions.published_at`
+  with the members checked on each side alone
 
 - `calls` — `cost` and the `usd`, `usd_unknown`, `model_calls`, `unpriced`, `uncosted` and `calls_unknown` fields in `total`, `roles`, `sessions` and `others`.
-  This includes role `top` rows and `sources.calls.published_at`.
+  This includes role `top` rows.
 
 - `merges` — `delivered`, and `sources.merges.published_at`
 
@@ -139,22 +149,20 @@ Under a `DIFFERENT` line, up to 20 differing members print as `<pointer>: Dispat
 - `record` — `record`, with `sources.record.version`, `sources.record.published_at` and `sources.record.reason`:
   `run_id`, `run_name`, `repository`, `metrics`, and each reading's `at`, `step` and `values`
 
-`sessions`, `calls` and `merges` compare only when, in both answers, the window ends before that source's `observed_at`, its `reason` is null, and it names the same valid publication version with a parseable `published_at`.
-A session or call's `version` and `published_at` must name the same instant at nanosecond precision.
-A merge version must be a nonempty identifier.
-Otherwise the verdict is `UNKNOWN`, with each cause, and the script still compares the other sources.
-So it does not compare two reads on the two sides of a correction:
-two different publications leave only that source `UNKNOWN`, and its `published_at` compares only when its cutoff holds.
+For `sessions`, `calls` and `merges`, the window must end before that source's `observed_at` on both sides, and both source reasons must be null.
+`sessions` and `calls` also require the per-side publication checks above.
+`merges` requires the same nonempty version on both sides and a parseable `published_at` on each side.
+A source that fails any of these checks gives `UNKNOWN` with the cause, and the script still compares the other sources.
 A merges answer read from more than one publication of the merge facts, or from an answer that does not agree with itself, names it in `sources.merges.reason`,
 so `merges` is `UNKNOWN` even when both servers are right.
 With two publications, each server sends the newest one's `version` and the oldest one's `published_at` beside that reason,
 so a window that one side reads from two publications and the other from one is `UNKNOWN` too, never `DIFFERENT`.
-With a matching cutoff, two answers with no comparable payload leave that source `UNKNOWN`.
+Two answers with no comparable payload leave that source `UNKNOWN`.
 Matching publication metadata, null values and empty containers alone provide no payload evidence.
 At least one matching number, boolean or nonempty string inside the payload suffices for this check, including a numeric zero or a reason for an unavailable value.
 Empty arrays in a populated payload still compare by their JSON pointers.
-A payload member present on only one side gives `DIFFERENT` when the cutoff holds.
-`per_proof` stays `UNKNOWN` while `sessions`, `calls` or `merges` is `UNKNOWN` or its cutoff does not hold.
+A payload member present on only one side gives `DIFFERENT` when the source passes its checks.
+`per_proof` stays `UNKNOWN` while `sessions`, `calls` or `merges` is `UNKNOWN` or fails its source checks.
 With comparable sources, `per_proof` also needs a matching payload value for `EQUAL`.
 
 `grades` and `record` always compare, against the state that `--expect` names, and the two servers must agree.

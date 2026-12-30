@@ -9,7 +9,7 @@
  *     --project SBX --label experiment:exp-xb \
  *     --from 2026-12-26T19:00:00Z --to 2026-12-27T01:00:00Z \
  *     --expect grades=unavailable --expect record=known \
- *     [--include sessions] \
+ *     [--include sessions] [--cutoff <RFC3339 time>] \
  *     [--dispatch-header 'Cookie: …'] [--prototype-header 'Cookie: …']
  *
  * Exits 1 when a verdict is DIFFERENT, else 2 when a verdict is UNKNOWN, else 0; a usage error
@@ -33,7 +33,6 @@ type Expected = "known" | "unavailable";
 const expectable = ["grades", "record"] as const;
 type ExpectedSource = (typeof expectable)[number];
 
-/** The sources compared only when both answers read the same cutoff after the window's end. */
 const gated = ["sessions", "calls", "merges"] as const;
 type GatedSource = (typeof gated)[number];
 
@@ -69,15 +68,14 @@ type Side = "Dispatch" | "the prototype";
 const verdicts = ["item", "sessions", "calls", "merges", "per_proof", "grades", "record"] as const;
 type Verdicted = (typeof verdicts)[number];
 
-/**
- * What a member of the answer belongs to: a verdict; `cutoff`, the `version` and `reason` of a
- * gated source, which decide whether its verdict compares; `observed`, each server's own read
- * time; or `skip`, a member only Dispatch sends. A gated source's `published_at` belongs to that
- * source's verdict, so two different publications leave only that source UNKNOWN.
- */
 type Owner = Verdicted | "cutoff" | "observed" | "skip";
 
 type Word = "EQUAL" | "DIFFERENT" | "UNKNOWN";
+
+interface Cutoff {
+  text: string;
+  at: bigint;
+}
 
 interface Options {
   dispatch: string;
@@ -86,6 +84,7 @@ interface Options {
   label: string;
   from: string;
   to: string;
+  cutoff: Cutoff | null;
   include: string[];
   expect: Record<ExpectedSource, Expected>;
   dispatchHeaders: Record<string, string>;
@@ -98,6 +97,8 @@ interface Leaf {
   value: unknown;
   notes: number | null;
 }
+
+type Answer = readonly [Side, unknown, ReadonlyMap<string, Leaf>];
 
 interface Difference {
   pointer: string;
@@ -144,7 +145,7 @@ function usage(message: string): never {
     "usage: bun scripts/e2e/experiment-parity.ts --dispatch <base> [--prototype <base>] " +
       "--project <key> --label <label> --from <RFC3339 time> --to <RFC3339 time> " +
       "--expect grades=<known|unavailable> --expect record=<known|unavailable> " +
-      "[--include sessions] [--dispatch-header <h>] [--prototype-header <h>]"
+      "[--cutoff <RFC3339 time>] [--include sessions] [--dispatch-header <h>] [--prototype-header <h>]"
   );
   process.exit(2);
 }
@@ -203,7 +204,7 @@ function options(argv: readonly string[]): Options {
     else if (name === "expect") expectation(expect, value);
     else if (name === "dispatch-header") header(dispatchHeaders, value);
     else if (name === "prototype-header") header(prototypeHeaders, value);
-    else if (["dispatch", "prototype", "project", "label", "from", "to"].includes(name))
+    else if (["dispatch", "prototype", "project", "label", "from", "to", "cutoff"].includes(name))
       read[name] = value;
     else usage(`--${name} is no option`);
   }
@@ -217,6 +218,12 @@ function options(argv: readonly string[]): Options {
     bounds.push(at);
   }
   if ((bounds[1] ?? 0n) <= (bounds[0] ?? 0n)) usage("--from must be before --to");
+  let cutoff: Cutoff | null = null;
+  if (read.cutoff !== undefined) {
+    const at = instant(read.cutoff);
+    if (at === null) usage(`--cutoff ${JSON.stringify(read.cutoff)} is no RFC 3339 time`);
+    cutoff = { text: read.cutoff, at };
+  }
   const grades = expect.grades;
   const record = expect.record;
   for (const [source, state] of [
@@ -233,6 +240,7 @@ function options(argv: readonly string[]): Options {
     label: read.label,
     from: read.from,
     to: read.to,
+    cutoff,
     include,
     expect: { grades: grades ?? "unavailable", record: record ?? "unavailable" },
     dispatchHeaders,
@@ -448,7 +456,7 @@ function owner(tokens: readonly string[]): Owner {
       if (source === "grades" || source === "record") return source;
       if ((gated as readonly string[]).includes(source)) {
         if (key === "version" || key === "reason") return "cutoff";
-        if (key === "published_at") return source as GatedSource;
+        if (key === "published_at") return source === "merges" ? "merges" : "cutoff";
       }
       return "item";
     case "total":
@@ -511,19 +519,46 @@ function observedFault(side: string, source: string, read: unknown, options: Opt
   return null;
 }
 
-/**
- * Why a gated source's two answers cannot be compared: each cause, or none. The merges' `version`
- * is the store's opaque publication identifier and compares as text; the sessions' and the calls'
- * are times and compare as instants.
- */
-function cutoffCauses(source: GatedSource, answers: [string, unknown][], options: Options) {
+function timedPublicationFault(
+  side: Side,
+  source: "sessions" | "calls",
+  read: unknown,
+  leaves: ReadonlyMap<string, Leaf>,
+  cutoff: Cutoff
+) {
+  const path = `${side}'s sources.${source}`;
+  const version = member(read, "version");
+  const published = member(read, "published_at");
+  if (version === null || version === undefined) {
+    for (const leaf of leaves.values()) {
+      if (numberJSON.isRawJSON(leaf.value) && owner(leaf.tokens) === source)
+        return `${path}.version is ${described(version)} with known numbers`;
+    }
+    return published === null
+      ? null
+      : `${path}.published_at is ${described(published)} without a version`;
+  }
+  const at = instant(version);
+  if (at === null) return `${path}.version ${described(version)} is invalid`;
+  if (at > cutoff.at) return `${path}.version ${described(version)} is after cutoff ${cutoff.text}`;
+  const publishedAt = instant(published);
+  if (publishedAt === null) return `${path}.published_at ${described(published)} is no time`;
+  if (at !== publishedAt) return `${path}.published_at and version name different instants`;
+  return null;
+}
+
+function cutoffCauses(
+  source: GatedSource,
+  answers: readonly [Answer, Answer],
+  options: Options,
+  cutoff: Cutoff
+) {
   const causes: string[] = [];
-  const versions: { value: unknown; cutoff: string | bigint | null }[] = [];
-  for (const [side, answer] of answers) {
+  const mergeVersions: string[] = [];
+  for (const [side, answer, leaves] of answers) {
     const read = member(answer, "sources", source);
     if (read === null || typeof read !== "object") {
       causes.push(`${side} sends no sources.${source}`);
-      versions.push({ value: undefined, cutoff: null });
       continue;
     }
     const fault = observedFault(side, source, read, options);
@@ -531,25 +566,22 @@ function cutoffCauses(source: GatedSource, answers: [string, unknown][], options
     const reason = member(read, "reason");
     if (reason !== null)
       causes.push(`${side}'s sources.${source}.reason is ${JSON.stringify(reason ?? "<absent>")}`);
-    const published = member(read, "published_at");
-    const publishedAt = instant(published);
-    if (publishedAt === null)
-      causes.push(`${side}'s sources.${source}.published_at ${described(published)} is no time`);
-    const version = member(read, "version");
-    const cutoff = source === "merges" ? (isReason(version) ? version : null) : instant(version);
-    if (version === null || version === undefined) {
-      causes.push(`${side}'s sources.${source}.version is null, so the read names no cutoff`);
-    } else if (cutoff === null) {
-      causes.push(`${side}'s sources.${source}.version ${described(version)} is invalid`);
-    } else if (typeof cutoff === "bigint" && publishedAt !== null && cutoff !== publishedAt) {
-      causes.push(`${side}'s sources.${source}.published_at and version name different instants`);
+    if (source !== "merges") {
+      const publicationFault = timedPublicationFault(side, source, read, leaves, cutoff);
+      if (publicationFault !== null) causes.push(publicationFault);
+      continue;
     }
-    versions.push({ value: version, cutoff });
+    const published = member(read, "published_at");
+    if (instant(published) === null)
+      causes.push(`${side}'s sources.merges.published_at ${described(published)} is no time`);
+    const version = member(read, "version");
+    if (isReason(version)) mergeVersions.push(version);
+    else causes.push(`${side}'s sources.merges.version ${described(version)} is invalid`);
   }
-  const [a, b] = versions;
-  if (a && b && a.cutoff !== null && b.cutoff !== null && a.cutoff !== b.cutoff) {
+  const [a, b] = mergeVersions;
+  if (a !== undefined && b !== undefined && a !== b) {
     causes.push(
-      `sources.${source}.version differs: Dispatch ${described(a.value)}, prototype ${described(b.value)}`
+      `sources.merges.version differs: Dispatch ${described(a)}, prototype ${described(b)}`
     );
   }
   return causes;
@@ -881,13 +913,9 @@ function sideFindings(
 }
 
 /** The verdict of each source, of `per_proof` and of the members that belong to no source. */
-function judge(dispatch: unknown, prototype: unknown, options: Options): Verdict[] {
-  const left = leaves(comparable(dispatch));
-  const right = leaves(comparable(prototype));
-  const answers: [Side, unknown][] = [
-    ["Dispatch", dispatch],
-    ["the prototype", prototype],
-  ];
+function judge(answers: readonly [Answer, Answer], options: Options, cutoff: Cutoff): Verdict[] {
+  const left = leaves(comparable(answers[0][1]));
+  const right = leaves(comparable(answers[1][1]));
   const findings = answers.map(([side, answer]) => sideFindings(side, answer));
   const out = new Map<Verdicted, Verdict>();
   const item = compare(left, right, "item");
@@ -908,10 +936,10 @@ function judge(dispatch: unknown, prototype: unknown, options: Options): Verdict
     detail: itemFaults.length > 0 ? itemFaults.join("; ") : `${item.members} members`,
     differences: item.differences,
   });
-  const cutoff: GatedSource[] = [];
+  const gatedOff: GatedSource[] = [];
   for (const source of gated) {
-    const causes = cutoffCauses(source, answers, options);
-    if (causes.length > 0) cutoff.push(source);
+    const causes = cutoffCauses(source, answers, options, cutoff);
+    if (causes.length > 0) gatedOff.push(source);
     const faults = source === "sessions" ? findings.flatMap((found) => found.faults) : [];
     const unknown = source === "sessions" ? findings.flatMap((found) => found.unknown) : [];
     if (faults.length > 0) {
@@ -956,7 +984,7 @@ function judge(dispatch: unknown, prototype: unknown, options: Options): Verdict
     }
   }
   const missing = gated.filter(
-    (source) => cutoff.includes(source) || out.get(source)?.word === "UNKNOWN"
+    (source) => gatedOff.includes(source) || out.get(source)?.word === "UNKNOWN"
   );
   if (missing.length > 0) {
     out.set("per_proof", {
@@ -1049,6 +1077,11 @@ const chosen = options(process.argv.slice(2));
 const target = path(chosen);
 console.log(`== the read\n${target}`);
 
+const started = new Date();
+const cutoff = chosen.cutoff ?? {
+  text: started.toISOString(),
+  at: BigInt(started.getTime()) * 1_000_000n,
+};
 let replies: [Reply, Reply | null];
 try {
   replies = await Promise.all([
@@ -1127,12 +1160,12 @@ if (prototypeReply === null) {
 const prototypeLeaves = leaves(prototypeReply.body);
 console.log(`== the prototype answered ${prototypeLeaves.size} members`);
 
-for (const [side, reply] of [
-  ["Dispatch", dispatchReply],
-  ["the prototype", prototypeReply],
-] as const) {
-  const values = [...leaves(reply.body).values()];
-  if (!values.some((leaf) => numberJSON.isRawJSON(leaf.value))) {
+const answers = [
+  ["Dispatch", dispatchReply.body, dispatchLeaves],
+  ["the prototype", prototypeReply.body, prototypeLeaves],
+] as const satisfies readonly [Answer, Answer];
+for (const [side, , leaves] of answers) {
+  if (![...leaves.values()].some((leaf) => numberJSON.isRawJSON(leaf.value))) {
     console.error(
       `UNKNOWN experiment-parity: ${side}'s answer holds no number, so nothing was compared`
     );
@@ -1156,9 +1189,10 @@ for (const source of [...gated, ...expectable]) {
     `  ${source}: Dispatch ${at(dispatchReply.body)}, prototype ${at(prototypeReply.body)}`
   );
 }
+console.log(`== session and call publication cutoff ${cutoff.text}`);
 
 console.log("== verdicts");
-const all = judge(dispatchReply.body, prototypeReply.body, chosen);
+const all = judge(answers, chosen, cutoff);
 for (const verdict of all) print(verdict);
 const left = leaves(comparable(dispatchReply.body));
 const right = leaves(comparable(prototypeReply.body));
