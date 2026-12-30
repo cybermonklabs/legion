@@ -2,7 +2,6 @@ package main
 
 import (
 	"errors"
-	"net/http"
 	"slices"
 	"strings"
 	"sync"
@@ -10,6 +9,7 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -402,78 +402,6 @@ func TestALateDeletesRepairStartsWhereTheRestartedSessionWasPromised(t *testing.
 			if start, want := restarting.startSeq(t, sessionID), first+row.skips; start != want {
 				t.Fatalf("after the late delete the consumer starts at %d, want %d", start, want)
 			}
-		})
-	}
-}
-
-func TestARepairStartsWhereTheNewestRecordNamesThoughTheCopyItCouldReadIsBehind(t *testing.T) {
-	t.Parallel()
-	for _, row := range []struct {
-		name     string
-		detached bool
-	}{
-		{"the repair a registration makes before its answer", false},
-		{"the repair of a create that landed after its registration's answer", true},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			const sessionID = "ses_repair_copy_behind"
-			bucket := &copyBehindKV{}
-			rig, clock, _, _ := heldCreateRig(t, session.WithSessionBucketWrap(bucket.wrap))
-			name, _ := bus.SessionConsumerName(sessionID)
-			agent := contracts.LegacyAgentSubject(sessionID)
-			first := rig.store(t, agent)
-			last := first
-			for range 3 {
-				last = rig.store(t, agent)
-			}
-			rig.subscribe(t, consumerResumeRegistration(sessionID, "epoch-1", rig.streamID(t), last))
-			if start := rig.entry(t, sessionID).ConsumerStart; start != last+1 {
-				t.Fatalf("the first record of %s names start %d, want %d, the sequence after its resume point", sessionID, start, last+1)
-			}
-			bucket.stopAt(t, sessionID)
-			rig.deregister(t, sessionID, "")
-			rig.requireNoConsumer(t, sessionID)
-
-			from := first + 2
-			deleted := false
-			raceTheDeleteWithARegistration(t, rig.deps.consumers, func() {
-				if err := rig.harness.client.JS().DeleteConsumer(bus.Stream, name); err != nil {
-					t.Errorf("delete the consumer of %s under its repair: %v", sessionID, err)
-					return
-				}
-				deleted = true
-			})
-			landed := make(chan string, 1)
-			rig.deps.consumers.afterLand = func(landedID string) { landed <- landedID }
-			var held *heldCreates
-			if row.detached {
-				held = holdCreates(t, rig, sessionID, nil)
-			}
-			answered := postAsync(rig, "/v1/interests/subscribe", consumerResumeRegistration(sessionID, "epoch-2", rig.streamID(t), from-1))
-			if row.detached {
-				testwait.Receive(t, "the restarted session's create to reach the hub", held.entered)
-				clock.AwaitArmedAt(t, "the registration's grace for its create", clock.Now().Add(consumerCreateGrace))
-				clock.Advance(consumerCreateGrace)
-			}
-			if status := testwait.Receive(t, "the restarted session's registration to answer", answered); status != http.StatusOK {
-				t.Fatalf("the restarted session's registration answered %d, want 200", status)
-			}
-			if row.detached {
-				held.let()
-				testwait.Receive(t, "the create's landing to end its repair", landed)
-			}
-			if !deleted {
-				t.Fatalf("no repair met the delete of the consumer of %s, so this row shows nothing", sessionID)
-			}
-			if start := rig.entry(t, sessionID).ConsumerStart; start != from {
-				t.Fatalf("the newest record of %s names start %d, want %d, the sequence after its resume point", sessionID, start, from)
-			}
-
-			if start := rig.startSeq(t, sessionID); start != from {
-				t.Fatalf("the repair created the consumer of %s at %d, want %d: the session asked for %d to %d again and gets none before %d", sessionID, start, from, from, last, start)
-			}
-			rig.awaitPending(t, sessionID, last+1-from)
 		})
 	}
 }

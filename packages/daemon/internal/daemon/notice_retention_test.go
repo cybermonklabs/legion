@@ -28,7 +28,7 @@ import (
 
 func TestAMissingNoticeRouteRetainsLegacyNoticeAndStatusRows(t *testing.T) {
 	t.Parallel()
-	scratch := startScratchDispatchOn(t, scratchDispatchOptions{env: []string{"DISPATCH_TEST_HOOKS=1"}})
+	scratch := startScratchDispatchOn(t, scratchDispatchOptions{})
 	createScratchDispatchIssue(t, scratch.base)
 	database, err := pgxpool.New(context.Background(), scratch.database)
 	if err != nil {

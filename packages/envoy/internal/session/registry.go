@@ -172,15 +172,11 @@ type sessionRegistryOpts struct {
 	log               *slog.Logger
 	now               func() time.Time
 	clock             envoyclock.Clock
-	bucketWrap        func(bus.KeyValue) bus.KeyValue
+	bucketWrap        bus.KeyValueWrap
 }
 
 func WithSessionReplicas(n int) SessionRegistryOption {
 	return func(o *sessionRegistryOpts) { o.replicas = n }
-}
-
-func WithSessionBucketWrap(wrap func(bus.KeyValue) bus.KeyValue) SessionRegistryOption {
-	return func(o *sessionRegistryOpts) { o.bucketWrap = wrap }
 }
 
 const BucketMaxAge = bus.SessionBucketMaxAge
@@ -300,6 +296,12 @@ type SessionRegistry struct {
 	ownDeletes map[string]int
 
 	leaderSeam storedByWriterSeam
+}
+
+type storedByWriterResult struct {
+	entry   SessionEntry
+	written bool
+	err     error
 }
 
 // Change is one change of a session's cached entry, as OnChange reports it: the session, the entry
@@ -433,9 +435,7 @@ func OpenSessionRegistry(ctx context.Context, conn *nats.Conn, options ...Sessio
 	if err != nil {
 		return nil, err
 	}
-	if opts.bucketWrap != nil {
-		kv = opts.bucketWrap(kv)
-	}
+	kv = opts.bucketWrap.Apply(kv)
 	if _, err := bus.SetKeyValueMaxAge(ctx, conn, js, bus.SessionBucket, opts.maxAge); err != nil {
 		return nil, err
 	}
