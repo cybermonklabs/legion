@@ -1047,7 +1047,10 @@ func (s *Server) enrollLoop(ctx context.Context, sess *Session) {
 			}
 			var refusal *finalRefusal
 			if errors.As(err, &refusal) {
-				sess.refuse(refusal.reason)
+				if !sess.refuseAt(refusal.reason, pass) {
+					renamed = true
+					return
+				}
 				s.save()
 				s.Log.Error(refusal.line, "runtime_id", sess.RuntimeID(), "session_id", sess.SessionID(), "code", refusal.broker.Code, "error", refusal.broker)
 				return

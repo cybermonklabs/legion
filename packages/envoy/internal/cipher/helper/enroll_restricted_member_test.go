@@ -116,25 +116,65 @@ func TestARefusedSessionThatCameBackKeepsNoEnrollment(t *testing.T) {
 	}
 }
 
+// A refusal for good answers the identity the session asked under. A session that takes its name
+// while the refused call runs (Session.rename), and comes back with the enrollment that its new
+// key already holds, keeps that enrollment and goes on under its new name: the refusal neither
+// clears that enrollment nor ends its enrolling, as an enrollment that arrives for the old name
+// is not kept either (setEnrolledAt).
+func TestARefusalOfTheNameASessionHadLeavesTheEnrollmentItsNewNameHolds(t *testing.T) {
+	t.Parallel()
+	f := newFakeBroker(t)
+	f.enrollRestricted = true
+	gate, release := testGate(t)
+	f.enrollGate = gate
+	srv := refusingServer(t, f)
+	key, err := proof.NewKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sess, err := newSession(os.Getpid(), 1, "testhost:1:1", "", key, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv.Registry.Add(sess)
+	renamed, err := proof.NewKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	seedEnrollment(f, "enr-of-the-new-name", thumbprintOf(t, renamed), SessionRuntimeID(testSessionID))
+
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	go srv.enrollLoop(ctx, sess)
+	waitFor(t, func() bool {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		return f.enrollArrivals >= 1
+	})
+	if !sess.rename(testSessionID, SessionRuntimeID(testSessionID), renamed, "enr-of-the-new-name", "named while enrolling") {
+		t.Fatal("rename")
+	}
+	release()
+
+	testwait.Until(t, "the renamed session to confirm the enrollment its new key holds", func() (string, bool) {
+		st := sess.snapshot()
+		return fmt.Sprintf("the session reads %+v", st), st.State == "enrolled" || st.State == "refused"
+	})
+	if st := sess.snapshot(); st.State != "enrolled" || st.EnrollmentID != "enr-of-the-new-name" {
+		t.Fatalf("the session named while the broker refused its old identity reads %+v; want it enrolled under enr-of-the-new-name, which its new key holds", st)
+	}
+	if got := sess.RuntimeID(); got != SessionRuntimeID(testSessionID) {
+		t.Fatalf("the session runs as %q, want its new name's runtime id %q", got, SessionRuntimeID(testSessionID))
+	}
+}
+
 // enrollRefusedOnce runs the enroll loop of a session named sessionID ("" for none), holding the
 // enrollment inherited as one its record kept ("" for none), with its record saved, against f,
 // which refuses each enrollment with code, and fails t unless the loop asks the broker once and
 // ends, leaving the session refused, with no enrollment and the refusal as its last error.
 func enrollRefusedOnce(t *testing.T, f *fakeBroker, sessionID, inherited, code string) (*Server, *Session) {
 	t.Helper()
-	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
-	srv := &Server{
-		Registry: NewRegistry(filepath.Join(t.TempDir(), "sessions.json")),
-		Broker: &Broker{URL: cipheraddr.New(f.srv.URL), OperatorFile: operatorFile(t, "ada@example.com"),
-			MachineFile: machineFilePath(t), HTTP: f.srv.Client(), Log: log, Clock: clocktest.New(time.Now())},
-		Hostname: "testhost", PeerOf: PeerOf, Log: log, MinRenew: time.Second, Clock: clocktest.New(time.Now()),
-	}
-	t.Cleanup(srv.Broker.Close)
-	if _, err := srv.Broker.Login(context.Background(), "testhost"); err != nil {
-		t.Fatalf("login: %v", err)
-	}
-	fireFirstPoll(t, srv.Broker)
-	waitFor(t, func() bool { return srv.Broker.LoginStatus().State == "issued" })
+	srv := refusingServer(t, f)
 
 	key, err := proof.NewKey()
 	if err != nil {
@@ -185,4 +225,24 @@ func enrollRefusedOnce(t *testing.T, f *fakeBroker, sessionID, inherited, code s
 		t.Fatalf("the refused session reads %+v; want state refused, no enrollment, and the broker's refusal %s as its last error", st, code)
 	}
 	return srv, sess
+}
+
+// refusingServer is a helper server with its records under t's temporary directory, logged in to
+// f with an issued launcher credential.
+func refusingServer(t *testing.T, f *fakeBroker) *Server {
+	t.Helper()
+	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
+	srv := &Server{
+		Registry: NewRegistry(filepath.Join(t.TempDir(), "sessions.json")),
+		Broker: &Broker{URL: cipheraddr.New(f.srv.URL), OperatorFile: operatorFile(t, "ada@example.com"),
+			MachineFile: machineFilePath(t), HTTP: f.srv.Client(), Log: log, Clock: clocktest.New(time.Now())},
+		Hostname: "testhost", PeerOf: PeerOf, Log: log, MinRenew: time.Second, Clock: clocktest.New(time.Now()),
+	}
+	t.Cleanup(srv.Broker.Close)
+	if _, err := srv.Broker.Login(context.Background(), "testhost"); err != nil {
+		t.Fatalf("login: %v", err)
+	}
+	fireFirstPoll(t, srv.Broker)
+	waitFor(t, func() bool { return srv.Broker.LoginStatus().State == "issued" })
+	return srv
 }

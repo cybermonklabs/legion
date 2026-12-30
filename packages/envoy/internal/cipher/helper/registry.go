@@ -215,12 +215,18 @@ func (s *Session) setError(msg string) {
 	s.lastError = msg
 }
 
-// refuse ends the session's enrolling for good, with reason as its last error. The session keeps
-// no enrollment id, so it signs nothing under one it came back holding, which the broker no longer
-// honoured when it was refused.
-func (s *Session) refuse(reason string) {
+// refuseAt ends the session's enrolling for good, with reason as its last error, where the
+// session is still at generation, the identity the broker refused; it reports whether it did. A
+// session renamed since (Session.rename) asked under its old identity: the refusal answers that
+// one, so the session keeps what the rename gave it, as setEnrolledAt keeps no enrollment that
+// arrives for an old identity. A refused session keeps no enrollment id, so it signs nothing
+// under one it came back holding, which the broker no longer honoured when it was refused.
+func (s *Session) refuseAt(reason string, generation uint64) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.generation != generation {
+		return false
+	}
 	s.lastError = reason
 	s.enrollmentID, s.confirmed = "", false
 	s.settleLocked()
@@ -229,6 +235,7 @@ func (s *Session) refuse(reason string) {
 	default:
 		close(s.refused)
 	}
+	return true
 }
 
 func (s *Session) markLapsed(reason string) string {

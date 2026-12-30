@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  The `agent-secrets` helper no longer takes a refusal of a session's old identity as a refusal
+  of its new name. A session that takes its name while the broker refuses its enrollment for good
+  keeps the enrollment that its new key holds, and the helper goes on under the new name. Before,
+  the session lost that enrollment and stopped enrolling.
+time: 2026-12-30T22:05:22Z
