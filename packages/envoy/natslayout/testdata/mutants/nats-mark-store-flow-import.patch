@@ -13,4 +13,4 @@
 +	bucket(native.MarksBucket, StoreAccount, flowReplies)
  	bucket(native.FanoutBucket, StoreAccount, flowReplies)
  	bucket(topology.FanoutLivenessBucket, StoreAccount, flowReplies)
- 	bucket(native.PositionsBucket, StoreAccount, flowReplies)
+ 	bucket(native.ContextRecordsBucket, StoreAccount, noCalls)
