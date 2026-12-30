@@ -42,7 +42,7 @@ var copyPathColumns = map[string][]string{
 
 var (
 	copyOwnersComment = regexp.MustCompile(`(?m)(^|[^\\])#.*`)
-	copyOwnersLabel   = regexp.MustCompile(`(?s)^(?:|.*?: )the owners of (.+?)(?: in #([0-9]+))?$`)
+	copyOwnersLabel   = regexp.MustCompile(`(?s)^(?:|.*: )the owners of (.+?)(?: in #([0-9]+))?$`)
 )
 
 type copyPathHeld struct {
