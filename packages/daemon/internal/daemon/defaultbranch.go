@@ -35,10 +35,12 @@ type defaultBranches struct {
 }
 
 type defaultBranchRead struct {
-	repository ghbranch.Repository
-	at         time.Time
-	recheckAt  time.Time
-	holdUntil  time.Time
+	repository      ghbranch.Repository
+	at              time.Time
+	recheckAt       time.Time
+	holdUntil       time.Time
+	recoveryRead    bool
+	recoveryRecheck repositoryCacheRecoveryRecheck
 }
 
 type defaultBranchEventKey struct {
@@ -67,7 +69,8 @@ func (d *defaultBranches) Named(ctx context.Context, repo ghrepo.Repository) (gh
 	key := strings.ToLower(repo.String())
 	d.mu.Lock()
 	now := d.now()
-	if kept, ok := d.read[key]; ok && (now.Before(cmp.Or(kept.recheckAt, kept.at.Add(d.ttl))) || now.Before(kept.holdUntil)) {
+	if kept, ok := d.read[key]; ok &&
+		(now.Before(kept.holdUntil) || now.Before(cmp.Or(kept.recheckAt, kept.at.Add(d.ttl))) && !kept.recoveryRecheck.due(now)) {
 		d.mu.Unlock()
 		return kept.repository, nil
 	}
@@ -150,8 +153,19 @@ func (d *defaultBranches) remember(key string, repository ghbranch.Repository, s
 			event = candidate
 		}
 	}
-	kept := defaultBranchRead{repository: repository, at: now, holdUntil: holdUntil}
-	if event.needsRecheck(started, repository.DefaultBranch) {
+	previous := d.read[key]
+	if event.recovery && event.previous == "" {
+		event.previous = previous.repository.DefaultBranch
+	}
+	kept := defaultBranchRead{repository: repository, at: now, holdUntil: holdUntil, recoveryRead: event.recovery}
+	retryAt := now.Add(repositoryCacheRecheckWait)
+	if event.recovery {
+		if previous.recoveryRead && now.Before(previous.recoveryRecheck.at) && event.needsRecheck(started, repository.DefaultBranch) {
+			kept.recoveryRecheck = previous.recoveryRecheck
+		} else if event.schedulesRecheck(started, retryAt, repository.DefaultBranch, previous.recoveryRead) {
+			kept.recoveryRecheck = repositoryCacheRecoveryRecheck{at: retryAt, until: event.until}
+		}
+	} else if event.needsRecheck(started, repository.DefaultBranch) {
 		kept.recheckAt = now.Add(min(d.ttl, repositoryCacheRecheckWait))
 	}
 	d.read[key] = kept
@@ -160,10 +174,15 @@ func (d *defaultBranches) remember(key string, repository ghbranch.Repository, s
 func (d *defaultBranches) hold(repo ghrepo.Repository, answer ghbranch.Repository, until time.Time) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	d.read[strings.ToLower(repo.String())] = defaultBranchRead{repository: answer, holdUntil: until}
+	key := strings.ToLower(repo.String())
+	d.read[key] = defaultBranchRead{repository: answer, holdUntil: until, recoveryRead: d.read[key].recoveryRead}
 }
 
 func (d *defaultBranches) invalidate(repo ghrepo.Repository, id uint64) {
+	d.mark(repo, id, false)
+}
+
+func (d *defaultBranches) mark(repo ghrepo.Repository, id uint64, recovery bool) {
 	key := strings.ToLower(repo.String())
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -174,7 +193,7 @@ func (d *defaultBranches) invalidate(repo ghrepo.Repository, id uint64) {
 	delete(d.pending, key)
 	for name, kept := range d.read {
 		if name == key || strings.EqualFold(kept.repository.Name.String(), key) || id != 0 && kept.repository.ID == id {
-			if kept.at.IsZero() || !kept.recheckAt.IsZero() {
+			if !recovery && (kept.at.IsZero() || !kept.recheckAt.IsZero() || !kept.recoveryRecheck.at.IsZero()) {
 				uncertain = true
 			} else {
 				branch := kept.repository.DefaultBranch
@@ -184,11 +203,13 @@ func (d *defaultBranches) invalidate(repo ghrepo.Repository, id uint64) {
 			names = append(names, name)
 			kept.at = time.Time{}
 			kept.recheckAt = time.Time{}
+			kept.recoveryRead = false
+			kept.recoveryRecheck = repositoryCacheRecoveryRecheck{}
 			d.read[name] = kept
 			delete(d.pending, name)
 		}
 	}
-	event := repositoryCacheEvent{until: now.Add(repositoryCacheEventWindow)}
+	event := repositoryCacheEvent{until: now.Add(repositoryCacheEventWindow), recovery: recovery}
 	if !uncertain {
 		event.previous = previous
 	}

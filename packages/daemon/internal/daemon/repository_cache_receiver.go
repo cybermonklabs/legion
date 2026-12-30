@@ -150,7 +150,7 @@ func (r *repositoryCacheReceiver) run(ctx context.Context, consumer jetstream.Co
 			continue
 		}
 		if err == nil {
-			err = r.record(message, true)
+			err = r.record(ctx, message, true)
 		}
 		if err != nil && ctx.Err() == nil {
 			r.unverified(generation, err)
@@ -312,7 +312,7 @@ func (r *repositoryCacheReceiver) drain(ctx context.Context, consumer jetstream.
 		batch, err := consumer.Fetch(int(min(waiting, repositoryCachePullBatch)), jetstream.FetchContext(pull))
 		if err == nil {
 			for msg := range batch.Messages() {
-				if err = r.record(msg, false); err != nil {
+				if err = r.record(ctx, msg, false); err != nil {
 					break
 				}
 			}
@@ -328,7 +328,7 @@ func (r *repositoryCacheReceiver) drain(ctx context.Context, consumer jetstream.
 	return ctx.Err()
 }
 
-func (r *repositoryCacheReceiver) record(msg jetstream.Msg, live bool) error {
+func (r *repositoryCacheReceiver) record(ctx context.Context, msg jetstream.Msg, live bool) error {
 	metadata, err := msg.Metadata()
 	if err != nil {
 		return fmt.Errorf("read repository cache message position: %w", err)
@@ -337,8 +337,13 @@ func (r *repositoryCacheReceiver) record(msg jetstream.Msg, live bool) error {
 	if live && position.Consumer != r.coveredConsumer+1 {
 		return fmt.Errorf("repository cache expected delivery %d after acknowledgement, got %d", r.coveredConsumer+1, position.Consumer)
 	}
+	if live && position.Stream > r.coveredThrough+1 {
+		if err := r.verifyLiveCoverage(ctx, position.Stream-1); err != nil {
+			return err
+		}
+	}
 	if _, acked := r.replayAcked[position.Stream]; !acked && position.Stream > r.coveredThrough {
-		r.workflow.repositoryCacheEvent(msg.Subject(), msg.Data(), &r.seen)
+		r.workflow.repositoryCacheEvent(msg.Subject(), msg.Data(), &r.seen, !live)
 	}
 	if err := msg.Ack(); err != nil {
 		return err
@@ -349,6 +354,33 @@ func (r *repositoryCacheReceiver) record(msg jetstream.Msg, live bool) error {
 	} else {
 		r.replayAcked[position.Stream] = struct{}{}
 	}
+	return nil
+}
+
+func (r *repositoryCacheReceiver) verifyLiveCoverage(parent context.Context, through uint64) error {
+	ctx, cancel := context.WithTimeout(parent, repositoryCacheCatchupLimit)
+	defer cancel()
+	stream, err := r.js.Stream(ctx, repositoryCacheStream)
+	if err != nil {
+		return fmt.Errorf("check live repository cache sequence gap: %w", err)
+	}
+	info := stream.CachedInfo()
+	if info.State.NumDeleted != 0 {
+		info, err = stream.Info(ctx, jetstream.WithDeletedDetails(true))
+		if err != nil {
+			return fmt.Errorf("read deleted notification sequences: %w", err)
+		}
+	}
+	if !info.Created.Equal(r.streamCreated) {
+		return errors.New("notification stream changed during live delivery")
+	}
+	if info.State.NumDeleted > len(info.State.Deleted) {
+		return errors.New("notification stream omitted deleted sequences")
+	}
+	if repositoryCacheHistoryGap(info.State, r.coveredThrough, through, nil) {
+		r.historyLost(info, false)
+	}
+	r.coveredThrough = through
 	return nil
 }
 
@@ -366,6 +398,14 @@ func (r *repositoryCacheReceiver) historyLost(info *jetstream.StreamInfo, discar
 		if discardNotices {
 			clear(files.pushes)
 		}
+		now := files.now()
+		for key, kept := range files.heads {
+			if kept.commit != "" {
+				files.pushes[key] = repositoryCacheEvent{
+					until: now.Add(repositoryCacheEventWindow), previous: kept.commit, recovery: true,
+				}
+			}
+		}
 		clear(files.heads)
 		files.mu.Unlock()
 	}
@@ -375,8 +415,17 @@ func (r *repositoryCacheReceiver) historyLost(info *jetstream.StreamInfo, discar
 			clear(branches.events)
 		}
 		clear(branches.pending)
+		now := branches.now()
 		for key, kept := range branches.read {
-			kept.at, kept.recheckAt = time.Time{}, time.Time{}
+			eventKey := defaultBranchEventKey{name: key}
+			event := branches.events[eventKey]
+			if !event.recovery || !now.Before(event.until) {
+				branches.events[eventKey] = repositoryCacheEvent{
+					until: now.Add(repositoryCacheEventWindow), previous: kept.repository.DefaultBranch, recovery: true,
+				}
+			}
+			kept.at, kept.recheckAt, kept.recoveryRead = time.Time{}, time.Time{}, false
+			kept.recoveryRecheck = repositoryCacheRecoveryRecheck{}
 			branches.read[key] = kept
 		}
 		branches.mu.Unlock()

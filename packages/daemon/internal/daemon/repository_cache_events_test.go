@@ -662,14 +662,15 @@ func TestRepositoryCacheRecoversAStoredNotice(t *testing.T) {
 func TestRepositoryCacheUsesBaseNoticePolicy(t *testing.T) {
 	t.Parallel()
 	for _, endpoint := range []string{"head", "Named", "Fresh"} {
-		for _, timing := range []string{"current", "lagging"} {
+		for _, timing := range []string{"current", "lagging", "replay current", "replay lagging", "replay still lagging", "replay late", "lost current", "lost lagging", "lost still lagging", "lost late"} {
 			t.Run(endpoint+"/"+timing, func(t *testing.T) {
 				t.Parallel()
 				origin := time.Now()
 				var seconds atomic.Int64
 				now := func() time.Time { return origin.Add(time.Duration(seconds.Load()) * time.Second) }
 				repo := ghrepo.MustParse("acme/widgets")
-				w := &workflowRuntime{}
+				logs := &syncBuffer{}
+				w := &workflowRuntime{log: grantLogger(logs)}
 				var read, first func() string
 				var set func(string)
 				var count func() int
@@ -723,22 +724,59 @@ func TestRepositoryCacheUsesBaseNoticePolicy(t *testing.T) {
 				if got := read(); got != old || count() != 1 {
 					t.Fatalf("warm value = %q with %d GETs, want %q with 1", got, count(), old)
 				}
+				lost := strings.HasPrefix(timing, "lost ")
+				recovery := lost || strings.HasPrefix(timing, "replay ")
+				late := strings.HasSuffix(timing, "late")
+				stillLagging := strings.HasSuffix(timing, "still lagging")
 				firstAnswer, wantReads := current, 1
-				if timing == "lagging" {
+				lagging := strings.HasSuffix(timing, "lagging")
+				if lagging {
 					firstAnswer, wantReads = old, 2
 				}
+				if late {
+					firstAnswer = old
+				}
 				set(firstAnswer)
-				bus.drain(t, bus.publish(t, repositoryCacheMessage(t, payload)))
+				if recovery {
+					bus.cut(t)
+				}
+				sequence := bus.publish(t, repositoryCacheMessage(t, payload))
+				if lost {
+					if err := bus.js.DeleteStream(repositoryCacheTestStream); err != nil {
+						t.Fatal(err)
+					}
+					if _, err := bus.js.AddStream(&nats.StreamConfig{
+						Name: repositoryCacheTestStream, Subjects: []string{listenerwire.GitHubRepositoryCacheSubject},
+						Storage: nats.MemoryStorage,
+					}); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if recovery {
+					bus.restore(t)
+				}
+				if lost {
+					testwait.Eventually(t, "the daemon to verify the replacement stream", func() bool {
+						return strings.Count(logs.String(), "repository cache catch-up verified") >= 2
+					})
+				} else {
+					bus.drain(t, sequence)
+				}
 				got := first()
 				if count() != 2 || got != firstAnswer {
 					t.Fatalf("first lookup = %q with %d post-notice GETs, GitHub served %q with 1", got, count()-1, firstAnswer)
 				}
-				for _, second := range []int64{1, 2, 4, 60} {
+				lookups := []int64{1, 2, 4, 7, 60}
+				if late {
+					lookups = []int64{1, 2, 40, 60}
+				}
+				for _, second := range lookups {
 					seconds.Store(second)
 					want := current
-					if timing == "lagging" && second < 4 {
+					if late || lagging && (second < 4 || stillLagging) {
 						want = old
-					} else if second == 4 {
+					}
+					if second == 4 && !stillLagging || second == 7 && stillLagging || second == 40 && late {
 						set(current)
 					}
 					if got := read(); got != want {
@@ -750,21 +788,25 @@ func TestRepositoryCacheUsesBaseNoticePolicy(t *testing.T) {
 					t.Errorf("post-notice GitHub GETs = %d, want %d", got, wantReads)
 				}
 				t.Logf("GitHub %s GETs: 1 warm-up, %d in the minute after the notice", endpoint, count()-1)
-				set(old)
+				kept, next := current, old
+				if stillLagging || late {
+					kept, next = old, current
+				}
+				set(next)
 				expiry := defaultBranchTTL
 				if endpoint == "head" {
 					expiry = repositoryRoleHeadMaxAge
 				}
-				if timing == "lagging" {
+				if lagging {
 					expiry += 4 * time.Second
 				}
 				seconds.Store(int64(expiry/time.Second) - 1)
-				if got := read(); got != current || count() != wantReads+1 {
-					t.Errorf("lookup before ordinary expiry = %q after %d total GETs, want %q", got, count(), current)
+				if got := read(); got != kept || count() != wantReads+1 {
+					t.Errorf("lookup before ordinary expiry = %q after %d total GETs, want %q", got, count(), kept)
 				}
 				seconds.Store(int64(expiry / time.Second))
-				if got := read(); got != old || count() != wantReads+2 {
-					t.Errorf("lookup after the ordinary expiry with no new notice = %q after %d total GETs, want %q after %d", got, count(), old, wantReads+2)
+				if got := read(); got != next || count() != wantReads+2 {
+					t.Errorf("lookup after the ordinary expiry with no new notice = %q after %d total GETs, want %q after %d", got, count(), next, wantReads+2)
 				}
 			})
 		}
@@ -981,7 +1023,7 @@ func TestRepositoryCacheTracksLiveCoverageBeforeReconnect(t *testing.T) {
 	const unrelated = `{"repository":"other/widgets","repository_id":"999"}`
 	const affected = `{"repository":"acme/widgets","repository_id":"541"}`
 	const otherSubject = "notifications.github.acme.widgets.push.branch.main"
-	for _, scenario := range []string{"acknowledged prefix removed", "durable deleted", "missing interior notice", "retained nonmatching notice"} {
+	for _, scenario := range []string{"acknowledged prefix removed", "durable deleted", "missing interior notice", "retained nonmatching notice", "live missing interior notice", "live retained nonmatching notice"} {
 		t.Run(scenario, func(t *testing.T) {
 			t.Parallel()
 			github := newRepositoryGitHub(t, "main")
@@ -1002,8 +1044,21 @@ func TestRepositoryCacheTracksLiveCoverageBeforeReconnect(t *testing.T) {
 			}
 			first := bus.publish(t, repositoryCacheMessage(t, unrelated))
 			bus.drain(t, first)
-			bus.cut(t)
 			name := consumernames.DaemonConsumerName(repositoryCacheTestProject, consumernames.DaemonRepositoryCache)
+			live := strings.HasPrefix(scenario, "live ")
+			var js jetstream.JetStream
+			if live {
+				js, err = jetstream.New(bus.subscriber)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := js.PauseConsumer(t.Context(), repositoryCacheTestStream, name, time.Now().Add(time.Minute)); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				bus.cut(t)
+			}
+			scenario := strings.TrimPrefix(scenario, "live ")
 			want, reads := "main", int32(1)
 			var tail uint64
 			switch scenario {
@@ -1043,11 +1098,23 @@ func TestRepositoryCacheTracksLiveCoverageBeforeReconnect(t *testing.T) {
 			github.mu.Lock()
 			github.defaultBranch = "trunk"
 			github.mu.Unlock()
-			bus.restore(t)
+			if live {
+				if _, err := js.ResumeConsumer(t.Context(), repositoryCacheTestStream, name); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				bus.restore(t)
+			}
 			bus.drain(t, tail)
-			testwait.Eventually(t, "the daemon to verify catch-up", func() bool {
-				return strings.Count(logs.String(), "repository cache catch-up verified") >= 2
-			})
+			if live {
+				if !bus.subscriber.IsConnected() || bus.subscriber.Stats().Reconnects != 0 {
+					t.Fatal("live sequence test lost its NATS connection")
+				}
+			} else {
+				testwait.Eventually(t, "the daemon to verify catch-up", func() bool {
+					return strings.Count(logs.String(), "repository cache catch-up verified") >= 2
+				})
+			}
 			if got := github.reads.Load(); got != 1 {
 				t.Fatalf("catch-up made %d additional GETs, want zero", got-1)
 			}

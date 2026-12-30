@@ -58,11 +58,12 @@ type repositoryRoleBranch struct {
 }
 
 type repositoryRoleHead struct {
-	done        chan struct{}
-	commit      string
-	expires     time.Time
-	err         error
-	provisional bool
+	done            chan struct{}
+	commit          string
+	expires         time.Time
+	err             error
+	provisional     bool
+	recoveryRecheck repositoryCacheRecoveryRecheck
 }
 
 type roleListing struct {
@@ -117,7 +118,7 @@ func (r *repositoryRoles) head(ctx context.Context, repo ghrepo.Repository, key 
 				return "", ctx.Err()
 			}
 		}
-		if started.Before(kept.expires) {
+		if started.Before(kept.expires) && !kept.recoveryRecheck.due(started) {
 			r.mu.Unlock()
 			return kept.commit, nil
 		}
@@ -134,11 +135,19 @@ func (r *repositoryRoles) head(ctx context.Context, repo ghrepo.Repository, key 
 	}
 	r.mu.Lock()
 	now := r.now()
-	loading.provisional = event.needsRecheck(started, commit)
+	retryAt := now.Add(repositoryCacheRecheckWait)
+	loading.provisional = event.schedulesRecheck(started, retryAt, commit, false)
 	loading.commit, loading.err = commit, err
 	loading.expires = now.Add(repositoryRoleHeadMaxAge)
 	if loading.provisional {
-		loading.expires = now.Add(repositoryCacheRecheckWait)
+		if event.recovery {
+			loading.recoveryRecheck = repositoryCacheRecoveryRecheck{at: retryAt, until: event.until}
+		} else {
+			loading.expires = retryAt
+		}
+	}
+	if event.recovery && err == nil && r.heads[key] == loading {
+		delete(r.pushes, key)
 	}
 	if err != nil && r.heads[key] == loading {
 		delete(r.heads, key)
@@ -149,13 +158,19 @@ func (r *repositoryRoles) head(ctx context.Context, repo ghrepo.Repository, key 
 }
 
 func (r *repositoryRoles) invalidateHead(repo ghrepo.Repository, branch string) {
+	r.markHead(repo, branch, false)
+}
+
+func (r *repositoryRoles) markHead(repo ghrepo.Repository, branch string, recovery bool) {
 	key := repositoryRoleBranch{repo: strings.ToLower(repo.String()), branch: branch}
 	r.mu.Lock()
 	now := r.now()
 	pruneRepositoryCacheEvents(r.pushes, now)
-	event := repositoryCacheEvent{until: now.Add(repositoryCacheEventWindow)}
-	if kept := r.heads[key]; kept != nil && !kept.expires.IsZero() && !kept.provisional {
+	event := repositoryCacheEvent{until: now.Add(repositoryCacheEventWindow), recovery: recovery}
+	if kept := r.heads[key]; kept != nil && !kept.expires.IsZero() && (recovery || !kept.provisional) {
 		event.previous = kept.commit
+	} else if previous := r.pushes[key]; recovery && now.Before(previous.until) {
+		event.previous = previous.previous
 	}
 	r.pushes[key] = event
 	delete(r.heads, key)
