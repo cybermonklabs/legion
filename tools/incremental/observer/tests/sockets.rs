@@ -475,7 +475,9 @@ fn still_holds(seen: &observer::Seen) -> bool {
 
 fn is_of_network(ask: &observer::Ask) -> bool {
     match ask {
-        observer::Ask::Host(what) => what.starts_with("address ") || what == "interfaces",
+        observer::Ask::Host(what) => {
+            what.starts_with("address ") || what.starts_with("listens ") || what == "interfaces"
+        }
         observer::Ask::File(path) => path.starts_with("/proc/sys/net/"),
         _ => false,
     }
@@ -545,7 +547,8 @@ fn a_server_at_loopback_asks_nothing_of_the_machine() {
     }
 }
 
-/// Nobody is there, and the port that the work has is another one: at another address, or of the other protocol.
+/// Nobody is there, and the port that the work has is another one: at another address, or of the other protocol. Whether
+/// somebody listens there is then a fact of the machine, and no gap.
 #[test]
 fn a_port_of_its_own_is_its_own_only_where_it_has_it() {
     if !is_in_its_own_network("a_port_of_its_own_is_its_own_only_where_it_has_it") {
@@ -562,9 +565,13 @@ fn a_port_of_its_own_is_its_own_only_where_it_has_it() {
         ] {
             let (said, seen) = net(way, words);
             assert_eq!(said, gets, "{words}, by {way:?}");
-            let is_named =
-                seen.gaps.len() == 1 && seen.gaps[0].ends_with("nobody listens there, and that is in no record");
-            assert!(is_named, "{words}, by {way:?}: {:?}", seen.gaps);
+            let to = words.rsplit_once("to=").unwrap().1;
+            let fact = common::asked(&seen.asked, &observer::Ask::Host(format!("listens tcp {to}")));
+            assert_eq!(
+                (&seen.gaps, fact),
+                (&Vec::new(), Some(observer::Got::Found("nobody".to_owned()))),
+                "{words}, by {way:?}"
+            );
         }
         for ip in ["127.0.0.1", "[::]"] {
             let words = format!("tcp={ip}:7001 to=127.0.0.1:7001 close to=127.0.0.1:7001");
@@ -577,6 +584,41 @@ fn a_port_of_its_own_is_its_own_only_where_it_has_it() {
         assert_eq!(said, "0 98", "by {way:?}");
         assert!(is_kept(&seen.gaps, &format!("127.0.0.1:{port}")), "by {way:?}: {:?}", seen.gaps);
         unsafe { libc::close(stranger) };
+    }
+}
+
+/// Where nobody listened, a server at that address changes the answer, and so does one at every address: one of IPv6 also for
+/// IPv4, where the machine gives it both, and one of IPv4 for none of IPv6. A client that tries `localhost` calls `[::1]` and
+/// `127.0.0.1` in turn, and each is a fact of its own.
+#[test]
+fn where_nobody_listened_a_server_that_comes_there_changes_the_answer() {
+    if !is_in_its_own_network("where_nobody_listened_a_server_that_comes_there_changes_the_answer") {
+        return;
+    }
+    Change::Up.happens();
+    let (six, four) = ("listens tcp [::1]:7004".to_owned(), "listens tcp 127.0.0.1:7004".to_owned());
+    let nobody = observer::Got::Found("nobody".to_owned());
+    let is_nobody = |what: &str| observer::answer::host(what) == nobody;
+    for way in ways() {
+        let (said, seen) = net(way, "to=[::1]:7004 to=127.0.0.1:7004");
+        assert_eq!((said.as_str(), &seen.gaps), ("111 111", &Vec::new()), "by {way:?}");
+        for what in [&six, &four] {
+            let fact = common::asked(&seen.asked, &observer::Ask::Host(what.clone()));
+            assert_eq!(fact, Some(nobody.clone()), "{what}, by {way:?}");
+        }
+        assert!(still_holds(&seen), "by {way:?}");
+        for (server, at_six, at_four) in [
+            ("[::1]:7004", true, false),
+            ("127.0.0.1:7004", false, true),
+            ("0.0.0.0:7004", false, true),
+            ("[::]:7004", true, true),
+        ] {
+            let held = TcpListener::bind(server).unwrap();
+            assert_eq!((is_nobody(&six), is_nobody(&four)), (!at_six, !at_four), "{server}, by {way:?}");
+            assert!(!still_holds(&seen), "{server}, by {way:?}");
+            drop(held);
+        }
+        assert!(still_holds(&seen), "by {way:?}: the servers are gone");
     }
 }
 

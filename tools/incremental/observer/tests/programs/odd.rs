@@ -910,6 +910,16 @@ pub fn main() {
             let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
             println!("{:?}", std::net::TcpStream::connect(l.local_addr().unwrap()).map(drop));
         },
+        // A network of its own, and a call in it to the address of the next word.
+        "netns-tcp" => unsafe {
+            must(unshare(CLONE_NEWUSER | CLONE_NEWNET) as _, "unshare");
+            let lo = socket(AF_INET, SOCK_DGRAM, 0);
+            let mut r: ifreq = std::mem::zeroed();
+            r.ifr_name[..2].copy_from_slice(&[b'l' as c_char, b'o' as c_char]);
+            r.ifr_ifru.ifru_flags = (IFF_UP | IFF_RUNNING) as i16;
+            must(ioctl(lo, SIOCSIFFLAGS as _, &r) as _, "ioctl");
+            println!("{:?}", std::net::TcpStream::connect(s(1)).map(drop));
+        },
         // One thread looks for a file at the moment that another makes it, many times.
         "race" => {
             let b = std::sync::Barrier::new(2);

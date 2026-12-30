@@ -1577,6 +1577,79 @@ fn what_a_unit_beside_put_into_a_memory_was_there_for_the_other_one() {
     }
 }
 
+/// A unit called a TCP port of loopback where nobody listened: whether somebody listens there is then a fact of the machine,
+/// `nobody`. A server of its own there later changes nothing of that. One of a unit beside it, after the call and before the end
+/// of the unit, makes the two race, also where it is gone again when the record is made; one that came after the end does not.
+/// A stranger who came meanwhile and is still there is the gap of a fact that changed.
+#[test]
+fn a_port_where_nobody_listened_is_a_fact_and_a_unit_that_listens_there_beside_it_raced_with_it() {
+    let at = common::free().to_string();
+    let fact = format!("listens tcp {at}");
+    let changed = format!("host: {fact}: it changed while the work ran");
+    let two = [(fact.as_str(), "two")];
+    // What it is; the orders, with `{at}` for the address and `stranger` for a server of this test process; the gaps of the
+    // network; with whom it raced; and the answer in the record.
+    let cases: [(&str, &[&str], &[&str], &[(&str, &str)], &str); 6] = [
+        ("nobody came", &["begin one", "tcp-call {at}", "end one"], &[], &[], "nobody"),
+        ("its own server came", &["begin one", "tcp-call {at}", "tcp-listen {at}", "end one"], &[], &[], "nobody"),
+        (
+            "a unit beside it came and went",
+            &["begin one", "tcp-call {at}", "listens two {at}", "ends", "end one"],
+            &[],
+            &two,
+            "nobody",
+        ),
+        (
+            "a unit beside it came and is there",
+            &["begin one", "tcp-call {at}", "listens two {at}", "end one"],
+            &[],
+            &two,
+            "nobody",
+        ),
+        (
+            "a unit came after the end",
+            &["begin one", "tcp-call {at}", "end one", "listens two {at}", "ends"],
+            &[],
+            &[],
+            "nobody",
+        ),
+        (
+            "a stranger came and is there",
+            &["begin one", "tcp-call {at}", "stranger", "end one"],
+            &[changed.as_str()],
+            &[],
+            "somebody",
+        ),
+    ];
+    for (number, (name, orders, gaps, with, answer)) in cases.into_iter().enumerate() {
+        let (scratch, settings) = ready(&format!("listens-{number}"));
+        let mut worker = start(&settings, &scratch.at);
+        let mut stranger = None;
+        for order in orders.iter().map(|order| order.replace("{at}", &at)) {
+            if order == "stranger" {
+                stranger = Some(std::net::TcpListener::bind(&at).unwrap());
+            } else {
+                assert_eq!(worker.ask(&order), "ok", "{name}: {order}");
+            }
+        }
+        let seen = worker.watched.seen("one", &[], &[]);
+        let of_network: Vec<&String> = seen
+            .gaps
+            .iter()
+            .filter(|gap| ["host: ", "network: ", "moved: "].iter().any(|kind| gap.starts_with(kind)))
+            .collect();
+        assert_eq!(of_network, gaps, "{name}: {seen:?}");
+        assert_eq!(raced(&seen), with, "{name}: {seen:?}");
+        assert_eq!(
+            asked(&seen.asked, &Ask::Host(fact.clone())),
+            Some(Got::Found(answer.to_owned())),
+            "{name}: {seen:?}"
+        );
+        drop(stranger);
+        worker.end();
+    }
+}
+
 /// A client says what stands for the bytes of a program that a unit used again after its start. That holds only for the file that
 /// started.
 #[test]
