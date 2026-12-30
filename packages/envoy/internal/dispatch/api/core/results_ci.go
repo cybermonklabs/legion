@@ -94,10 +94,7 @@ type CiGate struct {
 	CiOKAbsent    map[string]bool `json:"-" dispatch:"private"`
 	Records       []string        `json:"-" dispatch:"private"`
 	ListenerHeads int             `json:"-" dispatch:"private"`
-	// AtHead reads CI at the read's own commit alone: the issue's heads there, open or merged, and
-	// no other, so no order of the issue's merged heads is asked. The verification decision reads one
-	// pull request at its stored head.
-	AtHead bool `json:"-" dispatch:"private"`
+	AtHead        bool            `json:"-" dispatch:"private"`
 }
 
 func (g *CiGate) noteAbsent(check string, ciOK bool) {

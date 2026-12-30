@@ -112,8 +112,6 @@ func (s *server) getVerification(w http.ResponseWriter, r *http.Request) {
 	}
 	decision, err := verification.Decide(r.Context(), NewVerificationReader(s.Deps), *issue, pr)
 	if err != nil && !visible {
-		// A failed read's answer can name the issue's records; a caller who cannot see the project
-		// learns only that the decision failed.
 		s.Log().Error("dispatch: verification decision failed", "repo", pr.Repo, "number", pr.Number, "issue", *issue, "error", docs.LoggedFault(err))
 		core.WriteError(w, r, apicode.InternalError, "internal server error")
 		return

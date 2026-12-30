@@ -115,11 +115,6 @@ func (g *GateReader) checksAt(ctx context.Context, issueKey, head, repo string, 
 	return g.checksReadAt(ctx, issueKey, head, repo, number, newCIGate(repo, number), false)
 }
 
-// verificationChecksAt reads the issue's checks at head with the merge gate's CI rules, as checksAt
-// does, for the verification decision: the issue's stored heads place the pull request, with no
-// merge bot claim filter (the stored row's fork fact still sets where a check applies); CI is read
-// at head alone, with no order of the issue's merged heads; and the read is read-only, so it writes
-// no refreshed head and asks for no whole CI read.
 func (g *GateReader) verificationChecksAt(ctx context.Context, issueKey, head, repo string, number int) (core.IssueCheckResults, *core.CiGate, error) {
 	return g.checksReadAt(ctx, issueKey, head, repo, number, &core.CiGate{AtHead: true}, true)
 }
@@ -153,9 +148,6 @@ func (g *GateReader) headChecksOf(ctx context.Context, issueKey, head, repo stri
 	return headChecksAt(row, head, row.Open, atHead), nil
 }
 
-// headChecksAt places the before-merge checks of atHead at the stored row: where the row's
-// repository and branch make each apply, and whether head is known, which needs live (the merge
-// gate asks for an open row) and the row's head at head.
 func headChecksAt(row delivery.AttributedHead, head string, live bool, atHead []displaymodel.CheckBlock) gateHeadChecks {
 	checks := gateHeadChecks{row: row}
 	if slices.ContainsFunc(atHead, func(check displaymodel.CheckBlock) bool { return check.When == docs.CheckWhenBeforeMerge }) {
@@ -263,9 +255,6 @@ func awaitsManualResults(evidence taskGateResult, head string, checks []displaym
 	return true
 }
 
-// storedGateHead finds the pull request among the issue's attributed heads, narrowed by the merge
-// bot's claims where claims is not nil (the merge gate's read); the verification decision passes
-// nil, as the issue that the stored head row or a link names owns the pull request there.
 func (g *GateReader) storedGateHead(ctx context.Context, issueKey, repo string, number int, claims *core.GateOpenHeads) (delivery.AttributedHead, error) {
 	heads, err := g.s.Deps.Attributor.HeadsAttributedTo(ctx, g.s.Deps.Store.Pool, issueKey, delivery.HeadAnswers{}, nil, nil)
 	if err == nil && claims != nil {

@@ -20,9 +20,7 @@ type DeliveryDepsInput struct {
 	MergeWindowQueueCaps mergewindow.QueueCaps
 	// ConflictWorker is the production client also used by the merge-window evaluator.
 	ConflictWorker *core.ForwardMergeWorker
-	// Verification is DISPATCH_VERIFICATION, as the boot reads it (cmd/dispatch's main). See
-	// Deps.Verification.
-	Verification bool
+	Verification   bool
 }
 
 func newDeliveryDeps(input DeliveryDepsInput) core.DeliveryDeps {

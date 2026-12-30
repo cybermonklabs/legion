@@ -27,9 +27,7 @@ type DeliveryDeps struct {
 	MergeBot MergeBotRecords
 	// ConflictWorker is shared with the merge window; repository reads use its same protocol and bound.
 	ConflictWorker *ForwardMergeWorker
-	// Verification is DISPATCH_VERIFICATION. While it is false, GET /api/v2/verification answers
-	// 404 FEATURE_OFF and decides nothing.
-	Verification bool
+	Verification   bool
 }
 
 func (deps *DeliveryDeps) SetMergeBot(database *store.Store) {

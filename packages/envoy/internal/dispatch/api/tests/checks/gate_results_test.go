@@ -84,8 +84,6 @@ func newGateRigServing(t *testing.T, verification string, routes []apitest.GitHu
 	return newGateRigWith(t, verification, routes, nil, more...)
 }
 
-// newGateRigWith is newGateRigServing with tune applied to the server's options, where tune is
-// not nil.
 func newGateRigWith(t *testing.T, verification string, routes []apitest.GitHubRoute, tune func(*testserver.TestServerOptions), more ...string) gateRig {
 	t.Helper()
 	github := newCIEachHeadGitHub()
