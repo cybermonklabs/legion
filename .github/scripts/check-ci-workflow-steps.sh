@@ -22,6 +22,8 @@ SETUP_BAZEL = "./.github/actions/setup-bazel"
 CI_ONLY_SETUP_INPUT = ("restore-repository-cache", "false")
 # Each part uploads its own Bazel records, and a run holds one artifact of a name.
 CI_ARTIFACT, PART_ARTIFACT = "bazel-bep${{ env.LEGION_REPORT_SUFFIX }}", "bazel-bep-${{ matrix.part }}"
+TAILNET_SECRET = "BUILD_SERVICE_TAILNET"
+TAILNET_STEPS = {"Read the build service's private network", "Join the build service's private network"}
 
 
 def job_settings(path, job):
@@ -90,6 +92,16 @@ problems += [
     for index, step in enumerate(ci)
     if index not in mirrored
 ]
+for path in (CI, MAIN_CACHE):
+    doc = yaml.safe_load((root / path).read_text())
+    for job, settings in doc["jobs"].items():
+        for step in settings.get("steps") or []:
+            if TAILNET_SECRET in str(step) and step.get("name") not in TAILNET_STEPS:
+                problems.append(f"{path}: job {job}'s step {label(step)} names {TAILNET_SECRET}, which Bazel would publish")
+        if TAILNET_SECRET in str({key: value for key, value in settings.items() if key != "steps"}):
+            problems.append(f"{path}: job {job} names {TAILNET_SECRET} outside its steps, which Bazel would publish")
+    if TAILNET_SECRET in str({key: value for key, value in doc.items() if key != "jobs"}):
+        problems.append(f"{path}: the workflow names {TAILNET_SECRET} outside its jobs, which Bazel would publish")
 if problems:
     for problem in problems:
         print(f"::error::{problem}")

@@ -231,4 +231,37 @@ for name in '' '-rest' '-${{ matrix.part }}-2'; do
   check "bazel-bep$name fails" "$(is "$status" 1)"
 done
 
+echo "case: BUILD_SERVICE_TAILNET in the two tailnet steps passes, and anywhere else is refused"
+read_step='      - name: Read the build service'"'"'s private network
+        env:
+          BUILD_SERVICE_TAILNET: ${{ secrets.BUILD_SERVICE_TAILNET }}
+        run: echo read'
+join_step='      - name: Join the build service'"'"'s private network
+        uses: tailscale/github-action@0
+        with:
+          oauth-client-id: ${{ fromJSON(secrets.BUILD_SERVICE_TAILNET).client }}'
+leaky_build_step='      - name: Build and test
+        env:
+          BUILD_SERVICE_TAILNET: ${{ secrets.BUILD_SERVICE_TAILNET }}
+        run: echo test'
+ci_joining=$(steps "$base_step" "$checkout_step" \
+  "$(setup_step "$permitted_input" "$shared_input")" "$docker_step" "$read_step" "$join_step" "$build_step")
+cache_joining=$(steps "$fetch_step" "$take_step" "$checkout_step" \
+  "$(setup_step "$shared_input")" "$docker_step" "$read_step" "$join_step" "$build_step")
+run_check "$(pair tailnet-steps "$ci_joining" "$cache_joining")"
+check "the tailnet steps pass" "$(is "$status" 0)"
+run_check "$(pair tailnet-build "${ci_joining/"$build_step"/"$leaky_build_step"}" \
+  "${cache_joining/"$build_step"/"$leaky_build_step"}")"
+check "Build and test with it fails" "$(is "$status" 1)"
+check "names ci.yaml's step" "$(contains "$out" \
+  "::error::.github/workflows/ci.yaml: job ci's step Build and test names BUILD_SERVICE_TAILNET, which Bazel would publish")"
+check "names main-cache.yaml's step" "$(contains "$out" \
+  "::error::.github/workflows/main-cache.yaml: job main-cache's step Build and test names BUILD_SERVICE_TAILNET, which Bazel would publish")"
+root=$(pair tailnet-workflow "$ci_joining" "$cache_joining")
+printf 'env:\n  BUILD_SERVICE_TAILNET: ${{ secrets.BUILD_SERVICE_TAILNET }}\n' >> "$root/.github/workflows/ci.yaml"
+run_check "$root"
+check "a workflow env with it fails" "$(is "$status" 1)"
+check "names the workflow" "$(contains "$out" \
+  "::error::.github/workflows/ci.yaml: the workflow names BUILD_SERVICE_TAILNET outside its jobs, which Bazel would publish")"
+
 summary "check-ci-workflow-steps.sh"

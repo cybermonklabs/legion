@@ -88,6 +88,10 @@ run() {
   case_number=$((case_number + 1))
   runner="$work/runner-$case_number"
   mkdir "$runner"
+  if [[ -n ${left_resolver:-} ]]; then
+    install -d -m 700 "$runner/build-service"
+    printf '%s\n' "$left_resolver" > "$runner/build-service/resolver"
+  fi
   status=0
   env -u BUILD_SERVICE -u BUILD_SERVICE_TAILNET -u ACTIONS_ID_TOKEN_REQUEST_URL -u ACTIONS_ID_TOKEN_REQUEST_TOKEN \
     PATH="$work/bin:$PATH" RUNNER_TEMP="$runner" FAKE_CURL_LOG="$runner/requests" "$@" \
@@ -547,9 +551,10 @@ RUNNER_TEMP="$run_dir" bash "$script" publish > /dev/null 2>&1 || publish_status
 check "publish exits 0" "$(is "$publish_status" 0)"
 check "the event file is unchanged" "$(is "$(cmp -s "$work/unsigned-bep.json" "$run_dir/bazel-bep/bep.json" && echo same)" same)"
 
-echo "With BUILD_SERVICE_TAILNET, a sign-in dials the private endpoint at the private resolver's address:"
+echo "With the resolver that tailnet leaves, a sign-in dials the private endpoint at the private resolver's address:"
 tailnet='{"client": "private-client", "audience": "private.test/tailnet", "tag": "tag:ci", "resolver": "10.0.0.53"}'
-run BUILD_SERVICE="$secret" BUILD_SERVICE_TAILNET="$tailnet" FAKE_HOSTS="$work/hosts-private" "${oidc[@]}"
+left_resolver=10.0.0.53
+run BUILD_SERVICE="$secret" FAKE_HOSTS="$work/hosts-private" "${oidc[@]}"
 check "exits 0" "$(is "$status" 0)"
 check "dials the private endpoint" "$(contains "$out" '^--remote_executor=grpcs://buildbarn.private.test:443$')"
 check "gives its credential helper the private name" \
@@ -569,26 +574,34 @@ published=$(cat "$runner/published/bep.json" 2> /dev/null || true)
 check "publishes the event file with neither the address nor the resolver" \
   "$(is "$(contains "$published" error):$(contains "$published" 10.9.8.7):$(contains "$published" 10.0.0.53)" true:false:false)"
 
-echo "With BUILD_SERVICE_TAILNET, a resolver that gives no address ends the sign-in with an error:"
-run BUILD_SERVICE="$secret" BUILD_SERVICE_TAILNET="$tailnet" FAKE_HOSTS="$work/hosts-empty" FAKE_DIG_EMPTY=1 "${oidc[@]}"
+echo "With the resolver that tailnet leaves, a resolver that gives no address ends the sign-in with an error:"
+run BUILD_SERVICE="$secret" FAKE_HOSTS="$work/hosts-empty" FAKE_DIG_EMPTY=1 "${oidc[@]}"
 check "exits 1" "$(is "$status" 1)"
 check "prints no option" "$(is "$out" '')"
 check "reports the failure" "$(contains "$err" '::error::Build service: the sign-in failed')"
 check "pins nothing" "$(is "$(cat "$work/hosts-empty" 2> /dev/null || true)" '')"
 
-echo "With BUILD_SERVICE_TAILNET, an answer with no IPv4 address, such as a CNAME to the root, ends the sign-in with an error:"
-run BUILD_SERVICE="$secret" BUILD_SERVICE_TAILNET="$tailnet" FAKE_HOSTS="$work/hosts-root" FAKE_DIG_ROOT=1 "${oidc[@]}"
+echo "With the resolver that tailnet leaves, an answer with no IPv4 address, such as a CNAME to the root, ends the sign-in with an error:"
+run BUILD_SERVICE="$secret" FAKE_HOSTS="$work/hosts-root" FAKE_DIG_ROOT=1 "${oidc[@]}"
 check "exits 1" "$(is "$status" 1)"
 check "prints no option" "$(is "$out" '')"
 check "pins nothing" "$(is "$(cat "$work/hosts-root" 2> /dev/null || true)" '')"
 check "lists nothing for redaction" "$(is "$(cat "$runner/build-service/redact" 2> /dev/null || true)" '')"
 
-echo "With BUILD_SERVICE_TAILNET, a lookup that prints an address and then fails ends the sign-in with an error:"
-run BUILD_SERVICE="$secret" BUILD_SERVICE_TAILNET="$tailnet" FAKE_HOSTS="$work/hosts-fail" FAKE_DIG_FAIL=1 "${oidc[@]}"
+echo "With the resolver that tailnet leaves, a lookup that prints an address and then fails ends the sign-in with an error:"
+run BUILD_SERVICE="$secret" FAKE_HOSTS="$work/hosts-fail" FAKE_DIG_FAIL=1 "${oidc[@]}"
 check "exits 1" "$(is "$status" 1)"
 check "prints no option" "$(is "$out" '')"
 check "reports the failure" "$(contains "$err" '::error::Build service: the sign-in failed')"
 check "pins nothing" "$(is "$(cat "$work/hosts-fail" 2> /dev/null || true)" '')"
+left_resolver=
+
+echo "BUILD_SERVICE_TAILNET in the sign-in's environment, with no resolver that tailnet left, keeps the public endpoint:"
+run BUILD_SERVICE="$secret" BUILD_SERVICE_TAILNET="$tailnet" FAKE_HOSTS="$work/hosts-env" "${oidc[@]}"
+check "exits 0" "$(is "$status" 0)"
+check "reads the public endpoint, not the private one" \
+  "$(is "$(contains "$requests" build-service-buildbarn-endpoint/):$(contains "$requests" build-service-endpoint/)" false:true)"
+check "pins nothing" "$(is "$(cat "$work/hosts-env" 2> /dev/null || true)" '')"
 
 echo "tailnet prints join=true and masks each value only when the run has BUILD_SERVICE_TAILNET and BUILD_SERVICE:"
 tailnet_run() {
@@ -604,11 +617,14 @@ tailnet_run BUILD_SERVICE_TAILNET="$tailnet"
 check "without BUILD_SERVICE, exits 0" "$(is "$status" 0)"
 check "without BUILD_SERVICE, prints nothing" "$(is "$out" '')"
 check "without BUILD_SERVICE, says why" "$(contains "$err" 'no private network, since this run has no BUILD_SERVICE secret to sign in with')"
+check "without BUILD_SERVICE, leaves no resolver" "$(is "$(test -e "$work/build-service/resolver" && echo left)" '')"
 tailnet_run BUILD_SERVICE="$secret" BUILD_SERVICE_TAILNET="$tailnet"
 check "with it, prints join=true" "$(is "$status:$out" 0:join=true)"
 for value in private-client private.test/tailnet tag:ci 10.0.0.53; do
   check "masks $value" "$(contains "$err" "^::add-mask::$value\$")"
 done
+check "with it, leaves the resolver for the sign-in" "$(is "$(cat "$work/build-service/resolver" 2> /dev/null)" 10.0.0.53)"
+check "keeps the resolver where only the runner's user reads it" "$(is "$(stat -c %a "$work/build-service")" 700)"
 tailnet_run BUILD_SERVICE="$secret" BUILD_SERVICE_TAILNET='{"client": "private-client", "audience": "private.test/tailnet", "tag": "tag:ci"}'
 check "without the resolver, fails" "$(is "$(is "$status" 0)" false)"
 tailnet_run BUILD_SERVICE="$secret" BUILD_SERVICE_TAILNET='{"client": "private%25client", "audience": "private.test/tailnet\nsecond-line", "tag": "tag:ci",
