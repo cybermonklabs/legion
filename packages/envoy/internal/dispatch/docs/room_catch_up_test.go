@@ -295,6 +295,27 @@ func liveMarkdownOf(t *testing.T, service *Service, artifactID string) string {
 }
 
 // If this test fails because it is brittle, delete it.
+func TestACatchUpWhoseTimeEndsAfterItsReadFailsNoRoom(t *testing.T) {
+	t.Parallel()
+	pair := newProcessPair(t)
+	pair.leaveTaskABehind(t, 1, model.Actor{Kind: "user", ID: "bob-on-task-b"}, "Bob's paragraph.\n")
+	room := pair.taskA.srv.GetDoc(pair.artifactID)
+	ctx, end := context.WithCancel(context.Background())
+	pair.taskA.catchUps.afterRead = func(string) { end() }
+
+	outcome, err := pair.taskA.catchUpRoom(ctx, pair.database.Pool, pair.artifactID, room)
+	if err != nil || outcome != catchUpApplied {
+		t.Fatalf("catch task A's room up = %v, %v, want catchUpApplied", outcome, err)
+	}
+	if err := pair.taskA.roomFailure(pair.artifactID); err != nil {
+		t.Fatalf("task A's room failed because the time of its catch-up ended: %v", err)
+	}
+	if markdown := liveMarkdownOf(t, pair.taskA, pair.artifactID); !strings.Contains(markdown, "Bob's paragraph.") {
+		t.Fatalf("task A's room renders %q after its catch-up, want Bob's paragraph", markdown)
+	}
+}
+
+// If this test fails because it is brittle, delete it.
 func TestACatchUpSkipsTheRowsItsInstanceHolds(t *testing.T) {
 	t.Parallel()
 	pair := newProcessPair(t)

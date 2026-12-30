@@ -30,17 +30,15 @@ const (
 
 // TurnLimits bounds the writers of a process that wait for their turn (Pool.BeginInTurn). Wait is how
 // long one request waits in all, over each of its transactions, before its first commit, and Requests
-// is how many requests wait for one owner. Publish is how long a write keeps its turn after its commit
-// (HoldTurn). Zero is no limit for any of them. Places is how many writers, for all locks together,
-// wait at a lock in Postgres, each with a connection.
+// is how many requests wait for one owner. Zero is no limit for either. Places is how many writers, for
+// all locks together, wait at a lock in Postgres, each with a connection.
 type TurnLimits struct {
 	Wait     time.Duration
 	Requests int
-	Publish  time.Duration
 	Places   int
 }
 
-var defaultTurnLimits = TurnLimits{Publish: 10 * time.Second, Places: 8}
+var defaultTurnLimits = TurnLimits{Places: 8}
 
 type turnQueue struct {
 	mu     sync.Mutex
@@ -65,8 +63,6 @@ type turn struct {
 	granted time.Time
 	holds   int
 	ended   bool
-	publish *time.Timer
-	overdue bool
 }
 
 func newTurnQueue() *turnQueue {
@@ -202,25 +198,12 @@ func (q *turnQueue) end(t *turn) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	t.ended = true
-	if t.holds > 0 && t.publish == nil && q.limits.Publish > 0 {
-		t.publish = time.AfterFunc(q.limits.Publish, func() { q.endHolds(t) })
-	}
-	q.leaveEnded(t)
-}
-
-func (q *turnQueue) endHolds(t *turn) {
-	q.mu.Lock()
-	defer q.mu.Unlock()
-	t.overdue = true
 	q.leaveEnded(t)
 }
 
 func (q *turnQueue) leaveEnded(t *turn) {
-	if !t.ended || (t.holds > 0 && !t.overdue) {
+	if !t.ended || t.holds > 0 {
 		return
-	}
-	if t.publish != nil {
-		t.publish.Stop()
 	}
 	q.leavePlace(t)
 	if !t.granted.IsZero() {

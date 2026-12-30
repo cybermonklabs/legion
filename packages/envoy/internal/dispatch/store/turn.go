@@ -500,8 +500,7 @@ func openingTurn(tx any) *turnTx {
 
 // HoldTurn keeps the turn of tx's write (Pool.BeginInTurn) after its transaction has ended, until
 // the caller calls release. A write that publishes to an open document after its commit holds its
-// turn until then, for at most TurnLimits.Publish: a publish that takes longer goes on without it. A
-// transaction with no turn has nothing to hold.
+// turn until then. A transaction with no turn has nothing to hold.
 func HoldTurn(tx pgx.Tx) (release func()) {
 	turn := turnOf(tx)
 	if turn == nil {

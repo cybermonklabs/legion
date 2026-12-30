@@ -308,26 +308,6 @@ func TestAWriterWaitsForATurnThatIsHeldPastItsCommit(t *testing.T) {
 	process.requireNobodyLeft()
 }
 
-func TestThePublishThatDoesNotEndLetsTheNextWriterGo(t *testing.T) {
-	t.Parallel()
-	database, issues := openTestStore(t), turnIssues(1)
-	limits := defaultTurnLimits
-	limits.Publish = 50 * time.Millisecond
-	process := newTurnProcess(t, database, "turn-overdue", limits)
-	publishing := process.begin(turnRequestContext(t), "the writer that publishes", issues[0])
-	published := HoldTurn(publishing)
-	next := process.start(turnRequestContext(t), "the next writer", lockEach(issues[0]))
-	process.awaitCounts("the next writer in memory", turnCounts{inMemory: 1, working: 1})
-	requireTurnCommit(t, publishing)
-	granted := process.granted(next, "the next writer beside the publish")
-	published()
-	if got, want := process.counts(), (turnCounts{working: 1}); got != want {
-		t.Errorf("after the late end of the publish the process has %+v, want %+v", got, want)
-	}
-	requireTurnCommit(t, granted)
-	process.requireNobodyLeft()
-}
-
 func TestTheNextWriterGoesHoweverATurnEnds(t *testing.T) {
 	t.Parallel()
 	database, issues := openTestStore(t), turnIssues(1)
