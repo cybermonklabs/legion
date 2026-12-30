@@ -418,32 +418,36 @@ func (r *fleetRig) complete(issue string, role claim.Role, summary string) (int,
 	return recorder.Code, strings.TrimSpace(recorder.Body.String())
 }
 
-const (
-	fleetImportID      = "5b8e2f1c-7d34-4a96-b0e1-3c9f6a2d8e47"
-	fleetImportAttempt = "a3d1f6b8-2c47-4e95-8f0a-6b7c1e9d4f23"
-)
+const fleetImportAttempt = "a3d1f6b8-2c47-4e95-8f0a-6b7c1e9d4f23"
 
-func (r *fleetRig) importLaunch(issue string, role claim.Role) {
+func (r *fleetRig) importPlannerLaunch(issue string) {
 	r.t.Helper()
-	c := r.claimOf(issue, role)
+	c := r.claimOf(issue, claim.RolePlanner)
+	started := fleetStart
 	run := store.LegacyTaskRun{Generation: 1, Task: "default", Kind: "step", Place: 1, Starts: 1, Entry: 1,
-		Claim: string(c.Token), Role: string(role), State: "open"}
-	run.Record.ID = fleetImportAttempt
+		Claim: string(c.Token), Role: string(claim.RolePlanner), State: "open", StartedAt: &started}
+	run.Record.ID, run.Record.Type = fleetImportAttempt, "planning"
 	legacy, err := json.Marshal(store.LegacyTaskSource{
 		Runs: []store.LegacyTaskRun{run},
 		Claims: []store.LegacyTaskClaim{{Token: string(c.Token), Session: c.Session, Generation: c.Generation,
-			Role: string(role), ServingGeneration: 1, ServedEntry: 1}},
+			Role: string(claim.RolePlanner), State: string(c.State), ServingGeneration: 1, ServedEntry: 1}},
+		Tasks: []store.LegacyTaskState{{Task: "default", Generation: 1, State: "running", Position: 1, RunningKind: "step"}},
+		Phases: []store.LegacyTaskPhaseReport{{Task: "default", Place: 1, Entry: 1, Role: string(claim.RolePlanner),
+			Claim: string(c.Token), EntryRaisedAt: &started}},
 	})
 	if err != nil {
 		r.t.Fatal(err)
 	}
-	tasks, err := json.Marshal([]map[string]any{{"id": "default", "generation": 1, "legacy_task": "default", "legacy_place": 1, "role": string(role)}})
-	if err != nil {
-		r.t.Fatal(err)
-	}
-	if _, err := r.pool.Exec(r.ctx, `insert into task_workflow_imports (issue, project, import_id, generation, tasks, legacy)
-		values ($1, 'LEGION', $2, 1, $3::jsonb, $4::jsonb)`, issue, fleetImportID, tasks, legacy); err != nil {
-		r.t.Fatalf("record the launch of %s's %s that the upgrade imported: %v", issue, role, err)
+	if _, err := r.pool.Exec(r.ctx, `with ids as (select 'converted-' || md5(jsonb_build_array($1::text, 1, 'default', 1)::text) as planner)
+		insert into task_workflow_imports (issue, project, import_id, generation, tasks, legacy)
+		select $1, 'LEGION', md5(jsonb_build_array('task-workflow-import', 'LEGION', $1::text, 1)::text)::uuid, 1, jsonb_build_array(
+			jsonb_build_object('id', ids.planner, 'legacy_task', 'default', 'legacy_place', 1, 'generation', 1, 'role', 'planner',
+				'type', 'planning', 'needs', '[]'::jsonb, 'attests', '[]'::jsonb, 'stopped', false, 'merges', false),
+			jsonb_build_object('id', 'default', 'legacy_task', 'default', 'legacy_place', 2, 'generation', 1, 'role', 'implementer',
+				'type', 'implementation', 'needs', jsonb_build_array(ids.planner), 'attests', '[]'::jsonb, 'stopped', false, 'merges', true)),
+			$2::jsonb
+		from ids`, issue, legacy); err != nil {
+		r.t.Fatalf("record the launch of %s's planner that the upgrade imported: %v", issue, err)
 	}
 }
 
@@ -548,7 +552,7 @@ func TestPodUpdateReplacesEachIssuesPodOnlyAfterItsOwnWorkersAnswer(t *testing.T
 		fleetIssue{key: fleetIssueB, phase: phase.Planning, pod: fleetPodB,
 			roles: []claim.Role{claim.RoleArchitect, claim.RolePlanner}},
 	)
-	rig.importLaunch(fleetIssueB, claim.RolePlanner)
+	rig.importPlannerLaunch(fleetIssueB)
 	rig.drifts(fleetIssueA, fleetDrift)
 	rig.drifts(fleetIssueB, fleetDrift)
 
@@ -636,7 +640,7 @@ func TestPodUpdateRoundServesAWorkerOnItsPreviousContract(t *testing.T) {
 		fleetIssue{key: fleetIssueB, phase: phase.Planning, pod: fleetPodB,
 			roles: []claim.Role{claim.RoleArchitect, claim.RolePlanner}},
 	)
-	rig.importLaunch(fleetIssueB, claim.RolePlanner)
+	rig.importPlannerLaunch(fleetIssueB)
 	before := rig.claimOf(fleetIssueB, claim.RolePlanner)
 	m, ok := rig.sup.Machine(before.Token)
 	if !ok {
