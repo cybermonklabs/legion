@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"regexp"
-	"slices"
 	"strings"
 	"testing"
 
@@ -17,7 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -36,24 +34,18 @@ import (
 //
 // The control is the node write of an opened ask skipped (asks.Open): either way the test fails, naming the
 // ask the create left without a node.
-func everyCreateStoresItsNode(t *testing.T, routes []core.ApiRouteForTest) {
-	rig := testserver.NewStoreWriterRig(t)
+func everyCreateStoresItsNode(t *testing.T, inventory routeInventory) {
+	rig := testserver.NewStoreWriterRigServing(t, inventory.register)
 	ctx := context.Background()
 	fixture := seedEveryKind(t, rig)
 
-	var posts []string
-	for _, route := range declarationsOf(routes) {
-		if route.Method == http.MethodPost && route.WriteClass != "" {
-			posts = append(posts, route.Method+" "+route.Pattern)
-		}
-	}
-	slices.Sort(posts)
+	posts := postsThatWrite(inventory.routes)
 	if len(posts) == 0 {
 		t.Fatal("no POST route declares a write class, so the test calls nothing")
 	}
 	var blocks []string
 	for _, name := range posts {
-		call, listed := postCalls[name]
+		call, listed := inventory.v1Creates[name]
 		if !listed {
 			continue
 		}
