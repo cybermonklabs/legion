@@ -237,7 +237,7 @@ func newParkWriterRig(t *testing.T, names ...string) *parkWriterRig {
 	})
 	for _, tree := range p.trees {
 		if key := createDispatchIssue(t, p.board.base, tree.name, map[string]any{
-			"project": p.cfg.Project, "title": "Writer child " + tree.name, "parent": tree.root,
+			"project": p.cfg.Project, "title": "Writer child " + tree.name, "parent": tree.root, "labels": []string{"legion"},
 		}, asPerson); key != tree.child {
 			t.Fatalf("Dispatch made %s, want the child %s", key, tree.child)
 		}
