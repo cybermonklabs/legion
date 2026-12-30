@@ -51,6 +51,7 @@ import { ReferenceHostIs } from "../refs/reference-host";
 import { issueArtifactItemPath, itemRoute, type PagedReferenceRoute } from "../refs/routes";
 import { EMPTY_CUT, WHOLE_TEXT } from "../refs/task-comments";
 import { textSourceOf } from "../refs/text-references";
+import { sameDisplayTree } from "../refs/tree-fragment";
 import { quoteInto, useQuoteTarget } from "../threads/quote-reply";
 import { threadLayout } from "../threads/thread-layout";
 import { useThreadOrder } from "../threads/thread-order";
@@ -416,7 +417,7 @@ export function ThreadCard({
     tree: ThreadComment["body_tree"];
   }>();
   const proseIsWordless =
-    wordlessProse?.body === root.body && wordlessProse.tree === root.body_tree;
+    wordlessProse?.body === root.body && sameDisplayTree(wordlessProse.tree, root.body_tree);
   const onTextPaint = (hasWords: boolean) => {
     if (hasWords) {
       if (wordlessProse !== undefined) setWordlessProse(undefined);
@@ -811,6 +812,9 @@ export function ThreadCard({
                 focusBlock(thread.anchor.block_id);
               }
               onToggle();
+            }}
+            onKeyDown={(event) => {
+              if (event.repeat && event.key === "Enter") event.preventDefault();
             }}
             ref={expandButton}
             type="button"
