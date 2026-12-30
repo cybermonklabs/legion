@@ -38,31 +38,6 @@ func frozenBacklinkCountSQL(snapshot embed.FS, dir, toKind string, excludeKinds 
 }
 
 const (
-	countHead = `select to_id, count(*)::int from (`
-	countTail = `) edge (to_id) group by to_id`
-)
-
-func WithBlockTupleArmTwice(statement string) (string, bool) {
-	if !strings.HasPrefix(statement, countHead) || !strings.HasSuffix(statement, countTail) {
-		return "", false
-	}
-	var arms []string
-	doubled := false
-	for _, arm := range strings.Split(statement[len(countHead):len(statement)-len(countTail)], " union all ") {
-		arms = append(arms, arm)
-		if strings.Contains(arm, "graph_tuples") && strings.Contains(arm, "from_kind = 'block'") &&
-			strings.Contains(arm, "block_ref_listed(block_pointer_targets(") {
-			arms = append(arms, arm)
-			doubled = true
-		}
-	}
-	if !doubled {
-		return "", false
-	}
-	return countHead + strings.Join(arms, " union all ") + countTail, true
-}
-
-const (
 	mainCredential = `($3::jsonb)`
 	provedAuthor   = `($3::jsonb -> 'author')`
 )

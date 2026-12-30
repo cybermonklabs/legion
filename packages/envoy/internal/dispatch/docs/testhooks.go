@@ -333,15 +333,6 @@ func (s *Service) AfterSettleVersionWriteForTest(hook func(room string) error) {
 	s.afterSettleVersionWrite = hook
 }
 
-// BeforeSettleStartForTest sets the hook every settlement runs as it starts, before it compares
-// the room's generation and before it takes any lock (beforeSettleStart). A test holds a
-// settlement there until the room's own append has landed, which that settlement's lock would
-// otherwise hold back (package api's, once the api piece of INFRA-3149 stages that race). It is set before the service settles anything, since a settlement
-// reads it unlocked.
-func (s *Service) BeforeSettleStartForTest(hook func(room string)) {
-	s.beforeSettleStart = hook
-}
-
 // AfterConditionalEditAdmissionForTest sets the hook a conditional edit runs once its admission
 // has ended, stored or refused, and before AcquireConditionalEdit returns to the
 // request, whose own transaction begins after (afterConditionalEditAdmission). Tests in
