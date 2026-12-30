@@ -1,0 +1,15 @@
+# nats-people-workspace-malformed-sign-in-domain-starts: a broker starts with a BROKER_SIGNIN_DOMAIN that is no domain name, and one that only looks like a name then counts as a company domain.
+# package: ./internal/cipher/config/
+# must fail: TestTheOperatorsDomainIsConvertedAsItWasGiven
+--- a/packages/envoy/internal/cipher/config/config.go
++++ b/packages/envoy/internal/cipher/config/config.go
+@@ -3718,9 +3718,6 @@
+ 	if !signInIssuerOK(signIn.Issuer) {
+ 		return approval.SignIn{}, fmt.Errorf("%s must be an absolute https URL, or http to a loopback host", signInIssuerSetting)
+ 	}
+-	if !signInDomainOK(signIn.Domain) {
+-		return approval.SignIn{}, oidc.DomainNameRefusal(signInDomainSetting, signIn.Domain)
+-	}
+ 	var err error
+ 	if signIn.ClientSecret, err = secretFile(signInClientSecretSetting, secretPath); err != nil {
+ 		return approval.SignIn{}, err

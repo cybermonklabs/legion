@@ -265,8 +265,9 @@ type Config struct {
 	// how many seconds a sign-in lasts (an absolute expiry nothing extends, at most 86400, 24
 	// hours, the default). The first four are required unless BROKER_SIGNIN is off: a broker that
 	// signs people in and is missing any of them refuses to start, naming the ones missing, since
-	// nobody could approve a secret request on a page nobody can sign in to. With BROKER_SIGNIN
-	// off every one of the five is refused, and SignIn is empty.
+	// nobody could approve a secret request on a page nobody can sign in to. A domain that is no
+	// domain name refuses the start too; one word, capitals and a final dot are taken. With
+	// BROKER_SIGNIN off every one of the five is refused, and SignIn is empty.
 	SignIn approval.SignIn
 	// BROKER_SIGNIN_WORKSPACE_DOMAINS: the other domains the Google Workspace owns beside
 	// BROKER_SIGNIN_DOMAIN, separated by commas, each a lowercase domain name; an
@@ -274,7 +275,9 @@ type Config struct {
 	// The broker's edge (BROKER_EDGE_LISTEN_ADDR) refuses a machine login naming an address on any
 	// of them or on a subdomain of one, as it refuses one on BROKER_SIGNIN_DOMAIN, and serves no
 	// token of a machine login whose person is on one, so nobody on the internet can name or use a
-	// person of the Workspace there; nothing else reads it. Unset, the Workspace is
+	// person of the Workspace there. With BROKER_NATS_ACCESS_LIST_KEYS set, the broker reads it too to
+	// tell who is a full member: somebody of whom Dispatch answers the member kind none is one only
+	// with an address on one of the Workspace's domains itself. Unset, the Workspace is
 	// BROKER_SIGNIN_DOMAIN alone. An empty entry, or one that is no lowercase domain name, refuses
 	// the start naming its position, and BROKER_SIGNIN=off refuses it, since that broker names no
 	// Workspace.
@@ -3714,6 +3717,9 @@ func parseSignIn(getenv func(string) string, sessionLifetime time.Duration) (app
 	}
 	if !signInIssuerOK(signIn.Issuer) {
 		return approval.SignIn{}, fmt.Errorf("%s must be an absolute https URL, or http to a loopback host", signInIssuerSetting)
+	}
+	if !signInDomainOK(signIn.Domain) {
+		return approval.SignIn{}, oidc.DomainNameRefusal(signInDomainSetting, signIn.Domain)
 	}
 	var err error
 	if signIn.ClientSecret, err = secretFile(signInClientSecretSetting, secretPath); err != nil {
