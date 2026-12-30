@@ -10,7 +10,6 @@ import { textMutedOnCanvas } from "../../theme/classes";
 import { card, dangerText, textMutedOnSurface } from "../../theme/shell-classes";
 import { ReplacingUploadNote } from "../artifacts/ArtifactUpload";
 import { ApprovalChip } from "../doc/ApprovalChip";
-import { placingPort, whatScrolls } from "../doc/readers-place";
 import { theReaderIsScrolling, watchTheReadersScroll } from "../doc/readers-scroll";
 import type { RoleDocumentTabProps } from "../issue-page/role-document-tab";
 import { withBlock } from "../refs/block-reference";
@@ -92,8 +91,10 @@ function Pointers({
 type RunAddress = { arrival: string; readerMoved: boolean };
 
 function namedInWindow(disclosure: HTMLElement): boolean {
+  const covered =
+    Number.parseFloat(getComputedStyle(document.documentElement).scrollPaddingBottom) || 0;
   const name = disclosure.querySelector("summary") ?? disclosure;
-  return name.getBoundingClientRect().bottom <= placingPort(whatScrolls(disclosure)).bottom;
+  return name.getBoundingClientRect().bottom <= window.innerHeight - covered;
 }
 
 function RunDisclosure({
@@ -104,7 +105,6 @@ function RunDisclosure({
   label,
   placement,
   onOpen,
-  onPress,
 }: {
   addressPosition?: RunAddress | undefined;
   addressReplaced?: boolean;
@@ -113,7 +113,6 @@ function RunDisclosure({
   label: string;
   placement: "loading" | "before-text" | "ready";
   onOpen: () => void;
-  onPress: () => void;
 }): ReactNode {
   const disclosure = useRef<HTMLDetailsElement>(null);
   const placed = useRef<{
@@ -121,9 +120,6 @@ function RunDisclosure({
     readerMoved: boolean;
   } | null>(null);
   const [openedBy, setOpenedBy] = useState<"address" | "reader" | null>(null);
-  const [pressedAt, setPressedAt] = useState<RunAddress>();
-  const address = pressedAt === addressPosition ? undefined : addressPosition;
-  const section = address === undefined ? undefined : addressedTask;
   const expanded = openedBy !== null && !(openedBy === "address" && addressReplaced);
   useEffect(() => {
     if (addressReplaced) setOpenedBy((source) => (source === "address" ? null : source));
@@ -139,33 +135,35 @@ function RunDisclosure({
       placed.current = null;
       return;
     }
-    if (openedBy === "address" && address === undefined) return;
+    if (openedBy === "address" && addressPosition === undefined) return;
     const landing =
-      section === undefined
+      addressedTask === undefined
         ? container
         : [...container.querySelectorAll<HTMLElement>("[data-step-task]")].find(
-            ({ dataset }) => dataset.stepTask === section
+            (section) => section.dataset.stepTask === addressedTask
           );
     if (landing === undefined) return;
     const position = {
-      addressPosition: address,
+      addressPosition,
       readerMoved:
-        address === undefined &&
+        addressPosition === undefined &&
         (previous?.addressPosition !== undefined || previous?.readerMoved === true),
     };
     placed.current = position;
-    if (position.readerMoved || address?.readerMoved) return;
-    if (address !== undefined && theReaderIsScrolling()) {
-      address.readerMoved = true;
+    if (position.readerMoved || addressPosition?.readerMoved) return;
+    if (addressPosition !== undefined && theReaderIsScrolling()) {
+      addressPosition.readerMoved = true;
       return;
     }
-    const wholeAddressed = address !== undefined && section === undefined;
-    if (placement !== "loading" || wholeAddressed) {
-      const card = wholeAddressed ? container.closest("[data-plan-task]") : null;
+    if (placement !== "loading" || (addressPosition !== undefined && addressedTask === undefined)) {
+      const card =
+        addressPosition !== undefined && addressedTask === undefined
+          ? container.closest("[data-plan-task]")
+          : null;
       card?.scrollIntoView?.({ block: "start" });
       if (card === null || !namedInWindow(container)) landing.scrollIntoView?.({ block: "start" });
     }
-    if (placement === "ready" || address !== undefined) return;
+    if (placement === "ready" || addressPosition !== undefined) return;
     const readerMoved = (scrolled: boolean) => {
       position.readerMoved ||= scrolled;
     };
@@ -174,18 +172,18 @@ function RunDisclosure({
       readerMoved(theReaderIsScrolling());
       stop();
     };
-  }, [address, expanded, openedBy, placement, section]);
+  }, [addressPosition, addressedTask, expanded, openedBy, placement]);
   return (
     <details
       className="min-w-0 scroll-mt-4 space-y-2"
       open={expanded}
       onToggle={({ currentTarget }) => {
-        if (currentTarget.open !== expanded) {
-          onPress();
-          setPressedAt(addressPosition);
-          setOpenedBy(currentTarget.open ? "reader" : null);
+        if (currentTarget.open) {
+          setOpenedBy((source) => source ?? (addressPosition === undefined ? "reader" : "address"));
+          onOpen();
+        } else {
+          setOpenedBy(null);
         }
-        if (currentTarget.open) onOpen();
       }}
       ref={disclosure}
     >
@@ -265,9 +263,6 @@ function Tasks({
     active && (runsRequested || legacy || addressed !== undefined)
   );
   const receiveRuns = () => setRunsRequested(true);
-  const endTheLanding = () => {
-    if (addressPosition !== undefined) addressPosition.readerMoved = true;
-  };
   const blocks = useQuery({
     ...artifactBlocksQuery(artifact?.id ?? ""),
     enabled: artifact !== undefined,
@@ -367,7 +362,6 @@ function Tasks({
       addressedTask={otherTarget}
       label="Other task runs"
       onOpen={receiveRuns}
-      onPress={endTheLanding}
       placement={placement(otherAddressed)}
     >
       {disclosureNotice}
@@ -418,7 +412,6 @@ function Tasks({
                 addressReplaced={otherTarget === task.id}
                 label="Steps and runs"
                 onOpen={receiveRuns}
-                onPress={endTheLanding}
                 placement={placement(cardAddressed)}
               >
                 {disclosureNotice}
