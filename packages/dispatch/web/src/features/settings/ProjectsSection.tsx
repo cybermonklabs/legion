@@ -38,7 +38,7 @@ import {
 } from "../../theme/shell-classes";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { LandedWithoutAnswer } from "../writes/LandedWithoutAnswer";
-import { type KeyedPress, stoppedNote, useKeyedWrite } from "../writes/useKeyedWrite";
+import { type KeyedPress, useKeyedWrite, writeFailure } from "../writes/useKeyedWrite";
 import {
   NOT_OWNER_NAME,
   settingsFieldLabel,
@@ -84,6 +84,12 @@ export function ProjectsSection(): ReactNode {
       })
     );
   };
+  const createFailure = writeFailure(
+    createProject,
+    "the new project",
+    "made",
+    apiErrorMessage(createProject.error, "Couldn't create the project.")
+  );
 
   return (
     <section aria-labelledby="projects-heading">
@@ -217,11 +223,12 @@ export function ProjectsSection(): ReactNode {
           {createProject.isError ? (
             <div className="mt-4">
               <QueryError
-                message={
-                  stoppedNote(createProject, "the new project", "made") ??
-                  apiErrorMessage(createProject.error, "Couldn't create the project.")
+                message={createFailure.message}
+                onRetry={
+                  createFailure.retryable
+                    ? () => projectSubmitGuard.retryLast(createProject)
+                    : undefined
                 }
-                onRetry={() => projectSubmitGuard.retryLast(createProject)}
                 retrying={createProject.isPending}
               />
             </div>

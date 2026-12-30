@@ -856,8 +856,9 @@ test("an upload refused before its key was read, after a lost answer, says it ma
     const [first, second] = uploadArtifact.mock.calls;
     expect(second?.[2].key).toBe(first?.[2].key);
     expect(screen.getByRole("alert").textContent).toBe(
-      "Dispatch has not confirmed the upload: it may have been stored. Pressing Upload again " +
-        "retries it. With a Retry, it can be stored twice."
+      "Dispatch has not confirmed the upload: it may have been stored. Dispatch's last answer: " +
+        '"This attempt was forbidden". Pressing Upload again retries it. With a Retry, it can be ' +
+        "stored twice."
     );
     expect(invalidate.mock.calls.map(([filters]) => filters)).toEqual([
       { exact: true, queryKey: ["artifacts", "CORE-1"] },
@@ -893,7 +894,7 @@ test("a draft's upload refused before its key was read, after a lost answer, say
   const view = renderWith(<DraftHarness />);
   const invalidate = spyOn(view.queryClient, "invalidateQueries");
   const doubt =
-    "Dispatch has not confirmed the upload: it may have been stored. With a Retry, it can be stored twice.";
+    'Dispatch has not confirmed the upload: it may have been stored. Dispatch\'s last answer: "This attempt was forbidden". With a Retry, it can be stored twice.';
   const said = () => screen.getByRole("alert").querySelector("p")?.textContent;
 
   try {

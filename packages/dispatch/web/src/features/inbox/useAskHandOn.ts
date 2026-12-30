@@ -13,8 +13,9 @@ import {
   type KeyedWriteOptions,
   keptNote,
   type SubjectWrites,
-  stoppedNote,
   useKeyedWrite,
+  type WriteFailure,
+  writeFailure,
 } from "../writes/useKeyedWrite";
 import {
   type AskPress,
@@ -31,7 +32,7 @@ export interface AskHandOnWrite {
   failed: boolean;
   kept: KeptNote | undefined;
   pending: boolean;
-  retry: () => void;
+  retry: (() => void) | undefined;
   submit: (askedOf: string) => void;
 }
 
@@ -113,20 +114,28 @@ function handOnWrite(
   };
 }
 
+function handOnFailure(
+  error: Error | null,
+  method: WriteMethod | undefined
+): WriteFailure | undefined {
+  if (error === null) return undefined;
+  const { made, what } = HAND_ON_STOPPED_WORDS;
+  return writeFailure({ error, method }, what, made, error.message);
+}
+
 export function useAskHandOn(ask: Ask, drawn = true): AskHandOnWrite {
   const [, holdThrough] = useReadBound(["asks", ask.issue_key]);
   const mutation = useKeyedWrite({
     ...handOnWrite(useQueryClient(), holdThrough),
     drawnFor: drawn ? handOnSubject(ask.id) : undefined,
   });
+  const failure = handOnFailure(mutation.error, mutation.method);
   return {
-    error:
-      stoppedNote(mutation, HAND_ON_STOPPED_WORDS.what, HAND_ON_STOPPED_WORDS.made) ??
-      mutation.error?.message,
+    error: failure?.message,
     failed: mutation.isError,
     kept: keptHandOn(mutation.kept),
     pending: mutation.isPending || mutation.keptPending,
-    retry: mutation.retry,
+    retry: failure?.retryable === false ? undefined : mutation.retry,
     submit: (askedOf) => mutation.mutate({ ask, askedOf }),
   };
 }
@@ -150,18 +159,15 @@ export function useAskHandOnWrites(): AskHandOnWrites {
       live: writes.live,
       of: (ask: Ask): AskHandOnShown => {
         const entry = writes.newest.get(ask.id);
+        const failure = handOnFailure(
+          entry?.state === "failed" ? entry.failure : null,
+          HAND_ON_METHOD
+        );
         return {
-          error:
-            entry?.state !== "failed"
-              ? undefined
-              : (stoppedNote(
-                  { error: entry.failure, method: HAND_ON_METHOD },
-                  HAND_ON_STOPPED_WORDS.what,
-                  HAND_ON_STOPPED_WORDS.made
-                ) ?? entry.failure.message),
+          error: failure?.message,
           failed: entry?.state === "failed",
           pending: entry?.state === "out",
-          retry: () => writes.retry(ask.id),
+          retry: failure?.retryable === false ? undefined : () => writes.retry(ask.id),
           submit: (askedOf) => writes.press({ ask, askedOf }),
         };
       },

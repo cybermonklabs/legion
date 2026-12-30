@@ -39,13 +39,15 @@ Each concern goes through one module (paths under `web/src/`):
   What the ending of a write leaves open is decided once, by `endingOf` in `keyed-write.ts`: a write of which a send got no answer may have been saved, unless a handler of Dispatch refuses a later send under the same key, since Dispatch looks the key up first and names it on such an answer (`ApiError.beforeKey`).
   One refusal of a handler names no key, `THREAD_FORBIDDEN` for a comment that has no issue and no document, so after it the write may still have been saved.
   The store keeps that fact with the write, over a reload and a Retry, and each row of Pending changes, but one that names a conflict, and each alert of an unsubscribe or an unfollow reads it through `endedWithoutVerdict` and `retryNote`.
-  The alert of "Stop turn", the alert of a file's upload and each alert that takes its words from `stoppedNote` read it through `endedWithoutVerdict` too.
-  Where such an alert knows that the last answer refuses every further try, it says the doubt, then the reason of that answer (`decidedNote`), and offers no Retry.
+  The alert of "Stop turn", the alert of a file's upload and each alert that takes its words from `stoppedNote` read it through `endedWithoutVerdict` too, and give the last answer of Dispatch after the doubt.
+  Where the handler gave that answer (`refusedByItsHandler`), it refuses every further try, so the alert says the doubt and that answer (`decidedNote`), and offers no Retry (`writeFailure`).
+  Four alerts still offer one there: that of an upload, since its Retry reads the document it replaces again, and those of a reply to a question, of a question back and of an approval beside a document's title.
   After an upload in doubt a page reads the list of artifacts alone, not the issue: a failed read of the issue draws its error in place of the page, and the file on the upload line would go with it.
   The other alerts have words of their own, and go by the last answer and by whether the reader stopped the write.
   `useKeyedWrite` keeps one link from a failed press to its row in Pending changes: the id of the row.
   A Retry of the alert reads that row first: it waits for a send of the row that is out, sends the row again where its refusal retries under its key, and otherwise takes the row's place under a new key.
-  A Retry of the row that lands ends the alert, and so does a Discard, so neither place offers a write again that the other has made.
+  A Retry of the row that lands ends the alert, and so does a Discard; one that is refused or stopped gives the alert that ending.
+  So neither place offers a write again that the other has made, or that Dispatch has refused for good in the other.
   A list that unsubscribes or unfollows its agents draws the press from the stored write (`useListedWrite`), not from the press of its own page, so its alert and its held buttons go by the same outcome as the row in Pending changes, also after a reload and after a Retry in either place.
   The list draws its newest refusal alone, and none that is older than a press it has seen taken since; the row stays until the reader retries it, discards it or presses the same agent again.
 

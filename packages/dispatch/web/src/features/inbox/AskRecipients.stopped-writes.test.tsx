@@ -82,7 +82,7 @@ test("AskRecipients and Pending changes say that an unfollow whose repeat was re
     await tick(5_000);
     expect(sends).toBe(2);
     expect(screen.getByRole("alert").querySelector("p")?.textContent).toBe(
-      "Dispatch has not confirmed the unfollow: it may have been made. A Retry sends the same change again, which is the same however often it is made."
+      'Dispatch has not confirmed the unfollow: it may have been made. Dispatch\'s last answer: "not yours to unfollow". A Retry sends the same change again, which is the same however often it is made.'
     );
     const pending = render(
       <QueryClientProvider client={page.queryClient}>

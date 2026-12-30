@@ -14,7 +14,7 @@ import { snoozeWritten } from "../../api/write-events";
 import type { WritePress } from "../../components/focus-place";
 import type { KeptNote } from "../writes/KeptWriteNotice";
 import { refusedByDispatch, SendStoppedError } from "../writes/keyed-write";
-import { keptNote, stoppedNote } from "../writes/useKeyedWrite";
+import { keptNote, writeFailure } from "../writes/useKeyedWrite";
 import { plainWrite, useWrites } from "../writes/write-store";
 import { type AskRetryRefusals, useAskWrites, useInboxSubject, useInboxWrites } from "./ask-writes";
 
@@ -24,7 +24,7 @@ export interface AskSnoozeWrite {
   kept: KeptNote | undefined;
   pending: boolean;
   pendingUntil: string | null | undefined;
-  retry: () => void;
+  retry: (() => void) | undefined;
   submit: (until: string | null) => void;
 }
 
@@ -161,21 +161,23 @@ export function useAskSnoozeWrites(): AskSnoozeWrites {
       live: writes.live,
       of: (askId: string): AskSnoozeShown => {
         const entry = writes.newest.get(askId);
+        const failure =
+          entry?.state !== "failed"
+            ? undefined
+            : writeFailure(
+                { error: entry.failure, method: snoozeMethod(entry.press) },
+                entry.press.until === null
+                  ? SNOOZE_STOPPED_WORDS.unsnooze
+                  : SNOOZE_STOPPED_WORDS.snooze,
+                SNOOZE_STOPPED_WORDS.made,
+                entry.failure.message
+              );
         return {
-          error:
-            entry?.state !== "failed"
-              ? undefined
-              : (stoppedNote(
-                  { error: entry.failure, method: snoozeMethod(entry.press) },
-                  entry.press.until === null
-                    ? SNOOZE_STOPPED_WORDS.unsnooze
-                    : SNOOZE_STOPPED_WORDS.snooze,
-                  SNOOZE_STOPPED_WORDS.made
-                ) ?? entry.failure.message),
+          error: failure?.message,
           failed: entry?.state === "failed",
           pending: entry?.state === "out",
           pendingUntil: entry?.state === "out" ? entry.press.until : undefined,
-          retry: () => writes.retry(askId),
+          retry: failure?.retryable === false ? undefined : () => writes.retry(askId),
           submit: (until) => writes.press({ askId, until }),
         };
       },

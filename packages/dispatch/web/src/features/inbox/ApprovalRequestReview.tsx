@@ -28,12 +28,11 @@ import {
 } from "../doc/form-refusals";
 import { reviewReadKeys } from "../doc/review-reads";
 import { KeptWriteNotice } from "../writes/KeptWriteNotice";
-import { decidedNote, endedWithoutVerdict } from "../writes/keyed-write";
+import { decidedNote, endedWithoutVerdict, refusedByItsHandler } from "../writes/keyed-write";
 import { LateStatus } from "../writes/LateStatus";
 import { keptNote, stoppedNote } from "../writes/useKeyedWrite";
 import { stillSendingText } from "../writes/write-words";
 import { answerAskInput } from "./answer-ask";
-import { answerDecided } from "./answer-failure";
 import type { AskPress } from "./ask-writes";
 import { AskAnswerWritesContext, useOutstandingAnswerWrite } from "./outstanding-answers";
 import { ownerReadKeys } from "./owner-reads";
@@ -251,7 +250,7 @@ export function ApprovalRequestReview({
     keptRefusal !== null && keptRefusal.askId === ask.id ? keptRefusal.error : undefined;
   const refusal = ownRefusal ?? (chipShowsFormRefusal ? undefined : formRefusal) ?? keptError;
   const ownStop =
-    ownRefusal === undefined || answerDecided(ownRefusal)
+    ownRefusal === undefined || refusedByItsHandler(ownRefusal)
       ? undefined
       : stoppedNote(approve, APPROVAL_REQUEST_WORDS.what, APPROVAL_REQUEST_WORDS.made);
   const pending = approve.isPending || approve.keptPending;

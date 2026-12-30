@@ -8,7 +8,7 @@ import { useFocusHandOff } from "../../hooks/useFocusHandOff";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import { pageQuietText } from "../../theme/shell-classes";
 import { endedWithoutVerdict } from "../writes/keyed-write";
-import { stoppedNote, useRefusalOfSubject } from "../writes/useKeyedWrite";
+import { useRefusalOfSubject, writeFailure } from "../writes/useKeyedWrite";
 import { openEndingBound } from "../writes/write-store";
 import { DetailsErrorLine, useRetryHandOff, useSaidFailure } from "./details-error";
 import { PageButton } from "./PageButton";
@@ -36,6 +36,15 @@ export function IssueClaimControl({
   useRefusalOfSubject(releaseClaim, () => onHeld);
   const said = useSaidFailure(releaseClaim);
   const failure = onHeld ? said : null;
+  const words =
+    failure === null
+      ? undefined
+      : writeFailure(
+          failure,
+          "the release of this claim",
+          "made",
+          releaseFailedLine(apiErrorMessage(failure.error, ""))
+        );
   const releaseControl = useRef<HTMLButtonElement>(null);
   const none = useRef<HTMLSpanElement>(null);
   const pressed = useRef(false);
@@ -90,14 +99,11 @@ export function IssueClaimControl({
       >
         {releaseClaim.isPending ? ANSWER_LINES.saving_release : CONTROL_LABELS.release_claim}
       </PageButton>
-      {failure === null ? null : (
+      {words === undefined ? null : (
         <DetailsErrorLine
-          failure={failure.count}
-          message={
-            stoppedNote(failure, "the release of this claim", "made") ??
-            releaseFailedLine(apiErrorMessage(failure.error, ""))
-          }
-          onRetry={release}
+          failure={failure?.count}
+          message={words.message}
+          onRetry={words.retryable ? release : undefined}
           refused={releaseClaim.isPending ? ANSWER_LINES.saving_release : undefined}
           {...retry}
         />

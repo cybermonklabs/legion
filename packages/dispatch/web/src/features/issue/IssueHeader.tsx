@@ -62,7 +62,7 @@ import { buildDispatchReference } from "../refs/routes";
 import { useKeymap } from "../shell/keymap";
 import { useMediaQuery } from "../shell/useDialog";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
-import { stoppedNote, useKeyedWrite } from "../writes/useKeyedWrite";
+import { useKeyedWrite, writeFailure } from "../writes/useKeyedWrite";
 import { ApprovalSteps } from "./ApprovalSteps";
 import { AssigneeControl } from "./AssigneeControl";
 import { DueDateControl } from "./DueDateControl";
@@ -312,6 +312,18 @@ export function IssueHeader({
     drafts.discardParent();
     setParentEditing(false);
   };
+  const pinFailure = writeFailure(
+    updateState,
+    "the pin status",
+    "saved",
+    "Could not save pin status."
+  );
+  const releaseFailure = writeFailure(
+    releaseClaim,
+    "the release of this claim",
+    "made",
+    "Could not release this claim."
+  );
   const parentSaveFailed = updateIssue.isError && updateIssue.variables?.parent !== undefined;
   const parentError =
     updateIssue.error instanceof SendStoppedError
@@ -759,10 +771,8 @@ export function IssueHeader({
       ) : null}
       {updateState.isError ? (
         <QueryError
-          message={
-            stoppedNote(updateState, "the pin status", "saved") ?? "Could not save pin status."
-          }
-          onRetry={() => pinGuard.retryLast(updateState)}
+          message={pinFailure.message}
+          onRetry={pinFailure.retryable ? () => pinGuard.retryLast(updateState) : undefined}
           retrying={updateState.isPending}
         />
       ) : null}
@@ -775,11 +785,8 @@ export function IssueHeader({
       ) : null}
       {releaseClaim.isError ? (
         <QueryError
-          message={
-            stoppedNote(releaseClaim, "the release of this claim", "made") ??
-            "Could not release this claim."
-          }
-          onRetry={releaseClaim.retry}
+          message={releaseFailure.message}
+          onRetry={releaseFailure.retryable ? releaseClaim.retry : undefined}
           retrying={releaseClaim.isPending}
         />
       ) : null}
