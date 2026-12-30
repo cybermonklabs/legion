@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/natsauth"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
@@ -59,6 +60,9 @@ func launchSecretNames(cfg config.Config, lookup func(string) (string, bool)) []
 	var names []string
 	for _, secret := range launchSecrets(cfg, lookup) {
 		names = append(names, secret.name)
+	}
+	if cfg.ModelKeyCommand != "" {
+		names = append(names, runtime.ClaudeModelKeyCommandSecret)
 	}
 	return names
 }
