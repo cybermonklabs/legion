@@ -6,6 +6,11 @@ on:
       selection:
         required: true
         type: string
+      # Whether the caller's run holds the BUILD_SERVICE secret. Only then do the larger tests divide
+      # among runners: on GitHub's runners alone, each worker would build the whole graph again.
+      build-service:
+        type: boolean
+        default: false
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
   # The merge bot tests a group by pushing it to automation/merge-bot/<staging>/<n> and judging this
@@ -28,9 +33,14 @@ concurrency:
 jobs:
   prepare-packages:
     if: >-
-      github.event_name == 'pull_request' && !github.event.pull_request.draft && (!inputs.selection || inputs.selection == 'required')
+      github.event_name == 'pull_request' && !github.event.pull_request.draft &&
+      (!inputs.selection || inputs.selection == 'required' || inputs.selection == 'larger' && inputs.build-service)
     runs-on: ubuntu-24.04
-    timeout-minutes: 6
+    # Bazel reads the larger selection of the whole merge, at the workspace root where setup-bazel reads it.
+    timeout-minutes: ${{ inputs.selection == 'larger' && 15 || 6 }}
+    defaults:
+      run:
+        working-directory: ${{ inputs.selection == 'larger' && '.' || 'source' }}
     outputs:
       parts: ${{ steps.plan.outputs.parts }}
     steps:
@@ -39,13 +49,12 @@ jobs:
           GIT_HTTP_LOW_SPEED_LIMIT: '1048576'
           GIT_HTTP_LOW_SPEED_TIME: '120'
         with:
-          path: source
+          path: ${{ inputs.selection == 'larger' && '.' || 'source' }}
           fetch-depth: 2
-          sparse-checkout: .github/scripts
+          sparse-checkout: ${{ inputs.selection != 'larger' && '.github/scripts' || '' }}
           persist-credentials: false
       - name: Verify the merge and check whether the planner changed
         id: merge
-        working-directory: source
         env:
           PR_HEAD: ${{ github.event.pull_request.head.sha }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
@@ -70,12 +79,16 @@ jobs:
           path: helpers
           sparse-checkout: .github/scripts
           persist-credentials: false
+      - if: inputs.selection == 'larger'
+        uses: ./.github/actions/setup-bazel
+        with:
+          restore-repository-cache: 'false'
       - name: Identify independent test workloads
         id: plan
-        working-directory: source
         env:
           HELPER_REF: ${{ steps.merge.outputs.helper_ref }}
           GIT_NO_LAZY_FETCH: '1'
+          SELECTION: ${{ inputs.selection }}
         run: |
           set -euo pipefail
           base=$(git rev-parse HEAD^1)
@@ -86,7 +99,12 @@ jobs:
           for helper in scripts/ci-package-parts.py scripts/ci-required.py changelog-packages; do
             git -C "$repository" cat-file blob "$base:.github/$helper" > "$trusted/$helper"
           done
-          parts=$(python3 -I "$trusted/scripts/ci-package-parts.py" plan "$base" "$GITHUB_SHA")
+          if [[ ${SELECTION:-} == larger ]]; then
+            python3 -I "$trusted/scripts/ci-required.py" "$base" "$GITHUB_SHA" larger > "$trusted/larger-targets.txt"
+            parts=$(python3 -I .github/scripts/ci-larger-parts.py plan "$trusted/larger-targets.txt")
+          else
+            parts=$(python3 -I "$trusted/scripts/ci-package-parts.py" plan "$base" "$GITHUB_SHA")
+          fi
           printf 'parts=%s\n' "$parts" >> "$GITHUB_OUTPUT"
 
   ci:
@@ -133,7 +151,7 @@ jobs:
         run: |
           df -h /
           df -i / || true
-          if [[ $GITHUB_JOB == ci && ${LEGION_PACKAGE_TESTS:-} == required && -n ${LEGION_PACKAGE_PARTS:-} &&
+          if [[ $GITHUB_JOB == ci && ${LEGION_PACKAGE_TESTS:-} == @(required|larger) && -n ${LEGION_PACKAGE_PARTS:-} &&
                 ${LEGION_PLAN_RESULT:-} == success && ${LEGION_PART_RESULT:-} == success ]]; then
             exit 0
           fi
@@ -748,8 +766,9 @@ jobs:
             printf '//...\n' > "$selected"
           fi
           collect_parts=''
-          if [[ ${LEGION_PACKAGE_TESTS:-} == required ]]; then
+          if [[ ${LEGION_PACKAGE_TESTS:-} == @(required|larger) ]]; then
             router="$GITHUB_WORKSPACE/.github/scripts/ci-package-parts.py"
+            if [[ $LEGION_PACKAGE_TESTS == larger ]]; then router=.github/scripts/ci-larger-parts.py; fi
             if [[ $GITHUB_JOB == package-part ]]; then
               if [[ -z ${LEGION_PACKAGE_PART:-} ]]; then
                 echo '::error::The package worker has no assigned part.'
@@ -757,12 +776,12 @@ jobs:
               fi
               python3 -I "$router" take
             elif [[ -n ${LEGION_PACKAGE_PART:-} ]]; then
-              echo '::error::Only a package worker can take one part of the required tests.'
+              echo "::error::Only a package worker can take one part of the $LEGION_PACKAGE_TESTS tests."
               exit 1
             elif [[ -n ${LEGION_PACKAGE_PARTS:-} ]]; then
-              cp "$selected" "$BEP_DIR/required-targets.txt"
+              cp "$selected" "$BEP_DIR/$LEGION_PACKAGE_TESTS-targets.txt"
               if [[ $LEGION_PLAN_RESULT != success || $LEGION_PART_RESULT != success ]]; then
-                echo '::error::The package selection or a required test part did not succeed. To retry, re-run all jobs.'
+                echo "::error::The package selection or a $LEGION_PACKAGE_TESTS test part did not succeed. To retry, re-run all jobs."
                 exit 1
               fi
               if ! python3 -I "$router" check > "$RUNNER_TEMP/checked-parts"; then
@@ -1054,7 +1073,7 @@ jobs:
     cache-mode: read
     timeout-minutes: 100
     env:
-      LEGION_PACKAGE_TESTS: required
+      LEGION_PACKAGE_TESTS: ${{ inputs.selection || 'required' }}
       LEGION_PACKAGE_PARTS: ${{ needs.prepare-packages.outputs.parts }}
       LEGION_PACKAGE_PART: ${{ matrix.part }}
       LEGION_REPORT_SUFFIX: -part-${{ github.run_attempt }}-${{ matrix.part }}

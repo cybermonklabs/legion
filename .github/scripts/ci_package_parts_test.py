@@ -349,5 +349,101 @@ class PackagePartsCommandTest(unittest.TestCase):
         self.command('check', fails=True)
 
 
+LARGER = SCRIPT.with_name('ci-larger-parts.py')
+PER_WORKER = runpy.run_path(str(LARGER))['LABELS_PER_WORKER']
+
+
+def shards(count):
+    return sorted(f'//packages/dispatch:e2e_full_shard_{number}' for number in range(1, count + 1))
+
+
+class LargerPartsCommandTest(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.env = dict(PATH=os.environ['PATH'], RUNNER_TEMP=str(self.root), LEGION_BASE_SHA='b' * 40,
+                        TESTED_SHA='a' * 40, GITHUB_RUN_ID='123', GITHUB_RUN_ATTEMPT='2')
+        self.selected = self.root / 'affected-targets.txt'
+        self.results = self.root / 'package-results'
+        self.results.mkdir()
+
+    def command(self, *args, fails=False, **env):
+        result = subprocess.run([sys.executable, '-I', LARGER, *args], cwd=self.root, env=self.env | env,
+                                text=True, capture_output=True)
+        if fails:
+            self.assertNotEqual(result.returncode, 0, result)
+            return result.stderr
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return result.stdout
+
+    def plan(self, labels, **given):
+        listed = self.root / 'larger-targets.txt'
+        listed.write_text(''.join(label + '\n' for label in labels))
+        return self.command('plan', listed, **given)
+
+    def take(self, labels, parts):
+        taken = {}
+        for name in parts:
+            self.selected.write_text(''.join(label + '\n' for label in labels))
+            self.command('take', LEGION_PACKAGE_PARTS=json.dumps(parts), LEGION_PACKAGE_PART=name,
+                         BEP_DIR=str(self.results / f'bazel-bep-part-2-{name}'))
+            taken[name] = self.selected.read_text().splitlines()
+        self.selected.write_text(''.join(label + '\n' for label in labels))
+        return taken
+
+    def test_one_worker_until_the_selection_exceeds_one_workers_share(self):
+        for count, workers in [(0, 0), (1, 0), (PER_WORKER, 0), (PER_WORKER + 1, 2),
+                               (2 * PER_WORKER, 2), (9 * PER_WORKER + 19, 10)]:
+            with self.subTest(count=count):
+                planned = self.plan(shards(count))
+                if workers:
+                    self.assertEqual(json.loads(planned), [str(part) for part in range(1, workers + 1)])
+                else:
+                    self.assertEqual('', planned)
+
+    def test_each_test_runs_in_one_part_and_ci_accepts_the_receipts(self):
+        labels = shards(9 * PER_WORKER + 19)
+        parts = json.loads(self.plan(reversed(labels)))
+        taken = self.take(labels, parts)
+        self.assertEqual(sorted(label for chunk in taken.values() for label in chunk), labels)
+        for index, name in enumerate(parts):
+            self.assertEqual(labels[index::len(parts)], taken[name])
+            self.assertLessEqual(len(taken[name]), PER_WORKER)
+        folders = self.command('check', LEGION_PACKAGE_PARTS=json.dumps(parts)).splitlines()
+        self.assertEqual(folders, [f'bazel-bep-part-2-{name}' for name in parts])
+        for name in parts:
+            self.assertEqual((self.root / f'bazel-bep-part-2-{name}.txt').read_text().splitlines(), taken[name])
+
+    def test_ci_rejects_another_division_a_changed_receipt_or_a_missing_part(self):
+        labels = shards(2 * PER_WORKER + 1)
+        self.take(labels, ['1', '2', '3'])
+        self.command('check', fails=True, LEGION_PACKAGE_PARTS='["1","2","3","4"]')
+        receipt = self.results / 'bazel-bep-part-2-2/part.json'
+        valid = receipt.read_text()
+        for change in [{'labels': labels}, {'labels': []}, {'part': '1'}, {'attempt': '1'}, {'head': 'b' * 40}]:
+            with self.subTest(change=change):
+                receipt.write_text(json.dumps(json.loads(valid) | change))
+                self.command('check', fails=True, LEGION_PACKAGE_PARTS='["1","2","3"]')
+        receipt.write_text(valid)
+        self.command('check', LEGION_PACKAGE_PARTS='["1","2","3"]')
+        shutil.rmtree(receipt.parent)
+        self.command('check', fails=True, LEGION_PACKAGE_PARTS='["1","2","3"]')
+
+    def test_rejects_patterns_duplicates_and_other_part_lists(self):
+        for labels in (['//...'], ['//pkg:all'], ['//pkg:*'], ['//p/../q:test'], ['pkg:test'], [WEB, WEB]):
+            with self.subTest(labels=labels):
+                self.plan(labels, fails=True)
+        self.selected.write_text(''.join(label + '\n' for label in shards(5)))
+        for parts, part in [('[]', '1'), ('["1"]', '1'), ('["2","1"]', '1'), ('["1","3"]', '1'),
+                            ('["1","1"]', '1'), ('["a","b"]', 'a'), ('["1","2"]', '3'), ('["1","2"]', '')]:
+            with self.subTest(parts=parts, part=part):
+                self.command('take', fails=True, LEGION_PACKAGE_PARTS=parts, LEGION_PACKAGE_PART=part,
+                             BEP_DIR=str(self.root / 'bep'))
+                self.assertEqual(self.selected.read_text().splitlines(), shards(5))
+        self.command(fails=True)
+        self.command('plan', fails=True)
+
+
 if __name__ == '__main__':
     unittest.main()

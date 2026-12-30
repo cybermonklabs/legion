@@ -59,6 +59,7 @@ On a split pull request, each `package-part` job publishes `bazel-bep-part-<atte
 Its `part.json` lists the assigned tests, even when the list is empty.
 For a nonempty list, use `bep.json` to check what actually ran.
 The `ci` job saves its own selection as `required-targets.txt` in `bazel-bep` and checks it against the parts from that attempt.
+`Full CI` splits its larger tests into parts `1` to `K` the same way only when its run holds the `BUILD_SERVICE` secret: each part's records are in `bazel-bep-part-<attempt>-<part>`, and its `ci` job saves its own selection as `larger-targets.txt` in `bazel-bep-larger`.
 To retry, choose **Re-run all jobs** so that every part reports for the same attempt.
 For a push to `main`, each `main-cache` job publishes the record of its part of the targets as `bazel-bep-<part>`, and `run.env` and `parts/` in the `selection` artifact name the comparison base and each part's targets.
 If the inventory check fails on `main`, the parts still run when `select` publishes the selection.

@@ -619,7 +619,7 @@ jobs:
         run: |
           df -h /
           df -i / || true
-          if [[ $GITHUB_JOB == ci && ${LEGION_PACKAGE_TESTS:-} == required && -n ${LEGION_PACKAGE_PARTS:-} &&
+          if [[ $GITHUB_JOB == ci && ${LEGION_PACKAGE_TESTS:-} == @(required|larger) && -n ${LEGION_PACKAGE_PARTS:-} &&
                 ${LEGION_PLAN_RESULT:-} == success && ${LEGION_PART_RESULT:-} == success ]]; then
             exit 0
           fi
@@ -774,8 +774,9 @@ jobs:
             printf '//...\n' > "$selected"
           fi
           collect_parts=''
-          if [[ ${LEGION_PACKAGE_TESTS:-} == required ]]; then
+          if [[ ${LEGION_PACKAGE_TESTS:-} == @(required|larger) ]]; then
             router="$GITHUB_WORKSPACE/.github/scripts/ci-package-parts.py"
+            if [[ $LEGION_PACKAGE_TESTS == larger ]]; then router=.github/scripts/ci-larger-parts.py; fi
             if [[ $GITHUB_JOB == package-part ]]; then
               if [[ -z ${LEGION_PACKAGE_PART:-} ]]; then
                 echo '::error::The package worker has no assigned part.'
@@ -783,12 +784,12 @@ jobs:
               fi
               python3 -I "$router" take
             elif [[ -n ${LEGION_PACKAGE_PART:-} ]]; then
-              echo '::error::Only a package worker can take one part of the required tests.'
+              echo "::error::Only a package worker can take one part of the $LEGION_PACKAGE_TESTS tests."
               exit 1
             elif [[ -n ${LEGION_PACKAGE_PARTS:-} ]]; then
-              cp "$selected" "$BEP_DIR/required-targets.txt"
+              cp "$selected" "$BEP_DIR/$LEGION_PACKAGE_TESTS-targets.txt"
               if [[ $LEGION_PLAN_RESULT != success || $LEGION_PART_RESULT != success ]]; then
-                echo '::error::The package selection or a required test part did not succeed. To retry, re-run all jobs.'
+                echo "::error::The package selection or a $LEGION_PACKAGE_TESTS test part did not succeed. To retry, re-run all jobs."
                 exit 1
               fi
               if ! python3 -I "$router" check > "$RUNNER_TEMP/checked-parts"; then

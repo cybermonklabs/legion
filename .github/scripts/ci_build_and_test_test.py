@@ -225,13 +225,14 @@ class PackagePartsStepTest(BuildAndTestStep):
     def test_only_the_completed_split_can_skip_disk_cleanup(self):
         setup = 'PATH=/dev/null; df() { :; }; sudo() { echo cleanup; exit 0; }\n'
         complete = dict(LEGION_PLAN_RESULT="success", LEGION_PART_RESULT="success")
-        for changed in [{}, {"GITHUB_JOB": "package-part"}, {"GITHUB_JOB": "main-cache"},
-                        {"LEGION_PACKAGE_PARTS": ""}, {"LEGION_PACKAGE_TESTS": "larger"},
-                        {"LEGION_PLAN_RESULT": "failure"}, {"LEGION_PART_RESULT": "cancelled"}]:
+        for changed, skips in [({}, True), ({"LEGION_PACKAGE_TESTS": "larger"}, True), ({"LEGION_PACKAGE_TESTS": ""}, False),
+                               ({"GITHUB_JOB": "package-part"}, False), ({"GITHUB_JOB": "main-cache"}, False),
+                               ({"LEGION_PACKAGE_PARTS": ""}, False), ({"LEGION_PLAN_RESULT": "failure"}, False),
+                               ({"LEGION_PART_RESULT": "cancelled"}, False)]:
             with self.subTest(changed=changed):
                 ran = self.bash(setup + STEPS["Free disk space"], self.temp, **(complete | changed))
                 self.assertEqual(ran.returncode, 0, ran.stderr)
-                self.assertEqual(ran.stdout, "cleanup\n" if changed else "")
+                self.assertEqual(ran.stdout, "" if skips else "cleanup\n")
 
     @classmethod
     def metadata(cls, part):
@@ -307,6 +308,39 @@ class PackagePartsStepTest(BuildAndTestStep):
         runner = self.collector()
         self.collect(runner, status=0)
         self.assertEqual((runner / "bazel-bep/required-targets.txt").read_text(), self.selection)
+
+    def test_larger_workers_take_every_kth_test_and_ci_accepts_their_evidence_without_running_bazel(self):
+        labels = sorted(f"//packages/dispatch:e2e_full_shard_{number}" for number in range(1, 8))
+        parts, selection = ["1", "2", "3"], "".join(label + "\n" for label in labels)
+        larger = dict(LEGION_PACKAGE_TESTS="larger", LEGION_PACKAGE_PARTS=json.dumps(parts))
+        workers = Path(self.enterContext(tempfile.TemporaryDirectory(dir=self.temp)))
+        for index, part in enumerate(parts):
+            with self.subTest(part=part):
+                worker, chunk = workers / part, labels[index::len(parts)]
+                worker.mkdir()
+                (worker / "affected-targets.txt").write_text(selection)
+                reports = [{"id": {"buildMetadata": {}}, "buildMetadata": {"metadata": self.metadata(part)}},
+                           *(event for label in chunk for event in package_test(label))]
+                ran = self.step("Build and test", worker, GITHUB_JOB="package-part", LEGION_PACKAGE_PART=part,
+                                LEGION_REPORT_SUFFIX=f"-part-2-{part}", BAZEL_EVENTS_test=package_events(*reports), **larger)
+                self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)
+                self.assertEqual((worker / "affected-targets.txt").read_text().splitlines(), chunk)
+                self.assertIn("--test_size_filters=medium,large,enormous", (worker / "test.args").read_text().splitlines())
+
+        def collector():
+            runner = Path(self.enterContext(tempfile.TemporaryDirectory(dir=self.temp)))
+            (runner / "affected-targets.txt").write_text(selection)
+            for part in parts:
+                shutil.copytree(workers / part / "bazel-bep", runner / "package-results" / f"bazel-bep-part-2-{part}")
+            return runner
+
+        runner = collector()
+        self.collect(runner, status=0, **larger)
+        self.assertEqual((runner / "bazel-bep/larger-targets.txt").read_text(), selection)
+        runner = collector()
+        shutil.rmtree(runner / "package-results/bazel-bep-part-2-3")
+        self.assertIn("must come from one attempt", self.collect(runner, **larger))
+        self.assertIn("must come from one attempt", self.collect(collector(), **(larger | {"LEGION_PACKAGE_PARTS": '["1","2"]'})))
 
     def test_a_worker_rejects_results_for_the_whole_selection_and_preserves_a_bazel_failure(self):
         ran = self.run_worker(self.temp / "whole", "layout", self.selection.splitlines())

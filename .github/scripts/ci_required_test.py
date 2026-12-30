@@ -3,6 +3,7 @@ import json
 import math
 import os
 import re
+import runpy
 import subprocess
 import sys
 import tempfile
@@ -972,19 +973,28 @@ sh_test rule //pkg/new:moved
         self.assertEqual({'ci', 'prepare-packages', 'package-part'}, set(jobs))
         prepare, worker, ci = (jobs[name] for name in ('prepare-packages', 'package-part', 'ci'))
         self.assertEqual("github.event_name == 'pull_request' && !github.event.pull_request.draft && "
-                         "(!inputs.selection || inputs.selection == 'required')",
+                         "(!inputs.selection || inputs.selection == 'required' || "
+                         "inputs.selection == 'larger' && inputs.build-service)",
                          prepare['if'])
-        tested, merge, helpers, plan = prepare['steps']
-        self.assertEqual('source', tested['with']['path'])
+        tested, merge, helpers, bazel, plan = prepare['steps']
+        for selection, directory, sparse in [('required', 'source', '.github/scripts'), (None, 'source', '.github/scripts'),
+                                             ('larger', '.', '')]:
+            context = {'inputs': {'selection': selection}}
+            self.assertEqual(directory, github_value(tested['with']['path'], context))
+            self.assertEqual(directory, github_value(prepare['defaults']['run']['working-directory'], context))
+            self.assertEqual(sparse, github_value(tested['with']['sparse-checkout'], context))
         self.assertEqual(2, tested['with']['fetch-depth'])
         self.assertEqual('merge', merge['id'])
         self.assertEqual("steps.merge.outputs.helper_ref != ''", helpers['if'])
         self.assertEqual('${{ steps.merge.outputs.helper_ref }}', helpers['with']['ref'])
         self.assertEqual('helpers', helpers['with']['path'])
+        self.assertEqual('.github/scripts', helpers['with']['sparse-checkout'])
         for checkout in (tested, helpers):
-            self.assertEqual('.github/scripts', checkout['with']['sparse-checkout'])
             self.assertIs(checkout['with']['persist-credentials'], False)
-        self.assertEqual('source', plan['working-directory'])
+        self.assertEqual("inputs.selection == 'larger'", bazel['if'])
+        self.assertEqual('./.github/actions/setup-bazel', bazel['uses'])
+        for step in (merge, plan):
+            self.assertNotIn('working-directory', step)
         self.assertEqual(helpers['with']['ref'], plan['env']['HELPER_REF'])
         self.assertEqual('1', plan['env']['GIT_NO_LAZY_FETCH'])
         self.assertIn('cat-file blob "$base:.github/$helper"', plan['run'])
@@ -1002,7 +1012,8 @@ sh_test rule //pkg/new:moved
         self.assertEqual(worker['steps'], ci['steps'])
         self.assertEqual(worker['defaults'], ci['defaults'])
         self.assertEqual(worker['timeout-minutes'], ci['timeout-minutes'])
-        self.assertEqual('required', worker['env']['LEGION_PACKAGE_TESTS'])
+        for selection, tests in [(None, 'required'), ('required', 'required'), ('larger', 'larger')]:
+            self.assertEqual(tests, github_value(worker['env']['LEGION_PACKAGE_TESTS'], {'inputs': {'selection': selection}}))
         self.assertEqual('${{ matrix.part }}', worker['env']['LEGION_PACKAGE_PART'])
         self.assertEqual('-part-${{ github.run_attempt }}-${{ matrix.part }}', worker['env']['LEGION_REPORT_SUFFIX'])
         for job in (ci, worker):
@@ -1015,7 +1026,7 @@ sh_test rule //pkg/new:moved
         self.assertEqual('${{ runner.temp }}/package-results', fetch['with']['path'])
 
     def test_planning_step_reads_the_merge_parent_not_the_proposed_helpers(self):
-        _, verify, _, plan = yaml.safe_load((WORKFLOWS / 'ci.yaml').read_text())['jobs']['prepare-packages']['steps']
+        _, verify, _, _, plan = yaml.safe_load((WORKFLOWS / 'ci.yaml').read_text())['jobs']['prepare-packages']['steps']
         router = '.github/scripts/ci-package-parts.py'
         self.write(router, SCRIPT.with_name('ci-package-parts.py').read_text())
         self.write('.github/changelog-packages', 'packages/envoy\n')
@@ -1047,7 +1058,7 @@ sh_test rule //pkg/new:moved
         self.assertEqual('parts=["layout","web","other"]\n', output.read_text())
 
     def test_planner_fetches_the_original_package_list_when_only_that_input_changes(self):
-        _, verify, _, plan = yaml.safe_load((WORKFLOWS / 'ci.yaml').read_text())['jobs']['prepare-packages']['steps']
+        _, verify, _, _, plan = yaml.safe_load((WORKFLOWS / 'ci.yaml').read_text())['jobs']['prepare-packages']['steps']
         self.write('.github/scripts/ci-package-parts.py', SCRIPT.with_name('ci-package-parts.py').read_text())
         self.write('.github/changelog-packages', 'packages/envoy\n')
         base = self.commit()
@@ -1074,13 +1085,15 @@ sh_test rule //pkg/new:moved
         self.assertIn('synchronize', required[True]['pull_request']['types'])
         self.assertEqual(['earlier-run', 'larger'], list(full['jobs']))
         finder = full['jobs']['earlier-run']
-        self.assertEqual(['python3 .github/scripts/full-ci-earlier-run.py'],
+        self.assertEqual(['if [[ -n $BUILD_SERVICE ]]; then echo on=true >> "$GITHUB_OUTPUT"; fi',
+                          'python3 .github/scripts/full-ci-earlier-run.py'],
                          [step['run'] for step in finder['steps'] if 'run' in step])
         larger = full['jobs']['larger']
         self.assertEqual('Larger package tests', larger['name'])
         self.assertEqual('earlier-run', larger['needs'])
         self.assertEqual('./.github/workflows/ci.yaml', larger['uses'])
-        self.assertEqual({'selection': 'larger'}, larger['with'])
+        self.assertEqual({'selection': 'larger', 'build-service': "${{ needs.earlier-run.outputs.build-service == 'true' }}"},
+                         larger['with'])
         self.assertIn("format('{0}-', inputs.selection)", required['concurrency']['group'])
         job = required['jobs']['ci']
         self.assertEqual("${{ inputs.selection == 'larger' && '-larger' || '' }}", job['env']['LEGION_REPORT_SUFFIX'])
@@ -1090,6 +1103,64 @@ sh_test rule //pkg/new:moved
             self.assertIn('$GITHUB_JOB${LEGION_REPORT_SUFFIX:-}', step['run'])
         self.assertIn("github.event_name == 'pull_request' && inputs.selection != 'affected' && (inputs.selection || 'required')",
                       job['env']['LEGION_PACKAGE_TESTS'])
+
+    def test_larger_tests_divide_among_workers_only_on_the_build_service(self):
+        required = yaml.safe_load((WORKFLOWS / 'ci.yaml').read_text())
+        full = yaml.safe_load((WORKFLOWS / 'ci-full.yaml').read_text())
+        self.assertEqual({'type': 'boolean', 'default': False}, required[True]['workflow_call']['inputs']['build-service'])
+        prepare = required['jobs']['prepare-packages']
+        for event, draft, inputs, plans in [
+            ('pull_request', False, {}, True),
+            ('pull_request', False, {'selection': 'required'}, True),
+            ('pull_request', False, {'selection': 'larger', 'build-service': True}, True),
+            ('pull_request', False, {'selection': 'larger', 'build-service': False}, False),
+            ('pull_request', False, {'selection': 'larger'}, False),
+            ('pull_request', False, {'selection': 'affected', 'build-service': True}, False),
+            ('pull_request', True, {'selection': 'larger', 'build-service': True}, False),
+            ('push', False, {'selection': 'larger', 'build-service': True}, False),
+        ]:
+            with self.subTest(event=event, draft=draft, inputs=inputs):
+                context = {'github': {'event_name': event, 'event': {'pull_request': {'draft': draft}}}, 'inputs': inputs}
+                self.assertEqual(plans, github_if(prepare['if'], context))
+        finder, larger = full['jobs']['earlier-run'], full['jobs']['larger']
+        service, = [step for step in finder['steps'] if step.get('id') == 'service']
+        self.assertEqual({'BUILD_SERVICE': '${{ secrets.BUILD_SERVICE }}'}, service['env'])
+        self.assertEqual('${{ steps.service.outputs.on }}', finder['outputs']['build-service'])
+        output = self.root / 'output'
+        for secret, written in [('{"provider": "p"}', 'on=true\n'), ('', '')]:
+            with self.subTest(secret=secret):
+                output.write_text('')
+                subprocess.run(['bash', '-c', service['run']], check=True,
+                               env=dict(self.env, BUILD_SERVICE=secret, GITHUB_OUTPUT=str(output)))
+                self.assertEqual(written, output.read_text())
+                needs = {'needs': {'earlier-run': {'outputs': {'build-service': written.partition('=')[2].strip()}}}}
+                self.assertIs(bool(secret), github_value(larger['with']['build-service'], needs))
+
+        # With the build service, the planner divides the base selector's larger tests of the merge.
+        plan, = [step for step in prepare['steps'] if step.get('id') == 'plan']
+        for router in ('ci-package-parts.py', 'ci-larger-parts.py'):
+            self.write(f'.github/scripts/{router}', SCRIPT.with_name(router).read_text())
+        self.write('packages/dispatch/BUILD.bazel')
+        base = self.commit()
+        self.write('.github/scripts/ci-required.py', 'raise SystemExit("ran the proposed selector")')
+        self.write('packages/dispatch/example')
+        proposed = self.commit()
+        merge = self.git('commit-tree', 'HEAD^{tree}', '-p', base, '-p', proposed, '-m', 'merge')
+        self.git('checkout', '-q', '--detach', merge)
+        per_worker = runpy.run_path(str(SCRIPT.with_name('ci-larger-parts.py')))['LABELS_PER_WORKER']
+        labels = [f'//packages/dispatch:e2e_full_shard_{number}' for number in range(1, 9 * per_worker + 20)]
+        env = dict(self.env, RUNNER_TEMP=str(self.root), GITHUB_OUTPUT=str(output), GITHUB_SHA=merge,
+                   GITHUB_WORKSPACE=str(self.root), HELPER_REF='', GIT_NO_LAZY_FETCH='1', SELECTION='larger')
+        for count, workers in [(len(labels), 10), (per_worker + 1, 2), (per_worker, 0)]:
+            with self.subTest(count=count):
+                self.results('source file //:BUILD.bazel\nsource file //packages/dispatch:BUILD.bazel\n' +
+                             ''.join(f'sh_test rule {label}\n' for label in labels[:count]))
+                output.write_text('')
+                result = subprocess.run(['bash', '-c', plan['run']], cwd=self.root, env=env, capture_output=True, text=True)
+                self.assertEqual(0, result.returncode, result.stderr)
+                parts = json.dumps([str(part) for part in range(1, workers + 1)], separators=(',', ':')) if workers else ''
+                self.assertEqual(f'parts={parts}\n', output.read_text())
+                self.assertIn('^(medium|large|enormous)$', (self.root / 'query').read_text())
 
     def test_one_required_job_of_a_pull_request_checks_the_test_inventory(self):
         self.write('.github/scripts/ci-package-parts.py', SCRIPT.with_name('ci-package-parts.py').read_text())

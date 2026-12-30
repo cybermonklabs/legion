@@ -21,7 +21,14 @@ jobs:
       pull-requests: write
     outputs:
       run: ${{ steps.find.outputs.run }}
+      build-service: ${{ steps.service.outputs.on }}
     steps:
+      # GitHub gives no secret to a job's `if`, so this job, which runs before the larger tests, tells
+      # ci.yaml whether the run can use the build service. Only there do the larger tests divide among runners.
+      - id: service
+        env:
+          BUILD_SERVICE: ${{ secrets.BUILD_SERVICE }}
+        run: if [[ -n $BUILD_SERVICE ]]; then echo on=true >> "$GITHUB_OUTPUT"; fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           sparse-checkout: .github/scripts/full-ci-earlier-run.py
@@ -41,5 +48,6 @@ jobs:
     uses: ./.github/workflows/ci.yaml
     with:
       selection: larger
+      build-service: ${{ needs.earlier-run.outputs.build-service == 'true' }}
     # BUILD_SERVICE is the one secret ci.yaml reads.
     secrets: inherit
