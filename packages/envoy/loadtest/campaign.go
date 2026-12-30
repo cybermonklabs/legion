@@ -149,7 +149,9 @@ type campaignConfig struct {
 	Rehearsal           string            `json:"rehearsal,omitempty"`
 	ScopeBytes          campaignPerShape  `json:"scope_bytes"`
 	ColdReadRate        campaignPerShape  `json:"cold_read_rate"`
+	Loads               *campaignLoads    `json:"loads,omitempty"`
 	Headroom            []string          `json:"headroom"`
+	HeadroomMix         []string          `json:"headroom_mix,omitempty"`
 	HeadroomDuration    campaignDuration  `json:"headroom_duration"`
 	MemorySplit         string            `json:"connection_memory_split,omitempty"`
 	PrewarmDuration     campaignDuration  `json:"prewarm_duration"`
@@ -6995,6 +6997,7 @@ func (c *campaign) sizeArgs(shape tableShape, r campaignPlannedRun, store *campa
 	var args []string
 	if r.Kind.firstSteps() && r.Steps == nil && r.Headroom && len(cfg.Headroom) > 0 {
 		args = append(args, "--headroom", strings.Join(cfg.Headroom, ","), "--headroom-duration", clusterSeconds(cfg.HeadroomDuration))
+		args = append(args, cfg.HeadroomMix...)
 	}
 	if c.splitsMemory(r) {
 		if !slices.Contains(args, "--headroom-duration") {
@@ -8168,7 +8171,8 @@ A common defect stays held until -first-passed.`)
 	m1Life := fs.Duration("m1-life", campaignCloneLife, "the preparation's 1x clone's life, in whole minutes or hours from 30m, capped at the copy's delete time; a graph build still running five minutes before that time stops preparation")
 	runLife := fs.Duration("run-life", campaignDeleteAfter, "how long after its create a run's instance is deleted, and 20 minutes later whatever is left of the run: what a run costs at most is this time at its price; a life too short for a shape's planned steps is refused")
 	upArgsFile := fs.String("up-args", "", "a JSON array of up's flags every Job takes, such as --listener-image; none the campaign sets (required)")
-	replayArgsFile := fs.String("replay-args", "", "a JSON array of replay-mix's flags every shape Job takes, such as --mix and --rate-multiple; none the campaign sets (required)")
+	replayArgsFile := fs.String("replay-args", "", "a JSON array of replay-mix's flags every shape Job takes, such as --mix and --rate-multiple; none the campaign sets (required). "+
+		"With a load by agents it also names, for each factor F of -headroom, --headroom-mix F=FILE: the load of the same week and hour for F times the agents, which the runs with headroom steps take")
 	publicProjectsPath := fs.String("public-projects", "", "the projects that are public in production, as public-projects.sql reads them (required with -dump-bucket, refused with -seed-manifest); with -resume, a newer reading, which each Job made from then on takes")
 	prepareArgsFile := fs.String("prepare-args", "", "a JSON array of prepare's flags every copy takes, such as copy's --multiple, with --private-projects none; none the campaign sets (required)")
 	aprimeSQL := fs.String("aprime-sql", "", "the SQL that turns A into A' on the A' copy, before its multiply (required with an A' shape)")
@@ -9055,6 +9059,10 @@ func (c *campaign) start(ctx context.Context, dir string, given map[string]bool,
 		return errors.New("-prepare-args: a campaign's Jobs take --private-projects none alone, and it must be given. The copy finds by itself the projects " +
 			"that were private at the recovery point; for one switched to private since, restore from a newer recovery point")
 	}
+	cfg.ReplayArgs, cfg.HeadroomMix = splitHeadroomMixes(cfg.ReplayArgs)
+	if err := cfg.readLoads(); err != nil {
+		return fmt.Errorf("-replay-args: %w", err)
+	}
 	if path := argAfterFlag(cfg.ReplayArgs, "--mix-top-up"); path != "" {
 		top, err := readMixTopUp(path)
 		if err != nil {
@@ -9094,7 +9102,7 @@ func (c *campaign) start(ctx context.Context, dir string, given map[string]bool,
 		dump.Snapshot, dump.SeedIssue, dump.SeedSHA256 = m.Window.To.UTC(), in.seedIssue, m.Seed.DumpSHA256
 	}
 	if cfg.Rehearsal != "" {
-		c.say("a rehearsal (%s): it runs with no schedule, writes no counted run, and its records are not the dry run's", cfg.Rehearsal)
+		c.say("a rehearsal (%s): it writes no counted run, and its records are not the dry run's", cfg.Rehearsal)
 	}
 	inputs := filepath.Join(dir, "inputs")
 	if err := os.MkdirAll(inputs, 0o755); err != nil {
@@ -9117,7 +9125,7 @@ func (c *campaign) start(ctx context.Context, dir string, given map[string]bool,
 	for _, a := range []struct {
 		flag string
 		args []string
-	}{{"up-args", cfg.UpArgs}, {"replay-args", cfg.ReplayArgs}, {"prepare-args", cfg.PrepareArgs}} {
+	}{{"up-args", cfg.UpArgs}, {"replay-args", cfg.ReplayArgs}, {"replay-args", cfg.HeadroomMix}, {"prepare-args", cfg.PrepareArgs}} {
 		if err := keepArgFiles(filepath.Join(inputs, a.flag), a.args); err != nil {
 			return fmt.Errorf("-%s: %w", a.flag, err)
 		}
