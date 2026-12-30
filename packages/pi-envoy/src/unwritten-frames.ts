@@ -237,23 +237,21 @@ export class UnwrittenFrames {
     save: (turn: HandedTurn) => Promise<void>
   ): Promise<boolean> {
     this.#host.turnWithdrawn(turn.sessionID, messageID);
-    if (turn.mayBeRepeat) {
-      await save(turn);
-      const late = Promise.withResolvers<undefined>();
-      const timer = setTimeout(() => late.resolve(undefined), STOP_SAVE_WAIT_MS);
-      await Promise.race([
-        this.#tellWithdrawn({ ...turn, messageID, withdrawnAt: this.#moments }),
-        late.promise,
-      ]).finally(() => clearTimeout(timer));
-      return false;
-    }
     const late = Promise.withResolvers<undefined>();
     const timer = setTimeout(() => late.resolve(undefined), STOP_SAVE_WAIT_MS);
-    const saved = await Promise.race([
-      turn.claim.settle({ kind: "withdrawn", shown: false, reason }),
-      late.promise,
-    ]).finally(() => clearTimeout(timer));
-    if (saved !== undefined) return saved;
+    try {
+      if (turn.mayBeRepeat) {
+        await save(turn);
+        const told = this.#tellWithdrawn({ ...turn, messageID, withdrawnAt: this.#moments });
+        await Promise.race([told, late.promise]);
+        return false;
+      }
+      const settled = turn.claim.settle({ kind: "withdrawn", shown: false, reason });
+      const saved = await Promise.race([settled, late.promise]);
+      if (saved !== undefined) return saved;
+    } finally {
+      clearTimeout(timer);
+    }
     turn.claim.reopen();
     void this.tellWithdrawn(messageID, turn);
     return false;

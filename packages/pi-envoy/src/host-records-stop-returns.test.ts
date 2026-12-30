@@ -838,6 +838,37 @@ test.each(["possible repeat", "possible repeat in another mode", "first copy"] a
 );
 
 test(
+  "a Stop whose save and whose report to Dispatch both wait is answered at one limit",
+  inRow(async () => {
+    const { journal } = await afterAnUnsavedCard("one-stop-limit-first");
+    const dispatch = new RecordedDispatch();
+    const raw = personMail({ attempt: 2 });
+    dispatch.stores(raw);
+    const tell = holdRequest(dispatch, "/reply");
+    const host = await bootRecordedHost("one-stop-limit", journal, { dispatch });
+    await host.startTurn();
+    host.relay(2, raw);
+    await until(
+      "the Retry to wait in Pi's queue",
+      rowProbe(() => host.queued(RECORDED_MESSAGE))
+    );
+    journal.hold((row) => attemptsIn([row]).some(({ stoppedAt }) => stoppedAt !== undefined));
+    await host.pressStop();
+    await host.abortTurn();
+    await until(
+      "the Stop to wait for its save",
+      rowProbe(() => journal.waiting().length > 0)
+    );
+    passStopLimit();
+    await until("the report to reach Dispatch", rowProbe(tell.isAsked));
+    await settle();
+    expect(host.stopAnswers()).toEqual([expect.objectContaining({ withdrawn: [] })]);
+    tell.letGo();
+    journal.release();
+  })
+);
+
+test(
   "a Stop of a message that Oh My Pi had taken without a line is saved before its person is told, and stays saved across a kill",
   inRow(async () => {
     const raw = personMail();
