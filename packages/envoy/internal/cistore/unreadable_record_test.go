@@ -503,8 +503,18 @@ func leaderStoredRecord(t *testing.T, store *Store, key string) storedRecord {
 
 func TestAHeldWebhookWritesTheHealthyRecordPastAnUnreadableOne(t *testing.T) {
 	t.Parallel()
-	for _, kind := range []string{"check run", "check suite", "suite facts", "status", "job attempt", "dropped run"} {
-		t.Run(kind, func(t *testing.T) {
+	for _, row := range []struct {
+		kind        string
+		anotherCopy bool
+	}{
+		{"check run", false}, {"check suite", false}, {"suite facts", false}, {"status", false}, {"job attempt", false}, {"dropped run", false},
+		{"check run", true}, {"check suite", true}, {"suite facts", true}, {"status", true}, {"job attempt", true}, {"dropped run", true},
+	} {
+		kind, name := row.kind, row.kind
+		if row.anotherCopy {
+			name += " where another copy answers the first read"
+		}
+		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			direct, cleanup := connectNATS(t)
 			t.Cleanup(cleanup)
@@ -514,7 +524,9 @@ func TestAHeldWebhookWritesTheHealthyRecordPastAnUnreadableOne(t *testing.T) {
 			for _, h := range []head{first, second} {
 				putRecord(t, kept, h, func(*State) {})
 			}
-			readOnlyThroughTheLeader(t, direct)
+			if !row.anotherCopy {
+				readOnlyThroughTheLeader(t, direct)
+			}
 			unread := bustest.StartUnreadableKeys(t, testnats.URL(t), bus.CIStateBucket)
 			store := openStore(t, testnats.Connect(t, unread.URL()))
 			ctx := testwait.Context(t)
@@ -557,8 +569,20 @@ func TestAHeldWebhookWritesTheHealthyRecordPastAnUnreadableOne(t *testing.T) {
 			}
 			before := leaderStoredRecord(t, kept, first.key())
 			store.casHook = func(key string) {
-				if key == first.key() {
+				if key != first.key() {
+					return
+				}
+				if !row.anotherCopy {
 					t.Error("the unread record reached a create or update")
+					return
+				}
+				entry, err := kept.kv().GetFromLeader(ctx, key)
+				if err != nil {
+					t.Errorf("read the record before the refused update: %v", err)
+					return
+				}
+				if before.revision, err = kept.kv().PutWithin(ctx, key, entry.Value()); err != nil {
+					t.Errorf("have the server refuse the update: %v", err)
 				}
 			}
 			healthy := leaderStoredRecord(t, kept, second.key())
