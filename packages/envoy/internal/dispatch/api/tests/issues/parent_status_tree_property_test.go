@@ -614,7 +614,7 @@ func (run *treeRun) step(e treeEvent) []string {
 		}
 		return cases
 	case treeProjectMove:
-		response := run.Send(patchOf(e.key, map[string]any{"project": e.project}))
+		response := run.Send(apitest.PatchOf(e.key, map[string]any{"project": e.project}))
 		if response.Code >= http.StatusInternalServerError {
 			run.Fail("status=%d body=%.400s", response.Code, response.Body.String())
 		}
@@ -635,7 +635,7 @@ func (run *treeRun) step(e treeEvent) []string {
 		if e.parent != "" {
 			parent = e.parent
 		}
-		write = patchOf(e.key, map[string]any{"parent": parent})
+		write = apitest.PatchOf(e.key, map[string]any{"parent": parent})
 	}
 	want := m.outcome(e)
 	response := run.Send(write)
