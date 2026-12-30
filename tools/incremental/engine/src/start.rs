@@ -286,7 +286,6 @@ mod watched {
     use super::*;
     use crate::world::{Known, Stamp};
     use observer::{Ask, Got, Settings};
-    use std::collections::BTreeSet;
     use std::sync::Arc;
 
     pub use observer::NEVER_SEEN;
@@ -440,16 +439,10 @@ mod watched {
         }
     }
 
-    /// The questions for these uses. A unit knows a place once, however often it was told.
+    /// The questions for these uses, but not for the variables that the program hears itself.
     fn facts(used: Vec<(Ask, Got)>, hears: &[String]) -> Vec<(Question, Answer)> {
-        let mut places = BTreeSet::new();
         let is_heard = |ask: &Ask| matches!(ask, Ask::Told(name, _) if hears.contains(name));
-        let all = used.into_iter().filter(|(ask, _)| !is_heard(ask)).map(|(ask, got)| (question(ask), answer(got)));
-        all.filter(|(question, _)| match question {
-            Question::Place(name) => places.insert(name.clone()),
-            _ => true,
-        })
-        .collect()
+        used.into_iter().filter(|(ask, _)| !is_heard(ask)).map(|(ask, got)| (question(ask), answer(got))).collect()
     }
 
     fn question(ask: Ask) -> Question {
