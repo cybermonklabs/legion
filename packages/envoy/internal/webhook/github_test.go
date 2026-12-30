@@ -1450,7 +1450,7 @@ func TestAWorkflowRunIsFoldedIntoTheRecordOfEachPullRequestItLists(t *testing.T)
 	}
 }
 
-func TestWorkflowFoldFailureControlsBothCIPublishPaths(t *testing.T) {
+func TestAWorkflowRunIsStoredForDispatchWhateverItsFoldAnswers(t *testing.T) {
 	body := githubFixture(t, "workflow-run-with-pr")
 	run := body["workflow_run"].(map[string]any)
 	run["check_suite_id"] = 131569172323
@@ -1477,27 +1477,24 @@ func TestWorkflowFoldFailureControlsBothCIPublishPaths(t *testing.T) {
 			if len(recorder.eventCalls) != 1 || rec.Code != row.wantStatus {
 				t.Fatalf("folds = %d, status = %d %q; want one fold and status %d", len(recorder.eventCalls), rec.Code, rec.Body.String(), row.wantStatus)
 			}
-			if row.wantStatus != http.StatusOK {
-				if len(publisher.published) != 0 || len(lane.published) != 0 {
-					t.Fatalf("failed fold published %d CI copy-path messages and %d legacy CI-lane messages", len(publisher.published), len(lane.published))
-				}
-				return
-			}
 			var topics []string
 			for _, item := range publisher.published {
 				topics = append(topics, item.Topic)
 			}
 			want := []string{"envoy.ci.copies.example-org.example-repo.workflow_run.completed", "envoy.ci.receipts.example-org.example-repo.workflow_run.completed"}
 			if !slices.Equal(topics, want) || len(lane.published) != 1 {
-				t.Fatalf("after refusal: CI copy-path topics = %q and %d legacy CI-lane messages; want %q and one", topics, len(lane.published), want)
+				t.Fatalf("CI copy-path topics = %q and %d legacy CI-lane messages; want %q and one", topics, len(lane.published), want)
 			}
 		})
 	}
 }
 
-type recordingLane struct{ published []contracts.Envelope }
+type recordingLane struct {
+	published []contracts.Envelope
+	err       error
+}
 
 func (l *recordingLane) PublishCI(_ context.Context, envelope contracts.Envelope) (bus.StoredAck, error) {
 	l.published = append(l.published, envelope)
-	return bus.StoredAck{Sequence: uint64(len(l.published))}, nil
+	return bus.StoredAck{Sequence: uint64(len(l.published))}, l.err
 }

@@ -111,14 +111,15 @@ func TestAStatusTheStoreCannotWriteIsAnsweredByItsError(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			logged := captureLog(t)
 			recorder, publisher := &mockRecorder{statusErr: row.err}, &mockPublisher{}
-			handler := GitHubHandler("s", "@legion", "", publisher, recorder, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil), WithStatusApp(webhookApp), withFixtureCICopies())
+			handler := GitHubHandler("s", "@legion", "", publisher, recorder, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil), WithStatusApp(webhookApp), withFixtureCICopies(), WithCISessionFollowers(alwaysFollowCI))
 			response, lines := postStatus(t, handler, logged, body, appDelivery(webhookApp))
 			if failures := linesStarting(lines, "github ci status record "); response.Code != row.status || len(failures) != 1 || !strings.Contains(failures[0], row.err.Error()) {
 				t.Fatalf("status=%d failure lines=%q, want %d and one `github ci status record` line naming %q", response.Code, failures, row.status, row.err)
 			}
-			if outcomes := linesStarting(lines, "github delivery outcome "); len(outcomes) != 0 || len(publisher.published) != 0 {
-				t.Fatalf("a failed status write logged the outcomes %q and published %d envelopes, want neither", outcomes, len(publisher.published))
+			if outcomes := linesStarting(lines, "github delivery outcome "); len(outcomes) != 0 {
+				t.Fatalf("a failed status write logged the outcomes %q, want none", outcomes)
 			}
+			requireStoredAndTold(t, publisher, false)
 		})
 	}
 	t.Run("a record past its bounds", func(t *testing.T) {

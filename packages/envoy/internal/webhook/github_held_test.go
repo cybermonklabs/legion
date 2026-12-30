@@ -284,22 +284,22 @@ func TestACIDeliveryNamingNoPullRequestGoesOntoTheHeldRecords(t *testing.T) {
 	})
 }
 
-func TestHeldCIWritePrecedesOptionalCopy(t *testing.T) {
+func TestAHeldCIWriteFollowsTheCopyWhateverEitherAnswers(t *testing.T) {
 	held := []cistore.HeldRecord{{CIHead: contracts.CIHead{Owner: "example-org", Repo: "example-repo", Number: "7", SHA: heldSHA}, Decision: cistore.DecisionTransition, Changed: true}}
 	const topic = "envoy.ci.copies.example-org.example-repo.check_run.completed"
+	const receiptTopic = "envoy.ci.receipts.example-org.example-repo.check_run.completed"
 	for _, row := range []struct {
-		name            string
-		heldErr         error
-		copyErr         error
-		wantCode        int
-		wantCopyAttempt bool
+		name     string
+		heldErr  error
+		copyErr  error
+		wantCode int
 	}{
-		{"written", nil, nil, http.StatusOK, true},
-		{"one record over bounds", fmt.Errorf("%w: %w", contracts.ErrCIRecordBound, bus.ErrTooLarge), nil, http.StatusOK, true},
-		{"copy unavailable", nil, fmt.Errorf("copy unavailable"), http.StatusServiceUnavailable, true},
-		{"store unavailable", fmt.Errorf("store unavailable"), nil, http.StatusServiceUnavailable, false},
-		{"one record unread", &bus.UnreadableSubjectError{Stream: "KV_" + bus.CIStateBucket, Subject: "unread-record"}, nil, http.StatusServiceUnavailable, false},
-		{"a size refusal not of the record's bound", fmt.Errorf("key-value write: %w", bus.ErrTooLarge), nil, http.StatusUnprocessableEntity, false},
+		{"written", nil, nil, http.StatusOK},
+		{"one record over bounds", fmt.Errorf("%w: %w", contracts.ErrCIRecordBound, bus.ErrTooLarge), nil, http.StatusOK},
+		{"copy unavailable", nil, fmt.Errorf("copy unavailable"), http.StatusServiceUnavailable},
+		{"store unavailable", fmt.Errorf("store unavailable"), nil, http.StatusServiceUnavailable},
+		{"one record unread", &bus.UnreadableSubjectError{Stream: "KV_" + bus.CIStateBucket, Subject: "unread-record"}, nil, http.StatusServiceUnavailable},
+		{"a size refusal not of the record's bound", fmt.Errorf("key-value write: %w", bus.ErrTooLarge), nil, http.StatusUnprocessableEntity},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			logged := captureLog(t)
@@ -311,31 +311,33 @@ func TestHeldCIWritePrecedesOptionalCopy(t *testing.T) {
 				t.Fatalf("status = %d, held calls = %d; want %d and one held call", response.Code, len(recorder.heldCalls), row.wantCode)
 			}
 			outcomes := linesStarting(lines, "github delivery outcome ")
-			if !row.wantCopyAttempt {
-				if len(publisher.published) != 0 || len(outcomes) != 0 || !strings.Contains(lines, row.heldErr.Error()) {
-					t.Fatalf("store failure %q attempted %d publishes and logged:\n%s", row.heldErr, len(publisher.published), lines)
-				}
-				return
-			}
-			wantPublishes := 2
+			wantTopics := []string{topic, receiptTopic}
 			if row.copyErr != nil {
-				wantPublishes = 1
+				wantTopics = wantTopics[:1]
 			}
-			if len(publisher.published) != wantPublishes || publisher.published[0].Topic != topic {
-				t.Fatalf("publishes = %+v, want %d starting on %s", publisher.published, wantPublishes, topic)
+			var topics []string
+			for _, item := range publisher.published {
+				topics = append(topics, item.Topic)
+			}
+			if !slices.Equal(topics, wantTopics) {
+				t.Fatalf("published on %q, want %q", topics, wantTopics)
 			}
 			copyLine := "github published "
 			if row.copyErr != nil {
 				copyLine = "github publish failed: "
 			}
-			recorded, copied := strings.Index(lines, "github recorded "), strings.Index(lines, copyLine)
-			if recorded < 0 || copied <= recorded {
-				t.Fatalf("held write must be logged before copy: %s", lines)
+			copied, recorded := strings.Index(lines, copyLine), strings.Index(lines, "github recorded ")
+			if copied < 0 || recorded <= copied {
+				t.Fatalf("the copy must be logged before the held write: %s", lines)
 			}
 			switch {
 			case row.copyErr != nil:
 				if len(outcomes) != 0 || !strings.Contains(lines, `delivery="d-held" event="check_run" topic=`+topic) {
 					t.Fatalf("copy failure must name its delivery and topic without an outcome: %s", lines)
+				}
+			case row.wantCode != http.StatusOK:
+				if len(outcomes) != 0 || !strings.Contains(lines, row.heldErr.Error()) {
+					t.Fatalf("a refused held write logged no outcome %q, want none and its error %q: %s", outcomes, row.heldErr, lines)
 				}
 			case len(outcomes) != 1 || !strings.Contains(outcomes[0], `effect="ci-recorded" records=1`):
 				t.Fatalf("outcomes = %q, want one ci-recorded outcome with one held record", outcomes)
@@ -344,8 +346,20 @@ func TestHeldCIWritePrecedesOptionalCopy(t *testing.T) {
 	}
 }
 
+func requireStoredAndTold(t *testing.T, publisher *mockPublisher, told bool) {
+	t.Helper()
+	var topics []string
+	for _, item := range publisher.published {
+		topics = append(topics, item.Topic)
+	}
+	stored := len(topics) >= 2 && strings.HasPrefix(topics[0], "envoy.ci.copies.") && strings.HasPrefix(topics[1], "envoy.ci.receipts.")
+	if !stored || told != (len(topics) > 2) {
+		t.Errorf("the delivery published on %q, want its CI copy and receipt first, and agents told %t", topics, told)
+	}
+}
+
 //nolint:paralleltest // captureLog replaces the process's log output.
-func TestAHeldCINoteIsAnsweredByItsErrorBeforeTheCopy(t *testing.T) {
+func TestAHeldCINoteIsAnsweredByItsErrorBeforeAnAgentIsTold(t *testing.T) {
 	for _, note := range []struct {
 		event, action string
 		body          map[string]any
@@ -363,17 +377,17 @@ func TestAHeldCINoteIsAnsweredByItsErrorBeforeTheCopy(t *testing.T) {
 			name, result string
 			err, beside  error
 			status       int
-			published    int
+			told         bool
 		}{
-			{"one record unread", "failed", unread, nil, http.StatusServiceUnavailable, 0},
-			{"one record unread beside one over bounds", "failed", &cistore.UnreadBesideRefusal{Unread: unread, Refused: bound}, bound, http.StatusServiceUnavailable, 0},
-			{"a size refusal not of the record's bound", "refused", fmt.Errorf("key-value write: %w", bus.ErrTooLarge), nil, http.StatusUnprocessableEntity, 0},
-			{"one record over bounds", "refused", bound, nil, http.StatusOK, 2},
+			{"one record unread", "failed", unread, nil, http.StatusServiceUnavailable, false},
+			{"one record unread beside one over bounds", "failed", &cistore.UnreadBesideRefusal{Unread: unread, Refused: bound}, bound, http.StatusServiceUnavailable, false},
+			{"a size refusal not of the record's bound", "refused", fmt.Errorf("key-value write: %w", bus.ErrTooLarge), nil, http.StatusUnprocessableEntity, false},
+			{"one record over bounds", "refused", bound, nil, http.StatusOK, true},
 		} {
 			t.Run(note.event+"/"+row.name, func(t *testing.T) {
 				logged := captureLog(t)
 				recorder, publisher := &notingCIRecorder{perPRCIRecorder{errs: map[string]error{"": row.err}}}, &mockPublisher{}
-				handler := GitHubHandler("s", "@legion", "77", publisher, recorder, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil), withFixtureCICopies())
+				handler := GitHubHandler("s", "@legion", "77", publisher, recorder, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil), withFixtureCICopies(), WithCISessionFollowers(alwaysFollowCI))
 				response, lines := postHeld(t, handler, logged, note.event, note.body)
 				if response.Code != row.status || len(recorder.calls) != 1 {
 					t.Errorf("the delivery = %d %s after %d notes, want %d after one", response.Code, response.Body.String(), len(recorder.calls), row.status)
@@ -384,9 +398,7 @@ func TestAHeldCINoteIsAnsweredByItsErrorBeforeTheCopy(t *testing.T) {
 				if refusals := linesStarting(lines, note.action+" refused: "); row.beside != nil && (len(refusals) != 1 || !strings.Contains(refusals[0], row.beside.Error())) {
 					t.Errorf("refusal lines = %q, want one %q line naming %q", refusals, note.action+" refused", row.beside)
 				}
-				if len(publisher.published) != row.published {
-					t.Errorf("the delivery published %+v, want %d envelopes", publisher.published, row.published)
-				}
+				requireStoredAndTold(t, publisher, row.told)
 			})
 		}
 	}
@@ -489,7 +501,7 @@ func TestANamedCIWebhookWritesHealthyRecordsBeforeReturningAnUnreadError(t *test
 			}
 			publisher := &mockPublisher{}
 			handler := GitHubHandler("s", "@legion", "77", publisher, store,
-				bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil), withFixtureCICopies(), WithCILane(nil, nil))
+				bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil), withFixtureCICopies(), WithCILane(nil, nil), WithCISessionFollowers(alwaysFollowCI))
 			raw, err := json.Marshal(body)
 			if err != nil {
 				t.Fatal(err)
@@ -505,17 +517,13 @@ func TestANamedCIWebhookWritesHealthyRecordsBeforeReturningAnUnreadError(t *test
 			if state, revision := read(unreadNumber); revision != unreadBefore || state.Checks["original"].Conclusion != "failure" {
 				t.Error("the unread record was replaced or changed")
 			}
-			if len(publisher.published) != 0 {
-				t.Errorf("the failed delivery published %d envelopes", len(publisher.published))
-			}
+			requireStoredAndTold(t, publisher, false)
+			publisher.published = nil
 			unread.Heal()
 			if response := serveSigned(handler, event, "named-unread", raw, "", ""); response.Code != http.StatusOK {
 				t.Fatalf("the healed delivery = %d %s, want 200", response.Code, response.Body.String())
 			}
-			wantCopy := "envoy.ci.copies.example-org.example-repo." + event + ".completed"
-			if len(publisher.published) != 2 || publisher.published[0].Topic != wantCopy {
-				t.Errorf("the healed delivery published %+v, want a CI copy on %s and its receipt", publisher.published, wantCopy)
-			}
+			requireStoredAndTold(t, publisher, true)
 			for _, number := range []string{"7", "8"} {
 				state, revision := read(number)
 				if !applied(state) || state.Checks["original"].Conclusion != "failure" {
@@ -591,22 +599,24 @@ func TestANamedUnreadRecordTakesPrecedenceOverASizeRefusal(t *testing.T) {
 			status   int
 			attempts int
 			recorded int
+			copyErr  error
 		}{
-			{"unread then refusal", map[string]error{"7": unread, "8": refused}, http.StatusServiceUnavailable, 3, 1},
-			{"refusal then unread", map[string]error{"7": refused, "8": unread}, http.StatusServiceUnavailable, 3, 1},
-			{"refusal without unread", map[string]error{"7": refused}, http.StatusUnprocessableEntity, 3, 2},
-			{"refusal then ordinary failure", map[string]error{"7": refused, "8": fmt.Errorf("store unavailable")}, http.StatusServiceUnavailable, 2, 0},
-			{"unread then record bound", map[string]error{"7": unread, "8": bound}, http.StatusServiceUnavailable, 3, 1},
-			{"record bound then unread", map[string]error{"7": bound, "8": unread}, http.StatusServiceUnavailable, 3, 1},
-			{"record bound without unread", map[string]error{"7": bound}, http.StatusOK, 3, 2},
-			{"all records readable", nil, http.StatusOK, 3, 3},
+			{"unread then refusal", map[string]error{"7": unread, "8": refused}, http.StatusServiceUnavailable, 3, 1, nil},
+			{"refusal then unread", map[string]error{"7": refused, "8": unread}, http.StatusServiceUnavailable, 3, 1, nil},
+			{"refusal without unread", map[string]error{"7": refused}, http.StatusUnprocessableEntity, 3, 2, nil},
+			{"refusal beside a copy that is not stored", map[string]error{"7": refused}, http.StatusServiceUnavailable, 3, 2, fmt.Errorf("copy unavailable")},
+			{"refusal then ordinary failure", map[string]error{"7": refused, "8": fmt.Errorf("store unavailable")}, http.StatusServiceUnavailable, 2, 0, nil},
+			{"unread then record bound", map[string]error{"7": unread, "8": bound}, http.StatusServiceUnavailable, 3, 1, nil},
+			{"record bound then unread", map[string]error{"7": bound, "8": unread}, http.StatusServiceUnavailable, 3, 1, nil},
+			{"record bound without unread", map[string]error{"7": bound}, http.StatusOK, 3, 2, nil},
+			{"all records readable", nil, http.StatusOK, 3, 3, nil},
 		} {
 			t.Run(kind+"/"+row.name, func(t *testing.T) {
 				logged.Reset()
 				recorder := &notingCIRecorder{perPRCIRecorder{errs: row.errs, decisions: map[string]cistore.Decision{"7": cistore.DecisionTransition, "8": cistore.DecisionTransition, "9": cistore.DecisionTransition}}}
-				publisher := &mockPublisher{}
+				publisher := &mockPublisher{err: row.copyErr}
 				handler := GitHubHandler("s", "@legion", "77", publisher, recorder,
-					bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil), withFixtureCICopies(), WithCILane(nil, nil))
+					bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil), withFixtureCICopies(), WithCILane(nil, nil), WithCISessionFollowers(alwaysFollowCI))
 				response := serveSigned(handler, event, "named-errors", raw, "", "")
 				if response.Code != row.status {
 					t.Errorf("the delivery = %d %s, want %d", response.Code, response.Body.String(), row.status)
@@ -626,12 +636,10 @@ func TestANamedUnreadRecordTakesPrecedenceOverASizeRefusal(t *testing.T) {
 				if recorded := linesStarting(logged.String(), "github recorded "); len(recorded) != wantRecorded {
 					t.Errorf("the delivery logged %q as recorded, want %d records", recorded, wantRecorded)
 				}
-				if row.status == http.StatusOK {
-					if len(publisher.published) != 2 {
-						t.Errorf("the successful delivery published %d envelopes, want its CI copy and receipt", len(publisher.published))
-					}
-				} else if len(publisher.published) != 0 {
-					t.Error("the failed delivery published an envelope")
+				if row.copyErr == nil {
+					requireStoredAndTold(t, publisher, row.status == http.StatusOK)
+				} else if len(publisher.published) != 1 {
+					t.Errorf("the delivery whose copy is not stored asked for %d publishes, want the copy's alone", len(publisher.published))
 				}
 				if row.status == http.StatusUnprocessableEntity && !strings.Contains(response.Body.String(), refused.Error()) {
 					t.Error("the refusal lost its existing answer")

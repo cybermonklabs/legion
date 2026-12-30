@@ -479,8 +479,14 @@ test("the epic name dialog refuses an empty name, says why on its submit, and ta
   expect(heldNotDisabled(submit, "Create epic")).toBe(true);
   expect(submit).toHaveAccessibleDescription("Type a name first.");
   expect(submit).toHaveAttribute("title", "Type a name first.");
+  const cancel = within(dialog).getByRole("button", { name: "Cancel" });
   await user.tab();
+  expect(cancel).toHaveFocus();
   await user.tab();
+  expect(name).toHaveFocus();
+  await user.tab({ shift: true });
+  expect(cancel).toHaveFocus();
+  await user.click(submit);
   expect(submit).toHaveFocus();
   await user.keyboard("{Enter}");
   expect(submit).toHaveFocus();
@@ -489,6 +495,10 @@ test("the epic name dialog refuses an empty name, says why on its submit, and ta
   await user.type(name, "Billing");
   expect(submit).not.toHaveAttribute("aria-disabled");
   expect(submit).not.toHaveAttribute("title");
+  await user.tab();
+  await user.tab();
+  expect(submit).toHaveFocus();
+  await user.click(name);
   await user.keyboard("{Enter}");
   await waitFor(() => expect(create).toHaveBeenCalledTimes(1));
 });
@@ -515,11 +525,18 @@ test("Merge… is refused and says why until an epic is picked, and then asks", 
   await user.click(merge);
   expect(merge).toHaveFocus();
   expect(screen.queryByRole("dialog", { name: "Merge this epic?" })).toBeNull();
+  const into = screen.getByRole("button", { name: pickNamed("Merge into another epic") });
+  await user.tab({ shift: true });
+  expect(into).toHaveFocus();
+  expect(merge.tabIndex).toBe(-1);
 
-  await user.click(screen.getByRole("button", { name: pickNamed("Merge into another epic") }));
+  await user.click(into);
   await user.click(screen.getByRole("option", { name: "Target" }));
   expect(merge).not.toHaveAttribute("aria-disabled");
   expect(merge).not.toHaveAttribute("title");
+  act(() => into.focus());
+  await user.tab();
+  expect(merge).toHaveFocus();
   await user.click(merge);
   expect(await screen.findByRole("dialog", { name: "Merge this epic?" })).toBeInTheDocument();
 });

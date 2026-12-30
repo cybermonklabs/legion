@@ -24,7 +24,7 @@ body: |-
   Bare size refusals remain 422; storage-size refusals remain retryable 503.
   A webhook that names no pull request does so only while the listener can serve its copy of the
   records. Before its first complete read or after its stale allowance expires, it returns 503
-  without CI-record writes or publication; redelivery can apply it after recovery.
+  without CI-record writes, and tells no session; redelivery can apply it after recovery.
   Explicit pull-request lists need no commit index. Named records and pending job entries check
   a missing read against the leader's list before creating anything. A CI record is not created
   while its commit's pending job attempts are listed but unread, so a replay can still apply them;
