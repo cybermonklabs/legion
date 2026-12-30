@@ -762,6 +762,19 @@ Before registering any resources, the component refuses `natsReplicas` outside 1
 An unset input renders no environment variable: the replica count defaults to one copy, and the listener sets no byte limit, leaving a deployed stream's limit unchanged.
 Both inputs are independent of `natsInCluster`.
 
+`streamsOperatorMade`, `false` by default, renders `ENVOY_STREAMS_OPERATOR_MADE=1` on the same two containers, for a hub behind the NATS auth service.
+The listener then reads its streams and buckets without creating or raising them, and Dispatch opens its webhook redelivery bucket without creating or raising it.
+Dispatch never creates or changes `ENVOY_NOTIFICATIONS`, with this input on or off.
+Its bounded startup check still refuses a confirmed missing notification stream in either mode; an unavailable connection or read leaves it serving.
+The hub must hold every store that these programs need before you turn the input on.
+Set the broker's `BROKER_NATS_STREAMS_OPERATOR_MADE=true` only after every program beside the auth service runs in that mode.
+The auth service then removes stream create, update, delete and restore permissions from every client's grant but the operator's and the topology Job's.
+The topology Job (`envoy-infra topology apply`) keeps the create and update of each stream in its table, by name, and holds no delete or restore.
+The two audit drills, `audit-drill` and `audit-drill-control`, keep the delete of `audit/drill`, a stream that cannot exist.
+[The auth service](nats-hub.md#the-auth-service) says how to make a store that the Job does not make.
+Unset or `false` renders no `ENVOY_STREAMS_OPERATOR_MADE` variable.
+The deployment sets the input together with the hub's callout.
+
 Dispatch takes no `notificationsRetention`: the listener beside Dispatch holds no retention durable and leaves the stream's retention to the session listener (`gcp:ClusteredNatsHub`'s `notificationsRetention`).
 
 `senderMessagesPerMinute` and `senderMessageBurst` are the listener's sender limit

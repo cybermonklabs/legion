@@ -5,6 +5,7 @@ package natscensus
 // that was asked, empty where every server was, the subject, and the number of answers so far. The
 // census asks for the accounts of one server at the same time, so it calls Owed from several
 // goroutines at once.
+// BeforeEveryAccount and BeforeLastList are ReadAccounts's: between its three requests.
 type Seam = seam
 
 // WithSeam is o with s as its seam. It keeps o's Owed where s sets none.
