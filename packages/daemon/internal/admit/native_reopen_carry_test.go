@@ -2,11 +2,13 @@ package admit
 
 import (
 	"context"
+	"slices"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -15,22 +17,17 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// An authorized reopen of an issue whose merged work verifies starts one next change that carries
-// the plan in force, so only the requested work runs (R22: "Authorized reopen starts only the
-// requested work."). Under the task workflow the issue stands in verifying at generation 3, its
-// plan holding a, done, and x, waiting on a. A person's request starts the change at generation 4,
-// and its plan holds a still done and x still waiting: a does not run again.
-//
-// The fault it catches is a next change that carries no plan (workflow.Engine.pendingVersion or
-// carryVersion), under which generation 4 holds no a and no x.
+// The next change carries the retained plan at a verified close. Its completed
+// work stays done and the older plan's waiting entry keeps its dependency.
 func TestANativeReopenCarriesThePlanInForceSoOnlyTheRequestedWorkRuns(t *testing.T) {
 	pool := migratedPool(t)
 	admission := quiet(t, 1)
-	const root = "LEGION-898"
+	const root, reopenSeq = "LEGION-898", 16
 	putIssue(t, pool, record.Issue{
 		Key: root, Tree: root, Project: testProject, Title: "reopen carries the plan", Rank: "A", HandedOver: true,
-		Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Phase: phase.Verifying,
-		OwnState: record.IssueVerifying, Generation: 3, Status: "in_progress", DispatchStatus: "in_progress", LastDispatchSeq: 15,
+		Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Phase: phase.Done,
+		Generation: 3, Status: "todo", DispatchStatus: "todo", LastDispatchSeq: reopenSeq, TodoMoveSeq: reopenSeq,
+		ClosedOnChecksAt: new(fixedNow),
 	})
 	version := record.PlanVersion{Issue: root, Generation: 3, Version: 1, ArtifactID: pathsArtifact, Source: record.PlanSourceOwner,
 		GivenBy: architectClaim(t, root), GivenAt: fixedNow.Add(-time.Hour)}
@@ -54,7 +51,8 @@ func TestANativeReopenCarriesThePlanInForceSoOnlyTheRequestedWorkRuns(t *testing
 		}
 	})
 	var started *record.Issue
-	if err := store.Transact(pg.InClass(t.Context(), pg.ClassFacts), testpg.ForProject(pool), func(ctx context.Context, tx pgx.Tx) error {
+	ctx := intake.WithTaskRootReopen(pg.InClass(t.Context(), pg.ClassFacts), root, reopenSeq)
+	if err := store.Transact(ctx, testpg.ForProject(pool), func(ctx context.Context, tx pgx.Tx) error {
 		if err := testpg.TakeExclusive(ctx, tx); err != nil {
 			return err
 		}
@@ -69,6 +67,9 @@ func TestANativeReopenCarriesThePlanInForceSoOnlyTheRequestedWorkRuns(t *testing
 	if started == nil || started.Generation != 4 {
 		t.Fatalf("the authorized reopen of %s started %+v, want one change at generation 4", root, started)
 	}
+	if move := started.Readmitted(); move == nil || move.Issue != root || move.Seq != reopenSeq {
+		t.Fatalf("the change of %s recorded readmission %+v, want its authorized move at %d", root, move, reopenSeq)
+	}
 	carried := storedPlanAt(t, pool, root, 4)
 	if carried == nil {
 		t.Fatalf("the change of %s at generation 4 holds no plan, want the plan in force carried", root)
@@ -79,5 +80,8 @@ func TestANativeReopenCarriesThePlanInForceSoOnlyTheRequestedWorkRuns(t *testing
 	if !heldA || a.State != record.TaskDone || !heldX || x.State != record.TaskWaiting {
 		t.Fatalf("the change of %s holds a %s (held %t) and x %s (held %t); want the plan in force carried: a done, x waiting",
 			root, a.State, heldA, x.State, heldX)
+	}
+	if !slices.Equal(x.Needs, []string{"a"}) {
+		t.Fatalf("the carried task x needs %v, want it to still need a", x.Needs)
 	}
 }

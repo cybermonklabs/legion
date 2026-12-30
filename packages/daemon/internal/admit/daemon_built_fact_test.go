@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/blockers"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -33,7 +34,7 @@ func TestADaemonBuiltFactLeavesTheCopy(t *testing.T) {
 		putIssue(t, pool, record.Issue{Key: child, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject, Title: "child", Tree: root, Parent: &parent, Phase: phase.Done, Generation: 1, Status: "done", Rank: "C", LastDispatchSeq: 1})
 		confirmNeverMerged(t, pool, child)
 		apply(t, pool, admission, "root-unlabeled", intake.DispatchIssue{Key: root, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "todo", Title: root, Rank: "B"}, engine)
-		apply(t, pool, admission, "child-reopened-unlabeled", intake.DispatchIssue{Key: child, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "todo", Title: "child", Parent: root, Rank: "C"}, engine)
+		apply(t, pool, admission, "child-reopened-unlabeled", intake.DispatchIssue{Key: child, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "todo", Title: "child", Parent: root, Rank: "C", StatusChanged: true}, engine)
 		apply(t, pool, admission, "root-relabeled", intake.DispatchIssue{Key: root, ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.updated", Status: "todo", Title: root, Rank: "B", HandedOver: handed}, engine)
 		want := putCopyRowAt10(t, pool, child)
 		stranded := issue(t, pool, child)
@@ -45,9 +46,12 @@ func TestADaemonBuiltFactLeavesTheCopy(t *testing.T) {
 			t.Fatalf("ApplyFact active-done: %v", err)
 		}
 		assertSlots(t, pool, []record.Slot{{Issue: root, Index: 0, AdmittedAt: fixedNow}})
+		reconcileStrandedTodo(t, pool, admission, dispatch.IssueSummary{
+			Key: child, ResolvedRepo: "acme/widgets", Title: "child", Status: "todo", Parent: &parent, Rank: "C", LastSeq: 20,
+		}, 2, 1)
 		if got := issue(t, pool, child); got.Tree != root || got.Phase != phase.Admitted || got.Generation != 2 ||
 			got.LastDispatchSeq != 20 || got.Status != "todo" || got.Parent == nil || *got.Parent != root {
-			t.Fatalf("child after its root is promoted = %#v, want it re-entered from its record: phase admitted, generation 2, todo under %s at 20", got, root)
+			t.Fatalf("child after its todo is proved = %#v, want phase admitted, generation 2, todo under %s at 20", got, root)
 		}
 		if got := copiedRow(t, pool, child); !reflect.DeepEqual(got, want) {
 			t.Fatalf("the copy's row of %s after the re-entry = %+v, want %+v as the reading at 10 wrote it", child, got, want)

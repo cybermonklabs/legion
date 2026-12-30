@@ -58,7 +58,7 @@ func readmittedTree(t *testing.T, pool *pgxpool.Pool, admission *Admission, clea
 	t.Helper()
 	runningTree(t, pool, cleaned)
 	apply(t, pool, admission, "root-backlog", intake.DispatchIssue{Key: rmRoot, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
-		Status: "backlog", Title: "root", Rank: "B", HandedOver: handed}, admission.engine)
+		Status: "backlog", StatusMoveSeq: 2, DaemonActor: true, Title: "root", Rank: "B", HandedOver: handed}, admission.engine)
 	if got := issue(t, pool, rmRoot); !got.Lingers() || got.Status != "backlog" {
 		t.Fatalf("the parked %s = %#v, want it lingering in backlog", rmRoot, got)
 	}
@@ -74,7 +74,7 @@ func readmittedTree(t *testing.T, pool *pgxpool.Pool, admission *Admission, clea
 	}
 
 	apply(t, pool, admission, "root-todo", intake.DispatchIssue{Key: rmRoot, ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.updated",
-		Status: "todo", Title: "root", Rank: "B", HandedOver: handed}, admission.engine)
+		Status: "todo", StatusChanged: true, PersonActor: "smoke", Title: "root", Rank: "B", HandedOver: handed}, admission.engine)
 	if got := issue(t, pool, rmRoot); got.Generation != 2 || got.Phase != phase.Admitted || got.Status != "todo" {
 		t.Fatalf("the re-admitted %s = %#v, want generation 2 at admitted and todo: the fixture must leave the root waiting in the line", rmRoot, got)
 	}

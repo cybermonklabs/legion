@@ -669,9 +669,19 @@ func TestTheOwningArchitectsMoveOfAChildAPersonClosedAfterItsMergeIsAPersonsMove
 			t.Fatalf("%s after a person's done on it after its merge = phase %s, status %s, check %+v, want it closed at done with its check open: this test proves nothing", ownerChild, got.Phase, got.Status, check)
 		}
 		before := effects(t, rig.pool)
-		rig.write(ownerChild, "backlog", session)
+		if session == "" {
+			rig.personMove(ownerChild, "backlog", false)
+		} else {
+			child := issue(t, rig.pool, ownerChild)
+			rig.applyEvent("the-architects-backlog", intake.DispatchIssue{Key: ownerChild, ResolvedRepo: child.Repo,
+				Seq: child.LastDispatchSeq + 1, Type: "issue.updated", Status: "backlog", StatusChanged: true,
+				Title: child.Title, Rank: child.Rank, Parent: deref(child.Parent), ActorSession: session})
+		}
 		rows := effects(t, rig.pool)
 		check := rig.check(ownerChild)
+		if check == nil || !check.Open() {
+			t.Fatalf("the backlog move of %s left production check %+v, want it open", ownerChild, check)
+		}
 		lookID := check.LookID
 		check.LookID = "<look id>"
 		for i, row := range rows {
