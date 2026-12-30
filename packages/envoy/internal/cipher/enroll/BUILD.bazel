@@ -45,6 +45,7 @@ go_test(
         "issuers_test.go",
         "kept_member_kind_test.go",
         "machine_credential_test.go",
+        "older_release_test.go",
         "owner_adoption_test.go",
         "pending_ender_test.go",
         "person_pod_test.go",
@@ -73,6 +74,7 @@ go_test(
         "//packages/envoy/internal/cipher/store:files_migrations_any",  # keep
     ],
     embed = [":enroll"],
+    embedsrcs = ["testdata/older_release_rows.json"],
     services = ["postgres"],
     shards = 3,  # keep
     deps = [
