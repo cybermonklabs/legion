@@ -421,8 +421,9 @@ The three share one module, which pins their dependency versions, and one image;
 
 ### The NATS account layout
 
-- `natslayout` declares the one step that takes the hub out of NATS's global account, `containment`, under which each store sits in the account that holds it: the step's accounts, where each identity sits, the imports and exports between them, and the server tag that names the step.
-  It is the one source of the layout: Cipher's callout places a client by the step its server's tags name, `infra/core` renders a step's accounts from it, and the writer hold's command reads the same declaration.
+- `natslayout` declares the one step, `session`, at which programs and sessions can leave NATS's global account `$G`: the step's accounts, where each identity sits, the imports and exports between them, and the server tag that names the step.
+  No store moves: the step declares `$G` with the stores that the stacks have, and puts each store that no stack has yet into `MAILBOXES`, `ROLELEASES`, `ROLESUCCESSION` or `STORE`.
+  It is the one source of the layout: Cipher's callout places a client by the step its server's tags name and by the setting `BROKER_NATS_OWN_ACCOUNT_KINDS`, which `natslayout.ParseKinds` reads, `infra/core` renders a step's accounts from it, and the writer hold's command reads the same declaration.
   Its one NATS configuration scanner, `PrepareConf`, which the broker also links through `internal/cipher/config`, accepts only the forms the renders and the bundled chart write and refuses everything else, and resolves in memory only the includes and variables its caller allows, so nats-server's parser reads no file and no environment variable.
   `staticcensus` reads a rendered `auth.conf` through it with nothing allowed.
   The declared-graph digest reads rendered configuration through it with nothing allowed.
@@ -434,7 +435,7 @@ The three share one module, which pins their dependency versions, and one image;
 
 - `natslayout/verify` derives each refusal of a declaration, naming its rule, from the declaration, its occupants' grants and its streams' captures.
   It decides nothing at run time: `infra/core` runs it before it writes a step, and the layout's tests run it on the declaration.
-  At the containment step it judges `reviewed`'s cut writer sets, the grants each cut leaves its writers, not the rendered listener grants, which hold more; a static user that the hub renders is judged by its rendered grant.
+  At the step `session` it judges `reviewed`'s cut writer sets, the grants each cut leaves its writers, not the rendered listener grants, which hold more; a static user that the hub renders is judged by its rendered grant.
 
 - `natscensus` reads what every declared server holds, its connections and its accounts' graphs, through the system account, for the writer hold's census, and judges none of it.
 
@@ -757,6 +758,20 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 
 - With no layout step, the hub's render and Cipher's placement are the single-account ones: the render declares no account and carries no step tag, and every client but the hold census's user sits in the account `BROKER_NATS_ACCOUNT` names.
 
+- At the step `session` a client sits in `$G` until `BROKER_NATS_OWN_ACCOUNT_KINDS` names its kind, and then in the kind's own account: `SESSION` for the sessions, `CLIENTS` for the listeners, Dispatch, the daemons and most services, and an account to itself for the others.
+  The users that the hub's file names stay in `$G`, and the operator and reader user of each other store account sit in that account and its reader account from the first day.
+  Whoever hears a message that no store keeps changes over before whoever sends it, so a setting that names a listener kind or Dispatch without `session` stops the auth service at its start.
+
+- `$G` is the one account in which stores and programs stand together, so nothing in the declaration keeps a consumer that a client makes in `$G` from delivering into a store there; the server's own check does.
+  A server that starts with other accounts beside `$G` gives `$G` its stores only if its entry says `jetstream: enabled`, and the render's own check refuses a text in which an account with stores lacks that line.
+
+- No crossing into an account whose stream captures its subject has an exact name, but for names under `$JS.`: a client could name that subject as the reply address of a request, and the stream would store the server's answer.
+  So the shared wake `notifications.legion.wake` crosses as `notifications.legion.*`, and the sender's grant holds the exact name.
+
+- `SESSION` holds the sessions and no store, and takes no service.
+  A session's calls cross to `CLIENTS` as streams, so their reply address stays the session's own, and what `CLIENTS` sends a session under a live name or an answer address crosses as a service, since a stream would carry a server's answer to a session on another server.
+  Live names enter `SESSION` from `CLIENTS` and from `MAILBOXES`, which republishes each stored message, and from no other account.
+
 - Only the hold census's grant names a `$SYS` subject, and only its user, `hold-census`, sits in `$SYS`, admitted only while the writer hold is held.
 
 - Every grant `natsgrant` builds refuses each of the three role-lease keys its publish allow overlaps, but the held operator's own held rows on a key under a hold.
@@ -770,14 +785,15 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   `catchup-store` sits alone in `CATCHUP_STORE`, which imports only the calls of the declaration's catch-up storage input and `$JS.API.INFO`; production's input is empty, so it has no storage import.
   The verifier judges those rows against the family table but reads only the captures the code declares.
   Neither account has JetStream, and each reaches its stores only through same-name service imports from the account that holds them.
-  At the containment cut no account but `INTAKE` or `CATCHUP_STORE` and the store account's reader account imports a call of those stores, and `CLIENTS` imports none.
+  At the step `session` no account but `INTAKE` or `CATCHUP_STORE` and the store account's reader account imports a call of those stores, and `CLIENTS` imports none.
+  The intake stores sit in `$G`, so a client there reaches them as far as its grant goes.
 
 - The broker's wake publisher is admitted only by an explicit `broker-wake/-/*` service entry, one per broker account.
-  At the containment cut it sits alone in `BROKER_WAKE`, with no JetStream and one same-name service import of `notifications.envoy.brokerwake.*` from `JETSTREAM`.
+  At the step `session`, once the setting names it, it sits alone in `BROKER_WAKE`, with no JetStream and one same-name service import of `notifications.envoy.brokerwake.*` from `$G`.
   The stream's publish acknowledgement returns through that service response to `_INBOX_envoy._broker_wake`, the prefix `bus.BrokerWakeInbox` shares with the sender.
   It has no stream or consumer API right and subscribes to no notification.
 
-- Each store has one row in `natslayout`'s table, which decides its account and whether `CLIENTS` keeps today's calls of it and its flow-control replies at the containment cut.
+- Each store has one row in `natslayout`'s table, which decides its account and which of its calls, its flow-control replies among them, `CLIENTS` imports at the step `session`.
   Every other crossing of a store into `CLIENTS` is the declaration's own, such as Dispatch's two reads of the control store.
   `topology`'s table adds only the stores that have no row of their own.
 
@@ -788,13 +804,13 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 - No account relays a service: the verifier refuses an account that exports a service subject which overlaps the local name of one of its own service imports, except under `$JS.FC.`.
   The declaration has no account mappings, and a change that adds them extends that rule, since a mapping from an exported subject onto an imported one relays too.
 
-- At the containment cut no client of `CLIENTS`, a session included, publishes on catch-up's session subjects, `envoy.catchup.v1.*.session.>`.
-  The verifier refuses a static user there that does, and an import of these subjects into any other account, under their own name or another.
+- At the step `session` only a session publishes on the session subjects of catch-up and of the role service, `envoy.catchup.v1.*.session.>` and `envoy.roles.v1.*.session.>`.
+  The verifier refuses any other client of `CLIENTS` or `$G` that may, and every crossing of these subjects but the one from `SESSION` to `CLIENTS` under their own names.
 
-- ENVOY_CONTROL, a store today's clients do not reach, sits in `STORE` at the containment cut, where `CLIENTS` imports of it only Dispatch's two leader reads, `$JS.API.STREAM.INFO.ENVOY_CONTROL` and `$JS.API.STREAM.MSG.GET.ENVOY_CONTROL`.
-  No allow of Dispatch's grant reaches a direct get of it, and from the containment cut no import into an account that holds Dispatch, fan-out or `catchup-store` does: the verifier's rule `control-direct-get` refuses each.
+- ENVOY_CONTROL, a store today's clients do not reach, sits in `STORE` at the step `session`, where `CLIENTS` imports of it only Dispatch's two leader reads, `$JS.API.STREAM.INFO.ENVOY_CONTROL` and `$JS.API.STREAM.MSG.GET.ENVOY_CONTROL`.
+  No allow of Dispatch's grant reaches a direct get of it, and at that step no import into an account that holds Dispatch, fan-out or `catchup-store` does: the verifier's rule `control-direct-get` refuses each.
 
-- The mark store `envoy_session_marks` sits in `STORE` at the containment cut, where `CLIENTS` imports none of its API, acknowledgement, flow-control or key routes.
+- The mark store `envoy_session_marks` sits in `STORE` at the step `session`, where `CLIENTS` imports none of its API, acknowledgement, flow-control or key routes.
   No layout step creates it, and `topology.Declared` does not hold its row, `topology.SessionMarks`, since the caller gives that row the store's identity and the owners.
 
 - The search word counts (`search_word_counts` and `search_word_projects`, migration `20261219040000`) are kept per project, one count for every reader of the project, and rest on three facts.

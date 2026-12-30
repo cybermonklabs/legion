@@ -22,23 +22,21 @@ func accountLayoutArgs() *gcp.ClusteredNatsHubArgs {
 	return args
 }
 
-// containmentArgs are accountLayoutArgs at the containment cut without the hand-written user that
-// publishes `>`, whose stream creates the cut's verifier refuses.
-func containmentArgs() *gcp.ClusteredNatsHubArgs {
+func sessionArgs() *gcp.ClusteredNatsHubArgs {
 	args := accountLayoutArgs()
-	args.AccountLayout = string(natslayout.StepContainment)
+	args.AccountLayout = string(natslayout.StepSession)
 	args.Users = slices.DeleteFunc(args.Users, func(u gcp.NATSUserArgs) bool { return u.Name == "example-operator" })
 	return args
 }
 
-// accountLayout set to containment puts the step's server tag and its accounts block, every static
-// user in CLIENTS and the callout's account CLIENTS, into the hub's rendered auth.conf, and rolls
-// the pods: the callout annotation differs from the unset hub's. Unset, the hub renders the
+// accountLayout set to session puts the step's server tag and its accounts block into the hub's
+// rendered auth.conf, with every static user still in the authorization block, and rolls the pods:
+// the callout annotation differs from the unset hub's. Unset, the hub renders the
 // single-account text, with no accounts block and no step tag. A value that names no step, a step
 // on a hub with no callout, and edge machines without a step are each refused naming their input.
 func TestTheClusteredHubRendersTheLayoutStep(t *testing.T) {
 	t.Parallel()
-	args := containmentArgs()
+	args := sessionArgs()
 	args.AccountLayout = ""
 	unset, err := gcp.ResolveClusteredNatsHub(args)
 	require.NoError(t, err)
@@ -46,20 +44,19 @@ func TestTheClusteredHubRendersTheLayoutStep(t *testing.T) {
 	require.NotContains(t, unset.AuthConf, natslayout.StepTagPrefix)
 
 	require.NotContains(t, unset.PodAnnotations, natslayout.StepAnnotation)
-	step, err := gcp.ResolveClusteredNatsHub(containmentArgs())
+	step, err := gcp.ResolveClusteredNatsHub(sessionArgs())
 	require.NoError(t, err)
-	require.Contains(t, step.AuthConf, `server_tags: ["`+natslayout.StepTag(natslayout.StepContainment)+`"]`+"\n")
+	require.Contains(t, step.AuthConf, `server_tags: ["`+natslayout.StepTag(natslayout.StepSession)+`"]`+"\n")
 	require.Contains(t, step.AuthConf, "accounts {\n")
 	require.Contains(t, step.AuthConf, "  "+natslayout.ClientsAccount+" {\n")
-	require.Contains(t, step.AuthConf, `    account: "`+natslayout.ClientsAccount+`"`+"\n")
 	users, err := core.ConfUsers([]byte(step.AuthConf))
 	require.NoError(t, err)
 	require.NotEmpty(t, users)
 	for _, u := range users {
-		require.Equal(t, natslayout.ClientsAccount, u.Account, "%s sits outside CLIENTS", u.Name)
+		require.Empty(t, u.Account, "%s sits outside the authorization block", u.Name)
 	}
 	require.NotEqual(t, unset.PodAnnotations[core.AuthCalloutAnnotation], step.PodAnnotations[core.AuthCalloutAnnotation], "a step change must change the callout pod-roll digest, so the pods roll")
-	require.Equal(t, string(natslayout.StepContainment), step.PodAnnotations[natslayout.StepAnnotation])
+	require.Equal(t, string(natslayout.StepSession), step.PodAnnotations[natslayout.StepAnnotation])
 
 	for _, row := range []struct {
 		name, input, message string
@@ -67,7 +64,7 @@ func TestTheClusteredHubRendersTheLayoutStep(t *testing.T) {
 	}{
 		{"an unknown step", "accountLayout", `"serving" is no layout step`, func(a *gcp.ClusteredNatsHubArgs) { a.AccountLayout = "serving" }},
 		{"a step with no callout", "accountLayout", "needs authCallout", func(a *gcp.ClusteredNatsHubArgs) {
-			a.AccountLayout = string(natslayout.StepContainment)
+			a.AccountLayout = string(natslayout.StepSession)
 			a.AuthCallout = nil
 			a.Users = a.Users[:len(a.Users)-1]
 		}},
@@ -92,7 +89,7 @@ func TestTheClusteredHubRendersTheLayoutStep(t *testing.T) {
 func TestStaticPublishDenyReachesEveryStaticUserOfTheHeldRenderAtEachStep(t *testing.T) {
 	t.Parallel()
 	const deny = "notifications.envoy.deliver.registered.*"
-	args := containmentArgs()
+	args := sessionArgs()
 	args.HeldRender, args.StaticPublishDeny = true, []string{deny}
 	hub, err := gcp.ResolveClusteredNatsHub(args)
 	require.NoError(t, err)

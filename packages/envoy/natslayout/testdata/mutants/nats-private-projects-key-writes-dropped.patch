@@ -1,17 +1,14 @@
 # nats-private-projects-key-writes-dropped: CLIENTS imports no key write of the private-projects bucket, so Dispatch's put of a private project's key crosses into no store account.
-# package: ./internal/cipher/natscallout/
-# must fail: TestEveryAdmittedKindsStoreOperationCrossesIntoItsAccount/containment
 # package: ./infra/core/
-# must fail: TestEveryStoreOperationOfTheStaticUsersCrossesIntoCLIENTS
-# must fail: TestEachStepRendersItsGolden/containment
+# must fail: TestEveryOperationTodaysGrantsAllowSucceedsFromBothPlaces/session/in-its-own-account/service-dispatch
 --- a/packages/envoy/natslayout/declared.go
 +++ b/packages/envoy/natslayout/declared.go
-@@ -482,7 +482,7 @@
+@@ -503,7 +503,7 @@
  }
  
  func clientsKeyWrites() []string {
--	return append(bus.ListenerBuckets(), bus.ListenerStateBucket, bus.LastSeenBucket, bus.RefusalsBucket, bus.WebhookRedeliveryBucket, bus.PrivateProjectsBucket, consumernames.SessionBucket, bus.ConsumerRepairsBucket)
-+	return append(bus.ListenerBuckets(), bus.ListenerStateBucket, bus.LastSeenBucket, bus.RefusalsBucket, bus.WebhookRedeliveryBucket, consumernames.SessionBucket, bus.ConsumerRepairsBucket)
+-	return append(bus.ListenerBuckets(), bus.ListenerStateBucket, bus.LastSeenBucket, bus.RefusalsBucket, bus.WebhookRedeliveryBucket, bus.PrivateProjectsBucket, natsgrant.PrivacyAnswerBucket, waitingItemsBucket, consumernames.SessionBucket, bus.ConsumerRepairsBucket)
++	return append(bus.ListenerBuckets(), bus.ListenerStateBucket, bus.LastSeenBucket, bus.RefusalsBucket, bus.WebhookRedeliveryBucket, natsgrant.PrivacyAnswerBucket, waitingItemsBucket, consumernames.SessionBucket, bus.ConsumerRepairsBucket)
  }
  
  func flowControlPair(services []ContextService) []DisjointPair {

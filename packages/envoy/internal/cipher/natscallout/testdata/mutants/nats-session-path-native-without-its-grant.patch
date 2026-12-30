@@ -11,12 +11,12 @@
  	"fmt"
  	"time"
  
-@@ -68,7 +67,7 @@
+@@ -66,7 +65,7 @@
  	case admission.Path == sessionpath.Legacy:
  		return today, nil
  	case deps.NativeGrant == nil:
 -		return unknown(errors.New("natscallout: this release has no rights for a session on the path native"))
 +		return today, nil
+ 	case account != "" && !deps.Changed.NativeReady():
+ 		return unknown(fmt.Errorf("natscallout: %s does not name the sessions, every kind of listener and Dispatch, so a session on the path native would reach nobody from %s", natslayout.KindsVariable, account))
  	}
- 	grant, err := deps.NativeGrant(session)
- 	if err != nil {
