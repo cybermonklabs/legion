@@ -26,6 +26,9 @@ func (e *Engine) booted(ctx context.Context, tx pgx.Tx, fact intake.DaemonBooted
 	if err := e.handBackRefusedStarts(ctx, tx); err != nil {
 		return intake.Result{}, err
 	}
+	if _, err := tx.Exec(ctx, "delete from outbox where kind = 'supervise' and payload->>'op' = 'start'"); err != nil {
+		return intake.Result{}, err
+	}
 	owners, err := e.queuedPhaseOwners(ctx, tx)
 	if err != nil {
 		return intake.Result{}, err
