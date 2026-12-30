@@ -79,8 +79,7 @@ export function useThreadActions(
   });
   const root = read.data?.comment;
   const pending = root !== undefined && queue.pendingActionIds.has(root.id);
-  const failure =
-    root !== undefined && queue.actionFailure?.id === root.id ? queue.actionFailure : undefined;
+  const failure = root === undefined ? undefined : queue.actionFailures.get(root.id);
   const actions = useCallback(
     (turn: ThreadTurn): ReactNode => {
       if (pinId === undefined || turn.id !== thread?.thread_id) return null;

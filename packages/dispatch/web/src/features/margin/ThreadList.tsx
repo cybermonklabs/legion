@@ -16,7 +16,7 @@ import {
 } from "./useMarginItems";
 
 interface ThreadListProps {
-  actionFailure: CommentActionFailure | undefined;
+  actionFailures: ReadonlyMap<string, CommentActionFailure>;
   artifactSlug: string;
   expandedThreadKey: string | undefined;
   editingCommentId: string | undefined;
@@ -83,7 +83,7 @@ function anchorElementFor(thread: Thread): HTMLElement | null {
 const threadKey = (thread: Thread): string => thread.key;
 
 export function ThreadList({
-  actionFailure,
+  actionFailures,
   artifactSlug,
   expandedThreadKey,
   editingCommentId,
@@ -126,7 +126,7 @@ export function ThreadList({
 
   const card = (thread: Thread, composerClassName?: string) => (
     <ThreadCard
-      actionFailure={actionFailure?.id === thread.key ? actionFailure : undefined}
+      actionFailure={actionFailures.get(thread.key)}
       artifactSlug={artifactSlug}
       composerClassName={composerClassName}
       expanded={expandedThreadKey === thread.key}

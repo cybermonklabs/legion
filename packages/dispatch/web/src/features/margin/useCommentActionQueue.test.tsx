@@ -75,15 +75,13 @@ test("an Accept the server answers with its new text lost says so for that comme
   try {
     await act(async () => hook.result.current.mutateItem({ id: "kept", kind: "accept" }));
     await tick(1_000, 100);
-    expect(hook.result.current.actionFailure).toBeUndefined();
+    expect(hook.result.current.actionFailures.size).toBe(0);
     await act(async () => hook.result.current.mutateItem({ id: "gone", kind: "accept" }));
     await tick(1_000, 100);
     expect(accept).toHaveBeenCalledTimes(2);
-    expect(hook.result.current.actionFailure).toEqual({
-      id: "gone",
-      message: LOST_ACCEPT_WORDS,
-      retryable: false,
-    });
+    expect([...hook.result.current.actionFailures.values()]).toEqual([
+      { id: "gone", message: LOST_ACCEPT_WORDS, retryable: false },
+    ]);
   } finally {
     hook.unmount();
     client.clear();
@@ -107,6 +105,7 @@ test("a lost Accept's notice stands while an act queued before its answer runs a
     ),
   });
   const lost = { id: "gone", message: LOST_ACCEPT_WORDS, retryable: false };
+  const notices = () => [...hook.result.current.actionFailures.values()];
   try {
     await act(async () => hook.result.current.mutateItem({ id: "gone", kind: "accept" }));
     await act(async () => hook.result.current.mutateItem({ id: "other", kind: "resolve" }));
@@ -119,16 +118,16 @@ test("a lost Accept's notice stands while an act queued before its answer runs a
     );
     await tick(1_000, 100);
     expect(resolve).toHaveBeenCalledTimes(1);
-    expect(hook.result.current.actionFailure, "while the queued Resolve runs").toEqual(lost);
+    expect(notices(), "while the queued Resolve runs").toEqual([lost]);
 
     await act(async () => resolved.resolve({} as Comment));
     await tick(1_000, 100);
-    expect(hook.result.current.actionFailure, "after the queued Resolve settles").toEqual(lost);
+    expect(notices(), "after the queued Resolve settles").toEqual([lost]);
 
     await act(async () => hook.result.current.mutateItem({ id: "other", kind: "reopen" }));
     await tick(1_000, 100);
     expect(reopen).toHaveBeenCalledTimes(1);
-    expect(hook.result.current.actionFailure).toBeUndefined();
+    expect(notices()).toEqual([]);
   } finally {
     hook.unmount();
     client.clear();
@@ -138,7 +137,39 @@ test("a lost Accept's notice stands while an act queued before its answer runs a
   }
 });
 
-test("a press while a queued act's failure stands, Retry or another act, clears the lost Accept's notice under it", async () => {
+test("two Accepts pressed one after the other that both lose their text each keep their own notice", async () => {
+  const client = new DispatchQueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+  });
+  client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
+  const accept = spyOn(api, "acceptComment").mockImplementation(
+    async (id) => ({ id, lost: true }) as Comment & { lost: boolean }
+  );
+  const hook = renderHook(() => useCommentActionQueue({ issue: "CORE-1" }), {
+    wrapper: ({ children }: { children: ReactNode }) => (
+      <QueryClientProvider client={client}>{children}</QueryClientProvider>
+    ),
+  });
+  const lost = (id: string) => ({ id, message: LOST_ACCEPT_WORDS, retryable: false });
+  try {
+    await act(async () => {
+      hook.result.current.mutateItem({ id: "first", kind: "accept" });
+      hook.result.current.mutateItem({ id: "second", kind: "accept" });
+    });
+    await tick(1_000, 100);
+    expect(accept).toHaveBeenCalledTimes(2);
+    expect([...hook.result.current.actionFailures.values()]).toEqual([
+      lost("first"),
+      lost("second"),
+    ]);
+  } finally {
+    hook.unmount();
+    client.clear();
+    accept.mockRestore();
+  }
+});
+
+test("a queued act's failure stands beside a lost Accept's notice, and a press, Retry or another act, clears the notice", async () => {
   for (const press of ["Retry", "Reopen"] as const) {
     const client = new DispatchQueryClient({
       defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
@@ -162,7 +193,9 @@ test("a press while a queued act's failure stands, Retry or another act, clears 
         accepted.resolve({ id: "gone", lost: true } as Comment & { lost: boolean })
       );
       await tick(1_000, 100);
-      expect(hook.result.current.actionFailure?.message).toBe("The comment changed.");
+      const words = (id: string) => hook.result.current.actionFailures.get(id)?.message;
+      expect(words("other")).toBe("The comment changed.");
+      expect(words("gone")).toBe(LOST_ACCEPT_WORDS);
 
       await act(async () =>
         press === "Retry"
@@ -171,7 +204,7 @@ test("a press while a queued act's failure stands, Retry or another act, clears 
       );
       await tick(1_000, 100);
       expect(press === "Retry" ? resolve : reopen).toHaveBeenCalledTimes(press === "Retry" ? 2 : 1);
-      expect(hook.result.current.actionFailure, `after ${press}`).toBeUndefined();
+      expect(hook.result.current.actionFailures.size, `after ${press}`).toBe(0);
     } finally {
       hook.unmount();
       client.clear();

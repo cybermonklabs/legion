@@ -84,7 +84,7 @@ export function useCommentActionQueue<TContext = undefined>({
   const inFlight = useRef<CommentActionInput | undefined>(undefined);
   const queued = useRef(new Map<string, CommentAction>());
   const [queuedIds, setQueuedIds] = useState<ReadonlySet<string>>(() => new Set());
-  const [lostId, setLostId] = useState<string | undefined>(undefined);
+  const [lostIds, setLostIds] = useState<ReadonlySet<string>>(() => new Set());
   const syncQueuedIds = () => setQueuedIds(new Set(queued.current.keys()));
   const action = useKeyedWrite<unknown, CommentActionInput, TContext>({
     inline: true,
@@ -96,7 +96,8 @@ export function useCommentActionQueue<TContext = undefined>({
     onError,
     onMutate,
     onSettled: async (answer, error, input) => {
-      if (error === null && input.kind === "accept" && lostAccept(answer)) setLostId(input.id);
+      if (error === null && input.kind === "accept" && lostAccept(answer))
+        setLostIds((ids) => new Set(ids).add(input.id));
       if (error !== null) {
         actionGuard.release();
         inFlight.current = undefined;
@@ -128,20 +129,22 @@ export function useCommentActionQueue<TContext = undefined>({
     activeId === undefined ? queuedIds : new Set<string>([activeId, ...queuedIds]);
   const failedId = action.isError ? action.variables?.id : undefined;
   const { error, method } = action;
-  const failure = useMemo(
-    () =>
-      failedId === undefined || error === null
-        ? lostId === undefined
-          ? undefined
-          : { id: lostId, message: LOST_ACCEPT_WORDS, retryable: false }
-        : actionFailure(failedId, { error, method }),
-    [error, failedId, lostId, method]
-  );
+  const actionFailures = useMemo(() => {
+    const failures = new Map<string, CommentActionFailure>();
+    for (const id of lostIds)
+      failures.set(id, { id, message: LOST_ACCEPT_WORDS, retryable: false });
+    if (failedId !== undefined && error !== null)
+      failures.set(failedId, actionFailure(failedId, { error, method }));
+    return failures;
+  }, [error, failedId, lostIds, method]);
+  const clearLost = () => {
+    if (lostIds.size > 0) setLostIds(new Set());
+  };
 
   return {
-    actionFailure: failure,
+    actionFailures,
     mutateItem: (input: CommentActionInput) => {
-      if (lostId !== undefined) setLostId(undefined);
+      clearLost();
       if (start(input)) return;
       const current = inFlight.current;
       if (current !== undefined && current.id === input.id && current.kind === input.kind) return;
@@ -150,7 +153,7 @@ export function useCommentActionQueue<TContext = undefined>({
     },
     pendingActionIds,
     retryItem: () => {
-      if (lostId !== undefined) setLostId(undefined);
+      clearLost();
       if (action.variables !== undefined) start(action.variables, action.retry);
     },
   };
