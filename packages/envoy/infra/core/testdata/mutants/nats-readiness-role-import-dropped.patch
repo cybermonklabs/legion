@@ -1,6 +1,6 @@
 # nats-readiness-role-import-dropped: ROLE imports no readiness get.
 # package: ./infra/core/
-# must fail: TestTheReadinessGetAnswersOnceInClientsAndRole/containment/role
+# must fail: TestTheReadinessGetAnswersOnceInClientsAndRole/session/role
 --- a/packages/envoy/natslayout/declared.go
 +++ b/packages/envoy/natslayout/declared.go
 @@ -353,7 +353,6 @@

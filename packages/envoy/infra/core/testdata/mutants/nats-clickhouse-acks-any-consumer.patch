@@ -1,7 +1,7 @@
 # nats-clickhouse-acks-any-consumer: CLICKHOUSE's acknowledgement import of each of its two durables names every consumer of the durable's stream, so its acknowledgement reaches another consumer's delivery.
 # package: ./infra/core/
-# must fail: TestEachImportCarriesOnlyItsDeclaredOperation/containment/clickhouse/elsewhere/ENVOY_NOTIFICATIONS/ack/another-consumer
-# must fail: TestEachImportCarriesOnlyItsDeclaredOperation/containment/clickhouse/elsewhere/ENVOY_CI_EVENTS/ack/another-consumer
+# must fail: TestEachImportCarriesOnlyItsDeclaredOperation/session/clickhouse/elsewhere/ENVOY_NOTIFICATIONS/ack/another-consumer
+# must fail: TestEachImportCarriesOnlyItsDeclaredOperation/session/clickhouse/elsewhere/ENVOY_CI_EVENTS/ack/another-consumer
 --- a/packages/envoy/natslayout/declared.go
 +++ b/packages/envoy/natslayout/declared.go
 @@ -333,7 +333,7 @@

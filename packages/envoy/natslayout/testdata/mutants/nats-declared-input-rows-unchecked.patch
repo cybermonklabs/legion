@@ -1,11 +1,11 @@
 # nats-declared-input-rows-unchecked: Declared no longer checks the context-source stream rows and fan-out readers a caller hands it, so it declares a stream row with no subject, a reader of a stream that is neither the presence nor the position bucket's, and a reader whose durable is two tokens.
 # package: ./natslayout/
-# must fail: TestDeclaredRefusesAMalformedStreamOrReaderItIsHanded/stream-no-subject/containment
-# must fail: TestDeclaredRefusesAMalformedStreamOrReaderItIsHanded/reader-other-stream/containment
-# must fail: TestDeclaredRefusesAMalformedStreamOrReaderItIsHanded/reader-durable-dotted/containment
+# must fail: TestDeclaredRefusesAMalformedStreamOrReaderItIsHanded/stream-no-subject/session
+# must fail: TestDeclaredRefusesAMalformedStreamOrReaderItIsHanded/reader-other-stream/session
+# must fail: TestDeclaredRefusesAMalformedStreamOrReaderItIsHanded/reader-durable-dotted/session
 --- a/packages/envoy/natslayout/declared.go
 +++ b/packages/envoy/natslayout/declared.go
-@@ -742,20 +742,6 @@
+@@ -671,20 +671,6 @@
  			return err
  		}
  	}
@@ -23,6 +23,6 @@
 -			return err
 -		}
 -	}
- 	for _, live := range in.CatchupLiveSubjects {
- 		if live == "" {
- 			return errors.New("natslayout: a catch-up live subject is empty")
+ 	return checkCatchupStorage(in)
+ }
+ 

@@ -1,0 +1,16 @@
+# nats-new-store-in-global: the declaration puts the repair claims' bucket, which no stack has today, into $G beside the programs.
+# package: ./natslayout/
+# must fail: TestOnlyStoreAccountsHoldJetStream
+# package: ./natslayout/verify/
+# must fail: TestTheDeclaredStepsPass
+--- a/packages/envoy/natslayout/declared.go
++++ b/packages/envoy/natslayout/declared.go
+@@ -103,7 +103,7 @@
+ 		{bus.RoleSuccessionBucket, RoleSuccessionAccount, flowReplies},
+ 		{bus.RefusalsBucket, StoreAccount, readCalls},
+ 		{consumernames.SessionBucket, StoreAccount, readCalls},
+-		{bus.ConsumerRepairsBucket, StoreAccount, readCalls},
++		{bus.ConsumerRepairsBucket, GlobalAccount, readCalls},
+ 		{native.MarksBucket, StoreAccount, noCalls},
+ 		{native.FanoutBucket, StoreAccount, flowReplies},
+ 		{topology.FanoutLivenessBucket, StoreAccount, flowReplies},

@@ -1,4 +1,4 @@
-# nats-intake-api-into-clients: CLIENTS also imports the receiver's JetStream API calls on its delivery stream at the containment cut, so a CLIENTS client gets their answers.
+# nats-intake-api-into-clients: CLIENTS also imports the receiver's JetStream API calls on its delivery stream at the step session, so a CLIENTS client gets their answers.
 # package: ./natslayout/
 # must fail: TestTheIntakeReceiverCrossesExactlyItsCalls
 # package: ./infra/core/
@@ -10,7 +10,7 @@
  			b.service(holder(bodies), IntakeAccount, call, Response{})
  		case slices.Contains(tokens, deliveries):
 -			b.service(holder(deliveries), IntakeAccount, call, Response{})
-+			b.service(holder(deliveries), IntakeAccount, call, Response{}); if holder(deliveries) != JetStreamAccount { b.service(holder(deliveries), ClientsAccount, call, Response{}) }
++			b.service(holder(deliveries), IntakeAccount, call, Response{}); if holder(deliveries) != GlobalAccount { b.service(holder(deliveries), ClientsAccount, call, Response{}) }
  		default:
  			b.fail(fmt.Errorf("natslayout: the intake receiver's grant allows %s, which names neither of its stores", call))
  		}

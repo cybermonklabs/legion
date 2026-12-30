@@ -1,6 +1,6 @@
-# nats-layout-undriven-import: at the containment cut CLIENTS imports the key writes of fan-out's state bucket from STORE, an import outside $JS.API. and $JS.ACK. that no test sends across; the live rig serves it, since it skips the verifier, whose fan-out crossing rule refuses that import.
+# nats-layout-undriven-import: at the step session CLIENTS imports the key writes of fan-out's state bucket from STORE, an import outside $JS.API. and $JS.ACK. that no test sends across; the live rig serves it, since it skips the verifier, whose fan-out crossing rule refuses that import.
 # package: ./infra/core/
-# must fail: TestEachImportCarriesOnlyItsDeclaredOperation/containment/clients/imports-driven
+# must fail: TestEachImportCarriesOnlyItsDeclaredOperation/session/clients/imports-driven
 --- a/packages/envoy/natslayout/declared.go
 +++ b/packages/envoy/natslayout/declared.go
 @@ -252,6 +252,7 @@

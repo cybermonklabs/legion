@@ -1,14 +1,14 @@
-# nats-no-tag-placed-by-layout-natscallout: a request whose server names no layout step is placed as the containment cut declares.
+# nats-no-tag-placed-by-layout-natscallout: a request whose server names no layout step is placed as the step session declares.
 # package: ./internal/cipher/natscallout/
 # must fail: TestWithNoTagEveryUserIsPlacedAsOnMain/listener
 --- a/packages/envoy/internal/cipher/natscallout/placement.go
 +++ b/packages/envoy/internal/cipher/natscallout/placement.go
-@@ -85,7 +85,7 @@
+@@ -31,7 +31,7 @@
  		return natslayout.Layout{}, refuse(labelLayoutUnknown, layoutUnknownReason).because(err)
  	}
  	if step == natslayout.StepNone {
 -		return natslayout.Layout{}, nil
-+		step = natslayout.StepContainment
++		step = natslayout.StepSession
  	}
- 	layouts, err := stepLayouts()
+ 	layout, err := sessionLayout()
  	if err != nil {
