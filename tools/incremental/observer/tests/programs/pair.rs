@@ -172,6 +172,18 @@ fn does(order: &str, held: &mut Open) -> String {
             libc::chmod(text(other).as_ptr(), u32::from_str_radix(path, 8).expect("a mode") as libc::mode_t)
         }),
         "cd" => word(unsafe { libc::chdir(text(path).as_ptr()) }),
+        // A process that is left running writes there after a while, and later puts back what the third word says.
+        "later" => match unsafe { libc::fork() } {
+            0 => {
+                for content in ["1", other] {
+                    std::thread::sleep(std::time::Duration::from_millis(60));
+                    let _ = std::fs::write(path, content);
+                }
+                unsafe { libc::_exit(0) }
+            }
+            -1 => error(),
+            _ => "ok".to_owned(),
+        },
         "sleep" => {
             std::thread::sleep(std::time::Duration::from_millis(path.parse().expect("a number")));
             "ok".to_owned()

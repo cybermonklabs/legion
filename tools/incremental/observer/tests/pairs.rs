@@ -543,6 +543,28 @@ fn a_unit_is_not_kept_over_what_the_other_one_did_after_a_look() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
+/// What a process does after the end of its unit belongs to no unit, and so does what a process does that the unit left running.
+#[test]
+fn a_unit_is_not_kept_over_what_no_unit_did_beside_it() {
+    let mut cases = Cases::new("pairs-nobody");
+    let all = [
+        "b end; a open r/d1/y; b write r/d1/y 1; a get; b write r/d1/y 0",
+        "b end; b write r/d1/z n; a stat r/d1/z; b remove r/d1/z",
+        "b end; b link r/k r/d1/t; a write r/l/../d1/t 0",
+        "a cd r/l; b end; b link r/l/../d1/x r/d2/../d1/z; a readlink ..//d1/./z",
+    ];
+    let wrong = kept_wrongly(&mut cases, all.into_iter().map(str::to_owned));
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    let mut saw = 0;
+    for _ in 0..5 {
+        let orders = "b later r/d1/y 0; b end; a open r/d1/y; a sleep 90; a get; a sleep 90";
+        let [end, _] = cases.case(&lines(orders), false);
+        assert!(!end.is_wrong(), "{}", end.text());
+        saw += usize::from(end.saw.iter().any(|(order, said)| order == "get" && said == "\"1\""));
+    }
+    assert!(saw > 0, "it never saw what the process that was left wrote, so this shows nothing");
+}
+
 /// A look at a directory tells its number, and the C compiler drops the second of two include directories that have the same one.
 #[test]
 fn a_unit_is_not_kept_where_two_directories_are_one_now_or_one_is_two() {

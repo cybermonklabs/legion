@@ -531,7 +531,10 @@ impl Spans {
     /// and so the look says it.
     pub fn who_changed(&self, change: &Change, target: usize, at: Option<usize>) -> Beside {
         let (me, by) = (&self.targets[target], &self.targets[change.by]);
-        if self.is_own(change.by, target) {
+        // What belongs to no unit counts for each that it reaches, since it is there for each. That holds for what it did before
+        // the unit began, and of the rest nobody can say when it comes the next time.
+        let is_nobodys = change.by != target && !by.is_unit && by.units.is_empty();
+        if self.is_own(change.by, target) && !(is_nobodys && change.last >= me.began) {
             return Beside::Mine;
         }
         if me.ended.is_some_and(|ended| change.first >= ended) {
