@@ -105,11 +105,12 @@ func (s *server) judgeDocumentRestore(ctx context.Context, q core.Queryer, calle
 	if _, err := correctionActorOf(ctx, q, caller.Actor, caller.Human, step.Decoded.Body.(core.ActorInput).Actor, ""); err != nil {
 		return nil, err
 	}
+	flag := s.DocumentDeleteFlag()
 	artifact, err := core.LoadArtifactRowByID(ctx, q, step.Path.PathValue("id"))
 	if err != nil {
 		return nil, err
 	}
-	if !s.DocumentDeleteFlag().Allows(artifact.Project) {
+	if !flag.Allows(artifact.Project) {
 		return nil, restoreRefusal(artifact, false)
 	}
 	restored, _, err := judgedMarkWrite(ctx, q, artifact)

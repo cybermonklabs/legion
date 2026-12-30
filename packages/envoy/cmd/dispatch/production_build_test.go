@@ -39,6 +39,24 @@ func TestTheProductionServerRefusesToStartWithATestSetting(t *testing.T) {
 	}
 }
 
+func TestTheProductionServerRefusesTheFleetPodNameWithoutPrintingItsValue(t *testing.T) {
+	t.Parallel()
+	const name, value = "DISPATCH_TEST_FLEET_POD_NAME", "hidden-hook-value"
+	if !slices.Contains(testSettingNames, name) {
+		t.Fatalf("NORESULT: testSettingNames does not hold %s, so the production build does not refuse it", name)
+	}
+	want := name + " is a setting of dispatchd-test, the build with -tags testhooks, and this build refuses it"
+	code, out, errOut := runProductionBuild(t, map[string]string{name: value})
+	if code != 1 || !strings.Contains(out+errOut, want) {
+		t.Errorf("the production server started with %s=%s ended with %d, want 1 and %q:\n%s%s", name, value, code, want, out, errOut)
+	}
+	for stream, printed := range map[string]string{"stdout": out, "stderr": errOut} {
+		if strings.Contains(printed, value) {
+			t.Errorf("the production server printed the value of %s on %s:\n%s", name, stream, printed)
+		}
+	}
+}
+
 func TestTheProductionMigrateNamesEveryTestSettingBeforeItOpensTheDatabase(t *testing.T) {
 	t.Parallel()
 	var calls atomic.Int64

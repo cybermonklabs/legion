@@ -5,6 +5,7 @@ package documents_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"net/http"
@@ -14,6 +15,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -189,8 +192,13 @@ func documentMarkEvents(t *testing.T, database *store.Store, eventType, artifact
 // call answered.
 func requireDeleteCheckAsCall(t *testing.T, rig *testserver.BrokerTokenRig, caller *testserver.BrokerCaller, token, what, id string) (apitest.CapabilityStepForTest, *httptest.ResponseRecorder) {
 	t.Helper()
+	return requireNamedDeleteCheckAsCall(t, rig, caller, token, what, map[string]string{"artifact": id}, id)
+}
+
+func requireNamedDeleteCheckAsCall(t *testing.T, rig *testserver.BrokerTokenRig, caller *testserver.BrokerCaller, token, what string, targets map[string]string, id string) (apitest.CapabilityStepForTest, *httptest.ResponseRecorder) {
+	t.Helper()
 	asked := rig.Serve(caller.Presenting(t, http.MethodPost, apitest.CapabilityChecksPath, token,
-		map[string]any{"command": "dispatch_artifact_delete", "targets": map[string]string{"artifact": id}}))
+		map[string]any{"command": "dispatch_artifact_delete", "targets": targets}))
 	if asked.Code != http.StatusOK {
 		t.Fatalf("%s: the capability check answered %d %s, want 200", what, asked.Code, asked.Body)
 	}
@@ -310,11 +318,31 @@ func TestTheDeleteTakesEveryWriterOfTheProject(t *testing.T) {
 	requireLive(t, rig.Database, visibleDoc.ID)
 	checked := apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+open, "checked-selected.md", "# Selected\n\nWritten in.\n").Artifact
 	inside, deleted := requireDeleteCheckAsCall(t, rig, caller, sessionToken, "the check about a document in the selected project", checked.ID)
-	if inside.Verdict == "denied" || deleted.Code != http.StatusNoContent {
-		t.Errorf("the check about a document in the selected project: the step is %+v and the call answered %d %s, want no denial and 204",
+	if inside.Verdict != "allowed" || deleted.Code != http.StatusNoContent {
+		t.Errorf("the check about a document in the selected project: the step is %+v and the call answered %d %s, want allowed and 204",
 			inside, deleted.Code, deleted.Body)
 	}
 	requireDeletedBy(t, rig.Database, checked.ID, "session", apitest.BrokerTestSession)
+	named := apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+open, "named-selected.md", "# Selected\n\nWritten in.\n").Artifact
+	for _, row := range []struct {
+		name, issue   string
+		document      model.Artifact
+		verdict, code string
+	}{
+		{"by issue and slug outside the selected project", unselected, visibleDoc, "denied", "OAUTH_SCOPE_REQUIRED"},
+		{"by issue and slug in the selected project", open, named, "allowed", ""},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			targets := map[string]string{"issue": row.issue, "artifact": row.document.Slug}
+			step, response := requireNamedDeleteCheckAsCall(t, rig, caller, sessionToken, "the check "+row.name, targets, row.document.ID)
+			if step.Verdict != row.verdict || step.Code != row.code {
+				t.Errorf("the check %s: the step is %+v and the call answered %d %s, want %s %s",
+					row.name, step, response.Code, response.Body, row.verdict, row.code)
+			}
+		})
+	}
+	requireLive(t, rig.Database, visibleDoc.ID)
+	requireDeletedBy(t, rig.Database, named.ID, "session", apitest.BrokerTestSession)
 	if err := os.WriteFile(flag, []byte("project:PRV\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -743,6 +771,66 @@ func TestARestoreOfALiveDocumentChangesNothing(t *testing.T) {
 		payload.Artifact["deleted_at"] != nil || payload.Artifact["deleted_by"] != nil {
 		t.Fatalf("the artifact.restored payload is %s, want the document without versions, approval or mark", restorations[0].Payload)
 	}
+}
+
+type flagWrittenAtRowRead struct {
+	core.QueryerForTest
+	flag, id, value string
+	written         bool
+	err             error
+}
+
+func (q *flagWrittenAtRowRead) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
+	if !q.written && sql == core.ArtifactByIDStatementForTest && len(args) == 1 && fmt.Sprint(args[0]) == q.id {
+		q.written, q.err = true, os.WriteFile(q.flag, []byte(q.value), 0600)
+	}
+	return q.QueryerForTest.QueryRow(ctx, sql, args...)
+}
+
+func TestTheRestoreCheckReadsTheFlagBeforeTheRow(t *testing.T) {
+	t.Parallel()
+	flag := apitest.DocumentDeleteOn(t)
+	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
+		DocumentsTestOptions: apitest.DocumentsTestOptions{DocumentDeleteFile: flag},
+	})
+	issue := apitest.CreateInteractionIssue(t, handler, "RFLAG", "A restore judged while the flag changes", "The spec.\n").Key
+	document := apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue, "design.md", "# Design\n\nWritten in.\n").Artifact
+	apitest.RemovedDocument(t, handler, document.ID)
+	caller := *core.NewRuleCallerForTest(core.RuleCallerFieldsForTest{Actor: model.Actor{Kind: "user", ID: "alice"}, Human: true})
+	step := *core.NewRuleStepForTest(core.RuleStepFieldsForTest{Path: core.StepPathForTest{"id": document.ID}, Decoded: &core.V2Request{Body: core.ActorInput{}}})
+	judge := func(q core.QueryerForTest) error {
+		atCall, err := api.ServerJudgeDocumentRestoreForTest(served, t.Context(), q, caller, step)
+		if atCall != nil {
+			t.Fatalf("the restore judge answered a rule at call %+v", atCall)
+		}
+		return err
+	}
+
+	changing := &flagWrittenAtRowRead{QueryerForTest: database.Pool, flag: flag, id: document.ID, value: "off\n"}
+	judged := judge(changing)
+	if !changing.written || changing.err != nil {
+		t.Fatalf("NORESULT: the judge read no row of the document, or the flag was not written (%v)", changing.err)
+	}
+	if judged != nil {
+		t.Errorf("the restore judge with the flag on as it began and off once it read the document's row answered %v, want nil as restoreArtifact, which reads the flag before the row", judged)
+	}
+
+	refused := judge(database.Pool)
+	response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+document.ID+"/restores", nil, "alice")
+	var refusal *core.ApiError
+	if !errors.As(refused, &refusal) || response.Code < http.StatusBadRequest {
+		t.Fatalf("with the flag off the restore judge answered %v and the restore %d %s, want a refusal from both", refused, response.Code, response.Body.String())
+	}
+	if code, _ := testserver.RefusalOf(t, response); refusal.Code.Name() != code {
+		t.Fatalf("with the flag off the restore judge refused %s and the restore %s", refusal.Code.Name(), code)
+	}
+	requireDeletedBy(t, database, document.ID, "user", "alice")
+
+	if err := os.WriteFile(flag, []byte("on\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	apitest.RestoredDocument(t, handler, document.ID)
+	requireLive(t, database, document.ID)
 }
 
 func TestTheTextReadsAnswerTheDocumentsCountAfterEachRealRestore(t *testing.T) {
