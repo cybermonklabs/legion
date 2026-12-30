@@ -257,7 +257,7 @@ func requireTriggerOwnersInOrder(t *testing.T, database *store.Store) {
 
 func copyPausedNames(t *testing.T, ctx context.Context, pool *store.Pool) map[[2]string]bool {
 	t.Helper()
-	rows, err := pool.Query(ctx, copyQuietTriggersSQL, copyQuietTables, copyVectorTriggers())
+	rows, err := pool.Query(ctx, copyQuietTriggersSQL, copyQuietTables, slices.Concat(copyVectorTriggers(), copyOwedTriggers))
 	if err != nil {
 		t.Fatalf("read the triggers the multiply pauses: %v", err)
 	}
