@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -30,6 +31,7 @@ import (
 	"github.com/sjawhar/envoy/accesswire"
 	"github.com/sjawhar/envoy/internal/bus/signedrecord"
 	"github.com/sjawhar/envoy/internal/cipher/ends"
+	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/cipherclient"
@@ -142,13 +144,34 @@ func (s *waveSource) apply(ctx context.Context) (time.Duration, error) {
 	return time.Since(began), err
 }
 
+// followerOwner is a person of the wave and the account that the pods of their sessions run as.
+type followerOwner struct{ account, person string }
+
+func followerOwners(t *testing.T) []followerOwner {
+	t.Helper()
+	owners := []followerOwner{{podAccount, person}}
+	for i := 1; i < followerInt(t, "LEGION_FOLLOWER_PEOPLE", 1); i++ {
+		owners = append(owners, followerOwner{fmt.Sprintf("%s-%d", podAccount, i), fmt.Sprintf("ada-%d@example.com", i)})
+	}
+	return owners
+}
+
 type followerSide struct {
 	name, binary, direct, loginURL string
+	mainURL                        string
 	envs                           [][]string
 	brokers                        []*brokerProcess
 	sessions                       []followerSession
 	source                         *waveSource
+	dispatch                       *projectaccesstest.Server
 	mint                           func()
+	asks                           []*followerAsks
+	hold, during                   func()
+	still                          bool
+	tries                          []followerAttempt
+	logged                         []int
+	began                          time.Time
+	last                           []time.Duration
 	minted                         time.Time
 }
 
@@ -177,23 +200,38 @@ func newFollowerSide(t *testing.T, name, binary, mode string, count int) *follow
 		t.Fatal(err)
 	}
 	databaseURL := storetest.DatabaseURL(t)
-	s := &followerSide{name: name, binary: binary, direct: direct, loginURL: databaseURL, sessions: make([]followerSession, count)}
+	s := &followerSide{name: name, binary: binary, direct: direct, loginURL: databaseURL, mainURL: databaseURL, sessions: make([]followerSession, count)}
 	env := append(append(exchangeEnv(t, databaseURL, cluster, github, 3600), calloutSeedEnv(t, keys)...), giveUpLine(t),
 		"BROKER_NATS_URLS="+hub, "BROKER_NATS_K8S_AUDIENCE=envoy-nats", "BROKER_TRUSTED_PROXY_HEADER=X-Forwarded-For",
 		"BROKER_NATS_SERVICES=operator/-/*=system:serviceaccount:envoy-operator:envoy-operator")
-	candidate := name != "baseline"
+	owners, accounts, registrars, kinds := followerOwners(t), []string{}, []string{}, map[string]string{}
+	for _, owner := range owners {
+		accounts = append(accounts, owner.account+"="+project+"="+owner.person)
+		registrars = append(registrars, registrarAccount+"="+owner.account)
+		kinds[owner.person] = cmp.Or(os.Getenv("LEGION_FOLLOWER_KIND"), projectaccess.MemberNone)
+	}
+	env = append(env, "BROKER_EXCHANGE_ACCOUNTS="+strings.Join(accounts, " "), "BROKER_POD_REGISTRARS="+strings.Join(registrars, " "))
+	candidate, listed := name != "baseline", name != "baseline" && name != "main"
+	var dispatchURL string
 	if candidate {
 		s.loginURL = storetest.DatabaseURL(t)
-		s.source = newWaveSource(t, s.loginURL)
 		dispatch := projectaccesstest.NewServer(t, map[string]projectaccesstest.Row{
 			project: {Visibility: "public"}, "LOAD-UPDATE": {Visibility: "public"},
-		}, nil)
+		}, kinds)
+		s.dispatch, dispatchURL = dispatch, dispatch.URL
 		env = append(env, offersNative, startsOnNative, "BROKER_NATS_NATIVE_INSTALL="+pathInstall,
-			"BROKER_NATS_LOGIN_DATABASE_URL="+s.loginURL, "BROKER_NATS_ACCESS_LIST_KEYS="+s.source.public,
-			"BROKER_PROJECT_ACCESS_URL="+dispatch.URL,
+			"BROKER_NATS_LOGIN_DATABASE_URL="+s.loginURL,
 			"BROKER_PROJECT_ACCESS_TOKEN_FILE="+writeTempFile(t, "dispatch-access-token", []byte(dispatch.Token+"\n")))
 	}
+	if listed {
+		s.source = newWaveSource(t, s.loginURL)
+		env = append(env, "BROKER_NATS_ACCESS_LIST_KEYS="+s.source.public)
+	}
 	near, far := slices.Clone(env), slices.Clone(env)
+	if candidate {
+		s.asks = []*followerAsks{newFollowerAsks(t, dispatchURL), newFollowerAsks(t, dispatchURL)}
+		near, far = append(near, "BROKER_PROJECT_ACCESS_URL="+s.asks[0].url), append(far, "BROKER_PROJECT_ACCESS_URL="+s.asks[1].url)
+	}
 	pathPool, holdPool := 8, 2
 	if mode == "distance" {
 		rtt := time.Duration(followerInt(t, "LEGION_FOLLOWER_RTT_MS", 50)) * time.Millisecond
@@ -216,7 +254,7 @@ func newFollowerSide(t *testing.T, name, binary, mode string, count int) *follow
 		s.envs = s.envs[1:]
 	}
 	s.restart(t)
-	if candidate {
+	if listed {
 		if _, err := s.source.apply(t.Context()); err != nil {
 			t.Fatal(err)
 		}
@@ -261,7 +299,7 @@ func newFollowerSide(t *testing.T, name, binary, mode string, count int) *follow
 					if i >= len(s.sessions) || t.Failed() {
 						return
 					}
-					p := s.sessions[i]
+					p, account := s.sessions[i], owners[i%len(owners)].account
 					known := p.key != nil
 					if !known {
 						p = followerSession{name: fmt.Sprintf("ses_follower_%05d", i), key: proofKey(t)}
@@ -270,9 +308,9 @@ func newFollowerSide(t *testing.T, name, binary, mode string, count int) *follow
 					broker := s.brokers[0]
 					live := &liveBroker{base: "http://" + broker.Addr, plain: &http.Client{Transport: from}, dpop: &http.Client{Transport: cipherclient.NewDPoPTransport(p.key, from)}}
 					if !known {
-						live.registered(t, mintPodToken(t, cluster, key, podAccount, enrolmentAudience, "pod-of-"+p.name), p.name, accountToken(t, cluster, key, registrarAccount))
+						live.registered(t, mintPodToken(t, cluster, key, account, enrolmentAudience, "pod-of-"+p.name), p.name, accountToken(t, cluster, key, registrarAccount))
 					}
-					form := exchangeForm(mintPodToken(t, cluster, key, podAccount, exchangeAudience, "pod-of-"+p.name), p.name)
+					form := exchangeForm(mintPodToken(t, cluster, key, account, exchangeAudience, "pod-of-"+p.name), p.name)
 					if candidate {
 						form.Set("envoy_paths", "legacy native")
 					}
@@ -295,6 +333,9 @@ func newFollowerSide(t *testing.T, name, binary, mode string, count int) *follow
 			t.FailNow()
 		}
 		s.minted = time.Now()
+		for i, broker := range s.brokers {
+			s.logged[i] = len(broker.Log())
+		}
 		followerEmit(t, map[string]any{"kind": "mint", "side": s.name, "sessions": len(s.sessions), "elapsed_ns": time.Since(began).Nanoseconds()})
 	}
 	return s
@@ -305,7 +346,7 @@ func (s *followerSide) restart(t *testing.T) {
 	for _, broker := range s.brokers {
 		stopBroker(t, broker)
 	}
-	s.brokers = nil
+	s.brokers, s.logged = nil, make([]int, len(s.envs))
 	for _, env := range s.envs {
 		s.brokers = append(s.brokers, startBroker(t, brokerOptions{Binary: s.binary, Env: env}))
 	}
@@ -396,9 +437,14 @@ func TestFollowerDials(t *testing.T) {
 }
 
 func followerSignIn(ctx context.Context, address string, session followerSession) (connection net.Conn, sent bool, err error) {
+	connection, at, err := followerSignInAt(ctx, address, session)
+	return connection, !at.IsZero(), err
+}
+
+func followerSignInAt(ctx context.Context, address string, session followerSession) (connection net.Conn, sent time.Time, err error) {
 	conn, in, line, err := followerDials.dial(ctx, strings.TrimPrefix(address, "nats://"))
 	if err != nil {
-		return nil, false, err
+		return nil, time.Time{}, err
 	}
 	defer func() {
 		if err != nil {
@@ -409,33 +455,34 @@ func followerSignIn(ctx context.Context, address string, session followerSession
 		Nonce string `json:"nonce"`
 	}
 	if err := json.Unmarshal([]byte(strings.TrimPrefix(strings.TrimSpace(line), "INFO ")), &info); err != nil {
-		return nil, false, err
+		return nil, time.Time{}, err
 	}
 	proof, err := cipherclient.ConnectionProof(session.key, session.token, info.Nonce)
 	if err != nil {
-		return nil, false, err
+		return nil, time.Time{}, err
 	}
 	hello, err := json.Marshal(map[string]any{"verbose": false, "pedantic": false, "jwt": "-", "sig": base64.RawURLEncoding.EncodeToString([]byte(proof)), "auth_token": session.token, "lang": "go", "version": "1.56.1", "protocol": 1, "headers": true})
 	if err != nil {
-		return nil, false, err
+		return nil, time.Time{}, err
 	}
 	if _, err := fmt.Fprintf(conn, "CONNECT %s\r\nPING\r\n", hello); err != nil {
-		return nil, false, err
+		return nil, time.Time{}, err
 	}
+	sent = time.Now()
 	for {
 		line, err := in.ReadString('\n')
 		switch {
 		case err != nil:
-			return nil, true, err
+			return nil, sent, err
 		case strings.HasPrefix(line, "PONG"):
 			_ = conn.SetDeadline(time.Time{})
-			return conn, true, nil
+			return conn, sent, nil
 		case strings.HasPrefix(line, "PING"):
 			if _, err := conn.Write([]byte("PONG\r\n")); err != nil {
-				return nil, true, err
+				return nil, sent, err
 			}
 		case strings.HasPrefix(line, "-ERR"):
-			return nil, true, errors.New(strings.TrimSpace(line))
+			return nil, sent, errors.New(strings.TrimSpace(line))
 		}
 	}
 }
@@ -475,11 +522,19 @@ func TestFollowerLoad(t *testing.T) {
 	rounds := followerInt(t, "LEGION_FOLLOWER_ROUNDS", 5)
 	followerEmit(t, map[string]any{"kind": "configuration", "case": mode, "sessions": count, "rounds": rounds, "dials": cap(followerDials), "rtt_ms": followerInt(t, "LEGION_FOLLOWER_RTT_MS", 50), "binding": "production", "candidate": os.Getenv("LEGION_FOLLOWER_COMMIT"), "baseline": os.Getenv("LEGION_FOLLOWER_BASELINE"), "nofile": limit.Cur})
 	followerDatabase(t)
+	if plan := os.Getenv("LEGION_FOLLOWER_PLAN"); plan != "" {
+		followerPlan(t, plan, count)
+		return
+	}
 	if mode == "distance" {
 		followerNetworkCosts(t)
 	}
 	var sides []*followerSide
-	for _, name := range []string{"baseline", "candidate", "pool1"} {
+	names := []string{"baseline", "candidate", "pool1"}
+	if os.Getenv("LEGION_FOLLOWER_EXPIRY") != "" {
+		names = names[:2]
+	}
+	for _, name := range names {
 		if mode == "distance" && name == "pool1" {
 			name = "pool8"
 		}
@@ -502,6 +557,10 @@ func TestFollowerLoad(t *testing.T) {
 		for _, broker := range unprepared.brokers {
 			stopBroker(t, broker)
 		}
+	}
+	if os.Getenv("LEGION_FOLLOWER_EXPIRY") != "" {
+		followerExpiries(t, sides[0], sides[1], mode)
+		return
 	}
 	for round := range rounds {
 		for i := range sides {
