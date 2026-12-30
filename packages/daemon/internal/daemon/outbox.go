@@ -3352,14 +3352,12 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		if err := r.roleWaitsForItsPod(ctx, row, issue, targetSlot, payload.Role); err != nil {
 			return err
 		}
-		if payload.RetryFailedLaunch == nil {
-			if err := r.stopElsewhere(ctx, issue, establishedChildStart); err != nil {
+		if err := r.stopElsewhere(ctx, issue, establishedChildStart); err != nil {
+			return err
+		}
+		if found && machine.Claim().Tree != issue.Tree {
+			if err := machine.Retree(ctx, issue.Tree); err != nil {
 				return err
-			}
-			if found && machine.Claim().Tree != issue.Tree {
-				if err := machine.Retree(ctx, issue.Tree); err != nil {
-					return err
-				}
 			}
 		}
 		carriesTask := payload.Task != "" || payload.Awaiting != nil || payload.News
