@@ -760,22 +760,38 @@ func TestTheScaleProfileHoldsOneProjectOfItsSize(t *testing.T) {
 // in the state it had, and every other table with as many rows.
 func TestAScaleSeedInBatchesLeavesWhatItsTriggersWrite(t *testing.T) {
 	t.Parallel()
-	const issues = 2*derivedBatch + derivedBatch/2
+	seedInBatchesLeavesWhatItsTriggersWrite(t, Scale(2*derivedBatch+derivedBatch/2))
+}
+
+// AccessTree's seed fills the same three tables the same way, for trees that cross from a public
+// project into a private one, where Scale's hold one project.
+func TestAnAccessTreeSeedInBatchesLeavesWhatItsTriggersWrite(t *testing.T) {
+	t.Parallel()
+	seedInBatchesLeavesWhatItsTriggersWrite(t, AccessTree)
+}
+
+func seedInBatchesLeavesWhatItsTriggersWrite(t *testing.T, profile Profile) {
+	t.Helper()
 	type written struct {
 		resolved, members, titles, triggers, counts []string
 	}
+	issues := 0
 	write := func(inBatches bool) written {
-		l := scaleLayout(issues)
-		if !l.derivedInBatches {
-			t.Fatal("Scale's layout does not fill its derived tables in batches")
+		l, err := layoutOf(profile)
+		if err != nil {
+			t.Fatal(err)
 		}
+		if !l.derivedInBatches {
+			t.Fatalf("the layout of %s does not fill its derived tables in batches", profile)
+		}
+		issues = len(l.issues)
 		l.derivedInBatches = inBatches
 		database := storetest.Open(t)
 		started := time.Now()
-		if _, err := seed(t.Context(), database.Pool, Scale(issues), l); err != nil {
+		if _, err := seed(t.Context(), database.Pool, profile, l); err != nil {
 			t.Fatal(err)
 		}
-		t.Logf("seeded %s, in batches %t, in %s", Scale(issues), inBatches, time.Since(started).Round(time.Millisecond))
+		t.Logf("seeded %s, in batches %t, in %s", profile, inBatches, time.Since(started).Round(time.Millisecond))
 		lines := func(query string) []string {
 			rows, err := database.Pool.Query(t.Context(), query)
 			if err != nil {
