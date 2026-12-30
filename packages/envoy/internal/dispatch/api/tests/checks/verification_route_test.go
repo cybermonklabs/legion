@@ -97,20 +97,20 @@ func TestTheVerificationRouteIsOffUntilTheSettingIsOn(t *testing.T) {
 }
 
 // TestTheVerificationRouteAnswersADecision decides an ordinary pull request at its stored head:
-// the check's pass at the head counts and names the session that recorded it, and the decision
-// fails while no acceptance names the pull request. The assignee's acceptance at the head passes
-// it, a fail of the check at the head fails it again, and a repo spelled in other case reads the
-// same row.
+// the check's pass at the head counts under the check's id and names the session that recorded
+// it, and the decision fails while no acceptance names the pull request. The assignee's
+// acceptance at the head passes it, a fail of the check at the head fails it again, and a repo
+// spelled in other case reads the same row.
 func TestTheVerificationRouteAnswersADecision(t *testing.T) {
 	t.Parallel()
 	r := newVerificationRig(t, gateCheck)
-	pass := r.Pass(t, "k1", apitest.HeadCommit)
+	r.Pass(t, "k1", apitest.HeadCommit)
 	answer := readVerification(t, r.handler, "alice", r.repo, 70)
 	if answer.Repo != r.repo || answer.Number != 70 || answer.Head != apitest.HeadCommit || answer.Issue == nil || *answer.Issue != r.issue ||
 		answer.Revision != 0 || answer.LegionPR || answer.Pass {
 		t.Fatalf("the decision of #70 = %+v; want %s#70 at %s of %s, revision 0, not Legion, not passing", answer, r.repo, apitest.HeadCommit, r.issue)
 	}
-	wantCheck := []string{pass + " at " + apitest.HeadCommit + " by session ses-implementer (implementer)"}
+	wantCheck := []string{"k1 at " + apitest.HeadCommit + " by session ses-implementer (implementer)"}
 	if got := answer.counted("check"); !slices.Equal(got, wantCheck) {
 		t.Fatalf("counted checks = %q; want %q", got, wantCheck)
 	}
@@ -183,10 +183,10 @@ func TestVerificationPRIssueTakesTheHeadRowsIssueBeforeALink(t *testing.T) {
 			t.Fatalf("store the head of %s#%d: %v", repo, number, err)
 		}
 	}
-	link := func(issue string, number int) {
+	link := func(issue, repo string, number int) {
 		t.Helper()
 		if _, err := pool.Exec(ctx, `insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'url')`,
-			issue, "https://github.com/"+linked+"/pull/"+strconv.Itoa(number)); err != nil {
+			issue, "https://github.com/"+repo+"/pull/"+strconv.Itoa(number)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -209,13 +209,13 @@ func TestVerificationPRIssueTakesTheHeadRowsIssueBeforeALink(t *testing.T) {
 	}
 
 	head(linked, 5, apitest.HeadCommit, other)
-	link(r.issue, 5)
+	link(r.issue, linked, 5)
 	require("a head row's issue beside a link", linked, 5, other)
 	head(linked, 5, apitest.HeadCommit, "")
 	require("a head row with no issue beside a link", linked, 5, r.issue)
-	link(other, 5)
+	link(other, "ACME/Gadgets", 5)
 	require("two links", "ACME/Gadgets", 5, min(r.issue, other))
-	link(other, 6)
+	link(other, linked, 6)
 	require("a link and no head row", linked, 6, other)
 	require("neither a head row nor a link", linked, 7, "null")
 
