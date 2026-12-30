@@ -632,6 +632,10 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
   const enterOnPlan = () => {
     const view = viewRef.current;
     if (view === null) return;
+    if (draftNow.current.trim() !== "") {
+      toBox();
+      return;
+    }
     const now = markRows(view, marksNow());
     const { act } = planEnter(stateOf(now.read, now.drawn));
     if (act === "read") live.reread();
