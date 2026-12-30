@@ -292,6 +292,8 @@ type Event struct {
 	AgentGeneration int64
 	AgentStart      Owe
 
+	SettleRunsOnly bool `json:",omitempty"`
+
 	Starting StartPlace
 
 	SignOffTask string

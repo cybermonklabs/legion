@@ -62,9 +62,9 @@ func acceptedReport(s State, t Task) Handoff {
 	return reportAt(s, t, t.At-1)
 }
 
-func settleStart(s State, at core.Time, starting StartPlace) (State, []Effect) {
+func settleRuns(s State, at core.Time, starting *StartPlace) (State, []Effect) {
 	st := &stepping{s: s, at: at}
-	st.endOverRuns(&starting)
+	st.endOverRuns(starting)
 	return st.s, st.effects
 }
 

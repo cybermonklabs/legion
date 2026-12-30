@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -70,10 +71,26 @@ func TestTaskWorkflowImportKeepsPositionalRunCleanup(t *testing.T) {
 	}
 	c := r.adapter()
 	events := workflowcore.NewEvents(r.runner(), c)
-	r.transact(func(ctx context.Context, tx pgx.Tx) error {
-		return events.Settle(c.OpenFact(ctx), tx, issueKey, "settle-imported-workflow")
-	})
+	settle := func(key string) {
+		t.Helper()
+		if err := store.TransactScoped(t.Context(), r.facts, "settle the imported issue", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+			return events.Settle(c.OpenFact(ctx), tx, issueKey, key)
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	settle("settle-imported-workflow")
 	if n := r.count(oldRun+` and run = 'ended'`, issueKey); n != 1 {
 		t.Fatalf("after settlement for the staged task workflow, the previous generation has %d ended planner runs, want 1", n)
+	}
+
+	r.seedEntry(claim.RolePlanner, record.RunEntry{Entry: 2, Task: "plan the work", Given: "plan the work"})
+	const currentRun = `select count(*) from step_starts where issue = $1 and role = 'planner' and generation = 7 and run = 'open'`
+	if n := r.count(currentRun, issueKey); n != 1 {
+		t.Fatalf("before settlement the current generation has %d open planner runs, want 1", n)
+	}
+	settle("settle-serving-workflow")
+	if n := r.count(currentRun, issueKey); n != 1 {
+		t.Fatalf("after settlement the current generation has %d open planner runs, want 1", n)
 	}
 }

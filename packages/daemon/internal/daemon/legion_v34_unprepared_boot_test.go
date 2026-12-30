@@ -742,6 +742,7 @@ func (b *joinedUpgradeBoard) serve(t *testing.T, pool *store.Pool, project, issu
 	var mu sync.Mutex
 	var accepted *joinedImportRequest
 	var team string
+	bindingIDs := make(map[string]string)
 	var editOnce sync.Once
 	var editErr error
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -819,7 +820,7 @@ func (b *joinedUpgradeBoard) serve(t *testing.T, pool *store.Pool, project, issu
 			return
 		case r.Method == http.MethodPut && strings.HasPrefix(r.URL.Path, path+"/runs/"):
 			attempt, number, launch := strings.Cut(strings.TrimPrefix(r.URL.Path, path+"/runs/"), "/launches/")
-			if !launch {
+			if !launch || strings.Contains(number, "/") {
 				break
 			}
 			if r.URL.Query().Get("report_write_route") != report.DurableWriteRoute {
@@ -849,12 +850,19 @@ func (b *joinedUpgradeBoard) serve(t *testing.T, pool *store.Pool, project, issu
 						}
 					}
 				}
-				mu.Unlock()
 				if placement == nil || binding.Repository != placement.Repository || binding.PullRequest != placement.PullRequest || binding.Revision != placement.Revision {
+					mu.Unlock()
 					t.Errorf("native launch %+v did not use the saved prepared placement %+v", binding, placement)
 					http.Error(w, "the launch does not name its prepared placement", http.StatusConflict)
 					return
 				}
+				if id := bindingIDs[r.URL.Path]; binding.BindingID == "" || id != "" && id != binding.BindingID {
+					mu.Unlock()
+					http.Error(w, "the launch binding changed", http.StatusConflict)
+					return
+				}
+				bindingIDs[r.URL.Path] = binding.BindingID
+				mu.Unlock()
 				writeOutsideTaskTestJSON(t, w, report.Confirmation{Placement: placement, ReportWriteRoute: report.DurableWriteRoute})
 				return
 			}

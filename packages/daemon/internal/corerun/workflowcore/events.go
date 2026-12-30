@@ -100,10 +100,10 @@ func (e Events) Settle(ctx context.Context, tx pgx.Tx, issue, key string) error 
 		issue, int64(stood.Generation)).Scan(&taskImportOwnsPlan); err != nil {
 		return fmt.Errorf("read task import ownership of %s: %w", issue, err)
 	}
-	if taskImportOwnsPlan {
-		return nil
-	}
-	if _, err := e.runner.ApplyIn(ctx, tx, issue, key+":settle", Event(issue, workflow.NewSettle(TimeOf(e.core.flow.Now())))); err != nil {
+	// Once the import captures the plan, only the task workflow may advance it.
+	settle := workflow.NewSettle(TimeOf(e.core.flow.Now()))
+	settle.SettleRunsOnly = taskImportOwnsPlan
+	if _, err := e.runner.ApplyIn(ctx, tx, issue, key+":settle", Event(issue, settle)); err != nil {
 		return fmt.Errorf("settle %s: %w", issue, err)
 	}
 	return nil

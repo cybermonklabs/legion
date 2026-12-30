@@ -148,7 +148,7 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 	case workflow.EventPullRequest:
 		err = c.subjectOf(ctx, tx, *issue, stored, e.PullRequest.Task, &s)
 	case workflow.EventSettle:
-		if task, ok := settleSubject(s); ok {
+		if task, ok := settleSubject(s); ok && !e.SettleRunsOnly {
 			err = c.subjectOf(ctx, tx, *issue, stored, task, &s)
 		}
 	case workflow.EventSignOff:

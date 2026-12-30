@@ -24,9 +24,12 @@ func Step(s State, e Event) (State, []Effect) {
 	case EventAwaitAgent:
 		return awaitAgent(s, e.At, e.AgentStart)
 	case EventSettle:
+		if e.SettleRunsOnly {
+			return settleRuns(s, e.At, nil)
+		}
 		return settle(s, e.At)
 	case EventSettleStart:
-		return settleStart(s, e.At, e.Starting)
+		return settleRuns(s, e.At, &e.Starting)
 	case EventBackward:
 		return backward(s, e.At, e.Backward)
 	case EventRetry:
