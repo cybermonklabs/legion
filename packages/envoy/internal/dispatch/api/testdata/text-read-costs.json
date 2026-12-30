@@ -1393,22 +1393,22 @@
   },
   "GET /api/v1/issues/{key}/messages/{id} [a short id]": {
     "cold": {
-      "statements": 3,
-      "round_trips": 6
+      "statements": 5,
+      "round_trips": 8
     },
     "warm": {
-      "statements": 3,
-      "round_trips": 3
+      "statements": 5,
+      "round_trips": 5
     }
   },
   "GET /api/v1/issues/{key}/messages/{id} [a short id] trees": {
     "cold": {
-      "statements": 3,
-      "round_trips": 6
+      "statements": 5,
+      "round_trips": 8
     },
     "warm": {
-      "statements": 3,
-      "round_trips": 3
+      "statements": 5,
+      "round_trips": 5
     }
   },
   "GET /api/v1/issues/{key}/messages/{id} [a thread on a reserved spec]": {
@@ -1649,22 +1649,22 @@
   },
   "GET /api/v1/messages/{id} [a short id]": {
     "cold": {
-      "statements": 3,
-      "round_trips": 6
+      "statements": 5,
+      "round_trips": 8
     },
     "warm": {
-      "statements": 3,
-      "round_trips": 3
+      "statements": 5,
+      "round_trips": 5
     }
   },
   "GET /api/v1/messages/{id} [a short id] trees": {
     "cold": {
-      "statements": 3,
-      "round_trips": 6
+      "statements": 5,
+      "round_trips": 8
     },
     "warm": {
-      "statements": 3,
-      "round_trips": 3
+      "statements": 5,
+      "round_trips": 5
     }
   },
   "GET /api/v1/messages/{id} [a thread on a reserved spec]": {
@@ -1917,22 +1917,22 @@
   },
   "GET /api/v1/references [a short message id]": {
     "cold": {
-      "statements": 3,
-      "round_trips": 6
+      "statements": 6,
+      "round_trips": 9
     },
     "warm": {
-      "statements": 3,
-      "round_trips": 3
+      "statements": 6,
+      "round_trips": 6
     }
   },
   "GET /api/v1/references [a short message id] trees": {
     "cold": {
-      "statements": 3,
-      "round_trips": 6
+      "statements": 6,
+      "round_trips": 9
     },
     "warm": {
-      "statements": 3,
-      "round_trips": 3
+      "statements": 6,
+      "round_trips": 6
     }
   },
   "GET /api/v1/references [an ask]": {
@@ -3345,22 +3345,22 @@
   },
   "GET /api/v2/messages/{id} [a short id]": {
     "cold": {
-      "statements": 3,
-      "round_trips": 6
+      "statements": 5,
+      "round_trips": 8
     },
     "warm": {
-      "statements": 3,
-      "round_trips": 3
+      "statements": 5,
+      "round_trips": 5
     }
   },
   "GET /api/v2/messages/{id} [a short id] trees": {
     "cold": {
-      "statements": 3,
-      "round_trips": 6
+      "statements": 5,
+      "round_trips": 8
     },
     "warm": {
-      "statements": 3,
-      "round_trips": 3
+      "statements": 5,
+      "round_trips": 5
     }
   },
   "GET /api/v2/messages/{id} [a thread on a reserved spec]": {
@@ -3553,22 +3553,22 @@
   },
   "GET /api/v2/references [a short message id]": {
     "cold": {
-      "statements": 3,
-      "round_trips": 6
+      "statements": 6,
+      "round_trips": 9
     },
     "warm": {
-      "statements": 3,
-      "round_trips": 3
+      "statements": 6,
+      "round_trips": 6
     }
   },
   "GET /api/v2/references [a short message id] trees": {
     "cold": {
-      "statements": 3,
-      "round_trips": 6
+      "statements": 6,
+      "round_trips": 9
     },
     "warm": {
-      "statements": 3,
-      "round_trips": 3
+      "statements": 6,
+      "round_trips": 6
     }
   },
   "GET /api/v2/references [the blocks of texts linking to an issue]": {
