@@ -11,7 +11,7 @@ import (
 func PolicyOn(t testing.TB, q store.Queryer, table string) bool {
 	t.Helper()
 	var named bool
-	if err := q.QueryRow(t.Context(), "select exists (select from pg_policy where polrelid = to_regclass($1))", "public."+table).Scan(&named); err != nil {
+	if err := q.QueryRow(store.WithSystemWork(t.Context()), "select exists (select from pg_policy where polrelid = to_regclass($1))", "public."+table).Scan(&named); err != nil {
 		t.Fatalf("read the policies of %s: %v", table, err)
 	}
 	return named

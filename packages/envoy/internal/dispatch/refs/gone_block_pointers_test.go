@@ -211,8 +211,8 @@ func TestAGoneCheckTakesTheRisksThatItsWriterMayNotSee(t *testing.T) {
 			rows, err := database.Pool.Query(t.Context(), `
 				select held.from_id || ' ' || held.kind || ' ' || held.to_id from (
 					`+graphstore.CurrentTupleRead(`t.from_kind, t.from_id, t.kind, t.to_kind, t.to_id`, `t.from_id, t.kind, t.to_id, t.asserted`,
-				`t.kind in ('`+graphstore.TuplePreventedBy+`', '`+graphstore.TupleConstrainedBy+`')`)+`
-				) held where held.asserted`)
+				`t.kind in ('`+graphstore.TuplePreventedBy+`', '`+graphstore.TupleConstrainedBy+`') and t.from_id in ($1, $2)`)+`
+				) held where held.asserted`, risk, document.address("r-dropped"))
 			if err != nil {
 				t.Fatal(err)
 			}
