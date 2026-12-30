@@ -329,7 +329,7 @@ func endStatement(ctx context.Context, tx pgx.Tx, failed error) error {
 	}
 	commit, cancel := context.WithTimeout(ctx, statementCommitTimeout)
 	defer cancel()
-	return tx.Commit(commit)
+	return Commit(commit, tx)
 }
 
 func (p *Pool) queryViewed(ctx context.Context, settings *viewerSettings, sql string, args []any) (pgx.Rows, error) {
