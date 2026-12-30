@@ -65,23 +65,12 @@ pub fn drive(engine: &mut Engine, wanted: &[String], jobs: usize) -> Result<BTre
 /// path that goes up out of a directory that the pass made later ([`Engine::went_up_early`]); where that comes again, the run
 /// ends as one that read too early, and the host runs again. A unit that ran or was restored in an earlier pass and is kept in
 /// a later one is told as in the earlier one. For a host that looks back ([`Engine::look_back`]) all is decided once more, once,
-/// where somebody wrote unsaid.
-///
-/// Whatever has units decided again, one that ran in this run starts again in it only where an output of another unit that it
-/// read is another one now, and once at most. All else that is wrong with its record is for the next run, and this one says so
-/// ([`Engine::later`]).
+/// where somebody wrote unsaid, and a unit that ran starts again only where an output that it read is another one now.
 fn settle(engine: &mut Engine, wanted: &[String], jobs: usize) -> Result<BTreeMap<String, End>> {
-    engine.begin_run();
-    let ends = pass(engine, wanted, jobs);
-    engine.end_run();
-    ends
-}
-
-/// Passes over the units until one stands ([`settle`]).
-fn pass(engine: &mut Engine, wanted: &[String], jobs: usize) -> Result<BTreeMap<String, End>> {
     let (mut before, mut went_up, mut looked_again) = (BTreeMap::new(), false, false);
     // How each unit ended that failed in an earlier pass of this run.
     let mut failed: BTreeMap<String, End> = BTreeMap::new();
+    engine.begin_run();
     let ends = loop {
         engine.begin_pass();
         let number = engine.store().withdrawn()?.number;
@@ -405,10 +394,6 @@ struct Drive<'a, 'b> {
     again: BTreeSet<String>,
     /// Whether the profile was told how many units were decided before the first unit started.
     told_first: bool,
-    /// How many requests started and how many units were put back in this pass: what can make a round other than the one
-    /// before it ([`Standstill`]).
-    did: usize,
-    standstill: Standstill,
 }
 
 /// How long to wait before a claim is asked for again that another run held.
@@ -417,33 +402,6 @@ const ASKS_AGAIN: Duration = Duration::from_millis(500);
 /// How many units it decides at a time while others run. An end is heard between two portions, so what waits for that end
 /// waits no longer than one takes.
 const PORTION: usize = 256;
-
-/// What the last round of [`Drive::list_again`] held back. A round that holds back the same units, for the same reasons, as
-/// the round before it, where nothing started and nothing was put back in between, sees the project as that one saw it: so
-/// would every round after it, and the run would never end.
-#[derive(Default)]
-struct Standstill {
-    /// How many requests started and units were put back before that round, and each unit that it held back with what it
-    /// waits for.
-    last: Option<(usize, BTreeMap<String, String>)>,
-}
-
-impl Standstill {
-    /// Takes a round. `did` counts the requests that started and the units that were put back in the pass so far. Gives the
-    /// words of the error where this round is the one before it again.
-    fn round(&mut self, did: usize, held: BTreeMap<String, String>) -> Option<String> {
-        if !held.is_empty() && self.last.as_ref().is_some_and(|(before, last)| *before == did && *last == held) {
-            let waits: Vec<String> = held.iter().map(|(unit, what)| format!("{unit} waits for {what}")).collect();
-            return Some(format!(
-                "the run can not go on: two rounds in a row started nothing, put nothing back, and held back the same units: \
-                 {}. The next run decides them anew",
-                waits.join("; ")
-            ));
-        }
-        self.last = Some((did, held));
-        None
-    }
-}
 
 impl<'a, 'b> Drive<'a, 'b> {
     fn new(engine: &'a mut Engine<'b>, wanted: &'a [String], jobs: usize, failed: &'a BTreeMap<String, End>) -> Self {
@@ -467,8 +425,6 @@ impl<'a, 'b> Drive<'a, 'b> {
             ask_at: Instant::now(),
             again: BTreeSet::new(),
             told_first: false,
-            did: 0,
-            standstill: Standstill::default(),
         }
     }
 
@@ -554,9 +510,7 @@ impl<'a, 'b> Drive<'a, 'b> {
     }
 
     /// The units that ran, and of which the plug-in says something else now than their run did
-    /// ([`Engine::answered_otherwise`]). Only where another one did something after it was decided can that be. Such a unit is
-    /// decided again: where the answer rests on what another one made it starts again, and else the run says that the next one
-    /// starts it.
+    /// ([`Engine::answered_otherwise`]). Only where another one did something after it was decided can that be.
     fn answered_otherwise(&mut self, is_asked: bool) -> Result<BTreeSet<String>> {
         let did = |one: &&Settled| one.end.did_something();
         let mut ends: Vec<usize> = self.settled.values().filter(did).map(|one| one.settled).collect();
@@ -572,9 +526,7 @@ impl<'a, 'b> Drive<'a, 'b> {
     }
 
     /// Asks for all units again, because what ran may have changed which there are and what they need. False where nothing
-    /// is left to do. A unit is decided again where it needs one that got its result after this one was decided. Where this
-    /// round holds back the same units as the round before it, and nothing started or was put back since, the next round could
-    /// only do the same: the run ends with an error that says what each of them waits for ([`Standstill`]).
+    /// is left to do. A unit is decided again where it needs one that got its result after this one was decided.
     fn list_again(&mut self) -> Result<bool> {
         // What each unit made is read from its record.
         let is_asked = self.engine.flush()?;
@@ -584,19 +536,10 @@ impl<'a, 'b> Drive<'a, 'b> {
         }
         self.plan = Plan::default();
         self.list(None)?;
-        // Each unit that this round holds back, with what it waits for.
-        let mut held: BTreeMap<String, String> = BTreeMap::new();
         loop {
             let ready = self.plan.take(true, usize::MAX);
             if ready.is_empty() {
                 self.engine.only(self.plan.all());
-                for (unit, need) in self.plan.waiting() {
-                    let need = if need.is_empty() { "a unit that is not settled" } else { need };
-                    held.entry(unit.to_owned()).or_insert_with(|| format!("{need}, which it needs or reads from"));
-                }
-                if let Some(why) = self.standstill.round(self.did, held) {
-                    return Err(Error::new(why));
-                }
                 return Ok(self.plan.release() || self.plan.waiting().next().is_some());
             }
             for unit in ready {
@@ -612,9 +555,6 @@ impl<'a, 'b> Drive<'a, 'b> {
                 };
                 let needs = |one: &&Settled| unit.needs.iter().all(|need| has_all(one, need));
                 let Some(one) = one.filter(needs) else {
-                    let open = unit.needs.iter().filter(|need| one.is_none_or(|one| !has_all(one, need)));
-                    let open: Vec<&str> = open.map(String::as_str).collect();
-                    held.insert(unit.unit.clone(), format!("{}, which it needs", open.join(", ")));
                     self.plan.hold_back(&unit.unit)?;
                     continue;
                 };
@@ -627,13 +567,6 @@ impl<'a, 'b> Drive<'a, 'b> {
                     otherwise.contains(&unit.unit) || !late.is_empty() && self.engine.sees_another(&unit.unit, &late)
                 };
                 if !self.twice.contains(&unit.unit) && sees_another() {
-                    let why = if otherwise.contains(&unit.unit) {
-                        "the plug-in, which answers otherwise now than its run saw".to_owned()
-                    } else {
-                        let late: Vec<&str> = late.iter().copied().collect();
-                        format!("{}, which wrote where it reads after it was decided", late.join(", "))
-                    };
-                    held.insert(unit.unit.clone(), why);
                     self.plan.hold_back(&unit.unit)?;
                     continue;
                 }
@@ -810,7 +743,6 @@ impl<'a, 'b> Drive<'a, 'b> {
 
     fn end(&mut self, unit: &Unit, end: End) -> Result<()> {
         self.count += 1;
-        self.did += usize::from(matches!(end, End::Restored(_)));
         self.is_late |= matches!(end, End::Ran(..) | End::Restored(_)) && self.engine.changes_the_load(&unit.unit);
         // Whoever waits for it probably runs now, so what they wait for is decided before the rest.
         if matches!(end, End::Ran(..) | End::Restored(_)) {
@@ -879,7 +811,6 @@ impl<'a, 'b> Drive<'a, 'b> {
                 crate::profile::note("decided_before_the_first_start", decided as u64);
             }
             let id = self.engine.start(units.iter().map(|(unit, why)| (unit.unit.clone(), why.clone())).collect())?;
-            self.did += 1;
             let until = time.map(|time| Instant::now() + Duration::from_millis(time));
             self.open.insert(id, Open { units, until, ended: false });
         }
@@ -968,35 +899,5 @@ impl<'a, 'b> Drive<'a, 'b> {
             }
         }
         Ok(())
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::Standstill;
-    use std::collections::BTreeMap;
-
-    fn held(units: &[(&str, &str)]) -> BTreeMap<String, String> {
-        units.iter().map(|(unit, what)| ((*unit).to_owned(), (*what).to_owned())).collect()
-    }
-
-    #[test]
-    fn a_round_like_the_one_before_it_with_nothing_started_between_ends_the_run_and_names_what_waits() {
-        let mut standstill = Standstill::default();
-        assert_eq!(standstill.round(3, held(&[("b", "a, which wrote")])), None);
-        let why = standstill.round(3, held(&[("b", "a, which wrote")])).expect("the same round twice");
-        assert!(why.contains("b waits for a, which wrote"), "{why}");
-    }
-
-    /// Each control can fail for its own reason: a start between, another unit held back, another reason, or nothing held.
-    #[test]
-    fn a_round_after_a_start_or_with_other_units_held_back_goes_on() {
-        let mut standstill = Standstill::default();
-        assert_eq!(standstill.round(3, held(&[("b", "a, which wrote")])), None);
-        assert_eq!(standstill.round(4, held(&[("b", "a, which wrote")])), None, "a request started between");
-        assert_eq!(standstill.round(4, held(&[("c", "a, which wrote")])), None, "another unit");
-        assert_eq!(standstill.round(4, held(&[("c", "d, which it needs")])), None, "another reason");
-        assert_eq!(standstill.round(4, held(&[])), None, "nothing held back");
-        assert_eq!(standstill.round(4, held(&[])), None, "nothing held back twice");
     }
 }
