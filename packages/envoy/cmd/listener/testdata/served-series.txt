@@ -91,6 +91,10 @@ envoy_listener_interest_row_held_total{writer="unanswered registration",cause="a
 envoy_listener_interest_row_held_total{writer="unanswered registration",cause="undecodable"}
 envoy_listener_interest_row_held_total{writer="unsubscribe",cause="absent"}
 envoy_listener_interest_row_held_total{writer="unsubscribe",cause="undecodable"}
+envoy_listener_presence_writes_total{outcome="failed"}
+envoy_listener_presence_writes_total{outcome="other"}
+envoy_listener_presence_writes_total{outcome="unkeyable"}
+envoy_listener_presence_writes_total{outcome="written"}
 envoy_listener_start_time_seconds{machine="served-series"}
 envoy_listener_wakes_without_project_total{kind="agent_message",cause="no_entry"}
 envoy_listener_wakes_without_project_total{kind="agent_message",cause="unread"}
