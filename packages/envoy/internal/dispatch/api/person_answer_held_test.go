@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"testing"
 	"time"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
 func TestThePersonAnswerCarriesHeld(t *testing.T) {
@@ -21,19 +22,19 @@ func TestThePersonAnswerCarriesHeld(t *testing.T) {
 	)
 	adaRead := time.Date(2025, time.January, 2, 3, 4, 5, 0, time.UTC)
 	bobRead := adaRead.Add(time.Minute)
-	issuer := newServiceTokenIssuer(t)
-	handler, database, deps := newTestServer(t, testServerOptions{
+	issuer := newS1ServiceIssuer(t)
+	handler, database, _ := newTestServer(t, testServerOptions{
 		oidc:           issuer.verifier(t),
-		accessAccounts: []ServiceSubject{{Subject: serviceTokenSubject}},
+		accessAccounts: []core.ServiceSubject{{Subject: s1ServiceTokenSubject}},
 		standing: standingAnswers{
 			ada: {Held: true, AsOf: adaRead},
 			bob: {AsOf: bobRead},
 		},
 	})
 	for _, person := range []string{ada, bob, unreadable} {
-		seedMember(t, database, deps, person, "full", "")
+		seedS1Member(t, database, person, "full")
 	}
-	account := issuer.mint(t, serviceTokenAudience)
+	account := issuer.mint(t, s1ServiceTokenSubject)
 	for _, version := range []string{"/api/v1", "/api/v2"} {
 		for _, row := range []struct {
 			person string

@@ -2,13 +2,15 @@ package api
 
 import (
 	"net/http"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
-var _ = declareRoute(routeDecl{
+var _ = core.DeclareRoute(core.RouteDecl{
 	Method:       http.MethodGet,
 	Pattern:      "/api/v1/whoami",
-	Caller:       callerRule{Kind: callerSignedIn},
-	Sight:        sightOwn,
+	Caller:       core.CallerRule{Kind: core.CallerSignedInForAPI},
+	Sight:        core.SightOwnForAPI,
 	DeploysScope: true,
 	Description: "Who the server takes the caller for. A browser session returns kind user and its lowercase login. " +
 		"An agent returns kind agent and owner, the lowercase email its personal or broker-issued token acts for, " +
@@ -35,11 +37,13 @@ var _ = declareRoute(routeDecl{
 		"answers as_of answers it as of its cut, GET /api/v2/me also names the cut, the caller-introspection " +
 		"routes answer it with no cut, the reads of several records leave each member's route to answer it, " +
 		"and every other read refuses it with 403 AS_OF_TOKEN_NOT_SERVED.",
-	Handler:   (*server).whoami,
-	Successor: successorIs(http.MethodGet, "/me"),
-	Read:      readEntry{Writes: readWritesNothing, AsOf: asOfCaller},
-	Shape: routeShape{
+	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
+		(&server{Server: apiMoveServer}).whoami(arg0, arg1)
+	},
+	Successor: core.SuccessorIs(http.MethodGet, "/me"),
+	Read:      core.ReadEntry{Writes: core.ReadWritesNothingForAPI, AsOf: core.AsOfCallerForAPI},
+	Shape: core.RouteShape{
 		Status: http.StatusOK, Response: whoamiUser{},
-		Also: []routeAnswer{{Status: http.StatusOK, Body: whoamiAgent{}}},
+		Also: []core.RouteAnswer{{Status: http.StatusOK, Body: whoamiAgent{}}},
 	},
 })

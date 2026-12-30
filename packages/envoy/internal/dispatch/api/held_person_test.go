@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -244,8 +245,11 @@ func TestBrokerHoldCacheAndLockedWrite(t *testing.T) {
 	answer.Person = person
 	broker.Says(token, answer)
 	build := func(cache *identity.Cache) *server {
-		return &server{deps: Deps{Store: hold.database, Standing: hold.membership, People: hold.people,
-			IdentityCache: cache, Clock: fake, BrokerTokens: stubBrokerTokens(t, broker, func(options *ciphertoken.Options) { options.Now = fake.Now })(hold.database)}}
+		return &server{Server: &core.Server{Deps: core.Deps{
+			Store: hold.database, IdentityCache: cache, Clock: fake,
+			IdentityDeps: core.IdentityDeps{Standing: hold.membership, People: hold.people,
+				BrokerTokens: stubBrokerTokens(t, broker, func(options *ciphertoken.Options) { options.Now = fake.Now })(hold.database)},
+		}}}
 	}
 	hold.membership.Cache = identity.NewCache(fake)
 	writer, reader := build(hold.membership.Cache), build(identity.NewCache(fake))
@@ -255,8 +259,8 @@ func TestBrokerHoldCacheAndLockedWrite(t *testing.T) {
 	}
 	requireHeld := func(what string, err error) {
 		t.Helper()
-		var refused *apiError
-		if !errors.As(err, &refused) || refused.code != apicode.MembershipHeld {
+		var refused *core.ApiError
+		if !errors.As(err, &refused) || refused.Code != apicode.MembershipHeld {
 			t.Fatalf("%s: %v, want MEMBERSHIP_HELD", what, err)
 		}
 	}
@@ -332,7 +336,7 @@ func TestATokenWhoseHoldCannotBeReadIsRefusedUnavailable(t *testing.T) {
 		`, "alice", age); err != nil {
 			t.Fatalf("date alice's confirmation %s back: %v", age, err)
 		}
-		served.deps.IdentityCache.ForgetLogin("alice")
+		served.Deps.IdentityCache.ForgetLogin("alice")
 	}
 
 	confirm("2 hours")
@@ -511,11 +515,11 @@ func TestAHeldApproverRelaysNoApproval(t *testing.T) {
 				before := len(broker.relaysSince(0))
 				defer func() {
 					releasePerson(t, database, "alice")
-					served.deps.IdentityCache.ForgetLogin("alice")
+					served.Deps.IdentityCache.ForgetLogin("alice")
 				}()
 				response := decideWhileTheBodyArrives(t, handler, credential.request(route), route.body, func() {
 					holdPerson(t, database, "alice", credential.earlier)
-					served.deps.IdentityCache.ForgetLogin("alice")
+					served.Deps.IdentityCache.ForgetLogin("alice")
 				})
 				refusal := requireHeldRefusal(t, response, "the decision whose body arrived once alice was held")
 				if credential.earlier != "" && !strings.Contains(refusal.Error, "alice") {
@@ -601,15 +605,15 @@ func TestALiveSocketOfAHeldPersonCloses(t *testing.T) {
 		t.Parallel()
 		resolutions := clocktest.New(time.Now())
 		opened := resolutions.Now()
-		rig := newLiveSocketRig(t, testServerOptions{clock: resolutions, liveSocketClock: clocktest.Held(), standing: standingAnswers{}}, nil)
-		heartbeat := rig.served.deps.CredentialCheck
+		rig := newLiveSocketRig(t, testServerOptions{clock: resolutions, liveSocketClock: clocktest.Held(), standing: standingAnswers{}})
+		heartbeat := rig.served.Deps.CredentialCheck
 		token := personalTokenOwnedBy(t, rig.database, "alice", model.ScopePerson)
 		client := rig.dial(t, withBearer(token))
 
 		next := driveHeartbeats(t, rig.served, resolutions, opened.Add(heartbeat), 3, heartbeat, 1)
 		client.sentNothingUnread(t, "the socket of alice's personal token while she is not held")
 		holdPerson(t, rig.database, "alice", "")
-		rig.served.deps.IdentityCache.ForgetLogin("alice")
+		rig.served.Deps.IdentityCache.ForgetLogin("alice")
 		requireClosedByTheHeartbeatAfter(t, resolutions, client, next, heartbeat, "the socket of alice's personal token")
 	})
 	t.Run("a broker token's socket, held through introspection alone", func(t *testing.T) {
@@ -623,7 +627,7 @@ func TestALiveSocketOfAHeldPersonCloses(t *testing.T) {
 			clock: fake, liveSocketClock: clocktest.Held(), liveSocketPingClock: clocktest.Held(), credentialCheck: heartbeat,
 			brokerTokens: stubBrokerTokens(t, broker, func(options *ciphertoken.Options) { options.Now = fake.Now }),
 			standing:     standingAnswers{},
-		}, nil)
+		})
 		caller := newBrokerCaller(t)
 		const token = "alices-broker-token-holding-the-socket-open"
 		broker.Says(token, liveNamedTokenAt(caller.jkt, opened))
@@ -661,8 +665,8 @@ func TestAPersonalTokenSocketClosesWithinNineSecondsOfAHold(t *testing.T) {
 			rig := newLiveSocketRig(t, testServerOptions{
 				store: hold.database, standing: hold.membership, identityCache: cache, clock: fake,
 				liveSocketClock: clocktest.Held(), liveSocketPingClock: clocktest.Held(),
-			}, nil)
-			check := rig.served.deps.CredentialCheck
+			})
+			check := rig.served.Deps.CredentialCheck
 			if budget := identity.IdentityCacheTTL + check + defaultSocketCheckBound; budget > 9*time.Second {
 				t.Fatalf("credential cache + next check + check time = %s, want at most 9s", budget)
 			}

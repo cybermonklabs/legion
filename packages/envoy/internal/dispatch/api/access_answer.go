@@ -6,6 +6,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
 type projectAccessAnswerQuery struct {
@@ -17,39 +18,39 @@ type personAccessAnswerQuery struct {
 }
 
 func (s *server) getProjectAccessAnswer(w http.ResponseWriter, r *http.Request) {
-	pool, err := s.readyPool()
+	pool, err := s.ReadyPool()
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	person := strings.TrimSpace(v2Query[projectAccessAnswerQuery](r).Person)
+	person := strings.TrimSpace(core.V2Query[projectAccessAnswerQuery](r).Person)
 	answer, err := access.Answer(r.Context(), pool, r.PathValue("key"), person)
 	if err != nil {
 		s.writeAccessError(w, r, err)
 		return
 	}
-	WriteJSON(w, http.StatusOK, answer)
+	core.WriteJSON(w, http.StatusOK, answer)
 }
 
 func (s *server) getPersonAccessAnswer(w http.ResponseWriter, r *http.Request) {
-	person := strings.TrimSpace(v2Query[personAccessAnswerQuery](r).Person)
+	person := strings.TrimSpace(core.V2Query[personAccessAnswerQuery](r).Person)
 	if person == "" {
-		writeError(w, r, apicode.InvalidQuery, "person is required: the email of the person whose member kind is asked")
+		core.WriteError(w, r, apicode.InvalidQuery, "person is required: the email of the person whose member kind is asked")
 		return
 	}
-	pool, err := s.readyPool()
+	pool, err := s.ReadyPool()
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	answer, err := access.PersonAnswer(r.Context(), pool, person)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	if standing, err := s.standing(r.Context(), answer.Person); err == nil && !standing.AsOf.IsZero() {
+	if standing, err := s.Standing(r.Context(), answer.Person); err == nil && !standing.AsOf.IsZero() {
 		answer.Held = new(standing.Held)
 		answer.AsOf = standing.AsOf
 	}
-	WriteJSON(w, http.StatusOK, answer)
+	core.WriteJSON(w, http.StatusOK, answer)
 }

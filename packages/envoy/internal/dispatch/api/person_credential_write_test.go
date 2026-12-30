@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -17,7 +18,7 @@ func TestBrokerCredentialMintGuardTimesOutBeforeStoring(t *testing.T) {
 	t.Parallel()
 	requireHoldDatabase(t)
 	rig := newApproveOnlyRig(t, testServerOptions{standing: standingAnswers{}})
-	s := &server{deps: rig.deps}
+	s := rig.served
 	ctx := testwait.Context(t)
 	pool := rig.database.Pool
 	if _, err := pool.Exec(ctx, `insert into people (email) values ($1) on conflict do nothing`, brokerTestPerson); err != nil {
@@ -32,13 +33,13 @@ func TestBrokerCredentialMintGuardTimesOutBeforeStoring(t *testing.T) {
 		t.Fatal(err)
 	}
 	request := rig.caller.presenting(t, http.MethodPost, "/api/v1/me/agent-tokens", rig.person, nil).WithContext(ctx)
-	caller, human, err := s.optionalActor(request)
+	caller, human, err := s.OptionalActor(request)
 	if err != nil {
 		t.Fatalf("resolve the test broker token as %s while its people row is locked: %v", brokerTestPerson, err)
 	}
-	request = admitCaller(request, resolvedCaller{actor: caller, human: human})
+	request = core.AdmitCaller(request, core.ResolvedCaller{Actor: caller, Human: human})
 	authResult := httptest.NewRecorder()
-	actor, ok := s.actingPerson(authResult, request)
+	actor, ok := s.ActingPerson(authResult, request)
 	if !ok || actor.ID != brokerTestPerson {
 		t.Fatalf("authenticate the test broker token as %s: actor=%+v; answer %d %s", brokerTestPerson, actor, authResult.Code, authResult.Body)
 	}
@@ -214,7 +215,7 @@ func TestBrokerApprovalKeepsTheAdmittedKey(t *testing.T) {
 			if row.changeKey {
 				fresh := answer
 				fresh.Thumbprint = newBrokerCaller(t).jkt
-				served.deps.BrokerTokenAdmitted = func(context.Context) { stub.Says(token, fresh) }
+				served.Deps.BrokerTokenAdmitted = func(context.Context) { stub.Says(token, fresh) }
 			}
 			const decision = "/v1/credential-requests/rec1/approve"
 			got := httpServe(handler, caller.presenting(t, http.MethodPost, "/api"+decision, token, map[string]string{"code": "ABCD-1234"}))

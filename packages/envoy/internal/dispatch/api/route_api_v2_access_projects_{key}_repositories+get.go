@@ -5,13 +5,14 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
-var _ = declareRow(func(s *server) routeRow {
-	return routeRow{
-		Method: http.MethodGet, Pattern: "/access/projects/{key}/repositories", Caller: callerRule{Kind: callerProjectRepositoryReader}, Versions: onlyV2,
-		Sight: sightOpenOnly,
-		Read:  readNoHistory,
+var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
+	return core.RouteRow{
+		Method: http.MethodGet, Pattern: "/access/projects/{key}/repositories", Caller: core.CallerRule{Kind: core.CallerProjectRepositoryReaderForAPI}, Versions: core.OnlyV2ForAPI,
+		Sight: core.SightOpenOnlyForAPI,
+		Read:  core.ReadNoHistory,
 		Description: "The repositories of the project, which the secrets broker holds a GitHub credential's " +
 			"repositories to: for each issue of any status, the repository it resolves to (its own, else the " +
 			"nearest one above it among its project's issues, else the project's default repository), and the " +
@@ -25,11 +26,11 @@ var _ = declareRow(func(s *server) routeRow {
 			"403 PROJECT_REPOSITORY_READER_REQUIRED before anything is read, naming no project. A request " +
 			"with no credential, or one whose credential does not verify, is answered as every route " +
 			"answers it (401 NO_IDENTITY for none). 404 PROJECT_NOT_FOUND for a key no project has, matched as " +
-			fmt.Sprintf("written. An issue whose parent chain is deeper than %d links or loops makes the whole ", parentDepthCap) +
+			fmt.Sprintf("written. An issue whose parent chain is deeper than %d links or loops makes the whole ", core.ParentDepthCap) +
 			"answer 500 INTERNAL_ERROR, never a shorter list. This list grants no other route.",
-		Handler:  s.getProjectRepositories,
-		Resource: "repositories", Kind: kindReport,
-		Shape:    routeShape{Status: http.StatusOK, Response: projectRepositories{}},
-		Refusals: []apicode.Refusal{undeclaredKeyRefusal, projectRepositoryReaderRefusal, projectMissingRefusal},
+		Handler:  (&server{Server: s}).getProjectRepositories,
+		Resource: "repositories", Kind: core.KindReportForAPI,
+		Shape:    core.RouteShape{Status: http.StatusOK, Response: projectRepositories{}},
+		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal, projectRepositoryReaderRefusal, core.ProjectMissingRefusal},
 	}
 })

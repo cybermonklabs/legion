@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/cipher"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
@@ -50,10 +51,10 @@ func (w personCredentialWrite) failure(err error) error {
 
 func (s *server) beginPersonCredentialWrite(r *http.Request, actor model.Actor, outgoingScopes []string, target string, relay bool) (personCredentialWrite, error) {
 	person := model.CanonicalLogin(actor.ID)
-	presented, token := s.credentialOf(r)
+	presented, token := s.CredentialOf(r)
 	ctx := r.Context()
 	write := personCredentialWrite{ctx: ctx}
-	if presented == credentialBrokerToken {
+	if presented == core.CredentialBrokerToken {
 		ctx, write.cancel = context.WithTimeout(ctx, brokerCredentialWriteBudget)
 		write.ctx = ctx
 	}
@@ -67,7 +68,7 @@ func (s *server) beginPersonCredentialWrite(r *http.Request, actor model.Actor, 
 	if relay {
 		ctx = store.WithoutBeforeCommit(ctx)
 	}
-	tx, err := s.begin(ctx)
+	tx, err := s.Begin(ctx)
 	write.ctx, write.tx = ctx, tx
 	if err != nil {
 		err = write.failure(err)
@@ -92,25 +93,25 @@ func (s *server) beginPersonCredentialWrite(r *http.Request, actor model.Actor, 
 
 	var facts identity.RowFacts
 	var canRefresh bool
-	holdsPeople := s.holdsPeople()
+	holdsPeople := s.HoldsPeople()
 	if holdsPeople {
-		if s.deps.People != nil {
-			m, err := s.deps.People.LockForShare(ctx, tx, person)
+		if s.Deps.People != nil {
+			m, err := s.Deps.People.LockForShare(ctx, tx, person)
 			if err != nil {
 				if failure := write.failure(err); errors.Is(failure, context.DeadlineExceeded) {
 					return refuse(failure)
 				}
-				return refuse(identityUnavailable(err))
+				return refuse(core.IdentityUnavailable(err))
 			}
 			facts = identity.RowFacts{Held: m.Held, EarlierAccount: m.HeldEarlierSub != "", TokenStored: m.TokenRead != "", Unopenable: m.Unopenable, ConfirmedAge: m.ConfirmedAge, ReadAt: m.ReadAt}
 			canRefresh = m.Subject != ""
-		} else if err := tx.QueryRow(ctx, `select `+personRowColumns+`, coalesce(people.sub, '') <> '' from
+		} else if err := tx.QueryRow(ctx, `select `+core.PersonRowColumns+`, coalesce(people.sub, '') <> '' from
 			(select * from people where email = $1 for share) people right join (select) asked on true`, person).
 			Scan(&facts.Held, &facts.EarlierAccount, &facts.TokenStored, &facts.ConfirmedAge, &facts.ReadAt, &canRefresh); err != nil {
 			if failure := write.failure(err); errors.Is(failure, context.DeadlineExceeded) {
 				return refuse(failure)
 			}
-			return refuse(identityUnavailable(err))
+			return refuse(core.IdentityUnavailable(err))
 		}
 	}
 	if pre.signedBrowser {
@@ -125,7 +126,7 @@ func (s *server) beginPersonCredentialWrite(r *http.Request, actor model.Actor, 
 			return refuse(identity.ErrNoIdentity)
 		}
 	}
-	if presented == credentialPersonalToken {
+	if presented == core.CredentialPersonalToken {
 		current, err := lockPresentingPersonalToken(ctx, tx, token, person, target)
 		if err != nil {
 			return refuse(err)
@@ -141,19 +142,19 @@ func (s *server) beginPersonCredentialWrite(r *http.Request, actor model.Actor, 
 	}
 	if facts.Held {
 		standing, _ := identity.DecideFromRow(true, facts)
-		return refuse(heldRefusal(person, standing))
+		return refuse(core.HeldRefusal(person, standing))
 	}
 	if pre.brokerHeld {
-		return refuse(brokerReportedHold(person))
+		return refuse(core.BrokerReportedHold(person))
 	}
-	if holdsPeople && (presented == credentialPersonalToken || presented == credentialBrokerToken) {
+	if holdsPeople && (presented == core.CredentialPersonalToken || presented == core.CredentialBrokerToken) {
 		if facts.TokenStored && canRefresh {
 			var elapsed time.Duration
 			if err := tx.QueryRow(ctx, `select statement_timestamp() - $1::timestamptz`, facts.ReadAt).Scan(&elapsed); err != nil {
 				if failure := write.failure(err); errors.Is(failure, context.DeadlineExceeded) {
 					return refuse(failure)
 				}
-				return refuse(identityUnavailable(fmt.Errorf("read the time of the credential hold recheck: %w", err)))
+				return refuse(core.IdentityUnavailable(fmt.Errorf("read the time of the credential hold recheck: %w", err)))
 			}
 			facts.ConfirmedAge += elapsed
 			facts.ReadAt = facts.ReadAt.Add(elapsed)
@@ -163,14 +164,14 @@ func (s *server) beginPersonCredentialWrite(r *http.Request, actor model.Actor, 
 			latest = identity.DecideFromRowWithoutRefresh(facts, canRefresh)
 		}
 		if latest.Held {
-			return refuse(heldRefusal(person, latest))
+			return refuse(core.HeldRefusal(person, latest))
 		}
-		if presented == credentialPersonalToken && !decided {
+		if presented == core.CredentialPersonalToken && !decided {
 			if pre.observationErr != nil {
 				return refuse(pre.observationErr)
 			}
 			if pre.observed.Held {
-				return refuse(heldRefusal(person, pre.observed))
+				return refuse(core.HeldRefusal(person, pre.observed))
 			}
 		}
 	}
@@ -186,14 +187,14 @@ func (scope missingCredentialWriteScope) Error() string {
 func (s *server) writeCredentialGuardError(w http.ResponseWriter, r *http.Request, err error) {
 	var missing missingCredentialWriteScope
 	if errors.As(err, &missing) {
-		refuseMissingScope(w, r, string(missing), missing.Error())
+		core.RefuseMissingScope(w, r, string(missing), missing.Error())
 		return
 	}
-	s.writeAuthenticationError(w, r, err)
+	s.WriteAuthenticationError(w, r, err)
 }
 
 func recheckCredentialRouteScopes(r *http.Request, current []string) error {
-	route, mounted := mountedRoute(r.Context())
+	route, mounted := core.MountedRoute(r.Context())
 	if !mounted {
 		return errors.New("no mounted route for the personal token's credential write")
 	}
@@ -205,7 +206,7 @@ func recheckCredentialRouteScopes(r *http.Request, current []string) error {
 	if len(route.Authorities) == 0 {
 		return nil
 	}
-	decoded, ok := decodedV2(r)
+	decoded, ok := core.DecodedV2(r)
 	if !ok {
 		return errors.New("no decoded request for the personal token's credential authority")
 	}
@@ -230,47 +231,47 @@ type personCredentialPrecheck struct {
 	brokerHeld     bool
 }
 
-func (s *server) preparePersonCredential(ctx context.Context, r *http.Request, presented credentialKind, person string) (personCredentialPrecheck, error) {
+func (s *server) preparePersonCredential(ctx context.Context, r *http.Request, presented core.CredentialKind, person string) (personCredentialPrecheck, error) {
 	var pre personCredentialPrecheck
 	switch presented {
-	case credentialBrokerToken:
-		if s.deps.BrokerTokens == nil {
-			return pre, errNoBrokerConfigured()
+	case core.CredentialBrokerToken:
+		if s.Deps.BrokerTokens == nil {
+			return pre, core.ErrNoBrokerConfigured()
 		}
-		admitted, _, _ := admittedCallerOf(r)
+		admitted, _, _ := core.AdmittedCallerOf(r)
 		var keyThumbprint string
 		if admitted.Credential != nil {
 			keyThumbprint = admitted.Credential.KeyThumbprint
 		}
-		caller, err := s.deps.BrokerTokens.FreshCaller(ctx, r, keyThumbprint)
+		caller, err := s.Deps.BrokerTokens.FreshCaller(ctx, r, keyThumbprint)
 		if err != nil {
-			return pre, s.verifyRefusal(err)
+			return pre, s.VerifyRefusal(err)
 		}
 		if model.CanonicalLogin(caller.Person) != person {
-			return pre, errorf(apicode.Unauthorized, "the broker token no longer names this person")
+			return pre, core.Errorf(apicode.Unauthorized, "the broker token no longer names this person")
 		}
 		pre.brokerHeld = caller.Held
-	case credentialPersonalToken:
-		if s.holdsPeople() {
-			facts, err := s.personRowFacts(ctx, person)
+	case core.CredentialPersonalToken:
+		if s.HoldsPeople() {
+			facts, err := s.PersonRowFacts(ctx, person)
 			if err != nil {
-				pre.observationErr = identityUnavailable(err)
+				pre.observationErr = core.IdentityUnavailable(err)
 			} else {
-				pre.observed, pre.observationErr = s.personHold(ctx, person, facts)
+				pre.observed, pre.observationErr = s.PersonHold(ctx, person, facts)
 			}
 		}
-	case credentialSignIn:
-		if _, err := s.deps.Identity.Login(r); err != nil {
+	case core.CredentialSignIn:
+		if _, err := s.Deps.Identity.Login(r); err != nil {
 			return pre, err
 		}
-		if cookie, ok := s.deps.Identity.(identity.CookieIdentity); ok {
+		if cookie, ok := s.Deps.Identity.(identity.CookieIdentity); ok {
 			pre.browser, pre.signedBrowser = auth.SessionFromRequest(r, cookie.SigningKey)
 			if !pre.signedBrowser || model.CanonicalLogin(pre.browser.Login) != person {
 				return pre, identity.ErrNoIdentity
 			}
 		}
 	default:
-		return pre, errorf(apicode.Unauthorized, "the request no longer names a person")
+		return pre, core.Errorf(apicode.Unauthorized, "the request no longer names a person")
 	}
 	return pre, nil
 }
@@ -303,10 +304,10 @@ func lockPresentingPersonalToken(ctx context.Context, tx pgx.Tx, token, person, 
 		return nil, fmt.Errorf("read the presenting personal token: %w", err)
 	}
 	if !found {
-		return nil, errorf(apicode.Unauthorized, "invalid bearer token")
+		return nil, core.Errorf(apicode.Unauthorized, "invalid bearer token")
 	}
 	if revoked {
-		return nil, errorf(apicode.TokenRevoked, "agent token has been revoked")
+		return nil, core.Errorf(apicode.TokenRevoked, "agent token has been revoked")
 	}
 	if expiry != nil {
 		rows.Close()
@@ -315,7 +316,7 @@ func lockPresentingPersonalToken(ctx context.Context, tx pgx.Tx, token, person, 
 			return nil, fmt.Errorf("recheck the presenting personal token's expiry: %w", err)
 		}
 		if expired {
-			return nil, errorf(apicode.TokenExpired,
+			return nil, core.Errorf(apicode.TokenExpired,
 				"agent token expired at %s; its owner mints a new one in Settings", expiry.UTC().Format(time.RFC3339Nano))
 		}
 	}

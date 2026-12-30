@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 )
 
@@ -32,8 +33,8 @@ func TestThePersonAnswerCarriesTheTimeOfEachRead(t *testing.T) {
 		MemberKindAsOf time.Time
 		AsOf           time.Time
 	}
-	issuer := newServiceTokenIssuer(t)
-	token := issuer.mint(t, serviceTokenAudience)
+	issuer := newS1ServiceIssuer(t)
+	token := issuer.mint(t, s1ServiceTokenSubject)
 	for _, version := range []string{"v1", "v2"} {
 		t.Run(version, func(t *testing.T) {
 			var read func(string) map[string]json.RawMessage
@@ -41,9 +42,9 @@ func TestThePersonAnswerCarriesTheTimeOfEachRead(t *testing.T) {
 			var readStandingTime func(context.Context) time.Time
 			var secondRaw map[string]json.RawMessage
 			firstRead := true
-			handler, database, deps := newTestServer(t, testServerOptions{
+			handler, database, _ := newTestServer(t, testServerOptions{
 				oidc:           issuer.verifier(t),
-				accessAccounts: []ServiceSubject{{Subject: serviceTokenSubject}},
+				accessAccounts: []core.ServiceSubject{{Subject: s1ServiceTokenSubject}},
 				standing: personAnswerStandingFunc(func(ctx context.Context, email string) (identity.Standing, error) {
 					if email == unreadable {
 						return identity.Standing{}, errors.New("standing unavailable")
@@ -56,9 +57,9 @@ func TestThePersonAnswerCarriesTheTimeOfEachRead(t *testing.T) {
 					return identity.Standing{AsOf: readStandingTime(ctx)}, nil
 				}),
 			})
-			seedMember(t, database, deps, ada, "full", "")
-			seedMember(t, database, deps, unreadable, "restricted", "")
-			demote = func() { seedMember(t, database, deps, ada, "restricted", "") }
+			seedS1Member(t, database, ada, "full")
+			seedS1Member(t, database, unreadable, "restricted")
+			demote = func() { seedS1Member(t, database, ada, "restricted") }
 			readStandingTime = func(ctx context.Context) time.Time {
 				var at time.Time
 				if err := database.Pool.QueryRow(ctx, "select clock_timestamp()").Scan(&at); err != nil {

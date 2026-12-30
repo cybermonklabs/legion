@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -57,7 +57,7 @@ func New(t testing.TB, options ...Option) Server {
 	for _, option := range options {
 		option(&set)
 	}
-	composed, faults := app.Compose(set.modules, api.Deps{TestHooksEnabled: !set.noTestHooks})
+	composed, faults := app.Compose(set.modules, core.Deps{TestHooksEnabled: !set.noTestHooks})
 	if len(faults) > 0 {
 		t.Fatalf("the composition refused the module list: %s", strings.Join(faults, "; "))
 	}

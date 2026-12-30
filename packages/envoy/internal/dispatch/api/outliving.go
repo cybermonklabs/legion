@@ -6,27 +6,28 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/cipher"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/fold"
 )
 
-func OutlivingAsk(deps *Deps) auth.OutlivingAsk {
+func OutlivingAsk(deps *core.Deps) auth.OutlivingAsk {
 	if deps.Store == nil || deps.Store.Pool == nil {
 		return nil
 	}
 	return outlivingAskOf(deps.Store.Pool, deps.AgentSecrets)
 }
 
-func PassOutlivingAsk(deps *Deps) auth.PassOutlivingAsk {
+func PassOutlivingAsk(deps *core.Deps) auth.PassOutlivingAsk {
 	if deps.Store == nil || deps.Store.Pool == nil {
 		return nil
 	}
 	return PassOutlivingAskOf(deps.Store.Pool, deps.AgentSecrets)
 }
 
-func SignInOutlivingAsk(deps *Deps) auth.SignInOutlivingAsk {
+func SignInOutlivingAsk(deps *core.Deps) auth.SignInOutlivingAsk {
 	if deps.Store == nil || deps.Store.Pool == nil {
 		return nil
 	}
