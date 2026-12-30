@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
@@ -298,6 +299,139 @@ func TestAGitHubAuthorityEventPastTheParkAgeWhoseTransactionWaitsOnALockIsParked
 	if owed := owedRows(t, ctx, pool, envelope.SourceEventID); owed != 1 {
 		t.Fatalf("%d rows owe the envelope, want the one the park wrote", owed)
 	}
+}
+
+func TestAnOldLiveRevocationHasTheFullMessageBudget(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	revocation := revocationWithExistingLinks(t, ctx, pool, "old-live-revocation-with-slow-statements")
+	relinkRevokedUser(t, ctx, pool)
+	if _, err := pool.Exec(ctx, `
+		create function slow_revocation_statement() returns trigger language plpgsql as $$
+		begin
+			perform pg_sleep(1.3);
+			return null;
+		end $$;
+		create trigger slow_revocation_update before update on github_connections
+			for each statement execute function slow_revocation_statement();
+		create trigger slow_revocation_delete before delete on github_reader_proofs
+			for each statement execute function slow_revocation_statement()
+	`); err != nil {
+		t.Fatal(err)
+	}
+
+	const parkAge = time.Hour
+	tuningFor(t).envelopeParkAge = parkAge
+	tuningFor(t).messageTimeout = 4 * time.Second
+	shift, now := shiftIntakeClock(t)
+	shift(2 * parkAge)
+	client := intakeTestClient(t)
+	startIntake(t, newIntake(tuningFor(t), client, pool, deliveryTestLeases(t, pool), noGitHubRequests(t), events.NewBroker(),
+		loadedSettingsCache(t, ctx, pool), NewAttributor()))
+	awaitBoundDurable(t, client)
+	before := deliveryConsumerInfo(t, client).Delivered.Consumer
+	if err := client.Publish(*revocation); err != nil {
+		t.Fatal(err)
+	}
+	if age := now().Sub(storedAt(t, client, streamLastSeq(t, client))); age < parkAge {
+		t.Fatalf("control: delivery age is %v, want it past %v", age, parkAge)
+	}
+	awaitAcknowledged(t, client)
+	if delivered := deliveryConsumerInfo(t, client).Delivered.Consumer - before; delivered != 1 {
+		t.Errorf("the intake acknowledged after %d deliveries, want one", delivered)
+	}
+	for _, subject := range []string{"does-not-link-again", "links-again"} {
+		if state, token, proofs := revocationConnection(t, ctx, pool, subject); state != "reconnect_required" || token || proofs != 0 {
+			t.Errorf("after the live revocation %s is %s with token=%t and %d proofs, want reconnect_required without a token or proofs",
+				subject, state, token, proofs)
+		}
+	}
+	if owed := owedRows(t, ctx, pool, revocation.SourceEventID); owed != 0 {
+		t.Errorf("the intake parked %d revocation envelopes that fit within the full message budget", owed)
+	}
+}
+
+func TestAParkedRevocationCutoffWaitsForAnInFlightPark(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	revocation := revocationWithExistingLinks(t, ctx, pool, "revocation-with-a-park-in-flight")
+	revocation.IssuedAt = time.Now().Add(-2 * time.Hour).UnixMilli()
+	if _, err := pool.Exec(ctx, `
+		create function pause_authority_park() returns trigger language plpgsql as $$
+		begin
+			perform pg_advisory_xact_lock(481057000);
+			return new;
+		end $$;
+		create trigger pause_authority_park before insert on delivery_owed_envelopes
+			for each row execute function pause_authority_park()
+	`); err != nil {
+		t.Fatal(err)
+	}
+	gate, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = gate.Rollback(context.Background()) }()
+	var gatePID uint32
+	if err := gate.QueryRow(ctx, `select pg_backend_pid() from (select pg_advisory_xact_lock(481057000)) locked`).Scan(&gatePID); err != nil {
+		t.Fatal(err)
+	}
+	parkingPool, parkingPID := oneConnectionPool(t, pool)
+	applyingPool, applyingPID := oneConnectionPool(t, pool)
+	intake := func(on *store.Pool) *Intake {
+		return &Intake{pool: on, events: events.NewBroker(), attributor: NewAttributor(), heldDurable: heldDurable{tuning: tuningFor(t)}}
+	}
+	parking, applying := intake(parkingPool), intake(applyingPool)
+	working, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	parked := make(chan bool, 1)
+	go func() {
+		msg := &natsgo.Msg{Subject: revocation.Topic, Sub: &natsgo.Subscription{}}
+		parked <- !parking.githubAuthorityHandBack(working, msg, revocation, errGitHubAuthorityNotApplied)
+	}()
+	waiting := func(pid, blocker uint32) bool {
+		var blocked bool
+		if err := pool.QueryRow(ctx, `select $2 = any(pg_blocking_pids($1))`, pid, blocker).Scan(&blocked); err != nil {
+			t.Fatal(err)
+		}
+		return blocked
+	}
+	waitFor(t, func() bool { return waiting(parkingPID, gatePID) },
+		func() string { return "the live park never reached the held insert trigger" })
+	if owed := owedRows(t, ctx, pool, revocation.SourceEventID); owed != 0 {
+		t.Fatalf("control: the park is still in flight, but %d rows are already visible", owed)
+	}
+	relinkRevokedUser(t, ctx, pool)
+	done := make(chan struct{})
+	var routeErr error
+	go func() {
+		_, routeErr = applying.route(working, nil, revocation)
+		close(done)
+	}()
+	waited := false
+	waitFor(t, func() bool {
+		select {
+		case <-done:
+			return true
+		default:
+			waited = waiting(applyingPID, parkingPID)
+			return waited
+		}
+	}, func() string { return "the redelivery neither finished nor waited for the in-flight park" })
+	if err := gate.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if !testwait.Receive(t, "the revocation to be parked", parked) {
+		t.Fatal("the intake handed back the revocation after the park insert was released")
+	}
+	testwait.Receive(t, "the redelivery to finish", done)
+	if routeErr != nil {
+		t.Fatalf("route the revocation: %v", routeErr)
+	}
+	if !waited {
+		t.Error("the redelivery applied before the earlier park was visible")
+	}
+	requireOnlyTheLinkAfterTheParkStands(t, ctx, pool, "the redelivery concurrent with the park")
 }
 
 // A delivery of a GitHub authority envelope whose stream metadata gives no time takes the
