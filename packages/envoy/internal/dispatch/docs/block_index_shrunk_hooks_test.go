@@ -149,7 +149,7 @@ func TestAnEditThatMovesMoreBlocksThanAnEditMovesItselfLeavesTheIndexToThePass(t
 	insertAbove := func(moved int) {
 		t.Helper()
 		blocks := d.newest().tree.Children
-		d.editByAgent(t, model.EditOp{Op: "insert", Before: blocks[len(blocks)-moved].ID(), Markdown: "One more.\n\nAnd one.\n\nAnd another."})
+		d.editByAgent(t, model.EditOp{Op: "insert", Before: "block:" + blocks[len(blocks)-moved].ID(), Markdown: "One more.\n\nAnd one.\n\nAnd another."})
 	}
 	insertAbove(most)
 	d.requireIndexed(t, "the edit that moves as many blocks as an edit moves itself")
