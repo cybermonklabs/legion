@@ -401,6 +401,66 @@ test("the app keeps fetches, fonts, stylesheets, and child frames on its origin"
   expect(await style(page, "--from-inline")).toBe("present");
 });
 
+// SLOW(>=2s): navigates to the app and starts workers from two separately served routes.
+test("a built worker can compile WebAssembly while the service worker route cannot", async ({ page }) => {
+  const source = `
+    (async () => {
+      const canRun = async (run) => {
+        try {
+          await run();
+          return true;
+        } catch {
+          return false;
+        }
+      };
+      self.postMessage({
+        wasm: await canRun(() => WebAssembly.compile(Uint8Array.of(0, 97, 115, 109, 1, 0, 0, 0))),
+        javascript: await canRun(() => Function("return true")()),
+      });
+    })();
+  `;
+  const origin = new URL(baseUrl).origin;
+  await page.route(
+    (url) => url.origin === origin && url.searchParams.get("worker-policy-probe") === "1",
+    async (route) => {
+      const response = await route.fetch();
+      expect(response.ok()).toBe(true);
+      const policy = response.headers()["content-security-policy"];
+      const type = response.headers()["content-type"];
+      if (!policy || !type) {
+        throw new Error(`worker response lacks browser headers: ${response.url()}`);
+      }
+      await route.fulfill({
+        status: response.status(),
+        headers: { "content-security-policy": policy, "content-type": type },
+        body: source,
+      });
+    }
+  );
+  await page.goto("/");
+  const script = await page.locator('script[type="module"][src]').first().getAttribute("src");
+  if (script === null) throw new Error("the app page supplied no module script");
+  for (const [path, wasm] of [[script, true], ["/sw.js", false]] as const) {
+    const address = new URL(path, page.url());
+    expect(address.origin).toBe(origin);
+    address.searchParams.set("worker-policy-probe", "1");
+    const answer = await page.evaluate((url) => {
+      const { promise, resolve, reject } = Promise.withResolvers<unknown>();
+      const worker = new Worker(url);
+      worker.onmessage = ({ data }) => {
+        worker.terminate();
+        resolve(data);
+      };
+      worker.onerror = (error) => {
+        worker.terminate();
+        reject(new Error(error.message));
+      };
+      return promise;
+    }, address.href);
+    expect(answer).toEqual({ wasm, javascript: false });
+  }
+});
+
 test.afterAll(() => {
   const stale = knownReports
     .filter((report) => visitedHere.has(report.route) && !matchedHere.has(knownKey(report)))
