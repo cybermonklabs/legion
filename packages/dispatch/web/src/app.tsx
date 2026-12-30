@@ -1198,7 +1198,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
           </ErrorBoundary>
         </PageReadTogether>
         <SearchPalette onClose={() => setBarOpen(false)} open={barOpen} />
-        <div className="pointer-events-none fixed inset-x-0 bottom-3 z-40 flex flex-col items-center gap-2 px-4">
+        <div className="pointer-events-none fixed inset-x-0 bottom-3 z-(--layer-popup) flex flex-col items-center gap-2 px-4">
           <ErrorBoundary region="the command bar's page parts" resetKey={location.pathname}>
             <GoingOnPage barOpen={barOpen} onOpen={() => setBarOpen(true)} />
           </ErrorBoundary>

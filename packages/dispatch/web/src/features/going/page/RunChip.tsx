@@ -1,3 +1,4 @@
+import { TextButton } from "@legion/design/ui";
 import type { ReactNode } from "react";
 
 import { badgeHigh, textPrimaryOnSurface, unreadDotBg } from "../../../theme/classes";
@@ -49,33 +50,34 @@ export function RunChip({
       : `${surfaceBg} ${borderDefault} ${textPrimaryOnSurface}`;
   return (
     <p
-      className={`pointer-events-auto flex max-w-[min(28rem,calc(100vw-2rem))] items-center rounded-full border text-xs shadow-lg ${look}`}
+      className={`pointer-events-auto flex min-h-8 max-w-[min(28rem,calc(100vw-2rem))] items-center gap-2 rounded-full border pl-3 text-xs shadow-lg ${look} ${onDismiss === undefined ? "pr-3" : "pr-1"}`}
       data-state={kind}
       data-testid="going-chip"
       role="status"
     >
-      <button
-        className="-m-px flex min-h-8 min-w-0 items-center gap-2 rounded-full px-3"
-        data-testid="going-chip-open"
-        onClick={onOpen}
-        title="Open this run in the bar"
-        type="button"
-      >
-        <ChipMark kind={kind} />
-        <span className="min-w-0 truncate" data-testid="going-chip-text">
-          {word} · {title}
-        </span>
-      </button>
-      {onDismiss === undefined ? null : (
-        <button
-          aria-label="Hide this run"
-          className={`-m-px flex min-h-8 items-center rounded-full px-2 ${textMutedOnSurface}`}
-          data-testid="going-chip-hide"
-          onClick={onDismiss}
-          type="button"
+      <ChipMark kind={kind} />
+      <span className="flex min-w-0 flex-1" data-testid="going-chip-text">
+        <TextButton
+          data-testid="going-chip-open"
+          onClick={onOpen}
+          title="Open this run in the bar"
+          tone="inherit"
         >
-          ×
-        </button>
+          {`${word} · ${title}`}
+        </TextButton>
+      </span>
+      {onDismiss === undefined ? null : (
+        <span className={`flex shrink-0 px-2 ${textMutedOnSurface}`}>
+          <TextButton
+            aria-label="Hide this run"
+            data-testid="going-chip-hide"
+            onClick={onDismiss}
+            title="Hide this run"
+            tone="inherit"
+          >
+            ×
+          </TextButton>
+        </span>
       )}
     </p>
   );
