@@ -494,32 +494,15 @@ func (p *Process) WaitExit(t testing.TB, after string) {
 	exited := false
 	defer func() {
 		if !exited {
-			t.Logf("%s, which did not exit after %s, answers SIGQUIT with:\n%s", p.name, after, p.stacks())
+			output := p.Output.String()
+			t.Logf("%s, which did not exit after %s, wrote:\n%s\nand answers SIGQUIT with:\n%s", p.name, after, output[max(0, len(output)-giveUpLimit):], p.stacks())
 		}
 	}()
-	testwait.UntilChanged(t, fmt.Sprintf("%s to exit after %s", p.name, after), func() (string, bool, <-chan struct{}) {
-		select {
-		case <-p.Exited:
-			return "", true, nil
-		default:
-			return p.outputEnd(), false, p.Exited
-		}
-	})
+	testwait.Receive(t, fmt.Sprintf("%s to exit after %s", p.name, after), p.Exited)
 	exited = true
 }
 
-const (
-	outputEndLimit = 3 << 10
-	stacksLimit    = 128 << 10
-)
-
-func (p *Process) outputEnd() string {
-	text := p.Output.String()
-	if before := len(text) - outputEndLimit; before > 0 {
-		return fmt.Sprintf("<%d bytes come before this>", before) + text[before:]
-	}
-	return text
-}
+const giveUpLimit = 128 << 10
 
 func (p *Process) stacks() string {
 	written := p.Output.Len()
@@ -531,7 +514,7 @@ func (p *Process) stacks() string {
 		end = p.Cmd.ProcessState.String()
 	}
 	stacks := p.Output.String()[written:]
-	return fmt.Sprintf("%s\n(%s)", stacks[:min(len(stacks), stacksLimit)], end)
+	return fmt.Sprintf("%s\n(%s)", stacks[:min(len(stacks), giveUpLimit)], end)
 }
 
 func (p *Process) WaitForOutput(t testing.TB, lines ...string) {
