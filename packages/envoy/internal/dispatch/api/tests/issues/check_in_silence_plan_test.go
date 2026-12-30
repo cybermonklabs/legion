@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/checkins"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
@@ -79,7 +80,7 @@ func TestSilentSinceReadsALongHistoryOnce(t *testing.T) {
 	apitest.SeedExec(t, f.Database, "the planner's statistics", `analyze check_in_reminders, comments`)
 
 	want := recordedAt(silenceHistoryAnswered)
-	if got := f.issueCheckIn(t, f.Issue, thread); got.Mark.Kind != checkins.MarkSilent || got.Mark.Since == nil || !got.Mark.Since.Equal(want) {
+	if got := f.issueCheckIn(t, f.Issue, thread); got.Mark.Kind != model.CheckInMarkSilent || got.Mark.Since == nil || !got.Mark.Since.Equal(want) {
 		t.Fatalf("the check-in reads %+v, want silent since %s, the reminder at the instant of the last post", got.Mark, want)
 	}
 	var current, first *time.Time

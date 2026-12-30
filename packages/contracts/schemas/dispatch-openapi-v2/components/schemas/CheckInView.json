@@ -11,7 +11,7 @@
       "type": "string"
     },
     "mark": {
-      "$ref": "#/components/schemas/Mark"
+      "$ref": "#/components/schemas/CheckInMark"
     },
     "next_due_at": {
       "description": "Null while the check-in is paused or removed, or its issue is closed.",

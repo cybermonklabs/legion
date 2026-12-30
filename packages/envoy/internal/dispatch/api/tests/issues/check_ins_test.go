@@ -282,7 +282,7 @@ func TestATakeoverMovesTheCheckInAndItsSilence(t *testing.T) {
 
 	f.clock.Advance(2 * time.Hour)
 	first := f.recorded(t, "the first agent's reminder", view.ID, apitest.AnswersSession)
-	if got := f.issueCheckIn(t, f.Issue, thread); got.Mark.Kind != checkins.MarkSilent || got.Mark.Since == nil || !got.Mark.Since.Equal(first.Reminder.RecordedAt) {
+	if got := f.issueCheckIn(t, f.Issue, thread); got.Mark.Kind != model.CheckInMarkSilent || got.Mark.Since == nil || !got.Mark.Since.Equal(first.Reminder.RecordedAt) {
 		t.Fatalf("after a reminder with no post the check-in reads %+v, want silent since %s", got, first.Reminder.RecordedAt)
 	}
 
@@ -306,11 +306,11 @@ func TestATakeoverMovesTheCheckInAndItsSilence(t *testing.T) {
 	f.clock.Advance(2 * time.Hour)
 	requireStatus(t, "the former agent's reminder", f.record(t, view.ID, apitest.AnswersSession), http.StatusForbidden, "CHECK_IN_OTHER_SESSION")
 	second := f.recorded(t, "the new agent's reminder", view.ID, apitest.AnswersOther)
-	if got := f.issueCheckIn(t, f.Issue, thread); got.Mark.Kind != checkins.MarkSilent || got.Mark.Since == nil || !got.Mark.Since.Equal(second.Reminder.RecordedAt) {
+	if got := f.issueCheckIn(t, f.Issue, thread); got.Mark.Kind != model.CheckInMarkSilent || got.Mark.Since == nil || !got.Mark.Since.Equal(second.Reminder.RecordedAt) {
 		t.Fatalf("after the new agent's reminder the check-in reads %+v, want silent since %s", got, second.Reminder.RecordedAt)
 	}
 	f.reply(t, thread, "Late: the review merged.", apitest.AnswersSession)
-	if got := f.issueCheckIn(t, f.Issue, thread); got.Mark.Kind != checkins.MarkSilent || got.Mark.Since == nil || !got.Mark.Since.Equal(second.Reminder.RecordedAt) {
+	if got := f.issueCheckIn(t, f.Issue, thread); got.Mark.Kind != model.CheckInMarkSilent || got.Mark.Since == nil || !got.Mark.Since.Equal(second.Reminder.RecordedAt) {
 		t.Fatalf("after the former agent's late post the check-in reads %+v, want the new agent still silent since %s", got, second.Reminder.RecordedAt)
 	}
 }
@@ -606,7 +606,7 @@ func TestACheckInPostClearsSilenceWhenTheCheckInClockRunsAhead(t *testing.T) {
 	view := f.turnOn(t, thread, apitest.AnswersSession, "bob")
 	f.clock.Advance(2 * time.Hour)
 	f.recorded(t, "the reminder", view.ID, apitest.AnswersSession)
-	if got := f.issueCheckIn(t, f.Issue, thread); got.Mark.Kind != checkins.MarkSilent {
+	if got := f.issueCheckIn(t, f.Issue, thread); got.Mark.Kind != model.CheckInMarkSilent {
 		t.Fatalf("after the reminder the check-in reads %+v, want silent", got)
 	}
 	f.reply(t, thread, "The review merged: it is linked above.", apitest.AnswersSession)

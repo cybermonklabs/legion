@@ -20,5 +20,8 @@ go_test(
     size = "small",
     timeout = "short",
     srcs = ["checkins_test.go"],
-    deps = [":checkins"],
+    deps = [
+        ":checkins",
+        "//packages/envoy/internal/dispatch/model",
+    ],
 )

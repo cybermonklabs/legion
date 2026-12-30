@@ -39,41 +39,27 @@ func NextDue(anchor time.Time, hours int) time.Time {
 	return anchor.Add(time.Duration(hours) * time.Hour)
 }
 
-// The kinds of Mark.
-const (
-	MarkSilent      = "silent"
-	MarkNotReminded = "not_reminded"
-	MarkPaused      = "paused"
-)
-
-// Mark is what a check-in shows beside its thread: Kind is empty, silent, not_reminded or paused,
-// and Since is the time the mark counts from.
-type Mark struct {
-	Kind  string     `json:"kind" enum:",silent,not_reminded,paused"`
-	Since *time.Time `json:"since"`
-}
-
 // MarkOf is the mark of a check-in at now. "Not reminded" wins over "Silent", since it says that
 // the plugin does not run, which the owner must act on.
-func MarkOf(state string, issueOpen bool, nextDue time.Time, silentSince *time.Time, now time.Time) Mark {
+func MarkOf(state string, issueOpen bool, nextDue time.Time, silentSince *time.Time, now time.Time) model.CheckInMark {
 	switch {
 	case state == model.CheckInStatePaused:
-		return Mark{Kind: MarkPaused}
+		return model.CheckInMark{Kind: model.CheckInMarkPaused}
 	case state != model.CheckInStateActive || !issueOpen:
-		return Mark{}
+		return model.CheckInMark{}
 	case now.Sub(nextDue) > NotRemindedAfter:
-		return Mark{Kind: MarkNotReminded, Since: &nextDue}
+		return model.CheckInMark{Kind: model.CheckInMarkNotReminded, Since: &nextDue}
 	case silentSince != nil:
-		return Mark{Kind: MarkSilent, Since: silentSince}
+		return model.CheckInMark{Kind: model.CheckInMarkSilent, Since: silentSince}
 	}
-	return Mark{}
+	return model.CheckInMark{}
 }
 
 // Judge is the mark of the check-in row at now, where silent is the time its silence counts from
 // (SilentSinceSQL), and its next due time. Only an active check-in of an open issue has a next due
 // time, since no reminder comes otherwise. The interval is the row's, which ScanRow reads as
 // DefaultIntervalHours for an issue that has no settings.
-func Judge(row Row, silent *time.Time, now time.Time) (Mark, *time.Time) {
+func Judge(row Row, silent *time.Time, now time.Time) (model.CheckInMark, *time.Time) {
 	next := NextDue(row.AnchorAt, row.IntervalHours)
 	mark := MarkOf(row.State, row.IssueOpen, next, silent, now)
 	if row.State != model.CheckInStateActive || !row.IssueOpen {

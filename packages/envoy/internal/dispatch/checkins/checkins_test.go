@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/checkins"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 func TestMarkOf(t *testing.T) {
@@ -17,16 +18,16 @@ func TestMarkOf(t *testing.T) {
 		open        bool
 		silentSince *time.Time
 		now         time.Time
-		want        checkins.Mark
+		want        model.CheckInMark
 	}{
-		{"a paused check-in", "paused", true, &silent, due.Add(time.Hour), checkins.Mark{Kind: "paused"}},
-		{"a check-in of a closed issue", "active", false, &silent, due.Add(time.Hour), checkins.Mark{}},
-		{"nine minutes 59 after the due time", "active", true, nil, due.Add(9*time.Minute + 59*time.Second), checkins.Mark{}},
-		{"ten minutes after the due time", "active", true, nil, due.Add(10 * time.Minute), checkins.Mark{}},
-		{"ten minutes 1 after the due time", "active", true, nil, due.Add(10*time.Minute + time.Second), checkins.Mark{Kind: "not_reminded", Since: &due}},
-		{"not reminded wins over silent", "active", true, &silent, due.Add(11 * time.Minute), checkins.Mark{Kind: "not_reminded", Since: &due}},
-		{"a reminder with no answer", "active", true, &silent, due.Add(-time.Minute), checkins.Mark{Kind: "silent", Since: &silent}},
-		{"nothing to mark", "active", true, nil, due.Add(-time.Minute), checkins.Mark{}},
+		{"a paused check-in", "paused", true, &silent, due.Add(time.Hour), model.CheckInMark{Kind: "paused"}},
+		{"a check-in of a closed issue", "active", false, &silent, due.Add(time.Hour), model.CheckInMark{}},
+		{"nine minutes 59 after the due time", "active", true, nil, due.Add(9*time.Minute + 59*time.Second), model.CheckInMark{}},
+		{"ten minutes after the due time", "active", true, nil, due.Add(10 * time.Minute), model.CheckInMark{}},
+		{"ten minutes 1 after the due time", "active", true, nil, due.Add(10*time.Minute + time.Second), model.CheckInMark{Kind: "not_reminded", Since: &due}},
+		{"not reminded wins over silent", "active", true, &silent, due.Add(11 * time.Minute), model.CheckInMark{Kind: "not_reminded", Since: &due}},
+		{"a reminder with no answer", "active", true, &silent, due.Add(-time.Minute), model.CheckInMark{Kind: "silent", Since: &silent}},
+		{"nothing to mark", "active", true, nil, due.Add(-time.Minute), model.CheckInMark{}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -55,15 +56,15 @@ func TestJudgeACheckInGivesTheNextDueOnlyWhileItRuns(t *testing.T) {
 		row      checkins.Row
 		silent   *time.Time
 		now      time.Time
-		wantMark checkins.Mark
+		wantMark model.CheckInMark
 		wantNext *time.Time
 	}{
-		{"an active check-in with no answer", row("active", true), &silent, anchor.Add(time.Hour), checkins.Mark{Kind: "silent", Since: &silent}, &due},
-		{"an active check-in past its due time", row("active", true), nil, due.Add(11 * time.Minute), checkins.Mark{Kind: "not_reminded", Since: &due}, &due},
-		{"an active check-in with nothing to mark", row("active", true), nil, anchor.Add(time.Hour), checkins.Mark{}, &due},
-		{"a paused check-in", row("paused", true), &silent, due.Add(time.Hour), checkins.Mark{Kind: "paused"}, nil},
-		{"a check-in of a closed issue", row("active", false), &silent, due.Add(time.Hour), checkins.Mark{}, nil},
-		{"a removed check-in", row("removed", true), &silent, due.Add(time.Hour), checkins.Mark{}, nil},
+		{"an active check-in with no answer", row("active", true), &silent, anchor.Add(time.Hour), model.CheckInMark{Kind: "silent", Since: &silent}, &due},
+		{"an active check-in past its due time", row("active", true), nil, due.Add(11 * time.Minute), model.CheckInMark{Kind: "not_reminded", Since: &due}, &due},
+		{"an active check-in with nothing to mark", row("active", true), nil, anchor.Add(time.Hour), model.CheckInMark{}, &due},
+		{"a paused check-in", row("paused", true), &silent, due.Add(time.Hour), model.CheckInMark{Kind: "paused"}, nil},
+		{"a check-in of a closed issue", row("active", false), &silent, due.Add(time.Hour), model.CheckInMark{}, nil},
+		{"a removed check-in", row("removed", true), &silent, due.Add(time.Hour), model.CheckInMark{}, nil},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

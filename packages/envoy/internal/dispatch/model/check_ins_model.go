@@ -15,6 +15,20 @@ const (
 	CheckInStateRemoved = "removed"
 )
 
+// The kinds of CheckInMark.
+const (
+	CheckInMarkSilent      = "silent"
+	CheckInMarkNotReminded = "not_reminded"
+	CheckInMarkPaused      = "paused"
+)
+
+// CheckInMark is what a check-in shows beside its thread: Kind is empty, silent, not_reminded or
+// paused, and Since is the time the mark counts from.
+type CheckInMark struct {
+	Kind  string     `json:"kind" enum:",silent,not_reminded,paused"`
+	Since *time.Time `json:"since"`
+}
+
 // The changes a check_in.changed event names.
 const (
 	CheckInChangeCreated       = "created"

@@ -61,18 +61,18 @@ type checkInSettingsView struct {
 }
 
 type checkInView struct {
-	ID            string        `json:"id"`
-	IssueKey      string        `json:"issue_key"`
-	ThreadID      string        `json:"thread_id" description:"The first comment of the thread."`
-	Owner         string        `json:"owner" description:"The login of the person who turned the check-in on."`
-	SessionID     string        `json:"session_id"`
-	SessionTitle  string        `json:"session_title" description:"The newest title the session stamped; empty where it stamped none."`
-	State         string        `json:"state" enum:"active,paused,removed"`
-	IntervalHours int           `json:"interval_hours"`
-	Prompt        string        `json:"prompt"`
-	NextDueAt     *time.Time    `json:"next_due_at" description:"Null while the check-in is paused or removed, or its issue is closed."`
-	Now           time.Time     `json:"now" description:"Dispatch's check-in clock at the read: wait next_due_at - now, not a time of your own clock."`
-	Mark          checkins.Mark `json:"mark"`
+	ID            string            `json:"id"`
+	IssueKey      string            `json:"issue_key"`
+	ThreadID      string            `json:"thread_id" description:"The first comment of the thread."`
+	Owner         string            `json:"owner" description:"The login of the person who turned the check-in on."`
+	SessionID     string            `json:"session_id"`
+	SessionTitle  string            `json:"session_title" description:"The newest title the session stamped; empty where it stamped none."`
+	State         string            `json:"state" enum:"active,paused,removed"`
+	IntervalHours int               `json:"interval_hours"`
+	Prompt        string            `json:"prompt"`
+	NextDueAt     *time.Time        `json:"next_due_at" description:"Null while the check-in is paused or removed, or its issue is closed."`
+	Now           time.Time         `json:"now" description:"Dispatch's check-in clock at the read: wait next_due_at - now, not a time of your own clock."`
+	Mark          model.CheckInMark `json:"mark"`
 }
 
 type checkInReminderView struct {

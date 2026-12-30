@@ -23,18 +23,18 @@ import (
 var checkInStart = time.Date(2026, 12, 30, 9, 0, 0, 0, time.UTC)
 
 type checkInView struct {
-	ID            string        `json:"id"`
-	IssueKey      string        `json:"issue_key"`
-	ThreadID      string        `json:"thread_id"`
-	Owner         string        `json:"owner"`
-	SessionID     string        `json:"session_id"`
-	SessionTitle  string        `json:"session_title"`
-	State         string        `json:"state"`
-	IntervalHours int           `json:"interval_hours"`
-	Prompt        string        `json:"prompt"`
-	NextDueAt     *time.Time    `json:"next_due_at"`
-	Now           time.Time     `json:"now"`
-	Mark          checkins.Mark `json:"mark"`
+	ID            string            `json:"id"`
+	IssueKey      string            `json:"issue_key"`
+	ThreadID      string            `json:"thread_id"`
+	Owner         string            `json:"owner"`
+	SessionID     string            `json:"session_id"`
+	SessionTitle  string            `json:"session_title"`
+	State         string            `json:"state"`
+	IntervalHours int               `json:"interval_hours"`
+	Prompt        string            `json:"prompt"`
+	NextDueAt     *time.Time        `json:"next_due_at"`
+	Now           time.Time         `json:"now"`
+	Mark          model.CheckInMark `json:"mark"`
 }
 
 type checkInSettings struct {
