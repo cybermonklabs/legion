@@ -44,6 +44,7 @@ const gaveUp = (fact: string, guardMs: number) =>
 const childRowMs = 2_000;
 const childHookMs = 1_500;
 const options = `{ guardMs: ${childRowMs}, hookMs: ${childHookMs} }`;
+const belowGuards = ["--timeout", "400"];
 
 test(
   "a process row's waits give up at the guard of Bun's kill of the row, and its setup's at its hook's",
@@ -53,13 +54,16 @@ test(
       "the four rows that wait for what never comes",
       Promise.all([
         runRow(
-          `processRow("a row", () => settled("the row's fact", never()), { guardMs: ${childRowMs} });`
+          `processRow("a row", () => settled("the row's fact", never()), { guardMs: ${childRowMs} });`,
+          belowGuards
         ),
         runRow(
-          `processRowWithSetup("a fixture row", async () => 1, () => settled("the fixture row's fact", never()), async () => undefined, ${options});`
+          `processRowWithSetup("a fixture row", async () => 1, () => settled("the fixture row's fact", never()), async () => undefined, ${options});`,
+          belowGuards
         ),
         runRow(
-          `processRowWithSetup("a stuck setup", never, async () => undefined, async () => undefined, ${options});`
+          `processRowWithSetup("a stuck setup", never, async () => undefined, async () => undefined, ${options});`,
+          belowGuards
         ),
         runRow(
           `processRowWithSetup("a default row", async () => 1, () => settled("the default row's fact", never()), async () => undefined, { hookMs: ${childHookMs}, useDefaultTimeout: true });`,
