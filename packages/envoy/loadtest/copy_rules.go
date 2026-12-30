@@ -1007,7 +1007,7 @@ var copyRules = map[string]copyTableRule{
 		Why:               "pull requests keyed by repo and number, which a replica cannot hold twice; kept once, attributed to the clone's issue",
 	},
 	"pull_request_heads": {
-		Table:             copyRuleGlobal,
+		Table:             copyRuleReplicate,
 		MetaTextCols:      []string{"state", "attribution_source"},
 		IDCols:            []string{"head_sha", "merge_commit_sha", "ci_read_sha", "ci_read_whole_sha", "ci_gave_up_sha", "head_before_sha", "base_ref", "commit_keys_head", "commit_keys_base", "base_sha", "base_sha_head", "base_sha_ref", "verified_repository_head_sha", "pull_request_author"},
 		RepoCols:          []string{"repo", "url", "read_via", "verified_head_repository"},

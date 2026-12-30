@@ -114,8 +114,8 @@ func writeSeedCloneHeads(ctx context.Context, tx pgx.Tx, spans []copyProjectSpan
 		}
 		for place, key := range keys {
 			repo := repos[written%len(repos)]
-			numbers[strings.ToLower(repo)]++
-			number := numbers[strings.ToLower(repo)]
+			numbers[repo]++
+			number := numbers[repo]
 			state := "open"
 			switch (place + 1) % 10 {
 			case 7, 8, 9:

@@ -120,9 +120,6 @@ func openCopyFills(ctx context.Context, target copyTarget) (*store.Store, error)
 		return nil, err
 	}
 	_, err = target.guard(ctx, pgCopyProbe{pool: db.Pool})
-	if err == nil {
-		err = requireEveryRow(ctx, db.Pool)
-	}
 	if err != nil {
 		db.Pool.Close()
 		return nil, err
