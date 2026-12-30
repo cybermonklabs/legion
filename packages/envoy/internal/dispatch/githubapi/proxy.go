@@ -17,11 +17,15 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/reponame"
 	"github.com/sjawhar/envoy/internal/ratelimit"
 )
 
 const Prefix = "/api/github/rest/"
+
+// GitHubProxyCaller is the caller kind of every call to GitHub the proxy makes, which the routes
+// package tags apart from the API's (api.TagGitHubCalls).
+const GitHubProxyCaller = "proxy"
 
 // SourceHeader names, on each answer the proxy relays or makes, where it came from: SourceStored
 // for an answer from Facts, SourceGitHub for GitHub's. The dashboard reads a head's check runs and
@@ -212,7 +216,7 @@ func proxyREST(w http.ResponseWriter, r *http.Request, client *githubapp.Client,
 	owner, repo := match[1], match[2]
 	name := owner + "/" + repo
 	read, group := kindOf(match)
-	if _, _, err := refs.ParseGitHubRepo(name); err != nil || !read.query(r.URL.RawQuery) {
+	if _, _, err := reponame.ParseGitHubRepo(name); err != nil || !read.query(r.URL.RawQuery) {
 		refusePath(w, r)
 		return
 	}

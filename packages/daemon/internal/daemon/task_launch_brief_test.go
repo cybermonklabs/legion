@@ -153,7 +153,7 @@ func TestRepeatReviewBriefUsesTheConfirmedReceipt(t *testing.T) {
 		proved                  *bool
 		imported                bool
 	}{
-		{name: "proved ancestor", previous: prior, proved: new(true), command: "run `legion review-read diff " + prior + "`"},
+		{name: "proved ancestor", previous: prior, proved: new(true), command: "run `\"$(which legion)\" review-read diff " + prior + "`"},
 		{name: "proved divergence", previous: prior, proved: new(false), command: "Do not pass a preceding revision"},
 		{name: "missing ancestry", previous: prior, command: "Do not pass a preceding revision"},
 		{name: "earlier report from another pull", command: "Do not pass a preceding revision"},
