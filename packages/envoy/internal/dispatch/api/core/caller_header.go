@@ -1,0 +1,56 @@
+package core
+
+import (
+	"context"
+	"sync"
+
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+)
+
+type heldCallerKey struct{}
+
+// HeldCaller keeps the caller that a request's credential resolved to, for the answer to name.
+type HeldCaller struct {
+	guard    sync.Mutex
+	resolved bool
+	actor    model.Actor
+	human    bool
+}
+
+// WithHeldCaller is ctx with held as the place its resolved caller is kept, or none where held is nil.
+func WithHeldCaller(ctx context.Context, held *HeldCaller) context.Context {
+	return context.WithValue(ctx, heldCallerKey{}, held)
+}
+
+// HeldCallerOf is the place ctx keeps its resolved caller, or nil.
+func HeldCallerOf(ctx context.Context) *HeldCaller {
+	held, _ := ctx.Value(heldCallerKey{}).(*HeldCaller)
+	return held
+}
+
+// HoldCaller keeps the caller that ctx's request resolved to, the last one of several.
+func HoldCaller(ctx context.Context, actor model.Actor, human bool) {
+	held := HeldCallerOf(ctx)
+	if held == nil {
+		return
+	}
+	held.guard.Lock()
+	held.resolved, held.actor, held.human = true, actor, human
+	held.guard.Unlock()
+}
+
+// HoldSignedInPerson retains a successful foreground sign-in even when a later lookup fails.
+func HoldSignedInPerson(ctx context.Context, login string) {
+	HoldCaller(ctx, signedInPerson(login), true)
+}
+
+// Caller is the caller held kept, and whether it kept one.
+func (held *HeldCaller) Caller() (actor model.Actor, human, resolved bool) {
+	held.guard.Lock()
+	defer held.guard.Unlock()
+	return held.actor, held.human, held.resolved
+}
+
+func signedInPerson(login string) model.Actor {
+	return model.Actor{Kind: "user", ID: login, Credential: personCredential, Proven: true}
+}
