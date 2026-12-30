@@ -116,6 +116,13 @@ pub trait Plugin {
     fn starts_next_run(&mut self, _units: &[StartsLater]) -> Result<bool> {
         Ok(false)
     }
+    /// The results of these units may be out of date as the run ends: each read at a path that another unit changed in this
+    /// run, and holds what was there before, or nobody knows which of the two it holds. Nobody had said that the unit reads there,
+    /// or the run had ordered the two. It comes once, with all of them, when the run ends, and not where there are none. True says that the plug-in tells it to whoever has to know. Else
+    /// the engine says one line of them all. The run is no failure by that.
+    fn out_of_date(&mut self, _units: &[OutOfDate]) -> Result<bool> {
+        Ok(false)
+    }
     /// Only a status calls this: a run would put this output of `unit` back, which is not in its place now. `entries` is
     /// what lies there then, each by its path below that place, the place itself by the empty path ([`World::foresee`]). It
     /// comes before anything of a unit behind `unit` is asked, so that a plug-in that lists the output for an answer lists
@@ -185,6 +192,19 @@ pub struct StartsLater {
     /// What is known of the change behind that, for whoever says it in words of its own: whether something changed while the unit
     /// ran, after that, or not at all as far as anybody can tell.
     pub news: News,
+}
+
+/// A unit whose result may be out of date as the run ends ([`Plugin::out_of_date`]).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct OutOfDate {
+    /// Its name.
+    pub unit: String,
+    /// A path at which it read, as it asked for it: what has to be declared as an input of the unit.
+    pub path: String,
+    /// A unit that writes there.
+    pub by: String,
+    /// How many more such paths it read.
+    pub more: usize,
 }
 
 /// How a unit ended that nobody had to run.
