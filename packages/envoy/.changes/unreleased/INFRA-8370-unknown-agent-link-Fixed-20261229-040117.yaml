@@ -1,0 +1,15 @@
+kind: Fixed
+body: |-
+  A comment that names a session Dispatch does not know shows the reference as plain words, and the
+  delivery line under it names the session without a link, as does that delivery's line in the issue
+  page's history. Before, the comment's own mention counted as a record of that session until its
+  delivery failed. A page opened in that time showed a link to a conversation that does not exist, and
+  kept it until the next page load. The delivery lines always linked there. Where the session exists but
+  has stopped, and Dispatch holds nothing else of it, an open page makes these links when a delivery that
+  found the session ends. If the delivery ends without finding it, they stay plain words. That can take
+  up to 24 hours while the listener cannot be reached. On a page opened during that time, the reference
+  stays a link until the list of agents can be read, as before, and the delivery line stays plain. A
+  message to a session still links to it, because the message itself is a record.
+time: 2026-12-29T04:01:17Z
+custom:
+  Issue: INFRA-8370
