@@ -2627,8 +2627,11 @@ impl<'a> Engine<'a> {
                 let before: Vec<NoteNo> = questions.into_iter().map(|question| note(asker, question)).collect();
                 let standpoint = standpoint.map(|question| note(None, question));
                 let standpoint = standpoint.filter(|note| self.store.facts.notes.get(*note).answer != Answer::Unknown);
-                let of_same = |record: &&Rc<Record>| record.notes[0].starts_with(&before);
-                let older = self.store.older(&unit.unit).iter().filter(of_same).take(OLDER);
+                // One that may not be used, such as that of a run that failed, takes no place from one that may.
+                let may_hold = |record: &&Rc<Record>| {
+                    record.notes[0].starts_with(&before) && self.excluded(record, withdrawn).is_none()
+                };
+                let older = self.store.older(&unit.unit).iter().filter(may_hold).take(OLDER);
                 let records = self.store.records(&unit.unit).iter().chain(older);
                 let lost = self.lost(unit);
                 let why_not = |record: &Record| self.excluded(record, withdrawn).or_else(|| lost.clone());
