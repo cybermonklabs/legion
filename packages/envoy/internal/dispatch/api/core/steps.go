@@ -54,11 +54,15 @@ func issueStepsInSnapshot(ctx context.Context, q store.Queryer, key string) (mod
 	if err != nil {
 		return model.IssueSteps{}, err
 	}
-	native, err := workflowstore.IssueNativeSteps(ctx, q, key, plans[key].Versions, ReferenceSeen(ctx))
+	versions := plans[key].Versions
+	if err := RedactVisiblePlanVersions(ctx, q, versions); err != nil {
+		return model.IssueSteps{}, err
+	}
+	native, err := workflowstore.IssueNativeSteps(ctx, q, key, versions, ReferenceSeen(ctx))
 	if err != nil {
 		return model.IssueSteps{}, err
 	}
-	read := IssueStepTasks(key, plans[key].Versions, steps)
+	read := IssueStepTasks(key, versions, steps)
 	if len(native) != 0 {
 		recorded := make(map[string]bool, len(steps))
 		for _, step := range steps {

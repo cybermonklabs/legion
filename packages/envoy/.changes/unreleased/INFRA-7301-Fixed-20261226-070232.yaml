@@ -1,0 +1,5 @@
+kind: Fixed
+body: Embedding queue takeover tests cover a successor committing before outstanding former-holder calls finish while retaining former-first checks, and stopped-agent delivery tests wait for settled delivery attempts before terminal assertions.
+time: 2026-12-26T07:02:32Z
+custom:
+  Issue: INFRA-7301
