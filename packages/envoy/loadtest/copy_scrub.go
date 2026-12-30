@@ -346,7 +346,7 @@ func resolvePrivateProjects(ctx context.Context, pool *store.Pool, explicit []st
 			seen[k] = true
 		}
 	}
-	rows, err := pool.Query(ctx, `select p.key from public.projects p where `+store.HiddenProjectSQL+` order by p.key`)
+	rows, err := pool.Query(ctx, `select p.key from public.projects p where p.visibility = 'private' order by p.key`)
 	if err != nil {
 		return nil, fmt.Errorf("list private projects: %w", err)
 	}
