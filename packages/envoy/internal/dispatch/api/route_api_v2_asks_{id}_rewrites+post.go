@@ -13,7 +13,7 @@ var plainRewriteBodyRefusal = apicode.Refusal{Condition: apicode.RewriteBodyGive
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		OwnerRules: []store.OwnerRule{store.OwnerWalksIssueTree, store.OwnerMaintainsDocumentAnchors, store.OwnerMaintainsDocumentWork},
+		OwnerRules: []store.OwnerRule{store.OwnerWalksIssueTree, store.OwnerMaintainsDocumentAnchors, store.OwnerMaintainsDocumentWork, store.OwnerWritesTextReferences, store.OwnerStatesDerivedGraph},
 		Method:     http.MethodPost, Pattern: "/asks/{id}/rewrites", Caller: core.CallerRule{Kind: core.CallerPersonForAPI},
 		Sight: core.SightPathForAPI,
 		Description: "Rewrite an open question for its reader: answers 202 at once with {ask_id, started, " +

@@ -551,7 +551,7 @@ func TestAnOpenedAskPublishesWhatItsQuestionCites(t *testing.T) {
 		if err := json.Unmarshal(encoded, &payload); err != nil {
 			t.Fatalf("decode published payload: %v", err)
 		}
-		want := []model.ChangedReference{{Kind: "issue", ID: target.Key}}
+		want := []model.ChangedReference{{Kind: "issue", ID: target.Key, Project: &target.Project}}
 		if payload.ID != askID || !reflect.DeepEqual(payload.ReferencesChanged, want) {
 			t.Fatalf("published ask.opened = %s, want ask %s naming %#v", encoded, askID, want)
 		}
