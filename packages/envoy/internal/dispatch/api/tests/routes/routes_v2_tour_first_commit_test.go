@@ -74,6 +74,7 @@ const (
 	turnHasEnded   = "It writes only for messages that a stopped turn hands back, and the tour names a turn that has ended."
 	storesNoRank   = "It answers an order that it computes and stores nothing."
 	storesNoCheck  = "It answers what it read of the pull request and stores nothing."
+	storesNoAdvice = "It answers which calls a credential may make and stores nothing."
 )
 
 var routesWithNoCommitToRefuse = map[string]string{
@@ -87,6 +88,7 @@ var routesWithNoCommitToRefuse = map[string]string{
 	"POST /api/v2/machine-login-lookups":                     brokerWrites,
 	"POST /api/v2/markdown-file-round-trips":                 storesNoText,
 	"POST /api/v2/markdown-round-trips":                      storesNoText,
+	"POST /api/v2/me/capability-checks":                      storesNoAdvice,
 	"POST /api/v2/projects/{key}/related-searches":           relatedSearchRefresh,
 	"PUT /api/v2/credential-requests/{id}/state":             brokerWrites,
 	"POST /api/v2/delivery-rank":                             storesNoRank,
