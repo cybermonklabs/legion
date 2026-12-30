@@ -181,7 +181,7 @@ func TestADrawnTreeKeepsItsMemoryGroupThroughEveryLaterPass(t *testing.T) {
 	linger(t, pool, root)
 	confirmNeverMerged(t, pool, root)
 	apply(t, pool, admission, "root-readmitted", intake.DispatchIssue{Key: root, ResolvedRepo: "acme/widgets", Seq: 2,
-		Type: "issue.updated", Status: "todo", Title: root, Rank: "A", HandedOver: handed}, engine)
+		Type: "issue.updated", Status: "todo", Title: root, Rank: "A", HandedOver: handed, StatusChanged: true}, engine)
 	if readmitted := issue(t, pool, root); readmitted.Generation != 2 {
 		t.Fatalf("the re-admitted root is generation %d, want the tree's second", readmitted.Generation)
 	}
@@ -381,7 +381,7 @@ func TestAHandedOverChildsMemoryDoesNotTurnOnWhichRootIsPromotedFirst(t *testing
 			}
 			confirmNeverMerged(t, pool, root)
 			apply(t, pool, handing, "root-handed-back", intake.DispatchIssue{Key: root, ResolvedRepo: "acme/widgets", Seq: 4,
-				Type: "issue.updated", Status: "todo", Title: root, Rank: "B", HandedOver: handed}, engine)
+				Type: "issue.updated", Status: "todo", Title: root, Rank: "B", HandedOver: handed, StatusChanged: true}, engine)
 
 			promoting, promotingSource := quietDrawing(t, 2)
 			promoting.UseExperiments(declaring(config.ExperimentRandom))
@@ -423,7 +423,7 @@ func handOverChild(t *testing.T, pool *pgxpool.Pool, admission *Admission, engin
 	linger(t, pool, root)
 	admission.now = func() time.Time { return at }
 	apply(t, pool, admission, "child-handed-over", intake.DispatchIssue{Key: child, ResolvedRepo: "acme/widgets", Seq: 3,
-		Type: "issue.updated", Status: "todo", Title: "child", Parent: root, Rank: rank, HandedOver: handed}, engine)
+		Type: "issue.updated", Status: "todo", Title: "child", Parent: root, Rank: rank, HandedOver: handed, StatusChanged: true}, engine)
 	handedOver := issue(t, pool, child)
 	if handedOver.Tree != child {
 		t.Fatalf("the handed-over child = %+v, want a tree of its own left by %s", handedOver, root)
@@ -470,7 +470,7 @@ func linger(t *testing.T, pool *pgxpool.Pool, key string) {
 			t.Fatalf("read %s: %v", key, err)
 		}
 		until := fixedNow.Add(time.Hour)
-		stored.Phase, stored.Status, stored.LingerUntil = phase.Done, "done", &until
+		stored.Phase, stored.Status, stored.DispatchStatus, stored.LingerUntil = phase.Done, "done", "done", &until
 		if err := seedPut(ctx, tx, records, *stored); err != nil {
 			t.Fatalf("sign %s off: %v", key, err)
 		}

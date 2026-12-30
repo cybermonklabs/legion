@@ -2018,7 +2018,7 @@ for (const [name, session, read, headline, retries] of [
       }),
       replies: [],
     },
-    "Delivered to Planner's conversation (Aside)",
+    "Accepted by Planner (Aside), not yet confirmed in its conversation",
     0,
   ],
   [
@@ -2036,7 +2036,7 @@ for (const [name, session, read, headline, retries] of [
         }),
       ],
     },
-    "Delivered to Planner's conversation (Send)",
+    "Accepted by Planner (Send), not yet confirmed in its conversation",
     0,
   ],
   [
@@ -2055,7 +2055,25 @@ for (const [name, session, read, headline, retries] of [
       }),
       replies: [],
     },
-    "Delivered to Planner's conversation (Aside)",
+    `Failed: ${RECEIPT_TIMEOUT_CAUSE}`,
+    0,
+  ],
+  [
+    "a turn the session accepted and then answered with an error",
+    "Planner",
+    {
+      message: message("Where is the dashboard?", {
+        deliveries: [
+          sentAttempt("message-1", "aside", {
+            ...accepted,
+            error: "The session refused the turn",
+            state: "failed",
+          }),
+        ],
+      }),
+      replies: [],
+    },
+    "Failed: The session refused the turn",
     0,
   ],
   [
@@ -2090,7 +2108,7 @@ for (const [name, session, read, headline, retries] of [
   string,
   number,
 ])[]) {
-  test(`Agents shows ${name} as ${retries === 0 ? "delivered to the conversation" : "sent, awaiting a reply"}`, async () => {
+  test(`Agents shows ${name} as "${headline}"`, async () => {
     const user = userEvent.setup();
     const page = renderAgents({
       messages: [

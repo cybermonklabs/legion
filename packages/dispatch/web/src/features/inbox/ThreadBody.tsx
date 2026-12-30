@@ -38,11 +38,16 @@ import {
 } from "../../theme/shell-classes";
 import { AgentMessageComposer } from "../agents/AgentMessageComposer";
 import { withdrawnFromSession } from "../agents/attempts";
-import { agentReplyTo, rowPosts } from "../agents/exchange-delivery";
+import { agentReplyTo, answeredId, rowPosts } from "../agents/exchange-delivery";
 import { useMarkShownRepliesRead } from "../agents/unread";
 import { agentThreadOf, type ComposerOwner } from "../conversation/composer-model";
 import { composerNameOf } from "../conversation/composer-names";
-import { noDeliveryLine } from "../conversation/delivery";
+import {
+  acceptedAttemptFailure,
+  acceptedTurnText,
+  answeredTurnText,
+  noDeliveryLine,
+} from "../conversation/delivery";
 import { heldSends } from "../conversation/held-sends";
 import { HeldUntilNear } from "../conversation/held-until-near";
 import { KeptReplyToDeleted } from "../conversation/KeptDraftOffers";
@@ -539,9 +544,13 @@ function AskThreadBody({
 const ENDED_SESSION_LINE = "Not in the live session list — it may have ended.";
 
 function LiveTurnNote({
+  answered,
+  refused,
   sessionId,
   withdrawn,
 }: {
+  answered: boolean;
+  refused: string | undefined;
   sessionId: string;
   withdrawn: boolean;
 }): ReactNode {
@@ -549,8 +558,12 @@ function LiveTurnNote({
     <p className={`mt-1 flex flex-wrap items-center gap-x-1 text-xs ${textMutedOnSurfaceMuted}`}>
       {withdrawn ? (
         <span data-testid="agent-reply-withdrawn">A stop withdrew this message before it ran.</span>
+      ) : refused !== undefined ? (
+        <span data-testid="agent-reply-refused">{refused}</span>
       ) : (
-        <span data-testid="agent-reply-accepted">Taken as a turn of the live conversation.</span>
+        <span data-testid="agent-reply-accepted">
+          {answered ? answeredTurnText : acceptedTurnText}
+        </span>
       )}
       <WorkspaceLink
         className={`${linkText} ${linkHoverText}`}
@@ -596,13 +609,30 @@ function AgentThreadBody({
     return <p className={`mt-2 text-sm ${dangerText}`}>Could not load this conversation.</p>;
   }
   const newest = read === undefined ? undefined : ((read.replies ?? []).at(-1) ?? read);
+  const replies = read?.replies ?? NO_REPLIES;
   const turn = (post: AgentComment): ThreadTurn => {
     const withdrawn = withdrawnFromSession(post.deliveries, sessionId);
-    const accepted = post.deliveries?.some((attempt) => attempt.accepted_as === "user_turn");
+    const taken = post.deliveries?.filter((attempt) => attempt.accepted_as === "user_turn");
+    const accepted = taken !== undefined && taken.length > 0;
+    const latest = taken?.at(-1);
+    const refused = latest === undefined ? undefined : acceptedAttemptFailure(latest);
+    const answered =
+      post.deliveries?.some((attempt) => attempt.reply_id !== null) === true ||
+      replies.some(
+        (reply) =>
+          answeredId(reply) === post.id &&
+          reply.author.kind === "session" &&
+          reply.author.id === sessionId
+      );
     return commentTurn(
       post,
       withdrawn || accepted ? (
-        <LiveTurnNote sessionId={sessionId} withdrawn={withdrawn} />
+        <LiveTurnNote
+          answered={answered}
+          refused={refused}
+          sessionId={sessionId}
+          withdrawn={withdrawn}
+        />
       ) : undefined
     );
   };

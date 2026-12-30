@@ -14,6 +14,7 @@ import {
   listMyReplies,
   markThreadRead,
   putAgentState,
+  replyToDirectPost,
   takeDirectPost,
 } from "./api";
 import { inboxPane } from "./inbox-pane";
@@ -364,7 +365,8 @@ test("a reply sent from the pane reaches the thread, and an Agent reply goes in 
   }
 });
 
-test("a reply the session takes as its own turn says so and links the live view", async ({
+// SLOW(>=2s): an Agent thread read twice, before and after the session answers the taken reply
+test("a reply the session takes as its own turn says it is not yet confirmed until the session answers it, and links the live view", async ({
   browser,
 }) => {
   await setLiveSessions([THREAD_SESSION]);
@@ -392,11 +394,22 @@ test("a reply the session takes as its own turn says so and links the live view"
     const turn = inboxPane(page).locator(`[data-inbox-thread-turn="${followUp.id}"]`);
     await expect(turn).toBeVisible();
     await expect(turn.getByTestId("agent-reply-accepted")).toHaveText(
-      "Taken as a turn of the live conversation."
+      "Accepted as a turn of the live conversation, not yet confirmed in it."
     );
     await expect(turn.getByRole("link", { name: "Live view" })).toHaveAttribute(
       "href",
       `/agents/${THREAD_SESSION.session_id}/live`
+    );
+
+    await replyToDirectPost(
+      followUp.id,
+      { attempt: 1, body: "Holding the mirror." },
+      sessionActor()
+    );
+    await page.reload();
+    await selectRow(page, agentRowId(root));
+    await expect(turn.getByTestId("agent-reply-accepted")).toHaveText(
+      "Accepted as a turn of the live conversation."
     );
   } finally {
     await alice.close();

@@ -656,7 +656,7 @@ test("a Retry of a delivered mention reaches the session again", async ({ browse
     const deliveries = page.getByRole("list", { name: "Mention deliveries" });
     await expect(deliveries.getByRole("listitem")).toHaveCount(2);
     await expect(deliveries).toContainText("sent");
-    await expect(deliveries).not.toContainText("Delivered by an earlier send");
+    await expect(deliveries).not.toContainText("Already sent");
     await expect(deliveries.getByRole("button", { name: "Retry" })).toHaveCount(0);
   } finally {
     await alice.close();
