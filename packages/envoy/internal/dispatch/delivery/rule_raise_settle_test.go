@@ -127,6 +127,73 @@ func TestARuleRaiseStampsASameRepositoryHeadFromItsStoredInputs(t *testing.T) {
 	}
 }
 
+func TestRule21KeepsMainGitHubReadEligibility(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	now := time.Now()
+	checkedAt := now.Add(-2 * ParentPullRequestReadEvery)
+	parentID, forkID := testRepositoryID(parentRepo), testRepositoryID(forkRepo)
+	rows := []struct {
+		name, state, readVia string
+		number, rule, reads int
+	}{
+		{name: "checked installed parent", state: "merged", number: 907, rule: 20},
+		{name: "installed parent under an older rule", state: "merged", number: 908, rule: 19, reads: 1},
+		{name: "checked parent through a fork", state: "merged", readVia: forkRepo, number: 909, rule: 20},
+		{name: "parent through a fork under an older rule", state: "merged", readVia: forkRepo, number: 910, rule: 19, reads: 1},
+		{name: "open head missing its inputs digest", state: "open", number: 911, rule: 20, reads: 1},
+	}
+	pulls := make(map[string]map[string]any, len(rows))
+	for _, row := range rows {
+		head := attributedHeadRow(row.number, nil, sourceNone)
+		head.Repo, head.URL, head.State, head.ReadVia = parentRepo, parentURL(row.number), row.state, row.readVia
+		head.PullRequestID, head.PullRepositoryID = testPullRequestID(parentRepo, row.number), parentID
+		head.EventAt, head.CheckedAt = &checkedAt, &checkedAt
+		payload := parentPullJSON(row.number, head.Title, head.HeadRef, head.HeadSHA, row.state)
+		payload["updated_at"] = checkedAt.Add(time.Second).UTC().Format(time.RFC3339)
+		if row.state == "merged" {
+			head.MergedAt, head.MergeCommitSHA = &checkedAt, fmt.Sprintf("%040x", row.number)
+			head = withReadInputs(head)
+			payload["state"], payload["merged"] = "closed", true
+			payload["merged_at"], payload["merge_commit_sha"] = checkedAt.UTC().Format(time.RFC3339), head.MergeCommitSHA
+		}
+		if err := UpsertPullRequestHead(ctx, pool, nil, head); err != nil {
+			t.Fatalf("store %s: %v", row.name, err)
+		}
+		tag, err := pool.Exec(ctx, `update pull_request_heads set attribution_rule = $3,
+			head_repo = $4, head_repo_id = $5, held_repository_id = $5, read_via = nullif($6, '')
+			where repo = $1 and number = $2 and attribution_complete and checked_at is not null
+				and pull_repository_id = $7 and pull_request_id = $8
+				and (read_inputs_digest is null) = ($9 = 'open')`,
+			parentRepo, row.number, row.rule, forkRepo, forkID, row.readVia, parentID, head.PullRequestID, row.state)
+		if err != nil || tag.RowsAffected() != 1 {
+			t.Fatalf("set the checked fork identity of %s: updated %d rows (%v), want one", row.name, tag.RowsAffected(), err)
+		}
+		pulls[fmt.Sprintf("%s#%d", parentRepo, row.number)] = payload
+	}
+	var owesMove bool
+	if err := pool.QueryRow(ctx, `select exists (select from pull_request_moves_owed)
+		or exists (select from pull_request_moves_retained)`).Scan(&owesMove); err != nil || owesMove {
+		t.Fatalf("fixture has a queued move: %v (%v), want none", owesMove, err)
+	}
+
+	fake := newFakeGitHub(t)
+	reads := &parentReads{}
+	servePulls(t, fake, reads, pulls)
+	reconcile := NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor())
+	if err := reconcile.reconcilePullRequestHeads(ctx, now); err != nil {
+		t.Fatalf("the head pass: %v", err)
+	}
+	if err := reconcile.ReadParentPullRequests(ctx, now); err != nil {
+		t.Fatalf("the parent timer: %v", err)
+	}
+	for _, row := range rows {
+		if got := len(reads.of(fmt.Sprintf("%s#%d", parentRepo, row.number))); got != row.reads {
+			t.Errorf("%s #%d made %d pull request GETs, want %d", row.name, row.number, got, row.reads)
+		}
+	}
+}
+
 func TestARuleRaiseSettlesVerifiedHeadsWithoutReadingItsOverflow(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
