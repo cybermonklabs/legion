@@ -292,19 +292,6 @@ var copyRules = map[string]copyTableRule{
 		},
 		Why: "each issue's workflow run launches belong to that issue's replica, with the run's and the binding's ids remapped as the workflow nodes' are",
 	},
-	"workflow_launch_task_texts": {
-		Table:       copyRuleReplicate,
-		IssueKeyCol: "issue_key",
-		KeyCols:     []string{"issue_key"},
-		UUIDCols:    []string{"run_id", "plan_id"},
-		TextCols:    []string{"text"},
-		PKCols:      []string{"issue_key", "run_id", "launch"},
-		NoEventIDCols: map[string]string{
-			"plan_version": "the version of the plan's document that the text was written from, 0 for a plan with no document",
-		},
-		Why: "the task's text that each launch was given, by the launch it belongs to; it holds a plan's words, and the launch's binding id, which each replica's text names " +
-			"as its source's",
-	},
 	"workflow_run_launch_seals": {
 		Table:         copyRuleReplicate,
 		IssueKeyCol:   "issue_key",
