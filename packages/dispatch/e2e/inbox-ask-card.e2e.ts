@@ -255,16 +255,20 @@ for (const width of [1440, 1024, 390]) {
 }
 
 // SLOW(>=2s): six issues of one question each, every strip title read at 390 px.
-test("at 390 px a short issue title that has the room stands whole in the head @phone", async ({
-  page,
-}) => {
-  await page.addInitScript((family) => {
+function drawInAppTypeface(page: Page): Promise<unknown> {
+  return page.addInitScript((family) => {
     document.addEventListener("DOMContentLoaded", () => {
       const drawn = document.createElement("style");
       drawn.textContent = `* { font-family: "${family}" !important; }`;
       document.head.append(drawn);
     });
   }, TYPEFACE);
+}
+
+test("at 390 px a short issue title that has the room stands whole in the head @phone", async ({
+  page,
+}) => {
+  await drawInAppTypeface(page);
   await createProject({ key: "CARD", name: "Card" });
   const seeded: { id: string; title: string }[] = [];
   for (const title of ["Ledger", "Rollback", "Runbook", "Leases", "Release train", "Audit log"]) {
@@ -465,6 +469,7 @@ for (const width of [1440, 1024, 390, 360]) {
   test(`at ${width} px the head of an answered question's thread stands still when its read lands${phone}`, async ({
     page,
   }) => {
+    if (width < 1024) await drawInAppTypeface(page);
     await createProject({ key: "CARD", name: "Card" });
     const issue = await createIssue({
       project: "CARD",
@@ -480,6 +485,7 @@ for (const width of [1440, 1024, 390, 360]) {
   test(`at ${width} px the head of an open question's thread stands still when its read lands, at each urgency${phone}`, async ({
     page,
   }) => {
+    if (width < 1024) await drawInAppTypeface(page);
     await createProject({ key: "CARD", name: "Card" });
     await setLiveSessions([THREAD_SESSION]);
     for (const [urgency, word] of [
