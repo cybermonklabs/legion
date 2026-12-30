@@ -222,7 +222,8 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 		if parked, err := e.managingParentPark(ctx, tx, left, fact); err != nil || parked {
 			return intake.Result{}, err
 		}
-		return intake.Result{}, e.leaveHolding(ctx, tx, left, fact.Status, movedBy(fact), fact.PersonActor != "" || controllerStatusWrite(fact), stopSeq(fact), kept...)
+		actor := parkStopActor(fact)
+		return intake.Result{}, e.leaveHolding(ctx, tx, left, fact.Status, movedBy(fact), actor != record.StopActorUnnamed, stopSeq(fact), actor, kept...)
 	}
 	if fact.Status == "todo" && claim.IsTreeRoot(issue.Key, issue.Tree) && !issue.Readmittable() && record.HeldFor(*issue, record.HoldTaskStopped) {
 		return intake.Result{}, e.releaseStoppedRoot(ctx, tx, *issue, fact)
@@ -310,7 +311,7 @@ func (e *Engine) labelRemoved(ctx context.Context, tx pgx.Tx, issue record.Issue
 			return false, nil
 		}
 	}
-	return true, e.leaveHolding(ctx, tx, issue, labelRemovedLeave, movedBy(fact), true, labelStopSeq(fact))
+	return true, e.leaveHolding(ctx, tx, issue, labelRemovedLeave, movedBy(fact), true, labelStopSeq(fact), record.StopActorUnnamed)
 }
 
 func RunsNextChange(issue record.Issue) bool {
@@ -328,6 +329,18 @@ func (e *Engine) keepNextChange(ctx context.Context, tx pgx.Tx, issue record.Iss
 // Dispatch marked status_role controller that intake reads as the controller's request.
 func controllerStatusWrite(fact intake.DispatchIssue) bool {
 	return fact.ControllerMove() || fact.ControllerStatusMove || fact.Requester == claim.RoleController
+}
+
+func parkStopActor(fact intake.DispatchIssue) string {
+	switch {
+	case fact.PersonActor != "":
+		return record.StopActorOf("user", fact.PersonActor, false)
+	case controllerStatusWrite(fact):
+		return record.StopActorController
+	case fact.ActorSession != "":
+		return record.StopActorOf("session", fact.ActorSession, false)
+	}
+	return record.StopActorUnnamed
 }
 
 // TodoMoveClearsStop is an authorized move of issue back to todo: the issue's own status change to
