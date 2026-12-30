@@ -68,6 +68,18 @@ const tells =
     },
   });
 
+const keepsQuiet =
+  (kind: RoleNotice["kind"]): Change =>
+  ({ host }) => ({
+    host: {
+      give: (item) => host.give(item),
+      tell: (role, notice) => {
+        if (notice.kind !== kind) host.tell(role, notice);
+      },
+      tellSession: (notice) => host.tellSession(notice),
+    },
+  });
+
 const tellsFirst =
   (isTold: boolean): Change =>
   ({ host }) => ({
@@ -267,6 +279,41 @@ export const BROKEN_CLIENTS: Readonly<Record<string, BrokenClient>> = {
       "beat",
     ],
     fault: "no claim goes with the heartbeat after new rights",
+  },
+  "says nothing of another session that has the role": {
+    breaks: keepsQuiet("lost"),
+    order: [...HELD, "other takes"],
+    fault: "another session has the role, and the host last heard held",
+  },
+  "says nothing of another process that has the role": {
+    breaks: keepsQuiet("pending"),
+    order: ["earlier process holds", "want", "claim served"],
+    fault: "another process of the session has the role, and the host last heard nothing",
+  },
+  "gives a role up after the leases are lost": {
+    breaks: hears((answer) =>
+      answer.result === "claim_again" ? { result: "superseded" } : answer
+    ),
+    order: ["other takes", "want", "other releases", "claim served", "leases are lost", "push"],
+    fault: "nobody came between, and the session has no role",
+  },
+  "refuses to hear that its claim by force has been refused": {
+    breaks: hears((answer, { verb }) =>
+      verb === "claim" && answer.result === "refused"
+        ? { result: "unavailable", retry_after_ms: 1_000 }
+        : answer
+    ),
+    order: ["other takes", "take", "other takes", "claim served"],
+    fault: "a claim by force goes for a wish that has ended",
+  },
+  "claims by force after a refusal for its rights": {
+    breaks: hears((answer, { verb }) =>
+      verb === "claim" && answer.result === "refused"
+        ? { result: "unavailable", retry_after_ms: 1_000 }
+        : answer
+    ),
+    order: ["other takes", "rights go", "take", "claim served"],
+    fault: "a claim by force goes for a wish that has ended",
   },
   "waits with its look though the epoch has ended": {
     breaks: swallows(({ verb }, nth) => verb === "read" && nth > 1),
