@@ -1121,14 +1121,17 @@ func (r *stepModelsLive) seed() {
 	t := r.t
 	t.Helper()
 	ctx := context.Background()
-	for _, issue := range r.issues {
+	for i, issue := range r.issues {
 		if err := store.Transact(ctx, r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-			return recordtest.WriteIssue(ctx, tx, r.records, record.Issue{
+			if err := recordtest.WriteIssue(ctx, tx, r.records, record.Issue{
 				Key: issue.key, Repo: liveRepo, DefaultBranch: "main", GitHubRepo: liveRepo, Tree: issue.key, Project: r.cfg.Project,
 				Title: issue.title, Phase: phase.Admitted, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress",
 				Rank: issue.rank, LastDispatchSeq: issue.lastSeq, HandedOver: true,
-			})
-
+			}); err != nil {
+				return err
+			}
+			_, err := tx.Exec(ctx, `insert into slots (issue, index, admitted_at) values ($1, $2, now())`, issue.key, i)
+			return err
 		}); err != nil {
 			t.Fatalf("seed %s: %v", issue.key, err)
 		}
