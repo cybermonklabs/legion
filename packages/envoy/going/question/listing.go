@@ -564,7 +564,7 @@ func (a *answer) show(ctx context.Context, l listing) error {
 	group, within := groupings[l.group], ""
 	groups, unheld := l.chain.Run(l.rows)
 	// No row holds the group's field where nobody holds a claim, so all the rows are one group.
-	if one := unheld != nil || len(groups) == 1; grouped && (unheld != nil || l.shape != shapeChart && (itemsAsked || one)) {
+	if one := unheld != nil || len(groups) == 1; grouped && (unheld != nil || l.shape != shapeChart && (itemsAsked && !l.asks || one)) {
 		grouped, l.chain = false, l.filters()
 		if !one {
 			within = group.field

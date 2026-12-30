@@ -658,6 +658,46 @@ func TestEveryGroupThatAQuestionNamesIsDrawnFromTheRowsOfTheAPI(t *testing.T) {
 	}
 }
 
+func TestAsksThatAreListedByAGroupAreCountedInItsTable(t *testing.T) {
+	saved := `{"items":[{"id":"a1","issue_key":"OPS-1","state":"open","question":"Which berth?","waiting_on_person":"ana@example.com"},` +
+		`{"id":"a2","issue_key":"FERRY-3","state":"answered","question":"Which pier?","waiting_on_person":"gus@example.com"},` +
+		`{"id":"a3","issue_key":"FERRY-4","state":"open","question":"Which day?","waiting_on_person":"gus@example.com"}],"total":3}`
+	for _, c := range []struct {
+		group string
+		want  map[any]string
+	}{
+		{"project", map[any]string{"OPS": "1", "FERRY": "2"}},
+		{"ask_state", map[any]string{"open": "2", "answered": "1"}},
+		{"ask_waiting_on", map[any]string{"ana@example.com": "1", "gus@example.com": "2"}},
+	} {
+		for _, items := range []bool{true, false} {
+			run := opsRun(3, "Dispatch holds 3 asks.")
+			run.reads["/api/v2/asks?limit=200&offset=0&state=all"] = saved
+			run.yes = map[string]bool{aspectAskListing: true, pickItems: items}
+			run.picks = map[string]string{pickShape: shapeTable, pickGroup: c.group, pickStatus: "any", pickWaitingOn: "any"}
+			words := "list all asks " + groupings[c.group].words
+			if !items {
+				words = "how many asks are there " + groupings[c.group].words
+			}
+			answered, err := Answer(t.Context(), drawingRun{run}, Request{Words: words, Now: noon})
+			if err != nil || len(answered.Blocks) != 1 {
+				t.Errorf("%q draws %d tables, error %v, want one: %+v", words, len(answered.Blocks), err, run.drawn)
+				continue
+			}
+			got, column := map[any]string{}, groupColumn(c.group, groupings[c.group])
+			for _, row := range answered.Blocks[0].Rows {
+				got[row[column]] = fmt.Sprint(row[asksColumn])
+			}
+			if !maps.Equal(got, c.want) {
+				t.Errorf("%q draws %v, want %v", words, got, c.want)
+			}
+			if facts := factsOf(run); !strings.Contains(facts, "Which berth?") || !strings.Contains(facts, "Which pier?") {
+				t.Errorf("%q gives the writer no asks to name:\n%.900s", words, facts)
+			}
+		}
+	}
+}
+
 func TestIssuesThatAreAskedForByAGroupAreListedInTheirGroups(t *testing.T) {
 	rows := []map[string]any{
 		{"key": "OPS-1", "title": "Quote commas", "status": "todo", "priority": nil, "assignee": "gus@example.com", "labels": []any{"bug"}},
