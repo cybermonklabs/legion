@@ -133,8 +133,11 @@ SETTINGS select_sequential_consistency = 1;
 
 CREATE OR REPLACE VIEW events.git_merge_registrations
 DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
-SELECT version, project, lower(repository) AS repository, arrayMap(n -> lower(n), former_names) AS former_names, start_at
-FROM events.code_repositories FINAL;
+SELECT registered.version AS version, registered.project AS project, lower(registered.repository) AS repository,
+       arrayMap(n -> lower(n), registered.former_names) AS former_names, registered.start_at AS start_at
+FROM (SELECT materialize(toLowCardinality('all')) AS partition) AS whole
+INNER JOIN events.code_repositories AS registered FINAL ON registered._partition_id = whole.partition
+SETTINGS join_algorithm = 'direct';
 
 CREATE OR REPLACE VIEW events.git_merge_newest AS
 WITH
@@ -164,81 +167,20 @@ WITH
                         FROM (SELECT arrayJoin(streams) AS stream)), length(files), 0))) AS fact_row
          FROM events.git_merge_fact_versions
          WHERE project = scope OR scope = '') AS f) AS stored_facts,
-    ['registered', 'registration_outdated', 'registration_unknown', 'registration_unmatched', 'registration_broken', 'repository_unnamed']
-        AS registrations,
-    arrayMap(stream -> (stream.1, stream.2), streams) AS known_names,
-    arrayMap(stream -> (stream.1, stream.2, stream.7.1), streams) AS latest_commits,
-    judged AS (
-        SELECT entry.1 AS project, entry.2 AS repo, entry.3 AS number, entry.4 AS verdict
-        FROM (
-            SELECT arrayJoin(arrayConcat(
-                       [(owner, name, latest.1, if(hasAny(ids, named_by_others), 'shared', 'unshared')),
-                        (owner, name, latest.1, multiIf(
-                            latest.4 < active_version, 'registration_outdated',
-                            latest.4 > active_version, 'registration_unknown',
-                            length(listed) != 1 OR listed[1].5 != 1, 'registration_unmatched',
-                            NOT arrayAll(segment -> segment.9 != 'complete' OR (has(continued, segment.1)
-                                    AND arrayAll(number -> number < segment.1 OR has(continued, number), registry_versions)), latest.8),
-                                'registration_broken',
-                            NOT hasAll(named_by_owner, ids), 'repository_unnamed',
-                            'registered'))],
-                       arrayFlatten(arrayMap(e -> arrayMap(former -> (owner, name, toUInt64(e.1), concat('former name ', former)), e.3),
-                           arrayFilter(e -> e.2 = name, entries))))) AS entry
-            FROM (
-                SELECT s.owner AS owner, s.name AS name, s.ids AS ids, s.latest AS latest, r.entries AS entries,
-                       r.registry_versions AS registry_versions, n.named_by_owner AS named_by_owner, n.named_by_others AS named_by_others,
-                       arrayMax(arrayPushBack(registry_versions, 0)) AS active_version,
-                       arrayFilter(e -> e.1 = active_version AND e.2 = name, entries) AS listed,
-                       arrayFilter(e -> e.2 = name OR has(listed[1].3, e.2), entries) AS related,
-                       arrayFilter(number -> arrayMap(e -> e.4, arrayFilter(e -> e.1 = number AND (e.2 = name
-                               OR NOT arrayExists(own -> own.1 = number AND own.2 = name AND has(own.3, e.2), related)), related)) = [listed[1].4],
-                           registry_versions) AS continued
-                FROM (
-                    SELECT stream.1 AS owner, stream.2 AS name, stream.3 AS ids, stream.7 AS latest
-                    FROM (SELECT arrayJoin(streams) AS stream)) AS s
-                LEFT JOIN (
-                    SELECT row_project, groupArray((row_version, repository, former_names, start_at, listings)) AS entries,
-                           arrayFilter(number -> number > 0, any(numbers)) AS registry_versions
-                    FROM (
-                        SELECT row_project, row_version, repository, former_names, start_at,
-                               count() OVER (PARTITION BY row_version, repository) AS listings, groupUniqArray(row_version) OVER () AS numbers
-                        FROM (
-                            SELECT toString(project) AS row_project, version AS row_version, repository, former_names, start_at
-                            FROM events.git_merge_registrations
-                            WHERE version > if(empty(streams), 4294967295, 0) AND length(stored_facts) >= 0
-                            UNION ALL
-                            SELECT stream.1 AS row_project, 0 AS row_version, '' AS repository, [] AS former_names,
-                                   toDateTime64(0, 3, 'UTC') AS start_at
-                            FROM (SELECT arrayJoin(streams) AS stream)))
-                    GROUP BY row_project) AS r ON r.row_project = s.owner
-                LEFT JOIN (
-                    SELECT row_project, groupArrayIf(id, named = 1) AS named_by_owner, groupArrayIf(id, namings > named) AS named_by_others
-                    FROM (
-                        SELECT row_project, id, named, sum(named) OVER (PARTITION BY id) AS namings
-                        FROM (
-                            SELECT row_project, id, max(given) AS named
-                            FROM (
-                                SELECT toString(project) AS row_project, repository_id AS id, 1 AS given
-                                FROM events.git_merge_repository_projects
-                                WHERE repository_id IN (SELECT arrayJoin(arrayFlatten(tupleElement(streams, 3)))) AND length(stored_facts) >= 0
-                                UNION ALL
-                                SELECT stream.1 AS row_project, arrayJoin(stream.3) AS id, 0 AS given
-                                FROM (SELECT arrayJoin(streams) AS stream))
-                            GROUP BY row_project, id))
-                    GROUP BY row_project) AS n ON n.row_project = s.owner))),
-    (SELECT groupUniqArrayArray(held)
+    (SELECT groupArray((r.version, toString(r.project), r.repository, r.former_names, r.start_at))
+     FROM (SELECT length(stored_facts) AS read_before) AS f
+     CROSS JOIN events.git_merge_registrations AS r) AS registry,
+    (SELECT groupUniqArray((naming.repository_id, toString(naming.project)))
      FROM (
-         SELECT arrayFilter(entry -> entry IN (SELECT project, repo, number, verdict FROM judged), arrayConcat(
-                    if(has(latest_commits, (toString(project), repo, seq)),
-                        arrayMap(verdict -> (toString(project), repo, seq, verdict), arrayPushBack(registrations, 'unshared')), []),
-                    if(seq = 1 OR has(latest_commits, (toString(project), repo, seq)),
-                        arrayMap(known -> (toString(project), repo, toUInt64(registration_version), concat('former name ', known.2)),
-                            arrayFilter(known -> known.1 = toString(project), known_names)), []))) AS held
-         FROM events.git_merge_publications
-         WHERE (project = scope OR scope = '') AND phase = 'commit'
-             AND ((toString(project), repo, seq, '') IN (SELECT project, repo, number, verdict FROM judged) OR repo != ''))) AS standings,
-    held_standings AS (
-        SELECT entry.1 AS project, entry.2 AS repo, entry.3 AS number, entry.4 AS verdict FROM (SELECT arrayJoin(standings) AS entry)),
+         SELECT arrayJoin(arrayDistinct(arrayFlatten(tupleElement(streams, 3)))) AS id
+         FROM (SELECT length(registry) AS read_before)) AS wanted
+     INNER JOIN events.git_merge_repository_projects AS naming ON naming.repository_id = wanted.id
+     SETTINGS join_algorithm = 'direct') AS repository_projects,
+    arrayDistinct(tupleElement(registry, 1)) AS registry_versions,
+    arrayMax(arrayPushBack(registry_versions, 0)) AS active_version,
+    registrations AS (
+        SELECT entry.1 AS version, entry.2 AS project, entry.3 AS repository, entry.4 AS former_names, entry.5 AS start_at
+        FROM (SELECT arrayJoin(registry) AS entry)),
     stream_rows AS (
         SELECT stream.1 AS project, stream.2 AS repo, stream.3 AS ids, stream.4 AS named_ids, stream.5 AS last_seq, stream.6 AS all_receipts,
                stream.7 AS latest
@@ -258,10 +200,40 @@ WITH
                latest.5 AS repository_id, latest.6 AS ref, latest.7 AS facts, latest.8 AS segments, latest.9 AS base_version
         FROM stream_rows
         WHERE latest.1 > 0),
+    listed_now AS (
+        SELECT repository AS repo, count() AS listings, any(project) AS owner, any(former_names) AS owner_former_names,
+               any(start_at) AS owner_start_at
+        FROM registrations
+        WHERE version = active_version
+        GROUP BY repo),
+    continued AS (
+        SELECT project, repo, groupArray(number) AS numbers
+        FROM (
+            SELECT l.owner AS project, l.repo AS repo, r.version AS number, any(l.owner_start_at) AS start_now,
+                   groupArrayArrayIf(r.former_names, r.repository = l.repo) AS names_left, groupArray((r.repository, r.start_at)) AS entries
+            FROM listed_now AS l
+            INNER JOIN registrations AS r ON r.project = l.owner
+            WHERE l.listings = 1 AND (r.repository = l.repo OR has(l.owner_former_names, r.repository))
+            GROUP BY project, repo, number)
+        WHERE arrayMap(entry -> entry.2, arrayFilter(entry -> entry.1 = repo OR NOT has(names_left, entry.1), entries)) = [start_now]
+        GROUP BY project, repo),
     registered AS (
-        SELECT project, repo, number AS seq, if(verdict = 'registered', '', verdict) AS registration
-        FROM held_standings
-        WHERE has(registrations, verdict)),
+        SELECT n.project AS project, n.repo AS repo,
+               multiIf(
+                   n.registration_version < active_version, 'registration_outdated',
+                   n.registration_version > active_version, 'registration_unknown',
+                   l.listings != 1 OR l.owner != n.project, 'registration_unmatched',
+                   NOT arrayAll(segment -> segment.9 != 'complete' OR (has(c.numbers, segment.1)
+                           AND arrayAll(number -> number < segment.1 OR has(c.numbers, number), registry_versions)), n.segments),
+                       'registration_broken',
+                   (n.project, n.repo) IN (
+                       SELECT project, repo FROM (SELECT project, repo, arrayJoin(ids) AS id FROM stream_rows)
+                       WHERE (id, project) NOT IN (SELECT entry.1, entry.2 FROM (SELECT arrayJoin(repository_projects) AS entry))),
+                       'repository_unnamed',
+                   '') AS registration
+        FROM newest AS n
+        LEFT JOIN listed_now AS l ON l.repo = n.repo
+        LEFT JOIN continued AS c ON c.project = n.project AND c.repo = n.repo),
     commits AS (
         SELECT project, repo, seq, version, base_version, registration_version, stored, claimed,
                claimed AND count() OVER (number ORDER BY stored) = 1 AND count() OVER (attempt ORDER BY stored) = 1 AS usable,
@@ -280,9 +252,8 @@ WITH
     links AS (
         SELECT c.project AS project, c.repo AS repo, c.seq AS seq, c.version AS version, c.claimed AS claimed, c.ambiguous AS ambiguous,
                c.usable AS usable,
-               if(c.usable AND c.seq = 1 AND former.stored < c.stored
-                   AND (c.project, c.repo, toUInt64(c.registration_version), concat('former name ', former.repo)) IN (
-                       SELECT project, repo, number, verdict FROM held_standings),
+               if(c.usable AND c.seq = 1 AND former.stored < c.stored AND (c.registration_version, c.project, c.repo, former.repo) IN (
+                   SELECT version, project, repository, arrayJoin(former_names) FROM registrations),
                    former.version, '') AS parent,
                multiIf(parent != '', least(former.reused, former.superseded), c.before.1 = c.base_version, c.before.2, 0) AS replaced,
                multiIf(NOT c.usable, 'unusable', c.base_version = '', 'start', c.stored < replaced, 'proven', 'broken') AS link
@@ -355,14 +326,15 @@ WITH
         SELECT id FROM (
             SELECT project, arrayJoin(ids) AS id FROM stream_rows
             UNION ALL
+            SELECT entry.2 AS project, entry.1 AS id FROM (SELECT arrayJoin(repository_projects) AS entry)
+            UNION ALL
             SELECT project, repository_id AS id FROM fact_rows)
         GROUP BY id HAVING uniqExact(project) > 1)
 SELECT newest.project AS project, newest.repo AS repo, newest.seq AS seq, newest.version AS version, newest.run_at AS run_at,
        newest.registration_version AS registration_version, newest.repository_id AS repository_id, newest.ref AS ref,
        length(newest.facts) AS facts,
-       (newest.project, newest.repo, newest.seq, 'unshared') NOT IN (SELECT project, repo, number, verdict FROM held_standings)
-           OR (newest.project, newest.repo) IN (
-               SELECT project, repo FROM (SELECT project, repo, arrayJoin(ids) AS id FROM stream_rows) WHERE id IN (SELECT id FROM shared))
+       (newest.project, newest.repo) IN (
+           SELECT project, repo FROM (SELECT project, repo, arrayJoin(ids) AS id FROM stream_rows) WHERE id IN (SELECT id FROM shared))
            AS named_elsewhere,
        multiIf(
            getSetting('use_query_cache'), 'query_cache_enabled',
@@ -377,8 +349,7 @@ SELECT newest.project AS project, newest.repo AS repo, newest.seq AS seq, newest
            held.uncommitted > 0, 'facts_uncommitted',
            arrayExists(origin -> NOT arrayExists(
                    (stream, hop) -> stream.1 = origin.1 AND origin.2 BETWEEN stream.2 AND stream.3
-                       AND arrayAll(former -> has(standings, (newest.project, newest.repo, toUInt64(newest.registration_version),
-                               concat('former name ', former.1))), arraySlice(lineage, 2, hop - 1)),
+                       AND arrayAll(former -> has(registrations.former_names, former.1), arraySlice(lineage, 2, hop - 1)),
                    lineage, arrayEnumerate(lineage)), origins),
                'facts_outside_history',
            held.outdated > 0, 'proofs_out_of_order',
@@ -395,8 +366,10 @@ SELECT newest.project AS project, newest.repo AS repo, newest.seq AS seq, newest
 FROM newest
 LEFT ANY JOIN histories ON histories.project = newest.project AND histories.repo = newest.repo
     AND histories.version = newest.version
+LEFT ANY JOIN registrations ON registrations.version = newest.registration_version
+    AND registrations.project = newest.project AND registrations.repository = newest.repo
 LEFT JOIN held ON held.project = newest.project AND held.repo = newest.repo
-LEFT ANY JOIN registered ON registered.project = newest.project AND registered.repo = newest.repo AND registered.seq = newest.seq
+LEFT ANY JOIN registered ON registered.project = newest.project AND registered.repo = newest.repo
 SETTINGS select_sequential_consistency = 0;
 
 CREATE OR REPLACE VIEW events.git_merge_served
@@ -424,6 +397,6 @@ FROM (
                            tip_inclusive String, covered_from DateTime64(3, \'UTC\'), covered_until DateTime64(3, \'UTC\'),
                            extended_at Nullable(DateTime64(3, \'UTC\')), state LowCardinality(String), reason LowCardinality(String)))') AS intervals
             FROM events.git_merge_newest))) AS answer)
-SETTINGS select_sequential_consistency = 0, use_index_for_in_with_subqueries = 1, use_index_for_in_with_subqueries_max_values = 0,
-    max_rows_to_read = 0, max_bytes_to_read = 0, max_rows_to_read_leaf = 0, max_bytes_to_read_leaf = 0, max_rows_in_set = 0, max_bytes_in_set = 0,
-    max_rows_in_join = 0, max_bytes_in_join = 0, max_rows_to_group_by = 0, max_rows_to_sort = 0, max_bytes_to_sort = 0;
+SETTINGS select_sequential_consistency = 0, max_rows_to_read = 0, max_bytes_to_read = 0, max_rows_to_read_leaf = 0,
+    max_bytes_to_read_leaf = 0, max_rows_in_set = 0, max_bytes_in_set = 0, max_rows_in_join = 0, max_bytes_in_join = 0,
+    max_rows_to_group_by = 0, max_rows_to_sort = 0, max_bytes_to_sort = 0;

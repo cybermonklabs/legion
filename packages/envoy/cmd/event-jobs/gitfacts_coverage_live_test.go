@@ -948,9 +948,9 @@ func TestMergeCoverageNamesLive(t *testing.T) {
 	w := l.world(t, repository)
 	w.land(1, 10)
 	w.mustRun(60)
-	ctx, id, fact := t.Context(), uint64(unnamed), w.store.stored[0].coverageFactRow
+	ctx, id, row := t.Context(), uint64(unnamed), l.rival(w)
+	fact := w.store.stored[0].coverageFactRow
 	fact.RepositoryID, fact.FactID, fact.Version = id, uuid.NewString(), uuid.NewString()
-	row := l.rival(w)
 	row.RepositoryID, row.Facts, row.Segments = &id, []namedFact{}, []coverageInterval{{RegistrationVersion: 1, RepositoryID: &id, Ref: row.Ref, From: stampOf(minute(0)), Until: stampOf(minute(1)), State: "partial", Reason: "ref_log_gap"}}
 	confirmation := claimOf(row)
 	confirmation.Phase = "confirm"
@@ -983,7 +983,7 @@ func TestMergeCoverageNamesLive(t *testing.T) {
 	refused("without a name")
 	name := string(rowsBody([]repositoryName{{id, coverageProject}}))
 	for _, quorum := range []string{"0", "1"} {
-		err := l.store().replicas[0].client.Exec(ctx, "INSERT INTO "+nameRows+" SETTINGS insert_quorum = "+quorum+", insert_quorum_parallel = 0 FORMAT JSONEachRow\n"+name)
+		err := l.store().replicas[0].client.Exec(ctx, "INSERT INTO "+nameRows+" SETTINGS async_insert = 0, insert_quorum = "+quorum+", insert_quorum_parallel = 0 FORMAT JSONEachRow\n"+name)
 		if !telemetry.IsCode(err, 469) || !strings.Contains(err.Error(), "`on_every_replica`") {
 			t.Errorf("a name with a quorum of %s = %v; want a refusal by the constraint on_every_replica", quorum, err)
 		}
