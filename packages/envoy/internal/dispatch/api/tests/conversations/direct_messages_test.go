@@ -457,6 +457,99 @@ func TestReferencesReadAnIssueReplyByItsMovedRootsConversation(t *testing.T) {
 	}
 }
 
+func TestUnreadableRepliesDoNotCrowdOutAReadableMessagePrefix(t *testing.T) {
+	t.Parallel()
+	handler, database, root, _, _ := testserver.DirectConversationFrom(t, "alice")
+	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Short message references", "A spec.")
+	const (
+		prefix        = "e0000020"
+		otherPrefix   = "f0000020"
+		readableBody  = "The meeting starts at noon."
+		otherBody     = "The meeting room is available."
+		hiddenAuthor  = "s-prefix-private-replier"
+		hiddenExcerpt = "The private draft needs review."
+		replyCount    = 10
+	)
+	readableID := apitest.ChosenID(prefix, replyCount+1)
+	otherID := apitest.ChosenID(otherPrefix, 1)
+	apitest.SeedExec(t, database, "two readable issue messages with distinct prefixes", `
+		insert into messages (id, issue_key, author, body)
+		values ($1::uuid, $2, $3::jsonb, $4), ($5::uuid, $2, $3::jsonb, $6)
+	`, readableID, issue.Key, apitest.IdPrefixAuthor, readableBody, otherID, otherBody)
+
+	replyIDs := make([]string, replyCount)
+	for index := range replyIDs {
+		replyIDs[index] = apitest.ChosenID(prefix, index+1)
+	}
+	hidden := append([]string{root.ID, root.Body, hiddenAuthor, hiddenExcerpt}, replyIDs...)
+	baseRef := "dispatch://" + issue.Key + "/message/"
+	singlePath := "/references?" + url.Values{"to": {baseRef + prefix}}.Encode()
+	targetRefs := []string{baseRef + prefix, baseRef + otherPrefix}
+	batchPath := "/reference-targets?" + url.Values{"ref": targetRefs}.Encode()
+	caller := apitest.BearerCaller("a bearer without a session", "agent-token", "")
+
+	checkReads := func(stage string) {
+		for _, version := range []string{"v1", "v2"} {
+			for _, trees := range []bool{false, true} {
+				t.Run(fmt.Sprintf("%s/%s/trees=%t", stage, version, trees), func(t *testing.T) {
+					read := func(t *testing.T, path string) *httptest.ResponseRecorder {
+						t.Helper()
+						response := apitest.ReadDirectAs(handler, caller, "/api/"+version+path, trees)
+						body := response.Body.String()
+						for _, value := range hidden {
+							if strings.Contains(body, value) {
+								t.Errorf("response exposed %q from the unreadable conversation: %s", value, body)
+							}
+						}
+						return response
+					}
+					t.Run("references", func(t *testing.T) {
+						response := apitest.WantStatus(t, "resolve the readable message prefix", read(t, singlePath), http.StatusOK)
+						node := apitest.DecodeBody[core.GraphReferencesRead](t, response).Node
+						if node.Kind != "message" || node.ID != readableID || node.Ref != baseRef+readableID {
+							t.Errorf("resolved node kind=%q id=%q ref=%q, want message %s at %s", node.Kind, node.ID, node.Ref, readableID, baseRef+readableID)
+						}
+					})
+					t.Run("reference-targets", func(t *testing.T) {
+						response := apitest.WantStatus(t, "resolve two message prefixes in a batch", read(t, batchPath), http.StatusOK)
+						var targets []displaymodel.ReferenceTarget
+						if version == "v1" {
+							targets = apitest.DecodeBody[displaymodel.ReferenceTargets](t, response).Targets
+						} else {
+							targets = apitest.DecodeBody[core.Page[displaymodel.ReferenceTarget]](t, response).Items
+						}
+						if len(targets) != len(targetRefs) {
+							t.Fatalf("got %d targets, want %d: %s", len(targets), len(targetRefs), response.Body)
+						}
+						for index, name := range []string{readableBody, otherBody} {
+							target := targets[index]
+							if target.Ref != targetRefs[index] || target.Kind != "message" || target.Gone || target.Ambiguous ||
+								target.Name != name || target.Author == nil || target.Author.Kind != "user" || target.Author.ID != "alice" {
+								t.Errorf("target for %s should name %q by alice, present and unambiguous: %s", targetRefs[index], name, response.Body)
+							}
+						}
+					})
+				})
+			}
+		}
+	}
+
+	checkReads("before_unreadable_replies")
+	apitest.SeedExec(t, database, "issue-attached replies to the direct root with earlier matching IDs", `
+		insert into messages (id, issue_key, author, body, in_reply_to)
+		select reply.id::uuid, $2, jsonb_build_object('kind', 'session', 'id', $3::text), $4, $5::uuid
+		from unnest($1::text[]) as reply(id)
+	`, replyIDs, issue.Key, hiddenAuthor, hiddenExcerpt, root.ID)
+	t.Run("direct_reply_requires_a_session", func(t *testing.T) {
+		denied := apitest.WantStatus(t, "read an unreadable reply by its whole ID",
+			apitest.ReadDirectAs(handler, caller, "/api/v1/messages/"+replyIDs[0], false), http.StatusBadRequest)
+		if code := apitest.ResponseCode(t, denied); code != "SESSION_REQUIRED" {
+			t.Errorf("whole-ID reply read returned %q, want SESSION_REQUIRED: %s", code, denied.Body)
+		}
+	})
+	checkReads("after_unreadable_replies")
+}
+
 // An edge whose other end is a direct message is listed only to a caller its conversation admits
 // (GET /api/v1/messages/{id}), on both routes, with or without display trees: to any other caller the
 // item that cites the message lists no edge to it, so its answer carries none of the message's node,
