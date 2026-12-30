@@ -2515,10 +2515,11 @@ database keeps for it, the stream may have passed events that the consumer never
 daemon then reads every issue of its project the same way, in one listing; at boot, the boot's own
 listing is that read. Neither
 read writes anything to Dispatch of its own: a write either queues through the outbox, as that
-event's own write would, or does not happen. Each field it repairs is logged at `WARN` as
-`workflow: the issue reconcile repaired the daemon's copy of an issue from Dispatch`, naming the
-issue, the field, both values and `repairs_total`, the count since the daemon started. A read that
-fails, and an issue the read left out of the daemon's decision, are read again on the daemon's own
+event's own write would, or does not happen. The daemon writes no line for a field that it repairs
+this way. A read that fails is logged at `WARN` as `workflow: the issue reconcile could not read an
+issue from Dispatch; it reads it again`, or for the listing as `workflow: the issue reconcile could
+not read Dispatch's listing; it reads it again`. A read that could not be applied is logged as
+`could not reconcile current admission work`. The daemon reads each of these again on its own
 backoff; where Dispatch answers nothing at all, the reads after it wait for that backoff too.
 
 An operator acts on the records with `legion intake replay` and `legion intake discard`

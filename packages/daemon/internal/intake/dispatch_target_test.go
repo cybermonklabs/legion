@@ -375,8 +375,9 @@ func TestAnOpenEventOnNoneOfTheFiltersLeavesTheDispatchTargetUnknown(t *testing.
 
 // The two calls share one NATS connection, whose locks order most of their passes, so the race
 // detector sees a race between them only in some of many passes.
+//
+//nolint:paralleltest // its reads open probes under one name inside dispatchTargetBound, a wall-clock bound the load of tests beside it can cross.
 func TestADispatchTargetMayBeReadBesideAChangeOfTheRankProjects(t *testing.T) {
-	t.Parallel()
 	const changes = 200
 	ctx := testwait.Context(t)
 	js, _ := testJetStream(t)
