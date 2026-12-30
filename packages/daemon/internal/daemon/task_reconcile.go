@@ -483,27 +483,10 @@ func (q *taskIssueQueue) applyStopNotice(ctx context.Context, event int64, fact 
 }
 
 func (q *taskIssueQueue) doneMovedBeforeNotice(ctx context.Context, recipient record.Issue, seq int64) (int64, error) {
-	if !recipient.Behind(seq - 1) {
-		return 0, nil
-	}
 	if done, err := q.stopShowsDone(ctx, recipient); err != nil || !done {
 		return 0, err
 	}
-	moved, err := intake.ReadNewestStatusChangeThrough(ctx, q.work.dispatch.EventsPage, recipient.Key, recipient.LastDispatchSeq, seq-1)
-	if err != nil {
-		return 0, fmt.Errorf("read the event log of %s from %d through %d for a move before its stop notice at %d: %w", recipient.Key, recipient.LastDispatchSeq, seq-1, seq, err)
-	}
-	if moved == nil || moved.Status == record.DoneStatus {
-		return 0, nil
-	}
-	current, err := q.readTaskIssue(ctx, "read the recipient of a stop notice after its event log", recipient.Key)
-	if err != nil || current == nil || current.Generation != recipient.Generation || !current.Behind(moved.Seq) {
-		return 0, err
-	}
-	if done, err := q.stopShowsDone(ctx, *current); err != nil || !done {
-		return 0, err
-	}
-	return moved.Seq, nil
+	return recipient.LastDispatchSeq + 1, nil
 }
 
 func (q *taskIssueQueue) stopShowsDone(ctx context.Context, recipient record.Issue) (bool, error) {
