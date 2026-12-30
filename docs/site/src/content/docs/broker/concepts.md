@@ -584,13 +584,13 @@ An earlier grant or pending request cannot satisfy the bound request.
 A bound request requires a broker release that supports `fresh_grant`.
 Callers that have selected an identity with `--binding` must pass `--identity-binding` on the exec form.
 Callers without a selected identity can continue to use the ordinary exec form.
-The developer-box AWS credential program uses only the binding report and the bound exec form (`box-identity/setup/first-boot.sh:3175` and `:3356` in the installer).
+The staged developer-box installer will ship an AWS credential program that uses the binding report and the bound exec form.
 Its exec form polls its own request with the selected signer.
 Standalone `request`, standalone `status`, and `github-session` serve other callers.
 A cached machine enrollment and a helper that confirms its own enrollment can be bound.
 A direct sign-in can re-enroll under the same login while the selected record is current.
-The command checks a direct sign-in after values arrive, before running the child.
-For a helper, the command checks the confirmed enrollment in each signing reply, including the reply used to release the grant.
+The command rechecks a direct sign-in or a bound helper after values arrive and before starting the child.
+A bound helper also confirms its enrollment in each signing reply, including the reply used to release the grant.
 
 ## Machine login
 

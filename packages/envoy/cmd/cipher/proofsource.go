@@ -159,7 +159,7 @@ type helperAnswer struct {
 
 func (a helperAnswer) answered() bool { return a.there && a.err == nil }
 
-var errHelperSelectionChanged = errors.New("the selected helper session changed before the broker request")
+var errHelperSelectionChanged = errors.New("the selected helper session changed")
 
 func (a helperAnswer) revision() (string, error) {
 	if a.resp.SignerBinding == "" {
@@ -224,6 +224,14 @@ func (h *helperSigner) call(r helper.Request) (helper.Response, error) {
 		return helper.Response{}, errHelperSelectionChanged
 	}
 	return resp, err
+}
+
+func (h *helperSigner) checkSelection() error {
+	if h.binding == "" {
+		return nil
+	}
+	_, err := h.Sign(http.MethodGet, identityProbeURL)
+	return err
 }
 
 func (h *helperSigner) Sign(method, url string) (string, error) {
