@@ -127,6 +127,9 @@ func writeTokenLoginRefusal(w http.ResponseWriter, err error) (couldNotComplete 
 	if refused, unavailable := writePodPersonRefusal(w, err); refused {
 		return unavailable
 	}
+	if writeEndedOrigin(w, err) {
+		return false
+	}
 	switch {
 	case errors.Is(err, oidc.ErrIssuerUnavailable):
 		refuseIssuerUnavailable(w, "verify the token login's ServiceAccount token", err)

@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/internal/cipher/store/serviceends"
 )
 
 var (
@@ -33,7 +34,7 @@ func (p *Provider) actorBindingForRegistrar(registrar string, b *oauthstore.Acto
 	return nil
 }
 
-func (p *Provider) RegisterActorBinding(ctx context.Context, registrar string, b oauthstore.ActorBinding) (oauthstore.ActorBinding, error) {
+func (p *Provider) RegisterActorBinding(ctx context.Context, registrar string, from serviceends.Origin, b oauthstore.ActorBinding) (oauthstore.ActorBinding, error) {
 	if err := p.actorBindingForRegistrar(registrar, &b); err != nil {
 		return oauthstore.ActorBinding{}, err
 	}
@@ -46,10 +47,10 @@ func (p *Provider) RegisterActorBinding(ctx context.Context, registrar string, b
 	if b.Person != pilot.Person || b.ProjectScope != oauthwire.ProjectScopeNamed || !slices.Equal(b.Projects, []string{pilot.Project}) {
 		return oauthstore.ActorBinding{}, ErrActorGrantBeyondAuthority
 	}
-	stored, from, err := p.store.RegisterActorBinding(ctx, b, pilot.Principal())
-	if err == nil && from != "" {
+	stored, displaced, err := p.store.RegisterActorBinding(ctx, from, b, pilot.Principal())
+	if err == nil && displaced != "" {
 		slog.Warn("broker: the actor binding's registration took the pilot's session name from its holder",
-			"session", b.Session, "from", from, "generation", b.Generation)
+			"session", b.Session, "from", displaced, "generation", b.Generation)
 	}
 	return stored, err
 }
@@ -231,6 +232,7 @@ func (p *Provider) renewActorBinding(ctx context.Context, id, jkt string, claims
 	}
 	session := oauthstore.NewExchangeSession()
 	session.Subject, session.Username = p.exchange.ActorPilot.Principal(), p.exchange.ActorPilot.Principal()
+	session.Origin = oauthstore.Origin{Own: oauthstore.OwnActorRenewal}
 	session.SetClaims(claims)
 	session.SetDPoPJWKThumbprint(jkt)
 	session.SetExpiresAt(oauth2.AccessToken, at.Add(p.accessLifetime))
