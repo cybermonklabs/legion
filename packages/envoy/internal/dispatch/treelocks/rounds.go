@@ -2,6 +2,7 @@ package treelocks
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -20,17 +21,21 @@ const (
 )
 
 // Write names the trees a write changes and reads, by an issue of each. NewRoots are issues that the
-// write leaves with no parent: each becomes the root of a tree of its own. Walk reads all that the
-// write's checks will read. It runs once without locks and once in each round, and decides nothing.
+// write leaves with no parent: each becomes the root of a tree of its own. TreesAlone is a write that
+// changes what a tree's readers read and no edge of the graph, so it takes no deployment lock. Walk
+// reads all that the write's checks will read. It runs once without locks and once in each round. The
+// locks of its last run stay, so only what that run read may decide the write.
 type Write struct {
 	Exclusive, Shared []string
 	NewRoots          []string
+	TreesAlone        bool
 	Walk              func(ctx context.Context, tx pgx.Tx, holder Holder) error
 }
 
-// ConflictError is a write that found the graph changed under it in each of its rounds. Trees are
-// the roots of the trees that its last round did not hold, and Needed is how many trees that round
-// needed with those.
+// ConflictError is a write that found the graph changed under it: in each of its rounds, or by an
+// issue that its last round looked for and did not find. Trees are the trees that it did not hold as
+// it must, each by its root or by the issue that it did not find, and Needed is how many trees its
+// last round needed with those.
 type ConflictError struct {
 	Rounds int
 	Trees  []string
@@ -41,8 +46,9 @@ func (e *ConflictError) Error() string {
 	return fmt.Sprintf("the issue trees of a dependency write changed in each of %d rounds of locks: %s", e.Rounds, strings.Join(e.Trees, ", "))
 }
 
-// TooManyError is a write that would lock more issue trees than one write may.
-type TooManyError struct{ Trees int }
+// TooManyError is a write that would lock more issue trees than one write may. Rounds is the round
+// that found so many.
+type TooManyError struct{ Rounds, Trees int }
 
 func (e *TooManyError) Error() string {
 	return fmt.Sprintf("a dependency write reads %d issue trees, more than %d", e.Trees, treeLimit)
@@ -111,19 +117,11 @@ func changedMode(ctx context.Context, issue string) advisorystore.Mode {
 // locks, and the next round starts with that tree too. So a write never waits for a tree while it
 // holds a later one. The third miss is a ConflictError.
 func Lock(ctx context.Context, tx pgx.Tx, write Write) (*Trees, error) {
-	if _, err := advisorystore.LockDeploymentIssueDependencies(deploymentMode).Exec(ctx, tx); err != nil {
-		return nil, err
+	if !write.TreesAlone {
+		if _, err := advisorystore.LockDeploymentIssueDependencies(deploymentMode).Exec(ctx, tx); err != nil {
+			return nil, err
+		}
 	}
-	return lockTrees(ctx, tx, write)
-}
-
-// LockOne takes issue's tree exclusive, and not the deployment's lock: it is for a write that
-// changes what a tree's readers read and no edge of the graph.
-func LockOne(ctx context.Context, tx pgx.Tx, issue string) (*Trees, error) {
-	return lockTrees(ctx, tx, Write{Exclusive: []string{issue}})
-}
-
-func lockTrees(ctx context.Context, tx pgx.Tx, write Write) (*Trees, error) {
 	named := write.named(ctx)
 	wanted := maps.Clone(named)
 	if write.Walk != nil {
@@ -133,6 +131,9 @@ func lockTrees(ctx context.Context, tx pgx.Tx, write Write) (*Trees, error) {
 	}
 	for round := 1; ; round++ {
 		trees, missed, err := runRound(ctx, tx, write, named, wanted)
+		if many, ok := errors.AsType[*TooManyError](err); ok {
+			many.Rounds = round
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -196,6 +197,11 @@ func lockRound(ctx context.Context, tx pgx.Tx, wanted needs) (*Trees, error) {
 		return nil, &TooManyError{Trees: len(locks)}
 	}
 	trees := &Trees{tx: tx, held: make(map[int32]advisorystore.Mode, len(locks)), read: map[string]struct{}{}, absent: map[string]struct{}{}}
+	for issue := range wanted {
+		if _, exists := roots[issue]; !exists {
+			trees.absent[issue] = struct{}{}
+		}
+	}
 	var takes advisorystore.Batch
 	batch := &pgx.Batch{}
 	for _, id := range slices.Sorted(maps.Keys(locks)) {

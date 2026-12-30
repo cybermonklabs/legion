@@ -701,8 +701,7 @@ select pg_try_advisory_xact_lock(hashtext('dispatch-event-ids')) \g /dev/null
 select 'event-ids-raise', 'tried', 'transaction', '', * from fixture_advisory_locks;
 rollback;
 
--- 4a975a39f108 internal/dispatch/api/core/issue_parent.go:120, the deployment's dependency lock, which
--- a write of the wait graph takes shared beside the locks of its issue trees
+-- 4a975a39f108 internal/dispatch/api/core/issue_parent.go:120, the deployment's dependency lock, shared
 begin;
 select pg_advisory_xact_lock_shared(hashtext('dispatch-issue-dependencies-deployment'), 0) \g /dev/null
 \echo '# captured at 4a975a39f108 (source: internal/dispatch/api/core/issue_parent.go:120, which takes the key exclusive; standalone SQL capture on an isolated database)'

@@ -67,11 +67,12 @@ func (g graph) root(keys ...string) {
 func (g graph) child(key, parent string) {
 	g.t.Helper()
 	_, number, _ := strings.Cut(key, "-")
-	g.exec(`insert into issues (key, project_key, number, title, status, created_by, rank, parent_key)
-		values ($1, 'LEG', $2::int, $1, 'todo', '{"kind":"user","id":"alice"}', 'U' || $2, nullif($3, ''))`, key, number, parent)
+	g.exec(childSQL, key, number, parent)
 }
 
 const (
+	childSQL = `insert into issues (key, project_key, number, title, status, created_by, rank, parent_key)
+		values ($1, 'LEG', $2::int, $1, 'todo', '{"kind":"user","id":"alice"}', 'U' || $2, nullif($3, ''))`
 	moveSQL  = `update issues set parent_key = $2 where key = $1`
 	blockSQL = `insert into issue_links (issue_key, target_key, kind) values ($1, $2, 'blocked_by')`
 )
@@ -316,9 +317,6 @@ func TestTheRoundsAnswerEachEvent(t *testing.T) {
 			if trees.Rounds != 1 || trees.Count() != 0 {
 				t.Fatalf("rounds = %d, trees = %d, want 1 and 0", trees.Rounds, trees.Count())
 			}
-			if held, err := trees.HoldsExclusive(t.Context(), w.tx, "LEG-1"); held || err != nil {
-				t.Fatalf("holds the tree of a missing issue = %v, %v", held, err)
-			}
 		},
 		"a graph that changes in each round is a conflict that leaves no tree locked": func(t *testing.T, g graph) {
 			keys := g.byLock(5)
@@ -344,7 +342,7 @@ func TestTheRoundsAnswerEachEvent(t *testing.T) {
 			w := g.writer()
 			w.lock(Write{Shared: keys})
 			got := testwait.Receive(t, "the write's answer", w.answered)
-			if many, ok := errors.AsType[*TooManyError](got.err); !ok || many.Trees != 1025 {
+			if many, ok := errors.AsType[*TooManyError](got.err); !ok || many.Trees != 1025 || many.Rounds != 1 {
 				t.Fatalf("answer = %+v, %v, want 1025 trees refused", got.trees, got.err)
 			}
 			w.requireHeld(nil)
@@ -377,22 +375,59 @@ func TestTheRoundsAnswerEachEvent(t *testing.T) {
 				t.Fatalf("a read outside the held trees answered the conflict %v, want a plain error", err)
 			}
 		},
-		"a later read of an issue created since the rounds is a conflict, but in a held tree it is held": func(t *testing.T, g graph) {
+		"a later read of an issue that the rounds looked for is a conflict, also in a held tree, and one of a new child that they did not is none": func(t *testing.T, g graph) {
 			g.root("LEG-1")
 			w := g.writer()
-			trees := w.lockNow(Write{Exclusive: []string{"LEG-1"}, Walk: walkBlockers("LEG-2")})
+			trees := w.lockNow(Write{Exclusive: []string{"LEG-1"}, Walk: func(ctx context.Context, _ pgx.Tx, holder Holder) error {
+				return holder.Hold(ctx, []string{"LEG-2", "LEG-4"})
+			}})
 			if err := trees.Hold(t.Context(), []string{"LEG-2"}); err != nil {
 				t.Fatalf("a read of an issue that does not exist: %v", err)
 			}
 			g.root("LEG-2")
 			g.child("LEG-3", "LEG-1")
+			g.child("LEG-4", "LEG-1")
 			if err := trees.Hold(t.Context(), []string{"LEG-3"}); err != nil {
 				t.Fatalf("a read of an issue created in the held tree: %v", err)
 			}
-			conflict, ok := errors.AsType[*ConflictError](trees.Hold(t.Context(), []string{"LEG-2"}))
-			if !ok || !slices.Equal(conflict.Trees, []string{"LEG-2"}) {
-				t.Fatalf("a read of an issue created since the rounds answered %v, want a conflict that names LEG-2", conflict)
+			for late, tree := range map[string]string{"LEG-2": "LEG-2", "LEG-4": "LEG-1"} {
+				conflict, ok := errors.AsType[*ConflictError](trees.Hold(t.Context(), []string{late}))
+				if !ok || !slices.Equal(conflict.Trees, []string{tree}) {
+					t.Fatalf("a read of %s, created since the rounds, answered %v, want a conflict that names %s", late, conflict, tree)
+				}
+				if held, err := trees.Covers(t.Context(), Write{Shared: []string{late}}); held || err != nil {
+					t.Fatalf("the held trees cover %s, created since the rounds = %v, %v", late, held, err)
+				}
 			}
+		},
+		"a changed issue that appears in a held tree between the look for it and the walk is locked in the next round": func(t *testing.T, g graph) {
+			g.root("LEG-1")
+			w, walks := g.writer(), 0
+			trees := w.lockNow(Write{Exclusive: []string{"LEG-2"}, Shared: []string{"LEG-1"}, Walk: func(ctx context.Context, _ pgx.Tx, holder Holder) error {
+				if walks++; walks == 2 {
+					g.child("LEG-2", "LEG-1")
+				}
+				return holder.Hold(ctx, []string{"LEG-2"})
+			}})
+			if trees.Rounds != 2 {
+				t.Fatalf("rounds = %d, want 2", trees.Rounds)
+			}
+			w.requireHeld(map[string]string{"LEG-1": exclusiveLock})
+			if err := trees.Hold(t.Context(), []string{"LEG-2"}); err != nil {
+				t.Fatalf("a read of the issue that the next round found: %v", err)
+			}
+		},
+		"an issue that appears in a held tree during the wait is locked in the next round": func(t *testing.T, g graph) {
+			g.root("LEG-1")
+			holder, w := g.holding("LEG-1"), g.writer()
+			w.lock(Write{Shared: []string{"LEG-1", "LEG-2"}})
+			w.waitsBehind(holder)
+			g.execOn(holder, childSQL, "LEG-2", "2", "LEG-1")
+			g.commit(holder)
+			if trees := w.trees(); trees.Rounds != 2 {
+				t.Fatalf("rounds = %d, want 2", trees.Rounds)
+			}
+			w.requireHeld(map[string]string{"LEG-1": sharedLock})
 		},
 		"a parent loop is an error that names an issue of it": func(t *testing.T, g graph) {
 			g.root("LEG-1")
@@ -411,12 +446,12 @@ func TestTheRoundsAnswerEachEvent(t *testing.T) {
 				t.Fatal(err)
 			}
 			w := g.writer()
-			trees, err := LockOne(t.Context(), w.tx, "LEG-1")
+			trees, err := Lock(t.Context(), w.tx, Write{Exclusive: []string{"LEG-1"}, TreesAlone: true})
 			if err != nil {
 				t.Fatal(err)
 			}
 			w.requireHeld(map[string]string{"LEG-1": exclusiveLock})
-			if held, err := trees.HoldsExclusive(t.Context(), w.tx, "LEG-1"); !held || err != nil {
+			if held, err := trees.Covers(t.Context(), Write{Exclusive: []string{"LEG-1"}}); !held || err != nil {
 				t.Fatalf("holds LEG-1's tree = %v, %v", held, err)
 			}
 			waits := g.writer()
@@ -425,7 +460,7 @@ func TestTheRoundsAnswerEachEvent(t *testing.T) {
 			g.commit(deployment)
 			waits.waitsBehind(w.tx)
 			g.commit(w.tx)
-			if held, err := waits.trees().HoldsExclusive(t.Context(), waits.tx, "LEG-1"); held || err != nil {
+			if held, err := waits.trees().Covers(t.Context(), Write{Exclusive: []string{"LEG-1"}}); held || err != nil {
 				t.Fatalf("a shared hold of LEG-1's tree reads as exclusive = %v, %v", held, err)
 			}
 		},

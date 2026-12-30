@@ -22,8 +22,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-func (s *server) authorizeGoingReversalKey(w http.ResponseWriter, r *http.Request) bool {
-	return s.authorizeGoingPlanKey(w, r) && requireAbsentReversalBody(w, r)
+func (s *server) authorizeGoingReversal(w http.ResponseWriter, r *http.Request) bool {
+	if _, ok := s.SignedRunGrant(w, r, core.CallerRule{Kind: core.CallerSignInPersonForAPI}); !ok {
+		return false
+	}
+	if _, ok := parseGoingRunID(w, r); !ok {
+		return false
+	}
+	return requireAbsentReversalBody(w, r)
 }
 
 func (s *server) authorizeStoredGoingReversal(w http.ResponseWriter, r *http.Request, body []byte) bool {
@@ -358,6 +364,8 @@ func (s *server) undoGoingEffect(ctx context.Context, id string, person model.Ac
 			answer := s.ServeGoingWrite(ctx, core.GoingBarCaller(person, true, id), call, mutation)
 			code := core.GoingAnswerCode(answer)
 			switch {
+			case code == apicode.WriteConflict.Name():
+				refused = core.WriteConflictRefusal()
 			case answer.Status < http.StatusBadRequest || httpoutage.Is(answer.Status) || answer.Cut:
 				refused = fmt.Errorf("the write route failed to reverse row %d (HTTP %d)", l.Row, answer.Status)
 			case code == apicode.KeyInFlight.Name():

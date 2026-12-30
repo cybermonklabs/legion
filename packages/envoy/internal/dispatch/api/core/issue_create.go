@@ -102,7 +102,6 @@ func (s *Server) CreateIssueFrom(w http.ResponseWriter, r *http.Request, input C
 	if !ok {
 		return
 	}
-	r = r.WithContext(MarkDependencyWrites(r.Context()))
 	// The caller's credential rides with the actor the create records, which carries none
 	// (model.Actor.Recorded), for the p0 check below. The one project the credential names rides
 	// with the writer too (callerProject), for the project checks, as the PATCH reads it.
@@ -674,18 +673,6 @@ func readCreateParent(ctx context.Context, q Queryer, caller, parent string) (st
 		return "", nil, parentNotFound(parent)
 	}
 	return project, assignee, nil
-}
-
-func createTrees(parent string, blockers []string) treelocks.Write {
-	trees := treelocks.Write{Shared: blockers, Walk: WalkBlockers(blockers)}
-	switch {
-	case parent == "":
-	case len(blockers) != 0:
-		trees.Exclusive = []string{parent}
-	default:
-		trees.Shared = []string{parent}
-	}
-	return trees
 }
 
 func createParentStatusConflict(ctx context.Context, q Queryer, rule ParentStatusRule, parentKey string) error {

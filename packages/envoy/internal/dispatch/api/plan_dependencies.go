@@ -268,7 +268,19 @@ func (s *server) lockPlanDependencies(ctx context.Context, tx pgx.Tx, write plan
 		if write.carry != nil {
 			write.carry(current, candidate.Tasks)
 		}
-		if err := holder.Hold(ctx, issuesNamedByPlans(current, &candidate)); err != nil {
+		reads := issuesNamedByPlans(current)
+		added := slices.DeleteFunc(issuesNamedByPlans(&candidate), func(issue string) bool {
+			_, read := slices.BinarySearch(reads, issue)
+			return read
+		})
+		sees, err := core.SeesDependencies(ctx, q, write.caller, added)
+		if err != nil {
+			return err
+		}
+		if sees {
+			reads = append(reads, added...)
+		}
+		if err := holder.Hold(ctx, reads); err != nil {
 			return err
 		}
 		held.refusal = nil
@@ -282,7 +294,7 @@ func (s *server) lockPlanDependencies(ctx context.Context, tx pgx.Tx, write plan
 		return err
 	}
 	var err error
-	if held.trees, err = s.LockDependencyWrite(ctx, tx, treelocks.Write{Exclusive: []string{write.plan.Issue}, Walk: walk}, apicode.PlanInput); err != nil {
+	if held.trees, err = s.LockDependencyWrite(ctx, tx, core.PlanTrees(write.plan.Issue, walk), apicode.PlanInput); err != nil {
 		return planDependencies{}, err
 	}
 	held.waiting, err = planRemovalWaiters(ctx, tx, current, candidate.Tasks)

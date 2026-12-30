@@ -384,7 +384,7 @@ var (
 	DependencyTree = Row{
 		Name: "dependency-tree", Key: pair(literal(int64(DependencyTreeLockNamespace)), hashInput("")),
 		Modes: Exclusive | Shared, Scopes: Transaction, Extent: PerEntity,
-		Guards:        "One issue tree, named by its root: the parents, blockers, plan needs, own priorities and open or closed state of its issues. A write that changes one of them holds it exclusive. A write that only reads them, to check for a cycle, a parent's depth or an open child or to decide an inherited priority, holds it shared.",
+		Guards:        "One issue tree, named by its root: the parents, blockers, plan needs, own priorities, open or closed state, advances, repository and components of its issues. A write that changes one of them holds it exclusive. A write that only reads them, to check for a cycle, a parent's depth or an open child or to decide an inherited priority, holds it shared.",
 		Why:           "Locks on the trees a write reads or changes keep the graph checks valid without serializing writes on unrelated trees.",
 		ChanceMeeting: chance32,
 		KeyCapturedAt: "4a975a39f108",

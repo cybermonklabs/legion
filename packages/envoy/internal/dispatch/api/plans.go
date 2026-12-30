@@ -31,7 +31,7 @@ func (s *server) authorizeStoredPlanEdit(w http.ResponseWriter, r *http.Request,
 	if input.PreviousVersion == nil {
 		return true
 	}
-	writer, err := s.RequestWriter(r, input.Actor)
+	writer, _, err := s.ResolveRequestWriter(r, input.Actor)
 	if err != nil {
 		s.WriteAuthenticationError(w, r, err)
 		return false
@@ -63,8 +63,8 @@ func (s *server) putIssuePlan(w http.ResponseWriter, r *http.Request) {
 func (s *server) putIssuePlanFrom(w http.ResponseWriter, r *http.Request, input core.PlanRecordInput, unchanged func(workflowstore.Plan) bool) {
 	key, planID := r.PathValue("key"), r.PathValue("id")
 	var actor model.Actor
-	ctx := core.AsDependencyWrite(r.Context())
-	r = r.WithContext(ctx)
+	ctx := r.Context()
+	core.MarkDependencyWrite(ctx)
 	var project string
 	var writer core.IssueWriter
 	var holder core.TaskPlanHolder

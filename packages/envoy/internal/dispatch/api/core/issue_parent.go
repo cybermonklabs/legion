@@ -118,15 +118,7 @@ func RefuseUnseenDependencies(ctx context.Context, q Queryer, caller string, wai
 	if err != nil {
 		return err
 	}
-	seen := ReferenceSeen(ctx)
-	credential := ListedCredential(ctx, caller)
-	unseen := func(dependency dependencyKey) bool {
-		if caller != "" && (dependency.project == "" ||
-			!access.CredentialCovers(credential, dependency.project, dependency.private)) {
-			return true
-		}
-		return !seen(dependency.project)
-	}
+	unseen := unseenDependency(ctx, caller)
 	if parent != "" {
 		if unseen(named[0]) {
 			return parentNotFound(parent)
@@ -139,6 +131,27 @@ func RefuseUnseenDependencies(ctx context.Context, q Queryer, caller string, wai
 		}
 	}
 	return nil
+}
+
+// SeesDependencies says whether each issue of keys exists and the caller may see it. A write that names
+// another one is refused, so it takes no tree for what it names: a count of those trees would tell the
+// caller which of the issues exist.
+func SeesDependencies(ctx context.Context, q Queryer, caller string, keys []string) (bool, error) {
+	named, err := readDependencyKeys(ctx, q, keys)
+	unseen := unseenDependency(ctx, caller)
+	return !slices.ContainsFunc(named, func(dependency dependencyKey) bool { return dependency.project == "" || unseen(dependency) }), err
+}
+
+func unseenDependency(ctx context.Context, caller string) func(dependencyKey) bool {
+	seen := ReferenceSeen(ctx)
+	credential := ListedCredential(ctx, caller)
+	return func(dependency dependencyKey) bool {
+		if caller != "" && (dependency.project == "" ||
+			!access.CredentialCovers(credential, dependency.project, dependency.private)) {
+			return true
+		}
+		return !seen(dependency.project)
+	}
 }
 
 type dependencyKey struct {
@@ -427,14 +440,21 @@ func seenForeignChildren(ctx context.Context, children []foreignChildOpen, calle
 }
 
 func assertParentLeavesNoDependencyCycle(ctx context.Context, tx pgx.Tx, holder treelocks.Holder, child, parent string) error {
-	if err := assertNoWaitPath(ctx, tx, holder, []workflowstore.DependencyNode{
-		{Issue: child, Milestone: workflowstore.IssueClose},
-	}, workflowstore.DependencyNode{Issue: parent, Milestone: workflowstore.IssueClose}); err != nil {
-		return err
+	for _, path := range waitsOfParent(child, parent) {
+		if err := assertNoWaitPath(ctx, tx, holder, []workflowstore.DependencyNode{path.from}, path.goal); err != nil {
+			return err
+		}
 	}
-	return assertNoWaitPath(ctx, tx, holder, []workflowstore.DependencyNode{
-		{Issue: parent, Milestone: workflowstore.IssueStart},
-	}, workflowstore.DependencyNode{Issue: child, Milestone: workflowstore.IssueStart})
+	return nil
+}
+
+type waitPath struct{ from, goal workflowstore.DependencyNode }
+
+func waitsOfParent(child, parent string) [2]waitPath {
+	return [2]waitPath{
+		{workflowstore.DependencyNode{Issue: child, Milestone: workflowstore.IssueClose}, workflowstore.DependencyNode{Issue: parent, Milestone: workflowstore.IssueClose}},
+		{workflowstore.DependencyNode{Issue: parent, Milestone: workflowstore.IssueStart}, workflowstore.DependencyNode{Issue: child, Milestone: workflowstore.IssueStart}},
+	}
 }
 
 func writeBlockedBy(ctx context.Context, tx pgx.Tx, holder treelocks.Holder, issue, project, caller string, waits IssueWaitsInput) error {

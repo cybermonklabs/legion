@@ -36,8 +36,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
-const IssuePatchApplicationName = "dispatch-issue-patch"
-
 const issueUpdatedNow = "greatest(updated_at, clock_timestamp())"
 
 type UpdateIssueInput struct {
@@ -241,9 +239,9 @@ func (joined *IssueWriteTransaction) HoldsOwner(key string) bool {
 	return held
 }
 
-func (joined *IssueWriteTransaction) treesFor(ctx context.Context, tx pgx.Tx, key string) (*treelocks.Trees, error) {
+func (joined *IssueWriteTransaction) treesFor(ctx context.Context, key string) (*treelocks.Trees, error) {
 	if joined.Trees != nil {
-		if held, err := joined.Trees.HoldsExclusive(ctx, tx, key); err != nil || held {
+		if held, err := joined.Trees.Covers(ctx, treelocks.Write{Exclusive: []string{key}}); err != nil || held {
 			return joined.Trees, err
 		}
 	}
@@ -582,10 +580,8 @@ func (s *Server) PrepareIssueWrite(
 	if err := mutation.PrepareIssueWrite(ctx, tx); err != nil {
 		return IssueWriteResult{}, err
 	}
-	if s.Deps.TestHooksEnabled {
-		if _, err := tx.Exec(ctx, `select set_config('application_name', $1, true)`, IssuePatchApplicationName); err != nil {
-			return IssueWriteResult{}, fmt.Errorf("name the transaction: %w", err)
-		}
+	if err := s.nameIssueWrite(ctx, tx); err != nil {
+		return IssueWriteResult{}, err
 	}
 	rankPlan, err := planBoardMove(ctx, tx, call)
 	if err != nil {
@@ -635,8 +631,9 @@ func (s *Server) PrepareIssueWrite(
 		input.RefuseOpenForeignChildren || mayStop ||
 		input.Status != nil && StatusWriteLocksDependencies(prior, !mayReopen, status)
 	dependencyWrite := changesGraph || input.CheckAdmission
+	setsTreeFields := input.Advances != nil || componentsProvided || repoProvided
 	ruleStatus := input.Status != nil && s.Deps.ParentStatusRule.On()
-	var checkStatusRights, provenSessions, authorityChain bool
+	var provenSessions bool
 	var project string
 	var trees *treelocks.Trees
 	readsProject := dependencyWrite || input.Status != nil || input.Rank != nil || restoreRank
@@ -670,30 +667,24 @@ func (s *Server) PrepareIssueWrite(
 			return IssueWriteResult{}, err
 		}
 	}
-	if readsProject {
-		checkStatusRights = ruleStatus && s.Deps.ParentStatusRule.Holds(project)
-		if dependencyWrite {
-			if joined == nil {
-				if err := RefuseUnseenDependencies(ctx, tx, callerProject, targets, parentKey); err != nil {
-					return IssueWriteResult{}, err
-				}
-				if trees, err = s.LockDependencyWrite(ctx, tx, issueTreesOf(key, read, changesGraph), apicode.DependencyCycle); err != nil {
-					return IssueWriteResult{}, err
-				}
-			} else if trees, err = joined.treesFor(ctx, tx, key); err != nil {
+	if dependencyWrite || setsTreeFields {
+		if joined == nil {
+			if err := RefuseUnseenDependencies(ctx, tx, callerProject, targets, parentKey); err != nil {
 				return IssueWriteResult{}, err
 			}
-		}
-		authorityChain = checkStatusRights || provenSessions || fold != nil
-		if restoreRank || (input.Rank != nil && !rankPlan.Equal) {
-			if err := boardrank.Lock(ctx, tx, project); err != nil {
+			write := issueTreesOf(key, read, changesGraph || setsTreeFields)
+			write.TreesAlone = !dependencyWrite
+			if trees, err = s.LockDependencyWrite(ctx, tx, write, apicode.DependencyCycle); err != nil {
 				return IssueWriteResult{}, err
 			}
+		} else if trees, err = joined.treesFor(ctx, key); err != nil {
+			return IssueWriteResult{}, err
 		}
 	}
-
-	if !dependencyWrite && (input.Advances != nil || componentsProvided || repoProvided) {
-		if _, err := s.LockIssueTree(ctx, tx, key); err != nil {
+	checkStatusRights := ruleStatus && s.Deps.ParentStatusRule.Holds(project)
+	authorityChain := checkStatusRights || provenSessions || fold != nil
+	if restoreRank || (input.Rank != nil && !rankPlan.Equal) {
+		if err := boardrank.Lock(ctx, tx, project); err != nil {
 			return IssueWriteResult{}, err
 		}
 	}
@@ -826,6 +817,11 @@ func (s *Server) PrepareIssueWrite(
 	}
 	if err := mutation.CheckIssue(before); err != nil {
 		return IssueWriteResult{}, err
+	}
+	if trees != nil {
+		if err := trees.Hold(ctx, []string{key}); err != nil {
+			return IssueWriteResult{}, err
+		}
 	}
 	if s.AfterIssueLoad != nil {
 		s.AfterIssueLoad(ctx, key)

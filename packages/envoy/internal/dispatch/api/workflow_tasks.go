@@ -185,6 +185,8 @@ func taskWriteError(err error) error {
 		return core.Errorf(apicode.RunReportInput, "%s", err)
 	case errors.Is(err, workflowstore.ErrTaskReportHeld):
 		return errReportHeld
+	case errors.Is(err, workflowstore.ErrPlanInput):
+		return core.Errorf(apicode.PlanInput, "%s", err)
 	default:
 		return err
 	}
@@ -223,8 +225,7 @@ func (s *server) mutateTaskGraph(w http.ResponseWriter, r *http.Request, teamIss
 		return
 	}
 	if lock != nil {
-		ctx = core.AsDependencyWrite(ctx)
-		r = r.WithContext(ctx)
+		core.MarkDependencyWrite(ctx)
 		if err := lock(ctx, tx, writer); err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
