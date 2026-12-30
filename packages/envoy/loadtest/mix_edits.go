@@ -462,9 +462,9 @@ type mixEditSlot struct {
 	adrift  bool
 	deletes int64
 	walk    *mixEditWalk
-	text    string
 	token   string
-	held    bool
+	counted bool
+	kept    bool
 }
 
 type mixEditWalks struct {
@@ -477,19 +477,19 @@ type mixEditWalks struct {
 
 	mu       sync.Mutex
 	slots    map[string]*mixEditSlot
-	firsts   map[string]string
 	prepared []string
 	next     int
 	noEdit   map[string]bool
 	noEditBy map[string]int64
 
-	moved atomic.Int64
+	moved     atomic.Int64
+	keptBytes atomic.Int64
 
 	walked, walkedOps, guarded, fallback, refused, notLanded, unanswered, unread, unchanged, documents, fallbackDocuments atomic.Int64
 }
 
 func newMixEditWalks(pgURL string) *mixEditWalks {
-	return &mixEditWalks{pgURL: pgURL, slots: map[string]*mixEditSlot{}, firsts: map[string]string{}, noEdit: map[string]bool{}, noEditBy: map[string]int64{}}
+	return &mixEditWalks{pgURL: pgURL, slots: map[string]*mixEditSlot{}, noEdit: map[string]bool{}, noEditBy: map[string]int64{}}
 }
 
 func (ws *mixEditWalks) connect(ctx context.Context) error {
@@ -533,20 +533,24 @@ func (ws *mixEditWalks) close() {
 	}
 }
 
-func (ws *mixEditWalks) hold(ctx context.Context, id string) *mixEditSlot {
+func (ws *mixEditWalks) slot(id string) *mixEditSlot {
 	ws.mu.Lock()
+	defer ws.mu.Unlock()
 	slot := ws.slots[id]
 	if slot == nil {
 		slot = &mixEditSlot{}
 		ws.slots[id] = slot
 	}
-	ws.mu.Unlock()
+	return slot
+}
+
+func (ws *mixEditWalks) hold(ctx context.Context, id string) *mixEditSlot {
+	slot := ws.slot(id)
 	slot.mu.Lock()
 	if !slot.read {
 		vs, deletes, err := ws.read(ctx, id)
 		slot.read, slot.deletes = err == nil, deletes
 		if slot.read && len(vs) > 0 {
-			slot.text = vs[0].text
 			slot.walk = planEditWalk(vs)
 			if slot.walk != nil {
 				if err := ws.alignToNewest(ctx, id, slot.walk); err != nil {
@@ -554,10 +558,13 @@ func (ws *mixEditWalks) hold(ctx context.Context, id string) *mixEditSlot {
 					return slot
 				}
 			}
-			ws.documents.Add(1)
-			if slot.walk != nil && slot.walk.fallback {
-				ws.fallbackDocuments.Add(1)
+			if !slot.counted {
+				ws.documents.Add(1)
+				if slot.walk != nil && slot.walk.fallback {
+					ws.fallbackDocuments.Add(1)
+				}
 			}
+			slot.counted = true
 		}
 	}
 	if slot.adrift {
@@ -673,6 +680,7 @@ const (
 	mixEditMoves      = 16
 	mixEditUnread     = "its versions could not be read"
 	mixEditUnchanged  = "its history holds no change"
+	mixEditOpenAsk    = "each of its next changes removes an open ask"
 	mixEditNoEditKept = 20
 )
 
@@ -757,18 +765,41 @@ func (e *mixEdit) writeTo(ctx context.Context, call func(body any) callResult) (
 		return callResult{}, false
 	}
 	body, down := walk.next()
-	if walk.fallback {
-		ops, err := ws.fallbackOps(ctx, e.id, body.source, body.target)
+	for attempt := 0; ; attempt++ {
+		if walk.fallback {
+			ops, err := ws.fallbackOps(ctx, e.id, body.source, body.target)
+			if err != nil {
+				ws.unread.Add(1)
+				if errors.Is(err, errEditTreeUnread) {
+					ws.madeNoEdit(errEditTreeUnread.Error())
+				} else {
+					ws.takesNoEdit(e.id, err.Error())
+				}
+				return callResult{err: err}, false
+			}
+			body.Ops = ops
+		}
+		feasible, err := ws.feasible(ctx, e.id, body)
 		if err != nil {
 			ws.unread.Add(1)
-			if errors.Is(err, errEditTreeUnread) {
-				ws.madeNoEdit(errEditTreeUnread.Error())
-			} else {
-				ws.takesNoEdit(e.id, err.Error())
-			}
+			ws.madeNoEdit(mixEditUnread)
 			return callResult{err: err}, false
 		}
-		body.Ops = ops
+		if feasible || !feasible {
+			walk.back = down
+			break
+		}
+		if attempt > 0 || (down && walk.depth == 0) || (!down && walk.depth == len(walk.steps)) {
+			ws.unchanged.Add(1)
+			ws.madeNoEdit(mixEditOpenAsk)
+			return callResult{}, false
+		}
+		if down {
+			body = walk.steps[walk.depth-1].redo
+		} else {
+			body = walk.steps[walk.depth].undo
+		}
+		down = !down
 	}
 	req := e.request(slot, body)
 	if e.guarded && slot.token != "" {
@@ -800,6 +831,66 @@ func (e *mixEdit) writeTo(ctx context.Context, call func(body any) callResult) (
 	return res, true
 }
 
+func (ws *mixEditWalks) feasible(ctx context.Context, id string, body mixEditBody) (bool, error) {
+	rows, err := ws.pool.Query(ctx, `select block_id from public.asks
+		where block_artifact_id = $1::uuid and state = 'open' and block_id is not null`, id)
+	if err != nil {
+		return false, err
+	}
+	open, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil || len(open) == 0 {
+		return err == nil, err
+	}
+	before, err := pmdoc.ParseRendering(body.source)
+	if err != nil {
+		return false, err
+	}
+	after, err := pmdoc.ParseRendering(body.target)
+	if err != nil {
+		return false, err
+	}
+	held := map[string]bool{}
+	pmdoc.WalkAskBlocks(after, func(id string) { held[id] = true })
+	dropped := map[string]bool{}
+	for _, op := range body.Ops {
+		if op.Op == "delete" && op.Block != "" {
+			dropped[strings.TrimPrefix(op.Block, "block:")] = true
+		}
+	}
+	if len(dropped) > 0 {
+		loaded, err := ws.documentsStore.LoadDocument(ctx, id)
+		if err != nil {
+			return false, err
+		}
+		if loaded.Doc == nil {
+			return false, errors.New("the edit's document has no stored tree")
+		}
+		live, err := pmdoc.ReadUnshared(loaded.Doc.GetXmlFragment("prosemirror"))
+		if err != nil {
+			return false, err
+		}
+		before = live.Node()
+	}
+	feasible := true
+	pmdoc.Walk(before, func(node *pmdoc.Node) bool {
+		if !feasible {
+			return false
+		}
+		if dropped[node.ID()] {
+			pmdoc.WalkAskBlocks(node, func(id string) {
+				if slices.Contains(open, id) {
+					feasible = false
+				}
+			})
+		}
+		if pmdoc.TypeWaitsOnPerson(node.Type) && slices.Contains(open, node.ID()) && !held[node.ID()] {
+			feasible = false
+		}
+		return feasible
+	})
+	return feasible, nil
+}
+
 func editedToken(res callResult) string {
 	var edited struct {
 		Token string `json:"token"`
@@ -808,92 +899,6 @@ func editedToken(res callResult) string {
 		return ""
 	}
 	return edited.Token
-}
-
-type mixDocumentUpload struct {
-	walks  *mixEditWalks
-	id     string
-	name   string
-	marker string
-	actor  map[string]any
-	again  bool
-}
-
-type mixDocumentUploadRequest struct {
-	Name        string         `json:"name"`
-	Content     string         `json:"content"`
-	Summary     string         `json:"summary,omitempty"`
-	Actor       map[string]any `json:"actor,omitempty"`
-	DeleteCount int64          `json:"delete_count,omitempty"`
-}
-
-func (u *mixDocumentUpload) write(ctx context.Context, call func(body any) callResult) (callResult, bool) {
-	ws := u.walks
-	switch {
-	case ws == nil:
-		return callResult{}, false
-	case u.again:
-		return u.writeAgain(ctx, call)
-	}
-	text, err := ws.firstText(ctx, u.id)
-	if err != nil {
-		ws.unread.Add(1)
-		return callResult{err: err}, false
-	}
-	return call(mixDocumentUploadRequest{Name: u.name, Content: text, Actor: u.actor}), true
-}
-
-func (u *mixDocumentUpload) writeAgain(ctx context.Context, call func(body any) callResult) (callResult, bool) {
-	ws := u.walks
-	slot := ws.hold(ctx, u.id)
-	defer slot.mu.Unlock()
-	if !slot.read || slot.adrift || slot.text == "" {
-		ws.unread.Add(1)
-		return callResult{}, false
-	}
-	slot.token = ""
-	req := mixDocumentUploadRequest{Name: u.name, Content: slot.text, Summary: u.marker, Actor: u.actor, DeleteCount: slot.deletes}
-	walk := slot.walk
-	if walk == nil {
-		return call(req), true
-	}
-	if slot.held {
-		req.Content = walk.texts[walk.depth]
-		return call(req), true
-	}
-	body, down := walk.next()
-	req.Content = body.target
-	res := call(req)
-	switch {
-	case res.mayHaveLanded():
-		slot.adrift = true
-		ws.unanswered.Add(1)
-	case res.ok():
-		walk.answered(down, true)
-	case res.status/100 == 4:
-		slot.held = true
-	}
-	return res, true
-}
-
-func (ws *mixEditWalks) firstText(ctx context.Context, id string) (string, error) {
-	ws.mu.Lock()
-	text, held := ws.firsts[id]
-	ws.mu.Unlock()
-	if held {
-		return text, nil
-	}
-	if err := ws.connect(ctx); err != nil {
-		return "", err
-	}
-	if err := ws.pool.QueryRow(ctx, `select coalesce(`+ws.form.TextOf("v")+`, '') from public.artifact_versions v
-		where v.artifact_id = $1::uuid and v.number = 1`, id).Scan(&text); err != nil {
-		return "", fmt.Errorf("read the first version of an uploaded document: %w", err)
-	}
-	ws.mu.Lock()
-	defer ws.mu.Unlock()
-	ws.firsts[id] = text
-	return text, nil
 }
 
 const mixEditSourcesDDL = `create table if not exists public.loadtest_mix_edit_sources (

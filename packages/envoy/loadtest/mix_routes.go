@@ -102,6 +102,9 @@ func holeResolver(route, hole string) (resolver string, table mixIDTable) {
 		table.Where += " and attributes->>'kind' = '" + workflowstore.StepKindRetro + "'"
 		return resolveUUID, table
 	}
+	if hole == "id" && strings.HasSuffix(route, "/issues/{key}/messages/{id}") {
+		return resolveUUID, mixIDTable{Table: "messages", Column: "id", Where: "issue_key is not null", Issue: "issue_key"}
+	}
 	segments := strings.Split(strings.TrimPrefix(route, "/"), "/")
 	prev := ""
 	for _, seg := range segments {
@@ -120,6 +123,10 @@ func holeResolver(route, hole string) (resolver string, table mixIDTable) {
 		return resolveSession, mixIDTable{}
 	case "number":
 		return resolveNumber, mixIDTable{}
+	case "generation", "place":
+		return resolveNumber, mixIDTable{}
+	case "task", "attester":
+		return resolveText, mixIDTable{}
 	case "id", "room", "block_id":
 		table, ok := mixUUIDTables[prev]
 		if !ok {
@@ -128,6 +135,8 @@ func holeResolver(route, hole string) (resolver string, table mixIDTable) {
 		return resolveUUID, table
 	case "slug", "phase", "owner", "repo":
 		return resolveText, mixIDTable{}
+	case "login":
+		return resolveLogin, mixIDTable{}
 	}
 	return "", mixIDTable{}
 }
@@ -200,6 +209,15 @@ var mixBodyGens = map[string]mixBodyGen{
 	"PUT /api/v1/me/issues/{key}/state":             genUserState,
 	"PUT /api/v1/me/threads/{id}/read":              genThreadRead,
 	"POST /api/v1/me/inbox/dismiss":                 genInboxDismiss,
+
+	"PUT /api/v2/issues/{key}/role-holder-session-set":                             genRoleHolders,
+	"PUT /api/v1/issues/{key}/attestations/{generation}/{task}/{attester}/{place}": genAttestation,
+	"PUT /api/v1/issues/{key}/steps/{id}/commit-set":                               genStepCommits,
+	"DELETE /api/v1/issues/{key}/claim":                                            genClaim,
+	"POST /api/v1/projects/{key}/delivery-rank":                                    genDeliveryRank,
+	"PATCH /api/v1/asks/{id}":                                                      genEditAsk,
+	"POST /api/v1/asks/{id}/resolve":                                               genResolveAsk,
+	"POST /api/v2/rum/forward":                                                     genRUMForward,
 }
 
 var mixBodyTargets = map[string]string{
@@ -211,6 +229,10 @@ var mixDaemonWrites = map[string]bool{
 	"PUT /api/v1/issues/{key}/role-holders":      true,
 	"PUT /api/v1/issues/{key}/steps/{id}":        true,
 	"PUT /api/v1/issues/{key}/steps/{id}/rating": true,
+
+	"PUT /api/v2/issues/{key}/role-holder-session-set":                             true,
+	"PUT /api/v1/issues/{key}/attestations/{generation}/{task}/{attester}/{place}": true,
+	"PUT /api/v1/issues/{key}/steps/{id}/commit-set":                               true,
 }
 
 func legionDaemonSessionOf(key string) string {
@@ -226,6 +248,7 @@ var mixUploads = map[string]bool{
 type mixReadQuery struct {
 	Subject []string
 	Query   string
+	Browser string
 }
 
 func (q mixReadQuery) uses(d mixQueryDraw) bool {
@@ -248,7 +271,7 @@ const (
 )
 
 var mixQueryDraws = []mixQueryDraw{drawQuestion, drawSearch, drawProject, drawKeyRef, drawKey, drawRepo, drawWords,
-	drawHandoffIDs, drawFromVersion, drawToVersion}
+	drawHandoffIDs, drawFromVersion, drawToVersion, drawListedSessions, drawSessionChunk, drawItems, drawBaseBranch, drawApprovedHead, drawNewHead}
 
 type mixCorrelation int
 
@@ -263,12 +286,18 @@ const (
 	correlateChange
 	correlateOwned
 	correlateTarget
+	correlateForwardMerge
+	correlateBoardMove
+	correlateClose
+	correlateWeighed
 )
 
 func mixCorrelationOf(route string, q mixReadQuery) mixCorrelation {
 	holes := routeHoles(route)
 	has := func(h string) bool { return slices.Contains(holes, h) }
 	switch {
+	case q.uses(drawApprovedHead):
+		return correlateForwardMerge
 	case has("owner") && has("repo"):
 		return correlateRepo
 	case has("block_id"):
@@ -294,7 +323,7 @@ func mixCorrelationOf(route string, q mixReadQuery) mixCorrelation {
 
 func (c mixCorrelation) fills(hole string) bool {
 	switch c {
-	case correlateRepo:
+	case correlateRepo, correlateForwardMerge:
 		return hole == "owner" || hole == "repo"
 	case correlateBlock:
 		return hole == "id" || hole == "block_id"
@@ -308,7 +337,7 @@ func (c mixCorrelation) fills(hole string) bool {
 		return hole == "key"
 	case correlateChange:
 		return hole == "id"
-	case correlateOwned:
+	case correlateOwned, correlateBoardMove, correlateClose:
 		return hole == "key"
 	case correlateTarget:
 		return hole == "id" || hole == "key"
@@ -316,73 +345,79 @@ func (c mixCorrelation) fills(hole string) bool {
 	return false
 }
 
+// mixOwnSessionReads are the reads that the server answers to the session of their path alone.
+var mixOwnSessionReads = map[string]bool{
+	"GET /api/v2/agents/{session_id}/unsubscribe-requests": true,
+}
+
 var mixReadQueries = map[string]mixReadQuery{
 	"GET /api/v1/access/person":                                          {Subject: []string{"person"}},
 	"GET /api/v1/agents/known":                                           {Subject: []string{"id"}},
-	"GET /api/v1/agents/pods":                                            {Subject: []string{"id"}},
-	"GET /api/v1/agents/states":                                          {Subject: []string{"id", "role"}},
+	"GET /api/v1/agents/pods":                                            {Subject: []string{"id"}, Query: "{session_chunk}"},
+	"GET /api/v1/agents/states":                                          {Subject: []string{"id", "role"}, Query: "{listed_sessions}"},
 	"GET /api/v1/agents/{session_id}/answers":                            {},
 	"GET /api/v1/agents/{session_id}/stream/history":                     {Subject: []string{"before"}},
 	"GET /api/v1/agents/{session_id}/artifacts/{slug}/versions/{number}": {},
 	"GET /api/v1/artifacts/{id}/asks":                                    {},
-	"GET /api/v1/artifacts/{id}/changes":                                 {Subject: []string{"from", "to"}, Query: "from={from_version}&to={to_version}"},
+	"GET /api/v1/artifacts/{id}/changes":                                 {Subject: []string{"from", "to"}, Query: "from={from_version}&to=0"},
 	"GET /api/v1/artifacts/{id}/events":                                  {},
 	"GET /api/v1/artifacts/{id}/spec-form":                               {},
 	"GET /api/v1/artifacts/{id}/text":                                    {},
 	"GET /api/v1/artifacts/{id}/versions/{number}":                       {},
 	"GET /api/v1/asks/open":                                              {Subject: []string{"author_session", "project"}, Query: "project={project}"},
-	"GET /api/v1/block-links":                                            {Subject: []string{"from", "to"}},
+	"GET /api/v1/block-links":                                            {Subject: []string{"from", "to"}, Query: "{items}"},
 	"GET /api/v1/ci-verification":                                        {Subject: []string{"issue", "owner", "repo", "number", "sha"}},
 	"GET /api/v1/comments/{id}":                                          {},
 	"GET /api/v1/comments/{id}/history":                                  {},
-	"GET /api/v1/credential-grants":                                      {},
-	"GET /api/v1/credential-requests":                                    {Query: "approver=me"},
+	"GET /api/v1/credential-grants":                                      {Subject: []string{"approver"}, Query: "approver=me"},
+	"GET /api/v1/credential-requests":                                    {Subject: []string{"approver"}, Query: "approver=me"},
 	"GET /api/v1/deploys":                                                {Subject: []string{"repo"}, Query: "repo={repo}"},
 	"GET /api/v1/events/log":                                             {},
 	"GET /api/v1/inbox":                                                  {},
 	"GET /api/v1/issues":                                                 {Query: "project={project}"},
 	"GET /api/v1/issues/resolve":                                         {Subject: []string{"ref"}, Query: "ref={key}"},
-	"GET /api/v1/issues/{key}":                                           {},
+	"GET /api/v1/issues/{key}":                                           {Browser: "artifacts=documents&versions=latest"},
 	"GET /api/v1/issues/{key}/artifacts":                                 {},
 	"GET /api/v1/issues/{key}/artifacts/{slug}/text":                     {},
 	"GET /api/v1/issues/{key}/artifacts/{slug}/versions/{number}":        {},
-	"GET /api/v1/issues/{key}/asks":                                      {},
-	"GET /api/v1/issues/{key}/comments":                                  {},
+	"GET /api/v1/issues/{key}/asks":                                      {Browser: "state=all"},
+	"GET /api/v1/issues/{key}/comments":                                  {Browser: "limit=100&order=activity"},
 	"GET /api/v1/issues/{key}/decisions":                                 {},
 	"GET /api/v1/issues/{key}/events":                                    {Query: "after=0&limit=200"},
 	"GET /api/v1/issues/{key}/handoffs/bodies":                           {Subject: []string{"ids"}, Query: "ids={handoff_ids}"},
 	"GET /api/v1/issues/{key}/messages":                                  {},
-	"GET /api/v1/issues/{key}/references":                                {},
-	"GET /api/v1/issues/{key}/results":                                   {},
+	"GET /api/v1/issues/{key}/references":                                {Browser: "counts=only&versions=latest"},
+	"GET /api/v1/issues/{key}/results":                                   {Browser: "results=standing&comparisons=none"},
 	"GET /api/v1/lenses":                                                 {Subject: []string{"on"}},
 	"GET /api/v1/me/agreements":                                          {},
 	"GET /api/v1/me/answers":                                             {},
-	"GET /api/v1/me/replies":                                             {},
+	"GET /api/v1/me/replies":                                             {Browser: "kind=reply%2Cagent&limit=1"},
 	"GET /api/v1/me/reviews":                                             {},
 	"GET /api/v1/messages/{id}/history":                                  {},
 	"GET /api/v1/near-copy-checks":                                       {Subject: []string{"project"}, Query: "project={project}"},
+	"GET /api/v1/people/{login}/nodes":                                   {Browser: "limit=50&offset=0"},
 	"GET /api/v1/priorities":                                             {},
 	"GET /api/v1/projects/{key}/artifacts":                               {},
 	"GET /api/v1/projects/{key}/artifacts/{slug}/text":                   {},
 	"GET /api/v1/projects/{key}/artifacts/{slug}/versions/{number}":      {},
 	"GET /api/v1/projects/{key}/legion/observations":                     {Subject: []string{"from", "to"}},
-	"GET /api/v1/projects/{key}/membership":                              {Subject: []string{"person"}},
+	"GET /api/v1/projects/{key}/membership":                              {},
 	"GET /api/v1/projects/{key}/plans":                                   {},
 	"GET /api/v1/projects/{key}/related":                                 {Subject: []string{"title", "text"}, Query: "title={words}"},
 	"GET /api/v1/projects/{key}/results":                                 {Subject: []string{"commit"}},
-	"GET /api/v1/reference-reads":                                        {Subject: []string{"read"}},
+	"GET /api/v1/reference-reads":                                        {Subject: []string{"read"}, Query: "{items}"},
 	"GET /api/v1/reference-targets":                                      {Subject: []string{"ref"}, Query: "ref={key_ref}"},
 	"GET /api/v1/references":                                             {Subject: []string{"to", "from"}, Query: "to={key_ref}"},
 	"GET /api/v1/references/questions":                                   {Subject: []string{"kind", "id"}, Query: "{question}"},
 	"GET /api/v1/related-checks":                                         {},
 	"GET /api/v1/repositories/{owner}/{repo}/snippet":                    {Subject: []string{"blob"}},
 	"GET /api/v1/search":                                                 {Subject: []string{"q"}, Query: "{search}"},
-	"GET /api/v1/search-records":                                         {Subject: []string{"from", "to"}},
+	"GET /api/v1/search-records":                                         {Subject: []string{"from", "to"}, Query: "{items}"},
 	"GET /api/v1/search/results":                                         {Subject: []string{"q"}, Query: "{search}"},
 	"GET /api/v1/words":                                                  {Subject: []string{"reader"}},
 	"GET /api/v2/access/person":                                          {Subject: []string{"person"}},
-	"GET /api/v2/agents/pods":                                            {Subject: []string{"id"}},
-	"GET /api/v2/agents/states":                                          {Subject: []string{"id", "role"}},
+	"GET /api/v2/agents/pods":                                            {Subject: []string{"id"}, Query: "{session_chunk}"},
+	"GET /api/v2/agents/states":                                          {Subject: []string{"id", "role"}, Query: "{listed_sessions}"},
 	"GET /api/v2/agents/{session_id}/answers":                            {},
 	"GET /api/v2/agents/{session_id}/artifacts":                          {},
 	"GET /api/v2/agents/{session_id}/messages":                           {},
@@ -395,7 +430,7 @@ var mixReadQueries = map[string]mixReadQuery{
 	"GET /api/v2/artifacts/{id}/versions/{number}":                       {},
 	"GET /api/v2/asks":                                                   {},
 	"GET /api/v2/asks/{id}":                                              {},
-	"GET /api/v2/block-links":                                            {Subject: []string{"from", "to"}},
+	"GET /api/v2/block-links":                                            {Subject: []string{"from", "to"}, Query: "{items}"},
 	"GET /api/v2/ci-reconcile-passes":                                    {},
 	"GET /api/v2/ci-verification":                                        {Subject: []string{"issue", "owner", "repo", "number", "sha"}},
 	"GET /api/v2/comments/{id}":                                          {},
@@ -437,17 +472,101 @@ var mixReadQueries = map[string]mixReadQuery{
 	"GET /api/v2/projects/{key}/artifacts":                               {},
 	"GET /api/v2/projects/{key}/issues":                                  {},
 	"GET /api/v2/projects/{key}/legion/observations":                     {Subject: []string{"from", "to"}},
-	"GET /api/v2/projects/{key}/membership":                              {Subject: []string{"person"}},
+	"GET /api/v2/projects/{key}/membership":                              {},
 	"GET /api/v2/projects/{key}/near-copy-checks":                        {},
 	"GET /api/v2/projects/{key}/plans":                                   {},
-	"GET /api/v2/reference-reads":                                        {Subject: []string{"read"}},
+	"GET /api/v2/reference-reads":                                        {Subject: []string{"read"}, Query: "{items}"},
 	"GET /api/v2/reference-targets":                                      {Subject: []string{"ref"}, Query: "ref={key_ref}"},
 	"GET /api/v2/references":                                             {Subject: []string{"to", "from"}, Query: "to={key_ref}"},
 	"GET /api/v2/related-check-stats":                                    {},
-	"GET /api/v2/repositories/{owner}/{repo}/forward-merge":              {Subject: []string{"base", "from", "to"}},
+	"GET /api/v2/repositories/{owner}/{repo}/forward-merge":              {Subject: []string{"base", "from", "to"}, Query: "base={base_branch}&from={approved_head}&to={new_head}"},
 	"GET /api/v2/repositories/{owner}/{repo}/snippet":                    {Subject: []string{"blob"}},
-	"GET /api/v2/search-records":                                         {Subject: []string{"from", "to"}},
+	"GET /api/v2/search-records":                                         {Subject: []string{"from", "to"}, Query: "{items}"},
 	"GET /api/v2/search-results":                                         {Subject: []string{"q"}, Query: "{search}"},
 	"GET /api/v2/words":                                                  {Subject: []string{"reader"}},
 	"GET /api/v2/workflow-changes":                                       {Subject: []string{"day"}},
+}
+
+var mixBrowserTrees = map[string]string{
+	"GET /api/v1/agents":                                  "capture",
+	"GET /api/v1/agents/known":                            "client.ts getKnownSessions",
+	"GET /api/v1/agents/pods":                             "capture",
+	"GET /api/v1/agents/states":                           "capture",
+	"GET /api/v1/agents/{session_id}/messages":            "capture",
+	"GET /api/v1/artifacts/{id}":                          "capture",
+	"GET /api/v1/artifacts/{id}/asks":                     "capture",
+	"GET /api/v1/artifacts/{id}/blocks":                   "capture",
+	"GET /api/v1/artifacts/{id}/comments":                 "capture",
+	"GET /api/v1/artifacts/{id}/reviews":                  "client.ts listArtifactReviews",
+	"GET /api/v1/artifacts/{id}/subscribers":              "capture",
+	"GET /api/v1/artifacts/{id}/text":                     "capture",
+	"GET /api/v1/artifacts/{id}/versions/{number}":        "client.ts getArtifactVersion",
+	"GET /api/v1/asks/{id}":                               "capture",
+	"GET /api/v1/comments/{id}":                           "capture",
+	"GET /api/v1/credential-grants":                       "client.ts getCredentialGrants",
+	"GET /api/v1/credential-requests":                     "capture",
+	"GET /api/v1/credentials/capabilities":                "client.ts getCredentialCapabilities",
+	"GET /api/v1/inbox":                                   "capture",
+	"GET /api/v1/issues":                                  "capture",
+	"GET /api/v1/issues/{key}":                            "capture",
+	"GET /api/v1/issues/{key}/artifacts":                  "capture",
+	"GET /api/v1/issues/{key}/asks":                       "capture",
+	"GET /api/v1/issues/{key}/collaborators":              "client.ts getIssueCollaborators",
+	"GET /api/v1/issues/{key}/comments":                   "capture",
+	"GET /api/v1/issues/{key}/decisions":                  "capture",
+	"GET /api/v1/issues/{key}/events":                     "capture",
+	"GET /api/v1/issues/{key}/handoffs":                   "capture",
+	"GET /api/v1/issues/{key}/messages":                   "capture",
+	"GET /api/v1/issues/{key}/messages/{id}":              "client.ts getMessage",
+	"GET /api/v1/issues/{key}/references":                 "capture",
+	"GET /api/v1/issues/{key}/steps":                      "client.ts listSteps",
+	"GET /api/v1/issues/{key}/subscribers":                "capture",
+	"GET /api/v1/issues/{key}/summary":                    "capture",
+	"GET /api/v1/me/agent-tokens":                         "client.ts listAgentTokens",
+	"GET /api/v1/me/agents/state":                         "capture",
+	"GET /api/v1/me/answers":                              "client.ts listMyAnswers",
+	"GET /api/v1/me/asks/by-session":                      "capture",
+	"GET /api/v1/me/asks/waiting-count":                   "capture",
+	"GET /api/v1/me/documents/{id}/read":                  "capture",
+	"GET /api/v1/me/replies":                              "capture",
+	"GET /api/v1/me/state":                                "capture",
+	"GET /api/v1/people/{login}/nodes":                    "capture",
+	"GET /api/v1/priorities":                              "capture",
+	"GET /api/v1/priorities/{id}/history":                 "client.ts getPriorityHistory",
+	"GET /api/v1/projects":                                "capture",
+	"GET /api/v1/projects/{key}/architecture":             "client.ts getArchitecture",
+	"GET /api/v1/projects/{key}/architecture-sources":     "capture",
+	"GET /api/v1/projects/{key}/artifacts":                "capture",
+	"GET /api/v1/projects/{key}/artifacts/{slug}":         "capture",
+	"GET /api/v1/projects/{key}/artifacts/{slug}/summary": "client.ts getProjectDocumentSummary",
+	"GET /api/v1/projects/{key}/asks/waiting-count":       "capture",
+	"GET /api/v1/projects/{key}/legion/daemon":            "client.ts getLegionDaemon",
+	"GET /api/v1/projects/{key}/related":                  "client.ts relatedItems",
+	"GET /api/v1/reference-reads":                         "capture",
+	"GET /api/v1/reference-targets":                       "capture",
+	"GET /api/v1/references":                              "capture",
+	"GET /api/v1/references/questions":                    "client.ts getReferenceQuestions",
+	"GET /api/v1/search":                                  "capture",
+	"GET /api/v1/search/results":                          "capture",
+	"GET /api/v1/settings/architecture-sources":           "client.ts listArchitectureSources",
+	"GET /api/v1/settings/delivery":                       "client.ts getDeliverySettings",
+	"GET /api/v1/settings/project-default-assignees":      "client.ts listProjectDefaultAssignees",
+	"GET /api/v1/signins":                                 "client.ts getSignIns",
+	"GET /api/v1/users":                                   "client.ts listUsers",
+	"GET /auth/whoami":                                    "capture",
+	"PATCH /api/v1/priorities/{id}":                       "client.ts priorityPatchRequest",
+	"POST /api/v1/agents/{session_id}/messages":           "client.ts agentMessageRequest",
+	"POST /api/v1/artifacts/{id}/reviews":                 "client.ts createArtifactReviewRequest",
+	"POST /api/v1/asks/{id}/answer":                       "client.ts answerAskRequest",
+	"POST /api/v1/asks/{id}/decline":                      "client.ts declineAskRequest",
+	"POST /api/v1/issues":                                 "client.ts createIssue",
+	"POST /api/v1/issues/{key}/comments":                  "client.ts createComment",
+	"POST /api/v1/me/agent-tokens":                        "client.ts createAgentToken",
+	"POST /api/v1/me/inbox/dismiss":                       "client.ts inboxDismissRequest",
+	"POST /api/v1/search-records/{id}/opened-hits":        "capture",
+	"PUT /api/v1/asks/{id}/asked-of":                      "client.ts askHandOnRequest",
+	"PUT /api/v1/me/agents/{session_id}/state":            "capture",
+	"PUT /api/v1/me/documents/{id}/read":                  "capture",
+	"PUT /api/v1/me/issues/{key}/state":                   "capture",
+	"PUT /api/v1/me/threads/{id}/read":                    "capture",
 }
