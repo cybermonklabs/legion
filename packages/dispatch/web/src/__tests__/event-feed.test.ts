@@ -45,6 +45,7 @@ import type { Ask, AskRead, DispatchEvent, EventType, InboxRow } from "../api/ty
 import { hasPendingAskThreadInvalidation } from "../features/inbox/ask-thread-freshness";
 import { issueAsk } from "../features/inbox/inbox-fixture";
 import { useAskAnswerForm } from "../features/inbox/useAskAnswerForm";
+import { knownSessionQuery } from "../features/refs/known-sessions";
 import { warmMarkdownRenderer } from "../features/refs/markdown-engine";
 import {
   askQuery,
@@ -2025,6 +2026,29 @@ test("a document version refreshes the issue's coverage and its recorded results
   expect(keys).toContain(JSON.stringify(["issue", "CORE-1", "results"]));
 });
 
+test("a mention's receipt or answer asks again about its session only while the page holds it as unknown", () => {
+  const { queryKey } = knownSessionQuery("s-stopped");
+  const asksAgain = (known: boolean, incoming: DispatchEvent): boolean | undefined => {
+    const queryClient = new QueryClient();
+    queryClient.setQueryData(queryKey, { known, title: undefined });
+    refreshQueries(queryClient, eventRefreshTargets(incoming, "alice"));
+    return queryClient.getQueryState(queryKey)?.isInvalidated;
+  };
+  const receipt = (named: string | null) =>
+    event("comment.delivery", { comment_id: "comment-1", session_id: named });
+  const answer = (actor: DispatchEvent["actor"]) =>
+    event("comment.answered", { anchor: null, id: "comment-2" }, { actor });
+  const stopped = { id: "s-stopped", kind: "session" } as const;
+
+  expect(asksAgain(false, receipt("s-stopped"))).toBe(true);
+  expect(asksAgain(true, receipt("s-stopped"))).toBe(false);
+  expect(asksAgain(false, receipt("s-other"))).toBe(false);
+  expect(asksAgain(false, receipt(null))).toBe(false);
+  expect(asksAgain(false, answer(stopped))).toBe(true);
+  expect(asksAgain(true, answer(stopped))).toBe(false);
+  expect(asksAgain(false, answer({ id: "s-stopped", kind: "user" }))).toBe(false);
+});
+
 test("an event that makes a collaborator refreshes the issue's collaborators", () => {
   const refreshesCollaborators = (incoming: DispatchEvent): boolean =>
     eventRefreshTargets(incoming, "alice").some(
@@ -2147,15 +2171,21 @@ test("a priority.updated of a deleted priority refreshes a listing's first page 
   }).toEqual({ holds: true, spares: false });
 });
 
-test("a project access change refreshes only that project's access panel", () => {
+test("a project access change refreshes that project's access and Finished reads", () => {
   const queryClient = new QueryClient();
   const changed = ["project-access", "PROJ"];
   const unchanged = ["project-access", "OTHER"];
   queryClient.setQueryData(changed, { owner: "previous@example.com" });
   queryClient.setQueryData(unchanged, { owner: "other@example.com" });
+  const finished = ["project-plans", "PROJ", 50, "page-request"];
+  const otherFinished = ["project-plans", "OTHER", 0, "another-request"];
+  queryClient.setQueryData(finished, { items: [] });
+  queryClient.setQueryData(otherFinished, { items: [] });
   refreshQueries(queryClient, eventRefreshTargets(eventsByType["project.access_changed"], "alice"));
   expect(queryClient.getQueryState(changed)?.isInvalidated).toBe(true);
   expect(queryClient.getQueryState(unchanged)?.isInvalidated).toBe(false);
+  expect(queryClient.getQueryState(finished)?.isInvalidated).toBe(true);
+  expect(queryClient.getQueryState(otherFinished)?.isInvalidated).toBe(false);
 });
 
 test("a project.controller_changed refreshes no reads and needs no artifact", () => {
@@ -2548,6 +2578,26 @@ const eventsByType: Record<EventType, DispatchEvent> = {
     ask_revision: 7,
   }),
 };
+
+test.each([
+  ["a closed issue", eventsByType["issue.closed"], true],
+  ["an accepted report", eventsByType["workflow.report.accepted"], true],
+  ["a changed status", event("issue.updated", issue({ changed: ["status"] })), true],
+  ["a changed title", event("issue.updated", issue({ changed: ["title"] })), true],
+  ["a changed priority only", event("issue.updated", issue({ changed: ["priority"] })), false],
+] as const)(
+  "%s invalidates a loaded Finished page only if its records can change",
+  (_name, incoming, changes) => {
+    const client = new QueryClient();
+    const finished = ["project-plans", "CORE", 50, "page-request"];
+    const unrelated = ["project-plans", "OTHER", 0, "another-request"];
+    client.setQueryData(finished, { items: [] });
+    client.setQueryData(unrelated, { items: [] });
+    refreshQueries(client, eventRefreshTargets(incoming, "alice"));
+    expect(client.getQueryState(finished)?.isInvalidated).toBe(changes);
+    expect(client.getQueryState(unrelated)?.isInvalidated).toBe(false);
+  }
+);
 
 const WHOLE_REFRESH: Partial<Record<EventType, readonly ReadName[]>> = {
   "check.state_changed": ["detail", "labelledProjectList", "log", "projectList", "results"],

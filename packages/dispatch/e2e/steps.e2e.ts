@@ -2,10 +2,21 @@
  *  keeps the server's first */
 import { readFileSync } from "node:fs";
 
-import { createIssue, createIssueArtifact, createProject, putStep } from "./api";
-import { putPlan } from "./issue-page-m";
+import { setLiveSessions } from "./agents";
+import {
+  baseUrl,
+  createIssue,
+  createIssueArtifact,
+  createProject,
+  e2eAgentToken,
+  patchIssue,
+  putStep,
+} from "./api";
+import { daemonOf, putPlan, stepRun } from "./issue-page-m";
+import { sql } from "./psql";
 import { navigateInApp } from "./sends";
 import { expect, type Page, test } from "./test";
+import { asUser } from "./users";
 
 const at = (time: string) => `2026-11-16T${time}:00Z`;
 const planCorpus = readFileSync(
@@ -43,11 +54,18 @@ test("Plan opens only the addressed task and lists each run of its steps @phone"
   const implementer = identity("implementer", 2, "implementation");
   const reviewer = identity("reviewer", 4, "review");
 
-  await putStep(issue.key, crypto.randomUUID(), {
+  const first = { id: crypto.randomUUID(), session: "omp:first-implementation" };
+  const second = { id: crypto.randomUUID(), session: "omp:second-implementation" };
+  await setLiveSessions([
+    { session_id: first.session, title: implementer.agent },
+    { session_id: second.session, title: implementer.agent },
+  ]);
+  await putStep(issue.key, first.id, {
     ...implementer,
     ended_at: at("09:40"),
     model: "anthropic/claude-opus-5",
     result: "passed",
+    session: first.session,
     started_at: at("09:00"),
   });
   const review = crypto.randomUUID();
@@ -65,7 +83,11 @@ test("Plan opens only the addressed task and lists each run of its steps @phone"
     started_at: at("10:00"),
   });
   await putStep(issue.key, review, { ...reviewer, started_at: at("10:01") });
-  await putStep(issue.key, crypto.randomUUID(), { ...implementer, started_at: at("10:31") });
+  await putStep(issue.key, second.id, {
+    ...implementer,
+    session: second.session,
+    started_at: at("10:31"),
+  });
 
   await page.goto(`/issues/${issue.key}/plan`);
   const plan = page.getByRole("tabpanel", { name: "Plan" });
@@ -98,6 +120,13 @@ test("Plan opens only the addressed task and lists each run of its steps @phone"
   await expect(rows.nth(0).getByRole("cell").nth(9)).toHaveText("—");
   await expect(rows.nth(0).getByRole("cell").nth(10)).toHaveText("unknown");
   await expect(rows.nth(2).getByRole("cell").nth(10)).toHaveText("running");
+  const href = (session: string) => `/agents/${encodeURIComponent(session)}/live`;
+  const firstLink = rows.nth(0).getByRole("link", { name: implementer.agent });
+  await expect(firstLink).toHaveAttribute("href", href(first.session));
+  await expect(rows.nth(2).getByRole("link", { name: implementer.agent })).toHaveAttribute(
+    "href", href(second.session)
+  );
+  await expect(rows.nth(1).getByRole("link", { name: reviewer.agent })).toHaveCount(0);
   const answeredBy = rows.nth(1).getByRole("cell").nth(10);
   await answeredBy.scrollIntoViewIfNeeded();
   await expect(answeredBy).toBeInViewport({ ratio: 1 });
@@ -105,6 +134,8 @@ test("Plan opens only the addressed task and lists each run of its steps @phone"
     fullPage: true,
     path: testInfo.outputPath("plan-task-runs.png"),
   });
+  await firstLink.click();
+  await expect(page).toHaveURL((url) => url.pathname === href(first.session));
 
   await page.goto(`/issues/${issue.key}/steps?task=t2`);
   await expect(page.getByRole("tab", { name: "Plan", selected: true })).toBeVisible();
@@ -149,6 +180,194 @@ test("Plan opens only the addressed task and lists each run of its steps @phone"
 
   await page.goto(`/issues/${never.key}/steps`);
   await expect(otherEmpty).toHaveText("No runs for tasks without a Plan card.");
+
+  await page.evaluate(() => localStorage.setItem("dispatch.issue.page:alice", "outline"));
+  await page.goto(`/issues/${issue.key}/steps`);
+  const outlineAgent = (run: string) => stepRun(page, run).locator('[data-step-field="agent"] dd');
+  const agentLink = (run: string) =>
+    outlineAgent(run).getByRole("link", { name: implementer.agent });
+  await expect(agentLink(first.id)).toHaveAttribute("href", href(first.session));
+  await expect(agentLink(second.id)).toHaveAttribute("href", href(second.session));
+  await expect(outlineAgent(review)).toHaveText(reviewer.agent);
+  await expect(outlineAgent(review).getByRole("link")).toHaveCount(0);
+  await agentLink(second.id).click();
+  await expect(page).toHaveURL((url) => url.pathname === href(second.session));
+});
+
+async function putFinishedRecord(path: string, body: object): Promise<void> {
+  const response = await fetch(new URL(path, baseUrl), {
+    body: JSON.stringify({ actor: daemonOf("HISTORY").actor, ...body }),
+    headers: { Authorization: `Bearer ${e2eAgentToken}`, "Content-Type": "application/json" },
+    method: "PUT",
+  });
+  if (!response.ok) {
+    throw new Error(`PUT ${path} returned ${response.status}: ${await response.text()}`);
+  }
+}
+
+// SLOW(>=2s): real plan and run writes, then three authorized reads and a denied page request.
+test("Finished shows recorded work, keeps keyboard focus, and clears records on denial", async ({
+  browser,
+}) => {
+  await createProject({ key: "HISTORY", name: "Finished work" });
+  await createProject({ key: "HIDDEN", name: "Hidden work" });
+  const hidden = await createIssue({ project: "HIDDEN", title: "A private finished issue" });
+  await patchIssue(hidden.key, { status: "done" });
+  const earlier = await createIssue({ project: "HISTORY", title: "Earlier finished issue" });
+  const newer = await createIssue({ project: "HISTORY", title: "Newer finished issue" });
+  const earlierPath = `/api/v1/issues/${earlier.key}`;
+  const olderPlan = crypto.randomUUID();
+  const currentPlan = crypto.randomUUID();
+  for (const [id, generation, task] of [
+    [olderPlan, 1, "initial"],
+    [currentPlan, 2, "verify"],
+  ] as const) {
+    await putFinishedRecord(`${earlierPath}/plans/${id}`, {
+      artifact_id: crypto.randomUUID(),
+      generation,
+      source: "owner",
+      tasks: [{ id: task, needs: [], steps: ["implementer", "tester"] }],
+      version: 1,
+    });
+  }
+  const implementation = {
+    generation: 2,
+    kind: "step" as const,
+    role: "implementer",
+    step: 1,
+    task: "verify",
+  };
+  await putStep(earlier.key, crypto.randomUUID(), {
+    ...implementation,
+    ended_at: at("09:10"),
+    result: "failed",
+    started_at: at("09:00"),
+  });
+  const fix = crypto.randomUUID();
+  await putStep(earlier.key, fix, {
+    ...implementation,
+    ended_at: at("09:20"),
+    result: "passed",
+    started_at: at("09:10"),
+  });
+  await putFinishedRecord(`${earlierPath}/steps/${fix}/commit-set`, {
+    ...implementation,
+    fix_check: "build",
+  });
+  const retro = crypto.randomUUID();
+  const reason = "The plan explained the retry.";
+  await putFinishedRecord(`${earlierPath}/steps/${retro}/rating`, {
+    ended_at: at("09:30"),
+    generation: 2,
+    kind: "retro",
+    rating: 4,
+    rating_reason: reason,
+    result: "passed",
+    role: "retro",
+    started_at: at("09:20"),
+    step: 0,
+    task: "verify",
+  });
+  await patchIssue(earlier.key, { status: "done" });
+  await patchIssue(newer.key, { status: "done" });
+  await sql(
+    `update issues set closed_at = '${at("09:40")}' where key = '${earlier.key}'`,
+    `update issues set closed_at = '${at("09:50")}' where key = '${newer.key}'`,
+    `update projects set owner = 'alice', visibility = 'private' where key = 'HIDDEN'`,
+    // Seed a child reference retained on an earlier plan without changing the current plan.
+    `update workflow_nodes set attributes = jsonb_set(
+       attributes, '{tasks,0,child_issue}', to_jsonb('${hidden.key}'::text)
+     ) where kind = 'plan' and id = '${olderPlan}'`
+  );
+  const plansPath = "/api/v2/projects/HISTORY/plans";
+  const olderPage = `${plansPath}?limit=1&offset=1`;
+  const owner = await asUser(browser, "alice");
+  try {
+    const response = await owner.request.get(olderPage);
+    expect(response.status()).toBe(200);
+    expect(await response.json()).toMatchObject({
+      items: [
+        {
+          issue: earlier.key,
+          plan: { id: currentPlan },
+          plans: [{ id: currentPlan }, { id: olderPlan, tasks: [{ child_issue: hidden.key }] }],
+        },
+      ],
+    });
+  } finally {
+    await owner.close();
+  }
+  const reader = await asUser(browser, "bob");
+  try {
+    const page = await reader.newPage();
+    expect((await reader.request.get(`/api/v2/issues/${hidden.key}`)).status()).toBe(404);
+    await page.route(`**${plansPath}?*`, (route) => {
+      const url = new URL(route.request().url());
+      url.searchParams.set("limit", "1");
+      return route.continue({ url: url.toString() });
+    });
+    await page.goto("/projects/HISTORY/finished");
+    const heading = page.getByRole("heading", { name: "Finished work" });
+    const next = page.getByRole("button", { name: "Next page" });
+    await expect(page.getByRole("link", { name: `${newer.key} ${newer.title}` })).toBeVisible();
+    await next.focus();
+    const readPage = (offset: string) =>
+      page.waitForResponse((response) => {
+        const url = new URL(response.url());
+        return url.pathname === plansPath && url.searchParams.get("offset") === offset;
+      });
+    const authorized = readPage("1");
+    await next.press("Enter");
+    const read = await authorized;
+    expect(read.status()).toBe(200);
+    expect(await read.text()).not.toContain(hidden.key);
+    expect(await read.json()).toMatchObject({
+      items: [
+        {
+          attempts: 3,
+          duration_seconds: 1800,
+          ended_at: at("09:30"),
+          failed_steps: 1,
+          failures: 1,
+          fixes: 1,
+          issue: earlier.key,
+          plans: [{ id: currentPlan }, { id: olderPlan }],
+          ratings: [{ ended_at: at("09:30"), rating: 4, reason, step_id: retro }],
+          started_at: at("09:00"),
+        },
+      ],
+    });
+    await expect(page.getByRole("link", { name: `${earlier.key} ${earlier.title}` })).toBeVisible();
+    const row = page.getByRole("row").filter({ hasText: earlier.title });
+    const cells = row.getByRole("cell");
+    await expect(cells.nth(1)).toContainText("Owner plan · run 2 · version 1");
+    await expect(cells.nth(1)).toContainText("Owner plan · run 1 · version 1");
+    await expect(cells.nth(2)).toHaveText("30m");
+    await expect(cells.nth(3)).toHaveText("3");
+    await expect(cells.nth(4)).toHaveText("1");
+    await expect(cells.nth(5)).toHaveText("1");
+    await expect(cells.nth(6)).toContainText("4/5");
+    await expect(cells.nth(6)).toContainText(reason);
+    await expect(page.getByText(hidden.title, { exact: true })).toHaveCount(0);
+    await expect(heading).toBeFocused();
+    const previous = page.getByRole("button", { name: "Previous page" });
+    await previous.focus();
+    await previous.press("Enter");
+    await expect(page.getByRole("link", { name: `${newer.key} ${newer.title}` })).toBeVisible();
+    await expect(heading).toBeFocused();
+
+    await sql("update projects set owner = 'alice', visibility = 'private' where key = 'HISTORY'");
+    const denied = readPage("1");
+    await next.click();
+    const response = await denied;
+    expect(response.status()).toBe(404);
+    expect(await response.text()).not.toContain(earlier.title);
+    await expect(page.getByRole("heading", { name: "Page not found" })).toBeVisible();
+    await expect(heading).toHaveCount(0);
+    await expect(page.getByRole("table", { name: "Finished issues" })).toHaveCount(0);
+  } finally {
+    await reader.close();
+  }
 });
 
 async function historicalTask(steps = ["reviewer"]) {

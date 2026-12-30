@@ -1,6 +1,6 @@
 import { Button } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
-import { lazy, type ReactNode, Suspense, useEffect, useState } from "react";
+import { lazy, type ReactNode, Suspense, useCallback, useEffect, useRef, useState } from "react";
 
 import { Link, useNavigate } from "react-router-dom";
 
@@ -11,6 +11,13 @@ import {
   projectPlansQuery,
   projectsQuery,
 } from "../../api/queries";
+import {
+  focusLost,
+  focusOnHeldControlLanding,
+  focusOnMount,
+  pressOfWrite,
+  type WritePress,
+} from "../../components/focus-place";
 import { QueryError } from "../../components/QueryError";
 import { type TabDefinition, Tabs } from "../../components/Tabs";
 import { useIsHuman } from "../../hooks/useIsHuman";
@@ -76,6 +83,16 @@ export function ProjectPage(): ReactNode {
 
 function FinishedProjectPage({ project }: { project: string }): ReactNode {
   const [request, setRequest] = useState(() => ({ id: crypto.randomUUID(), offset: 0 }));
+  const pageChange = useRef<{ press: WritePress } | null>(null);
+  const focusHeading = useCallback((heading: HTMLHeadingElement | null) => {
+    const change = pageChange.current;
+    if (heading === null || change === null) return;
+    queueMicrotask(() => {
+      if (!heading.isConnected || pageChange.current !== change) return;
+      pageChange.current = null;
+      if (focusLost() || focusOnHeldControlLanding(change.press, heading)) focusOnMount(heading);
+    });
+  }, []);
   const options = projectPlansQuery(project, request.offset);
   const query = useQuery({ ...options, queryKey: [...options.queryKey, request.id], gcTime: 0 });
   const denied =
@@ -89,8 +106,12 @@ function FinishedProjectPage({ project }: { project: string }): ReactNode {
       <ProjectPageContent
         finishedPages={{
           page: query.data,
-          setOffset: (offset) => setRequest({ id: crypto.randomUUID(), offset }),
+          setOffset: (offset) => {
+            pageChange.current = { press: pressOfWrite() };
+            setRequest({ id: crypto.randomUUID(), offset });
+          },
         }}
+        focusHeading={focusHeading}
       />
     );
   }
@@ -106,7 +127,13 @@ function FinishedProjectPage({ project }: { project: string }): ReactNode {
   return <p className={textMutedOnCanvas}>Loading project…</p>;
 }
 
-function ProjectPageContent({ finishedPages }: { finishedPages?: FinishedIssuePage }): ReactNode {
+function ProjectPageContent({
+  finishedPages,
+  focusHeading,
+}: {
+  finishedPages?: FinishedIssuePage;
+  focusHeading?: (heading: HTMLHeadingElement | null) => void;
+}): ReactNode {
   const address = usePageAddress();
   const navigate = useNavigate();
   const [issueView, setIssueView] = useUserPreference<IssueView>(
@@ -247,6 +274,8 @@ function ProjectPageContent({ finishedPages }: { finishedPages?: FinishedIssuePa
         <div className="flex min-w-0 max-w-full items-center gap-2 md:max-w-[50%]">
           <h1
             className={`min-w-0 truncate text-[22px] font-semibold tracking-tight ${textPrimaryOnCanvas}`}
+            ref={focusHeading}
+            tabIndex={focusHeading === undefined ? undefined : -1}
             title={project.name}
           >
             {project.name}

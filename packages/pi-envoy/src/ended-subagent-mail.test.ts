@@ -1,4 +1,7 @@
 import { describe, expect, test } from "bun:test";
+import { renderInbound } from "@legion/envoy-client/delivery";
+import { frameIdentity } from "@legion/envoy-client/host/frame-identity";
+import { digestOfWords } from "@legion/envoy-client/host/identity";
 import { taskSubagentAddress } from "@legion/envoy-client/transport";
 import { decode } from "@toon-format/toon";
 import {
@@ -11,10 +14,25 @@ import {
 
 const FRAME = { streamID: "stream-1", streamSeq: 7 };
 
+function messageOf(envelope: Parameters<typeof subagentMessage>[0]) {
+  const rendered = renderInbound(
+    JSON.stringify(envelope),
+    "ses_parent",
+    "notifications.agent.ses_parent"
+  );
+  return subagentMessage(envelope, frameIdentity("ses_parent", rendered, FRAME));
+}
+
 function mail(texts: readonly string[], from = "ses_peer", title?: string): SubagentMessage[] {
   return texts.map((text, index) => ({
     key: `evt-${index + 1}`,
-    identity: { event_id: `evt-${index + 1}` },
+    identity: {
+      sessionId: "ses_parent",
+      source: "agent",
+      eventId: `evt-${index + 1}`,
+      sender: from,
+      wordsDigest: digestOfWords(text),
+    },
     from,
     title,
     text,
@@ -80,7 +98,7 @@ describe("the notice of an ended subagent's mail", () => {
     const address = taskSubagentAddress(session, session) ?? "";
     expect(address).toHaveLength(94);
     const from = (title?: string) => {
-      const message = subagentMessage(FRAME, {
+      const message = messageOf({
         source: "agent",
         source_session: address,
         payload_summary: "are you there?",
@@ -180,11 +198,28 @@ describe("the message of an ended subagent's envelope", () => {
     ["a cut summary", `${"a".repeat(159)}…`, "a".repeat(300), "a".repeat(300)],
     ["a payload of its own", "see the data", '{"rows":3}', 'see the data\n{"rows":3}'],
   ])("reads %s whole", (_name, payload_summary, payload, text) => {
-    expect(subagentMessage(FRAME, { ...envelope, payload_summary, payload }).text).toBe(text);
+    expect(messageOf({ ...envelope, payload_summary, payload }).text).toBe(text);
   });
 
   test("a message with no event id is known by its place in the stream", () => {
-    const message = subagentMessage(FRAME, { source: "agent", payload_summary: "hello" });
-    expect(message).toMatchObject({ key: "stream-1:7", identity: { event_id: "stream-1:7" } });
+    const message = messageOf({ source: "agent", payload_summary: "hello" });
+    expect(message.identity.eventId).toBe("relay:stream-1:7");
+    expect(messageOf({ source: "agent", payload_summary: "hello" }).key).toBe(message.key);
+    expect(
+      messageOf({ source: "agent", source_session: "other", payload_summary: "hello" }).key
+    ).not.toBe(message.key);
+  });
+
+  test("mail at one restored stream place retains sender and words in its key", () => {
+    const first = messageOf({ ...envelope, payload_summary: "one" });
+    const otherWords = messageOf({ ...envelope, payload_summary: "two" });
+    const otherSender = messageOf({
+      ...envelope,
+      source_session: "ses_other",
+      payload_summary: "one",
+    });
+    expect(first.key).not.toBe(otherWords.key);
+    expect(first.key).not.toBe(otherSender.key);
+    expect(first.key).toBe(messageOf({ ...envelope, payload_summary: "one" }).key);
   });
 });

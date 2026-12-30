@@ -20,14 +20,15 @@ A key that is already taken is refused, whoever asks.
 A limited member can work in a project they can see but cannot change its settings, even
 through a personal agent token.
 
-A project page has up to three tabs:
+The project page has these tabs.
 
-- **Issues**: the project's issues, as a List or a Board.
-- **Documents**: the project's documents that belong to no single issue. Pick or drop a file here to
-  upload it.
-- **Architecture**: the project's components and how much tracked work each has. This tab appears
-  only when the project has an architecture source, which you add in **Settings → Architecture
-  sources**.
+- **Issues** shows the project's issues as a List or a Board.
+- **Documents** holds documents that belong to the project. Pick or drop a file here to upload it.
+- **Finished** lists closed, completed issues with their recorded plan selections, elapsed time,
+  attempts, failures, fixes and ratings.
+- **Architecture** shows the project's components and how much tracked work each has. The tab
+  appears when you add an architecture source in **Settings → Architecture sources**.
+- **Access** shows who can see the project.
 
 Opening a project from the sidebar takes you to Architecture when the project has a source, and to
 Issues otherwise. When an ask in the project is waiting on you — its next move a person's, and
@@ -435,10 +436,11 @@ or another, is dropped unsent. If your sign-in lapses, your changes wait, and go
 in again: the sign-in page lists them under **Kept until you sign in again as …**, a refused one
 with **Discard**, and its sign-in link leaves the page without asking. Two kinds of change are only
 in the open page, so a reload or that sign-in link drops them: one your browser could not store, such
-as an upload whose file it could not save, and the lookup, approval or denial of a machine login
+as an upload whose file it could not save, or had not saved yet when your sign-in lapsed, and the
+lookup, approval or denial of a machine login
 code, because Dispatch does not write the code to the browser's storage. The sign-in page lists
-these apart, under **Signing in drops this. Check it after you sign in as …, and do it again if
-needed**. Signing out asks you first,
+these apart, under **Leaving this page drops this. Check it after you sign in as …, and do it again
+if needed**. Signing out asks you first,
 listing each change it would discard, in this tab and in your other Dispatch tabs (when a tab does
 not answer at once, it says it would also discard **any unsent changes in your other Dispatch
 tabs**), and discards nothing until Dispatch has signed you out: meanwhile none of your changes

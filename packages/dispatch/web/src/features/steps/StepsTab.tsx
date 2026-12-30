@@ -190,6 +190,17 @@ export function noRunLine(task: string): string {
   return `No step of task ${task} has run yet.`;
 }
 
+export function RunAgent({ agent, session }: Pick<StepRow, "agent" | "session">): ReactNode {
+  if (isSessionId(session) && session !== "." && session !== "..") {
+    return <AgentName sessionId={session} storedTitle={agent || undefined} />;
+  }
+  return (
+    <span title={session || undefined}>
+      <Identifier value={agent || session} />
+    </span>
+  );
+}
+
 export function TaskSection({
   standalone = false,
   task: { needs, planned, rows, task },
@@ -274,13 +285,7 @@ function RunsTable({ rows, task }: { rows: readonly StepRow[]; task: string }): 
                 {row.type === "" ? NONE : row.type}
               </TableCell>
               <TableCell mono tone="secondary" top wrap="words">
-                {isSessionId(row.session) ? (
-                  <AgentName sessionId={row.session} storedTitle={row.agent || undefined} />
-                ) : (
-                  <span title={row.session || undefined}>
-                    <Identifier value={row.agent || row.session} />
-                  </span>
-                )}
+                <RunAgent agent={row.agent} session={row.session} />
               </TableCell>
               <TableCell mono tone="secondary" top wrap="words">
                 <Identifier value={row.model} />

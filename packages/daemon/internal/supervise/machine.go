@@ -430,6 +430,7 @@ type Deps struct {
 	ReportTaskText          func(context.Context, Claim, Delivery) string
 	TaskClaim               func(context.Context, claim.Token) (bool, error)
 	TaskProcessHeld         func(context.Context, Claim) (bool, error)
+	TaskSessionOwed         func(context.Context, Delivery) (bool, error)
 	// TaskStartDue asks the daemon's task roster to run the claim's task launch again: the wake pacing held
 	// the claim's task process start (ErrTaskStartPaced), and its turn has come. It runs on the machine, so it
 	// must not wait for the roster's pass. Nil leaves task process starts unpaced.
@@ -1227,7 +1228,10 @@ func (m *Machine) startTaskProcess(ctx context.Context, startBinding string, mat
 	var missing runtime.MissingCheckout
 	if errors.Is(err, ErrLaunchWaits) || errors.Is(err, errTaskPreparation) || errors.Is(err, runtime.ErrTaskPodHeld) || errors.As(err, &missing) {
 		m.claim.State = StateQueued
-		return errors.Join(err, m.persist(starting))
+		if unwritten := m.persist(starting); unwritten != nil {
+			return fmt.Errorf("write the claim of a held start (%v): %w", err, unwritten)
+		}
+		return err
 	}
 	m.claim.LastStartFailure, m.claim.LastStartFailureAt = storetext.FarSideError(err.Error()), m.deps.Clock.Now()
 	if m.chargeLaunch(runtime.OutcomeLaunchFailed) {
@@ -1344,18 +1348,31 @@ func (m *Machine) stopAndProbeTaskProcess(ctx context.Context, loc runtime.Locat
 		return runtime.Observation{}, err
 	}
 	observed, err := m.deps.Runtime.Probe(ctx, loc)
-	if err != nil {
-		return runtime.Observation{}, err
+	if err == nil && confirmsTaskProcessEnd(loc, observed) {
+		m.claim.UncertainStreak = 0
+		return observed, nil
 	}
-	if !confirmsTaskProcessEnd(loc, observed) {
-		return runtime.Observation{}, errors.New("the runtime has not observed the task process end")
+	running := err == nil && observed.Kind == runtime.Alive && observesProcess(loc, observed)
+	if err == nil {
+		err = errors.New("the runtime has not observed the task process end")
 	}
-	return observed, nil
+	streak := 0
+	if !running {
+		streak = m.claim.UncertainStreak + 1
+	}
+	if streak != m.claim.UncertainStreak {
+		m.claim.UncertainStreak = streak
+		err = errors.Join(err, m.persist(ctx))
+	}
+	return runtime.Observation{}, err
 }
 
 func confirmsTaskProcessEnd(loc runtime.Locator, observed runtime.Observation) bool {
-	return (observed.Kind == runtime.Gone || observed.Kind == runtime.NotRecordedProcess) &&
-		observed.Locator.Claim == loc.Claim && observed.Locator.Incarnation == loc.Incarnation
+	return (observed.Kind == runtime.Gone || observed.Kind == runtime.NotRecordedProcess) && observesProcess(loc, observed)
+}
+
+func observesProcess(loc runtime.Locator, observed runtime.Observation) bool {
+	return loc.Incarnation != "" && observed.Locator.Claim == loc.Claim && observed.Locator.Incarnation == loc.Incarnation
 }
 
 func (m *Machine) taskProcessHeld(ctx context.Context) (bool, error) {
@@ -3894,7 +3911,14 @@ func (m *Machine) probe(ctx context.Context, alive func(context.Context) error, 
 			"incarnation", m.claim.Locator.Incarnation, "due", m.wake.due())
 		return nil
 	}
-	observation, err := m.deps.Runtime.Probe(ctx, *m.claim.Locator)
+	return m.probeProcess(ctx, *m.claim.Locator, alive, again, after)
+}
+
+func (m *Machine) probeProcess(ctx context.Context, loc runtime.Locator, alive func(context.Context) error, again TimerKind, after time.Duration) error {
+	observation, err := m.deps.Runtime.Probe(ctx, loc)
+	if err == nil && observation.Kind == runtime.Alive && m.claim.UncertainStreak > 0 && !observesProcess(loc, observation) {
+		err = errors.New("the runtime answered for a different process")
+	}
 	if err != nil {
 		m.log.Warn("supervise: the runtime could not probe the process; probing again", "error", err)
 		m.arm(again, after, "")
@@ -3964,10 +3988,14 @@ func (m *Machine) fire(ev Timer) {
 const timerLine = "supervise: timer"
 
 func DecisionErrorLevel(err error) slog.Level {
-	if wait.OnlyRoutine(err) {
+	switch {
+	case wait.OnlyRoutine(err):
 		return slog.LevelDebug
+	case wait.OnlyWaits(err, runtime.ErrProcessStartStopped) && errors.Is(err, ErrLaunchWaits):
+		return slog.LevelWarn
+	default:
+		return slog.LevelError
 	}
-	return slog.LevelError
 }
 
 func StartLeftAlone(err error) bool {

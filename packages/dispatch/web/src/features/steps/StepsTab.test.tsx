@@ -141,6 +141,39 @@ test("Steps links each attempt to its recorded session even when the agent names
   }
 });
 
+test.each([".", ".."])(
+  "Steps leaves a run whose recorded session is %s as plain text, as no agent page has that path",
+  async (session) => {
+    const tab = renderTab(async () => ({
+      issue: "CORE-1",
+      tasks: [
+        {
+          document: null,
+          needs: null,
+          steps: [
+            record({ id: "dots", agent: "parser-worker", session }),
+            record({ id: "named", agent: "parser-worker", attempt: 2, session: "omp:named" }),
+          ],
+          task: "default",
+        },
+      ],
+    }));
+    try {
+      const table = await screen.findByRole("table", { name: "Steps of task default" });
+      const [, dots, named] = within(table).getAllByRole("row");
+      if (!dots || !named) throw new Error("Expected two attempt rows");
+      expect(within(dots).getByText("parser-worker")).toHaveAttribute("title", session);
+      expect(within(dots).queryByRole("link")).not.toBeInTheDocument();
+      expect(within(named).getByRole("link", { name: "parser-worker" })).toHaveAttribute(
+        "href",
+        "/agents/omp%3Anamed/live"
+      );
+    } finally {
+      tab.restore();
+    }
+  }
+);
+
 test("the Steps tab names each run's last model, its set model and the models that answered", async () => {
   const tab = renderTab(async () => ({
     issue: "CORE-1",

@@ -20,9 +20,28 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
+
+func (s *server) authorizeStoredPlanEdit(w http.ResponseWriter, r *http.Request, _ []byte) bool {
+	input := core.V2Body[core.PlanRecordInput](r)
+	if input.PreviousVersion == nil {
+		return true
+	}
+	writer, _, err := s.ResolveRequestWriter(r, input.Actor)
+	if err != nil {
+		s.WriteAuthenticationError(w, r, err)
+		return false
+	}
+	key := r.PathValue("key")
+	if err := core.RequireTaskPlanSelection(r.Context(), s.Deps.Store.Pool, writer, key, core.LegionProjectOf(key), input.PlanAttempt, input.ArchitectSession); err != nil {
+		s.WriteHandlerError(w, r, err)
+		return false
+	}
+	return true
+}
 
 func (s *server) putIssuePlan(w http.ResponseWriter, r *http.Request) {
 	input, ok := r.Context().Value(core.AdmittedPlanBodyKey{}).(core.PlanRecordInput)
@@ -446,22 +465,11 @@ func (s *server) commitPlanDisposition(w http.ResponseWriter, r *http.Request, t
 // issue's plan task holds custody or the issue selects a task plan, no positional plan is written,
 // selected or not.
 func (s *server) refuseLegacyPlanWrite(r *http.Request, tx pgx.Tx, issue, project string, actor *model.Actor) error {
-	ctx := r.Context()
-	managed, err := core.TaskPlanHasCustody(ctx, tx, issue)
-	if err != nil {
+	managed, err := core.RunsTaskWorkflow(r.Context(), tx, issue)
+	if err != nil || !managed {
 		return err
 	}
-	if !managed {
-		selected, err := workflowstore.NewestPlan(ctx, tx, issue)
-		if err != nil {
-			return err
-		}
-		managed = selected.TaskForm()
-	}
-	if managed {
-		return s.refusePositionalPlan(r, issue, project, actor)
-	}
-	return nil
+	return s.refusePositionalPlan(r, issue, project, actor)
 }
 
 // refusePositionalPlan refuses a positional plan for an issue whose task workflow selects its plan.
@@ -862,6 +870,11 @@ func projectFinishedIssues(ctx context.Context, q store.Queryer, project string,
 				tasks = append(tasks, &issue.Plan.Tasks[i])
 			}
 		}
+		for _, selection := range issue.Plans {
+			for i := range selection.Tasks {
+				tasks = append(tasks, &selection.Tasks[i])
+			}
+		}
 	}
 	if _, err := core.RedactVisiblePlanReferences(ctx, q, tasks); err != nil {
 		return finishedIssuesRead{}, err
@@ -874,19 +887,19 @@ func projectFinishedIssues(ctx context.Context, q store.Queryer, project string,
 	for index, issue := range finished.Issues {
 		listed := model.FinishedIssue{
 			Issue: issue.Issue, Title: issue.Title, ClosedAt: issue.ClosedAt,
+			Plans:     make([]model.PlanRecord, len(issue.Plans)),
 			Ratings:   make([]model.PlanRating, len(issue.Ratings)),
 			StartedAt: issue.StartedAt, EndedAt: issue.EndedAt, FailedSteps: issue.FailedSteps,
+			Attempts: issue.Attempts, Failures: issue.Failures,
 			SetModelSteps: model.SetModelSteps(issue.SetModelSteps),
 			Fixes:         issue.Fixes,
-			Attempts:      new(issue.Attempts),
-			Failures:      new(issue.Failures),
 		}
 		if issue.Plan != nil {
 			plan := core.PlanRecord(*issue.Plan)
 			listed.Plan = &plan
 		}
-		for _, selection := range issue.Plans {
-			listed.Plans = append(listed.Plans, core.PlanRecord(selection))
+		for place, selection := range issue.Plans {
+			listed.Plans[place] = core.PlanRecord(selection)
 		}
 		if issue.Experiment != nil {
 			drawn := *issue.Experiment
@@ -912,7 +925,7 @@ func parsePlansWindow(query url.Values) (workflowstore.Window, error) {
 }
 
 func parsePlansFilter(query url.Values) (workflowstore.PlansFilter, error) {
-	plannedOrRated, present, valid := core.ParseQueryBool(query, "planned_or_rated", false, true)
+	plannedOrRated, present, valid := apiform.QueryBool(query, "planned_or_rated", false, true)
 	if present && !valid {
 		return workflowstore.PlansFilter{}, core.Errorf(apicode.InvalidQuery, "planned_or_rated must be true or false")
 	}

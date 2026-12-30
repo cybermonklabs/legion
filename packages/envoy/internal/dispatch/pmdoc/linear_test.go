@@ -398,6 +398,29 @@ var footnoteReferenceReadings = map[string]linearReading{
 	"references that match their definitions up to case/ParseRendering":      {1168, countedReading{past: 4197.015655577299, most: 4189.929794520548, scanMost: 30.644798801369863, pastMost: 16788.062622309197, bytesPastMost: 25449.21722113503, targetC: 15.5, bytesTargetC: 15.5}},
 }
 
+// TestParseIsLinearInLinkTitlesAndFootnoteLabels guards against a walk over a paragraph's lines
+// for each piece of a link or label that is read from it. A title has a piece on each of its lines.
+func TestParseIsLinearInLinkTitlesAndFootnoteLabels(t *testing.T) {
+	runLinearRow(t)
+}
+
+func linkTitleShapes() []countedShape {
+	return withLinearReadings([]countedShape{
+		parseGrowthShape("one title over many lines", "ParseRendering", "line",
+			func(n int) string { return `[a](/u "` + strings.Repeat("a\n", n-1) + `a")` }, false),
+		parseGrowthShape("a titled link on each line", "ParseRendering", "line",
+			func(n int) string { return strings.Repeat("[a](/u \"a\")\n", n) }, false),
+		parseGrowthShape("a footnote reference on each line", "ParseRendering", "line",
+			func(n int) string { return strings.Repeat("a[^1]\n", n) + "\n[^1]: a\n" }, false),
+	}, linkTitleReadings)
+}
+
+var linkTitleReadings = map[string]linearReading{
+	"a footnote reference on each line/ParseRendering": {2048, countedReading{past: 1351.4285714285713, most: 1351.329833984375, scanMost: 6.00439453125, pastMost: 5405.714285714285, bytesPastMost: 8976.504464285714, targetC: 0.5, bytesTargetC: 0.5}},
+	"a titled link on each line/ParseRendering":        {2048, countedReading{past: 1887.4285714285713, most: 1887.2921142578125, scanMost: 12, pastMost: 7549.714285714285, bytesPastMost: 9614.058035714286, targetC: 0.5, bytesTargetC: 0.5}},
+	"one title over many lines/ParseRendering":         {2048, countedReading{past: 452.42857142857144, most: 452.37921142578125, scanMost: 2.00439453125, pastMost: 1809.7142857142858, bytesPastMost: 4511.879464285715, targetC: 0.5, bytesTargetC: 0.5}},
+}
+
 // TestBareURLShapesParseAndRenderLinearly counts a read and its render as one operation.
 // The tokenizer reads markdown and the transform reads decoded text. A line can try an
 // address after whitespace, punctuation, an escape, a character reference or a letter outside

@@ -182,7 +182,7 @@ test("Finished opens the project only after its Plans request succeeds", async (
   }
 });
 
-test("returning to a warm Finished offset checks project access", async () => {
+test("Finished pages keep keyboard focus and a fresh read enforces project access", async () => {
   let allowed = true;
   const offsets: string[] = [];
   answerRequests(
@@ -192,17 +192,55 @@ test("returning to a warm Finished offset checks project access", async () => {
       if (!allowed) {
         return Response.json({ code: "PROJECT_NOT_FOUND" }, { status: 404 });
       }
-      return Response.json({ items: [], total: 2, limit: 1, offset: Number(offset) });
+      const first = offset === "0";
+      return Response.json({
+        items: [{
+          issue: first ? "CORE-2" : "CORE-1",
+          title: first ? "Export invoices" : "Import statements",
+          plan: null,
+          plans: [{
+            id: "selection-1",
+            generation: 1,
+            source: "owner",
+            version: 3,
+            tasks: [{ id: "verify-export" }],
+          }],
+          attempts: 4,
+          duration_seconds: 1200,
+          failures: 1,
+          fixes: 2,
+          ratings: [{ step_id: "run-1", rating: 4, reason: "The steps were clear." }],
+        }],
+        total: 2,
+        limit: 1,
+        offset: Number(offset),
+      });
     })
   );
   const page = renderPage("/projects/CORE/finished");
   page.queryClient.setQueryDefaults(["project-plans", "CORE"], { staleTime: Infinity });
   const user = userEvent.setup();
   try {
-    await user.click(await screen.findByRole("button", { name: "Next page" }));
+    const newer = await screen.findByRole("link", { name: "CORE-2 Export invoices" });
+    expect(newer).toHaveAttribute("href", "/issues/CORE-2");
+    const row = screen.getByRole("row", { name: /CORE-2 Export invoices/u });
+    expect(within(row).getAllByRole("cell").slice(3, 6).map((cell) => cell.textContent)).toEqual([
+      "4",
+      "1",
+      "2",
+    ]);
+    expect(row).toHaveTextContent("Owner plan · run 1 · version 3");
+    expect(row).toHaveTextContent("4/5 The steps were clear.");
+    act(() => screen.getByRole("button", { name: "Next page" }).focus());
+    await user.keyboard("{Enter}");
+    await screen.findByRole("link", { name: "CORE-1 Import statements" });
+    expect(screen.getByRole("heading", { name: "Core" })).toHaveFocus();
     const previous = await screen.findByRole("button", { name: "Previous page" });
     await waitFor(() => expect(previous).not.toHaveAttribute("aria-disabled", "true"));
-    await user.click(previous);
+    act(() => previous.focus());
+    await user.keyboard("{Enter}");
+    await screen.findByRole("link", { name: "CORE-2 Export invoices" });
+    expect(screen.getByRole("heading", { name: "Core" })).toHaveFocus();
     const next = await screen.findByRole("button", { name: "Next page" });
     await waitFor(() => expect(next).not.toHaveAttribute("aria-disabled", "true"));
     allowed = false;
@@ -210,6 +248,7 @@ test("returning to a warm Finished offset checks project access", async () => {
     const heading = await screen.findByRole("heading", { name: /^(Core|Page not found)$/u });
     expect(heading).toHaveTextContent("Page not found");
     expect(screen.queryByRole("table", { name: "Finished issues" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: /Export invoices|Import statements/u })).not.toBeInTheDocument();
     expect(offsets).toEqual(["0", "1", "0", "1"]);
   } finally {
     page.restore();
