@@ -1,9 +1,10 @@
 import { expect, test } from "bun:test";
 import { join } from "node:path";
 import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root";
+import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { settled } from "@legion/test-fixtures/wait";
-import { processRow } from "../process-row";
+import { processRowMs } from "../process-row";
 import { storeAnswer } from "./store.fixture";
 import { testStore } from "./store-fixture.test-helper";
 
@@ -55,9 +56,10 @@ test("a test store setting that is no URL is refused by name", () => {
   );
 });
 
-processRow(
+test(
   "a store-fixture case skips with the deployment's settings and runs on the test store alone",
   async () => {
+    useRowGuard(processRowMs);
     const credentials: (string | null)[] = [];
     let deploymentRequests = 0;
     const testServer = Bun.serve({
@@ -140,5 +142,6 @@ storeTest("probe", async () => {
     } finally {
       await Promise.all([testServer.stop(true), deploymentServer.stop(true)]);
     }
-  }
+  },
+  processRowMs
 );

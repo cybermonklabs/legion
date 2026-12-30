@@ -1,8 +1,9 @@
 import { expect, spyOn, test } from "bun:test";
 import { join } from "node:path";
+import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { until } from "@legion/test-fixtures/wait";
-import { processRow } from "./process-row";
+import { processRowMs } from "./process-row";
 import * as self from "./self-command";
 import { startService } from "./service.fixture";
 
@@ -21,9 +22,10 @@ test("a compiled entry runs itself with the arguments only; a script entry passe
   ]);
 });
 
-processRow(
+test(
   "a compiled executable that starts itself through selfCommand gives the child its own mode",
   async () => {
+    useRowGuard(processRowMs);
     const directory = await temp();
     const entry = join(directory, "entry.ts");
     // The child prints the arguments after its own path; the parent starts one child only.
@@ -53,12 +55,14 @@ process.stdout.write(await new Response(child.stdout).text());
     const printed = await new Response(run.stdout).text();
     expect(await run.exited).toBe(0);
     expect(JSON.parse(printed)).toEqual(["--refresh", "x"]);
-  }
+  },
+  processRowMs
 );
 
-processRow(
+test(
   "the service starts its writer, read workers and surface children through selfCommand",
   async () => {
+    useRowGuard(processRowMs);
     const command = spyOn(self, "selfCommand");
     const service = await startService(await temp());
     try {
@@ -72,5 +76,6 @@ processRow(
       command.mockRestore();
       await service.stop();
     }
-  }
+  },
+  processRowMs
 );

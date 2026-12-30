@@ -161,42 +161,49 @@ test("a read waits while the service warms, then returns the data, and other err
   }
 }, 10_000);
 
-test.each([
-  ["unavailable", "The read worker for this request stopped. Try again in a few seconds."],
-  ["busy", "Activity took too long to answer this read. Try again in a few seconds."],
-])(
-  "a read answered 503 %s tries again, at most three times",
-  async (code, message) => {
-    const stopped = () =>
-      Response.json({ error: { code, message } }, { status: 503, headers: { "Retry-After": "1" } });
-    const once = [stopped(), Response.json(first)];
-    const recovered = replaceFetch(async () => once.shift() ?? Response.json(first));
-    const { client, observer } = fixture();
-    try {
-      const result = await observer.refetch();
-      expect(result.data?.pages).toEqual([first]);
-      expect(once).toHaveLength(0);
-    } finally {
-      client.clear();
-      recovered.mockRestore();
-    }
-    let calls = 0;
-    const always = replaceFetch(async () => {
-      calls++;
-      return stopped();
-    });
-    const other = fixture();
-    try {
-      const result = await other.observer.refetch();
-      expect(result.error?.message).toBe(message);
-      expect(calls).toBe(4);
-    } finally {
-      other.client.clear();
-      always.mockRestore();
-    }
-  },
-  15_000
-);
+async function stoppedRead(code: string, message: string) {
+  const stopped = () =>
+    Response.json({ error: { code, message } }, { status: 503, headers: { "Retry-After": "1" } });
+  const once = [stopped(), Response.json(first)];
+  const recovered = replaceFetch(async () => once.shift() ?? Response.json(first));
+  const { client, observer } = fixture();
+  try {
+    const result = await observer.refetch();
+    expect(result.data?.pages).toEqual([first]);
+    expect(once).toHaveLength(0);
+  } finally {
+    client.clear();
+    recovered.mockRestore();
+  }
+  let calls = 0;
+  const always = replaceFetch(async () => {
+    calls++;
+    return stopped();
+  });
+  const other = fixture();
+  try {
+    const result = await other.observer.refetch();
+    expect(result.error?.message).toBe(message);
+    expect(calls).toBe(4);
+  } finally {
+    other.client.clear();
+    always.mockRestore();
+  }
+}
+
+test("a read answered 503 unavailable tries again, at most three times", async () => {
+  await stoppedRead(
+    "unavailable",
+    "The read worker for this request stopped. Try again in a few seconds."
+  );
+}, 15_000);
+
+test("a read answered 503 busy tries again, at most three times", async () => {
+  await stoppedRead(
+    "busy",
+    "Activity took too long to answer this read. Try again in a few seconds."
+  );
+}, 15_000);
 
 const warmingFor = (retryAfter: string) =>
   Response.json(

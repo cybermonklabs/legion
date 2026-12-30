@@ -1,11 +1,12 @@
 import { expect, test } from "bun:test";
 import { join } from "node:path";
 import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root";
+import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { settled } from "@legion/test-fixtures/wait";
 import { createHandler } from "./http";
 import { openModel } from "./model";
-import { processRow } from "./process-row";
+import { processRowMs } from "./process-row";
 import { startReadPool } from "./read-pool";
 import { createSources } from "./sources";
 import { createReader } from "./sources/store";
@@ -89,9 +90,10 @@ async function firstMatch(stream: ReadableStream<Uint8Array>, patterns: readonly
   }
 }
 
-processRow(
+test(
   "the writer process retries a store read the door refused, at the same cut",
   async () => {
+    useRowGuard(processRowMs);
     const store = restartingStore();
     const writer = Bun.spawn({
       cmd: [process.execPath, join(import.meta.dir, "index.ts"), "--refresh"],
@@ -115,12 +117,14 @@ processRow(
       await writer.exited;
       await store.server.stop(true);
     }
-  }
+  },
+  processRowMs
 );
 
-processRow(
+test(
   "a read worker process makes one store try, so a read the door refused answers 503 at once",
   async () => {
+    useRowGuard(processRowMs);
     let requests = 0;
     const store = Bun.serve({
       hostname: "127.0.0.1",
@@ -185,5 +189,6 @@ await runService(() => ({ path: import.meta.path, surfaces: [storeProbe] }));
       await pool.close();
       await store.stop(true);
     }
-  }
+  },
+  processRowMs
 );

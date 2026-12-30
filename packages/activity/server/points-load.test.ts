@@ -1,12 +1,13 @@
-import { expect } from "bun:test";
+import { expect, test } from "bun:test";
 import { mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root";
+import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { until } from "@legion/test-fixtures/wait";
 import { start } from "./index";
 import { openModel } from "./model";
-import { processRow } from "./process-row";
+import { processRowMs } from "./process-row";
 import { serviceEntry, serviceSettings } from "./service.fixture";
 import { storeAnswer } from "./sources/store.fixture";
 import type { Sources } from "./sources/types";
@@ -143,9 +144,10 @@ await runService(async () => {
   };
 }
 
-processRow(
+test(
   "a model-lane worker loads a new generation's points within its check, and until then answers from the old generation's points or SQLite, never a mix",
   async () => {
+    useRowGuard(processRowMs);
     const running = await startWithModel();
     try {
       await running.service.ready;
@@ -198,12 +200,14 @@ processRow(
     } finally {
       await running.stop();
     }
-  }
+  },
+  processRowMs
 );
 
-processRow(
+test(
   "a store-lane worker opens the read model without points and answers store routes",
   async () => {
+    useRowGuard(processRowMs);
     const running = await startWithModel();
     try {
       await running.service.ready;
@@ -225,5 +229,6 @@ processRow(
     } finally {
       await running.stop();
     }
-  }
+  },
+  processRowMs
 );

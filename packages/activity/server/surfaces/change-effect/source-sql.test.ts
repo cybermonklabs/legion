@@ -629,15 +629,10 @@ const store: StoreReader = async function* (sql, params, decode) {
   for (const line of ndjson.trim().split("\n")) if (line) yield decode(JSON.parse(line));
 };
 
+// Each case below counts itself in `registered` when it registers and in `passed` when its
+// checks pass, so the recordings are checked or written only when every registered case passed.
 let registered = 0;
 let passed = 0;
-function sqlTest(name: string, body: () => Promise<void>) {
-  registered++;
-  test(name, async () => {
-    await body();
-    passed++;
-  }, 45_000);
-}
 
 afterAll(async () => {
   if (passed !== registered) return;
@@ -673,42 +668,41 @@ const context: EvidenceContext = {
   }),
 };
 
-sqlTest(
-  "ClickHouse groups exact repository, path, trigger and head branch by run attempt before the cutoff",
-  async () => {
-    const evidence = await readEvidence(store, input, new AbortController().signal, context);
-    expect(evidence.destination).toMatchObject({
-      state: "observed",
-      revision,
-      at: "2026-01-02T00:00:05.000Z",
-    });
-    expect(evidence.baseline).toEqual({ total: 1, failed: 0, samples: [2000] });
-    expect(evidence.containment).toEqual({ contains: 3, lacks: 1, unknown: 0 });
-    expect(evidence.comparison.total).toBe(3);
-    expect(evidence.comparison.failed).toBe(0);
-    expect(evidence.comparison.samples.toSorted((a, b) => a - b)).toEqual([1000, 3000]);
-  }
-);
+registered++;
+test("ClickHouse groups exact repository, path, trigger and head branch by run attempt before the cutoff", async () => {
+  const evidence = await readEvidence(store, input, new AbortController().signal, context);
+  expect(evidence.destination).toMatchObject({
+    state: "observed",
+    revision,
+    at: "2026-01-02T00:00:05.000Z",
+  });
+  expect(evidence.baseline).toEqual({ total: 1, failed: 0, samples: [2000] });
+  expect(evidence.containment).toEqual({ contains: 3, lacks: 1, unknown: 0 });
+  expect(evidence.comparison.total).toBe(3);
+  expect(evidence.comparison.failed).toBe(0);
+  expect(evidence.comparison.samples.toSorted((a, b) => a - b)).toEqual([1000, 3000]);
+  passed++;
+}, 45_000);
 
-sqlTest(
-  "a pull request run counts by its base and creation time, and the change's own runs leave the baseline",
-  async () => {
-    const evidence = await readEvidence(
-      store,
-      { ...input, number: 24, workflowEvent: "pull_request", workflowBranch: undefined },
-      new AbortController().signal,
-      context
-    );
-    expect(evidence.baseline).toEqual({ total: 1, failed: 0, samples: [6000] });
-    // 00:04 is inside the five minutes (unknown), 00:05 and 00:06 count, and the re-run of a
-    // run created at 23:00 lacks the change even though it started at 00:10.
-    expect(evidence.containment).toEqual({ contains: 2, lacks: 1, unknown: 1 });
-    expect(evidence.comparison.total).toBe(2);
-    expect(evidence.comparison.samples.toSorted((a, b) => a - b)).toEqual([1000, 8000]);
-  }
-);
+registered++;
+test("a pull request run counts by its base and creation time, and the change's own runs leave the baseline", async () => {
+  const evidence = await readEvidence(
+    store,
+    { ...input, number: 24, workflowEvent: "pull_request", workflowBranch: undefined },
+    new AbortController().signal,
+    context
+  );
+  expect(evidence.baseline).toEqual({ total: 1, failed: 0, samples: [6000] });
+  // 00:04 is inside the five minutes (unknown), 00:05 and 00:06 count, and the re-run of a
+  // run created at 23:00 lacks the change even though it started at 00:10.
+  expect(evidence.containment).toEqual({ contains: 2, lacks: 1, unknown: 1 });
+  expect(evidence.comparison.total).toBe(2);
+  expect(evidence.comparison.samples.toSorted((a, b) => a - b)).toEqual([1000, 8000]);
+  passed++;
+}, 45_000);
 
-sqlTest("a window the store was not capturing has an unknown population", async () => {
+registered++;
+test("a window the store was not capturing has an unknown population", async () => {
   const evidence = await readEvidence(
     store,
     { ...input, baseline: { from: "2025-12-30T00:00:00Z", to: "2026-01-02T00:00:00Z" } },
@@ -717,25 +711,26 @@ sqlTest("a window the store was not capturing has an unknown population", async 
   );
   expect(evidence.baseline).toEqual({ total: null, failed: null, samples: [] });
   expect(evidence.comparison.total).toBe(3);
-});
+  passed++;
+}, 45_000);
 
-sqlTest(
-  "a gap in the selected workflow's receipts stays a gap when another repository ran meanwhile",
-  async () => {
-    const evidence = await readEvidence(
-      store,
-      { ...input, workflow: sparse, destinationWorkflow: workflow },
-      new AbortController().signal,
-      context
-    );
-    expect(evidence.baseline).toEqual({ total: null, failed: null, samples: [] });
-    expect(evidence.coverage[1]?.detail).toContain(
-      "The longest gap between this workflow's captured runs, edges included, is 19 hours."
-    );
-  }
-);
+registered++;
+test("a gap in the selected workflow's receipts stays a gap when another repository ran meanwhile", async () => {
+  const evidence = await readEvidence(
+    store,
+    { ...input, workflow: sparse, destinationWorkflow: workflow },
+    new AbortController().signal,
+    context
+  );
+  expect(evidence.baseline).toEqual({ total: null, failed: null, samples: [] });
+  expect(evidence.coverage[1]?.detail).toContain(
+    "The longest gap between this workflow's captured runs, edges included, is 19 hours."
+  );
+  passed++;
+}, 45_000);
 
-sqlTest("only a success at the named GitHub environment can verify deployment", async () => {
+registered++;
+test("only a success at the named GitHub environment can verify deployment", async () => {
   const evidence = await readEvidence(
     store,
     { ...input, changeKind: "deploy", destination: "production", metric: "ci-wait" },
@@ -748,99 +743,97 @@ sqlTest("only a success at the named GitHub environment can verify deployment", 
     at: "2026-01-02T00:00:03.000Z",
     href: "https://api.github.com/repos/example/project/deployments/5/statuses/12",
   });
-});
+  passed++;
+}, 45_000);
 
-sqlTest(
-  "Dispatch proves a deployed revision only for the named program, repository and cutoff",
-  async () => {
-    const signal = new AbortController().signal;
-    const options = {
+registered++;
+test("Dispatch proves a deployed revision only for the named program, repository and cutoff", async () => {
+  const signal = new AbortController().signal;
+  const options = {
+    ...input,
+    changeKind: "deploy",
+    destination: "program:api",
+    metric: "ci-wait",
+  } as const;
+  const evidence = await readEvidence(store, options, signal, context);
+  expect(evidence.destination).toMatchObject({
+    state: "observed",
+    revision,
+    at: "2026-01-02T00:00:06.000Z",
+    href: "https://example.org/deploy/5",
+  });
+  const early = await readEvidence(
+    store,
+    { ...options, cutoff: "2026-01-02T00:00:08Z" },
+    signal,
+    context
+  );
+  expect(early.destination.state).toBe("unknown");
+  passed++;
+}, 45_000);
+
+registered++;
+test("a merge lookup finds the merge receipt and only the push workflows on its revision and base", async () => {
+  const signal = new AbortController().signal;
+  const cutoff = Date.parse(input.cutoff);
+  expect(await readMerge(store, "example/project", 24, cutoff, signal)).toEqual({
+    number: 24,
+    revision,
+    mergedAt: "2026-01-02T00:00:00.000Z",
+    base: "main",
+    href: "https://github.com/example/project/pull/24",
+    workflows: [
+      {
+        path: workflow,
+        at: "2026-01-02T00:00:05.000Z",
+        href: "https://github.com/example/project/actions/runs/2",
+      },
+    ],
+  });
+  expect(await readMerge(store, "example/project", 25, cutoff, signal)).toBeNull();
+  expect(await readMerge(store, "example/project", 26, cutoff, signal)).toBeNull();
+  passed++;
+}, 45_000);
+
+registered++;
+test("a merged pull request's receipts give its revision, its record and an open one stays open", async () => {
+  const evidence = await readEvidence(
+    store,
+    {
       ...input,
-      changeKind: "deploy",
-      destination: "program:api",
-      metric: "ci-wait",
-    } as const;
-    const evidence = await readEvidence(store, options, signal, context);
-    expect(evidence.destination).toMatchObject({
-      state: "observed",
-      revision,
-      at: "2026-01-02T00:00:06.000Z",
-      href: "https://example.org/deploy/5",
-    });
-    const early = await readEvidence(
-      store,
-      { ...options, cutoff: "2026-01-02T00:00:08Z" },
-      signal,
-      context
-    );
-    expect(early.destination.state).toBe("unknown");
-  }
-);
-
-sqlTest(
-  "a merge lookup finds the merge receipt and only the push workflows on its revision and base",
-  async () => {
-    const signal = new AbortController().signal;
-    const cutoff = Date.parse(input.cutoff);
-    expect(await readMerge(store, "example/project", 24, cutoff, signal)).toEqual({
       number: 24,
+      criteria: {
+        ...input.criteria,
+        sourceKind: "change-record",
+        source: "https://dispatch.example/issues/DEMO-24/spec",
+      },
+    },
+    new AbortController().signal,
+    { ...context, changeNumbers: [24, 25] }
+  );
+  expect(evidence.changes).toEqual([
+    {
+      number: 24,
+      state: "merged",
+      at: "2026-01-02T00:00:00.000Z",
       revision,
-      mergedAt: "2026-01-02T00:00:00.000Z",
-      base: "main",
       href: "https://github.com/example/project/pull/24",
-      workflows: [
-        {
-          path: workflow,
-          at: "2026-01-02T00:00:05.000Z",
-          href: "https://github.com/example/project/actions/runs/2",
-        },
-      ],
-    });
-    expect(await readMerge(store, "example/project", 25, cutoff, signal)).toBeNull();
-    expect(await readMerge(store, "example/project", 26, cutoff, signal)).toBeNull();
-  }
-);
-
-sqlTest(
-  "a merged pull request's receipts give its revision, its record and an open one stays open",
-  async () => {
-    const evidence = await readEvidence(
-      store,
-      {
-        ...input,
-        number: 24,
-        criteria: {
-          ...input.criteria,
-          sourceKind: "change-record",
-          source: "https://dispatch.example/issues/DEMO-24/spec",
-        },
-      },
-      new AbortController().signal,
-      { ...context, changeNumbers: [24, 25] }
-    );
-    expect(evidence.changes).toEqual([
-      {
-        number: 24,
-        state: "merged",
-        at: "2026-01-02T00:00:00.000Z",
-        revision,
-        href: "https://github.com/example/project/pull/24",
-      },
-      {
-        number: 25,
-        state: "open",
-        at: null,
-        revision: null,
-        href: "https://github.com/example/project/pull/25",
-      },
-    ]);
-    expect(evidence.destination.state).toBe("observed");
-    expect(evidence.criteriaRecord).toEqual({
-      verified: true,
-      detail: "Pull request #24 names DEMO-24.",
-    });
-  }
-);
+    },
+    {
+      number: 25,
+      state: "open",
+      at: null,
+      revision: null,
+      href: "https://github.com/example/project/pull/25",
+    },
+  ]);
+  expect(evidence.destination.state).toBe("observed");
+  expect(evidence.criteriaRecord).toEqual({
+    verified: true,
+    detail: "Pull request #24 names DEMO-24.",
+  });
+  passed++;
+}, 45_000);
 
 const sliceRead: SliceRead = {
   since: 0,
@@ -864,122 +857,118 @@ const receipt = (fact: string, revision: string, at: string, windowed = false) =
   fact,
 });
 
-sqlTest(
-  "the refresh reads one winning run receipt per touched attempt and the newest stored copy of each push delivery",
-  async () => {
-    const signal = new AbortController().signal;
-    const repositories = ["example/slice"];
-    const full = await readRunHeads(store, repositories, sliceRead, signal);
-    expect(full.toSorted((a, b) => a.run.localeCompare(b.run))).toEqual([
-      { ...sliceRow(sliced(1), "2026-01-05T10:00:00Z"), run: "900", attempt: 1 },
-      { ...sliceRow(sliced(1), "2026-01-05T11:00:00Z"), run: "901", attempt: 1 },
-      { ...sliceRow(sliced(2), "2026-01-04T08:00:00Z", true), run: "902", attempt: 1 },
-    ]);
-    const changed = await readRunHeads(store, repositories, laterRead, signal);
-    expect(changed.toSorted((a, b) => a.run.localeCompare(b.run))).toEqual([
-      { ...sliceRow(sliced(13), "2026-01-05T12:13:00Z"), run: "900", attempt: 2 },
-      { ...sliceRow(sliced(3), "2026-01-03T08:00:00Z"), run: "903", attempt: 1 },
-      { ...sliceRow(sliced(4), "2026-01-05T11:50:00Z"), run: "904", attempt: 1 },
-    ]);
-    const pushes = await readHeads(store, repositories, sliceRead, signal);
-    expect(pushes.toSorted((a, b) => a.fact.localeCompare(b.fact))).toEqual([
-      receipt("push-90", sliced(5), "2026-01-05T10:30:00Z"),
-      receipt("push-91", "0".repeat(40), "2026-01-05T10:40:00Z"),
-      receipt("push-92", sliced(1), "2026-01-05T11:30:00Z"),
-      receipt("push-93", sliced(15), "2026-01-05T11:40:00Z"),
-    ]);
-    expect(await readHeads(store, repositories, laterRead, signal)).toEqual([]);
-    expect(await readRunHeads(store, ["example/project"], sliceRead, signal)).toEqual([]);
-  }
-);
+registered++;
+test("the refresh reads one winning run receipt per touched attempt and the newest stored copy of each push delivery", async () => {
+  const signal = new AbortController().signal;
+  const repositories = ["example/slice"];
+  const full = await readRunHeads(store, repositories, sliceRead, signal);
+  expect(full.toSorted((a, b) => a.run.localeCompare(b.run))).toEqual([
+    { ...sliceRow(sliced(1), "2026-01-05T10:00:00Z"), run: "900", attempt: 1 },
+    { ...sliceRow(sliced(1), "2026-01-05T11:00:00Z"), run: "901", attempt: 1 },
+    { ...sliceRow(sliced(2), "2026-01-04T08:00:00Z", true), run: "902", attempt: 1 },
+  ]);
+  const changed = await readRunHeads(store, repositories, laterRead, signal);
+  expect(changed.toSorted((a, b) => a.run.localeCompare(b.run))).toEqual([
+    { ...sliceRow(sliced(13), "2026-01-05T12:13:00Z"), run: "900", attempt: 2 },
+    { ...sliceRow(sliced(3), "2026-01-03T08:00:00Z"), run: "903", attempt: 1 },
+    { ...sliceRow(sliced(4), "2026-01-05T11:50:00Z"), run: "904", attempt: 1 },
+  ]);
+  const pushes = await readHeads(store, repositories, sliceRead, signal);
+  expect(pushes.toSorted((a, b) => a.fact.localeCompare(b.fact))).toEqual([
+    receipt("push-90", sliced(5), "2026-01-05T10:30:00Z"),
+    receipt("push-91", "0".repeat(40), "2026-01-05T10:40:00Z"),
+    receipt("push-92", sliced(1), "2026-01-05T11:30:00Z"),
+    receipt("push-93", sliced(15), "2026-01-05T11:40:00Z"),
+  ]);
+  expect(await readHeads(store, repositories, laterRead, signal)).toEqual([]);
+  expect(await readRunHeads(store, ["example/project"], sliceRead, signal)).toEqual([]);
+  passed++;
+}, 45_000);
 
-sqlTest(
-  "a gap in the measured branch stays a gap when another branch's runs of the workflow fill it",
-  async () => {
-    const measured = await readEvidence(
-      store,
-      { ...input, workflow: branches, destinationWorkflow: workflow },
-      new AbortController().signal,
-      context
-    );
-    expect(measured.baseline).toEqual({ total: null, failed: null, samples: [] });
-    expect(measured.coverage[1]?.detail).toContain(
-      "The longest gap between this workflow's captured runs, edges included, is 9 hours."
-    );
-    // Control: measuring every branch takes the other branch's runs into the population, and
-    // then they rightly close the gap.
-    const everyBranch = await readEvidence(
-      store,
-      { ...input, workflow: branches, workflowBranch: undefined, destinationWorkflow: workflow },
-      new AbortController().signal,
-      context
-    );
-    expect(everyBranch.baseline.total).toBe(6);
-  }
-);
+registered++;
+test("a gap in the measured branch stays a gap when another branch's runs of the workflow fill it", async () => {
+  const measured = await readEvidence(
+    store,
+    { ...input, workflow: branches, destinationWorkflow: workflow },
+    new AbortController().signal,
+    context
+  );
+  expect(measured.baseline).toEqual({ total: null, failed: null, samples: [] });
+  expect(measured.coverage[1]?.detail).toContain(
+    "The longest gap between this workflow's captured runs, edges included, is 9 hours."
+  );
+  // Control: measuring every branch takes the other branch's runs into the population, and
+  // then they rightly close the gap.
+  const everyBranch = await readEvidence(
+    store,
+    { ...input, workflow: branches, workflowBranch: undefined, destinationWorkflow: workflow },
+    new AbortController().signal,
+    context
+  );
+  expect(everyBranch.baseline.total).toBe(6);
+  passed++;
+}, 45_000);
 
-sqlTest(
-  "a pull request retargeted before the merge cannot be placed by the base it has at the cutoff",
-  async () => {
-    const evidence = await readEvidence(
-      store,
-      {
-        ...input,
-        number: 24,
-        workflow: retarget,
-        workflowEvent: "pull_request",
-        workflowBranch: undefined,
-        destinationWorkflow: workflow,
-        baseline: { from: "2026-01-01T18:00:00Z", to: "2026-01-02T00:00:00Z" },
-        comparison: { from: "2026-01-02T00:01:00Z", to: "2026-01-02T06:00:00Z" },
-        cutoff: "2026-01-02T08:00:00Z",
+registered++;
+test("a pull request retargeted before the merge cannot be placed by the base it has at the cutoff", async () => {
+  const evidence = await readEvidence(
+    store,
+    {
+      ...input,
+      number: 24,
+      workflow: retarget,
+      workflowEvent: "pull_request",
+      workflowBranch: undefined,
+      destinationWorkflow: workflow,
+      baseline: { from: "2026-01-01T18:00:00Z", to: "2026-01-02T00:00:00Z" },
+      comparison: { from: "2026-01-02T00:01:00Z", to: "2026-01-02T06:00:00Z" },
+      cutoff: "2026-01-02T08:00:00Z",
+    },
+    new AbortController().signal,
+    context
+  );
+  // #40's two runs named release, then main: unknown. #41 always named main: counted.
+  expect(evidence.containment).toEqual({ contains: 1, lacks: 0, unknown: 2 });
+  expect(evidence.baseline.total).toBe(2);
+  passed++;
+}, 45_000);
+
+registered++;
+test("a pull request run counts while every push to its base holds the change, and never with a missing base", async () => {
+  const asked: string[] = [];
+  const evidence = await readEvidence(
+    store,
+    {
+      ...input,
+      number: 24,
+      workflow: bases,
+      workflowEvent: "pull_request",
+      workflowBranch: undefined,
+      destinationWorkflow: workflow,
+      baseline: { from: "2026-01-01T18:00:00Z", to: "2026-01-02T00:00:00Z" },
+      comparison: { from: "2026-01-02T00:01:00Z", to: "2026-01-02T06:00:00Z" },
+      cutoff: "2026-01-02T08:00:00Z",
+    },
+    new AbortController().signal,
+    {
+      ...context,
+      mirror: (repository, change, heads) => {
+        asked.push(...heads);
+        return context.mirror(repository, change, heads);
       },
-      new AbortController().signal,
-      context
-    );
-    // #40's two runs named release, then main: unknown. #41 always named main: counted.
-    expect(evidence.containment).toEqual({ contains: 1, lacks: 0, unknown: 2 });
-    expect(evidence.baseline.total).toBe(2);
-  }
-);
-
-sqlTest(
-  "a pull request run counts while every push to its base holds the change, and never with a missing base",
-  async () => {
-    const asked: string[] = [];
-    const evidence = await readEvidence(
-      store,
-      {
-        ...input,
-        number: 24,
-        workflow: bases,
-        workflowEvent: "pull_request",
-        workflowBranch: undefined,
-        destinationWorkflow: workflow,
-        baseline: { from: "2026-01-01T18:00:00Z", to: "2026-01-02T00:00:00Z" },
-        comparison: { from: "2026-01-02T00:01:00Z", to: "2026-01-02T06:00:00Z" },
-        cutoff: "2026-01-02T08:00:00Z",
-      },
-      new AbortController().signal,
-      {
-        ...context,
-        mirror: (repository, change, heads) => {
-          asked.push(...heads);
-          return context.mirror(repository, change, heads);
-        },
-      }
-    );
-    // #43's runs at 01:30 and 02:03 come before stable held the change for five minutes, the one
-    // at 02:10 after, and those at 03:08 and 04:30 after stable was pushed back without it at
-    // 03:00 (delivered at 03:20; a workflow run of the holding revision at 03:30 is not a push);
-    // #42's two runs have a delivery without a base.
-    expect(evidence.containment).toEqual({ contains: 1, lacks: 0, unknown: 6 });
-    expect(evidence.comparison.total).toBe(1);
-    // The pushes read are stable's own, by the cutoff, in this repository.
-    expect(asked).toContain(holder);
-    expect(asked.filter((head) => notRead.includes(head as (typeof notRead)[number]))).toEqual([]);
-  }
-);
+    }
+  );
+  // #43's runs at 01:30 and 02:03 come before stable held the change for five minutes, the one
+  // at 02:10 after, and those at 03:08 and 04:30 after stable was pushed back without it at
+  // 03:00 (delivered at 03:20; a workflow run of the holding revision at 03:30 is not a push);
+  // #42's two runs have a delivery without a base.
+  expect(evidence.containment).toEqual({ contains: 1, lacks: 0, unknown: 6 });
+  expect(evidence.comparison.total).toBe(1);
+  // The pushes read are stable's own, by the cutoff, in this repository.
+  expect(asked).toContain(holder);
+  expect(asked.filter((head) => notRead.includes(head as (typeof notRead)[number]))).toEqual([]);
+  passed++;
+}, 45_000);
 
 // Reads a round-7 case: the comparison runs from 00:01 to 01:00, the cutoff is at 02:00, and the
 // mirror's tips, if any are given, come from a fetch that began at 01:00 and ended 30 s later.
@@ -1024,116 +1013,114 @@ async function readCase(path: string, tips: [string, string][] = []) {
   return { containment: evidence.containment, pushes };
 }
 
-sqlTest(
-  "a push back received after the comparison window but by the cutoff stops placement",
-  async () => {
-    // `late` holds the change from 00:30; its push back at 00:45 reached the store at 01:05.
-    // #44's run at 00:40 is before it and its run at 00:55 after it.
-    const { containment, pushes } = await readCase(late, [["late", holder]]);
-    expect(containment).toEqual({ contains: 1, lacks: 0, unknown: 1 });
-    expect(pushes.filter((row) => row.branch === "late")).toHaveLength(2);
-  }
-);
+registered++;
+test("a push back received after the comparison window but by the cutoff stops placement", async () => {
+  // `late` holds the change from 00:30; its push back at 00:45 reached the store at 01:05.
+  // #44's run at 00:40 is before it and its run at 00:55 after it.
+  const { containment, pushes } = await readCase(late, [["late", holder]]);
+  expect(containment).toEqual({ contains: 1, lacks: 0, unknown: 1 });
+  expect(pushes.filter((row) => row.branch === "late")).toHaveLength(2);
+  passed++;
+}, 45_000);
 
-sqlTest("a delivery received after the cutoff is ignored, so the state stays open", async () => {
+registered++;
+test("a delivery received after the cutoff is ignored, so the state stays open", async () => {
   // `after-cutoff` holds the change from 00:30; its push back at 01:30 reached the store at 02:10,
   // after the 02:00 cutoff. #45's run at 00:50 cannot be placed: no evidence closes the state.
   const { containment, pushes } = await readCase(afterCutoff);
   expect(containment).toEqual({ contains: 0, lacks: 0, unknown: 1 });
   expect(pushes.filter((row) => row.branch === "after-cutoff")).toHaveLength(1);
-});
+  passed++;
+}, 45_000);
 
-sqlTest(
-  "distinct deliveries are distinct rows, so two untimed resets with the same revisions both count",
-  async () => {
-    // `twin`: a push at 00:10 stored twice under one delivery id, an untimed reset at 00:20, a
-    // timed restoration at 00:30, and a second untimed reset at 00:40 with the same revisions.
-    // #46's run at 00:55 cannot be placed.
-    const { containment, pushes } = await readCase(twin, [["twin", holder]]);
+registered++;
+test("distinct deliveries are distinct rows, so two untimed resets with the same revisions both count", async () => {
+  // `twin`: a push at 00:10 stored twice under one delivery id, an untimed reset at 00:20, a
+  // timed restoration at 00:30, and a second untimed reset at 00:40 with the same revisions.
+  // #46's run at 00:55 cannot be placed.
+  const { containment, pushes } = await readCase(twin, [["twin", holder]]);
+  expect(containment).toEqual({ contains: 0, lacks: 0, unknown: 1 });
+  expect(pushes.filter((row) => row.branch === "twin")).toHaveLength(4);
+  // The two without a push time are marked, and placed at their receipt.
+  expect(
+    pushes
+      .filter((row) => row.branch === "twin" && row.untimed)
+      .map((row) => new Date(Number(row.at)).toISOString())
+  ).toEqual(["2026-01-02T00:20:00.000Z", "2026-01-02T00:40:00.000Z"]);
+  passed++;
+}, 45_000);
+
+registered++;
+test("a delivery whose stored copies disagree closes nothing, in either order; agreeing copies count once", async () => {
+  // Each `split` branch holds the change from 00:10 and a run of its pull request is at 00:30;
+  // only the push at 00:50 can close the holding state.
+  // On `split-ref` the copies agree except that one names another branch.
+  for (const [path, branch] of [
+    [splitAb, "split-ab"],
+    [splitBa, "split-ba"],
+    [splitRef, "split-ref"],
+  ] as const) {
+    const { containment, pushes } = await readCase(path);
     expect(containment).toEqual({ contains: 0, lacks: 0, unknown: 1 });
-    expect(pushes.filter((row) => row.branch === "twin")).toHaveLength(4);
-    // The two without a push time are marked, and placed at their receipt.
-    expect(
-      pushes
-        .filter((row) => row.branch === "twin" && row.untimed)
-        .map((row) => new Date(Number(row.at)).toISOString())
-    ).toEqual(["2026-01-02T00:20:00.000Z", "2026-01-02T00:40:00.000Z"]);
+    expect(pushes.filter((row) => row.conflict).map((row) => row.branch)).toEqual([branch]);
   }
-);
+  // Control: copies that agree are one delivery, and it closes the state.
+  const same = await readCase(splitSame);
+  expect(same.containment).toEqual({ contains: 1, lacks: 0, unknown: 0 });
+  expect(
+    same.pushes.filter((row) => row.branch === "split-same").map((row) => [row.after, row.conflict])
+  ).toEqual([
+    [holder, false],
+    [earlier, false],
+  ]);
+  passed++;
+}, 45_000);
 
-sqlTest(
-  "a delivery whose stored copies disagree closes nothing, in either order; agreeing copies count once",
-  async () => {
-    // Each `split` branch holds the change from 00:10 and a run of its pull request is at 00:30;
-    // only the push at 00:50 can close the holding state.
-    // On `split-ref` the copies agree except that one names another branch.
-    for (const [path, branch] of [
-      [splitAb, "split-ab"],
-      [splitBa, "split-ba"],
-      [splitRef, "split-ref"],
-    ] as const) {
-      const { containment, pushes } = await readCase(path);
-      expect(containment).toEqual({ contains: 0, lacks: 0, unknown: 1 });
-      expect(pushes.filter((row) => row.conflict).map((row) => row.branch)).toEqual([branch]);
-    }
-    // Control: copies that agree are one delivery, and it closes the state.
-    const same = await readCase(splitSame);
-    expect(same.containment).toEqual({ contains: 1, lacks: 0, unknown: 0 });
-    expect(
-      same.pushes
-        .filter((row) => row.branch === "split-same")
-        .map((row) => [row.after, row.conflict])
-    ).toEqual([
-      [holder, false],
-      [earlier, false],
-    ]);
-  }
-);
-
-sqlTest("a mirror tip closes a branch's last state only when it matches", async () => {
+registered++;
+test("a mirror tip closes a branch's last state only when it matches", async () => {
   // `tipped` holds the change from 00:20 and has no later push; #47's run is at 00:45.
   const runs = async (tips: [string, string][]) => (await readCase(tipped, tips)).containment;
   expect(await runs([["tipped", holder]])).toEqual({ contains: 1, lacks: 0, unknown: 0 });
   expect(await runs([["tipped", earlier]])).toEqual({ contains: 0, lacks: 0, unknown: 1 });
   expect(await runs([])).toEqual({ contains: 0, lacks: 0, unknown: 1 });
-});
+  passed++;
+}, 45_000);
 
-sqlTest(
-  "the refresh reads the newest stored copy of each closed pull request written within its read, with its merge revision",
-  async () => {
-    const signal = new AbortController().signal;
-    expect(
-      (await readTargets(store, ["example/slice"], sliceRead, signal)).toSorted((a, b) =>
-        a.fact.localeCompare(b.fact)
-      )
-    ).toEqual([
-      receipt("slice-60", sliced(7), "2026-01-05T09:00:00Z"),
-      receipt("slice-61", sliced(8), "2026-01-04T06:00:00Z", true),
-      receipt("slice-62", "", "2026-01-05T10:50:00Z"),
-      receipt("slice-64", sliced(17), "2026-01-05T11:45:00Z"),
-    ]);
-    expect(await readTargets(store, ["example/slice"], laterRead, signal)).toEqual([
-      receipt("slice-63", sliced(10), "2026-01-05T11:55:00Z"),
-    ]);
-    const merges = await readTargets(
-      store,
-      ["example/project", "example/other"],
-      {
-        since: 0,
-        to: Date.parse("2026-01-03T00:00:00Z"),
-        recentFrom: Date.parse("2026-01-01T00:00:00Z"),
-        windows: [],
-      },
-      signal
-    );
-    expect(merges).toEqual([
-      {
-        repository: "example/project",
-        fact: "pr-24-closed",
-        revision,
-        received: Date.parse("2026-01-02T00:00:01Z"),
-        windowed: false,
-      },
-    ]);
-  }
-);
+registered++;
+test("the refresh reads the newest stored copy of each closed pull request written within its read, with its merge revision", async () => {
+  const signal = new AbortController().signal;
+  expect(
+    (await readTargets(store, ["example/slice"], sliceRead, signal)).toSorted((a, b) =>
+      a.fact.localeCompare(b.fact)
+    )
+  ).toEqual([
+    receipt("slice-60", sliced(7), "2026-01-05T09:00:00Z"),
+    receipt("slice-61", sliced(8), "2026-01-04T06:00:00Z", true),
+    receipt("slice-62", "", "2026-01-05T10:50:00Z"),
+    receipt("slice-64", sliced(17), "2026-01-05T11:45:00Z"),
+  ]);
+  expect(await readTargets(store, ["example/slice"], laterRead, signal)).toEqual([
+    receipt("slice-63", sliced(10), "2026-01-05T11:55:00Z"),
+  ]);
+  const merges = await readTargets(
+    store,
+    ["example/project", "example/other"],
+    {
+      since: 0,
+      to: Date.parse("2026-01-03T00:00:00Z"),
+      recentFrom: Date.parse("2026-01-01T00:00:00Z"),
+      windows: [],
+    },
+    signal
+  );
+  expect(merges).toEqual([
+    {
+      repository: "example/project",
+      fact: "pr-24-closed",
+      revision,
+      received: Date.parse("2026-01-02T00:00:01Z"),
+      windowed: false,
+    },
+  ]);
+  passed++;
+}, 45_000);

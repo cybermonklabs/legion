@@ -1,7 +1,8 @@
-import { expect, spyOn, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
 import { mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root";
+import { restartRowGuard, useRowGuard } from "@legion/test-fixtures/deadline";
 import { memoryRoot } from "@legion/test-fixtures/memory-root";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { settled, until } from "@legion/test-fixtures/wait";
@@ -9,7 +10,7 @@ import { createHandler, routeRunner } from "./http";
 import { runService, start } from "./index";
 import { openModel } from "./model";
 import { holdIssueTimelineVisibility } from "./model/issue-timeline";
-import { processRow, processRowWithSetup } from "./process-row";
+import { processFixture, processRowMs } from "./process-row";
 import { restartDelayMs, startReadPool } from "./read-pool";
 import {
   type FixtureConfig,
@@ -103,9 +104,10 @@ async function probeStall(mode: "pool" | "inline") {
   }
 }
 
-processRow(
+test(
   "a read that blocks its worker for two seconds leaves data reads and the preview answering",
   async () => {
+    useRowGuard(processRowMs);
     const { fast, preview, slow } = await probeStall("pool");
     expect(fast.status).toBe(200);
     expect(fast.ms).toBeLessThan(300);
@@ -113,22 +115,26 @@ processRow(
     expect(preview.ms).toBeLessThan(300);
     expect(slow.status).toBe(200);
     expect(fast.body.pid).not.toBe(slow.body.pid);
-  }
+  },
+  processRowMs
 );
 
-processRow(
+test(
   "the stall probe measures the wait when the slow read runs on the server's event loop",
   async () => {
+    useRowGuard(processRowMs);
     const { fast, slow } = await probeStall("inline");
     expect(fast.status).toBe(200);
     expect(fast.ms).toBeGreaterThan(1_000);
     expect(fast.body.pid).toBe(slow.body.pid);
-  }
+  },
+  processRowMs
 );
 
-processRow(
+test(
   "a route that keeps state runs in the service's main process, so every request reaches that state",
   async () => {
+    useRowGuard(processRowMs);
     const server = await serveFixture("pool", { directory: temp() });
     try {
       const calls = [];
@@ -142,7 +148,8 @@ processRow(
     } finally {
       await server.stop();
     }
-  }
+  },
+  processRowMs
 );
 
 test("main routes take no read model, sources or store in their dependency type", () => {
@@ -170,92 +177,101 @@ test("main routes take no read model, sources or store in their dependency type"
 
 const dispatchOrigin = "http://dispatch.example.test";
 
-processRowWithSetup(
-  "the service gives main routes only their configured origin, visibility lookup and child launcher",
-  async () => {
-    const directory = temp();
-    mkdirSync(join(directory, "data"), { recursive: true });
-    const writer = openModel(join(directory, "data", "model.sqlite"));
-    try {
-      const to = Date.now();
-      const saved = await writer.refresh(
-        {
-          ...empty,
-          async visibleProjects() {
-            return [
-              { project: "DEMO", issueKey: "DEMO-1" },
-              { project: "OPEN", issueKey: "OPEN-1" },
-            ];
+describe("", () => {
+  const getFixture = processFixture(
+    "the service gives main routes only their configured origin, visibility lookup and child launcher",
+    async () => {
+      const directory = temp();
+      mkdirSync(join(directory, "data"), { recursive: true });
+      const writer = openModel(join(directory, "data", "model.sqlite"));
+      try {
+        const to = Date.now();
+        const saved = await writer.refresh(
+          {
+            ...empty,
+            async visibleProjects() {
+              return [
+                { project: "DEMO", issueKey: "DEMO-1" },
+                { project: "OPEN", issueKey: "OPEN-1" },
+              ];
+            },
           },
-        },
-        { from: to - 3_600_000, to, observedAt: to },
-        new AbortController().signal
-      );
-      holdIssueTimelineVisibility(writer.db, saved.id, ["DEMO"]);
-    } finally {
-      writer.close();
-    }
-    return startService(
-      directory,
-      undefined,
-      { ACTIVITY_DISPATCH_URL: dispatchOrigin },
-      async (request) => {
-        const query = (await request.formData()).get("query");
-        return storeAnswer(
-          typeof query === "string" && query.replaceAll("\r\n", "\n") === queries.visibleProjects
-            ? JSON.stringify({ project: "OPEN", issueKey: "OPEN-1" })
-            : ""
+          { from: to - 3_600_000, to, observedAt: to },
+          new AbortController().signal
         );
+        holdIssueTimelineVisibility(writer.db, saved.id, ["DEMO"]);
+      } finally {
+        writer.close();
       }
-    );
-  },
-  async (service) => {
-    try {
-      const request = (path: string) =>
-        service.get(path).then(async (response) => ({
-          status: response.status,
-          body: await response.json(),
-        }));
-      const question = "which process";
-      const child = await settled(
-        "the probe child to answer",
-        request(`/api/probe/ask?question=${encodeURIComponent(question)}`)
+      return startService(
+        directory,
+        undefined,
+        { ACTIVITY_DISPATCH_URL: dispatchOrigin },
+        async (request) => {
+          const query = (await request.formData()).get("query");
+          return storeAnswer(
+            typeof query === "string" && query.replaceAll("\r\n", "\n") === queries.visibleProjects
+              ? JSON.stringify({ project: "OPEN", issueKey: "OPEN-1" })
+              : ""
+          );
+        }
       );
-      expect(child.status).toBe(200);
-      expect(child.body).toMatchObject({
-        type: "answer",
-        question,
-        database: service.settings.ACTIVITY_DB_PATH,
-        store: "function",
-      });
-      expect(child.body.pid).not.toBe(process.pid);
-      for (const project of ["DEMO", "OPEN"]) {
-        const main = await settled(
-          "the main route's response",
-          request(`/api/probe/main?project=${project}`)
+    },
+    (service) => service.stop()
+  );
+  test(
+    "the service gives main routes only their configured origin, visibility lookup and child launcher",
+    async () => {
+      restartRowGuard(processRowMs);
+      const service = getFixture();
+      try {
+        const request = (path: string) =>
+          service.get(path).then(async (response) => ({
+            status: response.status,
+            body: await response.json(),
+          }));
+        const question = "which process";
+        const child = await settled(
+          "the probe child to answer",
+          request(`/api/probe/ask?question=${encodeURIComponent(question)}`)
         );
-        expect(main).toEqual({
-          status: 200,
-          body: {
-            pid: process.pid,
-            hasDispatchOrigin: true,
-            dispatchOrigin,
-            otherDependencies: [],
-            held: project === "DEMO",
-            witnessIssue: project === "OPEN" ? "OPEN-1" : null,
-          },
+        expect(child.status).toBe(200);
+        expect(child.body).toMatchObject({
+          type: "answer",
+          question,
+          database: service.settings.ACTIVITY_DB_PATH,
+          store: "function",
         });
+        expect(child.body.pid).not.toBe(process.pid);
+        for (const project of ["DEMO", "OPEN"]) {
+          const main = await settled(
+            "the main route's response",
+            request(`/api/probe/main?project=${project}`)
+          );
+          expect(main).toEqual({
+            status: 200,
+            body: {
+              pid: process.pid,
+              hasDispatchOrigin: true,
+              dispatchOrigin,
+              otherDependencies: [],
+              held: project === "DEMO",
+              witnessIssue: project === "OPEN" ? "OPEN-1" : null,
+            },
+          });
+        }
+      } finally {
+        await service.stop();
       }
-    } finally {
-      await service.stop();
-    }
-  },
-  (service) => service.stop()
-);
+    },
+    processRowMs
+  );
+});
 
-processRow(
+test(
   "a surface that reads its read model while it builds routes leaves the service starting and serving",
   async () => {
+    useRowGuard(processRowMs);
     const service = await startService(temp());
     try {
       const eager = await service.get("/api/eager");
@@ -269,12 +285,14 @@ processRow(
     } finally {
       await service.stop();
     }
-  }
+  },
+  processRowMs
 );
 
-processRow(
+test(
   "main routes that fail to build stop the start before any read worker starts",
   async () => {
+    useRowGuard(processRowMs);
     const entry = await serviceEntry();
     const failing: SurfaceModule = {
       routes: () => [],
@@ -290,12 +308,14 @@ processRow(
       .split("\n")
       .filter((line) => line.includes(`${entry.path} --read`));
     expect(workers).toEqual([]);
-  }
+  },
+  processRowMs
 );
 
-processRow(
+test(
   "a read past its deadline gets 503 busy, its worker process is killed, and a warm worker answers the next read",
   async () => {
+    useRowGuard(processRowMs);
     const directory = temp();
     const { pool, spawned } = await recordedPool(1, { directory, startupMs: 1_000 });
     try {
@@ -325,12 +345,14 @@ processRow(
       await pool.close();
     }
     expect(spawned.every(({ killed }) => killed)).toBe(true);
-  }
+  },
+  processRowMs
 );
 
-processRow(
+test(
   "while the spare still loads, reads past their deadline answer 503 busy, never 504, and readiness waits for the spare",
   async () => {
+    useRowGuard(processRowMs);
     const directory = temp();
     const [spare, later] = [join(directory, "spare"), join(directory, "later")];
     const loaded = fixtureReader({ directory });
@@ -389,12 +411,14 @@ processRow(
     } finally {
       await pool.close();
     }
-  }
+  },
+  processRowMs
 );
 
-processRow(
+test(
   "readiness waits for a store-lane worker after every model-lane worker has loaded",
   async () => {
+    useRowGuard(processRowMs);
     const directory = temp();
     const release = join(directory, "release");
     const loaded = fixtureReader({ directory });
@@ -417,7 +441,8 @@ processRow(
     } finally {
       await pool.close();
     }
-  }
+  },
+  processRowMs
 );
 
 test("the wait before restarting a worker that stopped before it loaded doubles from 1 s to at most 30 s", () => {
@@ -426,9 +451,10 @@ test("the wait before restarting a worker that stopped before it loaded doubles 
   ]);
 });
 
-processRow(
+test(
   "a worker that keeps stopping before it loads starts again after a doubling delay, each stop logged, and a loaded worker resets the delay",
   async () => {
+    useRowGuard(processRowMs);
     const fixture = fixtureReader({ directory: temp() });
     // After the two warm workers, each start follows this plan.
     const plan = ["fails", "fails", "loads", "fails", "loads"];
@@ -504,12 +530,14 @@ processRow(
       errors.mockRestore();
       await pool.close();
     }
-  }
+  },
+  processRowMs
 );
 
-processRow(
+test(
   "a worker that cannot load the read model at start leaves the others serving, and readiness says warming until its restart loads",
   async () => {
+    useRowGuard(processRowMs);
     const directory = temp();
     const release = join(directory, "release");
     const fixture = fixtureReader({ directory });
@@ -569,12 +597,14 @@ processRow(
       errors.mockRestore();
       await pool.close();
     }
-  }
+  },
+  processRowMs
 );
 
-processRow(
+test(
   "a request whose worker stops gets 503 with Retry-After, and the next request answers",
   async () => {
+    useRowGuard(processRowMs);
     const { pool } = await recordedPool(1, { directory: temp() });
     const errors = spyOn(console, "error").mockImplementation(() => undefined);
     try {
@@ -596,61 +626,71 @@ processRow(
       errors.mockRestore();
       await pool.close();
     }
-  }
+  },
+  processRowMs
 );
 
-processRowWithSetup(
-  "health is unavailable with Retry-After while no worker has loaded the read model",
-  async () => {
-    const directory = temp();
-    const release = join(directory, "release");
-    // The restarted workers wait for `release`, so no worker is loaded however long the check takes.
-    const fixture = await recordedPool(1, { directory }, release);
-    const errors = spyOn(console, "error").mockImplementation(() => undefined);
-    let closing: Promise<void> | undefined;
-    function close() {
-      errors.mockRestore();
-      return fixture.pool.close();
-    }
-    return { ...fixture, release, stop: () => (closing ??= close()) };
-  },
-  async ({ release, pool, spawned, store, stop }) => {
-    try {
-      const handle = createHandler(pool, { health: () => pool.health() });
-      const before = [...spawned, ...store];
-      for (const reader of before) reader.kill("SIGKILL");
-      await until(
-        "every worker to stop and start again",
-        () => spawned.length === 4 && store.length === 2
-      );
-      const down = await handle(new Request("http://localhost/healthz"));
-      expect([down.status, down.headers.get("Retry-After"), await down.json()]).toEqual([
-        503,
-        "1",
-        {
-          state: "unavailable",
-          readWorkers: { loaded: 0, expected: 3 },
-          detail: "No read worker has loaded the read model. The service is starting them again.",
-        },
-      ]);
-      await Bun.write(release, "");
-      const recovered = await until("the health check to recover after replacement", async () => {
-        const response = await handle(new Request("http://localhost/healthz"));
-        const body = await response.json();
-        return response.status === 200 && body.state === "ready" && { response, body };
-      });
-      expect(recovered.response.headers.get("Retry-After")).toBeNull();
-      expect(recovered.body).toEqual({ state: "ready" });
-    } finally {
-      await stop();
-    }
-  },
-  ({ stop }) => stop()
-);
+describe("", () => {
+  const getFixture = processFixture(
+    "health is unavailable with Retry-After while no worker has loaded the read model",
+    async () => {
+      const directory = temp();
+      const release = join(directory, "release");
+      // The restarted workers wait for `release`, so no worker is loaded however long the check takes.
+      const fixture = await recordedPool(1, { directory }, release);
+      const errors = spyOn(console, "error").mockImplementation(() => undefined);
+      let closing: Promise<void> | undefined;
+      function close() {
+        errors.mockRestore();
+        return fixture.pool.close();
+      }
+      return { ...fixture, release, stop: () => (closing ??= close()) };
+    },
+    ({ stop }) => stop()
+  );
+  test(
+    "health is unavailable with Retry-After while no worker has loaded the read model",
+    async () => {
+      restartRowGuard(processRowMs);
+      const { release, pool, spawned, store, stop } = getFixture();
+      try {
+        const handle = createHandler(pool, { health: () => pool.health() });
+        const before = [...spawned, ...store];
+        for (const reader of before) reader.kill("SIGKILL");
+        await until(
+          "every worker to stop and start again",
+          () => spawned.length === 4 && store.length === 2
+        );
+        const down = await handle(new Request("http://localhost/healthz"));
+        expect([down.status, down.headers.get("Retry-After"), await down.json()]).toEqual([
+          503,
+          "1",
+          {
+            state: "unavailable",
+            readWorkers: { loaded: 0, expected: 3 },
+            detail: "No read worker has loaded the read model. The service is starting them again.",
+          },
+        ]);
+        await Bun.write(release, "");
+        const recovered = await until("the health check to recover after replacement", async () => {
+          const response = await handle(new Request("http://localhost/healthz"));
+          const body = await response.json();
+          return response.status === 200 && body.state === "ready" && { response, body };
+        });
+        expect(recovered.response.headers.get("Retry-After")).toBeNull();
+        expect(recovered.body).toEqual({ state: "ready" });
+      } finally {
+        await stop();
+      }
+    },
+    processRowMs
+  );
+});
 
-processRow(
+test(
   "a read waits in the queue while every worker is busy, and the wait counts against its deadline",
   async () => {
+    useRowGuard(processRowMs);
     const directory = temp();
     const { pool, spawned } = await recordedPool(1, { directory });
     const started = (route: string) =>
@@ -690,12 +730,14 @@ processRow(
     } finally {
       await pool.close();
     }
-  }
+  },
+  processRowMs
 );
 
-processRow(
+test(
   "one worker that stops at start does not report a failing start while others load",
   async () => {
+    useRowGuard(processRowMs);
     const fixture = fixtureReader({ directory: temp(), startupMs: 1_000 });
     let spawns = 0;
     const failures: number[] = [];
@@ -721,7 +763,8 @@ processRow(
       errors.mockRestore();
       await pool.close();
     }
-  }
+  },
+  processRowMs
 );
 
 const exitAtStart = () =>
@@ -737,9 +780,10 @@ test("a read worker refuses a lane other than model or store", async () => {
   ).rejects.toThrow('A read worker\'s lane is "model" or "store", not "modle".');
 });
 
-processRow(
+test(
   "each lane counts its own failed starts, so store-lane failures do not lengthen the model lane's",
   async () => {
+    useRowGuard(processRowMs);
     const gate = join(temp(), "gate");
     const controller = new AbortController();
     const failures: number[] = [];
@@ -778,12 +822,14 @@ setInterval(() => existsSync(${JSON.stringify(gate)}) && process.exit(3), 10);`,
       errors.mockRestore();
       await starting.then((pool) => pool.close()).catch(() => undefined);
     }
-  }
+  },
+  processRowMs
 );
 
-processRow(
+test(
   "the start waits for a model-lane worker, and reports a failing start when only the model lane cannot load",
   async () => {
+    useRowGuard(processRowMs);
     const directory = temp();
     const fixture = fixtureReader({ directory });
     const failures: number[] = [];
@@ -828,12 +874,14 @@ processRow(
       errors.mockRestore();
       await starting.then((pool) => pool.close()).catch(() => undefined);
     }
-  }
+  },
+  processRowMs
 );
 
-processRow(
+test(
   "a worker receives the request body and headers and returns the response the in-process route gives",
   async () => {
+    useRowGuard(processRowMs);
     const config = { directory: temp() };
     const pool = await startReadPool({ size: 1, spawn: fixtureReader(config) });
     try {
@@ -866,12 +914,14 @@ processRow(
     } finally {
       await pool.close();
     }
-  }
+  },
+  processRowMs
 );
 
-processRow(
+test(
   "every worker reads a generation the writer publishes after the worker loaded the saved one",
   async () => {
+    useRowGuard(processRowMs);
     const directory = temp();
     const database = join(directory, "model.sqlite");
     const writer = openModel(database);
@@ -901,12 +951,14 @@ processRow(
       await pool.close();
       writer.close();
     }
-  }
+  },
+  processRowMs
 );
 
-processRow(
+test(
   "the service answers surface reads from read worker processes it starts from its own entry file",
   async () => {
+    useRowGuard(processRowMs);
     const directory = temp();
     const web = join(directory, "web");
     await Bun.write(join(web, "index.html"), "<!doctype html>");
@@ -967,22 +1019,24 @@ processRow(
       await service.stop();
       await store.stop(true);
     }
-  }
+  },
+  processRowMs
 );
 
-processRowWithSetup(
-  "a read worker that cannot open the read model leaves the service serving, and readiness says warming until it loads",
-  async () => {
-    const directory = temp();
-    const release = join(directory, "release");
-    const entryPath = join(await entries(), "entry.ts");
-    // serviceSettings starts one read of the read model at once: two model-lane workers and one
-    // store-lane worker. The first model-lane worker to start stops as one that cannot open the
-    // read model does; its restart waits for `release`, so the health check reads the warming
-    // state however long the starts take on a busy machine. The store lane loads at once.
-    await Bun.write(
-      entryPath,
-      `import { closeSync, existsSync, openSync } from "node:fs";
+describe("", () => {
+  const getFixture = processFixture(
+    "a read worker that cannot open the read model leaves the service serving, and readiness says warming until it loads",
+    async () => {
+      const directory = temp();
+      const release = join(directory, "release");
+      const entryPath = join(await entries(), "entry.ts");
+      // serviceSettings starts one read of the read model at once: two model-lane workers and one
+      // store-lane worker. The first model-lane worker to start stops as one that cannot open the
+      // read model does; its restart waits for `release`, so the health check reads the warming
+      // state however long the starts take on a busy machine. The store lane loads at once.
+      await Bun.write(
+        entryPath,
+        `import { closeSync, existsSync, openSync } from "node:fs";
 import { runService } from ${JSON.stringify(join(import.meta.dir, "index.ts"))};
 import { serviceEntry } from ${JSON.stringify(join(import.meta.dir, "service.fixture.ts"))};
 if (process.argv[2] === "--read" && process.argv[3] === "model") {
@@ -1000,73 +1054,81 @@ if (process.argv[2] === "--read" && process.argv[3] === "model") {
 }
 await runService(async () => ({ ...(await serviceEntry()), path: import.meta.path }));
 `
-    );
-    const refreshHours = 1;
-    const data = join(directory, "data");
-    mkdirSync(data);
-    const writer = openModel(join(data, "model.sqlite"));
-    const to = Date.now();
-    const controller = new AbortController();
-    const publishing = writer.refresh(
-      { ...empty, async *experiments() {} },
-      { from: to - refreshHours * 3_600_000, to },
-      controller.signal
-    );
-    try {
-      await settled("the fixture's saved generation", publishing);
-    } finally {
-      controller.abort();
-      await publishing.catch(() => undefined);
-      writer.close();
-    }
-    const entry = { ...(await serviceEntry()), path: entryPath };
-    const errors = spyOn(console, "error").mockImplementation(() => undefined);
-    try {
-      const service = await startService(directory, entry, {
-        ACTIVITY_REFRESH_HOURS: String(refreshHours),
-      });
-      let closing: Promise<void> | undefined;
-      function close() {
+      );
+      const refreshHours = 1;
+      const data = join(directory, "data");
+      mkdirSync(data);
+      const writer = openModel(join(data, "model.sqlite"));
+      const to = Date.now();
+      const controller = new AbortController();
+      const publishing = writer.refresh(
+        { ...empty, async *experiments() {} },
+        { from: to - refreshHours * 3_600_000, to },
+        controller.signal
+      );
+      try {
+        await settled("the fixture's saved generation", publishing);
+      } finally {
+        controller.abort();
+        await publishing.catch(() => undefined);
+        writer.close();
+      }
+      const entry = { ...(await serviceEntry()), path: entryPath };
+      const errors = spyOn(console, "error").mockImplementation(() => undefined);
+      try {
+        const service = await startService(directory, entry, {
+          ACTIVITY_REFRESH_HOURS: String(refreshHours),
+        });
+        let closing: Promise<void> | undefined;
+        function close() {
+          errors.mockRestore();
+          return service.stop();
+        }
+        return {
+          directory,
+          service,
+          release,
+          stop: () => (closing ??= close()),
+        };
+      } catch (cause) {
         errors.mockRestore();
-        return service.stop();
+        throw cause;
       }
-      return {
-        directory,
-        service,
-        release,
-        stop: () => (closing ??= close()),
-      };
-    } catch (cause) {
-      errors.mockRestore();
-      throw cause;
-    }
-  },
-  async ({ directory, service, release, stop }) => {
-    try {
-      for (const _ of [1, 2]) {
-        const answer = await service.get("/api/eager");
-        expect([answer.status, await answer.json()]).toEqual([200, 1]);
+    },
+    ({ stop }) => stop()
+  );
+  test(
+    "a read worker that cannot open the read model leaves the service serving, and readiness says warming until it loads",
+    async () => {
+      restartRowGuard(processRowMs);
+      const { directory, service, release, stop } = getFixture();
+      try {
+        for (const _ of [1, 2]) {
+          const answer = await service.get("/api/eager");
+          expect([answer.status, await answer.json()]).toEqual([200, 1]);
+        }
+        const health = await service.get("/healthz");
+        expect([health.status, (await health.json()).state]).toEqual([503, "warming"]);
+        await Bun.write(release, "");
+        await until(
+          "the restarted worker to load",
+          async () => (await (await service.get("/healthz")).json()).state === "ready"
+        );
+        expect(
+          readdirSync(directory).filter((name) => name.startsWith("start-model-"))
+        ).toHaveLength(3);
+      } finally {
+        await stop();
       }
-      const health = await service.get("/healthz");
-      expect([health.status, (await health.json()).state]).toEqual([503, "warming"]);
-      await Bun.write(release, "");
-      await until(
-        "the restarted worker to load",
-        async () => (await (await service.get("/healthz")).json()).state === "ready"
-      );
-      expect(readdirSync(directory).filter((name) => name.startsWith("start-model-"))).toHaveLength(
-        3
-      );
-    } finally {
-      await stop();
-    }
-  },
-  ({ stop }) => stop()
-);
+    },
+    processRowMs
+  );
+});
 
-processRow(
+test(
   "when no read worker can load the read model, health and data requests say unavailable, not warming",
   async () => {
+    useRowGuard(processRowMs);
     const directory = temp();
     const entryPath = join(await entries(), "entry.ts");
     // Every read worker stops as one that cannot open the read model does.
@@ -1115,47 +1177,53 @@ await runService(async () => ({ ...(await serviceEntry()), path: import.meta.pat
       await service.stop();
       await store.stop(true);
     }
-  }
+  },
+  processRowMs
 );
 
-processRow("the service process exits on SIGTERM with its writer and read workers", async () => {
-  const directory = temp();
-  const web = join(directory, "web");
-  await Bun.write(join(web, "index.html"), "<!doctype html>");
-  // A failing store leaves the writer alive, waiting for its next refresh.
-  const store = Bun.serve({
-    hostname: "127.0.0.1",
-    port: 0,
-    fetch: () => new Response("", { status: 500 }),
-  });
-  const service = Bun.spawn({
-    cmd: [process.execPath, join(import.meta.dir, "index.ts")],
-    env: {
-      ACTIVITY_WEB_DIST: web,
-      ACTIVITY_DB_PATH: join(directory, "data", "model.sqlite"),
-      ACTIVITY_PORT: "0",
-      ACTIVITY_TRANSCRIPT_STORE_URL: store.url.href,
-      ACTIVITY_REFRESH_SECONDS: "3600",
-    },
-    stdout: "pipe",
-    stderr: "ignore",
-  });
-  const children = () => childProcesses(service.pid);
-  try {
-    const lines = service.stdout.getReader();
-    let printed = "";
-    while (!printed.includes("Activity listening")) {
-      const chunk = await lines.read();
-      if (chunk.done) throw new Error("The service stopped before it listened.");
-      printed += new TextDecoder().decode(chunk.value);
+test(
+  "the service process exits on SIGTERM with its writer and read workers",
+  async () => {
+    useRowGuard(processRowMs);
+    const directory = temp();
+    const web = join(directory, "web");
+    await Bun.write(join(web, "index.html"), "<!doctype html>");
+    // A failing store leaves the writer alive, waiting for its next refresh.
+    const store = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch: () => new Response("", { status: 500 }),
+    });
+    const service = Bun.spawn({
+      cmd: [process.execPath, join(import.meta.dir, "index.ts")],
+      env: {
+        ACTIVITY_WEB_DIST: web,
+        ACTIVITY_DB_PATH: join(directory, "data", "model.sqlite"),
+        ACTIVITY_PORT: "0",
+        ACTIVITY_TRANSCRIPT_STORE_URL: store.url.href,
+        ACTIVITY_REFRESH_SECONDS: "3600",
+      },
+      stdout: "pipe",
+      stderr: "ignore",
+    });
+    const children = () => childProcesses(service.pid);
+    try {
+      const lines = service.stdout.getReader();
+      let printed = "";
+      while (!printed.includes("Activity listening")) {
+        const chunk = await lines.read();
+        if (chunk.done) throw new Error("The service stopped before it listened.");
+        printed += new TextDecoder().decode(chunk.value);
+      }
+      await until("the writer to start", () => children().includes("--refresh"));
+      expect(children()).toContain("--read");
+      service.kill("SIGTERM");
+      expect(await settled("the service to exit", service.exited)).toBe(0);
+      expect(children()).toBe("");
+    } finally {
+      service.kill("SIGKILL");
+      await store.stop(true);
     }
-    await until("the writer to start", () => children().includes("--refresh"));
-    expect(children()).toContain("--read");
-    service.kill("SIGTERM");
-    expect(await settled("the service to exit", service.exited)).toBe(0);
-    expect(children()).toBe("");
-  } finally {
-    service.kill("SIGKILL");
-    await store.stop(true);
-  }
-});
+  },
+  processRowMs
+);

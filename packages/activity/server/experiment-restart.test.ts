@@ -1,10 +1,11 @@
 import { Database } from "bun:sqlite";
-import { expect } from "bun:test";
+import { expect, test } from "bun:test";
 import { copyFileSync } from "node:fs";
 import { join } from "node:path";
+import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { settled, until } from "@legion/test-fixtures/wait";
-import { processRow } from "./process-row";
+import { processRowMs } from "./process-row";
 import { createSources } from "./sources";
 import { createReader } from "./sources/store";
 import { storeAnswer, withReplicaFixture } from "./sources/store.fixture";
@@ -45,9 +46,10 @@ async function firstRefreshAt(stream: ReadableStream<Uint8Array>) {
   }
 }
 
-processRow(
+test(
   "a writer that restarts with another legacy trial root refreshes at once, and one with the same root waits",
   async () => {
+    useRowGuard(processRowMs);
     const store = Bun.serve({
       hostname: "127.0.0.1",
       port: 0,
@@ -109,5 +111,6 @@ processRow(
       await Promise.all(writers.map((child) => child.exited));
       await store.stop(true);
     }
-  }
+  },
+  processRowMs
 );
