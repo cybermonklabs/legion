@@ -98,13 +98,13 @@ func TestDeliveryTranscriptRelayFrames(t *testing.T) {
 		}},
 		{"a Dispatch event of the session's project naming an issue of a private project", func(t *testing.T, in *transcriptInput) {
 			in.label("dispatch-41", "the input")
-			transcriptPrivateFrames(t, in, own, routed(t, issueEvent("INFRA", "issue.updated", model.IssueEventPayload{Issue: model.Issue{
+			transcriptPrivateFrames(t, in, own, routedDeliberate(t, issueEvent("INFRA", "issue.updated", model.IssueEventPayload{Issue: model.Issue{
 				Key: "INFRA-1", Title: "The session's issue", Status: "todo", Parent: &hidden,
-			}}), own, ""))
+			}}), own))
 		}},
 		{"a Dispatch event of a private project the session's token does not name", func(t *testing.T, in *transcriptInput) {
 			in.label("dispatch-41", "the input")
-			transcriptPrivateFrames(t, in, own, routed(t, issueEvent("PRIV", "comment.created", comment("PRIV-1", "PRIV's comment")), own, ""))
+			transcriptPrivateFrames(t, in, own, routedDeliberate(t, issueEvent("PRIV", "comment.created", comment("PRIV-1", "PRIV's comment")), own))
 		}},
 		{"a message too large to relay", func(t *testing.T, in *transcriptInput) {
 			rig, _ := newTooLargeRig(t, "ses_corpus_too_large")
@@ -126,6 +126,19 @@ func TestDeliveryTranscriptRelayFrames(t *testing.T) {
 			awaitAcked(t, rig.consumers, rig.sessionID, seq)
 		}},
 	})
+}
+
+// routedDeliberate is a routed Dispatch event as a deliberate copy, in the broker form the bus stores.
+// The relay gives back a Dispatch copy with no class, and an ordinary copy needs the delivery epoch
+// that only the publisher adds, so a frame stored by hand is a deliberate one.
+func routedDeliberate(t *testing.T, event model.Event, destination string) []byte {
+	t.Helper()
+	var item contracts.Envelope
+	if err := json.Unmarshal(routed(t, event, destination, ""), &item); err != nil {
+		t.Fatalf("read the routed Dispatch event: %v", err)
+	}
+	item.ControllerDelivery = contracts.ControllerDeliveryDeliberate
+	return []byte(payloadJSON(t, item.ForBroker()))
 }
 
 func transcriptPrivateFrames(t *testing.T, in *transcriptInput, subject string, data []byte) {
@@ -423,15 +436,15 @@ func TestDeliveryTranscriptRelaySocketFrames(t *testing.T) {
 		{"a Dispatch event of a project the socket's token does not hold", func(t *testing.T, in *transcriptInput) {
 			socket := newTranscriptSocket(t, session)
 			in.label("dispatch-41", "the input")
-			socket.store(t, own, routed(t, issueEvent(relaySocketOtherProject, "comment.created", comment(relaySocketOtherProject+"-1", "a comment")), own, ""))
+			socket.store(t, own, routedDeliberate(t, issueEvent(relaySocketOtherProject, "comment.created", comment(relaySocketOtherProject+"-1", "a comment")), own))
 			socket.outcome(t, in, true)
 		}},
 		{"a Dispatch event of the token's project naming another project's issue", func(t *testing.T, in *transcriptInput) {
 			socket := newTranscriptSocket(t, session)
 			in.label("dispatch-41", "the input")
-			socket.store(t, own, routed(t, issueEvent(relaySocketProject, "issue.updated", model.IssueEventPayload{Issue: model.Issue{
+			socket.store(t, own, routedDeliberate(t, issueEvent(relaySocketProject, "issue.updated", model.IssueEventPayload{Issue: model.Issue{
 				Key: relaySocketProject + "-1", Title: "The session's issue", Status: "todo", Parent: &hidden,
-			}}), own, ""))
+			}}), own))
 			socket.outcome(t, in, true)
 		}},
 	})
@@ -453,7 +466,7 @@ func TestDeliveryTranscriptRelaySocketNotices(t *testing.T) {
 			in.label("dispatch-41", "the input")
 			limit := int(socket.rig.owner.harness.client.Conn.MaxPayload())
 			event := func(body string) []byte {
-				return routed(t, issueEvent(relaySocketOtherProject, "comment.created", comment(relaySocketOtherProject+"-1", body)), own, "")
+				return routedDeliberate(t, issueEvent(relaySocketOtherProject, "comment.created", comment(relaySocketOtherProject+"-1", body)), own)
 			}
 			socket.store(t, own, event(strings.Repeat("x", limit-len(event("")))))
 			socket.outcome(t, in, false)
