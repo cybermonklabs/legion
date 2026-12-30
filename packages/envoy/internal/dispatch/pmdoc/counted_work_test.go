@@ -165,6 +165,9 @@ func TestMain(m *testing.M) {
 	if !noDiffBase && os.Getenv("PMDOC_DIFF_BASE") == "" {
 		children = append(children, "TestDifferentialCompare")
 	}
+	if os.Getenv("PMDOC_DIFF_OUT") == "" {
+		children = append(children, "TestDifferentialDump")
+	}
 	if os.Getenv(countedModeEnv) == "" {
 		children = append(children, "TestHeavyBodiesCountedHelper")
 	}

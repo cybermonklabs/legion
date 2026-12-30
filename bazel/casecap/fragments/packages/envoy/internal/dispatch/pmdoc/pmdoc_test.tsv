@@ -198,7 +198,6 @@
 ["TestDeleteTextblockRemovesTheBlockWhoseWholeTextIsDeleted"]	300
 ["TestDelimitersInsideACodeSpanAreNeverCounted"]	300
 ["TestDifferentialCompareWithNoBase"]	300
-["TestDifferentialDump"]	300
 ["TestDirectiveLikeReadingsAgree"]	300
 ["TestDirectiveLikeTextReadsBackFromEitherWriter"]	300
 ["TestDisplayBodyDrawsAnHTMLCommentAsNothingAndOtherRawHTMLAsText"]	300
