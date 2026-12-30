@@ -11,9 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// leaveDocumentIndex owes the document an index, wakes the pass at the commit, and owes the states of
-// the document's checks: the trigger that owes them fires only for a write of their rows, and those
-// keep the words from before the write until the pass.
+// leaveDocumentIndex owes the document an index and wakes the pass at the commit.
 func leaveDocumentIndex(ctx context.Context, tx pgx.Tx, artifactID string, rule int) error {
 	return writeExec(ctx, tx, fmt.Sprintf("leave the block index of document %s to the pass", artifactID), leaveDocumentIndexStatement,
 		artifactID, rule, BlockIndexOwedChannel)
@@ -21,9 +19,7 @@ func leaveDocumentIndex(ctx context.Context, tx pgx.Tx, artifactID string, rule 
 
 var leaveDocumentIndexStatement = `
 	with owing as (` + oweDocumentIndexStatement + ` returning artifact_id)
-	select pg_notify($3, a.id::text),
-	       check_states_owe(case when a.role = 'verification' or a.role is null and a.slug = 'verification-md' then a.issue_key end)
-	from owing join artifacts a on a.id = owing.artifact_id
+	select pg_notify($3, artifact_id::text) from owing
 `
 
 // BlockIndexOwedChannel names the document whose index a write left to the pass.

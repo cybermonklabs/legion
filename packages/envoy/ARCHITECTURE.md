@@ -1541,7 +1541,6 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   An upload and a settlement do so where the version holds over 2,000 blocks, and where its index takes over 4,000 rows and links, as when a large document loses most of its blocks.
   An edit does so where an index of over 2,000 blocks is still owed, and where its own changes take over 500 rows and links; else the blocks that it adds can be named at once.
   Such a write notifies `dispatch_block_index_owed` in its transaction, so the pass starts at the commit; the tick every 30 seconds finds what a lost notice left.
-  It also owes the check states of the document again (`check_states_owe`), because their trigger fires only for a write of the check rows, and those keep the old words until the pass.
   While the index stands behind the newest version, coverage, an approval request's answer and the issue tree name the document in `index_owed`, and a recorded result counts for a check only by the words of the stored version.
   The pass that completes such an index appends `references.published`, also where it has no link to publish, and an open page then reads those answers again.
 
