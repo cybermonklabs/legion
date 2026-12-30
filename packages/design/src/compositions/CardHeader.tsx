@@ -254,7 +254,7 @@ function PriorityPlace({
         aria-busy={pending || undefined}
         aria-describedby={source === undefined ? undefined : sourceId}
         aria-label={`${issueKey === undefined ? "Priority" : `Priority of ${issueKey}`}: ${word}`}
-        className={`${buttonLook("ghost", false)} gap-1! px-1! font-semibold md:-mx-2 md:px-2! md:@max-card-head-tight/cardhead:-mr-1 ${afterMark ? AFTER_MARK : ""} ${
+        className={`${buttonLook("ghost", false)} gap-1! px-1! font-semibold md:-mx-2 md:border-0 md:px-2! md:@max-card-head-tight/cardhead:-mr-1 ${afterMark ? AFTER_MARK : ""} ${
           reading ? "@max-card-head-tight/cardhead:max-md:px-0!" : ""
         } ${pending ? "opacity-50" : ""}`}
         render={<button type="button" />}
