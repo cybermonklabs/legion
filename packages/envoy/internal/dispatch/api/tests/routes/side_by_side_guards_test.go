@@ -6,6 +6,13 @@ import (
 	"cmp"
 	"encoding/json"
 	"fmt"
+	"github.com/google/uuid"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest/callerfixture"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/sidebyside"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -14,21 +21,13 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/google/uuid"
-
-	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/sidebyside"
 )
 
 type guarding struct {
-	w      *callerWorld
-	mount  callerMount
-	as     capturedCaller
-	built  callerBuilt
+	w      *callerfixture.CallerWorld
+	mount  callerfixture.CallerMount
+	as     callerfixture.CapturedCaller
+	built  callerfixture.CallerBuilt
 	record string
 	tasks  testserver.TaskWorkflowRig
 	body   map[string]any
@@ -125,7 +124,7 @@ var sideBySideGuards = map[string][]sideBySideGuard{
 		at: []string{"PUT /comments/{id}/body"}, ready: guardedComment, later: commentedSince,
 		read: func(t *testing.T, g *guarding) map[string]any {
 			t.Helper()
-			_, tag := testserver.CommentBodyRead(t, g.w.handler, g.record)
+			_, tag := testserver.CommentBodyRead(t, g.w.Handler, g.record)
 			return map[string]any{sidebyside.GuardIfMatch: tag}
 		},
 	}},
@@ -133,7 +132,7 @@ var sideBySideGuards = map[string][]sideBySideGuard{
 		at: []string{"PATCH /priorities/{id}"},
 		ready: func(t *testing.T, g *guarding) {
 			t.Helper()
-			g.record, g.body = g.mount.pathValues(g.built.send.target)["id"], map[string]any{"title": "Renamed over the title that was read"}
+			g.record, g.body = g.mount.PathValues(g.built.Send.Target)["id"], map[string]any{"title": "Renamed over the title that was read"}
 		},
 		read: func(t *testing.T, g *guarding) map[string]any {
 			t.Helper()
@@ -158,7 +157,7 @@ var sideBySideGuards = map[string][]sideBySideGuard{
 			at: []string{"PUT /projects/{key}/controller"}, caller: "daemon",
 			ready: func(t *testing.T, g *guarding) {
 				t.Helper()
-				g.record, g.body = g.mount.pathValues(g.built.send.target)["key"], map[string]any{"session": g.w.session, "status_session": g.w.session}
+				g.record, g.body = g.mount.PathValues(g.built.Send.Target)["key"], map[string]any{"session": g.w.Session, "status_session": g.w.Session}
 				publishController(t, g, 1)
 			},
 			read: func(t *testing.T, g *guarding) map[string]any {
@@ -171,15 +170,15 @@ var sideBySideGuards = map[string][]sideBySideGuard{
 			at: []string{"PUT /projects/{key}/privacy-state/acks/{store}"},
 			ready: func(t *testing.T, g *guarding) {
 				t.Helper()
-				g.record = g.mount.pathValues(g.built.send.target)["key"]
+				g.record = g.mount.PathValues(g.built.Send.Target)["key"]
 			},
 			read: func(t *testing.T, g *guarding) map[string]any {
 				t.Helper()
-				return revisionOf(t, g.caller(t, callerSend{method: http.MethodGet, target: "/api/v2/projects/" + g.record + "/privacy-state"}))
+				return revisionOf(t, g.caller(t, callerfixture.CallerSend{Method: http.MethodGet, Target: "/api/v2/projects/" + g.record + "/privacy-state"}))
 			},
 			later: func(t *testing.T, g *guarding) {
 				t.Helper()
-				testserver.SeedPrivacyPreparation(t, testserver.AccessFixture{Database: g.w.database}, g.record, "preparing", 2)
+				testserver.SeedPrivacyPreparation(t, testserver.AccessFixture{Database: g.w.Database}, g.record, "preparing", 2)
 			},
 		},
 		{
@@ -200,7 +199,7 @@ var sideBySideGuards = map[string][]sideBySideGuard{
 		ready: func(t *testing.T, g *guarding) {
 			t.Helper()
 			guardedIssue(t, g)
-			g.body = map[string]any{"advances": []string{g.w.tour.Priority(t)}}
+			g.body = map[string]any{"advances": []string{g.w.Tour.Priority(t)}}
 		},
 		read: func(t *testing.T, g *guarding) map[string]any {
 			t.Helper()
@@ -208,7 +207,7 @@ var sideBySideGuards = map[string][]sideBySideGuard{
 		},
 		later: func(t *testing.T, g *guarding) {
 			t.Helper()
-			g.alice(t, http.MethodPatch, "/api/v1/issues/"+g.record, map[string]any{"advances": []string{g.w.tour.Priority(t)}})
+			g.alice(t, http.MethodPatch, "/api/v1/issues/"+g.record, map[string]any{"advances": []string{g.w.Tour.Priority(t)}})
 		},
 	}},
 	"version": {
@@ -216,7 +215,7 @@ var sideBySideGuards = map[string][]sideBySideGuard{
 			at: []string{"POST /artifacts/{id}/plan-reviews", "POST /artifacts/{id}/reviews"},
 			ready: func(t *testing.T, g *guarding) {
 				t.Helper()
-				g.record = g.mount.pathValues(g.built.send.target)["id"]
+				g.record = g.mount.PathValues(g.built.Send.Target)["id"]
 			},
 			read: latestVersionRead("version"), later: lengthenedSince,
 		},
@@ -224,7 +223,7 @@ var sideBySideGuards = map[string][]sideBySideGuard{
 			at: []string{"PUT /going-runs/{id}/plan-review"},
 			ready: func(t *testing.T, g *guarding) {
 				t.Helper()
-				g.record = g.mount.pathValues(g.built.send.target)["id"]
+				g.record = g.mount.PathValues(g.built.Send.Target)["id"]
 			},
 			read: func(t *testing.T, g *guarding) map[string]any {
 				t.Helper()
@@ -233,12 +232,12 @@ var sideBySideGuards = map[string][]sideBySideGuard{
 			later: func(t *testing.T, g *guarding) {
 				t.Helper()
 				retitle(t, g, readsGoingPlan(t, g).Rows[0].Arguments.Issue)
-				g.caller(t, g.built.send)
+				g.caller(t, g.built.Send)
 			},
 		},
 		{
 			at: []string{"PUT /issues/{key}/plans/{id}"}, caller: "daemon",
-			ready: guardedTasks(func(t *testing.T, g *guarding) callerSend {
+			ready: guardedTasks(func(t *testing.T, g *guarding) callerfixture.CallerSend {
 				t.Helper()
 				document, plan := planDocument(t, g, 1), uuid.NewString()
 				apitest.WantStatus(t, "select the plan that a guarded write selects again", g.tasks.Call(t, http.MethodPut, "/plans/"+plan, g.tasks.Daemon,
@@ -254,7 +253,7 @@ var sideBySideGuards = map[string][]sideBySideGuard{
 				t.Helper()
 				document := g.member(t, "artifact_id")
 				revisePlanDocument(t, g, document, 3)
-				selectPlan(t, g, g.mount.pathValues(g.built.send.target)["id"], apitest.WithFields(ownedPlan(document), map[string]any{"version": 3}))
+				selectPlan(t, g, g.mount.PathValues(g.built.Send.Target)["id"], apitest.WithFields(ownedPlan(document), map[string]any{"version": 3}))
 			},
 		},
 	},
@@ -270,14 +269,14 @@ var sideBySideGuards = map[string][]sideBySideGuard{
 		},
 		later: func(t *testing.T, g *guarding) {
 			t.Helper()
-			selectPlan(t, g, g.mount.pathValues(g.built.send.target)["id"],
+			selectPlan(t, g, g.mount.PathValues(g.built.Send.Target)["id"],
 				apitest.WithFields(editedPlan(g.member(t, "artifact_id")), map[string]any{"version": 2, "previous_version": 1}))
 		},
 	}},
 	"generation": {
 		{
 			at: []string{"PUT /issues/{key}/plans/{id}"}, caller: "daemon",
-			ready: guardedTasks(func(t *testing.T, g *guarding) callerSend {
+			ready: guardedTasks(func(t *testing.T, g *guarding) callerfixture.CallerSend {
 				t.Helper()
 				g.tasks.SetPlan(t, buildTask(false))
 				return g.selects(t, uuid.NewString(), map[string]any{"source": "default", "tasks": []map[string]any{buildTask(false)}})
@@ -327,8 +326,8 @@ var sideBySideGuards = map[string][]sideBySideGuard{
 			},
 			later: func(t *testing.T, g *guarding) {
 				t.Helper()
-				sent := g.built.send
-				sent.raw, sent.body = nil, apitest.WithFields(g.body, map[string]any{"sandbox_uid": uuid.NewString(), "generation": "2026-12-21T14:26:00Z"})
+				sent := g.built.Send
+				sent.Raw, sent.Body = nil, apitest.WithFields(g.body, map[string]any{"sandbox_uid": uuid.NewString(), "generation": "2026-12-21T14:26:00Z"})
 				g.caller(t, sent)
 			},
 		},
@@ -344,7 +343,7 @@ var sideBySideGuards = map[string][]sideBySideGuard{
 	"readiness_revision": {
 		{
 			at: []string{"PUT /issues/{key}/runs/{run}/launches/{number}"}, caller: "daemon",
-			ready: guardedTasks(func(t *testing.T, g *guarding) callerSend {
+			ready: guardedTasks(func(t *testing.T, g *guarding) callerfixture.CallerSend {
 				t.Helper()
 				g.tasks.SetPlan(t, buildTask(false))
 				return g.launches(t, "build")
@@ -353,11 +352,11 @@ var sideBySideGuards = map[string][]sideBySideGuard{
 		},
 		{
 			at: []string{"POST /issues/{key}/tasks/{task}/take"}, caller: "daemon",
-			ready: guardedTasks(func(t *testing.T, g *guarding) callerSend {
+			ready: guardedTasks(func(t *testing.T, g *guarding) callerfixture.CallerSend {
 				t.Helper()
 				g.tasks.SetPlan(t, buildTask(false))
-				return callerSend{method: g.mount.method, target: callerFilled(t, g.mount.pattern, map[string]string{"key": g.record, "task": "build"}, nil),
-					body: map[string]any{"team_run": uuid.NewString(), "request_id": uuid.NewString()}}
+				return callerfixture.CallerSend{Method: g.mount.Method, Target: callerfixture.CallerFilled(t, g.mount.Pattern, map[string]string{"key": g.record, "task": "build"}, nil),
+					Body: map[string]any{"team_run": uuid.NewString(), "request_id": uuid.NewString()}}
 			}),
 			read: func(t *testing.T, g *guarding) map[string]any {
 				t.Helper()
@@ -387,8 +386,8 @@ var sideBySideGuards = map[string][]sideBySideGuard{
 		},
 		later: func(t *testing.T, g *guarding) {
 			t.Helper()
-			g.caller(t, callerSend{method: http.MethodPatch, target: "/api/v2/asks/" + g.member(t, "ask_id"),
-				body: map[string]any{"question": "Which way does the wait go now?"}})
+			g.caller(t, callerfixture.CallerSend{Method: http.MethodPatch, Target: "/api/v2/asks/" + g.member(t, "ask_id"),
+				Body: map[string]any{"question": "Which way does the wait go now?"}})
 		},
 	}},
 	"spec_version": {{
@@ -405,8 +404,8 @@ var sideBySideGuards = map[string][]sideBySideGuard{
 		ready: func(t *testing.T, g *guarding) {
 			t.Helper()
 			guardedIssue(t, g)
-			g.record = testserver.CreateIssueDocument(t, g.w.handler, g.record, "verification.md", "# Verification\n\nOne.\n").ID
-			testserver.AwaitSettled(t, g.w.database, g.record)
+			g.record = testserver.CreateIssueDocument(t, g.w.Handler, g.record, "verification.md", "# Verification\n\nOne.\n").ID
+			testserver.AwaitSettled(t, g.w.Database, g.record)
 			g.body = map[string]any{}
 		},
 		read: latestVersionRead("verification_version"), later: lengthenedSince,
@@ -446,15 +445,15 @@ const guardedText, guardedSince = "# A document that a guarded write names\n\nIt
 
 func (g *guarding) alice(t *testing.T, method, target string, body any) *httptest.ResponseRecorder {
 	t.Helper()
-	return mustGuard(t, method+" "+target, apitest.DispatchRequest(t, g.w.handler, method, target, body, "alice"))
+	return mustGuard(t, method+" "+target, apitest.DispatchRequest(t, g.w.Handler, method, target, body, "alice"))
 }
 
-func (g *guarding) caller(t *testing.T, send callerSend) *httptest.ResponseRecorder {
+func (g *guarding) caller(t *testing.T, send callerfixture.CallerSend) *httptest.ResponseRecorder {
 	t.Helper()
-	selected, _ := g.w.forCaller(t, g.mount, g.as)
+	selected, _ := g.w.ForCaller(t, g.mount, g.as)
 	response := httptest.NewRecorder()
-	selected.handler.ServeHTTP(response, g.as.present(t, selected, send.rekeyed(), g.built.target))
-	return mustGuard(t, send.method+" "+send.target, response)
+	selected.Handler.ServeHTTP(response, g.as.Present(t, selected, callerSendRekeyed(send), g.built.Target))
+	return mustGuard(t, send.Method+" "+send.Target, response)
 }
 
 func mustGuard(t *testing.T, sent string, response *httptest.ResponseRecorder) *httptest.ResponseRecorder {
@@ -467,19 +466,19 @@ func mustGuard(t *testing.T, sent string, response *httptest.ResponseRecorder) *
 
 func (g *guarding) changes(t *testing.T, change func(sidebyside.Template) sidebyside.Template) {
 	t.Helper()
-	changed := change(sideBySideTemplate(t, g.built.send))
-	g.built.send.header, g.built.send.raw, g.built.send.contentType, g.built.send.body = changed.Header, changed.Body, changed.Type, nil
+	changed := change(sideBySideTemplate(t, g.built.Send))
+	g.built.Send.Header, g.built.Send.Raw, g.built.Send.ContentType, g.built.Send.Body = changed.Header, changed.Body, changed.Type, nil
 }
 
 func guardedDocument(t *testing.T, g *guarding) {
 	t.Helper()
-	owner := g.w.artifactOwner(t, g.mount, g.built)
+	owner := callerWorldArtifactOwner(g.w, t, g.mount, g.built)
 	if owner == "" {
-		t.Fatalf("%s: %s", g.built.send.target, noDocument)
+		t.Fatalf("%s: %s", g.built.Send.Target, noDocument)
 	}
 	named, document := besideDocument(t, g.mount, g.built, g.alice(t, http.MethodPost, owner+"/artifacts",
 		map[string]string{"name": "guarded-" + uuid.NewString()[:8] + ".md", "content": guardedText}))
-	testserver.AwaitSettled(t, g.w.database, document.ID)
+	testserver.AwaitSettled(t, g.w.Database, document.ID)
 	g.built, g.record = named, document.ID
 }
 
@@ -499,8 +498,8 @@ type guardedUploadAnswer struct {
 
 func guardedUpload(t *testing.T, g *guarding) {
 	t.Helper()
-	g.record = apitest.DecodeBody[guardedUploadAnswer](t, g.caller(t, g.built.send)).Artifact.ID
-	testserver.AwaitSettled(t, g.w.database, g.record)
+	g.record = apitest.DecodeBody[guardedUploadAnswer](t, g.caller(t, g.built.Send)).Artifact.ID
+	testserver.AwaitSettled(t, g.w.Database, g.record)
 	g.changes(t, func(valid sidebyside.Template) sidebyside.Template {
 		return valid.WithText("# Design\n\nThe text of the guarded write.\n")
 	})
@@ -513,7 +512,7 @@ func guardedRebuild(t *testing.T, g *guarding) {
 	g.last = func(t *testing.T) {
 		t.Helper()
 		g.w.Set(t, sidebyside.State{Evicted: g.record})
-		apitest.BreakHistory(t, g.w.database, g.record)
+		apitest.BreakHistory(t, g.w.Database, g.record)
 	}
 }
 
@@ -522,16 +521,16 @@ func guardedBlockAsk(t *testing.T, g *guarding) {
 	key := g.issueOfAsk(t)
 	g.record = apitest.DecodeBody[guardedUploadAnswer](t, g.alice(t, http.MethodPost, "/api/v1/issues/"+key+"/artifacts",
 		map[string]string{"name": "asking-" + uuid.NewString()[:8] + ".md", "content": apitest.TourQuestionBlock})).Artifact.ID
-	testserver.AwaitSettled(t, g.w.database, g.record)
+	testserver.AwaitSettled(t, g.w.Database, g.record)
 	block, _, _ := strings.Cut(strings.TrimPrefix(apitest.TourQuestionBlock, ":::ask{#"), "}")
-	asked := apitest.OutsideAskOfBlock(t, apitest.OutsideAsksOf(t, g.w.handler, key, "all"), block).ID
+	asked := apitest.OutsideAskOfBlock(t, apitest.OutsideAsksOf(t, g.w.Handler, key, "all"), block).ID
 	g.built = renamed(t, g.mount, g.built, func(named map[string]string) { named["id"] = asked })
 }
 
 func (g *guarding) issueOfAsk(t *testing.T) string {
 	t.Helper()
-	id := g.mount.pathValues(g.built.send.target)["id"]
-	keys := g.w.strings(t, `select issue_key from asks where id::text = $1 and issue_key is not null`, id)
+	id := g.mount.PathValues(g.built.Send.Target)["id"]
+	keys := g.w.Strings(t, `select issue_key from asks where id::text = $1 and issue_key is not null`, id)
 	if len(keys) != 1 {
 		t.Fatalf("the ask %s is no issue's", id)
 	}
@@ -544,7 +543,7 @@ func guardedAsk(t *testing.T, g *guarding) {
 	g.record = testserver.IdOf(t, "ask that a guarded write answers", g.alice(t, http.MethodPost, "/api/v1/issues/"+key+"/asks", map[string]any{"question": "Which way does alice go?"}))
 	g.built = renamed(t, g.mount, g.built, func(named map[string]string) { named["id"] = g.record })
 	g.body = map[string]any{"text": "That way.", "expected_edited_at": nil}
-	if g.mount.method == http.MethodPut {
+	if g.mount.Method == http.MethodPut {
 		g.body["state"] = "answered"
 	}
 }
@@ -577,7 +576,7 @@ func answerTimeRead(t *testing.T, g *guarding) map[string]any {
 
 func guardedIssue(t *testing.T, g *guarding) {
 	t.Helper()
-	g.record = g.mount.pathValues(g.built.send.target)["key"]
+	g.record = g.mount.PathValues(g.built.Send.Target)["key"]
 }
 
 func retitle(t *testing.T, g *guarding, issue string) {
@@ -594,7 +593,7 @@ func (g *guarding) member(t *testing.T, name string) string {
 	t.Helper()
 	named, _ := g.members(t)[name].(string)
 	if named == "" {
-		t.Fatalf("%s %s names no %s", g.built.send.method, g.built.send.target, name)
+		t.Fatalf("%s %s names no %s", g.built.Send.Method, g.built.Send.Target, name)
 	}
 	return named
 }
@@ -602,8 +601,8 @@ func (g *guarding) member(t *testing.T, name string) string {
 func (g *guarding) members(t *testing.T) map[string]any {
 	t.Helper()
 	var body map[string]any
-	if err := json.Unmarshal(sideBySideTemplate(t, g.built.send).Body, &body); err != nil {
-		t.Fatalf("read the body of %s %s: %v", g.built.send.method, g.built.send.target, err)
+	if err := json.Unmarshal(sideBySideTemplate(t, g.built.Send).Body, &body); err != nil {
+		t.Fatalf("read the body of %s %s: %v", g.built.Send.Method, g.built.Send.Target, err)
 	}
 	return body
 }
@@ -630,7 +629,7 @@ func lengthenedSince(t *testing.T, g *guarding) {
 	t.Helper()
 	g.alice(t, http.MethodPost, "/api/v1/artifacts/"+g.record+"/edits",
 		map[string]any{"ops": []map[string]string{{"op": "insert", "after": "end", "markdown": "A line since it was read."}}})
-	testserver.AwaitSettled(t, g.w.database, g.record)
+	testserver.AwaitSettled(t, g.w.Database, g.record)
 }
 
 type guardedGoingPlan struct {
@@ -644,21 +643,21 @@ type guardedGoingPlan struct {
 
 func readsGoingPlan(t *testing.T, g *guarding) guardedGoingPlan {
 	t.Helper()
-	plan := apitest.DecodeBody[guardedGoingPlan](t, g.caller(t, callerSend{method: http.MethodGet, target: "/api/v2/going-runs/" + g.record + "/plan"}))
+	plan := apitest.DecodeBody[guardedGoingPlan](t, g.caller(t, callerfixture.CallerSend{Method: http.MethodGet, Target: "/api/v2/going-runs/" + g.record + "/plan"}))
 	if plan.Version == "" || len(plan.Rows) == 0 || plan.Rows[0].Arguments.Issue == "" {
 		t.Fatalf("the plan of the run %s names no version or no issue: %+v", g.record, plan)
 	}
 	return plan
 }
 
-func guardedTasks(request func(t *testing.T, g *guarding) callerSend) func(t *testing.T, g *guarding) {
+func guardedTasks(request func(t *testing.T, g *guarding) callerfixture.CallerSend) func(t *testing.T, g *guarding) {
 	return func(t *testing.T, g *guarding) {
 		t.Helper()
-		g.built = g.w.writesBuild(g.mount, func(t *testing.T) callerSend {
+		g.built = g.w.WritesBuild(g.mount, func(t *testing.T) callerfixture.CallerSend {
 			t.Helper()
-			issue := g.w.tour.Issue(t)
+			issue := g.w.Tour.Issue(t)
 			g.record = issue.Key
-			g.tasks = testserver.TaskWorkflowRig{RouteTour: g.w.tour, Issue: issue, Daemon: testserver.OutageByItsDaemon(t, g.w.tour, core.LegionProjectOfForTest(issue.Key), nil).As}
+			g.tasks = testserver.TaskWorkflowRig{RouteTour: g.w.Tour, Issue: issue, Daemon: testserver.OutageByItsDaemon(t, g.w.Tour, core.LegionProjectOfForTest(issue.Key), nil).As}
 			return request(t, g)
 		})(t)
 	}
@@ -668,14 +667,14 @@ func buildTask(merges bool) map[string]any {
 	return map[string]any{"id": "build", "role": "implementer", "merges": merges}
 }
 
-func (g *guarding) selects(t *testing.T, plan string, body map[string]any) callerSend {
+func (g *guarding) selects(t *testing.T, plan string, body map[string]any) callerfixture.CallerSend {
 	t.Helper()
-	return callerSend{method: g.mount.method, target: callerFilled(t, g.mount.pattern, map[string]string{"key": g.record, "id": plan}, nil), body: body}
+	return callerfixture.CallerSend{Method: g.mount.Method, Target: callerfixture.CallerFilled(t, g.mount.Pattern, map[string]string{"key": g.record, "id": plan}, nil), Body: body}
 }
 
 func selectPlan(t *testing.T, g *guarding, plan string, body map[string]any) {
 	t.Helper()
-	g.caller(t, callerSend{method: http.MethodPut, target: "/api/v2/issues/" + g.record + "/plans/" + plan, body: body})
+	g.caller(t, callerfixture.CallerSend{Method: http.MethodPut, Target: "/api/v2/issues/" + g.record + "/plans/" + plan, Body: body})
 }
 
 func selectSteps(t *testing.T, g *guarding, generation int) {
@@ -691,8 +690,8 @@ func replannedSince(t *testing.T, g *guarding) {
 
 func planDocument(t *testing.T, g *guarding, versions int) string {
 	t.Helper()
-	document := testserver.CreateIssueDocument(t, g.w.handler, g.record, "plan.md", ":::plan_task{#build steps=\"implementer\"}\nBuild the parser.\n:::\n").ID
-	testserver.AwaitSettled(t, g.w.database, document)
+	document := testserver.CreateIssueDocument(t, g.w.Handler, g.record, "plan.md", ":::plan_task{#build steps=\"implementer\"}\nBuild the parser.\n:::\n").ID
+	testserver.AwaitSettled(t, g.w.Database, document)
 	for version := 2; version <= versions; version++ {
 		revisePlanDocument(t, g, document, version)
 	}
@@ -701,8 +700,8 @@ func planDocument(t *testing.T, g *guarding, versions int) string {
 
 func revisePlanDocument(t *testing.T, g *guarding, document string, version int) {
 	t.Helper()
-	apitest.EditToVersion(t, g.w.handler, document, version, map[string]any{"op": "replace", "find": "the parser", "with": "the parser again"})
-	testserver.AwaitSettled(t, g.w.database, document)
+	apitest.EditToVersion(t, g.w.Handler, document, version, map[string]any{"op": "replace", "find": "the parser", "with": "the parser again"})
+	testserver.AwaitSettled(t, g.w.Database, document)
 }
 
 func ownedPlan(document string) map[string]any {
@@ -713,7 +712,7 @@ func editedPlan(document string) map[string]any {
 	return apitest.WithFields(ownedPlan(document), map[string]any{"plan_group": "owner", "tasks": []map[string]any{}})
 }
 
-func importedPlan(t *testing.T, g *guarding) callerSend {
+func importedPlan(t *testing.T, g *guarding) callerfixture.CallerSend {
 	t.Helper()
 	document, plan, imported := planDocument(t, g, 3), uuid.NewString(), uuid.NewString()
 	apitest.CheckImportReceipt(t, g.tasks.Call(t, http.MethodPut, "/workflow/import", g.tasks.Daemon, map[string]any{
@@ -745,28 +744,28 @@ func planGenerationRead(t *testing.T, g *guarding) map[string]any {
 	return map[string]any{"generation": readsPlan(t, g).Generation}
 }
 
-func (g *guarding) launches(t *testing.T, task string) callerSend {
+func (g *guarding) launches(t *testing.T, task string) callerfixture.CallerSend {
 	t.Helper()
 	team := uuid.NewString()
-	return callerSend{method: g.mount.method,
-		target: callerFilled(t, g.mount.pattern, map[string]string{"key": g.record, "run": g.tasks.Take(t, task, team), "number": "1"}, nil),
-		body:   map[string]any{"team_run": team, "binding_id": uuid.NewString()}}
+	return callerfixture.CallerSend{Method: g.mount.Method,
+		Target: callerfixture.CallerFilled(t, g.mount.Pattern, map[string]string{"key": g.record, "run": g.tasks.Take(t, task, team), "number": "1"}, nil),
+		Body:   map[string]any{"team_run": team, "binding_id": uuid.NewString()}}
 }
 
 func launchReadinessRead(t *testing.T, g *guarding) map[string]any {
 	t.Helper()
-	return map[string]any{"readiness_revision": g.tasks.LaunchRevision(t, g.mount.pathValues(g.built.send.target)["run"])}
+	return map[string]any{"readiness_revision": g.tasks.LaunchRevision(t, g.mount.PathValues(g.built.Send.Target)["run"])}
 }
 
-func launchedOnAPull(t *testing.T, g *guarding) callerSend {
+func launchedOnAPull(t *testing.T, g *guarding) callerfixture.CallerSend {
 	t.Helper()
 	const number = 73
 	project := core.LegionProjectOfForTest(g.record)
 	repository := "acme/" + strings.ToLower(project)
 	repositoryID, _ := apitest.TestPullIDs(repository, number)
-	apitest.SeedExec(t, g.w.database, "GitHub's id of the project's repository",
+	apitest.SeedExec(t, g.w.Database, "GitHub's id of the project's repository",
 		`insert into project_repository_ids (project, repo, repository_id) values ($1, $2, $3)`, project, repository, repositoryID)
-	testserver.SetDefaultRepository(t, g.w.handler, project, repository)
+	testserver.SetDefaultRepository(t, g.w.Handler, project, repository)
 	readPullHead(t, g, repository, number, apitest.TaskWorkflowHead)
 	g.tasks.SetPlan(t, map[string]any{"id": "check", "role": "tester", "repository": repository, "pull_request": number})
 	g.last = func(t *testing.T) {
@@ -778,8 +777,8 @@ func launchedOnAPull(t *testing.T, g *guarding) callerSend {
 
 func readPullHead(t *testing.T, g *guarding, repository string, number int, head string) {
 	t.Helper()
-	apitest.WriteHead(t, g.w.database, repository, number, head, "open", g.record)
-	apitest.VerifyFixturePullRepository(t, g.w.database, repository, number)
+	apitest.WriteHead(t, g.w.Database, repository, number, head, "open", g.record)
+	apitest.VerifyFixturePullRepository(t, g.w.Database, repository, number)
 }
 
 func boundPull(t *testing.T, g *guarding) apitest.OriginalPullSnapshot {
@@ -798,7 +797,7 @@ func deploysAt(t *testing.T, g *guarding, generation int64) {
 
 func deployedAt(t *testing.T, g *guarding) int64 {
 	t.Helper()
-	listed := apitest.CurrentGenerationDeploys(t, g.w.handler, "v1")
+	listed := apitest.CurrentGenerationDeploys(t, g.w.Handler, "v1")
 	for _, deploy := range listed {
 		if deploy.Program == g.record && deploy.Generation != nil {
 			return *deploy.Generation
@@ -811,7 +810,7 @@ func deployedAt(t *testing.T, g *guarding) int64 {
 func guardedAssignment(t *testing.T, g *guarding) {
 	t.Helper()
 	g.record = "session-guarded-" + uuid.NewString()
-	apitest.SeedExec(t, g.w.database, "the assignment that a guarded one follows", `
+	apitest.SeedExec(t, g.w.Database, "the assignment that a guarded one follows", `
 		insert into session_moves (session_id, person, source_machine, sandbox_uid, expires_at, consumed_at, generation)
 		values ($1, 'alice', 'box', $2::uuid, $3, $3, $3)`, g.record, uuid.NewString(), time.Date(2026, 12, 20, 0, 0, 0, 0, time.UTC))
 	g.body = map[string]any{"session_id": g.record, "person": "alice", "sandbox_uid": uuid.NewString()}
@@ -824,7 +823,7 @@ func readsIssue(t *testing.T, g *guarding) model.Issue {
 
 func guardedComment(t *testing.T, g *guarding) {
 	t.Helper()
-	g.record = g.mount.pathValues(g.built.send.target)["id"]
+	g.record = g.mount.PathValues(g.built.Send.Target)["id"]
 }
 
 func commentedSince(t *testing.T, g *guarding) {
@@ -853,14 +852,14 @@ func documentTokenRead(t *testing.T, g *guarding) map[string]any {
 
 func uploadTokenRead(t *testing.T, g *guarding) map[string]any {
 	t.Helper()
-	if kinds := g.w.strings(t, `select kind from artifacts where id = $1::uuid`, g.record); slices.Equal(kinds, []string{"doc"}) {
+	if kinds := g.w.Strings(t, `select kind from artifacts where id = $1::uuid`, g.record); slices.Equal(kinds, []string{"doc"}) {
 		return documentTokenRead(t, g)
 	}
 	versions := apitest.DecodeBody[struct {
 		Items []struct {
 			Token string `json:"token"`
 		} `json:"items"`
-	}](t, g.caller(t, callerSend{method: http.MethodGet, target: "/api/v2/artifacts/" + g.record + "/versions?sort=-number&limit=1"})).Items
+	}](t, g.caller(t, callerfixture.CallerSend{Method: http.MethodGet, Target: "/api/v2/artifacts/" + g.record + "/versions?sort=-number&limit=1"})).Items
 	if len(versions) != 1 || versions[0].Token == "" {
 		t.Fatalf("the newest version of the file %s names no token: %+v", g.record, versions)
 	}
@@ -888,9 +887,9 @@ func editedSince(t *testing.T, g *guarding) {
 
 func uploadedSince(t *testing.T, g *guarding) {
 	t.Helper()
-	later := sideBySideTemplate(t, g.built.send).WithText("# Design\n\nThe text of another upload, since it was read.\n")
-	sent := g.built.send
-	sent.raw, sent.contentType, sent.body = later.Body, later.Type, nil
+	later := sideBySideTemplate(t, g.built.Send).WithText("# Design\n\nThe text of another upload, since it was read.\n")
+	sent := g.built.Send
+	sent.Raw, sent.ContentType, sent.Body = later.Body, later.Type, nil
 	g.caller(t, sent)
 }
 
@@ -904,8 +903,8 @@ func deletedOnce(ready func(t *testing.T, g *guarding)) func(t *testing.T, g *gu
 
 func deletedSince(t *testing.T, g *guarding) {
 	t.Helper()
-	apitest.MarkDeleted(t, g.w.database, g.record, 1)
-	apitest.UnmarkDeleted(t, g.w.database, g.record)
+	apitest.MarkDeleted(t, g.w.Database, g.record, 1)
+	apitest.UnmarkDeleted(t, g.w.Database, g.record)
 }
 
 func deleteCountRead(t *testing.T, g *guarding) map[string]any {
@@ -919,8 +918,8 @@ func deleteCountRead(t *testing.T, g *guarding) map[string]any {
 
 func publishController(t *testing.T, g *guarding, revision int) {
 	t.Helper()
-	g.caller(t, callerSend{method: http.MethodPut, target: "/api/v2/projects/" + g.record + "/controller",
-		body: map[string]any{"session": g.w.session, "status_session": g.w.session, "revision": revision}})
+	g.caller(t, callerfixture.CallerSend{Method: http.MethodPut, Target: "/api/v2/projects/" + g.record + "/controller",
+		Body: map[string]any{"session": g.w.Session, "status_session": g.w.Session, "revision": revision}})
 }
 
 func revisionOf(t *testing.T, response *httptest.ResponseRecorder) map[string]any {
@@ -934,33 +933,33 @@ func revisionOf(t *testing.T, response *httptest.ResponseRecorder) map[string]an
 	return map[string]any{"revision": *revision}
 }
 
-func declaredBodies(mount callerMount) []*sidebyside.Object {
-	if mount.socket {
+func declaredBodies(mount callerfixture.CallerMount) []*sidebyside.Object {
+	if mount.Socket {
 		return nil
 	}
-	if arms := mount.route.Body.Arms; len(arms) > 0 {
+	if arms := mount.Route.Body.Arms; len(arms) > 0 {
 		var bodies []*sidebyside.Object
 		for _, arm := range slices.Sorted(maps.Keys(arms)) {
 			bodies = append(bodies, sidebyside.ObjectOf(reflect.TypeOf(arms[arm])))
 		}
 		return bodies
 	}
-	if body := core.ApiRouteShapeForTest(mount.route).Request; body != nil {
+	if body := core.ApiRouteShapeForTest(mount.Route).Request; body != nil {
 		return []*sidebyside.Object{sidebyside.ObjectOf(reflect.TypeOf(body))}
 	}
 	return nil
 }
 
-func (mount callerMount) unversioned() string {
-	return mount.method + " " + strings.TrimPrefix(strings.TrimPrefix(mount.pattern, "/api/v1"), "/api/v2")
+func callerMountUnversioned(mount callerfixture.CallerMount) string {
+	return mount.Method + " " + strings.TrimPrefix(strings.TrimPrefix(mount.Pattern, "/api/v1"), "/api/v2")
 }
 
-func (rec *sideBySideRecording) guarded(t *testing.T, w *callerWorld, mount callerMount, valid capturedCaller, template sidebyside.Template, build func(t *testing.T) callerBuilt) {
+func (rec *sideBySideRecording) guarded(t *testing.T, w *callerfixture.CallerWorld, mount callerfixture.CallerMount, valid callerfixture.CapturedCaller, template sidebyside.Template, build func(t *testing.T) callerfixture.CallerBuilt) {
 	t.Helper()
 	cannot := func(guard, why string) {
 		rec.cannot(mount.Name(), sidebyside.Unmade{Kind: sidebyside.KindGuard, Detail: guard, Reason: why})
 	}
-	if mount.method == http.MethodGet {
+	if mount.Method == http.MethodGet {
 		cannot("", "a read writes nothing")
 		return
 	}
@@ -969,7 +968,7 @@ func (rec *sideBySideRecording) guarded(t *testing.T, w *callerWorld, mount call
 		cannot("", "it declares no member that names a state its caller read")
 		return
 	}
-	at := mount.unversioned()
+	at := callerMountUnversioned(mount)
 	for _, name := range guards {
 		if why := cmp.Or(sideBySideUnguarding[mount.Name()+" "+name], sideBySideUnguarding[at+" "+name]); why != "" {
 			cannot(name, why)
@@ -987,7 +986,7 @@ func (rec *sideBySideRecording) guarded(t *testing.T, w *callerWorld, mount call
 	}
 }
 
-func (rec *sideBySideRecording) guard(t *testing.T, w *callerWorld, mount callerMount, as capturedCaller, name string, guard sideBySideGuard, stale bool, build func(t *testing.T) callerBuilt) {
+func (rec *sideBySideRecording) guard(t *testing.T, w *callerfixture.CallerWorld, mount callerfixture.CallerMount, as callerfixture.CapturedCaller, name string, guard sideBySideGuard, stale bool, build func(t *testing.T) callerfixture.CallerBuilt) {
 	t.Helper()
 	rec.kind, rec.detail = sidebyside.KindGuard, name+sidebyside.GuardHeld
 	if stale {
@@ -996,10 +995,10 @@ func (rec *sideBySideRecording) guard(t *testing.T, w *callerWorld, mount caller
 	if guard.caller != "" {
 		as = sideBySideCaller(t, guard.caller)
 	}
-	rec.Setup(as.id)
+	rec.Setup(as.Id)
 	g := &guarding{w: w, mount: mount, as: as, built: build(t)}
-	if strings.HasPrefix(as.id, "personal-") || as.id == "shared" {
-		g.built.send = g.built.send.withBearerActor(w.session)
+	if strings.HasPrefix(as.Id, "personal-") || as.Id == "shared" {
+		g.built.Send = g.built.Send.WithBearerActor(w.Session)
 	}
 	guard.ready(t, g)
 	members := guard.read(t, g)
@@ -1023,9 +1022,9 @@ func (rec *sideBySideRecording) guard(t *testing.T, w *callerWorld, mount caller
 		}
 		return valid.WithMembers(members)
 	})
-	selected, bound := w.forCaller(t, mount, as)
-	presented := as.present(t, selected, g.built.send.rekeyed(), g.built.target)
-	rec.sends(as.id)
+	selected, bound := w.ForCaller(t, mount, as)
+	presented := as.Present(t, selected, callerSendRekeyed(g.built.Send), g.built.Target)
+	rec.sends(as.Id)
 	selected.Send(t, bound, presented)
 }
 
@@ -1040,14 +1039,14 @@ func TestTheRecorderGuardsAWriteByWhatItJustRead(t *testing.T) {
 		controllers, retracts    = "PUT /api/v2/projects/{key}/controller", "POST /api/v1/results/{id}/retract"
 		deliveries, unread       = "PUT /api/v2/issues/{key}/plans/{id}", "/unread"
 	)
-	w := newCallerWrites(t, callerServer{}, apitest.NewServiceTokenIssuer(t), newCallerIAP(t), callerQuiet)
+	w := callerfixture.NewCallerWrites(t, callerfixture.CallerServer{}, apitest.NewServiceTokenIssuer(t), callerfixture.NewCallerIAP(t), callerfixture.CallerQuiet)
 	lines, unmade := recordMounts(t, w, []string{edits, uploads, rebuilds, answers, asks, moves, comments, controllers, retracts, deliveries},
-		func(t *testing.T, rec *sideBySideRecording, mount callerMount, request callerRequest) {
-			build := w.builds(request(t, w, mount))
+		func(t *testing.T, rec *sideBySideRecording, mount callerfixture.CallerMount, request callerfixture.CallerRequest) {
+			build := callerWorldBuilds(w, request(t, w, mount))
 			if mount.Name() == deliveries {
-				mount.pattern += unread
+				mount.Pattern += unread
 			}
-			rec.guarded(t, w, mount, sideBySideCaller(t, "cookie"), sideBySideTemplate(t, build(t).send), build)
+			rec.guarded(t, w, mount, sideBySideCaller(t, "cookie"), sideBySideTemplate(t, build(t).Send), build)
 		})
 	got := map[string]string{}
 	for _, line := range lines {
@@ -1098,17 +1097,17 @@ func TestTheRecorderReadsTheRemainingWriteGuards(t *testing.T) {
 		continuations, approvals = "PUT /api/v2/issues/{key}/workflow/import/continuation", "POST /api/v2/issues/{key}/parent-approvals"
 		prepared                 = "POST /api/v2/issues/{key}/workflow/prepared-pull-check"
 	)
-	w := newCallerWrites(t, callerServer{}, apitest.NewServiceTokenIssuer(t), newCallerIAP(t), callerQuiet)
+	w := callerfixture.NewCallerWrites(t, callerfixture.CallerServer{}, apitest.NewServiceTokenIssuer(t), callerfixture.NewCallerIAP(t), callerfixture.CallerQuiet)
 	lines, unmade := recordMounts(t, w, []string{close, review, plans, plansV1, launch, take, deploys, deploysV1, assignments, waits, continuations, approvals, prepared},
-		func(t *testing.T, rec *sideBySideRecording, mount callerMount, request callerRequest) {
+		func(t *testing.T, rec *sideBySideRecording, mount callerfixture.CallerMount, request callerfixture.CallerRequest) {
 			if mount.Name() == review {
 				for _, name := range []string{sidebyside.SignInCookie, sidebyside.SignInIAP} {
-					signIn, _ := w.forCaller(t, mount, capturedCaller{id: name})
-					signIn.handler = rec.Handler(signIn.handler, name)
+					signIn, _ := w.ForCaller(t, mount, callerfixture.CapturedCaller{Id: name})
+					signIn.Handler = rec.Handler(signIn.Handler, name)
 				}
 			}
-			build := w.builds(request(t, w, mount))
-			rec.guarded(t, w, mount, sideBySideCaller(t, "cookie"), sideBySideTemplate(t, build(t).send), build)
+			build := callerWorldBuilds(w, request(t, w, mount))
+			rec.guarded(t, w, mount, sideBySideCaller(t, "cookie"), sideBySideTemplate(t, build(t).Send), build)
 		})
 	got := map[string]int{}
 	codes := map[string]string{}
@@ -1187,7 +1186,7 @@ func TestTheListNamesTheOptionalPartsOfARequest(t *testing.T) {
 	t.Parallel()
 	const edits, comments, uploads = "POST /api/v1/artifacts/{id}/edits", "GET /api/v2/issues/{key}/comments", "POST /api/v1/projects/{key}/artifacts"
 	optional := map[string][]string{}
-	for _, mount := range callerMounts(t) {
+	for _, mount := range callerfixture.CallerMounts(t) {
 		optional[mount.Name()] = sideBySideOptional(mount)
 	}
 	for mount, parts := range map[string][]string{
