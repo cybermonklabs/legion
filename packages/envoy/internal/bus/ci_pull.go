@@ -199,6 +199,7 @@ func PullOwn(ctx context.Context, conn *nats.Conn, clk clock.Clock, own *natscon
 type NotificationPull struct {
 	watch connWatch
 	name  string
+	own   *natsconn.OwnDeliveries
 }
 
 // CreateNotificationPull creates an ephemeral notification consumer for a bounded read.
@@ -215,7 +216,11 @@ func (c *Client) CreateNotificationPull(ctx context.Context, config jetstream.Co
 	if !answered {
 		return nil, context.Cause(ctx)
 	}
-	pull := &NotificationPull{watch: watch, name: config.Name}
+	pull := &NotificationPull{
+		watch: watch,
+		name:  config.Name,
+		own:   natsconn.NewOwnDeliveries(Stream, config.Name, c.log(), c.ownClock()),
+	}
 	data, err := json.Marshal(consumerConfigRequest{Stream: Stream, Config: &config, Action: "create"})
 	if err != nil {
 		return nil, err
@@ -311,6 +316,11 @@ func (p *NotificationPull) requestOnConnection(requestCtx context.Context, op st
 	defer unwatch()
 	replies := make(chan *nats.Msg, 1)
 	sub, err := conn.Subscribe(inbox, func(msg *nats.Msg) {
+		if status, _ := pullStatus(msg); op == "MSG.NEXT" && status == "" {
+			if _, delivered := p.own.Of(msg); !delivered {
+				return
+			}
+		}
 		select {
 		case replies <- msg:
 		case <-requestCtx.Done():
