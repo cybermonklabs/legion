@@ -26,7 +26,7 @@ type World struct {
 	passed   time.Duration
 	groups   roleservice.Groups
 	behind   time.Duration
-	presence map[roleservice.Process]time.Time
+	presence map[roleservice.Process]rolelease.Presence
 	since    time.Time
 	marks    map[string]rolelease.Mark
 	public   map[string]rolelease.Answer
@@ -53,7 +53,7 @@ func NewWorld(now time.Time) *World { return NewWorldOn(func() time.Time { retur
 // NewWorldOn is a world whose time runs with clock.
 func NewWorldOn(clock func() time.Time) *World {
 	w := &World{
-		clock: clock, since: clock().Add(-time.Hour), presence: map[roleservice.Process]time.Time{},
+		clock: clock, since: clock().Add(-time.Hour), presence: map[roleservice.Process]rolelease.Presence{},
 		marks: map[string]rolelease.Mark{}, public: map[string]rolelease.Answer{}, taken: map[string]int{},
 	}
 	w.groups.Small.Side, w.groups.Rest.Side = roleservice.SideService, roleservice.SideService
@@ -105,25 +105,32 @@ func (w *World) StoreBehind(d time.Duration) {
 	w.behind = d
 }
 
-// Seen writes the presence of a process now.
-func (w *World) Seen(session, process string) {
+// Seen writes the presence of a process now, in a record that does not say what the process takes.
+func (w *World) Seen(session, process string) { w.seen(session, process, rolelease.Modes{}) }
+
+// SeenTaking writes the presence of a process now, with the delivery modes that it takes.
+func (w *World) SeenTaking(session, process string, modes ...string) {
+	w.seen(session, process, rolelease.Modes{Known: true, Names: modes})
+}
+
+func (w *World) seen(session, process string, takes rolelease.Modes) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	w.presence[roleservice.Process{Session: session, ID: process}] = w.time()
+	w.presence[roleservice.Process{Session: session, ID: process}] = rolelease.Presence{Seen: w.time(), Takes: takes}
 }
 
 // Gone deletes the presence of a process, which leaves its key known.
 func (w *World) Gone(session, process string) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	w.presence[roleservice.Process{Session: session, ID: process}] = time.Time{}
+	w.presence[roleservice.Process{Session: session, ID: process}] = rolelease.Presence{}
 }
 
 // LosePresence makes the store of presences again, empty.
 func (w *World) LosePresence() {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	w.since, w.presence = w.time(), map[roleservice.Process]time.Time{}
+	w.since, w.presence = w.time(), map[roleservice.Process]rolelease.Presence{}
 }
 
 // Mark sets the suspend mark of a session.
@@ -183,7 +190,9 @@ type presences struct{ *World }
 func (w presences) Read(_ context.Context, session, process string) (rolelease.Presence, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	return rolelease.Presence{Read: true, Seen: w.presence[roleservice.Process{Session: session, ID: process}], Since: w.since}, nil
+	answer := w.presence[roleservice.Process{Session: session, ID: process}]
+	answer.Read, answer.Since = true, w.since
+	return answer, nil
 }
 
 func (w presences) Known(context.Context) (map[roleservice.Process]bool, error) {

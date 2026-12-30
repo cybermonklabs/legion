@@ -985,7 +985,7 @@ func judgeFollowedTopic(rules followedTopicRules, sessionID string, item contrac
 		verdict = followedTopicEcho
 	case modeErr != nil:
 		verdict, err = followedTopicModeUnreadable, modeErr
-	case target != nil && mode != "" && !hasCapability(target.Capabilities, mode):
+	case target != nil && mode != "" && !slices.Contains(target.Capabilities, mode):
 		verdict, err = followedTopicModeNotAdvertised, errors.New("the session does not advertise delivery mode "+mode)
 	}
 	if verdict != followedTopicDeduped && rules.attemptCache.Seen(key, sessionID) {
@@ -1064,7 +1064,7 @@ func fanoutDelivery(cfg listenerDeliveryHandlerConfig, message deliveryMessage, 
 		message.answer(end, 0)
 		return
 	}
-	mode, modeErr := payloadDeliveryMode(item.Payload)
+	mode, modeErr := native.DeliveryMode(item.Payload)
 
 	var failed bool
 	var deadDeliveries int
