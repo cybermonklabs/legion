@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path"
+	"path/filepath"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -336,8 +338,11 @@ func stepBesideAWriterOfSeveralItems(t *testing.T, write, step string) {
 	t.Helper()
 	ctx := t.Context()
 	f := openFixture(t, false)
+	accountToken := filepath.Join(t.TempDir(), "account-token")
+	must(t, os.WriteFile(accountToken, []byte("account-token"), 0o600))
 	f.api(t, func(input *api.DepsInput) {
-		input.Envoy = envoy.New(sessionsThatTakeASteer(t))
+		input.EnvoyURL = sessionsThatTakeASteer(t)
+		input.EnvoyAccountTokenFile = accountToken
 	})
 	w, _ := f.worker(t)
 	var older uuid.UUID
