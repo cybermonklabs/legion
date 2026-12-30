@@ -235,7 +235,12 @@ func (p pathSession) tokenWithAnotherList(t *testing.T, broker *brokerProcess, d
 			answer["envoy_path"], answer["envoy_path_problem"], answer["envoy_list_differs"], differs)
 	}
 	delete(answer, "access_token")
+	own, authority := fmt.Sprint(p.listOfToken(t, token)), fmt.Sprint(answer[oauthwire.ExtraAuthority])
+	delete(answer, oauthwire.ExtraAuthority)
 	for _, told := range []string{project, otherProject, person, p.account} {
+		if strings.Contains(authority, told) && !strings.Contains(own, told) {
+			t.Errorf("the authority of a token with another list names %s, which the token does not carry: %s", told, authority)
+		}
 		if strings.Contains(fmt.Sprint(answer), told) {
 			t.Errorf("the answer about another list names %s: %v", told, answer)
 		}
