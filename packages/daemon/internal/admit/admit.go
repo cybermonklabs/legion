@@ -190,9 +190,6 @@ func (a *Admission) ReadTaskAdmission(ctx context.Context, keys []string) contex
 			}
 		}
 		positional, visible := snapshot.PositionalPlan(), snapshot.Admission.BlockedBy
-		if !positional {
-			snapshot.Admission.BlockedBy = nil
-		}
 		var entryPlan *dispatch.WorkflowPlan
 		if err == nil && positional && snapshot.Open && inFlightStatus(snapshot.Status) && snapshot.Plan.Generation > 0 &&
 			snapshot.Plan.ID == workflow.PlanID(key, uint64(snapshot.Plan.Generation)) {
