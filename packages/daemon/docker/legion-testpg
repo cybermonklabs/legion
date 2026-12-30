@@ -199,6 +199,8 @@ postmaster_here() {
 	case $postmaster in
 	'' | *[!0-9]*) return 1 ;;
 	esac
+	own_namespace=$(readlink "/proc/$$/ns/mnt") || return 1
+	[ "$(readlink "/proc/$postmaster/ns/mnt" 2> /dev/null)" = "$own_namespace" ] || return 1 # LC6 PLANT foreign-stop
 	here=$(directory_identity "$data") || return 1
 	postmaster_cwd=/proc/$postmaster/cwd
 	match=$(sh -c "$holders_batch" "$here" "$holders_records" "$stat_watchdog" "$postmaster_cwd") || return 1
