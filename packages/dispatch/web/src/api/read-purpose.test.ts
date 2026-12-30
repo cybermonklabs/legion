@@ -191,7 +191,12 @@ test("each page of a list and each of a history's requests names the purpose of 
   answer = (url) => {
     const offset = Number(url.searchParams.get("offset"));
     const limit = Number(url.searchParams.get("limit"));
-    return Response.json({ items: rows(offset, offset === 0 ? 200 : 2), limit, offset, total: 201 });
+    return Response.json({
+      items: rows(offset, offset === 0 ? 200 : 2),
+      limit,
+      offset,
+      total: 201,
+    });
   };
   const documents = new InfiniteQueryObserver(client, projectDocumentsQuery("CORE"));
   stops.push(documents.subscribe(() => undefined));
