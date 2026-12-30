@@ -141,7 +141,7 @@ var experimentTitles = [...]string{
 	"Profiles show avatar thumbnails",
 }
 
-const ownersPlan = ":::plan_task{#a role=\"implementer\" merges=\"false\"}\nBuild the widget.\n:::\n"
+const ownersPlan = ":::plan_task{#a steps=\"implementer reviewer\"}\nBuild the widget.\n:::\n"
 
 const fixedGroupRefusal = "the recorded plan experiment allows only the default work task's text to change"
 
