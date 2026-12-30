@@ -5,11 +5,11 @@ import (
 )
 
 var (
-	DeployCommitUnknown       = both("DEPLOY_COMMIT_UNKNOWN", http.StatusBadRequest)
-	DeployInput               = both("DEPLOY_INPUT", http.StatusBadRequest)
-	DeployNotNewest           = both("DEPLOY_NOT_NEWEST", http.StatusConflict)
-	DeployReceiptForbidden    = both("DEPLOY_RECEIPT_FORBIDDEN", http.StatusForbidden)
-	DeployReceiptInvalid      = both("DEPLOY_RECEIPT_INVALID", http.StatusBadRequest)
-	DeployReceiptConflict     = both("DEPLOY_RECEIPT_CONFLICT", http.StatusConflict)
-	DeployReceiptsNotAdmitted = both("DEPLOY_RECEIPTS_NOT_ADMITTED", http.StatusConflict)
+	DeployCommitUnknown       = both("DEPLOY_COMMIT_UNKNOWN", http.StatusBadRequest, "The deploy's repository holds no such commit.")
+	DeployInput               = both("DEPLOY_INPUT", http.StatusBadRequest, "The deploy's input is invalid: for example its repo is not owner/repo, its program is not 1 to 64 lowercase letters, digits or hyphens, its commit is not a commit id, or its generation or image digest is malformed.")
+	DeployNotNewest           = both("DEPLOY_NOT_NEWEST", http.StatusConflict, "The deploy is older than its program's current deploy.")
+	DeployReceiptForbidden    = both("DEPLOY_RECEIPT_FORBIDDEN", http.StatusForbidden, "The caller is not the configured deploy recorder of the repository and program that the Apply receipt names.")
+	DeployReceiptInvalid      = both("DEPLOY_RECEIPT_INVALID", http.StatusBadRequest, "The Apply receipt cannot be taken: an identifier is not a canonical decimal number, its origin repository is not the configured one, it comes with a generation or without a completion time, or the row it adopts refuses the adoption.")
+	DeployReceiptConflict     = both("DEPLOY_RECEIPT_CONFLICT", http.StatusConflict, "The Apply receipt's durable key is already stored with other facts.")
+	DeployReceiptsNotAdmitted = both("DEPLOY_RECEIPTS_NOT_ADMITTED", http.StatusConflict, "This deployment does not admit Apply receipts yet.")
 )

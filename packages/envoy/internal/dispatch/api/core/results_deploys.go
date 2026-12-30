@@ -12,6 +12,7 @@ import (
 type DeployRecorderRow struct {
 	Repo, Program string `json:"-" dispatch:"private"`
 }
+
 type DeployRecorderOwner struct {
 	Service, Session string `json:"-" dispatch:"private"`
 }

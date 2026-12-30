@@ -225,6 +225,7 @@ tool_harness_test(
             ".github/scripts/ci-failed-targets.py",
             ".github/scripts/ci-oom-kills.sh",
             ".github/scripts/ci-package-parts.py",
+            ".github/scripts/ci-package-results.py",
             ".github/scripts/ci-required.py",
             ".github/scripts/ci_build_and_test_test.py",
             ".github/scripts/testdata/bazel-cold-test-start.jsonl",
@@ -874,6 +875,21 @@ _RELEASE_WORKFLOW_DATA = [
         ("release_publish_states_test", "release_workflows_states_test", "ReleaseWorkflowStatesTest"),
         ("release_publish_failures_test", "release_workflows_states_test", "ReleaseWorkflowFailuresTest"),
         ("release_publish_images_test", "release_workflows_images_test", "ReleaseWorkflowImagesTest"),
+        (
+            "release_publish_merge_proofs_image_test",
+            "release_workflows_images_test",
+            "ReleaseWorkflowMergeProofsImageTest.test_merge_proofs_archive_is_required_before_listener_publication",
+        ),
+        (
+            "release_publish_merge_proofs_image_present_test",
+            "release_workflows_images_test",
+            "ReleaseWorkflowMergeProofsImageTest.test_merge_proofs_archive_publishes_with_attestation",
+        ),
+        (
+            "release_publish_merge_proofs_image_failed_build_test",
+            "release_workflows_images_test",
+            "ReleaseWorkflowMergeProofsImageTest.test_merge_proofs_build_failure_skips_publication",
+        ),
         ("release_publish_image_tags_test", "release_workflows_images_test", "ReleaseWorkflowImageTagsTest"),
     ]
 ]
@@ -1038,11 +1054,6 @@ workspace_sources(name = "tree")
 workspace_sources(
     name = "architecture_tree",
     kind = "architecture",
-)
-
-workspace_sources(
-    name = "go_sleeps_tree",
-    kind = "sleeps",
 )
 
 filegroup(
