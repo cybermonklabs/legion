@@ -155,7 +155,7 @@ func TestTheBackfillStep(t *testing.T) {
 	rig.openPR(3, b3)
 	rig.storeRunAt(b3, 301, 31, "build", at(5, 30))
 	rig.storeStatusAt(b3, "ci/b3", "success", 3001, at(5, 40))
-	rig.recordLaneGap()
+	rig.clock.Advance(rig.recordLaneGap(time.Now().UTC()).Sub(rig.clock.Now()))
 	rig.deliverStatus(b6, b6Before, "success", 6002, at(-20, 0), "legion-bot[bot]", 77)
 	rig.deliverStatus(b8, "ci/b8", "success", 8100, at(-40, 0), "legion-bot[bot]", 77)
 	rig.deliverStatus(b9, "ci/b9", "success", 9100, at(-40, 0), "legion-bot[bot]", 77)
@@ -364,7 +364,7 @@ func TestTheBackfillStep(t *testing.T) {
 		t.Errorf("the --statuses-only run's last line counts %+v, want %+v", got, want)
 	}
 
-	rig.recordLaneGap()
+	rig.recordLaneGap(time.Now().UTC())
 	if gap, ok := rig.touched(b7, "ci/b7"); !ok || gap.Reason != cievents.GapStatusBeforeLaneGap {
 		t.Fatalf("after the second lane gap B7's context reads %+v (touched %t), want %s", gap, ok, cievents.GapStatusBeforeLaneGap)
 	}

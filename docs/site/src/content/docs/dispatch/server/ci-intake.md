@@ -54,7 +54,9 @@ The record keeps the newest status of each context at a commit (`ci_commit_statu
 It keeps no creator: nothing reads one.
 A newer status replaces the row whole.
 Only statuses from the webhook of the listener's App reach the lane.
-A status context reads as an incomplete read (`unread`, never a pass) while its last message was a marker with no later status of it, and, at an open pull request's current head or a merge-group head (a `merge_group` workflow run stored in the last 30 days), while its last message came before the greatest `gap_to` of the recorded lane gaps; any later message of the context clears that, an older status delivered again or a repair or backfill answer included.
+A status context reads as an incomplete read (`unread`, never a pass) while its last message was a marker with no later status of it, and, at an open pull request's current head or a merge-group head (a `merge_group` workflow run stored in the last 30 days), while nothing proves it since the greatest `gap_to` of the recorded lane gaps.
+A newer status that comes after the gap proves it, by a delivery or by a repair or backfill answer whose read began after the gap; at an open pull request's current head each such answer that holds a status of the context proves it.
+A failed answer, one with no status of the context, a marker, the same status delivered again and an older one prove nothing.
 
 The intake runs the copy, receipt and repair consumers each under a hold and a position of its own, and only one Dispatch process holds each hold at a time.
 The hub's topology declares `dispatch-ci` on `ENVOY_CI_COPIES` and `dispatch-ci-receipts` on `ENVOY_CI_RECEIPTS` (`topology.Declared`), and the intake only binds them: it refuses one that is missing or whose filter is not its stream's whole subject space.
