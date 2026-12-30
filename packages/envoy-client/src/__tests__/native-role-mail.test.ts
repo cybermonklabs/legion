@@ -1117,7 +1117,7 @@ describe("a word of the host from inside a callback", () => {
     rig.mail.up();
     rig.answer("claim", HELD);
     void rig.mail.holder(REVIEWER);
-    rig.mail.take(REVIEWER);
+    rig.mail.take(REVIEWER, 8n);
     rig.onDrop = (verb) => {
       if (verb !== "catchup") return;
       rig.onDrop = () => {};
