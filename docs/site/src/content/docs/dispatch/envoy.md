@@ -292,6 +292,18 @@ changes any held records, `published` if it publishes another envelope, or `igno
 to `published` only for `workflow_job` and `workflow_run`. A failed delivery logs no outcome, unless only its merge-state record failed, though it may have recorded or published some observations before the failure.
 Fields in these lines are quoted except the numeric `records` and `attempt`.
 
+An unread error returned while recording a CI observation makes the delivery answer `503`
+and publishes no envelope, but its CI copy is stored.
+Other readable records of the commit still take the observation.
+This read error takes precedence over a record-bound refusal, regardless of their order.
+A refusal at an overflow-marked record's own bound permits the delivery to continue; a bare
+size refusal answers `422`, and a storage-size refusal answers retryable `503`.
+A new record is not created while its pending attempts are listed but unread.
+Existing records still take updates without that creation-time read.
+The precheck and post-create application of pending attempts are separate.
+If a new fault interrupts the latter, an ERROR names the pending key; that error does not
+retry the delivery or prove later recovery.
+
 Each CI record has a bound of 384 KiB. A write that would take a record past it first trims the
 record: it drops the runs of each completed GitHub Actions check suite whose jobs later runs
 superseded, keeps the suite and its workflow facts, records in the suite the attempt it trimmed
@@ -653,6 +665,7 @@ A `subscription.removed` event without `reported: true` is a request too, and no
 | `notifications.legion.<project>.controller` | A Legion project's controller, from a Legion daemon of an earlier release. A current daemon sends its controller notices to the controller's role, `notifications.role.legion-<project>-controller`, once the controller's session holds that role live. |
 | `notifications.slack.*.<channel>.mention` | Every mention of the Slack app in one channel, whatever the team. |
 | `notifications.envoy.exceptions.<topic>` | A delivery to `<topic>` that failed, or a role send the API refused `404` because nobody holds `<topic>`'s role, with the reason. |
+| `notifications.team.program.<name>` | Messages of a program of the deployment, under the source `program`. Envoy's publish route takes a message there from nobody. |
 | `notifications.team.<name>` | A team topic you name, such as `notifications.team.deploy-squad.all`. The stream keeps it like every other notification topic, so it reaches each session subscribed to it once, from that session's own consumer, also one that was away or restarted, and a session that subscribes later gets nothing published before it followed. A publish through the listener is answered once the stream stored it. A publish to a `notifications.` topic no stream subject captures is refused by name, since nothing would store it for a session to read; so is a publish to a topic outside `notifications.`. For a subscription to such a `notifications.` topic, the listener answers 200, and nothing reaches the session on it until a stream subject captures it. |
 
 The `envoy_subscribe` and `envoy_unsubscribe` tools add `notifications.` to a short topic before
@@ -669,15 +682,19 @@ session shows a message under either as Dispatch's delivery or as GitHub's event
 messages on `notifications.envoy.github_rate.<account>._`,
 `notifications.envoy.github_rate._app.<app id>` and
 `notifications.envoy.github_rate._none.legion-daemon`, straight to NATS on its own connection, and
-a reader takes each as that daemon's. The publish route refuses a body whose `source` is
-`dispatch`, `github` or `legion-daemon` with `400` naming `source`, on every topic. Of the refusals
+a reader takes each as that daemon's. They take the source `program` from no caller either: a
+program of the deployment publishes under it straight to NATS, on the topics under
+`notifications.team.program.`. The publish route refuses a body whose `source` is
+`dispatch`, `github`, `legion-daemon` or `program` with `400` naming `source`, on every topic. Of the refusals
 of the topic, only those of a field that needs a role topic (`keep_for`, `connected_only`,
 `dispatch_post`) answer first. Its two exceptions are Dispatch's delivery of a post
 (`dispatch_post`) and a role publish under source `dispatch` that asks for a keep time
 (`keep_for`), each of which it takes from Dispatch's own verified principal (below). It still
 refuses a topic under `notifications.dispatch.`, `notifications.github.`, `notifications.ci.`,
-`notifications.envoy.github_rate.` or `notifications.envoy.list.` with `400` naming `topic`, under any other source. The send route refuses sources `github` and
-`legion-daemon` with `400` naming `source`, and takes source `dispatch` only from a request whose
+`notifications.envoy.github_rate.`, `notifications.envoy.list.`, `notifications.envoy.refused_message_end.`
+or `notifications.team.program.`, and a daemon's agent input
+(`notifications.legion.<project>.input.v1.`), with `400` naming `topic`, under any other source. The send route refuses sources `github`,
+`legion-daemon` and `program` with `400` naming `source`, and takes source `dispatch` only from a request whose
 identity token proves Dispatch's principal (`ENVOY_DISPATCH_PRINCIPAL`): any other caller, and
 every caller of a listener that names no principal, is refused `403` naming `source`, before the
 target is read. The request line of a refused send (`listener send`) records its status and its
@@ -902,8 +919,8 @@ A role send the API refuses `404` also raises one exception on
 `notifications.envoy.exceptions.notifications.role.<role>`, naming the reason it refused:
 `unclaimed` when nothing claims the role and nothing was kept, or `holder_lapsed` when the claim's
 holder is no longer live and nothing was kept. A publish the listener hands off is not refused, so
-it raises none. That exception is only a bus signal: nothing re-sends a refused publish except the
-Legion daemon's own outbox notice, whose row retries by itself.
+it raises none. That exception is only a bus signal: no program of Envoy or Legion acts on it. The
+Legion daemon learns the outcome of its own publish from the answer, and its row retries by itself.
 
 Before it sends a comment's mention or a targeted message, Dispatch reads the listener's lookup of
 its target: `GET /v1/registry/<session_id>?include=unresponsive,stopped` for a session, and
@@ -1453,7 +1470,7 @@ the hub's `protectedConsumers` or its `envoy-infra` release changes.
 
 | Publish | Subscribe |
 | --- | --- |
-| `$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS` | `notifications.envoy.exceptions.notifications.role.>` |
+| `$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS` | `notifications.github.repository_cache` |
 | `$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS` | `_INBOX.>` |
 | `$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.>` | |
 | `$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.>` | |
@@ -1608,6 +1625,8 @@ reads the OIDC issuer's: until it answers, a Google identity token is answered `
 `credential` — `shared_token`, `none` (a listener with no bearer, which admits a request with no
 credential), `none_broker_token` (that listener, taking no broker token, admitting a request that
 presents one, unverified), `oidc`, `google` or `broker` — and by `path`, the route that served it.
+It counts each role send that the listener takes from the role service too, with the `credential`
+`role_pass` and the `path` `envoy.roles.v1.pass.send`.
 A request admitted on the shared token, with no credential or on an unverified broker token also
 logs a warning, at most once a minute for each credential and caller address, naming the route,
 the caller's address and its `user_agent`, and how many admissions from that address it held back
@@ -1777,7 +1796,8 @@ id, and no stored copy of it was read: …`, and the same request again gets the
 be read. The stored copy is answered whole, its `event_id` included, to its own request and to
 its own sender: the same `source` and the `source_session` the copy names and, where the request
 presents a secrets-broker token, the session the token proves. A copy that names no session is
-whole only to its own request, since no caller can prove it owns it. Anyone else repeating the key
+whole only to its own request, since no caller can prove it owns it, with one exception: a Legion
+daemon, proven by its token, that repeats the same message under a daemon's key. Anyone else repeating the key
 gets nothing the other sender wrote. A request that sends the header `Envoy-Reads: key-taken`
 learns only that the key is taken: the copy's `event_id`, its times, its topic, its dedupe key and
 the reply it asks for. Any other request gets the envelope the listener built for it, with

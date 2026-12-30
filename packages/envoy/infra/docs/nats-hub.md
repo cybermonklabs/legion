@@ -491,8 +491,11 @@ outside the writer hold: the operator's grant holds a stream create or update on
 held. The topology table does not declare `ENVOY_NOTIFICATIONS`, nor the buckets
 `envoy_session_consumers`, `envoy_interests`, `envoy_roles`, `envoy_sessions`,
 `envoy_known_sessions`, `envoy_ci_state`, `legion_agents` and `envoy_dpop_proofs`, so the Job cannot
-make them. Before you set them to `true`, the hub must hold every store that a running program
-needs. When one of these stores except `envoy_session_consumers` is missing later:
+make them. The same holds for five stores of the role service: the buckets `envoy_role_leases`,
+`envoy_role_succession`, `envoy_role_groups` and `envoy_role_outcomes`, and the stream
+`ENVOY_ROLE_MAILBOXES`. Before you set the two settings to `true`, the hub must hold every store that
+a running program needs. When one of these stores except `envoy_session_consumers` and the role
+service's five is missing later:
 
 1. Set `BROKER_NATS_STREAMS_OPERATOR_MADE` to `false`, and the hub's `streamsOperatorMade` input too.
 2. Make the store. [`envoy-infra buckets create`](buckets.md) makes a copied bucket. The start of the
@@ -508,6 +511,15 @@ settings on or off.
 No program's start makes `envoy_session_consumers`, with the settings on or off: only the operator's
 grant holds its create, and only while the hold is held. A listener needs that bucket only with
 `ENVOY_CONSUMER_NAMES=fresh`.
+
+Nor does a program's start make the role service's five stores, and no grant in this repository holds
+their create, the operator's while the hold is held included. So make them with a login of your
+deployment that may, before the role service starts
+([Move to the role service, and back](../../cmd/role-service/README.md#move-to-the-role-service-and-back)).
+The service is not ready until each store is there in the right form: its `/readyz` names a store that
+is missing or wrong ([Connections and stores](../../cmd/role-service/README.md#connections-and-stores)).
+The buckets of the leases, the succession and the groups must keep 3 values of a key, and a bucket
+keeps 1 unless you say otherwise.
 
 **What the callout alone does not change.** While the hub has a `sessionUser`, a TCP client presenting
 no credential still becomes it without reaching the auth service, with the session user's grant:
@@ -679,7 +691,32 @@ database, and so knows neither the newest hold nor a stored path.
 The auth service stores one mail path for each session: `legacy`, today's way, or `native`. A
 session gets its path at its first connection and keeps it, whatever the settings say later. Its
 program learns the path from its token answer, and the hub gives the connection the rights of the
-stored path. A session on `legacy` that has not connected for 31 days counts as new.
+stored path. A session on `legacy` that has not connected for 33 days counts as new. Envoy forgets a
+session 30 days after its last heartbeat, and the noted use can be almost two days older than that: a
+use is noted again only once it is a day old, and a listener says once a day that it serves the session
+(below).
+
+A host whose mail comes over a listener's relay never signs in at the hub. So a listener that is about
+to serve a session on the old path can say so, and again each day: `POST /v1/oauth/introspect` with the
+session's token, `envoy_path=stored` and `envoy_serves=legacy`. The listener of this repository does not
+say it yet.
+
+| The session | What is stored | What the listener is told |
+| --- | --- | --- |
+| No path, and the hub would store `legacy` at a sign-in with this token | `legacy`, as a first sign-in stores it | `legacy`: it serves the session |
+| No path, and the hub would store `native` or refuse the token, for example because Dispatch holds its person | nothing | `none` and the problem `try_again`: it does not serve |
+| On `legacy` | the day of its last use | `legacy`: it serves |
+| On `native` | nothing | `native`: it does not serve |
+| A path that cannot be told, also during a restore | nothing | `unknown` and the problem `try_again` |
+
+The hub also refuses a token whose entry in `BROKER_EXCHANGE_INTROSPECTORS` leaves out `nats`. That
+alone does not count here: where the entry names the listener, the session gets `legacy` as in the
+first row, since the listener is the only one that serves it. For the same reason such a token is never
+told `native` for a session without a path, whatever the setting for new sessions says. If the entry
+names `nats` later, the session is on `legacy` at the hub too, until someone moves it.
+
+Only a caller with the name `listener` in `BROKER_API_ACCOUNTS` may say it. The name `token-reader` is
+for every other service that reads tokens back.
 
 A new session whose program names the sessions that it replaces starts on `native` where the newest
 of them that the same person or service stands behind is on `native`. A person who signs in to a
@@ -696,7 +733,7 @@ Four settings of the broker, all of them optional:
 | `BROKER_NATS_NATIVE_INSTALL` | one line with the versions of the programs that can run `native`, for the owner of an older one. The line stays while any session is on `native`, also after the offer has ended | empty |
 
 A copy of the broker without `BROKER_NATS_URLS` takes the four settings too, for the tokens that it gives out.
-Each copy that gives out tokens needs the same four values and the same `BROKER_NATS_LOGIN_DATABASE_URL`.
+Each copy that gives out tokens needs the same four values, the same `BROKER_NATS_LOGIN_DATABASE_URL` and the same entries in `BROKER_EXCHANGE_INTROSPECTORS`, the word `nats` in them included.
 Otherwise two copies tell one session different paths, and a copy at the hub that offers `native` refuses an actor that was told `legacy`.
 A key, an account or an audience of the hub's logins without `BROKER_NATS_URLS` still stops the start.
 
@@ -777,6 +814,12 @@ and for secrets.
    on every auth pod, and from then on the broker is never rolled back below it: an older one lets a
    second list in. Each program that says it can run `native` then has the client of that release. An
    older client ends its own running connection when its token names `another_list`.
+7. Before the first agent that is not a test session, and before new sessions get `native`, the release
+   that takes a listener's word runs on every auth pod and every copy that gives out tokens, and every
+   replica of each listener says which session it serves. Then point 3's request has been sent once more for each session without a path.
+   From then on the broker is never rolled back below that release, and no listener below the one that
+   says it. Else a session that only a listener serves has no path, and an update of its program takes
+   it to `native` without a move, away from its unread mail.
 
 Right after the offer to every session, move each actor that is stored on `legacy`: until then the
 hub refuses it.
@@ -1343,6 +1386,14 @@ a hub with none keeps its VM. A clustered hub reloads its users instead
 ([A reload, not a replacement](#a-reload-not-a-replacement)). The same calls join
 `natsgrant.Topology()`, so a topology `permissions` user that holds a copy of the earlier grant is
 refused the durable's info and create until its copy is taken again.
+The release that takes the reports of failed role messages out of `DaemonPermissions()`
+(`notifications.envoy.exceptions.notifications.role.>`) changes the rendered user of every hub with
+a `daemon: true` user: upgrading such a hub to it replaces its VM once, with the outage below, and a
+hub with none keeps its VM. A clustered hub reloads its users instead
+([A reload, not a replacement](#a-reload-not-a-replacement)). The daemon's release and the hub's can
+come in any order: an earlier daemon under the new user logs one refusal at each sign-in and works
+on. A user with a `permissions` list of its own keeps the right until that list changes: take the
+subject out of it before the first project turns private.
 The release that adds the fresh consumer names (`ENVOY_CONSUMER_NAMES`) adds the selection bucket
 `envoy_session_consumers`'s calls, with no create or update of its stream, to `ListenerPermissions`,
 and so to `ListenerHostPermissions` and `WebhookListenerHostPermissions`, which changes the
@@ -2092,11 +2143,13 @@ A step also refuses, naming the user, a static user whose publish rules admit ca
 So before the first hold, a `permissions` user that publishes `>` needs a deny of these subjects beside the four denies every hub requires; a hub with no step asks for no such deny.
 
 Every store sits in `JETSTREAM` at the first hold, and the containment cut moves each into its store account; `envoy_merge_state` and `envoy_private_projects` move into `CISTATE` beside `envoy_ci_state`, and `envoy_consumer_repairs`, the claims of a session consumer's repair, into `STORE` beside `envoy_session_consumers`, where `CLIENTS` imports its key writes and calls but no create of its stream.
-From `CISTATE`, `CLIENTS` imports the private-projects bucket's key writes, which Dispatch makes, and the consumer create of each listing of it.
+From `CISTATE`, `CLIENTS` imports the private-projects bucket's key writes, which Dispatch makes, the `STREAM.INFO` and `STREAM.MSG.GET` calls of each listing of it, and the create and delete of the consumer that a listing makes where the stream's leader cannot read a key.
 From `STORE`, where the containment cut puts `envoy_privacy_answer`, `CLIENTS` imports that bucket's key write, which Dispatch makes, and its leader reads, which Dispatch and every listener make.
 The intake receiver sits in `INTAKE`, an account of its own with no JetStream: the account that holds its stores, `ENVOY_INTAKE_DELIVERIES` and `OBJ_envoy_intake_bodies` as `internal/intake/stores` declares them, `JETSTREAM` at the first hold and `STORE` at the containment cut, exports its GitHub and Slack delivery publishes, its body store's chunks and metadata, and its JetStream API calls to `INTAKE` alone, each under its own name.
 `CATCHUP_STORE`, catch-up's storage identity's account, has no JetStream either: each of catch-up's storage calls is a same-name service import into it from the account that holds the call's target, and its own stores, `ENVOY_CATCHUP_REQUESTS`, `KV_envoy_transfers` and `KV_envoy_sender_budget`, sit in `JETSTREAM` at the first hold and in `STORE` at the containment cut, crossing into no account but `CATCHUP_STORE`, none into `CLIENTS`.
 The calls and the subjects of catch-up's streams are the declaration's inputs; production gives none, so no catch-up import renders.
+`ROLE`, the account of the role service's storage identity, has no JetStream: each entry of `natsgrant.RoleStorage` that a store answers is a same-name service import from the account that holds the store, and the watch on the leases delivers through the one inbox prefix that the leases' account exports to it.
+Its store `ENVOY_ROLE_MAILBOXES` moves into `MAILBOXES` at the containment cut, and `KV_envoy_role_groups` and `KV_envoy_role_outcomes` into `STORE`; no call of the three crosses into `CLIENTS`.
 
 The `broker-wake` kind sits alone in `BROKER_WAKE`, with no JetStream and only a same-name service import of `notifications.envoy.brokerwake.*` from `JETSTREAM`.
 The notification stream's acknowledgement returns through that service response to the brokers' `_INBOX_envoy._broker_wake` prefix.
@@ -2110,7 +2163,7 @@ At the containment cut each inbox export carries the exporting account's word: `
 `JETSTREAM` exports `_INBOX.notifications.>`, `_INBOX_envoy.notifications.>` and `_INBOX_envoy_edge_<machine id>.notifications.>`.
 Every store account exports the listeners' prefix under its word, `_INBOX_envoy.listener.<listener id>.<word>.>`.
 Each store account that holds a stream an edge listener creates consumers on exports that listener's inbox prefix under its word, `_INBOX_envoy_edge_<machine id>.<word>.>`: `JETSTREAM` for the notification stream, and `LEGACY`, `ROLECLAIMS` and `CISTATE` for the buckets the edge listener watches.
-`CISTATE` and `REDELIVERY` also export nats.go's root under their word, `_INBOX.<word>.>`, for the clients of that root that watch their buckets, each through an ordered push consumer: envoy-dispatch's watches of the CI state, merge-state and webhook redelivery buckets, and the listings of `envoy_private_projects` that Dispatch's writer and every listener but an edge listener make.
+`CISTATE` and `REDELIVERY` also export nats.go's root under their word, `_INBOX.<word>.>`, for the clients of that root that watch their buckets, each through an ordered push consumer: envoy-dispatch's watches of the CI state, merge-state and webhook redelivery buckets, and the watch of `envoy_private_projects` that a listing of Dispatch's writer or of a listener other than an edge listener makes where the stream's leader cannot read a key.
 `LEGACY` and `ROLECLAIMS` export no default-root prefix: their buckets' only watchers are the listeners and edge listeners, which at the cut watch under their own prefixes.
 So a consumer of `ENVOY_NOTIFICATIONS` that delivers to `_INBOX.notifications.<nuid>` reaches its client, and one that delivers to `_INBOX.<nuid>` reaches none: the server keeps its messages pending.
 A request's reply comes back through its service import's response under either prefix.
@@ -2210,7 +2263,7 @@ in at that level can publish on a subject of the list, except one with an exempt
 `loginLevel` the hub's file names no level, and every auth service that has the login key answers.
 
 An auth service says which levels it offers in two places: in the name of its connection, as in
-`envoy-broker-callout levels=0-1`, and in its image's label `org.cybermonklabs.envoy.login-levels`. The label
+`envoy-broker-callout levels=0-2`, and in its image's label `org.cybermonklabs.envoy.login-levels`. The label
 also names the broker setting that a level needs. An image without the label offers level 0 alone.
 An auth service follows the hub without a restart of its own. On each new connection it asks for the
 queue of each level that it offers, and keeps the one that the hub accepts.

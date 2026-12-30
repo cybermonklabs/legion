@@ -167,6 +167,7 @@ import {
   type ChannelTopics,
   createChannelTopics,
   deliveryIdentity,
+  relayDeliveryKey,
 } from "./channel-topics"
 import { conversationHolds, rowReachesDisk } from "./claude-conversation"
 import { createClaudeHostRecords } from "./claude-host-records"
@@ -3137,7 +3138,7 @@ function installRelay(
           raw: frame.data,
           late: frame.late,
           frame,
-          deliveryKey: identityOf?.dedupe_key,
+          deliveryKey: relayDeliveryKey(identityOf, frame.subject),
         },
         {
           isOpen: () => relayOpen(owner),

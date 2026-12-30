@@ -145,6 +145,30 @@
   },
   {
     "Package": "cmd/listener",
+    "Function": "presenceWriter.stopped",
+    "Helper": "BoundedOnConnection",
+    "Calls": 1,
+    "RecoversIn": "none; warns, and the record reads as live until it ages",
+    "Kind": "write-twice-safe",
+    "OnLoss": "answers-loss",
+    "Holds": "none",
+    "Test": "cmd/listener.TestARegistrationWritesOnePresenceRecord",
+    "Source": "INFRA-9354"
+  },
+  {
+    "Package": "cmd/listener",
+    "Function": "presenceWriter.write",
+    "Helper": "BoundedOnConnection",
+    "Calls": 1,
+    "RecoversIn": "the session's next registration, which writes the record again",
+    "Kind": "write-twice-safe",
+    "OnLoss": "answers-loss",
+    "Holds": "none",
+    "Test": "cmd/listener.TestARegistrationWritesOnePresenceRecord",
+    "Source": "INFRA-9354"
+  },
+  {
+    "Package": "cmd/listener",
     "Function": "probeSessionConnection",
     "Helper": "RequestCore",
     "Calls": 1,
@@ -469,18 +493,6 @@
   },
   {
     "Package": "internal/bus",
-    "Function": "KeyValue.HeldEntries",
-    "Helper": "KeyValue.ReadStreamState",
-    "Calls": 1,
-    "RecoversIn": "HeldEntries' caller; returns the failed stream read",
-    "Kind": "read",
-    "OnLoss": "answers-loss",
-    "Holds": "none",
-    "Test": "internal/bus.TestEveryKeyValueAndStreamReadWhoseReplyTheDropLostAnswersTheLoss",
-    "Source": "INFRA-8447"
-  },
-  {
-    "Package": "internal/bus",
     "Function": "KeyValue.NewestFromLeader",
     "Helper": "bus.namedRequests",
     "Calls": 1,
@@ -490,6 +502,18 @@
     "Holds": "none",
     "Test": "internal/bus.TestALeaderReadLostWithItsConnectionFailsAtTheDropNotAtItsBound",
     "Source": "main"
+  },
+  {
+    "Package": "internal/bus",
+    "Function": "KeyValue.ReadLeadersState",
+    "Helper": "KeyValue.ReadStreamState",
+    "Calls": 1,
+    "RecoversIn": "HeldEntries, which goes on with another copy, privateProjects.refresh, PrivateProjects.Sync or Writer.ReadMarks; returns the failed stream read",
+    "Kind": "read",
+    "OnLoss": "answers-loss",
+    "Holds": "none",
+    "Test": "internal/bus.TestEveryKeyValueAndStreamReadWhoseReplyTheDropLostAnswersTheLoss",
+    "Source": "INFRA-7328"
   },
   {
     "Package": "internal/bus",
@@ -517,10 +541,10 @@
   },
   {
     "Package": "internal/bus",
-    "Function": "KeyValue.subjectsPageAt",
+    "Function": "KeyValue.requestStream",
     "Helper": "RequestConfirmedOnConn",
     "Calls": 1,
-    "RecoversIn": "StoredKeys or HeldEntries; returns the failed page",
+    "RecoversIn": "subjectsPageAt and nextFromLeader; returns the failed request",
     "Kind": "read",
     "OnLoss": "answers-loss",
     "Holds": "none",
@@ -529,10 +553,10 @@
   },
   {
     "Package": "internal/bus",
-    "Function": "KeyValue.subjectsPageAt",
+    "Function": "KeyValue.requestStream",
     "Helper": "requestConfirmed",
     "Calls": 1,
-    "RecoversIn": "StoredKeys or HeldEntries; returns the failed page",
+    "RecoversIn": "subjectsPageAt and nextFromLeader; returns the failed request",
     "Kind": "read",
     "OnLoss": "answers-loss",
     "Holds": "none",

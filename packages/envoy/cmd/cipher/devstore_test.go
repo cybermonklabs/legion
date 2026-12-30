@@ -25,6 +25,7 @@ func TestADevelopmentStoreIsWrittenOnlyForABrokerOnThisMachine(t *testing.T) {
 		{"http://localhost:8080", true},
 		{"https://broker.example", false},
 		{"https://10.0.0.7", false},
+		{"https://LOCALHOST", false},
 	} {
 		w, err := openSecretBackend(context.Background(), secretstore.WriterOptions{}, cipheraddr.New(row.broker), memorySettings(path))
 		switch {
