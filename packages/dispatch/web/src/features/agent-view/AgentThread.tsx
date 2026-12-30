@@ -7,7 +7,6 @@ import {
   type TextMessagePartComponent,
   type ThreadComposerRuntime,
   ThreadPrimitive,
-  type ToolCallMessagePartProps,
   type Unstable_DirectiveFormatter,
   type Unstable_TriggerItem,
   type Unstable_TriggerMatcher,
@@ -17,7 +16,7 @@ import {
   useAuiState,
 } from "@assistant-ui/react";
 import type { AgentStreamCommand, MessageDeliveryMode } from "@legion/contracts";
-import { GrowingTextarea } from "@legion/design/ui";
+import { Button, GrowingTextarea, IconButton } from "@legion/design/ui";
 import { armsListTabExit, cancelListTabExit } from "@legion/proof-editor/list-tab-exit";
 import type { TextRange } from "@legion/proof-editor/textarea-history";
 import {
@@ -39,10 +38,9 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
-import { ChevronIcon, DisclosureToggle } from "../../components/DisclosureToggle";
+import { DisclosureToggle } from "../../components/DisclosureToggle";
 import { RefusableButton } from "../../components/RefusableButton";
 import { ROW_MARKER } from "../../components/row-marker";
-import { ScrollingText } from "../../components/ScrollingText";
 import { TruncatedText } from "../../components/TruncatedText";
 import { useFootInset } from "../../hooks/useFootInset";
 import { FIRST_CARDS, useNearCards } from "../../lib/near-cards";
@@ -59,20 +57,12 @@ import {
 } from "../../theme/classes";
 import {
   borderDefault,
-  calloutDangerBorder,
   card,
   dangerText,
-  disclosureButtonText,
-  linkHoverText,
-  linkText,
-  primaryButtonBg,
-  primaryButtonHoverBg,
   secondaryButtonBorder,
   secondaryButtonHoverBorder,
   secondaryButtonText,
-  surfaceBg,
   surfaceMutedBg,
-  textMutedOnSurfaceMuted,
   textPrimaryOnCanvas,
   textSecondaryOnCanvas,
   textSecondaryOnSurface,
@@ -103,133 +93,28 @@ import { PHONE_VIEWPORT_QUERY, useMediaQuery } from "../shell/useDialog";
 import { ActivityPills } from "./ActivityPills";
 import type { Activity } from "./activity";
 import {
-  AgentImagesBlock,
   AgentImagesPart,
   AgentImagesSession,
   type PictureReadReports,
   type PictureSession,
 } from "./agent-images-part";
 import { BackgroundResult } from "./BackgroundResult";
-import {
-  AGENT_EVENT_PART,
-  AGENT_IMAGES_PART,
-  type AgentEventData,
-  type ToolThreadPart,
-} from "./conversation";
+import { AGENT_EVENT_PART, AGENT_IMAGES_PART, type AgentEventData } from "./conversation";
 import { readDispatchMarks, turnKey } from "./dispatch-marks";
 import { type AttachmentTarget, type LivePlace, useLiveViews } from "./live-views";
-import { readNativeQuestion } from "./native-question";
 import { type ReferenceKeys, ReferenceTriggers, writeTriggerPick } from "./ReferenceTriggers";
 import { ReasoningBody, ReasoningThread, ReasoningTurn, useColumnWidth } from "./reasoning-body";
 import { settleDraftAttachment } from "./settle-draft-attachment";
+import { SHELL_OUTPUT_PART, ShellOutputPart } from "./shell-output-part";
+import { ToolPart } from "./tool-parts";
+import { ToolRunsProvider, useMessageRuns } from "./tool-run-store";
+import { ToolRunParts } from "./tool-runs";
 import { BOX_LIMIT_WITH_KEYBOARD } from "./use-keyboard-overlay";
-import { type LineHold, useLiveFollow } from "./use-live-follow";
+import { type LineHold, ScrollBeforeRows, useLiveFollow } from "./use-live-follow";
 import type { EarlierTurns, GapControl } from "./useAgentStream";
 import { useFrameCoalesced } from "./useFrameCoalesced";
 
-const preClasses = `mt-2 max-h-64 overflow-auto rounded-md p-2 text-xs whitespace-pre-wrap ${surfaceMutedBg} ${textMutedOnSurfaceMuted}`;
 const composerIconButton = `flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-lg border ${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder}`;
-
-export const TOOL_TEXT_NAMES = {
-  arguments: "Tool call arguments",
-  result: "Tool call result",
-} as const;
-
-export const ThreadTakesReplies = createContext(true);
-
-const ToolCall = ({
-  toolName,
-  argsText,
-  result,
-  isError,
-  title,
-  images,
-}: ToolCallMessagePartProps & Pick<ToolThreadPart, "title" | "images">): ReactNode => {
-  const [expanded, setExpanded] = useState(false);
-  const replies = useContext(ThreadTakesReplies);
-  const previewAsk = useAuiState(
-    (state) =>
-      toolName === "ask" && result === undefined && state.message.status?.type !== "running"
-  );
-  const question = useMemo(
-    () => (previewAsk ? readNativeQuestion(argsText) : undefined),
-    [previewAsk, argsText]
-  );
-  const failed = isError === true;
-  const output = typeof result === "string" ? result : result === undefined ? "" : String(result);
-  return (
-    <div
-      className={`my-1 rounded-lg border px-3 py-1 ${surfaceBg} ${failed ? calloutDangerBorder : borderDefault}`}
-      data-testid="agent-tool-call"
-    >
-      {question === undefined ? null : (
-        <div className="space-y-2 pt-2 pb-1" data-testid="agent-native-question">
-          <p className="text-xs font-semibold">Question from the agent</p>
-          <p className="whitespace-pre-wrap [overflow-wrap:anywhere]">{question}</p>
-          <p className={`text-xs ${textSecondaryOnCanvas}`}>
-            {replies ? (
-              <>
-                Reply in the message box with Delivery mode set to{" "}
-                <strong>{MODE_LABELS.steer}</strong>. If this question stays here after your message
-                is sent, the form is still open, and the agent reads your message only once the form
-                is answered or closed where the session runs.
-              </>
-            ) : (
-              "This question is answered only where the session runs."
-            )}
-          </p>
-        </div>
-      )}
-      <button
-        aria-expanded={expanded}
-        className={`flex min-h-8 w-full items-center gap-2 text-left text-xs ${textSecondaryOnCanvas}`}
-        onClick={() => setExpanded((open) => !open)}
-        type="button"
-      >
-        <TruncatedText
-          className={
-            title === undefined ? "min-w-0 font-semibold" : "max-w-1/2 shrink-0 font-semibold"
-          }
-          title={toolName}
-        >
-          {toolName}
-        </TruncatedText>
-        {title === undefined ? null : (
-          <TruncatedText className="min-w-0" title={title}>
-            {title}
-          </TruncatedText>
-        )}
-        {failed ? (
-          <span className={`shrink-0 ${dangerText}`}>failed</span>
-        ) : result === undefined ? (
-          <span className={`shrink-0 ${textMutedOnCanvas}`}>running…</span>
-        ) : (
-          <span className={`shrink-0 ${textMutedOnCanvas}`}>done</span>
-        )}
-        <span className={`ml-auto shrink-0 ${disclosureButtonText}`}>
-          <ChevronIcon expanded={expanded} />
-        </span>
-      </button>
-      {expanded ? (
-        <div className="pb-2">
-          <ScrollingText className={preClasses} name={TOOL_TEXT_NAMES.arguments}>
-            {argsText === "" ? "(no arguments)" : argsText}
-          </ScrollingText>
-          {output === "" ? null : (
-            <ScrollingText
-              className={preClasses}
-              name={TOOL_TEXT_NAMES.result}
-              testId="agent-tool-result"
-            >
-              {output}
-            </ScrollingText>
-          )}
-          {images === undefined ? null : <AgentImagesBlock {...images} />}
-        </div>
-      ) : null}
-    </div>
-  );
-};
 
 const MarkdownText: TextMessagePartComponent = ({ text }) => {
   const running = useAuiState((state) => state.message.status?.type === "running");
@@ -292,9 +177,13 @@ function useCorrection(): { deleted: PostDeletion | null; edited: string | undef
 
 const PICTURE_PARTS = { by_name: { [AGENT_IMAGES_PART]: AgentImagesPart } };
 
+const PERSON_PARTS = {
+  by_name: { ...PICTURE_PARTS.by_name, [SHELL_OUTPUT_PART]: ShellOutputPart },
+};
+
 function CorrectedParts({ deleted }: { deleted: PostDeletion | null }): ReactNode {
   return deleted === null ? (
-    <MessagePrimitive.Parts components={{ data: PICTURE_PARTS, Text: MarkdownText }} />
+    <MessagePrimitive.Parts components={{ data: PERSON_PARTS, Text: MarkdownText }} />
   ) : (
     <DeletedBody deleted={deleted} />
   );
@@ -408,12 +297,20 @@ export interface SendAgainControl {
 
 const SendAgainContext = createContext<(SendAgainControl & { held: boolean }) | null>(null);
 
-function WithdrawnMark({ body, turn }: { body: string; turn: string }): ReactNode {
+function SendMark({
+  body,
+  text,
+  turn,
+}: {
+  body: string | undefined;
+  text: string;
+  turn: string;
+}): ReactNode {
   const sendAgain = useContext(SendAgainContext);
   return (
     <div className={`mt-1 flex items-center gap-2 text-xs ${textSecondaryOnCanvas}`}>
-      <span>Not run</span>
-      {sendAgain === null || body === "" ? null : (
+      <span>{text}</span>
+      {sendAgain === null || body === undefined || body === "" ? null : (
         <RefusableButton
           busy={sendAgain.pending.has(turn) ? "Send again" : undefined}
           held={sendAgain.held}
@@ -455,8 +352,16 @@ function PersonMessage({ turn }: { turn: string }): ReactNode {
   const withdrawnBody = useAuiState(
     (state) => readDispatchMarks(state.message.metadata.custom).withdrawnBody
   );
+  const sendStatus = useAuiState(
+    (state) => readDispatchMarks(state.message.metadata.custom).sendStatus
+  );
+  const sendAgainBody = useAuiState(
+    (state) => readDispatchMarks(state.message.metadata.custom).sendAgainBody
+  );
   const withdrawn =
-    withdrawnBody === undefined ? null : <WithdrawnMark body={withdrawnBody} turn={turn} />;
+    withdrawnBody === undefined ? null : (
+      <SendMark body={withdrawnBody} text="Not run" turn={turn} />
+    );
   return (
     <div
       className={actor === undefined ? "mt-4 flex flex-col items-end gap-1" : "mt-4"}
@@ -480,6 +385,9 @@ function PersonMessage({ turn }: { turn: string }): ReactNode {
         )}
         <CorrectedParts deleted={deleted} />
         {withdrawn}
+        {sendStatus === undefined ? null : (
+          <SendMark body={sendAgainBody} text={sendStatus} turn={turn} />
+        )}
       </div>
       {heldSendRowKey === undefined ? null : <LiveSendStatus rowKey={heldSendRowKey} />}
     </div>
@@ -491,6 +399,7 @@ function AssistantMessage(): ReactNode {
     (state) => readDispatchMarks(state.message.metadata.custom).dispatch === true
   );
   const model = useAuiState((state) => readDispatchMarks(state.message.metadata.custom).model);
+  const { folded } = useMessageRuns();
   const running = useAuiState((state) => state.message.status?.type === "running");
   const { deleted, edited } = useCorrection();
   const turn = useTurnKey();
@@ -512,6 +421,9 @@ function AssistantMessage(): ReactNode {
         <CorrectedParts deleted={deleted} />
       </div>
     );
+  }
+  if (folded) {
+    return <div data-message-id={turn} data-testid="agent-message-assistant" />;
   }
   return (
     <div
@@ -535,13 +447,8 @@ function AssistantMessage(): ReactNode {
         </p>
       ) : null}
       <ReasoningTurn.Provider value={reasoningTurn}>
-        <MessagePrimitive.Parts
-          components={{
-            data: PICTURE_PARTS,
-            Reasoning,
-            Text: MarkdownText,
-            tools: { Fallback: ToolCall },
-          }}
+        <ToolRunParts
+          components={{ data: PICTURE_PARTS, Reasoning, Text: MarkdownText, Tool: ToolPart }}
         />
       </ReasoningTurn.Provider>
     </div>
@@ -1030,6 +937,7 @@ export function AgentTranscript({
     <ErrorBoundary region="this conversation" resetKey={resetKey}>
       {}
       <div className="relative flex min-h-0 flex-1 flex-col">
+        <ScrollBeforeRows pages={historyPages ?? 0} replays={replayCount} see={follow.seeScroll} />
         {}
         {notice === undefined || threadEmpty ? null : (
           <p className={`mt-3 text-sm ${textMutedOnCanvas}`} data-testid="agent-silence-line">
@@ -1077,7 +985,9 @@ export function AgentTranscript({
               </p>
             </ThreadPrimitive.Empty>
             <ReasoningThread.Provider value={reasoningThread}>
-              <ThreadPrimitive.Messages>{renderMessage}</ThreadPrimitive.Messages>
+              <ToolRunsProvider breaks={gapControls}>
+                <ThreadPrimitive.Messages>{renderMessage}</ThreadPrimitive.Messages>
+              </ToolRunsProvider>
             </ReasoningThread.Provider>
           </div>
           <div
@@ -1087,17 +997,16 @@ export function AgentTranscript({
           />
         </ThreadPrimitive.Viewport>
         {follow.atEnd ? null : (
-          // biome-ignore lint/plugin/native-control: the design's buttons take no class, so none can float this jump control over the transcript
-          <button
-            // biome-ignore lint/plugin/literal-style: this layer lifts the jump control over its own transcript only, below the design's popup and dialog layers
-            className={`absolute bottom-3 left-1/2 z-10 min-h-11 -translate-x-1/2 rounded-full px-4 text-sm font-semibold whitespace-nowrap shadow-lg ${primaryButtonBg} ${primaryButtonHoverBg}`}
-            data-testid="jump-to-latest"
-            onClick={follow.jumpToEnd}
-            ref={jumpRef}
-            type="button"
-          >
-            Jump to latest{follow.newCount === 0 ? "" : ` · ${follow.newCount} new`}
-          </button>
+          <div className="absolute bottom-3 left-1/2 -translate-x-1/2 rounded-md shadow-lg">
+            <Button
+              data-testid="jump-to-latest"
+              onClick={follow.jumpToEnd}
+              ref={jumpRef}
+              variant="primary"
+            >
+              {`Jump to latest${follow.newCount === 0 ? "" : ` · ${follow.newCount} new`}`}
+            </Button>
+          </div>
         )}
       </div>
     </ErrorBoundary>
@@ -1339,16 +1248,16 @@ export function AgentThread({
             </button>
             {}
             {phone && (typing || !boxEmpty) ? (
-              <button
-                aria-label={keyboardLabel}
-                className={composerIconButton}
-                onClick={() => (typing ? inputRef.current?.blur() : inputRef.current?.focus())}
-                onMouseDown={(event) => event.preventDefault()}
-                title={keyboardLabel}
-                type="button"
-              >
-                <ChevronIcon expanded={!typing} />
-              </button>
+              <span className={`inline-flex shrink-0 ${typing ? "" : "rotate-180"}`}>
+                <IconButton
+                  icon="chevron-down"
+                  label={keyboardLabel}
+                  onClick={() => (typing ? inputRef.current?.blur() : inputRef.current?.focus())}
+                  onMouseDown={(event) => event.preventDefault()}
+                  title={keyboardLabel}
+                  variant="secondary"
+                />
+              </span>
             ) : null}
             {}
             <RefusableButton
@@ -1388,14 +1297,13 @@ export function AgentThread({
                 The page reloaded before it could add every file reference. Attach any missing files
                 again.
               </p>
-              <button
+              <Button
                 aria-label="Dismiss attachment notice"
-                className={`min-h-11 text-sm ${linkText} ${linkHoverText}`}
                 onClick={() => views.dismissInterruptedAttachment(sessionId)}
-                type="button"
+                variant="link"
               >
                 Dismiss
-              </button>
+              </Button>
             </div>
           ) : null}
           {}

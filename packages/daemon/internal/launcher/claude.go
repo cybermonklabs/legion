@@ -136,6 +136,7 @@ type claudeKeeper struct {
 	record, hostRecords   *keptFile
 	appendRow, replaceRow rowWrite
 	fence                 *ompsessions.KeeperFence
+	claimFence            *ompsessions.KeeperFence
 	unfenced              *ompsessions.UnfencedWrite
 	claimed               map[string]ompsessions.KeeperRow
 	locals                map[string]localFile
@@ -161,6 +162,7 @@ type claudeKeeper struct {
 type keptConversation struct {
 	session               string
 	conn                  *ompsessions.Conn
+	reopened              int
 	transcript, sources   *keptFile
 	record, hostRecords   *keptFile
 	fence                 *ompsessions.KeeperFence
@@ -227,13 +229,22 @@ func agentKeeper(command shimwire.LauncherStart, env []string, clientURL string,
 	if order == nil {
 		return newClaudeKeeper(env, command.ResumeFile, clientURL, log)
 	}
+	session := order.Conversation
+	var claimFence *ompsessions.KeeperFence
+	if command.Claim != "" {
+		digest := sha256.Sum256([]byte("legion-launcher-claim:" + command.Claim))
+		claimFence = &ompsessions.KeeperFence{Session: fmt.Sprintf("%x-%x-%x-%x-%x",
+			digest[:4], digest[4:6], digest[6:8], digest[8:10], digest[10:16])}
+		session = cmp.Or(session, claimFence.Session)
+	}
 	k, err := newClaudeKeeper(mergeEnv(env, []string{
-		claudelaunch.SessionVariable + "=" + cmp.Or(order.Conversation, claudelaunch.NewSessionID()),
+		claudelaunch.SessionVariable + "=" + cmp.Or(session, claudelaunch.NewSessionID()),
 		"CLAUDE_CONFIG_DIR=" + filepath.Join(shimwire.EnvValue(env, "XDG_STATE_HOME"), agentConfigDir),
 	}), "", clientURL, log)
 	if k == nil {
 		return k, err
 	}
+	k.claimFence = claimFence
 	if order.Conversation == "" {
 		k.placeholder = true
 		return k, err
@@ -261,8 +272,8 @@ func (k *claudeKeeper) keep(session string) {
 }
 
 func (k *claudeKeeper) current() keptConversation {
-	return keptConversation{session: k.session, conn: k.conn, transcript: k.transcript, sources: k.sources, record: k.record,
-		hostRecords: k.hostRecords, fence: k.fence, unfenced: k.unfenced, claimed: k.claimed, locals: k.locals,
+	return keptConversation{session: k.session, conn: k.conn, reopened: k.reopened, transcript: k.transcript, sources: k.sources,
+		record: k.record, hostRecords: k.hostRecords, fence: k.fence, unfenced: k.unfenced, claimed: k.claimed, locals: k.locals,
 		sourcesPending: k.sourcesPending, appendRow: k.appendRow, replaceRow: k.replaceRow, rewrites: k.rewrites,
 		ordered: k.ordered, placeholder: k.placeholder}
 }
@@ -271,7 +282,8 @@ func (k *claudeKeeper) take(c keptConversation) {
 	k.session, k.transcript, k.sources, k.record, k.hostRecords = c.session, c.transcript, c.sources, c.record, c.hostRecords
 	k.fence, k.unfenced, k.claimed, k.locals = c.fence, c.unfenced, c.claimed, c.locals
 	k.sourcesPending, k.rewrites, k.ordered, k.placeholder = c.sourcesPending, c.rewrites, c.ordered, c.placeholder
-	if c.conn != k.conn {
+	k.reopened = k.conn.Reopened()
+	if c.conn != k.conn || c.reopened != k.reopened {
 		k.readAgain()
 	}
 	if c.fence != nil {
@@ -313,7 +325,7 @@ func (k *claudeKeeper) rotate(ctx context.Context) {
 }
 
 func (k *claudeKeeper) turnTo(ctx context.Context, session string) error {
-	if k.fence != nil && !k.placeholder {
+	if k.fence != nil {
 		if err := k.holdsClaim(ctx); err != nil {
 			return err
 		}
@@ -352,6 +364,9 @@ func (k *claudeKeeper) turnTo(ctx context.Context, session string) error {
 		if f.list {
 			f.tail, f.mtime = row.Content, row.Written
 			f.seen, _ = ompsessions.KeeperSourceLines(row.Content)
+			if err := k.fillList(f, opening.Rows[k.transcript.path].Content); err != nil {
+				return err
+			}
 			continue
 		}
 		if !blank(row.Content) && string(bytes.TrimRight(row.Content, "\n")) != ompsessions.KeeperEmptyPhase {
@@ -731,6 +746,17 @@ func (k *claudeKeeper) save(ctx context.Context) {
 	if k.stale {
 		return
 	}
+	if k.claimFence != nil {
+		if err := k.holdsClaim(ctx); err != nil {
+			if errors.Is(err, ompsessions.ErrStaleKeeper) {
+				k.stale = true
+				k.logf("stops saving for the rest of the generation: %v; nothing of it is overwritten", err)
+			} else {
+				k.logf("could not read the claim of this generation: %v; its conversations are saved at the next save", err)
+			}
+			return
+		}
+	}
 	k.rotate(ctx)
 	k.saveKept(ctx)
 	if len(k.earlier) == 0 || k.stale {
@@ -763,7 +789,11 @@ func (k *claudeKeeper) holdsClaim(ctx context.Context) error {
 	if err := k.connect(ctx); err != nil {
 		return err
 	}
-	_, err := ompsessions.ReadKeeperRanges(ctx, k.conn, *k.fence, k.sources.saved, nil)
+	fence := k.fence
+	if k.claimFence != nil {
+		fence = k.claimFence
+	}
+	_, err := ompsessions.ReadKeeperRanges(ctx, k.conn, *fence, k.sources.saved, nil)
 	return err
 }
 

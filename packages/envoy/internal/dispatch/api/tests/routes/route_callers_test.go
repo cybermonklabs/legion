@@ -24,9 +24,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 // TestEveryRouteDeclaresWhoMayCallIt holds every mount of the API to a caller rule the router can
@@ -40,7 +42,7 @@ func TestEveryRouteDeclaresWhoMayCallIt(t *testing.T) {
 	t.Parallel()
 	for _, hooks := range []bool{false, true} {
 		t.Run(fmt.Sprintf("test hooks %t", hooks), func(t *testing.T) {
-			routes := api.ServerRoutesForTest((api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{TestHooksEnabled: hooks}})))
+			routes := api.ServerRoutesForTest((api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{TestHooks: core.TestHooks{Enabled: hooks}}})))
 			if refused := api.CallerRuleRefusalsForTest(routes, core.SocketMountsForTest); len(refused) > 0 {
 				t.Fatalf("%d declarations state no caller rule the router can enforce:\n\t%s", len(refused), strings.Join(refused, "\n\t"))
 			}
@@ -52,7 +54,7 @@ func TestEveryRouteDeclaresWhoMayCallIt(t *testing.T) {
 				t.Logf("%s %s: %s", route.Method, route.Pattern, ruleText(route.Caller))
 			}
 			mux := &routing.RecordingMux{}
-			api.RegisterForTest(mux, t.Context(), core.Deps{TestHooksEnabled: hooks, Docs: callerDocumentService{}})
+			api.RegisterForTest(mux, t.Context(), core.Deps{TestHooks: core.TestHooks{Enabled: hooks}, Docs: callerDocumentService{}})
 			mounted := map[string]bool{}
 			for _, mount := range mux.Mounts {
 				mounted[mount.Pattern] = true
@@ -97,8 +99,9 @@ func ruleText(rule core.CallerRuleForTest) string {
 // rule of any other kind naming a code of its own, which its kind fixes, a Legion daemon's rule
 // naming no record, a rule that reads a path value its route's path does not hold, a write into
 // the session its path names whose rule holds no session, a route that admits no credential and
-// writes or resolves an id written short, and a route whose rule is a socket's, whose gate no row
-// mounts. The table as it stands is refused nothing.
+// writes or resolves an id written short, a route whose rule is a socket's, whose gate no row
+// mounts, and a read whose rule is the raise of the Legion fence, whose gate stands where a
+// write's fence check does. The table as it stands is refused nothing.
 func TestRegisterRefusesARouteWithNoCallerRule(t *testing.T) {
 	if refusal := registerRefusal(t); refusal != "" {
 		t.Fatalf("api.Register refused the table as it stands: %s", refusal)
@@ -153,6 +156,9 @@ func TestRegisterRefusesARouteWithNoCallerRule(t *testing.T) {
 		}},
 		{"a socket's rule on a route", "GET /api/v1/limits", func(route *core.RouteDeclForTest) {
 			route.Caller = core.CallerRuleForTest{Kind: core.CallerPageOrBrokerTokenForTest}
+		}},
+		{"the fence raiser's rule on a read", "GET /api/v1/issues/{key}", func(route *core.RouteDeclForTest) {
+			route.Caller = core.CallerRuleForTest{Kind: core.CallerFenceRaiserForTest}
 		}},
 	}
 	for _, plant := range plants {
@@ -463,6 +469,15 @@ func TestTheCallerGateRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 			{why: "a session's broker token", caller: session("s-1"), dpop: true, path: map[string]string{"key": "ACME"}, refusal: apicode.RoleHolderForbidden},
 			{why: "a person at a browser", caller: person, path: map[string]string{"key": "ACME"}, refusal: apicode.RoleHolderForbidden},
 		}},
+		{"PUT /api/v2/projects/{key}/legion/fence", []callerCase{
+			{why: "a caller that resolves to nobody", caller: unresolved, path: map[string]string{"key": "ACME"}, refusal: apicode.Code{}},
+			{why: "the project's daemon on its own broker token", caller: daemonToken("ACME", true), dpop: true, path: map[string]string{"key": "ACME"}, admitted: true},
+			{why: "the project's daemon session on a token without legion-status", caller: daemonToken("ACME", false), dpop: true, path: map[string]string{"key": "ACME"}, refusal: apicode.FenceWriter},
+			{why: "another project's daemon", caller: daemonToken("OTHER", true), dpop: true, path: map[string]string{"key": "ACME"}, refusal: apicode.FenceWriter},
+			{why: "the shared token naming the project's daemon", caller: shared, path: map[string]string{"key": "ACME"}, body: daemonBody, refusal: apicode.FenceWriter},
+			{why: "a session's broker token", caller: session("s-1"), dpop: true, path: map[string]string{"key": "ACME"}, refusal: apicode.FenceWriter},
+			{why: "a person at a browser", caller: person, path: map[string]string{"key": "ACME"}, refusal: apicode.FenceWriter},
+		}},
 		{"PUT /api/v1/issues/{key}/role-holders", []callerCase{
 			{why: "the shared token naming another session", caller: shared, path: map[string]string{"key": "ACME-1"}, body: strangerBody, refusal: apicode.RoleHolderForbidden},
 			{why: "the shared token naming the project's daemon", caller: shared, path: map[string]string{"key": "ACME-1"}, body: daemonBody, admitted: true},
@@ -523,8 +538,6 @@ func TestTheCallerGateRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 		{"PUT /api/v2/projects/{key}/controller", []callerCase{
 			{why: "a caller that resolves to nobody", caller: unresolved, path: map[string]string{"key": "ACME"}, refusal: apicode.Code{}},
 			{why: "a person at a browser", caller: person, path: map[string]string{"key": "ACME"}, body: controllerClear, decode: true, admitted: true},
-			{why: "a personal token that holds person, naming the session it writes as", caller: personToken, path: map[string]string{"key": "ACME"},
-				body: `{"actor":{"kind":"session","id":"s-person"},"session":null}`, decode: true, admitted: true},
 			{why: "a personal token that holds person, whose body names no writer, told so before the rule judges it, as the handler did", caller: personToken,
 				path: map[string]string{"key": "ACME"}, body: controllerClear, decode: true, refusal: apicode.ActorKind},
 			{why: "the project's daemon on its own broker token", caller: daemonToken("ACME", true), dpop: true, path: map[string]string{"key": "ACME"},
@@ -687,6 +700,10 @@ func TestTheCallerGateRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 	for _, rule := range rules {
 		gated = append(gated, gatedRoute{readers, rule.route, rule.cases})
 	}
+	gated = append(gated, gatedRoute{api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{Store: storetest.Open(t)}}), "PUT /api/v2/projects/{key}/controller", []callerCase{
+		{why: "a personal token that holds person, naming the session it writes as", caller: personToken, path: map[string]string{"key": "ACME"},
+			body: `{"actor":{"kind":"session","id":"s-person"},"session":null}`, decode: true, admitted: true},
+	}})
 	for _, rule := range issueCreatorRules {
 		gated = append(gated, gatedRoute{api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{IssueCreateScope: rule.on}}), rule.route, rule.cases})
 	}
@@ -749,6 +766,9 @@ func TestTheCallerGateRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 				})
 				if c.decode {
 					late = api.ServerReadV2BodyForTest(served, api.MustV2DecoderForTest(route), late)
+				}
+				if core.CallerKindFactsOfForTest(route.Caller.Kind).FenceRefuses != nil {
+					late = api.ServerFenceDaemonWritesForTest(served, route, late)
 				}
 				gate := api.ServerGateCallerScopesForTest(served, route, api.ServerGateCallerRuleForTest(served, route, late))
 				build := func() *http.Request {
@@ -837,7 +857,7 @@ func TestTheCallerGateRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 				if code.IsZero() {
 					code, _ = identity.Refusal(identity.ErrNoIdentity)
 				}
-				name, status := core.RenderCodeForTest(route.Version, code, 0)
+				name, status, _, _ := apirefusal.RenderCode(core.ApiRouteRefusalFormForTest(route), code, 0)
 				if body.Code != name || response.Code != status {
 					t.Fatalf("the refusal is %d %s, want %d %s: %s", response.Code, body.Code, status, name, response.Body.String())
 				}
@@ -862,6 +882,9 @@ func callerRuleAdmits(s *api.ServerForTest, route core.ApiRouteForTest, r *http.
 	}
 	early := false
 	lateParts := api.ServerGateControllerRuleForTest(s, route, api.ServerGateCallerRuleLateForTest(s, route, func(http.ResponseWriter, *http.Request) { admits = true }))
+	if facts.FenceRefuses != nil {
+		lateParts = api.ServerFenceDaemonWritesForTest(s, route, lateParts)
+	}
 	api.ServerGateCallerRuleForTest(s, route, func(w http.ResponseWriter, r *http.Request) {
 		early = true
 		if _, read := core.ViewerFromForTest(r.Context()); !read && api.ServerDepsForTest(s).Store != nil {
@@ -875,6 +898,6 @@ func callerRuleAdmits(s *api.ServerForTest, route core.ApiRouteForTest, r *http.
 
 func refusalIsLate(rule core.CallerRuleForTest, holdsPerson bool) bool {
 	facts := core.CallerKindFactsOfForTest(rule.Kind)
-	early, late := core.CallerKindFactsRefusesForTest(&facts) != nil || core.CallerKindFactsRefusesUnlistedForTest(&facts), core.CallerKindFactsLateRefusesForTest(&facts) != nil || core.CallerKindFactsLateRefusesUnlistedForTest(&facts) || core.CallerKindFactsLateGateForTest(&facts) != nil
+	early, late := core.CallerKindFactsRefusesForTest(&facts) != nil || core.CallerKindFactsRefusesUnlistedForTest(&facts), core.CallerKindFactsLateRefusesForTest(&facts) != nil || core.CallerKindFactsLateRefusesUnlistedForTest(&facts) || core.CallerKindFactsLateGateForTest(&facts) != nil || facts.FenceRefuses != nil
 	return late && (!early || !holdsPerson)
 }

@@ -9,6 +9,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/readiness"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
@@ -47,7 +48,7 @@ func readyzHandler(database *store.Store, release *readiness.Build, outbox outbo
 			}
 			return nil
 		}
-		ctx, cancel := context.WithTimeout(r.Context(), readyzTimeout)
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), readyzTimeout)
 		report, err := readiness.Check(ctx, database.Pool, *release)
 		cancel()
 		switch {
@@ -248,11 +249,7 @@ func openStepDatabase(ctx context.Context, boot bootConfig, leaseCallers *store.
 				return
 			}
 			slog.Warn("dispatch: open database; retrying", "error", err)
-			timer := time.NewTimer(readinessPollPeriod)
-			select {
-			case <-timer.C:
-			case <-ctx.Done():
-				timer.Stop()
+			if clock.Real().Sleep(ctx, readinessPollPeriod) != nil {
 				return
 			}
 		}

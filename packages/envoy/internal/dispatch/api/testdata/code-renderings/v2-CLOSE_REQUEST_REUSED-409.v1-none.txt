@@ -1,0 +1,2 @@
+v2 problem v2 CLOSE_REQUEST_REUSED 409, v1 none	409	application/problem+json	{}	{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#close_request_reused","title":"Conflict","status":409,"detail":"m","code":"CLOSE_REQUEST_REUSED","error":"m"}
+v2 v2 CLOSE_REQUEST_REUSED 409, v1 none	409	application/json	{}	{"code":"CLOSE_REQUEST_REUSED","error":"m"}
