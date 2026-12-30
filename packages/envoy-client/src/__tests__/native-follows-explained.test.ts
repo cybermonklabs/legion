@@ -73,6 +73,67 @@ test("rule 10: nothing is told of a topic that a waiting end or an own try witho
   expect(nextList(saved(state), 0)?.add).toEqual(["T"]);
 });
 
+const lost = (state: Follows) => state.news.flatMap(({ news }) => news.takenOff);
+const back = (state: Follows): Follows => change(state, [follow("f", "T")]);
+
+test("rule 10: an older end that a changed has answered explains nothing any more", () => {
+  const next = back(
+    saved(answer(change(follows(), [unfollow("e", "T")]), changed(list(13, ["T"]))))
+  );
+  const { state, call } = send(next);
+  expect(call).toMatchObject({ base: { list_seq: 13n }, add: ["T"], remove: [] });
+  const told = takeAnswer(state, call, changed(list(14)), 0, () => 0);
+  expect(lost(told)).toEqual([elsewhere("T")]);
+  expect(nextList(saved(told), 0)?.add).toEqual(["T"]);
+});
+
+test("rule 10: the answered try itself is no try without an answer", () => {
+  const { state, call } = send(change(follows(), [unfollow("e", "T")]));
+  expect(lost(takeAnswer(back(state), call, changed(list(12)), 0, () => 0))).toEqual([
+    elsewhere("T"),
+  ]);
+  const twice = send(reconnect(state));
+  const told = takeAnswer(back(twice.state), twice.call, changed(list(12)), 0, () => 0);
+  expect(lost(told)).toEqual([]);
+});
+
+test("rule 10: an answer ends the older tries of an end with it", () => {
+  const first = send(change(follows(), [unfollow("e", "T")]));
+  const heard = saved(answer(reconnect(first.state), changed(list(13, ["T"]))));
+  expect(lost(answer(back(heard), changed(list(14))))).toEqual([elsewhere("T")]);
+});
+
+test("rule 10: an older end explains again once it has gone out on the newer list without an answer", () => {
+  const ended = saved(answer(change(follows(), [unfollow("e", "T")]), changed(list(13, ["T"]))));
+  const tried = back(reconnect(send(ended).state));
+  expect(lost(answer(tried, changed(list(14))))).toEqual([]);
+});
+
+test("rule 10: an end that a stopped program may have sent explains until the first answer", () => {
+  const changes = [unfollow("e", "T"), follow("f", "T")];
+  const started = remembered(hostList(["T"]), { changes });
+  expect(lost(answer(started, changed(list(12))))).toEqual([]);
+  const heard = saved(answer(started, changed(list(12, ["T"]))));
+  expect(lost(answer(heard, changed(list(13))))).toEqual([elsewhere("T")]);
+});
+
+test("rule 10: a refusal of a list that is too large leaves the other tries without an answer", () => {
+  const first = send(change(follows(), [unfollow("e", "T"), follow("x", "X")]));
+  const { state, call } = send(reconnect(first.state));
+  const split = takeAnswer(state, call, "list_too_large", 0, () => 0);
+  expect(lost(answer(back(split), changed(list(12))))).toEqual([]);
+  const alone = takeAnswer(first.state, first.call, "list_too_large", 0, () => 0);
+  expect(lost(answer(back(alone), changed(list(12))))).toEqual([elsewhere("T")]);
+});
+
+test("rule 10: an older follow that a changed has answered explains no topic that is on again", () => {
+  const added = change(follows([]), [follow("f", "T")]);
+  const next = change(saved(answer(added, changed(list(13)))), [unfollow("e", "T")]);
+  const told = answer(next, changed(list(14, ["T"])));
+  expect(told.news.flatMap(({ news }) => news.takenOn)).toEqual([elsewhere("T")]);
+  expect(nextList(saved(told), 0)?.remove).toEqual(["T"]);
+});
+
 test("FO12: a topic that an own try without an answer brought is not told, and its end goes out", () => {
   const tried = reconnect(send(change(follows([]), [follow("f", "T")])).state);
   const state = answer(change(tried, [unfollow("e", "T")]), changed(list(12, ["T"])));

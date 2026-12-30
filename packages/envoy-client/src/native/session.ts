@@ -222,7 +222,7 @@ function heartbeat(turn: Turn, event: Extract<SessionEvent, { kind: "heartbeat" 
   const mail: Extract<HeartbeatMail, { state: "known" }> = event.mail;
   update(turn, {
     unknownSince: undefined,
-    follows: followsBeat(turn.state.follows, event.fence.list, mail),
+    follows: followsBeat(turn.state.follows, event.fence.list, mail, turn.state.end?.forever),
   });
   restore(turn, mail.mailbox_id);
   const newest = mail.newest.get(turn.state.name) ?? 0n;

@@ -71,7 +71,9 @@ test("RD5: an old host put-off drops the new first page that is out, and returns
   rig.word("m5", "not-now").word("m4", "not-now").word("m3", "not-now");
   rig.answer("mail", page([...five, copy(6)], 6n)).advance(10_000);
   expect(rig.calls("mail")).toHaveLength(count + 2);
-  expect(rig.last("mail").request).toMatchObject({ request: { after: new Map() } });
+  expect(rig.last("mail").request).toMatchObject({
+    request: expect.objectContaining({ after: new Map() }),
+  });
   rig.answer("mail", page([...five, copy(6)], 6n));
   expect(messages(rig).slice(5)).toEqual(["m2", "m3", "m4", "m5", "m6"]);
 });
