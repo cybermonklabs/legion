@@ -37,7 +37,7 @@ func TestTheOpenWritersIncludeACallThatStillRunsAnEarlierFunctionBody(t *testing
 		called <- err
 	}()
 	waitForPIDQueuedBehind(t, holder, pid)
-	if err := database.MigrateThrough(ctx, 20261230112200); err != nil {
+	if err := database.MigrateThrough(ctx, 20261230234200); err != nil {
 		t.Fatal(err)
 	}
 	requireEnded := func(when string, writers []string, want bool) {

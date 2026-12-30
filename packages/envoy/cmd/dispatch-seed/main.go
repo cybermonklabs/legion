@@ -50,8 +50,8 @@
 //	go run ./cmd/dispatch-seed --database-url-file <file> --stored-questions < asks.jsonl
 //
 // --stored-questions reads asks from stdin and writes each one's question, with its event, the
-// event's keyword version, its parts and their windows, and nothing else (StoreQuestions), for
-// loadgen seed-asks, which seeds through Dispatch's routes questions the create's cap would refuse.
+// event's keyword version and its parts, and nothing else (StoreQuestions), for loadgen seed-asks,
+// which seeds through Dispatch's routes questions the create's cap would refuse.
 // --database-url-file names a file that holds the database's URL, in place of --database-url.
 package main
 
@@ -91,7 +91,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	flags.SetOutput(io.Discard)
 	databaseURL := flags.String("database-url", "", "the Postgres URL of the database to fill (required)")
 	databaseURLFile := flags.String("database-url-file", "", "a file holding the --database-url value, so no password reaches the command line")
-	storedQuestions := flags.Bool("stored-questions", false, "read asks from stdin, one {\"id\", \"question\"} JSON object a line, and store each question over the one a create cut to the question cap, with its event, the event's keyword version, its parts and their windows, as an ask written before the cap holds it; nothing else is written")
+	storedQuestions := flags.Bool("stored-questions", false, "read asks from stdin, one {\"id\", \"question\"} JSON object a line, and store each question over the one a create cut to the question cap, with its event, the event's keyword version and its parts, as an ask written before the cap holds it; nothing else is written, and the Dispatch that serves the database writes the search windows of the parts")
 	profile := flags.String("profile", "", "use expert-press instead of the default measurement corpus")
 	scale := flags.Float64("scale", 1, fmt.Sprintf("multiplier on the selected corpus, from %g to %g; 0.01 seeds about 200 issues in the default corpus", minScale, maxScale))
 	noMigrate := flags.Bool("no-migrate", false, "do not migrate the database or build its search indexes; use it as somebody else migrated it")
@@ -221,6 +221,7 @@ func Seed(ctx context.Context, options Options) error {
 var laterObjects = []struct {
 	name, held, drop string
 	migration        int
+	function         string
 }{
 	{
 		name: "the view document_block_history", migration: 20261228084004,
@@ -233,10 +234,14 @@ var laterObjects = []struct {
 		drop: `drop view if exists public.document_block_text_store`,
 	},
 	{
-		name: "the functions of an owner's queued windows", migration: 20261230112300,
+		name: "the function embedding_windows_dequeue", migration: 20261230112931, function: "embedding_windows_dequeue",
+		held: `select to_regprocedure('public.embedding_windows_dequeue(text, text, text[])') is not null`,
+		drop: `drop function if exists public.embedding_windows_dequeue(text, text, text[])`,
+	},
+	{
+		name: "the function embedding_queue_windows", migration: 20261230234300, function: "embedding_queue_windows",
 		held: `select to_regprocedure('public.embedding_queue_windows(text, text)') is not null`,
-		drop: `drop function if exists public.embedding_queue_drop_windows(text, text, text[]);
-			drop function if exists public.embedding_queue_windows(text, text)`,
+		drop: `drop function if exists public.embedding_queue_windows(text, text)`,
 	},
 }
 
@@ -257,6 +262,11 @@ func withLaterObjects(ctx context.Context, database *store.Store, fill func() er
 		if readErr != nil {
 			return readErr
 		}
+		if later.function != "" {
+			if made, readErr = createFunctionStatement(made, later.function); readErr != nil {
+				return fmt.Errorf("read %s from migration %d: %w", later.name, later.migration, readErr)
+			}
+		}
 		defer func() {
 			dropping, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 			defer cancel()
@@ -269,6 +279,15 @@ func withLaterObjects(ctx context.Context, database *store.Store, fill func() er
 		}
 	}
 	return fill()
+}
+
+func createFunctionStatement(migration, function string) (string, error) {
+	_, body, found := strings.Cut(migration, "\ncreate function public."+function+"(")
+	body, _, ended := strings.Cut(body, "$$;")
+	if !found || !ended {
+		return "", fmt.Errorf("it holds no statement that makes %s", function)
+	}
+	return "create function public." + function + "(" + body + "$$;", nil
 }
 
 func flagSizes(profile string, scale float64, inboxReader string) (sizes, error) {

@@ -6,7 +6,6 @@ import (
 	"context"
 	"fmt"
 	"net/http"
-	"path/filepath"
 	"reflect"
 	"slices"
 	"testing"
@@ -24,7 +23,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/upkeep"
 	"github.com/sjawhar/envoy/internal/testcleanup"
-	"github.com/sjawhar/envoy/internal/testtmp"
 )
 
 type upkeepStage struct {
@@ -33,7 +31,7 @@ type upkeepStage struct {
 	complete func(*testing.T, *store.Store, *docs.Service)
 }
 
-var upkeepStages = []upkeepStage{{name: "schema-preparation", first: 20261230112000, complete: completeSchemaPreparation}}
+var upkeepStages = []upkeepStage{{name: "schema-preparation", first: 20261230234000, complete: completeSchemaPreparation}}
 
 func completeSchemaPreparation(t *testing.T, db *store.Store, documents *docs.Service) {
 	t.Helper()
@@ -120,13 +118,8 @@ func (s upkeepSource) migrateCopy(t *testing.T, restored *store.Store) {
 
 func restoreDumpOf(t *testing.T, source *store.Store) *store.Store {
 	t.Helper()
-	tools := requireR3RestoreTools(t, source)
-	archive := filepath.Join(testtmp.Dir(t, "dispatch.dump"), "dispatch.dump")
-	r3RunTool(t, tools.dump, source.Pool.Config().ConnString(), "--format=custom", "--no-owner", "--no-comments",
-		"--no-privileges", "--file="+archive)
-	dsn := storetest.Empty(t)
-	r3RunTool(t, tools.restore, dsn, "--no-owner", "--no-privileges", "--exit-on-error", archive)
-	restored, err := store.Open(t.Context(), dsn)
+	clients := storetest.RequireClients(t, source)
+	restored, err := store.Open(t.Context(), clients.Restore(t, clients.Dump(t, source)))
 	if err != nil {
 		t.Fatal(err)
 	}

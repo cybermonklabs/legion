@@ -431,7 +431,7 @@ const inputsLockTimeout = 80 * time.Second
 
 // WholeInputTimeout bounds what reads search upkeep's whole input tables: each statement of the
 // activation's counts fill (fillCounts), and embedqueue's upkeep recount. A fill that it cuts starts
-// the activation over, and no process embeds until an activation has ended.
+// the activation over, and no process embeds queued items until an activation has ended.
 const WholeInputTimeout = 30 * time.Minute
 
 // EndWithClient has the server end a statement within a second of its client's connection closing.

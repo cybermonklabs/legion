@@ -104,7 +104,7 @@ var writingSQLFunctions = map[string]struct{}{
 	"document_blocks_question_revisions":                   {},
 	"document_search_items_queue":                          {},
 	"document_search_term_queue":                           {},
-	"embedding_queue_drop_windows":                         {},
+	"embedding_windows_dequeue":                            {},
 	"embedding_windows_enqueue":                            {},
 	"embeddings_enqueue":                                   {},
 	"embeddings_enqueue_issue":                             {},

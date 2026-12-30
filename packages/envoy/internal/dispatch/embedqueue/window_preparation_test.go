@@ -54,7 +54,7 @@ func TestPreparedRefsWindowEmbedsCurrentTextAfterAModelChange(t *testing.T) {
 		t.Run(fmt.Sprintf("legacy_probe=%t", legacy), func(t *testing.T) {
 			t.Parallel()
 			ctx := t.Context()
-			database := storetest.OpenThrough(t, 20261230112300)
+			database := storetest.OpenThrough(t, 20261230234300)
 			write := seedPreparedWindowDocument(t, database, "MODW", "Model windows", "prepared-notes", "Prepared notes", owner)
 			write("old", "The stored current paragraph.")
 			activateTestQueue(t, database)
@@ -138,7 +138,7 @@ func TestPreparedRefsWindowEmbedsCurrentTextAfterAModelChange(t *testing.T) {
 func TestPreparedWaitingWindowKeepsIncomingCoversThroughActivation(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
-	database := storetest.OpenThrough(t, 20261230112300)
+	database := storetest.OpenThrough(t, 20261230234300)
 	const (
 		owner       = "710b2864-541b-42a2-9b25-874f1f1af52a"
 		windowID    = owner + "#first"

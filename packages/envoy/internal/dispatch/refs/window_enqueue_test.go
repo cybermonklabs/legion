@@ -531,7 +531,7 @@ func TestPreparedRefsWindowWriteRestoresCurrentTextAndIncomingCovers(t *testing.
 	for _, legacy := range []bool{true, false} {
 		t.Run(fmt.Sprintf("legacy_probe=%t", legacy), func(t *testing.T) {
 			t.Parallel()
-			database := storetest.OpenThrough(t, 20261230112300)
+			database := storetest.OpenThrough(t, 20261230234300)
 			windows := []itemblocks.Window{
 				{IDSuffix: "returned", Text: currentText, Covers: []string{"returned", "old"}},
 				{IDSuffix: "stored-blocks", Text: currentText, Covers: []string{"stored-blocks", "old"}},

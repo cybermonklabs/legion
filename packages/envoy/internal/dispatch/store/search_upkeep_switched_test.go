@@ -6,8 +6,8 @@ import (
 )
 
 const (
-	upkeepSwitchedVersion = 20261230112100
-	upkeepSwitchedFile    = "20261230112100_search_upkeep_switched"
+	upkeepSwitchedVersion = 20261230234100
+	upkeepSwitchedFile    = "20261230234100_search_upkeep_switched"
 )
 
 func TestTheSwitchRecordFollowsTheActivationItsMigrationFinds(t *testing.T) {

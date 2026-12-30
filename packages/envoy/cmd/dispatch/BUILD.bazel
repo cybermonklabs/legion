@@ -645,6 +645,7 @@ _DISPATCH_TEST_PARTS = [
         cases = [
             "TestAFullLogPipeHoldsNoReadThatEnrollsTheBrokerSession",
             "TestAFullLogPipeHoldsNoRequestAndHidesNoAbandonedAccessLine",
+            "TestAStopBeforeTheRoutesOpenKeepsItsLinesPastAFullLogQueue",
         ],
         rule = dict(
             name = "dispatch_blocked_log_pipe_test",
@@ -1388,6 +1389,25 @@ dispatch_build_inner(
         "//packages/envoy/internal/dispatch/text:testdata/dispatch-href-references.json",
     ],
     gotags = _BASEBUILD_GOTAGS,
+)
+
+# keep
+go_test_part(
+    name = "history_reader_qualification_test",
+    size = "small",
+    timeout = "short",
+    of = "dispatch_test",
+    args = [
+        "-test.run",
+        anchored(["TestTheHistoryReaderRunQualifiesOnlyWithAPassingHeadAndAFailingBase"]),
+    ],
+    data = [],
+    deadline = 60,
+    env = {},
+    env_inherit = [],
+    gotags = ["basebuild"],
+    services = [],
+    tags = ["no-test-services"],
 )
 
 _CURRENT_COMMIT = "1111111111111111111111111111111111111111"
