@@ -218,17 +218,22 @@ func attemptsRead(t *testing.T, body string) []string {
 	return slices.Compact(found)
 }
 
-func (w *agentWorld) posted(t *testing.T, login, kind, target, delivery string) string {
+func (w *agentWorld) posted(t *testing.T, kind, target, delivery string) string {
 	t.Helper()
 	input := map[string]any{"body": "A question to an agent.", "delivery": delivery}
 	if kind == "message" {
 		input["target"] = target
-		message := apitest.CreateIssueMessage(t, w.Rig.Handler, w.Seen.Issue, input, login)
+		message := apitest.CreateIssueMessage(t, w.Rig.Handler, w.Seen.Issue, input, apitest.SightControl)
 		testserver.SettledMessageDelivery(t, w.Rig.Database, message.ID, 1)
 		return message.ID
 	}
-	input["mentions"] = []map[string]any{{"target": target}, {"target": "person:" + apitest.SightOutsider}, {"target": "person:" + apitest.SightControl}}
-	response := w.as(t, login, http.MethodPost, "/api/v1/issues/"+w.Seen.Issue+"/comments", input)
+	return w.mentioned(t, target, input)
+}
+
+func (w *agentWorld) mentioned(t *testing.T, target string, input map[string]any) string {
+	t.Helper()
+	input["mentions"] = []map[string]any{{"target": target}}
+	response := w.as(t, apitest.SightControl, http.MethodPost, "/api/v1/issues/"+w.Seen.Issue+"/comments", input)
 	if response.Code != http.StatusCreated {
 		t.Fatalf("mention %s: %d %s", target, response.Code, response.Body)
 	}
@@ -263,9 +268,9 @@ func TestADeliveryTellsOfItsAgentOnlyToWhoMaySeeIt(t *testing.T) {
 			} {
 				row.kind = kind
 				if row.twin != "" {
-					row.twin = w.posted(t, apitest.SightControl, kind, row.twin, row.delivery)
+					row.twin = w.posted(t, kind, row.twin, row.delivery)
 				}
-				id := w.posted(t, apitest.SightControl, kind, row.target, row.delivery)
+				id := w.posted(t, kind, row.target, row.delivery)
 				posts[id] = row
 				paths[id] = []string{"/api/v1/" + kind + "s/" + id, "/api/v2/" + kind + "s/" + id}
 				for _, path := range paths[id] {
@@ -330,10 +335,10 @@ func TestADeliverysReasonGoesOutWhereNothingInItIsHidden(t *testing.T) {
 	const lapsed = "role " + openRole + " holder %s lapsed; claim retained (last seen unavailable)"
 	var toRole, toSeen, toSecret, reported string
 	w := newAgentWorld(t, func(w *agentWorld) {
-		toRole = w.posted(t, apitest.SightControl, "comment", "role:"+openRole, "btw")
-		toSeen = w.posted(t, apitest.SightControl, "comment", "session:"+seenAgent, "btw")
-		toSecret = w.posted(t, apitest.SightControl, "comment", "session:"+secretAgent, "btw")
-		reported = w.posted(t, apitest.SightControl, "comment", "session:"+seenAgent, "btw")
+		toRole = w.posted(t, "comment", "role:"+openRole, "btw")
+		toSeen = w.posted(t, "comment", "session:"+seenAgent, "btw")
+		toSecret = w.posted(t, "comment", "session:"+secretAgent, "btw")
+		reported = w.posted(t, "comment", "session:"+seenAgent, "btw")
 		if response := apitest.BearerRequest(t, w.Rig.Handler, http.MethodPost, "/api/v1/comments/"+reported+"/reply", map[string]any{
 			"actor": map[string]any{"kind": "session", "id": seenAgent}, "attempt": 1, "error": report,
 		}); response.Code != http.StatusOK {
@@ -342,9 +347,9 @@ func TestADeliverysReasonGoesOutWhereNothingInItIsHidden(t *testing.T) {
 	})
 	reads := func(what, login, comment, want string) {
 		t.Helper()
-		read := apitest.DecodeBody[model.Comment](t, w.as(t, login, http.MethodGet, "/api/v1/comments/"+comment, nil))
-		if len(read.Deliveries) != 1 || read.Deliveries[0].Error == nil || *read.Deliveries[0].Error != want {
-			t.Errorf("%s as %s reads %+v, want the reason %q", what, login, read.Deliveries, want)
+		read := apitest.DecodeBody[core.CommentRead](t, w.as(t, login, http.MethodGet, "/api/v1/comments/"+comment, nil)).Comment.Deliveries
+		if len(read) != 1 || read[0].Error == nil || *read[0].Error != want {
+			t.Errorf("%s as %s reads %+v, want the reason %q", what, login, read, want)
 		}
 	}
 	type reason struct {
@@ -396,9 +401,15 @@ func TestAListOfPostsTellsOfTheirAgentsOnlyToWhoMaySeeThem(t *testing.T) {
 	var paths []string
 	w := newAgentWorld(t, func(w *agentWorld) {
 		for _, kind := range []string{"comment", "message"} {
-			w.posted(t, apitest.SightControl, kind, "session:"+secretAgent, "steer")
-			w.posted(t, apitest.SightControl, kind, "role:"+openRole, "btw")
-			w.posted(t, apitest.SightControl, kind, "session:"+seenAgent, "steer")
+			w.posted(t, kind, "session:"+secretAgent, "steer")
+			w.posted(t, kind, "role:"+openRole, "btw")
+			w.posted(t, kind, "session:"+seenAgent, "steer")
+		}
+		for _, person := range []string{apitest.SightControl, apitest.SightOutsider} {
+			ask := testserver.SeededID(t, w.Rig, "ask", "/api/v1/issues/"+w.Seen.Issue+"/asks", map[string]any{"question": "Which agent takes it?", "asked_of": person})
+			for _, agent := range []string{secretAgent, seenAgent} {
+				w.mentioned(t, "session:"+agent, map[string]any{"body": "Can this one?", "delivery": "steer", "ask_id": ask})
+			}
 		}
 		paths = []string{
 			"/api/v1/issues/" + w.Seen.Issue + "/comments", "/api/v2/issues/" + w.Seen.Issue + "/comments", "/api/v2/issues/" + w.Seen.Issue + "/comments?limit=5",

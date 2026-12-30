@@ -126,7 +126,7 @@ func newAgentWorld(t *testing.T, whilePublic func(*agentWorld)) *agentWorld {
 	world := &agentWorld{listener: &agentListener{holders: holders, interests: map[string][]string{}}}
 	server := httptest.NewServer(world.listener)
 	testcleanup.Add(t, server.Close)
-	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{TestHooks: true, EnvoyURL: server.URL})
+	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{TestHooks: true, EnvoyURL: server.URL, NoAgentPublisher: true})
 	roles := apitest.HeldRoles{Holders: holders}
 	api.ServerDepsForTest(rig.Served).ResolveWriteDestinations = func(ctx context.Context, envoy func() context.Context, ids []int64) ([]model.WriteEventDestinations, error) {
 		return outbox.SelectWriteDestinations(ctx, envoy, outbox.Deps{Store: rig.Database, RoleClaims: roles, Sessions: roles}, ids)
