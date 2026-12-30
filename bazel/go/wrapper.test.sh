@@ -7,8 +7,8 @@ work=$(mktemp -d "${TEST_TMPDIR:-/tmp}/wrapper.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 
 mkdir "$work/clock" "$work/outputs"
-mkfifo "$work/ready" "$work/hold"
-exec 3<>"$work/ready" 4<>"$work/hold"
+mkfifo "$work/ready"
+exec 3<>"$work/ready"
 export WRAPPER_TEST_WORK=$work
 cat > "$work/inner" <<'SH'
 #!/usr/bin/env bash
@@ -35,9 +35,10 @@ SH
 cat > "$work/late-inner" <<'SH'
 #!/usr/bin/env bash
 bash -c '
+sleep infinity &
 trap '\''printf "child-term\\n" > "$WRAPPER_TEST_WORK/child"; exit 0'\'' TERM
 printf "ready\n" >&3
-read -r -u 4
+wait "$!"
 ' &
 child=$!
 trap 'printf "%s\n" after-term; wait "$child"; exit 2' TERM
