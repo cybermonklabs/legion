@@ -7,7 +7,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
@@ -16,10 +16,10 @@ func (s *referencedBySeed) indexedBlockLinks(document string, version int, at ti
 	s.t.Helper()
 	after := s.lastTupleSeq()
 	markdown := strings.Join(paragraphs, "\n")
-	var blocks []model.ArtifactBlock
+	var blocks []pmdoc.BlockOffset
 	from := 0
 	for index, paragraph := range paragraphs {
-		blocks = append(blocks, model.ArtifactBlock{ID: "b" + strconv.Itoa(index+1), Type: "paragraph", From: from, To: from + len(paragraph)})
+		blocks = append(blocks, pmdoc.BlockOffset{ID: "b" + strconv.Itoa(index+1), Type: "paragraph", From: from, To: from + len(paragraph)})
 		from += len(paragraph) + 1
 	}
 	located := text.ExtractAt(markdown, referencedByOrigins)

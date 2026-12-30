@@ -109,8 +109,11 @@ func TestAWorkerAloneRunsTheVersionPassAndWaitsForAnAPIProcessThatReadsNoDelta(t
 	}
 	awaitDeltas("the worker to write the delta it held back", 1, 2)
 
+	const sweepFinished = `msg="dispatch: version pass sweep finished"`
+	worker.awaitLog(t, sweepFinished)
+
 	for _, role := range []string{"api", "rooms"} {
-		for _, line := range []string{versionPassCall, versionPassWaiting, `msg="dispatch: version pass sweep finished"`} {
+		for _, line := range []string{versionPassCall, versionPassWaiting, sweepFinished} {
 			if servers[role].logged(line) {
 				t.Errorf("the %s process logged a call of the version pass (%s):\n%s", role, line, servers[role].Output.String())
 			}
