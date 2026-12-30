@@ -717,11 +717,7 @@ func (s *Server) PrepareIssueWrite(
 			return IssueWriteResult{}, err
 		}
 		if len(move.changed) > 0 {
-			err = store.AsOwnerIn(ctx, tx, store.OwnerWalksIssueTree, func(owner store.Queryer) (err error) {
-				inheriting, err = refs.IssueInheritingDescendantRows(ctx, owner, key)
-				return err
-			})
-			if err != nil {
+			if inheriting, err = refs.IssueInheritingDescendantRows(ctx, tx, key); err != nil {
 				return IssueWriteResult{}, err
 			}
 		}

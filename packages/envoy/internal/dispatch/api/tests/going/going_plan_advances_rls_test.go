@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 func TestACommandPlanGivesALimitedMemberNoStrategicPriority(t *testing.T) {
@@ -49,6 +50,7 @@ func TestACommandPlanGivesALimitedMemberNoStrategicPriority(t *testing.T) {
 					"issue": issue, "title": title, "advances": []string{}})}
 			}
 			path, client := w.Propose(t, "Rename the ferry work", change(under, "Summer timetable"), change(bare, "Summer prices"))
+			noteRunSources(t, w.Db, strings.TrimPrefix(path, apitest.CommandBarRuns+"/"))
 			plan := w.ReadPlan(t, path)
 			type advances struct {
 				IDs      []string `json:"ids"`
@@ -94,5 +96,15 @@ func TestACommandPlanGivesALimitedMemberNoStrategicPriority(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// noteRunSources stores the run as one that names the projects of all that it read. Only from that shape on does the
+// policy of its plan admit a reader who sees fewer than every project, and a new run has an earlier shape.
+func noteRunSources(t *testing.T, database *store.Store, run string) {
+	t.Helper()
+	apitest.SeedExec(t, database, "the run's shape", `update going_runs set shape = $2 where id = $1::uuid`, run, store.GoingRunShapeWithSources)
+	for _, table := range []string{"going_plans", "going_plan_rows"} {
+		apitest.SeedExec(t, database, "the keys of "+table, `update `+table+` set copied_project_keys = null where run_id = $1::uuid`, run)
 	}
 }
