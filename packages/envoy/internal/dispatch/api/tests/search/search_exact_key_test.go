@@ -469,7 +469,7 @@ func TestAnExactKeySearchKeepsItsRemainingDeadline(t *testing.T) {
 				projectStatement := sent(core.SearchKeyProjectReadableSQLForTest)
 				trace.observe(projectStatement, "project access")
 				trace.observe(sent(page), "key page")
-				accessHeld := trace.HoldStart(t, sent(access.VisibleProjectsSQL))
+				accessHeld := trace.HoldStart(t, access.VisibleProjectsSQL)
 				projectHeld := trace.HoldStart(t, projectStatement)
 				type searchAnswer struct {
 					response displaymodel.SearchResponse
