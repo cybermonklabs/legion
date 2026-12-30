@@ -40,6 +40,7 @@ type copyPrivateIDs struct {
 	seed      uint64
 	keep      map[string]bool
 	words     map[string]string
+	logins    map[string]string
 	keys      map[string]string
 	taken     map[string]bool
 	roles     map[string]string
@@ -466,6 +467,9 @@ func eachWord(s string, fn func(word string)) {
 	}
 }
 
+// copyJSONEscapes undoes the escapes of <, > and & in Go's JSON, whose letters join the word behind them.
+var copyJSONEscapes = strings.NewReplacer(`\u003c`, "<", `\u003e`, ">", `\u0026`, "&")
+
 func (x *copyPrivateIDs) keptWord(word string) bool {
 	if utf8.RuneCountInString(word) < 2 || x.keep[word] {
 		return true
@@ -564,6 +568,14 @@ func scrubPrivateIDs(ctx context.Context, database *store.Store, privateProjects
 	}
 
 	words := map[string]bool{}
+	readWords := func(s string) {
+		eachWord(s, func(word string) {
+			x.taken[strings.ToLower(word)] = true
+			if !x.keptWord(word) {
+				words[word] = true
+			}
+		})
+	}
 	for _, t := range tables {
 		if !t.holds {
 			continue
@@ -574,12 +586,10 @@ func scrubPrivateIDs(ctx context.Context, database *store.Store, privateProjects
 		}
 		var value string
 		if _, err := pgx.ForEachRow(rows, []any{&value}, func() error {
-			eachWord(value, func(word string) {
-				x.taken[strings.ToLower(word)] = true
-				if !x.keptWord(word) {
-					words[word] = true
-				}
-			})
+			readWords(value)
+			if plain := copyJSONEscapes.Replace(value); plain != value {
+				readWords(plain)
+			}
 			return nil
 		}); err != nil {
 			return nil, fmt.Errorf("read the private words of %s: %w", t.name, err)
@@ -590,14 +600,7 @@ func scrubPrivateIDs(ctx context.Context, database *store.Store, privateProjects
 		return nil, err
 	}
 	roleIDs := map[string]bool{}
-	collect := copyVersionMaps{repos: repos, seed: seed, words: func(s string) {
-		eachWord(s, func(word string) {
-			x.taken[strings.ToLower(word)] = true
-			if !x.keptWord(word) {
-				words[word] = true
-			}
-		})
-	}, roles: func(role string) { roleIDs[role] = true }}
+	collect := copyVersionMaps{repos: repos, seed: seed, words: readWords, roles: func(role string) { roleIDs[role] = true }}
 	if err := collect.versionWords(ctx, pool, documents); err != nil {
 		return nil, err
 	}
@@ -1292,6 +1295,13 @@ func (x *copyPrivateIDs) rewriteEventReferences(ctx context.Context, tx pgx.Tx, 
 	return err
 }
 
+// copyValueDocument tells a value tuple's JSON from its plain text. The server casts or decodes the
+// JSON, and the id rule would take its null, and the n of an escaped line break, for a private word's.
+func copyValueDocument(c copyRepoColumn, s string) bool {
+	return c.name == "to_id" && copyRules[c.table].ValueTuplesOf != "" &&
+		(strings.HasPrefix(s, "{") || strings.HasPrefix(s, "[")) && json.Valid([]byte(s))
+}
+
 func (x *copyPrivateIDs) value(c copyRepoColumn, v any) (any, bool, error) {
 	key, text := x.text, x.text
 	switch c.table + "." + c.name {
@@ -1311,7 +1321,7 @@ func (x *copyPrivateIDs) value(c copyRepoColumn, v any) (any, bool, error) {
 				return out, out != s, nil
 			}
 		}
-		if c.typ == "json" || c.typ == "jsonb" {
+		if c.typ == "json" || c.typ == "jsonb" || copyValueDocument(c, s) {
 			return x.jsonText(s, key, text)
 		}
 		out := text(s)
@@ -1628,3 +1638,11 @@ func dropOldKeyRows(ctx context.Context, tx pgx.Tx, byTable map[string][]copyRep
 	}
 	return nil
 }
+
+var copyLogins map[string]map[string]string
+
+var copyLoginWord = regexp.MustCompile(`%[0-9A-Fa-f]{2}|[\pL\p{Nd}]+`)
+
+type copyReadLogins struct{ private, public map[string]bool }
+
+func (x *copyPrivateIDs) nameLogins(*copyReadLogins) error { return nil }

@@ -414,6 +414,7 @@ func TestPrivateVersionCopyParsesDirectivesAcrossArbitraryDeltaCuts(t *testing.T
 		{name: "middle of block id", cut: len(":::check{#quokka")},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			database := storetest.Open(t)
 			ctx := context.Background()
 			artifact := writeContextDeltaFixture(t, database, "DCUT", source, source,
