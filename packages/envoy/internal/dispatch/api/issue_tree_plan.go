@@ -9,6 +9,7 @@ import (
 	"strconv"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/issuetree"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -17,15 +18,15 @@ import (
 func (s *server) writeIssuePlan(w http.ResponseWriter, r *http.Request, key string, source *issuetree.StoreSource, query treeQuery, tx store.Queryer) {
 	answer, err := s.issuePlanPage(r, source, key, query, tx)
 	if errors.Is(err, issuetree.ErrDocumentOrderOwed) {
-		refusal := errorf(apicode.BlockIndexOwed, "the Plan's document order is still being indexed")
-		refusal.retryAfter = blockIndexOwedRetryAfter
+		refusal := core.Errorf(apicode.BlockIndexOwed, "the Plan's document order is still being indexed")
+		refusal.RetryAfter = core.BlockIndexOwedRetryAfter
 		err = refusal
 	}
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	WriteJSON(w, http.StatusOK, answer)
+	core.WriteJSON(w, http.StatusOK, answer)
 }
 
 func (s *server) issuePlanPage(r *http.Request, source *issuetree.StoreSource, key string, query treeQuery, tx store.Queryer) (displaymodel.IssueTreeRead, error) {
@@ -42,7 +43,7 @@ func (s *server) issuePlanPage(r *http.Request, source *issuetree.StoreSource, k
 	start := 0
 	if c := query.cursor; c != nil {
 		if c.Issue != key || c.Branch != "" || c.Snapshot != snapshot || c.Offset <= 0 || c.Offset >= len(plan.Nodes) {
-			return displaymodel.IssueTreeRead{}, errorf(apicode.InvalidQuery, "the Plan cursor no longer matches this view: read its first page again")
+			return displaymodel.IssueTreeRead{}, core.Errorf(apicode.InvalidQuery, "the Plan cursor no longer matches this view: read its first page again")
 		}
 		start = c.Offset
 	}
@@ -60,7 +61,7 @@ func (s *server) issuePlanPage(r *http.Request, source *issuetree.StoreSource, k
 	}
 	used := len(frame) + 1
 	var digits [20]byte
-	textSource := issueTreeTextSource{query: tx, trees: wantsDisplayTrees(r)}
+	textSource := issueTreeTextSource{query: tx, trees: core.WantsDisplayTrees(r)}
 	for i := start; i < end; i++ {
 		node := &plan.Nodes[i]
 		links := plan.Pointers[node.ID]
@@ -73,7 +74,7 @@ func (s *server) issuePlanPage(r *http.Request, source *issuetree.StoreSource, k
 			if err != nil {
 				if errors.Is(err, issuetree.ErrNodeTooLarge) {
 					if i == start {
-						return displaymodel.IssueTreeRead{}, errorf(apicode.TreeNodeTooLarge, "a Plan node cannot fit on a page")
+						return displaymodel.IssueTreeRead{}, core.Errorf(apicode.TreeNodeTooLarge, "a Plan node cannot fit on a page")
 					}
 					break
 				}
@@ -102,7 +103,7 @@ func (s *server) issuePlanPage(r *http.Request, source *issuetree.StoreSource, k
 		if err != nil {
 			if errors.Is(err, issuetree.ErrNodeTooLarge) {
 				if i == start {
-					return displaymodel.IssueTreeRead{}, errorf(apicode.TreeNodeTooLarge, "a Plan node cannot fit on a page")
+					return displaymodel.IssueTreeRead{}, core.Errorf(apicode.TreeNodeTooLarge, "a Plan node cannot fit on a page")
 				}
 				break
 			}

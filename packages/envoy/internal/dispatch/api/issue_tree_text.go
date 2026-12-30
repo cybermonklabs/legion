@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/issuetree"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -115,27 +116,27 @@ func (s *issueTreeTextSource) blockTree(ctx context.Context, node *displaymodel.
 	if err != nil {
 		return nil, false, err
 	}
-	left := placementWorkMax
-	placement := containerPlacements(outermost, []refs.DocumentBlock{block}, []string{node.Text}, &left)[0]
-	var source blockTreeSource
-	if placement.ambiguous || placement.unplaced || strings.Contains(node.Text, "[^") {
+	left := core.PlacementWorkMax
+	placement := core.ContainerPlacements(outermost, []refs.DocumentBlock{block}, []string{node.Text}, &left)[0]
+	var source core.BlockTreeSource
+	if placement.Ambiguous || placement.Unplaced || strings.Contains(node.Text, "[^") {
 		stored, err := s.indexedDocument(ctx, node.Document.ArtifactID)
 		if err != nil {
 			return nil, false, err
 		}
-		called, placed, err := documentFootnoteContext(stored, map[int]drawnText{
-			0: {block: block, text: node.Text, ambiguous: placement.ambiguous, unplaced: placement.unplaced},
+		called, placed, err := core.DocumentFootnoteContext(stored, map[int]core.DrawnText{
+			0: {Block: block, Text: node.Text, Ambiguous: placement.Ambiguous, Unplaced: placement.Unplaced},
 		}, true)
 		if err != nil {
 			return nil, false, err
 		}
 		source = called[0]
 		if prefix, found := placed[0]; found {
-			placement.prefix = prefix
+			placement.Prefix = prefix
 		}
 	}
-	source.piece = true
-	tree, fits := boundedBlockTree(texttrees.ModeOfKind(node.Kind), withoutPrefix(node.Text, placement.prefix), source, allowance)
+	source.Piece = true
+	tree, fits := core.BoundedBlockTree(texttrees.ModeOfKind(node.Kind), core.WithoutPrefix(node.Text, placement.Prefix), source, allowance)
 	return tree, fits, nil
 }
 
@@ -151,7 +152,7 @@ func (s *issueTreeTextSource) indexedDocument(ctx context.Context, artifactID st
 	if err != nil {
 		return versions.Stored{}, fmt.Errorf("read a tree block's indexed revision: %w", err)
 	}
-	stored, err := documentVersionIn(ctx, s.query, artifactID, *version)
+	stored, err := core.DocumentVersionIn(ctx, s.query, artifactID, *version)
 	if err != nil {
 		return versions.Stored{}, err
 	}

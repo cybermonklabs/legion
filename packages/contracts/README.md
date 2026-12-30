@@ -30,9 +30,9 @@ Change the source and regenerate; never edit these by hand.
   `internal/dispatch/webcaps/generated.go` (the unsubscribe capability, kept out of
   `internal/contracts` so that a change to it rebuilds only what reads it),
   `internal/dispatch/text/dashboard-pages.json` (a copy of `src/dashboard-pages.json`, which the
-  server embeds), `internal/dispatch/api/issue_tree_history_fields_generated_test.go` (the
+  server embeds), `internal/dispatch/api/apitest/issue_tree_history_fields_generated.go` (the
   inventory of the issue tree's members at a stored version, from
-  `src/dispatch-api-history-absent.ts`, which only the api package's tests compile),
+  `src/dispatch-api-history-absent.ts` and compiled only with the `testhooks` build tag),
   `listenerwire/legion_project_token_generated.go` (`LegionProjectToken` and
   `ProjectWakeSubject`, from `src/legion-roles.ts` and `src/envoy-native-subjects.ts`),
   `listenerwire/delivery_ready_generated.go` (the `delivery_ready` wake report, `DeliveryReady`,
