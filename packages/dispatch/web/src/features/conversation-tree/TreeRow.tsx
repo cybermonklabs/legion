@@ -1,4 +1,5 @@
 import { InlineTextarea, Popover, PopoverPopup, PopoverTrigger } from "@legion/design/ui";
+import { useQuery } from "@tanstack/react-query";
 import {
   type CSSProperties,
   memo,
@@ -9,7 +10,8 @@ import {
   useRef,
 } from "react";
 
-import type { Actor } from "../../api/types";
+import { issueAsksQuery } from "../../api/queries";
+import type { Actor, Ask } from "../../api/types";
 import { Timestamp } from "../../components/list/age";
 import { type NearCards, useCardNear } from "../../lib/near-cards";
 import { quoteAccentBorder, quoteBodyText } from "../../theme/classes";
@@ -267,15 +269,33 @@ function NarrowKind({
   );
 }
 
+/** True while an open question waits on the agent: the person asked back, so the last word in its
+ *  thread is the person's. Only the question's own row reads it, and only that answer re-draws it. */
+function useAskedBack(issueKey: string, askId: string | undefined): boolean {
+  const asked = useQuery({
+    ...issueAsksQuery(issueKey),
+    enabled: askId !== undefined,
+    select: (asks: readonly Ask[]) => {
+      const ask = askId === undefined ? undefined : asks.find((each) => each.id === askId);
+      return ask?.state === "open" && ask.waiting_on !== undefined && ask.waiting_on !== "human";
+    },
+  });
+  return asked.data === true;
+}
+
 function ByLine({
+  issueKey,
   row,
   note,
 }: {
+  readonly issueKey: string;
   readonly row: Row;
   readonly note: string | undefined;
 }): ReactNode {
   const line = useRef<HTMLSpanElement | null>(null);
-  useFitSteps(line, `${row.state}|${note ?? ""}`);
+  const open = isOpenQuestion(row);
+  const askedBack = useAskedBack(issueKey, open ? row.node.id : undefined);
+  useFitSteps(line, `${row.state}|${note ?? ""}|${askedBack}`);
   return (
     <span
       className="group/fit col-span-full flex min-w-0 py-1 text-xs text-page-muted"
@@ -300,12 +320,18 @@ function ByLine({
             )}
           </>
         )}
-        {isOpenQuestion(row) ? (
-          <span className="text-page-waiting-text">
+        {open ? (
+          /* While the person's word is the last in the thread the question waits on the agent, not
+             on the reader: the by-line says so in the place of "unanswered", and the card draws no
+             line of its own for it, so nothing in the row's height changes. */
+          <span
+            className={askedBack ? undefined : "text-page-waiting-text"}
+            data-tree-open-state={askedBack ? "asked-back" : "unanswered"}
+          >
             {row.by === undefined && row.at === null ? null : (
               <span className="group-data-[fit-who]/fit:hidden"> · </span>
             )}
-            {TREE_WORDS.unanswered}
+            {askedBack ? TREE_WORDS.askedBack : TREE_WORDS.unanswered}
           </span>
         ) : null}
       </span>
@@ -795,7 +821,7 @@ function TreeRowView({
               row={row}
             />
           ) : (
-            <ByLine note={note} row={row} />
+            <ByLine issueKey={issueKey} note={note} row={row} />
           )}
           {closed === undefined ? null : <ClosedLine closed={closed} />}
           {closed === undefined || closed.reason.trim() === "" ? null : (
