@@ -41,6 +41,7 @@ import { asSession, OTHER_SESSION, replyRowId, THREAD_SESSION } from "./inbox-th
 import { sql } from "./psql";
 import { sqlLiteral } from "./seed";
 import { expect, test } from "./test";
+import { expectNothingLater, watchLoad } from "./traffic";
 import { asUser } from "./users";
 
 const ISSUE_TITLE = "Mirror catch-up after a restart";
@@ -673,6 +674,67 @@ test("the address of a thread the daemon started, which the list never draws, an
         .soft(pane(page).getByText(words).first(), `the address of ${what} opens it`)
         .toBeVisible();
     }
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): it seeds 101 threads and an ask, and runs the page's clock until it starts no request.
+test("a first load of the Threads tab reads one page of each kind of thread, no older page and no list of every ask, in at most 40 requests and 2 MB of JSON, and starts nothing later", async ({
+  browser,
+}, testInfo) => {
+  const { key } = await seedMirrors(101);
+  await setLiveSessions([THREAD_SESSION]);
+  const ask = await createAsk(
+    key,
+    { question: "Keep the mirror's checkpoint interval at 500?" },
+    asSession()
+  );
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.setViewportSize({ height: 900, width: 1440 });
+    const traffic = await watchLoad(page);
+    const sizes: Promise<number>[] = [];
+    page.on("response", (response) => {
+      if (!(response.headers()["content-type"] ?? "").includes("application/json")) return;
+      sizes.push(
+        response.body().then(
+          (body) => body.byteLength,
+          () => 0
+        )
+      );
+    });
+    await expectNothingLater(page, traffic, async () => {
+      await page.goto(threadsAt(key));
+      await expect(list(page).locator("[data-inbox-row]")).toHaveCount(20);
+      await expect(
+        row(page, ask.id, { ask: ask.id }),
+        "the ask is the newest thread"
+      ).toBeVisible();
+      await expect(list(page).getByRole("button", { name: "Show more (82 left)" })).toBeVisible();
+    });
+    const bytes = (await Promise.all(sizes)).reduce((sum, size) => sum + size, 0);
+    const routes = JSON.stringify(traffic.byRoute());
+    testInfo.annotations.push({
+      description: `${traffic.total()} requests under /api/, ${bytes} bytes of JSON: ${routes}`,
+      type: "first load",
+    });
+    const threadReads = traffic.requests
+      .map((sent) => new URL(sent.path, "http://dispatch"))
+      .filter((url) => /^\/api\/v1\/issues\/[^/]+\/(asks|comments|messages)$/u.test(url.pathname));
+    expect.soft(
+      threadReads.filter((url) => url.searchParams.has("before")).map(String),
+      "the first load reads no older page"
+    ).toEqual([]);
+    expect.soft(
+      threadReads
+        .filter((url) => url.pathname.endsWith("/asks") && url.searchParams.get("thread") !== "1")
+        .map(String),
+      "the first load reads no list of every ask"
+    ).toEqual([]);
+    expect.soft(traffic.total(), `requests under /api/: ${routes}`).toBeLessThanOrEqual(40);
+    expect.soft(bytes, "bytes of JSON").toBeLessThanOrEqual(2_000_000);
   } finally {
     await alice.close();
   }
