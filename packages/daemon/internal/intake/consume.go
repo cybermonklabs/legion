@@ -780,7 +780,6 @@ func readOneByOne(ctx context.Context, consumer jetstream.Consumer, names consum
 			}
 			return stopped
 		case <-broke:
-		case <-silent:
 		}
 		reading.Drain()
 		select {
