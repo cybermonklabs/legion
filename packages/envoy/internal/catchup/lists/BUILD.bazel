@@ -15,6 +15,7 @@ go_library(
         "record.go",
         "renew.go",
         "settle.go",
+        "signatures.go",
         "write.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/catchup/lists",
