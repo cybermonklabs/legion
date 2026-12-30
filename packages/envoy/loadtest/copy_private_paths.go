@@ -487,7 +487,7 @@ func readCopyTitleLabel(repo, head, title string, pulls []*copyPathPull) (copyPa
 		}
 		rest := fmt.Sprintf(" in #%d", pull.number)
 		for _, path := range pull.files {
-			if clipped, _ := text.HeadBytes(l.lead+path+rest, copyTitleBytes); clipped == title {
+			if l.lead+path+rest == title {
 				return copyPathLabel{repo: repo, lead: l.lead, path: path, rest: rest, number: pull.number, pull: pull}, true
 			}
 		}
