@@ -175,7 +175,7 @@ func handOffOrKeepRoleSend(ctx context.Context, w http.ResponseWriter, d *listen
 }
 
 func keepRoleSend(w http.ResponseWriter, d *listenerDeps, record *requestRecord, charge *senderCharge, item *contracts.Envelope, sender requestSender, target, holder string, expectsReply json.RawMessage, keep bus.Keep) {
-	kept, err := keepForNextHolder(*d.delivery, item.Role, *item, bus.ForwardKeep(item.Topic, keep))
+	kept, err := keepForNextHolder(*d.delivery, item.Role, *item, keep)
 	reportRoleWake(d, d.delivery.logger, item.Role, err == nil)
 	if err != nil {
 		charge.keepFailed(err)

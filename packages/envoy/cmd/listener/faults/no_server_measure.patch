@@ -1,8 +1,10 @@
 --- a/packages/envoy/cmd/listener/finished_body_limit.go
 +++ b/packages/envoy/cmd/listener/finished_body_limit.go
-@@ -41,2 +41,5 @@
- func (d *listenerDeps) tooLargeToPublish(item contracts.Envelope, byKey bool) error {
+@@ -40,4 +40,7 @@
+ 
+ func (d *listenerDeps) tooLargeToPublish(item contracts.Envelope, msgID string, serverLimit func(contracts.Envelope, string) error) error {
 +	if d.finishedBodyLimit {
 +		return d.stampedTooLarge(item)
 +	}
- 	var err error
+ 	if err := serverLimit(item, msgID); err != nil {
+ 		return err

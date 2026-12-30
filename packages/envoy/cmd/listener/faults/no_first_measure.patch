@@ -1,7 +1,7 @@
 --- a/packages/envoy/cmd/listener/finished_body_limit.go
 +++ b/packages/envoy/cmd/listener/finished_body_limit.go
-@@ -48,7 +48,7 @@
- 	if err != nil {
+@@ -42,7 +42,7 @@
+ 	if err := serverLimit(item, msgID); err != nil {
  		return err
  	}
 -	return d.stampedTooLarge(item)

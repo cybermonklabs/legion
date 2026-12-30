@@ -97,7 +97,11 @@ func projectAgentMailIsHandedOver(t *testing.T, replaces bool) {
 		requireOneHandedCopy(t, rig.harness.client, projectAgentNext, eventID, origins[eventID])
 	}
 	received := rig.watch(t, next, projectAgentNext, copiesRole, want...)
-	copiesRequireEach(t, received, projectAgentNext, want...)
+	for _, eventID := range want {
+		if got := received[eventID]; got != 1 {
+			t.Errorf("%s received the message %s of %s %d times, want once; it received %v", projectAgentNext, eventID, origins[eventID], got, received)
+		}
+	}
 	copiesRequireNone(t, received, projectAgentNext, forged...)
 	if !replaces {
 		copiesRequireNone(t, received, projectAgentNext, direct...)
@@ -154,7 +158,9 @@ func projectAgentMailThroughTheEdge(t *testing.T) {
 			requireOneHandedCopy(t, rig.owner.harness.client, projectAgentNext, item.EventID, subject)
 			switch {
 			case row.project == contracts.NoProject || slices.Contains(row.socket, row.project):
-				rig.requireTaken(t, client, projectAgentNext, item.EventID)
+				marker, _ := rig.owner.storeEvent(t, contracts.LegacyAgentSubject(projectAgentNext))
+				requireHosted(t, client, item.EventID)
+				requireHosted(t, client, marker.EventID)
 			case slices.Contains(row.relay, row.project):
 				rig.requireWithheldAtTheSocket(t, client, tap, projectAgentNext, item.EventID, subject)
 			default:
@@ -260,25 +266,14 @@ func dispatchCopiesReachTheEdgeSessionThatTakesTheRole(t *testing.T) {
 			}
 			requireOneHandedCopy(t, owner.client, projectAgentNext, item.EventID, subject)
 			if row.reaches {
-				rig.requireTaken(t, client, projectAgentNext, item.EventID)
+				marker, _ := rig.owner.storeEvent(t, contracts.LegacyAgentSubject(projectAgentNext))
+				requireHosted(t, client, item.EventID)
+				requireHosted(t, client, marker.EventID)
 				return
 			}
 			rig.requireWithheldAtTheSocket(t, client, tap, projectAgentNext, item.EventID, subject)
 		})
 	}
-}
-
-func (rig *relayScopeRig) requireTaken(t *testing.T, client *relaySocketClient, sessionID, eventID string) {
-	t.Helper()
-	marker, _ := rig.owner.storeEvent(t, contracts.LegacyAgentSubject(sessionID))
-	frame := nextMsgFrame(t, client)
-	if got := envelopeOf(t, frame).EventID; got == marker.EventID {
-		t.Fatalf("the edge withheld %s from %s: the host's next frame is the marker %s", eventID, sessionID, marker.EventID)
-	} else if got != eventID {
-		t.Fatalf("the host's next frame carries %s, want %s", got, eventID)
-	}
-	client.pub(frame.Reply, bus.RelayReplyDone)
-	requireHosted(t, client, marker.EventID)
 }
 
 func steeredRegistration(t *testing.T, sessionID string) string {

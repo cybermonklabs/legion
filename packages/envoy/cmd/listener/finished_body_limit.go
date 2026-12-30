@@ -38,14 +38,8 @@ func finishedBodyTooLarge(item contracts.Envelope) error {
 	return finishedBodySizeError(size)
 }
 
-func (d *listenerDeps) tooLargeToPublish(item contracts.Envelope, byKey bool) error {
-	var err error
-	if byKey {
-		err = d.client.TooLargeToPublishByKey(item)
-	} else {
-		err = d.client.TooLargeToPublish(item)
-	}
-	if err != nil {
+func (d *listenerDeps) tooLargeToPublish(item contracts.Envelope, msgID string, serverLimit func(contracts.Envelope, string) error) error {
+	if err := serverLimit(item, msgID); err != nil {
 		return err
 	}
 	return d.stampedTooLarge(item)

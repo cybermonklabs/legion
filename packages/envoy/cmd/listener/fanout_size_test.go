@@ -104,7 +104,7 @@ func TestFinishedBodyLimitKeepsTheKeyedWireLimitBeforeTheSenderCharge(t *testing
 	if _, large, err := copyrules.FinishedBody(item); err != nil || large {
 		t.Fatalf("keyed fixture finished body: large %t, %v", large, err)
 	}
-	if err := client.TooLargeToPublishByKey(item); err == nil {
+	if err := client.TooLargeToPublishAs(item, bus.KeyedMsgID(item, item.Topic)); err == nil {
 		t.Fatal("keyed fixture fits the wire limit")
 	}
 	call := func(fields map[string]any) (int, map[string]any) {
