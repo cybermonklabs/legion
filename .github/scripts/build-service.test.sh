@@ -66,6 +66,7 @@ SH
 cat > "$work/bin/dig" << 'SH'
 #!/usr/bin/env bash
 [[ -n ${FAKE_DIG_ROOT:-} ]] && { printf '%s\n' . 1.25; exit 0; }
+[[ -n ${FAKE_DIG_FAIL:-} ]] && { printf '%s\n' 10.9.8.7; exit 7; }
 [[ -z ${FAKE_DIG_EMPTY:-} && " $* " == *' @10.0.0.53 buildbarn.private.test A '* ]] && printf '%s\n' ';; comment' 10.9.8.7
 exit 0
 SH
@@ -553,6 +554,13 @@ check "exits 1" "$(is "$status" 1)"
 check "prints no option" "$(is "$out" '')"
 check "pins nothing" "$(is "$(cat "$work/hosts-root" 2> /dev/null || true)" '')"
 check "lists nothing for redaction" "$(is "$(cat "$runner/build-service/redact" 2> /dev/null || true)" '')"
+
+echo "With BUILD_SERVICE_TAILNET, a lookup that prints an address and then fails ends the sign-in with an error:"
+run BUILD_SERVICE="$secret" BUILD_SERVICE_TAILNET="$tailnet" FAKE_HOSTS="$work/hosts-fail" FAKE_DIG_FAIL=1 "${oidc[@]}"
+check "exits 1" "$(is "$status" 1)"
+check "prints no option" "$(is "$out" '')"
+check "reports the failure" "$(contains "$err" '::error::Build service: the sign-in failed')"
+check "pins nothing" "$(is "$(cat "$work/hosts-fail" 2> /dev/null || true)" '')"
 
 echo "tailnet prints join=true and masks each value only when the run has BUILD_SERVICE_TAILNET:"
 tailnet_run() {

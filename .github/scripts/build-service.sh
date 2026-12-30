@@ -64,7 +64,7 @@ sign_in() {
     mask "$value"
     printf -v "$key" '%s' "$value"
   done
-  local audience github federated as access name endpoint host from=endpoint resolver address
+  local audience github federated as access name endpoint host from=endpoint resolver address answers line
   [[ -z ${BUILD_SERVICE_TAILNET:-} ]] || from=buildbarn-endpoint
   # The provider's condition, in agent-infra where no pull request of this repository can edit it,
   # admits this repository's runs on GitHub-hosted runners.
@@ -94,11 +94,14 @@ sign_in() {
   if [[ -n ${BUILD_SERVICE_TAILNET:-} ]]; then
     resolver=$(jq -er '.resolver | strings | select(. != "")' <<< "$BUILD_SERVICE_TAILNET")
     mask "$resolver"
-    # Only a dotted-quad address passes: dig +short also prints CNAME targets, and "." among them.
-    while read -r address; do
-      [[ $address =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]] && break
-    done < <(dig +short +time=5 +tries=3 "@$resolver" "$host" A)
-    [[ $address =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]]
+    # A failed lookup fails the sign-in. Only a dotted-quad answer passes: dig +short also prints
+    # CNAME targets, and "." among them.
+    answers=$(dig +short +time=5 +tries=3 "@$resolver" "$host" A)
+    address=
+    while read -r line; do
+      if [[ $line =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]]; then address=$line && break; fi
+    done <<< "$answers"
+    [[ -n $address ]]
     mask "$address"
     printf '%s %s\n' "$address" "$host" | sudo tee -a /etc/hosts > /dev/null
   fi
