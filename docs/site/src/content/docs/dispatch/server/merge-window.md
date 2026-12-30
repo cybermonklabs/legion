@@ -71,7 +71,7 @@ The intake settles a review of a repository outside the window before it decodes
 NATS advances a durable's acknowledgement floor only on subjects that the durable takes, and the stream also carries other lanes.
 A caught-up delivery durable can therefore stay below the stream's last sequence, so the repair pass also takes a bound durable with nothing pending or unacknowledged as caught up.
 A partial read moves `read_at` to the pass's start only where it made every read owed at the repository's turn and the delivery durable counts as caught up at that turn.
-A partial read that leaves `read_at` has the next pass read the repository whole, except where its only reason is a repair read that failed, so a repository whose GitHub reads fail still gives way after `GitHubReadBound`.
+A partial read that finishes and leaves `read_at` has the next pass read the repository whole, except where its only reason is a repair read that failed, so a repository whose GitHub reads fail still gives way after `GitHubReadBound`.
 A complete read ends each repair owed before it began whose pull request it read, a `mergeable` repair only where GitHub answered `MERGEABLE` or `CONFLICTING`; a repair owed again during the read, and one of a pull request that the read passed over, stay owed.
 The `dispatch: merge window repository repair` line's `uncounted` field lists why a partial read left `read_at`: more pull requests owed than one pass reads (`windowRepairReads`), a repair read that failed, an unread CODEOWNERS file, or events not applied through the pass's start.
 The window keys its own `mergeable` answers by head and base branch name, not by the base commit, so after a push to the base each of them is GitHub's at the old base.

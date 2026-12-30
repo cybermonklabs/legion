@@ -389,7 +389,8 @@ func (r *WindowReconcile) endWindowRepairs(ctx context.Context, repo string, owe
 		delete from merge_window_repairs d using unnest($2::int[], $3::timestamptz[]) as read(number, owed_at)
 		where d.repo = $1 and d.number = read.number and d.owed_at = read.owed_at
 			and exists (select from pull_request_window_facts f where f.repo = d.repo and f.number = d.number and f.mergeable_read_at >= $4
-				and (d.reason <> $5 or f.mergeable_head = f.head_sha or f.conflicting_head = f.head_sha))`,
+				and (d.reason <> $5 or f.mergeable_head = f.head_sha
+					or f.conflicting_head = f.head_sha and f.conflicting_base_ref = f.stack_base))`,
 		repo, owed.numbers, owed.owedAt, owed.at, windowRepairMergeable)
 	return err
 }
