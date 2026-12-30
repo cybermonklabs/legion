@@ -769,8 +769,7 @@ export function codexQueueReader(command: CodexCommand): CodexQueueReader {
         const said = messageFor(error)
         if (
           said === `thread/queue/list: thread not found: ${threadId}` ||
-          said.endsWith(`no rollout found for thread id ${threadId}`) ||
-          said.startsWith(`thread/queue/list: session ${threadId} is archived.`)
+          said.endsWith(`no rollout found for thread id ${threadId}`)
         ) {
           return []
         }
