@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package docs
 
 import (
@@ -36,7 +38,6 @@ const (
 	heldEdit       = "THE EDIT THE STORE DOES NOT HOLD YET"
 	secondHeldEdit = "THE SECOND EDIT THE STORE DOES NOT HOLD YET"
 	broadcastBytes = "BYTES THE ROOM BROADCASTS AND NEVER APPLIES"
-	hocuspocusAuth = 2
 )
 
 type storeHoldRig struct {

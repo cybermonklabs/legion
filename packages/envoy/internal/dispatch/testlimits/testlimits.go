@@ -47,8 +47,7 @@ const FewestProcesses = MaxProcessesAtOnce
 
 // RequiredConnections is what MaxProcessesAtOnce Dispatch processes running all roles would open
 // together at the default pool sizes, store.ConnectionsPerProcess each: without the test hooks'
-// listener a process started with DISPATCH_TEST_HOOKS=1 holds besides
-// (store.ConnectionsPerTestProcess).
+// listener dispatchd-test holds besides (store.ConnectionsPerTestProcess).
 const RequiredConnections = MaxProcessesAtOnce * store.ConnectionsPerProcess
 
 // SuiteHeadroom is the connections a test suite opens outside any Dispatch process: each
