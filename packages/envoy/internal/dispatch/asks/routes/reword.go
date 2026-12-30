@@ -88,7 +88,7 @@ func (h *Routes) reword(w http.ResponseWriter, r *http.Request, input EditAskInp
 	}
 	editor := asking.Editor{}
 	var ok bool
-	if editor.Who, ok = h.writer(w, r, input.Actor); !ok {
+	if editor.Who, _, ok = h.writerOrPerson(w, r, input.Actor); !ok {
 		return asks.Ask{}, false
 	}
 	id, ok := h.askID(w, r)
