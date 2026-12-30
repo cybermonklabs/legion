@@ -901,7 +901,7 @@ func (s *scanner) groupHasCopy(find func(int) int, i int) bool {
 func (s *scanner) decideGroup(group []int, how joined) (Record, bool) {
 	var e, quoted evidence
 	var markClass string
-	hasMark, identified, raw := false, false, false
+	hasMark, identified := false, false
 	record := Record{Credential: UnknownCredential, Line: s.prints[group[0]].line}
 	markCredential := ""
 	for _, i := range group {
@@ -913,7 +913,6 @@ func (s *scanner) decideGroup(group []int, how joined) (Record, bool) {
 			record.Request = p.request
 		}
 		if p.mark == nil {
-			raw = true
 			e |= p.atoms
 			if specificity(p.credential) > specificity(record.Credential) {
 				record.Credential = p.credential
@@ -960,7 +959,6 @@ func (s *scanner) decideGroup(group []int, how joined) (Record, bool) {
 	default:
 		record.Identity = IdentityLine
 	}
-	_ = raw
 	return record, true
 }
 
