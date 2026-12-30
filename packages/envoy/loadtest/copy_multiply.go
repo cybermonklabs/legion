@@ -1366,7 +1366,7 @@ func (meta *copyTableMeta) replicaInsertSQL(rule copyTableRule, remapped []copyC
 	var sets []string
 	for _, col := range cols {
 		name := strings.Trim(col, `"`)
-		if !slices.Contains(meta.PK, name) && !slices.Contains(rule.ActorCols, name) && !slices.Contains(rule.TopicCols, name) && !slices.Contains(rule.TargetCols, name) {
+		if !slices.Contains(meta.PK, name) && !meta.column(name).Serial && !slices.Contains(rule.ActorCols, name) && !slices.Contains(rule.TopicCols, name) && !slices.Contains(rule.TargetCols, name) {
 			sets = append(sets, fmt.Sprintf("%s = excluded.%s", col, col))
 		}
 	}
