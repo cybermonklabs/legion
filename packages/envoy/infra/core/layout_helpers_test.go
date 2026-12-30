@@ -18,7 +18,7 @@ import (
 	"github.com/sjawhar/envoy/topology"
 )
 
-var layoutSteps = []natslayout.Step{natslayout.StepContainment}
+var layoutSteps = []natslayout.Step{natslayout.StepSession}
 
 func declaredStep(t *testing.T, step natslayout.Step, in natslayout.Inputs) natslayout.Layout {
 	t.Helper()

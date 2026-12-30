@@ -98,21 +98,21 @@ func TestNoCutWriterWritesAFamilyThroughTheContextAlias(t *testing.T) {
 	t.Parallel()
 	const target = "notifications.envoy.kept.session.p.s"
 	store := epochOwner(natslayout.StoreAccount)
-	side := &rigStatic{name: "layout-admin-jetstream", account: natslayout.JetStreamAccount, grant: adminGrant}
-	requester := &rigStatic{name: "fixture-alias-requester", account: natslayout.JetStreamAccount,
+	side := &rigStatic{name: "layout-admin-jetstream", account: natslayout.GlobalAccount, grant: adminGrant}
+	requester := &rigStatic{name: "fixture-alias-requester", account: natslayout.GlobalAccount,
 		grant: natsgrant.Permissions{Publish: []string{epochAPI + ".>"}, Subscribe: []string{"_INBOX.>"}}}
 	everything := everythingIn(natslayout.ClientsAccount)
 	added := []*rigStatic{store, side, requester, everything}
-	cut := reviewed.CutWriters(string(natslayout.StepContainment))
+	cut := reviewed.CutWriters(string(natslayout.StepSession))
 	require.NotEmpty(t, cut, "reviewed holds no cut writer grant at the containment cut")
 	writers := map[string]*rigStatic{}
 	for occupant, grant := range cut {
 		name := occupant.Kind + "-" + occupant.User
-		writers[name] = &rigStatic{name: "fixture-cut-" + name, account: natslayout.JetStreamAccount, grant: grant}
+		writers[name] = &rigStatic{name: "fixture-cut-" + name, account: natslayout.GlobalAccount, grant: grant}
 		added = append(added, writers[name])
 	}
 	l, s := startContextRig(t, nil, false, added...)
-	require.Equal(t, natslayout.JetStreamAccount, holderOf(t, l, bus.Stream))
+	require.Equal(t, natslayout.GlobalAccount, holderOf(t, l, bus.Stream))
 	createEpoch(t, static(t, s.url, store.name, store.seed).Conn)
 	notifications := createIn(t, static(t, s.url, side.name, side.seed).Conn, "ENVOY_NOTIFICATIONS", bus.StreamCarriedSubjects()...)
 	aliases := []string{contextInfoRow.Local, contextResetRow.Local}
@@ -169,7 +169,7 @@ func TestNoCutWriterWritesAFamilyThroughTheContextAlias(t *testing.T) {
 // unchanged; the twin, the control store's own side, stores each there (control).
 func TestCatchupsRecordsLandInTheStreamsNamedForThem(t *testing.T) {
 	t.Parallel()
-	step := natslayout.StepContainment
+	step := natslayout.StepSession
 	in := catchupInputs(t, nil)
 	l := declaredStep(t, step, in)
 	sides, added := storeSides(t, l, bus.Stream, topology.ControlStream)
@@ -263,7 +263,7 @@ func TestTheReviewedFanoutGrantReadsItsBuckets(t *testing.T) {
 	buckets := []string{"KV_envoy_presence", "KV_envoy_session_positions"}
 	reader := func(t *testing.T, mutate func(*natslayout.Layout)) *rigClient {
 		t.Helper()
-		h := newRigHub(t, natslayout.StepContainment)
+		h := newRigHub(t, natslayout.StepSession)
 		l := h.layout(t, nil)
 		if mutate != nil {
 			mutate(&l)

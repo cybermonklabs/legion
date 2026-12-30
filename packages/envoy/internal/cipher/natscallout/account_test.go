@@ -14,12 +14,11 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natscred"
-	"github.com/sjawhar/envoy/natslayout"
 )
 
 const (
 	envoyAccount     = "ENVOY"
-	jetStreamAccount = natslayout.JetStreamAccount
+	jetStreamAccount = "STORES"
 )
 
 func connectWithServiceToken(t *testing.T, url, raw string) (*nats.Conn, error) {
@@ -82,10 +81,9 @@ func TestTheAnswerNamesTheConfiguredAccount(t *testing.T) {
 	seed, err := user.Seed()
 	require.NoError(t, err)
 	for name, raw := range map[string]string{
-		"two tokens":            "a.b",
-		"a space":               "ENVOY X",
-		"the JetStream account": jetStreamAccount,
-		"an nkey seed":          string(seed),
+		"two tokens":   "a.b",
+		"a space":      "ENVOY X",
+		"an nkey seed": string(seed),
 	} {
 		t.Run("refused "+name, func(t *testing.T) {
 			settings := serviceSettings(t, "nats://127.0.0.1:1", testnats.NewCalloutKeys(t))
@@ -95,9 +93,7 @@ func TestTheAnswerNamesTheConfiguredAccount(t *testing.T) {
 				service.Close()
 			}
 			require.ErrorContains(t, err, config.NATSAccountVariable)
-			if raw != jetStreamAccount {
-				require.NotContains(t, err.Error(), raw, "the refusal prints the value it refused")
-			}
+			require.NotContains(t, err.Error(), raw, "the refusal prints the value it refused")
 		})
 	}
 }

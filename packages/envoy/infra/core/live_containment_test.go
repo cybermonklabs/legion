@@ -91,7 +91,7 @@ func TestARefusedPlacementLetsAPushConsumerLand(t *testing.T) {
 	}
 	t.Run("restart-context-records-in-notifications", func(t *testing.T) {
 		t.Parallel()
-		r := startPushRig(t, moved(kvStream(native.ContextRecordsBucket), natslayout.JetStreamAccount))
+		r := startPushRig(t, moved(kvStream(native.ContextRecordsBucket), natslayout.GlobalAccount))
 		r.aimEphemerals(t)
 		target := r.target(t, "context-record")
 		testwait.Span(t, noAnswer, pushWhy)
@@ -112,11 +112,11 @@ func TestARefusedPlacementLetsAPushConsumerLand(t *testing.T) {
 		mutate func(*testing.T, *natslayout.Layout)
 		lands  string
 	}{
-		{"context-records-in-notifications", moved(kvStream(native.ContextRecordsBucket), natslayout.JetStreamAccount), "context-record"},
+		{"context-records-in-notifications", moved(kvStream(native.ContextRecordsBucket), natslayout.GlobalAccount), "context-record"},
 		{"roles-in-legacy", moved(kvStream(bus.RoleClaimBucket), natslayout.LegacyAccount), "role-claim"},
 		{"redelivery-in-legacy", moved(kvStream(bus.WebhookRedeliveryBucket), natslayout.LegacyAccount), "redelivery-pending"},
 		{"ci-state-in-legacy", moved(kvStream(bus.CIStateBucket), natslayout.LegacyAccount), "ci-state"},
-		{"mailboxes-in-notifications", moved(native.MailboxStream, natslayout.JetStreamAccount), "role-mailbox"},
+		{"mailboxes-in-notifications", moved(native.MailboxStream, natslayout.GlobalAccount), "role-mailbox"},
 		{"leases-and-succession-together", moved(kvStream(bus.RoleSuccessionBucket), natslayout.RoleLeasesAccount), "role-lease"},
 		{"shared-delivery-prefix", func(t *testing.T, l *natslayout.Layout) {
 			layoutStreamImport(t, l, natslayout.ClientsAccount, natslayout.CIStateAccount, natsgrant.ListenerAccountReplyPattern(natslayout.AccountWord(natslayout.LegacyAccount)), natslayout.SameName())
@@ -211,7 +211,7 @@ type pushAttacker struct {
 
 func listenerAttacker(t *testing.T, l natslayout.Layout, kind, id string) *pushAttacker {
 	t.Helper()
-	grant := reviewed.CutWriters(string(natslayout.StepContainment))[reviewed.Occupant{Kind: kind, User: natscred.ServiceUser}]
+	grant := reviewed.CutWriters(string(natslayout.StepSession))[reviewed.Occupant{Kind: kind, User: natscred.ServiceUser}]
 	create := "$JS.API.CONSUMER.CREATE." + bus.Stream + "."
 	creates := slices.DeleteFunc(slices.Clone(grant.Publish), func(allow string) bool { return !strings.HasPrefix(allow, create) })
 	require.NotEmpty(t, creates, "reviewed's %s writer set at the containment cut creates no consumer on %s", kind, bus.Stream)
@@ -231,7 +231,7 @@ func listenerAttacker(t *testing.T, l natslayout.Layout, kind, id string) *pushA
 
 func collectorAttacker(t *testing.T, l natslayout.Layout) (a *pushAttacker, stream, consumer string) {
 	t.Helper()
-	grant := reviewed.CutWriters(string(natslayout.StepContainment))[reviewed.Occupant{Kind: natslayout.KindStatic, User: reviewed.IdentityRoleMarkerCollector}]
+	grant := reviewed.CutWriters(string(natslayout.StepSession))[reviewed.Occupant{Kind: natslayout.KindStatic, User: reviewed.IdentityRoleMarkerCollector}]
 	require.NotEmpty(t, grant.Publish, "reviewed holds no role marker collector at the containment cut")
 	tokens := strings.Split(grant.Publish[0], ".")
 	require.Len(t, tokens, 6, "the collector's first create %s names no stream and consumer", grant.Publish[0])
@@ -292,7 +292,7 @@ type pushRig struct {
 
 func startPushRig(t *testing.T, mutate func(*testing.T, *natslayout.Layout)) *pushRig {
 	t.Helper()
-	h := newRigHub(t, natslayout.StepContainment)
+	h := newRigHub(t, natslayout.StepSession)
 	in := contextInputs()
 	r := &pushRig{declared: h.layout(t, &in), l: h.layout(t, &in), queued: map[string][]string{}, own: map[string]map[string]bool{}}
 	if mutate != nil {

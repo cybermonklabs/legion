@@ -9,28 +9,28 @@ import (
 	"github.com/sjawhar/envoy/topology"
 )
 
-// The accounts the containment cut declares. JETSTREAM holds the notification stream, and the nine
-// store accounts after INTAKE hold the other stores. CLIENTS is the callout account, where every
-// client the step places nowhere else sits. Every other account holds the identities that must not
-// share an account with CLIENTS' clients.
+// GlobalAccount is nats-server's global account. With no layout every store and client sits in it.
+// The session step declares it with the stores a stack has today, and every program stays in it
+// until the stack's setting names its kind (Kinds).
+const GlobalAccount = "$G"
+
+// The other accounts the session step declares. MAILBOXES, ROLELEASES, ROLESUCCESSION and STORE hold
+// the stores no stack had before the step. SESSION holds every session, and CLIENTS every program
+// without an account of its own. Every other account holds the identities that must not share an
+// account with CLIENTS' clients.
 const (
-	JetStreamAccount      = "JETSTREAM"
 	ClientsAccount        = "CLIENTS"
+	SessionAccount        = "SESSION"
 	ClickHouseAccount     = "CLICKHOUSE"
 	RoleAccount           = "ROLE"
 	FanoutAccount         = "FANOUT"
 	CatchupStoreAccount   = "CATCHUP_STORE"
-	ServingAccount        = "SERVING"
 	IntakeAccount         = "INTAKE"
 	BrokerWakeAccount     = "BROKER_WAKE"
+	TopologyAccount       = "TOPOLOGY"
 	MailboxesAccount      = "MAILBOXES"
-	LegacyAccount         = "LEGACY"
-	RoleClaimsAccount     = "ROLECLAIMS"
-	CIStateAccount        = "CISTATE"
 	RoleLeasesAccount     = "ROLELEASES"
 	RoleSuccessionAccount = "ROLESUCCESSION"
-	PresenceAccount       = "PRESENCE"
-	RedeliveryAccount     = "REDELIVERY"
 	StoreAccount          = "STORE"
 )
 
@@ -38,21 +38,13 @@ const (
 // sits in it with a layout and without one.
 const SystemAccount = "$SYS"
 
-// SourceGlobal is nats-server's global account, where every store and client sits with no layout.
-// It is only ever a move's source: an accounts block cannot declare it, and a layout places no user
-// in it, since it loses JetStream as soon as the render declares any account.
-const SourceGlobal = "$G"
-
 const readerAccountPrefix = "READER_"
 
 // ReaderAccount is the reader account of storeAccount, where the diagnostic readers of that store
-// account's streams sit.
-func ReaderAccount(storeAccount string) string { return readerAccountPrefix + storeAccount }
-
-// CatchupSessionResponseThreshold is how long the Serving account's export of catch-up's session
-// subjects keeps a request's response route (response_threshold): catch-up may answer a session's
-// request that long after it.
-const CatchupSessionResponseThreshold = 30 * time.Minute
+// account's streams sit, named by the account's word (AccountWord).
+func ReaderAccount(storeAccount string) string {
+	return readerAccountPrefix + strings.ToUpper(AccountWord(storeAccount))
+}
 
 // The occupant kinds a placement names beside natsgrant's: every static user of a hub's render,
 // and every session.
@@ -65,10 +57,13 @@ const (
 // KindStatic. User "" stands for every user of its kind.
 type Occupant struct{ Kind, User string }
 
-// Placement is the account a step places an occupant in.
+// Placement is the account a step places an occupant in. Always is whether it sits there whatever
+// kinds have changed over: a user of the render, which stays in the global account, and one that no
+// hub without a layout has, which has no place there to stay in.
 type Placement struct {
 	Occupant
 	Account string
+	Always  bool
 }
 
 // ServiceImport is a service import of the account that lists it, of Subject from From's export
@@ -181,9 +176,6 @@ func (a Account) clone() Account {
 	return c
 }
 
-// Move is a store a step moves From one account To another.
-type Move struct{ Store, From, To string }
-
 // DisjointPair is two service imports of Account whose subject patterns overlap, which pass only as
 // this listed pair: the server writes on First only subjects of the form FirstForm and on Second
 // only subjects of the form SecondForm, and ClientDeny refuses every client each subject both
@@ -200,7 +192,7 @@ type Reader struct{ Stream, Durable string }
 type ContextStream struct{ Subject string }
 
 // ContextService is one service crossing of the context source: Subject in the account that holds
-// the context records, Local in Notifications, and its response.
+// the context records, Local in the notification stream's account, and its response.
 type ContextService struct {
 	Subject, Local string
 	Response       Response
@@ -216,40 +208,37 @@ type CatchupStorageCall struct {
 
 // Inputs are what a step's declaration takes beyond itself: the edge machines whose inbox prefixes
 // the delivery exports name, the context source's crossings and fan-out's readers, which the
-// topology's rows give (TopologyInputs), catch-up's live subjects, and catch-up's storage calls
-// with the subjects each of catch-up's target streams captures beyond those this module declares,
-// by the stream's name.
+// topology's rows give (TopologyInputs), and catch-up's storage calls with the subjects each of
+// catch-up's target streams captures beyond those this module declares, by the stream's name.
 type Inputs struct {
 	EdgeMachines          []string
 	ContextSourceServices []ContextService
 	ContextSourceStreams  []ContextStream
 	FanoutReaders         []Reader
-	CatchupLiveSubjects   []string
 	CatchupStorageCalls   []CatchupStorageCall
 	CatchupStreamSubjects map[string][]string
 }
 
-// Layout is one step's declaration: its accounts in render order, the account the callout places
-// an occupant it has no placement for in, each occupant's placement, the stores the step moves,
-// the listed disjoint pairs, and the context source, readers and catch-up live subjects it was
-// built from.
+// Layout is one step's declaration: its accounts in render order, the account the callout answers
+// in, where every occupant sits whose kind has not changed over, each occupant's placement, the
+// listed disjoint pairs, and the context source and readers it was built from.
 type Layout struct {
 	Step                  Step
 	CalloutAccount        string
 	Accounts              []Account
 	Placements            []Placement
-	Moves                 []Move
 	Disjoint              []DisjointPair
 	ContextSourceServices []ContextService
 	ContextSourceStreams  []ContextStream
 	FanoutReaders         []Reader
-	CatchupLiveSubjects   []string
 }
 
-// Place is the account the layout places o in: its placement's, else CalloutAccount, which is ""
-// with no layout.
-func (l Layout) Place(o Occupant) string {
-	if i := slices.IndexFunc(l.Placements, func(p Placement) bool { return p.Occupant == o }); i >= 0 {
+// Place is the account the layout places o in while changed are the kinds that have changed over:
+// its placement's once changed names o's kind, or whatever changed names for a placement that
+// always holds, and CalloutAccount for every other, which is "" with no layout.
+func (l Layout) Place(o Occupant, changed Kinds) string {
+	i := slices.IndexFunc(l.Placements, func(p Placement) bool { return p.Occupant == o })
+	if i >= 0 && (l.Placements[i].Always || changed.Has(o.Kind)) {
 		return l.Placements[i].Account
 	}
 	return l.CalloutAccount
@@ -274,24 +263,11 @@ func (l Layout) StoreAccounts() []Account {
 	return stores
 }
 
-// GlobalSourceStores are the stores of the layout's moves out of the global account
-// (SourceGlobal), in the moves' order: those whose source side no declared account holds, so the
-// operator's user with no step, which sits in that account, holds it.
-func (l Layout) GlobalSourceStores() []string {
-	var stores []string
-	for _, m := range l.Moves {
-		if m.From == SourceGlobal {
-			stores = append(stores, m.Store)
-		}
-	}
-	return stores
-}
-
-// AccountWord is the word that names account in its operator user and its reply prefixes:
-// notifications for JETSTREAM, which holds the notification stream, and the account's name in
-// lower case for every other.
+// AccountWord is the word that names account in its operator user, its reader's user and account,
+// and its reply prefixes: notifications for the global account, which holds the notification
+// stream, and the account's name in lower case for every other.
 func AccountWord(account string) string {
-	if account == JetStreamAccount {
+	if account == GlobalAccount {
 		return "notifications"
 	}
 	return strings.ToLower(account)
@@ -324,3 +300,27 @@ var operatorUsers = OperatorUsers()
 
 // IsOperatorUser reports whether user is the operator user of a store account.
 func IsOperatorUser(user string) bool { return slices.Contains(operatorUsers, user) }
+
+// ReaderUser is the CONNECT user of the diagnostic reader of storeAccount's streams: the kind's own
+// user for the global account, whose streams it reads on a hub with no layout too, and
+// jsread-<word> for every other.
+func ReaderUser(storeAccount string) string {
+	if storeAccount == GlobalAccount {
+		return natscred.ServiceUser
+	}
+	return natscred.ReaderUserPrefix + AccountWord(storeAccount)
+}
+
+// ReaderUsers are the diagnostic readers' users of every store account.
+func ReaderUsers() []string {
+	var users []string
+	for _, account := range storeAccountNames() {
+		users = append(users, ReaderUser(account))
+	}
+	return users
+}
+
+var readerUsers = ReaderUsers()
+
+// IsReaderUser reports whether user is the diagnostic reader's user of a store account.
+func IsReaderUser(user string) bool { return slices.Contains(readerUsers, user) }

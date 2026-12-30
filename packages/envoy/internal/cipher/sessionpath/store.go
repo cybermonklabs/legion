@@ -347,6 +347,20 @@ func (s Store) storeFirst(ctx context.Context, l Login, path Path, link string, 
 	return tag.RowsAffected() == 1, nil
 }
 
+// CountNative counts the sessions whose stored path is Native. It answers ErrUnknownPath where a path
+// is stored that this release does not know, since it cannot say what such a session needs.
+func (s Store) CountNative(ctx context.Context) (int, error) {
+	var native, unknown int
+	if err := s.Pool.QueryRow(ctx, `select count(*) filter (where p.path = 'native'), count(*) filter (where p.path not in ('legacy', 'native'))
+		from `+s.table("session_paths")+` p`).Scan(&native, &unknown); err != nil {
+		return 0, fmt.Errorf("sessionpath: count the sessions on native: %w", err)
+	}
+	if unknown > 0 {
+		return 0, fmt.Errorf("sessionpath: count the sessions on native beside %d on another path: %w", unknown, ErrUnknownPath)
+	}
+	return native, nil
+}
+
 const sweepBatch = 1000
 
 // Sweep deletes the rows that count as none, the longest unused first and at most 10,000. It asks for

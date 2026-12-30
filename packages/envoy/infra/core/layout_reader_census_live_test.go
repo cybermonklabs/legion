@@ -42,7 +42,7 @@ func TestNoReaderAccountImportsTheSystemAPIRouteAfterAReload(t *testing.T) {
 
 func readerLayout(t *testing.T) (*rigHub, natslayout.Layout) {
 	t.Helper()
-	h := newRigHub(t, natslayout.StepContainment)
+	h := newRigHub(t, natslayout.StepSession)
 	in, fixture := productionInputs(t, nil), contextInputs()
 	in.ContextSourceServices, in.ContextSourceStreams = fixture.ContextSourceServices, fixture.ContextSourceStreams
 	return h, h.layout(t, &in)
@@ -62,7 +62,7 @@ func requireNoReaderSystemAPIRoute(t *testing.T, c *rigCluster, l natslayout.Lay
 		for _, g := range got.Accounts {
 			switch {
 			case g.Server != server:
-			case g.Account == natslayout.JetStreamAccount:
+			case g.Account == natslayout.GlobalAccount:
 				jetStreamRouted = systemAPIRouted(t, g)
 			case strings.HasPrefix(g.Account, "READER_"):
 				readers = append(readers, g.Account)
@@ -70,7 +70,7 @@ func requireNoReaderSystemAPIRoute(t *testing.T, c *rigCluster, l natslayout.Lay
 			}
 		}
 		require.ElementsMatch(t, readerAccounts, readers, "the reader accounts the census read on %s", server)
-		require.True(t, jetStreamRouted, "the census read no $JS.API.> import from %s in %s on %s", natslayout.SystemAccount, natslayout.JetStreamAccount, server)
+		require.True(t, jetStreamRouted, "the census read no $JS.API.> import from %s in %s on %s", natslayout.SystemAccount, natslayout.GlobalAccount, server)
 	}
 }
 
