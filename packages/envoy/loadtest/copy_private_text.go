@@ -212,12 +212,16 @@ func directiveValueNamesIDs(attribute pmdoc.BlockAttributeSchema) bool {
 	return false
 }
 
+func authorIssueWhere(key string) string {
+	return "exists (select 1 from graph_nodes gn where gn.kind = 'issue' and gn.id = " + key + " and gn.visibility = 'author')"
+}
+
 func hiddenPartiesWhere(parties string) string {
 	return `(cardinality($1::text[]) > 0 and exists (
-		select 1 from (
+		with outsider as materialized (
 			select jsonb_build_object('open', true, 'private', true, 'sees', coalesce(jsonb_agg(p.key), '[]')) as viewer
-			from projects p where p.key <> all($1::text[]) offset 0) outsider
-		where not ` + access.PartyClause(parties, "outsider.viewer") + ` offset 0))`
+			from projects p where p.key <> all($1::text[]))
+		select 1 from outsider where not ` + access.PartyClause(parties, "outsider.viewer") + ` offset 0))`
 }
 
 func hiddenFileWhere(alias string) string {
