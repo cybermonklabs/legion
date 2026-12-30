@@ -561,9 +561,7 @@ func (in *Intake) deliver(d *intakeDelivery, message intakeMessage) {
 		decoded, err := decodeEnvelope(msg.Data)
 		if err != nil {
 			in.tuning.log.Error("dispatch delivery: decode envelope", "subject", msg.Subject, "error", err)
-			if in.windowUndecodable(ctx, msg.Subject, nil, err) {
-				end = deliverHandBack
-			}
+			end = in.windowUndecodable(ctx, msg.Subject, nil, err)
 			return
 		}
 		envelope = &decoded
@@ -581,9 +579,7 @@ func (in *Intake) deliver(d *intakeDelivery, message intakeMessage) {
 	switch {
 	case errors.Is(err, errMalformedPayload):
 		in.tuning.log.Error("dispatch delivery: decode envelope payload", "subject", msg.Subject, "error", err)
-		if in.windowUndecodable(ctx, msg.Subject, envelope, err) {
-			end = deliverHandBack
-		}
+		end = in.windowUndecodable(ctx, msg.Subject, envelope, err)
 		return
 	case errors.Is(err, errTimelineNotStored) ||
 		((errors.Is(err, ErrHeadNotStored) || errors.Is(err, errMergedHeadCINotKept)) && needsPullRequestReplay(envelope.Payload)):

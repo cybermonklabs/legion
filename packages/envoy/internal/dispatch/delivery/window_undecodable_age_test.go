@@ -5,6 +5,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/eventline"
+	"github.com/sjawhar/envoy/eventline/eventlinetest"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 )
@@ -24,8 +27,10 @@ const (
 //
 // Fails at 12dce21d, where such an envelope is handed back with no bound: the ack floor never
 // moves past it (awaitAcknowledged gives up).
+//
+//nolint:paralleltest // eventlinetest.Install replaces the process's Log.
 func TestTheAckFloorAgeOfAMalformedWindowEnvelopeWhoseGapWriteFailsEndsAtTheParkAge(t *testing.T) {
-	t.Parallel()
+	lines := eventlinetest.Install(t, eventline.Dispatch, "replica-a", time.Hour)
 	pool, ctx := deliveryTestPool(t)
 	seedDeliverySettings(t, ctx, pool)
 	logs := captureIntakeLogs(t)
@@ -80,5 +85,21 @@ func TestTheAckFloorAgeOfAMalformedWindowEnvelopeWhoseGapWriteFailsEndsAtThePark
 	}
 	if info := deliveryConsumerInfo(t, client); info.AckFloor.Stream < published.Sequence {
 		t.Fatalf("the ack floor stands at %d, want it at or past the envelope's %d: %+v", info.AckFloor.Stream, published.Sequence, info)
+	}
+	var outcome string
+	waitFor(t, func() bool {
+		for _, line := range lines.Entries(t) {
+			if line["event"] == "envoy.durable_ack" && line["durable"] == bus.DispatchDeliveryDurable &&
+				line["stream_seq"] == float64(published.Sequence) && line["outcome"] != string(eventline.AckNak) {
+				outcome, _ = line["outcome"].(string)
+				return true
+			}
+		}
+		return false
+	}, func() string {
+		return fmt.Sprintf("no final durable acknowledgement for stream sequence %d", published.Sequence)
+	})
+	if outcome != string(eventline.AckGiveUp) {
+		t.Errorf("the final durable acknowledgement outcome is %q, want %q", outcome, eventline.AckGiveUp)
 	}
 }
