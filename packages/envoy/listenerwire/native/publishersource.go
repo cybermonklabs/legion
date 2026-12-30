@@ -12,7 +12,7 @@ const ForgedSourceReason = "forged_source"
 const senderClaimedSource = "agent"
 
 var publisherSourceLanes = map[string][]string{
-	"dispatch":        {"notifications.dispatch.", "envoy.roles.v1.send.dispatch.", "notifications.envoy.github_rate.", "private.*.notifications.dispatch.record."},
+	"dispatch":        {"notifications.dispatch.", "envoy.roles.v1.send.dispatch.", "notifications.envoy.github_rate."},
 	"github":          {"notifications.github.", "notifications.ci."},
 	"dispatch-repair": {"notifications.github."},
 	"envoy":           {BrokerWakePrefix, NoticePrefix, "notifications.github."},
