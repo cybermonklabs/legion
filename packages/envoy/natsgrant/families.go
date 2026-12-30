@@ -20,8 +20,6 @@ const (
 	writerFanout        = "kind:" + KindFanout
 	writerRoleStorage   = "kind:role-storage"
 	writerRoleMove      = "kind:role-move"
-	writerOwner         = "kind:owner"
-	writerEndTool       = "kind:end-tool"
 	writerStoreOperator = "OperatorHeldIn"
 )
 
@@ -140,8 +138,6 @@ func protectedFamilies() []protectedFamily {
 		family(kvSubjects+bus.PrivateProjectsBucket+".>", "Dispatch", writerHeldOperator, writerStoreOperator),
 		family(kvSubjects+topology.PrivacyAnswerBucket+".>", "Dispatch", "Topology", writerHeldOperator, writerStoreOperator),
 		family(kvSubjects+"envoy_access_list.>", "Dispatch", writerHeldOperator, writerStoreOperator),
-		family(kvSubjects+native.MarksBucket+".>", writerOwner, writerFanout, writerEndTool, writerHeldOperator, writerStoreOperator),
-		family(kvSubjects+native.MarksBucket+"."+native.MarkKindComplete+".*", writerOwner, writerHeldOperator, writerStoreOperator),
 	}
 	for _, keys := range fanoutServiceKeys() {
 		rows = append(rows, family(kvSubjects+native.FanoutBucket+"."+keys, writerFanout, writerHeldOperator, writerStoreOperator))

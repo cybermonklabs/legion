@@ -342,7 +342,7 @@ func TestBothTablesNameTheSameWriters(t *testing.T) {
 	}
 	wantReleasedAlone := []string{
 		"$KV.envoy_fanout.behind", "$KV.envoy_fanout.checkpoint", "$KV.envoy_fanout.loss", "$KV.envoy_fanout.mail", "$KV.envoy_fanout.newest", "$KV.envoy_fanout.owner", "$KV.envoy_fanout.place", "$KV.envoy_fanout.projects", "$KV.envoy_fanout.readiness",
-		"$KV.envoy_presence._listeners", "$KV.envoy_presence._read_service", "$KV.envoy_role_leases.cutoff", "$KV.envoy_roles.cutoff", "$KV.envoy_session_marks.complete",
+		"$KV.envoy_presence._listeners", "$KV.envoy_presence._read_service", "$KV.envoy_role_leases.cutoff", "$KV.envoy_roles.cutoff",
 		"notifications.envoy.control", "notifications.envoy.control.fanout", "notifications.envoy.kept.cutoff",
 		"notifications.envoy.kept.fence", "notifications.envoy.kept.for.*.role", "notifications.envoy.mailbox.role.*.*",
 		"notifications.envoy.mailbox.role.*.cutoff", "notifications.envoy.mailbox.role.*.hold.barrier", "notifications.envoy.mailbox.role.hold.barrier",
@@ -451,7 +451,6 @@ func TestThePublisherCoverageRowsNameTheStatedWriters(t *testing.T) {
 		"$KV.envoy_private_projects.>":                         {"dispatch-outbox", "held-operator"},
 		"$KV.envoy_privacy_answer.>":                           {"dispatch-outbox", "topology", "held-operator"},
 		"$KV.envoy_access_list.>":                              {"dispatch-outbox", "held-operator"},
-		"$KV.envoy_session_marks.>":                            {"owner", "fanout", "end-tool", "held-operator"},
 	} {
 		family, ok := familyOf(Families(), pattern)
 		if !ok {

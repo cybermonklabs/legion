@@ -17,8 +17,6 @@ func TestEachRowNamesTheAccountsOfItsWriters(t *testing.T) {
 	withoutPlacement := map[string][]string{
 		reviewed.IdentityRoleStorage: {natslayout.RoleAccount},
 		reviewed.IdentityRoleMove:    {natslayout.RoleAccount},
-		reviewed.IdentityMarkOwner:   nil,
-		reviewed.IdentityEndTool:     nil,
 		reviewed.IdentitySessionMove: nil,
 	}
 	for _, step := range []natslayout.Step{natslayout.StepFirstHold, natslayout.StepContainment} {

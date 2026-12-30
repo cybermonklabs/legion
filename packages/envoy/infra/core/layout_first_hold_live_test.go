@@ -324,9 +324,7 @@ func TestEachFamilysNamedWriterPublishesAndOthersAreRefused(t *testing.T) {
 	}
 }
 
-var writersWithoutALogin = []string{
-	reviewed.IdentityRoleMove, reviewed.IdentitySessionMove, reviewed.IdentityMarkOwner, reviewed.IdentityEndTool,
-}
+var writersWithoutALogin = []string{reviewed.IdentityRoleMove, reviewed.IdentitySessionMove}
 
 func judgeFamilyWriters(t *testing.T, step natslayout.Step) {
 	t.Helper()

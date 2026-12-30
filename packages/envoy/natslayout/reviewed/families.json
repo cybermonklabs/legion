@@ -481,14 +481,6 @@
     "capture_account": { "first-hold": "JETSTREAM", "containment": "STORE" }
   },
   {
-    "pattern": "$KV.envoy_session_marks.>",
-    "writers": ["owner", "fanout", "end-tool", "held-operator"],
-    "except": [],
-    "class": "never-joins",
-    "writer_accounts": { "first-hold": ["FANOUT", "JETSTREAM"], "containment": ["FANOUT", "STORE"] },
-    "capture_account": { "first-hold": "JETSTREAM", "containment": "STORE" }
-  },
-  {
     "pattern": "$O.envoy_intake_bodies.>",
     "writers": ["intake-receiver"],
     "except": [],
