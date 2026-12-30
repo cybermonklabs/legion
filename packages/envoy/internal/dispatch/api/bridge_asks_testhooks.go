@@ -31,6 +31,4 @@ var ServerScanMyAgentRowsForTest = (*server).scanMyAgentRows
 
 var ServerScanMyReplyRowsForTest = (*server).scanMyReplyRows
 
-const SourceQuestionsCacheControlForTest = sourceQuestionsCacheControl
-
 func TaskGateResultSnapshotForTest(v *taskGateResult) *workflowstore.TaskWorkflow { return v.snapshot }

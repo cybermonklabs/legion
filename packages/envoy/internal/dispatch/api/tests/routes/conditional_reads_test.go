@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/callerheadertest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
@@ -79,8 +80,11 @@ func requireConditionalReads(t *testing.T, route core.ApiRouteForTest, read cond
 	}
 
 	ownValidator := routesWithTheirOwnValidator[name]
-	wantCacheControl := cmp.Or(routeCacheControls[name], api.TaggedAnswerCacheControlForTest)
 	for index, answer := range []*httptest.ResponseRecorder{plain, gzipped} {
+		wantCacheControl := cmp.Or(routeCacheControls[name], api.TaggedAnswerCacheControlForTest)
+		if name == "GET /api/v2/openapi" && answer.Header().Get(callerheadertest.Header) != "" {
+			wantCacheControl = api.TaggedAnswerCacheControlForTest
+		}
 		tag := answer.Header().Get("ETag")
 		if answer.Code != http.StatusOK {
 			t.Errorf("%s: read %d answered %d %s, want 200", name, index+1, answer.Code, answer.Body.String())
@@ -288,7 +292,11 @@ func TestAWriteChangesTheTagOfTheReadThatShowsIt(t *testing.T) {
 // hold.
 func TestEachContentCodingHasItsOwnTag(t *testing.T) {
 	t.Parallel()
-	handler := testserver.NewTestHandler(t)
+	served := testserver.NewTestHandler(t)
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r.Header.Del("X-Dispatch-User")
+		served.ServeHTTP(w, r)
+	})
 	const target = "/api/v2"
 	plain := testserver.ListRead(t, handler, target, apitest.ListReadOptions{})
 	plainTag := apitest.ListETagOf(t, plain, "GET "+target)
@@ -322,13 +330,23 @@ func TestEachContentCodingHasItsOwnTag(t *testing.T) {
 				answer.Header().Get("ETag"), read.want, read.wantTag)
 		}
 	}
+	for _, read := range []struct {
+		gzip bool
+		tag  string
+		body []byte
+	}{
+		{false, plainTag, plain.Body.Bytes()},
+		{true, gzipTag, gzipped.Body.Bytes()},
+	} {
+		answer := testserver.ListRead(t, served, target, apitest.ListReadOptions{Gzip: read.gzip, Etag: read.tag})
+		if answer.Code != http.StatusOK || answer.Header().Get("ETag") != read.tag ||
+			!bytes.Equal(answer.Body.Bytes(), read.body) || answer.Header().Get(callerheadertest.Header) != "" {
+			t.Errorf("GET %s with unresolved forwarded sign-in and gzip=%t answered %d, ETag %q, caller %q and %d bytes, want unchanged full 200 without a caller",
+				target, read.gzip, answer.Code, answer.Header().Get("ETag"), answer.Header().Get(callerheadertest.Header), answer.Body.Len())
+		}
+	}
 }
 
-// TestAnAnswerThatCarriesItsOwnETagKeepsIt holds that a route keeps its own ETag and its own
-// Cache-Control on two made-up /api/v2 reads served through the server's own chain (routeHandler):
-// an answer whose handler set an ETag keeps it on its 200 and on the 304 its handler answers,
-// where a hash of the body would discard a validator the route chose, and an answer whose handler
-// set a Cache-Control keeps it beside the layer's tag.
 func TestAnAnswerThatCarriesItsOwnETagKeepsIt(t *testing.T) {
 	t.Parallel()
 	_, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
@@ -377,17 +395,18 @@ func TestAnAnswerThatCarriesItsOwnETagKeepsIt(t *testing.T) {
 	}
 }
 
-// TestAnErrorThatCarriesItsOwnETagIsNotMadeStorable holds that an error answer carrying a route's
-// own ETag passes through the conditional-read layer without Cache-Control: a list route that sets
-// its metadata validator before reading its rows (answerNotModified) and then fails with 500 must
-// not gain `private, no-cache`, which would let a private cache store the error (RFC 9111 §3) and
-// stick on 304 until the metadata changes.
 func TestAnErrorThatCarriesItsOwnETagIsNotMadeStorable(t *testing.T) {
 	t.Parallel()
 	_, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
 	failing := testserver.MadeUpRow()
-	failing.Pattern, failing.Versions = "/widgets-failing-after-etag", core.OnlyV2ForTest
+	failing.Pattern, failing.Versions, failing.Caller = "/widgets-failing-after-etag", core.OnlyV2ForTest, core.CallerRuleForTest{Kind: core.CallerNoneForTest}
 	failing.Handler = func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-Dispatch-User") != "" {
+			if _, _, err := served.OptionalActor(r); err != nil {
+				t.Errorf("resolve the signed-in caller: %v", err)
+				return
+			}
+		}
 		if core.AnswerNotModifiedForTest(w, r, `"own"`) {
 			return
 		}
@@ -402,15 +421,35 @@ func TestAnErrorThatCarriesItsOwnETagIsNotMadeStorable(t *testing.T) {
 	}
 
 	const target = "/api/v2/widgets-failing-after-etag"
-	answered := testserver.ListRead(t, mux, target, apitest.ListReadOptions{})
-	if answered.Code != http.StatusInternalServerError {
-		t.Fatalf("GET %s answered %d %s, want 500", target, answered.Code, answered.Body.String())
-	}
-	if answered.Header().Get("ETag") != `"own"` {
-		t.Errorf("GET %s answered ETag %q, want its handler's \"own\"", target, answered.Header().Get("ETag"))
-	}
-	if got := answered.Header().Values("Cache-Control"); len(got) > 0 {
-		t.Errorf("GET %s answered 500 with Cache-Control %q, want none", target, got)
+	for _, row := range []struct {
+		name, login, cacheControl string
+		caller                    map[string]any
+	}{
+		{name: "anonymous"},
+		{name: "signed-in", login: "alice", cacheControl: "private, no-store", caller: map[string]any{
+			"kind": "user", "person": "alice", "scopes": []any{"person", "approve", "p0", "settings", "issue-create"},
+			"sign_in_required": false,
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			answered := apitest.DispatchRequest(t, mux, http.MethodGet, target, nil, row.login)
+			if answered.Code != http.StatusInternalServerError {
+				t.Fatalf("GET %s answered %d %s, want 500", target, answered.Code, answered.Body.String())
+			}
+			if answered.Header().Get("ETag") != `"own"` {
+				t.Errorf("GET %s answered ETag %q, want its handler's \"own\"", target, answered.Header().Get("ETag"))
+			}
+			if got := answered.Header().Get("Cache-Control"); got != row.cacheControl {
+				t.Errorf("GET %s answered 500 with Cache-Control %q, want %q", target, got, row.cacheControl)
+			}
+			if row.caller == nil {
+				if got := answered.Header().Values(callerheadertest.Header); len(got) != 0 {
+					t.Errorf("the anonymous error names a caller: %q", got)
+				}
+			} else if problem := callerheadertest.Difference(answered.Header().Values(callerheadertest.Header), row.caller); problem != "" {
+				t.Error(problem)
+			}
+		})
 	}
 }
 
@@ -455,9 +494,9 @@ func TestAVersionReadAnswers304UnderAQuotedTag(t *testing.T) {
 		rename                     func(*testing.T, string)
 		renamed                    string
 	}{
-		{"the file inline", fileVersion, core.VersionCacheControlForTest, image, renameFile, "renamed-inline.png"},
-		{"the file with download=true", fileVersion + "?download=true", core.DownloadCacheControlForTest, image, renameFile, "renamed-download.png"},
-		{"the document with download=true", "/api/v2/artifacts/" + document.ID + "/versions/1?download=true", core.DownloadCacheControlForTest, []byte(markdown),
+		{"the file inline", fileVersion, api.TaggedAnswerCacheControlForTest, image, renameFile, "renamed-inline.png"},
+		{"the file with download=true", fileVersion + "?download=true", api.TaggedAnswerCacheControlForTest, image, renameFile, "renamed-download.png"},
+		{"the document with download=true", "/api/v2/artifacts/" + document.ID + "/versions/1?download=true", api.TaggedAnswerCacheControlForTest, []byte(markdown),
 			renameDocument, "renamed-notes.md"},
 	} {
 		t.Run(read.name, func(t *testing.T) {
