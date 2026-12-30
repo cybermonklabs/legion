@@ -163,6 +163,20 @@ function useFocusKeptInList(box: HTMLElement | null, ids: readonly string[]): st
   return inFocus;
 }
 
+function controlName(element: Element): string {
+  return element.getAttribute("aria-label") ?? element.textContent?.trim() ?? "";
+}
+
+function drawnControl(
+  box: HTMLElement,
+  { control, name }: { readonly control: string | null; readonly name: string }
+): HTMLElement | undefined {
+  const drawn = box.querySelectorAll<HTMLElement>(
+    control === null ? "button" : `[data-control="${CSS.escape(control)}"]`
+  );
+  return [...drawn].find((each) => controlName(each) === name);
+}
+
 function useSingleView(
   box: HTMLDivElement | null,
   phone: boolean,
@@ -176,7 +190,9 @@ function useSingleView(
   readonly remember: () => void;
 } {
   const rowOfNow = useRef(rowOf);
-  const opener = useRef<HTMLElement | undefined>(undefined);
+  const opener = useRef<{ readonly control: string | null; readonly name: string } | undefined>(
+    undefined
+  );
   useLayoutEffect(() => {
     rowOfNow.current = rowOf;
   });
@@ -197,8 +213,9 @@ function useSingleView(
       const scroller = single ? box.querySelector<HTMLElement>(LIST_SCROLLER) : null;
       if (scroller !== null && back !== undefined) scroller.scrollTop = back;
       if (was === undefined || !focusFell()) return;
-      if (from?.isConnected) {
-        from.focus({ preventScroll: true });
+      const control = from === undefined ? undefined : drawnControl(box, from);
+      if (control !== undefined) {
+        control.focus({ preventScroll: true });
         return;
       }
       if (!single) return;
@@ -237,7 +254,10 @@ function useSingleView(
       landing.current = single ? threadId : undefined;
     },
     openedBy: (element) => {
-      opener.current = element;
+      opener.current =
+        element === undefined
+          ? undefined
+          : { control: element.getAttribute("data-control"), name: controlName(element) };
     },
     remember: () => {
       if (!single || box === null) return;

@@ -141,7 +141,7 @@ export function useCommentActionQueue<TContext = undefined>({
   return {
     actionFailure: failure,
     mutateItem: (input: CommentActionInput) => {
-      if (lostId !== undefined && failedId === undefined) setLostId(undefined);
+      if (lostId !== undefined) setLostId(undefined);
       if (start(input)) return;
       const current = inFlight.current;
       if (current !== undefined && current.id === input.id && current.kind === input.kind) return;
@@ -150,6 +150,7 @@ export function useCommentActionQueue<TContext = undefined>({
     },
     pendingActionIds,
     retryItem: () => {
+      if (lostId !== undefined) setLostId(undefined);
       if (action.variables !== undefined) start(action.variables, action.retry);
     },
   };
