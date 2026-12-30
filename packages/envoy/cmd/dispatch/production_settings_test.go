@@ -51,9 +51,9 @@ var testSuppliedSettings = map[string]string{
 // gitHubLoopGroupAnchors names: every row of those groups counts, so a row a later change adds to
 // one of them counts with no edit here. A row of any other group whose description names GitHub
 // counts too, so a loop whose settings come in a new group of their own fails the test until it is
-// named. A test-only row (DISPATCH_TEST_*), which the server refuses without DISPATCH_TEST_HOOKS=1,
-// never counts: the loops' intervals and first passes are set only by such rows, so production runs
-// each at its built-in pace. notGitHubLoopSettings names the counted rows no loop reads, and
+// named. A test-only row (DISPATCH_TEST_*), which only dispatchd-test takes, never counts: the
+// loops' intervals and first passes are set only by such rows, so production runs each at its
+// built-in pace. notGitHubLoopSettings names the counted rows no loop reads, and
 // testSuppliedSettings the ones the file leaves to the test; a name in either that the derivation
 // does not count fails the test, so neither list outlives its row.
 //

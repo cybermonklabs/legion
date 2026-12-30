@@ -1,5 +1,11 @@
 package main
 
+import (
+	"fmt"
+
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+)
+
 var _ = declareSettingGroup(settingGroup{
 	Order: 50,
 	Settings: []setting{
@@ -22,6 +28,7 @@ var _ = declareSettingGroup(settingGroup{
 		{Name: "DISPATCH_MERGE_WINDOW_APPROVAL_CHECK", Default: "no approval check: approval is a standing approving review in every repository", Required: "when DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID is set",
 			Description: "Name of the approval check run. In a repository of DISPATCH_MERGE_WINDOW_REPOS whose rules require a check of this name, the merge window takes approval only from a run of it by the App DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID names, concluded `success` at the pull request's current head: an approving review, a run of the same name by another App or a run at an older head is none, and no approval carries across a merge of the base. In every other repository approval stays a standing approving review. A repository's cutover is the step at which its rules require the check, and nothing in Dispatch changes for it: the window reads the rules at each evaluation. Set with DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID or not at all; set alone, set to `merge-window` or `Legion merge order`, either name of the window's own check run, or set while DISPATCH_MERGE_WINDOW_REPOS names no repository, it refuses startup, naming the setting."},
 		{Name: "DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID", Default: "no approval check: approval is a standing approving review in every repository", Required: "when DISPATCH_MERGE_WINDOW_APPROVAL_CHECK is set",
+			Integer:     &integerRule{Min: 1, Max: mergewindow.MaxAppID, Expected: fmt.Sprintf("a GitHub App id from 1 to %d, the most GitHub's GraphQL Int holds", mergewindow.MaxAppID)},
 			Description: "The GitHub App id, a positive whole number no greater than 2147483647 (GraphQL's `Int`, which the window's read of the check filters by), whose run of the DISPATCH_MERGE_WINDOW_APPROVAL_CHECK check is approval in a repository whose rules require that check; a run of the same name by another App is none. A repository's cutover is the step at which its rules require the check, and nothing in Dispatch changes for it. Set with DISPATCH_MERGE_WINDOW_APPROVAL_CHECK or not at all; set alone, set to anything but such a number, or set while DISPATCH_MERGE_WINDOW_REPOS names no repository, it refuses startup, naming the setting."},
 		{Name: "DISPATCH_VERIFICATION_REPOS", Default: "no repository", Required: "no",
 			Description: "Comma-separated `owner/name=PROJECT` entries: the repositories where Dispatch is to write its own check run, `Dispatch verification`, as the GitHub App DISPATCH_APP_ID names. Dispatch reads and checks the setting at startup, and no part of Dispatch writes that check: an entry changes only what startup accepts. Each repository is trimmed, lowercased and one of DISPATCH_MERGE_WINDOW_REPOS, compared without regard to case; PROJECT is the Dispatch project key that owns the repository's pull requests no issue owns. Where a repository is named more than once, the first entry counts. A blank setting names no repository. An empty or invalid entry refuses startup, naming the setting and the entry; while DISPATCH_MERGE_WINDOW_REPOS is itself refused, only the repository list rule is withheld."},
