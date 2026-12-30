@@ -1371,3 +1371,43 @@ test("Compose keeps a stopped issue comment through recipient changes until Disc
     held.release();
   }
 });
+
+// SLOW(>=2s): its own signed-in context and the Inbox's first draw take about 1.8 s before the dialog opens.
+test("while New message is open a screen reader reaches only it, and Escape or a press outside asks before it drops a typed message", async ({
+  browser,
+}) => {
+  await setLiveSessions([builder]);
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.setViewportSize({ height: 900, width: 1440 });
+    await page.goto("/");
+    const opener = newMessage(page);
+    await expect(opener).toBeVisible();
+    await blurFocus(page);
+    await page.keyboard.press("n");
+    const dialog = composeDialog(page);
+    await expect(dialog).toBeVisible();
+    await expect(opener, "the Inbox's New message behind the dialog").toHaveCount(0);
+
+    await pickRecipients(page, [builder.title]);
+    const box = dialog.getByRole("textbox", { name: "Comment" });
+    await box.fill("Status, please.");
+    const ask = dialog.getByRole("alert");
+    await page.keyboard.press("Escape");
+    await expect(ask).toContainText("Discard draft?");
+    await ask.getByRole("button", { name: "Keep" }).click();
+    await expect(box).toHaveValue("Status, please.");
+    await page.mouse.click(8, 8);
+    await expect(ask).toContainText("Discard draft?");
+    await ask.getByRole("button", { name: "Keep" }).click();
+    await expect(box).toHaveValue("Status, please.");
+
+    await dialog.getByRole("button", { name: "Cancel" }).click();
+    await ask.getByRole("button", { name: "Discard" }).click();
+    await expect(dialog).toHaveCount(0);
+    await expect(opener).toHaveCount(1);
+  } finally {
+    await alice.close();
+  }
+});

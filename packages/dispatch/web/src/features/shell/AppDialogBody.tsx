@@ -5,13 +5,14 @@ import type { PanelParts } from "../../components/panel-parts-loader";
 import { usePackageDialog } from "./useDialog";
 
 export interface AppDialogProps
-  extends Pick<
+  extends Omit<
     DialogPopupProps,
-    "backdrop" | "children" | "className" | "placement" | "render" | "width"
+    "aria-label" | "container" | "initialFocus" | "keepMounted" | "ref"
   > {
   readonly initialFocusRef?: RefObject<HTMLElement | null>;
   readonly label: string;
   readonly onClose: () => void;
+  readonly restoreFocusTo?: () => HTMLElement | null | undefined;
 }
 
 export function AppDialogBody({
@@ -19,9 +20,10 @@ export function AppDialogBody({
   label,
   onClose,
   parts: { Dialog, DialogPopup },
+  restoreFocusTo,
   ...popup
 }: AppDialogProps & { readonly parts: PanelParts }): ReactNode {
-  const dialog = usePackageDialog({ initialFocusRef, onClose });
+  const dialog = usePackageDialog({ initialFocusRef, onClose, restoreFocusTo });
   return (
     <Dialog {...dialog.root}>
       <DialogPopup {...popup} {...dialog.popup} aria-label={label} />
