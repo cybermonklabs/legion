@@ -2,7 +2,6 @@ package store
 
 import (
 	"context"
-	"errors"
 	"slices"
 	"strconv"
 	"strings"
@@ -10,8 +9,8 @@ import (
 	"testing/fstest"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/pgmigrate"
@@ -190,12 +189,11 @@ func TestAMigrationUsesItsOwnBoundAndRestoresTheRolesDefault(t *testing.T) {
 			} else {
 				err = s.migrate(ctx, row.set)
 			}
-			var pgErr *pgconn.PgError
 			switch {
 			case row.refused == "" && err != nil:
 				t.Errorf("migrate = %v, want every migration applied", err)
-			case row.refused != "" && (!errors.As(err, &pgErr) || pgErr.Code != "57014" || !strings.Contains(err.Error(), row.refused)):
-				t.Errorf("migrate = %v, want %s ended by its declared statement_timeout (SQLSTATE 57014), naming it", err, row.refused)
+			case row.refused != "" && (!ReadSQLState(err).Is(pgerrcode.QueryCanceled) || !strings.Contains(err.Error(), row.refused)):
+				t.Errorf("migrate = %v, want %s ended by its declared statement_timeout (SQLSTATE %s), naming it", err, row.refused, pgerrcode.QueryCanceled)
 			}
 
 			var conns []*pgxpool.Conn
@@ -271,8 +269,7 @@ func TestTheRoleDefaultMigrationAppliesAsTheRoleItself(t *testing.T) {
 	role := "role_default_" + randomDatabaseSuffix(t)
 	password := randomDatabaseSuffix(t)
 	if _, err := s.Pool.Exec(ctx, "create role "+role+" login nosuperuser nocreaterole password '"+password+"'"); err != nil {
-		var pgErr *pgconn.PgError
-		if errors.As(err, &pgErr) && pgErr.Code == "42501" {
+		if ReadSQLState(err).Is(pgerrcode.InsufficientPrivilege) {
 			testdb.SkipOutsideCI(t, "the test server's login cannot create the role the migration runs as (it needs CREATEROLE or superuser): %v", err)
 		}
 		t.Fatalf("create the role the migration runs as: %v", err)

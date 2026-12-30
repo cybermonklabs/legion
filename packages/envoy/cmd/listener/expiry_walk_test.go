@@ -335,8 +335,13 @@ func (r *expiryRig) comeBack(t *testing.T, back expiryReturn) expiryAnswer {
 
 func (r *expiryRig) join(t *testing.T, sessionID string, topics ...string) {
 	t.Helper()
+	r.joinAs(t, sessionID, expiryReturn{topics: topics})
+}
+
+func (r *expiryRig) joinAs(t *testing.T, sessionID string, first expiryReturn) {
+	t.Helper()
 	r.sessionID = sessionID
-	answer := r.comeBack(t, expiryReturn{topics: topics})
+	answer := r.comeBack(t, first)
 	if answer.start == 0 {
 		t.Fatalf("the first registration's answer names no consumer start: %s", answer.raw)
 	}
@@ -459,7 +464,7 @@ func (r *expiryRig) readPlace(t *testing.T) session.ExpiryWalk {
 	return walk
 }
 
-func (r *expiryRig) readExpiry(t *testing.T, sessionID string) session.KnownExpiry {
+func (r *expiryRig) readExpiry(t testing.TB, sessionID string) session.KnownExpiry {
 	t.Helper()
 	record, found, err := r.deps.known.Read(testwait.Context(t), sessionID)
 	if err != nil || !found || record.Expiry == nil {
@@ -1462,25 +1467,6 @@ func TestALossIsToldWhereTheSessionsRecordIsStoredInChunks(t *testing.T) {
 	rig.pass(t, walkedAge)
 	rig.ageOut(t, lost)
 	rig.requireGaps(t, "after the loss", expiryReturn{topics: wide}, true, false)
-}
-
-func expiryCIMail(t *testing.T) (contracts.Envelope, contracts.Envelope) {
-	t.Helper()
-	const body = `{"action":"completed","repository":{"full_name":"acme/widgets"},"workflow_job":{"id":51,"head_sha":"abcdef1234567890abcdef1234567890abcdef12","run_attempt":1}}`
-	input := contracts.GithubEnvelopeInput{Event: "workflow_job", Delivery: "d1", EventID: "copy", TraceID: "trace"}
-	if err := json.Unmarshal([]byte(body), &input.Body); err != nil {
-		t.Fatal(err)
-	}
-	copied, ok := contracts.GithubCICopy(input, []byte(body))
-	if !ok {
-		t.Fatal("the fixture's delivery has no CI copy")
-	}
-	input.EventID = "receipt"
-	receipt, err := contracts.GitHubCIReceiptForCopy(input, 1, 1)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return contracts.GitHubCICopyReference(copied, receipt), receipt
 }
 
 func TestALostCIMessageIsToldOnlyToASessionItWasFor(t *testing.T) {
