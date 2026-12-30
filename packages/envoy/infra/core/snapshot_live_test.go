@@ -313,9 +313,7 @@ func judgeSnapshotStack(t *testing.T, stack snapshotStack) {
 			kind, _, _ := strings.Cut(entry, "/")
 			require.True(t, slices.ContainsFunc(rigServices, func(s rigServiceEntry) bool { return s.kind == kind }), "the harness admits no %s", kind)
 			services = append(services, kind)
-			if kind != natsgrant.KindProbe {
-				kindRequests[kind] = reviewedRequestsOfKind(t, kind)
-			}
+			kindRequests[kind] = reviewedRequestsOfKind(t, kind)
 		}
 		if stack.Callout.ClickHouse {
 			kindRequests[natsgrant.KindClickHouse] = reviewedRequestsOfKind(t, natsgrant.KindClickHouse)

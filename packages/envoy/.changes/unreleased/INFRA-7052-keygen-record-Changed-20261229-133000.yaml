@@ -1,0 +1,15 @@
+kind: Changed
+body: |-
+  `envoy-infra hold keygen` records the key's public half as the annotation `envoy-hold-public-key`
+  of the signing-key secret, before it adds the key, so an identity with no access to the private
+  half can read the public one. Run again on a secret whose version 1 is the recorded half's key, it
+  writes nothing and exits 0, where it refused any secret that held a version. It still refuses a
+  version 1 with no recorded half, or with another key's.
+
+  Its identity now also needs `secretmanager.secrets.get` and `secretmanager.secrets.update` on that
+  secret. While a new IAM grant has not applied yet, its first call is tried again every 15 seconds
+  for at most 10 minutes; the calls that follow have 60 seconds. A Job that runs it needs an
+  `activeDeadlineSeconds` above 660.
+time: 2026-12-29T13:30:00Z
+custom:
+  Issue: INFRA-7052

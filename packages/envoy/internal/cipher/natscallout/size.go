@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/sessionpath"
+	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/natslayout"
 )
@@ -48,7 +49,10 @@ func (s answerSubject) String() string {
 		details = append(details, "path "+string(s.path))
 	}
 	if s.user != "" {
-		details = append(details, "user "+s.user, "hold phase "+string(s.phase))
+		details = append(details, "user "+s.user)
+	}
+	if s.phase != "" {
+		details = append(details, "hold phase "+string(s.phase))
 	}
 	if s.step != natslayout.StepNone {
 		details = append(details, "layout step "+string(s.step))
@@ -194,6 +198,13 @@ func admittedClients(settings Settings, deps Deps, userKey string) []admittedCli
 			continue
 		}
 		for _, user := range entry.Users() {
+			if user == natscred.HoldProbeUser {
+				clients = append(clients, admittedClient{answerSubject{kind: string(entry.Kind), user: user}, service, func(layout natslayout.Layout) (Decision, bool, error) {
+					grant, err := entryGrant(deps, entry, "", user)
+					return serviceDecision(entry, user, grant, layout), true, err
+				}})
+				continue
+			}
 			for _, phase := range natsgrant.OperatorPhases() {
 				clients = append(clients, admittedClient{answerSubject{kind: string(entry.Kind), user: user, phase: phase}, service, func(layout natslayout.Layout) (Decision, bool, error) {
 					return operatorDecision(entry, user, layout, phase)
@@ -212,7 +223,7 @@ func longestGrant(deps Deps, entry config.NATSService) (grant natsgrant.Permissi
 		issuers = []string{""}
 	}
 	for _, issuer := range issuers {
-		if grant, err := entryGrant(deps, entry, issuer); err == nil {
+		if grant, err := entryGrant(deps, entry, issuer, entry.User()); err == nil {
 			return grant, true
 		}
 	}

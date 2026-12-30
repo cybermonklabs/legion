@@ -12,16 +12,17 @@ import (
 
 	"github.com/sjawhar/envoy/infra/writerhold/holdtest"
 	"github.com/sjawhar/envoy/internal/holdrecord"
+	"github.com/sjawhar/envoy/internal/holdrecord/holdrecordtest"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-// otherProbeToken names the stack probe's account and audience, signed by no one and named for an
-// issuer no stack serves (holdtest.PlatformToken), and the stack's auth service refuses it for its
-// own reason: it lists its own probe token alone, as a real one refuses a token another issuer
-// minted or one with a bad signature. A check of the token's claims alone takes it for the admitted
-// identity; a check of its signature against the recorded issuer's keys does not.
-var otherProbeToken = holdtest.PlatformToken(holdtest.ProbeAccount, []string{holdtest.ProbeAudience}, time.Date(2099, 1, 1, 0, 0, 0, 0, time.UTC))
+// otherProbeToken names the operator's account and the audience of its token, signed by no one and
+// named for an issuer no stack serves (holdtest.PlatformToken), and the stack's auth service refuses
+// it for its own reason: it lists its own operator token alone, as a real one refuses a token another
+// issuer minted or one with a bad signature. A check of the token's claims alone takes it for the
+// admitted identity; a check of its signature against the recorded issuer's keys does not.
+var otherProbeToken = holdtest.PlatformToken(holdrecordtest.OperatorAccount, []string{holdtest.ProbeAudience}, time.Date(2099, 1, 1, 0, 0, 0, 0, time.UTC))
 
 // `hold prove` counts each restarted server's refusal of the probe as the hold's only through
 // Operator.Probe's check against this hold's admitted-probe record, and checks the same before it
@@ -109,7 +110,7 @@ func TestHoldRestartProveAndBarrierCountsTheProbesRefusalOnlyForTheRecordedToken
 	}
 }
 
-// Operator.Probe reads the probe's credential file at each dial and counts a refusal as the hold's
+// Operator.Probe reads the token the probe presents at each dial and counts a refusal as the hold's
 // only for a token that proves the probe identity this hold's signed journal recorded, within its
 // life: the same op, the record read once, answers the refusal for the recorded token and for a
 // rewrite of the same identity signed by the recorded issuer (a credential rotated mid-hold), is
@@ -126,12 +127,12 @@ func TestTheProbeCountsARefusalOnlyForTheRecordedIdentityAtEachDial(t *testing.T
 		claims["exp"] = time.Now().Add(life).Unix()
 		return issuer.Mint(t, key, claims)
 	}
-	recorded := mint(holdtest.ProbeAccount, time.Hour)
-	rewritten := mint(holdtest.ProbeAccount, 2*time.Hour)
+	recorded := mint(holdrecordtest.OperatorAccount, time.Hour)
+	rewritten := mint(holdrecordtest.OperatorAccount, 2*time.Hour)
 	another := mint("system:serviceaccount:envoy-operator:another-probe", time.Hour)
 	credential, err := ProbeCredentialOf(ctx, recorded)
 	require.NoError(t, err)
-	require.Equal(t, holdtest.ProbeAccount, credential.Subject)
+	require.Equal(t, holdrecordtest.OperatorAccount, credential.Subject)
 	require.Equal(t, []string{holdtest.ProbeAudience}, credential.Audience)
 	journal := holdrecord.Done{Ops: []holdrecord.Operation{
 		{Command: holdrecord.CommandSet, State: holdrecord.StateIntent, Inputs: probeRecordInputs(credential)},

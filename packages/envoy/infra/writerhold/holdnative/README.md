@@ -124,6 +124,7 @@ A key name maps to a SHA-256 filename under the run's private `keys` directory, 
 `Put` syncs a private temporary file and atomically links it as the immutable first version, `1`.
 A competing or repeated first write matches the existing `seed.ErrRefused`; a missing `Current` matches `seed.ErrNotServed`.
 `Current` returns caller-owned bytes and rejects a symlink or a non-private regular file.
+Each write of a key's annotations, where `hold keygen` records the public half, is one more file, linked the same way and numbered by its etag, so a write under an etag that another write followed matches `seed.ErrRefused`.
 
 The adapter reuses `writerhold.NewHTTPMonitor` for the actual storage-path read, `writerhold.Exit` for kernel wait status, and the existing `Source`, `EnvValue`, `ClaimBinding`, `BrokerReading`, `NewDeps` and `NewOperator` contracts.
 `packages/envoy/internal/cmdtest` requires `testing.TB` and captures logs in memory, while `internal/testnats` hosts linked servers; neither supplies a run-directory-backed owner of external NATS/broker/issuer children.

@@ -520,7 +520,7 @@ func TestAConnectToAURLThatDoesNotParsePrintsNoPartOfIt(t *testing.T) {
 		}{
 			{"create", []string{"create", "--nats", c.url}},
 			{"the held path", []string{"restore", "--from", dir, "--bucket", bus.SessionBucket, "--reason", "a deploy", "--broker-url", "https://broker",
-				"--token-file", "/dev/null", "--verify-keys", "k", "--signing-key-secret", "s", "--probe-token-file", "p", "--nats", c.url}},
+				"--token-file", "/dev/null", "--verify-keys", "k", "--signing-key-secret", "s", "--nats", c.url}},
 		} {
 			code, stdout, stderr := runCommand(t, noHold(t), path.args...)
 			if code != 1 || !strings.Contains(stderr, c.want) {
@@ -573,7 +573,7 @@ func TestNoWordTheCommandCannotReadIsEchoed(t *testing.T) {
 func TestAReplicaCountOutsideOneToFiveIsAUsageError(t *testing.T) {
 	const nowhere = "nats://127.0.0.1:1"
 	held := []string{"--reason", "r", "--broker-url", "https://broker", "--token-file", "f", "--verify-keys", "k",
-		"--signing-key-secret", "s", "--probe-token-file", "p", "--nats", nowhere}
+		"--signing-key-secret", "s", "--nats", nowhere}
 	createArgs := []string{"create", "--nats", nowhere}
 	recreateArgs := append([]string{"recreate", "--hold", "h", "--bucket", bus.SessionBucket}, held...)
 	restoreArgs := append([]string{"restore", "--from", t.TempDir(), "--bucket", bus.SessionBucket}, held...)
@@ -633,7 +633,7 @@ func TestAFlagItsWordDoesNotReadIsRefused(t *testing.T) {
 		})
 	}
 	held := []string{"--reason", "r", "--broker-url", "https://broker", "--token-file", "f", "--verify-keys", "k",
-		"--signing-key-secret", "s", "--probe-token-file", "p", "--nats", nowhere}
+		"--signing-key-secret", "s", "--nats", nowhere}
 	for _, c := range []struct {
 		name string
 		args []string

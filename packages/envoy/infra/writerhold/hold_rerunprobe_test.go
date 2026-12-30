@@ -13,8 +13,8 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-// probeWith points the stack's operator at token: what it reads of the probe's credential file, so
-// what each probe dial presents.
+// probeWith points the probe of the stack's operator at token: what it reads of the operator's
+// token file, so what each probe dial presents.
 func (h *heldStack) probeWith(token string) {
 	h.op.ProbeToken = func() (string, error) { return token, nil }
 }

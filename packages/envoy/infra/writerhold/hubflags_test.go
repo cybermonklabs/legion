@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"net/url"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -88,4 +89,27 @@ func TestTheBrokerTokenFilesPathIsNotPrinted(t *testing.T) {
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "--token-file", "the refusal names the flag")
 	require.False(t, strings.Contains(err.Error(), "a-pasted-token"), "the refusal printed the token file's path: %v", err)
+}
+
+// The hold's probe presents the operator's own token, read from --token-file at each dial, so a
+// token the kubelet rewrites mid-hold is the one the next dial presents. A file that cannot be read
+// is UNKNOWN before any dial, naming the flag and not the file's path.
+func TestTheProbePresentsTheOperatorsTokenFileAtEachDial(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "operator-token")
+	op := NewOperator(HubFlags{TokenFile: path}, factsHost{})
+	var presented []string
+	op.probeDial = func(_ context.Context, _, token string) error {
+		presented = append(presented, token)
+		return nil
+	}
+	err := op.Probe(context.Background(), "nats://hub")
+	var unknown *Unknown
+	require.ErrorAs(t, err, &unknown, "a probe with no token file")
+	require.ErrorContains(t, err, "--token-file")
+	require.NotContains(t, err.Error(), path)
+	for _, token := range []string{"first", "rewritten"} {
+		require.NoError(t, os.WriteFile(path, []byte(token+"\n"), 0o600))
+		require.NoError(t, op.Probe(context.Background(), "nats://hub"))
+	}
+	require.Equal(t, []string{"first", "rewritten"}, presented)
 }

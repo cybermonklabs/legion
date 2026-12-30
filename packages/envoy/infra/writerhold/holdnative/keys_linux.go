@@ -3,11 +3,13 @@ package holdnative
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"syscall"
 
 	"github.com/sjawhar/envoy/infra/seed"
@@ -38,49 +40,115 @@ func (s fileKeys) path(name string) (string, error) {
 }
 
 func (s fileKeys) Put(ctx context.Context, name string, value []byte) (string, error) {
-	if err := ctx.Err(); err != nil {
-		return "", err
-	}
 	path, err := s.path(name)
 	if err != nil {
 		return "", err
 	}
+	written, err := s.publish(ctx, path, value)
+	switch {
+	case errors.Is(err, os.ErrExist):
+		return "", fmt.Errorf("the signing key already has its first version; nothing was written: %w", seed.ErrRefused)
+	case written && err != nil:
+		return "1", fmt.Errorf("version 1 was written but %w", err)
+	case err != nil:
+		return "", err
+	}
+	return "1", nil
+}
+
+// publish writes value to path, a new file of the private directory, and says whether it did. It
+// refuses a path that exists with os.ErrExist.
+func (s fileKeys) publish(ctx context.Context, path string, value []byte) (written bool, err error) {
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
 	file, err := os.CreateTemp(s.dir, ".key-")
 	if err != nil {
-		return "", err
+		return false, err
 	}
 	temporary := file.Name()
 	defer func() { _ = os.Remove(temporary) }()
 	if _, err := file.Write(value); err != nil {
 		_ = file.Close()
-		return "", err
+		return false, err
 	}
 	if err := file.Sync(); err != nil {
 		_ = file.Close()
-		return "", err
+		return false, err
 	}
 	if err := file.Close(); err != nil {
-		return "", err
+		return false, err
 	}
 	if err := ctx.Err(); err != nil {
-		return "", err
+		return false, err
 	}
-	// Link publishes a complete file and refuses an existing first version
-	// atomically, including when another keygen races this one.
-	if err := os.Link(temporary, path); errors.Is(err, os.ErrExist) {
-		return "", fmt.Errorf("the signing key already has its first version; nothing was written: %w", seed.ErrRefused)
-	} else if err != nil {
-		return "", err
+	// Link publishes a complete file and refuses an existing one atomically, including when another
+	// keygen races this one.
+	if err := os.Link(temporary, path); err != nil {
+		return false, err
 	}
 	dir, err := os.Open(s.dir)
 	if err != nil {
-		return "1", fmt.Errorf("version 1 was written but its directory could not be opened for sync: %w", err)
+		return true, fmt.Errorf("its directory could not be opened for sync: %w", err)
 	}
 	defer func() { _ = dir.Close() }()
 	if err := dir.Sync(); err != nil {
-		return "1", fmt.Errorf("version 1 was written but its directory sync failed: %w", err)
+		return true, fmt.Errorf("its directory sync failed: %w", err)
 	}
-	return "1", nil
+	return true, nil
+}
+
+func (s fileKeys) First(ctx context.Context, name string) ([]byte, error) {
+	_, value, err := s.Current(ctx, name)
+	return value, err
+}
+
+// annotationsFile holds the nth write of the annotations of the key at path. The number is the
+// write's etag, so publish refuses a write whose etag another write already followed.
+func annotationsFile(path string, n int) string { return fmt.Sprintf("%s.annotations.%d", path, n) }
+
+func (s fileKeys) Annotations(ctx context.Context, name string) (seed.Annotations, error) {
+	path, err := s.path(name)
+	if err != nil {
+		return seed.Annotations{}, err
+	}
+	held := seed.Annotations{ETag: "0"}
+	for n := 1; ; n++ {
+		if err := ctx.Err(); err != nil {
+			return seed.Annotations{}, err
+		}
+		data, err := os.ReadFile(annotationsFile(path, n))
+		if errors.Is(err, os.ErrNotExist) {
+			return held, nil
+		}
+		if err != nil {
+			return seed.Annotations{}, err
+		}
+		held = seed.Annotations{ETag: strconv.Itoa(n)}
+		if err := json.Unmarshal(data, &held.Values); err != nil {
+			return seed.Annotations{}, fmt.Errorf("the signing key's annotations: %w", err)
+		}
+	}
+}
+
+func (s fileKeys) SetAnnotations(ctx context.Context, name string, a seed.Annotations) error {
+	path, err := s.path(name)
+	if err != nil {
+		return err
+	}
+	last, err := strconv.Atoi(a.ETag)
+	if err != nil {
+		return fmt.Errorf("the etag is no read's: %w", err)
+	}
+	data, err := json.Marshal(a.Values)
+	if err != nil {
+		return err
+	}
+	_, err = s.publish(ctx, annotationsFile(path, last+1), data)
+	if errors.Is(err, os.ErrExist) {
+		return fmt.Errorf("the signing key's annotations changed since etag %s: %w", a.ETag, seed.ErrRefused)
+	}
+	return err
 }
 
 func (s fileKeys) Current(ctx context.Context, name string) (string, []byte, error) {

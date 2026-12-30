@@ -23,6 +23,7 @@ import (
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/encoding/prototext"
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/fieldmaskpb"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/sjawhar/envoy/internal/testgrpc"
@@ -48,9 +49,10 @@ type gcpVersion struct {
 }
 
 var gcpModeCalls = map[string][]string{
-	"check":    {"GetSecret", "GetSecretVersion"},
-	"verify":   {"GetSecret", "GetSecretVersion", "AccessSecretVersion"},
-	"generate": {"GetSecret", "GetSecretVersion", "ListSecretVersions", "AddSecretVersion", "AccessSecretVersion"},
+	"check":     {"GetSecret", "GetSecretVersion"},
+	"verify":    {"GetSecret", "GetSecretVersion", "AccessSecretVersion"},
+	"generate":  {"GetSecret", "GetSecretVersion", "ListSecretVersions", "AddSecretVersion", "AccessSecretVersion"},
+	"annotated": {"GetSecret", "UpdateSecret", "AccessSecretVersion"},
 }
 
 type fakeGCP struct {
@@ -58,11 +60,13 @@ type fakeGCP struct {
 	t  *testing.T
 	mu sync.Mutex
 
-	exists   bool
-	versions []gcpVersion
-	bearer   func(token string) error
-	env      map[string]string
-	dialOpts []option.ClientOption
+	exists      bool
+	versions    []gcpVersion
+	annotations map[string]string
+	updates     int
+	bearer      func(token string) error
+	env         map[string]string
+	dialOpts    []option.ClientOption
 
 	mode       string
 	calls      []string
@@ -180,11 +184,32 @@ func (f *fakeGCP) GetSecret(_ context.Context, req *secretmanagerpb.GetSecretReq
 	if !f.exists {
 		return nil, status.Error(codes.NotFound, "Secret ["+gcpSecret+"] not found.")
 	}
-	secret := &secretmanagerpb.Secret{Name: "projects/000000000000/secrets/" + gcpSecretID}
+	secret := &secretmanagerpb.Secret{Name: "projects/000000000000/secrets/" + gcpSecretID, Annotations: f.annotations, Etag: f.etag()}
 	if f.expireAt != nil {
 		secret.Expiration = &secretmanagerpb.Secret_ExpireTime{ExpireTime: timestamppb.New(*f.expireAt)}
 	}
 	return secret, nil
+}
+
+func (f *fakeGCP) etag() string { return fmt.Sprintf("example-etag-%d", f.updates) }
+
+func (f *fakeGCP) UpdateSecret(_ context.Context, req *secretmanagerpb.UpdateSecretRequest) (*secretmanagerpb.Secret, error) {
+	sent := req.GetSecret()
+	if sent.GetEtag() == "" || !proto.Equal(req, &secretmanagerpb.UpdateSecretRequest{
+		Secret:     &secretmanagerpb.Secret{Name: gcpSecret, Etag: sent.GetEtag(), Annotations: sent.GetAnnotations()},
+		UpdateMask: &fieldmaskpb.FieldMask{Paths: []string{"annotations"}},
+	}) {
+		return nil, f.reject("UpdateSecret " + prototext.Format(req) + ": the annotations alone, under an etag")
+	}
+	if !f.exists {
+		return nil, f.notFound()
+	}
+	if sent.GetEtag() != f.etag() {
+		return nil, status.Error(codes.FailedPrecondition, "the etag is not the stored secret's")
+	}
+	f.annotations = sent.GetAnnotations()
+	f.updates++
+	return &secretmanagerpb.Secret{Name: "projects/000000000000/secrets/" + gcpSecretID, Annotations: f.annotations, Etag: f.etag()}, nil
 }
 
 func (f *fakeGCP) GetSecretVersion(_ context.Context, req *secretmanagerpb.GetSecretVersionRequest) (*secretmanagerpb.SecretVersion, error) {

@@ -97,8 +97,6 @@ func kindGrants(t *testing.T, l natslayout.Layout) Grants {
 			grant = natsgrant.AuditDrillControl()
 		case natsgrant.KindConnectionCut:
 			grant = natsgrant.ConnectionCut()
-		case natsgrant.KindProbe:
-			grant = natsgrant.HoldProbe()
 		case natsgrant.KindConsumerAge:
 			grant = natsgrant.ConsumerAge()
 		case natsgrant.KindConsumerDrill:
@@ -121,6 +119,8 @@ func kindGrants(t *testing.T, l natslayout.Layout) Grants {
 			grant = natsgrant.SessionPattern()
 		case natsgrant.KindOperator:
 			switch {
+			case p.User == natscred.HoldProbeUser:
+				grant = natsgrant.HoldProbe()
 			case p.Account == natslayout.SystemAccount:
 				grant = natsgrant.HoldCensus()
 			case p.Account == natslayout.ClientsAccount:

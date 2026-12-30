@@ -30,8 +30,8 @@ type Operator struct {
 	// nats.CustomInboxPrefix(natsgrant.OperatorInbox). The auth service decides it under the hold
 	// row's phase at that moment, so a command that moves the row connects again.
 	Connect func(ctx context.Context) (*nats.Conn, error)
-	// ProbeToken reads the probe's credential file: the raw platform token a probe dial presents,
-	// read again at each dial.
+	// ProbeToken reads the platform token a probe dial presents, the operator's own in a real run
+	// (NewOperator), read again at each dial.
 	ProbeToken func() (string, error)
 	// probeDial is a test's dial of the probe in place of the real one (dialProbe). It is
 	// unexported, so no caller outside writerhold reads a refusal of the probe without Probe's check.

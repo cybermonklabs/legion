@@ -48,7 +48,6 @@ const (
 	natsAudience       = "envoy-nats"
 	brokerAudience     = "envoy-broker-e2e"
 	operatorAccount    = "system:serviceaccount:envoy-operator:envoy-operator"
-	probeAccount       = "system:serviceaccount:envoy-operator:envoy-hold-probe"
 	listenerAccountA   = "system:serviceaccount:envoy-e2e:listener-a"
 	listenerAccountB   = "system:serviceaccount:envoy-e2e:listener-b"
 	listenerMachineA   = "hub-a"
@@ -121,7 +120,6 @@ type stack struct {
 	issuer          *holdnative.Process
 	issuerURL       string
 	operatorToken   string
-	probeToken      string
 	listenerTokA    string
 	listenerTokB    string
 	verifyKeys      string
@@ -927,7 +925,6 @@ func (s *stack) startIssuer(ctx context.Context) error {
 		return fmt.Errorf("write signin secret: %w", err)
 	}
 	s.operatorToken = filepath.Join(issuerDir, "operator.token")
-	s.probeToken = filepath.Join(issuerDir, "probe.token")
 	s.listenerTokA = filepath.Join(issuerDir, "listener-a.token")
 	s.listenerTokB = filepath.Join(issuerDir, "listener-b.token")
 
@@ -937,7 +934,6 @@ func (s *stack) startIssuer(ctx context.Context) error {
 		Dir:  issuerDir,
 		Args: []string{
 			"--token", natsAudience + "=" + operatorAccount + "=" + s.operatorToken,
-			"--token", natsAudience + "=" + probeAccount + "=" + s.probeToken,
 			"--token", natsAudience + "=" + listenerAccountA + "=" + s.listenerTokA,
 			"--token", natsAudience + "=" + listenerAccountB + "=" + s.listenerTokB,
 			"--code-flow", "hold-e2e-signin=" + signinSecretFile + "=http://127.0.0.1/signin/callback",
@@ -1046,7 +1042,6 @@ func (s *stack) startBrokers(ctx context.Context) error {
 	signinSecret := filepath.Join(s.run.Dir(), "issuer", "signin-secret")
 	services := strings.Join([]string{
 		"operator/-/*=" + operatorAccount,
-		"probe/-/*=" + probeAccount,
 		"listener/" + listenerMachineA + "/*=" + listenerAccountA,
 		"listener/" + listenerMachineB + "/*=" + listenerAccountB,
 	}, " ")
@@ -1227,15 +1222,12 @@ func (s *stack) deps() writerhold.Deps {
 	)
 }
 
-func (s *stack) commonHoldFlags(natsURLs []string, includeProbe bool) []string {
+func (s *stack) commonHoldFlags(natsURLs []string) []string {
 	args := []string{
 		"--broker-url", s.brokerURL(),
 		"--token-file", s.operatorToken,
 		"--verify-keys", s.verifyKeys,
 		"--signing-key-secret", signingKeySecret,
-	}
-	if includeProbe {
-		args = append(args, "--probe-token-file", s.probeToken)
 	}
 	for _, u := range natsURLs {
 		args = append(args, "--nats", u)
@@ -1485,15 +1477,15 @@ func (s *stack) ciStateArchive() string {
 }
 
 // ciStateRestoreArgs are a case's held command after the word buckets: the restore of
-// envoy_ci_state from ciStateArchive, with the hold's flags and its probe's credential. With no
-// holdID it sets its own buckets-restore hold, declaring its target absent; with one it runs in
-// that prepared buckets-restore hold.
+// envoy_ci_state from ciStateArchive, with the hold's flags. With no holdID it sets its own
+// buckets-restore hold, declaring its target absent; with one it runs in that prepared
+// buckets-restore hold.
 func (s *stack) ciStateRestoreArgs(holdID, reason string) []string {
 	args := []string{"restore", "--from", s.ciStateArchive(), "--bucket", bus.CIStateBucket, "--reason", reason}
 	if holdID != "" {
 		args = append(args, "--hold", holdID)
 	}
-	return append(args, s.commonHoldFlags(s.natsURLs(), true)...)
+	return append(args, s.commonHoldFlags(s.natsURLs())...)
 }
 
 // seedSessionConsumerKeys writes records into KV_envoy_session_consumers inside a real setup hold

@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/natslayout"
 	"github.com/sjawhar/envoy/natslayout/reviewed"
@@ -95,8 +96,6 @@ func calloutGrant(t *testing.T, kind string) natsgrant.Permissions {
 		grant = natsgrant.AuditDrill()
 	case natsgrant.KindAuditDrillControl:
 		grant = natsgrant.AuditDrillControl()
-	case natsgrant.KindProbe:
-		grant = natsgrant.HoldProbe()
 	case natsgrant.KindConsumerAge:
 		grant = natsgrant.ConsumerAge()
 	case natsgrant.KindConsumerDrill:
@@ -143,10 +142,15 @@ func clientsGrants(t *testing.T, r *stepRig, step natslayout.Step) []clientsGran
 			}})
 			continue
 		}
-		grant := calloutGrant(t, kind)
-		grants = append(grants, clientsGrant{name: "callout-" + kind, identities: calloutIdentities[kind], allow: grant.Publish, deny: grant.PublishDeny, connect: func(t *testing.T) *rigClient {
-			c, err := service(t, r.s.url, kind, "", "")
-			require.NoError(t, err, "the callout refused %s", kind)
+		name, grant := "callout-"+kind, natsgrant.HoldProbe()
+		if p.User == natscred.HoldProbeUser {
+			name += "-" + p.User
+		} else {
+			grant = calloutGrant(t, kind)
+		}
+		grants = append(grants, clientsGrant{name: name, identities: calloutIdentities[kind], allow: grant.Publish, deny: grant.PublishDeny, connect: func(t *testing.T) *rigClient {
+			c, err := service(t, r.s.url, kind, p.User, "")
+			require.NoError(t, err, "the callout refused %s as %s", kind, p.User)
 			return c
 		}})
 	}

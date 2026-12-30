@@ -76,8 +76,7 @@ settings: --replicas (ENVOY_NATS_REPLICAS), --stream-max-bytes (ENVOY_STREAM_MAX
           --session-max-age (ENVOY_SESSION_MAX_AGE),
           --notifications-allow-msg-ttl (ENVOY_NOTIFICATIONS_ALLOW_MSG_TTL)
 The hold's flags, as envoy-infra hold takes them: --broker-url, --token-file, --verify-keys,
---signing-key-secret, --nats URL (repeatable), --probe-token-file,
---kube-namespace, --statefulset and --configmap.
+--signing-key-secret, --nats URL (repeatable), --kube-namespace, --statefulset and --configmap.
 Exit: 0 clean, 1 a failure or a refusal, 2 UNKNOWN or a usage error.
 `
 
@@ -146,7 +145,7 @@ func StreamsCommand(ctx context.Context, args []string, stdout, stderr io.Writer
 	if code := flagerr.Parse(flags, args[1:], "streams", streamsUsage, stderr); code >= 0 {
 		return code
 	}
-	problems := o.HubFlags.Problems(o.holdID)
+	problems := o.HubFlags.Problems()
 	if o.reason == "" {
 		problems = append(problems, "--reason is required")
 	}

@@ -104,7 +104,6 @@
           "topology/-/*",
           "edge-listener/example-edge/P1",
           "operator/-/*",
-          "probe/-/*",
           "consumer-age/-/*",
           "consumer-drill/-/*",
           "capture-read/-/*"

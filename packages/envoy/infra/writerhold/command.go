@@ -2,9 +2,6 @@ package writerhold
 
 import (
 	"context"
-	"crypto/ed25519"
-	"crypto/rand"
-	"encoding/base64"
 	"errors"
 	"flag"
 	"fmt"
@@ -16,6 +13,7 @@ import (
 	"github.com/nats-io/nuid"
 
 	"github.com/sjawhar/envoy/infra/internal/flagerr"
+	"github.com/sjawhar/envoy/infra/seed"
 	"github.com/sjawhar/envoy/internal/holdrecord"
 	"github.com/sjawhar/envoy/natsgrant"
 )
@@ -51,16 +49,22 @@ const usage = `usage: envoy-infra hold status|prepare|set|abort|release|restore|
   broker-check  (the serving broker below): its read alone, which writes nothing and sends the
                 secrets broker no request
 
+  keygen records the key's public half as the secret's annotation envoy-hold-public-key, then adds
+  the key as version 1. Where version 1 is already the recorded half's key it writes nothing and
+  exits 0; where it is another key, or no half is recorded, it writes nothing and exits 1. It asks
+  again every 15 seconds, for at most 10 minutes, while the store does not admit its identity.
+
   Every command but keygen and broker-check: --broker-url U (the secrets broker), --token-file F
   (the operator's ServiceAccount token for the broker's NATS audience), --verify-keys K
   (BROKER_NATS_HOLD_SIGNING_KEYS).
   Every command that writes the hold: --signing-key-secret projects/P/secrets/` + SigningKeySecret + `.
-  Every command that reaches the hub: --nats URL... and --probe-token-file F, and the hub's
-  Kubernetes objects through --kube-namespace (envoy), --statefulset (envoy-nats) and --configmap
-  (envoy-nats-config), with the in-cluster or KUBECONFIG configuration.
+  Every command that reaches the hub: --nats URL..., and the hub's Kubernetes objects through
+  --kube-namespace (envoy), --statefulset (envoy-nats) and --configmap (envoy-nats-config), with
+  the in-cluster or KUBECONFIG configuration.
   prepare's stdout is the hold id alone.
   set and broker-check: the serving broker, --broker-cluster C --broker-namespace N
-  --broker-deployment D, and --broker-digest sha256:H, the digest its build was checked at. Every
+  --broker-deployment D, and --broker-digest sha256:H, the digest its build was checked at: a
+  release whose auth service admits CONNECT user hold-probe with the operator's token. Every
   running pod of that Deployment (each whose ReplicaSet it owns) must run H in every container,
   read through the operator's in-cluster client alone, and only when C is the cluster the
   operator's Job runs in (the GKE metadata server's cluster-name); set reads it last before its
@@ -81,11 +85,14 @@ type options struct {
 }
 
 // KeyStore is the Secret Manager store of the operator's hold signing key: keygen writes its first
-// version, and every command that writes the hold reads the version it serves. seed.Store, which
-// `envoy-infra seed` writes nkey seeds through, is one.
+// version and records the public half beside it, and every command that writes the hold reads the
+// version it serves. seed.AnnotatedStore is one, and says what each method answers.
 type KeyStore interface {
 	Put(ctx context.Context, name string, value []byte) (version string, err error)
 	Current(ctx context.Context, name string) (version string, value []byte, err error)
+	First(ctx context.Context, name string) (value []byte, err error)
+	Annotations(ctx context.Context, name string) (seed.Annotations, error)
+	SetAnnotations(ctx context.Context, name string, a seed.Annotations) error
 }
 
 // Command runs `envoy-infra hold` with args, the words after "hold", on d, and returns its exit
@@ -178,7 +185,7 @@ func (o options) usageProblem() string {
 		if o.holdID != "" && o.workflow != "" {
 			add("--hold and --workflow are not taken together: a prepared hold's workflow is in its record")
 		}
-		problems = append(problems, o.HubFlags.Problems("")...)
+		problems = append(problems, o.HubFlags.Problems()...)
 		problems = append(problems, o.broker.problems()...)
 	case actionAbort, actionRelease:
 		add(need("hold", o.holdID))
@@ -196,8 +203,7 @@ func (o options) usageProblem() string {
 		if len(o.restored) == 0 {
 			add("--restored is required: a prove names each target it proves")
 		}
-		problems = append(problems, o.HubFlags.Problems(o.holdID)...)
-		add(need("probe-token-file", o.ProbeTokenFile))
+		problems = append(problems, o.HubFlags.Problems()...)
 	}
 	slices.Sort(problems)
 	problems = slices.Compact(problems)
@@ -483,33 +489,6 @@ func brokerSays(err error) string {
 		return ""
 	}
 	return fmt.Sprintf("; the broker says %q", refused.Message)
-}
-
-// keygen makes the operator's hold signing key: an Ed25519 pair, whose private half, the seed as
-// unpadded base64url, it adds as the first version of the secret; it prints the public half alone,
-// in the form BROKER_NATS_HOLD_SIGNING_KEYS takes (signedrecord.ParsePublicKeys). It prints the
-// public half before Put, so if Put fails after writing a version the operator still has the
-// public half; if printing fails, it refuses without writing anything. A secret that already holds
-// a version is refused by the store, and nothing is written.
-func keygen(ctx context.Context, store KeyStore, secret string, stdout, stderr io.Writer) error {
-	public, private, err := ed25519.GenerateKey(rand.Reader)
-	if err != nil {
-		return err
-	}
-	seedBytes := private.Seed()
-	value := []byte(base64.RawURLEncoding.EncodeToString(seedBytes))
-	clear(seedBytes)
-	defer clear(value)
-	clear(private)
-	if _, err := fmt.Fprintln(stdout, base64.RawURLEncoding.EncodeToString(public)); err != nil {
-		return fmt.Errorf("print the public half of %s: %w; nothing was written", secret, err)
-	}
-	version, err := store.Put(ctx, secret, value)
-	if err != nil {
-		return fmt.Errorf("add the signing key to %s: %w", secret, err)
-	}
-	fmt.Fprintf(stderr, "envoy-infra hold keygen: wrote version %s of %s; the public half is on standard output\n", version, secret)
-	return nil
 }
 
 // newHoldID is a fresh hold id: a nuid, one subject token with no '.', for the meta barrier's

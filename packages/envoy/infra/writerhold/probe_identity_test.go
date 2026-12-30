@@ -12,13 +12,14 @@ import (
 	"github.com/sjawhar/envoy/infra/streams"
 	"github.com/sjawhar/envoy/infra/writerhold/holdtest"
 	"github.com/sjawhar/envoy/internal/holdrecord"
+	"github.com/sjawhar/envoy/internal/holdrecord/holdrecordtest"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-// A hub-restore case: a target restored onto another disk, and then
-// the probe's credential file rewritten with a token for the same identity, as the kubelet rewrites
+// A hub-restore case: a target restored onto another disk, and then the operator's token file,
+// which the probe presents, rewritten with a token for the same identity, as the kubelet rewrites
 // a projected token at 80% of its life and as the auth service's one-hour cap on a service token
 // forces; the stack's auth service admits it as a real one admits a rewritten token. `hold prove`
 // counts each restarted server's refusal of the rewritten token, since its signature verifies
@@ -32,8 +33,8 @@ func TestHoldAProveAfterTheProbeTokenIsRewrittenCompletes(t *testing.T) {
 	ctx := context.Background()
 	id := h.hubRestoreHold()
 	h.disks.Remake(0)
-	rewritten := h.s.MintProbeToken(holdtest.ProbeAccount, []string{holdtest.ProbeAudience}, time.Now().Add(time.Hour))
-	h.s.AdmitToken(rewritten, holdtest.ProbeAccount)
+	rewritten := h.s.MintProbeToken(holdrecordtest.OperatorAccount, []string{holdtest.ProbeAudience}, time.Now().Add(time.Hour))
+	h.s.AdmitToken(rewritten, holdrecordtest.OperatorAccount)
 	h.probeWith(rewritten)
 
 	code, _, stderr := h.run(actionProve, "--hold", id, "--restored", holdtest.Claim(0)+"="+holdtest.Name(0))
@@ -83,29 +84,29 @@ func TestHoldAProveCountsARewrittenTokenOnlyForTheRecordedIdentity(t *testing.T)
 		why   []string
 	}{
 		{"the token hold set admitted", func(h *heldStack) string { return h.s.ProbeToken() }, nil},
-		{"a rewrite of the same identity", identity(holdtest.ProbeAccount, holdtest.ProbeAudience, time.Hour), nil},
+		{"a rewrite of the same identity", identity(holdrecordtest.OperatorAccount, holdtest.ProbeAudience, time.Hour), nil},
 		{"another subject", identity("system:serviceaccount:envoy-operator:another-probe", holdtest.ProbeAudience, time.Hour),
 			[]string{"(b)", "system:serviceaccount:envoy-operator:another-probe", "subject"}},
-		{"another audience", identity(holdtest.ProbeAccount, "another-audience", time.Hour), []string{"(b)", "audience"}},
+		{"another audience", identity(holdrecordtest.OperatorAccount, "another-audience", time.Hour), []string{"(b)", "audience"}},
 		{"another issuer", func(h *heldStack) string {
 			other := oidctest.New(h.t)
 			key := other.PublishKey(h.t, "another-issuers-key")
-			return other.Mint(h.t, key, map[string]any{"iss": other.URL(), "sub": holdtest.ProbeAccount, "aud": []string{holdtest.ProbeAudience},
+			return other.Mint(h.t, key, map[string]any{"iss": other.URL(), "sub": holdrecordtest.OperatorAccount, "aud": []string{holdtest.ProbeAudience},
 				"iat": time.Now().Add(-time.Minute).Unix(), "exp": time.Now().Add(time.Hour).Unix()})
 		}, []string{"(b)", "issuer"}},
 		{"a signature the issuer's key did not make", func(h *heldStack) string {
 			forged := oidctest.NewKey(h.t, "holdtest-probe-key")
-			return h.s.ProbeIssuer.Mint(h.t, forged, map[string]any{"iss": h.s.ProbeIssuer.URL(), "sub": holdtest.ProbeAccount,
+			return h.s.ProbeIssuer.Mint(h.t, forged, map[string]any{"iss": h.s.ProbeIssuer.URL(), "sub": holdrecordtest.OperatorAccount,
 				"aud": []string{holdtest.ProbeAudience}, "iat": time.Now().Add(-time.Minute).Unix(), "exp": time.Now().Add(time.Hour).Unix()})
 		}, []string{"(b)", "signature"}},
-		{"a rewrite that lapses within the probe's timeout", identity(holdtest.ProbeAccount, holdtest.ProbeAudience, ProbeTimeout/2), []string{"(c)"}},
+		{"a rewrite that lapses within the probe's timeout", identity(holdrecordtest.OperatorAccount, holdtest.ProbeAudience, ProbeTimeout/2), []string{"(c)"}},
 		{"a rewrite while the issuer's discovery document cannot be read", func(h *heldStack) string {
 			h.s.ProbeIssuer.FailDiscovery(http.StatusServiceUnavailable)
-			return h.s.MintProbeToken(holdtest.ProbeAccount, []string{holdtest.ProbeAudience}, time.Now().Add(time.Hour))
+			return h.s.MintProbeToken(holdrecordtest.OperatorAccount, []string{holdtest.ProbeAudience}, time.Now().Add(time.Hour))
 		}, []string{"(b)", "published keys"}},
 		{"a rewrite while the issuer's key set cannot be read", func(h *heldStack) string {
 			h.s.ProbeIssuer.FailKeys(http.StatusServiceUnavailable)
-			return h.s.MintProbeToken(holdtest.ProbeAccount, []string{holdtest.ProbeAudience}, time.Now().Add(time.Hour))
+			return h.s.MintProbeToken(holdrecordtest.OperatorAccount, []string{holdtest.ProbeAudience}, time.Now().Add(time.Hour))
 		}, []string{"(b)"}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -114,7 +115,7 @@ func TestHoldAProveCountsARewrittenTokenOnlyForTheRecordedIdentity(t *testing.T)
 			id := h.hubRestoreHold()
 			h.disks.Remake(0)
 			raw := row.token(h)
-			h.s.AdmitToken(raw, holdtest.ProbeAccount)
+			h.s.AdmitToken(raw, holdrecordtest.OperatorAccount)
 			h.probeWith(raw)
 			before := h.journalCommands(id)
 			code, _, stderr := h.run(actionProve, "--hold", id, "--restored", holdtest.Claim(0)+"="+holdtest.Name(0))

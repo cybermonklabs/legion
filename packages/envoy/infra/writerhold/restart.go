@@ -41,13 +41,13 @@ type Restart struct {
 	// Hub restarts each server through its Host (Host.Restart) and reads it through its ports.
 	Hub      Hub
 	Declared Declared
-	// probe dials url, one server's own client address (Hub.ClientURL), with the probe's
-	// credential (natsgrant.HoldProbe's BROKER_NATS_SERVICES entry), closes what it opened, and
-	// returns the dial's error: nil when the server admitted the probe, an error wrapping
-	// nats.ErrAuthorization when it refused it and that refusal is the hold's, and any other error
-	// when the dial reached no decision. It is unexported, and the one Restart this package builds
-	// sets it to Operator.Probe, so no caller outside writerhold counts a refusal without Probe's
-	// check of the hold's admitted-probe record.
+	// probe dials url, one server's own client address (Hub.ClientURL), as the hold's probe
+	// (natscred.HoldProbeUser with the operator's token), closes what it opened, and returns the
+	// dial's error: nil when the server admitted the probe, an error wrapping nats.ErrAuthorization
+	// when it refused it and that refusal is the hold's, and any other error when the dial reached no
+	// decision. It is unexported, and the one Restart this package builds sets it to Operator.Probe,
+	// so no caller outside writerhold counts a refusal without Probe's check of the hold's
+	// admitted-probe record.
 	probe func(ctx context.Context, url string) error
 	// Bind is step 4's binding half, the checked binary and configuration (the render's checks):
 	// the pod's image digest and revision, its claim's volume, and the server's version and

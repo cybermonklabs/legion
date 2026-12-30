@@ -172,7 +172,7 @@ func (r Report) Lines() []string {
 
 // copiedMissing is the finding of a missing copied bucket (streamset.Stream.Copied), which no
 // command here makes.
-const copiedMissing = "missing: a copied bucket, which only `envoy-infra buckets create` makes; update makes none"
+const copiedMissing = "missing: a copied bucket, which update does not make: `envoy-infra buckets create` makes it where the hub admits a user that may create it; anywhere else, as on every hub that the writer hold runs on, only `envoy-infra buckets restore` makes it again, from a backup"
 
 // missingFinding is the finding of stream, missing from the account.
 func missingFinding(stream streamset.Stream) Finding {
@@ -215,8 +215,8 @@ func presentInfo(ctx context.Context, conn Requester, name string) (streamset.In
 // Check reads each declared stream under settings on conn and reports, naming the stream, one that
 // is missing, one with fewer copies than the deployment's count, and every other difference from
 // the build's configuration (streamset.Drift). A missing stream is read from the account's stream
-// names (presentStreams), not asked for its info; a missing copied bucket's line names `envoy-infra
-// buckets create`. The hold's barrier, which the hold makes and removes, is not read. It sends no
+// names (presentStreams), not asked for its info; a missing copied bucket's line names the commands
+// that can make it (copiedMissing). The hold's barrier, which the hold makes and removes, is not read. It sends no
 // create and no update: it runs, unattended, as the measurement job's user (natsgrant.Measure,
 // answered through ForCallout), whose grant holds the stream names, every stream's info and no
 // write. A read that draws no answer, or that the grant refuses, is UNKNOWN, never a pass.
@@ -257,8 +257,7 @@ func Check(ctx context.Context, conn Requester, settings streamset.Settings) Rep
 // reconcile rules (streamset.Ensure): the notification stream's subjects only added, its limits
 // only raised and its envoy_stream_id kept; a bucket's copies raised and the session bucket's age
 // set. A missing copied bucket (streamset.Stream.Copied) it does not make: it reports it missing,
-// naming `envoy-infra buckets create`, and goes on, since only that command makes one, with no
-// hold, and only the hold's `buckets recreate` and `buckets restore` make one again. At the first
+// naming the commands that can (copiedMissing), and goes on. At the first
 // other stream with any other difference
 // (streamset.Difference.Raise) it stops, naming the stream and the setting, and leaves that stream
 // as it is. An error that stops a create or update is a failure or UNKNOWN as Report.stop reads

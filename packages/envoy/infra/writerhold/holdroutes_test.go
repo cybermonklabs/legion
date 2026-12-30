@@ -458,7 +458,7 @@ func TestHoldEveryRowIsSigned(t *testing.T) {
 	}
 
 	t.Run("hold keygen prints only the public half", func(t *testing.T) {
-		store := &memoryKeys{versions: map[string][][]byte{}}
+		store := newMemoryKeys()
 		var stdout, stderr bytes.Buffer
 		code := Command(ctx, []string{actionKeygen, "--signing-key-secret", secret}, &stdout, &stderr, Deps{
 			Keys: func(context.Context) (KeyStore, error) { return store, nil },
@@ -471,7 +471,7 @@ func TestHoldEveryRowIsSigned(t *testing.T) {
 	})
 
 	t.Run("hold keygen prints the public half even when Put fails after writing", func(t *testing.T) {
-		store := &failingAfterWriteKeys{memoryKeys: &memoryKeys{versions: map[string][][]byte{}}, err: errors.New("version 2 was written: overtaken")}
+		store := &failingAfterWriteKeys{memoryKeys: newMemoryKeys(), err: errors.New("version 2 was written: overtaken")}
 		var stdout, stderr bytes.Buffer
 		code := Command(ctx, []string{actionKeygen, "--signing-key-secret", secret}, &stdout, &stderr, Deps{
 			Keys: func(context.Context) (KeyStore, error) { return store, nil },
@@ -483,7 +483,7 @@ func TestHoldEveryRowIsSigned(t *testing.T) {
 	})
 
 	t.Run("hold keygen refuses and writes nothing when printing the public half fails", func(t *testing.T) {
-		store := &memoryKeys{versions: map[string][][]byte{}}
+		store := newMemoryKeys()
 		var stderr bytes.Buffer
 		code := Command(ctx, []string{actionKeygen, "--signing-key-secret", secret}, errWriter{errors.New("broken pipe")}, &stderr, Deps{
 			Keys: func(context.Context) (KeyStore, error) { return store, nil },
@@ -491,6 +491,9 @@ func TestHoldEveryRowIsSigned(t *testing.T) {
 		require.NotZero(t, code, "hold keygen must exit non-zero when printing stdout fails")
 		_, _, err := store.Current(ctx, secret)
 		require.Error(t, err, "hold keygen wrote a secret version after printing the public half failed")
+		held, err := store.Annotations(ctx, secret)
+		require.NoError(t, err)
+		require.Empty(t, held.Values, "hold keygen recorded a public half it could not print")
 	})
 }
 

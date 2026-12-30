@@ -121,7 +121,7 @@ Under a hold the auth service answers the operator's token with the held grant, 
 A run with a seed finds no user on a held hub: `hold set` refuses a hub with any static user but the auth service's, and the hold's next proof or report stops it on a reload that adds one; and a URL user that is no service's goes to the auth service, which refuses it as no credential.
 The bucket operator is such a user: [`hold set`'s steps](../writerhold/README.md#hold-sets-steps) say how to take it out before a hold.
 
-With no `--hold`, `restore` prepares and sets a hold of its workflow (`buckets-restore`) itself, which takes `--probe-token-file` as `hold set` does; with `--hold ID` it runs in that hold.
+With no `--hold`, `restore` prepares and sets a hold of its workflow (`buckets-restore`) itself; with `--hold ID` it runs in that hold.
 `recreate` runs only with `--hold`: it deletes each `--bucket` and creates it again, so the hold's table admits it only after a done `buckets backup` of its hold, and `buckets backup --workflow recreate --to DIR` sets that hold.
 Without `--hold`, `recreate` refuses before it reads any other argument: it exits 1 with a refusal naming the writer hold, `envoy-infra hold`, connects to nothing and deletes nothing.
 No reading of pods, processes or connections proves that no writer runs: a writer can connect, write and leave between two reads; the hub's `auth.conf` shows neither the grants each server has loaded nor the auth service's per-connection decisions; and a server-side writer (a stream source, a republish, a push consumer) needs no connection.

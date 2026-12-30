@@ -24,7 +24,6 @@ const (
 	KindTopology          = "topology"
 	KindEdgeListener      = "edge-listener"
 	KindOperator          = "operator"
-	KindProbe             = "probe"
 	KindConsumerAge       = "consumer-age"
 	KindConsumerDrill     = "consumer-drill"
 	KindCaptureRead       = natscred.CaptureReadUser

@@ -18,7 +18,7 @@ import (
 // refusedProbe dials url as the hold's probe does, a CONNECT the rig's auth service refuses, and
 // returns the dial's error.
 func refusedProbe(ctx context.Context, url string) error {
-	nc, err := natsgo.Connect(url, natsgo.UserInfo("service", "holdtest-probe-token"), natsgo.Name("hold probe"),
+	nc, err := natsgo.Connect(url, natsgo.UserInfo("hold-probe", "holdtest-probe-token"), natsgo.Name("hold probe"),
 		natsgo.Timeout(10*time.Second), natsgo.NoReconnect())
 	if err == nil {
 		nc.Close()
@@ -166,7 +166,7 @@ func TestHoldAFailedReadOfTheRowDuringTheRestart(t *testing.T) {
 	h.s.Auth.Close()
 	replica := h.s.StartReplica(t, holdtest.ReplicaConfig{})
 	h.op.Hub.Host = outageHost{KubeHub: h.op.Hub.Host.(KubeHub), postgres: replica.Postgres}
-	tokenFile := operatorTokenFile(t)
+	tokenFile := operatorTokenFile(t, h.s)
 	h.op.Connect = func(context.Context) (*natsgo.Conn, error) {
 		return ConnectOperator(h.s.Cluster.URLs(), tokenFile, "hold under test")
 	}

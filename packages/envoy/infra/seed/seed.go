@@ -52,6 +52,34 @@ type notServed struct{ error }
 
 func (notServed) Is(target error) bool { return target == ErrNotServed }
 
+// ErrNotAdmitted is a call that the store's access rules refused, or one never sent because the
+// platform gave this process no access token: what an identity reads until its new grant applies.
+var ErrNotAdmitted = errors.New("seed: the store does not admit this identity")
+
+type notAdmitted struct{ error }
+
+func (notAdmitted) Is(target error) bool { return target == ErrNotAdmitted }
+
+// Annotations are a secret's annotations as one read answered them, with that read's etag.
+type Annotations struct {
+	Values map[string]string
+	ETag   string
+}
+
+// AnnotatedStore is a Store whose secrets carry annotations, which an identity reads with no right
+// to read a version's value.
+type AnnotatedStore interface {
+	Store
+	// First answers the value of version 1, read by its number, or ErrNotServed when the secret has
+	// none. A version 1 that is disabled or destroyed is another error.
+	First(ctx context.Context, name string) (value []byte, err error)
+	// Annotations reads the secret's annotations, or answers ErrNotAdmitted.
+	Annotations(ctx context.Context, name string) (Annotations, error)
+	// SetAnnotations replaces every annotation of the secret with a.Values, and is refused when the
+	// secret changed since the read that answered a.ETag.
+	SetAnnotations(ctx context.Context, name string, a Annotations) error
+}
+
 var readBackWaits = []time.Duration{250 * time.Millisecond, 500 * time.Millisecond, time.Second, 2 * time.Second, 4 * time.Second}
 
 type refusal struct{ msg string }

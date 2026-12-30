@@ -19,6 +19,7 @@ go_library(
         "held.go",
         "hold.go",
         "hub.go",
+        "keygen.go",
         "kube.go",
         "monitor.go",
         "placement.go",
@@ -118,6 +119,7 @@ go_test(
         "host_test.go",
         "hubflags_test.go",
         "journal_test.go",
+        "keygen_test.go",
         "kube_test.go",
         "observer_outside_test.go",
         "observer_test.go",
@@ -188,6 +190,7 @@ go_test(
     ],  # keep
     deps = [
         "//packages/envoy/infra/core",
+        "//packages/envoy/infra/seed",
         "//packages/envoy/infra/streams",
         "//packages/envoy/infra/writerhold/holdtest",
         "//packages/envoy/infra/writerhold/internal/dialobserve",

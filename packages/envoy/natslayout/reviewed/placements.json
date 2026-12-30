@@ -8,6 +8,7 @@
     "account": "JETSTREAM"
   },
   { "step": "first-hold", "kind": "operator", "user": "hold-census", "account": "$SYS" },
+  { "step": "first-hold", "kind": "operator", "user": "hold-probe", "account": "CLIENTS" },
   {
     "step": "first-hold",
     "kind": "catchup-store",
@@ -47,7 +48,6 @@
     "account": "CLIENTS"
   },
   { "step": "first-hold", "kind": "connection-cut", "user": "connection-cut", "account": "$SYS" },
-  { "step": "first-hold", "kind": "probe", "user": "service", "account": "CLIENTS" },
   { "step": "first-hold", "kind": "consumer-age", "user": "service", "account": "CLIENTS" },
   { "step": "first-hold", "kind": "consumer-drill", "user": "service", "account": "CLIENTS" },
   { "step": "first-hold", "kind": "capture-read", "user": "capture-read", "account": "CLIENTS" },
@@ -98,6 +98,7 @@
   },
   { "step": "containment", "kind": "operator", "user": "operator-store", "account": "STORE" },
   { "step": "containment", "kind": "operator", "user": "hold-census", "account": "$SYS" },
+  { "step": "containment", "kind": "operator", "user": "hold-probe", "account": "CLIENTS" },
   {
     "step": "containment",
     "kind": "catchup-store",
@@ -137,7 +138,6 @@
     "account": "CLIENTS"
   },
   { "step": "containment", "kind": "connection-cut", "user": "connection-cut", "account": "$SYS" },
-  { "step": "containment", "kind": "probe", "user": "service", "account": "CLIENTS" },
   { "step": "containment", "kind": "consumer-age", "user": "service", "account": "CLIENTS" },
   { "step": "containment", "kind": "consumer-drill", "user": "service", "account": "CLIENTS" },
   { "step": "containment", "kind": "capture-read", "user": "capture-read", "account": "CLIENTS" },

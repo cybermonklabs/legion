@@ -39,7 +39,6 @@ const (
 	holdDispatchAccount = "system:serviceaccount:example-ns:example-dispatch"
 	holdDaemonAccount   = "system:serviceaccount:example-ns:example-daemon"
 	holdMeasureAccount  = "system:serviceaccount:example-ns:example-measure"
-	holdProbeAccount    = "system:serviceaccount:envoy-operator:envoy-hold-probe"
 )
 
 var holdServices = strings.Join([]string{
@@ -48,7 +47,6 @@ var holdServices = strings.Join([]string{
 	"dispatch/example-dispatch/*=" + holdDispatchAccount,
 	"daemon/-/*=" + holdDaemonAccount,
 	"measure/-/*=" + holdMeasureAccount,
-	"probe/-/*=" + holdProbeAccount,
 }, " ")
 
 type holdRig struct {
@@ -608,7 +606,6 @@ func TestOnlyTheOperatorWritesTheHold(t *testing.T) {
 		{"a dispatch entry", rig.token(holdDispatchAccount)},
 		{"a daemon entry", rig.token(holdDaemonAccount)},
 		{"a measure entry", rig.token(holdMeasureAccount)},
-		{"a probe entry", rig.token(holdProbeAccount)},
 		{"a person's broker access token", person.AccessToken},
 	}
 	for _, caller := range callers {

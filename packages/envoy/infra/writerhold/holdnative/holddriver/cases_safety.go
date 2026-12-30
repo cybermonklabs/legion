@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus/kvrecords"
 	"github.com/sjawhar/envoy/internal/holdrecord"
 	"github.com/sjawhar/envoy/internal/streamset"
+	"github.com/sjawhar/envoy/natscred"
 )
 
 // formObservation is one form's buckets restore, as runServerOriginatedForm and
@@ -323,7 +324,7 @@ func caseUnknownRow(ctx context.Context, cfg driverConfig, report *caseReport) {
 
 	// Prepare the hold; buckets restore sets it with its target expected absent.
 	prepArgs := append([]string{"prepare", "--workflow", string(holdrecord.WorkflowBucketsRestore), "--reason", "unknown-row prepare"},
-		s.commonHoldFlags(s.natsURLs(), false)...)
+		s.commonHoldFlags(s.natsURLs())...)
 	prepCode, prepOut, prepErr := s.runHeldCmd(ctx, "hold", prepArgs)
 	holdID := strings.TrimSpace(prepOut)
 	if prepCode != 0 || holdID == "" {
@@ -390,7 +391,7 @@ func caseUnknownRow(ctx context.Context, cfg driverConfig, report *caseReport) {
 		markUnknown(report, "probe", "read listener token: %v", err)
 		return
 	}
-	unknownProbe, err := s.probeAllServersAndReplicas(ctx, tokA, "unknown-row-ordinary", "unknown-row-write")
+	unknownProbe, err := s.probeAllServersAndReplicas(ctx, natscred.ServiceUser, tokA, "unknown-row-ordinary", "unknown-row-write")
 	if err != nil {
 		markUnknown(report, "probe", "probe ordinary client under unknown row: %v", err)
 		return
@@ -1346,7 +1347,7 @@ func caseRelease(ctx context.Context, cfg driverConfig, report *caseReport) {
 	}
 
 	prepArgs := append([]string{"prepare", "--workflow", string(holdrecord.WorkflowBucketsRecreate), "--reason", "release case prepare"},
-		s.commonHoldFlags(s.natsURLs(), false)...)
+		s.commonHoldFlags(s.natsURLs())...)
 	prepCode, prepOut, prepErr := s.runHeldCmd(ctx, "hold", prepArgs)
 	holdID := strings.TrimSpace(prepOut)
 	if prepCode != 0 || holdID == "" {
@@ -1355,7 +1356,7 @@ func caseRelease(ctx context.Context, cfg driverConfig, report *caseReport) {
 	}
 
 	setArgs := append([]string{"set", "--hold", holdID, "--reason", "release case set"},
-		s.commonHoldFlags(s.natsURLs(), true)...)
+		s.commonHoldFlags(s.natsURLs())...)
 	setArgs = append(setArgs, s.brokerSelectFlags()...)
 	setCode, _, setErr := s.runHeldCmd(ctx, "hold", setArgs)
 	stHeld := s.readHoldStatus(ctx, holdID)
@@ -1364,7 +1365,7 @@ func caseRelease(ctx context.Context, cfg driverConfig, report *caseReport) {
 		return
 	}
 
-	heldProbe, err := s.probeAllServersAndReplicas(ctx, tokA, "release-during-hold", "release-while-held")
+	heldProbe, err := s.probeAllServersAndReplicas(ctx, natscred.ServiceUser, tokA, "release-during-hold", "release-while-held")
 	if err != nil {
 		markUnknown(report, "probe-held", "probe ordinary client while held: %v", err)
 		return
@@ -1385,7 +1386,7 @@ func caseRelease(ctx context.Context, cfg driverConfig, report *caseReport) {
 	s.takeBarriers(ctx, holdID, &barriers)
 
 	relArgs := append([]string{"release", "--hold", holdID, "--reason", "release case release"},
-		s.commonHoldFlags(s.natsURLs(), false)...)
+		s.commonHoldFlags(s.natsURLs())...)
 	relCode, relOut, relErr := s.runHeldCmd(ctx, "hold", relArgs)
 	stAfter := s.readHoldStatus(ctx, holdID)
 	report.Evidence["release_exit"] = relCode
@@ -1398,7 +1399,7 @@ func caseRelease(ctx context.Context, cfg driverConfig, report *caseReport) {
 		return
 	}
 
-	afterProbe, err := s.probeAllServersAndReplicas(ctx, tokA, "release-after", "after-release")
+	afterProbe, err := s.probeAllServersAndReplicas(ctx, natscred.ServiceUser, tokA, "release-after", "after-release")
 	if err != nil {
 		markUnknown(report, "probe-released", "probe ordinary client after release: %v", err)
 		return
@@ -1456,7 +1457,7 @@ func caseAbort(ctx context.Context, cfg driverConfig, report *caseReport) {
 
 	// Part A: safe abort from prepare.
 	prepArgs := append([]string{"prepare", "--workflow", string(holdrecord.WorkflowBucketsRecreate), "--reason", "abort-from-prepare"},
-		s.commonHoldFlags(s.natsURLs(), false)...)
+		s.commonHoldFlags(s.natsURLs())...)
 	prepCode, prepOut, prepErr := s.runHeldCmd(ctx, "hold", prepArgs)
 	prepID := strings.TrimSpace(prepOut)
 	if prepCode != 0 || prepID == "" {
@@ -1464,7 +1465,7 @@ func caseAbort(ctx context.Context, cfg driverConfig, report *caseReport) {
 		return
 	}
 	abortPrepArgs := append([]string{"abort", "--hold", prepID, "--reason", "abort from prepare"},
-		s.commonHoldFlags(s.natsURLs(), false)...)
+		s.commonHoldFlags(s.natsURLs())...)
 	apCode, _, apErr := s.runHeldCmd(ctx, "hold", abortPrepArgs)
 	stPrepAfter := s.readHoldStatus(ctx, prepID)
 	report.Evidence["abort_from_prepare_exit"] = apCode
@@ -1477,7 +1478,7 @@ func caseAbort(ctx context.Context, cfg driverConfig, report *caseReport) {
 	// Part B: safe abort from held after a stopped command (buckets recreate refused because
 	// buckets backup covered only envoy_roles, leaving envoy_interests untouched and writing a stop).
 	prep2Args := append([]string{"prepare", "--workflow", string(holdrecord.WorkflowBucketsRecreate), "--reason", "abort-from-held prepare"},
-		s.commonHoldFlags(s.natsURLs(), false)...)
+		s.commonHoldFlags(s.natsURLs())...)
 	prep2Code, prep2Out, prep2Err := s.runHeldCmd(ctx, "hold", prep2Args)
 	heldID := strings.TrimSpace(prep2Out)
 	if prep2Code != 0 || heldID == "" {
@@ -1485,7 +1486,7 @@ func caseAbort(ctx context.Context, cfg driverConfig, report *caseReport) {
 		return
 	}
 	setArgs := append([]string{"set", "--hold", heldID, "--reason", "abort-from-held set"},
-		s.commonHoldFlags(s.natsURLs(), true)...)
+		s.commonHoldFlags(s.natsURLs())...)
 	setArgs = append(setArgs, s.brokerSelectFlags()...)
 	setCode, _, setErr := s.runHeldCmd(ctx, "hold", setArgs)
 	stHeld := s.readHoldStatus(ctx, heldID)
@@ -1494,7 +1495,7 @@ func caseAbort(ctx context.Context, cfg driverConfig, report *caseReport) {
 		return
 	}
 
-	heldProbe, err := s.probeAllServersAndReplicas(ctx, tokA, "abort-during-hold", "abort-while-held")
+	heldProbe, err := s.probeAllServersAndReplicas(ctx, natscred.ServiceUser, tokA, "abort-during-hold", "abort-while-held")
 	if err != nil {
 		markUnknown(report, "probe-held", "probe ordinary client while held: %v", err)
 		return
@@ -1511,7 +1512,7 @@ func caseAbort(ctx context.Context, cfg driverConfig, report *caseReport) {
 
 	backupDir := filepath.Join(s.run.Dir(), "abort-backup")
 	bArgs := append([]string{"backup", "--hold", heldID, "--bucket", bus.RoleClaimBucket, "--to", backupDir, "--reason", "backup roles only"},
-		s.commonHoldFlags(s.natsURLs(), false)...)
+		s.commonHoldFlags(s.natsURLs())...)
 	bCode, _, bErr := s.runHeldCmd(ctx, "buckets", bArgs)
 	if bCode != 0 {
 		markUnknown(report, "abort-backup", "buckets backup exit=%d: %s", bCode, strings.TrimSpace(bErr))
@@ -1524,7 +1525,7 @@ func caseAbort(ctx context.Context, cfg driverConfig, report *caseReport) {
 		"recreate", "--hold", heldID,
 		"--bucket", bus.RoleClaimBucket, "--bucket", bus.InterestBucket,
 		"--replicas", "3", "--reason", "trigger safe stop for abort",
-	}, s.commonHoldFlags(s.natsURLs(), false)...)
+	}, s.commonHoldFlags(s.natsURLs())...)
 	recCode, _, recErr := s.runHeldCmd(ctx, "buckets", recArgs)
 	report.Evidence["stopped_recreate_exit"] = recCode
 	report.Evidence["stopped_recreate_stderr"] = strings.TrimSpace(recErr)
@@ -1540,7 +1541,7 @@ func caseAbort(ctx context.Context, cfg driverConfig, report *caseReport) {
 	s.takeBarriers(ctx, heldID, &barriers)
 
 	abortHeldArgs := append([]string{"abort", "--hold", heldID, "--reason", "abort after stopped recreate"},
-		s.commonHoldFlags(s.natsURLs(), false)...)
+		s.commonHoldFlags(s.natsURLs())...)
 	ahCode, ahOut, ahErr := s.runHeldCmd(ctx, "hold", abortHeldArgs)
 	stAfter := s.readHoldStatus(ctx, heldID)
 	report.Evidence["abort_from_held_exit"] = ahCode
@@ -1553,7 +1554,7 @@ func caseAbort(ctx context.Context, cfg driverConfig, report *caseReport) {
 		return
 	}
 
-	afterProbe, err := s.probeAllServersAndReplicas(ctx, tokA, "abort-after", "after-abort")
+	afterProbe, err := s.probeAllServersAndReplicas(ctx, natscred.ServiceUser, tokA, "abort-after", "after-abort")
 	if err != nil {
 		markUnknown(report, "probe-aborted", "probe ordinary client after abort: %v", err)
 		return

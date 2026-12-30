@@ -71,7 +71,7 @@ func admittedGrantsOf(t testing.TB, inventory *natsgrant.ProtectedConsumers, kin
 }
 
 // admittedGrant is one grant this service admits: the kind's, under one hold phase for the
-// operator, or a session's token.
+// operator, the hold probe's, or a session's token.
 type admittedGrant struct {
 	name  string
 	grant natsgrant.Permissions
@@ -90,7 +90,8 @@ func everyAdmittedGrant(t *testing.T) []admittedGrant {
 			}
 		}
 	}
-	return append(admitted, admittedGrant{"session ses_a", sessionAnswer(t, newSession(t, "ses_a", time.Hour))})
+	probe := issued(fixtureInventory(t), Decision{Grant: natsgrant.HoldProbe()})
+	return append(admitted, admittedGrant{"hold-probe", probe}, admittedGrant{"session ses_a", sessionAnswer(t, newSession(t, "ses_a", time.Hour))})
 }
 
 // matchesAny reports whether a literal subject matches an entry of entries by nats-server's own
@@ -139,7 +140,7 @@ func TestNoAdmittedKindPublishesACatchupSession(t *testing.T) {
 		requireNoCatchupSession(t, admitted.grant, admitted.name)
 	}
 	kinds := config.NATSServiceKinds()
-	occupants := []natslayout.Occupant{sessionOccupant, clickHouseOccupant}
+	occupants := []natslayout.Occupant{sessionOccupant, clickHouseOccupant, holdProbe}
 	for _, kind := range kinds {
 		if kind != config.NATSConnectionCut {
 			occupants = append(occupants, serviceOccupant(kind))

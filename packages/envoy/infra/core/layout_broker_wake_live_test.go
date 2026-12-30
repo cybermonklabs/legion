@@ -95,22 +95,22 @@ func TestTheBrokersUserIsAdmittedOnlyForAnAccountItsEntriesName(t *testing.T) {
 	entry := func(name string) rigServiceEntry {
 		return rigServiceEntry{name, "broker-wake/-/*", natscred.ServiceUser, bus.BrokerWakeInbox}
 	}
-	probe := rigServiceEntry{natsgrant.KindProbe, "probe/-/*", natscred.ServiceUser, ""}
+	neighbour := rigService(t, natsgrant.KindConsumerAge)
 	for _, row := range []struct {
 		name     string
 		services []rigServiceEntry
 		admitted bool
 	}{
-		{"no entry", []rigServiceEntry{probe, {kind: "first-broker"}, {kind: "second-broker"}}, false},
-		{"two entries", []rigServiceEntry{probe, entry("first-broker"), entry("second-broker")}, true},
+		{"no entry", []rigServiceEntry{neighbour, {kind: "first-broker"}, {kind: "second-broker"}}, false},
+		{"two entries", []rigServiceEntry{neighbour, entry("first-broker"), entry("second-broker")}, true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			h := newRigHub(t, natslayout.StepNone)
 			s := startRigServer(t, "layout-broker-wake", "", h.text(t, natslayout.Layout{}))
 			h.startCallout(t, []string{s.url}, "", row.services...)
-			_, err := service(t, s.url, natsgrant.KindProbe, "", "")
-			require.NoError(t, err, "the probe beside the brokers")
+			_, err := service(t, s.url, neighbour.kind, "", "")
+			require.NoError(t, err, "the client beside the brokers")
 			for _, broker := range []string{"first-broker", "second-broker"} {
 				_, err := rigConnect(t, s.url, broker, natsgo.UserInfo(natscred.ServiceUser, rigTokenOf(broker)), natsgo.CustomInboxPrefix(bus.BrokerWakeInbox))
 				if row.admitted {

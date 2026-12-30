@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"sync"
@@ -90,5 +91,47 @@ func TestKeyFirstVersionIsAtomicAndPersistent(t *testing.T) {
 	}
 	if _, _, err := store.Current(ctx, "unused"); !errors.Is(err, seed.ErrNotServed) {
 		t.Fatalf("cancelled Put published a version: %v", err)
+	}
+}
+
+// A keygen that lost the race to record its half must be refused, and a second open must read the
+// record that won.
+func TestKeyAnnotationsRefuseAnEtagAnotherWriteFollowed(t *testing.T) {
+	run := testRun(t)
+	ctx := context.Background()
+	store, err := run.Keys(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const name = "projects/example/secrets/operator-signing"
+	none, err := store.Annotations(ctx, name)
+	if err != nil || len(none.Values) != 0 {
+		t.Fatalf("annotations before a write: %v, %v", none.Values, err)
+	}
+	first := map[string]string{"half": "first"}
+	if err := store.SetAnnotations(ctx, name, seed.Annotations{Values: first, ETag: none.ETag}); err != nil {
+		t.Fatal(err)
+	}
+	late := seed.Annotations{Values: map[string]string{"half": "late"}, ETag: none.ETag}
+	if err := store.SetAnnotations(ctx, name, late); !errors.Is(err, seed.ErrRefused) {
+		t.Fatalf("a write under an etag that another write followed: %v", err)
+	}
+	reopened, err := run.Keys(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	held, err := reopened.Annotations(ctx, name)
+	if err != nil || !maps.Equal(held.Values, first) {
+		t.Fatalf("reopened annotations: %v, %v", held.Values, err)
+	}
+	second := map[string]string{"half": "second", "owner": "example"}
+	if err := reopened.SetAnnotations(ctx, name, seed.Annotations{Values: second, ETag: held.ETag}); err != nil {
+		t.Fatal(err)
+	}
+	if held, err = store.Annotations(ctx, name); err != nil || !maps.Equal(held.Values, second) {
+		t.Fatalf("annotations after the second write: %v, %v", held.Values, err)
+	}
+	if _, err := store.First(ctx, name); !errors.Is(err, seed.ErrNotServed) {
+		t.Fatalf("a record alone reads as version 1: %v", err)
 	}
 }

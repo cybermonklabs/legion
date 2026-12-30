@@ -48,7 +48,7 @@ func (h *heldStack) streamsRunReaders(readers CensusReaders, args ...string) (in
 // --replicas, and a reason unless they give one.
 func (h *heldStack) streamsArgs(args ...string) []string {
 	full := append(append([]string{}, args...), commonArgs...)
-	full = append(full, "--nats", h.s.Cluster.URL(), "--probe-token-file", "/dev/null")
+	full = append(full, "--nats", h.s.Cluster.URL())
 	if !slices.Contains(args, "--replicas") {
 		full = append(full, "--replicas", "3")
 	}
@@ -251,8 +251,8 @@ func TestHoldTheStreamsCommands(t *testing.T) {
 }
 
 // `streams update` makes no copied bucket (streams.Update): in a set
-// streams-update hold with KV_envoy_roles gone, the update reports the bucket missing, naming
-// `envoy-infra buckets create`, the one command that makes a copied bucket, and exits 1, its stop
+// streams-update hold with KV_envoy_roles gone, the update reports the bucket missing, naming the
+// two commands that can make it and where each can, and exits 1, its stop
 // recorded; the bucket stays absent. The control is the same update once the bucket is back, as
 // envoy-infra buckets create makes it (bus.CreateCopiedBucket): it is done. An update whose
 // open-only ensure refuses the bucket through a failed STREAM.INFO ("bucket is missing; only
@@ -279,7 +279,8 @@ func TestHoldTheUpdateMakesNoCopiedBucket(t *testing.T) {
 	code, stdout, stderr := h.streamsRun(nil, "update", "--hold", id)
 	require.Equal(t, 1, code, "an update with a copied bucket missing")
 	require.Contains(t, stdout+stderr, roles)
-	require.Contains(t, stdout+stderr, "only `envoy-infra buckets create` makes")
+	require.Contains(t, stdout+stderr, "`envoy-infra buckets create` makes it where the hub admits a user that may create it")
+	require.Contains(t, stdout+stderr, "only `envoy-infra buckets restore` makes it again, from a backup")
 	h.requireStreamAbsent(roles)
 	ops := h.journal(id).Ops
 	last := ops[len(ops)-1]

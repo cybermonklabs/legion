@@ -123,6 +123,7 @@ var (
 	clickHouseOccupant = natslayout.Occupant{Kind: natsgrant.KindClickHouse, User: natscred.ClickHouseUser}
 	operatorService    = natslayout.Occupant{Kind: natsgrant.KindOperator, User: natscred.ServiceUser}
 	holdCensus         = natslayout.Occupant{Kind: natsgrant.KindOperator, User: natscred.HoldCensusUser}
+	holdProbe          = natslayout.Occupant{Kind: natsgrant.KindOperator, User: "hold-probe"}
 )
 
 // serviceOccupant is the occupant an entry of kind's client presents as, by the CONNECT user that
@@ -228,7 +229,7 @@ func TestTheRequestsTagsChooseThePlacement(t *testing.T) {
 
 // With no step tag, which the default render carries, the auth service places every client in the
 // account BROKER_NATS_ACCOUNT names: a client of each kind config declares (config.NATSServiceKinds),
-// ClickHouse's reader, a session, and the operator in each phase of the
+// ClickHouse's reader, a session, the hold's probe, and the operator in each phase of the
 // hold row with that phase's grant (natsgrant.Operator), held included, where its one addition is
 // the source rows of the first hold's moves out of the global account that Operator(held) lacks
 // (natsgrant.GlobalSourceMoveRows). Each store account's operator user is refused: no account holds
@@ -254,6 +255,9 @@ func TestWithNoTagEveryUserIsPlacedAsOnMain(t *testing.T) {
 	})
 	t.Run("session", func(t *testing.T) {
 		require.Equal(t, placementAccount, r.account(t, sessionOccupant))
+	})
+	t.Run("hold-probe", func(t *testing.T) {
+		require.Equal(t, placementAccount, r.account(t, holdProbe))
 	})
 	t.Run("operator", func(t *testing.T) {
 		for _, phase := range []natsgrant.OperatorPhase{natsgrant.OperatorPhaseReleased, natsgrant.OperatorPhasePrepare, natsgrant.OperatorPhaseHeld} {
@@ -301,9 +305,9 @@ var undecidedPlacements = []string{"static", "fanout", "catchup-census"}
 
 // At each step, the auth service places every occupant it decides where the reviewed list of
 // placements (natslayout/reviewed, written apart from the declaration) says: while the hold row
-// reads released, each kind config admits, under its CONNECT user, ClickHouse's reader and a
-// session; and while it reads held, which refuses every other client, the operator's user service,
-// each store account's operator user and the hold's census user. The list's other occupants are
+// reads released, each kind config admits, under its CONNECT user, the hold's probe, ClickHouse's
+// reader and a session; and while it reads held, which refuses every other client, the operator's
+// user service, each store account's operator user and the hold's census user. The list's other occupants are
 // named in undecidedPlacements, so a placement of a kind the auth service does not decide fails here
 // until it does, or the list names it. The census user's row is the system account at each step,
 // where the auth service places it with no step tag too.
@@ -331,7 +335,7 @@ func TestEachStepPlacesEveryOccupantAsTheReviewedListSays(t *testing.T) {
 					continue
 				}
 				phase := natsgrant.OperatorPhaseReleased
-				if row.Kind == natsgrant.KindOperator {
+				if row.Kind == natsgrant.KindOperator && row.User != "hold-probe" {
 					phase = natsgrant.OperatorPhaseHeld
 				}
 				r.setPhase(t, phase)
@@ -441,6 +445,86 @@ const kickSubject = "$SYS.REQ.SERVER.NSERVER.KICK"
 var holdCensusGrant = natsgrant.Permissions{
 	Publish:   []string{"$SYS.REQ.SERVER.PING.CONNZ", "$SYS.REQ.SERVER.PING.ACCOUNTZ", "$SYS.REQ.SERVER.PING.JSZ", "$SYS.REQ.SERVER.*.KICK"},
 	Subscribe: []string{"_INBOX_envoy._hold_census.>"},
+}
+
+// The hold's probe presents the operator's token and is decided as every other client is, not by the
+// operator's phase. While the hold row reads released or prepare it is admitted with natsgrant's
+// HoldProbe grant alone, written here by hand, under the operator entry's one name: into CLIENTS at
+// each step, and into the configured account with no step tag. While the row reads held it is refused
+// held, though the same token's user service is admitted at that moment, and while there is no row or
+// its read fails it is refused hold_unknown. On a server (live) a held row refuses the probe's
+// connect, and the operator's connection beside it stays up and is answered.
+func TestTheHoldProbeIsDecidedAsEveryOtherClient(t *testing.T) {
+	t.Parallel()
+	grant := natsgrant.Permissions{Publish: []string{"_ENVOY_HOLD_PROBE.none"}, Subscribe: []string{"_ENVOY_HOLD_PROBE.none"}}
+	places := []struct {
+		tags    []string
+		account string
+	}{{nil, placementAccount}, {[]string{firstHoldTag}, "CLIENTS"}, {[]string{containmentTag}, "CLIENTS"}}
+	for _, phase := range []natsgrant.OperatorPhase{natsgrant.OperatorPhaseReleased, natsgrant.OperatorPhasePrepare} {
+		t.Run(string(phase), func(t *testing.T) {
+			t.Parallel()
+			r := newPlacementRig(t, config.NATSOperator)
+			r.setPhase(t, phase)
+			for _, place := range places {
+				decision, user, refused := r.placed(t, holdProbe, place.tags...)
+				require.Nil(t, refused, "the probe from a server tagged %q", place.tags)
+				require.Equal(t, place.account, user.Audience, "the probe from a server tagged %q", place.tags)
+				require.Equal(t, grant, decision.Grant, "the probe from a server tagged %q", place.tags)
+				require.Equal(t, r.services[0].Name(), decision.Name)
+			}
+		})
+	}
+	t.Run("held", func(t *testing.T) {
+		t.Parallel()
+		r := newPlacementRig(t, config.NATSOperator)
+		r.setPhase(t, natsgrant.OperatorPhaseHeld)
+		for _, place := range places {
+			r.refusedAs(t, "held", holdProbe, place.tags...)
+			require.Equal(t, place.account, r.account(t, operatorService, place.tags...), "the operator beside the refused probe, from a server tagged %q", place.tags)
+		}
+	})
+	for name, answer := range map[string]holdAnswer{
+		"no-row":      {},
+		"failed-read": {err: fmt.Errorf("natshold: read the hold row: no answer")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newPlacementRig(t, config.NATSOperator)
+			r.hold.set(answer)
+			for _, place := range places {
+				r.refusedAs(t, "hold_unknown", holdProbe, place.tags...)
+			}
+		})
+	}
+	t.Run("live", func(t *testing.T) {
+		t.Parallel()
+		keys := testnats.NewCalloutKeys(t)
+		url := testnats.StartWithCallout(t, keys)
+		r := newPlacementRig(t, config.NATSOperator)
+		r.setPhase(t, natsgrant.OperatorPhasePrepare)
+		settings := serviceSettings(t, url, keys)
+		settings.Services = r.services
+		startServiceWith(t, settings, r.deps, Decide)
+		connect := func(user string) (*nats.Conn, error) {
+			nc, err := nats.Connect(url, nats.UserInfo(user, string(config.NATSOperator)+"-token"),
+				nats.Timeout(testwait.UntilGiveUp(t)), nats.NoReconnect())
+			if err == nil {
+				t.Cleanup(nc.Close)
+			}
+			return nc, err
+		}
+		_, err := connect("hold-probe")
+		require.NoError(t, err, "the probe was refused outside the hold")
+		operator, err := connect(natscred.ServiceUser)
+		require.NoError(t, err, "the operator was refused outside the hold")
+		r.setPhase(t, natsgrant.OperatorPhaseHeld)
+		_, err = connect("hold-probe")
+		require.ErrorIs(t, err, nats.ErrAuthorization, "the probe was admitted while the row reads held")
+		require.NoError(t, operator.FlushWithContext(testnats.Context(t)), "the operator's connection did not outlive the probe's refusal")
+		_, err = connect(natscred.ServiceUser)
+		require.NoError(t, err, "the operator was refused while the row reads held")
+	})
 }
 
 // The hold's census user is admitted only while the hold row reads held, with no step tag and at

@@ -1559,15 +1559,11 @@ func TestAGrantNamingASystemSubjectIsRefused(t *testing.T) {
 	}
 }
 
-const (
-	operatorAccount = "system:serviceaccount:envoy-operator:envoy-operator"
-	probeAccount    = "system:serviceaccount:envoy-operator:envoy-hold-probe"
-)
+const operatorAccount = "system:serviceaccount:envoy-operator:envoy-operator"
 
 var (
 	operatorEntry = config.NATSService{Kind: config.NATSOperator, Account: inCluster(operatorAccount), AllProjects: true}
-	probeEntry    = config.NATSService{Kind: config.NATSProbe, Account: inCluster(probeAccount), AllProjects: true}
-	holdServices  = append(append([]config.NATSService{}, exampleServices...), operatorEntry, probeEntry)
+	holdServices  = append(append([]config.NATSService{}, exampleServices...), operatorEntry)
 )
 
 func TestTheOperatorUnderAnUnknownHold(t *testing.T) {
@@ -1640,7 +1636,6 @@ func TestTheOperatorsGrantIsTheHoldsPhase(t *testing.T) {
 		"operator-token":       {account: operatorAccount, issued: now, expiry: now.Add(time.Hour)},
 		"short-operator-token": {account: operatorAccount, issued: now, expiry: now.Add(3 * time.Minute)},
 		"listener-token":       {account: listenerAccount, issued: now, expiry: now.Add(time.Hour)},
-		"probe-token":          {account: probeAccount, issued: now, expiry: now.Add(time.Hour)},
 		"unlisted-token":       {account: "system:serviceaccount:example-ns:stranger", issued: now, expiry: now.Add(time.Hour)},
 		"other-operator-token": {account: operatorAccount, issuer: "other", issued: now, expiry: now.Add(time.Hour)},
 	}
@@ -1648,6 +1643,8 @@ func TestTheOperatorsGrantIsTheHoldsPhase(t *testing.T) {
 	deps := Deps{Introspect: introspector(a), ServiceToken: serviceTokens(tokens), Now: func() time.Time { return now },
 		Hold: NewHoldView(stub.read, signer.HoldKeys, nil, nil), StreamsOperatorMade: true}
 	operatorName := "operator/" + operatorAccount
+	probe := serviceRequest("operator-token")
+	probe.User = "hold-probe"
 	for _, row := range []struct {
 		name    string
 		answer  holdAnswer
@@ -1685,7 +1682,7 @@ func TestTheOperatorsGrantIsTheHoldsPhase(t *testing.T) {
 			}{
 				{"a session", sessionReq, Decision{Name: "session/ses_a", Grant: natsgrant.ForCallout(sessionAnswer(t, a)), Expires: now.Add(10 * time.Minute)}},
 				{"a listener", serviceRequest("listener-token"), Decision{Name: "listener/example-hub", Grant: natsgrant.ForCallout(listenerAnswer("example-hub")), Owner: natsgrant.SessionListenerOwner("example-hub"), Families: natsgrant.FamilyGrantListener, Expires: now.Add(time.Hour), Drawn: true}},
-				{"the hold probe", serviceRequest("probe-token"), Decision{Name: "probe/" + probeAccount, Grant: natsgrant.HoldProbe(), Expires: now.Add(time.Hour), Drawn: true}},
+				{"the hold probe", probe, Decision{Name: operatorName, Grant: natsgrant.HoldProbe(), Expires: now.Add(time.Hour), Drawn: true}},
 			}
 			for _, other := range others {
 				before := stub.called()

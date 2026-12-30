@@ -31,7 +31,7 @@ func TestTheStreamsWordsRefuseASeedAndNameThemselves(t *testing.T) {
 	}
 	run := func(args ...string) (int, string) {
 		full := append(append([]string{}, args...), commonArgs...)
-		full = append(full, "--nats", "nats://127.0.0.1:1", "--probe-token-file", "/dev/null", "--replicas", "3")
+		full = append(full, "--nats", "nats://127.0.0.1:1", "--replicas", "3")
 		var stdout, stderr bytes.Buffer
 		code := StreamsCommand(context.Background(), full, &stdout, &stderr, unreachable)
 		return code, stderr.String()
@@ -83,10 +83,9 @@ func TestTheHoldAndStreamsWordsRefuseANATSURLTheyCannotReadBeforeAnyDial(t *test
 			run     func(context.Context, []string, io.Writer, io.Writer, Deps) int
 			args    []string
 		}{
-			{"envoy-infra hold set", Command, append([]string{actionSet, "--workflow", string(holdrecord.WorkflowBucketsRestore), "--reason", "a reason",
-				"--probe-token-file", "/dev/null"}, brokerArgs(selected(brokerClusterA, oldBroker))...)},
-			{"envoy-infra streams update", StreamsCommand, []string{"update", "--family", "session", "--reason", "a reason",
-				"--probe-token-file", "/dev/null", "--replicas", "3"}},
+			{"envoy-infra hold set", Command, append([]string{actionSet, "--workflow", string(holdrecord.WorkflowBucketsRestore), "--reason", "a reason"},
+				brokerArgs(selected(brokerClusterA, oldBroker))...)},
+			{"envoy-infra streams update", StreamsCommand, []string{"update", "--family", "session", "--reason", "a reason", "--replicas", "3"}},
 		} {
 			args := append(append(append([]string{}, word.args...), commonArgs...), "--nats", c.url)
 			var stdout, stderr bytes.Buffer

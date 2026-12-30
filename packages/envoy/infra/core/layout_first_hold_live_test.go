@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/natslayout"
 	"github.com/sjawhar/envoy/natslayout/reviewed"
@@ -652,23 +653,24 @@ func TestNoUserIsLeftInG(t *testing.T) {
 		conns = append(conns, static(t, r.s.url, name, r.hub.seeds[name]))
 	}
 	conns = append(conns, mustConnect(t, r.s.url, rigSessions))
-	admit := func(kind string) {
-		c, err := service(t, r.s.url, kind, "", "")
-		require.NoError(t, err, kind)
+	admit := func(kind, user string) {
+		c, err := service(t, r.s.url, kind, user, "")
+		require.NoError(t, err, "%s as %s", kind, user)
 		conns = append(conns, c)
 	}
 	for _, entry := range rigServices {
 		if entry.kind != natsgrant.KindOperator {
-			admit(entry.kind)
+			admit(entry.kind, entry.user)
 		}
 	}
+	admit(natsgrant.KindOperator, natscred.HoldProbeUser)
 	ch, err := r.callout.clickHouseClient(t, r.s.url)
 	require.NoError(t, err)
 	session, err := r.callout.sessionClient(t, r.s.url, "s1")
 	require.NoError(t, err)
 	conns = append(conns, ch, session)
 	r.hold(t)
-	admit(natsgrant.KindOperator)
+	admit(natsgrant.KindOperator, natscred.ServiceUser)
 	for _, c := range conns {
 		require.NotEqual(t, natslayout.SourceGlobal, r.s.account(t, c.Conn), "a connection left in $G")
 	}

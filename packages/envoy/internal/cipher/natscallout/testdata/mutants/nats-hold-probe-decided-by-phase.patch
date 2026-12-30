@@ -1,0 +1,24 @@
+# nats-hold-probe-decided-by-phase: the hold's probe is decided by the operator's phase, as the operator's user service is, so a held row admits it and the hold's evidence that other clients are refused is gone.
+# package: ./internal/cipher/natscallout/
+# must fail: TestTheHoldProbeIsDecidedAsEveryOtherClient/held
+# must fail: TestTheHoldProbeIsDecidedAsEveryOtherClient/live
+--- a/packages/envoy/internal/cipher/natscallout/decide.go
++++ b/packages/envoy/internal/cipher/natscallout/decide.go
+@@ -382,7 +382,7 @@
+ 	var grant natsgrant.Permissions
+ 	var account string
+ 	switch user {
+-	case natscred.ServiceUser:
++	case natscred.ServiceUser, natscred.HoldProbeUser:
+ 		grant = natsgrant.Operator(phase)
+ 		if held && layout.Step != natslayout.StepNone {
+ 			phase, grant = natsgrant.OperatorPhasePrepare, natsgrant.HeldClientsOperator()
+@@ -767,7 +767,7 @@
+ 	records := serviceRecords(caller.Account.Address, caller.Pod)
+ 	// The probe signs in with the operator's token, and its refusal in a hold is the hold's evidence
+ 	// that every other client is refused, so it is decided as they are.
+-	if entry.Kind == config.NATSOperator && req.User != natscred.HoldProbeUser {
++	if entry.Kind == config.NATSOperator {
+ 		decision, err := decideOperator(ctx, deps, *entry, req.User, layout, caller.Expiry, req.Received)
+ 		if err != nil {
+ 			return Decision{}, err

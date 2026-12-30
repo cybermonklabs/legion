@@ -21,7 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/signedrecord"
 	"github.com/sjawhar/envoy/internal/cipher/natshold"
-	"github.com/sjawhar/envoy/internal/holdrecord/holdrecordtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsgrant"
 )
@@ -339,10 +338,10 @@ func TestHoldReadAFailureAfterHeldIsUnknown(t *testing.T) {
 	require.Equal(t, "0", r.HoldUnknown())
 }
 
-func operatorTokenFile(t *testing.T) string {
+func operatorTokenFile(t *testing.T, s *testStack) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "operator-token")
-	require.NoError(t, os.WriteFile(path, []byte(holdrecordtest.OperatorToken), 0o600))
+	require.NoError(t, os.WriteFile(path, []byte(s.ProbeToken()), 0o600))
 	return path
 }
 
@@ -352,7 +351,7 @@ func TestHoldReadAFailureAtTheOperatorsReconnect(t *testing.T) {
 	moveRow(t, s, natsgrant.OperatorPhaseHeld, "h-reconnect")
 	r := s.StartReplica(t, holdtest.ReplicaConfig{})
 
-	nc, err := ConnectOperator(s.Cluster.URLs(), operatorTokenFile(t), "hold under test")
+	nc, err := ConnectOperator(s.Cluster.URLs(), operatorTokenFile(t, s), "hold under test")
 	require.NoError(t, err)
 	t.Cleanup(nc.Close)
 	op := &holdClient{Conn: nc, errs: make(chan error, 64)}
@@ -383,7 +382,7 @@ func TestHoldReadTheRestartsWaitEndsWhenAnUnawareReplicaDecidesTheReconnect(t *t
 	moveRow(t, s, natsgrant.OperatorPhasePrepare, "h-unaware")
 	moveRow(t, s, natsgrant.OperatorPhaseHeld, "h-unaware")
 	aware := s.StartReplica(t, holdtest.ReplicaConfig{})
-	nc, err := ConnectOperator(s.Cluster.URLs(), operatorTokenFile(t), "hold under test")
+	nc, err := ConnectOperator(s.Cluster.URLs(), operatorTokenFile(t, s), "hold under test")
 	require.NoError(t, err)
 	t.Cleanup(nc.Close)
 

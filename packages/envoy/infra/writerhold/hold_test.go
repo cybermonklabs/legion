@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"os"
 	"strings"
@@ -16,6 +17,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/infra/seed"
 	"github.com/sjawhar/envoy/infra/writerhold/holdtest"
 	"github.com/sjawhar/envoy/internal/holdrecord"
 	"github.com/sjawhar/envoy/internal/holdrecord/holdrecordtest"
@@ -33,8 +35,8 @@ func startHoldStack(t testing.TB, opts holdtest.Options) *testStack {
 	return holdtest.StartWith(t, holdtest.StackDeps[*holdrecordtest.Broker, *oidctest.Issuer]{
 		Broker: broker, Pool: broker.Pool, VerifyKey: broker.VerifyKey,
 		HoldView: broker.HoldView, Client: broker.Client,
-		OperatorAccount: holdrecordtest.OperatorAccount, OperatorToken: holdrecordtest.OperatorToken,
-		ProbeIssuer: issuer,
+		OperatorAccount: holdrecordtest.OperatorAccount,
+		ProbeIssuer:     issuer,
 		MintProbe: func(subject string, audience []string, expiry time.Time) string {
 			return issuer.Mint(t, probeKey, map[string]any{"iss": issuer.URL(), "sub": subject, "aud": audience,
 				"iat": time.Now().Add(-time.Minute).Unix(), "exp": expiry.Unix()})
@@ -81,11 +83,16 @@ func (d stackDisks) DiskID(_ context.Context, disk DiskRef) (uint64, error) {
 	return id, err
 }
 
-// memoryKeys is the signing key's store, in memory: Put adds the first version only, as the Secret
-// Manager store does.
+// memoryKeys is the signing key's store, in memory: Put adds the first version only, and
+// SetAnnotations takes only the newest etag, as the Secret Manager store does.
 type memoryKeys struct {
-	mu       sync.Mutex
-	versions map[string][][]byte
+	mu          sync.Mutex
+	versions    map[string][][]byte
+	annotations map[string][]map[string]string
+}
+
+func newMemoryKeys() *memoryKeys {
+	return &memoryKeys{versions: map[string][][]byte{}, annotations: map[string][]map[string]string{}}
 }
 
 func (m *memoryKeys) Put(_ context.Context, name string, value []byte) (string, error) {
@@ -108,6 +115,36 @@ func (m *memoryKeys) Current(_ context.Context, name string) (string, []byte, er
 	return fmt.Sprint(len(v)), append([]byte(nil), v[len(v)-1]...), nil
 }
 
+func (m *memoryKeys) First(_ context.Context, name string) ([]byte, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if len(m.versions[name]) == 0 {
+		return nil, fmt.Errorf("no version 1: %w", seed.ErrNotServed)
+	}
+	return append([]byte(nil), m.versions[name][0]...), nil
+}
+
+func (m *memoryKeys) Annotations(_ context.Context, name string) (seed.Annotations, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	writes := m.annotations[name]
+	held := seed.Annotations{ETag: fmt.Sprint(len(writes))}
+	if len(writes) > 0 {
+		held.Values = maps.Clone(writes[len(writes)-1])
+	}
+	return held, nil
+}
+
+func (m *memoryKeys) SetAnnotations(_ context.Context, name string, a seed.Annotations) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if a.ETag != fmt.Sprint(len(m.annotations[name])) {
+		return errors.New("the secret changed since the read of that etag")
+	}
+	m.annotations[name] = append(m.annotations[name], maps.Clone(a.Values))
+	return nil
+}
+
 func newHeldStack(t *testing.T) *heldStack {
 	t.Helper()
 	return newHeldStackWith(t, holdtest.Options{})
@@ -126,7 +163,7 @@ func newHeldStackWith(t *testing.T, opts holdtest.Options) *heldStack {
 		RestartLimit: 3 * time.Minute,
 		waits:        holdWaits{replies: repliesWindow},
 	}
-	h := &heldStack{t: t, s: s, op: op, disks: disks, keys: &memoryKeys{versions: map[string][][]byte{}},
+	h := &heldStack{t: t, s: s, op: op, disks: disks, keys: newMemoryKeys(),
 		brokers: twoBrokerClusters([]string{checkedDigest, checkedDigest}, []string{checkedDigest, checkedDigest}),
 		broker:  selected(brokerClusterA, oldBroker)}
 	h.d = Deps{
@@ -158,9 +195,6 @@ var commonArgs = []string{"--broker-url", "https://broker.holdtest", "--token-fi
 func (h *heldStack) run(args ...string) (int, string, string) {
 	h.t.Helper()
 	full := append(append([]string{}, args...), commonArgs...)
-	if args[0] == actionSet || args[0] == actionProve {
-		full = append(full, "--probe-token-file", "/dev/null")
-	}
 	if args[0] == actionSet || args[0] == actionProve || args[0] == actionAbort || args[0] == actionRelease {
 		full = append(full, "--nats", h.s.Cluster.URL())
 	}

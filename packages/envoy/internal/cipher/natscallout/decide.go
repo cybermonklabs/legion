@@ -268,8 +268,6 @@ func serviceGrant(entry config.NATSService) natsgrant.Permissions {
 		return natsgrant.SessionMove()
 	case config.NATSConnectionCut:
 		return natsgrant.ConnectionCut()
-	case config.NATSProbe:
-		return natsgrant.HoldProbe()
 	}
 	return natsgrant.Permissions{}
 }
@@ -458,7 +456,8 @@ func decideOperator(ctx context.Context, deps Deps, entry config.NATSService, us
 // decided, stream calls included. The operator entry's grant is the writer hold's phase's
 // (decideOperator): natsgrant.Operator's of no phase while the hold row is missing or does not
 // verify, and none after a failed read, which refuses the operator too. Every other client it would
-// admit is refused while the row holds held or cannot be read (outsideTheHold), but for the
+// admit, the operator's token under the hold's probe user (natscred.HoldProbeUser) among them, is
+// refused while the row holds held or cannot be read (outsideTheHold), but for the
 // connection-cut login, which is refused while the row reads held and admitted while it cannot be
 // read (decideConnectionCut). Each reads the row once, and these two logins' decisions once more after
 // a row older than one already read, all after the credential verified, so a client refused for its
@@ -766,7 +765,9 @@ func decideService(ctx context.Context, deps Deps, services []config.NATSService
 		return Decision{}, refuse(labelServiceEnded, "service ended: the operator has ended this pod, or the tokens of this account up to this one")
 	}
 	records := serviceRecords(caller.Account.Address, caller.Pod)
-	if entry.Kind == config.NATSOperator {
+	// The probe signs in with the operator's token, and its refusal in a hold is the hold's evidence
+	// that every other client is refused, so it is decided as they are.
+	if entry.Kind == config.NATSOperator && req.User != natscred.HoldProbeUser {
 		decision, err := decideOperator(ctx, deps, *entry, req.User, layout, caller.Expiry, req.Received)
 		if err != nil {
 			return Decision{}, err
@@ -790,7 +791,7 @@ func decideService(ctx context.Context, deps Deps, services []config.NATSService
 	if unread != nil {
 		return Decision{}, refuse(labelLoginDatabase, "whether the operator has ended this pod or this account cannot be read").because(unread)
 	}
-	grant, err := entryGrant(deps, *entry, caller.Issuer)
+	grant, err := entryGrant(deps, *entry, caller.Issuer, req.User)
 	if err != nil {
 		return Decision{}, err
 	}
@@ -837,7 +838,10 @@ func serviceDecision(entry config.NATSService, user string, grant natsgrant.Perm
 	return Decision{Name: entry.Name(), Grant: grant, Owner: ownerOf(entry), Families: familiesOf(entry.Kind), Drawn: entry.Kind != config.NATSTopology, Account: account}
 }
 
-func entryGrant(deps Deps, entry config.NATSService, issuer string) (natsgrant.Permissions, error) {
+func entryGrant(deps Deps, entry config.NATSService, issuer, user string) (natsgrant.Permissions, error) {
+	if user == natscred.HoldProbeUser {
+		return scopeGrant(entry, natsgrant.HoldProbe())
+	}
 	if entry.Kind != config.NATSDaemon || entry.AllProjects || deps.DaemonProjects == nil {
 		return scopeGrant(entry, serviceGrant(entry))
 	}

@@ -35,7 +35,6 @@ const (
 	NATSOSSVFind          NATSServiceKind = natsgrant.KindOSSVFind
 	NATSOSSVFindConsumers NATSServiceKind = natsgrant.KindOSSVFindConsumers
 	NATSOperator          NATSServiceKind = natsgrant.KindOperator
-	NATSProbe             NATSServiceKind = natsgrant.KindProbe
 	NATSEdgeListener      NATSServiceKind = natsgrant.KindEdgeListener
 	NATSTopology          NATSServiceKind = natsgrant.KindTopology
 	NATSConsumerAge       NATSServiceKind = natsgrant.KindConsumerAge
@@ -57,7 +56,7 @@ var natsServiceMachines = map[NATSServiceKind]bool{
 	NATSIntakeReceiver: false, NATSDaemon: false, NATSMeasure: false, NATSJSRead: false,
 	NATSCatchupStore: false, NATSCatchupAnswer: false,
 	NATSProofFrontier: false, NATSStepDown: false, NATSOSSVFind: false, NATSOSSVFindConsumers: false,
-	NATSOperator: false, NATSProbe: false, NATSTopology: false, NATSConsumerAge: false,
+	NATSOperator: false, NATSTopology: false, NATSConsumerAge: false,
 	NATSConsumerDrill: false, NATSCaptureRead: false, NATSSessionMove: false, NATSRoleService: false,
 	NATSRoleStorage: false, NATSConnectionCut: false,
 	NATSAuditRead: false, NATSAuditDrill: false, NATSAuditDrillControl: false,
@@ -77,7 +76,7 @@ func (kind NATSServiceKind) RequiresKubernetes() bool {
 }
 
 func onlyOne(kind NATSServiceKind) bool {
-	return kind == NATSOperator || kind == NATSProbe || kind == NATSProofFrontier || kind == NATSConsumerDrill
+	return kind == NATSOperator || kind == NATSProofFrontier || kind == NATSConsumerDrill
 }
 
 type NATSService struct {
@@ -118,14 +117,14 @@ func (s NATSService) User() string {
 
 func (s NATSService) Users() []string {
 	if s.Kind == NATSOperator {
-		return append([]string{natscred.ServiceUser, natscred.HoldCensusUser}, natslayout.OperatorUsers()...)
+		return append([]string{natscred.ServiceUser, natscred.HoldCensusUser, natscred.HoldProbeUser}, natslayout.OperatorUsers()...)
 	}
 	return []string{s.User()}
 }
 
 func (s NATSService) HasUser(user string) bool {
 	if s.Kind == NATSOperator {
-		return user == natscred.ServiceUser || user == natscred.HoldCensusUser || natslayout.IsOperatorUser(user)
+		return user == natscred.ServiceUser || user == natscred.HoldCensusUser || user == natscred.HoldProbeUser || natslayout.IsOperatorUser(user)
 	}
 	return user == s.User()
 }
@@ -264,7 +263,7 @@ func parseNATSService(text string, identities boot.Settings) (NATSService, error
 			return NATSService{}, fmt.Errorf("%s entry %q holds the login that ends connections to its exchange projects, which its grant cannot be held to: it lists every connection of the hub, so write *", NATSServicesVariable, text)
 		case NATSSessionMove:
 			return NATSService{}, fmt.Errorf("%s entry %q holds the move tool to its exchange projects, which its entry cannot be held to: a session's mail path belongs to no project, so write *", NATSServicesVariable, text)
-		case NATSOperator, NATSProbe:
+		case NATSOperator:
 			return NATSService{}, fmt.Errorf("%s entry %q holds the %s to its exchange projects, which its grant cannot be held to: it reaches no project's messages and no project scope can hold a stream create, so write *", NATSServicesVariable, text, entry.Kind)
 		}
 	default:

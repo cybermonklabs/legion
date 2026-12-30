@@ -291,20 +291,26 @@ func (f *FakeSecretManager) AccessSecretVersion(_ context.Context, req *secretma
 	if f.RefuseAccess != codes.OK {
 		return nil, status.Error(f.RefuseAccess, "the fake refuses access to "+req.GetName())
 	}
-	parent, latest := strings.CutSuffix(req.GetName(), "/versions/latest")
+	parent, number, _ := strings.Cut(req.GetName(), "/versions/")
 	entry, ok := f.Secrets[parent]
-	if !latest || !ok || len(entry.Versions) == 0 {
+	if !ok || len(entry.Versions) == 0 {
 		return nil, status.Errorf(codes.NotFound, "Secret Version [%s] not found", req.GetName())
 	}
-	newest := len(entry.Versions) - 1
-	if state := entry.Versions[newest].GetState(); state != secretmanagerpb.SecretVersion_ENABLED || entry.KeyUnusable {
+	read := len(entry.Versions) - 1
+	if number != "latest" {
+		read = slices.IndexFunc(entry.Versions, func(v *secretmanagerpb.SecretVersion) bool { return v.GetName() == req.GetName() })
+	}
+	if read < 0 {
+		return nil, status.Errorf(codes.NotFound, "Secret Version [%s] not found", req.GetName())
+	}
+	if state := entry.Versions[read].GetState(); state != secretmanagerpb.SecretVersion_ENABLED || entry.KeyUnusable {
 		return nil, status.Errorf(codes.FailedPrecondition, "Secret Version [%s] is in %s state", req.GetName(), state)
 	}
 	var data []byte
-	if newest < len(entry.Payloads) {
-		data = entry.Payloads[newest]
+	if read < len(entry.Payloads) {
+		data = entry.Payloads[read]
 	}
-	return &secretmanagerpb.AccessSecretVersionResponse{Name: entry.Versions[newest].GetName(), Payload: &secretmanagerpb.SecretPayload{Data: data}}, nil
+	return &secretmanagerpb.AccessSecretVersionResponse{Name: entry.Versions[read].GetName(), Payload: &secretmanagerpb.SecretPayload{Data: data}}, nil
 }
 
 func (f *FakeSecretManager) GetSecretVersion(_ context.Context, req *secretmanagerpb.GetSecretVersionRequest) (*secretmanagerpb.SecretVersion, error) {

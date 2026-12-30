@@ -45,8 +45,8 @@ func startHoldStack(t testing.TB, opts holdtest.Options) *holdtest.Stack[*holdre
 	return holdtest.StartWith(t, holdtest.StackDeps[*holdrecordtest.Broker, *oidctest.Issuer]{
 		Broker: broker, Pool: broker.Pool, VerifyKey: broker.VerifyKey,
 		HoldView: broker.HoldView, Client: broker.Client,
-		OperatorAccount: holdrecordtest.OperatorAccount, OperatorToken: holdrecordtest.OperatorToken,
-		ProbeIssuer: issuer,
+		OperatorAccount: holdrecordtest.OperatorAccount,
+		ProbeIssuer:     issuer,
 		MintProbe: func(subject string, audience []string, expiry time.Time) string {
 			return issuer.Mint(t, probeKey, map[string]any{"iss": issuer.URL(), "sub": subject, "aud": audience,
 				"iat": time.Now().Add(-time.Minute).Unix(), "exp": expiry.Unix()})
@@ -107,9 +107,6 @@ func (h *heldBuckets) run(args ...string) (int, string, string) {
 		if row := h.row(); row.Phase == natsgrant.OperatorPhaseHeld {
 			full = append(full, "--hold", row.HoldID)
 		}
-	}
-	if !slices.Contains(full, "--hold") {
-		full = append(full, "--probe-token-file", "/dev/null")
 	}
 	code, stdout, stderr := runCommandWaiting(h.t, h.waits, os.LookupEnv, h.d, nil, full...)
 	h.t.Logf("envoy-infra buckets %s: exit %d\n%s%s", strings.Join(args, " "), code, stdout, stderr)
@@ -991,7 +988,7 @@ func TestCreateUnderAHoldMakesNoBucket(t *testing.T) {
 
 	fixtureenv.Unset(t, bus.NkeySeedEnvVar)
 	tokenFile := filepath.Join(t.TempDir(), "operator-token")
-	if err := os.WriteFile(tokenFile, []byte(holdrecordtest.OperatorToken+"\n"), 0o600); err != nil {
+	if err := os.WriteFile(tokenFile, []byte(h.s.ProbeToken()+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv(bus.ServiceTokenFileEnvVar, tokenFile)

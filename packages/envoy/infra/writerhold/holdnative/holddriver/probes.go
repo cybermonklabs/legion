@@ -250,11 +250,11 @@ func (s *stack) replicaNames() []string {
 	return names
 }
 
-// probeAllServersAndReplicas dials token across every declared NATS server and continues
-// within a bounded dial count until every auth replica's broker_nats_callout_decisions_total
+// probeAllServersAndReplicas dials every declared NATS server as CONNECT user user with token and
+// continues within a bounded dial count until every auth replica's broker_nats_callout_decisions_total
 // counter has advanced. When a dial is admitted and writeKey is non-empty, it inspects /connz
 // for authorized_user and attempts a KV write to bus.SessionBucket to establish observable state.
-func (s *stack) probeAllServersAndReplicas(ctx context.Context, token, clientName, writeKey string) (clusterProbeResult, error) {
+func (s *stack) probeAllServersAndReplicas(ctx context.Context, user, token, clientName, writeKey string) (clusterProbeResult, error) {
 	before, err := s.snapshotDecisions(ctx)
 	if err != nil {
 		return clusterProbeResult{}, err
@@ -275,7 +275,7 @@ func (s *stack) probeAllServersAndReplicas(ctx context.Context, token, clientNam
 		obs.Dials++
 		res.TotalDials++
 
-		nc, dialErr := s.connectWithToken(ctx, s.serverURL(srvIdx), token, clientName, nats.NoReconnect())
+		nc, dialErr := s.connectWithToken(ctx, s.serverURL(srvIdx), token, clientName, nats.UserInfo(user, token), nats.NoReconnect())
 		if dialErr == nil {
 			obs.Admitted++
 			res.AnyAdmitted = true

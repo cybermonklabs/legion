@@ -13,10 +13,14 @@ import (
 
 	secretmanager "cloud.google.com/go/secretmanager/apiv1"
 	"cloud.google.com/go/secretmanager/apiv1/secretmanagerpb"
+	"github.com/googleapis/gax-go/v2"
 	"golang.org/x/oauth2"
 	"google.golang.org/api/option"
+	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/peer"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/types/known/fieldmaskpb"
 
 	"github.com/sjawhar/envoy/internal/bus"
 )
@@ -49,6 +53,15 @@ type gcpConfigSource struct {
 
 func OpenGCP(ctx context.Context, region, account string) (Store, error) {
 	store, err := openGCP(ctx, region, account, gcpConfigSource{lookupEnv: os.LookupEnv})
+	if err != nil {
+		return nil, err
+	}
+	return store, nil
+}
+
+// OpenGCPAnnotated opens Secret Manager as OpenGCP does, with its secrets' annotations.
+func OpenGCPAnnotated(ctx context.Context) (AnnotatedStore, error) {
+	store, err := openGCP(ctx, "", "", gcpConfigSource{lookupEnv: os.LookupEnv})
 	if err != nil {
 		return nil, err
 	}
@@ -240,6 +253,54 @@ func (s *gcpStore) Put(ctx context.Context, name string, value []byte) (string, 
 		return number, fmt.Errorf("version %s was written, but %s reads back another value; run check", number, version)
 	}
 	return number, nil
+}
+
+func (s *gcpStore) First(ctx context.Context, name string) ([]byte, error) {
+	if err := gcpName(name); err != nil {
+		return nil, err
+	}
+	first := name + "/versions/1"
+	read, err := s.client.AccessSecretVersion(ctx, &secretmanagerpb.AccessSecretVersionRequest{Name: first})
+	switch status.Code(err) {
+	case codes.OK:
+		return read.GetPayload().GetData(), nil
+	case codes.NotFound:
+		return nil, notServed{failed("access-secret-version", first, err)}
+	}
+	return nil, failed("access-secret-version", first, err)
+}
+
+func (s *gcpStore) Annotations(ctx context.Context, name string) (Annotations, error) {
+	if err := gcpName(name); err != nil {
+		return Annotations{}, err
+	}
+	// gRPC answers Unauthenticated itself, before it sends the call, when it can fetch no access
+	// token. Such a call has no peer, where one that Secret Manager answered Unauthenticated has.
+	var answered peer.Peer
+	secret, err := s.client.GetSecret(ctx, &secretmanagerpb.GetSecretRequest{Name: name}, gax.WithGRPCOptions(grpc.Peer(&answered)))
+	if err == nil {
+		return Annotations{Values: secret.GetAnnotations(), ETag: secret.GetEtag()}, nil
+	}
+	code := status.Code(err)
+	err = failed("get-secret", name, err)
+	if code == codes.PermissionDenied || code == codes.Unauthenticated && answered.Addr == nil {
+		return Annotations{}, notAdmitted{err}
+	}
+	return Annotations{}, err
+}
+
+func (s *gcpStore) SetAnnotations(ctx context.Context, name string, a Annotations) error {
+	if err := gcpName(name); err != nil {
+		return err
+	}
+	_, err := s.client.UpdateSecret(ctx, &secretmanagerpb.UpdateSecretRequest{
+		Secret:     &secretmanagerpb.Secret{Name: name, Annotations: a.Values, Etag: a.ETag},
+		UpdateMask: &fieldmaskpb.FieldMask{Paths: []string{"annotations"}},
+	})
+	if err != nil {
+		return failed("update-secret", name, err)
+	}
+	return nil
 }
 
 func gcpOvertaken(name, number string) error {

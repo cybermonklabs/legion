@@ -92,7 +92,7 @@ func TestUnobservedOperatorAndProbeOptionsStayUnchanged(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if probe.User != natscred.ServiceUser || probe.Password != "probe-token" || probe.Name != "envoy-infra hold probe" || probe.AllowReconnect || probe.Timeout != 10*time.Second {
+	if probe.User != "hold-probe" || probe.Password != "probe-token" || probe.Name != "envoy-infra hold probe" || probe.AllowReconnect || probe.Timeout != 10*time.Second {
 		t.Fatalf("probe options: %+v", probe)
 	}
 	var observer *dialobserve.Observer

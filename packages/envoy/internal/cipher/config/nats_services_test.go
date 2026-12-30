@@ -237,22 +237,16 @@ func TestParseNATSServicesTakesADottedMachineID(t *testing.T) {
 // If this test fails because it is brittle, delete it.
 func TestParseNATSServicesReadsTheOperatorKind(t *testing.T) {
 	const operator = "system:serviceaccount:envoy-operator:envoy-operator"
-	const probe = "system:serviceaccount:envoy-operator:envoy-hold-probe"
-	operatorText, probeText := "operator/-/*="+operator, "probe/-/*="+probe
-	services, err := ParseNATSServices(operatorText+" "+probeText, noIssuers)
+	operatorText := "operator/-/*=" + operator
+	services, err := ParseNATSServices(operatorText, noIssuers)
 	require.NoError(t, err)
-	require.Equal(t, []NATSService{
-		{Kind: NATSOperator, Account: inCluster(operator), AllProjects: true, Text: operatorText},
-		{Kind: NATSProbe, Account: inCluster(probe), AllProjects: true, Text: probeText},
-	}, services)
+	require.Equal(t, []NATSService{{Kind: NATSOperator, Account: inCluster(operator), AllProjects: true, Text: operatorText}}, services)
 	require.Equal(t, "operator/"+operator, services[0].Name())
 	for raw, names := range map[string]string{
 		"operator/m1/*=" + operator: "operator/m1/*=" + operator,
 		"operator/-/-=" + operator:  "operator/-/-=" + operator,
 		"operator/-/*=" + operator + " operator/-/*=system:serviceaccount:envoy-operator:second": "operator/-/*=system:serviceaccount:envoy-operator:second",
-		"probe/m1/*=" + probe: "probe/m1/*=" + probe,
-		"probe/-/-=" + probe:  "probe/-/-=" + probe,
-		"probe/-/*=" + probe + " probe/-/*=system:serviceaccount:envoy-operator:second": "probe/-/*=system:serviceaccount:envoy-operator:second",
+		"probe/-/*=" + operator: "probe/-/*=" + operator,
 	} {
 		_, err := ParseNATSServices(raw, noIssuers)
 		require.ErrorContains(t, err, strconv.Quote(names), "ParseNATSServices(%q)", raw)
@@ -755,7 +749,7 @@ func TestTheOperatorEntryAdmitsOneUserPerStoreAccount(t *testing.T) {
 			"operator-store": "STORE",
 		},
 	}
-	want := []string{"service", "hold-census"}
+	want := []string{"service", "hold-census", "hold-probe"}
 	for user := range stores[natslayout.StepContainment] {
 		want = append(want, user)
 	}
@@ -778,7 +772,7 @@ func TestTheOperatorEntryAdmitsOneUserPerStoreAccount(t *testing.T) {
 	for _, user := range candidates {
 		require.Equal(t, slices.Contains(entry.Users(), user), entry.HasUser(user), "HasUser(%q) of the operator entry", user)
 	}
-	for _, other := range []NATSServiceKind{NATSDispatch, NATSDaemon, NATSJSRead, NATSStepDown, NATSProbe, NATSConsumerAge} {
+	for _, other := range []NATSServiceKind{NATSDispatch, NATSDaemon, NATSJSRead, NATSStepDown, NATSConsumerAge} {
 		entry := NATSService{Kind: other}
 		require.Equal(t, []string{entry.User()}, entry.Users(), "the CONNECT users of a %s entry", other)
 		for _, user := range candidates {

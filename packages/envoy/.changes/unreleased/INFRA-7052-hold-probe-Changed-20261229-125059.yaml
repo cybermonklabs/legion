@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  The writer hold's probe connects as the new CONNECT user `hold-probe` with the operator's own
+  token, so it needs no ServiceAccount, token file or broker entry of its own. The NATS auth service
+  admits `hold-probe` only outside a hold, with a grant of one subject nothing else uses, and
+  refuses it while the hold is set or its row cannot be read, as it refuses every session, listener
+  and daemon. `envoy-infra hold`, `streams` and `buckets` no longer take `--probe-token-file`, and
+  `BROKER_NATS_SERVICES` no longer takes a `probe` entry.
+time: 2026-12-29T12:50:59Z
+custom:
+  Issue: INFRA-7052

@@ -88,6 +88,17 @@ func TestTheDefaultPlacesEveryUserAsOnMain(t *testing.T) {
 	s := startRigServer(t, "layout-default", "", withStatic(t, h.text(t, natslayout.Layout{}), admin, sender))
 	store := static(t, s.url, admin.name, admin.seed).Conn
 	callout := h.startCallout(t, []string{s.url}, "")
+	t.Run(natscred.HoldProbeUser, func(t *testing.T) {
+		c, err := service(t, s.url, natsgrant.KindOperator, natscred.HoldProbeUser, "")
+		require.NoError(t, err)
+		require.Equal(t, natslayout.SourceGlobal, s.account(t, c.Conn))
+		subject := natsgrant.HoldProbe().Publish[0]
+		sub, err := c.SubscribeSync(subject)
+		require.NoError(t, err)
+		require.NoError(t, c.Publish(subject, []byte("probe")))
+		_, err = sub.NextMsg(testwait.UntilGiveUp(t))
+		require.NoError(t, err, "the probe's own subject did not come back")
+	})
 	for _, entry := range rigServices {
 		if entry.kind == natsgrant.KindOperator {
 			continue
@@ -105,13 +116,6 @@ func TestTheDefaultPlacesEveryUserAsOnMain(t *testing.T) {
 				storesAPresence(t, store, c.Conn)
 			case natsgrant.KindCatchupAnswer:
 				answersAHeartbeat(t, static(t, s.url, sender.name, sender.seed).Conn, c)
-			case natsgrant.KindProbe:
-				subject := natsgrant.HoldProbe().Publish[0]
-				sub, err := c.SubscribeSync(subject)
-				require.NoError(t, err)
-				require.NoError(t, c.Publish(subject, []byte("probe")))
-				_, err = sub.NextMsg(testwait.UntilGiveUp(t))
-				require.NoError(t, err, "the probe's own subject did not come back")
 			case natsgrant.KindAuditRead:
 				hearsAnAuditEvent(t, store, c.Conn)
 			case natsgrant.KindAuditDrill, natsgrant.KindAuditDrillControl:
@@ -223,6 +227,11 @@ func TestOnlyTheHeldOperatorStoresABarrier(t *testing.T) {
 	}
 	t.Run(natsgrant.KindClickHouse, func(t *testing.T) {
 		c, err := released.clickHouseClient(t, s.url)
+		require.NoError(t, err)
+		refused(t, c)
+	})
+	t.Run(natscred.HoldProbeUser, func(t *testing.T) {
+		c, err := service(t, s.url, natsgrant.KindOperator, natscred.HoldProbeUser, "")
 		require.NoError(t, err)
 		refused(t, c)
 	})

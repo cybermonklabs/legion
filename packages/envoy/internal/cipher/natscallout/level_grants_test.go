@@ -30,7 +30,7 @@ func TestLoginLevelRecordIssued(t *testing.T) {
 		config.NATSDispatch: "Dispatch", config.NATSDaemon: "Daemon", config.NATSProofFrontier: "ProofFrontier",
 		config.NATSOSSVFind: "OSSVFind", config.NATSOSSVFindConsumers: "OSSVFindConsumers", config.NATSTopology: "Topology",
 		config.NATSIntakeReceiver: "IntakeReceiver", config.NATSMeasure: "Measure", config.NATSJSRead: "JSRead",
-		config.NATSStepDown: "StepDown", config.NATSProbe: "HoldProbe", config.NATSConsumerAge: "ConsumerAge",
+		config.NATSStepDown: "StepDown", config.NATSConsumerAge: "ConsumerAge",
 		config.NATSConsumerDrill: "ConsumerDrill", config.NATSCaptureRead: "CaptureRead", config.NATSAuditRead: "AuditRead",
 		config.NATSAuditDrill: "AuditDrill", config.NATSAuditDrillControl: "AuditDrillControl",
 		config.NATSBrokerWake: "kind:" + natsgrant.KindBrokerWake, config.NATSRoleStorage: "kind:" + natsgrant.KindRoleStorage,
@@ -63,6 +63,9 @@ func TestLoginLevelRecordIssued(t *testing.T) {
 		grants = append(grants, grant{builder, issued(inventory, decision)})
 	}
 	operator("HoldCensus", natscred.HoldCensusUser, natslayout.Layout{})
+	probe, err := entryGrant(Deps{}, config.NATSService{Kind: config.NATSOperator, AllProjects: true}, "", natscred.HoldProbeUser)
+	require.NoError(t, err)
+	grants = append(grants, grant{"HoldProbe", issued(inventory, Decision{Grant: probe})})
 	stores := 0
 	for _, layout := range layouts {
 		operator("HeldClientsOperator", natscred.ServiceUser, layout)
@@ -90,7 +93,7 @@ func TestLoginLevelRecordIssued(t *testing.T) {
 	const project = "EXAMPLE"
 	daemon := config.NATSService{Kind: config.NATSDaemon, Account: inCluster(daemonAccount)}
 	held := Deps{DaemonProjects: func(string, string) ([]string, bool) { return []string{project}, true }}
-	permissions, err := entryGrant(held, daemon, "")
+	permissions, err := entryGrant(held, daemon, "", daemon.User())
 	require.NoError(t, err)
 	grants = append(grants, grant{"WithinProjects(Daemon)", issued(inventory, serviceDecision(daemon, daemon.User(), permissions, natslayout.Layout{}))})
 

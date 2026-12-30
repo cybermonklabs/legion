@@ -1239,10 +1239,11 @@ type Config struct {
 	// records of moves, reads the stores that a move is decided on and subscribes its own inbox
 	// (natsgrant.SessionMove): its entry takes no machine id and requires *, and what runs under its
 	// account can write any session's record, so only an administrator may be able to start it;
-	// operator, the deployment's one operator identity, whose grant is the writer hold's phase's
-	// and whose token alone writes the hold through /v1/nats-hold; or probe, the hold's one probe;
+	// or operator, the deployment's one operator identity, whose grant is the writer hold's phase's
+	// and whose token alone writes the hold through /v1/nats-hold, and which also connects as the
+	// hold's probe, under the CONNECT user hold-probe (natscred.HoldProbeUser);
 	// * for the kind's whole grant, - for the projects the account's exchange entry lists, which
-	// operator and probe refuse, as they refuse a machine id and a second entry of their kind),
+	// operator refuses, as it refuses a machine id and a second entry of its kind),
 	// each account written as BROKER_API_ACCOUNTS writes one and, for a Kubernetes account, the
 	// names of the issuers its token is taken from after it, =<issuer name>[,<issuer name>…], as a
 	// BROKER_API_ACCOUNTS entry names them: an entry that names none takes the first issuer of

@@ -55,7 +55,7 @@ func TestRecreateRefusesOutsideTheHoldBeforeAnyCall(t *testing.T) {
 	refused := []string{"outside the writer hold, envoy-infra hold", "envoy-infra buckets create"}
 	// Every flag a held recreate takes but --hold, each with a value: --nats is the named server's.
 	heldFlags := []string{"--reason", "r", "--broker-url", "https://broker.invalid", "--token-file", "/nonexistent/token",
-		"--verify-keys", "k", "--signing-key-secret", "s", "--probe-token-file", "/nonexistent/probe"}
+		"--verify-keys", "k", "--signing-key-secret", "s"}
 	for _, c := range []struct {
 		name string
 		args []string

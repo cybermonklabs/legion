@@ -482,7 +482,7 @@ func TestHoldBrokerCheckAndSetTakeTheSelection(t *testing.T) {
 
 	out.Reset()
 	args = append([]string{actionSet, "--workflow", string(holdrecord.WorkflowBucketsRestore), "--reason", "r",
-		"--nats", "nats://hub.internal.example:4222", "--probe-token-file", "/dev/null"}, commonArgs...)
+		"--nats", "nats://hub.internal.example:4222"}, commonArgs...)
 	require.Equal(t, 2, Command(context.Background(), args, &out, &out, deps))
 	for _, name := range []string{"broker-cluster", "broker-namespace", "broker-deployment", "broker-digest"} {
 		require.Contains(t, out.String(), "--"+name+" is required")

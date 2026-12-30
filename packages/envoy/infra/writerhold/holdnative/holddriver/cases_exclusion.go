@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/infra/writerhold"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/holdrecord"
+	"github.com/sjawhar/envoy/natscred"
 )
 
 func caseExistingClient(ctx context.Context, cfg driverConfig, report *caseReport) {
@@ -72,7 +73,7 @@ func caseExistingClient(ctx context.Context, cfg driverConfig, report *caseRepor
 	}
 
 	args := append([]string{"set", "--workflow", string(holdrecord.WorkflowBucketsRecreate), "--reason", "existing-client case"},
-		s.commonHoldFlags(s.natsURLs(), true)...)
+		s.commonHoldFlags(s.natsURLs())...)
 	args = append(args, s.brokerSelectFlags()...)
 	setCode, setOut, setErr := s.runHeldCmd(ctx, "hold", args)
 
@@ -172,7 +173,7 @@ func caseNewClient(ctx context.Context, cfg driverConfig, report *caseReport) {
 	}
 
 	args := append([]string{"set", "--workflow", string(holdrecord.WorkflowBucketsRecreate), "--reason", "new-client case"},
-		s.commonHoldFlags(s.natsURLs(), true)...)
+		s.commonHoldFlags(s.natsURLs())...)
 	args = append(args, s.brokerSelectFlags()...)
 	setCode, _, setErr := s.runHeldCmd(ctx, "hold", args)
 	st := s.readHoldStatus(ctx, "")
@@ -186,19 +187,19 @@ func caseNewClient(ctx context.Context, cfg driverConfig, report *caseReport) {
 		markUnknown(report, "probe", "read listener token: %v", err)
 		return
 	}
-	probeRes, err := s.probeAllServersAndReplicas(ctx, tokA, "new-ordinary-client", "new-client-held")
+	probeRes, err := s.probeAllServersAndReplicas(ctx, natscred.ServiceUser, tokA, "new-ordinary-client", "new-client-held")
 	if err != nil {
 		markUnknown(report, "probe", "probe ordinary client across servers/replicas: %v", err)
 		return
 	}
-	probeTok, err := readTokenFile(s.probeToken)
+	operatorTok, err := readTokenFile(s.operatorToken)
 	if err != nil {
-		markUnknown(report, "probe", "read hold probe token: %v", err)
+		markUnknown(report, "probe", "read operator token: %v", err)
 		return
 	}
-	holdProbeRes, err := s.probeAllServersAndReplicas(ctx, probeTok, "hold-probe-verify", "")
+	holdProbeRes, err := s.probeAllServersAndReplicas(ctx, natscred.HoldProbeUser, operatorTok, "hold-probe-verify", "")
 	if err != nil {
-		markUnknown(report, "probe", "probe hold-probe token: %v", err)
+		markUnknown(report, "probe", "probe as hold-probe: %v", err)
 		return
 	}
 	d1, err := s.snapshotProtected(ctx)
@@ -317,7 +318,7 @@ func caseReconnect(ctx context.Context, cfg driverConfig, report *caseReport) {
 	}
 
 	args := append([]string{"set", "--workflow", string(holdrecord.WorkflowBucketsRecreate), "--reason", "reconnect case"},
-		s.commonHoldFlags(s.natsURLs(), true)...)
+		s.commonHoldFlags(s.natsURLs())...)
 	args = append(args, s.brokerSelectFlags()...)
 	setCode, _, setErr := s.runHeldCmd(ctx, "hold", args)
 
@@ -371,7 +372,7 @@ func caseReconnect(ctx context.Context, cfg driverConfig, report *caseReport) {
 	// Stop the background reconnect loop and verify explicit fresh reconnect attempts
 	// across every declared server and every auth replica.
 	nc.Close()
-	probeRes, err := s.probeAllServersAndReplicas(ctx, tokA, "reconnect-probe-listener-a", "reconnect-probe-held")
+	probeRes, err := s.probeAllServersAndReplicas(ctx, natscred.ServiceUser, tokA, "reconnect-probe-listener-a", "reconnect-probe-held")
 	if err != nil {
 		markUnknown(report, "probe", "probe reconnect across servers/replicas: %v", err)
 		return
@@ -449,7 +450,7 @@ func caseNewOrdinaryCredential(ctx context.Context, cfg driverConfig, report *ca
 	}
 
 	args := append([]string{"set", "--workflow", string(holdrecord.WorkflowBucketsRecreate), "--reason", "new-ordinary-credential case"},
-		s.commonHoldFlags(s.natsURLs(), true)...)
+		s.commonHoldFlags(s.natsURLs())...)
 	args = append(args, s.brokerSelectFlags()...)
 	setCode, _, setErr := s.runHeldCmd(ctx, "hold", args)
 	st := s.readHoldStatus(ctx, "")
@@ -469,7 +470,7 @@ func caseNewOrdinaryCredential(ctx context.Context, cfg driverConfig, report *ca
 		return
 	}
 
-	probeRes, err := s.probeAllServersAndReplicas(ctx, freshTok, "fresh-ordinary-credential", "new-cred-held")
+	probeRes, err := s.probeAllServersAndReplicas(ctx, natscred.ServiceUser, freshTok, "fresh-ordinary-credential", "new-cred-held")
 	if err != nil {
 		markUnknown(report, "probe", "probe freshly minted ordinary credential: %v", err)
 		return
@@ -532,7 +533,7 @@ func caseOperatorAuthOnly(ctx context.Context, cfg driverConfig, report *caseRep
 		return
 	}
 	args := append([]string{"set", "--workflow", string(holdrecord.WorkflowBucketsRecreate), "--reason", "operator-auth-only case"},
-		s.commonHoldFlags(s.natsURLs(), true)...)
+		s.commonHoldFlags(s.natsURLs())...)
 	args = append(args, s.brokerSelectFlags()...)
 	setCode, _, setErr := s.runHeldCmd(ctx, "hold", args)
 	st := s.readHoldStatus(ctx, "")
@@ -636,7 +637,7 @@ func caseOperatorAuthOnly(ctx context.Context, cfg driverConfig, report *caseRep
 		markUnknown(report, "probe", "read listener token: %v", err)
 		return
 	}
-	ordRes, err := s.probeAllServersAndReplicas(ctx, tokA, "op-only-ordinary-probe", "op-only-held")
+	ordRes, err := s.probeAllServersAndReplicas(ctx, natscred.ServiceUser, tokA, "op-only-ordinary-probe", "op-only-held")
 	if err != nil {
 		markUnknown(report, "probe", "probe ordinary client: %v", err)
 		return
@@ -731,7 +732,7 @@ func caseQueuedWork(ctx context.Context, cfg driverConfig, report *caseReport) {
 		return
 	}
 	prepArgs := append([]string{"prepare", "--workflow", string(holdrecord.WorkflowBucketsRecreate), "--reason", "queued-work prepare"},
-		s.commonHoldFlags(s.natsURLs(), false)...)
+		s.commonHoldFlags(s.natsURLs())...)
 	prepCode, prepOut, prepErr := s.runHeldCmd(ctx, "hold", prepArgs)
 	holdID := strings.TrimSpace(prepOut)
 	if prepCode != 0 || holdID == "" {
@@ -740,7 +741,7 @@ func caseQueuedWork(ctx context.Context, cfg driverConfig, report *caseReport) {
 	}
 
 	setArgs := append([]string{"set", "--hold", holdID, "--reason", "queued-work set"},
-		s.commonHoldFlags(s.natsURLs(), true)...)
+		s.commonHoldFlags(s.natsURLs())...)
 	setArgs = append(setArgs, s.brokerSelectFlags()...)
 	setCode, _, setErr := s.runHeldCmd(ctx, "hold", setArgs)
 	st := s.readHoldStatus(ctx, holdID)
@@ -792,7 +793,7 @@ func caseQueuedWork(ctx context.Context, cfg driverConfig, report *caseReport) {
 	// is created cleanly and receives no late queued writes.
 	backupDir := filepath.Join(s.run.Dir(), "queued-work-backup")
 	backupArgs := append([]string{"backup", "--hold", holdID, "--bucket", bus.SessionBucket, "--to", backupDir, "--reason", "queued-work backup"},
-		s.commonHoldFlags(s.natsURLs(), false)...)
+		s.commonHoldFlags(s.natsURLs())...)
 	bCode, _, bErr := s.runHeldCmd(ctx, "buckets", backupArgs)
 	if bCode != 0 {
 		markUnknown(report, "buckets-backup", "buckets backup exit=%d: %s", bCode, strings.TrimSpace(bErr))
@@ -800,7 +801,7 @@ func caseQueuedWork(ctx context.Context, cfg driverConfig, report *caseReport) {
 	}
 
 	recreateArgs := append([]string{"recreate", "--hold", holdID, "--bucket", bus.SessionBucket, "--replicas", "3", "--reason", "queued-work recreate"},
-		s.commonHoldFlags(s.natsURLs(), false)...)
+		s.commonHoldFlags(s.natsURLs())...)
 	rCode, _, rErr := s.runHeldCmd(ctx, "buckets", recreateArgs)
 	if rCode != 0 {
 		markFail(report, "queued-work", "buckets recreate failed inside hold (exit=%d): %s", rCode, strings.TrimSpace(rErr))

@@ -22,13 +22,13 @@ import (
 )
 
 // probeAdmitted is the probe's first run, outside the hold, with the row still prepare: it reads the
-// probe's credential file once, verifies the token as the NATS auth service does, against the
+// operator's token file once, verifies the token as the NATS auth service does, against the
 // published keys of the issuer it names (probeKeys.credentialOf), dials the hub presenting that
 // token, and must be admitted, so the probe's refusal in the hold (step 2 and each restarted
-// server's proof) cannot come from its own credential, an expired token or a probe entry the auth
-// service does not list. It answers the admitted-probe record of that token for
-// `hold set`'s intent (probeRecordInputs). A credential it cannot read or verify is UNKNOWN; any
-// dial error refuses the hold, naming it.
+// server's proof) cannot come from its own credential, an expired token, an operator entry the auth
+// service does not list or a release of it that knows no natscred.HoldProbeUser. It answers the
+// admitted-probe record of that token for `hold set`'s intent (probeRecordInputs). A credential it
+// cannot read or verify is UNKNOWN; any dial error refuses the hold, naming it.
 func probeAdmitted(ctx context.Context, op *Operator) (map[string]string, error) {
 	raw, err := op.probeToken()
 	if err != nil {
@@ -97,7 +97,7 @@ func (op *Operator) useProbeRecord(d holdrecord.Done) error {
 	return nil
 }
 
-// probeToken reads the probe's credential file once, UNKNOWN when there is no reader or no token.
+// probeToken reads the token the probe presents once, UNKNOWN when there is no reader or no token.
 func (op *Operator) probeToken() (string, error) {
 	if op.ProbeToken == nil {
 		return "", unknownf(StepProbe, nil, "the hold has no reader of the probe's credential")
@@ -109,11 +109,11 @@ func (op *Operator) probeToken() (string, error) {
 	return raw, nil
 }
 
-// dialProbe dials url once, presenting token as the probe's credential in CONNECT's password
-// (natscred.ServiceUser), and answers the dial's error: nil when the server admitted it, one
-// wrapping nats.ErrAuthorization when it refused it. url may list several servers joined by
-// commas, as the held-row probe gives the hub's client URLs. Only Probe and the probe's first run
-// read it; a test's probeDial stands in for it.
+// dialProbe dials url once as natscred.HoldProbeUser, presenting token in CONNECT's password, and
+// answers the dial's error: nil when the server admitted it, one wrapping nats.ErrAuthorization
+// when it refused it. url may list several servers joined by commas, as the held-row probe gives the
+// hub's client URLs. Only Probe and the probe's first run read it; a test's probeDial stands in for
+// it.
 func (op *Operator) dialProbe(ctx context.Context, url, token string) error {
 	if op.probeDial != nil {
 		return op.probeDial(ctx, url, token)
@@ -148,12 +148,12 @@ func connectURLs(url string) []string {
 }
 
 func probeOptions(token string, timeout time.Duration) []nats.Option {
-	return []nats.Option{nats.UserInfo(natscred.ServiceUser, token), nats.Name("envoy-infra hold probe"),
+	return []nats.Option{nats.UserInfo(natscred.HoldProbeUser, token), nats.Name("envoy-infra hold probe"),
 		nats.NoReconnect(), nats.Timeout(timeout)}
 }
 
-// Probe dials url once as the hold's probe (Restart's probe), reading the probe's
-// credential file at this dial and presenting the token it read: nil when the server admitted it,
+// Probe dials url once as the hold's probe (Restart's probe), reading the operator's token
+// file at this dial and presenting the token it read: nil when the server admitted it,
 // an error wrapping nats.ErrAuthorization when it refused it and that refusal is the hold's. A
 // refusal is the hold's only when the token proves the probe identity this hold's set admitted
 // under prepare (unproven): (a) this hold's signed journal holds the admitted-probe record
@@ -164,8 +164,8 @@ func probeOptions(token string, timeout time.Duration) []nats.Option {
 // counts it. Every path that counts a refusal of the probe as the hold's dials through Probe:
 // `hold set`'s step 2 and the restart's proof of each server, in `hold set`, `hold prove` and
 // RestartProveAndBarrier. The check proves the same probe identity signed by its issuer, not that
-// the hub would admit it now: a probe entry dropped from the auth service's list is the README's
-// stated residual. Probe is not safe for concurrent use: it keeps the issuer's keys it read.
+// the hub would admit it now: an operator entry dropped from the auth service's list is the
+// README's stated residual. Probe is not safe for concurrent use: it keeps the issuer's keys it read.
 func (op *Operator) Probe(ctx context.Context, url string) error {
 	raw, err := op.probeToken()
 	if err != nil {
@@ -235,7 +235,7 @@ type ProbeCredential struct {
 	Expiry      time.Time
 }
 
-// ProbeCredentialOf is raw's record: the probe's platform identity token as read from its file,
+// ProbeCredentialOf is raw's record: the platform identity token the probe presents,
 // verified as the NATS auth service verifies it, against the published keys of the issuer it
 // names, for the first audience it names. A token that names no issuer or audience, or does not
 // verify, is an error.

@@ -61,6 +61,11 @@ const HoldCensusUser = "hold-census"
 // held.
 const ConnectionCutUser = "connection-cut"
 
+// HoldProbeUser is the CONNECT user of the writer hold's probe, which presents the operator's
+// platform token and which the auth service refuses, as it does every other client, while the hold
+// row reads held.
+const HoldProbeUser = "hold-probe"
+
 // OperatorUserPrefix begins the CONNECT user of the held operator's user in each store account
 // of the account layout, operator-<account word>, which the auth service admits only while the
 // hold row reads held, in that account.
@@ -69,15 +74,15 @@ const OperatorUserPrefix = "operator-"
 // IsServiceUser reports whether user is a CONNECT user that a service presents beside its
 // platform identity token: ServiceUser, StepDownUser, CaptureReadUser, RoleServiceUser,
 // RoleStorageUser, AuditDrillUser, AuditDrillControlUser, CatchupStoreUser, CatchupAnswerUser,
-// HoldCensusUser, ConnectionCutUser, or OperatorUserPrefix and one account word of lower-case
-// letters, digits and '_'. Every other user is no service's, so the auth service reads no platform
-// token beside it. It is the one rule of which users are a service's, which the auth service and a
+// HoldCensusUser, HoldProbeUser, ConnectionCutUser, or OperatorUserPrefix and one account word of
+// lower-case letters, digits and '_'. Every other user is no service's, so the auth service reads no
+// platform token beside it. It is the one rule of which users are a service's, which the auth service and a
 // client refusing to present one both read. Which entry a user asks for, and whether a step declares
 // the store account an operator user names, is the auth service's to decide.
 func IsServiceUser(user string) bool {
 	switch user {
 	case ServiceUser, StepDownUser, CaptureReadUser, RoleServiceUser, RoleStorageUser, AuditDrillUser,
-		AuditDrillControlUser, CatchupStoreUser, CatchupAnswerUser, HoldCensusUser, ConnectionCutUser:
+		AuditDrillControlUser, CatchupStoreUser, CatchupAnswerUser, HoldCensusUser, HoldProbeUser, ConnectionCutUser:
 		return true
 	}
 	word, operator := strings.CutPrefix(user, OperatorUserPrefix)

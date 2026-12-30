@@ -187,8 +187,7 @@ envoy-infra hold release --hold ID --reason R --nats URL... ends it.
   --to DIR             backup's directory; one that already holds a manifest.json is refused
 
 The hold's flags, as envoy-infra hold takes them: --broker-url, --token-file, --verify-keys,
---signing-key-secret, --nats URL (repeatable), --probe-token-file,
---kube-namespace, --statefulset and --configmap.
+--signing-key-secret, --nats URL (repeatable), --kube-namespace, --statefulset and --configmap.
 `
 
 // options are a run's flags.
@@ -328,7 +327,7 @@ func (o options) usageProblem(given []string) string {
 			add("--%s is required", name)
 		}
 	}
-	problems = append(problems, o.HubFlags.Problems(o.holdID)...)
+	problems = append(problems, o.HubFlags.Problems()...)
 	need("reason", o.reason)
 	// Every flag the word does not read is refused, as every other flag is: --workflow is backup's
 	// alone, and --replicas, the copies a bucket is made with, recreate's.

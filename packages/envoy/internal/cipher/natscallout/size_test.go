@@ -38,7 +38,7 @@ var sizedKinds = []config.NATSServiceKind{
 	config.NATSAuditDrill, config.NATSAuditDrillControl, config.NATSAuditRead, config.NATSBrokerWake,
 	config.NATSCaptureRead, config.NATSCatchupAnswer, config.NATSCatchupStore, config.NATSConnectionCut, config.NATSConsumerAge, config.NATSConsumerDrill, config.NATSDaemon, config.NATSDispatch,
 	config.NATSEdgeListener, config.NATSIntakeReceiver, config.NATSJSRead, config.NATSListener, config.NATSMeasure,
-	config.NATSOperator, config.NATSOSSVFind, config.NATSOSSVFindConsumers, config.NATSProbe, config.NATSProofFrontier,
+	config.NATSOperator, config.NATSOSSVFind, config.NATSOSSVFindConsumers, config.NATSProofFrontier,
 	config.NATSRoleService, config.NATSRoleStorage, config.NATSSessionMove, config.NATSStepDown, config.NATSTopology, config.NATSWebhookListener,
 }
 
@@ -180,6 +180,7 @@ func sizedSubjects(t *testing.T) []answerSubject {
 		for _, phase := range []natsgrant.OperatorPhase{"released", "prepare", "held"} {
 			subjects = append(subjects, answerSubject{kind: "operator", user: natscred.ServiceUser, phase: phase, step: step})
 		}
+		subjects = append(subjects, answerSubject{kind: "operator", user: natscred.HoldProbeUser, step: step})
 		held := []string{natscred.HoldCensusUser}
 		for user := range storeOperatorUsers[string(step)] {
 			held = append(held, user)
@@ -303,6 +304,7 @@ func TestLoginSizeNamesTheClient(t *testing.T) {
 		{answerSubject{kind: "session"}, "kind session"},
 		{answerSubject{kind: "session", step: "containment"}, "kind session (layout step containment)"},
 		{answerSubject{kind: "session", path: "native", step: "containment"}, "kind session (path native, layout step containment)"},
+		{answerSubject{kind: "operator", user: "example-user"}, "kind operator (user example-user)"},
 		{answerSubject{kind: "operator", user: "example-user", phase: "held"}, "kind operator (user example-user, hold phase held)"},
 		{answerSubject{kind: "operator", user: "example-user", phase: "held", step: "containment"}, "kind operator (user example-user, hold phase held, layout step containment)"},
 	} {

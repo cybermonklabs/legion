@@ -20,7 +20,6 @@
     "operator": true,
     "ossv-find": false,
     "ossv-find-consumers": false,
-    "probe": false,
     "proof-frontier": false,
     "role-service": false,
     "role-storage": true,

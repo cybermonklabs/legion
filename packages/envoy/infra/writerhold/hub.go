@@ -117,9 +117,8 @@ type HubFlags struct {
 	// KeySecret is the Secret Manager secret of the operator's signing key
 	// (projects/<p>/secrets/SigningKeySecret), which every command that writes the hold reads.
 	KeySecret string
-	// NATS are the hub's client URLs, and ProbeTokenFile the hold probe's platform token.
-	NATS           []string
-	ProbeTokenFile string
+	// NATS are the hub's client URLs.
+	NATS []string
 	// Namespace, StatefulSet and ConfigMap name the clustered hub's Kubernetes objects.
 	Namespace, StatefulSet, ConfigMap string
 }
@@ -132,7 +131,6 @@ func (h *HubFlags) Register(flags *flag.FlagSet) {
 	flags.StringVar(&h.VerifyKeys, "verify-keys", "", "BROKER_NATS_HOLD_SIGNING_KEYS")
 	flags.StringVar(&h.KeySecret, "signing-key-secret", "", "projects/<project>/secrets/"+SigningKeySecret)
 	flags.Var((*flagerr.StringList)(&h.NATS), "nats", "a hub client URL, repeatable")
-	flags.StringVar(&h.ProbeTokenFile, "probe-token-file", "", "the hold probe's platform token")
 	flags.StringVar(&h.Namespace, "kube-namespace", h.Namespace, "the hub's namespace")
 	flags.StringVar(&h.StatefulSet, "statefulset", h.StatefulSet, "the hub's StatefulSet")
 	flags.StringVar(&h.ConfigMap, "configmap", h.ConfigMap, "the hub's ConfigMap")
@@ -149,10 +147,9 @@ func HubFlagNames() []string {
 }
 
 // Problems names each flag of h a held command lacks: the broker's (--broker-url, --token-file,
-// --verify-keys), the signing key's (--signing-key-secret) and the hub's client URLs (--nats), and,
-// with no --hold (holdID empty), what setting a hold of its own takes (--probe-token-file), each
+// --verify-keys), the signing key's (--signing-key-secret) and the hub's client URLs (--nats), each
 // "--<name> is required".
-func (h HubFlags) Problems(holdID string) []string {
+func (h HubFlags) Problems() []string {
 	var problems []string
 	need := func(name, value string) {
 		if value == "" {
@@ -165,9 +162,6 @@ func (h HubFlags) Problems(holdID string) []string {
 	need("signing-key-secret", h.KeySecret)
 	if len(h.NATS) == 0 {
 		problems = append(problems, "--nats is required: the hub's client URLs")
-	}
-	if holdID == "" {
-		need("probe-token-file", h.ProbeTokenFile)
 	}
 	return problems
 }
@@ -206,10 +200,16 @@ func signingKey(ctx context.Context, store KeyStore, secret string) (ed25519.Pri
 	if err != nil {
 		return nil, fmt.Errorf("read the signing key from %s: %w", secret, err)
 	}
+	return parseSigningKey(secret+"'s served version", value)
+}
+
+// parseSigningKey is the signing key whose seed value holds as unpadded base64url. It clears value,
+// and its error names the value as what and never echoes it.
+func parseSigningKey(what string, value []byte) (ed25519.PrivateKey, error) {
 	defer clear(value)
 	seedBytes, err := base64.RawURLEncoding.Strict().DecodeString(strings.TrimSpace(string(value)))
 	if err != nil || len(seedBytes) != ed25519.SeedSize {
-		return nil, fmt.Errorf("%s's served version is not the unpadded base64url of a %d-byte Ed25519 seed (not echoed)", secret, ed25519.SeedSize)
+		return nil, fmt.Errorf("%s is not the unpadded base64url of a %d-byte Ed25519 seed (not echoed)", what, ed25519.SeedSize)
 	}
 	defer clear(seedBytes)
 	return ed25519.NewKeyFromSeed(seedBytes), nil
@@ -244,7 +244,7 @@ func openRecords(ctx context.Context, h HubFlags, signing bool, keys func(contex
 }
 
 // openKeys opens Secret Manager, as `envoy-infra seed --store gcp-secret-manager` does.
-func openKeys(ctx context.Context) (KeyStore, error) { return seed.OpenGCP(ctx, "", "") }
+func openKeys(ctx context.Context) (KeyStore, error) { return seed.OpenGCPAnnotated(ctx) }
 
 // ConnectOperator connects to urls as the operator: its platform token from tokenFile, read at each
 // connect, in CONNECT's password (natscred.Service), with its reply inboxes under
@@ -271,8 +271,8 @@ func connectObservedOperator(urls []string, tokenFile, name string, observer *di
 }
 
 // NewOperator is the operator's reach of the hub h names through host: the hub's client URLs
-// (--nats), the operator's connection to them (ConnectOperator, with --token-file) and the probe's
-// credential (--probe-token-file), as every run of the hold's commands reads them.
+// (--nats), and the operator's platform token (--token-file), which both its connection to them
+// (ConnectOperator) and the hold's probe present, as every run of the hold's commands reads them.
 func NewOperator(h HubFlags, host Host) *Operator {
 	var observer *dialobserve.Observer
 	if provider, ok := host.(dialobserve.Provider); ok {
@@ -285,7 +285,7 @@ func NewOperator(h HubFlags, host Host) *Operator {
 		Connect: func(context.Context) (*nats.Conn, error) {
 			return connectObservedOperator(h.NATS, h.TokenFile, "envoy-infra hold", observer)
 		},
-		ProbeToken: natscred.ServiceFile(h.ProbeTokenFile, "--probe-token-file").Read,
+		ProbeToken: natscred.ServiceFile(h.TokenFile, "--token-file").Read,
 	}
 }
 

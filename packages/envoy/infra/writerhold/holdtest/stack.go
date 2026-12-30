@@ -27,12 +27,12 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-// The probe and listener accounts the stack's auth service lists, as BROKER_NATS_SERVICES
-// writes each one. The caller supplies the operator account through StackDeps.
+// The accounts the stack's auth service lists beside the operator's, as BROKER_NATS_SERVICES
+// writes each one, and the audience of its tokens. The caller supplies the operator account through
+// StackDeps.
 const (
-	ProbeAccount = "system:serviceaccount:envoy-operator:envoy-hold-probe"
-	// ProbeAudience is the audience the stack's probe tokens are minted for, as a projected token's
-	// is the broker's BROKER_NATS_K8S_AUDIENCE.
+	// ProbeAudience is the audience of the operator's token, which the hold's probe presents, as a
+	// projected token's is the broker's BROKER_NATS_K8S_AUDIENCE.
 	ProbeAudience = "envoy-nats"
 	// MeasureAccount is the measurement job's, which runs `envoy-infra streams check`.
 	MeasureAccount = "system:serviceaccount:envoy:envoy-measure"
@@ -47,7 +47,7 @@ const (
 // test connects a listener of each with ListenerCredential.
 var ListenerMachines = []string{"hub-a", "hub-b", "hub-c"}
 
-// StackDeps supplies the broker, probe issuer and operations the stack uses.
+// StackDeps supplies the broker, the issuer of the operator's token and operations the stack uses.
 type StackDeps[B any, I any] struct {
 	Broker          B
 	Pool            *pgxpool.Pool
@@ -55,7 +55,6 @@ type StackDeps[B any, I any] struct {
 	HoldView        func(bool) *natscallout.HoldView
 	Client          func(testing.TB) *holdrecord.Client
 	OperatorAccount string
-	OperatorToken   string
 	ProbeIssuer     I
 	MintProbe       func(subject string, audience []string, expiry time.Time) string
 }
@@ -80,9 +79,9 @@ type Stack[B any, I any] struct {
 	// Kube is the clustered hub's Kubernetes objects over Cluster, with the chart's render
 	// (InstallRender): what the hold reads and evicts.
 	Kube *Kube
-	// ProbeIssuer is the platform issuer that signs the stack's probe tokens: it serves a
-	// discovery document and a key set, as a cluster's OIDC issuer does, which the hold's probe
-	// check reads to verify a rewritten token.
+	// ProbeIssuer is the platform issuer that signs the operator's token on the hub, which the
+	// hold's probe presents: it serves a discovery document and a key set, as a cluster's OIDC issuer
+	// does, which the hold's probe check reads to verify a rewritten token.
 	ProbeIssuer I
 
 	t             testing.TB
@@ -92,7 +91,6 @@ type Stack[B any, I any] struct {
 	operatorURLs  []string
 	operatorToken string
 	mintProbe     func(subject string, audience []string, expiry time.Time) string
-	probeToken    string
 	// services are the accounts every auth service of the stack lists (BROKER_NATS_SERVICES),
 	// protected the protected-consumer inventory built from them, and schema the test schema the
 	// broker's tables are in: each computed once, in StartWith.
@@ -122,10 +120,10 @@ func (tt *tokenTable) verify(_ context.Context, raw string) (identity.Caller, er
 	return identity.Caller{Account: identity.Account{Kind: kubernetes.Kind, Address: account}, IssuedAt: issued, Expiry: issued.Add(tt.life)}, nil
 }
 
-// The raw tokens of the stack's measurement job and listeners. The operator's is the broker's,
-// and the probe's is signed by the stack's ProbeIssuer (MintProbeToken), as a projected token is,
-// since `hold set` records the identity it names and each later dial verifies a rewritten one
-// against that issuer's keys. The stack's auth service admits every token by its raw string alone.
+// The raw tokens of the stack's measurement job and listeners. The operator's on the hub is signed
+// by the stack's ProbeIssuer (MintProbeToken), as a projected token is, since `hold set` records the
+// identity the probe's names and each later dial verifies a rewritten one against that issuer's
+// keys. The stack's auth service admits every token by its raw string alone.
 //
 // MeasureToken is the measurement job's platform token, which `envoy-infra streams check` presents
 // as user `service`.
@@ -133,13 +131,12 @@ const MeasureToken = "holdtest-measure-token"
 
 const connectionCutToken = "holdtest-connection-cut-token"
 
-// ProbeToken is the stack's probe's platform token, which the stack's auth service admits as the
-// probe account.
-func (s *Stack[B, I]) ProbeToken() string { return s.probeToken }
+// ProbeToken is the platform token the hold's probe presents: the operator's own on the hub.
+func (s *Stack[B, I]) ProbeToken() string { return s.operatorToken }
 
-// MintProbeToken is a token the stack's ProbeIssuer signs with the key the probe's token is signed
-// with, for subject and audience, issued a minute ago and lapsing at expiry: the probe's token
-// rewritten, as the kubelet rewrites a projected token before it lapses, or one of another
+// MintProbeToken is a token the stack's ProbeIssuer signs with the key the operator's token is
+// signed with, for subject and audience, issued a minute ago and lapsing at expiry: the operator's
+// token rewritten, as the kubelet rewrites a projected token before it lapses, or one of another
 // identity. The stack's auth service admits it only once AdmitToken names it.
 func (s *Stack[B, I]) MintProbeToken(subject string, audience []string, expiry time.Time) string {
 	s.t.Helper()
@@ -204,14 +201,13 @@ func StartWith[B any, I any](t testing.TB, deps StackDeps[B, I], opts Options) *
 	if err := deps.Pool.QueryRow(context.Background(), `select current_schema()`).Scan(&schema); err != nil {
 		t.Fatalf("holdtest: read the test schema's name: %v", err)
 	}
-	probe := deps.MintProbe(ProbeAccount, []string{ProbeAudience}, time.Date(2100, 1, 1, 0, 0, 0, 0, time.UTC))
+	operator := deps.MintProbe(deps.OperatorAccount, []string{ProbeAudience}, time.Date(2100, 1, 1, 0, 0, 0, 0, time.UTC))
 	tokens := &tokenTable{accounts: map[string]string{
-		deps.OperatorToken: deps.OperatorAccount,
-		probe:              ProbeAccount,
+		operator:           deps.OperatorAccount,
 		MeasureToken:       MeasureAccount,
 		connectionCutToken: ConnectionCutAccount,
 	}, life: 50 * time.Minute}
-	entries := []string{"operator/-/*=" + deps.OperatorAccount, "probe/-/*=" + ProbeAccount, "measure/-/*=" + MeasureAccount, "connection-cut/-/*=" + ConnectionCutAccount}
+	entries := []string{"operator/-/*=" + deps.OperatorAccount, "measure/-/*=" + MeasureAccount, "connection-cut/-/*=" + ConnectionCutAccount}
 	for _, machine := range ListenerMachines {
 		account := listenerAccountPrefix + machine
 		tokens.accounts[listenerToken(machine)] = account
@@ -230,7 +226,7 @@ func StartWith[B any, I any](t testing.TB, deps StackDeps[B, I], opts Options) *
 	// SeedProtectedStreams makes the topology table's streams, whose byte limits each member reserves.
 	cluster := StartCluster(t, keys)
 	s := &Stack[B, I]{Cluster: cluster, Keys: keys, Broker: deps.Broker, ProbeIssuer: deps.ProbeIssuer, t: t, tokens: tokens,
-		pool: deps.Pool, verifyKey: deps.VerifyKey, operatorURLs: cluster.URLs(), operatorToken: deps.OperatorToken, mintProbe: deps.MintProbe, probeToken: probe,
+		pool: deps.Pool, verifyKey: deps.VerifyKey, operatorURLs: cluster.URLs(), operatorToken: operator, mintProbe: deps.MintProbe,
 		services: services, protected: protected, schema: schema}
 	// The auth service's hold view reads the broker's tables and shares the first broker process's
 	// floor of the row with its routes, as cmd/cipherd wires one process (deps.HoldView);
@@ -313,8 +309,10 @@ func (s *Stack[B, I]) OperatorCredential() []nats.Option {
 	return []nats.Option{nats.UserInfo("service", s.operatorToken), nats.CustomInboxPrefix(natsgrant.OperatorInbox)}
 }
 
-// ProbeCredential is the hold probe's CONNECT.
-func (s *Stack[B, I]) ProbeCredential() nats.Option { return nats.UserInfo("service", s.probeToken) }
+// ProbeCredential is the hold probe's CONNECT, user "hold-probe" with the operator's platform token.
+func (s *Stack[B, I]) ProbeCredential() nats.Option {
+	return nats.UserInfo("hold-probe", s.operatorToken)
+}
 
 // ConnectionCutCredential is the CONNECT of the broker's own login that ends connections, as
 // natscred.ConnectionCut sends it, and its inbox prefix.

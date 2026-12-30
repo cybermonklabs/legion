@@ -41,7 +41,7 @@ names:
 ```text
 row: gen 7, phase held, hold "J7Ge6lY74jslyOppV9afTV", signed at 2026-11-21T16:20:01.123456Z
 hold J7Ge6lY74jslyOppV9afTV: workflow buckets-restore, record gen 3, complete false, hold_gen 7
-  1. hold set intent inputs probe_audience=["envoy-nats"] probe_expiry=2026-11-21T17:15:42Z probe_issuer=https://container.googleapis.com/v1/projects/<project>/locations/<location>/clusters/<cluster> probe_subject=system:serviceaccount:envoy-operator:envoy-hold-probe probe_token_sha256=<sha256 of the token>
+  1. hold set intent inputs probe_audience=["envoy-nats"] probe_expiry=2026-11-21T17:15:42Z probe_issuer=https://container.googleapis.com/v1/projects/<project>/locations/<location>/clusters/<cluster> probe_subject=system:serviceaccount:envoy-operator:envoy-operator probe_token_sha256=<sha256 of the token>
   2. hold set done outputs exit.envoy-nats-0=exit 0 (Completed), graceful exit.envoy-nats-1=exit 0 (Completed), graceful exit.envoy-nats-2=exit 0 (Completed), graceful server_id.envoy-nats-0=<server id> server_id.envoy-nats-1=<server id> server_id.envoy-nats-2=<server id>
 ```
 
@@ -69,7 +69,7 @@ Writing a row is a separate operation: `hold restore` writes a lost row back, an
 | `hold release --hold ID --reason R --nats URL...` | Ends a hold whose stops all left nothing changed, or whose workflow is complete. In hub-restore, each claim must first be on its expected disk, and after its row move it reads the disks again: a disk that changed between its check and its move (a restore outside any hold) is named, and it exits 1 with the hold released; a read that fails is UNKNOWN and claims no change. Last before its row move it removes the barrier key from every bucket, which takes `--nats` (see "The barrier key at a hold's end" below). On a row restored `released` from `prepare`, whose hold has not ended, it is refused, naming `hold abort`. |
 | `hold restore [--bootstrap \| --hold ID] --reason R` | Writes a lost row back. See "Restore" below. |
 | `hold prove --hold ID --restored T=D...` | hub-restore's proof of the disks a restore landed on: a restart of the hub by eviction, with step 4's proof of each restored server. |
-| `hold keygen --signing-key-secret projects/P/secrets/operator-only-envoy-hold-signing` | Makes the operator's hold signing key and prints its public half. |
+| `hold keygen --signing-key-secret projects/P/secrets/operator-only-envoy-hold-signing` | Makes the operator's hold signing key, records its public half on the secret and prints it. See "The signing key" below. |
 | `hold broker-check --broker-cluster C --broker-namespace N --broker-deployment D --broker-digest sha256:H` | The readiness read before a window: the serving broker's read that `hold set`'s preflight makes, through the same function, alone. It takes no `--hold`, writes no hold row, record or journal entry, opens no client of the broker's hold routes and sends the broker no request, and writes no Kubernetes object. |
 
 Every command but `keygen` and `broker-check` takes `--broker-url`, `--token-file` and
@@ -77,9 +77,39 @@ Every command but `keygen` and `broker-check` takes `--broker-url`, `--token-fil
 also need:
 
 - `--nats URL` (repeat), the hub's client URLs;
-- `--probe-token-file`;
 - the hub's Kubernetes objects, through `--kube-namespace` (`envoy`), `--statefulset` (`envoy-nats`)
   and `--configmap` (`envoy-nats-config`), read with the in-cluster or KUBECONFIG configuration.
+
+### The signing key
+
+`hold keygen` records the key's public half as the secret's annotation `envoy-hold-public-key`, in the
+form `BROKER_NATS_HOLD_SIGNING_KEYS` takes, and then adds the private half as the secret's version 1.
+An identity that may read the secret but not its versions reads the public half there. The write
+keeps every other annotation, and is refused when the secret changed since keygen read it.
+
+Run it again after any stop:
+
+| What the secret holds | What `hold keygen` does |
+|---|---|
+| no version 1 | records a new public half, over any an earlier run left, and adds its key |
+| a version 1 that is the recorded half's key | writes nothing, prints that half and exits 0 |
+| a version 1 with no recorded half, or with another key's, or one it cannot read | writes nothing and exits 1 |
+
+Commit a recorded half only after `hold keygen` has exited 0, and only where the secret's Admin
+Activity audit log names the key's own signer as the writer of both the annotation and the version:
+any identity that may update the secret can write the annotation.
+
+The signer needs `secretmanager.secrets.get`, `secretmanager.secrets.update`,
+`secretmanager.versions.add` and `secretmanager.versions.access` on that secret alone. A new IAM
+grant can take minutes to apply, so while the first call is refused as not permitted, or the
+platform gives the pod no token, keygen asks again every 15 seconds, for at most 10 minutes. It stops
+at once on any other refusal, and at a refusal of any later call. From the call that is admitted, or
+from one that gets no answer, it has 60 seconds, and then exits 1. So a Job that runs it needs an
+`activeDeadlineSeconds` above 660 by the time its pod takes to start.
+
+Two runs at once are not kept apart. A run that finds another's half recorded after its own add, or
+whose key became version 2, exits 1; one that added version 2 names both versions. Repair the secret
+by hand before anything is signed with it.
 
 ### How the hold reaches the hub
 
@@ -219,13 +249,14 @@ again, verify-only, and run the restore again.
    servers read, with `nats.conf` around `auth.conf`, and this release has a record of the level.
    While the row is still `prepare`, the probe runs once and must be admitted, so its
    refusal in that hold cannot come from its own credential; a probe the hub refuses here stops
-   `hold set`, naming the probe's error, before its intent and its move of the row. The probe's
-   token is verified first as the auth service verifies it, against the published keys of the
-   issuer it names, and the intent records the identity it proved (the admitted-probe record): the
-   token's issuer, the subject the verifier answers, its audiences, and the sha256 of the whole
-   token as read from the probe's credential file (never the token) with its expiry. Last, before
-   the intent, the serving broker's read (above): every running pod of the selected Deployment at
-   `--broker-digest`.
+   `hold set`, naming the probe's error, before its intent and its move of the row. The probe
+   connects as the user `hold-probe` with the operator's own token (`--token-file`), so a broker
+   release that does not know that user is refused here too. The token is verified first as the auth
+   service verifies it, against the published keys of the issuer it names, and the intent records
+   the identity it proved (the admitted-probe record): the token's issuer, the subject the verifier
+   answers, its audiences, and the sha256 of the whole token as read from the operator's token file
+   (never the token) with its expiry. Last, before the intent, the serving broker's read (above):
+   every running pod of the selected Deployment at `--broker-digest`.
 2. The row moves to `held`; the probe is refused.
 3. Each stream that step 1 took as absent is confirmed ("When a stream is absent"); one that is not
    absent is UNKNOWN, and `hold set` is run again. Then the writer census: complete listings,
@@ -296,7 +327,7 @@ TestHoldAbortAndReleaseCutAfterTheirMoveLeaveTheirIntentForTheirRerun).
 ### The probe's refusal
 
 Each dial of the probe, at `hold set`'s step 2 and at the proof of each restarted server in
-`hold set`, `hold prove` and `RestartProveAndBarrier`, reads the probe's credential file again,
+`hold set`, `hold prove` and `RestartProveAndBarrier`, reads the operator's token file again,
 presents the token it read, and counts the server's refusal as the hold's only when this hold's
 signed journal holds the admitted-probe record (a); the token is the admitted one by its sha256,
 or one that proves the recorded identity (b); and it lapses after now plus the probe's 10 s timeout
@@ -324,11 +355,12 @@ APIs. When either cannot be read, the dial is UNKNOWN (b), never a pass, and the
 
 The residuals of this check:
 
-- It proves the same probe identity signed by its issuer, not that the hub would admit it now. A
-  probe entry dropped from the services the auth service lists between the admission and a later
-  dial keeps the identity, so its refusal reads as the hold's. So does the refusal of a probe whose
-  pod the operator has ended (`service_ended`), or whose end the auth service cannot read
-  (`login_database_unread`), since both are judged before the hold row.
+- It proves the same probe identity signed by its issuer, not that the hub would admit it now. An
+  operator entry dropped from the services the auth service lists between the admission and a later
+  dial keeps the identity, so the probe's refusal reads as the hold's. So does each refusal that the
+  auth service makes before it reads the hold row: of a token whose pod the operator has ended
+  (`service_ended`), and of every user but the operator's while it cannot read that
+  (`login_database_unread`).
 - The issuer's discovery document and key set must be readable at every `hold set`'s first run,
   which verifies the probe's token against them before it dials, and at each later command that
   dials with a rewritten token. With either unreachable (or silent past its 10 s bound), the first
