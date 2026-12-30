@@ -40,7 +40,7 @@ func TestEveryRouteDeclaresWhoMayCallIt(t *testing.T) {
 	t.Parallel()
 	for _, hooks := range []bool{false, true} {
 		t.Run(fmt.Sprintf("test hooks %t", hooks), func(t *testing.T) {
-			routes := api.ServerRoutesForTest((api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{TestHooksEnabled: hooks}})))
+			routes := api.ServerRoutesForTest((api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{TestHooks: core.TestHooks{Enabled: hooks}}})))
 			if refused := api.CallerRuleRefusalsForTest(routes, core.SocketMountsForTest); len(refused) > 0 {
 				t.Fatalf("%d declarations state no caller rule the router can enforce:\n\t%s", len(refused), strings.Join(refused, "\n\t"))
 			}
@@ -52,7 +52,7 @@ func TestEveryRouteDeclaresWhoMayCallIt(t *testing.T) {
 				t.Logf("%s %s: %s", route.Method, route.Pattern, ruleText(route.Caller))
 			}
 			mux := &routing.RecordingMux{}
-			api.RegisterForTest(mux, t.Context(), core.Deps{TestHooksEnabled: hooks, Docs: callerDocumentService{}})
+			api.RegisterForTest(mux, t.Context(), core.Deps{TestHooks: core.TestHooks{Enabled: hooks}, Docs: callerDocumentService{}})
 			mounted := map[string]bool{}
 			for _, mount := range mux.Mounts {
 				mounted[mount.Pattern] = true
@@ -587,6 +587,7 @@ func TestTheCallerGateRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 		{"PUT /api/v2/issues/{key}/runs/{run}/report-returns/{receipt}", reportCases(true)},
 		{"PUT /api/v2/issues/{key}/runs/{run}/report-applications/{receipt}", reportCases(true)},
 		{reportWriteRow, reportCases(false)},
+		{apitest.TaskTextReadRow, reportCases(false)},
 		{apitest.LatestReportReadRow, reportCases(false)},
 		{apitest.ReceiptReportReadRow, reportCases(false)},
 		{"POST /api/v2/session-moves", []callerCase{

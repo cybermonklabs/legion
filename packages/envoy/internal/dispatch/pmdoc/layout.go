@@ -449,7 +449,7 @@ func (s *splicer) render(old int) bool {
 	r.breakLineHTML = htmlOnBreakLines(node, written)
 	start := r.b.Len()
 	r.block(written, "")
-	countWork(&blockWork, r.b.Len()-start)
+	countBlockWork(r.b.Len() - start)
 	if r.err != nil || r.wroteBlankEmptyCode || r.spanBudget <= 0 || !r.carriesNothingPastABlock() || uint64(r.b.Len()) > math.MaxUint32 {
 		return false
 	}
