@@ -335,13 +335,9 @@ const NoNativeAskInput = z.object({
 async function noNativeAsk(raw: unknown): Promise<void> {
   const input = NoNativeAskInput.parse(raw)
   if (input.tool_name !== "AskUserQuestion") return
-  const directory = claudeProjectDirectory(
-    { CLAUDE_PROJECT_DIR: process.env["CLAUDE_PROJECT_DIR"] },
-    input.cwd ?? process.cwd(),
-  )
   const chosen = sessionConfigFile(HOST, process.env)
   const { dispatch } = await sessionDispatchSettings(chosen, process.env, {
-    cwd: directory,
+    cwd: input.cwd ?? process.cwd(),
     session: input.session_id,
   })
   if (!dispatch.enabled) return
@@ -351,7 +347,7 @@ async function noNativeAsk(raw: unknown): Promise<void> {
         hookEventName: "PreToolUse",
         permissionDecision: "deny",
         permissionDecisionReason:
-          "AskUserQuestion is off while Dispatch is on in this session: ask the person with `dispatch ask` instead.",
+          "AskUserQuestion is off because Dispatch is on in this directory: ask the person with `dispatch ask` instead.",
       },
     }),
   )
