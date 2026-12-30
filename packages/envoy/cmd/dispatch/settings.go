@@ -469,6 +469,20 @@ func mergeWindowQueueCapsWithoutRepos(env settingValues) error {
 	return nil
 }
 
+func mergeWindowRunningHolderLimits(env settingValues, repos []string) (mergewindow.RunningHolderLimits, error) {
+	limits, err := mergewindow.ParseRunningHolderLimits(env.get("DISPATCH_MERGE_WINDOW_RUNNING_HOLDER_LIMITS"), repos)
+	if err != nil {
+		return nil, fmt.Errorf("DISPATCH_MERGE_WINDOW_RUNNING_HOLDER_LIMITS: %w", err)
+	}
+	return limits, nil
+}
+
+func mergeWindowRunningHolderLimitsWithoutRepos(env settingValues) error {
+	if err := mergewindow.CheckRunningHolderLimits(env.get("DISPATCH_MERGE_WINDOW_RUNNING_HOLDER_LIMITS")); err != nil {
+		return fmt.Errorf("DISPATCH_MERGE_WINDOW_RUNNING_HOLDER_LIMITS: %w", err)
+	}
+	return nil
+}
 func mergeBotModes(env settingValues, repos []string) (mergebot.Modes, error) {
 	modes, err := mergebot.ParseModes(env.get("DISPATCH_MERGE_BOT_MODES"), repos)
 	if err != nil {
@@ -492,7 +506,7 @@ func mergeWindowCIGateWithoutRepos(env settingValues) error {
 	return nil
 }
 func mergeBotModesWithoutRepos(env settingValues) error {
-	if err := mergebot.CheckModes(env.get("DISPATCH_MERGE_BOT_MODES")); err != nil {
+	if _, err := mergebot.CheckModes(env.get("DISPATCH_MERGE_BOT_MODES")); err != nil {
 		return fmt.Errorf("DISPATCH_MERGE_BOT_MODES: %w", err)
 	}
 	return nil

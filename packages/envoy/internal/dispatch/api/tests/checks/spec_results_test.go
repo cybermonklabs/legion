@@ -45,7 +45,6 @@ const (
 	otherJobsCheck     = "second-probe-passes"
 	matrixCheck        = "matrix-probe-passes"
 	parenthesizedCheck = "parenthesized-probe-passes"
-	buildCheck         = "build-probe-passes"
 )
 
 func specPaddingFile(n, size int) (string, error) {
@@ -625,7 +624,7 @@ func TestALegOfAMatrixJobWritesItsJobsCheck(t *testing.T) {
 		t.Parallel()
 		rig := testserver.NewSpecResultsRig(t)
 		for i, leg := range []string{"linux", "linux (arm)"} {
-			result := apitest.Stored201(t, rig.Post(t, apitest.SpecResultsProject, rig.CheckRunNamed(int64(41+i), "build ("+leg+")"), apitest.PassOf(buildCheck)))
+			result := apitest.Stored201(t, rig.Post(t, apitest.SpecResultsProject, rig.CheckRunNamed(int64(41+i), "build ("+leg+")"), apitest.PassOf(apitest.BuildCheck)))
 			if p := result.Attestation.Predicate; p.Job != "build" || p.Leg != leg {
 				t.Fatalf("the result is of job %q, leg %q; want the job build and the leg %q", p.Job, p.Leg, leg)
 			}
@@ -638,7 +637,7 @@ func TestALegOfAMatrixJobWritesItsJobsCheck(t *testing.T) {
 		t.Parallel()
 		rig := testserver.NewSpecResultsRig(t)
 		rig.Github.Workflows[apitest.SpecResultsCommit][apitest.SpecResultsWorkflowPath] = "jobs:\n" + job("build", "    strategy:\n      matrix: ${{ fromJSON(needs.setup.outputs.legs) }}\n")
-		result := apitest.Stored201(t, rig.Post(t, apitest.SpecResultsProject, rig.CheckRunNamed(41, "build (linux)"), apitest.PassOf(buildCheck)))
+		result := apitest.Stored201(t, rig.Post(t, apitest.SpecResultsProject, rig.CheckRunNamed(41, "build (linux)"), apitest.PassOf(apitest.BuildCheck)))
 		if p := result.Attestation.Predicate; p.Job != "build" || p.Leg != "linux" {
 			t.Fatalf("the result is of job %q, leg %q; want the job build and the leg linux", p.Job, p.Leg)
 		}
@@ -671,7 +670,7 @@ func TestANameThatOnlyStartsWithAJobsNameIsNoLegOfIt(t *testing.T) {
 			t.Parallel()
 			rig := testserver.NewSpecResultsRig(t)
 			rig.Github.Workflows[apitest.SpecResultsCommit][apitest.SpecResultsWorkflowPath] = row.workflow
-			rig.RefusedWith(t, rig.Post(t, apitest.SpecResultsProject, rig.CheckRunNamed(51, "build (linux)"), apitest.PassOf(buildCheck)), http.StatusConflict, "CHECK_NOT_THIS_JOBS")
+			rig.RefusedWith(t, rig.Post(t, apitest.SpecResultsProject, rig.CheckRunNamed(51, "build (linux)"), apitest.PassOf(apitest.BuildCheck)), http.StatusConflict, "CHECK_NOT_THIS_JOBS")
 		})
 	}
 }
@@ -697,14 +696,14 @@ func TestALegNameThatAnotherMatrixJobCanMakeSaysNoLeg(t *testing.T) {
 			t.Parallel()
 			rig := testserver.NewSpecResultsRig(t)
 			rig.Github.Workflows[apitest.SpecResultsCommit][apitest.SpecResultsWorkflowPath] = row.workflow
-			rig.RefusedWith(t, rig.Post(t, apitest.SpecResultsProject, rig.CheckRunNamed(61, row.checkRun), apitest.PassOf(buildCheck)), http.StatusConflict, "CHECK_NOT_THIS_JOBS")
+			rig.RefusedWith(t, rig.Post(t, apitest.SpecResultsProject, rig.CheckRunNamed(61, row.checkRun), apitest.PassOf(apitest.BuildCheck)), http.StatusConflict, "CHECK_NOT_THIS_JOBS")
 		})
 	}
 	t.Run("the control: build is the one matrix job that can make the name", func(t *testing.T) {
 		t.Parallel()
 		rig := testserver.NewSpecResultsRig(t)
 		rig.Github.Workflows[apitest.SpecResultsCommit][apitest.SpecResultsWorkflowPath] = "jobs:\n" + build + job("other", "    name: test\n    strategy:\n      matrix:\n        arch: [x64]\n")
-		result := apitest.Stored201(t, rig.Post(t, apitest.SpecResultsProject, rig.CheckRunNamed(61, "build (linux) (x64)"), apitest.PassOf(buildCheck)))
+		result := apitest.Stored201(t, rig.Post(t, apitest.SpecResultsProject, rig.CheckRunNamed(61, "build (linux) (x64)"), apitest.PassOf(apitest.BuildCheck)))
 		if p := result.Attestation.Predicate; p.Job != "build" || p.Leg != "linux) (x64" {
 			t.Fatalf("the result is of job %q, leg %q; want the job build and the leg %q", p.Job, p.Leg, "linux) (x64")
 		}
@@ -760,8 +759,8 @@ func TestAJobOfACalledWorkflowWritesItsCheck(t *testing.T) {
 			workflow: "jobs:\n" + job("go-checks", "    strategy:\n      matrix:\n        go: ['1.25']\n"),
 			check:    apitest.ProbeCheck, job: "go-checks", leg: "1.25",
 		},
-		{name: `a leg whose matrix value holds " / "`, checkRun: "push / build (linux / arm64)", check: buildCheck, job: "build", leg: "linux / arm64"},
-		{name: `a leg whose matrix value holds " / ", of a job that was not called`, checkRun: "build (linux / arm64)", check: buildCheck, job: "build", leg: "linux / arm64"},
+		{name: `a leg whose matrix value holds " / "`, checkRun: "push / build (linux / arm64)", check: apitest.BuildCheck, job: "build", leg: "linux / arm64"},
+		{name: `a leg whose matrix value holds " / ", of a job that was not called`, checkRun: "build (linux / arm64)", check: apitest.BuildCheck, job: "build", leg: "linux / arm64"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -934,7 +933,7 @@ func TestGitHubUnreadableIsAServiceError(t *testing.T) {
 			t.Parallel()
 			rig := testserver.NewSpecResultsRig(t)
 			row.setUp(rig.Github)
-			rig.RefusedWith(t, rig.Post(t, apitest.SpecResultsProject, rig.CheckRunNamed(61, "build (linux)"), apitest.PassOf(buildCheck)), row.status, row.code)
+			rig.RefusedWith(t, rig.Post(t, apitest.SpecResultsProject, rig.CheckRunNamed(61, "build (linux)"), apitest.PassOf(apitest.BuildCheck)), row.status, row.code)
 		})
 	}
 }
