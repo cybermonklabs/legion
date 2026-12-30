@@ -7,6 +7,7 @@ body: |-
   The new worker job `pull request claim marks` settles the claims after a link or an issue changes.
   A new issue or link that the open write of a pull request names waits for that write, for at most 2 seconds.
   After that it answers `503 TRANSACTION_TIMEOUT`: nothing was written, no issue number is used, and sending it again is safe.
+  If PostgreSQL ends an issue's write as a deadlock, Dispatch runs it again before it answers: a new issue once, a change of an issue up to four times. Before, only a change that checks admission ran again.
 time: 2026-12-28T20:15:00Z
 custom:
   Issue: INFRA-10020

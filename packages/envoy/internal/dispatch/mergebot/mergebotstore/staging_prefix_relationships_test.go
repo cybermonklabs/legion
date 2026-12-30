@@ -87,7 +87,7 @@ func storeBatch(t *testing.T, s *mergebotstore.Store, batch mergebot.Staging, ru
 		{"run", func() (bool, error) { return s.RecordStagingRun(ctx, batch.Repo, batch.ID, 1, run) }},
 		{"end", func() (bool, error) {
 			if verdict == mergebot.StagingUnknown {
-				return s.EndUnknownStaging(ctx, batch.Repo, batch.ID, 1, run, "unexplained", mergebot.ModeStage)
+				return s.EndUnknownStaging(ctx, batch.Repo, batch.ID, 1, run, "unexplained", true, mergebot.ModeStage)
 			}
 			return s.EndStaging(ctx, batch.Repo, batch.ID, 1, run, verdict, nil, nil, mergebot.ModeStage)
 		}},

@@ -21,6 +21,7 @@ go_test(
         "handoff_bodies_test.go",
         "handoffs_test.go",
         "head_lock_outage_crossing_test.go",
+        "issue_plan_needs_sight_test.go",
         "legion_admission_blocks_test.go",
         "legion_board_blocker_privacy_test.go",
         "legion_board_telemetry_test.go",

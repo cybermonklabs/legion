@@ -170,6 +170,7 @@ func TestTheRolesHoldWhatTheMigrationGives(t *testing.T) {
 	closed := []string{
 		"github_repository_identity_cursor", "github_repository_observations",
 		"pull_request_item_claim_marks", "pull_request_item_heads", "pull_request_items",
+		"question_document_removals", "session_history_complete", "session_tuple_marks",
 	}
 	if !slices.Equal(without, closed) {
 		t.Fatalf("request role lacks a table or sequence privilege on %v, want %v, which only the server and functions of the owner reach", without, closed)
