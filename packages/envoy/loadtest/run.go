@@ -137,7 +137,10 @@ func (c runConfig) writeMix() eventMix {
 	return c.mix
 }
 
-const loadWarmupDefault = 30 * time.Second
+const (
+	loadWarmupDefault   = 30 * time.Second
+	loadDurationDefault = 180 * time.Second
+)
 
 func runLoad(args []string) error { return runLoadJournaled(args, nil) }
 
@@ -293,7 +296,7 @@ Other environment:
 	warmupMin := fs.Duration("warmup-min", 0, "with -warmup-end-file, the shortest warm-up: the first look for the file is this long after the start; 0 to -warmup")
 	warmupEndFile := fs.String("warmup-end-file", "", "a file whose appearance ends the warm-up: looked for every -end-file-poll from -warmup-min on, the window opening at the first look that finds it, or at -warmup")
 	warmupFrom := fs.String("warmup-from", "", "an RFC 3339 time, such as the one in neighbour-drive -full-minute's \"driving\" line, that the warm-up counts from in place of this command's own start, so that two loads open their windows at one moment; "+fullMinuteUsage)
-	duration := fs.Duration("duration", 180*time.Second, "measured window; must be greater than 0 and -restart-at even when a replay measures its own window; with -window-end-file, the longest window")
+	duration := fs.Duration("duration", loadDurationDefault, "measured window; must be greater than 0 and -restart-at even when a replay measures its own window; with -window-end-file, the longest window")
 	windowEndFile := fs.String("window-end-file", "", "a file whose appearance ends the window: looked for every -end-file-poll from the window's opening on, the window ending at the first look that finds it, or at -duration")
 	poll := fs.Duration("end-file-poll", endFilePoll, "how often the step looks for -warmup-end-file and for -window-end-file; must be more than 0")
 	grace := fs.Duration("grace", 20*time.Second, "wait for late deliveries once the generators finish")

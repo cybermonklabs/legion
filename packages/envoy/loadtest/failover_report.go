@@ -41,6 +41,75 @@ type failoverLoad struct {
 
 	Asked  time.Time    `json:"asked_to_end,omitzero"`
 	Window windowRecord `json:"window"`
+
+	Schedule *failoverSchedule `json:"schedule,omitempty"`
+}
+
+type failoverSchedule struct {
+	Name        string              `json:"name"`
+	SHA256      string              `json:"sha256"`
+	Hour        time.Time           `json:"hour"`
+	StartMinute int                 `json:"start_minute"`
+	Planned     time.Duration       `json:"planned_ns"`
+	WindowStart time.Time           `json:"window_start,omitzero"`
+	MinutesSent int                 `json:"minutes_sent"`
+	WriteShare  float64             `json:"write_share"`
+	ProbeNonce  int64               `json:"probe_nonce"`
+	Failover    *failoverMinute     `json:"failover_minute,omitempty"`
+	Minutes     []mixScheduleMinute `json:"minutes,omitempty"`
+}
+
+type failoverMinute struct {
+	Minute             int     `json:"minute"`
+	Factor             float64 `json:"factor"`
+	OfferedPerS        float64 `json:"offered_per_s"`
+	AcknowledgedWrites float64 `json:"acknowledged_writes_per_s"`
+}
+
+func (s *failoverSchedule) lasted(window windowRecord) time.Duration {
+	return max(0, window.End.Sub(s.WindowStart))
+}
+
+func (s *failoverSchedule) ran(window windowRecord) string {
+	part := s.lasted(window).Round(time.Second).String()
+	if window.End.IsZero() {
+		part = "an unknown part"
+	}
+	return fmt.Sprintf("%s of the %s planned", part, s.Planned)
+}
+
+func (s *failoverSchedule) index(at time.Time) (int, bool) {
+	i := int(at.Sub(s.WindowStart) / time.Minute)
+	return i, !at.Before(s.WindowStart) && i < len(s.Minutes)
+}
+
+func (s *failoverSchedule) minuteOf(started time.Time, writes []journalWrite) *failoverMinute {
+	i, ok := s.index(started)
+	if !ok {
+		return nil
+	}
+	acknowledged := 0
+	for _, w := range writes {
+		_, probe := parseMarker(w.Marker, s.ProbeNonce)
+		if at, in := s.index(w.Answered); in && at == i && w.acknowledged() && !probe {
+			acknowledged++
+		}
+	}
+	row := s.Minutes[i]
+	return &failoverMinute{Minute: row.Minute, Factor: row.Factor, OfferedPerS: float64(row.Offered) / row.Seconds, AcknowledgedWrites: float64(acknowledged) / row.Seconds}
+}
+
+func (s *failoverSchedule) withoutWrites(from, to time.Time) (minutes []string) {
+	first, ok := s.index(from)
+	if !ok {
+		return nil
+	}
+	for i, row := range s.Minutes {
+		if i >= first && !s.WindowStart.Add(time.Duration(i)*time.Minute).After(to) && float64(row.Offered)*s.WriteShare < 1 {
+			minutes = append(minutes, fmt.Sprintf("%d (factor %g)", row.Minute, row.Factor))
+		}
+	}
+	return minutes
 }
 
 type failoverMoments struct {
@@ -100,6 +169,9 @@ func (r *failoverRecord) moments(writes []journalWrite) {
 		default:
 			r.Moments.After++
 		}
+	}
+	if s := r.Load.Schedule; s != nil {
+		s.Failover = s.minuteOf(r.Times.Started, writes)
 	}
 }
 
@@ -173,6 +245,11 @@ func (r *failoverRecord) judge() {
 		unjudged("the load's summary counts %.1f requests/s offered and %.1f sent", r.Load.OfferedPerS, r.Load.SentPerS)
 	case r.Interrupted == "" && (r.Load.Asked.IsZero() || r.Load.Window.End.Before(r.Load.Asked)):
 		unjudged("the load offered requests until %s, and the servers' return and the load after it lasted until %s", clockText(r.Load.Window.End), clockText(r.Load.Asked))
+	}
+	if s := r.Load.Schedule; s != nil {
+		if minutes := s.withoutWrites(r.Times.Started, r.Load.Asked); len(minutes) > 0 {
+			unjudged("the schedule offered less than one write in source minutes %s, so no write load ran through the failover and the load after it, whatever the server did", strings.Join(minutes, ", "))
+		}
 	}
 	if r.Interrupted != "" {
 		unjudged("%s", r.Interrupted)
@@ -294,6 +371,16 @@ func (r *failoverRecord) markdown() string {
 	line("| Server | commit `%s`, %d web servers, %d workers, Auth Proxy `%s` |", r.ServerCommit, len(r.Times.Servers), r.Workers, r.ProxyImage)
 	line("| Harness | commit `%s` |", r.HarnessCommit)
 	line("| Load | rate multiple %s, %.1f requests/s offered until %s, %.1f sent |", r.Load.Multiple, r.Load.OfferedPerS, clockText(r.Load.Window.End), r.Load.SentPerS)
+	if s := r.Load.Schedule; s != nil {
+		line("| Schedule | `%s` from its minute %d: the load ran for %s, and sent requests in %d of the %d minutes |", s.Name, s.StartMinute,
+			s.ran(r.Load.Window), s.MinutesSent, len(s.Minutes))
+		if at := s.Failover; at != nil {
+			line("| Load in the failover's minute | source minute %d, factor %.4g: %.1f requests/s offered, %.2f writes/s acknowledged, without the run's own probes |",
+				at.Minute, at.Factor, at.OfferedPerS, at.AcknowledgedWrites)
+		} else {
+			line("| Load in the failover's minute | not known |")
+		}
+	}
 	line("| Instance | %s |", instanceText(r.Instance))
 	line("| Databases | %s |", strings.Join(r.Databases, ", "))
 	if r.Load.Error != "" {

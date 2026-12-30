@@ -14,6 +14,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -221,7 +222,37 @@ func (f *failoverFlags) check(positional, load []string) error {
 	if loadFlag(load, "window-end-file") != "" {
 		return errors.New("-window-end-file is this command's own: it ends the load")
 	}
-	return nil
+	_, err := loadSchedule(load)
+	return err
+}
+
+func loadSchedule(load []string) (*failoverSchedule, error) {
+	if loadFlag(load, "schedule") == "" {
+		return nil, nil
+	}
+	given := map[string]string{"schedule-start-minute": "0", "duration": loadDurationDefault.String()}
+	var args []string
+	for _, name := range []string{"schedule", "schedule-start-minute", "duration", "mix", "mix-hour"} {
+		if value := loadFlag(load, name); value != "" {
+			given[name], args = value, append(args, "-"+name+"="+value)
+		}
+	}
+	if err := runScheduleCheck(args, io.Discard); err != nil {
+		return nil, err
+	}
+	in, err := readMixSchedule(given["schedule"])
+	if err != nil {
+		return nil, err
+	}
+	start, err := strconv.Atoi(given["schedule-start-minute"])
+	if err != nil {
+		return nil, fmt.Errorf("the load's -schedule-start-minute: %w", err)
+	}
+	planned, err := time.ParseDuration(given["duration"])
+	if err != nil {
+		return nil, fmt.Errorf("the load's -duration: %w", err)
+	}
+	return &failoverSchedule{Name: in.name, SHA256: in.sha256, Hour: in.doc.Hour, StartMinute: start, Planned: planned}, nil
 }
 
 func loadWarmup(load []string) (time.Duration, error) {
@@ -272,6 +303,9 @@ func (f failoverFlags) run(ctx context.Context, load []string) error {
 		return fmt.Errorf("refused before the load: %w", err)
 	}
 	var err error
+	if r.record.Load.Schedule, err = loadSchedule(load); err != nil {
+		return err
+	}
 	if r.journal, err = openWriteJournal(f.out); err != nil {
 		return err
 	}
@@ -413,7 +447,7 @@ func (r *failoverRun) chooseIssues(ctx context.Context) error {
 
 func (r *failoverRun) drive(ctx context.Context, load []string) {
 	windowEnd := filepath.Join(r.out, failoverWindowEnd)
-	r.record.Load = failoverLoad{Multiple: loadFlag(load, "rate-multiple"), Began: time.Now().UTC()}
+	r.record.Load.Multiple, r.record.Load.Began = loadFlag(load, "rate-multiple"), time.Now().UTC()
 	loadEnded := make(chan error, 1)
 	go func() {
 		loadEnded <- runLoadJournaled(append(slices.Clone(load), "-window-end-file", windowEnd), r.journal)
@@ -482,8 +516,12 @@ func (r *failoverRun) failOver(ctx context.Context, loadEnded <-chan error, lead
 	if err != nil {
 		return &cutShort{why: "the database refused a connection before the failover", err: err}
 	}
-	probes := startFailoverProbes(ctx, probeConfig{direct: r.direct, proxied: r.proxied, before: before, servers: r.servers, issues: r.issues, token: r.token,
-		every: r.probeEvery, writeEvery: r.writeProbeEvery, timeout: r.probeTimeout, journal: r.journal, markerPrefix: newMarkerNonce()})
+	cfg := probeConfig{direct: r.direct, proxied: r.proxied, before: before, servers: r.servers, issues: r.issues, token: r.token,
+		every: r.probeEvery, writeEvery: r.writeProbeEvery, timeout: r.probeTimeout, journal: r.journal, markerPrefix: newMarkerNonce()}
+	if s := r.record.Load.Schedule; s != nil {
+		s.ProbeNonce = cfg.markerPrefix
+	}
+	probes := startFailoverProbes(ctx, cfg)
 	times := failoverTimes{ServerBefore: before.Started, ProbeEvery: r.probeEvery, WriteProbeEvery: r.writeProbeEvery}
 	defer func() {
 		probes.stop()
@@ -527,8 +565,10 @@ func (r *failoverRun) readLoad(path string) {
 	var sum struct {
 		Requests requestsSummary `json:"requests"`
 		Mix      struct {
-			Entries []mixEntryRecord `json:"entries"`
+			Entries  []mixEntryRecord  `json:"entries"`
+			Schedule mixScheduleRecord `json:"schedule"`
 		} `json:"mix"`
+		Warmup warmupRecord `json:"warmup"`
 		Window windowRecord `json:"window"`
 	}
 	if err == nil {
@@ -539,8 +579,27 @@ func (r *failoverRun) readLoad(path string) {
 		return
 	}
 	r.record.Load.SentPerS, r.record.Load.Window = sum.Requests.SentPerS, sum.Window
+	var mean, writes float64
 	for _, e := range sum.Mix.Entries {
-		r.record.Load.OfferedPerS += e.PerSecond
+		mean += e.PerSecond
+		if e.Kind == kindWrite {
+			writes += e.PerSecond
+		}
+	}
+	r.record.Load.OfferedPerS = mean
+	if s := r.record.Load.Schedule; s != nil {
+		s.WindowStart, s.Minutes = sum.Warmup.End, sum.Mix.Schedule.Minutes
+		var offered int64
+		for _, minute := range s.Minutes {
+			offered += minute.Offered
+			if minute.Sent > 0 {
+				s.MinutesSent++
+			}
+		}
+		r.record.Load.OfferedPerS = 0
+		if lasted := s.lasted(sum.Window); lasted > 0 && mean > 0 {
+			r.record.Load.OfferedPerS, s.WriteShare = float64(offered)/lasted.Seconds(), writes/mean
+		}
 	}
 }
 
