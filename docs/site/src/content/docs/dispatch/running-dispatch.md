@@ -1452,9 +1452,10 @@ A step of the search index compaction shows `dispatch-search-index-compaction` a
 When a `worker` process takes the events outbox from a process whose hold lapsed, because that process froze, died or could not renew it, it first finds that process's sessions in its own database and under its own login.
 It ends only the sessions that wait for their client inside a transaction begun before the lapse.
 Work in progress, such as an index build or a VACUUM, goes on.
-Because a freed lock can pass to another transaction of the replaced process, the new publisher repeats this for at most 2 seconds.
+Because a freed lock can pass to another transaction of the replaced process, the new publisher looks again while one of them is still at work, until about half a second brings no further ending, and for at most 2 seconds in all.
 A process that lost its hold without freezing can lose such a transaction too, and that operation fails.
-The new publisher logs `dispatch outbox: ended the replaced holder's database sessions`, or, when it could not end them within 2 seconds, a warning, and publishes all the same.
+The new publisher logs `dispatch outbox: ended the replaced holder's database sessions` with the number that it ended (`sessions`) and the number of that process's transactions still at work (`at_work`).
+When it could not finish within 2 seconds, it logs a warning instead, and publishes all the same.
 A statement still at work at the last look can keep its locks until it ends, and [the idle limits](/legion/dispatch/server/idle-transactions/) then apply to its transaction.
 
 | Role set | Connections at the default sizes | Lease callers |

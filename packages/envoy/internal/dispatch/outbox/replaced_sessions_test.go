@@ -315,6 +315,103 @@ func TestATakeOverEndsATransactionThatWaitedForAnotherOfTheReplacedHolder(t *tes
 	}
 }
 
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault).
+func TestATakeOverLooksAgainForHalfASecondWhileATransactionIsAtWork(t *testing.T) {
+	for _, row := range []struct {
+		name      string
+		comesBack bool
+		logged    string
+	}{
+		{name: "it comes back to wait for its client", comesBack: true, logged: "sessions=2 at_work=0"},
+		{name: "it stays at work", logged: "sessions=1 at_work=1"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			var logged lockedBuffer
+			logtest.SetDefault(t, slog.NewTextHandler(&logged, nil))
+			database := storetest.Open(t)
+			seedIssue(t, database, "T-1", nil)
+			blocking, blockingPID := openTransaction(t, database, lockTheIssue)
+			identity := uuid.New()
+			replaced := openServerStore(t, database, identity)
+			_, frozen := openTransaction(t, replaced)
+			queued, working := openTransaction(t, replaced)
+			locked := make(chan error, 1)
+			go func() {
+				_, err := queued.Exec(t.Context(), lockTheIssue)
+				locked <- err
+			}()
+			if err, early := storetest.WaitForQueuedBehindBackend(t, database, blockingPID, working, locked); early {
+				t.Fatalf("setup: the statement that has to wait for the issue answered %v", err)
+			}
+			freeTheIssue := func() {
+				t.Helper()
+				if err := blocking.Rollback(t.Context()); err != nil {
+					t.Fatalf("free the issue: %v", err)
+				}
+				if err := testwait.Receive(t, "the statement that waited for the issue to answer", locked); err != nil {
+					t.Fatalf("the statement at work ended with %v, want the lock", err)
+				}
+			}
+			lapseHolder(t, replaced, identity)
+
+			timers := clocktest.New(time.Time{})
+			box, hold := openTakeOver(t, database, timers)
+			box.clock = timers
+			done := make(chan struct{}, 1)
+			go func() {
+				box.endReplacedSessions(t.Context(), hold)
+				done <- struct{}{}
+			}()
+			awaitPause := func(d time.Duration) (end time.Time) {
+				t.Helper()
+				end = timers.Now().Add(d)
+				testwait.UntilBeforeAnswer(t, fmt.Sprintf("the take-over to pause for %s", d), "the take-over", done, func() ([]time.Time, bool) {
+					armed := timers.Armed()
+					return armed, slices.ContainsFunc(armed, end.Equal)
+				})
+				return end
+			}
+			awaitEnded := func(pid uint32) {
+				t.Helper()
+				waitFor(t, fmt.Sprintf("the ended session %d to leave", pid), func() bool { return !sessionStands(t, database, pid) })
+				timers.Set(awaitPause(endedSessionsCheck))
+			}
+
+			awaitEnded(frozen)
+			lastEnding := timers.Now()
+			timers.Set(awaitPause(nextEndingPause))
+			nextLook := awaitPause(nextEndingPause)
+			if row.comesBack {
+				freeTheIssue()
+				awaitActivity(t, database, working, idleInATransaction)
+				timers.Set(nextLook)
+				awaitEnded(working)
+				nextLook = awaitPause(nextEndingPause)
+			} else {
+				for nextLook.Before(lastEnding.Add(500 * time.Millisecond)) {
+					timers.Set(nextLook)
+					nextLook = awaitPause(nextEndingPause)
+				}
+			}
+			timers.Set(nextLook)
+			testwait.Receive(t, "the take-over to stop looking", done)
+
+			if box.unended.Holder != uuid.Nil {
+				t.Errorf("the take-over left the sessions of %s to a second try", box.unended.Holder)
+			}
+			if stands := sessionStands(t, database, working); stands == row.comesBack {
+				t.Errorf("the session that was at work at the second look stands: %t, want %t", stands, !row.comesBack)
+			}
+			if !strings.Contains(logged.String(), row.logged) {
+				t.Errorf("the take-over did not log %q:\n%s", row.logged, logged.String())
+			}
+			if !row.comesBack {
+				freeTheIssue()
+			}
+		})
+	}
+}
+
 func TestATakeOverLeavesAnIndexBuildToEndValid(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)

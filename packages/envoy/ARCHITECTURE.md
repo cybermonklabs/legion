@@ -1025,10 +1025,11 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A process that froze inside a transaction keeps its locks, and the first batch would wait on them.
   The client can owe a statement or have stopped reading an answer (`pg_stat_activity.wait_event_type = 'Client'`); a statement at work, such as an index build or a VACUUM, goes on.
   A freed lock can pass to another transaction of the frozen process, so the ending waits until each ended backend is gone, pauses for 50 milliseconds and looks again.
-  After a round has ended a session, it continues while the last look ended another session or found a transaction waiting for another of that process's transactions.
+  After its last ending it looks again only while one of that process's transactions is at work, and at most 10 times, which takes about half a second: a transaction that got a freed lock usually waits for its client again by then, and an index build would hold up the first batch for nothing.
   The database's clock gives both times (`duty_holds.expires_at` and `pg_stat_activity.xact_start`), and a process that froze as the holder began all of its open transactions before the lapse.
   A process that lost its hold without freezing can lose a transaction from before the lapse if it waits for its client at that moment, and that operation then fails.
   It keeps each transaction that it began after the lapse, even in a session that it opened before.
+  A transaction that only holds a lock for work outside Postgres learns of that loss from its rollback alone, so such a caller returns the rollback's error and the work is done again (`writeUnderHeadLock`, `internal/dispatch/cireconcile/pass.go`).
   The statement that ends them also requires this take's own live row in `duty_holds`, so a process that has lost the hold ends nothing.
   `pg_terminate_backend` only sends a signal, so the ending waits until those backends are gone.
   All looks share 2 seconds, less than a frozen session's 15, and a failure costs neither the hold nor the batch: the process logs it, publishes, and tries once more beside its first batch.

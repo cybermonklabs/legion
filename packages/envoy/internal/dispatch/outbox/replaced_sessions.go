@@ -20,19 +20,18 @@ const (
 	endSessionsTimeout = 2 * time.Second
 	endedSessionsCheck = 20 * time.Millisecond
 	nextEndingPause    = 50 * time.Millisecond
+	looksWithoutEnding = 10
 )
 
 const (
 	endSessionsStatement = `
-		with replaced as (
-			select pid, wait_event_type from pg_stat_activity
-			where datname = current_database() and usename = session_user and pid <> pg_backend_pid()
-			  and right(application_name, 36) = $1 and xact_start < $5
-			  and exists (select from duty_holds
-			    where name = $2 and holder = $3 and token_write = $4 and expires_at > clock_timestamp()))
 		select coalesce(array_agg(pid) filter (where case wait_event_type when 'Client' then pg_terminate_backend(pid) end), '{}'),
-			coalesce(bool_or(pg_blocking_pids(pid) && array(select pid from replaced)), false)
-		from replaced`
+			count(*) filter (where wait_event_type is distinct from 'Client')
+		from pg_stat_activity
+		where datname = current_database() and usename = session_user and pid <> pg_backend_pid()
+		  and right(application_name, 36) = $1 and xact_start < $5
+		  and exists (select from duty_holds
+		    where name = $2 and holder = $3 and token_write = $4 and expires_at > clock_timestamp())`
 	openSessionsStatement = `
 		select count(*) from pg_stat_activity where pid = any($1::integer[]) and right(application_name, 36) = $2`
 )
@@ -48,7 +47,7 @@ func (o *Outbox) endReplacedSessions(ctx context.Context, hold *duty.Hold) {
 	if err == nil {
 		o.unended = duty.ReplacedHold{}
 	} else if ctx.Err() == nil {
-		slog.Warn("dispatch outbox: did not end the replaced holder's database sessions before the first batch",
+		slog.Warn("dispatch outbox: did not end the replaced holder's database sessions in full before the first batch",
 			"instance", o.instance, "replaced", o.unended.Holder, "error", err)
 	}
 }
@@ -67,7 +66,7 @@ func (o *Outbox) endReplacedSessionsAgain(ctx context.Context, hold *duty.Hold) 
 		}
 		o.unended = duty.ReplacedHold{}
 		if err != nil {
-			slog.Info("dispatch outbox: the second try did not end the replaced holder's database sessions either",
+			slog.Info("dispatch outbox: the second try did not end the replaced holder's database sessions in full either",
 				"instance", o.instance, "replaced", replaced.Holder, "error", err)
 		}
 	})
@@ -84,28 +83,29 @@ func (o *Outbox) endSessions(ctx context.Context, pool *store.Pool, hold *duty.H
 	bounded, cancel := o.clock.WithTimeout(ctx, endSessionsTimeout)
 	defer cancel()
 	identity := replaced.Holder.String()
-	total := 0
+	total, atWork, without := 0, 0, 0
 	for {
 		var ended []int32
-		var queued bool
-		if err := pool.QueryRow(bounded, endSessionsStatement, identity, publisherHold, o.instance, hold.TakeID(), replaced.ExpiresAt).Scan(&ended, &queued); err != nil {
+		if err := pool.QueryRow(bounded, endSessionsStatement, identity, publisherHold, o.instance, hold.TakeID(), replaced.ExpiresAt).Scan(&ended, &atWork); err != nil {
 			return fmt.Errorf("end the sessions, after %d ended: %w", total, err)
 		}
-		if len(ended) == 0 && (total == 0 || !queued) {
+		if len(ended) > 0 {
+			without = 0
+		} else if without++; total == 0 || atWork == 0 || without == looksWithoutEnding {
 			break
 		}
+		total += len(ended)
 		for open := len(ended); open > 0; {
 			o.pause(bounded, endedSessionsCheck)
 			if err := pool.QueryRow(bounded, openSessionsStatement, ended, identity).Scan(&open); err != nil {
-				return fmt.Errorf("wait for %d of %d sessions to end: %w", open, len(ended), err)
+				return fmt.Errorf("wait for %d of %d ended sessions to leave: %w", open, total, err)
 			}
 		}
-		total += len(ended)
 		o.pause(bounded, nextEndingPause)
 	}
 	if total > 0 {
 		slog.Info("dispatch outbox: ended the replaced holder's database sessions",
-			"instance", o.instance, "replaced", replaced.Holder, "sessions", total)
+			"instance", o.instance, "replaced", replaced.Holder, "sessions", total, "at_work", atWork)
 	}
 	return nil
 }
