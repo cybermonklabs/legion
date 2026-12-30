@@ -76,6 +76,7 @@ The rate of one process is its bytes over the time of its write, and the rate of
 So 8 GiB a second is above the rate of one process in each of its 11 runs, 6.2 to 6.8, and below that of several at once in 11 of their 12.
 The interval it takes off is for the time the reading itself takes and for a wait that ends late:
 where the wait is longer than the interval, it ends 0.9 seconds or more before a rise of 1.5 GiB a second comes to the band, and 0.13 seconds or more before a rise of 6.8 GiB a second does.
+A read of `/proc/meminfo` that takes longer than that ("What it reads", above) can end after the rise has passed the band's start, as it can at a wait of one interval.
 A rise faster than 8 GiB a second, which took more than one process in those runs, can pass the band's start before the wait ends:
 at 10.9 GiB a second, the fastest run above, by at most 2.1 GiB, and by what it adds while the reading is taken.
 
