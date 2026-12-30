@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -144,7 +145,13 @@ func (g *GateReader) resultsOfChecks(ctx context.Context, issueKey, head, repo, 
 			return mergebot.IssueResults{}, err
 		}
 	}
-	results, unread := gateResultsOf(atHead, applicable, known, ciOKAbsent)
+	var pullHeads map[string]bool
+	if known {
+		if pullHeads, err = g.pullHeadsOf(ctx, row); err != nil {
+			return mergebot.IssueResults{}, err
+		}
+	}
+	results, unread := gateResultsOf(atHead, applicable, known, ciOKAbsent, pullHeads)
 	results.Failing = append(results.Failing, taskResult.failing...)
 	results.MissingEvidence, results.EvidenceHead = taskResult.missing, taskResult.evidenceHead
 	for _, u := range unread {
@@ -183,6 +190,23 @@ func (g *GateReader) resultsOfChecks(ctx context.Context, issueKey, head, repo, 
 		}
 	}
 	return results, nil
+}
+
+func (g *GateReader) pullHeadsOf(ctx context.Context, row delivery.AttributedHead) (map[string]bool, error) {
+	rows, err := g.s.Deps.Store.Pool.Query(ctx, `select head_sha from pull_request_former_heads
+		where lower(repo) = any(check_states_repo_spellings($1)) and number = $2`, row.RowRepo(), row.Number)
+	if err != nil {
+		return nil, fmt.Errorf("read the former heads of %s#%d: %w", row.RowRepo(), row.Number, err)
+	}
+	former, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, fmt.Errorf("read the former heads of %s#%d: %w", row.RowRepo(), row.Number, err)
+	}
+	heads := map[string]bool{strings.ToLower(row.HeadSHA): true}
+	for _, sha := range former {
+		heads[strings.ToLower(sha)] = true
+	}
+	return heads, nil
 }
 
 func (g *GateReader) carryManualChecks(ctx context.Context, issue, repo, base, head, from string, checks []displaymodel.CheckBlock, applicable []string) error {
@@ -396,7 +420,7 @@ func (g *GateReader) contentsToken(ctx context.Context, owner, name, repo string
 	return value, nil
 }
 
-func gateResultsOf(atHead []displaymodel.CheckBlock, applicable []string, known bool, ciOKAbsent map[string]bool) (mergebot.IssueResults, []core.GateUnread) {
+func gateResultsOf(atHead []displaymodel.CheckBlock, applicable []string, known bool, ciOKAbsent map[string]bool, pullHeads map[string]bool) (mergebot.IssueResults, []core.GateUnread) {
 	results := mergebot.IssueResults{Read: true}
 	interim := !slices.ContainsFunc(atHead, namesBranches)
 	var unread []core.GateUnread
@@ -424,7 +448,7 @@ func gateResultsOf(atHead []displaymodel.CheckBlock, applicable []string, known 
 				results.UnreadableCIRepo = append(results.UnreadableCIRepo, mergebot.UnreadableCIRepo{Check: check.BlockID, Value: check.CIRepo})
 			}
 			if interim && readable && answer == model.PassStandsNo && reason == model.PassStandsReasonNoResult &&
-				(check.CI == nil || check.CI.Case == core.CiCaseAbsent && ciOKAbsent[check.BlockID]) && !newestResultFailed(check) {
+				(check.CI == nil || check.CI.Case == core.CiCaseAbsent && ciOKAbsent[check.BlockID]) && !newestResultFailed(check, pullHeads) {
 				results.NoBranchNoResult = append(results.NoBranchNoResult, check.BlockID)
 			}
 		}
@@ -432,11 +456,11 @@ func gateResultsOf(atHead []displaymodel.CheckBlock, applicable []string, known 
 	return results, unread
 }
 
-func newestResultFailed(check displaymodel.CheckBlock) bool {
+func newestResultFailed(check displaymodel.CheckBlock, pullHeads map[string]bool) bool {
 	var newest *displaymodel.CheckResult
 	for i := range check.Results {
 		result := &check.Results[i]
-		if result.Retracted != nil || result.NotCounted != "" {
+		if result.Retracted != nil || result.NotCounted != "" || !pullHeads[strings.ToLower(result.CommitSHA)] {
 			continue
 		}
 		if newest == nil || result.OrderTime().After(newest.OrderTime()) ||
