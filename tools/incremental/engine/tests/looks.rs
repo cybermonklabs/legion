@@ -385,7 +385,7 @@ fn what_was_found_at_an_output_serves_nobody_after_it_was_put_back() {
     // As for each run: to see whose output each unit reads, the engine looks at the paths themselves.
     let names = units.iter().map(|unit| unit.unit.as_str());
     let reads = engine.reads(&units, names).unwrap();
-    assert!(["b", "c"].iter().all(|unit| reads[*unit].contains("a")), "{reads:?}");
+    assert!(["b", "c"].iter().all(|unit| reads[*unit].contains_key("a")), "{reads:?}");
     let verdicts = engine.hold(&units[2..]).unwrap();
     assert!(matches!(verdicts[..], [Verdict::Keep { .. }]), "{verdicts:?}");
     let verdicts = engine.hold(&units[..1]).unwrap();
@@ -790,8 +790,10 @@ fn what_was_worked_out_of_whose_output_is_read_is_as_if_each_path_were_compared_
             // Nothing here is a link, so `..` leads to the directory above by the text.
             let path = scratch.path(if path == "out/../c" { "c" } else { path });
             let falls = |out: &std::path::Path| path.starts_with(out) || below && out.starts_with(&path);
-            let of = makers.iter().filter(|(_, out)| falls(&scratch.path(out))).map(|(name, _)| (*name).to_owned());
-            let of: std::collections::BTreeSet<String> = of.collect();
+            // No result here is one that the plug-in said ([`Unit::writes`]).
+            let of =
+                makers.iter().filter(|(_, out)| falls(&scratch.path(out))).map(|(name, _)| ((*name).to_owned(), false));
+            let of: std::collections::BTreeMap<String, bool> = of.collect();
             if !of.is_empty() {
                 want.insert(format!("r{number}"), of);
             }

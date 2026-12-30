@@ -11,6 +11,8 @@
 //! - `needs:<unit>`: it needs that unit;
 //! - `fails`: it fails where `fail/<unit>` is there;
 //! - `writes`: it writes its param to `gen/<unit>.txt` too, a second output;
+//! - `says`: the plug-in says where it writes (`writes` of the unit): `out/<unit>.txt`, and `gen/<unit>.txt` with
+//!   `writes`. Without it, a unit that has no result yet writes where nobody waits for it;
 //! - `makes`: it makes a unit `<unit>.<item>` for each line `item=param` of `map.txt`, which fails where `fail/<item>` is
 //!   there;
 //! - `pause`: where `pause.txt` is there, its run removes it, writes `state/paused`, and waits until `go` is there, which
@@ -349,7 +351,16 @@ impl Loaded {
                 self.items.iter().filter(|_| is_maker).map(|(item, _)| json!({"unit": format!("{maker}.{item}")}));
             return json!(made.collect::<Vec<_>>());
         }
-        let unit = |unit: &Unit| json!({"unit": unit.name, "needs": unit.needs().collect::<Vec<_>>(), "makes": unit.has("makes")});
+        let unit = |unit: &Unit| {
+            let mut one =
+                json!({"unit": unit.name, "needs": unit.needs().collect::<Vec<_>>(), "makes": unit.has("makes")});
+            if unit.has("says") {
+                let mut writes = vec![format!("out/{}.txt", unit.name)];
+                writes.extend(unit.has("writes").then(|| format!("gen/{}.txt", unit.name)));
+                one["writes"] = json!(writes);
+            }
+            one
+        };
         json!(self.units.iter().map(unit).collect::<Vec<_>>())
     }
 
@@ -371,6 +382,11 @@ impl Loaded {
         if let Some([kind, unit]) = own.map(Vec::as_slice) {
             let unit = unit.as_str().unwrap_or_default();
             let param = self.param(unit).map_or(json!(false), |param| json!(param));
+            // A fault on purpose, which the search has to find: the param of this unit otherwise, once.
+            let planted = kind == "param"
+                && fs::read_to_string("state/plant-once").is_ok_and(|planted| planted == unit)
+                && fs::remove_file("state/plant-once").is_ok();
+            let param = if planted { json!(format!("{param} planted")) } else { param };
             let via = self.unit(unit).is_some_and(|one| one.has("via"));
             if kind == "param" && note {
                 log("asked.log", unit);

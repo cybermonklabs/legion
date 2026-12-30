@@ -26,6 +26,13 @@
 //! - The run right after a `status` does what it said: a unit that holds is kept, one that restores is restored, one that
 //!   runs runs, and one that fails fails. A unit that waits, or that is unknown, may end in any way; they are counted.
 //!   With `LOAD_SEARCH_PLANT` set, an input of a unit that holds is edited between the two, and that has to be found.
+//! - Right after a run in which nothing failed and nobody else changed anything, a `status` calls no unit stale, and a
+//!   second run runs nothing: it keeps each unit. A unit may only by name: one whose param is another text in each load,
+//!   or that reads, at any depth, what such a unit makes ([`State::always_runs`]). Where a second run runs units and a
+//!   third runs none of them, they ran once more; that is allowed only for two units that each read what the other
+//!   makes, which are named and counted. With `LOAD_SEARCH_PLANT_SETTLED` set to `status`, the output of one unit is
+//!   edited before that status, and with `run` the plug-in gives the param of one unit otherwise once in that second
+//!   run: each has to be found.
 //!
 //! A unit whose param is another text in each load is never kept. The search prints how often it did each thing.
 #![cfg(all(target_os = "linux", target_arch = "x86_64"))]
@@ -109,7 +116,8 @@ struct Spec {
 }
 
 /// The words of a unit: the sources of its param, what it needs, and whether it fails, writes to `gen`, makes others, or
-/// answers without the load.
+/// answers without the load. Each unit with an odd number says where it writes, so that a unit that reads there waits for
+/// it while it has no result (`says`); the others say nothing, as a plug-in may.
 fn words(random: &mut Random, number: usize, maker: bool) -> Vec<String> {
     let (mut words, mut needs) = (Vec::new(), BTreeSet::new());
     if number > 0 && random.below(2) == 0 {
@@ -164,6 +172,10 @@ fn words(random: &mut Random, number: usize, maker: bool) -> Vec<String> {
     }
     if maker {
         words.push("makes".to_owned());
+    }
+    // Not drawn, so that each seed makes the same steps as before.
+    if number % 2 == 1 {
+        words.push("says".to_owned());
     }
     words
 }
@@ -293,6 +305,39 @@ impl State {
     /// Whether the param of the unit is another text in each load.
     fn is_random(&self, unit: &str) -> bool {
         self.spec(unit).is_some_and(|spec| spec.words.iter().any(|word| word.ends_with(":rand")))
+    }
+
+    /// Whether a unit runs in each run by its use: its param is another text in each load, or it needs or reads, at any
+    /// depth, a unit whose param is. A unit that another makes goes with its maker.
+    fn always_runs(&self, unit: &str) -> bool {
+        let (mut todo, mut seen) = (vec![unit.split('.').next().unwrap_or(unit).to_owned()], BTreeSet::new());
+        while let Some(name) = todo.pop() {
+            let Some(spec) = self.spec(&name).filter(|_| seen.insert(name.clone())) else { continue };
+            if spec.words.iter().any(|word| word.ends_with(":rand")) {
+                return true;
+            }
+            let read = |word: &String| word.split_once(":out:").map(|(_, of)| of.to_owned());
+            let needs = spec.words.iter().filter_map(|word| word.strip_prefix("needs:").map(str::to_owned));
+            todo.extend(needs.chain(spec.words.iter().filter_map(read)));
+        }
+        false
+    }
+
+    /// Whether a unit reads the output of another, at the load or when the question comes.
+    fn reads_output(&self, unit: &str, of: &str) -> bool {
+        self.spec(unit).is_some_and(|spec| spec.words.iter().any(|word| word.ends_with(&format!(":out:{of}"))))
+    }
+
+    /// Whether each of these units reads the output of another of them, and is read by one: none settles before the
+    /// others, and one more run is allowed.
+    fn read_each_other(&self, units: &[String]) -> bool {
+        let reads = |one: &str, other: &str| {
+            self.spec(one).is_some_and(|spec| spec.words.iter().any(|word| word.ends_with(&format!(":out:{other}"))))
+        };
+        units.len() > 1
+            && units
+                .iter()
+                .all(|one| units.iter().any(|other| reads(one, other)) && units.iter().any(|other| reads(other, one)))
     }
 
     /// Whether a unit gives another output each time that it runs, or can, as it reads one that does.
@@ -485,6 +530,8 @@ struct Said {
     second: bool,
     /// The units that standard output names more than once.
     twice: Vec<String>,
+    /// For each unit that a status says waits, the unit that it waits for.
+    needs: BTreeMap<String, String>,
 }
 
 /// What the engine does with the outputs that a check compares.
@@ -568,6 +615,12 @@ struct Counts {
     said_then: usize,
     said_restores: usize,
     said_waits: usize,
+    /// Units that it said hold and that the run ran, behind a unit with no result that does not say where it writes.
+    said_unplaced: usize,
+    /// Runs that ended well, after which a status and a second run were held against Main's rule; of them those after
+    /// which two units that read each other's outputs ran once more.
+    settled: usize,
+    each_other: usize,
 }
 
 impl Counts {
@@ -605,6 +658,9 @@ impl Counts {
         self.said_then += other.said_then;
         self.said_restores += other.said_restores;
         self.said_waits += other.said_waits;
+        self.said_unplaced += other.said_unplaced;
+        self.settled += other.settled;
+        self.each_other += other.each_other;
     }
 
     fn text(&self) -> String {
@@ -624,7 +680,9 @@ impl Counts {
              nothing on the load was kept {}, second passes {}; starts of the plug-in {}, of them anew in \
              a run {}, with a worker {}; plug-in mute at its second start: the run ended with the error {}, no second \
              start {}; runs that ended with the error that a unit made anew what the load had read {}; units of a status \
-             held against the next run {}, of them it said restore {}, wait or unknown {}; steps: {}",
+             held against the next run {}, of them it said restore {}, wait or unknown {}, hold behind a unit with no result \
+             and no place said, and ran {}; runs that ended well, with a status \
+             and a second run after them {}, two units that read each other ran once more {}; steps: {}",
             self.sequences,
             self.runs,
             self.statuses,
@@ -657,6 +715,9 @@ impl Counts {
             self.said_then,
             self.said_restores,
             self.said_waits,
+            self.said_unplaced,
+            self.settled,
+            self.each_other,
             kinds.collect::<Vec<_>>().join(", "),
         )
     }
@@ -688,6 +749,8 @@ struct Search {
     counts: Counts,
     /// The units that ran on an early read, until a run settles them again.
     early: BTreeMap<String, Early>,
+    /// The units that a run ran, kept or restored: the store has a result of each, and so where it writes.
+    placed: BTreeSet<String>,
 }
 
 impl Search {
@@ -754,7 +817,15 @@ impl Search {
         }
         let twice = named.into_iter().filter(|(_, count)| *count > 1).map(|(unit, _)| unit).collect();
         let errors = ended.err().map_or(errors.clone(), |why| format!("{errors}\n{why}"));
-        Said { code, units: ends(&printed), errors, asked, ran, wrote, starts, before, second: second > 0, twice }
+        let needs = printed.lines().filter_map(|line| {
+            let (unit, need) = line.strip_prefix("waits")?.trim_start().split_once(": it needs ")?;
+            Some((unit.to_owned(), need.trim().to_owned()))
+        });
+        let needs = needs.collect();
+        let units = ends(&printed);
+        let has_result = units.iter().filter(|(_, word)| ["ran", "kept", "restored"].contains(&word.as_str()));
+        self.placed.extend(has_result.map(|(unit, _)| unit.clone()));
+        Said { code, units, errors, asked, ran, wrote, starts, before, second: second > 0, twice, needs }
     }
 
     fn engine(&mut self, verb: &str, words: &[String], jobs: usize) -> Said {
@@ -1044,7 +1115,11 @@ impl Search {
         self.counts.runs += 1;
         let said = self.engine("run", words, jobs);
         match said.code {
-            Some(0 | 1) => self.check(&said, Check::Run).map(|()| Some(said)),
+            Some(0 | 1) => {
+                self.check(&said, Check::Run)?;
+                self.settled_after(words, jobs, &said)?;
+                Ok(Some(said))
+            }
             // It says itself that a result can come from an old output, so there is nothing to compare. Only a unit that
             // makes another thing each time brings that about.
             Some(2) if said.errors.contains(TOO_EARLY) && self.state.makes_another_thing_each_time() => {
@@ -1055,8 +1130,142 @@ impl Search {
         }
     }
 
+    /// Right after a run in which nothing failed and nobody else changed anything (`ran`): a status that calls no unit
+    /// stale, and a second run that keeps each unit (the module's doc).
+    fn settled_after(&mut self, words: &[String], jobs: usize, ran: &Said) -> Result<(), String> {
+        if ran.code != Some(0) || ran.units.values().any(|end| end == "failed") {
+            return Ok(());
+        }
+        self.counts.settled += 1;
+        let words: Vec<String> = words.iter().filter(|word| *word != "--force").cloned().collect();
+        let plant = std::env::var("LOAD_SEARCH_PLANT_SETTLED").unwrap_or_default();
+        let planted = self.root().join("state/plant-once");
+        if plant == "status" {
+            self.plant_edit(ran);
+        }
+        let said = self.engine("status", &words, jobs);
+        let _ = fs::remove_file(&planted);
+        if said.code != Some(0) {
+            return Err(format!("status did not end well ({:?}):\n{}", said.code, said.errors));
+        }
+        let stale = self.stale(&said);
+        if !stale.is_empty() {
+            return Err(format!(
+                "SETTLED status: right after a run that ended well, the status says {}",
+                stale.join(", ")
+            ));
+        }
+        if plant == "run" {
+            self.plant_once(ran, "second run", |_, _| true);
+        }
+        let again = self.engine("run", &words, jobs);
+        let _ = fs::remove_file(&planted);
+        let second = self.others(&again, &["kept"]);
+        if second.is_empty() {
+            return Ok(());
+        }
+        let third = self.engine("run", &words, jobs);
+        let names: Vec<String> =
+            second.iter().map(|one| one.split(' ').next().unwrap_or_default().to_owned()).collect();
+        let still = self.others(&third, &["kept"]);
+        match (still.is_empty(), self.state.read_each_other(&names)) {
+            (true, true) => {
+                self.counts.each_other += 1;
+                self.steps.push(format!("    each reads what another makes, and they ran once more: {names:?}"));
+                Ok(())
+            }
+            (true, false) => Err(format!(
+                "SETTLED once more: right after a run that ended well, a second run says {}, and a third keeps them",
+                second.join(", ")
+            )),
+            (false, each_other) => Err(format!(
+                "SETTLED never{}: right after a run that ended well, a second run says {}, and a third {}",
+                if each_other { " (each reads what another makes)" } else { "" },
+                second.join(", "),
+                still.join(", ")
+            )),
+        }
+    }
+
+    /// Each unit, as `unit word`, that a status right after a run that ended well calls stale: it says that the unit
+    /// runs, is put back, or waits for one that settles. A unit may wait for one that rests on the load, which only a
+    /// run starts (`unknown`), or for one that may run by name, and so on behind those.
+    fn stale(&self, said: &Said) -> Vec<String> {
+        let may = |unit: &str| {
+            let mut at = unit.to_owned();
+            for _ in 0..=said.units.len() {
+                match said.units.get(&at).map(String::as_str) {
+                    _ if self.state.always_runs(&at) => return true,
+                    Some("holds" | "unknown") => return true,
+                    Some("waits") => match said.needs.get(&at) {
+                        Some(need) if !need.is_empty() => at = need.clone(),
+                        _ => return false,
+                    },
+                    _ => return false,
+                }
+            }
+            false
+        };
+        let units = said.units.iter().filter(|(unit, _)| !may(unit));
+        units.map(|(unit, word)| format!("{unit} {word}")).collect()
+    }
+
+    /// Each unit, as `unit word`, of which this status or run says another word than these, and that may not by name.
+    fn others(&self, said: &Said, words: &[&str]) -> Vec<String> {
+        let units =
+            said.units.iter().filter(|(unit, word)| !words.contains(&word.as_str()) && !self.state.always_runs(unit));
+        units.map(|(unit, word)| format!("{unit} {word}")).collect()
+    }
+
+    /// The output of one unit of the run is edited, which nobody says: a fault that the status after it has to find.
+    fn plant_edit(&mut self, ran: &Said) {
+        let root = self.root();
+        let units = ran.units.keys().filter(|unit| !unit.contains('.') && !self.state.always_runs(unit));
+        let units: Vec<&String> = units.filter(|unit| root.join(format!("out/{unit}.txt")).is_file()).collect();
+        if units.is_empty() {
+            return;
+        }
+        let unit = units[self.random.below(units.len())].clone();
+        let out = root.join(format!("out/{unit}.txt"));
+        fs::write(&out, format!("{} planted", fs::read_to_string(&out).unwrap_or_default())).unwrap();
+        self.steps.push(format!("    planted for the status: the output of {unit} edited"));
+    }
+
+    /// The plug-in gives the param of one unit of the run otherwise once: a fault that the check after it has to find.
+    fn plant_once(&mut self, ran: &Said, at: &str, may: impl Fn(&State, &str) -> bool) {
+        let units = ran.units.keys().filter(|unit| !unit.contains('.') && !self.state.always_runs(unit));
+        let units: Vec<&String> = units.filter(|unit| may(&self.state, unit)).collect();
+        if units.is_empty() {
+            return;
+        }
+        let unit = units[self.random.below(units.len())].clone();
+        fs::write(self.root().join("state/plant-once"), &unit).unwrap();
+        self.steps.push(format!("    planted for the {at}: the param of {unit} otherwise once"));
+    }
+
     /// Holds what a `status` said of each unit against what the run right after it did (the module's doc).
-    fn as_said(&mut self, status: &Said, ran: &Said) -> Result<(), String> {
+    /// The units that a status may say hold and that the next run runs (the engine's `Unit::writes`): nobody waits for a
+    /// unit that has no result and does not say where it writes, so each unit that reads its output holds, and in turn
+    /// each that reads the output of such a reader.
+    fn behind_unplaced(&self, status: &Said) -> BTreeSet<String> {
+        let units = (0..self.state.units.len()).map(|unit| format!("u{unit}"));
+        let unplaced: Vec<String> =
+            units.filter(|unit| !self.state.has(unit, "says") && !self.placed.contains(unit)).collect();
+        let mut behind = BTreeSet::new();
+        loop {
+            let reads = |unit: &String| {
+                unplaced.iter().chain(&behind).any(|writer| writer != unit && self.state.reads_output(unit, writer))
+            };
+            let more: Vec<String> =
+                status.units.keys().filter(|unit| !behind.contains(*unit) && reads(unit)).cloned().collect();
+            if more.is_empty() {
+                return behind;
+            }
+            behind.extend(more);
+        }
+    }
+
+    fn as_said(&mut self, status: &Said, ran: &Said, unplaced: &BTreeSet<String>) -> Result<(), String> {
         for (unit, now) in &status.units {
             let did = ran.units.get(unit).map_or("-", String::as_str);
             let is_as_said = match now.as_str() {
@@ -1071,6 +1280,10 @@ impl Search {
             };
             self.counts.said_then += 1;
             self.counts.said_restores += usize::from(now == "restores");
+            if !is_as_said && unplaced.contains(unit) {
+                self.counts.said_unplaced += 1;
+                continue;
+            }
             if !is_as_said {
                 return Err(format!("{unit}: status says \"{now}\", and the run right after it says \"{did}\""));
             }
@@ -1402,8 +1615,9 @@ impl Search {
                     self.steps.push(format!("{number:>3} planted after the status: {what}"));
                 }
                 self.steps.push(format!("{number:>3} run after the status: {some:?} --jobs {jobs}"));
+                let unplaced = self.behind_unplaced(&said);
                 match self.run_said(&some, jobs)? {
-                    Some(ran) => self.as_said(&said, &ran),
+                    Some(ran) => self.as_said(&said, &ran, &unplaced),
                     None => Ok(()),
                 }
             }
@@ -1538,6 +1752,7 @@ fn sequence(seed: u64, steps: usize) -> (Counts, Result<(), String>) {
         steps: Vec::new(),
         counts: Counts::default(),
         early: BTreeMap::new(),
+        placed: BTreeSet::new(),
     };
     fs::create_dir_all(search.root()).unwrap();
     search.state.put(&search.root());
