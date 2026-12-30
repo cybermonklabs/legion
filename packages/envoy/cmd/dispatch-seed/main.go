@@ -125,20 +125,11 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "dispatch-seed: %v\n", err)
 		return 2
 	}
-	if !(*scale >= minScale) || *scale > maxScale {
-		fmt.Fprintf(stderr, "dispatch-seed: --scale must be at least %g and at most %g, not %v\n", minScale, maxScale, *scale)
+	sizes, err := flagSizes(*profile, *scale, *inboxReader)
+	if err != nil {
+		fmt.Fprintf(stderr, "dispatch-seed: %v\n", err)
 		return 2
 	}
-	if !validProfile(*profile) {
-		fmt.Fprintln(stderr, "dispatch-seed: --profile must be omitted or set to expert-press")
-		return 2
-	}
-	login := strings.TrimSpace(*inboxReader)
-	if login != "" && (*profile != expertPressProfile || strings.ContainsAny(login, " \t\n") || !strings.Contains(login, "@")) {
-		_, _ = fmt.Fprintln(stderr, "dispatch-seed: --inbox-reader takes a login such as reader@example.com, with --profile expert-press")
-		return 2
-	}
-	sizes := seedSizes(*profile, *scale, login)
 	if err := Seed(ctx, Options{DatabaseURL: *databaseURL, Sizes: sizes, Migrate: !*noMigrate, Out: stdout}); err != nil {
 		fmt.Fprintf(stderr, "dispatch-seed: %v\n", err)
 		return 1
@@ -251,6 +242,20 @@ func withBlockHistory(ctx context.Context, database *store.Store, fill func() er
 		}
 	}()
 	return fill()
+}
+
+func flagSizes(profile string, scale float64, inboxReader string) (sizes, error) {
+	if !(scale >= minScale) || scale > maxScale {
+		return sizes{}, fmt.Errorf("--scale must be at least %g and at most %g, not %v", minScale, maxScale, scale)
+	}
+	if !validProfile(profile) {
+		return sizes{}, errors.New("--profile must be omitted or set to expert-press")
+	}
+	login := strings.TrimSpace(inboxReader)
+	if login != "" && (profile != expertPressProfile || strings.ContainsAny(login, " \t\n") || !strings.Contains(login, "@")) {
+		return sizes{}, errors.New("--inbox-reader takes a login such as reader@example.com, with --profile expert-press")
+	}
+	return seedSizes(profile, scale, login), nil
 }
 
 func seedSizes(profile string, scale float64, inboxReader string) sizes {
