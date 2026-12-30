@@ -1,0 +1,11 @@
+{
+  "type": "document.retired",
+  "payload": {
+    "artifact_id": "4c4c4c4c-4c4c-4c4c-8c4c-4c4c4c4c4c4c",
+    "ref_key": "ACME-1/premortem-md",
+    "name": "premortem.md",
+    "reason": "converted into the pre-mortem lens dispatch://lens/67676767-6767-4767-8767-676767676767",
+    "superseded_approval": null,
+    "versions_through": 2
+  }
+}
