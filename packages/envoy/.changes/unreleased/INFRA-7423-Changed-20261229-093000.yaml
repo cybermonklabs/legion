@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  More of the work that Dispatch starts by itself lets the writes on a busy issue or project go first, and waits without a database connection: the records of production deploys, merge groups, stack lending and announced builds, the import of architecture notes, a repository's default branch, a pull request's move to its parent repository, and the fills and rebuilds that run once. `POST /deploys` and the repair of a private project wait without a connection too, but let no write go first.
+time: 2026-12-29T09:30:00Z
+custom:
+  Issue: INFRA-7423
