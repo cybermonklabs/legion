@@ -660,6 +660,11 @@ Four settings of the broker, all of them optional:
 | `BROKER_NATS_NEW_SESSION_PATH` | `legacy` or `native`: the path of a new session whose program can run it | `legacy` |
 | `BROKER_NATS_NATIVE_INSTALL` | one line with the versions of the programs that can run `native`, for the owner of an older one. The line stays while any session is on `native`, also after the offer has ended | empty |
 
+A copy of the broker without `BROKER_NATS_URLS` takes the four settings too, for the tokens that it gives out.
+Each copy that gives out tokens needs the same four values and the same `BROKER_NATS_LOGIN_DATABASE_URL`.
+Otherwise two copies tell one session different paths, and a copy at the hub that offers `native` refuses an actor that was told `legacy`.
+A key, an account or an audience of the hub's logins without `BROKER_NATS_URLS` still stops the start.
+
 This release has no rights for a session on `native`. So a broker with `legacy,native` does not
 start, and says so. It also refuses to start with `native` offered and no install line, with new
 sessions on `native` that is not offered to every session, and with session ids named and no offer.
@@ -766,16 +771,17 @@ paths are those of the backup. A session that was moved since reads as `legacy`,
 
 1. End each run of the tool that moves sessions, since the restore also loses the refusals that the
    broker kept and the new links that it gave. Then set `BROKER_NATS_SESSION_PROFILES=restore` on every
-   auth pod before you restore the database, also while the old database still serves. No session is let
-   in at the hub from then on. The operator and the services are. The tool gets 503 `try_again` to each
+   auth pod before you restore the database, also while the old database still serves.
+   Set it on each copy without `BROKER_NATS_URLS` that gives out tokens too.
+   No session is let in at the hub from then on. The operator and the services are. The tool gets 503 `try_again` to each
    request, and so does the operator to each move, `"from": "legacy"` or `"from": "native"`.
 2. Restore the database. Wait until 12 minutes after the last auth pod without that value has ended.
    The login's own database is restored into a new instance, once the old one is closed. Each pod that
-   reaches the hub gets the new address together with `restore`, never before it.
-   Once the restored database serves, one of the auth pods marks it and logs
+   reaches the hub or gives out tokens gets the new address together with `restore`, never before it.
+   Once the restored database serves, one of these copies marks it and logs
    `people: the login's database counts as restored, so no access list in it counts until Dispatch has answered again`.
    Wait for that line, with a time after the restore.
-   If none comes within a minute, restart one auth pod, still with `restore`: a pod also marks the database at its start.
+   If none comes within a minute, restart one of them, still with `restore`: a copy also marks the database at its start.
    Then set the row of the writer hold by its own log, before any path. If the backup brought the row, the request gets 409
    `row_exists`, and that row stands. A stop that was held when the backup was taken is
    `held` again under its own hold id, and ends in the ordinary way
@@ -799,7 +805,7 @@ paths are those of the backup. A session that was moved since reads as `legacy`,
    `other_path` for good.
 5. Do this step only after the line of step 2 is there: without the mark, the restored access list lets in
    whom Dispatch has removed since the backup.
-   One minute after the last request, set `BROKER_NATS_SESSION_PROFILES` back. The programs ask every
+   One minute after the last request, set `BROKER_NATS_SESSION_PROFILES` back on each of these copies. The programs ask every
    30 seconds in that time and come back by themselves.
 
 A `place` is the broker's own count of the session's changes, from 1 to 9007199254740991, so no
