@@ -192,11 +192,11 @@ func TestTheReportSaysWhatTheSetupWaitSetApartAndWhetherTheSweepRan(t *testing.T
 		want  string
 	}{
 		{&compactionSweepReading{Passes: []compactionSweepPass{
-			{At: at, Candidates: 5, Compacted: 3, RowsDeleted: 40, LeftToQueue: 1, Forgotten: 1},
+			{At: at, Candidates: 5, Compacted: 3, RowsDeleted: 40, LeftToQueue: 1, LeftToOwner: 2, Forgotten: 1},
 			{At: at.Add(time.Hour), Error: "list the documents to compact: timeout"},
-		}}, "The server's compaction sweep ran 2 passes in the window: at 2026-12-20T10:30:00Z, 3 compacted of 5 candidates (40 rows deleted, 1 left to the queue, 1 forgotten); at 2026-12-20T11:30:00Z, failed: list the documents to compact: timeout.\n"},
+		}}, "The server's compaction sweep ran 2 passes in the window: at 2026-12-20T10:30:00Z, 3 compacted of 5 candidates (40 rows deleted, 1 left to the queue, 2 left to their owner, 1 forgotten); at 2026-12-20T11:30:00Z, failed: list the documents to compact: timeout.\n"},
 		{&compactionSweepReading{Passes: []compactionSweepPass{{At: at, Candidates: 2, Compacted: 2, RowsDeleted: 9}}},
-			"The server's compaction sweep ran 1 pass in the window: at 2026-12-20T10:30:00Z, 2 compacted of 2 candidates (9 rows deleted, 0 left to the queue, 0 forgotten).\n"},
+			"The server's compaction sweep ran 1 pass in the window: at 2026-12-20T10:30:00Z, 2 compacted of 2 candidates (9 rows deleted, 0 left to the queue, 0 left to their owner, 0 forgotten).\n"},
 		{&compactionSweepReading{}, "The server's compaction sweep ran no pass in the window.\n"},
 		{&compactionSweepReading{Unmeasured: "the step holds no final-metrics-<pod>.log"},
 			"The server's compaction sweep in the window: unmeasured, since the step holds no final-metrics-<pod>.log.\n"},
