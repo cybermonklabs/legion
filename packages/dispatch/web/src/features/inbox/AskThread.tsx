@@ -61,6 +61,7 @@ import { type ThreadOrder, useThreadOrder } from "../threads/thread-order";
 import { KeptWriteNotice } from "../writes/KeptWriteNotice";
 import { keptNote, stoppedNote, useKeyedWrite } from "../writes/useKeyedWrite";
 import { AskAnswerArea } from "./AskAnswerArea";
+import { AskReaches } from "./AskRecipients";
 import { askCommentRequest } from "./ask-comment";
 import type { AskPress } from "./ask-writes";
 import { emptyDraftRefusal } from "./draft-store";
@@ -272,11 +273,13 @@ export function replyRefusal(reply: {
 export function AskReplyComposer({
   ask,
   quoteKey,
+  reaches,
   takeQuoteFocus,
   uploadOwner,
 }: {
   ask: Ask;
   quoteKey?: MutationKey;
+  reaches?: { readonly thread: AskRead | undefined };
   takeQuoteFocus?: () => boolean;
   uploadOwner?: ArtifactOwner;
 }): ReactNode {
@@ -399,11 +402,11 @@ export function AskReplyComposer({
     >
       {question.reads}
       <AskAnswerArea
-        actions={({ reasonId, refusedPress }) => (
-          <>
+        actions={({ reasonId, refusedPress }) => {
+          const reply = (
             <RefusableButton
               busy={writing ? "Replying…" : uploading ? "Reply" : undefined}
-              className="self-start"
+              className={reaches === undefined ? "self-start" : "ml-auto"}
               held={held}
               look="secondary-compact"
               onRefusedPress={refusedPress.reply}
@@ -413,9 +416,21 @@ export function AskReplyComposer({
             >
               Reply
             </RefusableButton>
-            {replySent ? <ReplySent className={textSecondaryOnCanvas} /> : null}
-          </>
-        )}
+          );
+          const sent = replySent ? <ReplySent className={textSecondaryOnCanvas} /> : null;
+          return reaches === undefined ? (
+            <>
+              {reply}
+              {sent}
+            </>
+          ) : (
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-3" data-ask-box-controls="">
+              <AskReaches ask={ask} thread={reaches.thread} />
+              {sent}
+              {reply}
+            </div>
+          );
+        }}
         draft={draft.text}
         field={(props) => (
           <MentionField
@@ -558,7 +573,12 @@ export function AskThread({
   );
   const unsentReply = useUnsentReply(ask);
   const composer = !showComposer ? null : repliesWhileOpen || takesReply(ask) ? (
-    <AskReplyComposer ask={ask} quoteKey={quote?.key} uploadOwner={uploadOwner} />
+    <AskReplyComposer
+      ask={ask}
+      quoteKey={quote?.key}
+      reaches={framed ? { thread: thread.data } : undefined}
+      uploadOwner={uploadOwner}
+    />
   ) : unsentReply === "" ? null : (
     <UnsentReply text={unsentReply} />
   );
