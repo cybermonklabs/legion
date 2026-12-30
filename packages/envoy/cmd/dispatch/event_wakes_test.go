@@ -67,6 +67,7 @@ func newWakesRigOf(t *testing.T, trees int, startNATS func(testing.TB) (*testnat
 	server, url := startNATS(t)
 	provisionNATS(t, url)
 	rig := &wakesRig{dispatchPair: pairOver(database, server, url)}
+	rig.binary = stampedDispatchFixture(t)
 	rig.legion = legiontest.Seed(t, database.Pool, legiontest.Spec{Trees: trees})
 	dispatchSlots.reserve(t, 2)
 	rig.a = rig.startProcessSettling(t, map[string]string{"DISPATCH_ROLES": rolesOfA}, settleSoon)
@@ -313,8 +314,9 @@ func (r *wakesRig) requireActedWithinASecond(t *testing.T, live *liveFrames, wri
 // TestAHundredEventsReachEachActingReaderWithinASecond commits a hundred events, spaced so that the
 // timer of the processes' reads is met at every phase and no view changes twice in two seconds. Each
 // moves the live feed, the outbox, a delivery view and the Legion facts within a second at the 99th
-// percentile. All four times run from the commit: the feed's and the view's by this test's clock, and
-// the other two, which the readers' own records give, by the database's.
+// percentile. All four times start right before the write, so none is too short: the feed's and the
+// view's by this test's clock, and the other two, which the readers' own records give, by the
+// database's.
 //
 // The NATS server's store is in memory, and so is Postgres's data under Bazel where /dev/shm has room
 // (docs/testing/bazel-test-services.md), since a stall of the machine's disk holds back a write and
@@ -357,15 +359,15 @@ func TestAHundredEventsReachEachActingReaderWithinASecond(t *testing.T) {
 	for n := range cap(writes) {
 		<-next.C
 		write := timed{issue: issues[n%len(issues)], title: "Title " + strconv.Itoa(n)}
+		if err := rig.database.Pool.QueryRow(t.Context(), `select clock_timestamp()`).Scan(&write.stored); err != nil {
+			t.Fatalf("read the database's clock before write %d: %v", n, err)
+		}
+		write.at = time.Now()
 		if err := rig.commit(t.Context(), func(tx pgx.Tx) (err error) {
 			write.id, err = appendLegionTitle(t.Context(), tx, write.issue, write.title)
 			return err
 		}); err != nil {
 			t.Fatalf("write %d: %v", n, err)
-		}
-		write.at = time.Now()
-		if err := rig.database.Pool.QueryRow(t.Context(), `select clock_timestamp()`).Scan(&write.stored); err != nil {
-			t.Fatalf("read the database's clock after write %d: %v", n, err)
 		}
 		writes = append(writes, write)
 	}
@@ -393,8 +395,9 @@ func TestAHundredEventsReachEachActingReaderWithinASecond(t *testing.T) {
 
 // TestARolledBackWriteGivesNoReaderWork has Postgres refuse each write's commit, and then commits a
 // comment on another issue. The other process's feed and views, the notification stream and the
-// Legion facts show nothing but that comment. Each process also publishes its GitHub rate report at
-// every full minute, whatever is written, so the stream may show that too.
+// Legion facts show nothing but that comment. The two processes run one build, as in production: a
+// process of another build would write each row of the Legion facts again. Each process also publishes
+// its GitHub rate report at every full minute, whatever is written, so the stream may show that too.
 func TestARolledBackWriteGivesNoReaderWork(t *testing.T) {
 	t.Parallel()
 	rig := newWakesRig(t, 1, testnats.Start)
