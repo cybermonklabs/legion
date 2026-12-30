@@ -1,6 +1,6 @@
 # A spec written in the conversation tree
 
-Write the spec as a conversation with the person in the issue's conversation tree, with the commands in `skill://dispatch-writing-specs/references/conversation-tree-commands.md`.
+Write the spec as a conversation with the person in the issue's conversation tree, with the commands in `skill://dispatch-writing-specs/references/conversation-tree-commands.md`. Follow this file in place of everything in the skill before "The plan".
 
 **Done when:** you have taken up every post and answer of the person, each requirement that the answers settled is accepted with its accepted checks under it, and the person has approved the issue's `spec.md`.
 

@@ -1,6 +1,6 @@
 ---
 name: dispatch-writing-specs
-description: "Use when writing or changing a spec (including its verification) or its implementation plan in a session with Dispatch, also when a person posts or answers in the conversation tree of an issue with no parent."
+description: "Use when writing or changing a spec (including its verification) or its implementation plan in a session with Dispatch."
 metadata:
   plugins: pi-dispatch pi-envoy claude-code-dispatch claude-envoy codex-dispatch codex-envoy
 ---
@@ -10,7 +10,7 @@ metadata:
 Agree on the design in Dispatch.
 Brainstorming covers the design.
 
-On an issue with no parent where a person has written in its conversation tree (the post's event names `under`), read `skill://dispatch-writing-specs/references/conversation-tree.md` and its commands in `skill://dispatch-writing-specs/references/conversation-tree-commands.md` now, and follow them in place of everything here before "The plan".
+Read `skill://dispatch-writing-specs/references/conversation-tree.md` on an issue with no parent where a person has written in its conversation tree.
 
 **Done when:** The spec states the agreed outcomes and limits, and `verification.md` names the evidence and failures for them.
 
@@ -78,6 +78,11 @@ Part | Content
   Without the person's approval, remove the proposal alone. Keep each requirement that the person approved.
   An engineering choice that keeps the approved outcomes and adds no outcome or stronger guarantee needs no label. Put it in `Design` or the plan.
 
+- **Give each delivery a finish line.**
+  Do not add recurring duties to a delivery in progress.
+  Resolve circular release conditions with a recorded decision.
+  If a release condition follows from a person's decision, get that person's decision before changing it.
+
 ## Rules for the text
 
 - Write the spec in `skill://asd-ste100`'s strict mode.
@@ -85,6 +90,8 @@ Part | Content
 - Describe the current design, not the person or how people reached it.
   Keep their words out of quotes and uploads.
   Link to what the person wrote, not to a spec's or proxy's retelling of it.
+
+- Call their words a rule only if they did.
 
 - Cite code by file and symbol, not by line number.
 
