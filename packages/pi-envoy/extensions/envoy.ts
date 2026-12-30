@@ -966,7 +966,7 @@ const failedOutcome = (reason: string): HandledOutcome => ({
 });
 
 const COMMAND_NOT_KNOWN_REPLY =
-  "This session cannot tell whether the command ran before. The result is unknown. Pi did not run it now. Send it as a new message to run it.";
+  "This session cannot tell whether the command ran before, so its result is unknown. Pi did not run it now. Ask the session first, since it may have the output. To run the command again, send it as a new message.";
 
 class FrameReturnedError extends Error {
   constructor(readonly refusal: RefusalClass) {
