@@ -85,6 +85,7 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   One function, `repeats` (`src/host/identity.ts`), decides whether a copy is a message that a host with records already holds: against the records, a delivery in work, a line whose record a crash lost, and a line of an earlier release.
   It compares the names of the two copies (`namesOf`), and an index only finds candidates for it.
   Event ids and eligible dedupe keys are source-bound; session mail also binds the sender and the SHA-256 of the exact words.
+  The listener makes its notice of a too large message anew for each copy, with another id and other numbers, so that notice is known by the id of the message it stands for (`frameIdentity`).
   The words themselves stand in the card alone: a host's file can hold the record of a message that was meant for another agent.
   The names of a session's message leave its source out, since its card does not print one.
   A session can have the name of a source, so a card that prints such a name and wants no reply fits both, and it is read as the session's: that identity also holds the words' digest, and so hides no event of the source.

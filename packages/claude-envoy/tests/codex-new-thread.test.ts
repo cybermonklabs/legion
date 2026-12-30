@@ -366,6 +366,54 @@ test("with a role, a card that waits in the queue of an interrupted thread stays
   })
 })
 
+const tooLargeNotice = (
+  { payload, subject, ...frame }: RelayedFrame,
+  streamSeq: number,
+): RelayedFrame => {
+  const item = JSON.parse(payload)
+  const noticeId = `evt-notice-${streamSeq}`
+  const said = { reason: "too_large", event_id: item.event_id, stream_seq: streamSeq, size: 900 }
+  return {
+    ...frame,
+    subject,
+    payload: JSON.stringify({
+      event_id: noticeId,
+      source: "envoy",
+      source_event_id: item.event_id,
+      topic: item.topic,
+      dedupe_key: `envoy.too_large.${noticeId}`,
+      issued_at: item.issued_at,
+      payload_summary: `a message too large to deliver: ${item.event_id}`,
+      payload: JSON.stringify(said),
+      trace_id: item.trace_id,
+    }),
+  }
+}
+
+test.each([
+  ["the session", undefined],
+  ["its role", `${ROLE_TOPIC_PREFIX}${ROLE}`],
+] as const)(
+  "after a /new, Envoy's notice of a message to %s that was too large shows once, although the listener makes another one for the next session's copy",
+  async (_, topic) => {
+    const run = openConversation(FIRST)
+    const first = run.rollout({ made: 1 })
+    await startWithRole(run, first)
+    await holdsRole(run, first)
+    const large = run.mail("evt-large", "too large to relay", topic)
+    run.send(tooLargeNotice(large, 7))
+    expect(await shows(run, first)).toContain("a message too large to deliver")
+
+    const next = run.rollout({ thread: NEXT, made: 2 })
+    await run.record(next)
+    await holdsRole(run, next)
+    expect(await sentUntilTaken(run, tooLargeNotice(listenerCopy(large, next), 9))).toBe("done")
+    run.send(run.mail("evt-after", "after it"))
+    expect(await shows(run, next)).toContain("after it")
+    expect(run.queuedRuns()).toBe(2)
+  },
+)
+
 async function backAfterAPost(hasRole: boolean) {
   const run = openConversation(FIRST, { follows: [ISSUE_MESSAGE_TOPIC] })
   const first = run.rollout({ made: 1 })

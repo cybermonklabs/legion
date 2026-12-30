@@ -484,9 +484,9 @@ export function codexTakes(options: CodexTakeOptions): CodexTakes {
             : own
         }
         const { cameBy } = item
-        const isAsked =
-          cameBy !== undefined && !options.standing().isPod && identity.source !== "envoy"
-        if (own.kind === "give" && isAsked) await settleBefore(identity, cameBy, help)
+        if (own.kind === "give" && cameBy !== undefined && !options.standing().isPod) {
+          await settleBefore(identity, cameBy, help)
+        }
         return own
       }).finally(() => isRead(help))
       outage.waits(settled)

@@ -836,13 +836,15 @@ function relayedSession(
 ) {
   const identity = new SessionIdentity(sessionId, "/tmp")
   const told: { readonly result: DeliveryReplyArgs; readonly from: string | undefined }[] = []
+  const keys: (string | undefined)[] = []
   const started: string[] = []
   const reply = async (
     _target: unknown,
-    { key: _, ...result }: DeliveryReplyArgs,
+    { key, ...result }: DeliveryReplyArgs,
     from?: string,
   ): Promise<void> => {
     told.push({ result, from })
+    keys.push(key)
   }
   const router = routerOn(f, runtime, {
     fork: async () => "the answer",
@@ -872,6 +874,7 @@ function relayedSession(
   })
   return {
     told,
+    keys,
     started,
     clear: () => identity.set("55555555-5555-4555-8555-555555555555"),
     resume: () => identity.set(sessionId),
@@ -1204,12 +1207,12 @@ async function cutOffAfterTheReply(f: Awaited<ReturnType<typeof fixture>>, raw: 
   await until("the person to be told", () => session.told.length > 0)
   await runtime.close()
   await answer
-  return session.told
+  return session
 }
 
-test("a command refused at a /clear neither runs nor gets a second answer, where a kill came before the record of the first", async () => {
+test("a command refused at a /clear does not run, and its answer is sent again under the same key, where a kill came before the record of the first", async () => {
   const f = await fixture("/compact")
-  const told = await cutOffAfterTheReply(f, f.raw)
+  const first = await cutOffAfterTheReply(f, f.raw)
   const later = relayedSession(f, f.runtime, {
     shows: [
       {
@@ -1223,24 +1226,33 @@ test("a command refused at a /clear neither runs nor gets a second answer, where
   })
   await later.send(f.raw).ended
   expect(later.started).toEqual([])
-  expect([...told, ...later.told]).toEqual([
+  expect(first.told).toEqual([
     {
       result: { body: MOVED_COMMAND_REFUSAL, command_outcome: "not_sent" },
       from: sessionId,
     },
   ])
-  expect(await firstAttempt(f)).toBe("answered-command")
+  expect(first.keys).toEqual([expect.any(String)])
+  expect({ told: later.told, keys: later.keys }).toEqual({ told: first.told, keys: first.keys })
   const [recorded] = (await f.runtime.read()).completions
-  expect(recorded?.outcome).not.toHaveProperty("answer.commandOutcome")
+  expect(recorded?.outcome).toMatchObject({
+    kind: "answered-command",
+    answer: { commandOutcome: "failed" },
+  })
 })
 
-test("a side question refused at a /clear is neither asked nor answered again, where a kill came before the record of the refusal", async () => {
+test("a side question refused at a /clear is not asked, and its refusal is sent again under the same key, where a kill came before the record of the refusal", async () => {
   const f = await fixture("ship it")
-  const told = await cutOffAfterTheReply(f, SIDE_QUESTION)
+  const first = await cutOffAfterTheReply(f, SIDE_QUESTION)
+  const refusal = { result: { error: MOVED_BTW_REFUSAL }, from: sessionId }
+  const at = first.told.findIndex(({ result }) => result.error === MOVED_BTW_REFUSAL)
+  expect(first.told.filter(({ result }) => result.error !== undefined)).toEqual([refusal])
+  expect(first.keys[at]).toEqual(expect.any(String))
   const later = relayedSession(f, f.runtime, {})
   await later.send(SIDE_QUESTION, true).ended
-  expect(later.told).toEqual([])
-  expect(told.filter(({ result }) => result.error === MOVED_BTW_REFUSAL)).toHaveLength(1)
+  expect(later.told).toEqual([refusal])
+  expect(later.keys).toEqual([first.keys[at]])
+  expect(later.started).toEqual([])
 })
 
 test("a final command answer and its completion wait for a known-landed Dispatch reply", async () => {

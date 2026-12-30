@@ -3687,7 +3687,7 @@ function installRecordRestore(
     restoreTurns,
   } = scope
   let recordsFailure: string | undefined
-  const runningCommands = new Set<ActiveDelivery>()
+  const runningTurns = new Set<ActiveDelivery>()
   const outages = new Map<string, RecordsOutage>()
   const outageOf = (sessionId: string): RecordsOutage => {
     let outage = outages.get(sessionId)
@@ -3809,7 +3809,7 @@ function installRecordRestore(
       stderr: sessionStderr,
       stopping: () => vars.shuttingDown || vars.recorded !== active,
       waits: outage.waits,
-      runningCommands,
+      runningTurns,
       markStarted: (attemptKey) =>
         markCommandStarted(userTurnStateFile(options.stateDirectory, sessionId), attemptKey),
     })

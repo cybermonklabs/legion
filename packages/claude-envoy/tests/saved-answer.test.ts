@@ -4,11 +4,17 @@ import { join } from "node:path"
 import { type DeliveryReplyArgs, renderInbound } from "@legion/envoy-client/delivery"
 import { type DispatchClient, DispatchServiceError } from "@legion/envoy-client/dispatch-http"
 import { frameIdentity } from "@legion/envoy-client/host/frame-identity"
-import { SHOWN_BEFORE_UPDATE_REFUSAL } from "@legion/pi-shared/dispatch-user-turn"
+import {
+  MOVED_COMMAND_REFUSAL,
+  SHOWN_BEFORE_UPDATE_REFUSAL,
+} from "@legion/pi-shared/dispatch-user-turn"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import { until } from "@legion/test-fixtures/wait"
+import { WITHDRAWABLE_MESSAGE_LIMIT } from "../hooks/mod-protocol"
 import { createClaudeHostRecords } from "../src/claude-host-records"
 import {
+  type ActiveDelivery,
+  type ClaudeRecordDeliveryOptions,
   type ClaudeRecordRuntime,
   createClaudeRecordDelivery,
   createClaudeRecordRuntime,
@@ -70,6 +76,7 @@ function claudeRouter(
   records: ClaudeRecordRuntime,
   reply: UserTurnRouterOptions["reply"],
   calls: Partial<Pick<ModSession, "fork" | "runCommand">>,
+  accepting: () => Promise<void> = async () => undefined,
 ) {
   const link = {
     connected: () => false,
@@ -84,11 +91,10 @@ function claudeRouter(
     session: { ...modSession({ link, warn: () => undefined }), connected: () => true, ...calls },
     dispatch: async () =>
       ({
-        acceptMessageDelivery: async () => ({
-          message_id: messageId,
-          body: f.body,
-          delivery: "steer",
-        }),
+        acceptMessageDelivery: async () => {
+          await accepting()
+          return { message_id: messageId, body: f.body, delivery: "steer" }
+        },
         getMessageThread: async () => ({
           message: { id: messageId, body: f.body, deliveries: [] },
         }),
@@ -109,6 +115,7 @@ function deliveryOn(
   runtime: ClaudeRecordRuntime,
   router: ReturnType<typeof createUserTurnRouter> | ReturnType<typeof createCodexUserTurnRouter>,
   reply: UserTurnRouterOptions["reply"],
+  options: Partial<ClaudeRecordDeliveryOptions> = {},
 ) {
   return createClaudeRecordDelivery({
     identity: new SessionIdentity(sessionId, "/tmp"),
@@ -121,6 +128,7 @@ function deliveryOn(
     router: () => router,
     reply,
     stderr: () => undefined,
+    ...options,
   })
 }
 
@@ -133,10 +141,11 @@ function sideQuestionsOn(
   {
     ask,
     reply,
+    ...options
   }: {
-    readonly ask: () => Promise<string>
+    readonly ask: (question: string) => Promise<string>
     readonly reply: UserTurnRouterOptions["reply"]
-  },
+  } & Pick<ClaudeRecordDeliveryOptions, "runningTurns">,
 ) {
   const unused = async () => {
     throw new Error("a side question must only ask")
@@ -154,7 +163,7 @@ function sideQuestionsOn(
           reply,
           warn: () => undefined,
         })
-  return deliveryOn(runtime, router, reply)
+  return deliveryOn(runtime, router, reply, options)
 }
 
 function answersAtDispatch(...stored: DeliveryReplyArgs[]) {
@@ -257,6 +266,153 @@ test.each(HOSTS.flatMap((host) => [false, true].map((late) => ({ host, late })))
     ])
   },
 )
+
+test.each(HOSTS)(
+  "on %s, a side question that is still being answered when its session opens again gets that answer, also after a kill before Dispatch stored it",
+  async (host) => {
+    const f = await fixture("what blocks it?", "btw")
+    const [dispatch, others] = [answersAtDispatch(), answersAtDispatch()]
+    const answer = Promise.withResolvers<string>()
+    const asked: string[] = []
+    const runningTurns = new Set<ActiveDelivery>()
+    const questionsOn = (runtime: ClaudeRecordRuntime, turns = runningTurns) =>
+      sideQuestionsOn(host, f, runtime, {
+        ask: async (question) => {
+          asked.push(question)
+          return question === f.body ? await answer.promise : "the other answer"
+        },
+        reply: ({ id }, result) => (id === messageId ? dispatch : others).reply(id, result),
+        runningTurns: turns,
+      })
+    const left = runtimeOn(f.records)
+    const atLeft = questionsOn(left)
+      .enqueue({ subject, raw: f.raw }, openDelivery)
+      .catch(() => undefined)
+    await until("the question to be asked", () => asked.length > 0)
+
+    const reopened = runtimeOn(f.records)
+    const inReopened = questionsOn(reopened)
+    const again = inReopened
+      .enqueue({ subject, raw: f.raw, late: true }, openDelivery)
+      .catch(() => undefined)
+    const other = personSendFrame({
+      session: sessionId,
+      eventId: "other",
+      messageId: "55555555-5555-4555-8555-555555555555",
+      body: "who is on call?",
+      mode: "btw",
+    })
+    expect(await inReopened.enqueue({ subject, raw: other }, openDelivery)).toBe(true)
+    expect(others.stored).toEqual([{ body: "the other answer" }])
+
+    dispatch.answers(new Error("Dispatch does not answer"))
+    answer.resolve("the migration guard")
+    await until("the answer to be sent once", () => dispatch.sent.length > 0)
+    await Promise.all([left.close(), reopened.close()])
+    await Promise.all([atLeft, again])
+    dispatch.answers()
+
+    const restarted = questionsOn(f.runtime, new Set())
+    await restarted.enqueue({ subject, raw: f.raw, late: true }, openDelivery)
+    expect(asked).toEqual([f.body, "who is on call?"])
+    expect(dispatch.stored).toEqual([{ body: "the migration guard" }])
+  },
+)
+
+function withoutCreationTime(raw: string): string {
+  const envelope = JSON.parse(raw)
+  const payload = JSON.parse(envelope.payload)
+  const { created_at: _, ...post } = payload.event.payload
+  payload.event.payload = post
+  return JSON.stringify({ ...envelope, payload: JSON.stringify(payload) })
+}
+
+test.each([
+  ["the queue was full", WITHDRAWABLE_MESSAGE_LIMIT, (raw: string) => raw, "Send again after"],
+  ["its frame was broken", 0, withoutCreationTime, "Invalid Dispatch targeted delivery frame"],
+] as const)(
+  "a message refused because %s is refused once, and does not show, after a kill before that was recorded",
+  async (_, length, framed, refusal) => {
+    const f = await fixture("where is the dashboard?")
+    const raw = framed(f.raw)
+    const dispatch = answersAtDispatch()
+    const full = Array.from({ length }, (_, index) => `queued-${index}`)
+    const cards: string[] = []
+    const deliveryWith = (runtime: ClaudeRecordRuntime, queued: readonly string[]) =>
+      deliveryOn(runtime, claudeRouter(f, runtime, dispatch.reply, {}), dispatch.reply, {
+        unreadPersonMessages: async () => queued,
+        notifier: {
+          async notification({ content }) {
+            cards.push(content)
+            throw new Error("the agent got the message")
+          },
+        },
+      })
+    const killed = runtimeUntilKilled(f, "completion")
+    const cutOff = deliveryWith(killed, full)
+      .enqueue({ subject, raw }, openDelivery)
+      .catch(() => undefined)
+    await until("Dispatch to have the refusal", () => dispatch.stored.length > 0)
+    await killed.close()
+    await cutOff
+
+    const again = await deliveryWith(f.runtime, [])
+      .enqueue({ subject, raw }, openDelivery)
+      .catch((error: unknown) => error)
+    expect({ again, cards }).toEqual({ again: true, cards: [] })
+    expect(dispatch.stored).toEqual([{ error: expect.stringContaining(refusal) }])
+    expect(new Set(dispatch.sent.map(({ key }) => key))).toEqual(new Set([expect.any(String)]))
+  },
+)
+
+test("a command refused because its session closed does not run when that session opens again, although Dispatch's word was lost", async () => {
+  const f = await fixture("/version")
+  const dispatch = answersAtDispatch()
+  let launched = 0
+  let isLost = true
+  const reply: UserTurnRouterOptions["reply"] = async (target, result) => {
+    await dispatch.reply(target, result)
+    if (isLost) throw new Error("the answer was lost on its way")
+  }
+  const runCommand = async () => {
+    launched++
+    return "version 2"
+  }
+  const [asked, accepted] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()]
+  const accepting = async () => {
+    asked.resolve()
+    await accepted.promise
+  }
+  let isOpen = true
+  const closes: (() => Promise<unknown>)[] = []
+  const left = runtimeOn(f.records)
+  const cutOff = deliveryOn(left, claudeRouter(f, left, reply, { runCommand }, accepting), reply)
+    .enqueue(
+      { subject, raw: f.raw },
+      {
+        isOpen: () => isOpen,
+        started: () => undefined,
+        replyOnClose: (onClose) => {
+          closes.push(onClose)
+        },
+      },
+    )
+    .catch(() => undefined)
+  await asked.promise
+  isOpen = false
+  const closed = closes.at(-1)?.()
+  accepted.resolve()
+  expect(await closed).toBe("nak")
+  await cutOff
+  isLost = false
+
+  const router = claudeRouter(f, f.runtime, reply, { runCommand })
+  await deliveryOn(f.runtime, router, reply).enqueue({ subject, raw: f.raw }, openDelivery)
+  expect({ launched, stored: dispatch.stored }).toEqual({
+    launched: 0,
+    stored: [{ body: MOVED_COMMAND_REFUSAL, command_outcome: "not_sent" }],
+  })
+})
 
 test("an answer goes out although the store does not save it", async () => {
   const f = await fixture("what blocks it?", "btw")

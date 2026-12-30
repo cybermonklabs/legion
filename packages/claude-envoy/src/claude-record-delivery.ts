@@ -11,11 +11,7 @@ import {
   renderWithWholeBody,
 } from "@legion/envoy-client/delivery"
 import { envoyNoticeText } from "@legion/envoy-client/delivery-ledger"
-import {
-  type DispatchClient,
-  type DispatchClientOptions,
-  DispatchWriteLandedError,
-} from "@legion/envoy-client/dispatch-http"
+import type { DispatchClient, DispatchClientOptions } from "@legion/envoy-client/dispatch-http"
 import { messageFor } from "@legion/envoy-client/errors"
 import { personInputUuid } from "@legion/envoy-client/host/card-correlation"
 import { type AnswerNotice, sendDispatchAnswer } from "@legion/envoy-client/host/dispatch-answer"
@@ -230,6 +226,11 @@ export interface ClaudeRecordRuntime {
     post: (client: DispatchClientOptions) => Promise<void>,
     mayBeStored?: boolean,
   ): Promise<DispatchAnswer | { readonly refused: string }>
+  oweAnswer(
+    identity: HandledIdentity,
+    delivery: DispatchDelivery,
+    reply: DeliveryReplyArgs,
+  ): Promise<AnswerDebt>
   answerOnce(
     identity: HandledIdentity,
     delivery: DispatchDelivery,
@@ -731,7 +732,7 @@ export function createClaudeRecordRuntime(
         confirmedAt: now(),
       }
     },
-    async answerOnce(identity, delivery, reply, post) {
+    async oweAnswer(identity, delivery, reply) {
       const debt: AnswerDebt = { kind: "answer", key: randomUUID(), reply }
       const saving = append([record("owed", { identity, debt })])
       answersUntilRecorded(delivery, saving)
@@ -741,6 +742,10 @@ export function createClaudeRecordRuntime(
         delay(saveMs, undefined, { ref: false, signal }),
         stopping.promise.then(() => settledWithin(saving, SAVE_AT_STOP_MS)),
       ])
+      return debt
+    },
+    async answerOnce(identity, delivery, reply, post) {
+      const debt = await runtime.oweAnswer(identity, delivery, reply)
       return await sendOwed(delivery, { ...debt, mode: identity.person?.mode }, post, false)
     },
     answerAgain: (delivery, owed, post) => sendOwed(delivery, owed, post, true),
@@ -841,7 +846,7 @@ export interface ClaudeRecordDeliveryOptions {
   readonly stopping?: () => boolean
   readonly waits?: (handled: Promise<unknown>) => void
   readonly markStarted?: (attemptKey: string) => Promise<void>
-  readonly runningCommands?: Set<ActiveDelivery>
+  readonly runningTurns?: Set<ActiveDelivery>
 }
 
 type DeliveryMessage = Parameters<ChannelDeliveryPath["enqueue"]>[0]
@@ -864,7 +869,7 @@ export function createClaudeRecordDelivery(
 ): ClaudeRecordDelivery {
   const inbox: { readonly held: Held; readonly entry: ChannelInboxEntry }[] = []
   const active = new Set<ActiveDelivery>()
-  const runningCommands = input.runningCommands ?? new Set<ActiveDelivery>()
+  const runningTurns = input.runningTurns ?? new Set<ActiveDelivery>()
   const people = new Set<PersonEntry>()
   const stops = new Set<Promise<void>>()
   let preparing: Promise<unknown> = Promise.resolve()
@@ -1104,7 +1109,9 @@ export function createClaudeRecordDelivery(
         delivery: DispatchDelivery,
         reason: string,
       ): Promise<ConfirmedOutcome> => {
-        await tell(delivery, { error: reason })
+        await runtime.answerOnce(identity, delivery, { error: reason }, (result, client) =>
+          input.reply(delivery, result, recipient, client),
+        )
         return { kind: "refused", shown: false, reason }
       }
 
@@ -1147,8 +1154,9 @@ export function createClaudeRecordDelivery(
           return { kind: "handled" }
         }
         const owed = owedAnswer(view, identity)
-        if (target !== undefined && owed !== undefined) {
-          const work = () => settledWork(sendAgain(target, owed))
+        const answered = target ?? rendered.rejectedDelivery
+        if (answered !== undefined && owed !== undefined) {
+          const work = () => settledWork(sendAgain(answered, owed))
           return { kind: "turn", turn: { kind: "stopped", work } }
         }
         if (target === undefined || passedOver || rendered.rejectedDelivery !== undefined) {
@@ -1318,6 +1326,7 @@ export function createClaudeRecordDelivery(
         turn: PreparedRecordedTurn,
         admit: () => void,
       ): Promise<ConfirmedOutcome> => {
+        if (turn.kind === "side-question") runningTurns.add(self)
         const work = turn.work()
         void work.effect.catch(() => undefined)
         await work.admitted
@@ -1336,6 +1345,7 @@ export function createClaudeRecordDelivery(
           check()
           if (entry !== undefined) entry.inEffect = true
           if (rendered.rejectedDelivery !== undefined) {
+            if (prepared.kind === "turn") return await takeTurn(prepared.turn, admitted.resolve)
             input.stderr(
               `envoy-channel: rejecting malformed Dispatch targeted delivery ${rendered.rejectedDelivery.id}\n`,
             )
@@ -1400,7 +1410,7 @@ export function createClaudeRecordDelivery(
         repeats(heldAs(other.identity, STILL_HELD), identity, runtime.now())
       const isJoined = (other: ActiveDelivery): boolean => joins(other.identity, identity)
       const own = [...active].filter(isRepeated)
-      const left = [...runningCommands].filter((other) => !active.has(other) && isRepeated(other))
+      const left = [...runningTurns].filter((other) => !active.has(other) && isRepeated(other))
       const earlier = [...own, ...left]
       const joined = own.some(isJoined)
       const isRunning = left.some(isJoined)
@@ -1422,7 +1432,7 @@ export function createClaudeRecordDelivery(
       if (ahead !== undefined) preparing = ahead.catch(() => undefined)
 
       if (target !== undefined && !passedOver && input.router() !== undefined) {
-        const movedReply = async (result: DeliveryReplyArgs): Promise<boolean> => {
+        const isMovedReplyStored = async (result: DeliveryReplyArgs): Promise<boolean> => {
           try {
             await input.reply(target, result, recipient)
             return true
@@ -1430,13 +1440,15 @@ export function createClaudeRecordDelivery(
             input.stderr(
               `envoy-channel: could not tell Dispatch that ${target.resource} ${target.id} did not reach the closed session — ${messageFor(error)}\n`,
             )
-            return error instanceof DispatchWriteLandedError
+            return false
           }
         }
         const withdrawalSaved = async (): Promise<"done" | "nak"> =>
           (await entry?.saved?.catch(() => false)) === true ? "done" : "nak"
         const refuseMoved = async (result: DeliveryReplyArgs): Promise<"done" | "nak"> => {
-          if (runtime.isClosed() || !(await movedReply(result))) return "nak"
+          if (runtime.isClosed()) return "nak"
+          const { key } = await runtime.oweAnswer(identity, target, result)
+          if (!(await isMovedReplyStored({ ...result, key }))) return "nak"
           await runtime.complete(identity, {
             kind: "refused",
             shown: false,
@@ -1461,7 +1473,7 @@ export function createClaudeRecordDelivery(
           if (withdrawn()) return await withdrawalSaved()
           const kind = preparedTurnKind(prepared)
           if (kind === "plain") {
-            await movedReply({ body: MOVED_ACCEPTED_SEND_REPLY })
+            await isMovedReplyStored({ body: MOVED_ACCEPTED_SEND_REPLY })
             return "nak"
           }
           return kind === "command"
@@ -1507,7 +1519,7 @@ export function createClaudeRecordDelivery(
                     ...command,
                     async withStart(reserve, begin) {
                       if (entry !== undefined) entry.inEffect = true
-                      runningCommands.add(self)
+                      runningTurns.add(self)
                       let reserved = false
                       const started = await guard(async () => {
                         if (late?.isDue() !== true) {
@@ -1580,7 +1592,7 @@ export function createClaudeRecordDelivery(
       }
       void settled.then(() => {
         active.delete(self)
-        runningCommands.delete(self)
+        runningTurns.delete(self)
         if (entry !== undefined) people.delete(entry)
       })
       return Promise.race([run.then(() => true), saved.promise])
