@@ -368,6 +368,8 @@ async function fallbackPane(options: {
         entry !== null &&
         "type" in entry &&
         entry.type === "model_change" &&
+        !("resolvedModelIsFallback" in entry && entry.resolvedModelIsFallback === true) &&
+        !("fallbackReturn" in entry) &&
         "model" in entry &&
         typeof entry.model === "string"
           ? [entry.model]

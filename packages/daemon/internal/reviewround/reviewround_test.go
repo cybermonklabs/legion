@@ -58,7 +58,7 @@ func TestContractPointsAtRecordedObjectsOnlyInDecidingMode(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got := Contract("0123456789abcdef0123456789abcdef01234567", tc.comment)
-			for _, instruction := range []string{"legion review-read", "Last reviewed commit", "ancestor", "assigned head"} {
+			for _, instruction := range []string{"`\"$(which legion)\" review-read`", "Last reviewed commit", "ancestor", "recorded head"} {
 				if strings.Contains(got, instruction) == tc.comment {
 					t.Errorf("review guidance %q has the wrong instruction for %s: %s", instruction, tc.name, got)
 				}
