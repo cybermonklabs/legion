@@ -49,7 +49,6 @@ func TestStoreContract(t *testing.T) {
 		asker := connect(t, cluster.URL())
 		other := stream + "_OTHER"
 		cluster.CreateStream(t, nats.StreamConfig{Name: other, Subjects: []string{"other." + prefix + ">"}, Replicas: 1, AllowDirect: true})
-		cluster.AwaitInterest(t, "other."+prefix+"planted")
 		rig.Aim = func(t *testing.T, subject, answer string) {
 			ask, request := "$JS.API.DIRECT.GET."+other, `{"last_by_subj":"other.`+subject+`"}`
 			block := "NATS/1.0\r\nEnvoy-Role-Copy: record\r\n\r\n"
@@ -62,6 +61,7 @@ func TestStoreContract(t *testing.T) {
 				request = strings.Replace(request, "}", `,"no_hdr":true}`, 1)
 			}
 			last := streamState(t, cluster.JetStream(t), other).LastSeq
+			cluster.AwaitInterest(t, "other."+subject)
 			testnats.PublishHeaderBlock(t, cluster.Servers[0].URL(), "", "other."+subject, []byte(block), []byte("planted"))
 			testwait.Until(t, "the message to be stored that the answer copies", func() (uint64, bool) {
 				now := streamState(t, cluster.JetStream(t), other).LastSeq
