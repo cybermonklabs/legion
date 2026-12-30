@@ -611,6 +611,7 @@ func registerWith(mux RouteMux, lifetime context.Context, deps core.Deps, regist
 		deps.Notices.OnConnected(s.SocketAccess.Invalidate)
 		deps.Notices.OnConnected(s.SessionRecords.Forget)
 	}
+	s.LegionFenceChecks, s.LegionFenceRaises = registerLegionFenceMetrics(deps.Metrics)
 	s.wireDeliveryCommitHook()
 	registerDocumentsState(s, deps)
 	registerResultsMetrics(s, deps)
@@ -809,6 +810,9 @@ func routeLayerTable() []routeLayer {
 		// approval request is refused before the layer looks its key up, claims it or replays what
 		// it holds (approve_policy.go). Every check outside this one has run before it.
 		{applies: core.KeyedMethod, wrap: (*server).gateApproveOnlyAskAnswer, judge: (*server).judgeApproveOnlyAskAnswer},
+		{applies: func(route core.ApiRoute) bool { return callerRuleRaisesFence(route.Caller) }, wrap: func(s *server, _ core.ApiRoute, next http.HandlerFunc) http.HandlerFunc {
+			return s.refuseFenceInput(next)
+		}, judge: (*server).judgesNothing},
 		{applies: func(route core.ApiRoute) bool { return route.RefusesClosedOwner }, wrap: (*server).refuseUploadToAClosedIssue, judge: (*server).judgeClosedOwner},
 		{applies: everyRoute, wrap: (*server).gateCallerRuleLate, judge: (*server).judgeCallerRuleLate},
 		{applies: func(route core.ApiRoute) bool { return !route.Decoded() }, wrap: (*server).checkOwnerlessCommentAtBodyRead, judge: (*server).judgesNothing},
@@ -847,12 +851,8 @@ func routeLayerTable() []routeLayer {
 			}
 			return s.gateDelegatedWrite(route, decoder, next)
 		}, judge: (*server).judgeDelegatedWrite},
-		// Just inside the project check, once the project the row writes is known and a
-		// credential named for another project was refused it, and outside the keyed layer, so a
-		// row that names the controller rule admits its project's controller there, or refuses
-		// a credential that lacks the row's scopes before it claims an idempotency key
-		// (gateControllerRule).
 		{applies: routeUsesControllerRule, wrap: (*server).gateControllerRule, judge: (*server).judgeControllerRule},
+		{applies: routeWrites, wrap: (*server).fenceDaemonWrites, judge: (*server).judgesNothing},
 		{applies: routeWrites, wrap: (*server).withinProjectScope, judge: (*server).judgeProjectScope},
 		// The sight gate, just inside the prefix layer, so the row it reads is the whole id the
 		// handler reads (sight.go).
