@@ -10,7 +10,7 @@ use crate::message::{
     Part, PutAnswer, Question, Ran, ToPut, Unit, Unplaced, Use, Verdict, Why,
 };
 use crate::place::{Below, Search};
-use crate::plugin::{Event, Plugin, Program, ReadInRun, StartsLater, WithoutRun};
+use crate::plugin::{Event, OutOfDate, Plugin, Program, ReadInRun, StartsLater, WithoutRun};
 use crate::profile;
 use crate::races::{Raced, Races};
 use crate::reads::{Places, Reads, ReadsFrom, Rests};
@@ -19,7 +19,7 @@ use crate::store::{Maker, Ranks, Record, Store, Withdrawal, Withdrawn, output};
 use crate::today::{
     Answers, AskedBy, AskerNo, Back, Counts, Difference, Found, Grounds, Key, Made, Settled, Sources, Today, found,
 };
-use crate::world::{self, At, Moment, REFUSED, Since, Stamps, WRITTEN_TO, Ways, World, Write};
+use crate::world::{self, At, Moment, REFUSED, Since, Stamps, WRITTEN_TO, Ways, World, Write, path_of};
 use crate::{Early, Error, On, Result, foreseen};
 use serde::de::DeserializeOwned;
 use std::borrow::Borrow;
@@ -817,7 +817,69 @@ impl<'a> Engine<'a> {
                 crate::aside::tell(&format!("{unit}: {line}"));
             }
         }
+        let old = self.out_of_date();
+        if old.is_empty() {
+            return Ok(());
+        }
+        let is_told = self.plugin.as_deref_mut().map_or(Ok(false), |plugin| plugin.out_of_date(&old))?;
+        if !is_told {
+            crate::aside::tell(&crate::say::out_of_date(&old));
+        }
         Ok(())
+    }
+
+    /// The units that ran in this run and whose results may be out of date as it ends ([`Plugin::out_of_date`]). Only one that
+    /// raced, or with whose record something is wrong, can be one: what each other one read was written before it was decided.
+    /// Of those, one that read what is there now is right all the same. But where the engine looked only after the unit ended,
+    /// it found what is there now, and the unit can have read what was there before: its record says of which path that is so.
+    fn out_of_date(&self) -> Vec<OutOfDate> {
+        let units: BTreeSet<&String> = self.struck.iter().chain(self.later.keys()).collect();
+        let mut all = Vec::new();
+        if units.is_empty() {
+            return all;
+        }
+        // What another unit wrote was there when that one ended, and no look from before that is kept.
+        let (facts, mut ways) = (&self.store.facts, Ways::new(&self.world));
+        for unit in units {
+            let Some(record) = self.of_own_run(unit).filter(|record| record.ended == Ended::Done) else { continue };
+            // Not what only an earlier run of it asked.
+            let itself = record.notes.len() - record.carried.len();
+            // The path of which nobody knows what it read there, and who changed that where the record says it.
+            let doubt = match &record.complete {
+                Complete::No(missing) => match &*missing.gap {
+                    Gap::Changed { question } => path_of(question).map(|path| (path, None)),
+                    Gap::Raced { path, unit, .. } => Some((path.as_str(), Some(unit))),
+                    _ => None,
+                },
+                _ => None,
+            };
+            let mut paths: Vec<(&str, String)> = Vec::new();
+            for note in record.notes[..itself].iter().flat_map(|list| list.iter()) {
+                let Note { question, answer, .. } = facts.notes.get(*note);
+                let question = facts.questions.get(*question);
+                let Some(path) = path_of(question).filter(|path| paths.iter().all(|(one, _)| one != path)) else {
+                    continue;
+                };
+                let Some(at) = ways.of(question) else { continue };
+                let writes = |makers: &Makers| {
+                    at.places().find_map(|(place, _)| {
+                        makers.around(place).into_iter().find(|one| *one != unit.as_str()).map(str::to_owned)
+                    })
+                };
+                let doubt = doubt.filter(|(one, _)| *one == path);
+                let by = doubt.and_then(|(_, by)| by.cloned());
+                let by =
+                    by.or_else(|| writes(&self.made)).or_else(|| writes(&self.touched)).or_else(|| writes(&self.gone));
+                if let Some(by) = by.filter(|_| doubt.is_some() || self.world.answer(question).as_ref() != Some(answer))
+                {
+                    paths.push((path, by));
+                }
+            }
+            let more = paths.len().saturating_sub(1);
+            let first = paths.into_iter().next();
+            all.extend(first.map(|(path, by)| OutOfDate { unit: unit.clone(), path: path.to_owned(), by, more }));
+        }
+        all
     }
 
     /// Begins a pass of a run ([`Engine::look_back`]).
