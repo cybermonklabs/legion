@@ -113,7 +113,7 @@ func RunTests(m *testing.M) int {
 			strings.Join(undeclared, "\n\t"))
 		code = max(code, 1)
 	}
-	if refused := apitest.RefusedUndeclaredRules(); len(refused) > 0 {
+	if refused := refusedUndeclaredRules(); len(refused) > 0 {
 		fmt.Fprintf(os.Stderr, "FAIL: requests of this run were refused an owner rule that their route does not declare (OwnerRules):\n\t%s\n",
 			strings.Join(refused, "\n\t"))
 		code = max(code, 1)
