@@ -520,7 +520,7 @@ func TestRedeliveryHandoffHandsTheSweepBackOnceTheLeaseIsFree(t *testing.T) {
 	}
 }
 
-var gateKeyWarning = logLine("dispatch: webhook redelivery gate: the listener's sweep sends only while this process keeps this key open, so the listener's ENVOY_WEBHOOK_REDELIVERY_HOOK must equal DISPATCH_REDELIVERY_HOOK", "key", "gate", "hook", "").at("WARN")
+var gateKeyWarning = logLine("dispatch: webhook redelivery gate: the listener's sweep sends only while this process keeps this key open, so the listener's ENVOY_WEBHOOK_REDELIVERY_HOOK must equal DISPATCH_REDELIVERY_HOOK", "key", "gate", "hook", "").at("WARNING")
 
 // A Dispatch of this release takes the earlier sweep's lease only once it is admitted to serve, so
 // a start that fails, at any of the fatal steps before admission, leaves the earlier sweep
