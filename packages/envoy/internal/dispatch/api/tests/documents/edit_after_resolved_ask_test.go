@@ -173,7 +173,7 @@ func requireNamesBothCounts(t *testing.T, what string, words string, sent, docum
 		"no read of a document gives a count above its own",
 		"nothing was written",
 		"not the number of deletes in this change",
-		"Read the document again and send the count it prints.",
+		"Read the document again, make the change on that read, and send the count it prints.",
 	} {
 		if !strings.Contains(words, part) {
 			t.Errorf("%s: the refusal reads %q, want it to hold %q", what, words, part)
@@ -284,8 +284,8 @@ type countRoute struct {
 // /api/v2) refuses a write naming a count of deletes above the document's 400
 // DELETE_COUNT_NOT_READ, with words that name both counts, from a page with the capability and
 // from the command line, at count 0 (the count 1 the report sent) and at count 1 (count 2), and
-// stores nothing. A page of an earlier build is refused 409 EARLIER_PAGE_REFUSED at any count: its
-// check comes first. A write naming a count below the document's is still refused 409
+// stores nothing. A page of an earlier build is refused 409 EARLIER_PAGE_REFUSED at any count other
+// than the document's: its check comes first. A write naming a count below the document's is still refused 409
 // DOCUMENT_DELETED_SINCE_READ with the words that say the document was deleted since the read.
 // Each /api/v2 operation lists the three codes at those statuses in the committed document.
 func TestEveryContentWriteRefusesACountNoReadPrinted(t *testing.T) {
