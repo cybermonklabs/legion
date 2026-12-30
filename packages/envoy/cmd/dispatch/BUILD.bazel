@@ -67,12 +67,7 @@ _EVENT_STORE_PARTS = [
         "event_store_silent_replica_test",
         "TestARepositoryNamedWhileAReplicaIsSilentIsHiddenFromPublicReaders",
         "clickhouse_replicas",
-        {
-            "deadline": 300,
-            "size": "medium",
-            "tags": ["resources:memory:3000"],
-            "timeout": "moderate",
-        },
+        {"tags": ["resources:memory:3000"]},
     ),
 ]
 
