@@ -810,6 +810,7 @@ func (c *taskReleaseTestClient) OpenTaskRelease(ctx context.Context, issue, task
 type taskConfirmationTestClient struct {
 	dispatch.Client
 	dispatch.TaskWorkflowClient
+	dispatch.TaskLaunchTextClient
 	team             string
 	acceptedRevision int64
 	confirmations    int
