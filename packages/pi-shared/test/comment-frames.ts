@@ -31,6 +31,7 @@ export function commentFrame(options: CommentFrameOptions): string {
   };
   const createdAt = "2026-09-30T00:00:00Z";
   return JSON.stringify({
+    controller_delivery: "deliberate",
     dedupe_key: `agent.${options.session}.${options.id}:${mode}`,
     event_id: `evt-${options.id}`,
     issued_at: 1_760_000_000_000,
