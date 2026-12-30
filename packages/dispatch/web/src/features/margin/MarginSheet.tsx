@@ -340,7 +340,6 @@ export function MarginSheet({
         />
       ) : null}
       {/* biome-ignore lint/a11y/useAriaPropsSupportedByRole: aria-modal only applies while the compact review sheet is an open dialog */}
-      {/* biome-ignore lint/a11y/noStaticElementInteractions: the aside observes native scroll input without consuming keys or taking focus */}
       <aside
         aria-label={compactSheet ? "Review panel" : "Review margin"}
         aria-modal={sheet.expanded && compactSheet ? true : undefined}

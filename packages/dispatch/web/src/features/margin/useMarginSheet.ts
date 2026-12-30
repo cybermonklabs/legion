@@ -406,10 +406,8 @@ export function useMarginSheet(
     (expanded?: boolean) => {
       const nextExpanded = expanded ?? !sheetExpanded;
       readerClosed.current.review = !nextExpanded;
-      // Opening the panel is not, by itself, reaching for the issue's ask list: the panel opens
-      // when the reader works on ONE card, a Change box among them. The reader's own press on the
-      // list, its tabs or its scroll reaches (`MarginSheet.tsx`), and that is what the issue's
-      // every-ask read follows.
+      // The panel can open for an individual card. The list controls and reader scroll call reach
+      // from the margin views when the reader deliberately accesses the list.
       if (nextExpanded && !sheetExpanded && visibleArtifactId !== undefined) {
         grantComposeFocus(visibleArtifactId);
       }

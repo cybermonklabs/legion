@@ -939,7 +939,9 @@ test.describe("margin ask reads", () => {
     await page.setViewportSize({ width: 390, height: 1024 });
     const { issue } = await seedMarginAskReads();
     const capture = await openMarginAskReads(page, issue.key, issue.primary_artifact_id);
-    await expect(page.getByRole("button", { name: "Open review panel (2 open asks)" })).toBeVisible();
+    await expect(
+      page.getByRole("button", { name: "Open review panel (2 open asks)" })
+    ).toBeVisible();
     await selectEditorText(page, "fox");
     await barAction(page, "Comment");
     await capture.expectNoWholeRead("automatic phone focus read the issue's asks", async () => {
@@ -957,7 +959,9 @@ test.describe("margin ask reads", () => {
     const capture = await openMarginAskReads(page, issue.key, issue.primary_artifact_id);
     const margin = page.getByRole("complementary", { name: "Review margin" });
     await expect(margin.getByText("Which detail leads the report?", { exact: true })).toBeVisible();
-    await expect(margin.getByText("When should we review the result?", { exact: true })).toBeVisible();
+    await expect(
+      margin.getByText("When should we review the result?", { exact: true })
+    ).toBeVisible();
     await expect
       .poll(() => margin.evaluate((box) => box.scrollHeight - box.clientHeight))
       .toBeGreaterThan(0);
@@ -1053,7 +1057,9 @@ test.describe("margin ask reads", () => {
       await open.click();
       await expect(page.getByTestId("margin-rail")).toHaveCount(0);
       const margin = page.getByRole("complementary", { name: "Review margin" });
-      await expect(margin.getByText("Which detail leads the report?", { exact: true })).toBeVisible();
+      await expect(
+        margin.getByText("Which detail leads the report?", { exact: true })
+      ).toBeVisible();
       await expect(margin.getByText("Who confirms the result?", { exact: true })).toBeVisible();
     });
   });
@@ -1067,7 +1073,9 @@ test.describe("margin ask reads", () => {
     await expect
       .poll(() => margin.evaluate((box) => box.scrollHeight - box.clientHeight))
       .toBeGreaterThan(0);
-    const card = margin.getByRole("article").filter({ hasText: "When should we review the result?" });
+    const card = margin
+      .getByRole("article")
+      .filter({ hasText: "When should we review the result?" });
     await expect(card).toBeInViewport();
     await card.evaluate((element) => element.focus({ preventScroll: true }));
     await capture.expectNoWholeRead("focusing one ask warmed the whole-issue cache", () =>
