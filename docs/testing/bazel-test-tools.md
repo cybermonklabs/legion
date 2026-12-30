@@ -152,6 +152,8 @@ These tools are not repositories of `bazel/ci_tools.bzl`:
   The wrapper copies the Zig seed, links dereferenced and with `--reflink=auto`, into `$TEST_TMPDIR/zig-cache/global`, the global cache `zig-cc.sh` names, and makes the copy writable: Zig creates and rewrites manifests there, and a sandboxed test sees each file of a tree output as its own link to Bazel's read-only output.
 
 - `gofmt` declares `//bazel/tools:gofmt`, built from the source of the SDK `go.work` selects (`bazel/go/sdk_command.bzl`), which a formatting check runs in place of the runner's gofmt.
+  Bazel shares the SDK's `packages.txt` across Go settings that do not affect the list (`patches/rules_go-sdk-package-list.patch`).
+  The list comes from the SDK's source directories.
   Use `bazel test --config=ci --build_tests_only --test_tag_filters=envoy-gofmt //packages/envoy/...` to run Envoy's formatting checks, including its infrastructure module.
   Use `daemon-gofmt` with `//packages/daemon/...`, or `tools-gofmt` with `//tools/...`, for the other Go modules.
 
