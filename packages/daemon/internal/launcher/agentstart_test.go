@@ -45,8 +45,8 @@ func heldRunner(m *manager, run func(context.Context, agentrun.Host, agentrun.Da
 func TestAStartIsAnsweredWhenTheAgentProgramRunsAndNotWhenItsConversationOpens(t *testing.T) {
 	t.Parallel()
 	m, command, env, dir, active := agentOrder(t)
-	spawned, release := make(chan struct{}), make(chan struct{})
-	heldRunner(m, func(ctx context.Context, host agentrun.Host, daemon agentrun.Daemon) error {
+	spawned := make(chan struct{})
+	heldRunner(m, func(ctx context.Context, host agentrun.Host, _ agentrun.Daemon) error {
 		process, err := host.Start(ctx, agentrun.Command{Argv: []string{"/bin/sh", "-c", "exec sleep 60"}})
 		if err != nil {
 			return err
@@ -57,8 +57,6 @@ func TestAStartIsAnsweredWhenTheAgentProgramRunsAndNotWhenItsConversationOpens(t
 			_, _ = process.End(end), process.Close()
 		}()
 		close(spawned)
-		<-release
-		daemon.Changed(agentrun.State{Conversation: "opened"})
 		<-ctx.Done()
 		return nil
 	})
@@ -69,21 +67,19 @@ func TestAStartIsAnsweredWhenTheAgentProgramRunsAndNotWhenItsConversationOpens(t
 		answered <- m.startAgentRun(ctx, command, env, dir, active, startMark{stopped: make(chan struct{})})
 	}()
 	select {
-	case <-spawned:
-	case err := <-answered:
-		t.Fatalf("the run ended before its program ran: %v", err)
-	case <-time.After(10 * time.Second):
-		t.Fatal("the runner never started the program of the run")
-	}
-	select {
 	case err := <-answered:
 		if err != nil {
-			t.Errorf("the start of a run whose program runs: %v", err)
+			t.Fatalf("the start of a run whose program runs: %v", err)
 		}
 	case <-time.After(10 * time.Second):
 		t.Error("the program's process runs, and the start still waits for the conversation to open")
 	}
-	close(release)
+	select {
+	case <-active.agentSpawned:
+	default:
+		t.Error("the start was answered before the program ran")
+	}
+	testwait.Receive(t, "the runner's started program", spawned)
 	cancel()
 	<-active.runEnded
 }

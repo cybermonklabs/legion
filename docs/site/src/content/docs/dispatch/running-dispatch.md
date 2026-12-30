@@ -1793,7 +1793,25 @@ What most of the release passes leave, and how some of them fail:
   at the schema version it was taken from, then migrate the restored database.
   See [the aggregate view migration](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/migrations/20261229230807_workflow_step_aggregate_views.up.sql).
 - The decisions step's first phase records a receipt in `release_pass_receipts`, keyed by the pass
-  and this build: the stamped commit, or the executable's hash in a build that was not stamped.
+  and this build. The build is the name the build claims for itself: the stamped commit; in a build
+  that was not stamped, its Go build ID, when the first note of the executable's ELF
+  `.note.go.buildid` section and the first Go build ID note behind its `PT_NOTE` program headers
+  (the note `go tool buildid` reads) hold the same ID, that ID has the four 20-character chunks a
+  default `go build` or Bazel link derives from the linked bytes, and it is not rules_go's all-zero
+  placeholder; and otherwise the executable's SHA-256. The reader walks the `PT_NOTE` headers
+  with the arithmetic of `go tool buildid` over the same first 32 KiB of the file, and it keeps the
+  SHA-256 wherever that tool would panic, fail or never advance. So when an unstamped build is
+  named by a build ID, `go tool buildid` prints that ID for the same file. The rule holds in that
+  direction only: the reader is not a copy of the tool, and more files keep the SHA-256 than
+  `go tool buildid` leaves without an ID. An executable keeps its SHA-256 when it is not ELF,
+  keeps its build ID elsewhere, holds the ID in only one of those two notes or two different IDs
+  in them, holds that placeholder, was linked with `-buildid=redacted`, has a `PT_NOTE` program
+  header with more than 4,096 bytes of notes that the walk reaches before the Go note, holds a
+  note that makes `go tool buildid` panic, or keeps its program header table past the first
+  32 KiB of the file.
+  Two builds stamped with one commit share their receipts, and so do two unstamped builds that are
+  each named by one build ID: two links with one hand-set `-buildid` of that shape, and a binary
+  and its `strip`ped copy, which keep one build ID.
   It records the receipt even when nothing was owed. Readiness reads this build's receipt, not
   whether the earlier version has written more asks since; the serving server's decisions loop
   takes those asks once its gate opens. An image rollback leaves the receipts in place, and the
