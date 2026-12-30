@@ -37,7 +37,7 @@ func countPrivateWakes(cfg listenerDeliveryHandlerConfig, message deliveryMessag
 		return
 	}
 	unsent := map[string]string{}
-	for _, spelling := range contracts.PublicSpellings(subject) {
+	for _, spelling := range []string{public} {
 		for _, follower := range cfg.registry.MatchStopped(spelling) {
 			unsent[follower.SessionID] = privateWakeStopped
 		}
