@@ -4445,14 +4445,19 @@ function installDelivery(
     return claim;
   };
 
-  const renderFrame = (raw: string, session: string, subject: string, wholeBody?: WholeBody) =>
-    renderInbound(raw, session, subject, wholeBody, {
+  const renderFrame = (
+    { data, subject, late }: Pick<ConsumerFrame, "data" | "subject" | "late">,
+    session: string,
+    wholeBody?: WholeBody
+  ) =>
+    renderInbound(data, session, subject, wholeBody, {
       skipNothing: publishedInterface?.roleClaim.controllerProcess === true,
+      late,
     });
 
   const deliver = async (owner: Relay, relayed: ConsumerFrame): Promise<void> => {
     const session = owner.sessionID;
-    const rendered = renderFrame(relayed.data, session, relayed.subject);
+    const rendered = renderFrame(relayed, session);
     const eventID = rendered.envelope?.event_id;
     const movable = movedBtwFor({ movedBtwFile, rendered, relayed, session });
     const movedBtw = movedBtwReceiptStep({
@@ -4662,7 +4667,7 @@ function installDelivery(
           if (claim !== undefined) owner.heldInputs.delete(claim);
           return;
         }
-        rendered = renderFrame(relayed.data, session, relayed.subject, checked);
+        rendered = renderFrame(relayed, session, checked);
       }
       const turnSteps = acceptPersonTurn({
         acceptingDispatchAttempts,
@@ -4867,7 +4872,7 @@ function installDelivery(
           rendered,
           session,
           (ms) => timedDispatchClient(ms, () => session),
-          (whole) => renderFrame(relayed.data, session, relayed.subject, whole)
+          (whole) => renderFrame(relayed, session, whole)
         );
         if (!relayOpen(owner)) {
           cardNotShown(session, identity);
