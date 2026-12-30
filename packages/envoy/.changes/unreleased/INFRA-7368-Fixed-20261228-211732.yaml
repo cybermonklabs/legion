@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  Two merge window `ERROR` lines no longer say that the intake acknowledged the envelope: `a merge window event past its deliveries could not be parked` now ends there, without the claim that the slow reconcile reads it, and `a merge window event names no repository of the window` now ends `the window recorded nothing`. The window logs these lines before the intake decides what to do with the envelope, and an envelope whose joined head-row, timeline or CI failure then fails its owed write can be handed back.
-time: 2026-12-28T21:17:32Z
-custom:
-  Issue: INFRA-7368
