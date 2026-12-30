@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::fs;
-use std::os::unix::fs::{MetadataExt as _, symlink};
+use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _, symlink};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::rc::Rc;
@@ -491,6 +491,31 @@ fn the_tools_are_read_once_however_many_steps_and_compiles_there_are() {
     let [few, many, wide] = [few, many, wide].map(|[_, _, asked]| asked);
     assert!(many > 5 * few, "there are not many more steps, so this test could not fail");
     assert_eq!(wide, few, "steps asked by 16 compiles and by 4");
+}
+
+/// A project in which no library makes native code starts no C compiler, also not to find what it is beside the load of the
+/// project. Where a library does, the C compiler starts, so the mark that it leaves can be seen.
+#[test]
+fn a_project_without_native_code_starts_no_c_compiler() {
+    for is_native in [true, false] {
+        let project = Project::new(&format!("no-native-{is_native}"), "-- one\n", 4);
+        let (marks, cc) = (project.0.join("cc-ran"), project.0.join("cc-that-marks"));
+        let driver = project.0.join("toolchain/cc");
+        fs::write(&cc, format!("#!/bin/sh\necho >> '{}'\nexec '{}' \"$@\"\n", marks.display(), driver.display()))
+            .unwrap();
+        fs::set_permissions(&cc, fs::Permissions::from_mode(0o755)).unwrap();
+        project.uses(&json!({"cc": cc}));
+        if !is_native {
+            let file = project.0.join("root/project.json");
+            let mut json: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+            for flag in ["precompile_modules", "precompile_imports", "should_precompile", "is_plugin"] {
+                json["libs"][0]["native"][flag] = json!(false);
+            }
+            fs::write(file, json.to_string()).unwrap();
+        }
+        project.run();
+        assert_eq!(marks.exists(), is_native, "a library makes native code: {is_native}");
+    }
 }
 
 /// What came of a run.
