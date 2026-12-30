@@ -332,6 +332,22 @@ func unreadText(v PullRequestVerdict) string {
 	return strings.Join(named, "; ")
 }
 
+func notJudgedUnreadText(v PullRequestVerdict, prefix string) string {
+	var sentences, other []string
+	for _, fact := range v.Unread {
+		if number, ok := strings.CutPrefix(fact, unreadCodeOwnersPrefix); ok {
+			sentences = append(sentences, "Dispatch could not read the changed files or CODEOWNERS data it needs to determine the code owners for #"+number+".")
+		} else {
+			other = append(other, fact)
+		}
+	}
+	if len(sentences) == 0 || len(other) > 0 {
+		v.Unread = other
+		sentences = append(sentences, prefix+unreadText(v)+".")
+	}
+	return strings.Join(sentences, " ")
+}
+
 // line is pull request i's line of its head's summary, for its verdict v; tops are the numbers of
 // the head's top ready pull requests, at whose rank the head is judged.
 func (w *window) line(i int, v PullRequestVerdict, tops []int) string {
@@ -360,9 +376,9 @@ func (w *window) line(i int, v PullRequestVerdict, tops []int) string {
 		return name + ": " + w.heldSentences(p, v.Holders) + notes
 	case NotJudged:
 		if len(v.confirmed) > 0 {
-			return fmt.Sprintf("%s: %s Not read yet: %s.%s", name, w.heldSentences(p, v.confirmed), unreadText(v), notes)
+			return fmt.Sprintf("%s: %s %s%s", name, w.heldSentences(p, v.confirmed), notJudgedUnreadText(v, "Not read yet: "), notes)
 		}
-		return fmt.Sprintf("%s is not judged. Not read: %s.%s", name, unreadText(v), notes)
+		return fmt.Sprintf("%s is not judged. %s%s", name, notJudgedUnreadText(v, "Not read: "), notes)
 	case GivesWay:
 		return fmt.Sprintf("%s: the window could not judge it, and holds nothing until it can. Not read: %s.%s", name, unreadText(v), notes)
 	case WaitsForCap:

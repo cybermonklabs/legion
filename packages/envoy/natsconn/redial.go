@@ -31,15 +31,19 @@ func PromptRedialWait(pass int, draw func(n int64) int64) time.Duration {
 // nats.ReconnectWait it holds. take, where it is not nil, answers the wait in place of the drawn
 // one, which it is given.
 //
-// A connection without nats.IgnoreAuthErrorAbort closes for good once a server refuses it twice in
-// a row for the same reason, and these waits bring the second refusal within a quarter of a second
-// of the first.
+// The connection stays open however often a server refuses it (nats.IgnoreAuthErrorAbort). nats.go
+// closes one for good at the second refusal in a row for the same reason, which these waits bring
+// within a quarter of a second of the first.
 func PromptReconnect(take func(pass int, wait time.Duration) time.Duration) nats.Option {
-	return nats.CustomReconnectDelay(func(pass int) time.Duration {
-		wait := PromptRedialWait(pass, rand.Int64N)
-		if take != nil {
-			return take(pass, wait)
+	return func(o *nats.Options) error {
+		o.IgnoreAuthErrorAbort = true
+		o.CustomReconnectDelayCB = func(pass int) time.Duration {
+			wait := PromptRedialWait(pass, rand.Int64N)
+			if take != nil {
+				return take(pass, wait)
+			}
+			return wait
 		}
-		return wait
-	})
+		return nil
+	}
 }

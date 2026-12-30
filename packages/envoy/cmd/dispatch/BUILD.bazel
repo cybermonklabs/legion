@@ -136,6 +136,7 @@ go_library(
         "//packages/envoy/agentloop",
         "//packages/envoy/agentloop/protocols",
         "//packages/envoy/cievidence",
+        "//packages/envoy/cipheraddr",
         "//packages/envoy/clock",
         "//packages/envoy/envoybus",
         "//packages/envoy/eventline",
@@ -555,8 +556,12 @@ _DISPATCH_TEST_PARTS = [
     ),
     dict(
         cases = [
+            "TestTheProductionBinaryHoldsNoHookPath",
             "TestTheProductionMigrateNamesEveryTestSettingBeforeItOpensTheDatabase",
+            "TestTheProductionServerAnswersARepeatUnderAKeyWithTheFirstAnswer",
+            "TestTheProductionServerAnswersTheNewIssueSettingsOfItsDeployment",
             "TestTheProductionServerRefusesToStartWithATestSetting",
+            "TestTheProductionServerServesNoHook",
             "TestTheProductionSettingsTableHoldsNoTestSetting",
         ],
         rule = dict(
@@ -570,7 +575,7 @@ _DISPATCH_TEST_PARTS = [
             ],
             deadline = 60,
             env = {"ENVOY_TEST_BINARIES": json.encode([_PLAIN_BINARY])},
-            services = [],
+            services = ["postgres"],
             shared = True,
         ),
     ),
@@ -802,11 +807,24 @@ _DISPATCH_TEST_PARTS = [
     ]
 ]
 
+# keep
+go_test(
+    name = "abort_bound_test",
+    size = "small",
+    timeout = "short",
+    srcs = ["abort_bound_test.go"],
+    data = ["README.md"],  # keep
+    deps = ["//packages/envoy/internal/dispatch/store"],
+)
+
 go_test(
     name = "dispatch_test",
     size = "medium",  # keep
     timeout = "moderate",  # keep
-    srcs = glob(["*_test.go"]),  # keep
+    srcs = glob(
+        ["*_test.go"],
+        exclude = ["abort_bound_test.go"],
+    ),  # keep
     args = [
         "-test.skip",
         anchored([case for _, case, _, _ in _EVENT_STORE_PARTS] + [case for part in _DISPATCH_TEST_PARTS for case in part["cases"]]),
@@ -966,6 +984,7 @@ go_test(
         "//packages/envoy/internal/githubtest",
         "//packages/envoy/internal/googleidentity",
         "//packages/envoy/internal/goroutinetest",
+        "//packages/envoy/internal/legionclaim",
         "//packages/envoy/internal/listenertest",
         "//packages/envoy/internal/logging",
         "//packages/envoy/internal/logtest",
@@ -1674,6 +1693,25 @@ harness_test(
     ],
     data = [
         ":dispatch",
+        "//packages/contracts:files_schemas_dispatch_openapiany_all",
+    ],
+    deadline = 60,
+    tags = ["x86_64"],
+)
+
+# keep
+harness_test(
+    name = "openapi_hooks_check",
+    size = "small",
+    timeout = "short",
+    src = "//bazel/sh:harness.sh",
+    args = [
+        "$(rootpath :dispatch_test_plain)",
+        "openapi",
+        "--check",
+    ],
+    data = [
+        ":dispatch_test_plain",
         "//packages/contracts:files_schemas_dispatch_openapiany_all",
     ],
     deadline = 60,
