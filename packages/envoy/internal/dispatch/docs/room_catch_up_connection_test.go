@@ -4,8 +4,9 @@ package docs
 
 import (
 	"context"
+	"errors"
 	"fmt"
-	"slices"
+	"log/slog"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -13,11 +14,9 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/goroutinetest"
@@ -28,12 +27,14 @@ import (
 type roomsPoolRequests struct {
 	storetest.StatementCounter
 	rooms atomic.Pointer[pgxpool.Pool]
+	count atomic.Int64
 	asked chan struct{}
 	taken chan struct{}
 }
 
 func (r *roomsPoolRequests) TraceAcquireStart(ctx context.Context, pool *pgxpool.Pool, _ pgxpool.TraceAcquireStartData) context.Context {
 	if pool == r.rooms.Load() {
+		r.count.Add(1)
 		select {
 		case r.asked <- struct{}{}:
 		default:
@@ -54,6 +55,7 @@ func (r *roomsPoolRequests) TraceAcquireEnd(_ context.Context, pool *pgxpool.Poo
 type laggingRoom struct {
 	database *store.Store
 	service  *Service
+	logs     *storetest.LockedLog
 	other    *Service
 	clock    *clocktest.Fake
 	requests *roomsPoolRequests
@@ -66,11 +68,12 @@ func newLaggingRoom(t *testing.T) laggingRoom {
 	lagging := laggingRoom{
 		database: database,
 		clock:    clocktest.New(time.Now()),
-		requests: &roomsPoolRequests{asked: make(chan struct{}, 1), taken: make(chan struct{}, store.RoomsPoolSize)},
+		requests: &roomsPoolRequests{asked: make(chan struct{}, 1), taken: make(chan struct{}, 16)},
 		room:     createDocument(t, database, "First.\n"),
 	}
-	lagging.service, _ = newTestServiceInstanceOnClock(t, storetest.TracedStore(t, database, lagging.requests), nil, lagging.clock)
-	lagging.service.catchUps.now = lagging.clock.Now
+	logs, logger := testLogger(slog.LevelWarn)
+	lagging.logs = logs
+	lagging.service, _ = newTestServiceInstanceOnClock(t, storetest.TracedStore(t, database, lagging.requests), logger, lagging.clock)
 	holdRoomsResident(t, lagging.service)
 	lagging.other, _ = newTestServiceInstance(t, database)
 	seedServiceText(t, lagging.service, lagging.room, "First.\n")
@@ -94,31 +97,22 @@ func (l laggingRoom) roomsPool(t *testing.T) *pgxpool.Pool {
 	return rooms
 }
 
-func (l laggingRoom) settle(ctx context.Context, room string) settleOutcome {
-	state := l.service.lockState(room)
-	generation := state.roomGeneration
-	l.service.unlockState(room, state)
-	return l.service.settleRoomWithin(ctx, room, generation, false)
-}
-
-func (l laggingRoom) judgePublishedLoss(loss *lossCheck, want []int) error {
+func (l laggingRoom) judgePublishedLoss() error {
 	write := &liveWrite{
 		artifactID: l.room,
 		generation: l.service.cursorOf(l.service.srv.GetDoc(l.room)).historyGeneration(),
-		loss:       loss,
+		loss:       &lossCheck{},
 	}
 	l.service.recordPublishedLoss(write, nil)
-	if !write.lostVerdict || !slices.Equal(write.lost, want) {
-		return fmt.Errorf("the loss check = lost %v, verdict %t; want lost %v", write.lost, write.lostVerdict, want)
+	if !write.lostVerdict || len(write.lost) != 0 {
+		return fmt.Errorf("the loss check = lost %v, verdict %t; want nothing lost", write.lost, write.lostVerdict)
 	}
 	return nil
 }
 
 func (l laggingRoom) holdCatchUp(t *testing.T, workers *sync.WaitGroup) (release func()) {
 	t.Helper()
-	instance := l.service.instanceOf(l.service.srv.GetDoc(l.room))
-	instance.catchUp.Lock()
-	release = sync.OnceFunc(instance.catchUp.Unlock)
+	release = holdCatchUpLock(t, l.service, l.room)
 	testcleanup.Add(t, func() {
 		release()
 		workers.Wait()
@@ -126,207 +120,188 @@ func (l laggingRoom) holdCatchUp(t *testing.T, workers *sync.WaitGroup) (release
 	return release
 }
 
-const neverStoredBlock = "never-stored"
-
-func (l laggingRoom) lossOfStoredAndUnstoredText(t *testing.T) *lossCheck {
+func holdCatchUpLock(t *testing.T, service *Service, room string) (release func()) {
 	t.Helper()
-	loaded, err := l.service.persistence.Load(context.Background(), l.room)
-	if err != nil {
-		t.Fatalf("load the stored document: %v", err)
+	instance := service.instanceOf(service.srv.GetDoc(room))
+	if err := lockCatchUp(testwait.Context(t), instance.catchUp); err != nil {
+		t.Fatal(err)
 	}
-	stored := newDocumentCopy()
-	if err := crdt.ApplyUpdateV1(stored, loaded.Update, nil); err != nil {
-		t.Fatalf("decode the stored document: %v", err)
-	}
-	live := l.service.srv.GetDoc(l.room)
-	held := live.StateVector()
-	for client, clock := range stored.StateVector() {
-		if held[client] >= clock {
-			continue
-		}
-		text, err := pmdoc.AuthoredTextRuns(stored.GetXmlFragment(fragmentName), client, 0, nil)
-		if err != nil {
-			t.Fatalf("read the stored text the room lacks: %v", err)
-		}
-		if len(text) == 0 {
-			continue
-		}
-		storedBlocks := make(map[string]struct{}, len(text))
-		for block := range text {
-			storedBlocks[block] = struct{}{}
-		}
-		text[neverStoredBlock] = []pmdoc.ClockRun{{From: 0, To: 1}}
-		loss := newLossCheck(client, 0, []map[string]struct{}{storedBlocks, {neverStoredBlock: {}}}, text)
-		if lost, err := loss.lost(live); err != nil || !slices.Equal(lost, []int{0, 1}) {
-			t.Fatalf("the room behind the head lacks the text of operations %v (%v), want both, so nothing here is tested", lost, err)
-		}
-		return loss
-	}
-	t.Fatal("the stored document holds no text that the room lacks, so nothing here is tested")
-	return nil
+	release = sync.OnceFunc(func() { instance.catchUp.Release(1) })
+	testcleanup.Add(t, release)
+	return release
+}
+
+func startWaiting[T any](t *testing.T, workers *sync.WaitGroup, what string, call func() T) (answered <-chan T) {
+	t.Helper()
+	started, answers := make(chan uint64, 1), make(chan T, 1)
+	workers.Go(func() {
+		started <- goroutinetest.ID()
+		answers <- call()
+	})
+	caller := testwait.Receive(t, what+" to start", started)
+	testwait.UntilBeforeAnswer(t, what+" to wait for the room's catch-up", what, answers, func() (string, bool) {
+		trace, _ := goroutinetest.Trace(caller)
+		return trace, strings.Contains(trace, "docs.lockCatchUp(")
+	})
+	return answers
+}
+
+var poolCatchUps = map[string]func(lagging laggingRoom) error{
+	"a background catch-up": func(lagging laggingRoom) error {
+		lagging.service.catchUps.catchUp(context.Background(), lagging.room)
+		return nil
+	},
+	"a published write's loss check": laggingRoom.judgePublishedLoss,
 }
 
 func TestASettlementFinishesWhileItsRoomsCatchUpWaitsForAConnection(t *testing.T) {
 	t.Parallel()
-	for _, waiter := range []struct {
-		name    string
-		catchUp func(lagging laggingRoom) error
-	}{
-		{"a background catch-up", func(lagging laggingRoom) error {
-			lagging.service.catchUps.catchUp(context.Background(), lagging.room)
-			return nil
-		}},
-		{"a published write's loss check", func(lagging laggingRoom) error {
-			return lagging.judgePublishedLoss(&lossCheck{}, nil)
-		}},
-	} {
-		t.Run(waiter.name, func(t *testing.T) {
-			t.Parallel()
-			lagging := newLaggingRoom(t)
-			service, room := lagging.service, lagging.room
+	for name, catchUp := range poolCatchUps {
+		for when, busy := range map[string]bool{"of a free room": false, "of a room that was busy": true} {
+			t.Run(name+" "+when, func(t *testing.T) {
+				t.Parallel()
+				lagging := newLaggingRoom(t)
+				service, room := lagging.service, lagging.room
+				call := func() error { return catchUp(lagging) }
 
-			rooms := lagging.roomsPool(t)
-			var workers sync.WaitGroup
-			release := holdRoomsPool(t, service.persistence.pgVersioned())
-			testcleanup.Add(t, func() {
+				var workers sync.WaitGroup
+				var caughtUp <-chan error
+				freeRoom := func() {}
+				if busy {
+					freeRoom = lagging.holdCatchUp(t, &workers)
+					caughtUp = startWaiting(t, &workers, name, call)
+				}
+				release := holdRoomsPool(t, service.persistence.pgVersioned())
+				testcleanup.Add(t, func() {
+					release()
+					workers.Wait()
+				})
+				lagging.requests.rooms.Store(lagging.roomsPool(t))
+				freeRoom()
+				if !busy {
+					answers := make(chan error, 1)
+					workers.Go(func() { answers <- call() })
+					caughtUp = answers
+				}
+				testwait.Receive(t, name+" to ask for a connection of the rooms pool", lagging.requests.asked)
+
+				settled := make(chan settleOutcome, 1)
+				workers.Go(func() { settled <- settleAtOnce(context.Background(), service, room) })
+				if outcome := testwait.Receive(t, "the settlement to finish while every rooms connection is held", settled); outcome.err != nil {
+					t.Fatalf("settle the room: %v", outcome.err)
+				}
+				if roomBehind(t, service, room) {
+					t.Fatal("the settlement left the room behind its stored head")
+				}
+				select {
+				case err := <-caughtUp:
+					t.Fatalf("%s ended (%v) before a rooms connection was free, so nothing here is tested", name, err)
+				default:
+				}
+
 				release()
-				workers.Wait()
+				if err := testwait.Receive(t, name+" to finish once a rooms connection is free", caughtUp); err != nil {
+					t.Fatal(err)
+				}
 			})
-			lagging.requests.rooms.Store(rooms)
-			caughtUp := make(chan error, 1)
-			workers.Go(func() { caughtUp <- waiter.catchUp(lagging) })
-			testwait.Receive(t, waiter.name+" to ask for a connection of the rooms pool", lagging.requests.asked)
-
-			settled := make(chan settleOutcome, 1)
-			workers.Go(func() { settled <- lagging.settle(context.Background(), room) })
-			if outcome := testwait.Receive(t, "the settlement to finish while every rooms connection is held", settled); outcome.err != nil {
-				t.Fatalf("settle the room: %v", outcome.err)
-			}
-			if roomBehind(t, service, room) {
-				t.Fatal("the settlement left the room behind its stored head")
-			}
-			select {
-			case err := <-caughtUp:
-				t.Fatalf("%s ended (%v) before a rooms connection was free, so nothing here is tested", waiter.name, err)
-			default:
-			}
-
-			release()
-			if err := testwait.Receive(t, waiter.name+" to finish once a rooms connection is free", caughtUp); err != nil {
-				t.Fatal(err)
-			}
-		})
+		}
 	}
 }
 
 func TestABusyRoomsCatchUpLeavesTheRoomsConnectionsToOtherDocuments(t *testing.T) {
 	t.Parallel()
-	for _, caller := range []struct {
-		name  string
-		busy  func(lagging laggingRoom, loss *lossCheck) error
-		again func(lagging laggingRoom, loss *lossCheck) error
-	}{
-		{
-			name: "a background catch-up",
-			busy: func(lagging laggingRoom, _ *lossCheck) error {
-				lagging.service.catchUps.catchUp(context.Background(), lagging.room)
-				return nil
-			},
-			again: func(lagging laggingRoom, _ *lossCheck) error {
-				wake := lagging.service.catchUps.wakeIn()
-				if wake <= 0 {
-					return fmt.Errorf("the catch-ups that found the room busy armed no retry (wakeIn = %s)", wake)
-				}
-				lagging.clock.Advance(wake)
-				lagging.service.catchUps.woke(context.Background())
-				if wake := lagging.service.catchUps.wakeIn(); wake != 0 {
-					return fmt.Errorf("the retry of a room no longer busy left another armed (wakeIn = %s)", wake)
-				}
-				return nil
-			},
-		},
-		{
-			name:  "a published write's loss check",
-			busy:  func(lagging laggingRoom, loss *lossCheck) error { return lagging.judgePublishedLoss(loss, []int{1}) },
-			again: func(lagging laggingRoom, loss *lossCheck) error { return lagging.judgePublishedLoss(loss, []int{1}) },
-		},
-	} {
-		t.Run(caller.name, func(t *testing.T) {
+	for name, catchUp := range poolCatchUps {
+		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			ctx := testwait.Context(t)
 			lagging := newLaggingRoom(t)
 			service, room := lagging.service, lagging.room
-			loss := lagging.lossOfStoredAndUnstoredText(t)
-			read := createIssueDocument(t, lagging.database, 2, "Read elsewhere.\n")
-			settled := createIssueDocument(t, lagging.database, 3, "Settled elsewhere.\n")
-			seedServiceText(t, lagging.other, read, "Read elsewhere.\n")
+			settled := createIssueDocument(t, lagging.database, 2, "Settled elsewhere.\n")
 			seedServiceText(t, lagging.other, settled, "Settled elsewhere.\n")
 
-			rooms := lagging.roomsPool(t)
 			var workers sync.WaitGroup
 			release := lagging.holdCatchUp(t, &workers)
-			lagging.requests.rooms.Store(rooms)
-			callers := rooms.Config().MaxConns
-			ended := make(chan error, callers)
-			for range callers {
-				workers.Go(func() { ended <- caller.busy(lagging, loss) })
+			rooms := lagging.roomsPool(t)
+			var waiting []<-chan error
+			for range rooms.Config().MaxConns {
+				waiting = append(waiting, startWaiting(t, &workers, name, func() error { return catchUp(lagging) }))
 			}
-			for range callers {
-				testwait.Receive(t, "as many of "+caller.name+" as the rooms pool has connections to take one each", lagging.requests.taken)
-			}
+			testwait.Eventually(t, "the callers that wait for the busy room to hold no rooms connection", func() bool {
+				return rooms.Stat().AcquiredConns() == 0
+			})
 
-			if text, err := service.Text(ctx, read); err != nil || !strings.Contains(text, "Read elsewhere.") {
-				t.Fatalf("read another document while the room is busy = %q, %v", text, err)
-			}
-			if service.srv.GetDoc(settled) != nil {
-				t.Fatal("the other document to settle is loaded already, so its settlement needs no rooms connection")
-			}
-			if outcome := lagging.settle(ctx, settled); outcome.err != nil {
+			lagging.requests.rooms.Store(rooms)
+			elsewhere := make(chan settleOutcome, 1)
+			workers.Go(func() { elsewhere <- settleAtOnce(ctx, service, settled) })
+			if outcome := testwait.Receive(t, "the settlement of another document while the room is busy", elsewhere); outcome.err != nil {
 				t.Fatalf("settle another document while the room is busy: %v", outcome.err)
 			}
-			if service.srv.GetDoc(settled) == nil {
-				t.Fatal("the settlement of the other document loaded no room, so nothing here is tested")
+			if len(lagging.requests.taken) == 0 {
+				t.Fatal("the settlement of the other document took no rooms connection, so nothing here is tested")
 			}
-			for range callers {
-				if err := testwait.Receive(t, caller.name+" to end while the room is busy", ended); err != nil {
+
+			before := lagging.requests.count.Load()
+			release()
+			for _, answered := range waiting {
+				if err := testwait.Receive(t, name+" to end once the room is free", answered); err != nil {
 					t.Fatal(err)
 				}
 			}
-			if !roomBehind(t, service, room) {
-				t.Fatal("the busy room reached its stored head, so nothing here is tested")
-			}
-
-			release()
-			if err := caller.again(lagging, loss); err != nil {
-				t.Fatal(err)
+			if asked := lagging.requests.count.Load() - before; asked != int64(len(waiting)) {
+				t.Errorf("%d callers asked for a rooms connection %d times once the room was free, want once each", len(waiting), asked)
 			}
 			if roomBehind(t, service, room) {
-				t.Fatalf("%s tried again once the room was free left it behind its stored head", caller.name)
+				t.Fatalf("%s left the room behind its stored head", name)
 			}
 		})
 	}
 }
 
-func TestASettlementWaitsForItsBusyRoom(t *testing.T) {
+func TestAnEditAnswersWithinItsTimeWhileACatchUpHoldsItsRoom(t *testing.T) {
 	t.Parallel()
-	ctx := testwait.Context(t)
 	lagging := newLaggingRoom(t)
+	var published *liveWrite
+	lagging.service.beforePublish = func(write *liveWrite) { published = write }
 	var workers sync.WaitGroup
-	release := lagging.holdCatchUp(t, &workers)
-	settling, settled := make(chan uint64, 1), make(chan settleOutcome, 1)
-	workers.Go(func() {
-		settling <- goroutinetest.ID()
-		settled <- lagging.settle(ctx, lagging.room)
-	})
-	settler := testwait.Receive(t, "the settlement to start", settling)
-	testwait.UntilBeforeAnswer(t, "the settlement to wait for the room's catch-up", "the settlement", settled, func() (string, bool) {
-		trace, live := goroutinetest.Trace(settler)
-		return trace, live && strings.Contains(trace, "[sync.Mutex.Lock") && strings.Contains(trace, ").catchUpRoom(")
+	lagging.holdCatchUp(t, &workers)
+	answered := startWaiting(t, &workers, "the edit", func() error {
+		_, err := joinedApplyOps(lagging.service, lagging.room, []model.EditOp{{Op: "replace", Find: "First.", With: "First, edited."}},
+			model.Actor{Kind: "session", ID: "session-0123456789abcdef"}, nil)
+		return err
 	})
 
+	requireDueAt(t, lagging.clock, "the edit's check for lost text", lagging.clock.Now().Add(publishedLossTimeout))
+	lagging.clock.Advance(time.Nanosecond)
+	if err := testwait.Receive(t, "the edit to answer while the catch-up holds the room", answered); err != nil {
+		t.Fatalf("edit a document whose room is busy: %v", err)
+	}
+	if published.lostVerdict {
+		t.Errorf("the edit says that it lost %v, want no verdict from a room that it could not read", published.lost)
+	}
+	if logged := lagging.logs.String(); !strings.Contains(logged, "wait for the room's other catch-up") {
+		t.Errorf("the server's log = %q, want it to name the wait that ended", logged)
+	}
+}
+
+func TestASettlementEndsWithItsCallerWhileACatchUpHoldsItsRoom(t *testing.T) {
+	t.Parallel()
+	const limit = 5 * time.Second
+	lagging := newLaggingRoom(t)
+	ctx, cancel := lagging.clock.WithTimeout(context.Background(), limit)
+	defer cancel()
+	var workers sync.WaitGroup
+	release := lagging.holdCatchUp(t, &workers)
+	settled := startWaiting(t, &workers, "the settlement", func() settleOutcome { return settleAtOnce(ctx, lagging.service, lagging.room) })
+
+	lagging.clock.Advance(limit)
+	outcome := testwait.Receive(t, "the settlement to end while the catch-up holds the room", settled)
+	if !errors.Is(outcome.err, context.DeadlineExceeded) || outcome.next != settleOutOfBudget {
+		t.Fatalf("the settlement ended with %v and next step %v, want the end of its caller's time", outcome.err, outcome.next)
+	}
+
 	release()
-	if outcome := testwait.Receive(t, "the settlement to finish once the room is free", settled); outcome.err != nil {
-		t.Fatalf("settle the room: %v", outcome.err)
+	if outcome := settleAtOnce(testwait.Context(t), lagging.service, lagging.room); outcome.err != nil {
+		t.Fatalf("settle the room once it is free: %v", outcome.err)
 	}
 	if roomBehind(t, lagging.service, lagging.room) {
 		t.Fatal("the settlement left the room behind its stored head")

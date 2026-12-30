@@ -464,14 +464,7 @@ func TestABusyRoomDoesNotBlockRelayedDeliveryToAnotherRoom(t *testing.T) {
 	otherAlice := other.openReader(t, pair.serverA, "alice")
 	otherBob := other.openReader(t, pair.serverB, "bob")
 	awaitRelayRoom(t, pair.taskB, other.artifactID)
-	instance := pair.taskB.instanceOf(pair.taskB.srv.GetDoc(pair.artifactID))
-	instance.catchUp.Lock()
-	held := true
-	testcleanup.Add(t, func() {
-		if held {
-			instance.catchUp.Unlock()
-		}
-	})
+	release := holdCatchUpLock(t, pair.taskB, pair.artifactID)
 
 	editAsBrowser(t, pair.taskA, pair.artifactID, alice, "First.\n\nSecond.\n\nThe busy room's edit.\n")
 	waitForLandedAppends(t, pair.taskA, pair.artifactID)
@@ -481,8 +474,7 @@ func TestABusyRoomDoesNotBlockRelayedDeliveryToAnotherRoom(t *testing.T) {
 	if strings.Contains(peerMarkdown(bob), "The busy room's edit.") {
 		t.Fatal("the busy room applied its relay while its catch-up lock was held")
 	}
-	instance.catchUp.Unlock()
-	held = false
+	release()
 	awaitStoredText(t, pair, bob, "after the busy room's catch-up was released")
 }
 

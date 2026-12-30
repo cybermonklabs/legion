@@ -6,6 +6,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -50,7 +51,12 @@ func (s *Service) recordPublishedLoss(write *liveWrite, written *crdt.Doc) {
 	}
 	ctx, cancel := s.clock.WithTimeout(context.Background(), publishedLossTimeout)
 	defer cancel()
-	lost, err := s.lostAtStoredHead(ctx, write, written)
+	rooms, err := s.store.Pool.Rooms()
+	if err != nil {
+		s.log().Warn("dispatch: reach the document store to judge a published write's text", "room", write.artifactID, "error", err)
+		return
+	}
+	lost, err := s.lostAtStoredHead(ctx, rooms, write, written)
 	if err != nil {
 		s.log().Warn("dispatch: read a published write's text back from the document", "room", write.artifactID, "error", LoggedError(err))
 		return
@@ -58,12 +64,15 @@ func (s *Service) recordPublishedLoss(write *liveWrite, written *crdt.Doc) {
 	write.lost, write.lostVerdict = lost, true
 }
 
-func (s *Service) lostAtStoredHead(ctx context.Context, write *liveWrite, written *crdt.Doc) ([]int, error) {
+func (s *Service) lostAtStoredHead(ctx context.Context, rooms *pgxpool.Pool, write *liveWrite, written *crdt.Doc) ([]int, error) {
 	room := write.artifactID
 	if live := s.residentRoomForWrite(write); live != nil {
-		outcome, err := s.catchUpRoomFromPool(ctx, room, live)
+		outcome, err := s.catchUpRoomFromPool(ctx, rooms, room, live)
 		if outcome == catchUpReplaced {
 			s.catchUps.request(room, catchUpAsked)
+		}
+		if err != nil && ctx.Err() != nil {
+			return nil, err
 		}
 		current := err == nil && (outcome == catchUpCurrent || outcome == catchUpApplied)
 		if current {
@@ -78,7 +87,7 @@ func (s *Service) lostAtStoredHead(ctx context.Context, write *liveWrite, writte
 		}
 	}
 	if written != nil && len(write.versions) > 0 {
-		stored, deletes, err := s.readStoredHeadAndDeletes(ctx, room)
+		stored, deletes, err := currentHistoryHead(ctx, rooms, room)
 		if err != nil {
 			return nil, err
 		}

@@ -443,7 +443,7 @@ func (h outageHolder) lapse(t *testing.T, roles ...string) {
 
 func requireSecondProcessRefused(t *testing.T, rig *privateRig, role string) {
 	t.Helper()
-	answer := rig.callShared(t, http.MethodPost, "/v1/roles/set", string(mustJSON(t, map[string]any{"session_id": privIntruder, "role": role, "client_instance_id": "another-process", "soft": true})))
+	answer := rig.call(t, http.MethodPost, rig.namedToken(privIntruder, "INFRA"), "/v1/roles/set", string(mustJSON(t, map[string]any{"session_id": privIntruder, "role": role, "client_instance_id": "another-process", "soft": true})))
 	requireStatus(t, answer, http.StatusConflict, "the second process's claim of "+role)
 }
 
