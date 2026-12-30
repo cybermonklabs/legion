@@ -94,7 +94,7 @@ function RefusedAct({
       className={`absolute top-full right-0 z-10 flex w-max max-w-64 flex-wrap items-center gap-x-2 rounded-md border px-2 py-1 md:max-w-96 ${pageHairBorder} ${pagePaperBg}`}
       data-inbox-turn-refusal=""
     >
-      <span className={`text-xs ${dangerText}`} role="alert">
+      <span className={`text-xs wrap-anywhere ${dangerText}`} role="alert">
         {failure.message}
       </span>
       {failure.retryable ? (

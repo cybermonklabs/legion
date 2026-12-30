@@ -2078,6 +2078,43 @@ test("a refused Resolve in the Threads tab says why under its line at 1440 and 3
   }
 });
 
+test("a refused Resolve's reason of one unbroken word of 120 letters breaks inside the card at 390 px", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: ISSUE_TITLE });
+  const comment = await createComment(issue.key, {
+    body: "Mirror 390 caught up after the restart, and its first checkpoint matched the ledger.",
+  });
+  const reason = Array.from({ length: 120 }, (_, at) => "0123456789abcdef"[at % 16]).join("");
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.route(`**/api/v1/comments/${comment.id}/resolve`, (route) =>
+      route.fulfill({ json: { code: "CONFLICT", error: reason }, status: 409 })
+    );
+    await page.setViewportSize({ height: 844, width: 390 });
+    await page.goto(threadsAt(issue.key, comment.id));
+    await pane(page).getByRole("button", { exact: true, name: "Resolve" }).click();
+    const words = pane(page).locator("[data-inbox-turn-refusal]").getByRole("alert");
+    await expect(words).toHaveText(reason);
+    const card = await pane(page).locator("article").boundingBox();
+    if (card === null) throw new Error("the card is not drawn");
+    const ends = await words.evaluate((alert) => {
+      const range = document.createRange();
+      range.selectNodeContents(alert);
+      return [...range.getClientRects()].map((rect) => rect.right);
+    });
+    expect(ends.length, "the reason's words are drawn").toBeGreaterThan(0);
+    expect(
+      Math.max(...ends),
+      "no line of the reason ends past the card's right edge"
+    ).toBeLessThanOrEqual(card.x + card.width);
+  } finally {
+    await alice.close();
+  }
+});
+
 const PLAN_REFUSAL = "only the plan holder's current architect can write the plan";
 const LOST_ACCEPT = "Accepted, but another edit removed the new text from the document.";
 
