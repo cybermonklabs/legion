@@ -321,7 +321,7 @@ func TestAnApprovalCarriesAcrossTheRemovalOfTheServerOwnedAskAttributes(t *testi
 	t.Run("a version's own text is the stored bytes a person approved", func(t *testing.T) {
 		for _, document := range []approvedDocument{one, two} {
 			var stored string
-			if err := database.QueryRow(ctx, `select markdown from artifact_versions where artifact_id = $1::uuid and number = $2`, document.id, document.version).Scan(&stored); err != nil {
+			if err := database.QueryRow(ctx, `select case when markdown is not null then markdown else artifact_version_text(artifact_id, number) end from artifact_versions where artifact_id = $1::uuid and number = $2`, document.id, document.version).Scan(&stored); err != nil {
 				t.Fatalf("read %s's version %d: %v", document.name, document.version, err)
 			}
 			var version struct {
@@ -546,44 +546,6 @@ func requireSuperseded(t *testing.T, ctx context.Context, p *dispatchProcess, da
 		t.Errorf("%s (%s) left the document reading %+v, want its approval superseded", what, document.name, approval)
 	}
 	settledDocument(t, ctx, p, database, document.id)
-}
-
-func requireBlockInStepWithRow(t *testing.T, ctx context.Context, database *pgx.Conn, markdown, blockID, rowDocument, copied string) {
-	t.Helper()
-	var askID, state string
-	var answer []byte
-	if err := database.QueryRow(ctx, `select id::text, state, answer from asks where block_artifact_id = $1::uuid and block_id = $2`,
-		rowDocument, blockID).Scan(&askID, &state, &answer); err != nil {
-		t.Fatalf("read the ask row of the block %s: %v", blockID, err)
-	}
-	want := map[string]any{"state": state}
-	if state == "answered" && answer != nil {
-		var row struct {
-			User     string    `json:"user"`
-			Selected []string  `json:"selected"`
-			Text     *string   `json:"text"`
-			At       time.Time `json:"at"`
-		}
-		if err := json.Unmarshal(answer, &row); err != nil {
-			t.Fatalf("decode the answer of the block %s's ask: %v: %s", blockID, err, answer)
-		}
-		want["answered_by"], want["answered_at"], want["selected"] = row.User, asks.AnsweredAtValue(row.At), row.Selected
-		if row.Text != nil {
-			want["answer"] = *row.Text
-		}
-	}
-	if copied != "" {
-		want["copied_from"], want["copied_from_document"] = askID, copied
-	}
-	block := storedAskBlock(t, markdown, blockID)
-	for _, name := range []string{"state", "answered_by", "answered_at", "selected", "answer", "invalid", "copied_from", "copied_from_document"} {
-		wanted, isWanted := want[name]
-		got, held := block.Attrs.Block[name]
-		if held != isWanted || (isWanted && mustJSON(t, got) != mustJSON(t, wanted)) {
-			t.Errorf("while both builds serve the block %s holds %s=%s (held %t), want %s (held %t), as its asks row holds it",
-				blockID, name, mustJSON(t, got), held, mustJSON(t, wanted), isWanted)
-		}
-	}
 }
 
 const lonelyAsk = ":::ask{#lonely urgency=\"med\" multiple=\"false\"}\nIs it lonely?\n\n- Yes: It is.\n- No: It is not.\n:::\n"
