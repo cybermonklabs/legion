@@ -20,11 +20,17 @@ func TestTheChildArchitectRetryWayBackKeepsOtherProjectsAndWork(t *testing.T) {
 		remove                     bool
 		id                         int64
 		before                     string
+		after                      string
 	}{
 		{name: "automatic retry", kind: "supervise", issue: "LEGION-2", payload: retry, remove: true},
 		{name: "failed architect notice", kind: "notice", issue: "LEGION-2", payload: failed, remove: true},
 		{name: "ordinary start", kind: "supervise", issue: "LEGION-2", payload: `{"op":"start","role":"architect","tree":"LEGION-1","generation":3}`},
 		{name: "ordinary failure notice", kind: "notice", issue: "LEGION-2", payload: notice},
+		{name: "named architect worker failure", kind: "notice", issue: "LEGION-2",
+			payload: `{"kind":"worker-died","role":"architect","claim":"legion-legion-legion-2-task-local"}`,
+			after:   `{"kind": "worker-died", "role": "architect"}`},
+		{name: "another project's named architect worker failure", kind: "notice", issue: "OTHER-2",
+			payload: `{"kind":"worker-died","role":"architect","claim":"legion-other-other-2-task-local"}`},
 		{name: "different project retry", kind: "supervise", issue: "OTHER-2", payload: retry},
 		{name: "same prefix project notice", kind: "notice", issue: "LEGIONX-2", payload: failed},
 	}
@@ -72,7 +78,11 @@ func TestTheChildArchitectRetryWayBackKeepsOtherProjectsAndWork(t *testing.T) {
 		for _, row := range rows {
 			var got string
 			err := pool.QueryRow(ctx, `select payload::text from outbox where id = $1`, row.id).Scan(&got)
-			want(row.name, got, row.before, row.remove, err)
+			expected := row.before
+			if after && row.after != "" {
+				expected = row.after
+			}
+			want(row.name, got, expected, row.remove, err)
 		}
 		for _, receipt := range receipts {
 			var got string

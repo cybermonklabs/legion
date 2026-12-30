@@ -374,6 +374,10 @@ func checkFailedOutsideArchitectTask(t *testing.T, role, agent string, ownArchit
 		}
 	}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.Path == "/api/v2/openapi" {
+			writeOutsideTaskTestJSON(t, w, json.RawMessage(`{"paths":{"/api/v2/issues/{key}/runs/{run}/reports":{"put":{}}}}`))
+			return
+		}
 		var binding report.Binding
 		if r.Method != http.MethodPut || r.URL.Path != "/api/v2/issues/"+source+"/runs/"+custodyTestAttempt+"/launches/1" ||
 			json.NewDecoder(r.Body).Decode(&binding) != nil || binding.TeamRun != team || binding.BindingID == "" ||
