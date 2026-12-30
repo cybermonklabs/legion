@@ -22,7 +22,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		NoCommand: "program-only:workflow-wait",
 		IDs:       &core.IdRoute{Reason: "the full UUID of the exact wait this acknowledgement settles"},
 		Refusals: []apicode.Refusal{
-			core.UndeclaredKeyRefusal, core.IssueMissingRefusal, core.AskInvalidRefusal,
+			core.OwnerBusyRefusal, core.UndeclaredKeyRefusal, core.IssueMissingRefusal, core.AskInvalidRefusal,
 			runReportInputRefusal, runReportForbiddenRefusal, runReportConflictRefusal,
 			{Condition: apicode.WorkflowWaitAbsent, Code: apicode.WorkflowWaitMissing},
 			{Condition: apicode.WorkflowWaitCallerWrong, Code: apicode.RoleHolderForbidden},
