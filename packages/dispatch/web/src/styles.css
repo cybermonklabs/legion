@@ -907,6 +907,19 @@ html[data-issue-page-drawn]
   --tw-prose-td-borders: var(--color-prose-td-borders);
 }
 
+.agent-code-diff .proof-code-token {
+  color: var(--code-dark);
+}
+
+@media (prefers-color-scheme: light) {
+  .agent-code-diff .proof-code-token {
+    color: var(--code-light);
+  }
+}
+.agent-code-diff :where([data-kind="added"], [data-kind="removed"]) .proof-code-token {
+  color: inherit;
+}
+
 .dispatch-markdown .proof-code-token {
   color: var(--code-dark);
 }

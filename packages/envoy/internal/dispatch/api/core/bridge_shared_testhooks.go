@@ -15,6 +15,7 @@ import (
 	pgx "github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/dispatchwire"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
@@ -52,6 +53,7 @@ type ApiRouteFieldsForTest struct {
 	Successor           Successor
 	Version             ApiVersion
 	Columns             bool
+	Ref                 RouteRef
 	RouteRow            RouteRow
 }
 
@@ -60,6 +62,8 @@ type ApiRouteForTest = ApiRoute
 var ApiRoutePolicyForTest = ApiRoute.Policy
 
 func ApiRouteRefForTest(v *ApiRoute) *RouteRef { return &v.Ref }
+
+var ApiRouteRefusalFormForTest = ApiRoute.RefusalFormForAPI
 
 func ApiRouteRouteRowForTest(v *ApiRoute) RouteRow { return v.RouteRow }
 
@@ -237,8 +241,6 @@ const CloseOutcomeClosedForTest = closeOutcomeClosed
 
 const CloseOutcomeRefusedForTest = closeOutcomeRefused
 
-var CodePairForTest = CodePair
-
 var CollectDeclaredMembersForTest = collectDeclaredMembers
 
 type CommentInputForTest = CommentInput
@@ -258,6 +260,14 @@ const CompressedEncodingForTest = CompressedEncoding
 const CompressibleMinimumForTest = CompressibleMinimum
 
 const ControllerRuleForTest = ControllerRuleForAPI
+
+var CountAuthorFirstForTest = countAuthorFirst
+
+const SearchNobodysItemForTest = searchNobodysItem
+
+func SearchBM25AuthorCountForTest(count string) string {
+	return searchBM25AuthorCount(count, searchBM25ReadParams(searchSince))
+}
 
 var CountBM25ForTest = countBM25
 
@@ -459,8 +469,6 @@ var FailedAttemptTimesSQLForTest = failedAttemptTimesSQL
 var FootnoteParseOfForTest = footnoteParseOf
 
 type GoingActionV2ForTest = GoingActionV2
-
-const GoingActionsPathForTest = goingActionsPath
 
 const GoingCataloguePathForTest = GoingCataloguePath
 
@@ -679,6 +687,12 @@ const MessageDeliveryColumnsForTest = MessageDeliveryColumns
 
 type MessageRecoveryForTest = MessageRecovery
 
+type MountFieldsForTest struct {
+	Policy  *apirefusal.RoutePolicy
+	Route   *ApiRoute
+	Version ApiVersion
+}
+
 type MyReviewsReadForTest = MyReviewsRead
 
 func NamedTargetDocumentForTest(v *NamedTarget) string { return v.Document }
@@ -688,7 +702,7 @@ var NatsExitWaitArmForTest = (*NatsExitWait).Arm
 const NearCopyNotMadeBoundForTest = NearCopyNotMadeBound
 
 func NewApiRouteForTest(f ApiRouteFieldsForTest) *ApiRoute {
-	return &ApiRoute{ApproveApprovalAsks: f.ApproveApprovalAsks, ApproveStates: f.ApproveStates, Delegation: f.Delegation, Successor: f.Successor, Version: f.Version, Columns: f.Columns, RouteRow: f.RouteRow}
+	return &ApiRoute{ApproveApprovalAsks: f.ApproveApprovalAsks, ApproveStates: f.ApproveStates, Delegation: f.Delegation, Successor: f.Successor, Version: f.Version, Columns: f.Columns, Ref: f.Ref, RouteRow: f.RouteRow}
 }
 
 func NewCheckStatePullRequestForTest(f CheckStatePullRequestFieldsForTest) *checkStatePullRequest {
@@ -719,6 +733,10 @@ func NewLiveKindForTest(f LiveKindFieldsForTest) *LiveKind {
 
 func NewLiveSubscriptionStreamForTest(f LiveSubscriptionStreamFieldsForTest) *LiveSubscriptionStream {
 	return &LiveSubscriptionStream{Socket: f.Socket}
+}
+
+func NewMountForTest(f MountFieldsForTest) *Mount {
+	return &Mount{Policy: f.Policy, Route: f.Route, Version: f.Version}
 }
 
 func NewParentChangeForTest(f ParentChangeFieldsForTest) *parentChange {
@@ -1051,8 +1069,6 @@ func RelaySubscriptionHeadForTest(v *RelaySubscription) int64 { return v.Head }
 
 type RelayedEventForTest = RelayedEvent
 
-var RenderCodeForTest = RenderCode
-
 var ReplayKeptMembersForTest = replayKeptMembers
 
 type RequestBodyForTest = RequestBodyForAPI
@@ -1180,6 +1196,8 @@ var ScopedCommentSideTablesQueryForTest = scopedCommentSideTablesQuery
 var ScopelessCredentialForTest = scopelessCredential
 
 var SearchBM25AnyWordForTest = searchBM25AnyWord
+
+const SearchBM25AuthorForTest = searchBM25Author
 
 var SearchBM25CountArgumentsForTest = searchBM25CountArguments
 
@@ -1412,6 +1430,8 @@ type StatusChangeAnswerForTest = StatusChangeAnswer
 
 type StatusChangeEntryForTest = StatusChangeEntry
 
+type StatusChangeRecoveryForTest = StatusChangeRecovery
+
 type StepPathForTest = StepPath
 
 type StoredEndFieldsForTest struct {
@@ -1493,5 +1513,7 @@ var WriteIssueClaimForTest = writeIssueClaim
 var WriteReasoningNodesForTest = WriteReasoningNodes
 
 type WriteRecipientFieldsForTest = writeRecipientFields
+
+var ErrSearchOutOfTimeForTest = errSearchOutOfTime
 
 var AdmitCallerForTest = AdmitCaller

@@ -16,13 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-// A loadable spec whose earlier versions leave too many deleted items for the conversion's next
-// write is rebuilt through the upload's own path. An ordinary live writer, even one naming the
-// step's actor, still refuses that result. A process that does not answer whether it holds a room
-// rolls the issue's whole pass back, without retirement or lost debt. Once it leaves, the pass
-// converts every section, retires the decisions document and owes nothing. Every saved version,
-// existing block id, comment anchor and margin record survives the spec's rebuilt history.
-//
 // If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // it holds a history of about a million CRDT items, as the upload regression does.
@@ -208,8 +201,11 @@ func TestTheDecisionsStepRebuildsASpecWhoseNextWritePassesTheDecodeCap(t *testin
 		}
 	})
 
-	leave := silentMember(t, service)
 	t.Run("a room that may be open rolls back the pass and keeps its debt", func(t *testing.T) {
+		service.afterForkRead = onFirst(issue.spec, func() {
+			registerProcess(t, service.store, service.buildCommit+"-next")
+		})
+		defer func() { service.afterForkRead = nil }()
 		step := NewDecisionStep(issue.database, "", nil)
 		step.UseDocuments(service)
 		pass, err := step.RestoreAndConvert(ctx, "DOC", true, false)
@@ -234,10 +230,9 @@ func TestTheDecisionsStepRebuildsASpecWhoseNextWritePassesTheDecodeCap(t *testin
 		if after := historyCountOf(t, service, issue.spec); after != historyBefore {
 			t.Errorf("the refused pass leaves spec history %+v, want unchanged %+v", after, historyBefore)
 		}
-		rebuildRefused(t, service, issue.spec, "the decisions step beside a process that does not answer", pass.Failed[0].Err,
-			roomUnanswered, "The decisions step will try again on its next tick", historyBefore)
+		rebuildRefused(t, service, issue.spec, "the decisions step beside another build", pass.Failed[0].Err,
+			roomOtherBuild, "The decisions step will try again on its next tick", historyBefore)
 	})
-	leave()
 
 	result := issue.run(true)
 	if len(result.Restored) != 0 || result.Decisions != 2 || result.Dropped != 0 || result.Readings != 0 || result.Left != 0 || !result.Retired {
