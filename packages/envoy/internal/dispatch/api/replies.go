@@ -367,27 +367,21 @@ func (s *server) readMyReplies(r *http.Request, caller model.Actor, read myRepli
 		after = nil
 	}
 	wantReply, wantAgent := read.reply, read.agent && read.issue == "" && read.artifact == nil
-	var credential model.Actor
-	if wantReply || after != nil {
-		var admitted bool
-		if credential, _, admitted = core.AdmittedCallerOf(r); !admitted {
-			return displaymodel.MyRepliesResponse{}, core.ErrNoAdmittedCaller
-		}
-	}
 
 	login := model.CanonicalLogin(caller.ID)
 	response := displaymodel.MyRepliesResponse{Rows: []displaymodel.MyReplyRow{}, Offset: offset}
 	if limit != nil {
 		response.Limit = *limit
 	}
-	tx, err := s.Deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	tx, err := s.Deps.Store.Pool.Snapshot(ctx)
 	if err != nil {
 		return displaymodel.MyRepliesResponse{}, fmt.Errorf("read my replies: %w", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	var visibility []byte
 	if wantReply || after != nil {
-		viewer, err := access.Resolve(ctx, tx, credential)
+		var viewer model.Viewer
+		ctx, viewer, err = core.SnapshotViewerOf(ctx, tx)
 		if err != nil {
 			return displaymodel.MyRepliesResponse{}, err
 		}

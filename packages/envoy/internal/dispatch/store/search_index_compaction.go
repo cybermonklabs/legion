@@ -140,10 +140,10 @@ func (s *Store) CompactSearchIndex(ctx context.Context, index string) (step Sear
 	ctx = poolguard.WithTransactionTracking(ctx)
 	lockTimeout := cmp.Or(s.searchIndexStepLockTimeout, SearchIndexStepLockTimeout)
 	idleTimeout := cmp.Or(s.searchIndexStepIdleTimeout, SearchIndexStepIdleTimeout)
-	tx, err := s.Pool.BeginTx(ctx, pgx.TxOptions{BeginQuery: "begin; set local application_name = " + QuoteLiteral(SearchIndexStepApplicationName) +
-		"; " + StatementTimeoutSetting(cmp.Or(s.searchIndexStepTimeout, SearchIndexStepTimeout)) +
-		"; set local " + idleTransactionSetting + " = " + strconv.FormatInt(AtLeastMilliseconds(idleTimeout), 10) +
-		"; set local lock_timeout = " + strconv.FormatInt(AtLeastMilliseconds(lockTimeout), 10)})
+	tx, err := s.Pool.BeginSet(ctx, pgx.TxOptions{}, "set local application_name = "+QuoteLiteral(SearchIndexStepApplicationName)+
+		"; "+StatementTimeoutSetting(cmp.Or(s.searchIndexStepTimeout, SearchIndexStepTimeout))+
+		"; set local "+idleTransactionSetting+" = "+strconv.FormatInt(AtLeastMilliseconds(idleTimeout), 10)+
+		"; set local lock_timeout = "+strconv.FormatInt(AtLeastMilliseconds(lockTimeout), 10))
 	if err != nil {
 		return step, fmt.Errorf("begin a compaction step of %s: %w", index, err)
 	}

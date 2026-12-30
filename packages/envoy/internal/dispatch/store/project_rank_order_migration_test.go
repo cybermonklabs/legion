@@ -471,7 +471,7 @@ func TestTheOneBoardOrderDownMigrationRestoresTheReleaseBefore(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := database.Pool.Exec(ctx, string(down)); err != nil {
+	if err := runScript(ctx, database, string(down)); err != nil {
 		t.Fatalf("run the down migration: %v", err)
 	}
 	if after := projectRowsAsStored(t, database); after != projects {

@@ -1135,8 +1135,8 @@ account whose pods may end the trades of every pod that account registers. An ac
 itself is the common case of an account whose pods may not.
 
 An account `BROKER_EXCHANGE_READ_ACCOUNTS` lists (below) is refused `409 SESSION_FIXED`, as is an
-account whose `BROKER_EXCHANGE_ACCOUNTS` or `BROKER_EXCHANGE_JOB_ACCOUNTS` entry fixes a session:
-such an entry fixes the session its tokens name, so its pods need no registration.
+account whose `BROKER_EXCHANGE_ACCOUNTS` or `BROKER_EXCHANGE_JOB_ACCOUNTS` entry fixes a session, or
+a list of them: such an entry fixes the names its tokens carry, so its pods need no registration.
 A daemon that stops registering costs its pods their writes within the registration's own retention
 (24 hours past the last write). Do not list such an account in `BROKER_API_ACCOUNTS` as well: that
 is the separate list of the callers that relay a person's decisions and read tokens back.
@@ -1810,6 +1810,21 @@ wherever a token that names no project may. An entry that fixes no session takes
 trade names, and the broker refuses a trade that names none; a daemon may register a pod of a job
 account whose entry fixes none (above).
 
+An entry of `BROKER_EXCHANGE_JOB_ACCOUNTS` may fix several sessions, for an account whose pod works
+under more than one name. Its session field then lists them, joined by `>`, a character no session
+name may hold:
+
+```sh
+BROKER_EXCHANGE_JOB_ACCOUNTS='system:serviceaccount:example-ns:example-probe=public=example-probe>example-probe-sender'
+```
+
+Each trade of the account names one session of the list, and its token names that session alone. The
+broker refuses `400 invalid_request` a trade that names any other session or none, while an entry
+that fixes one session takes a trade that names none. The broker holds each listed name for the
+account, as it holds an entry's one name. A broker of a build older than the list refuses to start
+on such an entry, so move the broker's build first, and take the list out before you move back to
+an older build. An entry of any other setting fixes at most one session.
+
 Beside one bare issuer URL in `BROKER_K8S_OIDC_ISSUER`, each entry of
 `BROKER_EXCHANGE_JOB_ACCOUNTS` is read as `<service account>=<projects>[=<session>]`, with the
 session everything after the second `=`, so a fixed session may hold `=`, the entry gives no issuer
@@ -1834,7 +1849,8 @@ Google.
 The broker refuses to start, naming the entry, on an entry of either setting not of its form or
 with a blank field or, beside named issuers, an empty issuer field, a pod account that is not
 `system:serviceaccount:<namespace>:<name>` or is a namespace's `default` account, an identity
-listed twice, and projects of any other spelling. It also refuses an account that
+listed twice, a list of sessions with an empty name or one name twice, a session that another
+exchange entry fixes too, and projects of any other spelling. It also refuses an account that
 `BROKER_EXCHANGE_JOB_ACCOUNTS` and `BROKER_EXCHANGE_ACCOUNTS` or `BROKER_EXCHANGE_READ_ACCOUNTS`
 both list, and a workflow that `BROKER_EXCHANGE_JOB_WORKFLOWS` and `BROKER_EXCHANGE_WORKFLOWS` both
 list, since one identity has one answer, and an account `BROKER_POD_OPERATORS` maps to a person
@@ -4162,15 +4178,16 @@ reads it. The family is one of a fixed list, never the request's own `User-Agent
 `aiohttp`, `node`, `node-fetch`, `undici`, `axios`, `bun`, `octokit`, `github-actions-toolkit`,
 `omp`, or `unknown` for any other.
 
-When the proxy credential’s user has the form
-`agent-secrets+<session>+<machine>+<invocation>` (`cipheraddr.AirlockProxyUserFor`), the call log
-records those three fields. These fields are optional: the default user `agent-secrets` does
-not supply them. A grant’s enrollment can cover several sessions of a box, so it cannot
-identify an individual caller. The proxy user is the caller’s own claim and grants no access.
+`agent-secrets NAME -- command` sets the proxy username to
+`agent-secrets+<session>+<machine>+<invocation>`.
+The call log records the available session ID, hostname and an invocation ID shared by the command's requests.
+Clients can still use the bare `agent-secrets` username and omit all three fields.
+A grant’s enrollment can cover several sessions of a box, so it cannot identify an individual caller.
+The proxy username is the caller’s own claim and grants no access.
 A refusal line uses a supplied caller `session` in place of the enrollment’s. This includes a refusal of
 `CONNECT` or of a plain request as well as one on a decrypted connection. A call to the GitHub API
 host also names its `route`: the path with the owner and the repository, each number, each
-40-hex commit, and what follows `contents`, `compare`, `branches`, `git/refs`, `git/ref`,
+full commit id, and what follows `contents`, `compare`, `branches`, `git/refs`, `git/ref`,
 `git/matching-refs` and `releases/tags` made placeholders
 (`/repos/{owner}/{repo}/actions/runs/{id}/jobs`); any other segment, a branch after `commits` or a
 label's name, stays as the path writes it. A GraphQL call's route is `graphql <operation> <field>`

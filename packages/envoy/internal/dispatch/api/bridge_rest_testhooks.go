@@ -85,6 +85,12 @@ var FindEndUnderIssueForTest = findEndUnderIssue
 
 const GapRouteNotChosenForTest = gapRouteNotChosen
 
+var GraphExcerptBlockTextsForTest = graphExcerptBlockTexts
+
+type GraphExcerptTextsForTest = graphExcerptTexts
+
+func GraphExcerptTextsTimedOutForTest(v *graphExcerptTexts) bool { return v.timedOut }
+
 func HandlerRefusalMessageForTest(v *handlerRefusal) string { return v.message }
 
 const IndexRetirementDeferredLineForTest = indexRetirementDeferredLine
@@ -94,6 +100,12 @@ const IndexRetirementFailedLineForTest = indexRetirementFailedLine
 const IndexRetirementHeldLineForTest = indexRetirementHeldLine
 
 const IndexesRetiredLineForTest = indexesRetiredLine
+
+func InvocationRefusalWriterBodyForTest(v *invocationRefusalWriter) []byte { return v.body }
+
+type InvocationRefusalWriterForTest = invocationRefusalWriter
+
+func InvocationRefusalWriterHoldingForTest(v *invocationRefusalWriter) bool { return v.holding }
 
 const IssueReadAtCutStatementTimeoutForTest = issueReadAtCutStatementTimeout
 
@@ -375,3 +387,5 @@ const VerdictAtCallForTest = verdictAtCall
 const VerdictDeniedForTest = verdictDenied
 
 var WithSweepCutoffForTest = withSweepCutoff
+
+var CollectMyReviewsForTest = collectMyReviews

@@ -293,10 +293,9 @@ func heldByREST(newUntil string) string {
 
 // Record records that GitHub asked for wait before the next request under scope, from every
 // transport, for cause. The limit ends at the later of now() plus wait and a limit already
-// recorded: two processes meeting one limit moments apart never shorten it. It writes in a
-// transaction of its own, as every write a keyed request makes is: a request whose GitHub call
-// meets a limit is one, and the transaction's commit step marks that request's Idempotency-Key
-// committed with the write. It returns the hold that holds every transport, the one it set or
+// recorded: two processes meeting one limit moments apart never shorten it. A request whose GitHub
+// call meets a limit writes it beside its own write, so it leaves the request's Idempotency-Key
+// unmarked (record). It returns the hold that holds every transport, the one it set or
 // extended, with the write's cause, process and start where it sets that end (heldBy), whose hold
 // its caller reports (HoldOf).
 //
@@ -334,11 +333,11 @@ func (s *Store) RecordRESTPrimary(ctx context.Context, scope string, wait time.D
 }
 
 // record runs statement, one write of a limit that returns its row, for Record and
-// RecordRESTPrimary. The rate limit is independent of the settings write, so the controller
-// binding's request-write check does not apply to it; the ordinary keyed-write commit step still
-// does.
+// RecordRESTPrimary, in a transaction that takes none of the request's commit steps: the request
+// asks GitHub before it makes its own write, so a mark here would refuse the repeat of a write that
+// nobody made. A repeat that meets the limit again records it again, and never shortens it.
 func (s *Store) record(ctx context.Context, scope string, wait time.Duration, cause Cause, statement string) (Limit, error) {
-	ctx = store.WithoutRequestWriteCommit(ctx)
+	ctx = store.AsideFromRequest(ctx)
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return Limit{}, fmt.Errorf("record the GitHub rate limit of %s: %w", scope, err)

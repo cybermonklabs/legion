@@ -25,6 +25,8 @@ type BroadcastForTest = broadcast
 
 var ControllerRuleFaultsForTest = controllerRuleFaults
 
+const ConversationViewForTest = conversationView
+
 const DefaultIssueStreamBlockCapForTest = defaultIssueStreamBlockCap
 
 const DefaultIssueStreamBlockSizeForTest = defaultIssueStreamBlockSize
@@ -81,9 +83,11 @@ const IssueListProjectFilterForTest = issueListProjectFilter
 
 type IssueListQueryForTest = issueListQuery
 
-type IssueListReadFieldsForTest struct {
-	Tx pgx.Tx
-}
+var IssueListReadBeginForTest = (*issueListRead).begin
+
+var IssueListReadReleaseForTest = (*issueListRead).release
+
+var IssueListReadSendForTest = (*issueListRead).send
 
 const IssueListRowColumnsForTest = issueListRowColumns
 
@@ -219,10 +223,6 @@ func NewEntryJSONForTest(f EntryJSONFieldsForTest) *entryJSON {
 
 var NewIssueBlockForTest = newIssueBlock
 
-func NewIssueListReadForTest(f IssueListReadFieldsForTest) *issueListRead {
-	return &issueListRead{tx: f.Tx}
-}
-
 func NewIssueMapCardForTest(f IssueMapCardFieldsForTest) *issueMapCard {
 	return &issueMapCard{issueMapHead: f.IssueMapHead}
 }
@@ -335,6 +335,8 @@ func ReplayRecoveredForTest[T core.RecoveryPoint](
 
 var RunParentStatusRepairAtBootForTest = runParentStatusRepairAtBoot
 
+var ServerConversationWriteAdmittedForTest = (*server).conversationWriteAdmitted
+
 var ServerAskUsesForTest = (*server).AskUses
 
 var ServerDeliveryIssueFactsForTest = (*server).DeliveryIssueFacts
@@ -346,8 +348,6 @@ func ServerGetNewIssueSettingsFuncForTest(v *server) func(w http.ResponseWriter,
 }
 
 var ServerInPlainReadSnapshotForTest = (*server).InPlainReadSnapshot
-
-var ServerInReadSnapshotForTest = (*server).InReadSnapshot
 
 func ServerIssueStreamBeforeFetchForTest(v *server) *func(ctx context.Context, fetch int, tx pgx.Tx) error {
 	return &v.IssueStreamBeforeFetch
@@ -377,8 +377,6 @@ func ServerPutNewIssueSettingsFuncForTest(v *server) func(w http.ResponseWriter,
 
 var ServerQueryListingAtCutForTest = (*server).queryListingAtCut
 
-var ServerQueueRouteRosterForTest = (*server).QueueRouteRoster
-
 var ServerReadIssueForTest = (*server).readIssue
 
 var ServerReadIssuePageByKeysForTest = (*server).readIssuePageByKeys
@@ -405,9 +403,7 @@ var ServerShapeComponentsReasonsForTest = (*server).shapeComponentsReasons
 
 var ServerSinceHorizonForTest = (*server).SinceHorizon
 
-func ServerStatusChangeAfterStepForTest(v *server) *func(ctx context.Context, step int) {
-	return &v.StatusChangeAfterStep
-}
+var ServerTakeIssueListReadForTest = (*server).takeIssueListRead
 
 var ServerWriteIssueForTest = (*server).WriteIssue
 

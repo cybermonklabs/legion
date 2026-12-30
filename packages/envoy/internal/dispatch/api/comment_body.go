@@ -81,7 +81,7 @@ func (match ifMatch) names(etag string) bool {
 }
 
 func readCommentBody(ctx context.Context, q core.Queryer, id string) (commentBodyV2, error) {
-	stored, err := readItemBlockRows(ctx, q, refs.ItemComment, id)
+	stored, err := scanItemBlockRows(ctx, q.QueryRow(ctx, itemBlockRowsQueries[refs.ItemComment], id), refs.ItemComment, id)
 	if err != nil {
 		return commentBodyV2{}, err
 	}
@@ -107,7 +107,7 @@ func (s *server) getCommentBodyV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var answer commentBodyV2
-	err := pgx.BeginTxFunc(r.Context(), s.Deps.Store.Pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+	err := s.Deps.Store.Pool.InSnapshot(r.Context(), func(tx pgx.Tx) error {
 		var err error
 		answer, err = readCommentBody(r.Context(), tx, id)
 		return err

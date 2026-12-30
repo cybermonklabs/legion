@@ -136,7 +136,7 @@ func (s *server) sendAgentMessage(w http.ResponseWriter, r *http.Request, actor 
 	}
 	if claim, ok := r.Context().Value(core.RequestKeyClaimKey{}).(core.RequestKeyClaim); ok &&
 		ownsSendRequestKey(actor, model.Actor{Kind: "user", ID: claim.Login}) {
-		messageInput.SendRequestKey = &claim.Key
+		messageInput.SendRequestKey = &claim.Logical
 	}
 	message, _, err := s.CreateStoredMessage(r.Context(), "", nil, messageInput, delivery, input.ConnectedOnly, actor)
 	if err != nil {
@@ -364,6 +364,7 @@ func (s *server) readableThreadAs(w http.ResponseWriter, r *http.Request, id, se
 			}
 			read.ReplacedSession = replaced
 		}
+		accesslog.NoteActingSession(r.Context(), session)
 	}
 	return read, true
 }
@@ -582,7 +583,7 @@ func conversationVisibility(ctx context.Context, q store.Queryer) ([]byte, error
 }
 
 func (s *server) agentConversations(ctx context.Context, actor model.Actor, session string, query *agentMessagesV2Query, trees bool) ([]agentConversationRead, int, error) {
-	tx, err := s.Deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	tx, err := s.Deps.Store.Pool.Snapshot(ctx)
 	if err != nil {
 		return nil, 0, err
 	}

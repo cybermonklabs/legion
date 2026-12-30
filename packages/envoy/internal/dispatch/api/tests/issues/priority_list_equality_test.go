@@ -500,7 +500,7 @@ func compareWithMergeBase(t *testing.T, handler http.Handler, trace *testserver.
 func readKeyedListing(ctx context.Context, s *api.ServerForTest, statement string, arguments []any, page *api.IssuePageForTest) ([]displaymodel.IssueSummary, int, error) {
 	var issues []displaymodel.IssueSummary
 	total := 0
-	err := api.ServerInReadSnapshotForTest(s, ctx, func(tx pgx.Tx) error {
+	err := api.ServerDepsForTest(s).Store.Pool.InSnapshot(ctx, func(tx pgx.Tx) error {
 		keys, err := api.ReadIssueKeysForTest(ctx, tx, statement, arguments...)
 		if err != nil {
 			return err

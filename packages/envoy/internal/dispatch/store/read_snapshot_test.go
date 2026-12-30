@@ -138,6 +138,13 @@ func (s *sentTrips) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQu
 
 func (s *sentTrips) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
 
+func (s *sentTrips) TraceCopyFromStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceCopyFromStartData) context.Context {
+	s.record("copy " + data.TableName.Sanitize())
+	return ctx
+}
+
+func (s *sentTrips) TraceCopyFromEnd(context.Context, *pgx.Conn, pgx.TraceCopyFromEndData) {}
+
 const (
 	snapshotBegin  = "begin isolation level repeatable read read only"
 	snapshotScope  = "select 'scope'::text"

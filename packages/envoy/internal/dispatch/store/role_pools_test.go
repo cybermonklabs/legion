@@ -319,7 +319,7 @@ func TestAPoolOutsideTheProcessesRolesIsRefused(t *testing.T) {
 	_, err = apiPool.Outbox()
 	checkOutsideRoles(t, err, "outbox", api)
 	checkListenerOutsideRoles(t, apiPool, OutboxListenerApplicationName, "listener: outbox LISTEN", api)
-	openTestPool(t, apiPool.Rooms)
+	openTestPool(t, func() (*pgxpool.Pool, error) { return separateTestPgx(apiPool.Rooms) })
 	openTestPool(t, apiPool.Horizon)
 	leaseConn, err := leases.Acquire(ctx)
 	if err != nil {
@@ -405,7 +405,6 @@ func TestEachSeparatePoolNamesItsConnections(t *testing.T) {
 				{RelayListenerApplicationName, prefixed("dispatch-event-relay")},
 				{DeliveryHubListenerApplicationName, prefixed("dispatch-delivery-hub")},
 				{OutboxListenerApplicationName, prefixed("dispatch-outbox-listen")},
-				{TestHooksListenerApplicationName, prefixed("dispatch-test-hooks")},
 				{"dispatch-listener test", "dispatch-listener test"},
 				{"dispatch-sender test", "dispatch-sender test"},
 				{"custom test", "custom test"},
@@ -482,6 +481,11 @@ func openTestPool(t *testing.T, open func() (*pgxpool.Pool, error)) *pgxpool.Poo
 	return pool
 }
 
+func separateTestPgx(open func() (SeparatePool, error)) (*pgxpool.Pool, error) {
+	separate, err := open()
+	return separate.pool, err
+}
+
 type testPoolOpener struct {
 	kind            poolKind
 	applicationName string
@@ -500,9 +504,9 @@ func roleTestPools(p *Pool) []testPoolOpener {
 	}
 	return []testPoolOpener{
 		{sharedPool, "", func() (*pgxpool.Pool, error) { return p.pool, nil }},
-		{roomsPool, "dispatch-rooms", p.Rooms},
+		{roomsPool, "dispatch-rooms", func() (*pgxpool.Pool, error) { return separateTestPgx(p.Rooms) }},
 		{roomAppendsPool, "dispatch-room-appends", p.RoomAppends},
-		{compactionPool, "dispatch-compaction", p.Compaction},
+		{compactionPool, "dispatch-compaction", func() (*pgxpool.Pool, error) { return separateTestPgx(p.Compaction) }},
 		{horizonPool, "dispatch-horizon", p.Horizon},
 		{outboxPool, "dispatch-outbox", unwrap(p.Outbox)},
 		{textTreesPool, "dispatch-text-trees", unwrap(p.TextTrees)},

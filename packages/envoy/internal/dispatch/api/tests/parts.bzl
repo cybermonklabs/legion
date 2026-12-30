@@ -153,6 +153,21 @@ _PARTS = {
         ],
         tags = ["resources:memory:5500"],
     ),
+    "capability_checks_test": _part(
+        ["capability_checks"],
+        check = _SKIPS_CHECK,
+        tags = ["resources:memory:9600"],
+    ),
+    "capability_matrix_issues_test": _part(
+        ["capability_matrix_issues"],
+        check = _SKIPS_CHECK,
+        tags = ["resources:memory:9600"],
+    ),
+    "capability_matrix_posts_test": _part(
+        ["capability_matrix_posts"],
+        check = _SKIPS_CHECK,
+        tags = ["resources:memory:9600"],
+    ),
     "contracts_test": _part(
         ["contracts"],
         check = _SKIPS_CHECK,
@@ -385,6 +400,7 @@ _PARTS = {
             "DISPATCH_BENCH_OUT",
             "DISPATCH_BENCH_PASS",
             "DISPATCH_BENCH_TIMING",
+            "DISPATCH_MARK_COST_MEASURE",
             "DISPATCH_PRIORITIES_ANSWER_FILE",
             "DISPATCH_PRIORITIES_CORPUS_URL",
             "DISPATCH_PRIORITIES_HEAVY",

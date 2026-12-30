@@ -346,8 +346,8 @@ func expectedProjectionCatalogue(t *testing.T, database *store.Store) projection
 		version int
 		digest  string
 	}{
-		{20261123174710, "14942c7694e550ce66b95e935b4ce5c05a58a0ebaf0c9c58931960182e28005f"},
-		{20261123174720, "f35e1a963602cdd3824818464af6efe2773d6af0d94d1fabe774720c7ca8509c"},
+		{20261123174710, "fb7f2f8fd7493c1422ff9d51b61f605490ca4edbe484dc34b99f21aeb39a9a0c"},
+		{20261123174720, "45721beed5d24fa63143fb8ff772b2907755a586766d138371da5b0b3fb6697c"},
 	} {
 		text, err := store.MigrationText(seed.version)
 		if err != nil {
@@ -844,7 +844,7 @@ func (r *projectionRun) runWatched(t *testing.T, ctx context.Context, writer pro
 		t.Fatalf("begin %s: %v", writer.name, err)
 	}
 	watched := &watchedTx{Tx: tx, failBefore: failBefore, abort: abort,
-		traced: &watchedWrite{}, backend: tx.Conn().PgConn().PID()}
+		traced: &watchedWrite{}, backend: store.BackendPID(tx)}
 	ctx = context.WithValue(ctx, watchedWriteKey{}, watched.traced)
 	writeErr := writer.write(ctx, watched)
 	if writeErr == nil {
@@ -1115,7 +1115,7 @@ func requireTwoWritersOverOneNodeCommitInTurn(t *testing.T, ctx context.Context,
 	if err != nil {
 		t.Fatalf("begin the second write: %v", err)
 	}
-	secondBackend := second.Conn().PgConn().PID()
+	secondBackend := store.BackendPID(second)
 	written := make(chan error, 1)
 	go func() {
 		if err := graphstore.Write(ctx, second, node(graphstore.StateLive), nil); err != nil {

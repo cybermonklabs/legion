@@ -183,6 +183,19 @@ func (s *Service) RunTaskProgressReconciliation(ctx context.Context, owed, membe
 	})
 }
 
+// TaskProgressCause is what started a round of the task progress reconciliation's loop
+// (RunTaskProgressReconciliation).
+type TaskProgressCause string
+
+const (
+	// TaskProgressBoot is the round the loop runs as it starts.
+	TaskProgressBoot TaskProgressCause = "boot"
+	// TaskProgressOwed is a round a wake or a due time started: a notification that a commit owed
+	// an issue its count, a change of the registry's membership, the listener hub's signal after a
+	// LISTEN, or the retry of an issue a round could not lock or record.
+	TaskProgressOwed TaskProgressCause = "owed"
+)
+
 const taskProgressOweBatch = 1000
 
 const (
@@ -469,7 +482,7 @@ func (s *Service) publishTaskProgress(ctx context.Context, counted []taskProgres
 		if err := tx.QueryRow(ctx, taskProgressRemaining).Scan(&remaining); err != nil {
 			return fmt.Errorf("check for owed issue task counts left: %w", err)
 		}
-		s.taskProgressTest.written(ctx, tx.Conn().PgConn().PID())
+		s.taskProgressTest.written(ctx, store.BackendPID(tx))
 		return nil
 	})
 	if err != nil {
@@ -497,10 +510,9 @@ var taskProgressLimits = taskProgressBounds{
 	idle:        taskProgressIdleTimeout,
 }
 
-func (b taskProgressBounds) beginQuery() string {
+func (b taskProgressBounds) settings() string {
 	millis := func(d time.Duration) string { return strconv.FormatInt(d.Milliseconds(), 10) }
 	return strings.Join([]string{
-		"begin isolation level read committed",
 		"set local transaction_timeout = " + millis(b.transaction),
 		store.StatementTimeoutSetting(b.statement),
 		"set local lock_timeout = " + millis(b.lock),
@@ -530,11 +542,11 @@ func (s *Service) runTaskProgressTransaction(
 			test.afterTransaction(record)
 		}()
 	}
-	tx, err := s.store.Pool.BeginTx(ctx, pgx.TxOptions{BeginQuery: bounds.beginQuery()})
+	tx, err := s.store.Pool.BeginSet(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, bounds.settings())
 	if err != nil {
 		return fmt.Errorf("begin the task progress %s: %w", phase, err)
 	}
-	record.pid = tx.Conn().PgConn().PID()
+	record.pid = store.BackendPID(tx)
 	defer func() {
 		rollback, cancel := context.WithTimeout(context.WithoutCancel(ctx), taskProgressRollbackTimeout)
 		defer cancel()

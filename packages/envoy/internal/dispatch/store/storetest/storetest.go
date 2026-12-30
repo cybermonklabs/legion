@@ -190,7 +190,8 @@ func Open(t testing.TB) *store.Store {
 // end there too; transactional statements' and standalone drops' statement_timeout ends testwait.CleanupShare after it
 // (templateBounds, store.Store.MigrateOn). Concurrent builds keep statement_timeout and
 // transaction_timeout at 0 through the runner's existing build path. Each store copy keeps the
-// MainGiveUpAt Deadline throughStore set for session-settings restore and holder diagnosis.
+// MainGiveUpAt Deadline throughStore set (WithBuildDeadline) for session-settings restore and holder
+// diagnosis.
 // The partition step ends at the give-up on the same clock.
 // The pool closes before this returns, so the build is left with no connection.
 //
@@ -285,7 +286,7 @@ func migrateTemplate(ctx context.Context, database *store.Store, c clock.Clock, 
 // runTemplateSteps runs each of templateSteps on database, in order.
 func runTemplateSteps(ctx context.Context, database *store.Store) error {
 	for _, step := range templateSteps {
-		if _, err := database.Pool.Exec(ctx, step); err != nil {
+		if err := RunScript(ctx, database.Pool, step); err != nil {
 			return fmt.Errorf("run the template step %q: %w", step, err)
 		}
 	}
@@ -297,7 +298,11 @@ func runTemplateSteps(ctx context.Context, database *store.Store) error {
 // a template's migrate (migrateWithThisTree, migrateWith), and a Filled's Fill, which runs on a
 // second store opened beside this one (fillThroughStore).
 func throughStore(databaseURL string, write func(ctx context.Context, database *store.Store) error) error {
-	ctx := context.Background()
+	// Where the store holds no Deadline, as in every build without testhooks, the runner restores the
+	// session's settings on this context alone, so a context with no end would let a stalled restore
+	// hang the binary and name nothing.
+	ctx, cancel := testwait.MainReadingContext()
+	defer cancel()
 	database, err := store.Open(ctx, databaseURL)
 	if err != nil {
 		return fmt.Errorf("open the database: %w", err)
@@ -1465,6 +1470,8 @@ func Main(m *testing.M) int { return Run(func() int { return testwait.Run(m) }) 
 // with no Dispatch processes; RunProcesses takes them for a package that runs some). Where
 // MainSlots refuses the run it answers 1 and runs neither run nor the template setup.
 //
+// The tests run under the write oracle (UnderWriteOracle).
+//
 // Before run it finds or makes Open's template on the server DISPATCH_TEST_DATABASE_URL names
 // (resolveOpen), so no test pays for it, and writes one line to stderr, naming the server by the
 // URL's host and port alone: `storetest: Open's template <name> on <host:port> found in <d>`,
@@ -1628,7 +1635,7 @@ func runPackage(most, fewest int, run func(processes int) int, eager bool, from 
 	shared.dropMu.Lock()
 	shared.teardownEnd = testdb.TeardownDeadline(started)
 	shared.dropMu.Unlock()
-	code := run(processes)
+	code := UnderWriteOracle(func() int { return run(processes) })
 	clones.print(os.Stderr, time.Since(started))
 	bound := testdb.TeardownDeadline(started)
 	ended := true

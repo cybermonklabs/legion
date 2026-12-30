@@ -33,7 +33,7 @@ func SendBoundedRead(ctx context.Context, pool *store.Pool, d time.Duration, sql
 		if err != nil {
 			return nil, err
 		}
-		tx, err := pool.BeginTx(reading, pgx.TxOptions{BeginQuery: "begin read only; " + store.StatementTimeoutSetting(d)})
+		tx, err := pool.BeginSet(reading, pgx.TxOptions{AccessMode: pgx.ReadOnly}, store.StatementTimeoutSetting(d))
 		if err != nil {
 			return nil, err
 		}

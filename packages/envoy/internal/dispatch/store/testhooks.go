@@ -1,6 +1,9 @@
+//go:build testhooks
+
 package store
 
 import (
+	"context"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -9,6 +12,12 @@ import (
 )
 
 const LargeArgumentBytesForTest = largeArgumentBytes
+
+// TestHooksListener returns the test-hook fan-out's own connection, as Dedicated does. It is no row
+// of the pool table, so ListenerConnections counts what production holds.
+func (p *Pool) TestHooksListener(ctx context.Context) (*pgx.Conn, error) {
+	return p.Dedicated(ctx, p.applicationName("dispatch-test-hooks"))
+}
 
 func CountedArgumentBytesForTest(arg any) int {
 	counted, _ := knownArgumentBytes(arg, 0)
@@ -28,3 +37,7 @@ func RetiredIndexRebuildsForTest() []string {
 }
 
 func (s *Store) SetLockingRetryBudgetForTest(budget time.Duration) { s.locking.RetryBudget = budget }
+
+// ConnForTest is the connection that tx runs on, which a transaction of a Pool refuses to hand out.
+// What a test sends there reaches no record of the transaction.
+func ConnForTest(tx pgx.Tx) *pgx.Conn { return pgxConnOf(tx) }

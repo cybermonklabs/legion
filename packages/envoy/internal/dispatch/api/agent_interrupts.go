@@ -228,7 +228,7 @@ func (s *server) recordLateAgentStop(ctx context.Context, actor model.Actor, ses
 	var counts withdrawalCounts
 	var err error
 	if answer.Outcome == agentstream.Stopped {
-		write, cancelWrite := clock.WithTimeout(poolguard.ForConcurrentWorker(store.WithoutBeforeCommit(ctx)), s.keyedRunLimit())
+		write, cancelWrite := clock.WithTimeout(poolguard.ForConcurrentWorker(store.AsideFromRequest(ctx)), s.keyedRunLimit())
 		_, counts, err = s.recordWithdrawals(write, actor, sessionID, turnID, answer.Withdrawn, press)
 		cancelWrite()
 	}

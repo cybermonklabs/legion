@@ -103,7 +103,7 @@ func TestTwoCommitsThatOweTwoIssuesInOppositeOrderBothCommit(t *testing.T) {
 		if _, err := tx.Exec(ctx, `set constraints owe_probe_owes immediate`); err != nil {
 			t.Fatalf("%s: make the owe immediate: %v", name, err)
 		}
-		probe := &oweProbe{name: name, tx: tx, pid: tx.Conn().PgConn().PID()}
+		probe := &oweProbe{name: name, tx: tx, pid: store.BackendPID(tx)}
 		names[probe.pid] = name
 		return probe
 	}

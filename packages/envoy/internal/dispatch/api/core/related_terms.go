@@ -320,8 +320,6 @@ select l.lexeme, (
 	strconv.Itoa(relatedMatchBudget) + `) + 1 from total t)) held)
   from unnest($1::text[]) l(lexeme)`
 
-var relatedTermReadOptions = pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}
-
 func relatedTermPickedOf(lexemes string) string {
 	const picked = `array_to_tsvector($1::text[])`
 	return `tsvector_to_array(ts_delete(` + picked + `, tsvector_to_array(ts_delete(` + picked + `, ` + lexemes + `))))`
@@ -436,7 +434,7 @@ func readRelatedTermCounts(
 	ctx context.Context, q Queryer, project string, lexemes []string, exclude relatedExclusion,
 	who model.Actor, viewer model.Viewer,
 ) (int, map[string]int, error) {
-	if !ViewerReads(viewer, project) {
+	if !viewer.Reads(project) {
 		return 0, nil, nil
 	}
 	arguments := []any{lexemes, project, exclude.issueKey, exclude.artifact()}

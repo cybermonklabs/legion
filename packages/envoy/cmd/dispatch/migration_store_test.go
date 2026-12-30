@@ -46,13 +46,13 @@ func TestConfiguredStoreUsesAPIRoomsPoolLimits(t *testing.T) {
 					requireConfiguredPoolCapacity(t, database.Pool, int32(shared))
 					for _, row := range []struct {
 						name string
-						open func() (*pgxpool.Pool, error)
+						open func() (configuredPool, error)
 						want int32
 					}{
-						{"rooms", database.Pool.Rooms, 2},
-						{"room appends", database.Pool.RoomAppends, 3},
-						{"event horizon", database.Pool.Horizon, 3},
-						{"compaction", database.Pool.Compaction, 3},
+						{"rooms", func() (configuredPool, error) { return database.Pool.Rooms() }, 2},
+						{"room appends", func() (configuredPool, error) { return database.Pool.RoomAppends() }, 3},
+						{"event horizon", func() (configuredPool, error) { return database.Pool.Horizon() }, 3},
+						{"compaction", func() (configuredPool, error) { return database.Pool.Compaction() }, 3},
 					} {
 						t.Run(row.name, func(t *testing.T) {
 							pool, err := row.open()
@@ -75,11 +75,13 @@ func TestConfiguredStoreUsesAPIRoomsPoolLimits(t *testing.T) {
 	}
 }
 
-func requireConfiguredPoolCapacity(t *testing.T, pool interface {
+type configuredPool interface {
 	Acquire(context.Context) (*pgxpool.Conn, error)
 	Config() *pgxpool.Config
 	Stat() *pgxpool.Stat
-}, want int32) {
+}
+
+func requireConfiguredPoolCapacity(t *testing.T, pool configuredPool, want int32) {
 	t.Helper()
 	if cfg, stat := pool.Config(), pool.Stat(); cfg.MaxConns != want || stat.MaxConns() != want {
 		t.Fatalf("MaxConns: config=%d actual=%d, want %d", cfg.MaxConns, stat.MaxConns(), want)
@@ -269,7 +271,7 @@ func TestMigrateWithConfiguredStorePoolsRunsReleaseAndWait(t *testing.T) {
 			dsn := storetest.Empty(t)
 			env := migrateEnv(t, dsn)
 			env["DISPATCH_ROLES"], env["DISPATCH_POOL_SIZE_SHARED"] = "api,rooms", strconv.Itoa(shared)
-			env["DISPATCH_TEST_HOOKS"], env["DISPATCH_TEST_POOL_IDLE"] = "1", "100ms"
+			env["DISPATCH_TEST_POOL_IDLE"] = "100ms"
 			if shared == 2 {
 				env["DISPATCH_TEST_POOL_BUDGET"] = strconv.Itoa(store.MinBudget())
 			}
@@ -304,7 +306,7 @@ func TestMigrateWaitRetiresConfiguredIdleConnections(t *testing.T) {
 	migration := startReleaseCommand(t, env, "migrate")
 	waitForReleaseLock(t, database, "advisory", "%pg_advisory_xact_lock_shared%", 1, migration)
 	env["DATABASE_URL"] = releaseDSN(t, dsn, "application_name", "configured-migrate-wait")
-	env["DISPATCH_TEST_HOOKS"], env["DISPATCH_TEST_POOL_IDLE"] = "1", "100ms"
+	env["DISPATCH_TEST_POOL_IDLE"] = "100ms"
 	env["DISPATCH_TEST_POOL_BUDGET"] = strconv.Itoa(store.MinBudget())
 	wait := startReleaseCommand(t, env, "migrate", "wait", "--timeout", testwait.PastTheRun.String())
 	active := func() int {

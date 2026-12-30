@@ -19,7 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A transaction the worker opens runs under keptCountBegin's two bounds from its first statement.
+// A transaction the worker opens runs under keptCountSettings' two bounds from its first statement.
 // Control: a begin that sets neither leaves the session's own values.
 func TestKeptCountUnitBoundsItsWholeTransaction(t *testing.T) {
 	t.Parallel()
@@ -173,7 +173,7 @@ func TestTheWorkerWaitsAfterAUnitThatStoresNothing(t *testing.T) {
 // a loaded machine, so only a unit with no bound reaches it.
 const keptUnitGuard = 10 * time.Second
 
-// Each of the worker's transactions begins with keptCountBegin, so a unit something holds ends at a
+// Each of the worker's transactions starts with keptCountSettings, so a unit something holds ends at a
 // bound, leaves the ask's mark, and the worker's next unit counts the ask once nothing holds it.
 // In the first row a transaction of the test locks the ask's stored count, and the unit that counts
 // the ask again waits on that lock in its write of the count until its statement_timeout ends the
@@ -261,7 +261,7 @@ func TestAConcurrentIndexBuildCompletesWhileTheWorkerCountsASlowAsk(t *testing.T
 		t.Fatal(err)
 	}
 	defer func() { _ = holder.Rollback(context.Background()) }()
-	holderPID := int32(holder.Conn().PgConn().PID())
+	holderPID := int32(store.BackendPID(holder))
 	if _, err := holder.Exec(w.ctx, `lock table refs in access exclusive mode`); err != nil {
 		t.Fatalf("hold refs: %v", err)
 	}

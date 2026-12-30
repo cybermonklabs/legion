@@ -264,6 +264,10 @@ type DispatchArgs struct {
 	ChatModel       *string            `pulumi:"chatModel,optional"`
 	ChatTokenSecret pulumi.StringInput `pulumi:"chatTokenSecret,optional" provider:"secret"`
 
+	WebSearchKind      *string            `pulumi:"webSearchKind,optional"`
+	WebSearchEndpoint  pulumi.StringInput `pulumi:"webSearchEndpoint,optional"`
+	WebSearchKeySecret pulumi.StringInput `pulumi:"webSearchKeySecret,optional" provider:"secret"`
+
 	LegionStateTokens []DispatchLegionStateTokenArgs `pulumi:"legionStateTokens,optional"`
 
 	AzureEmbedKeySecret     pulumi.StringInput `pulumi:"azureEmbedKeySecret,optional"`
@@ -582,6 +586,9 @@ func dispatchSeededInput(args *DispatchArgs) (string, bool) {
 	if args.ChatModel != nil && bus.HoldsSeed(*args.ChatModel) {
 		return "chatModel", true
 	}
+	if args.WebSearchKind != nil && bus.HoldsSeed(*args.WebSearchKind) {
+		return "webSearchKind", true
+	}
 	if args.ExistingCluster != nil {
 		if bus.HoldsSeed(args.ExistingCluster.Name) {
 			return "existingCluster.name", true
@@ -711,6 +718,7 @@ type dispatchSettings struct {
 	azure                                       dispatchAzure
 	eventStore                                  bool
 	answerer                                    dispatchAnswerer
+	webSearch                                   dispatchWebSearch
 	existingCluster                             *DispatchClusterArgs
 	existingDatabaseInstance                    bool
 	databaseName, databaseUser                  string
@@ -1088,6 +1096,9 @@ func dispatchClusterOnlyRefusals(args *DispatchArgs) []dispatchInput {
 		{"chatEndpoint", args.ChatEndpoint != nil},
 		{"chatModel", args.ChatModel != nil},
 		{"chatTokenSecret", args.ChatTokenSecret != nil},
+		{"webSearchKind", args.WebSearchKind != nil},
+		{"webSearchEndpoint", args.WebSearchEndpoint != nil},
+		{"webSearchKeySecret", args.WebSearchKeySecret != nil},
 		{"consumerNames", args.ConsumerNames != ""},
 		{"replaceUnderHold", args.ReplaceUnderHold},
 		{"callerOwnsNetworkAdmissionAndSeedIam", args.CallerOwnsNetworkAdmissionAndSeedIam},
@@ -1817,6 +1828,9 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 	if err != nil {
 		return dispatchSettings{}, err
 	}
+	if err := core.RefuseDispatchRoleAsLogin("databaseUser", databaseUser); err != nil {
+		return dispatchSettings{}, err
+	}
 	if args.NatsUrl == nil {
 		return dispatchSettings{}, core.InputErrorf("natsUrl", "natsUrl is required")
 	}
@@ -1927,6 +1941,10 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 	if err != nil {
 		return dispatchSettings{}, err
 	}
+	webSearch, err := newDispatchWebSearch(args)
+	if err != nil {
+		return dispatchSettings{}, err
+	}
 
 	s := dispatchSettings{
 		frontDoor:       frontDoor,
@@ -2001,6 +2019,7 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 	s.azure = azure
 	s.eventStore = args.EventStore != nil
 	s.answerer = answerer
+	s.webSearch = webSearch
 	if args.DatabaseVersion != nil {
 		if *args.DatabaseVersion == "" {
 			return dispatchSettings{}, core.InputErrorf("databaseVersion", "databaseVersion is empty; leave it unset for %s", defaultDispatchDatabaseVersion)

@@ -241,11 +241,12 @@ func repairBehind(t *testing.T, db *Store, write, finish func(pgx.Tx) error) {
 	if err := write(writer); err != nil {
 		t.Fatal(err)
 	}
-	repair, err := db.Pool.Begin(ctx)
+	conn := connectForTest(t, ctx, db)
+	repair, err := conn.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	repairPID := repair.Conn().PgConn().PID()
+	repairPID := conn.PgConn().PID()
 	repaired, ended := make(chan error, 1), make(chan struct{})
 	go func() {
 		defer close(ended)
@@ -260,7 +261,7 @@ func repairBehind(t *testing.T, db *Store, write, finish func(pgx.Tx) error) {
 		writer.Rollback(ctx)
 		testwait.Receive(t, "the repair to end", ended)
 	}()
-	repairErr, early := awaitBlockedBy(t, db, writer.Conn().PgConn().PID(), repairPID, repaired)
+	repairErr, early := awaitBlockedBy(t, db, BackendPID(writer), repairPID, repaired)
 	if early {
 		t.Error("the repair ended before the open write it had to wait for")
 	}
@@ -377,7 +378,7 @@ func tableLocksOf(t *testing.T, db *Store, file string) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	tx, err := db.Pool.Begin(t.Context())
+	tx, err := connectForTest(t, t.Context(), db).Begin(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}

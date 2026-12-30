@@ -700,7 +700,7 @@ func (s *Server) ReadVerifiedCloseChecks(ctx context.Context, issueKey string) (
 	if inputs.basis.repo != "" {
 		repo = &inputs.basis.repo
 	}
-	ctx = store.WithoutBeforeCommit(ctx)
+	ctx = store.AsideFromRequest(ctx)
 	reader := NewComparisonReader(s, NoCommitNamed, true, map[string]RepositoryAnswer{issueKey: {Repo: repo, answered: true}})
 	reader.learn(ctx, checks)
 	reader.headCI, err = s.DeriveCIResults(ctx, reader, issueKey, checks, nil)

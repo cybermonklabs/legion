@@ -1,0 +1,114 @@
+package store
+
+import (
+	"context"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+const lentRawKey = "dispatch.store.lent_raw"
+
+func lend(conn *pgxpool.Conn) *pgxpool.Conn {
+	conn.Conn().PgConn().CustomData()[lentRawKey] = true
+	return conn
+}
+
+func lentRaw(conn *pgxpool.Conn) bool {
+	_, lent := conn.Conn().PgConn().CustomData()[lentRawKey]
+	return lent
+}
+
+func checkedConn(ctx context.Context, pool *pgxpool.Pool) (*pgxpool.Conn, error) {
+	return checkedConnOf(ctx, pool, func() (*pgxpool.Conn, error) { return pool.Acquire(ctx) })
+}
+
+func checkedConnOf(ctx context.Context, pool *pgxpool.Pool, take func() (*pgxpool.Conn, error)) (*pgxpool.Conn, error) {
+	for refusals := int32(0); ; {
+		conn, err := take()
+		if err != nil {
+			return nil, err
+		}
+		if lentRaw(conn) {
+			discard(ctx, conn)
+			continue
+		}
+		refused := refuseTextSettings(conn.Conn())
+		if refused == nil {
+			return conn, nil
+		}
+		discard(ctx, conn)
+		if refusals++; refusals > pool.Stat().MaxConns() {
+			return nil, refused
+		}
+	}
+}
+
+// JudgedConn is one connection for several statements of its holder, each judged as a statement of the Pool
+// is. It never gives the connection itself, so the pool keeps it afterwards, where one from Acquire serves
+// no transaction again.
+type JudgedConn struct {
+	conn    *pgxpool.Conn
+	sending bool
+}
+
+// AcquireJudged takes a pooled connection that the caller holds until it releases it.
+func (p *Pool) AcquireJudged(ctx context.Context) (*JudgedConn, error) {
+	if err := p.guard(ctx); err != nil {
+		return nil, err
+	}
+	if err := p.conn.CheckContext(ctx, "AcquireJudged"); err != nil {
+		return nil, err
+	}
+	conn, err := checkedConn(ctx, p.pgxFor(ctx))
+	if err != nil {
+		return nil, err
+	}
+	return &JudgedConn{conn: conn}, nil
+}
+
+func (c *JudgedConn) send(sql string, args []any) (sent func(), err error) {
+	if c.sending {
+		return nil, &RefusedMethodError{Method: "a call on a JudgedConn from an argument that it is sending"}
+	}
+	if _, err := admittedClass(sql, args); err != nil {
+		return nil, err
+	}
+	if err := refuseTextSettings(c.conn.Conn()); err != nil {
+		return nil, err
+	}
+	if err := refuseWrittenArguments(c.conn.Conn(), args); err != nil {
+		return nil, err
+	}
+	c.sending = true
+	return func() { c.sending = false }, nil
+}
+
+func (c *JudgedConn) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
+	sent, err := c.send(sql, args)
+	if err != nil {
+		return errRow{err: err}
+	}
+	defer sent()
+	return classedRow{c.conn.QueryRow(ctx, sql, args...)}
+}
+
+func (c *JudgedConn) Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
+	sent, err := c.send(sql, args)
+	if err != nil {
+		return pgconn.CommandTag{}, err
+	}
+	defer sent()
+	return c.conn.Exec(ctx, sql, args...)
+}
+
+// Release gives the connection back. An argument that calls it while pgx encodes that argument for a send
+// of c panics with a RefusedMethodError: the next transaction would get the connection in the middle of the
+// send.
+func (c *JudgedConn) Release() {
+	if c.sending {
+		panic(&RefusedMethodError{Method: "JudgedConn.Release from an argument that it is sending"})
+	}
+	c.conn.Release()
+}

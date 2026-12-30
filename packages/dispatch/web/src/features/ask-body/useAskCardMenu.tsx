@@ -28,7 +28,11 @@ export interface AskCardMenu {
   // biome-ignore lint/plugin: a free element prop; the shared design's migration replaces it
   readonly overlays: ReactNode;
   // biome-ignore lint/plugin: a free element prop; the shared design's migration replaces it
-  readonly splitButton: (state: { onRefusedPress?: () => void; reasonId?: string }) => ReactNode;
+  readonly splitButton: (state: {
+    onRefusedPress?: () => void;
+    reasonId?: string;
+    size?: "regular" | "small";
+  }) => ReactNode;
 }
 
 export function useAskCardMenu({
@@ -254,9 +258,11 @@ export function useAskCardMenu({
   const splitButton = ({
     onRefusedPress,
     reasonId,
+    size,
   }: {
     onRefusedPress?: () => void;
     reasonId?: string;
+    size?: "regular" | "small";
   }) => (
     <div className="inline-flex" ref={actionsRef}>
       <SplitButton
@@ -270,6 +276,7 @@ export function useAskCardMenu({
         menuOpen={menuOpen}
         onActionRefusedPress={onRefusedPress}
         onMenuOpenChange={changeMenuOpen}
+        size={size}
         wordsMark={marks?.pageChrome}
       />
     </div>

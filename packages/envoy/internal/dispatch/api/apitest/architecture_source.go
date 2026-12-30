@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"sort"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -34,6 +35,7 @@ type FakeGitHubApp struct {
 	Workflows      map[string]string
 	WorkflowStatus int
 	HeadReads      []string
+	Limited        bool
 }
 
 var fixtureBranches = map[string]bool{"main": true, "release": true}
@@ -79,6 +81,13 @@ func (f *FakeGitHubApp) Handler(t *testing.T) http.Handler {
 	mux.HandleFunc("GET /repos/{owner}/{repo}", func(w http.ResponseWriter, r *http.Request) {
 		if !strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ghs_fake_") {
 			t.Errorf("repository read used %q, want an installation token", r.Header.Get("Authorization"))
+		}
+		if f.Limited {
+			w.Header().Set("X-RateLimit-Remaining", "0")
+			w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(time.Now().Add(time.Hour).Unix(), 10))
+			w.WriteHeader(http.StatusForbidden)
+			fmt.Fprint(w, `{"message":"API rate limit exceeded for installation ID 77."}`)
+			return
 		}
 		if _, ok := f.Installations[r.PathValue("owner")+"/"+r.PathValue("repo")]; !ok {
 			w.WriteHeader(http.StatusNotFound)

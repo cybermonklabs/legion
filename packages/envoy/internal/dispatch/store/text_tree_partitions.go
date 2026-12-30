@@ -270,6 +270,7 @@ func ensureTextTreePartitionRepairing(ctx context.Context, pool *Pool, version i
 }
 
 func ensureTextTreePartition(ctx context.Context, pool *Pool, version int) error {
+	ctx = AsideFromRequest(ctx)
 	name := textTreePartitionName(version)
 	for range 3 {
 		err := ensureTextTreePartitionTry(ctx, pool, version, name)

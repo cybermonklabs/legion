@@ -252,7 +252,7 @@ func TestTheServerCountsAndLogsASessionEndedForSittingIdle(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer tx.Rollback(ctx)
-	pid := tx.Conn().PgConn().PID()
+	pid := store.BackendPID(tx)
 	if _, err := tx.Exec(ctx, `set local idle_in_transaction_session_timeout = 100`); err != nil {
 		t.Fatal(err)
 	}

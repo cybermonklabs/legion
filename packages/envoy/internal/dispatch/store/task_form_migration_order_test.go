@@ -3,7 +3,6 @@ package store
 import (
 	"crypto/sha256"
 	"errors"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -25,7 +24,7 @@ func TestTaskFormGraphMigrationOrder(t *testing.T) {
 		name := defect + suffix + ".sql"
 		if defectDir == "" {
 			body, err := migrationFiles.ReadFile("migrations/" + name)
-			if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			if err != nil {
 				t.Fatal(err)
 			}
 			return string(body)
@@ -39,9 +38,6 @@ func TestTaskFormGraphMigrationOrder(t *testing.T) {
 	}
 	defectUp, defectDown := defectSQL(".up"), defectSQL(".down")
 	for _, defectFirst := range []bool{true, false} {
-		if !defectFirst && defectUp == "" {
-			continue
-		}
 		name := "engine_first"
 		if defectFirst {
 			name = "defect_first"
@@ -52,9 +48,7 @@ func TestTaskFormGraphMigrationOrder(t *testing.T) {
 			db := openMigratedTestStore(t, 20261225031718)
 			apply := func(name, sql string) {
 				t.Helper()
-				if _, err := db.Pool.Exec(ctx, sql); err != nil {
-					t.Fatalf("apply %s: %v", name, err)
-				}
+				execScript(t, ctx, db, "apply "+name, sql)
 			}
 			value := func(kind, id, key, want string) {
 				t.Helper()
@@ -111,11 +105,7 @@ func TestTaskFormGraphMigrationOrder(t *testing.T) {
 				t.Fatalf("schema 23 already holds extra task fields: %v", extras)
 			}
 			if defectFirst {
-				if defectUp != "" {
-					apply(defect, defectUp)
-				} else {
-					apply("seed schema-24 gates and attribute", taskFormDefectSeed)
-				}
+				apply(defect, defectUp)
 			}
 			applyMigrationFile(t, db, read+".up.sql")
 			applyMigrationFile(t, db, write+".up.sql")
@@ -144,7 +134,7 @@ func TestTaskFormGraphMigrationOrder(t *testing.T) {
 				t.Fatal(err)
 			}
 			before := tupleCount()
-			_, err = db.Pool.Exec(ctx, string(readDown))
+			err = runScript(ctx, db, string(readDown))
 			var refused *pgconn.PgError
 			if !errors.As(err, &refused) || refused.Code != pgerrcode.ObjectNotInPrerequisiteState || tupleCount() != before {
 				t.Fatalf("reader rollback before writer rollback: %v, want refusal with no graph writes", err)
@@ -170,15 +160,13 @@ func TestTaskFormGraphMigrationOrder(t *testing.T) {
 				t.Errorf("retry changed graph: tuple count %d -> %d, positions %v", before, after, positionGroups())
 			}
 			assertEngine("27")
-			if defectDown != "" {
-				apply(defect+" down", defectDown)
-				assertEngine("27")
-				if got := positionGroups(); !slices.Equal(got, []string{"plan_task/role", "plan_task/agent", "plan_task/model"}) {
-					t.Errorf("after defect down: got %v, want role, agent, model", got)
-				}
-				t.Log("defect down preserved engine fields, gates and version")
-				apply(defect, defectUp)
+			apply(defect+" down", defectDown)
+			assertEngine("27")
+			if got := positionGroups(); !slices.Equal(got, []string{"plan_task/role", "plan_task/agent", "plan_task/model"}) {
+				t.Errorf("after defect down: got %v, want role, agent, model", got)
 			}
+			t.Log("defect down preserved engine fields, gates and version")
+			apply(defect, defectUp)
 			applyMigrationFile(t, db, write+".down.sql")
 			applyMigrationFile(t, db, read+".down.sql")
 			value("supertag", "plan_task", "version", "24")
@@ -193,26 +181,3 @@ func TestTaskFormGraphMigrationOrder(t *testing.T) {
 		})
 	}
 }
-
-const taskFormDefectSeed = `
-with changed as (
-    update graph_nodes set attributes = attributes || case
-        when kind = 'supertag' and id = 'component' then '{"version":24,"creatable_since":25}'::jsonb
-        when kind = 'supertag' then '{"version":24}'::jsonb
-        when id = 'plan_task/needs' then '{"issue_tree_creatable_since":25}'::jsonb
-        else '{"creatable_since":25}'::jsonb end
-    where kind = 'supertag' and attributes @> '{"block_type":true,"version":23}'
-       or kind = 'attribute' and id in ('check/job', 'plan_task/needs', 'plan_task/attests')
-    returning kind, id, attributes
-)
-insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
-select c.kind, c.id, m.key, 'value', m.value, now(), '{"kind":"system","id":"block-schema-plan-task-defect"}', 0, true
-from changed c cross join lateral jsonb_each_text(c.attributes) m
-where m.key in ('version', 'creatable_since', 'issue_tree_creatable_since');
-insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
-values ('attribute', 'plan_task/fixes_defect', 'attribute', 'project', 'live',
-    '{"position":13,"creatable_since":24}', now(), '{"kind":"system","id":"block-schema-plan-task-defect"}', 0);
-insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
-values ('attribute', 'plan_task/fixes_defect', 'position', 'value', '13', now(), '{"kind":"system","id":"block-schema-plan-task-defect"}', 0, true),
-       ('attribute', 'plan_task/fixes_defect', 'creatable_since', 'value', '24', now(), '{"kind":"system","id":"block-schema-plan-task-defect"}', 0, true);
-`

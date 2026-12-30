@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/aborttest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/poolguard"
@@ -759,6 +760,9 @@ func TestAFailedCommitStepIsToldFromACommitThatRan(t *testing.T) {
 			if errors.As(err, &stepFailed) != row.stepFailed || !row.want(err) {
 				t.Fatalf("Commit = %v (%T), want a BeforeCommitError: %t, and the error the row names", err, err, row.stepFailed)
 			}
+			if notSent := CommitWasNotSent(err); notSent != row.stepFailed {
+				t.Fatalf("CommitWasNotSent = %t, want %t for the returned commit outcome", notSent, row.stepFailed)
+			}
 			if rows := probeRows(t); rows != 0 {
 				t.Fatalf("the probe table holds %d rows after a commit that failed, want none", rows)
 			}
@@ -766,9 +770,62 @@ func TestAFailedCommitStepIsToldFromACommitThatRan(t *testing.T) {
 	}
 }
 
+func TestAClientEndedBeforeCommitRollsBackWithoutRunningItsSteps(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	if _, err := database.Pool.Exec(context.Background(), `create table stopped_commit_probe (id int)`); err != nil {
+		t.Fatalf("create the probe table: %v", err)
+	}
+	written, resume := make(chan struct{}), make(chan struct{})
+	defer func() {
+		select {
+		case <-resume:
+		default:
+			close(resume)
+		}
+	}()
+	var steps atomic.Int32
+	request := aborttest.Serve(t, func(ctx context.Context) error {
+		ctx = WithBeforeCommit(ctx, func(context.Context, pgx.Tx) error {
+			steps.Add(1)
+			return nil
+		})
+		tx, err := database.Pool.Begin(ctx)
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback(context.Background())
+		if _, err := tx.Exec(ctx, `insert into stopped_commit_probe values (1)`); err != nil {
+			return err
+		}
+		close(written)
+		<-resume
+		return tx.Commit(ctx)
+	})
+	testwait.Receive(t, "the request's write to finish before COMMIT", written)
+	request.End()
+	close(resume)
+	err := request.Answer(t, "the request stopped before COMMIT")
+	if !errors.Is(err, context.Canceled) || errors.Unwrap(err) == nil || err.Error() != context.Canceled.Error() {
+		t.Fatalf("Commit = %v (%T), want a wrapped cancellation with its original message", err, err)
+	}
+	var notSent *CommitNotSentError
+	if !errors.As(err, &notSent) || !CommitWasNotSent(err) {
+		t.Fatalf("Commit = %v (%T), want proof that COMMIT was never sent", err, err)
+	}
+	var stepFailed *BeforeCommitError
+	if errors.As(err, &stepFailed) || steps.Load() != 0 {
+		t.Fatalf("the stopped request ran %d commit steps or reported a failed step: %v", steps.Load(), err)
+	}
+	var rows int
+	if err := database.Pool.QueryRow(context.Background(), `select count(*) from stopped_commit_probe`).Scan(&rows); err != nil || rows != 0 {
+		t.Fatalf("probe rows = %d (%v), want none after the rollback", rows, err)
+	}
+}
+
 // A layer that installs its commit step inside another's keeps both: the step already on the
 // context runs first, an error from it ends the commit before the later step, and
-// WithoutBeforeCommit takes every step off.
+// AsideFromRequest takes every step off.
 func TestWithBeforeCommitKeepsTheStepAlreadyOnTheContext(t *testing.T) {
 	t.Parallel()
 	var ran []string
@@ -802,15 +859,15 @@ func TestWithBeforeCommitKeepsTheStepAlreadyOnTheContext(t *testing.T) {
 		t.Fatalf("a refusing inner step ran %q with error %v, want both steps and its error", ran, err)
 	}
 
-	if got := stepOf(WithBeforeCommit(WithoutBeforeCommit(both), step("after", nil))); got == nil {
-		t.Fatal("a step installed after WithoutBeforeCommit is missing")
+	if got := stepOf(WithBeforeCommit(AsideFromRequest(both), step("after", nil))); got == nil {
+		t.Fatal("a step installed after AsideFromRequest is missing")
 	} else if ran = nil; got(context.Background(), nil) != nil || !slices.Equal(ran, []string{"after"}) {
-		t.Fatalf("after WithoutBeforeCommit the steps ran %q, want the later step alone", ran)
+		t.Fatalf("after AsideFromRequest the steps ran %q, want the later step alone", ran)
 	}
 }
 
 // begin composes request-write steps, in installation order, before ordinary steps.
-// WithoutRequestWriteCommit removes only the request-write steps; WithoutBeforeCommit removes both.
+// AsideFromRequest removes both.
 func TestBeforeCommitOfOrdersRequestWriteStepsFirst(t *testing.T) {
 	t.Parallel()
 	var ran []string
@@ -826,11 +883,7 @@ func TestBeforeCommitOfOrdersRequestWriteStepsFirst(t *testing.T) {
 	if err := beforeCommitOf(ctx)(context.Background(), nil); err != nil || !slices.Equal(ran, []string{"first", "second", "ordinary"}) {
 		t.Fatalf("composed steps ran %q with error %v, want first, second, ordinary", ran, err)
 	}
-	ran = nil
-	if err := beforeCommitOf(WithoutRequestWriteCommit(ctx))(context.Background(), nil); err != nil || !slices.Equal(ran, []string{"ordinary"}) {
-		t.Fatalf("steps without request-write ran %q with error %v, want ordinary alone", ran, err)
-	}
-	if beforeCommitOf(WithoutBeforeCommit(ctx)) != nil {
-		t.Fatal("WithoutBeforeCommit left a composed step")
+	if beforeCommitOf(AsideFromRequest(ctx)) != nil {
+		t.Fatal("AsideFromRequest left a composed step")
 	}
 }

@@ -351,7 +351,7 @@ func TestAStatusChangeDryRunWithASelfParentKeepsItsClosePreview(t *testing.T) {
 			if got := preview.Header().Get("Content-Type"); got != "application/json" {
 				t.Errorf("preview Content-Type = %q, want application/json", got)
 			}
-			if got, want := changedOf(t, preview), []string{issue + " done under "}; !slices.Equal(got, want) {
+			if got, want := testserver.ChangedOf(t, preview), []string{issue + " done under "}; !slices.Equal(got, want) {
 				t.Errorf("planned steps = %v, want %v", got, want)
 			}
 		})
@@ -455,7 +455,7 @@ func TestEveryCloseRouteMeetsTheChecks(t *testing.T) {
 
 					answer := route.Write(t, rig, as, issue, "done", false)
 					apitest.CloseCheckRefusal(t, answer, http.StatusConflict, apitest.CloseCheckNotPassing, "k1 (no, no_result)")
-					if route.cascade {
+					if route.cascade && !route.state {
 						closeCheckNoChanges(t, answer)
 					}
 					apitest.CloseCheckStatus(t, rig.Database, issue, "in_progress", false)
@@ -490,7 +490,7 @@ func closeChecksOfChildren(t *testing.T, dryRun bool) {
 	apitest.RequireTaken(t, "preview the close before learning the merge", preview, http.StatusOK)
 	want := []string{grandchild + " done under " + child, sibling + " done under " + parent,
 		child + " done under " + parent, parent + " done under "}
-	if got := changedOf(t, preview); !slices.Equal(got, want) {
+	if got := testserver.ChangedOf(t, preview); !slices.Equal(got, want) {
 		t.Fatalf("planned steps = %v, want %v", got, want)
 	}
 
@@ -1074,7 +1074,7 @@ func TestACascadeRereadsVerificationAfterSettlingAPendingBrowserEdit(t *testing.
 	apitest.RequireTaken(t, "preview the cascade against the saved Verification version", preview, http.StatusOK)
 	want := []string{grandchild + " done under " + child, sibling + " done under " + parent,
 		child + " done under " + parent, parent + " done under "}
-	if got := changedOf(t, preview); !slices.Equal(got, want) {
+	if got := testserver.ChangedOf(t, preview); !slices.Equal(got, want) {
 		t.Fatalf("planned steps = %v, want %v", got, want)
 	}
 	var injectOnce sync.Once

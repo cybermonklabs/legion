@@ -902,7 +902,7 @@ func searchBM25ReadArguments(parameters SearchParameters, engine searchEngine, n
 	if encoded, ok := credential.(json.RawMessage); ok {
 		credential = string(encoded)
 	}
-	arguments := append(append([]any{pgx.QueryExecModeSimpleProtocol}, searchBM25FilterArguments(parameters, engine)...),
+	arguments := append(append([]any{pgx.QueryExecModeExec}, searchBM25FilterArguments(parameters, engine)...),
 		credential, string(access.VisibilityArgument(parameters.Viewer)))
 	if names {
 		arguments = append(arguments, store.SearchNameWords(engine.ranked))
@@ -911,10 +911,10 @@ func searchBM25ReadArguments(parameters SearchParameters, engine searchEngine, n
 }
 
 func readBM25(ctx context.Context, tx pgx.Tx, parameters SearchParameters, bound time.Duration) (searchBM25Read, error) {
-	return readBM25By(ctx, tx, parameters, parameters.boundClock().Now().Add(bound))
+	return readBM25By(ctx, tx, parameters, parameters.boundClock().Now().Add(bound), searchBM25ReadPlanReset)
 }
 
-func readBM25By(ctx context.Context, tx pgx.Tx, parameters SearchParameters, deadline time.Time) (searchBM25Read, error) {
+func readBM25By(ctx context.Context, tx pgx.Tx, parameters SearchParameters, deadline time.Time, reset string) (searchBM25Read, error) {
 	boundClock := parameters.boundClock()
 	var engine searchEngine
 	if parameters.Engine != nil {
@@ -935,34 +935,36 @@ func readBM25By(ctx context.Context, tx pgx.Tx, parameters SearchParameters, dea
 			return read, err
 		}
 	}
-	if _, err := tx.Exec(ctx, searchBM25ReadPlanReset+"; "+store.StatementTimeoutSetting(deadline.Sub(boundClock.Now()))); err != nil {
+	if _, err := tx.Exec(ctx, reset+"; "+store.StatementTimeoutSetting(deadline.Sub(boundClock.Now()))); err != nil {
 		return searchBM25Read{path: read.path}, err
 	}
 	read.deadline = deadline
 	return read, nil
 }
 
-const searchBM25BroadenedSavepoint = "search_broadened_read"
-
 const searchBroadenedReadEndedLine = "dispatch search: broadened read ended at its bound"
 
 func readBM25Broadened(ctx context.Context, tx pgx.Tx, parameters SearchParameters, broadened searchEngine, first searchBM25Read, bound time.Duration) (searchBM25Read, error) {
-	if _, err := tx.Exec(ctx, "savepoint "+searchBM25BroadenedSavepoint+"; "+store.StatementTimeoutSetting(bound)); err != nil {
+	savepoint, err := tx.Begin(ctx)
+	if err != nil {
 		return searchBM25Read{path: first.path}, err
 	}
-	read, _, err := readBM25As(ctx, tx, parameters, broadened)
+	if _, err := savepoint.Exec(ctx, store.StatementTimeoutSetting(bound)); err != nil {
+		return searchBM25Read{path: first.path}, err
+	}
+	read, _, err := readBM25As(ctx, savepoint, parameters, broadened)
 	if err != nil {
 		if !SearchStatementEnded(err) || ctx.Err() != nil {
 			return read, err
 		}
-		if _, err := tx.Exec(ctx, "rollback to savepoint "+searchBM25BroadenedSavepoint+"; release savepoint "+searchBM25BroadenedSavepoint); err != nil {
+		if err := store.RollbackAndRelease(ctx, savepoint); err != nil {
 			return searchBM25Read{path: first.path}, err
 		}
 		slog.WarnContext(ctx, searchBroadenedReadEndedLine, "search_id", SearchTraceOf(ctx).RecordID(),
 			"timeout_ms", store.StatementTimeout(bound).Milliseconds(), "search_key", parameters.LogKey)
 		return first, nil
 	}
-	if _, err := tx.Exec(ctx, "release savepoint "+searchBM25BroadenedSavepoint); err != nil {
+	if err := savepoint.Commit(ctx); err != nil {
 		return searchBM25Read{path: read.path}, err
 	}
 	if len(read.ids) == 0 {
@@ -1080,6 +1082,7 @@ var searchBM25PlanSettings = []struct{ name, value string }{
 	{"enable_bitmapscan", "off"},
 	{"enable_sort", "off"},
 	{"default_text_search_config", "'pg_catalog.english'"},
+	{"plan_cache_mode", "force_custom_plan"},
 }
 
 var searchBM25ReadPlanSettings, searchBM25ReadPlanReset = func() (string, string) {

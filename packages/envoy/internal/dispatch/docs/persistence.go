@@ -38,6 +38,7 @@ type PgVersioned struct {
 	unfoldableMu            sync.Mutex
 	unfoldable              map[string]rowVersion
 	duringCompactionFold    func(room string)
+	duringHistoryMerge      func(readBack *crdt.Doc) *crdt.Doc
 	beforeFold              func(room string)
 	foldBufferLimit         int64
 	foldSlots               chan struct{}
@@ -158,18 +159,16 @@ func (p *PgVersioned) loadStored(ctx context.Context, room string, use func(head
 	return stamp, generation, loadTimedOut(err)
 }
 
-const beginStoredRead = "begin isolation level repeatable read read only; "
-
 func (p *PgVersioned) loadStoredWithin(ctx context.Context, room string, use func(head persistence.Version, updates updateSource, cuts *guardedCuts) error) (DocumentStamp, int64, error) {
 	rooms, err := p.store.Pool.Rooms()
 	if err != nil {
 		return DocumentStamp{}, 0, err
 	}
-	tx, err := rooms.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly, BeginQuery: beginStoredRead + store.AllowIdleSetting(coldReadTimeout)})
+	tx, err := rooms.Snapshot(ctx, coldReadTimeout)
 	if err != nil {
 		return DocumentStamp{}, 0, fmt.Errorf("begin document load: %w", err)
 	}
-	defer tx.Rollback(ctx)
+	defer store.Rollback(ctx, tx)
 	stored, err := readStoredLog(ctx, tx, room)
 	if err != nil {
 		return DocumentStamp{}, 0, err
@@ -233,11 +232,11 @@ func (p *PgVersioned) DocumentStamps(ctx context.Context, rooms []string) ([]Doc
 			return err
 		})
 	}
-	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	tx, err := pool.Snapshot(ctx, 0)
 	if err != nil {
 		return nil, fmt.Errorf("read document stamp: %w", err)
 	}
-	defer func() { _ = tx.Rollback(ctx) }()
+	defer store.Rollback(ctx, tx)
 	if err := tx.SendBatch(ctx, batch).Close(); err != nil {
 		if len(stamps) == len(rooms) {
 			stamps = stamps[:len(stamps)-1]
@@ -475,7 +474,7 @@ func (p *PgVersioned) MaterializeAt(ctx context.Context, room string, version pe
 		return nil, nil
 	}
 	ctx = poolguard.WithTransactionTracking(ctx)
-	tx, err := p.pool().BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	tx, err := p.pool().Snapshot(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("begin materialize document: %w", err)
 	}

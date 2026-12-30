@@ -706,10 +706,10 @@ func TestAnObservationFindsAnEventWriterThatPreparesDuringItsRead(t *testing.T) 
 	answered := safeInBackground(ctx, horizon)
 	awaitObservationAtGate(ctx, t, database, "inside its read of the event writers")
 	gid := fmt.Sprintf("horizon-test-%d", writerXid)
-	if _, err := writer.Exec(ctx, "prepare transaction '"+gid+"'"); err != nil {
+	if _, err := storetest.ConnOf(writer).Exec(ctx, "prepare transaction '"+gid+"'"); err != nil {
 		t.Fatalf("prepare the event writer's transaction: %v", err)
 	}
-	t.Cleanup(func() { _, _ = database.Pool.Exec(context.Background(), "rollback prepared '"+gid+"'") })
+	t.Cleanup(func() { _ = storetest.RunScript(context.Background(), database.Pool, "rollback prepared '"+gid+"'") })
 	if err := gate.Rollback(ctx); err != nil {
 		t.Fatalf("release the gate: %v", err)
 	}
@@ -719,7 +719,7 @@ func TestAnObservationFindsAnEventWriterThatPreparesDuringItsRead(t *testing.T) 
 			open, got.safe, got.err, open, committed)
 	}
 	requireHorizonBelow(ctx, t, horizon, open)
-	if _, err := database.Pool.Exec(ctx, "commit prepared '"+gid+"'"); err != nil {
+	if err := storetest.RunScript(ctx, database.Pool, "commit prepared '"+gid+"'"); err != nil {
 		t.Fatalf("commit the prepared event write: %v", err)
 	}
 	if safe, err := horizon.Await(ctx); err != nil || safe < committed {
@@ -1734,24 +1734,26 @@ func TestHorizonACallerThatPassesOverStartsTheNewObservationBeforeItWarns(t *tes
 func TestHorizonACallerThatPassesOverAnObservationLogsItsLag(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name   string
-		before []scriptedObservation
-		gap    time.Duration
-		fields string
-		safe   int64
+		name    string
+		before  []scriptedObservation
+		acquire time.Duration
+		gap     time.Duration
+		fields  string
+		safe    int64
 	}{
 		{
 			name:   "past a proven horizon",
 			before: []scriptedObservation{{newest: 3, newestAt: horizonTestStart.Add(-time.Minute), xid: 100, selfProves: true}, {newest: 5, writer: 100, xid: 101}},
 			gap:    2 * time.Second,
-			fields: "lag_ms=12000 newest=5 horizon=events passed_over=true lag_ids=2 safe_horizon=3",
+			fields: "lag_ms=12000 newest=5 horizon=events passed_over=true lag_ids=2 safe_horizon=3 acquire_max_ms=0 observe_max_ms=0 persist_max_ms=0",
 			safe:   3,
 		},
 		{
-			name:   "before the first proven horizon",
-			before: []scriptedObservation{{newest: 5, writer: 100, xid: 101}},
-			gap:    time.Second,
-			fields: "lag_ms=11000 newest=5 horizon=events passed_over=true",
+			name:    "before the first proven horizon",
+			before:  []scriptedObservation{{newest: 5, writer: 100, xid: 101}},
+			acquire: 3 * time.Second,
+			gap:     time.Second,
+			fields:  "lag_ms=11000 newest=5 horizon=events passed_over=true acquire_max_ms=3000 observe_max_ms=0 persist_max_ms=0",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1770,11 +1772,13 @@ func TestHorizonACallerThatPassesOverAnObservationLogsItsLag(t *testing.T) {
 			})
 			number := int32(len(tc.before)) + 1
 			script := append(slices.Clone(tc.before),
-				scriptedObservation{newest: 8, xid: 102, selfProves: true},
-				scriptedObservation{newest: 9, xid: 103, selfProves: true})
+				scriptedObservation{newest: 8, newestAt: horizonTestStart, xid: 102, selfProves: true},
+				scriptedObservation{newest: 9, newestAt: horizonTestStart, xid: 103, selfProves: true})
 			db, _ := holdingScriptedHorizonDB(map[int32]observationHold{number: passed, number + 1: next}, script...)
 			horizon := NewHorizon(db)
 			fake := clocktest.New(horizonTestStart)
+			acquiring := takes(fake, tc.acquire)
+			db.acquiring = func(context.Context) error { acquiring(); return nil }
 			horizon.clock = fake
 			logged := &storetest.LockedLog{}
 			horizon.logger = slog.New(slog.NewTextHandler(logged, nil))
@@ -1790,7 +1794,7 @@ func TestHorizonACallerThatPassesOverAnObservationLogsItsLag(t *testing.T) {
 			horizon.mu.Lock()
 			held := horizon.inFlight
 			horizon.mu.Unlock()
-			bound := horizonTestStart.Add(tc.gap + horizonObservationBound)
+			bound := horizonTestStart.Add(tc.acquire + tc.gap + horizonObservationBound)
 			fake.AwaitArmedAt(t, "the held observation's bound", bound)
 			fake.Set(bound)
 			testwait.Receive(t, "the observation started in the held one's place to reach the database", next.entered)
@@ -1823,6 +1827,8 @@ func TestHorizonACallerThatPassesOverAnObservationLogsItsLag(t *testing.T) {
 			if got := testwait.Receive(t, "the caller that passed over the held observation to return", answers); got.err != nil || got.number != uint64(number)+1 {
 				t.Fatalf("observe past the passed-over observation = observation %d, %v; want observation %d, started in its place", got.number, got.err, number+1)
 			}
+			lines := lagLines(logged, "events")
+			wantLongest(t, lines[len(lines)-1], 0, 0, 0)
 			releasePassed()
 			testwait.Receive(t, "the passed-over observation's run to end", held.finished)
 		})
@@ -2152,10 +2158,10 @@ func (r stallRig) unboundedWriter(ctx context.Context, t *testing.T) pgx.Tx {
 func (r stallRig) busyWriter(ctx context.Context, t *testing.T, statement, does string) uint32 {
 	t.Helper()
 	writer := r.unboundedWriter(ctx, t)
-	pid := writer.Conn().PgConn().PID()
+	pid := store.BackendPID(writer)
 	ended := make(chan error, 1)
 	go func() {
-		_, err := writer.Exec(context.Background(), statement)
+		_, err := storetest.ConnOf(writer).Exec(context.Background(), statement)
 		ended <- err
 	}()
 	t.Cleanup(func() {
@@ -2194,7 +2200,7 @@ func TestHorizonStallWarningNamesTheLockAndTheBackendThatBlocksTheHolder(t *test
 	if _, err := blocker.Exec(ctx, `lock table contended in access exclusive mode`); err != nil {
 		t.Fatalf("take the lock that blocks: %v", err)
 	}
-	holderPID, blockerPID := holder.Conn().PgConn().PID(), blocker.Conn().PgConn().PID()
+	holderPID, blockerPID := store.BackendPID(holder), store.BackendPID(blocker)
 	answered := make(chan error, 1)
 	go func() {
 		_, err := holder.Exec(context.Background(), `lock table contended in access share mode`)
@@ -2244,7 +2250,7 @@ func TestHorizonStallWarningSaysThatNoBackendBlocksTheHolder(t *testing.T) {
 		holder, _ := openEventWriter(ctx, t, rig.database)
 		insertHorizonEvent(ctx, t, holder)
 		rig.wantWarning(ctx, t, map[string]any{
-			"pid": holder.Conn().PgConn().PID(), "state": "idle in transaction",
+			"pid": store.BackendPID(holder), "state": "idle in transaction",
 			"wait_event_type": "Client", "wait_event": "ClientRead", "waits_for": nil, "blocked_by": "no backend",
 		})
 	})
@@ -2257,10 +2263,12 @@ func TestHorizonStallWarningSaysThatNoBackendBlocksTheHolder(t *testing.T) {
 			t.Fatalf("take the lock of an event writer: %v", err)
 		}
 		gid := fmt.Sprintf("horizon-stall-%d", xid)
-		if _, err := writer.Exec(ctx, "prepare transaction '"+gid+"'"); err != nil {
+		if _, err := storetest.ConnOf(writer).Exec(ctx, "prepare transaction '"+gid+"'"); err != nil {
 			t.Fatalf("prepare the event writer: %v", err)
 		}
-		t.Cleanup(func() { _, _ = rig.database.Pool.Exec(context.Background(), "rollback prepared '"+gid+"'") })
+		t.Cleanup(func() {
+			_ = storetest.RunScript(context.Background(), rig.database.Pool, "rollback prepared '"+gid+"'")
+		})
 		rig.wantWarning(ctx, t, map[string]any{
 			"holder": "prepared", "pid": uint32(0), "waits_for": "commit prepared or rollback prepared",
 			"wait_event_type": nil, "query_start": nil, "blocked_by": nil,
@@ -2289,11 +2297,11 @@ func TestHorizonStallWarningNamesTheWriterThatBeganFirst(t *testing.T) {
 			rig := newStallRig(ctx, t)
 			write := func(dated bool) uint32 {
 				if !dated {
-					return lockEventsWithNoTransactionID(ctx, t, rig.database, "row exclusive").Conn().PgConn().PID()
+					return store.BackendPID(lockEventsWithNoTransactionID(ctx, t, rig.database, "row exclusive"))
 				}
 				writer, _ := openEventWriter(ctx, t, rig.database)
 				insertHorizonEvent(ctx, t, writer)
-				return writer.Conn().PgConn().PID()
+				return store.BackendPID(writer)
 			}
 			older := write(dated)
 			write(!dated)
@@ -2774,16 +2782,18 @@ func TestHorizonACallerThatStartsAnObservationReturnsOnlyAfterItsPersistWrite(t 
 type scriptHoldingPersistDB struct {
 	*scriptedHorizonDB
 	entered, release chan struct{}
+	persistErr       error
 }
 
 func (db *scriptHoldingPersistDB) SendBatch(context.Context, *pgx.Batch) pgx.BatchResults {
 	close(db.entered)
 	<-db.release
-	return &scriptedResults{}
+	return &scriptedResults{err: db.persistErr}
 }
 
 type persistHeldHorizon struct {
 	horizon        *Horizon
+	db             *scriptHoldingPersistDB
 	fake           *clocktest.Fake
 	persistEntered <-chan struct{}
 	awaited        chan struct{}
@@ -2800,7 +2810,7 @@ func newPersistHeldHorizon(t *testing.T, holds map[int32]observationHold, script
 	horizon.clock = fake
 	horizon.logger = slog.New(slog.NewTextHandler(io.Discard, nil))
 	rig := persistHeldHorizon{
-		horizon: horizon, fake: fake, persistEntered: db.entered, awaited: make(chan struct{}, 1),
+		horizon: horizon, db: db, fake: fake, persistEntered: db.entered, awaited: make(chan struct{}, 1),
 		releasePersist: sync.OnceFunc(func() { close(db.release) }),
 	}
 	t.Cleanup(rig.releasePersist)
@@ -3241,10 +3251,10 @@ func TestAPreparedTransactionThatWritesNoEventHoldsNoHorizon(t *testing.T) {
 	if _, err := prepared.Exec(ctx, `create table no_event_prepared (id int)`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := prepared.Exec(ctx, "prepare transaction '"+gid+"'"); err != nil {
+	if _, err := storetest.ConnOf(prepared).Exec(ctx, "prepare transaction '"+gid+"'"); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _, _ = database.Pool.Exec(context.Background(), "rollback prepared '"+gid+"'") })
+	t.Cleanup(func() { _ = storetest.RunScript(context.Background(), database.Pool, "rollback prepared '"+gid+"'") })
 	id := commitHorizonEvent(ctx, t, database)
 	writer, _ := openEventWriter(ctx, t, database)
 	if _, err := writer.Exec(ctx, `set local application_name = 'actual-event-writer'`); err != nil {

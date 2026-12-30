@@ -69,3 +69,5 @@ const ViewMaxWaitForTest = viewMaxWait
 const ViewReadsLegionForTest = viewReadsLegion
 
 var VisibleArtifactAttributionForTest = VisibleArtifactAttribution
+
+const RaiseOutcomeRefusedForTest = raiseOutcomeRefused

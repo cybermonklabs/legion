@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"regexp"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -12,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/poolguard"
@@ -73,8 +73,7 @@ func Read(ctx context.Context, pool *store.Pool, r Request) (Page, error) {
 	if err != nil {
 		return Page{}, err
 	}
-	snapshotOptions := pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}
-	exporter, err := pool.BeginTx(exportCtx, snapshotOptions)
+	exporter, err := pool.Snapshot(exportCtx)
 	if err != nil {
 		return Page{}, fmt.Errorf("read the inbox: %w", err)
 	}
@@ -82,9 +81,6 @@ func Read(ctx context.Context, pool *store.Pool, r Request) (Page, error) {
 	var snapshot string
 	if err := exporter.QueryRow(exportCtx, `select pg_export_snapshot()`).Scan(&snapshot); err != nil {
 		return Page{}, fmt.Errorf("export the inbox read's snapshot: %w", err)
-	}
-	if !snapshotID.MatchString(snapshot) {
-		return Page{}, fmt.Errorf("export the inbox read's snapshot: %q is no snapshot id", snapshot)
 	}
 	var askPage, threadPage Page
 	// The importer may import the snapshot only while the exporter's transaction is open. The ask
@@ -114,7 +110,7 @@ func Read(ctx context.Context, pool *store.Pool, r Request) (Page, error) {
 		if err != nil {
 			return err
 		}
-		importer, err := pool.BeginTx(importCtx, snapshotOptions)
+		importer, err := pool.Snapshot(importCtx)
 		if !importState.CompareAndSwap(importPending, importHeld) {
 			if err == nil {
 				endReadOnly(importCtx, importer)
@@ -126,7 +122,7 @@ func Read(ctx context.Context, pool *store.Pool, r Request) (Page, error) {
 			return fmt.Errorf("read the inbox: %w", err)
 		}
 		defer endReadOnly(importCtx, importer)
-		_, err = importer.Exec(importCtx, `set transaction snapshot `+store.QuoteLiteral(snapshot))
+		err = store.ImportSnapshot(importCtx, importer, snapshot)
 		done()
 		if err != nil {
 			return fmt.Errorf("import the inbox read's snapshot: %w", err)
@@ -215,10 +211,6 @@ func beside(ctx context.Context, aside, here func(context.Context) error) error 
 	return hereErr
 }
 
-// snapshotID is what pg_export_snapshot answers, which Read writes into the importer's SET
-// TRANSACTION SNAPSHOT: that statement takes no parameter.
-var snapshotID = regexp.MustCompile(`^[0-9A-F]+-[0-9A-F]+-[0-9]+$`)
-
 // readHalf runs one half's statement on q and reads its one row.
 func readHalf(ctx context.Context, q store.Queryer, built statement) (Page, error) {
 	rows, err := q.Query(ctx, built.text, built.args...)
@@ -299,6 +291,7 @@ type columns struct {
 	snapshot                              string
 	total, asksWaiting, threadsUnread     int
 	byType                                map[string]int
+	visibility                            []byte
 	entries, asks, replies, sides         []pgtype.UndecodedBytes
 	askBlocks, commentBlocks              []pgtype.UndecodedBytes
 	edits, followers, reaches             []pgtype.UndecodedBytes
@@ -314,7 +307,7 @@ func (c *columns) targets(counting bool) []any {
 		return head
 	}
 	return append(head,
-		&c.entries, &c.asks, &c.replies, &c.sides, &c.askBlocks, &c.commentBlocks,
+		&c.visibility, &c.entries, &c.asks, &c.replies, &c.sides, &c.askBlocks, &c.commentBlocks,
 		&c.edits, &c.followers, &c.reaches, &c.parts, &c.rewrites, &c.backlinks,
 		&c.reviews, &c.requests, &c.versions,
 		&c.threads, &c.answers, &c.threadRanks, &c.agents, &c.titles,
@@ -339,6 +332,10 @@ func scanPage(rows pgx.Rows, built statement) (Page, error) {
 	}
 	if built.counting {
 		return page, nil
+	}
+	var err error
+	if page.Viewer, err = access.ArgumentViewer(c.visibility); err != nil {
+		return Page{}, err
 	}
 	// The records are decoded after the row's connection goes back to the pool, so they decode with
 	// a type map of their own: a connection's map memoizes plans and is not safe to share.

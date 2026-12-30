@@ -40,7 +40,7 @@ func TestACommentInAnAskThreadTakesItsAuthorsNodesInAscendingOrder(t *testing.T)
 	callDeps.Store = call
 	routes := http.NewServeMux()
 	testcleanup.Add(t, api.Register(routes, t.Context(), callDeps).Wait)
-	backend := singleConnectionBackend(t, ctx, call)
+	backend := apitest.SingleConnectionBackend(t, ctx, call)
 
 	for _, absent := range []struct{ kind, id string }{
 		{graphstore.KindPerson, apitest.BrokerTestPerson},
@@ -98,16 +98,6 @@ func TestACommentInAnAskThreadTakesItsAuthorsNodesInAscendingOrder(t *testing.T)
 	if !follows {
 		t.Errorf("the session that commented in the ask's thread does not follow the ask")
 	}
-}
-
-func singleConnectionBackend(t *testing.T, ctx context.Context, single *store.Store) uint32 {
-	t.Helper()
-	conn, err := single.Pool.Acquire(ctx)
-	if err != nil {
-		t.Fatalf("acquire the call's connection: %v", err)
-	}
-	defer conn.Release()
-	return conn.Conn().PgConn().PID()
 }
 
 func orderDeadlockNote(err error) string {
