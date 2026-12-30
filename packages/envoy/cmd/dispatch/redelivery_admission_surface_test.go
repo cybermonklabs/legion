@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
@@ -26,7 +27,7 @@ import (
 const (
 	redeliveryAdmissionGateOpen = "dispatch: webhook redelivery gate open"
 	redeliveryAdmissionSweep    = `"msg":"webhook redelivery sweep"`
-	redeliveryAuditReadName      = "webhook_redelivery"
+	redeliveryAuditReadName     = "webhook_redelivery"
 )
 
 func redeliveryAdmissionListenerBinary(t *testing.T) string {
@@ -133,6 +134,32 @@ func TestListenerChecksFreshDispatchAppHoldBeforeItsFirstRequest(t *testing.T) {
 		}
 	}
 	t.Fatalf("listener did not report the fresh Dispatch App hold until %s:\n%s", wantUntil, listener.Output.String())
+}
+
+func TestRedeliveryAdmissionChecksBothScopesForTheConfiguredApp(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	h := newHandoff(t, "app-scopes")
+	startRedeliveryAdmissionDispatch(t, h, h.natsURL)
+	client := bustest.Client(t, h.natsURL, bustest.AnsweredOnTheWallClock(t)...)
+	for scope, wait := range map[string]time.Duration{
+		githubapp.AppScope:         time.Minute,
+		githubapp.AppIDScope(9999): 4 * time.Minute,
+		githubapp.WindowScope(githubapp.AppIDScope(4242), "core", time.Now()): 3 * time.Minute,
+	} {
+		if _, err := h.limits.RecordRESTPrimary(ctx, scope, wait, githubrate.CausePrimaryLimit); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const wait = 2 * time.Minute
+	limit, err := h.limits.RecordRESTPrimary(ctx, githubapp.AppIDScope(4242), wait, githubrate.CausePrimaryLimit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	answer, err := client.RequestDispatchRedelivery(ctx, bus.DispatchRedeliveryRequest{Operation: bus.RedeliveryAdmit, Hook: h.hook})
+	if err != nil || !answer.Held || !answer.Until.Equal(limit.Until) || answer.Wait <= time.Minute || answer.Wait > wait {
+		t.Fatalf("Dispatch answered %+v, %v, want the configured App's hold ending %s with two minutes left", answer, err, limit.Until)
+	}
 }
 
 func TestListenerRecordsItsAppRateLimitForDispatch(t *testing.T) {

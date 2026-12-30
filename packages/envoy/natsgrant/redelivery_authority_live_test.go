@@ -18,10 +18,20 @@ func TestWebhookRedeliveryControlIsPrivateToTheClusterAndDispatch(t *testing.T) 
 	const queue = "dispatch-webhook-redelivery"
 	const reply = "_INBOX_envoy._webhook_redelivery.control"
 	const replyGrant = "_INBOX_envoy._webhook_redelivery.>"
-	listenerGrant := natsgrant.Listener("redelivery-listener")
+	listenerGrant := natsgrant.WebhookListener("redelivery-listener")
+	for name, grant := range map[string]natsgrant.Permissions{
+		"listener":      natsgrant.Listener("redelivery-plain-listener"),
+		"listener host": natsgrant.ListenerHost("redelivery-listener-host"),
+	} {
+		require.False(t, admits(grant.Publish, subject), "%s may ask Dispatch about redelivery", name)
+		require.False(t, admits(grant.Subscribe, reply), "%s may read Dispatch's redelivery reply", name)
+	}
 	dispatchGrant := natsgrant.Dispatch("redelivery-dispatch")
 	require.Contains(t, listenerGrant.Publish, subject, "the cluster listener must be able to ask for permission before it calls GitHub")
 	require.Contains(t, listenerGrant.Subscribe, replyGrant, "the listener must be able to receive Dispatch's answer")
+	webhookHost := natsgrant.WebhookListenerHost("redelivery-webhook-listener-host")
+	require.Contains(t, webhookHost.Publish, subject)
+	require.Contains(t, webhookHost.Subscribe, replyGrant)
 	require.Contains(t, dispatchGrant.Subscribe, subject+" "+queue, "Dispatch replicas must share requests")
 	require.Contains(t, dispatchGrant.Publish, replyGrant, "Dispatch must be able to answer")
 
@@ -36,6 +46,8 @@ func TestWebhookRedeliveryControlIsPrivateToTheClusterAndDispatch(t *testing.T) 
 	}
 	add("cluster listener", listenerGrant)
 	add("Dispatch", dispatchGrant)
+	add("listener", natsgrant.Listener("redelivery-plain-listener"))
+	add("listener host", natsgrant.ListenerHost("redelivery-listener-host"))
 	add("session", sessionGrant)
 	add("host", natsgrant.Host("redelivery-host"))
 	add("edge listener", edge(t, "redelivery-edge", "PRIV"))
@@ -60,7 +72,7 @@ func TestWebhookRedeliveryControlIsPrivateToTheClusterAndDispatch(t *testing.T) 
 	require.NoError(t, listener.Publish(reply, []byte("forged answer")))
 	require.NoError(t, listener.Flush())
 	require.ErrorContains(t, testwait.Receive(t, "refusal of a listener's forged answer", listenerRefusals), reply)
-	for _, name := range []string{"session", "host", "edge listener"} {
+	for _, name := range []string{"listener", "listener host", "session", "host", "edge listener"} {
 		conn, refusals := streamNamesConnection(t, server.URL(), seeds[name], name)
 		denied := func(what, address string) {
 			t.Helper()

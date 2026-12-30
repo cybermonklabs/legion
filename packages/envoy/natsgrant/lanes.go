@@ -50,6 +50,8 @@ func webhookListener(grant Permissions, table []topology.Store) Permissions {
 		jsAPI+"CONSUMER.MSG.NEXT."+bus.Stream+"."+bus.ListenerCIRepairsDurable,
 		jsAck+bus.Stream+"."+bus.ListenerCIRepairsDurable+".>",
 	)
+	grant.Publish = append(grant.Publish, bus.DispatchRedeliverySubject)
+	grant.Subscribe = append(grant.Subscribe, bus.DispatchRedeliveryReplyPrefix+">")
 	return built(grant)
 }
 

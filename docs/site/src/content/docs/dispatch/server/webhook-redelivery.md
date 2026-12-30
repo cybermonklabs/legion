@@ -50,7 +50,8 @@ Dispatch carries the hold between that bucket and `github_rate_limits` so that t
 
 ### Manual sweeps
 
-Run the command with the listener's webhook redelivery settings, `NATS_URLS`, NATS credentials and `ENVOY_NATS_REPLICAS`.
+Run the command with the listener's webhook redelivery settings, its webhook listener NATS credentials, and `ENVOY_NATS_REPLICAS`.
+Set `NATS_URLS` to choose the NATS servers, or leave it unset to read `envoy.natsUrls` from `${XDG_CONFIG_HOME:-~/.config}/legion/envoy.json`.
 `ENVOY_WEBHOOK_REDELIVERY_HOOK` selects the hook whose records the command reads and, during a live sweep, updates.
 An unset hook selects the App's default hook.
 
@@ -61,6 +62,7 @@ envoy-listener redeliver-webhooks --since 72h             # request redeliveries
 
 The manual sweep keeps its listing progress separate from the listener's automatic sweep.
 It lists attempts in the requested window and considers the selected hook's open records, including records from before the window.
+Dispatch checks the App's rate holds before the command sends GitHub requests, including in a dry run.
 `complete=false` means work remains.
 Run it again after `rate_limited_until` when the summary gives one, or after the `until` in the budget warning when `budget_stop=true`.
 

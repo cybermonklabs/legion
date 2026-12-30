@@ -47,6 +47,58 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 	},
 })
 
+func TestRedeliveryAdmissionReportsDatabaseWait(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	limits := ratelimit.New(storetest.Open(t).Pool)
+	const hook = "admission-test"
+	authority := redeliveryAuthority{hook: hook, limits: limits}
+	admit := bus.DispatchRedeliveryRequest{Operation: bus.RedeliveryAdmit, Hook: hook}
+	if answer, err := authority.handle(ctx, admit); err != nil || answer.Held || answer.Wait != 0 || !answer.Until.IsZero() {
+		t.Fatalf("before a hold, the answer was %+v, %v", answer, err)
+	}
+	if _, err := limits.Strike(ctx, ratelimit.RedeliveryScope(hook), time.Minute, githubrate.CauseOwnBackoff); err != nil {
+		t.Fatal(err)
+	}
+	const wait = 2 * time.Minute
+	appHold, err := limits.RecordRESTPrimary(ctx, githubapp.AppScope, wait, githubrate.CausePrimaryLimit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	answer, err := authority.handle(ctx, admit)
+	if err != nil || !answer.Held || answer.Wait <= time.Minute || answer.Wait > wait || !answer.Until.Equal(appHold.Until) {
+		t.Fatalf("Dispatch answered %+v, %v, want Held, two minutes left and database deadline %s", answer, err, appHold.Until)
+	}
+}
+
+func TestRedeliveryCapsForwardedAppHolds(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name    string
+		primary bool
+		cause   githubrate.Cause
+	}{
+		{"primary", true, githubrate.CausePrimaryLimit},
+		{"secondary", false, githubrate.CauseSecondaryLimit},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			limits := ratelimit.New(storetest.Open(t).Pool)
+			const hook = "capped-hold-test"
+			authority := redeliveryAuthority{hook: hook, limits: limits}
+			request := bus.DispatchRedeliveryRequest{Operation: bus.RedeliveryHold, Hook: hook, Until: time.Now().AddDate(100, 0, 0), Primary: row.primary}
+			if _, err := authority.handle(ctx, request); err != nil {
+				t.Fatal(err)
+			}
+			held, found, err := limits.InForce(ctx, githubapp.AppScope)
+			if err != nil || !found || held.Wait < 119*time.Minute || held.Wait > 2*time.Hour || held.Cause != row.cause || held.RESTOnly != row.primary {
+				t.Fatalf("capped App hold = %+v, present=%t, err=%v, want a two-hour %s hold", held, found, err, row.name)
+			}
+		})
+	}
+}
+
 const handoffClientID = "Iv1.handoff"
 
 type handoff struct {

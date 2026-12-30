@@ -130,11 +130,10 @@ func Listener(machineID string) Permissions {
 	grant.Publish = append(grant.Publish, sessionConsumerCalls()...)
 	grant.Publish = append(grant.Publish, migrationNames)
 	grant.Publish = append(grant.Publish, KVRecordStore(consumernames.SessionBucket)...)
-	grant.Publish = append(grant.Publish, bus.DispatchSessionAccessSubject, bus.DispatchRedeliverySubject)
+	grant.Publish = append(grant.Publish, bus.DispatchSessionAccessSubject)
 	grant.Publish = append(grant.Publish, ConsumerRepairs()...)
 	grant.Publish = append(grant.Publish, bus.DirectSendOriginSubject, bus.DirectSendHandledSubject)
-	grant.Subscribe = append(grant.Subscribe, bus.DispatchSessionAccessReplyPrefix+">", bus.PrivacyAnswerReplyPrefix+">",
-		bus.DispatchRedeliveryReplyPrefix+">")
+	grant.Subscribe = append(grant.Subscribe, bus.DispatchSessionAccessReplyPrefix+">", bus.PrivacyAnswerReplyPrefix+">")
 	return built(grant)
 }
 
@@ -379,8 +378,7 @@ func Edge(machineID string, projects []string) (Permissions, error) {
 	listener := Listener(machineID)
 	for _, entry := range listener.Publish {
 		switch {
-		case slices.Contains(removed, entry), configuresStream(entry), entry == bus.DirectSendOriginSubject,
-			entry == bus.DispatchRedeliverySubject:
+		case slices.Contains(removed, entry), configuresStream(entry), entry == bus.DirectSendOriginSubject:
 		case entry == bus.DispatchSessionAccessSubject:
 			publish = append(publish, bus.EdgeSessionAccessSubject(machineID))
 		case entry == kvSubjects+consumernames.SessionBucket+".>":

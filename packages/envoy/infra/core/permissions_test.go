@@ -183,10 +183,11 @@ func TestWebhookListenerHostPermissions(t *testing.T) {
 			"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.listener-ci-repairs",
 			"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.listener-ci-repairs",
 			"$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.listener-ci-repairs",
-			"$JS.ACK.ENVOY_NOTIFICATIONS.listener-ci-repairs.>"),
+			"$JS.ACK.ENVOY_NOTIFICATIONS.listener-ci-repairs.>", "dispatch.webhook-redelivery.v1"),
 			Deny: []string{"notifications.dispatch.>", "notifications.envoy.hold.barrier", "notifications.envoy.mailbox.hold.barrier"}},
 		Subscribe: core.Rules{Allow: append(append([]string{}, listenerSubscribe...), "notifications.>",
-			"$JS.EVENT.ADVISORY.STREAM.CREATED.ENVOY_CI_COPIES", "$JS.EVENT.ADVISORY.STREAM.DELETED.ENVOY_CI_COPIES"), Deny: listenerSubscribeDeny},
+			"$JS.EVENT.ADVISORY.STREAM.CREATED.ENVOY_CI_COPIES", "$JS.EVENT.ADVISORY.STREAM.DELETED.ENVOY_CI_COPIES",
+			"_INBOX_envoy._webhook_redelivery.>"), Deny: listenerSubscribeDeny},
 	}, core.WebhookListenerHostPermissions("example-host-a"))
 }
 

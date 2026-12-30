@@ -123,15 +123,7 @@ func requireRenderRefusal(t *testing.T, err error, rule verify.Rule, subject str
 
 var controlReads = []string{"$JS.API.STREAM.INFO.ENVOY_CONTROL", "$JS.API.STREAM.MSG.GET.ENVOY_CONTROL"}
 
-// With no layout step the render is default-render-main.golden but the barrier deny, Dispatch's two
-// reads of the control store, its reply prefix and the callout's timeout: the render of
-// defaultRenderInput differs from that frozen text only by the entries of its publish denies that
-// name a barrier, by the two reads, which end the publish allow list of the user built on
-// natsgrant.Dispatch and no other user's, by that user's subscribe of its reply prefix, and by the
-// line `timeout: 2` of its authorization block. It declares no account and carries no step tag, and
-// no rendered grant takes a flow-control entry. no-roll: the render with the two reads and that
-// subscribe and the render without them carry the same pod-template annotations, so they roll no
-// pod.
+// The frozen default render exposes any drift beyond the declared authorization differences.
 func TestTheDefaultRenderIsMainsButTheBarrierDenyAndDispatchsControlReads(t *testing.T) {
 	t.Parallel()
 	a := defaultRenderInput(t)
@@ -146,6 +138,21 @@ func TestTheDefaultRenderIsMainsButTheBarrierDenyAndDispatchsControlReads(t *tes
 	for _, barrier := range barriers {
 		withoutBarriers = strings.ReplaceAll(withoutBarriers, `, "`+barrier+`"`, "")
 	}
+	reply := bus.DispatchRedeliveryReplyPrefix + ">"
+	request := bus.DispatchRedeliverySubject
+	queue := request + " " + bus.DispatchRedeliveryQueue
+	for _, row := range []struct {
+		entry string
+		count int
+	}{
+		{request, 2},
+		{reply, 3},
+		{queue, 1},
+	} {
+		entry := `, "` + row.entry + `"`
+		require.Equal(t, row.count, strings.Count(withoutBarriers, entry), "%s grant count", row.entry)
+		withoutBarriers = strings.ReplaceAll(withoutBarriers, entry, "")
+	}
 	reads := `, "` + strings.Join(controlReads, `", "`) + `"]`
 	require.Equal(t, 1, strings.Count(withoutBarriers, reads), "the render's lists that end in the two reads")
 	replies := `, "` + natsgrant.DispatchReplyPrefix("example-dispatch") + `.>"`
@@ -159,6 +166,11 @@ func TestTheDefaultRenderIsMainsButTheBarrierDenyAndDispatchsControlReads(t *tes
 			holds := u.Publish != nil && slices.Contains(u.Publish.Allow, read)
 			require.Equal(t, u.Name == "example-dispatch", holds, "%s's publish allow holds %s", u.Name, read)
 		}
+		webhook, dispatch := u.Name == "example-webhook", u.Name == "example-dispatch"
+		require.Equal(t, webhook || dispatch, u.Publish != nil && slices.Contains(u.Publish.Allow, request), "%s may ask Dispatch about redelivery", u.Name)
+		require.Equal(t, dispatch, u.Publish != nil && slices.Contains(u.Publish.Allow, reply), "%s may answer a redelivery request", u.Name)
+		require.Equal(t, webhook || dispatch, u.Subscribe != nil && slices.Contains(u.Subscribe.Allow, reply), "%s may read a redelivery answer", u.Name)
+		require.Equal(t, dispatch, u.Subscribe != nil && slices.Contains(u.Subscribe.Allow, queue), "%s may serve redelivery requests", u.Name)
 	}
 
 	require.NotContains(t, text, "accounts {")

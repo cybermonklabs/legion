@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -54,10 +55,81 @@ func tryRedeliveryDryRun(t *testing.T, env map[string]string) (int, string) {
 	return code, output.String()
 }
 
+func TestRedeliverWebhooksManualModesCheckDispatchAppHold(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name string
+		args []string
+	}{
+		{"live", []string{"--since", "1h"}},
+		{"dry_run", []string{"--since", "1h", "--dry-run"}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			_, url := testnats.Start(t)
+			env, webhook := redeliveryCommandEnvironment(t, url)
+			webhook.Record(githubtest.Attempt{GUID: "failed-delivery", Event: "push"}, "", 7, http.StatusServiceUnavailable, time.Now().Add(-time.Minute))
+			client := bustest.Client(t, url, bustest.AnsweredOnTheWallClock(t)...)
+			admitted := make(chan bus.DispatchRedeliveryRequest, 1)
+			until := time.Now().Add(time.Hour)
+			stop, err := bus.ServeDispatchRedelivery(t.Context(), client, func(_ context.Context, request bus.DispatchRedeliveryRequest) (bus.DispatchRedeliveryAnswer, error) {
+				select {
+				case admitted <- request:
+				default:
+				}
+				return bus.DispatchRedeliveryAnswer{Held: true, Wait: time.Hour, Until: until}, nil
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(stop)
+			if err := client.Connection().Flush(); err != nil {
+				t.Fatal(err)
+			}
+			var output bytes.Buffer
+			code := runRedeliverWebhooks(t.Context(), row.args, redeliveryCommandLookup(env), &output)
+			if listed, posted := webhook.Listings(), webhook.Requests(); listed != 0 || len(posted) != 0 {
+				t.Errorf("the held command sent %d GitHub listings and redelivery requests %v", listed, posted)
+			}
+			if code != 1 || !strings.Contains(output.String(), "rate_limited_until=") {
+				t.Errorf("the held command returned %d, %q, want a rate-limit exit", code, output.String())
+			}
+			select {
+			case request := <-admitted:
+				if request.Operation != bus.RedeliveryAdmit || request.Hook != "" {
+					t.Errorf("Dispatch received %+v, want admission for the default hook", request)
+				}
+			default:
+				t.Error("Dispatch received no admission request")
+			}
+		})
+	}
+}
+
+func TestRedeliverWebhooksReadsNATSURLsFromEnvoyJSON(t *testing.T) {
+	t.Parallel()
+	_, url := testnats.Start(t)
+	env, webhook := redeliveryCommandEnvironment(t, url)
+	delete(env, "NATS_URLS")
+	configDir := filepath.Join(env["XDG_CONFIG_HOME"], "legion")
+	if err := os.Mkdir(configDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(configDir, "envoy.json"), fmt.Appendf(nil, `{"envoy":{"enabled":false,"natsUrls":[%q]}}`, url), 0600); err != nil {
+		t.Fatal(err)
+	}
+	client := bustest.Client(t, url, bustest.AnsweredOnTheWallClock(t)...)
+	serveTestRedeliveryAdmission(t, client.Connection())
+	if code, output := tryRedeliveryDryRun(t, env); code != 0 || webhook.Listings() != 1 {
+		t.Fatalf("dry run with envoy.json: exit %d, listings %d, output %q, want success and one listing", code, webhook.Listings(), output)
+	}
+}
+
 func TestRedeliverWebhooksDryRunSelectsOnlyTheNamedHook(t *testing.T) {
 	t.Parallel()
 	_, url := testnats.Start(t)
 	client := bustest.Client(t, url, bustest.AnsweredOnTheWallClock(t)...)
+	serveTestRedeliveryAdmission(t, client.Connection())
 	state, err := redeliver.OpenState(t.Context(), client.Connection(), client.JS(), 1)
 	if err != nil {
 		t.Fatal(err)
@@ -114,6 +186,7 @@ func TestRedeliverWebhooksRaisesAnR1RedeliveryBucketToTheReplicaSetting(t *testi
 	cluster := testnats.StartCluster(t, 3)
 	client := bustest.Client(t, cluster.URL(), bustest.AnsweredOnTheWallClock(t)...)
 	conn := client.Connection()
+	serveTestRedeliveryAdmission(t, conn)
 	buckets, err := conn.JetStream(natsgo.MaxWait(bus.RequestTimeout))
 	if err != nil {
 		t.Fatal(err)
@@ -141,6 +214,7 @@ func TestRedeliverWebhooksConsidersAnOpenRetryOlderThanTheWindow(t *testing.T) {
 	t.Parallel()
 	_, url := testnats.Start(t)
 	client := bustest.Client(t, url, bustest.AnsweredOnTheWallClock(t)...)
+	serveTestRedeliveryAdmission(t, client.Connection())
 	state, err := redeliver.OpenState(t.Context(), client.Connection(), client.JS(), 1)
 	if err != nil {
 		t.Fatal(err)
@@ -189,6 +263,8 @@ func TestRedeliverWebhooksConsidersAnOpenRetryOlderThanTheWindow(t *testing.T) {
 func TestRedeliverWebhooksRequestsAKnownFailureWhenTheNextPageFails(t *testing.T) {
 	t.Parallel()
 	_, url := testnats.Start(t)
+	client := bustest.Client(t, url, bustest.AnsweredOnTheWallClock(t)...)
+	serveTestRedeliveryAdmission(t, client.Connection())
 	env, webhook := redeliveryCommandEnvironment(t, url)
 	now := time.Now()
 	for i := range 100 {
@@ -210,6 +286,7 @@ func TestRedeliverWebhooksClearsAnExpiredHoldAfterALiveRun(t *testing.T) {
 	t.Parallel()
 	_, url := testnats.Start(t)
 	client := bustest.Client(t, url, bustest.AnsweredOnTheWallClock(t)...)
+	serveTestRedeliveryAdmission(t, client.Connection())
 	state, err := redeliver.OpenState(t.Context(), client.Connection(), client.JS(), 1)
 	if err != nil {
 		t.Fatal(err)
@@ -291,13 +368,14 @@ func TestRedeliverWebhooksRequiresAnAppBeforeOpeningConnections(t *testing.T) {
 func TestRedeliverWebhooksStoresARateHoldOnlyForTheSelectedHook(t *testing.T) {
 	t.Parallel()
 	_, url := testnats.Start(t)
+	client := bustest.Client(t, url, bustest.AnsweredOnTheWallClock(t)...)
+	serveTestRedeliveryAdmission(t, client.Connection())
 	env, webhook := redeliveryCommandEnvironment(t, url)
 	env[webhookRedeliveryHookEnv] = "other-app"
 	webhook.Limit(http.MethodGet, http.StatusTooManyRequests, http.Header{"Retry-After": {"600"}})
 	if code, output := tryRedeliveryDryRun(t, env); code != 1 || !strings.Contains(output, "rate-limited") {
 		t.Fatalf("preview of a rate-limited hook: exit %d, output %q", code, output)
 	}
-	client := bustest.Client(t, url, bustest.AnsweredOnTheWallClock(t)...)
 	state, err := redeliver.OpenState(t.Context(), client.Connection(), client.JS(), 1)
 	if err != nil {
 		t.Fatal(err)
@@ -313,6 +391,8 @@ func TestRedeliverWebhooksStoresARateHoldOnlyForTheSelectedHook(t *testing.T) {
 func TestRedeliverWebhooksAcceptsDigitsButRefusesALeadingPlus(t *testing.T) {
 	t.Parallel()
 	_, url := testnats.Start(t)
+	client := bustest.Client(t, url, bustest.AnsweredOnTheWallClock(t)...)
+	serveTestRedeliveryAdmission(t, client.Connection())
 	env, webhook := redeliveryCommandEnvironment(t, url)
 	env[bus.ReplicasEnvVar] = " 01 "
 	if code, output := tryRedeliveryDryRun(t, env); code != 0 || webhook.Listings() != 1 {
@@ -337,6 +417,12 @@ func TestRedeliverWebhooksReadsItsNATSSeedFileOnce(t *testing.T) {
 	if code, output := tryRedeliveryDryRun(t, env); code == 0 || !strings.Contains(output, "NATS_NKEY_SEED_FILE names a file that is empty") || strings.Contains(output, file) || webhook.Listings() != 0 {
 		t.Fatalf("empty seed file: exit %d, output %q, GitHub listings %d, want a path-free refusal without falling back", code, output, webhook.Listings())
 	}
+	conn, err := testnats.ConnectSeed(t, url, seed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(conn.Close)
+	serveTestRedeliveryAdmission(t, conn)
 
 	fifo := filepath.Join(t.TempDir(), "seed.fifo")
 	if err := syscall.Mkfifo(fifo, 0600); err != nil {

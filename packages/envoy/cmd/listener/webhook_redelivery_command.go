@@ -18,6 +18,7 @@ import (
 
 	"github.com/sjawhar/envoy/fileerr"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/dispatch/config"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/redeliver"
@@ -38,7 +39,8 @@ func runRedeliverWebhooks(ctx context.Context, args []string, lookup func(string
 	flags.Usage = func() {
 		fmt.Fprintln(out, "usage: envoy-listener redeliver-webhooks --since <duration> [--dry-run]")
 		fmt.Fprintln(out, "       envoy-listener redeliver-webhooks --continuous")
-		fmt.Fprintln(out, "Connects to NATS_URLS with the listener's NATS credentials and webhook redelivery settings.")
+		fmt.Fprintln(out, "Uses the listener's NATS credentials and webhook redelivery settings.")
+		fmt.Fprintln(out, "Reads NATS_URLS or envoy.natsUrls in ${XDG_CONFIG_HOME:-~/.config}/legion/envoy.json.")
 		fmt.Fprintln(out, "Each page listed spends one request from the App's GitHub REST budget.")
 		flags.PrintDefaults()
 	}
@@ -99,9 +101,18 @@ func runRedeliverWebhooks(ctx context.Context, args []string, lookup func(string
 		fmt.Fprintf(out, "redeliver-webhooks: %v\n", err)
 		return 1
 	}
-	urls := strings.FieldsFunc(getenv("NATS_URLS"), func(r rune) bool { return r == ',' })
+	raw, set := lookup("NATS_URLS")
+	urls := strings.FieldsFunc(raw, func(r rune) bool { return r == ',' })
+	if !set {
+		cfg, err := config.Load(lookup, config.LoadOptions{})
+		if err != nil {
+			fmt.Fprintf(out, "redeliver-webhooks: load envoy config: %v\n", err)
+			return 1
+		}
+		urls = cfg.Envoy.NatsURLs
+	}
 	if len(urls) == 0 {
-		fmt.Fprintln(out, "redeliver-webhooks: NATS_URLS is required")
+		fmt.Fprintln(out, "redeliver-webhooks: set NATS_URLS or envoy.natsUrls in envoy.json")
 		return 1
 	}
 	logger := slog.New(slog.NewTextHandler(out, nil))
@@ -117,8 +128,8 @@ func runRedeliverWebhooks(ctx context.Context, args []string, lookup func(string
 	}
 	defer client.Close()
 	sweeper := newWebhookRedeliverySweeper(settings, client, replicas, logger)
+	sweeper.Dispatch = client
 	if *continuous {
-		sweeper.Dispatch = client
 		sweeper.Holder = redeliverWebhooksCommand + "/" + id.New()
 		if err := runRedeliveryContinuously(ctx, sweeper, client.Conn); err != nil {
 			fmt.Fprintf(out, "redeliver-webhooks: %v\n", err)

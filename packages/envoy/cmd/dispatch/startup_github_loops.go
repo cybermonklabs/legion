@@ -109,7 +109,7 @@ func (startup *startupState) startGitHubLoops() func() {
 		slog.Info("dispatch: webhook redelivery hold not carried and gate not kept: they need NATS")
 	default:
 		carry := newHoldCarry(natsClient, ratelimit.New(database.Pool), boot.RedeliveryHook)
-		authority := redeliveryAuthority{hook: boot.RedeliveryHook, limits: carry.limits, attempts: githubreads.NewAttempts(database.Pool)}
+		authority := redeliveryAuthority{hook: boot.RedeliveryHook, appID: primaryApp, limits: carry.limits, attempts: githubreads.NewAttempts(database.Pool)}
 		stop, err := bus.ServeDispatchRedelivery(context.WithoutCancel(ctx), natsClient, authority.handle)
 		if err != nil {
 			slog.Error("dispatch: start webhook redelivery hold and attempt service", "error", err)

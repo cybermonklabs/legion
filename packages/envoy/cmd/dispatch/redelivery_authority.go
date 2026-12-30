@@ -12,10 +12,29 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 )
 
+// maxForwardedHold bounds the App hold a listener's sweep can set through RedeliveryHold, so a
+// client that holds the request subject cannot stop Dispatch's App calls for longer. GitHub's
+// primary REST limit resets within the hour it counts, and the longest Retry-After githubrate's
+// tests take is two hours; the listener keeps its own, unbounded hold in its bucket either way.
+const maxForwardedHold = 2 * time.Hour
+
 type redeliveryAuthority struct {
 	hook     string
+	appID    int64
 	limits   *ratelimit.Store
 	attempts *githubreads.Attempts
+}
+
+// admitScopes are the limits an admit reads: the sweep's own backoff, and the App's limits under
+// both of the names main's redelivery command read before an App call (githubapp.AppScope, and
+// githubapp.AppIDScope for the configured App). A scheduled sweep on main read the first two only;
+// reading the configured App's scope too can only hold a sweep that GitHub would refuse.
+func (a redeliveryAuthority) admitScopes() []string {
+	scopes := []string{ratelimit.RedeliveryScope(a.hook), githubapp.AppScope}
+	if a.appID > 0 {
+		scopes = append(scopes, githubapp.AppIDScope(a.appID))
+	}
+	return scopes
 }
 
 func (a redeliveryAuthority) handle(ctx context.Context, request bus.DispatchRedeliveryRequest) (bus.DispatchRedeliveryAnswer, error) {
@@ -25,14 +44,17 @@ func (a redeliveryAuthority) handle(ctx context.Context, request bus.DispatchRed
 	}
 	switch request.Operation {
 	case bus.RedeliveryAdmit:
-		held, _, err := a.limits.InForce(ctx, ratelimit.RedeliveryScope(a.hook), githubapp.AppScope)
-		answer.Until = held.Until
-		return answer, err
+		held, found, err := a.limits.InForce(ctx, a.admitScopes()...)
+		if err != nil || !found {
+			return answer, err
+		}
+		answer.Held, answer.Wait, answer.Until = true, held.Wait, held.Until
+		return answer, nil
 	case bus.RedeliveryHold:
 		if request.Until.IsZero() {
 			return answer, errors.New("the App hold has no deadline")
 		}
-		wait := time.Until(request.Until)
+		wait := min(time.Until(request.Until), maxForwardedHold)
 		if wait <= 0 {
 			return answer, nil
 		}
