@@ -4,11 +4,13 @@ import { createHandler } from "../../http";
 import { type Model, surfaceStepBudgetMs } from "../../model";
 import { surfaceGenerationRead } from "../../model/surface-steps";
 import {
+  type LegionRecords,
   partsOf,
   partsUnknownOf,
   type SessionInput,
   type StateInterval,
   splitSession,
+  type TimeSplit,
 } from "../../model/time-split";
 import { workHours } from "../../model/work-sums";
 import {
@@ -18,6 +20,7 @@ import {
   openLoadWait,
 } from "../../sources/cut-guard";
 import type { StoreReader } from "../../sources/store";
+import { issueStates, type StateChangeRow } from "../../sources/time-split-reads";
 import type { SurfaceDependencies } from "../../surface-modules";
 import { routes } from "./index";
 import { mergeFactsSurface } from "./merges";
@@ -865,4 +868,112 @@ test("until the store shows whether its records of asks and lost time are comple
   const { issues } = await read("forest-exp-a", day.from, day.from + 4 * hour);
   for (const part of laneFed)
     expect([part, issues?.[`part_share:${part}`]]).toEqual([part, { reason: lanesUnready }]);
+});
+
+test("a state event whose claim value is cut infers no claim: from it until a readable claim and phase, only the worker's Legion cause is unknown, and each figure the answer sends is as without it", async () => {
+  const row = (seq: number, minutes: number, event: unknown): StateChangeRow => ({
+    issue_key: "ACME-1",
+    at_ms: at(minutes),
+    seq,
+    event: JSON.stringify(event),
+  });
+  const readable = [
+    row(1, 0, {
+      changes: [
+        { field: "claim", role: "implementer", new: "working" },
+        { field: "phase", new: "implementing" },
+      ],
+    }),
+    row(3, 80, {
+      changes: [
+        { field: "claim", role: "implementer", new: "idle" },
+        { field: "phase", new: "reviewing" },
+      ],
+    }),
+  ];
+  // A claimant that Dispatch withholds leaves its claim change with no value to read.
+  const cut = row(2, 20, {
+    changes: [{ field: "claim", role: "implementer" }],
+    withheld: ["claim"],
+  });
+  const records: Records = {
+    intervals: [
+      interval("model", at(0), at(10)),
+      interval("message_wait", at(10), at(60)),
+      interval("tool_work", at(60), at(70)),
+      interval("message_wait", at(70), at(120)),
+    ],
+    calls: [{ class: "bash", from: at(60), to: at(70) }],
+    failures: [],
+  };
+  const inputWith = (rows: StateChangeRow[]) => {
+    const state = issueStates(rows).get("ACME-1");
+    const legion: LegionRecords = {
+      issue: "ACME-1",
+      role: "implementer",
+      lifecycle: [{ at: day.from - minute, kind: "launch" }],
+      claims: state?.claims ?? [],
+      phases: state?.phases ?? [],
+      corrupt: state?.corrupt ?? [],
+      admissionWaiting: [],
+      admissionKnownFrom: day.from - hour,
+    };
+    return inputOf(records, { kind: "worker", legion });
+  };
+  // The cut event is read as unreadable: no claim comes from it, and the events beside it are read.
+  const states = issueStates([...readable, cut]).get("ACME-1");
+  expect([states?.claims.map(({ at, claim }) => [at, claim]), states?.corrupt]).toEqual([
+    [
+      [at(0), "working"],
+      [at(80), "idle"],
+    ],
+    [{ at: at(20), seq: 2 }],
+  ]);
+  const minuteNs = BigInt(minute) * nsPerMs;
+  const waits = (split: TimeSplit) =>
+    split.slices
+      .filter(({ group }) => group === "waiting")
+      .map(({ startNs, endNs, ruleId, member, unknownMembers }) => [
+        Number((startNs - dayNs.fromNs) / minuteNs),
+        Number((endNs - dayNs.fromNs) / minuteNs),
+        ruleId === "gap" ? `unknown: ${unknownMembers.join(", ")}` : member,
+      ]);
+  const twoHours = { fromNs: dayNs.fromNs, toNs: dayNs.fromNs + 120n * minuteNs };
+  // Control: with only the readable events, each wait has its cause.
+  expect(waits(splitSession(inputWith(readable), twoHours))).toEqual([
+    [10, 60, "cause_unknown"],
+    [70, 80, "cause_unknown"],
+    [80, 120, "idle"],
+  ]);
+  // The cut event's claim is not known from its time until a readable claim and phase follow; it
+  // neither ends the earlier claim's cause before it, nor holds after them, nor is taken as a claim.
+  expect(waits(splitSession(inputWith([...readable, cut]), twoHours))).toEqual([
+    [10, 20, "cause_unknown"],
+    [20, 60, "unknown: idle"],
+    [70, 80, "unknown: idle"],
+    [80, 120, "idle"],
+  ]);
+
+  const answer = async (rows: StateChangeRow[]) => {
+    using model = splitModel();
+    hoursOf(model, measured, records);
+    keepSplit(model, measured, inputWith(rows));
+    const served = await get(model, item, {
+      from: "2026-12-26T00:00:00Z",
+      to: "2026-12-26T02:00:00Z",
+      include: "sessions",
+    });
+    expect(served.status).toBe(200);
+    return served.body;
+  };
+  const withCut = await answer([...readable, cut]);
+  const without = await answer(readable);
+  expect(members(sessionRow(withCut, "measured"))).toEqual({
+    model_work: 10 * minute,
+    failed_request_in_model: 0,
+    unknown: [],
+    tools: [["bash", 10 * minute]],
+    tools_work_unknown: null,
+  });
+  expect(withCut).toEqual(without);
 });
