@@ -118,7 +118,7 @@ func testWholeTreeNamedPaths(t *testing.T) {
 			target.Records = []string{"packages/dispatch/src/app.ts:1:2 lint/style"}
 			file.GlobalNames = append(file.GlobalNames, "biome.json")
 		}},
-		{name: "no_named_paths_reach_as_today", file: wholeTreeMarkdown, edit: func(file *mergebot.FailedTargetsFile) { file.Targets[0].NamedPaths = nil }},
+		{name: "no_path_declared_files_decide", file: wholeTreeMarkdown, edit: func(file *mergebot.FailedTargetsFile) { file.Targets[0].NamedPaths = nil }},
 		{name: "unmarked_target_reach_as_today", file: wholeTreeMarkdown, edit: func(file *mergebot.FailedTargetsFile) { file.Targets[0].WholeTree = false }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

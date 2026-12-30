@@ -263,7 +263,9 @@ const biomeOutputTag = "biome-output"
 
 var (
 	biomeDiagnostic = regexp.MustCompile(`^(.+?) [[:alpha:]][-_/[:alnum:]]*(?:  [A-Z]+)*$`)
-	biomeBody       = regexp.MustCompile(`^(?:|  |  [i×!] .*|  - .*|  [0-9]+ more lines? truncated|    .*| +(?:> +)?[0-9]+(?: +[0-9]+)? +│(?: .*)?| +│(?: .*)?| +·+ │(?: .*)?)$`)
+	biomeBody       = regexp.MustCompile(`^(?:|  |  [i×!] .*|  - .*|  [0-9]+ more lines? truncated| +(?:> +)?[0-9]+(?: +[0-9]+)? +│(?: .*)?| +│(?: .*)?| +·+ │(?: .*)?| +\.\.\.)$`)
+	biomeMessage    = regexp.MustCompile(`^  [i×!] \S`)
+	biomeWrapped    = regexp.MustCompile(`^ {4,}\S`)
 	biomeClosing    = regexp.MustCompile(`^(?:|  |  × Some (?:errors|warnings|infos) were emitted while running checks\.)$`)
 	biomeLocation   = regexp.MustCompile(`:[0-9]+:[0-9]+$`)
 	biomeChecked    = regexp.MustCompile(`^Checked [0-9]+ files? in [0-9]+(?:\.[0-9]+)?(?:ns|µs|ms|s|m)\. (?:No fixes applied|Fixed [0-9]+ files?)\.$`)
@@ -280,16 +282,18 @@ func biomeHeader(line string) (string, bool) {
 
 func biomeFailureRecords(lines []string) (records, paths []string) {
 	var record []string
+	bare := false
 	end := func() {
 		for len(record) > 1 && strings.TrimSpace(record[len(record)-1]) == "" {
 			record = record[:len(record)-1]
 		}
 		if record != nil {
+			bare = bare || !slices.ContainsFunc(record[1:], biomeMessage.MatchString)
 			records = append(records, strings.Join(record, "\n"))
 		}
 		record = nil
 	}
-	checked, closing, found := false, false, 0
+	checked, closing, found, message := false, false, 0, false
 	for _, line := range lines {
 		if biomeChecked.MatchString(line) {
 			checked = true
@@ -322,16 +326,18 @@ func biomeFailureRecords(lines []string) (records, paths []string) {
 				return nil, nil
 			}
 			end()
-			record = []string{head}
+			record, message = []string{head}, false
 			paths = append(paths, file)
 		} else if record != nil && biomeBody.MatchString(line) {
+			record, message = append(record, line), biomeMessage.MatchString(line)
+		} else if record != nil && message && biomeWrapped.MatchString(line) {
 			record = append(record, line)
 		} else if line != "" {
 			return nil, nil
 		}
 	}
 	end()
-	if !checked || len(records) == 0 || found != len(records) {
+	if bare || !checked || len(records) == 0 || found != len(records) {
 		return nil, nil
 	}
 	return records, paths

@@ -4,12 +4,17 @@ import (
 	"bytes"
 	"compress/gzip"
 	"encoding/json"
+	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot/partcommandtest"
 )
 
 const (
@@ -137,16 +142,21 @@ func getRecordedLeg(t *testing.T, w legWorkspace, options ...string) recordedLeg
 	if code != 0 {
 		t.Fatalf("failed-targets exit %d, want 0: %s%s", code, &stdout, &stderr)
 	}
+	b, err := os.ReadFile(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return decodeRecordedLeg(t, b)
+}
+
+func decodeRecordedLeg(t *testing.T, b []byte) recordedLeg {
+	t.Helper()
 	var got struct {
 		recordedLeg
 		Targets []struct {
 			Label string `json:"label"`
 			recordedTarget
 		} `json:"targets"`
-	}
-	b, err := os.ReadFile(out)
-	if err != nil {
-		t.Fatal(err)
 	}
 	if err := json.Unmarshal(b, &got); err != nil {
 		t.Fatal(err)
@@ -159,6 +169,32 @@ func getRecordedLeg(t *testing.T, w legWorkspace, options ...string) recordedLeg
 		t.Fatalf("repeated failed target: %s", b)
 	}
 	return got.recordedLeg
+}
+
+func runRecordedPart(t *testing.T, gazelleLog, otherLog string) recordedLeg {
+	t.Helper()
+	fixture := partcommandtest.Prepare(t, "../..")
+	tmp, uploads, logs := t.TempDir(), t.TempDir(), t.TempDir()
+	gazelleName := filepath.Join("gazelle_test", "test.log")
+	partcommandtest.Write(t, logs, gazelleName, gazelleLog)
+	partcommandtest.Write(t, logs, filepath.Join("pkg", "other_test", "test.log"), otherLog)
+	attempts := fmt.Sprintf(`[{"run":1,"shard":1,"attempt":1,"status":"FAILED","uri":%q}]`, "file://"+filepath.Join(logs, gazelleName))
+	settings := mergebot.BuildSettings{Bucket: "bucket", Prefix: "out/legion/", BazelOptions: []string{"--test_output=errors"},
+		WriterPin: map[string]mergebot.WriterPin{mergebot.BuildArchNative: {URL: partcommandtest.WriterURL, SHA256: fixture.Digest}}}
+	command := settings.PartCommand("mbb-1-part", mergebot.BuildArchNative, 1, 1, fixture.Commit, strings.Repeat("b", 40))
+	cmd := exec.CommandContext(t.Context(), "bash", "-c", command)
+	cmd.Dir = fixture.Checkout
+	cmd.Env = append(partcommandtest.GitEnv(), "PATH="+fixture.Bin+":"+os.Getenv("PATH"), "RUNNER_TEMP="+tmp, "FAKE_UPLOADS="+uploads,
+		"SPECIMEN_LOGS="+logs, "SPECIMEN_ARCHIVE="+fixture.Archive, "SPECIMEN_EMPTY_INPUTS=false", "SPECIMEN_OTHER=true",
+		"SPECIMEN_ATTEMPTS="+attempts, "SPECIMEN_FAILURE=null")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("the part command: %v\n%s", err, out)
+	}
+	b, err := os.ReadFile(filepath.Join(uploads, mergebot.BuildFailedObject))
+	if err != nil {
+		t.Fatalf("the part command uploaded no failed-target file: %v", err)
+	}
+	return decodeRecordedLeg(t, b)
 }
 
 func TestFailedTargetsRecordsFailureRecordsAndWholeTreePaths(t *testing.T) {
@@ -338,6 +374,20 @@ func TestFailedTargetsRecordsFailureRecordsAndWholeTreePaths(t *testing.T) {
 				t.Errorf("unreadable tree and no outputs must preserve the original incomplete evidence: %+v", without)
 			}
 		}},
+		{"leg_handoff", recordedLegInput{label: gazelleLabel, class: "sh_test", log: gazelle, marked: true}, func(t *testing.T, leg recordedLeg, own recordedTarget) {
+			part := runRecordedPart(t, gazelle, "other test's failure\n")
+			got, other := part.Targets[gazelleLabel], part.Targets[partcommandtest.OtherLabel]
+			if len(part.Targets) != 2 || !got.WholeTree || other.WholeTree {
+				t.Fatalf("part targets %+v; want %s on //:tree and %s not", part.Targets, gazelleLabel, partcommandtest.OtherLabel)
+			}
+			if len(own.Records) == 0 || !slices.Equal(got.Records, own.Records) || !slices.Equal(got.NamedPaths, own.NamedPaths) {
+				t.Fatalf("part gave %s %d records and paths %q; want its own log's %d records and paths %q",
+					gazelleLabel, len(got.Records), got.NamedPaths, len(own.Records), own.NamedPaths)
+			}
+			if want := leg.Targets["//b:b_test"].Records; len(want) != 1 || !slices.Equal(other.Records, want) || len(other.NamedPaths) != 0 {
+				t.Fatalf("part gave %s records %q and paths %q; want its own log's records %q", partcommandtest.OtherLabel, other.Records, other.NamedPaths, want)
+			}
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			leg := writeRecordedLeg(t, tc.input)
@@ -407,6 +457,40 @@ func TestBiomeRecordsFollowTheDeclaredTag(t *testing.T) {
 		}},
 		{"configuration_failure_no_records", recordedLegInput{label: biomeLiveLabel, class: "sh_test", log: config, tags: biomeTags, marked: true}, func(t *testing.T, target recordedTarget) {
 			noRecords(t, recordedLeg{}, target)
+		}},
+		{"tool_line_in_diagnostic", recordedLegInput{label: biomeLiveLabel, class: "sh_test", log: advice, tags: biomeTags, marked: true}, func(t *testing.T, own recordedTarget) {
+			const wrapped = "  i Unsafe fix: Remove the invalid role attribute.\n     Check the list of all valid role attributes.\n"
+			const tool = "    tool error: cleanup failed\n"
+			frame := advice[strings.Index(advice, " │ "):]
+			frame = frame[:strings.Index(frame, "\n")+1]
+			for _, tc := range []struct {
+				name, log string
+				kept      bool
+			}{
+				{"after_frame", strings.Replace(advice, frame, frame+tool, 1), false},
+				{"after_blank", strings.Replace(advice, wrapped+"  \n", wrapped+"  \n"+tool, 1), false},
+				{"after_message_kept", strings.Replace(advice, wrapped, wrapped+tool, 1), true},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					if tc.log == advice || len(own.Records) == 0 {
+						t.Fatalf("the planted line did not go into the diagnostics of %d records", len(own.Records))
+					}
+					got := writeRecordedLeg(t, recordedLegInput{label: biomeLiveLabel, class: "sh_test", log: tc.log, tags: biomeTags, marked: true}).Targets[biomeLiveLabel]
+					if !tc.kept {
+						noRecords(t, recordedLeg{}, got)
+					} else if len(got.Records) != len(own.Records) || !strings.Contains(got.Records[1], wrapped+strings.TrimSuffix(tool, "\n")) {
+						t.Fatalf("a line under a message's continuation was not kept in its record: %q", got.Records)
+					}
+				})
+			}
+		}},
+		{"bare_header_no_records", recordedLegInput{label: dispatchLint, class: "sh_test", log: summaryFirst, tags: biomeTags, marked: true}, func(t *testing.T, own recordedTarget) {
+			const header = "scripts/dispatch/probe.ts:9:1 lint/suspicious/noDebugger ━━━━━━━━━━━━━━━━━━━━\n\n"
+			log := strings.Replace(strings.Replace(summaryFirst, "Found 1 warning.\n", "Found 2 warnings.\n", 1), "\ncheck ━", "\n"+header+"check ━", 1)
+			if len(own.Records) != 2 || strings.Count(log, "Found 2 warnings.\n") != 1 || !strings.Contains(log, "\n"+header+"check ━") {
+				t.Fatalf("the bare header was not planted after %d records", len(own.Records))
+			}
+			noRecords(t, recordedLeg{}, writeRecordedLeg(t, recordedLegInput{label: dispatchLint, class: "sh_test", log: log, tags: biomeTags, marked: true}).Targets[dispatchLint])
 		}},
 		{"untagged_checked_line_whole_log", recordedLegInput{label: "//a:ordinary_test", class: "sh_test", log: "ok 1 - parses the config\nChecked 1 file in 12ms. No fixes applied.\nnot ok 2 - snapshot differs\n"}, func(t *testing.T, target recordedTarget) {
 			if want := []string{"ok 1 - parses the config\nChecked 1 file in 12ms. No fixes applied.\nnot ok 2 - snapshot differs"}; !slices.Equal(target.Records, want) {

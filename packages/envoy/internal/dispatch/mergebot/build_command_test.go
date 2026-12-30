@@ -9,6 +9,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot/partcommandtest"
 )
 
 const fakeBazel = `#!/usr/bin/env bash
@@ -82,19 +84,6 @@ cquery)
 esac
 `
 
-const fakeCurl = `#!/usr/bin/env bash
-url=${*: -1} body=""
-for ((i = 1; i <= $#; i++)); do [[ ${!i} == --data-binary ]] && { j=$((i + 1)); body=${!j#@}; }; done
-case $url in
-*metadata*) echo '{"access_token":"t"}' ;;
-*upload*)
-	name=$(printf '%s' "${url##*name=}" | sed 's/%2F/\//g')
-	cp "$body" "$FAKE_UPLOADS/$(basename "$name")"
-	printf '{"name":"%s","generation":"7"}\n' "$name"
-	;;
-esac
-`
-
 const bazelWithoutBaseHook = `#!/usr/bin/env bash
 set -euo pipefail
 for arg; do
@@ -141,19 +130,19 @@ func TestBuildServiceGivesVerdictWithoutBaseHook(t *testing.T) {
 		}
 	}
 	checkout, bin := t.TempDir(), t.TempDir()
-	writePartFixture(t, checkout, "BUILD.bazel", "sh_test(name = \"sample_test\", srcs = [\"test.sh\"])\n")
-	writePartFixture(t, checkout, "test.sh", "#!/usr/bin/env bash\nexit 0\n")
-	runPartFixture(t, checkout, "git", "init", "-q")
-	runPartFixture(t, checkout, "git", "add", ".")
-	runPartFixture(t, checkout, "git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false", "commit", "-qm", "sample repository")
-	for name, text := range map[string]string{"bazel": bazelWithoutBaseHook, "curl": fakeCurl} {
+	partcommandtest.Write(t, checkout, "BUILD.bazel", "sh_test(name = \"sample_test\", srcs = [\"test.sh\"])\n")
+	partcommandtest.Write(t, checkout, "test.sh", "#!/usr/bin/env bash\nexit 0\n")
+	partcommandtest.Run(t, checkout, "git", "init", "-q")
+	partcommandtest.Run(t, checkout, "git", "add", ".")
+	partcommandtest.Run(t, checkout, "git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false", "commit", "-qm", "sample repository")
+	for name, text := range map[string]string{"bazel": bazelWithoutBaseHook, "curl": partcommandtest.Curl} {
 		if err := os.WriteFile(filepath.Join(bin, name), []byte(text), 0o755); err != nil {
 			t.Fatal(err)
 		}
 	}
 
 	r := newBuildRig(t)
-	r.s.SHA = runPartFixture(t, checkout, "git", "rev-parse", "HEAD")
+	r.s.SHA = partcommandtest.Run(t, checkout, "git", "rev-parse", "HEAD")
 	r.targets = []buildTarget{{Label: "//:sample_test", Test: true}}
 	r.baseFiles = nil
 	r.tester.Settings.Parts = 1
@@ -166,7 +155,7 @@ func TestBuildServiceGivesVerdictWithoutBaseHook(t *testing.T) {
 			uploads := t.TempDir()
 			cmd := exec.CommandContext(t.Context(), "bash", "-c", strings.ReplaceAll(script, "$$", "$"))
 			cmd.Dir = checkout
-			cmd.Env = append(partFixtureGitEnv(), "PATH="+bin+":"+os.Getenv("PATH"), "RUNNER_TEMP="+t.TempDir(), "FAKE_UPLOADS="+uploads)
+			cmd.Env = append(partcommandtest.GitEnv(), "PATH="+bin+":"+os.Getenv("PATH"), "RUNNER_TEMP="+t.TempDir(), "FAKE_UPLOADS="+uploads)
 			if out, err := cmd.CombinedOutput(); err != nil {
 				t.Fatalf("Job %s in a repository without the base hook: %v\n%s", job, err, out)
 			}
@@ -265,16 +254,16 @@ func planCommandOnCheckout(t *testing.T, tc planCommandCase) {
 			t.Fatal(err)
 		}
 	}
-	writePartFixture(t, checkout, "BUILD.bazel", "# root package\n")
-	writePartFixture(t, checkout, "bazel/stage-change-base.py", "import pathlib, sys\np = pathlib.Path(sys.argv[-1])\np.mkdir(parents=True)\n(p / 'go.mod').write_text('base\\n')\n")
-	runPartFixture(t, checkout, "git", "init", "-q")
-	runPartFixture(t, checkout, "git", "add", ".")
-	runPartFixture(t, checkout, "git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false", "commit", "-qm", "original tree")
-	commit := runPartFixture(t, checkout, "git", "rev-parse", "HEAD")
+	partcommandtest.Write(t, checkout, "BUILD.bazel", "# root package\n")
+	partcommandtest.Write(t, checkout, "bazel/stage-change-base.py", "import pathlib, sys\np = pathlib.Path(sys.argv[-1])\np.mkdir(parents=True)\n(p / 'go.mod').write_text('base\\n')\n")
+	partcommandtest.Run(t, checkout, "git", "init", "-q")
+	partcommandtest.Run(t, checkout, "git", "add", ".")
+	partcommandtest.Run(t, checkout, "git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false", "commit", "-qm", "original tree")
+	commit := partcommandtest.Run(t, checkout, "git", "rev-parse", "HEAD")
 	if tc.dirty {
-		writePartFixture(t, checkout, "BUILD.bazel", "# different tree; HEAD did not move\n")
+		partcommandtest.Write(t, checkout, "BUILD.bazel", "# different tree; HEAD did not move\n")
 	}
-	files := map[string]string{"bazel": fakeBazel, "curl": fakeCurl}
+	files := map[string]string{"bazel": fakeBazel, "curl": partcommandtest.Curl}
 	for name, text := range files {
 		if err := os.WriteFile(filepath.Join(bin, name), []byte(text), 0o755); err != nil {
 			t.Fatal(err)
@@ -287,7 +276,7 @@ func planCommandOnCheckout(t *testing.T, tc planCommandCase) {
 		Name: "mbb-1-plan", Role: BuildRolePlan, Arch: "amd64", Parts: nativeParts, Commit: commit, Base: base,
 	}))
 	cmd.Dir = checkout
-	cmd.Env = append(partFixtureGitEnv(), "PATH="+bin+":"+os.Getenv("PATH"), "RUNNER_TEMP="+temp, "FAKE_UPLOADS="+uploads,
+	cmd.Env = append(partcommandtest.GitEnv(), "PATH="+bin+":"+os.Getenv("PATH"), "RUNNER_TEMP="+temp, "FAKE_UPLOADS="+uploads,
 		"FAKE_PLAN_CASE="+tc.fixture)
 	output, err := cmd.CombinedOutput()
 	if tc.dirty {

@@ -37,6 +37,7 @@ func testWholeTreeBuildBase(t *testing.T) {
 		otherCommit bool
 		otherBase   bool
 		notParent   bool
+		missing     bool
 		disagree    bool
 		mainPassed  bool
 		lands       bool
@@ -115,6 +116,7 @@ func testWholeTreeBuildBase(t *testing.T) {
 		{name: "base_predecessor_other_commit_not_used", via: viaPredecessor, baseOutcome: "failed", otherCommit: true},
 		{name: "base_main_other_base_not_used", via: viaMain, baseOutcome: "failed", otherBase: true},
 		{name: "base_main_not_parent_not_used", baseOutcome: "failed", notParent: true},
+		{name: "base_run_missing_none_started", missing: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := markdownWholeTreeRig(t, 1)
@@ -137,6 +139,7 @@ func testWholeTreeBuildBase(t *testing.T) {
 			var predecessor mergebot.BuildPredecessor
 			mainRuns := map[string][]mergebot.BuildRunRef{}
 			switch {
+			case tc.missing:
 			case tc.name == "main_full_run_used":
 				baseRun = recordTesterBuildBase(t, r, base)
 			case tc.notParent:
@@ -173,7 +176,8 @@ func testWholeTreeBuildBase(t *testing.T) {
 					appendWholeTreeBuildEvent(t, r, result)
 				} else {
 					appendWholeTreeBuildEvent(t, r, mergebot.BuildEvent{Staging: baseID, Push: 1, Kind: mergebot.BuildEvidence, Job: baseJob, GroupExit: "3",
-						Objects: []mergebot.BuildObjectRef{{Name: mergebot.BuildFailedObject, Generation: 7, Size: 120, SHA256: "unaccepted"}}})
+						Objects:     []mergebot.BuildObjectRef{{Name: mergebot.BuildFailedObject, Generation: 7, Size: 120, SHA256: "unaccepted"}},
+						FailedParts: parts})
 				}
 				switch tc.via {
 				case viaMain:
