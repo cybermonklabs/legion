@@ -2819,10 +2819,7 @@ async function openAssignee(user: UserEvent): Promise<HTMLElement> {
 }
 
 async function assigneeOptionTexts(): Promise<string[]> {
-  const listbox = await screen.findByRole("listbox", { name: "Assignee options" });
-  return within(listbox)
-    .getAllByRole("option")
-    .map((option) => option.textContent ?? "");
+  return listRows(await screen.findByRole("listbox", { name: "Assignee options" }));
 }
 
 test("the assignee control's trigger counts a selection of several rather than naming one", async () => {
