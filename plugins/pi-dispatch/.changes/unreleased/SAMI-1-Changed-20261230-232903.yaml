@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+    The dispatch-writing-specs skill no longer lets a requirement or check keep a
+    wait of hours or days by stating its cost.
+time: 2026-12-30T23:29:03Z
+custom:
+    Issue: SAMI-1
