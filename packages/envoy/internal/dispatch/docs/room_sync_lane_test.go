@@ -10,6 +10,7 @@ import (
 	"maps"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -35,6 +36,7 @@ func TestAFloodAtAStoppedRoomSyncLaneStaysWithinItsLimit(t *testing.T) {
 		payloadBytes = 7_000
 		heapGrowth   = 64 << 20
 	)
+	padding := strings.Repeat("0", payloadBytes)
 	service, _ := newTestServiceInstance(t, storetest.Open(t))
 	heapInUse := func() uint64 {
 		runtime.GC()
@@ -52,7 +54,7 @@ func TestAFloodAtAStoppedRoomSyncLaneStaysWithinItsLimit(t *testing.T) {
 			lane := newRoomSyncLane(roomSyncHandler{})
 			before := heapInUse()
 			for sent := range flood {
-				payload := fmt.Sprintf("%0*d", payloadBytes, sent)
+				payload := strconv.Itoa(sent) + padding
 				lane.push(func(ctx context.Context) { handled(ctx, payload) })
 			}
 			after := heapInUse()
