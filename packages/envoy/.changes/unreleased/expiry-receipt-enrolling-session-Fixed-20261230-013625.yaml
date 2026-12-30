@@ -1,11 +1,14 @@
 kind: Fixed
 body: |-
-  The secrets broker sends the receipt for a request it expires, or denies with sign-in off, to the
-  session the requesting enrollment records. A request could name any session in its unsigned
-  `session_id` field, and that session got the receipt in place of the session that made the
-  request. A request from an enrollment that records no session, such as a person's sign-in on a
-  machine, still sends its receipt to the session it names. A request of a revoked enrollment
-  sends none, except where the enrollment went dormant because its box's lease lapsed: that
-  request still waits for its session, which still gets the receipt. A request that expires while
-  an adoption moves it to a new enrollment sends its receipt to the new enrollment's session.
+  When the secrets broker's sweep ends a pending request, because it expired or because sign-in is
+  off, it queues the request's receipt for the session the requesting enrollment records. A
+  request could name any session in its unsigned `session_id` field, and that session got the
+  receipt in place of the session that made the request. A request from an enrollment that records
+  no session, such as a person's sign-in on a machine, still has its receipt queued for the
+  session it names. A request of a revoked enrollment is owed none, except where the enrollment
+  went dormant, as when its box's lease lapsed or its launcher revoked it while it held a pending
+  request: that request still waits for its session, which is still owed the receipt. When the
+  expiry waits for an adoption that moves the request to a new enrollment, the sweep reads the
+  receipt's session from the new enrollment once the adoption commits, and queues the receipt
+  only if there is a session to send it to.
 time: 2026-12-30T01:36:25Z

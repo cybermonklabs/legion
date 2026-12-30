@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useState } from "react";
-import { useLocation } from "react-router-dom";
+import { Navigate, useLocation } from "react-router-dom";
 
 import { issueQuery } from "../../api/queries";
 import { DOCUMENT_SCROLL_ATTRIBUTE } from "../../hooks/useFootInset";
@@ -10,6 +10,7 @@ import { NotFoundPage } from "../shell/NotFoundPage";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
 import { IssueContentsPane, PAGE_INSET, useContentsPaneWidth } from "./contents-frame";
 import { useDrawerPage } from "./drawer-page";
+import { presetPath } from "./issue-address";
 import { IssueLoadError } from "./IssueLoadError";
 import { useIssuePageDrawn } from "./issue-page-drawn";
 import { FollowingReaderActsProvider } from "./reader-acts";
@@ -27,13 +28,19 @@ import { ViewRowSlot } from "./slots/view-row";
  *  `data-issue-page-drawn` for as long (`issue-page-drawn.ts`). */
 export function IssueOutlinePage(): ReactNode {
   useIssuePageDrawn();
-  const { pathname, search } = useLocation();
+  const { hash, pathname, search } = useLocation();
   const route = parseIssuePath(pathname, search);
   return (
     <FollowingReaderActsProvider>
       <div data-issue-page="">
         {route === undefined ? (
           <NotFoundPage />
+        ) : route.kind === "steps" ? (
+          <Navigate
+            replace
+            state={{ fromSteps: true }}
+            to={{ hash, pathname: presetPath(route.key, "plan"), search }}
+          />
         ) : (
           // key={route.key}: a move to another issue starts every slot fresh, as today's page
           // keys `IssueDetail`.

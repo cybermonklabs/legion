@@ -1136,7 +1136,16 @@ func (q *taskIssueQueue) applyTaskLifecycle(ctx context.Context, snapshot dispat
 			return false, err
 		}
 	}
-	sessionTodo := snapshot.Parent != nil && snapshot.Status == "todo" && fact.ActorSession != "" && fact.StatusChanged && fact.Status == "todo"
+	sessionTodo := (snapshot.Parent != nil || fact.Parent != "") && snapshot.Status == "todo" && fact.ActorSession != "" && fact.StatusChanged && fact.Status == "todo"
+	if sessionTodo && snapshot.Parent == nil && snapshot.Revision > fact.Seq {
+		// No task binds the child, so only the todo's own event names its parent. A later change of its
+		// parent, its status or its legion label, or its close, supersedes the todo; that event applies.
+		var superseded bool
+		if superseded, err = intake.TaskAdmissionSuperseded(ctx, q.work.dispatch.EventsPage, fact.Key, fact.Seq, snapshot.Revision); err != nil {
+			return false, err
+		}
+		sessionTodo = !superseded
+	}
 	if !snapshot.Open || !stop && !resume && !asked && !sessionTodo {
 		return false, nil
 	}
@@ -1310,6 +1319,11 @@ func (q *taskIssueQueue) applyTaskLifecycle(ctx context.Context, snapshot dispat
 		}
 		applyCtx = record.WithDispatchDescendants(applyCtx, hint.Issue, seeds)
 		applyCtx = workflow.WithStopJoinedAfter(applyCtx, hint.Issue, joined)
+	}
+	if sessionTodo && snapshot.Parent == nil && q.work.admission != nil {
+		// No task binds the child. Admission holds the parent for a child it did not declare only where
+		// the parent's plan names no role, which a pass knows only once it has read the parent's workflow.
+		applyCtx = q.work.admission.ReadTaskAdmission(applyCtx, []string{fact.Parent})
 	}
 	source := "dispatch"
 	if hint.Event == 0 {

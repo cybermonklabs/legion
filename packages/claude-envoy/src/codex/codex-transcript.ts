@@ -70,6 +70,7 @@ export type CodexTranscriptEvent =
       readonly id: string
       readonly callId: string
       readonly name: string
+      readonly namespace?: string
       readonly arguments: string
       readonly at: number
     }
@@ -87,6 +88,21 @@ export type CodexTranscriptEvent =
       readonly at: number
     }
   | { readonly kind: "tool-failed"; readonly callId: string; readonly at: number }
+  | {
+      readonly kind: "tool-item"
+      readonly callId: string
+      readonly startedAt: number | undefined
+      readonly endedAt: number | undefined
+      readonly exitCode?: number
+      readonly changes?: readonly CodexFileChange[]
+      readonly at: number
+    }
+
+export interface CodexFileChange {
+  readonly path: string
+  readonly change: "add" | "delete" | "update"
+  readonly text: string
+}
 
 export type CodexAgentStatus =
   | "pending_init"
@@ -747,6 +763,47 @@ function millis(value: unknown): number | undefined {
   return typeof value === "number" && Number.isFinite(value) ? value : undefined
 }
 
+const TOOL_ITEMS: ReadonlySet<unknown> = new Set([
+  "CommandExecution",
+  "McpToolCall",
+  "DynamicToolCall",
+  "FileChange",
+  "CollabAgentToolCall",
+])
+
+function fileChanges(value: unknown): CodexFileChange[] {
+  const changes: CodexFileChange[] = []
+  for (const [path, raw] of Object.entries(record(value) ?? {})) {
+    const change = record(raw)
+    const type = change?.["type"]
+    const written = text(type === "update" ? change?.["unified_diff"] : change?.["content"])
+    if ((type === "add" || type === "delete" || type === "update") && written !== undefined) {
+      changes.push({ change: type, path, text: written })
+    }
+  }
+  return changes
+}
+
+function toolItem(payload: Json, item: Json, callId: string, at: number): CodexTranscriptEvent[] {
+  if (!TOOL_ITEMS.has(item["type"])) return []
+  const exitCode = item["exit_code"]
+  const changes =
+    item["type"] === "FileChange" && item["status"] === "completed"
+      ? fileChanges(item["changes"])
+      : undefined
+  return [
+    {
+      at,
+      callId,
+      endedAt: millis(payload["completed_at_ms"]),
+      kind: "tool-item",
+      startedAt: millis(payload["started_at_ms"]),
+      ...(typeof exitCode === "number" && Number.isSafeInteger(exitCode) ? { exitCode } : {}),
+      ...(changes === undefined ? {} : { changes }),
+    },
+  ]
+}
+
 export function transcriptReader(
   deliveries: CodexDeliveries = NO_DELIVERIES,
 ): (raw: string) => CodexTranscriptEvent[] {
@@ -800,21 +857,25 @@ function lineEvents(
         const item = record(payload["item"])
         const recordedId = text(item?.["id"])
         if (recordedId !== undefined) codeModeCalls.delete(recordedId)
+        const tool =
+          item === undefined || recordedId === undefined
+            ? []
+            : toolItem(payload, item, recordedId, at)
         if (item?.["type"] === "CollabAgentToolCall" || item?.["type"] === "SubAgentActivity") {
           const decoded = subagentItem(item)
-          if (decoded === undefined) return []
+          if (decoded === undefined) return tool
           const startedAt = millis(payload["started_at_ms"])
           const endedAt = millis(payload["completed_at_ms"])
-          return [{ at, endedAt, item: decoded, kind: "subagent", startedAt }]
+          return [...tool, { at, endedAt, item: decoded, kind: "subagent", startedAt }]
         }
         const failedStatuses = FAILED_ITEM_STATUSES.get(text(item?.["type"]) ?? "")
         if (failedStatuses !== undefined) {
           const status = text(item?.["status"])
           return recordedId !== undefined && status !== undefined && failedStatuses.includes(status)
-            ? [{ at, callId: recordedId, kind: "tool-failed" }]
-            : []
+            ? [...tool, { at, callId: recordedId, kind: "tool-failed" }]
+            : tool
         }
-        if (item?.["type"] !== "UserMessage") return []
+        if (item?.["type"] !== "UserMessage") return tool
         const itemId = text(item["id"]) ?? id()
         const words = contentText(item["content"])
         const clientId = text(item["client_id"])
@@ -894,6 +955,7 @@ function lineEvents(
         if (callId === undefined) return []
         if (codeModeCall(kind, payload)) rememberBounded(codeModeCalls, callId, CODE_MODE_CALLS_MAX)
         const args = payload["arguments"] ?? payload["input"]
+        const namespace = text(payload["namespace"])
         return [
           {
             arguments: typeof args === "string" ? args : JSON.stringify(args ?? {}),
@@ -902,6 +964,7 @@ function lineEvents(
             id: id(),
             kind: "tool-call",
             name: text(payload["name"]) ?? "tool",
+            ...(namespace === undefined ? {} : { namespace }),
           },
         ]
       }
