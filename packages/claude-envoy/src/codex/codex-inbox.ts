@@ -22,6 +22,7 @@ export interface CodexInboxItem {
   readonly cardIdentity?: HandledIdentity
   /** True for a status line, which only the `PostToolUse` hook takes and no sweep queues. */
   readonly status?: true
+  readonly cameByMove?: true
 }
 
 export const itemIdentity = ({
@@ -578,7 +579,14 @@ export function contextOfAnyThread(
   const digest = digestOf(text)
   return namesInSync(inboxes)
     .values()
-    .map((name) => indexedContext(join(inboxes, name), digest, text))
+    .map((name) => {
+      try {
+        return indexedContext(join(inboxes, name), digest, text)
+      } catch (error) {
+        if (error instanceof Error && hasErrnoCode(error.cause, "ENOTDIR")) return undefined
+        throw error
+      }
+    })
     .find((items) => items !== undefined)
 }
 

@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, expect, test } from "bun:test"
 import { mkdirSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { dirname, join } from "node:path"
+import { setImmediate as nextLoop } from "node:timers/promises"
 import { digestOfWords, type HandledIdentity } from "@legion/envoy-client/host/identity"
 import { type HostRecord, hostRecord } from "@legion/envoy-client/host/records"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
@@ -197,7 +198,7 @@ async function world(scene: Scene, kind: Kind) {
       for (;;) {
         const answer = await question()
         if (answer.kind !== "unavailable") return answer as never
-        await Bun.sleep(5)
+        await nextLoop()
       }
     },
     queue,
@@ -825,8 +826,11 @@ test("a Retry of a message that the session before handled is nowhere", async ()
   expect(await each.whereIs({ ...each.identity, person: { ...first, attempt: 2 } })).toBe("nowhere")
 })
 
-test("an older thread's turn that a move to another thread left open holds nothing", async () => {
-  const each = await world("an older thread of the pod's session", "a card with a key")
+test.each([
+  "an older thread of the pod's session",
+  "the session before, outside a pod",
+] as const)("a turn that a move left open in %s holds nothing", async (scene) => {
+  const each = await world(scene, "a card with a key")
   await each.saves()
   each.rollout.append(turnStarted)
   expect(await each.whereIs()).toBe("open turn")

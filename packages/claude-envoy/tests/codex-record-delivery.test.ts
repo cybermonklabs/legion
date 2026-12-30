@@ -321,7 +321,7 @@ test.each([
     queued.end()
     await run.kill()
 
-    await run.start(journal)
+    await run.start(journal, { preload: run.clockAhead() })
     const retry = run.relay(run.person(FIRST_SEND, "Ship it.", { attempt: 2 }))
     await span(QUIET_MS, NO_ANSWER_COMES)
     expect(run.queuedRuns()).toBe(1)

@@ -183,6 +183,7 @@ import {
   watchRecord,
 } from "./codex-session-record"
 import { codexSessionsBefore } from "./codex-sessions-before"
+import { codexSourceReads, SOURCE_MAX_MS } from "./codex-source-reads"
 import {
   codexStandbyInstallRoot,
   codexStandbyLogFile,
@@ -261,7 +262,7 @@ export function codexCardNotifier(
   deliver: (item: CodexInboxItem, deliveryKey?: string) => Promise<void>,
 ): ChannelNotifier {
   const give = async (
-    { content, eventId, dispatchMessageId, identity, status }: ChannelNotification,
+    { content, eventId, dispatchMessageId, identity, status, cameByMove }: ChannelNotification,
     deliveryKey?: string,
   ): Promise<undefined> => {
     const item: CodexInboxItem = {
@@ -270,6 +271,7 @@ export function codexCardNotifier(
       ...(dispatchMessageId === undefined ? {} : { cardDispatchMessageId: dispatchMessageId }),
       ...(identity === undefined ? {} : { cardIdentity: identity }),
       ...(status === true ? { status } : {}),
+      ...(cameByMove === true ? { cameByMove } : {}),
     }
     await deliver(item, deliveryKey)
   }
@@ -1507,6 +1509,7 @@ function startCodexThreadRuntime(
   let follower: TranscriptFollower | undefined
   let delivery: ReturnType<typeof createCodexDelivery> | undefined
   const recordStores = new Map<string, CodexHostRecords>()
+  const sourceReads = codexSourceReads(podSession === undefined ? SOURCE_MAX_MS : Infinity, warn)
   const stopping = new AbortController()
   const stopped = Promise.withResolvers<void>()
   let retainRegistration: (() => Promise<boolean>) | undefined
@@ -1639,6 +1642,7 @@ function startCodexThreadRuntime(
           stateDirectory,
           transcriptPath: () => named()?.transcript_path ?? null,
           steps,
+          sourceReads,
         })
       recordStores.set(binding.sessionId, store)
       const opened = await takeOverCodexRecords({
@@ -1668,6 +1672,7 @@ function startCodexThreadRuntime(
           codexHome: record.codex_home,
           stateDirectory,
           steps: storeSteps,
+          sourceReads,
         })
       recordStores.set(sessionId, left)
       stores.set(sessionId, left)

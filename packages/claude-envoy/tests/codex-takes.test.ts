@@ -643,6 +643,7 @@ test("a message that is recorded as handled while the plugin waits for Codex's q
 })
 
 const LEFT = "01a2b5d3-56bd-7681-b489-339810d0ce49"
+const MOVED = "evt-moved"
 
 async function movedSession(given: Partial<CodexTakeOptions> = {}) {
   const directory = scratch()
@@ -670,14 +671,15 @@ async function movedSession(given: Partial<CodexTakeOptions> = {}) {
     if (store === undefined) throw new Error(`no records of ${thread}`)
     return store
   }
-  const itemFor = (sessionId: string): CodexInboxItem => ({
-    content: "envoy:\n  id: evt-moved\n  message: The build is green.",
-    eventId: "evt-moved",
+  const itemFor = (sessionId: string, eventId = MOVED): CodexInboxItem => ({
+    content: `envoy:\n  id: ${eventId}\n  message: The build is green.`,
+    eventId,
+    cameByMove: true,
     cardIdentity: {
       sessionId,
       source: "agent",
       sessionMail: true,
-      eventId: "evt-moved",
+      eventId,
       sender: "ses_peer",
       wordsDigest: digestOfWords("The build is green."),
     },
@@ -697,7 +699,10 @@ async function movedSession(given: Partial<CodexTakeOptions> = {}) {
     of: (thread) => ({
       ...recordsOf(thread),
       async openInputs(...asked) {
-        if (!isBroken || thread !== LEFT) return await recordsOf(thread).openInputs(...asked)
+        const [{ eventId }] = asked
+        if (!isBroken || thread !== LEFT || eventId !== MOVED) {
+          return await recordsOf(thread).openInputs(...asked)
+        }
         refusals += 1
         return { kind: "unavailable", reason: "the record cannot be read" }
       },
@@ -741,8 +746,8 @@ async function movedSession(given: Partial<CodexTakeOptions> = {}) {
       await until("the add to run", () => existsSync(began))
       return { refused, refuse: () => writeFileSync(refuse, "") }
     },
-    settle: (help: SettleHelp = settleAlone) =>
-      takes.settle(HOOK_THREAD, itemFor(HOOK_THREAD), help),
+    settle: (help: SettleHelp = settleAlone, eventId = MOVED) =>
+      takes.settle(HOOK_THREAD, itemFor(HOOK_THREAD, eventId), { ...help }),
     async close() {
       for (const rollout of rollouts) rollout.close()
       for (const store of stores.values()) await store.close()
@@ -844,6 +849,27 @@ test("a session before whose records do not answer holds messages for a limited 
     expect(warnings).toEqual([expect.stringContaining(LEFT)])
     answers()
     await expect(moved.settle()).rejects.toBeInstanceOf(HeldElsewhereError)
+  } finally {
+    await moved.close()
+  }
+})
+
+test("a message whose place in the session before cannot be read shows within the limit while other mail is read there", async () => {
+  const moved = await movedSession({ lookAgainMs: 1, lookAgainMaxMs: 4, beforeMaxMs: 200 })
+  let isOver = false
+  try {
+    await moved.leaves()
+    moved.breaks()
+    const given = settledBeforeDeadline("the message to be given", moved.settle())
+    const others = (async () => {
+      while (!isOver) await moved.settle(settleAlone, "evt-other")
+    })()
+    try {
+      expect(await given).toEqual({ kind: "give", wasGiven: false })
+    } finally {
+      isOver = true
+      await others
+    }
   } finally {
     await moved.close()
   }

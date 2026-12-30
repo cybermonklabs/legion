@@ -601,8 +601,10 @@ its log names the file.
   message that waits in Codex's queue for the session before stays there too: Codex shows it in that
   session, at the latest once a person goes back to it, and the new session does not get it. Envoy
   asks this of each session that it left in the last 72 hours, and only about what that session had
-  when it was left. One that cannot be read holds the message for a minute at most. Any other message
-  of that session goes through the records of the session that gets it, under that session's name
+  when it was left. It asks only about mail that came by the move, with the role or from the other
+  session's inbox: a post on a topic that both sessions follow shows in each. A session that cannot be
+  read holds the message for a minute at most. Any other message of that session goes through the
+  records of the session that gets it, under that session's name
   (`src/codex/codex-moved-message.ts`). The listener hands over its own copy with the role, and the
   records know both copies by the message's event ID, so the session shows the message once.
   A stopped process can leave a message in a session's inbox, and Envoy sends that message again.

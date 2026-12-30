@@ -201,9 +201,12 @@ export function heldOf(completion: ProjectedCompletion): Held {
   const { identity, outcome } = completion;
   const seenAt = completionEffectTime(completion);
   const held = heldAs(identity, seenAt);
-  return seenAt === undefined && outcome.kind === "passed-over"
-    ? { ...held, mode: identity.person?.mode }
-    : held;
+  if (seenAt !== undefined || outcome.kind !== "passed-over") return held;
+  return {
+    ...held,
+    mode: identity.person?.mode,
+    silent: outcome.heldElsewhere ?? held.silent,
+  };
 }
 
 export type RecordedOutcome = ConfirmedOutcome | UnconfirmedOutcome | ImportedOutcome;

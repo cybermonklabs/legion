@@ -226,12 +226,8 @@ export async function takeOverClaudeRecords(options: {
     const attempts = new Map<string, { readonly id: string; readonly attempt: number }>()
     const firstAttempt = firstAttempts(turns.handled, commandStates.keys())
     for (const key of new Set([...turns.handled, ...commandStates.keys()])) {
-      const match = /^(.+)#([1-9][0-9]*)$/.exec(key)
-      const id = match?.[1]
-      const attempt = Number(match?.[2])
-      if (id === undefined || !Number.isSafeInteger(attempt))
-        return { kind: "unavailable", reason: "Legacy Dispatch attempt has invalid attribution" }
-      attempts.set(key, { id, attempt })
+      const end = key.lastIndexOf("#")
+      attempts.set(key, { id: key.slice(0, end), attempt: Number(key.slice(end + 1)) })
     }
     const olderPeople = [...attempts.values()].flatMap(({ id, attempt }) =>
       (["aside", "steer"] as const).map((mode) => personIdentity(binding, id, attempt, mode)),

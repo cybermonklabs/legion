@@ -60,6 +60,7 @@ import {
 } from "./codex-record-rows"
 import { jsonObject } from "./codex-rollouts"
 import { claimRuns, RUN_SAVE_MAX_MS, uuidV7Time } from "./codex-run-claims"
+import { type CodexSourceReads, codexSourceReads } from "./codex-source-reads"
 import { codexHostRecordsFile } from "./codex-thread-id"
 import { forkSources } from "./codex-transcript-sources"
 
@@ -91,6 +92,7 @@ export type CodexHeldInput = HostRecordPayloads["queued-input"] & {
 export interface CodexHostRecords extends HostFileRecords {
   nameThread(): Promise<HostRead<readonly string[]>>
   sourceThreads(): Promise<readonly string[]>
+  readonly sourceReads: CodexSourceReads
   prepareCard(identity: HandledIdentity, content: string): Promise<HostRead<string>>
   recordRun(
     identity: HandledIdentity,
@@ -158,6 +160,7 @@ export interface CodexHostRecordsOptions {
   readonly stateDirectory: string
   readonly transcriptPath?: () => string | null
   readonly steps: HostFileSteps
+  readonly sourceReads?: CodexSourceReads
   readonly now?: () => number
 }
 
@@ -312,7 +315,13 @@ export function createCodexHostRecords(options: CodexHostRecordsOptions): CodexH
   const now = options.now ?? Date.now
   const thread = options.thread ?? binding.sessionId
   let threads: readonly string[] = [thread]
-  const rollouts = createCodexRecordRows({ ...options, thread, threads: () => threads })
+  const { sourceReads = codexSourceReads(Infinity) } = options
+  const rollouts = createCodexRecordRows({
+    ...options,
+    thread,
+    threads: () => threads,
+    sourceReads,
+  })
   const contexts = new Map<string, readonly CodexInboxItem[]>()
   const copiedContexts = new Map<string, readonly CodexInboxItem[] | undefined>()
   const spills = resolve(options.stateDirectory, "codex-long-messages")
@@ -631,7 +640,8 @@ export function createCodexHostRecords(options: CodexHostRecordsOptions): CodexH
       threads = [...new Set([...named, thread])]
       return { kind: "found", value: threads }
     },
-    sourceThreads: () => forkSources(options.codexHome, threads),
+    sourceReads,
+    sourceThreads: () => forkSources(options.codexHome, threads, sourceReads),
     async prepareCard(identity, content) {
       if (identity.sessionId !== binding.sessionId) {
         return unavailable("the card's recipient is another session")
@@ -777,6 +787,7 @@ export function createCodexHostRecords(options: CodexHostRecordsOptions): CodexH
     },
     async takenLines(olderRuns = [], olderPeople = []) {
       const read = await records.read(binding)
+      if (read.kind === "unavailable" && read.lost !== true) return read
       const view = read.kind === "found" ? read.value : undefined
       const rows = await shownRows(view)
       if (rows.kind !== "found") return rows
@@ -820,6 +831,7 @@ export function createCodexHostRecords(options: CodexHostRecordsOptions): CodexH
     },
     async listLegacyRows(olderRuns = [], olderPeople = []) {
       const read = await records.read(binding)
+      if (read.kind === "unavailable" && read.lost !== true) return read
       const view = read.kind === "found" ? read.value : undefined
       const rows = await shownRows(view)
       if (rows.kind !== "found") return rows

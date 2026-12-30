@@ -3,6 +3,7 @@ import { TRANSCRIPT_SOURCES_LIMITS } from "@legion/contracts"
 import { z } from "zod"
 import { type KeptSources, readKeptSources } from "../transcript-sources"
 import { threadRollouts } from "./codex-rollouts"
+import type { CodexSourceReads } from "./codex-source-reads"
 
 const HeaderSchema = z.object({
   type: z.literal("session_meta"),
@@ -80,32 +81,49 @@ async function knownStart(rollout: string): Promise<RolloutStart> {
 const firstRollout = async (home: string, thread: string): Promise<string | undefined> =>
   (await threadRollouts(home, thread))[0]
 
-async function* sourcesOf(home: string, fork: RolloutStart): AsyncGenerator<string> {
+type ThreadStart = (thread: string) => Promise<RolloutStart | undefined>
+
+const threadStart =
+  (home: string, read: (rollout: string) => Promise<RolloutStart | undefined>): ThreadStart =>
+  async (thread) => {
+    const rollout = await firstRollout(home, thread)
+    return rollout === undefined ? undefined : await read(rollout)
+  }
+
+async function* sourcesOf(fork: RolloutStart, startOfThread: ThreadStart): AsyncGenerator<string> {
   const seen = new Set<string>()
   for (let { parent } = fork; parent !== undefined && !seen.has(parent); ) {
     seen.add(parent)
     yield parent
-    const rollout: string | undefined = await firstRollout(home, parent)
-    parent = rollout === undefined ? undefined : (await knownStart(rollout)).parent
+    const start: RolloutStart | undefined = await startOfThread(parent)
+    parent = start?.parent
   }
 }
 
 export async function isForkOf(home: string, rollout: string, source: string): Promise<boolean> {
   const start = await knownStart(rollout)
-  for await (const thread of sourcesOf(home, start)) if (thread === source) return true
+  const sources = sourcesOf(start, threadStart(home, knownStart))
+  for await (const thread of sources) if (thread === source) return true
   return false
 }
 
 export async function forkSources(
   home: string,
   threads: readonly string[],
+  reads: CodexSourceReads,
 ): Promise<readonly string[]> {
+  const read = threadStart(home, async (rollout) => {
+    const start = await startOf(rollout)
+    if (start === undefined) reads.tellDamaged(rollout)
+    return start
+  })
+  const startOfThread: ThreadStart = (thread) =>
+    reads.read(`the start of Codex thread ${thread}'s rollout`, () => read(thread))
   const sources = new Set<string>()
   for (const thread of threads) {
-    const rollout = await firstRollout(home, thread)
-    const start = rollout === undefined ? undefined : await startOf(rollout)
+    const start = await startOfThread(thread)
     if (start === undefined) continue
-    for await (const source of sourcesOf(home, start)) sources.add(source)
+    for await (const source of sourcesOf(start, startOfThread)) sources.add(source)
   }
   return [...sources].filter((source) => !threads.includes(source))
 }

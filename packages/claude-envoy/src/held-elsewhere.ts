@@ -13,7 +13,12 @@ export function passedOver<Outcome>(
     }),
     effect: work.effect.catch((error: unknown) => {
       if (!isElsewhere(error)) throw error
-      return { kind: "passed-over", shown: false, reason: error.message } as const
+      return {
+        kind: "passed-over",
+        shown: false,
+        reason: error.message,
+        heldElsewhere: true,
+      } as const
     }),
   }
 }

@@ -38,9 +38,11 @@ const WaitingPostSchema = z.object({
 export type DeliveredRow = z.infer<typeof DeliveredRowSchema>
 export type WaitingPost = z.infer<typeof WaitingPostSchema>
 
+const AttemptKeySchema = z.string().regex(/^.+#[1-9][0-9]{0,14}$/)
+
 export const UserTurnStateSchema = z.object({
-  handled: z.array(z.string()).default([]),
-  commands: z.array(z.tuple([z.string(), CommandReceiptSchema])).default([]),
+  handled: z.array(AttemptKeySchema).default([]),
+  commands: z.array(z.tuple([AttemptKeySchema, CommandReceiptSchema])).default([]),
   rows: z.array(DeliveredRowSchema).default([]),
   host_records: z.array(z.string()).optional(),
   waiting: z.array(WaitingPostSchema).optional(),

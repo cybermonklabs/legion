@@ -297,4 +297,16 @@ describe("a second copy of a message on record", () => {
     expect(decideDelivery(both, silent, undefined, T0).kind).toBe("handled");
     expect(decideDelivery(both, quiet, undefined, T0).kind).toBe("handled");
   });
+
+  test("a copy that another session had hides no copy that this session would show", () => {
+    const post = { sessionId: BINDING.sessionId, source: "dispatch", eventId: "event-post" };
+    const passed = { kind: "passed-over", shown: false, reason: "another session had it" } as const;
+    const after = (heldElsewhere: true | undefined) =>
+      found(projectRecords(BINDING, [completion(post, { ...passed, heldElsewhere })]));
+    expect(decideDelivery(after(undefined), post, undefined, T0).kind).toBe("handled");
+    expect(decideDelivery(after(true), post, undefined, T0).kind).toBe("unseen");
+    expect(decideDelivery(after(true), { ...post, silent: true }, undefined, T0).kind).toBe(
+      "handled"
+    );
+  });
 });
