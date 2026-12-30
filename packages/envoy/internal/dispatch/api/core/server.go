@@ -1410,18 +1410,6 @@ func BlockBoundError(err error) *apicode.Refused {
 	return Errorf(apicode.CapExceeded, "%s", err)
 }
 
-// The reasons a route's DecisionBlockExempt gives for leaving an ask block in its body unrefused.
-// The ask writes are left alone by one decision: the same card is drawn for an ask block written
-// in an ask's question, an option's label, an answer's text or a resolution's reason, and none of
-// those writes is refused, because an ask already reaches a person, so a block inside one is ugly
-// rather than silent; because that wording is held by the ask's own check
-// (asking.RefuseLongWording) and not by the body bound the rule sits beside; and because refusing a
-// person's answer text would stop the person answering the ask, which the rule exists to keep
-// possible. Each /api/v2 route of the same writes is left alone for its /api/v1 route's reason.
-const (
-	AskExemption = "an ask's question and options are held by asking.RefuseLongWording, and an ask block in an ask is left alone, as an ask's own wording is"
-)
-
 func CapExceeded(w http.ResponseWriter, r *http.Request, field string, length, limit int) {
 	err := apiform.CapExceeded(field, length, limit)
 	WriteError(w, r, err.Code, err.Message)
@@ -1753,6 +1741,15 @@ func (s *Server) beginWith(ctx context.Context, options pgx.TxOptions) (pgx.Tx, 
 		return nil, fmt.Errorf("set the transaction's bound: %w", err)
 	}
 	return tx, nil
+}
+
+// BeginInTurn opens a write's transaction once the write has its turn (store.Pool.BeginInTurn).
+func (s *Server) BeginInTurn(ctx context.Context, opening func(ctx context.Context, tx pgx.Tx) error) (pgx.Tx, error) {
+	pool, err := s.ReadyPool()
+	if err != nil {
+		return nil, err
+	}
+	return pool.BeginInTurn(ctx, opening)
 }
 
 // Database is what a rule reads through: the pool, or, where this server has none, a Queryer whose

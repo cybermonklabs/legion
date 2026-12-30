@@ -60,9 +60,9 @@ import {
   priorityTriggerName,
   savingPriorityTriggerName,
 } from "../priorities/IssuePriorityLine";
+import { IssueReferencedBy } from "../refs/IssueReferencedBy";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { buildIssuePath, parseIssuePath } from "../refs/page-routes";
-import { ReferencedBy } from "../refs/ReferencedBy";
 import { ReferenceNamesProvider } from "../refs/reference-names";
 import type { ReferencedByPage } from "../refs/referenced-by-pages";
 import { buildDispatchReference } from "../refs/routes";
@@ -2710,7 +2710,7 @@ test("outside Details, Referenced by draws its line over the list it holds, and 
   const view = render(
     <MemoryRouter>
       <QueryClientProvider client={queryClient}>
-        <ReferencedBy reference={reference} />
+        <IssueReferencedBy reference={reference} />
       </QueryClientProvider>
     </MemoryRouter>
   );
