@@ -24,8 +24,9 @@ var shadows = [...]shadow{
 	// An event exists at the cut when the transaction that wrote it began at or before the cut:
 	// created_at is that transaction's start. The index events_created_at (created_at, id) holds
 	// the events at the cut in its first key. The outbox columns stay as the row holds them
-	// now. No cut read uses refused_destinations. Session answers requires published_at at or
-	// before the cut to count a topic in published_destinations.
+	// now. No cut read uses refused_destinations. Session answers counts a row of
+	// event_recipients that the write did not write at the event's commit only where the event's
+	// published_at is at or before the cut (CutReadTables).
 	{Table: "events", Definition: createdByTheCut("events")},
 	{Table: "issues", Definition: issuesShadow},
 	{Table: "delivery_rank_issue_revisions", Definition: deliveryRankIssueRevisionsShadow},
@@ -428,7 +429,7 @@ var CutReadTables = map[string]string{
 		"changes no version's text.",
 	"ask_block_texts": "Only the texts of the parts that a meaning hit covers, of an ask whose text did not change after the cut.",
 	"ask_blocks": "Only the node and the id of the part that a reply names, which the reply's own row names: " +
-		"an answer that gives an ask leaves out the ask's part ids (ReasonParts, api's leaveOutAskParts), " +
+		"an answer that gives an ask leaves out the ask's part ids (ReasonParts, asks.LeaveOutParts), " +
 		"and an answer leaves out the text of each part that a reply names, and whether it is removed.",
 	"comment_block_texts": "Only the texts of the blocks that a meaning hit covers, of a comment whose text did not change after the cut.",
 	"comment_blocks": "Only the node and the id of the block that a reply names, which the reply's own row names, " +
@@ -436,7 +437,11 @@ var CutReadTables = map[string]string{
 		"the block index rewrites a comment's blocks with no event, so an answer leaves out the text of every other block that a reply names, and whether it is removed.",
 	"comment_mentions": "Only the mentions of a comment that the comments shadow gives at the cut, " +
 		"where added_at is null (written with the comment) or at or before the cut (added by an edit at or before it).",
-	"delivery_intents": "Only the first try and the end of an attempt that the comment_deliveries or message_deliveries shadow gives failed at the cut, " +
+	"delivery_intents": "The intents created at or before the cut by their post's own write, which names the event it appended beside them " +
+		"and shares that event's created_at, whose attempt had no receipt at or before the cut, or, of a message, no receipt but those of attempts that a Retry in another mode replaced: " +
+		"the attempt's shadow (comment_deliveries, message_deliveries) gives no state to an attempt that no receipt or reply at the cut dates (sessionanswers' pendingIntents); " +
+		"where the attempt's shadow has no delivery mode, a listed message's mode comes from the newest intent of that post and target created by the cut, whoever wrote it. " +
+		"Beside them, only the first try and the end of an attempt that the comment_deliveries or message_deliveries shadow gives failed at the cut, " +
 		"where the intent ended at or before the cut (settled_at).",
 	"message_blocks": "Only the node and the id of the block that a reply names, which the reply's own row names, " +
 		"and the blocks of a message deleted at any time, whose blocks read removed with no text as the message reads deleted at the cut: " +
@@ -449,6 +454,10 @@ var CutReadTables = map[string]string{
 		"where document_indexed_versions holds that version.",
 	"document_indexed_versions": "Only whether the document's version at the cut is indexed.",
 	"document_search":           "Only the documents whose newest version at the cut is their present newest version.",
+	"event_recipients": "Only the rows of an event that the events shadow gives at the cut, joined to it by the event's id, " +
+		"each where the write wrote it at the event's commit (at_commit), or else where the event's published_at is at or before the cut, " +
+		"whenever the outbox's lookup path or the catch-up pass wrote that row, and nothing deletes a row a read can list " +
+		"(sessionanswers' recipientsArm).",
 	"embeddings": "Only the windows of items that did not change after the cut, " +
 		"embedded at or before the cut.",
 	"graph_nodes": "Only a node's visibility, through the predicate refs.VisibleKind and refs.VisibleEnd bind: " +
@@ -469,7 +478,7 @@ var CutReadTables = map[string]string{
 		"(api's searchAsOfVersionThen).",
 	"search_text_versions_spec": "Only through store.TextVersions.SQL(), for the rows of search_text_versions it names.",
 	"text_trees": "Only the tree of a text the read shapes, keyed by that text's sum, in the display mode it reads it in, " +
-		"at the display-tree version this build reads (api's displayTreeReader.storedTrees, through texttrees.Table.ReadKeys): " +
+		"at the display-tree version this build reads (texttrees.Reader, through texttrees.Table.ReadKeys): " +
 		"a tree is a function of its text alone and no write changes the tree of a sum, so a tree is as true to the cut as its text, " +
 		"and an answer that leaves out a text it read as it stands now leaves out its tree with it (the block a reply names, " +
 		"api's replyBlocksAtTheCut).",

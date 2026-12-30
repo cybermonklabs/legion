@@ -39,7 +39,6 @@ The document backfill locks the owner and rechecks the row's UUID before writing
 A lens records its document's row id, so that no read answers a removed document's lenses, whatever reused its address.
 The block scope fill takes the document revision fence before node locks to keep the same order as other block writers.
 The comment backfill locks the owner and rereads the row, so that a cached batch skips a comment that another write has marked since it was listed.
-Ask and follower batches take owners before ask rows, so they cannot hold an ask row while waiting for a settlement that needs it.
 The catch-up rereads later events under the owner's and ask's locks so an older answer cannot overwrite a newer one.
 
 The answered-ask restore excludes the answerer's credit from the version that straddles the answer time, because that credit can come from copying the answer into the document rather than removing the ask.
@@ -55,6 +54,19 @@ The conversion refuses an issue when a section's reading reached no ask block, s
 
 An eventless conversation upload from a build that writes no node can appear as `missing` in the census until the periodic object pass reaches it.
 The orphan sweep leaves a document's block descendants alone because physical removal accepts no stored writing.
+
+### The recipients' catch-up pass
+
+A build before this one records no recipients, so this pass (`store.CatchUpRecipients`) writes a row for each session that such a build sent a person's event to: without it, an agent's answers read would not list those items.
+It is no release pass, because the build before keeps publishing until the roll ends, and publishes again after a rollback: each process with the role `api` runs it before it serves, and then every 5 seconds for its whole life.
+The first boot reads every published event of the types that the answers read lists, and a later one only those after the pass's cursor.
+A publish records its transaction's start as `published_at`, not its commit, so the cursor stops short of the oldest open transaction that can update `events`.
+That delays no other event's rows: the next passes read the same events again.
+An item of such a build is listed within about six seconds of its publish, and until then a read at a past cut can miss it too.
+While the start of such a transaction is hidden from Dispatch's database role, the cursor stays where it is and the log says so; the boot still serves.
+While no cursor exists, an item whose own publish has such a hidden start waits until a pass can read every start.
+A failure of the pass at boot ends the boot, so the build before keeps serving.
+A session id longer than 1,905 bytes gets no row, and the pass logs its event.
 
 ### Backfilling the file text of uploaded files
 
@@ -84,7 +96,7 @@ Two settings drive it, each read once at boot:
 
 - `DISPATCH_VERSION_PASS=off` starts no pass, and a process with the `worker` role logs `dispatch: version pass deferred` once; unset or `on` starts it.
 
-- `DISPATCH_TEST_VERSION_PASS_INTERVAL`, a positive Go duration taken only with `DISPATCH_TEST_HOOKS=1`, replaces all three waits, the first call's included.
+- `DISPATCH_TEST_VERSION_PASS_INTERVAL`, a positive Go duration that only [`dispatchd-test`](/legion/dispatch/server/dispatchd-test/) takes, replaces all three waits, the first call's included.
 
 **The first delta row sets how far back a rollback can go.**
 From it on, also in the middle of a roll, no build before `legion-envoy-v42.0.0` is a rollback target, since it reads a delta row as a file version.
@@ -119,8 +131,10 @@ To read where it stands:
 
 `envoy-dispatch versions-repack-check --source-url-file <path> --pg-bin <dir> [--documents 100] [--min-versions 10000] [--max-text-bytes 32GiB] [--batch-bytes 16MiB] [--connect-for 30m] [--stop-after 2]` runs the pass over a copy of the documents of a database that hold the most versions, in a PostgreSQL cluster of its own that it makes from the binaries `--pg-bin` names and removes at its end, and compares what each version reads before and after.
 Of those documents it copies each one whose text fits within `--max-text-bytes` beside the ones before it, leaves out one whose text would pass it, and goes on to the next.
-At its start it deletes the directories that a killed run of the same user left: `versions-repack-check-…` under `$TMPDIR`, and `/tmp/vrc-…` where that run had its socket there.
-It leaves a directory that holds a file no run makes, and names it on standard error.
+It resolves `$TMPDIR` once to an absolute path, following symbolic links before each `..`, and uses that physical directory both to find earlier runs and to make its new cluster.
+At its start it names on standard error directories that a killed run of the same user may have left: `versions-repack-check-` followed by one or more decimal digits under that directory, and `/tmp/vrc-` followed by the same digits where that run had its socket there.
+The first can hold document text; inspect each named directory before deleting anything.
+If it cannot search the temporary directory or one of its own earlier-run directories, it refuses with that path and error before making its new cluster.
 It reads the source database's URL only from the file `--source-url-file` names, and prints how many documents it copied and how many it left out for size, counts, byte totals, the time to read the oldest version of the longest run of equal versions, and digests, never a version's text.
 It reads the source on one connection, in short `SELECT` statements outside any transaction, each read whole before the copy is written: the choice of documents, then each document's versions up to the highest the choice read, in batches of at most `--batch-bytes` of stored bytes.
 The stored-byte total includes every variable-size column of the copied version rows, including summaries, authors and task-run maps when the source schema holds them; a row larger than the batch limit is read alone.

@@ -19,6 +19,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -563,7 +564,7 @@ func TestRoomSyncSendsCountAReplacedHistoryOnceItCommitted(t *testing.T) {
 		}, map[string]int64{documentHeadChannel: 1, documentChangedChannel: 1}},
 		{"retirement", func(artifactID string) error {
 			return joinedWrite(service, func(ctx context.Context) error {
-				_, err := RetireDocument(ctx, ledgerFrom(ctx).tx, artifactID, alice, "The test retires it.")
+				_, err := RetireDocument(ctx, ledgerFrom(ctx).tx, events.NewBroker(), artifactID, alice, "The test retires it.")
 				return err
 			})
 		}, map[string]int64{documentRemovedChannel: 1}},

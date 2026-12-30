@@ -107,7 +107,7 @@ const (
 )
 
 func (r viewReads) refusal(err error) (code, message string, refused bool) {
-	var answered *ApiError
+	var answered *apicode.Refused
 	switch {
 	case r == viewReadsDelivery && errors.Is(err, delivery.ErrNoSettings):
 		return apicode.DeliveryNotConfigured.V1Name(), deliveryNotConfigured(ApiV2), true

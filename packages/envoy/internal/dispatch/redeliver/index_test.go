@@ -4,7 +4,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/routing"
+	"github.com/sjawhar/envoy/topicmatch"
 )
 
 func TestPendingFiltersCoverTheWindowWithoutOverlapping(t *testing.T) {
@@ -33,7 +33,7 @@ func TestPendingFiltersCoverTheWindowWithoutOverlapping(t *testing.T) {
 				key := pendingKey(pendingPrefix, at, "guid-a")
 				var matched []string
 				for i, filter := range filters {
-					if routing.Match(filter, key) {
+					if topicmatch.Match(filter, key) {
 						matched = append(matched, filter)
 						used[i] = true
 					}
@@ -57,7 +57,7 @@ func TestPendingFiltersCoverTheWindowWithoutOverlapping(t *testing.T) {
 				for _, at := range []time.Time{from.Add(-away), to.Add(away)} {
 					key := pendingKey(pendingPrefix, at, "guid-a")
 					for _, filter := range filters {
-						if routing.Match(filter, key) {
+						if topicmatch.Match(filter, key) {
 							t.Fatalf("the filter %s selects %s, %s from the window %s", filter, key, away, window)
 						}
 					}
@@ -66,7 +66,7 @@ func TestPendingFiltersCoverTheWindowWithoutOverlapping(t *testing.T) {
 			dotted := pendingKey(pendingPrefix, from, "guid.a.b")
 			matched := 0
 			for _, filter := range filters {
-				if routing.Match(filter, dotted) {
+				if topicmatch.Match(filter, dotted) {
 					matched++
 				}
 			}
