@@ -8,6 +8,7 @@ import {
   type MenuProps,
 } from "@legion/design/ui";
 import { type ReactNode, type RefObject, useLayoutEffect, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 
 import type { BarActionProps } from "./BarAction";
 import { ARM_ON_PRESS, useFocusPlace } from "./focus-place";
@@ -128,7 +129,7 @@ export function MoreMenuBody({
     if (key !== "Tab") return;
     event.preventBaseUIHandler();
     if (shiftKey) event.preventDefault();
-    shut();
+    flushSync(shut);
   };
   return (
     <Menu highlightItemOnHover={false} onOpenChange={change} open restoreFocusTo={() => false}>
