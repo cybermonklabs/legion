@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
+	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
 )
 
 type person struct {
@@ -145,21 +146,55 @@ func (p person) files(ctx context.Context, words, page string, timeout time.Dura
 
 const newIssueKind = "new_issue"
 
-type runRequest struct {
-	words, page, level, mode string
-	approve                  bool
-	timeout                  time.Duration
+func (p person) plansDocument(ctx context.Context, asked runRequest) (bool, string, error) {
+	_, run, status, err := p.begin(ctx, asked)
+	if err != nil {
+		return false, "", err
+	}
+	if status != http.StatusCreated {
+		return false, fmt.Sprintf("POST /api/v2/going-runs answered HTTP %d to a document request", status), nil
+	}
+	deadline := time.Now().Add(asked.timeout)
+	for {
+		var view runView
+		status, err := p.call(ctx, http.MethodGet, "/api/v2/going-runs/"+run, nil, &view)
+		if err != nil {
+			return false, "", err
+		}
+		if status != http.StatusOK {
+			return false, "", fmt.Errorf("read the document request's run: HTTP %d", status)
+		}
+		switch {
+		case view.Plan != nil:
+			p.stopRun(ctx, run, view.State)
+			var tools []string
+			for _, row := range view.Plan.Rows {
+				if row.Class == goingtools.DocumentEdit {
+					return true, "", nil
+				}
+				tools = append(tools, row.Tool)
+			}
+			return false, fmt.Sprintf("its plan holds no document row (%s)", strings.Join(tools, ", ")), nil
+		case goingrun.Ended(view.State):
+			return false, fmt.Sprintf("it ended %s with no plan", view.State), nil
+		case time.Now().After(deadline):
+			p.stopRun(ctx, run, view.State)
+			return true, "", nil
+		}
+		select {
+		case <-ctx.Done():
+			return false, "", ctx.Err()
+		case <-time.After(pollEvery):
+		}
+	}
 }
 
-func (p person) drive(ctx context.Context, asked runRequest) driven {
-	var d driven
+func (p person) begin(ctx context.Context, asked runRequest) (string, string, int, error) {
 	context := pageContext(asked.page)
 	line, err := p.line(ctx, asked.words, context)
 	if err != nil {
-		d.Error = "read the line: " + err.Error()
-		return d
+		return "", "", 0, fmt.Errorf("read the line: %w", err)
 	}
-	d.Line = line
 	start := map[string]any{"words": asked.words, "context": context, "level": asked.level, "mode": asked.mode}
 	if line != "search" {
 		start["line"] = line
@@ -169,16 +204,36 @@ func (p person) drive(ctx context.Context, asked runRequest) driven {
 	}
 	var run goingrun.Run
 	status, err := p.call(ctx, http.MethodPost, "/api/v2/going-runs", start, &run)
-	if err != nil || status != http.StatusCreated {
-		d.Error = fmt.Sprintf("start the run: HTTP %d %v", status, err)
+	if err != nil {
+		return line, "", status, fmt.Errorf("start the run: %w", err)
+	}
+	return line, run.ID, status, nil
+}
+
+type runRequest struct {
+	words, page, level, mode string
+	approve                  bool
+	timeout                  time.Duration
+}
+
+func (p person) drive(ctx context.Context, asked runRequest) driven {
+	var d driven
+	line, run, status, err := p.begin(ctx, asked)
+	d.Line = line
+	if err != nil {
+		d.Error = err.Error()
 		return d
 	}
-	d.Run = run.ID
+	if status != http.StatusCreated {
+		d.Error = fmt.Sprintf("start the run: HTTP %d", status)
+		return d
+	}
+	d.Run = run
 	deadline := time.Now().Add(asked.timeout)
 	var waitingSince time.Time
 	for {
 		var view runView
-		status, err := p.call(ctx, http.MethodGet, "/api/v2/going-runs/"+run.ID, nil, &view)
+		status, err := p.call(ctx, http.MethodGet, "/api/v2/going-runs/"+run, nil, &view)
 		if err != nil || status != http.StatusOK {
 			d.Error = fmt.Sprintf("read the run: HTTP %d %v", status, err)
 			return d
@@ -190,7 +245,7 @@ func (p person) drive(ctx context.Context, asked runRequest) driven {
 		waiting := view.State == "waiting" && view.Plan != nil && view.Plan.State == "waiting"
 		switch {
 		case waiting && len(d.Reviews) < mostReviews:
-			d.Reviews = append(d.Reviews, p.review(ctx, run.ID, *view.Plan, asked.approve))
+			d.Reviews = append(d.Reviews, p.review(ctx, run, *view.Plan, asked.approve))
 			waitingSince = time.Time{}
 		case view.State == "waiting":
 			if waitingSince.IsZero() {
@@ -198,13 +253,13 @@ func (p person) drive(ctx context.Context, asked runRequest) driven {
 			}
 			if time.Since(waitingSince) > waitWithoutPlan {
 				d.Outcome = "the run waited with no plan the person could review"
-				d.State = p.stopRun(ctx, run.ID, d.State)
+				d.State = p.stopRun(ctx, run, d.State)
 				return p.finish(ctx, d)
 			}
 		}
 		if time.Now().After(deadline) {
 			d.Outcome = fmt.Sprintf("the run did not end within %s", asked.timeout)
-			d.State = p.stopRun(ctx, run.ID, d.State)
+			d.State = p.stopRun(ctx, run, d.State)
 			return p.finish(ctx, d)
 		}
 		select {

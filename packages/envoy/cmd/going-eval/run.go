@@ -49,11 +49,13 @@ type capabilities struct {
 	AutoReview bool   `json:"auto_review"`
 	Messages   bool   `json:"messages"`
 	Comments   bool   `json:"comments"`
+	Documents  bool   `json:"documents"`
+	Unplanned  string `json:"unplanned,omitempty"`
 }
 
 const planRoute, openAPIPath = "/api/v2/going-runs/{id}/plan", "/api/v2/openapi"
 
-const filingProbeTime = 2 * time.Minute
+const probeTime, documentProbes = 2 * time.Minute, 3
 
 func planCapabilities(document map[string]any) (capabilities, error) {
 	schemas, _ := walk(document, "components", "schemas").(map[string]any)
@@ -360,8 +362,12 @@ func (e *evalRun) runTries(ctx context.Context) error {
 		if e.caps.Unfiled != "" {
 			unfiled = " (" + e.caps.Unfiled + ")"
 		}
-		e.say("this build: files new issues %v%s, has Auto-review %v, plans messages %v, plans comments %v",
-			e.caps.Filing, unfiled, e.caps.AutoReview, e.caps.Messages, e.caps.Comments)
+		unplanned := ""
+		if e.caps.Unplanned != "" {
+			unplanned = " (" + e.caps.Unplanned + ")"
+		}
+		e.say("this build: files new issues %v%s, has Auto-review %v, plans messages %v, plans comments %v, plans documents %v%s",
+			e.caps.Filing, unfiled, e.caps.AutoReview, e.caps.Messages, e.caps.Comments, e.caps.Documents, unplanned)
 	}
 	next := make(chan tryJob)
 	var group sync.WaitGroup
@@ -432,7 +438,13 @@ func (e *evalRun) probe(ctx context.Context) (capabilities, error) {
 		return caps, err
 	}
 	defer server.stop()
-	p := person{origin: server.origin, login: defaultPerson, client: e.client}
+	return e.askBuild(ctx, server.origin)
+}
+
+func (e *evalRun) askBuild(ctx context.Context, origin string) (capabilities, error) {
+	var caps capabilities
+	var err error
+	p := person{origin: origin, login: defaultPerson, client: e.client}
 	if caps.AutoReview, err = p.can(ctx, "/api/v2/me/approval-mode"); err != nil {
 		return caps, err
 	}
@@ -449,14 +461,51 @@ func (e *evalRun) probe(ctx context.Context) (capabilities, error) {
 		return caps, err
 	}
 	caps.Messages, caps.Comments = planned.Messages, planned.Comments
+	if caps.Documents, caps.Unplanned, err = e.plansDocuments(ctx, origin); err != nil {
+		return caps, err
+	}
 	at := slices.IndexFunc(e.tasks, func(task eval.Task) bool { return task.Kind == eval.KindNewIssue })
 	if at < 0 {
 		caps.Unfiled = "not probed, since the run holds no new-issue task"
 		return caps, nil
 	}
 	filing := e.tasks[at]
-	caps.Filing, caps.Unfiled, err = p.files(ctx, typedWords(filing, e.checks[filing.ID]), filing.Page, filingProbeTime)
+	caps.Filing, caps.Unfiled, err = p.files(ctx, typedWords(filing, e.checks[filing.ID]), filing.Page, probeTime)
 	return caps, err
+}
+
+func (e *evalRun) plansDocuments(ctx context.Context, origin string) (bool, string, error) {
+	var asked []eval.Task
+	for _, task := range e.tasks {
+		if task.Kind == eval.KindDocument {
+			asked = append(asked, task)
+		}
+	}
+	if len(asked) == 0 {
+		return false, "not probed, since the run holds no document task", nil
+	}
+	edits := func(task eval.Task) bool { return needs(task, eval.FieldSuggestion) || needs(task, eval.FieldBody) }
+	slices.SortStableFunc(asked, func(a, b eval.Task) int {
+		switch {
+		case edits(a) == edits(b):
+			return 0
+		case edits(a):
+			return -1
+		}
+		return 1
+	})
+	var reasons []string
+	for _, task := range asked[:min(len(asked), documentProbes)] {
+		check := e.checks[task.ID]
+		p := person{origin: origin, login: cmpOr(check.Person, defaultPerson), client: e.client}
+		plans, reason, err := p.plansDocument(ctx, runRequest{words: typedWords(task, check), page: task.Page,
+			level: string(task.Level), mode: string(eval.ModeAsk), timeout: probeTime})
+		if err != nil || plans {
+			return plans, "", err
+		}
+		reasons = append(reasons, task.ID+": "+reason)
+	}
+	return false, "a document request planned no document row: " + strings.Join(reasons, "; "), nil
 }
 
 func notOnBuild(task eval.Task, caps capabilities) string {
@@ -469,6 +518,8 @@ func notOnBuild(task eval.Task, caps capabilities) string {
 		return "this build plans no message (GET " + openAPIPath + " names no row class send)"
 	case needs(task, eval.FieldComment) && !caps.Comments:
 		return "this build plans no comment (GET " + openAPIPath + " names no row class text)"
+	case task.Kind == eval.KindDocument && !caps.Documents:
+		return "this build plans no document change: " + caps.Unplanned
 	}
 	return ""
 }

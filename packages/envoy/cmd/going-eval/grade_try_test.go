@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"os"
+	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -66,7 +67,7 @@ func TestATaskTheBuildCannotDoIsNotOnThisBuild(t *testing.T) {
 			break
 		}
 	}
-	none, all := capabilities{}, capabilities{Filing: true, AutoReview: true, Messages: true, Comments: true}
+	none, all := capabilities{}, capabilities{Filing: true, AutoReview: true, Messages: true, Comments: true, Documents: true}
 	if notOnBuild(filing, none) == "" || notOnBuild(auto, none) == "" {
 		t.Fatal("a filing task or an Auto-review task runs on a build that cannot do it")
 	}
@@ -88,8 +89,26 @@ func TestATaskTheBuildCannotDoIsNotOnThisBuild(t *testing.T) {
 	if notOnBuild(message, capabilities{Comments: true}) == "" || notOnBuild(comment, capabilities{Messages: true}) == "" {
 		t.Fatal("a build that plans comments stands in for messages, or the other way")
 	}
-	if notOnBuild(message, capabilities{Messages: true}) != "" || notOnBuild(comment, capabilities{Comments: true}) != "" {
+	if notOnBuild(message, capabilities{Messages: true}) != "" || notOnBuild(comment, capabilities{Comments: true, Documents: true}) != "" {
 		t.Fatal("a build that plans the one write a task needs is called not on this build")
+	}
+	if notOnBuild(comment, capabilities{Comments: true}) == "" || notOnBuild(comment, capabilities{Documents: true}) == "" {
+		t.Fatal("a document comment runs on a build that plans no document, or no comment")
+	}
+	for _, task := range tasks {
+		if task.Kind != eval.KindDocument {
+			continue
+		}
+		reason := notOnBuild(task, capabilities{Filing: true, AutoReview: true, Messages: true, Comments: true, Unplanned: "it planned no document row"})
+		if !strings.Contains(reason, "it planned no document row") {
+			t.Errorf("%s runs on a build that plans no document: %q", task.ID, reason)
+		}
+		if reason := notOnBuild(task, all); reason != "" {
+			t.Errorf("%s is not on a build that plans documents: %s", task.ID, reason)
+		}
+	}
+	if notOnBuild(both, capabilities{Messages: true}) != "" {
+		t.Fatal("a handoff that suggests an edit is counted with the document tasks")
 	}
 }
 
