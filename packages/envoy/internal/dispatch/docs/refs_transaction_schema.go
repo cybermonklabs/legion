@@ -6,6 +6,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
@@ -48,6 +49,12 @@ func (s *Service) indexOwedItemBlocks(ctx context.Context, item refs.OwedItemBlo
 		return false, nil
 	}
 	return indexed, err
+}
+
+func (s *Service) seedOneSourceBatch(ctx context.Context, limit int) (refs.OneSourceSeedBatch, error) {
+	return underIndexSchema(ctx, func(ctx context.Context) (refs.OneSourceSeedBatch, error) {
+		return refs.SeedOneSourceBatch(ctx, s.beginIndexTransaction, limit, s.origins, clock.Real())
+	})
 }
 
 func (s *Service) reindexScopeSource(ctx context.Context, kind, id string) (bool, error) {

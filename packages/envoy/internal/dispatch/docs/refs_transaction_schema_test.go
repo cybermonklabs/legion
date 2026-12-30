@@ -5,6 +5,7 @@ package docs
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
@@ -113,5 +114,42 @@ func TestADocumentIndexChecksTheSchemaAtItsActualCommit(t *testing.T) {
 	}
 	if at := blockIndexAt(t, database, document); at == nil || *at != 1 {
 		t.Fatalf("the next tick's index version=%v, want 1", at)
+	}
+}
+
+//nolint:paralleltest // it installs a process-wide block schema.
+func TestASeedBatchThatAnInstallOvertakesReadsItsSourcesAgain(t *testing.T) {
+	pmdoctest.UseBlockSchema(t, pmdoctest.CalloutKindCreatableSince(t, pmdoc.BuiltSchemaVersion()+1))
+	database, service := blockIndexService(t)
+	storeCodeComments(t, database)
+	seeder := newOneSourceSeeder()
+	committed, comments, atComments := 0, 0, false
+	seeder.held = func(batch refs.OneSourceSeedBatch) time.Duration {
+		committed++
+		if batch.Kind == "comment" {
+			comments += batch.Read
+		}
+		atComments = batch.Kind == "ask" && batch.NewKind
+		return 0
+	}
+	checks, installed := 0, false
+	OnTransactionSchemaCheckForTest(func() {
+		checks++
+		if atComments && !installed {
+			installed = true
+			if err := pmdoc.Install(pmdoctest.CalloutKindCreatableSince(t, 1)); err != nil {
+				t.Errorf("install at a seed batch's commit: %v", err)
+			}
+		}
+	})
+	testcleanup.Add(t, func() { OnTransactionSchemaCheckForTest(nil) })
+	if _, err := service.seedOneSource(context.Background(), seeder, 0); err != nil || !seeder.done {
+		t.Fatalf("the seed across an install: done %t, %v", seeder.done, err)
+	}
+	if !installed || checks != committed+1 {
+		t.Fatalf("installed %t, %d commit checks for %d committed batches, want one batch refused and read again", installed, checks, committed)
+	}
+	if owed := len(owedRowsOf(t, database, refs.RefsOneSourceSeedOwed.Table())); comments != codeComments || int64(owed) != seeder.seeded {
+		t.Fatalf("the committed batches read %d comments and owed %d sources, %d of them stored; want %d comments and each source once", comments, seeder.seeded, owed, codeComments)
 	}
 }
