@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/natslayout"
 )
 
 const (
@@ -297,7 +298,7 @@ func TestDispatchReceivesItsOwnRoleRepliesAlone(t *testing.T) {
 func TestADispatchWhoseMachineIDNoRoleSubjectTakesKeepsItsGrant(t *testing.T) {
 	t.Parallel()
 	entry := config.NATSService{Kind: config.NATSDispatch, MachineID: "example.dispatch", AllProjects: true}
-	require.Equal(t, withPublish(natsgrant.Dispatch("example.dispatch"), natsgrant.PrivateProjectsWrite()), serviceGrant(entry))
+	require.Equal(t, withPublish(natsgrant.Dispatch("example.dispatch", natslayout.StoreAccountWords()), natsgrant.PrivateProjectsWrite()), serviceGrant(entry))
 }
 
 func TestASessionReachesItsOwnRepliesAndNoHandOver(t *testing.T) {

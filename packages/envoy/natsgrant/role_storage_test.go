@@ -223,8 +223,8 @@ func TestEachRoleServiceCallIsItsCallersOwn(t *testing.T) {
 	ids := []string{"example-host-a", "example-dispatch", "example-hub", dotted}
 	grants := grantTable(t)
 	for name, grant := range map[string]natsgrant.Permissions{
-		"Dispatch": natsgrant.Dispatch(dotted), "Listener": natsgrant.Listener(dotted), "ListenerHost": natsgrant.ListenerHost(dotted),
-		"WebhookListener": natsgrant.WebhookListener(dotted), "WebhookListenerHost": natsgrant.WebhookListenerHost(dotted),
+		"Dispatch": natsgrant.Dispatch(dotted, storeWords), "Listener": natsgrant.Listener(dotted, storeWords), "ListenerHost": natsgrant.ListenerHost(dotted, storeWords),
+		"WebhookListener": natsgrant.WebhookListener(dotted, storeWords), "WebhookListenerHost": natsgrant.WebhookListenerHost(dotted, storeWords),
 		"Host": natsgrant.Host(dotted), "Edge": edge(t, dotted, "PRIV"),
 	} {
 		grants[name+"("+dotted+")"] = grant
@@ -243,7 +243,7 @@ func TestEachRoleServiceCallIsItsCallersOwn(t *testing.T) {
 		}
 	}
 	for _, id := range []string{"", "a\x00b"} {
-		for name, grant := range map[string]natsgrant.Permissions{"Dispatch": natsgrant.Dispatch(id), "Listener": natsgrant.Listener(id)} {
+		for name, grant := range map[string]natsgrant.Permissions{"Dispatch": natsgrant.Dispatch(id, storeWords), "Listener": natsgrant.Listener(id, storeWords)} {
 			require.Empty(t, collisions(grant, []string{native.RoleServicePrefix + ">"}), "%s(%q) calls the role service", name, id)
 		}
 	}

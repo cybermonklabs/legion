@@ -183,9 +183,9 @@ func serviceGrant(entry config.NATSService) natsgrant.Permissions {
 	case config.NATSDispatch:
 		return dispatchGrant(entry.MachineID)
 	case config.NATSListener:
-		return publishListenerGrant(entry, natsgrant.Listener(entry.MachineID))
+		return publishListenerGrant(entry, natsgrant.Listener(entry.MachineID, natslayout.StoreAccountWords()))
 	case config.NATSWebhookListener:
-		return publishListenerGrant(entry, natsgrant.WebhookListener(entry.MachineID))
+		return publishListenerGrant(entry, natsgrant.WebhookListener(entry.MachineID, natslayout.StoreAccountWords()))
 	case config.NATSIntakeReceiver:
 		return natsgrant.IntakeReceiver()
 	case config.NATSRoleService:
@@ -240,7 +240,7 @@ func serviceGrant(entry config.NATSService) natsgrant.Permissions {
 }
 
 func dispatchGrant(machineID string) natsgrant.Permissions {
-	grant := withPublish(natsgrant.Dispatch(machineID), natsgrant.PrivateProjectsWrite())
+	grant := withPublish(natsgrant.Dispatch(machineID, natslayout.StoreAccountWords()), natsgrant.PrivateProjectsWrite())
 	sends, err := natsgrant.RoleDispatch(machineID)
 	if err != nil {
 		return grant

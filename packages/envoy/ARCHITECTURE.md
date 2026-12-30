@@ -1582,6 +1582,10 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Every other crossing of a store into `CLIENTS` is the declaration's own, such as Dispatch's two reads of the control store.
   `topology`'s table adds only the stores that have no row of their own.
 
+- The grants of a listener, a webhook listener and Dispatch subscribe `_INBOX_envoy.listener.<machine id>.<word>.>` for the word of each store account that `natslayout` declares, and no grant holds that machine's prefix whole.
+  The role service answers a listener under the same prefix, and a listener whose own projects differ from its entry has to be refused those answers.
+  `natslayout` imports `natsgrant`, so each caller of these builders passes them the words.
+
 - No account relays a service: the verifier refuses an account that exports a service subject which overlaps the local name of one of its own service imports, except under `$JS.FC.`.
   The declaration has no account mappings, and a change that adds them extends that rule, since a mapping from an exported subject onto an imported one relays too.
 
