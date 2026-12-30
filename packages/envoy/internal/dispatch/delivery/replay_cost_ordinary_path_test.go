@@ -41,31 +41,16 @@ func actionsReads(requests []replayRequest) map[string]int {
 	return reads
 }
 
-// TestAFailedCIResultsReadOfADisabledWorkflowRecordsNoResultOnTheOrdinaryPath: the delivery of a
-// completed run of ci-results.yaml goes through the production intake (NATS and Intake.deliver)
-// while GitHub answers the read of the run 502 on each of its githubPageAttempts tries. The intake
-// logs the failed read and acknowledges the envelope: it is not handed back, and NATS delivers it
-// once. Then GitHub answers the run by ID again, both CI-results workflows are disabled, and one
-// reconcile pass runs the CI-results repair. The repair reads the state of each workflow, finds
-// it not active, and lists neither, so no result is recorded for the run.
-//
-// This is the ordinary path, with no take-over and no replay of the stream, and it is the same at
-// main and at #15952's head: the delivery makes three Actions reads, all of them the intake's
-// read of the run by ID, the repair makes two, the reads of the two workflows' states, and no
-// result is recorded. So the head's results-owed receipt, which only a replay or a redelivery of
-// the same delivery reads, loses no result that main's ordinary path records.
-//
-// The control row leaves both workflows active: the same repair lists the run, reads it by ID and
-// records its result. So the fixture's run and report can be recorded, and the empty result of the
-// disabled row comes from the disabled workflows.
-func TestAFailedCIResultsReadOfADisabledWorkflowRecordsNoResultOnTheOrdinaryPath(t *testing.T) {
+func TestAnUnrecordedCIResultsRunOfADisabledWorkflowCanBeReplayed(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name, state string
 		runID       int64
 		recorded    bool
+		pending     bool
 	}{
 		{name: "both CI-results workflows disabled", state: "disabled_manually", runID: ordinaryDisabledRun},
+		{name: "both CI-results workflows disabled after a pending read", state: "disabled_manually", runID: ordinaryDisabledRun, pending: true},
 		{name: "control: both CI-results workflows active", state: "active", runID: ordinaryActiveRun, recorded: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -93,7 +78,11 @@ func TestAFailedCIResultsReadOfADisabledWorkflowRecordsNoResultOnTheOrdinaryPath
 			}
 
 			runRead := workflowRunRead(row.runID)
-			h.github.answerStatus(runRead, http.StatusBadGateway)
+			if row.pending {
+				runs.setStatus(row.runID, "in_progress")
+			} else {
+				h.github.answerStatus(runRead, http.StatusBadGateway)
+			}
 			logs := captureIntakeLogs(t)
 			tuning := tuningFor(t)
 			waits := fakeIntakeClock()
@@ -104,20 +93,37 @@ func TestAFailedCIResultsReadOfADisabledWorkflowRecordsNoResultOnTheOrdinaryPath
 
 			before := requests.mark()
 			topic := ciResultsSubject(contracts.CIResultsPath, "completed")
-			publishGitHubEnvelope(t, natsClient, topic, replayPayload(t, map[string]string{
+			payload := replayPayload(t, map[string]string{
 				"kind": "workflow", "action": "completed", "repo": rowRepository, "path": contracts.CIResultsPath,
 				"event": "schedule", "branch": "main", "head_branch": "main", "status": "completed", "conclusion": "success",
 				"head_sha": runsHead, "run_id": strconv.FormatInt(row.runID, 10), "run_attempt": "1",
-			}))
-			if spans, want := acknowledgePastPageWaits(t, natsClient, waits), []time.Duration{githubPageRetryWait, 2 * githubPageRetryWait}; !slices.Equal(spans, want) {
-				t.Fatalf("the intake waited %v before asking GitHub for run %d again, want %v", spans, row.runID, want)
+			})
+			guid := testID(t)
+			publish := func() {
+				t.Helper()
+				if err := natsClient.Publish(contracts.Envelope{
+					EventID: testID(t), Source: "github", SourceEventID: guid, Topic: topic, Payload: payload,
+					TraceID: "test-trace", IssuedAt: time.Now().UnixMilli(),
+				}); err != nil {
+					t.Fatalf("publish CI-results delivery %s: %v", guid, err)
+				}
+			}
+			publish()
+			var wantWaits []time.Duration
+			wantReads := 1
+			if !row.pending {
+				wantWaits = []time.Duration{githubPageRetryWait, 2 * githubPageRetryWait}
+				wantReads = githubPageAttempts
+			}
+			if spans := acknowledgePastPageWaits(t, natsClient, waits); !slices.Equal(spans, wantWaits) {
+				t.Fatalf("the intake waited %v before asking GitHub for run %d again, want %v", spans, row.runID, wantWaits)
 			}
 			info, err := natsClient.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)
 			if err != nil || info.NumAckPending != 0 || info.NumRedelivered != 0 {
 				t.Fatalf("the delivery durable after the failed read = %+v, %v; want the envelope acknowledged and delivered once", info, err)
 			}
 			delivered := requests.mark()
-			words := fmt.Sprintf("read CI-results run %d attempt 1", row.runID)
+			words := fmt.Sprintf("CI-results run %d attempt 1", row.runID)
 			warned := slices.ContainsFunc(logs(), func(record map[string]any) bool {
 				return record["level"] == "WARN" && record["msg"] == "dispatch delivery: process event" && record["subject"] == topic &&
 					strings.Contains(fmt.Sprint(record["error"]), words)
@@ -126,11 +132,15 @@ func TestAFailedCIResultsReadOfADisabledWorkflowRecordsNoResultOnTheOrdinaryPath
 				t.Errorf("no WARN \"dispatch delivery: process event\" for %s whose error holds %q; logged %v", topic, words, logs())
 			}
 			delivery := requests.between(before, delivered)
-			if got, want := actionsReads(delivery), map[string]int{IntakeCaller + " GET " + runRead: githubPageAttempts}; !maps.Equal(got, want) {
+			if got, want := actionsReads(delivery), map[string]int{IntakeCaller + " GET " + runRead: wantReads}; !maps.Equal(got, want) {
 				t.Errorf("the delivery made the Actions reads %v, want %v; every request by caller / credential: %v", got, want, byCallerAndCredential(delivery))
+			}
+			if effects := appliedEffects(t, h.ctx, h.pool, guid); effects["results_read_owed"] != 0 {
+				t.Errorf("the unrecorded delivery committed a results_read_owed receipt: %v", effects)
 			}
 
 			h.github.answerStatus(runRead, 0)
+			runs.setStatus(row.runID, "completed")
 			runs.setWorkflowState(contracts.CIResultsPushPath, row.state)
 			runs.setWorkflowState(contracts.CIResultsPath, row.state)
 			h.pass()
@@ -166,6 +176,31 @@ func TestAFailedCIResultsReadOfADisabledWorkflowRecordsNoResultOnTheOrdinaryPath
 			results, err := specresults.Results(h.ctx, h.pool, projects[0], runsHead, "")
 			if err != nil || (len(results) > 0) != row.recorded {
 				t.Errorf("%s's results at %s = %d, %v; want results recorded %v", projects[0], runsHead, len(results), err, row.recorded)
+			}
+
+			if row.pending {
+				if _, err := h.pool.Exec(h.ctx, `insert into applied_deliveries (delivery_id, effect)
+					values ($1, 'results_read_owed') on conflict do nothing`, guid); err != nil {
+					t.Fatalf("seed a legacy CI-results receipt: %v", err)
+				}
+			}
+			beforeReplay := requests.mark()
+			publish()
+			awaitAcknowledged(t, natsClient)
+			replayed := requests.between(beforeReplay, requests.mark())
+			wantRunReads := 1
+			if row.recorded {
+				wantRunReads = 0
+			}
+			if reads := actionsReads(replayed)[IntakeCaller+" GET "+runRead]; reads != wantRunReads {
+				t.Errorf("same-delivery replay read run %d by ID %d times, want %d", row.runID, reads, wantRunReads)
+			}
+			stored, found = h.readOf(row.runID)
+			if !found || stored.Outcome != specresults.ReadRecorded {
+				t.Errorf("after replay, run %d's read = %+v, %t, want recorded", row.runID, stored, found)
+			}
+			if results, err := specresults.Results(h.ctx, h.pool, projects[0], runsHead, ""); err != nil || len(results) == 0 {
+				t.Errorf("after replay, %s's results at %s = %d, %v, want a stored result", projects[0], runsHead, len(results), err)
 			}
 		})
 	}

@@ -64,6 +64,25 @@ func owedSince(ctx context.Context, pool *store.Pool, guid string) (time.Time, b
 	return parked, err == nil, err
 }
 
+func owedWorkflowMatches(ctx context.Context, pool *store.Pool, guid string, payload map[string]string) (bool, error) {
+	var raw string
+	err := pool.QueryRow(ctx, `select payload from delivery_owed_envelopes where delivery_guid = $1 and kind = 'workflow'`, guid).Scan(&raw)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	var fields map[string]json.RawMessage
+	if json.Unmarshal([]byte(raw), &fields) != nil {
+		return false, nil
+	}
+	parked := flatPayload(fields)
+	return parked["kind"] == "workflow" && strings.EqualFold(parked["repo"], payload["repo"]) &&
+		sameWorkflow(parked["path"], payload["path"]) && parked["run_id"] == payload["run_id"] &&
+		parked["run_attempt"] == payload["run_attempt"] && parked["action"] == payload["action"], nil
+}
+
 func envelopeReceivedAt(envelope *contracts.Envelope) time.Time {
 	if envelope.IssuedAt <= 0 {
 		return time.Time{}
@@ -295,11 +314,12 @@ func (r *Reconcile) replayOwedDelivery(ctx context.Context, settings *DeliverySe
 		}
 		return nil
 	case "workflow":
-		if !strings.EqualFold(payload["repo"], settings.DeployRepo) || !workflowPathIs(payload["path"], settings.DeployWorkflowPath) {
+		kind := workflowRunKind(settings, payload)
+		if kind == "" {
 			return nil
 		}
-		_, err := storeDeployDelivery(ctx, r.clock, r.pool, r.github, *settings, payload)
-		return err
+		_, err := storeWorkflowDelivery(ctx, r.clock, r.pool, r.github, *settings, kind, payload)
+		return deployTimelineRetry(err, payload["repo"], *settings)
 	case contracts.GitHubAuthorityKindRepository, contracts.GitHubAuthorityKindInstallation,
 		contracts.GitHubAuthorityKindInstallationRepositories, contracts.GitHubAuthorityKindAuthorization:
 		envelope := &contracts.Envelope{Source: "github", SourceEventID: deliveryIDOf(ctx), Payload: string(raw)}

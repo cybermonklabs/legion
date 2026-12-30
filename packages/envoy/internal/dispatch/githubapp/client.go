@@ -175,8 +175,8 @@ type cachedToken struct {
 }
 
 type tokenMintResult struct {
-	token                cachedToken
-	retryWithOtherCaller bool
+	token      cachedToken
+	needsGrant bool
 }
 
 type mintedToken struct {
@@ -1421,11 +1421,21 @@ func (c *Client) token(ctx context.Context, installationID int64) (cachedToken, 
 	if c == nil || c.key == nil {
 		return cachedToken{}, ErrNoAppKey
 	}
+	if cached, ok := c.freshToken(installationID); ok {
+		return cached, nil
+	}
+	if err := ctx.Err(); err != nil {
+		return cachedToken{}, err
+	}
+	ctx, cancel := c.sharedFetchContext(ctx, 2)
+	defer cancel()
+	jwt, err := c.appJWT()
+	if err != nil {
+		return cachedToken{}, err
+	}
+	installationGranted, prepared := c.grants.fresh(installationID)
 	key := strconv.FormatInt(installationID, 10)
 	for {
-		if cached, ok := c.freshToken(installationID); ok {
-			return cached, nil
-		}
 		if err := ctx.Err(); err != nil {
 			return cachedToken{}, err
 		}
@@ -1435,12 +1445,11 @@ func (c *Client) token(ctx context.Context, installationID int64) (cachedToken, 
 			if cached, ok := c.freshToken(installationID); ok {
 				return tokenMintResult{token: cached}, nil
 			}
-			shared, cancel := c.sharedFetchContext(ctx, 2)
-			defer cancel()
-			token, err := c.mintToken(shared, installationID)
-			var refused *restPermitRefusal
-			retry := errors.As(err, &refused) || (ctx.Err() != nil && errors.Is(err, ctx.Err()))
-			return tokenMintResult{token: token, retryWithOtherCaller: retry}, err
+			if !prepared {
+				return tokenMintResult{needsGrant: true}, nil
+			}
+			minted, err := c.mintToken(ctx, installationID, jwt, installationGranted)
+			return tokenMintResult{token: minted}, err
 		})
 		var result singleflight.Result
 		select {
@@ -1454,15 +1463,25 @@ func (c *Client) token(ctx context.Context, installationID int64) (cachedToken, 
 				return cachedToken{}, ctx.Err()
 			}
 		}
-		mint := result.Val.(tokenMintResult)
-		if mint.retryWithOtherCaller {
-			select {
-			case <-leaderStarted:
-			default:
-				continue
+		if result.Err == nil {
+			mint := result.Val.(tokenMintResult)
+			if !mint.needsGrant {
+				return mint.token, nil
 			}
+			if !prepared {
+				installationGranted, err = c.installationGrant(ctx, installationID, jwt)
+				if err != nil {
+					return cachedToken{}, err
+				}
+				prepared = true
+			}
+			continue
 		}
-		return mint.token, result.Err
+		select {
+		case <-leaderStarted:
+			return cachedToken{}, result.Err
+		default:
+		}
 	}
 }
 
@@ -1473,15 +1492,7 @@ func (c *Client) freshToken(installationID int64) (cachedToken, bool) {
 	return cached, ok && c.now().Before(cached.expires.Add(-tokenExpirySlack))
 }
 
-func (c *Client) mintToken(ctx context.Context, installationID int64) (cachedToken, error) {
-	jwt, err := c.appJWT()
-	if err != nil {
-		return cachedToken{}, err
-	}
-	installationGranted, err := c.installationGrant(ctx, installationID, jwt)
-	if err != nil {
-		return cachedToken{}, err
-	}
+func (c *Client) mintToken(ctx context.Context, installationID int64, jwt string, installationGranted map[string]string) (cachedToken, error) {
 	asked := make(map[string]string, len(readPermissions))
 	for permission := range readPermissions {
 		if access := installationGranted[permission]; access == "read" || access == "write" {

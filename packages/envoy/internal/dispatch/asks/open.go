@@ -1,0 +1,193 @@
+package asks
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+)
+
+// New is what the writer of a new ask decides.
+type New struct {
+	// ID and At are what the ask is written with. Without them, the database gives the id and the
+	// transaction the time.
+	ID string
+	At time.Time
+
+	// The ask belongs to the issue, or else to the document.
+	IssueKey, ArtifactID *string
+	// Spec is the issue's spec, or "".
+	Spec string
+
+	Author         model.Actor
+	Kind, Question string
+	Options        []model.AskOption
+	Multiple       bool
+	Urgency        string
+	AskedOf        *string
+
+	Anchor   *model.Anchor
+	Approval *model.AskApproval
+	Block    *Block
+
+	// Project is whose people may see the ask in the graph. Without one, the ask's owner says who.
+	Project string
+	// Beside, where set, queues the caller's own rows about the new ask, between the ask's row
+	// and its follower and links.
+	Beside func(Ask) error
+}
+
+// Block is the block of a document that a settlement opens an ask for.
+type Block struct {
+	ID       string
+	Document model.AskBlockArtifact
+}
+
+// NewFor starts a new ask of the issue, or else of the document, with an id, the transaction's
+// time and the issue's spec.
+func NewFor(ctx context.Context, u *Unsent, issueKey, artifactID *string) (New, error) {
+	if err := u.refusal(); err != nil {
+		return New{}, err
+	}
+	var spec *string
+	new := New{IssueKey: issueKey, ArtifactID: artifactID}
+	if err := u.writes.Tx().QueryRow(ctx, `select gen_random_uuid()::text, now(), `+refs.IssueSpec(`$1::text`), issueKey).
+		Scan(&new.ID, &new.At, &spec); err != nil {
+		return New{}, fmt.Errorf("start a new ask: %w", err)
+	}
+	if spec != nil {
+		new.Spec = *spec
+	}
+	u.writes.SeedNow(new.At)
+	return new, nil
+}
+
+// Open writes a new open ask, its node, its first follower and its links.
+func Open(ctx context.Context, u *Unsent, lock store.OwnerLock, new New) (Ask, *Event, error) {
+	if err := u.refusal(); err != nil {
+		return Ask{}, nil, err
+	}
+	tx := u.writes.Tx()
+	ask := Ask{
+		ID: new.ID, IssueKey: new.IssueKey, ArtifactID: new.ArtifactID, Author: new.Author, Kind: new.Kind,
+		Question: new.Question, Options: new.Options, Multiple: new.Multiple, Urgency: new.Urgency,
+		Anchor: new.Anchor, Approval: new.Approval, AskedOf: new.AskedOf, State: StateOpen, CreatedAt: new.At,
+	}
+	if ask.Options == nil {
+		ask.Options = []model.AskOption{}
+	}
+	if err := lock.Covers(tx, ownerOf(ask)); err != nil {
+		return Ask{}, nil, fmt.Errorf("open an ask: %w", err)
+	}
+	if ask.ID == "" {
+		if err := tx.QueryRow(ctx, `select gen_random_uuid()::text`).Scan(&ask.ID); err != nil {
+			return Ask{}, nil, fmt.Errorf("mint an ask's id: %w", err)
+		}
+	}
+	if ask.CreatedAt.IsZero() {
+		var err error
+		if ask.CreatedAt, err = u.writes.Now(ctx); err != nil {
+			return Ask{}, nil, err
+		}
+	}
+	document, quoted := ask.ArtifactID, (*string)(nil)
+	if new.Block != nil {
+		ask.BlockID, ask.BlockArtifactID, ask.BlockArtifact = &new.Block.ID, &new.Block.Document.ID, &new.Block.Document
+		document, quoted = ask.BlockArtifactID, ask.BlockArtifactID
+	}
+	if ask.Anchor != nil {
+		quoted = &ask.Anchor.ArtifactID
+		var artifact model.AskAnchorArtifact
+		if err := tx.QueryRow(ctx, `
+			select coalesce(project_key, ''), slug, name, is_primary from artifacts where id = $1
+		`, ask.Anchor.ArtifactID).Scan(&artifact.Project, &artifact.Slug, &artifact.Name, &artifact.Primary); err != nil {
+			return Ask{}, nil, fmt.Errorf("read the document that ask %s quotes: %w", ask.ID, err)
+		}
+		ask.AnchorArtifact = &artifact
+	}
+	project, parties := new.Project, []string(nil)
+	if project == "" {
+		var err error
+		if project, parties, err = graphstore.ScopeOf(ctx, tx, ask.IssueKey, document); err != nil {
+			return Ask{}, nil, err
+		}
+	}
+	places, err := graphstore.ReadAskPlaces(ctx, tx, quoted, ask.ArtifactID, ask.BlockArtifactID)
+	if err != nil {
+		return Ask{}, nil, err
+	}
+	nodes, facts, marked := graphstore.AskFacts(ask.ID, project, parties, ask.Author, ask.CreatedAt, graphstore.NoEvent, places)
+	nodes[0] = graphstore.Created(nodes[0])
+	node := graphstore.PlanUncaused(nodes, facts)
+	nodeKind, nodeAddress := graphstore.AskRowNode(ask.ID, marked)
+	row, err := newAskRow(ask)
+	if err != nil {
+		return Ask{}, nil, err
+	}
+	if err := u.queue(ctx, func(b *store.WriteBatch) error {
+		graphstore.QueueNodes(b, node)
+		b.Queue("open ask "+ask.ID, `
+			insert into asks (id, issue_key, artifact_id, block_id, block_artifact_id, author, question, options, multiple, urgency,
+				anchor, kind, approval, created_at, asked_of, node_kind, node_address)
+			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
+		`, append(row, nodeKind, nodeAddress)...)
+		return nil
+	}); err != nil {
+		return Ask{}, nil, err
+	}
+	if new.Beside != nil {
+		if err := new.Beside(ask); err != nil {
+			return Ask{}, nil, err
+		}
+	}
+	followed := planFollowNewAsk(ask.ID, ask.Author, ask.CreatedAt)
+	var following graphstore.Uncaused
+	if err := u.queue(ctx, func(b *store.WriteBatch) error {
+		var err error
+		following, err = followed.queue(b)
+		return err
+	}); err != nil {
+		return Ask{}, nil, err
+	}
+	changes, err := u.queueText(ctx, ask, nil, ask.BlockID != nil, ask.CreatedAt)
+	if err != nil {
+		return Ask{}, nil, fmt.Errorf("index the new ask %s: %w", ask.ID, err)
+	}
+	scope := refs.AskScopeOf(ask, new.Spec)
+	u.open(ask, scope, marked)
+	return ask, u.handOut(ask, "ask.opened", ask.Author, model.NewAskEventPayload(ask, changes, scope), Event{
+		logins: events.ThreadLoginsOf(ask.ID), stamps: true, facts: []*graphstore.Uncaused{&node, &following},
+	}), nil
+}
+
+func newAskRow(ask Ask) ([]any, error) {
+	author, err := json.Marshal(ask.Author)
+	if err != nil {
+		return nil, fmt.Errorf("encode an ask's author: %w", err)
+	}
+	options, err := json.Marshal(ask.Options)
+	if err != nil {
+		return nil, fmt.Errorf("encode an ask's options: %w", err)
+	}
+	var anchor, approval any
+	if ask.Anchor != nil {
+		if anchor, err = json.Marshal(ask.Anchor); err != nil {
+			return nil, fmt.Errorf("encode an ask's anchor: %w", err)
+		}
+	}
+	if ask.Approval != nil {
+		if approval, err = json.Marshal(ask.Approval); err != nil {
+			return nil, fmt.Errorf("encode an approval request: %w", err)
+		}
+	}
+	return []any{
+		ask.ID, ask.IssueKey, ask.ArtifactID, ask.BlockID, ask.BlockArtifactID, author, ask.Question, options, ask.Multiple, ask.Urgency,
+		anchor, ask.Kind, approval, ask.CreatedAt, ask.AskedOf,
+	}, nil
+}

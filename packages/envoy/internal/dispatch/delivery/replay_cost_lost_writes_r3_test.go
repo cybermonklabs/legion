@@ -229,7 +229,9 @@ func TestAChecksDeliveryRepeatedBeforeItsRowCompletedWritesTheJobsTheReconcileCo
 	if asked := fake.deliver(t, ctx, pool, settings, "checks-before-the-reconcile", "in_progress", 1); asked.run != 1 || asked.jobs != 0 {
 		t.Fatalf("control: the in-progress delivery made %v; want one read of the run and none of its jobs", asked)
 	}
-	if effects, completed := appliedEffects(t, ctx, pool, "checks-before-the-reconcile"), completedWithConclusion(t, ctx, pool, id); effects[effectRun] != 1 || effects[effectRunJobs] != 0 || completed {
+	effects := appliedEffects(t, ctx, pool, "checks-before-the-reconcile")
+	if completed := completedWithConclusion(t, ctx, pool, id); effects[effectRun]+effects["run pr_checks"] != 1 ||
+		effects[effectRunJobs]+effects["run_jobs pr_checks"] != 0 || completed {
 		t.Fatalf("control: after the in-progress delivery it holds %v and run %d is completed %t; want the run receipt, no jobs receipt and the row unfinished",
 			effects, id, completed)
 	}
