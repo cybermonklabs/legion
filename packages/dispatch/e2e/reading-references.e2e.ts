@@ -199,18 +199,33 @@ test("search-ask-chosen-options: an ask hit's chosen option draws every form of 
   await expectReadsReferences(hit.locator(RENDERED_BODY), world, "inert");
 });
 
-// SLOW(>=2s): the reading world, a comment, and the palette's search answered by Postgres's
+// SLOW(>=2s): the reading world, three posts, and the palette's search answered by Postgres
 test("search-result: a result row's snippet draws every form of a stored reference as a name that links nothing", async ({
   page,
 }) => {
   const world = await seedReadingWorld();
   const comment = await createComment(world.host.key, { body: readingText(world) }, referenceAgent);
+  const agent = await createMessage(
+    world.host.key,
+    { body: `${READING_LEAD} The agent opens at 2026-03-08T06:30:00Z.` },
+    referenceAgent
+  );
+  const human = await createMessage(world.host.key, {
+    body: `${READING_LEAD} The human opens at 2026-03-08T06:30:00Z.`,
+  });
   await searchable(READING_LEAD, "comment", comment.id);
+  await searchable(READING_LEAD, "message", agent.id);
+  await searchable(READING_LEAD, "message", human.id);
 
   const dialog = await searchPalette(page);
   const hit = dialog.locator(`#search-option-comment-${comment.id}`);
   await expect(hit).toBeVisible();
   await expectReadsReferences(hit.locator("[data-markdown-preview]"), world, "inert");
+  const stamp = 'time[datetime="2026-03-08T06:30:00Z"]';
+  await expect(dialog.locator(`#search-option-message-${agent.id}`).locator(stamp)).toBeVisible();
+  const humanHit = dialog.locator(`#search-option-message-${human.id}`);
+  await expect(humanHit).toContainText("2026-03-08T06:30:00Z");
+  await expect(humanHit.locator(stamp)).toHaveCount(0);
 });
 
 // SLOW(>=2s): the reading world, a comment, and the cited issue's page drawn with its header's
