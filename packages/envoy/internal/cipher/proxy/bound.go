@@ -582,7 +582,7 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 			}
 			return ok
 		}
-		if operationRefused() || !readAgain() {
+		if (request.Path == "/graphql" && operationRefused()) || !readAgain() {
 			return
 		}
 		// withdrawn: an installation the call started with that the read after its body no longer
