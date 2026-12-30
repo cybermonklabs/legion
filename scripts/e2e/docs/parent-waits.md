@@ -126,3 +126,4 @@ A control must reach its named assertion and exit nonzero there.
 `packages/daemon/internal/daemon/boot_listing_write_test.go` covers selecting the author of a child's newest status change, reading history across an event page boundary, and retrying a listing after a server error.
 Its boot and retry edit cases also check that a newer title edit cannot replay a person's already-applied move.
 `packages/daemon/internal/workflow/linger_closed_member_test.go` covers a child whose own done close already closed its claims: the root's done close writes no second `issue_close` for them, also when a restart left them queued.
+`packages/daemon/internal/daemon/task_launch_placed_tree_test.go` covers a child's own task, whose worker the launch places in the tree the child's issue is placed in, so that no start for the child ends it as carried from another tree.
