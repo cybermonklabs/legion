@@ -21,6 +21,7 @@ import (
 
 func TestAnUndeclaredOwnerRuleIsRefused(t *testing.T) {
 	t.Parallel()
+	t.Run("in a capability check", aJudgedRouteRunsUnderItsOwnOwnerRules)
 	_, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
 	const rule store.OwnerRule = "a rule of this test"
 	for _, row := range []struct {
@@ -66,8 +67,7 @@ func TestAnUndeclaredOwnerRuleIsRefused(t *testing.T) {
 	}
 }
 
-func TestAJudgedRouteRunsUnderItsOwnOwnerRules(t *testing.T) {
-	t.Parallel()
+func aJudgedRouteRunsUnderItsOwnOwnerRules(t *testing.T) {
 	const judgedRule, askingRule store.OwnerRule = "a rule of the judged route", "a rule of the asking route"
 	made := testserver.MadeUpRow()
 	made.Versions, made.Pattern, made.OwnerRules = core.OnlyV2ForTest, "/owner-rule-judged", []store.OwnerRule{judgedRule}
