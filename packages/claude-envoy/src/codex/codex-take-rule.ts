@@ -76,7 +76,7 @@ export type MoveAnswer = "next" | "leave" | "wait"
 
 export function decideMove({ isPod, role }: SessionStanding): MoveAnswer {
   if (isPod || role === "held") return "next"
-  return role === "none" ? "leave" : "wait"
+  return role === "none" ? "next" : "wait"
 }
 
 export type EntryAnswer = "shown" | "again" | MoveAnswer
