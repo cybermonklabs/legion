@@ -539,7 +539,8 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 		if !graphqlCall.attempted {
 			bodyRead = true
 			if body, whole := readBoundedBody(r); whole {
-				parsed = parseGitHubGraphQL(body)
+				graphqlCall.githubGraphQL = parseGitHubGraphQL(body)
+				parsed = graphqlCall.githubGraphQL
 			}
 		}
 		if why := graphQLOperationRefusal(parsed, operation); why != "" {
