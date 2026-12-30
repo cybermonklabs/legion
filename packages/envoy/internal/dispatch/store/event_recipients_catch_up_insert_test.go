@@ -10,6 +10,17 @@ import (
 // span more than one batch.
 const RecipientsCatchUpBatchForTest = recipientsCatchUpBatch
 
+// RecipientsCatchUpReadEndForTest is the end of the read of the store's last catch-up pass: while a
+// start is hidden and no cursor stands, the next pass reads only what was published after it.
+func RecipientsCatchUpReadEndForTest(s *Store) time.Time {
+	s.recipientsCatchUp.mu.Lock()
+	defer s.recipientsCatchUp.mu.Unlock()
+	if s.recipientsCatchUp.readEnd == nil {
+		return time.Time{}
+	}
+	return *s.recipientsCatchUp.readEnd
+}
+
 // The catch-up pass reads the events it catches up and inserts their rows in statements of their
 // own, so a reset or a truncate can delete an event between the two, and a later append can reuse
 // its id. The insert writes a row only for an event that still stands as the pass read it: a row

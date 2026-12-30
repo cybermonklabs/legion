@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
@@ -88,7 +89,7 @@ func (r PremortemRig) Convert(entries []api.PremortemEntry, dryRun bool) (api.Pr
 		r.t.Fatalf("begin the conversion: %v", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	report, events, err := api.ConvertPremortem(ctx, tx, api.PremortemConverter, api.PremortemConverter, model.ServerReader, r.Issue, r.Slug, entries, dryRun)
+	report, events, err := api.ConvertPremortem(ctx, tx, events.NewBroker(), api.PremortemConverter, api.PremortemConverter, model.ServerReader, r.Issue, r.Slug, entries, dryRun)
 	if err != nil {
 		return api.PremortemReport{}, err
 	}

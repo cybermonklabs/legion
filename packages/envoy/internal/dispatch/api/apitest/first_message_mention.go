@@ -1,0 +1,86 @@
+//go:build testhooks
+
+package apitest
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	natsgo "github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/listenerwire"
+)
+
+type keepingListener struct {
+	*httptest.Server
+	mu   sync.Mutex
+	kept []bus.StoredMessage
+}
+
+func NewKeepingListener(t *testing.T, client *bus.Client) *keepingListener {
+	t.Helper()
+	listener := &keepingListener{}
+	listener.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/roles/"):
+			w.WriteHeader(http.StatusNotFound)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"error": "no holder for role " + strings.TrimPrefix(r.URL.Path, "/v1/roles/"), "reason": "unclaimed"})
+		case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/publish":
+			var input listenerwire.PublishRequest
+			if err := json.NewDecoder(r.Body).Decode(&input); err != nil || input.DispatchPost == nil {
+				t.Errorf("decode the role publish: %v, dispatch post %v", err, input.DispatchPost)
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			role := strings.TrimPrefix(input.Topic, contracts.RoleTopicPrefix)
+			item := contracts.MessageEnvelope(contracts.Message{Source: input.Source, Text: input.Message},
+				input.Topic, bus.PublishDedupePrefix+input.IdempotencyKey)
+			item.SourceEventID = bus.DispatchPostEventID(*input.DispatchPost)
+			data, err := json.Marshal(item)
+			if err != nil {
+				t.Errorf("encode the kept copy: %v", err)
+				w.WriteHeader(http.StatusInternalServerError)
+				return
+			}
+			ack, err := client.JS().Publish(bus.KeptRoleSubject(role), data, natsgo.MsgId(bus.KeptMsgID(item.DedupeKey, role)))
+			if err != nil {
+				t.Errorf("keep the copy on role %s's kept lane: %v", role, err)
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+			stored, err := client.NextStoredMessage(r.Context(), bus.KeptRoleSubject(role), ack.Sequence)
+			if err != nil {
+				t.Errorf("read the kept copy at %d back: %v", ack.Sequence, err)
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+			listener.mu.Lock()
+			listener.kept = append(listener.kept, stored)
+			listener.mu.Unlock()
+			w.WriteHeader(http.StatusAccepted)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"event_id": item.EventID, "topic": input.Topic, "kept": true, "kept_reason": "unclaimed",
+				"kept_until": stored.Time.Add(time.Hour).UnixMilli(),
+			})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	testcleanup.Add(t, listener.Close)
+	return listener
+}
+
+func (l *keepingListener) Copies() []bus.StoredMessage {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return append([]bus.StoredMessage{}, l.kept...)
+}

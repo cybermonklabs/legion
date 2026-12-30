@@ -62,6 +62,8 @@ type DefinitionAnswerReadForTest = definitionAnswerRead
 
 const DefinitionClaimWaitForTest = definitionClaimWait
 
+var DeleteUnlistedRecipientsForTest = deleteUnlistedRecipients
+
 var DeniedStepForTest = deniedStep
 
 var DispatchLinkForTest = dispatchLink

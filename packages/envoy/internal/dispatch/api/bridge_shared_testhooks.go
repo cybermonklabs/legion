@@ -558,6 +558,8 @@ func PlannedStepRouteForTest(v *plannedStep) *core.ApiRoute { return v.route }
 
 type PointerWrittenForTest = pointerWritten
 
+const PossiblySentSupersededTextForTest = possiblySentSupersededText
+
 type PostHistoryReadForTest = postHistoryRead
 
 type PreparedPullForTest = preparedPull
@@ -757,6 +759,8 @@ func ServerEmbedBudgetForTest(v *ServerForTest) *time.Duration { return &v.Embed
 
 func ServerWriteSearchBudgetForTest(v *ServerForTest) *time.Duration { return &v.WriteSearchBudget }
 
+const SessionAnswersOldestForTest = sessionAnswersOldest
+
 var KeptNamesReadableQueryForTest = keptNamesReadableQuery
 
 var PossibleDuplicateUnreadableTextForTest = possibleDuplicateUnreadableText
@@ -939,6 +943,8 @@ var ServerSettleOwedDeliveriesForTest = (*server).settleOwedDeliveries
 
 var ServerSettleRelayIntentForTest = (*server).settleRelayIntent
 
+var ServerSinceHorizonForTest = (*server).SinceHorizon
+
 func ServerSlotWaitForTest(v *server) *time.Duration { return &v.SlotWait }
 
 func ServerSocketAccessForTest(v *server) *store.AccessChanges { return &v.SocketAccess }
@@ -1037,11 +1043,15 @@ type TaskNoticeMessageForTest = taskNoticeMessage
 
 var UndecodableRoutesForTest = undecodableRoutes
 
+const UndeliverableMentionGoneForTest = undeliverableMentionGone
+
 const UnguardedFileReplacementsMetricForTest = unguardedFileReplacementsMetric
 
 const UnguardedReplacementsMetricForTest = unguardedReplacementsMetric
 
 var UnionMemberForTest = unionMember
+
+const UntriedSupersededTextForTest = untriedSupersededText
 
 var V1RouteForTest = v1Route
 
