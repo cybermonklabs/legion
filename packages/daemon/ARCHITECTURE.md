@@ -153,6 +153,7 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   The daemon takes the closed state from Dispatch.
 
 - The retained phase workflow accepts worker requests through `handoff_complete` and `request_backward_move`.
+  It refuses both where the worker's claim serves an earlier run of the issue, since that turn's step belongs to a run that is over.
   People and controllers may move issues through their authorized Dispatch status writes.
   An architect uses `sign_off`, `release_children`, `rerun_child`, `close_root` or, from accepting, `request_backward_move`.
   Only an architect grant permits `release_children`, `rerun_child`, `sign_off` or `close_root`; the first two reach only issues beneath that architect's issue.

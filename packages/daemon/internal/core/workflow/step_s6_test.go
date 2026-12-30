@@ -133,6 +133,8 @@ func TestStepBackwardRefusals(t *testing.T) {
 	notBefore.ReturnTo, notBefore.To = 3, Testing
 	staleGeneration := testerBack()
 	staleGeneration.Role, staleGeneration.Generation = Architect, 2
+	endedRun := testerBack()
+	endedRun.Generation = 2
 	for _, c := range []struct {
 		name string
 		s    State
@@ -151,6 +153,8 @@ func TestStepBackwardRefusals(t *testing.T) {
 			backwardReturnNotBeforeWords(3, Tester, "a", "L-7", "step 3 (tester)")},
 		{"the architect's move of another generation", s6At(3), staleGeneration, "BACKWARD_STALE_GENERATION",
 			backwardStaleGenerationWords("L-7", 2, 3)},
+		{"a worker's move of a run that is over", s6At(3), endedRun, "BACKWARD_STALE_GENERATION",
+			backwardEndedRunWords(Tester, "L-7", 2, 3)},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			next, effects := backAt(c.s, c.b)
@@ -532,6 +536,9 @@ func TestBackwardStaleWords(t *testing.T) {
 	for _, c := range []struct{ name, got, want string }{
 		{"another generation", backwardStaleGenerationWords("LEGION-208", 1, 2),
 			"the backward move was asked for generation 1 of LEGION-208, and LEGION-208 is on generation 2 now. Read the issue again before you move it back. This move changed nothing."},
+		{"a worker's run that is over", backwardEndedRunWords(Tester, "LEGION-208", 1, 2),
+			"the tester's move back is of generation 1 of LEGION-208, and LEGION-208 is on generation 2 now, so the run that this step belongs to is over. " +
+				"This move changed nothing. End this turn: Legion gives the step out again once the tree of LEGION-208 runs."},
 		{"a run of accepting that is over", backwardStaleEntryWords("LEGION-208", accepting(1), StepEntry{}),
 			"the backward move was asked of run 1 of the step at place 2 of task a of LEGION-208, and LEGION-208 stands at no run of a step now. " +
 				"Read the run that stands before you move it back. This move changed nothing."},

@@ -618,11 +618,14 @@ func (s *server) phaseBackward(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var entry int64
+	var generation uint64
 	if machine, running := s.supervisor.Machine(grant.Claim); running {
-		entry = machine.Claim().ServingEntry(role)
+		served := machine.Claim()
+		entry, generation = served.ServingEntry(role), served.ServingRun()
 	}
 	s.applyFact(w, r, requestFactID("phase/backward"),
-		intake.BackwardMove{Issue: grant.Issue, Requester: role, To: req.To, Reason: req.Reason, ReturnTo: returnTo, By: grant.Claim, PhaseEntry: entry, Task: task}, PhaseBackwardResponse{})
+		intake.BackwardMove{Issue: grant.Issue, Requester: role, To: req.To, Reason: req.Reason, ReturnTo: returnTo, By: grant.Claim,
+			Generation: generation, PhaseEntry: entry, Task: task}, PhaseBackwardResponse{})
 }
 
 func (s *server) backwardReasonRefused(w http.ResponseWriter, r *http.Request, from, to phase.Phase, by claim.Role, reason string) bool {

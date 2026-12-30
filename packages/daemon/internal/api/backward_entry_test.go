@@ -45,7 +45,7 @@ func TestAPhaseWorkersMoveBackNamesTheEntryItsClaimServes(t *testing.T) {
 				t.Fatalf("the tester's move = %d %s, want 200", answer.Code, answer.Body)
 			}
 			want := []intake.Fact{intake.BackwardMove{Issue: key, Requester: claim.RoleTester, To: phase.Implementing, Reason: "the build is broken", By: tester.token,
-				PhaseEntry: tc.entry, Task: plan.DefaultTask}}
+				Generation: 1, PhaseEntry: tc.entry, Task: plan.DefaultTask}}
 			if got := facts.recorded(); !reflect.DeepEqual(got, want) {
 				t.Fatalf("facts = %#v, want %#v", got, want)
 			}
@@ -151,7 +151,7 @@ func TestAKeyedClaimsBackwardMoveUsesItsStepsRoleAndServedEntry(t *testing.T) {
 				t.Fatalf("the keyed claim's reviewer move = %d %s, want 200", answer.Code, answer.Body)
 			}
 			want := []intake.Fact{intake.BackwardMove{Issue: key, Requester: claim.RoleReviewer, To: request.To,
-				Reason: request.Reason, By: keyed.token, PhaseEntry: 2, Task: "b", ReturnTo: 1}}
+				Reason: request.Reason, By: keyed.token, Generation: 1, PhaseEntry: 2, Task: "b", ReturnTo: 1}}
 			if got := facts.recorded(); !reflect.DeepEqual(got, want) {
 				t.Fatalf("facts = %#v, want %#v", got, want)
 			}
