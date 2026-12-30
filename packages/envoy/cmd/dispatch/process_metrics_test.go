@@ -97,7 +97,7 @@ func TestMetricsShowTheServersRuns(t *testing.T) {
 		t.Fatalf("the runs' states in the database are %+v, want %+v: the test did not set up the runs it reads", got, want)
 	}
 
-	// The held calls end at the planner's decision time (changeDecisionTime, 10 s), so the scrape
+	// The held calls end at the planner's decision time (goingPlannerDecisionTime, 10 s), so the scrape
 	// is read at once and again for a few seconds only, while the runs still stand as set up.
 	var scrape metricsScrape
 	for until := time.Now().Add(5 * time.Second); ; {

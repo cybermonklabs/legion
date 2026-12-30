@@ -4,13 +4,14 @@ package main
 
 // run_bounds_harness_test.go holds the server, the fake models and the seed of checks c21, c26 and
 // c29 of INFRA-1588's verification (version 85), which bound what the command bar's planner costs
-// the Dispatch server it runs in (internal/dispatch/api/going_change_planner.go): 4 run places a
-// server (changeRunSlots), at most 3 of them one person's (goingrun's workingPerPerson).
+// the Dispatch server whose agent process runs it (internal/dispatch/goingagent, started by
+// agent_supervisor.go): 4 run places a server (goingagent.RunSlots), at most 3 of them one
+// person's (goingrun's workingPerPerson).
 //
 // Each run the tests queue is a Deep run whose words name one issue and describe others ("set
 // MEM-2 and the issues about the harbour hull to P1"), and the fake decision model answers its
 // typed decisions so that the planner reads what a run of the bar reads through the server's
-// read routes in-process (AgentListener.serveRead): the projects, the roster (/api/v1/people),
+// read routes, which the agent asks over its socket (AgentListener.serveRead): the projects, the roster (/api/v1/people),
 // the named issue, the project's labels, the project's issue listing (up to 5,000 issues in pages
 // of 200), a search for the issues closest to the words, and the named issue's spec and newest
 // comments. It plans one change, a new priority for the named issue, and waits for its person.
@@ -52,10 +53,10 @@ import (
 )
 
 const (
-	// runBoundsPlaces is the run places of one server (changeRunSlots).
+	// runBoundsPlaces is the run places of one server (goingagent.RunSlots).
 	runBoundsPlaces = 4
 	// runBoundsQuorumWait is the longest the fake model holds a decision for the others of its
-	// round: under the 10 s a decision of the planner may take (changeDecisionTime).
+	// round: under the 10 s a decision of the planner may take (goingPlannerDecisionTime).
 	runBoundsQuorumWait = 5 * time.Second
 	// runBoundsMarker is the word each target's spec starts with; the n-th edit of a spec replaces
 	// marker<n> with marker<n+1>.
@@ -736,20 +737,52 @@ func p99(times []time.Duration) time.Duration {
 	return sorted[max(0, int(math.Ceil(0.99*float64(len(sorted))))-1)]
 }
 
-// signalLeaks asks the server's goleak hook (runBoundsLeaksEnv) for its line and answers it.
-func (s *runServer) signalLeaks(t *testing.T) (goroutines int, verdict string) {
+// leakLine is what one line of a goleak hook says (runBoundsLeakLine).
+type leakLine struct {
+	goroutines int
+	live       int64
+	verdict    string
+}
+
+// agentStarted is the line the server writes each time it starts its agent process.
+var agentStarted = regexp.MustCompile(`msg="dispatch: the agent process started" pid=([0-9]+)`)
+
+// agentPID is the process the server started as its agent last, and how many it has started.
+func (s *runServer) agentPID(t *testing.T) (pid, started int) {
 	t.Helper()
-	asked := s.output.Len()
-	if err := s.command.Process.Signal(syscall.SIGUSR2); err != nil {
+	found := testwait.Until(t, "the server's line naming its agent process", func() ([][]string, bool) {
+		lines := agentStarted.FindAllStringSubmatch(s.output.String(), -1)
+		return lines, len(lines) > 0
+	})
+	if _, err := fmt.Sscan(found[len(found)-1][1], &pid); err != nil {
 		t.Fatal(err)
 	}
-	line := regexp.MustCompile(`run bounds test: goroutines (\d+) goleak ([^\n]*)\n`)
-	found := testwait.Until(t, "the server's goleak line", func() ([]string, bool) {
+	return pid, len(found)
+}
+
+// signalLeaks asks the goleak hook (runBoundsLeaksEnv) of the server, or of the agent process it
+// started last, for its line and answers it.
+func (s *runServer) signalLeaks(t *testing.T, process string) leakLine {
+	t.Helper()
+	pid := s.command.Process.Pid
+	if process == runBoundsAgent {
+		pid, _ = s.agentPID(t)
+	}
+	asked := s.output.Len()
+	if err := syscall.Kill(pid, syscall.SIGUSR2); err != nil {
+		t.Fatalf("signal the %s's goleak hook: %v", process, err)
+	}
+	line := regexp.MustCompile(`run bounds test: ` + process + ` goroutines (\d+) live (\d+) goleak ([^\n]*)\n`)
+	found := testwait.Until(t, "the "+process+"'s goleak line", func() ([]string, bool) {
 		match := line.FindStringSubmatch(s.outputFrom(asked))
 		return match, match != nil
 	})
-	if _, err := fmt.Sscan(found[1], &goroutines); err != nil {
+	read := leakLine{verdict: found[3]}
+	if _, err := fmt.Sscan(found[1], &read.goroutines); err != nil {
 		t.Fatal(err)
 	}
-	return goroutines, found[2]
+	if _, err := fmt.Sscan(found[2], &read.live); err != nil {
+		t.Fatal(err)
+	}
+	return read
 }

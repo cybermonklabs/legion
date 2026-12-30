@@ -24,7 +24,7 @@ const (
 	// heapRoster is production's roster: GET /api/v1/people listed 15 people on 2026-12-29.
 	heapRoster = 15
 	// heapIssues is the issues of the project the runs list: production's largest project
-	// numbers its issues past 5,700, and a run lists at most 5,000 (changeIssuesMax).
+	// numbers its issues past 5,700, and a run lists at most 5,000 (goingagent's issuesMax).
 	heapIssues = 6000
 	// heapComments is the comments of each issue whose spec and comments a run reads. No figure
 	// of production's is recorded; a run reads the newest 50.
