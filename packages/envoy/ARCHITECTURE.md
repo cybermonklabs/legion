@@ -123,6 +123,7 @@ The three share one module, which pins their dependency versions, and one image;
   Beyond that answer it writes no text of a project, and it publishes nothing and starts no work.
   So a definition that misses the limit is recorded as failed without its meanings, and a rewrite without `ask.rewrite_failed`, since that event and a refusal's reason hold words of the project.
   Those two failures are recorded under the server's lifetime, not `SettlingFor`: a server that stops writes neither, so another process resumes the definition, and the rewrite reads as stopped.
+  The rollback of a read's transaction can run past the limit too, and not each one has a bound of its own: it writes nothing, publishes nothing and starts no work.
   The bound of a conditional edit's release starts after its wait for the document's other releases, because one request's limit can end the whole queue at once.
 
 - One binary runs as roles: `DISPATCH_ROLES` names `api`, `rooms` and `worker`, or `all`, the default, which runs all three.
