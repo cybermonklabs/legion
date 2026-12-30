@@ -3,7 +3,7 @@
 use crate::engine::{Engine, Foresight, Heard};
 use crate::foreseen::StartPut;
 use crate::message::{Claim, Ended, Kept, Observer, Question, Unit, Unplaced, Use, Verdict, Why};
-use crate::plan::Plan;
+use crate::plan::{Listed, Plan};
 use crate::plugin::WithoutRun;
 use crate::store::Record;
 use crate::{Early, Error, Result};
@@ -334,10 +334,13 @@ pub fn rerun(engine: &mut Engine, wanted: &[String], count: usize, jobs: usize) 
 /// be one that another unit makes, and nobody knows which, so each unit that makes others is wanted then.
 fn list(engine: &mut Engine, plan: &mut Plan, maker: Option<&str>, wanted: &[String]) -> Result<Rc<[Unit]>> {
     let units = engine.units(maker)?;
-    let of_project: BTreeMap<&str, bool> = units.iter().map(|unit| (unit.unit.as_str(), unit.makes)).collect();
-    let seeks = maker.is_none() && wanted.iter().any(|one| !of_project.contains_key(one.as_str()));
-    let mut are_wanted: BTreeSet<String> = wanted.iter().cloned().collect();
-    are_wanted.extend(of_project.iter().filter(|(_, makes)| seeks && **makes).map(|(unit, _)| (*unit).to_owned()));
+    let mut are_wanted: BTreeSet<&str> = wanted.iter().map(String::as_str).collect();
+    if maker.is_none() && !wanted.is_empty() {
+        let of_project: HashSet<&str> = units.iter().map(|unit| unit.unit.as_str()).collect();
+        if wanted.iter().any(|one| !of_project.contains(one.as_str())) {
+            are_wanted.extend(units.iter().filter(|unit| unit.makes).map(|unit| unit.unit.as_str()));
+        }
+    }
     let is_wanted = |unit: &str| maker.is_none() && (wanted.is_empty() || are_wanted.contains(unit));
     // To follow what each unit needs costs more than to see that each has a record of this version.
     if engine.store().has_waiting() && units.iter().any(|unit| engine.store().records(&unit.unit).is_empty()) {
@@ -363,7 +366,7 @@ fn needed(units: &[Unit], is_wanted: impl Fn(&str) -> bool) -> impl Iterator<Ite
 
 /// A request to run units.
 struct Open {
-    units: Vec<(Unit, Why)>,
+    units: Vec<(Listed, Why)>,
     until: Option<Instant>,
     ended: bool,
 }
@@ -415,7 +418,7 @@ struct Drive<'a, 'b> {
     /// How many units had an end when each of those that wait or run was decided.
     decided: HashMap<String, usize>,
     count: usize,
-    queue: Vec<(Unit, Why)>,
+    queue: Vec<(Listed, Why)>,
     /// The units of a request that took too long, and that nobody knows to be the one that did.
     alone: BTreeSet<String>,
     /// The units that made their outputs a second time.
@@ -425,7 +428,7 @@ struct Drive<'a, 'b> {
     /// rests. What this pass decides after that can rest on the old one, so it starts nothing more.
     is_late: bool,
     /// The units that another run keeps from being given out, each with what for.
-    busy: Vec<(Unit, Use)>,
+    busy: Vec<(Listed, Use)>,
     /// When to ask for them again.
     ask_at: Instant,
     /// The units that did not run because they have to be decided again. The plug-in holds their claims.
@@ -697,7 +700,7 @@ impl<'a, 'b> Drive<'a, 'b> {
         let mut units = Vec::with_capacity(ready.len());
         for unit in ready {
             self.decided.insert(unit.unit.clone(), self.count);
-            match self.plan.bad(&unit).map(|bad| format!("it needs {bad}, which has no result")) {
+            match self.plan.bad(&unit.unit).map(|bad| format!("it needs {bad}, which has no result")) {
                 Some(why) => self.end(&unit, End::CannotRun(why))?,
                 None => units.push(unit),
             }
@@ -708,7 +711,7 @@ impl<'a, 'b> Drive<'a, 'b> {
     }
 
     /// Decides these units again, whose claims the plug-in holds for this use. A unit that has to run now keeps its claim.
-    fn decide_again(&mut self, units: Vec<Unit>, claimed: Use) -> Result<()> {
+    fn decide_again(&mut self, units: Vec<Listed>, claimed: Use) -> Result<()> {
         if units.is_empty() {
             return Ok(());
         }
@@ -741,7 +744,7 @@ impl<'a, 'b> Drive<'a, 'b> {
 
     /// Does what was decided. A result is given out only while no other run works on what it reads or makes. `claimed` says
     /// for what the plug-in holds the claims of these units already, and then they were decided under them.
-    fn take(&mut self, units: Vec<(Unit, Verdict)>, claimed: Option<Use>) -> Result<()> {
+    fn take(&mut self, units: Vec<(Listed, Verdict)>, claimed: Option<Use>) -> Result<()> {
         let use_of = |verdict: &Verdict| match verdict {
             Verdict::Run(_) => None,
             Verdict::Keep { .. } => Some(Use::Keep),
@@ -837,7 +840,7 @@ impl<'a, 'b> Drive<'a, 'b> {
             self.end(&unit, end.clone())?;
             if !was_good || !matches!(end, End::Kept(_)) {
                 let restored = self.engine.restored(&unit.unit);
-                ended.push(WithoutRun { unit: unit.unit, end, restored, took });
+                ended.push(WithoutRun { unit: unit.unit.clone(), end, restored, took });
             }
         }
         self.engine.let_go(&done.iter().map(String::as_str).collect::<Vec<_>>())?;
@@ -923,7 +926,7 @@ impl<'a, 'b> Drive<'a, 'b> {
                 place += 1;
                 places.contains(&(place - 1))
             });
-            let units: Vec<(Unit, Why)> = units.collect();
+            let units: Vec<(Listed, Why)> = units.collect();
             let time = units.iter().map(|(unit, _)| unit.time_ms).sum::<Option<u64>>();
             if !std::mem::replace(&mut self.told_first, true) {
                 // What the first unit of a run waited for: the decisions that were taken before it could be given out.

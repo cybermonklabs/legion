@@ -22,6 +22,7 @@ use crate::today::{
 use crate::world::{self, At, Moment, REFUSED, Since, Stamps, WRITTEN_TO, Ways, World, Write};
 use crate::{Early, Error, On, Result, foreseen};
 use serde::de::DeserializeOwned;
+use std::borrow::Borrow;
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ffi::OsStr;
@@ -1889,7 +1890,7 @@ impl<'a> Engine<'a> {
             .listed_units(question, of)?
             .ok_or_else(|| Error::new(format!("{} has no value", text(self.store.facts.questions.get(question)))))?;
         let units: Rc<[Unit]> = units.into();
-        self.take_lists(&units)?;
+        self.take_lists(units.iter())?;
         self.listed.insert(of_unit, (answer, units.clone()));
         Ok(units)
     }
@@ -1932,8 +1933,9 @@ impl<'a> Engine<'a> {
     ///
     /// All answers have to be of one moment. Where something changes while they are found, they are found once more, and a
     /// unit under which it still changes has to run.
-    pub fn hold(&mut self, units: &[Unit]) -> Result<Vec<Verdict>> {
+    pub fn hold<U: Borrow<Unit>>(&mut self, units: &[U]) -> Result<Vec<Verdict>> {
         let _span = profile::Span::new(profile::Class::Compare);
+        let units: Vec<&Unit> = units.iter().map(Borrow::borrow).collect();
         let given = std::mem::take(&mut self.given);
         let mut is_last = false;
         self.meet(units.iter().map(|unit| unit.unit.as_str()));
@@ -1960,7 +1962,7 @@ impl<'a> Engine<'a> {
             for (asker, question, given) in &given {
                 self.take(asker.as_deref(), question, given)?;
             }
-            let candidates = self.candidates(units, &withdrawn)?;
+            let candidates = self.candidates(&units, &withdrawn)?;
             let looks = self.look(&candidates)?;
             let decided: Vec<_> = candidates.iter().map(|candidate| self.decide(candidate, &looks)).collect();
             let changed = {
@@ -2071,7 +2073,7 @@ impl<'a> Engine<'a> {
                 self.held.insert(unit.to_owned(), Held { number, ..held });
                 verdicts.push(verdict);
             }
-            self.carry(units)?;
+            self.carry(&units)?;
             self.note_later(later)?;
             if self.store.withdrawn()?.number == withdrawn.number {
                 return Ok(verdicts);
@@ -2170,7 +2172,7 @@ impl<'a> Engine<'a> {
 
     /// Finds the answers of now to what the last runs of these units asked, for those that run and carry it into the record
     /// of that run ([`Unit::carry_runs`]), each question once. The plug-in is asked in one request for all.
-    fn carry(&mut self, units: &[Unit]) -> Result<()> {
+    fn carry(&mut self, units: &[&Unit]) -> Result<()> {
         let facts = &self.store.facts;
         let mut carried = Vec::new();
         let mut of_asker: BTreeMap<Option<AskerNo>, Vec<QuestionNo>> = BTreeMap::new();
@@ -2322,7 +2324,7 @@ impl<'a> Engine<'a> {
 
     /// Finds what is known of each unit before it runs, and the records that may hold: the newest, and older ones for which
     /// the known questions had the same answers.
-    fn candidates<'u>(&mut self, units: &'u [Unit], withdrawn: &Withdrawn) -> Result<Vec<Candidate<'u>>> {
+    fn candidates<'u>(&mut self, units: &[&'u Unit], withdrawn: &Withdrawn) -> Result<Vec<Candidate<'u>>> {
         // First, because what is known of a unit can rest on a list.
         let sights = self.sights(units)?;
         let first =
@@ -2339,7 +2341,7 @@ impl<'a> Engine<'a> {
         let mut candidates = Vec::with_capacity(units.len());
         let mut of_asker: BTreeMap<Option<AskerNo>, Vec<QuestionNo>> = BTreeMap::new();
         let names_a_load = self.plugin.as_deref().and_then(Plugin::reads_from).is_some();
-        for (unit, first) in units.iter().zip(first.chunks(2)) {
+        for (unit, first) in units.iter().copied().zip(first.chunks(2)) {
             if let Some(standpoint) = unit.standpoint.as_ref().filter(|_| names_a_load && unit.asker.is_some()) {
                 refuse_standpoint(&unit.unit, standpoint)?;
             }
@@ -3741,7 +3743,7 @@ impl<'a> Engine<'a> {
         let at = self.begin_looks()?;
         let withdrawn = self.store.withdrawn()?;
         self.today.begin(at, self.ended(), &self.world, &self.store.facts);
-        let candidates = self.candidates(&units, &withdrawn)?;
+        let candidates = self.candidates(&units.iter().collect::<Vec<_>>(), &withdrawn)?;
         let both = candidates.iter().map(|one| (one.in_the_next_run(false), one.in_the_next_run(true)));
         let later = both.filter_map(|(alone, next)| Some((alone?, next?, None))).collect();
         self.note_later(later)
