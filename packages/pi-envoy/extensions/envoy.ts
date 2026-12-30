@@ -3410,19 +3410,17 @@ function seenAttemptsOf(view: RecordView): SeenAttempts {
 
 interface EarlierHandOvers {
   readonly cards: readonly HandledIdentity[];
-  readonly attempts: ReadonlySet<string>;
+  readonly attempts: readonly HandledIdentity[];
 }
 
 function earlierHandOvers(view: RecordView): EarlierHandOvers {
   const isOpen = (identity: HandledIdentity): boolean =>
     decideDelivery(view, identity, undefined, Date.now()).kind === "unseen";
-  const attempts = [...view.attempts.values()].flatMap(({ payload: { identity } }) => {
-    const { person } = identity;
-    return isTargetedPost(person) && isOpen(identity)
-      ? [handledAttemptKey(person.id, person.attempt)]
-      : [];
-  });
-  return { cards: view.handOvers.filter(isOpen), attempts: new Set(attempts) };
+  const attempts = [...view.attempts.values()].map(({ payload: { identity } }) => identity);
+  return {
+    cards: view.handOvers.filter(isOpen),
+    attempts: attempts.filter((identity) => isTargetedPost(identity.person) && isOpen(identity)),
+  };
 }
 
 interface Relay {
@@ -3456,23 +3454,43 @@ function cameAsCard(owner: Relay, attemptKey: string): boolean {
   );
 }
 
-function mayRepeat(owner: Relay, identity: HandledIdentity): boolean {
+function isEarlierCopy(held: HandledIdentity, identity: HandledIdentity): boolean {
+  if (repeats(heldAs(held, STILL_HELD), identity, 0)) return true;
   const { person } = identity;
-  return owner.earlier.cards.some((card) => {
-    if (repeats(heldAs(card, STILL_HELD), identity, 0)) return true;
-    const earlier = card.person;
-    return (
-      earlier !== undefined &&
-      person !== undefined &&
-      earlier.resource === person.resource &&
-      earlier.id === person.id &&
-      earlier.target === person.target &&
-      earlier.attempt < person.attempt &&
-      (person.edited_at === undefined ||
-        (earlier.edited_at !== undefined &&
-          Date.parse(person.edited_at) <= Date.parse(earlier.edited_at)))
-    );
-  });
+  const earlier = held.person;
+  return (
+    earlier !== undefined &&
+    person !== undefined &&
+    earlier.resource === person.resource &&
+    earlier.id === person.id &&
+    earlier.target === person.target &&
+    earlier.attempt < person.attempt &&
+    (person.edited_at === undefined ||
+      (earlier.edited_at !== undefined &&
+        Date.parse(person.edited_at) <= Date.parse(earlier.edited_at)))
+  );
+}
+
+function mayRepeat(owner: Relay, identity: HandledIdentity): boolean {
+  return owner.earlier.cards.some((card) => isEarlierCopy(card, identity));
+}
+
+function earlierAttempts(
+  { attempts, earlier }: Pick<Relay, "attempts" | "earlier">,
+  identity: HandledIdentity
+): readonly number[] {
+  const { person } = identity;
+  if (person === undefined) return [];
+  const isOwn = ({ person: held }: HandledIdentity): boolean =>
+    held?.id === person.id &&
+    held.attempt === person.attempt &&
+    attempts.has(handledAttemptKey(person.id, person.attempt));
+  return earlier.attempts.flatMap((held) =>
+    held.person !== undefined &&
+    (isOwn(held) || (held.person.attempt < person.attempt && isEarlierCopy(held, identity)))
+      ? [held.person.attempt]
+      : []
+  );
 }
 
 interface RelayScope {
@@ -3780,12 +3798,21 @@ function* acceptPersonTurn(
       finishCommand(answering);
       return undefined;
     }
+    const earlier = earlierAttempts(owner, identity);
+    const wasTaken = ({ accepted }: ShownAttempt): boolean =>
+      earlier.some((attempt) => accepted.includes(attempt));
+    if (relayOpen(owner) && !owner.attempts.has(key) && earlier.length > 0) {
+      const shown = yield* awaited(shownAttemptOf(owner, delivery).catch(() => undefined));
+      if (held.cancellation.signal.aborted) return undefined;
+      held.mayBeRepeat ||= shown === undefined || wasTaken(shown);
+      held.mayHaveRun = false;
+    }
     if (relayOpen(owner) && owner.attempts.has(key)) {
       const { shown, view, ended } = yield* awaited(readRecorded());
       if (held.cancellation.signal.aborted) return undefined;
       const endedAs =
         ended ?? (shown === undefined ? undefined : stopOutcome(shown, session, delivery));
-      held.mayBeRepeat ||= shown?.delivery.accepted_at != null && owner.earlier.attempts.has(key);
+      held.mayBeRepeat ||= shown !== undefined && wasTaken(shown);
       if (shown !== undefined) held.mayHaveRun = false;
       if (endedAs !== undefined) {
         endAs(endedAs);
@@ -4562,7 +4589,6 @@ function installDelivery(
     let input: PendingDispatchInput | undefined;
     if (claim !== undefined && isUserTurnCandidate(rendered)) {
       const { delivery } = rendered;
-      const key = handledAttemptKey(delivery.id, delivery.attempt);
       input = newPendingInput({
         session,
         delivery,
@@ -4570,7 +4596,7 @@ function installDelivery(
         claim,
         work,
         mayBeRepeat: mayRepeat(owner, identity),
-        mayHaveRun: owner.attempts.has(key) && owner.earlier.attempts.has(key),
+        mayHaveRun: earlierAttempts(owner, identity).length > 0,
       });
       if (!owner.works.has(work)) owner.heldInputs.set(claim, input);
     }

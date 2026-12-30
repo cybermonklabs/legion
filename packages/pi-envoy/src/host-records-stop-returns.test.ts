@@ -26,6 +26,7 @@ import {
   PICTURED,
   passStopLimit,
   pictured,
+  type RecordedTestHost,
   type Return,
   type ReturningHost,
   RUNLINE,
@@ -581,6 +582,114 @@ test.each(
       expect(host.settled(again)).toEqual(["done"]);
       expect(host.typed).toHaveLength(1);
     })()
+);
+
+async function afterAnUnsavedLine(label: string) {
+  const dispatch = service();
+  const host = await bootRecordedHost(label, new ConfirmedJournal(), { dispatch });
+  await host.startTurn();
+  await bringTo("queued by Oh My Pi", host, 1, personMail(), RECORDED_MESSAGE);
+  const journal = host.journal().reopened();
+  await host.kill();
+  return { journal, dispatch };
+}
+
+const saidOf = (host: RecordedTestHost): readonly unknown[] => [
+  ...host.typed.map(({ text }) => text),
+  ...host.shown(WORDS).map(({ content }) => content),
+];
+
+test.each(
+  (["steer", "aside"] as const).flatMap((mode) =>
+    (["accepts", "declines"] as const).map((answer) => ({ mode, answer }))
+  )
+)(
+  "a Retry in $mode of a typed message whose line was not saved says that it may be a repeat, where Dispatch $answer it",
+  async ({ mode, answer }) =>
+    await inRow(async () => {
+      const label = `line-lost-${mode}-${answer}`;
+      const first = await afterAnUnsavedLine(`${label}-first`);
+      const dispatch = new RecordedDispatch(first.dispatch);
+      dispatch.oncePerMessage = answer === "declines";
+      const host = await bootRecordedHost(`${label}-back`, first.journal, { dispatch });
+      const inbox = host.relay(2, personMail({ attempt: 2, mode }));
+      await settlement(host, inbox);
+      expect(host.settled(inbox)).toEqual(["done"]);
+      expect(saidOf(host)).toEqual([expect.stringContaining(MAY_BE_A_REPEAT)]);
+      expect(host.typed).toHaveLength(answer === "accepts" ? 1 : 0);
+    })()
+);
+
+test.each([
+  ["that Dispatch never gave the session", killedWhileAsked, {}, WORDS],
+  ["whose words were corrected", afterAnUnsavedLine, { editedAt: "2026-12-30T01:00:00Z" }, WORDS],
+  [
+    "of which Dispatch says nothing",
+    afterAnUnsavedLine,
+    { silent: true },
+    `${WORDS}\n${MAY_BE_A_REPEAT}`,
+  ],
+] as const)(
+  "a Retry after a typed message %s says that it may be a repeat only where the agent may have had it",
+  async (kind, earlier, change, typed) =>
+    await inRow(async () => {
+      const label = `line-lost-${kind.length}`;
+      const first = await earlier(`${label}-first`);
+      const dispatch = new RecordedDispatch(first.dispatch);
+      dispatch.oncePerMessage = false;
+      dispatch.silent = "silent" in change;
+      const host = await bootRecordedHost(`${label}-back`, first.journal, { dispatch });
+      const edit = "editedAt" in change ? { editedAt: change.editedAt } : {};
+      const inbox = host.relay(2, personMail({ attempt: 2, ...edit }));
+      await settlement(host, inbox);
+      expect(host.settled(inbox)).toEqual(["done"]);
+      expect(saidOf(host)).toEqual([typed]);
+    })()
+);
+
+test(
+  "a Stop while Dispatch is asked what became of the earlier attempt tells the Retry's person that its outcome is not known",
+  inRow(async () => {
+    const first = await afterAnUnsavedLine("line-lost-stopped-first");
+    const dispatch = new RecordedDispatch(first.dispatch);
+    const read = Promise.withResolvers<void>();
+    dispatch.readsWaitFor = read.promise;
+    const host = await bootRecordedHost("line-lost-stopped", first.journal, { dispatch });
+    await host.startTurn();
+    host.relay(2, personMail({ attempt: 2 }));
+    await until(
+      "Dispatch to be asked",
+      rowProbe(() => dispatch.reads.length > 0)
+    );
+    const withdrawn = await host.pressStop();
+    await host.abortTurn();
+    await until(
+      "the Stop's answer",
+      rowProbe(() => host.stopAnswers().length > 0)
+    );
+    read.resolve();
+    await settle();
+    expect(withdrawn()).toEqual([]);
+    expect(dispatch.replies).toEqual([toldNotKnown(RECORDED_MESSAGE, false, 2)]);
+    expect(saidOf(host)).toEqual([]);
+  })
+);
+
+test(
+  "an accepted Retry of a slash command that may be a repeat is typed as it was sent",
+  inRow(async () => {
+    const body = "/compact";
+    const { journal } = await afterAnUnsavedCard("slash-repeat-first", body);
+    const host = await bootRecordedHost("slash-repeat", journal, {
+      dispatch: new RecordedDispatch(),
+    });
+    host.relay(2, personMail({ attempt: 2, body }));
+    await until(
+      "the command to be typed",
+      rowProbe(() => host.typed.length > 0)
+    );
+    expect(host.typed.map(({ text }) => text)).toEqual([body]);
+  })
 );
 
 test.each(

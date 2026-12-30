@@ -19,6 +19,7 @@ import {
   acceptUnlessStopped,
   CLAUDE_STOP_NOT_KNOWN,
   OMP_STOP_NOT_KNOWN,
+  readAttempt,
   readStopOutcome,
   STOP_NOT_SAVED,
   STOP_NOT_SAVED_COMMAND,
@@ -113,6 +114,24 @@ test("reads nothing of a Stop in another failure, another attempt or another ses
   expect(await kindOf({ state: "failed", error: "the listener did not answer" })).toBeUndefined();
   expect(await kindOf({ attempt: 2, withdrawn_at: AT })).toBeUndefined();
   expect(await kindOf({ session_id: "ses_other", withdrawn_at: AT })).toBeUndefined();
+});
+
+test("an attempt was accepted where Dispatch shows when, on a message and on a direct post", async () => {
+  const accepted = async (read: () => unknown, post: Parameters<typeof readAttempt>[2] = attempt) =>
+    (await readAttempt(service(read).dispatch, SESSION, post))?.accepted;
+  expect(await accepted(() => thread({ accepted_at: AT }))).toEqual([1]);
+  expect(await accepted(() => thread({}))).toEqual([]);
+  const post = (sent: object) => () => ({
+    comment: {
+      id: MESSAGE,
+      body: "Ship it?",
+      deliveries: [{ attempt: 1, session_id: SESSION, state: "sent", error: null, ...sent }],
+    },
+    replies: null,
+  });
+  const asComment = { ...attempt, resource: "comment" } as const;
+  expect(await accepted(post({ accepted_at: AT }), asComment)).toEqual([1]);
+  expect(await accepted(post({}), asComment)).toEqual([]);
 });
 
 test("a read that Dispatch refuses or does not answer is an error, which says which of the two it was", async () => {

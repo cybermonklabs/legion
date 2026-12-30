@@ -193,9 +193,9 @@ export async function bringTo(
   return { inbox, letGo: () => picture?.letGo() };
 }
 
-export const toldNotKnown = (id = RECORDED_MESSAGE, post = false) => ({
+export const toldNotKnown = (id = RECORDED_MESSAGE, post = false, attempt = 1) => ({
   path: post ? `/api/v1/comments/${id}/direct-replies` : `/api/v1/messages/${id}/reply`,
-  body: expect.objectContaining({ attempt: 1, error: expect.stringContaining("not known") }),
+  body: expect.objectContaining({ attempt, error: expect.stringContaining("not known") }),
 });
 
 export async function leftOut(host: StoppedHost, post = false): Promise<void> {

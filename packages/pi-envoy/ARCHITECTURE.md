@@ -58,6 +58,8 @@ claude-envoy is the same design for Claude Code.
 - Before Oh My Pi gets a card, the plugin saves a note that it hands the card over (`hand-over`); for a person's message the saved accept is that note.
   A start that finds the note and no line cannot tell whether the agent acted on the message, so the message shows again with the line that it may be a repeat (`MAY_BE_A_REPEAT`), also where it had only waited in Oh My Pi's queue or for its picture.
   A prior hand-over without a line stays a possible repeat even if Dispatch did not accept a user turn.
+  A typed message whose line was not saved leaves only its saved attempt, which the plugin writes before it asks Dispatch for the message.
+  So before a Retry of it is taken, the plugin asks Dispatch, and the Retry is a possible repeat where Dispatch had given that attempt to the session or does not answer.
   An accepted Retry carries that warning in its typed words too, without changing a shell or slash command.
   A Retry in another mode is the same possible repeat, whether it is typed or comes as a card, and a Stop treats it so too.
   An older plugin reads past the note, which no record needs to be understood.
@@ -82,6 +84,7 @@ claude-envoy is the same design for Claude Code.
   A fork inherits the newest follows and unfollows in the copied journal, whether a replay-state entry or host records hold them.
   It inherits no relay position, handled-message records or native consumer identity from the original session.
   A later release's entries that name the fork still belong to it; the copied prefix does not erase them.
+  An older plugin's note of an attempt names no session, so it counts as the parent's where a later entry of the older plugin names another session, and otherwise as the fork's own.
   A card in the copied conversation counts as shown in the fork, whichever session wrote it.
   A returned command whose refusal is already in flight shares that answer without waiting for its old acceptance continuation, so later messages can reach the resumed session while the refusal and earlier save are held.
 
