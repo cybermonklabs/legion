@@ -1112,7 +1112,6 @@ sh_test rule //pkg/new:moved
         self.assertEqual(helpers['with']['ref'], plan['env']['HELPER_REF'])
         self.assertEqual('1', plan['env']['GIT_NO_LAZY_FETCH'])
         self.assertEqual("${{ secrets.BUILD_SERVICE != '' }}", plan['env']['LEGION_BUILD_SERVICE'])
-        # The planner runs code from the merge and signs in nowhere, so it holds no OIDC token.
         self.assertEqual({'contents': 'read'}, prepare['permissions'])
         self.assertIn('cat-file blob "$BASE:.github/$helper"', plan['run'])
         self.assertIn('python3 -I "$trusted/scripts/ci-package-parts.py" plan "$BASE" "$MERGE"', plan['run'])
@@ -1275,7 +1274,6 @@ sh_test rule //pkg/new:moved
                 needs = {'needs': {'earlier-run': {'outputs': {'build-service': written.partition('=')[2].strip()}}}}
                 self.assertIs(bool(secret), github_value(larger['with']['build-service'], needs))
 
-        # With the build service, the planner divides the base selector's larger tests of the merge.
         plan, = [step for step in prepare['steps'] if step.get('id') == 'plan']
         for router in ('ci-package-parts.py', 'ci-larger-parts.py'):
             self.write(f'.github/scripts/{router}', SCRIPT.with_name(router).read_text())
@@ -1337,14 +1335,11 @@ sh_test rule //pkg/new:moved
                 self.assertIn('^(medium|large|enormous)$', (self.root / 'query').read_text())
                 outputs = dict(line.split('=', 1) for line in output.read_text().splitlines())
                 if not workers:
-                    # The ci job alone runs the tests, after it checks its selection against the plan.
                     self.assertEqual(([0], ''), run_jobs(outputs, selected))
                     codes, errors = run_jobs(outputs, selected[:-1])
                     self.assertEqual([1], codes)
                     self.assertIn('not the planned selection', errors)
                     continue
-                # Every worker and the ci job plan again with the switch and selection that prepare-packages
-                # passed on; a job without the switch plans no parts and stops.
                 self.assertEqual(([0] * (workers + 1), ''), run_jobs(outputs, selected))
                 codes, errors = run_jobs(outputs, selected, without='package-part')
                 self.assertEqual([1] * workers + [1], codes)

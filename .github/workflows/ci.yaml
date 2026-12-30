@@ -36,10 +36,8 @@ jobs:
       github.event_name == 'pull_request' && !github.event.pull_request.draft &&
       (!inputs.selection || inputs.selection == 'required' || inputs.selection == 'larger' && inputs.build-service)
     runs-on: ubuntu-24.04
-    # The planner runs the merge's setup-bazel and ci-larger-parts.py and signs in nowhere: no OIDC token.
     permissions:
       contents: read
-    # Bazel reads the larger selection of the whole merge, at the workspace root where setup-bazel reads it.
     timeout-minutes: ${{ inputs.selection == 'larger' && 15 || 6 }}
     defaults:
       run:
@@ -88,8 +86,6 @@ jobs:
           MERGE: ${{ steps.merge.outputs.merge }}
           GIT_NO_LAZY_FETCH: '1'
           SELECTION: ${{ inputs.selection }}
-          # The planners' one switch for the build service: ci-package-parts.py's build_service() reads it.
-          # The jobs that plan again get it from this step's output.
           LEGION_BUILD_SERVICE: ${{ secrets.BUILD_SERVICE != '' }}
         run: |
           set -euo pipefail

@@ -398,7 +398,6 @@ class PackagePartsStepTest(BuildAndTestStep):
         def planned(chosen):
             return hashlib.sha256(listed(chosen).encode()).hexdigest()
 
-        # The planner ran on the build service and gave one test no parts: the ci job runs it alone.
         larger = dict(LEGION_PACKAGE_TESTS="larger", LEGION_PACKAGE_PARTS="", LEGION_BUILD_SERVICE="true",
                       LEGION_SELECTION_SHA256=planned(labels[:1]), LEGION_PLAN_RESULT="success",
                       LEGION_PART_RESULT="skipped", BAZEL_EVENTS_test=package_events(*package_test(labels[0])))

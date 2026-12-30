@@ -444,7 +444,6 @@ class LargerPartsCommandTest(unittest.TestCase):
         return self.command('plan', listed, **given)
 
     def take(self, labels, parts):
-        # The planner selected these labels too; a test that plans other labels sets the digest after this.
         self.env['LEGION_SELECTION_SHA256'] = digest(labels)
         taken = {}
         for name in parts:
@@ -509,7 +508,6 @@ class LargerPartsCommandTest(unittest.TestCase):
                         'take', fails=True, LEGION_SELECTION_SHA256=planned, LEGION_PACKAGE_PARTS=json.dumps(parts),
                         LEGION_PACKAGE_PART=name, BEP_DIR=str(self.root / 'bep')))
                 self.assertFalse((self.root / 'bep').exists())
-        # Workers and ci that select the same 31 of the planner's 32 tests agree with each other, not the plan.
         self.take(one_less, parts)
         self.command('check', LEGION_PACKAGE_PARTS=json.dumps(parts))
         self.assertIn('not the planned selection',
@@ -543,7 +541,6 @@ class LargerPartsCommandTest(unittest.TestCase):
                 self.selected.write_text(''.join(label + '\n' for label in labels))
                 self.assertIn('not the planned selection', self.command('verify', fails=True, **given | dict(
                     LEGION_SELECTION_SHA256='')))
-        # The planner gave 32 tests two parts. A ci job that lost the parts runs none of them alone.
         labels = shards(PER_WORKER + 2)
         self.assertEqual(['1', '2'], json.loads(self.plan(labels)))
         self.selected.write_text(''.join(label + '\n' for label in labels))

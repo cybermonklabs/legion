@@ -23,8 +23,6 @@ jobs:
       run: ${{ steps.find.outputs.run }}
       build-service: ${{ steps.service.outputs.on }}
     steps:
-      # GitHub gives no secret to a job's `if`, so this job, which runs before the larger tests, tells
-      # ci.yaml whether the run can use the build service. Only there do the larger tests divide among runners.
       - id: service
         env:
           BUILD_SERVICE: ${{ secrets.BUILD_SERVICE }}
