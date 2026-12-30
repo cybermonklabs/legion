@@ -34,7 +34,7 @@ func TestAPublishedEventIsTimedFromItsCommitToTheBusesAnswer(t *testing.T) {
 	publisher := &heldPublisher{clock: fake.Now, read: map[<-chan error]time.Time{}}
 	event := appendEvent(t, database, broker, model.Event{
 		IssueKey: new("T-1"), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
-		Payload: model.Message{ID: uuid.NewString(), IssueKey: new("T-1"), Body: "slow"},
+		Payload: model.MessageEventPayload{Message: model.Message{ID: uuid.NewString(), IssueKey: new("T-1"), Body: "slow"}},
 	})
 	if _, err := database.Pool.Exec(context.Background(), `update events set created_at = created_at - interval '1 hour' where id = $1`, event.ID); err != nil {
 		t.Fatalf("age the event: %v", err)

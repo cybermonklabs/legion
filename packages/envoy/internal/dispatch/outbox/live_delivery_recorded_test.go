@@ -117,7 +117,7 @@ func TestABatchTimesAnIntentToItsAnswerAndNotToItsSettlement(t *testing.T) {
 			targeted := func() model.Event {
 				return appendEvent(t, database, broker, model.Event{
 					IssueKey: new("T-1"), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
-					Payload: model.Message{ID: uuid.NewString(), IssueKey: new("T-1"), Target: new("session:s1"), Body: "timed"},
+					Payload: model.MessageEventPayload{Message: model.Message{ID: uuid.NewString(), IssueKey: new("T-1"), Target: new("session:s1"), Body: "timed"}},
 				})
 			}
 			answered, silent := targeted(), targeted()
@@ -213,7 +213,7 @@ func TestAnEventIsNotTimedWhileTheIntentPassHasASendOfItToMake(t *testing.T) {
 			post := uuid.NewString()
 			event := appendEvent(t, database, broker, model.Event{
 				IssueKey: new("T-1"), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
-				Payload: model.Message{ID: post, IssueKey: new("T-1"), Target: new("session:s1"), Body: "timed"},
+				Payload: model.MessageEventPayload{Message: model.Message{ID: post, IssueKey: new("T-1"), Target: new("session:s1"), Body: "timed"}},
 			})
 			broker.Committed(event)
 			delivery.SendLast(ctx, commitTimesTo{delivery})
@@ -342,7 +342,7 @@ func TestAnEventSentThroughTheRoleServiceHasNoBusTime(t *testing.T) {
 			plain := appendIssueMessage(t, database, broker)
 			routed := appendEvent(t, database, broker, model.Event{
 				IssueKey: new("T-2"), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
-				Payload: model.Message{ID: uuid.NewString(), IssueKey: new("T-2"), Body: "for the role"},
+				Payload: model.MessageEventPayload{Message: model.Message{ID: uuid.NewString(), IssueKey: new("T-2"), Body: "for the role"}},
 			})
 			broker.Committed(plain)
 			fake.Advance(17 * time.Second)

@@ -8,6 +8,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -55,12 +56,12 @@ func TestAnEventIsNotTimedWhileAnIntentOfItIsPendingAtItsRecord(t *testing.T) {
 			delivery := events.NewLiveDelivery(registry, fake)
 			broker.TimeDeliveries(delivery)
 			post := uuid.NewString()
-			var payload any = map[string]any{"report": "R-1"}
+			var payload any = report.Wake{Receipt: "R-1"}
 			if test.eventType == "message.created" {
-				payload = model.Message{ID: post, IssueKey: new("T-1"), Target: new("session:s1"), Body: "timed"}
+				payload = model.MessageEventPayload{Message: model.Message{ID: post, IssueKey: new("T-1"), Target: new("session:s1"), Body: "timed"}}
 			}
 			if test.eventType == "comment.created" {
-				payload = model.Comment{ID: post, IssueKey: new("T-1"), Body: "timed"}
+				payload = model.CommentEventPayload{Comment: model.Comment{ID: post, IssueKey: new("T-1"), Body: "timed"}}
 			}
 			event := appendEvent(t, database, broker, model.Event{
 				IssueKey: new("T-1"), Type: test.eventType, Actor: model.Actor{Kind: "user", ID: "alice"}, Payload: payload,

@@ -59,7 +59,7 @@ func (rig *timedSocketRig) begin(t *testing.T, key string) (event model.Event, c
 	testcleanup.Add(t, func() { _ = tx.Rollback(ctx) })
 	event, err = broker.Append(ctx, tx, model.Event{
 		IssueKey: new(key), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
-		Payload: model.Message{ID: uuid.NewString(), IssueKey: new(key), Body: "Timed."},
+		Payload: model.MessageEventPayload{Message: model.Message{ID: uuid.NewString(), IssueKey: new(key), Body: "Timed."}},
 	})
 	if err != nil {
 		t.Fatalf("append: %v", err)
