@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+    A planned replacement of a pod waits until each saved report on its disk has its answer, since the
+    report is lost with the disk. The launcher sends such a report also when no agent runs. When nobody
+    knows if a report is on the disk, the pod waits until the limit of the update round. The start of a
+    role that must replace the living pod waits in the same way, and at most five minutes when nobody
+    knows.
+time: 2026-12-30T05:23:01Z
+custom:
+    Issue: INFRA-8609
