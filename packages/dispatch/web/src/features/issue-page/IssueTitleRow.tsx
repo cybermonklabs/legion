@@ -131,7 +131,7 @@ export function IssueTitleRow({
 
   return (
     <div
-      // biome-ignore lint/plugin: the 1 px offsets make up for the border of the title's box, so its words line up with the rows around it
+      // biome-ignore lint/plugin/literal-style: the side margins cancel the title box's padding and 1 px border, so its words line up with the rows around it
       className={`-mx-[calc(var(--spacing)+1px)] mt-px -mb-px grid min-w-0 ${pressClearanceAboveAnyWidth}`}
     >
       <h1
