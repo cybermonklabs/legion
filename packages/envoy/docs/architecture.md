@@ -4010,10 +4010,10 @@ the stream refuses is not sent again. Exception topics do not produce further ex
 ### Stored notices to a project's daemon
 
 The body of the listener's exception for a role lane's forward, a followed topic's fan-out or a
-refused role publish (`deliveryExceptionEnvelope`) is `listenerwire.RoleLaneException`, one
-declaration that the listener writes and the Legion daemon reads
-(`packages/daemon/internal/daemon/notice_exceptions.go`), so a tag that drifts on one side cannot
-decode as a zero value on the other. It names the original message (its topic, event id, summary,
+refused role publish (`deliveryExceptionEnvelope`) is `listenerwire.RoleLaneException`. A stored
+notice has the same body, and the Legion daemon reads the stored notice alone
+(`packages/daemon/internal/daemon/stored_notices.go`). The writers and the reader share the one
+declaration, so a tag that drifts on one side cannot decode as a zero value on the other. It names the original message (its topic, event id, summary,
 payload, dedupe key, source and source session), the session the forward went to, or for a refused
 publish the holder that the lookup found, if any, and why the message was not delivered, an open
 string: one of the listener's reasons (`delivery_failed`, `no_holder`, `unclaimed`,
