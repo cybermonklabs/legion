@@ -188,8 +188,28 @@ impl Plan {
 
     /// These units probably run. What they wait for is decided before all that no such unit waits for.
     pub fn expect(&mut self, units: &[String]) {
-        let units = units.iter().filter_map(|unit| self.by_name.get(unit).copied()).collect();
-        self.raise(units, Rank::BelowChanged);
+        let units: Vec<No> = units.iter().filter_map(|unit| self.by_name.get(unit).copied()).collect();
+        self.raise(units.clone(), Rank::BelowChanged);
+        crate::profile::note("units_of_the_first_rank", self.of_the_first_rank() as u64);
+        crate::profile::note("of_the_first_rank_through_needs", self.through_needs(&units) as u64);
+    }
+
+    /// How many needed units are decided before the rest: those that probably run and all that they wait for.
+    pub fn of_the_first_rank(&self) -> usize {
+        self.all.iter().filter(|one| one.is_needed && one.rank != Rank::Rest).count()
+    }
+
+    /// How many units these wait for by what the project says alone, themselves counted. The others of their rank are
+    /// there because a record says that one of them read what they make.
+    fn through_needs(&self, units: &[No]) -> usize {
+        let (mut seen, mut open) = (BTreeSet::new(), units.to_vec());
+        while let Some(no) = open.pop() {
+            if !seen.insert(no) {
+                continue;
+            }
+            open.extend(self.all[no].unit.needs.iter().filter_map(|need| self.by_name.get(need).copied()));
+        }
+        seen.len()
     }
 
     /// This unit has other outputs than before, or has them back. Those that wait for it probably run, so what they wait

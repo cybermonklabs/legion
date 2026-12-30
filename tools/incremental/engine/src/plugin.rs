@@ -5,12 +5,14 @@ use crate::drive::End;
 use crate::foreseen::Entry;
 use crate::message::{
     Answer, Asked, Asker, Asks, Claim, Complete, Do, Full, Given, Group, Handed, Load, Named, Observer, Output, Part,
-    Question, Ran, Reply, Request, SPEAKS, Two, Unit, Use,
+    Question, Ran, Reply, Request, SPEAKS, Two, Unit, Use, Why,
 };
 use crate::profile::{self, Class, Span};
+use crate::reason::{Gap, Missing};
 use crate::start::{ACCEPTED, PLUG_IN, Plain, Seen, Start, Started};
 use crate::world::Stamps;
 use crate::{Error, On, Result};
+use serde::Serialize;
 use serde::de::DeserializeOwned;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::ffi::OsString;
@@ -102,6 +104,16 @@ pub trait Plugin {
     fn ended_without_run(&mut self, _units: Vec<WithoutRun>) -> Result<()> {
         Ok(())
     }
+
+    /// These units ran in this run and stay as they ended, and the next run starts them: something that came after their end
+    /// speaks against their records, such as another unit that changed what they read. It comes once, with all of them, when
+    /// the run ends, and not where there are none. True says that the plug-in tells it to whoever has to know. Else the engine
+    /// says a line of each. The next run can start more than these: a unit that failed, and one whose own record misses
+    /// something as it ends, are not said here unless they were decided once more.
+    fn starts_next_run(&mut self, _units: &[StartsLater]) -> Result<bool> {
+        Ok(false)
+    }
+
     /// Only a status calls this: a run would put this output of `unit` back, which is not in its place now. `entries` is
     /// what lies there then, each by its path below that place, the place itself by the empty path ([`World::foresee`]). It
     /// comes before anything of a unit behind `unit` is asked, so that a plug-in that lists the output for an answer lists
@@ -133,6 +145,16 @@ pub trait Plugin {
     /// Where it takes the times of the file systems of the outputs when a `ran` line comes ([`Ran::said_at`]). One that
     /// takes none leaves that to the engine, which takes them when it hears of the end.
     fn clock(&mut self, _clock: &Clock) {}
+}
+
+/// A unit that ran and that the next run starts.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct StartsLater {
+    /// Its name.
+    pub unit: String,
+    /// Why, as the next run says it to the plug-in with the unit ([`crate::message::Do::why`]), unless something else changes
+    /// before that.
+    pub why: Why,
 }
 
 /// How a unit ended that nobody had to run.
@@ -214,6 +236,7 @@ impl Names {
             parts: parts.collect::<Result<_>>()?,
             used: ran.used,
             touched: ran.touched,
+            own: ran.own,
             sets: ran.sets.into_iter().map(|one| self.question(one)).collect::<Result<_>>()?,
             shared: ran.shared,
             complete: ran.complete,
@@ -700,7 +723,15 @@ pub fn watched(
     ran.complete = match (ran.complete, seen.missing) {
         // The plug-in knows of something that nobody can see.
         (Complete::No(why), _) => Complete::No(why),
-        (_, Some(why)) => Complete::No(why),
+        (_, Some(why)) => {
+            let mut raced = seen.raced.into_iter();
+            Complete::No(match raced.next() {
+                Some((path, unit)) => {
+                    Missing::new(Gap::Raced { path, unit, others: raced.map(|(_, unit)| unit).collect() }, why)
+                }
+                None => why.into(),
+            })
+        }
         (_, None) => Complete::Yes,
     };
     // What was not seen can be another program that used the same files.

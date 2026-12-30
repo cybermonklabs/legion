@@ -645,7 +645,7 @@ fn what_starts_twice_in_one_run_and_meets_what_it_wrote_is_not_kept() {
         }
         let ends = run(&scratch, &mut plugin);
         assert_eq!(ran.take(), ["both"], "{ends:?}");
-        assert!(ran_without(&ends["both"], "it ran twice in this run"), "{ends:?}");
+        assert!(ran_without(&ends["both"], "incomplete/ran_twice", "it ran twice in this run"), "{ends:?}");
         let ends = run(&scratch, &mut plugin);
         assert!(ends.values().all(|end| *end == KEPT), "{ends:?}");
     }
@@ -871,15 +871,22 @@ fn what_a_unit_left_itself_does_not_start_it_again() {
     }
 }
 
-/// What the engine said of units in this program.
+/// What the engine said in this program, which other tests of it can have at the same time.
 static SAID: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// Takes what the engine said of this unit, whose name no other test has.
+fn said_of(unit: &str) -> Vec<String> {
+    tell_by(|text| SAID.lock().unwrap().push(text.to_owned()));
+    let begin = format!("{unit}: ");
+    SAID.lock().unwrap().extract_if(.., |line| line.starts_with(&begin)).collect()
+}
 
 /// `asks` ran in the first round, and the plug-in answers its question another way after that. No path is named in it, no time says
 /// it, and it rests on no output, so `asks` does not start again in that run. The run says so, and the next one starts it. Where the
 /// answer stays, nobody says anything.
 #[test]
 fn an_answer_that_is_another_one_after_a_unit_ran_is_said() {
-    tell_by(|text| SAID.lock().unwrap().push(text.to_owned()));
+    said_of("asks the plug-in");
     let scratch = Scratch::new();
     ["data/file", "each.src"].iter().for_each(|name| scratch.write(name, "0"));
     let (may, starts) = (Cell::new("yes"), Cell::new(0));
@@ -915,11 +922,52 @@ fn an_answer_that_is_another_one_after_a_unit_ran_is_said() {
         let before = starts.get();
         let (rounds, ends) = rounds(&scratch, &mut plugin);
         assert_eq!((rounds, starts.get()), (1, before + 1), "turn {turn}: {ends:?}");
-        let said = std::mem::take(&mut *SAID.lock().unwrap());
-        let of_it: Vec<_> = said.iter().filter(|line| line.starts_with("asks the plug-in: ")).collect();
-        let is_one = of_it.len() == 1 && of_it[0].contains(r#"{"own":["may write","it"]} changed after it had run"#);
-        assert!(if was == then { of_it.is_empty() } else { is_one }, "turn {turn}: {said:?}");
+        let said = said_of("asks the plug-in");
+        let is_one = said.len() == 1 && said[0].contains(r#"{"own":["may write","it"]} changed after it had run"#);
+        assert!(if was == then { said.is_empty() } else { is_one }, "turn {turn}: {said:?}");
         looks_back(&scratch, &mut plugin);
         assert_eq!(starts.get(), before + 1 + i32::from(was != then), "turn {turn}");
+    }
+}
+
+/// `writer` writes a file unsaid that `middle` had read, and `middle`, which starts in the second round, then writes one unsaid that
+/// `read before` had read. There is no third round. The run says that `read before` waits for the next one, and that starts it. Where
+/// `middle` writes what is there already, all is as it should be, and nobody says anything.
+#[test]
+fn what_changes_again_after_the_second_round_is_said() {
+    said_of("read before");
+    let scratch = Scratch::new();
+    ["data/one", "data/two", "each.src"].iter().for_each(|name| scratch.write(name, "0"));
+    let puts = |path: &str, text: &str| {
+        later();
+        scratch.write("aside", text);
+        fs::rename(scratch.path("aside"), scratch.path(path)).unwrap();
+    };
+    let runs = |name: &str| match name {
+        "read before" => asks(&scratch, name, &file("data/two")),
+        "middle" => {
+            let ran = asks(&scratch, name, &file("data/one"));
+            puts("data/two", scratch.read("data/one").split(' ').next().unwrap());
+            ran
+        }
+        _ => {
+            puts("data/one", &scratch.read("each.src"));
+            asks(&scratch, name, &file("each.src"))
+        }
+    };
+    let units = vec![unit("read before"), needs("middle", &["read before"]), needs("writer", &["middle"])];
+    let mut plugin = Closures::new(units, |_, asked| yes(asked), runs);
+    (0..2).for_each(|_| drop(looks_back(&scratch, &mut plugin)));
+    said_of("read before");
+    for (turn, (text, is_left)) in [("1 a", true), ("1 b", false), ("2 a", true)].into_iter().enumerate() {
+        scratch.write("each.src", text);
+        later();
+        let (rounds, ends) = rounds(&scratch, &mut plugin);
+        assert!(rounds == 1 && ends["read before"] == KEPT, "turn {turn}: {rounds} {ends:?}");
+        let said = said_of("read before");
+        let is_one = said.len() == 1 && said[0].contains("data/two changed after all had been decided once more");
+        assert!(if is_left { is_one } else { said.is_empty() }, "turn {turn}: {said:?}");
+        let ends = looks_back(&scratch, &mut plugin);
+        assert_eq!(ran_for(&ends["read before"], &file("data/two")), is_left, "turn {turn}: {ends:?}");
     }
 }

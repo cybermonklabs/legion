@@ -12,8 +12,10 @@
 
 use crate::compile::Compiled;
 use crate::contrib;
+use crate::door;
 use crate::graph::{Graph, side_by_side};
 use crate::heads::{Below, Heads, record_of};
+use crate::hold;
 use crate::keys::{self, wrong};
 use crate::lists::{self, RECORD};
 use crate::native::{self, Input, Load, Step};
@@ -29,6 +31,7 @@ use incremental::views;
 use incremental::{Error, Result};
 use serde_json::json;
 use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Instant;
@@ -120,6 +123,52 @@ struct Shared {
     steady: OnceLock<Vec<Steady>>,
     heads: Mutex<Heads>,
     compiler: Box<dyn Compiler>,
+    /// What this looked at itself while the project is a guess ([`Guess`]), and what it found.
+    looked: Option<Mutex<Vec<Looked>>>,
+}
+
+/// A look of the plug-in at the disk that no comparison of the project covers.
+enum Looked {
+    /// Whether the source of a module is there that a library takes for its own.
+    Has(String, bool),
+    /// See [`opens::answer`].
+    Opens(PathBuf, Answer),
+}
+
+/// What a run took for so that began with the project as an earlier run kept it ([`Project::kept`]).
+pub struct Guess(Arc<Shared>);
+
+impl Guess {
+    /// Why it does not hold for the project as Lake loaded it now, with the graph of [`Graph::find`] after that. `None` where it
+    /// holds: then each answer that the plug-in gave until now is the one that it gives with that project.
+    ///
+    /// What rests on the project (the units, what each asks, `inputs`, whether it may be kept) is covered by the answer of
+    /// `lakeside` and by the graph, which has the text of each source. `toolchain` rests on the files of the toolchain as this
+    /// process saw them on the disk, and `native` on what the C compiler and the linker are, which is found once more after
+    /// the load ([`native::loaded`]). The engine looks at the records below a module itself, since they are outputs of the
+    /// units that it kept.
+    pub fn is_wrong(&self, project: &Project, graph: &Graph) -> Option<String> {
+        if self.0.project.said() != project.said() {
+            return Some("Lake loads another project".to_owned());
+        }
+        if !self.0.graph.is_same(graph) {
+            return Some("a source was written, or imports something else".to_owned());
+        }
+        let changed = |path: &Path| format!("{} was written", path.display());
+        if let Some(path) = self.0.project.toolchain_files.found_another() {
+            return Some(changed(path));
+        }
+        if native::was_another(project) {
+            return Some("the C compiler or the linker is another one".to_owned());
+        }
+        let looked = self.0.looked.as_ref().map(locked)?;
+        looked.iter().find_map(|looked| match looked {
+            Looked::Has(module, has) => {
+                (project.has(module) != *has).then(|| format!("the source of {module} came or went"))
+            }
+            Looked::Opens(path, then) => (opens::answer(path) != *then).then(|| changed(path)),
+        })
+    }
 }
 
 /// Answers about a module that rest on nothing but the project as it was loaded, so they stay the same for this run.
@@ -244,7 +293,8 @@ impl Shared {
                     ran.asked.push(Asked::Got(own("native", &step_of.name), native));
                     let mut missing = linked.missing;
                     missing.extend(native::unbound(&self.project, step_of));
-                    ran.complete = if missing.is_empty() { Complete::Yes } else { Complete::No(missing.join("; ")) };
+                    ran.complete =
+                        if missing.is_empty() { Complete::Yes } else { Complete::No(missing.join("; ").into()) };
                     ran.observed_by = Some(Observer::PlugIn);
                 }
             }
@@ -361,7 +411,7 @@ impl Shared {
                 }
             }
         }
-        Asks { asks, complete: Complete::No("what a compile reads is known only when it ended".to_owned()) }
+        Asks { asks, complete: Complete::No("what a compile reads is known only when it ended".into()) }
     }
 
     /// The answer about what is below a module.
@@ -438,7 +488,7 @@ impl Shared {
         ran.asked.push(Asked::Got(own("toolchain", ""), self.toolchain()));
         ran.asked.push(Asked::Got(own("inputs", name), self.inputs(node).map_or(Answer::Unknown, Answer::Found)));
         ran.asked.push(Asked::Got(own("below", name), Self::below_text(&below[0])));
-        ran.complete = if missing.is_empty() { Complete::Yes } else { Complete::No(missing.join("; ")) };
+        ran.complete = if missing.is_empty() { Complete::Yes } else { Complete::No(missing.join("; ").into()) };
         ran.observed_by = Some(Observer::PlugIn);
         (ran, less)
     }
@@ -573,6 +623,7 @@ impl Lake {
         }
         let step_of = steps.iter().map(|step| step.name.clone()).zip(0..).collect();
         let unbound_of = Unbound::of(steps.len());
+        let looked = project.is_kept().then(Mutex::default);
         let shared = Arc::new(Shared {
             project,
             graph,
@@ -584,6 +635,7 @@ impl Lake {
             steady: OnceLock::new(),
             heads,
             compiler,
+            looked,
         });
         let ((work, next), (say, ran)) = (channel::<Work>(), channel());
         let next = Arc::new(Mutex::new(next));
@@ -655,7 +707,23 @@ impl Lake {
 
     /// Whether the project has this unit: a module, or a step that makes native code for one.
     pub fn has(&self, unit: &str) -> bool {
-        self.shared.step_of.contains_key(unit) || self.shared.project.has(unit)
+        if self.shared.step_of.contains_key(unit) || self.shared.project.module(unit).is_some() {
+            return true;
+        }
+        let has = self.shared.project.has(unit);
+        self.looked(|| Looked::Has(unit.to_owned(), has));
+        has
+    }
+
+    /// What this takes for so, where its project is one that an earlier run kept.
+    pub fn guess(&self) -> Guess {
+        Guess(self.shared.clone())
+    }
+
+    fn looked(&self, what: impl FnOnce() -> Looked) {
+        if let Some(looked) = &self.shared.looked {
+            locked(looked).push(what());
+        }
     }
 
     /// See [`Project::wait_for_lakeside`].
@@ -711,11 +779,27 @@ impl Lake {
                 answer(shared.node(name).and_then(|node| shared.steady(node).inputs.clone()))
             }
             Question::Own(kind, path) if kind == opens::OPENS => {
-                Given::Answer(opens::answer(&shared.project.root.join(path)))
+                let at = shared.project.root.join(path);
+                let answer = opens::answer(&at);
+                self.looked(|| Looked::Opens(at, answer.clone()));
+                resting(answer, opens::rests_on(path))
             }
             _ => Given::Answer(Answer::Unknown),
         }
     }
+}
+
+/// An answer that rests on these questions and on nothing else. The engine keeps it for as long as theirs stay the same.
+fn resting(answer: Answer, rests_on: Vec<Question>) -> Given {
+    Given::Full(Full {
+        answer: Some(answer),
+        text: None,
+        value: None,
+        file: None,
+        by_asker: false,
+        rests_on,
+        complete: Complete::Yes,
+    })
 }
 
 /// What a unit is until it did its work.
@@ -729,6 +813,7 @@ fn not_done(unit: &str) -> Ran {
         parts: Vec::new(),
         used: None,
         touched: Vec::new(),
+        own: None,
         sets: Vec::new(),
         shared: Vec::new(),
         complete: Complete::Unsaid,
@@ -770,10 +855,10 @@ impl Plugin for Lake {
     }
 
     fn vouch(&mut self, ended: &[&str]) -> Option<String> {
-        // A step that ended after a program of its C compiler or linker changed may have run another one than its identity
-        // says. One look for all that ended, and only where a step did.
+        // A step that ended after its C compiler or linker changed may have run another one than its identity says, which was
+        // found before that. It is found once more for all that ended, and only where a step did.
         if ended.iter().any(|unit| self.shared.step_of.contains_key(*unit))
-            && let Some(why) = native::replaced()
+            && let Some(why) = native::replaced(&self.shared.project)
         {
             return Some(why);
         }
@@ -783,13 +868,14 @@ impl Plugin for Lake {
     }
 
     fn outputs_come_back(&mut self, unit: &str) -> Result<()> {
+        door::pass()?;
         // `lake build` writes the setup file of a module with each compile, and an output that comes out of the store
         // brings none, so the file of the source that made those outputs is written here, before they are in their
         // places: a run that is killed after this leaves no outputs of a module without their setup file.
         let Some(node) = self.shared.node(unit) else { return Ok(()) };
         locked(&self.shared.heads).made_anew(node);
         if let Err(why) = crate::compile::write_setup(&self.shared.project, &self.shared.graph, node) {
-            eprintln!("leanplug: {unit} has no setup file: {why}");
+            door::tell(format_args!("leanplug: {unit} has no setup file: {why}"))?;
         }
         Ok(())
     }
@@ -809,15 +895,7 @@ impl Plugin for Lake {
                 return self.known(question);
             };
             let below = below.next().expect("there is one for each");
-            Given::Full(Full {
-                answer: Some(Shared::below_text(below)),
-                text: None,
-                value: None,
-                file: None,
-                by_asker: false,
-                rests_on: vec![Question::View(self.shared.list_of(node))],
-                complete: Complete::Yes,
-            })
+            resting(Shared::below_text(below), vec![Question::View(self.shared.list_of(node))])
         });
         Ok(answers.collect())
     }
@@ -835,6 +913,7 @@ impl Plugin for Lake {
     }
 
     fn start(&mut self, id: u64, units: Vec<Do>) -> Result<()> {
+        door::pass()?;
         for unit in &units {
             let work = self.shared.work(&unit.unit);
             let work = work.ok_or_else(|| Error::new(format!("the project has no module {}", unit.unit)))?;
@@ -865,6 +944,7 @@ impl Plugin for Lake {
                 return Err(Error::new("a thread that compiled is gone"));
             }
         };
+        hold::at("ran");
         self.ended += 1;
         if let Work::Module(node) = work {
             locked(&self.shared.heads).made_anew(node);
@@ -897,7 +977,7 @@ mod tests {
     /// The records name it, so another one would compile the whole project once.
     #[test]
     fn what_a_module_asks_has_the_digest_that_the_engine_gives_the_json_value() {
-        let doubt = Complete::No("a \"doubt\" about \u{e9}\n".to_owned());
+        let doubt = Complete::No("a \"doubt\" about \u{e9}\n".into());
         let asks =
             vec![own("inputs", "A.\u{ab}b c\u{bb}"), own("toolchain", ""), Question::File("A/b \\ c.lean".to_owned())];
         for complete in [doubt, Complete::Unsaid, Complete::Yes] {

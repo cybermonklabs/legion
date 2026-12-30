@@ -158,6 +158,13 @@ A request can hold any units that are ready.
 Those with one `asker` come together where they can.
 Your program lives until the engine ends, so it can keep workers warm between requests.
 
+- `why` says what is wrong with the last record of the unit: `"no_record"`, `{"changed": …}`, `{"used": …}` or `{"output_lost": …}`, each with what it is about, or `{"excluded": …}` where the record may not be used whatever is found now.
+  That one has a `kind` for a program and the same in words: `{"excluded": {"kind": "failed", "why": "it failed"}}`.
+  The words can change with any version of the engine, so act on the kind.
+  The kinds are `failed`, `incomplete`, `unseen`, `version`, `withdrawn`, `asked`, `load`, `moved` (with `question`), `lacks`, `view` and `output`.
+  `incomplete` and `output` also have a `gap`, with what it is about beside it: `{"kind": "incomplete", "gap": "raced", "path": "r/x", "unit": "demo", "why": "…"}`.
+  `src/reason.rs` says of each kind and each gap what it means and what stands beside it. A gap that you do not know is one of a later engine.
+
 - `ended` is `done`, `failed`, `not_run` if another unit ended the process first, or `again` if another run in the project may have changed what the unit reads or makes since you got it.
   After `again`, the engine looks at everything anew and decides the unit once more.
   A unit that skipped itself is `done`. It is complete only if the engine watched it: then the record holds what made it skip.
@@ -167,10 +174,20 @@ Your program lives until the engine ends, so it can keep workers warm between re
   Give the answer that the run got wherever you can, also for a known question.
   A question that the engine answers can also stand alone, and the engine then looks after the run.
   Do that only if the process read it after you were asked to run the unit, and not if a warm process had read it before.
-  If the engine cannot tell that it stayed the same during the run, it says so and the unit runs once more.
+  If the engine cannot tell that it stayed the same during the run, the record is not used and the next run starts the unit.
   This happens on a first run with a file that was not there, in a directory where the unit writes, or with one below two directories in which it makes something.
   If the unit makes and removes files in a directory that it lists, give the answer to `dir_without` with their names, or it runs each time.
   It happens each time if the unit sets the times of a directory above the file, as `cp -a` and `tar` do.
+
+- A unit that ran starts again in the same run only where an output of another unit that it read is another one now: by its path, through one of your own answers, through a list that it named, or through the load of the project.
+  It does so once at most.
+  Where anything else is wrong with its record, the unit stays as it ended, also as failed.
+  Standard error then says once `<unit>: its record is not used: …` or what changed, and that the next run starts the unit.
+  What a unit wrote itself never starts it again, and neither does a directory in which another unit made something.
+
+- An answer that the run gives to one of your own questions counts until the end of the whole run.
+  Where other units ended after this one, the engine asks your program that question before the run ends, unless you said on what the answer rests.
+  Where you give another answer then, or do not know, the next run starts the unit, and this one says so.
 
 - Something can come and go again while the unit runs, and the engine then finds the same as before.
   Where it cannot rule that out, only an answer that the run gives makes a record that is used.
@@ -186,7 +203,8 @@ Your program lives until the engine ends, so it can keep workers warm between re
   It does not find it by a second name of the same file (a hard link) or by a mount.
   An output that is a link is that link; what it leads to belongs to no unit.
   A path with `..` leads nowhere while a directory before the `..` is not there, and somewhere once a unit puts something into that directory.
-  Where a unit of the run got such an answer and the path leads elsewhere when the units are settled, the engine decides the units once more in the same run, and then runs that unit.
+  Where a unit of the run got such an answer and the path leads elsewhere when the units are settled, the engine decides the units once more in the same run.
+  A unit that was kept on that answer then runs, and one that ran on it is for the next run, unless what it read is an output of another unit.
   Where that comes again, the run ends as one that read too early: run it again.
 
 - `complete` says that nothing is missing from `asked`.
@@ -220,6 +238,17 @@ Use them only if the new result is the same as one from nothing.
   Ask it in `asks`, give the answer of after the run in `asked`, and name it in `sets`.
   Then only the newest result of the unit is kept, and only while that file is there: without it, the unit begins from nothing.
   Name the output that it reads of its last run in `parts`.
+
+- `own` names the places that are the unit's own doing, for a unit that looks at what it changed itself and does not say so in `asked`:
+  `{"changed": ["r/", "r/x"], "seen": ["r/x"], "listed": ["r"], "began": 1798608000000000000, "ended": 1798608001000000000}`.
+  `changed` has each path that the unit made, changed, renamed or removed and that is no output.
+  A directory that it only made ends with `/`; any other path stands for all below it too.
+  `seen` has those of them at which it looked after that, and `listed` the directories that it made and then listed.
+  A path is where the thing really is, with no link on the way to it, from the root or absolute.
+  `began` and `ended` are moments before and after all that the unit did, in nanoseconds of the system clock.
+  Without them the time counts from when the engine gave the unit out until it heard of the end, so give them where one process runs several units one after the other.
+  Where another unit that ran at the same time changed such a place, by its own `changed` or by an output, nobody knows what this one saw: its record is not used, the run says so and names the other unit and the place, and the next run starts it.
+  The other unit loses nothing by that, and neither do two units that only write to one place.
 
 An output that is a symbolic link is kept as the link: its text is the output, and the engine never reads through it to keep it, nor writes through it to put it back.
 A link in a directory that is an output is kept the same way.
@@ -347,11 +376,12 @@ Name a program that loads the project in the same way:
 - What the load read is known only at the end of a run, and nothing keeps it for the next one.
   So the engine keeps no answer that rests on the load, also not one that rests on it through another answer: each run asks your program each such answer anew.
 - A unit that is kept on an answer that rests on the load stands only where the load holds: each answer is the same, the recorder saw all that the load used, and all of it is still as the load read it, also after a unit wrote it or the engine put an output back.
-  Where the load does not hold, standard error says `load: nothing that rests on it is kept: …` with why, your program starts anew, and the engine decides the units once more: each unit that rests on the load runs, after what it needs, and each behind it is decided again.
+  Where the load does not hold, standard error says `load: nothing that rests on it is kept: …` with why, your program starts anew, and the engine decides the units once more: each unit that was kept on the load runs, after what it needs, and each behind it is decided again.
+  A unit that ran before that stays as it ended, unless your program now answers it otherwise because of what another unit made.
   The load program starts once more beside it and ends before a unit runs. It answers nothing: the engine learns from it only what the load reads.
 - A unit can make a file anew that the load had read before, so what your program answers can come from the old one.
   Then no further unit starts, the engine waits for those that run, standard error says `load: the units are decided again: …`, and your program loads the project once more in the same run, at most three times.
-  Where that isn't enough, as with a unit that runs in each pass and writes the time, the run ends with an error that names the unit and the file, and the code 2. It never ends as a success with a result made from the old file.
+  Where that isn't enough, as with a chain of units that each make what the load reads of the next one, the run ends with an error that names the unit and the file, and the code 2. It never ends as a success with a result made from the old file.
   Only where the load program does not start or end well does nobody know what the load read: then standard error says that nobody can tell, and such a result can stay until the next run.
   Before your program starts anew, the engine ends the old process and every process that it started, so that a worker of the old one holds no lock that the new one waits for.
   Each start of your program has to say which plug-in it is within two minutes of its start, or within the seconds that `INCREMENTAL_GREETING_S` says. Else the engine ends that process and ends with an error that names it and which start it was. A load program that does not say it in time is a load that does not hold.
