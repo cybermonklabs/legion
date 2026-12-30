@@ -198,14 +198,14 @@ marked_processes_gone() {
     pid=${proc#/proc/}
     pid=${pid%/environ}
     [[ $pid != "$$" && $pid != "$check_pid" ]] || continue
+    cmdline=$(tr '\0' ' ' 2>/dev/null <"/proc/$pid/cmdline") || continue
     ((++pending))
-    printf '%s\n' "$pid"
+    printf 'pid %s: %s\n' "$pid" "$cmdline"
     if [ "$action" = term ]; then
       [ -z "${told[$pid]:-}" ] || continue
       told[$pid]=1
       kill -TERM "$pid" 2>/dev/null || true
     elif [ "$action" = kill ]; then
-      cmdline=$(tr '\0' ' ' 2>/dev/null <"/proc/$pid/cmdline") || continue
       grep -qszxF -- "CLUSTER_TEST_MARK=$mark" "$proc" || continue
       if kill -KILL "$pid" 2>/dev/null; then
         printf 'cleanup: sent KILL to pid %s after %ss of TERM grace: %s\n' \
@@ -4055,10 +4055,19 @@ write_typing_bundle() {
 }
 
 readonly cluster_test_static_parts=" start-sites all-flags seed-fetch shape-refusals prepare-seed-refusals replay-mix-schedule-refusals long-histories scrub-identity-run-job tenfold-refusals "
+# check_part_end gives the part's processes a time of their own after the TERM, and not wait_for's: a
+# part may pass the deadline of its waits before it ends, and wait_for then looks once and gives up.
+# That time ends 2 s before the proof's guard, so that a process that stays is named before the proof is
+# stopped.
 check_part_end() {
-  local label=$1 mark=$2 fake_dir=$3 check_pid=$BASHPID scan=$3/part-processes count
+  local label=$1 mark=$2 fake_dir=$3 check_pid=$BASHPID scan=$3/part-processes left=$3/part-left count end
   local -A told=()
-  wait_for "the remaining processes of part $label to end (PIDs at the last poll)" marked_processes_gone term
+  end=$(($(proof_now_ms) + cleanup_term_seconds * 1000))
+  if [ -n "$proof_deadline_ms" ] && ((end > proof_deadline_ms - 2000)); then end=$((proof_deadline_ms - 2000)); fi
+  until marked_processes_gone term >"$left"; do
+    (($(proof_now_ms) < end)) || fail "part $label: processes of the part stayed after their TERM: $(cat "$left")"
+    "$real_sleep" 0.1
+  done
   [ ! -s "$long_arguments" ] || fail "part $label: a program was given an argument over $argument_limit bytes, near the $((128 * 1024)) that the kernel takes; pass it by a file or standard input"
   if [ -s "$fake_dir/kubectl-no-ns.log" ]; then
     fail "part $label: kubectl was called without -n $ns: $(head -n 5 "$fake_dir/kubectl-no-ns.log")"
@@ -5223,6 +5232,45 @@ pass "stop_daemon stops the daemon that its one read of the pidfile names, write
   check_part_end late-child late-child "$late_dir" >"$late_dir/out"
 ) || fail "a part's end does not stop a daemon that waits for a child which it started once the TERM was sent"
 pass "a part's end stops a daemon that waits for a child which it started once the TERM was sent"
+
+(
+  slow_dir=$tmp/slow-to-end
+  mkdir -p "$slow_dir"
+  printf 1 >"$slow_dir/kubectl-count"
+  (
+    set +m
+    CLUSTER_TEST_MARK=slow-to-end setsid bash -c 'trap "trap \"\" TERM; \"\$0\" 1; exit 0" TERM; : >"$1"; while :; do "$0" 0.05; done' \
+      "$real_sleep" "$slow_dir/ready" </dev/null >/dev/null 2>&1 &
+  )
+  wait_for "the stand-in daemon to be ready for its TERM" test -e "$slow_dir/ready"
+  LEGION_PROOF_DEADLINE_MS=$(proof_now_ms)
+  proof_deadline_ms=$((LEGION_PROOF_DEADLINE_MS + 20000))
+  check_part_end slow-to-end slow-to-end "$slow_dir" >"$slow_dir/out"
+) || fail "a part's end past the deadline of its waits does not give a daemon the second that it takes to end"
+pass "a part's end past the deadline of its waits gives a daemon the second that it takes to end"
+
+(
+  stays_dir=$tmp/stays
+  mkdir -p "$stays_dir"
+  printf 1 >"$stays_dir/kubectl-count"
+  (
+    set +m
+    CLUSTER_TEST_MARK=stays setsid bash -c 'trap "" TERM; echo "$$" >"$1"; exec "$0" 61' \
+      "$real_sleep" "$stays_dir/pid" </dev/null >/dev/null 2>&1 &
+  )
+  wait_for "the stand-in that ignores TERM to have its pid written" test -s "$stays_dir/pid"
+  pid=$(cat "$stays_dir/pid")
+  LEGION_PROOF_DEADLINE_MS=$(proof_now_ms)
+  proof_deadline_ms=$((LEGION_PROOF_DEADLINE_MS + 4000))
+  rc=0
+  (check_part_end stays stays "$stays_dir") >"$stays_dir/out" 2>&1 || rc=$?
+  ended=$(proof_now_ms)
+  kill -KILL "$pid"
+  ((rc == 1)) && grep -qF "pid $pid: $real_sleep 61" "$stays_dir/out" ||
+    fail "a part's end with a process that ignores TERM exited $rc, not 1, or did not name its command: $(cat "$stays_dir/out")"
+  ((ended < proof_deadline_ms)) || fail "a part's end waited past its proof's guard for a process that ignores TERM"
+) || fail "a part's end does not fail by the name of a process that stays"
+pass "a part's end names the command of a process that stays after TERM, and fails before its proof's guard"
 
 reset_fake
 run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok" --pg-volume 6940Gi
