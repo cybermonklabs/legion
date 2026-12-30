@@ -68,12 +68,9 @@ type Refusal struct {
 }
 
 const (
-	agentTopicPrefix      = "notifications.agent."
-	roleTopicPrefix       = "notifications.role."
 	envoyTopicPrefix      = "notifications.envoy."
 	githubRateTopicPrefix = envoyTopicPrefix + "github_rate."
 	rawCITopicPrefix      = "notifications.ci."
-	githubTopicPrefix     = "notifications.github."
 )
 
 // FollowRefusal reports whether the native path takes topic for the session sessionID. It refuses

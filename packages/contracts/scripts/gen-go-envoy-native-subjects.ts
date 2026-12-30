@@ -61,7 +61,14 @@ import {
   JETSTREAM_DIRECT_GET_PREFIX,
   KV_STREAM_PREFIX,
 } from "../src/envoy-native-subjects";
-import { LEGION_NOTICE_TOPIC_PREFIX, NO_PROJECT, SUBJECT_SEGMENT_REPLACED } from "../src/subject";
+import {
+  AGENT_TOPIC_PREFIX,
+  GITHUB_TOPIC_PREFIX,
+  LEGION_NOTICE_TOPIC_PREFIX,
+  NO_PROJECT,
+  ROLE_TOPIC_PREFIX,
+  SUBJECT_SEGMENT_REPLACED,
+} from "../src/subject";
 import { goNamedValues, goRegexp, goRegexpShape, goWordList } from "./gen-go-words";
 
 export function renderEnvoyNativeSubjectsGo(): string {
@@ -241,11 +248,15 @@ const ContextOwnerMaxBytes = ${ENVOY_CONTEXT_OWNER_MAX_BYTES}
 
 var contextOwnerPattern = ${goRegexp(ENVOY_CONTEXT_OWNER_PATTERN)}
 
-// The words of other contracts the builders read: the Legion lane's prefix
-// (LEGION_NOTICE_TOPIC_PREFIX), the project-less token (NO_PROJECT), a project key
-// (PROJECT_KEY_PATTERN) and the characters a subject segment writes as _
-// (SUBJECT_SEGMENT_REPLACED).
+// The words of other contracts the builders and FollowRefusal read: the prefixes of the session
+// names (AGENT_TOPIC_PREFIX), the role lanes (ROLE_TOPIC_PREFIX), the GitHub topics
+// (GITHUB_TOPIC_PREFIX) and the Legion lane (LEGION_NOTICE_TOPIC_PREFIX), the project-less token
+// (NO_PROJECT), a project key (PROJECT_KEY_PATTERN) and the characters a subject segment writes
+// as _ (SUBJECT_SEGMENT_REPLACED).
 const (
+	agentTopicPrefix = ${JSON.stringify(AGENT_TOPIC_PREFIX)}
+	roleTopicPrefix = ${JSON.stringify(ROLE_TOPIC_PREFIX)}
+	githubTopicPrefix = ${JSON.stringify(GITHUB_TOPIC_PREFIX)}
 	legionTopicPrefix = ${JSON.stringify(LEGION_NOTICE_TOPIC_PREFIX)}
 	noProject = ${JSON.stringify(NO_PROJECT)}
 	subjectSegmentReplaced = ${replaced}
