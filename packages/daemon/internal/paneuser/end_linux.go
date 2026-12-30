@@ -95,7 +95,13 @@ func signalSession(session, uid int, signals ...syscall.Signal) (int, error) {
 	found := 0
 	for _, name := range fault.ProcNames(names) {
 		pid, err := strconv.Atoi(name)
-		if err != nil || pid <= 1 || !inSessionOf(pid, session, uid) {
+		if err != nil || pid <= 1 {
+			continue
+		}
+		if sid, err := unix.Getsid(pid); err == nil && sid != session {
+			continue
+		}
+		if !inSessionOf(pid, session, uid) {
 			continue
 		}
 		if len(signals) == 0 {

@@ -35,7 +35,7 @@ const (
 	consumerPluginMinimumVersion = "14.1.0"
 )
 
-const sessionConsumerCallTimeout = 5 * time.Second
+const sessionConsumerCallTimeout = bus.SessionConsumerCallTimeout
 
 // noGrantBackoff is how long, after a consumer call the server refused for want of a grant, every
 // registration that asks for a consumer is refused no_grant without a call to the server; the next
@@ -71,6 +71,7 @@ type sessionDeliveryOutcome struct {
 	// tells no resume point's gap.
 	toldResume *session.ToldResumePoint
 	creating   bool
+	made       bool
 	wasStopped bool
 	warnings   []string
 }
@@ -202,13 +203,15 @@ var sessionAckWaitBuild string
 var listenerSessionAckWait = listenerBuildDuration("sessionAckWaitBuild", sessionAckWaitBuild, 0)
 
 func connectSessionDelivery(urls []string, inactiveThreshold time.Duration, stream *bus.Client, logger *logging.Logger, options ...bus.ConnectOption) (*sessionDelivery, error) {
-	consumers, err := bus.ConnectSessionConsumers(urls, inactiveThreshold, logger.Slog(),
-		append([]bus.ConnectOption{bus.WithConsumerNames(stream.ConsumerNames())}, options...)...)
+	consumers, err := bus.ConnectSessionConsumers(urls, inactiveThreshold, logger.Slog(), options...)
 	if err != nil {
 		return nil, err
 	}
 	if listenerSessionAckWait > 0 {
 		consumers.SetAckWait(listenerSessionAckWait)
+	}
+	if stream != nil {
+		stream.ReadSessionConsumersThrough(consumers)
 	}
 	consumers.SetNarrowed(func(sessionID string, dropped []string, confirmed bool) {
 		attrs := []slog.Attr{slog.String("session_id", sessionID), slog.Any("topics", dropped),
@@ -298,6 +301,9 @@ func (m *sessionDelivery) confirmRegistered(ctx context.Context, d *listenerDeps
 	for {
 		repair := m.repairRegistered(ctx, d, sessionID, ackFloor, repairAfterRegistration)
 		if repair.created && !repair.gone {
+			if m.bindingHeld() {
+				m.relay.registered(sessionID, false, m.mark(), relayConsumerFloor{})
+			}
 			m.rewriteAfterCreate(ctx, d, sessionID)
 		}
 		if !m.relockAfterReconnect(ctx, sessionID, unlock, repair.lost) {
@@ -934,6 +940,7 @@ func (m *sessionDelivery) consumerAnswer(sessionID, streamID, epoch string, star
 		ackFloor:      start.AckFloor,
 		heard:         m.mark(),
 		creating:      creating,
+		made:          start.Created && !start.Adopted && !creating,
 		toldResume:    toldResume,
 	}
 }
@@ -1087,7 +1094,7 @@ func (m *sessionDelivery) runCreate(ctx context.Context, d *listenerDeps, sessio
 				landed.StartSeq, landed.Gap, landed.AckFloor = start, false, start-1
 				created = false
 			}
-			landed.Created = created
+			landed.Created, landed.Adopted = created, true
 		}
 	}
 	m.createsMu.Lock()
@@ -1116,6 +1123,9 @@ func (m *sessionDelivery) land(d *listenerDeps, sessionID string, creating *cons
 	if creating.err != nil {
 		m.logger.Warn("session consumer create failed after its registration was answered. Its next registration reports the failure",
 			slog.String("session_id", sessionID), slog.Uint64("consumer_start", creating.start.StartSeq), slog.String("error", creating.err.Error()))
+		if creating.unconfirmed && m.relay != nil {
+			m.relay.registered(sessionID, false, m.mark(), relayConsumerFloor{})
+		}
 		return
 	}
 	m.granted()
@@ -1143,6 +1153,9 @@ func (m *sessionDelivery) land(d *listenerDeps, sessionID string, creating *cons
 }
 
 func (m *sessionDelivery) rewriteAfterCreate(ctx context.Context, d *listenerDeps, sessionID string) {
+	if m.bindingHeld() {
+		return
+	}
 	_, outcome, err := d.sessions.RewriteUnchanged(ctx, sessionID, m.checkCounters.SessionConsumerRepairRewrites)
 	if outcome != session.RewriteLanded && outcome != session.RewriteEntryGone {
 		logRewriteFailed(m.logger, sessionID, outcome, err)

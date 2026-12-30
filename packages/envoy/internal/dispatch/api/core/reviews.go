@@ -5,17 +5,13 @@ import (
 	"encoding/json"
 	"fmt"
 
-	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
-
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 
@@ -223,28 +219,6 @@ func queueApprovalFacts(ctx context.Context, b *pgx.Batch, keys []string, review
 	return facts
 }
 
-func ReviewFromAnswer(selected []string, text *string) (string, *string, error) {
-	if len(selected) != 1 {
-		return "", nil, Errorf(apicode.InvalidAnswer, "an approval ask takes exactly one of Approve or Request changes")
-	}
-	reason := (*string)(nil)
-	if text != nil && strings.TrimSpace(*text) != "" {
-		trimmed := strings.TrimSpace(*text)
-		reason = &trimmed
-	}
-	switch selected[0] {
-	case docs.ApprovalOptionApprove:
-		return "approved", reason, nil
-	case docs.ApprovalOptionRequestChanges:
-		if reason == nil {
-			return "", nil, Errorf(apicode.ReasonRequired, "requesting changes requires a reason")
-		}
-		return "changes_requested", reason, nil
-	default:
-		return "", nil, Errorf(apicode.InvalidAnswer, "selected answers must be ask option labels")
-	}
-}
-
 func (s *Server) QueueApprovalReviews(
 	ctx context.Context,
 	tx pgx.Tx,
@@ -257,7 +231,9 @@ func (s *Server) QueueApprovalReviews(
 	reason *string,
 	askID *string,
 ) (*model.ArtifactReview, []*model.Event, error) {
-	documents, err := s.Deps.SpecForm.ApprovalDocuments(ctx, tx, request, document, state)
+	documents, err := docs.UnderWriteSchema(ctx, func() ([]model.AskApprovalDocument, error) {
+		return s.Deps.SpecForm.ApprovalDocuments(ctx, tx, request, document, state)
+	})
 	if err != nil {
 		return nil, nil, err
 	}

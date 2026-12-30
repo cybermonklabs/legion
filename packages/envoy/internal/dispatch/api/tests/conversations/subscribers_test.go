@@ -25,14 +25,14 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
@@ -209,7 +209,7 @@ func TestSubscribersShowADeadSessionsLastHeartbeat(t *testing.T) {
 	s := api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{Envoy: envoy.New(envoyURL)}})
 
 	response := httptest.NewRecorder()
-	rows, ok := api.ServerSubscribersOfForTest(s, response, httptest.NewRequest(http.MethodGet, "/api/v1/issues/TEST-1/subscribers", nil), api.IssueSubscriberBaseForTest("TEST-1"))
+	rows, ok := api.ServerSubscribersOfForTest(s, response, httptest.NewRequest(http.MethodGet, "/api/v1/issues/TEST-1/subscribers", nil), api.IssueSubjectsForTest("", "TEST-1")...)
 	if !ok {
 		t.Fatalf("status=%d body=%s", response.Code, response.Body.String())
 	}
@@ -245,8 +245,8 @@ func TestListIssueSubscribersAnswersACredentialThatSeesTheProject(t *testing.T) 
 	`)
 	envoyURL, listener := testserver.NewFakeListener(t, map[string][]string{
 		"planner": {
-			api.IssueSubscriberBaseForTest(key) + ".>", api.IssueSubscriberBaseForTest(hiddenKey) + ".>",
-			api.DocumentSubscriberBaseForTest(hiddenDocument.Project, hiddenDocument.Slug) + ".>",
+			contracts.LegacyDispatchIssueSubject(key, ">"), contracts.LegacyDispatchIssueSubject(hiddenKey, ">"),
+			contracts.DispatchDocumentSubject(hiddenDocument.Project, hiddenDocument.Slug, ">"),
 		},
 	}, nil)
 	handler := testserver.NewSubscribersHandler(t, database, envoyURL)
@@ -489,16 +489,16 @@ func newUnsubscribeRig(t *testing.T, options testserver.TestServerOptions) unsub
 }
 
 func unsubscribePlaces(key string, document model.Artifact) []unsubscribePlace {
-	documentBase := api.DocumentSubscriberBaseForTest(document.Project, document.Slug)
+	documentTopic := contracts.DispatchDocumentSubject(document.Project, document.Slug, ">")
 	var places []unsubscribePlace
 	for _, version := range []string{"v1", "v2"} {
 		places = append(places, unsubscribePlace{
 			name: version + " issue", path: "/api/" + version + "/issues/" + key + "/subscribers", own: core.IssueOwnerForTest(key),
-			topic: api.IssueSubscriberBaseForTest(key) + ".>", second: "notifications.dispatch.issue." + document.Project + "." + key + ".>",
+			topic: contracts.LegacyDispatchIssueSubject(key, ">"), second: "notifications.dispatch.issue." + document.Project + "." + key + ".>",
 			broader: "notifications.dispatch.issue." + document.Project + ".>",
 		}, unsubscribePlace{
 			name: version + " document", path: "/api/" + version + "/artifacts/" + document.ID + "/subscribers",
-			own: core.DocumentOwnerForTest(document.ID), topic: documentBase + ".>", second: documentBase,
+			own: core.DocumentOwnerForTest(document.ID), topic: documentTopic, second: strings.TrimSuffix(documentTopic, ".>"),
 			broader: "notifications.dispatch.document." + document.Project + ".>",
 		})
 	}
@@ -1827,8 +1827,8 @@ func TestARemovalNeedsAProvenSessionOrAPerson(t *testing.T) {
 	}
 
 	uri := testnats.URL(t)
-	bustest.ProvisionStream(t, []string{uri}, testnatsstream.Settings{})
-	client := bustest.Client(t, uri)
+	envoybustest.ProvisionStream(t, []string{uri}, testnatsstream.Settings{})
+	client := envoybustest.TestClient(t, uri)
 	ctx, cancel := context.WithCancel(context.Background())
 	stopped := make(chan struct{})
 	go func() {
@@ -1851,13 +1851,13 @@ func TestARemovalNeedsAProvenSessionOrAPerson(t *testing.T) {
 		if err != nil {
 			t.Fatalf("open JetStream: %v", err)
 		}
-		info, err := js.StreamInfo(bus.Stream)
+		info, err := js.StreamInfo(testnatsstream.NotificationsStream)
 		if err != nil {
 			t.Fatalf("read the stream: %v", err)
 		}
 		var items []contracts.Envelope
 		for seq := info.State.FirstSeq; seq != 0 && seq <= info.State.LastSeq; seq++ {
-			message, err := js.GetMsg(bus.Stream, seq)
+			message, err := js.GetMsg(testnatsstream.NotificationsStream, seq)
 			if err != nil {
 				t.Fatalf("read message %d: %v", seq, err)
 			}
@@ -1874,7 +1874,7 @@ func TestARemovalNeedsAProvenSessionOrAPerson(t *testing.T) {
 		ofIssue := 0
 		for _, item := range sent(t) {
 			switch {
-			case strings.HasPrefix(item.Topic, api.IssueSubscriberBaseForTest(fixture.Issue)+"."):
+			case strings.HasPrefix(item.Topic, contracts.LegacyDispatchIssueSubject(fixture.Issue, "")):
 				ofIssue++
 			case item.Topic == contracts.LegacyAgentSubject(session):
 				t.Errorf("the session was sent %+v", item)
@@ -1943,7 +1943,7 @@ func TestARemovalNeedsAProvenSessionOrAPerson(t *testing.T) {
 			if read.Code != http.StatusOK {
 				t.Fatalf("read the followers: status=%d body=%s", read.Code, read.Body.String())
 			}
-			return slices.Contains(apitest.FollowerSessions(apitest.DecodeBody[api.AskFollowersReadForTest](t, read).Followers), session)
+			return slices.Contains(apitest.FollowerSessions(apitest.DecodeBody[askroutes.AskFollowersRead](t, read).Followers), session)
 		}
 		follow := func(t *testing.T) {
 			t.Helper()
@@ -2023,8 +2023,8 @@ func TestUnsubscribeIssueSessionTakesAsSessionsOwnRemovalAndRefusesAnothers(t *t
 	apitest.SeedExec(t, database, "the second project made private", `
 		update projects set owner = 'alice', visibility = 'private' where key = 'HIDE'
 	`)
-	topic := api.IssueSubscriberBaseForTest(key) + ".>"
-	hiddenTopic := api.IssueSubscriberBaseForTest(hiddenKey) + ".>"
+	topic := contracts.LegacyDispatchIssueSubject(key, ">")
+	hiddenTopic := contracts.LegacyDispatchIssueSubject(hiddenKey, ">")
 	envoyURL, listener := testserver.NewFakeListener(t, map[string][]string{
 		"planner": {topic, hiddenTopic}, "watcher": {topic, hiddenTopic}, "reviewer": {topic}, "scribe": {hiddenTopic},
 	}, nil)
@@ -2141,6 +2141,44 @@ func TestUnsubscribeIssueSessionTakesAsSessionsOwnRemovalAndRefusesAnothers(t *t
 	}
 }
 
+type askedDirectory struct {
+	envoy.Directory
+	askers []envoy.Asker
+}
+
+func (d *askedDirectory) Unsubscribe(ctx context.Context, sessionID string, topics []string, asker envoy.Asker) ([]string, error) {
+	d.askers = append(d.askers, asker)
+	return d.Directory.Unsubscribe(ctx, sessionID, topics, asker)
+}
+
+func TestARemovalTellsTheDirectoryWhoAsks(t *testing.T) {
+	t.Parallel()
+	envoyURL, listener := testserver.NewFakeListener(t, nil, nil)
+	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{EnvoyURL: envoyURL})
+	directory := &askedDirectory{Directory: rig.Served.Deps.Envoy}
+	rig.Served.Deps.Envoy = directory
+	key := testserver.CreateTestIssue(t, rig.Handler, "TEST", "Issue")
+	topics := []string{contracts.LegacyDispatchIssueSubject(key, ">")}
+	listener.Mu.Lock()
+	listener.Interests = map[string][]string{"planner": topics, "watcher": topics}
+	listener.Mu.Unlock()
+	caller := testserver.NewBrokerCaller(t)
+	planner := apitest.LiveNamedToken(caller.Jkt)
+	planner.Session, planner.Projects = "planner", []string{"TEST"}
+	rig.Broker.Says("a-token-of-planner", planner)
+
+	subscribers := "/api/v2/issues/" + key + "/subscribers/"
+	own := rig.Serve(caller.Presenting(t, http.MethodDelete, subscribers+"planner", "a-token-of-planner", nil))
+	person := apitest.DispatchRequest(t, rig.Handler, http.MethodDelete, subscribers+"watcher", nil, "alice")
+	if own.Code != http.StatusAccepted || person.Code != http.StatusAccepted {
+		t.Fatalf("planner's own removal: status=%d body=%s; a person's: status=%d body=%s; want 202 each",
+			own.Code, own.Body.String(), person.Code, person.Body.String())
+	}
+	if want := []envoy.Asker{{SessionID: "planner"}, {}}; !slices.Equal(directory.askers, want) {
+		t.Fatalf("the directory was told the askers %+v, want planner and then a person: %+v", directory.askers, want)
+	}
+}
+
 func TestUnsubscribeOnV2ReadsAnEmptyChunkedBodyOnce(t *testing.T) {
 	t.Parallel()
 	envoyURL, listener := testserver.NewFakeListener(t, nil, nil)
@@ -2151,8 +2189,8 @@ func TestUnsubscribeOnV2ReadsAnEmptyChunkedBodyOnce(t *testing.T) {
 		t.Fatalf("read the project document %s: status=%d body=%s", fixture.Document, read.Code, read.Body.String())
 	}
 	document := apitest.DecodeBody[model.Artifact](t, read)
-	issueTopic := api.IssueSubscriberBaseForTest(fixture.Issue) + ".>"
-	documentTopic := api.DocumentSubscriberBaseForTest(document.Project, document.Slug) + ".>"
+	issueTopic := contracts.LegacyDispatchIssueSubject(fixture.Issue, ">")
+	documentTopic := contracts.DispatchDocumentSubject(document.Project, document.Slug, ">")
 	listener.Mu.Lock()
 	listener.Interests[apitest.BrokerTestSession] = []string{issueTopic, documentTopic}
 	listener.Mu.Unlock()
@@ -2216,8 +2254,8 @@ func TestDocumentUnsubscribeKeepsDeletedStateBeforeSessionRefusal(t *testing.T) 
 	answer := apitest.LiveJobNamedToken(caller.Jkt)
 	answer.Session = sessionA
 	rig.Broker.Says(token, answer)
-	deletedTopic := api.DocumentSubscriberBaseForTest(deleted.Project, deleted.Slug) + ".>"
-	liveTopic := api.DocumentSubscriberBaseForTest(live.Project, live.Slug) + ".>"
+	deletedTopic := contracts.DispatchDocumentSubject(deleted.Project, deleted.Slug, ">")
+	liveTopic := contracts.DispatchDocumentSubject(live.Project, live.Slug, ">")
 	original := []string{deletedTopic, liveTopic, "notifications.agent." + sessionB}
 	listener.Mu.Lock()
 	listener.Interests[sessionB] = slices.Clone(original)
@@ -2351,7 +2389,7 @@ func TestDocumentUnsubscribeKeepsDeletedStateBeforeSessionRefusal(t *testing.T) 
 	t.Run("v2-own-session-replay-after-deletion", func(t *testing.T) {
 		replayable := testserver.CreateProjectDocument(t, rig.Handler, apitest.BrokerTestProject, "Replayed subscriber notes", "# Replayed\n")
 		listener.Mu.Lock()
-		listener.Interests[sessionA] = []string{api.DocumentSubscriberBaseForTest(replayable.Project, replayable.Slug) + ".>"}
+		listener.Interests[sessionA] = []string{contracts.DispatchDocumentSubject(replayable.Project, replayable.Slug, ">")}
 		listener.Mu.Unlock()
 		remove := func() *httptest.ResponseRecorder {
 			t.Helper()
@@ -2377,8 +2415,8 @@ func TestSubscribersListMarksOnlySessionsWithOpenUnsubscribeRequest(t *testing.T
 	key := testserver.CreateTestIssue(t, bootstrap, "TEST", "Subscriber marks")
 	document := testserver.CreateProjectDocument(t, bootstrap, "TEST", "Notes", "# Notes\n")
 
-	issueTopic := api.IssueSubscriberBaseForTest(key) + ".>"
-	docTopic := api.DocumentSubscriberBaseForTest(document.Project, document.Slug) + ".>"
+	issueTopic := contracts.LegacyDispatchIssueSubject(key, ">")
+	docTopic := contracts.DispatchDocumentSubject(document.Project, document.Slug, ">")
 	envoyURL, _ := testserver.NewFakeListener(t, map[string][]string{
 		"open-session":     {issueTopic, docTopic},
 		"reported-session": {issueTopic, docTopic},
@@ -2490,18 +2528,18 @@ func newSubscriberRecords(t *testing.T) subscriberRecords {
 		insert into issues (key, project_key, number, title, created_by, rank)
 		values ('`+subscriberRecordsDiffering+`', 'REAL', 1, 'Stored issue', '{"kind":"user","id":"alice"}', 'U')
 	`)
-	legacy := api.IssueSubscriberBaseForTest(issue)
-	documentTopic := api.DocumentSubscriberBaseForTest(document.Project, document.Slug) + ".>"
+	legacy := contracts.LegacyDispatchIssueSubject(issue, ">")
+	documentTopic := contracts.DispatchDocumentSubject(document.Project, document.Slug, ">")
 	envoyURL, listener := testserver.NewFakeListener(t, map[string][]string{
-		"legacy-exact":      {legacy + ".>"},
+		"legacy-exact":      {legacy},
 		"project-exact":     {"notifications.dispatch.issue.TEST." + issue + ".>"},
 		"project-wide":      {"notifications.dispatch.issue.TEST.>"},
 		"dispatch-wide":     {"notifications.dispatch.>"},
 		"other-issue":       {"notifications.dispatch.issue.TEST-9.>", "notifications.agent.other-issue"},
 		"document-exact":    {documentTopic},
-		"unresponsive":      {legacy + ".>", documentTopic},
+		"unresponsive":      {legacy, documentTopic},
 		"stopped":           {"notifications.dispatch.issue.TEST." + issue + ".>"},
-		"unregistered":      {legacy, legacy + ".>"},
+		"unregistered":      {strings.TrimSuffix(legacy, ".>"), legacy},
 		"differing-project": {"notifications.dispatch.issue.REAL." + subscriberRecordsDiffering + ".>"},
 	}, []map[string]any{
 		{"session_id": "legacy-exact", "title": "old form", "state": envoy.StateLive, "last_seen": 1800000000006},
@@ -2685,7 +2723,7 @@ func TestTheSubscriberRouteAsksForOneTopicAndItsSessionsOnly(t *testing.T) {
 	delete(records.listener.Interests, "dispatch-wide")
 	for index := range crowd {
 		session := fmt.Sprintf("crowd-%03d", index)
-		records.listener.Interests[session] = []string{api.IssueSubscriberBaseForTest(records.crowded) + ".>"}
+		records.listener.Interests[session] = []string{contracts.LegacyDispatchIssueSubject(records.crowded, ">")}
 		records.listener.Sessions = append(records.listener.Sessions,
 			map[string]any{"session_id": session, "title": session, "state": envoy.StateLive, "last_seen": 1800000000000 + int64(index)})
 	}

@@ -14,7 +14,7 @@ import (
 )
 
 const (
-	visitListsBeforeVisits    = "20261227063100_stage_visits_check_steps_bounded.up.sql"
+	visitListsBeforeVisits    = "20261227063300_stage_visits_phase_session_end.up.sql"
 	visitListsBeforeIntervals = "20261227012600_timeline_views_layered.up.sql"
 )
 
@@ -23,10 +23,10 @@ const (
 // EDGE's.
 var visitListsProjects = []string{"TL", "NXT", "EDGE"}
 
-// TestTheVisitListsGiveTheFormerViewsRows: since 20261230045120_stage_visit_lists,
+// TestTheVisitListsGiveTheFormerViewsRows: since 20261230200058_stage_visit_lists,
 // events.stage_visits and events.issue_intervals read each issue's visits and their numbers from
 // events.stage_visit_lists, and turn off ClickHouse's rewrite of AND chains. Each gives the columns,
-// types and rows the view gave before: stage_visits as 20261227063100_stage_visits_check_steps_bounded
+// types and rows the view gave before: stage_visits as 20261227063300_stage_visits_phase_session_end
 // writes it, and issue_intervals as 20261227012600_timeline_views_layered writes it, over that
 // stage_visits. Each side is read as a copy of its statements that reads now as one moment, so the
 // columns that run to now compare too. Controls: lists that number each visit among all of its

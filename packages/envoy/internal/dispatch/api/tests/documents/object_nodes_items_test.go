@@ -29,8 +29,8 @@ func eventNaming(t *testing.T, database *store.Store, eventType, id string) int6
 
 // TestEveryAskCreateStoresItsNode holds every writer of an ask to writing its node before its row,
 // in the project of the issue or the document it is asked on, caused by its ask.opened: a
-// question on an issue (createAskFor), a question on a project document, an approval request
-// (openApprovalAsk) and the ask a settled document's new ask block opens (createAskBlock).
+// question on an issue, a question on a project document, an approval request
+// and the ask a settled document's new ask block opens.
 func TestEveryAskCreateStoresItsNode(t *testing.T) {
 	t.Parallel()
 	handler, database := testserver.NewTestHandlerWithStore(t)

@@ -725,7 +725,7 @@ func TestADeliveryExceptionIsNeverRefusedAsInProcessAndItsFailureIsLoggedOnce(t 
 			defer cancel()
 			heard, before := rig.hear(t, lane), rig.copies(t, ctx, lane)
 			other := make(chan error, 1)
-			go func() { other <- publishDeliveryException(client, item, reason, recipient) }()
+			go func() { other <- publishTestException(client, item, reason, recipient) }()
 			applied := make(chan struct{})
 			go func() {
 				defer close(applied)
@@ -736,8 +736,12 @@ func TestADeliveryExceptionIsNeverRefusedAsInProcessAndItsFailureIsLoggedOnce(t 
 			}
 			testwait.Receive(t, "the delivery outcome to finish applying", applied)
 			for _, msg := range awaitHanded(t, heard, 2) {
-				if msgID := msg.Header.Get(natsgo.MsgIdHdr); msgID != "" {
-					t.Errorf("an exception was published under Nats-Msg-Id %q, want none", msgID)
+				var exception contracts.Envelope
+				if err := json.Unmarshal(msg.Data, &exception); err != nil {
+					t.Fatalf("decode the exception on %s: %v", msg.Subject, err)
+				}
+				if msgID, want := msg.Header.Get(natsgo.MsgIdHdr), bus.KeyedMsgID(exception, lane); msgID != want {
+					t.Errorf("an exception was published under Nats-Msg-Id %q, want its own, %q", msgID, want)
 				}
 			}
 			if got := rig.copies(t, ctx, lane) - before; got != 2 {
