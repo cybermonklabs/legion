@@ -3,7 +3,7 @@ import { createContext, useContext } from "react";
 import type { Message } from "../../api/types";
 import { deliveryAttempts } from "../agents/attempts";
 import { type AgentPart, sessionPart } from "../refs/AgentName";
-import { unsentParts } from "./TargetedMessageCard";
+import { unsentParts } from "./delivery-headline";
 
 type StoredReply = Pick<Message, "deliveries" | "id" | "target">;
 
