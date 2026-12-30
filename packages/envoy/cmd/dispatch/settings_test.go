@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
-	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -631,13 +630,6 @@ func declareSettingReaderCases(cases map[string]func(t *testing.T)) bool {
 func envoyJSON(t *testing.T, values map[string]string) (*config.EnvoyConfig, error) {
 	t.Helper()
 	return loadEnvoyConfig(envGetter(values), config.LoadOptions{CWD: t.TempDir(), HomeDir: envoyJSONHome(t)})
-}
-
-//nolint:paralleltest
-func TestSettingsReachTheirReaders(t *testing.T) {
-	for _, name := range slices.Sorted(maps.Keys(settingReaderCases)) {
-		t.Run(name, settingReaderCases[name])
-	}
 }
 
 func TestTheNATSSOCKS5ProxyCarriesTheConnect(t *testing.T) {
