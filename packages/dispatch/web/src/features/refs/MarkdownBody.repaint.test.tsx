@@ -972,6 +972,85 @@ for (const held of [false, true]) {
   });
 }
 
+const TITLED_LINKS = [
+  ["a body that paints anew", "a picture link", MarkdownBody],
+  ["a body that paints anew while its reads are held", "a picture link", HeldMarkdownBody],
+  ["a body that paints anew", "a link", MarkdownBody],
+] as const;
+
+for (const [body, kind, Body] of TITLED_LINKS) {
+  const destination = "https://example.com/a";
+  const words = kind === "a link" ? "chart" : "![chart](dispatch://CORE-1/artifact/a-png@v1)";
+  const link = (title: string) => `[${words}](${destination} "${title}")`;
+  const mountTitled = (markdown: string) => {
+    const summary = spyOn(api, "getIssueSummary").mockResolvedValue(CORE_ONE);
+    const view = mountPaint(markdown, Body);
+    const links = () =>
+      Array.from(view.body.querySelectorAll<HTMLElement>(`a[href="${destination}"]`));
+    const titles = () => links().map((each) => each.getAttribute("title"));
+    const done = () => {
+      view.unmount();
+      summary.mockRestore();
+    };
+    return { done, links, titles, view };
+  };
+
+  test(`${body} keeps focus on ${kind} when an edit swaps it with one that differs only in its title`, async () => {
+    const { done, links, titles, view } = mountTitled(
+      `${link("first title")} and ${link("second title")}.`
+    );
+    try {
+      await view.waitForPaint(0);
+      await waitFor(() => expect(titles()).toEqual(["first title", "second title"]));
+      const was = links()[0];
+      was?.focus();
+      expect(document.activeElement).toBe(was);
+      await view.waitForPaint(view.rerender(`${link("second title")} and ${link("first title")}.`));
+      await waitFor(() => expect(titles()).toEqual(["second title", "first title"]));
+      expect(was?.isConnected).toBe(false);
+      expect(document.activeElement).toBe(links()[1]);
+    } finally {
+      done();
+    }
+  });
+
+  test(`${body} keeps focus on the only such ${kind.slice(2)} when an edit changes only its title`, async () => {
+    const { done, links, titles, view } = mountTitled(`Read ${link("first title")} now.`);
+    try {
+      await view.waitForPaint(0);
+      await waitFor(() => expect(titles()).toEqual(["first title"]));
+      const was = links()[0];
+      was?.focus();
+      expect(document.activeElement).toBe(was);
+      await view.waitForPaint(view.rerender(`Read ${link("second title")} now.`));
+      await waitFor(() => expect(titles()).toEqual(["second title"]));
+      expect(was?.isConnected).toBe(false);
+      expect(document.activeElement).toBe(links()[0]);
+    } finally {
+      done();
+    }
+  });
+
+  test(`${body} leaves the focus off when an edit changes only the title of the focused one of two ${kind.slice(2)}s that differ only in their title`, async () => {
+    const { done, links, titles, view } = mountTitled(
+      `${link("first title")} and ${link("second title")}.`
+    );
+    try {
+      await view.waitForPaint(0);
+      await waitFor(() => expect(titles()).toEqual(["first title", "second title"]));
+      const was = links()[0];
+      was?.focus();
+      expect(document.activeElement).toBe(was);
+      await view.waitForPaint(view.rerender(`${link("third title")} and ${link("second title")}.`));
+      await waitFor(() => expect(titles()).toEqual(["third title", "second title"]));
+      expect(was?.isConnected).toBe(false);
+      expect(document.activeElement).toBe(document.body);
+    } finally {
+      done();
+    }
+  });
+}
+
 test("a large body that paints anew across tasks keeps a focused link focused when its text grows", async () => {
   const text = (tail: string) =>
     `${list(300)}\n\nRead [a page elsewhere](https://example.com/a).${tail}`;
