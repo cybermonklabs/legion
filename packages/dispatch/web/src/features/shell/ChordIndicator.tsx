@@ -1,6 +1,7 @@
+import { innermostModal } from "@legion/design/ui";
 import { type ReactNode, useRef } from "react";
 
-import { floatLayer, openPackageDialog } from "../../components/float-layer";
+import { floatLayer } from "../../components/float-layer";
 import { useFloatEdges } from "../../hooks/useColumnEdges";
 import { useFootInset } from "../../hooks/useFootInset";
 import { card, kbdHint, textMutedOnSurface } from "../../theme/shell-classes";
@@ -16,7 +17,7 @@ export function ChordIndicator(): ReactNode {
   }
   return (
     <output
-      className={`fixed right-[calc(var(--page-end,0px)_+_1rem)] bottom-[max(var(--foot-floor),calc(var(--foot-layer-inset,0px)_+_1rem))] ${floatLayer("chord", openPackageDialog())} flex items-center gap-1 rounded-full border px-3 py-1 text-sm shadow-lg [--foot-floor:8rem] xl:[--foot-floor:4rem] ${card} ${textMutedOnSurface}`}
+      className={`fixed right-[calc(var(--page-end,0px)_+_1rem)] bottom-[max(var(--foot-floor),calc(var(--foot-layer-inset,0px)_+_1rem))] ${floatLayer("chord", innermostModal())} flex items-center gap-1 rounded-full border px-3 py-1 text-sm shadow-lg [--foot-floor:8rem] xl:[--foot-floor:4rem] ${card} ${textMutedOnSurface}`}
       data-testid="chord-indicator"
       ref={indicatorRef}
     >
