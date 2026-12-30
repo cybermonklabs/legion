@@ -158,7 +158,7 @@ func laneEvents(issue, label string, count int) []model.Event {
 	written := make([]model.Event, count)
 	for i := range written {
 		written[i] = model.Event{IssueKey: new(issue), Type: "message.created", Actor: model.Actor{Kind: "session", ID: "outbox-writer"},
-			Payload: model.Message{ID: fmt.Sprintf("%s-%s-%02d", issue, label, i), IssueKey: new(issue), Body: fmt.Sprintf("%s-%s-event-%02d", issue, label, i)}}
+			Payload: model.MessageEventPayload{Message: model.Message{ID: fmt.Sprintf("%s-%s-%02d", issue, label, i), IssueKey: new(issue), Body: fmt.Sprintf("%s-%s-event-%02d", issue, label, i)}}}
 	}
 	return written
 }
