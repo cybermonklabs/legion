@@ -44,7 +44,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Refusals: core.DocumentRefusals(
 			core.UndeclaredKeyRefusal, core.DocumentMissingRefusal, core.IssueClosedRefusal, core.DocumentDeletedRefusal, core.ArtifactNotDocumentRefusal,
 			core.DocumentPreconditionRefusal, core.QuoteAmbiguousRefusal, core.EditLostRefusal, core.TargetMissingRefusal, core.EarlierPageRefusedRefusal,
-			core.DeletedSinceReadRefusal, core.AskBlockRefusedRefusal, core.CiCheckRuleBrokenRefusal, core.CheckBranchesInvalidRefusal, core.DocumentPastSizeBoundRefusal,
+			core.DeletedSinceReadRefusal, core.DeleteCountNotReadRefusal, core.AskBlockRefusedRefusal, core.CiCheckRuleBrokenRefusal, core.CheckBranchesInvalidRefusal, core.DocumentPastSizeBoundRefusal,
 			core.DocumentLiveRefusal,
 			apicode.Refusal{Condition: apicode.EditOpInvalid, Code: apicode.InvalidOp},
 			apicode.Refusal{Condition: apicode.ReplaceFieldsInvalid, Code: apicode.ReplaceFields},

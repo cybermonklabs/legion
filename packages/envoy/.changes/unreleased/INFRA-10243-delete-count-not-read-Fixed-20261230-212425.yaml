@@ -1,0 +1,14 @@
+kind: Fixed
+body: |-
+  A write of a document's content (an edit batch, an upload over a document, a rebuild from
+  markdown or an ask's reword) that names a `delete_count` above the document's own count of
+  deletes is refused `400 DELETE_COUNT_NOT_READ`, and nothing is written. No read of the document
+  printed that count: the count only grows, and a restore keeps it. The message names the count
+  sent and the document's count, and says the count is the `Delete count:` a read prints, not the
+  number of deletes in the change. Before, the write was refused `409 DOCUMENT_DELETED_SINCE_READ`
+  with words that said the document was deleted since the read, which it was not. A count below
+  the document's still gets `409 DOCUMENT_DELETED_SINCE_READ`, and a page of an earlier build
+  still gets `409 EARLIER_PAGE_REFUSED` at any count.
+time: 2026-12-30T21:24:25Z
+custom:
+  Issue: INFRA-10243

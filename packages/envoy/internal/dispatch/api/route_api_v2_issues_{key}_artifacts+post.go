@@ -28,7 +28,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		RefusesClosedOwner: true,
 		Refusals: core.DocumentContentRefusals(
 			core.UploadBodyRefusals(core.IssueMissingRefusal, core.DocumentPreconditionRefusal, roleDocumentNameRefusal, core.DocumentDeletedRefusal,
-				core.EarlierPageRefusedRefusal, core.DeletedSinceReadRefusal)...,
+				core.EarlierPageRefusedRefusal, core.DeletedSinceReadRefusal, core.DeleteCountNotReadRefusal)...,
 		),
 	}
 })
