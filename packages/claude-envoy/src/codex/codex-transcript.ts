@@ -385,6 +385,12 @@ function isRealtimeDelegation(words: string): boolean {
 
 const NO_RECORDED_SENDER = "sender not recorded: a realtime delegation or an app-server input"
 
+const HOOK_SENDERS_NOT_RECORDED =
+  "senders not recorded: a hook, a person, another session, Dispatch or a notice"
+
+const DEVELOPER_SENDERS_NOT_RECORDED =
+  "senders not recorded: Codex, a hook, a person, another session, Dispatch or a notice"
+
 function envoyEvent(words: string, id: string, at: number, ending = ""): CodexTranscriptEvent {
   const card = agentStreamCard(words)
   return {
@@ -690,24 +696,24 @@ function contextEvents(
         },
       ]
     }
+    const unclassified = kind === undefined || kind === "unknown"
     if (role === "developer" && kind !== "generic.turn_aborted") {
       if (
         kind === "permissions.instructions" ||
-        (kind === undefined && words.trimStart().startsWith("<permissions instructions>"))
+        (unclassified && words.trimStart().startsWith("<permissions instructions>"))
       ) {
         named.push(...permissionsPaths(words))
       }
-      const origin = kind === "hooks.additional_context" ? "Codex hook" : "Codex instructions"
-      const delivered =
-        kind === "hooks.additional_context" || kind === undefined
-          ? deliveries.context(words)
-          : undefined
-      return delivered === undefined
-        ? [{ at, content: words, eventKind: "notice", id: itemId, kind: "event", origin }]
-        : hookEvents(delivered, itemId, at)
+      if (kind !== "hooks.additional_context" && !unclassified) {
+        const origin = "Codex instructions"
+        return [{ at, content: words, eventKind: "notice", id: itemId, kind: "event", origin }]
+      }
+      const delivered = deliveries.context(words)
+      if (delivered !== undefined) return hookEvents(delivered, itemId, at)
+      const origin = unclassified ? DEVELOPER_SENDERS_NOT_RECORDED : HOOK_SENDERS_NOT_RECORDED
+      return [{ at, content: words, id: itemId, kind: "event", origin }]
     }
-    const origin =
-      kind === undefined || kind === "unknown" ? legacyContextOrigin(words) : contextOrigin(kind)
+    const origin = unclassified ? legacyContextOrigin(words) : contextOrigin(kind)
     if (origin === undefined) return []
     named.push(...contextPaths(origin, words))
     const notice = noticeBody(role, kind, words)

@@ -211,6 +211,42 @@ describe("transcriptReader", () => {
     })
   const at = Date.parse("2026-11-14T00:00:00.000Z")
 
+  test("words Codex holds with no record of who sent them name who could have sent them and claim no kind: a hook's context and a developer item that Codex does not classify", () => {
+    const unrecorded = (id: string, content: string, origin: string): CodexTranscriptEvent[] => [
+      { at, content, id, kind: "event", origin },
+    ]
+    expect(
+      transcriptEvents(contextLine("developer", "Hook words.", ["hooks.additional_context"])),
+    ).toEqual(
+      unrecorded(
+        "long",
+        "Hook words.",
+        "senders not recorded: a hook, a person, another session, Dispatch or a notice",
+      ),
+    )
+    for (const kinds of [undefined, ["unknown"]]) {
+      expect(transcriptEvents(contextLine("developer", "Unclassified words.", kinds))).toEqual(
+        unrecorded(
+          "long",
+          "Unclassified words.",
+          "senders not recorded: Codex, a hook, a person, another session, Dispatch or a notice",
+        ),
+      )
+    }
+    expect(
+      transcriptEvents(contextLine("developer", "Ask first.", ["permissions.instructions"])),
+    ).toEqual([
+      {
+        at,
+        content: "Ask first.",
+        eventKind: "notice",
+        id: "long",
+        kind: "event",
+        origin: "Codex instructions",
+      },
+    ])
+  })
+
   // If this test fails because it is brittle, delete it.
   test("a hook prompt of 1,000,040 characters whose run id never closes is read within 1,000 ms", () => {
     const words = `<hook_prompt hook_run_id="${"a".repeat(1_000_000)}</hook_prompt>`
@@ -497,7 +533,7 @@ describe("transcriptReader", () => {
   })
 
   // If this test fails because it is brittle, delete it.
-  test("a hook context of 1,320,142 characters the session's inbox kept no record of is one row of the hook's, read within 1,000 ms", () => {
+  test("a hook context of 1,320,142 characters the session's inbox kept no record of is one row whose senders are not recorded, read within 1,000 ms", () => {
     const context = inboxContext([{ content: longWords, dispatchMessageId: "m1" }])
     expect(context).toHaveLength(1_320_142)
     const line = contextLine("developer", context, ["hooks.additional_context"])
@@ -510,10 +546,9 @@ describe("transcriptReader", () => {
       {
         at,
         content: context,
-        eventKind: "notice",
         id: "long",
         kind: "event",
-        origin: "Codex hook",
+        origin: "senders not recorded: a hook, a person, another session, Dispatch or a notice",
       },
     ])
     expect(took).toBeLessThan(1_000)
@@ -706,10 +741,9 @@ describe("the sender of a row this plugin delivered", () => {
       {
         at,
         content: context,
-        eventKind: "notice",
         id: "hook",
         kind: "event",
-        origin: "Codex hook",
+        origin: "senders not recorded: a hook, a person, another session, Dispatch or a notice",
       },
     ])
   })
