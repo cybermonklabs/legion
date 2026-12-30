@@ -1,0 +1,36 @@
+# nats-dispatch-listener-keeps-dispatchs-grant: the entry of the listener beside Dispatch starts from Dispatch's whole grant, so it holds every right that its kind leaves out but the write of the private projects.
+# package: ./internal/cipher/natscallout/
+# must fail: TestDispatchsAppAndTheListenerBesideItEachHoldTheirOwnRightsAlone/publish/dispatchs-lane
+# must fail: TestDispatchsAppAndTheListenerBesideItEachHoldTheirOwnRightsAlone/publish/githubs-lane
+# must fail: TestDispatchsAppAndTheListenerBesideItEachHoldTheirOwnRightsAlone/publish/the-ci-lane
+# must fail: TestDispatchsAppAndTheListenerBesideItEachHoldTheirOwnRightsAlone/publish/dispatchs-voice-at-the-role-service
+# must fail: TestDispatchsAppAndTheListenerBesideItEachHoldTheirOwnRightsAlone/publish/the-write-of-the-privacy-answer
+# must fail: TestDispatchsAppAndTheListenerBesideItEachHoldTheirOwnRightsAlone/publish/the-document-rooms
+# must fail: TestDispatchsAppAndTheListenerBesideItEachHoldTheirOwnRightsAlone/publish/the-live-view-of-agents
+# must fail: TestDispatchsAppAndTheListenerBesideItEachHoldTheirOwnRightsAlone/publish/the-answers-about-a-sessions-rights
+# must fail: TestDispatchsAppAndTheListenerBesideItEachHoldTheirOwnRightsAlone/publish/the-question-about-a-sessions-rights
+# must fail: TestDispatchsAppAndTheListenerBesideItEachHoldTheirOwnRightsAlone/publish/dispatchs-readers
+# must fail: TestDispatchsAppAndTheListenerBesideItEachHoldTheirOwnRightsAlone/publish/the-merge-bots-reader
+# must fail: TestDispatchsAppAndTheListenerBesideItEachHoldTheirOwnRightsAlone/publish/the-webhook-redelivery-sweep
+# must fail: TestDispatchsAppAndTheListenerBesideItEachHoldTheirOwnRightsAlone/publish/the-control-store
+# must fail: TestDispatchsAppAndTheListenerBesideItEachHoldTheirOwnRightsAlone/publish/the-reads-of-presence
+# must fail: TestDispatchsAppAndTheListenerBesideItEachHoldTheirOwnRightsAlone/publish/the-records-of-ci-and-merges
+# must fail: TestDispatchsAppAndTheListenerBesideItEachHoldTheirOwnRightsAlone/publish/the-spent-proofs
+# must fail: TestDispatchsAppAndTheListenerBesideItEachHoldTheirOwnRightsAlone/publish/the-refusal-history
+# must fail: TestDispatchsAppAndTheListenerBesideItEachHoldTheirOwnRightsAlone/publish/the-last-seen-records
+# must fail: TestDispatchsAppAndTheListenerBesideItEachHoldTheirOwnRightsAlone/subscribe/dispatchs-replies
+# must fail: TestDispatchsAppAndTheListenerBesideItEachHoldTheirOwnRightsAlone/subscribe/the-document-rooms
+# must fail: TestDispatchsAppAndTheListenerBesideItEachHoldTheirOwnRightsAlone/subscribe/the-live-view-of-agents
+# must fail: TestDispatchsAppAndTheListenerBesideItEachHoldTheirOwnRightsAlone/subscribe/the-questions-about-a-sessions-rights
+# must fail: TestDispatchsAppAndTheListenerBesideItEachHoldTheirOwnRightsAlone/subscribe/the-answers-about-a-sessions-rights
+--- a/packages/envoy/natsgrant/role.go
++++ b/packages/envoy/natsgrant/role.go
+@@ -196,7 +196,7 @@
+ 	case KindDispatch:
+ 		static, privateProjects = Dispatch(machineID), PrivateProjectsWrite()
+ 	case KindDispatchListener:
+-		static, privateProjects = DispatchListener(machineID), PrivateProjectsRead()
++		static, privateProjects = Dispatch(machineID), PrivateProjectsRead()
+ 	case KindListener:
+ 		static, privateProjects = Listener(machineID), PrivateProjectsRead()
+ 	case KindWebhookListener:
