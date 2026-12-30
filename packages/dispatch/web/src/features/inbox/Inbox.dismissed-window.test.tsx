@@ -2,7 +2,7 @@ import { beforeAll, describe, expect, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: the roving-focus case dispatches a keydown in the same act as the blur, and the narrow page's history Back is a bare click with no pointer press, as the browser's own Back is to the page.
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
+import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { useRef } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { afterFrameAndTasks } from "../../__tests__/frames";
@@ -13,6 +13,7 @@ import { answerInboxDismisses } from "../../__tests__/send-answers";
 import { api } from "../../api/client";
 import { dismissedThreadsQuery } from "../../api/queries";
 import type { Comment, MyReplyRow } from "../../api/types";
+import { WINDOW_OVERSCAN } from "../../components/list/ListFrame";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { DIALOG_SCOPE } from "../shell/keymap";
@@ -43,6 +44,8 @@ import {
   layDismissedRows,
 } from "./inbox-window-fixture";
 
+const ROWS_AHEAD = WINDOW_OVERSCAN - 1;
+
 beforeAll(async () => {
   await warmMarkdownRenderer();
 });
@@ -68,7 +71,8 @@ function DismissedDrawer() {
 
 function openDismissed(
   pages: () => readonly (readonly MyReplyRow[])[],
-  where: "page" | "narrow page" | "phone page" | "drawer" = "page"
+  where: "page" | "narrow page" | "phone page" | "drawer" = "page",
+  next: { nextPage?: Promise<void>; refuses?: () => boolean } = {}
 ) {
   const pageScroll = where === "narrow page" || where === "phone page";
   const restoreViewport = pageScroll
@@ -83,6 +87,8 @@ function openDismissed(
   const listReplies = spyOn(api, "listMyReplies").mockImplementation(async ({ state, cursor }) => {
     if (state !== "dismissed") return threadsAnswer([]);
     const index = cursor === undefined ? 0 : Number(cursor.replace("page-", ""));
+    if (index > 0) await next.nextPage;
+    if (index > 0 && next.refuses?.() === true) throw new Error("the page is refused");
     const held = pages();
     const answer = threadsAnswer(held[index] ?? []);
     return index + 1 < held.length ? { ...answer, next_cursor: `page-${index + 1}` } : answer;
@@ -122,6 +128,17 @@ function openDismissed(
       restoreViewport?.();
     },
   };
+}
+
+function openItem(): string | null | undefined {
+  return document.querySelector("[data-inbox-reading-row]")?.getAttribute("data-inbox-reading-row");
+}
+
+async function openUndrawn(user: UserEvent, where: "page" | "phone page"): Promise<void> {
+  await waitFor(() => expect(rowIds()).toContain(dismissedId(1)));
+  if (where === "phone page") await user.click(shortRow(dismissedId(1)));
+  else await user.click(await screen.findByRole("button", { name: "Hide the list" }));
+  await waitFor(() => expect(openItem()).toBe(dismissedId(1)));
 }
 
 describe("the Dismissed window", () => {
@@ -503,6 +520,106 @@ describe("the Dismissed window", () => {
       await scrollDismissed(box, loadedEnd);
       await waitFor(() => expect(rowIds()).toContain(dismissedId(50)));
       expect(view.cursors()).toEqual(["page-1"]);
+    } finally {
+      view.close();
+    }
+  });
+
+  test.each([
+    ["the item the reader opened below the split width", "phone page"],
+    ["the list the reader hid", "page"],
+  ] as const)(
+    "with %s in the list's place, a step near the end of the loaded rows reads the next page once, and a step on the last of them waits for that page and goes on",
+    async (_, where) => {
+      const nextPage = Promise.withResolvers<void>();
+      const view = openDismissed(() => [dismissedThreads(40), dismissedThreads(3, 41)], where, {
+        nextPage: nextPage.promise,
+      });
+      const user = userEvent.setup();
+      try {
+        await openUndrawn(user, where);
+        for (let at = 1; at < 40; at++) {
+          expect(view.cursors()).toEqual(at + ROWS_AHEAD < 40 ? [] : ["page-1"]);
+          await user.keyboard("j");
+          await waitFor(() => expect(openItem()).toBe(dismissedId(at + 1)));
+        }
+        await user.keyboard("j");
+        await afterFrameAndTasks();
+        expect(openItem()).toBe(dismissedId(40));
+        await act(async () => nextPage.resolve());
+        await waitFor(() => expect(openItem()).toBe(dismissedId(41)));
+        await afterFrameAndTasks();
+        expect(openItem()).toBe(dismissedId(41));
+        expect(view.cursors()).toEqual(["page-1"]);
+      } finally {
+        view.close();
+      }
+    }
+  );
+
+  test("a step that waits for the next page is dropped once the reader acts in the item they are on", async () => {
+    const nextPage = Promise.withResolvers<void>();
+    const view = openDismissed(() => [dismissedThreads(3), dismissedThreads(3, 4)], "page", {
+      nextPage: nextPage.promise,
+    });
+    const user = userEvent.setup();
+    try {
+      await openUndrawn(user, "page");
+      await user.keyboard("jjj");
+      await waitFor(() => expect(openItem()).toBe(dismissedId(3)));
+      await user.click(screen.getByTestId("inbox-pane"));
+      await act(async () => nextPage.resolve());
+      await waitFor(() => expect(rowIds()).toContain(dismissedId(4)));
+      await afterFrameAndTasks();
+      expect(openItem()).toBe(dismissedId(3));
+    } finally {
+      view.close();
+    }
+  });
+
+  test("Next on the last loaded item waits for the next page with the focus on it, and keeps the focus as it goes on", async () => {
+    const nextPage = Promise.withResolvers<void>();
+    const view = openDismissed(() => [dismissedThreads(1), dismissedThreads(1, 2)], "page", {
+      nextPage: nextPage.promise,
+    });
+    const user = userEvent.setup();
+    const next = () => screen.getByRole("button", { name: "Next item" });
+    try {
+      await openUndrawn(user, "page");
+      act(() => next().focus());
+      await user.keyboard("{Enter}");
+      expect(next()).toHaveFocus();
+      await act(async () => nextPage.resolve());
+      await waitFor(() => expect(openItem()).toBe(dismissedId(2)));
+      expect(next()).toHaveFocus();
+      expect(next()).toHaveAttribute("aria-disabled", "true");
+    } finally {
+      view.close();
+    }
+  });
+
+  test("a step on the last loaded item reads the next page again where its read failed, once for each press, and the page says the read failed", async () => {
+    let refused = true;
+    const view = openDismissed(() => [dismissedThreads(2), dismissedThreads(2, 3)], "page", {
+      refuses: () => refused,
+    });
+    const user = userEvent.setup();
+    try {
+      await openUndrawn(user, "page");
+      await user.keyboard("j");
+      await waitFor(() => expect(openItem()).toBe(dismissedId(2)));
+      expect(await screen.findByText(/the page is refused/)).toBeInTheDocument();
+      expect(view.cursors()).toEqual(["page-1"]);
+      await user.keyboard("j");
+      await afterFrameAndTasks();
+      await afterFrameAndTasks();
+      expect(view.cursors()).toEqual(["page-1", "page-1"]);
+      expect(openItem()).toBe(dismissedId(2));
+      refused = false;
+      await user.keyboard("j");
+      await waitFor(() => expect(openItem()).toBe(dismissedId(3)));
+      expect(screen.queryByText(/the page is refused/)).toBeNull();
+      expect(view.cursors()).toEqual(["page-1", "page-1", "page-1"]);
     } finally {
       view.close();
     }

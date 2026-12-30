@@ -107,6 +107,7 @@ export interface InboxThreadRows {
   readonly rowsRead: RowsRead;
   readonly nextCursor: string | undefined;
   readonly showMore: (() => void) | undefined;
+  readonly readMore: () => void;
   readonly showingMore: boolean;
   readonly answersError: Error | undefined;
   readonly answersRetry: ReadRetry;
@@ -305,6 +306,7 @@ export function useInboxThreadRows({
           : (pages?.at(-1)?.next_cursor ?? undefined)
         : undefined,
     showMore: done && behind !== undefined ? () => void more.fetchNextPage() : undefined,
+    readMore: () => void more.fetchNextPage({ cancelRefetch: false }),
     showingMore: done && more.isFetchingNextPage,
   };
 }

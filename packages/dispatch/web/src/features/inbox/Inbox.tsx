@@ -256,6 +256,7 @@ import {
 } from "./sections";
 import type { PlacedRow } from "./selection-place";
 import { isSnoozed } from "./snooze";
+import { useStepPastLoaded } from "./step-past-loaded";
 import { askReplyWritten, threadReplyWritten, threadSendRefused } from "./ThreadBody";
 import { ThreadRowCard } from "./ThreadRowCard";
 import {
@@ -2422,13 +2423,34 @@ function InboxBody({
     else paneSelection.select(next);
     onFocus?.(next);
   };
+  const moreBehind = threads.showMore !== undefined;
+  const stepOnceRead = useStepPastLoaded({
+    land: ({ event, inRange }) =>
+      keepStepFocus("next", () => (inRange ? moveInRange : move)(1, event)),
+    moreBehind,
+    neighbour: paneSelection.neighbour,
+    nextCursor: threads.nextCursor,
+    readMore: threads.readMore,
+    selectedNow: paneSelection.selectedNow,
+  });
   const move = (delta: 1 | -1, event: Event, onFocus?: (id: string) => void, deferPane = false) => {
     if (!keysOnShownRow) {
       step(delta, onFocus);
       return;
     }
-    const next = paneSelection.neighbour(delta, paneSelection.selectedNow.current);
+    const from = paneSelection.selectedNow.current;
+    const next = paneSelection.neighbour(delta, from);
     if (next !== undefined) finishMove(next, event, onFocus, deferPane);
+    else if (delta === 1 && moreBehind && from !== undefined) {
+      stepOnceRead({ event, from, inRange: onFocus !== undefined });
+    }
+  };
+  const keepStepFocus = (step: "next" | "previous", go: () => void) => {
+    const button = () =>
+      paneRef.current?.querySelector<HTMLElement>(`[data-pane-head-steps] > [data-inbox-${step}]`);
+    const kept = paneAlone() && document.activeElement === button();
+    flushSync(go);
+    if (kept) button()?.focus({ preventScroll: true });
   };
 
   /** Shift changes a column's range immediately after selection; list mode waits for focus. */
@@ -3621,7 +3643,7 @@ function InboxBody({
   // reading column's width the short rows draw no Snooze of their own to hold the pick.
   const bulkSnoozeHeld = useHeldThroughAnswer(bulkSnoozing.size !== 0);
   const phoneItem = usePhoneItem(
-    (delta) => paneSelection.neighbour(delta) !== undefined,
+    (delta) => paneSelection.neighbour(delta) !== undefined || (delta === 1 && moreBehind),
     move,
     paneScroller
   );
@@ -4581,15 +4603,7 @@ function InboxBody({
     const press = (go: ((event: Event) => void) | undefined, step: "next" | "previous") =>
       go === undefined
         ? undefined
-        : (event: { currentTarget: Element; nativeEvent: Event }) => {
-            const kept = listGone && event.currentTarget === document.activeElement;
-            flushSync(() => go(event.nativeEvent));
-            if (kept) {
-              paneRef.current
-                ?.querySelector<HTMLElement>(`[data-pane-head-steps] > [data-inbox-${step}]`)
-                ?.focus({ preventScroll: true });
-            }
-          };
+        : (event: { nativeEvent: Event }) => keepStepFocus(step, () => go(event.nativeEvent));
     const paneNav: PaneItemNav = {
       listHidden: listGone,
       next: press(phoneItem.steps.next, "next"),
@@ -5007,6 +5021,7 @@ function InboxBody({
             hidden={(mode === "reading" || listHidden) && selectedRow !== undefined}
             nextCursor={threads.nextCursor}
             onNearEnd={threads.showMore}
+            openIndex={paneSelection.id === undefined ? -1 : dismissedRowIndex(paneSelection.id)}
             renderRow={(row) => renderRow(ALL_GROUP_KEY, row)}
             rowHeight={mode === "cards" ? DISMISSED_CARD_ROW_PX : DISMISSED_SHORT_ROW_PX}
             rows={drawn[0]?.rows ?? []}

@@ -358,7 +358,8 @@ If you select several rows, the selection bar dismisses them together.
 An open question has no **Dismiss** control: answer or snooze it instead.
 
 What you dismissed is in [Done](#done), newest handled first.
-The view loads the next page when you scroll near the end of the rows it has loaded.
+The view loads the next page when you scroll, or step from item to item, near the end of the rows it has loaded.
+A step past the last of them waits for that page.
 You can also choose **Show more** to load the next page.
 Choose **Move to Inbox** to put a thread back.
 A new reply from somebody else brings the thread back unread.

@@ -1,7 +1,9 @@
 /** @stack real the reader's snoozes and dismissals go to the server, and the Inbox reads what they leave */
+import { INBOX_THREAD_KINDS } from "@legion/contracts/dispatch-api-constants";
+
 import { setLiveSessions } from "./agents";
-import { createAsk, createIssue, createProject } from "./api";
-import { seedDismissedThreads } from "./dismissed-seed";
+import { createAsk, createIssue, createProject, listMyReplies } from "./api";
+import { dismissedPageQuery, pageIds, seedDismissedThreads } from "./dismissed-seed";
 import { listTrigger, pickFromList } from "./filters";
 import { nextFrames } from "./frames";
 import { inboxPane, inboxRow, paneScroller, selectedRow, selectRow } from "./inbox-pane";
@@ -272,3 +274,106 @@ test("in Done the list stands where the reader left it after it is hidden and sh
   await nextFrames(page);
   expect(await top(), "the open row is where the reader left it").toBe(before);
 });
+
+const LONG_DONE = 260;
+
+for (const { phone, width } of [
+  { phone: false, width: 1440 },
+  { phone: true, width: 390 },
+]) {
+  const undrawn = phone ? "an item open in the list's place" : "the list hidden";
+  const tag = phone ? " @phone" : "";
+  const openItem = (page: Page) => page.locator("[data-inbox-reading-row]");
+
+  const openDone = async (page: Page, item: string) => {
+    await page.setViewportSize({ height: phone ? 844 : 900, width });
+    await page.goto(`/?show=done&item=${encodeURIComponent(item)}`);
+    if (!phone) await listButton(page, "Hide the list").click();
+    await expect(openItem(page), "the item stands without its list").toHaveAttribute(
+      "data-inbox-reading-row",
+      item
+    );
+    await expect(page.locator("[data-inbox-row]").first(), "the list is not drawn").toBeHidden();
+  };
+
+  const seedLongDone = async () => {
+    await setLiveSessions([THREAD_SESSION]);
+    await createProject({ key: "HIDE", name: "Hide" });
+    const issue = await createIssue({ project: "HIDE", title: "Lease drill" });
+    await seedDismissedThreads({ count: LONG_DONE, issueKey: issue.key, prefix: "Drill" });
+    const first = await listMyReplies({ kind: INBOX_THREAD_KINDS, state: "dismissed" });
+    const loaded = pageIds(first);
+    expect(first.next_cursor, "Done is longer than its first page").toBeTruthy();
+    expect(loaded.length).toBeLessThan(LONG_DONE);
+    return loaded;
+  };
+
+  // SLOW(>=2s): 260 dismissed threads seeded, then each of them opened by one press of j.
+  test(`in Done at ${width} px with ${undrawn}, j opens each of 260 items${tag}`, async ({
+    page,
+  }) => {
+    test.setTimeout(120_000);
+    const loaded = await seedLongDone();
+    await openDone(page, loaded[0] ?? "");
+    const opened = [loaded[0] ?? ""];
+    while (opened.length < LONG_DONE) {
+      await page.keyboard.press("j");
+      const next = await page
+        .waitForFunction(
+          (was) => {
+            const now = document
+              .querySelector("[data-inbox-reading-row]")
+              ?.getAttribute("data-inbox-reading-row");
+            return now != null && now !== was ? now : null;
+          },
+          opened.at(-1),
+          { timeout: 5_000 }
+        )
+        .then((found) => found.jsonValue())
+        .catch(() => null);
+      if (next === null) break;
+      opened.push(next);
+    }
+    expect(new Set(opened).size, "the items j opened").toBe(LONG_DONE);
+  });
+
+  // SLOW(>=2s): 260 dismissed threads seeded, then the read of the second page refused, on the way to its end and on a press of j.
+  test(`in Done at ${width} px with ${undrawn}, a failed read of the next page is told in view, and j on the last loaded item reads it again and goes on${tag}`, async ({
+    page,
+  }) => {
+    const loaded = await seedLongDone();
+    let refused = 0;
+    let refuses = true;
+    await page.route("**/api/v1/me/replies?**", (route) => {
+      if (!refuses || dismissedPageQuery(route.request())?.has("cursor") !== true) {
+        return route.fallback();
+      }
+      refused += 1;
+      return route.fulfill({ json: { error: "the page is refused" }, status: 400 });
+    });
+    const last = loaded.at(-1) ?? "";
+    await openDone(page, last);
+    const told = page.locator("[data-done-dismissed-failed]");
+    await expect(told, "the page says the read failed").toBeInViewport();
+    const requests = refused;
+
+    await page.keyboard.press("j");
+    await expect
+      .poll(() => refused, { message: "j reads the page again, once", timeout: 15_000 })
+      .toBe(2 * requests);
+    await expect(told, "the page still says so").toBeInViewport();
+    await expect(openItem(page), "the item stays open").toHaveAttribute(
+      "data-inbox-reading-row",
+      last
+    );
+
+    refuses = false;
+    await page.keyboard.press("j");
+    await expect(openItem(page), "j goes on to the next page").not.toHaveAttribute(
+      "data-inbox-reading-row",
+      last
+    );
+    expect(loaded).not.toContain(await openItem(page).getAttribute("data-inbox-reading-row"));
+    await expect(told, "the page says nothing failed").toHaveCount(0);
+  });
+}

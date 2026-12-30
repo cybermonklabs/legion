@@ -22,6 +22,7 @@ import { ROW_ATTRIBUTE } from "./inbox-row";
 import { type InboxListRow, rowId } from "./list-row";
 
 const DISMISSED_ROW_GAP = 12;
+const ROWS_AHEAD = WINDOW_OVERSCAN - 1;
 
 export const DISMISSED_SHORT_ROW_PX = 58;
 export const DISMISSED_CARD_ROW_PX = 120;
@@ -51,6 +52,7 @@ interface DismissedWindowProps {
   readonly handle: RefObject<DismissedWindowHandle | null>;
   readonly nextCursor: string | undefined;
   readonly onNearEnd: (() => void) | undefined;
+  readonly openIndex: number;
   readonly renderRow: (row: InboxListRow) => ReactNode;
   readonly rowHeight: number;
   readonly rows: readonly InboxListRow[];
@@ -80,7 +82,7 @@ function useDismissedWindowOptions(
     estimateSize: () => rowHeight,
     gap: DISMISSED_ROW_GAP,
     getItemKey,
-    overscan: WINDOW_OVERSCAN - 1,
+    overscan: ROWS_AHEAD,
     scrollMargin: margin,
     useCachedMeasurements: hidden,
   };
@@ -109,6 +111,7 @@ function DismissedRows({
   nextCursor,
   onMargin,
   onNearEnd,
+  openIndex,
   renderRow,
   rows,
   virtualizer,
@@ -273,10 +276,10 @@ function DismissedRows({
   const items = virtualizer.getVirtualItems();
   const first = items[0];
   const last = items.at(-1);
-  const lastIndex = last?.index;
+  const reached = Math.max(last?.index ?? -1, openIndex === -1 ? -1 : openIndex + ROWS_AHEAD);
   useEffect(() => {
-    if (onNearEnd === undefined || lastIndex !== rows.length - 1 || nextCursor === undefined)
-      return;
+    if (onNearEnd === undefined || nextCursor === undefined) return;
+    if (reached < Math.max(0, rows.length - 1)) return;
     if (askedCursor.current === nextCursor) return;
     askedCursor.current = nextCursor;
     onNearEnd();
