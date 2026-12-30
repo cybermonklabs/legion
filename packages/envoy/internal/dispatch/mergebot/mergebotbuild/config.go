@@ -87,8 +87,7 @@ func LoadConfig(path string) (Loaded, error) {
 		return Loaded{}, fmt.Errorf("%s: cache_key_ref does not configure a cache: give remote_cache", path)
 	}
 	s := mergebot.BuildSettings{
-		Namespace: c.Namespace, TokenLabel: c.TokenLabel, Bucket: c.Bucket, Prefix: c.Prefix,
-		Worker: c.Worker.Name,
+		Namespace: c.Namespace, TokenLabel: c.TokenLabel, Worker: c.Worker.Name, Bucket: c.Bucket, Prefix: c.Prefix,
 		Parts: c.Parts, MaxObjectBytes: c.MaxObjectBytes, MaxRunBytes: c.MaxRunBytes, NativePlatform: c.NativePlatform, ArmPlatform: c.ArmPlatform,
 		BazelOptions: c.BazelOptions, RemoteCache: c.RemoteCache, CacheCredentialHelper: c.CacheCredentialHelper, WriterPin: c.WriterPin,
 	}
