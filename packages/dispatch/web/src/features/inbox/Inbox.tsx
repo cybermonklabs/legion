@@ -233,12 +233,6 @@ import { PANE_READER_MOVE } from "./pane-placement";
 import { usePaneSelection } from "./pane-selection";
 import { PhoneBackButton, PhoneShape, phoneControl } from "./phone-controls";
 import { useFoldedGroups } from "./preferences";
-import {
-  type InboxNarrowing,
-  narrowingOf,
-  useRememberedView,
-  withRemembered,
-} from "./remembered-view";
 import { ReadingPane } from "./ReadingPane";
 import { type HeadReviews, HeadReviewsContext } from "./ReadingPaneHead";
 import {
@@ -249,6 +243,12 @@ import {
   useReadingViewLanding,
 } from "./ReadingView";
 import { RowApprovalMark, RowKindIcon } from "./RowMarks";
+import {
+  type InboxNarrowing,
+  narrowingOf,
+  useRememberedView,
+  withRemembered,
+} from "./remembered-view";
 import { RowsLeftContext } from "./rows-left";
 import {
   BulkSnoozingContext,
