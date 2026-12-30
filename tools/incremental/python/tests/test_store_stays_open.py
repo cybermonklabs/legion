@@ -1,0 +1,285 @@
+"""The store stays open between the runs of one process: the next run takes the records that came since and forgets those
+that are gone, and reads no file of records again that it read before. A file of records is written once, under the digest
+of what it holds.
+
+Each session runs in a process of its own, which writes the engine's profile line after each run (`INCREMENTAL_PROFILE`):
+its count `record_files_read` says how many files of records were read, and `store_kept_open` how often a run or `asked`
+took the store that the run before left. Both count since the line before, so a run after `asked` counts both.
+"""
+
+import importlib.util
+import json
+import os
+import pathlib
+import shutil
+import subprocess
+import sys
+import time
+from typing import Any
+
+HERE = pathlib.Path(__file__).resolve().parent
+_FOUND: list[Any] = []
+
+
+def _module() -> Any:
+    if not _FOUND:
+        path = os.environ["INCREMENTAL_PYTHON_LIB"]
+        spec = importlib.util.spec_from_file_location("incremental_python", path)
+        assert spec is not None and spec.loader is not None
+        found = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(found)
+        _FOUND.append(found)
+    return _FOUND[0]
+
+
+class Host:
+    """One unit, `u0`, which reads `in` and writes `a`. It asks of `in` and of `in.TEXT`, where TEXT is what `in` holds,
+    so that the questions of its records tell them apart."""
+
+    def __init__(self, root: pathlib.Path) -> None:
+        self.root = root
+        self.ran: list[str] = []
+
+    def began(self, sink: Any) -> None:
+        self.sink = sink
+
+    def answer(self, asked: list[Any], look: int | None) -> list[Any]:
+        return [self._answer(question) for question in asked]
+
+    def _answer(self, question: Any) -> Any:
+        if "units" in question:
+            return {"value": [{"unit": "u0", "needs": []}], "complete": True}
+        if "asks" in question:
+            text = (self.root / "in").read_text()
+            return {
+                "value": {
+                    "asks": [{"file": "in"}, {"file": f"in.{text}"}],
+                    "complete": True,
+                }
+            }
+        if "may_keep" in question:
+            return "yes"
+        return {"answer": "a", "text": "", "complete": True}
+
+    def run(self, work: Any) -> None:
+        for one in work["units"]:
+            self.ran.append(one["unit"])
+            (self.root / "a").write_text((self.root / "in").read_text())
+            time.sleep(
+                0.05
+            )  # the clock of the file system has to move after the last write
+            ran = {
+                "unit": one["unit"],
+                "ended": "done",
+                "complete": True,
+                "observed_by": "plug-in",
+            }
+            self.sink.say(
+                {"ran": {**ran, "asked": [], "outputs": {"a": {"path": "a"}}}}
+            )
+        self.sink.say({"done": work["id"]})
+
+
+def settle(root: pathlib.Path, store: pathlib.Path, version: str = "1") -> list[str]:
+    """One run of the plug-in `host` of `version`, and the units that ran in it."""
+    root.mkdir(parents=True, exist_ok=True)
+    host = Host(root)
+    _module().settle(
+        does_run=True, store=str(store), root=str(root), wanted=[], jobs=1, watch=False, given=[], accepted=[],
+        command=[], name="host", version=version, host=host, loaded=[], loaded_since=(0, time.time_ns()),
+    )  # fmt: skip
+    return host.ran
+
+
+def _counts(profile: pathlib.Path) -> dict[str, int]:
+    """The counts of the engine's last profile line: what this process counted so far."""
+    lines = profile.read_text().splitlines() if profile.exists() else []
+    return json.loads(lines[-1])["profile"]["counts"] if lines else {}
+
+
+_HOLD = """
+import fcntl, sys, time
+with open(sys.argv[1], "a+b") as file:
+    fcntl.flock(file, fcntl.LOCK_EX)
+    print("held", flush=True)
+    time.sleep(float(sys.argv[2]))
+"""
+
+
+def _hold(path: pathlib.Path, seconds: float) -> subprocess.Popen[str]:
+    """Another process that holds the lock of `path` for `seconds`, once it has it, as a writer of records holds it."""
+    holder = subprocess.Popen(
+        [sys.executable, "-c", _HOLD, str(path), str(seconds)],
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    assert holder.stdout is not None and holder.stdout.readline() == "held\n"
+    return holder
+
+
+def session(where: pathlib.Path, steps: list[str]) -> list[dict[str, Any]]:
+    """Runs STEPS in this process, on the project `where/root` and the store `where/store`:
+    `in TEXT` writes `in`; `settle` runs; `other VERSION` runs once in another process, as that version of the plug-in;
+    `asked` asks what the newest record of `u0` asked; `collect AGE NEWEST` collects the store; `remove` removes the
+    store; `hold SECONDS` lets another process hold the lock of the writers of records for so long, once it has it. For
+    each `settle`: the units that ran, how many files of records were read since the run before, how often the store that
+    the run before left was taken since, and the seconds it took. For each `asked`: what it gave for `u0`."""
+    root, store, profile = (
+        where / "root",
+        where / "store",
+        pathlib.Path(os.environ["INCREMENTAL_PROFILE"]),
+    )
+    root.mkdir(parents=True, exist_ok=True)
+    said = []
+    holders: list[subprocess.Popen[str]] = []
+    for step in steps:
+        kind, _, rest = step.partition(" ")
+        if kind == "in":
+            (root / "in").write_text(rest)
+            time.sleep(0.05)
+        elif kind == "settle":
+            before, began = _counts(profile), time.monotonic()
+            ran = settle(root, store)
+            took, after = time.monotonic() - began, _counts(profile)
+            read = after.get("record_files_read", 0) - before.get(
+                "record_files_read", 0
+            )
+            kept = after.get("store_kept_open", 0) - before.get("store_kept_open", 0)
+            said.append(
+                {
+                    "ran": ran,
+                    "read": read,
+                    "kept": kept,
+                    "files": len(os.listdir(store / "records")),
+                    "took": took,
+                }
+            )
+        elif kind == "other":
+            program = f"import pathlib, test_store_stays_open as t; t.settle(pathlib.Path({str(root)!r}), pathlib.Path({str(store)!r}), {rest!r})"
+            env = {
+                name: value
+                for name, value in os.environ.items()
+                if name != "INCREMENTAL_PROFILE"
+            }
+            subprocess.run(
+                [sys.executable, "-c", program],
+                env=env,
+                check=True,
+                capture_output=True,
+            )
+        elif kind == "asked":
+            said.append({"asked": _module().asked(str(store), ["u0"]).get("u0")})
+        elif kind == "collect":
+            age, newest = rest.split()
+            _module().collect(str(store), int(age), int(newest))
+        elif kind == "remove":
+            shutil.rmtree(store)
+        elif kind == "hold":
+            holders.append(_hold(store / "last-time", float(rest)))
+        else:
+            raise ValueError(step)
+    for holder in holders:
+        holder.wait()
+    return said
+
+
+def _session(where: pathlib.Path, steps: list[str]) -> list[dict[str, Any]]:
+    """`session` in a process of its own."""
+    where.mkdir(parents=True, exist_ok=True)
+    program = f"import json, pathlib, test_store_stays_open as t; print(json.dumps(t.session(pathlib.Path({str(where)!r}), {steps!r})))"
+    env = {
+        **os.environ,
+        "PYTHONPATH": str(HERE),
+        "INCREMENTAL_PROFILE": str(where / f"profile-{time.time_ns()}.jsonl"),
+    }
+    done = subprocess.run(
+        [sys.executable, "-c", program], env=env, capture_output=True, text=True
+    )
+    assert done.returncode == 0, done.stderr
+    return json.loads(done.stdout.splitlines()[-1])
+
+
+def test_a_run_takes_a_record_that_another_process_wrote_after_the_run_before(
+    tmp_path: pathlib.Path,
+) -> None:
+    """After the first run, another process runs `u0` for the new `in`: the next run of this process keeps that result."""
+    first, second = _session(tmp_path, ["in 1", "settle", "in 2", "other 1", "settle"])
+
+    assert first["ran"] == ["u0"] and second["kept"] == 1, (first, second)
+    assert second["ran"] == [], (
+        "the record of the other process holds for `in` as it is"
+    )
+    assert second["read"] == 1, "the one file that came since is read, and no other"
+    assert (tmp_path / "root/a").read_text() == "2"
+
+
+def test_a_record_that_a_collection_took_after_the_run_before_is_not_used(
+    tmp_path: pathlib.Path,
+) -> None:
+    """Another process runs `u0` for the new `in`, and the next run of this process keeps that result. Then a collection
+    takes every record: the next run, for the same `in`, runs `u0`, as a process that opens the store anew does."""
+    steps = ["in 1", "settle", "in 2", "other 1", "settle", "collect 0 1", "settle"]
+    first, second, third = _session(tmp_path, steps)
+
+    assert first["ran"] == ["u0"] and second["ran"] == [], (first, second)
+    assert third["kept"] == 1, third
+    assert third["ran"] == ["u0"], (
+        "the record is gone, and the store that stayed open does not use it"
+    )
+    control = tmp_path / "control"
+    _session(control, steps[:-1])
+    [anew] = _session(control, ["settle"])
+    assert anew["kept"] == 0 and anew["ran"] == ["u0"], (
+        "a process that opens the store anew runs `u0` too"
+    )
+
+
+def test_a_run_whose_store_was_removed_after_the_run_before_opens_it_anew(
+    tmp_path: pathlib.Path,
+) -> None:
+    """The store is removed between two runs: the second run opens it anew, as an empty store, and runs `u0` again."""
+    first, second = _session(tmp_path, ["in 1", "settle", "remove", "settle"])
+
+    assert first["ran"] == ["u0"], first
+    assert second["kept"] == 0, (
+        "the store that stayed open could not take what came since"
+    )
+    assert second["ran"] == ["u0"], "nothing of the store that was removed is used"
+    assert (tmp_path / "store/records").is_dir()
+
+
+def test_each_run_reads_only_the_files_of_records_that_came_since_the_run_before(
+    tmp_path: pathlib.Path,
+) -> None:
+    """Twelve runs, each for another `in`, each with one file of records more. After the first, each run of the process
+    reads only those that came since the run before; a process with one run reads each file once, as before."""
+    steps = [step for number in range(12) for step in (f"in {number}", "settle")]
+    runs = _session(tmp_path, steps)
+
+    assert all(one["ran"] == ["u0"] for one in runs), runs
+    assert [one["kept"] for one in runs] == [0] + [1] * 11, runs
+    assert runs[-1]["files"] >= 12, runs
+    assert [one["read"] for one in runs[1:]] == [0] * 11, (
+        "a run has the file that it wrote, and none other came"
+    )
+    [one] = _session(tmp_path, ["in 0", "settle"])
+    assert one["kept"] == 0 and one["read"] == runs[-1]["files"], (one, runs[-1])
+
+
+def test_a_run_waits_for_another_writer_of_records_also_after_a_run_that_did_not(
+    tmp_path: pathlib.Path,
+) -> None:
+    """Another process holds the lock of the writers of records longer than a writer waits, as one that hangs: the second
+    run writes without it after a second. Then another process holds it for a short while, as one that writes: the third
+    run waits for it, as a run of a process that opens the store waits, so that their records get two times."""
+    steps = ["in 1", "settle", "hold 3", "in 2", "settle", "hold 0.9", "in 3", "settle"]
+    first, second, third = _session(tmp_path, steps)
+
+    assert [one["ran"] for one in (first, second, third)] == [["u0"]] * 3
+    assert second["took"] >= 1, "the second run waited a second, and wrote then"
+    assert third["kept"] == 1, third
+    assert third["took"] >= 0.8, "the third run waited for the other writer"
+    [anew] = _session(tmp_path, ["hold 0.9", "in 4", "settle"])
+    assert anew["kept"] == 0 and anew["took"] >= 0.8, (
+        "a process that opens the store waits too"
+    )
