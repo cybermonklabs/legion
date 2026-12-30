@@ -43,7 +43,10 @@ var (
 	listenerPrefixes = []string{ListenerUnreachablePrefix, ListenerAnsweredPrefix, ListenerAccountTokenPrefix}
 )
 
-const agentForm = `([^\s;,()/"?]+)`
+const (
+	agentForm    = `([^\s;,()/"?]+)`
+	subjectToken = `[^\s;,()/"?.]+`
+)
 
 var (
 	agentInText = regexp.MustCompile(`(?s)` +
@@ -51,14 +54,37 @@ var (
 		`|\bsession ` + agentForm + `(?: \(.*\))? (?:does not advertise|sent a delivery mode)` +
 		`|\bholder ` + agentForm + ` lapsed` +
 		`|\ba send(?: for role \S+)? to ` + agentForm +
-		`|/v1/(?:registry|sessions)/` + agentForm)
+		`|/v1/(?:registry|sessions)/` + agentForm +
+		`|\bread session ` + agentForm +
+		`|(?:` + strings.Join(subjectsEndingInAnAgent(), `|`) + `)(?:` + subjectToken + `\.)*(` + subjectToken + `)` +
+		`|\bnotifications\.envoy\.takeover\.(?:` + subjectToken + `\.){1,2}(` + subjectToken + `)\.(?:(?:handover|notice)-(` + subjectToken + `))?` +
+		`|\benvoy\.private\.direct_send\.` + subjectToken + `\.(` + subjectToken + `)` +
+		`|\$KV\.(?:envoy_interests|envoy_known_sessions|envoy_last_seen\.seen|envoy_sessions|legion_agents\.session)\.(` + subjectToken + `)`)
+
+	subjectInText = regexp.MustCompile(`\bnotifications(?:\.` + subjectToken + `)+`)
 
 	unknownSessionText = regexp.MustCompile(`^` + contracts.NoLiveSession + ` ` + agentForm +
 		`(?:; this listener does not know when it last registered)?$`)
 	unfitModeText = regexp.MustCompile(`(?s)^session ` + agentForm +
-		`( \(.*\))? (?:does not advertise \S+|sent a delivery mode that cannot be read unambiguously)$`)
+		`( \(.*\))? (?:does not advertise (?:aside|btw|steer)|sent a delivery mode that cannot be read unambiguously)$`)
 	lapsedHolderText = regexp.MustCompile(`^role (\S+) holder ` + agentForm + ` lapsed; claim retained \(last seen (?:unavailable|\d+)\)$`)
 )
+
+func subjectsEndingInAnAgent() []string {
+	prefixes := append(contracts.PerSessionFormPrefixes(), contracts.AgentTopicPrefix, "notifications.envoy.resume.")
+	for index, prefix := range prefixes {
+		prefixes[index] = `\b` + regexp.QuoteMeta(prefix)
+	}
+	return append(prefixes, `\bnotifications\.legion\.`+subjectToken+`\.agents\.`)
+}
+
+func projectsInText(text string) []string {
+	var projects []string
+	for _, subject := range subjectInText.FindAllString(text, -1) {
+		projects = append(projects, contracts.SubjectProjects(strings.TrimRight(subject, ":"))...)
+	}
+	return projects
+}
 
 func agentsInText(text string) []string {
 	var agents []string
@@ -139,7 +165,7 @@ func (names attemptNames) reasonShown(text *string, sight AgentSight) *string {
 	switch {
 	case text == nil, tellsOfNoAgent(*text), rolesend.Tell("", *text).Own, routed && *text == roleholder.UnclaimedText(role):
 		return text
-	case slices.ContainsFunc(agentsInText(*text), sight.Hides):
+	case slices.ContainsFunc(agentsInText(*text), sight.Hides), slices.ContainsFunc(projectsInText(*text), sight.hidesProject):
 		return new(withheldReason)
 	case !sight.HidesConversation(Deref(names.session)), unknownSessionText.MatchString(*text):
 		return text

@@ -35,6 +35,15 @@ func ClaimHolder(actor model.Actor, liveTitle string) string {
 	return "session " + actor.ID + " (" + title + ")"
 }
 
+const (
+	claimedWords     = " claimed this issue at "
+	livenessWords    = " and is "
+	alternativeWords = ", or "
+
+	// HoldsClaimWords stands between the holder and the issue in the refusal of a contended claim.
+	HoldsClaimWords = " holds the claim on "
+)
+
 type claimConflict struct {
 	claim      model.IssueClaim
 	liveTitle  string
@@ -46,32 +55,23 @@ type claimConflict struct {
 
 func (c *claimConflict) Error() string {
 	at := c.claim.At.UTC().Format(time.RFC3339)
-	alternative := "or any human can"
+	alternative := alternativeWords + "any human can"
 	if c.forcible {
-		alternative = "or a human can force the claim"
+		alternative = alternativeWords + "a human can force the claim"
 	}
 	if c.claim.Actor.Kind != "session" {
-		return fmt.Sprintf("%s claimed this issue at %s; ask %s to release it, %s",
-			ClaimHolder(c.claim.Actor, ""), at, c.claim.Actor.ID, alternative)
+		return ClaimHolder(c.claim.Actor, "") + claimedWords + at + "; ask " + c.claim.Actor.ID + " to release it" + alternative
 	}
+	liveness := "still running"
 	switch {
 	case c.state == envoy.StateUnresponsive && c.lastSeen.IsZero():
-		return fmt.Sprintf(
-			"%s claimed this issue at %s and is unresponsive, not gone; ask that session to release it, %s",
-			ClaimHolder(c.claim.Actor, c.liveTitle), at, alternative,
-		)
+		liveness = "unresponsive, not gone"
 	case c.state == envoy.StateUnresponsive:
-		return fmt.Sprintf(
-			"%s claimed this issue at %s and is unresponsive since %s, not gone: it keeps the claim until %s; "+
-				"ask that session to release it, %s",
-			ClaimHolder(c.claim.Actor, c.liveTitle), at,
-			c.lastSeen.UTC().Format(time.RFC3339), c.takeableAt.UTC().Format(time.RFC3339), alternative,
-		)
+		liveness = fmt.Sprintf("unresponsive since %s, not gone: it keeps the claim until %s",
+			c.lastSeen.UTC().Format(time.RFC3339), c.takeableAt.UTC().Format(time.RFC3339))
 	}
-	return fmt.Sprintf(
-		"%s claimed this issue at %s and is still running; ask that session to release it, %s",
-		ClaimHolder(c.claim.Actor, c.liveTitle), at, alternative,
-	)
+	return ClaimHolder(c.claim.Actor, c.liveTitle) + claimedWords + at + livenessWords + liveness +
+		"; ask that session to release it" + alternative
 }
 
 type IssueClaimedError struct {
@@ -129,7 +129,7 @@ func (s *Server) claimRefusalShown(r *http.Request, encoded []byte) []byte {
 }
 
 func claimSaid(sentence string) string {
-	at := max(strings.LastIndex(sentence, " claimed this issue at "), strings.LastIndex(sentence, " holds the claim on "))
+	at := max(strings.LastIndex(sentence, claimedWords), strings.LastIndex(sentence, HoldsClaimWords))
 	if at < 0 {
 		return " holds the claim"
 	}
@@ -137,10 +137,13 @@ func claimSaid(sentence string) string {
 }
 
 func claimWithoutLiveness(said string) string {
-	claimed, rest, live := strings.Cut(said, " and is ")
-	alternative := strings.LastIndex(rest, ", or ")
-	if !live || alternative < 0 {
+	claimed, rest, live := strings.Cut(said, livenessWords)
+	if !live {
 		return said
+	}
+	alternative := strings.LastIndex(rest, alternativeWords)
+	if alternative < 0 {
+		return claimed
 	}
 	return claimed + "; it can release the claim" + rest[alternative:]
 }
