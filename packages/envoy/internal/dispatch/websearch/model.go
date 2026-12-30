@@ -16,20 +16,15 @@ import (
 var _ = Register("model", newModelSearch)
 
 const (
-	// modelSearchTool is the Messages API's own search tool, which a model endpoint runs itself.
 	modelSearchTool = "web_search_20250305"
-	// modelSearchUses is how many searches one call of the model may make.
+
 	modelSearchUses = 1
-	// modelSearchTokens bounds the model's reply.
+
 	modelSearchTokens = 2048
-	// modelSearchAnswer bounds the answer the provider reads.
+
 	modelSearchAnswer = 4 << 20
 )
 
-// modelSearch searches through the command bar's own model group: the model endpoint runs the
-// search itself, as the Messages API's search tool, and the provider reads the pages out of the
-// blocks it answers with. An endpoint that serves the Messages API without that tool answers
-// ErrUnavailable, so a server configured this way says it has no web search and keeps working.
 type modelSearch struct {
 	model  agentloop.Model
 	client *http.Client
@@ -89,11 +84,9 @@ func (m modelSearch) Search(ctx context.Context, query string) ([]Result, error)
 	if err := json.Unmarshal(read, &answer); err != nil {
 		return nil, fmt.Errorf("the search's answer: %w", err)
 	}
-	return answer.pages(), nil
+	return answer.pages()
 }
 
-// modelRefusesTheTool is an endpoint that serves the Messages API and not its search tool: it
-// refuses the request, naming the tool it does not serve.
 func modelRefusesTheTool(status int, body []byte) bool {
 	if status < 400 || status >= 500 {
 		return false
@@ -101,8 +94,6 @@ func modelRefusesTheTool(status int, body []byte) bool {
 	return strings.Contains(string(body), modelSearchTool)
 }
 
-// modelSearchBody is the Messages answer: the searches the model ran, as its tool results, and
-// the text it wrote about them, whose citations name the page each sentence came from.
 type modelSearchBody struct {
 	Content []struct {
 		Type    string          `json:"type"`
@@ -119,7 +110,7 @@ type modelSearchBody struct {
 	} `json:"content"`
 }
 
-func (b modelSearchBody) pages() []Result {
+func (b modelSearchBody) pages() ([]Result, error) {
 	type page struct {
 		title string
 		text  []string
@@ -141,15 +132,23 @@ func (b modelSearchBody) pages() []Result {
 	}
 	for _, block := range b.Content {
 		if block.Type == "web_search_tool_result" {
+			var failed struct {
+				Type      string `json:"type"`
+				ErrorCode string `json:"error_code"`
+			}
+			if json.Unmarshal(block.Content, &failed) == nil && failed.Type == "web_search_tool_result_error" {
+				return nil, fmt.Errorf("the model's search tool failed: %s", failed.ErrorCode)
+			}
 			var found []struct {
 				Type  string `json:"type"`
 				URL   string `json:"url"`
 				Title string `json:"title"`
 			}
-			if err := json.Unmarshal(block.Content, &found); err == nil {
-				for _, result := range found {
-					add(result.URL, result.Title)
-				}
+			if err := json.Unmarshal(block.Content, &found); err != nil {
+				return nil, fmt.Errorf("the model's search tool answered no list of pages: %w", err)
+			}
+			for _, result := range found {
+				add(result.URL, result.Title)
 			}
 		}
 		for _, citation := range block.Citations {
@@ -164,5 +163,5 @@ func (b modelSearchBody) pages() []Result {
 		held := pages[url]
 		results = append(results, Result{Title: held.title, URL: url, Text: strings.Join(held.text, "\n\n")})
 	}
-	return results
+	return results, nil
 }

@@ -38,22 +38,25 @@ type Config struct {
 	// the operator set none.
 	Endpoint string
 	// Key reads the provider's credential on each call, so a rotation needs no restart; nil where
-	// the operator named no key file.
+	// the operator named no key file. New wraps it: a key that is blank or cannot be read sends no
+	// search and answers ErrUnavailable.
 	Key func(context.Context) (string, error)
 	// Model is the command bar's model group, for a provider that searches through the model
-	// itself; its ID is empty where the server has no model.
+	// itself; its ID is empty where the server has no model. New wraps its token as it wraps Key.
 	Model agentloop.Model
-	// HTTP is the client every call of the provider makes; nil takes one with SearchTime.
+	// HTTP is the client every call of the provider makes; nil takes one with SearchTime. New
+	// gives each provider a copy that follows no redirect, so a redirect answers as a failed
+	// search and neither the key nor the query reaches the host it names.
 	HTTP *http.Client
 }
 
-// SearchTime bounds one search, its connection, its redirects and its answer together.
+// SearchTime bounds one search, its connection and its answer together.
 const SearchTime = 20 * time.Second
 
-// ErrUnavailable is a service that answers that it serves no search, such as a model endpoint
-// that refuses the search tool. A server whose provider answers it says it has no web search and
-// keeps working.
-var ErrUnavailable = errors.New("websearch: this search service serves no search")
+// ErrUnavailable is a search the server cannot make: a key that is blank or cannot be read, or a
+// service that answers that it serves no search, such as a model endpoint that refuses the search
+// tool. A server whose provider answers it says it has no web search and keeps working.
+var ErrUnavailable = errors.New("websearch: this server has no web search")
 
 // ErrNoKind is a configuration that names a kind no build holds.
 var ErrNoKind = errors.New("websearch: no provider of this kind")
@@ -85,8 +88,29 @@ func New(cfg Config) (Provider, error) {
 		return nil, fmt.Errorf("%w: %q is no search provider, which are %s", ErrNoKind, kind, strings.Join(Kinds(), ", "))
 	}
 	cfg.Kind = kind
-	if cfg.HTTP == nil {
-		cfg.HTTP = &http.Client{Timeout: SearchTime}
+	client := http.Client{Timeout: SearchTime}
+	if cfg.HTTP != nil {
+		client = *cfg.HTTP
 	}
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	cfg.HTTP = &client
+	cfg.Key = keyed(cfg.Key)
+	cfg.Model.Endpoint.Token = keyed(cfg.Model.Endpoint.Token)
 	return build(cfg)
+}
+
+func keyed(read func(context.Context) (string, error)) func(context.Context) (string, error) {
+	if read == nil {
+		return nil
+	}
+	return func(ctx context.Context) (string, error) {
+		key, err := read(ctx)
+		switch key = strings.TrimSpace(key); {
+		case err != nil:
+			return "", fmt.Errorf("%w: the key cannot be read: %w", ErrUnavailable, err)
+		case key == "":
+			return "", fmt.Errorf("%w: the key is empty", ErrUnavailable)
+		}
+		return key, nil
+	}
 }

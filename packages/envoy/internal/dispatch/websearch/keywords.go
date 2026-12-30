@@ -5,7 +5,6 @@ import (
 	"unicode"
 )
 
-// keywordsMost is the longest a keyword query is, in words.
 const keywordsMost = 6
 
 // Keywords turns a person's question into the short keyword queries a keyword engine answers:
@@ -49,9 +48,6 @@ func searchWords(query string) []string {
 	return words
 }
 
-// searchFiller is the words a keyword engine gains nothing from: the articles, question words,
-// pronouns, auxiliaries, prepositions and conjunctions a sentence carries and a page's keywords
-// do not.
 var searchFiller = map[string]bool{
 	"a": true, "about": true, "an": true, "and": true, "any": true, "are": true, "as": true,
 	"at": true, "be": true, "been": true, "being": true, "but": true, "by": true, "can": true,

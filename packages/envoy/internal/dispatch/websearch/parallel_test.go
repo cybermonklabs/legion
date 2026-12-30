@@ -9,8 +9,6 @@ import (
 	"testing"
 )
 
-// parallelStandIn answers the shape the service's own documentation records
-// (https://docs.parallel.ai/api-reference/search/search), and keeps the request it was asked.
 type parallelStandIn struct {
 	path   string
 	key    string

@@ -9,8 +9,6 @@ import (
 	"testing"
 )
 
-// ceramicStandIn answers the shape the service's own documentation records
-// (https://docs.ceramic.ai/api-reference/search), and keeps the request it was asked.
 type ceramicStandIn struct {
 	path   string
 	bearer string

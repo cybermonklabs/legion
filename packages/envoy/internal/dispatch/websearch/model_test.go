@@ -12,8 +12,6 @@ import (
 	"github.com/sjawhar/envoy/agentloop"
 )
 
-// messagesStandIn answers the Messages API as a service that runs the search tool itself, and
-// keeps the request it was asked.
 type messagesStandIn struct {
 	path    string
 	key     string

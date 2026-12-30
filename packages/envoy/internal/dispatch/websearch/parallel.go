@@ -14,17 +14,14 @@ import (
 var _ = Register("parallel", newParallelSearch)
 
 const (
-	// parallelEndpoint is the service's own base URL, which the operator may replace.
 	parallelEndpoint = "https://api.parallel.ai"
-	// parallelMode is the search mode every call names: the quality the service serves within a
-	// second, which every one of its addresses holds.
+
 	parallelMode = "fast"
-	// parallelQueries is how many keyword queries one search carries, which the service asks for
-	// beside the objective.
+
 	parallelQueries = 3
-	// parallelChars bounds the excerpts of one search together.
+
 	parallelChars = 20000
-	// parallelAnswer bounds the answer the provider reads.
+
 	parallelAnswer = 4 << 20
 )
 
@@ -45,9 +42,6 @@ func newParallelSearch(cfg Config) (Provider, error) {
 	return parallelSearch{endpoint: endpoint, key: cfg.Key, client: cfg.HTTP}, nil
 }
 
-// Search asks the service for the pages that serve the question: the question itself as the
-// objective, and the keyword queries it holds beside it, which the service asks for as its own
-// short queries rather than the sentence.
 func (p parallelSearch) Search(ctx context.Context, query string) ([]Result, error) {
 	body, err := json.Marshal(struct {
 		Objective     string   `json:"objective"`

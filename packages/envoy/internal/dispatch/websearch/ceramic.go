@@ -14,9 +14,8 @@ import (
 var _ = Register("ceramic", newCeramicSearch)
 
 const (
-	// ceramicEndpoint is the service's own base URL, which the operator may replace.
 	ceramicEndpoint = "https://api.ceramic.ai"
-	// ceramicAnswer bounds the answer the provider reads.
+
 	ceramicAnswer = 4 << 20
 )
 
@@ -37,9 +36,6 @@ func newCeramicSearch(cfg Config) (Provider, error) {
 	return ceramicSearch{endpoint: endpoint, key: cfg.Key, client: cfg.HTTP}, nil
 }
 
-// Search asks the service for the pages holding the question's keywords. The service matches the
-// words it is given and nothing else - no synonym, no intent, no spelling correction - so the
-// search sends the question's keywords and never the sentence the person wrote.
 func (c ceramicSearch) Search(ctx context.Context, query string) ([]Result, error) {
 	keywords := Keywords(query, 1)
 	body, err := json.Marshal(struct {
@@ -85,8 +81,6 @@ func (c ceramicSearch) Search(ctx context.Context, query string) ([]Result, erro
 	return results, nil
 }
 
-// ceramicAnswerBody is the service's answer, whose pages it carries either as its own results or
-// under a result of the request.
 type ceramicAnswerBody struct {
 	Results []ceramicPage `json:"results"`
 	Result  *struct {
