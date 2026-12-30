@@ -244,7 +244,9 @@ func (l *live) handle(id json.RawMessage, method string, params json.RawMessage)
 		}
 		l.reply(id, map[string]any{"configOptions": l.options()})
 	case acp.AgentMethodSessionSetConfigOption:
-		l.update(map[string]any{"sessionUpdate": "config_option_update", "configOptions": l.options()})
+		if options := l.options(); options != nil {
+			l.update(map[string]any{"sessionUpdate": "config_option_update", "configOptions": options})
+		}
 		l.reply(id, map[string]any{"configOptions": []any{}})
 	case acp.AgentMethodSessionPrompt:
 		if refuse := l.agent.Refuse; refuse != nil {

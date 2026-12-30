@@ -399,7 +399,7 @@ func TestAClientReadsTheConversationFromBeforeARestart(t *testing.T) {
 		if again.log == before.log {
 			t.Error("the lines of the new start have the name of the old ones")
 		}
-		wantLines(t, again.earlier(), "in: Do it.", "out: Done.", "config_option_update")
+		wantLines(t, again.earlier(), "in: Do it.", "out: Done.")
 
 		cut := r.turn("m-2", "Go on.").next().(launcherwire.TurnStarted).Turn
 		r.crash()
@@ -415,7 +415,7 @@ func TestAClientReadsTheConversationFromBeforeARestart(t *testing.T) {
 		}
 		lines[text] = "in from legion"
 		killed := r.running()
-		wantLines(t, lines, "in: Do it.", "out: Done.", "in: Go on.", "config_option_update", fmt.Sprintf("begins %s for %q", killed, killed), "in from legion")
+		wantLines(t, lines, "in: Do it.", "out: Done.", "in: Go on.", fmt.Sprintf("begins %s for %q", killed, killed), "in from legion")
 		r.dies()
 		if lines := r.view("watch").earlier(); slices.ContainsFunc(lines, func(line string) bool { return strings.Contains(line, killed) }) {
 			t.Fatalf("the client has the lines\n%s\nwant none of the turn %s, whose start they do not have", strings.Join(lines, "\n"), killed)
