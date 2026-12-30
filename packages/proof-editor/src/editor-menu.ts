@@ -118,7 +118,6 @@ export class EditorMenu {
       name: trigger.getAttribute("aria-label") ?? "",
     });
     this.dom.classList.add("proof-editor-menu");
-    keepEditorFocus(this.dom);
     box.append(this.dom);
     trigger.setAttribute("aria-expanded", "true");
     box.ownerDocument.addEventListener("focusin", this.closeOnFocusElsewhere);
@@ -139,6 +138,7 @@ export class EditorMenu {
       this.choices = choices;
       this.buttons = choices.map((item, i) => {
         const button = createMenuItem(this.dom.ownerDocument, { label: item.label });
+        keepEditorFocus(button);
         button.addEventListener("click", () => {
           if (this.buttons[i] === button) this.pick(i);
         });
