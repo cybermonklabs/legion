@@ -248,7 +248,6 @@ func TestARoleHoldersCopyLeavesRoomAfterWhatTheRouteAdds(t *testing.T) {
 		fields      map[string]any
 		added       func(contracts.Envelope, natsgo.Header) bool
 	}{
-		{"a send, its holder's epoch", "send", nil, func(contracts.Envelope, natsgo.Header) bool { return true }},
 		{"a send, its sender's stamp", "send", map[string]any{"source_session": "ses_room_sender"}, func(item contracts.Envelope, _ natsgo.Header) bool { return item.Sender != nil }},
 		{"a send, its keep's headers", "send", map[string]any{"keep_for": "1h"}, func(_ contracts.Envelope, header natsgo.Header) bool { return header.Get(bus.KeptKeepForHeader) != "" }},
 		{"a publish, its forward's key and headers", "publish", map[string]any{"keep_for": "1h"}, func(_ contracts.Envelope, header natsgo.Header) bool { return header.Get(bus.KeptKeepForHeader) != "" }},

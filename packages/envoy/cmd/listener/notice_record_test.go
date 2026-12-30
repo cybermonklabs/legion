@@ -179,9 +179,10 @@ func TestARefusedLookAtTheStreamLeavesOnlyWhatTheListenerKnows(t *testing.T) {
 				t.Fatal(err)
 			}
 			claimRoleWith(t, listener.harness, holder, role, liveRoleActEntry)
-			listener.cfg.keepPublish = func(context.Context, string, contracts.Envelope, string, bus.Keep) (bus.StoredAck, error) {
-				return bus.StoredAck{}, &bus.MessageTooLargeError{Size: 2, MaxPayload: 1}
-			}
+			listener.cfg.forwardRole = inlineForward(func(string, contracts.Envelope, string, time.Duration) error {
+				return &bus.MessageTooLargeError{Size: 2, MaxPayload: 1}
+			})
+			pastTheClaim := func() { rig.holdClock(rig.now().Add(bus.KeptRoleClaimWindow + time.Second)) }
 			walk := func(step string) error {
 				t.Helper()
 				head, err := readKeptLaneHead(t.Context(), rig.client(), lane)
@@ -210,6 +211,7 @@ func TestARefusedLookAtTheStreamLeavesOnlyWhatTheListenerKnows(t *testing.T) {
 				if tried = cursor().Notice; tried.Nonce == "" {
 					t.Fatal("UNKNOWN: the unanswered letter recorded no ids, so the row tests nothing")
 				}
+				pastTheClaim()
 			}
 			head, err := readKeptLaneHead(t.Context(), rig.client(), lane)
 			if err != nil {
@@ -228,6 +230,7 @@ func TestARefusedLookAtTheStreamLeavesOnlyWhatTheListenerKnows(t *testing.T) {
 			if after := cursor(); after.Notice != tried || row.tried != (after.Claiming == kept.sequence) || after.ForwardUnconfirmed != 0 {
 				t.Errorf("after the refused look the lane's record is %+v, want the ids %+v and the claim held only where a letter was tried", after, tried)
 			}
+			pastTheClaim()
 			if err := walk("the look answered again"); err != nil {
 				t.Fatal(err)
 			}

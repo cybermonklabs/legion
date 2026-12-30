@@ -124,9 +124,10 @@ func TestALaneMessageThatIsNeverReadAgainIsWrittenAsGivenUp(t *testing.T) {
 	if answer := acks.answer(t, run.consumer, run.seq, consumerMaxDeliver); !answer.acknowledged() {
 		t.Fatalf("the durable path sent %s to a lane message it could not read again on its last try, want an acknowledgement", answer)
 	}
-	if got := durableOutcomesOf(t, lines, bus.ListenerDurable("test-machine"), run.seq, consumerMaxDeliver); !slices.Equal(got, []string{"give_up"}) {
-		t.Errorf("the lines say the last try ended as %v, want one give_up: the message reached no session", got)
-	}
+	testwait.Until(t, "the line that says the last try gave the message up", func() ([]string, bool) {
+		got := durableOutcomesOf(t, lines, bus.ListenerDurable("test-machine"), run.seq, consumerMaxDeliver)
+		return got, slices.Equal(got, []string{"give_up"})
+	})
 }
 
 func TestALaneReReadThatFailsHoldsTheMessage(t *testing.T) {

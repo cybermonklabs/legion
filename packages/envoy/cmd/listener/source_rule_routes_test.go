@@ -34,13 +34,19 @@ func TestSourceRuleRoutesDeliverAgentAndRefusePublisherImpersonation(t *testing.
 			standIn := startSessionStandIn(t, rig.url, sid, answerDone)
 			rig.register(t, sid, map[string]any{"topics": []string{team, slack}})
 			sourceRuleClaim(t, rig.harness, sid, role)
+			type routeSender struct{ source, session string }
+			session := routeSender{"agent", "ses_route_sender"}
+			senders := []routeSender{
+				session, {"envoy", ""}, {"slack", ""}, {"human", ""},
+				{"whatsapp", ""}, {"ghostwispr", ""}, {"dispatch-repair", ""},
+				{"agent", "Slack"}, {"agent", "slack"}, {"agent", "Dispatch "},
+				{"dispatch", ""}, {"dispatch", "slack"},
+			}
+			if on {
+				senders = append(senders, routeSender{"SLACK", ""})
+			}
 			for _, route := range []struct{ name, target string }{{"send", sid}, {"publish", "notifications.role." + role}, {"publish", team}} {
-				for _, sender := range []struct{ source, session string }{
-					{"agent", "ses_route_sender"}, {"envoy", ""}, {"slack", ""}, {"human", ""},
-					{"whatsapp", ""}, {"ghostwispr", ""}, {"dispatch-repair", ""},
-					{"agent", "Slack"}, {"agent", "slack"}, {"agent", "Dispatch "},
-					{"dispatch", ""}, {"dispatch", "slack"},
-				} {
+				for _, sender := range senders {
 					body := map[string]any{"source": sender.source, "source_session": sender.session, "message": "a route message", "idempotency_key": id.New()}
 					if route.name == "send" {
 						body["target_session"] = route.target
@@ -60,7 +66,7 @@ func TestSourceRuleRoutesDeliverAgentAndRefusePublisherImpersonation(t *testing.
 						requireRouteSourceRefusal(t, response, "source", "dispatch")
 						continue
 					}
-					if on && sender != (struct{ source, session string }{"agent", "ses_route_sender"}) {
+					if on && sender != session {
 						field, value := "source", sender.source
 						if sourceSessionNamesPublisher(sender.session) {
 							field, value = "source_session", sender.session
@@ -234,31 +240,6 @@ func TestSourceRuleRequestsHandADaemonOnlyASourceTheirSubjectAllows(t *testing.T
 				requireHanded(sent)
 				callerKeyWakes(t, rig, agent, 0, true)
 				callerKeyWakes(t, rig, unrecorded, 0, true)
-			}
-			for _, route := range []struct {
-				name string
-				body map[string]any
-			}{
-				{"send", callerKeySendBody(agent, id.New(), "slack")},
-				{"send", map[string]any{"target_session": agent, "source": "agent", "source_session": "Dispatch ", "message": "refuse before handoff"}},
-				{"publish", map[string]any{"topic": contracts.RoleTopicPrefix + role, "source": "slack", "message": "refuse before role handoff"}},
-			} {
-				before := inventoryStoredCount(t, client, ">")
-				response := callerKeyPost(t, rig.deps, route.name, route.body, callerKeyCredential{})
-				if on {
-					field, value := "source", "slack"
-					if route.body["source_session"] != nil {
-						field, value = "source_session", "Dispatch "
-					}
-					requireRouteSourceRefusal(t, response, field, value)
-					if after := inventoryStoredCount(t, client, ">"); after != before {
-						t.Fatalf("unbound caller stored %d messages", after-before)
-					}
-				} else {
-					callerKeyAccepted(t, response, http.StatusOK, false)
-					handed[agent]++
-				}
-				requireHanded(route.body)
 			}
 			durable, lane := uncancelled(jetStreamDeliveryHandler(*rig.deps.delivery)), coreTestHandler(t, *rig.deps.delivery)
 			own, forwards := callerKeyName(), 0

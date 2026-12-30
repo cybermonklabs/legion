@@ -627,6 +627,12 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		item.Role = request.Role
 		placed := placeSessionCopy(logger, &item, targetSession, request.Project, body.IdempotencyKey != "")
 		record.item = &item
+		if item.Source != "dispatch" || dispatchFieldRefusal(r, d.dispatchPrincipal, "source") == "" {
+			if refusal, field := routeSourceRefusal(d.client, item.Source, item.SourceSession, placed.subject); refusal != "" {
+				record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, refusal, field)
+				return
+			}
+		}
 		if err := item.ValidateSend(); err != nil {
 			record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, err.Error())
 			return
@@ -643,10 +649,11 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 				record.refuse(w, http.StatusForbidden, outcomeCapabilityRefused, refusal, "source")
 				return
 			}
-		}
-		if refusal, field := routeSourceRefusal(d.client, item.Source, item.SourceSession, placed.subject, item.Source == "dispatch"); refusal != "" {
-			record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, refusal, field)
-			return
+		default:
+			if refusal := publisherSourceRefusal(item.Source); refusal != "" {
+				record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, refusal, "source")
+				return
+			}
 		}
 		if refuseTooLargeToPublish(w, d, record, item, placed.msgID) {
 			return
@@ -1062,24 +1069,6 @@ func publisherSourceRefusal(source string) string {
 	return ""
 }
 
-func routeSourceRefusal(client *bus.Client, source, sourceSession, subject string, dispatchAllowed bool) (string, string) {
-	if client.SourceCheckEnabled() {
-		if strings.TrimSpace(source) == "envoy" {
-			return "source envoy is refused: only Envoy writes it; name source agent, or none", "source"
-		}
-		if !handedToNoSession(subject) && sourceForged(source, sourceSession, subject) {
-			if sourceSessionNamesPublisher(sourceSession) {
-				return fmt.Sprintf("source_session %q is a publisher's name; name a session's id, or leave source_session out", sourceSession), "source_session"
-			}
-			return fmt.Sprintf("source %q is refused on %s; name source agent, or none", source, subject), "source"
-		}
-	}
-	if dispatchAllowed {
-		return "", ""
-	}
-	return publisherSourceRefusal(source), "source"
-}
-
 func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		arrived := d.clk().Now()
@@ -1128,12 +1117,18 @@ func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		}
 		fromDispatch := dispatchFieldRefusal(r, d.dispatchPrincipal, "source") == ""
 		takenFromDispatch := request.Source == "dispatch" && fromDispatch && (request.DispatchPost != nil || keepFor > 0)
-		if strings.TrimSpace(request.Topic) == "" {
-			record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, "topic is required", "topic")
+		if refusal, field := routeSourceRefusal(d.client, request.Source, request.SourceSession, request.Topic); refusal != "" {
+			record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, refusal, field)
 			return
 		}
-		if refusal, field := routeSourceRefusal(d.client, request.Source, request.SourceSession, request.Topic, takenFromDispatch); refusal != "" {
-			record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, refusal, field)
+		if !takenFromDispatch {
+			if refusal := publisherSourceRefusal(request.Source); refusal != "" {
+				record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, refusal, "source")
+				return
+			}
+		}
+		if strings.TrimSpace(request.Topic) == "" {
+			record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, "topic is required", "topic")
 			return
 		}
 		if strings.TrimSpace(request.Message) == "" {

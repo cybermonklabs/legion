@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"slices"
 	"strings"
@@ -207,13 +208,26 @@ func handedToNoSession(subject string) bool {
 	if _, noticeLane := bus.ControllerNoticeRole(subject); noticeLane {
 		return false
 	}
-	return strings.HasPrefix(subject, contracts.LegionNoticeTopicPrefix) || isExceptionsTopic(subject)
+	return strings.HasPrefix(subject, contracts.LegionNoticeTopicPrefix) || isExceptionsTopic(subject) ||
+		bus.ListenerOwnLaneOf(subject) != "" || bus.IsReaderOwnLane(subject)
+}
+
+func routeSourceRefusal(client *bus.Client, source, sourceSession, subject string) (refusal, field string) {
+	switch {
+	case !client.SourceCheckEnabled():
+		return "", ""
+	case strings.TrimSpace(source) == "envoy":
+		return "source envoy is refused: only Envoy writes it; name source agent, or none", "source"
+	case handedToNoSession(subject) || !sourceForged(source, sourceSession, subject):
+		return "", ""
+	case sourceSessionNamesPublisher(sourceSession):
+		return fmt.Sprintf("source_session %q is a publisher's name; name a session's id, or leave source_session out", sourceSession), "source_session"
+	default:
+		return fmt.Sprintf("source %q is refused on %q; name source agent, or none", source, subject), "source"
+	}
 }
 
 func sourceDeliveryRefused(cfg listenerDeliveryHandlerConfig, message deliveryMessage, header nats.Header) bool {
-	if !cfg.client.SourceCheckEnabled() || bus.ListenerOwnLaneOf(message.subject) != "" || bus.IsReaderOwnLane(message.subject) {
-		return false
-	}
 	judged := judgeSource(cfg, message.subject, bus.KeepOf(message.subject, header).Origin, message.data)
 	if judged.reason == "" {
 		return false
