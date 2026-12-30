@@ -140,21 +140,27 @@ func (s *server) writeSessionUse(ctx context.Context, tx pgx.Tx, use store.Sessi
 	return settled, nil
 }
 
-func (s *server) tieSession(ctx context.Context, pool *store.Pool, session, person string) error {
+func (s *server) tieSession(ctx context.Context, pool *store.Pool, session, person string) (bool, error) {
 	ctx = store.WithoutBeforeCommit(asof.WithoutCut(ctx))
 	err := writeSessionTie(ctx, pool, pgx.TxOptions{BeginQuery: sessionUseBegin}, session, person)
 	if !store.ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
-		return err
+		return err == nil, err
+	}
+	if s.knownPublic(ctx, pool) {
+		reason := missedRecordReason(err)
+		s.log().Warn("dispatch: a session was not tied to its person, so the request goes on without the tie",
+			"session", session, "reason", reason, "count", s.sessionRecords.miss("tie", reason), "error", err)
+		return false, nil
 	}
 	ctx, cancel := boundedTransaction(ctx)
 	defer cancel()
 	err = writeSessionTie(ctx, pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, session, person)
 	if stoppedBeforeCommit(ctx, err) {
-		return errorf(apicode.TransactionTimeout,
+		return false, errorf(apicode.TransactionTimeout,
 			"the session's person could not be recorded within %s, so the request was not applied; retry the request",
 			serverTransactionBound)
 	}
-	return err
+	return err == nil, err
 }
 
 func writeSessionTie(ctx context.Context, pool *store.Pool, options pgx.TxOptions, session, person string) error {
