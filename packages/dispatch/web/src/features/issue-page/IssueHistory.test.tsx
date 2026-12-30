@@ -448,7 +448,7 @@ function drawHistory(
   queryClient: QueryClient;
   unmount: () => void;
 } {
-  const queryClient = new QueryClient({
+  const queryClient = new DispatchQueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
   queryClient.setQueryData(["agents"], []);

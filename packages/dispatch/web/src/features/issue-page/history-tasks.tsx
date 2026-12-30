@@ -1,7 +1,7 @@
 import { type QueryKey, type UseQueryResult, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, type RefObject, useMemo } from "react";
 
-import { readFailed } from "../../api/query-client";
+import { failedRead } from "../../api/query-client";
 import type { HandoffSummary, IssueSteps } from "../../api/types";
 import {
   pageInkText,
@@ -33,7 +33,7 @@ export function HistoryReadLine({
   const queryClient = useQueryClient();
   const handOff = useRetryHandOff(() => heading.current);
   const neverRead = standsFailed(read);
-  if (!neverRead && !readFailed(queryClient, queryKey)) return null;
+  if (!neverRead && failedRead(queryClient, queryKey) === undefined) return null;
   return (
     <DetailsErrorLine
       failure={read.errorUpdateCount}
