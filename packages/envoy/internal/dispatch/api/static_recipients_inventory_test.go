@@ -580,6 +580,13 @@ func atCommitDrivers() map[string]func(t *testing.T) atCommitCase {
 			w.must(t, http.MethodDelete, "/api/v1/issues/"+key+"/subscribers/"+atCommitNamed, nil, "alice")
 			return w.single(t, "subscription.removed", since, map[atCommitAddressee]string{sessionAddressee(atCommitNamed): "author"})
 		},
+		"requested session subscription.remove_requested": func(t *testing.T) atCommitCase {
+			w := newAtCommitWorld(t, testServerOptions{})
+			key, _ := w.issue(t)
+			event := w.brokerAppend(t, issueOwner(key).event("subscription.remove_requested",
+				model.Actor{Kind: "session", ID: atCommitNamed}, map[string]any{"session_id": atCommitNamed}))
+			return w.of(event, map[atCommitAddressee]string{sessionAddressee(atCommitNamed): "author"})
+		},
 		"named session ask.follower_added": func(t *testing.T) atCommitCase {
 			w := newAtCommitWorld(t, testServerOptions{})
 			key, _ := w.issue(t)

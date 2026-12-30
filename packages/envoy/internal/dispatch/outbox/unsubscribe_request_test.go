@@ -70,84 +70,91 @@ func TestAnUnsubscribeRequestGoesOutAsTheRemovalToItsSessionWhoeverMadeIt(t *tes
 		name       string
 		event      model.Event
 		onDocument bool
+		route      string
 		want       []string
 	}{
-		{"a person's request", unsubscribeEvent("subscription.remove_requested", person, nil), false, append(slices.Clone(issue), route, planner)},
-		{"the session's own request", unsubscribeEvent("subscription.remove_requested", itself, nil), false, append(slices.Clone(issue), planner)},
-		{"another session's request", unsubscribeEvent("subscription.remove_requested", another, nil), false, append(slices.Clone(issue), planner)},
-		{"a session's request under the person scope", unsubscribeEvent("subscription.remove_requested", underPersonScope, nil), false, append(slices.Clone(issue), route, planner)},
-		{"a request that says pending is false", unsubscribeEvent("subscription.remove_requested", itself, map[string]any{"pending": false}), false, append(slices.Clone(issue), planner)},
-		{"a person's request on a project document", unsubscribeEvent("subscription.remove_requested", person, nil), true, append(slices.Clone(document), planner)},
-		{"the session's own request on a project document", unsubscribeEvent("subscription.remove_requested", itself, nil), true, append(slices.Clone(document), planner)},
-		{"an older build's half-done request", unsubscribeEvent("subscription.remove_requested", person, map[string]any{"pending": true}), false, nil},
-		{"a removal that a person stored", unsubscribeEvent("subscription.removed", person, nil), false, append(slices.Clone(issue), route, planner)},
-		{"a removal that the session stored", unsubscribeEvent("subscription.removed", itself, nil), false, issue},
-		{"a removal that another session stored", unsubscribeEvent("subscription.removed", another, nil), false, issue},
+		{"a person's request", unsubscribeEvent("subscription.remove_requested", person, nil), false, "router", append(slices.Clone(issue), route, planner)},
+		{"a person's request for the session of the issue's route", unsubscribeEvent("subscription.remove_requested", person, nil), false, "planner", append(slices.Clone(issue), planner)},
+		{"the session's own request", unsubscribeEvent("subscription.remove_requested", itself, nil), false, "router", append(slices.Clone(issue), planner)},
+		{"another session's request", unsubscribeEvent("subscription.remove_requested", another, nil), false, "router", append(slices.Clone(issue), planner)},
+		{"a session's request under the person scope", unsubscribeEvent("subscription.remove_requested", underPersonScope, nil), false, "router", append(slices.Clone(issue), route, planner)},
+		{"a request that says pending is false", unsubscribeEvent("subscription.remove_requested", itself, map[string]any{"pending": false}), false, "router", append(slices.Clone(issue), planner)},
+		{"a person's request on a project document", unsubscribeEvent("subscription.remove_requested", person, nil), true, "router", append(slices.Clone(document), planner)},
+		{"the session's own request on a project document", unsubscribeEvent("subscription.remove_requested", itself, nil), true, "router", append(slices.Clone(document), planner)},
+		{"an older build's half-done request", unsubscribeEvent("subscription.remove_requested", person, map[string]any{"pending": true}), false, "router", nil},
+		{"a removal that a person stored", unsubscribeEvent("subscription.removed", person, nil), false, "router", append(slices.Clone(issue), route, planner)},
+		{"a removal that the session stored", unsubscribeEvent("subscription.removed", itself, nil), false, "router", issue},
+		{"a removal that another session stored", unsubscribeEvent("subscription.removed", another, nil), false, "router", issue},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			rig := newRoleRig(t)
-			seedIssue(t, rig.database, "T-1", new("session:router"))
-			event := tc.event
-			if tc.onDocument {
-				event.ArtifactID = new(seedDocument(t, rig.database, nil, "plan", person))
-			} else {
-				event.IssueKey = new("T-1")
-			}
-			event = appendEvent(t, rig.database, rig.broker, event)
-			after := appendEvent(t, rig.database, rig.broker, model.Event{
-				IssueKey: new("T-1"), Type: "issue.updated", Actor: another, Payload: map[string]any{},
+		for reading, unmarked := range map[string]bool{"with the rows its write recorded": false, "with no recorded rows": true} {
+			t.Run(tc.name+", "+reading, func(t *testing.T) {
+				t.Parallel()
+				rig := newRoleRig(t)
+				seedIssue(t, rig.database, "T-1", new("session:"+tc.route))
+				event := tc.event
+				if tc.onDocument {
+					event.ArtifactID = new(seedDocument(t, rig.database, nil, "plan", person))
+				} else {
+					event.IssueKey = new("T-1")
+				}
+				event = appendEvent(t, rig.database, rig.broker, event)
+				if unmarked {
+					unmark(t, rig.database, event.ID)
+				}
+				after := appendEvent(t, rig.database, rig.broker, model.Event{
+					IssueKey: new("T-1"), Type: "issue.updated", Actor: another, Payload: map[string]any{},
+				})
+				deps := rig.deps()
+				deps.Listen = rig.database.Pool.Listener
+				stop := runDeps(t, deps)
+				defer stop()
+				waitFor(t, "the later event published", func() bool { return publishedAt(t, rig.database, after.ID) != nil })
+				if tc.want != nil {
+					waitFor(t, "the event published", func() bool { return publishedAt(t, rig.database, event.ID) != nil })
+				} else if at := publishedAt(t, rig.database, event.ID); at != nil {
+					t.Errorf("the half-done request is marked published at %s", at)
+				}
+
+				var topics []string
+				for _, item := range sentOfEvent(t, rig, event.ID) {
+					topics = append(topics, item.Topic)
+					var sent model.Event
+					if err := json.Unmarshal([]byte(item.Payload), &sent); err != nil {
+						t.Fatalf("decode the message on %s: %v", item.Topic, err)
+					}
+					if item.EventID != fmt.Sprintf("dispatch-%d", event.ID) || sent.Type != "subscription.removed" ||
+						payloadString(sent.Payload, "session_id") != "planner" {
+						t.Errorf("the message on %s is %s of type %s for session %q, want dispatch-%d as subscription.removed for planner",
+							item.Topic, item.EventID, sent.Type, payloadString(sent.Payload, "session_id"), event.ID)
+					}
+				}
+				slices.Sort(topics)
+				want := slices.Sorted(slices.Values(tc.want))
+				if !slices.Equal(topics, want) {
+					t.Errorf("sent on %q, want %q", topics, want)
+				}
+				var stored string
+				if err := rig.database.Pool.QueryRow(t.Context(), `select type from events where id = $1`, event.ID).Scan(&stored); err != nil || stored != tc.event.Type {
+					t.Errorf("the stored type is %q (%v), want %q as written", stored, err, tc.event.Type)
+				}
+				if tc.want == nil {
+					return
+				}
+
+				chosen, err := SelectWriteDestinations(t.Context(), rig.deps(), []int64{event.ID})
+				if err != nil || len(chosen) != 1 {
+					t.Fatalf("select the write's destinations: %+v (%v)", chosen, err)
+				}
+				chosenTopics := slices.Clone(chosen[0].Subjects)
+				for _, item := range chosen[0].Items {
+					chosenTopics = append(chosenTopics, contracts.LegacyAgentSubject(item.ID))
+				}
+				slices.Sort(chosenTopics)
+				if !slices.Equal(chosenTopics, want) {
+					t.Errorf("the write's answer names %q, want %q", chosenTopics, want)
+				}
 			})
-			deps := rig.deps()
-			deps.Listen = rig.database.Pool.Listener
-			stop := runDeps(t, deps)
-			defer stop()
-			waitFor(t, "the later event published", func() bool { return publishedAt(t, rig.database, after.ID) != nil })
-			if tc.want != nil {
-				waitFor(t, "the event published", func() bool { return publishedAt(t, rig.database, event.ID) != nil })
-			} else if at := publishedAt(t, rig.database, event.ID); at != nil {
-				t.Errorf("the half-done request is marked published at %s", at)
-			}
-
-			var topics []string
-			for _, item := range sentOfEvent(t, rig, event.ID) {
-				topics = append(topics, item.Topic)
-				var sent model.Event
-				if err := json.Unmarshal([]byte(item.Payload), &sent); err != nil {
-					t.Fatalf("decode the message on %s: %v", item.Topic, err)
-				}
-				if item.EventID != fmt.Sprintf("dispatch-%d", event.ID) || sent.Type != "subscription.removed" ||
-					payloadString(sent.Payload, "session_id") != "planner" {
-					t.Errorf("the message on %s is %s of type %s for session %q, want dispatch-%d as subscription.removed for planner",
-						item.Topic, item.EventID, sent.Type, payloadString(sent.Payload, "session_id"), event.ID)
-				}
-			}
-			slices.Sort(topics)
-			want := slices.Sorted(slices.Values(tc.want))
-			if !slices.Equal(topics, want) {
-				t.Errorf("sent on %q, want %q", topics, want)
-			}
-			var stored string
-			if err := rig.database.Pool.QueryRow(t.Context(), `select type from events where id = $1`, event.ID).Scan(&stored); err != nil || stored != tc.event.Type {
-				t.Errorf("the stored type is %q (%v), want %q as written", stored, err, tc.event.Type)
-			}
-			if tc.want == nil {
-				return
-			}
-
-			chosen, err := SelectWriteDestinations(t.Context(), rig.deps(), []int64{event.ID})
-			if err != nil || len(chosen) != 1 {
-				t.Fatalf("select the write's destinations: %+v (%v)", chosen, err)
-			}
-			chosenTopics := slices.Clone(chosen[0].Subjects)
-			for _, item := range chosen[0].Items {
-				chosenTopics = append(chosenTopics, contracts.LegacyAgentSubject(item.ID))
-			}
-			slices.Sort(chosenTopics)
-			if !slices.Equal(chosenTopics, want) {
-				t.Errorf("the write's answer names %q, want %q", chosenTopics, want)
-			}
-		})
+		}
 	}
 }
 
