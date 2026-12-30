@@ -231,7 +231,7 @@ func TestOpenGivesThePoolOfEveryRequestTheWholeSharedSize(t *testing.T) {
 			want  int32
 		}{
 			{"default", PoolSizes{}, 51},
-			{"smallest", PoolSizes{Shared: new(2)}, 2},
+			{"smallest", PoolSizes{Shared: new(4)}, 4},
 		} {
 			t.Run(set.String()+"/"+tc.name, func(t *testing.T) {
 				pool := openRolePoolStore(t, dsn, WithRoles(set), WithPoolSizes(tc.sizes)).Pool
