@@ -201,6 +201,7 @@ type MismatchRecheck struct {
 // JobSpecMismatch describes a Job owned by the attempt whose observed spec differs from the expected spec.
 type JobSpecMismatch struct {
 	UID, ExpectedHash, ObservedHash, ObservedAnnotation string
+	LeaseGeneration                                     int64 `json:",omitempty"`
 }
 
 func (m *JobSpecMismatch) Error() string {

@@ -839,6 +839,8 @@ func (s *Scheduler) recordJobMismatch(ctx context.Context, attempt attemptRow, m
 		return errors.Join(mismatch, err)
 	}
 	err = duty.WatchedLeaseTransaction(ctx, s.db, func(tx pgx.Tx) error {
+		recorded := *mismatch
+		recorded.LeaseGeneration = duty.WatchedLeaseGeneration(ctx)
 		return tx.QueryRow(ctx, `
 			update codegraph_attempts a
 			set request = jsonb_set(jsonb_set(jsonb_set(a.request, '{JobManifest}', coalesce(a.request->'JobManifest', $2::jsonb)),
@@ -846,7 +848,7 @@ func (s *Scheduler) recordJobMismatch(ctx context.Context, attempt attemptRow, m
 			from codegraph_runs r
 			where a.job_name = $1 and a.run_id = r.run_id and r.state = 'open' and a.finished_at is null
 			  and (a.request->>'JobUID' is null or a.request->>'JobUID' = $4) and not (a.request ? 'JobMismatch')
-			returning a.request`, request.Name, manifest, mismatch, mismatch.UID).Scan(&request)
+			returning a.request`, request.Name, manifest, recorded, recorded.UID).Scan(&request)
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return mismatch

@@ -5,6 +5,7 @@ go_test(
     srcs = [
         "admin_test.go",
         "disk_profile_test.go",
+        "expiry_restart_test.go",
         "holds_test.go",
         "maintenance_test.go",
         "probe_test.go",
