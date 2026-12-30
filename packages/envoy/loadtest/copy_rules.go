@@ -164,7 +164,8 @@ var copyRules = map[string]copyTableRule{
 		RepoCols:     []string{"deploy_repo", "excluded_repos"},
 		IDCols:       []string{"population_authors"},
 		MetaTextCols: []string{"deploy_workflow_path", "pr_checks_workflow_path", "last_error", "updated_by", "staging_e2e_job_name", "staging_apply_job_name", "pr_checks_rollup_job_name", "production_job_names", "production_apply_step_name"},
-		Why:          "singleton deployment delivery settings",
+		Why: "singleton deployment delivery settings; the two workflow paths are files of the deploy repository, and the merges driver sends the deploy path that it reads from the copy " +
+			"(deliverySettingsOf), so the server still finds its workflow by a replaced one" + copyPathsWhy,
 	},
 	"new_issue_settings": {
 		Table:        copyRuleGlobal,
@@ -852,10 +853,12 @@ var copyRules = map[string]copyTableRule{
 		TextCols:     []string{"title", "body", "commit_messages", "head_ref", "base_ref"},
 		PKCols:       []string{"repo", "number"},
 		PrivateScrubWhere: `(
-			exists (select 1 from delivery_pull_requests d join issues i on i.key = d.issue_key where d.repo = t.repo and d.number = t.number and i.project_key = any($1::text[]))
-			or exists (select 1 from pull_request_heads h join issues i on i.key = h.issue_key where h.repo = t.repo and h.number = t.number and i.project_key = any($1::text[]))
+			exists (select 1 from delivery_pull_requests d join issues i on i.key = d.issue_key where d.repo = t.repo and d.number = t.number and (i.project_key = any($1::text[])
+				or exists (select 1 from graph_nodes gn where gn.kind = 'issue' and gn.id = i.key and gn.visibility = 'author')))
+			or exists (select 1 from pull_request_heads h join issues i on i.key = h.issue_key where h.repo = t.repo and h.number = t.number and (i.project_key = any($1::text[])
+				or exists (select 1 from graph_nodes gn where gn.kind = 'issue' and gn.id = i.key and gn.visibility = 'author')))
 		)`,
-		Why: "GitHub pull request texts by repo and number, read by the attribution of pull requests to issues; a private project's are replaced, but for head_ref and base_ref, which take the branch map of the heads they name (copyBranchColumns)",
+		Why: "GitHub pull request texts by repo and number, read by the attribution of pull requests to issues; a private project's and an author-only issue's are replaced, but for head_ref and base_ref, which take the branch map of the heads they name (copyBranchColumns)",
 	},
 	"pull_request_window_checks": {
 		Table:        copyRuleGlobal,
@@ -904,13 +907,18 @@ var copyRules = map[string]copyTableRule{
 		RepoCols:     []string{"repo"},
 		IDCols:       []string{"head_sha", "summary_sha256"},
 		MetaTextCols: []string{"conclusion", "title"},
-		Why:          "the merge window's posted verdict by repo and head (its merge-window check run), read by its evaluator (mergewindow/evaluator.go); a replica holds no pull request of its own",
+		Why: "the merge window's posted verdict by repo and head (its merge-window check run), read by its evaluator (mergewindow/evaluator.go); a replica holds no pull request of its own" + copyPathsWhy +
+			". A title that names a file, as it does where an owner is an e-mail address, names the first copied file of the same owners, as the server would write it from the copied rows, " +
+			"so it can name another file than production's title did. summary_sha256 is the digest of a summary that names production's files, " +
+			"which the copy cannot map, so the copy's first judgement of a head whose summary names a replaced file finds another summary than the posted one",
 	},
 	"merge_window_passes": {
 		Table:        copyRuleGlobal,
 		RepoCols:     []string{"repo"},
-		MetaTextCols: []string{"completed", "pending"},
-		Why:          "the merge window evaluator's pass progress by repo (mergewindow/evaluator_state.go)",
+		MetaTextCols: []string{"completed", "pending", "missing_facts"},
+		Why: "the merge window evaluator's pass progress by repo (mergewindow/evaluator_state.go), and the facts its last judgement lacked, by the name a verdict's title gives " +
+			"each, with the time each is missing from" + copyPathsWhy + ". A fact that names a file names the one merge_window_verdicts' title names, and its times move with the table's " +
+			"others (copyShifted)",
 	},
 	"merge_window_reconcile_attempts": {
 		Table:    copyRuleGlobal,
@@ -961,14 +969,16 @@ var copyRules = map[string]copyTableRule{
 		RepoCols:     []string{"repo"},
 		IDCols:       []string{"base_sha", "path"},
 		MetaTextCols: []string{"content", "unread"},
-		Why:          "the merge window's read of each repo's code owners file at its base, a file of the repository and no project's text",
+		Why: "the merge window's read of each repo's code owners file at its base; a public repository's keeps its patterns, and a private one's is written again from the copied files, with a line for " +
+			"each folder whose most common owners are not those of the folder above it, and for each file whose owners are not its folder's, so none of its patterns or comments stays; the id rule " +
+			"maps the owners, as it maps a review's; path names the file GitHub reads it from" + copyPathsWhy,
 	},
 	"pull_request_window_files": {
 		Table:        copyRuleGlobal,
 		RepoCols:     []string{"repo"},
 		IDCols:       []string{"head_sha", "base_ref", "files"},
 		MetaTextCols: []string{"unread"},
-		Why:          "the merge window's read of each pull request's changed files by repo and number, which goes with pull_request_window_facts; a replica holds no pull request of its own",
+		Why:          "the merge window's read of each pull request's changed files by repo and number, which goes with pull_request_window_facts; a replica holds no pull request of its own" + copyPathsWhy,
 	},
 	"merge_window_file_failures": {
 		Table:    copyRuleGlobal,
@@ -2180,7 +2190,7 @@ var copyRules = map[string]copyTableRule{
 		KeyCols:       []string{"project_key"},
 		TextCols:      []string{"commit", "files"},
 		PKCols:        []string{"id"},
-		Why:           "a project's architecture snapshots, unique by project and commit, which a replica inside the same project cannot hold twice; kept once and read by the architecture routes; a private project's text is replaced",
+		Why:           "a project's architecture snapshots, unique by project and commit, which a replica inside the same project cannot hold twice; kept once and read by the architecture routes; a private project's text is replaced, and so are the file names that key it" + copyPathsWhy,
 	},
 	"components": {
 		Table:         copyRuleGlobal,
@@ -2688,7 +2698,7 @@ var copyRules = map[string]copyTableRule{
 		RepoCols:     []string{"repo"},
 		IDCols:       []string{"commit_sha", "blob_sha", "status_creator_login"},
 		MetaTextCols: []string{"apps", "entries", "workflows"},
-		Why:          "each version of a repository's CI checks map (.dispatch/ci-checks.yaml) the architecture importer read (architecture/ci_checks_map.go), by repo and blob, which the check-state settler reads at a head (cichecks); a file of the repository and no project's text, kept once, as merge_window_code_owners is",
+		Why:          "each version of a repository's CI checks map (.dispatch/ci-checks.yaml) the architecture importer read (architecture/ci_checks_map.go), by repo and blob, which the check-state settler reads at a head (cichecks), kept once, as merge_window_code_owners is; apps and entries hold check names, and workflows the path of each check's workflow file, by the name that entries gives the check" + copyPathsWhy,
 	},
 	"ci_check_map_heads": {
 		Table:    copyRuleGlobal,
