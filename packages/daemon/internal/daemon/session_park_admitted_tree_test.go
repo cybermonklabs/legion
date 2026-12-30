@@ -37,8 +37,6 @@ const (
 	admittedParkRule    = "DISPATCH_PARENT_STATUS_RULE_PROJECTS="
 )
 
-var admittedParkRoles = []string{string(claim.RoleArchitect), string(claim.RoleImplementer)}
-
 type admittedParkRig struct {
 	*idleWakeRig
 	board *scratchDispatch
@@ -156,6 +154,18 @@ func newAdmittedParkRig(t *testing.T, names ...string) *admittedParkRig {
 			}
 		},
 	})
+	mirrored, stop := map[string]string{}, make(chan struct{})
+	t.Cleanup(func() { close(stop) })
+	go func() {
+		for {
+			p.mirrorTaskDirs(mirrored)
+			select {
+			case <-stop:
+				return
+			case <-time.After(50 * time.Millisecond):
+			}
+		}
+	}()
 	for _, tree := range p.trees {
 		if key := createDispatchIssue(t, p.board.base, tree.name, map[string]any{
 			"project": p.cfg.Project, "title": "Admitted root " + tree.name, "labels": []string{"legion"},
@@ -498,16 +508,55 @@ func (p *admittedParkRig) taken(t *testing.T, key string, seq int64) {
 	})
 }
 
+func (p *admittedParkRig) mirrorTaskDirs(mirrored map[string]string) {
+	p.agents.mu.Lock()
+	defer p.agents.mu.Unlock()
+	newest := map[string]string{}
+	for key, dir := range p.agents.private {
+		pod, role, ok := strings.Cut(key, "/")
+		if !ok || !strings.HasPrefix(role, "task-") {
+			continue
+		}
+		if held, seen := newest[pod]; !seen || admittedParkDirNumber(dir) > admittedParkDirNumber(held) {
+			newest[pod] = dir
+		}
+	}
+	for pod, dir := range newest {
+		planner := idleRigKey(pod, string(claim.RolePlanner))
+		if held, ok := p.agents.private[planner]; !ok || mirrored[planner] == held {
+			p.agents.private[planner], mirrored[planner] = dir, dir
+		}
+	}
+}
+
+func admittedParkDirNumber(dir string) int {
+	number, _ := strconv.Atoi(filepath.Base(dir))
+	return number
+}
+
+func (p *admittedParkRig) roles(key string) []string {
+	files, _ := filepath.Glob(filepath.Join(p.pids, key+".*"))
+	roles := make([]string, 0, len(files))
+	for _, file := range files {
+		roles = append(roles, strings.TrimPrefix(filepath.Base(file), key+"."))
+	}
+	return roles
+}
+
 func (p *admittedParkRig) worker(t *testing.T, key string) admittedParkWorker {
 	t.Helper()
 	var found admittedParkWorker
 	last := "no working claim"
 	if !testwait.Holds(testwait.Remaining(t), idleRigPoll, func() bool {
-		for _, c := range p.api.claims() {
-			if c.Issue != key || !idleRigWorking(c) || p.agents.role(key, string(c.Role)).Registered == 0 {
+		if !slices.ContainsFunc(p.api.claims(), func(c api.OperatorClaim) bool { return c.Issue == key && idleRigWorking(c) }) {
+			return false
+		}
+		last = "a working claim, and no registered role process"
+		for _, role := range p.roles(key) {
+			if p.agents.role(key, role).Registered == 0 {
 				continue
 			}
-			worker, err := admittedParkProcess(p.pids, key, string(c.Role))
+			worker, err := admittedParkProcess(p.pids, key, role)
 			if err != nil {
 				last = err.Error()
 				continue
@@ -517,14 +566,28 @@ func (p *admittedParkRig) worker(t *testing.T, key string) admittedParkWorker {
 		}
 		return false
 	}) {
-		t.Fatalf("no worker process of %s is registered and working: %s\n%s", key, last, p.diagnose())
+		t.Fatalf("no worker process of %s is registered and working: %s\nclaims: %+v\nthe daemon's log lines naming %s:\n%s\n%s",
+			key, last, p.api.claims(), key, p.logLines(key, 200), p.diagnose())
 	}
 	return found
 }
 
+func (p *admittedParkRig) logLines(key string, most int) string {
+	var named []string
+	for _, line := range strings.Split(p.logs.String(), "\n") {
+		if strings.Contains(line, `"`+key+`"`) || strings.Contains(line, "-"+strings.ToLower(key)+"-") || strings.Contains(line, "-"+strings.ToLower(key)+`"`) {
+			named = append(named, line)
+		}
+	}
+	if len(named) > most {
+		named = append(named[:most/2], append([]string{fmt.Sprintf("… %d lines left out …", len(named)-most)}, named[len(named)-most/2:]...)...)
+	}
+	return strings.Join(named, "\n")
+}
+
 func (p *admittedParkRig) liveWorkers(key string) []admittedParkWorker {
 	var live []admittedParkWorker
-	for _, role := range admittedParkRoles {
+	for _, role := range p.roles(key) {
 		if worker, err := admittedParkProcess(p.pids, key, role); err == nil {
 			live = append(live, worker)
 		}
@@ -595,7 +658,7 @@ func (w admittedParkWorker) runs() (bool, string) {
 
 func (p *admittedParkRig) starts(key string) int {
 	count := 0
-	for _, role := range admittedParkRoles {
+	for _, role := range p.roles(key) {
 		raw, _ := os.ReadFile(filepath.Join(p.pids, key+"."+role))
 		count += len(strings.Fields(string(raw)))
 	}
@@ -604,7 +667,7 @@ func (p *admittedParkRig) starts(key string) int {
 
 func (p *admittedParkRig) prompts(key string) int {
 	count := 0
-	for _, role := range admittedParkRoles {
+	for _, role := range p.roles(key) {
 		count += len(p.agents.prompts(key, role))
 	}
 	return count
