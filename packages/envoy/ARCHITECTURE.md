@@ -1134,11 +1134,12 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The operator's commands that read in transactions of their own have no limit on their work either: their session may sit idle for 5 minutes and 15 seconds, and holds no lock that a write waits for.
   A lock that a session holds outside a transaction has no such limit.
 
-- Each Go client of the hub that ships connects through `internal/bus` or `natsconn.Connect`, never through `nats.Connect`.
+- Each Go client of the hub that ships connects through `internal/bus`, `natsconn.Connect` or `natsdial.Connect`, never through `nats.Connect`.
   The one exception is `envoy-infra topology`, which keeps hold of the socket to end a wait for its admission, so it gives `nats.Connect` a `natsconn.ClientDialer` of its own.
   nats.go sets no deadline until the TLS handshake of a `wss://` connection has ended, so a server that never answers it would hold the client, and the connection's lock, without end.
   It also leaves a connection open when its TLS handshake, its WebSocket upgrade or, on a reconnect, its login failed, and dials the next one beside it.
-  So each client has a dialer of its own (`natsconn.ClientDialer`), which closes what its last dial left: nats.go dials only when the client has no connection in use.
+  So each client of the first two has a dialer of its own (`natsconn.ClientDialer`), which closes what its last dial left: nats.go dials only when the client has no connection in use.
+  `natsdial`, by which `nativeclient` and so the delivery probe's session on the native path connect, needs no such dialer: it closes the socket of its last dial itself, and the end of the caller's context ends a handshake that is open.
   A client made from the options of another, as `probe` in `natscred/service.go` makes one, connects through `natsconn.Connect` too, because two clients with one such dialer would close each other's connection.
   `natsconn.Connect` leaves a `nats://` server to nats.go's own dialer, so there a connection whose login was refused on a reconnect stays open until Go collects memory.
 
