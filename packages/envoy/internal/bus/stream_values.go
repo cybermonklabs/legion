@@ -135,7 +135,7 @@ func leaderInfo(ctx context.Context, api JetStreamAPI, stream string, request an
 	if err != nil {
 		return leaderAnswer{}, err
 	}
-	if answeredByLeader(page.Cluster, page.Config.Replicas) != nil {
+	if AnsweredByLeader(page.Cluster, page.Config.Replicas) != nil {
 		return leaderAnswer{}, errNotLeader
 	}
 	return leaderAnswer{Total: page.Total, State: *page.State, Config: page.Config}, nil

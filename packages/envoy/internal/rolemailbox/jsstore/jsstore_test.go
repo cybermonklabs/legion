@@ -253,6 +253,48 @@ func TestALostAnswerIsNeverARefusal(t *testing.T) {
 	}
 }
 
+// A member that has no Raft node yet names itself as the leader and holds nothing.
+func TestAMemberThatIsStillStartingEmptiesNoMailbox(t *testing.T) {
+	t.Parallel()
+	const stream, box = "STARTING", "starting.ACME.reviewer"
+	_, url := testnats.Start(t)
+	testnats.CreateStreamOn(t, connect(t, url), streamConfig(stream, "starting.", 1))
+	member := testnats.StartStartingMember(t, url, stream)
+	store := jsstore.New(connect(t, member.URL()), stream)
+	if err := store.Put(testwait.Context(t), box+".1", nil, []byte("mail")); err != nil {
+		t.Fatal(err)
+	}
+	member.Answers(func(bool) bool { return true })
+	for _, of := range []rolemailbox.Name{box, ""} {
+		if got, err := store.Subjects(testwait.Context(t), of); !errors.Is(err, rolemailbox.ErrTryAgain) {
+			t.Errorf("the list of %q, where one copy waits: %d copies, %v", of, len(got), err)
+		}
+	}
+	member.Answers(nil)
+	if got, err := store.Subjects(testwait.Context(t), box); err != nil || len(got) != 1 {
+		t.Errorf("the leader's list after it: %v, %v", got, err)
+	}
+}
+
+// Such a member had a write error, and answers until its server is restarted.
+func TestTheMailWorksBesideAMemberThatKnowsNoLeader(t *testing.T) {
+	t.Parallel()
+	const stream, subject = "LEADERLESS", "leaderless.ACME.reviewer.1"
+	_, url := testnats.Start(t)
+	testnats.CreateStreamOn(t, connect(t, url), streamConfig(stream, "leaderless.", 1))
+	store := jsstore.New(connect(t, testnats.StartLeaderlessMember(t, url, stream).URL()), stream)
+	if err := store.Put(testwait.Context(t), subject, nil, []byte("mail")); err != nil {
+		t.Fatalf("store the mail: %v", err)
+	}
+	stored, err := store.Read(testwait.Context(t), subject)
+	if err != nil || string(stored.Body) != "mail" {
+		t.Errorf("read the mail: %+v, %v", stored, err)
+	}
+	if got, err := store.Subjects(testwait.Context(t), ""); err != nil || !slices.Equal(got, []string{subject}) {
+		t.Errorf("list the mail: %v, %v", got, err)
+	}
+}
+
 func TestWhatTheServerRefuses(t *testing.T) {
 	t.Parallel()
 	const stream, prefix = "MAILBOXES", "notifications.envoy.mailbox.refused."

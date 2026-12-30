@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/rolemailbox"
@@ -58,9 +59,10 @@ type answer struct {
 		Data     []byte    `json:"data"`
 		Time     time.Time `json:"time"`
 	} `json:"message"`
-	Total   int               `json:"total"`
-	Cluster *nats.ClusterInfo `json:"cluster"`
+	Total   int                    `json:"total"`
+	Cluster *jetstream.ClusterInfo `json:"cluster"`
 	Config  struct {
+		Copies   int               `json:"num_replicas"`
 		Metadata map[string]string `json:"metadata"`
 	} `json:"config"`
 	State struct {
@@ -140,14 +142,16 @@ func (s *Store) info(ctx context.Context, request infoRequest) (answer, error) {
 	}
 	ctx, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
-	a, err := s.ask(ctx, try, s.request("STREAM.INFO", request))
-	if err != nil {
-		return answer{}, err
-	}
-	if a.Cluster == nil || a.Cluster.Leader == "" || slices.ContainsFunc(a.Cluster.Replicas, func(peer *nats.PeerInfo) bool { return peer.Name == a.Cluster.Leader }) {
-		return answer{}, fmt.Errorf("%w: a server that does not lead the stream answered", rolemailbox.ErrTryAgain)
-	}
-	return a, nil
+	return bus.AskLeader(ctx, func(ctx context.Context) (answer, error) {
+		a, err := s.ask(ctx, try, s.request("STREAM.INFO", request))
+		if err != nil {
+			return answer{}, err
+		}
+		if err := bus.AnsweredByLeader(a.Cluster, a.Config.Copies); err != nil {
+			return answer{}, fmt.Errorf("%w: %w", rolemailbox.ErrTryAgain, err)
+		}
+		return a, nil
+	})
 }
 
 // Identity implements rolemailbox.Store.
@@ -193,7 +197,7 @@ func (s *Store) Read(ctx context.Context, subject string) (rolemailbox.Copy, err
 		Last string `json:"last_by_subj"`
 	}{subject})
 	for range 2 {
-		a, err := s.ask(ctx, readTry, get)
+		a, err := bus.AskLeader(ctx, func(ctx context.Context) (answer, error) { return s.ask(ctx, readTry, get) })
 		if err == nil {
 			return copyOf(a)
 		}

@@ -44,8 +44,8 @@ func TestAnAnswerIsTheLeadersExactlyWhenItNamesALeaderAndNoPeerOfThatName(t *tes
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			if err := answeredByLeader(tc.cluster, tc.copies); (err == nil) != tc.leader || errors.Is(err, ErrNotFromLeader) == tc.leader {
-				t.Fatalf("answeredByLeader(%+v, %d) = %v; want the leader's answer %t, and ErrNotFromLeader for any other", tc.cluster, tc.copies, err, tc.leader)
+			if err := AnsweredByLeader(tc.cluster, tc.copies); (err == nil) != tc.leader || errors.Is(err, ErrNotFromLeader) == tc.leader {
+				t.Fatalf("AnsweredByLeader(%+v, %d) = %v; want the leader's answer %t, and ErrNotFromLeader for any other", tc.cluster, tc.copies, err, tc.leader)
 			}
 		})
 	}

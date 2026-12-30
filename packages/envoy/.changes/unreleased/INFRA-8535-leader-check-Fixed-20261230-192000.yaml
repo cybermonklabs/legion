@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  The role service and the reads of presences take no answer from a server whose copy of a stream is still starting. Such a server names itself as the leader and holds nothing, so a mailbox with mail could be read as empty and a session as absent. Where a server that does not lead the stream answers first, they ask again for up to a second before they report an outage.
+time: 2026-12-30T19:20:00Z
+custom:
+  Issue: INFRA-8535

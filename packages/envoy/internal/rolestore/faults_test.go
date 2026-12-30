@@ -150,6 +150,58 @@ func TestARecordThatCannotBeReadIsNotAbsent(t *testing.T) {
 	}
 }
 
+// The members of testnats pass a question on under a subject that the role service may not ask.
+func askedByAnybody(t *testing.T, url string) *nats.Conn {
+	t.Helper()
+	conn := testnats.Connect(t, url)
+	t.Cleanup(conn.Close)
+	return conn
+}
+
+// The member had a write error, and answers the first asking of each question until its server is restarted.
+func TestTheStoresWorkBesideAMemberThatKnowsNoLeader(t *testing.T) {
+	r := start(t)
+	url := r.cluster.Servers[0].URL()
+	for _, stream := range []string{leasesStream, presenceStream} {
+		url = testnats.StartLeaderlessMember(t, url, stream).URL()
+	}
+	r.seen(t, "ses_1", "p1")
+	stores := r.open(t, askedByAnybody(t, url))
+	if landed, err := stores.Leases.Write(testwait.Context(t), "ACME.reviewer", storetest.Record("held"), 0); err != nil || !landed {
+		t.Fatalf("write a lease: %t, %v", landed, err)
+	}
+	for name, read := range map[string]func(ctx context.Context) error{
+		"the lease": func(ctx context.Context) error { return isHeld(ctx, stores, "ACME.reviewer") },
+		"the keys":  func(ctx context.Context) error { _, err := stores.Leases.Keys(ctx, ">"); return err },
+		"the copy":  func(ctx context.Context) error { _, err := stores.Held.All(ctx); return err },
+		"the presence": func(ctx context.Context) error {
+			seen, err := stores.Presence.Read(ctx, "ses_1", "p1")
+			if err == nil && seen.Seen.IsZero() {
+				err = fmt.Errorf("it is read as %+v", seen)
+			}
+			return err
+		},
+	} {
+		if err := read(testwait.Context(t)); err != nil {
+			t.Errorf("read %s: %v", name, err)
+		}
+	}
+}
+
+// A member that has no Raft node yet names itself as the leader and holds nothing.
+func TestTheStoresDoNotOpenOnAMemberThatIsStillStarting(t *testing.T) {
+	r := start(t)
+	member := testnats.StartStartingMember(t, r.cluster.Servers[0].URL(), bus.Stream)
+	member.Answers(func(bool) bool { return true })
+	stores, end, err := rolestore.Open(testwait.Context(t), askedByAnybody(t, member.URL()), &rolestore.SeenLeases{}, nil, slog.New(slog.DiscardHandler))
+	if err == nil {
+		end()
+	}
+	if !errors.Is(err, bus.ErrNotFromLeader) {
+		t.Errorf("the stores open as %+v (%v), want an error that says that the leader did not answer", stores, err)
+	}
+}
+
 type result struct {
 	what string
 	took time.Duration
