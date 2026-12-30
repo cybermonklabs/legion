@@ -174,6 +174,10 @@ func writePodPersonRefusal(w http.ResponseWriter, err error) (answered, unavaila
 		w.Header().Set("Retry-After", "5")
 		writeError(w, http.StatusServiceUnavailable, "CLUSTER_UNAVAILABLE", err.Error())
 		return true, true
+	case errors.Is(err, podperson.ErrManagedPodUnverified):
+		writeError(w, http.StatusForbidden, "MANAGED_POD_UNVERIFIED", podperson.ErrManagedPodUnverified.Error())
+	case errors.Is(err, podperson.ErrManagedPodProofRequired):
+		writeError(w, http.StatusForbidden, "MANAGED_POD_PROOF_REQUIRED", podperson.ErrManagedPodProofRequired.Error())
 	case errors.Is(err, podperson.ErrNotEntitled):
 		writeError(w, http.StatusForbidden, "PERSON_NOT_ENTITLED", err.Error())
 	case errors.Is(err, podperson.ErrPodUnowned):
