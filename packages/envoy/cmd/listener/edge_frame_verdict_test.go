@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/roleframe"
 	"github.com/sjawhar/envoy/internal/session"
@@ -104,7 +103,7 @@ func TestADispatchEventsReferencesAreRecordedAsItsFrameIsJudged(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			subject := "notifications.dispatch.issue.PRIV.PRIV-1." + tc.kind
-			verdict := rules.edge(t, nil, []string{"PRIV"}, subject, routed(t, issueEvent("PRIV", tc.kind, json.RawMessage(tc.payload)), subject, ""))
+			verdict := rules.edge(t, nil, []string{"PRIV"}, subject, dispatchEventFrame(t, "PRIV", tc.kind, json.RawMessage(tc.payload), subject, ""))
 			if verdict.action != tc.want.action || verdict.reason != tc.want.reason {
 				t.Errorf("the live frame is judged {action %d, reason %q}, want {action %d, reason %q}", verdict.action, verdict.reason, tc.want.action, tc.want.reason)
 			}
@@ -130,28 +129,28 @@ func TestARecordWaitsForAnAnswerWhereItsDeliveryDoes(t *testing.T) {
 	const plain = `{"id":"c-1","body":"one"}`
 	for _, row := range []struct {
 		name, kind, payload            string
-		actor                          model.Actor
+		actor                          string
 		keys                           []string
 		whileUnread, whileListed, bare frameVerdict
 	}{
-		{"names nobody", "comment.created", plain, payloadPerson, nil, passes, passes, passes},
-		{"an agent of the event's own project", "comment.created", plain, hiddenWriter, nil, passes, passes, passes},
-		{"another agent without a project acted", "comment.created", plain, personThroughAgent(other), nil, waits, passes, passes},
-		{"the reader itself acted", "comment.created", plain, personThroughAgent(reader), nil, passes, passes, passes},
-		{"another session's mention key", "comment.created", plain, payloadPerson, []string{reader, other}, waits, passes, passes},
-		{"the reader's own mention key", "comment.created", plain, payloadPerson, []string{reader}, passes, passes, passes},
+		{"names nobody", "comment.created", plain, "", nil, passes, passes, passes},
+		{"an agent of the event's own project", "comment.created", plain, "private-writer of PRIV", nil, passes, passes, passes},
+		{"another agent without a project acted", "comment.created", plain, "alice, through " + other, nil, waits, passes, passes},
+		{"the reader itself acted", "comment.created", plain, "alice, through " + reader, nil, passes, passes, passes},
+		{"another session's mention key", "comment.created", plain, "", []string{reader, other}, waits, passes, passes},
+		{"the reader's own mention key", "comment.created", plain, "", []string{reader}, passes, passes, passes},
 		{"a quote of an unknown source", "comment.created", `{"id":"c-1","body":"one","reply_block":{"node":"comment/c-0#b1","block_id":"b1","text":"quoted"}}`,
-			payloadPerson, nil, waits, passes, passes},
-		{"an issue of another project", "issue.updated", `{"blocked_by":["PUB-2"]}`, payloadPerson, nil, waits, passes, waits},
+			"", nil, waits, passes, passes},
+		{"an issue of another project", "issue.updated", `{"blocked_by":["PUB-2"]}`, "", nil, waits, passes, waits},
 		{"a result of the event's own project", "check.state_changed", `{"roles":["tester"],"results":["r-1"],"result_sources":[{"project":"PRIV","role":"tester"}]}`,
-			payloadPerson, nil, passes, passes, passes},
+			"", nil, passes, passes, passes},
 		{"a result of another project", "check.state_changed", `{"roles":["tester"],"results":["r-1"],"result_sources":[{"project":"PUB","role":"tester"}]}`,
-			payloadPerson, nil, passes, passes, waits},
-		{"a result of an untold project", "check.state_changed", `{"roles":["tester"],"results":["r-1"]}`, payloadPerson, nil, waits, passes, waits},
-		{"an undelivered event of the notice's own project", "role.undelivered", `{"event_id":7,"event_projects":["PRIV"]}`, payloadPerson, nil, passes, passes, passes},
-		{"an undelivered event of another project", "role.undelivered", `{"event_id":7,"event_projects":["PRIV","PUB"]}`, payloadPerson, nil, drops, drops, waits},
-		{"an undelivered event of another and an untold project", "role.undelivered", `{"event_id":7,"event_projects":["PUB",""]}`, payloadPerson, nil, drops, drops, waits},
-		{"an undelivered event of an untold project", "role.undelivered", `{"event_id":7}`, payloadPerson, nil, waits, drops, waits},
+			"", nil, passes, passes, waits},
+		{"a result of an untold project", "check.state_changed", `{"roles":["tester"],"results":["r-1"]}`, "", nil, waits, passes, waits},
+		{"an undelivered event of the notice's own project", "role.undelivered", `{"event_id":7,"event_projects":["PRIV"]}`, "", nil, passes, passes, passes},
+		{"an undelivered event of another project", "role.undelivered", `{"event_id":7,"event_projects":["PRIV","PUB"]}`, "", nil, drops, drops, waits},
+		{"an undelivered event of another and an untold project", "role.undelivered", `{"event_id":7,"event_projects":["PUB",""]}`, "", nil, drops, drops, waits},
+		{"an undelivered event of an untold project", "role.undelivered", `{"event_id":7}`, "", nil, waits, drops, waits},
 	} {
 		for route, subjectOf := range map[string]func(sessionID string) string{
 			"issue topic": func(string) string { return contracts.DispatchIssueSubject("PRIV", "PRIV-1", row.kind) },
@@ -159,9 +158,11 @@ func TestARecordWaitsForAnAnswerWhereItsDeliveryDoes(t *testing.T) {
 		} {
 			t.Run(row.name+"/"+route, func(t *testing.T) {
 				message := func(sessionID string) bus.SessionMessage {
-					event := issueEvent("PRIV", row.kind, json.RawMessage(row.payload))
-					event.Actor = row.actor
-					item := formsEnvelope(t, routed(t, event, subjectOf(sessionID), ""))
+					frame := dispatchEventFrame(t, "PRIV", row.kind, json.RawMessage(row.payload), subjectOf(sessionID), "")
+					if row.actor != "" {
+						frame = withActor(t, frame, actorNamed(t, row.actor))
+					}
+					item := formsEnvelope(t, frame)
 					for _, named := range row.keys {
 						if item.MentionDedupeKeys == nil {
 							item.MentionDedupeKeys = map[string]string{}
@@ -179,10 +180,8 @@ func TestARecordWaitsForAnAnswerWhereItsDeliveryDoes(t *testing.T) {
 	}
 	for acting, want := range map[string]frameVerdict{other: waits, reader: passes} {
 		t.Run("a person's direct message through "+acting, func(t *testing.T) {
-			event := apiEvent("", "message.created", message("", "look", "session:"+reader))
-			event.Actor = personThroughAgent(acting)
 			msg := bus.SessionMessage{Subject: contracts.LegacyAgentSubject(reader),
-				Data: edgeDispatchPayloadTo(t, reader, event, map[string]any{"attempt": 1, "mode": "steer"}, "m-1:steer", "")}
+				Data: withActor(t, personsSend(t, reader, reader, "", "look", "", "m-1:steer"), actorNamed(t, "alice, through "+acting))}
 			if edge := rules.message(t, nil, []string{"PRIV"}, msg); edge.action != framePass {
 				t.Errorf("an edge listener judges the session's own message {action %d, reason %q}, want a pass", edge.action, edge.reason)
 			}
@@ -210,7 +209,7 @@ func TestARecordWaitsForAnAnswerWhereItsDeliveryDoes(t *testing.T) {
 		{"no list of results", `{"roles":["tester"],"results":{"r-1":true}}`, drops, drops, passes, passes},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			msg := bus.SessionMessage{Subject: subject, Data: routed(t, issueEvent("PRIV", kind, json.RawMessage(row.payload)), subject, "")}
+			msg := bus.SessionMessage{Subject: subject, Data: dispatchEventFrame(t, "PRIV", kind, json.RawMessage(row.payload), subject, "")}
 			requireBoth(t, "with PUB private", listed, reader, msg, row.one)
 			requireBoth(t, "with PUB private, to a session of both projects", listed, every, msg, row.both)
 			requireBoth(t, "with nothing private", listedCopy(), reader, msg, passes)
@@ -229,7 +228,7 @@ func TestARecordWaitsForAnAnswerWhereItsDeliveryDoes(t *testing.T) {
 	t.Run("a quote of an unknown source in an envelope that names a key twice", func(t *testing.T) {
 		subject := contracts.DispatchIssueSubject("PRIV", "PRIV-1", "comment.created")
 		quote := `{"id":"c-1","body":"one","reply_block":{"node":"comment/c-0#b1","block_id":"b1","text":"quoted"}}`
-		data := string(routed(t, issueEvent("PRIV", "comment.created", json.RawMessage(quote)), subject, ""))
+		data := string(dispatchEventFrame(t, "PRIV", "comment.created", json.RawMessage(quote), subject, ""))
 		msg := bus.SessionMessage{Subject: subject, Data: []byte(strings.TrimSuffix(data, "}") + `,"x":1,"X":2}`)}
 		requireBoth(t, "with PUB private, to a session of both projects", listed, every, msg, passes)
 	})
@@ -256,7 +255,7 @@ func TestFactsWithoutTheMessagesAsksWaitOnlyWhileAnAnswerIsMissing(t *testing.T)
 		projects, referenced []string
 	}{
 		{"an agent's message", own, marshalListenerEnvelope(t, send), nil, nil},
-		{"a comment", topic, routed(t, issueEvent("PRIV", "comment.created", json.RawMessage(`{"id":"c-1","body":"one","references_changed":[{"kind":"issue","id":"PRIV-2"}]}`)), topic, ""),
+		{"a comment", topic, dispatchEventFrame(t, "PRIV", "comment.created", json.RawMessage(`{"id":"c-1","body":"one","references_changed":[{"kind":"issue","id":"PRIV-2"}]}`), topic, ""),
 			[]string{"PRIV"}, []string{"PRIV"}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -305,6 +304,8 @@ func TestAFrameThatNamesNoReadableProjectIsJudgedAlikeLiveAndFromItsRecord(t *te
 	rules := newRulesBothWays(t, session)
 	own := contracts.LegacyAgentSubject(session)
 	const form, noProject = "notifications.dispatch.agent.PRIV." + session, "notifications.dispatch.agent._." + session
+	const small = "a person's message in the session's own conversation" + textLeftOut
+	withoutText := replacedIn(t, small, payloadOf(t, dispatchFrame(t, small)), `"target":"session:`+payloadSession+`"`, `"target":"session:`+session+`"`, 1)
 	event := func(topic, fields string) []byte {
 		payload := `{"type":"comment.created","issue_key":"PRIV-1","actor":{"kind":"user","id":"alice"},"payload":{"id":"c-1","body":"one","Body":"two"}}`
 		return []byte(`{"topic":"` + topic + `","source":"dispatch",` + fields + `"payload":` + mustJSONString(t, payload) + `}`)
@@ -320,9 +321,9 @@ func TestAFrameThatNamesNoReadableProjectIsJudgedAlikeLiveAndFromItsRecord(t *te
 		{"a person's direct message to its own session", own, marshalListenerEnvelope(t, personsMessage(t, session, "", own)), "PUB", framePasses(), framePasses()},
 		{"a person's direct message on its session's own form under a held project", form, marshalListenerEnvelope(t, personsMessage(t, session, "", form)), "PUB", framePasses(), framePasses()},
 		{"a person's direct message to its own session, its text left out", own,
-			smallCopy(t, marshalListenerEnvelope(t, personsMessage(t, session, "", own))), "PUB", framePasses(), framePasses()},
+			withPayload(t, marshalListenerEnvelope(t, personsMessage(t, session, "", own)), withoutText), "PUB", framePasses(), framePasses()},
 		{"a person's direct message on its session's own form under no project, its text left out", noProject,
-			smallCopy(t, marshalListenerEnvelope(t, personsMessage(t, session, "", contracts.AgentSubject(contracts.NoProject, session)))), "PUB", framePasses(), framePasses()},
+			withPayload(t, marshalListenerEnvelope(t, personsMessage(t, session, "", contracts.AgentSubject(contracts.NoProject, session))), withoutText), "PUB", framePasses(), framePasses()},
 		{"Dispatch's announcement of its start", dispatchStartedSubject, announcement, "PUB", frameDrops(withheldDispatchProjectUnread), framePasses()},
 		{"an event with an unreadable role, for a reader of every private project", own, event(own, `"role":"PRIV.a","Role":"PRIV.b",`), "PRIV",
 			frameDrops(withheldAmbiguousKey), framePasses()},
@@ -912,11 +913,9 @@ func TestEdgeFrameVerdictOfARolesCopyFromAFormerHoldersFormOfNoProject(t *testin
 		{"for no role", form, "", "PRIV", notHeld},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			event, err := json.Marshal(issueEvent(row.project, "comment.created", comment(row.project+"-1", "The build is green.")))
-			if err != nil {
-				t.Fatal(err)
-			}
-			fields := map[string]string{"source": "dispatch", "topic": topic, "payload": string(event)}
+			name := "edge: " + row.project + "'s issue comment event"
+			event := replacedIn(t, name, dispatchEventJSON(t, name), `"body":"`+row.project+`'s comment"`, `"body":"The build is green."`, 1)
+			fields := map[string]string{"source": "dispatch", "topic": topic, "payload": event}
 			if row.role != "" {
 				fields["role"] = row.role
 			}

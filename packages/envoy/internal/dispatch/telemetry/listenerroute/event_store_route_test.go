@@ -1,11 +1,15 @@
-package main
+// Package listenerroute_test sends the event store's recorded cases through the real listener process
+// and reads each one back out of ClickHouse.
+package listenerroute_test
 
 import (
 	"bytes"
 	"crypto/hmac"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -20,18 +24,19 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/consumernames"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
-	"github.com/sjawhar/envoy/internal/id"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/internal/webhook"
+	"github.com/sjawhar/envoy/listenerservertest"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/topicmatch"
 	"github.com/sjawhar/envoy/topology"
 )
 
-var eventStoreCases = filepath.Join("..", "..", "internal", "dispatch", "telemetry", "testdata", "one-record")
+var eventStoreCases = filepath.Join("..", "testdata", "one-record")
 
 func eventStoreListenerCases(t *testing.T) []telemetrytest.Case {
 	t.Helper()
@@ -71,7 +76,7 @@ func eventStoreListenerCases(t *testing.T) []telemetrytest.Case {
 		return cases
 	}
 	if !filepath.IsAbs(named) {
-		t.Fatalf("TELEMETRY_RIG_EVENTS=%s is not absolute: this test runs in cmd/listener, not where the rig named it", named)
+		t.Fatalf("TELEMETRY_RIG_EVENTS=%s is not absolute: this test runs in internal/dispatch/telemetry/listenerroute, not where the rig named it", named)
 	}
 	for _, dir := range dirs {
 		if telemetrytest.SameCase(dir, named) {
@@ -100,6 +105,11 @@ var eventStoreChecks = map[string]func(*testing.T, *listenerSender, *telemetryte
 }
 
 const eventStoreParts = 8
+
+const githubWebhookSecret = "ci-route-secret"
+
+// ciLaneSetting is the setting that the listener names in its log line.
+const ciLaneSetting = "ENVOY_CI_LANE"
 
 //nolint:paralleltest // a run that selects several parts against one server would have them clear each other's store; each Bazel target runs one part.
 func TestOneRecordThroughTheListenerPart1(t *testing.T) {
@@ -154,12 +164,10 @@ func oneRecordThroughTheListener(t *testing.T, part int) {
 	store := telemetrytest.Start(t, telemetrytest.EnvOptions())
 	store.Migrate(t)
 	store.GrantReaders(t)
-	env := append(slices.Clone(githubWebhookEnv), webhook.CILaneEnvVar+"=on")
-	listener := startListenerProcess(t, cmdtest.Build(t, "envoy-listener"), store.NATSURL, "event-store-route-"+id.New(), env...)
-	listener.waitHealthy(t)
+	listener := listenerservertest.Start(t, listenerservertest.WithNATSURL(store.NATSURL), listenerservertest.WithGitHubWebhook(githubWebhookSecret), listenerservertest.WithCILane())
 	t.Cleanup(func() {
 		if t.Failed() {
-			t.Logf("the listener's output:\n%s", listener.Output.String())
+			t.Logf("the listener's output:\n%s", listener.Output())
 		}
 	})
 	requireCIStreamAsFound(t, listener)
@@ -202,7 +210,7 @@ func caseRoutes(c telemetrytest.Case) []string {
 }
 
 type listenerSender struct {
-	listener *listenerProcess
+	listener *listenerservertest.Server
 	sends    []routedSend
 }
 
@@ -288,7 +296,7 @@ func (l *listenerSender) send(t testing.TB, s *telemetrytest.Store, publish tele
 }
 
 func stateProject(publish telemetrytest.Publish) string {
-	if publish.Route != "listener-publish" || !bus.SubjectContains("notifications.legion.*.state", publish.Topic) {
+	if publish.Route != "listener-publish" || !topicmatch.SubjectContains("notifications.legion.*.state", publish.Topic) {
 		return ""
 	}
 	var payload struct {
@@ -322,13 +330,11 @@ func publishRequest(t testing.TB, publish telemetrytest.Publish, idempotencyKey 
 
 func (l *listenerSender) postPublish(t testing.TB, body string) (int, string) {
 	t.Helper()
-	ctx, cancel := callContext(t)
-	defer cancel()
-	request, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://127.0.0.1:"+strconv.Itoa(l.listener.port)+"/v1/messages/publish", strings.NewReader(body))
+	request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodPost, l.listener.URL+"/v1/messages/publish", strings.NewReader(body))
 	if err != nil {
 		t.Fatal(err)
 	}
-	request.Header.Set("Authorization", "Bearer "+listenerTestToken)
+	request.Header.Set("Authorization", "Bearer "+listenerservertest.SharedToken)
 	request.Header.Set("Content-Type", "application/json")
 	return doRequest(t, request)
 }
@@ -378,7 +384,7 @@ func (l *listenerSender) deliver(t testing.TB, publish telemetrytest.Publish, to
 	mark := l.postGitHub(t, publish.Path, event, publish.Delivery, body.Bytes())
 	results := testwait.Until(t, fmt.Sprintf("the listener to log a github published line for each of the %d topics of delivery %s", topics, publish.Delivery), func() ([]string, bool) {
 		var results []string
-		for line := range strings.SplitSeq(l.listener.Output.String()[mark:], "\n") {
+		for line := range strings.SplitSeq(l.listener.Output()[mark:], "\n") {
 			if match := githubPublishedLine.FindStringSubmatch(line); match != nil && match[1] == publish.Delivery {
 				results = append(results, match[2]+" "+match[3])
 			}
@@ -399,18 +405,16 @@ func (l *listenerSender) deliver(t testing.TB, publish telemetrytest.Publish, to
 
 func (l *listenerSender) postGitHub(t testing.TB, path, event, delivery string, body []byte) int {
 	t.Helper()
-	mac := hmac.New(sha256.New, []byte(githubWebhookSecret(t)))
+	mac := hmac.New(sha256.New, []byte(githubWebhookSecret))
 	mac.Write(body)
-	ctx, cancel := callContext(t)
-	defer cancel()
-	request, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://127.0.0.1:"+strconv.Itoa(l.listener.port)+"/webhook/github", bytes.NewReader(body))
+	request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodPost, l.listener.URL+"/webhook/github", bytes.NewReader(body))
 	if err != nil {
 		t.Fatal(err)
 	}
 	request.Header.Set("X-GitHub-Delivery", delivery)
 	request.Header.Set("X-GitHub-Event", event)
 	request.Header.Set("X-Hub-Signature-256", "sha256="+hex.EncodeToString(mac.Sum(nil)))
-	mark := len(l.listener.Output.String())
+	mark := len(l.listener.Output())
 	if status, answer := doRequest(t, request); status != http.StatusOK {
 		t.Fatalf("%s: the %s delivery %s answered %d %q, want 200", path, event, delivery, status, answer)
 	}
@@ -432,7 +436,7 @@ func (l *listenerSender) deliverCI(t testing.TB, publish telemetrytest.Publish) 
 	mark := l.postGitHub(t, publish.Path, event, publish.Delivery, body)
 	var line []string
 	testwait.Eventually(t, "the listener's CI lane to log its line for delivery "+publish.Delivery, func() bool {
-		for text := range strings.SplitSeq(l.listener.Output.String()[mark:], "\n") {
+		for text := range strings.SplitSeq(l.listener.Output()[mark:], "\n") {
 			if match := ciLaneLine.FindStringSubmatch(text); match != nil && match[2] == publish.Delivery {
 				line = match
 				return true
@@ -451,22 +455,11 @@ func (l *listenerSender) deliverCI(t testing.TB, publish telemetrytest.Publish) 
 	return result, sequence
 }
 
-func githubWebhookSecret(t testing.TB) string {
-	t.Helper()
-	for _, setting := range githubWebhookEnv {
-		if value, ok := strings.CutPrefix(setting, "ENVOY_GITHUB_WEBHOOK_SECRET="); ok {
-			return value
-		}
-	}
-	t.Fatal("githubWebhookEnv names no ENVOY_GITHUB_WEBHOOK_SECRET")
-	return ""
-}
-
 func streamOf(subject string) string {
-	if bus.SubjectContains(topology.CIEventsSubjects, subject) {
+	if topicmatch.SubjectContains(topology.CIEventsSubjects, subject) {
 		return topology.CIEventsStream
 	}
-	return bus.Stream
+	return consumernames.NotificationStream
 }
 
 func streamCountOn(t testing.TB, js natsgo.JetStreamContext, subjects []string) map[string]uint64 {
@@ -538,7 +531,7 @@ func (l *listenerSender) requireDaemonRoute(t *testing.T, store *telemetrytest.S
 		msgID    string
 	}
 	var held []heldCopy
-	for _, message := range streamMessages(t, store.JS, bus.Stream) {
+	for _, message := range streamMessages(t, store.JS, consumernames.NotificationStream) {
 		var envelope contracts.Envelope
 		if json.Unmarshal(message.Data, &envelope) == nil && message.Subject == subject && envelope.DedupeKey == key {
 			held = append(held, heldCopy{envelope: envelope, msgID: message.Header.Get(natsgo.MsgIdHdr)})
@@ -554,7 +547,7 @@ func (l *listenerSender) requireDaemonRoute(t *testing.T, store *telemetrytest.S
 	if !reflect.DeepEqual(stored.envelope.Sender, first.stamped) {
 		t.Errorf("the stored envelope %s carries sender %+v, want the sender the first send's route stamped, %+v", stored.envelope.EventID, stored.envelope.Sender, first.stamped)
 	}
-	if want := bus.KeyedMsgID(stored.envelope, subject); stored.msgID != want || !strings.HasPrefix(stored.msgID, key+"#") {
+	if want := envoybustest.ForwardMsgID(envoybustest.MsgIDKey(stored.envelope).String(), subject); stored.msgID != want || !strings.HasPrefix(stored.msgID, key+"#") {
 		t.Errorf("the stored envelope %s is under Nats-Msg-Id %q, want %q: its key, a hash of its content and its subject", stored.envelope.EventID, stored.msgID, want)
 	}
 	t.Logf("the stream holds envelope %s under %s, Nats-Msg-Id %s: source %q, which the route gave it, and sender %+v, the one the route stamped", stored.envelope.EventID, key, stored.msgID, stored.envelope.Source, stored.envelope.Sender)
@@ -588,14 +581,14 @@ func (l *listenerSender) requireGitHubRedelivery(t *testing.T) {
 	}
 }
 
-func requireCIStreamAsFound(t *testing.T, listener *listenerProcess) {
+func requireCIStreamAsFound(t *testing.T, listener *listenerservertest.Server) {
 	t.Helper()
-	on := webhook.CILaneEnvVar + "=on: each workflow_job and workflow_run delivery is stored on " + topology.CIEventsStream
-	testwait.Eventually(t, "the listener to log that its CI lane stores each workflow_job and workflow_run delivery on "+topology.CIEventsStream+" ("+webhook.CILaneEnvVar+" on)", func() bool {
-		return strings.Contains(listener.Output.String(), on)
+	on := ciLaneSetting + "=on: each workflow_job and workflow_run delivery is stored on " + topology.CIEventsStream
+	testwait.Eventually(t, "the listener to log that its CI lane stores each workflow_job and workflow_run delivery on "+topology.CIEventsStream+" ("+ciLaneSetting+" on)", func() bool {
+		return strings.Contains(listener.Output(), on)
 	})
 	var differences []string
-	for line := range strings.SplitSeq(listener.Output.String(), "\n") {
+	for line := range strings.SplitSeq(listener.Output(), "\n") {
 		if strings.Contains(line, "the listener uses it as the hub holds it") {
 			var record struct {
 				Msg string `json:"msg"`
@@ -739,7 +732,7 @@ func (l *listenerSender) requireIdempotencyControl(t *testing.T, store *telemetr
 		t.Fatal(err)
 	}
 	publish := loaded.Publishes[0]
-	key := id.New()
+	key := rand.Text()
 	body := publishRequest(t, publish, key)
 	subjects := []string{publish.Topic}
 	var answered []listenerwire.PublishResponse
@@ -760,16 +753,16 @@ func (l *listenerSender) requireIdempotencyControl(t *testing.T, store *telemetr
 	t.Logf("control: the state message under one idempotency_key: the first send answered duplicate %t and stored %d (event id %s), the second duplicate %t and stored %d (event id %s)",
 		answered[0].Duplicate, stored[0], answered[0].EventID, answered[1].Duplicate, stored[1], answered[1].EventID)
 	var minted []string
-	for _, message := range streamMessages(t, store.JS, bus.Stream) {
+	for _, message := range streamMessages(t, store.JS, consumernames.NotificationStream) {
 		var envelope contracts.Envelope
-		if json.Unmarshal(message.Data, &envelope) == nil && message.Subject == publish.Topic && envelope.DedupeKey == bus.PublishDedupePrefix+key {
+		if json.Unmarshal(message.Data, &envelope) == nil && message.Subject == publish.Topic && envelope.DedupeKey == envoybustest.PublishDedupePrefix+key {
 			minted = append(minted, envelope.EventID)
 		}
 	}
-	t.Logf("control: the stream holds %d messages under %s%s: %v", len(minted), bus.PublishDedupePrefix, key, minted)
+	t.Logf("control: the stream holds %d messages under %s%s: %v", len(minted), envoybustest.PublishDedupePrefix, key, minted)
 	if answered[0].Duplicate || stored[0] != 1 || !answered[1].Duplicate || stored[1] != 0 || len(minted) != 1 {
 		t.Errorf("control: under one idempotency_key the sends answered duplicate %t then %t and stored %d then %d, and the stream holds %d messages under %s%s; want false then true, 1 then 0, and one: the route mints publish.<key>, which the stream holds for its duplicate window",
-			answered[0].Duplicate, answered[1].Duplicate, stored[0], stored[1], len(minted), bus.PublishDedupePrefix, key)
+			answered[0].Duplicate, answered[1].Duplicate, stored[0], stored[1], len(minted), envoybustest.PublishDedupePrefix, key)
 	}
 	store.Settle(t)
 	loaded.Check(t, store)
@@ -777,7 +770,7 @@ func (l *listenerSender) requireIdempotencyControl(t *testing.T, store *telemetr
 
 func (l *listenerSender) requireUncapturedRefused(t *testing.T, store *telemetrytest.Store) {
 	t.Helper()
-	topic := "notifications.envoy.refused_message_end.ses_" + id.New()
+	topic := "notifications.envoy.refused_message_end.ses_" + rand.Text()
 	publish := telemetrytest.Publish{Route: "listener-publish", Topic: topic, Message: "refused message end", DedupeKey: "event-store-uncaptured", Payload: json.RawMessage(`{}`), Path: "uncaptured"}
 	status, answer := l.postPublish(t, publishRequest(t, publish, ""))
 	t.Logf("POST /v1/messages/publish to %s answered %d %s", topic, status, strings.TrimSpace(answer))
@@ -809,4 +802,24 @@ func storeCount(t testing.TB, store *telemetrytest.Store, query string) int {
 
 func clickHouseString(text string) string {
 	return "'" + strings.NewReplacer(`\`, `\\`, `'`, `\'`).Replace(text) + "'"
+}
+
+func streamMessages(t testing.TB, js natsgo.JetStreamContext, stream string) []*natsgo.RawStreamMsg {
+	t.Helper()
+	info, err := js.StreamInfo(stream, testnats.MaxWait(t))
+	if err != nil {
+		t.Fatalf("read %s: %v", stream, err)
+	}
+	var held []*natsgo.RawStreamMsg
+	for seq := info.State.FirstSeq; info.State.Msgs > 0 && seq <= info.State.LastSeq; seq++ {
+		msg, err := js.GetMsg(stream, seq, testnats.MaxWait(t))
+		if errors.Is(err, natsgo.ErrMsgNotFound) {
+			continue
+		}
+		if err != nil {
+			t.Fatalf("read message %d of %s: %v", seq, stream, err)
+		}
+		held = append(held, msg)
+	}
+	return held
 }

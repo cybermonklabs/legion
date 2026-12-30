@@ -2,7 +2,6 @@ package main
 
 import (
 	"bufio"
-	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -29,7 +28,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/cmdtest"
-	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -115,71 +113,6 @@ func TestTheListenerBinaryHoldsProjectedTokensToItsListAndCountsThem(t *testing.
 				}
 			}
 		})
-	}
-}
-
-// A fresh listener pod whose issuer answers discovery and its key set at once accepts Dispatch's
-// identity token from the moment it is ready: the real Dispatch client, holding only its projected
-// token, makes its first call the moment the real binary's /healthz first answers 200, and that
-// call is answered 200 on the identity token inside the client's own 5 s window, any
-// identity_unchecked 503 it meets along the way tried again as the client does (Client.do). The
-// row logs the time from that first 200 to the accepted call, which is what a Dispatch call
-// made at a new pod's readiness waits: the listener reads its issuer in the background from its
-// start (oidc.LazyVerifier.Run), and the key set at the first token.
-func TestAFreshListenerAcceptsDispatchsIdentityTokenAtReadinessInsideItsWindow(t *testing.T) {
-	t.Parallel()
-	issuer := oidctest.New(t)
-	key := issuer.PublishKey(t, "listener-readiness-key")
-	tokenFile := filepath.Join(t.TempDir(), "listener-account-token")
-	if err := os.WriteFile(tokenFile, []byte(issuer.Mint(t, key, issuer.Claims(listenerListedSubject, listenerTestAudience))+"\n"), 0o600); err != nil {
-		t.Fatalf("write the account token: %v", err)
-	}
-	listener := startListenerProcess(t, cmdtest.Build(t, "envoy-listener"), testnats.URL(t), "identity-at-readiness",
-		"ENVOY_OIDC_ISSUER="+issuer.URL(), "ENVOY_OIDC_AUDIENCE="+listenerTestAudience)
-	base := "http://127.0.0.1:" + strconv.Itoa(listener.port)
-
-	const readinessWindow = 60 * time.Second
-	probeCtx, cancelProbe := context.WithTimeout(testwait.Context(t), readinessWindow)
-	defer cancelProbe()
-	probe, err := http.NewRequestWithContext(probeCtx, http.MethodGet, base+"/healthz", nil)
-	if err != nil {
-		t.Fatalf("build the /healthz request: %v", err)
-	}
-
-	var ready time.Time
-	if !testwait.Holds(readinessWindow, 5*time.Millisecond, func() bool {
-		response, err := http.DefaultClient.Do(probe)
-		if err == nil {
-			_ = response.Body.Close()
-			if response.StatusCode == http.StatusOK {
-				ready = time.Now()
-				return true
-			}
-		}
-		select {
-		case <-listener.Exited:
-			t.Fatalf("the listener exited before it was ready:\n%s", listener.Output.String())
-		default:
-		}
-		return false
-	}) {
-		t.Fatalf("the listener's /healthz never answered 200 within %s:\n%s", readinessWindow, listener.Output.String())
-	}
-	client := dispatchenvoy.New(base, dispatchenvoy.WithAccountTokenFile(tokenFile))
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	_, err = client.ListInterests(ctx, "")
-	took := time.Since(ready)
-	t.Logf("the first identity call at readiness was accepted %s after /healthz first answered 200", took.Round(time.Millisecond))
-	if err != nil {
-		t.Fatalf("Dispatch's first call at readiness = %v after %s, want it answered 200 on its identity token\n%s", err, took, listener.Output.String())
-	}
-	if window := 5 * time.Second; took >= window {
-		t.Fatalf("Dispatch's first call at readiness took %s, want it inside the client's window of %s", took, window)
-	}
-	_, metrics := do(t, mustRequest(t, http.MethodGet, base+"/metrics"))
-	if !strings.Contains(metrics, `envoy_listener_requests_total{credential="oidc",`) {
-		t.Fatalf("/metrics counts no admission on the identity token:\n%s", metrics)
 	}
 }
 

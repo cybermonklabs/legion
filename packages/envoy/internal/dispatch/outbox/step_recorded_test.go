@@ -30,7 +30,7 @@ import (
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
-var updateRecordFixtures = flag.Bool("update", false, "rewrite packages/contracts/fixtures/dispatch-events/step-recorded.json and plan-recorded.json from the events TestAStepRecordedGoesOutQuietOnItsRecordSubjectAlone publishes, and task-dependency-wake.json from the wake TestTheTaskDependencyWakeIsTheExampleOfItsReaders makes")
+var update = flag.Bool("update", false, "rewrite the fixture of each test -run names rather than compare with it: packages/contracts/fixtures/dispatch-events/step-recorded.json and plan-recorded.json from the events TestAStepRecordedGoesOutQuietOnItsRecordSubjectAlone publishes, and task-dependency-wake.json from the wake TestTheTaskDependencyWakeIsTheExampleOfItsReaders makes, or packages/envoy/cmd/listener/testdata/dispatch-outbox-frames.json and dispatch-kept-copies.json")
 
 var recordFixtures = filepath.Join("..", "..", "..", "..", "contracts", "fixtures", "dispatch-events")
 
@@ -286,7 +286,7 @@ func TestAStepRecordedGoesOutQuietOnItsRecordSubjectAlone(t *testing.T) {
 func holdRecordFixture(t *testing.T, name string, captured []json.RawMessage) {
 	t.Helper()
 	path := filepath.Join(recordFixtures, name)
-	if *updateRecordFixtures {
+	if *update {
 		written, err := json.MarshalIndent(captured, "", "  ")
 		if err != nil {
 			t.Fatalf("encode %s: %v", name, err)
@@ -337,7 +337,7 @@ func TestTheTaskDependencyWakeIsTheExampleOfItsReaders(t *testing.T) {
 		t.Fatal(err)
 	}
 	path := filepath.Join(recordFixtures, "task-dependency-wake.json")
-	if *updateRecordFixtures {
+	if *update {
 		if err := os.WriteFile(path, append(published, '\n'), 0o644); err != nil {
 			t.Fatal(err)
 		}

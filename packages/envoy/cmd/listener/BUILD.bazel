@@ -10,12 +10,6 @@ load(":test_groups.bzl", "GROUPS", "listener_notice_previous", "listener_test_pa
 # gazelle:build_tags testhooks
 
 # keep
-_EVENT_STORE_PARTS = 8
-
-# keep
-EVENT_STORE = ["TestOneRecordThroughTheListenerPart%d" % (part + 1) for part in range(_EVENT_STORE_PARTS)]
-
-# keep
 _GROUP4_RECONNECT = ["TestFirstRegistrationsAfterAHeldHubReconnectAnswer200"]
 
 # keep
@@ -30,12 +24,10 @@ _NATSLIVE_PROJECT_LOSS = ["TestAnOpenSocketClosesWhenItsPersonLosesTheProject"]
 
 # keep
 _DISPATCH_STORE = [
-    "TestAControllerRoleClaimWakesItsPendingFeedBeforeRetry",
     "TestAKeptCopyOfAFailedMentionReachesThatSessionUnderTheMentionsKey",
     "TestAKeptCopyReachingASecondMentionedHolderCarriesItsOwnMentionsKey",
     "TestAParentSubscriptionRespectsTheChildsProject",
     "TestARegistrationProofReservesAMoveAcrossHeartbeatsAndKeyChange",
-    "TestAReplacementControllerClaimWakesAFeedWaitingOnAnUnresponsiveHolder",
     "TestASessionReceivesAReasonOnlyWithAccessToTheIssueItWasGivenOn",
     "TestAnEventDispatchRoutedToAnUnheldRoleReachesTheRolesNextHolder",
     "TestAnIssueSubscriptionConcealsPrivateRelationships",
@@ -46,7 +38,6 @@ _DISPATCH_STORE = [
     "TestDispatchRefusesAClaimTakeoverWhileTheCacheRefills",
     "TestKeptRoleForwardsExposeOnlyTheReadersMentionKey",
     "TestSessionConsumerUnreachableSessionPausesAndSendsAgainAfterItsBackoff",
-    "TestTheControllerWhoClaimsAVacantRoleReceivesItsPendingFeed",
     "TestTheOutboxHandsACopyOverPastTheCursorTheListenersDrainWrote",
 ]
 
@@ -760,7 +751,6 @@ _LISTENER_TEST_DATA = glob(
     "//packages/contracts:fixtures/takeover-host-frames.json",
     "//packages/daemon/internal/intake:testdata/dispatch/server-started.json",
     "//packages/daemon/internal/notify:testdata/publish/403-reserved-key.json",
-    "//packages/envoy/internal/dispatch/telemetry:testdata",
     "//packages/envoy/infra/gcp:testdata/clustered-hub-listener-pod.golden",
     "//packages/envoy/scripts:files_fixtures_github_recorded_any",
     "//packages/envoy:docs/architecture.md",
@@ -847,7 +837,6 @@ go_test(
         "dispatch_frames_test.go",
         "dispatch_kept_role_test.go",
         "dispatch_kept_second_mention_test.go",
-        "dispatch_listener_reply_test.go",
         "dispatch_post_keep_test.go",
         "dispatch_principal_test.go",
         "dispatch_queued_handoff_test.go",
@@ -898,7 +887,6 @@ go_test(
         "event_lines_live_run_test.go",
         "event_lines_live_test.go",
         "event_queue_gaps_test.go",
-        "event_store_route_test.go",
         "expiry_create_test.go",
         "expiry_facts_test.go",
         "expiry_forms_test.go",
@@ -1451,7 +1439,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(GROUPS[0] + GROUPS[1] + GROUPS[2] + GROUPS[3] + _GROUP4_RECONNECT + _MISSING_STORE_LINE + EVENT_STORE + _DISPATCH_STORE + _DISPATCH_ROLE_ROUTE + _EXPIRY_RUNS + _EXPIRY_JOIN),
+        anchored(GROUPS[0] + GROUPS[1] + GROUPS[2] + GROUPS[3] + _GROUP4_RECONNECT + _MISSING_STORE_LINE + _DISPATCH_STORE + _DISPATCH_ROLE_ROUTE + _EXPIRY_RUNS + _EXPIRY_JOIN),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/listener/listener_test.tsv",
     data = _LISTENER_TEST_DATA,  # keep
@@ -1472,8 +1460,6 @@ go_test(
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/consumernames",
-        "//packages/envoy/dispatchwire/events",
-        "//packages/envoy/dispatchwire/report",
         "//packages/envoy/eventline",
         "//packages/envoy/eventline/eventlinetest",
         "//packages/envoy/fixtureenv",
@@ -1501,20 +1487,6 @@ go_test(
         "//packages/envoy/internal/config",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dedupe",
-        "//packages/envoy/internal/dispatch/api",
-        "//packages/envoy/internal/dispatch/auth",
-        "//packages/envoy/internal/dispatch/docs",
-        "//packages/envoy/internal/dispatch/envoy",
-        "//packages/envoy/internal/dispatch/events",
-        "//packages/envoy/internal/dispatch/identity",
-        "//packages/envoy/internal/dispatch/model",
-        "//packages/envoy/internal/dispatch/outbox",
-        "//packages/envoy/internal/dispatch/store",
-        "//packages/envoy/internal/dispatch/store/peoplestore",
-        "//packages/envoy/internal/dispatch/store/storetest",
-        "//packages/envoy/internal/dispatch/subjectnames/subjectnamestest",
-        "//packages/envoy/internal/dispatch/telemetry/telemetrytest",
-        "//packages/envoy/internal/dispatch/text",
         "//packages/envoy/internal/frameprojects",
         "//packages/envoy/internal/ghrename",
         "//packages/envoy/internal/goroutinetest",
@@ -1632,7 +1604,10 @@ go_tagged_test(
         anchored(_NATSLIVE_PROJECT_LOSS),
     ],
     case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/listener/listener_natslive_test.tsv",
-    data = [":listener_test_" + name for name in _NATSLIVE_DEFS],
+    data = [":listener_test_" + name for name in _NATSLIVE_DEFS] + [
+        "testdata/dispatch-frames.json",
+        "testdata/dispatch-outbox-frames.json",
+    ],
     deadline = 120,
     env = {"ENVOY_TEST_BINARIES": _NATSLIVE_BINARIES},
     services = ["postgres"],
@@ -1958,7 +1933,7 @@ go_test_part(
         "-test.run",
         anchored(_DISPATCH_STORE),
     ],
-    services = ["postgres_dispatch"],
+    services = [],
     shared = True,
 )
 
@@ -1970,7 +1945,7 @@ go_test_part(
         "-test.run",
         anchored(_DISPATCH_ROLE_ROUTE),
     ],
-    services = ["postgres_dispatch"],
+    services = [],
     shared = True,
 )
 
@@ -2025,42 +2000,6 @@ test_suite(
 )
 
 # keep
-go_test_part(
-    name = "event_store_containers_test_part_1",
-    size = "small",
-    timeout = "short",
-    of = "listener_test",
-    args = [
-        "-test.run",
-        anchored(EVENT_STORE[:1]),
-    ],
-    data = _LISTENER_TEST_DATA,
-    deadline = 60,
-    env = {
-        "ENVOY_TEST_BINARIES": _ENVOY_TEST_BINARIES,
-    },
-    services = [
-        "clickhouse_migrated_in_memory",
-        "nats_event_store",
-    ],
-    shared_inner = True,
-)
-
-# keep
-[
-    go_test_part(
-        name = "event_store_containers_test_part_%d" % (part + 1),
-        of = "event_store_containers_test_part_1",
-        args = [
-            "-test.run",
-            anchored([EVENT_STORE[part]]),
-        ],
-        shared = True,
-    )
-    for part in range(1, _EVENT_STORE_PARTS)
-]
-
-# keep
 exports_files(
     ["testdata/served-series.txt"],
     visibility = ["//packages/envoy/alerts:__pkg__"],
@@ -2090,10 +2029,16 @@ exports_files(
         "testdata/dispatch-frames.json",
         "testdata/send-maybe-stored-answers.json",
     ],
-    visibility = [
-        "//packages/envoy/internal/dispatch/envoy:__pkg__",
-        "//packages/envoy/internal/dispatch/outbox:__pkg__",
+    visibility = ["//packages/envoy/internal/dispatch/envoy:__pkg__"],
+)
+
+# keep
+exports_files(
+    [
+        "testdata/dispatch-kept-copies.json",
+        "testdata/dispatch-outbox-frames.json",
     ],
+    visibility = ["//packages/envoy/internal/dispatch/outbox:__pkg__"],
 )
 
 # keep

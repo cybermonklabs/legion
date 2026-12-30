@@ -58,6 +58,10 @@ func TestASendWhosePublishWasNeverAcknowledgedIsReadAsMaybeStored(t *testing.T) 
 			return
 		}
 		if *update {
+			if len(answers) != 2 {
+				t.Errorf("-update writes the whole of %s, and this run holds only the answers %+v: run both cases", sendMaybeStoredAnswers, answers)
+				return
+			}
 			writeSentAnswers(t, answers)
 			return
 		}

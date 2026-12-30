@@ -11808,7 +11808,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/cmd/listener:listener_test	go	["TestTaskSubagentDirectSend"]	270	["//packages/envoy/cmd/listener:listener_test_shard_11","go",["TestTaskSubagentDirectSend"]]
 //packages/envoy/cmd/listener:listener_test	go	["TestTaskSubagentDirectSendRejectsSpecialRoutes"]	270	["//packages/envoy/cmd/listener:listener_test_shard_12","go",["TestTaskSubagentDirectSendRejectsSpecialRoutes"]]
 //packages/envoy/cmd/listener:listener_test	go	["TestTheBucketReadsRunTogetherAndEndWithTheirContext"]	270	["//packages/envoy/cmd/listener:listener_test_shard_14","go",["TestTheBucketReadsRunTogetherAndEndWithTheirContext"]]
-//packages/envoy/cmd/listener:listener_test	go	["TestTheCILaneCheckHoldsARedeliveryPastTheWindowToBeStoredAnew"]	270	["//packages/envoy/cmd/listener:listener_test_shard_2","go",["TestTheCILaneCheckHoldsARedeliveryPastTheWindowToBeStoredAnew"]]
 //packages/envoy/cmd/listener:listener_test	go	["TestTheCILaneStartEndsAtItsHangGuard"]	270	["//packages/envoy/cmd/listener:listener_test_shard_11","go",["TestTheCILaneStartEndsAtItsHangGuard"]]
 //packages/envoy/cmd/listener:listener_test	go	["TestTheCILaneStartEndsAtOnceOnARefusedRead"]	270	["//packages/envoy/cmd/listener:listener_test_shard_10","go",["TestTheCILaneStartEndsAtOnceOnARefusedRead"]]
 //packages/envoy/cmd/listener:listener_test	go	["TestTheCILaneStartLogsAKeptCreateAsMadeOnceTheHubHoldsItAsDeclared"]	270	["//packages/envoy/cmd/listener:listener_test_shard_13","go",["TestTheCILaneStartLogsAKeptCreateAsMadeOnceTheHubHoldsItAsDeclared"]]

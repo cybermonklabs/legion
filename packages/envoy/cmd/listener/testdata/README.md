@@ -1,16 +1,26 @@
 # The listener's test data
 
-## dispatch-frames.json
+## dispatch-frames.json, dispatch-outbox-frames.json and dispatch-kept-copies.json
 
-The frames, events and requests that Dispatch makes of the listener come from this file, which Dispatch's own test writes, so a listener test that needs one imports no package of Dispatch.
-It holds frames and events as Dispatch's types write them, the JSON keys of `model.Event` and `model.MessageEventPayload`, the message of the copy Dispatch queues for a session no store holds, and the requests Dispatch's envoy client makes of the listener.
-`TestTheListenersDispatchFramesAreWhatDispatchWrites` (`internal/dispatch/envoy/listener_fixtures_test.go`) writes it, and fails once Dispatch writes otherwise.
-The test compares values, not bytes, so the formatter may lay the file out.
-The command, from `packages/envoy`, then the formatter from the repository root:
+The listener's tests import no package of Dispatch, so the frames, events and requests that Dispatch makes of the listener come from these three files, which Dispatch's own tests write.
+`dispatch-frames.json` holds, as Dispatch's types write them, frames and events, the actors that a test puts in a frame, and one payload of each type of an event's payload, with each member that can name a session filled in; `payload_types` names the type that each type of event has.
+It also holds the JSON keys of `model.Event` and `model.MessageEventPayload`, the message of the copy Dispatch queues for a session no store holds, and the requests Dispatch's envoy client makes of the listener.
+`TestTheListenersDispatchFramesAreWhatDispatchWrites` (`internal/dispatch/envoy/listener_fixtures_test.go`) writes it, and fails once the types or the client write otherwise.
+That test fills in the envelope of a frame on an event's route itself, with the event's type as its summary and no `in_reply_to`, so a change of what the outbox puts there does not fail it.
+A frame whose name ends in `, its text left out` is the small copy that Dispatch stores of a frame too large to keep whole (`model.StandInFrame`).
+`dispatch-outbox-frames.json` holds the frames of the tests that read more of the envelope than that: its `in_reply_to`, its `source_session`, or the words that the outbox puts in its summary.
+`TestTheListenersOutboxFramesAreWhatTheOutboxWrites` (`internal/dispatch/outbox/routed_copy_test.go`) writes it with the outbox's own `Envelope`, and fails once the outbox writes otherwise.
+The two files hold no frame of the same name: `dispatchFrame` reads both and refuses one.
+`dispatch-kept-copies.json` holds, by the name of each test or subtest of `internal/dispatch/outbox/listener_kept_copies_test.go`, the copies Dispatch's outbox kept on a role's kept lane or handed to the role's holder, with each database id, uuid and moment written as a fixed one.
+The tests of the same name in `dispatch_kept_role_test.go`, `dispatch_kept_second_mention_test.go` and `dispatch_recipient_metadata_test.go` deliver those copies.
+Once those tests have run, the outbox's test binary compares the whole file with the rows they kept: a row of a test the run selected that no test kept, one whose test is gone, fails the run, and `-update` drops it.
+Each test compares values, not bytes, so the formatter may lay the files out.
+The commands, from `packages/envoy`, the second with a `DISPATCH_TEST_DATABASE_URL` of a Postgres server, then the formatter from the repository root:
 
 ```sh
 go test -count=1 -run '^TestTheListenersDispatchFramesAreWhatDispatchWrites$' ./internal/dispatch/envoy/ -update
-bunx --package @biomejs/biome@2.5.15 biome format --write packages/envoy/cmd/listener/testdata/dispatch-frames.json
+go test -count=1 -run '^(TestTheListenersOutboxFramesAreWhatTheOutboxWrites|TestAnEventDispatchRoutedToAnUnheldRoleReachesTheRolesNextHolder|TestAKeptCopyOfAFailedMentionReachesThatSessionUnderTheMentionsKey|TestAKeptCopyReachingASecondMentionedHolderCarriesItsOwnMentionsKey|TestKeptRoleForwardsExposeOnlyTheReadersMentionKey|TestTheOutboxHandsACopyOverPastTheCursorTheListenersDrainWrote)$' ./internal/dispatch/outbox/ -update
+bunx --package @biomejs/biome@2.5.15 biome format --write packages/envoy/cmd/listener/testdata/dispatch-frames.json packages/envoy/cmd/listener/testdata/dispatch-outbox-frames.json packages/envoy/cmd/listener/testdata/dispatch-kept-copies.json
 ```
 
 ## send-maybe-stored-answers.json and stalled-session-read-answer.json
@@ -18,7 +28,7 @@ bunx --package @biomejs/biome@2.5.15 biome format --write packages/envoy/cmd/lis
 These hold the listener's own answers that Dispatch's tests read: the send route's 503 for a send whose publish went out and was never acknowledged, and for one that sent nothing (`TestASendWhosePublishWasNeverAcknowledgedIsReadAsMaybeStored`), and the registry route's answer to a read of a session whose record the session bucket cannot give (`TestDispatchRefusesABroadcastWhenASessionReadDoesNotAnswer`).
 A send's error is cut to the listener's own prefix, which names what went wrong; the stalled read's error is kept whole, with the session's id in it written as `ses_fixture_target`.
 The stalled read's answer also says how long the listener waited for the bucket before it gave that answer, which Dispatch's test holds under Dispatch's own windows.
-`TestASendWhosePublishWasNeverAcknowledgedIsReadAsMaybeStored` compares the whole of `send-maybe-stored-answers.json` with the answers of its rows, so a row whose subtest is gone fails it.
+`TestASendWhosePublishWasNeverAcknowledgedIsReadAsMaybeStored` compares the whole of `send-maybe-stored-answers.json` with the answers of its rows, so a row whose subtest is gone fails it, and `-update` writes the file only when both subtests ran.
 Each test fails once the listener answers otherwise, and writes its file again with `-update`, from `packages/envoy`, then the formatter from the repository root:
 
 ```sh

@@ -58,6 +58,7 @@ go_test(
         "delivery_intents_rig_test.go",
         "delivery_queued_test.go",
         "derived_test.go",
+        "dispatch_listener_reply_test.go",
         "earlier_page_test.go",
         "envoy_account_token_printed_test.go",
         "far_end_gone_race_test.go",
