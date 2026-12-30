@@ -132,6 +132,30 @@ test("the Timeline reports the count and shows a coverage action when transcript
   }
 });
 
+test("links the missing-parent caveat to the issue count only for an issue tree", async () => {
+  const projectScope: Scope = { kind: "project", project: "SAMPLE" };
+  const projectQuery = new URLSearchParams({ ...window, project: "SAMPLE", compactions: "1" });
+  projectQuery.sort();
+  const fetchMock = mockTimelineFetch({
+    [timelineQuery("SAMPLE-1")]: () => Response.json(page(firstScope, "SAMPLE-10")),
+    [projectQuery.toString()]: () => Response.json(page(projectScope, "SAMPLE-20")),
+  });
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  try {
+    const { container, rerender } = render(view(client, firstScope));
+    const screen = within(container);
+    await screen.findByRole("button", { name: "Inspect SAMPLE-10" });
+    expect(screen.getByText(/1 issue\b.*parent records/i)).toBeDefined();
+    rerender(view(client, projectScope));
+    await screen.findByRole("button", { name: "Inspect SAMPLE-20" });
+    expect(screen.getByText("1 issue")).toBeDefined();
+    expect(screen.queryByText(/parent records/i)).toBeNull();
+  } finally {
+    client.clear();
+    fetchMock.mockRestore();
+  }
+});
+
 test.each([
   { requested: { hours: 168 }, query: "compactions=1&hours=168&root=SAMPLE-1" },
   {
@@ -152,7 +176,7 @@ test.each([
       const screen = within(container);
       await screen.findByRole("button", { name: "Inspect SAMPLE-10" });
       const caption = container.querySelector(".window-caption");
-      expect(caption?.textContent).toMatch(/showing.*utc/i);
+      expect(caption?.textContent).toMatch(/\bUTC\b/);
       expect([...(caption?.querySelectorAll("time") ?? [])].map((part) => part.dateTime)).toEqual([
         window.from,
         window.to,

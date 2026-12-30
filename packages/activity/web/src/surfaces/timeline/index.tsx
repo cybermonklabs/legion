@@ -832,6 +832,8 @@ function TimelineView({ selection, setSelection, onWindowRead, ask }: SurfacePro
                 experimentScope ? (first.totals.experiments ?? 0) : first.totals.issues,
                 groupNoun
               )}
+              {first.receipt.scope.kind === "roots" &&
+                " · Some issues may be missing until their parent records reach the store."}
             </span>
             <span>
               {sessionCountUnknown
@@ -876,9 +878,9 @@ function TimelineView({ selection, setSelection, onWindowRead, ask }: SurfacePro
               </button>
             )}
             <span className="window-caption">
-              Showing{" "}
+              From{" "}
               <time dateTime={first.receipt.window.from}>{stamp(first.receipt.window.from)}</time>
-              {" – "}
+              {" to "}
               <time dateTime={first.receipt.window.to}>{stamp(first.receipt.window.to)}</time> UTC
               {windowIsClipped(selection.window, first.receipt.window) && (
                 <span> · The available window is shorter than requested.</span>
