@@ -457,11 +457,11 @@ go_test_part(
         anchored(["TestStepRecordsReadLive"]),
         "-test.v",
     ],
-    data = _DAEMON_TEST_DATA + ["//plugins/pi-dispatch:dispatch_cli_bundle"],
+    data = _DAEMON_TEST_DATA + ["//packages/dispatch-client:dispatch_js"],
     deadline = 60,
     env = dict(
         _DAEMON_TEST_ENV,
-        LEGION_TEST_STEP_RECORDS_CLI = "$(rlocationpath //plugins/pi-dispatch:dispatch_cli_bundle)/dispatch.js",
+        LEGION_TEST_STEP_RECORDS_CLI = "$(rlocationpath //packages/dispatch-client:dispatch_js)/dispatch.js",
     ),
     gotags = ["e2e"],
     images = [],

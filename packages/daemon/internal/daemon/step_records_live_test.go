@@ -22,8 +22,8 @@ func TestStepRecordsWriterLive(t *testing.T) {
 	l.writerRefused()
 }
 
-// Not parallel: the composed review case sets its evidence directory for subprocesses.
 func TestStepRecordsReadLive(t *testing.T) {
+	// Not parallel: the composed review case sets its evidence directory for subprocesses.
 	dir := os.Getenv("TEST_UNDECLARED_OUTPUTS_DIR")
 	if dir == "" {
 		dir = t.TempDir()

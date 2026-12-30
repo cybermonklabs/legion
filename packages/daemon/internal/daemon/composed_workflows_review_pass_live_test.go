@@ -483,21 +483,36 @@ func composedReviewFailure(t *testing.T, name string, checkGitHubReviews bool) c
 	}
 	pull := f.openDeliveryPull(listener, issue.Key, claim.IssueBranch(issue.Key), "main")
 	f.reviewPassRequireMergeWindow(pull)
-	db, err := pgx.Connect(t.Context(), f.board.database)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer db.Close(t.Context())
-	testwait.Eventually(t, "Dispatch to store the opened pull's head", func() bool {
-		var stored bool
-		err := db.QueryRow(t.Context(), `select exists (
-			select from pull_request_heads where lower(repo) = $1 and number = $2 and head_sha = $3 and state = 'open'
-		)`, composedSourceRepo, pull.number, pull.head).Scan(&stored)
+	if checkGitHubReviews {
+		testwait.Eventually(t, "the opened pull to reach the running daemon", func() bool {
+			var stored bool
+			err := f.home.pool.QueryRow(t.Context(), `select exists (
+				select 1 from pull_requests where lower(repo) = $1 and number = $2 and head_sha = $3 and issue = $4
+			)`, composedSourceRepo, pull.number, pull.head, issue.Key).Scan(&stored)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return stored
+		})
+	} else {
+		// The step-record read needs only Dispatch's record of the head. The daemon's own
+		// pull_requests row does not come today, and the wait above fails on main.
+		db, err := pgx.Connect(t.Context(), f.board.database)
 		if err != nil {
 			t.Fatal(err)
 		}
-		return stored
-	})
+		defer db.Close(t.Context())
+		testwait.Eventually(t, "Dispatch to store the opened pull's head", func() bool {
+			var stored bool
+			err := db.QueryRow(t.Context(), `select exists (
+				select from pull_request_heads where lower(repo) = $1 and number = $2 and head_sha = $3 and state = 'open'
+			)`, composedSourceRepo, pull.number, pull.head).Scan(&stored)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return stored
+		})
+	}
 	build := composedOutsideTask("a")
 	build["repository"], build["pull_request"], build["merges"] = composedSourceRepo, pull.number, true
 	technical := composedTaskAs("review", "reviewer")
