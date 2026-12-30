@@ -11,8 +11,6 @@ type GoingDepsInput struct {
 	// AnswerModel is the model the Answerer asks; see Deps.AnswerModel.
 	AnswerModel string
 	// Decider serves typed decisions; see Deps.Decider.
-	Decider *core.Decider
-	// GoingFrozenSearch is the card's frozen seeding search; see Deps.GoingFrozenSearch.
-	GoingFrozenSearch *core.GoingFrozenSearch
-	GoingRunEvents    *core.GoingRunEventSignal
+	Decider        *core.Decider
+	GoingRunEvents *core.GoingRunEventSignal
 }

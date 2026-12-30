@@ -17,6 +17,8 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/callerheadertest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
@@ -31,6 +33,7 @@ type callerReply struct {
 	status                                    int
 	code, challenge, connection, cacheControl string
 	namesKey, namesExpiry                     bool
+	caller                                    string
 }
 
 func callerReplyOf(t *testing.T, sent string, status int, header http.Header, body io.Reader, key string) callerReply {
@@ -41,8 +44,13 @@ func callerReplyOf(t *testing.T, sent string, status int, header http.Header, bo
 		t.Errorf("%s answered %d with the Idempotency-Key values %q to a request that sent %q: an answer names the request's own key back, once, or carries none",
 			sent, status, keys, key)
 	}
+	callers := header.Values(callerheadertest.Header)
+	if len(callers) > 1 {
+		t.Errorf("%s answered %d with the %s values %q: an answer names one caller, or none", sent, status, callerheadertest.Header, callers)
+	}
 	reply := callerReply{status: status, challenge: header.Get("WWW-Authenticate"), connection: header.Get("Connection"),
-		cacheControl: header.Get("Cache-Control"), namesKey: named, namesExpiry: header.Get(core.TokenExpiresHeaderForTest) != ""}
+		cacheControl: header.Get("Cache-Control"), namesKey: named, namesExpiry: header.Get(core.TokenExpiresHeaderForTest) != "",
+		caller: header.Get(callerheadertest.Header)}
 	if status < http.StatusBadRequest {
 		return reply
 	}
@@ -137,6 +145,26 @@ type callerAnswer struct {
 	Status                                          int
 	Code, WWWAuthenticate, Connection, CacheControl string
 	NamesKey, NamesExpiry                           bool
+	NamedCaller                                     string
+}
+
+func (reply callerReply) withCaller() string {
+	if reply.caller == "" {
+		return reply.String()
+	}
+	return reply.String() + ", naming " + reply.caller
+}
+
+func (answer callerAnswer) naming(got callerAnswer) callerAnswer {
+	answer.NamedCaller = got.NamedCaller
+	switch {
+	case got.NamedCaller == "" || got.Status == http.StatusSwitchingProtocols || strings.Contains(answer.CacheControl, "no-store"):
+	case got.Status >= http.StatusBadRequest && got.Method == http.MethodGet:
+		answer.CacheControl = "private, no-store"
+	default:
+		answer.CacheControl = api.TaggedAnswerCacheControlForTest
+	}
+	return answer
 }
 
 type callerRow struct{ pattern, method, hooks, issueCreateScope, projects, caller string }
@@ -147,7 +175,7 @@ func (answer callerAnswer) row() callerRow {
 
 func (answer callerAnswer) Reply() callerReply {
 	return callerReply{status: answer.Status, code: answer.Code, challenge: answer.WWWAuthenticate, connection: answer.Connection,
-		cacheControl: answer.CacheControl, namesKey: answer.NamesKey, namesExpiry: answer.NamesExpiry}
+		cacheControl: answer.CacheControl, namesKey: answer.NamesKey, namesExpiry: answer.NamesExpiry, caller: answer.NamedCaller}
 }
 
 func (answer callerAnswer) where() string {
