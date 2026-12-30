@@ -67,8 +67,8 @@ var (
 
 	CheckRunNotTheRuns = v1Only("CHECK_RUN_NOT_THE_RUNS", http.StatusForbidden)
 
-	// No route answers CheckRunNotShown: Dispatch reads no check run from GitHub, and takes a
-	// result's check run from its own record.
+	// No route answers CheckRunNotShown: the spec-file results route takes a result's check run
+	// from Dispatch's own record, and reads no check run from GitHub.
 	CheckRunNotShown = v1Only("CHECK_RUN_NOT_SHOWN", http.StatusForbidden)
 	SpecFilesRefused = v1Only("SPEC_FILES_REFUSED", http.StatusConflict)
 
