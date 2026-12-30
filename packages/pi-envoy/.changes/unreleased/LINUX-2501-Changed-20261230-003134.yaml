@@ -6,8 +6,8 @@ body: |-
   agent's shell: a session whose only Dispatch credential is the command's token files is covered,
   and a change to the session's envoy.json counts at the next call. The value of a credential
   command that the session has already run is reused, so a credential command that fails later
-  leaves the refusal in place. The tool stays in the list the model sees. With Dispatch off, `ask`
-  runs as before.
+  leaves the refusal in place, and the line then sends the agent to ask in its reply. The tool
+  stays in the list the model sees. With Dispatch off, `ask` runs as before.
 time: 2026-12-30T00:31:34Z
 custom:
   Issue: LINUX-2501

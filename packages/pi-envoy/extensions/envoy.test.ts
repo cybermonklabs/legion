@@ -8494,7 +8494,7 @@ describe("envoy OMP extension", () => {
   describe("Oh My Pi's ask tool", () => {
     restoreEnvironment(["DISPATCH_BROKER_TOKEN_FILE", "DISPATCH_BROKER_DPOP_KEY_FILE"]);
     const ASK_OFF =
-      "Dispatch is on in this session, so Oh My Pi's ask tool is off: ask a person with `dispatch ask`.";
+      "Dispatch is on in this session, so Oh My Pi's ask tool is off: ask a person with `dispatch ask`. If that says Dispatch is off, or that its credential failed, ask the person in your reply.";
     const askCall = { toolName: "ask", toolCallId: "call-ask", input: { question: "Which?" } };
     const otherCalls = [
       { toolName: "read", toolCallId: "call-read", input: { path: "x" } },

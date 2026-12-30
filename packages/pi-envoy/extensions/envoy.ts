@@ -821,7 +821,7 @@ function envoySkillsDirectory(): string {
 const DISPATCH_FIRST_CONTEXT = readDispatchFirstContext(dispatchFirstSkillFile(SKILLS_DIRECTORY));
 
 const NATIVE_ASK_OFF =
-  "Dispatch is on in this session, so Oh My Pi's ask tool is off: ask a person with `dispatch ask`.";
+  "Dispatch is on in this session, so Oh My Pi's ask tool is off: ask a person with `dispatch ask`. If that says Dispatch is off, or that its credential failed, ask the person in your reply.";
 
 async function dispatchOnInAgentShell(cwd: string): Promise<boolean> {
   const env = process.env;
