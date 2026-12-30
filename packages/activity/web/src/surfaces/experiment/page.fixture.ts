@@ -99,7 +99,7 @@ export function fixture({
   unmeasured = 0,
   commits = [],
 }: {
-  /** A source whose newest publication is 190 minutes old, with its reason. */
+  /** A source whose newest publication is 185 minutes old, with its reason. */
   old?: SourceName | null;
   /** A source the server never read, with its reason. */
   neverRead?: SourceName | null;
@@ -268,7 +268,7 @@ export function fixture({
   for (const name of sourceNames) {
     const source = item.sources[name];
     if (name === old) {
-      source.published_at = ago(190);
+      source.published_at = ago(185);
       if (name !== "merges") source.version = source.published_at;
       source.reason = reasons[name];
     }

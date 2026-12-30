@@ -444,7 +444,7 @@ test("each source's age shows beside exactly the figures it feeds, from its publ
         .sort();
       expect([name, state, parts]).toEqual([name, state, fedBy(name)]);
       if ("old" in state)
-        for (const part of fedBy(name)) expect(shown.get(part)).toMatch(/\b19[01] min old\b/);
+        for (const part of fedBy(name)) expect(shown.get(part)).toMatch(/\b18[56] min old\b/);
     }
 });
 
