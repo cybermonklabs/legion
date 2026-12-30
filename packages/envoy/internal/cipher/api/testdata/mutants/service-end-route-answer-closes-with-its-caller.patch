@@ -1,0 +1,32 @@
+# service-end-route-answer-closes-with-its-caller: the answer to an end closes as the open answer of an ended caller.
+# package: ./internal/cipher/api/
+# must fail: TestAnOperatorGetsTheAnswerToTheEndOfItsOwnPod
+--- a/packages/envoy/internal/cipher/api/server.go
++++ b/packages/envoy/internal/cipher/api/server.go
+@@ -443,7 +443,7 @@
+ 			r = r.WithContext(ctx)
+ 		}
+ 		recorder := answer.FromContext(r.Context())
+-		if route.Handler.auth != authEnd {
++		{
+ 			ctx, done := s.deps.OpenAnswers.Begin(r.Context())
+ 			defer done()
+ 			defer func() {
+--- a/packages/envoy/internal/cipher/api/handlers_nats_ends.go
++++ b/packages/envoy/internal/cipher/api/handlers_nats_ends.go
+@@ -18,6 +18,7 @@
+ 	"github.com/sjawhar/envoy/internal/cipher/ends"
+ 	"github.com/sjawhar/envoy/internal/cipher/enroll"
+ 	"github.com/sjawhar/envoy/internal/cipher/identity"
++	"github.com/sjawhar/envoy/internal/cipher/openanswer"
+ 	"github.com/sjawhar/envoy/internal/cipher/store/serviceends"
+ )
+ 
+@@ -165,6 +166,7 @@
+ 	case unread != nil:
+ 		logUnavailable("read in one of two databases whether the operator's own pod or account has ended", unread)
+ 	}
++	openanswer.State(r.Context(), callerOrigin(verified))
+ 	return caller{operator: verified.Account.Address}, true
+ }
+ 
