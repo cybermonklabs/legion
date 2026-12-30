@@ -4,7 +4,12 @@ import {
   type ThreadMessageLike,
   useExternalStoreRuntime,
 } from "@assistant-ui/react";
-import type { AgentStreamFrame, AgentStreamPart, AgentStreamToolResult } from "@legion/contracts";
+import type {
+  AgentStreamFrame,
+  AgentStreamPart,
+  AgentStreamSubagent,
+  AgentStreamToolResult,
+} from "@legion/contracts";
 import { cleanup, type RenderResult, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
@@ -16,6 +21,7 @@ import { AgentThread } from "./AgentThread";
 import { planChangeWords } from "./activity-rows";
 import { applyFrames, EMPTY_CONVERSATION, toThreadMessages } from "./conversation";
 import { type KeyedMessage, turnKey } from "./dispatch-marks";
+import { LiveSubagents, type OpenSubagent, SubagentOpener } from "./subagent-opener";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -23,7 +29,12 @@ beforeAll(async () => {
 
 afterEach(cleanup);
 
-function Harness({ messages }: { messages: KeyedMessage[] }): ReactNode {
+interface Around {
+  readonly live?: readonly AgentStreamSubagent[];
+  readonly open?: OpenSubagent;
+}
+
+function Harness({ live = [], messages, open }: Around & { messages: KeyedMessage[] }): ReactNode {
   const runtime = useExternalStoreRuntime({
     convertMessage: (message: ThreadMessageLike) => message,
     isRunning: false,
@@ -31,28 +42,34 @@ function Harness({ messages }: { messages: KeyedMessage[] }): ReactNode {
     onNew: async () => undefined,
   });
   return (
-    <AssistantRuntimeProvider runtime={runtime}>
-      <AgentThread
-        commands={undefined}
-        composer={runtime.thread.composer}
-        contentIds={messages.map((message) => turnKey(message.metadata?.custom ?? {}, message.id))}
-        empty="Nothing yet."
-        front
-        held={false}
-        initialPlace={null}
-        modes={["steer"]}
-        notice={undefined}
-        onPickMode={() => {}}
-        onPlace={() => {}}
-        ownSendCount={0}
-        placeholder="Message the session…"
-        replayCount={0}
-        resetKey="session-1"
-        sends={NO_SESSION_SENDS}
-        sessionId="session-1"
-        storedPending={false}
-      />
-    </AssistantRuntimeProvider>
+    <SubagentOpener.Provider value={open ?? null}>
+      <LiveSubagents.Provider value={live}>
+        <AssistantRuntimeProvider runtime={runtime}>
+          <AgentThread
+            commands={undefined}
+            composer={runtime.thread.composer}
+            contentIds={messages.map((message) =>
+              turnKey(message.metadata?.custom ?? {}, message.id)
+            )}
+            empty="Nothing yet."
+            front
+            held={false}
+            initialPlace={null}
+            modes={["steer"]}
+            notice={undefined}
+            onPickMode={() => {}}
+            onPlace={() => {}}
+            ownSendCount={0}
+            placeholder="Message the session…"
+            replayCount={0}
+            resetKey="session-1"
+            sends={NO_SESSION_SENDS}
+            sessionId="session-1"
+            storedPending={false}
+          />
+        </AssistantRuntimeProvider>
+      </LiveSubagents.Provider>
+    </SubagentOpener.Provider>
   );
 }
 
@@ -79,9 +96,12 @@ function frames(parts: AgentStreamPart[], results: Result[]): AgentStreamFrame[]
   ];
 }
 
-function draw(parts: AgentStreamPart[], results: Result[]): RenderResult {
+function draw(parts: AgentStreamPart[], results: Result[], around: Around = {}): RenderResult {
   return render(
-    <Harness messages={toThreadMessages(applyFrames(EMPTY_CONVERSATION, frames(parts, results)))} />
+    <Harness
+      messages={toThreadMessages(applyFrames(EMPTY_CONVERSATION, frames(parts, results)))}
+      {...around}
+    />
   );
 }
 
@@ -249,5 +269,290 @@ describe("a to-do update's line", () => {
         .getAllByTestId("agent-tool-call")
         .map((row) => row.textContent)
     ).toEqual(['To-do · "Read the notes" in progress', 'To-do · "Count the files" in progress']);
+  });
+});
+
+function agentCall(toolCallId: string): CallPart {
+  return {
+    argsText: JSON.stringify({ prompt: "Read the notes" }),
+    kind: "subagent",
+    status: "in_progress",
+    toolCallId,
+    toolName: "task",
+    type: "tool-call",
+    view: { kind: "subagent", tasks: [{ title: "Read the notes" }] },
+  };
+}
+
+type Child = Extract<NonNullable<Result["view"]>, { kind: "subagent" }>["children"][number];
+
+const READER: Child = {
+  agent: "explorer",
+  id: "reader",
+  state: "completed",
+  title: "Read the notes",
+  transcriptCursor: "cursor-reader",
+};
+
+const COUNTER: Child = {
+  id: "counter",
+  state: "running",
+  title: "Count the files",
+  transcriptCursor: "cursor-counter",
+};
+
+function started(toolCallId: string, children: Child[], fields: Partial<Result> = {}): Result {
+  return {
+    isError: false,
+    output: "The notes say three things.",
+    status: "completed",
+    toolCallId,
+    view: { children, kind: "subagent" },
+    ...fields,
+  };
+}
+
+function messagesOf(parts: AgentStreamPart[], results: Result[]): KeyedMessage[] {
+  return toThreadMessages(applyFrames(EMPTY_CONVERSATION, frames(parts, results)));
+}
+
+describe("a subagent start's line", () => {
+  test("a call that starts one subagent draws as that subagent's one line: its title, kind, and state as one mark and one word", () => {
+    for (const [state, word] of [
+      ["pending", "pending"],
+      ["running", "running"],
+      ["completed", "done"],
+      ["failed", "failed"],
+      ["incomplete", "incomplete"],
+    ] as const) {
+      const { unmount } = draw([agentCall("call-1")], [started("call-1", [{ ...READER, state }])]);
+      const row = screen.getByTestId("agent-tool-call");
+      expect(row.dataset.kind).toBe("subagent");
+      const line = within(row).getByTestId("agent-subagent-line");
+      expect(line.dataset.state).toBe(state);
+      expect(line.textContent).toBe(`Read the notes · explorer · ${word}`);
+      expect(within(row).queryByTestId("agent-tool-header")).toBeNull();
+      expect(within(row).queryByTestId("agent-tool-raw")).toBeNull();
+      unmount();
+    }
+  });
+
+  test("a press on the line opens that child's transcript", async () => {
+    const opened: (readonly [string, string | undefined, HTMLElement])[] = [];
+    draw([agentCall("call-1")], [started("call-1", [READER])], {
+      open: (subagent, from) => opened.push([subagent.id, subagent.transcriptCursor, from]),
+    });
+    const press = within(screen.getByTestId("agent-subagent-line")).getByRole("button", {
+      name: /Read the notes/,
+    });
+    await userEvent.setup().click(press);
+    expect(opened).toEqual([["reader", "cursor-reader", press]]);
+  });
+
+  test("a child with no transcript cursor is plain text, not a button that does nothing", () => {
+    draw(
+      [agentCall("call-1")],
+      [
+        started("call-1", [{ id: "reader", state: "running", title: "Read the notes" }], {
+          output: "",
+        }),
+      ],
+      { open: () => {} }
+    );
+    const line = screen.getByTestId("agent-subagent-line");
+    expect(within(line).queryByRole("button")).toBeNull();
+    expect(line.textContent).toBe("Read the notes · running");
+  });
+
+  test("one child's line has a result control of its own whenever its call has output, and none without", async () => {
+    const user = userEvent.setup();
+    const silent = draw([agentCall("call-1")], [started("call-1", [READER], { output: "" })], {
+      open: () => {},
+    });
+    expect(screen.queryByTestId("agent-tool-result-toggle")).toBeNull();
+    silent.unmount();
+
+    for (const [child, fields, open] of [
+      [READER, {}, () => {}],
+      [READER, {}, undefined],
+      [
+        { ...READER, state: "incomplete" },
+        { isError: true, output: "The child stopped: no model", status: "incomplete" },
+        () => {},
+      ],
+      [
+        { ...READER, state: "failed" },
+        { isError: true, output: "The child stopped: no model", status: "failed" },
+        () => {},
+      ],
+      [{ id: "reader", state: "completed", title: "Read the notes" }, {}, () => {}],
+    ] as const) {
+      const { unmount } = draw([agentCall("call-1")], [started("call-1", [child], fields)], {
+        ...(open === undefined ? {} : { open }),
+      });
+      const line = screen.getByTestId("agent-subagent-line");
+      const toggle = within(line.parentElement as HTMLElement).getByTestId(
+        "agent-tool-result-toggle"
+      );
+      expect(line.textContent).not.toContain("result");
+      expect(screen.queryByTestId("agent-tool-result")).toBeNull();
+      await user.click(toggle);
+      expect(toggle.getAttribute("aria-expanded")).toBe("true");
+      expect(screen.getByTestId("agent-tool-result").textContent).toBe(
+        "output" in fields ? fields.output : "The notes say three things."
+      );
+      unmount();
+    }
+  });
+
+  test("a call that starts several subagents has its own line just above theirs, with its result one press away", async () => {
+    draw(
+      [agentCall("call-1")],
+      [
+        started("call-1", [], {
+          view: { children: [READER, COUNTER], kind: "subagent", omitted: 1 },
+        }),
+      ]
+    );
+    const row = screen.getByTestId("agent-tool-call");
+    expect(within(row).getByTestId("agent-subagents-started").textContent).toBe(
+      "task · started 3 subagents"
+    );
+    expect(
+      within(row)
+        .getAllByTestId("agent-subagent-line")
+        .map((line) => line.textContent)
+    ).toEqual(["Read the notes · explorer · done", "Count the files · running"]);
+    expect(within(row).getByText("1 more subagent not shown")).toBeDefined();
+    const toggles = within(row).getAllByTestId("agent-tool-result-toggle");
+    expect(toggles).toHaveLength(1);
+    await userEvent.setup().click(toggles[0] as HTMLElement);
+    expect(within(row).getByTestId("agent-tool-result").textContent).toBe(
+      "The notes say three things."
+    );
+  });
+
+  test("children that the subagents list adds back come off the count of those left out, never below none", () => {
+    const back = (id: string): AgentStreamSubagent => ({
+      id,
+      state: "running",
+      title: `Check ${id}`,
+      toolCallId: "call-1",
+    });
+    const view = (omitted: number, live: AgentStreamSubagent[]) => {
+      const { unmount } = draw(
+        [agentCall("call-1")],
+        [started("call-1", [], { view: { children: [READER], kind: "subagent", omitted } })],
+        { live }
+      );
+      const row = screen.getByTestId("agent-tool-call");
+      const seen = {
+        lines: within(row).getAllByTestId("agent-subagent-line").length,
+        said: row.textContent,
+        started: within(row).getByTestId("agent-subagents-started").textContent,
+      };
+      unmount();
+      return seen;
+    };
+    const some = view(3, [back("parser")]);
+    expect(some.started).toBe("task · started 4 subagents");
+    expect(some.lines).toBe(2);
+    expect(some.said).toContain("2 more subagents not shown");
+    const all = view(1, [back("parser"), back("tests")]);
+    expect(all.started).toBe("task · started 3 subagents");
+    expect(all.lines).toBe(3);
+    expect(all.said).not.toContain("not shown");
+  });
+
+  test("a running call draws its children from the session's subagents list by the call's id, and a child keeps its line from the result once the list drops it", () => {
+    const parts = [agentCall("call-1")];
+    const live: AgentStreamSubagent[] = [
+      {
+        activity: "Reading notes.md",
+        agent: "explorer",
+        id: "reader",
+        startedAt: 5,
+        state: "running",
+        title: "Read the notes",
+        toolCallId: "call-1",
+        toolCount: 3,
+        transcriptCursor: "cursor-reader",
+      },
+      { id: "other", state: "running", title: "Other work", toolCallId: "call-9" },
+      { id: "unjoined", state: "running", title: "Unjoined work" },
+    ];
+    const { rerender } = draw(parts, [], { live });
+    const lines = () =>
+      screen.getAllByTestId("agent-subagent-line").map((line) => line.textContent);
+    expect(lines()).toEqual(["Read the notes · explorer · running"]);
+
+    rerender(
+      <Harness
+        live={[{ ...(live[0] as AgentStreamSubagent), state: "completed" }]}
+        messages={messagesOf(parts, [started("call-1", [{ ...READER, state: "running" }])])}
+      />
+    );
+    expect(lines()).toEqual(["Read the notes · explorer · done"]);
+
+    rerender(<Harness messages={messagesOf(parts, [started("call-1", [READER])])} />);
+    expect(lines()).toEqual(["Read the notes · explorer · done"]);
+  });
+
+  test("a subagent call with no child keeps its tool row: an older publisher's, and a failed start with its error", async () => {
+    const older = draw(
+      [agentCall("call-1")],
+      [{ isError: false, output: "Done.", status: "completed", toolCallId: "call-1" }]
+    );
+    expect(
+      within(screen.getByTestId("agent-tool-call")).getByTestId("agent-tool-header")
+    ).toBeDefined();
+    expect(screen.queryByTestId("agent-subagent-line")).toBeNull();
+    older.unmount();
+
+    draw(
+      [agentCall("call-1")],
+      [
+        {
+          isError: true,
+          output: "No such agent: explorer",
+          status: "failed",
+          toolCallId: "call-1",
+          view: { children: [], kind: "subagent" },
+        },
+      ]
+    );
+    const row = screen.getByTestId("agent-tool-call");
+    expect(row.dataset.status).toBe("failed");
+    expect(screen.queryByTestId("agent-subagent-line")).toBeNull();
+    await userEvent.setup().click(within(row).getByTestId("agent-tool-header"));
+    expect(within(row).getByTestId("agent-tool-result").textContent).toBe(
+      "No such agent: explorer"
+    );
+  });
+
+  test("a long title truncates in place while the state word keeps its room", () => {
+    const title = `Read ${"every note in the folder ".repeat(12).trim()}`;
+    draw([agentCall("call-1")], [started("call-1", [{ ...READER, state: "running", title }])]);
+    const line = screen.getByTestId("agent-subagent-line");
+    const shown = within(line).getByTitle(title);
+    expect(shown.className.split(" ")).toEqual(expect.arrayContaining(["truncate", "min-w-0"]));
+    expect(within(line).getByText("running").className.split(" ")).toContain("shrink-0");
+  });
+
+  test("finished subagent calls fold into a run that opens to their own lines", async () => {
+    draw(
+      [agentCall("call-1"), agentCall("call-2")],
+      [started("call-1", [READER]), started("call-2", [{ ...COUNTER, state: "completed" }])]
+    );
+    const run = screen.getByTestId("agent-tool-run");
+    expect(within(run).getByTestId("agent-tool-run-header").textContent).toContain(
+      "Started subagents 2 times"
+    );
+    await userEvent.setup().click(within(run).getByTestId("agent-tool-run-header"));
+    expect(
+      within(run)
+        .getAllByTestId("agent-subagent-line")
+        .map((line) => line.textContent)
+    ).toEqual(["Read the notes · explorer · done", "Count the files · done"]);
   });
 });

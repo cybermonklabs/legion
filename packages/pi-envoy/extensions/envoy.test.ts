@@ -21152,6 +21152,388 @@ describe("envoy OMP extension", () => {
       expectConversation(await replayedFrames("inbox-conversation-resumed"));
     });
 
+    const failedReplyRun = async (suffix: string, branch: unknown[]) => {
+      const { context, fixture } = await bootDirectSession(`failed-reply-${suffix}`, {
+        branch,
+        entries: branch,
+      });
+      await attachViewer();
+      const emit = async (name: string, event: unknown) => {
+        const handler = fixture.handlers.get(name);
+        if (handler === undefined) throw new Error(`No host handler for ${name}`);
+        await handler(event, context);
+      };
+      const write = async (id: string, message: Record<string, unknown>) => {
+        await emit("message_start", { message });
+        branch.push({
+          id,
+          message,
+          timestamp: new Date(Number(message.timestamp)).toISOString(),
+          type: "message",
+        });
+        await emit("message_end", { message: structuredClone(message) });
+      };
+      return { emit, write };
+    };
+    const reply = (timestamp: number, ending: Record<string, unknown> = {}) => ({
+      content: [],
+      model: "a-model",
+      provider: "a-provider",
+      role: "assistant",
+      stopReason: "stop",
+      timestamp,
+      ...ending,
+    });
+    const failures = (frames: readonly AgentStreamFrame[]) =>
+      frames.flatMap((frame) =>
+        frame.kind === "message" && frame.message.id.startsWith("e:omp:failed:")
+          ? [[frame.message.id, frame.message.parts.map((part) => "text" in part && part.text)]]
+          : []
+      );
+    const liveFrames = () =>
+      natsState.published
+        .filter((item) => item.subject === framesSubject)
+        .map((item) => JSON.parse(new TextDecoder().decode(item.data)) as AgentStreamFrame);
+
+    test("a reply Oh My Pi failed shows one notice with Oh My Pi's own error words once its run ends, none while Oh My Pi tries again, and the same after a resume", async () => {
+      const branch: unknown[] = [];
+      const { emit, write } = await failedReplyRun("live", branch);
+      await write("asked", { content: "Summarize the log.", role: "user", timestamp: 30 });
+      const tried = reply(31, { errorMessage: "429 Too Many Requests", stopReason: "error" });
+      await write("tried", tried);
+      await emit("agent_end", { messages: [tried], willContinue: true });
+      branch.push({
+        customType: "retry-replaced-turn",
+        data: { dropped: true, entryId: "tried" },
+        id: "replaced",
+        timestamp: new Date(31).toISOString(),
+        type: "custom",
+      });
+      const last = reply(32, { errorMessage: "500 Internal Server Error", stopReason: "error" });
+      await write("last", last);
+      expect(failures(liveFrames())).toEqual([]);
+
+      await emit("agent_end", { messages: [last] });
+      await emit("agent_end", { messages: [last] });
+      const shown = [["e:omp:failed:a32", ["Oh My Pi reply failed:", "500 Internal Server Error"]]];
+      expect(failures(liveFrames())).toEqual(shown);
+      expect(failures(await replayedFrames("inbox-failed-live"))).toEqual(shown);
+      await emit("session_shutdown", {});
+
+      await failedReplyRun("resumed", branch);
+      expect(failures(await replayedFrames("inbox-failed-resumed"))).toEqual(shown);
+    });
+
+    test("a reply Oh My Pi tried again and that then succeeded leaves no notice, and a notice a restore drew before the retry is withdrawn when the retry ends", async () => {
+      const stalled = reply(41, { errorMessage: "stream stalled", stopReason: "error" });
+      const branch: unknown[] = [
+        {
+          id: "asked",
+          message: { content: "Summarize the log.", role: "user", timestamp: 40 },
+          timestamp: new Date(40).toISOString(),
+          type: "message",
+        },
+        { id: "stalled", message: stalled, timestamp: new Date(41).toISOString(), type: "message" },
+      ];
+      const { emit, write } = await failedReplyRun("restored", branch);
+      expect(failures(await replayedFrames("inbox-retry-before"))).toEqual([
+        ["e:omp:failed:a41", ["Oh My Pi reply failed:", "stream stalled"]],
+      ]);
+
+      const answered = reply(42, { content: [{ text: "The log is clean.", type: "text" }] });
+      await write("answered", answered);
+      Object.assign(stalled, { retryRecovery: { kind: "auto-retry", status: "recovered" } });
+      await emit("auto_retry_end", { attempt: 1, success: true });
+      await emit("agent_end", { messages: [answered] });
+      expect(failures(await replayedFrames("inbox-retry-after"))).toEqual([]);
+      expect(
+        liveFrames().some(
+          (frame) =>
+            frame.kind === "message" && frame.supersedes?.includes("e:omp:failed:a41") === true
+        )
+      ).toBe(true);
+      await emit("session_shutdown", {});
+
+      await failedReplyRun("recovered", branch);
+      expect(failures(await replayedFrames("inbox-retry-resumed"))).toEqual([]);
+    });
+
+    const retryReplacedTurn = (id: string, at: number, entryId: string, dropped = false) => ({
+      customType: "retry-replaced-turn",
+      data: dropped ? { dropped: true, entryId } : { entryId },
+      id,
+      timestamp: new Date(at).toISOString(),
+      type: "custom",
+    });
+
+    test("a failed reply a person's Retry replaced leaves only the newest failure's notice when the retried run ends, and none once a Retry succeeds, with no automatic retry", async () => {
+      const failure = reply(91, { errorMessage: "temporary network error", stopReason: "error" });
+      const branch: unknown[] = [
+        {
+          id: "asked",
+          message: { content: "Check the log.", role: "user", timestamp: 90 },
+          timestamp: new Date(90).toISOString(),
+          type: "message",
+        },
+        { id: "failure", message: failure, timestamp: new Date(91).toISOString(), type: "message" },
+      ];
+      const { emit, write } = await failedReplyRun("manual-retry", branch);
+      expect(failures(await replayedFrames("inbox-manual-before"))).toEqual([
+        ["e:omp:failed:a91", ["Oh My Pi reply failed:", "temporary network error"]],
+      ]);
+
+      branch.push(retryReplacedTurn("replaced", 92, "failure"));
+      const again = reply(93, { errorMessage: "502 Bad Gateway", stopReason: "error" });
+      await write("again", again);
+      await emit("agent_end", { messages: [again] });
+      expect(failures(await replayedFrames("inbox-manual-again"))).toEqual([
+        ["e:omp:failed:a93", ["Oh My Pi reply failed:", "502 Bad Gateway"]],
+      ]);
+
+      branch.push(retryReplacedTurn("replaced-again", 94, "again"));
+      const answered = reply(95, { content: [{ text: "The log is clean.", type: "text" }] });
+      await write("answered", answered);
+      await emit("agent_end", { messages: [answered] });
+      expect(failures(await replayedFrames("inbox-manual-after"))).toEqual([]);
+      await emit("session_shutdown", {});
+
+      await failedReplyRun("manual-resumed", branch);
+      expect(failures(await replayedFrames("inbox-manual-resumed"))).toEqual([]);
+    });
+
+    test("a failed reply Oh My Pi took out of its context to try again keeps its notice when no attempt follows it, live and after a resume", async () => {
+      const branch: unknown[] = [];
+      const live = await failedReplyRun("dropped-live", branch);
+      await live.write("asked", { content: "Check the log.", role: "user", timestamp: 100 });
+      const failure = reply(101, { errorMessage: "529 overloaded", stopReason: "error" });
+      await live.write("failure", failure);
+      branch.push(retryReplacedTurn("dropped", 102, "failure", true));
+      await live.emit("auto_retry_end", { attempt: 1, success: false });
+      await live.emit("agent_end", { messages: [failure] });
+      const shown = [["e:omp:failed:a101", ["Oh My Pi reply failed:", "529 overloaded"]]];
+      expect(failures(await replayedFrames("inbox-dropped-live"))).toEqual(shown);
+      await live.emit("session_shutdown", {});
+
+      await failedReplyRun("dropped-resumed", branch);
+      expect(failures(await replayedFrames("inbox-dropped-resumed"))).toEqual(shown);
+    });
+
+    const runtimeNote = (id: string, at: number) => ({
+      content: `The setting ${id} changed.`,
+      customType: "settings-notice",
+      display: true,
+      id,
+      timestamp: new Date(at).toISOString(),
+      type: "custom_message",
+    });
+    const placedRows = async (inbox: string) => {
+      const replay = await controlAnswer({ type: "replay", v: 1 }, `${inbox}-replay`);
+      const frames = [...replay.frames];
+      let cursor = replay.earlier;
+      for (let page = 0; typeof cursor === "string" && page < 10; page += 1) {
+        const earlier = await controlAnswer(
+          { before: cursor, type: "history", v: 1 },
+          `${inbox}-${page}`
+        );
+        frames.push(...earlier.frames);
+        cursor = earlier.earlier;
+      }
+      return frames
+        .flatMap((frame) =>
+          frame.kind === "message" ? [[frame.message.id, frame.message.at] as const] : []
+        )
+        .sort((left, right) => left[1] - right[1]);
+    };
+    const besideReply = (rows: readonly (readonly [string, number])[], reply: string) => {
+      const at = rows.findIndex(([id]) => id === reply);
+      return {
+        notices: rows.filter(([id]) => id.startsWith("e:omp:failed:")).length,
+        shown: rows.slice(at, at + 2),
+      };
+    };
+
+    test("a failed reply's notice whose reply has left the ring, or that would push its reply out, is not drawn, and stands straight after the reply on an earlier page, at one place live and after a resume", async () => {
+      for (const later of [
+        AGENT_STREAM_LIMITS.historyMessages - 1,
+        AGENT_STREAM_LIMITS.historyMessages + 3,
+      ]) {
+        const branch: unknown[] = [];
+        const live = await failedReplyRun(`left-live-${later}`, branch);
+        await live.write("asked", { content: "Check the log.", role: "user", timestamp: 220 });
+        const failure = reply(221, { errorMessage: "502 Bad Gateway", stopReason: "error" });
+        await live.write("failure", failure);
+        for (let n = 0; n < later; n += 1) branch.push(runtimeNote(`context-${n}`, 222 + n));
+        await live.emit("agent_end", { messages: [failure] });
+        expect(failures(await replayedFrames(`inbox-left-live-${later}`))).toEqual([]);
+        expect(failures(liveFrames())).toEqual([]);
+        const shown = besideReply(await placedRows(`inbox-left-live-pages-${later}`), "a221");
+        expect(shown.notices).toBe(1);
+        expect(shown.shown.map(([id]) => id)).toEqual(["a221", "e:omp:failed:a221"]);
+        await live.emit("session_shutdown", {});
+
+        await failedReplyRun(`left-resumed-${later}`, branch);
+        expect(failures(await replayedFrames(`inbox-left-resumed-${later}`))).toEqual([]);
+        const resumed = besideReply(await placedRows(`inbox-left-resumed-pages-${later}`), "a221");
+        expect(resumed).toEqual(shown);
+      }
+    });
+
+    test("cleaning up after a run reads no reply's body while no failure notice is held, and only the held notice's reply while one is", async () => {
+      const reads: string[] = [];
+      const cold = (id: string, message: Record<string, unknown>) => {
+        const kept: Record<string, unknown> = {};
+        for (const [field, value] of Object.entries(message)) {
+          if (!["content", "retryRecovery", "errorDisplayMessage"].includes(field))
+            kept[field] = value;
+        }
+        for (const field of [
+          "content",
+          "retryRecovery",
+          "errorDisplayMessage",
+          "streamId",
+          "synthetic",
+          "tag",
+        ]) {
+          let value = message[field];
+          Object.defineProperty(kept, field, {
+            configurable: true,
+            enumerable: value !== undefined,
+            get: () => {
+              reads.push(`${id}.${field}`);
+              return value;
+            },
+            set: (next: unknown) => {
+              value = next;
+            },
+          });
+        }
+        return kept;
+      };
+      const recovered = { kind: "auto-retry", status: "recovered" };
+      const branch: unknown[] = [
+        {
+          id: "asked",
+          message: { content: "Check the log.", role: "user", timestamp: 600 },
+          timestamp: new Date(600).toISOString(),
+          type: "message",
+        },
+      ];
+      for (let n = 0; n < 20; n += 1) {
+        const at = 601 + 3 * n;
+        if (n > 0) {
+          branch.push({
+            id: `ask-${n}`,
+            message: cold(`ask-${n}`, { content: "Go on.", role: "user", timestamp: at - 1 }),
+            timestamp: new Date(at - 1).toISOString(),
+            type: "message",
+          });
+        }
+        const failing = reply(at, {
+          errorMessage: "529 overloaded",
+          retryRecovery: recovered,
+          stopReason: "error",
+        });
+        branch.push({
+          id: `old-${n}`,
+          message: cold(`old-${n}`, failing),
+          timestamp: new Date(at).toISOString(),
+          type: "message",
+        });
+        if (n === 5) branch.push(retryReplacedTurn("dropped-5", at, `old-${n}`, true));
+        branch.push({
+          id: `kept-${n}`,
+          message: cold(`kept-${n}`, reply(at + 1)),
+          timestamp: new Date(at + 1).toISOString(),
+          type: "message",
+        });
+      }
+      const live = await failedReplyRun("cold-cleanup", branch);
+      expect(failures(await replayedFrames("inbox-cold-before"))).toEqual([]);
+      reads.length = 0;
+      await live.emit("auto_retry_end", { attempt: 1, success: true });
+      expect(reads).toEqual([]);
+
+      const last = cold(
+        "last",
+        reply(700, { errorMessage: "stream stalled", stopReason: "error" })
+      );
+      await live.write("last", last);
+      await live.emit("agent_end", { messages: [last] });
+      expect(failures(await replayedFrames("inbox-cold-held"))).toHaveLength(1);
+      reads.length = 0;
+      Object.assign(last, { retryRecovery: recovered });
+      await live.emit("auto_retry_end", { attempt: 1, success: true });
+      expect(reads).toContain("last.retryRecovery");
+      expect(reads.filter((read) => !read.startsWith("last."))).toEqual([]);
+      expect(failures(await replayedFrames("inbox-cold-after"))).toEqual([]);
+      await live.emit("session_shutdown", {});
+    });
+
+    test("a failed reply's notice keeps the place it was first drawn at once enough rows follow it, in the replay and on every earlier page", async () => {
+      const branch: unknown[] = [];
+      const live = await failedReplyRun("kept-place", branch);
+      await live.write("asked", { content: "Check the log.", role: "user", timestamp: 40 });
+      const failure = reply(41, { errorMessage: "502 Bad Gateway", stopReason: "error" });
+      await live.write("failure", failure);
+      branch.push(runtimeNote("next", 42));
+      await live.emit("agent_end", { messages: [failure] });
+      const first = besideReply(await placedRows("inbox-kept-first"), "a41");
+      expect(first.shown.map(([id]) => id)).toEqual(["a41", "e:omp:failed:a41"]);
+
+      for (let n = 0; n < AGENT_STREAM_LIMITS.historyMessages - 1; n += 1) {
+        branch.push(runtimeNote(`later-${n}`, 43 + n));
+      }
+      await live.emit("agent_end", { messages: [reply(500)] });
+      expect(besideReply(await placedRows("inbox-kept-later"), "a41")).toEqual(first);
+      await live.emit("session_shutdown", {});
+    });
+
+    test("a failed reply's notice stands straight after the reply, before the events that follow it, live and after a resume", async () => {
+      const branch: unknown[] = [];
+      const live = await failedReplyRun("order-live", branch);
+      await live.write("asked", { content: "Check the log.", role: "user", timestamp: 120 });
+      const failure = reply(121, { errorMessage: "502 Bad Gateway", stopReason: "error" });
+      await live.write("failure", failure);
+      const noted = {
+        content: "The setting changed.",
+        customType: "settings-notice",
+        display: true,
+        role: "custom",
+        timestamp: 122,
+      };
+      await live.emit("message_start", { message: noted });
+      branch.push({
+        content: noted.content,
+        customType: noted.customType,
+        display: true,
+        id: "noted",
+        timestamp: new Date(122).toISOString(),
+        type: "custom_message",
+      });
+      await live.emit("message_end", { message: structuredClone(noted) });
+      branch.push({
+        content: "The model changed.",
+        customType: "settings-notice",
+        display: true,
+        id: "changed",
+        timestamp: new Date(123).toISOString(),
+        type: "custom_message",
+      });
+      await live.emit("agent_end", { messages: [failure] });
+      const order = (frames: readonly AgentStreamFrame[]) =>
+        frames.flatMap((frame) =>
+          frame.kind === "message" && frame.message.id !== "e:omp:dispatch-first"
+            ? [frame.message.id]
+            : []
+        );
+      const expected = ["u120", "a121", "e:omp:failed:a121", "e:omp:noted", "e:omp:changed"];
+      expect(order(await replayedFrames("inbox-order-live"))).toEqual(expected);
+      await live.emit("session_shutdown", {});
+
+      await failedReplyRun("order-resumed", branch);
+      expect(order(await replayedFrames("inbox-order-resumed"))).toEqual(expected);
+    });
+
     const managedOriginRecord = {
       customType: "legion-managed-session",
       data: { session_id: "ses_delivery" },

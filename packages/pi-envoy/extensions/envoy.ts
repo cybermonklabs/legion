@@ -448,6 +448,7 @@ import {
 } from "../src/transcript-branch";
 import {
   DISPATCH_FIRST_ENTRY,
+  failedReplyEvent,
   isControllerStartTurn,
   journalMessageFingerprint,
   journalUserTurn,
@@ -459,6 +460,7 @@ import {
   nativeUserTurn,
   ordinaryStreamMessage,
   RUNTIME_CONTEXT_ENTRY,
+  retriedFailedReplies,
   runtimeTranscriptOrder,
   transcriptEntryId,
   transcriptMessage,
@@ -7478,6 +7480,26 @@ function installAgentStream(
   pi.on("retry_fallback_applied", async (_event, context) => {
     refreshAgentStreamSettings(eventSessionID(context));
   });
+  const withdrawRetriedFailures = (session: string, context: SessionContext): void => {
+    const stream = agentStreams.get(session);
+    const held = stream?.following() ?? [];
+    if (stream === undefined || held.length === 0) return;
+    const branch = context.sessionManager.getBranch?.() ?? [];
+    for (const { follows, key } of retriedFailedReplies(branch, held)) {
+      stream.supersede(agentStreamFramesSubject(session), follows, key);
+    }
+  };
+  pi.on("auto_retry_end", async (_event, context) => {
+    withdrawRetriedFailures(eventSessionID(context), context);
+  });
+  const settleFailedReplies = (session: string, context: SessionContext, reply: unknown): void => {
+    withdrawRetriedFailures(session, context);
+    const failure = failedReplyEvent(reply);
+    if (failure === undefined) return;
+    agentStreams
+      .get(session)
+      ?.record(agentStreamFramesSubject(session), failure, false, undefined, "journal");
+  };
 
   return {
     refreshAgentStreamBranch,
@@ -7486,6 +7508,7 @@ function installAgentStream(
     forgetAgentStreamContext,
     publishAgentStreamTurn,
     settleAgentStreamTurn,
+    settleFailedReplies,
     watchAgentStream,
     eventSessionID,
     agentStreamWork,
@@ -10073,6 +10096,7 @@ function installRunHooks(
     recordStreamBranchEvents,
     publishAgentStreamTurn,
     settleAgentStreamTurn,
+    settleFailedReplies,
     eventSessionID,
     agentStreamWork,
     dispatchTitleWriter,
@@ -10165,6 +10189,9 @@ function installRunHooks(
     cardWake.agentEnd(context);
     recordStreamBranchEvents(id, context, undefined, true);
     const lastReply = event.messages?.findLast((message) => message.role === "assistant");
+    if (event.willContinue !== true || event.awaitingAsyncWork === true) {
+      settleFailedReplies(id, context, lastReply);
+    }
     if (lastReply?.stopReason === "aborted") unwritten.runAborted();
     endInjectedUserTurns(vars.sessionID);
     settleWritten(id, unwritten.textTurnsEnded());
