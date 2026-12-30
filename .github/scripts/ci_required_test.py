@@ -1,3 +1,4 @@
+import contextlib
 import json
 import os
 import runpy
@@ -147,11 +148,31 @@ class RequiredTest(RequiredFixture):
                      'docs/kubernetes/a.md', 'docs/site/src/content/docs/dispatch/server/a.md',
                      'scripts/e2e/docs/nested/a.md', 'packages/envoy/AGENTS.md',
                      'packages/envoy/cmd/dispatch/README.md', 'ARCHITECTURE.md', 'pkg/ARCHITECTURE.md'):
-            self.assertTrue(guide(path), path)
+            self.assertTrue(guide(path, 'scripts'), path)
         for path in ('README.md', 'pkg/AGENTS.md', 'docs/testing.md.bak', 'docs/testing/sub/a.md',
                      'docs/testing-other/a.md', 'docs/rollbacks/a.txt', 'pkg/NOT_ARCHITECTURE.md',
                      'docs/site/src/content/docs/dispatch/client/a.md', 'scripts/e2e/docs-old/a.md'):
-            self.assertFalse(guide(path), path)
+            self.assertFalse(guide(path, 'scripts'), path)
+
+    def test_e2e_docs_glob_stops_at_child_packages_on_both_sides(self):
+        inputs = runpy.run_path(str(SCRIPT))['changed_inputs']
+        directory = 'scripts/e2e/docs/nested'
+        guide = {'bun_test_semantic_line_breaks_guides'}
+        self.write(directory + '/sample.md')
+        parent = self.commit()
+        self.write(directory + '/BUILD.bazel')
+        self.write(directory + '/sample.md', 'moved into child')
+        child = self.commit()
+        self.write(directory + '/sample.md', 'changed in child')
+        changed = self.commit()
+        (self.root / directory / 'BUILD.bazel').unlink()
+        self.write(directory + '/sample.md', 'back in parent')
+        restored = self.commit()
+        with contextlib.chdir(self.root):
+            for base, head, expected in ((parent, child, guide), (child, changed, set()), (changed, restored, guide)):
+                with self.subTest(base=base, head=head):
+                    self.git('checkout', '-q', '--detach', head)
+                    self.assertEqual(expected, inputs(base, head)[-1])
 
     def test_a_guide_selects_only_its_check_from_scripts_in_required_ci(self):
         target = '//scripts:bun_test_semantic_line_breaks_guides'

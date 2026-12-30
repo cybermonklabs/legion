@@ -81,10 +81,11 @@ def tree_files(commit):
     return definitions, paths
 
 
-def is_guide(path):
+def is_guide(path, package):
     parent, _, name = path.rpartition('/')
     return (path in GUIDES or name == 'ARCHITECTURE.md' or
-            (name.endswith('.md') and (parent in GUIDE_DIRS or path.startswith('scripts/e2e/docs/'))))
+            (name.endswith('.md') and (parent in GUIDE_DIRS or
+                                       (package == 'scripts' and path.startswith('scripts/e2e/docs/')))))
 
 
 def changed_inputs(base, head):
@@ -101,8 +102,6 @@ def changed_inputs(base, head):
     build_changed = False
     fields = iter(files.split('\0')[:-1])
     for status, path in zip(fields, fields, strict=True):
-        if is_guide(path):
-            script_tests.add('bun_test_semantic_line_breaks_guides')
         entry = CHANGELOG_ENTRY.fullmatch(path)
         modes = {tree[path] for tree in (old_paths, paths) if path in tree}
         if entry and entry[1] in CHANGELOG_PACKAGES and modes <= {'100644', '100755'}:
@@ -118,6 +117,8 @@ def changed_inputs(base, head):
             if not re.fullmatch(r'[a-zA-Z0-9_./+-]*', package) or '...' in package:
                 sys.exit(f'Cannot query package {package!r} safely')
             packages.add(package)
+            if is_guide(path, package):
+                script_tests.add('bun_test_semantic_line_breaks_guides')
         if module := next((parent for parent in parents if parent in VETS), None):
             modules.add(module)
         tree = old_paths if status == 'D' else paths
