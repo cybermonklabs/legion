@@ -13,6 +13,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
+	"github.com/reearth/ygo/persistence"
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -394,118 +395,75 @@ func TestABufferedFoldEndsWithItsContext(t *testing.T) {
 	artifactID := createDocument(t, database, "cancelled")
 	appendUpdates(t, versioned, artifactID, rows...)
 
-	t.Run("before the fold starts", func(t *testing.T) {
-		loadCtx, cancelLoad := context.WithCancel(context.Background())
-		defer cancelLoad()
-		versioned.beforeFold = func(string) { cancelLoad() }
-		loaded, err := versioned.Load(loadCtx, artifactID)
-		if !errors.Is(err, context.Canceled) || loaded.Update != nil || loaded.Version != 0 {
-			t.Fatalf("the load whose context ended before its fold returned %d bytes at version %d (%v), want none and %v",
-				len(loaded.Update), loaded.Version, err, context.Canceled)
-		}
-		readCtx, cancelRead := context.WithCancel(context.Background())
-		defer cancelRead()
-		versioned.beforeFold = func(string) { cancelRead() }
-		document, err := versioned.LoadDocument(readCtx, artifactID)
-		if !errors.Is(err, context.Canceled) || document.Doc != nil || document.Stamp != (DocumentStamp{}) {
-			t.Fatalf("the cold read whose context ended before its fold returned %+v (%v), want no document and %v",
-				document.Stamp, err, context.Canceled)
-		}
-	})
-	t.Run("between updates", func(t *testing.T) {
-		ctx, cancel := context.WithCancel(context.Background())
-		defer cancel()
-		replay := memoryUpdates(ctx, rows)
-		applied := 0
-		state, err := stateThrough(ctx, nil, artifactID, 3, func(use func([]byte) error) error {
-			return replay(func(update []byte) error {
-				applied++
-				if applied == 2 {
-					cancel()
-				}
-				return use(update)
-			})
-		}, maxUpdateItems)
-		if !errors.Is(err, context.Canceled) || state != nil || applied != 2 {
-			t.Fatalf("the fold whose context ended after its second update returned %d bytes (%v) after %d updates, want none, %v and two",
-				len(state), err, applied, context.Canceled)
-		}
-	})
-}
-
-type givenRows struct {
-	pgx.Rows
-	updates [][]byte
-	given   int
-}
-
-func (r *givenRows) Query(_ context.Context, sql string, _ ...any) (pgx.Rows, error) {
-	if !strings.Contains(sql, readsStoredUpdates) {
-		return &givenRows{}, nil
+	loadCtx, cancelLoad := context.WithCancel(context.Background())
+	defer cancelLoad()
+	versioned.beforeFold = func(string) { cancelLoad() }
+	loaded, err := versioned.Load(loadCtx, artifactID)
+	if !errors.Is(err, context.Canceled) || loaded.Update != nil || loaded.Version != 0 {
+		t.Fatalf("the load whose context ended before its fold returned %d bytes at version %d (%v), want none and %v",
+			len(loaded.Update), loaded.Version, err, context.Canceled)
 	}
-	return &givenRows{updates: r.updates}, nil
+	readCtx, cancelRead := context.WithCancel(context.Background())
+	defer cancelRead()
+	versioned.beforeFold = func(string) { cancelRead() }
+	document, err := versioned.LoadDocument(readCtx, artifactID)
+	if !errors.Is(err, context.Canceled) || document.Doc != nil || document.Stamp != (DocumentStamp{}) {
+		t.Fatalf("the cold read whose context ended before its fold returned %+v (%v), want no document and %v",
+			document.Stamp, err, context.Canceled)
+	}
 }
 
-func (r *givenRows) QueryRow(context.Context, string, ...any) pgx.Row { return nil }
-
-func (r *givenRows) Next() bool {
-	r.given++
-	return r.given <= len(r.updates)
-}
-
-func (r *givenRows) Scan(dest ...any) error {
-	*dest[0].(*int64), *dest[1].(*[]byte) = int64(r.given), r.updates[r.given-1]
-	return nil
-}
-
-func (r *givenRows) Err() error { return nil }
-
-func (r *givenRows) Close() {}
-
-func TestNoDecodingOfAStoredDocumentStartsOnceItsReadHasEnded(t *testing.T) {
+func TestAReadOfAStoredDocumentStopsAtTheFirstStepAfterItsEnd(t *testing.T) {
 	t.Parallel()
-	writer := newProofHistory(t, 103)
-	first, second := writer.write("First.\n"), writer.write("First.\n\nSecond.\n")
-	for _, source := range []struct {
-		name string
-		of   func(ctx context.Context) updateSource
-	}{
-		{"a query's", func(ctx context.Context) updateSource {
-			return storedUpdates(ctx, &givenRows{updates: [][]byte{first, second}}, "room", 2, nil)
-		}},
-		{"the buffered", func(ctx context.Context) updateSource { return memoryUpdates(ctx, [][]byte{first, second}) }},
-	} {
-		for last := 1; last <= 2; last++ {
-			ctx, cancel := context.WithCancel(context.Background())
-			defer cancel()
-			handed := 0
-			err := source.of(ctx)(func([]byte) error {
-				if handed++; handed == last {
-					cancel()
-				}
-				return nil
-			})
-			if handed != last || !errors.Is(err, context.Canceled) {
-				t.Errorf("%s rows of a read that ended with row %d of two handed out %d and answered %v, want %d and %v", source.name, last, handed, err, last, context.Canceled)
-			}
+	rows := rewrittenRows(t)
+	guarded := makeGuardedHistory(t, false)
+	folded := func(updates updateSource) func(context.Context) error {
+		return func(ctx context.Context) error {
+			_, _, misread, err := fold(ctx, updates, maxUpdateItems)
+			return errors.Join(misread, err)
 		}
 	}
-	for _, ended := range []struct {
-		when    string
-		updates [][]byte
+	for _, read := range []struct {
+		name  string
+		steps int
+		run   func(context.Context) error
 	}{
-		{"before its fold was read back", [][]byte{first, second}},
-		{"before its only update was decoded", [][]byte{{0xff}}},
+		{"the fold of its buffered rows", 2*len(rows) + 2, folded(memoryUpdates(rows))},
+		{"the fold of its streamed rows", 2*len(rows) + 2, folded(storedUpdates(&storedOrderReplayTx{updates: rows}, "room", persistence.Version(len(rows)), nil))},
+		{"the document of its only row", 3, func(ctx context.Context) error {
+			_, err := documentThrough(ctx, nil, "room", 1, memoryUpdates(rows[:1]), maxUpdateItems)
+			return err
+		}},
+		{"the document of an edit", len(rows) + 1, func(ctx context.Context) error {
+			_, err := editDocument(ctx, memoryUpdates(rows), crdt.NewClientID(), maxUpdateItems)
+			return err
+		}},
+		{"the state with its guarded part", 2, func(ctx context.Context) error {
+			_, err := stateWithGuarded(ctx, guarded.base, guarded.update, maxUpdateItems)
+			return err
+		}},
+		{"the restoring of its guarded part", 1, func(ctx context.Context) error {
+			cuts := &guardedCuts{parts: map[int64][]byte{2: guarded.update}}
+			return cuts.restore(ctx, copyPageDocument(t, guarded.base, 73))
+		}},
+		{"the merge of its deleted items", 3, func(ctx context.Context) error {
+			state, readBack, misread, err := fold(context.Background(), memoryUpdates(rows), maxUpdateItems)
+			if err := errors.Join(misread, err); err != nil {
+				return err
+			}
+			_, err = NewPgVersioned(nil).mergeDeleted(ctx, state, readBack)
+			return err
+		}},
 	} {
-		ctx, cancel := context.WithCancel(context.Background())
-		defer cancel()
-		rows := memoryUpdates(context.Background(), ended.updates)
-		doc, err := documentThrough(ctx, nil, "room", 2, func(use func([]byte) error) error {
-			defer cancel()
-			return rows(use)
-		}, maxUpdateItems)
-		if doc != nil || !errors.Is(err, context.Canceled) {
-			t.Errorf("the read of a stored document that ended %s gave a document: %t, and %v, want none and %v", ended.when, doc != nil, err, context.Canceled)
+		whole := &askedContext{Context: context.Background()}
+		if err := read.run(whole); err != nil || whole.asked < read.steps {
+			t.Errorf("%s asked %d times whether its read had ended, and answered %v, want at least once for each of its %d steps, and no error", read.name, whole.asked, err, read.steps)
+		}
+		for ends := 1; ends <= whole.asked; ends++ {
+			ended := &askedContext{Context: context.Background(), ends: ends}
+			if err := read.run(ended); !errors.Is(err, context.DeadlineExceeded) || ended.asked != ends {
+				t.Errorf("%s, in a read that ended by its question %d of %d, answered %v after %d questions, want the end of the read at once", read.name, ends, whole.asked, err, ended.asked)
+			}
 		}
 	}
 }

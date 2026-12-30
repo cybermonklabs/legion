@@ -157,3 +157,5 @@ repository-default-branch|exclusive|transaction|repo=example/acme|advisory|58948
 session-tie|exclusive|transaction|session=fixture-session|advisory|2412497753|2927171115|2|ExclusiveLock
 # captured at 1baa9b820e920b4a1055433da5def41c98ac07cb (internal/dispatch/startup/started.go:430)
 build-announce|tried|session||advisory|1145130574|1330990659|1|ExclusiveLock
+# captured at 75581d57f00 (internal/dispatch/store/workflow_task_attempt_keys_fill.go:40)
+workflow-task-attempt-keys-fill|tried|session||advisory|1096045643|1163478604|1|ExclusiveLock
