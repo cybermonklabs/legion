@@ -5460,9 +5460,10 @@ func TestMemoryGuardWaitsLongerThanItsIntervalOnlyWhereItIsCalmFarBelowTheBand(t
 		off            bool
 		want           time.Duration
 	}{
-		{name: "far below at 16 GiB", limit: 16 * gib, reading: gib, interval: 100 * ms, want: 1000 * ms},
-		{name: "2 GiB of 16", limit: 16 * gib, reading: 2 * gib, interval: 100 * ms, want: 950 * ms},
-		{name: "6 GiB of 16", limit: 16 * gib, reading: 6 * gib, interval: 100 * ms, want: 450 * ms},
+		{name: "far below at 32 GiB", limit: 32 * gib, reading: 6 * gib, interval: 100 * ms, want: 1000 * ms},
+		{name: "1 GiB of 16", limit: 16 * gib, reading: gib, interval: 100 * ms, want: 755 * ms},
+		{name: "2 GiB of 16", limit: 16 * gib, reading: 2 * gib, interval: 100 * ms, want: 664 * ms},
+		{name: "6 GiB of 16", limit: 16 * gib, reading: 6 * gib, interval: 100 * ms, want: 300 * ms},
 		{name: "9 GiB of 16, near the band", limit: 16 * gib, reading: 9 * gib, interval: 100 * ms, want: 100 * ms},
 		{name: "10 GiB of 16, near the band", limit: 16 * gib, reading: 10 * gib, interval: 100 * ms, want: 100 * ms},
 		{name: "a byte below the band at 16 GiB", limit: 16 * gib, reading: bandAt16 - 1, interval: 100 * ms, want: 100 * ms},
@@ -5470,19 +5471,19 @@ func TestMemoryGuardWaitsLongerThanItsIntervalOnlyWhereItIsCalmFarBelowTheBand(t
 		{name: "in the band at 16 GiB", limit: 16 * gib, reading: 11 * gib, interval: 100 * ms, want: 100 * ms},
 		{name: "above the mark at 16 GiB", limit: 16 * gib, reading: 13 * gib, interval: 100 * ms, want: 100 * ms},
 
-		{name: "nothing in use at 4 GiB", limit: 4 * gib, interval: 100 * ms, want: 225 * ms},
-		{name: "256 MiB of 4 GiB", limit: 4 * gib, reading: 256 * mib, interval: 100 * ms, want: 194 * ms},
+		{name: "nothing in use at 4 GiB", limit: 4 * gib, interval: 100 * ms, want: 136 * ms},
+		{name: "256 MiB of 4 GiB", limit: 4 * gib, reading: 256 * mib, interval: 100 * ms, want: 114 * ms},
 		{name: "1 GiB of 4, near the band", limit: 4 * gib, reading: gib, interval: 100 * ms, want: 100 * ms},
 		{name: "a byte below the band at 4 GiB", limit: 4 * gib, reading: bandAt4 - 1, interval: 100 * ms, want: 100 * ms},
 		{name: "at the band's start at 4 GiB", limit: 4 * gib, reading: bandAt4, interval: 100 * ms, want: 100 * ms},
 		{name: "in the band at 4 GiB", limit: 4 * gib, reading: 2800 * mib, interval: 100 * ms, want: 100 * ms},
 		{name: "above the mark at 4 GiB", limit: 4 * gib, reading: 3200 * mib, interval: 100 * ms, want: 100 * ms},
 
-		{name: "far below at an interval of 50 ms", limit: 16 * gib, reading: 3 * gib, interval: 50 * ms, want: 875 * ms},
-		{name: "far below at an interval of 300 ms", limit: 16 * gib, reading: 3 * gib, interval: 300 * ms, want: 625 * ms},
+		{name: "far below at an interval of 50 ms", limit: 16 * gib, reading: 3 * gib, interval: 50 * ms, want: 623 * ms},
+		{name: "far below at an interval of 300 ms", limit: 16 * gib, reading: 3 * gib, interval: 300 * ms, want: 373 * ms},
 		{name: "near the band at an interval of 300 ms", limit: 16 * gib, reading: 6 * gib, interval: 300 * ms, want: 300 * ms},
 		{name: "far below at an interval of 2 s", limit: 16 * gib, reading: gib, interval: 2000 * ms, want: 2000 * ms},
-		{name: "far below 4 GiB at an interval of 50 ms", limit: 4 * gib, reading: 256 * mib, interval: 50 * ms, want: 244 * ms},
+		{name: "far below 4 GiB at an interval of 50 ms", limit: 4 * gib, reading: 256 * mib, interval: 50 * ms, want: 164 * ms},
 		{name: "far below 4 GiB at an interval of 300 ms", limit: 4 * gib, reading: 256 * mib, interval: 300 * ms, want: 300 * ms},
 		{name: "far below 4 GiB at an interval of 2 s", limit: 4 * gib, reading: 256 * mib, interval: 2000 * ms, want: 2000 * ms},
 		{name: "in the band at an interval of 50 ms", limit: 16 * gib, reading: 11 * gib, interval: 50 * ms, want: 50 * ms},
@@ -5509,15 +5510,17 @@ func TestMemoryGuardComesToTheBandInTimeForARiseFromFarBelowIt(t *testing.T) {
 	for _, tc := range []struct {
 		name              string
 		limit, from, rise uint64
+		readings          int
 	}{
-		{"1.5 GiB a second in a pod of 4 GiB", 4 * gib, 512 * mib, 1536 * mib},
-		{"1.5 GiB a second in a pod of 16 GiB", 16 * gib, 2 * gib, 1536 * mib},
-		{"6 GiB a second in a pod of 16 GiB", 16 * gib, 2 * gib, 6 * gib},
+		{"1.5 GiB a second in a pod of 4 GiB", 4 * gib, 512 * mib, 1536 * mib, 2},
+		{"1.5 GiB a second in a pod of 16 GiB", 16 * gib, 2 * gib, 1536 * mib, 2},
+		{"6 GiB a second in a pod of 16 GiB", 16 * gib, 2 * gib, 6 * gib, 2},
+		{"10.5 GiB a second in a pod of 16 GiB", 16 * gib, 2 * gib, 10752 * mib, 1},
 	} {
 		band, mark := bandStart(tc.limit, settings.ActPercent), share(tc.limit, settings.ActPercent)
 		anInterval := tc.rise/uint64(time.Second/settings.Interval) + kib
 		for phase := range uint64(phases) {
-			from := tc.from + phase*tc.rise/phases
+			from := tc.from + phase*min(tc.rise, band-tc.from)/phases
 			t.Run(fmt.Sprintf("%s from %d MiB", tc.name, from/mib), func(t *testing.T) {
 				t.Parallel()
 				pod := newFakePod(t)
@@ -5546,9 +5549,9 @@ func TestMemoryGuardComesToTheBandInTimeForARiseFromFarBelowIt(t *testing.T) {
 					pod.setAnon(from + grown)
 					h.tick()
 				}
-				if len(inTheBand) < 2 || inTheBand[0] > band+anInterval {
-					t.Errorf("before the mark, %d MiB, the guard read %d in the band, want two readings or more there, the first at most an interval's rise, %d MiB, above its start, %d MiB",
-						mark/mib, inTheBand, anInterval/mib, band/mib)
+				if len(inTheBand) < tc.readings || inTheBand[0] > band+anInterval {
+					t.Errorf("before the mark, %d MiB, the guard read %d in the band, want %d or more readings there, the first at most an interval's rise, %d MiB, above its start, %d MiB",
+						mark/mib, inTheBand, tc.readings, anInterval/mib, band/mib)
 				}
 				h.requireKilled(300 + growers - 1)
 				if k := h.killed()[0]; k.ReadingBytes < mark || k.ReadingBytes > mark+anInterval {
@@ -5560,7 +5563,7 @@ func TestMemoryGuardComesToTheBandInTimeForARiseFromFarBelowIt(t *testing.T) {
 	}
 }
 
-func TestMemoryGuardReadsAQuietPodAboutOnceASecond(t *testing.T) {
+func TestMemoryGuardReadsAQuietPodLessOftenThanEachInterval(t *testing.T) {
 	t.Parallel()
 	pod := newFakePod(t)
 	pod.setLimit(strconv.FormatUint(16*gib, 10))
@@ -5573,8 +5576,8 @@ func TestMemoryGuardReadsAQuietPodAboutOnceASecond(t *testing.T) {
 	for h.clock.Now().Sub(testStart) < time.Minute {
 		h.tick()
 	}
-	if want := 61; readings != want {
-		t.Fatalf("in a quiet minute at 1 GiB of 16 GiB the guard read /proc/meminfo %d times, want %d: at the start and then once a second", readings, want)
+	if want := 81; readings != want {
+		t.Fatalf("in a quiet minute at 1 GiB of 16 GiB the guard read /proc/meminfo %d times, want %d: at the start and then each 755 ms", readings, want)
 	}
 }
 

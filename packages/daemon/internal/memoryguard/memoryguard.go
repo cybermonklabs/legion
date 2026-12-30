@@ -248,7 +248,7 @@ const stoppedEvery = time.Minute
 
 const (
 	longestCalmWait = time.Second
-	riseASecond     = 8 << 30
+	riseASecond     = 11 << 30
 )
 
 const noLimit = 1 << 62
