@@ -2,6 +2,7 @@
 title: Dispatch use cases
 parent: dispatch-server
 depends_on:
+  contracts: build
   dispatch-agents: build
   dispatch-architecture: build
   dispatch-asks: build
@@ -12,6 +13,7 @@ depends_on:
   dispatch-going: build
   dispatch-graph: build
   dispatch-identity: build
+  dispatch-inbox: build
   dispatch-issues: build
   dispatch-legion: build
   dispatch-lib: build

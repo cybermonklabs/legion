@@ -1,6 +1,7 @@
 {
   "inbox": 553548,
   "answers": 20000,
+  "command-bar": 26278,
   "unsent-edits": 20252,
   "replies": 20000,
   "agents": 152426,
@@ -10,7 +11,7 @@
   "agent-artifact": 75910,
   "machines": 24052,
   "machine": 34340,
-  "issue": 584088,
+  "issue": 616419,
   "priorities": 304001,
   "priority": 317335,
   "project": 192801,
@@ -20,6 +21,6 @@
   "delivery": 20000,
   "person": 22485,
   "not-found": 20000,
-  "entry": 1843961,
+  "entry": 1868063,
   "other": 7392855
 }

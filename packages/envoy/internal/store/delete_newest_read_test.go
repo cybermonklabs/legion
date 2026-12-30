@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
-	"sync/atomic"
 	"testing"
 
 	natsgo "github.com/nats-io/nats.go"
@@ -15,23 +14,36 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func consumersCreated(t *testing.T, conn *natsgo.Conn, stream string) (read func() int64) {
+func consumersCreated(t *testing.T, conn *natsgo.Conn, stream string) (read func() int) {
 	t.Helper()
-	var created atomic.Int64
-	sub, err := conn.Subscribe("$JS.EVENT.ADVISORY.CONSUMER.CREATED."+stream+".>", func(*natsgo.Msg) { created.Add(1) })
+	prefix := "$JS.EVENT.ADVISORY.CONSUMER.CREATED." + stream + "."
+	sub, err := conn.SubscribeSync(prefix + ">")
 	if err != nil {
 		t.Fatalf("subscribe to %s's consumer-created advisories: %v", stream, err)
 	}
 	t.Cleanup(func() { _ = sub.Unsubscribe() })
-	if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
-		t.Fatalf("flush the advisory subscription: %v", err)
+	js, err := conn.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatalf("open JetStream: %v", err)
 	}
-	return func() int64 {
+	created, fences := 0, 0
+	return func() int {
 		t.Helper()
-		if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
-			t.Fatalf("flush before reading the advisories: %v", err)
+		fences++
+		fence := fmt.Sprintf("fence-%d", fences)
+		if _, err := js.AddConsumer(stream, &natsgo.ConsumerConfig{Durable: fence, AckPolicy: natsgo.AckExplicitPolicy}); err != nil {
+			t.Fatalf("create %s on %s: %v", fence, stream, err)
 		}
-		return created.Load()
+		for {
+			advisory, err := sub.NextMsgWithContext(testwait.Context(t))
+			if err != nil {
+				t.Fatalf("wait for %s's advisory: %v", fence, err)
+			}
+			if advisory.Subject == prefix+fence {
+				return created
+			}
+			created++
+		}
 	}
 }
 

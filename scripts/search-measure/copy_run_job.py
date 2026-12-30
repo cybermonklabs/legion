@@ -272,8 +272,8 @@ SEARCH_DELETION_IDS = {
     "ask_blocks": ("ask_id", "uuid"), "ask_block_texts": ("ask_id", "uuid"),
 }
 RESTORE_PARTS = (
-    "start", "download", "read_versions", "migrate", "prepare", "load", "sequences", "keys", "state",
-    "rewrite", "indexes", "analyze", "restart", "textsearch",
+    "start", "download", "read_versions", "migrate", "prepare", "load", "version_texts", "sequences",
+    "keys", "labels", "projections", "state", "rewrite", "indexes", "analyze", "restart", "textsearch",
 )
 RESTORE_KINDS = (
     "account", "cascade", "deleted", "file", "ignored", "in_force", "key", "night", "refused",

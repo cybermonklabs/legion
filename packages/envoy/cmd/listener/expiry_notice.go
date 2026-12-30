@@ -193,7 +193,7 @@ func (m *sessionRelays) judgeExpiryStart(ctx context.Context, sessionID string, 
 
 func (m *sessionRelays) noteExpiryTold(sessionID, streamID string, report session.ExpiryReport, front bool) {
 	if !front {
-		m.gaps.count()
+		m.gaps.count(sessionID)
 	}
 	knownBy := "front"
 	if report.NamesMessage() {

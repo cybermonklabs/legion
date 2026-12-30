@@ -134,6 +134,14 @@ func shownFailure(base string, err error) error {
 
 const defaultRetryWait = time.Second
 
+type gateKey struct{}
+
+// WithGate has gate asked before each request that a model call under the context sends, a try
+// again included. The call sends nothing after gate refuses.
+func WithGate(ctx context.Context, gate func(context.Context) error) context.Context {
+	return context.WithValue(ctx, gateKey{}, gate)
+}
+
 func (t *modelTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	posted := req.URL.String()
 	t.posted.Store(&posted)
@@ -163,6 +171,7 @@ func (t *modelTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 		return nil, &ownFailure{err}
 	}
 	ctx := req.Context()
+	gate, gated := ctx.Value(gateKey{}).(func(context.Context) error)
 	unauthorized := false
 	for attempt := 0; ; attempt++ {
 		t.status.Store(0)
@@ -174,6 +183,11 @@ func (t *modelTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 			var err error
 			if key, err = t.readToken(ctx); err != nil {
 				return nil, &ownFailure{fmt.Errorf("reading the %s token: %w", t.kind, err)}
+			}
+		}
+		if gated {
+			if err := gate(ctx); err != nil {
+				return nil, &ownFailure{err}
 			}
 		}
 		r := req.Clone(ctx)

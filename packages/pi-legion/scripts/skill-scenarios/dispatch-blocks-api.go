@@ -41,11 +41,11 @@ func SkillScenariosRoundTrip(route string, body []byte) (int, http.Header, []byt
 	var handler http.HandlerFunc
 	switch route {
 	case "POST /api/v1/markdown/round-trip":
-		if trip, ok := any(&server{}).(skillScenariosMarkdownRoundTrip); ok {
+		if trip, ok := any(skillScenariosServer()).(skillScenariosMarkdownRoundTrip); ok {
 			handler = trip.postMarkdownRoundTrip
 		}
 	case "POST /api/v1/markdown/file-round-trip":
-		if trip, ok := any(&server{}).(skillScenariosFileRoundTrip); ok {
+		if trip, ok := any(skillScenariosServer()).(skillScenariosFileRoundTrip); ok {
 			handler = trip.postFileRoundTrip
 		}
 	default:
@@ -57,7 +57,7 @@ func SkillScenariosRoundTrip(route string, body []byte) (int, http.Header, []byt
 	_, pattern, _ := strings.Cut(route, " ")
 	request := httptest.NewRequest(http.MethodPost, pattern, bytes.NewReader(body))
 	request.Header.Set("Content-Type", "application/json")
-	request = request.WithContext(skillScenariosCarryCaller(request.Context(), resolvedCaller{}))
+	request = skillScenariosRequest(request, false)
 	answer := httptest.NewRecorder()
 	handler(answer, request)
 	return answer.Code, answer.Header(), answer.Body.Bytes(), nil
@@ -123,42 +123,39 @@ func SkillScenariosReadUpload(contentType string, body []byte, query string) (*S
 	request := httptest.NewRequest(http.MethodPost, "/api/v1?"+query, bytes.NewReader(body))
 	request.Header.Set("Content-Type", contentType)
 	answer := httptest.NewRecorder()
-	var input artifactUploadInput
-	read, multipart := false, false
+	var upload *SkillScenariosUpload
+	var uploadedType string
+	multipart := false
 	switch requestType, _, err := mime.ParseMediaType(contentType); {
 	case err == nil && (requestType == "application/json" || requestType == "multipart/form-data"):
 		multipart = requestType == "multipart/form-data"
-		input, read = skillScenariosUploadInput(answer, request, multipart)
+		upload, uploadedType = skillScenariosReadUpload(answer, request, multipart)
 	default:
-		(&server{}).uploadArtifactFor(answer, request, artifactTarget{})
+		skillScenariosUploadArtifactFor(answer, request)
 	}
-	if !read {
+	if upload == nil {
 		return nil, multipart, answer.Code, answer.Body.Bytes()
 	}
-	upload := &SkillScenariosUpload{
-		Name: input.name, Content: input.content, Summary: input.summary, Actor: input.supplied,
-		Precondition: skillScenariosUploadPrecondition(input), Blank: input.blank,
-	}
-	if len(input.content) > maxArtifactBlobSize {
+	if len(upload.Content) > maxArtifactBlobSize {
 		status, answered := SkillScenariosRefusal(errUploadTooLarge)
 		upload.SizeRefusal = &skillScenariosRefused{Status: status, Body: answered}
 	}
-	if mediaType, _, err := mime.ParseMediaType(input.contentType); err == nil {
-		kind, storedType := artifactKind(mediaType, input.contentType, input.content)
+	if mediaType, _, err := mime.ParseMediaType(uploadedType); err == nil {
+		kind, storedType := artifactKind(mediaType, uploadedType, upload.Content)
 		upload.Stored = &skillScenariosStored{Kind: kind, Type: storedType}
 		var refused error
 		if kind == "doc" {
-			inHandler, refusal := skillScenariosDocumentText(input.content, multipart)
+			inHandler, refusal := skillScenariosDocumentText(upload.Content, multipart)
 			refused = refusal
 			if inHandler {
 				retry := httptest.NewRequest(http.MethodPost, "/api/v1?"+query, bytes.NewReader(body))
 				retry.Header.Set("Content-Type", contentType)
-				retry = retry.WithContext(skillScenariosCarryCaller(retry.Context(), resolvedCaller{human: true}))
+				retry = skillScenariosRequest(retry, true)
 				answer := httptest.NewRecorder()
-				(&server{}).uploadArtifactFor(answer, retry, artifactTarget{})
+				skillScenariosUploadArtifactFor(answer, retry)
 				upload.TextRefusal = &skillScenariosRefused{Status: answer.Code, Body: answer.Body.Bytes()}
 			}
-		} else if refusal := unstorableText("file Content-Type", input.contentType); refusal != nil {
+		} else if refusal := unstorableText("file Content-Type", uploadedType); refusal != nil {
 			refused = refusal
 		}
 		if refused != nil {
@@ -182,7 +179,7 @@ func SkillScenariosEventQuery(query string) error {
 func SkillScenariosAskState(query string) (string, error) {
 	request := httptest.NewRequest(http.MethodGet, "/api/v1/issues/key/asks", nil)
 	request.URL.RawQuery = query
-	return parseAskListState(request)
+	return skillScenariosAskListState(request)
 }
 
 type skillScenariosHeldDocument struct {
@@ -195,5 +192,5 @@ func (held skillScenariosHeldDocument) BlockPath(_ context.Context, _, blockID s
 }
 
 func SkillScenariosAnchorPosition(live *pmdoc.Node, anchor *model.Anchor) (model.AnchorPosition, error) {
-	return (&server{deps: Deps{Docs: skillScenariosHeldDocument{tree: live}}}).anchorBlock(context.Background(), anchor)
+	return skillScenariosAnchorBlock(context.Background(), skillScenariosHeldDocument{tree: live}, anchor)
 }

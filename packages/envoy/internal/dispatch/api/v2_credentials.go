@@ -1,19 +1,19 @@
 package api
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
-	"slices"
 
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/wire"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/cipher"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 )
 
 var (
@@ -21,36 +21,31 @@ var (
 	credentialGrantMissingRefusal   = apicode.Refusal{Condition: apicode.CredentialGrantMissing, Code: apicode.CredentialGrantNotFound}
 	machineLoginMissingRefusal      = apicode.Refusal{Condition: apicode.MachineLoginMissing, Code: apicode.MachineLoginNotFound}
 	signinMissingRefusal            = apicode.Refusal{Condition: apicode.SigninMissing, Code: apicode.SigninNotFound}
-	brokerUnconfiguredRefusal       = apicode.Refusal{Condition: apicode.BrokerUnconfigured, Code: apicode.FeatureOff}
-	brokerUnreachableRefusal        = apicode.Refusal{Condition: apicode.BrokerUnreachable, Code: apicode.AgentSecretsUnavailable}
-	accountTokenUnreadableRefusal   = apicode.Refusal{Condition: apicode.ServiceAccountTokenUnreadable, Code: apicode.AgentSecretsAccountTokenUnreadable}
-	brokerRefusalUndeclaredRefusal  = apicode.Refusal{Condition: apicode.BrokerRefusalUndeclared, Code: apicode.AgentSecretsRefusalUndeclared}
 )
 
 var (
-	brokerApproverAccountInputRefusal     = apicode.Refusal{Condition: apicode.BrokerApproverAccountInput, Code: apicode.ApproverAccountInput}
-	brokerApproverIsGroupRefusal          = apicode.Refusal{Condition: apicode.BrokerApproverIsGroup, Code: apicode.ApproverIsGroup}
-	brokerApproverReplacedRefusal         = apicode.Refusal{Condition: apicode.BrokerApproverReplaced, Code: apicode.ApproverReplaced}
-	brokerApproverRequiredRefusal         = apicode.Refusal{Condition: apicode.BrokerApproverRequired, Code: apicode.ApproverRequired}
-	brokerBrowserSignInRequiredRefusal    = apicode.Refusal{Condition: apicode.BrokerBrowserSignInRequired, Code: apicode.BrowserSignInRequired}
-	brokerCodeMismatchRefusal             = apicode.Refusal{Condition: apicode.BrokerCodeMismatch, Code: apicode.CodeMismatch}
-	brokerCodeRequiredRefusal             = apicode.Refusal{Condition: apicode.BrokerCodeRequired, Code: apicode.CodeRequired}
-	brokerCredentialIDInputRefusal        = apicode.Refusal{Condition: apicode.BrokerCredentialIDInput, Code: apicode.CredentialIDInput}
-	brokerDatabaseUnavailableRefusal      = apicode.Refusal{Condition: apicode.BrokerDatabaseUnavailable, Code: apicode.DatabaseUnavailable}
-	brokerDecideOnBrokerPageRefusal       = apicode.Refusal{Condition: apicode.BrokerDecideOnBrokerPage, Code: apicode.DecideOnBrokerPage}
-	brokerDispatchSigninOffRefusal        = apicode.Refusal{Condition: apicode.BrokerDispatchSigninOff, Code: apicode.DispatchSigninOff}
-	brokerGrantIDInputRefusal             = apicode.Refusal{Condition: apicode.BrokerGrantIDInput, Code: apicode.GrantIDInput}
-	brokerGrantMovingRefusal              = apicode.Refusal{Condition: apicode.BrokerGrantMoving, Code: apicode.GrantMoving}
-	brokerInternalRefusal                 = apicode.Refusal{Condition: apicode.BrokerInternal, Code: apicode.InternalError}
-	brokerInvalidDecisionRefusal          = apicode.Refusal{Condition: apicode.BrokerInvalidDecision, Code: apicode.InvalidDecision}
-	brokerInvalidDismissalRefusal         = apicode.Refusal{Condition: apicode.BrokerInvalidDismissal, Code: apicode.InvalidDismissal}
-	brokerInvalidLookupRefusal            = apicode.Refusal{Condition: apicode.BrokerInvalidLookup, Code: apicode.InvalidLookup}
-	brokerInvalidRevokeRefusal            = apicode.Refusal{Condition: apicode.BrokerInvalidRevoke, Code: apicode.InvalidRevoke}
-	brokerJudgeDecidesRefusal             = apicode.Refusal{Condition: apicode.BrokerJudgeDecides, Code: apicode.JudgeDecides}
-	brokerKeyBindsReadTokenRefusal        = apicode.Refusal{Condition: apicode.BrokerKeyBindsReadToken, Code: apicode.KeyBindsReadToken}
-	brokerKeyHoldsLiveCredentialRefusal   = apicode.Refusal{Condition: apicode.BrokerKeyHoldsLiveCredential, Code: apicode.KeyHoldsLiveCredential}
-	brokerMemberKindUncheckableRefusal    = apicode.Refusal{Condition: apicode.BrokerMemberKindUncheckable, Code: apicode.MemberKindUncheckable}
-	brokerNoSuchCodeRefusal               = apicode.Refusal{Condition: apicode.BrokerNoSuchCode, Code: apicode.NoSuchCode}
+	brokerApproverAccountInputRefusal = apicode.Refusal{Condition: apicode.BrokerApproverAccountInput, Code: apicode.ApproverAccountInput}
+	brokerApproverIsGroupRefusal      = apicode.Refusal{Condition: apicode.BrokerApproverIsGroup, Code: apicode.ApproverIsGroup}
+	brokerApproverReplacedRefusal     = apicode.Refusal{Condition: apicode.BrokerApproverReplaced, Code: apicode.ApproverReplaced}
+	brokerApproverRequiredRefusal     = apicode.Refusal{Condition: apicode.BrokerApproverRequired, Code: apicode.ApproverRequired}
+
+	brokerCodeMismatchRefusal = apicode.Refusal{Condition: apicode.BrokerCodeMismatch, Code: apicode.CodeMismatch}
+
+	brokerCredentialIDInputRefusal   = apicode.Refusal{Condition: apicode.BrokerCredentialIDInput, Code: apicode.CredentialIDInput}
+	brokerDatabaseUnavailableRefusal = apicode.Refusal{Condition: apicode.BrokerDatabaseUnavailable, Code: apicode.DatabaseUnavailable}
+	brokerDecideOnBrokerPageRefusal  = apicode.Refusal{Condition: apicode.BrokerDecideOnBrokerPage, Code: apicode.DecideOnBrokerPage}
+	brokerDispatchSigninOffRefusal   = apicode.Refusal{Condition: apicode.BrokerDispatchSigninOff, Code: apicode.DispatchSigninOff}
+	brokerGrantIDInputRefusal        = apicode.Refusal{Condition: apicode.BrokerGrantIDInput, Code: apicode.GrantIDInput}
+	brokerGrantMovingRefusal         = apicode.Refusal{Condition: apicode.BrokerGrantMoving, Code: apicode.GrantMoving}
+
+	brokerInvalidDecisionRefusal  = apicode.Refusal{Condition: apicode.BrokerInvalidDecision, Code: apicode.InvalidDecision}
+	brokerInvalidDismissalRefusal = apicode.Refusal{Condition: apicode.BrokerInvalidDismissal, Code: apicode.InvalidDismissal}
+
+	brokerJudgeDecidesRefusal           = apicode.Refusal{Condition: apicode.BrokerJudgeDecides, Code: apicode.JudgeDecides}
+	brokerKeyBindsReadTokenRefusal      = apicode.Refusal{Condition: apicode.BrokerKeyBindsReadToken, Code: apicode.KeyBindsReadToken}
+	brokerKeyHoldsLiveCredentialRefusal = apicode.Refusal{Condition: apicode.BrokerKeyHoldsLiveCredential, Code: apicode.KeyHoldsLiveCredential}
+	brokerMemberKindUncheckableRefusal  = apicode.Refusal{Condition: apicode.BrokerMemberKindUncheckable, Code: apicode.MemberKindUncheckable}
+
 	brokerNotApproverRefusal              = apicode.Refusal{Condition: apicode.BrokerNotApprover, Code: apicode.NotApprover}
 	brokerPersonRequiredRefusal           = apicode.Refusal{Condition: apicode.BrokerPersonRequired, Code: apicode.PersonRequired}
 	brokerProjectAccessUnavailableRefusal = apicode.Refusal{Condition: apicode.BrokerProjectAccessUnavailable, Code: apicode.ProjectAccessUnavailable}
@@ -58,196 +53,88 @@ var (
 	brokerRecordPendingRefusal            = apicode.Refusal{Condition: apicode.BrokerRecordPending, Code: apicode.RecordPending}
 	brokerRecordTerminalRefusal           = apicode.Refusal{Condition: apicode.BrokerRecordTerminal, Code: apicode.RecordTerminal}
 	brokerRequestEndedRefusal             = apicode.Refusal{Condition: apicode.BrokerRequestEnded, Code: apicode.RequestEnded}
-	brokerRequestTooLargeRefusal          = apicode.Refusal{Condition: apicode.BrokerRequestTooLarge, Code: apicode.RequestTooLarge}
-	brokerScopeNotAskedRefusal            = apicode.Refusal{Condition: apicode.BrokerScopeNotAsked, Code: apicode.ScopeNotAsked}
-	brokerScopeNotConsentableRefusal      = apicode.Refusal{Condition: apicode.BrokerScopeNotConsentable, Code: apicode.ScopeNotConsentable}
-	brokerScopesOnDenialRefusal           = apicode.Refusal{Condition: apicode.BrokerScopesOnDenial, Code: apicode.ScopesOnDenial}
-	brokerScopesRequiredRefusal           = apicode.Refusal{Condition: apicode.BrokerScopesRequired, Code: apicode.ScopesRequired}
-	brokerServiceLogsInWithTokenRefusal   = apicode.Refusal{Condition: apicode.BrokerServiceLogsInWithToken, Code: apicode.ServiceLogsInWithToken}
-	brokerSigninIDInputRefusal            = apicode.Refusal{Condition: apicode.BrokerSigninIDInput, Code: apicode.SigninIDInput}
-	brokerStateInputRefusal               = apicode.Refusal{Condition: apicode.BrokerStateInput, Code: apicode.StateInput}
+
+	brokerScopeNotAskedRefusal          = apicode.Refusal{Condition: apicode.BrokerScopeNotAsked, Code: apicode.ScopeNotAsked}
+	brokerScopeNotConsentableRefusal    = apicode.Refusal{Condition: apicode.BrokerScopeNotConsentable, Code: apicode.ScopeNotConsentable}
+	brokerScopesOnDenialRefusal         = apicode.Refusal{Condition: apicode.BrokerScopesOnDenial, Code: apicode.ScopesOnDenial}
+	brokerScopesRequiredRefusal         = apicode.Refusal{Condition: apicode.BrokerScopesRequired, Code: apicode.ScopesRequired}
+	brokerServiceLogsInWithTokenRefusal = apicode.Refusal{Condition: apicode.BrokerServiceLogsInWithToken, Code: apicode.ServiceLogsInWithToken}
+	brokerSigninIDInputRefusal          = apicode.Refusal{Condition: apicode.BrokerSigninIDInput, Code: apicode.SigninIDInput}
+	brokerStateInputRefusal             = apicode.Refusal{Condition: apicode.BrokerStateInput, Code: apicode.StateInput}
 )
 
-type brokerAccountRefusal struct {
-	BrokerStatus int
-	Refusal      apicode.Refusal
-}
-
-var brokerAccountRefusals = []brokerAccountRefusal{
-	{http.StatusForbidden, apicode.Refusal{Condition: apicode.BrokerAccountLacksPower, Code: apicode.AccountLacksPower}},
-	{http.StatusForbidden, apicode.Refusal{Condition: apicode.BrokerAccountNotListed, Code: apicode.AccountNotListed}},
-	{http.StatusUnauthorized, apicode.Refusal{Condition: apicode.BrokerAccountTokenExpired, Code: apicode.AccountTokenExpired}},
-	{http.StatusUnauthorized, apicode.Refusal{Condition: apicode.BrokerAccountTokenInvalid, Code: apicode.AccountTokenInvalid}},
-	{http.StatusUnauthorized, apicode.Refusal{Condition: apicode.BrokerAccountTokenTooLongLived, Code: apicode.AccountTokenTooLongLived}},
-	{http.StatusUnauthorized, apicode.Refusal{Condition: apicode.BrokerAccountTokensOff, Code: apicode.AccountTokensOff}},
-	{http.StatusServiceUnavailable, apicode.Refusal{Condition: apicode.BrokerIssuerUnavailable, Code: apicode.IssuerUnavailable}},
-	{http.StatusTooManyRequests, apicode.Refusal{Condition: apicode.BrokerRateLimited, Code: apicode.RateLimited}},
-}
-
-type brokerCall struct {
-	Routes   []string
-	Refusals []apicode.Refusal
-	Missing  apicode.Refusal
-}
-
-const brokerNotFoundCode = "NOT_FOUND"
-
-func (call brokerCall) code(status int, name string) (code apicode.Code, declared bool) {
-	if status == http.StatusNotFound && name == brokerNotFoundCode && !call.Missing.Code.IsZero() {
-		return call.Missing.Code, true
-	}
-	for _, refusal := range call.Refusals {
-		if refusal.Code.Name() == name && refusal.Code.Status() == status {
-			return refusal.Code, true
-		}
-	}
-	for _, account := range brokerAccountRefusals {
-		if account.Refusal.Code.Name() == name && account.BrokerStatus == status {
-			return account.Refusal.Code, true
-		}
-	}
-	return code, false
-}
-
-func (call brokerCall) without(code apicode.Code) brokerCall {
-	call.Refusals = slices.DeleteFunc(slices.Clone(call.Refusals), func(refusal apicode.Refusal) bool { return refusal.Code == code })
-	return call
-}
-
 var (
-	brokerGrantsCall = brokerCall{
+	brokerGrantsCall = core.BrokerCall{
 		Routes:   []string{"GET /v1/grants"},
-		Refusals: []apicode.Refusal{brokerApproverIsGroupRefusal, brokerApproverRequiredRefusal, brokerInternalRefusal},
+		Refusals: []apicode.Refusal{brokerApproverIsGroupRefusal, brokerApproverRequiredRefusal, core.BrokerInternalRefusal},
 	}
-	brokerRevokeGrantCall = brokerCall{
+	brokerRevokeGrantCall = core.BrokerCall{
 		Routes: []string{"POST /v1/grants/{id}/revoke-by-approver"},
 		Refusals: []apicode.Refusal{
 			brokerApproverIsGroupRefusal, brokerApproverRequiredRefusal, brokerGrantIDInputRefusal, brokerGrantMovingRefusal,
-			brokerInternalRefusal, brokerInvalidRevokeRefusal, brokerMemberKindUncheckableRefusal, brokerNotApproverRefusal,
-			brokerProjectAccessUnavailableRefusal, brokerRequestEndedRefusal, brokerRequestTooLargeRefusal,
+			core.BrokerInternalRefusal, core.BrokerInvalidRevokeRefusal, brokerMemberKindUncheckableRefusal, brokerNotApproverRefusal,
+			brokerProjectAccessUnavailableRefusal, brokerRequestEndedRefusal, core.BrokerRequestTooLargeRefusal,
 		},
 		Missing: credentialGrantMissingRefusal,
 	}
-	brokerPendingCall = brokerCall{
+	brokerPendingCall = core.BrokerCall{
 		Routes: []string{"GET /v1/pending"},
 		Refusals: []apicode.Refusal{
-			brokerApproverIsGroupRefusal, brokerApproverRequiredRefusal, brokerInternalRefusal, brokerRequestEndedRefusal,
+			brokerApproverIsGroupRefusal, brokerApproverRequiredRefusal, core.BrokerInternalRefusal, brokerRequestEndedRefusal,
 			brokerStateInputRefusal,
 		},
 	}
-	brokerDecisionCall = brokerCall{
+	brokerDecisionCall = core.BrokerCall{
 		Routes: []string{"POST /v1/credential-requests/{record}/approve", "POST /v1/credential-requests/{record}/deny"},
 		Refusals: []apicode.Refusal{
 			brokerApproverAccountInputRefusal, brokerApproverIsGroupRefusal, brokerApproverReplacedRefusal, brokerApproverRequiredRefusal,
-			brokerBrowserSignInRequiredRefusal,
-			brokerCodeMismatchRefusal, brokerCodeRequiredRefusal,
+			core.BrokerBrowserSignInRequiredRefusal,
+			brokerCodeMismatchRefusal, core.BrokerCodeRequiredRefusal,
 			brokerDatabaseUnavailableRefusal,
-			brokerDecideOnBrokerPageRefusal, brokerDispatchSigninOffRefusal, brokerInternalRefusal, brokerInvalidDecisionRefusal,
+			brokerDecideOnBrokerPageRefusal, brokerDispatchSigninOffRefusal, core.BrokerInternalRefusal, brokerInvalidDecisionRefusal,
 			brokerJudgeDecidesRefusal, brokerKeyBindsReadTokenRefusal, brokerKeyHoldsLiveCredentialRefusal,
 			brokerMemberKindUncheckableRefusal, brokerNotApproverRefusal, brokerProjectAccessUnavailableRefusal,
-			brokerRecordIDInputRefusal, brokerRecordTerminalRefusal, brokerRequestTooLargeRefusal, brokerScopeNotAskedRefusal,
+			brokerRecordIDInputRefusal, brokerRecordTerminalRefusal, core.BrokerRequestTooLargeRefusal, brokerScopeNotAskedRefusal,
 			brokerScopeNotConsentableRefusal, brokerScopesOnDenialRefusal, brokerScopesRequiredRefusal,
 			brokerServiceLogsInWithTokenRefusal,
 		},
 		Missing: credentialRequestMissingRefusal,
 	}
-	brokerDismissalCall = brokerCall{
+	brokerDismissalCall = core.BrokerCall{
 		Routes: []string{"POST /v1/credential-requests/{record}/dismiss"},
 		Refusals: []apicode.Refusal{
-			brokerApproverIsGroupRefusal, brokerApproverRequiredRefusal, brokerInternalRefusal, brokerInvalidDismissalRefusal,
+			brokerApproverIsGroupRefusal, brokerApproverRequiredRefusal, core.BrokerInternalRefusal, brokerInvalidDismissalRefusal,
 			brokerMemberKindUncheckableRefusal, brokerNotApproverRefusal, brokerProjectAccessUnavailableRefusal,
-			brokerRecordIDInputRefusal, brokerRecordPendingRefusal, brokerRecordTerminalRefusal, brokerRequestTooLargeRefusal,
+			brokerRecordIDInputRefusal, brokerRecordPendingRefusal, brokerRecordTerminalRefusal, core.BrokerRequestTooLargeRefusal,
 		},
 		Missing: credentialRequestMissingRefusal,
 	}
-	brokerLookupCall = brokerCall{
-		Routes: []string{"POST /v1/machine-logins/lookup"},
-		Refusals: []apicode.Refusal{
-			brokerBrowserSignInRequiredRefusal,
-			brokerCodeRequiredRefusal, brokerInternalRefusal, brokerInvalidLookupRefusal, brokerNoSuchCodeRefusal,
-			brokerRequestTooLargeRefusal,
-		},
-	}
-	brokerMachineLoginsCall = brokerCall{
+
+	brokerMachineLoginsCall = core.BrokerCall{
 		Routes:   []string{"GET /v1/launcher-credentials"},
-		Refusals: []apicode.Refusal{brokerApproverIsGroupRefusal, brokerApproverRequiredRefusal, brokerInternalRefusal},
+		Refusals: []apicode.Refusal{brokerApproverIsGroupRefusal, brokerApproverRequiredRefusal, core.BrokerInternalRefusal},
 	}
-	brokerRevokeMachineLoginCall = brokerCall{
+	brokerRevokeMachineLoginCall = core.BrokerCall{
 		Routes: []string{"POST /v1/launcher-credentials/{id}/revoke-by-approver"},
 		Refusals: []apicode.Refusal{
-			brokerApproverIsGroupRefusal, brokerApproverRequiredRefusal, brokerCredentialIDInputRefusal, brokerInternalRefusal,
-			brokerInvalidRevokeRefusal, brokerNotApproverRefusal, brokerRequestTooLargeRefusal,
+			brokerApproverIsGroupRefusal, brokerApproverRequiredRefusal, brokerCredentialIDInputRefusal, core.BrokerInternalRefusal,
+			core.BrokerInvalidRevokeRefusal, brokerNotApproverRefusal, core.BrokerRequestTooLargeRefusal,
 		},
 		Missing: machineLoginMissingRefusal,
 	}
-	brokerSignInsCall = brokerCall{
+	brokerSignInsCall = core.BrokerCall{
 		Routes:   []string{"GET /v1/person-signins"},
-		Refusals: []apicode.Refusal{brokerInternalRefusal, brokerPersonRequiredRefusal},
+		Refusals: []apicode.Refusal{core.BrokerInternalRefusal, brokerPersonRequiredRefusal},
 	}
-	brokerRevokeSignInCall = brokerCall{
+	brokerRevokeSignInCall = core.BrokerCall{
 		Routes: []string{"POST /v1/person-signins/{id}/revoke"},
 		Refusals: []apicode.Refusal{
-			brokerInternalRefusal, brokerInvalidRevokeRefusal, brokerPersonRequiredRefusal, brokerRequestTooLargeRefusal,
+			core.BrokerInternalRefusal, core.BrokerInvalidRevokeRefusal, brokerPersonRequiredRefusal, core.BrokerRequestTooLargeRefusal,
 			brokerSigninIDInputRefusal,
 		},
 		Missing: signinMissingRefusal,
 	}
 )
-
-func brokerRefusals(own []apicode.Refusal, calls ...brokerCall) []apicode.Refusal {
-	refusals := append(own, brokerUnconfiguredRefusal, brokerUnreachableRefusal, accountTokenUnreadableRefusal, brokerRefusalUndeclaredRefusal)
-	for _, call := range calls {
-		refusals = append(refusals, call.Refusals...)
-		for _, account := range brokerAccountRefusals {
-			refusals = append(refusals, account.Refusal)
-		}
-		if !call.Missing.Code.IsZero() {
-			refusals = append(refusals, call.Missing)
-		}
-	}
-	return refusals
-}
-
-func brokerRefusalAnswers(calls ...brokerCall) []routeAnswer {
-	statuses := []int{apicode.AgentSecretsRefusalUndeclared.Status()}
-	for _, call := range calls {
-		for _, refusal := range call.Refusals {
-			if refusal.Code.Status() < http.StatusInternalServerError {
-				statuses = append(statuses, refusal.Code.Status())
-			}
-		}
-		for _, account := range brokerAccountRefusals {
-			statuses = append(statuses, account.Refusal.Code.Status())
-		}
-		if !call.Missing.Code.IsZero() {
-			statuses = append(statuses, call.Missing.Code.Status())
-		}
-	}
-	slices.Sort(statuses)
-	answers := make([]routeAnswer, 0, len(statuses))
-	for _, status := range slices.Compact(statuses) {
-		answers = append(answers, routeAnswer{Status: status, Body: brokerRefusalV2{}})
-	}
-	return answers
-}
-
-const brokerRelayText = "404 FEATURE_OFF without a configured secrets broker, 503 AGENT_SECRETS_UNAVAILABLE when it " +
-	"cannot be reached, 500 AGENT_SECRETS_ACCOUNT_TOKEN_UNREADABLE when Dispatch cannot read its own ServiceAccount " +
-	"token for it, and every other refusal the broker answers under its own code, each listed in x-refusal-codes, " +
-	"with its message and, for a 4xx refusal of the broker's, its answer_id: at the broker's status, but its " +
-	"refusals of Dispatch's own ServiceAccount token " +
-	"at 502 and its RATE_LIMITED at 503 " +
-	"with the broker's Retry-After, since the broker refused Dispatch rather than the caller; its 503 " +
-	"ISSUER_UNAVAILABLE, while it cannot read the key set of the issuer of Dispatch's own ServiceAccount token, " +
-	"carries the broker's Retry-After too; a refusal under a " +
-	"code or at a status that is not listed is 502 AGENT_SECRETS_REFUSAL_UNDECLARED, naming the broker's status, " +
-	"code and message"
-
-const brokerPageText = "limit 1 to 200 (default 50) and offset over what the broker answers, which Dispatch slices"
-
-type brokerListV2Query struct {
-	pageQuery
-}
 
 type credentialRequestStateV2Input struct {
 	State string  `json:"state" enum:"approved,denied"`
@@ -262,92 +149,47 @@ type signInRevokedV2 struct {
 	TokensEnded int `json:"tokens_ended"`
 }
 
-type brokerRefusalV2 struct {
-	Code       string `json:"code"`
-	Error      string `json:"error"`
-	AnswerID   string `json:"answer_id,omitempty"`
-	ApproveURL string `json:"approve_url,omitempty"`
-}
-
-func relayBrokerRefusalV2(w http.ResponseWriter, r *http.Request, err error, call brokerCall) {
-	var brokerErr *cipher.Error
-	if !errors.As(err, &brokerErr) {
-		writeBrokerUnanswered(w, r, err)
-		return
-	}
-	var refusal brokerRefusalV2
-	_ = json.Unmarshal(brokerErr.Body, &refusal)
-	code, declared := call.code(brokerErr.Status, brokerErr.Code)
-	if !declared {
-		code = apicode.AgentSecretsRefusalUndeclared
-		message := fmt.Sprintf("the secrets broker answered %d %s", brokerErr.Status, cmp.Or(brokerErr.Code, "naming no code"))
-		if refusal.Error != "" {
-			message += ": " + refusal.Error
-		}
-		refusal.Error = message
-	}
-	name, status := refusalPair(r, code)
-	refusal.Code = name
-	if status == http.StatusServiceUnavailable && brokerErr.RetryAfter != "" {
-		w.Header().Set("Retry-After", brokerErr.RetryAfter)
-	}
-	WriteJSON(w, status, refusal)
-}
-
-func writeBrokerPage[Answer, Item any](s *server, w http.ResponseWriter, r *http.Request, body json.RawMessage, err error, call brokerCall, items func(Answer) []Item) {
-	if err != nil {
-		relayBrokerRefusalV2(w, r, err, call)
-		return
-	}
-	var answer Answer
-	if err := json.Unmarshal(body, &answer); err != nil {
-		s.writeHandlerError(w, r, fmt.Errorf("read the secrets broker's list: %w", err))
-		return
-	}
-	WriteJSON(w, http.StatusOK, pageOf(items(answer), v2Query[brokerListV2Query](r).pageQuery))
-}
-
 func (s *server) listCredentialGrantsV2(w http.ResponseWriter, r *http.Request) {
-	actor, client, ok := s.readingBrokerCaller(w, r)
+	actor, client, ok := s.ReadingBrokerCaller(w, r)
 	if !ok {
 		return
 	}
 	body, err := client.Grants(r.Context(), model.CanonicalLogin(actor.ID))
-	writeBrokerPage(s, w, r, body, err, brokerGrantsCall, func(answer wire.ApproverGrantsResponse) []wire.ApproverGrantResp { return answer.Grants })
+	core.WriteBrokerPage(s.Server, w, r, body, err, brokerGrantsCall, func(answer wire.ApproverGrantsResponse) []wire.ApproverGrantResp { return answer.Grants })
 }
 
 func (s *server) revokeCredentialGrantV2(w http.ResponseWriter, r *http.Request) {
-	actor, client, ok := s.decidingBrokerCaller(w, r)
+	actor, client, ok := s.DecidingBrokerCaller(w, r)
 	if !ok {
 		return
 	}
 	if _, err := client.RevokeByApprover(r.Context(), r.PathValue("id"), model.CanonicalLogin(actor.ID)); err != nil {
-		relayBrokerRefusalV2(w, r, err, brokerRevokeGrantCall)
+		core.RelayBrokerRefusalV2(w, r, err, brokerRevokeGrantCall)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
 
 func (s *server) listCredentialRequestsV2(w http.ResponseWriter, r *http.Request) {
-	actor, client, ok := s.readingBrokerCaller(w, r)
+	actor, client, ok := s.ReadingBrokerCaller(w, r)
 	if !ok {
 		return
 	}
 	body, err := client.Pending(r.Context(), model.CanonicalLogin(actor.ID))
-	writeBrokerPage(s, w, r, body, err, brokerPendingCall, func(answer wire.PendingResponse) []wire.PendingEntry { return answer.Pending })
+	core.WriteBrokerPage(s.Server, w, r, body, err, brokerPendingCall, func(answer wire.PendingResponse) []wire.PendingEntry { return answer.Pending })
 }
 
 func (s *server) putCredentialRequestStateV2(w http.ResponseWriter, r *http.Request) {
-	actor, client, ok := s.decidingBrokerCaller(w, r)
+	actor, client, ok := s.DecidingBrokerCaller(w, r)
 	if !ok {
 		return
 	}
-	if _, dismissal := v2BodyArm(r).(credentialRequestDismissV2Input); dismissal {
+	if _, dismissal := core.V2BodyArm(r).(credentialRequestDismissV2Input); dismissal {
 		dismissCredentialRequestV2(w, r, client, model.CanonicalLogin(actor.ID))
 		return
 	}
-	input, id, login := v2Body[credentialRequestStateV2Input](r), r.PathValue("id"), model.CanonicalLogin(actor.ID)
-	browser := brokerApproverAtBrowser(r)
+	input, id, login := core.V2Body[credentialRequestStateV2Input](r), r.PathValue("id"), model.CanonicalLogin(actor.ID)
+	browser := core.BrokerApproverAtBrowser(r)
 	var standing json.RawMessage
 	if input.Code != nil {
 		record, raw, err := lookupMachineRecord(r.Context(), client, *input.Code, browser)
@@ -362,8 +204,8 @@ func (s *server) putCredentialRequestStateV2(w http.ResponseWriter, r *http.Requ
 			if record.State == input.State {
 				standing = raw
 			}
-		case putChangesNothing(input, current, recordSetter(record, login), login):
-			relayBrokerResponse(w, r, raw, nil)
+		case apiform.ChangesNothing(input, current, recordSetter(record, login), login):
+			core.RelayBrokerResponse(w, r, raw, nil)
 			return
 		}
 	}
@@ -376,14 +218,14 @@ func (s *server) putCredentialRequestStateV2(w http.ResponseWriter, r *http.Requ
 		var brokerErr *cipher.Error
 		if standing != nil && errors.As(err, &brokerErr) &&
 			brokerErr.Status == apicode.RecordTerminal.Status() && brokerErr.Code == apicode.RecordTerminal.Name() {
-			relayBrokerResponse(w, r, standing, nil)
+			core.RelayBrokerResponse(w, r, standing, nil)
 			return
 		}
-		relayBrokerRefusalV2(w, r, err, brokerDecisionCall)
+		core.RelayBrokerRefusalV2(w, r, err, brokerDecisionCall)
 		return
 	}
 	if input.Code == nil {
-		relayBrokerResponse(w, r, decided, nil)
+		core.RelayBrokerResponse(w, r, decided, nil)
 		return
 	}
 	record, raw, err := lookupMachineRecord(r.Context(), client, *input.Code, browser)
@@ -391,21 +233,21 @@ func (s *server) putCredentialRequestStateV2(w http.ResponseWriter, r *http.Requ
 	case err != nil:
 		s.writeBrokerLookupError(w, r, err)
 	case raw == nil:
-		s.writeHandlerError(w, r, fmt.Errorf("the secrets broker decided credential request %s and then read no record by its code", id))
+		s.WriteHandlerError(w, r, fmt.Errorf("the secrets broker decided credential request %s and then read no record by its code", id))
 	case record.RecordID != id:
-		s.writeHandlerError(w, r, fmt.Errorf("the secrets broker decided credential request %s, and its code now reads record %s", id, record.RecordID))
+		s.WriteHandlerError(w, r, fmt.Errorf("the secrets broker decided credential request %s, and its code now reads record %s", id, record.RecordID))
 	default:
-		relayBrokerResponse(w, r, raw, nil)
+		core.RelayBrokerResponse(w, r, raw, nil)
 	}
 }
 
 func dismissCredentialRequestV2(w http.ResponseWriter, r *http.Request, client *cipher.Client, login string) {
 	dismissed, err := client.Dismiss(r.Context(), r.PathValue("id"), login)
 	if err != nil {
-		relayBrokerRefusalV2(w, r, err, brokerDismissalCall)
+		core.RelayBrokerRefusalV2(w, r, err, brokerDismissalCall)
 		return
 	}
-	relayBrokerResponse(w, r, dismissed, nil)
+	core.RelayBrokerResponse(w, r, dismissed, nil)
 }
 
 type brokerLookupError struct{ err error }
@@ -416,10 +258,10 @@ func (e *brokerLookupError) Unwrap() error { return e.err }
 func (s *server) writeBrokerLookupError(w http.ResponseWriter, r *http.Request, err error) {
 	var call *brokerLookupError
 	if errors.As(err, &call) {
-		relayBrokerRefusalV2(w, r, call.err, brokerLookupCall)
+		core.RelayBrokerRefusalV2(w, r, call.err, core.BrokerLookupCall)
 		return
 	}
-	s.writeHandlerError(w, r, err)
+	s.WriteHandlerError(w, r, err)
 }
 
 func lookupMachineRecord(ctx context.Context, client *cipher.Client, code string, browser bool) (wire.RecordResponse, json.RawMessage, error) {
@@ -442,81 +284,81 @@ func lookupMachineRecord(ctx context.Context, client *cipher.Client, code string
 	return record, raw, nil
 }
 
-func recordSetter(stored wire.RecordResponse, login string) putSetter {
+func recordSetter(stored wire.RecordResponse, login string) apiform.Setter {
 	service := ""
 	if stored.Service != nil {
 		service = *stored.Service
 	}
 	if record.MayDecide(stored.Kind, stored.Approver, service, login, nil) {
-		return setBy(login)
+		return apiform.SetBy(login)
 	}
-	return setBy("")
+	return apiform.SetBy("")
 }
 
 func (s *server) lookupMachineLoginV2(w http.ResponseWriter, r *http.Request) {
-	_, client, ok := s.decidingBrokerCaller(w, r)
+	_, client, ok := s.DecidingBrokerCaller(w, r)
 	if !ok {
 		return
 	}
-	request, err := json.Marshal(v2Body[wire.MachineLookupRequest](r))
+	request, err := json.Marshal(core.V2Body[wire.MachineLookupRequest](r))
 	if err != nil {
-		s.writeHandlerError(w, r, fmt.Errorf("encode a machine-login lookup: %w", err))
+		s.WriteHandlerError(w, r, fmt.Errorf("encode a machine-login lookup: %w", err))
 		return
 	}
-	body, err := client.MachineLookup(r.Context(), request, brokerApproverAtBrowser(r))
+	body, err := client.MachineLookup(r.Context(), request, core.BrokerApproverAtBrowser(r))
 	if err != nil {
-		relayBrokerRefusalV2(w, r, err, brokerLookupCall)
+		core.RelayBrokerRefusalV2(w, r, err, core.BrokerLookupCall)
 		return
 	}
-	relayBrokerResponse(w, r, body, nil)
+	core.RelayBrokerResponse(w, r, body, nil)
 }
 
 func (s *server) listMachineLoginsV2(w http.ResponseWriter, r *http.Request) {
-	actor, client, ok := s.readingBrokerCaller(w, r)
+	actor, client, ok := s.ReadingBrokerCaller(w, r)
 	if !ok {
 		return
 	}
 	body, err := client.MachineLogins(r.Context(), model.CanonicalLogin(actor.ID))
-	writeBrokerPage(s, w, r, body, err, brokerMachineLoginsCall, func(answer wire.LauncherCredentialsResponse) []wire.LauncherCredentialResp {
+	core.WriteBrokerPage(s.Server, w, r, body, err, brokerMachineLoginsCall, func(answer wire.LauncherCredentialsResponse) []wire.LauncherCredentialResp {
 		return answer.Credentials
 	})
 }
 
 func (s *server) revokeMachineLoginV2(w http.ResponseWriter, r *http.Request) {
-	actor, client, ok := s.decidingBrokerCaller(w, r)
+	actor, client, ok := s.DecidingBrokerCaller(w, r)
 	if !ok {
 		return
 	}
 	if _, err := client.RevokeMachineLogin(r.Context(), r.PathValue("id"), model.CanonicalLogin(actor.ID)); err != nil {
-		relayBrokerRefusalV2(w, r, err, brokerRevokeMachineLoginCall)
+		core.RelayBrokerRefusalV2(w, r, err, brokerRevokeMachineLoginCall)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
 
 func (s *server) listSignInsV2(w http.ResponseWriter, r *http.Request) {
-	actor, client, ok := s.readingBrokerCaller(w, r)
+	actor, client, ok := s.ReadingBrokerCaller(w, r)
 	if !ok {
 		return
 	}
 	body, err := client.SignIns(r.Context(), model.CanonicalLogin(actor.ID))
-	writeBrokerPage(s, w, r, body, err, brokerSignInsCall, func(answer wire.PersonSignInsResponse) []wire.PersonSignInResp { return answer.SignIns })
+	core.WriteBrokerPage(s.Server, w, r, body, err, brokerSignInsCall, func(answer wire.PersonSignInsResponse) []wire.PersonSignInResp { return answer.SignIns })
 }
 
 func (s *server) revokeSignInV2(w http.ResponseWriter, r *http.Request) {
-	actor, client, ok := s.decidingBrokerCaller(w, r)
+	actor, client, ok := s.DecidingBrokerCaller(w, r)
 	if !ok {
 		return
 	}
 	body, err := client.RevokeSignIn(r.Context(), r.PathValue("id"), model.CanonicalLogin(actor.ID))
 	if err != nil {
-		relayBrokerRefusalV2(w, r, err, brokerRevokeSignInCall)
+		core.RelayBrokerRefusalV2(w, r, err, brokerRevokeSignInCall)
 		return
 	}
 	var revoked wire.PersonSignInRevokedResponse
 	if err := json.Unmarshal(body, &revoked); err != nil {
-		s.writeHandlerError(w, r, fmt.Errorf("read the secrets broker's sign-in revoke: %w", err))
+		s.WriteHandlerError(w, r, fmt.Errorf("read the secrets broker's sign-in revoke: %w", err))
 		return
 	}
-	WriteJSON(w, http.StatusOK, signInRevokedV2{TokensEnded: revoked.TokensEnded})
+	core.WriteJSON(w, http.StatusOK, signInRevokedV2{TokensEnded: revoked.TokensEnded})
 }

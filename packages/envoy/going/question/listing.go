@@ -34,6 +34,7 @@ const (
 	everSince     = "1970-01-01T00:00:00Z"
 	countColumn   = "issues"
 	asksColumn    = "asks"
+	openAsks      = "open asks"
 	monthsBack    = 12
 )
 
@@ -46,9 +47,11 @@ const (
 
 var statuses = []string{"triage", "backlog", "icebox", "todo", "in_progress", "testing", "needs_review", "retro", "done"}
 
+// A grouping whose held is set leaves out the items that do not hold its field, and held says so
+// of those it counts.
 type grouping struct {
-	field, per, words string
-	time              bool
+	field, per, words, held string
+	time                    bool
 }
 
 var groupings = map[string]grouping{
@@ -57,13 +60,13 @@ var groupings = map[string]grouping{
 	"assignee":       {field: "assignee", words: "by assignee"},
 	"label":          {field: "labels", words: "by label"},
 	"project":        {field: "project", words: "by project"},
-	"parent":         {field: "parent", words: "by parent"},
+	"parent":         {field: "parent", words: "by parent", held: "that have a parent"},
 	"claim":          {field: "claim.actor.origin.session_title", words: "by claim holder"},
-	"closed_week":    {field: "closed_at", per: going.PerWeek, words: "closed per week", time: true},
+	"closed_week":    {field: "closed_at", per: going.PerWeek, words: "closed per week", held: "that are closed", time: true},
 	"created_week":   {field: "created_at", per: going.PerWeek, words: "created per week", time: true},
-	"closed_month":   {field: "closed_at", per: going.PerMonth, words: "closed per month", time: true},
+	"closed_month":   {field: "closed_at", per: going.PerMonth, words: "closed per month", held: "that are closed", time: true},
 	"created_month":  {field: "created_at", per: going.PerMonth, words: "created per month", time: true},
-	"closed_day":     {field: "closed_at", per: going.PerDay, words: "closed per day", time: true},
+	"closed_day":     {field: "closed_at", per: going.PerDay, words: "closed per day", held: "that are closed", time: true},
 	"created_day":    {field: "created_at", per: going.PerDay, words: "created per day", time: true},
 	"ask_state":      {field: "state", words: "by state"},
 	"ask_waiting_on": {field: "waiting_on_person", words: "by the person they wait on"},
@@ -81,7 +84,7 @@ func (a *answer) wantsListing(targets []string) bool {
 		return true
 	case look.children && len(targets) == 1 && (look.chart || look.table || look.count):
 		return true
-	case len(targets) == 0 && (look.chart || look.table || look.count):
+	case len(targets) == 0 && (look.chart || look.table || look.count || labelsAsked.MatchString(a.request.Words)):
 		return true
 	}
 	return false
@@ -147,9 +150,7 @@ func (a *answer) listingQuestions(rows []map[string]any, asks bool) map[string]a
 	if asks {
 		questions[pickStatus] = choice(map[string]string{"any": "every ask, answered or not", "open": "only open asks", "answered": "only answered or closed asks"},
 			"Which asks does `request` ask about?")
-		if waiters := a.askWaiters(rows); len(waiters) > 1 {
-			questions[pickWaitingOn] = choice(waiters, "Which one person does `request` limit the asks to, by the person each ask waits on? `you` in the state is the person who asks, so mine, my asks and waiting on me mean that person. Choose any when it names none, or when it groups by that person.")
-		}
+		questions[pickWaitingOn] = choice(a.askWaiters(rows), "Which one person does `request` limit the asks to, by the person each ask waits on? `you` in the state is the person who asks, so mine, my asks and waiting on me mean that person. Choose any when it names none, or when it groups by that person. Choose other only when it names a person who is none of the choices.")
 		return questions
 	}
 	states := map[string]string{"any": "every issue, the closed ones included", "open": "only open issues, of any status but done", "done": "only closed or done issues"}
@@ -162,8 +163,12 @@ func (a *answer) listingQuestions(rows []map[string]any, asks bool) map[string]a
 	for priority := range 4 {
 		questions[fmt.Sprintf("%sP%d", priorityAsk, priority)] = noul("Does `request` limit the issues to some priorities, and is P%d one of them?", priority)
 	}
-	people := map[string]string{"any": "no limit by assignee", "nobody": "only issues with no assignee"}
-	labels := map[string]string{"any": "no limit by label"}
+	people := map[string]string{"any": "no limit by assignee", "nobody": "only issues with no assignee",
+		pickOther: "only issues assigned to a person the request names who is none of these choices"}
+	for _, address := range a.namedAddresses() {
+		people[address] = "only issues assigned to " + address
+	}
+	labels := map[string]string{"any": "no limit by label", pickOther: "only issues with a label the request names that is none of these choices"}
 	for _, row := range rows {
 		if person, isText := row["assignee"].(string); isText && person != "" {
 			people[person] = "only issues assigned to " + person
@@ -179,11 +184,9 @@ func (a *answer) listingQuestions(rows []map[string]any, asks bool) map[string]a
 	if a.me != "" {
 		people[a.me] = "only issues assigned to " + a.person() + ", the person who asks"
 	}
-	questions[pickAssignee] = choice(people, "Which assignee does `request` limit the issues to? `you` in the state is the person who asks, so mine, my issues and assigned to me mean that person. Choose any when it names none, or when it groups by person.")
-	if agents := a.agentFilters(rows); len(agents) > 1 {
-		questions[pickAgent] = choice(agents, "Which one agent session does `request` limit the issues to, by the session their events route to or the session that holds their claim? When it says this agent, the session is the one of `page`. Choose any when it names no agent session.")
-	}
-	questions[pickLabel] = choice(labels, "Which one label does `request` limit the issues to, by name or by a word of the same stem, such as bugs for bug or alerts for alert? Choose any when it names none, or when it groups by label.")
+	questions[pickAssignee] = choice(people, "Which assignee does `request` limit the issues to? `you` in the state is the person who asks, so mine, my issues and assigned to me mean that person. Choose any when it names none, or when it groups by person. Choose other only when it names a person who is none of the choices.")
+	questions[pickAgent] = choice(a.agentFilters(rows), "Which one agent session does `request` limit the issues to, by the session their events route to or the session that holds their claim? When it says this agent, the session is the one of `page`. Choose any when it names no agent session. Choose other only when it names an agent session that is none of the choices.")
+	questions[pickLabel] = choice(labels, "Which one label does `request` limit the issues to, by name or by a word of the same stem, such as bugs for bug or alerts for alert? Choose any when it names none, or when it groups by label. A priority such as P0, a status such as in progress, and a project or a person are no labels. Choose other only when it speaks of a label or a tag that is none of the choices, whatever it groups by.")
 	questions[pickWhen] = choice(map[string]string{"closed": "when they were closed", "created": "when they were made"},
 		"Which time does `request` count or limit the issues by, when they were closed or when they were made? Choose closed when it says closed, done or finished.")
 	return questions
@@ -200,6 +203,7 @@ type listing struct {
 	scope        string
 	parent       string
 	described    []string
+	unmatched    []string
 	query        url.Values
 	countable    bool
 	source       listed
@@ -208,12 +212,18 @@ type listing struct {
 func (a *answer) list(ctx context.Context, targets []string) error {
 	a.listed = true
 	asks := a.look.listsAsks()
+	byParent := a.look.children && len(targets) == 1 && !asks
+	if !byParent {
+		if found, err := a.sayScope(ctx); err != nil || !found {
+			return err
+		}
+	}
 	scope := a.scope()
 	var source listed
 	var err error
 	parent := ""
 	switch {
-	case a.look.children && len(targets) == 1 && !asks:
+	case byParent:
 		parent = targets[0]
 		source, err = a.listChildren(ctx, parent)
 	case asks:
@@ -237,12 +247,42 @@ func (a *answer) list(ctx context.Context, targets []string) error {
 		return fmt.Errorf("question: the decision model answered no %s", missed)
 	}
 	l := a.shapeListing(decisions(found), asks, scope, parent)
+	if len(l.unmatched) > 0 {
+		a.sayUnmatched(l, source)
+		return nil
+	}
+	if asks && decisions(found).pick(pickStatus) == "open" {
+		if source, err = a.listAll(ctx, openAsks, scope); err != nil || len(source.steps) == 0 {
+			return err
+		}
+	}
+	if parent == "" {
+		a.sayPart(source)
+	}
 	l.steps, l.rows, l.source = source.steps, source.rows, source
 	return a.show(ctx, l)
 }
 
+func (a *answer) sayUnmatched(l listing, source listed) {
+	noun := l.noun()
+	limit := strings.Join(l.unmatched, " and ")
+	part := ""
+	if !source.whole {
+		part = fmt.Sprintf(" These are not all %d of them, so say that others may fit.", source.total)
+	}
+	a.facts = append(a.facts, fmt.Sprintf("The question limits the %s to %s it names, and none of the %d %s that Dispatch read fits that name.%s Say so in a few words, give no number for it, and never answer for the %s without that limit.",
+		noun, limit, len(source.rows), source.of, part, noun))
+}
+
+func (l listing) noun() string {
+	if l.asks {
+		return asksColumn
+	}
+	return countColumn
+}
+
 func (a *answer) listChildren(ctx context.Context, parent string) (listed, error) {
-	var out listed
+	out := listed{of: "sub-issues of " + parent}
 	read, found, err := a.get(ctx, "Read the sub-issues of "+parent, "/api/v2/issues?"+query(map[string]string{"parent": parent, "limit": strconv.Itoa(childrenRead)}), nil)
 	if err != nil || !found {
 		return out, err
@@ -254,12 +294,59 @@ func (a *answer) listChildren(ctx context.Context, parent string) (listed, error
 	if err := decode(read.Body, &body); err != nil {
 		return out, err
 	}
-	return listed{rows: body.Items, steps: []int{read.Step}, total: body.Total, whole: len(body.Items) >= body.Total}, nil
+	out.rows, out.steps, out.total, out.whole = body.Items, []int{read.Step}, body.Total, len(body.Items) >= body.Total
+	return out, nil
+}
+
+var (
+	groupNamed  = regexp.MustCompile(`(?i)\b(?:by|per)\s+(?:(?:claim|closed|closing|created|creation|ask)\s+)?(?:status|state|priority|assignee|person|label|tag|project|parent|epic|claim|holder|week|month|day)\b|\bper\s+(?:agent|session)\b`)
+	countNamed  = regexp.MustCompile(`(?i)\b(?:how\s+many|numbers?\s+of|counts?|totals?)\b`)
+	itemsNamed  = regexp.MustCompile(`(?i)\b(?:list|which)\s+(?:(?:all|of|the|every|me|my|our|open|closed|done|finished|blocked|unassigned|P\d|[\p{L}\p{N}]+-(?:labell?ed|tagged)|(?-i:[A-Z][A-Z0-9]+))\s+)*(?:issues|bugs|asks|alerts|tickets|P\ds)\b`)
+	itemsMaybe  = regexp.MustCompile(`(?i)\b(?:list\w*|names?|which|what|whose|each|every|sort\w*|order\w*|rank\w*)\b`)
+	labelNamed  = regexp.MustCompile(`(?i)([\p{L}\p{N}]+)-(?:labell?ed|tagged)\b|\bwith\s+(?:the|an?)\s+([\p{L}\p{N}_./-]+)\s+(?:label|tag)\b`)
+	labelsAsked = regexp.MustCompile(`(?i)\b(?:which|what)\s+(?:labels|tags)\b`)
+	labelWord   = regexp.MustCompile(`(?i)\b(?:label|tag)`)
+	labelNever  = map[string]bool{"un": true, "non": true, "mis": true, "re": true, "auto": true, "same": true, "top": true}
+)
+
+// wantsItems settles whether a request that names a group asks for the issues or for their counts.
+// The decision model takes open bugs by priority for a list of the bugs, and which bugs are open, per
+// priority for counts, so its wish decides only where the words do not.
+func (a *answer) wantsItems(wish float64) bool {
+	words := a.request.Words
+	counted := countNamed.MatchString(words)
+	switch {
+	case groupNamed.MatchString(words) && (counted || !itemsMaybe.MatchString(words)):
+		return false
+	case !counted && itemsNamed.MatchString(words):
+		return true
+	}
+	return wish > sure
+}
+
+// labelOf puts the label that the decision model picked right where the words say otherwise. It
+// picks none for zebra-labelled issues where the issues it is shown carry no such label, and at
+// times a missing one for a question that asks which labels there are.
+func (a *answer) labelOf(picked string) string {
+	words := a.request.Words
+	named := slices.ContainsFunc(labelNamed.FindAllStringSubmatch(words, -1), func(found []string) bool {
+		return !labelNever[strings.ToLower(found[1]+found[2])]
+	})
+	switch {
+	case picked == "any" && named:
+		return pickOther
+	case picked == pickOther && labelsAsked.MatchString(words) && len(labelWord.FindAllString(words, 2)) == 1:
+		return "any"
+	}
+	return picked
 }
 
 func (a *answer) shapeListing(found decisions, asks bool, scope, parent string) listing {
 	l := listing{shape: found.pick(pickShape), group: found.pick(pickGroup), items: found.yes(pickItems), asks: asks, scope: scope, parent: parent,
 		query: url.Values{}, countable: true}
+	if groupings[l.group].field != "" {
+		l.items = a.wantsItems(found[pickItems].Noul)
+	}
 	if scope != "" {
 		l.query.Set("project", scope)
 	}
@@ -279,6 +366,7 @@ func (a *answer) shapeListing(found decisions, asks bool, scope, parent string) 
 	noun := "issues"
 	if asks {
 		noun = "asks"
+		l.query.Set("state", "all")
 		switch state := found.pick(pickStatus); state {
 		case "open":
 			filter(going.Transform{Op: going.TransformFilter, Field: "state", Is: new(going.Operand("open"))}, "open")
@@ -290,6 +378,8 @@ func (a *answer) shapeListing(found decisions, asks bool, scope, parent string) 
 		}
 		switch person := found.pick(pickWaitingOn); person {
 		case "", "any":
+		case pickOther:
+			l.unmatched = append(l.unmatched, "the person the asks wait on")
 		default:
 			filter(going.Transform{Op: going.TransformFilter, Field: "waiting_on_person", Is: new(going.Operand(person))}, "")
 			l.countable = false
@@ -322,7 +412,11 @@ func (a *answer) shapeListing(found decisions, asks bool, scope, parent string) 
 				l.query.Add("priority", string(priority))
 			}
 		}
-		if label := found.pick(pickLabel); label != "" && label != "any" {
+		switch label := a.labelOf(found.pick(pickLabel)); label {
+		case "", "any":
+		case pickOther:
+			l.unmatched = append(l.unmatched, "the label")
+		default:
 			filter(going.Transform{Op: going.TransformFilter, Field: "labels", Has: new(going.Operand(label))}, "")
 			l.query.Set("label", label)
 			noun = label + " issues"
@@ -333,10 +427,15 @@ func (a *answer) shapeListing(found decisions, asks bool, scope, parent string) 
 			filter(going.Transform{Op: going.TransformFilter, Field: "assignee", Present: new(false)}, "")
 			l.countable = false
 			noun += " with no assignee"
+		case pickOther:
+			l.unmatched = append(l.unmatched, "the assignee")
 		default:
 			filter(going.Transform{Op: going.TransformFilter, Field: "assignee", Is: new(going.Operand(person))}, "")
 			l.countable = false
 			noun += " assigned to " + person
+		}
+		if found.pick(pickAgent) == pickOther {
+			l.unmatched = append(l.unmatched, "the agent session")
 		}
 		if by, session, held := strings.Cut(found.pick(pickAgent), ":"); held {
 			switch by {
@@ -384,6 +483,11 @@ func (a *answer) shapeListing(found decisions, asks bool, scope, parent string) 
 	case scope != "":
 		subject += " of " + scope
 		titled += " of " + scope
+	}
+	saysClosed := group.field == "closed_at" && (slices.Contains(words, "closed") || strings.Contains(noun, " closed "))
+	if group.held != "" && !saysClosed {
+		subject += " " + group.held
+		l.countable = false
 	}
 	l.described = append(l.described, subject)
 	if grouped {
@@ -463,41 +567,74 @@ func (a *answer) show(ctx context.Context, l listing) error {
 	if err != nil {
 		return err
 	}
-	itemsAsked := l.items && l.shape != shapeChart
-	if group := groupings[l.group]; grouped && l.shape != shapeChart && (itemsAsked || l.oneGroup()) {
+	itemsAsked, byGroup := l.items && l.shape != shapeChart, grouped
+	group, within := groupings[l.group], ""
+	groups, unheld := l.chain.Run(l.rows)
+	// No row holds the group's field where nobody holds a claim, so all the rows are one group.
+	if one := unheld != nil || len(groups) == 1; grouped && (unheld != nil || l.shape != shapeChart && (itemsAsked || one)) {
 		grouped, l.chain = false, l.filters()
-		l.title = strings.TrimSuffix(l.title, " "+strings.TrimPrefix(group.words, "closed "))
+		if !one {
+			within = group.field
+		}
+		if one || group.time {
+			l.title = strings.TrimSuffix(l.title, " "+strings.TrimPrefix(group.words, "closed "))
+		}
 	}
-	noun := "issues"
-	if l.asks {
-		noun = "asks"
-	}
+	noun := l.noun()
 	if err := a.countFact(ctx, l, len(matched)); err != nil {
 		return err
 	}
+	if !l.asks && labelsAsked.MatchString(a.request.Words) {
+		a.facts = append(a.facts, labelsOf(matched, l.source.whole))
+	}
 	a.citeRows(matched, l.asks)
 	switch {
+	case grouped && len(groups) == 0:
+		return nil
 	case grouped:
 		kind := going.BlockTable
 		if l.shape == shapeChart {
 			kind = going.BlockChart
 		}
-		groups, err := l.chain.Run(l.rows)
-		if err != nil {
-			return err
-		}
 		return a.draw(ctx, going.RunBlock{Kind: kind, Title: l.title, Steps: refs, Chain: l.chain}, len(groups))
 	case !itemsAsked && (l.shape == shapeNumber || a.look.count && l.shape != shapeTable && l.shape != shapeChart):
+		if !l.source.whole {
+			return nil
+		}
 		chain := append(slices.Clone(l.chain), going.Transform{Op: going.TransformCount, As: noun})
 		return a.draw(ctx, going.RunBlock{Kind: going.BlockMetric, Title: l.title, Steps: refs, Chain: chain, Field: noun, Label: sentenceCase(noun)}, 1)
-	case (itemsAsked || l.shape == shapeTable) && len(matched) > 0 && !l.asks:
-		if len(matched) > listedMax {
-			a.facts = append(a.facts, fmt.Sprintf("The table lists the first %d of them by key, and %d more are not in it.", listedMax, len(matched)-listedMax))
+	case (itemsAsked || l.shape == shapeTable) && len(matched) > 0 && (!l.asks || byGroup):
+		columns, order := []string{"key", "title", "status", "assignee", "priority"}, "key"
+		if l.asks {
+			columns, order = askColumns(matched), "issue"
 		}
-		return a.draw(ctx, going.RunBlock{Kind: going.BlockTable, Title: l.title, Steps: refs, Chain: append(slices.Clone(l.chain),
-			going.Transform{Op: going.TransformSort, Field: "key", Order: "asc"}), Columns: []string{"key", "title", "status", "assignee", "priority"}}, len(matched))
+		chain := append(slices.Clone(l.chain), going.Transform{Op: going.TransformSort, Field: columns[0], Order: "asc"})
+		if within != "" {
+			chain, order = append(chain, going.Transform{Op: going.TransformSort, Field: within, Order: "asc"}), groupColumn(l.group, group)
+			shown := within
+			if l.group == "claim" {
+				shown = going.FieldClaim
+			}
+			if !slices.Contains(columns, shown) {
+				columns = append(columns, shown)
+			}
+		}
+		if len(matched) > listedMax {
+			a.facts = append(a.facts, fmt.Sprintf("The table lists the first %d of them by %s, and %d more are not in it.", listedMax, order, len(matched)-listedMax))
+		}
+		return a.draw(ctx, going.RunBlock{Kind: going.BlockTable, Title: l.title, Steps: refs, Chain: chain, Columns: columns}, len(matched))
 	}
 	return nil
+}
+
+// askColumns are the columns of a table of asks. A row whose ask waits on nobody holds no
+// waiting_on_person, and a table is refused a column that none of its rows holds.
+func askColumns(rows []map[string]any) []string {
+	columns := []string{"issue_key", "question", "state"}
+	if slices.ContainsFunc(rows, func(row map[string]any) bool { return row["waiting_on_person"] != nil }) {
+		columns = append(columns, "waiting_on_person")
+	}
+	return columns
 }
 
 // countFact says how many items the answer is about. It gives a number only when the server
@@ -522,13 +659,22 @@ func (a *answer) countFact(ctx context.Context, l listing, matched int) error {
 			return nil
 		}
 	}
+	if matched == 0 {
+		a.facts = append(a.facts, fmt.Sprintf("Dispatch read %d %s, which are not all of them, and found no %s among them. The others were not read: say so, and never say that there are none.",
+			len(l.rows), l.noun(), l.described[0]))
+		return nil
+	}
 	a.facts = append(a.facts, fmt.Sprintf("Dispatch read %d %s, which is not all of them, and it could not count them all. Say that the answer is of these %d, and give no number for all of them.",
 		matched, l.described[0], matched))
 	return nil
 }
 
 func (a *answer) askWaiters(rows []map[string]any) map[string]string {
-	waiters := map[string]string{"any": "no limit by the person an ask waits on"}
+	waiters := map[string]string{"any": "no limit by the person an ask waits on",
+		pickOther: "only asks that wait on a person the request names who is none of these choices"}
+	for _, address := range a.namedAddresses() {
+		waiters[address] = "only asks that wait on " + address
+	}
 	for _, row := range rows {
 		if person, isText := row["waiting_on_person"].(string); isText && person != "" {
 			waiters[person] = "only asks that wait on " + person
@@ -540,10 +686,17 @@ func (a *answer) askWaiters(rows []map[string]any) map[string]string {
 	return waiters
 }
 
+var mailAddress = regexp.MustCompile(`[\p{L}\p{N}._%+-]+@[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)+`)
+
+func (a *answer) namedAddresses() []string {
+	return mailAddress.FindAllString(strings.ToLower(a.request.Words), -1)
+}
+
 const sessionRoute = "session:"
 
 func (a *answer) agentFilters(rows []map[string]any) map[string]string {
-	filters := map[string]string{"any": "no limit by agent session"}
+	filters := map[string]string{"any": "no limit by agent session",
+		pickOther: "only issues of an agent session the request names that is none of these choices"}
 	for _, row := range rows {
 		var issue issueRead
 		if remarshal(row, &issue) != nil {
@@ -587,13 +740,27 @@ func (a *answer) sessionNamed(session string) string {
 	return "the agent session " + session
 }
 
-func (l listing) oneGroup() bool {
-	groups, err := l.chain.Run(l.rows)
-	return err == nil && len(groups) == 1
-}
-
 func (l listing) filters() going.Chain {
 	return slices.DeleteFunc(slices.Clone(l.chain), func(t going.Transform) bool { return t.Op != going.TransformFilter })
+}
+
+func labelsOf(rows []map[string]any, whole bool) string {
+	var labels []string
+	for _, row := range rows {
+		var issue issueRead
+		if remarshal(row, &issue) == nil {
+			labels = append(labels, issue.Labels...)
+		}
+	}
+	slices.Sort(labels)
+	said, others := "The labels that these issues carry: "+strings.Join(slices.Compact(labels), ", ")+".", "others can carry more"
+	if len(labels) == 0 {
+		said, others = "None of these issues carries a label.", "others can"
+	}
+	if !whole {
+		said += " Dispatch did not read all of the issues, so " + others + "."
+	}
+	return said
 }
 
 func (a *answer) citeRows(rows []map[string]any, asks bool) {
@@ -613,6 +780,9 @@ func (a *answer) citeRows(rows []map[string]any, asks bool) {
 		var issue issueRead
 		if remarshal(row, &issue) == nil && issue.Key != "" {
 			line := issue.line()
+			if labelWord.MatchString(a.request.Words) {
+				line += " · labels " + joinedOr(issue.Labels, "none")
+			}
 			if issue.Claim != nil {
 				line += " · claim held by " + issue.Claim.Actor.named()
 			}

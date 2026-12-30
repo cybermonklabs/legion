@@ -152,6 +152,14 @@ TOOLS = {
         files = {"MODELS_LAKE": "//bazel/tools:lake"},
         data = ["//bazel/tools:lean_toolchain"],
     ),
+    "lean_machcsl_r24": struct(
+        files = {"LEAN_READER_R24": "//bazel/tools:lean_machcsl_r24"},
+        data = ["//bazel/tools:lean_machcsl_r24_toolchain"],
+    ),
+    "lean_machcsl_r26": struct(
+        files = {"LEAN_READER_R26": "//bazel/tools:lean_machcsl_r26"},
+        data = ["//bazel/tools:lean_machcsl_r26_toolchain"],
+    ),
     "loopback_libpq": struct(files = {"LOOPBACK_LIBPQ": "@postgresql//:libpq"}),
     "nats_servers": struct(files = {
         "TESTNATS_SERVER_2_10_29": "//bazel/tools:nats_server_2_10_29",

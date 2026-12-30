@@ -24,12 +24,14 @@ type registrationSchemaCase struct {
 	open          func(t *testing.T) *store.Store
 }
 
+var registrationMigrations = processestest.NewMigrations(storetest.WithBuildDeadline)
+
 // upgradedSharedPrefixTemplate is this build's migrations from empty through 20261202061244, the
 // schema both upgraded-from-main templates copy, built once per test binary for both.
 var upgradedSharedPrefixTemplate = storetest.Built{
 	Key:   processestest.SharedPrefix20261202061244Key,
 	From:  storetest.Template1,
-	Build: processestest.MigrateThrough20261202061244,
+	Build: registrationMigrations.MigrateThrough20261202061244,
 }
 
 // upgradedFromMain8684184eTemplate and upgradedFromMain8e961bebTemplate are the two
@@ -39,12 +41,12 @@ var (
 	upgradedFromMain8684184eTemplate = storetest.Built{
 		Key:   processestest.UpgradedFromMain8684184eKey,
 		From:  &upgradedSharedPrefixTemplate,
-		Build: processestest.FinishUpgradedFromMain8684184e,
+		Build: registrationMigrations.FinishUpgradedFromMain8684184e,
 	}
 	upgradedFromMain8e961bebTemplate = storetest.Built{
 		Key:   processestest.UpgradedFromMain8e961bebKey,
 		From:  &upgradedSharedPrefixTemplate,
-		Build: processestest.FinishUpgradedFromMain8e961beb,
+		Build: registrationMigrations.FinishUpgradedFromMain8e961beb,
 	}
 )
 

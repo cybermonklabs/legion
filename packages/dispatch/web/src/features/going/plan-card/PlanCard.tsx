@@ -13,6 +13,7 @@ import {
 import type { GoingBlockData } from "../../../api/types";
 import { inputMethodKey } from "../../../hooks/inputMethodKey";
 import {
+  badgeHigh,
   diffAddedBg,
   diffAddedText,
   diffRemovedBg,
@@ -20,8 +21,10 @@ import {
   inlineWarningText,
   successText,
   textPrimaryOnSurface,
+  trustWarningBorder,
 } from "../../../theme/classes";
 import {
+  badgeBlocking,
   borderDefault,
   calloutDangerBg,
   dangerText,
@@ -63,7 +66,7 @@ import {
   rowView,
   type ValueChange,
 } from "./plan-rows";
-import type { ChangePlan, ChangeRun, PlanRow, UndoAnswer } from "./run-api";
+import type { ChangePlan, ChangeRun, PlanRow, RowSource, UndoAnswer } from "./run-api";
 import { forgetRun } from "./run-store";
 import { phaseOf, useRunRead } from "./useRun";
 
@@ -128,6 +131,39 @@ const LEFT_OUT = /^Left out:/u;
 const PLAN_MOVED_WORDS = "The plan changed before your approval, and nothing was approved.";
 
 const ISSUE_KEY = new RegExp(`\\b(${issueKeyPattern})\\b`, "gu");
+
+const ISSUE_KEY_WHOLE = new RegExp(`^(?:${issueKeyPattern})$`, "u");
+
+const CHIP = "inline-flex max-w-full items-center gap-1 rounded-full px-2 text-xs";
+
+const QUIET_CHIP = `${CHIP} ${surfaceMutedBg} ${textMutedOnSurfaceMuted}`;
+
+const LASTING_CHIP = `${CHIP} font-medium ${badgeBlocking.bg} ${badgeBlocking.text}`;
+
+const SOURCE_CHIP = `${CHIP} ${badgeHigh.bg} ${badgeHigh.text}`;
+
+function SourceMark({ source }: { readonly source: RowSource }): ReactNode {
+  const record = ISSUE_KEY_WHOLE.test(source.record) ? (
+    <IssueKey issue={source.record} tone={badgeHigh.text} />
+  ) : (
+    <span className="font-mono">{source.record}</span>
+  );
+  return (
+    <div className="flex min-w-0 flex-col gap-1" data-plan-source="">
+      <span className={`${SOURCE_CHIP} self-start`}>
+        <span>
+          from {record}
+          {source.field === undefined ? null : `'s ${source.field}`}
+        </span>
+      </span>
+      <p
+        className={`border-l-2 pl-2 text-xs leading-prose ${trustWarningBorder} ${textMutedOnSurface}`}
+      >
+        “{source.words}”
+      </p>
+    </div>
+  );
+}
 
 function StepLabel({ label }: { readonly label: string }): ReactNode {
   const pieces = label.split(ISSUE_KEY);
@@ -532,12 +568,13 @@ function PlanRowItem({
           <NewIssueFields model={model} row={row.row} view={view} />
         ) : !reviewing || (chips.length === 0 && !warned) ? null : (
           <span className="flex min-w-0 flex-wrap items-center gap-1" data-plan-chips="">
-            {warned ? <span className={QUIET_CHIP}>Cannot be undone</span> : null}
+            {warned ? <span className={LASTING_CHIP}>Cannot be undone</span> : null}
             {chips.map((change) => (
               <Chip change={change} key={`${change.field}:${partsText(change.after)}`} />
             ))}
           </span>
         )}
+        {row.source === undefined ? null : <SourceMark source={row.source} />}
         {view.quote === undefined ? null : (
           <p
             className={`border-l-2 pl-2 text-xs leading-prose ${borderDefault} ${textMutedOnSurface}`}
@@ -1046,15 +1083,13 @@ function RunWords({
   );
 }
 
-export function RunView({
-  children,
-  model,
-  viewRef,
-}: {
+export interface RunViewProps {
   readonly children?: ReactNode;
   readonly model: RunModel;
   readonly viewRef: Ref<HTMLDivElement>;
-}): ReactNode {
+}
+
+export function RunView({ children, model, viewRef }: RunViewProps): ReactNode {
   const { plan, phase } = model;
   return (
     <div

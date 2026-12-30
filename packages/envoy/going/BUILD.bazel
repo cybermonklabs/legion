@@ -27,6 +27,7 @@ go_library(
     deps = [
         "//packages/envoy/agentloop",
         "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/modelpace",
         "//packages/envoy/internal/dispatch/text",
     ],
@@ -46,6 +47,7 @@ go_test(
         "export_test.go",
         "filter_golden_test.go",
         "filter_test.go",
+        "prose_test.go",
         "search_test.go",
         "token_test.go",
         "transform_test.go",
@@ -59,6 +61,7 @@ go_test(
         "//packages/envoy/agentloop",
         "//packages/envoy/going/goingtest",
         "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/modelpace",
         "//packages/envoy/internal/logtest",
     ],

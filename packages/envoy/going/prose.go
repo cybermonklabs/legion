@@ -51,7 +51,7 @@ func (a *Answerer) Prose(ctx context.Context, system, input string, onText func(
 	if err != nil {
 		return "", spent, err
 	}
-	if result.Fault != "" && result.Fault != agentloop.FaultLength {
+	if result.Fault != "" {
 		return "", spent, ProseFault{Fault: result.Fault, Status: result.Status}
 	}
 	return result.Text, spent, nil

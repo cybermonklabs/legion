@@ -1,3 +1,4 @@
+import type { SearchOwner } from "./dispatch-api.generated";
 import type { DisplayTree } from "./dispatch-api-core";
 
 export const GOING_EVENT_TEXT = "text";
@@ -67,6 +68,7 @@ export interface GoingItemEvent {
     readonly id: string;
     readonly href: string;
     readonly title: string;
+    readonly owner?: SearchOwner;
   };
 }
 

@@ -210,7 +210,7 @@ func TestTheDrawnReadingRefusesImagesHTMLAndLinksToUnknownAddresses(t *testing.T
 func TestAnItemTitleIsWrittenAsWordsInTheClosestItems(t *testing.T) {
 	a := &answer{}
 	a.cites = []citation{{ref: "1", Item: Item{Kind: "document", Title: "![x](https://x.example/p.png) [y](1)", Href: "dispatch://FERRY/artifact/plan"}}}
-	fallback, safe := a.linker().all(a.fallback())
+	fallback, safe := a.linker().all(a.fallback(NoAnswer))
 	if !safe || strings.Contains(fallback, "x.example") && len(drawnOutside(t, fallback, []string{"dispatch://FERRY/artifact/plan"})) > 0 {
 		t.Fatalf("the closest items are %q (safe %t), want the title as words in a link to the document", fallback, safe)
 	}
@@ -318,5 +318,22 @@ func TestTextInAngleBracketsIsKeptAsWords(t *testing.T) {
 	}
 	if outside := drawnOutside(t, outcome.Answer, ferryHrefs); len(outside) > 0 {
 		t.Fatalf("the answer %q draws %v", outcome.Answer, outside)
+	}
+}
+
+func TestTwoSessionsOfOneTitleKeepTheOneTheAnswerLinks(t *testing.T) {
+	a := newAnswer(ferryRun(), Request{Words: "which agent is on call"})
+	for _, id := range []string{"s-1", "s-2"} {
+		a.cite(Item{Kind: "session", ID: id, Title: "Release agent", Href: "/agents/" + id + "/live"}, "agent session \"Release agent\" ("+id+")")
+	}
+	for written, want := range map[string]string{
+		"Ask [Release agent](1), not [Release agent](2).": "Ask [Release agent](/agents/s-1/live), not [Release agent](/agents/s-2/live).",
+		"Ask [Release agent](/agents/s-2/live).":          "Ask [Release agent](/agents/s-2/live).",
+		"Ask the Release agent.":                          "Ask the Release agent.",
+		"Ask [Release agent](9).":                         "Ask Release agent.",
+	} {
+		if got, safe := a.linker().all(written); !safe || got != want {
+			t.Errorf("%q is drawn as %q (safe %v), want %q", written, got, safe, want)
+		}
 	}
 }

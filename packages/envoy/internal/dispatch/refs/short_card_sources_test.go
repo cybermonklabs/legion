@@ -145,6 +145,42 @@ func TestShortCardReplayChecksEverySourceArmAndRefusesUnknownSources(t *testing.
 			}
 		})
 	}
+	for _, one := range []struct {
+		name, owner       string
+		outsider, insider bool
+	}{
+		{"an issue that every reader may read", `{"kind":"issue","key":"PUB-1","title":"The issue every case cites"}`, true, true},
+		{"a document that every reader may read", `{"kind":"document","artifact_id":"` + accessPublicProjectDoc + `","name":"charter"}`, true, true},
+		{"no owner, as an earlier server saved it", `null`, true, true},
+		{"an issue of a private project", `{"kind":"issue","key":"PRIV-1","title":"An issue of PRIV"}`, false, true},
+		{"a document of a private project", `{"kind":"document","artifact_id":"` + accessPrivateProjectDoc + `","name":"charter"}`, false, true},
+		{"an issue that is gone", `{"kind":"issue","key":"PUB-404"}`, false, false},
+		{"a document that is gone", `{"kind":"document","artifact_id":"acce5500-0000-4000-8000-000000000999"}`, false, false},
+		{"an owner with no identity", `{"kind":"issue"}`, false, false},
+		{"an owner of no known kind", `{"kind":"project","key":"PUB"}`, false, false},
+	} {
+		t.Run("a comment that every reader may read, owned by "+one.name, func(t *testing.T) {
+			tx, err := database.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback(ctx)
+			run, _ := seedShortCardReplayRun(t, ctx, tx, accessOutsider)
+			if _, err := tx.Exec(ctx, `insert into going_events (request_id, sequence, name, data)
+				values ($1, 3, 'item', jsonb_strip_nulls(jsonb_build_object('kind', 'comment', 'id', $2::text, 'owner', $3::jsonb)))`,
+				run, accessPublicComment, one.owner); err != nil {
+				t.Fatalf("save the item: %v", err)
+			}
+			for _, reader := range []struct {
+				who  model.Actor
+				want bool
+			}{{accessOutsider, one.outsider}, {accessInsider, one.insider}, {everyOutsider, one.insider}} {
+				if got, err := ShortCardSourcesReadable(ctx, tx, *reader.who.Viewer, run); err != nil || got != reader.want {
+					t.Errorf("the viewer %+v may read the card: %t, error %v, want %t", *reader.who.Viewer, got, err, reader.want)
+				}
+			}
+		})
+	}
 	for _, one := range []struct{ kind, table, id string }{
 		{"comment", "comments", accessPublicComment},
 		{"message", "messages", accessPublicMessage},

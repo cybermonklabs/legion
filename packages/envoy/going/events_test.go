@@ -7,6 +7,7 @@ import (
 
 	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 // If this test fails because it is brittle, delete it.
@@ -23,6 +24,14 @@ func TestEventsAreTheContractsFramesAndEndOnlyOnEndAndError(t *testing.T) {
 			going.Item(hit),
 			contracts.GoingEventItem,
 			`{"kind":"issue","id":"INFRA-1279","href":"/issues/INFRA-1279","title":"Answer a question"}`,
+			false,
+		},
+		{
+			going.Item(going.Hit{Kind: "comment", ID: "c1", Title: "Answer a question", Href: "/issues/INFRA-1279#comment-c1",
+				Owner: model.SearchOwner{Kind: "issue", Key: "INFRA-1279", Title: "Answer a question", Status: "todo"}}),
+			contracts.GoingEventItem,
+			`{"kind":"comment","id":"c1","href":"/issues/INFRA-1279#comment-c1","title":"Answer a question",` +
+				`"owner":{"kind":"issue","key":"INFRA-1279","title":"Answer a question","status":"todo"}}`,
 			false,
 		},
 		{going.Cut(120), contracts.GoingEventCut, `{"words":120}`, false},
