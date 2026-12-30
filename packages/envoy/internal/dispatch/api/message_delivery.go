@@ -602,14 +602,11 @@ func finishPendingMessageDelivery(
 	if err != nil {
 		return err
 	}
-	frame, err := json.Marshal(struct {
-		Event    model.Event `json:"event"`
-		Delivery any         `json:"delivery"`
-	}{
+	frame, err := json.Marshal(model.DeliveryFrame{
 		Event: core.MessageEvent(
 			message, "message.created", message.Author, thread.Payload(message, model.ReferenceChanges{}),
 		),
-		Delivery: map[string]any{"attempt": pending.attempt, "mode": pending.resolved.Delivery},
+		Delivery: model.FrameDelivery{Attempt: pending.attempt, Mode: pending.resolved.Delivery},
 	})
 	if err != nil {
 		return fmt.Errorf("encode target delivery frame: %w", err)

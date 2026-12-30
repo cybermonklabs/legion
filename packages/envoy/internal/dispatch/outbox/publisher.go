@@ -1952,7 +1952,7 @@ func addRoute(d *destinations, route *string) error {
 }
 
 func (d *destinations) addRole(role, label, id, reason string) {
-	dest := destination{subject: contracts.RoleTopic(role), label: label, id: id, role: role, reason: reason}
+	dest := destination{subject: subjectnames.RoleTopic(role), label: label, id: id, role: role, reason: reason}
 	d.markPostIntentCopy(&dest)
 	d.addDestination(dest)
 }
