@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { lazySchema } from "@legion/contracts/lazy-schema";
 import { z } from "zod";
 import type { DeliveryReplyArgs } from "../delivery";
 import type { HandledIdentity, PersonIdentity, WordsKey } from "./identity";
@@ -90,7 +91,13 @@ export type DispatchAnswer = {
 };
 export type NoDisplayOutcome =
   | {
-      readonly kind: "refused" | "withdrawn" | "failed" | "passed-over";
+      readonly kind: "refused" | "withdrawn" | "failed";
+      readonly shown: false;
+      readonly reason: string;
+      readonly knownToDispatch?: true | undefined;
+    }
+  | {
+      readonly kind: "passed-over";
       readonly shown: false;
       readonly reason: string;
       readonly knownToDispatch?: true | undefined;
@@ -218,6 +225,11 @@ export type HostRecordPayloads = {
         }
       | undefined;
   };
+  readonly removal: {
+    readonly eventId: string;
+    readonly topics: readonly string[];
+    readonly state: "taken-out" | "refused" | "committed" | "reported";
+  };
   readonly "session-thread": { readonly thread: string };
   readonly "queued-input": {
     readonly identity: HandledIdentity;
@@ -280,6 +292,7 @@ export interface Unavailable {
   readonly kind: "unavailable";
   readonly reason: string;
   readonly lost?: true;
+  readonly damaged?: true;
 }
 export type HostRead<T> =
   | { readonly kind: "found"; readonly value: T }
@@ -288,6 +301,10 @@ export type HostRead<T> =
 export type HostWrite =
   | { readonly kind: "committed"; readonly receipt: DurableReceipt }
   | Unavailable;
+export interface RefusedWrite {
+  readonly kind: "refused";
+}
+export type MayWrite = (view: RecordView) => boolean;
 export type FoundRow =
   | {
       readonly kind: "found";
@@ -303,6 +320,11 @@ export interface HostRecordReader {
 export interface ConfirmedHostRecords extends HostRecordReader {
   readonly capability: "confirmed";
   append(binding: Binding, records: readonly HostRecord[]): Promise<HostWrite>;
+  appendIf(
+    binding: Binding,
+    records: readonly HostRecord[],
+    may: MayWrite
+  ): Promise<HostWrite | RefusedWrite>;
   confirmRow(binding: Binding, row: RowReference): Promise<HostRead<DurableEffect>>;
 }
 export interface UnconfirmedHostRecords extends HostRecordReader {
@@ -311,6 +333,11 @@ export interface UnconfirmedHostRecords extends HostRecordReader {
     binding: Binding,
     records: readonly HostRecord[]
   ): Promise<{ readonly kind: "written" } | Unavailable>;
+  appendIf(
+    binding: Binding,
+    records: readonly HostRecord[],
+    may: MayWrite
+  ): Promise<{ readonly kind: "written" } | RefusedWrite | Unavailable>;
 }
 export type HostRecords = ConfirmedHostRecords | UnconfirmedHostRecords;
 export interface DeliveryWork<Outcome = ConfirmedOutcome> {
@@ -445,17 +472,25 @@ const answerOutcomes = [
       answer: DispatchAnswerSchema,
     })
     .passthrough(),
-  ...(["refused", "withdrawn", "failed", "passed-over"] as const).map((kind) =>
+  ...(["refused", "withdrawn", "failed"] as const).map((kind) =>
     z
       .object({
         kind: z.literal(kind),
         shown: z.literal(false),
         reason: z.string(),
         knownToDispatch: z.literal(true).optional(),
-        heldElsewhere: z.literal(true).optional(),
       })
       .passthrough()
   ),
+  z
+    .object({
+      kind: z.literal("passed-over"),
+      shown: z.literal(false),
+      reason: z.string(),
+      knownToDispatch: z.literal(true).optional(),
+      heldElsewhere: z.literal(true).optional(),
+    })
+    .passthrough(),
 ] as const;
 export const ConfirmedOutcomeSchema = z.union([
   z
@@ -592,6 +627,15 @@ const DebtSchema = z.discriminatedUnion("kind", [
     .passthrough(),
   z.object({ kind: z.literal("none"), movedTo: text.optional() }).passthrough(),
 ]);
+const RemovalPayloadSchema = /* @__PURE__ */ lazySchema("RemovalPayloadSchema", () =>
+  z
+    .object({
+      eventId: text,
+      topics: z.array(text),
+      state: z.enum(["taken-out", "refused", "committed", "reported"]),
+    })
+    .passthrough()
+);
 const envelope = {
   format: z.literal(1),
   required: z.boolean(),
@@ -707,6 +751,13 @@ export const HostRecordSchema = z.discriminatedUnion("kind", [
   z
     .object({
       ...envelope,
+      kind: z.literal("removal"),
+      payload: RemovalPayloadSchema,
+    })
+    .passthrough(),
+  z
+    .object({
+      ...envelope,
       kind: z.literal("session-thread"),
       payload: z.object({ thread: text }).passthrough(),
     })
@@ -757,9 +808,14 @@ const kinds: Readonly<Record<HostRecordKind, "required" | "optional">> = {
   gap: "required",
   "follow-change": "required",
   "relay-position": "required",
+  removal: "optional",
   "session-thread": "optional",
   "queued-input": "optional",
 };
+
+export class InvalidRecordError extends Error {
+  override readonly name = "InvalidRecordError";
+}
 
 export function hostRecord<Kind extends HostRecordKind>(
   binding: Binding,
@@ -768,7 +824,7 @@ export function hostRecord<Kind extends HostRecordKind>(
   recordedAt: number,
   id: string = randomUUID()
 ): HostRecord<Kind> {
-  return {
+  const record = {
     format: 1,
     required: kinds[kind] === "required",
     ...binding,
@@ -777,6 +833,9 @@ export function hostRecord<Kind extends HostRecordKind>(
     kind,
     payload,
   } as HostRecord<Kind>;
+  const decoded = decodeHostRecord(record);
+  if (decoded.kind === "unavailable") throw new InvalidRecordError(decoded.reason);
+  return record;
 }
 
 export function sameBinding(left: Binding, right: Binding): boolean {
@@ -833,6 +892,8 @@ interface DecodedRecord {
   readonly canonical: string;
 }
 
+const broken = (reason: string): Unavailable => ({ kind: "unavailable", reason, damaged: true });
+
 function decode(input: string | unknown): HostRead<DecodedRecord> {
   let value: unknown = input;
   let raw: string;
@@ -842,10 +903,10 @@ function decode(input: string | unknown): HostRead<DecodedRecord> {
     value = typeof input === "string" ? JSON.parse(input) : input;
     canonical = typeof input === "string" ? JSON.stringify(value) : raw;
   } catch {
-    return { kind: "unavailable", reason: "Invalid complete host record JSON" };
+    return broken("Invalid complete host record JSON");
   }
   const envelope = optionalEnvelope.safeParse(value);
-  if (!envelope.success) return { kind: "unavailable", reason: "Invalid host record envelope" };
+  if (!envelope.success) return broken("Invalid host record envelope");
   const head = envelope.data;
   const decoded = (record: HostRecord | undefined): HostRead<DecodedRecord> => ({
     kind: "found",
@@ -857,7 +918,7 @@ function decode(input: string | unknown): HostRead<DecodedRecord> {
       : decoded(undefined);
   }
   const parsed = HostRecordSchema.safeParse(value);
-  if (!parsed.success) return { kind: "unavailable", reason: `Invalid ${head.kind} host record` };
+  if (!parsed.success) return broken(`Invalid ${head.kind} host record`);
   return decoded(parsed.data as HostRecord);
 }
 
@@ -873,6 +934,19 @@ function completionRow(outcome: CompletionPayload["outcome"]): RowReference | un
   return outcome.kind === "legacy-unknown" && outcome.evidence.kind === "conversation"
     ? outcome.evidence.effect.row
     : undefined;
+}
+
+export function showsAgain(
+  view: RecordView,
+  { id, body }: { readonly id: string; readonly body: string }
+): boolean {
+  if (body.startsWith("/")) return false;
+  return view.completions.some(
+    ({ identity: { person }, outcome }) =>
+      person?.id === id &&
+      (outcome.kind === "conversation" ||
+        (outcome.kind === "legacy-unknown" && outcome.evidence.kind === "conversation"))
+  );
 }
 
 export interface PreparedRecordBatch {
@@ -1069,10 +1143,7 @@ export function createRecordProjection(binding: Binding): RecordProjection {
         return { kind: "unavailable", reason: "Host record belongs to another binding" };
       const previous = batchIds.get(head.id) ?? ids.get(head.id);
       if (previous !== undefined && previous !== canonical)
-        return {
-          kind: "unavailable",
-          reason: "Host record id was reused with different content",
-        };
+        return broken("Host record id was reused with different content");
       batchIds.set(head.id, canonical);
       batch.push({ decoded: decoded.value, repeated: previous !== undefined });
       if (previous !== undefined) continue;
@@ -1086,27 +1157,18 @@ export function createRecordProjection(binding: Binding): RecordProjection {
         };
       if (record.kind === "initialization") {
         if (boundary !== undefined && record.payload.firstUpgradedAt < boundary)
-          return {
-            kind: "unavailable",
-            reason: "Host takeover boundary moved backwards",
-          };
+          return broken("Host takeover boundary moved backwards");
         boundary = record.payload.firstUpgradedAt;
       }
       if (record.kind === "command-state" && namesOf(record.payload.identity).length === 0)
-        return {
-          kind: "unavailable",
-          reason: "Command record has no message identity",
-        };
+        return broken("Command record has no message identity");
       if (record.kind === "completion") batchCompletions.add(record.id);
       if (
         record.kind === "display-confirmed" &&
         !completionById.has(record.payload.completionId) &&
         !batchCompletions.has(record.payload.completionId)
       )
-        return {
-          kind: "unavailable",
-          reason: "Display confirmation has no matching completion",
-        };
+        return broken("Display confirmation has no matching completion");
       let row: RowReference | undefined;
       switch (record.kind) {
         case "completion":
