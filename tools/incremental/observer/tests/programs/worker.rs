@@ -85,6 +85,7 @@ fn main() {
     let mut threads: Vec<std::thread::JoinHandle<()>> = Vec::new();
     let mut servers = Vec::new();
     let mut held: Vec<std::fs::File> = Vec::new();
+    let mut drawn: Option<*mut u8> = None;
     let mut helper: Option<std::process::Child> = None;
     let mut lost: Option<(i32, std::io::PipeReader)> = None;
     let mut beside: Option<(i32, std::io::PipeWriter)> = None;
@@ -106,6 +107,23 @@ fn main() {
             // Opens a file and keeps it open.
             "hold" => held.push(std::fs::File::open(&what).expect("a file")),
             "let-go" => held.clear(),
+            // The same for writing too, and a write there with no call that names the file.
+            "keep" => held.push(std::fs::File::options().read(true).write(true).open(&what).expect("a file")),
+            "write" => {
+                let file = held.last().expect("a file that is kept");
+                std::os::unix::fs::FileExt::write_all_at(file, b"late", 0).expect("a write");
+            }
+            // Maps a file for writing, closes it and writes its first letter. The next time it only writes another one there.
+            "draw" => {
+                let at = *drawn.get_or_insert_with(|| {
+                    let file = std::fs::File::options().read(true).write(true).open(&what).expect("a file");
+                    let (both, shared) = (libc::PROT_READ | libc::PROT_WRITE, libc::MAP_SHARED);
+                    let at = unsafe { libc::mmap(std::ptr::null_mut(), 1, both, shared, file.as_raw_fd(), 0) };
+                    assert_ne!(at, libc::MAP_FAILED);
+                    at.cast::<u8>()
+                });
+                unsafe { at.write_volatile(at.read_volatile() + 1) };
+            }
             "run" => {
                 let mut program = std::process::Command::new(&what);
                 program.stdin(std::process::Stdio::null()).status().expect("a program");

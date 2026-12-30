@@ -2333,6 +2333,57 @@ fn a_file_of_the_start_is_unchanged_only_where_it_was_the_same_at_each_use() {
     }
 }
 
+/// The same where somebody can write to the file with no call that names it. What is written after the last use counts too, whether or
+/// not anybody can tell at the look what is open. Where the work opened it for writing, in the unit or before it, that alone says that
+/// it may be another file.
+#[test]
+fn a_file_of_the_start_that_somebody_wrote_after_the_last_use_is_not_unchanged() {
+    let same: &[&str] = &["a.txt"];
+    let cases: [(&str, [&str; 2], &[&str]); 4] = [
+        ("open", ["keep a.txt", "read b.txt"], same),
+        ("open and written", ["keep a.txt", "write"], &[]),
+        ("mapped", ["draw a.txt", "read b.txt"], same),
+        ("written through a map, which moves no time", ["draw a.txt", "draw"], &[]),
+    ];
+    let mut bad = Vec::new();
+    for (number, (name, [first, last], wants)) in cases.into_iter().enumerate() {
+        for (who, told) in [("the unit", true), ("the work", true), ("a stranger", true), ("a stranger", false)] {
+            // The kernel can write a mapped page out to the disk at any moment. The next letter moves the time then, and that shows nothing.
+            let shown = (0..10).find_map(|attempt| {
+                let (scratch, settings) =
+                    ready(&format!("written-late-{number}-{}-{told}-{attempt}", who.replace(' ', "-")));
+                let mut worker = start(&settings, &scratch.at);
+                let mut stranger = (who == "a stranger").then(|| start(&settings, &scratch.at));
+                let mut ask = |order: &str| {
+                    let to = stranger.as_mut().filter(|_| [first, last].contains(&order)).unwrap_or(&mut worker);
+                    assert_eq!(to.ask(order), "ok", "{name}, {who}: {order}");
+                };
+                let begin = if who == "the unit" { ["begin one", first] } else { [first, "begin one"] };
+                begin.iter().for_each(|order| ask(order));
+                ask("read a.txt");
+                if !told {
+                    ask("opens pipe");
+                }
+                ["ready one", "read a.txt"].iter().for_each(|order| ask(order));
+                let at = scratch.at.join("a.txt");
+                let before = time(&at);
+                [last, "end one"].iter().for_each(|order| ask(order));
+                let has_moved = time(&at) != before;
+                let unchanged = worker.watched.unchanged("one", &[at]);
+                worker.end();
+                stranger.map(Worker::end);
+                (has_moved == (last == "write")).then_some(unchanged)
+            });
+            let wants = if who == "a stranger" { wants } else { &[] };
+            let shown = shown.expect("the time was another one than this scene needs, ten times");
+            if shown != wants {
+                bad.push(format!("{name}, by {who}, somebody can tell: {told}: {shown:?}, not {wants:?}"));
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{bad:#?}");
+}
+
 /// The same with a unit beside it that writes to the file: that is no one and the same file at each use, also where the write came
 /// before the first use or after the last one, since no order counts.
 #[test]
