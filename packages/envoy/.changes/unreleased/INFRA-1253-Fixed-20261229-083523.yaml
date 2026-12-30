@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  An ask that its asker closed with `dispatch resolve-ask`, and no answer ended, no longer reads as
+  open in the conversation view. The tree read gives such an ask a `resolution` with the kind of
+  close, its reason, its writer and its time, and `dispatch read --issue KEY --view conversation`
+  prints it as `[ask, closed]`, with the writer, the kind and the reason under it. An ask is open
+  only while nobody has answered it and nobody has closed it, so an agent can count its open
+  questions from this read.
+time: 2026-12-29T08:35:23Z
+custom:
+  Issue: INFRA-1253
