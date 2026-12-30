@@ -60,7 +60,6 @@ type fullPlay struct {
 	t                     *testing.T
 	random                *rand.Rand
 	mail                  *Mail[fullText]
-	scan                  *fullScanMail
 	now                   time.Duration
 	own                   []int32
 	before                []uint64
@@ -107,8 +106,10 @@ type fullPlay struct {
 	asked                 Lookup[fullText]
 	waiting               bool
 	answersAt             time.Duration
+	answersIn             func() time.Duration
 	judge                 func(session int, answer Answer[fullText])
 	changeRequest         func(*Request)
+	takes                 func(take func())
 }
 
 type fullPlaySaid struct {
@@ -133,36 +134,8 @@ func newFullPlay(t *testing.T, most, sessions int) *fullPlay {
 	p.mail = New[fullText](most, fullOldAhead, fullOldNear, playWait, func(sid, what string) { p.alerts = append(p.alerts, sid+": "+what) })
 	p.mail.SetMailbox("first")
 	p.lacks = func() uint64 { return 0 }
+	p.takes = func(take func()) { take() }
 	return p
-}
-
-func (p *fullPlay) useScan() {
-	p.scan = newFullScanMail(p.mail.most, p.mail.ahead, p.mail.within, func(sid, what string) { p.alerts = append(p.alerts, sid+": "+what) })
-	p.scan.retry = p.mail.retry
-	p.scan.restarts("first")
-}
-
-func (p *fullPlay) stats() Stats {
-	if p.scan != nil {
-		return Stats{Ways: p.scan.ways, Held: p.scan.held, Waiting: len(p.scan.sessions), Answering: p.scan.answering, Position: p.scan.nears.position}
-	}
-	return p.mail.Stats()
-}
-
-func (p *fullPlay) tick() {
-	if p.scan != nil {
-		p.scan.tick(p.clock())
-	} else {
-		p.mail.Tick(p.clock())
-	}
-}
-
-func (p *fullPlay) answered(copies int) {
-	if p.scan != nil {
-		p.scan.answering -= copies
-	} else {
-		p.mail.Answered(copies)
-	}
 }
 
 func (p *fullPlay) store(session int, beside bool) uint64 {
@@ -242,7 +215,7 @@ func (p *fullPlay) play(within time.Duration) (longest time.Duration) {
 		}
 		for session, came := range p.came {
 			if came < p.now-max(within, p.longer[session]) && p.done[session] < 0 && len(p.numbers[session]) != 0 && !p.stuck[session] && !p.silent[session] {
-				state := p.stats()
+				state := p.mail.Stats()
 				p.t.Fatalf("%s has %d of %d copies %s after its return, and %d sessions do not have all; the reader holds %d copies and stands at %d of %d on its way up %d", playSID(session), p.got[session], len(p.numbers[session]), max(within, p.longer[session]), p.left, state.Held, state.Position, len(p.own), state.Ways)
 			}
 		}
@@ -262,12 +235,12 @@ func (p *fullPlay) step() {
 		}
 	}
 	if p.now%fullOldTick == 0 {
-		p.tick()
+		p.mail.Tick(p.clock())
 	}
 	p.hear()
 	p.asksLeader()
 	p.goesUp()
-	p.answered(min(p.stats().Answering, int(fullOldHandsOut*fullPlayStep.Seconds())))
+	p.mail.Answered(min(p.mail.Stats().Answering, int(fullOldHandsOut*fullPlayStep.Seconds())))
 	p.now += fullPlayStep
 }
 
@@ -286,19 +259,13 @@ func (p *fullPlay) ask(session int) {
 	}
 	p.open[session] = true
 	maps.DeleteFunc(p.found, func(number uint64, _ int) bool { return int(p.own[number]) == session })
-	if p.scan != nil {
-		p.scan.ask(p.clock(), session, request, func(answer Answer[fullText]) {
-			p.said = append(p.said, fullPlaySaid{session: session, answer: answer})
-		})
-		return
-	}
 	p.mail.Ask(p.clock(), session, request, func(answer Answer[fullText]) {
 		p.said = append(p.said, fullPlaySaid{session, answer, p.mail.nears.riding != nil || p.mail.nears.waiting != nil})
 	})
 }
 
 func (p *fullPlay) hear() {
-	p.held = max(p.held, p.stats().Held)
+	p.held = max(p.held, p.mail.Stats().Held)
 	for _, said := range p.said {
 		session, answer := said.session, said.answer
 		p.open[session] = false
@@ -355,21 +322,20 @@ func (p *fullPlay) hear() {
 }
 
 func (p *fullPlay) asksLeader() {
-	if p.scan != nil {
-		for w := p.scan.asksNext(p.clock()); w != nil; w = p.scan.asksNext(p.clock()) {
-			p.gets++
-			found, text := p.look(w.session, w.asks)
-			p.scan.answered(p.clock(), w, found, text, p.first)
-			p.hear()
-		}
-		return
-	}
 	if p.waiting {
 		if p.now < p.answersAt {
 			return
 		}
-		p.mail.LookedUp(p.clock(), p.asked, FoundNothing, fullText{}, 0)
+		p.takes(func() {
+			found, text, first := FoundNothing, fullText{}, uint64(0)
+			if !p.mute[p.asked.Number] {
+				found, text = p.look(p.asked.Session, p.asked.Number)
+				first = p.first
+			}
+			p.mail.LookedUp(p.clock(), p.asked, found, text, first)
+		})
 		p.waiting = false
+		p.hear()
 	}
 	for {
 		lookup, ok := p.mail.NextLookup(p.clock())
@@ -381,8 +347,16 @@ func (p *fullPlay) asksLeader() {
 			p.asked, p.waiting, p.answersAt = lookup, true, p.now+fullAnswerWithin
 			return
 		}
-		found, text := p.look(lookup.Session, lookup.Number)
-		p.mail.LookedUp(p.clock(), lookup, found, text, p.first)
+		if p.answersIn != nil {
+			if in := p.answersIn(); in != 0 {
+				p.asked, p.waiting, p.answersAt = lookup, true, p.now+in
+				return
+			}
+		}
+		p.takes(func() {
+			found, text := p.look(lookup.Session, lookup.Number)
+			p.mail.LookedUp(p.clock(), lookup, found, text, p.first)
+		})
 		p.hear()
 	}
 }
@@ -422,15 +396,8 @@ func (p *fullPlay) load(number uint64) {
 
 func (p *fullPlay) goesUp() {
 	for p.up += fullPlayStep; p.up > 0; {
-		state := p.stats()
-		var work Work[fullText]
-		var scanWork fullScanWork
-		if p.scan != nil {
-			scanWork = p.scan.work(p.clock())
-			work = Work[fullText]{From: scanWork.from, Until: scanWork.until, Count: scanWork.count}
-		} else {
-			work = p.mail.Work(p.clock())
-		}
+		state := p.mail.Stats()
+		work := p.mail.Work(p.clock())
 		if work.Count == 0 {
 			if state.Held >= p.mail.most && p.mail.most != 0 {
 				p.full += p.up
@@ -438,7 +405,7 @@ func (p *fullPlay) goesUp() {
 			p.up = 0
 			return
 		}
-		if p.stats().Ways != state.Ways {
+		if p.mail.Stats().Ways != state.Ways {
 			p.starts = append(p.starts, work.From)
 		}
 		if p.at != work.From {
@@ -481,15 +448,7 @@ func (p *fullPlay) goesUp() {
 		took := time.Millisecond + time.Duration(count)*time.Second/fullPlayConsumer
 		p.up -= took
 		p.reading += took
-		if p.scan != nil {
-			var oldReads []fullScanRead
-			for _, read := range reads {
-				oldReads = append(oldReads, fullScanRead{session: read.Session, text: read.Text})
-			}
-			p.scan.brought(p.clock(), scanWork, oldReads, through, p.first)
-		} else {
-			p.mail.Brought(p.clock(), work, reads, through, p.first)
-		}
+		p.takes(func() { p.mail.Brought(p.clock(), work, reads, through, p.first) })
 		p.hear()
 	}
 }

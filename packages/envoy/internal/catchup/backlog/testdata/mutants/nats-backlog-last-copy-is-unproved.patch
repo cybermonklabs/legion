@@ -3,8 +3,12 @@
 # must fail: TestFullPlayBeside
 --- a/packages/envoy/internal/catchup/backlog/mail.go
 +++ b/packages/envoy/internal/catchup/backlog/mail.go
-@@ -406,3 +406,3 @@
- 	proven := w.ready
--	if !last && len(proven) != 0 {
-+	if false && len(proven) != 0 {
- 		proven = proven[:len(proven)-1]
+@@ -88,7 +88,7 @@
+ }
+ 
+ func (w *session[T]) proven() []heldCopy[T] {
+-	if len(w.ready) == 0 || len(w.missing) == 0 {
++	if len(w.ready) == 0 || len(w.missing) >= 0 {
+ 		return w.ready
+ 	}
+ 	copies := w.ready[:len(w.ready)-1]

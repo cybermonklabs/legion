@@ -426,3 +426,137 @@ func TestChainPassedCopyRequiresNamedLookup(t *testing.T) {
 	}
 	chainFinish(t, p)
 }
+
+func TestChainBesideWaitsForTheLeader(t *testing.T) {
+	p := chainPlay(t, 0, true, false, 17, 13, 8, 6, 1)
+	strays := []fullText{{4, 1}, {11, 6}, {16, 8}}
+	for range 2 {
+		chainSweep(t, p, 17, 1, strays...)
+	}
+	chainLookup(t, p, 1, FoundCopy, 0)
+	chainSweep(t, p, 17, 1, strays...)
+	chainLookup(t, p, 6, FoundCopy, 1)
+	chainSweep(t, p, 17, 1, strays...)
+	chainLookup(t, p, 17, FoundCopy, 13)
+	chainLookup(t, p, 13, FoundCopy, 8)
+	chainSweep(t, p, 17, 1, strays...)
+	chainLookup(t, p, 17, FoundCopy, 13)
+	chainLookup(t, p, 8, FoundCopy, 6)
+	p.now += RetryLeast
+	p.mail.Tick(p.clock())
+	chainAsk(p, 8, true, false, 17, 13)
+	chainRun(p, map[uint64]uint64{11: 6, 13: 8, 16: 8, 17: 13}, 0, FoundCopy)
+	copies, beside, losses := chainAnswers(p)
+	slices.Sort(beside)
+	if !slices.Equal(copies, []uint64{1, 6, 8, 13, 17}) || !slices.Equal(beside, []uint64{4, 11, 16}) || len(losses) != 0 {
+		t.Fatalf("copies %v, beside %v, losses %v; want 1, 6, 8, 13 and 17, and only beside 4, 11 and 16", copies, beside, losses)
+	}
+	if len(p.alerts) != 3 {
+		t.Fatalf("three copies beside the chain have alerts %q", p.alerts)
+	}
+	chainFinish(t, p)
+}
+
+func TestChainLossAsksForListedNumbersAboveOld(t *testing.T) {
+	p := newFullPlay(t, 0, 2)
+	p.fits = false
+	ask := func(after uint64, listed ...uint64) {
+		p.mail.Ask(p.clock(), 1, Request{SID: playSID(1), After: after, Listed: listed, Whole: true, Misfit: after == 0, Old: 2, Last: 99, Mailbox: "first"}, func(answer Answer[fullText]) {
+			p.said = append(p.said, fullPlaySaid{session: 1, answer: answer})
+		})
+	}
+	ask(0, 3, 2, 1)
+	chainLookup(t, p, 3, FoundUnread, 0)
+	chainSweep(t, p, 3, 1, fullText{1, 0})
+	chainLookup(t, p, 3, FoundUnread, 0)
+	chainLookup(t, p, 2, FoundCopy, 1)
+	ask(2, 3)
+	copies, _, losses := chainAnswers(p)
+	if !slices.Equal(copies, []uint64{1, 2}) || len(losses) != 1 || losses[0].Gone != 3 {
+		t.Fatalf("copies %v, losses %+v; want 1 and 2, and only the loss of 3", copies, losses)
+	}
+	chainFinish(t, p)
+}
+
+func TestChainPageEndsOnNoStrayInsideTheList(t *testing.T) {
+	const newest = PageMinimum + 3
+	before, want := map[uint64]uint64{PageMinimum + 1: PageMinimum - 1, PageMinimum + 2: PageMinimum + 1, newest: PageMinimum}, []uint64(nil)
+	for n := uint64(1); n <= PageMinimum; n++ {
+		before[n], want = n-1, append(want, n)
+	}
+	want = append(want, newest)
+	listed := slices.Clone(want)
+	slices.Reverse(listed)
+	p := chainPlay(t, 0, true, false, listed...)
+	chainRun(p, before, 0, FoundCopy)
+	copies, beside, losses := chainAnswers(p)
+	slices.Sort(beside)
+	if !slices.Equal(copies, want) || !slices.Equal(beside, []uint64{PageMinimum + 1, PageMinimum + 2}) || len(losses) != 0 {
+		t.Fatalf("copies %v, beside %v, losses %v; want %v and the two strays beside", copies, beside, losses, want)
+	}
+	chainFinish(t, p)
+}
+
+func TestChainHeldCopyIsNotLostAtTheMailboxStart(t *testing.T) {
+	p := chainPlay(t, 0, true, false, 9, 6, 4, 1)
+	chainSweep(t, p, 9, 1, fullText{1, 0}, fullText{3, 1}, fullText{6, 4}, fullText{9, 6})
+	chainSweep(t, p, 9, 1)
+	chainLookup(t, p, 9, FoundCopy, 6)
+	chainLookup(t, p, 6, FoundCopy, 4)
+	chainLookup(t, p, 4, FoundCopy, 1)
+	chainSweep(t, p, 9, 10)
+	copies, beside, losses := chainAnswers(p)
+	if !slices.Equal(copies, []uint64{1, 4, 6, 9}) || !slices.Equal(beside, []uint64{3}) || len(losses) != 0 {
+		t.Fatalf("copies %v, beside %v, losses %+v; want 1, 4, 6 and 9, beside 3 and no loss", copies, beside, losses)
+	}
+	chainFinish(t, p)
+}
+
+func TestChainHeldCopyIsNotLostAtTheLeader(t *testing.T) {
+	p := chainPlay(t, 0, true, false, 3)
+	chainSweep(t, p, 3, 1)
+	chainLookup(t, p, 3, FoundCopy, 2)
+	chainSweep(t, p, 3, 1)
+	chainLookup(t, p, 3, FoundGone, 0)
+	chainLookup(t, p, 2, FoundGone, 0)
+	copies, beside, losses := chainAnswers(p)
+	if !slices.Equal(copies, []uint64{3}) || len(beside) != 0 || len(losses) != 1 || losses[0].Gone != 2 {
+		t.Fatalf("copies %v, beside %v, losses %+v; want 3 behind the loss of 2", copies, beside, losses)
+	}
+	chainFinish(t, p)
+}
+
+func TestChainPageEndsOnNoStrayBelowAWholeList(t *testing.T) {
+	p := chainPlay(t, 4, true, false, 9, 8, 7)
+	chainSweep(t, p, 9, 1, fullText{8, 7}, fullText{9, 8})
+	chainSweep(t, p, 6, 1, fullText{5, 3}, fullText{6, 5})
+	for range 2 {
+		p.now += 3 * time.Second
+		p.mail.Tick(p.clock())
+		chainAsk(p, 4, true, false, 9, 8, 7)
+	}
+	p.now += time.Second
+	p.mail.Tick(p.clock())
+	chainSweep(t, p, 9, 1, fullText{7, 4}, fullText{8, 7}, fullText{9, 8})
+	p.mail.Tick(p.clock())
+	copies, beside, losses := chainAnswers(p)
+	slices.Sort(beside)
+	if !slices.Equal(copies, []uint64{7, 8, 9}) || !slices.Equal(beside, []uint64{5, 6}) || len(losses) != 0 {
+		t.Fatalf("copies %v, beside %v, losses %+v; want 7, 8 and 9 with 5 and 6 beside", copies, beside, losses)
+	}
+	chainFinish(t, p)
+}
+
+func TestChainLossStartsBeforeStraysInsideTheList(t *testing.T) {
+	p := chainPlay(t, 0, true, false, 8, 4, 1)
+	for range 2 {
+		chainSweep(t, p, 8, 1, fullText{1, 0}, fullText{5, 1}, fullText{6, 5})
+	}
+	chainLookup(t, p, 8, FoundUnread, 0)
+	chainAsk(p, 6, true, false, 8)
+	copies, _, losses := chainAnswers(p)
+	if !slices.Equal(copies, []uint64{1, 5, 6}) || len(losses) != 1 || losses[0].Gone != 8 || losses[0].Behind != 1 {
+		t.Fatalf("copies %v, losses %+v; want 1, 5, 6 and loss 8 behind 1, since the list names 4 and neither 5 nor 6", copies, losses)
+	}
+	chainFinish(t, p)
+}

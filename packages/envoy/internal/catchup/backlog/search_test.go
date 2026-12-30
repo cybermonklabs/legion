@@ -12,19 +12,22 @@ import (
 const chainFindsMost = 3
 
 func TestChainMailboxSearch(t *testing.T) {
-	for _, mix := range []string{"plain", "omitted", "branch", "short", "wrong", "misfit", "damaged", "branch-omitted", "branch-damaged-wrong-short", "branch-damaged-wrong-short-misfit-resend", "two-branch", "two-branch-omitted-wrong-short-resend"} {
+	for _, mix := range []string{"plain", "omitted", "branch", "short", "wrong", "misfit", "damaged", "branch-omitted", "branch-damaged-wrong-short", "branch-damaged-wrong-short-misfit-resend", "two-branch", "two-branch-omitted-wrong-short-resend", "branch-omitted-slow", "two-branch-slow-long", "two-branch-omitted-slow-long", "omitted-moving", "short-omitted-moving-slow", "omitted-moving-slow-long", "two-branch-omitted-moving-slow-long"} {
 		t.Run(mix, func(t *testing.T) {
-			for run := range uint64(600) {
-				seed, scan := run/2, run%2 == 1
+			for seed := range uint64(600) {
 				p := newFullPlay(t, 0, 2)
 				p.fits = false
 				p.random = rand.New(rand.NewPCG(seed, 7))
 				p.mail.retry = func() time.Duration { return RetryLeast }
-				if scan {
-					p.useScan()
+				if strings.Contains(mix, "slow") {
+					p.answersIn = func() time.Duration { return time.Duration(max(0, p.random.IntN(16)-8)) * time.Second }
 				}
 				var strays []uint64
-				for range 3 + p.random.IntN(6) {
+				copies := 3 + p.random.IntN(6)
+				if strings.Contains(mix, "long") {
+					copies += 20
+				}
+				for range copies {
 					p.fill(p.random.IntN(3))
 					p.store(1, false)
 					if strings.Contains(mix, "branch") && p.random.IntN(3) == 0 {
@@ -74,10 +77,30 @@ func TestChainMailboxSearch(t *testing.T) {
 				if strings.Contains(mix, "resend") {
 					p.lossy = 0.15
 				}
+				if strings.Contains(mix, "moving") {
+					p.takes = func(take func()) {
+						held := map[uint64]bool{}
+						for _, copied := range slices.Concat(p.mail.sessions[1].aside, p.mail.sessions[1].ready) {
+							held[copied.Number] = !copied.lost
+						}
+						take()
+						for _, copied := range slices.Concat(p.mail.sessions[1].ready, p.mail.sessions[1].page) {
+							if copied.lost && held[copied.Number] && len(strays) == 0 {
+								t.Fatalf("seed %d: copy %d is lost from the reader's hand; the mailbox begins at %d", seed, copied.Number, p.first)
+							}
+						}
+						if p.random.IntN(4) == 0 {
+							p.first = min(newest, p.first+uint64(p.random.IntN(12)))
+						}
+					}
+				}
+				ended := func(stray uint64) bool {
+					return chain[slices.IndexFunc(chain, func(n uint64) bool { return n > stray })] < p.first
+				}
 				seen, beside, owed := map[uint64]bool{}, map[uint64]bool{}, map[uint64]bool{}
 				p.judge = func(_ int, answer Answer[fullText]) {
 					for _, n := range answer.Beside {
-						if beside[n] || slices.Contains(chain, n) && slices.Contains(listed, n) {
+						if beside[n] || slices.Contains(chain, n) && slices.Contains(listed, n) && (p.first == 1 || len(strays) == 0) {
 							t.Fatalf("seed %d: copy %d told beside twice, or though the list and the chain have it", seed, n)
 						}
 						beside[n] = true
@@ -94,17 +117,17 @@ func TestChainMailboxSearch(t *testing.T) {
 							}
 						}
 						for _, n := range chain {
-							if n > at && n <= answer.Gone && !p.unread[n] && (p.once[n] == 0 || slices.Contains(listed, n)) && !beside[n] {
+							if n > at && n <= answer.Gone && n >= p.first && !p.unread[n] && (p.once[n] == 0 || slices.Contains(listed, n)) && !beside[n] {
 								t.Fatalf("seed %d: intact swept copy %d named lost in %+v", seed, n, answer)
 							}
 						}
 						at = answer.Gone
 					}
 					for _, text := range answer.Texts {
-						if text.Number <= at || seen[text.Number] || text.Before > at {
+						if text.Number <= at || seen[text.Number] || beside[text.Number] || text.Before > at {
 							t.Fatalf("seed %d: duplicate or unchained %+v at %d", seed, text, at)
 						}
-						if !strings.Contains(mix, "damaged") && !slices.Contains(chain, text.Number) {
+						if !strings.Contains(mix, "damaged") && !slices.Contains(chain, text.Number) && !ended(text.Number) {
 							t.Fatalf("seed %d: off-chain copy %+v handed out", seed, text)
 						}
 						for _, n := range chain {
@@ -131,10 +154,10 @@ func TestChainMailboxSearch(t *testing.T) {
 					t.Fatalf("seed %d: untold skipped copies %v; chain %v, before %v, list %v", seed, owed, chain, p.before, listed)
 				}
 				p.alone(0)
-				p.answered(p.stats().Answering)
+				p.mail.Answered(p.mail.Stats().Answering)
 				p.now += 2 * time.Minute
-				p.tick()
-				if state := p.stats(); state.Held != 0 || state.Waiting != 0 || state.Answering != 0 {
+				p.mail.Tick(p.clock())
+				if state := p.mail.Stats(); state.Held != 0 || state.Waiting != 0 || state.Answering != 0 {
 					t.Fatalf("seed %d: leaked %+v", seed, state)
 				}
 			}

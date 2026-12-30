@@ -41,6 +41,7 @@ type session[T Copy] struct {
 	ready            []heldCopy[T]
 	missing          []uint64
 	blind, distrusts bool
+	whole            bool
 	taken            bool
 	aside            []heldCopy[T]
 	beside           []uint64
@@ -85,6 +86,22 @@ func (w *session[T]) last() uint64 {
 		return w.sent
 	}
 	return w.after
+}
+
+func (w *session[T]) proven() []heldCopy[T] {
+	if len(w.ready) == 0 || len(w.missing) == 0 {
+		return w.ready
+	}
+	copies := w.ready[:len(w.ready)-1]
+	for n := len(copies); n != 0 && len(copies)-n < PageMinimum; n-- {
+		if number := copies[n-1].Number; copies[n-1].lost || !w.lacks(number) {
+			return copies[:n]
+		}
+	}
+	if len(copies) < PageMinimum {
+		return nil
+	}
+	return copies
 }
 
 func (w *session[T]) next() uint64 {
@@ -178,7 +195,7 @@ func (m *Mail[T]) enters(now time.Time, id int, request Request) *session[T] {
 	w := &session[T]{
 		sid: request.SID, session: id, came: now, after: request.After,
 		dueIndex: -1, pageIndex: -1,
-		newest: listed[0], rowed: request.Rowed, listed: listed, missing: listed[old:], unseen: slices.Clone(listed[old:]), blind: !request.Whole,
+		newest: listed[0], rowed: request.Rowed, listed: listed, missing: listed[old:], unseen: slices.Clone(listed), blind: !request.Whole, whole: request.Whole,
 	}
 	m.sessions[id] = w
 	m.prunesArrivals(now)
@@ -251,29 +268,16 @@ func (m *Mail[T]) links(now time.Time, w *session[T], text T) {
 		m.asksFor(now, w, number, w.blind)
 		return
 	}
-	if at := slices.IndexFunc(w.aside, func(each heldCopy[T]) bool { return each.Number == before }); at >= 0 {
-		if !m.passesBy(now, w, w.aside[at]) {
-			return
-		}
-	}
-	last := w.last()
 	if !m.follows(now, w, before) {
 		return
 	}
-	if before < last && w.taken {
-		copied := m.keeps(now, w, text)
+	copied := m.keeps(now, w, text)
+	if before < w.last() && w.taken {
 		m.found(w, number)
 		if len(w.missing) == 0 {
 			m.passesBy(now, w, copied)
 		}
 		return
-	}
-	copied := heldCopy[T]{text: text, Number: number, Before: before, at: now}
-	if at := slices.IndexFunc(w.aside, func(each heldCopy[T]) bool { return each.Number == number }); at >= 0 {
-		copied = w.aside[at]
-		w.aside = slices.Delete(w.aside, at, at+1)
-	} else {
-		m.held++
 	}
 	m.adds(w, copied)
 	m.found(w, number)
@@ -287,13 +291,15 @@ func (m *Mail[T]) resumes(w *session[T]) {
 			return
 		}
 		copied := w.aside[at]
-		w.aside = slices.Delete(w.aside, at, at+1)
 		m.adds(w, copied)
 		m.found(w, copied.Number)
 	}
 }
 
 func (m *Mail[T]) follows(now time.Time, w *session[T], before uint64) bool {
+	if at := slices.IndexFunc(w.aside, func(each heldCopy[T]) bool { return each.Number == before }); at >= 0 && !m.passesBy(now, w, w.aside[at]) {
+		return false
+	}
 	switch last := w.last(); {
 	case before <= last:
 		return true
@@ -324,21 +330,15 @@ func (m *Mail[T]) keeps(now time.Time, w *session[T], text T) heldCopy[T] {
 func (m *Mail[T]) adds(w *session[T], copied heldCopy[T]) {
 	w.ready, w.taken = append(w.ready, copied), true
 	w.aside = slices.DeleteFunc(w.aside, func(each heldCopy[T]) bool {
-		if each.Number >= copied.Number {
-			return false
+		if each.Number < copied.Number {
+			m.tellsBeside(w, each.Number)
+			m.held--
 		}
-		m.tellsBeside(w, each.Number)
-		m.held--
-		return true
+		return each.Number < copied.Number || each.Number == copied.Number && !copied.lost
 	})
 }
 
 func (m *Mail[T]) passesBy(now time.Time, w *session[T], copied heldCopy[T]) bool {
-	if at := slices.IndexFunc(w.aside, func(each heldCopy[T]) bool { return each.Number == copied.Before }); at >= 0 {
-		if !m.passesBy(now, w, w.aside[at]) {
-			return false
-		}
-	}
 	for n := len(w.ready) - 1; n >= 0 && w.ready[n].Number > copied.Before; n-- {
 		if !w.ready[n].lost {
 			m.held--
@@ -355,7 +355,6 @@ func (m *Mail[T]) passesBy(now time.Time, w *session[T], copied heldCopy[T]) boo
 		}
 		return false
 	}
-	w.aside = slices.DeleteFunc(w.aside, func(each heldCopy[T]) bool { return each.Number == copied.Number })
 	m.adds(w, copied)
 	return true
 }
@@ -366,9 +365,6 @@ func (m *Mail[T]) tellsBeside(w *session[T], number uint64) {
 	}
 	w.passed = append(w.passed, number)
 	w.beside = append(w.beside, number)
-	if !slices.Contains(w.unreadable, number) {
-		m.alert(w.sid, fmt.Sprintf("copy %d stands beside the chain of its session", number))
-	}
 }
 
 func (m *Mail[T]) found(w *session[T], number uint64) {
@@ -401,7 +397,7 @@ func (w *session[T]) named() uint64 {
 				return each.Before
 			case each.lost:
 				return 0
-			case each.Number == named:
+			case each.Number == named && !w.lacks(named):
 				return named
 			default:
 				named = each.Before
@@ -412,11 +408,7 @@ func (w *session[T]) named() uint64 {
 }
 
 func (m *Mail[T]) damage(w *session[T], number uint64, unreadable bool) {
-	if slices.Contains(w.damaged, number) {
-		return
-	}
 	w.damaged = append(w.damaged, number)
-	slices.Sort(w.damaged)
 	if slices.Contains(w.unreadable, number) {
 		return
 	}
@@ -428,7 +420,7 @@ func (m *Mail[T]) damage(w *session[T], number uint64, unreadable bool) {
 
 func (m *Mail[T]) recovers(now time.Time, w *session[T]) {
 	for len(w.damaged) != 0 && w.asks == 0 {
-		number := w.damaged[0]
+		number := w.damaged[len(w.damaged)-1]
 		for i := len(w.unseen) - 1; i >= 0; i-- {
 			if candidate := w.unseen[i]; candidate > w.last() && candidate < number {
 				m.asksFor(now, w, candidate, true)
@@ -437,7 +429,7 @@ func (m *Mail[T]) recovers(now time.Time, w *session[T]) {
 		}
 		at := -1
 		for i, copied := range w.aside {
-			if copied.Number > w.last() && copied.Number < number && (at < 0 || copied.Number > w.aside[at].Number) && (w.lists(copied.Number) || !w.passesListed(copied)) {
+			if copied.Number < number && (at < 0 || copied.Number > w.aside[at].Number) && (w.lists(copied.Number) || !w.passesListed(copied)) {
 				at = i
 			}
 		}
@@ -446,9 +438,13 @@ func (m *Mail[T]) recovers(now time.Time, w *session[T]) {
 			continue
 		}
 		m.loses(w, number)
-		w.damaged = w.damaged[1:]
+		w.damaged = w.damaged[:len(w.damaged)-1]
 	}
 	m.resumes(w)
+}
+
+func (w *session[T]) lacks(number uint64) bool {
+	return !w.lists(number) && (w.whole || number > w.listed[len(w.listed)-1])
 }
 
 func (w *session[T]) lists(number uint64) bool {
@@ -479,7 +475,9 @@ func (m *Mail[T]) misses(now time.Time, w *session[T], reached uint64) {
 	for way := m.wayOf(w); w.rides && m.wayOf(w) == way && len(w.missing) != 0 && w.next() < reached; {
 		switch next := w.next(); {
 		case next < m.first:
-			m.loses(w, next)
+			if m.follows(now, w, next) {
+				m.found(w, next)
+			}
 		case next == w.newest:
 			m.asksFor(now, w, next, w.blind)
 		default:
@@ -521,6 +519,9 @@ func (m *Mail[T]) LookedUp(now time.Time, lookup Lookup[T], found Finding, text 
 	number, newest := w.asks, w.asks == w.newest
 	if found == FoundBeyond && !newest {
 		found = FoundNothing
+	}
+	if at := slices.IndexFunc(w.aside, func(each heldCopy[T]) bool { return each.Number == number }); found == FoundGone && at >= 0 {
+		found, text = FoundCopy, w.aside[at].text
 	}
 	if found == FoundCopy && text.BacklogBefore() >= text.BacklogNumber() {
 		found = FoundUnread
@@ -581,11 +582,7 @@ func (m *Mail[T]) LookedUp(now time.Time, lookup Lookup[T], found Finding, text 
 }
 
 func (m *Mail[T]) goesOut(now time.Time, w *session[T]) {
-	last := len(w.missing) == 0
-	proven := w.ready
-	if !last && len(proven) != 0 {
-		proven = proven[:len(proven)-1]
-	}
+	last, proven := len(w.missing) == 0, w.proven()
 	if w.question == nil || len(proven) == 0 {
 		return
 	}
@@ -610,7 +607,16 @@ func (m *Mail[T]) goesOut(now time.Time, w *session[T]) {
 		w.ready = nil
 	}
 	w.sent = w.page[count-1].Number
-	w.hears, w.beside = w.beside, nil
+	w.hears = nil
+	for _, number := range w.beside {
+		if number < w.sent || last && len(w.ready) == 0 {
+			w.hears = append(w.hears, number)
+			if !slices.Contains(w.unreadable, number) {
+				m.alert(w.sid, fmt.Sprintf("copy %d stands beside the chain of its session", number))
+			}
+		}
+	}
+	w.beside = slices.DeleteFunc(w.beside, func(number uint64) bool { return slices.Contains(w.hears, number) })
 	m.answersPage(now, w)
 }
 
@@ -656,27 +662,30 @@ func (m *Mail[T]) Tick(now time.Time) {
 		m.servedCleaned = now
 	}
 	for len(m.due.all) != 0 && !m.due.all[0].due.After(now) {
-		w := m.due.all[0]
-		m.touch(w)
-		m.goesOut(now, w)
-		if w.question != nil && now.Sub(w.asked) >= QuestionHold {
-			why := Reading
-			switch {
-			case w.wrong != 0:
-				why = WrongRow
-			case len(w.ready) != 0 && len(w.missing) == 0:
-				why = Busy
-			}
-			m.waits(w, why)
+		m.expires(now, m.due.all[0])
+	}
+}
+
+func (m *Mail[T]) expires(now time.Time, w *session[T]) {
+	m.touch(w)
+	m.goesOut(now, w)
+	if w.question != nil && now.Sub(w.asked) >= QuestionHold {
+		why := Reading
+		switch {
+		case w.wrong != 0:
+			why = WrongRow
+		case len(w.ready) != 0 && len(w.missing) == 0:
+			why = Busy
 		}
-		if len(w.page) != 0 && now.Sub(w.pageAt) > PageKeep {
-			m.forgetsPage(w)
-		}
-		if now.Sub(w.asked) > SessionKeep {
-			m.drop(w)
-		} else {
-			m.ordered(now, w)
-		}
+		m.waits(w, why)
+	}
+	if len(w.page) != 0 && now.Sub(w.pageAt) > PageKeep {
+		m.forgetsPage(w)
+	}
+	if now.Sub(w.asked) > SessionKeep {
+		m.drop(w)
+	} else {
+		m.ordered(now, w)
 	}
 }
 

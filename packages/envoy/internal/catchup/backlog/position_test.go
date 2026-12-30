@@ -2,6 +2,7 @@ package backlog
 
 import (
 	"fmt"
+	"slices"
 	"testing"
 	"time"
 )
@@ -10,44 +11,27 @@ func workMatchesScan(t *testing.T, m *Mail[fullText], now time.Time) Work[fullTe
 	t.Helper()
 	former := newFullScanMail(m.most, m.ahead, m.within, func(string, string) {})
 	former.mailbox, former.first, former.last, former.ways, former.held = m.mailbox, m.first, m.last, m.ways, m.held
-	former.came = append([]time.Time(nil), m.came...)
-	former.nears = fullScanWay{position: m.nears.position, since: m.nears.since}
-	former.fars = fullScanWay{position: m.fars.position, since: m.fars.since}
+	former.came = slices.Clone(m.came)
+	former.nears = sweep[fullText]{position: m.nears.position, since: m.nears.since}
+	former.fars = sweep[fullText]{position: m.fars.position, since: m.fars.since}
 	for id, w := range m.sessions {
-		rides := w.rides || w.order.owner != nil && w.order.generation <= w.order.owner.generation
-		old := &fullScanSession{
-			session: id, came: w.came, missing: append([]uint64(nil), w.missing...), blind: w.blind,
-			asks: w.asks, wrong: w.wrong, near: w.near, rides: rides, after: w.after, sent: w.sent, pageAt: w.pageAt,
-		}
-		for _, each := range w.ready {
-			old.ready = append(old.ready, fullScanCopy{fullText: fullText{Number: each.Number, Before: each.Before}, at: each.at, lost: each.lost})
-		}
-		for _, each := range w.page {
-			old.page = append(old.page, fullScanCopy{fullText: fullText{Number: each.Number, Before: each.Before}, at: each.at, lost: each.lost})
-		}
-		former.sessions[id] = old
+		old := *w
+		old.rides = w.rides || w.order.owner != nil && w.order.generation <= w.order.owner.generation
+		old.order = sessionOrder[fullText]{}
+		former.sessions[id] = &old
 	}
 	want := former.work(now)
 	got := m.Work(now)
-	if got.Mailbox != want.mailbox || got.From != want.from || got.Until != want.until || got.Count != want.count || got.Count != 0 && (got.way == &m.nears) != (want.way == &former.nears) {
+	if got.Mailbox != want.Mailbox || got.From != want.From || got.Until != want.Until || got.Reach != want.Reach || got.Count != want.Count || got.Count != 0 && (got.way == &m.nears) != (want.way == &former.nears) {
 		t.Fatalf("at %s: work %+v, scan %+v", now, got, want)
 	}
-	if got.Count != 0 {
-		room := 2 * Batch
-		if former.most != 0 {
-			room = min(room, former.most-former.held)
-		}
-		if reach := former.wantedTo(want.way, former.wanted(want.way), want.from+uint64(room)-1); got.Reach != reach {
-			t.Fatalf("at %s: reach %d, scan %d", now, got.Reach, reach)
-		}
-	}
 	if m.nears.position != former.nears.position || m.fars.position != former.fars.position || m.nears.since != former.nears.since || m.fars.since != former.fars.since || m.ways != former.ways || m.held != former.held {
-		t.Fatalf("at %s: position %+v, held %d; scan position %+v, held %d", now, m.position, m.held, former.fullScanPosition, former.held)
+		t.Fatalf("at %s: position %+v, held %d; scan position %+v, held %d", now, m.position, m.held, former.position, former.held)
 	}
 	for id, w := range m.sessions {
 		old := former.sessions[id]
 		rides := w.rides || w.order.owner != nil && w.order.generation <= w.order.owner.generation
-		if w.needs() != 0 && rides != old.rides || copiesOf(w.page) != fmt.Sprint(old.page) {
+		if w.needs() != 0 && rides != old.rides || !slices.Equal(w.page, old.page) {
 			t.Fatalf("at %s: session %d rides %t, page %+v; scan rides %t, page %+v", now, id, rides, w.page, old.rides, old.page)
 		}
 	}
@@ -199,21 +183,22 @@ func TestLookupAndWrongRowLeaveReadingHorizon(t *testing.T) {
 			var got, want []Answer[fullText]
 			request := Request{SID: "one", Listed: []uint64{15}, Whole: true, Old: 16, Last: 15, Mailbox: "first"}
 			m.Ask(at, 1, request, func(page Answer[fullText]) { got = append(got, page) })
-			scan.ask(at, 1, request, func(page Answer[fullText]) { want = append(want, page) })
+			scan.SetMailbox("first")
+			scan.Ask(at, 1, request, func(page Answer[fullText]) { want = append(want, page) })
 			work, former := m.Work(at), scan.work(at)
 			m.Brought(at, work, nil, 15, 1)
 			scan.brought(at, former, nil, 15, 1)
 			lookup, ok := m.NextLookup(at)
-			old := scan.asksNext(at)
-			if !ok || old == nil || lookup.Number != 15 || old.asks != 15 {
-				t.Fatalf("missing newest copy has lookup %+v, %t; scan %+v", lookup, ok, old)
+			old, asks := scan.NextLookup(at)
+			if !ok || !asks || lookup.Number != 15 || old.Number != 15 {
+				t.Fatalf("missing newest copy has lookup %+v, %t; scan %+v, %t", lookup, ok, old, asks)
 			}
-			if next, original := m.Work(at), scan.work(at); next.Count != 0 || original.count != 0 {
+			if next, original := m.Work(at), scan.work(at); next.Count != 0 || original.Count != 0 {
 				t.Fatalf("pending lookup schedules %+v, scan %+v", next, original)
 			}
 			m.LookedUp(at, lookup, finding, fullText{Number: 15}, 1)
-			scan.answered(at, old, finding, fullText{Number: 15}, 1)
-			if next, original := m.Work(at), scan.work(at); next.Count != 0 || original.count != 0 {
+			scan.LookedUp(at, old, finding, fullText{Number: 15}, 1)
+			if next, original := m.Work(at), scan.work(at); next.Count != 0 || original.Count != 0 {
 				t.Fatalf("leader answer schedules %+v, scan %+v", next, original)
 			}
 			m.Tick(at.Add(QuestionHold))

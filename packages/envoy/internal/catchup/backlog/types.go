@@ -58,7 +58,9 @@ type Request struct {
 // Answer contains a page or a retry delay in milliseconds.
 // First is the lowest mailbox number observed for the original page, including on a resend.
 // Behind is the newest taken entry named by a later copy before Gone, or zero if none is above After.
+// It is never an entry that the list lacks though it reaches that far, since a listed one below it can be missing.
 // Beside holds each number at which a copy stands that the chain passes by, also one that nobody can read.
+// A number above the last one of the page waits for a later page, since the chain can still need it.
 type Answer[T Copy] struct {
 	Texts      []T      `json:"texts,omitempty"`
 	Gone       uint64   `json:"gone,omitempty"`

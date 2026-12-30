@@ -2,6 +2,7 @@ package backlog
 
 import (
 	"fmt"
+	"maps"
 	"math/rand/v2"
 	"slices"
 	"testing"
@@ -227,8 +228,9 @@ func runFullReaderSameDecisions(t *testing.T, row *fixedDecisions) {
 			}
 			request := Request{SID: playSID(session), After: after, Listed: listed, Whole: whole, Misfit: misfit, Old: old, Last: w.last, Mailbox: mailbox, Rowed: now.Add(-time.Duration(random.IntN(100)) * time.Second).UnixNano()}
 			m.SetMailbox(request.Mailbox)
+			scan.SetMailbox(request.Mailbox)
 			m.Ask(now, session, request, say(got, session))
-			scan.ask(now, session, request, say(want, session))
+			scan.Ask(now, session, request, say(want, session))
 		}
 		found := func(session int, number uint64, silent bool) (Finding, fullText, uint64) {
 			switch {
@@ -295,7 +297,7 @@ func runFullReaderSameDecisions(t *testing.T, row *fixedDecisions) {
 			m.Tick(now)
 			scan.tick(now)
 			work, former := m.Work(now), scan.work(now)
-			if work.From != former.from || work.Until != former.until || work.Count != former.count || m.ways != scan.ways || (work.way == &m.nears) != (former.way == &scan.nears) {
+			if work.From != former.From || work.Until != former.Until || work.Reach != former.Reach || work.Count != former.Count || m.ways != scan.ways || (work.way == &m.nears) != (former.way == &scan.nears) {
 				t.Fatalf("world %d step %d: indexed %+v, scanned %+v, ways %d/%d", worldIndex, step, work, former, m.ways, scan.ways)
 			}
 			if len(m.came) != len(scan.came) {
@@ -312,13 +314,6 @@ func runFullReaderSameDecisions(t *testing.T, row *fixedDecisions) {
 				if work.Reach < work.Until {
 					t.Fatalf("world %d step %d: reach %d below until %d", worldIndex, step, work.Reach, work.Until)
 				}
-				room := 2 * Batch
-				if scan.most != 0 {
-					room = min(room, scan.most-scan.held)
-				}
-				if reach := scan.wantedTo(former.way, scan.wanted(former.way), former.from+uint64(room)-1); work.Reach != reach {
-					t.Fatalf("world %d step %d: reach %d, scanned %d", worldIndex, step, work.Reach, reach)
-				}
 				through := work.From + uint64(work.Count) - 1
 				if !fixed && random.IntN(8) == 0 {
 					through = work.From - 1 + uint64(random.IntN(work.Count+1))
@@ -327,38 +322,30 @@ func runFullReaderSameDecisions(t *testing.T, row *fixedDecisions) {
 					through = min(through, w.last)
 				}
 				var reads []Read[fullText]
-				var oldReads []fullScanRead
 				for number := work.From; number <= through; number++ {
 					if session := w.session[number]; session != 0 && !w.hole[number] && !w.unread[number] && !w.omitted[number] && number >= w.first {
-						text := fullText{Number: number, Before: w.before[number]}
-						reads = append(reads, Read[fullText]{session, text})
-						oldReads = append(oldReads, fullScanRead{session, text})
+						reads = append(reads, Read[fullText]{session, fullText{Number: number, Before: w.before[number]}})
 					}
 				}
 				m.Brought(now, work, reads, through, w.first)
-				scan.brought(now, former, oldReads, through, w.first)
+				scan.brought(now, former, reads, through, w.first)
 			}
 			asks, oldAsks := map[int]uint64{}, map[int]uint64{}
-			var next []*session[fullText]
-			lookups := map[int]Lookup[fullText]{}
+			lookups, scanLookups := map[int]Lookup[fullText]{}, map[int]Lookup[fullText]{}
 			for lookup, ok := m.NextLookup(now); ok; lookup, ok = m.NextLookup(now) {
-				w := lookup.waiting
-				asks[w.session], next = w.asks, append(next, w)
-				lookups[w.session] = lookup
+				asks[lookup.Session], lookups[lookup.Session] = lookup.Number, lookup
 			}
-			scanLookups := map[int]*fullScanSession{}
-			for w := scan.asksNext(now); w != nil; w = scan.asksNext(now) {
-				oldAsks[w.session], scanLookups[w.session] = w.asks, w
+			for lookup, ok := scan.NextLookup(now); ok; lookup, ok = scan.NextLookup(now) {
+				oldAsks[lookup.Session], scanLookups[lookup.Session] = lookup.Number, lookup
 			}
-			if fmt.Sprint(asks) != fmt.Sprint(oldAsks) {
+			if !maps.Equal(asks, oldAsks) {
 				t.Fatalf("world %d step %d: asks %v, scanned %v", worldIndex, step, asks, oldAsks)
 			}
-			slices.SortFunc(next, func(a, b *session[fullText]) int { return a.session - b.session })
-			for _, each := range next {
-				is, text, first := found(each.session, each.asks, !fixed && random.IntN(10) == 0)
+			for _, session := range slices.Sorted(maps.Keys(asks)) {
+				is, text, first := found(session, asks[session], !fixed && random.IntN(10) == 0)
 				coverage[lookupFound(is)]++
-				m.LookedUp(now, lookups[each.session], is, text, first)
-				scan.answered(now, scanLookups[each.session], is, text, first)
+				m.LookedUp(now, lookups[session], is, text, first)
+				scan.LookedUp(now, scanLookups[session], is, text, first)
 			}
 			m.answering, scan.answering = 0, 0
 			slices.Sort(alerts)
@@ -375,12 +362,12 @@ func runFullReaderSameDecisions(t *testing.T, row *fixedDecisions) {
 				t.Fatalf("world %d step %d: held %d/%d sessions %d/%d", worldIndex, step, m.held, scan.held, len(m.sessions), len(scan.sessions))
 			}
 			if m.nears.position != scan.nears.position || m.fars.position != scan.fars.position || m.nears.since != scan.nears.since || m.fars.since != scan.fars.since {
-				t.Fatalf("world %d step %d: position %+v, scanned %+v", worldIndex, step, m.position, scan.fullScanPosition)
+				t.Fatalf("world %d step %d: position %+v, scanned %+v", worldIndex, step, m.position, scan.position)
 			}
 			for session, w := range m.sessions {
 				o := scan.sessions[session]
 				rides := w.rides || w.order.owner != nil && w.order.generation <= w.order.owner.generation
-				if o == nil || !slices.Equal(w.missing, o.missing) || w.blind != o.blind || w.distrusts != o.distrusts || w.near != o.near || w.asks != o.asks || w.tries != o.tries || w.wrong != o.wrong || w.shown != o.shown || w.needs() != 0 && rides != o.rides || w.sent != o.sent || w.after != o.after || (w.question == nil) != (o.question == nil) || copiesOf(w.ready) != fmt.Sprint(o.ready) || copiesOf(w.page) != fmt.Sprint(o.page) || copiesOf(w.aside) != fmt.Sprint(o.aside) || fmt.Sprint(w.beside, w.hears) != fmt.Sprint(o.beside, o.hears) {
+				if o == nil || !slices.Equal(w.missing, o.missing) || w.blind != o.blind || w.distrusts != o.distrusts || w.near != o.near || w.asks != o.asks || w.tries != o.tries || w.wrong != o.wrong || w.shown != o.shown || w.needs() != 0 && rides != o.rides || w.sent != o.sent || w.after != o.after || (w.question == nil) != (o.question == nil) || !slices.Equal(w.ready, o.ready) || !slices.Equal(w.page, o.page) || !slices.Equal(w.aside, o.aside) || fmt.Sprint(w.beside, w.hears) != fmt.Sprint(o.beside, o.hears) {
 					t.Fatalf("world %d step %d: session %d differs: %+v\n%+v", worldIndex, step, session, w, o)
 				}
 				if !slices.Equal(w.unseen, o.unseen) || !slices.Equal(w.passed, o.passed) || !slices.Equal(w.damaged, o.damaged) || w.dependency != o.dependency || w.named() != o.named() {
@@ -425,12 +412,4 @@ func runFullReaderSameDecisions(t *testing.T, row *fixedDecisions) {
 		}
 	}
 	t.Log(coverage)
-}
-
-func copiesOf(copies []heldCopy[fullText]) string {
-	all := make([]fullScanCopy, len(copies))
-	for i, each := range copies {
-		all[i] = fullScanCopy{fullText: fullText{Number: each.Number, Before: each.Before}, at: each.at, lost: each.lost}
-	}
-	return fmt.Sprint(all)
 }

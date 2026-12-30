@@ -291,11 +291,7 @@ func (m *Mail[T]) schedule(now time.Time, w *session[T]) {
 		due = earlier(due, w.asked.Add(QuestionHold))
 		if len(w.ready) != 0 {
 			at := later(now.Add(time.Nanosecond), w.ready[0].at.Add(RetryLeast))
-			ready := len(w.ready)
-			if len(w.missing) != 0 {
-				ready--
-			}
-			if GoesOut(ready, 0, len(w.missing) == 0) || w.ready[0].lost {
+			if GoesOut(len(w.proven()), 0, len(w.missing) == 0) || w.ready[0].lost {
 				at = now.Add(time.Nanosecond)
 			}
 			due = earlier(due, at)

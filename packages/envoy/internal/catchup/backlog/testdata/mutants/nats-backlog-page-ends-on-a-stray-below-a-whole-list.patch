@@ -1,0 +1,14 @@
+# nats-backlog-page-ends-on-a-stray-below-a-whole-list: a page ends on a copy below the oldest number of a list that is whole and lacks it.
+# package: ./internal/catchup/backlog/
+# must fail: TestChainPageEndsOnNoStrayBelowAWholeList
+--- a/packages/envoy/internal/catchup/backlog/mail.go
++++ b/packages/envoy/internal/catchup/backlog/mail.go
+@@ -444,7 +444,7 @@
+ }
+ 
+ func (w *session[T]) lacks(number uint64) bool {
+-	return !w.lists(number) && (w.whole || number > w.listed[len(w.listed)-1])
++	return !w.lists(number) && number > w.listed[len(w.listed)-1]
+ }
+ 
+ func (w *session[T]) lists(number uint64) bool {
