@@ -95,12 +95,13 @@ internal/dispatch/docs.(*DecisionStep).restoreIssue
 internal/dispatch/docs.(*Service).SeedStoredVersionForTest
 internal/dispatch/docs.(*Service).backfillAnchorBlock
 internal/dispatch/docs.(*Service).indexOwedDocument
+internal/dispatch/docs.(*Service).lockWindowOwner
 internal/dispatch/docs.(*Service).readEventsAfterCursor
 internal/dispatch/docs.(*Service).recordReconciledExcerpts
+internal/dispatch/docs.(*Service).repairWindowOwner
 internal/dispatch/docs.(*Service).sendEditNotice
 internal/dispatch/docs.(*Service).settleRetiredUnindexedWindows
 internal/dispatch/docs.(*Service).settleRoomWithin
-internal/dispatch/docs.(*Service).windowDocument
 internal/dispatch/docs.(*Service).windowItem
 internal/dispatch/docs.(*roomReread).tryUnderLock
 internal/dispatch/graphcensus.StateOrphanedGone

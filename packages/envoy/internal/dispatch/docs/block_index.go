@@ -713,7 +713,12 @@ var oweDocumentIndexStatement = `
 `
 
 func (s *Service) drainOwedDocument(ctx context.Context, source refs.Owed) (bool, error) {
-	tx, err := s.store.Pool.Begin(ctx)
+	tx, err := s.store.Pool.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		if _, _, err := lockArtifactOwner(ctx, tx, source.ID); !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+		return nil
+	})
 	if err != nil {
 		return false, err
 	}

@@ -310,8 +310,9 @@ func TestTheWorkerLeavesAnIssueWhoseSlotAWriterOfTwoIssuesHolds(t *testing.T) {
 				exec(t, write, `update issues set title = title || ', written' where key = $1`, key)
 			}
 			change(first)
-			w.ReadActivityFrom(fmt.Sprintf(`(select pid, datname, usesysid, backend_type
-				from pg_catalog.pg_stat_activity where pid <> %d)`, txPID(t, write)))
+			w.ReadActivityFrom(fmt.Sprintf(`(select pid, datname, usesysid,
+					case when pid = %d then 'autovacuum worker' else backend_type end as backend_type
+				from pg_catalog.pg_stat_activity)`, txPID(t, write)))
 			var left atomic.Bool
 			w.MetHeldPage(func() { left.Store(true) })
 			ran := async(func() error {
