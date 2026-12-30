@@ -301,7 +301,6 @@ var writingSQLFunctions = map[string]struct{}{
 	"user_threads_message":                                 {},
 	"user_threads_record":                                  {},
 	"workflow_nodes_row_security_propagate":                {},
-	"workflow_run_reports_row_security_propagate":          {},
 	"workflow_sync_step":                                   {},
 	"workflow_sync_step_link":                              {},
 	"workflow_sync_step_node":                              {},

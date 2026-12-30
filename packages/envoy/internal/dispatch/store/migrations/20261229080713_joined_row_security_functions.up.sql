@@ -9637,6 +9637,29 @@ return new;
 end
 $$;
 revoke all on function public.write_suggestions_row_security_stamp() from public;
+create or replace function public.comment_side_table_watermark() returns trigger
+language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
+declare
+  written uuid[] := array[]::uuid[];
+  written_comment uuid;
+  list record;
+begin
+  if tg_op = 'UPDATE' and ((tg_table_name = 'comment_mentions' and not ((to_jsonb(old) - array['project_key']::text[]) is distinct from (to_jsonb(new) - array['project_key']::text[]))) or (tg_table_name = 'comment_deliveries' and not ((to_jsonb(old) - array['project_key', 'target_project_keys', 'target_owner_required', 'target_parties', 'copied_project_keys', 'copied_owner_required', 'copied_parties']::text[]) is distinct from (to_jsonb(new) - array['project_key', 'target_project_keys', 'target_owner_required', 'target_parties', 'copied_project_keys', 'copied_owner_required', 'copied_parties']::text[])))) then return null; end if;
+  if tg_op <> 'INSERT' then
+    written := written || old.comment_id;
+  end if;
+  if tg_op <> 'DELETE' then
+    written := written || new.comment_id;
+  end if;
+  foreach written_comment in array written loop
+    for list in select c.issue_key, c.artifact_id from public.comments c where c.id = written_comment loop
+      perform public.comment_list_mark(list.issue_key, list.artifact_id, written_comment);
+    end loop;
+  end loop;
+  return null;
+end
+$$;
+revoke all on function public.comment_side_table_watermark() from public;
 create or replace function public.agent_sessions_row_security_propagate() returns trigger
 language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
 declare started text[]; passed bigint; tuple_count bigint;
@@ -9940,73 +9963,6 @@ return null;
 end
 $$;
 revoke all on function public.agent_sessions_row_security_propagate() from public;
-create or replace function public.artifact_versions_row_security_propagate() returns trigger
-language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
-declare started text[]; passed bigint;
-begin
-if tg_op = 'INSERT' then
-  if exists (select from public.artifacts held where held.id = new.artifact_id and held.project_key is null) then
-    perform pg_advisory_xact_lock(1129270870, 0);
-  end if;
-if tg_op = 'INSERT' then
-  perform 1 from public.artifacts t, (select (new).*) p where t.project_key is null and p.artifact_id = t.id and p.number = (select max(newest.number) from public.artifact_versions newest where newest.artifact_id = t.id) order by t.id for update of t;
-end if;
-update public.artifacts t set "subject_project" = t."subject_project" from (select (new).*) p where t.project_key is null and p.artifact_id = t.id and p.number = (select max(newest.number) from public.artifact_versions newest where newest.artifact_id = t.id);
-get diagnostics passed = row_count;
-if current_setting('dispatch.key_fill', true) <> '' then
-  perform set_config('dispatch.keys_passed_artifacts', (coalesce(nullif(current_setting('dispatch.keys_passed_artifacts', true), ''), '0')::bigint + passed)::text, true);
-end if;
-update public.artifact_version_forms t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.version_id;
-get diagnostics passed = row_count;
-if current_setting('dispatch.key_fill', true) <> '' then
-  perform set_config('dispatch.keys_passed_artifact_version_forms', (coalesce(nullif(current_setting('dispatch.keys_passed_artifact_version_forms', true), ''), '0')::bigint + passed)::text, true);
-end if;
-else
-  if not (new.project_key is distinct from old.project_key or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.artifact_id is distinct from old.artifact_id or new.number is distinct from old.number or new.id is distinct from old.id) then return null; end if;
-  if old.project_key is null and old.owner is null and (new.project_key is not null or new.owner is not null) then
-    started := array(select fill.table_name from public.key_fills fill where fill.started_at is not null);
-    if not (started && array['artifacts', 'artifact_version_forms']) then return null; end if;
-  end if;
-  perform 1 from public.artifact_versions held where held.ctid = new.ctid for update;
-if (new.project_key is distinct from old.project_key or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.artifact_id is distinct from old.artifact_id or new.number is distinct from old.number) and (started is null or 'artifacts' = any(started)) then
-if (new.project_key is distinct from old.project_key or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.artifact_id is distinct from old.artifact_id or new.number is distinct from old.number or new.id is distinct from old.id) then
-  perform 1 from public.artifacts t, (select (new).*) p where t.project_key is null and p.artifact_id = t.id and p.number = (select max(newest.number) from public.artifact_versions newest where newest.artifact_id = t.id) order by t.id for update of t;
-end if;
-update public.artifacts t set "subject_project" = t."subject_project" from (select (new).*) p where t.project_key is null and p.artifact_id = t.id and p.number = (select max(newest.number) from public.artifact_versions newest where newest.artifact_id = t.id);
-get diagnostics passed = row_count;
-if current_setting('dispatch.key_fill', true) <> '' then
-  perform set_config('dispatch.keys_passed_artifacts', (coalesce(nullif(current_setting('dispatch.keys_passed_artifacts', true), ''), '0')::bigint + passed)::text, true);
-end if;
-end if;
-if (new.artifact_id is distinct from old.artifact_id or new.number is distinct from old.number) and (started is null or 'artifacts' = any(started)) then
-if (new.project_key is distinct from old.project_key or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.artifact_id is distinct from old.artifact_id or new.number is distinct from old.number or new.id is distinct from old.id) then
-  perform 1 from public.artifacts t, (select (old).*) p where t.project_key is null and p.artifact_id = t.id and p.number = (select max(newest.number) from public.artifact_versions newest where newest.artifact_id = t.id) order by t.id for update of t;
-end if;
-update public.artifacts t set "subject_project" = t."subject_project" from (select (old).*) p where t.project_key is null and p.artifact_id = t.id and p.number = (select max(newest.number) from public.artifact_versions newest where newest.artifact_id = t.id);
-get diagnostics passed = row_count;
-if current_setting('dispatch.key_fill', true) <> '' then
-  perform set_config('dispatch.keys_passed_artifacts', (coalesce(nullif(current_setting('dispatch.keys_passed_artifacts', true), ''), '0')::bigint + passed)::text, true);
-end if;
-end if;
-if (new.project_key is distinct from old.project_key or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.id is distinct from old.id) and (started is null or 'artifact_version_forms' = any(started)) then
-update public.artifact_version_forms t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.version_id;
-get diagnostics passed = row_count;
-if current_setting('dispatch.key_fill', true) <> '' then
-  perform set_config('dispatch.keys_passed_artifact_version_forms', (coalesce(nullif(current_setting('dispatch.keys_passed_artifact_version_forms', true), ''), '0')::bigint + passed)::text, true);
-end if;
-end if;
-if (new.id is distinct from old.id) and (started is null or 'artifact_version_forms' = any(started)) then
-update public.artifact_version_forms t set "project_key" = t."project_key" from (select (old).*) p where p.id = t.version_id;
-get diagnostics passed = row_count;
-if current_setting('dispatch.key_fill', true) <> '' then
-  perform set_config('dispatch.keys_passed_artifact_version_forms', (coalesce(nullif(current_setting('dispatch.keys_passed_artifact_version_forms', true), ''), '0')::bigint + passed)::text, true);
-end if;
-end if;
-end if;
-return null;
-end
-$$;
-revoke all on function public.artifact_versions_row_security_propagate() from public;
 create or replace function public.artifacts_row_security_propagate() returns trigger
 language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
 declare started text[]; passed bigint; strayed bigint;
@@ -10107,7 +10063,7 @@ else
   if not (new.subject_project is distinct from old.subject_project or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.id is distinct from old.id or new.project_key is distinct from old.project_key or new.session_id is distinct from old.session_id or new.ref_key is distinct from old.ref_key) then return null; end if;
   if old.subject_project is null and old.owner is null and (new.subject_project is not null or new.owner is not null) then
     started := array(select fill.table_name from public.key_fills fill where fill.started_at is not null);
-    if not (started && array['artifact_versions', 'asks', 'comments', 'check_results', 'definitions', 'going_request_sources', 'refs', 'ask_block_refs', 'block_refs', 'comment_block_refs', 'message_block_refs', 'graph_nodes', 'workflow_tuples', 'graph_tuples', 'embeddings', 'artifact_deletions', 'artifact_retirements', 'artifact_reviews', 'artifact_version_counts', 'check_state_sets', 'check_states', 'comment_list_marks', 'comment_watermarks', 'decision_keeps', 'doc_ask_block_authors', 'doc_closed_edit_sources', 'doc_conditional_edit_queue', 'doc_guarded_ranges', 'doc_pending_authors', 'doc_refused_clients', 'doc_retired_clients', 'document_block_versions', 'document_blocks', 'document_edit_notices', 'document_search', 'embedding_window_states', 'file_text', 'going_events', 'question_document_revisions', 'question_owner_revisions', 'question_version_revisions', 'reference_excerpt_freshness', 'reference_excerpt_owed', 'search_items', 'user_document_reads', 'write_suggestions']) then return null; end if;
+    if not (started && array['artifact_versions', 'asks', 'comments', 'check_results', 'definitions', 'going_request_sources', 'refs', 'ask_block_refs', 'block_refs', 'comment_block_refs', 'message_block_refs', 'graph_nodes', 'workflow_tuples', 'graph_tuples', 'embeddings', 'artifact_deletions', 'artifact_retirements', 'artifact_reviews', 'artifact_version_counts', 'check_state_sets', 'check_states', 'comment_list_marks', 'comment_watermarks', 'decision_keeps', 'doc_ask_block_authors', 'doc_closed_edit_sources', 'doc_conditional_edit_queue', 'doc_guarded_ranges', 'doc_pending_authors', 'doc_refused_clients', 'doc_retired_clients', 'doc_room_state', 'document_block_versions', 'document_blocks', 'document_edit_notices', 'document_search', 'embedding_window_states', 'file_text', 'going_events', 'question_document_revisions', 'question_owner_revisions', 'question_version_revisions', 'reference_excerpt_freshness', 'reference_excerpt_owed', 'search_items', 'user_document_reads', 'write_suggestions']) then return null; end if;
   end if;
   perform 1 from public.artifacts held where held.ctid = new.ctid for update;
 if (new.subject_project is distinct from old.subject_project or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.id is distinct from old.id) and (started is null or 'going_request_sources' = any(started)) then
@@ -10626,6 +10582,20 @@ update public.doc_retired_clients t set "project_key" = t."project_key" from (se
 get diagnostics passed = row_count;
 if current_setting('dispatch.key_fill', true) <> '' then
   perform set_config('dispatch.keys_passed_doc_retired_clients', (coalesce(nullif(current_setting('dispatch.keys_passed_doc_retired_clients', true), ''), '0')::bigint + passed)::text, true);
+end if;
+end if;
+if (new.subject_project is distinct from old.subject_project or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.id is distinct from old.id) and (started is null or 'doc_room_state' = any(started)) then
+update public.doc_room_state t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.artifact_id;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_doc_room_state', (coalesce(nullif(current_setting('dispatch.keys_passed_doc_room_state', true), ''), '0')::bigint + passed)::text, true);
+end if;
+end if;
+if (new.id is distinct from old.id) and (started is null or 'doc_room_state' = any(started)) then
+update public.doc_room_state t set "project_key" = t."project_key" from (select (old).*) p where p.id = t.artifact_id;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_doc_room_state', (coalesce(nullif(current_setting('dispatch.keys_passed_doc_room_state', true), ''), '0')::bigint + passed)::text, true);
 end if;
 end if;
 if (new.subject_project is distinct from old.subject_project or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.id is distinct from old.id) and (started is null or 'document_block_versions' = any(started)) then
@@ -11392,7 +11362,7 @@ else
   if not (new.project_key is distinct from old.project_key or new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.id is distinct from old.id) then return null; end if;
   if (old.project_key is null and new.project_key is not null) or (old.target_project_keys is null and new.target_project_keys is not null and new.project_key is not distinct from old.project_key and new.id is not distinct from old.id) then
     started := array(select fill.table_name from public.key_fills fill where fill.started_at is not null);
-    if not (started && array['refs', 'ask_block_refs', 'block_refs', 'comment_block_refs', 'message_block_refs', 'graph_nodes', 'workflow_tuples', 'graph_tuples', 'check_result_retractions', 'write_suggestions']) then return null; end if;
+    if not (started && array['refs', 'ask_block_refs', 'block_refs', 'comment_block_refs', 'message_block_refs', 'graph_nodes', 'workflow_tuples', 'graph_tuples', 'check_result_retractions', 'check_result_supersessions', 'write_suggestions']) then return null; end if;
   end if;
   perform 1 from public.check_results held where held.ctid = new.ctid for update;
 if (started is null or 'refs' = any(started)) then
@@ -11525,6 +11495,20 @@ update public.check_result_retractions t set "project_key" = t."project_key" fro
 get diagnostics passed = row_count;
 if current_setting('dispatch.key_fill', true) <> '' then
   perform set_config('dispatch.keys_passed_check_result_retractions', (coalesce(nullif(current_setting('dispatch.keys_passed_check_result_retractions', true), ''), '0')::bigint + passed)::text, true);
+end if;
+end if;
+if (started is null or 'check_result_supersessions' = any(started)) then
+update public.check_result_supersessions t set "project_key" = t."project_key" from (select (new).*) p where (p.id = t.later_result_id) or (p.id = t.earlier_result_id);
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_check_result_supersessions', (coalesce(nullif(current_setting('dispatch.keys_passed_check_result_supersessions', true), ''), '0')::bigint + passed)::text, true);
+end if;
+end if;
+if (new.id is distinct from old.id) and (started is null or 'check_result_supersessions' = any(started)) then
+update public.check_result_supersessions t set "project_key" = t."project_key" from (select (old).*) p where (p.id = t.later_result_id) or (p.id = t.earlier_result_id);
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_check_result_supersessions', (coalesce(nullif(current_setting('dispatch.keys_passed_check_result_supersessions', true), ''), '0')::bigint + passed)::text, true);
 end if;
 end if;
 if (started is null or 'write_suggestions' = any(started)) then
@@ -12967,11 +12951,6 @@ update public.question_owner_revisions t set "project_key" = t."project_key" fro
 get diagnostics passed = row_count;
 if current_setting('dispatch.key_fill', true) <> '' then
   perform set_config('dispatch.keys_passed_question_owner_revisions', (coalesce(nullif(current_setting('dispatch.keys_passed_question_owner_revisions', true), ''), '0')::bigint + passed)::text, true);
-end if;
-update public.search_coverage_issues t set "project_key" = t."project_key" from (select (new).*) p where p.key = t.key;
-get diagnostics passed = row_count;
-if current_setting('dispatch.key_fill', true) <> '' then
-  perform set_config('dispatch.keys_passed_search_coverage_issues', (coalesce(nullif(current_setting('dispatch.keys_passed_search_coverage_issues', true), ''), '0')::bigint + passed)::text, true);
 end if;
 end if;
 return null;
