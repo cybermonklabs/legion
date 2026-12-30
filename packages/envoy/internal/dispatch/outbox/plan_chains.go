@@ -102,7 +102,7 @@ func planChains(events []*batchEvent) []*chain {
 				}
 				continue
 			}
-			key := dest.key()
+			key := dest.key(); if event.privateAtWrite != nil && *event.privateAtWrite { key += ".private" }
 			if !event.due {
 				if _, ok := blocked[event.owner][key]; !ok {
 					blocked[event.owner][key] = blocker{until: event.nextAttempt}
