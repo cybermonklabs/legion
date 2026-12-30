@@ -144,6 +144,7 @@ type closeOrder struct {
 	row   int
 	route closeRoute
 	moves []string
+	shown string
 	stale bool
 }
 
@@ -244,6 +245,10 @@ func (p *parentWaitsTree) closeChild(tree *orderTree, holdParent bool) {
 			for _, status := range tree.order.moves {
 				tree.moveEvents = append(tree.moveEvents, p.front.move(tree.child, status, busPerson, true).ID)
 			}
+			if tree.order.shown != "" {
+				architect := map[string]any{"kind": "session", "id": tree.architect.session}
+				tree.moveEvents = append(tree.moveEvents, p.front.move(tree.child, tree.order.shown, architect, true).ID)
+			}
 		}
 		p.front.mu.Unlock()
 	}
@@ -269,7 +274,7 @@ func (p *parentWaitsTree) heldAs(tree *orderTree, when string, child, parent map
 	}
 	for _, key := range []string{tree.child, tree.root} {
 		if got := p.front.fatesOf(key); !maps.EqualFunc(got, want[key], slices.Equal[[]int64]) {
-			p.t.Fatalf("row %d: %s, the stand-in's held events of %s were %v, want %v (echo %d, close %d, person's moves %v)",
+			p.t.Fatalf("row %d: %s, the stand-in's held events of %s were %v, want %v (echo %d, close %d, moves after the close %v)",
 				tree.order.row, when, key, got, want[key], tree.echoEvent, tree.closeEvent, tree.moveEvents)
 		}
 	}
@@ -399,7 +404,7 @@ func (p *parentWaitsTree) finish(trees []*orderTree, control controlTree, restar
 func (p *parentWaitsTree) closedAgain(tree *orderTree) {
 	p.t.Helper()
 	var closes []treeClose
-	testwait.Eventually(p.t, fmt.Sprintf("row %d: the daemon's close of %s again after the person's %v", tree.order.row, tree.child, tree.order.moves), func() bool {
+	testwait.Eventually(p.t, fmt.Sprintf("row %d: the daemon's close of %s again after the person's %v and the architect's %q", tree.order.row, tree.child, tree.order.moves, tree.order.shown), func() bool {
 		closes = slices.DeleteFunc(p.front.closesOf(tree.child), func(asked treeClose) bool { return asked.Code != "" })
 		return len(closes) == 2
 	})
@@ -407,8 +412,8 @@ func (p *parentWaitsTree) closedAgain(tree *orderTree) {
 		p.t.Fatalf("row %d: the closes of %s = %+v, want the second at a later revision than the first", tree.order.row, tree.child, closes)
 	}
 	p.noBlanketWait(tree.root)
-	p.note("read back: row %d's person moved %s to %s after its close; its task stands passed, so the daemon asked Dispatch to close it again at revision %d, and %s kept its slot",
-		tree.order.row, tree.child, tree.order.moves[len(tree.order.moves)-1], closes[1].Expected, tree.root)
+	p.note("read back: row %d's person moved %s to %v after its close and its architect showed %q; its task stands passed, so the daemon asked Dispatch to close it again at revision %d, and %s kept its slot",
+		tree.order.row, tree.child, tree.order.moves, tree.order.shown, closes[1].Expected, tree.root)
 }
 
 func (p *parentWaitsTree) requestedWork(tree *orderTree) {
@@ -520,11 +525,12 @@ func TestTheParentsWorkThroughEachStreamOrderOfItsChildsCloseLive(t *testing.T) 
 // daemon's request, after an earlier release's own testing write of the child, and the daemon stops
 // before either event reaches it. Row 4's events reach the stream while the daemon is down. Rows 5 to
 // 7 never reach the stream: the boot's listing and the child's history carry them, with a person's
-// move to in_progress (row 6) or a round trip back to testing (row 7) after the close. The case checks
-// which held events of the child and its parent the stand-in sent or discarded. A person's move
-// leaves the child's passed task standing, so the daemon asks Dispatch to close the child again. Each
-// parent keeps its slot and preceding attempt, and its declared consumer starts once, after the
-// child's last close.
+// move to in_progress after the close (row 6), and in row 7 the architect that manages the child, the
+// session that released it, then moves it to testing, a display stage no person writes (R47). The case checks which held events of
+// the child and its parent the stand-in sent or discarded. A person's move to in_progress requests no
+// new work, and neither it nor the display stage changes the child's passed task, so the daemon asks
+// Dispatch to close the child again. Each parent keeps its slot and preceding attempt, and its
+// declared consumer starts once, after the child's last close.
 //
 //nolint:paralleltest // a live proof on the one NATS server LEGION_E2E_NATS_URL names, whose stream ENVOY_NOTIFICATIONS it creates.
 func TestTheParentsWorkThroughARestartAroundItsChildsCloseLive(t *testing.T) {
@@ -533,7 +539,7 @@ func TestTheParentsWorkThroughARestartAroundItsChildsCloseLive(t *testing.T) {
 		{row: 4, route: streamWhileDown},
 		{row: 5, route: historyOnly},
 		{row: 6, route: historyOnly, moves: []string{"in_progress"}},
-		{row: 7, route: historyOnly, moves: []string{"in_progress", "testing"}},
+		{row: 7, route: historyOnly, moves: []string{"in_progress"}, shown: "testing"},
 	})
 	p.boot()
 	p.step("step1-each-child-runs-and-each-premature-close-is-refused", func() { p.childRunning(trees, control) })
@@ -562,13 +568,14 @@ func TestTheParentsWorkThroughARestartAroundItsChildsCloseLive(t *testing.T) {
 // daemon's request, after an earlier release's own testing write of the child, and the daemon stops
 // before either event reaches it. Rows 8 and 9 list the child at the boot as it stood before its
 // close; its events reach the stream while the daemon is down (row 8) or only after the boot applied
-// the listing (row 9). Rows 10 to 12 list the child as it stands after the close: a person's round
-// trip whose events reach the stream after the boot (row 10) or never (row 11), or the close over the
-// earlier echo, whose events reach the stream after the boot (row 12). The case checks which held
-// events of the child and its parent the stand-in sent or discarded. A person's move leaves the
-// child's passed task standing, so the daemon asks Dispatch to close the child again. Each parent
-// keeps its slot and preceding attempt, and its declared consumer starts once, after the child's last
-// close.
+// the listing (row 9). Rows 10 to 12 list the child as it stands after the close: a person's move to
+// in_progress, then the architect that manages the child, the session that released it, moves it to
+// testing, a display stage no person writes (R47); those events reach the stream after the boot (row 10) or never (row 11), or the close
+// over the earlier echo, whose events reach the stream after the boot (row 12). The case checks which
+// held events of the child and its parent the stand-in sent or discarded. A person's move to
+// in_progress requests no new work, and neither it nor the display stage changes the child's passed
+// task, so the daemon asks Dispatch to close the child again. Each parent keeps its slot and preceding
+// attempt, and its declared consumer starts once, after the child's last close.
 //
 //nolint:paralleltest // a live proof on the one NATS server LEGION_E2E_NATS_URL names, whose stream ENVOY_NOTIFICATIONS it creates.
 func TestTheParentsWorkThroughABootListingAroundItsChildsCloseLive(t *testing.T) {
@@ -576,8 +583,8 @@ func TestTheParentsWorkThroughABootListingAroundItsChildsCloseLive(t *testing.T)
 	control, trees := p.treesFor([]closeOrder{
 		{row: 8, route: streamWhileDown, stale: true},
 		{row: 9, route: afterTheBoot, stale: true},
-		{row: 10, route: afterTheBoot, moves: []string{"in_progress", "testing"}},
-		{row: 11, route: historyOnly, moves: []string{"in_progress", "testing"}},
+		{row: 10, route: afterTheBoot, moves: []string{"in_progress"}, shown: "testing"},
+		{row: 11, route: historyOnly, moves: []string{"in_progress"}, shown: "testing"},
 		{row: 12, route: afterTheBoot},
 	})
 	p.boot()
