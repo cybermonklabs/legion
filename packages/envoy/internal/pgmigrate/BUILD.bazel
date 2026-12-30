@@ -5,7 +5,6 @@ go_library(
     srcs = [
         "baseline.go",
         "concurrent_index_scan.go",
-        "doc.go",
         "edits.go",
         "identity.go",
         "lock.go",
