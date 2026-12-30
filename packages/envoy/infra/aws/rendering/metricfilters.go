@@ -86,17 +86,16 @@ var ListenerLogSignals = []LogSignal{
 		filters: []struct{ name, pattern string }{
 			{"reconnect-hooks-stalled-filter", `[date=%^\d{4}/\d{2}/\d{2}$%, time=%^\d{2}:\d{2}:\d{2}$%, level=ERROR, w1=envoy, w2=nats, w3=reconnect, w4=hooks, w5=have, w6=not, w7=succeeded, ...]`},
 		},
-		description: "An Envoy listener's KV watch rebuild has not succeeded for a minute after a NATS " +
-			"reconnect (`envoy nats reconnect hooks have not succeeded`): its interest, role-claim, " +
-			"session and CI caches no longer follow their buckets and serve what they last held, and " +
-			"`/healthz` reports this as 200 `degraded` naming `KV watch rebuild` — deliberately not a " +
-			"503, which would replace the only task into the same failing rebuild with empty caches. " +
-			"The bus keeps retrying the rebuild with backoff. Read the line's `error` in %s for the " +
-			"failing bucket read: typically a JetStream that refuses or does not answer consumer " +
-			"creation for the KV streams. The stall may instead be the fixed naming mode's read of " +
-			"the cutover marker (`envoy.bucket` in `envoy_session_consumers`), on the session " +
-			"consumers' own connection: `/healthz` names each that stalls, `KV watch rebuild` or " +
-			"`cutover marker read` with that bucket and key.",
+		description: "A NATS connection of an Envoy listener has reconnect hooks that have not all succeeded for " +
+			"a minute (`envoy nats reconnect hooks have not succeeded`). `/healthz` names what failed: " +
+			"`KV watch rebuild`, `cutover marker read`, or both. While the rebuild fails, the interest, " +
+			"role-claim, session and CI caches no longer follow their buckets and serve what they last held. " +
+			"The marker read is the fixed naming mode's read of `envoy.bucket` in `envoy_session_consumers`, " +
+			"on the session consumers' own connection. `/healthz` stays 200 `degraded`, " +
+			"deliberately not a 503, which would replace the only task into the same failure with empty " +
+			"caches. The bus keeps retrying the failed hooks with backoff. Read the line's `error` in %s for " +
+			"each failing bucket read: typically a JetStream that refuses or does not answer consumer " +
+			"creation for the KV streams.",
 	},
 	{
 		alarm:  "stream-subject-dropped",
