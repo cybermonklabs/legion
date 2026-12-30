@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package docs
 
 import (
@@ -18,7 +20,6 @@ import (
 
 const (
 	limitedText   = "Kept paragraph.\n"
-	limitedAsk    = "\n:::ask{#malformed urgency=\"med\" multiple=\"false\"}\nShip it?\n\n- Ship: Release it\n- Hold: Wait\n:::\n"
 	typedThree    = "Typed one.\n\nTyped two.\n\nTyped three.\n"
 	testItemLimit = 1024
 )
@@ -232,14 +233,6 @@ func (full limitedDocument) changeStored(change func(*crdt.Transaction, *crdt.YX
 	full.t.Helper()
 	if err := AppendStoredChangeForTest(full.t.Context(), full.database, full.id, change); err != nil {
 		full.t.Fatal(err)
-	}
-}
-
-func emptyMalformedOption(tree *pmdoc.Node) {
-	for _, block := range tree.Children {
-		if block.ID() == "malformed" {
-			block.Children[1].Children[0].Children[0].Children = nil
-		}
 	}
 }
 

@@ -975,3 +975,13 @@ func peerEditUpdate(room *crdt.Doc, edit func(*pmdoc.Node) *pmdoc.Node) (*crdt.D
 	}
 	return peer, update, nil
 }
+
+const limitedAsk = "\n:::ask{#malformed urgency=\"med\" multiple=\"false\"}\nShip it?\n\n- Ship: Release it\n- Hold: Wait\n:::\n"
+
+func emptyMalformedOption(tree *pmdoc.Node) {
+	for _, block := range tree.Children {
+		if block.ID() == "malformed" {
+			block.Children[1].Children[0].Children[0].Children = nil
+		}
+	}
+}

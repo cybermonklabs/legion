@@ -231,11 +231,13 @@ func TestCountingADocumentsItemsBeforeAWriteEnds(t *testing.T) {
 					cancel()
 					return
 				}
-				doc.Transact(func(transaction *crdt.Transaction) { FillItemsForTest(transaction, fmt.Sprint("edit", counts), 1) })
+				doc.Transact(func(transaction *crdt.Transaction) {
+					transaction.GetMap("items").Set(transaction, fmt.Sprint("edit", counts), true)
+				})
 			}}
 
 			err := service.transactWithinItemLimit(ctx, doc, func(transaction *crdt.Transaction) error {
-				FillItemsForTest(transaction, "write", 1)
+				transaction.GetMap("items").Set(transaction, "write", true)
 				return nil
 			}, nil)
 
