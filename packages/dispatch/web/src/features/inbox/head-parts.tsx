@@ -19,7 +19,7 @@ import { referenceTriggerProps } from "../refs/reference-trigger";
 import type { DispatchReferenceRoute } from "../refs/routes";
 import { WorkspaceLink } from "../refs/WorkspaceLink";
 import { type AssignFacts, HeadAssign } from "./AssignToMe";
-import { DismissControl, useMutedInDone } from "./DismissControl";
+import { DismissControl, RowDismissContext, useMutedInDone } from "./DismissControl";
 import { AskMoreMenu } from "./head-more";
 import type { InboxListRow } from "./list-row";
 import { MarkCheckbox, ThreadMarkCheckbox } from "./MarkCheckbox";
@@ -384,7 +384,8 @@ export function HeadControlsPlace({ drawn }: { drawn: DrawnHead }): ReactNode {
   const inReadingView = useContext(ReadingViewSlotsContext) !== null;
   const { controlsRef, head, refusalHost } = drawn;
   const { actions, mark, replied, status, urgency } = head;
-  const { assign, dismiss, more, mute, snooze } = actions;
+  const { assign, more, mute, snooze } = actions;
+  const dismiss = useContext(RowDismissContext) === undefined ? undefined : actions.dismiss;
   const muted = useMutedInDone(dismiss);
   const muteInMenu = dismiss !== undefined && mute?.inMenu === true;
   const inIssue = head.issue !== undefined;

@@ -6,6 +6,7 @@ import {
   createComment,
   createIssue,
   createIssueArtifact,
+  createMessage,
   createProject,
   editArtifact,
   getInbox,
@@ -28,6 +29,7 @@ import { drawer } from "./inbox-drawer";
 import {
   DONE,
   dragDividerTo,
+  firstWordPlace,
   headControls,
   inboxPane,
   inboxRow,
@@ -35,7 +37,15 @@ import {
   readingView,
   selectRow,
 } from "./inbox-pane";
-import { asSession, replyRowId, seedAskThread, THREAD_SESSION } from "./inbox-threads";
+import {
+  agentRowId,
+  asSession,
+  holdReadMarks,
+  replyRowId,
+  seedAgentThread,
+  seedAskThread,
+  THREAD_SESSION,
+} from "./inbox-threads";
 import { TYPEFACE } from "./issue-page-typeface";
 import { openInboxDrawer } from "./pick-writes";
 import { sql } from "./psql";
@@ -2001,6 +2011,173 @@ for (const width of [1440, 390]) {
     await expect(failure).toHaveCount(0);
     await expect(card.getByRole("radio", { name: "One hour" })).toBeChecked();
   });
+}
+
+const SUBJECT = "Which server should be restarted?";
+const SPARE_FIRST = "Restart the spare first.";
+const LONG_SUBJECT = `${SUBJECT}\n\n${REPLY_WORDS}\n\n1. The primary, which holds the lease.\n2. The spare.`;
+
+type ThreadKind = "agent" | "ask" | "comment" | "message";
+
+interface SeededThread {
+  readonly failure: string;
+  readonly id: string;
+  readonly read: string;
+  readonly row: string;
+}
+
+async function seedThread(
+  kind: ThreadKind,
+  first: string,
+  replies: readonly string[]
+): Promise<SeededThread> {
+  await setLiveSessions([THREAD_SESSION]);
+  await createProject({ key: "SUBJ", name: "Subject" });
+  const { key } = await createIssue({ project: "SUBJ", title: "Restart runbook" });
+  const failure = `Could not load this ${kind === "agent" ? "conversation" : "thread"}.`;
+  if (kind === "agent") {
+    const id = await seedAgentThread({ body: first, replies });
+    const read = `/api/v1/agents/${THREAD_SESSION.session_id}/messages`;
+    return { failure, id, read, row: agentRowId(id) };
+  }
+  if (kind === "ask") {
+    const id = await seedAskThread(key, first, replies.join("\n\n"));
+    return { failure, id, read: `/api/v1/asks/${id}`, row: replyRowId(id) };
+  }
+  if (kind === "comment") {
+    const { id } = await createComment(key, { body: first });
+    for (const body of replies) await createComment(key, { body, reply_to: id }, asSession());
+    return { failure, id, read: `/api/v1/comments/${id}`, row: replyRowId(id) };
+  }
+  const { id } = await createMessage(key, { body: first });
+  for (const body of replies) await createMessage(key, { body, in_reply_to: id }, asSession());
+  return { failure, id, read: `/api/v1/issues/${key}/messages/${id}`, row: replyRowId(id) };
+}
+
+async function openHeldThread(
+  page: Page,
+  width: number,
+  thread: SeededThread,
+  answer: (route: Route) => Promise<void>
+): Promise<Locator> {
+  await holdReadMarks(page);
+  await page.route(
+    (url) => url.pathname === thread.read,
+    (route) => (route.request().method() === "GET" ? answer(route) : route.fallback())
+  );
+  await page.setViewportSize({ height: 900, width });
+  await page.goto(INBOX);
+  await selectRow(page, thread.row);
+  return width >= 1024 ? inboxPane(page) : readingView(page);
+}
+
+async function expectSubjectOnce(pane: Locator, at: string): Promise<void> {
+  const heading = pane.getByRole("heading", { level: 2 });
+  await expect(heading, `${at}: the level-two headings`).toHaveCount(1);
+  await expect(heading, `${at}: the heading's words`).toHaveText(SUBJECT);
+  await expect(
+    pane.locator(":not(.sr-only)").and(pane.getByText(SUBJECT, { exact: true })),
+    `${at}: the subject to the eye`
+  ).toHaveCount(1);
+}
+
+for (const kind of ["comment", "message", "agent", "ask"] as const) {
+  for (const width of [1440, 390]) {
+    // SLOW(>=2s): one thread seeded, its read refused through the client's own retries, then let through.
+    test(`at ${width} px ${kind === "ask" ? "an answered question's thread" : `the thread of ${kind === "agent" ? "an agent message" : `a ${kind}`}`} that cannot be read shows its subject over the error, and Retry brings the conversation${width < 1024 ? " @phone" : ""}`, async ({
+      page,
+    }) => {
+      const thread = await seedThread(kind, SUBJECT, [SPARE_FIRST]);
+      let refuses = true;
+      const pane = await openHeldThread(page, width, thread, (route) =>
+        refuses
+          ? route.fulfill({
+              json: { code: "OVERLOADED", error: "the detail read is refused" },
+              status: 503,
+            })
+          : route.fallback()
+      );
+      const failure = pane.getByRole("alert").filter({ hasText: thread.failure });
+      await expect(failure).toBeVisible({ timeout: 30_000 });
+      await expect(pane.getByText(SUBJECT, { exact: true }).last()).toBeVisible();
+      const at = `${width} px, ${kind}`;
+      await expectSubjectOnce(pane, `${at}, refused`);
+      const before = await firstWordPlace(pane, SUBJECT);
+      expect(
+        (await boxOf(failure, "the error")).top,
+        `${at}: the error stands under the subject`
+      ).toBeGreaterThan(before.top);
+      const shot = test.info().outputPath(`${kind}-${width}-refused.png`);
+      await page.screenshot({ path: shot });
+      await test
+        .info()
+        .attach(`${kind}-${width}-refused`, { contentType: "image/png", path: shot });
+
+      refuses = false;
+      await failure.getByRole("button", { name: "Retry" }).click();
+      await expect(pane.getByText(SPARE_FIRST, { exact: true })).toBeVisible();
+      await expect(failure).toHaveCount(0);
+      await expect(pane.getByRole("textbox", { name: /^(Reply|Comment)$/ })).toBeVisible();
+      await expectSubjectOnce(pane, `${at}, read again`);
+      if (kind !== "ask") {
+        expect(
+          await firstWordPlace(pane, SUBJECT),
+          `${at}: the subject's place after Retry`
+        ).toEqual(before);
+      }
+    });
+  }
+}
+
+const SUBJECT_PARTS = {
+  card: CARD_PARTS.card,
+  head: CARD_PARTS.head,
+  kind: CARD_PARTS.kind,
+  "the subject": "[data-inbox-thread-turn] .dispatch-markdown > p:first-child",
+} as const;
+
+const TWO_REPLIES = [SPARE_FIRST, "Then restart the primary."];
+
+for (const { kind, replies } of [
+  { kind: "comment", replies: TWO_REPLIES },
+  { kind: "comment", replies: [SPARE_FIRST] },
+  { kind: "message", replies: TWO_REPLIES },
+  { kind: "agent", replies: TWO_REPLIES },
+] as const) {
+  for (const width of [1440, 1024, 390]) {
+    // SLOW(>=2s): one thread seeded, its read held while the subject is drawn, then let go.
+    test(`at ${width} px the subject of ${kind === "agent" ? "an agent message" : `a ${kind}`} with ${replies.length === 1 ? "one reply" : "two replies"} stands at one place from its first drawing, while its thread's read is held, to the drawn conversation${width < 1024 ? " @phone" : ""}`, async ({
+      page,
+    }) => {
+      const thread = await seedThread(kind, LONG_SUBJECT, replies);
+      const gate = Promise.withResolvers<void>();
+      await watchParts(page, SUBJECT_PARTS);
+      const pane = await openHeldThread(page, width, thread, async (route) => {
+        await gate.promise;
+        await route.fallback();
+      });
+      const at = `${width} px, ${kind}, ${replies.length} replies`;
+      const opening = pane.getByRole("status", { name: /^Opening the/ });
+      await expect(opening).toBeVisible();
+      await expectSubjectOnce(pane, `${at}, held`);
+      await twoFrames(page);
+      const before = await firstWordPlace(pane, SUBJECT);
+      const held = Object.keys(await drawnParts(page));
+      expect(held, `${at}: the parts drawn while the read is held`).toContain("the subject");
+      gate.resolve();
+      await expect(pane.getByText(SPARE_FIRST, { exact: true })).toBeVisible();
+      await expect(opening).toHaveCount(0);
+      await expectSubjectOnce(pane, `${at}, drawn`);
+      const drawn = await settledParts(page, at);
+      expectOnePlaceEach(
+        Object.fromEntries(Object.entries(drawn).filter(([part]) => held.includes(part))),
+        at
+      );
+      expect(await firstWordPlace(pane, SUBJECT), `${at}: the subject's first word`).toEqual(
+        before
+      );
+    });
+  }
 }
 
 const SENT = "Noted: the mirror keeps the lease.";

@@ -41,6 +41,25 @@ export function readingViewOf(page: Page, id: string): Locator {
   return readingView(page).and(page.locator(`[data-inbox-reading-row="${id}"]`));
 }
 
+export async function firstWordPlace(
+  pane: Locator,
+  line: string
+): Promise<{ left: number; top: number }> {
+  return pane.evaluate((frame, shown) => {
+    const texts = document.createTreeWalker(frame, NodeFilter.SHOW_TEXT);
+    for (let text = texts.nextNode(); text !== null; text = texts.nextNode()) {
+      if (!text.nodeValue?.startsWith(shown)) continue;
+      if (text.parentElement?.closest(".sr-only") != null) continue;
+      const word = document.createRange();
+      word.setStart(text, 0);
+      word.setEnd(text, shown.indexOf(" "));
+      const { left, top } = word.getBoundingClientRect();
+      return { left, top };
+    }
+    throw new Error(`"${shown}" is not drawn`);
+  }, line);
+}
+
 export function paneScroller(page: Page): Locator {
   return inboxPane(page).getByTestId("inbox-pane-scroller");
 }
