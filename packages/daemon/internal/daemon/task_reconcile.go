@@ -229,7 +229,6 @@ func (q *taskIssueQueue) reconcile(ctx context.Context, hint intake.IssueHint) e
 		}
 	}
 	var resumed bool
-	var lifecycleFact *intake.DispatchIssue
 	readEvent := q.reconcileEventReader()
 	if snapshot.Project == q.work.dispatchProject {
 		before := snapshot.Revision
@@ -253,18 +252,6 @@ func (q *taskIssueQueue) reconcile(ctx context.Context, hint intake.IssueHint) e
 				return err
 			}
 		}
-		var change intake.TaskIssueLifecycle
-		readLifecycle := func() error {
-			if lifecycleFact != nil {
-				return nil
-			}
-			transition, fact, err := intake.ReadTaskIssueLifecycle(ctx, readEvent, hint)
-			if err != nil {
-				return err
-			}
-			change, lifecycleFact = transition, &fact
-			return nil
-		}
 		switch {
 		case hint.Kind == intake.StopReachedEventType && snapshot.Status == record.DoneStatus:
 			q.work.log.Info("issue worker: a stop notice reached an issue Dispatch shows done; it applies nothing",
@@ -274,10 +261,11 @@ func (q *taskIssueQueue) reconcile(ctx context.Context, hint intake.IssueHint) e
 		case hint.Kind == "artifact.approved" && snapshot.Open && snapshot.Plan != nil:
 			err = q.noticeVerificationBranchEntries(ctx, snapshot, hint, readEvent)
 		case hint.Kind == "issue.closed" && hint.ParentChanged && snapshot.Parent == nil && snapshot.Status == record.DoneStatus:
-			if err := readLifecycle(); err != nil {
-				return err
+			_, fact, readErr := intake.ReadTaskIssueLifecycle(ctx, readEvent, hint)
+			if readErr != nil {
+				return readErr
 			}
-			err = q.applyTaskCloseFact(ctx, snapshot, hint.Event, *lifecycleFact)
+			err = q.applyTaskCloseFact(ctx, snapshot, hint.Event, fact)
 		case snapshot.Parent == nil && (hint.Kind == "result.retracted" || snapshot.Status == record.DoneStatus &&
 			(hint.Kind == "issue.closed" || hint.Kind == "result.recorded")):
 			err = q.applyTaskCloseObservation(ctx, hint, snapshot, readEvent)
@@ -285,10 +273,11 @@ func (q *taskIssueQueue) reconcile(ctx context.Context, hint intake.IssueHint) e
 			snapshot.Status == record.DoneStatus && hint.Kind == "result.recorded"):
 			err = q.applyTaskChildResult(ctx, snapshot, hint, readEvent)
 		case hint.Lifecycle && !resumed:
-			if err := readLifecycle(); err != nil {
-				return err
+			change, fact, readErr := intake.ReadTaskIssueLifecycle(ctx, readEvent, hint)
+			if readErr != nil {
+				return readErr
 			}
-			resumed, err = q.applyLifecycleEvent(ctx, snapshot, hint, change, *lifecycleFact)
+			resumed, err = q.applyLifecycleEvent(ctx, snapshot, hint, change, fact)
 		case !hint.Lifecycle && taskSnapshotStops(snapshot):
 			// A read that shows a stop no delivered event applied takes it from the current facts (R53).
 			err = q.recoverTaskStopFromRead(ctx, snapshot)
@@ -315,7 +304,8 @@ func (q *taskIssueQueue) reconcile(ctx context.Context, hint intake.IssueHint) e
 			}
 		}
 		if hint.ParentChanged {
-			if err := readLifecycle(); err != nil {
+			change, _, err := intake.ReadTaskIssueLifecycle(ctx, readEvent, hint)
+			if err != nil {
 				return err
 			}
 			if change.ParentChanged {
@@ -354,7 +344,7 @@ func (q *taskIssueQueue) reconcile(ctx context.Context, hint intake.IssueHint) e
 	if err := q.applyApprovalHandover(ctx, hint, readEvent); err != nil {
 		return errors.Join(err, foldErr)
 	}
-	if err := q.work.recordEventPriorities(ctx, snapshot, hint, lifecycleFact, readEvent); err != nil {
+	if err := q.work.recordEventPriorities(ctx, snapshot, hint, readEvent); err != nil {
 		return errors.Join(err, foldErr)
 	}
 	return errors.Join(q.apply(ctx, snapshot, hint), foldErr)

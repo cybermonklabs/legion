@@ -336,6 +336,9 @@ func TestNativeChildRestoringItsParentReadsTheTodoEventOnce(t *testing.T) {
 			if got := readIssue(t, pool, nativeParkChild); got == nil || got.Priority != record.P1 || !got.Resolved.Known || got.Resolved.Priority != record.P1 {
 				t.Fatalf("child after reconciling the restoring edit = %+v, want own and resolved priority P1", got)
 			}
+			if !queue.work.priorityReads.newerThan(nativeParkChild, hint.Revision-1) {
+				t.Errorf("priority processing did not record revision %d for %s", hint.Revision, nativeParkChild)
+			}
 			requireQueuedRootWake(t, queue, queued)
 		})
 	}
