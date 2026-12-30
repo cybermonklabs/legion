@@ -68,12 +68,13 @@ printf '%s\n' "${GORACE:-}"
 printf '{"complete":true}\n' > "$LEGION_GO_CASE_RECORD"
 SH
 chmod +x "$work/race-env"
-if [[ $(env -u GORACE "$wrapper" "$work/race-env") != atexit_sleep_ms=0 ]]; then
+mkdir -p "$work/race-unset/casecap" "$work/race-kept/casecap" "$work/race-added/casecap"
+if [[ $(env -u GORACE TEST_UNDECLARED_OUTPUTS_DIR="$work/race-unset" "$wrapper" "$work/race-env") != atexit_sleep_ms=0 ]]; then
   echo 'inner inherited the race runtime exit delay instead of the wrapper default' >&2
   exit 1
 fi
-[[ $(GORACE='halt_on_error=1 atexit_sleep_ms=40' "$wrapper" "$work/race-env") == 'halt_on_error=1 atexit_sleep_ms=40' ]]
-[[ $(GORACE=halt_on_error=1 "$wrapper" "$work/race-env") == 'halt_on_error=1 atexit_sleep_ms=0' ]]
+[[ $(GORACE='halt_on_error=1 atexit_sleep_ms=40' TEST_UNDECLARED_OUTPUTS_DIR="$work/race-kept" "$wrapper" "$work/race-env") == 'halt_on_error=1 atexit_sleep_ms=40' ]]
+[[ $(GORACE=halt_on_error=1 TEST_UNDECLARED_OUTPUTS_DIR="$work/race-added" "$wrapper" "$work/race-env") == 'halt_on_error=1 atexit_sleep_ms=0' ]]
 
 TEST_UNDECLARED_OUTPUTS_DIR=$work/outputs setsid "$wrapper" --check "$work/check" "$work/late-inner" > "$work/out" &
 outer=$!
