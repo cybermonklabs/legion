@@ -183,10 +183,6 @@ func (h *mergeBotRuntime) artifact(run runtimeRun) (int64, string, []byte) {
 	return 0, "", nil
 }
 
-// identifiedBEP adds the command identity that every CI event stream carries: ci.yaml's
-// --repo_env flags and home-rc.sh's COMMIT_SHA. A staging command must name its tested
-// commit and staging base before its failures can explain the staging (#15084).
-// The "unstamped" failure keeps the stream without them.
 func (h *mergeBotRuntime) identifiedBEP(run runtimeRun, evidence string) string {
 	if h.scenario.Failure == "unstamped" {
 		return evidence
@@ -200,8 +196,6 @@ func (h *mergeBotRuntime) identifiedBEP(run runtimeRun, evidence string) string 
 	return started + "\n" + string(options) + "\n" + string(metadata) + "\n" + rest
 }
 
-// stagingBase is the base that ci.yaml's "Find the comparison base" gives a staging push:
-// the first parent of the oldest commit of its first-parent chain that main does not hold.
 func (h *mergeBotRuntime) stagingBase(head string) string {
 	chain, err := h.bareGit("rev-list", "--first-parent", head, "--not", "refs/heads/main")
 	commits := strings.Fields(chain)
