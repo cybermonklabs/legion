@@ -6,6 +6,7 @@ import { type AgentStreamFrame, DELIVERY_CAPABILITIES } from "@legion/contracts"
 import { type FakeSession, setLiveSessions } from "./agents";
 import { publishAgentStreamFrame } from "./api";
 import { frontLiveView } from "./live-views";
+import { readPresses } from "./press-areas";
 import { expect, type Locator, test } from "./test";
 import { asUser } from "./users";
 
@@ -134,9 +135,7 @@ async function expectOneLine(row: Locator): Promise<void> {
   );
 }
 
-test("a command's row and an edit's row each read as one line, and open to the command's output and the edit's changed lines", async ({
-  browser,
-}) => {
+async function seedImporter(): Promise<FakeSession> {
   const session: FakeSession = {
     capabilities: [...DELIVERY_CAPABILITIES],
     dir: "/workspaces/importer",
@@ -152,6 +151,13 @@ test("a command's row and an edit's row each read as one line, and open to the c
     { frames: frames(Date.now()), session_id: session.session_id, v: 1 },
     "replay"
   );
+  return session;
+}
+
+test("a command's row and an edit's row each read as one line, and open to the command's output and the edit's changed lines", async ({
+  browser,
+}) => {
+  const session = await seedImporter();
   const context = await asUser(browser, "alice");
   const page = await context.newPage();
   const errors: string[] = [];
@@ -191,6 +197,39 @@ test("a command's row and an edit's row each read as one line, and open to the c
     await context.close();
   }
 });
+
+for (const width of [1280, 390]) {
+  // SLOW(>=2s): a sign-in on a touch screen and a load of the live view with two tool calls.
+  test(`by touch at ${width} px, the "raw" of a tool call takes a 44 px press that covers no words and meets no other control, open and folded`, async ({
+    browser,
+  }) => {
+    const session = await seedImporter();
+    const context = await asUser(browser, "alice", {
+      hasTouch: true,
+      viewport: { height: 900, width },
+    });
+    try {
+      const page = await context.newPage();
+      await page.goto(`/agents/${session.session_id}/live`);
+      const command = frontLiveView(page).getByTestId("agent-tool-call").first();
+      await command.getByTestId("agent-tool-header").tap();
+      const raw = command.getByRole("button", { exact: true, name: "raw" });
+      for (const open of [false, true]) {
+        if (open) await raw.tap();
+        await expect(raw).toHaveAttribute("aria-expanded", `${open}`);
+        const [read] = await readPresses(raw);
+        if (read === undefined) throw new Error("no press was read");
+        expect
+          .soft(Math.min(read.press.height, read.press.width), `the press, open: ${open}`)
+          .toBeGreaterThanOrEqual(44);
+        expect.soft(read.faults, `what the press lies over, open: ${open}`).toEqual([]);
+      }
+      await expect(command).toContainText(RAW_ONLY);
+    } finally {
+      await context.close();
+    }
+  });
+}
 
 function fallbackFrames(at: number): AgentStreamFrame[] {
   return [

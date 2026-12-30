@@ -6,12 +6,13 @@ import type {
   AgentStreamToolKind,
   AgentStreamToolStatus,
 } from "@legion/contracts/agent-stream-tools";
+import { DisclosureButton } from "@legion/design/ui";
 import { createContext, type ReactNode, useContext, useId, useMemo, useState } from "react";
 
-import { DisclosureToggle } from "../../components/DisclosureToggle";
 import { ScrollingText } from "../../components/ScrollingText";
 import { textMutedOnCanvas } from "../../theme/classes";
 import {
+  pressClearanceAbove,
   surfaceMutedBg,
   textMutedOnSurfaceMuted,
   textSecondaryOnCanvas,
@@ -59,16 +60,19 @@ function RawArguments({ argsText }: { argsText: string }): ReactNode {
   const id = useId();
   return (
     <div>
-      <DisclosureToggle
-        compact
-        controls={id}
-        expanded={open}
-        label="raw"
-        onToggle={() => setOpen((shown) => !shown)}
-        testId="agent-tool-raw"
-        textClassName={`text-xs ${textMutedOnCanvas}`}
-      />
-      <div id={id}>
+      <div className={`text-xs ${textMutedOnCanvas}`}>
+        <DisclosureButton
+          aria-controls={id}
+          data-testid="agent-tool-raw"
+          dense
+          onClick={() => setOpen((shown) => !shown)}
+          open={open}
+          tone="inherit"
+        >
+          raw
+        </DisclosureButton>
+      </div>
+      <div className={open ? pressClearanceAbove : undefined} id={id}>
         {open ? (
           <ScrollingText className={preClasses} name={RAW_ARGUMENTS_NAME}>
             {argsText === "" ? "(no arguments)" : argsText}
