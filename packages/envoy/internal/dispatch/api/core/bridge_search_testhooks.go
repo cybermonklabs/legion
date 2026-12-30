@@ -640,7 +640,14 @@ const SearchUntilForTest = searchUntil
 
 const SearchViewerForTest = searchViewer
 
+const SearchComparedDistanceForTest = searchComparedDistance
+
 const SearchWindowCandidatesForTest = searchWindowCandidates
+
+const (
+	SearchNearestFirstPostsForTest  = searchNearestFirstPosts
+	SearchNearestFirstIssuesForTest = searchNearestFirstIssues
+)
 
 var SearchWindowLimitForTest = searchWindowLimit
 

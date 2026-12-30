@@ -784,6 +784,39 @@ psql -c 'vacuum full public.search_items'
 
 Run it as the login that owns `search_items`: for a login that may not vacuum the table, PostgreSQL only warns and skips it.
 
+## Search vectors
+
+`search_vectors` is a copy of the vectors that a search by meaning at a past time compares: those of issues, asks and messages.
+PostgreSQL keeps a vector of `embeddings` outside its row, and the copy keeps it inside.
+Its table needs both `storage plain` on the vector and `toast_tuple_target`: without the second, PostgreSQL moves the other columns out of the row, because the row is long.
+
+The copy holds what `embeddings` holds, an old vector whose text has changed since included, and decides nothing itself: the search tests each text's own item afterwards.
+
+The maintenance pass of a server with the `worker` role installs the triggers that keep the copy equal and then fills it, some batches each minute, after its other work.
+A migration does not install them, because `CREATE TRIGGER` waits behind a vacuum or an index build of `embeddings`, and a migration that waits too long stops the release.
+The triggers are `ENABLE ALWAYS`, so a write of a session in replica mode reaches the copy too.
+
+`search_vectors_ready()` is true once the fill has compared every row, and only while the same four triggers stand that it ran under.
+PostgreSQL gives a trigger's catalogue row a new `xmin` each time the trigger is switched off or on, so a load that went past the triggers makes the copy not ready, also where the load switched them on again.
+The same holds for the functions that the triggers and the fill run, so a migration that replaces one of them makes the copy not ready too.
+The next maintenance pass then starts to compare every row again.
+Each trigger carries a mark of its definition as its comment, and the pass replaces a trigger whose mark is not its own, because a trigger that stands would otherwise keep an older condition.
+A migration that changes `embeddings` past the triggers has nothing that shows it, so it sets `ready = false, triggers = null` in `search_vectors_fill` itself.
+
+The update trigger's condition keeps the queue's own writes away from the copy, and it never reads a vector to do so: `pg_column_toast_chunk_id` is the same for a stored vector that the write kept, and null for a vector that the write itself brings.
+
+The fill and the writers meet at one advisory key for each owner, as those of `meaning_vectors` do.
+A writer holds it in shared mode, and a batch tries it alone and gives way.
+Removing a copy requires `READ COMMITTED`, because a fixed snapshot misses a copy that the fill committed after it, and leaves it behind.
+
+To switch the copy off, run `update search_vectors_fill set ready = false, triggers = null, paused = true;`: the next search compares `embeddings`.
+The triggers stay, and keep the copy equal.
+To use it again, run `update search_vectors_fill set paused = false;`.
+To have every row compared again, because a difference was found, run `update search_vectors_fill set ready = false, triggers = null;`.
+Without `triggers = null` a fill that was cut off goes on from its place, which is enough after a mere stop.
+
+Before you run the down migration, put a release back that does not ask for `search_vectors_ready()`.
+
 ## Meaning vectors
 
 Deleting, moving or re-embedding a vector can leave dead HNSW entries until vacuum index cleanup; PostgreSQL filters dead rows, but stale candidates can still reduce recall.

@@ -127,6 +127,7 @@ const tables = [
   "search_upkeep_counts",
   "search_upkeep_issues",
   "search_upkeep_window_ages",
+  "search_vectors",
   "reference_excerpt_backoff",
   "reference_excerpt_freshness",
   "reference_excerpt_owed",
@@ -384,6 +385,7 @@ const kept: Readonly<Record<string, string>> = {
   workflow_step_counts: keptWorkflowStepOrder,
   workflow_step_fill:
     "the singleton that migration inserts to track the step order fill. Readiness requires this row to say the fill is done",
+  search_vectors_fill: keptFillRecord,
   search_builtin_ranking:
     "a table that the server neither reads nor writes, whatever its migration's header says (migration 20261225134546_search_builtin_ranking)",
   meaning_vectors_fill:

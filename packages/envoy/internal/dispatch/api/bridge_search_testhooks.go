@@ -34,6 +34,8 @@ const SearchIndexStepFailedLineForTest = searchIndexStepFailedLine
 
 const SearchIndexStepLineForTest = searchIndexStepLine
 
+var FillSearchVectorsPassForTest = fillSearchVectorsPass
+
 var NewSearchIndexCompactionForTest = newSearchIndexCompaction
 
 var RunSearchIndexCompactionOnForTest = runSearchIndexCompactionOn

@@ -141,3 +141,7 @@ proven-sessions|exclusive|transaction|project=ACME|advisory|2159664430|315495038
 proven-sessions|shared|transaction|project=ACME|advisory|2159664430|3154950384|2|ShareLock
 # captured at 288e6a65 (internal/dispatch/events/raise_ids.go:30)
 event-ids-raise|tried|transaction||advisory|4294967295|2277080498|1|ExclusiveLock
+# captured at c45e1d07 (internal/dispatch/store/migrations/20261229134500_search_vectors.up.sql:67)
+search-vectors-owner|shared|transaction|kind=issue;id=ACME-1|advisory|2913570244|2121007564|1|ShareLock
+# captured at c45e1d07 (internal/dispatch/store/migrations/20261229134500_search_vectors.up.sql:141)
+search-vectors-owner|tried|transaction|kind=issue;id=ACME-1|advisory|2913570244|2121007564|1|ExclusiveLock

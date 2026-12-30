@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  A search by meaning at a past time (`as_of`, or a token that carries one) compares a copy of the
+  vectors of issues, asks and messages that holds each vector inside its row. The new table
+  `search_vectors` takes about 8 kB for each such vector, one page. After the release, the
+  maintenance pass of a server with the `worker` role fills it, some batches each minute; until then
+  a search compares `embeddings`, as before. Its answers do not change.
+time: 2026-12-29T13:45:00Z
+custom:
+  Issue: INFRA-7377

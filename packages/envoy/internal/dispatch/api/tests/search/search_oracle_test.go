@@ -2139,6 +2139,7 @@ func searchAtACutAnswersMains(t *testing.T) {
 	testserver.AgentEdit(t, w.handler, w.spec, 3, map[string]string{"op": "insert", "after": "end", "markdown": "A second count is planned for the spring.\n"})
 	apitest.ProcessAllPending(t, w.database, w.embedder)
 	w.Fill(t, cut)
+	fillSearchVectors(t, w.database)
 
 	ctx := asof.WithCut(context.Background(), cut)
 	versions := store.TextVersions{Cut: cut.Time()}

@@ -673,6 +673,15 @@ var (
 		ReachedBy:     "A write of embeddings fires meaning_vectors_sync, which takes it shared for the row's owner, and its delete and clear statement triggers (meaning_vectors_embedding_delete_stmt, meaning_vectors_embedding_clear_stmt), which take it shared once for each owner; meaning_vectors_fill_batch, which the fill calls (FillMeaningVectorsBatch), tries it for each owner of its batch, as store's owner repair does for its owner.",
 		KeyCapturedAt: "297b4489",
 	}
+	// No Go statement takes SearchVectorsOwner's key either: search_vectors_sync and
+	// search_vectors_fill_batch do.
+	SearchVectorsOwner = Row{
+		Name: "search-vectors-owner", Key: single(extendedHash("search_vectors:")), Modes: Shared | Tried, Scopes: Transaction, Extent: PerEntity,
+		Guards:        "The copies in search_vectors of one owner's embeddings, an issue or the message or ask whose windows they are: each writer of embeddings takes it shared before it syncs a copy, and the fill tries it exclusive while it compares the owner's sources with their copies.",
+		ChanceMeeting: chance64,
+		ReachedBy:     "A write of embeddings fires search_vectors_follow, whose search_vectors_sync takes it shared for the row's owner; search_vectors_fill_batch, which the maintenance pass calls (FillSearchVectorsBatch), tries it for each owner of its batch.",
+		KeyCapturedAt: "c45e1d07",
+	}
 	GitHubSnippetCache = Row{
 		Name: "github-snippet-cache", Key: pair(hashName("dispatch-github-snippet-cache"), literal(0)), Modes: Exclusive, Scopes: Transaction, Extent: Deployment,
 		Guards:        "The publication of fetched files into github_snippet_files and the prune of that cache to its byte bounds.",
@@ -781,7 +790,7 @@ var Rows = []*Row{
 	&ProjectArtifacts, &DocumentRoom, &DutyLease, &SearchCoverageCounts, &FilesBackfill, &PriorityRank,
 	&ProcessRegistry, &BuildAnnounce, &Migration, &DeliveryChangeLog,
 	&LegionObservations, &SearchItems, &SearchIndexBuild, &PullRequestLinkRead, &MergeWindowPostBudget, &PriorityMembers,
-	&MeaningVectorIndexBuild, &MeaningVectorPartition, &TextTreePartition, &MeaningVectorsOwner, &GitHubSnippetCache, &MergeBotStagingStart,
+	&MeaningVectorIndexBuild, &MeaningVectorPartition, &TextTreePartition, &MeaningVectorsOwner, &SearchVectorsOwner, &GitHubSnippetCache, &MergeBotStagingStart,
 	&CIMergedHead, &SessionMoves, &CILaneControls, &CILoss, &MergeWindowBase, &MergeWindowReadinessPolicy, &MergeWindowReadinessCheck, &PushWaits, &HNSWFreezeWork, &ClickHouseMigration, &IndexRetirement, &BacklinkCountsExpansion, &BacklinkCountsAsk,
 	&GitHubGraphQLSlot, &DeferredIndexBuild, &GoingAgent, &GoingRuns, &GoingPlanWrites, &ExternalLink, &ProvenSessions, &EventIDsRaise,
 }
@@ -797,4 +806,6 @@ var SQLFunctions = map[string][]*Row{
 	"owner_lock":                            {&OwnerIssue, &OwnerArtifact, &OwnerProject},
 	"priority_members_lock":                 {&PriorityMembers},
 	"priority_members_lock_shared":          {&PriorityMembers},
+	"search_vectors_fill_batch":             {&SearchVectorsOwner},
+	"search_vectors_sync":                   {&SearchVectorsOwner},
 }
