@@ -1060,10 +1060,6 @@ func (m *Machine) auditGrantUsed(ctx context.Context, grantID string, checked gr
 	if err := tx.commit(ctx); err != nil {
 		return err
 	}
-	if m.legacyOwnerEnded(legacyUntil) {
-		m.auditWithdrawn(ctx, grantID, checked, use)
-		return ErrGrantNotLive
-	}
 	m.logger().Info(ReleasedMessage, attrs...)
 	return nil
 }
