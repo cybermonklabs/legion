@@ -179,7 +179,7 @@ func (e *leanEnv) readMergeProofRows(ctx context.Context, read *repoRead, input 
 		}
 		pairs = append(pairs, pair)
 	}
-	keys := map[string]leanEnvKey{}
+	keys, known := map[string]leanEnvKey{}, map[string]leanEnvKey{}
 	environments := map[string]resolvedLeanEnv{}
 	for _, pair := range pairs {
 		if len(objects) == 0 {
@@ -192,7 +192,7 @@ func (e *leanEnv) readMergeProofRows(ctx context.Context, read *repoRead, input 
 			if _, ok := environments[commit]; ok {
 				continue
 			}
-			resolved := e.resolve(ctx, read, commit)
+			resolved := e.resolve(ctx, read, commit, known)
 			if resolved.reason == "" {
 				keys[commit] = resolved.key
 			}

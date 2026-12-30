@@ -90,9 +90,6 @@ type leanEnv struct {
 	treeRepo    string
 	treeGroup   int
 	activeTrees map[int]*leanTree
-
-	keyMu sync.Mutex
-	keys  map[string]leanEnvKey
 }
 
 func newLeanEnvFromSettings() (*leanEnv, error) {
@@ -157,8 +154,8 @@ func leanPositiveSetting(name string) (int, error) {
 
 func (e *leanEnv) close() error { return os.RemoveAll(e.work) }
 
-func (e *leanEnv) resolve(ctx context.Context, read *repoRead, commit string) resolvedLeanEnv {
-	key, err := e.commitEnvironmentKey(ctx, read.dir, commit)
+func (e *leanEnv) resolve(ctx context.Context, read *repoRead, commit string, known map[string]leanEnvKey) resolvedLeanEnv {
+	key, err := e.commitEnvironmentKey(ctx, read.dir, commit, known)
 	if err != nil {
 		slog.WarnContext(ctx, "merge proofs: cannot read the environment key", "commit", commit, "error", err)
 		return resolvedLeanEnv{reason: leanEnvironmentUnavailable}
@@ -173,7 +170,7 @@ func (e *leanEnv) resolve(ctx context.Context, read *repoRead, commit string) re
 		if entry.Repository != read.repo.name || !entry.matches(key) {
 			continue
 		}
-		startKey, err := e.commitEnvironmentKey(ctx, read.dir, entry.StartCommit)
+		startKey, err := e.commitEnvironmentKey(ctx, read.dir, entry.StartCommit, known)
 		if err != nil || !startKey.equal(key) {
 			continue
 		}
@@ -210,28 +207,15 @@ func (entry leanRegistryEntry) packageIdentity() string {
 	return string(pin)
 }
 
-// commitEnvironmentKey reads a commit's environment key once per environment.
-// A commit object ID names its tree and first-parent history, so the key of a
-// commit never changes; resolve asks again for every registry start commit.
-func (e *leanEnv) commitEnvironmentKey(ctx context.Context, dir, commit string) (leanEnvKey, error) {
-	id := dir + "\x00" + commit
-	e.keyMu.Lock()
-	key, ok := e.keys[id]
-	e.keyMu.Unlock()
-	if ok {
-		key.Lakefiles = slices.Clone(key.Lakefiles)
-		return key, nil
+func (e *leanEnv) commitEnvironmentKey(ctx context.Context, dir, commit string, known map[string]leanEnvKey) (leanEnvKey, error) {
+	key, ok := known[commit]
+	if !ok {
+		var err error
+		if key, err = e.readCommitEnvironmentKey(ctx, dir, commit); err != nil {
+			return leanEnvKey{}, err
+		}
+		known[commit] = key
 	}
-	key, err := e.readCommitEnvironmentKey(ctx, dir, commit)
-	if err != nil {
-		return leanEnvKey{}, err
-	}
-	e.keyMu.Lock()
-	if e.keys == nil {
-		e.keys = map[string]leanEnvKey{}
-	}
-	e.keys[id] = key
-	e.keyMu.Unlock()
 	key.Lakefiles = slices.Clone(key.Lakefiles)
 	return key, nil
 }

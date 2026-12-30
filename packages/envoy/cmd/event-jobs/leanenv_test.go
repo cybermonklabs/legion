@@ -415,7 +415,7 @@ esac
 	task3RequireUncertain(t, unreviewed, task3FindFile(t, unreviewed, task3Witness), "after", "lean_environment_unavailable")
 }
 
-func TestEnvironmentKeyReadOncePerCommit(t *testing.T) {
+func TestEnvironmentKeyReadOncePerPass(t *testing.T) {
 	h := task3History(t, nil)
 	t.Setenv("EVENT_JOBS_LEAN_WORK", t.TempDir())
 	t.Setenv("EVENT_JOBS_LEAN_ENVIRONMENTS", task3Registry(t, task3EnvironmentAt(h, h.base)))
@@ -435,17 +435,20 @@ func TestEnvironmentKeyReadOncePerCommit(t *testing.T) {
 	log := filepath.Join(t.TempDir(), "git.log")
 	env.git.git = task3Script(t, "printf '%s\\n' \"$*\" >> "+task3ShellQuote(log)+"\nexec "+task3ShellQuote(git)+" \"$@\"\n")
 	read := &repoRead{dir: h.remote.work, repo: codeRepository{name: h.remote.work}}
-	for range 2 {
-		if got := env.resolve(t.Context(), read, h.base); got.reason != "" || got.entry == nil {
-			t.Fatalf("the registered start commit must resolve to its environment, got reason %q", got.reason)
+	for pass, want := range []int{1, 2} {
+		known := map[string]leanEnvKey{}
+		for range 2 {
+			if got := env.resolve(t.Context(), read, h.base, known); got.reason != "" || got.entry == nil {
+				t.Fatalf("the registered start commit must resolve to its environment, got reason %q", got.reason)
+			}
 		}
-	}
-	calls, err := os.ReadFile(log)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if n := strings.Count(string(calls), "ls-tree"); n != 1 {
-		t.Fatalf("read the environment files of one commit %d times, want once:\n%s", n, calls)
+		calls, err := os.ReadFile(log)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n := strings.Count(string(calls), "ls-tree"); n != want {
+			t.Fatalf("after pass %d the environment files of one commit were read %d times, want %d:\n%s", pass+1, n, want, calls)
+		}
 	}
 }
 
