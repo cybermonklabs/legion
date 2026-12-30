@@ -32,7 +32,7 @@ const keptRows = (model: Model) =>
     )
     .values();
 
-test("the first read asks the window's hours 12 at a time, and the next asks only the hours settled since", async () => {
+test("the first read asks the window's hours in batches, and the next asks only the hours settled since", async () => {
   using model = await issueModel(paritySessions, parityHours);
   const rows = keptRows(model);
   // Without its kept read, the step reads every hour again.

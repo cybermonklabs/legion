@@ -25,6 +25,7 @@ import {
 import type { SurfaceDependencies } from "../../surface-modules";
 import { gradesSurface, gradesSurfaceOf } from "./grades";
 import { migrations, refresh, routes } from "./index";
+import { issueCoverageSql } from "./issue-time";
 import { withSettings } from "./settings.fixture";
 import { experimentSurface } from "./storage";
 
@@ -2228,6 +2229,7 @@ test("Experiment refresh uses only scoped objects for grade and merge facts", as
         block: 1,
         hash: "1",
       });
+    if (sql === issueCoverageSql) yield decode({ markerThrough: null, completeFrom: null });
   };
   const { db } = openModel(":memory:", migrations);
   db.run(
@@ -2296,4 +2298,9 @@ test("Experiment refresh uses only scoped objects for grade and merge facts", as
       names: ["experiment_id", "project", "since", "until"],
     }))
   );
+  expect(
+    reads
+      .filter((read) => read.surface === "experiment-issue-time")
+      .map(({ sql }) => [...new Set(sql.match(/\bevents\s*\.\s*\w+/gi))])
+  ).toEqual([["events.session_issue_time_coverage"]]);
 });
