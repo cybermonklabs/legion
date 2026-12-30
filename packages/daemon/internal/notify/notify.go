@@ -175,8 +175,8 @@ func (s Side) Freed(role string) string {
 		" after that process's last registration (ten minutes with the defaults, about 65 minutes where the session bucket keeps records past the gone horizon), longer across a listener restart or a reaper read that fails"
 }
 
-// Roles sends messages to roles and asks who holds one. Where WaitsForAnswer is true, a send without an answer can
-// still reach its role, so a sender's own time limit ends a message only with an answer that refuses it.
+// Roles sends messages to roles and asks who holds one. Where WaitsForAnswer is true, the daemon keeps what each
+// message waits for and opens an alert where that takes long.
 type Roles interface {
 	Publish(ctx context.Context, topic, message string, payload any, dedupeKey string) (Published, error)
 	PublishKept(ctx context.Context, topic, message string, payload any, dedupeKey string) (Published, error)
@@ -360,7 +360,7 @@ func (p *HTTPPublisher) ReadSessionRegistration(ctx context.Context, session str
 		session, response.Status, excerpt(body, cut))
 }
 
-// WaitsForAnswer is false: a sender of the listener's stacks ends a message at its time limit before the next send.
+// WaitsForAnswer is false: no alert opens for what a message waits for on the listener's side.
 func (p *HTTPPublisher) WaitsForAnswer() bool { return false }
 
 func (p *HTTPPublisher) RoleHolder(ctx context.Context, role string) (Holder, error) {
