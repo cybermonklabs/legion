@@ -84,11 +84,8 @@ func (r *podUpdateRig) standingOperation() string {
 	return standing[0].Operation
 }
 
-// wantSettledByTheRelease releases the pod whose launcher reads one unpushed commit in its workspace, and
-// wants the standing record forgotten and the pod's line by that read.
 func (r *podUpdateRig) wantSettledByTheRelease(mark *projectRelease) {
 	r.t.Helper()
-	r.rt.ScriptWorkspaceWork(podUpdateIssue, roundUnpushed)
 	operation := r.standingOperation()
 	line := r.releaseRoundPod(mark)
 	if records := r.replacementRecords(); records != 0 {
@@ -262,7 +259,6 @@ func TestProjectReleaseWaitsForAPodUpdateSweepInFlight(t *testing.T) {
 	rig := podlessBreakingRound(t)
 	mark := &projectRelease{}
 	rig.s.plan.release = mark
-	rig.rt.ScriptWorkspaceWork(podUpdateIssue, roundUnpushed)
 	rig.rt.FailReplaceIssuePod(runtime.ErrProjectReleased)
 
 	letGo := rig.holdRecordWrites()

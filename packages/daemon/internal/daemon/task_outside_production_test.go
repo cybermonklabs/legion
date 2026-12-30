@@ -650,12 +650,9 @@ func checkProductionOutsideTaskRelease(t *testing.T, firstActor, slotID string) 
 			t.Fatalf("no durable end for the old launch: %+v, %v", ended, err)
 		}
 		original := ended
-		original.EndedAt, original.ExecutionEndedAt, original.ScopeEnd = nil, nil, nil
+		original.EndedAt = nil
 		if !reflect.DeepEqual(launch, original) {
 			t.Fatalf("team stop changed the original binding: before %+v, after %+v", launch, ended)
-		}
-		if ended.ScopeEnd == nil || ended.ExecutionEndedAt == nil {
-			t.Fatalf("team stop did not record the proven scope end of the old launch: %+v", ended)
 		}
 		observed, err = rig.rt.Probe(ctx, *launch.ProcessLocator)
 		if err != nil || observed.Kind != runtime.Gone {

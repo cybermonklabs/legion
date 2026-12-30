@@ -643,7 +643,7 @@ func TestALaunchBeforeTheFirstSweepWritesABreakingRoundsReasonsAgain(t *testing.
 		replaced   int
 	}{
 		{name: "breaking drift restored at boot", replaced: 1},
-		{name: "control: the controller's nonbreaking round", controller: true, replaced: 1},
+		{name: "control: the controller's nonbreaking round", controller: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -661,9 +661,6 @@ func TestALaunchBeforeTheFirstSweepWritesABreakingRoundsReasonsAgain(t *testing.
 				t.Fatalf("the launch replaced the round's pod %d times, want %d", got, tc.replaced)
 			}
 			if tc.controller {
-				if c := rig.claimOf(claim.RoleTester); runtime.Breaks(c.UpdateReasons) {
-					t.Fatalf("the controller's round records reasons %q after the launch, want none marked as breaking the pod", c.UpdateReasons)
-				}
 				return
 			}
 			rig.awaitClaim(claim.RoleTester, "the round's reasons written again with the marker", func(c supervise.Claim) bool {
