@@ -345,7 +345,7 @@ for (const [width, height] of [
   [390, 844],
 ] as const) {
   // SLOW(>=2s): a long document seeded and drawn before the column's resting place can be read.
-  test(`at ${width} px a question far down its document opens at the question, with its options in view under the head, and does not move once drawn`, async ({
+  test(`at ${width} px a question far down its document opens at the question, with its options in view under the head, and does not move once drawn${width < 1024 ? " @phone" : ""}`, async ({
     browser,
   }) => {
     const seed = await seedQuestions();

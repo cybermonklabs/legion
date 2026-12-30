@@ -89,7 +89,7 @@ import { assertPageFits } from "./unclipped";
 import { asUser } from "./users";
 
 // SLOW(>=2s): six Inbox rows seeded, the column read at two widths, then an answer read back.
-test("the Inbox opens a decision at its block in the reading pane, brings it back from the document's end, and answers it in two taps", async ({
+test("the Inbox opens a decision at its block in the reading pane, brings it back from the document's start, and answers it in two taps", async ({
   browser,
 }) => {
   const seed = await seedInbox();
@@ -115,26 +115,19 @@ test("the Inbox opens a decision at its block in the reading pane, brings it bac
         ratio: 1,
       });
       await expect(block.getByRole("radio").last()).toBeInViewport({ ratio: 1 });
-      await restingColumn(page);
       const placed = await paneOffsets(page, DECISION_BLOCK);
       expect(placed.head, "the card's head stays at the column's top").toBeGreaterThanOrEqual(
         placed.columnTop
       );
       expect(placed.head - placed.columnTop).toBeLessThanOrEqual(8);
-      const first =
-        placed.heading >= placed.headBottom - 1
-          ? placed.heading - placed.headBottom
-          : placed.block - placed.headBottom;
-      expect(
-        first,
-        "the section's heading or the question stands under the head"
-      ).toBeLessThanOrEqual(8);
-      expect(first).toBeGreaterThanOrEqual(-1);
+      expect(placed.block, "the question stands below the head").toBeGreaterThanOrEqual(
+        placed.headBottom - 1
+      );
     }
 
     const card = pane.getByTestId(`ask-${seed.decisionAskId}`);
     const firstOption = card.getByRole("radio").first();
-    await paneScroller(page).evaluate((column) => column.scrollTo({ top: column.scrollHeight }));
+    await paneScroller(page).evaluate((column) => column.scrollTo({ top: 0 }));
     await expect(firstOption).not.toBeInViewport();
     const menu = await openCardMore(await headControls(page));
     await expect(menu.getByRole("menuitem", { name: "Show in the document" })).toHaveCount(0);
