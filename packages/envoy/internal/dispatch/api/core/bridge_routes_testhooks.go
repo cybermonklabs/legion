@@ -280,6 +280,10 @@ const SuccessorRelForTest = SuccessorRel
 
 var TestHookFanoutHeldKeysForTest = (*TestHookFanout).heldKeys
 
+const TestHookLockNamespaceForTest = testHookLockNamespace
+
+const TestHookPollForTest = testHookPoll
+
 type UserIssueStateForTest = UserIssueState
 
 var V2AsOfForTest = v2AsOf

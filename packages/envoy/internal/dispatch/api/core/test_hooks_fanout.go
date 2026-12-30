@@ -289,11 +289,9 @@ func (f *TestHookFanout) call(ctx context.Context, call TestHookCall) (int, []by
 			fmt.Sprintf("no acknowledgement from test-hook process(es) by %s: %s", participant, strings.Join(missing, ", ")))
 	}
 	var poll *clock.Ticker
-	var pollC <-chan time.Time
 	if !forget {
 		poll = clock.NewTicker(f.Server.Clock(), testHookPoll, false)
 		defer poll.Stop()
-		pollC = poll.C()
 	}
 	polled := false
 	for {
@@ -319,6 +317,12 @@ func (f *TestHookFanout) call(ctx context.Context, call TestHookCall) (int, []by
 		if polled {
 			poll.Next()
 			polled = false
+		}
+		// Next can give the next tick on another channel (clock.Ticker: a poll that took longer
+		// than its interval), so the channel is read again on each turn.
+		var pollC <-chan time.Time
+		if poll != nil {
+			pollC = poll.C()
 		}
 		select {
 		case <-wait.arrived:
