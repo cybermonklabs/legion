@@ -17,8 +17,11 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/texttreefill"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -197,6 +200,13 @@ func openServedDatabase(t *testing.T) *store.Store {
 	}
 	if _, err := texttreefill.FinishRows(t.Context(), db.Pool); err != nil {
 		t.Fatal(err)
+	}
+	for seeded := false; !seeded; {
+		batch, err := refs.SeedOneSourceBatch(t.Context(), db.Pool, 1000, text.Origins{}, clock.Real())
+		if err != nil {
+			t.Fatalf("seed the queue of the one source rule: %v", err)
+		}
+		seeded = batch.Done
 	}
 	return db
 }

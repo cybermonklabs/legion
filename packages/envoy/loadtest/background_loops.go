@@ -408,6 +408,9 @@ var backgroundLoops = []backgroundLoopDef{
 var backgroundOutLoops = []backgroundOut{
 	{"pprof", "this process's profiling listener (cmd/dispatch/pprof.go's startPprof); it owes no stored work"},
 	{"HTTP server", "this process's listener (cmd/dispatch/shutdown.go's startServing): its work is the window's own requests, which the replay sends at its rate multiple"},
+	{"event lines", "writes this process's event lines from a queue in memory and marks each interval that it lives (cmd/dispatch/main.go's startLines); per-process state, which no write owes work"},
+	{"access lines", "writes this process's access lines from a queue in memory (internal/dispatch/accesslog/lines.go's NewLines, cmd/dispatch/startup_http.go's startupState.startAccessLines); per-process state, which no write owes work"},
+	{"repack check", "waits for the scratch PostgreSQL server of an operator's command, which no serving process runs (cmd/dispatch/versions_repack_check.go's startRepackCluster)"},
 	{"readiness gate", "polls the release prerequisites of a step-on process until its gate opens, then stops (cmd/dispatch/startup_database.go's openDatabase); per-process"},
 	{"database open", "retries the open of a step-on process's database until it opens, before the process serves (cmd/dispatch/readyz.go's openStepDatabase); per-process"},
 	{"deferred index build", "a step-off process's build of the optional indexes once it serves, which then stops; a step-on process runs none, since its migrate step built them (cmd/dispatch/startup_http.go's startDeferredIndexMigrations)"},
@@ -422,7 +425,7 @@ var backgroundOutLoops = []backgroundOut{
 	{"startup announcer", "announces this process's build once the registry admits it (cmd/dispatch/startup_http.go's startAnnouncer); per-process"},
 	{"registry prune", "deletes the registry rows of processes that died without deregistering (internal/dispatch/processes/processes.go's RunPrune): a process's death owes it work, not the data or the load"},
 	{"registry heartbeat", "beats this process's own registry row while it serves (internal/dispatch/processes/processes.go's Registration.heartbeat); per-process state"},
-	{"NATS connection upkeep", "follows each NATS connection this process opens: its status listeners (internal/bus/conn_lives.go's followStatusWithin), the credential keeper that reconnects it with a later token (internal/bus/credential.go's keepAlongside) and its first connect in the background (internal/bus/connect.go's connectFirstInBackground); per-process state, which no write owes work"},
+	{"NATS connection upkeep", "follows each NATS connection this process opens: its status listeners (internal/bus/conn_lives.go's followStatusWithin), the credential keeper that reconnects it with a later token (internal/bus/credential.go's keepAlongside), the first open of the bucket of role claims, bounded in time (internal/roles/buckets.go's WatchControllerClaims) and its first connect in the background (internal/bus/connect.go's connectFirstInBackground); per-process state, which no write owes work"},
 	{"test hook listener", "listens for the test hooks' calls on a connection of its own, only where DISPATCH_TEST_HOOKS is 1 (cmd/dispatch/boot_config_core.go's collectBootCore, internal/dispatch/api/test_hooks_fanout.go's startTestHookFanout), which production's settings do not set; per-process"},
 	{"NATS stream presence", "follows this process's NATS connection and the stream it reads (cmd/dispatch/startup_message_bus.go's connectMessageBus); per-process state"},
 	{"GitHub call receipts", "streams this process's GitHub call receipts (cmd/dispatch/startup_services.go's configureRuntime); per-process state"},

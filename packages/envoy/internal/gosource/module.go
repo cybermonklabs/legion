@@ -13,7 +13,7 @@ import (
 
 // BackgroundStarts is every start of background work in the Go package at dir outside the jobs that
 // the methods jobStarters names start (StartOptions): its goroutines, and its calls of functions of
-// module, whose source is at root, that leave a goroutine running.
+// module, whose source is at root, or with one as an argument, that leave a goroutine running.
 func BackgroundStarts(root, module, dir string, jobStarters ...string) ([]Start, error) {
 	fset := token.NewFileSet()
 	files, err := ParseDir(fset, dir, BuildSelected)
@@ -124,20 +124,26 @@ func (m *moduleCalls) load(dir string) (map[string]moduleFunc, error) {
 	return funcs, nil
 }
 
+// reaches is where the function that call calls, or a function that it passes to it, starts work.
 func (m *moduleCalls) reaches(imports map[string]string, call *ast.CallExpr) (string, error) {
-	selector, ok := call.Fun.(*ast.SelectorExpr)
-	if !ok {
-		return "", nil
+	for _, function := range append([]ast.Expr{call.Fun}, call.Args...) {
+		selector, ok := function.(*ast.SelectorExpr)
+		if !ok {
+			continue
+		}
+		pkg, ok := selector.X.(*ast.Ident)
+		if !ok {
+			continue
+		}
+		dir, ok := imports[pkg.Name]
+		if !ok {
+			continue
+		}
+		if where, err := m.startsWork(dir, selector.Sel.Name); where != "" || err != nil {
+			return where, err
+		}
 	}
-	pkg, ok := selector.X.(*ast.Ident)
-	if !ok {
-		return "", nil
-	}
-	dir, ok := imports[pkg.Name]
-	if !ok {
-		return "", nil
-	}
-	return m.startsWork(dir, selector.Sel.Name)
+	return "", nil
 }
 
 func (m *moduleCalls) startsWork(dir, name string) (string, error) {

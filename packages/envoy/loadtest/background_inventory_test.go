@@ -23,6 +23,9 @@ const serverCommand = "../cmd/dispatch"
 // serverStartLoops names the loop of each start of background work in the server's package that is
 // no job of its job table.
 var serverStartLoops = map[string]string{
+	"startLines: eventline.Start":                           "event lines",
+	"startAccessLines: accesslog.NewLines":                  "access lines",
+	"startRepackCluster: server.Wait":                       "repack check",
 	"startPprof: server.Close":                              "pprof",
 	"startPprof: server.Serve":                              "pprof",
 	"startServing: server.Serve":                            "HTTP server",
@@ -62,6 +65,9 @@ var serverStartLoops = map[string]string{
 	"webhookSweeper: redeliver.OpenState":                   "NATS connection upkeep",
 	"startOutboxDial: dialOutbox":                           "NATS connection upkeep",
 	"dialOutbox: bus.DialReplyPath":                         "NATS connection upkeep",
+	"busCredential: bus.WithProcessCredential":              "NATS connection upkeep",
+	"startOutbox: roles.WatchControllerClaims":              "NATS connection upkeep",
+	"mergeStateHolder: duty.TryHold":                        "merge-state reader",
 }
 
 // serverJobStarters are the methods of the server's job runner, each of which runs its last argument
@@ -339,6 +345,8 @@ func main() {
 	starter.Start()
 	starter.Indirect()
 	starter.Read()
+	starter.Mount(starter.Start)
+	starter.Mount(starter.Read)
 }
 
 func pump()  {}
@@ -359,6 +367,8 @@ func Read() {
 	<-done
 }
 
+func Mount(serve func()) { serve() }
+
 func loop() {}
 `,
 	} {
@@ -378,7 +388,7 @@ func loop() {}
 		keys = append(keys, s.Key)
 	}
 	slices.Sort(keys)
-	want := []string{"main: drain", "main: pump", "main: serve", "main: starter.Indirect", "main: starter.Start"}
+	want := []string{"main: drain", "main: pump", "main: serve", "main: starter.Indirect", "main: starter.Mount", "main: starter.Start"}
 	if !slices.Equal(keys, want) {
 		t.Errorf("the reading found the starts %q, want %q", keys, want)
 	}

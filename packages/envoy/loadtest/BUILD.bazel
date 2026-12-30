@@ -1217,11 +1217,9 @@ go_test(
         "@org_golang_x_oauth2//:oauth2",
     ] + select({
         "@rules_go//go/platform:android": [
-            "//packages/envoy/testopen",
             "@org_golang_x_sys//unix",
         ],
         "@rules_go//go/platform:linux": [
-            "//packages/envoy/testopen",
             "@org_golang_x_sys//unix",
         ],
         "//conditions:default": [],
@@ -2646,6 +2644,7 @@ go_test(
     deps = [
         "//packages/envoy/agentloop",
         "//packages/envoy/agentloop/protocols",
+        "//packages/envoy/clock",
         "//packages/envoy/going",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/bustest",
@@ -2668,9 +2667,11 @@ go_test(
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/modelpace",
         "//packages/envoy/internal/dispatch/modelrun",
+        "//packages/envoy/internal/dispatch/refs",
         "//packages/envoy/internal/dispatch/reviewer",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/dispatch/text",
         "//packages/envoy/internal/dispatch/texttreefill",
         "//packages/envoy/internal/githubtest",
         "//packages/envoy/internal/gosource",
