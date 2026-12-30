@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -13,26 +15,21 @@ import (
 
 var _ = declareNodeKind(graphstore.KindLensKind, resolvedKind(loadLensKindNodes).withAccess(everyReader))
 
-func loadLensKindNodes(ctx context.Context, q store.Queryer, who model.Actor, _ string, _ bool, _ nodeScopes, ids []string, nodes map[[2]string]resolvedNode) error {
-	args := []any{graphstore.KindLensKind, ids, graphstore.StateGone, VisibilityArg(who)}
-	readable, err := heldAccess(&args, who, graphstore.KindLensKind, "held.id", false)
+func loadLensKindNodes(read *nodeRead, _ string, _ bool, ids []string, nodes map[[2]string]resolvedNode) error {
+	args := []any{graphstore.KindLensKind, ids, graphstore.StateGone, VisibilityArg(read.who)}
+	readable, err := heldAccess(&args, read.who, graphstore.KindLensKind, "held.id", false)
 	if err != nil {
 		return err
 	}
-	rows, err := q.Query(ctx, `
+	read.queue(graphstore.KindLensKind, `
 		select id, made_by, made_at, state, visibility, coalesce(attributes->>'`+graphstore.AttributeWords+`', '')
 		from graph_nodes held
-		where kind = $1 and id = any($2) and state <> $3 and `+VisibleKindRow(graphstore.KindLensKind, "held", "$4")+readable, args...)
-	if err != nil {
-		return fmt.Errorf("load lens_kind nodes: %w", err)
-	}
-	defer rows.Close()
-	for rows.Next() {
+		where kind = $1 and id = any($2) and state <> $3 and `+VisibleKindRow(graphstore.KindLensKind, "held", "$4")+readable, args, func(row pgx.CollectableRow) error {
 		node := model.GraphNode{Kind: graphstore.KindLensKind}
 		var madeBy []byte
 		var madeAt time.Time
 		var words string
-		if err := rows.Scan(&node.ID, &madeBy, &madeAt, &node.State, &node.Visibility, &words); err != nil {
+		if err := row.Scan(&node.ID, &madeBy, &madeAt, &node.State, &node.Visibility, &words); err != nil {
 			return fmt.Errorf("scan lens_kind node: %w", err)
 		}
 		node.Ref = StoreRef(graphstore.KindLensKind, node.ID)
@@ -40,19 +37,20 @@ func loadLensKindNodes(ctx context.Context, q store.Queryer, who model.Actor, _ 
 			return err
 		}
 		nodes[[2]string{graphstore.KindLensKind, node.ID}] = resolvedNode{GraphNode: node, text: words}
-	}
-	return rows.Err()
+		return nil
+	})
+	return nil
 }
 
 var _ = declareNodeKind(graphstore.KindConstraint, authoredKind(loadConstraintNodes).withAccess(storeSourceReadable(graphstore.KindConstraint)))
 
-func loadConstraintNodes(ctx context.Context, q store.Queryer, who model.Actor, _ string, _ bool, _ nodeScopes, ids []string, nodes map[[2]string]resolvedNode) error {
-	args := []any{graphstore.KindConstraint, ids, graphstore.StateGone, VisibilityArg(who)}
-	readable, err := heldAccess(&args, who, graphstore.KindConstraint, "held.id", false)
+func loadConstraintNodes(read *nodeRead, _ string, _ bool, ids []string, nodes map[[2]string]resolvedNode) error {
+	args := []any{graphstore.KindConstraint, ids, graphstore.StateGone, VisibilityArg(read.who)}
+	readable, err := heldAccess(&args, read.who, graphstore.KindConstraint, "held.id", false)
 	if err != nil {
 		return err
 	}
-	rows, err := q.Query(ctx, `
+	read.queue(graphstore.KindConstraint, `
 		select id, made_by, made_at, state, visibility, project_key,
 		       `+standingText[graphstore.KindConstraint]("held", "$4")+`,
 		       placed.to_id
@@ -67,18 +65,13 @@ func loadConstraintNodes(ctx context.Context, q store.Queryer, who model.Actor, 
 			order by newest.to_id
 			limit 1
 		) placed on true
-		where kind = $1 and id = any($2) and state <> $3 and `+VisibleKindRow(graphstore.KindConstraint, "held", "$4")+readable, args...)
-	if err != nil {
-		return fmt.Errorf("load constraint nodes: %w", err)
-	}
-	defer rows.Close()
-	for rows.Next() {
+		where kind = $1 and id = any($2) and state <> $3 and `+VisibleKindRow(graphstore.KindConstraint, "held", "$4")+readable, args, func(row pgx.CollectableRow) error {
 		node := model.GraphNode{Kind: graphstore.KindConstraint}
 		var madeBy []byte
 		var madeAt time.Time
 		var project *string
 		var text string
-		if err := rows.Scan(&node.ID, &madeBy, &madeAt, &node.State, &node.Visibility, &project, &text, &node.IssueKey); err != nil {
+		if err := row.Scan(&node.ID, &madeBy, &madeAt, &node.State, &node.Visibility, &project, &text, &node.IssueKey); err != nil {
 			return fmt.Errorf("scan constraint node: %w", err)
 		}
 		node.Ref = StoreRef(graphstore.KindConstraint, node.ID)
@@ -90,8 +83,9 @@ func loadConstraintNodes(ctx context.Context, q store.Queryer, who model.Actor, 
 			return err
 		}
 		nodes[[2]string{graphstore.KindConstraint, node.ID}] = resolvedNode{GraphNode: node, text: text}
-	}
-	return rows.Err()
+		return nil
+	})
+	return nil
 }
 
 type CatalogueKind struct {

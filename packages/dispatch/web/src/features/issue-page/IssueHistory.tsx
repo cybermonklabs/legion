@@ -47,10 +47,10 @@ import {
   turnPlace,
 } from "./history-model";
 import { comparePlaces, type HistoryPlace } from "./history-place";
-import { HistoryTasks } from "./history-tasks";
+import { HistoryReadLine, HistoryTasks } from "./history-tasks";
 import { useOutlineWriter } from "./outline-writer";
 import { authorText, pageChrome } from "./page-structure";
-import { ANSWER_LINES, CONTROL_LABELS } from "./page-words";
+import { ANSWER_LINES, CONTROL_LABELS, STATE_LINES } from "./page-words";
 import { scrollingAncestor } from "./scroll-box";
 
 const PAGE = 200;
@@ -438,6 +438,26 @@ export function IssueHistory({
     readsOnForThread: landingUnread && log.hasNextPage && !readFailed,
   });
   const logFailed = standsFailed(log);
+  const parts = [
+    {
+      queryKey: ["comments", issueKey],
+      read: comments,
+      unread: STATE_LINES.comments_unreadable,
+      what: "comments",
+    },
+    {
+      queryKey: ["issue-messages", issueKey],
+      read: messages,
+      unread: STATE_LINES.messages_unreadable,
+      what: "messages",
+    },
+    {
+      queryKey: ["asks", issueKey],
+      read: asks,
+      unread: STATE_LINES.asks_unreadable,
+      what: "questions",
+    },
+  ];
   const saysFailure = logFailed || nextPageFailed;
   const failed = saysFailure ? (
     <div ref={failure}>
@@ -488,6 +508,9 @@ export function IssueHistory({
         {CONTROL_LABELS.history}
       </h2>
       {nextPageFailed ? null : failed}
+      {parts.map((part) => (
+        <HistoryReadLine {...part} heading={heading} key={part.what} />
+      ))}
       <HistoryTasks
         handoffId={addressedHandoff?.id}
         handoffs={handoffs}

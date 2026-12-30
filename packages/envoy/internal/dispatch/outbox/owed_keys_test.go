@@ -27,7 +27,7 @@ import (
 // destination NATS refused for good, by an earlier batch (refused_destinations, which the batch
 // reads into batchEvent.delivered) or this one, or a role route reached with nothing to send. An
 // event whose recipient read failed owes model.OwedAnySession besides; one whose row scanned but
-// whose payload does not decode owes nothing, as does a row that did not scan
+// whose actor does not decode owes nothing, as does a row that did not scan
 // (TestAnEventTheOutboxCannotReadOwesNothing records both). Whether the record writes the answer is
 // the outcome's owedKnown, so an answer that owes nothing may be nil or empty alike.
 func TestOwedKeysRecordWhatEachDestinationStillOwes(t *testing.T) {
@@ -142,9 +142,9 @@ func TestOwedKeysRecordWhatEachDestinationStillOwes(t *testing.T) {
 			want:  []string{model.OwedAnySession, model.OwedTopicFamily},
 		},
 		{
-			name: "an event whose payload does not decode",
+			name: "an event whose actor does not decode",
 			event: batchEvent{
-				pendingEvent:   pendingEvent{failure: errors.New("the payload does not decode")},
+				pendingEvent:   pendingEvent{failure: errors.New("the actor does not decode")},
 				destinationsOf: []destination{{subject: topic}},
 			},
 			want: []string{},

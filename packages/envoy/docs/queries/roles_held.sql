@@ -1,6 +1,6 @@
 -- Roles held, each minute.
 --
--- Parameters: window_start and window_end, the window; entries, the copy (schemas.md).
+-- Parameters: window_start and window_end, the window; entries, the copy.
 -- Answers one row for each minute of the window that holds a listener's mark line: the
 -- `roles_held` of the latest such mark in the minute, and the replica that wrote it.
 --

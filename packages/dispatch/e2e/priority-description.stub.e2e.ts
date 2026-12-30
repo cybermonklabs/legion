@@ -7,6 +7,7 @@
 import { expect } from "@playwright/test";
 
 import { fixture } from "../web/src/__tests__/pmdoc-fixtures";
+import { ISSUE_PAGE_ROWS } from "../web/src/api/issue-pages";
 import {
   createAsk,
   createComment,
@@ -85,7 +86,7 @@ test("the priority page's first row stays where it first stood while the descrip
     (url) =>
       url.pathname === "/api/v1/issues" &&
       url.searchParams.has("advances") &&
-      !url.searchParams.has("limit"),
+      url.searchParams.get("limit") !== String(ISSUE_PAGE_ROWS),
     async (route) => {
       wholeHeld.push(new URL(route.request().url()).search);
       await wholeRead.promise;

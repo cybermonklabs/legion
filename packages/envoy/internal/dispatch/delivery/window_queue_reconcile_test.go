@@ -338,10 +338,10 @@ func TestAHeadRowWriteOfAHolderThatLostItsLeaseWritesNothing(t *testing.T) {
 			})
 		},
 		"the checked stamp": func(ctx context.Context, r *WindowReconcile) error {
-			return MarkPullRequestHeadChecked(ctx, r.pool, repo, number, later)
+			return MarkPullRequestHeadChecked(ctx, r.pool, repo, number, 0, later)
 		},
 		"the refused read's stamp": func(ctx context.Context, r *WindowReconcile) error {
-			return stampRefusedWindowHead(ctx, r.pool, repo, number, later)
+			return stampRefusedWindowHead(ctx, r.pool, repo, number, 0, later)
 		},
 	} {
 		t.Run(name, func(t *testing.T) {

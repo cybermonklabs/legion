@@ -142,7 +142,8 @@ var transferSteps = []TransferStep{TransferStepAsk, TransferStepLogins, Transfer
 
 // StartSource is where a start place was read: the server's consumer, the end of the log since
 // nothing waited, the listener's note of the deleted consumer, or nowhere, so that the place is the
-// first the log still holds. Generated from ENVOY_TRANSFER_START_SOURCES.
+// number before the first message that the log still keeps. Generated from
+// ENVOY_TRANSFER_START_SOURCES.
 type StartSource string
 
 const (
