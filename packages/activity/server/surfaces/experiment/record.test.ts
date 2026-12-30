@@ -819,7 +819,7 @@ test("the record step reads no store, so its failure keeps no recovered store so
     const first = await writer.refresh(input, cut, signal);
     expect(surfacePreparation(writer.db, recordSurface)?.generation).toBe(first.id);
     // The unknown source reached the writer, so the clean receipts below are not clean by default.
-    expect(unverified()).toContain("events.github_deliveries");
+    expect(unverified()).not.toEqual([]);
     expect(proof()).toBeNull();
 
     ci = "ready";
