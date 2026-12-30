@@ -89,7 +89,7 @@ func newRigWith(dispatchURL string, account ciphertoken.Account, st *store.Store
 	logged := &logs{}
 	registry := metrics.New()
 	r := &rig{clock: clock, logs: logged, registry: registry}
-	cfg := hold.Config{Log: slog.New(logged), Metrics: registry, Now: clock.Now, RequireDeadline: requireDeadline}
+	cfg := hold.Config{Log: slog.New(logged), Metrics: registry, Now: clock.Now}
 	for _, option := range options {
 		option(r, &cfg)
 	}
@@ -100,6 +100,7 @@ func newRigWith(dispatchURL string, account ciphertoken.Account, st *store.Store
 		client = projectaccess.New(dispatchURL, account, nil)
 	}
 	client.UseClock(clock.Now)
+	client.RequireDeadline = requireDeadline
 	client.Keep(st, slog.New(logged), registry)
 	r.client = client
 	cfg.Access = client
