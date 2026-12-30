@@ -1987,7 +1987,8 @@ var copyRules = map[string]copyTableRule{
 			"surface":    {Why: "a check's surface (pmdoc.CheckSurface)"},
 			"mime":       {Why: "a version's media type, which the upload parses (mime.ParseMediaType); its parameters are the uploader's words", MediaType: true},
 
-			"answer.user": {Why: "the login of the person who gave the answer (model.AskAnswer), which the id rule maps as it maps an actor's id (rewriteAnswerers)"},
+			"thread_logins": {Why: "a trial"},
+			"answer.user":   {Why: "the login of the person who gave the answer (model.AskAnswer), which the id rule maps as it maps an actor's id (rewriteAnswerers)"},
 		},
 	},
 	"project_access_changes": {

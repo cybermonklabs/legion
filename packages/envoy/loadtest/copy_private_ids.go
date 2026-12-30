@@ -145,31 +145,37 @@ var copyGitHubLogins = map[string]bool{
 }
 
 // copyLoginProof names, by table, the SQL of the rows that prove each login they hold public: those the
-// server shows to other members because of a visible issue, document, event, comment or graph node. A
-// row of any other table proves nothing, nor does a node of a person, session, role or page or a tuple
-// from one, which the server writes beside every author whoever may read what they wrote
-// (graphstore.AuthorFacts). The id rule rewrites a private login in those rows too.
+// server shows to other members because of a visible issue, document, event, comment or graph node, and
+// those whom a visible ask, comment or message mentions: its text names the person, and its event lists
+// nobody who may not see the project. A row of any other table proves nothing, nor does a node of a
+// person, session, role or page or a tuple from one, which the server writes beside every author whoever
+// may read what they wrote (graphstore.AuthorFacts). The id rule rewrites a private login in those rows too.
 var copyLoginProof = map[string]string{
-	"artifact_versions": "true",
-	"artifacts":         "true",
-	"asks":              "true",
-	"comments":          "true",
-	"events":            "true",
-	"graph_nodes":       "t.kind not in ('person', 'session', 'role', 'page')",
-	"graph_tuples":      "t.from_kind not in ('person', 'session', 'role', 'page')",
-	"issues":            "true",
-	"messages":          "true",
-	"priority_nodes":    "true",
-	"priority_tuples":   "true",
-	"search_records":    "true",
-	"workflow_nodes":    "true",
-	"workflow_tuples":   "true",
+	"artifact_versions":    "true",
+	"artifacts":            "true",
+	"asks":                 "true",
+	"comments":             "true",
+	"events":               "true",
+	"graph_nodes":          "t.kind not in ('person', 'session', 'role', 'page')",
+	"graph_tuples":         "t.from_kind not in ('person', 'session', 'role', 'page')",
+	"issues":               "true",
+	"item_person_mentions": "true",
+	"messages":             "true",
+	"priority_nodes":       "true",
+	"priority_tuples":      "true",
+	"search_records":       "true",
+	"workflow_nodes":       "true",
+	"workflow_tuples":      "true",
 }
 
 // copyEventLogins is the SQL of the people whom an event's payload names to everybody who may read the
-// event: the server's projectNamedPeople reads these fields of these events, and no others.
-const copyEventLogins = `case when starts_with(t.type, 'issue.') then t.payload ->> 'assignee' end,
-	case when starts_with(t.type, 'ask.') then concat_ws(' ', t.payload ->> 'asked_of', t.payload ->> 'asked_of_by') end`
+// event and whom no other row need name: the assignee of an issue or of a project's unowned work, whom an
+// ask is of and who said so, and everybody whose Inbox the write can move. In any other field the server
+// puts only this event's actor, an earlier event's, or a person whom a row of copyLoginProof holds. The
+// payload's prose can name anybody, as each public text can, and proves nothing.
+const copyEventLogins = `case when starts_with(t.type, 'issue.') or t.type = 'settings.project_default_assignee.updated' then t.payload ->> 'assignee' end,
+	case when starts_with(t.type, 'ask.') then concat_ws(' ', t.payload ->> 'asked_of', t.payload ->> 'asked_of_by') end,
+	t.payload ->> 'thread_logins'`
 
 // copyNamedLogins names, by table, the SQL of a login that a row names and never proves public: the author
 // that somebody searched for, whom nothing else on the server need name.
@@ -769,7 +775,7 @@ func (x *copyPrivateIDs) readLogins(ctx context.Context, tx pgx.Tx, tables []cop
 	for table, rows := range held {
 		for row, count := range rows {
 			eachLogin(strings.ToLower(row), func(login string) {
-				public := count > private[table][row] || copyServerLogins[login] || x.keptGitHubLogin(table, login)
+				public := count > private[table][row] || count > 0 && (table == "events" || table == "item_person_mentions") || copyServerLogins[login] || x.keptGitHubLogin(table, login)
 				for _, word := range copyWords(login) {
 					x.taken[word] = true
 					publicWords[word] = publicWords[word] || public
