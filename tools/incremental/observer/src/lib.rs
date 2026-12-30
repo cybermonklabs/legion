@@ -295,6 +295,7 @@ pub fn start(
     let name = format!("watched process {}, list", STARTED.fetch_add(1, Relaxed));
     let world = Arc::new(World::new(settings.clone(), env, name));
     world.given(env);
+    world.meets(dir.as_os_str().as_encoded_bytes());
     let stop = match way {
         Way::Notify => Some(filter::RET_USER_NOTIF),
         Way::Trace => Some(filter::RET_TRACE),

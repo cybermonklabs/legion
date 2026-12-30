@@ -273,6 +273,9 @@ pub struct Target {
     name: String,
     began: usize,
     ended: Option<usize>,
+    /// The directories which its processes held when a call went from there, each by its name and with its device and its inode. Nothing
+    /// where nobody asks for it again.
+    pub held: HashMap<Vec<u8>, Option<(u64, u64)>>,
     /// The facts of the machine among them, each with what it was at the first use, where it can change while work runs.
     pub hosts: BTreeMap<Cow<'static, str>, Option<Got>>,
     /// What was not seen, and how often.
@@ -308,6 +311,7 @@ impl Default for Target {
             name: String::new(),
             began: 0,
             ended: None,
+            held: HashMap::new(),
             hosts: BTreeMap::new(),
             gaps: BTreeMap::new(),
             root: None,

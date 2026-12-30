@@ -990,8 +990,13 @@ pub fn main() {
             };
             let read = || {
                 let mut said = std::collections::BTreeMap::new();
-                for _ in 0..s(5).parse().unwrap() {
+                // So many times, and on until it has met both places.
+                let least: usize = s(5).parse().unwrap();
+                for times in 1..=10_000 {
                     *said.entry(std::fs::read_to_string(&file).unwrap_or_else(|e| e.to_string())).or_insert(0) += 1;
+                    if times >= least && said.len() > 1 {
+                        break;
+                    }
                 }
                 println!("{said:?}");
             };

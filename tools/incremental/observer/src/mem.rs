@@ -58,6 +58,15 @@ pub struct Based {
     on: Option<Vec<u8>>,
     /// The paths that the call gave, each with its address.
     pub texts: Vec<(u64, Vec<u8>)>,
+    /// The directories from which it goes, by the names that they have now.
+    pub from: Vec<Vec<u8>>,
+}
+
+/// A call goes from this directory, which the process holds.
+pub fn goes_from(dir: &[u8]) {
+    BASED.with_borrow_mut(|based| {
+        based.iter_mut().filter(|based| based.on.is_none()).for_each(|based| based.from.push(dir.to_vec()));
+    });
 }
 
 thread_local! {
@@ -1136,7 +1145,7 @@ pub fn tells(path: &[u8], t: (i64, i64)) -> bool {
 
 /// Whether the file system at this path is one that takes its times from this kernel's clock. A layered one (overlayfs) has those
 /// of the file system below it, and does not say which one that is.
-fn has_the_kernels_clock(path: &[u8]) -> bool {
+pub fn has_the_kernels_clock(path: &[u8]) -> bool {
     is_on_one_of(path, &[EXT4_SUPER_MAGIC, BTRFS_SUPER_MAGIC, TMPFS_MAGIC, F2FS, XFS])
 }
 
