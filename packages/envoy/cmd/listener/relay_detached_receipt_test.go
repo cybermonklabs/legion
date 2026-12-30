@@ -103,7 +103,7 @@ func (r *detachedRig) withholdFromHolder(t *testing.T) {
 	if err := r.deps.sessions.Put(detachedHolder, entry); err != nil {
 		t.Fatal(err)
 	}
-	r.private.recordRead([]string{"PRIV"}, "")
+	r.private.recordRead([]string{"PRIV"}, "", r.private.now())
 }
 
 // A copy that comes after a removal dropped its message, while the message's role receipt is being
