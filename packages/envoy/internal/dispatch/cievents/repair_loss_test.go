@@ -1,4 +1,3 @@
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7349
 package cievents
 
 import (
@@ -86,6 +85,16 @@ func TestDedicatedReceiptKeepsCopyCoordinates(t *testing.T) {
 // fails); retained copies that expired unapplied waited for (nothing is read; fails).
 func TestDedicatedLossUsesReceiptCoverageAndCopyEpoch(t *testing.T) {
 	t.Parallel()
+	recoverDedicatedLoss(t, false)
+}
+
+func TestALostRangeWithoutItsSettledReceiptsEndsTheSame(t *testing.T) {
+	t.Parallel()
+	recoverDedicatedLoss(t, true)
+}
+
+func recoverDedicatedLoss(t *testing.T, discard bool) {
+	t.Helper()
 	ctx := t.Context()
 	pool := storetest.Open(t).Pool
 	_, url := testnats.Start(t)
@@ -129,7 +138,8 @@ func TestDedicatedLossUsesReceiptCoverageAndCopyEpoch(t *testing.T) {
 		seq   uint64
 	}{{91, "lost-first", copyInfo.Epoch, 5}, {91, "lost-same-object", copyInfo.Epoch, 6},
 		{92, "old-incarnation", copyInfo.Epoch - 1, 7}, {93, "still-present", copyInfo.Epoch, 9},
-		{94, "bound-before-range", copyInfo.Epoch, 4}, {95, "applied-before-range", copyInfo.Epoch, 3}} {
+		{94, "bound-before-range", copyInfo.Epoch, 4}, {95, "applied-before-range", copyInfo.Epoch, 3},
+		{96, "applied-in-the-range", copyInfo.Epoch, 7}} {
 		raw := splitReceipt(t, row.id, row.guid, row.epoch, row.seq, uint64(len(raws)+1), receiptInfo.Epoch)
 		if ack, err := js.Publish(raw.Subject, raw.Data); err != nil || ack.Sequence != raw.StreamSeq {
 			t.Fatalf("store receipt %s: %v, %v", row.guid, ack, err)
@@ -175,6 +185,14 @@ func TestDedicatedLossUsesReceiptCoverageAndCopyEpoch(t *testing.T) {
 	if _, err := pool.Exec(ctx, `insert into ci_event_positions (durable,worker,stream_epoch,last_applied_seq,last_applied_published_at,last_commit_at)
 		values ($1,0,$2,4,now(),now())`, bus.DispatchCIDurable, copyInfo.Epoch); err != nil {
 		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `insert into applied_deliveries (delivery_id, effect) values ('applied-in-the-range', 'ci_check_run')`); err != nil {
+		t.Fatal(err)
+	}
+	if discard {
+		if discarded, err := DiscardSettledReceipts(ctx, pool, time.Now().Add(-time.Hour)); err != nil || discarded != 2 {
+			t.Fatalf("discarded %d settled receipts, %v; want 2", discarded, err)
+		}
 	}
 	pass(0) // Receipt debt alone does not prove a raw loss.
 	if err := js.PurgeStream(cievidence.CopiesStream, &natsgo.StreamPurgeRequest{Sequence: 8}); err != nil {
@@ -254,6 +272,10 @@ func TestDedicatedLossUsesReceiptCoverageAndCopyEpoch(t *testing.T) {
 	var answered int
 	if err := pool.QueryRow(ctx, `select count(*) from ci_receipt_debts where answered_through >= raw_seq`).Scan(&answered); err != nil || answered != 3 {
 		t.Fatalf("settled %d receipt debts (err=%v), want both lost copies of check run 91 and the one of 94", answered, err)
+	}
+	var phase, reason string
+	if err := pool.QueryRow(ctx, `select phase, unknown_reason from ci_loss_recovery`).Scan(&phase, &reason); err != nil || phase != "ready" || reason != "" {
+		t.Fatalf("the lost range ended %s %q, %v; want ready", phase, reason, err)
 	}
 }
 

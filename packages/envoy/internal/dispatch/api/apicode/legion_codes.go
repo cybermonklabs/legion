@@ -60,6 +60,7 @@ var (
 	RunReportMissing                 = v2Only("RUN_REPORT_NOT_FOUND", http.StatusNotFound)
 	RunReportConflict                = v2Only("RUN_REPORT_CONFLICT", http.StatusConflict)
 	RunReportPullIdentityUnavailable = v2Only("RUN_REPORT_PULL_IDENTITY_UNAVAILABLE", http.StatusServiceUnavailable)
+	TaskTextMissing                  = v2Only("TASK_TEXT_NOT_FOUND", http.StatusNotFound)
 	WorkflowWaitMissing              = v2Only("WORKFLOW_WAIT_NOT_FOUND", http.StatusNotFound)
 
 	// TaskTakeFleetBehind refuses a cross-issue take until the deployment confirms that every
@@ -75,7 +76,4 @@ var (
 	// repeat under the key of the effect that raised it runs the write again rather than being
 	// answered this refusal from the key for as long as the key is kept.
 	OutageNotReady = v2Only("OUTAGE_NOT_READY", http.StatusServiceUnavailable)
-	// UnsubscribeRequestNotFound is a report of an unsubscribe request whose event_id is
-	// malformed, unknown, of another session, or not an unsubscribe request.
-	UnsubscribeRequestNotFound = v2Only("UNSUBSCRIBE_REQUEST_NOT_FOUND", http.StatusNotFound)
 )

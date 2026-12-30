@@ -61,6 +61,7 @@ peer_env_make() {
     "TERM=${TERM:-xterm-256color}"
     "TMPDIR=${TMPDIR:-/tmp}"
     "OMP_SKIP_SETUP=1"
+    "PI_AUTO_QA=0"
     "ENVOY_URL=${OUTSIDE_LISTENER_URL:-}"
     "ENVOY_INBOUND=listener"
     "AGENT_SECRETS_SIGNIN_DIR=${AGENT_SECRETS_SIGNIN_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/agent-secrets/signins}"
@@ -122,7 +123,7 @@ peer_start() {
     say "starting the peer, omp in tmux (tmux -S $peer_tmux attach -t outside-e2e-peer)"
     env -i "${peer_vars[@]}" tmux -S "$peer_tmux" new-session -d -s outside-e2e-peer -x 220 -y 50 \
       -c "$peer_dir" omp --no-extensions -e "$peer_plugin/dist/envoy.js" --no-skills --no-rules \
-      --no-context-files --no-tools --session-dir "$peer_sessions" </dev/null
+      --no-context-files --tools= --session-dir "$peer_sessions" </dev/null
     ready=''
     deadline=$(($(now) + 60))
     while [ -z "$ready" ] && [ "$(now)" -lt "$deadline" ]; do

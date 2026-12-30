@@ -567,13 +567,9 @@ func TestSettlementWritingNoVersionNamesTheOneItLeavesTheDocumentAt(t *testing.T
 	}
 }
 
-// While another build serves (serveTwoBuilds), settlement repairs an ask block's server-owned
-// attributes into step with its answered row for that build's pages (rollWindowAskAttributes),
-// once per version: the settlement after the repair finds the block in step and repairs nothing.
 func TestSettlementRepairsServerOwnedAskAttributesOncePerVersion(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	serveTwoBuilds(t, service.store)
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, ":::ask{#ask-block urgency=\"med\" multiple=\"false\" state=\"open\"}\nShip it?\n:::\n")
 	service.settleRoom(artifactID, 0)
@@ -594,7 +590,7 @@ func TestSettlementRepairsServerOwnedAskAttributesOncePerVersion(t *testing.T) {
 		t.Fatalf("answer indexed ask: %v", err)
 	}
 	settleCurrentGeneration(t, service, artifactID)
-	waitForDocumentText(t, service, artifactID, ":::ask{#ask-block urgency=\"med\" multiple=\"false\" state=\"answered\" answered_by=\"alice\" answered_at=\""+answer.At.Format(time.RFC3339Nano)+"\" selected=\"[]\"}\nShip it?\n:::\n")
+	waitForDocumentText(t, service, artifactID, ":::ask{#ask-block urgency=\"med\" multiple=\"false\" state=\"answered\" answered_by=\"alice\" answered_at=\""+answer.At.Format(time.RFC3339Nano)+"\"}\nShip it?\n:::\n")
 	var repaired int
 	if err := service.store.Pool.QueryRow(context.Background(), `
 		select count(*) from events where type = 'block.repaired' and payload->>'block_id' = 'ask-block'
@@ -3431,7 +3427,7 @@ func answerIndexedAsk(t *testing.T, service *Service, artifactID, blockID string
 // A decided ask given a second list is marked invalid and keeps its decided row; once the second
 // list is gone, settlement clears invalid and the block carries its decided wording again. Its
 // decided state is its ask's, on its node and its row, and its block's opener keeps of it only
-// what a version keeps on a fleet of one build (keptAskState): the state, who answered and when.
+// what a version keeps (keptAskState): the state, who answered and when.
 func TestSettlementMarksADecidedAskWithASecondBulletListInvalid(t *testing.T) {
 	t.Parallel()
 	service, artifactID := seedIndexedShipAsk(t, "ask-lists")
@@ -6051,7 +6047,12 @@ func waitForPersistedProofText(t *testing.T, database *store.Store, artifactID, 
 
 func editLiveTree(t *testing.T, service *Service, artifactID string, edit func(*pmdoc.Node) *pmdoc.Node) {
 	t.Helper()
-	err := service.srv.Apply(context.Background(), artifactID, func(doc *crdt.Doc, transact func(func(*crdt.Transaction))) {
+	editLiveTreeUnder(context.Background(), t, service, artifactID, edit)
+}
+
+func editLiveTreeUnder(ctx context.Context, t *testing.T, service *Service, artifactID string, edit func(*pmdoc.Node) *pmdoc.Node) {
+	t.Helper()
+	err := service.srv.Apply(ctx, artifactID, func(doc *crdt.Doc, transact func(func(*crdt.Transaction))) {
 		fragment := doc.GetXmlFragment(fragmentName)
 		tree, err := pmdoc.Read(fragment)
 		if err != nil {
@@ -6308,12 +6309,20 @@ func evictMidSettle(t *testing.T) (*Service, string) {
 	return service, artifactID
 }
 
+func setSettleFailures(service *Service, room string, failures int) {
+	state := service.room(room)
+	state.mu.Lock()
+	defer state.mu.Unlock()
+	state.settleFailures = failures
+}
+
 // A settlement whose room a close retires between its warm-up and its read of the room, a close
 // that moves no room generation - ygo's idle sweep, the close of the room at its issue's reopen, a
 // repeated close of a record that already reads closed; the test closes the room through ygo
 // (CloseRoom), which moves none - has no room to settle from, and no load of the document follows
 // to arm its settlement again: the timer that ran it was its only arming. It stops short
-// (errRoomReplaced), and its retry warms the room again and settles the document. An eviction
+// (errRoomReplaced), and its retry warms the room again and settles the document. It counts as no
+// failure of the document, so its room does not fail though two settlements failed before. An eviction
 // moves the generation, so its settlement is not retried and the document is left to the reload
 // (TestAnEvictionsOwedSettlementBeforeTheNextWritesCommitLosesNoEdit).
 // If this test fails because it is brittle, delete it.
@@ -6331,6 +6340,7 @@ func TestASettlementWhoseRoomACloseRetiredBeforeItsReadIsArmedAgain(t *testing.T
 		if room != artifactID || !closed.CompareAndSwap(false, true) {
 			return
 		}
+		setSettleFailures(service, room, maxSettleFailures-1)
 		if err := service.srv.CloseRoom(room, true); err != nil {
 			t.Errorf("close the room between the settlement's warm-up and its read: %v", err)
 		}
