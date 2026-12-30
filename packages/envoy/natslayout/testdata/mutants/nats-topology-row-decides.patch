@@ -1,15 +1,15 @@
-# nats-topology-row-decides: topology's table overrides the account of a store that has a row of its own, so the private-projects bucket moves to STORE at the containment cut.
+# nats-topology-row-decides: topology's table overrides the account of a store that has a row of its own, so the private-projects bucket moves to STORE at the step session.
 # package: ./natslayout/
 # must fail: TestOnlyStoreAccountsHoldJetStream
 --- a/packages/envoy/natslayout/declared.go
 +++ b/packages/envoy/natslayout/declared.go
 @@ -90,6 +90,9 @@
- 	}
- 	for _, declared := range topology.Declared() {
- 		name := declared.Name()
+ 		{bus.DPoPProofBucket, GlobalAccount, readerCalls},
+ 		{bus.RoleClaimBucket, GlobalAccount, readerCalls},
+ 		{bus.CIStateBucket, GlobalAccount, readerCalls},
 +		if k := slices.IndexFunc(rows, func(st store) bool { return st.stream == name }); k >= 0 {
-+			rows[k].containment = StoreAccount
++			rows[k].account = StoreAccount
 +		}
- 		if !slices.ContainsFunc(rows, func(st store) bool { return st.stream == name }) {
- 			rows = append(rows, store{name, StoreAccount, todaysCalls})
- 		}
+ 		{bus.MergeStateBucket, GlobalAccount, readerCalls},
+ 		{bus.PrivateProjectsBucket, GlobalAccount, readerCalls},
+ 		{bus.WebhookRedeliveryBucket, GlobalAccount, readerCalls},

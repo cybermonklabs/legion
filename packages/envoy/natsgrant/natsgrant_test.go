@@ -486,10 +486,11 @@ func topologyPublish(t *testing.T) []string {
 			)
 		}
 	}
-	return publish
+	return append(publish, "$KV.envoy_privacy_answer.answer")
 }
 
-// The topology service's grant changes only the stores topology.Declared() holds.
+// The topology service's grant changes only the stores topology.Declared() holds, and writes one
+// key: the privacy answer's.
 // Its publish list is topologyPublish's, entry for entry and in order, so a
 // store or consumer of the table without each of its entries, or an entry of no store of the
 // table, fails here; the walk reaches a bucket and a consumer, since the table holds the listener
@@ -540,9 +541,9 @@ func TestTheTopologyGrantChangesOnlyTheDeclaredStreams(t *testing.T) {
 		"$JS.API.CONSUMER.MSG.NEXT.>",
 		"$JS.API.DIRECT.GET.>",
 		"$JS.API.STREAM.MSG.GET.*",
-		"notifications.>",
 	}
-	require.Empty(t, collisions(grant, forbidden), "Topology() publishes a subject past the declared stores")
+	stored := []string{"notifications.>", "$KV.envoy_privacy_answer.other", "$KV.envoy_privacy_answer.answer.>", "$KV.envoy_interests.>", "$KV.envoy_listener.>"}
+	require.Empty(t, collisions(grant, append(stored, forbidden...)), "Topology() publishes a subject past the declared stores")
 	requireTheWholeJetStreamAPICollides(t, forbidden)
 }
 

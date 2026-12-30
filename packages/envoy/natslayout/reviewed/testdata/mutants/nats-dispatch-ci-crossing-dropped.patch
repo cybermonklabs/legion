@@ -1,6 +1,6 @@
 # nats-dispatch-ci-crossing-dropped: the reviewed rows of Dispatch's dispatch-ci durable say none of its four operations crosses out of CLIENTS, though CLIENTS' imports carry each.
 # package: ./internal/cipher/natscallout/
-# must fail: TestEveryAdmittedKindsStoreOperationCrossesIntoItsAccount/containment
+# must fail: TestEveryAdmittedKindsStoreOperationCrossesIntoItsAccount/session
 --- a/packages/envoy/natslayout/reviewed/supported-operations.json
 +++ b/packages/envoy/natslayout/reviewed/supported-operations.json
 @@ -718,25 +718,25 @@

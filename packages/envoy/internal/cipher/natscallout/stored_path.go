@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/sessionpath"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/natslayout"
 )
 
 const pathLimit = 200 * time.Millisecond
@@ -20,7 +21,7 @@ func onStoredPath(ctx context.Context, deps Deps, valid answerDeadline, decision
 		if admission, err = admitPath(ctx, deps, valid.answer); err != nil {
 			return Decision{}, err
 		}
-		if decision.Grant, err = pathGrant(deps, valid.answer.Session, admission, decision.Grant); err != nil {
+		if decision.Grant, err = pathGrant(deps, valid.answer.Session, admission, decision.Account, decision.Grant); err != nil {
 			return Decision{}, err
 		}
 		if refused := valid.refusal(deps.clock().Now()); refused != nil {
@@ -48,7 +49,7 @@ func admitPath(ctx context.Context, deps Deps, answer oauthwire.Introspection) (
 	return admission, nil
 }
 
-func pathGrant(deps Deps, session string, admission sessionpath.Admission, today natsgrant.Permissions) (natsgrant.Permissions, error) {
+func pathGrant(deps Deps, session string, admission sessionpath.Admission, account string, today natsgrant.Permissions) (natsgrant.Permissions, error) {
 	unknown := func(cause error) (natsgrant.Permissions, error) {
 		return natsgrant.Permissions{}, pathRefusal(session, sessionpath.RefusedTryAgain).because(cause)
 	}
@@ -66,6 +67,8 @@ func pathGrant(deps Deps, session string, admission sessionpath.Admission, today
 		return today, nil
 	case deps.NativeGrant == nil:
 		return unknown(errors.New("natscallout: this release has no rights for a session on the path native"))
+	case account != "" && !deps.Changed.NativeReady():
+		return unknown(fmt.Errorf("natscallout: %s does not name the sessions, every kind of listener and Dispatch, so a session on the path native would reach nobody from %s", natslayout.KindsVariable, account))
 	}
 	grant, err := deps.NativeGrant(session)
 	if err != nil {

@@ -20,7 +20,7 @@ const stepRenderConf = `authorization {
   ]
 }
 accounts {
-  JETSTREAM {
+  MAILBOXES {
     jetstream: enabled
     users: [
       # example-store
@@ -36,7 +36,7 @@ accounts {
     ]
   }
 }
-server_tags: ["envoy-layout-containment"]
+server_tags: ["envoy-layout-session"]
 `
 
 // ConfUsers reads every user of an auth.conf, the top-level block's and then each account's, the
@@ -68,7 +68,7 @@ func TestConfUsersReadsEveryBlock(t *testing.T) {
 			{Name: "example-auth", NKey: "UD5BKU3BU7COAOUCXHGXWOSLNVLL4TEXCWPJHDUQE4C47ZNOYFOZVKUN", Publish: rules([]string{"$SYS._INBOX.>"}, nil), Subscribe: rules([]string{"$SYS.REQ.USER.AUTH"}, nil)},
 			{Account: "CLIENTS", Name: "example-listener", NKey: "UCVLUXHFBITELHZUNIQG35K5PGQJIP6RX4LUG32L5I22JL7VGXKJQ4BV", Publish: rules([]string{"notifications.>"}, []string{"notifications.dispatch.>"}), Subscribe: rules([]string{"_INBOX.>"}, nil)},
 			{Account: "CLIENTS", Name: "example-daemon", NKey: "UBHS7ZOUV24G5LDHYM4H4PBRLBEYK62JIFJVBMFBRCY63D3XC45MCRKF", Publish: rules([]string{"$JS.API.CONSUMER.>"}, nil), Subscribe: rules([]string{"_INBOX.>"}, nil)},
-			{Account: "JETSTREAM", Name: "example-store", NKey: "UCKA5BQ7T62SA4THAXWQYT3TKRWD6SGKDXMPYZR2D7EQBYBTWA4RPYVW", Publish: rules([]string{"$JS.API.>"}, nil), Subscribe: rules([]string{"_INBOX_envoy.>"}, nil)},
+			{Account: "MAILBOXES", Name: "example-store", NKey: "UCKA5BQ7T62SA4THAXWQYT3TKRWD6SGKDXMPYZR2D7EQBYBTWA4RPYVW", Publish: rules([]string{"$JS.API.>"}, nil), Subscribe: rules([]string{"_INBOX_envoy.>"}, nil)},
 		}},
 		{"subject-form", `authorization {
   users: [
@@ -226,7 +226,7 @@ func TestTheDenyDigestChangesExactlyWithADeny(t *testing.T) {
 		{"shared-deny-string", render(t, withDeny(base, "example-daemon", "notifications.ci.>")), true},
 		{"deny-user-renamed", render(t, renamed), true},
 		{"held-api-writer", render(t, heldWriter), true},
-		{"step-entered", baseText + "server_tags: [\"envoy-layout-containment\"]\n", false},
+		{"step-entered", baseText + "server_tags: [\"envoy-layout-session\"]\n", false},
 		{"held-render-entered", baseText + core.HeldRenderMarker + "\n", false},
 		{"account-moved", accountMoved, false},
 		{"grant-only", render(t, allowOnly), false},
@@ -244,7 +244,7 @@ func TestTheDenyDigestChangesExactlyWithADeny(t *testing.T) {
 	t.Run("step-changed", func(t *testing.T) {
 		t.Parallel()
 		for _, tags := range []string{
-			`["envoy-private-projects", "envoy-layout-containment"]`,
+			`["envoy-private-projects", "envoy-layout-session"]`,
 			`["envoy-private-projects"]`,
 		} {
 			require.Equal(t, before, digest(t, baseText+"server_tags: "+tags+"\n"), "server_tags %s", tags)

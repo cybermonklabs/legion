@@ -51,7 +51,7 @@ var flagRows = []struct {
 
 func startContextRig(t *testing.T, mutate func(*natslayout.Layout), on bool, added ...*rigStatic) (natslayout.Layout, *rigServer) {
 	t.Helper()
-	h := newRigHub(t, natslayout.StepContainment)
+	h := newRigHub(t, natslayout.StepSession)
 	in := contextInputs()
 	l := h.layout(t, &in)
 	if mutate != nil {
@@ -185,7 +185,7 @@ func sourceEpoch(t *testing.T, conn *natsgo.Conn) jetstream.Stream {
 // to its sequences. The consumer is a push consumer acknowledged by flow control, the one shape
 // whose floors such a reply moves. It runs with js_ack_fc_v2 off (flag-off), whose replies take the
 // first form, and on (flag-on), whose replies take the second, on a server with no domain and no
-// layout; and on the containment render with the fixture context-source rows (crossing-import),
+// layout; and on the session step's render with the fixture context-source rows (crossing-import),
 // where the context records sit in STORE, Notifications receives the epoch consumer's deliveries and
 // both forms of the crossing import's local subject are the client's to try, after which a fixture
 // stream of Notifications sources the records through the crossing and the server's own replies move
@@ -206,7 +206,7 @@ func TestAClientFlowControlPublishMovesNoSourceFloor(t *testing.T) {
 		for _, row := range flagRows {
 			t.Run(row.name, func(t *testing.T) {
 				t.Parallel()
-				store, twin, client := epochOwner(natslayout.StoreAccount), epochOwner(natslayout.JetStreamAccount), flowControlClient(natslayout.JetStreamAccount)
+				store, twin, client := epochOwner(natslayout.StoreAccount), epochOwner(natslayout.GlobalAccount), flowControlClient(natslayout.GlobalAccount)
 				_, s := startContextRig(t, nil, row.on, store, twin, client)
 				kv, consumer, answered := requireOnlyTheTwinMovesTheFloors(t, s.url, store, twin, client)
 				sourced := sourceEpoch(t, static(t, s.url, twin.name, twin.seed).Conn)
@@ -222,7 +222,7 @@ func TestAClientFlowControlPublishMovesNoSourceFloor(t *testing.T) {
 }
 
 // The server's flow-control reply crosses into the context records' account exactly once: on the
-// containment render with the fixture context-source rows, a fixture stream of Notifications
+// session step's render with the fixture context-source rows, a fixture stream of Notifications
 // sources the context records through the epoch consumer, and every reply its flow control carries
 // sequences on reaches STORE once, on a subject of the form the listed pair names for the flag
 // (flag-off the first, flag-on the second), until both floors reach the last record. A client of
@@ -232,7 +232,7 @@ func TestAClientFlowControlPublishMovesNoSourceFloor(t *testing.T) {
 func TestAServerFlowControlReplyCrossesOnce(t *testing.T) {
 	t.Parallel()
 	pair := natslayout.DisjointPair{
-		Account:    natslayout.JetStreamAccount,
+		Account:    natslayout.GlobalAccount,
 		First:      "$JS.FC.KV_envoy_context_records.>",
 		Second:     "$JS.FC.*.*.KV_envoy_context_records.>",
 		FirstForm:  "$JS.FC.KV_envoy_context_records.*.*",
@@ -242,13 +242,13 @@ func TestAServerFlowControlReplyCrossesOnce(t *testing.T) {
 	for _, row := range flagRows {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			store, twin := epochOwner(natslayout.StoreAccount), epochOwner(natslayout.JetStreamAccount)
+			store, twin := epochOwner(natslayout.StoreAccount), epochOwner(natslayout.GlobalAccount)
 			observer := &rigStatic{name: "fixture-store-flow-control-observer", account: natslayout.StoreAccount,
 				grant: natsgrant.Permissions{Publish: []string{"layout.none"}, Subscribe: []string{"$JS.FC.>"}}}
-			client := &rigStatic{name: "fixture-notifications-flow-control-client", account: natslayout.JetStreamAccount,
+			client := &rigStatic{name: "fixture-notifications-flow-control-client", account: natslayout.GlobalAccount,
 				grant: natsgrant.Permissions{Publish: []string{"$JS.FC.>"}, PublishDeny: pair.ClientDeny, Subscribe: []string{"_INBOX.>"}}}
 			l, s := startContextRig(t, nil, row.on, store, twin, observer, client)
-			require.Equal(t, []natslayout.DisjointPair{pair}, l.Disjoint, "the flow-control pair the containment render with the fixture rows lists")
+			require.Equal(t, []natslayout.DisjointPair{pair}, l.Disjoint, "the flow-control pair the session step's render with the fixture rows lists")
 			watching := static(t, s.url, observer.name, observer.seed)
 			replies, err := watching.SubscribeSync("$JS.FC.>")
 			require.NoError(t, err)
@@ -332,7 +332,7 @@ func requireTheExportersAnswer(t *testing.T, msg *natsgo.Msg) {
 var streamNotFound = natsserver.NewJSStreamNotFoundError().ErrCode
 
 // The epoch consumer's two requests cross into Notifications under their alias and get exactly one
-// answer each, the exporter's: on the containment render with the fixture context-source rows, a
+// answer each, the exporter's: on the session step's render with the fixture context-source rows, a
 // requester of Notifications asks the epoch consumer's info and its reset on their envoyctx alias
 // and is answered once each, by STORE, about the epoch consumer; the same info asked under its own
 // name is answered once, by Notifications' own JetStream, which holds no such stream (aliases). A
@@ -343,7 +343,7 @@ var streamNotFound = natsserver.NewJSStreamNotFoundError().ErrCode
 func TestTheEpochRequestsCrossUnderTheirAlias(t *testing.T) {
 	t.Parallel()
 	requester := func() *rigStatic {
-		return &rigStatic{name: "fixture-epoch-requester", account: natslayout.JetStreamAccount,
+		return &rigStatic{name: "fixture-epoch-requester", account: natslayout.GlobalAccount,
 			grant: natsgrant.Permissions{Publish: []string{epochAPI + ".>", "$JS.API.>"}, Subscribe: []string{"_INBOX.>"}}}
 	}
 	t.Run("aliases", func(t *testing.T) {
@@ -368,7 +368,7 @@ func TestTheEpochRequestsCrossUnderTheirAlias(t *testing.T) {
 		t.Parallel()
 		store, asker := epochOwner(natslayout.StoreAccount), requester()
 		sameName := func(l *natslayout.Layout) {
-			i := slices.IndexFunc(l.Accounts, func(a natslayout.Account) bool { return a.Name == natslayout.JetStreamAccount })
+			i := slices.IndexFunc(l.Accounts, func(a natslayout.Account) bool { return a.Name == natslayout.GlobalAccount })
 			require.GreaterOrEqual(t, i, 0)
 			imports := l.Accounts[i].ServiceImports
 			k := slices.IndexFunc(imports, func(s natslayout.ServiceImport) bool { return s.Subject == contextInfoRow.Subject })
@@ -401,7 +401,7 @@ const (
 )
 
 // Another bucket's watcher keeps its flow control: with js_ack_fc_v2 off, as production runs, since
-// the hub's render sets no feature flag, on the containment render a watcher of KV_envoy_interests
+// the hub's render sets no feature flag, on the session step's render a watcher of KV_envoy_interests
 // under the rendered listener grant and the subscription of the listener's own reply prefix
 // (todaySwitched), in CLIENTS, receives every value past the flow-control window. Its connection
 // names its inboxes under that prefix's word for the account that holds the bucket, the one route a
@@ -417,14 +417,14 @@ func TestAnotherBucketsWatcherKeepsItsFlowControl(t *testing.T) {
 	for _, row := range flagRows {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			h := newRigHub(t, natslayout.StepContainment)
+			h := newRigHub(t, natslayout.StepSession)
 			l := h.layout(t, nil)
 			holder := holderOf(t, l, kvStream(bus.InterestBucket))
 			store := &rigStatic{name: "layout-admin-" + strings.ToLower(holder), account: holder, grant: adminGrant}
 			observer := &rigStatic{name: "fixture-interests-flow-control-observer", account: holder,
 				grant: natsgrant.Permissions{Publish: []string{"layout.none"}, Subscribe: []string{"$JS.FC.>"}}}
 			switched := todaySwitched(t, rigListener, core.KindListener, false)
-			s := startRigServer(t, "layout-containment-watcher-"+row.name, flowControlFlag(row.on), withStatic(t, h.text(t, l), store, observer, switched))
+			s := startRigServer(t, "layout-session-watcher-"+row.name, flowControlFlag(row.on), withStatic(t, h.text(t, l), store, observer, switched))
 
 			i := slices.IndexFunc(h.auth.Users, func(u core.User) bool { return u.Name == rigListener })
 			require.GreaterOrEqual(t, i, 0)

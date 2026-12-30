@@ -1,0 +1,15 @@
+# nats-render-global-entry-without-jetstream: the render writes no jetstream: enabled in the entry of $G, so a server that starts with other accounts beside it gives $G no JetStream and none of today's stores.
+# package: ./infra/core/
+# must fail: TestEachStepRendersItsGolden/session
+# must fail: TestTheRenderCheckRefusesAStoreAccountWithoutJetStream
+--- a/packages/envoy/infra/core/accounts.go
++++ b/packages/envoy/infra/core/accounts.go
+@@ -89,7 +89,7 @@
+ 			name = PyJSON(name, PyJSONOptions{EnsureASCII: true})
+ 		}
+ 		b.WriteString("  # " + account.Why + "\n  " + name + " {\n")
+-		if account.JetStream != nil {
++		if account.JetStream != nil && account.Name != natslayout.GlobalAccount {
+ 			b.WriteString("    jetstream: enabled\n")
+ 		}
+ 		var exports, imports []Object

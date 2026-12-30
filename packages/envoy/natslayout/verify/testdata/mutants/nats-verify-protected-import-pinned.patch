@@ -1,4 +1,4 @@
-# nats-verify-protected-import-pinned: protected-stream-import judges stream imports into JETSTREAM alone.
+# nats-verify-protected-import-pinned: protected-stream-import judges stream imports into $G alone.
 # package: ./natslayout/verify/
 # must fail: TestTheVerifierRefuses/map-mailbox-fence-after-cut
 --- a/packages/envoy/natslayout/verify/rules.go
@@ -8,7 +8,7 @@
  func protectedStreamImport(j *judge) {
  	for _, x := range j.arrivals {
 -		if x.Stream == nil {
-+		if x.Stream == nil || x.Account != natslayout.JetStreamAccount {
++		if x.Stream == nil || x.Account != natslayout.GlobalAccount {
  			continue
  		}
  		for _, f := range j.capturedFamilies(x.Account) {

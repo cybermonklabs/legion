@@ -1,0 +1,15 @@
+# nats-today-interests-write-dropped: CLIENTS imports no key write of the interest bucket, which a listener writes today.
+# package: ./infra/core/
+# must fail: TestEveryOperationTodaysGrantsAllowSucceedsFromBothPlaces/session/in-its-own-account/service-listener/kv-put/$KV.envoy_interests.k1
+--- a/packages/envoy/natslayout/declared.go
++++ b/packages/envoy/natslayout/declared.go
+@@ -257,6 +257,9 @@
+ 		b.stream(holder(topology.CICopiesStream), ClientsAccount, advisory)
+ 	}
+ 	for _, bucket := range clientsKeyWrites() {
++		if bucket == bus.InterestBucket {
++			continue
++		}
+ 		b.service(holder(kvStream+bucket), ClientsAccount, kvKeys+bucket+".>", Response{})
+ 	}
+ 

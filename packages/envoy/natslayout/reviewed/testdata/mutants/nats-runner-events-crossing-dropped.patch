@@ -1,6 +1,6 @@
 # nats-runner-events-crossing-dropped: the reviewed rows of Dispatch's merge-bot-runner-events durable say none of its five operations crosses out of CLIENTS, though CLIENTS' imports carry each.
 # package: ./internal/cipher/natscallout/
-# must fail: TestEveryAdmittedKindsStoreOperationCrossesIntoItsAccount/containment
+# must fail: TestEveryAdmittedKindsStoreOperationCrossesIntoItsAccount/session
 --- a/packages/envoy/natslayout/reviewed/supported-operations.json
 +++ b/packages/envoy/natslayout/reviewed/supported-operations.json
 @@ -748,31 +748,31 @@
