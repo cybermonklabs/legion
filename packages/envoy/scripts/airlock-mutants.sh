@@ -16,6 +16,7 @@ NATS_MUTANT_PACKAGES=(
 	natslayout/reviewed
 	natslayout/verify
 	natscensus
+	listenerwire/native
 	internal/cipher/natscallout
 	internal/cipher/sessionpath
 	internal/cipher/api
@@ -74,8 +75,8 @@ copy. The script refuses any other value, more than one `# fails in:` line, or a
 line in a policy-*.patch or requests-*.patch. The PASS line says which runs caught the mutant.
 
 A nats-*.patch lives in the testdata/mutants of natsgrant, natslayout, natslayout/reviewed,
-natslayout/verify, natscensus, internal/cipher/natscallout, internal/cipher/sessionpath,
-internal/cipher/api, internal/cipher/oauth, internal/cipherclient, natscred, internal/bus,
+natslayout/verify, natscensus, internal/cipher/natscallout, internal/cipher/sessionlist, internal/cipher/sessionpath,
+internal/cipher/api, internal/cipher/oauth, internal/cipher/projectaccess, internal/cipherclient, natscred, internal/bus,
 internal/catchup/mailrules, internal/catchup/stores, internal/catchup, internal/catchup/calls, internal/catchup/chains,
 internal/catchup/copies, internal/catchup/duties, internal/catchup/forms, internal/catchup/lists, internal/catchup/topics,
 internal/visible, listenerwire/native, infra/core, infra/gcp, infra/barrierread or infra/census.
