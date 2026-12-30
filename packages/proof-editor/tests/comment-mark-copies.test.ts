@@ -600,6 +600,40 @@ describe("a paste over table cells", () => {
     });
   });
 
+  test.each([
+    ["an image", "![x](i.png)"],
+    ["a linked image", "[![x](i.png)](https://u.com)"],
+  ])(
+    "a paste over a cell that holds %s alone, inside a comment over three cells: the pasted words carry no mark",
+    async (_name, image) => {
+      await withEditor(`| A | ${image} | B |\n| --- | --- | --- |\n| a | b | c |\n`, ({ view }) => {
+        const start = endOfText(view.state.doc, "A") - 1;
+        const end = endOfText(view.state.doc, "B");
+        const id = commentOn(view, { from: start, to: end });
+        const header = () => view.state.doc.firstChild?.firstChild;
+        let markedImages = 0;
+        header()
+          ?.child(1)
+          .descendants((node) => {
+            if (node.type.name === "image" && node.marks.some((mark) => mark.attrs.id === id))
+              markedImages += 1;
+            return true;
+          });
+        expect(markedImages).toBe(1);
+
+        selectRange(view, end - 1, end);
+        const copied = copy(view);
+        const middle = cellPositions(view)[1].pos;
+        selectCells(view, middle, middle);
+        withHTMLElementGlobal(() => pasteClipboard(view, copied));
+
+        const cells = [0, 1, 2].map((index) => header()?.child(index));
+        expect(cells.map((cell) => cell?.textContent)).toEqual(["A", "B", "B"]);
+        expect(cells.map((cell) => (cell ? markedText(cell, id) : ""))).toEqual(["A", "", "B"]);
+      });
+    }
+  );
+
   test("a copied grid pasted back at a caret: the cells that held the mark keep it", async () => {
     await withEditor("| Left | Q | Tail |\n| --- | --- | --- |\n| a | b | c |\n", ({ view }) => {
       const q = endOfText(view.state.doc, "Q");

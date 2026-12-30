@@ -1073,6 +1073,17 @@ func (l *Ledger) wroteWholeText(artifactID, markdown string, tree *pmdoc.Node, r
 	l.wholeTexts[artifactID] = wholeText{markdown: markdown, schemaVersion: pmdoc.DocumentSince(tree), repaired: repaired}
 }
 
+func (l *Ledger) SchemaVersionOf(artifactID, markdown string) int {
+	if l == nil {
+		return 0
+	}
+	written, held := l.wholeTexts[artifactID]
+	if !held || written.markdown != markdown {
+		return 0
+	}
+	return written.schemaVersion
+}
+
 type uploadOrphans struct {
 	artifactID string
 	orphans    int
@@ -1092,17 +1103,6 @@ func (l *Ledger) logUploads() {
 		l.service.log().Info("dispatch: an upload orphaned the open anchors of blocks its alignment's bound left undecided",
 			"artifact", upload.artifactID, "orphans", upload.orphans)
 	}
-}
-
-func (l *Ledger) SchemaVersionOf(artifactID, markdown string) int {
-	if l == nil {
-		return 0
-	}
-	written, held := l.wholeTexts[artifactID]
-	if !held || written.markdown != markdown {
-		return 0
-	}
-	return written.schemaVersion
 }
 
 func (l *Ledger) repairedOf(artifactID, markdown string) bool {

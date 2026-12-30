@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { DOMSerializer, type Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
 import type { EditorView } from "@milkdown/kit/prose/view";
 import type { Window as HappyWindow } from "happy-dom";
+import { comment } from "proof-sdk-upstream/src/editor/plugins/marks";
 import { prosemirrorToYXmlFragment, yXmlFragmentToProseMirrorRootNode } from "y-prosemirror";
 import * as Y from "yjs";
 import { createAskMark } from "../src/dispatch-marks.js";
@@ -9,6 +10,7 @@ import type { DocumentJSON } from "../src/document-json";
 import { withoutLeafMarks } from "../src/editor/schema/leaf-marks";
 import { createHeadlessProof } from "../src/lib-headless.js";
 import {
+  blockOf,
   caretAtEndOf,
   cellIds,
   expectEachIdOnce,
@@ -219,9 +221,13 @@ test("an HTML copy and paste of the editor's own linked image keeps its link and
   }
 });
 
-test("a cut and pasted block that holds a linked image keeps its id and its link, and a copy of it gets a new id", async () => {
+test("a cut and pasted block that holds a linked image keeps its id, its link and its comment, and a copy of it keeps the link alone and gets a new id", async () => {
   await withEditor(`${LINKED_WITH_TITLES.trim()}Beta\n\nEnd.\n`, ({ view }) => {
+    const [unmarked] = images(view.state.doc);
+    const { node, pos } = blockOf(view.state.doc, "Beta");
+    comment(view, "Beta", "alice", "", { from: pos + 1, to: pos + node.nodeSize - 1 });
     const linked = images(view.state.doc);
+    expect(linked).toEqual([{ ...unmarked, marks: ["proofComment"] }]);
     const id = idOf(view.state.doc, "Beta");
     selectBlock(view, "Beta");
     const cut = cutSelection(view);
@@ -234,9 +240,9 @@ test("a cut and pasted block that holds a linked image keeps its id and its link
     const copied = copySelection(view);
     caretAtEndOf(view, "End.");
     withHTMLElementGlobal(() => pasteEvent(view, copied));
-    expect([idOf(view.state.doc, "Beta"), idOf(view.state.doc, "Beta", 1)]).toContain(id);
+    expect(idOf(view.state.doc, "Beta", 1)).toBe(id);
     expectEachIdOnce(view.state.doc);
-    expect(images(view.state.doc)).toEqual([...linked, ...linked]);
+    expect(images(view.state.doc)).toEqual([unmarked, ...linked]);
   });
 });
 

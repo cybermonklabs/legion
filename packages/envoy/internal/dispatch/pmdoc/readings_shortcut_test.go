@@ -7,13 +7,14 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 )
 
-func shortcutsDiffer(trees func() (live, next *Node), budget int) (failure string, compared, shortened bool) {
+func shortcutsDiffer(live, next *Node, budget int) (failure string, compared, shortened bool) {
+	written := writtenBlockIDs(next)
 	run := func(options alignOptions) *alignedUpload {
-		live, next := trees()
-		return alignProbedForTest(live, next, writtenBlockIDs(next), budget, options)
+		return alignProbedForTest(live, next, written, budget, options)
 	}
 	whole := run(alignOptions{noShortcuts: true})
 	if !alignedComplete(whole) {
@@ -32,7 +33,7 @@ func shortcutsDiffer(trees func() (live, next *Node), budget int) (failure strin
 		failure = alignedReadingsDiffer(got, whole)
 	}
 	if failure == "" {
-		failure = certainPlacesDiffer(run(alignOptions{}), whole, writtenBlockIDs(whole.next))
+		failure = certainPlacesDiffer(run(alignOptions{}), whole, written)
 	}
 	return failure, true, got.charged != whole.charged
 }
@@ -154,17 +155,18 @@ func shortcutRandomPair(seed uint64) (live, upload string) {
 
 func TestWithHeadroomTheShortenedSearchCompletesAndReadsTheWholeSearchesReadingsOnTheDrawnDocuments(t *testing.T) {
 	t.Parallel()
-	compared, shortened := 0, 0
-	check := func(name string, trees func() (live, next *Node)) {
-		failure, done, shorter := shortcutsDiffer(trees, 4*alignBudget)
+	var compared, shortened atomic.Int64
+	check := func(t *testing.T, name string, live, next *Node) {
+		t.Helper()
+		failure, done, shorter := shortcutsDiffer(live, next, 4*alignBudget)
 		if failure != "" {
 			t.Errorf("%s: %s", name, failure)
 		}
 		if done {
-			compared++
+			compared.Add(1)
 		}
 		if shorter {
-			shortened++
+			shortened.Add(1)
 		}
 	}
 	samples := alignSamples()
@@ -172,25 +174,39 @@ func TestWithHeadroomTheShortenedSearchCompletesAndReadsTheWholeSearchesReadings
 		live, upload := shortcutRandomPair(seed)
 		samples = append(samples, alignSample{fmt.Sprintf("random document %d", seed), live, upload})
 	}
-	for _, s := range samples {
-		check(s.name, func() (live, next *Node) { return s.trees(t) })
-	}
-	for seed := range uint64(alignGenSeeds) {
-		draw := alignGenDrawLive(t, seed, alignGenCaps)
-		_, _, _, upload := draw.edit(t)
-		for _, text := range []string{draw.markdown, upload} {
-			check(fmt.Sprintf("seed %d", seed), func() (live, next *Node) {
-				next, err := parseUnstamped(text, NewWriteBudget())
-				if err != nil {
-					t.Fatalf("seed %d: parse the upload: %v\n%s", seed, err, text)
+	const workers = 4
+	var taken atomic.Int64
+	t.Run("worker", func(t *testing.T) {
+		for worker := range workers {
+			t.Run(strconv.Itoa(worker), func(t *testing.T) {
+				t.Parallel()
+				for {
+					at := int(taken.Add(1)) - 1
+					if at < len(samples) {
+						live, next := samples[at].trees(t)
+						check(t, samples[at].name, live, next)
+						continue
+					}
+					seed := uint64(at - len(samples))
+					if seed >= alignGenSeeds {
+						return
+					}
+					draw := alignGenDrawLive(t, seed, alignGenCaps)
+					_, _, _, upload := draw.edit(t)
+					for _, text := range []string{draw.markdown, upload} {
+						next, err := parseUnstamped(text, NewWriteBudget())
+						if err != nil {
+							t.Fatalf("seed %d: parse the upload: %v\n%s", seed, err, text)
+						}
+						check(t, fmt.Sprintf("seed %d", seed), StripAnchorMarks(draw.live), next)
+					}
 				}
-				return StripAnchorMarks(draw.live), next
 			})
 		}
-	}
-	t.Logf("compared %d uploads with the whole search; the shortcuts changed the work of %d", compared, shortened)
-	if compared < 20_000 || shortened < 1_000 {
-		t.Errorf("compared %d uploads and the shortcuts changed the work of %d, want at least 20000 and 1000", compared, shortened)
+	})
+	t.Logf("compared %d uploads with the whole search; the shortcuts changed the work of %d", compared.Load(), shortened.Load())
+	if compared.Load() < 20_000 || shortened.Load() < 1_000 {
+		t.Errorf("compared %d uploads and the shortcuts changed the work of %d, want at least 20000 and 1000", compared.Load(), shortened.Load())
 	}
 }
 
@@ -287,7 +303,8 @@ func TestWithHeadroomTheShortenedSearchCompletesAndReadsTheWholeSearchesReadings
 	for _, s := range shapes {
 		t.Run(s.name, func(t *testing.T) {
 			t.Parallel()
-			failure, compared, _ := shortcutsDiffer(func() (live, next *Node) { return s.trees(t) }, 1<<40)
+			live, next := s.trees(t)
+			failure, compared, _ := shortcutsDiffer(live, next, 1<<40)
 			if !compared {
 				t.Fatal("the whole search did not complete, so the row compares nothing")
 			}

@@ -142,6 +142,7 @@ function cellsHolding(table: ProseMirrorNode): Map<string, Set<string>> {
   for (let row = 0; row < map.height; row += 1) {
     for (let column = 0; column < map.width; column += 1) {
       cellAt(table, map, row, column)?.cell.descendants((node) => {
+        if (!node.isText) return true;
         for (const mark of node.marks) {
           if (!RECORD_MARK_TYPES.has(mark.type.name)) continue;
           const cells = holding.get(identityOf(mark)) ?? new Set<string>();

@@ -881,9 +881,9 @@ func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, 
 		}
 	}
 	ledger := ledgerFrom(ctx)
+	ledger.uploaded(artifactID, orphans)
 	ledger.wroteReadBack(artifactID, read)
 	ledger.wroteWholeText(artifactID, canonical, written.tree, repaired)
-	ledger.uploaded(artifactID, orphans)
 	return Stored{Markdown: canonical, Tree: written.tree}, nil
 }
 
