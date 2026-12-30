@@ -43,11 +43,27 @@ func DecodeNodeAddress(id string) (kind, address string, ok bool) {
 }
 
 func NodeOf(ctx context.Context, q store.Queryer, who model.Actor, key, kind, address string) (model.GraphNode, bool, error) {
-	if kind == refs.BlockNodeKind {
-		node, found, _, err := documentBlockNode(ctx, q, who, key, address)
-		return node, found, err
+	var node model.GraphNode
+	var found bool
+	var err error
+	switch kind {
+	case graphstore.KindInteraction:
+		target := refs.Target{Kind: kind, ID: address}
+		var nodes map[refs.Target]model.GraphNode
+		nodes, err = refs.Nodes(ctx, q, who, []refs.Target{target})
+		node, found = nodes[target]
+	case refs.BlockNodeKind:
+		node, found, _, err = documentBlockNode(ctx, q, who, key, address)
+	default:
+		node, found, err = refs.Node(ctx, q, who, kind, address, true)
 	}
-	return refs.Node(ctx, q, who, kind, address, true)
+	if err == nil && found {
+		NoteRefusalItem(ctx, RefusalItem{Table: "graph_nodes", Kind: refs.StoredKindOf(kind), ID: address})
+		if node.Project != "" {
+			NoteRefusalItem(ctx, RefusalItem{Table: "projects", ID: node.Project})
+		}
+	}
+	return node, found, err
 }
 
 func documentBlockNode(ctx context.Context, q store.Queryer, who model.Actor, key, address string) (node model.GraphNode, found, owed bool, err error) {
@@ -78,6 +94,7 @@ func OwedBlock(ctx context.Context, q store.Queryer, who model.Actor, key, addre
 	if !block.Seen || (key != "" && (node.IssueKey == nil || *node.IssueKey != key)) {
 		return model.GraphNode{}, false, true, nil
 	}
+	NoteRefusalItem(ctx, RefusalItem{Table: "graph_nodes", Kind: refs.BlockNodeKind, ID: address})
 	if !block.Stated {
 		refKey, _, _ := strings.Cut(address, "#")
 		return model.GraphNode{}, false, true, BlockIndexOwed(cmp.Or(node.Document, refKey), cmp.Or(node.Ref, address), block.Version)

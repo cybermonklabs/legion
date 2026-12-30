@@ -61,6 +61,13 @@ func TestFindNodeUnderIssueDecodesTheStoreAddress(t *testing.T) {
 	if node, found, err := refs.Node(ctx, pool, reader, graphstore.KindInteraction, run.ID, true); err != nil || !found || node.IssueKey != nil {
 		t.Fatalf("the reader reads its run as %+v (found %t, %v), want it, under no issue", node, found, err)
 	}
+	if node, found, err := core.NodeOf(ctx, pool, reader, "", graphstore.KindInteraction, run.ID); err != nil || !found ||
+		node.Kind != graphstore.KindInteraction || node.ID != run.ID || node.IssueKey != nil || node.State != graphstore.StateLive {
+		t.Errorf("NodeOf(the reader's run) as its reader = %+v (found %t, %v), want the live run, under no issue", node, found, err)
+	}
+	if node, found, err := core.NodeOf(ctx, pool, author, "", graphstore.KindInteraction, run.ID); err != nil || found {
+		t.Errorf("NodeOf(the reader's run) as another person = %+v (found %t, %v), want nothing", node, found, err)
+	}
 
 	for _, test := range []struct {
 		name, id   string

@@ -1082,20 +1082,23 @@ func CurrentPreventionsSQL(columns, blocks string) string {
 // them (graphcensus' writeEndedPreventions, in its transaction). Each logs what it retracts in its
 // own words, and appends the retractions in its write phase, after the read.
 func PreventionRetractions(ctx context.Context, q store.Queryer, blocks string, args []any, at time.Time, writer model.Actor) ([]graphstore.Tuple, error) {
-	rows, err := q.Query(ctx, CurrentPreventionsSQL(`checked.from_kind, checked.from_id, checked.to_id`, blocks)+`
-		order by checked.to_id, checked.from_kind, checked.from_id`, args...)
-	if err != nil {
-		return nil, fmt.Errorf("read the prevented_by tuples at the checks: %w", err)
-	}
-	retracted, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (graphstore.Tuple, error) {
-		tuple := graphstore.Tuple{
-			Kind: graphstore.TuplePreventedBy, ToKind: BlockNodeKind,
-			At: at, Who: writer, SourceEvent: graphstore.NoEvent, Asserted: false,
+	var retracted []graphstore.Tuple
+	if err := store.AsOwnerIn(ctx, q, store.OwnerStatesDerivedGraph, func(q store.Queryer) error {
+		rows, err := q.Query(ctx, CurrentPreventionsSQL(`checked.from_kind, checked.from_id, checked.to_id`, blocks)+`
+			order by checked.to_id, checked.from_kind, checked.from_id`, args...)
+		if err != nil {
+			return err
 		}
-		err := row.Scan(&tuple.FromKind, &tuple.FromID, &tuple.ToID)
-		return tuple, err
-	})
-	if err != nil {
+		retracted, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (graphstore.Tuple, error) {
+			tuple := graphstore.Tuple{
+				Kind: graphstore.TuplePreventedBy, ToKind: BlockNodeKind,
+				At: at, Who: writer, SourceEvent: graphstore.NoEvent, Asserted: false,
+			}
+			err := row.Scan(&tuple.FromKind, &tuple.FromID, &tuple.ToID)
+			return tuple, err
+		})
+		return err
+	}); err != nil {
 		return nil, fmt.Errorf("read the prevented_by tuples at the checks: %w", err)
 	}
 	return retracted, nil
@@ -1129,34 +1132,37 @@ func retractGonePointers(ctx context.Context, q store.Queryer, addresses []strin
 	if err != nil {
 		return nil, err
 	}
-	rows, err := q.Query(ctx, `
-		select held.from_kind, held.from_id, held.to_kind, held.to_id
-		from (
-			`+graphstore.CurrentTupleRead(`t.from_kind, t.from_id, t.kind, t.to_kind, t.to_id`, `t.from_kind, t.from_id, t.to_kind, t.to_id, t.asserted`,
-		`t.from_kind = '`+BlockNodeKind+`' and t.from_id = any($1) and t.kind = '`+graphstore.TupleConstrainedBy+`'
-				and t.to_kind <> '`+graphstore.KindValue+`'`)+`
-		) held
-		where held.asserted
-	`, addresses)
-	if err != nil {
-		return nil, err
-	}
-	constrained, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (graphstore.Tuple, error) {
-		tuple := graphstore.Tuple{Kind: graphstore.TupleConstrainedBy, At: at, Who: writer, Asserted: false}
-		err := row.Scan(&tuple.FromKind, &tuple.FromID, &tuple.ToKind, &tuple.ToID)
-		return tuple, err
-	})
-	if err != nil {
+	var constrained []graphstore.Tuple
+	if err := store.AsOwnerIn(ctx, q, store.OwnerStatesDerivedGraph, func(q store.Queryer) error {
+		rows, err := q.Query(ctx, `
+			select held.from_kind, held.from_id, held.to_kind, held.to_id
+			from (
+				`+graphstore.CurrentTupleRead(`t.from_kind, t.from_id, t.kind, t.to_kind, t.to_id`, `t.from_kind, t.from_id, t.to_kind, t.to_id, t.asserted`,
+			`t.from_kind = '`+BlockNodeKind+`' and t.from_id = any($1) and t.kind = '`+graphstore.TupleConstrainedBy+`'
+					and t.to_kind <> '`+graphstore.KindValue+`'`)+`
+			) held
+			where held.asserted
+		`, addresses)
+		if err != nil {
+			return err
+		}
+		constrained, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (graphstore.Tuple, error) {
+			tuple := graphstore.Tuple{Kind: graphstore.TupleConstrainedBy, At: at, Who: writer, Asserted: false}
+			err := row.Scan(&tuple.FromKind, &tuple.FromID, &tuple.ToKind, &tuple.ToID)
+			return tuple, err
+		})
+		return err
+	}); err != nil {
 		return nil, err
 	}
 	retracted := make([]graphstore.UncausedTuple, 0, len(prevented)+len(constrained))
 	perBlock := map[string]int{}
 	for _, tuple := range prevented {
-		retracted = append(retracted, graphstore.UncausedTuple{Tuple: tuple})
+		retracted = append(retracted, graphstore.UncausedTuple{Tuple: tuple, Withdraws: true})
 		perBlock[tuple.ToID]++
 	}
 	for _, tuple := range constrained {
-		retracted = append(retracted, graphstore.UncausedTuple{Tuple: tuple})
+		retracted = append(retracted, graphstore.UncausedTuple{Tuple: tuple, Withdraws: true})
 		perBlock[tuple.FromID]++
 	}
 	for _, block := range slices.Sorted(maps.Keys(perBlock)) {

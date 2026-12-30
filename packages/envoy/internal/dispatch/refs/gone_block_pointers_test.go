@@ -11,6 +11,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 func TestTheIndexPassRetractsThePointersOfABlockItMarksGone(t *testing.T) {
@@ -124,5 +128,97 @@ func TestTheIndexPassRetractsThePointersOfABlockItMarksGone(t *testing.T) {
 	}
 	if len(checked) != 0 {
 		t.Errorf("the dropped check still prevents %+v, want nothing", checked)
+	}
+}
+
+// TestAGoneCheckTakesTheRisksThatItsWriterMayNotSee: a version drops a check that a risk of another project rests
+// on, and a requirement that a constraint of that project holds. Both pointers are taken back, also where the
+// version's writer may not see that project.
+//
+// Control: read the pointers, or append their retractions, on the request's own role.
+func TestAGoneCheckTakesTheRisksThatItsWriterMayNotSee(t *testing.T) {
+	t.Parallel()
+	const (
+		risk       = "9a5e0000-0000-4000-8000-000000000011"
+		constraint = "9a5e0000-0000-4000-8000-000000000012"
+	)
+	version := func(ids ...string) blockDoc {
+		var doc blockDoc
+		for _, id := range ids {
+			line := id + ".\n"
+			doc.blocks = append(doc.blocks, pmdoc.BlockOffset{ID: id, Type: map[byte]string{'r': "requirement", 'c': "check"}[id[0]], From: len(doc.markdown), To: len(doc.markdown) + len(line)})
+			doc.markdown += line
+		}
+		return doc
+	}
+	for _, reads := range []struct {
+		name string
+		sees func(project string) []string
+	}{
+		{"a writer who misses the project", func(project string) []string { return []string{project} }},
+		{"a writer who sees it", func(project string) []string { return []string{"HIDRISK", project} }},
+	} {
+		t.Run(reads.name, func(t *testing.T) {
+			t.Parallel()
+			database := storetest.Open(t)
+			writer := model.Actor{Kind: "user", ID: "bob"}
+			document := newParentDocument(t, database, "GONE", "gone-md")
+			first := version("r-dropped", "c-dropped", "c-kept")
+			record := document.writeVersion(t, 1, first.markdown, writer)
+			document.indexVersion(t, 1, first, record)
+			if _, err := database.Pool.Exec(t.Context(), `insert into projects (key, name, default_assignee, owner, visibility) values ('HIDRISK', 'HIDRISK', 'alice', 'alice', 'private')`); err != nil {
+				t.Fatal(err)
+			}
+			node := func(kind, id string) graphstore.Node {
+				return graphstore.Node{
+					Kind: kind, ID: id, Supertag: kind, Visibility: graphstore.VisibilityProject, State: graphstore.StateLive, Project: "HIDRISK",
+					MadeAt: record.at, MadeBy: model.Actor{Kind: "user", ID: "alice"}, SourceEvent: graphstore.NoEvent,
+				}
+			}
+			pointer := func(fromKind, fromID, kind, toKind, toID string) graphstore.Tuple {
+				return graphstore.Tuple{
+					FromKind: fromKind, FromID: fromID, Kind: kind, ToKind: toKind, ToID: toID,
+					At: record.at, Who: model.Actor{Kind: "user", ID: "alice"}, SourceEvent: graphstore.NoEvent, Asserted: true,
+				}
+			}
+			if err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
+				return graphstore.Write(t.Context(), tx, []graphstore.Node{node(graphstore.KindRisk, risk), node(graphstore.KindConstraint, constraint)}, []graphstore.Tuple{
+					pointer(graphstore.KindRisk, risk, graphstore.TuplePreventedBy, BlockNodeKind, document.address("c-dropped")),
+					pointer(graphstore.KindRisk, risk, graphstore.TuplePreventedBy, BlockNodeKind, document.address("c-kept")),
+					pointer(BlockNodeKind, document.address("r-dropped"), graphstore.TupleConstrainedBy, graphstore.KindConstraint, constraint),
+				})
+			}); err != nil {
+				t.Fatal(err)
+			}
+
+			second := version("c-kept")
+			record = document.writeVersion(t, 2, second.markdown, writer)
+			ctx := store.WithViewer(t.Context(), store.Viewer{Person: "bob", Sees: reads.sees(parentProject("GONE")), Open: true})
+			if err := pgx.BeginFunc(ctx, storetest.Request(t, database).Pool, func(tx pgx.Tx) error {
+				_, _, write, err := IndexBlocks(ctx, tx, versions.HeadForm, document.artifact, 2, record.at, second.markdown, second.blocks, nil, nil, text.Origins{}, TypedFacts{})
+				if err != nil {
+					return err
+				}
+				return graphstore.Caused(ctx, tx, write, record.event)
+			}); err != nil {
+				t.Fatalf("index version 2: %v", err)
+			}
+
+			var standing []string
+			rows, err := database.Pool.Query(t.Context(), `
+				select held.from_id || ' ' || held.kind || ' ' || held.to_id from (
+					`+graphstore.CurrentTupleRead(`t.from_kind, t.from_id, t.kind, t.to_kind, t.to_id`, `t.from_id, t.kind, t.to_id, t.asserted`,
+				`t.kind in ('`+graphstore.TuplePreventedBy+`', '`+graphstore.TupleConstrainedBy+`')`)+`
+				) held where held.asserted`)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if standing, err = pgx.CollectRows(rows, pgx.RowTo[string]); err != nil {
+				t.Fatal(err)
+			}
+			if want := []string{risk + " " + graphstore.TuplePreventedBy + " " + document.address("c-kept")}; !slices.Equal(standing, want) {
+				t.Errorf("the pointers that stand after version 2 are %v, want %v", standing, want)
+			}
+		})
 	}
 }
