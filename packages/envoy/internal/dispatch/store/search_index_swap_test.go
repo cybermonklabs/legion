@@ -31,6 +31,7 @@ const wordIndexCappedCount = `select count(*) from (select 1 from search_items s
 
 var productionSearchIndexes = []string{
 	`CREATE INDEX search_items_kind_written_at ON public.search_items USING btree (kind, written_at DESC, id)`,
+	`CREATE INDEX search_items_author ON public.search_items USING btree (((author ->> 'id'::text)))`,
 	`CREATE INDEX search_items_name_bm25_issue ON public.search_items USING bm25 (name) WITH (text_config=english) WHERE ((kind = 'issue'::text) AND (name <> ''::text))`,
 	`CREATE INDEX search_items_name_bm25_document ON public.search_items USING bm25 (name) WITH (text_config=english) WHERE ((kind = 'document'::text) AND (name <> ''::text))`,
 	`CREATE INDEX search_items_name_bm25 ON public.search_items USING bm25 (((name || ''::text))) WITH (text_config=english) WHERE (name <> ''::text)`,
