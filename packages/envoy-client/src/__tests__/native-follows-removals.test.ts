@@ -63,6 +63,8 @@ const goes = (state: Follows): readonly string[] => {
         ...call.saved.map((topic) => `saved ${topic}`),
       ];
 };
+const lost = (): Follows =>
+  saved(answer(newFollows({ changes: [], isNew: false }), { status: "no_list" }));
 const started = ({ savedList }: Follows): Follows =>
   newFollows({ changes: [], isNew: false, ...(savedList && { savedList }) });
 const OFF = `T off: ${reason}`;
@@ -350,6 +352,31 @@ describe("rule 10: a removal is told once", () => {
     ]);
   });
 
+  test("one stored list of another log keeps the topic that its try added and loses the other that was taken off", () => {
+    const heard = beat(lost(), 11, off(["T", "U"]));
+    const state = wholeListAfterMark(heard, [follow("new", "T")]);
+    const next = answer(state, stored(list(3, ["T", "U"], "l2")));
+    expect(words(next)).toEqual([OFF, `U off: ${reason}`]);
+    expect(saved(next).savedList).toMatchObject({ at: { logId: "l2" }, topics: ["T"] });
+  });
+
+  for (const isKnown of [false, true])
+    test(`a whole list that is refused the topic says so, though the waiting notice ends the follow, known before it: ${isKnown}`, () => {
+      const refusal = { topic: "T", reason: "list_full", instead: "V" };
+      const heard = tell(isKnown ? change(lost(), [marked()]) : lost());
+      const whole = send(wholeListAfterMark(heard, [marked()]));
+      expect(whole.call).toMatchObject({ whole: true, add: ["T"] });
+      const value = {
+        status: "stored",
+        list: list(12, []),
+        refused: [refusal],
+        added: [],
+      } as const;
+      const next = takeAnswer(whole.state, whole.call, value, 0, () => 0);
+      expect(words(next)).toEqual([OFF]);
+      expect(next.news.flatMap(({ news }) => news.refused)).toEqual([refusal]);
+    });
+
   test("two tries of one call: a stored answer to the one from before the new follow is still an older list", () => {
     const { state, call } = send(change(following(), [follow("x", "X")]));
     const heard = change(saved(tell(state, 12)), [follow("new", "T")]);
@@ -367,8 +394,7 @@ describe("rule 10: a removal is told once", () => {
   test("a stored answer to a call that carried a new follow of it ends the removal, also with a lower number or under another log name", () => {
     const wish = follow("new", "T");
     const alone = change(saved(tell(following(["T", "U"]))), [wish]);
-    const lost = saved(answer(newFollows({ changes: [], isNew: false }), { status: "no_list" }));
-    const whole = wholeListAfterMark(tell(lost), [wish]);
+    const whole = wholeListAfterMark(tell(lost()), [wish]);
     for (const [state, log] of [
       [alone, "l1"],
       [alone, "l2"],

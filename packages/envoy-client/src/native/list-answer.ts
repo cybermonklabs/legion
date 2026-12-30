@@ -280,6 +280,7 @@ function newRefusals(
   const own = new Set(
     call.changes.filter(({ id }) => answered.includes(id)).map(({ topic }) => topic)
   );
+  const carried = new Set(call.changes.map(({ topic }) => topic));
   const isBeingSaved = (refusal: SessionNews["refused"][number]): boolean =>
     state.news.some(({ news }) =>
       news.refused.some(
@@ -288,7 +289,9 @@ function newRefusals(
       )
     );
   return refused.filter(
-    (refusal) => own.has(refusal.topic) || (isRestore(call) && isNewList && !isBeingSaved(refusal))
+    (refusal) =>
+      own.has(refusal.topic) ||
+      ((carried.has(refusal.topic) || (isRestore(call) && isNewList)) && !isBeingSaved(refusal))
   );
 }
 
