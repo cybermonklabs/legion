@@ -67,6 +67,8 @@ var ServerCommentEventPayloadForTest = (*server).CommentEventPayload
 
 var ServerDocumentSocketStillResolvesForTest = (*server).documentSocketStillResolves
 
+var ServerDrainBeforeAnswerForTest = (*server).drainBeforeAnswer
+
 var ServerFindArtifactByNameOrSlugForTest = (*server).FindArtifactByNameOrSlug
 
 var ServerLimitedTokenMessagesForTest = (*server).LimitedTokenMessages
