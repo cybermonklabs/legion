@@ -300,14 +300,16 @@ type RunPage struct {
 }
 
 // EarlierTurn is one run this run continues: the words asked, what the bar replied, whether the
-// person approved its plan and did not undo it all, whether the person dropped it, and whether its
-// reply is withheld because the person can no longer see what it was made from.
+// person approved its plan and did not undo it all, whether the person dropped it, whether its
+// reply is withheld because the person can no longer see what it was made from, and whether it
+// read GitHub or the web, so that its reply holds words from outside Dispatch.
 type EarlierTurn struct {
 	Words    string `json:"words"`
 	Reply    string `json:"reply,omitempty"`
 	Done     bool   `json:"done,omitempty"`
 	Dropped  bool   `json:"dropped,omitempty"`
 	Withheld bool   `json:"withheld,omitempty"`
+	Outside  bool   `json:"outside,omitempty"`
 }
 
 // PlanWaiting and PlanMade are the states a claim reports for a run that already has a plan:

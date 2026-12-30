@@ -40,11 +40,14 @@ func (a *AgentListener) githubRead(ctx context.Context, request agentwire.CallRe
 	if a.s.deps.GitHub == nil {
 		return agentwire.CallAnswer{}, goingAgentRefusal(agentwire.CodeGitHubUnavailable, "this server holds no GitHub App")
 	}
+	read := make(goingSources)
 	for hop := 0; ; hop++ {
 		repo := refs.ExternalRepo(owner, name)
-		if refusal := a.githubMapped(ctx, caller, repo); refusal != nil {
+		project, refusal := a.githubMapped(ctx, caller, repo)
+		if refusal != nil {
 			return agentwire.CallAnswer{}, refusal
 		}
+		read.add(sourceProject, project)
 		token, err := a.s.deps.GitHub.RepositoryToken(ctx, owner, name)
 		if err != nil {
 			a.s.log().Warn("dispatch: a GitHub read could not mint an installation token", "repository", repo, "error", err)
@@ -59,7 +62,12 @@ func (a *AgentListener) githubRead(ctx context.Context, request agentwire.CallRe
 			a.s.log().Warn("dispatch: a GitHub read failed", "repository", repo, "error", err)
 			return agentwire.CallAnswer{}, goingAgentRefusal(agentwire.CodeGitHubUnavailable, "GitHub did not answer the read of %s", repo)
 		case status/100 != 3 || header.Get("Location") == "":
-			return agentwire.CallAnswer{Status: status, Body: body, ContentType: header.Get("Content-Type")}, nil
+			answer := agentwire.CallAnswer{Status: status, Body: body, ContentType: header.Get("Content-Type")}
+			if lease := a.leases.of(request.Run, request.LeaseToken); lease != nil && status/100 == 2 {
+				lease.sources.record(read)
+				answer.Unsaved = lease.sources.wantsSaving()
+			}
+			return answer, nil
 		case hop == goingGitHubRedirects:
 			return agentwire.CallAnswer{}, goingAgentRefusal(agentwire.CodeGitHubUnavailable, "the read of %s stopped after %d redirects", repo, goingGitHubRedirects)
 		}
@@ -76,23 +84,23 @@ func (a *AgentListener) githubRead(ctx context.Context, request agentwire.CallRe
 	}
 }
 
-func (a *AgentListener) githubMapped(ctx context.Context, caller resolvedCaller, repo string) *agentwire.Error {
+func (a *AgentListener) githubMapped(ctx context.Context, caller resolvedCaller, repo string) (string, *agentwire.Error) {
 	rows, err := a.s.deps.Store.Pool.Query(ctx, `select key from projects where default_repo = $1 order by key`, repo)
 	if err != nil {
 		a.s.log().Error("dispatch: read the projects of a repository", "repository", repo, "error", err)
-		return goingAgentRefusal(agentwire.CodeInternal, "the server could not read which projects name %s", repo)
+		return "", goingAgentRefusal(agentwire.CodeInternal, "the server could not read which projects name %s", repo)
 	}
 	projects, err := pgx.CollectRows(rows, pgx.RowTo[string])
 	if err != nil {
 		a.s.log().Error("dispatch: read the projects of a repository", "repository", repo, "error", err)
-		return goingAgentRefusal(agentwire.CodeInternal, "the server could not read which projects name %s", repo)
+		return "", goingAgentRefusal(agentwire.CodeInternal, "the server could not read which projects name %s", repo)
 	}
 	for _, project := range projects {
 		if a.serveRead(ctx, caller, "/api/v2/projects/"+url.PathEscape(project)+"/architecture-sources").Status == http.StatusOK {
-			return nil
+			return project, nil
 		}
 	}
-	return goingAgentRefusal(agentwire.CodeRepositoryUnmapped,
+	return "", goingAgentRefusal(agentwire.CodeRepositoryUnmapped,
 		"%s is the default repository of no project you can read, so the server does not read it", repo)
 }
 

@@ -343,8 +343,10 @@ func (s *server) projectsOfSessions(ctx context.Context, read goingSources) (goi
 
 type goingTurn struct {
 	goingrun.EarlierTurn
-	Withheld bool
+	Withheld, Outside bool
 }
+
+var goingOutsideTools = []string{agentwire.KindGitHub, agentwire.KindWeb, agentwire.KindWebSearch}
 
 func (a *AgentListener) earlierTurns(ctx context.Context, run, login string, reader model.Actor, sources *goingSourceList) ([]goingTurn, error) {
 	found, err := goingrun.EarlierTurns(ctx, a.s.deps.Store.Pool, run, login, goingEarlierTurns)
@@ -359,6 +361,15 @@ func (a *AgentListener) earlierTurns(ctx context.Context, run, login string, rea
 	if err != nil {
 		return nil, err
 	}
+	rows, err := a.s.deps.Store.Pool.Query(ctx, `select distinct run_id::text from going_run_steps
+		where run_id = any($1::uuid[]) and kind = $2 and body->'call'->>'tool' = any($3::text[])`, runs, agentwire.StepTool, goingOutsideTools)
+	if err != nil {
+		return nil, fmt.Errorf("read which earlier turns read outside Dispatch: %w", err)
+	}
+	outside, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, fmt.Errorf("read which earlier turns read outside Dispatch: %w", err)
+	}
 	turns := make([]goingTurn, len(found))
 	for i, turn := range found {
 		sight := sights[turn.ID]
@@ -371,6 +382,7 @@ func (a *AgentListener) earlierTurns(ctx context.Context, run, login string, rea
 			turns[i].Withheld = true
 		}
 		turns[i].EarlierTurn = turn
+		turns[i].Outside = slices.Contains(outside, turn.ID)
 	}
 	return turns, nil
 }
