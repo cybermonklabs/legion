@@ -819,18 +819,20 @@ func (q *taskIssueQueue) applyTaskCloseFact(ctx context.Context, snapshot dispat
 func (w *workflowRuntime) heldTaskCloseRetros(ctx context.Context, snapshot dispatch.WorkflowSnapshot) ([]intake.TaskCloseRetro, error) {
 	var retros []intake.TaskCloseRetro
 	for _, slot := range snapshot.Tasks {
-		if slot.Serves == nil || *slot.Serves == "" || !slot.LaunchReady || slot.Cancelled || slot.ClosedAt != nil ||
-			uuid.Validate(slot.Attempt) != nil || uuid.Validate(slot.TeamRun) != nil {
+		attempt, found := taskAttemptOf(snapshot, slot.Attempt)
+		if !found || uuid.Validate(attempt.ID) != nil || !ownRetro(snapshot, slot, attempt) || !attempt.Current {
 			continue
 		}
-		attempt, found := taskAttemptOf(snapshot, slot.Attempt)
-		if !found || !ownRetro(snapshot, slot, attempt) || !attempt.Current || attempt.Report != nil || attempt.TaskKey != slot.Key ||
-			attempt.TeamRun != slot.TeamRun || attempt.TeamProject != snapshot.Project {
+		team, err := w.bootStore.TaskTeamRun(ctx, snapshot.Issue)
+		if err != nil {
+			return nil, err
+		}
+		if !launchReady(slot, attempt, team) {
 			continue
 		}
 		retro := intake.TaskCloseRetro{
 			TaskLaunch: claim.TaskLaunch{Issue: snapshot.Issue, Task: slot.Key, Attempt: attempt.ID},
-			TeamRun:    attempt.TeamRun,
+			TeamRun:    team,
 		}
 		if len(attempt.Launches) != 0 {
 			launch := attempt.Launches[len(attempt.Launches)-1]
@@ -838,7 +840,7 @@ func (w *workflowRuntime) heldTaskCloseRetros(ctx context.Context, snapshot disp
 			case launch.Number == 0:
 				continue
 			case launch.Retired || launch.EndedAt != nil:
-				retro.Over = launch.Number
+				retro.Launch = launch.Number + 1
 			default:
 				retro.Launch, retro.Session = launch.Number, launch.Session
 			}

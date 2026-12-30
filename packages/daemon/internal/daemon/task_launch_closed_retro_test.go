@@ -213,7 +213,7 @@ func (p *pacedLaunchRig) asChildOf(root string) {
 	p.t.Helper()
 	putOutboxIssue(p.t, p.st.Pool(), p.w.records, record.Issue{Key: root, Project: "LEGION", Tree: root, Title: "Root", Repo: pacedLaunchRepo,
 		GitHubRepo: pacedLaunchRepo, DefaultBranch: "main", Generation: 1, Status: "in_progress", DispatchStatus: "in_progress",
-		Phase: phase.Implementing, Rank: "A", LastDispatchSeq: 1})
+		Phase: phase.Implementing, Rank: "A", LastDispatchSeq: 1, HandedOver: true})
 	if _, err := p.st.Pool().Exec(p.ctx, `update issues set tree = $2, parent = $2 where key = $1`, p.issue, root); err != nil {
 		p.t.Fatal(err)
 	}

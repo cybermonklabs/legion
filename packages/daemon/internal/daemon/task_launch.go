@@ -81,18 +81,20 @@ func (w *workflowRuntime) launchSelectedTask(ctx context.Context, snapshot dispa
 		}
 		return nil
 	}
-	if !slot.LaunchReady || slot.Attempt == "" || slot.ClosedAt != nil || slot.Cancelled {
+	attempt, found := taskAttemptOf(snapshot, slot.Attempt)
+	if !found {
 		return nil
 	}
 	team, err := w.bootStore.TaskTeamRun(ctx, snapshot.Issue)
-	if err != nil || team == "" || team != slot.TeamRun {
+	if err != nil || !launchReady(slot, attempt, team) {
 		return err
 	}
-	attempt, found := taskAttemptOf(snapshot, slot.Attempt)
-	if !found || attempt.TaskKey != slot.Key || attempt.TeamRun != team || attempt.Report != nil {
-		return nil
-	}
 	return w.runSelectedTask(ctx, client, snapshot, slot, attempt)
+}
+
+func launchReady(slot dispatch.WorkflowTaskSlot, attempt dispatch.WorkflowAttempt, team string) bool {
+	return slot.LaunchReady && slot.ClosedAt == nil && !slot.Cancelled && team != "" && slot.TeamRun == team &&
+		attempt.TeamRun == team && attempt.TaskKey == slot.Key && attempt.Report == nil
 }
 
 func (w *workflowRuntime) taskLaunchAllowed(ctx context.Context, issue string) (bool, error) {
@@ -316,7 +318,7 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		return w.taskLaunchAllowed(ctx, issue)
 	}
 	if afterClose {
-		if allowed, err := mayLaunch(ctx); !allowed || err != nil {
+		if lost, err := w.retroLostToCleanup(ctx, issue, attempt.ID); lost || err != nil {
 			return err
 		}
 	}
