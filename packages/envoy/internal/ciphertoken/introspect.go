@@ -97,6 +97,7 @@ func callerOf(answer Introspection, shape tokenShape, run *oauthwire.Run, cut ti
 		Held:            answer.Held,
 		StoredPath:      answer.StoredPath,
 		StoredPathPlace: answer.StoredPathPlace,
+		OnlyPath:        answer.OnlyPath,
 		PathProblem:     answer.PathProblem,
 		PathInstall:     answer.PathInstall,
 		ListDiffers:     answer.ListDiffers,
