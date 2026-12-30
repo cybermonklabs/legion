@@ -431,6 +431,7 @@ func DirectServer(deps core.Deps) *api.ServerForTest {
 	served := api.NewServerForTest(core.ServerFieldsForTest{Deps: deps, Lifetime: context.Background(), Telemetry: deps.Telemetry})
 	(*api.ServerBrokerTokenCheckForTest(served)) = api.ServerBrokerTokenStillLiveFuncForTest(served)
 	(*api.ServerEmbedBudgetForTest(served)), (*api.ServerWriteSearchBudgetForTest(served)) = apitest.PastTheRun, apitest.PastTheRun
+	api.ServerGithubSnippetsForTest(served).Exit = context.Background()
 	return served
 }
 
