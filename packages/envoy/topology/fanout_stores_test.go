@@ -104,7 +104,7 @@ func TestAFanoutLivenessKeyEndsSevenSecondsAfterItsLastWrite(t *testing.T) {
 
 // Each of the 8 slices has three fixed readers, which provisioning makes and fan-out alone sets back,
 // pulls from and moves: its log reader and its old-log reader of the whole log, ENVOY_NOTIFICATIONS,
-// and its reader of its own rows in envoy_fanout. The readers of rows stand in the row of
+// and its reader of its own rows and behind marks in envoy_fanout. The readers of rows stand in the row of
 // envoy_fanout, and the readers of the log, whose row is not fan-out's, come from FanoutLogReaders.
 // Each is a pull reader that confirms nothing and ends by no idle time, so fan-out sets it back to
 // any number of the stream, and each has a name of its own.
@@ -121,7 +121,7 @@ func TestEachFanoutSliceHasItsThreeReaders(t *testing.T) {
 		require.Equal(t, "fanout-log-"+number, topology.FanoutLogReaderName(slice))
 		require.Equal(t, "fanout-oldlog-"+number, topology.FanoutOldLogReaderName(slice))
 		require.Equal(t, topology.FanoutRowsReaderName(slice), rows[slice].Config.Durable)
-		require.Equal(t, "$KV.envoy_fanout.newest."+number+".>", rows[slice].Config.FilterSubject)
+		require.Equal(t, []string{"$KV.envoy_fanout.newest." + number + ".>", "$KV.envoy_fanout.behind." + number + ".>"}, rows[slice].Config.FilterSubjects)
 		want[topology.FanoutLogReaderName(slice)] = consumernames.NotificationStream
 		want[topology.FanoutOldLogReaderName(slice)] = consumernames.NotificationStream
 	}

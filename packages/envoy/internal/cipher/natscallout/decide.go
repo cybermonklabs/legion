@@ -167,6 +167,10 @@ func serviceGrant(entry config.NATSService) natsgrant.Permissions {
 		return withPublish(natsgrant.WebhookListener(entry.MachineID), natsgrant.PrivateProjectsRead())
 	case config.NATSIntakeReceiver:
 		return natsgrant.IntakeReceiver()
+	case config.NATSFanout:
+		return natsgrant.Fanout()
+	case config.NATSFanoutAnswer:
+		return natsgrant.FanoutAnswer()
 	case config.NATSEdgeListener:
 		grant, _ := natsgrant.Edge(entry.MachineID, entry.Projects)
 		return grant
@@ -228,6 +232,8 @@ func ownerOf(entry config.NATSService) natsgrant.ConsumerOwner {
 		return natsgrant.OSSVFindConsumersOwner()
 	case config.NATSTopology:
 		return natsgrant.TopologyOwner()
+	case config.NATSFanout, config.NATSFanoutAnswer:
+		return natsgrant.FanoutOwner()
 	default:
 		return natsgrant.ConsumerOwner{}
 	}
@@ -518,6 +524,7 @@ func (d answerDeadline) refusal(now time.Time) *Refusal {
 const longestServiceToken = machine.MaxTokenLoginLifetime + ciphertoken.ProofClockSkew
 
 func decideService(ctx context.Context, deps Deps, services []config.NATSService, req Request, layout natslayout.Layout) (Decision, error) {
+	began := deps.now()
 	caller, err := deps.ServiceToken(ctx, req.Password)
 	if err != nil {
 		if ctx.Err() != nil {
@@ -558,6 +565,11 @@ func decideService(ctx context.Context, deps Deps, services []config.NATSService
 	labels, err := deps.labels(records...)
 	if err != nil {
 		return Decision{}, err
+	}
+	if entry.Kind == config.NATSFanout || entry.Kind == config.NATSFanoutAnswer {
+		if end := began.Add(natsgrant.MailLoginLife); caller.Expiry.After(end) {
+			caller.Expiry = end
+		}
 	}
 	decision, err := decideServiceEntry(ctx, deps, *entry, req, layout, caller)
 	if err != nil {

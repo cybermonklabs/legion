@@ -18,7 +18,7 @@ const (
 	fanoutSource = "dispatch://INFRA-8633/artifact/fanout-way-a-draft-spec-txt"
 )
 
-const fanoutMaxBytes = 8448 << 20
+const fanoutMaxBytes = 8704 << 20
 
 const fanoutMaxMsgSize = len("NATS/1.0\r\n\r\n") + len("Nats-Expected-Last-Subject-Sequence: \r\n") + 20 +
 	len("Nats-Expected-Last-Subject-Sequence-Subject: \r\n") + native.FanoutOwnerSubjectMaxBytes + native.FanoutBehindMaxBytes
@@ -45,7 +45,7 @@ func fanoutStream() *nats.StreamConfig {
 func fanoutStores() []Store {
 	var rows []Consumer
 	for slice := range native.FanoutSlices {
-		rows = append(rows, fanoutReader(FanoutRowsReaderName(slice), "$KV."+native.FanoutBucket+".newest."+strconv.Itoa(slice)+".>"))
+		rows = append(rows, fanoutReader(FanoutRowsReaderName(slice), fanoutKeysOf("newest", slice), fanoutKeysOf("behind", slice)))
 	}
 	return []Store{
 		{
@@ -69,7 +69,12 @@ func fanoutStores() []Store {
 	}
 }
 
-// FanoutRowsReaderName is the durable name of slice's reader of its own rows in native.FanoutBucket.
+func fanoutKeysOf(kind string, slice int) string {
+	return "$KV." + native.FanoutBucket + "." + kind + "." + strconv.Itoa(slice) + ".>"
+}
+
+// FanoutRowsReaderName is the durable name of slice's reader of its own rows and behind marks in
+// native.FanoutBucket.
 func FanoutRowsReaderName(slice int) string { return "fanout-rows-" + strconv.Itoa(slice) }
 
 // FanoutLogReaderName is the durable name of slice's reader of the log.
@@ -89,7 +94,7 @@ func FanoutLogReaders() []OwnerReader {
 	var readers []OwnerReader
 	for slice := range native.FanoutSlices {
 		for _, name := range []string{FanoutLogReaderName(slice), FanoutOldLogReaderName(slice)} {
-			readers = append(readers, OwnerReader{Stream: consumernames.NotificationStream, Consumer: fanoutReader(name, "")})
+			readers = append(readers, OwnerReader{Stream: consumernames.NotificationStream, Consumer: fanoutReader(name)})
 		}
 	}
 	return readers
@@ -177,14 +182,14 @@ func fanoutOwnerReaders(owners []string) ([]OwnerReader, error) {
 	return readers, nil
 }
 
-func fanoutReader(name, filter string) Consumer {
+func fanoutReader(name string, filters ...string) Consumer {
 	return Consumer{
 		Config: nats.ConsumerConfig{
-			Durable:       name,
-			DeliverPolicy: nats.DeliverAllPolicy,
-			AckPolicy:     nats.AckNonePolicy,
-			ReplayPolicy:  nats.ReplayInstantPolicy,
-			FilterSubject: filter,
+			Durable:        name,
+			DeliverPolicy:  nats.DeliverAllPolicy,
+			AckPolicy:      nats.AckNonePolicy,
+			ReplayPolicy:   nats.ReplayInstantPolicy,
+			FilterSubjects: filters,
 		},
 		Owner:  fanoutOwner,
 		Source: fanoutSource + `, "The start of a slice", "The old-log reader" and "The service shell", "Readers"`,

@@ -2,6 +2,7 @@ package natsgrant
 
 import (
 	"slices"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -24,12 +25,19 @@ const (
 	FanoutDispatchAnswers = ReplyRoot + "._dispatch.fanout"
 )
 
+// MailLoginLife is the longest that the auth service lets a login of a service that hands out mail
+// last, from the hub's request to it and by the hub's clock. When a project turns private, everybody
+// waits until the last connection that such a service opened before has ended. The wait holds only
+// while no auth service gives such a kind a longer login, so a kind gets this cap in the release that
+// first admits it: both of fan-out's logins, KindFanout and KindFanoutAnswer.
+const MailLoginLife = 600 * time.Second
+
 const sessionRecordsBucket = "envoy_session_records"
 
 // Fanout is the grant of fan-out's storing login, the kind KindFanout. Publish: the copies and gap
 // entries of the session mailboxes; the keys of native.FanoutBucket that fan-out writes (its rows,
-// behind marks, places, owners, notes of a sign and answers to marks, and no other key); a key of
-// topology.FanoutLivenessBucket; the end of a mark in topology.SessionMarksBucket; each project's
+// behind marks, places, owners, notes of a sign, loss values and answers to marks, and no other key); a
+// key of topology.FanoutLivenessBucket; the end of a mark in topology.SessionMarksBucket; each project's
 // wake lane, public and private; the read of a stored message at the leader of each store that it
 // reads; the info of each of those stores but the records of moves; LoginSubject; and, for each of
 // its readers (topology.FanoutLogReaders and the readers that the row of native.FanoutBucket holds),
@@ -39,7 +47,7 @@ const sessionRecordsBucket = "envoy_session_records"
 func Fanout() Permissions {
 	fanout, liveness := kvStream+native.FanoutBucket, kvStream+topology.FanoutLivenessBucket
 	publish := []string{native.SessionMailboxPrefix + ">"}
-	for _, key := range []string{"newest.*.*", "behind.*.*", "place.*", "owner.*", "sign.*", native.MarkKindMail + ".*.*"} {
+	for _, key := range []string{"newest.*.*", "behind.*.*", "place.*", "owner.*", "sign.*", "loss.log", "loss.mailboxes", native.MarkKindMail + ".*.*"} {
 		publish = append(publish, kvSubjects+native.FanoutBucket+"."+key)
 	}
 	publish = append(publish,

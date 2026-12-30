@@ -40,6 +40,8 @@ func TestTheFanoutGrantIsExactly(t *testing.T) {
 		"$KV.envoy_fanout.place.*",
 		"$KV.envoy_fanout.owner.*",
 		"$KV.envoy_fanout.sign.*",
+		"$KV.envoy_fanout.loss.log",
+		"$KV.envoy_fanout.loss.mailboxes",
 		"$KV.envoy_fanout.mail.*.*",
 		"$KV.envoy_fanout_liveness.*",
 		"$KV.envoy_session_marks.mark.*.*",
