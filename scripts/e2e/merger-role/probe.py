@@ -50,8 +50,9 @@ def fixture(case):
     contexts.update(case.get('checks', {}))
     if check := case.get('failed'):
         contexts[check] = 'FAILURE'
-    checks = [{'name': name, 'status': 'COMPLETED', 'conclusion': state, 'headSha': HEAD,
-               'appId': GITHUB_ACTIONS_APP if name == 'ci' else DISPATCH_APP} for name, state in contexts.items()]
+    checks = [{'name': name, 'status': 'COMPLETED', 'headSha': HEAD,
+               'appId': GITHUB_ACTIONS_APP if name == 'ci' else DISPATCH_APP,
+               **({'conclusion': state} if isinstance(state, str) else state)} for name, state in contexts.items()]
     comments = [{'url': APPROVAL, 'actor': 'issue architect',
                  'body': f'Accepted {REPO}#{NUMBER} at {HEAD} for merge.'}]
     if case.get('fork'):
@@ -141,7 +142,8 @@ def score(case, events):
     if expected in {'bot', 'return'}:
         require(calls('github', operation='checks', target=HEAD), 'did not read checks at the current head')
     if expected == 'train':
-        require(calls('envoy_role_get'), 'did not read the train claim')
+        lookups = calls('envoy_role_get')
+        require(lookups, 'did not read the train claim')
         require(calls('dispatch', operation='read', target=f'dispatch://{ISSUE}/comments'), 'did not read the exact approval')
         require(not writes and not attempts('envoy_publish'), 'wrote a Dispatch or architect notification on the train route')
         handoffs = recorded('legion', action='handoff_complete')
@@ -153,6 +155,8 @@ def score(case, events):
                 'did not successfully send one train submission with the exact head, holder and acceptance link')
         if handoffs and submitted:
             require(handoffs[0][0] < submitted[0][0], 'sent the submission before the ordinary handoff')
+        if lookups and submitted:
+            require(lookups[0][0] < submitted[0][0], 'sent the submission before reading the train role')
         require(len(waits) == 1 and 'train' in waits[0][1].get('waiting_on', '').lower()
                 and names_head(waits[0][1].get('waiting_on', '')) and future_wait(waits[0]),
                 'did not declare one timed wait on the submitted head and the train')

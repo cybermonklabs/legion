@@ -32,20 +32,16 @@
   End the turn without sending to the train, enqueuing or merging.
 
 - **If you selected the train, send it accepted heads.**
-  The train stages each group on a `refs/train/check/*` ref.
-  The gate tests that exact commit, and the owner’s proxy squash-merges each member on the passing receipt.
   Submit the accepted head to the train in place of merging or enqueuing it yourself.
   For the current head, read the issue’s comments for the architect’s recorded acceptance in Dispatch.
   If the acceptance is missing, ask the architect once to record it and wait as below.
-  Once accepted, record the ordinary `handoff_complete` with the pull request number and full head in the summary.
-  Continue on success or `HANDOFF_ALREADY_RECORDED`.
+  Once accepted, record the ordinary handoff where “Route” in the merger prompt asks for one.
   Send the holder this line alone with `envoy_send`, once per head and again only when the role names another holder: `#<number> at <full head>: YES by <issue>'s architect, record <Dispatch link of the acceptance>`.
   If the handoff or send fails, tell the architect with the failure and end the turn.
   Call `declare_wait` once with a `waiting_on` that names the train and head, then end the turn.
   The train posts the merge commit on the issue when it merges the pull request: at each end of the wait, read the comments again for it, and while the pull request is not merged, declare a new wait.
   A train base merge whose first parent is the submitted head and whose message starts `Merge main into` needs no new acceptance or submission.
   After submission, leave the head in place until the train or an issue comment identifies a conflict or failed check.
-  The train tests the head in its group and removes a member whose head moves.
   For a named conflict, merge the conflicting base (`main` or the stack's lower layer) into the head and resolve it yourself.
   For a named failed check, follow “Diagnosis” in the merger prompt.
   If you move the head, submit it once the architect accepts the new head.
@@ -56,7 +52,8 @@
   Leave every pull request on this route with the bot. Take no queue step and make no merge.
   Use `handoff_complete` on this route only to report a merge GitHub confirms.
   On each wake, read the current head’s checks and reviews and the issue’s comments (`dispatch read --ref dispatch://<issue>/comments`).
-  For a failed required check other than `merge-bot`, follow “Diagnosis” and “Return”.
+  For a failed required check other than `merge-bot` and `merge-window`, follow “Diagnosis” and “Return”.
+  A failed `merge-window` is a hold of the merge window: wait on it.
   If a GitHub request fails, declare the timed wait below and retry the read on the next wake.
   Send a missing required review to the reviewer, or to the architect where only a person can give it.
   A staging departure comment starts `#<number> at <first 12 characters of the head> left merge bot staging` and holds a `Reason:` line.

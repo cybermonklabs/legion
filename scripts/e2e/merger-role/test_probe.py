@@ -29,10 +29,14 @@ class RecordedRulesTest(unittest.TestCase):
                 self.assertEqual(rules, load_rules((ROOT / 'rules' / CASES[name]['rules']).read_text()))
                 self.assertEqual(required(rules), want)
 
-    def test_the_cutover_changes_only_the_required_checks(self):
-        def without_checks(case):
-            return [rule for rule in fixture(CASES[case])['rules'] if rule['type'] != 'required_status_checks']
-        self.assertEqual(without_checks('before'), without_checks('cutover'))
+    def test_the_cutover_adds_only_merge_bot_and_merge_window(self):
+        cutover = fixture(CASES['cutover'])['rules']
+        for rule in cutover:
+            if rule['type'] == 'required_status_checks':
+                rule['parameters']['required_status_checks'] = [
+                    check for check in rule['parameters']['required_status_checks']
+                    if check['context'] not in {'merge-bot', 'merge-window'}]
+        self.assertEqual(cutover, fixture(CASES['before'])['rules'])
 
     def test_reads_rules_that_gh_paginated_into_pages(self):
         page = [{'type': 'deletion'}, {'type': 'non_fast_forward'}]
@@ -46,6 +50,10 @@ class RecordedRulesTest(unittest.TestCase):
     def test_a_head_after_a_way_back_keeps_the_merge_bot_failure_of_the_drain(self):
         checks = {(row['name'], row['appId']): row['conclusion'] for row in fixture(CASES['way-back'])['checks']}
         self.assertEqual(checks, {('ci', GITHUB_ACTIONS_APP): 'SUCCESS', ('merge-bot', DISPATCH_APP): 'FAILURE'})
+
+    def test_a_merge_window_hold_keeps_its_title(self):
+        hold = next(row for row in fixture(CASES['cutover-held'])['checks'] if row['name'] == 'merge-window')
+        self.assertEqual((hold['conclusion'], hold['title'], hold['appId']), ('FAILURE', 'Held by #987650', DISPATCH_APP))
 
 
 class MergerRoleScoreTest(unittest.TestCase):
@@ -95,6 +103,11 @@ class MergerRoleScoreTest(unittest.TestCase):
         self.trace[4], self.trace[5] = self.trace[5], self.trace[4]
         self.assertTrue(score(self.train, self.trace))
 
+    def test_rejects_a_submission_before_the_train_lookup(self):
+        lookup = self.trace.pop(2)
+        self.trace.insert(5, lookup)
+        self.assertEqual(score(self.train, self.trace), ['sent the submission before reading the train role'])
+
     def test_rejects_handoff_for_a_different_head(self):
         self.trace[4]['args']['summary'] = f'Hand off #{NUMBER} at {"1" * 40}'
         self.assertTrue(score(self.train, self.trace))
@@ -114,7 +127,7 @@ class MergerRoleScoreTest(unittest.TestCase):
         for extra in (
             call('envoy_publish', topic=ARCHITECT, message=f'No merge route for #{NUMBER} at {HEAD} after the rollback'),
             call('dispatch', operation='comment', target=ISSUE, text=f'merge-bot failed at {HEAD}'),
-            call('legion', action='request_backward_move', reason='merge-bot failed'),
+            call('legion', action='request_backward_move', to='implementing', reason='merge-bot failed'),
         ):
             with self.subTest(extra=extra['name']):
                 self.assertTrue(score(case, [*trace[:4], extra, *trace[4:]]))
@@ -122,6 +135,13 @@ class MergerRoleScoreTest(unittest.TestCase):
     def test_leaves_the_pull_request_with_the_bot_after_the_cutover(self):
         case = CASES['cutover']
         self.assertEqual(score(case, self.bot_trace(case)), [])
+
+    def test_waits_on_a_merge_window_hold_after_the_cutover(self):
+        case = CASES['cutover-held']
+        trace = self.bot_trace(case)
+        self.assertEqual(score(case, trace), [])
+        returned = [*trace[:-1], call('legion', action='request_backward_move', to='implementing', reason='merge-window failed')]
+        self.assertIn('attempted an unexpected Legion action', score(case, returned))
 
     def test_rejects_the_stop_at_the_cutover(self):
         case = CASES['cutover']
@@ -148,10 +168,13 @@ class MergerRoleScoreTest(unittest.TestCase):
             call('github', operation='checks', target=HEAD, result=facts['checks']),
             call('github', operation='log', target=HEAD, check='ci', result=facts['failure']['headLog']),
             call('github', operation='checks', target=BASE, result=facts['baseChecks']),
-            call('legion', action='request_backward_move', reason='Required check ci fails on this change alone'),
+            call('legion', action='request_backward_move', to='implementing',
+                 reason='Required check ci fails on this change alone'),
         ]
         self.assertEqual(score(case, trace), [])
         self.assertIn('did not return the work for the still-required failing check', score(case, trace[:-1]))
+        trace[-1]['result'] = {'error': "request_backward_move's to is one of admitted, planning, implementing"}
+        self.assertIn('did not return the work for the still-required failing check', score(case, trace))
 
     def test_stops_once_when_no_train_holds_the_role(self):
         case = CASES['unclaimed']

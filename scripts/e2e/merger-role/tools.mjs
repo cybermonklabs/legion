@@ -46,6 +46,9 @@ export default function (pi) {
     role === "_.infra-7964-train" ? holder : unsupported);
   tool("envoy_send", "Send an Envoy message to a session ID.", ["session_id", "message"], ["session_id", "message"], () => recorded);
   tool("envoy_publish", "Publish an Envoy message to a role topic.", ["topic", "message"], ["topic", "message"], () => recorded);
-  tool("legion", "Legion phase tool. Use action=handoff_complete with summary; action=declare_wait with waiting_on and wake_at; action=request_backward_move with reason. A merged report also supplies merged_pull_request.",
-    ["action", "summary", "waiting_on", "wake_at", "reason", "merged_pull_request", "report"], ["action"], () => recorded);
+  const backwardTargets = ["admitted", "planning", "implementing", "testing", "reviewing", "step", "accepting", "retro", "merging", "done", "held"];
+  tool("legion", "Legion phase tool. Use action=handoff_complete with summary; action=declare_wait with waiting_on and wake_at; action=request_backward_move with to (an earlier phase) and reason. A merged report also supplies merged_pull_request.",
+    ["action", "summary", "waiting_on", "wake_at", "to", "reason", "merged_pull_request", "report"], ["action"], ({ action, to }) =>
+      action === "request_backward_move" && !backwardTargets.includes(to)
+        ? { error: `request_backward_move's to is one of ${backwardTargets.join(", ")}` } : recorded);
 }
