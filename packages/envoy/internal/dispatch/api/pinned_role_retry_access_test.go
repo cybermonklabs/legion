@@ -91,6 +91,8 @@ func TestAPinnedRoleMessageRetryRechecksTheWritersAccess(t *testing.T) {
 	}
 }
 
+// TestAPinnedRoleMentionRetryRechecksTheWritersAccess has the relay try attempt 1 again, the attempt
+// that names the role's holder: a person's Retry of a mention opens a new attempt that names no session.
 func TestAPinnedRoleMentionRetryRechecksTheWritersAccess(t *testing.T) {
 	t.Parallel()
 	rig := newPinnedRoleRetryRig(t)
@@ -111,12 +113,7 @@ func TestAPinnedRoleMentionRetryRechecksTheWritersAccess(t *testing.T) {
 	}
 	retry := func(id string) model.CommentDelivery {
 		t.Helper()
-		response := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/comments/"+id+"/deliveries",
-			map[string]any{"delivery": "btw"}, restrictedCarol)
-		if response.Code != http.StatusCreated {
-			t.Fatalf("retry %s: status=%d body=%s", id, response.Code, response.Body.String())
-		}
-		wakeTheRelay(t, rig.database)
+		strandIntentsOf(t, rig.database, id)
 		settled := settledCommentDeliveries(t, rig.database, id)
 		if len(settled) != 1 || settled[0].Attempt != 1 {
 			t.Fatalf("retry %s settled attempts %#v, want the pinned attempt 1 resumed", id, settled)
