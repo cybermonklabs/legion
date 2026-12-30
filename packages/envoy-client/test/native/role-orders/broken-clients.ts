@@ -3,7 +3,7 @@ import type { RoleNotice } from "../../../src/native/host";
 import type { RoleAnswer, RoleRequest } from "../../../src/native/role";
 import type { RoleActorOptions } from "../../../src/native/role-actor";
 import type { Order } from "./search";
-import { ME } from "./service";
+import { HOLDS_IT, ME } from "./service";
 import type { OrderLibrary } from "./world";
 
 type Change = (options: RoleActorOptions) => Partial<RoleActorOptions>;
@@ -16,11 +16,33 @@ interface BrokenClient {
 
 const HELD: Order = ["want", "claim served"];
 const PASSED_ON: Order = [...HELD, "other takes", "push", "read served"];
+const AFTER_ANOTHER: Order = ["other takes", "other releases", ...HELD];
+const WANTED_AGAIN: Order = [...PASSED_ON, "an old lease comes back", "want", "claim served"];
+const HANDED_BACK: Order = [
+  ...HELD,
+  "handled",
+  "receipt served",
+  "hand back",
+  "release served",
+  "take blind",
+  "read served",
+];
 
 const hears =
   (change: (answer: RoleAnswer, request: RoleRequest) => RoleAnswer): Change =>
   ({ send }) => ({
     send: (request, answer) => send(request, (given) => answer(change(given, request))),
+  });
+
+type Claim = Extract<RoleRequest, { readonly verb: "claim" }>["request"];
+
+const claims =
+  (change: (claim: Claim) => Claim): Change =>
+  ({ send }) => ({
+    send: (request, answer) =>
+      request.verb === "claim"
+        ? send({ ...request, request: change(request.request) }, answer)
+        : send(request, answer),
   });
 
 const swallows =
@@ -46,6 +68,20 @@ const tells =
     },
   });
 
+const tellsFirst =
+  (isTold: boolean): Change =>
+  ({ host }) => ({
+    host: {
+      give: (item) => host.give(item),
+      tell: (role, notice) => {
+        const isNamed = notice.kind === "lost" && notice.holder !== undefined;
+        if (isNamed) host.tell(role, { kind: "lost" });
+        if (isTold || !isNamed) host.tell(role, notice);
+      },
+      tellSession: (notice) => host.tellSession(notice),
+    },
+  });
+
 const namesTheHolderBefore = (): Change => {
   let before: RoleLeaseHolder | undefined;
   return hears((answer) => {
@@ -59,7 +95,7 @@ export const BROKEN_CLIENTS: Readonly<Record<string, BrokenClient>> = {
   "takes a role by force that its look found with another session": {
     breaks: hears((answer) =>
       answer.result === "lease" && answer.holder?.session !== ME.session
-        ? { ...answer, holder: null }
+        ? { result: "no_lease" }
         : answer
     ),
     order: ["other takes", "take blind", "read served"],
@@ -151,6 +187,99 @@ export const BROKEN_CLIENTS: Readonly<Record<string, BrokenClient>> = {
       "claim served",
     ],
     fault: "the host's wish is still open, and nothing goes for it",
+  },
+  "passes over a look that names an older lease beside its hold": {
+    breaks: hears((answer, request) =>
+      request.verb === "read" && answer.result === "lease" && answer.holder !== null
+        ? { ...answer, holder: HOLDS_IT, holder_epoch: answer.holder_epoch + 1n }
+        : answer
+    ),
+    order: [...AFTER_ANOTHER, "the lease before comes back", "beat", "read served"],
+    fault: "a look names an older lease beside the hold, and no claim goes",
+  },
+  "leaves out the epoch that its look has named": {
+    breaks: claims(({ if_epoch: _, ...claim }) => claim),
+    order: HANDED_BACK,
+    fault: "a claim by force goes without the epoch that its look has named",
+  },
+  "names another epoch than its look": {
+    breaks: claims((claim) =>
+      claim.if_epoch === undefined ? claim : { ...claim, if_epoch: claim.if_epoch + 9n }
+    ),
+    order: HANDED_BACK,
+    fault: "a claim by force names an epoch that neither the host nor its look has named",
+  },
+  "claims softly where its look has named an epoch": {
+    breaks: claims(({ if_epoch: _, ...claim }) => ({ ...claim, mode: "soft" })),
+    order: HANDED_BACK,
+    fault: "a soft claim goes for a claim by force that has an epoch to name",
+  },
+  "claims again beside its hold after a refusal in its own name": {
+    breaks: hears((answer) =>
+      answer.result === "refused" ? { result: "unavailable", retry_after_ms: 1_000 } : answer
+    ),
+    order: [...HELD, "connection", "claim refused in its own name", "time"],
+    fault: "a claim follows a refusal in its own name beside a hold, and nothing asks for it",
+  },
+  "tells the end of a wish without the name of the holder": {
+    breaks: tellsFirst(false),
+    order: ["other takes", "want", "claim served"],
+    fault: "a wish ends with another session, and the host does not hear its name",
+  },
+  "tells the name of the holder after a lost without one": {
+    breaks: tellsFirst(true),
+    order: PASSED_ON,
+    fault: "the host hears a name after a lost without one, and that ends no wish",
+  },
+  "claims while an old release has to wait": {
+    breaks: hears((answer, { verb }) =>
+      verb === "release" && answer.result === "unavailable" ? { result: "done" } : answer
+    ),
+    order: [...WANTED_AGAIN, "release told to wait", "time"],
+    fault: "a claim goes while the release of an epoch that is over still has to go",
+  },
+  "claims no more after an old release": {
+    breaks: swallows(({ verb }, nth) => verb === "claim" && nth > 2),
+    order: [...WANTED_AGAIN, "release told to wait long and carried out", "beat", "read served"],
+    fault: "the release of an epoch that is over no longer has to go, and no claim goes",
+  },
+  "looks no more after the 12 minutes though an old release has to wait": {
+    breaks: swallows(({ verb }, nth) => verb === "read" && nth > 9),
+    order: [
+      ...HELD,
+      "handled",
+      "receipt served",
+      ...WANTED_AGAIN.slice(HELD.length),
+      "release told to wait long",
+    ],
+    fault: "no look goes with the heartbeat",
+  },
+  "sends no claim with the heartbeat after new rights": {
+    breaks: swallows(({ verb }, nth) => verb === "claim" && nth > 3),
+    order: [
+      ...HELD,
+      "handled",
+      "receipt served",
+      "rights go",
+      "claim lost",
+      "rights come",
+      "claim served",
+      "beat",
+    ],
+    fault: "no claim goes with the heartbeat after new rights",
+  },
+  "waits with its look though the epoch has ended": {
+    breaks: swallows(({ verb }, nth) => verb === "read" && nth > 1),
+    order: [
+      ...HELD,
+      "handled",
+      "take blind",
+      "read arrives",
+      "leases are lost",
+      "receipt served",
+      "read served",
+    ],
+    fault: "a look waits, though the library has learned something since the last one",
   },
 };
 
