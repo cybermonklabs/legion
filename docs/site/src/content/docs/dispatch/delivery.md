@@ -171,12 +171,30 @@ An agent subscription receives `agent` frames
 whose `event` is `responder`, `replay`, or `frame`; their `data` is the session's JSON. Either kind
 may receive `ended` with `behind` or `dropped`; subscribe that view again at once. An events view
 also ends `behind` when its reader stops seeing a project. The `project.access_changed` of a private
-project goes only to those who see the project. An events view
-that ends with no `events_start` since it was sent is one Dispatch could not start, which it ends a
-second after each subscription while its database does not answer: subscribe it again after a
-backoff from 1 s, doubling up to 30 s, as after an events `error`, and refresh what the page holds
-once, at the next `events_start`, unless that start says its replay is complete. An agent refusal
-is terminal for that view (`OAUTH_SCOPE_REQUIRED`, `SESSION_ID_INPUT`, or `STREAM_UNAVAILABLE`).
+project goes only to those who see the project.
+
+While a project is private, and for a limited member at any time, an events view leaves out what its
+reader may not see, in the replay as well. An event needs a reader who sees its project, and also the
+project of the second issue that a child or check-result event names. An event of a conversation with
+an agent needs a reader who may read that agent's conversation. A `user_agent_state.updated` needs a
+reader who sees the agent, and the person who made the mark always gets it, in the browser or with a
+token that holds the person scope. Every full member gets `priority.updated`, and everybody gets
+`github_repository.invalidated`. Any other event of no project goes only to a full member who sees
+every project, and so does `role.undelivered`. An event that is left out does not make a replay
+incomplete.
+
+An agent whose conversation the reader may not read answers as one that does not exist: a `responder`
+that is not `responding`, and no history. A token sees a private project only where its list names it,
+so that is also its answer for its own person's agent that worked in another one. An agent view ends
+`behind` within ten seconds after the answer changes for its reader, in either direction. While the
+database answers slowly, that can take three seconds more.
+
+An events view that ends with no `events_start` since it was sent is one Dispatch could not start,
+which it ends a second after each subscription while its database does not answer: subscribe it again
+after a backoff from 1 s, doubling up to 30 s, as after an events `error`, and refresh what the page
+holds once, at the next `events_start`, unless that start says its replay is complete. An agent
+refusal is terminal for that view (`OAUTH_SCOPE_REQUIRED`, `SESSION_ID_INPUT`, or
+`STREAM_UNAVAILABLE`).
 
 A client that reconnects subscribes a delivery view again with `"resume": {"seq", "revs"}`, the
 last change it applied and the revisions it holds, and is sent a delta of what changed since; a

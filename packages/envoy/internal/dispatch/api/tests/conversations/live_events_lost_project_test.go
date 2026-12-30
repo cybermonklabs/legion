@@ -5,6 +5,8 @@ package conversations_test
 import (
 	"bytes"
 	"encoding/json"
+	"net"
+	"net/http"
 	"slices"
 	"strconv"
 	"sync"
@@ -23,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -121,17 +124,20 @@ type lostProjectRig struct {
 
 func newLostProjectRig(t *testing.T, noticeLost bool) *lostProjectRig {
 	t.Helper()
-	database := storetest.Open(t)
+	return newLostProjectRigOn(t, storetest.Open(t), noticeLost, testserver.TestServerOptions{}, nil)
+}
+
+func newLostProjectRigOn(t *testing.T, database *store.Store, noticeLost bool, options testserver.TestServerOptions, listen func(net.Listener) net.Listener) *lostProjectRig {
+	t.Helper()
 	apitest.SeedPeople(t, database, "alice", bob, carol)
 	fake := clocktest.New(time.Now())
-	options := testserver.TestServerOptions{
-		Store: database, SocketAccessClock: fake, LiveSocketPingClock: clocktest.Held(), LiveSocketClock: clocktest.Held(),
-	}
+	options.Store, options.SocketAccessClock = database, fake
+	options.LiveSocketPingClock, options.LiveSocketClock = clocktest.Held(), clocktest.Held()
 	notices := apitest.NewNoticeHub(database)
 	if !noticeLost {
 		options.Notices = notices.Hub
 	}
-	rig := &lostProjectRig{fake: fake, LiveSocketRig: testserver.NewLiveSocketRig(t, options, nil)}
+	rig := &lostProjectRig{fake: fake, LiveSocketRig: testserver.NewLiveSocketRig(t, options, listen)}
 	if !noticeLost {
 		notices.Run(t)
 	}
@@ -409,4 +415,64 @@ func TestALostProjectTellsThePageToReadAgain(t *testing.T) {
 			t.Errorf("the page of a reader of VAULT got no event of the loss: %s", keeps.frames)
 		}
 	})
+}
+
+func TestARemovedMembersFeedNamesNothingOfTheProject(t *testing.T) {
+	t.Parallel()
+	const vaultName = "The quiet works"
+	for _, tc := range []struct {
+		name             string
+		away, noticeLost bool
+	}{
+		{name: "live"},
+		{name: "in the replay of a page that was away", away: true},
+		{name: "with the notice of the loss lost", noticeLost: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newLostProjectRig(t, tc.noticeLost)
+			apitest.SeedExec(t, rig.Database, "name VAULT", `update projects set name = $1 where key = 'VAULT'`, vaultName)
+			testserver.SeedMember(t, rig.Database, *api.ServerDepsForTest(rig.Served), bob, "full", "VAULT")
+			rig.hideVault(t)
+			since := apitest.EventHead(t, rig.Database)
+			pages := map[string]*feedPage{}
+			open := func(since *int64) {
+				for _, login := range []string{bob, "alice"} {
+					pages[login] = rig.open(t, login)
+					pages[login].subscribe(t, since)
+				}
+			}
+			if !tc.away {
+				open(nil)
+				for _, page := range pages {
+					page.forget()
+				}
+			}
+			rig.write(t, "take bob off VAULT", func(tx pgx.Tx, broker *events.Broker, by model.Actor) error {
+				_, _, err := access.RemovePrincipal(t.Context(), tx, broker, "VAULT", access.PrincipalPerson, bob, by)
+				return err
+			})
+			apitest.RenameIssue(t, rig.Handler, rig.vault, "A title after the removal")
+			apitest.RequireTaken(t, "give VAULT a repository", apitest.DispatchRequest(t, rig.Handler, http.MethodPut,
+				"/api/v1/projects/VAULT/default-repository", map[string]any{"repo": "acme/works"}, "alice"), http.StatusOK)
+			last := apitest.SeedEvents(t, rig.Database, rig.public, 1, 0)
+			if tc.away {
+				open(&since)
+			}
+			if got := pages[bob].through(t, last); !slices.Equal(got, []int64{last}) || pages[bob].names("VAULT") || pages[bob].names(vaultName) {
+				t.Errorf("the removed member got the events %v, want %d alone and no frame that names VAULT: %s", got, last, pages[bob].frames)
+			}
+			if pages[bob].rereads != 1 {
+				t.Errorf("the removed member's page was told %d times to read again, want once", pages[bob].rereads)
+			}
+			pages["alice"].through(t, last)
+			var types []string
+			for _, event := range pages["alice"].events[:len(pages["alice"].events)-1] {
+				types = append(types, event.Type)
+			}
+			if want := []string{"project.access_changed", "issue.updated", "project.updated"}; !slices.Equal(types, want) || !pages["alice"].names(vaultName) {
+				t.Errorf("the page of a reader of VAULT got %v before the last event, want %v and VAULT's name: %s", types, want, pages["alice"].frames)
+			}
+		})
+	}
 }

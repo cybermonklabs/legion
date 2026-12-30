@@ -2,9 +2,10 @@ package api
 
 import (
 	"context"
-
+	"encoding/json"
 	"errors"
 	"log/slog"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -12,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/dispatchwire"
+	wireevents "github.com/sjawhar/envoy/dispatchwire/events"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -98,6 +100,12 @@ func (s *server) feedEvents(ctx context.Context, stream core.LiveStreamer, sub s
 		}
 	}
 
+	if viewer, _ := socketViewer(readerCtx); !access.SeesEveryRow(viewer) {
+		if readerCtx, epoch, err = s.renewedSocketView(ctx, stream); err != nil {
+			s.endEventsAfterFailure(ctx, stream, sub, since, eventsEnd{reason: "could not resolve the socket's viewer", err: err})
+			return
+		}
+	}
 	replay, err := s.resolveEventReplay(readerCtx, since, subscription, resumeHeld, replacedFrom, behind)
 	if err != nil {
 		through := subscription.Head
@@ -185,11 +193,12 @@ type socketEventDelivery struct {
 }
 
 func (d *socketEventDelivery) sendPage(ctx context.Context, after int64, events []core.RelayedEvent) bool {
+	var hidden []int64
 	var viewer model.Viewer
 	var seesUnknownReplySource func() bool
-	var resolvedEpoch <-chan struct{}
-	var resolved bool
-	for _, event := range events {
+	var judgedEpoch <-chan struct{}
+	var judged, resolved bool
+	for index, event := range events {
 		if !d.refresh(ctx) {
 			return false
 		}
@@ -197,25 +206,27 @@ func (d *socketEventDelivery) sendPage(ctx context.Context, after int64, events 
 		if !ok {
 			return false
 		}
-		resolved = resolved && !again
-		visible, err := d.eventVisible(event.Event)
-		if err != nil {
-			endEventsBehind(ctx, d.stream, d.sub, after, eventsEnd{reason: "could not read whether the reader sees the event", err: err})
-			return false
+		if !judged || again || judgedEpoch != d.epoch {
+			var err error
+			if hidden, err = d.hiddenEvents(events[index:]); err != nil {
+				endEventsBehind(ctx, d.stream, d.sub, after, eventsEnd{reason: "could not read which events the reader sees", err: err})
+				return false
+			}
+			judged, judgedEpoch, resolved = true, d.epoch, false
 		}
-		if !visible {
+		if _, skip := slices.BinarySearch(hidden, event.Event.ID); skip {
 			after = event.Event.ID
 			continue
 		}
 		if liveEventNeedsProjection(event.Event.Type) {
-			if !resolved || resolvedEpoch != d.epoch {
+			if !resolved {
 				var err error
 				viewer, seesUnknownReplySource, err = d.eventProjection()
 				if err != nil {
 					endEventsBehind(ctx, d.stream, d.sub, after, eventsEnd{reason: "could not read the event viewer", err: err})
 					return false
 				}
-				resolved, resolvedEpoch = true, d.epoch
+				resolved = true
 			}
 			if seesUnknownReplySource != nil {
 				changed, err := d.server.ProjectEventRelationships(d.ctx, &event.Event, viewer, seesUnknownReplySource)
@@ -237,87 +248,108 @@ func (d *socketEventDelivery) sendPage(ctx context.Context, after int64, events 
 }
 
 func liveEventNeedsProjection(kind string) bool {
-	return contracts.IsDispatchChildEvent(kind) || contracts.ProjectableDispatchRelationships(kind).Needed()
+	return contracts.ProjectableDispatchRelationships(kind).Needed()
 }
 
-// eventVisible is whether the reader sees event: a change of a project's access by that project
-// (accessEventVisible), a workflow record by its issue's project (workflowRecordVisible), and an
-// event of a direct conversation by the person rule (directConversationEventVisible).
-func (d *socketEventDelivery) eventVisible(event model.Event) (bool, error) {
-	if !d.accessEventVisible(event) {
-		return false, nil
-	}
-	visible, err := d.workflowRecordVisible(event)
-	if err != nil || !visible {
-		return visible, err
-	}
-	return d.directConversationEventVisible(event)
-}
+const (
+	agentMarkEvent     = "user_agent_state.updated"
+	liveEventReaderSQL = `(select arg from record_visibility)`
+)
 
-// eventReader is the caller the delivery reads for: the socket's, else the request's. all is true
-// for a reader that sees every row, and named is false where the context names no caller at all.
-func (d *socketEventDelivery) eventReader() (caller model.Actor, all, named bool) {
-	if caller, socket := model.SocketReader(d.ctx); socket {
-		return caller, false, true
-	}
-	if viewer, held := core.ViewerFrom(d.ctx); held && viewer.All {
-		return model.Actor{}, true, true
-	}
-	request, ok := d.ctx.Value(core.RequestViewerKey{}).(*core.LazyViewer)
-	if !ok {
-		return model.Actor{}, false, false
-	}
-	return request.Caller, false, true
-}
+var liveEventVisibleSQL = `(case when e.type in ` + workflowRecordTypesSQL + ` then ` + workflowRecordVisibleSQL + `
+	when e.type = '` + agentMarkEvent + `' then ` + access.SessionClause(`e.payload->>'session_id'`, liveEventReaderSQL) + `
+	when ` + directConversationEventSQL + ` and ` + directConversationSessionSQL + ` is not null then ` + access.SessionContentClause(directConversationSessionSQL, liveEventReaderSQL) + `
+	else ` + access.OpenClause(liveEventReaderSQL) + ` and (not ` + access.ViewerFlag(liveEventReaderSQL, "private") + ` or ` +
+	access.EveryProjectClause(liveEventReaderSQL) + `) end)`
 
-func (d *socketEventDelivery) workflowRecordVisible(event model.Event) (bool, error) {
-	if event.Type != model.StepRecordedEventType && event.Type != model.PlanRecordedEventType {
-		return true, nil
+func (d *socketEventDelivery) hiddenEvents(page []core.RelayedEvent) ([]int64, error) {
+	caller, _ := model.SocketReader(d.ctx)
+	_, _, personJudged := directConversationReader(caller)
+	seesAll := access.SeesEveryRow(d.viewer)
+	var hidden, asked []int64
+	var written []time.Time
+	for _, relayed := range page {
+		event := relayed.Event
+		sees, known := true, true
+		if !seesAll {
+			sees, known = seesEvent(caller, d.viewer, event)
+		}
+		switch {
+		case !sees:
+			hidden = append(hidden, event.ID)
+		case !known, slices.Contains(model.RecordEventTypes, event.Type),
+			personJudged && event.IssueKey == nil && strings.HasPrefix(event.Type, "message."):
+			asked, written = append(asked, event.ID), append(written, event.CreatedAt)
+		}
 	}
-	caller, all, named := d.eventReader()
-	if all || !named {
-		return all, nil
+	if len(asked) == 0 {
+		return hidden, nil
 	}
 	credential, err := access.CredentialArgument(caller)
 	if err != nil {
-		return false, err
+		return nil, err
 	}
-	var visible bool
-	err = d.server.Deps.Store.Pool.QueryRow(d.ctx, workflowRecordVisibilitySQL("$3")+`select `+workflowRecordVisibleSQL+`
-		from events e
-		where e.id = $1 and e.created_at = $2
-	`, event.ID, event.CreatedAt, credential).Scan(&visible)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return false, errSocketEventLogChanged
+	arguments := []any{asked, written, credential}
+	visible := liveEventVisibleSQL
+	if person, judged := directConversationEventVisibleSQL(caller, &arguments); judged {
+		visible += ` and ` + person
 	}
-	return visible, err
+	rows, err := d.server.Deps.Store.Pool.Query(d.ctx, workflowRecordVisibilitySQL("$3")+`select e.id, `+visible+`
+		from unnest($1::bigint[], $2::timestamptz[]) as asked(id, created_at)
+		join events e on e.id = asked.id and e.created_at = asked.created_at
+	`, arguments...)
+	if err != nil {
+		return nil, err
+	}
+	var id int64
+	var seen bool
+	read, err := pgx.ForEachRow(rows, []any{&id, &seen}, func() error {
+		if !seen {
+			hidden = append(hidden, id)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	if read.RowsAffected() != int64(len(asked)) {
+		return nil, errSocketEventLogChanged
+	}
+	slices.Sort(hidden)
+	return hidden, nil
 }
 
-// directConversationEventVisible holds an event of a direct conversation to the person rule, as
-// the event log's reads hold it (directConversationEventVisibleSQL), with one read of the event's
-// row. Every other event, and a reader the rule does not judge or a context that names no caller,
-// reads nothing.
-func (d *socketEventDelivery) directConversationEventVisible(event model.Event) (bool, error) {
-	if event.IssueKey != nil || !strings.HasPrefix(event.Type, "message.") {
-		return true, nil
+func seesEvent(caller model.Actor, viewer model.Viewer, event model.Event) (sees, known bool) {
+	stored, _ := event.Payload.(json.RawMessage)
+	switch event.Type {
+	case wireevents.GitHubRepositoryInvalidatedEvent:
+		return true, true
+	case "priority.updated":
+		return viewer.Open, true
+	case model.RoleUndeliveredEventType:
+		return true, false
+	case agentMarkEvent:
+		var mark model.UserAgentStateEventPayload
+		return true, caller.Credential.Holds(model.ScopePerson) && json.Unmarshal(stored, &mark) == nil &&
+			viewer.Person != "" && model.CanonicalLogin(mark.Login) == viewer.Person
 	}
-	caller, all, named := d.eventReader()
-	if all || !named {
-		return true, nil
+	if event.Project == "" {
+		return true, false
 	}
-	arguments := []any{event.ID, event.CreatedAt}
-	condition, judged := directConversationEventVisibleSQL(caller, &arguments)
-	if !judged {
-		return true, nil
+	if !viewer.Reads(event.Project) {
+		return false, true
 	}
-	var visible bool
-	err := d.server.Deps.Store.Pool.QueryRow(d.ctx, `select `+condition+`
-		from events e where e.id = $1 and e.created_at = $2
-	`, arguments...).Scan(&visible)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return false, errSocketEventLogChanged
+	field := contracts.DispatchSecondIssueField(event.Type)
+	if field == "" {
+		return true, true
 	}
-	return visible, err
+	var payload map[string]any
+	if json.Unmarshal(stored, &payload) != nil {
+		return true, false
+	}
+	key, _ := payload[field].(string)
+	second, known := contracts.IssueProject(key)
+	return !known || viewer.Reads(second), known
 }
 
 func (d *socketEventDelivery) eventProjection() (model.Viewer, func() bool, error) {
@@ -410,18 +442,22 @@ func (d *socketEventDelivery) rereadDiscarded(after int64, frames []core.QueuedL
 	if len(rows) != len(frames) {
 		return errSocketEventLogChanged
 	}
-	var viewer model.Viewer
-	var seesUnknownReplySource func() bool
-	var resolved bool
+	page := make([]core.RelayedEvent, len(rows))
 	for i, event := range rows {
 		if event.ID != frames[i].Position || !event.CreatedAt.Equal(frames[i].CreatedAt) {
 			return errSocketEventLogChanged
 		}
-		visible, err := d.eventVisible(event)
-		if err != nil {
-			return err
-		}
-		if !visible {
+		page[i].Event = event
+	}
+	hidden, err := d.hiddenEvents(page)
+	if err != nil {
+		return err
+	}
+	var viewer model.Viewer
+	var seesUnknownReplySource func() bool
+	var resolved bool
+	for i, event := range rows {
+		if _, skip := slices.BinarySearch(hidden, event.ID); skip {
 			frames[i].Wire.Event = nil
 			continue
 		}
