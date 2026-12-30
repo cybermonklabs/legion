@@ -176,15 +176,18 @@ export class Model {
       this.summarized = false;
     };
   }
+  /** A shell command that leaves `mark` here once for each run, and ends only when `mark` is not held. */
   command(mark: string): string {
     return `curl -fsS ${this.url}/shell/${mark}`;
   }
   ran(mark: string): number {
     return this.runs.filter((run) => run === mark).length;
   }
+  /** How often the side question `HOST-RECORDS-SIDE:<mark>` was put to this model. */
   asked(mark: string): number {
     return this.questions.filter((question) => question === mark).length;
   }
+  /** Keeps the shell command of `marker` from its end, and holds no request of the model that names it. */
   holdShell(marker: string): void {
     this.shells.add(marker);
     this.hold(marker);
@@ -193,10 +196,12 @@ export class Model {
   hold(marker: string): void {
     this.held.set(marker, Promise.withResolvers<void>());
   }
+  /** Holds a matching response before its first event, so that the turn has no answer at all until `release`. */
   holdSilently(marker: string): void {
     this.silent.add(marker);
     this.hold(marker);
   }
+  /** Holds a turn whose prompt names `marker` once the model has called a tool in it. */
   holdAfterWork(marker: string): void {
     this.working.add(marker);
     this.hold(marker);
