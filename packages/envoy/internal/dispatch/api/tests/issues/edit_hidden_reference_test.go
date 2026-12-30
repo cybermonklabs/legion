@@ -40,6 +40,10 @@ func TestAnEditThatDropsALinkToAnUnseenIssueCountsItAndLeavesNoRow(t *testing.T)
 			database := storetest.Open(t)
 			apitest.SeedIssueWriteProjects(t, database)
 			mounted := testserver.NewRLSServer(t, database, true, testserver.TestServerOptions{})
+			apitest.SeedExec(t, database, "let a request mark a comment's list", `do $$ declare f regprocedure; begin
+				for f in select oid::regprocedure from pg_proc where proname like 'comment_list_mark%' and pronamespace = 'public'::regnamespace loop
+					execute format('grant execute on function %s to dispatch_app', f);
+				end loop; end $$`)
 			apitest.SeedIssueWriteRow(t, database, "PUB-1", "", "triage", "M", nil)
 			apitest.SeedIssueWriteRow(t, database, "PRIV-1", "", "triage", "N", nil)
 			posted := testserver.IssueWriteRequest(t, mounted, "bob", http.MethodPost, "/api/"+version+"/issues/PUB-1/comments",
