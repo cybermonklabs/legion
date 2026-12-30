@@ -128,3 +128,32 @@ fn a_unit_has_the_same_questions_by_either_way() {
     }
     assert!(bad.is_empty(), "{bad:#?}");
 }
+
+/// The work begins in its directory before any unit does. That counts for each unit. Where the client answers for a program that
+/// only hands out the work, it is a use of that program, and a unit of another process does not have it.
+#[test]
+fn that_the_work_may_begin_is_a_use_of_the_program_that_hands_it_out() {
+    for way in ways() {
+        for accepts in [false, true] {
+            let scratch = Scratch::new("ways-beside");
+            let mut settings = common::settings(&scratch.at);
+            settings.way = way;
+            settings.variables = vec!["PATH".to_owned(), observer::MARK.to_owned()];
+            settings.mark = Some(scratch.at.join("marks"));
+            settings.accepted = if accepts { vec![observer::PLUG_IN.to_owned()] } else { Vec::new() };
+            let mut worker = Worker::start(&[env!("CARGO_BIN_EXE_toy-worker")], &scratch.at, &settings);
+            assert_eq!(worker.ask("begins one"), "ok");
+            worker.ask("ask end");
+            let seen = worker.watched.seen("one", &[], &[]);
+            let has =
+                |facts: &[observer::Fact]| facts.iter().any(|fact| format!("{fact:?}").contains("May(\".\", \"run\")"));
+            let (unit, beside) = (has(&common::all(&seen)), has(&worker.watched.beside()));
+            println!(
+                "{way:?}, the client answers {accepts}: the unit has it {unit}, beside the units {beside}, gaps {:?}",
+                seen.gaps
+            );
+            assert_eq!((unit, beside), (!accepts, accepts), "{way:?}");
+            worker.end();
+        }
+    }
+}
