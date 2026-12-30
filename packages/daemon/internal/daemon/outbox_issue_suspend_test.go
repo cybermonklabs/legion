@@ -786,6 +786,9 @@ func checkReopenedMembers(t *testing.T) {
 	started(root.Key, claim.RoleArchitect, root.Generation, "/tmp/architect.jsonl")
 	worker := started(member.Key, claim.RoleImplementer, member.Generation, "/tmp/implementer.jsonl")
 	earlier := started(member.Key, claim.RolePlanner, member.Generation, "/tmp/planner.jsonl")
+	if _, err := pool.Exec(ctx, `insert into task_issue_custody (issue) values ($1)`, member.Key); err != nil {
+		t.Fatalf("DIAG give the member a task custody: %v", err)
+	}
 
 	if _, err := intake.ApplyFact(ctx, pool, "dispatch", "root-backlog", intake.DispatchIssue{Key: root.Key, ResolvedRepo: "acme/widgets", Seq: 6, Type: "issue.updated", Status: "backlog", Title: root.Title, Rank: root.Rank}, engine, admission); err != nil {
 		t.Fatal(err)
