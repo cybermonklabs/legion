@@ -28,6 +28,9 @@ type asked struct {
 	Session string `json:"session,omitempty"`
 	// News waits for the conversation to have it.
 	News []news `json:"news,omitempty"`
+	// Instance names this program to the listener, which gives a role to no second one while the claim of
+	// the first is fresh. So it stays the same when the program starts again.
+	Instance string `json:"instance,omitempty"`
 }
 
 type TopicRefusal struct {
@@ -84,6 +87,9 @@ func (a asked) given(listed []string) []string {
 	})
 }
 
+// ending is what the listener must take off: what the agent left, without what else it follows.
+func (a asked) ending() []string { return without(forms(a.Leaving), forms(a.Topics)) }
+
 func (l *link) wants() asked {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -104,10 +110,14 @@ func (l *link) change(edit func(*asked)) error {
 	return nil
 }
 
-// tell says once in the conversation what happened to the registration, and starts no turn for it.
-func (l *link) tell(text string) error {
+// lose changes what the agent asked, and says once in the conversation why, without a turn for it. An
+// empty text says nothing. Both are one write, so no end of the program can lose the news alone.
+func (l *link) lose(edit func(*asked), text string) error {
+	if text == "" {
+		return l.change(edit)
+	}
 	one := news{ID: "envoy-news:" + id.New(), Text: text}
-	if err := l.change(func(a *asked) { a.News = append(a.News, one) }); err != nil {
+	if err := l.change(func(a *asked) { edit(a); a.News = append(a.News, one) }); err != nil {
 		return err
 	}
 	l.say(one)
@@ -162,16 +172,17 @@ func (l *link) refusedTopics(why error, asking []string) bool {
 	if len(gone) == 0 {
 		return false
 	}
-	err := l.change(func(a *asked) {
+	text := ""
+	if later := without(gone, asking); len(later) > 0 {
+		text = "Envoy refused these topics for this session, which no longer follows them: " + strings.Join(later, ", ") +
+			" (" + said.Reason + "). Every other topic stays."
+	}
+	err := l.lose(func(a *asked) {
 		a.Topics = without(a.Topics, gone)
 		for _, topic := range gone {
 			a.Refused = append(a.Refused, TopicRefusal{topic, said.Reason})
 		}
-	})
-	if later := without(gone, asking); err == nil && len(later) > 0 {
-		err = l.tell("Envoy refused these topics for this session, which no longer follows them: " + strings.Join(later, ", ") +
-			" (" + said.Reason + "). Every other topic stays.")
-	}
+	}, text)
 	if err != nil {
 		l.Log.Error("a refusal of topics is not on the disk", "error", err)
 	}
@@ -180,17 +191,17 @@ func (l *link) refusedTopics(why error, asking []string) bool {
 
 // leave takes the topics off that the agent or a person ended.
 func (l *link) leave(ctx context.Context) error {
-	leaving := l.wants().Leaving
-	if len(leaving) == 0 {
+	was := l.wants()
+	if len(was.Leaving) == 0 {
 		return nil
 	}
 	var answer listenerwire.UnsubscribeResponse
 	if err := l.call(ctx, http.MethodPost, l.ListenerURL+"/v1/interests/unsubscribe", listenerwire.UnsubscribeRequest{
-		SessionID: l.session, Topics: forms(leaving), ClientInstanceID: l.instance,
+		SessionID: l.session, Topics: was.ending(), ClientInstanceID: was.Instance,
 	}, &answer); err != nil {
 		return err
 	}
-	return l.change(func(a *asked) { a.Leaving = without(a.Leaving, leaving) })
+	return l.change(func(a *asked) { a.Leaving = without(a.Leaving, was.Leaving) })
 }
 
 // unfollowed ends subscriptions that a person took from the agent in Dispatch.
@@ -215,7 +226,7 @@ func (l *link) keepRole(ctx context.Context) error {
 	err := l.call(ctx, http.MethodGet, l.ListenerURL+"/v1/roles/"+url.PathEscape(role), nil, &holder)
 	var refused *refusal
 	switch {
-	case err == nil && holder.Holder == l.session && holder.ClientInstanceID == l.instance:
+	case err == nil && holder.Holder == l.session && holder.ClientInstanceID == l.wants().Instance:
 		return nil
 	case err != nil && (!errors.As(err, &refused) || refused.status != http.StatusNotFound):
 		return err
@@ -228,6 +239,6 @@ func (l *link) keepRole(ctx context.Context) error {
 	if lost.Code != "role_held" && lost.Code != "refused" {
 		return err
 	}
-	return errors.Join(l.change(func(a *asked) { a.Role = "" }),
-		l.tell("This session no longer has the role "+role+", and the role's mail does not come here any more: "+lost.Text+"."))
+	return l.lose(func(a *asked) { a.Role = "" },
+		"This session no longer has the role "+role+", and the role's mail does not come here any more: "+lost.Text+".")
 }

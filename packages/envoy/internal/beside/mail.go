@@ -242,7 +242,7 @@ func (m *Mail) take(d *delivery, data []byte) {
 			return
 		}
 	}
-	message := Message{ID: m.names.id(e, firstOf(e.EventID, d.key)), Blocks: textBlocks(cardText(e, d.topic, ""))}
+	message := Message{ID: m.names.id(e, firstOf(e.EventID, d.key)), Blocks: textBlocks(cardText(e, d.topic, "")), Quiet: d.event.Type == "subscription.removed"}
 	switch {
 	case strings.HasPrefix(e.SourceSession, contracts.LegionDaemonSessionPrefix):
 		message.Writer = legionacp.ActorLegion
