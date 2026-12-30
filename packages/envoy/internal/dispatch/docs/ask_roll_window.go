@@ -11,7 +11,7 @@ import (
 )
 
 // kept for one release: stored-ask-state
-func keptAskState(ask model.Ask, copied string) func(*pmdoc.Node) bool {
+func keptAskState(ask asks.Ask, copied string) func(*pmdoc.Node) bool {
 	if ask.State == asks.StateOpen {
 		ask.State = ""
 	}
@@ -69,7 +69,7 @@ func withoutUnkeptAskAttributes(node *pmdoc.Node) bool {
 }
 
 // kept for one release: stored-ask-state
-func onItsNode(ask model.Ask, nodes map[string]askNodeAnswer) model.Ask {
+func onItsNode(ask asks.Ask, nodes map[string]askNodeAnswer) asks.Ask {
 	held, stated := nodes[ask.ID]
 	if !stated {
 		return ask
@@ -85,12 +85,12 @@ func onItsNode(ask model.Ask, nodes map[string]askNodeAnswer) model.Ask {
 }
 
 // kept for one release: stored-ask-state
-func shownAsks(ctx context.Context, tx pgx.Tx, read blockAsks) (func(model.Ask) model.Ask, error) {
+func shownAsks(ctx context.Context, tx pgx.Tx, read blockAsks) (func(asks.Ask) asks.Ask, error) {
 	nodes, err := askNodeAnswers(ctx, tx, read.askIDs())
 	if err != nil {
 		return nil, err
 	}
-	return func(ask model.Ask) model.Ask { return onItsNode(ask, nodes) }, nil
+	return func(ask asks.Ask) asks.Ask { return onItsNode(ask, nodes) }, nil
 }
 
 // kept for one release: stored-ask-state
@@ -140,7 +140,7 @@ func askBlocksWithAnAsk(ctx context.Context, tx pgx.Tx, document string, tree *p
 	return withAsk, nil
 }
 
-func askReadableWrite(ask model.Ask, copied string) func(*pmdoc.Node) bool {
+func askReadableWrite(ask asks.Ask, copied string) func(*pmdoc.Node) bool {
 	// kept for one release: stored-ask-state
 	keep := keptAskState(ask, copied)
 	return func(node *pmdoc.Node) bool {

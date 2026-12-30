@@ -70,18 +70,24 @@ func requireReadyz(t *testing.T, baseURL string, bound time.Duration, missing ..
 
 func waitReadyz(t *testing.T, p *dispatchProcess, missing ...string) {
 	t.Helper()
-	p.awaitLoggedLine(t, p.listeningWant())
-	got := testwait.Until(t, "readyz to report the expected prerequisites", func() (withOutput[readyzObservation], bool) {
+	p.waitForLoggedLine(t, time.Minute, p.listeningWant())
+	var last readyzObservation
+	defer func() {
+		if !last.matches(missing) {
+			t.Logf("/readyz last answered %+v; Dispatch wrote:\n%s", last, p.Output)
+		}
+	}()
+	testwait.Eventually(t, "readyz to report the expected prerequisites", func() bool {
 		select {
 		case <-p.Exited:
-			return readWith(readyzObservation{}, p.Output), true
+			return true
 		default:
 		}
-		got := readReadyz(t, p.url(""), 2*time.Second)
-		return readWith(got, p.Output), got.matches(missing)
+		last = readReadyz(t, p.url(""), 2*time.Second)
+		return last.matches(missing)
 	})
-	if !got.read.matches(missing) {
-		t.Fatalf("Dispatch exited while waiting for /readyz to report %v:\n%s", missing, p.Output)
+	if !last.matches(missing) {
+		t.Fatalf("Dispatch exited while waiting for /readyz to report %v", missing)
 	}
 }
 
@@ -170,6 +176,11 @@ func TestReadyzNamesAnIncompletePassOrAbsentAssets(t *testing.T) {
 			requireStartingRoutes(t, p)
 			releaseResult(t, env, 0, "", "migrate")
 			waitReadyz(t, p)
+			const notFound = "{\"code\":\"STATIC_NOT_FOUND\",\"error\":\"not found\"}\n"
+			body, err := p.tryCallWithin(testwait.Context(t), http.MethodGet, "/assets/unpublished.js", "", http.StatusNotFound)
+			if err != nil || string(body) != notFound {
+				t.Errorf("an asset no build published answers %q, %v, want %q", body, err, notFound)
+			}
 		})
 	}
 }

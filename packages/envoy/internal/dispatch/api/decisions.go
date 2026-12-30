@@ -173,7 +173,7 @@ func (s *server) specOpenQuestions(
 	}
 	questions := make([]displaymodel.IssueAskRow, len(answer.Asks))
 	for index, read := range answer.Asks {
-		questions[index].Ask, questions[index].LastReply = read.Ask, read.LastReply
+		questions[index].Ask, questions[index].LastReply = read.Wire(), read.LastReply
 		reader.ShapeAsk(&questions[index].ShapedAsk)
 	}
 	return questions, nil

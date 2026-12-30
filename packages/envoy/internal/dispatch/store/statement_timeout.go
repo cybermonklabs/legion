@@ -164,6 +164,9 @@ func ExecLockWait(ctx context.Context, q LockWaiter, sql string, args ...any) er
 // many rows the lock took (RowsAffected): the save, the lift, the lock and the restore in one round
 // trip, as ExecLockWait sends them.
 func ExecLockWaitTag(ctx context.Context, q LockWaiter, sql string, args ...any) (pgconn.CommandTag, error) {
+	if watch := watchedTurns.Load(); watch != nil {
+		watch.waits(q, sql)
+	}
 	batch := &pgx.Batch{}
 	restore := QueueLiftDefaultStatementTimeout(batch)
 	var tag pgconn.CommandTag
