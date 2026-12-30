@@ -1,0 +1,29 @@
+package provider_test
+
+import (
+	"fmt"
+	"os"
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+
+	"github.com/sjawhar/envoy/natslayout"
+)
+
+func TestZZPrintDigests(t *testing.T) {
+	out := ""
+	for _, step := range []natslayout.Step{natslayout.StepFirstHold, natslayout.StepContainment} {
+		text := renderedDigestFixture(t, step, []string{"one", "host.example"})
+		for _, form := range []struct{ name, text string }{
+			{string(step) + " render", text},
+			{string(step) + " render of other edge machines", renderedDigestFixture(t, step, []string{"different", "another.example", "third"})},
+			{string(step) + " render without JetStream", strings.Replace(text, "jetstream: enabled", "jetstream: false", 1)},
+		} {
+			response, err := invokeDigest(t, form.text)
+			require.NoError(t, err)
+			out += fmt.Sprintf("%s\t%s\n", form.name, response.Return.Get("digest").AsString())
+		}
+	}
+	require.NoError(t, os.WriteFile(os.Getenv("DIGESTS_OUT"), []byte(out), 0o644))
+}
