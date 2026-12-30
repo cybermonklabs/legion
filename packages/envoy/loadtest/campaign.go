@@ -160,6 +160,7 @@ type campaignConfig struct {
 	DegradedEvidence    string            `json:"degraded_evidence"`
 	RulesSeedDSNFile    string            `json:"rules_seed_dsn_file"`
 	NamedChanges        string            `json:"named_changes"`
+	VersionPass         string            `json:"version_pass"`
 	ServerCommit        string            `json:"server_commit"`
 	Repo                string            `json:"repo"`
 	Floors              string            `json:"floors"`
