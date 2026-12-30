@@ -56,7 +56,7 @@ import { sql } from "./psql";
 import { isPhone, PHONE_LAYOUT_WIDTH, SPLIT_WIDTH } from "./reading-pane";
 import { sqlLiteral } from "./seed";
 import { settledState } from "./settled";
-import { expect, type Locator, type Page, type Route, test } from "./test";
+import { expect, type Locator, type Page, type Request, type Route, test } from "./test";
 
 test.use({ viewport: { height: 900, width: 1280 } });
 
@@ -462,6 +462,80 @@ async function openWrite(page: Page, askId: string, write: (typeof inboxWrites)[
   };
 }
 
+async function withReadHeld<Result>(
+  page: Page,
+  path: RegExp,
+  act: () => Promise<Result>
+): Promise<Result> {
+  const read = await holdRequests(page, "GET", path);
+  try {
+    return await act();
+  } finally {
+    await read.release();
+  }
+}
+
+async function readsAfterAnswer(page: Page, write: RegExp, reads: readonly RegExp[]) {
+  let answered = false;
+  const sentAfter = new Set<Request>();
+  page.on("response", (response) => {
+    if (response.request().method() === "POST" && write.test(response.url())) answered = true;
+  });
+  page.on("request", (request) => {
+    if (answered && request.method() === "GET") sentAfter.add(request);
+  });
+  await Promise.all(
+    reads.map((read) =>
+      page.waitForEvent(
+        "requestfinished",
+        (request) => sentAfter.has(request) && read.test(request.url())
+      )
+    )
+  );
+}
+
+test(`Decline to answer at ${PHONE_LAYOUT_WIDTH} px as the last item hands the focus on when the live event comes before the write's answer`, async ({
+  page,
+}) => {
+  await page.setViewportSize({ height: 900, width: PHONE_LAYOUT_WIDTH });
+  await seedProject();
+  const { ask } = await seedAsk("Lease handover", "Ship the lease handover?");
+  await page.goto("/");
+  const { control, path } = await openWrite(page, ask.id, "decline");
+  const answer = Promise.withResolvers<void>();
+  await page.route(path, async (route) => {
+    const response = await route.fetch();
+    await answer.promise;
+    await route.fulfill({ response });
+  });
+  try {
+    await control.press("Enter");
+    await expect(page.getByRole("dialog", { name: "Decline to answer" })).toHaveCount(0);
+    await expect(
+      inboxRow(page, ask.id),
+      "the list keeps the ask while its write is out"
+    ).toHaveCount(1);
+    const inbox = page.getByRole("region", { exact: true, name: "Inbox" });
+    await expectHandoff(inbox, "Inbox");
+    const retained = await captureControl(inbox, "Inbox before the write's answer");
+    const followed = readsAfterAnswer(page, path, [
+      /\/api\/v1\/inbox(?:\?|$)/,
+      new RegExp(`/api/v1/asks/${ask.id}(?:\\?|$)`),
+    ]);
+    answer.resolve();
+    await followed;
+    await expect(inboxRow(page, ask.id)).toHaveCount(0);
+    await expect(readingView(page)).toHaveCount(0);
+    await afterPress(page);
+    await expectFocus(retained, {
+      expected: "the same outer Inbox node",
+      message: "the write's answer preserves focus that was not lost",
+    });
+  } finally {
+    answer.resolve();
+  }
+});
+
 for (const [write, title] of inboxWrites) {
   for (const width of [SPLIT_WIDTH, PHONE_LAYOUT_WIDTH]) {
     for (const another of [true, false]) {
@@ -478,9 +552,13 @@ for (const [write, title] of inboxWrites) {
         ]);
         await page.goto("/");
         const { control, key, method, path, whileHeld } = await openWrite(page, ask.id, write);
-        await pressAndRelease(control, method, path, { key, whileHeld });
-
-        await expectInboxLanding(page, ask.id, next?.ask.id, width);
+        const land = async () => {
+          await pressAndRelease(control, method, path, { key, whileHeld });
+          await expectInboxLanding(page, ask.id, next?.ask.id, width);
+        };
+        if (write === "decline" && width === PHONE_LAYOUT_WIDTH && !another) {
+          await withReadHeld(page, new RegExp(`/api/v1/asks/${ask.id}(?:\\?|$)`), land);
+        } else await land();
         if (write === "snooze") {
           await expect(
             inboxList(page).getByRole("button", { includeHidden: true, name: /^Snoozed \(1\)/ })
@@ -645,9 +723,15 @@ for (const width of [SPLIT_WIDTH, PHONE_LAYOUT_WIDTH]) {
       const approve = head
         .getByRole("button", { exact: true, name: "Approve" })
         .and(head.locator("[data-approval-request-approve]"));
-      await pressAndRelease(approve, "POST", new RegExp(`/api/v1/asks/${ask.id}/answer$`));
-
-      await expectInboxLanding(page, ask.id, next?.ask.id, width);
+      const land = async () => {
+        await pressAndRelease(approve, "POST", new RegExp(`/api/v1/asks/${ask.id}/answer$`));
+        await expectInboxLanding(page, ask.id, next?.ask.id, width);
+      };
+      if (width === PHONE_LAYOUT_WIDTH && !another) {
+        await expect(approve).not.toHaveAttribute("aria-disabled", "true");
+        const requestText = new RegExp(`/api/v1/artifacts/${issue.primary_artifact_id}(?:\\?|$)`);
+        await withReadHeld(page, requestText, land);
+      } else await land();
     });
   }
 }
@@ -891,6 +975,20 @@ async function expectSaved(askId: string) {
   await expect.poll(async () => (await getAsk(askId)).ask.answer?.text).toBe(CHANGED_WORDS);
 }
 
+function pressUntilAnswered(
+  { form }: ThreadChange,
+  press: () => Promise<Pressed>
+): Promise<Pressed> {
+  return withReadHeld(form.page(), /\/api\/v1\/me\/replies(?:\?|$)/, async () => {
+    const pressed = await press();
+    await expect(
+      form.locator(":focus"),
+      "the write's answer takes the focus out of the change form"
+    ).toHaveCount(0);
+    return pressed;
+  });
+}
+
 async function movedBackUnderThread(page: Page, change: ThreadChange): Promise<ThreadChange> {
   await expect(row(page, change.thread), "Done lists the ask under its thread again").toHaveCount(
     1
@@ -966,7 +1064,9 @@ test("Save answer of Change answer pressed from the keyboard in a Done row the c
 }) => {
   const change = await openThreadChange(page, "done");
   await keepChange(page, change);
-  const pressed = await pressAndRead(change.save, answerWrite(change.askId));
+  const pressed = await pressUntilAnswered(change, () =>
+    pressAndRead(change.save, answerWrite(change.askId))
+  );
   await expectMovedOn(page, await movedBackUnderThread(page, change), pressed);
   await expectSaved(change.askId);
 });
@@ -1024,17 +1124,19 @@ test("Save answer of Change answer pressed from the keyboard in a Done row the c
   await keepChange(page, change);
   const answer = answerWrite(change.askId);
   const refusal = answerTo(page, answer.method, answer.pathname);
-  const pressed = await pressAndRead(change.save, {
-    ...answer,
-    beforeRelease: async () => {
-      const { ask } = await getAsk(change.askId);
-      await answerAsk(change.askId, {
-        expected_answer_at: ask.answer?.at,
-        expected_edited_at: null,
-        selected: ["Hold"],
-      });
-    },
-  });
+  const pressed = await pressUntilAnswered(change, () =>
+    pressAndRead(change.save, {
+      ...answer,
+      beforeRelease: async () => {
+        const { ask } = await getAsk(change.askId);
+        await answerAsk(change.askId, {
+          expected_answer_at: ask.answer?.at,
+          expected_edited_at: null,
+          selected: ["Hold"],
+        });
+      },
+    })
+  );
   const refused = await refusal;
   expect(refused.status()).toBe(409);
   expect(await refused.json()).toMatchObject({ code: "ASK_ANSWER_CHANGED" });
@@ -1068,7 +1170,7 @@ test("Retry of a kept Save answer pressed from the keyboard in a Done row the co
   await page.unroute(answer.path, lost);
   await change.box.fill(CHANGED_WORDS);
   await keepChange(page, change);
-  const pressed = await pressAndRead(retry);
+  const pressed = await pressUntilAnswered(change, () => pressAndRead(retry));
   await expectMovedOn(page, await movedBackUnderThread(page, change), pressed);
   await expectSaved(change.askId);
 });
@@ -1234,7 +1336,10 @@ const ENDS_OF_A_QUESTION: Readonly<
       const page = item.page();
       await page.getByRole("menuitem", { name: "Decline to answer" }).press("Enter");
       const dialog = page.getByRole("dialog", { name: "Decline to answer" });
-      await dialog.getByRole("button", { exact: true, name: "Decline to answer" }).press("Enter");
+      await withReadHeld(page, /\/api\/v1\/issues\/[^/]+\/asks\?/, async () => {
+        await dialog.getByRole("button", { exact: true, name: "Decline to answer" }).press("Enter");
+        await expect(dialog, "the write's answer closes the dialog").toHaveCount(0);
+      });
     },
   },
 };
