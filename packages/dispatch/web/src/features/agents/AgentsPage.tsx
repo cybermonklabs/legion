@@ -361,7 +361,7 @@ function exchangesAfter(
   return exchanges.filter((read) => compareTimestamps(exchangeActivityAt(read), clearedBefore) > 0);
 }
 
-const BOX_PLACE = "flex shrink-0 any-pointer-coarse:-my-2 any-pointer-coarse:-ml-3";
+const BOX_PLACE = "flex h-4 shrink-0 items-center any-pointer-coarse:-ml-3";
 
 /** What a conversation says when its read failed, and before why its read has not settled. */
 const CONVERSATION_NOT_LOADED = "Could not load this conversation.";

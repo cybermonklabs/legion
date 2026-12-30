@@ -794,8 +794,8 @@ test("the header checkbox selects and clears only the rows the filters match, by
   }
 });
 
-for (const width of [390, 1280]) {
-  test(`by touch at ${width} px a tap beside an agent's box ticks it, and its name and the next row keep their own taps`, async ({
+for (const width of [360, 1280]) {
+  test(`by touch at ${width} px a tap beside an agent's box ticks it, and the names and the next row keep their own taps`, async ({
     browser,
   }) => {
     const session = (title: string): FakeSession => ({
@@ -806,7 +806,8 @@ for (const width of [390, 1280]) {
       session_id: `${title.toLowerCase()}-session`,
       title,
     });
-    await setLiveSessions([session("Ada"), session("Bea")]);
+    const long = "Bea keeps the notes of every long release";
+    await setLiveSessions([session("Ada"), { ...session("Bea"), title: long }]);
     const alice = await asUser(browser, "alice", {
       hasTouch: true,
       viewport: { height: 900, width },
@@ -817,7 +818,7 @@ for (const width of [390, 1280]) {
       const agents = page.getByRole("region", { name: "Agents" });
       const every = agents.getByRole("checkbox", { name: "Select all matching agents" });
       const ada = agents.getByRole("checkbox", { name: "Select Ada for broadcast" });
-      const bea = agents.getByRole("checkbox", { name: "Select Bea for broadcast" });
+      const bea = agents.getByRole("checkbox", { name: `Select ${long} for broadcast` });
       const tapBeside = (box: Locator, side: -1 | 1) =>
         box.tap({ position: { x: 7 + side * 21, y: 7 + side * 21 } });
       await expect(ada).toBeVisible();
@@ -832,11 +833,16 @@ for (const width of [390, 1280]) {
         await expect(box).not.toBeChecked();
       }
 
-      const name = agentRow(page, "ada-session").locator("[data-agent-toggle]");
-      await expect(name).toHaveAttribute("aria-expanded", "false");
-      await name.tap({ position: { x: 1, y: 16 } });
-      await expect(name).toHaveAttribute("aria-expanded", "true");
-      await expect(ada).not.toBeChecked();
+      for (const [id, box] of [
+        ["bea-session", bea],
+        ["ada-session", ada],
+      ] as const) {
+        const name = agentRow(page, id).locator("[data-agent-toggle]");
+        await expect(name).toHaveAttribute("aria-expanded", "false");
+        await name.tap({ position: { x: 1, y: 16 } });
+        await expect(name).toHaveAttribute("aria-expanded", "true");
+        await expect(box).not.toBeChecked();
+      }
     } finally {
       await alice.close();
     }
