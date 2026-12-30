@@ -1,0 +1,4 @@
+name = "batteries"
+
+[[lean_lib]]
+name = "Batteries"
