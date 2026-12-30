@@ -205,7 +205,7 @@ FAULTS = {
     ),
     "leftover": (
         "what a second compile in one build made counts as what a build from nothing makes, whatever the first one left",
-        [("engine/engine.rs", "self.left.as_ref().and_then(|left| left.get(&unit))\n", 'self.left.as_ref().and_then(|left| left.get(&unit)).filter(|_| !crate::fault("leftover"))\n')],
+        [("engine/engine.rs", "self.wrote_first.as_ref().and_then(|wrote| wrote.get(&unit))\n", 'self.wrote_first.as_ref().and_then(|wrote| wrote.get(&unit)).filter(|_| !crate::fault("leftover"))\n')],
     ),
     "unread": (
         "a file of the build directory that nobody can read counts as whole",
