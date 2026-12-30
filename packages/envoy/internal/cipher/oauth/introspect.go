@@ -14,7 +14,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/hold"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
-	"github.com/sjawhar/envoy/internal/cipher/identity/google"
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 )
@@ -130,14 +129,22 @@ func (p *Provider) introspect(ctx context.Context, token string, reader identity
 }
 
 func namesPersonAndSession(answer oauthwire.Introspection) bool {
-	return answer.Active && answer.Person != "" && answer.Session != ""
+	return answer.Person != "" && answer.Session != ""
 }
 
 func (p *Provider) heldByAnother(held oauthstore.LiveSessionHolding, answer oauthwire.Introspection, principal string) bool {
-	if held.Holder == principal || answer.Machine != "" && held.Holder == google.Principal(answer.Machine) {
+	if held.Holder == principal || answer.Machine != "" && held.Holder == p.machinePrincipal(answer.Machine) {
 		return false
 	}
 	return anotherPerson(p.holdingPerson(held), answer.Person)
+}
+
+func (p *Provider) machinePrincipal(account string) string {
+	_, provider, ok := p.exchange.Registry.TokenType(oauthwire.SubjectTokenTypeGoogle)
+	if !ok {
+		return ""
+	}
+	return provider.Principal(account)
 }
 
 // boundElsewhere is a token introspectionAnswer answered not live to reader, because its entry

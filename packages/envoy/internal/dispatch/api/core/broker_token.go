@@ -288,17 +288,13 @@ func (s *Server) tieSessionToken(r *http.Request, caller ciphertoken.Caller) (bo
 	tie := func(proof access.SessionProof) (bool, error) {
 		return access.TieSession(store.WithoutBeforeCommit(r.Context()), s.Deps.Store.Pool, caller.Session, caller.Person, proof)
 	}
-	proof := access.ProofUnasked
-	if caller.SessionHeldByAnother {
-		proof = access.ProofHeldByAnother
-	}
-	newest, err := tie(proof)
+	newest, err := tie(access.ProofUnasked)
 	if errors.Is(err, access.ErrSessionHolderUnasked) {
 		current, asked := s.Deps.BrokerTokens.RecheckCurrent(r.Context(), r, caller.KeyThumbprint)
 		if asked != nil {
 			return false, s.VerifyRefusal(r.Context(), asked)
 		}
-		proof = access.ProofHeld
+		proof := access.ProofHeld
 		if current.SessionHeldByAnother {
 			proof = access.ProofHeldByAnother
 		}

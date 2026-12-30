@@ -738,14 +738,13 @@ end
 type SessionProof int
 
 const (
-	// ProofUnasked is a token whose answer does not say that another person holds the session's
-	// name, and can be one that Dispatch kept from before a handover.
+	// ProofUnasked is a token whose answer can be one that Dispatch kept from before a handover of
+	// the session's name.
 	ProofUnasked SessionProof = iota
 	// ProofHeld is a token whose session's name no other person holds, as the broker answered when
 	// it was asked again for this proof.
 	ProofHeld
-	// ProofHeldByAnother is a token whose session's name another person holds, by any answer of
-	// the broker.
+	// ProofHeldByAnother is a token whose session's name another person holds, by the same answer.
 	ProofHeldByAnother
 )
 
@@ -763,9 +762,10 @@ var ErrSessionHolderUnasked = errors.New("the session is another person's, and t
 // changes, and the session lock orders proofs of the same session across processes. Both locks wait
 // as every lock of this package does (store.ExecLockWait). A separate statement reads the newest
 // rows after the locks are held, so it sees ties committed while it waited.
+// The tie is no part of the write that the request makes, so the caller gives a context without that
+// write's commit steps (store.WithoutBeforeCommit).
 // A committed change announces itself on events.SessionAccessChannel.
 func TieSession(ctx context.Context, pool *store.Pool, session, login string, proof SessionProof) (newest bool, err error) {
-	var owned, tied bool
 	err = pgx.BeginTxFunc(ctx, pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
 		if err := store.ExecLockWait(ctx, tx, `
 			with person_locked as (
@@ -777,29 +777,28 @@ func TieSession(ctx context.Context, pool *store.Pool, session, login string, pr
 		}
 		return tx.QueryRow(ctx, `
 			with held as (
-				select count(*) > 0 as owned, coalesce(bool_and(login = $2), false) as tied, max(first_at) as at
+				select coalesce(bool_and(login = $2), false) as tied, coalesce(bool_and(login = $2), true) or $3 as newest,
+					max(first_at) as at
 				from (`+newestSessionOwners("$1")+`) newest
 			), written as (
 				insert into session_owners (session_id, login, first_at)
-				select $1, $2, case when owned and $4 then at - interval '1 microsecond'
-					else greatest(clock_timestamp(), at + interval '1 microsecond') end
+				select $1, $2, case when newest then greatest(clock_timestamp(), at + interval '1 microsecond')
+					else at - interval '1 microsecond' end
 				from held
-				where not tied and (not owned or $3 or $4 and not exists (
+				where not tied and (newest or $4 and not exists (
 					select 1 from session_owners where session_id = $1 and login = $2))
 				returning 1
 			)
-			select owned, tied, (select `+events.AnnounceSessionAccess+`::text from written) from held
-		`, session, login, proof == ProofHeld, proof == ProofHeldByAnother).Scan(&owned, &tied, nil)
+			select newest, (select `+events.AnnounceSessionAccess+`::text from written) from held
+		`, session, login, proof == ProofHeld, proof == ProofHeldByAnother).Scan(&newest, nil)
 	})
-	switch {
-	case err != nil:
+	if err != nil {
 		return false, fmt.Errorf("tie a session to its person: %w", err)
-	case !owned || tied || proof == ProofHeld:
-		return true, nil
-	case proof == ProofUnasked:
+	}
+	if !newest && proof == ProofUnasked {
 		return false, ErrSessionHolderUnasked
 	}
-	return false, nil
+	return newest, nil
 }
 
 // newestSessionOwners selects the newest session_owners rows, login and first_at, of the session

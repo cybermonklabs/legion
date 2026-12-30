@@ -27,7 +27,7 @@ const (
 const sessionAnswersReadAccess = "Items from a project are included only if the caller may read that project. " +
 	"Answers and declines on asks with no project, comments on conversation files, and messages with no issue do not use conversation access checks. " +
 	"The answers carry the session's direct messages, so a credential without the person scope that names a person, a personal token, is refused " +
-	"a session that a secrets-broker token proved last for another person (403 ACTOR_SESSION_MISMATCH); the deployment's shared token and a " +
+	"a session that now acts for another person (403 ACTOR_SESSION_MISMATCH); the deployment's shared token and a " +
 	"service-account token name no person and are not judged so."
 
 func timedAnswersReads(latency *sessionanswers.Latency, handler http.HandlerFunc) http.HandlerFunc {

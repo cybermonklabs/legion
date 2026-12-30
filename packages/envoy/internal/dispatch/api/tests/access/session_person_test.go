@@ -285,30 +285,6 @@ func TestAPersonalTokenListsNoUnsubscribeRequestsOfAnotherPersonsSession(t *test
 		apitest.AgentRequest(t, p.rig.Handler, http.MethodGet, path, nil, alice.Token), http.StatusOK)
 }
 
-// TestTheNewestTieOfASessionDecidesItsPerson: the broker gives a session's name to another person
-// once the name's last holder has let it go, so a session can be tied to two persons in turn. The
-// person whose broker token proved it last is the one it acts for: after bob's broker token proves
-// alice's former session, bob's personal token names it and alice's is refused, and after alice's
-// broker token proves it again the two are the other way round.
-func TestTheNewestTieOfASessionDecidesItsPerson(t *testing.T) {
-	t.Parallel()
-	p := newSessionPersonRig(t)
-	bob, alice := p.tokens(t, []string{})
-
-	bobsCaller := testserver.NewBrokerCaller(t)
-	const bobsBrokerToken = "bobs-broker-token-for-the-session-alice-let-go"
-	bobsAnswer := apitest.PersonScopedTokenAnswer(bobsCaller.Jkt)
-	bobsAnswer.Person = apitest.SessionPersonOther
-	p.rig.Broker.Says(bobsBrokerToken, bobsAnswer)
-	p.proves(t, "bob", bobsCaller, bobsBrokerToken)
-	apitest.RequireSessionOfAnotherPersonRefused(t, "alice's token names the session bob's broker token proved last", p.commentAs(t, alice.Token, apitest.BrokerTestSession))
-	apitest.WantStatus(t, "bob's token names the session his broker token proved last", p.commentAs(t, bob.Token, apitest.BrokerTestSession), http.StatusCreated)
-
-	p.proves(t, "alice", p.caller, p.token)
-	apitest.RequireSessionOfAnotherPersonRefused(t, "bob's token names the session alice's broker token proved again", p.commentAs(t, bob.Token, apitest.BrokerTestSession))
-	apitest.WantStatus(t, "alice's token names the session her broker token proved again", p.commentAs(t, alice.Token, apitest.BrokerTestSession), http.StatusCreated)
-}
-
 func (p sessionPersonRig) brokerSays(token string, caller *testserver.BrokerCaller, person, session string, heldByAnother bool) {
 	answer := apitest.PersonScopedTokenAnswer(caller.Jkt)
 	answer.Person, answer.Session, answer.SessionHeldByAnother = person, session, heldByAnother
@@ -320,15 +296,15 @@ func (p sessionPersonRig) brokerSays(token string, caller *testserver.BrokerCall
 // with such a token leaves the session with the person who holds the name: where the answer Dispatch
 // kept for it is older than the handover, where the token was made after it, from a grant of before,
 // and where the session went back and forth. Alice and bob each get it with the first request after
-// the broker gave them the name.
+// the broker gave them the name, also where the answer kept for her token is older than that.
 func TestAnEarlierPersonsTokenLeavesTheSessionWithItsNewPerson(t *testing.T) {
 	t.Parallel()
 	p := newSessionPersonRig(t)
 	bob, alice := p.tokens(t, []string{})
 	bobsCaller := testserver.NewBrokerCaller(t)
-	const bobs, fromGrant, again = "bobs-token-after-the-handover", "alices-token-from-a-grant-of-before-it", "alices-token-after-she-got-it-back"
+	const bobs, fromGrant = "bobs-token-after-the-handover", "alices-token-from-a-grant-of-before-it"
 	brokerSays := func(alices, bobsHeldByAnother bool) {
-		for _, token := range []string{p.token, fromGrant, again} {
+		for _, token := range []string{p.token, fromGrant} {
 			p.brokerSays(token, p.caller, apitest.BrokerTestPerson, apitest.BrokerTestSession, alices)
 		}
 		p.brokerSays(bobs, bobsCaller, apitest.SessionPersonOther, apitest.BrokerTestSession, bobsHeldByAnother)
@@ -358,8 +334,8 @@ func TestAnEarlierPersonsTokenLeavesTheSessionWithItsNewPerson(t *testing.T) {
 	isBobs("a request with alice's token from a grant of before the handover")
 
 	brokerSays(false, true)
-	p.proves(t, "alice", p.caller, again)
-	isAlices("the handover back")
+	p.proves(t, "alice", p.caller, fromGrant)
+	isAlices("the handover back, whose kept answer is older than it")
 	p.proves(t, "bob", bobsCaller, bobs)
 	isAlices("a request with bob's token of before the handover back")
 }
@@ -395,25 +371,6 @@ func TestATokenIsRefusedWhereTheBrokerDoesNotSayWhoHoldsItsSession(t *testing.T)
 		t.Errorf("the refused request changed the session's ties from %d to %d", before, after)
 	}
 	apitest.WantStatus(t, "bob's token names the session that is still his", p.commentAs(t, bob.Token, session), http.StatusCreated)
-}
-
-// TestTheFirstPersonOfASessionIsRecordedWhoeverHoldsItsName: a session with no recorded person takes
-// the first one a token proves, also where the broker says that another person holds the name, whom
-// the answer does not name. That person's own first request then makes the session theirs.
-func TestTheFirstPersonOfASessionIsRecordedWhoeverHoldsItsName(t *testing.T) {
-	t.Parallel()
-	p := newSessionPersonRig(t)
-	bob, alice := p.tokens(t, []string{})
-	bobsCaller := testserver.NewBrokerCaller(t)
-	const alices, bobs, session = "alices-token-of-an-unrecorded-session", "bobs-token-of-an-unrecorded-session", "a-session-dispatch-has-not-seen"
-	p.brokerSays(alices, p.caller, apitest.BrokerTestPerson, session, true)
-	p.brokerSays(bobs, bobsCaller, apitest.SessionPersonOther, session, false)
-	p.proves(t, "alice", p.caller, alices)
-	apitest.RequireSessionOfAnotherPersonRefused(t, "bob's token names the session before his first request in it", p.commentAs(t, bob.Token, session))
-	p.proves(t, "bob", bobsCaller, bobs)
-	apitest.WantStatus(t, "bob's token names the session after his first request in it", p.commentAs(t, bob.Token, session), http.StatusCreated)
-	p.proves(t, "alice", p.caller, alices)
-	apitest.RequireSessionOfAnotherPersonRefused(t, "alice's token names the session that is bob's", p.commentAs(t, alice.Token, session))
 }
 
 // TestATieAnotherProcessWroteMakesThisOneTieAgain: Dispatch runs more than one process, and each

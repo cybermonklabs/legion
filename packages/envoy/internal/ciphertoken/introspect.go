@@ -101,12 +101,12 @@ func callerOf(answer Introspection, shape tokenShape, run *oauthwire.Run, cut ti
 		PathInstall:     answer.PathInstall,
 		ListDiffers:     answer.ListDiffers,
 	}
-	caller.SessionHeldByAnother = answer.SessionHeldByAnother
 	if answer.PersonPod {
 		caller.SandboxUID = answer.SandboxUID
 	} else if answer.Person != "" {
 		caller.BoxMachine = answer.Machine
 	}
+	caller.SessionHeldByAnother = answer.SessionHeldByAnother
 	if shape == shapeDelegated {
 		caller.Delegated, caller.ActingSession = true, answer.Act.Subject
 	}
