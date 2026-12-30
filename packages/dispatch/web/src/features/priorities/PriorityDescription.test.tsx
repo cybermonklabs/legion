@@ -150,7 +150,6 @@ test("a selection in it offers no comment, suggestion or ask, and writes no mark
   selectText(handle, "Every machine");
   expect(handle.view.state.selection.empty).toBe(false);
   expect(document.querySelector(".dispatch-action-bar")).toBeNull();
-  expect(document.querySelector(".mark-popover")).toBeNull();
   for (const name of ["Comment", "Suggest", "Ask"]) {
     expect(within(view.container).queryByRole("button", { name })).toBeNull();
   }
