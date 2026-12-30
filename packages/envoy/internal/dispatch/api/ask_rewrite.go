@@ -414,6 +414,9 @@ type handlerRefusal struct {
 
 func (s *server) handlerRefusalOf(r *http.Request, err error) handlerRefusal {
 	answer := &core.ErrorAnswer{HeaderForAPI: http.Header{}, Status: http.StatusOK, CallerLogs: r != nil}
+	if r != nil {
+		r = r.WithContext(apirefusal.WithRoutePolicy(r.Context(), nil))
+	}
 	s.WriteHandlerError(answer, r, err)
 	var body core.ErrorBody
 	if decodeErr := json.Unmarshal(answer.Body.Bytes(), &body); decodeErr != nil {
