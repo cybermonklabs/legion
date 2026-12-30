@@ -52,7 +52,9 @@ for (const scheme of SCHEMES) {
     await expect(all).toBeFocused();
     const box = await all.boundingBox();
     if (box === null) throw new Error("the part is not drawn");
-    const clip = { height: 4, width: box.width + 8, x: box.x - 4, y: box.y + box.height / 2 - 2 };
+    const x = Math.floor(box.x - 4);
+    const width = Math.ceil(box.x + box.width + 4) - x;
+    const clip = { height: 4, width, x, y: Math.round(box.y + box.height / 2 - 2) };
     const png = await page.screenshot({ animations: "disabled", clip, scale: "css" });
     const colours = await page.evaluate(async (data) => {
       const image = new Image();

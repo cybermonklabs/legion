@@ -38,7 +38,6 @@ export async function openPage(
   if (width !== undefined) await page.setViewportSize({ width, height });
   await page.goto(`/#${hash}`);
   await expect(page.getByRole("heading", { name: heading })).toBeVisible();
-  await page.evaluate(() => document.fonts.ready.then(() => undefined));
 }
 
 export async function windowOfThePage(page: Page, width: number): Promise<void> {
