@@ -144,7 +144,19 @@ func TestEndingOfATurn(t *testing.T) {
 		},
 		"a full conversation": {
 			failure: refused(-32603, "Internal error", `{"message":"Codex turn failed.","codexErrorInfo":"contextWindowExceeded"}`),
-			want:    journal.Ending{Reason: launcherwire.EndReasonFailed, Error: journal.TurnError{Code: "contextWindowExceeded", Message: "Codex turn failed.", Retryable: &no}},
+			want:    journal.Ending{Reason: launcherwire.EndReasonFailed, Error: journal.TurnError{Code: "context_overflow", Message: "Codex turn failed.", Retryable: &no}},
+		},
+		"a model that refuses": {
+			failure: refused(-32603, "Internal error", `{"message":"Codex turn failed.","codexErrorInfo":"cyberPolicy"}`),
+			want:    journal.Ending{Reason: launcherwire.EndReasonFailed, Error: journal.TurnError{Code: "model_refused", Message: "Codex turn failed.", Retryable: &no}},
+		},
+		"a model that refuses for another rule": {
+			failure: refused(-32603, "Internal error", `{"message":"Codex turn failed.","codexErrorInfo":"misalignmentPolicyViolation"}`),
+			want:    journal.Ending{Reason: launcherwire.EndReasonFailed, Error: journal.TurnError{Code: "model_refused", Message: "Codex turn failed.", Retryable: &no}},
+		},
+		"a request that the model's API refuses": {
+			failure: refused(-32603, "Internal error", `{"message":"Codex turn failed.","codexErrorInfo":"badRequest"}`),
+			want:    journal.Ending{Reason: launcherwire.EndReasonFailed, Error: journal.TurnError{Code: "badRequest", Message: "Codex turn failed.", Retryable: &no}},
 		},
 		"a refused login": {
 			failure: refused(-32000, "Authentication required", ``),

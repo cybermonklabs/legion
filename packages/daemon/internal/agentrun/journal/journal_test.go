@@ -85,7 +85,7 @@ func (r *rig) wantMessage(when, message string, want Message) {
 	r.t.Helper()
 	stateOf := func(j *Journal) Message {
 		got := j.Message(message)
-		got.Window = Window{}
+		got.Window, got.Dropped = Window{}, false
 		return got
 	}
 	if got := stateOf(r.Journal); got != want {
@@ -826,6 +826,66 @@ func TestAPromptHasItsWindowBetweenTwoTurns(t *testing.T) {
 	r.at = at(5)
 	r.begin("message-3")
 	want("when the end before is dropped", "message-3", Window{Conversation: "conversation-1", Since: at(5).Add(-time.Millisecond)})
+}
+
+func TestADroppedMessageStaysSoUntilATurnCompletes(t *testing.T) {
+	t.Parallel()
+	fails := func(code string) func(*rig, string) {
+		return func(r *rig, turn string) {
+			_, err := r.EndTurn(turn, Ending{Reason: launcherwire.EndReasonFailed, Error: TurnError{Code: code}}, nil)
+			r.must(err)
+		}
+	}
+	stops := func(r *rig, turn string) {
+		r.must(r.Stop(turn))
+		r.end(turn, launcherwire.EndReasonStopped)
+	}
+	ends := func(reason launcherwire.EndReason) func(*rig, string) {
+		return func(r *rig, turn string) { r.end(turn, reason) }
+	}
+	for name, tc := range map[string]struct {
+		first, then func(*rig, string)
+		after, last bool
+	}{
+		"a stop":                                    {first: stops, after: true, last: true},
+		"a full context":                            {first: fails(CodeContextOverflow), after: true, last: true},
+		"a refusal of the model":                    {first: fails(CodeModelRefused), after: true, last: true},
+		"another error":                             {first: fails("529")},
+		"the end of the program":                    {first: ends(launcherwire.EndReasonInterrupted)},
+		"a stop, and a turn that completes":         {first: stops, then: ends(launcherwire.EndReasonCompleted), after: true},
+		"a stop, and a turn that fails":             {first: stops, then: fails("529"), after: true, last: true},
+		"a stop, and a turn that is interrupted":    {first: stops, then: ends(launcherwire.EndReasonInterrupted), after: true, last: true},
+		"another error, and the stop of a new turn": {first: fails("529"), then: stops, last: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newRig(t)
+			want := func(when string, want bool) {
+				t.Helper()
+				r.reopen()
+				if got := r.Message("message-1").Dropped; got != want {
+					t.Errorf("%s: dropped is %t, want %t", when, got, want)
+				}
+				if r.Message("message-2").Dropped {
+					t.Errorf("%s: the message that the conversation shows is dropped", when)
+				}
+			}
+			turn := r.begin("message-2")
+			r.must(r.Shown(turn, "message-2"))
+			r.must(r.Steer("message-1"))
+			want("in the turn", false)
+			tc.first(r, turn)
+			want("after the turn", tc.after)
+			if tc.then != nil {
+				turn = r.begin("message-3")
+				want("in the next turn", tc.after)
+				tc.then(r, turn)
+			}
+			want("at the end", tc.last)
+			r.begin("message-1")
+			want("in its own turn", false)
+		})
+	}
 }
 
 func TestAMessageWaitsSinceTheTurnThatItCameIn(t *testing.T) {

@@ -60,15 +60,16 @@ func (r Request) Text() string {
 
 // Outcome is how a turn ended. The zero value completes it. Status is the HTTP status of the model's
 // API, and Error the answer to the prompt in place of a reason to stop. Silent leaves out Claude
-// Code's own result, as when it died. CostUSD is what this turn cost. Then is a turn that the agent
+// Code's own result, as when it died. Terminal is Claude Code's own word for how the turn ended. CostUSD is what this turn cost. Then is a turn that the agent
 // starts itself right after this one, before it takes another prompt.
 type Outcome struct {
-	Stop    acp.StopReason
-	Error   *acp.RequestError
-	Status  int
-	Silent  bool
-	CostUSD float64
-	Then    func(*Turn) Outcome
+	Stop     acp.StopReason
+	Error    *acp.RequestError
+	Status   int
+	Silent   bool
+	Terminal string
+	CostUSD  float64
+	Then     func(*Turn) Outcome
 }
 
 // Overloaded is the outcome of a turn after Claude Code has given up on an overloaded model.
@@ -558,6 +559,12 @@ func (t *Turn) end(outcome Outcome) {
 		}
 		if outcome.Status != 0 {
 			result["api_error_status"] = outcome.Status
+		}
+		if outcome.Stop == acp.StopReasonRefusal {
+			result["stop_reason"] = outcome.Stop
+		}
+		if outcome.Terminal != "" {
+			result["terminal_reason"] = outcome.Terminal
 		}
 		l.raw(result)
 		l.store.write(map[string]any{"type": "cost-state", "totalCostUSD": l.total})

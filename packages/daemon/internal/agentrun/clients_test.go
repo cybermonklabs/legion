@@ -28,6 +28,7 @@ type viewer struct {
 	log  string
 	last int64
 	held []string
+	from string
 
 	commands []string
 
@@ -51,8 +52,9 @@ func (r *rig) viewAs(person, access string) *viewer {
 	go v.listen()
 	var joined struct {
 		Meta struct {
-			Log  string `json:"dev.theorem.legion/log"`
-			Last int64  `json:"dev.theorem.legion/last"`
+			Log  string          `json:"dev.theorem.legion/log"`
+			Last int64           `json:"dev.theorem.legion/last"`
+			From json.RawMessage `json:"dev.theorem.legion/sources"`
 			Held []struct {
 				Update struct {
 					Options []struct {
@@ -70,7 +72,7 @@ func (r *rig) viewAs(person, access string) *viewer {
 		meta[legionacp.KeyActingFor] = person
 	}
 	v.call(&joined, legionacp.MethodAttach, map[string]any{"_meta": meta})
-	v.log, v.last = joined.Meta.Log, joined.Meta.Last
+	v.log, v.last, v.from = joined.Meta.Log, joined.Meta.Last, string(joined.Meta.From)
 	for _, line := range joined.Meta.Held {
 		for _, option := range line.Update.Options {
 			v.held = append(v.held, option.Value)
@@ -495,6 +497,33 @@ func TestAClientThatReadsNothingDoesNotHoldTheEnd(t *testing.T) {
 		if took := time.Since(asked); took > time.Second {
 			t.Errorf("the end of the agent took %v, want at most a second", took)
 		}
+	})
+}
+
+func TestAJoinSaysHowTheConversationBegan(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := start(t)
+		wants := func(when, want string) {
+			t.Helper()
+			if got := r.view("watch").from; got != want {
+				t.Fatalf("%s: a join says %s, want %s", when, got, want)
+			}
+		}
+		wants("a new conversation", `{"kind":"none"}`)
+		r.turn("m-1", "Do it.").next()
+		pass(time.Second)
+		r.dies()
+		wants("after the launcher died", `{"kind":"none"}`)
+		if err := r.end(); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.RemoveAll(r.settings.Journal); err != nil {
+			t.Fatal(err)
+		}
+		r.launch()
+		wants("a conversation that the journal does not know", `{"kind":"incomplete","sessions":[]}`)
+		r.dies()
+		wants("the same conversation later", `{"kind":"incomplete","sessions":[]}`)
 	})
 }
 

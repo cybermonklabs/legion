@@ -191,6 +191,7 @@ func (c *client) attach(asked request) {
 	meta := metaOf(
 		legionacp.KeyLog, h.name, legionacp.KeyLogStart, h.began.UnixMilli(),
 		legionacp.KeyFirst, h.lines.first(), legionacp.KeyLast, last, legionacp.KeyState, h.standing(),
+		legionacp.KeySources, h.sources,
 	)
 	if h.turn != "" {
 		maps.Copy(meta, metaOf(legionacp.KeyTurn, h.turn))

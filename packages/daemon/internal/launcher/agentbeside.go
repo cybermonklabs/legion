@@ -2,6 +2,7 @@ package launcher
 
 import (
 	"context"
+	"path/filepath"
 	"time"
 
 	"github.com/sjawhar/envoy/legionacp"
@@ -15,10 +16,15 @@ const (
 	besideLongest = 30 * time.Second
 )
 
+func besideStateOf(settings agentrun.Settings) string {
+	return filepath.Join(filepath.Dir(settings.Journal), "beside")
+}
+
 func (m *manager) besideEnvironment(env []string, settings agentrun.Settings) []string {
 	env = agentEnvironment(env)
 	for name, value := range map[string]string{
 		legionacp.SocketVariable:   settings.Clients,
+		legionacp.StateVariable:    besideStateOf(settings),
 		agentSecretsKeyDirVariable: roleKeyDirOf(m.cfg, m.role),
 	} {
 		env = append(shimwire.WithoutEnv(env, name), name+"="+value)

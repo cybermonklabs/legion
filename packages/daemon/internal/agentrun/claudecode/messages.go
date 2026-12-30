@@ -35,12 +35,20 @@ type result struct {
 	Failed  bool     `json:"is_error"`
 	Status  int      `json:"api_error_status"`
 	Subtype string   `json:"subtype"`
+	Stop    string   `json:"stop_reason"`
+	End     string   `json:"terminal_reason"`
 	Text    string   `json:"result"`
 	Errors  []string `json:"errors"`
 	ID      string   `json:"uuid"`
 	Origin  origin   `json:"origin"`
 	Prompts []string `json:"user_message_uuids"`
 }
+
+func (r result) said() string {
+	return cmp.Or(r.Text, strings.Join(r.Errors, " "), r.Subtype)
+}
+
+var full = []string{"prompt_too_long", "blocking_limit", "rapid_refill_breaker"}
 
 var ownWork = []string{"task-notification", "peer", "coordinator", "observer", "observer-activity"}
 
@@ -159,11 +167,14 @@ func (c *Claude) Ending(response acp.PromptResponse, failure error) journal.Endi
 		ending.Error = ended.failure(failure)
 	case response.StopReason == acp.StopReasonCancelled:
 		ending.Reason = launcherwire.EndReasonStopped
+	case ended.result != nil && ended.result.Stop == string(acp.StopReasonRefusal):
+		ending.Reason = launcherwire.EndReasonFailed
+		ending.Error = journal.TurnError{Code: journal.CodeModelRefused, Message: ended.result.said(), Retryable: new(false)}
 	case ended.result == nil && response.StopReason != "":
 		ending.Reason = launcherwire.EndReasonInterrupted
 	case ended.result != nil && ended.result.Failed:
 		ending.Reason = launcherwire.EndReasonFailed
-		ending.Error = ended.failure(errors.New(cmp.Or(ended.result.Text, strings.Join(ended.result.Errors, " "), ended.result.Subtype)))
+		ending.Error = ended.failure(errors.New(ended.result.said()))
 	default:
 		ending.Reason = launcherwire.EndReasonCompleted
 	}
@@ -212,6 +223,9 @@ func (t turn) failure(failure error) journal.TurnError {
 	if status != 0 {
 		read.Code = strconv.Itoa(status)
 		read.Retryable = journal.Retryable(status)
+	}
+	if t.result != nil && slices.Contains(full, t.result.End) {
+		read.Code, read.Retryable = journal.CodeContextOverflow, new(false)
 	}
 	return read
 }

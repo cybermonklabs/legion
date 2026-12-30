@@ -560,7 +560,7 @@ func (m *manager) agentSettings(command shimwire.LauncherStart, env []string, di
 	}
 	kept := []string{settings.Journal, settings.Saved}
 	if clients != "" {
-		kept = append(kept, filepath.Dir(clients))
+		kept = append(kept, filepath.Dir(clients), besideStateOf(settings))
 	}
 	for _, each := range kept {
 		if err := os.MkdirAll(each, 0o700); err != nil {

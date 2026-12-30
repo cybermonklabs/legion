@@ -218,6 +218,32 @@ func TestEndingOfATurn(t *testing.T) {
 				Code: "400", Message: "prompt is too long", Retryable: &no,
 			}},
 		},
+		"a full conversation": {
+			messages: []string{`{"type":"result","subtype":"success","is_error":true,"api_error_status":400,"total_cost_usd":0,"terminal_reason":"prompt_too_long"}`},
+			failure:  &acp.RequestError{Code: -32603, Message: "Internal error: Prompt is too long"},
+			want: journal.Ending{Reason: launcherwire.EndReasonFailed, Error: journal.TurnError{
+				Code: "context_overflow", Message: "Prompt is too long", Retryable: &no,
+			}},
+		},
+		"a full conversation that Claude Code sends to no model": {
+			messages: []string{`{"type":"result","subtype":"success","is_error":true,"result":"Prompt is too long","total_cost_usd":0,"terminal_reason":"blocking_limit"}`},
+			want: journal.Ending{Reason: launcherwire.EndReasonFailed, Error: journal.TurnError{
+				Code: "context_overflow", Message: "Prompt is too long", Retryable: &no,
+			}},
+		},
+		"a conversation that is full again after each compaction": {
+			messages: []string{`{"type":"result","subtype":"success","is_error":true,"result":"Autocompact is thrashing","total_cost_usd":0,"terminal_reason":"rapid_refill_breaker"}`},
+			want: journal.Ending{Reason: launcherwire.EndReasonFailed, Error: journal.TurnError{
+				Code: "context_overflow", Message: "Autocompact is thrashing", Retryable: &no,
+			}},
+		},
+		"a model that refuses": {
+			messages: []string{`{"type":"result","subtype":"success","is_error":true,"stop_reason":"refusal","result":"This request was refused.","total_cost_usd":0.5}`},
+			response: acp.PromptResponse{StopReason: acp.StopReasonRefusal},
+			want: journal.Ending{Reason: launcherwire.EndReasonFailed, CostUSD: 0.5, Error: journal.TurnError{
+				Code: "model_refused", Message: "This request was refused.", Retryable: &no,
+			}},
+		},
 		"an end of Claude Code that the adapter calls an end of the turn": {
 			response: acp.PromptResponse{StopReason: acp.StopReasonEndTurn},
 			want:     journal.Ending{Reason: launcherwire.EndReasonInterrupted},

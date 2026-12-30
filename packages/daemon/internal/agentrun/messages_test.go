@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -278,6 +279,164 @@ func TestAStopDropsAMessageThatTheModelDidNotRead(t *testing.T) {
 		pass(10 * time.Second)
 		v.saw(append(seen, "m-2: Go on., by ", "m-2 is saved", "m-81: Use main., by "+ana, "m-81 is saved")...)
 	})
+}
+
+func TestADroppedMessageIsHeldUntilATurnEndsWell(t *testing.T) {
+	stopped := func(r *rig, v *viewer) {
+		turn := r.turn("m-2", "Wait.").next().(launcherwire.TurnStarted).Turn
+		pass(time.Second)
+		v.stop(turn)
+	}
+	for name, tc := range map[string]struct {
+		between func(*rig, *viewer)
+		says    []string
+	}{
+		"when the client was away":            {func(*rig, *viewer) {}, []string{"m-81 is dropped"}},
+		"when the launcher began again":       {func(r *rig, _ *viewer) { r.dies() }, []string{"m-81 is dropped"}},
+		"when the next turn is stopped too":   {stopped, []string{"m-81 is dropped"}},
+		"when the next turn fails":            {func(r *rig, _ *viewer) { r.turn("m-2", "Fail.").next() }, []string{"m-81 is dropped"}},
+		"but not after a turn that ends well": {func(r *rig, _ *viewer) { r.turn("m-2", "Go on.").next() }, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				r := newRig(t)
+				r.agent.Steering, r.agent.Unshown = true, true
+				r.settings.NewTries = 0
+				r.launch()
+				r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+					turn.Show()
+					switch turn.Text() {
+					case "Fail.":
+						return agentruntest.Overloaded()
+					case "Go on.":
+						return agentruntest.Outcome{}
+					default:
+						return turn.Hold()
+					}
+				}
+				first := r.viewAs(ana, "write")
+				turn := r.turn("m-1", "Do it.").next().(launcherwire.TurnStarted).Turn
+				pass(time.Second)
+				first.steer("m-81", "Use main.", legionacp.OutcomeInjected)
+				first.stop(turn)
+				pass(10 * time.Second)
+				tc.between(r, first)
+				pass(10 * time.Second)
+
+				again := r.viewAs(ana, "write")
+				again.steer("m-81", "Use main.", legionacp.OutcomePromptRequired)
+				again.saw(tc.says...)
+			})
+		})
+	}
+}
+
+func TestARepeatRightAfterAStopWaitsUntilItIsCertain(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := steered(t)
+		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+			turn.Show()
+			return turn.Hold()
+		}
+		v := r.viewAs(ana, "write")
+		turn := r.turn("m-1", "Do it.").next().(launcherwire.TurnStarted).Turn
+		pass(time.Second)
+		v.steer("m-81", "Use main.", legionacp.OutcomeInjected)
+		v.stop(turn)
+		pass(10 * time.Millisecond)
+		v.asked++
+		again := fmt.Sprint(v.asked)
+		v.write(map[string]any{"id": v.asked, "method": legionacp.MethodSteering, "params": written(v, "m-81", "Use main.", nil)})
+		seen := []string{"m-1: Do it., by ", "m-1 is saved", "m-81: Use main., by " + ana}
+		pass(10 * time.Millisecond)
+		v.saw(seen...)
+		pass(10 * time.Second)
+		v.ended(again, `{"outcome":"promptRequired"}`)
+		v.saw(append(seen, "m-81 is dropped", "m-81 is dropped")...)
+	})
+}
+
+func TestAStopSaysNothingOfAMessageWhenTheConversationCannotBeRead(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t)
+		r.agent.Steering, r.agent.Unshown = true, true
+		var broken atomic.Bool
+		r.wrap = func(program agentrun.Program) agentrun.Program { return unreadable{program, &broken} }
+		r.launch()
+		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+			turn.Show()
+			return turn.Hold()
+		}
+		v := r.viewAs(ana, "write")
+		turn := r.turn("m-1", "Do it.").next().(launcherwire.TurnStarted).Turn
+		pass(time.Second)
+		broken.Store(true)
+		v.steer("m-81", "Use main.", legionacp.OutcomeInjected)
+		v.stop(turn)
+		pass(time.Minute)
+		seen := []string{"m-1: Do it., by ", "m-1 is saved", "m-81: Use main., by " + ana}
+		v.saw(seen...)
+		asked := v.prompt("m-81", "Use main.")
+		pass(time.Second)
+		if refused := v.refused[asked]; refused == nil || refused.Code != -32603 {
+			t.Fatalf("a repeat got the answer %q (%v), want an internal error", v.answers[asked], refused)
+		}
+		v.saw(seen...)
+		broken.Store(false)
+		v.steer("m-81", "Use main.", legionacp.OutcomePromptRequired)
+		v.saw(append(seen, "m-81 is dropped")...)
+		wantPrompts(t, r, "Do it.")
+	})
+}
+
+func TestNoTurnStartsByItselfAfterAFullContextOrARefusal(t *testing.T) {
+	overflow := agentruntest.Overloaded()
+	overflow.Status, overflow.Terminal = 400, "prompt_too_long"
+	for name, tc := range map[string]struct {
+		outcome agentruntest.Outcome
+		ends    string
+		starts  bool
+	}{
+		"a full context": {overflow, "_failed", false},
+		"a refusal":      {agentruntest.Outcome{Stop: acp.StopReasonRefusal}, "refusal", false},
+		"another error":  {agentruntest.Overloaded(), "_failed", true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				r := newRig(t)
+				r.agent.Steering, r.agent.Unshown = true, true
+				r.settings.NewTries = 0
+				r.launch()
+				r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+					if turn.Text() != "Do it." {
+						return tc.outcome
+					}
+					turn.Show()
+					<-turn.Steers()
+					return tc.outcome
+				}
+				v := r.viewAs(ana, "write")
+				r.turn("m-1", "Do it.").next()
+				pass(time.Second)
+				v.steer("m-81", "Use main.", legionacp.OutcomeInjected)
+				pass(time.Hour)
+				want := []string{"Do it."}
+				seen := []string{"m-1: Do it., by ", "m-1 is saved", "m-81: Use main., by " + ana}
+				if tc.starts {
+					want = append(want, "Use main.")
+				} else {
+					seen = append(seen, "m-81 is dropped")
+				}
+				wantPrompts(t, r, want...)
+				v.saw(seen...)
+
+				asked := v.prompt("m-82", "And this.")
+				pass(time.Hour)
+				v.ended(asked, `{"stopReason":"`+tc.ends+`"}`)
+				wantPrompts(t, r, append(want, "And this.")...)
+			})
+		})
+	}
 }
 
 func TestAPromptWithADroppedMessageStartsATurn(t *testing.T) {

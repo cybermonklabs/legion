@@ -340,7 +340,9 @@ func (r *runner) open(ctx context.Context, conn *acpclient.Conn) error {
 		return fmt.Errorf("open the conversation %q: %w", r.settings.Conversation, err)
 	}
 	opened := journal.Conversation{ID: string(session.ID()), Directory: r.settings.Directory}
-	if known, _ := r.journal.Conversation(); opened != known {
+	known, _ := r.journal.Conversation()
+	opened.New = r.settings.Conversation == "" || known.New && known.ID == opened.ID
+	if opened != known {
 		if err := r.failure(r.journal.SetConversation(opened)); err != nil {
 			return err
 		}
@@ -348,7 +350,7 @@ func (r *runner) open(ctx context.Context, conn *acpclient.Conn) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.session, r.conversation = session, opened.ID
-	r.hub.Open(opened.ID, conn.Agent(), session.ConfigOptions())
+	r.hub.Open(opened.ID, conn.Agent(), session.ConfigOptions(), sourcesOf(opened))
 	if !r.owes() {
 		r.calls = nil
 	}

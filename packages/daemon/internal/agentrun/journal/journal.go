@@ -69,10 +69,12 @@ var (
 	ErrNotSynced = errors.New("the change is on the disk, and only the sync of its directory failed")
 )
 
-// Conversation is the conversation of the agent, and the directory that it works in.
+// Conversation is the conversation of the agent, and the directory that it works in. New says that a
+// launcher with this journal began it, with nothing of another conversation in it.
 type Conversation struct {
 	ID        string `json:"id"`
 	Directory string `json:"cwd"`
+	New       bool   `json:"new,omitempty"`
 }
 
 // Launch is the launch of a task that the agent has: the values of its last may-start. Issue is the
@@ -118,6 +120,13 @@ type TurnError struct {
 	Retryable *bool     `json:"retryable,omitempty"`
 	RetryAt   time.Time `json:"retry_at,omitzero"`
 }
+
+// CodeContextOverflow and CodeModelRefused are the codes of the errors after which no turn starts by
+// itself: the conversation is too long for the model, and the model refuses to answer.
+const (
+	CodeContextOverflow = "context_overflow"
+	CodeModelRefused    = "model_refused"
+)
 
 // Retryable says whether the same request can succeed later, when the model's API answered it with this
 // HTTP status. It is nil for a refused login, which a person can repair at any time.
@@ -220,12 +229,15 @@ const (
 
 // Message is what the journal knows of a message. For a started message, Turn is the turn of the
 // proof. For another one, it is the last turn that was started for the message, if there was one, and
-// Window is where the conversation can show the prompt of that turn.
+// Window is where the conversation can show the prompt of that turn. Dropped says that no turn starts for
+// it by itself: a person stopped a turn, or one ended with CodeContextOverflow or CodeModelRefused, and
+// no turn completed since.
 type Message struct {
-	State  MessageState
-	Turn   string
-	Proof  launcherwire.Proof
-	Window Window
+	State   MessageState
+	Turn    string
+	Proof   launcherwire.Proof
+	Window  Window
+	Dropped bool
 }
 
 // Window is the part of a conversation that can hold the prompt of a turn: after Since, the end of the
@@ -519,7 +531,7 @@ func (j *Journal) Busy(message string) (string, error) {
 // program. It holds back the message that the turn was started for, and each one that the launcher
 // answered busy for or that an earlier stop held back, also when a turn of its own was interrupted
 // since, unless the message has its proof. The same stop again changes nothing, so a message that
-// came after the first one is not held back.
+// came after the first one is not held back. Each message without a proof counts as dropped from then on.
 func (j *Journal) Stop(turn string) error {
 	return j.change(func(s *state, now time.Time) error {
 		if s.Open == nil || s.Open.ID != turn {
@@ -529,6 +541,7 @@ func (j *Journal) Stop(turn string) error {
 			return nil
 		}
 		s.Open.Stopped = true
+		s.drop(true)
 		for id, m := range s.Messages {
 			if m.Proof == "" && (m.Turn == turn || m.Deferred) {
 				m.Deferred, m.Stopped, m.At = true, true, now
@@ -590,6 +603,12 @@ func (j *Journal) EndTurn(turn string, ending Ending, keys []string, calls ...Ca
 		end = End{Turn: turn, Number: number, Conversation: open.Conversation, Run: open.Run, Ending: ending,
 			At: now, Launch: s.Launch, Saved: saved}
 		s.Ends = append(s.Ends, end)
+		switch {
+		case ending.Reason == launcherwire.EndReasonCompleted:
+			s.drop(false)
+		case ending.Error.Code == CodeContextOverflow, ending.Error.Code == CodeModelRefused:
+			s.drop(true)
+		}
 		s.owe(open.Kind, end, calls)
 		s.Open = nil
 		return nil
@@ -709,9 +728,9 @@ func (j *Journal) Message(id string) Message {
 	case m.Proof != "":
 		return Message{State: MessageStarted, Turn: m.ProofTurn, Proof: m.Proof}
 	case m.Stopped:
-		return Message{State: MessageStopped, Turn: m.Turn, Window: m.Window}
+		return Message{State: MessageStopped, Turn: m.Turn, Window: m.Window, Dropped: m.Dropped}
 	default:
-		return Message{State: MessageOwed, Turn: m.Turn, Window: m.Window}
+		return Message{State: MessageOwed, Turn: m.Turn, Window: m.Window, Dropped: m.Dropped}
 	}
 }
 

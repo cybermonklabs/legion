@@ -46,6 +46,7 @@ type entry struct {
 	ProofTurn string             `json:"proof_turn,omitempty"`
 	Deferred  bool               `json:"deferred,omitempty"`
 	Stopped   bool               `json:"stopped,omitempty"`
+	Dropped   bool               `json:"dropped,omitempty"`
 	Since     time.Time          `json:"since,omitzero"`
 	Window    Window             `json:"window,omitzero"`
 	At        time.Time          `json:"at"`
@@ -56,6 +57,13 @@ func (m entry) old(now time.Time) bool { return now.Sub(m.At) > messageLife }
 func (s *state) prove(message string, proof launcherwire.Proof, turn string, now time.Time) {
 	if m := s.Messages[message]; m.Proof == "" {
 		s.Messages[message] = entry{Turn: m.Turn, Proof: proof, ProofTurn: turn, At: now}
+	}
+}
+
+func (s *state) drop(dropped bool) {
+	for id, m := range s.Messages {
+		m.Dropped = dropped && m.Proof == ""
+		s.Messages[id] = m
 	}
 }
 

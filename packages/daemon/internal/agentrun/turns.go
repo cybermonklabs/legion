@@ -247,8 +247,13 @@ func (r *runner) absent(q launcherwire.TurnRequest, message journal.Message) boo
 	runs := r.turn != nil && r.turn.id == message.Turn
 	took := t != nil && len(t.took) > 0
 	r.mu.Unlock()
-	if runs || t != nil && r.lookForPrompt(t) || took {
+	if runs || took {
 		return false
+	}
+	if t != nil {
+		if shown, _ := r.lookForPrompt(t); shown {
+			return false
+		}
 	}
 	for _, sought := range []Sought{
 		{Blocks: r.taken(q.Blocks), Since: window.Since, Until: window.Until},
@@ -361,25 +366,25 @@ func (r *runner) cancelOnce(session *acpclient.Session, t *turn) bool {
 	return true
 }
 
-func (r *runner) lookForPrompt(t *turn) bool {
+func (r *runner) lookForPrompt(t *turn) (shown, read bool) {
 	r.mu.Lock()
 	took, looked := slices.Clone(t.took), t.message == "" || t.shown
 	r.mu.Unlock()
 	if looked {
-		return t.message != ""
+		return t.message != "", true
 	}
 	if len(took) == 0 {
 		message := r.journal.Message(t.message)
 		if message.Turn != t.id {
-			return false
+			return false, true
 		}
-		shown, _ := r.shows(t.conversation, Sought{Blocks: t.blocks, Since: message.Window.Since, Until: message.Window.Until})
-		return shown && r.prove(t.id, t.message)
+		shown, read = r.shows(t.conversation, Sought{Blocks: t.blocks, Since: message.Window.Since, Until: message.Window.Until})
+		return shown && r.prove(t.id, t.message), read
 	}
 	return slices.ContainsFunc(took, func(id string) bool {
 		shown, _ := r.shows(t.conversation, Sought{ID: id})
 		return shown
-	}) && r.prove(t.id, t.message)
+	}) && r.prove(t.id, t.message), false
 }
 
 func (r *runner) prove(id, message string) bool {
@@ -413,21 +418,25 @@ func (r *runner) watchPrompt(t *turn) {
 	missed := 0
 	for wait := firstLook; ; wait = min(2*wait, slowestLook) {
 		over := !t.runs()
-		if r.lookForPrompt(t) {
-			return
-		}
-		r.mu.Lock()
-		named := len(t.took) > 0
-		r.mu.Unlock()
-		if over && !named {
-			r.drop(t, t.message)
+		shown, read := r.lookForPrompt(t)
+		if shown {
 			return
 		}
 		if over {
-			if missed++; missed == missedLooks {
-				r.log.Error("the program took the prompt of a message, and the conversation does not show it",
-					"turn", t.id, "message", t.message, "conversation", t.conversation)
-			}
+			missed++
+		}
+		r.mu.Lock()
+		named, waits := len(t.took) > 0, r.messages[t.message] != nil
+		if missed == missedLooks {
+			r.forget(t, t.message, read)
+		}
+		r.mu.Unlock()
+		switch {
+		case over && !named && (missed == missedLooks || !waits):
+			return
+		case named && missed == missedLooks:
+			r.log.Error("the program took the prompt of a message, and the conversation does not show it",
+				"turn", t.id, "message", t.message, "conversation", t.conversation)
 		}
 		if backoff.Sleep(r.life, wait) != nil {
 			return

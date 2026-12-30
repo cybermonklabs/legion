@@ -15,7 +15,6 @@ import (
 )
 
 const (
-	lateLooks   = 5
 	slowestLate = time.Minute
 )
 
@@ -23,10 +22,8 @@ type message struct {
 	actor   string
 	turn    *turn
 	going   bool
-	dropped bool
+	steered bool
 }
-
-func (m *message) in() bool { return m != nil && !m.dropped }
 
 func (a asked) Steer(ctx context.Context, m acphub.Message) (string, *acp.RequestError) {
 	if refusal := a.refuses(m); refusal != nil {
@@ -44,11 +41,11 @@ func (a asked) Steer(ctx context.Context, m acphub.Message) (string, *acp.Reques
 		a.mu.Lock()
 		changed, t := a.changed, a.turn
 		switch {
-		case a.messages[m.ID].in():
+		case a.messages[m.ID] != nil:
 			a.mu.Unlock()
 			continue
 		case a.free():
-			if a.messages[m.ID] != nil {
+			if a.journal.Message(m.ID).Dropped {
 				a.hub.MessageState(m.ID, legionacp.MessageDropped)
 			}
 			a.mu.Unlock()
@@ -64,7 +61,7 @@ func (a asked) Steer(ctx context.Context, m acphub.Message) (string, *acp.Reques
 			a.mu.Unlock()
 			return "", internal(err)
 		}
-		a.messages[m.ID] = &message{actor: m.Actor, turn: t, going: true}
+		a.messages[m.ID] = &message{actor: m.Actor, turn: t, going: true, steered: true}
 		session := a.session
 		a.mu.Unlock()
 
@@ -104,7 +101,7 @@ func (a asked) Prompt(ctx context.Context, m acphub.Message) (acp.StopReason, *a
 		a.mu.Lock()
 		changed, t, held := a.changed, a.turn, a.messages[m.ID]
 		switch {
-		case held.in():
+		case held != nil:
 		case in:
 			a.mu.Unlock()
 			return a.stopReason(a.journal.Message(m.ID).Turn), nil
@@ -135,7 +132,7 @@ func (a asked) Prompt(ctx context.Context, m acphub.Message) (acp.StopReason, *a
 
 func (r *runner) stopReason(turn string) acp.StopReason {
 	if end, known := r.journal.End(turn); known {
-		return stopReason(end.Reason)
+		return stopReason(end.Ending)
 	}
 	return acp.StopReasonEndTurn
 }
@@ -153,9 +150,9 @@ func (a asked) wentIn(ctx context.Context, m acphub.Message) (bool, *acp.Request
 			a.hub.MessageState(m.ID, legionacp.MessageSaved)
 			a.mu.Unlock()
 			return true, nil
-		case held != nil && !held.going:
+		case held != nil && !held.going && (held.turn.runs() || held.steered && !saved.Dropped):
 			a.mu.Unlock()
-			return !held.dropped, nil
+			return true, nil
 		case held == nil && saved.State == journal.MessageUnknown:
 			a.mu.Unlock()
 			return false, nil
@@ -181,7 +178,8 @@ func (r *runner) watchMessage(t *turn, m acphub.Message) {
 	late := 0
 	for wait := firstLook; ; {
 		over := !t.runs()
-		if shown, _ := r.shows(t.conversation, sought); shown && r.prove(t.id, m.ID) {
+		shown, read := r.shows(t.conversation, sought)
+		if shown && r.prove(t.id, m.ID) {
 			return
 		}
 		most := slowestLook
@@ -189,7 +187,7 @@ func (r *runner) watchMessage(t *turn, m acphub.Message) {
 			if late++; late == 1 {
 				wait = firstLook
 			}
-			if late >= lateLooks && (r.drop(t, m.ID) || r.turnFor(t, m)) {
+			if late >= missedLooks && r.settle(t, m, read) {
 				return
 			}
 			most = slowestLate
@@ -201,23 +199,14 @@ func (r *runner) watchMessage(t *turn, m acphub.Message) {
 	}
 }
 
-func (r *runner) drop(t *turn, id string) bool {
+func (r *runner) settle(t *turn, m acphub.Message, read bool) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	m := r.messages[id]
-	if m == nil || m.turn != t || !t.stopped {
-		return false
-	}
-	m.dropped = true
-	r.hub.MessageState(id, legionacp.MessageDropped)
-	r.notify()
-	return true
-}
-
-func (r *runner) turnFor(t *turn, m acphub.Message) bool {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if !r.free() || r.owes() {
+	switch {
+	case r.journal.Message(m.ID).Dropped:
+		r.forget(t, m.ID, read)
+		return true
+	case !read || !r.free() || r.owes():
 		return false
 	}
 	if err := r.begin(m.ID, m.Blocks); err != nil {
@@ -226,6 +215,17 @@ func (r *runner) turnFor(t *turn, m acphub.Message) bool {
 	}
 	r.messages[m.ID] = &message{actor: m.Actor, turn: r.turn}
 	return true
+}
+
+func (r *runner) forget(t *turn, id string, certain bool) {
+	if m := r.messages[id]; m == nil || m.turn != t {
+		return
+	}
+	delete(r.messages, id)
+	if certain && r.journal.Message(id).Dropped {
+		r.hub.MessageState(id, legionacp.MessageDropped)
+	}
+	r.notify()
 }
 
 func (r *runner) writer(id string) string {

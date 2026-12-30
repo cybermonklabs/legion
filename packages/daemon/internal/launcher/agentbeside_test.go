@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/agentrun"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
 func TestAProgramBesideTheAgentStartsAgainAndEndsWithTheRun(t *testing.T) {
@@ -26,7 +27,8 @@ func TestAProgramBesideTheAgentStartsAgainAndEndsWithTheRun(t *testing.T) {
 	}
 	active.login = NewAgentLogin(m, command)
 	command.Agent.Beside = [][]string{{"/bin/sh", "-c", `
-		echo "$AGENT_ACP_SOCKET $AGENT_SECRETS_KEY_DIR ${ENVOY_SESSION_ID-none} ${TEST_MODEL_KEY-none} $PWD" >>"$1/starts"
+		echo "$AGENT_ACP_SOCKET $AGENT_SECRETS_KEY_DIR ${ENVOY_SESSION_ID-none} ${TEST_MODEL_KEY-none} $PWD $AGENT_ACP_STATE_DIR" >>"$1/starts"
+		echo kept >>"$AGENT_ACP_STATE_DIR/own"
 		date +%s%N >>"$1/times"
 		sleep 600 &
 		echo $! >>"$1/children"
@@ -57,10 +59,17 @@ func TestAProgramBesideTheAgentStartsAgainAndEndsWithTheRun(t *testing.T) {
 		t.Fatal(err)
 	}
 	settings := <-agent
+	state := filepath.Join(shimwire.EnvValue(env, "XDG_STATE_HOME"), "agent", "beside")
+	if own, err := os.ReadFile(filepath.Join(state, "own")); err != nil || string(own) != "kept\nkept\n" {
+		t.Errorf("the programs' own directory holds %q (%v), want what both starts wrote", own, err)
+	}
+	if info, err := os.Stat(state); err != nil || info.Mode().Perm() != 0o700 {
+		t.Errorf("the programs' own directory is %v (%v), want one that no other user opens", info, err)
+	}
 	if !slices.Contains(settings.Environment, "TEST_MODEL_KEY=the-key-of-the-model") {
 		t.Error("the agent itself does not have the key of its model")
 	}
-	want := strings.Join([]string{settings.Clients, filepath.Join(m.cfg.RolesDir, ".broker-keys", "a"), "none", "none", command.Agent.Directory}, " ") + "\n"
+	want := strings.Join([]string{settings.Clients, filepath.Join(m.cfg.RolesDir, ".broker-keys", "a"), "none", "none", command.Agent.Directory, state}, " ") + "\n"
 	if string(starts) != want+want {
 		t.Errorf("the program beside the agent saw\n%swant twice\n%s", starts, want)
 	}

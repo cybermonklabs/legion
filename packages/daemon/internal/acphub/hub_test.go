@@ -211,7 +211,7 @@ func newRigIn(t *testing.T, dir string) *rig {
 func opened(t *testing.T) *rig {
 	t.Helper()
 	r := newRig(t)
-	r.hub.Open(session, acp.InitializeResponse{AgentInfo: &acp.Implementation{Name: "program", Version: "7"}}, nil)
+	r.hub.Open(session, acp.InitializeResponse{AgentInfo: &acp.Implementation{Name: "program", Version: "7"}}, nil, legionacp.Sources{})
 	return r
 }
 
@@ -611,7 +611,7 @@ func TestALineThatHasNoRoomOnTheDiskLeavesItsNumberFree(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		dir := filepath.Join(t.TempDir(), "later")
 		r := newRigIn(t, dir)
-		r.hub.Open(session, acp.InitializeResponse{}, nil)
+		r.hub.Open(session, acp.InitializeResponse{}, nil, legionacp.Sources{})
 		early, _ := r.join("watch")
 		r.says("lost")
 		r.update(session, `{"sessionUpdate":"plan","entries":[]}`)
@@ -916,7 +916,7 @@ func TestAJoinHasWhatStillHolds(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r := newRig(t)
 		r.update(session, `{"sessionUpdate":"available_commands_update","availableCommands":[{"name":"compact"}]}`)
-		r.hub.Open(session, acp.InitializeResponse{}, nil)
+		r.hub.Open(session, acp.InitializeResponse{}, nil, legionacp.Sources{})
 		r.update(session, `{"sessionUpdate":"session_info_update","title":"Repair","updatedAt":"then"}`)
 		r.update(session, `{"sessionUpdate":"session_info_update","updatedAt":"now"}`)
 		r.update(session, `{"sessionUpdate":"subagent_update","sessionId":"child-1","title":"Look","state":{"state":"running"}}`)
@@ -1078,7 +1078,7 @@ func TestALineHasItsTimeWhenItIsNotFromTheSavedConversation(t *testing.T) {
 		began := time.Now().UnixMilli()
 		time.Sleep(time.Minute)
 		r.says("old")
-		r.hub.Open(session, acp.InitializeResponse{}, nil)
+		r.hub.Open(session, acp.InitializeResponse{}, nil, legionacp.Sources{})
 		r.says("new")
 		at := time.Now().UnixMilli()
 		time.Sleep(time.Minute)
@@ -1096,7 +1096,7 @@ func TestTheWordsOnTheConnection(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r := newRig(t)
 		r.says("old")
-		r.hub.Open(session, acp.InitializeResponse{AgentInfo: &acp.Implementation{Name: "program", Version: "7"}}, nil)
+		r.hub.Open(session, acp.InitializeResponse{AgentInfo: &acp.Implementation{Name: "program", Version: "7"}}, nil, legionacp.Sources{Kind: "none"})
 		r.hub.TurnStarted("9c41", "m-81")
 		conn := r.dial().conn
 		lines := bufio.NewReader(conn)
@@ -1130,7 +1130,7 @@ func TestTheWordsOnTheConnection(t *testing.T) {
 		}
 
 		asks(`{"jsonrpc":"2.0","id":"j","method":"session/attach","params":{"clientInfo":{"name":"envoy","version":"1"},"historyPolicy":"pending_only","_meta":{"L/actingFor":"person:ana@example.com","L/access":"write"}}}`)
-		gets(`{"jsonrpc":"2.0","id":"j","result":{"sessionId":"ses-1","historyPolicy":"pending_only","_meta":{"L/log":"b2e0","L/logStart":946684800000,"L/first":1,"L/last":2,"L/turn":"9c41","L/state":[]}}}`)
+		gets(`{"jsonrpc":"2.0","id":"j","result":{"sessionId":"ses-1","historyPolicy":"pending_only","_meta":{"L/log":"b2e0","L/logStart":946684800000,"L/first":1,"L/last":2,"L/turn":"9c41","L/sources":{"kind":"none"},"L/state":[]}}}`)
 		asks(`{"jsonrpc":"2.0","id":2,"method":"_session/history","params":{"sessionId":"ses-1","from":1,"to":2}}`)
 		gets(`{"jsonrpc":"2.0","id":2,"result":{"from":1,"to":2,"updates":[
 			{"sessionId":"ses-1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"old"}},"_meta":{"L/line":1}},
@@ -1161,7 +1161,7 @@ func TestTheStateOfASubagentsSessionIsNotKept(t *testing.T) {
 			}
 		}
 		says(0, 100)
-		r.hub.Open(session, acp.InitializeResponse{}, nil)
+		r.hub.Open(session, acp.InitializeResponse{}, nil, legionacp.Sources{})
 		says(100, 200)
 		if _, _, state := r.hub.Held(); state != 64 {
 			t.Fatalf("the hub holds %d states after 200 subagents, want the 64 subagents of the agent", state)
@@ -1331,7 +1331,7 @@ func TestTheAnswersBeforeTheSessionIsOpenWaitForIt(t *testing.T) {
 		r.hub.Open(session, acp.InitializeResponse{
 			AgentInfo:         &acp.Implementation{Name: "program", Version: "7"},
 			AgentCapabilities: acp.AgentCapabilities{LoadSession: true, PromptCapabilities: acp.PromptCapabilities{Image: true}},
-		}, nil)
+		}, nil, legionacp.Sources{})
 		var hello acp.InitializeResponse
 		if err := json.Unmarshal(c.answer(id).Result, &hello); err != nil {
 			t.Fatal(err)
@@ -1381,7 +1381,7 @@ func TestTheSettingsOfAFreshSessionStandInTheState(t *testing.T) {
 				if given.sent != "" {
 					r.hub.Update(json.RawMessage(fmt.Sprintf(`{"sessionId":%q,"update":{"sessionUpdate":"config_option_update","configOptions":%s}}`, session, setting(given.sent))))
 				}
-				r.hub.Open(session, acp.InitializeResponse{}, given.options)
+				r.hub.Open(session, acp.InitializeResponse{}, given.options, legionacp.Sources{})
 				_, state := r.join("watch")
 				var got []string
 				for _, held := range state.Meta.State {
@@ -1489,7 +1489,7 @@ func TestTheEndReachesEachClientBeforeItsConnectionCloses(t *testing.T) {
 func TestTheFilesOfTheLinesCloseAtTheEnd(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		hub := acphub.New(t.TempDir(), &stops{}, slog.New(slog.DiscardHandler))
-		hub.Open(session, acp.InitializeResponse{}, nil)
+		hub.Open(session, acp.InitializeResponse{}, nil, legionacp.Sources{})
 		hub.Update(json.RawMessage(`{"sessionId":"ses-1","update":{"sessionUpdate":"plan"}}`))
 		if open := hub.OpenFiles(); open != 1 {
 			t.Fatalf("a hub with one line has %d open files, want 1", open)

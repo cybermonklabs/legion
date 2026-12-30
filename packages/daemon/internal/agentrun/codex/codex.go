@@ -215,7 +215,11 @@ func turnError(failure error) journal.TurnError {
 		read.Code, read.Retryable = strconv.Itoa(status), journal.Retryable(status)
 	case slices.Contains([]string{"serverOverloaded", "internalServerError"}, kind):
 		read.Retryable = new(true)
-	case slices.Contains([]string{"badRequest", "contextWindowExceeded"}, kind):
+	case kind == "contextWindowExceeded":
+		read.Code, read.Retryable = journal.CodeContextOverflow, new(false)
+	case slices.Contains([]string{"cyberPolicy", "misalignmentPolicyViolation"}, kind):
+		read.Code, read.Retryable = journal.CodeModelRefused, new(false)
+	case kind == "badRequest":
 		read.Retryable = new(false)
 	}
 	return read

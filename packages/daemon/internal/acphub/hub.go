@@ -77,6 +77,7 @@ type Hub struct {
 	changed chan struct{}
 	session string
 	program acp.InitializeResponse
+	sources legionacp.Sources
 	turn    string
 	state   map[topic]standing
 	told    map[string]bool
@@ -117,11 +118,11 @@ func (h *Hub) Serve(ctx context.Context, listener net.Listener) {
 // Open says that the session is open in the program, whose answer to initialize is program. A client
 // gets no answer before. options are the settings in the program's answer to the request that opened the
 // session: a program sends them as an update only after a change, so Open adds that update, unless the
-// program has sent one.
-func (h *Hub) Open(session string, program acp.InitializeResponse, options []acp.SessionConfigOption) {
+// program has sent one. sources is how the conversation began.
+func (h *Hub) Open(session string, program acp.InitializeResponse, options []acp.SessionConfigOption, sources legionacp.Sources) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	h.session, h.program = session, program
+	h.session, h.program, h.sources = session, program, sources
 	maps.DeleteFunc(h.state, func(name topic, _ standing) bool { return name.session != session })
 	if _, sent := h.state[topic{session: session, kind: optionsUpdate}]; !sent && len(options) > 0 {
 		h.say(acp.SessionConfigOptionUpdate{SessionUpdate: optionsUpdate, ConfigOptions: options})
