@@ -45,126 +45,13 @@ func (st *settlement) commitVersion(ctx context.Context) (settleStep, settleOutc
 	}
 	s.unlockState(room, state)
 
-	contentChanged, err := contentChangedSinceVersion(ctx, tx, room, st.latest.docUpdateVersion)
+	st.markdown, st.offsets = markdown, offsets
+	versioning, err := st.queueVersion(ctx)
 	if err != nil {
+		if len(st.slots) == 0 && errors.Is(err, ErrDocNewerContent) && skipUnreadableSettlement(s.logger, room, err) {
+			return settleDone, settleOutcome{}
+		}
 		return settleDone, st.abandon(err)
-	}
-	versioning := contentChanged && !st.latest.holds(markdown)
-	if versioning && st.owner.Retired {
-		s.log().Warn("dispatch: settlement stores the updates of a retired document and writes no version of it",
-			"room", room, "latest_version", st.latest.Number)
-		versioning = false
-	}
-	settledVersion := st.latest.Number
-	if versioning {
-		settledVersion++
-	}
-	var kept *model.Actor
-	if st.issueClosed && !st.credit.actor.SameAs(SettlementActor) {
-		kept = &st.credit.actor
-	}
-	if st.issueClosed && kept == nil && st.savedNothing(versioning) {
-		if err := clearSettlementPendingRow(ctx, tx, room); err != nil {
-			return settleDone, st.abandon(err)
-		}
-	} else if err := clearSettlementPending(ctx, tx, room, kept); err != nil {
-		return settleDone, st.abandon(err)
-	}
-	if err := st.reconciliation.nameVersion(ctx, tx, room, st.owner, settledVersion); err != nil {
-		return settleDone, st.abandon(err)
-	}
-	at := time.Now().UTC()
-	var cited []graphstore.Uncaused
-	reindexed := false
-	if versioning {
-		var keptEditor *model.Actor
-		if st.credit.kept {
-			keptEditor = &st.credit.actor
-		}
-		if st.reconciliation.answeredGone || st.versioned != st.reconciled {
-			if err := holdRoomRemovals(ctx, tx, room, st.versioned, st.credit.authors); err != nil {
-				return settleDone, st.abandon(err)
-			}
-		}
-		result, writeErr := s.writeVersionTx(ctx, tx, room, renderedTree{tree: st.versioned, markdown: markdown, offsets: offsets}, st.credit.versionActor(), &versionWrite{
-			authors:          st.credit.authors,
-			capture:          &st.credit.capture,
-			docUpdateVersion: &st.snapshotCursor,
-			settled:          &st.reconciliation.sources,
-			closedIssue:      st.issueClosed,
-			settlement:       true,
-			deferBlockIndex:  true,
-			keptEditor:       keptEditor,
-		})
-		if writeErr != nil {
-			if len(st.slots) == 0 && errors.Is(writeErr, ErrDocNewerContent) && skipUnreadableSettlement(s.logger, room, writeErr) {
-				return settleDone, settleOutcome{}
-			}
-			return settleDone, st.abandon(writeErr)
-		}
-		if err := deleteCapturedPendingAuthors(ctx, tx, room, st.credit.capture); err != nil {
-			return settleDone, st.abandon(err)
-		}
-		if s.afterSettleVersionWrite != nil {
-			if err := s.afterSettleVersionWrite(room); err != nil {
-				return settleDone, st.abandon(err)
-			}
-		}
-		if err := s.settledEditNotice(ctx, tx, room, st.issueClosed, result.version.Number, st.credit.authors, st.credit.capture.latest); err != nil {
-			return settleDone, st.abandon(err)
-		}
-		versionEvent := model.Event{
-			IssueKey: st.owner.IssueKey,
-			Type:     "artifact.version",
-			Actor:    st.credit.versionActor(),
-			Payload:  ArtifactVersionEventPayload(room, st.owner.Name, result.version, nil, result.changes),
-		}
-		if st.owner.IssueKey == nil {
-			versionEvent.ArtifactID = &room
-		}
-		if err := st.appendEvents(ctx, []model.Event{versionEvent}, map[int][]*graphstore.Uncaused{0: {&result.blocks}}); err != nil {
-			return settleDone, st.abandon(err)
-		}
-		if err := st.stateCopiesAndReadability(ctx, at, graphstore.LatestEvent); err != nil {
-			return settleDone, st.abandon(err)
-		}
-		if cited, reindexed, err = st.indexCitedQuestions(ctx, markdown, offsets, &result.version); err != nil {
-			return settleDone, st.abandon(err)
-		}
-	} else if cited, reindexed, err = st.indexCitedQuestions(ctx, markdown, offsets, nil); err != nil {
-		return settleDone, st.abandon(err)
-	}
-	if err := st.reconciliation.writeOpenedAskTies(ctx, tx, room, settledVersion, st.versioned, offsets); err != nil {
-		return settleDone, st.abandon(err)
-	}
-	caused, err := st.reconciliation.causedByEvent(st.reconciliation.events)
-	if err != nil {
-		return settleDone, st.abandon(err)
-	}
-	if reindexed {
-		last := len(st.reconciliation.events) - 1
-		if caused == nil {
-			caused = map[int][]*graphstore.Uncaused{}
-		}
-		for index := range cited {
-			caused[last] = append(caused[last], &cited[index])
-		}
-	}
-	if err := st.appendEvents(ctx, st.reconciliation.events, caused); err != nil {
-		return settleDone, st.abandon(err)
-	}
-	if reindexed {
-		if err := write(ctx, tx, func(b *store.WriteBatch) error {
-			refs.QueueStamp(b, "artifact", room)
-			return nil
-		}); err != nil {
-			return settleDone, st.abandon(err)
-		}
-	}
-	if !versioning {
-		if err := st.stateCopiesAndReadability(ctx, at, graphstore.NoEvent); err != nil {
-			return settleDone, st.abandon(err)
-		}
 	}
 	if err := ledger.writes.Send(ctx); err != nil {
 		return settleDone, st.abandon(err)
@@ -201,6 +88,121 @@ func (st *settlement) commitVersion(ctx context.Context) (settleStep, settleOutc
 		s.sweepUnrecordedMarks(room, st.versioned)
 	}
 	return settleDone, settleOutcome{}
+}
+
+func (st *settlement) queueVersion(ctx context.Context) (bool, error) {
+	s, room, tx := st.service, st.room, st.tx
+	markdown, offsets := st.markdown, st.offsets
+	contentChanged, err := contentChangedSinceVersion(ctx, tx, room, st.latest.docUpdateVersion)
+	if err != nil {
+		return false, err
+	}
+	versioning := contentChanged && !st.latest.holds(markdown)
+	if versioning && st.owner.Retired {
+		s.log().Warn("dispatch: settlement stores the updates of a retired document and writes no version of it",
+			"room", room, "latest_version", st.latest.Number)
+		versioning = false
+	}
+	settledVersion := st.latest.Number
+	if versioning {
+		settledVersion++
+	}
+	var kept *model.Actor
+	if st.issueClosed && !st.credit.actor.SameAs(SettlementActor) {
+		kept = &st.credit.actor
+	}
+	if st.issueClosed && kept == nil && st.savedNothing(versioning) {
+		if err := clearSettlementPendingRow(ctx, tx, room); err != nil {
+			return false, err
+		}
+	} else if err := clearSettlementPending(ctx, tx, room, kept); err != nil {
+		return false, err
+	}
+	if err := st.reconciliation.nameVersion(ctx, tx, st.owner.lock, settledVersion); err != nil {
+		return false, err
+	}
+	at := time.Now().UTC()
+	var cited []graphstore.Uncaused
+	reindexed := false
+	if versioning {
+		var keptEditor *model.Actor
+		if st.credit.kept {
+			keptEditor = &st.credit.actor
+		}
+		if st.reconciliation.answeredGone || st.versioned != st.reconciled {
+			if err := holdRoomRemovals(ctx, tx, room, st.versioned, st.credit.authors); err != nil {
+				return false, err
+			}
+		}
+		result, writeErr := s.writeVersionTx(ctx, tx, room, renderedTree{tree: st.versioned, markdown: markdown, offsets: offsets}, st.credit.versionActor(), &versionWrite{
+			authors:          st.credit.authors,
+			capture:          &st.credit.capture,
+			docUpdateVersion: &st.snapshotCursor,
+			settled:          &st.reconciliation.sources,
+			closedIssue:      st.issueClosed,
+			settlement:       true,
+			deferBlockIndex:  true,
+			keptEditor:       keptEditor,
+		})
+		if writeErr != nil {
+			return false, writeErr
+		}
+		if err := deleteCapturedPendingAuthors(ctx, tx, room, st.credit.capture); err != nil {
+			return false, err
+		}
+		if err := s.settleSeams.afterVersionWrite(room); err != nil {
+			return false, err
+		}
+		if err := s.settledEditNotice(ctx, tx, room, st.issueClosed, result.version.Number, st.credit.authors, st.credit.capture.latest); err != nil {
+			return false, err
+		}
+		versionEvent := model.Event{
+			IssueKey: st.owner.IssueKey,
+			Type:     "artifact.version",
+			Actor:    st.credit.versionActor(),
+			Payload:  ArtifactVersionEventPayload(room, st.owner.Name, result.version, nil, result.changes),
+		}
+		if st.owner.IssueKey == nil {
+			versionEvent.ArtifactID = &room
+		}
+		if err := st.appendEvents(ctx, settlementEvent{event: versionEvent, facts: []*graphstore.Uncaused{&result.blocks}}); err != nil {
+			return false, err
+		}
+		if err := st.stateCopiesAndReadability(ctx, at, graphstore.LatestEvent); err != nil {
+			return false, err
+		}
+		if cited, reindexed, err = st.indexCitedQuestions(ctx, markdown, offsets, &result.version); err != nil {
+			return false, err
+		}
+	} else if cited, reindexed, err = st.indexCitedQuestions(ctx, markdown, offsets, nil); err != nil {
+		return false, err
+	}
+	if err := st.reconciliation.writeOpenedAskTies(ctx, tx, room, settledVersion, st.versioned, offsets); err != nil {
+		return false, err
+	}
+	if reindexed {
+		last := &st.reconciliation.events[len(st.reconciliation.events)-1]
+		for index := range cited {
+			last.causes(&cited[index])
+		}
+	}
+	if err := st.appendEvents(ctx, st.reconciliation.events...); err != nil {
+		return false, err
+	}
+	if reindexed {
+		if err := write(ctx, tx, func(b *store.WriteBatch) error {
+			refs.QueueStamp(b, "artifact", room)
+			return nil
+		}); err != nil {
+			return false, err
+		}
+	}
+	if !versioning {
+		if err := st.stateCopiesAndReadability(ctx, at, graphstore.NoEvent); err != nil {
+			return false, err
+		}
+	}
+	return versioning, nil
 }
 
 func (st *settlement) indexCitedQuestions(ctx context.Context, markdown string, offsets []pmdoc.BlockOffset, written *model.Version) ([]graphstore.Uncaused, bool, error) {
@@ -251,14 +253,13 @@ func (st *settlement) indexCitingBlocks(ctx context.Context, version model.Versi
 	if err != nil {
 		return graphstore.Uncaused{}, err
 	}
-	blocks := offsetBlocks(offsets)
-	tree := versionTree(s.logger, room, markdown, blocks, st.versioned)
-	facts, err := refs.DecisionFacts(ctx, tx, room, record, blocks, tree, blockPointers(blocks, tree), typedSources(ctx, tx, room, tree, &st.reconciliation.sources))
+	tree := versionTree(s.logger, room, markdown, offsets, st.versioned)
+	facts, err := refs.DecisionFacts(ctx, tx, room, record, offsets, tree, blockPointers(offsets, tree), typedSources(ctx, tx, room, tree, &st.reconciliation.sources))
 	if err != nil {
 		return graphstore.Uncaused{}, err
 	}
 	located := refs.NewReader(ctx, tx, record.Writer, "artifact", room, s.origins).Mentions(markdown)
-	plan, err := refs.PlanQuestionCitations(ctx, tx, index, room, record, version.Number, version.CreatedAt, now, markdown, s.origins, blocks, located, facts, asks)
+	plan, err := refs.PlanQuestionCitations(ctx, tx, index, room, record, version.Number, version.CreatedAt, now, markdown, s.origins, offsets, located, facts, asks)
 	if err != nil {
 		return graphstore.Uncaused{}, err
 	}
