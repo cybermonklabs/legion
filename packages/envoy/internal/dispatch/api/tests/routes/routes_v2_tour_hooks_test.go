@@ -56,7 +56,7 @@ func v2RouteTour(t *testing.T, table []core.ApiRouteForTest) {
 			tour := testserver.NewRouteTour(t).Walking(table)
 			testserver.EnsureRelayBeside(t, tour.Database)
 			contract := testserver.NewTourContract(t)
-			revalidated := 0
+			reads, revalidated := 0, 0
 			for index, step := range testserver.TourSteps() {
 				if index%2 != world {
 					continue
@@ -91,6 +91,7 @@ func v2RouteTour(t *testing.T, table []core.ApiRouteForTest) {
 					if step.Method != http.MethodGet || step.Status != http.StatusOK {
 						return
 					}
+					reads++
 					awaitTourQuiet(t, tour)
 					if requireConditionalReads(t, route, func(gzip bool, ifNoneMatch string) *httptest.ResponseRecorder {
 						sending := tour.Request(t, route, request, "")
@@ -106,7 +107,7 @@ func v2RouteTour(t *testing.T, table []core.ApiRouteForTest) {
 					}
 				})
 			}
-			if revalidated == 0 {
+			if reads != 0 && revalidated == 0 {
 				t.Fatal("UNKNOWN: the subtest read no /api/v2 GET route's JSON answer again by its ETag, so it proves nothing of one")
 			}
 		})

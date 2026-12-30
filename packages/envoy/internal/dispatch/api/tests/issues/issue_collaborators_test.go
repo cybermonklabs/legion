@@ -215,8 +215,8 @@ func TestIssueCollaboratorsListsEverySourceOncePerPersonAndSession(t *testing.T)
 	}
 	if newReviewer.Legion == nil || newReviewer.Legion.Role != "reviewer" || newReviewer.Legion.RoleToken != token("reviewer") ||
 		newReviewer.Legion.StartedAt != apiform.Timestamp(newReviewerAt) || newReviewer.Legion.ReplacedBy != nil || newReviewer.Legion.ReplacedAt != nil ||
-		len(newReviewer.Reasons) != 0 || newReviewer.LastAt != nil || newReviewer.Title != nil {
-		t.Fatalf("the current reviewer = %+v legion %+v, want the reviewer since %s, replaced by none, with no events and no title",
+		newReviewer.Reasons == nil || len(newReviewer.Reasons) != 0 || newReviewer.LastAt != nil || newReviewer.Title != nil {
+		t.Fatalf("the current reviewer = %+v legion %+v, want the reviewer since %s, replaced by none, with an empty list of reasons and no title",
 			newReviewer, newReviewer.Legion, apiform.Timestamp(newReviewerAt))
 	}
 	if oldReviewer.Legion == nil || oldReviewer.Legion.Role != "reviewer" || oldReviewer.Legion.RoleToken != token("reviewer") ||
@@ -256,16 +256,19 @@ func TestIssueCollaboratorsListsEverySourceOncePerPersonAndSession(t *testing.T)
 			}
 		}
 	}
-	listed := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+key+"/collaborators", nil, "alice")
-	apitest.WantStatus(t, "the /api/v2 read", listed, http.StatusOK)
-	page := apitest.DecodeBody[struct {
-		Items          []map[string]any `json:"items"`
-		Total          int              `json:"total"`
-		IssueKey       string           `json:"issue_key"`
-		LegionRegistry string           `json:"legion_registry"`
-	}](t, listed)
-	if !reflect.DeepEqual(page.Items, wantItems) || page.Total != len(wantItems) || page.IssueKey != key || page.LegionRegistry != "ok" {
-		t.Fatalf("GET /api/v2 lists %s\nwant the %d people and agents of /api/v1, with no title or legion where it is null: %v", listed.Body.String(), len(wantItems), wantItems)
+	for query, want := range map[string][]map[string]any{"": wantItems, "?limit=1": wantItems[:1]} {
+		listed := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+key+"/collaborators"+query, nil, "alice")
+		apitest.WantStatus(t, "the /api/v2 read", listed, http.StatusOK)
+		page := apitest.DecodeBody[struct {
+			Items          []map[string]any `json:"items"`
+			Total          int              `json:"total"`
+			IssueKey       string           `json:"issue_key"`
+			LegionRegistry string           `json:"legion_registry"`
+		}](t, listed)
+		if !reflect.DeepEqual(page.Items, want) || page.Total != len(wantItems) || page.IssueKey != key || page.LegionRegistry != "ok" {
+			t.Fatalf("GET /api/v2%s lists %s\nwant %d of the %d people and agents of /api/v1, with no title or legion where it is null: %v",
+				query, listed.Body.String(), len(want), len(wantItems), want)
+		}
 	}
 }
 

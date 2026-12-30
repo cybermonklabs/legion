@@ -86,8 +86,10 @@ func TestTheMountedServerAnswersEachReadOnlyTokenByItsClass(t *testing.T) {
 			response := rig.Serve(token.Probe(t, caller, route))
 			switch want {
 			case "":
-				if refusal := apitest.GateRefusalOf(response); response.Code == http.StatusUnauthorized ||
-					refusal.Code == contracts.DispatchReadOnlyToken || refusal.Code == contracts.DispatchAsOfTokenNotServed {
+				refusal, rule := apitest.GateRefusalOf(response), core.CallerRuleRefusalCodeForTest(route.Caller)
+				gates := []string{contracts.DispatchReadOnlyToken, contracts.DispatchAsOfTokenNotServed, apitest.ReadWalkScopeCode}
+				if response.Code == http.StatusUnauthorized || slices.Contains(gates, refusal.Code) ||
+					!rule.IsZero() && notTheCallerRulesRefusal(response, route) == "" {
 					t.Errorf("%s: %s is a read and answered %d %s, want its handler's own answer", token.Name, name, response.Code, response.Body.String())
 				}
 			case apitest.ReadWalkScopeCode:

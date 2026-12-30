@@ -280,20 +280,18 @@ func ciParityReadGolden(t *testing.T, golden *ciParityGolden) {
 }
 
 // TestAResultDerivedFromTheRecordEqualsTodaysAnswer: for each case of ciParityCases, both results
-// routes answer c1 byte for byte as the base answered it (ciParityGoldenPath),
-// with single-job URLs refreshed from the legacy reader at ciParityURLBase.
-// The same runs reach Dispatch's CI record as GitHub deliveries (deliverCIRuns)
-// in place of GitHub's listing: a pass, a fail with its output, an
-// output past the 2,000 runes a result shows, neutral, skipped, cancelled, a run in progress, a name
-// the head holds no run of, timed_out, a conclusion GitHub's list does not name, a run of another
-// App that the CI checks map gives the name, and a result made of two mapped runs. Only the
-// Verification document's id and each basis's learned_at.at are masked (ciParityCheckOf); actor.id
-// is compared as answered, the App's slug. The golden's answer of each case must also mean what the
-// case says by hand (requireMeaning), so a golden that recorded another answer fails by name, and
-// its runs and CI checks map must be the ones this test writes, so the two tables cannot drift.
-// GitHub is asked for no CI. Mutants: actor.id the numeric App id (each derived result differs;
-// fails); the run's output left out of the record (the fail with its output differs; fails); the
-// output cut by the record to another bound (the output past the bound differs; fails).
+// routes answer c1 byte for byte as the base answered it (ciParityGoldenPath). The same runs reach
+// Dispatch's CI record as GitHub deliveries (deliverCIRuns) in place of GitHub's listing: a pass, a
+// fail with its output, an output past the 2,000 runes a result shows, neutral, skipped, cancelled, a
+// run in progress, a name the head holds no run of, timed_out, a conclusion GitHub's list does not
+// name, a run of another App that the CI checks map gives the name, and a result made of two mapped
+// runs. Only the Verification document's id and each basis's learned_at.at are masked
+// (ciParityCheckOf); actor.id is compared as answered, the App's slug. The golden's answer of each
+// case must also mean what the case says by hand (requireMeaning), so a golden that recorded another
+// answer fails by name, and its runs and CI checks map must be the ones this test writes, so the two
+// tables cannot drift. GitHub is asked for no CI. Mutants: actor.id the numeric App id (each derived
+// result differs; fails); the run's output left out of the record (the fail with its output differs;
+// fails); the output cut by the record to another bound (the output past the bound differs; fails).
 func TestAResultDerivedFromTheRecordEqualsTodaysAnswer(t *testing.T) {
 	t.Parallel()
 	var golden ciParityGolden

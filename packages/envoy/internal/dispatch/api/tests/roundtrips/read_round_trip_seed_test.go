@@ -26,7 +26,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
-	"github.com/sjawhar/envoy/internal/dispatch/platform/ownhistory"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -41,10 +40,12 @@ type threadCorpus struct {
 
 // roundTripItems is one row more than a page holds, so a count over it covers a list that is cut to
 // its page and the reads that take every row.
-const roundTripItems = ownhistory.DefaultLimit + 1
+const roundTripItems = core.DefaultListLimitForTest + 1
 
-// fillRoundTripCorpus writes every item by its handler: a read that sends a statement for each row of
-// some table shows it only on items that have all the rows a handler writes.
+// fillRoundTripCorpus writes the asks, their replies and answers and the comments by their handlers: a
+// read that sends a statement for each row of some table shows it only on items that have all the rows
+// a handler writes. The personal threads and the failed deliveries are written with SQL, so they hold
+// only the rows that their statements name.
 func fillRoundTripCorpus(t *testing.T, handler http.Handler, served *api.ServerForTest, database *store.Store, n int) threadCorpus {
 	t.Helper()
 	prefix := uuid.NewString()

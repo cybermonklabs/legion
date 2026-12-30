@@ -37,7 +37,7 @@ const (
 // quietly answers something else.
 func theStoreAddsNoReachAndNoReadChangesShape(t *testing.T, served []core.ApiRouteForTest) {
 	t.Run("the person read admits a person and nobody else", personReadReach)
-	t.Run("a declared shape is not an authorization", func(t *testing.T) { threeBadRequests(t, served) })
+	t.Run("a declared shape is not an authorization", func(t *testing.T) { probeEachRouteAcrossProjects(t, served) })
 	t.Run("a build that cannot address the new kinds reads what it read before", olderBuildReadsTheGraph)
 }
 
@@ -122,7 +122,7 @@ func personReadReach(t *testing.T) {
 	}
 }
 
-func threeBadRequests(t *testing.T, table []core.ApiRouteForTest) {
+func probeEachRouteAcrossProjects(t *testing.T, table []core.ApiRouteForTest) {
 	broker := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{})
 	handler := broker.Handler
 

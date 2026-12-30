@@ -744,7 +744,7 @@ func TestWriteAdviceOnIdempotentExternalIssueCreate(t *testing.T) {
 func TestWriteAdviceStaysBoundedOnLongIssueHistory(t *testing.T) {
 	t.Parallel()
 	probe := &adviceCountProbe{}
-	handler, _, served, issueKey := adviceOnALongIssueHistory(t, probe)
+	handler, served, issueKey := adviceOnALongIssueHistory(t, probe)
 
 	var setting string
 	var plan []byte
@@ -798,7 +798,7 @@ const (
 	adviceStatementTimeout = "500ms"
 )
 
-func adviceOnALongIssueHistory(t *testing.T, tracer pgx.QueryTracer) (http.Handler, *store.Store, *api.ServerForTest, string) {
+func adviceOnALongIssueHistory(t *testing.T, tracer pgx.QueryTracer) (http.Handler, *api.ServerForTest, string) {
 	t.Helper()
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
 		Clock: clocktest.Held(), Settle: apitest.PastTheRun, Tracer: tracer,
@@ -811,7 +811,7 @@ func adviceOnALongIssueHistory(t *testing.T, tracer pgx.QueryTracer) (http.Handl
 	if err := testdb.ExecSetupMaintenance(testwait.Context(t), database.Pool, `analyze events`); err != nil {
 		t.Fatalf("analyze events: %v", err)
 	}
-	return handler, database, served, issue.Key
+	return handler, served, issue.Key
 }
 
 type adviceCountProbe struct {
