@@ -47,12 +47,14 @@ third_party_builds_test = unittest.make(
 _COMMAND = "//bazel/controltest/fixture/cmd/answer:answer_lib"
 
 # Each control's library and patch, and the packages of _COMMAND that it builds again. No archive is
-# built here, so a patch need not apply to its library.
+# built here, so a library need not exist and a patch need not apply to it.
 _CONTROLS = {
     "command": (_COMMAND, "change-answer.patch", ["answer_lib"]),
     "same_command": (_COMMAND, "noop.patch", ["answer_lib"]),
     "imported_library": ("//bazel/controltest/fixture:fixture", "change-answer.patch", ["answer_lib", "fixture"]),
     "test_source": ("//bazel/controltest/fixture:fixture_test", "change-test.patch", []),
+    "below_command": ("//bazel/controltest/fixture/cmd/answer/part:part", "change-answer.patch", ["answer_lib", "fixture"]),
+    "command_named_as_library": ("//bazel/controltest/cmd/fixture:fixture_lib", "change-answer.patch", []),
 }
 
 def _controls_transition_impl(_settings, _attr):
