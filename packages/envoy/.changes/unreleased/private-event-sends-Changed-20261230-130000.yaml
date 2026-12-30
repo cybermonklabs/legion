@@ -9,8 +9,8 @@ body: |-
 
   An event written while its project was private never goes out on a public subject, also not when it
   is sent, or sent again, after the project is public again. A message, a mention or a role's copy for
-  one session goes on that session's own subject, and the listener hands it over by what the project is
-  at that time. An event written while its project was public goes out as the project is at the send.
+  one session goes on that session's own subject, and the listener judges it by its list of private
+  projects at that time. An event written while its project was public goes out as the project is at the send.
   Migration `20261230160000` adds the column
   `events.private_at_write`, which says what the project was; it is empty for the events that Dispatch
   stored before, and such an event goes out in public only where its project never changed its

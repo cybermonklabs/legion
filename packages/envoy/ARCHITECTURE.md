@@ -759,8 +759,9 @@ The three share one module, which pins their dependency versions, and one image;
   An event that does not say what its project was, as one that an earlier build wrote, goes out in public only where the project never had a switch.
   A session whose broker token does not name the project gets no event that was written in private on the subject of its issue, project or document, and no record that was written in private, also after the project is public again.
   The daemon of another project does not read the private lane, so it gets no such event either; the event of the switch to public is public.
-  A copy addressed to one session, as a message, a mention and a role's forward are, goes on that session's own subject, and the listener judges it by the project's visibility when it hands the copy over (`privateFrameVerdict`).
-  So a session whose token does not name the project can get such a copy once the project is public again, when it can read the message in Dispatch as well.
+  A copy addressed to one session, as a message, a mention and a role's forward are, goes on that session's own subject, and a listener judges it by its list of private projects when it hands the copy over (`privateFrameVerdict`).
+  So a session whose token does not name the project can get such a copy once the project is public again.
+  An edge listener asks for the project in the token in either case.
   The outbox makes its reading after the batch was read, and one reading serves sends for 5 seconds.
   Each reading has a bus window of its own, which writes nothing past those 5 seconds; the outbox then reads again, and an event whose readings expire three times waits with no attempt counted.
   So a send can still go out in public up to 5 seconds after its project turned private.
