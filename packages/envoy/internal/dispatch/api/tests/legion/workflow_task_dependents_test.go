@@ -437,18 +437,24 @@ func TestRemovedDependencyNotifiesTheRetainedPlanHolder(t *testing.T) {
 	for range 2 {
 		apitest.WantStatus(t, "remove the target", tour.Serve(producer.Selection(t, planID, 2, apitest.GraphTask("retained"))), http.StatusOK)
 	}
-	var targets []string
-	if err := tour.Database.Pool.QueryRow(t.Context(), `
-		select coalesce(array_agg(d.target order by e.id), '{}')
+	type notice struct{ Issue, Target string }
+	rows, err := tour.Database.Pool.Query(t.Context(), `
+		select e.issue_key, d.target
 		from events e join delivery_intents d on d.event_id = e.id
-		where e.issue_key = $1 and e.type = 'comment.created' and e.id > $2
+		where e.issue_key = any($1) and e.type = 'comment.created' and e.id > $2
 		  and e.payload->>'body' like '%' || $3 || '%'
-	`, waiting.Issue.Key, taken, producer.Need("target")).Scan(&targets); err != nil {
+		order by e.id
+	`, []string{waiting.Issue.Key, holder.Issue.Key}, taken, producer.Need("target"))
+	if err != nil {
 		t.Fatal(err)
 	}
-	want := "role:" + api.LegionRoleTokenOfForTest(holder.Issue.Key, "architect")
-	if len(targets) != 1 || targets[0] != want {
-		t.Fatalf("the removal left durable notice targets %v, want only the original grant holder's architect %s", targets, want)
+	notices, err := pgx.CollectRows(rows, pgx.RowToStructByPos[notice])
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := notice{Issue: holder.Issue.Key, Target: "role:" + api.LegionRoleTokenOfForTest(holder.Issue.Key, "architect")}
+	if len(notices) != 1 || notices[0] != want {
+		t.Fatalf("the removal left durable notices %+v, want one on the private team's own issue to the original grant holder's architect %+v", notices, want)
 	}
 	current := testserver.ReadDependencyWorkflow(t, waiting.TaskWorkflowRig)
 	if current.PlanCustody.Attempt != grant.Attempt || len(current.Tasks) != 1 || current.Tasks[0].Ready {

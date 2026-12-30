@@ -261,12 +261,13 @@ func TestTheBacklogReadsNoStaleRecord(t *testing.T) {
 				deliveryWriteActivate(t, database, mode)
 				seedIssue(t, database, "T-1", new("session:s1"))
 				seedSecondIssue(t, database, "T-9")
-				event := appendEvent(t, database, events.NewBroker(), model.Event{
+				broker := events.NewBroker()
+				if tc.marked {
+					broker.RecordRecipients()
+				}
+				event := appendEvent(t, database, broker, model.Event{
 					IssueKey: new("T-1"), Type: "issue.updated", Actor: backlogAlice, Payload: map[string]any{"changed": []string{"status"}},
 				})
-				if !tc.marked {
-					unmark(t, database, event.ID)
-				}
 				deps := withHeldRoles(Deps{Store: database, Broker: events.NewBroker(), Publisher: &recordingPublisher{failures: 1 << 30}})
 				holding(t, deps).scan(t.Context(), unfenced{})
 				requireUnsent(t, deps, "after the record", map[string]int64{sendOwnerTopic: 1, sendSession: 1})

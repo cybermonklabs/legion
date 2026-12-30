@@ -19,12 +19,12 @@ func TestCountEnvelopePreservesPublisherValidationAndRouting(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name, kind, slug string
-		payload         any
-		document        bool
-		record          *recordIssue
-		visibility      string
-		at              time.Time
-		invalid         bool
+		payload          any
+		document         bool
+		record           *recordIssue
+		visibility       string
+		at               time.Time
+		invalid          bool
 	}{
 		{name: "body", kind: "comment.created", payload: map[string]any{"body": strings.Repeat("界", 1635)}},
 		{name: "reply precedence", kind: "comment.created", payload: map[string]any{"reply_to": "thread", "ask_id": "ask"}},
