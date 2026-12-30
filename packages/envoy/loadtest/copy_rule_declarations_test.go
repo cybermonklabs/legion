@@ -53,11 +53,12 @@ var copyOpenInventory []string
 // its own migrated database. Every table and column has a class, and no rule names one that neither
 // that server nor this branch's newest schema holds, except for the open entries of
 // copyOpenInventory, which it holds to the letter. The scrub updates a row by its rule's PKCols, so
-// those are the table's primary key, or the columns of a unique constraint where it has none. Each
-// column that names a row, an event or a session is mapped for a replica, and the insert of a
-// replica gives each column the server requires. A row is private through the report, the document,
-// the check result or the plan it names, in a private project or on an issue its author alone
-// reads, and a row that names none of them is not.
+// those are the table's primary key, or the columns of a unique constraint where it has none. A row
+// keyed by a pull request, and by no report or attempt of an issue, is kept once, since a replica
+// owns no pull request. Each column that names a row, an event or a session is mapped for a replica,
+// and the insert of a replica gives each column the server requires. A row is private through the
+// report, the document, the check result or the plan it names, in a private project or on an issue
+// its author alone reads, and a row that names none of them is not.
 func TestCopyRulesFitTheTargetServer(t *testing.T) {
 	t.Parallel()
 	target := openFillCompatibilityDatabase(t, "f860341")
@@ -66,7 +67,7 @@ func TestCopyRulesFitTheTargetServer(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Run("classes", func(t *testing.T) {
-		branch := openPersonAnswersSchema(t)
+		branch := openStepOrderSchema(t)
 		branchMeta, err := loadCopyTableMeta(t.Context(), branch.Pool)
 		if err != nil {
 			t.Fatal(err)
@@ -112,6 +113,18 @@ func TestCopyRulesFitTheTargetServer(t *testing.T) {
 			keyed := slices.Equal(named, key) || len(key) == 0 && slices.ContainsFunc(unique[table], func(columns []string) bool { return slices.Equal(named, columns) })
 			if len(named) > 0 && !keyed {
 				t.Errorf("the copy rule of %s names the key %v, and the server's primary key is %v", table, named, key)
+			}
+		}
+	})
+	t.Run("pull requests", func(t *testing.T) {
+		for _, table := range slices.Sorted(maps.Keys(meta)) {
+			rule := copyRules[table]
+			keyedBy := func(columns []string) bool {
+				return slices.ContainsFunc(meta[table].PK, func(name string) bool { return slices.Contains(columns, name) })
+			}
+			numbered := slices.ContainsFunc(meta[table].PK, func(name string) bool { return strings.HasPrefix(meta[table].column(name).UDT, "int") })
+			if rule.replicated() && keyedBy(rule.RepoCols) && numbered && !keyedBy(rule.UUIDCols) {
+				t.Errorf("%s holds one row for a pull request, and each replica repeats it", table)
 			}
 		}
 	})

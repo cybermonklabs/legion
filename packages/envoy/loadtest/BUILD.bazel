@@ -1063,6 +1063,7 @@ go_test(
     data = glob([
         "testdata/newer-schema/*",
         "testdata/person-answers/*",
+        "testdata/step-order/*",
     ]) + ["//packages/envoy:go_tree"],
     deadline = 300,
     embed = [":loadtest_lib"],
@@ -1219,6 +1220,7 @@ go_test(
     data = glob([
         "testdata/newer-schema/*",
         "testdata/person-answers/*",
+        "testdata/step-order/*",
     ]),
     embed = [":loadtest_lib"],
     services = ["postgres"],
@@ -1278,6 +1280,7 @@ go_test(
     data = glob([
         "testdata/newer-schema/*",
         "testdata/person-answers/*",
+        "testdata/step-order/*",
     ]) + ["testdata/fillcompat/f860341/database.sql.gz"],
     embed = [":loadtest_lib"],
     services = ["postgres"],
@@ -1318,6 +1321,7 @@ go_test(
     data = glob([
         "testdata/newer-schema/*",
         "testdata/person-answers/*",
+        "testdata/step-order/*",
     ]) + ["//packages/envoy:go_tree"],
     embed = [":loadtest_lib"],
     services = ["postgres"],
@@ -1338,6 +1342,38 @@ go_test(
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/dispatch/text",
         "//packages/envoy/internal/gosource",
+        "//packages/envoy/internal/testwait",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
+
+go_test(
+    name = "loadtest_copy_step_order_test",
+    size = "small",
+    srcs = [
+        "copy_newer_schema_test.go",
+        "copy_source_test.go",
+        "copy_step_order_test.go",
+        "copy_test_target_test.go",
+        "testmain_test.go",
+    ],
+    data = glob([
+        "testdata/newer-schema/*",
+        "testdata/person-answers/*",
+        "testdata/step-order/*",
+    ]),
+    embed = [":loadtest_lib"],
+    services = ["postgres"],
+    deps = [
+        "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/dispatch/api",
+        "//packages/envoy/internal/dispatch/auth",
+        "//packages/envoy/internal/dispatch/docs",
+        "//packages/envoy/internal/dispatch/events",
+        "//packages/envoy/internal/dispatch/identity",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/peoplestore",
+        "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/testwait",
         "@com_github_jackc_pgx_v5//:pgx",
     ],

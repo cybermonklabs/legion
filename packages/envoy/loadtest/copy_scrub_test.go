@@ -50,7 +50,7 @@ var pgDumpHexByteaRE = regexp.MustCompile(`\\x([0-9a-fA-F]{2,})`)
 // texts, and no other. It copies the newest of copySchemas.
 func TestNoTextOfAPrivateProjectSurvivesTheCopy(t *testing.T) {
 	t.Parallel()
-	database := openPersonAnswersSchema(t)
+	database := openStepOrderSchema(t)
 	ctx := context.Background()
 	handler, stop := newStoppableCopyTestServer(t, database)
 	t.Cleanup(stop)

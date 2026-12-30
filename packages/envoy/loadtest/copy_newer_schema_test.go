@@ -14,8 +14,9 @@ import (
 )
 
 // copySchemas are the schemas a dump of production may hold: this branch's own, the one that
-// Dispatch 58.2.1 leaves, and that one with the table person_answers and the column
-// merge_window_passes.missing_facts of later releases.
+// Dispatch 58.2.1 leaves, that one with the table person_answers and the column
+// merge_window_passes.missing_facts of later releases, and the last with the tables of the
+// continued issue lists, the version pass and the workflow step order.
 var copySchemas = []struct {
 	name          string
 	newer, newest bool
@@ -24,6 +25,7 @@ var copySchemas = []struct {
 	{"this branch's schema", false, false, func(t testing.TB) *store.Store { return storetest.Open(t) }},
 	{"the newer schema", true, false, openNewerSchema},
 	{"the schema with person_answers", true, false, openPersonAnswersSchema},
+	{"the schema with the step order", true, false, openStepOrderSchema},
 }
 
 // openNewerSchema answers a database that also holds the tables, columns, checks and triggers that
@@ -40,6 +42,17 @@ func openPersonAnswersSchema(t testing.TB) *store.Store {
 	t.Helper()
 	database := openNewerSchema(t)
 	applyNewerMigrations(t, database, "testdata/person-answers/*.up.sql")
+	return database
+}
+
+func openStepOrderSchema(t testing.TB) *store.Store {
+	t.Helper()
+	database := openPersonAnswersSchema(t)
+	if _, err := database.Pool.Exec(context.Background(),
+		`do $$ begin create role dispatch_reader nologin; exception when duplicate_object or unique_violation then null; end $$`); err != nil {
+		t.Fatalf("make the role that the server's migrations grant to: %v", err)
+	}
+	applyNewerMigrations(t, database, "testdata/step-order/*.up.sql")
 	return database
 }
 
