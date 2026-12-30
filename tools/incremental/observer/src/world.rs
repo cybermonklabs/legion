@@ -551,19 +551,23 @@ impl World {
         }
     }
 
-    /// Asks which directory is at a path: whether the path itself and each directory on the way to it is a link.
+    /// Asks which directory is at a path: whether the path itself and each directory on the way to it is a link, and where one
+    /// is, the same of the place to which it leads.
     ///
     /// A look at a directory tells its device and its inode, and the C compiler drops the second of two names of one directory by
     /// those: it never looks into it, so no other question stands for that. With no link on either way, two paths are two
     /// directories. A directory that is mounted at two places has no question that says so, and neither has a file with two names.
     fn which(&self, tid: i32, path: &[u8]) {
         let root = self.settings.root.as_os_str().as_encoded_bytes();
-        let is_inside = below(path, root);
         if answer::is_made_up(path) {
             return; // the kernel has one name for each
         }
-        for at in ups(path).take_while(|at| !(is_inside && below(root, at))) {
-            self.itself(tid, at);
+        let to = self.way(tid, path, true);
+        for path in [path, &to.name] {
+            let is_inside = below(path, root);
+            for at in ups(path).take_while(|at| !(is_inside && below(root, at))) {
+                self.itself(tid, at);
+            }
         }
     }
 

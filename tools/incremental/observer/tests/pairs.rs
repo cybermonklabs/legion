@@ -213,6 +213,16 @@ impl Cases {
 
     /// Does a case: each line is `a <order>`, `b <order>` or `both <order>|<order>`. Gives the end of both units.
     fn case(&mut self, orders: &[String], always: bool) -> [End; 2] {
+        self.begun(orders, always, &mut |_, _| {})
+    }
+
+    /// The same, with something else that is done first. It adds what the first unit saw.
+    fn begun(
+        &mut self,
+        orders: &[String],
+        always: bool,
+        first_of_all: &mut dyn FnMut(&mut Worker, &mut Saw),
+    ) -> [End; 2] {
         // What a recorder knows grows with each case.
         if self.many > 0
             && self.many.is_multiple_of(40)
@@ -240,6 +250,11 @@ impl Cases {
         put_back(root, &first);
         assert_eq!(worker.ask(&format!("in {}", root.to_str().expect("a text"))), "ok");
         let mut saw = [Saw::new(), Saw::new()];
+        let units = ["a", "b"].map(|unit| format!("{unit}{}", self.many));
+        for (who, (unit, saw)) in ["a", "b"].iter().zip(units.iter().zip(&mut saw)) {
+            saw.push((format!("begin {unit}"), worker.ask(&format!("{who} begin {unit}"))));
+        }
+        first_of_all(worker, &mut saw[0]);
         let mut ask = |line: &str| {
             let said = worker.ask(line);
             match line.split_once(' ').expect("whose order it is") {
@@ -253,9 +268,6 @@ impl Cases {
                 }
             }
         };
-        let units = ["a", "b"].map(|unit| format!("{unit}{}", self.many));
-        ask(&format!("a begin {}", units[0]));
-        ask(&format!("b begin {}", units[1]));
         orders.iter().for_each(|line| ask(line));
         ask(&format!("a end {}", units[0]));
         ask(&format!("b end {}", units[1]));
@@ -266,6 +278,42 @@ impl Cases {
         let states = [first, files(root)];
         let mut both = seen.into_iter().zip(saw).map(|(seen, saw)| self.end_of(&name, &states, seen, saw, always));
         [both.next().expect("a"), both.next().expect("b")]
+    }
+
+    /// The first unit looks for a file, and the second one makes it once the recorder has let the first one go and before the
+    /// kernel has made its call, if that comes late enough. Then it takes the file away.
+    fn flight(&mut self, slow: &dyn Fn(i32)) -> End {
+        let [mut end, _] = self.begun(&[], false, &mut |worker, saw| {
+            let pid = worker.ask("a pid").parse::<i32>().expect("its number");
+            slow(pid);
+            let idle: libc::sched_param = unsafe { std::mem::zeroed() };
+            assert_eq!(unsafe { libc::sched_setscheduler(pid, libc::SCHED_IDLE, &raw const idle) }, 0);
+            let call = || std::fs::read_to_string(format!("/proc/{pid}/syscall")).unwrap_or_default();
+            let look = format!("{} ", libc::SYS_newfstatat);
+            assert_eq!(worker.ask("go stat r/d1/z"), "ok");
+            let since = std::time::Instant::now();
+            let is_late = || since.elapsed().as_millis() > 200;
+            while !call().starts_with(&look) && !is_late() {}
+            while call().starts_with(&look) && !is_late() {}
+            assert_eq!(worker.ask("b write r/d1/z new"), "ok");
+            saw.push(("stat r/d1/z".to_owned(), worker.ask("hear a")));
+            assert_eq!(worker.ask("b remove r/d1/z"), "ok");
+        });
+        end.alone = [None, None];
+        end
+    }
+
+    /// Does orders of one unit, and gives whether its record still holds once others were done, and what it sees then.
+    fn after(&mut self, orders: &str, change: &str) -> (bool, Saw, Saw) {
+        let [mut end, _] = self.case(&lines(orders), false);
+        let root = self.scratch.at.join("alone");
+        put_back(&root, &before());
+        let change: Saw = lines(change).into_iter().map(|line| (line, String::new())).collect();
+        assert!(self.free.alone(&root, &change).iter().all(|(_, said)| said == "ok"), "{change:?}");
+        let case = format!("case{}", self.many);
+        end.broken[0] = end.facts.iter().filter(|fact| !holds(&case, &root, fact)).cloned().collect();
+        let now = self.free.alone(&root, &end.saw);
+        (end.is_kept(0), end.saw, now)
     }
 
     /// What became of a unit, by what it does alone.
@@ -366,6 +414,9 @@ fn what_another_unit_did_to_ones_own_place_is_not_ones_own() {
         "a write r/d1/x mine; b write r/d1/y 0; a read r/d1/x",
         "b hold r/d1/x; a write r/d1/x mine; b put 0; a read r/d1/x",
         "a remove r/d1/f; b write r/d1/f f; a read r/d1/f",
+        // What it opened held something else for a moment, and has the old content again.
+        "b hold r/d1/f; a open r/d1/f; b cut; a get; b put f",
+        "b hold r/l/f; a sleep 30; a open r/ll/f; b cut; a get; b put f",
         "a remove r/l/f; b write r/d1/f f; a read r/d1/f",
         "a mkdir r/d2/m; a new r/d2/m/p; b rename r/d2/m r/d2/n; a stat r/d2/m/p; b rename r/d2/n r/d2/m; a remove r/d2/m/p; \
          a rmdir r/d2/m",
@@ -398,6 +449,68 @@ fn units_that_find_what_they_left_are_kept() {
             assert!(end.is_kept(0), "{unit} is not kept: {orders:?}: {:?} {:?}", end.gaps, end.broken[0]);
         }
     }
+}
+
+/// A look at a directory tells its number, and the C compiler drops the second of two include directories that have the same one.
+#[test]
+fn a_unit_is_not_kept_where_two_directories_are_one_now_or_one_is_two() {
+    let mut cases = Cases::new("pairs-which");
+    for (orders, change) in [
+        ("a same r/d1 r/l", "remove r/l; symlink d2 r/l"),
+        ("a same r/d1 r/ll", "remove r/l; symlink d2 r/l"),
+        ("a same r/d1/s r/l/s", "remove r/l; symlink d2 r/l; mkdir r/d2/s"),
+        ("a same r/d1 r/d2", "rmdir r/d2; symlink d1 r/d2"),
+        ("a mkdir r/d2/s; a same r/d1/s r/d2/s; a rmdir r/d2/s", "rmdir r/d2; symlink l r/d2; rename r/d1/s r/d1/t"),
+        ("a stat r/d1; a lstat r/d2; a same r/d1 r/d2", "rmdir r/d2; symlink d1 r/d2"),
+    ] {
+        let (is_kept, saw, now) = cases.after(orders, change);
+        assert_ne!(saw, now, "it shows nothing: {orders}, {change}");
+        assert!(!is_kept, "kept wrongly: {orders}, {change}: {saw:?}");
+    }
+    let (is_kept, saw, now) = cases.after("a same r/d1 r/l; a same r/d1 r/d2", "write r/d2/z new");
+    assert_eq!((is_kept, &saw), (true, &now));
+}
+
+/// The kernel makes a call only some time after the recorder has let its thread go. What another unit changes in between is not
+/// in the answer, and may be in what the call gives.
+///
+/// Here that takes long: the unit runs only when its processor has nothing else to do, and a thread of this test keeps it busy.
+#[test]
+fn a_look_that_was_let_go_and_is_not_made_yet_is_uncertain() {
+    let mut cases = Cases::new("pairs-flight");
+    let mut set: libc::cpu_set_t = unsafe { std::mem::zeroed() };
+    assert_eq!(unsafe { libc::sched_getaffinity(0, size_of_val(&set), &raw mut set) }, 0);
+    let last =
+        (0..libc::CPU_SETSIZE as usize).rfind(|one| unsafe { libc::CPU_ISSET(*one, &set) }).expect("a processor");
+    let pin = |pid: i32| unsafe {
+        let mut one: libc::cpu_set_t = std::mem::zeroed();
+        libc::CPU_SET(last, &mut one);
+        assert_eq!(libc::sched_setaffinity(pid, size_of_val(&one), &raw const one), 0);
+    };
+    let is_over = std::sync::atomic::AtomicBool::new(false);
+    let (mut met, mut wrong, mut tries) = (0, Vec::new(), 0);
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            pin(0);
+            while !is_over.load(std::sync::atomic::Ordering::Relaxed) {
+                std::hint::spin_loop();
+            }
+        });
+        while met < 2 && tries < 200 {
+            tries += 1;
+            let end = cases.flight(&pin);
+            if end.saw[1].1 != "nothing" {
+                met += 1;
+                if end.is_kept(0) {
+                    wrong.push(format!("{:?}: {:?}", end.saw, end.facts));
+                }
+            }
+        }
+        is_over.store(true, std::sync::atomic::Ordering::Relaxed);
+    });
+    println!("{met} of {tries} looks saw what came after their answer");
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    assert!(met > 0, "in {tries} tries no look came late, so this shows nothing");
 }
 
 /// Numbers that look like chance and are the same each time.
@@ -443,11 +556,12 @@ impl Around<'_> {
             6..=7 => format!("lstat {to}"),
             8..=12 => format!("read {to}"),
             13 => format!("readlink {to}"),
-            14..=15 => format!("list {up}/{}", chance.one(&["d1", "l", "d1/s", "l/s", "d1/t", "d2"])),
+            14 => ["cut", "get", "get"][chance.of(3)].to_owned(),
+            15 => format!("list {up}/{}", chance.one(&["d1", "l", "d1/s", "l/s", "d1/t", "d2"])),
             16 => format!("may {to}"),
             17..=20 => format!("write {to} {}", chance.one(&["0", "1", "f", "n"])),
             21 => format!("append {to} 1"),
-            22 => format!("new {to}"),
+            22 => format!("{} {to}", chance.one(&["new", "open"])),
             23 => format!("hold {to}"),
             24 => format!("put {}", chance.one(&["0", "1", "f"])),
             25..=28 => format!("remove {to}"),

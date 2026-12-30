@@ -2,7 +2,7 @@
 //!
 //! At each line `in <directory>` it makes two processes, the units `a` and `b`, which work in that directory. A line
 //! `a <order>` or `b <order>` goes to one of them, and `both <order>|<order>` to the two at once. The answer is what it saw, or
-//! the two answers with a `|` between them.
+//! the two answers with a `|` between them. `go <order>` gives the first one an order and does not wait for it, and `hear a` does.
 //!
 //! An order is one call, or a few, with nothing beside it: what a unit says it saw is all that its result can rest on.
 
@@ -10,6 +10,7 @@ use std::ffi::CString;
 use std::fs::File;
 use std::io::{BufRead, Read, Write};
 use std::os::fd::FromRawFd;
+use std::os::unix::fs::MetadataExt;
 use std::path::PathBuf;
 
 fn error() -> String {
@@ -54,8 +55,21 @@ fn close(file: i32) {
     unsafe { libc::close(file) };
 }
 
-/// Does one order and says what it saw. `held` is the file that it has open since an earlier one.
-fn does(order: &str, held: &mut Option<i32>) -> String {
+/// The files that a unit has open since an earlier order.
+#[derive(Default)]
+struct Open {
+    to_write: Option<i32>,
+    to_read: Option<i32>,
+}
+
+fn get(file: i32) -> String {
+    let mut what = [0u8; 256];
+    let size = unsafe { libc::read(file, what.as_mut_ptr().cast(), what.len()) };
+    if size < 0 { error() } else { format!("{:?}", String::from_utf8_lossy(&what[..size as usize])) }
+}
+
+/// Does one order and says what it saw.
+fn does(order: &str, held: &mut Open) -> String {
     let words: Vec<&str> = order.split(' ').collect();
     let path = words.get(1).copied().unwrap_or("");
     let other = words.get(2).copied().unwrap_or("");
@@ -73,15 +87,28 @@ fn does(order: &str, held: &mut Option<i32>) -> String {
                 _ => error(),
             }
         }
-        "read" => open(path, libc::O_RDONLY).map_or_else(
-            |error| error,
-            |file| {
-                let mut what = [0u8; 256];
-                let size = unsafe { libc::read(file, what.as_mut_ptr().cast(), what.len()) };
+        "read" => match open(path, libc::O_RDONLY) {
+            Ok(file) => {
+                let what = get(file);
                 close(file);
-                if size < 0 { error() } else { format!("{:?}", String::from_utf8_lossy(&what[..size as usize])) }
-            },
-        ),
+                what
+            }
+            Err(error) => error,
+        },
+        // The same in two parts. No call of the second one stops.
+        "open" => match open(path, libc::O_RDONLY) {
+            Ok(file) => {
+                held.to_read.replace(file).into_iter().for_each(close);
+                "ok".to_owned()
+            }
+            Err(error) => error,
+        },
+        "get" => held.to_read.map_or_else(|| "none".to_owned(), get),
+        // Whether two paths lead to one thing, by its number.
+        "same" => {
+            let number = |path: &str| std::fs::metadata(path).map(|there| (there.dev(), there.ino())).ok();
+            if number(path) == number(other) { "same".to_owned() } else { "two".to_owned() }
+        }
         "list" => match std::fs::read_dir(path) {
             Ok(names) => {
                 let mut names: Vec<String> =
@@ -118,22 +145,23 @@ fn does(order: &str, held: &mut Option<i32>) -> String {
         // Opens it and keeps it open, to write to it later. No call of that stops.
         "hold" => match open(path, libc::O_WRONLY) {
             Ok(file) => {
-                held.replace(file).into_iter().for_each(close);
+                held.to_write.replace(file).into_iter().for_each(close);
                 "ok".to_owned()
             }
             Err(error) => error,
         },
-        "put" => match held {
+        "cut" | "put" => match held.to_write {
             Some(file) => {
                 unsafe {
-                    libc::ftruncate(*file, 0);
-                    libc::lseek(*file, 0, libc::SEEK_SET);
+                    libc::ftruncate(file, 0);
+                    libc::lseek(file, 0, libc::SEEK_SET);
                 }
-                put(*file, path);
+                put(file, path);
                 "ok".to_owned()
             }
             None => "none".to_owned(),
         },
+        "pid" => std::process::id().to_string(),
         "remove" => word(unsafe { libc::unlink(text(path).as_ptr()) }),
         "rmdir" => word(unsafe { libc::rmdir(text(path).as_ptr()) }),
         "mkdir" => word(unsafe { libc::mkdir(text(path).as_ptr(), 0o755) }),
@@ -212,7 +240,7 @@ fn line(from: &mut File) -> Option<String> {
 }
 
 fn work(mut orders: File, mut answers: File) {
-    let mut held = None;
+    let mut held = Open::default();
     answers.write_all(b"ready\n").expect("somebody hears it");
     while let Some(order) = line(&mut orders) {
         let said = does(&order, &mut held);
@@ -238,6 +266,11 @@ fn main() {
         let [a, b] = both.as_mut().expect("a directory first");
         let said = match who {
             "in" => "ok".to_owned(),
+            "go" => {
+                a.send(orders);
+                "ok".to_owned()
+            }
+            "hear" => a.hear(),
             "a" => {
                 a.send(orders);
                 a.hear()
