@@ -36,6 +36,8 @@ import (
 
 const issueKeyCensusFile = "../../testdata/issue_key_census.txt"
 
+const issueKeyCensusInputsFile = "../../testdata/issue_key_census_inputs.txt"
+
 const issueKeyPathType = "path"
 
 const issueKeyMarkRoute = http.MethodPatch + " /api/v2/me/marks/{kind}/{id}"
@@ -147,7 +149,8 @@ func TestTheIssueKeyCensusPartsHoldEveryRow(t *testing.T) {
 			}
 		}
 	}
-	wanted := issueKeyRows(t, tour.Served, readIssueKeyCensus(t))
+	wanted, read := issueKeyRows(t, tour.Served, readIssueKeyCensus(t))
+	checkIssueKeyCensusInputs(t, read)
 	for _, name := range slices.Sorted(maps.Keys(wanted)) {
 		if !held[name] {
 			t.Errorf("no census part runs a row for %s, which the census records as taking an issue key", name)
@@ -370,14 +373,17 @@ func (u *unbornIssues) Run(t *testing.T, served *api.ServerForTest, row issueKey
 	what := row.Name() + " naming " + unborn
 	answer := apitest.AnsweredAtOnce(t, window.hold, handler, pid, sending, what)
 	var answered struct {
-		Code  string `json:"code"`
-		Error string `json:"error"`
-		ID    string `json:"id"`
+		Code   string `json:"code"`
+		Error  string `json:"error"`
+		ID     string `json:"id"`
+		Reason string `json:"reason"`
 	}
 	_ = json.Unmarshal(answer.Body.Bytes(), &answered)
 	switch {
 	case answer.Code != row.status || row.code != "" && answered.Code != row.code:
 		t.Fatalf("%s answered %d %s, want %d %s", what, answer.Code, answer.Body.String(), row.status, row.code)
+	case row.reason != "" && answered.Reason != row.reason:
+		t.Fatalf("%s answered %d %s, want the reason %q", what, answer.Code, answer.Body.String(), row.reason)
 	case row.namesKey && !window.key.in(answered.Error):
 		t.Fatalf("%s answered %d %s, whose message does not name %s", what, answer.Code, answer.Body.String(), unborn)
 	}
@@ -402,6 +408,7 @@ type issueKeyRow struct {
 	field    string
 	status   int
 	code     string
+	reason   string
 	namesKey bool
 	valid    bool
 	setup    func(t *testing.T, tour *testserver.RouteTour, unborn string) testserver.TourRequest
@@ -412,16 +419,18 @@ type issueKeyRow struct {
 
 func (row issueKeyRow) Name() string { return row.route + " " + row.field }
 
-func issueKeyRows(t *testing.T, served *api.ServerForTest, census map[string]map[string]string) map[string]bool {
+func issueKeyRows(t *testing.T, served *api.ServerForTest, census map[string]map[string]string) (map[string]bool, map[string]bool) {
 	t.Helper()
-	wanted := map[string]bool{}
+	wanted, read := map[string]bool{}, map[string]bool{}
 	seen := map[string]map[string]bool{}
 	var unclassified []string
+	writes := 0
 	for _, route := range api.ServerRoutesForTest(served) {
 		name := route.Method + " " + route.Pattern
 		if route.Method == http.MethodGet {
 			continue
 		}
+		writes++
 		classify := func(typeName, path, field string) {
 			if seen[typeName] == nil {
 				seen[typeName] = map[string]bool{}
@@ -444,11 +453,19 @@ func issueKeyRows(t *testing.T, served *api.ServerForTest, census map[string]map
 			classify(issueKeyPathType, literal+"/"+segment, segment)
 		}
 		for _, typ := range requestTypesOf(route) {
-			for _, path := range requestJSONPaths(typ) {
+			for _, path := range requestJSONPaths(typ, read) {
 				classify(typ.String(), path, path)
 			}
 		}
 	}
+	pairs := 0
+	for _, paths := range seen {
+		pairs += len(paths)
+	}
+	if writes == 0 || pairs == 0 {
+		t.Fatalf("the issue key census read %d write routes and %d request-type/path pairs, so it judged nothing", writes, pairs)
+	}
+	t.Logf("the issue key census read %d write routes and %d distinct request-type/path pairs", writes, pairs)
 	for typeName, paths := range census {
 		for path := range paths {
 			if !seen[typeName][path] {
@@ -460,7 +477,7 @@ func issueKeyRows(t *testing.T, served *api.ServerForTest, census map[string]map
 	for _, line := range slices.Compact(unclassified) {
 		t.Errorf("%s: %s records this field neither as taking an issue key nor as taking none", line, issueKeyCensusFile)
 	}
-	return wanted
+	return wanted, read
 }
 
 func requestTypesOf(route core.ApiRouteForTest) []reflect.Type {
@@ -481,13 +498,14 @@ var (
 	textUnmarshaler = reflect.TypeFor[encoding.TextUnmarshaler]()
 )
 
-func requestJSONPaths(typ reflect.Type) []string {
+func requestJSONPaths(typ reflect.Type, read map[string]bool) []string {
 	var paths []string
 	var walk func(typ reflect.Type, prefix string, inside []reflect.Type)
 	walk = func(typ reflect.Type, prefix string, inside []reflect.Type) {
 		for typ.Kind() == reflect.Pointer {
 			typ = typ.Elem()
 		}
+		read[typ.PkgPath()] = true
 		decodesJSON := reflect.PointerTo(typ).Implements(jsonUnmarshaler)
 		decodesText := !decodesJSON && reflect.PointerTo(typ).Implements(textUnmarshaler)
 		switch {
@@ -566,6 +584,46 @@ func readIssueKeyCensus(t *testing.T) map[string]map[string]string {
 		t.Fatalf("read the census: %v", err)
 	}
 	return census
+}
+
+func checkIssueKeyCensusInputs(t *testing.T, read map[string]bool) {
+	t.Helper()
+	const apiDirectory = "packages/envoy/internal/dispatch/api"
+	apiPackage := reflect.TypeFor[api.ServerForTest]().PkgPath()
+	module, inEnvoy := strings.CutSuffix(apiPackage, strings.TrimPrefix(apiDirectory, "packages/envoy/"))
+	if !inEnvoy {
+		t.Fatalf("the api package %s is not at %s", apiPackage, apiDirectory)
+	}
+	walked := map[string]bool{}
+	for importPath := range read {
+		if importPath == apiPackage || strings.HasPrefix(importPath, apiPackage+"/") {
+			continue
+		}
+		if relative, inTree := strings.CutPrefix(importPath, module); inTree {
+			walked["packages/envoy/"+relative] = true
+		}
+	}
+	content, err := os.ReadFile(issueKeyCensusInputsFile)
+	if err != nil {
+		t.Fatalf("read the census inputs: %v", err)
+	}
+	listed := map[string]bool{}
+	for line := range strings.Lines(string(content)) {
+		if line = strings.TrimSpace(line); line != "" && !strings.HasPrefix(line, "#") {
+			listed[line] = true
+		}
+	}
+	t.Logf("the issue key census read request types of %d packages outside %s", len(walked), apiDirectory)
+	for _, directory := range slices.Sorted(maps.Keys(walked)) {
+		if !listed[directory] {
+			t.Errorf("%s does not list %s, whose types a write route's request holds", issueKeyCensusInputsFile, directory)
+		}
+	}
+	for _, directory := range slices.Sorted(maps.Keys(listed)) {
+		if !walked[directory] {
+			t.Errorf("%s lists %s, whose types no write route's request holds", issueKeyCensusInputsFile, directory)
+		}
+	}
 }
 
 func projectOfKey(t *testing.T, key string) string {
@@ -768,6 +826,10 @@ func issueKeyBodyRows() []issueKeyRow {
 		valid(answered(taskImport, "attempts[].report.issue", http.StatusConflict, "RUN_REPORT_CONFLICT", taskImportBase, imported("attempts.0.report.issue", "$"))),
 		valid(answered(taskImport, "attempts[].prepared_placement.place_key", http.StatusConflict, "RUN_REPORT_CONFLICT", taskImportBase, imported("attempts.1.prepared_placement.place_key", "$"))),
 		valid(answered(taskImport+"/continuation", "attempt.report.issue", http.StatusConflict, "RUN_REPORT_CONFLICT", taskContinuationBase, setting(map[string]any{"attempt.report.issue": "$"}))),
+		valid(answered(taskImport+"/continuation", "attempt.launches[].placement.place_key", http.StatusConflict, "RUN_REPORT_CONFLICT", taskContinuationBase,
+			setting(map[string]any{"attempt.launches.0.placement.place_key": "legion/$"}))),
+		issueKeyRow{route: "POST /api/v2/issues/{key}/workflow/prepared-pull-check", field: "branch", status: http.StatusOK, reason: "branch_not_owned",
+			base: preparedPullBranchBase, mutate: setting(map[string]any{"branch": "legion/$.d"})},
 	)
 	now := time.Now().UTC().Format(time.RFC3339)
 	for route, through := range map[string]string{
@@ -956,6 +1018,30 @@ func taskContinuationBase(t *testing.T, tour *testserver.RouteTour, _ core.ApiRo
 	request := testserver.OutageByItsDaemon(t, tour, project, nil)
 	continuation := testserver.PrepareTaskContinuation(t, testserver.TaskWorkflowRig{RouteTour: tour, Issue: issue, Daemon: request.As}, "session-earlier-tester", true, true)
 	request.Path, request.Body = map[string]string{"key": issue.Key}, continuation.Body(continuation.Attempt)
+	return project, request
+}
+
+func preparedPullBranchBase(t *testing.T, tour *testserver.RouteTour, route core.ApiRouteForTest) (string, testserver.TourRequest) {
+	t.Helper()
+	project, request := fromStep("", pathIssueProject)(t, tour, route)
+	key := request.Path["key"]
+	rig := testserver.TaskWorkflowRig{RouteTour: tour, Issue: apitest.TourIssue{Key: key}, Daemon: request.As}
+	rig.ServeRepositoryRead(apitest.PreparedFixtureRepo)
+	testserver.SetDefaultRepository(t, tour.Handler, project, apitest.PreparedFixtureRepo)
+	tour.Github.Answer(http.MethodGet, "/repos/"+apitest.PreparedFixtureRepo+"/pulls", func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprint(w, "[]")
+	})
+	plan := testserver.CreateIssueDocument(t, tour.Handler, key, "plan.md", "A legacy plan.")
+	testserver.AwaitSettled(t, tour.Database, plan.ID)
+	apitest.WantStatus(t, "select a legacy plan with the task of the branch", rig.Call(t, http.MethodPut, "/plans/"+uuid.NewString(), rig.Daemon, map[string]any{
+		"source": "owner", "artifact_id": plan.ID, "version": 1, "generation": 1,
+		"tasks": []map[string]any{{"id": "d", "steps": []string{"implementer"}}},
+	}), http.StatusOK)
+	checked := apitest.DecodeBody[api.PreparedPullCheckResultForTest](t, apitest.WantStatus(t, "check the branch of the existing issue",
+		tour.Send(t, route, request, ""), http.StatusOK))
+	if checked.Reason != "pull_missing" {
+		t.Fatalf("the branch of the existing issue should pass its owner check and reach the pull lookup, got %+v", checked)
+	}
 	return project, request
 }
 

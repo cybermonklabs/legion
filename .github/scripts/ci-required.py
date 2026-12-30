@@ -31,6 +31,9 @@ CHANGELOG_TEST = '//:changelog_fragments_test'
 DEMOTION_EXCEPTIONS = set()
 
 DISPATCH = 'packages/envoy/internal/dispatch'
+DISPATCH_API = DISPATCH + '/api'
+CENSUS = DISPATCH_API + '/tests/issues'
+CENSUS_INPUTS = DISPATCH_API + '/testdata/issue_key_census_inputs.txt'
 FENCE = DISPATCH + '/legion/fencemodel'
 OUTBOX = DISPATCH + '/outbox'
 FENCE_INPUTS = {FENCE, 'tests/models', *(DISPATCH + '/' + name for name in (
@@ -117,15 +120,28 @@ def owners(base, head):
     return changed_inputs(base, head)[:5]
 
 
-def model_targets(changed, definitions):
+def census_inputs(base):
+    entry = git('ls-tree', '--full-tree', '-z', base, '--', CENSUS_INPUTS)
+    if not entry:
+        return set()
+    if entry.split()[0] not in ('100644', '100755'):
+        sys.exit(f'Expected a regular file at {CENSUS_INPUTS}')
+    lines = git('show', f'{base}:{CENSUS_INPUTS}').splitlines()
+    return {line.strip() for line in lines if line.strip() and not line.startswith('#')}
+
+
+def additional_tests(changed, definitions, census):
     targets = {}
     if changed & FENCE_INPUTS:
         targets[FENCE] = {'formal_model_dispatch_fence'}
     if 'tests/models' in changed or any(name == OUTBOX or name.startswith(OUTBOX + '/') for name in changed):
         targets[OUTBOX] = PUBLISH_ORDER
+    if changed & census or any(name == DISPATCH_API or name.startswith(DISPATCH_API + '/')
+                               and not name.startswith(DISPATCH_API + '/tests/') for name in changed):
+        targets[CENSUS] = {'issue_key_census_test'}
     for package in targets.keys() & definitions.keys():
         if definitions[package] not in ('100644', '100755'):
-            sys.exit(f'No regular BUILD file for model package {package!r}')
+            sys.exit(f'No regular BUILD file for test package {package!r}')
     return {f'//{package}:{target}' for package in targets.keys() & definitions.keys() for target in targets[package]}
 
 
@@ -177,9 +193,9 @@ def vet_native_modules(modules, paths, status_pipe):
                 sys.exit(f'go list found no packages in {module}')
 
 
-def query_labels(packages, mode, *, cwd=None, models=(), extra_test=None, gazelle=False):
+def query_labels(packages, mode, *, cwd=None, additional=(), extra_test=None, gazelle=False):
     changed = packages
-    packages = packages | {label[2:].partition(':')[0] for label in models}
+    packages = packages | {label[2:].partition(':')[0] for label in additional}
     patterns = [f'//{package}:*' for package in sorted(packages)]
     if extra_test is not None:
         patterns.append(extra_test)
@@ -219,7 +235,7 @@ def query_labels(packages, mode, *, cwd=None, models=(), extra_test=None, gazell
             labels.add(label)
         elif entry['type'] == 'RULE' and rule['ruleClass'].endswith('_test'):
             tags = [attr for attr in rule.get('attribute', []) if attr['name'] == 'tags']
-            if (package in changed or label in models or extra) and not any(
+            if (package in changed or label in additional or extra) and not any(
                 'manual' in attr.get('stringListValue', []) for attr in tags
             ):
                 labels.add(label)
@@ -230,11 +246,11 @@ def query_labels(packages, mode, *, cwd=None, models=(), extra_test=None, gazell
     return labels
 
 
-def base_tests(base, packages, models, gazelle):
+def base_tests(base, packages, additional, gazelle):
     workspace = os.environ.get('GITHUB_WORKSPACE')
     if not workspace or git('-C', workspace, 'rev-parse', 'HEAD').strip() != base:
         sys.exit('GITHUB_WORKSPACE does not match the comparison base')
-    return query_labels(packages, 'required', cwd=workspace, models=models, gazelle=gazelle) - KNOWN_FAILURES
+    return query_labels(packages, 'required', cwd=workspace, additional=additional, gazelle=gazelle) - KNOWN_FAILURES
 
 
 def check_demotions(missing, packages):
@@ -262,14 +278,15 @@ def workspace_changed(base, head):
 def select(base, head, mode='required'):
     status_pipe = vet_status_pipe()
     before, packages, modules, native, paths, old_tree, new_tree, entries, build_changed = changed_inputs(base, head)
-    models, previous = set(), set()
+    additional, previous = set(), set()
     gazelle = mode == 'required' and build_changed
     if mode == 'required':
         changed = before | packages
-        models = model_targets(changed, new_tree)
-        previous = base_tests(base, before, model_targets(changed, old_tree), gazelle)
+        census = census_inputs(base)
+        additional = additional_tests(changed, new_tree, census)
+        previous = base_tests(base, before, additional_tests(changed, old_tree, census), gazelle)
     guard = '//bazel/go:check_go_work_sum' if workspace_changed(base, head) else None
-    labels = query_labels(packages, mode, models=models, extra_test=guard, gazelle=gazelle)
+    labels = query_labels(packages, mode, additional=additional, extra_test=guard, gazelle=gazelle)
     for package in sorted(packages):
         print(f'Changed package: //{package}', file=sys.stderr)
     if mode == 'required':

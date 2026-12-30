@@ -1394,7 +1394,7 @@ api.premortemConvertInput actor.service none
 api.premortemConvertInput dry_run none
 api.premortemConvertInput prevented_by issue
 api.preparedPullCheckInput attempt none
-api.preparedPullCheckInput branch none
+api.preparedPullCheckInput branch issue
 api.preparedPullCheckInput generation none
 api.preparedPullCheckInput head none
 api.preparedPullCheckInput inputs{} none
@@ -2346,7 +2346,7 @@ workflowstore.TaskImportContinuation attempt.inputs[].attests none
 workflowstore.TaskImportContinuation attempt.launches[].agent_key none
 workflowstore.TaskImportContinuation attempt.launches[].binding_id none
 workflowstore.TaskImportContinuation attempt.launches[].number none
-workflowstore.TaskImportContinuation attempt.launches[].placement.place_key none
+workflowstore.TaskImportContinuation attempt.launches[].placement.place_key issue
 workflowstore.TaskImportContinuation attempt.launches[].placement.pull_id none
 workflowstore.TaskImportContinuation attempt.launches[].placement.pull_request none
 workflowstore.TaskImportContinuation attempt.launches[].placement.repository none

@@ -197,6 +197,10 @@ _PARTS = {
             "git",
         ],
     ),
+    "issue_key_census_test": _part(
+        ["issue_key_census"],
+        check = _CASES_CHECK,
+    ),
     # A change of cmd/listener runs this part and no shard.
     "listener_sends_test": _part(
         ["listener_sends"],

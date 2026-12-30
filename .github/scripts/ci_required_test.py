@@ -214,6 +214,61 @@ go_test rule //{root}/store:store_test
         self.assertIn(f'//{package}:unit', self.select(head, rows).stdout.splitlines())
         self.assertNotIn('fencemodel', (self.root / 'query').read_text())
 
+    def test_census_inputs_select_only_the_census_part_from_its_package(self):
+        api = 'packages/envoy/internal/dispatch/api'
+        census = api + '/tests/issues'
+        target = f'//{census}:issue_key_census_test'
+        listed = {
+            'packages/envoy/internal/dispatch/workflowstore/task_import.go',
+            'packages/envoy/dispatchwire/report/task_workflow.go',
+            'packages/envoy/internal/cipher/wire/wire.go',
+            'packages/envoy/internal/dispatch/model/actor.go',
+        }
+        probes = {
+            f'{api}/route_api_v2_issues_{{key}}_tasks_{{task}}_release_open+post.go': True,
+            f'{api}/testdata/issue_key_census.txt': True,
+            f'{api}/core/issue_patch.go': True,
+            f'{api}/apitest/testserver/routes_v2_tour_fixtures.go': True,
+            **dict.fromkeys(sorted(listed), True),
+            f'{census}/issue_key_census_test.go': True,
+            f'{api}/tests/rest/actor_wire_test.go': False,
+            'packages/envoy/internal/dispatch/processes/run.go': False,
+            'packages/envoy/cmd/listener/main.go': False,
+        }
+        packages = {}
+        for path in probes:
+            package = path.rpartition('/')[0].removesuffix('/testdata')
+            packages[path] = package
+            self.write(package + '/BUILD.bazel')
+            self.write(path)
+        self.write(census + '/BUILD.bazel')
+        self.write(api + '/testdata/issue_key_census_inputs.txt',
+                   '# The packages\n\n' + ''.join(path.rpartition('/')[0] + '\n' for path in sorted(listed)))
+        self.base = self.commit()
+        heads = {}
+        for path in probes:
+            self.git('checkout', '-q', '--detach', self.base)
+            self.write(path, 'changed\n')
+            heads[path] = self.commit()
+        for path, selected in probes.items():
+            with self.subTest(path=path):
+                package = packages[path]
+                queried = {package, census} if selected else {package}
+                rows = ''.join(f'source file //{name}:BUILD.bazel\n' for name in sorted(queried))
+                rows += f'go_test rule //{package}:own_test\n'
+                if selected:
+                    rows += f'go_test rule {target}\nsh_test rule //{census}:other_small_test\n'
+                self.git('checkout', '-q', '--detach', heads[path])
+                workspace = self.comparison(rows)
+                try:
+                    labels = self.select(heads[path], rows).stdout.splitlines()
+                finally:
+                    self.git('worktree', 'remove', '--force', str(workspace))
+                self.assertIn(f'//{package}:own_test', labels)
+                self.assertEqual(selected, target in labels)
+                if package != census:
+                    self.assertNotIn(f'//{census}:other_small_test', labels)
+
     def test_shared_model_config_selects_exact_model_families_and_rejects_demotion(self):
         dispatch = 'packages/envoy/internal/dispatch'
         fence = dispatch + '/legion/fencemodel'
