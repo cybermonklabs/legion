@@ -30,8 +30,8 @@ body: |-
   failure. After repairs, it reads the document and its authors again, makes the version once more,
   and keeps the ordinary abandon path if that version is overtaken again. A version whose text is
   rendered again after an install is stored without a document token, so that the next text read
-  answers a token that a conditional edit takes, and an approval, or a request for one, follows it
-  only where its stored text allows that. An issue close that an install overtakes reads its
+  answers a token that a conditional edit takes, and its stored text decides whether an approval
+  carries to it and whether an approval request, which moves to it in any case, keeps its turn. An issue close that an install overtakes reads its
   document again instead, and stores that document's token.
   A version stored before an install still answers that read in its old spelling, with its old token,
   until the document's next edit. A history
