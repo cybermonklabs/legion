@@ -365,6 +365,8 @@ func legionHandoffWindow() time.Duration {
 
 const legionHandedOffDeliveryStatus = "handed_off"
 
+const unjudgedHandoffMaxDeliver = 200
+
 func offerAgentDeliveryToLegion(cfg listenerDeliveryHandlerConfig, message deliveryMessage, item contracts.Envelope, sessionID string) (bool, legionEntryRead) {
 	ctx, cancel := clock.WithShownTimeout(cfg.handoffClock(), context.Background(), cfg.handoffWindow())
 	defer cancel()
@@ -386,7 +388,7 @@ func offerAgentDeliveryToLegion(cfg listenerDeliveryHandlerConfig, message deliv
 			return true, read
 		}
 		metadata := message.metadata
-		if metadata == nil || metadata.NumDelivered >= durableMaxDeliver {
+		if metadata == nil || metadata.NumDelivered >= unjudgedHandoffMaxDeliver {
 			return false, read
 		}
 		delay := handBackDelay
