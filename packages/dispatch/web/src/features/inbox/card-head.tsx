@@ -47,7 +47,7 @@ export function CardHead({
   const lines = stacked ? `gap-y-1 ${wrap ? "pointer-coarse:pt-1 pointer-coarse:pb-0" : ""}` : "";
   const reading = inReadingView ? "min-h-9 max-md:py-0" : "";
   return (
-    <div className="relative @container/askhead">
+    <div className="relative @container/cardhead">
       <div
         className={`relative grid grid-cols-[minmax(0,1fr)_auto] ${wrap || inReadingView ? "items-start" : "items-center"} gap-x-2 rounded-t-lg px-4 py-2 max-md:px-3 ${lines} ${reading} ${dsCardHead}`}
         data-ask-card-actions=""

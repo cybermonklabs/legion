@@ -28,8 +28,9 @@ This package has no `AGENTS.md`.
   Callers map their records to the display values and supply links and action callbacks, so routing, data loading and writes stay in the application.
   The consumer page renders them all.
   `CardHeader` draws the parts of the Dispatch Inbox card's head in the card's order, on one line from 768 px.
-  The theme names each width at which a part of that head gives way as a `--container-card-head-*` size, and `CardHeader` reads the sizes against its `cardhead` container.
-  The Dispatch app renders the few it needs: `Status` from the forms, and `CardHeaderIssueTitle`, `useFittedTitle` and the kind's width measure from the compositions.
+  The theme names each width at which a part of that head gives way as a `--container-card-head-*` size.
+  `CardHeader` and the Dispatch card's own head read these sizes against a container named `cardhead`, so the two heads give way at the same widths.
+  The Dispatch app renders the few it needs: `Status` from the forms, and `CardHeaderIssueTitle`, `useFittedTitle` and `watchCompactKind`, the kind's width measure on a phone, from the compositions.
 
 - `@legion/design/checks` exports functions that read source and built CSS so consumers can test their own code against the design rules.
   The checks flag text whose contrast against its background is too low, and classes or theme tokens missing from the build.

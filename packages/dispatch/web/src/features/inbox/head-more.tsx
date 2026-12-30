@@ -121,7 +121,7 @@ export function AskMoreMenu({
         aria-expanded={open}
         aria-haspopup="menu"
         aria-label={name}
-        className={`${tooltips ? dsGhostControl : dsPageGhostControl} @max-[14rem]/askhead:pointer-fine:px-1`}
+        className={`${tooltips ? dsGhostControl : dsPageGhostControl} @max-[14rem]/cardhead:pointer-fine:px-1`}
         data-ask-more=""
         onClick={(event) => {
           if (!open) event.currentTarget.focus({ preventScroll: true });

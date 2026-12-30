@@ -32,7 +32,7 @@ export const ROW_SNOOZE_SELECTOR = `[${ROW_SNOOZE_ATTRIBUTE}]`;
 
 function SnoozedUntil({ until }: { until: string }): ReactNode {
   return (
-    <span className="@max-[36rem]/askhead:sr-only">
+    <span className="@max-card-head-snooze-date/cardhead:sr-only">
       {isIndefinite(until) ? (
         "Snoozed until you clear it"
       ) : (
@@ -96,7 +96,10 @@ export function SnoozePick({
         {look === "design" ? (
           <span className="inline-flex items-center gap-1">
             <ClockIcon />
-            <span aria-hidden="true" className="max-md:sr-only @max-[40rem]/askhead:sr-only">
+            <span
+              aria-hidden="true"
+              className="max-md:sr-only @max-card-head-snooze-word/cardhead:sr-only"
+            >
               {badge}
             </span>
             <ChevronDownIcon className="max-md:hidden" />
@@ -212,7 +215,9 @@ export function SnoozeControl({
           ) : null}
           <span
             className={
-              look === "design" ? "max-md:sr-only @max-[40rem]/askhead:sr-only" : undefined
+              look === "design"
+                ? "max-md:sr-only @max-card-head-snooze-word/cardhead:sr-only"
+                : undefined
             }
           >
             {pendingLabel ?? "Un-snooze"}

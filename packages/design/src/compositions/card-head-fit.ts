@@ -13,7 +13,7 @@ function wordsRuler(
     context.measureText(words).width + Math.max(0, Array.from(words).length - 1) * spacing;
 }
 
-export function wordsWidth(element: Element, words: string): number | undefined {
+function wordsWidth(element: Element, words: string): number | undefined {
   const context = document.createElement("canvas").getContext("2d");
   return context === null ? undefined : wordsRuler(element, context)(words);
 }
@@ -66,7 +66,7 @@ export function useFittedTitle(
   return { ref, shown };
 }
 
-export interface KindRoom {
+interface KindRoom {
   readonly controls: number;
   readonly headGap: number;
   readonly key: number | undefined;
@@ -77,7 +77,7 @@ export interface KindRoom {
   readonly width: number;
 }
 
-export function kindTakesCompact({
+function kindTakesCompact({
   controls,
   headGap,
   key,
