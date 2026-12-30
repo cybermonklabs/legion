@@ -149,7 +149,7 @@ A few locks keep a shorter bound of their own.
 The section "Lock waits" of [`cmd/dispatch/doc.go`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/cmd/dispatch/doc.go) gives examples of lock statements that keep a shorter bound of their own.
 
 The server's code waits through the store's helpers, such as `store.ExecLockWait` and `store.QueueLockWait`.
-The store's [Lock-wait preparation](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md#lock-wait-preparation) section says when Postgres prepares such a statement, and why that must happen after the default is lifted.
+Preparing a statement can itself wait for a table's lock, so the helpers lift the default before Postgres prepares a statement whose preparation can wait.
 
 ## Migration bounds and the lock watch
 

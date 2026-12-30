@@ -138,11 +138,13 @@ func queueLiftDefaultStatementTimeout(b *pgx.Batch) (restore func()) {
 
 // ExecLockWait runs sql with args in tx, a statement whose only work is to take a lock, with the
 // session's default statement_timeout lifted for that statement alone
-// (queueLiftDefaultStatementTimeout). Known relation-free SQL needs one round trip; other SQL
-// needs two where its part began without a lift (SendBatch). The conservative recognition
-// boundary is documented in store/README.md, "Lock-wait preparation". The save
-// (SaveStatementTimeout) and lift (LiftDefaultStatementTimeout) then run before its prepare.
-// Both forms restore the saved bound (RestoreStatementTimeout) after sql runs. The lock's holder may
+// (queueLiftDefaultStatementTimeout). Known relation-free SQL, which has one of the first two forms
+// that ExecSessionLockWait takes, needs one round trip; other SQL needs two where its part began
+// without a lift (SendBatch). The save (SaveStatementTimeout) and lift
+// (LiftDefaultStatementTimeout) then run before its prepare. Both restore the saved bound
+// (RestoreStatementTimeout) after sql runs. A lock keeps the function names that earlier builds
+// write, such as hashtext with no schema: search_path resolves them, so the same call pinned to
+// pg_catalog can take another key while two builds run. The lock's holder may
 // rightly hold it past the role's default (RoleStatementTimeout) - a block-index pass over a large
 // document holds its owner's lock for tens of seconds - and a wait that default cut would fail a
 // write that succeeds once the holder lets go. The holder's own statements keep their bounds. A
@@ -211,8 +213,8 @@ func QueueLockWait(b *LockBatch, what, sql string, args ...any) *pgx.QueuedQuery
 
 // SendBatch sends b in tx in parts and closes their results in queue order, so each queued
 // callback runs. A part ends after a lift only when it began without a lift in force and the
-// immediately following lock is not known to be relation-free (store/README.md, "Lock-wait
-// preparation"). pgx prepares every statement of a part before executing any of them, so a part
+// immediately following lock is not known to be relation-free (ExecLockWait). pgx prepares every
+// statement of a part before executing any of them, so a part
 // that begins lifted needs no further lift end, even after a restore. Each part carries at most
 // sendBound argument bytes, except for one oversized statement. A size end preserves the lift for
 // the next part's prepares.
@@ -254,11 +256,19 @@ func sessionLockExecutionOnly(sql string) bool {
 
 // ExecSessionLockWait runs sql with args on conn, a statement whose only work is to take a
 // session-level lock, with the session's default statement_timeout lifted for it alone. conn must
-// hold no transaction and sql must fit the closed boundary in store/README.md, "Lock-wait
-// preparation", or exactly match a legacy statement admitted by sessionLockExecutionOnly.
-// Unknown SQL and QueryRewriter arguments are refused before sending anything, without closing
-// the session. The unnamed extended-protocol batch executes the lift before parsing sql and
-// ends with one Sync, so their implicit transaction keeps the lift in force while sql runs.
+// hold no transaction. It takes three forms of sql: a select of one advisory-lock call whose key
+// the catalog alone decides, from literals, parameters cast to pg_catalog's text, int4, int8 or
+// bool, hashtext, hashtextextended, lower, btrim and OPERATOR(pg_catalog.||), with pg_catalog.
+// before each function's and type's name and no from, subquery or row name; a statement of
+// public.owner_lock as this package writes it; and those of sessionLockExecutionOnlyStatements. Any
+// other, and a QueryRewriter argument, is refused before anything is sent, and the session stays
+// open. The forms are this narrow because preparing a statement can itself wait for a relation's
+// lock, through a table reference, a composite type or the resolution of a function's name.
+//
+// It sends the lift and sql unprepared, in one batch that ends with one Sync, so their implicit
+// transaction keeps the lift in force while sql is parsed and runs. pgx prepares the new statements
+// of its own batches before the first of them runs, so there a statement whose preparation waits
+// for a relation's lock would wait under the default.
 //
 // Where the batch fails, the server may still have granted the lock, as when a cancel races the
 // grant, so ExecSessionLockWait closes conn: the session's end frees the lock, and pgxpool destroys

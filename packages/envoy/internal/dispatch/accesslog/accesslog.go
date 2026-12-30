@@ -741,7 +741,7 @@ func NoteToken(ctx context.Context, kind, id, tokenID string) {
 // NoteBrokerToken is Note for a secrets-broker access token naming writer (person, service or
 // results run) and session, the session its requests are charged to: the session the token
 // proves (ciphertoken.Caller.Session), or for a delegated token the session that acts for that
-// one (ciphertoken.Caller.ActingSession, api.brokerTokenActor). When session is non-empty, the
+// one (ciphertoken.Caller.ActingSession, core.BrokerTokenActor). When session is non-empty, the
 // access line writes caller_kind=session caller=<session> credential=broker-token:<writer> and
 // Shares charges the session, while Caller keeps returning (KindBrokerToken, writer) until a later
 // Note replaces the caller (as bearerSessionActor does on writes), so search_records keeps holding
@@ -821,7 +821,7 @@ func ActingSession(ctx context.Context) string {
 }
 
 // WithCaller is ctx for a request the server makes itself for a caller it already resolved, such
-// as an agent's read of a route for its run's person (api's AgentListener.serveRead): that
+// as an agent's read of a route for its run's person (core's AgentListener.serveRead): that
 // request's line names kind and id, and its database time is charged to them, as after Note,
 // where a request no client sent would name no one and be charged to an empty address. A Note on
 // the request replaces that caller, as the last resolution wins on any request.
@@ -887,7 +887,8 @@ func MarkedClosedByClient(ctx context.Context) bool {
 // request's own context has ended canceled: its client ended it while its handler ran
 // (MarkClosedByClient), or net/http did once the handler returned. A context no request made, one
 // Detached masks, and a context.WithoutCancel of the request's context, which carries its line
-// but never ends, answer false, so a statement detached from an ended request runs as any other.
+// but never ends, answer false. A child of such a context that the server cancels itself answers
+// true once the client has left.
 func ClientEnded(ctx context.Context) bool {
 	if ctx.Err() != context.Canceled {
 		return false
