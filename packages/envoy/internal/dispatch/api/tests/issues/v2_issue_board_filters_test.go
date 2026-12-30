@@ -185,7 +185,9 @@ func TestEachBoardFilterAnswersOnlyWhatItsReaderMayRead(t *testing.T) {
 								want[key] = true
 							}
 						}
-						items, total := apitest.FetchAllV2IssuePages(t, send, read.target, 50)
+						items, total := apitest.FetchAllV2IssuePages(t, func(target string) *httptest.ResponseRecorder {
+							return send(targetWith(t, target, "offset", "0"))
+						}, read.target, 50)
 						got := map[string]bool{}
 						for _, item := range items {
 							got[item.Key] = true
