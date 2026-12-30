@@ -649,7 +649,7 @@ dispatch_release_sources.release(
 )
 dispatch_release_sources.release(
     name = "dispatch_upkeep_expanded_source",
-    commit = "969fb0aa51165c0d98fea264b31f077605f845c3",
+    commit = "eecebe3d88bebc6e4ecfafddcb028110d2624b79",
 )
 use_repo(
     dispatch_release_sources,

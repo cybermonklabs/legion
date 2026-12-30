@@ -46,7 +46,7 @@ const (
 	upkeepReleaseBeforeBuildVariable = "DISPATCH_UPKEEP_RELEASE_BEFORE_BUILD"
 	upkeepExpandedBuildVariable      = "DISPATCH_UPKEEP_EXPANDED_BUILD"
 	upkeepReleaseBeforeCommit        = "7b04cd31309fe3873449a0f2284199dc244c3742"
-	upkeepExpandedCommit             = "969fb0aa51165c0d98fea264b31f077605f845c3"
+	upkeepExpandedCommit             = "eecebe3d88bebc6e4ecfafddcb028110d2624b79"
 )
 
 func holdInTransaction(t *testing.T, database *store.Store, statement string) pgx.Tx {
