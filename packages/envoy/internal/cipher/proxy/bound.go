@@ -453,6 +453,9 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 		if legacyPodProof && current.LegacyOwnerUntil.IsZero() {
 			return requests.ErrGrantNotLive
 		}
+		if fence, ok := s.grants.(handoffFence); ok {
+			return fence.AirlockHandoffLive(ctx, map[string]string{connection.GrantID: connection.EnrollmentID, current.GrantID: current.EnrollmentID})
+		}
 		return nil
 	}
 	handoffRefused := false
@@ -1033,6 +1036,13 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 // token, confirmed the token ended, and the broker dropped it (requests.Machine.ScopeTokenRefused),
 // followed by names=, the names whose values this pod dropped with it.
 const scopeTokenDroppedMessage = "airlock: GitHub ended a scope's token, which the broker dropped"
+
+// handoffFence is a GrantSource that waits for the writers of a grant's row before it reads the
+// grant again (requests.Machine.AirlockHandoffLive): the handoff check asks it of the grant a
+// request is handled for and of the grant its connection presented.
+type handoffFence interface {
+	AirlockHandoffLive(ctx context.Context, grants map[string]string) error
+}
 
 // scopeTokenRefuser is a GrantSource that serves each GitHub scope one token, and drops it once
 // GitHub confirms it ended (requests.Machine).

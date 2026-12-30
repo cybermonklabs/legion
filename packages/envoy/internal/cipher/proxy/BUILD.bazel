@@ -100,6 +100,7 @@ go_test(
         "grant_read_bound_test.go",
         "h2_test.go",
         "handoff_direct_call_test.go",
+        "handoff_fence_test.go",
         "handoff_setup_test.go",
         "held_test.go",
         "held_values_test.go",

@@ -878,6 +878,31 @@ func (m *Machine) awaitGrantWriters(ctx context.Context, grantID, enrollmentID s
 	return grantReleaseLive(ctx, tx, grantID, enrollmentID)
 }
 
+// AirlockHandoffLive waits for every writer that holds the row of a grant of grants, which maps
+// each grant id to the enrollment that holds it, such as a revoke that has not committed, and then
+// reads each of those grants again. It answers ErrGrantNotLive unless every grant is unrevoked,
+// unexpired by the database's clock and still held by its enrollment, and that enrollment is
+// unrevoked with a live lease. It writes nothing.
+func (m *Machine) AirlockHandoffLive(ctx context.Context, grants map[string]string) error {
+	tx, err := m.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	ids := slices.Sorted(maps.Keys(grants))
+	for _, id := range ids {
+		if _, err := tx.Exec(ctx, `select 1 from grants where id=$1 for share`, id); err != nil {
+			return err
+		}
+	}
+	for _, id := range ids {
+		if err := grantReleaseLive(ctx, tx, id, grants[id]); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func grantReleaseLive(ctx context.Context, q rowQuerier, grantID, enrollmentID string) error {
 	var live bool
 	err := q.QueryRow(ctx, `select g.enrollment_id=e.id and g.revoked_at is null and (g.expires_at is null or g.expires_at > clock_timestamp())
