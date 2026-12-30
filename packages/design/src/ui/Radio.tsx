@@ -74,13 +74,16 @@ export type RadioProps<Value = string> = Omit<
   BaseRadio.Root.Props<Value>,
   "children" | "className" | "inputRef" | "nativeButton" | "render" | "style"
 > & {
-  readonly detail?: ReactNode;
   readonly label: string;
-};
+} & (
+    | { readonly detail?: ReactNode; readonly labelHidden?: false }
+    | { readonly detail?: never; readonly labelHidden: true }
+  );
 
 export function Radio<Value = string>({
   detail,
   label,
+  labelHidden = false,
   id,
   onKeyDown,
   ...props
@@ -89,34 +92,41 @@ export function Radio<Value = string>({
   const controlId = id ?? ownId;
   const input = useRef<HTMLInputElement>(null);
   const palette = usePaletteMark();
+  const layout = useContext(Layout);
+  const circle = (
+    <BaseRadio.Root<Value>
+      {...props}
+      {...palette}
+      aria-label={labelHidden ? label : props["aria-label"]}
+      className="relative inline-flex size-4 shrink-0 items-center justify-center rounded-full border border-border-choice bg-bg text-primary aria-disabled:cursor-default aria-disabled:opacity-60 data-[checked]:border-primary"
+      data-design-focus=""
+      data-radio-alone={labelHidden ? "" : undefined}
+      id={controlId}
+      inputRef={input}
+      nativeButton
+      onKeyDown={passSendKey<Parameters<NonNullable<typeof onKeyDown>>[0]>((event) => {
+        const composing = isInputMethodKey(event.nativeEvent);
+        if (composing) event.preventBaseUIHandler();
+        onKeyDown?.(event);
+        if (composing || event.key !== "Enter" || event.ctrlKey || event.metaKey) return;
+        if (!event.defaultPrevented && !event.repeat) submitForm(input.current?.form);
+      })}
+      render={<button type="button" />}
+    >
+      <BaseRadio.Indicator
+        {...palette}
+        className="size-2 rounded-full bg-primary forced-colors:bg-[CanvasText]"
+      />
+    </BaseRadio.Root>
+  );
+  if (labelHidden) return circle;
   return (
     <label
       {...palette}
-      className={useContext(Layout) === "list" ? LIST_CHOICE : CHOICE}
+      className={layout === "list" ? LIST_CHOICE : CHOICE}
       htmlFor={controlId}
     >
-      <BaseRadio.Root<Value>
-        {...props}
-        {...palette}
-        className="relative inline-flex size-4 shrink-0 items-center justify-center rounded-full border border-border-choice bg-bg text-primary aria-disabled:cursor-default aria-disabled:opacity-60 data-[checked]:border-primary"
-        data-design-focus=""
-        id={controlId}
-        inputRef={input}
-        nativeButton
-        onKeyDown={passSendKey<Parameters<NonNullable<typeof onKeyDown>>[0]>((event) => {
-          const composing = isInputMethodKey(event.nativeEvent);
-          if (composing) event.preventBaseUIHandler();
-          onKeyDown?.(event);
-          if (composing || event.key !== "Enter" || event.ctrlKey || event.metaKey) return;
-          if (!event.defaultPrevented && !event.repeat) submitForm(input.current?.form);
-        })}
-        render={<button type="button" />}
-      >
-        <BaseRadio.Indicator
-          {...palette}
-          className="size-2 rounded-full bg-primary forced-colors:bg-[CanvasText]"
-        />
-      </BaseRadio.Root>
+      {circle}
       {label}
       {detail === undefined ? null : <> {detail}</>}
     </label>

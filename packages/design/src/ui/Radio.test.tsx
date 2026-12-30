@@ -208,3 +208,47 @@ test("a list of radios can hide its label, which still names it, and draws a rad
   expect(screen.getByRole("radio", { name: "Spec 3 open" })).toBeDefined();
   expect(screen.getByRole("radio", { name: "Plan" })).toBeDefined();
 });
+
+test("a radio with a hidden label draws its circle alone, with the label as its name", () => {
+  const { container } = render(
+    <RadioGroup label="Answer" labelHidden value="ship">
+      <Radio label="Ship it" labelHidden value="ship" />
+    </RadioGroup>
+  );
+  const ship = screen.getByRole("radio", { name: "Ship it" });
+  expect(container.querySelector("label")).toBeNull();
+  expect(container.textContent).toBe("");
+  expect(ship.hasAttribute("data-radio-alone")).toBe(true);
+});
+
+test("a radio with a hidden label takes its caller's rich words as its name, and a press on the chosen one reaches the caller", () => {
+  const presses: string[] = [];
+  render(
+    <RadioGroup
+      defaultValue="wait"
+      label="Answer"
+      labelHidden
+      onValueChange={(value) => presses.push(`chose ${value}`)}
+    >
+      <Radio
+        aria-labelledby="ship-words"
+        data-key="1"
+        label="Ship it"
+        labelHidden
+        onClick={() => presses.push("pressed")}
+        value="ship"
+      />
+      <span id="ship-words">
+        <b>Ship</b> it today
+      </span>
+      <Radio label="Wait" value="wait" />
+    </RadioGroup>
+  );
+  const ship = screen.getByRole("radio", { name: "Ship it today" });
+  expect(ship.dataset["key"]).toBe("1");
+  fireEvent.click(ship);
+  expect(presses).toEqual(["pressed", "chose ship"]);
+  expect(ship.getAttribute("aria-checked")).toBe("true");
+  fireEvent.click(ship);
+  expect(presses).toEqual(["pressed", "chose ship", "pressed"]);
+});
