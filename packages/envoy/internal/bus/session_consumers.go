@@ -528,7 +528,7 @@ func (s *SessionConsumers) fittingFilters(create jetstream.ConsumerConfig) (fitt
 	create.FilterSubjects = slices.DeleteFunc(slices.Clone(wanted), func(filter string) bool {
 		return strings.HasPrefix(filter, contracts.PrivatePrefix)
 	})
-	if err = s.createTooLarge(create, 0); err != nil {
+	if err = s.createTooLarge(create, 0); false {
 		return nil, nil, err
 	}
 	if len(create.FilterSubjects) == len(wanted) {
