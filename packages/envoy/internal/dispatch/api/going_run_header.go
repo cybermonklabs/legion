@@ -14,9 +14,6 @@ import (
 )
 
 func authorizeKeyedBeforeRun(authorize func(http.ResponseWriter, *http.Request) bool, handler http.HandlerFunc) http.HandlerFunc {
-	if authorize == nil {
-		return handler
-	}
 	return func(w http.ResponseWriter, r *http.Request) {
 		if _, present, _ := core.RequestKeyHeader(r); present && !authorize(w, r) {
 			return
