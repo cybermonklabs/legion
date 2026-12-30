@@ -472,12 +472,6 @@ func entryFixtureOf(before, at contractRecords) (entryFixture, error) {
 			change.NoBody = &is.NoBody
 		}
 		change.AddKeyPaths, change.RemoveKeyPaths = setDifferences(was.KeyPaths, is.KeyPaths)
-		if answer == AnswerState && at.Contract < entryNumber(projectReleaseActivityContract) {
-			change.RemoveKeyPaths = slices.DeleteFunc(change.RemoveKeyPaths, func(path string) bool {
-				return strings.HasPrefix(path, "projectRelease.result.sandboxes.*.") &&
-					optionalKeyNoLongerWritten(AnswerState, path)
-			})
-		}
 		for _, path := range keysOfEither(was.Domains, is.Domains) {
 			added, removed := setDifferences(was.Domains[path], is.Domains[path])
 			if len(added) > 0 {
@@ -493,7 +487,7 @@ func entryFixtureOf(before, at contractRecords) (entryFixture, error) {
 				change.RemoveValues[path] = removed
 			}
 		}
-		if change.Change != "" || change.NoBody != nil || change.AddKeyPaths != nil || len(change.RemoveKeyPaths) != 0 ||
+		if change.Change != "" || change.NoBody != nil || change.AddKeyPaths != nil || change.RemoveKeyPaths != nil ||
 			change.AddValues != nil || change.RemoveValues != nil {
 			fixture.Answers = append(fixture.Answers, change)
 		}
@@ -778,6 +772,31 @@ func servedRecordsAt(contract int, served map[shapeKey]answerShape, walked map[s
 	return at
 }
 
+func preserveHistoricalOptionalKeys(before contractRecords, at *contractRecords, fixture entryFixture) {
+	prior := make(map[AnswerID][]string, len(before.Records))
+	for _, record := range before.Records {
+		prior[record.Answer] = record.KeyPaths
+	}
+	changes := make(map[AnswerID]answerChange, len(fixture.Answers))
+	for _, change := range fixture.Answers {
+		changes[change.Answer] = change
+	}
+	for i := range at.Records {
+		record := &at.Records[i]
+		change := changes[record.Answer]
+		if change.Change == changeRemove {
+			continue
+		}
+		paths := setOf(record.KeyPaths)
+		for _, path := range slices.Concat(prior[record.Answer], change.AddKeyPaths) {
+			if optionalKeyNoLongerWritten(record.Answer, path) && !slices.Contains(change.RemoveKeyPaths, path) {
+				paths[path] = true
+			}
+		}
+		record.KeyPaths = slices.Sorted(maps.Keys(paths))
+	}
+}
+
 //nolint:paralleltest // -update and -update-entry write fixtures that other tests read.
 func TestEntryFixtures(t *testing.T) {
 	entries := NumberedEntries()
@@ -843,6 +862,9 @@ func writeEntryFixtures(t *testing.T, entries []NumberedEntry, registered []cont
 				return fmt.Errorf("build the registry of the entries up to %s: %v", name, err)
 			}
 			at := servedRecordsAt(entry.Number, served, walked, upTo.answers, upTo.enumeratedFields)
+			if present && i < len(entries)-1 {
+				preserveHistoricalOptionalKeys(before, &at, fixture)
+			}
 			changes, given := requests[entry.ID]
 			switch {
 			case given:
