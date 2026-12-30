@@ -1,9 +1,13 @@
 //! Starts the work with the filter on it, and holds it until the recorder is ready.
 //!
-//! With seccomp user notification a thread of the recorder has the filter, and the work is a fork of that thread. So
-//! the listener is the recorder's own from the begin: the usual ways to hand one over do not serve here, since
-//! `pidfd_getfd` is refused by the default profile of a container, and to send it over a socket is a call that the new
-//! filter already stops. The thread lives until the work has ended ([`Keeper::end`]).
+//! The work installs the filter itself, and no thread of the recorder ever has it. The C library makes calls of its own while it
+//! holds a lock: it opens a file when it gives memory back for the first time. Where the filter stopped that, the thread that has
+//! to answer it could wait for the same lock, and then all stood still.
+//!
+//! With seccomp user notification the recorder needs the listener that comes with the filter. The usual ways to hand one over
+//! do not serve here, since `pidfd_getfd` is refused by the default profile of a container, and to send it over a socket is a call
+//! that the new filter already stops. So the work shares the recorder's table of descriptors until the listener is in it
+//! ([`fork`]).
 
 use crate::filter::Filter;
 use libc::*;
@@ -13,6 +17,7 @@ use std::io::{Error, Read, Result};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::Path;
+use std::sync::Arc;
 use std::sync::mpsc::{Sender, channel};
 use std::thread::JoinHandle;
 
@@ -21,6 +26,7 @@ const SECCOMP_SET_MODE_FILTER: c_ulong = 1;
 const NEW_LISTENER: c_ulong = 1 << 3;
 const WAIT_KILLABLE: c_ulong = 1 << 5;
 
+const CLOSE_RANGE_UNSHARE: c_uint = 2;
 const CLOSE_RANGE_CLOEXEC: c_uint = 4;
 /// Linux takes any greater number too. gVisor does not.
 const LAST_DESCRIPTOR: c_uint = c_int::MAX as c_uint;
@@ -34,6 +40,8 @@ pub struct Child {
     pub pid: i32,
     /// Its input and its output.
     pub pipes: Option<(File, File)>,
+    /// Where its stops come, if it was started with a keeper.
+    pub listener: Option<OwnedFd>,
     go: OwnedFd,
     said: File,
     /// Whether somebody waited for it. Its number can be another process's from then on.
@@ -47,8 +55,9 @@ struct Plan {
     /// Where it tries to start the program, in order ([`places`]).
     places: Vec<CString>,
     dir: OwnedFd,
-    /// The filter, where the child has to install it itself.
+    /// The filter that it installs, and whether that gets a listener. It shares this process's table of descriptors until then.
     filter: Option<Filter>,
+    listens: bool,
     /// Where it says how it is, and where it waits to be let go.
     say: OwnedFd,
     hold: OwnedFd,
@@ -62,13 +71,27 @@ struct Plan {
     mask: sigset_t,
 }
 
+/// The same with another number, where it has one of the first three, as in a process that closed those. The child puts the ends of
+/// the work there, and would close what it still needs itself.
+fn above(fd: OwnedFd) -> Result<OwnedFd> {
+    if fd.as_raw_fd() > 2 {
+        return Ok(fd);
+    }
+    match unsafe { fcntl(fd.as_raw_fd(), F_DUPFD_CLOEXEC, 3) } {
+        other if other < 0 => Err(Error::last_os_error()),
+        // SAFETY: the kernel just made it, and nothing else has it.
+        other => Ok(unsafe { OwnedFd::from_raw_fd(other) }),
+    }
+}
+
 fn pipe() -> Result<(OwnedFd, OwnedFd)> {
     let mut ends = [0; 2];
     if unsafe { pipe2(ends.as_mut_ptr(), O_CLOEXEC) } != 0 {
         return Err(Error::last_os_error());
     }
     // SAFETY: the kernel just made both, and nothing else has them.
-    Ok(unsafe { (OwnedFd::from_raw_fd(ends[0]), OwnedFd::from_raw_fd(ends[1])) })
+    let [from, to] = ends.map(|end| unsafe { OwnedFd::from_raw_fd(end) });
+    Ok((above(from)?, above(to)?))
 }
 
 fn pointers(texts: &[CString]) -> Vec<*const c_char> {
@@ -92,8 +115,8 @@ fn all_signals() -> sigset_t {
 /// output of its own, and beside them only the standard error of this process, or with `errors` its own output there too;
 /// else it has all that this process has open.
 ///
-/// With a keeper it is a fork of that thread, has its filter, and ends with it. Else it ends with the thread that calls
-/// this, and installs `filter` itself.
+/// With a keeper it is a fork of that thread and ends with it, and its filter has a listener. Else it ends with the thread that
+/// calls this.
 pub fn start(
     command: &[OsString],
     dir: &Path,
@@ -115,7 +138,7 @@ pub fn start(
     let dir = match unsafe { open(dir.as_ptr(), O_PATH | O_DIRECTORY | O_CLOEXEC) } {
         fd if fd < 0 => return Err(Error::last_os_error()),
         // SAFETY: the kernel just made it, and nothing else has it.
-        fd => unsafe { OwnedFd::from_raw_fd(fd) },
+        fd => above(unsafe { OwnedFd::from_raw_fd(fd) })?,
     };
     let ((said, say), (hold, go)) = (pipe()?, pipe()?);
     let (ends, pipes) = if piped {
@@ -125,20 +148,28 @@ pub fn start(
         (None, None)
     };
     let mask = block(&all_signals());
-    let plan = Plan { arguments, given, places, dir, filter, say, hold, go: go.as_raw_fd(), ends, errors, mask };
-    // The plan goes away with the call, and with it this process's copies of the child's ends.
+    let (go_is, listens) = (go.as_raw_fd(), keeper.is_some());
+    let plan = Plan { arguments, given, places, dir, filter, listens, say, hold, go: go_is, ends, errors, mask };
+    let plan = Arc::new(plan);
     let pid = crate::mem::own(|| match keeper {
-        Some(keeper) => keeper.fork(plan),
-        None => fork(plan),
+        Some(keeper) => keeper.fork(&plan),
+        None => fork(&plan),
     });
     block(&mask);
     let pid = pid?;
     let mut said = File::from(said);
-    if let Err(error) = hear(&mut said, pid) {
-        wait(pid);
-        return Err(error);
-    }
-    Ok(Child { pid, pipes, go, said, waited: false })
+    let heard = hear(&mut said, pid);
+    // With it go this process's copies of the child's ends. Until the child has said something, they can be the child's own.
+    drop(plan);
+    let listener = match heard {
+        // SAFETY: the filter of the child made it in the table that was this process's too, and nothing else has it.
+        Ok(listener) => listens.then(|| unsafe { OwnedFd::from_raw_fd(listener) }),
+        Err(error) => {
+            wait(pid);
+            return Err(Error::new(error.kind(), format!("the work can not be watched: {error}")));
+        }
+    };
+    Ok(Child { pid, pipes, listener, go, said, waited: false })
 }
 
 /// The paths at which the child tries to start `program`, in order, as `execvp` does in a process that has exactly the
@@ -159,14 +190,22 @@ fn places(program: &[u8], env: &[(String, OsString)]) -> Result<Vec<CString>> {
 }
 
 /// Forks this thread, in which all signals have to be blocked. Gives the number of the child.
-fn fork(plan: Plan) -> Result<i32> {
+///
+/// Where the filter is to have a listener, the child has this process's table of descriptors, and nothing in the plan may be closed
+/// until the child says that it has one of its own. Only where it is killed in that moment, the listener stays open here and
+/// nobody knows its number: one descriptor, with nobody left whose stops could come there.
+///
+/// From its own table on it has a copy of all that is open here. A work with an input and an output of its own closes them a few
+/// calls later ([`let_go_of_the_rest`]), any other one has them until its program starts.
+fn fork(plan: &Plan) -> Result<i32> {
     let (arguments, given, places) = (pointers(&plan.arguments), pointers(&plan.given), pointers(&plan.places));
     // The words for `sh` where a program has no `#!`: its path comes in place of the second.
     let mut script = vec![c"/bin/sh".as_ptr(), std::ptr::null()];
     script.extend_from_slice(&arguments[1..]);
+    let shares = if plan.listens { CLONE_FILES } else { 0 };
     // SAFETY: the child calls nothing that takes a lock or memory until its exec.
-    match unsafe { syscall(SYS_clone, SIGCHLD, 0, 0, 0, 0) } as i32 {
-        0 => unsafe { be_the_child(&plan, &arguments, &given, &places[..places.len() - 1], &mut script) },
+    match unsafe { syscall(SYS_clone, SIGCHLD | shares, 0, 0, 0, 0) } as i32 {
+        0 => unsafe { be_the_child(plan, &arguments, &given, &places[..places.len() - 1], &mut script) },
         pid if pid < 0 => Err(Error::last_os_error()),
         pid => Ok(pid),
     }
@@ -182,8 +221,6 @@ unsafe fn be_the_child(
 ) -> ! {
     unsafe {
         prctl(PR_SET_PDEATHSIG, SIGKILL);
-        // Else the wait below never ends where the recorder ended before the last line.
-        close(plan.go);
         // The recorder's own program may ignore it, as each one written in Rust does.
         signal(SIGPIPE, SIG_DFL);
         let say = |answer: i32| {
@@ -192,7 +229,20 @@ unsafe fn be_the_child(
                 _exit(126);
             }
         };
-        say(plan.filter.as_ref().map_or(0, |filter| install(filter, false)));
+        // Until the table is its own, each number in it is the recorder's too, and the child closes none but the listener that it made.
+        let listener = plan.filter.as_ref().map_or(0, |filter| install(filter, plan.listens));
+        if listener < 0 {
+            say(listener);
+        }
+        if plan.listens && !has_own_table() {
+            let error = errno();
+            close(listener);
+            say(-error);
+        }
+        // Else the wait below never ends where the recorder ended before the first line.
+        close(plan.go);
+        let_go_of_the_rest(plan);
+        say(listener);
         let mut byte = 0u8;
         if read(plan.hold.as_raw_fd(), (&raw mut byte).cast(), 1) != 1 {
             _exit(126);
@@ -233,48 +283,38 @@ unsafe fn be_the_child(
 }
 
 /// Fork this thread, and say the number of the child there.
-type Order = (Box<Plan>, Sender<Result<i32>>);
+type Order = (Arc<Plan>, Sender<Result<i32>>);
 
-/// A thread of this process that has a filter with a listener. The work is a fork of it.
+/// A thread of this process that starts the work and lives until the work has ended ([`Keeper::end`]): the kernel ends the work
+/// with the thread that forked it, and the one that asks for the start can end long before.
 pub struct Keeper {
-    pub listener: OwnedFd,
     orders: Option<Sender<Order>>,
     thread: Option<JoinHandle<()>>,
 }
 
 impl Keeper {
-    pub fn new(filter: Filter) -> Result<Self> {
-        let ((say, said), (orders, ordered)) = (channel(), channel::<Order>());
-        let thread = std::thread::spawn(move || {
-            // No signal may end one of its calls. None stops but those that an order names.
+    pub fn new() -> Result<Self> {
+        let (orders, ordered) = channel::<Order>();
+        let thread = std::thread::Builder::new().spawn(move || {
             block(&all_signals());
-            let listener = unsafe { install(&filter, true) };
-            if say.send(listener).is_err() || listener < 0 {
-                return;
-            }
             for (plan, say) in ordered {
-                let _ = say.send(fork(*plan));
+                let pid = fork(&plan);
+                // First, so that the one that hears the answer has the last one.
+                drop(plan);
+                let _ = say.send(pid);
             }
-        });
-        match said.recv() {
-            Ok(listener) if listener >= 0 => {
-                // SAFETY: the filter made it in the table that all threads share, and nothing else has it.
-                let listener = unsafe { OwnedFd::from_raw_fd(listener) };
-                Ok(Self { listener, orders: Some(orders), thread: Some(thread) })
-            }
-            Ok(error) => Err(Error::from_raw_os_error(-error)),
-            Err(_) => Err(Self::is_gone()),
-        }
+        })?;
+        Ok(Self { orders: Some(orders), thread: Some(thread) })
     }
 
     fn is_gone() -> Error {
         Error::other("the thread that starts the work has ended")
     }
 
-    fn fork(&self, plan: Plan) -> Result<i32> {
+    fn fork(&self, plan: &Arc<Plan>) -> Result<i32> {
         let (say, said) = channel();
         let orders = self.orders.as_ref().ok_or_else(Self::is_gone)?;
-        orders.send((Box::new(plan), say)).map_err(|_| Self::is_gone())?;
+        orders.send((plan.clone(), say)).map_err(|_| Self::is_gone())?;
         said.recv().map_err(|_| Self::is_gone())?
     }
 
@@ -302,21 +342,49 @@ unsafe fn close_the_rest() -> bool {
     }
 }
 
-/// Waits for the next number that the child says: an error, if it is below zero. The pipe does not always end with the
-/// child, since another process that this one started at the same moment has the other end too until its program
-/// starts. So a child that is dead is asked for as well.
-fn hear(said: &mut File, pid: i32) -> Result<()> {
+/// Closes what the recorder's process had open at the fork, where the work gets none of it: all but the first three and those of the
+/// plan. Else the child would hold each file until its program starts, though the thread that had it open has closed it: until then a
+/// program that was just written could not be started, and a lock of `flock` would stay. Where the kernel does not know the call, it
+/// is so. The table has to be this process's own.
+unsafe fn let_go_of_the_rest(plan: &Plan) {
+    let Some((input, output)) = &plan.ends else { return };
+    let mut own = [&plan.dir, &plan.say, &plan.hold, input, output].map(|one| one.as_raw_fd().cast_unsigned());
+    own.sort_unstable();
+    let mut from = 3;
+    for to in own.into_iter().chain([LAST_DESCRIPTOR]) {
+        // The last gap has its end in it. No process has a descriptor of that number.
+        if from < to {
+            unsafe { syscall(SYS_close_range, from, to - 1, 0) };
+        }
+        from = from.max(to.saturating_add(1));
+    }
+}
+
+/// Gives this process a table of descriptors of its own, as it is now. The call `unshare` would stop at the filter.
+unsafe fn has_own_table() -> bool {
+    unsafe { syscall(SYS_close_range, LAST_DESCRIPTOR, LAST_DESCRIPTOR, CLOSE_RANGE_UNSHARE) == 0 }
+}
+
+/// Waits for the next number that the child says: an error, if it is below zero. At the end of the pipe nothing comes any more. It
+/// does not always end with the child, since another process that this one started at the same moment has the other end too until its
+/// program starts. So a child that is dead is asked for as well, which takes a free descriptor: without one this goes on until the
+/// other process lets go too.
+fn hear(said: &mut File, pid: i32) -> Result<i32> {
     loop {
         let mut poll = pollfd { fd: said.as_raw_fd(), events: POLLIN, revents: 0 };
         let mut answer = [0; 4];
-        if unsafe { libc::poll(&raw mut poll, 1, 50) } == 1 && said.read_exact(&mut answer).is_ok() {
-            let answer = i32::from_ne_bytes(answer);
-            return if answer < 0 { Err(Error::from_raw_os_error(-answer)) } else { Ok(()) };
+        if unsafe { libc::poll(&raw mut poll, 1, 50) } == 1 {
+            return match said.read_exact(&mut answer).map(|()| i32::from_ne_bytes(answer)) {
+                Ok(answer) if answer < 0 => Err(Error::from_raw_os_error(-answer)),
+                Ok(answer) => Ok(answer),
+                Err(_) => break,
+            };
         }
         if crate::mem::is_dead(pid) {
-            return Err(Error::other("the process ended before its program could start"));
+            break;
         }
     }
+    Err(Error::other("the process ended before its program could start"))
 }
 
 /// Installs the filter. Gives the listener or 0, or the error as a negative number.
@@ -332,11 +400,12 @@ unsafe fn install(filter: &Filter, listens: bool) -> i32 {
     }
 }
 
-/// Whether the kernel knows both flags of [`install`]: only then does it look for the filter, and here is none.
-pub fn has_flags() -> bool {
+/// Whether the kernel knows both flags of [`install`]: only then does it look for the filter, and here is none. And whether it lets
+/// a process make the call of [`has_own_table`], which the profile of a container can refuse. Here that closes nothing.
+pub fn can_listen() -> bool {
     let nowhere = std::ptr::null::<c_void>();
     let answer = unsafe { syscall(SYS_seccomp, SECCOMP_SET_MODE_FILTER, NEW_LISTENER | WAIT_KILLABLE, nowhere) };
-    answer != 0 && errno() == EFAULT
+    answer != 0 && errno() == EFAULT && unsafe { syscall(SYS_close_range, LAST_DESCRIPTOR, LAST_DESCRIPTOR, 0) } == 0
 }
 
 fn errno() -> i32 {
@@ -349,7 +418,7 @@ impl Child {
         if unsafe { write(self.go.as_raw_fd(), b"g".as_ptr().cast(), 1) } != 1 {
             return Err(Error::last_os_error());
         }
-        hear(&mut self.said, self.pid)
+        hear(&mut self.said, self.pid).map(drop)
     }
 
     /// The process has ended, and somebody waited for it. Its number can be another process's from now on, and what it
@@ -430,13 +499,85 @@ pub fn code(status: i32) -> i32 {
 mod tests {
     use super::*;
 
+    /// A process that has closed its first three descriptors gets those numbers for what it opens next, and the child puts the ends of
+    /// the work there. The harness writes to them, so it is another process that closes them.
+    #[test]
+    fn a_work_has_its_own_ends_where_this_process_has_closed_the_first_three_descriptors() {
+        let name = "child::tests::a_work_has_its_own_ends_where_this_process_has_closed_the_first_three_descriptors";
+        if let Some(at) = std::env::var_os("OBSERVER_CLOSED") {
+            for fd in 0..3 {
+                unsafe { close(fd) };
+            }
+            let line = ["/bin/sh", "-c", "echo out; echo error >&2"].map(OsString::from);
+            let said = start(&line, &std::env::temp_dir(), &[], None, None, true, true).and_then(|mut work| {
+                work.go()?;
+                let (_, from) = work.pipes.take().ok_or(Error::other("it has no pipes"))?;
+                std::io::read_to_string(from)
+            });
+            std::fs::write(at, said.unwrap_or_else(|error| error.to_string())).unwrap();
+            std::process::exit(0);
+        }
+        let at = std::env::temp_dir().join(format!("observer-closed-{}", std::process::id()));
+        let mut other = std::process::Command::new(std::env::current_exe().unwrap());
+        let mut other = other.args(["--exact", name]).env("OBSERVER_CLOSED", &at).spawn().unwrap();
+        let begin = std::time::Instant::now();
+        while other.try_wait().unwrap().is_none() && begin.elapsed().as_secs() < 20 {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let _ = other.kill();
+        other.wait().unwrap();
+        assert_eq!(std::fs::read_to_string(&at).unwrap_or_default(), "out\nerror\n");
+        std::fs::remove_file(&at).unwrap();
+    }
+
+    /// A thread of the recorder's process writes a program and starts it, while a work is there that has not begun yet. Linux starts
+    /// no program that anybody has open for writing, and keeps a lock of `flock` until the last copy of its descriptor is closed. And
+    /// the recorder reads no file that somebody may still write.
+    #[test]
+    fn what_was_open_at_the_start_of_a_work_is_closed_for_all_before_that_begins() {
+        use std::io::Write;
+        use std::os::unix::fs::OpenOptionsExt;
+        let at = std::env::temp_dir().join(format!("observer-written-{}", std::process::id()));
+        let mut ways = vec![None];
+        ways.extend(crate::notify::works().then(|| Some(Keeper::new().unwrap())));
+        let mut came = Vec::new();
+        for keeper in &ways {
+            let mut program = File::options().create(true).write(true).truncate(true).mode(0o755).open(&at).unwrap();
+            program.write_all(b"#!/bin/sh\nexit 7\n").unwrap();
+            assert_eq!(unsafe { flock(program.as_raw_fd(), LOCK_EX) }, 0);
+            let filter = keeper.as_ref().map(|_| crate::filter::build(crate::filter::RET_USER_NOTIF, &[]));
+            let dir = std::env::temp_dir();
+            let work = start(&["/bin/true".into()], &dir, &[], keeper.as_ref(), filter, true, false).unwrap();
+            drop(program);
+            // Another test of this program can start one at the same moment, and has a copy for an instant.
+            let begin = std::time::Instant::now();
+            let ended = loop {
+                match std::process::Command::new(&at).status() {
+                    Err(error) if error.raw_os_error() == Some(ETXTBSY) && begin.elapsed().as_secs() < 5 => {}
+                    ended => break ended.map(|ended| ended.code()),
+                }
+            };
+            let again = File::open(&at).unwrap();
+            let mut is_held = [true; 2];
+            while is_held.contains(&true) && begin.elapsed().as_secs() < 10 {
+                let is_locked = unsafe { flock(again.as_raw_fd(), LOCK_EX | LOCK_NB) } != 0;
+                is_held = [is_locked, crate::answer::is_open_for_writing(&again) == Ok(true)];
+            }
+            drop(work);
+            came.push((ended.map_err(|error| error.kind()), is_held));
+        }
+        assert_eq!(came, vec![(Ok(Some(7)), [false; 2]); ways.len()], "program, lock and writer, by each way");
+        std::fs::remove_file(&at).unwrap();
+    }
+
     /// After the wait, the number of the process can be another process's. Nothing of that one is stopped, ended or
     /// waited for.
     #[test]
     fn a_process_that_was_waited_for_ends_nobody_at_its_number() {
         let mut other = std::process::Command::new("sleep").arg("30").spawn().unwrap();
         let [go, said] = [File::open("/dev/null").unwrap(), File::open("/dev/null").unwrap()];
-        let mut child = Child { pid: other.id().cast_signed(), pipes: None, go: go.into(), said, waited: false };
+        let mut child =
+            Child { pid: other.id().cast_signed(), pipes: None, listener: None, go: go.into(), said, waited: false };
         child.waited();
         child.kill();
         drop(child);

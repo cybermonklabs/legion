@@ -58,7 +58,7 @@ fn stopped_call(tid: i32) -> Result<Call> {
 /// another one lived on.
 pub fn watch(pid: i32, world: Arc<World>) -> Result<JoinHandle<(i32, bool)>> {
     let (say, said) = channel();
-    let thread = std::thread::spawn(move || {
+    let thread = std::thread::Builder::new().spawn(move || {
         let options = PTRACE_O_TRACESECCOMP
             | PTRACE_O_TRACESYSGOOD
             | PTRACE_O_TRACECLONE
@@ -69,7 +69,7 @@ pub fn watch(pid: i32, world: Arc<World>) -> Result<JoinHandle<(i32, bool)>> {
         let seized = unsafe { ptrace(PTRACE_SEIZE, pid, 0, options as c_ulong) };
         let _ = say.send(if seized == 0 { Ok(()) } else { Err(Error::last_os_error()) });
         if seized == 0 { serve(pid, &world) } else { (126, false) }
-    });
+    })?;
     said.recv().unwrap_or_else(|_| Err(Error::from_raw_os_error(EIO)))?;
     Ok(thread)
 }

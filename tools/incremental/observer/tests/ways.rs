@@ -26,6 +26,70 @@ fn ways() -> Vec<Way> {
     if observer::can_notify() { vec![Way::Notify, Way::Trace] } else { vec![Way::Trace] }
 }
 
+/// How many filters a thread has, where the kernel says it. The path is that of a process or of a thread.
+fn filters(of: &str) -> Option<u32> {
+    let text = std::fs::read_to_string(format!("{of}/status")).ok()?;
+    text.lines().find_map(|line| line.strip_prefix("Seccomp_filters:")?.trim().parse().ok())
+}
+
+/// The C library makes calls of its own while it holds a lock. If such a call of a thread of the recorder stopped at the filter,
+/// the thread that has to answer it could wait for that lock.
+#[test]
+fn no_thread_of_the_recorder_has_the_filter_of_the_work() {
+    for way in ways() {
+        let scratch = Scratch::new("own-threads");
+        let before = filters("/proc/thread-self");
+        let settings = Settings { way, ..common::settings(&scratch.at) };
+        let mut worker = Worker::start(&["/bin/sh", "-c", "echo ok; read stop"], &scratch.at, &settings);
+        assert_eq!(worker.hear(), "ok");
+        let work = filters(&format!("/proc/{}", worker.watched.pid()));
+        assert_eq!(work, before.map(|many| many + 1), "{way:?}: the work has it");
+        let threads = std::fs::read_dir("/proc/self/task").unwrap().map(|one| one.unwrap().path());
+        // One can have ended since the listing.
+        let more: Vec<_> =
+            threads.filter(|one| filters(one.to_str().unwrap()).is_some_and(|many| Some(many) != before)).collect();
+        assert!(more.is_empty(), "{way:?}: {more:?} have another number of filters than {before:?}");
+        worker.end();
+    }
+}
+
+/// The descriptors above the first three, by what they lead to. Of this process only those that a program it starts gets too.
+fn open_beside(list: &str) -> BTreeSet<String> {
+    let lines = list.lines().filter_map(|line| line.split_once(" -> ")).map(|(one, to)| (one.rsplit(' ').next(), to));
+    lines.filter(|(one, _)| !["0", "1", "2"].map(Some).contains(one)).map(|(_, to)| to.to_owned()).collect()
+}
+
+/// At its start the work has the recorder's descriptors for a moment. Its program has none of them.
+#[test]
+fn nothing_that_the_recorder_opened_is_open_in_the_work() {
+    use std::os::fd::AsRawFd;
+    let env = [("PATH".to_owned(), OsString::from("/usr/bin:/bin"))];
+    for (way, piped) in ways().into_iter().flat_map(|way| [(way, true), (way, false)]) {
+        let scratch = Scratch::new("open");
+        // This process hands it on to each program that it starts, unless somebody closes it.
+        let own = std::fs::File::create(scratch.at.join("own.txt")).unwrap();
+        assert_eq!(unsafe { libc::fcntl(own.as_raw_fd(), libc::F_SETFD, 0) }, 0);
+        // What a program has that this one starts by itself.
+        let list = std::process::Command::new("/bin/ls").args(["-l", "/proc/self/fd"]).output().unwrap();
+        let usual = open_beside(&String::from_utf8(list.stdout).unwrap());
+        let settings = Settings { way, ..common::settings(&scratch.at) };
+        let line = ["/bin/sh", "-c", "exec ls -l /proc/self/fd > open.txt"].map(OsString::from);
+        let mut watched = observer::start(&line, &scratch.at, &env, &settings, piped).unwrap();
+        drop(watched.pipes());
+        assert_eq!(watched.wait().unwrap(), 0, "{way:?}, {piped}");
+        let mut open = open_beside(&std::fs::read_to_string(scratch.at.join("open.txt")).unwrap());
+        // `ls` has the directory open that it lists, and each has a number of its own.
+        open.retain(|one| !one.ends_with("/fd"));
+        println!("{way:?}, with pipes {piped}: {open:?}, usual {usual:?}");
+        let has_own = open.iter().any(|one| one.ends_with("/own.txt"));
+        assert_eq!(has_own, !piped, "{way:?}: without pipes the work has what this process has open");
+        assert!(
+            if piped { open.is_empty() } else { open.is_subset(&usual) },
+            "{way:?}, {piped}: {open:?}, usual {usual:?}"
+        );
+    }
+}
+
 /// It asks before the recorder traces it, while that begins, and after it.
 #[test]
 fn a_process_that_is_traced_from_the_middle_of_a_run_loses_no_question() {
