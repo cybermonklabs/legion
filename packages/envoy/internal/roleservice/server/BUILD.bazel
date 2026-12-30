@@ -46,6 +46,7 @@ go_test(
     size = "small",
     srcs = [
         "calls_test.go",
+        "listener_calls_test.go",
         "metrics_test.go",
         "plain_cases_test.go",
         "rig_test.go",

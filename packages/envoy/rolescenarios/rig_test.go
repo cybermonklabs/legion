@@ -99,12 +99,13 @@ func (p *replica) start() {
 	p.calls = testnats.Connect(t, p.r.cluster.URL())
 	logger, sends := slog.New(slog.DiscardHandler), server.NewSends(metrics.New())
 	engine := func() *roleservice.Engine { return p.engine }
-	own := server.Own{Engine: engine, Next: server.NewPass(p.calls, logger, sends), Sends: sends, Logger: logger}
+	pass := server.NewPass(p.calls, logger, sends)
+	own := server.Own{Engine: engine, Next: pass, Sends: sends, Logger: logger}
 	endpoint, err := server.Serve(p.calls, own, trusted(t), sends, logger)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := errors.Join(endpoint.AnswerCalls(engine), p.calls.FlushWithContext(testwait.Context(t))); err != nil {
+	if err := errors.Join(endpoint.AnswerCalls(engine, pass), p.calls.FlushWithContext(testwait.Context(t))); err != nil {
 		t.Fatal(err)
 	}
 	p.down.Store(false)

@@ -36,8 +36,17 @@ export const ROLE_UNAVAILABLE_RETRY_MS = 1000;
 /** How long the role service waits for a listener's answer to a send: the listener's longest answer, 8
  *  seconds, and one for the two hops. A caller of the role service waits longer than this. */
 export const ROLE_PASS_WAIT_MS = 9000;
-export const ROLE_CALLER_KINDS = ["session", "listener", "dispatch", "daemon", "operator"] as const;
+export const ROLE_CALLER_KINDS = [
+  "session",
+  "listener",
+  "dispatch",
+  "daemon",
+  "operator",
+  "unnamed",
+] as const;
 export type RoleCallerKind = (typeof ROLE_CALLER_KINDS)[number];
+export const ROLE_UNNAMED_IDENTITY = "-";
+export const ROLE_UNVERIFIED = "unverified";
 export const ROLE_SCOPE_KINDS = ["named", "person", "public", "none", "results", "all"] as const;
 export type RoleScopeKind = (typeof ROLE_SCOPE_KINDS)[number];
 export const ROLE_DELIVERY_MODES = ["ordinary", "connected_only"] as const;
@@ -75,7 +84,9 @@ export interface CanonicalScope extends TokenAnswer {
   readonly scope: RoleScopeKind;
 }
 
-/** A caller's selected verified fields. It holds no caller of its own, so a delegation cannot delegate again. */
+/** A caller's selected fields, as its sign-in proved them. A listener alone states a caller of kind
+ *  `unnamed`, whose send names no session, or one whose `on_behalf_of` is `ROLE_UNVERIFIED`, which
+ *  nobody proved. It holds no caller of its own, so a delegation cannot delegate again. */
 export interface VerifiedDelegatedCaller {
   readonly kind: RoleCallerKind;
   readonly identity: string;
@@ -86,7 +97,7 @@ export interface VerifiedDelegatedCaller {
 
 /** The `on_behalf_of` of a service that sends as itself, and of a listener's ceiling. */
 export function roleServiceOnBehalfOf(
-  kind: Exclude<RoleCallerKind, "session">,
+  kind: Exclude<RoleCallerKind, "session" | "unnamed">,
   identity: string
 ): string {
   return `${kind}:${identity}`;
@@ -169,7 +180,7 @@ export type RoleSendAnswer =
 
 const VERB_PATTERN = /^[a-z][a-z0-9_]{0,31}$/;
 
-const SENDING_KINDS = ["session", "dispatch", "daemon", "operator"] as const;
+const DELEGATED_KINDS = ["session", "dispatch", "daemon", "operator", "unnamed"] as const;
 
 function roleWord<T extends string>(r: RecordReader, key: string, words: readonly T[]): T {
   const value = r.string(key);
@@ -180,21 +191,36 @@ function scopeValue(r: RecordReader): CanonicalScope {
   return { ...readTokenAnswer(r), scope: roleWord(r, "scope", ROLE_SCOPE_KINDS) };
 }
 
-function delegatedValue(r: RecordReader): VerifiedDelegatedCaller {
+function verifiedScopeValue(r: RecordReader): CanonicalScope {
+  const scope = scopeValue(r);
+  if (scope.on_behalf_of === ROLE_UNVERIFIED) {
+    r.fail(`on_behalf_of is ${ROLE_UNVERIFIED}, which a listener states of its caller alone`);
+  }
+  return scope;
+}
+
+export function readRoleDelegated(r: RecordReader): VerifiedDelegatedCaller {
   r.keys(["kind", "identity", "session", "process", "scope"]);
-  const kind = roleWord(r, "kind", SENDING_KINDS);
+  const kind = roleWord(r, "kind", DELEGATED_KINDS);
   const identity = r.matching("identity", isSubjectToken, "one identity token");
+  if (kind === "unnamed" && identity !== ROLE_UNNAMED_IDENTITY) {
+    r.fail(`identity of a caller of kind ${kind} is not ${ROLE_UNNAMED_IDENTITY}`);
+  }
   const session = r.string("session");
   if (kind === "session" ? !isNativeSessionId(session) || session !== identity : session !== "") {
     r.fail("session does not match the caller's kind and identity");
   }
-  return {
-    kind,
-    identity,
-    session,
-    process: r.text("process", ENVOY_CLIENT_INSTANCE_ID_MAX_BYTES),
-    scope: scopeValue(r.object("scope")),
-  };
+  const process = r.text("process", ENVOY_CLIENT_INSTANCE_ID_MAX_BYTES);
+  const scope = scopeValue(r.object("scope"));
+  if (scope.on_behalf_of === ROLE_UNVERIFIED) {
+    if (kind !== "session" && kind !== "unnamed") {
+      r.fail(`on_behalf_of is ${ROLE_UNVERIFIED} for a caller of kind ${kind}`);
+    }
+    if (scope.scope !== "public" || scope.projects.length > 0) {
+      r.fail("an unverified caller has another scope than public with no projects");
+    }
+  }
+  return { kind, identity, session, process, scope };
 }
 
 function authorityValue(r: RecordReader): RoleRequestAuthority {
@@ -203,12 +229,12 @@ function authorityValue(r: RecordReader): RoleRequestAuthority {
     if (r.has("ceiling") || r.has("delegated")) {
       r.fail("a direct scope beside a listener's authority");
     }
-    return { scope: scopeValue(r.object("scope")) };
+    return { scope: verifiedScopeValue(r.object("scope")) };
   }
   if (!r.has("ceiling")) r.fail("missing field scope or ceiling");
   return {
-    ceiling: scopeValue(r.object("ceiling")),
-    ...(r.has("delegated") ? { delegated: delegatedValue(r.object("delegated")) } : {}),
+    ceiling: verifiedScopeValue(r.object("ceiling")),
+    ...(r.has("delegated") ? { delegated: readRoleDelegated(r.object("delegated")) } : {}),
   };
 }
 
@@ -217,8 +243,24 @@ function checkedEncode(value: object, decode: (body: string) => object): string 
   return encodeRecord(read as Record<string, unknown>);
 }
 
-export function decodeRoleRequestAuthority(body: string | Uint8Array): RoleRequestAuthority {
+function namesNoSession(authority: RoleRequestAuthority): boolean {
+  return "ceiling" in authority && authority.delegated?.kind === "unnamed";
+}
+
+function decodeAuthority(body: string | Uint8Array): RoleRequestAuthority {
   return authorityValue(RecordReader.parse("role authority", body, ROLE_AUTHORITY_MAX_BYTES));
+}
+
+function normalAuthority(authority: RoleRequestAuthority): RoleRequestAuthority {
+  return decodeAuthority(checkedEncode(authority, decodeAuthority));
+}
+
+export function decodeRoleRequestAuthority(body: string | Uint8Array): RoleRequestAuthority {
+  const authority = decodeAuthority(body);
+  if (namesNoSession(authority)) {
+    throw new Error("role authority: delegated is of kind unnamed, which a send alone names");
+  }
+  return authority;
 }
 
 export function encodeRoleRequestAuthority(authority: RoleRequestAuthority): string {
@@ -242,7 +284,7 @@ export function roleScopeMaySend(scope: CanonicalScope): boolean {
 export function listenerContextId(identity: string, ceiling: CanonicalScope): string {
   if (!isSubjectToken(identity)) throw new Error("a listener's identity is not one subject token");
   encodeRoleRequestAuthority({ ceiling });
-  const scope = scopeValue(RecordReader.of("listener ceiling", ceiling));
+  const scope = verifiedScopeValue(RecordReader.of("listener ceiling", ceiling));
   return sha256Hex(
     textBytes(
       JSON.stringify([
@@ -314,7 +356,7 @@ export function validateRoleAuthority(
   trustedScope: CanonicalScope | null
 ): VerifiedDelegatedCaller {
   callerSuffix(caller.kind, caller.identity, caller.context_id);
-  const stated = decodeRoleRequestAuthority(encodeRoleRequestAuthority(authority));
+  const stated = normalAuthority(authority);
   const verified =
     caller.kind === "listener"
       ? listenerDelegate(caller, stated)
@@ -329,6 +371,7 @@ export function validateRoleAuthority(
 
 function callerSuffix(kind: string, identity: string, context: string): string {
   if (
+    kind === "unnamed" ||
     !(ROLE_CALLER_KINDS as readonly string[]).includes(kind) ||
     !isSubjectToken(identity) ||
     (kind === "session" && !isNativeSessionId(identity))
@@ -371,10 +414,17 @@ export function roleSendSubject(kind: string, identity: string, context: string)
 
 /**
  * The prefix of the replies that a caller takes from the role service, which each of them extends. It
- * lies below the caller's inbox, whose other replies the role service may not publish.
+ * lies below the caller's inbox, whose other replies the role service may not publish. A listener's
+ * holds `ROLE_REPLY_TOKEN` before its context id: the token after its identity can also be the word of
+ * a store account, so the role service's own word stands there.
  */
 export function roleServiceReplyPrefix(kind: string, identity: string, context: string): string {
-  return bounded(`${ENVOY_INBOX_ROOT}${callerSuffix(kind, identity, context)}.${ROLE_REPLY_TOKEN}`);
+  const suffix = callerSuffix(kind, identity, context);
+  return bounded(
+    kind === "listener"
+      ? `${ENVOY_INBOX_ROOT}${kind}.${identity}.${ROLE_REPLY_TOKEN}.${context}`
+      : `${ENVOY_INBOX_ROOT}${suffix}.${ROLE_REPLY_TOKEN}`
+  );
 }
 
 export function parseRoleServiceSubject(
@@ -452,19 +502,24 @@ export function decodeRoleSendRequest(body: string | Uint8Array): RoleSendReques
   const role = r.string("role");
   const project = r.string("project");
   roleMailboxSubject(project, role);
+  const envelope = envelopeValue(r);
+  const authority = statedAuthority(r, sources);
+  if (namesNoSession(authority) && decodeEnvelope(envelope).source_session) {
+    r.fail("the envelope names a source session, and its caller is of kind unnamed");
+  }
   return {
     publication_id: r.text("publication_id", ROLE_SERVICE_TEXT_MAX_BYTES, true),
     role,
     project,
     projects: readProjectKeys(r, MARK_PROJECTS_MAX),
-    envelope: envelopeValue(r),
+    envelope,
     delivery_mode: r.oneOf("delivery_mode", ROLE_DELIVERY_MODES),
-    authority: statedAuthority(r, sources),
+    authority,
   };
 }
 
 export function encodeRoleSendRequest(request: RoleSendRequest): string {
-  const authority = decodeRoleRequestAuthority(encodeRoleRequestAuthority(request.authority));
+  const authority = normalAuthority(request.authority);
   return checkedEncode({ ...request, authority }, decodeRoleSendRequest);
 }
 
