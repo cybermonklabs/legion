@@ -23,7 +23,7 @@ func (db imageTreeGateDB) QueryRow(ctx context.Context, sql string, args ...any)
 }
 
 func TestImageDisplayTreesUseNativeCutoffKindsModeAndVersion(t *testing.T) {
-	for _, schema := range []string{"compiled", "0840161", "f860341"} {
+	for _, schema := range append([]string{"compiled"}, fillCompatibilityServers(t)...) {
 		t.Run(schema, func(t *testing.T) {
 			t.Parallel()
 			var db *store.Store

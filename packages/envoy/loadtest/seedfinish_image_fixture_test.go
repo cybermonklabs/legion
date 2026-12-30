@@ -111,7 +111,7 @@ cross join meaning_vectors_residency_epochs e where h.inhparent = 'meaning_vecto
 }
 
 func TestImageSeedFinishTargetSchemasWaitAndRefuseEachOwedItem(t *testing.T) {
-	for _, commit := range []string{"0840161", "f860341"} {
+	for _, commit := range fillCompatibilityServers(t) {
 		t.Run(commit, func(t *testing.T) {
 			db := openFillCompatibilityDatabase(t, commit)
 			partition, perKind := settleImageFixture(t, db)
@@ -196,7 +196,7 @@ func TestImageSeedFinishTargetSchemasWaitAndRefuseEachOwedItem(t *testing.T) {
 }
 
 func TestImageGraphCommandReadsTargetSchemaAndRequiresFreshEpoch(t *testing.T) {
-	for _, commit := range []string{"0840161", "f860341"} {
+	for _, commit := range fillCompatibilityServers(t) {
 		t.Run(commit, func(t *testing.T) {
 			db := openFillCompatibilityDatabase(t, commit)
 			partition, perKind := settleImageFixture(t, db)

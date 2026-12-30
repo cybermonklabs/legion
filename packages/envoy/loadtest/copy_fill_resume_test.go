@@ -295,7 +295,7 @@ func equalFillRows(a, b []any) bool {
 }
 
 func TestCopySearchFillMatchesWorkerOnPrivateDeletedAndEmptyItems(t *testing.T) {
-	for _, commit := range []string{"0840161", "f860341"} {
+	for _, commit := range fillCompatibilityServers(t) {
 		t.Run(commit, func(t *testing.T) {
 			db := openFillCompatibilityDatabase(t, commit)
 			edges, err := os.ReadFile("testdata/fillcompat/edges.sql")

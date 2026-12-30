@@ -12,6 +12,19 @@ import (
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
+func fillCompatibilityServers(t *testing.T) []string {
+	t.Helper()
+	fixtures, err := filepath.Glob(filepath.Join("testdata", "fillcompat", "*", "database.sql.gz"))
+	if err != nil || len(fixtures) == 0 {
+		t.Fatalf("find target fixtures: %v, %v", fixtures, err)
+	}
+	servers := make([]string, 0, len(fixtures))
+	for _, file := range fixtures {
+		servers = append(servers, filepath.Base(filepath.Dir(file)))
+	}
+	return servers
+}
+
 func openFillCompatibilityDatabase(t *testing.T, commit string) *store.Store {
 	t.Helper()
 	admin := os.Getenv("LEGION_TEST_PG_DSN")
