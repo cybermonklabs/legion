@@ -68,9 +68,7 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 	})
 	if hasIntakes {
 		projections := delivery.NewProjectionTimer(state.met)
-		connectIntake := func(name string) (*bus.Client, error) {
-			return state.connectNATS(name, bus.WithWriteDeadline(delivery.IntakeWriteDeadline))
-		}
+		connectIntake := state.connectIntake(bus.WithWriteDeadline(delivery.IntakeWriteDeadline))
 		stopIntakes := func() {}
 		takeDeadline := delivery.WithTakeDeadline(boot.IntakeTakeDeadline)
 		if runner.allows(jobDeliveryIntakes) {
@@ -115,9 +113,8 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 		}
 		stopCIIntake := func() {}
 		if runner.allows(jobCIIntake) {
-			connectCIIntake := func(name string) (*bus.Client, error) { return state.connectNATS(name) }
 			window := delivery.CIWindow{Repos: state.mergeWindow, ApprovalCheck: state.approvalCheck, VerdictAppID: boot.VerdictAppID, Projections: projections}
-			stop, err := delivery.StartDedicatedCIIntake(ctx, connectCIIntake, database.Pool, leases.ciIntake, state.met, window)
+			stop, err := delivery.StartDedicatedCIIntake(ctx, state.connectIntake(), database.Pool, leases.ciIntake, state.met, window)
 			if err != nil {
 				slog.Error("dispatch: connect the CI intake to NATS", "error", err)
 				cancel()
@@ -141,6 +138,12 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 	state.waitIntakes = waitIntakes
 	returned = true
 	return waitIntakes
+}
+
+func (state *startupState) connectIntake(extra ...bus.ConnectOption) func(name string) (*bus.Client, error) {
+	return func(name string) (*bus.Client, error) {
+		return state.connectNATS(name, append(extra, state.natsTries.After(state.natsClient))...)
+	}
 }
 
 func (state *startupState) startsIntakes() bool {

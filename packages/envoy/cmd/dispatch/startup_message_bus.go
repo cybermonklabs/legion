@@ -37,7 +37,7 @@ func (state *startupState) connectMessageBus() (closeStream, closeNATS func()) {
 		}
 	}()
 
-	boot, env, envoyConfig, runner := state.boot, state.env, state.envoyConfig, &state.runner
+	boot, runner := state.boot, &state.runner
 	var natsClient *bus.Client
 	var replyPath *bus.ReplyPath
 	var presence *streamPresence
@@ -53,7 +53,7 @@ func (state *startupState) connectMessageBus() (closeStream, closeNATS func()) {
 			extra = append(extra, bus.WithKeepInterval(boot.StreamKeepPeriod))
 		}
 		var err error
-		natsClient, err = state.connectNATS("dispatch", extra...)
+		natsClient, err = state.connectNATS("dispatch", append(extra, state.natsTries.First())...)
 		if err != nil {
 			slog.Error("dispatch: connect NATS", "error", err)
 			state.exitBoot()
@@ -106,13 +106,13 @@ func (state *startupState) connectMessageBus() (closeStream, closeNATS func()) {
 				slog.Info("dispatch: agent conversation relay off: it needs NATS")
 			}
 		} else {
-			streamConn, err := dialAgentStream(envoyConfig.Envoy.NatsURLs, env.lookup, boot.NATSCredential)
+			source, closeConnection, err := state.openAgentStream(natsClient)
 			if err != nil {
 				slog.Error("dispatch: connect the agent conversation relay", "error", err)
 				state.exitBoot()
 			}
-			closeStream = func() { closeNATSOnExit(clock.Real(), "agent-stream", streamConn.Close) }
-			agentStream = agentstream.NewNATS(streamConn)
+			closeStream = func() { closeNATSOnExit(clock.Real(), "agent-stream", closeConnection) }
+			agentStream = source
 		}
 	}
 
@@ -134,6 +134,14 @@ func (state *startupState) connectMessageBus() (closeStream, closeNATS func()) {
 	return closeStream, closeNATS
 }
 
+func (state *startupState) openAgentStream(publisher *bus.Client) (source *agentstream.NATS, closeConnection func(), err error) {
+	conn, err := dialAgentStream(state.envoyConfig.Envoy.NatsURLs, state.env.lookup, state.boot.NATSCredential, state.natsTries.After(publisher))
+	if err != nil {
+		return nil, nil, err
+	}
+	return agentstream.NewNATS(conn), conn.Close, nil
+}
+
 type outboxDial struct {
 	path *bus.ReplyPath
 	err  error
@@ -146,7 +154,7 @@ func (state *startupState) startOutboxDial() <-chan outboxDial {
 	state.outboxLaneWindow = laneWindow
 	dialed := make(chan outboxDial, 1)
 	go func() {
-		path, err := dialOutbox(state.envoyConfig.Envoy.NatsURLs, state.env.lookup, state.boot.NATSCredential, inbox, func(d time.Duration) { sends.Observe(d.Seconds()) })
+		path, err := dialOutbox(state.envoyConfig.Envoy.NatsURLs, state.env.lookup, state.boot.NATSCredential, inbox, func(d time.Duration) { sends.Observe(d.Seconds()) }, state.natsTries.First())
 		dialed <- outboxDial{path, err}
 	}()
 	return dialed
