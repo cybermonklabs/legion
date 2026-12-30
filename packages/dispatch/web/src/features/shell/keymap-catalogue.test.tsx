@@ -128,6 +128,15 @@ test("rejecting an old shortcut cannot restore a conflicting default", () => {
   expect(keysOfAction("global.go-inbox", stored)).toEqual(["g i"]);
 });
 
+test("a saved key of an action Settings offers no change for is dropped as it loads", () => {
+  const waiting = KEYMAP_ACTIONS.find((action) => catalogueEntry(action).waiting === true);
+  if (waiting === undefined) throw new Error("the catalogue holds no waiting action");
+  const stored = readPersonKeys(
+    JSON.stringify({ [waiting]: ["Alt+F9"], "global.create": ["Alt+F8"], "issue.tree-edit": ["F6"] })
+  );
+  expect(stored).toEqual({ "global.create": ["Alt+F8"] });
+});
+
 test("a legitimate saved transfer between two global actions survives serialization order", () => {
   const stored = readPersonKeys('{"global.go-inbox":["c"],"global.create":["Alt+F7"]}');
   expect(keysOfAction("global.create", stored)).toEqual(["Alt+F7"]);
