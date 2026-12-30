@@ -2,10 +2,16 @@ import {
   catalogueEntry,
   isKeymapAction,
   type KeymapActionId,
+  keepsOwnKeys,
   NO_PERSON_KEYS,
   type PersonKeys,
+  SETTINGS_ACTIONS,
 } from "./keymap-catalogue";
 import { refusalOf } from "./keymap-refusal";
+
+const CHANGEABLE: ReadonlySet<string> = new Set(
+  SETTINGS_ACTIONS.filter((action) => !keepsOwnKeys(catalogueEntry(action)))
+);
 
 export function readPersonKeys(stored: string | null): PersonKeys {
   if (stored === null) return NO_PERSON_KEYS;
@@ -18,7 +24,12 @@ export function readPersonKeys(stored: string | null): PersonKeys {
   if (data === null || typeof data !== "object" || Array.isArray(data)) return NO_PERSON_KEYS;
   const named: Partial<Record<KeymapActionId, readonly string[]>> = {};
   for (const [action, keys] of Object.entries(data)) {
-    if (isKeymapAction(action) && Array.isArray(keys) && keys.every((key) => typeof key === "string")) {
+    if (
+      isKeymapAction(action) &&
+      CHANGEABLE.has(action) &&
+      Array.isArray(keys) &&
+      keys.every((key) => typeof key === "string")
+    ) {
       named[action] = keys;
     }
   }
