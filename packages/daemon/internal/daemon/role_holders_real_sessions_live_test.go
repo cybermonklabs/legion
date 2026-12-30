@@ -2128,8 +2128,11 @@ func (r *rhrRun) sameSessionRelaunch(issue string) {
 	r.note("the retried pane registered as session %v (the session it kept: %s)", registered.Attrs["session"], c.Session)
 	r.awaitReady(c.Token)
 	r.converge(issue, 60*time.Second)
+	r.await("no role-holder publication of "+issue+" left in the outbox after the retried claim readied", 2*time.Minute, func() bool {
+		return r.count(`select count(*) from outbox where kind = 'role_holders_publish' and issue = $1`, issue) == 0
+	})
 	puts := r.notePuts(issue, retryAt, "the retry, registration and ready")
-	r.check(len(puts) > 0, "%s: the proxy recorded no role-holder PUT of the issue from the retry to the set's convergence", issue)
+	r.check(len(puts) > 0, "%s: the proxy recorded no role-holder PUT of the issue from the retry until the outbox held no publication of it", issue)
 	for _, p := range puts {
 		r.check(rhrNames(p.holders, c.Session), "%s: a PUT at +%s after the retry began does not name the kept session %s: %v", issue, p.at.Sub(retryAt).Round(time.Millisecond), c.Session, p.holders)
 	}
