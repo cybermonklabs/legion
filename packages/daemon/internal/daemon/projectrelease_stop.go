@@ -636,7 +636,8 @@ func releasedAsTheReleaseLeavesIt(c *record.RoleClaim) *record.RoleClaim {
 
 // nativeArchitectBootStarts forecasts whether the task roster starts the root architect native custody holds: a task
 // the roster launches runs on its claim, as selectedTaskWorkerOf resolves it. When only Dispatch can tell the worker
-// of a ready task, it reports why instead of a start.
+// of a ready task, or only admission can tell when the issue gets the slot the roster needs, it reports why instead
+// of a start.
 func (r *outbox) nativeArchitectBootStarts(ctx context.Context, issue record.Issue, token claim.Token) (bool, string, error) {
 	client, ok := r.dispatch.(dispatch.TaskWorkflowClient)
 	if !ok || r.taskStore == nil {
@@ -661,6 +662,20 @@ func (r *outbox) nativeArchitectBootStarts(ctx context.Context, issue record.Iss
 	if err != nil {
 		return false, "", err
 	}
+	// The roster launches the tasks of an issue that holds an admission slot (taskgraph.Decide). An issue that waits
+	// for one launches them once admission gives it a slot, which the release cannot foresee.
+	var admission string
+	if local.stoppedBy == "" && taskIssueWaitsForAdmission(snapshot, local) {
+		local.admitted = true
+		admission = fmt.Sprintf("the next boot's start of this claim is not known: %s waits for an admission slot, and admission decides when the task roster starts its task",
+			issue.Key)
+	}
+	starts := func() (bool, string, error) {
+		if admission != "" {
+			return false, admission, nil
+		}
+		return true, "", nil
+	}
 	facts, slots, _ := taskGraphInputs(snapshot, local, team, r.now())
 	var unknown string
 	for _, action := range taskgraph.Decide(facts) {
@@ -669,9 +684,9 @@ func (r *outbox) nativeArchitectBootStarts(ctx context.Context, issue record.Iss
 		}
 		slot := slots[action.Task]
 		if slot.Ready {
-			starts, why := readyTaskWorkerIsArchitect(snapshot, slot)
-			if starts {
-				return true, "", nil
+			architect, why := readyTaskWorkerIsArchitect(snapshot, slot)
+			if architect {
+				return starts()
 			}
 			unknown = cmp.Or(unknown, why)
 			continue
@@ -692,7 +707,7 @@ func (r *outbox) nativeArchitectBootStarts(ctx context.Context, issue record.Iss
 			return false, "", err
 		}
 		if chosen.claim == token {
-			return true, "", nil
+			return starts()
 		}
 	}
 	return false, unknown, nil
