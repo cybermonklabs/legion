@@ -32,6 +32,7 @@ type taskGateResult struct {
 	verification      []string
 	verificationBasis checkapply.VerificationBasis
 	sourceReceipt     string
+	forwardFrom       string
 	joinedProof       *workflowstore.JoinedMergeProof
 }
 
@@ -55,7 +56,7 @@ func taskGateResultOf(w *workflowstore.TaskWorkflow, decided workflowstore.Merge
 	}
 	result.accepted, result.sourceTask, result.snapshot, result.basis = decided.Accepted, decided.Producer.Task, w, decided.Basis
 	result.carried, result.sourceReceipt = decided.Carried, decided.Producer.Report.ID
-	result.joinedProof = decided.JoinedProof
+	result.forwardFrom, result.joinedProof = decided.ForwardFrom, decided.JoinedProof
 	return result
 }
 
@@ -268,7 +269,7 @@ func (g *GateReader) settleJoinedTaskMergesOnce(ctx context.Context, issue strin
 		}
 		source := w.MergeProducer(c.repo, c.number)
 		if source == nil || !source.PassStands ||
-			!(w.NeedsJoinedCarry(source, pull) || w.HasJoinedApproval(pull, source.Report.ID) || w.AwaitsJoinedApproval(source, pull)) {
+			!(w.NeedsJoinedCarry(source, pull) || w.HasJoinedApproval(pull, source.Report.ID)) {
 			continue
 		}
 		if _, err := g.ResultsAt(ctx, issue, c.head, c.repo, c.base, c.number); err != nil {

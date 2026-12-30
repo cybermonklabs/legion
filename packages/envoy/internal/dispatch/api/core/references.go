@@ -34,10 +34,10 @@ type graphFootnotes struct {
 	Excerpts  map[int]BlockTreeSource `json:"-" dispatch:"private"`
 }
 
-func (s *Server) ReadGraphFootnotes(ctx context.Context, node model.GraphNode, edges []refs.Edge, trees bool, prefixes *graphPrefixes) graphFootnotes {
+func (s *Server) ReadGraphFootnotes(ctx context.Context, node model.GraphNode, edges []refs.Edge, trees bool, prefixes *graphPrefixes) (graphFootnotes, error) {
 	var footnotes graphFootnotes
 	if !trees {
-		return footnotes
+		return footnotes, nil
 	}
 	var documents FootnoteDocuments
 	var keys []int
@@ -52,7 +52,7 @@ func (s *Server) ReadGraphFootnotes(ctx context.Context, node model.GraphNode, e
 		keys = append(keys, key)
 		texts[key] = text
 	}
-	block, ofDocument := GraphDocumentBlock(node, "")
+	block, ofDocument := refs.GraphDocumentBlock(node, "")
 	if ofDocument {
 		hold(graphNodeText, DrawnText{Block: block, Text: node.Text, ambiguous: prefixes.nodeAmbiguous, unplaced: prefixes.nodeUnplaced})
 	}
@@ -60,13 +60,16 @@ func (s *Server) ReadGraphFootnotes(ctx context.Context, node model.GraphNode, e
 		if edge.Excerpt == nil {
 			continue
 		}
-		if cutFrom, ok := GraphDocumentBlock(edge.Node, edge.Excerpt.BlockID); ok {
+		if cutFrom, ok := refs.GraphDocumentBlock(edge.Node, edge.Excerpt.BlockID); ok {
 			hold(index, DrawnText{Block: cutFrom, Text: edge.Excerpt.Text})
 		}
 	}
 	if texts != nil {
 		var placed map[int]string
-		footnotes.Excerpts, placed = CalledFootnotes(ctx, s, keys, texts, 0, &documents)
+		var err error
+		if footnotes.Excerpts, placed, err = CalledFootnotes(ctx, s, keys, texts, 0, &documents); err != nil {
+			return graphFootnotes{}, err
+		}
 		footnotes.node = footnotes.Excerpts[graphNodeText]
 		delete(footnotes.Excerpts, graphNodeText)
 		if prefix, found := placed[graphNodeText]; found {
@@ -75,14 +78,17 @@ func (s *Server) ReadGraphFootnotes(ctx context.Context, node model.GraphNode, e
 	}
 	if pin := node.Pin; ofDocument && pin != nil && (prefixes.pinAmbiguous || prefixes.pinUnplaced || strings.Contains(pin.Text, "[^")) {
 		pinText := DrawnText{Block: block, Text: pin.Text, ambiguous: prefixes.pinAmbiguous, unplaced: prefixes.pinUnplaced}
-		pinned, placed := CalledFootnotes(ctx, s, []int{graphNodeText}, map[int]DrawnText{graphNodeText: pinText}, pin.Version, &documents)
+		pinned, placed, err := CalledFootnotes(ctx, s, []int{graphNodeText}, map[int]DrawnText{graphNodeText: pinText}, pin.Version, &documents)
+		if err != nil {
+			return graphFootnotes{}, err
+		}
 		footnotes.pin = pinned[graphNodeText]
 		if prefix, found := placed[graphNodeText]; found {
 			prefixes.pin = prefix
 		}
 	}
 	documents.WarnUnread("GET /api/v1/references or /api/v2/references")
-	return footnotes
+	return footnotes, nil
 }
 
 type graphPrefixes struct {
@@ -93,7 +99,7 @@ type graphPrefixes struct {
 
 func (s *Server) ReadGraphPrefixes(ctx context.Context, node model.GraphNode, trees bool) (graphPrefixes, error) {
 	var prefixes graphPrefixes
-	block, ofDocument := GraphDocumentBlock(node, "")
+	block, ofDocument := refs.GraphDocumentBlock(node, "")
 	if !trees || !ofDocument {
 		return prefixes, nil
 	}
@@ -121,16 +127,6 @@ func (s *Server) ReadGraphPrefixes(ctx context.Context, node model.GraphNode, tr
 	}
 	prefixes.pin, prefixes.pinUnplaced = fencePrefix(pin.Text), true
 	return prefixes, nil
-}
-
-func GraphDocumentBlock(node model.GraphNode, blockID string) (refs.DocumentBlock, bool) {
-	switch {
-	case node.Kind == "block" && node.Parent != nil && node.Parent.Kind == "artifact":
-		return refs.DocumentBlock{ArtifactID: node.Parent.ID, BlockID: node.BlockID}, true
-	case node.Kind == "artifact" && blockID != "":
-		return refs.DocumentBlock{ArtifactID: node.ID, BlockID: blockID}, true
-	}
-	return refs.DocumentBlock{}, false
 }
 
 func (s *Server) QuestionSourceID(w http.ResponseWriter, r *http.Request, caller model.Actor, kind, id string, human bool) (string, bool) {
@@ -227,7 +223,7 @@ func (s *Server) BlockReferenceNode(ctx context.Context, who model.Actor, query 
 			return node, err
 		}
 	}
-	if _, documentBlock := GraphDocumentBlock(node, ""); documentBlock {
+	if _, documentBlock := refs.GraphDocumentBlock(node, ""); documentBlock {
 		node.Text, err = s.visiblePlanMarkdown(ctx, pool, node.Text)
 	}
 	return node, err

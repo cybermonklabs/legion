@@ -49,8 +49,9 @@ At its start, a process moves the rows that wait in the outbox of the delivery c
 
 With an embedder configured, Dispatch repairs the coverage of issues itself after a `worker` process registers.
 A window row lost from a document, comment, message or ask comes back only once its owner is marked owed, as `rebuild-refs` marks comments, messages and asks at once, and documents as they are indexed again.
-A row with text to embed that died under the configured embedder needs a new text, or `dead = false` and `confirmed_failures = 0` set by hand.
+A row with text to embed that died under the configured embedder needs a new text or, once search upkeep is active, `dead = false` and `confirmed_failures = 0` set by hand in `embedding_queue`.
 Then run `NOTIFY dispatch_embeddings`, because an idle queue sleeps until that notice and the change sends none.
+Search upkeep is active while `select activated_at from search_upkeep_state` answers a time.
 During a roll to another embedder, the vectors of the earlier one remain until no live process carries it.
 Nothing wakes the coverage loop when the last such process stops, so the loop looks for such vectors again about every `identityRecheckInterval`.
 
@@ -67,10 +68,12 @@ The ERROR line `a keyword version names a spec vector that changed` names the fi
 ## Documents
 
 In the excerpt reconciliation, a document whose read fails waits until a backoff of its own ends or it gets a new version, so that documents that keep failing neither keep the loop busy nor hold back the documents that sort after them.
+A document that a block-schema install overtakes between its read and the record of its excerpts is left owed without backoff, so the next unchanged pass can record them.
 A document that cannot be loaded, or that is outside the schema, does not wait: it counts as holding no blocks, so its version is recorded with no excerpt.
 While two builds serve, a newer build can store an element that an older build cannot read, so the older build leaves that document's mentions owed for a build that reads it.
 For a read with stored document state, the reconciliation compares the text that it read with the stored text of the version that it lists, because an older read, such as one of an empty document, would otherwise clear that version's excerpts.
 It leaves out a retired document, because such a document can hold accepted edits that no version stores.
+The block index and document-window pass also leave overtaken work owed rather than treating it as a failed read.
 
 A process reads the block schema in one repeatable-read transaction, so that it never installs half of a migration that commits during the read.
 A command that parses or writes documents must install the store's block schema, as `openMigrated` does, because stored documents follow the store's types and not the ones built into the binary.
