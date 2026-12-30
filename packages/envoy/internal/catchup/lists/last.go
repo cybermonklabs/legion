@@ -14,7 +14,7 @@ type dutyFacts struct {
 	done         bool
 	uncopiedDone bool
 	first        *uint64
-	restored bool
+	restored     bool
 }
 
 func (k *Keeper) dutyOf(ctx context.Context, c *call, r *reading) (*dutyFacts, error) {
