@@ -114,7 +114,7 @@ func (j *jobs) run(counts func(*command) bool) []agentrun.Job {
 // die forgets what the dead Codex had: its jobs, and the results that it had still to bring. A command of the
 // turn that ran is one of these jobs, because nothing says whether the model waited for it.
 func (j *jobs) die() {
-	j.lost = j.run(func(*command) bool { return true })
+	j.lost = append(j.lost, j.run(func(*command) bool { return true })...)
 	j.died, j.commands = true, nil
 	for session, c := range j.children {
 		j.children[session] = &child{title: c.title}

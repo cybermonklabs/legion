@@ -514,7 +514,11 @@ func TestTheDeathOfCodexIsSaidOnceAndTakesItsJobs(t *testing.T) {
 		died   bool
 		lost   int
 	}{
-		"in a turn":                               {[]string{status("active"), command("call_2", "sleep 300")}, fails(1001), []string{status("active")}, true, 3},
+		"in a turn": {[]string{status("active"), command("call_2", "sleep 300")}, fails(1001), []string{status("active")}, true, 3},
+		"in a turn, and Codex does not start again": {[]string{status("active"), command("call_2", "sleep 300")}, func(program *codex.Codex) {
+			fails(1001)(program)
+			fails(1001)(program)
+		}, []string{status("active")}, true, 3},
 		"while a subagent runs":                   {nil, fails(0), []string{subagent(helper, unknown)}, true, 2},
 		"another error of a turn":                 {[]string{status("active")}, fails(-32603), []string{status("active")}, false, 0},
 		"a subagent that ended leaves the memory": {[]string{subagent(helper, done)}, fails(0), []string{subagent(helper, unknown)}, false, 0},
