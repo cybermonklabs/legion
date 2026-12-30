@@ -4,14 +4,16 @@ import { act, renderHook, waitFor } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
 
 import { settle } from "../../__tests__/fake-clock";
+import { keptWriteOf, reloadWith, signedInClient } from "../../__tests__/reloaded-write";
 import { answerAgentStates } from "../../__tests__/send-answers";
 import { api } from "../../api/client";
 import { userAgentStateQuery } from "../../api/queries";
 import { DispatchQueryClient, hearLiveEvent } from "../../api/query-client";
 import type { DispatchEvent, UserAgentState, UserAgentStates } from "../../api/types";
+import { writesOf } from "../writes/write-store";
 import {
+  type AgentPinWriteOptions,
   legacyPinnedIds,
-  type PinWriteEnd,
   pinnedAgentSessions,
   useAgentPinWrite,
   usePinnedAgents,
@@ -86,11 +88,11 @@ function heldAgentStateReads() {
   return { asked, getMyAgentState };
 }
 
-function renderPins(client: QueryClient) {
+function renderPins(client: QueryClient, options?: AgentPinWriteOptions) {
   client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
   return renderHook(
     () => ({
-      pin: useAgentPinWrite(),
+      pin: useAgentPinWrite(options),
       pinned: usePinnedAgents(),
       states: useQuery(userAgentStateQuery()).data,
     }),
@@ -118,7 +120,7 @@ test("a read asked before a pin press does not take the session out of the rail 
 
     act(() => readAgentStatesAgain(client));
     await waitFor(() => expect(reads.asked).toHaveLength(2));
-    let pinned: Promise<PinWriteEnd> | undefined;
+    let pinned: Promise<boolean> | undefined;
     act(() => {
       pinned = hook.result.current.pin("planner-session", true);
     });
@@ -132,7 +134,7 @@ test("a read asked before a pin press does not take the session out of the rail 
 
     await act(async () => {
       write.resolve(pinAnswer);
-      expect(await pinned).toBe("written");
+      expect(await pinned).toBe(true);
     });
     expect(hook.result.current.pinned).toEqual(["planner-session"]);
   } finally {
@@ -152,7 +154,7 @@ test("a read asked while a pin is out waits for the pin's answer", async () => {
     await waitFor(() => expect(reads.asked).toHaveLength(1));
     await act(async () => reads.asked[0]?.resolve(unpinned));
 
-    let pinned: Promise<PinWriteEnd> | undefined;
+    let pinned: Promise<boolean> | undefined;
     act(() => {
       pinned = hook.result.current.pin("planner-session", true);
     });
@@ -168,7 +170,7 @@ test("a read asked while a pin is out waits for the pin's answer", async () => {
 
     await act(async () => {
       write.resolve(pinAnswer);
-      expect(await pinned).toBe("written");
+      expect(await pinned).toBe(true);
     });
     expect(hook.result.current.pinned).toEqual(["planner-session"]);
 
@@ -187,6 +189,40 @@ test("a read asked while a pin is out waits for the pin's answer", async () => {
     reads.getMyAgentState.mockRestore();
   }
 });
+
+for (const [unasked, name] of [
+  [false, "a reload takes up the write of a pin that the reader pressed"],
+  [true, "a reload leaves the write of an unasked pin to the browser's old key"],
+] as const) {
+  test(name, async () => {
+    const client = signedInClient();
+    const reads = heldAgentStateReads();
+    const putAgentState = answerAgentStates().mockImplementation(
+      () => new Promise<UserAgentState>(() => {})
+    );
+    const hook = renderPins(client, { unasked });
+    const writes = writesOf(client);
+    let after: ReturnType<typeof reloadWith>["writes"] | undefined;
+    try {
+      act(() => void hook.result.current.pin("planner-session", true));
+      await waitFor(() => expect(writes.rows()[0]?.sent).toBe(true));
+      const key = writes.rows()[0]?.key ?? "";
+      const kept = keptWriteOf(key);
+      hook.unmount();
+      writes.clear();
+
+      after = reloadWith(key, kept).writes;
+      expect(after.rows().map((row) => row.key)).toEqual(unasked ? [] : [key]);
+      expect(window.sessionStorage.getItem(`dispatch.write:${key}`) === null).toBe(unasked);
+    } finally {
+      hook.unmount();
+      writes.clear();
+      after?.clear();
+      putAgentState.mockRestore();
+      reads.getMyAgentState.mockRestore();
+    }
+  });
+}
 
 function agentStateEvent(sessionId: string, login: string): DispatchEvent {
   return {
@@ -213,7 +249,7 @@ test("a read held behind a pin goes on the pin's own event, and shows another se
       reads.asked[0]?.resolve({ ...unpinned, "reviewer-session": { unread_replies: 0 } })
     );
 
-    let pinned: Promise<PinWriteEnd> | undefined;
+    let pinned: Promise<boolean> | undefined;
     act(() => {
       pinned = hook.result.current.pin("planner-session", true);
     });
@@ -261,7 +297,7 @@ test("a read held behind a pin goes on the pin's own event, and shows another se
 
     await act(async () => {
       write.resolve(pinAnswer);
-      expect(await pinned).toBe("written");
+      expect(await pinned).toBe(true);
     });
     expect(hook.result.current.states).toEqual(after);
   } finally {

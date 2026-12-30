@@ -41,20 +41,6 @@ http_archive(
 )
 
 http_archive(
-    name = "legion_served_36267ca7",
-    build_file_content = """
-filegroup(
-    name = "envoy",
-    srcs = glob(["packages/envoy/**"]),
-    visibility = ["//visibility:public"],
-)
-""",
-    sha256 = "8462a5f26667d5c9db61c1e480a71375d76a580e67a30ddb2eca3b4757bf417c",
-    strip_prefix = "legion-36267ca7f326fe9dc622d65c27a76e24c028df27",
-    urls = ["https://github.com/cybermonklabs/legion/archive/36267ca7f326fe9dc622d65c27a76e24c028df27.tar.gz"],
-)
-
-http_archive(
     name = "nats_hub_server_linux_amd64",
     build_file_content = 'exports_files(["nats-server"], visibility = ["@@//bazel/images/nats-hub:__pkg__"])',
     sha256 = "1a0a9f398d8d77f21866555c144acecce7a14abafe29ff27323182ad631748d3",

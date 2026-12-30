@@ -1,0 +1,15 @@
+# nats-level-render-below-level-passes: step-read takes an expected render of any level, so its apply can lower the level that the check has just proved.
+# package: ./infra/barrierread/
+# must fail: TestTheStepReadChecksTheExpectedRender/below-the-needed-level
+# must fail: TestTheStepReadChecksTheExpectedRender/without-a-level
+--- a/packages/envoy/infra/barrierread/read.go
++++ b/packages/envoy/infra/barrierread/read.go
+@@ -391,7 +391,7 @@
+ 	if err != nil {
+ 		return &Refusal{Rule: RuleExpectedRenderInvalid, Object: path, Err: err, message: fmt.Sprintf("the expected render %s is not in the form of a render: %v", path, err)}
+ 	}
+-	if level >= needed {
++	if level >= 0 {
+ 		return nil
+ 	}
+ 	return &Refusal{Rule: RuleExpectedRenderBelowLevel, Object: path,

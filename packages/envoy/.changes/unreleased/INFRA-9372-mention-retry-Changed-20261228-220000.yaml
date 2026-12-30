@@ -1,0 +1,12 @@
+kind: Changed
+body: |-
+  A Retry of a comment's mention, by a person or a session, always opens a new attempt and sends it in the chosen mode. Before, every attempt of a mention had one idempotency key, so a Retry after a delivered send reached nobody and read duplicate, and a Retry over a waiting attempt resumed that attempt in its own mode. From the second attempt on, the key now carries the attempt's number. A session can so be shown one comment more than once: after a Retry, and also where a send whose answer was lost had reached it.
+
+  A Retry of a message in another mode always opens a new attempt too, and the unconfirmed one fails as superseded. Before, an unconfirmed attempt that named no session yet, as a role's can, changed its mode under its own number. A Retry of a message in the same mode keeps its rule.
+
+  A comment's copy for a session waits only for a mention that is sent before it: for no attempt that a later one has overtaken, and for no first attempt of another event, such as an edit that added the mention. An attempt whose mention a later one delivered holds back no later delivery to the same addressee.
+
+  A hundred deliveries that wait for one unpublished event no longer keep the deliveries of other issues from going out.
+time: 2026-12-28T22:00:00Z
+custom:
+  Issue: INFRA-9372

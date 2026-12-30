@@ -88,8 +88,7 @@ func agreementItems(t *testing.T, reader, previous string, bodies []agreementBod
 		}
 	}
 	for _, project := range []string{"PRIV", "ACME", "OPEN"} {
-		event := routed(t, issueEvent(project, "comment.created", comment(project+"-1", "an event for the role")), contracts.RoleTopicPrefix+"reviewer", "")
-		items = append(items, formsEnvelope(t, event))
+		items = append(items, formsEnvelope(t, dispatchComment(t, project, "an event for the role", contracts.RoleTopicPrefix+"reviewer", "")))
 	}
 	return append(items, personsMessage(t, previous, "", topics[0]), personsMessage(t, reader, "", topics[0]))
 }
@@ -159,5 +158,44 @@ func TestTheSizeRuleDropsNoOriginThatAReaderWithholdsACopyFor(t *testing.T) {
 				t.Errorf("an origin that the size rule keeps decides a copy: %t; origins that it may drop decide %d copies; want true and none", decided, wrong)
 			}
 		})
+	}
+}
+
+func TestARecordJudgesACopyOfEachOriginAsItsDeliveryDoes(t *testing.T) {
+	t.Parallel()
+	const reader, previous = "ses_agreement_recorded", "ses_agreement_previous"
+	own, projects, at := contracts.LegacyAgentSubject(reader), []string{"ACME"}, time.Now()
+	repositories := &edgeRepositories{now: func() time.Time { return at }, answers: map[string]repositoryAnswer{
+		"ACME": {repositories: []string{"acme/pub"}, readAt: at},
+	}}
+	rules, items, judged := newRulesBothWays(t, reader), firsts{}, map[frameAction]int{}
+	bodies := []agreementBody{{"agent", "text"}, {"github", `{"kind":"merge_state","repo":"acme/pub"}`}, {"github", `{"kind":"merge_state","repo":"acme/secret"}`}}
+	for _, item := range agreementItems(t, reader, previous, bodies) {
+		if item.Role != "" && item.Role != "ACME.reviewer" || !items.add("item", item.Topic+" "+item.Role+" "+item.Payload) {
+			continue
+		}
+		data := marshalListenerEnvelope(t, item)
+		for _, subject := range []string{own, item.Topic} {
+			judged[rules.message(t, repositories, projects, bus.SessionMessage{Subject: subject, Data: data}).action]++
+		}
+	}
+	former := listenerTestEnvelope(contracts.AgentSubject(contracts.NoProject, previous), "agreement")
+	former.Role = "ACME.reviewer"
+	for _, item := range []contracts.Envelope{listenerTestEnvelope(own, "agreement"), former} {
+		data, passes := marshalListenerEnvelope(t, item), 0
+		for _, origin := range agreementOrigins(previous) {
+			msg := bus.SessionMessage{Subject: own, Header: natsgo.Header{native.HeaderOriginSubject: {origin}}, Data: data}
+			verdict := rules.message(t, repositories, projects, msg)
+			judged[verdict.action]++
+			if verdict.action == framePass {
+				passes++
+			}
+		}
+		if passes == 0 {
+			t.Errorf("a copy with the topic %s passes from no origin, want one that lets it through", item.Topic)
+		}
+	}
+	if judged[framePass] == 0 || judged[frameDrop] == 0 {
+		t.Errorf("the rows are judged %v, want some that pass and some that are withheld", judged)
 	}
 }

@@ -19,10 +19,17 @@ test("an issue.stopped payload reads as the Go writer writes it, for each cause"
   }
 });
 
-test("an issue.stopped payload with an unknown cause, no sequence or an extra field is refused", () => {
+test("an issue.stopped payload may leave out the stopped issue with its sequence", () => {
+  expect(IssueStoppedEventPayloadSchema.parse({ cause: "cancelled" })).toEqual({
+    cause: "cancelled",
+  });
+});
+
+test("an issue.stopped payload with an unknown cause, half of the stop or an extra field is refused", () => {
   for (const payload of [
     { ...written, cause: "ancestor" },
     { by: "ACME-1", cause: "backlog" },
+    { by_seq: 14, cause: "backlog" },
     { ...written, by_seq: 0 },
     { ...written, status: "backlog" },
   ]) {

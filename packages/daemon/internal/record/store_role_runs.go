@@ -46,6 +46,9 @@ func (s *Postgres) RoleRuns(ctx context.Context, tx pgx.Tx, keys []RoleRunKey) (
 			return nil, fmt.Errorf("read the run of %s's %s claim %s: %w", key.issue, key.role, key.token, err)
 		}
 		candidates[roleRunIdentity{issue: key.issue, role: string(key.role), generation: strconv.FormatUint(key.starts, 10), start: true, named: named}] = key.token
+		if key.allStarts {
+			candidates[roleRunIdentity{issue: key.issue, role: string(key.role), start: true, named: named}] = key.token
+		}
 		candidates[roleRunIdentity{issue: key.issue, role: string(key.role), generation: strconv.FormatUint(key.others, 10), named: named}] = key.token
 		if _, seen := seenIssues[key.issue]; !seen {
 			seenIssues[key.issue] = struct{}{}
@@ -76,7 +79,12 @@ func (s *Postgres) RoleRuns(ctx context.Context, tx pgx.Tx, keys []RoleRunKey) (
 			rows.Close()
 			return nil, fmt.Errorf("read the queued role runs of %d issues: %w", len(issues), err)
 		}
-		token, wanted := candidates[roleRunIdentity{issue: row.Issue, role: role, generation: generation, start: start, named: named}]
+		identity := roleRunIdentity{issue: row.Issue, role: role, generation: generation, start: start, named: named}
+		token, wanted := candidates[identity]
+		if !wanted && start {
+			identity.generation = ""
+			token, wanted = candidates[identity]
+		}
 		if !wanted {
 			continue
 		}
