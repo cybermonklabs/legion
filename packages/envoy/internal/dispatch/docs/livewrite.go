@@ -258,13 +258,41 @@ func (s *Service) rebuildFork(ctx context.Context, write *liveWrite) (*crdt.Doc,
 			return nil, err
 		}
 	}
+	return write.continueFork(fork, updates)
+}
+
+// forkFromTransaction rebuilds the fork of a write that has appended, without its room: the stored
+// history that the document's lock holds still, the room's updates that the write stored ahead of
+// its own, and its own. Together they are the room at the write's read point and the write's
+// earlier operations, whatever browsers have changed since.
+func (s *Service) forkFromTransaction(ctx context.Context, write *liveWrite) (*crdt.Doc, error) {
+	loaded, err := s.loadForWrite(ctx, write.artifactID)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrServiceUnavailable, err)
+	}
+	fork, err := buildFork(write.clientID, loaded.Update)
+	if err != nil {
+		return nil, fmt.Errorf("fork live document: %w", err)
+	}
+	updates := write.updates
+	if write.flushed != nil {
+		updates = make([][]byte, 0, len(write.flushed.classes)+len(write.updates))
+		for _, class := range write.flushed.classes {
+			updates = append(updates, class.update)
+		}
+		updates = append(updates, write.updates...)
+	}
+	return write.continueFork(fork, updates)
+}
+
+func (w *liveWrite) continueFork(fork *crdt.Doc, updates [][]byte) (*crdt.Doc, error) {
 	for _, update := range updates {
 		if err := crdt.ApplyUpdateV1(fork, update, nil); err != nil {
 			return nil, fmt.Errorf("fork live document with transaction writes: %w", err)
 		}
 	}
-	write.clientID = fork.ClientID()
-	write.fork, write.forkMarkdown = fork, nil
+	w.clientID = fork.ClientID()
+	w.fork, w.forkMarkdown = fork, nil
 	return fork, nil
 }
 

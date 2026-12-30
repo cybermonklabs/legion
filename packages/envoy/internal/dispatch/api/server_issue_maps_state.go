@@ -10,6 +10,7 @@ type serverIssueMapsState struct {
 	duplicateBound      time.Duration
 	beforeDuplicateRead func(ctx context.Context) error
 	nearCopyRowID       func() string
+	nearCopyGateRun     func()
 }
 
 func registerIssueMapsState(s *server) {

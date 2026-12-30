@@ -94,16 +94,18 @@ The three share one module, which pins their dependency versions, and one image;
 
 - A schema-dependent document write step returns all of its decisions before it changes shared state.
   `docs.UnderWriteSchema` checks the schema after the step and repeats the whole step once if an install overtook it, discarding the first result and its staged effects.
+  A repeat that finds the room past the write's read point rebuilds its copy of the document from the stored history, the room's updates that the write stored ahead of its own, and its own updates, so a browser's edit between two operations of a write refuses nothing.
   A second move returns a retryable 503 and stores none of the request.
   The issue-create duplicate gate and the seed run under one block schema: an install between them rolls the create back, and the gate and the create then run once more from the start.
   The gate reads on a connection and a snapshot of its own each time, because a gate that ends at its time limit closes the connection it reads on.
   The rollback comes before the second gate, so a create never holds two pool connections.
-  Only failure to confirm a refusal's record lets a create past that refusal.
+  A create goes past a refusal only with `force`, or where the refusal's record could not be confirmed.
+  A create that went past one for want of its record also goes past a refusal of its second gate, and nothing records that one.
 
 - The room is the only writer of its rendering; a resident read keeps a rebuilt rendering in its own cache entry and never writes it back into the room.
-  A settlement overtaken before its stamp keeps its pending row and schedules another pass without counting a failure.
-  After a stamp but without repairs, an overtaken version stores the stamp alone and schedules that pass.
-  A settlement that has already changed its room through repairs retries the version stage once more, then retains the ordinary abandon path if that stage is overtaken again, because another pass would not recreate the repair events.
+  A settlement that one install overtakes before its stamp keeps its pending row and schedules another pass without counting a failure.
+  Where two installs overtake the version of a settlement that made no repairs, it stores the stamp alone and schedules that pass.
+  Where two overtake the version of a settlement that has already changed its room through repairs, it runs the version stage once more, and takes the ordinary abandon path if two more overtake that, because another pass would not recreate the repair events.
 
 - An open document sends every reader the same marks, and the same record beside each comment's mark, and some readers may not see the agent that wrote one.
   So a new mark or record names a person, and `unknown` for an agent (`docs.MarkAuthorOf`); the comment routes name the agent.

@@ -3,6 +3,7 @@ package docs
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -159,6 +160,100 @@ func TestAnInstallDuringAnEditStoresAsTheBaseStoresOneVersion(t *testing.T) {
 	}
 	if stored := latestVersionMarkdown(t, service, id); stored != want || strings.Count(stored, calloutKindDefault) != 2 {
 		t.Errorf("the edit stored %q, want the whole render under the installed schema %q", stored, want)
+	}
+}
+
+// A write whose second operation runs again after an install still has its own copy of the
+// document, whatever a browser changed between the two operations.
+//
+//nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv).
+func TestAnInstallBetweenTwoOperationsOfAWriteTakesTheSecondBesideABrowsersEdit(t *testing.T) {
+	const typed = "Outside paragraph, typed."
+	for _, write := range []struct {
+		name          string
+		first, second func(ctx context.Context, service *Service, id string) error
+		check         func(t *testing.T, live *crdt.Doc, text string)
+	}{
+		{
+			name: "an anchored comment",
+			first: func(ctx context.Context, service *Service, id string) error {
+				_, err := service.MarkQuote(WithCommentMarks(ctx), id, MarkSpec{Kind: MarkComment, ID: "c-1", By: reuseAlice}, "Last paragraph", nil)
+				return err
+			},
+			second: func(ctx context.Context, service *Service, id string) error {
+				return service.ProjectMark(WithCommentMarks(ctx), id, "c-1", MarkRecord{
+					Kind: "comment", By: MarkAuthorOf(reuseAlice), CreatedAt: "2026-12-30T00:00:00Z", Text: "a note",
+				}, reuseAlice)
+			},
+			check: func(t *testing.T, live *crdt.Doc, _ string) {
+				t.Helper()
+				if _, held := live.GetMap(marksMapName).Get("c-1"); !held {
+					t.Error("the document's marks hold no record of the comment")
+				}
+				tree, err := treeOf(live)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if anchors := marksOfType(tree, string(MarkComment)); anchors != 1 {
+					t.Errorf("the document holds %d comment anchors, want 1", anchors)
+				}
+			},
+		},
+		{
+			name: "two edits",
+			first: func(ctx context.Context, service *Service, id string) error {
+				_, err := service.ApplyOps(ctx, id, []model.EditOp{{Op: "replace", Find: "Last paragraph.", With: "Last paragraph, edited once."}}, reuseAgent, nil)
+				return err
+			},
+			second: func(ctx context.Context, service *Service, id string) error {
+				_, err := service.ApplyOps(ctx, id, []model.EditOp{{Op: "replace", Find: "edited once.", With: "edited twice."}}, reuseAgent, nil)
+				return err
+			},
+			check: func(t *testing.T, _ *crdt.Doc, text string) {
+				t.Helper()
+				if !strings.Contains(text, "Last paragraph, edited twice.") {
+					t.Errorf("the document holds %q, want both edits", text)
+				}
+			},
+		},
+	} {
+		for _, meanwhile := range []struct {
+			name             string
+			browser, install bool
+		}{
+			{"a browser's edit alone", true, false},
+			{"an install alone", false, true},
+			{"a browser's edit and an install", true, true},
+		} {
+			t.Run(write.name+", "+meanwhile.name, func(t *testing.T) {
+				useCalloutKindUncreatable(t)
+				service, id := newResidentReadService(t, calloutsDocument)
+				newRoomPeer(t, service, id, 1, reuseAlice, nil)
+				waitForLandedAppends(t, service, id)
+				if err := joinedWrite(service, func(ctx context.Context) error {
+					if err := write.first(ctx, service, id); err != nil {
+						return fmt.Errorf("the first operation: %w", err)
+					}
+					if meanwhile.browser {
+						editAsPeer(t, service, id, replaceRun("Outside paragraph.", typed))
+					}
+					if meanwhile.install {
+						installRespellingSchema(t)
+					}
+					if err := write.second(ctx, service, id); err != nil {
+						return fmt.Errorf("the second operation: %w", err)
+					}
+					return nil
+				}); err != nil {
+					t.Fatalf("the write answered %v, want it taken", err)
+				}
+				text := documentText(t, service, id)
+				if strings.Contains(text, typed) != meanwhile.browser {
+					t.Errorf("the document holds %q, want the browser's edit in it = %t", text, meanwhile.browser)
+				}
+				write.check(t, service.srv.GetDoc(id), text)
+			})
+		}
 	}
 }
 
@@ -336,8 +431,8 @@ func TestAnApprovalMoveAcrossAnInstallMovesOnce(t *testing.T) {
 }
 
 // An install that lands after a version's write and before the approval carry of that version,
-// which restores the approved text, stores what the base stores: the version as it was written and
-// the approval carried once.
+// which restores the approved text, leaves the version as it was written and carries the approval
+// once.
 //
 //nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv).
 func TestAnApprovalCarryAcrossAnInstallCarriesOnce(t *testing.T) {
@@ -450,8 +545,8 @@ func requireRoomOpen(t *testing.T, service *Service, id, what string) {
 }
 
 // An install that lands right after a settlement stamped the open document's block ids, and a
-// second one before it commits, refuse nothing: the settlement finishes under the schema it
-// started with, the document stays open, and the stamped ids are stored.
+// second one before it commits, refuse nothing: the document stays open and the stamped ids are
+// stored.
 //
 //nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv).
 func TestInstallsAfterASettlementsStampRefuseNothing(t *testing.T) {

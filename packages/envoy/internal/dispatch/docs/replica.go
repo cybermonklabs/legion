@@ -351,10 +351,10 @@ func (r *roomRendering) note(txn *crdt.Transaction, view *crdt.ApplyView) (value
 			r.paths.noteReused.Add(1)
 			r.take(note, before, published.rendering, view, blocks, inFragment)
 			r.lastTaken = takenRendering{mark: published.mark, seq: note.seq}
-			r.finish(blocks, fragmentChanged, inFragment)
+			r.finish(blocks, fragmentChanged)
 			return note
 		}
-	case !inFragment && before.madeUnder(served):
+	case !inFragment && before != nil:
 		r.paths.noteUntouched.Add(1)
 		note.asks, note.verdict = r.asks, verdictInsideSchema
 		return note
@@ -362,7 +362,7 @@ func (r *roomRendering) note(txn *crdt.Transaction, view *crdt.ApplyView) (value
 		if spliced := r.splice(view, blocks, before); spliced != nil && r.rereadAsks(view, blocks) {
 			r.paths.noteIncremental.Add(1)
 			r.take(note, before, spliced, view, blocks, inFragment)
-			r.finish(blocks, fragmentChanged, inFragment)
+			r.finish(blocks, fragmentChanged)
 			return note
 		}
 	}
@@ -371,10 +371,7 @@ func (r *roomRendering) note(txn *crdt.Transaction, view *crdt.ApplyView) (value
 		touched, blocks = nil, r.childBlocks(view, fragment)
 	}
 	r.renderWhole(view, fragment, blocks, touched, note, before, served, inFragment)
-	if !inFragment && before != nil {
-		note.contentChanged = false
-	}
-	r.finish(blocks, fragmentChanged || stale, inFragment)
+	r.finish(blocks, fragmentChanged || stale)
 	return note
 }
 
@@ -688,14 +685,14 @@ func asksOfTree(view *crdt.ApplyView, blocks []roomBlock, tree *pmdoc.Node) map[
 	return askUnion(blocks)
 }
 
-func (r *roomRendering) finish(blocks []roomBlock, replaced, inFragment bool) {
+func (r *roomRendering) finish(blocks []roomBlock, replaced bool) {
 	if replaced {
 		old := r.blocks
 		r.blocks = blocks
 		clear(old)
 		r.scratch.spare = old[:0]
 	}
-	if !inFragment || r.rendering == nil {
+	if r.rendering == nil {
 		return
 	}
 	r.resident.mu.Lock()
