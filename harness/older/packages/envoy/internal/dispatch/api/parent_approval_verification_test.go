@@ -1,0 +1,75 @@
+package api
+
+import (
+	"net/http"
+	"testing"
+)
+
+func TestUngatedChildResultsUseNewestApprovedVerification(t *testing.T) {
+	t.Parallel()
+	const (
+		ownCheck       = "archive-title"
+		ownWords       = "The response includes the archive title."
+		ownDraftWords  = "The response includes the archive identifier."
+		carriedCheck   = "carried"
+		laterDraftText = "The read returns 206."
+	)
+	f := newParentApprovalFixture(t)
+	handler := f.rig.handler
+	publishGatedSteps(t, handler, f.parent.Project, []string{})
+	if steps := listedGatedSteps(t, handler, f.parent.Project); len(steps) != 0 {
+		t.Fatalf("project %s gates %v, want no gated steps", f.parent.Project, steps)
+	}
+	child := f.child(t, f.parentRequirementRef())
+
+	checkResults := func(stage, issue, artifactID, blockID string, version int, words string) {
+		t.Run(stage, func(t *testing.T) {
+			results := readResults(t, handler, issue)
+			if results.Issue != issue || results.VerificationArtifactID != artifactID {
+				t.Fatalf("results are for %s document %s, want %s document %s", results.Issue, results.VerificationArtifactID, issue, artifactID)
+			}
+			check := checkOf(t, results, blockID)
+			if check.Version != version || check.Text != words {
+				t.Errorf("check %s at v%d says %q, want v%d saying %q", blockID, check.Version, check.Text, version, words)
+			}
+		})
+	}
+
+	// The ungated root reads live, but its architect may only carry a check from its approved version.
+	parentDraft := f.verification(t, f.parent.Key, f.check(carriedCheck, parentApprovalDraftCheck))
+	checkResults("ungated-root-reads-live", f.parent.Key, parentDraft.Artifact.ID, carriedCheck, 2, parentApprovalDraftCheck)
+
+	ownBlock := f.check(ownCheck, ownWords)
+	verification := f.verification(t, child.Key, ownBlock)
+	artifactID := verification.Artifact.ID
+	upload := func(version int, markdown string) {
+		t.Helper()
+		got := f.verification(t, child.Key, markdown)
+		if got.Artifact.ID != artifactID || got.Version.Number != version {
+			t.Fatalf("uploaded %s v%d, want %s v%d", got.Artifact.ID, got.Version.Number, artifactID, version)
+		}
+	}
+
+	checkResults("unapproved-child-reads-live", child.Key, artifactID, ownCheck, 1, ownWords)
+	approveVersion(t, handler, artifactID, "alice", 1)
+	upload(2, f.check(ownCheck, ownDraftWords))
+	checkResults("person-v1-beats-draft-v2", child.Key, artifactID, ownCheck, 1, ownWords)
+
+	upload(3, ownBlock+"\n"+f.check(carriedCheck, parentApprovalReadCheck))
+	response := f.approve(t, child.Key, parentApprovalOwnerToken, map[string]any{
+		"verification_version": 3,
+		"carries":              map[string]string{carriedCheck: f.parentCheckRef()},
+	})
+	requireTaken(t, "approve the child against the root's approved check, not its draft", response, http.StatusCreated)
+	reviews := listReviews(t, handler, artifactID)
+	if len(reviews) != 2 || reviews[0].Version != 3 || reviews[0].State != "approved" || reviews[0].Kind != "parent_owner" ||
+		reviews[0].ParentIssueKey == nil || *reviews[0].ParentIssueKey != f.parent.Key {
+		t.Fatalf("child reviews = %+v, want the parent architect's approval of v3 over Alice's approval of v1", reviews)
+	}
+	upload(4, ownBlock+"\n"+f.check(carriedCheck, parentApprovalDraftCheck))
+	checkResults("parent-v3-beats-person-v1-and-draft-v4", child.Key, artifactID, carriedCheck, 3, parentApprovalReadCheck)
+
+	approveVersion(t, handler, artifactID, "alice", 4)
+	upload(5, ownBlock+"\n"+f.check(carriedCheck, laterDraftText))
+	checkResults("person-v4-beats-parent-v3-and-draft-v5", child.Key, artifactID, carriedCheck, 4, parentApprovalDraftCheck)
+}

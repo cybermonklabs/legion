@@ -1,0 +1,18 @@
+-- A positive marker identifies a wait owned by the composed workflow core;
+-- zero is a legacy agent wait. The marker and the waiting-start obligation
+-- are written or cleared in the same fact transaction.
+--
+-- Way back, with all daemons sharing this database stopped: first drain or
+-- explicitly withdraw every core-owned agent wait. A previous release would
+-- otherwise give those waits to its legacy hand-on a second time.
+--
+-- begin;
+-- do $$ begin
+--   if exists (select 1 from plan_tasks where agent_wait_effect <> 0) then
+--     raise exception 'drain core-owned agent waits before rollback';
+--   end if;
+-- end $$;
+-- alter table plan_tasks drop column agent_wait_effect;
+-- delete from schema_version where version = 20261217084907;
+-- commit;
+alter table plan_tasks add column agent_wait_effect bigint not null default 0 check (agent_wait_effect >= 0);

@@ -1,0 +1,313 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/eventline"
+	"github.com/sjawhar/envoy/eventline/eventlinetest"
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/kvwatch"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+type failingStore struct {
+	err    error
+	writes int
+}
+
+func (s *failingStore) RecordHeld(context.Context, contracts.CIObservation) ([]cistore.HeldRecord, error) {
+	s.writes++
+	return nil, s.err
+}
+
+func (s *failingStore) RecordStatusHeld(context.Context, contracts.StatusObservation) ([]cistore.HeldRecord, error) {
+	s.writes++
+	return nil, s.err
+}
+
+func (s *failingStore) RecordSuiteEventHeld(context.Context, contracts.SuiteEventObservation) ([]cistore.HeldRecord, error) {
+	s.writes++
+	return nil, s.err
+}
+func (s *failingStore) NoteDroppedRun(context.Context, contracts.CIObservation) (cistore.Decision, error) {
+	s.writes++
+	return "", s.err
+}
+
+func (s *failingStore) NoteJobAttempt(context.Context, contracts.JobAttempt) (cistore.Decision, error) {
+	s.writes++
+	return "", s.err
+}
+
+type settledMessage struct {
+	acked, nacked int
+	delay         time.Duration
+}
+
+func (m *settledMessage) Ack() error { m.acked++; return nil }
+
+func (m *settledMessage) NakWithDelay(d time.Duration) error {
+	m.nacked++
+	m.delay = d
+	return nil
+}
+
+func repairAnswer(t *testing.T, change func(*contracts.RepairInput)) []byte {
+	t.Helper()
+	in := contracts.RepairInput{
+		Kind: contracts.GithubCheckRun, Repo: repairRepo, ObjectID: 11, Attempt: 1, HeadSHA: repairHeldCommit, Reason: contracts.RepairSuiteShort,
+		Boundary: 1, BoundaryEpoch: 1, ReadAt: time.Date(2026, 12, 20, 1, 10, 0, 0, time.UTC), Status: 200, Phase: contracts.RepairPhaseObject,
+		ListingLast: true, ListingResult: contracts.ListingChanged,
+		Body: json.RawMessage(`{"id":11,"name":"build","head_sha":"c1a5e000000000000000000000000000000000c1","status":"completed",` +
+			`"conclusion":"success","started_at":"2026-12-20T01:00:00Z","completed_at":"2026-12-20T01:04:00Z","app":{"id":15368},"check_suite":{"id":900}}`),
+	}
+	if change != nil {
+		change(&in)
+	}
+	data, err := json.Marshal(contracts.GithubCIRepairEnvelope(in))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return data
+}
+
+func TestEachRepairAnswerIsAcknowledgedGivenUpOrHandedBack(t *testing.T) {
+	t.Parallel()
+	body := func(raw string) func(*contracts.RepairInput) {
+		return func(in *contracts.RepairInput) { in.Body = json.RawMessage(raw) }
+	}
+	const written, unwritten = 1, 0
+	for _, tc := range []struct {
+		name   string
+		err    error
+		data   []byte
+		writes int
+		want   eventline.AckOutcome
+	}{
+		{name: "a write that succeeded", data: repairAnswer(t, nil), writes: written, want: eventline.AckAck},
+		{name: "a write a record's bounds refused", err: bus.ErrTooLarge, data: repairAnswer(t, nil), writes: written, want: eventline.AckGiveUp},
+		{name: "a copy that cannot be served yet", err: kvwatch.ErrRefilling, data: repairAnswer(t, nil), writes: written, want: eventline.AckNak},
+		{name: "any other failed write", err: errors.New("the CI bucket did not answer"), data: repairAnswer(t, nil), writes: written, want: eventline.AckNak},
+		{name: "a message that is no envelope", data: []byte("{"), writes: unwritten, want: eventline.AckGiveUp},
+		{name: "an envelope with no repair message", data: []byte(`{"payload":"{}"}`), writes: unwritten, want: eventline.AckGiveUp},
+		{name: "a check run whose body does not decode", data: repairAnswer(t, body(`[]`)), writes: unwritten, want: eventline.AckGiveUp},
+		{name: "a status list whose body does not decode", data: repairAnswer(t, func(in *contracts.RepairInput) {
+			in.Kind, in.ObjectID, in.ObjectName, in.Body = contracts.GithubStatusKind, 0, "deploy", json.RawMessage(`[]`)
+		}), writes: unwritten, want: eventline.AckGiveUp},
+		{name: "a workflow run whose body does not decode", data: repairAnswer(t, func(in *contracts.RepairInput) {
+			in.Kind, in.Body = contracts.GithubWorkflowRun, json.RawMessage(`[]`)
+		}), writes: unwritten, want: eventline.AckGiveUp},
+		{name: "an answer with no body", data: repairAnswer(t, body("")), writes: unwritten, want: eventline.AckAck},
+		{name: "a body that names nothing the record keeps", data: repairAnswer(t, body(`{}`)), writes: unwritten, want: eventline.AckAck},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			store := &failingStore{err: tc.err}
+			r := &ciRepairs{store: store, verdictAppID: "77", logger: slog.New(slog.NewTextHandler(io.Discard, nil)), retry: 7 * time.Second}
+			msg := &settledMessage{}
+			got := r.fold(t.Context(), contracts.GithubCIRepairSubject("example-org", "example-repo"), tc.data)
+			if got != tc.want || store.writes != tc.writes {
+				t.Fatalf("the fold answered %s after %d writes, want %s after %d", got, store.writes, tc.want, tc.writes)
+			}
+			if !r.settle(msg, got) {
+				t.Fatal("the answer was not sent")
+			}
+			want := settledMessage{acked: 1}
+			if tc.want == eventline.AckNak {
+				want = settledMessage{nacked: 1, delay: 7 * time.Second}
+			}
+			if *msg != want {
+				t.Fatalf("the message was settled as %+v, want %+v", *msg, want)
+			}
+		})
+	}
+}
+
+type firstWriteFails struct {
+	ciRepairsStore
+	failed bool
+}
+
+func (s *firstWriteFails) RecordHeld(ctx context.Context, observation contracts.CIObservation) ([]cistore.HeldRecord, error) {
+	if !s.failed {
+		s.failed = true
+		return nil, errors.New("the CI bucket did not answer")
+	}
+	return s.ciRepairsStore.RecordHeld(ctx, observation)
+}
+
+type closingStore struct {
+	ciRepairsStore
+	client *bus.Client
+	closed chan struct{}
+}
+
+func (s *closingStore) RecordHeld(context.Context, contracts.CIObservation) ([]cistore.HeldRecord, error) {
+	s.client.Close()
+	close(s.closed)
+	return nil, nil
+}
+
+//nolint:paralleltest // eventlinetest.Install replaces the process's Log.
+func TestAnAnswerThatWasNotSentWritesNoLine(t *testing.T) {
+	lines := eventlinetest.Install(t, eventline.Listener, "repairs-unsent-lines", time.Hour)
+	_, uri := testnats.Start(t)
+	client := connectWebhookBus(t, uri)
+	store := &closingStore{ciRepairsStore: &failingStore{}, client: client, closed: make(chan struct{})}
+	var logs bytes.Buffer
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	done := startCIRepairs(ctx, client, store, "77", slog.New(slog.NewTextHandler(&logs, nil)))
+	testwait.Until(t, "the listener to create "+bus.ListenerCIRepairsDurable, func() (bus.CIConsumerState, bool) {
+		state, err := client.CIConsumerInfo(testwait.Context(t), bus.ListenerCIRepairsDurable)
+		return state, err == nil && state.Exists
+	})
+	if err := testnats.Connect(t, uri).Publish(contracts.GithubCIRepairSubject("example-org", "example-repo"), repairAnswer(t, nil)); err != nil {
+		t.Fatalf("publish a repair answer: %v", err)
+	}
+	testwait.Receive(t, "the fold to close its connection", store.closed)
+	cancel()
+	testwait.Receive(t, "the repairs fold to stop", done)
+	if want := "an answer was not settled"; !strings.Contains(logs.String(), want) {
+		t.Fatalf("the reader's log has no %q:\n%s", want, logs.String())
+	}
+	for _, entry := range lines.Entries(t) {
+		if entry["event"] == "envoy.durable_ack" {
+			t.Errorf("an acknowledgement that was not sent wrote the line %v", entry)
+		}
+	}
+}
+
+//nolint:paralleltest // eventlinetest.Install replaces the process's Log.
+func TestEachAnswerOnTheRepairsDurableWritesItsLine(t *testing.T) {
+	lines := eventlinetest.Install(t, eventline.Listener, "repairs-durable-lines", time.Hour)
+	_, uri := testnats.Start(t)
+	client := connectWebhookBus(t, uri)
+	r := &ciRepairs{client: client, store: &firstWriteFails{ciRepairsStore: &failingStore{}}, verdictAppID: "77",
+		logger: slog.New(slog.NewTextHandler(io.Discard, nil)), retry: 10 * time.Millisecond}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		r.run(ctx)
+	}()
+	stop := func() {
+		cancel()
+		testwait.Receive(t, "the repairs fold to stop", done)
+	}
+	t.Cleanup(cancel)
+	publish := func(data []byte) uint64 {
+		t.Helper()
+		ack, err := client.JS().Publish(contracts.GithubCIRepairSubject("example-org", "example-repo"), data)
+		if err != nil {
+			t.Fatalf("publish a repair answer: %v", err)
+		}
+		return ack.Sequence
+	}
+	testwait.Until(t, "the listener to create "+bus.ListenerCIRepairsDurable, func() (bus.CIConsumerState, bool) {
+		state, err := client.CIConsumerInfo(testwait.Context(t), bus.ListenerCIRepairsDurable)
+		return state, err == nil && state.Exists
+	})
+	handedBack, givenUp := publish(repairAnswer(t, nil)), publish([]byte("{"))
+	testwait.Until(t, "the durable to have both messages acknowledged", func() (bus.CIConsumerState, bool) {
+		state, err := client.CIConsumerInfo(testwait.Context(t), bus.ListenerCIRepairsDurable)
+		return state, err == nil && state.Exists && state.NumPending == 0 && state.NumAckPending == 0 && state.AckFloorStreamSeq >= givenUp
+	})
+	stop()
+
+	var got []string
+	for _, entry := range lines.Entries(t) {
+		if entry["event"] == "envoy.durable_ack" {
+			got = append(got, fmt.Sprintf("%v %v of %v %v at delivery %v", entry["durable"], entry["outcome"], entry["subject_family"], entry["stream_seq"], entry["delivery_count"]))
+		}
+	}
+	slices.Sort(got)
+	family := eventline.SubjectFamily(contracts.GithubCIRepairSubject("example-org", "example-repo"))
+	want := []string{
+		fmt.Sprintf("listener-ci-repairs ack of %s %d at delivery 2", family, handedBack),
+		fmt.Sprintf("listener-ci-repairs give_up of %s %d at delivery 1", family, givenUp),
+		fmt.Sprintf("listener-ci-repairs nak of %s %d at delivery 1", family, handedBack),
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("the repairs durable's answers wrote %q, want %q", got, want)
+	}
+}
+
+type notingStore struct {
+	failingStore
+	droppedErr, attemptErr error
+	attempts               []contracts.JobAttempt
+}
+
+func (s *notingStore) NoteDroppedRun(context.Context, contracts.CIObservation) (cistore.Decision, error) {
+	return "", s.droppedErr
+}
+
+func (s *notingStore) NoteJobAttempt(_ context.Context, job contracts.JobAttempt) (cistore.Decision, error) {
+	s.attempts = append(s.attempts, job)
+	return "", s.attemptErr
+}
+
+// A repaired run the verdict rule drops still writes its job's attempt when an overflowed record of
+// the commit refused the dropped-run note, since the note went onto the commit's other records; a
+// job attempt that failed for another reason hands the answer back.
+func TestARepairedDroppedRunPlacesItsJobPastAnOverflowedRecord(t *testing.T) {
+	t.Parallel()
+	body := json.RawMessage(`{"id":11,"name":"tester","head_sha":"c1a5e000000000000000000000000000000000c1","status":"completed",` +
+		`"conclusion":"success","started_at":"2026-12-20T01:00:00Z","completed_at":"2026-12-20T01:04:00Z","app":{"id":15368},"check_suite":{"id":900}}`)
+	data, err := json.Marshal(contracts.GithubCIRepairEnvelope(contracts.RepairInput{
+		Kind: contracts.GithubCheckRun, Repo: repairRepo, ObjectID: 11, Attempt: 2, HeadSHA: repairHeldCommit, Reason: contracts.RepairSuiteShort,
+		Boundary: 1, BoundaryEpoch: 1, ReadAt: time.Date(2026, 12, 20, 1, 10, 0, 0, time.UTC), Status: 200, Phase: contracts.RepairPhaseObject,
+		ListingLast: true, ListingResult: contracts.ListingChanged, Body: body,
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	bound := fmt.Errorf("%w: %w: head example-org.example-repo.pr7.%s's record already overflowed", contracts.ErrCIRecordBound, bus.ErrTooLarge, repairHeldCommit)
+	unavailable := errors.New("the CI bucket did not answer")
+	for _, tc := range []struct {
+		name                   string
+		droppedErr, attemptErr error
+		attempts               int
+		acked                  bool
+	}{
+		{name: "both written", attempts: 1, acked: true},
+		{name: "the dropped-run note refused by an overflowed record", droppedErr: bound, attempts: 1, acked: true},
+		{name: "both refused by an overflowed record", droppedErr: bound, attemptErr: bound, attempts: 1, acked: true},
+		{name: "the job attempt failed after a refused note", droppedErr: bound, attemptErr: unavailable, attempts: 1, acked: false},
+		{name: "the dropped-run note failed", droppedErr: unavailable, attempts: 0, acked: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			store := &notingStore{droppedErr: tc.droppedErr, attemptErr: tc.attemptErr}
+			r := &ciRepairs{store: store, verdictAppID: "77", logger: slog.New(slog.NewTextHandler(io.Discard, nil)), retry: 7 * time.Second}
+			msg := &settledMessage{}
+			r.settle(msg, r.fold(t.Context(), contracts.GithubCIRepairSubject("example-org", "example-repo"), data))
+			if len(store.attempts) != tc.attempts {
+				t.Fatalf("the fold wrote %d job attempts (%+v), want %d", len(store.attempts), store.attempts, tc.attempts)
+			}
+			if tc.attempts == 1 && (store.attempts[0].JobID != 11 || store.attempts[0].Attempt != 2 || store.attempts[0].SuiteID != "900") {
+				t.Fatalf("the fold wrote job attempt %+v, want job 11 in attempt 2 of suite 900, so the store can refuse a job its record trimmed", store.attempts[0])
+			}
+			if tc.acked && (msg.acked != 1 || msg.nacked != 0) {
+				t.Fatalf("acked %d and handed back %d times, want acknowledged once", msg.acked, msg.nacked)
+			}
+			if !tc.acked && (msg.nacked != 1 || msg.acked != 0) {
+				t.Fatalf("acked %d and handed back %d times, want handed back once", msg.acked, msg.nacked)
+			}
+		})
+	}
+}

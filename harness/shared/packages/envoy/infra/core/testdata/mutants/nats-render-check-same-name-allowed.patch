@@ -1,0 +1,15 @@
+# nats-render-check-same-name-allowed: the render's check lets a JetStream API request cross into a JetStream-enabled account under its own name.
+# package: ./infra/core/
+# must fail: TestTheRenderCheckRefusesEachDeliveryFault/same-name
+# must fail: TestTheRenderCheckRefusesEachDeliveryFault/same-name-reset
+--- a/packages/envoy/infra/core/accounts.go
++++ b/packages/envoy/infra/core/accounts.go
+@@ -489,8 +489,6 @@
+ 		alias := i.Alias
+ 		tokens := strings.Split(alias, ".")
+ 		switch {
+-		case alias == "":
+-			refuse(clauseSameName, "a JetStream API request crosses into a JetStream-enabled account under its own name, which the account's own JetStream also answers")
+ 		case strings.HasPrefix(alias, jsAPIPrefix):
+ 			refuse(clauseAliasUnderAPI, "its alias %s lies under %s", alias, jsAPIPrefix)
+ 		case len(tokens) < 4 || tokens[0] != "$JS" || tokens[2] != "API":

@@ -1,0 +1,32 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Independent GitHub native-cost process membership v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "evidence", "population", "start", "end", "participants"],
+  "properties": {
+    "schema": { "const": "github-native-cost-membership/v1" },
+    "evidence": { "type": "string", "minLength": 1 },
+    "population": { "type": "string", "minLength": 1 },
+    "start": { "type": "string", "format": "date-time" },
+    "end": { "type": "string", "format": "date-time" },
+    "participants": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["program", "process", "instance", "revision", "joined", "left"],
+        "properties": {
+          "program": { "type": "string", "minLength": 1 },
+          "process": { "type": "string", "minLength": 1 },
+          "instance": { "type": "string", "minLength": 1 },
+          "revision": { "type": "string", "minLength": 1 },
+          "joined": { "type": "string", "format": "date-time" },
+          "left": { "type": ["string", "null"], "format": "date-time" }
+        }
+      }
+    }
+  },
+  "$comment": "Coverage must enclose the manifest's half-open interval and population must match. Participant instances are unique; revisions match the manifest; joined < left where left is set. All eligible participants, quiet senders and joins/leaves must be supplied independently of receipts. The reader checks stream coverage but cannot authenticate the census."
+}

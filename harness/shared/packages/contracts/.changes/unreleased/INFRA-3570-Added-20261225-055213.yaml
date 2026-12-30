@@ -1,0 +1,5 @@
+kind: Added
+body: The contracts declare Dispatch's verified close of an issue: its request, its kept answer record, its close read, the disposition of issue.closed, and the pull_request.finalized event.
+time: 2026-12-25T05:52:13Z
+custom:
+  Issue: INFRA-3570

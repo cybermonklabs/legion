@@ -1,0 +1,15 @@
+# nats-capture-read-in-reader: the declaration places the capture reader in JETSTREAM's reader account at the containment cut, as it places the diagnostic readers, not in CLIENTS.
+# package: ./natslayout/
+# must fail: TestCaptureReadSitsInCLIENTSAtBothSteps
+# must fail: TestEachStepPlacesEveryOccupantAsTheReviewedListSays/containment
+--- a/packages/envoy/natslayout/declared.go
++++ b/packages/envoy/natslayout/declared.go
+@@ -573,7 +573,7 @@
+ 	} {
+ 		p = append(p, place(kind, natscred.ServiceUser, ClientsAccount))
+ 	}
+-	return append(p, place(natsgrant.KindCaptureRead, natscred.CaptureReadUser, ClientsAccount),
++	return append(p, place(natsgrant.KindCaptureRead, natscred.CaptureReadUser, readers),
+ 		place(KindSession, "", ClientsAccount), place(KindStatic, "", ClientsAccount))
+ }
+ 

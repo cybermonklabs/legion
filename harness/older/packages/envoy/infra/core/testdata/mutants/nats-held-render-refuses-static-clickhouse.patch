@@ -1,0 +1,13 @@
+# nats-held-render-refuses-static-clickhouse: the held render does not know the clickHouse kind, so a hub with a static clickHouse user cannot render it.
+# package: ./infra/core/
+# must fail: TestTheHeldRenderReplacesOnlyWritersWithNoStopPath/clickhouse
+--- a/packages/envoy/infra/core/permissions.go
++++ b/packages/envoy/infra/core/permissions.go
+@@ -137,6 +137,6 @@
+ 			Subscribe: u.Subscribe.Allow, SubscribeDeny: u.Subscribe.Deny,
+ 		})), true
+-	case KindListener, KindListenerHost, KindHost, KindDispatch, KindClickHouse:
++	case KindListener, KindListenerHost, KindHost, KindDispatch:
+ 		return kept, true
+ 	}
+ 	return Permissions{}, false

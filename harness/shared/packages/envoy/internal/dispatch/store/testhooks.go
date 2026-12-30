@@ -1,0 +1,114 @@
+//go:build testhooks
+
+package store
+
+import (
+	"context"
+	"fmt"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/sjawhar/envoy/clock"
+)
+
+const LargeArgumentBytesForTest = largeArgumentBytes
+
+// TestHooksListener returns the test-hook fan-out's own connection, as Dedicated does. It is no row
+// of the pool table, so ListenerConnections counts what production holds.
+func (p *Pool) TestHooksListener(ctx context.Context) (*pgx.Conn, error) {
+	return p.Dedicated(ctx, p.applicationName("dispatch-test-hooks"))
+}
+
+func CountedArgumentBytesForTest(arg any) int {
+	counted, _ := knownArgumentBytes(arg, 0)
+	return counted
+}
+
+func (s *Store) SetLockingDeadlineForTest(d clock.Deadline) { s.locking.Deadline = d }
+
+func (s *Store) SetClockForTest(c clock.Clock) { s.locking.Clock = c }
+
+func RetiredIndexRebuildsForTest() []string {
+	statements := make([]string, len(retiredIndexes))
+	for i, index := range retiredIndexes {
+		statements[i] = "create index concurrently if not exists " + pgx.Identifier{index.name}.Sanitize() + " on " + index.qualifiedTable() + " " + index.build
+	}
+	return statements
+}
+
+func (s *Store) SetLockingRetryBudgetForTest(budget time.Duration) { s.locking.RetryBudget = budget }
+
+// RequestViewerStateForTest is what the database held for one request operation: the role it ran
+// as and the viewer its settings carried. SQL is the caller's statement, or a transaction's begin.
+type RequestViewerStateForTest struct {
+	SQL    string
+	Role   string
+	Viewer Viewer
+}
+
+type requestViewerObserverKey struct{}
+
+// WithRequestViewerObserverForTest returns ctx under which each request statement and transaction
+// reports the database state it runs with to observe. A batched statement is sent with the read of
+// that state, so observe records and cannot stop it.
+func WithRequestViewerObserverForTest(ctx context.Context, observe func(context.Context, RequestViewerStateForTest)) context.Context {
+	return context.WithValue(ctx, requestViewerObserverKey{}, observe)
+}
+
+const requestViewerStateSQL = `select current_user::text, coalesce(string_to_array(nullif(current_setting('dispatch.viewer_sees', true), ''), ','), '{}'::text[]), coalesce(dispatch_viewer_person(), ''), ` +
+	`coalesce(dispatch_viewer_session(), ''), coalesce(dispatch_viewer_project(), ''), dispatch_viewer_open()`
+
+var observerStatements = []string{requestViewerStateSQL}
+
+func requestViewerObserverOf(ctx context.Context) func(context.Context, RequestViewerStateForTest) {
+	observe, _ := ctx.Value(requestViewerObserverKey{}).(func(context.Context, RequestViewerStateForTest))
+	return observe
+}
+
+func scanRequestViewerState(row pgx.Row, sql string) (RequestViewerStateForTest, error) {
+	state := RequestViewerStateForTest{SQL: sql}
+	if err := row.Scan(&state.Role, &state.Viewer.Sees, &state.Viewer.Person, &state.Viewer.Session, &state.Viewer.HeldTo, &state.Viewer.Open); err != nil {
+		return RequestViewerStateForTest{}, fmt.Errorf("store: read the request viewer state: %w", err)
+	}
+	return state, nil
+}
+
+func observeRequestViewer(ctx context.Context, q Queryer, sql string) error {
+	observe := requestViewerObserverOf(ctx)
+	if observe == nil {
+		return nil
+	}
+	state, err := scanRequestViewerState(q.QueryRow(ctx, requestViewerStateSQL), sql)
+	if err != nil {
+		return err
+	}
+	observe(ctx, state)
+	return nil
+}
+
+func observeViewedBatch(ctx context.Context, sql string) ([]*pgx.QueuedQuery, func(pgx.BatchResults) error) {
+	observe := requestViewerObserverOf(ctx)
+	if observe == nil {
+		return nil, func(pgx.BatchResults) error { return nil }
+	}
+	return []*pgx.QueuedQuery{{SQL: requestViewerStateSQL}}, func(results pgx.BatchResults) error {
+		state, err := scanRequestViewerState(results.QueryRow(), sql)
+		if err != nil {
+			return err
+		}
+		observe(ctx, state)
+		return nil
+	}
+}
+
+// AcquireAllIdleForTest returns the request pool's idle connections for a timing test's inspection
+// of the statements prepared on the connections its requests used. It returns nil for a system
+// pool, whose ordinary AcquireAllIdle already permits that inspection.
+func (p *Pool) AcquireAllIdleForTest(ctx context.Context) []*pgxpool.Conn {
+	if p.request == nil {
+		return nil
+	}
+	return p.pool.AcquireAllIdle(ctx)
+}

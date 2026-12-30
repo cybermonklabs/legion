@@ -1,0 +1,246 @@
+package embed
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+	"unicode/utf8"
+
+	"github.com/sjawhar/envoy/internal/dispatch/embed/embedtest"
+)
+
+func testBedrockClient(server *httptest.Server, opts ...BedrockOption) *BedrockClient {
+	return NewBedrockWithConfig(embedtest.BedrockConfig(), append([]BedrockOption{WithBaseEndpoint(server.URL)}, opts...)...)
+}
+
+func TestBedrockEmbedSendsInvokeModelRequestShapeAndParsesTheResponse(t *testing.T) {
+	var gotPath, gotContentType string
+	var gotBody bedrockEmbedRequest
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPath = r.URL.Path
+		gotContentType = r.Header.Get("Content-Type")
+		if err := json.NewDecoder(r.Body).Decode(&gotBody); err != nil {
+			t.Errorf("decode request body: %v", err)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":"test","response_type":"embeddings_by_type","embeddings":{"float":[[0.1,0.2,0.3]]}}`))
+	}))
+	defer server.Close()
+
+	client := testBedrockClient(server)
+	vectors, err := client.Embed(context.Background(), []string{"hello world"}, InputQuery)
+	if err != nil {
+		t.Fatalf("Embed: %v", err)
+	}
+	if !strings.Contains(gotPath, BedrockModel) {
+		t.Errorf("request path = %q, want it to name the model %q", gotPath, BedrockModel)
+	}
+	if !strings.HasPrefix(gotPath, "/model/") || !strings.HasSuffix(gotPath, "/invoke") {
+		t.Errorf("path = %q, want Bedrock's /model/<id>/invoke shape", gotPath)
+	}
+	if gotContentType != "application/json" {
+		t.Errorf("Content-Type = %q, want application/json", gotContentType)
+	}
+	if gotBody.InputType != InputQuery || gotBody.OutputDimension != Dimension {
+		t.Errorf("request body = %+v, want input_type=%s output_dimension=%d", gotBody, InputQuery, Dimension)
+	}
+	if len(gotBody.EmbeddingTypes) != 1 || gotBody.EmbeddingTypes[0] != "float" {
+		t.Errorf("embedding_types = %v, want [float]", gotBody.EmbeddingTypes)
+	}
+	if len(gotBody.Texts) != 1 || gotBody.Texts[0] != "hello world" {
+		t.Errorf("request texts = %v, want [hello world]", gotBody.Texts)
+	}
+	if len(vectors) != 1 || len(vectors[0]) != 3 || vectors[0][0] != 0.1 {
+		t.Errorf("vectors = %v, want one 3-float vector starting 0.1", vectors)
+	}
+}
+
+func TestBedrockEmbedOfZeroTextsAnswersNilWithoutACall(t *testing.T) {
+	called := false
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		called = true
+	}))
+	defer server.Close()
+	client := testBedrockClient(server)
+	vectors, err := client.Embed(context.Background(), nil, InputDocument)
+	if err != nil || vectors != nil {
+		t.Fatalf("Embed(nil) = %v, %v, want nil, nil", vectors, err)
+	}
+	if called {
+		t.Error("Embed(nil) made an HTTP call; it should return before building one")
+	}
+}
+
+func TestBedrockEmbedRefusesMoreThanTheBatchLimit(t *testing.T) {
+	client := NewBedrockWithConfig(embedtest.BedrockConfig())
+	texts := make([]string, client.Limits().MaxBatchTexts+1)
+	for i := range texts {
+		texts[i] = "x"
+	}
+	if _, err := client.Embed(context.Background(), texts, InputDocument); err == nil {
+		t.Fatal("Embed with one text past the batch limit: want an error, got nil")
+	}
+}
+
+func TestBedrockEmbedMarksItsOwnThrottles(t *testing.T) {
+	for _, tc := range []struct {
+		code      string
+		status    int
+		throttled bool
+		outage    bool
+	}{
+		{"ThrottlingException", http.StatusTooManyRequests, true, false},
+		{"ServiceUnavailableException", http.StatusServiceUnavailable, true, false},
+		{"ModelNotReadyException", http.StatusTooManyRequests, true, false},
+		{"ModelTimeoutException", http.StatusRequestTimeout, false, true},
+		{"InternalServerException", http.StatusInternalServerError, false, true},
+		{"ValidationException", http.StatusBadRequest, false, false},
+	} {
+		t.Run(tc.code, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				w.Header().Set("X-Amzn-ErrorType", tc.code)
+				w.WriteHeader(tc.status)
+				_, _ = w.Write([]byte(`{"message":"simulated"}`))
+			}))
+			defer server.Close()
+			_, err := testBedrockClient(server).Embed(context.Background(), []string{"x"}, InputDocument)
+			if err == nil {
+				t.Fatal("Embed: want an error, got nil")
+			}
+			if got := IsThrottled(err); got != tc.throttled {
+				t.Errorf("IsThrottled(%v) = %v, want %v", err, got, tc.throttled)
+			}
+			if got := IsOutage(err); got != tc.outage {
+				t.Errorf("IsOutage(%v) = %v, want %v", err, got, tc.outage)
+			}
+			var coded interface{ ErrorCode() string }
+			if !errors.As(err, &coded) || coded.ErrorCode() != tc.code {
+				t.Errorf("Embed error = %v, want it to unwrap to Bedrock's %s", err, tc.code)
+			}
+		})
+	}
+}
+
+func TestBedrockEmbedMarksACallThatRanOutOfTimeAnOutage(t *testing.T) {
+	server := hangingServer(t)
+	cfg := embedtest.BedrockConfig()
+	cfg.HTTPClient = &http.Client{Timeout: 100 * time.Millisecond}
+	client := NewBedrockWithConfig(cfg, WithBaseEndpoint(server.URL))
+	_, err := client.Embed(context.Background(), []string{"x"}, InputDocument)
+	if err == nil || !IsOutage(err) || IsThrottled(err) {
+		t.Fatalf("Embed error = %v (outage %v, throttled %v), want an outage and no throttle", err, IsOutage(err), IsThrottled(err))
+	}
+}
+
+func TestBedrockEmbedRefusesAMismatchedEmbeddingCount(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"response_type":"embeddings_by_type","embeddings":{"float":[[0.1]]}}`))
+	}))
+	defer server.Close()
+	client := testBedrockClient(server)
+	_, err := client.Embed(context.Background(), []string{"a", "b"}, InputDocument)
+	if err == nil || !strings.Contains(err.Error(), "1 embeddings for 2 texts") {
+		t.Fatalf("Embed error = %v, want it to name the count mismatch", err)
+	}
+}
+
+func TestBedrockEmbedTruncatesAnOverlongTextByRunesNotBytes(t *testing.T) {
+	var gotText string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body bedrockEmbedRequest
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		gotText = body.Texts[0]
+		_, _ = w.Write([]byte(`{"response_type":"embeddings_by_type","embeddings":{"float":[[0.1]]}}`))
+	}))
+	defer server.Close()
+	overlong := strings.Repeat("é", MaxInputRunes+100)
+	client := testBedrockClient(server)
+	if _, err := client.Embed(context.Background(), []string{overlong}, InputDocument); err != nil {
+		t.Fatalf("Embed: %v", err)
+	}
+	if count := len([]rune(gotText)); count != MaxInputRunes {
+		t.Errorf("truncated text has %d runes, want %d", count, MaxInputRunes)
+	}
+}
+
+func TestBedrockEmbedSendsAMaxInputCharsTextWhole(t *testing.T) {
+	full := longText()
+	var gotText string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body bedrockEmbedRequest
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Errorf("decode request body: %v", err)
+		}
+		if len(body.Texts) == 1 {
+			gotText = body.Texts[0]
+		}
+		_, _ = w.Write([]byte(`{"response_type":"embeddings_by_type","embeddings":{"float":[[0.1]]}}`))
+	}))
+	defer server.Close()
+	if _, err := testBedrockClient(server).Embed(context.Background(), []string{full}, InputDocument); err != nil {
+		t.Fatalf("Embed: %v", err)
+	}
+	if got := utf8.RuneCountInString(gotText); got != 32000 || gotText != full {
+		t.Errorf("server received %d runes (equal to the text sent: %v), want all 32000", got, gotText == full)
+	}
+}
+
+func TestNewBedrockRefusesAnEmptyRegion(t *testing.T) {
+	t.Setenv("AWS_REGION", "")
+	t.Setenv("AWS_DEFAULT_REGION", "")
+	t.Setenv("AWS_PROFILE", "does-not-exist-so-nothing-else-supplies-a-region")
+	t.Setenv("AWS_CONFIG_FILE", "/dev/null")
+	t.Setenv("AWS_SHARED_CREDENTIALS_FILE", "/dev/null")
+	if _, err := NewBedrock(context.Background()); err == nil {
+		t.Fatal("NewBedrock with no region configured anywhere: want an error, got nil")
+	}
+}
+
+func TestBedrockIdentityFollowsWithModel(t *testing.T) {
+	cfg := embedtest.BedrockConfig()
+	if got := NewBedrockWithConfig(cfg).Identity(); got != BedrockModel {
+		t.Errorf("default Identity() = %q, want %q", got, BedrockModel)
+	}
+	if got := NewBedrockWithConfig(cfg, WithModel("cohere.other-model")).Identity(); got != "cohere.other-model" {
+		t.Errorf("Identity() with WithModel = %q, want %q", got, "cohere.other-model")
+	}
+}
+
+func TestBedrockLimitsAreBedrocksOwn(t *testing.T) {
+	got := NewBedrockWithConfig(embedtest.BedrockConfig()).Limits()
+	if want := (Limits{MaxBatchTexts: 96, MaxBatchBytes: 320_000, BackgroundTokensPerMinute: 200_000}); got != want {
+		t.Errorf("Limits() = %+v, want %+v", got, want)
+	}
+}
+
+type codedError struct{ code string }
+
+func (e codedError) Error() string     { return "simulated: " + e.code }
+func (e codedError) ErrorCode() string { return e.code }
+
+func TestBedrockThrottledRecognizesBedrockThrottleCodesThroughAWrappedError(t *testing.T) {
+	for _, code := range []string{
+		"ThrottlingException", "ServiceUnavailableException", "SlowDown", "ModelNotReadyException",
+	} {
+		wrapped := fmt.Errorf("embed: bedrock invoke model: %w", codedError{code: code})
+		if !bedrockThrottled(wrapped) {
+			t.Errorf("bedrockThrottled(%q wrapped) = false, want true", code)
+		}
+	}
+}
+
+func TestBedrockThrottledDoesNotMisclassifyAnOrdinaryError(t *testing.T) {
+	if bedrockThrottled(errors.New("embed: bedrock invoke model: connection refused")) {
+		t.Error("bedrockThrottled(a plain connection error) = true, want false")
+	}
+	if bedrockThrottled(codedError{code: "ValidationException"}) {
+		t.Error("bedrockThrottled(ValidationException) = true, want false - a bad request is not a throttle")
+	}
+}

@@ -1,0 +1,26 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "filetool",
+    srcs = [
+        "filetool.go",
+        "patch.go",
+    ],
+    importpath = "github.com/sjawhar/legion/daemon/internal/agentsession/filetool",
+    visibility = ["//packages/daemon:__subpackages__"],
+    deps = [
+        "//packages/daemon/internal/agentsession/toolargs",
+        "//packages/envoy/programfile",
+    ],
+)
+
+go_test(
+    name = "filetool_test",
+    size = "small",  # keep
+    srcs = ["filetool_test.go"],
+    visibility = ["//packages/daemon/internal/agentsession/auditcontrols:__pkg__"],  # keep
+    deps = [
+        ":filetool",
+        "//packages/daemon/internal/agentsession/tools",
+    ],
+)

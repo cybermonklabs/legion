@@ -1,0 +1,3 @@
+kind: Fixed
+body: The listener reopens its spent-proof store when the NATS client replaces its connection, so broker tokens remain usable without a restart. The token verifier keeps its introspection cache and limits, and proofs used before the replacement remain refused as replays.
+time: 2026-12-27T01:50:00Z

@@ -1,0 +1,5 @@
+-- replaces: 20261111002445_drop_events_person_words.up.sql sha256:afbe3069b4ea235a0e4021e7b4958179a86cfc95b8e5222477a433b6aa2bbac8
+-- replaces: 20261111002445_drop_events_person_words.up.sql sha256:66b20107129f6ada87e5b7534c4767871fd013f33cce69cc0af253eaa0455a36
+-- replaces: 20261111002445_drop_events_person_words.up.sql sha256:e956ad86aa4d68a0a4ff38452f068c165c885512be19dcc1f54d4f899b63955a
+-- replaces: 20261111002445_drop_events_person_words.up.sql sha256:08ef1f3597aa8880c0868f0d77ab1691756587574e27a24de1776dac95fd356e
+drop index events_person_words;

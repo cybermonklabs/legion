@@ -1,0 +1,5 @@
+-- replaces: 20261101182433_messages_issue_roots.up.sql sha256:c3c0ac3af9301ad1a8cc6c8058aa17df69baf164bc03be6aec939bb8322f7b01
+-- replaces: 20261101182433_messages_issue_roots.up.sql sha256:f3bcc966f7747a8a5040c03c42d1e5a9d79a6504c646e682ddba0d3fdf0e4961
+-- replaces: 20261101182433_messages_issue_roots.up.sql sha256:26705ae6b5f7207fdcc55e38d9cb813781bf15aa8faac9a77e4acecae98d7c59
+-- replaces: 20261101182433_messages_issue_roots.up.sql sha256:5afc9f89a363ac03a0077ce6e7f44ee1bf50fbcbbc8b0fd4e0bec5302e918a0d
+create index messages_issue_roots on messages (issue_key, created_at, id);

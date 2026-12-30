@@ -1,0 +1,43 @@
+-- replaces: 20261217230838_core_outage_items.up.sql sha256:310943f761250eb279e5dd7d4c2a02daf9e5f86ea47f811ef06a172f7ad343ad
+-- Two new tables: nothing existing is read or rewritten, and the release before this one neither
+-- reads nor writes them, so it rolls beside this one (internal/dispatch/store/README.md,
+-- "Rolling releases"). The foreign key of core_outage_effects names core_outage_items, made here, so no
+-- existing table is locked. Rolling back past it is an image rollback alone: the tables and the
+-- version row stay, and the release before neither reads nor writes them. By hand,
+-- 20261217230838_core_outage_items.down.sql drops both tables and the version row while both are
+-- empty, and refuses while either holds a row: the outage issues and their comments stay in issues
+-- and comments, so without these rows a release that carries the migration would open a second
+-- outage issue for a project that has one open, and comment an obligation a second time.
+-- replaces: 20261217230838_core_outage_items.up.sql sha256:b0cb8fc0229178cceccae37227aef7504df1bbdb43fc753cb5fbea1b69f0353a
+create table core_outage_items (
+    project       text        not null,
+    item          bigint      not null check (item > 0),
+    assignee      text        not null,
+    dispatch_issue text       not null default '',
+    ended         boolean     not null default false,
+    opened_at     timestamptz not null default now(),
+    closed_at     timestamptz,
+    primary key (project, item)
+);
+
+-- One open outage per project. A closed row (ended = true) is excluded, so the next outage opens a
+-- fresh item; two concurrent opens of different items race on this index and one is refused.
+create unique index core_outage_one_open_per_project on core_outage_items (project) where not ended;
+
+-- core_outage_effects records every obligation join and the end, each once, keyed by the core
+-- effect id that raised it: the per-write idempotency key. A retry of the same (project, item,
+-- effect) reads the existing row and makes no second comment or close. operation is 'join' or
+-- 'end'; kind/subject/episode carry a join's obligation identity, empty on an end.
+create table core_outage_effects (
+    project   text   not null,
+    item      bigint not null,
+    effect    bigint not null check (effect > 0),
+    operation text   not null check (operation in ('join', 'end')),
+    kind      text   not null default '',
+    subject   text   not null default '',
+    episode   bigint not null default 0,
+    last_error text  not null default '',
+    applied_at timestamptz not null default now(),
+    primary key (project, item, effect),
+    foreign key (project, item) references core_outage_items (project, item)
+);

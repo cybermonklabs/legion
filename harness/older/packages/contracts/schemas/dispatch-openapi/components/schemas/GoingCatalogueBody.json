@@ -1,0 +1,21 @@
+{
+  "properties": {
+    "actions": {
+      "items": {
+        "$ref": "#/components/schemas/GoingAction"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "total": {
+      "type": "integer"
+    }
+  },
+  "required": [
+    "total",
+    "actions"
+  ],
+  "type": "object"
+}

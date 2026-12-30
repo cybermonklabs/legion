@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  The plan reviewer rejects a test step whose expected value copies what a code step declares,
+  and a class requirement whose test lists the members by hand.
+time: 2026-12-24T08:12:49Z
+custom:
+  Issue: INFRA-9370

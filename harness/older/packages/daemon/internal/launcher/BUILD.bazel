@@ -1,0 +1,308 @@
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+
+# keep
+POOL_WSS_TESTS = [
+    "TestPoolLauncherServesRolesAfterAdoption",
+    "TestPoolLauncherServesRolesAfterAdoptionOverTLS",
+]
+
+go_library(
+    name = "launcher",
+    srcs = [
+        "claude.go",
+        "claude_save.go",
+        "gitlocks.go",
+        "gitpack.go",
+        "homelayers.go",
+        "launcher.go",
+        "layout.go",
+        "leakcheck.go",
+        "memoryguard.go",
+        "metadata.go",
+        "packrefs.go",
+        "pool.go",
+        "process.go",
+        "process_linux.go",
+        "roleinit.go",
+        "roleinit_linux.go",
+        "roleinit_other.go",
+        "sessionpeer.go",
+        "testpg.go",
+        "virtual.go",
+        "volumedelete.go",
+        "volumedir.go",
+        "volumedir_linux.go",
+        "volumedir_other.go",
+        "volumeguard.go",
+        "volumepaths.go",
+        "volumereport.go",
+        "volumetrim.go",
+        "volumeusage.go",
+        "volumewalk.go",
+        "watchman.go",
+        "workspaceread.go",
+    ],
+    importpath = "github.com/sjawhar/legion/daemon/internal/launcher",
+    visibility = ["//packages/daemon:__subpackages__"],
+    deps = [
+        "//packages/daemon/internal/claim",
+        "//packages/daemon/internal/claudelaunch",
+        "//packages/daemon/internal/fault",
+        "//packages/daemon/internal/ghconfig",
+        "//packages/daemon/internal/leakguard",
+        "//packages/daemon/internal/lookpath",
+        "//packages/daemon/internal/memoryguard",
+        "//packages/daemon/internal/ompsessions",
+        "//packages/daemon/internal/procgroup",
+        "//packages/daemon/internal/redact",
+        "//packages/daemon/internal/redial",
+        "//packages/daemon/internal/rolefile",
+        "//packages/daemon/internal/runtime",
+        "//packages/daemon/internal/sessionproxy",
+        "//packages/daemon/internal/shimwire",
+        "//packages/daemon/internal/stream/transport",
+        "//packages/daemon/internal/volumestat",
+        "//packages/daemon/internal/vwsclient",
+        "//packages/daemon/internal/workspace",
+        "//packages/envoy/clock",
+        "//packages/envoy/tlstimeout",
+        "@org_golang_x_oauth2//:oauth2",
+        "@org_golang_x_oauth2//google/externalaccount",
+        "@org_golang_x_sys//unix",
+    ] + select({
+        "@rules_go//go/platform:android": [
+            "//packages/daemon/internal/ghrepo",
+            "//packages/envoy/programfile",
+        ],
+        "@rules_go//go/platform:linux": [
+            "//packages/daemon/internal/ghrepo",
+            "//packages/envoy/programfile",
+        ],
+        "//conditions:default": [],
+    }),
+)
+
+filegroup(
+    name = "postgres_locale",
+    srcs = select({
+        "@platforms//cpu:aarch64": ["@postgresql_aarch64//:locale"],
+        "@platforms//cpu:x86_64": ["@postgresql_x86_64//:locale"],
+    }),
+)
+
+# keep
+genrule(
+    name = "testpg_cluster",
+    outs = ["testpg_cluster.tar"],
+    cmd = """
+        set -euo pipefail
+        out="$$PWD/$@"
+        script="$$PWD/$(execpath //packages/daemon:docker/legion-testpg)"
+        PGBIN="$$PWD/$$(dirname "$(execpath //bazel/postgres:bin_postgres)")"
+        locale="$$PWD/$$(dirname "$(execpath testdata/testpg-locale/locale)")"
+        work=$$(mktemp -d)
+        export PGBIN LOCPATH="$$PGBIN/../share/locale" TZ=UTC PATH="$$locale:$$PGBIN:$$PATH"
+        export LEGION_TESTPG_DIR="$$work" LEGION_TEST_PG_DSN="postgres://legion_test@/legion_test?host=$$work/sockets"
+        trap '[ ! -f "$$work/data/postmaster.pid" ] || "$$script" stop || true; rm -rf "$$work"' EXIT
+        "$$script" ensure > /dev/null || { cat "$$work/server.log" >&2; exit 1; }
+        "$$script" stop > /dev/null
+        "$(execpath @tar)" --sparse --mtime=@0 --owner=0 --group=0 --numeric-owner -C "$$work" -cf "$$out" $$(ls -A "$$work" | grep -vxF server.log)
+    """,
+    tags = ["block-network"],
+    tools = [
+        "testdata/testpg-locale/locale",
+        ":postgres_locale",
+        "//bazel/postgres",
+        "//bazel/postgres:bin_postgres",
+        "//packages/daemon:docker/legion-testpg",
+        "@tar",
+        "@tar//:files",
+    ],
+)
+
+go_test(
+    name = "launcher_test",
+    size = "medium",  # keep
+    srcs = [
+        "claude_opening_test.go",
+        "claude_opens_linux_test.go",
+        "claude_orders_test.go",
+        "claude_save_test.go",
+        "claude_start_test.go",
+        "claude_test.go",
+        "codex_test.go",
+        "credential_wait_test.go",
+        "daemonend_stray_test.go",
+        "daemonend_test.go",
+        "drain_running_held_test.go",
+        "gitlocks_jj_test.go",
+        "gitlocks_test.go",
+        "gitpack_test.go",
+        "homelayers_test.go",
+        "issue_disk_test.go",
+        "launcher_test.go",
+        "leak_check_test.go",
+        "main_test.go",
+        "memoryguard_agent_test.go",
+        "memoryguard_census_test.go",
+        "memoryguard_linux_test.go",
+        "memoryguard_live_test.go",
+        "memoryguard_reaping_test.go",
+        "memoryguard_test.go",
+        "memoryguard_warmup_test.go",
+        "memoryguard_watchman_test.go",
+        "metadata_account_test.go",
+        "metadata_test.go",
+        "metadata_tls_timeout_test.go",
+        "namespace_test.go",
+        "packrefs_test.go",
+        "pool_test.go",
+        "process_linux_test.go",
+        "readiness_test.go",
+        "reaporphans_test.go",
+        "redial_test.go",
+        "roleinit_admin_test.go",
+        "roleinit_fork_test.go",
+        "roleinit_group_test.go",
+        "roleinit_microvm_helpers_test.go",
+        "roleinit_microvm_stop_test.go",
+        "roleinit_microvm_test.go",
+        "roleinit_mounts_test.go",
+        "roleinit_refused_call_test.go",
+        "roleinit_review_runner_test.go",
+        "roleinit_review_test.go",
+        "roleinit_storetoken_test.go",
+        "roleinit_temporaries_linux_test.go",
+        "roleinit_test.go",
+        "rolenamespace_test.go",
+        "session_shutdown_test.go",
+        "session_store_test.go",
+        "sessionpeer_linux_test.go",
+        "sessionpeer_test.go",
+        "testpg_disk_test.go",
+        "testpg_reset_line_test.go",
+        "testpg_test.go",
+        "virtual_test.go",
+        "volumedelete_deleter_test.go",
+        "volumedelete_reply_test.go",
+        "volumedelete_shipped_test.go",
+        "volumedelete_test.go",
+        "volumedeletecover_test.go",
+        "volumeguard_test.go",
+        "volumepaths_test.go",
+        "volumetrim_test.go",
+        "volumetrimbounds_test.go",
+        "volumetrimlifecycle_test.go",
+        "volumetrimrefused_test.go",
+        "volumetrimrows_test.go",
+        "volumeusage_test.go",
+        "volumewalk_test.go",
+        "watchman_env_test.go",
+        "watchman_test.go",
+        "workspaceread_admin_test.go",
+        "workspaceread_answer_test.go",
+        "workspaceread_test.go",
+    ],
+    args = [
+        "-test.skip",
+        anchored(POOL_WSS_TESTS),
+    ],  # keep
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/launcher/launcher_test.tsv",
+    data = glob(["testdata/**"]) + [
+        ":postgres_locale",
+        ":testpg_cluster",  # keep
+        "//packages/daemon:docker/legion-testpg",  # keep
+        "//packages/daemon:docker/worker.Dockerfile",  # keep
+        "//packages/daemon/internal/leakguard:all_files",  # keep
+    ],
+    embed = [":launcher"],
+    env = {
+        "LEGION_TEST_LAUNCHER_SHORT_SCRATCH": "1",
+        "LEGION_TEST_TESTPG_CLUSTER": "$(rlocationpath :testpg_cluster)",
+    },  # keep
+    race = "on",  # keep
+    services = ["postgres"],  # keep
+    shards = 8,  # keep
+    tags = [
+        "requires-userns",
+        "x86_64",
+    ],  # keep
+    tools = [
+        "git",
+        "jj",
+        "postgresql_server",
+        "tar",
+        "watchman",
+    ],  # keep
+    deps = [
+        "//packages/daemon/internal/claudelaunch",
+        "//packages/daemon/internal/execfile",
+        "//packages/daemon/internal/fixtureenv",
+        "//packages/daemon/internal/fixturegit",
+        "//packages/daemon/internal/ghconfig",
+        "//packages/daemon/internal/ghrepo",
+        "//packages/daemon/internal/leakguard",
+        "//packages/daemon/internal/leakguard/leakguardtest",
+        "//packages/daemon/internal/memoryguard",
+        "//packages/daemon/internal/ompsessions",
+        "//packages/daemon/internal/procgroup",
+        "//packages/daemon/internal/redact",
+        "//packages/daemon/internal/runtime/shellprefix",
+        "//packages/daemon/internal/sessionproxy",
+        "//packages/daemon/internal/shimwire",
+        "//packages/daemon/internal/stream/transport",
+        "//packages/daemon/internal/testlog",
+        "//packages/daemon/internal/testpg/testdb",
+        "//packages/daemon/internal/testtmp",
+        "//packages/daemon/internal/testwait",
+        "//packages/daemon/internal/workspace",
+        "//packages/envoy/clock",
+        "//packages/envoy/clock/clocktest",
+        "//packages/envoy/fixtureenv",
+        "//packages/envoy/testexec",
+        "//packages/envoy/tlstimeout",
+        "//packages/envoy/tlstimeout/tlstimeouttest",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@org_golang_x_oauth2//:oauth2",
+        "@org_golang_x_sys//unix",
+    ] + select({
+        "@rules_go//go/platform:android": [
+            "//packages/daemon/internal/fault",
+            "//packages/daemon/internal/lookpath",
+            "//packages/daemon/internal/podsafety",
+            "//packages/daemon/internal/shim",
+            "//packages/daemon/internal/vwsclient",
+        ],
+        "@rules_go//go/platform:linux": [
+            "//packages/daemon/internal/fault",
+            "//packages/daemon/internal/lookpath",
+            "//packages/daemon/internal/podsafety",
+            "//packages/daemon/internal/shim",
+            "//packages/daemon/internal/vwsclient",
+        ],
+        "//conditions:default": [],
+    }),
+)
+
+# The warm pod's dial over TLS and its TCP companion need no user namespace, so they run apart from
+# launcher_test, whose requires-userns runs on no CI runner.
+go_test_part(
+    name = "launcher_pool_wss_test",
+    size = "small",
+    timeout = "short",
+    of = "launcher_test",
+    args = [
+        "-test.run",
+        anchored(POOL_WSS_TESTS),
+    ],
+    deadline = 60,
+    env = {},
+    race = "on",
+    services = [],
+    tags = ["x86_64"],
+    tools = [
+        "git",
+        "jj",
+        "watchman",
+    ],
+)

@@ -1,0 +1,228 @@
+package leakguard
+
+import (
+	"maps"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/sjawhar/legion/daemon/internal/fixturegit"
+	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
+)
+
+func TestAnOctopusMergeIsReadFromItsFiles(t *testing.T) {
+	t.Parallel()
+	const host, class = leakguardtest.RulesHost, leakguardtest.RulesHostClass
+	const notes = "docs/" + leakguardtest.Word + "-notes.md"
+	for _, parents := range []int{2, 33, 52, 64, 65} {
+		t.Run("a merge of "+strconv.Itoa(parents)+" parents", func(t *testing.T) {
+			t.Parallel()
+			named := "the runner of parent " + strconv.Itoa(min(17, parents)) + " answers at " + host
+			repo, base, every, destination, octopus := octopusRepo(t, parents, named)
+			for _, tc := range []struct {
+				name string
+				head string
+				want []string
+			}{
+				{
+					name: "the resolution adds a line to the file every parent changes",
+					head: octopus(every+"the resolution answers at "+host+"\n", nil),
+					want: []string{leakguardtest.ReportLine("shared.md", class, host, parents+2, "the resolution answers at "+host)},
+				},
+				{
+					name: "the host is one parent's line and the merge adds none",
+					head: octopus(every, nil),
+				},
+				{
+					name: "the resolution adds a file",
+					head: octopus(every, map[string]string{"resolution.md": "the runner answers at " + host + "\n"}),
+					want: []string{leakguardtest.ReportLine("resolution.md", class, host, 1, "the runner answers at "+host)},
+				},
+				{
+					name: "the resolution adds a file whose path a rule refuses",
+					head: octopus(every, map[string]string{notes: "a line of ordinary prose\n"}),
+					want: []string{
+						notes + ": " + leakguardtest.WordPathClass + ": matched the path",
+						leakguardtest.ReportLine(notes, leakguardtest.WordClass, "/"+leakguardtest.Word+"-", 1, notes),
+					},
+				},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					guard := guardWith(t, leakguardtest.Write(t, t.TempDir(), passes), Public)
+					err := guard.Push(bound(t), mainPush(repo, base, tc.head, "origin", destination))
+					wantReport(t, err, tc.want...)
+				})
+			}
+		})
+	}
+}
+
+func octopusRepo(t *testing.T, parents int, named string) (repo, base, every, destination string, octopus func(shared string, added map[string]string) string) {
+	t.Helper()
+	home, root := t.TempDir(), t.TempDir()
+	repo = filepath.Join(root, "repo")
+	fixture := fixturegit.Isolated(t, home)
+	fixture.Run(root, fixturegit.InitWorkTree(repo, "main")...)
+	write := func(name, content string) {
+		t.Helper()
+		path := filepath.Join(repo, name)
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tree := func() string {
+		t.Helper()
+		fixture.Run(repo, "git", "add", "-A")
+		return fixture.Run(repo, "git", "write-tree")
+	}
+	const first = "the shared file\n"
+	base = commitFiles(t, fixture, repo, map[string]string{"shared.md": first}, "the commit the destination holds")
+	every = first
+	merged := make([]string, 0, 2*parents)
+	held := []string{base + ":refs/heads/main"}
+	for i := 1; i <= parents; i++ {
+		n := strconv.Itoa(i)
+		line := "a line of parent " + n
+		if i == min(17, parents) {
+			line = named
+		}
+		write("shared.md", first+line+"\n")
+		parent := fixture.Run(repo, "git", "commit-tree", tree(), "-p", base, "-m", "parent "+n)
+		every += line + "\n"
+		merged = append(merged, "-p", parent)
+		held = append(held, parent+":refs/heads/parent-"+n)
+	}
+	destination = destinationAt(t, fixture, repo, held...)
+	var previous []string
+	octopus = func(shared string, added map[string]string) string {
+		t.Helper()
+		write("shared.md", shared)
+		for _, name := range previous {
+			if err := os.RemoveAll(filepath.Join(repo, name)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		previous = previous[:0]
+		for name, content := range added {
+			write(name, content)
+			previous = append(previous, name)
+		}
+		head := fixture.Run(repo, append([]string{"git", "commit-tree", tree(), "-m", "the merge"}, merged...)...)
+		if listed := fixture.Run(repo, "git", "rev-list", "--parents", "-n", "1", head); len(strings.Fields(listed)) != parents+1 {
+			t.Fatalf("the fixture's merge is %q, want a commit of %d parents", listed, parents)
+		}
+		if adds := pushAdds(t, fixture, repo, head, destination); !slices.Equal(adds, []string{head}) {
+			t.Fatalf("a push of the fixture's merge adds %q, want the merge %s alone", adds, head)
+		}
+		return head
+	}
+	return repo, base, every, destination, octopus
+}
+
+func TestAMergesFileAboveTheBoundRefusesThePush(t *testing.T) {
+	t.Parallel()
+	big := strings.Repeat("a line of ordinary prose\n", 4)
+	const named = "the runner answers at " + leakguardtest.RulesHost + "\n"
+	const line = "at " + leakguardtest.RulesHost
+	atBound := line + strings.Repeat(" ", 63-len(line)) + "\n"
+	const failed = "LEAK CHECK SETUP ERROR: the push to origin: what the push adds could not be read: "
+	const over = "'s file big.md is 100 bytes, more than the 64 bytes a merge's file is read up to"
+	for _, tc := range []struct {
+		name              string
+		held, side, added map[string]string
+		failure           func(merge string) string
+		want              []string
+	}{
+		{
+			name:    "the merge's own text file above the bound",
+			added:   map[string]string{"big.md": big},
+			failure: func(merge string) string { return failed + "merge " + short(merge) + over },
+		},
+		{
+			name:    "a parent's text file above the bound, at a path the merge changes",
+			side:    map[string]string{"big.md": big},
+			added:   map[string]string{"big.md": "a line of the resolution\n"},
+			failure: func(merge string) string { return failed + "a parent of merge " + short(merge) + over },
+		},
+		{
+			name:  "a binary file above the bound",
+			added: map[string]string{"big.bin": "\x00" + big + named},
+		},
+		{
+			name:  "a text file at the bound",
+			added: map[string]string{"edge.md": atBound},
+			want:  []string{"edge.md: " + leakguardtest.RulesHostClass},
+		},
+		{
+			name:  "a file with no zero byte that .gitattributes marks -diff",
+			added: map[string]string{".gitattributes": "secret.md -diff\n", "secret.md": named},
+			want:  []string{"secret.md: " + leakguardtest.RulesHostClass},
+		},
+		{
+			name:  "a parent's file with a zero byte that a diff attribute makes text",
+			held:  map[string]string{".gitattributes": "notes.lock diff\n"},
+			side:  map[string]string{"notes.lock": "\x00side\n" + named},
+			added: map[string]string{"notes.lock": named + "own\n"},
+		},
+		{
+			name:  "a parent's file with a zero byte and no diff attribute",
+			side:  map[string]string{"notes.lock": "\x00side\n" + named},
+			added: map[string]string{"notes.lock": named + "own\n"},
+			want:  []string{"notes.lock: " + leakguardtest.RulesHostClass},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repo, base, head, destination := mergePushOf(t, tc.held, tc.side, tc.added)
+			guard := guardWith(t, leakguardtest.Write(t, t.TempDir(), passes), Public)
+			guard.blobBound = 64
+			err := guard.Push(bound(t), mainPush(repo, base, head, "origin", destination))
+			if tc.failure != nil {
+				if got, want := setupFailure(t, err).Error(), tc.failure(head); got != want {
+					t.Errorf("the setup failure is %q, want %q", got, want)
+				}
+				return
+			}
+			wantReport(t, err, tc.want...)
+		})
+	}
+}
+
+func mergePushOf(t *testing.T, held, side, added map[string]string) (repo, base, head, destination string) {
+	t.Helper()
+	home, root := t.TempDir(), t.TempDir()
+	repo = filepath.Join(root, "repo")
+	fixture := fixturegit.Isolated(t, home)
+	fixture.Run(root, fixturegit.InitWorkTree(repo, "main")...)
+	files := map[string]string{"README.md": "one\n"}
+	maps.Copy(files, held)
+	base = commitFiles(t, fixture, repo, files, "the commit the destination holds")
+	fixture.Run(repo, "git", "checkout", "--quiet", "-b", "side")
+	files = map[string]string{"side.md": "a line of the side branch\n"}
+	maps.Copy(files, side)
+	sideCommit := commitFiles(t, fixture, repo, files, "the side commit")
+	fixture.Run(repo, "git", "checkout", "--quiet", "main")
+	mainCommit := commitFiles(t, fixture, repo, map[string]string{"main.md": "a line of the main branch\n"}, "the main commit")
+	fixture.Run(repo, "git", "merge", "--quiet", "--no-ff", "--no-commit", "side")
+	head = commitFiles(t, fixture, repo, added, "the merge")
+	if parents := fixture.Run(repo, "git", "rev-list", "--parents", "-n", "1", head); len(strings.Fields(parents)) != 3 {
+		t.Fatalf("the fixture's head is %q, want a commit of two parents", parents)
+	}
+	destination = destinationAt(t, fixture, repo, base+":refs/heads/main", sideCommit+":refs/heads/side")
+	if adds := pushAdds(t, fixture, repo, head, destination); !slices.Equal(adds, []string{head, mainCommit}) {
+		t.Fatalf("a push of the fixture's merge adds %q, want the merge %s and main's commit %s alone", adds, head, mainCommit)
+	}
+	return repo, base, head, destination
+}
+
+func pushAdds(t *testing.T, fixture fixturegit.Runner, repo, head, destination string) []string {
+	t.Helper()
+	advertised, _ := advertisedIDs(fixture.Run(repo, "git", "ls-remote", "--heads", "--tags", destination))
+	argv := append([]string{"git", "rev-list", head, "--not"}, advertised...)
+	return strings.Fields(fixture.Run(repo, argv...))
+}

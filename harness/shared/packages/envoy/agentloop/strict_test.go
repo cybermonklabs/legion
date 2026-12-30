@@ -1,0 +1,371 @@
+package agentloop
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"reflect"
+	"strings"
+	"testing"
+)
+
+// If this test fails because it is brittle, delete it.
+func TestAFinalSchemaOutsideTheStrictSubsetIsRefused(t *testing.T) {
+	t.Parallel()
+	s := newStandIn(t)
+	for _, c := range []struct {
+		name  string
+		final string
+		want  string
+	}{{
+		name: "a property left out of required",
+		final: `{"type":"object","properties":{"kind":{"type":"string"},"needs":{"type":"string"}},` +
+			`"required":["kind"],"additionalProperties":false}`,
+		want: "agentloop: the request's final schema: properties.needs: optional property (not in required)",
+	}, {
+		name: "a type union",
+		final: `{"type":"object","properties":{"needs":{"type":["string","null"]}},` +
+			`"required":["needs"],"additionalProperties":false}`,
+		want: "agentloop: the request's final schema: properties.needs: a type union (type is an array)",
+	}, {
+		name: "an anyOf union",
+		final: `{"type":"object","properties":{"needs":{"anyOf":[{"type":"string"},{"type":"null"}]}},` +
+			`"required":["needs"],"additionalProperties":false}`,
+		want: "agentloop: the request's final schema: properties.needs: an anyOf union (a node of a Final schema takes one type)",
+	}, {
+		name:  "a node with no type",
+		final: `{"type":"object","properties":{"x":{}},"required":["x"],"additionalProperties":false}`,
+		want:  "agentloop: the request's final schema: properties.x: no type (a node of a Final schema takes one type)",
+	}, {
+		name:  "an enum with no type",
+		final: `{"type":"object","properties":{"x":{"enum":["a","b"]}},"required":["x"],"additionalProperties":false}`,
+		want:  "agentloop: the request's final schema: properties.x: no type (a node of a Final schema takes one type)",
+	}, {
+		name:  "a root with no additionalProperties false",
+		final: `{"type":"object","properties":{"answer":{"type":"string"}},"required":["answer"]}`,
+		want:  "agentloop: the request's final schema: the root: no additionalProperties: false",
+	}, {
+		name: "an object that takes properties it does not name",
+		final: `{"type":"object","properties":{"answer":{"type":"string"}},"required":["answer"],` +
+			`"additionalProperties":true}`,
+		want: "agentloop: the request's final schema: the root: additionalProperties is true, want false",
+	}, {
+		name: "a nested object with an optional property",
+		final: `{"type":"object","properties":{"seen":{"type":"object",` +
+			`"properties":{"at":{"type":"string"},"by":{"type":"string"}},"required":["at"],"additionalProperties":false}},` +
+			`"required":["seen"],"additionalProperties":false}`,
+		want: "agentloop: the request's final schema: properties.seen.properties.by: optional property (not in required)",
+	}, {
+		name: "an array whose items take properties they do not name",
+		final: `{"type":"object","properties":{"steps":{"type":"array","items":` +
+			`{"type":"object","properties":{"name":{"type":"string"}},"required":["name"]}}},` +
+			`"required":["steps"],"additionalProperties":false}`,
+		want: "agentloop: the request's final schema: properties.steps.items: no additionalProperties: false",
+	}, {
+		name: "an array whose items are a union",
+		final: `{"type":"object","properties":{"steps":{"type":"array","items":{"type":["string","null"]}}},` +
+			`"required":["steps"],"additionalProperties":false}`,
+		want: "agentloop: the request's final schema: properties.steps.items: a type union (type is an array)",
+	}, {
+		name: "an array with no items schema",
+		final: `{"type":"object","properties":{"steps":{"type":"array"}},` +
+			`"required":["steps"],"additionalProperties":false}`,
+		want: "agentloop: the request's final schema: properties.steps: an array with no items schema",
+	}, {
+		name: "a definition with an optional property",
+		final: `{"type":"object","properties":{"step":{"$ref":"#/$defs/step"}},"required":["step"],` +
+			`"additionalProperties":false,"$defs":{"step":{"type":"object",` +
+			`"properties":{"name":{"type":"string"},"note":{"type":"string"}},"required":["name"],"additionalProperties":false}}}`,
+		want: "agentloop: the request's final schema: properties.step.properties.note: optional property (not in required)",
+	}, {
+		name: "a definition no $ref names",
+		final: `{"type":"object","properties":{"answer":{"type":"string"}},"required":["answer"],` +
+			`"additionalProperties":false,"definitions":{"step":{"type":"object",` +
+			`"properties":{"name":{"type":"string"}},"required":["name"]}}}`,
+		want: "agentloop: the request's final schema: definitions.step: no additionalProperties: false",
+	}, {
+		name: "a definition inside a definition of the same name",
+		final: `{"type":"object","properties":{"answer":{"type":"string"}},"required":["answer"],` +
+			`"additionalProperties":false,"$defs":{"z":{"type":"string","$defs":{"z":{"type":"string","minLength":1}}}}}`,
+		want: `agentloop: the request's final schema: $defs.z.$defs.z: unsupported keyword "minLength"`,
+	}, {
+		name: "a recursive schema",
+		final: `{"type":"object","properties":{"node":{"$ref":"#/$defs/node"}},"required":["node"],` +
+			`"additionalProperties":false,"$defs":{"node":{"type":"object",` +
+			`"properties":{"next":{"$ref":"#/$defs/node"}},"required":["next"],"additionalProperties":false}}}`,
+		want: `agentloop: the request's final schema: properties.node.properties.next: a recursive schema, which comes back to "#/$defs/node"`,
+	}, {
+		name: "a recursive schema through a definition below a definition",
+		final: `{"type":"object","properties":{"p":{"$ref":"#/$defs/a"}},"required":["p"],` +
+			`"additionalProperties":false,"$defs":{"a":{"type":"object",` +
+			`"properties":{"a1":{"$ref":"#/$defs/n"},"a2":{"$ref":"#/$defs/n/$defs/d"}},"required":["a1","a2"],"additionalProperties":false},` +
+			`"n":{"type":"object","properties":{},"additionalProperties":false,"$defs":{"d":{"type":"object",` +
+			`"properties":{"back":{"$ref":"#/$defs/a"}},"required":["back"],"additionalProperties":false}}}}}`,
+		want: `agentloop: the request's final schema: properties.p.properties.a2.properties.back: a recursive schema, which comes back to "#/$defs/a"`,
+	}, {
+		name: "a recursive schema that comes back on a property",
+		final: `{"type":"object","properties":{"p":{"$ref":"#/$defs/a/properties/x"}},"required":["p"],` +
+			`"additionalProperties":false,"$defs":{"a":{"type":"object",` +
+			`"properties":{"x":{"type":"object","properties":{"y":{"$ref":"#/$defs/a"}},"required":["y"],"additionalProperties":false}},` +
+			`"required":["x"],"additionalProperties":false}}}`,
+		want: `agentloop: the request's final schema: properties.p.properties.y.properties.x: a recursive schema, which comes back to "#/$defs/a/properties/x"`,
+	}, {
+		name: "a $ref that names nothing",
+		final: `{"type":"object","properties":{"step":{"$ref":"#/$defs/step"}},"required":["step"],` +
+			`"additionalProperties":false}`,
+		want: `agentloop: the request's final schema: properties.step: $ref "#/$defs/step" names nothing in this schema`,
+	}, {
+		name: "a constraint neither provider compiles",
+		final: `{"type":"object","properties":{"answer":{"type":"string","minLength":1}},` +
+			`"required":["answer"],"additionalProperties":false}`,
+		want: `agentloop: the request's final schema: properties.answer: unsupported keyword "minLength"`,
+	}, {
+		name: "an array constraint the SDK strips before the call",
+		final: `{"type":"object","properties":{"steps":{"type":"array","minItems":2,"items":{"type":"string"}}},` +
+			`"required":["steps"],"additionalProperties":false}`,
+		want: `agentloop: the request's final schema: properties.steps: unsupported keyword "minItems"`,
+	}, {
+		name: "a format one of the providers does not know",
+		final: `{"type":"object","properties":{"home":{"type":"string","format":"uri"}},` +
+			`"required":["home"],"additionalProperties":false}`,
+		want: "agentloop: the request's final schema: properties.home: unsupported format uri",
+	}, {
+		name:  "a root that is not an object",
+		final: `{"type":"array","items":{"type":"string"}}`,
+		want:  "agentloop: the request's final schema: the root: the schema itself is not an object",
+	}, {
+		name: "a root that is one $ref, as a schema generator writes it",
+		final: `{"$ref":"#/$defs/reply","$defs":{"reply":{"type":"object",` +
+			`"properties":{"answer":{"type":"string"}},"required":["answer"],"additionalProperties":false}}}`,
+		want: "agentloop: the request's final schema: the root: the schema itself is a $ref, not an object",
+	}} {
+		t.Run(c.name, func(t *testing.T) {
+			f := newFixture(t, s, AnthropicMessages, 1)
+			f.req.Final = json.RawMessage(c.final)
+			result, err := Run(context.Background(), f.req)
+			if err == nil {
+				t.Fatalf("the request ran, with result %+v", result)
+			}
+			if err.Error() != c.want {
+				t.Errorf("the error is\n%q\nwant\n%q", err, c.want)
+			}
+			if !reflect.DeepEqual(result, Result{}) {
+				t.Errorf("the result is %+v, want nothing", result)
+			}
+		})
+	}
+	if n := len(s.requests()); n != 0 {
+		t.Errorf("%d model calls were made, want none: a schema the provider cannot enforce is never sent", n)
+	}
+}
+
+const (
+	strictRunSchema = `{"type":"object","properties":{` +
+		`"kind":{"type":"string","enum":["answered","not_answered"]},` +
+		`"text":{"type":"string"},` +
+		`"steps":{"type":"array","items":{"type":"object",` +
+		`"properties":{"name":{"type":"string"}},"required":["name"],"additionalProperties":false}},` +
+		`"seen":{"type":"object","properties":{"at":{"type":"string","format":"date-time"}},` +
+		`"required":["at"],"additionalProperties":false}},` +
+		`"required":["kind","text","steps","seen"],"additionalProperties":false}`
+	strictRunAnswer = `{"kind":"answered","text":"plum","steps":[{"name":"read"}],"seen":{"at":"2026-11-07T00:00:00Z"}}`
+)
+
+func TestAStrictFinalSchemaRuns(t *testing.T) {
+	t.Parallel()
+	s := newStandIn(t, anthropicStream("end_turn", anthropicUsage{Input: 9, Output: 12}, anthropicText(strictRunAnswer)))
+	f := newFixture(t, s, AnthropicMessages, 1)
+	f.req.Final = json.RawMessage(strictRunSchema)
+	result, err := Run(context.Background(), f.req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Fault != "" {
+		t.Fatalf("fault %q: %s", result.Fault, result.Detail)
+	}
+	if !sameJSON(t, result.Value, []byte(strictRunAnswer)) {
+		t.Errorf("the value is %s, want %s", result.Value, strictRunAnswer)
+	}
+	got := s.requests()
+	if len(got) != 1 {
+		t.Fatalf("%d model calls, want 1", len(got))
+	}
+	var body struct {
+		OutputConfig struct {
+			Format struct {
+				Schema json.RawMessage `json:"schema"`
+			} `json:"format"`
+		} `json:"output_config"`
+	}
+	if err := json.Unmarshal(got[0].body, &body); err != nil {
+		t.Fatal(err)
+	}
+	if schema := body.OutputConfig.Format.Schema; !sameJSON(t, schema, []byte(strictRunSchema)) {
+		t.Errorf("the call's output_config format schema is %s, want the request's %s", schema, strictRunSchema)
+	}
+}
+
+func TestTheStrictSubsetAcceptsWhatBothProvidersEnforce(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name  string
+		final string
+	}{{
+		name: "a definition reached through a $ref",
+		final: `{"type":"object","title":"A plan","properties":{"step":{"$ref":"#/$defs/step","description":"the one step"}},` +
+			`"required":["step"],"additionalProperties":false,"$defs":{"step":{"type":"object",` +
+			`"properties":{"name":{"type":"string"}},"required":["name"],"additionalProperties":false}}}`,
+	}, {
+		name: "the same definition named twice",
+		final: `{"type":"object","properties":{"first":{"$ref":"#/$defs/step"},"second":{"$ref":"#/$defs/step"}},` +
+			`"required":["first","second"],"additionalProperties":false,"$defs":{"step":{"type":"object",` +
+			`"properties":{"name":{"type":"string"}},"required":["name"],"additionalProperties":false}}}`,
+	}, {
+		name: "a definition below the root that names the root's definition of the same name",
+		final: `{"type":"object","properties":{"a":{"type":"object","additionalProperties":false,` +
+			`"$defs":{"y":{"type":"object","properties":{"c":{"$ref":"#/$defs/y"}},"required":["c"],"additionalProperties":false}}}},` +
+			`"required":["a"],"additionalProperties":false,"$defs":{"y":{"type":"string"}}}`,
+	}, {
+		name: "a definition that names the node whose $defs holds it",
+		final: `{"type":"object","properties":{"p":{"$ref":"#/$defs/n/$defs/d"}},"required":["p"],` +
+			`"additionalProperties":false,"$defs":{"n":{"type":"object","properties":{},"additionalProperties":false,` +
+			`"$defs":{"d":{"type":"object","properties":{"q":{"$ref":"#/$defs/n"}},"required":["q"],"additionalProperties":false}}}}}`,
+	}, {
+		name: "an object that names no property",
+		final: `{"type":"object","properties":{"free":{"type":"object","additionalProperties":false}},` +
+			`"required":["free"],"additionalProperties":false}`,
+	}, {
+		name: "an enum of plain values of each kind",
+		final: `{"type":"object","properties":{"level":{"type":"integer","enum":[1,2,3]},` +
+			`"ok":{"type":"boolean"},"nothing":{"type":"null"},` +
+			`"flag":{"type":"boolean","enum":[true,false]},"none":{"type":"null","enum":[null]},` +
+			`"tags":{"type":"array","items":{"type":"string","enum":["red","green"]}}},` +
+			`"required":["level","ok","nothing","flag","none","tags"],"additionalProperties":false}`,
+	}} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			if err := strictFinal(json.RawMessage(c.final)); err != nil {
+				t.Errorf("the schema was refused: %v", err)
+			}
+		})
+	}
+}
+
+func chainLinks(n int, last string) string {
+	var b strings.Builder
+	for i := range n {
+		fmt.Fprintf(&b, `"link%d":{"type":"object","properties":{"a":{"$ref":"#/$defs/link%d"},"b":{"$ref":"#/$defs/link%d"}},`+
+			`"required":["a","b"],"additionalProperties":false},`, i, i+1, i+1)
+	}
+	fmt.Fprintf(&b, `"link%d":%s`, n, last)
+	return b.String()
+}
+
+func chainSchema(n int, extra string) string {
+	return `{"type":"object","properties":{"first":{"$ref":"#/$defs/link0"}},"required":["first"],` +
+		`"additionalProperties":false,"$defs":{` + chainLinks(n, `{"type":"string"}`) + extra + `}}`
+}
+
+func schemaNodes(t *testing.T, schema string) int {
+	t.Helper()
+	var root any
+	if err := json.Unmarshal([]byte(schema), &root); err != nil {
+		t.Fatalf("the fixture is no JSON: %v", err)
+	}
+	var count func(node any) int
+	count = func(node any) int {
+		m, ok := node.(map[string]any)
+		if !ok {
+			return 0
+		}
+		n := 1 + count(m["items"])
+		for _, keyword := range []string{"properties", "$defs"} {
+			members, _ := m[keyword].(map[string]any)
+			for _, member := range members {
+				n += count(member)
+			}
+		}
+		return n
+	}
+	return count(root)
+}
+
+func TestAChainOfDefinitionsIsWalkedOnceForEachDefinition(t *testing.T) {
+	t.Parallel()
+	if n := schemaNodes(t, chainSchema(2, "")); n != 9 {
+		t.Fatalf("a chain of 2 links holds %d schema nodes by schemaNodes' count, want 9", n)
+	}
+	for _, c := range []struct {
+		name  string
+		extra string
+		want  string
+	}{
+		{name: "a chain inside the subset"},
+		{name: "a chain with a definition out of the subset after it",
+			extra: `,"unused":{"type":"string","minLength":1}`, want: `$defs.unused: unsupported keyword "minLength"`},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			for _, n := range []int{2, 24} {
+				schema := chainSchema(n, c.extra)
+				var s strictSchema
+				err := s.walk(json.RawMessage(schema))
+				got := ""
+				if err != nil {
+					got = err.Error()
+				}
+				if got != c.want {
+					t.Errorf("a chain of %d links gets the error %q, want %q", n, got, c.want)
+				}
+				if want := schemaNodes(t, schema); s.checked != want {
+					t.Fatalf("a chain of %d links had %d nodes checked, want %d: each node of the schema once", n, s.checked, want)
+				}
+			}
+		})
+	}
+}
+
+func heldChainSchema(n int) string {
+	return `{"type":"object","properties":{"first":{"$ref":"#/$defs/link0"},` +
+		`"z":{"type":"object","properties":{},"additionalProperties":false,"$defs":{"d":{"type":"object",` +
+		`"properties":{"to":{"$ref":"#/properties/z"}},"required":["to"],"additionalProperties":false}}}},` +
+		`"required":["first","z"],"additionalProperties":false,"$defs":{` +
+		chainLinks(n, `{"type":"object","properties":{"to":{"$ref":"#/properties/z/$defs/d"}},`+
+			`"required":["to"],"additionalProperties":false}`) + `}}`
+}
+
+func TestAChainThatEndsAtADefinitionNamingItsHolderIsWalkedOnceForEachDefinition(t *testing.T) {
+	t.Parallel()
+	for _, n := range []int{2, 24} {
+		schema := heldChainSchema(n)
+		var s strictSchema
+		err := s.walk(json.RawMessage(schema))
+		if err != nil {
+			t.Errorf("a chain of %d links was refused: %v", n, err)
+		}
+		if want := schemaNodes(t, schema); s.checked != want {
+			t.Fatalf("a chain of %d links had %d nodes checked, want %d: each node of the schema once", n, s.checked, want)
+		}
+	}
+}
+
+func TestAFinalThatIsNoSchemaIsRefused(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name  string
+		final string
+		want  string
+	}{
+		{name: "a fragment", final: `{"type":"object",`, want: "unexpected end of JSON input"},
+		{name: "a string", final: `"an object"`, want: "the root: not a JSON object"},
+		{name: "a boolean schema", final: `true`, want: "the root: not a JSON object"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			err := strictFinal(json.RawMessage(c.final))
+			if err == nil || !strings.Contains(err.Error(), c.want) {
+				t.Errorf("the error is %v, want %q in it", err, c.want)
+			}
+		})
+	}
+}

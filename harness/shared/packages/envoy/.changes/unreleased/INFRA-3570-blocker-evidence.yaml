@@ -1,0 +1,9 @@
+kind: Added
+body: >-
+  Dispatch stores each issue's `generation` from the daemon's observed state view (`GET /legion/v1/state?view=observed`) and from state events.
+  Issue reads can request `blocker_evidence` with reopen times, generation starts, plan versions, merge steps, attributed or linked pull requests, and dependent links.
+  The `generation_observed` field is true when Dispatch holds a generation reported by the daemon's current run.
+  The `generation_cleared_at` field gives the time that report was cleared, or null when a report is current or none was ever recorded.
+time: 2026-12-21T10:48:25Z
+custom:
+  Issue: INFRA-3570

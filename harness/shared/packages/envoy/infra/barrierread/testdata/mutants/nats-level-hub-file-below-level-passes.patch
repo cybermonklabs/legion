@@ -1,0 +1,14 @@
+# nats-level-hub-file-below-level-passes: the read takes an auth.conf of any level, so a hub whose servers take a lower level at their next restart passes.
+# package: ./infra/barrierread/
+# must fail: TestLoginLevelTheHubsFileMustSetTheNeededLevel
+--- a/packages/envoy/infra/barrierread/read.go
++++ b/packages/envoy/infra/barrierread/read.go
+@@ -403,7 +403,7 @@
+ 	if err != nil {
+ 		return invalidAuthConf(in, err)
+ 	}
+-	if level >= needed {
++	if level >= 0 {
+ 		return nil
+ 	}
+ 	return &Refusal{Rule: RuleAuthConfBelowLevel, Object: in.HubConfigMap,

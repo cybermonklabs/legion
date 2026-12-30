@@ -1,0 +1,14 @@
+# nats-reader-stepdown-elsewhere: READER_MAILBOXES imports the step-down too.
+# package: ./infra/core/
+# must fail: TestEachReaderAccountReadsItsStoreAccountOnly/mailboxes
+--- a/packages/envoy/natslayout/declared.go
++++ b/packages/envoy/natslayout/declared.go
+@@ -294,7 +294,7 @@
+ 	if step == StepContainment {
+ 		for _, account := range storeAccounts {
+ 			reads := natsgrant.JSRead().Publish
+-			if account == JetStreamAccount {
++			if account == JetStreamAccount || account == storeAccounts[1] {
+ 				reads = append(reads, natsgrant.StepDown().Publish...)
+ 			}
+ 			for _, read := range reads {

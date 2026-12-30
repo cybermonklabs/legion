@@ -1,0 +1,37 @@
+{
+  "properties": {
+    "as_of": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "limit": {
+      "type": "integer"
+    },
+    "next_cursor": {
+      "type": "string"
+    },
+    "offset": {
+      "type": "integer"
+    },
+    "rows": {
+      "items": {
+        "$ref": "#/components/schemas/MyReplyRow"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "total": {
+      "type": "integer"
+    }
+  },
+  "required": [
+    "rows",
+    "total",
+    "limit",
+    "offset",
+    "as_of"
+  ],
+  "type": "object"
+}

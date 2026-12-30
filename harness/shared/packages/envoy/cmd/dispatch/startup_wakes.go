@@ -1,0 +1,139 @@
+package main
+
+import (
+	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/cievents"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
+	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
+	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
+	"github.com/sjawhar/envoy/internal/dispatch/legion"
+	"github.com/sjawhar/envoy/internal/dispatch/legionfacts"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+	mergecancel "github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes"
+	"github.com/sjawhar/envoy/internal/dispatch/processes"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/startup"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/upkeep"
+)
+
+func (state *startupState) configureWakes() {
+	embedder, natsClient, appCtx := state.embedder, state.natsClient, state.appCtx
+	appCfg, mergeWindow, boot, runner := state.appCfg, state.mergeWindow, state.boot, &state.runner
+	listenerHub := state.listenerHub
+	wakeFor := func(id jobID, channel string) <-chan struct{} {
+		if runner.allows(id) {
+			return listenerHub.Wake(channel)
+		}
+		return nil
+	}
+	var embeddingsWake, settingsWake, legionSettingsWake, gitHubReadsWake <-chan struct{}
+	var gitHubAuthorityWake, privateProjectsWake, eventStoreWake <-chan struct{}
+	if embedder != nil {
+		embeddingsWake = wakeFor(jobEmbeddingQueue, embedqueue.WakeChannel)
+	}
+	excerptsWake := wakeFor(jobReferenceExcerptReconciliation, docs.ExcerptsOwedChannel)
+	editNoticesWake := wakeFor(jobEditNotices, docs.EditNoticesChannel)
+	eventsWake := wakeFor(jobSuggestionOutcomeSweep, core.EventsChannel)
+	checkStatesWake := wakeFor(jobCheckStates, api.CheckStatesOwedChannel)
+	factsEventsWake := wakeFor(jobLegionFacts, core.EventsChannel)
+	factsStateWake := wakeFor(jobLegionFacts, legion.StateChannel)
+	factsChangesWake := wakeFor(jobLegionFacts, delivery.ChangesChannel)
+	var factsWorkflow *legionfacts.WorkflowSignals
+	if runner.allows(jobLegionFacts) {
+		factsWorkflow = legionfacts.ListenForWorkflow(listenerHub)
+	}
+	var schemaWake <-chan struct{}
+	if runner.allows(jobSchemaInstaller) {
+		schemaWake = schemanodes.RegisterWake(listenerHub)
+	}
+	if natsClient != nil && state.deliveryGitHubReader() != nil {
+		settingsWake = wakeFor(jobDeliveryIntakes, delivery.SettingsChannel)
+	}
+	if natsClient != nil {
+		legionSettingsWake = wakeFor(jobLegionIntake, legion.SettingsChannel)
+		privateProjectsWake = wakeFor(jobPrivateProjects, core.EventsChannel)
+	}
+	if appCfg != nil {
+		gitHubReadsWake = wakeFor(jobGitHubReadsCopy, githubreads.Channel)
+		gitHubAuthorityWake = wakeFor(jobGitHubSnippetEvictions, store.GitHubAuthorityChannel)
+	}
+	if state.boot.ClickHouse.Enabled() {
+		eventStoreWake = wakeFor(jobEventStoreMigrations, core.EventsChannel)
+	}
+	if goingRunEvents := appCtx.APIDeps().GoingRunEvents; goingRunEvents != nil {
+		listenerHub.Handle(goingrun.EventsChannel, goingRunEvents.Notify)
+		listenerHub.Handle(goingrun.RunsChannel, goingRunEvents.NotifyRunChanged)
+		listenerHub.OnConnected(goingRunEvents.Wake)
+	}
+	var windowRefreshWake <-chan struct{}
+	var mergeWindowWakes []<-chan struct{}
+	if len(mergeWindow) > 0 {
+		windowRefreshWake = wakeFor(jobMergeWindowReconcile, delivery.MergeWindowRefreshChannel)
+		if runner.allows(jobMergeWindow) {
+			mergeWindowWakes = []<-chan struct{}{listenerHub.Wake(mergewindow.MergeWindowChannel), listenerHub.Wake(core.EventsChannel)}
+		}
+	}
+	var mergeGroupCancelWake <-chan struct{}
+	if len(state.boot.MergeGroupCancels) > 0 && appCtx.GitHub() != nil {
+		mergeGroupCancelWake = wakeFor(jobMergeGroupCancel, mergecancel.Channel)
+	}
+	deployFanOutWake := wakeFor(jobDeployFanOut, delivery.DeployFanOutChannel)
+	var textVersionsEventsWake, textVersionsReleasedWake <-chan struct{}
+	if !boot.SearchFillOff {
+		textVersionsEventsWake = wakeFor(jobKeywordFill, core.EventsChannel)
+		textVersionsReleasedWake = wakeFor(jobKeywordFill, duty.HoldReleasedChannel)
+	}
+	var pushEvents, pushReleased <-chan struct{}
+	if boot.Push.key != nil {
+		pushEvents = wakeFor(jobPushSender, core.EventsChannel)
+		pushReleased = wakeFor(jobPushSender, duty.HoldReleasedChannel)
+	}
+	searchItemsEventsWake := wakeFor(jobSearchItemsWorker, core.EventsChannel)
+	taskProgressOwedWake := wakeFor(jobTaskProgressReconciliation, docs.TaskProgressOwedChannel)
+	taskProgressMembershipWake := wakeFor(jobTaskProgressReconciliation, processes.MembershipChannel)
+	announcerMembershipWake := wakeFor(jobStartupAnnouncer, processes.MembershipChannel)
+	announcerAnnouncedWake := wakeFor(jobStartupAnnouncer, startup.AnnouncedChannel)
+	keptCountsWake := wakeFor(jobKeptCounts, refs.KeptCountsChannel)
+	upkeepWake := wakeFor(jobSearchUpkeep, upkeep.Channel)
+	state.wakes = startupWakes{
+		ciServing:              wakeFor(jobCIReconcile, cievents.ServingChannel),
+		embeddings:             embeddingsWake,
+		settings:               settingsWake,
+		legionSettings:         legionSettingsWake,
+		gitHubReads:            gitHubReadsWake,
+		gitHubAuthority:        gitHubAuthorityWake,
+		excerpts:               excerptsWake,
+		editNotices:            editNoticesWake,
+		blockIndexTest:         blockIndexTestWakeOf(boot, wakeFor),
+		events:                 eventsWake,
+		checkStates:            checkStatesWake,
+		factsEvents:            factsEventsWake,
+		factsState:             factsStateWake,
+		factsChanges:           factsChangesWake,
+		factsWorkflow:          factsWorkflow,
+		schema:                 schemaWake,
+		windowRefresh:          windowRefreshWake,
+		mergeWindow:            mergeWindowWakes,
+		mergeGroupCancel:       mergeGroupCancelWake,
+		deployFanOut:           deployFanOutWake,
+		textVersionsEvents:     textVersionsEventsWake,
+		textVersionsReleased:   textVersionsReleasedWake,
+		pushEvents:             pushEvents,
+		pushReleased:           pushReleased,
+		searchItemsEvents:      searchItemsEventsWake,
+		taskProgressOwed:       taskProgressOwedWake,
+		taskProgressMembership: taskProgressMembershipWake,
+		announcerMembership:    announcerMembershipWake,
+		announcerAnnounced:     announcerAnnouncedWake,
+		privateProjects:        privateProjectsWake,
+		eventStore:             eventStoreWake,
+		keptCounts:             keptCountsWake,
+		upkeep:                 upkeepWake,
+	}
+}
