@@ -1,5 +1,6 @@
 import { Button, Field, Input } from "@legion/design/ui";
 import {
+  type FocusEvent,
   type KeyboardEvent,
   type ReactNode,
   useCallback,
@@ -177,6 +178,7 @@ export function InPlaceField({
   const [opened, setOpened] = useState(false);
   const returningFocus = useRef(false);
   const box = useRef<HTMLInputElement>(null);
+  const typedIn = useRef<Element | null>(null);
   const base = useRef(value);
   const sent = useRef<readonly SentText[]>([]);
   const made = useRef(value);
@@ -274,9 +276,9 @@ export function InPlaceField({
     changeDraft(text);
     stopTimer(timer);
     timer.current = window.setTimeout(() => {
-      const typing = box.current;
-      if (typing !== null && typing === document.activeElement && typed() !== base.current) {
-        armAcceptedPress(typing);
+      const writing = typedIn.current;
+      if (writing !== null && writing === document.activeElement && typed() !== base.current) {
+        armAcceptedPress(writing);
       }
       save();
     }, SAVE_AFTER_MS);
@@ -284,6 +286,9 @@ export function InPlaceField({
   const typing = {
     maxLength,
     onBlur: saveAndClose,
+    onFocus: (event: FocusEvent<HTMLInputElement | HTMLTextAreaElement>) => {
+      typedIn.current = event.currentTarget;
+    },
     onKeyDown: (event: KeyboardEvent<HTMLInputElement | HTMLTextAreaElement>) => {
       if (event.key !== "Enter" || inputMethodKey(event)) return;
       event.preventDefault();

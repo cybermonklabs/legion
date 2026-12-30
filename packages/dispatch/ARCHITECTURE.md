@@ -100,6 +100,7 @@ Each concern goes through one module (paths under `web/src/`):
 
 - The conversation tree and its views (`features/conversation-tree/`) are drawn from one read, which counts among the issue page's reads while one of them is shown (`IssueRefreshFailed`), so an outage of the issue and its tree draws one line with one Retry; a refusal gives the tree's place alone to its error.
   A read of the tree that Dispatch refuses only for its cursor, each time it begins again, counts as no answer, since the reader still has the tree.
+  While an act on a row is out, a press or a key for another act on that row sends nothing, because the act's answer moves or replaces the row (`busy` in `useNodeActs.ts`); a save of words and Ctrl+Z always go out, so no typed word is lost.
 
 - In the Inbox's Done, a refusal takes away answers and dismissed threads separately: a refused list contributes no rows, while another list that got no answer keeps its rows under the shared stale line and Retry.
   Elsewhere its questions, its threads and its number are one read of the server's (`features/inbox/one-read.ts`), so a refusal of any of them takes all three away.
@@ -111,8 +112,9 @@ Each concern goes through one module (paths under `web/src/`):
   A refusal passed on between the Inbox's reads ends with the answer of any of them, and one of the number's own with a list's answer, which carries the number.
 
 - Approve and Request changes send nothing while the document they act on may be old, and say why in sight, because they name no version; the Inbox's Approve answers a request that names one, so it is free only once the pane has drawn the text of its version, which `VersionView` tells the pane (`VersionTextState`), and where the request names no newer version than that, whatever the state of the read.
-  An answer that holds no text, such as a proxy's page, JSON that is no version or a stored file, is a failed read and holds Approve: Dispatch lets a reader approve documents alone, so no request waits on a file.
+  An answer that holds no text, such as a proxy's page, JSON that is no version, another version's text or a stored file, is a failed read and holds Approve: Dispatch lets a reader approve documents alone, so no request waits on a file.
   Where the pane itself says that the text is loading or could not be loaded, the reason beside the Inbox's Approve is for a screen reader alone.
+  Beside an open comparison with the current text, a failed or refused read of that text holds them and the Retry of a stopped one too; its first load does not.
   The request comes with the Inbox's list, which can be read again without the document, so a request that names a newer version asks for its document once.
   Until the document's read names that version, Request changes sends nothing either, because Dispatch records it at the version of the request.
   Where the document's first read fails, the pane draws the request's card, which sends no answer and still asks back.
@@ -124,7 +126,7 @@ Each concern goes through one module (paths under `web/src/`):
   It does not compare the version that the reader saw with the newest one, so it can send a request for changes that was made on an earlier version.
   Retry of a stopped review waits until those reads are loaded; the corner notice tells the reader to open its page, and Discard stays available.
   A recent review still in flight at reload keeps its automatic resend while those reads are unknown; a known stale read or refusal stops it.
-  A mounted chip can replace the document's page read and the text version it shows, while the other covered reads stay with the kept review.
+  A mounted chip can replace the document's page read, the text version it shows and the current text of a comparison, while the other covered reads stay with the kept review.
   An Inbox Approve kept through a reload carries the same reads, and takes a newer version only once the pane has drawn its text.
   Its Retry in the corner notice asks the pane's rule: it sends nothing once Dispatch refuses a document of the request or the text of its newest version, or while the request names a newer version than the pane showed, and it still sends where a document may only be old.
   Once stopped, that Retry also waits for reads that have not loaded: for the text alone while the pane is open, else for every document of the request too.

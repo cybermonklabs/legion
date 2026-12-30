@@ -4899,30 +4899,30 @@ async function openWithTwoAskReads(user: UserEvent, pinned: readonly string[]) {
 
 test.each(
   Object.keys(ONE_AFTER_THE_OTHER).flatMap((order) => [
-    ["a question", order, "Could not load this document's asks.", "document", []] as const,
+    ["a question", order, "Could not load this document's asks.", ["document"], []] as const,
     [
       "a pinned question",
       order,
       "Could not load this issue's asks.",
-      "issue",
+      ["document", "issue"],
       [`ask:${anchoredAsk.id}`],
     ] as const,
   ])
 )(
   "%s of the margin, whose two reads Dispatch refuses one after the other, %s, hands the focus to the error's Retry once its card goes",
-  async (_what, order, message, own, pinned) => {
+  async (_what, order, message, drawnFrom, pinned) => {
     const user = userEvent.setup();
     const stopFocusFixup = emulateChromiumFocusFixup();
     const { answers, held, readAgain, whole } = await openWithTwoAskReads(user, pinned);
     try {
       expect(held).not.toBe(document.body);
       const steps = ONE_AFTER_THE_OTHER[order] ?? [];
-      let gone = false;
+      const answering = new Set<string>(drawnFrom);
       for (const [at, [of, status]] of steps.entries()) {
         expect(document.activeElement, `before step ${at}`).toBe(
-          gone ? retryBeside(message) : held
+          answering.size === 0 ? retryBeside(message) : held
         );
-        gone ||= of === own && status === 404;
+        if (status === 404) answering.delete(of);
         answers[of] = () => {
           throw new ApiError(status, { error: "not yours" });
         };

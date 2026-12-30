@@ -24,7 +24,7 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import { Link, useLocation } from "react-router-dom";
-import { useVersionText } from "../../api/artifact-version";
+import { currentTextKey, useVersionText } from "../../api/artifact-version";
 import {
   api,
   isArtifactDeleted,
@@ -137,7 +137,7 @@ const CONTROL_CHARACTERS = /\p{Cc}/gu;
 
 export const liveTextQueryOptions = (artifactId: string) =>
   queryOptions({
-    queryKey: ["artifact", artifactId, "text"],
+    queryKey: currentTextKey(artifactId),
     queryFn: () => api.getArtifactText(artifactId),
   });
 

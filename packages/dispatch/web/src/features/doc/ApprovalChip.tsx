@@ -392,7 +392,7 @@ type ApprovalChipLook =
 
 export type ApprovalChipProps = ApprovalChipLook & {
   actionsDocument?: string;
-  alsoReads?: readonly QueryKey[];
+  alsoReads?: readonly QueryKey[] | undefined;
   approve?: boolean;
   heldText?: keyof typeof REVIEW_TEXT_HELD;
   requestedVersion?: number;

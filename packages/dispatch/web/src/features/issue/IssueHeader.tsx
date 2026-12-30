@@ -1,6 +1,6 @@
 import { ISSUE_TITLE_MAX } from "@legion/contracts/dispatch-api-constants";
 import { Button } from "@legion/design/ui";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { type QueryKey, useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useId, useRef, useState } from "react";
 
 import {
@@ -107,12 +107,14 @@ const headerGroup = "flex min-w-0 max-w-full flex-wrap items-center gap-2";
 
 export function IssueHeader({
   documentArtifact,
+  documentReads,
   isClosed,
   issue,
   priorityWrite,
   state,
 }: {
   documentArtifact: Artifact | undefined;
+  documentReads?: readonly QueryKey[] | undefined;
   isClosed: boolean;
   issue: IssueDetails;
   priorityWrite: IssuePriorityWrite;
@@ -613,6 +615,7 @@ export function IssueHeader({
             {}
             {documentArtifact === undefined || stepHoldsPrimaryDocument ? null : (
               <ApprovalChip
+                alsoReads={documentReads}
                 artifact={documentArtifact}
                 layout="contents"
                 read={issueQuery(issue.key).queryKey}
@@ -624,6 +627,7 @@ export function IssueHeader({
               <ApprovalSteps
                 entries={entries}
                 primaryArtifactId={issue.primary_artifact_id}
+                primaryReads={documentReads}
                 read={issueQuery(issue.key).queryKey}
               />
             )}

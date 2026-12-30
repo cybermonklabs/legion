@@ -4,6 +4,7 @@ import type { ReactNode } from "react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 
+import { currentTextKey } from "../../api/artifact-version";
 import type { Artifact, Version } from "../../api/types";
 import { heldPress, refusedFor } from "../../components/held-press";
 import { Timestamp } from "../../components/list/age";
@@ -164,7 +165,15 @@ export function ArtifactHeader({
           {artifact.approval === undefined ? null : (
             <div className="mt-1">
               {}
-              <ApprovalChip artifact={artifact} key={artifact.id} read={read} variant="header" />
+              <ApprovalChip
+                alsoReads={
+                  showDiff && version !== undefined ? [currentTextKey(artifact.id)] : undefined
+                }
+                artifact={artifact}
+                key={artifact.id}
+                read={read}
+                variant="header"
+              />
             </div>
           )}
         </div>

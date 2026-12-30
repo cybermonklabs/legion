@@ -4902,7 +4902,12 @@ function InboxBody({
       : ASKS_FAILED_TEXT;
   };
   const refreshFailed = (
-    <RefreshFailed className="mb-3" drawn={!asksFailed} reads={listReads} what="your inbox" />
+    <RefreshFailed
+      className="mb-3"
+      drawn={!asksFailed}
+      reads={done ? threads.reads : listReads}
+      what="your inbox"
+    />
   );
 
   if (shown.length === 0 && held.length === 0) {

@@ -82,7 +82,7 @@ function notLoaded(client: QueryClient, scope: ReviewScope, drawn: boolean): boo
   const { others, read, requested } = scope;
   return (
     (drawn ? others : [read, ...others]).some(
-      (queryKey) => readState(client, queryKey).kind === "loading"
+      (queryKey) => !isCurrentText(queryKey) && readState(client, queryKey).kind === "loading"
     ) ||
     (requested !== null && versionsOf(client, requested.artifactId).length === 0)
   );
@@ -187,6 +187,10 @@ export function isVersionText(queryKey: QueryKey): boolean {
   return queryKey[0] === "artifact" && queryKey[2] === "version";
 }
 
+function isCurrentText(queryKey: QueryKey): boolean {
+  return queryKey[0] === "artifact" && queryKey[2] === "text";
+}
+
 function textOf(queryKey: QueryKey): unknown {
   return isVersionText(queryKey) ? queryKey[1] : undefined;
 }
@@ -196,6 +200,7 @@ function drawnScope(kept: ReviewScope, drawn: ReviewScope): ReviewScope {
   const others = new Map(
     [
       ...kept.others.filter((queryKey) => {
+        if (isCurrentText(queryKey)) return false;
         const text = textOf(queryKey);
         return text === undefined || !texts.has(text);
       }),

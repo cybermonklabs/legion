@@ -82,6 +82,7 @@ function StepState({
   actionsTogether,
   entry,
   primaryArtifactId,
+  primaryReads,
   read,
   size,
   versions,
@@ -91,6 +92,7 @@ function StepState({
   actionsTogether: boolean;
   entry: StepEntry;
   primaryArtifactId: string;
+  primaryReads: readonly QueryKey[] | undefined;
   read: QueryKey;
   size: "compact" | "default";
   versions: ApprovalVersions | undefined;
@@ -116,6 +118,7 @@ function StepState({
     <>
       <ApprovalChip
         actionsDocument={actionsDocument}
+        alsoReads={document.id === primaryArtifactId ? primaryReads : undefined}
         artifact={document}
         keepActionsTogether={actionsTogether}
         layout="contents"
@@ -199,6 +202,7 @@ export function ApprovalSteps({
   entries,
   layout = "block",
   primaryArtifactId,
+  primaryReads,
   read,
   reasons = true,
   size = "default",
@@ -210,6 +214,7 @@ export function ApprovalSteps({
   entries: StepEntry[];
   layout?: "block" | "contents";
   primaryArtifactId: string;
+  primaryReads?: readonly QueryKey[] | undefined;
   read: QueryKey;
   reasons?: boolean;
   size?: "compact" | "default";
@@ -248,6 +253,7 @@ export function ApprovalSteps({
               actionsTogether={contents}
               entry={entry}
               primaryArtifactId={primaryArtifactId}
+              primaryReads={primaryReads}
               read={read}
               size={size}
               versions={versions}

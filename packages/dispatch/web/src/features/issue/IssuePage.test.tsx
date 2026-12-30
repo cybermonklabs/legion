@@ -39,7 +39,7 @@ import { createQueryClient } from "../../__tests__/proof-document";
 import { statesOf } from "../../__tests__/registry-states";
 import { coverageRow, drawRequirement } from "../../__tests__/requirement-blocks";
 import { savePriority } from "../../__tests__/save-priority";
-import { answerIssuePatches } from "../../__tests__/send-answers";
+import { answerArtifactReviews, answerIssuePatches } from "../../__tests__/send-answers";
 import { stopTheLateWrite, untilAttempted } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import {
@@ -57,6 +57,7 @@ import type {
   Agent,
   ApprovalGateLine,
   Artifact,
+  ArtifactText,
   Ask,
   AskRead,
   IssueAskRow,
@@ -5596,3 +5597,100 @@ test("a tab put back where the reader left it is the page's own move", async () 
     }
   }
 });
+
+test.each([
+  [
+    "gets no answer",
+    noAnswer,
+    "single chip",
+    undefined,
+    "Could not refresh this document, so it may have a newer version. You can review it once it refreshes.",
+  ],
+  [
+    "is refused",
+    refusal,
+    "approval steps",
+    [
+      ...unwrittenSteps,
+      {
+        approval: { carries_version: null, latest_version: 1, state: "awaiting" },
+        artifact_id: issue.primary_artifact_id,
+        step: "spec",
+      },
+    ] as ApprovalGateLine[],
+    "This document can no longer be read. You can review it once it can be read again.",
+  ],
+] as const)(
+  "while the Spec is compared with its current text, a read of that text that %s holds Approve and Request changes of the header's %s, until the comparison is closed",
+  async (_ending, error, _place, approval_gate, why) => {
+    const user = userEvent.setup();
+    const spec = {
+      ...issue.artifacts[0],
+      approval: { carries_version: null, latest_version: 1, state: "awaiting" as const },
+    };
+    const restore = stubIssuePage({
+      ...issue,
+      ...(approval_gate === undefined ? {} : { approval_gate }),
+      artifacts: [spec],
+    });
+    const current = Promise.withResolvers<ArtifactText>();
+    const getArtifactText = spyOn(api, "getArtifactText").mockReturnValue(current.promise);
+    const mocks = [
+      getArtifactText,
+      spyOn(api, "getArtifact").mockResolvedValue(spec),
+      spyOn(api, "getArtifactVersion").mockResolvedValue({
+        authors: [{ id: "alice", kind: "user" }],
+        created_at: "2026-09-09T00:00:00Z",
+        markdown: "# Primary v1",
+        named: false,
+        number: 1,
+        summary: null,
+      }),
+    ];
+    const review = answerArtifactReviews().mockImplementation(() => new Promise<never>(() => {}));
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+    });
+    const view = renderIssuePage("/issues/CORE-1/artifacts/spec?v=1", undefined, undefined, client);
+    try {
+      const actions = within(await screen.findByTestId("issue-state-actions"));
+      const buttons = () =>
+        ["Approve", "Request changes"].map((name) => actions.getByRole("button", { name }));
+      const expectOffered = () => {
+        for (const each of buttons()) expect(each).not.toHaveAttribute("aria-disabled");
+      };
+      await user.click(await screen.findByRole("button", { name: "Diff vs current" }));
+      expect(screen.getByText("Loading version…")).toBeTruthy();
+      expectOffered();
+      await act(async () =>
+        current.resolve({
+          markdown: "# Primary",
+          token: "sha256:primary",
+          unsettled: false,
+          version: 1,
+        })
+      );
+      await screen.findByTestId("change-view");
+      expectOffered();
+
+      getArtifactText.mockRejectedValue(error());
+      await act(() => client.refetchQueries({ queryKey: ["artifact", spec.id, "text"] }));
+      for (const each of buttons()) {
+        expect(each).toHaveAttribute("aria-disabled", "true");
+        expect(each).toHaveAccessibleDescription(why);
+        await user.click(each);
+      }
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(review).not.toHaveBeenCalled();
+
+      await user.click(screen.getByRole("button", { name: "Show version" }));
+      expectOffered();
+    } finally {
+      view.unmount();
+      client.clear();
+      review.mockRestore();
+      for (const mock of mocks) mock.mockRestore();
+      restore();
+    }
+  }
+);

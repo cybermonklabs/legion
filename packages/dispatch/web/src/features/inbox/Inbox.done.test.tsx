@@ -2399,3 +2399,28 @@ test("in Done, Reply keeps the focus, and the question, when the read after it g
     width();
   }
 });
+
+test("in Done, a later read of the open questions that gets no answer draws no line, and one of Done's own answers does", async () => {
+  const listMyAnswers = doneReads({ answers: () => answersPage([answerEntry()]) });
+  const { queryClient, unmount } = renderInbox("/?show=done");
+  const line = "Could not refresh your inbox. Showing what was last loaded.";
+  try {
+    await waitFor(() => expect(rowIds()).toHaveLength(1));
+    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+    const getInbox = spyOn(api, "getInbox").mockRejectedValue(noAnswer());
+    const readAgain = () =>
+      act(async () => {
+        await queryClient.invalidateQueries();
+      });
+    const asked = getInbox.mock.calls.length;
+    await readAgain();
+    expect(getInbox.mock.calls.length).toBeGreaterThan(asked);
+    expect(screen.queryByText(line)).toBeNull();
+    listMyAnswers.mockRejectedValue(noAnswer());
+    await readAgain();
+    expect(await screen.findByText(line)).toBeTruthy();
+    expect(rowIds()).toHaveLength(1);
+  } finally {
+    unmount();
+  }
+});

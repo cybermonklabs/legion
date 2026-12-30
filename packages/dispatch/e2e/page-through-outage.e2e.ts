@@ -1,6 +1,7 @@
 /**
- * @stack real each row lets the later reads of a page get no answer, and reads what the page still
- * draws, where the focus is and what Approve does until a read answers again
+ * @stack real each row lets the later reads of a page, or of the text a comparison shows, get no
+ * answer, and reads what the page still draws, where the focus is and what Approve does until a
+ * read answers again
  */
 import {
   createComment,
@@ -8,7 +9,9 @@ import {
   createNamedVersion,
   createProject,
   createProjectDocument,
+  editArtifact,
   getArtifact,
+  latestVersion,
   requestApproval,
 } from "./api";
 import { listOf } from "./filters";
@@ -202,3 +205,42 @@ for (const width of [WINDOW_WIDTH, 390]) {
     await approveRefusedThenTaken(page, artifact.id, line, reads.end);
   });
 }
+
+// SLOW(>=2s): wait for the read of the current text to fail with its retries, then for the next one.
+test("while a version is compared with the current text and that text's later read gets no answer, Approve sends nothing until a read answers or the comparison is closed", async ({
+  page,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const { artifact } = await createProjectDocument("CORE", {
+    content: "The runbook of the lanterns.",
+    name: "lanterns.md",
+  });
+  await createNamedVersion(artifact.id, "checked", { login: "alice" });
+  const version = await latestVersion(artifact.id);
+  await requestApproval(artifact.id, {}, session);
+  const reads = await outageOn(
+    page,
+    (pathname) => pathname === `/api/v1/artifacts/${artifact.id}/text`
+  );
+  await page.goto(`/projects/CORE/documents/${artifact.slug}?v=${version}`);
+  const compare = page.getByRole("button", { exact: true, name: "Diff vs current" });
+  await compare.click();
+  await expect(page.getByTestId("change-view")).toContainText("The runbook of the lanterns.");
+  reads.begin();
+  await editArtifact(
+    artifact.id,
+    { ops: [{ after: "end", markdown: "Hang them by the gate.", op: "insert" }] },
+    session
+  );
+
+  const line = lineOf(page, "this comparison");
+  await expect(line).toBeVisible();
+  const approve = page.getByRole("button", { exact: true, name: "Approve" });
+  await expect(approve).toHaveAccessibleDescription(MAY_BE_OLD);
+  await page.getByRole("button", { exact: true, name: "Show version" }).click();
+  await expect(line).toHaveCount(0);
+  await expect(approve).not.toHaveAttribute("aria-disabled", "true");
+  await compare.click();
+  await expect(line).toBeVisible();
+  await approveRefusedThenTaken(page, artifact.id, line, reads.end);
+});

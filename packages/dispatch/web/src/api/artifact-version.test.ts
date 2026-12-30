@@ -1,6 +1,10 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { renderHook, waitFor } from "@testing-library/react";
+import { createElement, type ReactNode } from "react";
 
-import { comparedTexts } from "./artifact-version";
+import { comparedTexts, useVersionText } from "./artifact-version";
+import { api } from "./client";
 
 type Side = Parameters<typeof comparedTexts>[0];
 
@@ -45,4 +49,26 @@ test("two texts are the compare's, an empty text included", () => {
   expect(comparedTexts(text(""), text("After\n"))).toEqual({ after: "After\n", before: "" });
   expect(comparedTexts(text("Before\n"), text(""))).toEqual({ after: "", before: "Before\n" });
   expect(comparedTexts(text(""), text(""))).toEqual({ after: "", before: "" });
+});
+
+test.each([
+  ["words that are no text", { markdown: null, number: 2 }],
+  ["the text of another version", { markdown: "Before\n", number: 1 }],
+])("a version answered with %s is a failed read", async (_what, answered) => {
+  const read = spyOn(api, "getArtifactVersion").mockResolvedValue({
+    ...text("").data,
+    ...answered,
+  } as never);
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const wrapper = ({ children }: { children: ReactNode }) =>
+    createElement(QueryClientProvider, { client }, children);
+  const { result, unmount } = renderHook(() => useVersionText("artifact-1", 2), { wrapper });
+  try {
+    await waitFor(() => expect(result.current.kind).toBe("failed"));
+    expect(result.current.data).toBeUndefined();
+  } finally {
+    unmount();
+    client.clear();
+    read.mockRestore();
+  }
 });

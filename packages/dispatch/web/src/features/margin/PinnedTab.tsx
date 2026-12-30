@@ -16,6 +16,7 @@ import { textSourceKind, textSourceOf } from "../refs/text-references";
 import type { PinnedConversationCard } from "./useMarginItems";
 
 interface PinnedTabProps {
+  alsoReads?: readonly PageRead[];
   asks: PageRead | undefined;
   conversations: PinnedConversationCard[];
   events: DispatchEvent[];
@@ -26,6 +27,7 @@ interface PinnedTabProps {
 }
 
 export function PinnedTab({
+  alsoReads = [],
   asks,
   conversations,
   events,
@@ -34,7 +36,7 @@ export function PinnedTab({
   onUnpinConversation,
   pinnedIds,
 }: PinnedTabProps): ReactNode {
-  const control = useErrorControl(reads);
+  const control = useErrorControl([...reads, ...alsoReads]);
   const refused = reads.filter(({ replaced }) => replaced);
   return (
     <div className="pt-3">

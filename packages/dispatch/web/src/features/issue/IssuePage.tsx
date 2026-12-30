@@ -18,6 +18,7 @@ import {
   useNavigationType,
 } from "react-router-dom";
 
+import { currentTextKey } from "../../api/artifact-version";
 import { usePageRead } from "../../api/page-error";
 import { issueCoverageQuery, issueQuery, userStateQuery } from "../../api/queries";
 import type { Artifact, IssueDetails, IssuePriority } from "../../api/types";
@@ -543,6 +544,7 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
   const issueState = stateForIssue(state.data, issue.data.key);
   const isClosed = issue.data.closed_at !== null;
   const issueKey = issue.data.key;
+  const specVersion = isPrimaryArtifactRoute ? artifactRoute?.version : undefined;
   const selectDocumentVersion = (artifact: Artifact, version: number | null) =>
     navigate(buildReferencePath(documentRoute(artifact, version ?? undefined)));
   const treeRowHref = (rowId: string) => treeRowPath(issueKey, rowId);
@@ -590,6 +592,11 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
       />
       <IssueHeader
         documentArtifact={spec}
+        documentReads={
+          activeTab === "spec" && specShowDiff && specVersion !== undefined
+            ? [currentTextKey(spec.id)]
+            : undefined
+        }
         isClosed={isClosed}
         issue={issue.data}
         priorityWrite={priorityWrite}
@@ -613,13 +620,10 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
                 setSpecShowDiff(false);
                 selectDocumentVersion(spec, version);
               }}
-              reference={documentRoute(
-                spec,
-                isPrimaryArtifactRoute ? artifactRoute?.version : undefined
-              )}
+              reference={documentRoute(spec, specVersion)}
               showDiff={specShowDiff}
               toolbar={specToolbar}
-              version={isPrimaryArtifactRoute ? artifactRoute?.version : undefined}
+              version={specVersion}
             />
           ) : undefined
         }
@@ -662,7 +666,7 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
                 selectDocumentVersion(spec, version);
               }}
               showDiff={specShowDiff}
-              version={isPrimaryArtifactRoute ? artifactRoute?.version : undefined}
+              version={specVersion}
             />
           ) : null}
         </div>

@@ -400,6 +400,7 @@ export function MarginSheet({
               ) : null}
               {tab.value === "pinned" && owner?.kind === "issue" ? (
                 <PinnedTab
+                  alsoReads={answeredAsksReads}
                   asks={pinnedAsks}
                   conversations={pinnedConversations}
                   events={pinned}
