@@ -118,6 +118,9 @@ It stops automatic retries for that attempt.
 
 Dispatch reads the `document_delete` flag from the file named by `DISPATCH_DOCUMENT_DELETE_FILE`.
 Its values are `off` for no projects (the default), `project:<KEY>` for one project, and `on` for all projects.
+Unset, the flag is off.
+A file that cannot be read, or any other value, leaves delete off.
+Set but blank, `DISPATCH_DOCUMENT_DELETE_FILE` stops Dispatch at startup with `DISPATCH_DOCUMENT_DELETE_FILE is set but empty`, as every `_FILE` setting does.
 For a new delete request where the flag allows it, Dispatch marks eligible documents as deleted, even if they hold writing or belong to a closed issue.
 Dispatch keeps the document and its history and increases its `delete_count`.
 Dispatch confirms the delete without waiting for open editors to close.
