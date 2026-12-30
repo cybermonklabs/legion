@@ -1484,7 +1484,7 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
       }
       if (surface === "Inbox drawer") {
         if (path === `${api}/me/asks/by-session`) return true;
-        if (threadReads.has(path)) return true;
+        if (threadReads.has(path) || path === specArtifact) return true;
         return replyPaneReads.has(path) || askReads.has(path) || path === picture;
       }
       return false;

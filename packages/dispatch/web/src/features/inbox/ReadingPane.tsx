@@ -36,6 +36,7 @@ import {
   HeldApprove,
   RequestAwaits,
   type RequestDocument,
+  requestAwaitsDecision,
   useRequestDocuments,
 } from "./ApprovalRequestReview";
 import { AskCard, type AskCardHead } from "./AskCard";
@@ -487,12 +488,11 @@ function ApprovalBody({
   const shownName = nameOf(shownId);
   const pickedName = nameOf(pickedId);
   const head = columnHead({ ask, viewer });
-  const awaitsDecision = documents.some(({ state }) => state !== "approved");
 
   return (
     <PaneFrame content={content} head={null} scroller={scroller}>
       <AskCard
-        approvalAwaits={awaitsDecision}
+        approvalAwaits={requestAwaitsDecision(documents)}
         approvalFoot={
           artifact === undefined && !failed
             ? () => <HeldApprove />

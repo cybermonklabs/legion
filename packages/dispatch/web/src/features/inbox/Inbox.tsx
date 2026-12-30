@@ -132,6 +132,7 @@ import {
   useWrites,
   type Write,
 } from "../writes/write-store";
+import { requestAwaitsDecision, useRequestDocuments } from "./ApprovalRequestReview";
 import { AskCard } from "./AskCard";
 import { AskOwnerLink } from "./AskOwnerLink";
 import { AskShortRow } from "./AskShortRow";
@@ -559,6 +560,7 @@ const InboxCardRow = memo(function InboxCardRow({
   viewer: string;
 }): ReactNode {
   const gate = rowApprovalGate(row);
+  const requestDocuments = useRequestDocuments(ask.approval, ask.state === "open");
   const author = ask.last_reply?.author;
   const agentText = useAgentText(author, ask.waiting_on);
   return (
@@ -571,6 +573,7 @@ const InboxCardRow = memo(function InboxCardRow({
       selected={false}
     >
       <AskCard
+        approvalAwaits={ask.approval === undefined || requestAwaitsDecision(requestDocuments)}
         approvalState={
           gate === undefined || gate.length === 0 ? undefined : <ApprovalLines gate={gate} />
         }
