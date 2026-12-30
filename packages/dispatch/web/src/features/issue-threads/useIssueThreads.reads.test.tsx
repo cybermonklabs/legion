@@ -1251,6 +1251,27 @@ test("a held row stays in the accessibility tree, a held row that takes the focu
   }
 });
 
+test("a row that was never drawn is held at the mean height of the rows drawn first", async () => {
+  const control = installIntersectionObserver();
+  const measure = Element.prototype.getBoundingClientRect;
+  Element.prototype.getBoundingClientRect = function (this: Element) {
+    if (this.hasAttribute("data-issue-threads-scroller")) return new DOMRect(0, 0, 800, 600);
+    const id = this.getAttribute("data-inbox-row");
+    if (id === null) return measure.call(this);
+    return new DOMRect(0, 1_000, 800, Number(id.split("-").at(-1)) % 2 === 0 ? 40 : 50);
+  };
+  try {
+    drawThreadsTab(30);
+    await waitFor(() => expect(heldRows()).toHaveLength(10));
+    expect(
+      heldRows().map((id) => threadsRow(id?.replace("reply:", "") ?? "").style.height)
+    ).toEqual(Array.from({ length: 10 }, () => "45px"));
+  } finally {
+    Element.prototype.getBoundingClientRect = measure;
+    control.restore();
+  }
+});
+
 test("a held row takes the height of the rows drawn at the list's new width once the list's width changes", async () => {
   const control = installIntersectionObserver();
   const sizes = installResizeObserver();

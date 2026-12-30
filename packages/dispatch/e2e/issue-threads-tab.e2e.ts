@@ -580,6 +580,51 @@ declare global {
   }
 }
 
+async function firstRowAcrossScroll(
+  page: Page
+): Promise<{ readonly moved: number; readonly undrawn: boolean }> {
+  return list(page).evaluate(async (element) => {
+    const scroller = element.closest("[data-issue-threads-scroller]");
+    if (scroller === null) throw new Error("the list has no scroller");
+    const edge = scroller.getBoundingClientRect();
+    scroller.scrollTop = Math.round((scroller.scrollHeight - scroller.clientHeight) * 0.85);
+    const first = [...element.querySelectorAll("[data-inbox-row]")].find(
+      (each) => each.getBoundingClientRect().top >= edge.top
+    );
+    if (first === undefined) throw new Error("no row is on the screen");
+    const undrawn = first.hasAttribute("data-inbox-row-held");
+    const before = first.getBoundingClientRect().top;
+    for (let frame = 0; frame < 30; frame += 1) {
+      await new Promise((drawn) => requestAnimationFrame(drawn));
+    }
+    return { moved: Math.abs(first.getBoundingClientRect().top - before), undrawn };
+  });
+}
+
+// SLOW(>=2s): it seeds 50 threads and opens the tab at two widths.
+test("a scroll far down the list leaves the rows it lands on in place while they are drawn @webkit @firefox", async ({
+  browser,
+}) => {
+  const { key } = await seedMirrors(50);
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    for (const [width, height] of [
+      [1440, 500],
+      [390, 844],
+    ] as const) {
+      await page.setViewportSize({ height, width });
+      await page.goto(threadsAt(key));
+      await expect(list(page).locator("[data-inbox-row]")).toHaveCount(50);
+      const first = await firstRowAcrossScroll(page);
+      expect(first.undrawn, `${width} px: the scroll lands on a row that was not drawn`).toBe(true);
+      expect.soft(first.moved, `${width} px: px the row moved`).toBeLessThanOrEqual(1);
+    }
+  } finally {
+    await alice.close();
+  }
+});
+
 // SLOW(>=2s): it seeds 50 threads and opens the tab three times at two widths.
 test("every Threads row stays in the accessibility tree while it is held, a row opened by its address is drawn, and a row that holds the focus is drawn and keeps it far from the screen and after a phone's Back from a row opened by its address", async ({
   browser,

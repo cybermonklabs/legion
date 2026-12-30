@@ -538,6 +538,12 @@ export default function ThreadsTab({
   }, [cards, listElement, scroller]);
   const [heights] = useState(() => new Map<string, number>());
   const [heightOf, setHeightOf] = useState(() => (id: string) => heldHeight(heights, id));
+  const measured = useRef(false);
+  useLayoutEffect(() => {
+    if (measured.current || heights.size === 0) return;
+    measured.current = true;
+    setHeightOf(() => (id: string) => heldHeight(heights, id));
+  });
   useLayoutEffect(() => {
     if (listElement === null || typeof ResizeObserver !== "function") return;
     let width = listElement.clientWidth;
