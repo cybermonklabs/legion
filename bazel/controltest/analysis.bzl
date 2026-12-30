@@ -1,6 +1,6 @@
 """The control runner refuses invocations that would not exercise the intended fault, a build tag of
-this repository makes no second build of a third-party package, and a control builds again only the
-packages that it can reach. The dependency fixture is a third-party package by its import path."""
+this repository makes no second build of a third-party package, and a control of a command or a test
+builds no other library again. The dependency fixture is a third-party package by its import path."""
 
 load("@bazel_skylib//lib:unittest.bzl", "analysistest", "asserts", "unittest")
 load("@rules_go//go:def.bzl", "GoArchive")
@@ -47,12 +47,13 @@ third_party_builds_test = unittest.make(
 _COMMAND = "//bazel/controltest/fixture/cmd/answer:answer_lib"
 
 # Each control's library and patch, and the packages of _COMMAND that it builds again. No archive is
-# built here, so a patch need not apply to its library.
+# built here, so a library need not exist and a patch need not apply to it.
 _CONTROLS = {
     "command": (_COMMAND, "change-answer.patch", ["answer_lib"]),
     "same_command": (_COMMAND, "noop.patch", ["answer_lib"]),
     "imported_library": ("//bazel/controltest/fixture:fixture", "change-answer.patch", ["answer_lib", "fixture"]),
     "test_source": ("//bazel/controltest/fixture:fixture_test", "change-test.patch", []),
+    "below_command": ("//bazel/controltest/fixture/cmd/answer/part:part", "change-answer.patch", ["answer_lib", "fixture"]),
 }
 
 def _controls_transition_impl(_settings, _attr):
