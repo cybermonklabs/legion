@@ -67,7 +67,15 @@ export async function describeDispatchItem(item: string, get = dispatchGet): Pro
       ? `/issues/${target.issue}`
       : `/artifacts/${stringField(document, "id")}`;
     const arrived = await approvalArrival(`/api/v2${scope}/events`, target.id, documents, get);
-    return { ...target, item, kind: "approvals", arrived, revision, documents, evidence_at: arrived };
+    return {
+      ...target,
+      item,
+      kind: "approvals",
+      arrived,
+      revision,
+      documents,
+      evidence_at: arrived,
+    };
   }
   if (ask.kind !== "question")
     throw new Error("Dispatch did not return a question or approval request");

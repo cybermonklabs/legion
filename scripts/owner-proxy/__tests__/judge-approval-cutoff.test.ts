@@ -184,7 +184,10 @@ test("a project document uses its original request from a legacy single-document
     if (path === `${documentPath}/comments` && cut === opened) return [];
     throw new Error(`Unexpected read ${path}`);
   };
-  const work = await describeDispatchItem(`dispatch://${project}/artifact/spec-md/ask/${askId}`, get);
+  const work = await describeDispatchItem(
+    `dispatch://${project}/artifact/spec-md/ask/${askId}`,
+    get
+  );
   expect(await dispatchFacts(work, "owner", get)).toEqual({
     subject: "Should every document in the approval request be approved? spec.md",
     evidence: [

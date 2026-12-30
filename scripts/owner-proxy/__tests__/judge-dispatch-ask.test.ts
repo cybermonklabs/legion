@@ -146,59 +146,59 @@ test.each([
     editedAt: "2026-04-01T01:30:00.000Z",
     askedOfAt: "2026-04-01T03:00:00.000Z",
   },
-])("a question $name serves only evidence available before the revised request", async ({
-  editedAt,
-  askedOfAt,
-}) => {
-  const ref = `dispatch://${issue}/ask/${askId}`;
-  const created = "2026-04-01T01:00:00.000Z";
-  const comments = [
-    {
-      id: "before-request",
-      created_at: "2026-04-01T02:00:00.000Z",
-      author: { id: "owner" },
-      body: "Use B.",
-    },
-    {
-      id: "at-request",
-      created_at: "2026-04-01T03:00:00.000Z",
-      author: { id: "owner" },
-      body: "Use C.",
-    },
-    {
-      id: "after-request",
-      created_at: "2026-04-01T04:00:00.000Z",
-      author: { id: "owner" },
-      body: "Use D.",
-    },
-  ];
-  const get = async (path: string, cut?: string) => {
-    if (path === askPath)
-      return {
-        ask: {
-          ...ask,
-          issue_key: issue,
-          created_at: created,
-          edited_at: editedAt,
-          asked_of_at: askedOfAt,
-        },
-      };
-    if (path === `/api/v1/issues/${issue}`) return { title: "Build selection", status: "active" };
-    if (path === `/api/v1/issues/${issue}/comments`)
-      return comments.filter(
-        (comment) => cut === undefined || Date.parse(comment.created_at) <= Date.parse(cut)
-      );
-    throw new Error(`Unexpected read ${path}`);
-  };
-  const work = await describeDispatchItem(ref, get);
-  expect(work.revision).toBe(editedAt);
-  const facts = await dispatchFacts(work, "owner", get);
-  expect(facts.cannotRead).toBeUndefined();
-  const links = facts.evidence.map((evidence) => evidence.link);
-  expect(links).toContain(`dispatch://${issue}/comment/before-request`);
-  expect(links).not.toContain(`dispatch://${issue}/comment/at-request`);
-  expect(links).not.toContain(`dispatch://${issue}/comment/after-request`);
-});
+])(
+  "a question $name serves only evidence available before the revised request",
+  async ({ editedAt, askedOfAt }) => {
+    const ref = `dispatch://${issue}/ask/${askId}`;
+    const created = "2026-04-01T01:00:00.000Z";
+    const comments = [
+      {
+        id: "before-request",
+        created_at: "2026-04-01T02:00:00.000Z",
+        author: { id: "owner" },
+        body: "Use B.",
+      },
+      {
+        id: "at-request",
+        created_at: "2026-04-01T03:00:00.000Z",
+        author: { id: "owner" },
+        body: "Use C.",
+      },
+      {
+        id: "after-request",
+        created_at: "2026-04-01T04:00:00.000Z",
+        author: { id: "owner" },
+        body: "Use D.",
+      },
+    ];
+    const get = async (path: string, cut?: string) => {
+      if (path === askPath)
+        return {
+          ask: {
+            ...ask,
+            issue_key: issue,
+            created_at: created,
+            edited_at: editedAt,
+            asked_of_at: askedOfAt,
+          },
+        };
+      if (path === `/api/v1/issues/${issue}`) return { title: "Build selection", status: "active" };
+      if (path === `/api/v1/issues/${issue}/comments`)
+        return comments.filter(
+          (comment) => cut === undefined || Date.parse(comment.created_at) <= Date.parse(cut)
+        );
+      throw new Error(`Unexpected read ${path}`);
+    };
+    const work = await describeDispatchItem(ref, get);
+    expect(work.revision).toBe(editedAt);
+    const facts = await dispatchFacts(work, "owner", get);
+    expect(facts.cannotRead).toBeUndefined();
+    const links = facts.evidence.map((evidence) => evidence.link);
+    expect(links).toContain(`dispatch://${issue}/comment/before-request`);
+    expect(links).not.toContain(`dispatch://${issue}/comment/at-request`);
+    expect(links).not.toContain(`dispatch://${issue}/comment/after-request`);
+  }
+);
 
 test("a saved question packet cannot expose the asker's prose to the early reader", async () => {
   const packetDir = await mkdtemp(join(tmpdir(), "owner-proxy-old-question-"));
