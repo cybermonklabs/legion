@@ -1915,3 +1915,89 @@ test("a first request lost after two stops in a row is named, and the heading le
     bar.restore();
   }
 });
+
+async function lostThenCarried(bar: Bar, release: () => void): Promise<void> {
+  await planSeen(bar);
+  await stopHeld(bar, "and DEMO-16 too", release);
+  await sendWords(bar, "and DEMO-17 too");
+  await showPlan(bar, changePlan(threeRows, { run: "run-2" }), "run-2");
+  await tick(700, 100);
+  expect(carriedLine()).toBe("Not carried: “and DEMO-16 too”. This request does not include it.");
+}
+
+test("a follow-up not carried and typed again after a later turn is carried, and no line names it", async () => {
+  const bar = openBar();
+  const release = holdPosts(bar, { 2: "lose" });
+  try {
+    await lostThenCarried(bar, release);
+    await sendWords(bar, "and DEMO-16 too");
+    expect(Reflect.get(lastStart(bar) as object, "continues")).toBe("run-2");
+    expect(carriedLine()).toBeNull();
+    expect(heard()).toEqual({ corrections: ["and DEMO-17 too", "and DEMO-16 too"], words: ASKED });
+  } finally {
+    release();
+    bar.restore();
+  }
+});
+
+test("a follow-up not carried and typed again after the bar closes and opens is carried, and no line names it", async () => {
+  const bar = openBar();
+  const release = holdPosts(bar, { 2: "lose" });
+  try {
+    await lostThenCarried(bar, release);
+    bar.reopen();
+    await flush();
+    await openKept(bar);
+    expect(carriedLine()).toBe("Not carried: “and DEMO-16 too”. This request does not include it.");
+    await sendWords(bar, "and DEMO-16 too");
+    expect(carriedLine()).toBeNull();
+    expect(heard()).toEqual({ corrections: ["and DEMO-17 too", "and DEMO-16 too"], words: ASKED });
+  } finally {
+    release();
+    bar.restore();
+  }
+});
+
+test("a first request left out of words sent alone and typed again is carried, and no line names it", async () => {
+  const bar = openBar();
+  loseSecondAnswer(bar);
+  try {
+    await planSeen(bar);
+    await sendWords(bar, "and DEMO-16 too");
+    await sendWords(bar, "and DEMO-17 too");
+    expect(carriedLine()).toBe(`Not carried: “${ASKED}”. This request does not include it.`);
+    await showPlan(bar, changePlan(threeRows, { run: "run-3" }), "run-3");
+    await tick(700, 100);
+    await sendWords(bar, ASKED);
+    expect(Reflect.get(lastStart(bar) as object, "continues")).toBe("run-3");
+    expect(carriedLine()).toBeNull();
+    expect(heard()).toEqual({ corrections: [ASKED], words: "and DEMO-17 too" });
+  } finally {
+    bar.restore();
+  }
+});
+
+test("a first request typed again while two stopped requests wait is carried once it is lost, and no line names it", async () => {
+  const bar = openBar();
+  const release = holdPosts(bar, { 1: "lose" });
+  try {
+    await typeWords(bar, ASKED);
+    await bar.user.keyboard("{Enter}");
+    await flush();
+    await stopNow(bar);
+    await typeWords(bar, "set DEMO-16 to P2 as well");
+    await bar.user.keyboard("{Enter}");
+    await flush();
+    await stopNow(bar);
+    await sendWords(bar, ASKED);
+    await act(async () => release());
+    await flush();
+    await tick(300, 50);
+    expect(Reflect.get(lastStart(bar) as object, "continues")).toBe("run-1");
+    expect(carriedLine()).toBeNull();
+    expect(heard()).toEqual({ corrections: [ASKED], words: "set DEMO-16 to P2 as well" });
+  } finally {
+    release();
+    bar.restore();
+  }
+});

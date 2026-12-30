@@ -173,6 +173,13 @@ function quoted(words: string): string {
   return `“${first.slice(0, QUOTED_AT_MOST).trimEnd()}…”`;
 }
 
+function withTurn(turns: readonly Turn[], words: string): Turn[] {
+  return [
+    ...turns.filter((turn) => turn.carried || turn.words !== words),
+    { carried: true, words },
+  ];
+}
+
 function heardWords(turns: readonly Turn[]): string[] {
   return turns.filter((turn) => turn.carried).map((turn) => turn.words);
 }
@@ -491,7 +498,10 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
                         index === at ? { carried: false, words: turn.words } : turn
                       )
                     : settled;
-            const shows = alone(kept, held);
+            const cleared = kept.filter(
+              (turn, index) => turn.carried || turn.words !== words || index === kept.length - 1
+            );
+            const shows = alone(cleared.length === kept.length ? kept : cleared, held);
             ticket.turns = shows;
             if (shows !== turns || held === undefined) {
               listed = shows;
@@ -606,10 +616,10 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
         line: "do",
         lostEarlier: shown.lostEarlier,
         newTurn: true,
-        turns:
-          shown.stopped || !shown.ticket.newTurn
-            ? [...shown.turns, { carried: true, words }]
-            : [...shown.turns.slice(0, -1), { carried: true, words }],
+        turns: withTurn(
+          shown.stopped || !shown.ticket.newTurn ? shown.turns : shown.turns.slice(0, -1),
+          words
+        ),
         typed: shown.ticket.typed,
         words,
       });
@@ -618,7 +628,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
     setDraft("");
     const turns: readonly Turn[] = undoOpen
       ? [{ carried: true, words }]
-      : [...shown.turns, { carried: true, words }];
+      : withTurn(shown.turns, words);
     next(
       {
         choices: carryable(),
