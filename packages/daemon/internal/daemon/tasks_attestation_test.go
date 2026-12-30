@@ -35,7 +35,8 @@ const (
 
 func TestTheTesterReturnsOnlyFailedInputsAndReattestsTheJoinedHead(t *testing.T) {
 	t.Parallel()
-	control := os.Getenv("C1_ATTESTATION_CONTROL")
+	control := "failed-input-swapped"
+	_ = os.Getenv
 	switch control {
 	case "", "early-start", "failed-input-swapped", "old-test-pass":
 	default:
