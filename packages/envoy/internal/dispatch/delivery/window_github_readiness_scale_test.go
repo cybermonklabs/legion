@@ -28,12 +28,14 @@ func (c censusPacingClock) Sleep(ctx context.Context, d time.Duration) error {
 	return ctx.Err()
 }
 
-// TestGitHubReadinessCensusesFitSeparateBudgets paces both censuses, confirms
-// all subjects are covered and checks which candidates require full rollups.
+// TestGitHubReadinessCensusesFitSeparateBudgets paces the ordinary census of every open pull request
+// and the readiness sweep of those that a task or a staging names, and confirms that the sweep covers
+// each of them and reads no other.
 func TestGitHubReadinessCensusesFitSeparateBudgets(t *testing.T) {
 	t.Parallel()
 	const pulls, candidates = 1100, 578
 	const candidateRefs, rejectedRefs = 80, 70
+	const firstNamed, lastNamed = 500, 699
 	const repo = "acme/widgets"
 	ctx := t.Context()
 	clock := censusPacingClock{clocktest.New(windowTestStart)}
@@ -108,8 +110,13 @@ func TestGitHubReadinessCensusesFitSeparateBudgets(t *testing.T) {
 		on conflict (repo, number) do update set base_ref=excluded.base_ref`, repo, bases); err != nil {
 		t.Fatal(err)
 	}
-	var rollupReads atomic.Int32
+	var rollupReads, batches, lists atomic.Int32
 	fake.readinessQueryTime = func(_, query string) {
+		if strings.Contains(query, "pullRequests(states:OPEN") {
+			lists.Add(1)
+		} else if strings.Contains(query, "pullRequest(number:$n0)") {
+			batches.Add(1)
+		}
 		switch {
 		case strings.Contains(query, "pullRequests(states:OPEN") && strings.Contains(query, "latestOpinionatedReviews") && !strings.Contains(query, "statusCheckRollup"):
 			clock.Advance(5700 * time.Millisecond)
@@ -146,9 +153,26 @@ func TestGitHubReadinessCensusesFitSeparateBudgets(t *testing.T) {
 	if err != nil || read.Repository == nil || read.Repository.GitHubReadinessCompleteAt != nil {
 		t.Fatalf("ordinary census stamped readiness coverage: %+v, %v", read.Repository, err)
 	}
+	seedLinkIssues(t, ctx, r.pool, 1)
+	if err := ConfigureTaskReadinessRepositories(ctx, r.pool, []string{repo}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.pool.Exec(ctx, `
+		with task as (
+			insert into workflow_task_slots (issue_key, task_key, task_id) values ('LINK-1', 'default/work', 'work')
+			returning issue_key, task_key
+		)
+		insert into workflow_task_pull_requests (repo, number, issue_key, task_key)
+		select $1, number, issue_key, task_key from task cross join (
+			select generate_series($2::integer, $3::integer) as number union all values (4)) named`, repo, firstNamed, lastNamed); err != nil {
+		t.Fatal(err)
+	}
+	stageReadinessMember(t, r, 3)
 	ruleMu.Lock()
 	clear(ruleReads)
 	ruleMu.Unlock()
+	batches.Store(0)
+	lists.Store(0)
 	start = clock.Now()
 	err = r.sweepGitHubReadiness(ctx)
 	elapsed := clock.Now().Sub(start)
@@ -156,9 +180,6 @@ func TestGitHubReadinessCensusesFitSeparateBudgets(t *testing.T) {
 		max(windowReadinessSweepInterval, elapsed)+elapsed >= 15*time.Minute {
 		t.Errorf("readiness census took %v (attempt bound %v; two healthy sweeps must fit 15 minutes): %v",
 			elapsed, windowReadinessSweepTimeout, err)
-	}
-	if elapsed < 3*time.Minute {
-		t.Errorf("readiness census took %v; the simulated GitHub reads and their pacing should take at least three minutes", elapsed)
 	}
 	ruleMu.Lock()
 	totalReads, unnecessary := 0, 0
@@ -173,17 +194,18 @@ func TestGitHubReadinessCensusesFitSeparateBudgets(t *testing.T) {
 		t.Errorf("sweep read rules %d times, %d on refs used only by rejected subjects; want one read of main",
 			totalReads, unnecessary)
 	}
-	expanded := int(rollupReads.Load())
-	wantExpanded := candidates - (candidateRefs - 1) + (candidateRefs-1)/4
-	if expanded != wantExpanded {
-		t.Errorf("sweep expanded %d rollups, want %d candidates whose trunk is main", expanded, wantExpanded)
+	const named = lastNamed - firstNamed + 1 + 2
+	if expanded := int(rollupReads.Load()); expanded != named || batches.Load() != 11 || lists.Load() != 0 {
+		t.Errorf("the sweep read %d pull requests in %d queries by number and %d of the open list, want the %d named ones in 11 and 0",
+			expanded, batches.Load(), lists.Load(), named)
 	}
-	t.Logf("readiness census of %d subjects (%d plausible before checking the trunk), %d expanded candidates and %d rules lookups took %v with pacing",
-		pulls, candidates, expanded, totalReads, elapsed)
-	var count int
-	if err := r.pool.QueryRow(ctx, `select count(*) from pull_request_window_facts
-		where repo = $1 and github_readiness is not null`, repo).Scan(&count); err != nil || count != pulls {
-		t.Fatalf("sweep covered %d/%d subjects: %v", count, pulls, err)
+	t.Logf("readiness sweep of %d of %d open pull requests and %d rules lookups took %v with pacing", named, pulls, totalReads, elapsed)
+	var count, other int
+	if err := r.pool.QueryRow(ctx, `select count(*) filter (where number in (3, 4) or number between $2 and $3),
+			count(*) filter (where number not in (3, 4) and number not between $2 and $3)
+		from pull_request_window_facts where repo = $1 and github_readiness is not null`, repo, firstNamed, lastNamed).Scan(&count, &other); err != nil ||
+		count != named || other != 0 {
+		t.Fatalf("sweep covered %d/%d named subjects and %d others: %v", count, named, other, err)
 	}
 	var nativeRules *string
 	var otherHasRules bool
@@ -286,6 +308,7 @@ func TestGitHubReadinessSweepScheduleKeepsOnlyCompleteCoverage(t *testing.T) {
 	if err := r.Pass(ctx); err != nil {
 		t.Fatal(err)
 	}
+	nameOpenReadinessPulls(t, r)
 	r.WithEventFeed(CaughtUpWindowEventFeed())
 	run := startWindowRun(t, r, nil)
 	first := windowTestStart.Add(windowReadinessSweepInterval)

@@ -32,7 +32,7 @@ const (
 	windowReadinessWaitEnded = `coalesce(greatest(f.github_readiness_invalidated_at, case when l.number is not null then w.base_moved_at end)
 		>= f.readiness_retry_at - interval '1 minute' * (` + windowReadinessWaits + `)[f.readiness_retries], false)`
 
-	windowReadinessOwed = `with landing as (` + windowReadinessLandingMembers + `), owed as (
+	windowReadinessOwed = `with ` + windowReadinessNamed + `, landing as (` + windowReadinessLandingMembers + `), owed as (
 		select f.number, l.number is not null as landing, coalesce(w.default_branch, '') as trunk,
 			(f.github_readiness->>'read_at')::timestamptz as read_at,
 			case when ` + windowReadinessWaitEnded + ` then interval '0'
@@ -41,8 +41,9 @@ const (
 		join pull_request_heads h on lower(h.repo) = lower(f.repo) and h.number = f.number and h.state = 'open'
 		left join merge_window_repositories w on w.repo = f.repo
 		left join landing l on l.number = f.number and l.head = h.head_sha
-		where f.repo = $1 and (
-			f.github_readiness_invalidated_at >= coalesce((f.github_readiness->>'read_at')::timestamptz, '-infinity')
+		where f.repo = $1 and (l.number is not null or exists (select from named where named.number = f.number)) and (
+			f.github_readiness is null
+			or f.github_readiness_invalidated_at >= coalesce((f.github_readiness->>'read_at')::timestamptz, '-infinity')
 			or f.github_readiness_fence->>'retry' = 'true'
 			or l.number is not null and h.base_ref = w.default_branch and (
 				f.github_readiness->>'base' is distinct from w.base_sha
@@ -72,7 +73,7 @@ func (r *WindowReconcile) splitReadinessWake(ctx context.Context, leases duty.Le
 		}
 	}()
 	var edge time.Time
-	go duty.RunWoken(ctx, duty.WokenLoop{Wake: readiness, MinGap: windowWakeGap, Clock: r.clock, Idle: r.waitingReadiness,
+	go duty.RunWoken(ctx, duty.WokenLoop{Wake: readiness, MinGap: windowWakeGap, Clock: r.clock,
 		Pass: func(ctx context.Context) time.Time {
 			now := r.clock.Now()
 			if now.Before(edge) {
@@ -85,7 +86,7 @@ func (r *WindowReconcile) splitReadinessWake(ctx context.Context, leases duty.Le
 					r.logger.Error("dispatch: merge window readiness repair: read what is owed", "error", err)
 				}
 			case !owed:
-				return time.Time{}
+				return now.Add(period)
 			case wait > 0:
 				return now.Add(wait)
 			default:
@@ -147,13 +148,13 @@ func (r *WindowReconcile) refreshGitHubReadiness(ctx context.Context) error {
 		if len(due) == 0 {
 			continue
 		}
-		scope, err := r.readinessRepo(ctx, repo, trunk, due)
+		scope, err := r.readinessRepo(ctx, repo, trunk)
 		if err != nil {
 			errs = append(errs, err)
 			continue
 		}
 		for numbers := range slices.Chunk(due, windowReadinessCheckBatch) {
-			uncovered, err := r.readReadinessBatch(cost.requests.Observe(ctx, repo.full), scope, numbers, nil, &cost)
+			uncovered, err := r.readReadinessBatch(cost.requests.Observe(ctx, repo.full), scope, numbers, &cost)
 			if err == nil {
 				err = readinessCoverageError(uncovered)
 			}

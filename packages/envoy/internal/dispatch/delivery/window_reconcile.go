@@ -56,7 +56,6 @@ type WindowReconcile struct {
 	broker              *events.Broker
 	clock               clock.Clock
 	waiting             func(at time.Time, ok bool)
-	waitingReadiness    func()
 	fileChoosing        func()
 	rulesMu             sync.Mutex
 	rulesCache          map[string]windowRulesRead
@@ -173,12 +172,12 @@ type windowPassCost struct {
 	requests                                       githubapp.RequestCounter
 	unread                                         map[PullRequestKey]map[string]string
 
-	queryShare                             time.Duration
-	readinessRules                         map[windowReadinessRuleKey]windowReadinessRuleResult
-	readinessReviewFences                  map[string]map[int]windowReadinessReviewFences
-	readinessSubjects, readinessCandidates int
-	readinessRuleReads                     int
-	readinessRuleTime                      time.Duration
+	queryShare            time.Duration
+	readinessRules        map[windowReadinessRuleKey]windowReadinessRuleResult
+	readinessReviewFences map[string]map[int]windowReadinessReviewFences
+	readinessSubjects     int
+	readinessRuleReads    int
+	readinessRuleTime     time.Duration
 }
 
 func (c *windowPassCost) leftUnread(repo string, number int, cause string, facts ...string) {
@@ -259,12 +258,17 @@ const (
 //   - A stale-mergeability batch that leaves more candidates brings the next attempt one gap
 //     later, even without a wake. A repair pass due sooner takes precedence.
 //   - With readiness enabled and the event feed wired, splitReadinessWake gives each wake to
-//     the ordinary loop and a separate bounded reader under repairLeases. It repairs observed
-//     subjects without waiting for the ordinary census and never advances the coverage clock. It
-//     reads at most once a minute, and nothing where nothing is owed. A subject whose read is
-//     incomplete waits 1, 2, 4, 8 and then 15 minutes for the next one. An event of its pull request
-//     ends the wait, as a new base does for a member of a staging that lands.
-//   - With readiness enabled, runGitHubReadinessSweep uses sweepLeases on its own schedule.
+//     the ordinary loop and a separate bounded reader under repairLeases. It repairs the
+//     observations of the pull requests that the sweep reads, without waiting for the ordinary
+//     census, and never advances the coverage clock. It looks once a minute without a wake, since no
+//     wake tells of a task that names a pull request. It reads at most once a minute, and nothing
+//     where nothing is owed. A subject whose read is incomplete waits 1, 2, 4, 8 and then 15 minutes
+//     for the next one. An event of its pull request ends the wait, as a new base does for a member
+//     of a staging that lands.
+//   - With readiness enabled, runGitHubReadinessSweep uses sweepLeases on its own schedule. It reads
+//     by number the open pull requests that a task of an open issue names and the members of a
+//     staging that lands, since nothing else reads an observation. It drops the observation of
+//     every other open pull request, so one that a task names again is read before it counts.
 //     Only a complete sweep advances repository coverage.
 func (r *WindowReconcile) Run(ctx context.Context, leases, repairLeases, sweepLeases duty.Leases, wake <-chan struct{}, interval time.Duration) {
 	if r == nil || (len(r.repos) == 0 && !r.refreshBranches) {

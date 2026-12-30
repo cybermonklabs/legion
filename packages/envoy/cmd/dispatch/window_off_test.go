@@ -279,8 +279,11 @@ func startWindowOffRun(t *testing.T, enabled, brokerRead bool) (*dispatchProcess
 		subjectHead = github.broker.head
 		if _, err := database.Pool.Exec(t.Context(), `
 			insert into issues (key, project_key, number, title, created_by, rank)
-			values ('ACME-2', 'ACME', 2, 'Queued peer', '{"kind":"user","id":"alice"}', 'T')`); err != nil {
-			t.Fatalf("seed the issue for the queued peer: %v", err)
+			values ('ACME-2', 'ACME', 2, 'Queued peer', '{"kind":"user","id":"alice"}', 'T');
+			insert into workflow_task_slots (issue_key, task_key, task_id) values ('ACME-1', 'default/work', 'work');
+			insert into workflow_task_pull_requests (repo, number, issue_key, task_key)
+			values ('acme/window', 7, 'ACME-1', 'default/work')`); err != nil {
+			t.Fatalf("seed the issue for the queued peer and the task that names pull #7: %v", err)
 		}
 	}
 	_, natsURL := testnats.Start(t)

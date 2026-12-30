@@ -344,6 +344,7 @@ func TestReadinessFenceUsesChecksOfAnUnobservedTestMerge(t *testing.T) {
 			if err := r.Pass(ctx); err != nil {
 				t.Fatal(err)
 			}
+			nameOpenReadinessPulls(t, r)
 			merge := p["potentialMergeCommit"].(map[string]any)
 			sha := strings.Repeat("8", 40)
 			if replacement {

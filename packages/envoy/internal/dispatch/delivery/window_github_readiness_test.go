@@ -39,7 +39,33 @@ func primeReadiness(t *testing.T, r *WindowReconcile) {
 	if err := r.Pass(t.Context()); err != nil {
 		t.Fatal(err)
 	}
+	nameOpenReadinessPulls(t, r)
 	if err := r.sweepGitHubReadiness(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func nameOpenReadinessPulls(t *testing.T, r *WindowReconcile) {
+	t.Helper()
+	ctx := t.Context()
+	var seeded bool
+	if err := r.pool.QueryRow(ctx, `select exists (select from issues where key = 'LINK-1')`).Scan(&seeded); err != nil {
+		t.Fatal(err)
+	}
+	if !seeded {
+		seedLinkIssues(t, ctx, r.pool, 1)
+	}
+	if err := ConfigureTaskReadinessRepositories(ctx, r.pool, []string{"acme/widgets"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.pool.Exec(ctx, `
+		insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state)
+		select f.repo, f.number, f.head_sha, 'branch-' || f.number, 'main', 'open' from pull_request_window_facts f
+		where f.repo = 'acme/widgets' and not exists (select from pull_request_heads h where lower(h.repo) = f.repo and h.number = f.number);
+		insert into workflow_task_slots (issue_key, task_key, task_id) values ('LINK-1', 'default/work', 'work') on conflict do nothing;
+		insert into workflow_task_pull_requests (repo, number, issue_key, task_key)
+		select repo, number, 'LINK-1', 'default/work' from pull_request_heads where repo = 'acme/widgets' and state = 'open'
+		on conflict do nothing`); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -77,7 +103,6 @@ func testGitHubReadinessConflictPullIdentity(t *testing.T, observedBase string, 
 		return p
 	}
 	fake.pulls = []map[string]any{pull("3000000017", "9007199254740993")}
-	fake.direct[7] = pull("3000000018", "9007199254740994")
 	fake.readinessQueryTime = func(_ string, query string) {
 		if strings.Contains(query, "reviewRequests{totalCount}") &&
 			(strings.Count(query, "fullDatabaseId") < 2 || !strings.Contains(query, "repository{fullDatabaseId}")) {
@@ -101,8 +126,15 @@ func testGitHubReadinessConflictPullIdentity(t *testing.T, observedBase string, 
 				label, conflict, base, repo, pull, wantRepository, wantPull, err)
 		}
 	}
-	primeReadiness(t, r)
+	if err := r.Pass(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	stageReadinessMember(t, r, 7)
+	if err := r.sweepGitHubReadiness(t.Context()); err != nil {
+		t.Fatal(err)
+	}
 	require("census", repositoryID, pullID)
+	fake.direct[7] = pull("3000000018", "9007199254740994")
 	if _, err := r.pool.Exec(t.Context(), `update pull_request_window_facts set github_readiness_invalidated_at = clock_timestamp()
 		where repo = 'acme/widgets' and number = 7`); err != nil {
 		t.Fatal(err)
@@ -116,14 +148,13 @@ func testGitHubReadinessConflictPullIdentity(t *testing.T, observedBase string, 
 func TestNativeConflictReadinessCensusRequiresCurrentPullIdentity(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name, id                  string
-		native, replace, complete bool
+		name, id         string
+		native, complete bool
 	}{
-		{"stable native identity", "700", true, false, true},
-		{"missing native pull identity", "", true, false, false},
-		{"wrong native pull identity", "701", true, false, false},
-		{"native pull replaced during confirmation", "700", true, true, false},
-		{"legacy conflict without identity", "", false, false, true},
+		{"stable native identity", "700", true, true},
+		{"missing native pull identity", "", true, false},
+		{"wrong native pull identity", "701", true, false},
+		{"staging member that no task names, without identity", "", false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
@@ -132,6 +163,8 @@ func TestNativeConflictReadinessCensusRequiresCurrentPullIdentity(t *testing.T) 
 			seedWindowRepository(t, ctx, r.pool)
 			if tc.native {
 				seedNativeConflictReadinessSubject(t, r, repo)
+			} else {
+				stageReadinessMember(t, r, 7)
 			}
 			pull := func(id string) map[string]any {
 				p := readinessTestPull("CONFLICTING", "base")
@@ -143,36 +176,9 @@ func TestNativeConflictReadinessCensusRequiresCurrentPullIdentity(t *testing.T) 
 				return p
 			}
 			fake.pulls = []map[string]any{pull(tc.id)}
-			fake.direct[7] = fake.pulls[0]
-			if tc.replace {
-				for n := 8; n <= 107; n++ {
-					p := windowTestPull(n, "main")
-					p["mergeable"], p["reviewDecision"] = "UNKNOWN", "REVIEW_REQUIRED"
-					p["baseRef"] = map[string]any{"target": map[string]any{"oid": "base"}}
-					fake.pulls = append(fake.pulls, p)
-				}
-			}
-			confirmations := 0
-			fake.readinessQueryTime = func(_, query string) {
-				if !strings.Contains(query, "pullRequests(states:OPEN") || strings.Contains(query, "potentialMergeCommit") {
-					return
-				}
-				fake.mu.Lock()
-				defer fake.mu.Unlock()
-				confirmations++
-				if tc.replace {
-					fake.pulls[0] = pull("701")
-				}
-			}
 			err := r.sweepGitHubReadiness(ctx)
-			fake.mu.Lock()
-			confirmed := confirmations
-			fake.mu.Unlock()
-			if tc.replace && confirmed < 2 {
-				t.Fatalf("the probe did not cover both confirmation pages: %d", confirmed)
-			}
 			if (err == nil) != tc.complete {
-				t.Errorf("census returned %v, want complete=%t", err, tc.complete)
+				t.Errorf("sweep returned %v, want complete=%t", err, tc.complete)
 			}
 			var complete bool
 			if err := r.pool.QueryRow(ctx, `select github_readiness_complete_at is not null
@@ -219,7 +225,7 @@ func TestReadinessCensusRequiresTheExactNativeTerminalPull(t *testing.T) {
 		{"exact native closed pull", "CLOSED", "700", true, true},
 		{"native replacement closed", "CLOSED", "701", true, false},
 		{"native merge without pull ID", "MERGED", "", true, false},
-		{"legacy closed pull without identity", "CLOSED", "", false, true},
+		{"closed staging member that no task names, without identity", "CLOSED", "", false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
@@ -228,18 +234,8 @@ func TestReadinessCensusRequiresTheExactNativeTerminalPull(t *testing.T) {
 			seedWindowRepository(t, ctx, r.pool)
 			if tc.native {
 				seedNativeConflictReadinessSubject(t, r, repo)
-			}
-			incomplete := readinessTestPull("CONFLICTING", "base")
-			delete(incomplete, "baseRef")
-			fake.pulls = []map[string]any{incomplete}
-			other := func(number int) map[string]any {
-				p := windowTestPull(number, "main")
-				p["mergeable"], p["reviewDecision"] = "UNKNOWN", "REVIEW_REQUIRED"
-				p["baseRef"] = map[string]any{"target": map[string]any{"oid": "base"}}
-				return p
-			}
-			for n := 8; n <= 107; n++ {
-				fake.pulls = append(fake.pulls, other(n))
+			} else {
+				stageReadinessMember(t, r, 7)
 			}
 			terminal := windowTestPull(7, "main")
 			terminal["state"] = tc.state
@@ -247,28 +243,13 @@ func TestReadinessCensusRequiresTheExactNativeTerminalPull(t *testing.T) {
 			if tc.id != "" {
 				terminal["fullDatabaseId"] = tc.id
 			}
-			fake.direct[7] = terminal
-			confirmations, direct := 0, 0
-			fake.readinessQueryTime = func(_, query string) {
-				fake.mu.Lock()
-				defer fake.mu.Unlock()
-				if strings.Contains(query, "pullRequests(states:OPEN") && !strings.Contains(query, "potentialMergeCommit") {
-					confirmations++
-					fake.pulls[0] = other(108)
-				}
-				if strings.Contains(query, "p0:pullRequest") {
-					direct++
-				}
-			}
+			fake.pulls = []map[string]any{terminal}
 			err := r.sweepGitHubReadiness(ctx)
-			fake.mu.Lock()
-			confirmed, reread := confirmations, direct
-			fake.mu.Unlock()
-			if confirmed != 2 || reread != 1 {
-				t.Fatalf("wanted two confirmation pages and a direct terminal read, got %d and %d", confirmed, reread)
+			if got := fake.takeReadsOf(7); got != 1 {
+				t.Fatalf("the sweep read the terminal pull request %d times, want 1", got)
 			}
 			if (err == nil) != tc.complete {
-				t.Errorf("census returned %v, want complete=%t", err, tc.complete)
+				t.Errorf("sweep returned %v, want complete=%t", err, tc.complete)
 			}
 			var complete bool
 			if err := r.pool.QueryRow(ctx, `select github_readiness_complete_at is not null
@@ -522,6 +503,7 @@ func TestGitHubReadinessRepair(t *testing.T) {
 			if err := r.Pass(t.Context()); err != nil {
 				t.Fatal(err)
 			}
+			nameOpenReadinessPulls(t, r)
 			if err := r.sweepGitHubReadiness(t.Context()); (err != nil) != (tc.name == "stale_base") {
 				t.Fatalf("%s: unexpected sweep result %v", tc.name, err)
 			}
@@ -1062,13 +1044,6 @@ func testReadinessRepairWhileCensusWaits(t *testing.T, r *WindowReconcile, fake 
 		}
 	}
 	fake.direct[7] = fresh
-	idle := make(chan struct{}, 1)
-	r.waitingReadiness = func() {
-		select {
-		case idle <- struct{}{}:
-		default:
-		}
-	}
 	hub := &pglisten.Hub{Owner: "readiness-held-census-test", Dial: r.pool.Listener}
 	notifications := hub.Wake(MergeWindowRefreshChannel)
 	hubDone := make(chan struct{})
@@ -1081,7 +1056,7 @@ func testReadinessRepairWhileCensusWaits(t *testing.T, r *WindowReconcile, fake 
 	wake := make(chan struct{}, 1)
 	run := startWindowRun(t, r, wake)
 	testwait.Receive(t, "the held census page", entered)
-	testwait.Receive(t, "the fast repair lane idle before the delivery", idle)
+	run.clock.AwaitArmedAt(t, "the fast repair lane's next look, with nothing owed", windowTestStart.Add(windowReadinessRepairInterval))
 	run.clock.Advance(2 * windowWakeGap)
 	if _, err := in.route(ctx, nil, event); err != nil {
 		t.Fatal(err)
@@ -1407,7 +1382,9 @@ func TestGitHubReadinessContinuesAfterAnIncompleteRollup(t *testing.T) {
 			p["reviewDecision"] = "APPROVED"
 		}
 		fake.pulls = append(fake.pulls, p)
+		seedWindowHead(t, ctx, r.pool, "acme/widgets", n, "main")
 	}
+	nameOpenReadinessPulls(t, r)
 	if err := r.sweepGitHubReadiness(ctx); err == nil {
 		t.Error("truncated check results advanced the completeness clock")
 	}
@@ -1437,7 +1414,7 @@ func TestGitHubReadinessRepairsAStagingMemberBeforeOlderDebt(t *testing.T) {
 		return p
 	}
 	seedWindowHead(t, ctx, r.pool, repo, member, "main")
-	fake.pulls = []map[string]any{pull(member, "base")}
+	fake.pulls = []map[string]any{pull(7, "base"), pull(member, "base")}
 	primeReadiness(t, r)
 	if _, err := r.pool.Exec(ctx, `insert into merge_bot_stagings (repo, id, group_id, base_sha, members, commits, verdict)
 		values ($1, gen_random_uuid(), gen_random_uuid(), 'base', $2::jsonb, '[]', 'passed')`,
@@ -1456,6 +1433,7 @@ func TestGitHubReadinessRepairsAStagingMemberBeforeOlderDebt(t *testing.T) {
 		repo, windowReadinessRepairReads+1); err != nil {
 		t.Fatal(err)
 	}
+	nameOpenReadinessPulls(t, r)
 	for n := 1; n <= windowReadinessRepairReads+1; n++ {
 		fake.direct[n] = pull(n, "base-2")
 	}

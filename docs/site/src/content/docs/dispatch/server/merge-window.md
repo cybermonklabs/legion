@@ -120,6 +120,8 @@ This does no harm: no admission reads the mark, and the next sweep reads the pul
 An incomplete observation is read again after 1, 2, 4, 8 and then each 15 minutes (`pull_request_window_facts.readiness_retry_at`), since GitHub computes its answer in its own time.
 An event of its pull request ends that wait, and so does a new base for a member of a staging that lands.
 The repair reads at most once a minute, so an event can wait for the next whole minute before its pull request is read.
+The sweep and the repair read, by number, the open pull requests that a task of an open issue names (its binding, the place of its run or its report) and the members of a staging that lands, since nothing else reads an observation.
+The sweep drops the observation of every other open pull request, so one that a task names again is unknown until its next read.
 
 ### The `merge-window` check run
 

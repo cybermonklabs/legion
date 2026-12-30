@@ -30,6 +30,7 @@ const (
 	longRollupEvery        = 11
 	parentPullsPer100      = 1
 	unreadHeadsAPassPer100 = 1
+	namedPer100            = 94
 	headSHAOf              = `lpad(to_hex(n), 40, '0')`
 )
 
@@ -237,6 +238,8 @@ func TestTheWindowsCompleteReadCallsAtTenTimes(t *testing.T) {
 	})
 }
 
+// TestTheWindowsReadinessReadCallsAtTenTimes names 94 of 100 open pull requests by a task. That is the most
+// that production can have: the part of its larger repository's open pull requests that belong to an open issue.
 func TestTheWindowsReadinessReadCallsAtTenTimes(t *testing.T) {
 	t.Parallel()
 	atTenTimes(t, func(t *testing.T, open int) {
@@ -248,7 +251,6 @@ func TestTheWindowsReadinessReadCallsAtTenTimes(t *testing.T) {
 		seedOpenHeads(t, ctx, r.pool, open)
 		fake.pulls = make([]map[string]any, 0, open)
 		fake.readinessPages = map[string]map[string]any{}
-		candidates := 0
 		for n := 1; n <= open; n++ {
 			head, merge := fmt.Sprintf("head-%d", n), fmt.Sprintf("merge-%d", n)
 			pull := windowTestPull(n, "main")
@@ -257,7 +259,6 @@ func TestTheWindowsReadinessReadCallsAtTenTimes(t *testing.T) {
 			pull["potentialMergeCommit"] = map[string]any{"oid": merge, "statusCheckRollup": nil,
 				"parents": map[string]any{"nodes": []any{map[string]any{"oid": "base"}, map[string]any{"oid": head}}}}
 			if approvedPull(n) {
-				candidates++
 				pull["reviewDecision"] = "APPROVED"
 				checks := []string{"ci-ok"}
 				if n%longRollupEvery == 0 {
@@ -283,6 +284,16 @@ func TestTheWindowsReadinessReadCallsAtTenTimes(t *testing.T) {
 			values ($1, 'main', 'base', '{ci-ok}', now())`, callsRepo); err != nil {
 			t.Fatal(err)
 		}
+		seedLinkIssues(t, ctx, r.pool, 1)
+		if err := ConfigureTaskReadinessRepositories(ctx, r.pool, []string{callsRepo}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := r.pool.Exec(ctx, `insert into workflow_task_slots (issue_key, task_key, task_id) values ('LINK-1', 'default/work', 'work')`); err != nil {
+			t.Fatal(err)
+		}
+		seedHeads(t, ctx, r.pool, `
+			insert into workflow_task_pull_requests (repo, number, issue_key, task_key)
+			select $1, n, 'LINK-1', 'default/work' from generate_series(1, $2::integer) n where n % 100 < $3`, callsRepo, open, namedPer100)
 		// The triggers of the facts send nothing to GitHub, and take more than half of a sweep's time.
 		if _, err := r.pool.Exec(ctx, `alter table pull_request_window_facts disable trigger user`); err != nil {
 			t.Fatal(err)
@@ -291,8 +302,8 @@ func TestTheWindowsReadinessReadCallsAtTenTimes(t *testing.T) {
 			t.Fatal(err)
 		}
 		counted := counts.log(t, "pass", open, mergewindow.GitHubCaller)
-		if queries, least := counted[mergewindow.GitHubCaller].graphQL, open/100+candidates/windowReadinessCheckBatch; queries < least {
-			t.Errorf("a sweep of %d pull requests, %d of them candidates, sent %d queries, under %d", open, candidates, queries, least)
+		if queries, least := counted[mergewindow.GitHubCaller].graphQL, open/100*namedPer100/windowReadinessCheckBatch; queries < least {
+			t.Errorf("a sweep of %d pull requests, %d of 100 named by a task, sent %d queries, under %d", open, namedPer100, queries, least)
 		}
 	})
 }

@@ -270,10 +270,7 @@ func TestANewBaseEndsTheWaitOfALandingMember(t *testing.T) {
 			if err := r.sweepGitHubReadiness(ctx); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := r.pool.Exec(ctx, `insert into merge_bot_stagings (repo, id, group_id, base_sha, members, commits, verdict)
-				values ($1, gen_random_uuid(), gen_random_uuid(), 'base', '[{"number":7,"head":"head-7"}]', '[]', 'passed')`, readinessReadsRepo); err != nil {
-				t.Fatal(err)
-			}
+			stageReadinessMember(t, r, 7)
 			event := readinessReadsIntake(t, r)
 			for _, number := range []int{7, 8} {
 				event(number)
@@ -340,20 +337,16 @@ func TestTheReadinessRepairReadsOnceAMinute(t *testing.T) {
 	}
 	event := readinessReadsIntake(t, r)
 	reads := countWindowReads(fake)
-	idle := make(chan struct{}, 1)
-	r.waitingReadiness = func() {
-		select {
-		case idle <- struct{}{}:
-		default:
-		}
-	}
 	wake := make(chan struct{})
 	clock := startReadinessLoop(t, r, windowReadinessRepairLease, func(ctx context.Context, leases duty.Leases) {
 		r.splitReadinessWake(ctx, leases, wake, windowReadinessRepairInterval)
 	})
-	<-idle
+	clock.AwaitArmedAt(t, "the look a minute after the first one", windowTestStart.Add(windowReadinessRepairInterval))
+	clock.Advance(30 * time.Second)
+	wake <- struct{}{}
+	clock.AwaitArmedAt(t, "the look a minute after a wake that owes nothing", clock.Now().Add(windowReadinessRepairInterval))
 	if got := reads.take(); len(got) != 0 {
-		t.Fatalf("the repair's first look, with nothing owed, sent %v", got)
+		t.Fatalf("two looks with nothing owed sent %v", got)
 	}
 
 	clock.Advance(2 * windowWakeGap)
@@ -381,5 +374,188 @@ func TestTheReadinessRepairReadsOnceAMinute(t *testing.T) {
 	requireTaskReadiness(t, r, "after the next minute's repair", map[int]string{7: "YES", 8: "YES", 9: "YES"})
 	if got, want := reads.take(), map[string]int{"by number": 1, "branch rules": 1}; !maps.Equal(got, want) {
 		t.Errorf("the repair of the two later events sent %v, want %v", got, want)
+	}
+}
+
+// TestTheReadinessSweepReadsOnlyWhatATaskOrAStagingNames sweeps ten times as many open pull
+// requests with the same three named ones.
+func TestTheReadinessSweepReadsOnlyWhatATaskOrAStagingNames(t *testing.T) {
+	t.Parallel()
+	for _, open := range []int{25, 250} {
+		t.Run(fmt.Sprintf("%d_open", open), func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			r, fake := newReadinessTestReconcile(t)
+			fake.readinessBranchRules = []any{}
+			fake.pulls = nil
+			for n := 7; n < 7+open; n++ {
+				seedWindowHead(t, ctx, r.pool, readinessReadsRepo, n, "main")
+				fake.pulls = append(fake.pulls, namedReadinessPull(n, "base"))
+			}
+			if err := r.Pass(ctx); err != nil {
+				t.Fatal(err)
+			}
+			nameReadinessPulls(t, r, 7, 8, 10)
+			if _, err := r.pool.Exec(ctx, `delete from workflow_task_pull_requests where number = 10`); err != nil {
+				t.Fatal(err)
+			}
+			stageReadinessMember(t, r, 9)
+			if err := r.sweepGitHubReadiness(ctx); err != nil {
+				t.Fatal(err)
+			}
+			requireTaskReadiness(t, r, "after the first sweep", map[int]string{7: "YES", 8: "YES"})
+
+			reads := countWindowReads(fake)
+			waiting := namedReadinessPull(7, "base")
+			waiting["reviewRequests"] = map[string]any{"totalCount": 1}
+			fake.setPull(waiting)
+			if err := r.sweepGitHubReadiness(ctx); err != nil {
+				t.Fatal(err)
+			}
+			requireTaskReadiness(t, r, "after a sweep that found a new review request", map[int]string{7: "NO", 8: "YES"})
+			if got, want := reads.take(), map[string]int{"queue": 1, "by number": 1, "branch rules": 1}; !maps.Equal(got, want) {
+				t.Errorf("one sweep of %d open pull requests sent %v, want %v", open, got, want)
+			}
+
+			event := readinessReadsIntake(t, r)
+			event(10)
+			if err := r.refreshGitHubReadiness(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if got := reads.take(); len(got) != 0 {
+				t.Errorf("an event of a pull request that nothing names sent %v, want no read", got)
+			}
+			requireTaskReadiness(t, r, "after that event", map[int]string{7: "NO", 8: "YES"})
+			fake.setPull(namedReadinessPull(7, "base"))
+			event(7)
+			requireTaskReadiness(t, r, "between a named pull request's event and its read", map[int]string{7: "NO", 8: "YES"})
+			if err := r.refreshGitHubReadiness(ctx); err != nil {
+				t.Fatal(err)
+			}
+			requireTaskReadiness(t, r, "after the read of a named pull request's event", map[int]string{7: "YES", 8: "YES"})
+			if got, want := reads.take(), map[string]int{"by number": 1, "branch rules": 1}; !maps.Equal(got, want) {
+				t.Errorf("an event of a named pull request sent %v, want %v", got, want)
+			}
+
+			if _, err := r.pool.Exec(ctx, `insert into workflow_task_pull_requests (repo, number, issue_key, task_key)
+				values ($1, 10, 'LINK-1', 'default/work-10')`, readinessReadsRepo); err != nil {
+				t.Fatal(err)
+			}
+			if err := r.refreshGitHubReadiness(ctx); err != nil {
+				t.Fatal(err)
+			}
+			requireTaskReadiness(t, r, "after a task names another pull request", map[int]string{7: "YES", 8: "YES", 10: "YES"})
+		})
+	}
+}
+
+// TestAPullRequestNamedAgainIsReadBeforeItCounts loses the event of a change that came while no task
+// named the pull request.
+func TestAPullRequestNamedAgainIsReadBeforeItCounts(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	r, fake := newReadinessTestReconcile(t)
+	fake.readinessBranchRules = []any{}
+	fake.pulls = []map[string]any{namedReadinessPull(7, "base"), namedReadinessPull(8, "base")}
+	if err := r.Pass(ctx); err != nil {
+		t.Fatal(err)
+	}
+	nameReadinessPulls(t, r, 7, 8)
+	if err := r.sweepGitHubReadiness(ctx); err != nil {
+		t.Fatal(err)
+	}
+	requireTaskReadiness(t, r, "while a task names it", map[int]string{7: "YES", 8: "YES"})
+	bind := func(statement string) {
+		t.Helper()
+		if _, err := r.pool.Exec(ctx, statement); err != nil {
+			t.Fatal(err)
+		}
+	}
+	bind(`delete from workflow_task_pull_requests where number = 7; update pull_request_heads set issue_key = null where number = 7`)
+	if err := r.sweepGitHubReadiness(ctx); err != nil {
+		t.Fatal(err)
+	}
+	waiting := namedReadinessPull(7, "base")
+	waiting["reviewRequests"] = map[string]any{"totalCount": 1}
+	fake.setPull(waiting)
+	bind(`update pull_request_heads set issue_key = 'LINK-1' where number = 7;
+		insert into workflow_task_pull_requests (repo, number, issue_key, task_key) values ('acme/widgets', 7, 'LINK-1', 'default/work-7')`)
+	requireTaskReadiness(t, r, "named again, before a read", map[int]string{7: "UNKNOWN", 8: "YES"})
+	if err := r.refreshGitHubReadiness(ctx); err != nil {
+		t.Fatal(err)
+	}
+	requireTaskReadiness(t, r, "named again, after the repair", map[int]string{7: "NO", 8: "YES"})
+}
+
+// TestTheReadinessSweepFollowsEachWayToNameAPullRequest names one pull request in each way that a
+// task's review or merge finds it, and others in ways that name none.
+func TestTheReadinessSweepFollowsEachWayToNameAPullRequest(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	r, fake := newReadinessTestReconcile(t)
+	fake.readinessBranchRules = []any{}
+	fake.pulls = nil
+	for n := 7; n <= 15; n++ {
+		seedWindowHead(t, ctx, r.pool, readinessReadsRepo, n, "main")
+		fake.pulls = append(fake.pulls, namedReadinessPull(n, "base"))
+	}
+	if err := r.Pass(ctx); err != nil {
+		t.Fatal(err)
+	}
+	nameReadinessPulls(t, r, 7, 9)
+	stageReadinessMember(t, r, 8)
+	if _, err := r.pool.Exec(ctx, `update pull_request_heads set pull_repository_id = 300, pull_request_id = 900 where number = 9`); err != nil {
+		t.Fatal(err)
+	}
+	bindTaskReadinessPullUnderFormerName(t, r, "acme/widgets-legacy")
+	if _, err := r.pool.Exec(ctx, `
+		insert into issues (key, project_key, number, title, status, created_by, rank, closed_at)
+		values ('LINK-2', 'LINK', 2, 'closed', 'done', '{"kind":"system","id":"test"}', 'b', now()),
+			('LINK-3', 'LINK', 3, 'no task', 'todo', '{"kind":"system","id":"test"}', 'c', null);
+		insert into workflow_task_slots (issue_key, task_key, task_id) values ('LINK-2', 'default/work', 'work');
+		insert into workflow_run_launches (issue_key, run_id, launch, task, kind, place, start_no, session, binding_id, placement)
+		select issue, ('00000000-0000-0000-0000-0000000000' || number)::uuid, 1, 'work', 'task', 0, number, 'session', gen_random_uuid(),
+			case when placed then jsonb_build_object('workspace', 'pod', 'repository', 'Acme/Widgets', 'pull_request', number) end
+		from (values ('LINK-1', 10, true), ('LINK-1', 11, false), ('LINK-1', 12, false), ('LINK-2', 13, true), ('LINK-3', 14, true)) l(issue, number, placed);
+		insert into workflow_run_reports (issue_key, run_id, launch, summary, verdict, commit_id, failed_tasks, state, reason, result_pull_request)
+		select 'LINK-1', ('00000000-0000-0000-0000-0000000000' || number)::uuid, 1, '', 'done', '', '{}', state, reason,
+			jsonb_build_object('repository', 'acme/widgets', 'number', number)
+		from (values (11, 'accepted', ''), (12, 'returned', 'refused')) p(number, state, reason)`); err != nil {
+		t.Fatal(err)
+	}
+	for n := 7; n <= 15; n++ {
+		fake.takeReadsOf(n)
+	}
+	if err := r.sweepGitHubReadiness(ctx); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		way    string
+		number int
+		reads  int
+	}{
+		{"a task's binding", 7, 1},
+		{"a staging that lands", 8, 1},
+		{"a binding under the repository's former name", 9, 1},
+		{"the place of a run", 10, 1},
+		{"a report", 11, 1},
+		{"a returned report", 12, 0},
+		{"the place of a closed issue's run", 13, 0},
+		{"the place of a run without a task", 14, 0},
+		{"nothing", 15, 0},
+	} {
+		if got := fake.takeReadsOf(tc.number); got != tc.reads {
+			t.Errorf("named by %s: the sweep read it %d times, want %d", tc.way, got, tc.reads)
+		}
+	}
+}
+
+func stageReadinessMember(t *testing.T, r *WindowReconcile, number int) {
+	t.Helper()
+	if _, err := r.pool.Exec(t.Context(), `insert into merge_bot_stagings (repo, id, group_id, base_sha, members, commits, verdict)
+		values ($1, gen_random_uuid(), gen_random_uuid(), 'base',
+			jsonb_build_array(jsonb_build_object('number', $2::integer, 'head', 'head-' || $2::integer)), '[]', 'passed')`,
+		readinessReadsRepo, number); err != nil {
+		t.Fatal(err)
 	}
 }

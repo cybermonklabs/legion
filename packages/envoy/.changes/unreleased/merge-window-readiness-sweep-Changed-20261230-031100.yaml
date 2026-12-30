@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  The merge window's readiness sweep and repair read only the pull requests that a task of an open issue or a landing merge staging names, by number, and no longer list every open pull request every five minutes.
+  A pull request that a task names again counts as unknown until its next read.
+time: 2026-12-30T03:11:00Z
+custom:
+  Issue: merge-window-readiness-sweep
