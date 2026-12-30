@@ -449,7 +449,7 @@ func TestTheRestoreCarriesOrSupersedesTheApprovalOfBothDocuments(t *testing.T) {
 	if after := readDatabaseWrites(t, ctx, database); after != beforeWrites {
 		t.Fatalf("after the dry run the first phase owes, the database reads %+v, want it as it was: %+v", after, beforeWrites)
 	}
-	if _, err := graphcensus.BackfillAsks(ctx, migrated); err != nil {
+	if _, err := graphcensus.BackfillObjects(ctx, migrated); err != nil {
 		t.Fatalf("run the step's first phase: %v", err)
 	}
 	beforeWrites = readDatabaseWrites(t, ctx, database)
@@ -487,7 +487,7 @@ func TestTheRestoreCarriesOrSupersedesTheApprovalOfBothDocuments(t *testing.T) {
 	}
 
 	current := builds.start(t, headBuild, databaseURL, dispatchOptions{SettleDelay: oneAnswerSettleDelay,
-		Env: map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_HOLD_DECISIONS_STEP": "1"}})
+		Env: map[string]string{"DISPATCH_TEST_HOLD_DECISIONS_STEP": "1"}})
 
 	versionMarkdown := func(document string, number int) string {
 		t.Helper()

@@ -2,9 +2,9 @@ package envoybus
 
 import (
 	"context"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/natscred"
 )
 
 var ErrRefused error = bus.ErrPublishDenied
@@ -42,38 +42,20 @@ type PrivateProjectsSync struct {
 	Unexplained  []UnexplainedProject
 }
 
-// PrivateProjectsOption changes what ConnectPrivateProjects opens.
-type PrivateProjectsOption func(*privateProjectsOptions)
-
-type privateProjectsOptions struct {
-	connectTimeout time.Duration
-}
-
-// WithPrivateProjectsConnectTimeout bounds each dial and handshake of the writer's connection by d
-// in place of the five seconds it allows otherwise. It only shortens that bound: zero, or a d
-// longer than five seconds, keeps five.
-func WithPrivateProjectsConnectTimeout(d time.Duration) PrivateProjectsOption {
-	return func(o *privateProjectsOptions) { o.connectTimeout = d }
-}
-
-func ConnectPrivateProjects(name string, urls []string, environment func(string) (string, bool), options ...PrivateProjectsOption) (*PrivateProjects, error) {
-	var opts privateProjectsOptions
-	for _, option := range options {
-		option(&opts)
+// ConnectPrivateProjects connects in the background. It still tries each server once before it
+// returns, and a server that does not answer holds it for the connect timeout. An option of
+// bus.StartTries changes that.
+func ConnectPrivateProjects(name string, urls []string, environment func(string) (string, bool), credential natscred.Credential, options ...bus.ConnectOption) (*PrivateProjects, error) {
+	option, err := bus.WithProcessCredential(credential)
+	if err != nil {
+		return nil, err
 	}
-	return connectPrivateProjects(name, urls, environment, bus.WithConnectTimeout(opts.connectTimeout))
-}
-
-func connectPrivateProjects(name string, urls []string, environment func(string) (string, bool), options ...bus.ConnectOption) (*PrivateProjects, error) {
-	writer, err := bus.ConnectPrivateProjects(urls, append(options, connectOptions(name, environment)...)...)
+	options = append(options, connectOptions(name, environment)...)
+	writer, err := bus.ConnectPrivateProjects(urls, append(options, option)...)
 	if err != nil {
 		return nil, err
 	}
 	return &PrivateProjects{writer: writer}, nil
-}
-
-func ConnectsAsStaticUser(environment func(string) (string, bool)) bool {
-	return bus.ConnectsAsStaticUser(environment)
 }
 
 func (p *PrivateProjects) Connected() bool { return p.writer.Connected() }

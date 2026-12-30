@@ -426,6 +426,7 @@ export function legionToolDescription(host: {
     "Dispatch verifies the reporting session against the saved launch. An `accepted` receipt records the report. " +
     "`applied` means the report took effect. `returned` gives the reason the report did not apply. " +
     "A `historical` receipt records old work without advancing the current task. " +
+    "A `pending` answer means that Dispatch cannot confirm the saved report yet. The plugin sends it again by itself: end your turn. " +
     "If the response is lost, repeat the same call. For a correction, copy the identity from the return notice, including `after_receipt`.\n\n" +
     "For a plan with ordered steps, Legion can record your first late completion without advancing the phase. " +
     "Architects use `sign_off` to accept these steps. A root architect can report the retro of a merging task without an implementation step.\n\n" +
@@ -574,6 +575,7 @@ export interface PhaseOpRuntime {
   readonly onWaitDeclared?: (id: string) => void | Promise<void>;
   readonly restart?: DaemonRestartRetry;
   readonly dispatch?: () => Promise<DispatchClient | undefined>;
+  readonly tellAgent?: (message: string) => void | Promise<void>;
 }
 
 export async function mintClaimGrant(
@@ -831,11 +833,13 @@ export async function replayPendingTaskReports(options: {
   readonly env?: NodeJS.ProcessEnv;
   readonly dispatch: () => Promise<DispatchClient | undefined>;
   readonly signal?: AbortSignal;
+  readonly tellAgent?: PhaseOpRuntime["tellAgent"];
+  readonly sleep?: DaemonRestartRetry["sleep"];
   readonly warn: (message: string) => void;
 }): Promise<void> {
   try {
     const store = new TaskReportStore(options.env ?? process.env, options.session);
-    await store.replay(options);
+    await store.replay({ ...options, signal: options.signal, tellAgent: options.tellAgent });
   } catch (error) {
     if (!options.signal?.aborted) {
       options.warn(`Could not replay pending task reports: ${messageFor(error)}`);
@@ -976,18 +980,33 @@ async function completeTaskReport(
       ...(pullRequest === undefined ? {} : { pull_request: pullRequest }),
     });
   }
-  const receipt = await store.send(
-    pending,
-    runtime.dispatch,
-    runtime.dispatch,
-    runtime.restart?.signal
-  );
-  if (receipt === undefined) {
+  const sent = await store.send(pending, "agent", {
+    dispatch: runtime.dispatch,
+    signal: runtime.restart?.signal,
+    tellAgent: runtime.tellAgent,
+    now: runtime.restart?.now,
+    sleep: runtime.restart?.sleep,
+  });
+  if ("unconfirmed" in sent) {
+    const { commit, reason } = sent.unconfirmed;
+    return {
+      status: "pending",
+      ...(commit === undefined ? {} : { commit }),
+      note:
+        `Your report is saved, but Dispatch has not confirmed it yet. The reason: ${reason}\n` +
+        "The plugin sends the same report again by itself until Dispatch answers, also after a restart. " +
+        "End your turn. Do not repeat this call unless a reminder asks for this report." +
+        (runtime.tellAgent === undefined
+          ? ""
+          : " If Dispatch refuses the report, you get a message."),
+    };
+  }
+  if (sent.receipt === undefined) {
     throw new Error(
       "Dispatch is not configured for this session. The task report is saved for replay."
     );
   }
-  return receipt;
+  return sent.receipt;
 }
 
 async function completeHandoff(

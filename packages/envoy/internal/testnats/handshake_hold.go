@@ -4,8 +4,6 @@ package testnats
 
 import (
 	"bufio"
-	"bytes"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -13,7 +11,6 @@ import (
 	"net/url"
 	"reflect"
 	"runtime"
-	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -36,18 +33,9 @@ type HandshakeHold struct {
 	release                 chan struct{}
 	held, heldEnded         chan struct{}
 	heldOnce, heldEndedOnce *sync.Once
-	heldAttempts            []HeldAttempt
 	attempts                atomic.Int64
 	dials                   atomic.Int64
 	ended                   atomic.Int64
-}
-
-// HeldAttempt is one handshake attempt the hold held: from the CONNECT it read to the end of the
-// attempt's connection. Client is the name that CONNECT gave, empty when it gave none. Ended is the
-// zero time while that connection is still open.
-type HeldAttempt struct {
-	Client       string
-	Began, Ended time.Time
 }
 
 func StartHandshakeHold(t testing.TB, target string) *HandshakeHold {
@@ -86,30 +74,6 @@ func (h *HandshakeHold) Ended() <-chan struct{} {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	return h.heldEnded
-}
-
-// HeldAttempts returns each attempt the hold has held, in the order its CONNECT reached the hold.
-func (h *HandshakeHold) HeldAttempts() []HeldAttempt {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	return slices.Clone(h.heldAttempts)
-}
-
-func (h *HandshakeHold) beginHeldAttempt(connect []byte) (end func()) {
-	var named struct {
-		Name string `json:"name"`
-	}
-	_, body, _ := bytes.Cut(connect, []byte(" "))
-	_ = json.Unmarshal(bytes.TrimSpace(body), &named)
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	at := len(h.heldAttempts)
-	h.heldAttempts = append(h.heldAttempts, HeldAttempt{Client: named.Name, Began: time.Now()})
-	return func() {
-		h.mu.Lock()
-		defer h.mu.Unlock()
-		h.heldAttempts[at].Ended = time.Now()
-	}
 }
 
 func (h *HandshakeHold) HoldReconnect(t testing.TB, conn *natsgo.Conn) {
@@ -632,11 +596,7 @@ func (h *HandshakeHold) join(client net.Conn) {
 				if stream.connected {
 					h.attempts.Add(1)
 					heldOnce.Do(func() { close(held) })
-					endAttempt := h.beginHeldAttempt(stream.connect)
-					endHeld = func() {
-						endAttempt()
-						heldEndedOnce.Do(func() { close(heldEnded) })
-					}
+					endHeld = func() { heldEndedOnce.Do(func() { close(heldEnded) }) }
 				}
 			}
 		}

@@ -25,10 +25,9 @@ func proxiedLookup(address string) func(string) (string, bool) {
 	}
 }
 
-// silentProxy is a SOCKS5 proxy that accepts each connection and never answers, and the dialer
-// through it. The channel receives the time each connection to it ended.
-func silentProxy(t *testing.T) (*socks5Dialer, <-chan time.Time) {
-	t.Helper()
+// If this test fails because it is brittle, delete it.
+func TestAProxiedDialEndsAtTheConnectsDeadline(t *testing.T) {
+	t.Parallel()
 	listener, err := testport.ListenLoopback()
 	if err != nil {
 		t.Fatalf("listen for the silent proxy: %v", err)
@@ -57,13 +56,6 @@ func silentProxy(t *testing.T) (*socks5Dialer, <-chan time.Time) {
 	if err != nil {
 		t.Fatalf("read the proxy setting: %v", err)
 	}
-	return dialer, closed
-}
-
-// If this test fails because it is brittle, delete it.
-func TestAProxiedDialEndsAtTheConnectsDeadline(t *testing.T) {
-	t.Parallel()
-	dialer, closed := silentProxy(t)
 
 	started := time.Now()
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
@@ -78,35 +70,6 @@ func TestAProxiedDialEndsAtTheConnectsDeadline(t *testing.T) {
 	}
 	if held := testwait.Receive(t, "the proxied dial to let the proxy's connection go", closed).Sub(started); held > 2500*time.Millisecond {
 		t.Fatalf("the proxied dial held the proxy's connection %s, past the connect's one-second deadline", held)
-	}
-}
-
-// A connect whose dial and handshake are bounded under the proxy dialer's own five seconds ends
-// its dial through the proxy at that shorter bound, and not before it: a dial cut well inside the
-// bound would pass a check that only reads the upper side.
-//
-// If this test fails because it is brittle, delete it.
-func TestAProxiedDialEndsAtTheConnectTimeout(t *testing.T) {
-	t.Parallel()
-	dialer, closed := silentProxy(t)
-
-	const bound = time.Second
-	started := time.Now()
-	conn, err := connectTrying(context.Background(), 1, 0, clock.Real(), newCallbackLines(slog.Default(), "timeout-test"), "timeout-test",
-		[]string{"nats://nats.example.test:4222"}, nats.Timeout(bound), dialer, connectCallbacks{}, nil)
-	if err == nil {
-		conn.Close()
-		t.Fatal("a connect through a proxy that never answers succeeded")
-	}
-	if !strings.Contains(err.Error(), SOCKS5ProxyEnvVar+"="+dialer.Address()) {
-		t.Fatalf("connect error %q, want the proxy's name", err)
-	}
-	held := testwait.Receive(t, "the proxied dial to let the proxy's connection go", closed).Sub(started)
-	if held > 2500*time.Millisecond {
-		t.Fatalf("the proxied dial held the proxy's connection %s, past the connect's %s timeout (the proxy dialer's own is %s)", held, bound, connectTimeout)
-	}
-	if held < bound/2 {
-		t.Fatalf("the proxied dial let the proxy's connection go after %s, well inside the connect's %s timeout: the dial ended at a bound of its own, not at the connect's", held, bound)
 	}
 }
 

@@ -377,7 +377,6 @@ type protocolStream struct {
 	payload    int
 	broken     error
 	connected  bool
-	connect    []byte
 	pings      int64
 	announce   string
 }
@@ -410,7 +409,6 @@ func (p *protocolStream) wrote(piece []byte) {
 		switch operation(line) {
 		case "CONNECT":
 			p.connected = true
-			p.connect = bytes.Clone(line)
 		case "PING":
 			p.pings++
 		}

@@ -82,6 +82,7 @@ func (p *loadProcess) isDead() bool {
 }
 
 func runLoadReader(ctx context.Context, p *loadProcess, shared *loadShared) {
-	reader := &Reader{Bucket: func() (Bucket, error) { return p, nil }, GitHub: p, Installation: byOwner, Log: slog.New(slog.DiscardHandler)}
+	reader := &Reader{Bucket: func() (Bucket, error) { return p, nil }, GitHub: p, Installation: byOwner, Log: slog.New(slog.DiscardHandler),
+		Wake: p.load.bucket.writes.Changed}
 	reader.Run(ctx, func(context.Context) (Hold, error) { return shared.take(p.isDead), nil })
 }

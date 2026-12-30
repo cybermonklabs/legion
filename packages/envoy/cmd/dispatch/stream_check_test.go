@@ -14,8 +14,8 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/dispatchlog"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
@@ -78,13 +78,15 @@ func TestAServerWhoseBusHoldsNoStreamExitsNamingIt(t *testing.T) {
 			p.WaitExit(t, "the stream check")
 			out := p.Output.String()
 			const want = "ENVOY_NOTIFICATIONS is missing: restart the hub's session listener (envoy-nats-listener), whose start makes it (nats: stream not found)"
-			naming := p.logLines("level=ERROR", bus.Stream)
+			naming := p.linesMatching(logLineStarting("").at("ERROR").where("naming "+testnatsstream.NotificationsStream, func(line dispatchlog.Line) bool {
+				return strings.Contains(line.Raw, testnatsstream.NotificationsStream)
+			}))
 			if p.Cmd.ProcessState.ExitCode() != 1 || len(naming) != 1 {
-				t.Errorf("exit code %d and %d ERROR lines naming %s, want exit 1 and one line, the refused start:\n%s", p.Cmd.ProcessState.ExitCode(), len(naming), bus.Stream, out)
+				t.Errorf("exit code %d and %d ERROR lines naming %s, want exit 1 and one line, the refused start:\n%s", p.Cmd.ProcessState.ExitCode(), len(naming), testnatsstream.NotificationsStream, out)
 			}
 			for _, line := range naming {
-				if refusal := logAttributes(line); refusal["msg"] != "dispatch: refusing the start" || refusal["stream"] != bus.Stream || refusal["error"] != want {
-					t.Errorf("Dispatch logged the ERROR line\n%s\nwant only its refused start, with msg %q, stream %s and the error\n%s", line, "dispatch: refusing the start", bus.Stream, want)
+				if !logLine("dispatch: refusing the start", "stream", testnatsstream.NotificationsStream, "error", want).holds(line) {
+					t.Errorf("Dispatch logged the ERROR line\n%s\nwant only its refused start, with msg %q, stream %s and the error\n%s", line.Raw, "dispatch: refusing the start", testnatsstream.NotificationsStream, want)
 				}
 			}
 			for _, forbidden := range []string{"address already in use", "dispatch: listening", "dispatch: pprof listening"} {
@@ -132,36 +134,7 @@ func refusedDispatchPort(t *testing.T) int {
 
 func TestAServerWhoseBusDoesNotAnswerServes(t *testing.T) {
 	t.Parallel()
-	checkDispatchStartsWithoutNATS(t, "nats://"+testport.Refused(t), nil, nil)
-}
-
-// heldHandshakeBound bounds each NATS dial and handshake of a test process whose NATS never
-// answers a handshake, in place of a deployment's five seconds, which its boot waits out once for
-// each connection it makes.
-const heldHandshakeBound = time.Second
-
-// heldAttemptLimit tells a held handshake attempt that ended at heldHandshakeBound from one that
-// waited a deployment's natsConnectTimeout out: halfway between the two.
-const heldAttemptLimit = (heldHandshakeBound + natsConnectTimeout) / 2
-
-// heldAttemptFloor tells a held handshake attempt that waited its bound out from one that ended
-// well before it: half of DISPATCH_TEST_NATS_CONNECT_TIMEOUT. A connection whose bound is shorter
-// than the setting (a 25 ms dial deadline of the library's own, say) ends under it.
-const heldAttemptFloor = heldHandshakeBound / 2
-
-// heldClients are the NATS connections the boot makes, by the name each gives in its CONNECT. The
-// hold must hold a handshake of each before the server serves: the publisher
-// (startup_message_bus.go), the agent-conversation relay, the private-projects bucket's writer
-// (startup_private_projects.go), the Legion and CI intakes (startup_delivery.go), and the CI record
-// watch, which the delivery intakes start alone when, as here, the server has no GitHub App key
-// (internal/dispatch/delivery/intakes.go).
-var heldClients = []string{
-	"dispatch",
-	"dispatch-agent-stream",
-	"dispatch-private-projects",
-	"dispatch-ci-record-watch",
-	"dispatch-legion-intake",
-	"dispatch-ci-intake",
+	checkDispatchStartsWithoutNATS(t, "nats://"+testport.Refused(t))
 }
 
 func TestAServerWhoseBusHandshakeHangsServesAfterTheBound(t *testing.T) {
@@ -169,107 +142,25 @@ func TestAServerWhoseBusHandshakeHangsServesAfterTheBound(t *testing.T) {
 	_, url := testnats.Start(t)
 	hold := testnats.StartHandshakeHold(t, url)
 	held := hold.Hold()
-	var serving []testnats.HeldAttempt
-	checkDispatchStartsWithoutNATS(t, hold.URL(), map[string]string{"DISPATCH_TEST_NATS_CONNECT_TIMEOUT": heldHandshakeBound.String()},
-		func(t *testing.T) { serving = requireNoHeldAttemptPastTheBound(t, hold) })
+	p := checkDispatchStartsWithoutNATS(t, hold.URL())
 	testwait.Receive(t, "the proxy to hold a NATS handshake", held)
-	requireTheServingAttemptsEndedAtTheBound(t, hold, len(serving))
 	hold.Release()
-}
-
-// requireNoHeldAttemptPastTheBound runs as /healthz first answers, and returns the handshake
-// attempts the hold held by then. It fails where an attempt has already lasted heldAttemptLimit,
-// where an ended attempt lasted under heldAttemptFloor, and where the hold held none or none has
-// ended: the boot waits each connection's first handshake out before it serves, so by then at
-// least one attempt has ended at its bound.
-func requireNoHeldAttemptPastTheBound(t *testing.T, hold *testnats.HandshakeHold) []testnats.HeldAttempt {
-	t.Helper()
-	now := time.Now()
-	attempts := hold.HeldAttempts()
-	ended := 0
-	for i, attempt := range attempts {
-		end, state := attempt.Ended, "ended"
-		if end.IsZero() {
-			end, state = now, "still open"
-		} else {
-			ended++
-		}
-		lasted := end.Sub(attempt.Began)
-		if lasted >= heldAttemptLimit {
-			t.Errorf("at the first /healthz, held handshake attempt %d of %d (client %q) had lasted %s (%s), want under %s: a NATS connection waited past DISPATCH_TEST_NATS_CONNECT_TIMEOUT=%s, toward a deployment's %s",
-				i+1, len(attempts), attempt.Client, lasted.Round(time.Millisecond), state, heldAttemptLimit, heldHandshakeBound, natsConnectTimeout)
-		}
-		if state == "ended" && lasted < heldAttemptFloor {
-			t.Errorf("at the first /healthz, held handshake attempt %d of %d (client %q) had ended after %s, want at least %s: that NATS connection gave up well inside DISPATCH_TEST_NATS_CONNECT_TIMEOUT=%s, so the case no longer shows the setting bounds the wait",
-				i+1, len(attempts), attempt.Client, lasted.Round(time.Millisecond), heldAttemptFloor, heldHandshakeBound)
-		}
-	}
-	if ended == 0 {
-		t.Fatalf("/healthz answered with none of the %d held handshake attempts ended: the server served before a held handshake ended at its bound", len(attempts))
-	}
-	return attempts
-}
-
-// requireTheServingAttemptsEndedAtTheBound waits for every handshake attempt the hold held before
-// the server served to end, with the hold still holding, and requires each to have lasted at least
-// heldAttemptFloor and under heldAttemptLimit, and every client of heldClients to be among them.
-// An attempt still open at the first /healthz ends here, so one connection that kept a
-// deployment's five seconds cannot pass as an attempt that was merely young.
-func requireTheServingAttemptsEndedAtTheBound(t *testing.T, hold *testnats.HandshakeHold, serving int) {
-	t.Helper()
-	if serving == 0 {
-		t.Fatal("the hold held no handshake attempt before the server served")
-	}
-	attempts := testwait.Until(t, fmt.Sprintf("each of the %d handshake attempts held before the server served to end", serving),
-		func() ([]testnats.HeldAttempt, bool) {
-			held := hold.HeldAttempts()
-			if len(held) < serving {
-				return held, false
-			}
-			held = held[:serving]
-			for _, attempt := range held {
-				if attempt.Ended.IsZero() {
-					return held, false
-				}
-			}
-			return held, true
-		})
-	clients := make([]string, 0, len(attempts))
-	for i, attempt := range attempts {
-		clients = append(clients, attempt.Client)
-		lasted := attempt.Ended.Sub(attempt.Began)
-		if lasted >= heldAttemptLimit {
-			t.Errorf("held handshake attempt %d of %d (client %q), held before the server served, lasted %s, want under %s: that NATS connection waited past DISPATCH_TEST_NATS_CONNECT_TIMEOUT=%s, toward a deployment's %s",
-				i+1, len(attempts), attempt.Client, lasted.Round(time.Millisecond), heldAttemptLimit, heldHandshakeBound, natsConnectTimeout)
-		}
-		if lasted < heldAttemptFloor {
-			t.Errorf("held handshake attempt %d of %d (client %q), held before the server served, lasted %s, want at least %s: that NATS connection gave up well inside DISPATCH_TEST_NATS_CONNECT_TIMEOUT=%s, so the case no longer shows the setting bounds the wait",
-				i+1, len(attempts), attempt.Client, lasted.Round(time.Millisecond), heldAttemptFloor, heldHandshakeBound)
-		}
-	}
-	for _, client := range heldClients {
-		if !slices.Contains(clients, client) {
-			t.Errorf("the hold held no handshake of %q before the server served; it held %q. Each connection of heldClients waits its bound out at boot, so one missing means that connection did not reach the hold, or gave its CONNECT another name",
-				client, clients)
-		}
+	outbox := p.loggedLineAt(t, logLine("envoy nats reconnect attempt failed", "name", "dispatch-outbox"))
+	if checked := p.loggedLineAt(t, logLineStarting("dispatch: NATS did not answer at start")); outbox.After(checked) {
+		t.Fatalf("the outbox's first dial gave up %s after the start's stream check: the start waited for the two one after the other", outbox.Sub(checked))
 	}
 }
 
-// checkDispatchStartsWithoutNATS starts a server whose NATS does not answer and checks that it
-// serves. healthy, when not nil, runs as soon as /healthz first answers.
-func checkDispatchStartsWithoutNATS(t *testing.T, url string, env map[string]string, healthy func(*testing.T)) *dispatchProcess {
+func checkDispatchStartsWithoutNATS(t *testing.T, url string) *dispatchProcess {
 	t.Helper()
 	database := storetest.Open(t)
-	p := startDispatchProcessWith(t, databaseURLOf(t, database), dispatchOptions{NATSURL: url, SkipProvision: true, Env: env})
+	p := startDispatchProcessWith(t, databaseURLOf(t, database), dispatchOptions{NATSURL: url, SkipProvision: true})
 	p.waitHealthy(t)
-	if healthy != nil {
-		healthy(t)
-	}
 	if status, health := p.health(t); status != http.StatusOK || !health.OK || health.NATS == nil || *health.NATS || health.MissingStreams != nil {
 		t.Fatalf("/healthz with no NATS answer = %d %+v, want 200, ok true, nats false and missing_streams null", status, health)
 	}
 	p.call(t, http.MethodGet, "/api/v1/projects", "", http.StatusOK)
-	if !p.logged("level=INFO", "dispatch: NATS did not answer at start; serving, and the stream is read once it answers") {
+	if !p.loggedLine(logLine("dispatch: NATS did not answer at start; serving, and the stream is read once it answers").at("INFO")) {
 		t.Fatalf("boot did not log the unanswered start check:\n%s", p.Output)
 	}
 	return p
@@ -279,10 +170,10 @@ func TestAServerWhoseBusAnswersLateWithoutTheStreamReportsIt(t *testing.T) {
 	t.Parallel()
 	srv, url := testnats.Start(t)
 	srv.Stop(t)
-	p := checkDispatchStartsWithoutNATS(t, url, nil, nil)
+	p := checkDispatchStartsWithoutNATS(t, url)
 	srv.Start(t)
-	waitForStreamHealthAndMetric(t, p, []string{bus.Stream}, 1)
-	bustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
+	waitForStreamHealthAndMetric(t, p, []string{testnatsstream.NotificationsStream}, 1)
+	envoybustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
 	waitForStreamHealthAndMetric(t, p, []string{}, 0)
 	p.call(t, http.MethodGet, "/api/v1/projects", "", http.StatusOK)
 }
@@ -311,8 +202,8 @@ func TestALostStreamShowsByNameAndItsEventWaitsInTheOutbox(t *testing.T) {
 	if status, health := p.health(t); status != http.StatusOK || !health.OK || health.NATS == nil || !*health.NATS || health.MissingStreams == nil || len(*health.MissingStreams) != 0 {
 		t.Fatalf("/healthz after a good start = %d %+v, want 200, ok true, nats true and missing_streams []", status, health)
 	}
-	bustest.RemoveStream(t, js)
-	waitForStreamHealthAndMetric(t, p, []string{bus.Stream}, 1)
+	envoybustest.RemoveStream(t, js)
+	waitForStreamHealthAndMetric(t, p, []string{testnatsstream.NotificationsStream}, 1)
 
 	key, _ := p.createIssue(t)
 	issue := waitForStreamCheckBackoff(t, database, key, "no responders")
@@ -355,7 +246,7 @@ func TestALostStreamShowsByNameAndItsEventWaitsInTheOutbox(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	bustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
+	envoybustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
 	waitForStreamHealthAndMetric(t, p, []string{}, 0)
 	waitForStreamCheckSettlement(t, database, key, "issue.created")
 	wantBothIssueStreamCopies(t, js, key, issue.id)
@@ -369,12 +260,12 @@ func TestAnEventAnotherStreamWouldStoreStaysPending(t *testing.T) {
 	conn, js := streamCheckBus(t, url)
 	p := startDispatchProcessWith(t, databaseURLOf(t, database), dispatchOptions{NATSURL: url})
 	p.waitHealthy(t)
-	bustest.RemoveStream(t, js)
+	envoybustest.RemoveStream(t, js)
 	testnats.AwaitStreamDeleteCleanups(t)
 	const other = "OTHER_DISPATCH_ISSUES"
-	bustest.TakeSubjectsInto(t, conn, other, []string{"notifications.dispatch.issue.>"})
+	envoybustest.TakeSubjectsInto(t, conn, other, []string{"notifications.dispatch.issue.>"})
 	key, _ := p.createIssue(t)
-	issue := waitForStreamCheckBackoff(t, database, key, "expected stream "+strconv.Quote(bus.Stream))
+	issue := waitForStreamCheckBackoff(t, database, key, "expected stream "+strconv.Quote(testnatsstream.NotificationsStream))
 	testwait.Until(t, "the event that stays pending to show its age on /metrics", func() (float64, bool) {
 		age := metricSample(t, scrapeMetrics(t, p), outbox.OldestUnsentMetric)
 		return age, age > 0
@@ -383,9 +274,9 @@ func TestAnEventAnotherStreamWouldStoreStaysPending(t *testing.T) {
 	if err != nil || info.State.Msgs != 0 {
 		t.Fatalf("read %s after the refused publish: %+v, %v; want no message stored", other, info, err)
 	}
-	bustest.RemoveStreamNamed(t, js, other)
+	envoybustest.RemoveStreamNamed(t, js, other)
 	testnats.AwaitStreamDeleteCleanups(t)
-	bustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
+	envoybustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
 	waitForStreamCheckSettlement(t, database, key, "issue.created")
 	wantBothIssueStreamCopies(t, js, key, issue.id)
 }
@@ -403,7 +294,7 @@ func streamCheckBus(t *testing.T, url string) (*natsgo.Conn, natsgo.JetStreamCon
 
 func waitForStreamHealthAndMetric(t *testing.T, p *dispatchProcess, missing []string, gauge int) {
 	t.Helper()
-	line := fmt.Sprintf("envoy_dispatch_nats_stream_missing{stream=%q} %d\n", bus.Stream, gauge)
+	line := fmt.Sprintf("envoy_dispatch_nats_stream_missing{stream=%q} %d\n", testnatsstream.NotificationsStream, gauge)
 	var last string
 	if !testwait.Holds(15*time.Second, 100*time.Millisecond, func() bool {
 		status, health := p.health(t)

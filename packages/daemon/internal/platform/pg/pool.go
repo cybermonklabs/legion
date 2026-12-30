@@ -64,6 +64,20 @@ type Pool struct {
 	epoch        atomic.Int64
 	deposed      atomic.Pointer[DeposedError]
 	wroteNothing refusalSites
+	beforeCommit atomic.Pointer[beforeCommitHook]
+}
+
+type beforeCommitHook struct {
+	run func(context.Context, pgx.Tx) error
+}
+
+// SetBeforeCommit installs the pool's transaction-final write.
+func (p *Pool) SetBeforeCommit(fn func(context.Context, pgx.Tx) error) {
+	if fn == nil {
+		p.beforeCommit.Store(nil)
+		return
+	}
+	p.beforeCommit.Store(&beforeCommitHook{run: fn})
 }
 
 func Wrap(pool *pgxpool.Pool, opts ...Option) *Pool {

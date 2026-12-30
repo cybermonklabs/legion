@@ -22,6 +22,24 @@ export function isLiveSocket(url: URL): boolean {
   return url.pathname.startsWith("/ws/");
 }
 
+export function issueAskReads(key: string) {
+  const path = `/api/v1/issues/${encodeURIComponent(key)}/asks`;
+  const any = (url: URL) => url.pathname === path;
+  const isList = (url: URL) =>
+    any(url) &&
+    (url.searchParams.get("state") ?? "all") === "all" &&
+    !url.searchParams.has("thread");
+  return {
+    any,
+    document: (id: string | null | undefined) => (url: URL) =>
+      id != null &&
+      isList(url) &&
+      url.searchParams.get("document") === id &&
+      url.searchParams.get("include_issue_open") === "1",
+    whole: (url: URL) => isList(url) && !url.searchParams.has("document"),
+  };
+}
+
 export function loadsDocument(page: Page, request: Request): boolean {
   return request.isNavigationRequest() && request.frame() === page.mainFrame();
 }
@@ -203,6 +221,10 @@ export async function watchLoad(page: Page): Promise<ApiRequests> {
 
 export const LOAD_QUIET_MS = 1_500;
 
+export async function expectLoadSettled(traffic: Pick<ApiRequests, "quietFor">): Promise<void> {
+  await quietWindow(traffic);
+}
+
 interface LoadActivity extends QueryActivity {
   inFlight: number;
 }
@@ -232,8 +254,8 @@ export async function expectQueriesSettled(
   await untilSettled(page, traffic);
 }
 
-async function quietWindow(traffic: ApiRequests): Promise<void> {
-  await test.step(`no query activity on this build: wait for ${LOAD_QUIET_MS} ms with nothing in flight`, async () => {
+async function quietWindow(traffic: Pick<ApiRequests, "quietFor">): Promise<void> {
+  await test.step(`wait for ${LOAD_QUIET_MS} ms with nothing in flight`, async () => {
     await expect
       .poll(() => traffic.quietFor(LOAD_QUIET_MS), {
         message: "the page never went quiet, so its load has no settled cost",

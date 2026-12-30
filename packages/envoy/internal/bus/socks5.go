@@ -24,24 +24,11 @@ type socks5Dialer struct {
 }
 
 func (d *socks5Dialer) DialContext(ctx context.Context, network, address string) (net.Conn, error) {
-	return d.dialWithin(0)(ctx, network, address)
-}
-
-// dialWithin dials through the proxy under the shorter of bound and the dialer's own timeout, so
-// that a connect whose dial and handshake have a shorter bound does not wait the dialer's out in
-// the proxy. A bound of zero keeps the dialer's timeout.
-func (d *socks5Dialer) dialWithin(bound time.Duration) func(context.Context, string, string) (net.Conn, error) {
-	timeout := d.timeout
-	if bound > 0 && bound < timeout {
-		timeout = bound
-	}
-	return func(ctx context.Context, network, address string) (net.Conn, error) {
-		ctx, cancel := context.WithTimeout(ctx, timeout)
-		defer cancel()
-		conn, err := d.proxy.DialContext(ctx, network, address)
-		d.lastErr.Store(&err)
-		return conn, err
-	}
+	ctx, cancel := context.WithTimeout(ctx, d.timeout)
+	defer cancel()
+	conn, err := d.proxy.DialContext(ctx, network, address)
+	d.lastErr.Store(&err)
+	return conn, err
 }
 
 type socketRecordingDialer struct{ net.Dialer }

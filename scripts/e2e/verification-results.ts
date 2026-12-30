@@ -81,6 +81,7 @@ const commits = {
   ...heldCommits,
   mainHead: "7".repeat(40),
   hidden: "8".repeat(40),
+  sweepMainHead: "6".repeat(40),
 };
 
 const nats = await connect({ name: "verification-results", servers: natsUrl });
@@ -168,7 +169,18 @@ async function record(key: string, input: Json): Promise<CheckResultRecorded> {
   })) as CheckResultRecorded;
 }
 
-const baseCommit = "ba5e".repeat(10);
+const baseCommits: Readonly<Record<string, Readonly<Record<string, string>>>> = {
+  [repo]: { main: commits.mainHead, "release/old": commits.comparedMergeCommit },
+  [sweepRepo]: { main: commits.sweepMainHead },
+};
+
+function baseCommitOf(repository: string, ref: string): string {
+  const commit = baseCommits[repository]?.[ref];
+  if (commit === undefined) {
+    throw new Error(`the fixture names no base for ${repository}:${ref}`);
+  }
+  return commit;
+}
 
 function repositoryId(repository: string): number {
   const id = repositoryIds[repository];
@@ -179,11 +191,11 @@ function repositoryId(repository: string): number {
 function pullRequestEnvelope(payload: Record<string, string>): Record<string, string> {
   const repository = payload.repo ?? repo;
   const number = payload.number;
-  if (number === undefined || number === "")
-    throw new Error("the fixture names no pull request number");
+  if (number === undefined || !/^[1-9][0-9]*$/.test(number))
+    throw new Error(`the fixture names no pull request number: ${JSON.stringify(number)}`);
   const id = repositoryId(repository);
   return {
-    base_sha: baseCommit,
+    base_sha: payload.base_sha ?? baseCommitOf(repository, payload.base_ref ?? "main"),
     ...payload,
     pull_repository_id: String(id),
     pull_request_id: String(pullRequestIdOf(id, Number(number))),
@@ -357,6 +369,7 @@ interface FakePullRequest {
   readonly state: string;
   readonly title: string;
   readonly base_ref?: string;
+  readonly base_sha?: string;
   readonly head_ref?: string;
   readonly merge_commit_sha?: string;
   readonly merged_at?: string;
@@ -372,6 +385,18 @@ const githubPulls: Record<string, FakePullRequest> = {};
 const githubCommitPulls: Record<string, readonly number[]> = {};
 const sweepGithubPulls: Record<string, FakePullRequest> = {};
 
+function pullsWithBases(
+  repository: string,
+  pulls: Readonly<Record<string, FakePullRequest>>
+): Record<string, FakePullRequest & { readonly base_sha: string }> {
+  return Object.fromEntries(
+    Object.entries(pulls).map(([number, pull]) => [
+      number,
+      { ...pull, base_sha: pull.base_sha ?? baseCommitOf(repository, pull.base_ref ?? "main") },
+    ])
+  );
+}
+
 async function seedRepositories(
   pulls: Record<string, FakePullRequest>,
   commitPulls: Record<string, readonly number[]> = {},
@@ -386,6 +411,7 @@ async function seedRepositories(
         actions: "read",
         branch_commits: {
           main: [commits.comparedOnMain, commits.mainHead, commits.comparedLandingMerge],
+          "release/old": [commits.comparedMergeCommit],
           [commits.comparedLandingHead]: [commits.comparedMergeCommit],
           [commits.comparedOnMain]: [commits.comparedLandingMerge],
         },
@@ -396,7 +422,7 @@ async function seedRepositories(
         default_branch: "main",
         installation_id: 256,
         pull_requests: "read",
-        pulls: githubPulls,
+        pulls: pullsWithBases(repo, githubPulls),
       },
       [hiddenRepo]: {
         contents: "read",
@@ -406,12 +432,13 @@ async function seedRepositories(
       },
       [sweepRepo]: {
         actions: "read",
+        branch_commits: { main: [commits.sweepMainHead] },
         contents: "read",
         database_id: repositoryId(sweepRepo),
         default_branch: "main",
         installation_id: 258,
         pull_requests: "read",
-        pulls: sweepGithubPulls,
+        pulls: pullsWithBases(sweepRepo, sweepGithubPulls),
         workflows: [".github/workflows/deploy.yml", ".github/workflows/checks.yml"],
       },
     }),
@@ -569,6 +596,13 @@ A default-branch result is compared with the default branch alone.
     `select count(*) from pull_request_heads where repo = ${sqlText(repo)} and number between 21 and 24`,
     (stored) => stored === "4"
   );
+  const releasePull = await proofHead(23);
+  if (
+    releasePull.base_ref !== "release/old" ||
+    releasePull.base_sha !== commits.comparedMergeCommit
+  ) {
+    return `#23 is stored on ${releasePull.base_ref} at ${releasePull.base_sha}, want release/old at ${commits.comparedMergeCommit}`;
+  }
   const atOwnHead = await awaitCommitStands(
     basesIssue,
     "before",
@@ -854,6 +888,7 @@ await runCase("k-attribution-what-decides-a-pull-request-issue", async () => {
       number: 41,
       title: `${parent} and ${child}: the child's pull request`,
       want: `${child} by branch`,
+      wantID: 922_187_087,
     },
     {
       body: `This one proves ${bodied}.`,
@@ -862,6 +897,7 @@ await runCase("k-attribution-what-decides-a-pull-request-issue", async () => {
       number: 42,
       title: "A pull request whose title names no issue",
       want: `${bodied} by title_body`,
+      wantID: 978_077_510,
     },
     {
       body: "A person linked this pull request to an issue of its own.",
@@ -870,6 +906,7 @@ await runCase("k-attribution-what-decides-a-pull-request-issue", async () => {
       number: 43,
       title: "A pull request on the child's branch that a person linked elsewhere",
       want: `${linkedOverBranch} by external_link`,
+      wantID: 344_288_545,
     },
     {
       body: "A person linked this pull request too.",
@@ -878,6 +915,7 @@ await runCase("k-attribution-what-decides-a-pull-request-issue", async () => {
       number: 44,
       title: `${titled} is the issue this title names`,
       want: `${linkedOverTitle} by external_link`,
+      wantID: 254_401_589,
     },
     {
       body: `Dispatch: ${linkedOverTitle}`,
@@ -886,6 +924,7 @@ await runCase("k-attribution-what-decides-a-pull-request-issue", async () => {
       number: 47,
       title: `${titled}: the one issue named in the title`,
       want: `${titled} by title_body`,
+      wantID: 751_495_969,
     },
   ];
   await seedRepositories(
@@ -935,6 +974,15 @@ await runCase("k-attribution-what-decides-a-pull-request-issue", async () => {
     note(`#${envelope.number} on ${envelope.head_ref}, titled ${JSON.stringify(envelope.title)}`);
     note(`  is stored as ${stored}`);
     if (stored !== wanted) return `#${envelope.number} is stored as ${stored}, want ${wanted}`;
+    const head = await proofHead(envelope.number);
+    if (
+      head.base_ref !== "main" ||
+      head.base_sha !== commits.mainHead ||
+      head.pull_repository_id !== 256_001 ||
+      head.pull_request_id !== envelope.wantID
+    ) {
+      return `#${envelope.number} stored base ${head.base_ref}@${head.base_sha} and IDs ${head.pull_repository_id}/${head.pull_request_id}, want main@${commits.mainHead} and 256001/${envelope.wantID}`;
+    }
   }
   const liveReads = await githubReads();
   if (
@@ -942,6 +990,33 @@ await runCase("k-attribution-what-decides-a-pull-request-issue", async () => {
   ) {
     return "a single-PR GitHub read answered an envelope that the live intake attributes alone";
   }
+  const liveHead = await proofHead(41);
+  const base = await fetch(new URL(`/repos/${repo}/commits/${liveHead.base_sha}`, githubUrl));
+  requireProof(base.ok, `${repo} cannot resolve stored base ${liveHead.base_sha}: ${base.status}`);
+  const commit = (await base.json()) as { sha?: string };
+  requireProof(commit.sha === commits.mainHead, `${repo} resolved main's base as ${commit.sha}`);
+  const comparison = await fetch(
+    new URL(`/repos/${repo}/compare/main...${liveHead.base_sha}`, githubUrl)
+  );
+  requireProof(comparison.ok, `${repo} did not compare the stored base to main: ${comparison.status}`);
+  const { status } = (await comparison.json()) as { status?: string };
+  requireProof(
+    status === "identical" || status === "behind",
+    `${repo} does not hold the stored base on main: ${status}`
+  );
+  const seededPull = await fetch(new URL(`/repos/${repo}/pulls/41`, githubUrl));
+  requireProof(seededPull.ok, `${repo}#41 fixture pull read answered ${seededPull.status}`);
+  const metadata = (await seededPull.json()) as {
+    id?: number;
+    base?: { ref?: string; sha?: string; repo?: { id?: number } };
+  };
+  requireProof(
+    metadata.id === liveHead.pull_request_id &&
+      metadata.base?.repo?.id === 256_001 &&
+      metadata.base.ref === "main" &&
+      metadata.base.sha === commits.mainHead,
+    `${repo}#41 fixture pull read returned ${JSON.stringify({ id: metadata.id, base: metadata.base })}`
+  );
 
   await record(child, {
     check: "child",
@@ -1162,6 +1237,10 @@ interface ProofHead {
   readonly attribution_source: string;
   readonly attribution_rule: number;
   readonly head_sha: string;
+  readonly base_ref: string;
+  readonly base_sha: string | null;
+  readonly pull_repository_id: number | null;
+  readonly pull_request_id: number | null;
   readonly state: string;
   readonly checked_at: string | null;
 }
@@ -1205,6 +1284,7 @@ function proofEnvelope(
     action,
     author: pull.author ?? "octocat",
     base_ref: pull.base_ref ?? "main",
+    ...(pull.base_sha === undefined ? {} : { base_sha: pull.base_sha }),
     body: pull.body ?? "",
     body_truncated: "false",
     head_ref: pull.head_ref ?? "work/neutral",
@@ -1524,8 +1604,10 @@ await runCase("k-explicit-trailer-ownership", async () => {
     checkFor("prose", "Prose does not take a pull request.")
   );
   const number = 201;
+  const base = commits.comparedOnMain;
   let pull = {
     ...proofPull(number, `${b} is evidence, not ownership.\n\nDispatch: ${a}`),
+    base_sha: base,
     title: "Evidence before the trailer",
   };
   await withoutDeliveryReconcile(async () => {
@@ -1536,6 +1618,18 @@ await runCase("k-explicit-trailer-ownership", async () => {
     requireProof(
       (reads[`/repos/${repo}/pulls/${number}`] ?? 0) === 0,
       "a complete refresh satisfied the envelope-only assertion"
+    );
+    const seeded = await fetch(new URL(`/repos/${repo}/pulls/${number}`, githubUrl));
+    requireProof(seeded.ok, `fake GitHub #${number} answered ${seeded.status}`);
+    const pullResponse = (await seeded.json()) as { base?: { sha?: string } };
+    requireProof(
+      pullResponse.base?.sha === base,
+      `fake GitHub #${number} base ${pullResponse.base?.sha}, want ${base}`
+    );
+    const stored = await proofHead(number);
+    requireProof(
+      stored.base_ref === "main" && stored.base_sha === base,
+      `delivery #${number} stored base ${stored.base_ref}@${stored.base_sha}, want main@${base}`
     );
   });
   await recordProof(a, "head", pull.head_sha);
@@ -1682,6 +1776,11 @@ await runCase("k-quoted-evidence-moves-nothing", async () => {
     await deliverProof(p0Number, p0, "quoted-p0", "opened");
     await deliverProof(ownNumber, own, "quoted-own", "opened", sweepRepo);
   });
+  const ownHead = await proofHead(499, sweepRepo);
+  requireProof(
+    ownHead.base_ref === "main" && ownHead.base_sha === "6".repeat(40),
+    `${sweepRepo}#499 stored base ${ownHead.base_ref}@${ownHead.base_sha}, want its main base`
+  );
   await recordProof(quoted[0] as string, "p0", p0.head_sha);
   await asPerson("PATCH", issuePath(quoted[0] as string), { status: "done" });
   const sweepBefore = (await asSession("GET", issuePath(sweep))) as Json;
