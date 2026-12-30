@@ -993,6 +993,13 @@ func TestOnlyATurnOfTheLauncherSettlesWhatItOwes(t *testing.T) {
 		"failed, and a report is saved during a compaction": {
 			first: Ending{Reason: failed, NextTry: due}, kind: KindCompact, then: Ending{Reason: completed}, keys: []string{"report-1"},
 		},
+		"failed, and a report is saved during a compaction that fails": {
+			first: Ending{Reason: failed, NextTry: due}, kind: KindCompact, then: Ending{Reason: failed}, keys: []string{"report-1"},
+			retry: Retry{Failures: 1, Due: due},
+		},
+		"failed for good, and a compaction is stopped": {
+			first: Ending{Reason: failed}, kind: KindCompact, then: Ending{Reason: stopped}, retry: Retry{Failures: 1},
+		},
 		"failed for good, and a compaction completes": {first: Ending{Reason: failed}, kind: KindCompact, then: Ending{Reason: completed}},
 		"completed, and a compaction fails":           {first: Ending{Reason: completed}, kind: KindCompact, then: Ending{Reason: failed}},
 		"completed, and a compaction is interrupted":  {first: Ending{Reason: completed}, kind: KindCompact, then: Ending{Reason: interrupted}},
