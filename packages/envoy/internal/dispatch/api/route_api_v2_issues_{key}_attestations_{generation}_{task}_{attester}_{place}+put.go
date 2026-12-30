@@ -30,7 +30,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"{issue, generation, task, attester, place, task_block_id?, attester_block_id?, repo, pull_request, " +
 			"step, entry, attempt, source_head, read_head, verdict, report, writer, written_at}. " +
 			"A missing required member or a value outside its form is 400 STEP_INPUT naming it, " +
-			"and an issue that does not exist 404 ISSUE_NOT_FOUND, once its rule admits the writer.",
+			"and an issue that does not exist 403 PROJECT_SCOPE: the writer's broker token names its project, and the write resolves to none.",
 		Handler:                (&server{Server: s}).putIssueAttestation,
 		AuthorizeStoredSuccess: (&server{Server: s}).authorizeStoredAttestation,
 		GoingExempt:            goingWriteLegionRecord,

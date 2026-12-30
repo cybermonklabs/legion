@@ -45,8 +45,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"session that "+
 			"is not a session id or is over %d bytes, a role or a session named twice and an empty session are each "+
 			"400 INVALID_ROLE_HOLDER, and nothing is stored. The session of an ended claim keeps its role until the "+
-			"daemon's next publication lands, and its process can still run in that window. 404 ISSUE_NOT_FOUND for "+
-			"an issue that does not exist, once its rule admits the writer.", maxRoleHolderSessionBytes, issueRoleHoldersText, issueRoleHolderRevisionText, maxRoleHolderSessionBytes),
+			"daemon's next publication lands, and its process can still run in that window. 403 PROJECT_SCOPE for "+
+			"an issue that does not exist: the writer's broker token names its project, and the write resolves to none.", maxRoleHolderSessionBytes, issueRoleHoldersText, issueRoleHolderRevisionText, maxRoleHolderSessionBytes),
 		Handler:                (&server{Server: s}).putIssueRoleHoldersV2,
 		AuthorizeStoredSuccess: (&server{Server: s}).authorizeStoredRoleHolders,
 		Resource:               "role-holder-set", Kind: core.KindSingletonForAPI,
