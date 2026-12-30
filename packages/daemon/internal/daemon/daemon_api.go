@@ -117,6 +117,7 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 	if workflow != nil {
 		state.flowReasons = workflow.flowReadingReasons
 		state.flowVersion = workflow.flowSnapshotVersion
+		state.childWaits = workflow.admission.SuppressImplicitChildWaits
 	}
 	var workerStream http.Handler
 	tlsEnabled := cfg.APITLSRequested()
