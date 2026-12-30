@@ -23,6 +23,8 @@ type repositoryGitHub struct {
 	defaultBranch string
 	fullName      string
 	authorized    []string
+	started       chan struct{}
+	retryAfter    string
 	release       chan struct{}
 }
 
@@ -37,10 +39,16 @@ func newRepositoryGitHub(t *testing.T, defaultBranch string) *repositoryGitHub {
 		g.reads.Add(1)
 		g.mu.Lock()
 		g.authorized = append(g.authorized, r.Header.Get("Authorization"))
-		status, branch, release, fullName := g.status, g.defaultBranch, g.release, g.fullName
+		status, branch, started, release, fullName, retryAfter := g.status, g.defaultBranch, g.started, g.release, g.fullName, g.retryAfter
 		g.mu.Unlock()
+		if started != nil {
+			started <- struct{}{}
+		}
 		if release != nil {
 			<-release
+		}
+		if retryAfter != "" {
+			w.Header().Set("Retry-After", retryAfter)
 		}
 		w.WriteHeader(status)
 		if status != http.StatusOK {
@@ -50,7 +58,7 @@ func newRepositoryGitHub(t *testing.T, defaultBranch string) *repositoryGitHub {
 		if fullName == "" {
 			fullName = "acme/widgets"
 		}
-		_, _ = io.WriteString(w, `{"full_name":"`+fullName+`","default_branch":"`+branch+`"}`)
+		_, _ = io.WriteString(w, `{"id":541,"full_name":"`+fullName+`","default_branch":"`+branch+`"}`)
 	}})
 	return g
 }
@@ -59,6 +67,42 @@ func (g *repositoryGitHub) answer(status int) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.status = status
+}
+
+func (g *repositoryGitHub) pauseNextRead(t *testing.T, status int, branch, retryAfter string) (<-chan struct{}, func()) {
+	t.Helper()
+	started, release := make(chan struct{}, 1), make(chan struct{})
+	g.mu.Lock()
+	g.status, g.defaultBranch, g.retryAfter = status, branch, retryAfter
+	g.started, g.release = started, release
+	g.mu.Unlock()
+	resume := sync.OnceFunc(func() {
+		g.mu.Lock()
+		g.started, g.release = nil, nil
+		g.mu.Unlock()
+		close(release)
+	})
+	t.Cleanup(resume)
+	return started, resume
+}
+
+func TestNamedDefaultBranchDoesNotReadAgainAfterTenMinutes(t *testing.T) {
+	t.Parallel()
+	github := newRepositoryGitHub(t, "trunk")
+	clock := time.Now()
+	branches := newDefaultBranches(roleTokens{}, nil, github.url, defaultBranchTTL, func() time.Time { return clock })
+	repo := ghrepo.MustParse("acme/widgets")
+
+	for range 2 {
+		got, err := branches.Named(t.Context(), repo)
+		if err != nil || got.DefaultBranch != "trunk" {
+			t.Fatalf("Named = %+v, %v; want trunk", got, err)
+		}
+		clock = clock.Add(11 * time.Minute)
+	}
+	if reads := github.reads.Load(); reads != 1 {
+		t.Fatalf("two named reads eleven minutes apart asked GitHub %d times, want once", reads)
+	}
 }
 
 func TestDefaultBranchesReadsGitHubOncePerTTL(t *testing.T) {

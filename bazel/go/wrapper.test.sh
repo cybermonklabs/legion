@@ -7,8 +7,8 @@ work=$(mktemp -d "${TEST_TMPDIR:-/tmp}/wrapper.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 
 mkdir "$work/clock" "$work/outputs"
-mkfifo "$work/ready" "$work/hold"
-exec 3<>"$work/ready" 4<>"$work/hold"
+mkfifo "$work/ready"
+exec 3<>"$work/ready"
 export WRAPPER_TEST_WORK=$work
 cat > "$work/inner" <<'SH'
 #!/usr/bin/env bash
@@ -35,12 +35,13 @@ SH
 cat > "$work/late-inner" <<'SH'
 #!/usr/bin/env bash
 bash -c '
+sleep infinity &
 trap '\''printf "child-term\\n" > "$WRAPPER_TEST_WORK/child"; exit 0'\'' TERM
 printf "ready\n" >&3
-read -r -u 4
+wait "$!"
 ' &
 child=$!
-trap 'printf "%s\n" after-term; wait "$child"; exit 2' TERM
+trap 'printf "%s\n" after-term; wait "$child"; exit 3' TERM
 printf '%s\n' before-term
 printf 'ready\n' >&3
 wait "$child"
@@ -65,7 +66,7 @@ diff -r "$work/timeout-21/casecap" "$work/timeout-1/casecap"
 TEST_UNDECLARED_OUTPUTS_DIR=$work/outputs setsid "$wrapper" --check "$work/check" "$work/late-inner" > "$work/out" &
 outer=$!
 if ! read -r -t 5 -u 3 || ! read -r -t 5 -u 3; then
-  kill -TERM -- "-$outer" 2>/dev/null || true
+  kill -KILL -- "-$outer" "$outer" 2>/dev/null || true
   wait "$outer" || true
   echo 'inner and its child did not both become ready' >&2
   exit 1
@@ -73,7 +74,7 @@ fi
 kill -TERM -- "-$outer"
 status=0
 wait "$outer" || status=$?
-[ "$status" = 2 ]
+[ "$status" = 3 ]
 printf '%s\n' before-term after-term > "$work/expected"
 cmp "$work/expected" "$work/out"
 cmp "$work/expected" "$work/outputs/inner.log"

@@ -706,6 +706,32 @@ func TestASessionTheServerAcceptsIsChargedOnEveryPathThatAcceptsIt(t *testing.T)
 		})
 	}
 
+	t.Run("a personal token repeats a step of the command that a broker token's session ran, and sends two that are refused", func(t *testing.T) {
+		rig := newRig(t)
+		broker := testserver.NewBrokerTokenRigOn(t, rig.options)
+		issue := apitest.CreateInteractionIssue(t, broker.Handler, "ACT", "Two credentials of one person run one command", "A spec")
+		caller := testserver.NewBrokerCaller(t)
+		const token = "a-dev-box-token-whose-command-is-repeated"
+		broker.Broker.Says(token, apitest.PersonScopedTokenAnswer(caller.Jkt))
+		personal := apitest.MintPersonalToken(t, broker.Handler, apitest.BrokerTestPerson, apitest.ActingTokenName, nil)
+		path := "/api/v2/asks/" + testserver.OpenAskAs(t, broker.Handler, issue.Key, "session-asking", "Which option?") + "/state"
+		body := map[string]any{"state": "answered", "selected": []string{"Yes"}, "expected_edited_at": nil, "actor": provenActor}
+		step := func(req *http.Request, digit string) *http.Request {
+			req.Header.Set("Idempotency-Key", "a-step-that-two-credentials-send")
+			req.Header.Set(contracts.DispatchInvocationIDHeader, "a-command-that-two-credentials-run")
+			req.Header.Set(contracts.DispatchInvocationDigestHeader, strings.Repeat(digit, 64))
+			return req
+		}
+		ran := apitest.MeasureCharges(broker.Handler, rig.logged, rig.charged, "session", http.StatusOK)
+		ran.Send(t, step(caller.Presenting(t, http.MethodPut, path, token, body), "a"), apitest.BrokerTestSession)
+		ran.Send(t, step(jsonRequest(t, http.MethodPut, path, personal.Token, body), "a"), apitest.BrokerTestSession)
+		refused := apitest.MeasureCharges(broker.Handler, rig.logged, rig.charged, "token", http.StatusUnprocessableEntity)
+		refused.Send(t, step(jsonRequest(t, http.MethodPut, path, personal.Token, body), "b"), personal.ID)
+		changed := maps.Clone(body)
+		changed["selected"] = []string{"No"}
+		refused.Send(t, step(jsonRequest(t, http.MethodPut, path, personal.Token, changed), "a"), personal.ID)
+	})
+
 	t.Run("a repeat answered KEY_IN_FLIGHT after its run committed, and KEY_COMMITTED once the lease lapsed", func(t *testing.T) {
 		rig := newRig(t)
 		rig.options.Store = tracedStore(t, settleNeverLands{})
