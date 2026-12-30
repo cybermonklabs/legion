@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -37,12 +38,18 @@ const keptOutput = 8000
 //
 // A person's stop also ends each subagent (codex-acp 2.18.0 on ACP version 1), which Codex does not tell the
 // model, and the command that the model waits for, maybe only after the turn. That one starts no turn.
+//
+// When Codex dies, codex-acp lives on and starts it again with the next request. It then says unknown of each
+// subagent, and ends the turn that runs with an error of its own. It says nothing of the commands. So when
+// the agent is idle and no subagent runs, nobody hears of it.
 type jobs struct {
 	active   bool
 	turns    int
 	commands map[acp.ToolCallId]*command
 	children map[acp.SessionId]*child
 	knows    func(agent, thread string, since time.Time, ends int) bool
+	// died is set when Codex died, until Update has said so.
+	died bool
 }
 
 type command struct {
@@ -50,6 +57,13 @@ type command struct {
 	turn   int
 	output output
 }
+
+func (c *command) job(call acp.ToolCallId) agentrun.Job {
+	return agentrun.Job{ID: "job:" + string(call), Name: "command `" + c.title + "`"}
+}
+
+// outlasts says whether the turn that started the command is over.
+func (j *jobs) outlasts(c *command) bool { return !j.active || j.turns > c.turn }
 
 // child is a subagent. Since is the start of its first task in this run of the program, and began that of
 // its last one. Ends counts the tasks that ended by themselves.
@@ -59,6 +73,42 @@ type child struct {
 	since   time.Time
 	began   time.Time
 	ends    int
+}
+
+func (c *child) job(session acp.SessionId) agentrun.Job {
+	job := agentrun.Job{ID: fmt.Sprintf("job:%s#%d", session, c.began.UnixMilli()), Name: "subagent " + thread(session)}
+	if c.title != "" {
+		job.Name = fmt.Sprintf("subagent %q (%s)", c.title, thread(session))
+	}
+	return job
+}
+
+func thread(session acp.SessionId) string {
+	return string(session[strings.LastIndexByte(string(session), ':')+1:])
+}
+
+func (j *jobs) background() []agentrun.Job {
+	var all []agentrun.Job
+	for call, c := range j.commands {
+		if j.outlasts(c) {
+			all = append(all, c.job(call))
+		}
+	}
+	for session, c := range j.children {
+		if c.running {
+			all = append(all, c.job(session))
+		}
+	}
+	slices.SortFunc(all, func(a, b agentrun.Job) int { return strings.Compare(a.ID, b.ID) })
+	return all
+}
+
+// die forgets what the dead Codex had: its jobs, and the results that it had still to bring.
+func (j *jobs) die() {
+	j.died, j.commands = true, nil
+	for session, c := range j.children {
+		j.children[session] = &child{title: c.title}
+	}
 }
 
 // output keeps the end of a text that comes in pieces.
@@ -174,8 +224,10 @@ func (j *jobs) read(update acpclient.Update) []agentrun.Job {
 		delete(j.commands, u.Call)
 		// Codex gives the code -1 to a command that it ended itself, as at a person's stop.
 		stopped := end.Code != nil && *end.Code == -1
-		if !stopped && (!j.active || j.turns > c.turn) {
-			return []agentrun.Job{{ID: "job:" + string(u.Call), Name: "command `" + c.title + "`", Blocks: said(c.result(*end))}}
+		if !stopped && j.outlasts(c) {
+			job := c.job(u.Call)
+			job.Blocks = said(c.result(*end))
+			return []agentrun.Job{job}
 		}
 	case "subagent_update":
 		return j.subagent(update.SessionID, u.Session, u.Title, u.State)
@@ -212,13 +264,11 @@ func (j *jobs) subagent(agent, session acp.SessionId, title string, state *child
 			c.running, c.began = true, time.Now()
 			c.since = cmp.Or(c.since, c.began)
 		}
+	case c.running && state.State == "unknown":
+		j.die()
 	case c.running:
 		c.running = false
-		thread := string(session[strings.LastIndexByte(string(session), ':')+1:])
-		job := agentrun.Job{ID: fmt.Sprintf("job:%s#%d", session, c.began.UnixMilli()), Name: "subagent " + thread}
-		if c.title != "" {
-			job.Name = fmt.Sprintf("subagent %q (%s)", c.title, thread)
-		}
+		job := c.job(session)
 		if state.StopReason == "cancelled" {
 			job.Quiet = true
 			return []agentrun.Job{job}
@@ -229,7 +279,7 @@ func (j *jobs) subagent(agent, session acp.SessionId, title string, state *child
 			how += ": " + state.Error.Message
 		}
 		job.Untold = func() []acp.ContentBlock {
-			if j.knows(string(agent), thread, since, ends) {
+			if j.knows(string(agent), thread(session), since, ends) {
 				return nil
 			}
 			// wait_agent gives no text itself, as list_agents does, and some models let it wait for an hour.

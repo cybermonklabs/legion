@@ -29,7 +29,11 @@ func (r *runner) heard(signal Signal) {
 	if r.deaf {
 		return
 	}
-	if len(signal.Ended) > 0 {
+	if signal.ofJobs() {
+		if signal.Died {
+			r.cut, r.dead = append(r.cut, r.cutOff(r.running...)...), true
+			r.notify()
+		}
 		for _, job := range signal.Ended {
 			r.add(job)
 		}
@@ -303,6 +307,7 @@ func (r *runner) saveEnd(t *turn) error {
 	if ending.Reason == launcherwire.EndReasonFailed && t.kind != journal.KindCompact {
 		ending.NextTry = r.nextTry(ending.Error)
 	}
+	r.saveRunning()
 	end, err := r.journal.EndTurn(t.id, ending, t.keys, r.calls.open()...)
 	if err := r.failure(err); err != nil && !errors.Is(err, journal.ErrNoNewTry) {
 		return err

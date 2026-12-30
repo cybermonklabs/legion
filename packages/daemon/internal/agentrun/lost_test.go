@@ -1,0 +1,284 @@
+package agentrun_test
+
+import (
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/sjawhar/envoy/launcherwire"
+	"github.com/sjawhar/legion/daemon/internal/agentrun/agentruntest"
+)
+
+const (
+	began   = "The program that runs you ended, and was started again."
+	ran     = "\n\nThese background jobs of yours still ran then. They ended with it, and their results are not known:\n"
+	done    = "\n\nThese background jobs of yours had ended before, and their results may not have reached you:\n"
+	advice  = "\n\nLook at what each job did, or start it again if you still need it."
+	promise = "Your background job One ended. Its result is still to come."
+)
+
+// starts plays a turn that leaves these jobs running.
+func (r *rig) starts(names ...string) {
+	r.t.Helper()
+	play := r.agent.Play
+	r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+		r.jobsRun(names...)
+		return turn.Reply("Started.")
+	}
+	r.turn("m-start", "Start them.").next()
+	pass(time.Minute)
+	r.agent.Play = play
+}
+
+func wantTexts(t *testing.T, r *rig, want ...string) {
+	t.Helper()
+	if got := r.prompts(); !slices.Equal(got, want) {
+		t.Fatalf("the prompts are %q, want %q", got, want)
+	}
+}
+
+// The agent can wait for a job that ran when the program died, and nothing else would wake it.
+func TestTheJobsThatRanWhenTheProgramDiedAreToldOnce(t *testing.T) {
+	t.Parallel()
+	for name, dies := range map[string]func(*rig){
+		"with the launcher": (*rig).dies,
+		"under the launcher": func(r *rig) {
+			r.crash()
+			r.launch()
+		},
+		"while the launcher and its adapter live on": func(r *rig) {
+			r.agent.Send(map[string]any{"sessionUpdate": "session_info_update", "_meta": map[string]any{"died": true}})
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				r := withJobs(t)
+				r.launch()
+				r.starts("One", "Two")
+				wantHeld(t, r, "job:One", "job:Two")
+				dies(r)
+				pass(time.Hour)
+				wantTexts(t, r, "Start them.", began+ran+"\n- job One\n- job Two"+advice)
+				wantHeld(t, r)
+				r.dies()
+				pass(time.Hour)
+				wantPrompts(t, r, "Start them.", "still ran then")
+			})
+		})
+	}
+}
+
+func TestASecondDeathBeforeTheAgentReadsOfTheFirstBringsTheSameMessage(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := withJobs(t)
+		r.launch()
+		r.starts("One")
+		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome { return turn.Hold() }
+		r.dies()
+		pass(time.Minute)
+		r.agent.Play = nil
+		r.dies()
+		pass(time.Hour)
+		message := began + ran + "\n- job One" + advice
+		if got := r.agent.Shown(r.opened); len(got) != 3 || got[0] != "Start them." || !strings.Contains(got[1], "was interrupted") || got[2] != message {
+			t.Fatalf("the conversation shows %q, want the message about the turn and then once %q", got, message)
+		}
+		wantHeld(t, r)
+	})
+}
+
+func TestTheDeathInATurnGoesIntoThatTurn(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := withJobs(t)
+		r.agent.Steering = true
+		r.launch()
+		r.starts("One")
+		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+			turn.Show()
+			r.jobsRun("One", "Two")
+			r.agent.Send(map[string]any{"sessionUpdate": "session_info_update", "_meta": map[string]any{"died": true}})
+			turn.Say("I read: " + <-turn.Steers())
+			return agentruntest.Outcome{}
+		}
+		r.turn("m-1", "Do it.").next()
+		pass(time.Hour)
+		wantTexts(t, r, "Start them.", "Do it.")
+		wantShown(t, r, began+ran+"\n- job One\n- job Two"+advice, 1)
+		wantHeld(t, r)
+	})
+}
+
+// A restart in the turn after the death finds in the journal what the agent did not read yet.
+func TestAJobThatRanIsNotForgottenWhenATurnEndsBeforeTheAgentReadsOfIt(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := withJobs(t)
+		r.launch()
+		r.starts("One")
+		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+			turn.Show()
+			return turn.Hold()
+		}
+		turn := r.turn("m-1", "Do it.").next().(launcherwire.TurnStarted).Turn
+		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome { return turn.Hold() }
+		r.agent.Send(map[string]any{"sessionUpdate": "session_info_update", "_meta": map[string]any{"died": true}})
+		pass(time.Minute)
+		wantStop(t, r.stopTurn(turn).next(), launcherwire.StopOutcomeStopped)
+		pass(time.Minute)
+		wantHeld(t, r, "job:One")
+	})
+}
+
+// A stop can end a command after the turn, and the program says no end of it.
+func TestAJobThatEndedUnsaidIsNotToldAsLost(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := withJobs(t)
+		r.launch()
+		r.starts("One")
+		r.jobsRun()
+		pass(time.Second)
+		wantHeld(t, r)
+		r.dies()
+		pass(time.Hour)
+		wantTexts(t, r, "Start them.")
+	})
+}
+
+func TestAJobThatEndsInItsTurnWritesNothingToTheJournal(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := withJobs(t)
+		r.launch()
+		file := func() os.FileInfo {
+			info, err := os.Stat(filepath.Join(r.settings.Journal, "state.json"))
+			if err != nil {
+				t.Error(err)
+			}
+			return info
+		}
+		var before, after os.FileInfo
+		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+			turn.Show()
+			time.Sleep(time.Minute)
+			before = file()
+			r.jobsRun("One")
+			time.Sleep(time.Minute)
+			r.jobsRun()
+			time.Sleep(time.Minute)
+			after = file()
+			return agentruntest.Outcome{}
+		}
+		r.turn("m-1", "Do it.").next()
+		pass(time.Hour)
+		if !os.SameFile(before, after) { // Each save puts a new file in the place of the old one.
+			t.Error("the journal was written for a job that ended in its turn")
+		}
+		wantHeld(t, r)
+	})
+}
+
+// The line that a subagent ended is not its result. Codex has that only in its memory until the model's next
+// tool call.
+func TestAResultThatOnlyTheProgramHadIsToldAsLostAfterADeath(t *testing.T) {
+	t.Parallel()
+	for name, dies := range map[string]func(*rig){
+		"with the launcher": (*rig).dies,
+		"while the launcher and its adapter live on": func(r *rig) {
+			r.agent.Send(map[string]any{"sessionUpdate": "session_info_update", "_meta": map[string]any{"died": true}})
+		},
+	} {
+		for when, idle := range map[string]bool{"after the agent read that it is still to come": true, "in a turn, before that": false} {
+			t.Run(name+", "+when, func(t *testing.T) {
+				t.Parallel()
+				synctest.Test(t, func(t *testing.T) {
+					r, s := scripted(t)
+					s.untold.Store(promise)
+					r.launch()
+					r.starts("One")
+					want := []string{"Start them.", promise}
+					if !idle {
+						want[1] = "Do it."
+						r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+							turn.Show()
+							return turn.Hold()
+						}
+						r.turn("m-1", "Do it.").next()
+					}
+					r.sendJob(map[string]any{"id": "job:One", "name": "job One", "untold": true})
+					pass(time.Minute)
+					wantTexts(t, r, want...)
+					wantHeld(t, r, "job:One")
+					dies(r)
+					r.agent.Play = nil
+					pass(time.Minute)
+					if turn := r.daemon.last().Turn; turn != "" {
+						wantStop(t, r.stopTurn(turn).next(), launcherwire.StopOutcomeStopped)
+					}
+					pass(time.Hour)
+					got := r.prompts()
+					if last := got[len(got)-1]; last != began+done+"\n- job One"+advice {
+						t.Fatalf("the last prompt is %q, want that the result may be lost", last)
+					}
+					if said := len(got) - len(slices.DeleteFunc(slices.Clone(got), func(prompt string) bool { return prompt == promise })); idle && said != 1 || !idle && said != 0 {
+						t.Errorf("the prompts %q promise the result %d times", got, said)
+					}
+					wantHeld(t, r)
+				})
+			})
+		}
+	}
+}
+
+// Only what the dead program had is lost. The launcher itself has the result of a command.
+func TestAResultThatTheLauncherHasOutlivesTheProgram(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r, s := scripted(t)
+		r.launch()
+		r.starts("Two")
+		finish := make(chan struct{})
+		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+			if turn.Text() == "Do it." {
+				turn.Show()
+				turn.Until(finish)
+				return agentruntest.Outcome{}
+			}
+			return turn.Reply("Done.")
+		}
+		r.turn("m-1", "Do it.").next()
+		r.jobEnds("job:call_1", result)
+		r.sendJob(map[string]any{"id": "job:One", "name": "job One", "untold": true}) // The model has this result.
+		s.untold.Store("")
+		r.agent.Send(map[string]any{"sessionUpdate": "session_info_update", "_meta": map[string]any{"died": true}})
+		pass(time.Minute)
+		close(finish)
+		pass(time.Hour)
+		wantTexts(t, r, "Start them.", "Do it.", result, began+ran+"\n- job Two"+advice)
+		wantHeld(t, r)
+	})
+}
+
+func TestAnotherConversationHearsNothingOfTheJobs(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := withJobs(t)
+		r.launch()
+		r.starts("One")
+		if err := r.end(); err != nil {
+			t.Fatal(err)
+		}
+		r.opened = ""
+		r.launch()
+		pass(time.Hour)
+		wantPrompts(t, r, "Start them.")
+		wantHeld(t, r)
+	})
+}

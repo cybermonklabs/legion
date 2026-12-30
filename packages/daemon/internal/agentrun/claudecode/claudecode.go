@@ -83,6 +83,10 @@ func (c *Claude) Skills() (host, directory string) {
 // Capabilities declare nothing beyond ACP's defaults.
 func (c *Claude) Capabilities() acp.ClientCapabilities { return acp.ClientCapabilities{} }
 
+// Background gives no job. When Claude Code opens the conversation again, it tells the agent itself which of
+// its background jobs did not end.
+func (c *Claude) Background() []agentrun.Job { return nil }
+
 // Command starts the adapter, which starts Claude Code when the conversation opens.
 func (c *Claude) Command() agentrun.Command {
 	env := slices.DeleteFunc(slices.Clone(c.settings.Environment), func(entry string) bool {

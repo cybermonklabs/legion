@@ -463,10 +463,106 @@ func TestTheUpdatesOfASubagentAreNested(t *testing.T) {
 	}
 }
 
-func TestCodexIsAskedForTheSessionsOfItsSubagents(t *testing.T) {
+func ids(jobs []agentrun.Job) []string {
+	var all []string
+	for _, job := range jobs {
+		all = append(all, job.ID)
+	}
+	return all
+}
+
+// The ID and the name of a job that runs are those of its end, so that the runner can put one in the place of
+// the other.
+func TestTheJobsThatRunOnAreThoseWhoseEndsCome(t *testing.T) {
 	t.Parallel()
 	program, _ := prepare(t)
-	if program.Capabilities().Subagents == nil {
-		t.Error("the launcher does not ask Codex for the sessions of its subagents, so their ends do not come")
+	hear := func(lines ...string) []agentrun.Job { return ended(program, updates(t, lines...)) }
+	hear(status("active"), command("call_1", "make"), command("call_2", "ls"), exit("call_2", "0", "null"))
+	if got := ids(program.Background()); len(got) != 0 {
+		t.Errorf("%q run on, and their turn is not over", got)
 	}
+	hear(subagent(helper, runs), status("idle"))
+	on := program.Background()
+	hear(status("active"), command("call_3", "sleep 300"))
+	if got := ids(program.Background()); !slices.Equal(got, ids(on)) {
+		t.Errorf("in the next turn %q run on, want %q", got, ids(on))
+	}
+	got := hear(exit("call_1", "0", "null"), subagent(helper, done))
+	slices.SortFunc(got, func(a, b agentrun.Job) int { return strings.Compare(a.ID, b.ID) })
+	if len(on) != 2 || !slices.EqualFunc(on, got, func(a, b agentrun.Job) bool { return a.ID == b.ID && a.Name == b.Name }) {
+		t.Errorf("%+v ran on, and the ends of %+v came", on, got)
+	}
+	if left := ids(program.Background()); len(left) != 0 {
+		t.Errorf("%q still run on", left)
+	}
+}
+
+// codex-acp ends the turn that runs with an error of its own when Codex dies, and says unknown of each
+// subagent, also of one that ended before. That one alone can also have left Codex's memory.
+func TestTheDeathOfCodexIsSaidOnceAndTakesItsJobs(t *testing.T) {
+	t.Parallel()
+	const unknown = `{"state":"unknown"}`
+	fails := func(code int) func(*codex.Codex) {
+		return func(program *codex.Codex) {
+			program.Ending(acp.PromptResponse{}, &acp.RequestError{Code: code, Message: "error"})
+		}
+	}
+	for name, tc := range map[string]struct {
+		before []string
+		fails  func(*codex.Codex)
+		after  []string
+		died   bool
+	}{
+		"in a turn":                               {[]string{status("active")}, fails(1001), []string{status("active")}, true},
+		"while a subagent runs":                   {nil, fails(0), []string{subagent(helper, unknown)}, true},
+		"another error of a turn":                 {[]string{status("active")}, fails(-32603), []string{status("active")}, false},
+		"a subagent that ended leaves the memory": {[]string{subagent(helper, done)}, fails(0), []string{subagent(helper, unknown)}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			program, _ := prepare(t)
+			ended(program, updates(t, slices.Concat([]string{status("active"), command("call_1", "make"), subagent(helper, runs), status("idle")}, tc.before)...))
+			tc.fails(program)
+			var died []bool
+			for _, u := range updates(t, append(tc.after, status("idle"))...) {
+				died = append(died, program.Update(u).Died)
+			}
+			if want := []bool{tc.died, false}; !slices.Equal(died, want) {
+				t.Fatalf("the updates say %v that Codex died, want %v", died, want)
+			}
+			if runs := len(program.Background()) > 0; runs == tc.died {
+				t.Errorf("a job runs on: %t, and Codex died: %t", runs, tc.died)
+			}
+			if got := ended(program, updates(t, exit("call_1", "0", "null"))); len(got) > 0 == tc.died {
+				t.Errorf("the end of the command gives %+v, and Codex died: %t", got, tc.died)
+			}
+		})
+	}
+}
+
+// The results that came before the death of Codex do not count for a subagent that works again after it.
+func TestAfterTheDeathOfCodexASubagentCountsFromAnew(t *testing.T) {
+	t.Parallel()
+	program, settings := prepare(t)
+	ended(program, updates(t, status("active"), subagent(helper, runs), status("idle"), subagent(helper, done)))
+	program.Ending(acp.PromptResponse{}, &acp.RequestError{Code: 1001})
+	time.Sleep(2 * time.Millisecond)
+	got := ended(program, updates(t, status("active"), subagent(helper, runs), status("idle"), subagent(helper, done)))
+	child, result, answered, _ := kept(time.Now().Add(time.Minute))
+	keep(t, settings, "rollout-2026-12-30T05-40-06-01a2c651-0368-7912-9598-5511a953b97f.jsonl", child)
+	keep(t, settings, "rollout-2026-12-30T05-36-53-"+root+".jsonl", result, answered)
+	if len(got) != 1 {
+		t.Fatalf("got %+v, want one end", got)
+	}
+	if said := text(got[0].Untold()); said != "" {
+		t.Errorf("the launcher says %q, and the model has the only result that can come", said)
+	}
+}
+
+func TestTheEndOfAFailedSubagentNamesItsError(t *testing.T) {
+	t.Parallel()
+	program, _ := prepare(t)
+	got := ended(program, updates(t, status("active"), subagent(helper, runs), status("idle"),
+		subagent(helper, `{"state":"idle","stopReason":"refusal","error":{"message":"no credits"}}`)))
+	check(t, got, []want{{"job:" + helper + "#", []string{"(refusal: no credits)"}}})
 }

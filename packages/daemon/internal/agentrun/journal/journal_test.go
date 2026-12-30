@@ -222,18 +222,22 @@ func TestAHeldJobStaysUntilItIsReleasedOrTheConversationChanges(t *testing.T) {
 			t.Errorf("%s: Held = %+v, want %+v", when, got, want)
 		}
 	}
-	first := Held{ID: "job:call_1", Name: "command `make`"}
-	second := Held{ID: "job:call_2", Name: `subagent "Look" (thread-2)`, Quiet: true}
-	third := Held{ID: "job:call_3", Name: strings.Repeat("é", 300)}
-	r.must(r.Hold(first))
-	r.must(r.Hold(second))
-	r.must(r.Hold(third))
-	r.must(r.Hold(first))
+	first := Held{ID: "job:call_1", Name: "command `make`", State: HeldRuns}
+	second := Held{ID: "job:call_2", Name: `subagent "Look" (thread-2)`, State: HeldStopped}
+	third := Held{ID: "job:call_3", Name: strings.Repeat("é", 300), State: HeldEnded}
+	r.must(r.Runs([]Held{{ID: "job:call_0", Name: "command `ls`", State: HeldRuns}, first}))
+	r.must(r.Hold(second, third))
+	r.must(r.Runs([]Held{first}))
 	third.Name = strings.Repeat("é", 200)
 	r.reopen()
-	want("after a reopen", first, second, third)
+	want("after a reopen", second, third, first)
+	first.State = HeldEnded
+	r.must(r.Hold(first))
+	r.must(r.Runs(nil))
+	want("after a job that ran has ended", second, third, first)
+	r.must(r.Hold(second))
 	r.Held()[0] = Held{ID: "changed"}
-	want("after a change of an answer", first, second, third)
+	want("after a change of an answer", second, third, first)
 	r.must(r.Release("job:call_1", "job:call_3"))
 	r.reopen()
 	want("after a release", second)

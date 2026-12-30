@@ -127,7 +127,7 @@ func run(ctx context.Context, settings Settings, program Program, host Host, dae
 		lost:     make(chan error, 1),
 	}
 	if held, known := kept.Conversation(); known && held.ID == settings.Conversation {
-		r.items = r.lostItems()
+		r.items = r.heldItems()
 	}
 	r.hub = acphub.New(filepath.Dir(settings.Journal), asked{r}, settings.Log)
 	err = r.run(ctx, listener, clients)
@@ -171,6 +171,9 @@ type runner struct {
 	untaken      map[string]bool
 	items        []*item
 	inserted     map[string]bool
+	running      []journal.Held
+	cut          []journal.Held
+	dead         bool
 }
 
 func (r *runner) run(ctx context.Context, listener, clients net.Listener) error {

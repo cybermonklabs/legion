@@ -43,8 +43,8 @@ type Settings struct {
 	ToolServers []acp.McpServer
 }
 
-// Codex is Codex behind its adapter, for one run. The runner calls its Update and Nested one at a
-// time.
+// Codex is Codex behind its adapter, for one run. The runner calls its Update, Nested, Background and Ending
+// one at a time.
 type Codex struct {
 	settings Settings
 	roleText string
@@ -161,11 +161,17 @@ func (c *Codex) Takes(block acp.ContentBlock) bool {
 	}
 }
 
-// Update gives the result of a background job that ended after the turn that started it. No turn
-// begins or ends with an update.
+// Update gives the result of a background job that ended after the turn that started it, and says that Codex
+// died. No turn begins or ends with an update.
 func (c *Codex) Update(update acpclient.Update) agentrun.Signal {
-	return agentrun.Signal{Ended: c.jobs.read(update)}
+	ended := c.jobs.read(update)
+	died := c.jobs.died
+	c.jobs.died = false
+	return agentrun.Signal{Ended: ended, Died: died}
 }
+
+// Background gives the commands and subagents that run.
+func (c *Codex) Background() []agentrun.Job { return c.jobs.background() }
 
 // Extension has nothing to say: codex-acp sends no notification of its own that starts or ends a turn.
 func (c *Codex) Extension(string, json.RawMessage) agentrun.Signal { return agentrun.Signal{} }
@@ -188,6 +194,9 @@ func (c *Codex) Ending(response acp.PromptResponse, failure error) journal.Endin
 	switch {
 	case failure != nil:
 		ending.Reason, ending.Error = launcherwire.EndReasonFailed, turnError(failure)
+		if refused, answered := errors.AsType[*acp.RequestError](failure); answered && refused.Code == codexUnavailable {
+			c.jobs.die()
+		}
 	case response.StopReason == acp.StopReasonCancelled:
 		ending.Reason = launcherwire.EndReasonStopped
 	default:

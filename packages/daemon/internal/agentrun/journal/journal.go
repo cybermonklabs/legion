@@ -185,14 +185,30 @@ func short(title string) string {
 	return title
 }
 
-// Held is a background job of the agent that ended, while the conversation does not show its end yet. The
-// journal keeps no result of it: after a restart, the launcher can only say that the result may be lost.
-// Name is cut at 200 characters. Quiet says that a person's stop ended the job, so that it has no result.
+// Held is a background job of the agent whose end the conversation does not show yet. The journal keeps no
+// result of it: after a restart, the launcher can only say that the result may be lost. Name is cut at 200
+// characters.
 type Held struct {
-	ID    string `json:"id"`
-	Name  string `json:"name"`
-	Quiet bool   `json:"quiet,omitempty"`
+	ID    string    `json:"id"`
+	Name  string    `json:"name"`
+	State HeldState `json:"state"`
 }
+
+// HeldState is where a held job stands.
+type HeldState string
+
+const (
+	// HeldRuns is a job that runs on after its turn.
+	HeldRuns HeldState = "runs"
+	// HeldCut is a job that ran when the agent program died.
+	HeldCut HeldState = "cut"
+	// HeldEnded is a job that ended, and the launcher has its result.
+	HeldEnded HeldState = "ended"
+	// HeldUntold is a job that ended, and only the memory of the agent program has its result.
+	HeldUntold HeldState = "untold"
+	// HeldStopped is a job that a person's stop ended, so that it has no result.
+	HeldStopped HeldState = "stopped"
+)
 
 // End is the recorded end of a turn. Conversation and Run are the ones of the turn, also when the
 // agent has another conversation or run now. Number counts the ends of that conversation from 1.
@@ -340,18 +356,35 @@ func (j *Journal) SetConversation(conversation Conversation) error {
 	})
 }
 
-// Hold records that the launcher holds the end of this job. A job with the same ID stays as it is.
-func (j *Journal) Hold(job Held) error {
+// Hold records these jobs, each in the place of one with the same ID.
+func (j *Journal) Hold(jobs ...Held) error {
 	return j.change(func(s *state, _ time.Time) error {
-		if !slices.ContainsFunc(s.Held, func(held Held) bool { return held.ID == job.ID }) {
-			job.Name = short(job.Name)
-			s.Held = append(s.Held, job)
-		}
+		s.hold(jobs)
 		return nil
 	})
 }
 
-// Release drops what Hold recorded for these IDs.
+// Runs records that these jobs run on, and that no other one does.
+func (j *Journal) Runs(jobs []Held) error {
+	return j.change(func(s *state, _ time.Time) error {
+		s.Held = slices.DeleteFunc(s.Held, func(held Held) bool { return held.State == HeldRuns })
+		s.hold(jobs)
+		return nil
+	})
+}
+
+func (s *state) hold(jobs []Held) {
+	for _, job := range jobs {
+		job.Name = short(job.Name)
+		if i := slices.IndexFunc(s.Held, func(held Held) bool { return held.ID == job.ID }); i >= 0 {
+			s.Held[i] = job
+		} else {
+			s.Held = append(s.Held, job)
+		}
+	}
+}
+
+// Release drops the jobs with these IDs.
 func (j *Journal) Release(ids ...string) error {
 	return j.change(func(s *state, _ time.Time) error {
 		s.Held = slices.DeleteFunc(s.Held, func(held Held) bool { return slices.Contains(ids, held.ID) })
@@ -359,7 +392,7 @@ func (j *Journal) Release(ids ...string) error {
 	})
 }
 
-// Held gives what Hold recorded and Release did not drop, the oldest first.
+// Held gives the jobs that Hold and Runs recorded and Release did not drop, the oldest first.
 func (j *Journal) Held() []Held {
 	j.mu.Lock()
 	defer j.mu.Unlock()

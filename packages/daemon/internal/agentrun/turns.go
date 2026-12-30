@@ -1,7 +1,6 @@
 package agentrun
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -474,19 +473,20 @@ func (h handler) Update(update acpclient.Update) {
 	}
 	h.mu.Unlock()
 	h.heard(h.program.Update(update))
+	h.runsOn()
 }
 
-// own says whether an update is about the agent itself, and not about a subagent. While the program opens
-// the conversation, the runner knows only the ID that it asked for.
+// own says whether an update is about the agent itself, and not about a subagent. The runner does not know
+// the ID of the conversation while the program opens it.
 func (r *runner) own(update acpclient.Update) bool {
-	conversation := cmp.Or(r.conversation, r.settings.Conversation)
-	return (conversation == "" || string(update.SessionID) == conversation) && !r.program.Nested(update)
+	return (r.conversation == "" || string(update.SessionID) == r.conversation) && !r.program.Nested(update)
 }
 
 func (h handler) Extension(_ context.Context, method string, params json.RawMessage) (any, *acp.RequestError) {
 	h.reading.Lock()
 	defer h.reading.Unlock()
 	h.heard(h.program.Extension(method, params))
+	h.runsOn()
 	return nil, acp.NewMethodNotFound(method)
 }
 
