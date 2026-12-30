@@ -1251,29 +1251,21 @@ func (w *keptRoleWalk) judgeHolder(ctx context.Context, stored bus.StoredMessage
 
 func (w *keptRoleWalk) passOver(ctx context.Context, seq uint64, forwardUnconfirmed bool) (keptCopyLeft, error) {
 	at := w.cursor.at
-	if i := at.PassedAt(seq); i >= 0 && at.Passed[i].ForwardUnconfirmed == forwardUnconfirmed {
+	if at.PassedAt(seq) >= 0 {
 		return keptCopyPassed, nil
 	}
-	if !w.mayPass(seq) {
+	if len(at.Passed) >= roleKeepPassedMax {
+		w.cfg.logger.Warn("listener kept role drain stopped at a copy its holder cannot be given: the lane's list of passed copies is full",
+			slog.String("role", w.lane.role),
+			slog.String("session_id", w.holder),
+			slog.Uint64("sequence", seq),
+			slog.Int("passed", len(at.Passed)))
 		return keptCopyStays, nil
 	}
 	if err := w.cursor.write(ctx, w.cursor.passed(seq, forwardUnconfirmed)); err != nil {
 		return keptCopyStopped, w.writeFailed(err)
 	}
 	return keptCopyPassed, nil
-}
-
-func (w *keptRoleWalk) mayPass(seq uint64) bool {
-	at := w.cursor.at
-	if at.PassedAt(seq) >= 0 || len(at.Passed) < roleKeepPassedMax {
-		return true
-	}
-	w.cfg.logger.Warn("listener kept role drain stopped at a copy its holder cannot be given: the lane's list of passed copies is full",
-		slog.String("role", w.lane.role),
-		slog.String("session_id", w.holder),
-		slog.Uint64("sequence", seq),
-		slog.Int("passed", len(at.Passed)))
-	return false
 }
 
 func (w *keptRoleWalk) end(ctx context.Context, stored bus.StoredMessage, judged keptCopyVerdict) (keptCopyLeft, error) {
