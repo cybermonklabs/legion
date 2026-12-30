@@ -1141,16 +1141,26 @@ func recomputePrivateSearchTextVersions(ctx context.Context, pool *store.Pool, p
 	if err != nil {
 		return err
 	}
-	_, err = pool.Exec(ctx, fmt.Sprintf(`
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	if _, err := tx.Exec(ctx, copyVersionFailureSQL("pg_temp")); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, fmt.Sprintf(`
 		update search_text_versions t
 		set search = case t.kind
 			when 'issue' then issue_search_vector(t.id, t.body,
 				(select %s from public.artifact_versions a
-				 where a.artifact_id = t.spec_artifact_id and a.number = t.spec_version))
+				 where a.artifact_id = t.spec_artifact_id and a.number = t.spec_version and %s))
 			else search_vector('', search_text(t.body))
 		end
-		where %s`, versions.TextOf("a"), where), privateProjects)
-	return err
+		where %s`, versions.TextOf("a"), copyReadable("pg_temp", "a"), where), privateProjects); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
 }
 
 func reseedPrivateDocuments(ctx context.Context, database *store.Store, privateProjects []string) error {
