@@ -705,6 +705,8 @@ test("two runs for the ID are unknown and name no run, because the launcher give
   });
   const answer = await record;
   expect(answer).toEqual(unknown("answer", expect.stringContaining(experiment)));
+  // It is not the answer for no active run, so the two cases stay apart without the reader's words.
+  expect(answer).not.toEqual(await read({ runs: [] }).record);
   // As for no active run: this answer names this ID, and not an ID that this one holds.
   const names = (id: string) =>
     answer.state === "unknown" && answerNamesExperiment(answer.reason, id);
