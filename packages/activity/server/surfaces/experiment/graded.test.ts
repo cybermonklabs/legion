@@ -22,6 +22,7 @@ import {
   type StoreReader,
   StoreResponseError,
 } from "../../sources/store";
+import { timeSplitSql } from "../../sources/time-split-reads";
 import type { SurfaceDependencies } from "../../surface-modules";
 import { gradesSurface, gradesSurfaceOf } from "./grades";
 import { migrations, refresh, routes } from "./index";
@@ -2230,6 +2231,8 @@ test("Experiment refresh uses only scoped objects for grade and merge facts", as
         hash: "1",
       });
     if (sql === issueCoverageSql) yield decode({ markerThrough: null, completeFrom: null });
+    // The store's state sets without the column of facts.
+    if (sql === timeSplitSql.factsColumn()) yield decode({ n: "0" });
   };
   const { db } = openModel(":memory:", migrations);
   db.run(
@@ -2303,4 +2306,23 @@ test("Experiment refresh uses only scoped objects for grade and merge facts", as
       .filter((read) => read.surface === "experiment-issue-time")
       .map(({ sql }) => [...new Set(sql.match(/\bevents\s*\.\s*\w+/gi))])
   ).toEqual([["events.session_issue_time_coverage"]]);
+  // The time split reads each member by its key: here one, with no worker launch, no pull request
+  // and no issue, so no read by issue, project or repository is asked.
+  expect(
+    reads
+      .filter((read) => read.surface === "experiment-time-split")
+      .map(({ sql }) => [...new Set(sql.match(/\b(?:events|transcripts)\s*\.\s*\w+/gi))])
+  ).toEqual([
+    [],
+    ["transcripts.sessions_latest"],
+    ["events.session_state_sets"],
+    ["transcripts.messages"],
+    ["transcripts.messages"],
+    ["transcripts.messages"],
+    ["transcripts.tool_calls"],
+    ["events.tool_call_days_scoped"],
+    ["events.legion_worker_events_public"],
+    ["transcripts.messages"],
+    ["events.dispatch_events_public"],
+  ]);
 });

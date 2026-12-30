@@ -1,0 +1,94 @@
+import { expect, spyOn, test } from "bun:test";
+import { workTimeClassification } from "../../../shared/timeline";
+import { type SurfaceStepContext, surfaceStepBudgetMs } from "../../model";
+import { surfaceGenerationRead } from "../../model/surface-steps";
+import { partsUnknownOf, type SessionInput, splitSession } from "../../model/time-split";
+import type { StoreReader } from "../../sources/store";
+import * as assembly from "../../sources/time-split-assemble";
+import { day, experimentModel, hour } from "./read.fixture";
+import { experimentTimeSplitRefresh } from "./time-split-refresh";
+
+const legionReason = "no Legion launch event for this worker session";
+
+test("a session the experiment's issue ties found by a Legion title is a worker, and with no launch event its waits take T1's Legion reason", async () => {
+  using model = experimentModel();
+  const { db } = model;
+  db.run("DELETE FROM experiment_memberships WHERE session_id NOT IN ('measured', 'no-coverage')");
+  // `measured` is tied to an issue by its Legion title and has no launch event; `no-coverage`
+  // has a launch event and no tie.
+  db.run(
+    `INSERT INTO memberships VALUES ('ACME-1', 'box-1', 'measured', NULL, 'worker', ?, NULL, '["title"]')`,
+    [day.from]
+  );
+  const sessions = ["measured", "no-coverage"];
+  const store: StoreReader = async function* <T>(
+    sql: string,
+    _params: unknown,
+    decode: (row: unknown) => T
+  ) {
+    if (sql.includes("system.columns")) yield decode({ n: "0" });
+    for (const session_id of sessions) {
+      if (sql.includes("transcripts.sessions_latest"))
+        yield decode({
+          host: "box-1",
+          session_id,
+          span_from: String(day.from),
+          span_to: String(day.from + hour),
+          parent_session: null,
+          title: null,
+        });
+      if (sql.includes("events.session_state_sets"))
+        yield decode({
+          host: "box-1",
+          session_id,
+          set_version: "1",
+          classifier_version: workTimeClassification.classifierVersion,
+          classified_from: String(day.from),
+          classified_to: String(day.from + hour),
+          in_window: [["message_wait", day.from, day.from + hour, "unknown", []]],
+        });
+    }
+    if (sql.includes("events.legion_worker_events_public"))
+      yield decode({
+        session: "no-coverage",
+        event_kind: "launch",
+        at_ms: String(day.from),
+        issue_key: "ACME-2",
+        worker_role: "worker",
+      });
+  };
+  const context: SurfaceStepContext = {
+    db,
+    generation: surfaceGenerationRead(db, "experiment_memberships"),
+    last: null,
+    budgetEndsAt: Date.now() + surfaceStepBudgetMs,
+  };
+  const assembled = spyOn(assembly, "assembleSessions");
+  try {
+    const cut = {
+      from: day.from,
+      to: day.from + hour,
+      observedAt: day.from + hour,
+      previous: null,
+    };
+    await experimentTimeSplitRefresh(store).prepare(cut, new AbortController().signal, context);
+    const inputs = new Map(
+      assembled.mock.results.flatMap(({ value }) => [...(value as Map<string, SessionInput>)])
+    );
+    const window = {
+      fromNs: BigInt(day.from) * 1_000_000n,
+      toNs: BigInt(day.from + hour) * 1_000_000n,
+    };
+    const verdict = (session: string) => {
+      const input = inputs.get(JSON.stringify(["box-1", session]));
+      if (input === undefined) throw new Error(`the refresh assembled no input for ${session}`);
+      const idle = partsUnknownOf(splitSession(input, window)).find(({ part }) => part === "idle");
+      return { kind: input.kind, idle: idle?.reason ?? null };
+    };
+    expect(verdict("measured")).toEqual({ kind: "worker", idle: legionReason });
+    // A launch event alone does not make a worker: the ties decide.
+    expect(verdict("no-coverage")).toEqual({ kind: "other", idle: null });
+  } finally {
+    assembled.mockRestore();
+  }
+});

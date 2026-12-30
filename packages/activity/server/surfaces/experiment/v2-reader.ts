@@ -17,6 +17,7 @@ import {
   sessionRowsDetail,
 } from "../../model";
 import { sessionSpans } from "../../model/session-spans";
+import { msText } from "../../model/time-ns";
 import { readWorkNs, type WorkNs, workSumsCurrentSql } from "../../model/work-sums";
 import { ProblemError } from "../../problem";
 import { type Bindings, experimentScopeSql, iso, workNotMeasuredSql } from "../../selection";
@@ -35,6 +36,12 @@ import {
   type WorkGap,
 } from "./read";
 import { hourMs } from "./storage";
+import {
+  readStoredSplits,
+  type SplitMembers,
+  type StoredSplit,
+  summedMembers,
+} from "./time-split-store";
 import { itemGrades } from "./v2-grades";
 import type { CallFacts, ItemFacts, Notices, SessionFacts, SplitFacts, ToolFacts } from "./v2-item";
 import { exactMs, type Known, type Ms, partNames, publishedHours, windowText } from "./v2-item";
@@ -204,6 +211,12 @@ export function readCollectionFromExperimentReader(
 // item's answer"), sent as the design words them so that the parity driver can match them.
 const netModelReason = "session hours give no model time net of failed requests";
 const toolWorkReason = "session hours give no tool work by class";
+// A session with no kept time split keeps the design's reasons for what only the split gives.
+const designMembers: SplitMembers = {
+  modelWork: { ns: null, reason: netModelReason },
+  failedInModel: { ns: null, reason: netModelReason },
+  toolWork: { byClass: null, reason: toolWorkReason },
+};
 const causeReason = "the time split's causes are not read by this server yet";
 const recordReason = "this server reads no MLflow record of the experiment yet";
 // A label's tie whose session has no published hour in the window: its span, clipped to the tie,
@@ -257,6 +270,8 @@ interface SeamSession {
   statesNs: ReadonlyMap<string, bigint>;
   toolRows: readonly ToolRow[] | null;
   openNs: bigint | null;
+  /** What T1's time split gives the session in the window, or why it gives nothing. */
+  split: SplitMembers;
   /** Why the model could not establish the session's rows at the cut, in its own words. */
   cut: string | undefined;
   /**
@@ -286,7 +301,7 @@ function summedSplit(
   readerReason: string | null
 ): SplitFacts {
   const sum = summedNs(sessions, readerParts);
-  if (sum !== null) return splitOf(sum, null);
+  if (sum !== null) return splitOf(sum, null, summedMembers(sessions.map(({ split }) => split)));
   const unknown = sessions.find((session) => session.workUnknown);
   return splitOf(
     null,
@@ -295,15 +310,19 @@ function summedSplit(
 }
 
 /**
- * The answer's parts of `sum`, keyed as the answer names them: exactly the parts `splitOf` gives a
- * number for, since a part the reader does not give has no count to carry.
+ * The answer's parts of `sum` and of `members`, keyed as the answer names them: exactly the parts
+ * `splitOf` gives a number for, since a part the answer does not give has no count to carry.
  */
-function partsNsOf(sum: PartsNs): ReadonlyMap<string, bigint> {
-  return new Map(
+function partsNsOf(sum: PartsNs, members: SplitMembers): ReadonlyMap<string, bigint> {
+  const parts = new Map<string, bigint>(
     Object.entries(readerParts).flatMap(([part, own]) =>
       own === undefined ? [] : [[part, sum[own]] as const]
     )
   );
+  if (members.modelWork.ns !== null) parts.set("model_work", members.modelWork.ns);
+  if (members.failedInModel.ns !== null)
+    parts.set("failed_request_in_model", members.failedInModel.ns);
+  return parts;
 }
 
 function summedStates(sessions: readonly SeamSession[]) {
@@ -355,25 +374,90 @@ function readCutNotes(
   return notes;
 }
 
-/** The reader's seven parts as the 20 of the answer; a part the reader does not give is null. */
-function splitOf(parts: PartsNs | null, reason: string | null): SplitFacts {
+/**
+ * The reader's seven parts as the 20 of the answer, with T1's model work and failed requests in
+ * model from `members`; a part neither gives is null.
+ */
+function splitOf(
+  parts: PartsNs | null,
+  reason: string | null,
+  members: SplitMembers = designMembers
+): SplitFacts {
   const split = { parts: {}, parts_unknown: [], parts_may_include: [] } as unknown as SplitFacts;
+  const fromSplit = {
+    model_work: members.modelWork,
+    failed_request_in_model: members.failedInModel,
+  };
   for (const part of partNames) {
     const own = readerParts[part];
-    const ms = parts !== null && own !== undefined ? exactMs(parts[own]) : null;
-    (split.parts as Record<string, Ms | null>)[part] = ms;
-    if (ms === null)
+    const time =
+      part === "model_work" || part === "failed_request_in_model" ? fromSplit[part] : null;
+    const ns = parts === null ? null : own !== undefined ? parts[own] : (time?.ns ?? null);
+    (split.parts as Record<string, Ms | null>)[part] = ns === null ? null : exactMs(ns);
+    if (ns === null)
       split.parts_unknown.push({
         part,
         reason:
           parts === null
             ? (reason ?? "no work of these sessions is recorded")
-            : part === "model_work" || part === "failed_request_in_model"
-              ? netModelReason
-              : causeReason,
+            : (time?.reason ?? causeReason),
       });
   }
   return split;
+}
+
+const unknownSplit = (reason: string): SplitMembers => ({
+  modelWork: { ns: null, reason },
+  failedInModel: { ns: null, reason },
+  toolWork: { byClass: null, reason },
+});
+
+/**
+ * What T1's kept split gives a session whose hours give `parts` and `statesNs`. The split and the
+ * hours read one R6 set over the same periods, so where they disagree on the work or on R6
+ * `model` time one of them read another set or another span, and the split's numbers would break
+ * the design's sums ("`model_work + failed_request_in_model = states.model`", and the tools'
+ * `work_ms` "add up to `work − model_work − failed_request_in_model`"); they are not sent.
+ */
+function guardedSplit(
+  stored: StoredSplit | undefined,
+  parts: PartsNs,
+  statesNs: ReadonlyMap<string, bigint>,
+  toolRows: readonly ToolRow[] | null
+): SplitMembers {
+  if (stored === undefined) return designMembers;
+  if ("unread" in stored) return unknownSplit(stored.unread);
+  const { workNs, modelWork, failedInModel, toolWork } = stored;
+  const modelNs = statesNs.get("model") ?? 0n;
+  const splitModelNs =
+    modelWork.ns !== null && failedInModel.ns !== null ? modelWork.ns + failedInModel.ns : null;
+  const differs =
+    workNs !== parts.work
+      ? `the time split gives ${msText(workNs)} ms of work where the session hours give ${msText(parts.work)} ms`
+      : splitModelNs !== null && splitModelNs !== modelNs
+        ? `the time split gives ${msText(splitModelNs)} ms of model work and failed requests in model where the session hours give ${msText(modelNs)} ms of R6 model time`
+        : null;
+  // A member the split already leaves unknown keeps the split's own reason.
+  if (differs !== null)
+    return {
+      modelWork: modelWork.ns === null ? modelWork : { ns: null, reason: differs },
+      failedInModel: failedInModel.ns === null ? failedInModel : { ns: null, reason: differs },
+      toolWork: toolWork.byClass === null ? toolWork : { byClass: null, reason: differs },
+    };
+  const listed = new Set(toolRows?.map((row) => row.class));
+  const unlisted =
+    toolRows === null || toolWork.byClass === null
+      ? undefined
+      : [...toolWork.byClass].find(([name, ns]) => ns > 0n && !listed.has(name))?.[0];
+  if (unlisted === undefined) return stored;
+  return {
+    modelWork,
+    failedInModel,
+    toolWork: {
+      byClass: null,
+      reason: `the time split gives tool work to the class ${unlisted}, which the session's tool list does not hold`,
+    },
+  };
 }
 
 /**
@@ -404,9 +488,14 @@ type ToolRow = { class: string; ns: bigint; starts: number };
 /**
  * The tool list of `rows`, or no list when `rows` is null; `unknown` is why the list misses the
  * calls of some sessions or of all (API design: "`tools_unknown` is null or the reason that the
- * list does not hold the tool calls of some sessions").
+ * list does not hold the tool calls of some sessions"). Each listed class's `work_ms` is its
+ * share of T1's tool work, `work`; a listed class that T1 gives no share has 0.
  */
-function toolList(rows: readonly ToolRow[] | null, unknown: string | null): ToolFacts {
+function toolList(
+  rows: readonly ToolRow[] | null,
+  unknown: string | null,
+  work: SplitMembers["toolWork"] = designMembers.toolWork
+): ToolFacts {
   if (rows === null) return { tools: [], tools_unknown: unknown, tools_work_unknown: null };
   const byClass = new Map<string, { ns: bigint; starts: number }>();
   for (const row of rows) {
@@ -417,11 +506,16 @@ function toolList(rows: readonly ToolRow[] | null, unknown: string | null): Tool
   }
   const tools = [...byClass]
     .sort(([a, x], [b, y]) => (y.ns > x.ns ? 1 : y.ns < x.ns ? -1 : a < b ? -1 : 1))
-    .map(([name, { ns, starts }]) => ({ class: name, ms: exactMs(ns), work_ms: null, starts }));
+    .map(([name, { ns, starts }]) => ({
+      class: name,
+      ms: exactMs(ns),
+      work_ms: work.byClass === null ? null : exactMs(work.byClass.get(name) ?? 0n),
+      starts,
+    }));
   return {
     tools,
     tools_unknown: unknown,
-    tools_work_unknown: tools.length > 0 ? toolWorkReason : null,
+    tools_work_unknown: work.byClass === null && tools.length > 0 ? work.reason : null,
   };
 }
 
@@ -431,7 +525,8 @@ function summedTools(sessions: readonly SeamSession[], callsReason: string | nul
   const missing = sessions.find(({ toolRows }) => toolRows === null);
   return toolList(
     sessions.flatMap(({ toolRows }) => toolRows ?? []),
-    missing?.facts.tools_unknown ?? null
+    missing?.facts.tools_unknown ?? null,
+    summedMembers(sessions.map(({ split }) => split)).toolWork
   );
 }
 
@@ -607,6 +702,22 @@ function readSessions(
   }
   const nsPerMs = 1_000_000n;
   const fromHour = Math.floor(window.from / hourMs) * hourMs;
+  // One read of T1's kept split for all the sessions, each cut to its periods in the window.
+  const splits = readStoredSplits(
+    db,
+    [...bySession.values()].map((periods) => ({
+      host: periods[0]?.host ?? "",
+      sessionId: periods[0]?.sessionId ?? "",
+      periods: periods.map(({ fromAt, toAt }) => {
+        const from = BigInt(fromAt) * nsPerMs;
+        const to = toAt === null ? window.toNs : BigInt(toAt) * nsPerMs;
+        return {
+          fromNs: from > window.fromNs ? from : window.fromNs,
+          toNs: to < window.toNs ? to : window.toNs,
+        };
+      }),
+    }))
+  );
   const published = [...bySession].map(([key, periods]): SeamSession => {
     const [first] = periods as [MemberRow, ...MemberRow[]];
     const spanned = first.spanFrom !== null && first.spanTo !== null;
@@ -639,6 +750,9 @@ function readSessions(
     if (parts !== null)
       for (const { state, ns } of workRows) statesNs.set(state, (statesNs.get(state) ?? 0n) + ns);
     const toolRows = callsReason === null ? (tools.get(key) ?? []) : null;
+    const split = workUnknown
+      ? unknownSplit(partsReason)
+      : guardedSplit(splits.get(key), parts ?? zeroParts(), statesNs, toolRows);
     const cost = costs.get(key);
     const gap = callGaps.get(key);
     const costReason =
@@ -675,9 +789,9 @@ function readSessions(
       // A membership count does not depend on the cut, so the session keeps its place in the
       // counts; its times may hold hours the cut could not establish, which `parts_may_include`
       // says part by part.
-      ...mayInclude(splitOf(parts, partsReason), cut),
+      ...mayInclude(splitOf(parts, partsReason, split), cut),
       states: statesOf(statesNs),
-      ...toolList(toolRows, callsReason),
+      ...toolList(toolRows, callsReason, split.toolWork),
       calls,
       usd:
         costReason === null
@@ -691,6 +805,7 @@ function readSessions(
       statesNs,
       toolRows,
       openNs: spanned ? openNs : null,
+      split,
       cut,
       unpublished: null,
     };
@@ -761,6 +876,7 @@ function readUnpublishedTies(db: Database, read: ExperimentRead, member: string)
     statesNs: new Map(),
     toolRows: null,
     openNs: null,
+    split: unknownSplit(noHourReason),
     cut: undefined,
     unpublished: { unmeasured: row.unmeasured === 1 },
   }));
@@ -1019,6 +1135,7 @@ export function readItemFromExperimentReader(
       const unopened = sessions.find(({ openNs }) => openNs === null);
       const openNs = sessions.reduce((sum, { openNs }) => sum + (openNs ?? 0n), 0n);
       const totalNs = summedNs(sessions, item.total.parts);
+      const totalSplit = summedMembers(sessions.map(({ split }) => split));
       const roleWorkNs = new Map<string, bigint>();
       for (const role of item.roles) {
         const own = summedNs(
@@ -1060,11 +1177,12 @@ export function readItemFromExperimentReader(
                 : null,
           },
         },
-        // The counts each duration above was made from. Tool work by class has none: this reader
-        // gives no tool work, and a class left out reads as unknown, never as 0 ns.
+        // The counts each duration above was made from. A class or part left out reads as its
+        // millisecond number, or as unknown where that is null, never as 0 ns.
         durationsNs: {
           open: unopened === undefined ? openNs : undefined,
-          parts: totalNs === null ? undefined : partsNsOf(totalNs),
+          parts: totalNs === null ? undefined : partsNsOf(totalNs, totalSplit),
+          toolWork: callsReason === null ? (totalSplit.toolWork.byClass ?? undefined) : undefined,
           roleWork: roleWorkNs,
         } satisfies ComparisonDurationsNs,
         cost: {

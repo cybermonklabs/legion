@@ -6,6 +6,8 @@ import { mergeFactsMigrations, mergeFactsRefresh } from "./merge-facts";
 import { experimentMessageMigrations, experimentMessageRefresh } from "./message-presence";
 import type { ExperimentConfiguration } from "./read";
 import { refresh as costAndToolsRefresh, migrations as storageMigrations } from "./storage";
+import { experimentTimeSplitRefresh } from "./time-split-refresh";
+import { experimentTimeSplitMigrations } from "./time-split-store";
 import { routes as v2Routes } from "./v2";
 
 export const migrations = [
@@ -14,6 +16,7 @@ export const migrations = [
   ...mergeFactsMigrations,
   ...experimentMessageMigrations,
   ...experimentIssueTimeMigrations,
+  ...experimentTimeSplitMigrations,
 ];
 
 const configuration = (): ExperimentConfiguration => ({
@@ -27,6 +30,7 @@ export function refresh(store: StoreReader) {
     ...costAndToolsRefresh(store),
     experimentMessageRefresh(store),
     experimentIssueTimeRefresh(store),
+    experimentTimeSplitRefresh(store),
     ...(project === undefined
       ? []
       : [mergeFactsRefresh(store, project), gradesRefresh(store, project)]),
