@@ -118,8 +118,7 @@ type agentChild struct {
 }
 
 func (state *startupState) startAgent() {
-	deps := state.appCtx.APIDeps()
-	if deps.Decider == nil || deps.ChangeWriter == nil {
+	if !state.background.PlansChanges() {
 		return
 	}
 	executable, err := os.Executable()
@@ -127,7 +126,7 @@ func (state *startupState) startAgent() {
 		slog.Error("dispatch: find this program to start the agent", "error", err)
 		return
 	}
-	listener, err := state.background.ListenAgent("")
+	listener, err := state.background.ListenPlanner("")
 	if err != nil {
 		slog.Error("dispatch: listen for the agent", "error", err)
 		return

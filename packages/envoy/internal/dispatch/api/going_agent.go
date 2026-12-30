@@ -27,12 +27,13 @@ import (
 )
 
 const (
-	goingClaimWait      = 25 * time.Second
-	goingSignInHold     = 15 * time.Second
-	goingRenewWait      = 10 * time.Second
-	goingAgentFrameTime = 10 * time.Second
-	goingCallTime       = 60 * time.Second
-	goingCallSlots      = 16
+	goingClaimWait           = 25 * time.Second
+	goingSignInHold          = 15 * time.Second
+	goingRenewWait           = 10 * time.Second
+	goingAgentFrameTime      = 10 * time.Second
+	goingCallTime            = 60 * time.Second
+	goingCallSlots           = 16
+	goingPlannerDecisionTime = 10 * time.Second
 )
 
 type AgentListener struct {
@@ -57,6 +58,14 @@ type AgentListener struct {
 }
 
 func (s *server) listenAgentAtItsDirectory(runtime string) (*AgentListener, error) {
+	return s.listenAgentAt(runtime, false)
+}
+
+func (s *server) listenPlannerAtItsDirectory(runtime string) (*AgentListener, error) {
+	return s.listenAgentAt(runtime, true)
+}
+
+func (s *server) listenAgentAt(runtime string, plans bool) (*AgentListener, error) {
 	if runtime == "" {
 		runtime = os.TempDir()
 	}
@@ -73,7 +82,10 @@ func (s *server) listenAgentAtItsDirectory(runtime string) (*AgentListener, erro
 	_, _ = rand.Read(secret)
 	ctx, cancel := context.WithCancel(context.WithoutCancel(s.lifetime))
 	a := &AgentListener{s: s, dir: dir, listener: listener, secret: secret, ctx: ctx,
-		cancel: cancel, closed: make(chan struct{}), slots: make(chan struct{}, goingCallSlots)}
+		cancel: cancel, closed: make(chan struct{}), slots: make(chan struct{}, goingCallSlots), stepsOnly: plans}
+	if plans {
+		a.decisionTime = goingPlannerDecisionTime
+	}
 	s.agentSockets.Add(1)
 	go a.accept()
 	return a, nil
