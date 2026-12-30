@@ -3,8 +3,9 @@ body: |-
   A linked image, such as a README badge (`[![alt](src)](https://example.com "title")`), keeps its
   link and link title through the documents API, the live document and the browser editor. Every
   view that draws the picture draws its link, with a text link's protections: a `dispatch://` link
-  opens in Dispatch, and an address such as `javascript:` is not clickable. A link around text and
-  an image, or around more than one image, is stored as before.
+  opens in Dispatch, and an address such as `javascript:` is not clickable. A picture on another
+  site, such as a badge service's, shows as a broken image, which still opens its link. A link
+  around text and an image, or around more than one image, is stored as before.
   A reference-style link around one whole image is stored inline with its definition's address.
   A Dispatch picture copied out of a comment and pasted into a document keeps its `dispatch://`
   address, its title and its link, where the paste stored the server's web address before.
