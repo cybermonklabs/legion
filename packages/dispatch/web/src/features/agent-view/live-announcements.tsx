@@ -157,11 +157,11 @@ export function useLiveAnnouncement(
   sessionId: string,
   label: string,
   {
-    activityReplays,
     conversation,
     replays,
+    restored,
     status,
-  }: Pick<AgentStreamState, "activityReplays" | "conversation" | "replays" | "status">
+  }: Pick<AgentStreamState, "conversation" | "replays" | "restored" | "status">
 ): Announcement {
   const views = useLiveViews();
   const besideAnother = useSyncExternalStore(
@@ -200,14 +200,16 @@ export function useLiveAnnouncement(
     const now = seenOf(conversation);
     held.seen = now;
     if (now.current === undefined) held.lastCurrent = undefined;
+    const planRestored = restored.plan?.replay === replays;
+    const subagentsRestored = restored.subagents?.replay === replays;
     if (replays !== held.replays) {
       held.replays = replays;
       window.clearTimeout(held.timer);
       held.timer = undefined;
       held.pending = null;
       held.lastCurrent = undefined;
-      held.awaitsPlan = true;
-      held.awaitsSubagents = true;
+      held.awaitsPlan = !planRestored;
+      held.awaitsSubagents = !subagentsRestored;
       window.clearTimeout(held.settle);
       held.settle = window.setTimeout(() => {
         if (held.conversation.plan === undefined) held.awaitsPlan = false;
@@ -219,13 +221,20 @@ export function useLiveAnnouncement(
     if (before !== null && mayStillRun(before.turn, now.turn)) {
       held.seen = { ...now, turn: before.turn };
     }
+    const start = seenOf({
+      ...conversation,
+      plan: restored.plan?.state,
+      subagents: restored.subagents?.state,
+    });
     const known = before && {
       ...before,
-      planKnown: !held.awaitsPlan,
-      subagentsKnown: !held.awaitsSubagents,
+      current: held.awaitsPlan ? start.current : before.current,
+      planKnown: !held.awaitsPlan || planRestored,
+      states: held.awaitsSubagents ? start.states : before.states,
+      subagentsKnown: !held.awaitsSubagents || subagentsRestored,
     };
-    if (activityReplays.plan === replays) held.awaitsPlan = false;
-    if (activityReplays.subagents === replays) held.awaitsSubagents = false;
+    if (planRestored) held.awaitsPlan = false;
+    if (subagentsRestored) held.awaitsSubagents = false;
     if (status !== "live") {
       window.clearTimeout(held.timer);
       held.timer = undefined;
@@ -253,7 +262,7 @@ export function useLiveAnnouncement(
     };
     if (held.timer !== undefined) held.pending = merged(held.pending, news);
     else if (speak(news)) pause();
-  }, [activityReplays, conversation, replays, status]);
+  }, [conversation, replays, restored, status]);
 
   useEffect(() => {
     const held = memory.current;

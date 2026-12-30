@@ -395,6 +395,44 @@ test("the first change after a reconnect that changed nothing is said", async ()
   expect(heard()).toEqual(["Current to-do: Write the importer.", "Subagent Child: failed."]);
 });
 
+test("a change that is drawn together with the restored state is said", async () => {
+  await liveView();
+  live(plan(2, "Write the parser"));
+  live(subagents(3, { Child: "running" }));
+  const heard = listen();
+  await onFakeClock(async () => {
+    replay([said("Ready.", 1_000, 1)]);
+    await tick(2 * ANNOUNCE_GAP_MS);
+    act(() => {
+      live(plan(2, "Write the parser"));
+      live(plan(4, "Write the importer"));
+    });
+    await tick(ANNOUNCE_GAP_MS);
+    act(() => {
+      live(subagents(3, { Child: "running" }));
+      live(subagents(5, { Child: "completed" }));
+    });
+    await tick(ANNOUNCE_GAP_MS);
+  });
+  expect(heard()).toEqual(["Current to-do: Write the importer.", "Subagent Child: done."]);
+});
+
+test("the first change after a replay drawn together with its state is said", async () => {
+  await liveView();
+  live(plan(2, "Write the parser"));
+  const heard = listen();
+  await onFakeClock(async () => {
+    act(() => {
+      replay([said("Ready.", 1_000, 1)]);
+      live(plan(2, "Write the parser"));
+    });
+    await tick(2 * ANNOUNCE_GAP_MS);
+    live(plan(3, "Write the importer"));
+    await tick(ANNOUNCE_GAP_MS);
+  });
+  expect(heard()).toEqual(["Current to-do: Write the importer."]);
+});
+
 test("news that waits when the connection drops is not said", async () => {
   await liveView();
   live(plan(2, "Write the parser"));

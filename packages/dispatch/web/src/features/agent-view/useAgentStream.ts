@@ -78,15 +78,20 @@ export interface AgentHistoryView {
   readonly pages: number;
 }
 
-export interface ActivityReplays {
-  readonly plan: number | undefined;
-  readonly subagents: number | undefined;
+interface Restored<State> {
+  readonly replay: number;
+  readonly state: State;
+}
+
+export interface RestoredActivity {
+  readonly plan: Restored<AgentConversation["plan"]> | undefined;
+  readonly subagents: Restored<AgentConversation["subagents"]> | undefined;
 }
 
 export interface AgentStreamState {
-  readonly activityReplays: ActivityReplays;
   readonly conversation: AgentConversation;
   readonly replayedIds: ReadonlySet<string>;
+  readonly restored: RestoredActivity;
   readonly status: AgentStreamStatus;
   readonly replays: number;
   readonly hasReplayOrCommands: boolean;
@@ -96,9 +101,9 @@ export interface AgentStreamState {
 }
 
 interface Heard {
-  readonly activityReplays: ActivityReplays;
   readonly conversation: AgentConversation;
   readonly replayedIds: ReadonlySet<string>;
+  readonly restored: RestoredActivity;
   readonly replays: number;
   readonly responding: boolean | undefined;
   readonly answered: boolean;
@@ -107,7 +112,6 @@ interface Heard {
 }
 
 const NOTHING_HEARD: Heard = {
-  activityReplays: { plan: undefined, subagents: undefined },
   answered: false,
   conversation: EMPTY_CONVERSATION,
   history: EMPTY_HISTORY,
@@ -115,7 +119,22 @@ const NOTHING_HEARD: Heard = {
   refused: false,
   replays: 0,
   responding: undefined,
+  restored: { plan: undefined, subagents: undefined },
 };
+
+function restoredBy(
+  kind: string | undefined,
+  { replays, restored }: Heard,
+  { plan, subagents }: AgentConversation
+): RestoredActivity {
+  if (kind === "plan" && restored.plan?.replay !== replays) {
+    return { ...restored, plan: { replay: replays, state: plan } };
+  }
+  if (kind === "subagents" && restored.subagents?.replay !== replays) {
+    return { ...restored, subagents: { replay: replays, state: subagents } };
+  }
+  return restored;
+}
 
 function streamStatus(heard: Heard, connection: LiveSocketConnection): AgentStreamStatus {
   if (heard.refused) return "unavailable";
@@ -350,16 +369,11 @@ export function useAgentStream(sessionID: string): AgentStreamState {
               renderable === undefined
                 ? previous.conversation
                 : applyRenderableFrame(previous.conversation, renderable);
-            const kind = renderable?.kind;
-            const activityReplays =
-              (kind === "plan" || kind === "subagents") &&
-              previous.activityReplays[kind] !== previous.replays
-                ? { ...previous.activityReplays, [kind]: previous.replays }
-                : previous.activityReplays;
+            const restored = restoredBy(renderable?.kind, previous, conversation);
             if (
               previous.answered &&
               previous.responding === true &&
-              activityReplays === previous.activityReplays &&
+              restored === previous.restored &&
               conversation === previous.conversation
             ) {
               return previous;
@@ -370,11 +384,11 @@ export function useAgentStream(sessionID: string): AgentStreamState {
                 : anchorPendingGap(previous.history, conversation);
             return {
               ...previous,
-              activityReplays,
               answered: true,
               conversation,
               history,
               responding: true,
+              restored,
             };
           });
         },
@@ -599,7 +613,6 @@ export function useAgentStream(sessionID: string): AgentStreamState {
     [scope]
   );
   return {
-    activityReplays: heard.activityReplays,
     conversation: heard.conversation,
     hasReplayOrCommands: replays > 0 || heard.conversation.commands !== undefined,
     history: {
@@ -611,6 +624,7 @@ export function useAgentStream(sessionID: string): AgentStreamState {
     replayedIds,
     replays,
     responding: heard.responding,
+    restored: heard.restored,
     status,
   };
 }

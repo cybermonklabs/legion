@@ -202,7 +202,6 @@ export function AgentConversationPage({
   const writePin = useAgentPinWrite();
 
   const {
-    activityReplays,
     conversation,
     hasReplayOrCommands,
     history,
@@ -210,13 +209,14 @@ export function AgentConversationPage({
     replayedIds,
     replays,
     responding,
+    restored,
     status,
   } = useAgentStream(sessionId);
   const { plan, subagents, turn } = conversation;
   const announcement = useLiveAnnouncement(sessionId, label, {
-    activityReplays,
     conversation,
     replays,
+    restored,
     status,
   });
   const [holdLine, setHoldLine] = useState<LineHold>();
