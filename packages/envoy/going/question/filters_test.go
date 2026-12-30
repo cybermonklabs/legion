@@ -319,7 +319,7 @@ func TestAQuestionThatGroupsByProjectNamesNoProject(t *testing.T) {
 		run := opsRun(2, "The table shows the open asks.")
 		run.reads["/api/v2/asks?limit=200&offset=0&state=open"] = `{"items":[{"id":"k1","issue_key":"OPS-1","project":"OPS","question":"Which berth?","state":"open"}],"total":1}`
 		run.yes = map[string]bool{aspectAskListing: true, aspectTable: true}
-		run.picks = map[string]string{pickScope: "other", pickShape: shapeTable, pickGroup: "project"}
+		run.picks = map[string]string{pickScope: "other", pickShape: shapeTable, pickGroup: "project", pickStatus: "open"}
 		ask(t, run, words)
 		if facts := factsOf(run); strings.Contains(facts, "Dispatch did not find") || strings.Contains(facts, "found no project") {
 			t.Errorf("%q is told of a project that was not found:\n%.900s", words, facts)
