@@ -327,8 +327,8 @@ func TestAViewKeepsNoMoreThanItsPagesNeed(t *testing.T) {
 		}
 		return len(all), size
 	}
-	for name, row := range map[string]struct{ calls, bytes, rows int }{
-		"many small outputs": {150, 10, 20}, "large outputs": {120, 16_000, 2000}, "a page of one row": {100, 10, 1},
+	for name, row := range map[string]struct{ calls, bytes, rows, later int }{
+		"many small outputs": {150, 10, 20, 150}, "large outputs": {200, 7000, 2000, 60}, "a page of one row": {60, 10, 1, 120},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newFold(logID{name: "log-1", root: programSession, start: logStart}, programSession, 1, true)
@@ -372,10 +372,19 @@ func TestAViewKeepsNoMoreThanItsPagesNeed(t *testing.T) {
 			if !slices.ContainsFunc(f.done, func(c *call) bool { return c.id == "open" && c.failed }) {
 				t.Error("the stop did not end the call that began before all that the view keeps")
 			}
-			if kept := len(f.calls) + len(f.done); kept > most+1 {
-				t.Errorf("after the end of the turn the view kept %d calls for %d records", kept, most)
+			ended := func(when string) {
+				results := 0
+				for _, r := range f.records() {
+					if r.call != nil {
+						results++
+					}
+				}
+				if len(f.calls) != 0 || len(f.done) != results {
+					t.Errorf("%s the view kept %d calls that run and %d that ended, for %d results", when, len(f.calls), len(f.done), results)
+				}
 			}
-			for i := range 60 {
+			ended("after the end of the turn")
+			for i := range row.later {
 				turn := fmt.Sprint("later", i)
 				add(turnStarted(turn))
 				add(asked(turn))
@@ -383,6 +392,7 @@ func TestAViewKeepsNoMoreThanItsPagesNeed(t *testing.T) {
 				add(turnEnded(turn, "end_turn"))
 				count()
 			}
+			ended("after the later turns")
 			if limit := 2*row.rows + 2*rowsInAReply; most > limit {
 				t.Errorf("the view kept %d records, want at most %d", most, limit)
 			}
