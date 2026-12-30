@@ -289,3 +289,43 @@ test("a button draws its icon before its label, hidden from assistive technology
   expect(icon?.getAttribute("data-icon")).toBe("order");
   expect(icon?.getAttribute("aria-hidden")).toBe("true");
 });
+
+test("a button draws a count after its label in parentheses, with the number's text, the unit and the marks it is given", () => {
+  render(
+    <Button count={{ marks: { "data-history-left": "" }, unit: "left", value: "1234+" }}>
+      Show more
+    </Button>
+  );
+  const button = screen.getByRole("button");
+  expect(button.textContent).toBe("Show more (1234+ left)");
+  expect(button.querySelector("[data-history-left]")?.textContent).toBe("1234+");
+});
+
+test("a link button takes a second line in a narrow place only where it is told to wrap", () => {
+  const { rerender } = render(<Button variant="link">Show more</Button>);
+  const words = () => [...screen.getByRole("button", { name: "Show more" }).classList];
+  expect(words()).toEqual(expect.arrayContaining(["shrink-0", "whitespace-nowrap"]));
+  rerender(
+    <Button variant="link" wrap>
+      Show more
+    </Button>
+  );
+  expect(words()).toEqual(
+    expect.arrayContaining([
+      "min-w-min",
+      "text-left",
+      "any-pointer-coarse:before:min-h-[min(44px,2.75rem)]",
+    ])
+  );
+  expect(words()).not.toContain("shrink-0");
+  expect(words()).not.toContain("whitespace-nowrap");
+});
+
+test("a button draws a count before its label where the words start with it", () => {
+  render(
+    <Button count={{ place: "before", value: "1,234" }} variant="link">
+      more rows below
+    </Button>
+  );
+  expect(screen.getByRole("button", { name: "1,234 more rows below" })).toBeTruthy();
+});
