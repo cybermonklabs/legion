@@ -81,6 +81,12 @@ const pages = await (async () => {
             .join(", ")})`,
         Object.values(row)
       );
+    // Every snapshot and the receipt stay; the links that place DEMO-2, DEMO-3 and DEMO-6 under
+    // DEMO-1 are gone, so the read finds that the parents disagree with the links.
+    base.db.run(
+      "DELETE FROM issue_ancestors WHERE ancestor = 'DEMO-1' AND issue_key IN ('DEMO-2', 'DEMO-3', 'DEMO-6')"
+    );
+    const detached = await read(base, "DEMO-1");
     return {
       populated,
       provedEmpty,
@@ -90,6 +96,7 @@ const pages = await (async () => {
       partialOpen,
       missingLinks: await read(missing, "DEMO-1"),
       mergeUnknown,
+      detached,
     };
   } finally {
     base.close();
@@ -142,11 +149,11 @@ function issueFigures(container: HTMLElement) {
 }
 
 for (const [state, reason] of [
-  ["absent receipt", unverifiedIssueSnapshotsReason],
-  ["partial receipt", partialReason],
+  ["an absent receipt", unverifiedIssueSnapshotsReason],
+  ["a partial receipt", partialReason],
 ] as const) {
-  test(`an empty root with a ${state} shows each issue figure as unknown with its reason`, () => {
-    const page = state === "absent receipt" ? pages.absent : pages.partial;
+  test(`an empty root with ${state} shows each issue figure as unknown with its reason`, () => {
+    const page = state === "an absent receipt" ? pages.absent : pages.partial;
     const figures = issueFigures(show(page));
     expect(figures.headline).toBe(`Unknown issue count${reason}`);
     expect(figures.openWork).toBe(`Unknown${reason}`);
@@ -223,4 +230,24 @@ test("an unknown merge count ends its line, so the issues done follow with no st
   expect(text(known.querySelector("dd strong"))).toMatch(
     /^\d+ pull requests? merged, 1 issue done$/
   );
+});
+
+test("issues detached from their root's ancestor links show each figure as unknown or a lower bound with the reason", () => {
+  const reason =
+    "3 issues whose parent is in this selection are not placed under it in the read model. Activity cannot verify which issues belong to this selection.";
+  const container = show(pages.detached);
+  const figures = issueFigures(container);
+  // The headline keeps its recorded count as a lower bound: its claim is partial, and the reason
+  // stands beside the figures below that state it.
+  expect(figures.headline).toMatch(/^2 issues at /);
+  expect(container.querySelector('[data-figure="issues"]')?.getAttribute("data-claim")).toBe(
+    "partial"
+  );
+  expect(figures.openWork).toBe(
+    `1 open issue with recorded activity, blocked count unknown${reason}`
+  );
+  expect(figures.shouldMove).toBe(`Unknown${reason}`);
+  expect(figures.shouldMoveCard).not.toMatch(/Nothing of these priorities/);
+  expect(figures.series).toBe(`Scope and completionsUnknown${reason}`);
+  expect(figures.done).toBe(`Unknown count of issues done${reason}`);
 });

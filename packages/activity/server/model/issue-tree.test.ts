@@ -1,0 +1,229 @@
+import { expect, test } from "bun:test";
+import type { IssueRecord, ReadCut, Sources } from "../sources/types";
+import { type Model, openModel } from "./index";
+import { issueTreeGap } from "./issue-tree";
+
+const first = { from: 0, to: 100, observedAt: 200 };
+const second = { from: 20, to: 120, observedAt: 300 };
+const signal = () => new AbortController().signal;
+const at = (issuedAt: number, eventId: number) =>
+  `${String(issuedAt).padStart(15, "0")}${String(eventId).padStart(20, "0")}${String(issuedAt).padStart(15, "0")}`;
+
+function sources(read: (cut: ReadCut) => IssueRecord[]): Sources & { cuts: ReadCut[] } {
+  const cuts: ReadCut[] = [];
+  return {
+    cuts,
+    async *issues(cut) {
+      cuts.push(cut);
+      yield* read(cut);
+    },
+    async *memberships() {},
+    async *activity() {},
+    async *intervals() {},
+    async *markers() {},
+    async *changedSessions() {},
+    async coverage() {
+      return [];
+    },
+    async transcript() {
+      return [];
+    },
+  };
+}
+
+/** An issue with a snapshot whose chain names its ancestors nearest first, as Dispatch does. */
+const issue = (key: string, ancestors: string[], event: number): IssueRecord => ({
+  key,
+  project: key.split("-")[0] ?? key,
+  title: key,
+  status: "todo",
+  ancestors,
+  order: { newest: at(event, event), snapshot: at(event, event) },
+});
+
+const tree = (model: Model) => ({
+  parents: model.db
+    .query("SELECT issue_key, parent, parent_known FROM issue_tree_nodes ORDER BY issue_key")
+    .all(),
+  ancestors: model.db
+    .query<{ ancestor: string; issue_key: string }, []>(
+      "SELECT ancestor, issue_key FROM issue_ancestors ORDER BY issue_key, ancestor"
+    )
+    .all()
+    .map(({ ancestor, issue_key }) => `${issue_key} < ${ancestor}`),
+  receipt: model.db
+    .query("SELECT state, detail FROM coverage WHERE source = 'issue snapshots'")
+    .all(),
+});
+
+test("an issue's ancestors are its parent's, not the older chain its own snapshot names", async () => {
+  const model = openModel(":memory:");
+  try {
+    await model.refresh(
+      sources(() => [
+        issue("TREE-1", [], 1),
+        issue("TREE-2", [], 2),
+        // TREE-3 moved under TREE-2. TREE-4 did not change, so its snapshot still names the
+        // chain it had under TREE-1.
+        issue("TREE-3", ["TREE-2"], 3),
+        issue("TREE-4", ["TREE-3", "TREE-1"], 4),
+        // TREE-5's parent is not in the read model, so only its own chain places it.
+        issue("TREE-5", ["OUTSIDE-1", "OUTSIDE-2"], 5),
+        issue("TREE-6", ["TREE-5", "OUTSIDE-1", "OUTSIDE-2"], 6),
+      ]),
+      first,
+      signal()
+    );
+    expect(tree(model)).toEqual({
+      parents: [
+        { issue_key: "TREE-1", parent: null, parent_known: 1 },
+        { issue_key: "TREE-2", parent: null, parent_known: 1 },
+        { issue_key: "TREE-3", parent: "TREE-2", parent_known: 1 },
+        { issue_key: "TREE-4", parent: "TREE-3", parent_known: 1 },
+        { issue_key: "TREE-5", parent: "OUTSIDE-1", parent_known: 1 },
+        { issue_key: "TREE-6", parent: "TREE-5", parent_known: 1 },
+      ],
+      ancestors: [
+        "TREE-3 < TREE-2",
+        "TREE-4 < TREE-2",
+        "TREE-4 < TREE-3",
+        "TREE-5 < OUTSIDE-1",
+        "TREE-5 < OUTSIDE-2",
+        "TREE-6 < OUTSIDE-1",
+        "TREE-6 < OUTSIDE-2",
+        "TREE-6 < TREE-5",
+      ],
+      receipt: [{ state: "complete", detail: null }],
+    });
+    for (const roots of [["TREE-1"], ["TREE-2"], ["OUTSIDE-1"], ["TREE-5"]])
+      expect([roots, issueTreeGap(model.db, roots)]).toEqual([roots, undefined]);
+  } finally {
+    model.close();
+  }
+});
+
+// A window after the first that does not overlap it, so the model reads every issue again.
+const apart = { from: 150, to: 250, observedAt: 300 };
+
+const moves = [
+  {
+    to: "under the root TREE-2",
+    chain: ["TREE-2"],
+    parent: "TREE-2",
+    ancestors: ["TREE-3 < TREE-2", "TREE-4 < TREE-2", "TREE-4 < TREE-3"],
+    roots: ["TREE-1", "TREE-2"],
+  },
+  {
+    to: "out to be a root itself",
+    chain: [],
+    parent: null,
+    ancestors: ["TREE-4 < TREE-3"],
+    roots: ["TREE-1", "TREE-2", "TREE-3"],
+  },
+];
+const reads = [
+  { read: "an incremental", cut: second, previous: [null, first.observedAt] },
+  { read: "a full", cut: apart, previous: [null, null] },
+];
+
+test.each(moves.flatMap((move) => reads.map((read) => [move.to, read.read, move, read] as const)))(
+  "a middle issue that moves %s takes its unchanged child with it on %s refresh",
+  async (_to, _read, move, { read, cut, previous }) => {
+    const model = openModel(":memory:");
+    let moved = false;
+    const input = sources(() =>
+      !moved
+        ? [
+            issue("TREE-1", [], 1),
+            issue("TREE-2", [], 2),
+            issue("TREE-3", ["TREE-1"], 3),
+            issue("TREE-4", ["TREE-3", "TREE-1"], 4),
+          ]
+        : read === "a full"
+          ? [
+              issue("TREE-1", [], 1),
+              issue("TREE-2", [], 2),
+              issue("TREE-3", move.chain, 110),
+              // TREE-4 did not change, so its snapshot still names the chain it had under TREE-1.
+              issue("TREE-4", ["TREE-3", "TREE-1"], 4),
+            ]
+          : // Only TREE-3 has a new event: Dispatch writes none for TREE-4 when TREE-3 moves
+            // without a priority change.
+            [issue("TREE-3", move.chain, 110)]
+    );
+    try {
+      await model.refresh(input, first, signal());
+      expect(tree(model).ancestors).toEqual([
+        "TREE-3 < TREE-1",
+        "TREE-4 < TREE-1",
+        "TREE-4 < TREE-3",
+      ]);
+      moved = true;
+      await model.refresh(input, cut, signal());
+      // The incremental refresh took only the changes since the first; the full one read all.
+      expect(input.cuts.map((asked) => asked.previous)).toEqual(previous);
+      expect(tree(model)).toEqual({
+        parents: [
+          { issue_key: "TREE-1", parent: null, parent_known: 1 },
+          { issue_key: "TREE-2", parent: null, parent_known: 1 },
+          { issue_key: "TREE-3", parent: move.parent, parent_known: 1 },
+          { issue_key: "TREE-4", parent: "TREE-3", parent_known: 1 },
+        ],
+        ancestors: move.ancestors,
+        receipt: [{ state: "complete", detail: null }],
+      });
+      // The old root no longer holds the issues that moved.
+      expect(
+        model.db.query("SELECT issue_key FROM issue_ancestors WHERE ancestor = 'TREE-1'").all()
+      ).toEqual([]);
+      for (const root of move.roots)
+        expect([root, issueTreeGap(model.db, [root])]).toEqual([root, undefined]);
+    } finally {
+      model.close();
+    }
+  }
+);
+
+test("a refresh after a generation whose writer kept no issue tree reads every issue", async () => {
+  const model = openModel(":memory:");
+  const input = sources(() => [issue("TREE-1", [], 1), issue("TREE-3", ["TREE-1"], 3)]);
+  try {
+    await model.refresh(input, first, signal());
+    model.db.run("UPDATE generation SET issue_tree_generation_id = NULL");
+    await model.refresh(input, second, signal());
+    expect(input.cuts.map(({ previous }) => previous)).toEqual([null, null]);
+    expect(tree(model).ancestors).toEqual(["TREE-3 < TREE-1"]);
+  } finally {
+    model.close();
+  }
+});
+
+test("the read finds an issue tree whose ancestor links disagree with the parents", async () => {
+  const model = openModel(":memory:");
+  try {
+    await model.refresh(
+      sources(() => [
+        issue("TREE-1", [], 1),
+        issue("TREE-2", [], 2),
+        issue("TREE-3", ["TREE-1"], 3),
+        issue("TREE-4", ["TREE-3", "TREE-1"], 4),
+      ]),
+      first,
+      signal()
+    );
+    expect(issueTreeGap(model.db, ["TREE-1"])).toBeUndefined();
+    // A link that the parents imply is missing: TREE-4's parent is under TREE-1, but TREE-4 is not.
+    model.db.run("DELETE FROM issue_ancestors WHERE ancestor = 'TREE-1' AND issue_key = 'TREE-4'");
+    expect(issueTreeGap(model.db, ["TREE-1"])).toBe(
+      "1 issue whose parent is in this selection is not placed under it in the read model. Activity cannot verify which issues belong to this selection."
+    );
+    expect(issueTreeGap(model.db, ["TREE-3"])).toBeUndefined();
+    // A link that no parent implies: TREE-4 is placed under TREE-2, but its parent is not.
+    model.db.run("INSERT INTO issue_ancestors VALUES ('TREE-2', 'TREE-4')");
+    expect(issueTreeGap(model.db, ["TREE-2"])).toBe(
+      "1 issue placed under this selection in the read model has a parent outside it. Activity cannot verify which issues belong to this selection."
+    );
+  } finally {
+    model.close();
+  }
+});

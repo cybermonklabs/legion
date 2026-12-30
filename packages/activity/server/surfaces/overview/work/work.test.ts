@@ -146,6 +146,13 @@ async function modelWith(
       ]);
       for (const ancestor of ancestors)
         model.db.run("INSERT INTO issue_ancestors VALUES (?, ?)", [ancestor, key]);
+      // The writer places each issue under its nearest ancestor; the read checks the links agree.
+      model.db.run("INSERT INTO issue_tree_nodes VALUES (?, ?, ?, 'todo', ?, 1)", [
+        key,
+        key.slice(0, key.lastIndexOf("-")),
+        `Title for ${key}`,
+        ancestors[0] ?? null,
+      ]);
     }
     for (const [n, [key, , createdAt, receivedAt]] of createdAfterCut.entries())
       model.db.run(

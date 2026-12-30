@@ -121,6 +121,11 @@ async function overview(snapshots: Snapshot[]) {
     ]);
     for (const ancestor of ancestors)
       model.db.run("INSERT OR IGNORE INTO issue_ancestors VALUES (?, ?)", [ancestor, key]);
+    model.db.run("INSERT OR IGNORE INTO issue_tree_nodes VALUES (?, 'TEST', ?, 'todo', ?, 1)", [
+      key,
+      `Title for ${key}`,
+      ancestors[0] ?? null,
+    ]);
   }
   model.db.run(
     "UPDATE generation SET id = 'sample', start_at = ?, end_at = ?, observed_at = ?, published_at = ?",
@@ -217,6 +222,9 @@ test("an issue life older than every Dispatch event does not move the boundary, 
   // A life snapshot from long before the Dispatch events, in scope under TEST-1.
   model.db.run("INSERT INTO issues VALUES ('TEST-90', 'TEST', 'Title for TEST-90', 'todo')");
   model.db.run("INSERT INTO issue_ancestors VALUES ('TEST-1', 'TEST-90')");
+  model.db.run(
+    "INSERT INTO issue_tree_nodes VALUES ('TEST-90', 'TEST', 'Title for TEST-90', 'todo', 'TEST-1', 1)"
+  );
   model.db.run("INSERT INTO overview_work_key VALUES ('TEST-90', 'TEST')");
   model.db.run(
     `INSERT INTO overview_work_snapshot VALUES

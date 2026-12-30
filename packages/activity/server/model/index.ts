@@ -62,6 +62,7 @@ import {
   retainLegacyIssueTimelineVisibility,
   stageIssueTimeline,
 } from "./issue-timeline";
+import { stageIssueTree } from "./issue-tree";
 import {
   adoptLegacyReplicaRecovery,
   coreReplicaRead,
@@ -671,6 +672,9 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
     db.run(`CREATE TEMP TABLE stage_link_keys (
       host TEXT NOT NULL, session_id TEXT NOT NULL, PRIMARY KEY (host, session_id)
     ) WITHOUT ROWID, STRICT`);
+    db.run(`CREATE TEMP TABLE stage_issue_chains (
+      ancestor TEXT NOT NULL, issue_key TEXT NOT NULL, PRIMARY KEY (issue_key, ancestor)
+    ) WITHOUT ROWID, STRICT`);
     db.run(`CREATE TEMP TABLE stage_cut_held (
       host TEXT NOT NULL, session_id TEXT NOT NULL, data_at INTEGER, PRIMARY KEY (host, session_id)
     ) WITHOUT ROWID, STRICT`);
@@ -749,6 +753,9 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
   const issueEventsReady = db.query<{ ready: number }, []>(
     "SELECT id IS NOT NULL AND issue_events_generation_id = id AS ready FROM generation"
   );
+  const issueTreeReady = db.query<{ ready: number }, []>(
+    "SELECT id IS NOT NULL AND issue_tree_generation_id = id AS ready FROM generation"
+  );
   const revisionAnswersReady = db.query<{ ready: number }, []>(
     "SELECT id IS NOT NULL AND revision_answers_generation_id = id AS ready FROM generation"
   );
@@ -779,7 +786,7 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
     revision_answers_generation_id = ?1, issue_claims_generation_id = ?1,
     experiment_keys_generation_id = ?1, waiting_rows_generation_id = ?1,
     experiment_cut_notes_generation_id = ?1,
-    link_rows_generation_id = ?1,
+    link_rows_generation_id = ?1, issue_tree_generation_id = ?1,
     replica_proof_generation_id = NULL,
     replica_read_generation_id = CASE WHEN ?7 THEN ?1 END,
     replica_recovery_generation_id = CASE WHEN ?7 THEN ?1 END,
@@ -1143,15 +1150,22 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
     [string]
   >(`SELECT i.project, i.title, i.status, e.newest_event AS newest, e.snapshot_event AS snapshot
     FROM issue_events e JOIN issues i USING (issue_key) WHERE e.issue_key = ?`);
-  const keepAncestors = db.query(`INSERT OR IGNORE INTO stage_issue_ancestors
+  // The ancestor chain an issue's own snapshot names; `stageIssueTree` keeps it only for an issue
+  // whose parent the read model does not hold.
+  const keepChain = db.query(`INSERT OR IGNORE INTO stage_issue_chains
     SELECT ancestor, issue_key FROM issue_ancestors WHERE issue_key = ?`);
+  const keptParent = db.query<{ parent: string | null; parent_known: number }, [string]>(
+    "SELECT parent, parent_known FROM issue_tree_nodes WHERE issue_key = ?"
+  );
   const notRead = "issue_key NOT IN (SELECT issue_key FROM stage_issues)";
   const keptWithoutSnapshot = db.query<{ n: number }, []>(
     `SELECT count(*) AS n FROM issue_events WHERE snapshot_event IS NULL AND ${notRead}`
   );
   const keepIssues = () => {
-    db.run(`INSERT OR IGNORE INTO stage_issue_ancestors SELECT a.ancestor, a.issue_key
+    db.run(`INSERT OR IGNORE INTO stage_issue_chains SELECT a.ancestor, a.issue_key
       FROM issue_ancestors a JOIN issue_events e USING (issue_key) WHERE a.${notRead}`);
+    db.run(`INSERT OR IGNORE INTO stage_issue_tree_nodes SELECT ${tableColumns.issue_tree_nodes}
+      FROM issue_tree_nodes n JOIN issue_events e USING (issue_key) WHERE n.${notRead}`);
     db.run(`INSERT INTO stage_issue_events SELECT ${tableColumns.issue_events} FROM issue_events
       WHERE ${notRead}`);
     db.run(`INSERT INTO stage_issues SELECT i.issue_key, i.project, i.title, i.status
@@ -1168,7 +1182,10 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
     SELECT issue_key FROM stage_memberships
     UNION SELECT issue_key FROM stage_markers
     EXCEPT SELECT issue_key FROM stage_issues`);
-  const ancestor = db.query("INSERT OR IGNORE INTO stage_issue_ancestors VALUES (?, ?)");
+  const chainLink = db.query("INSERT OR IGNORE INTO stage_issue_chains VALUES (?, ?)");
+  const treeNode = db.query(
+    "INSERT OR REPLACE INTO stage_issue_tree_nodes VALUES (?, ?, ?, ?, ?, ?)"
+  );
   const membership = db.query("INSERT INTO stage_memberships VALUES (?, ?, ?, ?, ?, ?, ?, ?)");
   const claimPeriod = db.query("INSERT INTO stage_membership_claims VALUES (?, ?, ?, ?, ?)");
   const claimTime = db.query("INSERT OR IGNORE INTO stage_issue_claims VALUES (?, ?, ?)");
@@ -1641,6 +1658,7 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
         const surfaceSteps = typeof steps === "function" ? steps() : steps;
         operation = stage("preparing the read model");
         for (const table of names) db.query(`DELETE FROM stage_${table}`).run();
+        db.run("DELETE FROM stage_issue_chains");
         db.query("DELETE FROM changed_sessions").run();
         db.run("DELETE FROM stage_activity_boundary");
         db.run("DELETE FROM stage_changed_work");
@@ -1710,8 +1728,13 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
           issueTimelineVisibility(db, provedProjects).held;
         const dispatchDelta = sameProjectsVisible && !recoveringLegacy ? delta : null;
         operation = stage("reading issues");
-        const issueDelta = dispatchDelta !== null && issueEventsReady.get()?.ready === 1;
+        const issueDelta =
+          dispatchDelta !== null &&
+          issueEventsReady.get()?.ready === 1 &&
+          issueTreeReady.get()?.ready === 1;
         let unknownSnapshots = 0;
+        // A kept snapshot whose issue has no kept parent, which a writer that kept no tree leaves.
+        let unknownParents = 0;
         for await (const row of staged.read(
           sources.issues(issueDelta ? dispatchDelta : { ...cut, previous: null }, signal)
         )) {
@@ -1733,9 +1756,30 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
               keepSnapshot ? kept.status : row.status
             );
             if (order) issueOrder.run(row.key, order.newest, order.snapshot);
-            if (keepSnapshot) keepAncestors.run(row.key);
-            else if (row.ancestors !== null)
-              for (const key of row.ancestors) ancestor.run(key, row.key);
+            if (keepSnapshot) {
+              const parent = keptParent.get(row.key);
+              if (parent === null) unknownParents++;
+              treeNode.run(
+                row.key,
+                kept && order?.newest === kept.newest ? kept.project : row.project,
+                kept.title,
+                kept.status,
+                parent?.parent ?? null,
+                parent?.parent_known ?? 0
+              );
+              keepChain.run(row.key);
+            } else {
+              // Dispatch names an issue's ancestors nearest first, so the first is its parent.
+              treeNode.run(
+                row.key,
+                kept && order?.newest === kept.newest ? kept.project : row.project,
+                row.title,
+                row.status,
+                row.ancestors?.[0] ?? null,
+                row.ancestors === null ? 0 : 1
+              );
+              for (const key of row.ancestors ?? []) chainLink.run(key, row.key);
+            }
           });
           if (order ? order.snapshot === null : row.ancestors === null) unknownSnapshots++;
         }
@@ -2517,11 +2561,15 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
           const separator = key.lastIndexOf("-");
           if (separator < 1) throw new Error("Cannot determine the project of a referenced issue.");
           issue.run(key, key.slice(0, separator), null, null);
+          treeNode.run(key, key.slice(0, separator), null, null, null, 0);
           unknownSnapshots++;
         });
+        // Every staged write has run by now, so the count of kept snapshots without a parent is final.
+        unknownSnapshots += unknownParents;
+        stageIssueTree(db);
         if (!readProofs) await readCoverage();
         // Only a receipt proves an issue count complete, so the read model says so when it holds
-        // a snapshot, and with it the ancestors, of every issue it read.
+        // a snapshot, and with it the parent, of every issue it read.
         if (unknownSnapshots > 0) {
           coverage.run(
             "issue snapshots",

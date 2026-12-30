@@ -131,12 +131,19 @@ async function scopeFixture(
     omitMembershipReceipts?: boolean;
     /**
      * The issue evidence of an empty-root read. "absent" removes the issue-snapshot receipt;
-     * "partial" makes it partial; "missing ancestry" drops the recorded issue's snapshot, and with
-     * it the issue's link to the root, so the refresh writes its own partial receipt; "complete"
-     * keeps the issue outside the root and "populated" puts it under the root, each with the
-     * complete receipt the refresh writes.
+     * "partial" makes it partial; "missing snapshot" drops the recorded issue's snapshot, and with
+     * it the issue's parent, so the refresh writes its own partial receipt; "detached" puts the
+     * issue under the root and then deletes only its ancestor link, keeping the snapshot and the
+     * complete receipt; "complete" keeps the issue outside the root and "populated" puts it under
+     * the root, each with the complete receipt the refresh writes.
      */
-    issueCoverage?: "absent" | "partial" | "missing ancestry" | "complete" | "populated";
+    issueCoverage?:
+      | "absent"
+      | "partial"
+      | "missing snapshot"
+      | "detached"
+      | "complete"
+      | "populated";
     includeEmptyChild?: boolean;
     includeUnmeasuredSubagent?: boolean;
     recordedWork?: "own" | "subagent";
@@ -153,9 +160,9 @@ async function scopeFixture(
         title: "Test issue",
         status: null,
         ancestors:
-          missingParent || issueCoverage === "missing ancestry"
+          missingParent || issueCoverage === "missing snapshot"
             ? null
-            : issueCoverage === "populated"
+            : issueCoverage === "populated" || issueCoverage === "detached"
               ? [emptyRoot]
               : [],
       };
@@ -283,11 +290,19 @@ async function scopeFixture(
         `UPDATE coverage SET state = 'partial', through = NULL, complete_through = NULL,
           detail = 'Some selected issue snapshots could not be read.' WHERE source = 'issue snapshots'`
       );
-    if (issueCoverage === "missing ancestry")
+    if (issueCoverage === "missing snapshot")
       // The issue stays in the read model; only its link to the root is unknown.
       expect(
         model.db.query("SELECT issue_key FROM issues WHERE issue_key = ?").get(recordedIssue)
       ).toEqual({ issue_key: recordedIssue });
+    if (issueCoverage === "detached")
+      // The snapshot, its parent and the complete receipt stay; only the ancestor link is gone.
+      expect(
+        model.db.run("DELETE FROM issue_ancestors WHERE ancestor = ? AND issue_key = ?", [
+          emptyRoot,
+          recordedIssue,
+        ]).changes
+      ).toBe(1);
     const page = timelineSchema.parse(await get("/api/timeline", query));
     if (!recordedWork) return { page, issueRoles: null };
     const params = new URLSearchParams(query);
@@ -447,9 +462,16 @@ test.each([
     count: 0,
   },
   {
-    issueCoverage: "missing ancestry",
+    issueCoverage: "missing snapshot",
     receipt: "partial",
     reason: /\b1 issue in the read model has no retained snapshot\..*ancestors are unknown\.$/,
+    count: 0,
+  },
+  {
+    issueCoverage: "detached",
+    receipt: "partial",
+    reason:
+      /\b1 issue whose parent is in this selection is not placed under it in the read model\. Activity cannot verify which issues belong to this selection\.$/,
     count: 0,
   },
   { issueCoverage: "complete", receipt: "complete", reason: null, count: 0 },

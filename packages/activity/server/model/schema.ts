@@ -80,6 +80,13 @@ export const tables = {
    * A writer from before this table leaves it empty, so the next refresh reads them all again.
    */
   visible_projects: `project TEXT PRIMARY KEY, issue_key TEXT NOT NULL`,
+  /**
+   * Each issue in the read model with its direct parent from its own newest snapshot. `parent`
+   * is null for an issue with no parent; `parent_known` is 0 when the issue has no snapshot, so
+   * its parent is unknown. `issue_ancestors` is the walk over these parents.
+   */
+  issue_tree_nodes: `issue_key TEXT PRIMARY KEY, project TEXT NOT NULL, title TEXT, status TEXT,
+    parent TEXT, parent_known INTEGER NOT NULL CHECK (parent_known IN (0, 1))`,
 } as const;
 
 export const tableColumns: Record<keyof typeof tables, string> = {
@@ -102,6 +109,7 @@ export const tableColumns: Record<keyof typeof tables, string> = {
     "issue_key, host, session_id, started_at, ended_at, invalid_key, no_host, unreadable",
   transcript_ends: "host, session_id, transcript_to",
   visible_projects: "project, issue_key",
+  issue_tree_nodes: "issue_key, project, title, status, parent, parent_known",
 };
 
 // An earlier artifact keeps raw intervals in these tables. They stay so that a rolled-back
@@ -567,6 +575,15 @@ const surfaceHistoryReplicaProof: Migration = {
     WHERE g.replica_recovery_generation_id = g.id AND p.surface IN ('pulls', 'experiment');`,
 };
 
+// The issue tree: each issue's parent from its own snapshot. A writer from before this table, or
+// an older writer after it, leaves the stamp behind, so the next refresh reads every issue again.
+const issueTree: Migration = {
+  id: "core.issue-tree.001",
+  sql: `CREATE TABLE issue_tree_nodes (${tables.issue_tree_nodes}) WITHOUT ROWID, STRICT;
+  CREATE INDEX issue_tree_nodes_parent ON issue_tree_nodes (parent, issue_key);
+  ALTER TABLE generation ADD COLUMN issue_tree_generation_id TEXT;`,
+};
+
 export function migrate(db: Database, migrations: readonly Migration[] = []): void {
   const registered = [
     core,
@@ -611,6 +628,7 @@ export function migrate(db: Database, migrations: readonly Migration[] = []): vo
     replicaRecovery,
     replicaRecoveryOwnership,
     surfaceHistoryReplicaProof,
+    issueTree,
     ...migrations,
   ];
   const ids = new Set<string>();

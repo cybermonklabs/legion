@@ -95,6 +95,11 @@ async function modelWith(
     for (const key of keys) {
       model.db.run("INSERT INTO issues VALUES (?, 'TEST', ?, 'todo')", [key, `Title for ${key}`]);
       if (key !== "TEST-1") model.db.run("INSERT INTO issue_ancestors VALUES ('TEST-1', ?)", [key]);
+      model.db.run("INSERT INTO issue_tree_nodes VALUES (?, 'TEST', ?, 'todo', ?, 1)", [
+        key,
+        `Title for ${key}`,
+        key === "TEST-1" ? null : "TEST-1",
+      ]);
     }
     model.db.run(
       `UPDATE generation SET id = 'sample', start_at = ?, end_at = ?,

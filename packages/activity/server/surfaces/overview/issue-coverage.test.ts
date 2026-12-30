@@ -189,7 +189,7 @@ describe("Overview issue figures", () => {
     expect(proved.claims.counts.state).toBe("complete");
   });
 
-  test("missing ancestry link: an issue whose link to the root is unknown leaves no 0 behind", async () => {
+  test("missing snapshot: an issue whose parent is unknown leaves no 0 behind", async () => {
     // The three issues stay in the read model with their records; only their parents are unknown.
     expect(
       missingLinks.db
@@ -233,5 +233,91 @@ describe("Overview issue figures", () => {
       });
     expect(page.history).toBeNull();
     expect(page.shouldMoveRows).toEqual([]);
+  });
+});
+
+// Every snapshot and the complete issue-snapshot receipt stay; only the ancestor links that
+// place DEMO-2 (blocked), DEMO-3 (done) and DEMO-6 (should move) under DEMO-1 are gone.
+const unplacedReason =
+  "3 issues whose parent is in this selection are not placed under it in the read model. Activity cannot verify which issues belong to this selection.";
+
+describe("Overview issue figures without the ancestor links their parents imply", () => {
+  let detached: Fixture;
+  let page: Figures;
+
+  beforeAll(async () => {
+    detached = await overviewFixture(":memory:", { urgent });
+    const deleted = detached.db.run(
+      `DELETE FROM issue_ancestors WHERE ancestor = 'DEMO-1'
+        AND issue_key IN ('DEMO-2', 'DEMO-3', 'DEMO-6')`
+    );
+    expect(deleted.changes).toBe(3);
+    // The snapshots, their parents and the receipt are all intact.
+    expect(
+      detached.db
+        .query(
+          `SELECT n.issue_key, n.parent, i.title IS NOT NULL AS titled FROM issue_tree_nodes n
+            JOIN issues i USING (issue_key) WHERE issue_key IN ('DEMO-2', 'DEMO-3', 'DEMO-6')
+            ORDER BY issue_key`
+        )
+        .all()
+    ).toEqual(
+      ["DEMO-2", "DEMO-3", "DEMO-6"].map((key) => ({ issue_key: key, parent: "DEMO-1", titled: 1 }))
+    );
+    expect(
+      detached.db.query("SELECT state FROM coverage WHERE source = 'issue snapshots'").all()
+    ).toEqual([{ state: "complete" }]);
+    page = await figures(detached, "DEMO-1");
+  });
+
+  afterAll(() => detached.close());
+
+  test("the read marks the issue-snapshot receipt partial with the reason", () => {
+    expect(page.receipt).toEqual([{ state: "partial", detail: unplacedReason }]);
+  });
+
+  test("headline: the recorded issue count is a lower bound with the reason", () => {
+    expect(page.values.issues).toBe(2);
+    expect(page.claims.issues).toMatchObject({ state: "partial", detail: unplacedReason });
+  });
+
+  test("Open work: the recorded open count is a lower bound with the reason", () => {
+    expect(page.values.open).toBe(1);
+    expect(page.claims.counts).toMatchObject({ state: "partial", detail: unplacedReason });
+  });
+
+  test("blocked: the detached blocked issue leaves the blocked count unknown, not 0", () => {
+    expect(page.values.blocked).toBeNull();
+    expect(page.claims.counts.detail).toBe(unplacedReason);
+  });
+
+  test("Should move: the detached urgent issue leaves the count unknown, not 0", () => {
+    expect(page.values.shouldMove).toBeNull();
+    expect(page.values.unclaimed).toBeNull();
+    expect(page.shouldMoveRows).toEqual([]);
+    expect(page.claims.shouldMove).toMatchObject({
+      state: "unknown",
+      through: null,
+      detail: unplacedReason,
+    });
+  });
+
+  test("completion history: the detached done issue leaves the history unknown, not 0", () => {
+    expect(page.values.done).toBeNull();
+    expect(page.history).toBeNull();
+    expect(page.claims.series).toMatchObject({
+      state: "unknown",
+      through: null,
+      detail: unplacedReason,
+    });
+  });
+
+  test("Check-in issues done: the detached done issue leaves the count unknown, not 0", () => {
+    expect(page.values.finished).toBeNull();
+    expect(page.claims.finished).toMatchObject({
+      state: "unknown",
+      through: null,
+      detail: unplacedReason,
+    });
   });
 });

@@ -105,9 +105,12 @@ test("a refresh after a full one reads only the changed issues and keeps the new
         { issue_key: "DEMO-3", project: "DEMO", title: "First snapshot", status: "todo" },
         { issue_key: "DEMO-4", project: "DEMO", title: null, status: null },
       ],
+      // DEMO-3's parent is DEMO-1, whose kept snapshot names DEMO-9 as its parent, so DEMO-3 is
+      // under DEMO-9 too, although its own snapshot names DEMO-1 alone.
       ancestors: [
         { ancestor: "DEMO-9", issue_key: "DEMO-1" },
         { ancestor: "DEMO-1", issue_key: "DEMO-3" },
+        { ancestor: "DEMO-9", issue_key: "DEMO-3" },
       ],
       note: {
         detail:
