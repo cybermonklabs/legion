@@ -3,6 +3,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import {
   createContext,
   type ReactNode,
+  useCallback,
   useContext,
   useId,
   useLayoutEffect,
@@ -10,7 +11,7 @@ import {
   useRef,
 } from "react";
 
-import { agreementRequest, apiErrorCodeIn } from "../../api/client";
+import { agreementRequest } from "../../api/client";
 import type { Result } from "../../api/paths";
 import { myAgreementsKey } from "../../api/queries";
 import type { MyAnswerRow, MyAnswerToken } from "../../api/types";
@@ -27,7 +28,8 @@ import {
 } from "../../theme/shell-classes";
 import { ASK_CHANGE_ANSWER_SELECTOR } from "../ask-body/AskCompletionCard";
 import { AgentName } from "../refs/AgentName";
-import { refusedNote, useDrawn, useKeyedWrite, useRefusalOfSubject } from "../writes/useKeyedWrite";
+import { refusedNote, useKeyedWrite, useRefusalOfSubject } from "../writes/useKeyedWrite";
+import { useWrites } from "../writes/write-store";
 import {
   answeredThroughApproveToken,
   handledWord,
@@ -110,16 +112,40 @@ interface AgreePress {
   readonly eventId: number;
 }
 
-const replacedRefusals = new Set(["ANSWER_NOT_CURRENT"]);
-
-const answerReplaced = (refusal: unknown) => apiErrorCodeIn(refusal, replacedRefusals);
+function useRefusalAtMark(eventId: number) {
+  const writes = useWrites();
+  const drawn = useRef<number | undefined>(undefined);
+  const told = useRef<Error | undefined>(undefined);
+  const end = useCallback(
+    (how: "settle" | "unclaim"): void => {
+      const refusal = told.current;
+      told.current = undefined;
+      const row = writes.rows().find((one) => one.status === "refused" && one.refusal === refusal);
+      if (row !== undefined) writes[how](row.id);
+    },
+    [writes]
+  );
+  useLayoutEffect(() => {
+    drawn.current = eventId;
+    return () => {
+      drawn.current = undefined;
+      end("unclaim");
+    };
+  }, [end, eventId]);
+  const claim = (pressed: number, refusal: Error): "claim" | false => {
+    if (drawn.current !== pressed) return false;
+    told.current = refusal;
+    return "claim";
+  };
+  return { claim, settle: () => end("settle") };
+}
 
 function AgreeControl({ answer }: { answer: MyAnswerRow & { event_id: number } }): ReactNode {
   const view = useContext(DoneViewContext);
   const queryClient = useQueryClient();
-  const drawn = useDrawn(answer.event_id);
+  const atMark = useRefusalAtMark(answer.event_id);
   const write = useKeyedWrite<Result<"/api/v1/asks/{id}/agreement", "put">, AgreePress>({
-    inline: (press, refusal) => drawn.current === press.eventId && !answerReplaced(refusal),
+    inline: (press, refusal) => atMark.claim(press.eventId, refusal),
     label: (press) => (press.agreed ? "Answer agreed" : "Agree taken off"),
     onSuccess: () => queryClient.invalidateQueries({ queryKey: myAgreementsKey }),
     request: (press) =>
@@ -128,14 +154,15 @@ function AgreeControl({ answer }: { answer: MyAnswerRow & { event_id: number } }
   });
   const stood = view?.marks.byEvent.get(answer.event_id)?.current === true;
   const pressedHere = (sent: AgreePress) => sent.eventId === answer.event_id;
-  const refused = useRefusalOfSubject(write, pressedHere) && !answerReplaced(write.error);
+  const refused = useRefusalOfSubject(write, pressedHere);
   const out = write.isPending ? write.variables : undefined;
   const agreed = out !== undefined && pressedHere(out) ? out.agreed : stood;
   const earlierOut = out !== undefined && !pressedHere(out);
   const waitingId = useId();
-  const press = heldPress(write.isPending || view?.marks.known === false, () =>
-    write.mutate({ agreed: !agreed, askId: answer.ask_id, eventId: answer.event_id })
-  );
+  const press = heldPress(write.isPending || view?.marks.known === false, () => {
+    atMark.settle();
+    write.mutate({ agreed: !agreed, askId: answer.ask_id, eventId: answer.event_id });
+  });
   return (
     <>
       <button

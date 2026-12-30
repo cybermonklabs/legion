@@ -4,6 +4,7 @@ import { act, cleanup, render, renderHook, screen, waitFor, within } from "@test
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 
+import { afterFrameAndTasks } from "../../__tests__/frames";
 import { seedChunk } from "../../__tests__/registry-states";
 import { answerAgreements } from "../../__tests__/send-answers";
 import { ApiError, api } from "../../api/client";
@@ -93,6 +94,7 @@ function linesIn(queryClient: DispatchQueryClient): (answered: AnsweredAsk) => R
 const pendingChanges = (queryClient: DispatchQueryClient) =>
   writesOf(queryClient)
     .rows()
+    .filter((row) => !(row.status === "refused" && row.claimed))
     .map(({ label, status }) => ({ label, status }));
 
 const AGREE_REFUSED = [{ label: "Answer agreed", status: "refused" as const }];
@@ -243,9 +245,7 @@ test("an Agree still being saved for one answer draws no mark on the answer that
     expect(replacement).toHaveAccessibleDescription(
       "Still saving the Agree mark on the earlier answer"
     );
-    held.reject(
-      new ApiError(409, { code: "ANSWER_NOT_CURRENT", error: "the answer was replaced" })
-    );
+    held.reject(new ApiError(403, { code: "FORBIDDEN", error: "not your question" }));
     await waitFor(() => expect(replacement).not.toHaveAttribute("aria-disabled"));
     expect(replacement).not.toHaveAccessibleDescription();
     expect(screen.queryByRole("alert")).toBeNull();
@@ -272,11 +272,71 @@ test("an Agree refused because the answer was replaced is still told once the pa
   const rendered = render(line(answeredAsk([answerEntry()])));
   try {
     await user.click(screen.getByRole("button", { name: "Agree" }));
-    await waitFor(() => expect(pendingChanges(queryClient)).toEqual(AGREE_REFUSED));
-    expect(screen.queryByRole("alert")).toBeNull();
+    await screen.findByRole("alert");
+    expect(pendingChanges(queryClient)).toEqual([]);
     rendered.rerender(line(answeredAsk([answerEntry({ current: false })])));
+    expect(screen.queryByRole("alert")).toBeNull();
     expect(screen.queryByRole("button", { name: "Agree" })).toBeNull();
     expect(pendingChanges(queryClient)).toEqual(AGREE_REFUSED);
+  } finally {
+    rendered.unmount();
+    queryClient.clear();
+  }
+});
+
+test.each([
+  {
+    next: answeredAsk([
+      answerEntry({ at: "2026-10-08T05:00:00Z", event_id: 105 }),
+      answerEntry({ current: false, event_id: 101 }),
+    ]),
+    shows: "the answer that replaced it",
+  },
+  {
+    next: answeredAsk([answerEntry({ ask_id: "ask-2", event_id: 201 })]),
+    shows: "the next question",
+  },
+])("an Agree refused in the moment the page draws $shows is still told", async ({ next }) => {
+  const user = userEvent.setup();
+  const held = Promise.withResolvers<Result<"/api/v1/asks/{id}/agreement", "put">>();
+  const agreements = answerAgreements().mockReturnValueOnce(held.promise);
+  const queryClient = client();
+  const line = linesIn(queryClient);
+  const rendered = render(line(answeredAsk([answerEntry({ event_id: 101 })])));
+  try {
+    await user.click(screen.getByRole("button", { name: "Agree" }));
+    await waitFor(() => expect(agreements).toHaveBeenCalledTimes(1));
+    await act(async () => {
+      held.reject(new ApiError(403, { code: "FORBIDDEN", error: "not your question" }));
+      await afterFrameAndTasks();
+      rendered.rerender(line(next));
+    });
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(pendingChanges(queryClient)).toEqual(AGREE_REFUSED);
+  } finally {
+    held.reject(new Error("the test ended"));
+    rendered.unmount();
+    queryClient.clear();
+  }
+});
+
+test("a refused Agree that a second press saves is not told again once its answer leaves", async () => {
+  const user = userEvent.setup();
+  const agreements = answerAgreements().mockRejectedValueOnce(
+    new ApiError(403, { code: "FORBIDDEN", error: "not your question" })
+  );
+  const queryClient = client();
+  const line = linesIn(queryClient);
+  const rendered = render(line(answeredAsk([answerEntry({ event_id: 101 })])));
+  try {
+    await user.click(screen.getByRole("button", { name: "Agree" }));
+    await screen.findByRole("alert");
+    await user.click(screen.getByRole("button", { name: "Agree" }));
+    await waitFor(() => expect(agreements).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+    await act(afterFrameAndTasks);
+    rendered.rerender(line(answeredAsk([answerEntry({ ask_id: "ask-2", event_id: 201 })])));
+    expect(writesOf(queryClient).rows()).toEqual([]);
   } finally {
     rendered.unmount();
     queryClient.clear();

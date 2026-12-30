@@ -1986,6 +1986,56 @@ test("under Closed, an open suggestion whose Accept failed for another reason th
   }
 });
 
+test.each([
+  { place: "the page", width: DESKTOP_WIDTH },
+  { place: "the open thread of a phone", width: PHONE_WIDTH },
+])(
+  "a decision read after its refusal takes the reply box away and leaves the focus on its card, in $place",
+  async ({ width }) => {
+    const user = userEvent.setup();
+    const restoreViewport = stubViewport(width);
+    const stopFocusFixup = emulateChromiumFocusFixup();
+    const root = suggested("late-decision");
+    const stub = stubLists({ comments: [root] });
+    const list = api.listCommentThreads as Mock<typeof api.listCommentThreads>;
+    const reread = Promise.withResolvers<CommentThreadPage>();
+    const write = spyOn(api, "acceptComment").mockRejectedValue(
+      new ApiError(409, { code: "ALREADY_ACTIONED", error: "suggestion has already been actioned" })
+    );
+    const client = newQueryClient();
+    client.setQueryData(["whoami"], { login: "carol" });
+    const view = render(<main>{tab({ "CORE-1": issueState() }, true, client)}</main>);
+    try {
+      await screen.findByText(root.body);
+      await user.click(screen.getByRole("button", { name: "Expand thread" }));
+      const place =
+        width === PHONE_WIDTH
+          ? await screen.findByRole("dialog", { name: "Thread" })
+          : screen.getByRole("region", { name: "Conversation" });
+      list.mockReturnValue(reread.promise);
+      act(() => within(place).getByRole("button", { name: "Accept suggestion" }).focus());
+      await user.keyboard("{Enter}");
+      await within(place).findByText(DECIDED_WORDS);
+      expect(within(place).getByRole("button", { name: "Cancel reply" })).toHaveFocus();
+
+      await act(async () => reread.resolve(commentThreadPage([rejectedByBob(root)])));
+      await within(place).findByText(/^Rejected by/);
+      await afterFrameAndTasks();
+      expect(within(place).queryByRole("button", { name: "Cancel reply" })).toBeNull();
+      expect(within(place).getByTestId(`margin-comment-${root.id}`)).toHaveFocus();
+      expect(write).toHaveBeenCalledTimes(1);
+    } finally {
+      reread.resolve(commentThreadPage([rejectedByBob(root)]));
+      view.unmount();
+      client.clear();
+      write.mockRestore();
+      stub.restore();
+      stopFocusFixup();
+      restoreViewport();
+    }
+  }
+);
+
 const COMMENTS_FAILED = "Could not load the comments.";
 
 test.each([

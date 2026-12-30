@@ -181,7 +181,7 @@ export function ProjectAccessPanel({
   const drawn = useDrawn(project);
   const writeKey = ["project-access-write", project];
   const change = useKeyedWrite<ProjectAccess, AccessChange>({
-    inline: () => drawn.current !== undefined,
+    inline: () => drawn.current === project,
     label: (input) => accessChangeLabel(project, input),
     mutationKey: writeKey,
     onError: (error, input) => setRefused((current) => [...current, { error, input }]),

@@ -436,14 +436,10 @@ export function ThreadCard({
       ? root.anchor !== null
       : Boolean(root.anchor?.quote.trim() || rootSuggestion.replace_with.trim()));
   const terminalSuggestion = rootSuggestion !== null && rootSuggestion.accepted !== null;
-  const decisionUnread = rootSuggestion?.accepted === null && actionFailure?.decided === true;
+  const undecided = rootSuggestion?.accepted === null;
+  const decisionUnread = undecided && actionFailure?.decided === true;
   const actionableSuggestion =
-    !isClosed &&
-    rootSuggestion !== null &&
-    rootSuggestion.accepted === null &&
-    !decisionUnread &&
-    !thread.resolved &&
-    root.anchor?.orphaned !== true;
+    !isClosed && undecided && !decisionUnread && !thread.resolved && root.anchor?.orphaned !== true;
   const resolutionLabel =
     rootSuggestion?.accepted === true
       ? "Accepted"
@@ -517,34 +513,40 @@ export function ThreadCard({
   const replyClosed = useRef(false);
   const expandButton = useRef<HTMLButtonElement>(null);
   const replyLeft = useFocusHandOff(() => expandButton.current, replyClosed);
+  const replyTaken = useFocusHandOff(() => {
+    const card = articleRef.current;
+    return card === null || expandButton.current !== null ? undefined : ownStopOf(card);
+  });
   const closeReply = (byReader: boolean) => {
     replyClosed.current = byReader;
     onToggle();
   };
   const replyComposer =
     expanded && rootDeleted === null && !decidedWithNoSend ? (
-      <div className="contents" hidden={hideReplyComposer} ref={replyLeft}>
-        <MentionComposer
-          box="margin-thread-reply"
-          closed={isClosed}
-          finishing={terminalSuggestion}
-          frame={composerClassName}
-          inline
-          kind="comment"
-          mutationKey={replyMutationKey}
-          onCancelReply={() => closeReply(true)}
-          onClose={closeReply}
-          onSent={() => {}}
-          owner={composerOwner(owner)}
-          replyParent={root}
-          replyTo={{
-            actor: root.author,
-            excerpt: "",
-            id: root.id,
-            parentKind: "comment",
-            questionDocument: root.question_document,
-          }}
-        />
+      <div className="contents" ref={replyTaken}>
+        <div className="contents" hidden={hideReplyComposer} ref={replyLeft}>
+          <MentionComposer
+            box="margin-thread-reply"
+            closed={isClosed}
+            finishing={terminalSuggestion}
+            frame={composerClassName}
+            inline
+            kind="comment"
+            mutationKey={replyMutationKey}
+            onCancelReply={() => closeReply(true)}
+            onClose={closeReply}
+            onSent={() => {}}
+            owner={composerOwner(owner)}
+            replyParent={root}
+            replyTo={{
+              actor: root.author,
+              excerpt: "",
+              id: root.id,
+              parentKind: "comment",
+              questionDocument: root.question_document,
+            }}
+          />
+        </div>
       </div>
     ) : null;
   const keptReply =

@@ -928,32 +928,24 @@ test("an expanded suggestion card offers Accept and Reject exactly once", () => 
   }
 });
 
-test.each([
-  { offers: "no Resolve while it reads as undecided", accepted: null, resolve: 0 },
-  { offers: "Resolve once it reads as decided and open again", accepted: false, resolve: 1 },
-])(
-  "a suggestion whose Accept was refused as already decided offers $offers",
-  ({ accepted, resolve }) => {
-    const suggested = suggestionThread({
-      suggestion: { accepted, replace_with: "Replacement words" },
-    });
-    const view = renderCard(suggested, {
-      actionFailure: {
-        decided: true,
-        id: suggested.root.comment.id,
-        message: "This suggestion was already decided.",
-        retryable: false,
-      },
-    });
-    try {
-      expect(screen.getByText("This suggestion was already decided.")).toBeVisible();
-      expect(screen.queryAllByRole("button", { name: "Resolve" })).toHaveLength(resolve);
-      expect(screen.queryByRole("button", { name: "Accept suggestion" })).toBeNull();
-    } finally {
-      view.unmount();
-    }
+test("a suggestion whose Accept was refused as already decided offers no Accept and no Resolve while it reads as undecided", () => {
+  const suggested = suggestionThread();
+  const view = renderCard(suggested, {
+    actionFailure: {
+      decided: true,
+      id: suggested.root.comment.id,
+      message: "This suggestion was already decided.",
+      retryable: false,
+    },
+  });
+  try {
+    expect(screen.getByText("This suggestion was already decided.")).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Resolve" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Accept suggestion" })).toBeNull();
+  } finally {
+    view.unmount();
   }
-);
+});
 
 test("a collapsed comment card keeps its text preview and offers no suggestion controls", async () => {
   const view = renderCard(thread(), { expanded: false });
