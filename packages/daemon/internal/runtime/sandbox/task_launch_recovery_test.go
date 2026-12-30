@@ -2,6 +2,7 @@ package sandbox
 
 import (
 	"context"
+	"slices"
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
@@ -30,6 +31,29 @@ func TestSandboxFindsTheRecordedTaskGenerationAfterDaemonRestart(t *testing.T) {
 	}
 	if other, found, err := finder.FindTaskProcess(g.ctx, spec.Claim, spec.Generation-1); err != nil || found {
 		t.Fatalf("wrong generation recovered %+v, %t, %v", other, found, err)
+	}
+}
+
+func TestSandboxFindsNoTaskProcessInAPodBuiltWithoutTheTasksRole(t *testing.T) {
+	t.Parallel()
+	g := newRig(t, nil)
+	loc := g.spawn(workerSpec(t))
+	const slot = claim.Agent("task-7f569b224f5a3668621f69bf")
+	task, err := claim.AgentToken(testProject, testTree, slot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	built := builtRoles(g.pod(loc.Sandbox.Name).Spec)
+	if !slices.Contains(built, claim.RoleArchitect) || slices.Contains(built, launcherOf(slot)) {
+		t.Fatalf("pod %s was built with roles %v, want the architect's and not %s", loc.Sandbox.PodUID, built, slot)
+	}
+	if found, ok, err := g.r.FindTaskProcess(g.ctx, task, 1); err != nil || ok {
+		t.Fatalf("the process of %s in pod %s, which was built without its role = %+v, %t, %v; want no process and no error",
+			task, loc.Sandbox.PodUID, found, ok, err)
+	}
+	if found, ok, err := g.r.FindTaskProcess(g.ctx, rootToken, 1); err == nil || ok {
+		t.Fatalf("the process of %s, whose role pod %s holds and whose launcher never reported = %+v, %t, %v; want the error that its launcher has not reported",
+			rootToken, loc.Sandbox.PodUID, found, ok, err)
 	}
 }
 
