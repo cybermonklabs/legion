@@ -24,8 +24,6 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
-// setDefaultLogger sets the one form of the process's log. The standard log package's lines take
-// it too, since slog.SetDefault routes that package into the handler.
 func setDefaultLogger(w io.Writer) {
 	slog.SetDefault(slog.New(logging.NewCloudHandler(w)))
 }

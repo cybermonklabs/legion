@@ -416,8 +416,9 @@ So no release may prune `server_build_announcements`.
 To undo the `text_trees` partitioning, run the down files in order `20261221081302`, `20261221081301`, `20261221081300`.
 A release that reverts the partitioning keeps the three up files, since the edit check refuses a head that drops a landed version.
 It ships one forward migration, above every other, whose text is the three down files in that order, not one migration per file, which could stop part-way or run out of order.
-When boot or `envoy-dispatch migrate` refuses a plain `text_trees` with partitioning versions recorded, use its printed `store.TextTreesRecoveryCommand` to run the three files and delete those versions in one transaction before migrating again.
-The recovery, with its delete, is only for when a build that stores `text_trees` in partitions is the deployment's target, though pods of the revert may still serve while it rolls out; a printed command is no proof of that.
+When boot or `envoy-dispatch migrate` refuses a plain `text_trees` with partitioning versions recorded, use the command that ends its refusal, `store.TextTreesRecoveryCommand`, to run the three files and delete those versions in one transaction before migrating again.
+A server writes that refusal in the `error` of its log line, and `jq -r .error` prints it with the command as it runs; `migrate` prints it as text.
+The recovery, with its delete, is only for when a build that stores `text_trees` in partitions is the deployment's target, though pods of the revert may still serve while it rolls out; a refusal that names the command is no proof of that.
 Never run it while a revert build is the target: that build keeps the three up files, so after the delete its next migrations can run them again and partition the table under a build that cannot make a partition for a new version.
 Once the table is partitioned again, a later redeploy of the revert runs the three down files in that order without the delete, by hand with the command of [Migration guardrails](#migration-guardrails) or as a forward migration of the revert under a new version.
 

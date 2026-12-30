@@ -55,13 +55,14 @@ func NewWithHandler(machineID string, handler slog.Handler, opts ...Option) *Log
 	return &Logger{ids: ids, logger: slog.New(handler)}
 }
 
+// NewCloudHandler writes each record from INFO up as one JSON object in the form Cloud Logging
+// reads: time, severity and message, then the attributes. A top-level attribute that a caller names
+// time, level, msg, severity or message is written as attr_<name>, because JSON readers disagree on
+// an object that names a member twice.
 func NewCloudHandler(w io.Writer) slog.Handler {
 	return cloudHandler{Handler: slog.NewJSONHandler(w, &slog.HandlerOptions{Level: slog.LevelInfo, ReplaceAttr: cloudAttr})}
 }
 
-// cloudHandler renames each top-level attribute that has the name of a member the line itself
-// carries, in slog's names or Cloud Logging's. JSON readers disagree on an object that names a
-// member twice, and cloudAttr cannot tell such an attribute from slog's own key.
 type cloudHandler struct {
 	slog.Handler
 	grouped bool
@@ -102,7 +103,6 @@ func besideLineMembers(attrs []slog.Attr) []slog.Attr {
 	renamed := make([]slog.Attr, len(attrs))
 	for i, a := range attrs {
 		if a.Key == "" {
-			// slog writes the attributes of a group with no name at the group's own level.
 			if a.Value = a.Value.Resolve(); a.Value.Kind() == slog.KindGroup {
 				a.Value = slog.GroupValue(besideLineMembers(a.Value.Group())...)
 			}

@@ -109,8 +109,6 @@ func newCIVerifyWatch() *cistore.VerifyWatch {
 	return cistore.NewVerifyWatch(ciReconcileLogger())
 }
 
-// ciReconcileLogger exists because cistore takes a *logging.Logger, whose New writes a form of its
-// own that other programs share.
 func ciReconcileLogger() *logging.Logger {
 	return logging.NewWithHandler("ci-reconcile", slog.Default().Handler())
 }
