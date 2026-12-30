@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -359,7 +360,7 @@ func (p *planner) summary() string {
 		parts = append(parts, "File "+counted(created, "issue"))
 	}
 	if len(touched) != 0 {
-		keys := slices.Sorted(mapsKeys(touched))
+		keys := slices.Sorted(maps.Keys(touched))
 		verb := "Change "
 		if created != 0 {
 			verb = "change "

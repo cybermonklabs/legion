@@ -23,7 +23,7 @@ type commandCallRun struct {
 func startCommandCall(t *testing.T, words string) commandCallRun {
 	t.Helper()
 	w := newCommandWitness(t)
-	issue := w.issues(t)[0].key
+	issue := createTestIssue(t, w.alice, commandWitnessProject, "Ferry timetable")
 	change := agentwire.PlanChange{Tool: agentwire.ToolDispatch, Arguments: commandJSON(t, map[string]any{
 		"method": http.MethodPost, "path": "/api/v2/issues/" + issue + "/comments", "body": map[string]any{"body": words},
 	})}

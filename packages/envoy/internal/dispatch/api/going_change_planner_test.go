@@ -541,6 +541,26 @@ func TestCommandBarFilesLikeTitlesOfOnePlanButNoCopyOfAnOlderIssue(t *testing.T)
 	}
 }
 
+func TestARestrictedMembersChangeIsPlannedAsAFullMembersIs(t *testing.T) {
+	t.Parallel()
+	for _, restricted := range []bool{false, true} {
+		t.Run(fmt.Sprintf("restricted %t", restricted), func(t *testing.T) {
+			t.Parallel()
+			w := newCommandWitness(t)
+			issue := createTestIssue(t, w.alice, commandWitnessProject, "Original ferry work")
+			if restricted {
+				seedExec(t, w.db, "who owns the project", `update projects set owner = $1 where key = $2`, commandWitnessAlice, commandWitnessProject)
+				seedExec(t, w.db, "a restricted member", `update people set member_kind = 'restricted' where email = $1`, commandWitnessAlice)
+			}
+			startChangePlanner(t, w.server, &scriptedDecisions{yes: []string{"op:status"}, picks: map[string]string{"status:" + issue: "done"}}, "")
+			path := w.ask(t, goingRunInput{Words: "close " + issue, Line: "do"})
+			if plan := w.reaches(t, path, "waiting").Plan; plan == nil || len(plan.Rows) != 1 {
+				t.Fatalf("closing %s planned %+v, want one row", issue, plan)
+			}
+		})
+	}
+}
+
 func TestARunOfAPersonalTokenReadsOnlyTheTokensProjects(t *testing.T) {
 	t.Parallel()
 	ctx, w := t.Context(), newCommandWitness(t)

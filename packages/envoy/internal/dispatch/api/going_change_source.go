@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/agentloop"
 	"github.com/sjawhar/envoy/going/agentwire"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/changeplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
@@ -48,7 +49,7 @@ func (w *changeWork) read(ctx context.Context, path string, query url.Values, in
 	switch {
 	case ctx.Err() != nil:
 		return false, ctx.Err()
-	case answer.Status == http.StatusNotFound || answer.Status == http.StatusGone:
+	case answer.Status == http.StatusNotFound || answer.Status == http.StatusGone || answer.Status == http.StatusForbidden:
 		return false, nil
 	case answer.Status != http.StatusOK || answer.Cut:
 		return false, goingAgentRefusal(agentwire.CodeCallFailed, "read %s: status %d, cut %t", path, answer.Status, answer.Cut)
@@ -102,6 +103,7 @@ func (w *changeWork) Issues(ctx context.Context, filter changeplan.Filter) ([]ch
 		Items []changeIssue `json:"items"`
 		Total int           `json:"total"`
 	}
+	listed := true
 	pageAt := func(ctx context.Context, offset int) (page, error) {
 		var got page
 		asked := url.Values{"offset": {strconv.Itoa(offset)}}
@@ -112,15 +114,18 @@ func (w *changeWork) Issues(ctx context.Context, filter changeplan.Filter) ([]ch
 		if filter.Project != "" {
 			path = "/api/v2/projects/" + url.PathEscape(filter.Project) + "/issues"
 		}
-		listed, err := w.read(ctx, path, asked, &got)
-		if err == nil && !listed {
-			err = goingAgentRefusal(agentwire.CodeCallFailed, "read %s: no such list", path)
+		found, err := w.read(ctx, path, asked, &got)
+		if offset == 0 {
+			listed = found
 		}
 		return got, err
 	}
 	first, err := pageAt(ctx, 0)
 	if err != nil {
 		return nil, 0, err
+	}
+	if filter.Project == "" && !listed {
+		return w.issuesOfEachProject(ctx, filter)
 	}
 	pages := make([]page, 1+max(0, min(first.Total, changeIssuesMax)-1)/changePageLimit)
 	pages[0] = first
@@ -243,12 +248,59 @@ func (w *changeWork) People(ctx context.Context) ([]changeplan.Person, error) {
 
 func (w *changeWork) Projects(ctx context.Context) ([]string, error) {
 	var answer struct{ Items []struct{ Key, Name string } }
-	_, err := w.read(ctx, "/api/v2/projects", url.Values{"limit": {strconv.Itoa(changePageLimit)}}, &answer)
+	listed, err := w.read(ctx, "/api/v2/projects", url.Values{"limit": {strconv.Itoa(changePageLimit)}}, &answer)
+	if err == nil && !listed {
+		answer.Items, err = w.seenProjects(ctx)
+	}
 	keys := make([]string, len(answer.Items))
 	for i, project := range answer.Items {
 		keys[i] = strings.TrimSpace(project.Key + " " + project.Name)
 	}
 	return keys, err
+}
+
+func (w *changeWork) seenProjects(ctx context.Context) ([]struct{ Key, Name string }, error) {
+	caller, refusal := w.a.authorizeCall(ctx, w.request(agentwire.KindRoute))
+	if refusal != nil {
+		return nil, refusal
+	}
+	viewer, err := access.Resolve(ctx, w.a.s.deps.Store.Pool, goingVisibilityActor(caller.actor))
+	if err != nil {
+		return nil, err
+	}
+	var projects []struct{ Key, Name string }
+	for _, key := range viewer.Sees[:min(len(viewer.Sees), changePageLimit)] {
+		var project struct{ Key, Name string }
+		found, err := w.read(ctx, "/api/v2/projects/"+url.PathEscape(key), nil, &project)
+		if err != nil {
+			return nil, err
+		}
+		if found {
+			projects = append(projects, project)
+		}
+	}
+	return projects, nil
+}
+
+func (w *changeWork) issuesOfEachProject(ctx context.Context, filter changeplan.Filter) ([]changeplan.Issue, int, error) {
+	projects, err := w.seenProjects(ctx)
+	if err != nil {
+		return nil, 0, err
+	}
+	var issues []changeplan.Issue
+	total := 0
+	for _, project := range projects {
+		filter.Project = project.Key
+		found, count, err := w.Issues(ctx, filter)
+		if err != nil {
+			return nil, 0, err
+		}
+		issues, total = append(issues, found...), total+count
+		if len(issues) >= changeIssuesMax {
+			break
+		}
+	}
+	return issues, total, nil
 }
 
 func (w *changeWork) Decide(ctx context.Context, state json.RawMessage, questions map[string]agentloop.Question) (map[string]agentloop.Decision, error) {
