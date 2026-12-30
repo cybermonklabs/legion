@@ -194,6 +194,15 @@ func (w *DriveWorld) SeedStoredTexts(t *testing.T) {
 	write("the answer with its text and its chosen label", http.MethodPost, "/api/v1/asks/"+ask+"/answer", map[string]any{
 		"selected": []string{"Yes, `keep it`"}, "text": "Keeping it **here**.", "expected_edited_at": answered.Ask.EditedAt,
 	}, http.StatusOK)
+	placed := apitest.DecodeBody[model.Ask](t, write("an ask placed under the issue, which the conversation view lists", http.MethodPost,
+		"/api/v1/issues/"+issue+"/asks", map[string]any{
+			"question": "Which **order** does the conversation draw?",
+			"options":  []map[string]string{{"label": "The *stored* one"}, {"label": "A new one"}},
+			"under":    "dispatch://" + issue,
+		}, http.StatusCreated))
+	write("the placed ask's answer with its text and its chosen label", http.MethodPost, "/api/v1/asks/"+placed.ID+"/answer", map[string]any{
+		"selected": []string{"The *stored* one"}, "text": "The order the **tree** keeps.", "expected_edited_at": nil,
+	}, http.StatusOK)
 
 	described := apitest.DecodeBody[model.Ask](t, write("an open ask with two described options", http.MethodPost,
 		"/api/v1/issues/"+issue+"/asks", map[string]any{
