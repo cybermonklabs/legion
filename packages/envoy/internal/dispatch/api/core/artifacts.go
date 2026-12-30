@@ -2017,6 +2017,10 @@ func (s *Server) ApplyEdits(w http.ResponseWriter, r *http.Request, input EditAr
 		s.WriteHandlerError(w, r, err)
 		return
 	}
+	// The answer to an approved Going edit is stored in the commit, so it cannot name a later loss.
+	if mutation == nil {
+		documentCtx = docs.WithReportedLoss(documentCtx)
+	}
 	if personScoped {
 		documentCtx = docs.WithPersonScope(documentCtx)
 	}

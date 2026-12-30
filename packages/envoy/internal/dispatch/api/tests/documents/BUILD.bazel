@@ -211,6 +211,7 @@ go_test(
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/dispatchbody/lineending",
         "//packages/envoy/going",
+        "//packages/envoy/going/agentwire",
         "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/ciphertoken",
         "//packages/envoy/internal/cmdtest",

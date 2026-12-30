@@ -49,7 +49,7 @@ type liveWrite struct {
 	renamedAskBlockIDs map[string]struct{}
 	carriedAskAuthors  map[string]model.Actor
 	loss               *lossCheck
-	serverSilent       bool
+	asksNoMore         bool
 	lost               []int
 	lostVerdict        bool
 	done               chan struct{}
@@ -103,7 +103,7 @@ func (s *Service) joinLiveWrite(ctx context.Context, ledger *Ledger, artifactID 
 	if err != nil {
 		return nil, err
 	}
-	write.ownerClosed, write.serverSilent = !open, silent
+	write.ownerClosed, write.asksNoMore = !open, silent && reportsLoss(ctx)
 	return write, nil
 }
 
