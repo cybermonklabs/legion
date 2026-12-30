@@ -547,13 +547,13 @@ func (m *lockMeasurement) print() {
 	for index, hold := range m.holds {
 		say("HOLD %s, %d: %s, its last statement %.120q", m.name(), index+1, rounded(hold.Held()), squeeze(hold.Query))
 	}
-	longest := m.longest()
-	for _, part := range longest.LargestParts(3) {
+	hold := m.longest()
+	for _, part := range hold.LargestParts(3) {
 		spent := "in"
 		if part.Between {
 			spent = "in Dispatch after"
 		}
-		say("PART %s, of the longest hold: %s %s %.160q", m.name(), rounded(longest.Took(part)), spent, squeeze(part.Statement))
+		say("PART %s, of the longest hold: %s %s %.160q", m.name(), rounded(hold.Took(part)), spent, squeeze(part.Statement))
 	}
 	if len(m.writer) == 0 {
 		return
