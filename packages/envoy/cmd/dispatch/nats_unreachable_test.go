@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -32,6 +33,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/startup"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testnatsstream"
@@ -324,6 +326,59 @@ func (w lineWant) where(what string, holds func(dispatchlog.Line) bool) lineWant
 }
 
 func (w lineWant) String() string { return w.what }
+
+type serverLogForm struct {
+	name    string
+	handler func(io.Writer) slog.Handler
+}
+
+var serverLogForms = []serverLogForm{
+	{"slog's text", func(w io.Writer) slog.Handler { return slog.NewTextHandler(w, nil) }},
+	{"slog's JSON", func(w io.Writer) slog.Handler { return slog.NewJSONHandler(w, nil) }},
+	{"Cloud Logging's JSON", logging.NewCloudHandler},
+}
+
+func (form serverLogForm) line(t *testing.T, at time.Time, level slog.Level, message string, attrs ...slog.Attr) string {
+	t.Helper()
+	var written strings.Builder
+	record := slog.NewRecord(at, level, message, 0)
+	record.AddAttrs(attrs...)
+	if err := form.handler(&written).Handle(t.Context(), record); err != nil {
+		t.Fatalf("%s: write %q: %v", form.name, message, err)
+	}
+	return written.String()
+}
+
+func (form serverLogForm) info(t *testing.T, message string, attrs ...slog.Attr) string {
+	t.Helper()
+	return form.line(t, time.Date(2026, 12, 18, 17, 51, 17, 21_000_000, time.UTC), slog.LevelInfo, message, attrs...)
+}
+
+func TestALineOfTheServersLogIsFoundInEachForm(t *testing.T) {
+	t.Parallel()
+	for _, form := range serverLogForms {
+		for _, row := range []struct {
+			message string
+			attrs   []slog.Attr
+			want    lineWant
+		}{
+			{"dispatch: connect the outbox's reply path", nil, logLine("dispatch: connect the outbox's reply path")},
+			{"dispatch: listening", []slog.Attr{slog.String("addr", "127.0.0.1:1234")}, logLine("dispatch: listening", "addr", "127.0.0.1:1234")},
+		} {
+			process := &dispatchProcess{Process: &cmdtest.Process{Output: &cmdtest.LockedBuffer{}}}
+			if process.loggedLine(row.want) {
+				t.Errorf("%s: an empty log holds a line of %s", form.name, row.want)
+			}
+			line := form.info(t, row.message, row.attrs...)
+			if _, err := process.Output.Write([]byte(line)); err != nil {
+				t.Fatal(err)
+			}
+			if !process.loggedLine(row.want) {
+				t.Errorf("%s: the log %q holds no line of %s", form.name, line, row.want)
+			}
+		}
+	}
+}
 
 func (p *dispatchProcess) serverLines() []dispatchlog.Line {
 	return p.linesOf(p.Output.String())
