@@ -94,7 +94,9 @@ func ScanWritesSince(ctx context.Context, kv bus.KeyValue, keys, what string, fr
 		through, err = kv.LastRevisionFromLeader(ctx, keys)
 		if unread = errors.Is(err, bus.ErrUnreadableSubject); unread {
 			var state bus.StreamState
-			if state, err = kv.ReadStreamState(ctx); err == nil && !state.FromLeader {
+			state, err = kv.ReadStreamState(ctx)
+			eventline.APIError("ScanWritesSince", "STREAM.INFO", err)
+			if err == nil && !state.FromLeader {
 				err = ErrNotFromLeader
 			}
 			through = state.LastSeq

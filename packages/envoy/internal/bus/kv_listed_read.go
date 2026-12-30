@@ -12,6 +12,7 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/eventline"
 )
 
 // GetListedFromLeader reads a key from the stream's leader and answers nats.ErrKeyNotFound only where
@@ -108,6 +109,7 @@ func (kv KeyValue) nextFromLeader(ctx context.Context, keys string, revision uin
 		return nil, fmt.Errorf("decode the stream's answer: %w", err)
 	}
 	if next.Error != nil {
+		eventline.APIError("KeyValue.NextFromLeader", "STREAM.MSG.GET", next.Error)
 		if errors.Is(next.Error, nats.ErrMsgNotFound) {
 			return nil, nats.ErrKeyNotFound
 		}
