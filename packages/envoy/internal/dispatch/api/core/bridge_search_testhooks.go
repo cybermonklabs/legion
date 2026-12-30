@@ -261,6 +261,8 @@ func SearchBM25ParamsMustOfForTest(v searchBM25Params) int { return v.must }
 
 func SearchBM25ParamsViewerOfForTest(v searchBM25Params) int { return v.viewer }
 
+func SearchBM25ParamsWordsOfForTest(v searchBM25Params) int { return v.words }
+
 const SearchBM25PathsForTest = searchBM25Paths
 
 var SearchBM25PlanSettingsForTest = searchBM25PlanSettings
@@ -383,6 +385,8 @@ const SearchMeaningUnindexedKindsForTest = searchMeaningUnindexedKinds
 
 const SearchMessageKindForTest = searchMessageKind
 
+const SearchIssueKindForTest = searchIssueKind
+
 const SearchNoKindForTest = SearchNoKind
 
 const SearchOneProjectForTest = searchOneProject
@@ -408,6 +412,8 @@ const SearchOwnWindowDocumentWindowsForTest = searchOwnWindowDocumentWindows
 var SearchParamForTest = searchParam
 
 func SearchParametersAuthorForTest(v *SearchParameters) *string { return &v.Author }
+
+var SearchParametersBuiltinReadForTest = SearchParameters.builtinRead
 
 var SearchParametersFilteredForTest = SearchParameters.filtered
 
@@ -494,6 +500,8 @@ func SearchStatementsBm25CountSeveralUntilForTest(v *searchStatements) string {
 func SearchStatementsBm25CountUntilForTest(v *searchStatements) string { return v.bm25CountUntil }
 
 func SearchStatementsBm25ReadForTest(v *searchStatements) [2]string { return v.bm25Read }
+
+func SearchStatementsBuiltinReadForTest(v *searchStatements) [2][2]string { return v.builtinRead }
 
 func SearchStatementsBm25ReadNamesForTest(v *searchStatements) [2]bool { return v.bm25ReadNames }
 
@@ -677,6 +685,7 @@ var (
 	RelatedMatchArgumentsForTest             = relatedMatchArguments
 	RelatedMatchKeywordsForTest              = relatedMatchKeywords
 	RelatedMatchesArgumentsForTest           = relatedMatches.arguments
+	RelatedMeaningScopedExcludingForTest     = relatedMeaningScopedStatement.excluding
 	RelatedMeaningScopedQueryForTest         = relatedMeaningScopedStatement.plain
 	RelatedOpenerForTest                     = relatedOpener
 	RelatedPickFoundForTest                  = (*relatedPick).found

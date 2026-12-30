@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -780,6 +781,7 @@ type relayFrame struct {
 	item           contracts.Envelope
 	streamSeq      uint64
 	streamID       string
+	judgedBy       string
 	relay          *relayRecord
 	identity       *relayIdentity
 	again          bool
@@ -2323,6 +2325,7 @@ func (m *sessionRelays) probeNATS(ctx context.Context, run *relayRun, woken bool
 		m.framesMu.Unlock()
 		return rewind(relayRewindRoleTakenOver)
 	}
+	verdict = lastFrameStep(verdict, msg.Data, m.repositories == nil, run.sessionID, m.logger)
 	if verdict.action != framePass {
 		return rewind(relayRewindEdgeWithheld)
 	}
@@ -2361,6 +2364,7 @@ func (m *sessionRelays) probeNATS(ctx context.Context, run *relayRun, woken bool
 		}
 		frame.gapMark = owed
 	}
+	frame.judgedBy = verdict.judgedBy
 	frame.sentAt, frame.sentMark, frame.again = m.clk().Now(), m.delivery.mark(), true
 	run.pausedOn = frame.sentMark
 	deadline := frame.sentAt.Add(m.receiptWait)
@@ -2510,6 +2514,7 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 			}
 			continue
 		}
+		verdict = lastFrameStep(verdict, msg.Data, m.repositories == nil, sessionID, m.logger)
 		switch verdict.action {
 		case frameHold:
 			continue
@@ -2576,7 +2581,8 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 		if notice != nil && notice.front {
 			m.frontFramed(run, notice.key)
 		}
-		if err := m.publishFrame(ctx, run, msg, read.Role, streamID, gap, gapReason, owed, notice); err != nil {
+		source := frameSource{role: read.Role, streamID: streamID, judgedBy: verdict.judgedBy}
+		if err := m.publishFrame(ctx, run, msg, source, gap, gapReason, owed, notice); err != nil {
 			if ctx.Err() != nil {
 				return relayEnded
 			}
@@ -2720,7 +2726,12 @@ func (m *sessionRelays) edgeWithholds(sessionID string, msg bus.SessionMessage) 
 	if !admitted {
 		return frameHolds()
 	}
-	return edgeFrameVerdict(m.repositories, projects, messageScope(sessionID, msg))
+	scope := messageScope(sessionID, msg)
+	verdict := edgeFrameVerdict(m.repositories, projects, scope)
+	if verdict.action == framePass && scope.text.Event != nil {
+		verdict.judgedBy = oauthwire.JoinProjects(projects)
+	}
+	return verdict
 }
 
 func (m *sessionRelays) acknowledgeWithheld(sessionID, streamID string, msg bus.SessionMessage, reason string) bool {
@@ -2795,8 +2806,16 @@ func (m *sessionRelays) pullEnded(run *relayRun, err error) relayOutcome {
 	return relayRetry
 }
 
-func (m *sessionRelays) publishFrame(ctx context.Context, run *relayRun, msg bus.SessionMessage, role, streamID string, gap bool, gapReason bus.RelayGapReason, owed string, notice *expiryNotice) error {
-	attempt, publication := bus.DirectSendOnFrame(run.sessionID, streamID, msg)
+// frameSource says where a frame's message came from: the role it was sent to, the stream that holds it, and the projects
+// that its reader was judged by.
+type frameSource struct {
+	role     string
+	streamID string
+	judgedBy string
+}
+
+func (m *sessionRelays) publishFrame(ctx context.Context, run *relayRun, msg bus.SessionMessage, source frameSource, gap bool, gapReason bus.RelayGapReason, owed string, notice *expiryNotice) error {
+	attempt, publication := bus.DirectSendOnFrame(run.sessionID, source.streamID, msg)
 	proofReply := m.proofForFrame(ctx, run, relayReceiptPublication{attempt: attempt, publication: publication})
 	replySession := run.sessionID
 	if proofReply != "" {
@@ -2805,7 +2824,7 @@ func (m *sessionRelays) publishFrame(ctx context.Context, run *relayRun, msg bus
 	reply := bus.SessionReplySubject(m.inbox, replySession)
 	token := reply[len(m.inbox)+len(run.sessionID)+2:]
 	frame := &relayFrame{run: run, acker: msg.SessionAcker, sentAt: m.clk().Now(), sentMark: m.delivery.mark(), delivered: msg.Delivered, gapMark: owed,
-		reply: reply, subject: msg.Subject, streamID: streamID, streamSeq: msg.StreamSeq, storedAt: msg.StoredAt, gap: gap, gapReason: gapReason, role: role}
+		reply: reply, subject: msg.Subject, streamID: source.streamID, streamSeq: msg.StreamSeq, role: source.role, judgedBy: source.judgedBy, storedAt: msg.StoredAt, gap: gap, gapReason: gapReason}
 	if notice != nil && notice.confirms {
 		frame.gapKey = &notice.key
 	}
@@ -2887,7 +2906,7 @@ func (m *sessionRelays) sendFrame(ctx context.Context, run *relayRun, msg bus.Se
 		}
 	}
 	out.Reply = m.noticeReply(run, frame.reply)
-	if err := m.publishTooLargeNotice(ctx, run.sessionID, out, msg, frame.streamID, tooLarge); err != nil {
+	if err := m.publishTooLargeNotice(ctx, run.sessionID, out, msg, frame.streamID, frame.judgedBy, tooLarge); err != nil {
 		return err
 	}
 	m.refuse(run, frame.streamID, msg, "", refusalTooLarge, false)
