@@ -24,6 +24,7 @@ import {
   documentRoute,
   itemRoute,
   nodeRouteFromHref,
+  pagedRoute,
   parseAgentArtifactPath,
   parseDispatchReference,
   parseMachinePath,
@@ -41,10 +42,11 @@ function browserPath(path: string): string {
 }
 
 function paged(route: DispatchReferenceRoute): PagedReferenceRoute {
-  if (route.kind === "person") {
+  const found = pagedRoute(route);
+  if (found === undefined) {
     throw new Error(`${buildDispatchReference(route)} opens no page`);
   }
-  return route;
+  return found;
 }
 
 test("the live workspace address round-trips both sessions and encodes each id", () => {

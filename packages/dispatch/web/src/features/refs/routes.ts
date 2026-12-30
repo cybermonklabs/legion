@@ -49,6 +49,9 @@ export type AgentArtifactRoute = {
   version?: number;
 };
 export type ComponentRoute = { kind: "component"; project: string; id: string };
+/** A requirement or a check of an issue's conversation tree: the store keys it by its own uuid,
+ *  and it has no page of its own, so a link to one draws its words in place. */
+export type TreeNodeRoute = { kind: "requirement" | "check"; id: string };
 export type PartyRoute =
   | { kind: "agent-session"; session: string }
   | { kind: "role"; role: string }
@@ -58,8 +61,12 @@ export type DispatchReferenceRoute =
   | ProjectDocumentRoute
   | AgentArtifactRoute
   | ComponentRoute
+  | TreeNodeRoute
   | PartyRoute;
-export type PagedReferenceRoute = Exclude<DispatchReferenceRoute, { kind: "person" }>;
+export type PagedReferenceRoute = Exclude<
+  DispatchReferenceRoute,
+  { kind: "person" | "requirement" | "check" }
+>;
 export const INBOX_DIMENSIONS = ["priority", "urgency", "type", "project", "assignee"] as const;
 export type InboxDimension = (typeof INBOX_DIMENSIONS)[number];
 
@@ -180,6 +187,9 @@ function parseIssueReference(key: string, target: string | undefined): IssueRout
   };
 }
 
+/** The uuid the store keys a tree node by, as uuid.UUID.String writes one. */
+const treeNodeIdPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u;
+
 export function parseDispatchReference(value: string): DispatchReferenceRoute | undefined {
   const route = parseNodeReference(value);
   return route !== undefined && routeInBound(route) ? route : undefined;
@@ -216,6 +226,11 @@ export function parseNodeReference(value: string): DispatchReferenceRoute | unde
     }
     return target !== undefined && isSessionId(target)
       ? { kind: "agent-session", session: target }
+      : undefined;
+  }
+  if (key === "requirement" || key === "check") {
+    return target !== undefined && treeNodeIdPattern.test(target)
+      ? { id: target, kind: key }
       : undefined;
   }
   if (key === "role") {
@@ -352,6 +367,9 @@ function pageRoutes(
 
 export function buildDispatchReference(route: DispatchReferenceRoute): string {
   switch (route.kind) {
+    case "requirement":
+    case "check":
+      return `dispatch://${route.kind}/${route.id}`;
     case "agent-artifact":
       return `dispatch://agent/${route.session}/artifact/${encodeURIComponent(route.slug)}${
         route.version === undefined ? "" : `@v${route.version}`
@@ -545,6 +563,9 @@ export function issueArtifactItemPath(
 
 export function shortForm(route: DispatchReferenceRoute): string {
   switch (route.kind) {
+    case "requirement":
+    case "check":
+      return `${route.kind}/${route.id}`;
     case "agent-artifact":
       return `agent/${shortSessionId(route.session)}/${route.slug}`;
     case "agent-session":
@@ -609,11 +630,28 @@ export function appHref(path: string): string | undefined {
 
 const SAME_SITE_PROBE_ORIGIN = "https://same-site.invalid";
 
+/** A person and a row of a conversation tree stand in no page of their own: a reader goes to the
+ *  tree that holds the row, and the tree takes the press. */
+/** A person, a requirement and a check are drawn by their name or words although they open no
+ *  page of their own. */
+export function namedWithoutPage(route: DispatchReferenceRoute): boolean {
+  return route.kind === "person" || route.kind === "requirement" || route.kind === "check";
+}
+
+export function pagedRoute(route: DispatchReferenceRoute): PagedReferenceRoute | undefined {
+  return opensPage(route) ? route : undefined;
+}
+
+function opensPage(route: DispatchReferenceRoute): route is PagedReferenceRoute {
+  return route.kind !== "person" && route.kind !== "requirement" && route.kind !== "check";
+}
+
 export function referenceHref(
   route: DispatchReferenceRoute,
   specSlug?: string
 ): string | undefined {
-  return route.kind === "person" ? undefined : appHref(buildReferencePath(route, specSlug));
+  const paged = pagedRoute(route);
+  return paged === undefined ? undefined : appHref(buildReferencePath(paged, specSlug));
 }
 
 export function buildReferencePath(route: PagedReferenceRoute, specSlug?: string): string {

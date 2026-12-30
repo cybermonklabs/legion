@@ -1,12 +1,13 @@
 import { afterEach, beforeAll, expect, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, render, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http } from "msw";
 
 import { answerRequests } from "../../__tests__/network";
 import { ApiError, api } from "../../api/client";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { readTextReferences } from "../refs/text-references";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import ConversationTreeTab from "./ConversationTreeTab";
 import type { ConversationNode } from "./conversation-wire";
@@ -617,6 +618,37 @@ test("Delete in the menu takes away the reader's own question and requirement, a
         question: "How wide should the map be on a phone?",
         under: `dispatch://${KEY}/comment/${IDS.post}`,
       })
+    );
+  });
+});
+
+test("[[ in a tree row offers this tree's requirements and checks, and the picked row is stored as its address", async () => {
+  const store: Store = { held: undefined, nodes: sampleNodes(), sent: [] };
+  await withTree(store, async ({ row, user }) => {
+    const rule = row(`requirement/${IDS.r3}`);
+    act(() => rule.focus());
+    await waitFor(() => expect(rule.getAttribute("aria-selected")).toBe("true"));
+    await user.keyboard("{Enter}");
+    const line = await waitFor(() => {
+      const found = document.querySelector<HTMLElement>("[data-tree-line]");
+      if (found === null) throw new Error("Enter opened no row");
+      return found;
+    });
+    const field = within(line).getByRole<HTMLTextAreaElement>("textbox", {
+      name: TREE_WORDS.fieldLabel,
+    });
+    /** userEvent reads [[ as one literal bracket, so the two the writer types are four here. */
+    await user.type(field, "It follows [[[[requirement stands");
+    const option = await waitFor(() => {
+      const found = screen.getAllByRole("option").at(0);
+      if (found === undefined) throw new Error("[[ offered no row");
+      return found;
+    });
+    expect(option.textContent).toContain("Each requirement stands under");
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(field.value).toContain(`dispatch://requirement/${IDS.r1}`));
+    expect(readTextReferences(field.value).references.map((each) => each.reference)).toContain(
+      `dispatch://requirement/${IDS.r1}`
     );
   });
 });
