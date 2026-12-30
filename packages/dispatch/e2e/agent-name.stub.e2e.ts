@@ -47,7 +47,7 @@ const abortsUnanswered = knownMisses(
   {
     project: "stub-phone",
     request: "GET //stub/api/v1/agents/e2e-run-agent/messages",
-    row: "on a phone the ask card's asker still opens its copy handles, and the live link beside it opens the conversation @phone @phone-only",
+    row: "on a phone the ask card's More opens the asker's copy handles, and the asker's name opens the agent's live page @phone @phone-only",
   }
 );
 
@@ -70,7 +70,7 @@ const longNameTest = stubbed(async () => {
 });
 
 // If this test fails because it is brittle, delete it.
-test("on a phone the ask card's asker still opens its copy handles, and the live link beside it opens the conversation @phone @phone-only", async ({
+test("on a phone the ask card's More opens the asker's copy handles, and the asker's name opens the agent's live page @phone @phone-only", async ({
   page,
   scene,
 }) => {

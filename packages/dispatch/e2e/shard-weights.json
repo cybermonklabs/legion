@@ -4348,7 +4348,7 @@
     "stub-phone": {
       "agent-name.stub.e2e.ts": {
         "a tap on a board card's agent link opens the agent rather than dragging the card @phone @phone-only": 2.31,
-        "on a phone the ask card's asker still opens its copy handles, and the live link beside it opens the conversation @phone @phone-only": 2.49
+        "on a phone the ask card's More opens the asker's copy handles, and the asker's name opens the agent's live page @phone @phone-only": 2.49
       },
       "inbox-drawer.stub.e2e.ts": {
         "on a phone the inbox drawer opens from the compact top bar and covers the screen @phone @phone-only": 2.16
