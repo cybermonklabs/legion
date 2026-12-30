@@ -222,7 +222,7 @@ export function codexWhereabouts(places: CodexPlaces): CodexWhereabouts {
   const isUnserved = async (look: Look, { thread, turn, held }: GivenTrace): Promise<boolean> => {
     if (thread === look.thread) return false
     if (turn?.state === "interrupted") return true
-    return held !== undefined && (await codexThreadGone(stateDirectory, thread, held.process))
+    return false
   }
 
   const readers: Record<Spot, (look: Look) => Promise<void>> = {
