@@ -12,11 +12,14 @@ import (
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
+
+const sightMuteStatusPattern = "/me/inbox/dismissed/{kind}/{id}"
 
 type SightFixture struct {
 	Rig                       *BrokerTokenRig
@@ -107,12 +110,18 @@ func (f *SightFixture) Value(route core.ApiRouteForTest, wildcard string, of api
 			return of.Key
 		}
 		return of.Issue
+	case "kind":
+		if strings.HasSuffix(route.Pattern, sightMuteStatusPattern) {
+			return api.MyReplyKindReplyForTest
+		}
 	case "id":
 		kind := ""
 		if route.IDs != nil {
 			kind = route.IDs.Kind
 		}
 		switch {
+		case strings.HasSuffix(route.Pattern, sightMuteStatusPattern):
+			return of.Comment
 		case (route.ProjectOf == core.ProjectPathArtifactForTest || kind == "artifact") && apitest.SightSpecOnly(route.Pattern):
 			return f.Lookup(`select id::text from artifacts where issue_key = $1 order by created_at limit 1`, of.Issue)
 		case route.ProjectOf == core.ProjectPathArtifactForTest || kind == "artifact":
