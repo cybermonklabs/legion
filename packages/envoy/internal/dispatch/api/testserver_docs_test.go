@@ -11,6 +11,7 @@ import (
 )
 
 type docsTestOptions struct {
+	leavesOwedSettlements bool
 	documentTestHooks     bool
 	deferBlockIndexBlocks int
 	persistence           func(*store.Store) docs.VersionedStore
@@ -19,7 +20,6 @@ type docsTestOptions struct {
 	browserPeers          bool
 	noCompactionQueue     bool
 	documentRoomIdle      time.Duration
-	leavesOwedSettlements bool
 }
 
 func docsTestPersistence(options docsTestOptions, database *store.Store) docs.VersionedStore {
