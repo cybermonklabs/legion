@@ -35,6 +35,7 @@ import {
   pickFromList,
 } from "./filters";
 import { frameAndTask } from "./focus";
+import { blankPlaces, withFontlessPage } from "./fontless";
 import {
   discardPending,
   dismissBanner,
@@ -2190,4 +2191,45 @@ test("the issues table box makes no unnamed Tab stop @firefox", async ({ browser
   } finally {
     await context.close();
   }
+});
+
+// SLOW(>=2s): an epic and its issue seeded through the server, in a second Chromium launched with no font.
+test("Epic actions and the chosen row of a priority list draw their signs in a browser that has no font installed", async ({
+  baseURL,
+  browserName,
+  channel,
+  headless,
+  launchOptions,
+  playwright,
+}, testInfo) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const epic = await createIssue({ project: "CORE", title: "Drawn sign epic" });
+  await patchIssue(epic.key, { labels: ["epic"] });
+  const child = await createIssue({ parent: epic.key, project: "CORE", title: "Drawn sign child" });
+  await patchIssue(child.key, { priority: 3 });
+  const launch = { baseURL, browserName, channel, headless, launchOptions, playwright };
+  await withFontlessPage(launch, testInfo, { height: 900, width: 1440 }, async (page) => {
+    await page.goto("/projects/CORE/issues?group=epic");
+    const epicActions = await blankPlaces([
+      [
+        "Epic actions",
+        page
+          .locator("tr", { has: page.getByRole("link", { name: /Drawn sign epic/ }) })
+          .getByRole("button", { name: /^Epic actions/ }),
+      ],
+    ]);
+    await page.goto("/projects/CORE");
+    const priority = listTrigger(page, `Priority of ${child.key}`);
+    await priority.click();
+    const chosen = await blankPlaces([
+      [
+        "the chosen row of a priority list",
+        listOf(priority).locator('[role="option"][aria-selected="true"] > span').first(),
+      ],
+    ]);
+    expect(
+      [...epicActions, ...chosen],
+      "the controls whose sign draws nothing without a system font"
+    ).toEqual([]);
+  });
 });

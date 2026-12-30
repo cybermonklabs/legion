@@ -40,6 +40,7 @@ import {
 import { recordClipboard } from "./clipboard";
 import { holdFirstRequest } from "./editor";
 import { listTrigger, pickFromList } from "./filters";
+import { blankPlaces, withFontlessPage } from "./fontless";
 import { inboxList } from "./inbox-pane";
 import { distinctKeys, type KeyedWrite, keyedWrite } from "./keyed-writes";
 import { setCreatedAt } from "./seed";
@@ -1939,4 +1940,43 @@ test("the Agents filters fit a phone beside a 59-character machine name, and the
     await context.close();
     await setLiveSessions([]);
   }
+});
+
+// SLOW(>=2s): one live session, in a second Chromium launched with no font.
+test("an agent's live link and a chosen agent's chip draw their signs in a browser that has no font installed", async ({
+  baseURL,
+  browserName,
+  channel,
+  headless,
+  launchOptions,
+  playwright,
+}, testInfo) => {
+  await setLiveSessions([planner]);
+  const launch = { baseURL, browserName, channel, headless, launchOptions, playwright };
+  await withFontlessPage(launch, testInfo, { height: 900, width: 1440 }, async (page) => {
+    await page.goto("/agents");
+    await page
+      .getByRole("region", { name: "Agents" })
+      .getByRole("checkbox", { name: "Select Planner for broadcast" })
+      .check();
+    expect(
+      await blankPlaces([
+        [
+          "the live link of an agent",
+          agentRow(page, planner.session_id).getByRole("link", {
+            name: "Open live conversation with Planner",
+          }),
+        ],
+        [
+          "the chip of a chosen agent",
+          page
+            .getByRole("region", { name: "Broadcast" })
+            .getByRole("list", { name: "Selected agents" })
+            .getByRole("button")
+            .first(),
+        ],
+      ]),
+      "the controls whose sign draws nothing without a system font"
+    ).toEqual([]);
+  });
 });

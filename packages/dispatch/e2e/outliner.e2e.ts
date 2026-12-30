@@ -13,6 +13,7 @@ import {
   selectEditorQuote,
   selectEditorText,
 } from "./editor";
+import { blankPlaces, withFontlessPage } from "./fontless";
 import { type Item, listItems } from "./list-items";
 import { settledValue } from "./settled";
 import { devices, expect, type Locator, type Page, test } from "./test";
@@ -787,4 +788,44 @@ test("the outline handle draws a grip beside a block, a down chevron beside an o
     .locator(".proof-outline-controls:visible")
     .getByRole("button", { name: "Unfold block", exact: true });
   await expect.poll(() => sign(unfold)).toBe("none  chevron-right");
+});
+
+// SLOW(>=2s): It opens a spec in a second Chromium launched with no font and reads the handle in each of its three signs.
+test("the outline handle draws its grip and chevrons in a browser that has no font installed", async ({
+  baseURL,
+  browserName,
+  channel,
+  headless,
+  launchOptions,
+  playwright,
+}, testInfo) => {
+  const launch = { baseURL, browserName, channel, headless, launchOptions, playwright };
+  await withFontlessPage(launch, testInfo, { height: 900, width: 1440 }, async (page) => {
+    const { editor } = await openOutliner(page, "# Section\n\nBody text\n", "Body text");
+    const grip = await blankPlaces([
+      [
+        "the grip beside a block",
+        await blockControl(page, editor.getByText("Body text", { exact: true })),
+      ],
+    ]);
+    const fold = await blockControl(
+      page,
+      editor.getByRole("heading", { name: "Section" }),
+      "Fold block"
+    );
+    const open = await blankPlaces([["the down chevron beside an open heading", fold]]);
+    await fold.click();
+    const folded = await blankPlaces([
+      [
+        "the right chevron beside a folded heading",
+        page
+          .locator(".proof-outline-controls:visible")
+          .getByRole("button", { name: "Unfold block", exact: true }),
+      ],
+    ]);
+    expect(
+      [...grip, ...open, ...folded],
+      "the handles whose sign draws nothing without a system font"
+    ).toEqual([]);
+  });
 });

@@ -40,6 +40,7 @@ import {
 } from "./api";
 import { clicksDelivered } from "./board-drag";
 import { connectedDot, documentEditor } from "./editor";
+import { blankPlaces, withFontlessPage } from "./fontless";
 import { openWithFloats, routeFloats, seedRefusedMove } from "./foot-floats";
 import { expectStillOnBody, nextFrames, scrollOffsets, settledScrollTop } from "./frames";
 import { captureControl } from "./held-press";
@@ -1917,4 +1918,44 @@ test("the row in hand stands above the Open agents sheet it is dragged in, below
     await expect(sheet).toHaveCount(0);
   }
   expect(problems).toEqual([]);
+});
+
+// SLOW(>=2s): two agents opened through the live route and the rail, in a second Chromium launched with no font.
+test("the open column's grip and open beside, a pane's open beside and the Open agents button draw in a browser that has no font installed", async ({
+  baseURL,
+  browserName,
+  channel,
+  headless,
+  launchOptions,
+  playwright,
+}, testInfo) => {
+  const [first, second] = await seedWorkspaceAgents(2);
+  await putAgentState(second.id, { pinned: true });
+  const launch = { baseURL, browserName, channel, headless, launchOptions, playwright };
+  await withFontlessPage(launch, testInfo, { height: 900, width: 1440 }, async (page) => {
+    await page.goto(liveAddress(first));
+    await openAgentFromRail(page, second.id);
+    const column = openColumn(page);
+    await expectOrder(column, [first, second]);
+    await expectPane(pane(page, "left"), second);
+    const wide = await blankPlaces([
+      ["the grip of an open agent at 1440 px", rowHandle(column, first)],
+      ["open beside on an open agent at 1440 px", openAtSide(column, first)],
+      [
+        "open the next agent beside, in a pane, at 1440 px",
+        pane(page, "left").getByRole("button", {
+          exact: true,
+          name: "Open next agent to the side",
+        }),
+      ],
+    ]);
+    await page.setViewportSize({ height: 768, width: 1024 });
+    const narrow = await blankPlaces([
+      ["Open agents at 1024 px", page.getByRole("button", { exact: true, name: "Open agents" })],
+    ]);
+    expect(
+      [...wide, ...narrow],
+      "the controls whose sign draws nothing without a system font"
+    ).toEqual([]);
+  });
 });
