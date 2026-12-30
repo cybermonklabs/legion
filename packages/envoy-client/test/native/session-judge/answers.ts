@@ -1,11 +1,15 @@
 import type { SessionListResult } from "@legion/contracts/envoy-native";
-import { callKey, type Facts, movesTo } from "./facts";
+import { type Asked, callKey, type Facts } from "./facts";
+import type { Host } from "./host";
 import type { Seen } from "./judge";
 import { listedFacts } from "./lists";
 import { confirmedFacts, pageFacts } from "./pages";
 import { SESSION } from "./context";
-import type { SessionAnswer } from "./types";
+import { movesTo } from "./mailbox";
+import type { ListRequest, SessionAnswer } from "./types";
 import { startOwed } from "./restoration";
+import { refusalsAfter } from "./refusals";
+import { hostQuestionOf, takesIn } from "./taking";
 
 type Result = Extract<SessionAnswer, { readonly result: unknown }>["result"];
 
@@ -18,6 +22,52 @@ function isListResult(result: Result): result is SessionListResult {
   );
 }
 
+function takesListAnswer(
+  facts: Facts,
+  call: number,
+  request: Exclude<ListRequest, { readonly end: true }>,
+  result: SessionListResult,
+  {
+    asked: { moment: sent, wishes },
+    needsStart,
+    host,
+  }: { readonly asked: Asked; readonly needsStart: boolean; readonly host: Host }
+): Facts {
+  const next = { ...listedFacts(facts, call, result, request), listObservations: [] };
+  if (result.status === "stored") {
+    const open = host.changes.filter(({ id }) => wishes.has(id));
+    return takesIn(
+      { ...next, refusals: refusalsAfter(next.refusals, request, result, open) },
+      result.list,
+      { sent, added: request.add },
+      host
+    );
+  }
+  if (result.status !== "changed") return next;
+  const { list } = result;
+  const question = hostQuestionOf(request, list, host.isAsked);
+  const { changes, isAsked, topics } = host;
+  const observed: Facts = {
+    ...next,
+    mayAsk: next.mayAsk || question === "mark",
+    listObservations: [
+      {
+        call,
+        request,
+        list,
+        host: { changes, topics, isAsked },
+        needsStart,
+        wasSaved: false,
+        told: [],
+        isUnknown: false,
+      },
+    ],
+  };
+  return question === undefined
+    ? takesIn(observed, list, { sent }, host)
+    : { ...observed, waitingList: { list, sent, isByMark: question === "mark" } };
+}
+
 /** @internal Only the first matching answer on the call's own connection may change its observations. */
 export function answerFacts(
   facts: Facts,
@@ -26,17 +76,18 @@ export function answerFacts(
   reads: readonly number[],
   seen: Seen
 ): Facts {
-  const asked = facts.open.get(call);
+  const asked = facts.ending?.isOut ? undefined : facts.open.get(call);
   if (asked === undefined || asked.id !== answer.request_id || asked.link !== facts.link)
     return facts;
   const request = asked.request;
   const key = callKey(request);
   const isList = request.verb === "list" && !("end" in request.request);
-  const isDefinite =
+  const saysList =
     isList &&
     ("refusal" in answer
       ? answer.refusal.code === "list_too_large"
       : isListResult(answer.result));
+  const isDefinite = saysList && call > facts.listResetThrough;
   const lastAnswered = facts.answeredCalls.get(key) ?? 0;
   const ended = [...facts.open].filter(
     ([id, one]) =>
@@ -51,7 +102,8 @@ export function answerFacts(
     ...facts,
     open: new Map([...facts.open].filter(([id]) => !endedCalls.has(id))),
   };
-  if (!isDefinite && lastAnswered > call) return next;
+  if (!isDefinite && (saysList || lastAnswered > call)) return next;
+  if (isDefinite) next = { ...next, listAnswers: next.listAnswers + 1, trying: new Set() };
   next = {
     ...next,
     answeredCalls: new Map(next.answeredCalls).set(key, Math.max(lastAnswered, ...endedCalls)),
@@ -61,13 +113,18 @@ export function answerFacts(
     if (code === "unavailable")
       return {
         ...next,
+        sent: new Map([...next.sent].filter(([other, one]) => other !== key || one.at !== asked.at)),
         waits: new Map(next.waits).set(key, { call, at: seen.now, ms: retry_after_ms ?? 1_000 }),
       };
     next = { ...next, progress: next.progress + 1 };
     if (code === "other_mailbox" && typeof mailbox_id === "string")
       return movesTo(next, mailbox_id);
     if (code === "no_list" && request.verb === "mail")
-      return { ...next, startNeededAfter: next.newest };
+      return {
+        ...next,
+        startNeededAfter: next.newest,
+        refusedReads: { tries: next.refusedReads.tries + 1, at: seen.now },
+      };
     if (code !== "no_list" && code !== "list_too_large")
       return { ...next, bad: new Set([...next.bad, key]) };
     return next;
@@ -93,35 +150,16 @@ export function answerFacts(
       refusing: new Map([...next.refusing].filter(([other]) => other !== key)),
     };
   }
-  if (request.verb === "list" && isListResult(answer.result)) {
-    const result = listedFacts(next, call, answer.result, request.request);
-    return answer.result.status === "changed"
-      ? {
-          ...result,
-          mayAsk:
-            result.mayAsk ||
-            (seen.host.isAsked &&
-              "base" in request.request &&
-              request.request.start &&
-              (request.request.base === null ||
-                request.request.base.log_id !== answer.result.list.log_id)),
-          listObservations: [
-            {
-              call,
-              request: request.request,
-              list: answer.result.list,
-              host: {
-                changes: seen.host.changes,
-                topics: seen.host.topics,
-                isAsked: seen.host.isAsked,
-              },
-              needsStart: startOwed(facts) && !("end" in request.request) && request.request.start,
-              wasSaved: false,
-            },
-          ],
-        }
-      : { ...result, listObservations: [] };
-  }
+  if (
+    request.verb === "list" &&
+    !("end" in request.request) &&
+    isListResult(answer.result)
+  )
+    return takesListAnswer(next, call, request.request, answer.result, {
+      asked,
+      needsStart: startOwed(facts) && request.request.start,
+      host: seen.host,
+    });
   if (request.verb === "mail" && "copies" in answer.result) {
     if (
       asked.store === "" &&
@@ -130,7 +168,10 @@ export function answerFacts(
       answer.result.mailbox_id !== facts.store
     )
       return { ...next, resolveAfter: call };
-    return pageFacts(next, call, answer.result, seen.now);
+    return pageFacts(next, call, answer.result, {
+      ...seen,
+      read: request.request,
+    });
   }
   if (request.verb === "receipt" && "places" in answer.result)
     return confirmedFacts(
@@ -138,7 +179,8 @@ export function answerFacts(
       answer.result.mailbox_id,
       answer.result.places.get(SESSION)?.seq ?? 0n,
       request.request,
-      reads
+      reads,
+      { since: asked.at, at: seen.now }
     );
   return next;
 }

@@ -1,20 +1,21 @@
 import type { SessionListResult } from "@legion/contracts/envoy-native";
 import type { Facts } from "./facts";
-import type { Host } from "./host";
-import type { SessionRequest } from "./types";
-import { newestOf } from "./news";
-
-type ListRequest = Extract<SessionRequest, { verb: "list" }>["request"];
+import { type Host, newestOf } from "./host";
+import { requestFaults } from "./removals";
+import { addsBack, restoredTopics } from "./restoration";
+import type { ListRequest } from "./types";
 
 export function listFaults(facts: Facts, request: ListRequest, host: Host): readonly string[] {
-  const faults: string[] = [];
+  const faults = [...requestFaults(facts.removals, request, host)];
   const isSaved =
     !("base" in request) ||
     request.base === null ||
     (host.at?.logId === request.base.log_id && host.at.listSeq === request.base.list_seq);
   const waits = newestOf(host.changes);
-  const isAddedBack = host.topics.some(
-    (topic) => waits.get(topic) === "follow" && !facts.ownList?.topics.includes(topic)
+  const isAddedBack = facts.listObservations.some(
+    (one) =>
+      addsBack(one) &&
+      restoredTopics(one).some((topic) => waits.get(topic) === "follow")
   );
   if (facts.slept.isLost && "whole" in request && !request.whole && !isSaved && isAddedBack)
     faults.push(
@@ -29,15 +30,21 @@ export function listFaults(facts: Facts, request: ListRequest, host: Host): read
   return faults;
 }
 
+/** @internal A sign-in takes the place of each list from before it was owed: their answers settle nothing any more. */
+export function replacesOlder(facts: Facts): Facts {
+  const through = facts.startNeededAfter ?? 0;
+  return through > facts.listResetThrough
+    ? { ...facts, listResetThrough: through, trying: new Set() }
+    : facts;
+}
+
 export function listedFacts(
   facts: Facts,
   call: number,
   result: SessionListResult,
   request: ListRequest
 ): Facts {
-  if (call <= facts.listResetThrough)
-    return result.status === "no_list" ? { ...facts, noList: call, mayAsk: true } : facts;
-  const { had, newest, ownList, refusedTopics, rights, slept } = facts;
+  const { had, newest, ownList, rights, slept } = facts;
   const isNoList = result.status === "no_list";
   const list = "list" in result ? result.list : null;
   const base = "base" in request ? request.base : null;
@@ -49,13 +56,21 @@ export function listedFacts(
   let next: Facts = {
     ...facts,
     noList: isNoList ? call : facts.noList,
+    isRecovering: isNoList || (list === null && facts.isRecovering),
     mayAsk: facts.mayAsk || isLower || isNoList,
     ownList: list ?? ownList,
     logHeard: list?.log_id ?? facts.logHeard,
+    holdsList: list !== null || facts.holdsList,
+    newestListId: list?.list_id ?? facts.newestListId,
   };
-  if (isNoList) next = { ...next, slept: { ...slept, isLost: true, after: undefined } };
+  if (isNoList)
+    next = {
+      ...next,
+      slept: { ...slept, isLost: true, after: undefined, from: undefined },
+    };
   if (isNoList || isLower) next = { ...next, had: { ...had, since: newest + 1 } };
-  if (isNoList) next = { ...next, invalidatedThrough: newest };
+  if (isNoList)
+    next = { ...next, invalidatedThrough: newest, refusedReads: { tries: 0, at: 0 } };
   if (result.status !== "stored") return next;
   const first = facts.firstList;
   next = {
@@ -69,15 +84,11 @@ export function listedFacts(
       first.list.list_seq > result.list.list_seq
         ? { rights, list: result.list }
         : first,
-    refusedTopics: new Set([...refusedTopics, ...result.refused.map(({ topic }) => topic)]),
   };
   if (!slept.isLost) return next;
-  return {
-    ...next,
-    slept: {
-      isLost: false,
-      after: "new_session" in request && request.new_session ? undefined : newest,
-      gaps: new Map(),
-    },
-  };
+  const from = "new_session" in request && request.new_session ? undefined : newest;
+  const gaps = new Map(
+    [...slept.gaps].map(([gap, word]) => [gap, word === "has to" ? "may" : word] as const)
+  );
+  return { ...next, slept: { isLost: false, after: from, from, gaps } };
 }

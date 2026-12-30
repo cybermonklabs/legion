@@ -299,6 +299,11 @@ It reads contract-shaped calls and answers, host words and saves, mailbox observ
 Its immutable facts include each open call's identity, connection, deadline, and the observations that its answer may change.
 An answer ends its own call even when its mailbox was left. For lists only, the first definite answer to any try ends all outstanding tries; a refusal that permits retry ends its own try and preserves a newer named wait.
 A page from before a whole-list recovery can permit a reading number without requiring the library to use it; an ordinary changed list alone does not invalidate that page.
+A sign-in takes the place of each list that went out before it was owed, so an answer to such a list counts for nothing.
+A topic that the service takes off is due from the answer that names it until a save tells the host, and each saved list lacks the topics whose removal the host has heard.
+A refusal of a topic is due from its answer until one save tells it to the host.
+A receipt whose place no receipt has named goes at once, and a place that an answer showed lower goes again only after its pause.
+After the host has ended the session no list goes out but its end, which names the newest list that an answer has named and waits only for a sign-in that is out, for open host calls and for receipts.
 The state key includes those facts and the call associated with each queued service request.
 The key retains mailbox identities, each heartbeat query's target list number, and equality between a call's owed obligations and the current obligations.
 Heartbeat-confirmed list losses remain recorded across program restarts.
@@ -309,8 +314,11 @@ An unanswered host whole-list question delays the sign-in demand, including whil
 The judge keeps each known id's highest observed mailbox number even when its live copy cannot be handed on.
 Reset reads must cover received unsettled copies; conflicting initial page and live mailbox identities require a fresh unnumbered read.
 The read-service stand-in answers requests and keeps no separate verdict about the library.
-The search also lets another program store the existing or saved list without changing this host's wishes.
+The search also lets another program store the existing or saved list, or follow and end a topic of it, without changing this host's wishes.
+The service can take a topic off, refuse the first topic of a list, and answer a receipt with a lower place than the one it names.
 Named judge regressions, independently broken library builds, and comparisons of equal-key states check these boundaries.
+`bun test/native/session-orders/run-controls.ts <numbers|all> [order]` plants each broken build and has to find it by its own statement; `control-results.json` holds the start, order and statement of each.
+A broken build that takes more than three events, or that only one statement may find, is played in its one order.
 `LEGION_TEST_SESSION_DEPTH=2 bun test --timeout 600000 src/__tests__/native-session-orders.test.ts` runs the local search.
 The three-event search runs on the build cluster.
 The way out checks obligations without a new outside word before heartbeat recovery, and checks a new connection after recovery.

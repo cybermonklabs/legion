@@ -3,6 +3,8 @@ import { ask, isDue, pause, recall, startAgain, type Wait } from "./wait";
 export interface Pace {
   readonly wait?: Wait;
   readonly blockedAt?: number;
+  /** The last receipt is answered with a lower place than was ever sent, so the wait only spaces out its repeat. */
+  readonly isRepair?: true;
 }
 
 export function sent(
@@ -17,6 +19,11 @@ export function sent(
 
 export function named(before: Pace, ms: number, now: number, random: () => number): Pace {
   return { wait: pause(ms, now, random, before.wait) };
+}
+
+export function longer(running: Pace, other: Pace): Pace {
+  const { until = -Infinity } = running.wait ?? {};
+  return until > (other.wait?.until ?? -Infinity) ? running : other;
 }
 
 export function blocked(before: Pace, now: number): Pace {
@@ -45,7 +52,7 @@ export function idle(before: Pace, now: number): Pace {
   const { until } = wait;
   return wait.since === until
     ? before
-    : { wait: { ...wait, since: until, missingSince: until, tries: 0 } };
+    : { ...before, wait: { ...wait, since: until, missingSince: until, tries: 0 } };
 }
 
 /** The service has closed the lane for a time. No try went out since, so an answer that comes now is one to an older try. */
