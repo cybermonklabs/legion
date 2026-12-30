@@ -4338,6 +4338,12 @@ func (p *outboxPublisher) record(published outboxPublish) error {
 	return p.err
 }
 
+func (p *outboxPublisher) answers(err error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.err = err
+}
+
 func (p *outboxPublisher) publishes() []outboxPublish {
 	p.mu.Lock()
 	defer p.mu.Unlock()

@@ -19,7 +19,8 @@ import (
 
 // ReadWatch is a process's one watch of the read requests, shared by every writer it binds.
 // Listings wait for the newest acknowledged revision in the current storage incarnation. Where the
-// stream's leader cannot read that entry, they answer the watch's copy, and a WARN says so once.
+// stream's leader cannot read that entry, they answer the watch's copy, and a WARN says so each time
+// that this begins.
 // A broken watch is repaired once for all callers, independently of their listing deadlines.
 // End cancels that repair and ends the watch with the process.
 type ReadWatch struct {
