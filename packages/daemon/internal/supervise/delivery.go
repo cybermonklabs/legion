@@ -1044,26 +1044,33 @@ func (m *Machine) DropBoundTaskDelivery(ctx context.Context, launch claim.TaskLa
 	return m.dropTaskDelivery(ctx, launch, &proof, false)
 }
 
-// DropReleasedImportedTaskDelivery retires the exact delivery an ended import bound after this machine loaded it.
-func (m *Machine) DropReleasedImportedTaskDelivery(ctx context.Context, launch claim.TaskLaunch, proof claim.TaskLaunchProof, session string, generation uint64) error {
+// ImportedDelivery is a pending delivery a task import bound to the captured launch a release ended.
+type ImportedDelivery struct {
+	ID     string
+	Launch claim.TaskLaunch
+	Proof  claim.TaskLaunchProof
+}
+
+// ImportTaskClaim runs a task import of the claim under the claim lock, so it orders with a release restart of the
+// same claim. The import returns the pending deliveries it bound to an ended captured launch, and the loaded claim
+// takes that binding as the import wrote it, so the roster drops the delivery with its ended launch.
+func (m *Machine) ImportTaskClaim(imported func(Claim) ([]ImportedDelivery, error)) error {
 	m.mu.Lock()
 	defer m.unlock()
-	c := m.claim
-	p := c.Pending
-	if !c.ProjectReleased() || c.Locator != nil || c.Issue != launch.Issue || c.Session != session || c.Generation != generation ||
-		p == nil || p.TaskLaunch != nil {
-		return nil
-	}
-	stored, found, err := m.deps.Store.ReadClaim(ctx, c.Token)
-	if err != nil || !found || !stored.ProjectReleased() || stored.Locator != nil ||
-		stored.Session != session || stored.Generation != generation {
+	m.section = "ImportTaskClaim"
+	bound, err := imported(m.claim)
+	if err != nil {
 		return err
 	}
-	kept := stored.Pending
-	if kept == nil || kept.ID != p.ID || kept.TaskLaunch == nil || *kept.TaskLaunch != launch || kept.TaskLaunchProof != proof {
-		return nil
+	for _, d := range bound {
+		if p := m.claim.Pending; p != nil && p.ID == d.ID && p.TaskLaunch == nil {
+			next := *p
+			launch := d.Launch
+			next.TaskLaunch, next.TaskLaunchProof = &launch, d.Proof
+			m.claim.Pending = &next
+		}
 	}
-	return m.retirePending(ctx)
+	return nil
 }
 
 // DropSettledTaskDelivery drops the launch's delivery once Dispatch holds its task's report, but not
