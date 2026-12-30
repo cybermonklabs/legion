@@ -1320,7 +1320,10 @@ fn askers_are_asked_side_by_side_and_no_further_than_an_answer_that_differs() {
     assert!(ran_for(&ends["B"], &own("q", "100")), "{ends:?}");
     assert_eq!(ends["C"], KEPT);
     let round = |askers: &[&str], size| askers.iter().map(|asker| ((*asker).to_owned(), size)).collect::<Vec<_>>();
-    assert_eq!(*plugin.many.borrow(), [round(&["A", "B", "C"], 64), round(&["B", "C"], 136)]);
+    // At the end of a run each unit that ran beside others is asked for what its run said, up to what that did not know.
+    let first = round(&["A", "B", "C"], 200);
+    let last = vec![("A".to_owned(), 3), ("B".to_owned(), 200)];
+    assert_eq!(*plugin.many.borrow(), [first, round(&["A", "B", "C"], 64), round(&["B", "C"], 136), last]);
 }
 
 #[test]
