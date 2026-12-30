@@ -303,20 +303,24 @@ func TestTheLostConsumersDeliveredPositionOutlivesAnotherProcesssConsumer(t *tes
 
 // A restart that finds another process's consumer in the place of the lost one saves the lost one's
 // start and writes no line, because it may keep the found one. Once a restart makes the consumer from
-// that start, it writes the line, once also where the create is refused first. Control: a restart
-// that makes the consumer from the saved start in silence.
+// that start, it writes the line, once also where the create is refused first. The server refuses the
+// restart's second update where the other consumer has another start, and the rule is the same.
+// Controls: a restart that makes the consumer from the saved start in silence, and one that writes
+// the line at once.
 func TestARecreationFromASavedStartWritesItsLineOnce(t *testing.T) {
 	t.Parallel()
 	const line = "a relay restart makes the session's consumer again"
 	for _, row := range []struct {
-		name                  string
-		unread, refused, kept bool
-		lines                 int
+		name                           string
+		another, unread, refused, kept bool
+		lines                          int
 	}{
-		{"the found consumer goes before the restart reads it", false, false, false, 1},
-		{"the found consumer goes before the restart reads it, and the create is refused once", false, true, false, 1},
-		{"the read of the found consumer fails, and the next restart finds none", true, false, false, 1},
-		{"the read of the found consumer fails, and the next restart keeps it", true, false, true, 0},
+		{"the found consumer goes before the restart reads it", false, false, false, false, 1},
+		{"the found consumer goes before the restart reads it, and the create is refused once", false, false, true, false, 1},
+		{"the read of the found consumer fails, and the next restart finds none", false, true, false, false, 1},
+		{"the read of the found consumer fails, and the next restart keeps it", false, true, false, true, 0},
+		{"the second update is refused, and the next restart finds none", true, false, false, false, 1},
+		{"the second update is refused, and the next restart keeps the other consumer", true, false, false, true, 0},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -332,6 +336,10 @@ func TestARecreationFromASavedStartWritesItsLineOnce(t *testing.T) {
 			reads := 0
 			consumers.SetRequeueFault(func() bool { r.vanishes(t); return false })
 			consumers.SetRequeueHold(func(context.Context) error {
+				if row.another {
+					r.makesElsewhere(t, gone, 1)
+					return nil
+				}
 				r.makesElsewhere(t, gone, 0)
 				consumers.SetInfoFault(func(string) error {
 					consumers.SetInfoFault(nil)
@@ -351,11 +359,11 @@ func TestARecreationFromASavedStartWritesItsLineOnce(t *testing.T) {
 			consumers.SetRequeueFault(nil)
 			consumers.SetRequeueHold(nil)
 			consumers.SetCreateFault(nil)
-			if fails := row.unread || row.refused; reads != 1 || (last.pull == nil) != fails {
-				t.Fatalf("the plant did not take: the first restart = %+v after %d reads of the found consumer, want one read and a failure: %t", last, reads, fails)
+			if fails := row.another || row.unread || row.refused; (reads == 0) != row.another || (last.pull == nil) != fails {
+				t.Fatalf("the plant did not take: the first restart = %+v after %d reads of the found consumer, want a read: %t, and a failure: %t", last, reads, !row.another, fails)
 			}
 			if last.pull == nil {
-				if row.unread && !row.kept {
+				if (row.another || row.unread) && !row.kept {
 					goes()
 				}
 				last = r.restart(t)

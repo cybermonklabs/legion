@@ -241,3 +241,149 @@ func TestARestartWhoseConsumerIsGoneReportsItWhenItsRecordCannotBeWritten(t *tes
 		t.Fatalf("the failed restart's last step = %+v, want the consumer created at %s missing, with one message handed out and no start kept before", last, gone.Created)
 	}
 }
+
+// A restart whose consumer is gone at its first update saves that consumer's start, also where its
+// second update is answered with another process's consumer or gets no answer. The start holds for
+// the stream it was read from alone: on a stream made again, whichever call uses it begins at the
+// first message. Controls: a start that names no stream, and one whose stream goes with the log line
+// it owes, skip the new stream's first message.
+func TestAStartSavedForALostConsumerSkipsNoMessageOfAStreamMadeAgain(t *testing.T) {
+	t.Parallel()
+	const (
+		sameRestart    = "the same restart"
+		nextRestart    = "the next restart"
+		laterRestart   = "the restart after one whose create failed"
+		registration   = "a registration"
+		deregistration = "a registration after a deregistration"
+	)
+	for i, row := range []struct {
+		unanswered bool
+		uses       string
+		stays      bool
+	}{
+		{false, sameRestart, false},
+		{false, nextRestart, false},
+		{false, registration, false},
+		{false, deregistration, false},
+		{true, nextRestart, false},
+		{true, laterRestart, false},
+		{true, registration, false},
+		{true, deregistration, false},
+		{false, sameRestart, true},
+		{true, nextRestart, true},
+		{true, registration, true},
+	} {
+		t.Run(fmt.Sprintf("the second update is unanswered %t, %s uses the start, the stream stays %t", row.unanswered, row.uses, row.stays), func(t *testing.T) {
+			t.Parallel()
+			owner, other := sessionConsumersOnStream(t)
+			hold := testnats.StartReplyHold(t, testnats.URL(t))
+			consumers, err := ConnectSessionConsumers([]string{hold.URL()}, 0, nil, answered(t, WithReconnectWait(cutReconnectWait))...)
+			if err != nil {
+				t.Fatalf("connect the listener: %v", err)
+			}
+			t.Cleanup(consumers.Close)
+			consumers.ackWait = other.ackWait
+			ctx, session := testwait.Context(t), fmt.Sprintf("ses_restart_saved_start_%d", i)
+			filters := []string{contracts.LegacyAgentSubject(session)}
+			bystander := contracts.LegacyAgentSubject(session + "_bystander")
+			publishStored(t, owner, bystander, "so that the session's consumer starts above 1")
+			if _, err := consumers.Ensure(ctx, session, filters, 0); err != nil {
+				t.Fatalf("ensure: %v", err)
+			}
+			want := holdOneUnderAWaitingPull(t, owner, consumers, session, filters[0])
+			gone := consumerInfo(t, consumers, session)
+			if start := ackFloor(gone) + 1; start != want || start < 2 {
+				t.Fatalf("the plant did not take: the lost consumer's start is %d, want the held message's %d, above 1", start, want)
+			}
+			goes := func() error {
+				if row.stays {
+					if row.unanswered {
+						return nil
+					}
+					return owner.JS().DeleteConsumer(Stream, gone.Name)
+				}
+				stream, err := owner.JS().StreamInfo(Stream)
+				if err != nil {
+					return err
+				}
+				stream.Config.Metadata = map[string]string{StreamIDMetadataKey: "the-stream-made-again"}
+				if err := owner.JS().DeleteStream(Stream); err != nil {
+					return err
+				}
+				if _, err := owner.JS().AddStream(&stream.Config); err != nil {
+					return err
+				}
+				want = publishStored(t, owner, filters[0], "unseen")
+				publishStored(t, owner, bystander, "the new stream grows to the old start")
+				return nil
+			}
+			unread := errors.New("the other process's consumer was not read")
+			reads := 0
+			consumers.SetRequeueFault(func() bool {
+				if err := owner.JS().DeleteConsumer(Stream, gone.Name); err != nil {
+					t.Errorf("delete the session's consumer: %v", err)
+				}
+				return false
+			})
+			consumers.SetRequeueHold(func(ctx context.Context) error {
+				if row.unanswered {
+					hold.Cut()
+					return nil
+				}
+				if _, err := other.upsert(ctx, gone.Name, gone.Config, "create"); err != nil {
+					t.Errorf("make the other process's consumer: %v", err)
+				}
+				consumers.SetInfoFault(func(string) error {
+					consumers.SetInfoFault(nil)
+					if reads++; row.uses != sameRestart {
+						return unread
+					}
+					return goes()
+				})
+				return nil
+			})
+			start, err := consumers.RestartAtFloor(ctx, session, filters)
+			consumers.SetRequeueFault(nil)
+			consumers.SetRequeueHold(nil)
+			if row.uses != sameRestart {
+				if err == nil || row.unanswered == errors.Is(err, unread) {
+					t.Fatalf("the plant did not take: the first restart = %+v, %v; want a failure at the second update: %t", start, err, row.unanswered)
+				}
+				if row.unanswered {
+					hold.Restore()
+					testwait.Until(t, "the listener to reconnect", func() (string, bool) {
+						conn := consumers.client.Connection()
+						return conn.Status().String(), conn.IsConnected()
+					})
+				}
+				if row.uses == laterRestart {
+					consumers.SetCreateFault(func(string) error { return errors.New("the create failed") })
+					if start, err := consumers.RestartAtFloor(ctx, session, filters); err == nil {
+						t.Fatalf("the plant did not take: the restart whose create fails = %+v", start)
+					}
+					consumers.SetCreateFault(nil)
+				}
+				if err := goes(); err != nil {
+					t.Fatalf("take the consumer or its stream away: %v", err)
+				}
+				switch row.uses {
+				case deregistration:
+					if _, err := consumers.Delete(ctx, session, nil); err != nil {
+						t.Fatalf("deregister: %v", err)
+					}
+					start, err = consumers.Ensure(ctx, session, filters, 0)
+				case registration:
+					start, err = consumers.Ensure(ctx, session, filters, 0)
+				default:
+					start, err = consumers.RestartAtFloor(ctx, session, filters)
+				}
+			} else if reads != 1 {
+				t.Fatalf("the plant did not take: the restart read the other process's consumer %d times, want once", reads)
+			}
+			if err != nil || !start.Created || start.StartSeq != want {
+				t.Fatalf("%s = %+v, %v; want the consumer created at %d", row.uses, start, err, want)
+			}
+			requireNext(t, pullSession(t, consumers, session), want, "the first message the session has not confirmed on this stream")
+		})
+	}
+}
