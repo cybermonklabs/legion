@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -34,39 +35,47 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-type errorPipe struct {
-	io.Writer
+type heldPipe struct {
+	*io.PipeWriter
+	held    *atomic.Bool
 	entered chan struct{}
 }
 
-func (p errorPipe) Write(line []byte) (int, error) {
+func (p heldPipe) Write(line []byte) (int, error) {
+	if !p.held.Load() {
+		return len(line), nil
+	}
 	select {
 	case p.entered <- struct{}{}:
 	default:
 	}
-	return p.Writer.Write(line)
+	return p.PipeWriter.Write(line)
 }
 
-func blockedLines(t *testing.T, registry *metrics.Registry, maxLines, maxBytes int) (reader *io.PipeReader, requestWriter, errorWriter io.Writer) {
+func blockableLines(t *testing.T, registry *metrics.Registry, maxLines, maxBytes int) (reader *io.PipeReader, lines *accesslog.Lines, block func()) {
 	t.Helper()
 	reader, output := io.Pipe()
-	entered := make(chan struct{}, 16)
-	lines := accesslog.NewLines(errorPipe{Writer: output, entered: entered}, registry, maxLines, maxBytes)
-	requestWriter, errorWriter = lines.Writer(accesslog.RequestLine), lines.Writer(accesslog.ErrorLine)
-	logtest.SetDefault(t, slog.NewTextHandler(output, &slog.HandlerOptions{Level: slog.LevelError}))
-	t.Cleanup(accesslog.SetOutput(requestWriter))
+	held, entered := &atomic.Bool{}, make(chan struct{}, 1)
+	lines = accesslog.NewLines(heldPipe{PipeWriter: output, held: held, entered: entered}, registry, maxLines, maxBytes)
+	logtest.SetDefault(t, slog.NewTextHandler(heldPipe{PipeWriter: output, held: held}, nil))
+	requests := lines.Writer(accesslog.RequestLine)
+	t.Cleanup(accesslog.SetOutput(requests))
 	t.Cleanup(func() {
 		_ = reader.Close()
 		lines.Close(time.Second)
 	})
-	_, _ = io.WriteString(requestWriter, "held\n")
-	testwait.Receive(t, "the pipe writer to block", entered)
-	return reader, requestWriter, errorWriter
+	return reader, lines, func() {
+		held.Store(true)
+		_, _ = io.WriteString(requests, "held\n")
+		testwait.Receive(t, "the pipe writer to block", entered)
+	}
 }
 
 func TestAFullErrorQueueDelaysNeitherFailuresNorHealthyRequests(t *testing.T) {
 	registry := metrics.New()
-	reader, requestWriter, errorWriter := blockedLines(t, registry, 2, 8192)
+	reader, lines, block := blockableLines(t, registry, 2, 8192)
+	block()
+	requestWriter, errorWriter := lines.Writer(accesslog.RequestLine), lines.Writer(accesslog.ErrorLine)
 	logger := slog.New(slog.NewTextHandler(errorWriter, nil))
 	_, _ = io.WriteString(errorWriter, "queued error\n")
 	_, _ = io.WriteString(requestWriter, "queued request\n")
@@ -131,7 +140,7 @@ func TestAFullErrorQueueDelaysNeitherFailuresNorHealthyRequests(t *testing.T) {
 		return text, strings.Contains(text, `envoy_dispatch_access_lines_total{kind="request",outcome="dropped"} 5`+"\n")
 	})
 	scanner := bufio.NewScanner(reader)
-	for index, want := range []string{"held", `level=WARN msg="dispatch: access lines dropped" request=5 error=3`, "queued error", "queued request"} {
+	for index, want := range []string{"held", `level=WARN msg="dispatch: access lines dropped" request=5 error=3 search_write=0`, "queued error", "queued request"} {
 		if !scanner.Scan() {
 			t.Fatalf("output ended before line %d: %v", index, scanner.Err())
 		}
@@ -180,6 +189,70 @@ func refuseRows(t *testing.T, database *store.Store, event, table, when string) 
 			t.Fatalf("make %s refuse each %s: %v", table, event, err)
 		}
 	}
+}
+
+type blockableServer struct {
+	mux    *http.ServeMux
+	served *api.ServerForTest
+	errors *slog.Logger
+	reader *io.PipeReader
+	block  func()
+}
+
+func newBlockableServer(t *testing.T, registry *metrics.Registry, database *store.Store, deps core.Deps) blockableServer {
+	t.Helper()
+	reader, lines, block := blockableLines(t, registry, 64, 64<<10)
+	text := func(kind string) *slog.Logger { return slog.New(slog.NewTextHandler(lines.Writer(kind), nil)) }
+	opened, err := store.Open(t.Context(), database.Pool.Config().ConnString(), store.WithSearchWriteLog(text(accesslog.SearchWriteLine)))
+	if err != nil {
+		t.Fatalf("open the server's store on the queued lines: %v", err)
+	}
+	t.Cleanup(opened.Pool.Close)
+	server := blockableServer{mux: http.NewServeMux(), errors: text(accesslog.ErrorLine), reader: reader, block: block}
+	deps.Store, deps.Logger, deps.ErrorLines, deps.SearchItemsWorkerRuns = opened, nil, server.errors, true
+	server.served = api.RegisterForTest(server.mux, t.Context(), deps)
+	*api.ServerDuplicateBoundForTest(server.served) = apitest.NearCopyVerdictBound(t)
+	testcleanup.Add(t, func() { testserver.WaitBackgroundOf(t, server.served) })
+	return server
+}
+
+func TestASearchableWriteWaitsForNoStderr(t *testing.T) {
+	setup, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Files: filestest.NewMemory()})
+	apitest.CreateDuplicateTestProject(t, setup, "TEST")
+	registry := metrics.New()
+	server := newBlockableServer(t, registry, database, deps)
+	server.block()
+	listener := httptest.NewServer(server.mux)
+	defer func() {
+		_ = server.reader.Close()
+		listener.Close()
+	}()
+	request, err := http.NewRequestWithContext(t.Context(), http.MethodPost, listener.URL+"/api/v1/issues",
+		strings.NewReader(`{"project":"TEST","title":"Orchard pickers cannot log a crate"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("X-Dispatch-User", "alice")
+	client := listener.Client()
+	client.Timeout = 10 * time.Second
+	response, err := client.Do(request)
+	if err != nil {
+		t.Fatalf("the write waited for stderr or failed: %v", err)
+	}
+	_ = response.Body.Close()
+	if response.StatusCode != http.StatusCreated {
+		t.Fatalf("the write answered %d, want 201", response.StatusCode)
+	}
+
+	logged := &logtest.Buffer{}
+	go func() { _, _ = io.Copy(logged, server.reader) }()
+	want := regexp.MustCompile(`^time=\S+ level=INFO msg="` + store.SearchWriteCommittedLine + `" kind=issue id=TEST-1 committed_at=\S+Z$`)
+	testwait.Next(t, "the committed write's line", logged.Stream(), want.MatchString)
+	testwait.Until(t, "the line to be counted under its own kind", func() (string, bool) {
+		text := string(registry.Text(accesslog.LinesMetric))
+		return text, strings.Contains(text, `envoy_dispatch_access_lines_total{kind="search_write",outcome="written"} 1`+"\n")
+	})
 }
 
 //nolint:paralleltest // it swaps the default logger (logtest.SetDefault) and sets the process-wide TMPDIR.
@@ -240,18 +313,13 @@ func TestAServerErrorWithASecondFailureWaitsForNoStderr(t *testing.T) {
 			setup, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Files: filestest.NewMemory()})
 			apitest.CreateDuplicateTestProject(t, setup, "TEST")
 			registry := metrics.New()
-			reader, _, errorWriter := blockedLines(t, registry, 64, 64<<10)
-			deps.Logger, deps.ErrorLines = nil, slog.New(slog.NewTextHandler(errorWriter, nil))
-			mux := http.NewServeMux()
-			served := api.RegisterForTest(mux, t.Context(), deps)
-			*api.ServerDuplicateBoundForTest(served) = apitest.NearCopyVerdictBound(t)
-			testcleanup.Add(t, func() { testserver.WaitBackgroundOf(t, served) })
+			server := newBlockableServer(t, registry, database, deps)
 
-			var handler http.Handler = mux
+			var handler http.Handler = server.mux
 			var body io.Reader = strings.NewReader(row.body)
 			contentType := "application/json"
 			if row.fail != nil {
-				row.fail(t, setup, database, served)
+				row.fail(t, setup, database, server.served)
 			} else {
 				spool := t.TempDir()
 				t.Setenv("TMPDIR", spool)
@@ -262,12 +330,13 @@ func TestAServerErrorWithASecondFailureWaitsForNoStderr(t *testing.T) {
 				body, contentType = upload, uploadType
 				handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					r.Body = &uploadTail{ReadCloser: r.Body, left: r.ContentLength, ended: func() { keepSpooledUpload(t, spool) }}
-					mux.ServeHTTP(w, r)
+					server.mux.ServeHTTP(w, r)
 				})
 			}
-			listener := httptest.NewServer(httpanswer.Wrap(handler, httpanswer.Options{Logger: deps.ErrorLines, Metrics: registry}))
+			server.block()
+			listener := httptest.NewServer(httpanswer.Wrap(handler, httpanswer.Options{Logger: server.errors, Metrics: registry}))
 			defer func() {
-				_ = reader.Close()
+				_ = server.reader.Close()
 				listener.Close()
 			}()
 			request, err := http.NewRequestWithContext(t.Context(), http.MethodPost, listener.URL+row.path, body)
@@ -284,7 +353,7 @@ func TestAServerErrorWithASecondFailureWaitsForNoStderr(t *testing.T) {
 			response, sendErr := client.Do(request)
 
 			logged := &logtest.Buffer{}
-			go func() { _, _ = io.Copy(logged, reader) }()
+			go func() { _, _ = io.Copy(logged, server.reader) }()
 			want := regexp.MustCompile(`^time=\S+ level=ERROR ` + row.line + `$`)
 			line := testwait.Next(t, "the second failure's ERROR line", logged.Stream(), want.MatchString)
 			if sendErr != nil {

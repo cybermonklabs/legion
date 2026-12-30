@@ -3,6 +3,7 @@ package accesslog
 import (
 	"io"
 	"log/slog"
+	"slices"
 	"sync"
 	"time"
 
@@ -17,6 +18,8 @@ const (
 	RequestLine = "request"
 	// ErrorLine is an ERROR line on a request's 500 path.
 	ErrorLine = "error"
+	// SearchWriteLine is the line of one item of a committed searchable write.
+	SearchWriteLine = "search_write"
 	// LineWritten is a line the output took whole.
 	LineWritten = "written"
 	// LineDropped is a line offered while the queue was full or closed.
@@ -27,9 +30,11 @@ const (
 	LineAbandoned = "abandoned"
 )
 
+var lineKinds = [...]string{RequestLine, ErrorLine, SearchWriteLine}
+
 var lineLabels = func() map[string]map[string][][2]string {
-	labels := make(map[string]map[string][][2]string, 2)
-	for _, kind := range []string{RequestLine, ErrorLine} {
+	labels := make(map[string]map[string][][2]string, len(lineKinds))
+	for _, kind := range lineKinds {
 		labels[kind] = make(map[string][][2]string, 4)
 		for _, outcome := range []string{LineWritten, LineDropped, LineFailed, LineAbandoned} {
 			labels[kind][outcome] = [][2]string{{"kind", kind}, {"outcome", outcome}}
@@ -47,7 +52,7 @@ type slot struct {
 	kind string
 }
 
-// Lines moves request and ERROR lines through one FIFO bounded in lines and bytes.
+// Lines moves the lines of every kind through one FIFO bounded in lines and bytes.
 // Offering a line never waits for the output, and each offered line has exactly one outcome.
 // Close bounds the drain without waiting for a blocked output.
 type Lines struct {
@@ -64,7 +69,7 @@ type Lines struct {
 	free     []*slot
 	inflight *slot
 	closed   bool
-	dropped  [2]int64
+	dropped  [len(lineKinds)]int64
 
 	wake      chan struct{}
 	stopped   chan struct{}
@@ -80,7 +85,7 @@ func NewLines(out io.Writer, registry *metrics.Registry, maxLines, maxBytes int)
 		wake: make(chan struct{}, 1), stopped: make(chan struct{}),
 	}
 	if registry != nil {
-		l.outcomes = registry.NewCounter(LinesMetric, "Request and ERROR lines offered to the writer, by kind and outcome: written, dropped, failed or abandoned")
+		l.outcomes = registry.NewCounter(LinesMetric, "Request, ERROR and searchable write lines offered to the writer, by kind and outcome: written, dropped, failed or abandoned")
 		for _, outcomes := range lineLabels {
 			for _, labels := range outcomes {
 				l.outcomes.Declare(labels...)
@@ -91,7 +96,7 @@ func NewLines(out io.Writer, registry *metrics.Registry, maxLines, maxBytes int)
 	return l
 }
 
-// Writer queues lines of kind, which is RequestLine or ErrorLine, on the shared FIFO.
+// Writer queues lines of kind, which is RequestLine, ErrorLine or SearchWriteLine, on the shared FIFO.
 func (l *Lines) Writer(kind string) io.Writer { return lineWriter{lines: l, kind: kind} }
 
 type lineWriter struct {
@@ -105,11 +110,7 @@ func (w lineWriter) Write(line []byte) (int, error) {
 	if l.closed || l.count >= l.maxLines || l.bytes+len(line) > l.maxBytes {
 		l.add(w.kind, LineDropped, 1)
 		if !l.closed {
-			index := 0
-			if w.kind == ErrorLine {
-				index = 1
-			}
-			l.dropped[index]++
+			l.dropped[slices.Index(lineKinds[:], w.kind)]++
 		}
 		l.mu.Unlock()
 		l.signal()
@@ -153,10 +154,14 @@ func (l *Lines) run() {
 	warnings := slog.New(slog.NewTextHandler(l.out, nil))
 	for {
 		l.mu.Lock()
-		if dropped := l.dropped; dropped != [2]int64{} {
-			l.dropped = [2]int64{}
+		if dropped := l.dropped; dropped != [len(lineKinds)]int64{} {
+			l.dropped = [len(lineKinds)]int64{}
 			l.mu.Unlock()
-			warnings.Warn(droppedMessage, "request", dropped[0], "error", dropped[1])
+			counts := make([]any, 0, 2*len(lineKinds))
+			for index, kind := range lineKinds {
+				counts = append(counts, kind, dropped[index])
+			}
+			warnings.Warn(droppedMessage, counts...)
 			continue
 		}
 		if l.count == 0 {

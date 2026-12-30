@@ -116,7 +116,7 @@ The three share one module, which pins their dependency versions, and one image;
   The shared assembly (`NewDeps`, `register` and `buildTestServer`) calls each module's part at its place in one sequence, which fixes the order of initialization and log lines.
   A field that several modules read stays in the shared struct.
 
-- The request line's writer carries the ERROR lines of 500s through the same bounded FIFO, so neither kind waits for stderr.
+- The request line's writer carries the ERROR lines of 500s and the line of each committed searchable write through the same bounded FIFO, so none of them makes a request wait for stderr.
   The request context supplies that ERROR logger to lower-level work whose line alone holds a 500's cause.
   Boot, shutdown, background jobs and process-exit lines keep direct writes, since dropping them could hide a failure with no request line.
 

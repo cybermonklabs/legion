@@ -508,6 +508,11 @@ func TestLinesDeclaresEveryKindAndOutcomeBeforeTheFirstLine(t *testing.T) {
 		`{kind="error",outcome="dropped"}`:     0,
 		`{kind="error",outcome="failed"}`:      0,
 		`{kind="error",outcome="abandoned"}`:   0,
+
+		`{kind="search_write",outcome="written"}`:   0,
+		`{kind="search_write",outcome="dropped"}`:   0,
+		`{kind="search_write",outcome="failed"}`:    0,
+		`{kind="search_write",outcome="abandoned"}`: 0,
 	})
 }
 
@@ -548,7 +553,7 @@ func TestLinesWritesTheDropWarningBeforeAnyQueuedLine(t *testing.T) {
 		close(release)
 		lines.Close(time.Second)
 	})
-	requests, errors := lines.Writer(RequestLine), lines.Writer(ErrorLine)
+	requests, errors, writes := lines.Writer(RequestLine), lines.Writer(ErrorLine), lines.Writer(SearchWriteLine)
 	_, _ = io.WriteString(requests, "first\n")
 	if got := testwait.Receive(t, "the first line to block", entered); got != "first\n" {
 		t.Fatal(got)
@@ -559,10 +564,13 @@ func TestLinesWritesTheDropWarningBeforeAnyQueuedLine(t *testing.T) {
 	for range 2 {
 		_, _ = io.WriteString(errors, "dropped error\n")
 	}
+	for range 3 {
+		_, _ = io.WriteString(writes, "dropped searchable write\n")
+	}
 	release <- struct{}{}
 	warn := testwait.Receive(t, "the warning after the blocked line", entered)
-	if !strings.Contains(warn, `level=WARN msg="dispatch: access lines dropped" request=1 error=2`+"\n") {
-		t.Fatalf("the first line after output resumes = %q, want the text WARN with both drop counts", warn)
+	if !strings.Contains(warn, `level=WARN msg="dispatch: access lines dropped" request=1 error=2 search_write=3`+"\n") {
+		t.Fatalf("the first line after output resumes = %q, want the text WARN with each kind's drop count", warn)
 	}
 	release <- struct{}{}
 	if got := testwait.Receive(t, "the first queued line", entered); got != "second\n" {
@@ -572,7 +580,7 @@ func TestLinesWritesTheDropWarningBeforeAnyQueuedLine(t *testing.T) {
 	_, _ = io.WriteString(requests, "new dropped request\n")
 	release <- struct{}{}
 	warn = testwait.Receive(t, "the next warning", entered)
-	if !strings.Contains(warn, `level=WARN msg="dispatch: access lines dropped" request=1 error=0`+"\n") {
+	if !strings.Contains(warn, `level=WARN msg="dispatch: access lines dropped" request=1 error=0 search_write=0`+"\n") {
 		t.Fatalf("the next warning = %q, want only drops since the first warning", warn)
 	}
 	release <- struct{}{}
@@ -590,6 +598,8 @@ func TestLinesWritesTheDropWarningBeforeAnyQueuedLine(t *testing.T) {
 		`{kind="error",outcome="written"}`:   2,
 		`{kind="request",outcome="dropped"}`: 2,
 		`{kind="error",outcome="dropped"}`:   2,
+
+		`{kind="search_write",outcome="dropped"}`: 3,
 	})
 }
 

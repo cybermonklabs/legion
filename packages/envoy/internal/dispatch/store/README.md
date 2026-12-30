@@ -496,6 +496,8 @@ A document's name and slug stay out of its vector, because with them the vector 
 Pair a write with the first taken line of its item whose `read_at` is after the write's `committed_at`, and where there is none, once `search_items_queue` holds no row of the item, with the last whose own `committed_at` is; the lag is the difference of the two `committed_at`.
 An item edited again after a batch read its text pairs with a later batch, though the first one commits after the edit, so this rule can read a lag too long and never too short.
 A write from outside the store's pools, such as the release before's during a roll, logs no committed line.
+A write whose line the server's full log queue dropped has none either, and the queue drops lines when the server is busiest, so a lag read after drops can look better than it is.
+Read `envoy_dispatch_access_lines_total{kind="search_write",outcome="dropped"}` beside the lag.
 
 The queue's trigger signals `dispatch_events` with the empty payload, as each event insert does: Postgres folds equal notifications of one transaction into one, so a channel of its own would add a second one to each write that both appends an event and queues a row.
 Keep an issue's status and `updated_at`, and graph visibility and `made_by`, out of `search_items` and read them live, so changing them does not rewrite the item's row.
