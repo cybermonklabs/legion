@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"log/slog"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -76,9 +77,125 @@ type zSent struct {
 	at  time.Time
 }
 
+// zKept is a statement of the server, and what its connection was told of its viewer and its role before it.
 type zKept struct {
-	sql  string
-	args []any
+	sql    string
+	args   []any
+	before []zKept
+}
+
+// zViewed says whether a statement tells the connection its viewer, its role, or both.
+func zViewed(sql string) (viewer, role bool) {
+	return strings.Contains(sql, "set_config('dispatch.viewer_sees'"), strings.Contains(sql, "set_config('role'")
+}
+
+// told keeps what a connection was told of its viewer and role in the transaction that runs on it.
+func (z *zTrace) told(conn *pgx.Conn, sql string, args []any) {
+	pid, begins := conn.PgConn().PID(), strings.HasPrefix(sql, "begin")
+	viewer, role := zViewed(sql)
+	if !begins && !viewer && !role {
+		return
+	}
+	z.mu.Lock()
+	defer z.mu.Unlock()
+	if z.viewers == nil {
+		z.viewers = map[uint32][]zKept{}
+	}
+	if begins || viewer {
+		delete(z.viewers, pid)
+	}
+	if begins {
+		_, sql, _ = strings.Cut(sql, ";")
+	}
+	if viewer || role {
+		z.viewers[pid] = append(slices.Clone(z.viewers[pid]), zKept{sql: sql, args: args})
+	}
+}
+
+// zAs gives the transaction the viewer and the role that the server gave the statement's own.
+func (k zKept) zAs(ctx context.Context, tx pgx.Tx) error {
+	for _, one := range k.before {
+		if _, err := tx.Exec(ctx, one.sql, one.args...); err != nil {
+			return fmt.Errorf("take the viewer and role of the search: %w", err)
+		}
+	}
+	return nil
+}
+
+type zBatched struct {
+	sql   string
+	ended bool
+}
+
+type zBatchedKey struct{}
+
+// TraceBatchStart reads the batches in which a request pool sends a statement behind the settings of its viewer,
+// and traces the statement as a single one. A batch without such settings is left out, as before there was that pool.
+func (z *zTrace) TraceBatchStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+	if data.Batch == nil {
+		return ctx
+	}
+	var own []*pgx.QueuedQuery
+	viewed := false
+	for _, one := range data.Batch.QueuedQueries {
+		viewer, role := zViewed(one.SQL)
+		if viewer || role {
+			viewed = true
+			z.told(conn, one.SQL, one.Arguments)
+		} else if !strings.Contains(one.SQL, "set_config('statement_timeout'") {
+			own = append(own, one)
+		}
+	}
+	if !viewed || len(own) != 1 {
+		return ctx
+	}
+	ctx = z.TraceQueryStart(ctx, conn, pgx.TraceQueryStartData{SQL: own[0].SQL, Args: own[0].Arguments})
+	return context.WithValue(ctx, zBatchedKey{}, &zBatched{sql: own[0].SQL})
+}
+
+func (z *zTrace) TraceBatchQuery(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchQueryData) {
+	if one, _ := ctx.Value(zBatchedKey{}).(*zBatched); one != nil && !one.ended && data.SQL == one.sql {
+		one.ended = true
+		z.TraceQueryEnd(ctx, conn, pgx.TraceQueryEndData{CommandTag: data.CommandTag, Err: data.Err})
+	}
+}
+
+func (z *zTrace) TraceBatchEnd(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchEndData) {
+	if one, _ := ctx.Value(zBatchedKey{}).(*zBatched); one != nil && !one.ended {
+		one.ended = true
+		z.TraceQueryEnd(ctx, conn, pgx.TraceQueryEndData{Err: data.Err})
+	}
+}
+
+// zRoles says as whom the statements held last run again, and whether row security holds that role on issues.
+func (z *zTrace) zRoles(ctx context.Context, database *store.Store) (map[string]map[string]any, error) {
+	z.mu.Lock()
+	held := maps.Clone(z.held)
+	z.mu.Unlock()
+	found := map[string]map[string]any{}
+	for name, kept := range held {
+		if err := func() error {
+			tx, err := database.Pool.Begin(ctx)
+			if err != nil {
+				return err
+			}
+			defer func() { _ = tx.Rollback(ctx) }()
+			if err := kept.zAs(ctx, tx); err != nil {
+				return err
+			}
+			var role string
+			var active bool
+			var open, sees *string
+			if err := tx.QueryRow(ctx, `select current_user::text, row_security_active('public.issues'), current_setting('dispatch.viewer_open', true), current_setting('dispatch.viewer_sees', true)`).Scan(&role, &active, &open, &sees); err != nil {
+				return err
+			}
+			found[name] = map[string]any{"role": role, "row_security": active, "open": open, "sees": sees}
+			return nil
+		}(); err != nil {
+			return nil, err
+		}
+	}
+	return found, nil
 }
 
 type zTrace struct {
@@ -91,6 +208,7 @@ type zTrace struct {
 	words, page, alone zKept
 	held               map[string]zKept
 	scan               []string
+	viewers            map[uint32][]zKept
 }
 
 // zMeaningStatement is the statement of a search by meaning, whatever kinds it reads.
@@ -141,22 +259,26 @@ func zKindOf(sql string) string {
 }
 
 func (z *zTrace) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	z.told(conn, data.SQL, data.Args)
+	z.mu.Lock()
+	before := z.viewers[conn.PgConn().PID()]
+	z.mu.Unlock()
 	if strings.HasPrefix(data.SQL, "explain") {
 	} else if strings.Contains(data.SQL, "'standing', (select") {
 		z.mu.Lock()
-		z.words = zKept{data.SQL, data.Args}
+		z.words = zKept{data.SQL, data.Args, before}
 		z.mu.Unlock()
 	} else if zMeaningStatement.MatchString(data.SQL) {
 		z.mu.Lock()
 		z.sql, z.args = data.SQL, data.Args
-		z.page = zKept{data.SQL, data.Args}
+		z.page = zKept{data.SQL, data.Args, before}
 		z.mu.Unlock()
 		if wait, _ := strconv.Atoi(os.Getenv("Z_SLOW_MEANING")); wait > 0 {
 			time.Sleep(time.Duration(wait) * time.Millisecond)
 		}
 	} else if zWordsStatement.MatchString(data.SQL) {
 		z.mu.Lock()
-		z.alone = zKept{data.SQL, data.Args}
+		z.alone = zKept{data.SQL, data.Args, before}
 		z.mu.Unlock()
 	}
 	name := data.SQL
@@ -196,7 +318,7 @@ func (z *zTrace) zPlans(ctx context.Context, database *store.Store, name string)
 		z.kept = map[string]zKept{}
 	}
 	if z.sql != "" {
-		z.kept[name], z.sql = zKept{z.sql, z.args}, ""
+		z.kept[name], z.sql = zKept{sql: z.sql, args: z.args}, ""
 	}
 	sql, args := z.kept[name].sql, z.kept[name].args
 	z.mu.Unlock()
@@ -288,7 +410,17 @@ func (z *zTrace) zExplains(ctx context.Context, database *store.Store) (map[stri
 			continue
 		}
 		var text []byte
-		if err := tx.QueryRow(ctx, "explain (analyze, buffers, settings, format json) "+kept.sql, kept.args...).Scan(&text); err != nil {
+		if err := func() error {
+			own, err := tx.Begin(ctx)
+			if err != nil {
+				return err
+			}
+			defer func() { _ = own.Rollback(ctx) }()
+			if err := kept.zAs(ctx, own); err != nil {
+				return err
+			}
+			return own.QueryRow(ctx, "explain (analyze, buffers, settings, format json) "+kept.sql, kept.args...).Scan(&text)
+		}(); err != nil {
 			return nil, fmt.Errorf("explain the %s: %w", name, err)
 		}
 		found[name] = text
@@ -346,6 +478,10 @@ func (z *zTrace) zNested(ctx context.Context, database *store.Store, name string
 			return nil, fmt.Errorf("%s: %w", setting, err)
 		}
 	}
+	if err := kept.zAs(ctx, tx); err != nil {
+		return nil, err
+	}
+	said = nil
 	rows, err := tx.Query(ctx, kept.sql, kept.args...)
 	if err != nil {
 		return nil, err
@@ -416,6 +552,9 @@ func (z *zTrace) zTry(ctx context.Context, database *store.Store, name, sql stri
 		if _, err := tx.Exec(ctx, setting); err != nil {
 			return tried, fmt.Errorf("%s: %w", setting, err)
 		}
+	}
+	if err := kept.zAs(ctx, tx); err != nil {
+		return tried, err
 	}
 	for range times {
 		began, sum, count, sets := time.Now(), sha256.New(), 0, [][]byte(nil)
@@ -609,6 +748,14 @@ func TestTesterServe(t *testing.T) {
 			found[name] = kept.sql
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{"statements": found, "settings": settings})
+	})
+	mux.HandleFunc("GET /_role", func(w http.ResponseWriter, r *http.Request) {
+		roles, err := trace.zRoles(r.Context(), database)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusUnprocessableEntity)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(roles)
 	})
 	mux.HandleFunc("GET /_nested", func(w http.ResponseWriter, r *http.Request) {
 		said, err := trace.zNested(r.Context(), database, r.URL.Query().Get("name"))

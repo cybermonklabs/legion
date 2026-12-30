@@ -139,6 +139,12 @@ if __name__ == '__main__':
             row = rows[n]; asked = [search(port, row, 0) for _ in range(3)]; took = [x['ms'] for x in asked]; status, text, _ = get(port, '/_explain')
             if status != 200 or not json.loads(text or '{}'): bad = 1; print(f'PROVES NOTHING: no plan of row {n}: {status} {text[:200]}'); continue
             plans = json.loads(text); print(f"ROW {n} | {row['mode']} {row['project']} {row['kinds']}, {row['words']} words, {row['by_words']} matches by words | without its embedding {took} ms, its statements {[x['statements'] for x in asked]}", flush=True); out.write(json.dumps(dict(n=n, ms=took, plans=plans)) + '\n'); out.flush()
+            status, text, _ = get(port, '/_role'); roles = json.loads(text) if status == 200 else {}
+            if not roles: bad = 1; print(f'PROVES NOTHING: nobody knows as whom the plans of row {n} run: {status} {text[:200]}')
+            print(f"ROLE row {n}: " + ', '.join(f"{k} as {x['role']}, row security on issues {'on' if x['row_security'] else 'off'}{', viewer open ' + str(x['open']) if x['row_security'] else ''}" for k, x in roles.items())); want = os.environ.get('AS')
+            own = [str(x.get('Filter')) for plan in plans.values() for x in nodes(plan[0]['Plan']) if x.get('Relation Name') == 'issues']; under = sum(bool(re.search(r'project_key = \(?(hashed )?SubPlan \d+', f)) for f in own); print(f'POLICY row {n}: {under} of {len(own)} reads of issues in its plans are under the policy')
+            if want and own and not under: bad = 1; print(f'PROVES NOTHING: no read of issues in the plans of row {n} is under the policy')
+            if want and any(x['role'] != want or not x['row_security'] for x in roles.values()): bad = 1; print(f'PROVES NOTHING: the plans of row {n} do not run as {want} under row security')
             for name, plan in plans.items(): explained(f'row {n} {name}', plan)
             if 'page' in plans:
                 status, text, _ = get(port, '/_nested?name=page'); said = [x.split('plan:', 1) for x in json.loads(text) if 'plan:' in x] if status == 200 else []; inside = [dict(json.loads(x[1]), ms=float(x[0].split()[1])) for x in said]
@@ -151,6 +157,12 @@ if __name__ == '__main__':
                     if not was or not now: bad = 1; continue
                     print(f"MEMORY row {n} {name}: {was['ms']} ms with the server's settings, {now['ms']} with work_mem 64 MB, rows {'the same' if was['sha'] == now['sha'] else 'NOT THE SAME'}"); explained(f'row {n} {name}, 64 MB', now['plan']); out.write(json.dumps(dict(n=n, memory=name, was=was, now=now)) + '\n')
         sys.exit(bad)
+    if mode == 'slower':  # slower <rows.json> <lane.jsonl> <without> <with> <rows always in>: the rows whose plans are wanted, those that got slower first
+        rows, a, b = load(sys.argv[2]), sys.argv[4], sys.argv[5]; ms = collections.defaultdict(lambda: collections.defaultdict(list))
+        for x in map(json.loads, open(sys.argv[3])):
+            if x['turn']: ms[x['n']][x['server']].append(x['ms'] if x['status'] == 200 else max(10_000, x['ms']))
+        more = sorted(((at(v[b], .5) - at(v[a], .5), n) for n, v in ms.items() if v[a] and v[b] and at(v[b], .5) > max(1.1 * at(v[a], .5), at(v[a], .5) + 50)), reverse=True)
+        print(','.join(dict.fromkeys([n for _, n in more][:30] + [n for n in sys.argv[6].split(',') if n in rows]))); print(f'SLOWER {len(more)} rows with {b} by over 10 in 100 and 50 ms: {[(n, round(d)) for d, n in more][:40]}', file=sys.stderr); sys.exit(0)
     if mode == 'agree':  # agree <a.jsonl> <b.jsonl>: two trials of one statement that both answer for another time than the search, held to each other
         a, b = ({(x['n'], x['which']): x['now'] for x in map(json.loads, open(p))} for p in sys.argv[2:4]); na, nb = (os.path.basename(p)[4:-len('.jsonl')] for p in sys.argv[2:4]); unlike = []
         for k in sorted(a.keys() | b.keys(), key=lambda k: (int(k[0]), k[1])):

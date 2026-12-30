@@ -1,5 +1,5 @@
 """smoke-main.py <main.test> <db> <cut> <scratch dir>: serves the build on the small database and holds the ported probe to what the kit relies on. Ends 0 only if each line is ok."""
-import json, os, pathlib, subprocess, sys, time, urllib.parse as u, urllib.request as r
+import json, os, pathlib, re, subprocess, sys, time, urllib.parse as u, urllib.request as r
 binary, db, cut, scratch = sys.argv[1:5]; port = 18377; S = pathlib.Path(scratch); S.mkdir(exist_ok=True); bad = 0
 dsn = os.environ['DISPATCH_TEST_DATABASE_URL']; own = u.urlunsplit(u.urlsplit(dsn)._replace(path='/' + db))
 def sql(q): return subprocess.run(['psql', own, '-v', 'ON_ERROR_STOP=1', '-Atc', q], capture_output=True, text=True, check=True).stdout.strip()
@@ -23,6 +23,14 @@ try:
     base = f'/api/v1/search/results?q={u.quote(word)}&' + u.urlencode(dict(as_of=cut))
     warm = get(base, {'Z-Embed': '0'}); say('a past-time search by meaning answers whole', warm[0] == 200 and '"degraded"' not in warm[1] and len(warm[1]) > 300, (warm[0], len(warm[1]), warm[1][:160]))
     plans = json.loads(get('/_explain')[1]); say('its plan is captured', 'page' in plans and plans['page'][0]['Execution Time'] >= 0, {k: round(p[0]['Execution Time']) for k, p in plans.items()})
+    want = os.environ.get('EXPECT_ROLE'); status, text, _ = get('/_role'); roles = json.loads(text) if status == 200 else {}
+    say(f"the plans run as {want or 'the owner'}", bool(roles) and all(x['row_security'] == bool(want) and (not want or x['role'] == want and x['open'] is not None) for x in roles.values()), {k: {a: str(b)[:40] for a, b in x.items()} for k, x in roles.items()} or text)
+    def nodes(n):
+        yield n
+        for c in n.get('Plans', []): yield from nodes(c)
+    reads = [str(n.get('Filter')) for n in nodes(plans['page'][0]['Plan']) if n.get('Relation Name') == 'issues']; under = [f for f in reads if re.search(r'project_key = \(?(hashed )?SubPlan \d+', f)]
+    say(f"{'each' if want else 'no'} read of issues in the plan of the page is under the policy", bool(reads) and len(under) == (len(reads) if want else 0), (len(under), 'of', len(reads)))
+    tried = get('/_nested?name=page'); say('the statements inside its functions are read, or refused only for auto_explain', tried[0] == 200 or 'auto_explain' in tried[1], (tried[0], tried[1][:140]))
     plans = json.loads(get('/_explain')[1]); say('a second reading holds no plan of an earlier search', not plans, list(plans))
     alone = get(base + '&keywords_only=true'); say('a past-time search by words alone answers', alone[0] == 200 and len(alone[1]) > 300, (alone[0], len(alone[1])))
     plans = json.loads(get('/_explain')[1]); say('its one statement is captured', list(plans) == ['alone'], {k: round(p[0]['Execution Time']) for k, p in plans.items()})
