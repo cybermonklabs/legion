@@ -315,6 +315,16 @@ export class TaskReportStore {
     return [this.#file, report.identity, report.submission].join("\n");
   }
 
+  #isPending({ identity, submission }: SavedReport): boolean {
+    return withStore(
+      this.#file,
+      (store) =>
+        store
+          .query("SELECT 1 FROM pending_reports WHERE identity = ? AND submission = ?")
+          .get(identity, submission) !== null
+    );
+  }
+
   async #tellRefusal(
     report: SavedReport,
     refusedInput: string,
@@ -325,15 +335,16 @@ export class TaskReportStore {
     if (refusalsBeingTold.has(key)) return;
     refusalsBeingTold.add(key);
     try {
-      for (;;) {
+      while (report.settled === 1 || this.#isPending(report)) {
         try {
           await tell();
-          break;
         } catch {
           await pause();
+          continue;
         }
+        if (report.settled === 0) this.#settle(report, refusedInput);
+        return;
       }
-      if (report.settled === 0) this.#settle(report, refusedInput);
     } catch {
       return;
     } finally {

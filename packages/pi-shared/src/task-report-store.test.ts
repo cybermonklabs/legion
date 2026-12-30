@@ -36,7 +36,7 @@ function reporting(session: string, hold = 30_000) {
   const told: string[] = [];
   const warned: string[] = [];
   let clock = 0;
-  let answer: () => Response = unconfirmed;
+  let answer: () => Response | Promise<Response> = unconfirmed;
   let held = Promise.withResolvers<void>();
   let holding = Promise.withResolvers<void>();
   const receipt = {
@@ -104,7 +104,7 @@ function reporting(session: string, hold = 30_000) {
     told,
     warned,
     receipt,
-    answers(next: () => Response) {
+    answers(next: () => Response | Promise<Response>) {
       answer = next;
     },
     inboxOpen(open: boolean) {
@@ -226,14 +226,20 @@ test("a refusal that no message can carry ends the wait, answers a repeat, and i
   await session.replay();
   await session.replay();
   expect(session.sent).toHaveLength(10);
+  const late = Promise.withResolvers<Response>();
+  session.answers(() => late.promise);
+  const replayed = session.replay();
+  await until("the last replay to send", () => session.sent.length === 11);
 
   session.inboxOpen(true);
   session.wake();
   await until("the refused report to end", () => session.rows("refused_reports") === 1);
+  late.resolve(refused());
+  await settled("the last replay to end", replayed);
   expect(session.told).toEqual([expect.stringContaining("RUN_REPORT_CONFLICT: the run ended")]);
   expect(session.rows("pending_reports")).toBe(0);
   await session.replay();
-  expect(session.sent).toHaveLength(10);
+  expect(session.sent).toHaveLength(11);
 });
 
 test("a restart sends a saved report through the same sender: the call answers at once and a refusal reaches the agent", async () => {
