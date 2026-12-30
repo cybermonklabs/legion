@@ -303,8 +303,7 @@ const ASSIGN_ROOM = {
       "not-any-pointer-coarse:@min-[19.75rem]/acts:hidden any-pointer-coarse:@min-[21.25rem]/acts:hidden",
   },
   snoozed: {
-    group:
-      "md:@min-[46rem]/askhead:@container/acts md:@min-[46rem]/askhead:flex-1 md:@min-[46rem]/askhead:flex-nowrap",
+    group: "md:@min-[27rem]/askhead:@container/acts md:@min-[27rem]/askhead:flex-1",
     inHead: "not-empty:@min-[35.25rem]/acts:flex",
     inMenu: "@min-[35.25rem]/acts:hidden",
   },
@@ -367,6 +366,13 @@ function SnoozeRoom({ until }: { until: string | null }): ReactNode {
   );
 }
 
+const SNOOZED_ROOM =
+  "md:@min-[27rem]/askhead:@container/snooze md:@min-[27rem]/askhead:min-w-23 md:@min-[27rem]/askhead:flex-1 md:@min-[27rem]/askhead:justify-end";
+
+function isSnoozed(snooze: HeadActions["snooze"]): boolean {
+  return snooze?.kind === "ready" && snooze.until !== null;
+}
+
 function Snooze({
   refusalHost,
   snooze,
@@ -374,8 +380,9 @@ function Snooze({
   refusalHost: HTMLSpanElement | null;
   snooze: NonNullable<HeadActions["snooze"]>;
 }): ReactNode {
+  const snoozed = isSnoozed(snooze);
   return (
-    <span className="relative inline-flex shrink-0 items-center">
+    <span className={`relative inline-flex shrink-0 items-center ${snoozed ? SNOOZED_ROOM : ""}`}>
       <SnoozeRoom until={snooze.kind === "ready" ? snooze.until : null} />
       {snooze.kind === "ready" ? (
         <RefusalHost.Provider value={refusalHost}>
@@ -442,9 +449,10 @@ export function HeadControlsPlace({
     wrap && dismiss !== undefined
       ? "@max-[24rem]/askhead:basis-full @max-[30rem]/askhead:pointer-coarse:-mr-2"
       : "";
+  const snoozed = isSnoozed(snooze);
   const room =
     ASSIGN_ROOM[
-      snooze?.kind === "ready" && snooze.until !== null
+      snoozed
         ? "snoozed"
         : dismiss === undefined
           ? pin === null
@@ -507,7 +515,7 @@ export function HeadControlsPlace({
       <span
         className={
           wrap
-            ? `ml-auto flex max-w-full ${tooltips ? "shrink-0" : "min-w-0"} flex-wrap items-center justify-end gap-2 @max-[26rem]/askhead:gap-x-1 ${inReadingView ? "min-h-9" : dismiss === undefined ? "" : "max-md:min-h-8"} ${ofThread} ${assign === undefined ? "" : room.group}`
+            ? `ml-auto flex max-w-full ${tooltips ? "shrink-0" : "min-w-0"} flex-wrap items-center justify-end gap-2 @max-[26rem]/askhead:gap-x-1 ${inReadingView ? "min-h-9" : dismiss === undefined ? "" : "max-md:min-h-8"} ${ofThread} ${assign === undefined && !snoozed ? "" : room.group}`
             : "ml-auto flex shrink-0 items-center gap-2 @max-[26rem]/askhead:gap-x-1"
         }
       >
