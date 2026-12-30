@@ -954,6 +954,87 @@ func TestCase_A8(t *testing.T) {
 	})
 }
 
+func TestAReadWithoutRightsNamesTheOwnLeaseOnly(t *testing.T) {
+	t.Parallel()
+	own := func(l *lease) { l.session, l.process = mySession, myProcess }
+	for _, run := range []struct {
+		name   string
+		change func(*lease)
+		hides  bool
+		want   native.LeaseResult
+	}{
+		{"another session", func(*lease) {}, false, native.LeaseResultNotAllowed},
+		{"this session and process", own, false, native.LeaseResultLease},
+		{"another process of this session", func(l *lease) { own(l); l.process = "process-0" }, false, native.LeaseResultLease},
+		{"handed back 299 seconds ago", func(l *lease) { own(l); l.handedBack, l.backAt = true, time.Now().Add(-299*time.Second) }, false, native.LeaseResultLease},
+		{"handed back 300 seconds ago", func(l *lease) { own(l); l.handedBack, l.backAt = true, time.Now().Add(-300*time.Second) }, false, native.LeaseResultNotAllowed},
+		{"released", func(l *lease) { own(l); l.free = true }, false, native.LeaseResultNotAllowed},
+		{"the service of today", own, true, native.LeaseResultNotAllowed},
+	} {
+		t.Run(run.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				s := newService(t)
+				s.take(planner)
+				s.hidesOwnLease = run.hides
+				s.with(func() { run.change(s.leases[planner]) })
+				read, err := native.DecodeRoleLeaseRead(s.serve(request{Verb: native.RoleCallVerbRead, Role: planner, Authority: "narrow"}))
+				if err != nil || read.Result != run.want {
+					t.Errorf("the read says %+v, %v, want %s", read, err, run.want)
+				}
+			})
+		})
+	}
+}
+
+func TestASecondHandBackKeepsTheTimeOfTheFirst(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		s := newService(t)
+		l := s.grant(planner, mySession, myProcess)
+		back := request{Verb: native.RoleCallVerbRelease, Role: planner, Epoch: l.epoch, release: native.RoleReleaseRequest{Mode: native.RoleReleaseModeHandBack}}
+		s.serve(back)
+		time.Sleep(299 * time.Second)
+		s.serve(back)
+		if l.isNobodys() {
+			t.Error("299 seconds after the first hand-back the role is nobody's")
+		}
+		time.Sleep(time.Second)
+		if !l.isNobodys() {
+			t.Error("300 seconds after the first hand-back the role is still the session's")
+		}
+	})
+}
+
+func TestCase_A8_TheReadDoesNotNameTheOwnLease(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t, planner)
+		r.svc.hidesOwnLease = true
+		r.svc.treat = func(q request, n int) *treatment {
+			if q.Verb == native.RoleCallVerbClaim && n == 1 {
+				return &treatment{loseAnswer: true}
+			}
+			return nil
+		}
+		r.start(t)
+		after(time.Second)
+		epoch := r.svc.leaseOf(planner).epoch
+		r.SetRights(rights("narrow"))
+		after(time.Hour)
+		tenureCount(t, r, native.RoleCallVerbClaim, planner, 2)
+		tenureReleased(t, r, planner)
+		if n := len(r.svc.sent(native.RoleCallVerbRead, planner)); n > 10 {
+			t.Errorf("%d reads went out in an hour, want one at once and one with each heartbeat of twelve minutes", n)
+		}
+		wantHeard(t, r, planner, nativeclient.WordNotAllowed)
+
+		r.SetRights(rights("other"))
+		after(time.Minute)
+		wantHeld(t, r, planner, epoch)
+		wantHeard(t, r, planner, nativeclient.WordNotAllowed, nativeclient.WordHeld)
+	})
+}
+
 func TestCase_A9(t *testing.T) {
 	t.Parallel()
 	for _, run := range []struct {

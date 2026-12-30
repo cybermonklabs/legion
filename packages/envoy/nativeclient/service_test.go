@@ -2,6 +2,7 @@ package nativeclient_test
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -63,6 +64,13 @@ type lease struct {
 	session, process, authority string
 	epoch                       uint64
 	handedBack, free            bool
+	backAt                      time.Time
+	state                       native.HolderState
+	suspended                   bool
+}
+
+func (l *lease) isNobodys() bool {
+	return l == nil || l.free || l.handedBack && !l.suspended && time.Since(l.backAt) >= 5*time.Minute
 }
 
 type letter struct {
@@ -71,9 +79,10 @@ type letter struct {
 }
 
 type service struct {
-	visible bool
-	t       testing.TB
-	mu      sync.Mutex
+	visible       bool
+	hidesOwnLease bool
+	t             testing.TB
+	mu            sync.Mutex
 
 	leases map[nativeclient.Role]*lease
 	mail   map[nativeclient.Role][]*letter
@@ -293,10 +302,14 @@ func (s *service) sees(authority string, r nativeclient.Role) bool {
 }
 
 func (l *lease) holder() *native.RoleLeaseHolder {
-	if l.free {
+	if l.isNobodys() {
 		return nil
 	}
-	return &native.RoleLeaseHolder{Session: l.session, ClientInstanceID: l.process, HolderState: native.HolderLive, HandedBack: l.handedBack}
+	state := cmp.Or(l.state, native.HolderLive)
+	if l.suspended && state == native.HolderGone {
+		state = native.HolderUnresponsive
+	}
+	return &native.RoleLeaseHolder{Session: l.session, ClientInstanceID: l.process, HolderState: state, HandedBack: l.handedBack}
 }
 
 func (s *service) serve(r request) []byte {
@@ -314,13 +327,14 @@ func (s *service) serve(r request) []byte {
 		return must(native.EncodeHeartbeatAnswer(a))
 	case native.RoleCallVerbClaim:
 		c := r.claim
+		isForced, isLast := c.Mode == native.RoleClaimModeHard, l != nil && l.session == c.PreviousSessionID && l.process == c.ClientInstanceID
 		switch {
 		case !s.sees(r.Authority, r.Role):
 			return claimAnswer(native.RoleClaimAnswer{Result: native.RoleClaimResultRefused, Reason: native.RoleClaimRefusalNotAllowed})
 		case mine && !l.handedBack:
 			l.authority = r.Authority
-		case l != nil && !l.free && !l.handedBack && c.Mode == native.RoleClaimModeSoft && l.session != c.PreviousSessionID,
-			l != nil && !l.free && c.IfEpoch != nil && *c.IfEpoch != l.epoch:
+		case !l.isNobodys() && !mine && (isForced && c.IfEpoch != nil && *c.IfEpoch != l.epoch ||
+			!isForced && (l.suspended || cmp.Or(l.state, native.HolderLive) == native.HolderLive && !isLast)):
 			return claimAnswer(native.RoleClaimAnswer{Result: native.RoleClaimResultRefused, Reason: native.RoleClaimRefusalHeldByOther, Holder: l.holder()})
 		default:
 			l = s.grant(r.Role, mySession, c.ClientInstanceID)
@@ -329,7 +343,7 @@ func (s *service) serve(r request) []byte {
 		return claimAnswer(native.RoleClaimAnswer{Result: native.RoleClaimResultHeld, HolderEpoch: l.epoch})
 	case native.RoleCallVerbRead:
 		switch {
-		case !s.sees(r.Authority, r.Role) && !mine:
+		case !s.sees(r.Authority, r.Role) && (l.isNobodys() || l.session != mySession || s.hidesOwnLease):
 			return leaseAnswer(native.RoleLeaseRead{Result: native.LeaseResultNotAllowed})
 		case l == nil:
 			return leaseAnswer(native.RoleLeaseRead{Result: native.LeaseResultNoLease})
@@ -355,7 +369,12 @@ func (s *service) serve(r request) []byte {
 	}
 	if word == native.RoleEndResultDone {
 		if r.Verb == native.RoleCallVerbRelease {
-			l.free, l.handedBack = r.release.Mode == native.RoleReleaseModeRelease, r.release.Mode == native.RoleReleaseModeHandBack
+			switch {
+			case r.release.Mode == native.RoleReleaseModeRelease:
+				l.free, l.handedBack = true, false
+			case !l.handedBack:
+				l.handedBack, l.backAt = true, time.Now()
+			}
 		} else {
 			s.mail[r.Role] = slices.DeleteFunc(s.mail[r.Role], func(m *letter) bool { return m.copy.Copy == r.Copy })
 		}

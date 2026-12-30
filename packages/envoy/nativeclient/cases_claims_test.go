@@ -552,6 +552,21 @@ func TestCase_K8(t *testing.T) {
 	}
 }
 
+func TestCase_K8_TheLastSessionRunsInAnotherProcess(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t, reviewer)
+		r.config.PreviousSession = tenureLast
+		r.svc.with(func() { r.svc.grant(reviewer, tenureLast, "process-0") })
+		r.start(t)
+		after(time.Minute)
+		if l := r.svc.leaseOf(reviewer); l.session != tenureLast {
+			t.Errorf("the lease is %+v, want the last session's, which still runs", l)
+		}
+		tenureLostTo(t, r, reviewer, tenureLast)
+	})
+}
+
 func TestCase_K9(t *testing.T) {
 	t.Parallel()
 	for _, run := range []struct {
@@ -947,6 +962,52 @@ func TestCase_K10_EachClaimIsRefusedInTheOwnName(t *testing.T) {
 				r.svc.with(func() { refuses = false })
 				after(2 * time.Minute)
 				wantHeard(t, r, reviewer, want...)
+			})
+		})
+	}
+}
+
+func TestCase_K14_TheOtherSessionChangesWhileTheClaimWaits(t *testing.T) {
+	t.Parallel()
+	gone := func(l *lease) { l.state = native.HolderGone }
+	for _, run := range []struct {
+		name           string
+		before, during func(l *lease)
+		wins           bool
+	}{
+		{name: "it goes", during: gone, wins: true},
+		{name: "it hands the role back", during: func(l *lease) { l.handedBack, l.backAt = true, time.Now() }, wins: true},
+		{name: "it was gone and is live again", before: gone, during: func(l *lease) { l.state = native.HolderLive }},
+	} {
+		t.Run(run.name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				r := newRig(t)
+				r.svc.treat = func(q request, n int) *treatment {
+					if q.Verb == native.RoleCallVerbClaim && n == 1 {
+						return &treatment{answer: unavailable(q.Verb, 6*time.Minute)}
+					}
+					return nil
+				}
+				r.svc.take(reviewer)
+				if run.before != nil {
+					r.svc.with(func() { run.before(r.svc.leases[reviewer]) })
+				}
+				r.start(t)
+				tenureClaim(t, r, reviewer, false)
+				after(30 * time.Second)
+				r.svc.with(func() { run.during(r.svc.leases[reviewer]) })
+				after(15 * time.Minute)
+				if l := r.svc.leaseOf(reviewer); tenureMine(l) != run.wins {
+					t.Errorf("the lease is %+v, and this session holds it %t, want %t", l, tenureMine(l), run.wins)
+				}
+				want := nativeclient.WordHeld
+				if !run.wins {
+					want = nativeclient.WordLost
+				}
+				if words := wordsOf(r, reviewer, nativeclient.WordHeld, nativeclient.WordLost); len(words) != 1 || words[0].Kind != want {
+					t.Errorf("the host heard %+v of who has the role, want once %q", words, want)
+				}
 			})
 		})
 	}
