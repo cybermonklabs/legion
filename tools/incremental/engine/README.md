@@ -346,7 +346,8 @@ Your reply may depend on nothing but the two answers, because the engine keeps i
 
 ### When there is much to say
 
-- `"takes": 8` in your first line lets the engine have 8 `run` requests open at once, up to its `--jobs`.
+- `"takes": 8` in your first line lets the engine have 8 `run` requests open at once, or fewer where somebody gives a smaller `--jobs`.
+  Without `--jobs` your number alone counts, so say one that fits the machine, unless you give out the work yourself.
   It may ask an `answer` between them.
   A request is open until the engine has taken its `done` line, and the engine takes your lines in the order in which you wrote them.
   Until then, change and delete nothing that its units used: the engine still looks at it for their records.

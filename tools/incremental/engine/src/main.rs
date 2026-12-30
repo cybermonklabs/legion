@@ -49,6 +49,7 @@ collect   removes records that nobody used for 30 days or that were replaced 16 
           the directories sets and loads that older engines kept
 version   prints the commit from which this program was built, with +dirty where its tree differed from it
 
+--jobs    so many requests to run units are open at once at most. Without it the plug-in alone says how many it takes
 --force   each unit runs, whatever holds. Its record is as that of any run, so the next run without --force keeps it.
           One that fails though nothing changed takes its earlier results with it: the next run starts it
 --then-record  without --watch: gives the results without the recorder, and then starts the same run once more behind you,
@@ -96,8 +97,8 @@ struct Options {
 }
 
 fn options(mut given: impl Iterator<Item = OsString>) -> Result<Options> {
-    let jobs = std::thread::available_parallelism().map_or(1, usize::from);
-    let mut options = Options { root: PathBuf::from("."), jobs, days: 30, ..Options::default() };
+    // Without the word, the plug-in alone says how many requests it takes at once.
+    let mut options = Options { root: PathBuf::from("."), jobs: usize::MAX, days: 30, ..Options::default() };
     let text = |value: OsString| value.into_string().map_err(|_| Error::new("an option is not UTF-8"));
     while let Some(option) = given.next() {
         let mut value = || given.next().ok_or_else(|| Error::new(format!("{} needs a value", option.display())));
