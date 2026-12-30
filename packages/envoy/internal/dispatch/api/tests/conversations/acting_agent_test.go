@@ -709,8 +709,9 @@ func TestAnAgentsOwnRewordAndFollowAreStillTheSessionsOwnAct(t *testing.T) {
 
 func TestAnAgentsActOnAnotherSessionIsRecordedAsThePerson(t *testing.T) {
 	t.Parallel()
-	handler, _ := testserver.NewTestHandlerWithStore(t)
+	handler, database := testserver.NewTestHandlerWithStore(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "OTH", "An act for the person", "A spec")
+	apitest.PlaceSession(t, database, "session-watching", "OTH", "")
 	token := apitest.MintPersonalToken(t, handler, "alice", apitest.ActingTokenName, nil)
 	askID := testserver.OpenAskAs(t, handler, issue.Key, "session-somebody-else", "Which option?")
 

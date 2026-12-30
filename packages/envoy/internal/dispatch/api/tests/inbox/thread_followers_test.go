@@ -344,6 +344,7 @@ func TestTheThreadFollowRouteActsOnTheCallersOwnSessionAndRefusesAnAsksThread(t 
 func TestFollowerWritesRequireALiteralSubjectToken(t *testing.T) {
 	t.Parallel()
 	f := testserver.NewAnswersFixture(t)
+	apitest.PlaceSession(t, f.Database, "run-holds/example", "ANS", "")
 	ask := f.Ask(t, apitest.AnswersSession, "Which database backs the queue?")
 	comment := f.Comment(t, map[string]any{"body": "Which pool size?"}, "alice")
 	for _, tc := range []struct {
