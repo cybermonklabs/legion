@@ -180,6 +180,9 @@ class _Load:
 
     def line_number(self) -> None: ...
 
+    def c_code(self, owner: str) -> None:
+        _c_code.loaded(owner)
+
     def unread(self, program: str, why: str) -> None: ...
 
     def failed(self, error: Exception) -> None:

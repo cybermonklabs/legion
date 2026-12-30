@@ -24,7 +24,7 @@ the stage is kept. `missed` or `unheard` in its record, or `explain`, names each
   looks for there: `subprocess.run(["ls", ".."])`;
 - a variable that is another one in each session: `os.environ["PWD"]`;
 - what came over the network, and what a container read: `docker run image`;
-- what C code reads by itself in the process of the stage:
+- what C code reads by itself in the process of the stage, or in one that it forked:
   `pyarrow.parquet.read_table("words.parquet")`. `unheard` has the name of each package with C code
   that was loaded, whether it read a file or not;
 - what a program read that cannot have the library, such as one of Go, one that was linked without

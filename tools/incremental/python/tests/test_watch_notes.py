@@ -211,7 +211,7 @@ def test_variables_that_programs_ask_for(root: pathlib.Path) -> None:
 def test_a_program_that_said_that_it_has_the_library(root: pathlib.Path) -> None:
     found = record(root, "X12 /usr/bin/cat", "P12 11", "S13 tools/run", "P13 11")
     assert found["programs"] == ["/usr/bin/cat", str(root / "tools/run")]
-    assert found["missed"] == []
+    assert found["missed"] + found["unheard"] == []
 
 
 @pytest.mark.parametrize("line", ["X12 /opt/cat", "S12 /opt/cat"])
@@ -316,7 +316,10 @@ def test_a_module_that_a_started_python_looked_for(root: pathlib.Path) -> None:
         *found["links"]
     }
     assert not [one for one in found["links"] if one.startswith(("json", "/")) or "pyc" in one]
-    assert record(root, "i~/plugin")["links"][-1] == "plugin.so" and found["missed"] == []
+    assert (
+        record(root, "i~/plugin")["links"][-1] == "plugin.so"
+        and found["missed"] + found["unheard"] == []
+    )
 
 
 def test_a_python_whose_looks_for_modules_nobody_hears_is_named(root: pathlib.Path) -> None:
