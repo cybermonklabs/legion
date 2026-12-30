@@ -107,8 +107,7 @@ export function openCalls(state: Session): ReadonlySet<number> {
 
 export function hasEnded(state: Session, now: number): boolean {
   return (
-    state.end !== undefined &&
-    (now >= state.end.last || (state.end.sent && state.end.presence && state.end.answered))
+    state.end !== undefined && (now >= state.end.last || (state.end.presence && state.end.answered))
   );
 }
 
@@ -136,9 +135,7 @@ export function textOf(state: Session): string {
         ? { map: [...value] }
         : value instanceof Set
           ? { set: [...value].sort() }
-          : typeof value === "number" && !Number.isFinite(value)
-            ? `${value}`
-            : value
+          : value
   );
 }
 
@@ -412,9 +409,9 @@ function watch(turn: Turn): void {
   ];
   let missing = Infinity;
   let paused = Infinity;
-  for (const { wait, blockedAt } of waits) {
-    missing = Math.min(missing, wait?.missingSince ?? blockedAt ?? Infinity);
-    paused = Math.min(paused, wait?.since ?? blockedAt ?? Infinity);
+  for (const { wait } of waits) {
+    missing = Math.min(missing, wait?.missingSince ?? Infinity);
+    paused = Math.min(paused, wait?.since ?? Infinity);
   }
   const host = hostSince(turn.state.row);
   const candidates = [

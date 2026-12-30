@@ -4,7 +4,7 @@ import type {
   SessionMailPage,
   SessionPlaces,
 } from "@legion/contracts/envoy-native";
-import { isRecoveryOpen, retryList, signIn } from "./follows";
+import { isRecoveryOpen, signIn } from "./follows";
 import { takeAnswer } from "./list-answer";
 import { pastGaps } from "./list-save";
 import {
@@ -120,12 +120,9 @@ function defer(turn: Turn, attempt: Attempt, pace: Pace): void {
         (attempt.kind === "refuse" && entry.messageId === attempt.messageId))
   );
   paceTo(turn, attempt, isRepeated ? longer(paceOf(turn, attempt), pace) : pace);
-  if (attempt.kind === "list" && !isRepeated)
-    update(turn, { follows: retryList(turn.state.follows) });
 }
 
 function fit(turn: Turn, verb: "list" | "mail" | "receipt" | "refuse"): void {
-  if (!turn.state.unfit.has(verb)) return;
   const unfit = new Set(turn.state.unfit);
   unfit.delete(verb);
   update(turn, { unfit });
@@ -133,12 +130,7 @@ function fit(turn: Turn, verb: "list" | "mail" | "receipt" | "refuse"): void {
 
 function refused(turn: Turn, attempt: Attempt, refusal: SessionCallRefusal): void {
   const isEnded = attempt.kind === "mail" && isPast(turn.state.mailbox, attempt.read);
-  if (
-    refusal.code === "other_mailbox" &&
-    refusal.mailbox_id !== undefined &&
-    attempt.kind !== "list" &&
-    attempt.kind !== "end"
-  ) {
+  if (refusal.mailbox_id !== undefined && attempt.kind !== "list" && attempt.kind !== "end") {
     const before = turn.state.mailbox.store;
     if (attempt.kind === "mail") {
       settleRead(turn, attempt, false);
@@ -153,7 +145,6 @@ function refused(turn: Turn, attempt: Attempt, refusal: SessionCallRefusal): voi
       if (!isSettled && !isOpen)
         lane(turn, "receipt", { ...turn.state.lanes.receipt, isElsewhere: true });
     }
-    if (before === undefined) movedStore(turn);
     return;
   }
   if (refusal.code === "list_too_large" && attempt.kind === "list") {
@@ -173,7 +164,7 @@ function refused(turn: Turn, attempt: Attempt, refusal: SessionCallRefusal): voi
     settle(turn, "list", Infinity);
     return;
   }
-  const isWait = refusal.code === "unavailable" && refusal.retry_after_ms !== undefined;
+  const isWait = refusal.retry_after_ms !== undefined;
   if (isEnded && !isWait) {
     defer(turn, attempt, paceOf(turn, attempt));
     return;
@@ -183,11 +174,11 @@ function refused(turn: Turn, attempt: Attempt, refusal: SessionCallRefusal): voi
     defer(turn, attempt, paceOf(turn, attempt));
     return;
   }
-  if (attempt.kind === "end" && refusal.code === "unavailable") {
+  if (attempt.kind === "end" && isWait) {
     defer(turn, attempt, turn.state.lanes.end);
     return;
   }
-  if (refusal.code === "unavailable" && refusal.retry_after_ms !== undefined) {
+  if (isWait) {
     defer(
       turn,
       attempt,
@@ -242,7 +233,7 @@ function listAnswered(
   result: SessionListResult
 ): void {
   const { call } = attempt;
-  if (!("status" in result) || !["stored", "changed", "no_list"].includes(result.status)) {
+  if (!["stored", "changed", "no_list"].includes(result.status)) {
     malformed(turn, call);
     return;
   }
@@ -272,7 +263,7 @@ function listAnswered(
     const { list } = turn.state.lanes;
     lane(turn, "list", overtaken(list, changedTries, call, turn.now, turn.random));
   }
-  if (result.status === "stored" && attempt.list.signIn && !turn.state.ready) {
+  if (result.status === "stored" && !turn.state.ready) {
     update(turn, { ready: true });
     turn.acts.push({ kind: "ready" });
   }
@@ -294,7 +285,7 @@ function pageAnswered(
   const { call, read } = attempt;
   const { lanes, mailbox, name } = turn.state;
   const old = mailbox.store;
-  const isMoved = old !== undefined && old !== page.mailbox_id;
+  const isMoved = old !== page.mailbox_id;
   const keep = new Set([
     ...turn.state.row.entries
       .filter(({ place }) => (isMoved ? place.kind === "open" : place.kind !== "gone"))
@@ -323,7 +314,7 @@ function pageAnswered(
       next.gaps.length > 0 || call > (turn.state.gapDemand ?? Infinity)
         ? undefined
         : turn.state.gapDemand,
-    hostPause: page.through.has(name) ? undefined : turn.state.hostPause,
+    hostPause: undefined,
   });
   if (old !== next.state.store) movedStore(turn);
   const { receipt } = turn.state.lanes;
@@ -332,7 +323,7 @@ function pageAnswered(
   if (page.through.has(name) && read.after.size === 0)
     update(turn, { handledAnswered: page.host_handled ?? null });
   const { row } = turn.state;
-  const entries = row.entries.filter((entry) => !isForgotten(entry, page, read, name));
+  const entries = row.entries.filter((entry) => !isForgotten(entry, page, name));
   update(turn, { row: { ...row, entries } });
   fit(turn, "mail");
   if (page.through.has(name) && !turn.state.lastHandledTold) {
@@ -347,7 +338,6 @@ function pageAnswered(
   queueGaps(
     turn,
     next.gaps.map((gap) => ({
-      store: page.mailbox_id,
       gap,
       ...(isRecoveryOpen(turn.state.follows) && gap.kind === "lost" && gap.session === name
         ? { followsSlept: true as const }
@@ -363,16 +353,13 @@ function pageAnswered(
 function isForgotten(
   { item, place }: Entry<Queued>,
   page: SessionMailPage,
-  read: ReadCall,
   session: string
 ): boolean {
   if (place.kind !== "gone" || !("mail" in item)) return false;
   if (page.copies.some(({ message_id }) => message_id === item.mail.message_id)) return false;
   if (item.store !== page.mailbox_id) return true;
-  if (item.mail.seq <= (read.after.get(session) ?? 0n)) return false;
   const through = page.through.get(session)?.seq;
-  const isPartial = page.more || page.retry_after_ms !== undefined;
-  return !isPartial || (through !== undefined && item.mail.seq <= through);
+  return through !== undefined && item.mail.seq <= through;
 }
 
 function receiptAnswered(
@@ -406,7 +393,6 @@ function receiptAnswered(
 }
 
 function refusalDone(turn: Turn, attempt: Extract<Attempt, { kind: "refuse" }>): void {
-  if (turn.state.refusals.pending.get(attempt.messageId)?.store !== attempt.store) return;
   update(turn, {
     refusals: refusalAnswered(turn.state.refusals, attempt.messageId, attempt.store),
     mailbox: complete(turn.state.mailbox, attempt.messageId, false),
