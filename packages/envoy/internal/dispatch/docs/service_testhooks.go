@@ -5,6 +5,8 @@ package docs
 import (
 	"context"
 	"sync/atomic"
+
+	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
 )
 
 // TestHooks is the switch of the document service's test hooks (Deps.TestHooks). A service built
@@ -16,6 +18,26 @@ func (on TestHooks) state() *testHooks {
 		return nil
 	}
 	return newTestHooks()
+}
+
+func (deps Deps) roomFaults() *roombus.Faults {
+	if !deps.TestHooks {
+		return nil
+	}
+	if err := CheckLegacyRoomChannels(deps.RoomFaults.DropLegacy); err != nil {
+		panic(err)
+	}
+	faults, err := roombus.NewFaults(deps.RoomFaults)
+	if err != nil {
+		panic(err)
+	}
+	return faults
+}
+
+func (s *Service) parkCompactions(pg *PgVersioned) {
+	if s.hooks != nil {
+		pg.duringCompactionFold = s.parkCompaction
+	}
 }
 
 type quiesceState struct {
@@ -39,8 +61,6 @@ func (s *Service) Quiesce(ctx context.Context) error {
 		state.roomGeneration = s.nextRoomGeneration()
 		s.stopSettleTimer(state.settle)
 		state.settleFailures = 0
-		state.lastActor = nil
-		state.unsettled = false
 		state.mu.Unlock()
 		if err := s.evictRoom(ctx, room, state); err != nil && firstErr == nil {
 			firstErr = err
@@ -49,15 +69,8 @@ func (s *Service) Quiesce(ctx context.Context) error {
 	})
 	s.waitSettles(ctx)
 	s.waitEvictions(ctx)
-	s.rooms.Range(func(key, value any) bool {
-		room := key.(string)
-		state := value.(*roomState)
-		state.mu.Lock()
-		if !state.released && s.srv.GetDoc(room) == nil && state.settling == 0 && !s.isSettleTimerArmed(state.settle) {
-			state.lastActor = nil
-			state.unsettled = false
-		}
-		s.unlockState(room, state)
+	s.rooms.Range(func(key, _ any) bool {
+		s.releaseIfUnused(key.(string))
 		return true
 	})
 	if err := ctx.Err(); err != nil {
