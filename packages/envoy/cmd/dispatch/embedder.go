@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/redact"
@@ -21,20 +22,28 @@ const (
 	azureEmbedQuotaSetting    = "DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE"
 	azureKeyNames             = "DISPATCH_AZURE_EMBED_KEY_FILE or DISPATCH_AZURE_EMBED_KEY"
 	azureKeylessNames         = "DISPATCH_AZURE_TENANT_ID, DISPATCH_AZURE_CLIENT_ID and DISPATCH_AZURE_FEDERATED_TOKEN_FILE"
+	keepWarmIntervalMin       = time.Second
+	keepWarmDeploymentSetting = "DISPATCH_EMBED_KEEP_WARM_DEPLOYMENT"
 )
 
 type embedderConfig struct {
 	Place                string
 	AzureEndpoint        string
 	AzureDeployment      string
+	AzureHedgeDeployment string
 	AzureTokensPerMinute int
 	AzureKey             string
 	AzureTenantID        string
 	AzureClientID        string
 	AzureTokenFile       string
+	KeepWarmInterval     time.Duration
+	KeepWarmDeployment   string
 }
 
 func resolveEmbedder(env settingValues, problems *settingProblems) embedderConfig {
+	keepWarmRaw := strings.TrimSpace(env.get("DISPATCH_EMBED_KEEP_WARM_INTERVAL"))
+	keepWarm, err := keepWarmInterval(keepWarmRaw)
+	problems.invalid("DISPATCH_EMBED_KEEP_WARM_INTERVAL", err)
 	devRefused := false
 	switch flag := strings.TrimSpace(env.get("DISPATCH_DEV_EMBEDDER")); flag {
 	case "":
@@ -43,8 +52,14 @@ func resolveEmbedder(env settingValues, problems *settingProblems) embedderConfi
 		if place := strings.TrimSpace(env.get("DISPATCH_EMBEDDER")); place != "" {
 			set = append([]string{"DISPATCH_EMBEDDER"}, set...)
 		}
+		if strings.TrimSpace(env.get(keepWarmDeploymentSetting)) != "" {
+			set = append(set, keepWarmDeploymentSetting)
+		}
 		if len(set) > 0 {
 			problems.group("conflict", fmt.Errorf("%s set, but DISPATCH_DEV_EMBEDDER=1: the dev embedder calls no model service and reads no setting of one", strings.Join(set, ", ")), set...)
+		}
+		if keepWarm > 0 {
+			problems.add("DISPATCH_EMBED_KEEP_WARM_INTERVAL", "conflict", fmt.Errorf("DISPATCH_EMBED_KEEP_WARM_INTERVAL=%q, but DISPATCH_DEV_EMBEDDER=1: the dev embedder calls no model service to keep warm", keepWarmRaw))
 		}
 		return embedderConfig{Place: embed.PlaceDev}
 	default:
@@ -56,7 +71,13 @@ func resolveEmbedder(env settingValues, problems *settingProblems) embedderConfi
 	case "", embed.PlaceBedrock:
 	case embed.PlaceAzure:
 		if !devRefused {
-			return collectAzureEmbedder(env, problems)
+			cfg := collectAzureEmbedder(env, problems)
+			deployment, err := keepWarmDeployment(env, cfg)
+			problems.invalid(keepWarmDeploymentSetting, err)
+			if keepWarm > 0 && err == nil {
+				cfg.KeepWarmInterval, cfg.KeepWarmDeployment = keepWarm, deployment
+			}
+			return cfg
 		}
 		refuseAzureEmbedValues(env, problems)
 		return embedderConfig{}
@@ -65,12 +86,18 @@ func resolveEmbedder(env settingValues, problems *settingProblems) embedderConfi
 		refuseAzureEmbedValues(env, problems)
 		return embedderConfig{}
 	}
+	chosen := "DISPATCH_EMBEDDER is bedrock"
+	if place == "" {
+		chosen = "DISPATCH_EMBEDDER is unset, which is bedrock"
+	}
 	if set := settingsSet(env, azureEmbedSettingPrefix); len(set) > 0 {
-		chosen := "DISPATCH_EMBEDDER is bedrock"
-		if place == "" {
-			chosen = "DISPATCH_EMBEDDER is unset, which is bedrock"
-		}
 		problems.group("conflict", fmt.Errorf("%s set, but %s: the DISPATCH_AZURE_EMBED_* settings are read only with DISPATCH_EMBEDDER=azure", strings.Join(set, ", "), chosen), set...)
+	}
+	if keepWarm > 0 {
+		problems.add("DISPATCH_EMBED_KEEP_WARM_INTERVAL", "conflict", fmt.Errorf("DISPATCH_EMBED_KEEP_WARM_INTERVAL=%q, but %s: the keep-warm runs only with DISPATCH_EMBEDDER=azure, whose client keeps the record of its host's calls the keep-warm waits on", keepWarmRaw, chosen))
+	}
+	if strings.TrimSpace(env.get(keepWarmDeploymentSetting)) != "" {
+		problems.add(keepWarmDeploymentSetting, "conflict", fmt.Errorf("%s set, but %s: it names an Azure deployment, read only with DISPATCH_EMBEDDER=azure", keepWarmDeploymentSetting, chosen))
 	}
 	return embedderConfig{Place: embed.PlaceBedrock}
 }
@@ -78,7 +105,7 @@ func resolveEmbedder(env settingValues, problems *settingProblems) embedderConfi
 func refuseAzureEmbedValues(env settingValues, problems *settingProblems) {
 	_, err := azureEmbedEndpoint(env)
 	problems.invalid(azureEmbedEndpointSetting, err)
-	_, err = tokensPerMinute(env, azureEmbedQuotaSetting)
+	_, _, err = integerSetting(env, azureEmbedQuotaSetting)
 	problems.invalid(azureEmbedQuotaSetting, err)
 	if key, set := azureEmbedKey(env); set {
 		if signIn := readAzureSignIn(env); len(signIn.set) > 0 {
@@ -89,7 +116,7 @@ func refuseAzureEmbedValues(env settingValues, problems *settingProblems) {
 
 func azureEmbedKey(env settingValues) (string, bool) {
 	const name = "DISPATCH_AZURE_EMBED_KEY"
-	key, err := fileSetting(env, name)
+	key, _, err := fileSetting(env, name)
 	if strings.TrimSpace(env.get(name+"_FILE")) != "" {
 		return name + "_FILE", err == nil || strings.TrimSpace(env.get(name)) != ""
 	}
@@ -110,16 +137,31 @@ func azureEmbedEndpoint(env settingValues) (string, error) {
 	return endpoint, nil
 }
 
-func tokensPerMinute(env settingValues, name string) (int, error) {
-	raw := strings.TrimSpace(env.get(name))
+func keepWarmInterval(raw string) (time.Duration, error) {
 	if raw == "" {
 		return 0, nil
 	}
-	n, err := strconv.Atoi(raw)
-	if err != nil || n <= 0 {
-		return 0, fmt.Errorf("%s=%q (expected a positive integer, the deployment's tokens-per-minute quota)", name, raw)
+	value, err := time.ParseDuration(raw)
+	if err != nil || value < 0 || (value > 0 && value < keepWarmIntervalMin) {
+		return 0, fmt.Errorf("DISPATCH_EMBED_KEEP_WARM_INTERVAL=%q (expected a Go duration of at least %s, such as 45s, or 0 for no keep-warm)", raw, keepWarmIntervalMin)
 	}
-	return n, nil
+	return value, nil
+}
+
+func keepWarmDeployment(env settingValues, cfg embedderConfig) (string, error) {
+	named := strings.TrimSpace(env.get(keepWarmDeploymentSetting))
+	switch named {
+	case "":
+		return cfg.AzureDeployment, nil
+	case cfg.AzureDeployment, cfg.AzureHedgeDeployment:
+		return named, nil
+	}
+	hedge := "unset"
+	if cfg.AzureHedgeDeployment != "" {
+		hedge = strconv.Quote(cfg.AzureHedgeDeployment)
+	}
+	return "", fmt.Errorf("%s=%q names neither DISPATCH_AZURE_EMBED_DEPLOYMENT (%q) nor DISPATCH_AZURE_EMBED_HEDGE_DEPLOYMENT (%s): the keep-warm calls one of the deployments a query embedding calls",
+		keepWarmDeploymentSetting, named, cfg.AzureDeployment, hedge)
 }
 
 func settingsSet(env settingValues, prefix string) []string {
@@ -185,19 +227,20 @@ func collectAzureEmbedder(env settingValues, problems *settingProblems) embedder
 	}
 	cfg.AzureEndpoint = endpoint
 	cfg.AzureDeployment = cmp.Or(strings.TrimSpace(env.get("DISPATCH_AZURE_EMBED_DEPLOYMENT")), defaultAzureDeployment)
-	quota, err := tokensPerMinute(env, azureEmbedQuotaSetting)
+	cfg.AzureHedgeDeployment = strings.TrimSpace(env.get("DISPATCH_AZURE_EMBED_HEDGE_DEPLOYMENT"))
+	quota, set, err := integerSetting(env, azureEmbedQuotaSetting)
 	switch {
 	case err != nil:
 		problems.invalid(azureEmbedQuotaSetting, err)
-	case quota == 0:
+	case !set:
 		problems.add(azureEmbedQuotaSetting, "required", errors.New("DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE is required when DISPATCH_EMBEDDER is azure: the deployment's tokens-per-minute quota"))
 	}
-	cfg.AzureTokensPerMinute = quota
+	cfg.AzureTokensPerMinute = int(quota)
 
 	if problems.stop() {
 		return cfg
 	}
-	key, keyErr := fileSetting(env, keySetting)
+	key, _, keyErr := fileSetting(env, keySetting)
 	if keyErr != nil {
 		problems.file(keyErr)
 		if _, keySet := azureEmbedKey(env); keySet {
@@ -268,4 +311,25 @@ func newEmbedder(ctx context.Context, cfg embedderConfig) (embed.Embedder, error
 	}
 	slog.Info("dispatch: meaning search embeds through Azure AI Foundry", "place", embed.PlaceAzure, "identity", client.Identity(), "credential", credential)
 	return client, nil
+}
+
+func newQueryHedge(cfg embedderConfig, primary embed.Embedder) embed.Embedder {
+	client, ok := primary.(*embed.AzureClient)
+	if cfg.AzureHedgeDeployment == "" || !ok {
+		return nil
+	}
+	hedge := client.ForDeployment(cfg.AzureHedgeDeployment)
+	slog.Info("dispatch: a query embedding's second call goes to the hedge deployment", "identity", hedge.Identity(), "primary", client.Identity())
+	return hedge
+}
+
+func newKeepWarmTarget(cfg embedderConfig, primary embed.Embedder) *embed.AzureClient {
+	client, ok := primary.(*embed.AzureClient)
+	switch {
+	case !ok || cfg.KeepWarmInterval <= 0:
+		return nil
+	case cfg.KeepWarmDeployment == cfg.AzureDeployment:
+		return client
+	}
+	return client.ForDeployment(cfg.KeepWarmDeployment)
 }
