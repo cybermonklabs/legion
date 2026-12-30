@@ -86,28 +86,34 @@ func StoredPayloadString(payload any, key string) string {
 		value, _ := values[key].(string)
 		return value
 	}
+	var value string
+	_ = json.Unmarshal(StoredPayloadMembers(payload)[key], &value)
+	return value
+}
+
+// StoredPayloadMembers is a payload's JSON object by its exact member names, whichever Go form holds
+// the payload, for a reader that withholds and so may not depend on a decode. It is nil for no object.
+func StoredPayloadMembers(payload any) map[string]json.RawMessage {
 	fields, object := payload.(map[string]json.RawMessage)
-	if !object {
-		var raw json.RawMessage
-		switch stored := payload.(type) {
-		case interface{ StoredJSON() json.RawMessage }:
-			raw = stored.StoredJSON()
-		case json.RawMessage:
-			raw = stored
-		default:
-			var err error
-			raw, err = json.Marshal(payload)
-			if err != nil {
-				return ""
-			}
-		}
-		if err := json.Unmarshal(raw, &fields); err != nil {
-			return ""
+	if object {
+		return fields
+	}
+	var raw json.RawMessage
+	switch stored := payload.(type) {
+	case interface{ StoredJSON() json.RawMessage }:
+		raw = stored.StoredJSON()
+	case json.RawMessage:
+		raw = stored
+	default:
+		var err error
+		if raw, err = json.Marshal(payload); err != nil {
+			return nil
 		}
 	}
-	var value string
-	_ = json.Unmarshal(fields[key], &value)
-	return value
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		return nil
+	}
+	return fields
 }
 
 type storedEventPayload struct {

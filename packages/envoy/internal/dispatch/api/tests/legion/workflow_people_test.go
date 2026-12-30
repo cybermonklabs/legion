@@ -116,8 +116,24 @@ func TestWorkflowPeopleKeepsAnsweredWaitWhileAnotherAskOpens(t *testing.T) {
 	if receipt.Acknowledged == nil || repeated.Acknowledged == nil || receipt.Acknowledged.ID != repeated.Acknowledged.ID || receipt.Disposition != "received" {
 		t.Fatalf("acknowledgement and repeat = %+v and %+v", receipt, repeated)
 	}
+	requireWaitPayloads(t, tour, issue.Key, firstWait,
+		map[string]any{"wait_id": firstWait, "ask_id": first, "ask_revision": old.Revision},
+		map[string]any{"wait_id": firstWait, "disposition": "received", "answer_event_id": answered.ID})
 	if got := testserver.ReadPeopleSnapshot(t, tour, issue, asker).People.Notices; got == nil || len(got) != 0 {
 		t.Fatalf("acknowledged wait still appears in notices: %+v", got)
+	}
+}
+
+func requireWaitPayloads(t *testing.T, tour *testserver.RouteTour, issue, wait string, declared, acknowledged map[string]any) {
+	t.Helper()
+	for kind, want := range map[string]map[string]any{"workflow.wait.declared": declared, "workflow.wait.acknowledged": acknowledged} {
+		var stored string
+		var whole bool
+		if err := tour.Database.Pool.QueryRow(t.Context(), `
+			select payload::text, payload = $4::jsonb from events where issue_key = $1 and type = $2 and payload->>'wait_id' = $3
+		`, issue, kind, wait, want).Scan(&stored, &whole); err != nil || !whole {
+			t.Errorf("%s stored %s (%v), want exactly %v", kind, stored, err, want)
+		}
 	}
 }
 
@@ -473,6 +489,10 @@ func TestWorkflowPeopleDeadlineWinsBeforeALateAnswer(t *testing.T) {
 	if first.ID != wait || first.Answer != nil || first.Acknowledged == nil || again.Acknowledged == nil || first.Acknowledged.ID != again.Acknowledged.ID {
 		t.Fatalf("deadline acknowledgement = %+v then %+v", first, again)
 	}
+	requireWaitPayloads(t, f.Tour, f.Issue.Key, wait,
+		map[string]any{"wait_id": wait, "ask_id": ask.ID, "deadline": deadline,
+			"ask_revision": testserver.PeopleAskEvent(t, f.Tour, f.Issue.Key, ask.ID, "ask.opened").Seq},
+		map[string]any{"wait_id": wait, "disposition": "received", "deadline_event_id": saved.Declared.ID})
 }
 
 func TestWorkflowPeopleLeavesDeletedDocumentOutOfStandingApprovals(t *testing.T) {

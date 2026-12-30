@@ -6,8 +6,8 @@
   "counts": {
     "event_types": 94,
     "production_recordings": 249,
-    "additional_recordings": 171,
-    "total_recordings": 420
+    "additional_recordings": 172,
+    "total_recordings": 421
   },
   "copied_recordings": [
     {
@@ -3052,6 +3052,14 @@
       "source_symbol": "server.recordWithdrawals"
     },
     {
+      "file": "plan.recorded-struct-attempts.json",
+      "event_type": "plan.recorded",
+      "construction": "manually_constructed_from_struct",
+      "source_path": "packages/envoy/dispatchwire/report/workflow_records.go",
+      "source_symbol": "PlanRecord",
+      "notes": "PlanRecord.Attempts is read-only HTTP reply metadata that no production writer of this event sets. This optional-member example is not claimed as observed writer output."
+    },
+    {
       "file": "plan.recorded-writer-cancelled.json",
       "event_type": "plan.recorded",
       "construction": "manually_constructed_from_writer",
@@ -5377,6 +5385,7 @@
     {
       "event_type": "plan.recorded",
       "files": [
+        "plan.recorded-struct-attempts.json",
         "plan.recorded-writer-cancelled.json",
         "plan.recorded-writer-default.json",
         "plan.recorded-writer-imported-text.json",
@@ -5385,6 +5394,7 @@
       ],
       "payload_members": [
         "artifact_id",
+        "attempts",
         "changed",
         "generation",
         "id",
@@ -5929,6 +5939,6 @@
   "construction_counts": {
     "manually_constructed_from_writer": 160,
     "retired_shape": 4,
-    "manually_constructed_from_struct": 7
+    "manually_constructed_from_struct": 8
   }
 }

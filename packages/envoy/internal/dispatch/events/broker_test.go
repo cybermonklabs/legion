@@ -50,6 +50,15 @@ func TestAnchorRefreshEventsDoNotWakeAgents(t *testing.T) {
 	}
 }
 
+func scannedPayload(t *testing.T, kind, raw string) any {
+	t.Helper()
+	payload, err := model.DecodeEventPayload(kind, []byte(raw))
+	if err != nil {
+		t.Fatalf("decode %s: %v", kind, err)
+	}
+	return payload
+}
+
 func TestQuietSeparatesAnAgentsActivityFromBookkeeping(t *testing.T) {
 	t.Parallel()
 	broker := NewBroker()
@@ -133,7 +142,7 @@ func TestQuietSeparatesAnAgentsActivityFromBookkeeping(t *testing.T) {
 		},
 		{
 			name:  "that check state as the outbox scanned it",
-			event: model.Event{Type: model.CheckStateChangedEventType, Actor: model.CheckStatesActor, Payload: map[string]any{"issue": "T-1", "quiet": true}},
+			event: model.Event{Type: model.CheckStateChangedEventType, Actor: model.CheckStatesActor, Payload: scannedPayload(t, model.CheckStateChangedEventType, `{"issue":"T-1","quiet":true}`)},
 			quiet: true,
 		},
 		{
@@ -143,7 +152,7 @@ func TestQuietSeparatesAnAgentsActivityFromBookkeeping(t *testing.T) {
 		},
 		{
 			name:  "that change as the outbox scanned it",
-			event: model.Event{Type: model.CheckStateChangedEventType, Actor: model.CheckStatesActor, Payload: map[string]any{"issue": "T-1", "check": "k1", "state": "no", "reason": "no_result"}},
+			event: model.Event{Type: model.CheckStateChangedEventType, Actor: model.CheckStatesActor, Payload: scannedPayload(t, model.CheckStateChangedEventType, `{"issue":"T-1","check":"k1","state":"no","reason":"no_result"}`)},
 			quiet: false,
 		},
 		{
