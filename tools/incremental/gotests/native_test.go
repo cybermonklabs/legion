@@ -101,9 +101,6 @@ func TestOnlyABinaryWithCodeOfCAsksForTheProcessorsOfTheMachine(t *testing.T) {
 			if h.settle(); len(h.settle()) != 0 {
 				t.Errorf("with no edit it is not kept: %s", h.records[unit].why)
 			}
-			if os.Getenv("INCREMENTAL_ENGINE") == "" {
-				return
-			}
 			engine, store, held := program(t), t.TempDir(), false
 			for range 4 {
 				held, _ = h.keptBy(engine, store, "TestForeign")
