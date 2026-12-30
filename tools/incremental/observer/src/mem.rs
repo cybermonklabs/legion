@@ -957,13 +957,24 @@ pub fn tells(path: &[u8], t: (i64, i64)) -> bool {
 /// Whether the file system at this path is one that takes its times from this kernel's clock. A layered one (overlayfs) has those
 /// of the file system below it, and does not say which one that is.
 fn has_the_kernels_clock(path: &[u8]) -> bool {
-    // Those of f2fs and XFS have no name in `libc` for every target.
-    const F2FS: i64 = 0xF2F5_2010;
-    const XFS: i64 = 0x5846_5342;
+    is_on_one_of(path, &[EXT4_SUPER_MAGIC, BTRFS_SUPER_MAGIC, TMPFS_MAGIC, F2FS, XFS])
+}
+
+/// Whether a file at this path gets a new time with the first change through a map that somebody makes from now on. On tmpfs a page
+/// that was read through the map before can be changed without that, and of any other file system the recorder does not know it.
+pub fn moves_with_a_map(path: &[u8]) -> bool {
+    is_on_one_of(path, &[EXT4_SUPER_MAGIC, BTRFS_SUPER_MAGIC, F2FS, XFS])
+}
+
+// These two have no name in `libc` for every target.
+const F2FS: i64 = 0xF2F5_2010;
+const XFS: i64 = 0x5846_5342;
+
+fn is_on_one_of(path: &[u8], those: &[i64]) -> bool {
     let mut of: statfs64 = unsafe { std::mem::zeroed() };
     let Ok(path) = std::ffi::CString::new(path) else { return false };
     let is_asked = unsafe { statfs64(path.as_ptr(), &mut of) } == 0;
-    is_asked && [EXT4_SUPER_MAGIC, BTRFS_SUPER_MAGIC, TMPFS_MAGIC, F2FS, XFS].contains(&of.f_type)
+    is_asked && those.contains(&of.f_type)
 }
 
 /// Whether the `write` that gave a file of this size this time can still go on, since a file gets its time as a write begins. One

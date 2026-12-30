@@ -276,13 +276,18 @@ pairs by_chance` takes other pairs than the 400 of each run, and says for each o
   more than 50 ms behind.
 - **A write that goes on behind the time of its file.** A file gets its time as a `write` begins. So at the first look at a
   file of a stranger the recorder asks the kernel, by a lease, whether somebody has it open for writing or mapped so. If so, it
-  reads the file then and again at the end, and the record is incomplete where the two are not the same. For the moment of that
-  question, some microseconds, a stranger who opens the file for writing waits, and one who opens it with `O_NONBLOCK` is refused.
+  reads the file then and again at the end, and the record is incomplete where the two are not the same. Where they are the same,
+  the content is the answer, also if the file is still open. No digest is kept for the time of such a file, since its content can
+  change after the unit too and leave the time. For the moment of that question, some microseconds, a stranger who opens the file
+  for writing waits, and one who opens it with `O_NONBLOCK` is refused.
+  - What changes behind the time and changes back between the two reads, while the work reads it in between, goes unnoticed.
   - The kernel tells only the owner of a file and who has `CAP_LEASE`, and some file systems have no leases. There a file counts
     as written to for ten seconds after its time and one more for each 4 MB of it. A single write that takes longer, or one
     through a map, goes unnoticed.
   - Who maps a file for writing after the look moves its time with the first change of a page. On `tmpfs`, and on a mount that
-    `virtiofs` or the like brings in, that is not always so, and such a change goes unnoticed.
+    `virtiofs` or the like brings in, that is not always so. So on any file system but ext4, XFS, Btrfs and F2FS there is no
+    answer where somebody has the file open for writing at the end and nobody had at the look. If that one has let go of it by
+    then, or another unit read the file before and its digest is known, such a change goes unnoticed.
   - A writer on another machine that shares the mount is seen only by the time of the file.
 - **A stranger who writes to what a unit wrote.** What a unit wrote itself is no question of it, so nobody waits for the clock
   there. If a program outside the work changes that file before the unit reads it back, the record does not say so.

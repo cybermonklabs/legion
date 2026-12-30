@@ -78,8 +78,8 @@ struct Answers {
     listed: usize,
     /// The stamp that the file had at the question, and its mode.
     stamp: Option<(Stamp, u32)>,
-    /// What the file held at the question, where the stamp does not stand for that: somebody can be in the
-    /// middle of a write, or the next change can have the same time.
+    /// What the file held at the question, where the stamp does not stand for that: somebody has it open for writing or can be in
+    /// the middle of a write, or the next change can have the same time.
     held: Option<Result<String, i32>>,
     /// The work changed the path after these answers, so they are not asked again.
     closed: bool,
@@ -791,8 +791,10 @@ impl World {
         let there = answer::stat(&had.path, true);
         let is_same = match (&had.file, had.stamp) {
             (Some(got), _) => is_same_file(had, got, &there, is_written),
+            // The unit that asked first still runs. Where the stamp does not stand for the content, only the content says it.
             (None, Some((was, mode))) => {
                 there.as_ref().is_ok_and(|there| answer::stamp(there) == was && there.st_mode == mode)
+                    && had.held.as_ref().is_none_or(|held| *held == answer::digest_at(&had.path))
             }
             (None, None) => true,
         };
@@ -856,9 +858,16 @@ impl World {
             Some(_) => Got::Unknown,
             None => match answer::read_for(&had.path, was, || answer::hash(&had.path)) {
                 // Somebody wrote to it behind the stamp, and the work read it before that, after it or in the middle.
-                (now, _) if held.as_ref().is_some_and(|before| *before != now) => Got::Unknown,
-                (Ok(sum), stamp) if is_same() => {
-                    if let Some(stamp) = stamp.filter(|_| held.is_none()) {
+                (now, _) if held.as_ref().is_some_and(|had| had.as_ref() != now.as_ref().map(|(sum, _)| sum)) => {
+                    Got::Unknown
+                }
+                // Somebody opened it for writing after the look, so there is no content of then to compare. Where a change through
+                // a map can leave the stamp, nobody knows what the work read.
+                (Ok((_, true)), _) if held.is_none() && !mem::moves_with_a_map(&had.path) => Got::Unknown,
+                (Ok((sum, is_held)), stamp) if is_same() => {
+                    // Whoever has it open or mapped can change it after this unit too, and leave the stamp. So its digest is good
+                    // for this answer alone, and never for the stamp.
+                    if let Some(stamp) = stamp.filter(|_| held.is_none() && !is_held) {
                         self.digests().note(stamp, &sum);
                         let digest = Digest { path: answer::path(&had.path), stamp, mode, content: content(&sum) };
                         self.read.lock().unwrap_or_else(|held| held.into_inner()).push(digest);
@@ -868,7 +877,6 @@ impl World {
                 // Where the stamp is another one now, it may be that the work could read it.
                 (Err(error @ (EACCES | EPERM)), _) if is_same() => answer::from(error),
                 // The stamp says that the file was there when the work asked, so a path that leads nowhere now is no answer.
-                // Nor is what a file holds that somebody writes to.
                 _ => Got::Unknown,
             },
         });
@@ -3025,7 +3033,7 @@ mod tests {
             kept_its_stamp += 1;
             let known = world.digests().get(&stamp).cloned();
             assert!(
-                known.is_none_or(|sum| Ok(sum) == answer::hash(path)),
+                known.is_none_or(|sum| answer::hash(path).is_ok_and(|(now, _)| now == sum)),
                 "time {time}: the digest of what it held before"
             );
         }
@@ -3087,7 +3095,7 @@ mod tests {
             let had = &state.answers[place];
             let (stamp, _) = had.stamp.expect("a file has a stamp");
             let is_noticed = answer::stamp(&answer::stat(path, true).unwrap()) != stamp;
-            let is_right = had.file.as_ref().is_some_and(|got| *got == Got::Found(answer::hash(path).unwrap()));
+            let is_right = had.file.as_ref().is_some_and(|got| *got == Got::Found(answer::digest_at(path).unwrap()));
             unseen += usize::from(!is_noticed && !is_right);
             world.close_one(&mut state, place);
         }
@@ -3188,7 +3196,7 @@ mod tests {
         for is_told in [true, false] {
             let changed = recorded(b"bc", is_told);
             let unchanged = recorded(b"b", is_told);
-            let sum = answer::hash(path).unwrap();
+            let sum = answer::digest_at(path).unwrap();
             assert_eq!(changed, Some(Got::Unknown), "told: {is_told}; the work read `b`, and the file holds `c`");
             assert_eq!(unchanged, Some(Got::Found(sum)), "told: {is_told}; somebody had it open and changed nothing");
         }

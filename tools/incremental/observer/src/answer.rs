@@ -420,13 +420,12 @@ pub fn digest_at(path: &[u8]) -> Result<String, i32> {
     digest_of(File::open(Path::new(OsStr::from_bytes(path))).map_err(|error| error.raw_os_error().unwrap_or(EIO))?)
 }
 
-/// The digest of a file's bytes. Fails with `EBUSY` where somebody has it open for writing ([`is_open_for_writing`]).
-pub fn hash(path: &[u8]) -> Result<String, i32> {
+/// The digest of a file's bytes, and whether somebody has it open for writing ([`is_open_for_writing`]): then its stamp does
+/// not say for how long it holds that.
+pub fn hash(path: &[u8]) -> Result<(String, bool), i32> {
     let file = File::open(Path::new(OsStr::from_bytes(path))).map_err(|e| e.raw_os_error().unwrap_or(EIO))?;
-    if is_open_for_writing(&file) == Ok(true) {
-        return Err(EBUSY);
-    }
-    digest_of(file)
+    let is_held = is_open_for_writing(&file) == Ok(true);
+    Ok((digest_of(file)?, is_held))
 }
 
 fn digest_of(mut file: std::fs::File) -> Result<String, i32> {
@@ -452,8 +451,8 @@ pub fn file(path: &[u8], there: &Result<stat64, i32>) -> Got {
         return Got::Found(kind(there.st_mode).to_owned());
     }
     match hash(path) {
-        Ok(sum) if runs(there.st_mode) => Got::Found(sum + " x"),
-        Ok(sum) => Got::Found(sum),
+        Ok((sum, _)) if runs(there.st_mode) => Got::Found(sum + " x"),
+        Ok((sum, _)) => Got::Found(sum),
         Err(error) => from(error),
     }
 }
