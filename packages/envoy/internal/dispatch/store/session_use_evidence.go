@@ -1154,8 +1154,8 @@ func RecordOwnSessionUse(ctx context.Context, tx pgx.Tx, own oauthwire.OwnSessio
 	return number, settled, nil
 }
 
-// writeEvidencedUse takes no lock for a repeated use: that one changes nothing, so it waits for no writer that names the
-// session. For any other the caller holds the locks.
+// writeEvidencedUse writes the session's row. The caller holds both locks of the session, but not for a repeated use: that
+// one changes nothing, so it waits for no writer that names the session.
 func writeEvidencedUse(ctx context.Context, tx pgx.Tx, use SessionUse, repeated bool) (settled bool, err error) {
 	if repeated {
 		return recordSessionUseIn(ctx, tx, use)

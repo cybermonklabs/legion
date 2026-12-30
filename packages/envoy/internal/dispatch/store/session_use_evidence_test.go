@@ -447,6 +447,51 @@ func TestOwnUnresolvedAppendDoesNotWaitForSessionRow(t *testing.T) {
 	}
 }
 
+func TestARepeatedUseWaitsForNoWriterThatNamesItsSession(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	for session, record := range map[string]func(tx pgx.Tx, session, project string) error{
+		"personal-and-named": func(tx pgx.Tx, session, project string) error {
+			_, _, err := RecordOwnSessionUse(t.Context(), tx, personalEvidence(session, project), "", true)
+			return err
+		},
+		"proven-and-named": func(tx pgx.Tx, session, project string) error {
+			use := evidenceUse(0, session, project)
+			_, _, err := RecordProvenSessionUse(t.Context(), tx, SessionUse{Session: session, Person: *use.Person, Projects: *use.Projects, Broker: true},
+				oauthwire.SessionUse{Session: session, Principal: use.Principal, Person: use.Person, Service: use.Service, ProjectScope: use.ProjectScope, Projects: use.Projects}, true)
+			return err
+		},
+	} {
+		t.Run(session, func(t *testing.T) {
+			recordAtOnce := func(project string) error {
+				return pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
+					if _, err := tx.Exec(t.Context(), `set local lock_timeout='1ms'`); err != nil {
+						return err
+					}
+					return record(tx, session, project)
+				})
+			}
+			if err := recordAtOnce("PA"); err != nil {
+				t.Fatal(err)
+			}
+			writer, err := database.Pool.Begin(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer writer.Rollback(t.Context())
+			if _, err := writer.Exec(t.Context(), `select from agent_sessions where id=$1 for key share`, session); err != nil {
+				t.Fatal(err)
+			}
+			if err := recordAtOnce("PA"); err != nil {
+				t.Errorf("a repeated use waits for a writer that names its session: %v", err)
+			}
+			if err := recordAtOnce("PB"); !ReadSQLState(err).Is("55P03") {
+				t.Errorf("a new use passes a writer that names its session: %v", err)
+			}
+		})
+	}
+}
+
 func TestSessionOriginPersistsUnknownAndProjectFloorMeaning(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
