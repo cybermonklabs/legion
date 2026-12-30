@@ -261,7 +261,7 @@ func TestStubBrokerServesEveryRouteDispatchCalls(t *testing.T) {
 
 func apiClientReach(t *testing.T, field, typeName string, clientMethods map[string]map[string]bool) func(handler string) map[string]bool {
 	t.Helper()
-	pkg := readGoPackage(t, apiPackageDir)
+	src := serverAPISource(t)
 	isType := func(expr ast.Expr) bool {
 		if star, ok := expr.(*ast.StarExpr); ok {
 			expr = star.X
@@ -269,96 +269,67 @@ func apiClientReach(t *testing.T, field, typeName string, clientMethods map[stri
 		return exprName(expr) == typeName
 	}
 	clientAt := map[string]int{}
-	for _, file := range pkg.files {
-		for _, decl := range file.Decls {
-			fn, ok := decl.(*ast.FuncDecl)
-			if !ok || fn.Type.Results == nil || fn.Recv != nil && serverReceiver(fn) == "" {
-				continue
+	for name, fn := range src.funcs {
+		if fn.decl.Type.Results == nil {
+			continue
+		}
+		place := 0
+		for _, result := range fn.decl.Type.Results.List {
+			if isType(result.Type) {
+				clientAt[name] = place
 			}
-			place := 0
-			for _, result := range fn.Type.Results.List {
-				if isType(result.Type) {
-					clientAt[fn.Name.Name] = place
-				}
-				place += max(len(result.Names), 1)
-			}
+			place += max(len(result.Names), 1)
 		}
 	}
-	callee := func(call *ast.CallExpr) string {
-		switch f := call.Fun.(type) {
-		case *ast.Ident:
-			return f.Name
-		case *ast.SelectorExpr:
-			return f.Sel.Name
+	direct := map[string]map[string]bool{}
+	for name, fn := range src.funcs {
+		clients := map[string]bool{}
+		for _, param := range fn.decl.Type.Params.List {
+			if isType(param.Type) {
+				for _, name := range param.Names {
+					clients[name.Name] = true
+				}
+			}
 		}
-		return ""
-	}
-	direct, calls := map[string]map[string]bool{}, map[string][]string{}
-	for _, file := range pkg.files {
-		for _, decl := range file.Decls {
-			fn, ok := decl.(*ast.FuncDecl)
-			if !ok || fn.Body == nil {
-				continue
+		isClient := func(expr ast.Expr) bool {
+			switch e := expr.(type) {
+			case *ast.Ident:
+				return clients[e.Name]
+			case *ast.SelectorExpr:
+				return e.Sel.Name == field
 			}
-			recv := serverReceiver(fn)
-			if fn.Recv != nil && recv == "" {
-				continue
-			}
-			clients := map[string]bool{}
-			for _, param := range fn.Type.Params.List {
-				if isType(param.Type) {
-					for _, name := range param.Names {
-						clients[name.Name] = true
-					}
-				}
-			}
-			isClient := func(expr ast.Expr) bool {
-				switch e := expr.(type) {
-				case *ast.Ident:
-					return clients[e.Name]
-				case *ast.SelectorExpr:
-					return e.Sel.Name == field
-				}
-				return false
-			}
-			name := fn.Name.Name
-			direct[name] = map[string]bool{}
-			ast.Inspect(fn.Body, func(n ast.Node) bool {
-				switch n := n.(type) {
-				case *ast.AssignStmt:
-					if len(n.Rhs) != 1 {
-						break
-					}
-					place := -1
-					if isClient(n.Rhs[0]) {
-						place = 0
-					} else if call, ok := n.Rhs[0].(*ast.CallExpr); ok {
-						if at, ok := clientAt[callee(call)]; ok {
-							place = at
-						}
-					}
-					if place >= 0 && place < len(n.Lhs) {
-						if id, ok := n.Lhs[place].(*ast.Ident); ok {
-							clients[id.Name] = true
-						}
-					}
-				case *ast.SelectorExpr:
-					if _, ok := clientMethods[n.Sel.Name]; ok && isClient(n.X) {
-						direct[name][n.Sel.Name] = true
-					}
-				case *ast.CallExpr:
-					switch f := n.Fun.(type) {
-					case *ast.Ident:
-						calls[name] = append(calls[name], f.Name)
-					case *ast.SelectorExpr:
-						if recv != "" && isIdent(f.X, recv) {
-							calls[name] = append(calls[name], f.Sel.Name)
-						}
-					}
-				}
-				return true
-			})
+			return false
 		}
+		direct[name] = map[string]bool{}
+		src.inspect(fn, func(scope apiScope, n ast.Node) {
+			switch n := n.(type) {
+			case *ast.AssignStmt:
+				if len(n.Rhs) != 1 {
+					break
+				}
+				place := -1
+				if isClient(n.Rhs[0]) {
+					place = 0
+				} else if call, ok := n.Rhs[0].(*ast.CallExpr); ok {
+					callee, err := src.function(scope, call.Fun)
+					if err != nil {
+						t.Fatalf("UNKNOWN: %v", err)
+					}
+					if at, ok := clientAt[callee]; ok {
+						place = at
+					}
+				}
+				if place >= 0 && place < len(n.Lhs) {
+					if id, ok := n.Lhs[place].(*ast.Ident); ok {
+						clients[id.Name] = true
+					}
+				}
+			case *ast.SelectorExpr:
+				if _, ok := clientMethods[n.Sel.Name]; ok && isClient(n.X) {
+					direct[name][n.Sel.Name] = true
+				}
+			}
+		})
 	}
 	return func(handler string) map[string]bool {
 		reached, seen := map[string]bool{}, map[string]bool{}
@@ -371,7 +342,7 @@ func apiClientReach(t *testing.T, field, typeName string, clientMethods map[stri
 			for method := range direct[fn] {
 				maps.Copy(reached, clientMethods[method])
 			}
-			for _, callee := range calls[fn] {
+			for callee := range src.calls[fn] {
 				walk(callee)
 			}
 		}
@@ -381,7 +352,7 @@ func apiClientReach(t *testing.T, field, typeName string, clientMethods map[stri
 }
 
 // TestStubBrokerDrawsEachDispatchRouteFromTheBrokerRouteItCalls: stubBrokerDispatchRoutes names
-// each of Dispatch's routes whose handler reaches the broker client, read from the api package's
+// each of Dispatch's routes whose handler reaches the broker client, read from the server's
 // code, and nothing else, each with a broker route that handler calls; so a sample's line of that
 // route times an answer of a broker route it calls.
 func TestStubBrokerDrawsEachDispatchRouteFromTheBrokerRouteItCalls(t *testing.T) {

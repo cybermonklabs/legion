@@ -495,7 +495,7 @@ func TestEveryWriteOfTheServerHasABodyItsSchemaHoldsOrIsLeftOut(t *testing.T) {
 func TestTheResultsAndDeployFamiliesAreTheServersRoutesByHandler(t *testing.T) {
 	t.Parallel()
 	declarations := serverDeclarations(t)
-	src, _ := theAPISource()
+	calls := serverAPISource(t).calls
 	workload := map[string]bool{}
 	for _, route := range dispatchapi.DeclaredRoutes() {
 		workload[route.Method+" "+route.Pattern] = isWorkload(route)
@@ -505,16 +505,16 @@ func TestTheResultsAndDeployFamiliesAreTheServersRoutesByHandler(t *testing.T) {
 		read        bool
 		listed      []struct{ method, pattern string }
 	}{
-		{"resultsRoutes", "readIssueChecksView", true, resultsRoutes},
-		{"deployRoutes", "recordDeploy", false, deployRoutes},
+		{"resultsRoutes", "core.Server.ReadIssueChecksView", true, resultsRoutes},
+		{"deployRoutes", "api.server.recordDeploy", false, deployRoutes},
 	} {
 		callers := map[string]bool{family.reads: true}
 		pending := []string{family.reads}
 		for len(pending) > 0 {
 			callee := pending[len(pending)-1]
 			pending = pending[:len(pending)-1]
-			for caller, calls := range src.calls {
-				if calls[callee] && !callers[caller] {
+			for caller, called := range calls {
+				if called[callee] && !callers[caller] {
 					callers[caller] = true
 					pending = append(pending, caller)
 				}

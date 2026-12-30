@@ -5,8 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"go/ast"
-	"go/token"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -27,7 +25,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
-	"github.com/sjawhar/envoy/internal/gosource"
 )
 
 func openBackgroundConn(t *testing.T, c backgroundCopy) *pgx.Conn {
@@ -149,70 +146,13 @@ func TestEveryLoopThePhaseFeedsHasADrainWithinStepOnesBound(t *testing.T) {
 
 func documentCompactionReads(t *testing.T) []string {
 	t.Helper()
-	matches, err := filepath.Glob(filepath.Join("..", "internal", "dispatch", "api", "route_*.go"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	fset := token.NewFileSet()
 	var patterns []string
-	for _, path := range matches {
-		if strings.HasSuffix(path, "_test.go") {
-			continue
+	for _, decl := range serverAPISource(t).declarations {
+		if decl.compacts && decl.method == http.MethodGet {
+			patterns = append(patterns, decl.patterns...)
 		}
-		file, err := gosource.ParseFile(fset, path, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		ast.Inspect(file, func(n ast.Node) bool {
-			lit, ok := n.(*ast.CompositeLit)
-			if id, isIdent := typeIdent(lit); !ok || !isIdent || id != "routeDecl" {
-				return true
-			}
-			var method, pattern string
-			notes := false
-			for _, elt := range lit.Elts {
-				kv, ok := elt.(*ast.KeyValueExpr)
-				if !ok {
-					continue
-				}
-				key, _ := kv.Key.(*ast.Ident)
-				switch {
-				case key == nil:
-				case key.Name == "Pattern":
-					if s, ok := kv.Value.(*ast.BasicLit); ok {
-						pattern, _ = strconv.Unquote(s.Value)
-					}
-				case key.Name == "Method":
-					if sel, ok := kv.Value.(*ast.SelectorExpr); ok {
-						method = sel.Sel.Name
-					}
-				case key.Name == "Read":
-					ast.Inspect(kv.Value, func(m ast.Node) bool {
-						if id, ok := m.(*ast.Ident); ok && id.Name == "DocsCompactionNote" {
-							notes = true
-						}
-						return true
-					})
-				}
-			}
-			if notes && method == "MethodGet" {
-				patterns = append(patterns, pattern)
-			}
-			return true
-		})
 	}
 	return patterns
-}
-
-func typeIdent(lit *ast.CompositeLit) (string, bool) {
-	if lit == nil {
-		return "", false
-	}
-	id, ok := lit.Type.(*ast.Ident)
-	if !ok {
-		return "", false
-	}
-	return id.Name, true
 }
 
 func TestStepOneReadsEachOwedDocumentThroughARouteWhoseReadQueuesItsCompaction(t *testing.T) {
