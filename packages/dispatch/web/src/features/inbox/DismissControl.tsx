@@ -1,13 +1,14 @@
 import { Button } from "@legion/design/ui";
-import { createContext, type ReactNode, useContext, useEffect } from "react";
+import { type ComponentProps, createContext, type ReactNode, useContext, useEffect } from "react";
 import { createPortal } from "react-dom";
 
 import type { MyReplyRow } from "../../api/types";
 import { dsHeight } from "../../components/design-controls";
-import { armHeldClick } from "../../components/held-press";
+import { armHeldClick, heldPress } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
 import { RefusalHost } from "../../components/refusal-host";
 import { StripMeasure } from "../../components/strip-text";
+import { linkHoverText, linkText } from "../../theme/shell-classes";
 import type { InboxShow } from "../refs/routes";
 import { RowsLeftContext } from "./rows-left";
 import { ThreadLine } from "./ThreadTitle";
@@ -39,19 +40,62 @@ export function useMutedInDone(thread: MyReplyRow | undefined): boolean {
 
 const MUTING = "Muting…";
 
+type ThreadPlace = "head" | "menu" | "row";
+
+function ThreadPress({
+  onPress,
+  pending,
+  place,
+  ...props
+}: Omit<ComponentProps<"button">, "children" | "className" | "onClick" | "type"> & {
+  readonly children: string;
+  readonly onPress: () => void;
+  readonly pending: boolean;
+  readonly place: ThreadPlace;
+}): ReactNode {
+  if (place === "head") {
+    const press = heldPress(pending, onPress);
+    return (
+      <button
+        {...props}
+        aria-disabled={press["aria-disabled"]}
+        className={`ds-control ${dsHeight} shrink-0 text-sm font-medium refused:cursor-not-allowed refused:opacity-50 ${linkText} ${linkHoverText}`}
+        onClick={(event) => {
+          if (event.detail <= 1) press.onClick(event);
+        }}
+        type="button"
+      />
+    );
+  }
+  return (
+    <Button
+      {...props}
+      onClick={(event) => {
+        if (event.detail > 1) return;
+        armHeldClick(event);
+        onPress();
+      }}
+      pending={pending}
+      variant="link"
+    >
+      {props.children}
+    </Button>
+  );
+}
+
 function MuteAction({
   dismiss,
-  inMenu,
   line,
   named,
   pending,
+  place,
   placeClass,
 }: {
   dismiss: RowDismiss;
-  inMenu: boolean;
   line: string | undefined;
   named: InboxDismissRow;
   pending: PendingDismiss | undefined;
+  place: ThreadPlace;
   placeClass: string;
 }): ReactNode {
   const host = useContext(RefusalHost);
@@ -68,20 +112,16 @@ function MuteAction({
   return (
     <span className={placeClass}>
       <span className="grid items-center *:col-start-1 *:row-start-1">
-        <Button
+        <ThreadPress
           aria-label={`${label}: ${line ?? ""}`}
           data-inbox-mute={id}
-          onClick={(event) => {
-            if (event.detail > 1) return;
-            armHeldClick(event);
-            dismiss.dismiss(named, true);
-          }}
+          onPress={() => dismiss.dismiss(named, true)}
           pending={pending !== undefined}
-          role={inMenu ? "menuitem" : undefined}
-          variant="link"
+          place={place}
+          role={place === "menu" ? "menuitem" : undefined}
         >
           {label}
-        </Button>
+        </ThreadPress>
         <StripMeasure className="whitespace-nowrap text-sm font-medium" text={MUTING} />
       </span>
       {note === null || host === null ? null : createPortal(note, host)}
@@ -101,7 +141,7 @@ export function DismissControl({
   thread,
 }: {
   mute?: boolean;
-  place?: "head" | "menu" | "row";
+  place?: ThreadPlace;
   shown?: boolean;
   thread: MyReplyRow;
 }): ReactNode {
@@ -133,28 +173,24 @@ export function DismissControl({
           {muteOffered ? (
             <MuteAction
               dismiss={dismiss}
-              inMenu={inMenu}
               line={line}
               named={named}
               pending={pending}
+              place={place}
               placeClass={placeClass}
             />
           ) : null}
           {inMenu ? null : (
             <span className={placeClass}>
-              <Button
+              <ThreadPress
                 aria-label={`${label}: ${line ?? ""}`}
                 data-inbox-dismiss={named.id}
-                onClick={(event) => {
-                  if (event.detail > 1) return;
-                  armHeldClick(event);
-                  dismiss.dismiss(named);
-                }}
+                onPress={() => dismiss.dismiss(named)}
                 pending={pending !== undefined}
-                variant="link"
+                place={place}
               >
                 {label}
-              </Button>
+              </ThreadPress>
             </span>
           )}
         </>
