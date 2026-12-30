@@ -323,6 +323,12 @@ def _is_asked_by_project() -> bool:
     return is_of_project("" if frame is None else frame.f_code.co_filename)
 
 
+def _is_ctypes_own() -> bool:
+    """The import of `ctypes` opens the process itself, before anybody can call something there."""
+    spec = getattr(sys.modules.get("ctypes"), "__spec__", None)
+    return bool(getattr(spec, "_initializing", False))
+
+
 def is_of_project(file: str) -> bool:
     """Whether the code there is neither Python's, nor a library's, nor the host's."""
     return not file.startswith((*STANDARD_LIBRARY, *_libraries))
@@ -564,6 +570,8 @@ def _hear(event: str, given: tuple[Any, ...]) -> None:
             # The shared one: of a module in Python there is no path.
             library = given[event == "import"]
             is_name = isinstance(library, str | bytes)
+            if library is None and event != "import" and _is_ctypes_own():
+                return
             if event == "import":
                 owner = _c_code.package(given[0], library)
             else:

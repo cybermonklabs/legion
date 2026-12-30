@@ -240,6 +240,16 @@ def test_without_the_library_the_c_code_of_the_load_is_said(root: pathlib.Path) 
     )
 
 
+def test_ctypes_alone_is_no_c_code_of_the_load(root: pathlib.Path) -> None:
+    """Its import opens the process itself. Who does that then can call what is there."""
+    (root / "project.py").write_text("import ctypes\n")
+    assert load(root)[1] == []
+    (root / "project.py").write_text("import ctypes\nctypes.CDLL(None)\n")
+    assert load(root)[1] == [
+        "C code that was loaded can have read files, and nobody hears it: the C library"
+    ]
+
+
 def test_what_only_says_that_it_is_a_module_is_none_in_a_load_too(root: pathlib.Path) -> None:
     (root / "words.txt").write_text("")
     (root / "project.py").write_text("""
