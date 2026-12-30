@@ -1734,21 +1734,13 @@ func TestIssuePatchParentSetClearAndEvents(t *testing.T) {
 	if moved.Code != http.StatusOK {
 		t.Fatalf("reparent: status=%d body=%s", moved.Code, moved.Body.String())
 	}
-	if parent := apitest.DecodeBody[model.Issue](t, moved).Parent; parent == nil || *parent != newParent.Key {
+	if parent := apitest.DecodeBody[core.IssuePatchAnswer](t, moved).Parent; parent == nil || *parent != newParent.Key {
 		t.Fatalf("reparented issue parent = %v, want %s", parent, newParent.Key)
 	}
 	updatedEvents := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+child.Key+"/events", nil, "alice")
-	var childLog []struct {
-		Type    string `json:"type"`
-		Payload struct {
-			Parent *string `json:"parent"`
-		} `json:"payload"`
-	}
-	if err := json.NewDecoder(updatedEvents.Body).Decode(&childLog); err != nil {
-		t.Fatalf("decode child events: %v", err)
-	}
+	childLog := apitest.DecodeBody[[]core.ScopedEvent](t, updatedEvents)
 	last := childLog[len(childLog)-1]
-	if last.Type != "issue.updated" || last.Payload.Parent == nil || *last.Payload.Parent != newParent.Key {
+	if payload, ok := last.Payload.(map[string]any); !ok || last.Type != "issue.updated" || payload["parent"] != newParent.Key {
 		t.Fatalf("child's newest event = %#v, want issue.updated carrying parent %s", last, newParent.Key)
 	}
 	childEvents := func(key string) map[string]string {
@@ -1776,7 +1768,7 @@ func TestIssuePatchParentSetClearAndEvents(t *testing.T) {
 	if cleared.Code != http.StatusOK {
 		t.Fatalf("clear parent: status=%d body=%s", cleared.Code, cleared.Body.String())
 	}
-	if parent := apitest.DecodeBody[model.Issue](t, cleared).Parent; parent != nil {
+	if parent := apitest.DecodeBody[core.IssuePatchAnswer](t, cleared).Parent; parent != nil {
 		t.Fatalf("cleared issue parent = %q, want null", *parent)
 	}
 	if events := childEvents(newParent.Key); events["child.removed"] != namesChild {

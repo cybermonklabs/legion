@@ -23,28 +23,7 @@ import (
 )
 
 type collaboratorsAnswer struct {
-	IssueKey string `json:"issue_key"`
-	People   []struct {
-		Kind    string   `json:"kind"`
-		Login   string   `json:"login"`
-		Reasons []string `json:"reasons"`
-		LastAt  *string  `json:"last_at"`
-	} `json:"people"`
-	Agents []struct {
-		Kind      string   `json:"kind"`
-		SessionID string   `json:"session_id"`
-		Title     *string  `json:"title"`
-		Reasons   []string `json:"reasons"`
-		LastAt    *string  `json:"last_at"`
-		Legion    *struct {
-			Role       string  `json:"role"`
-			RoleToken  string  `json:"role_token"`
-			StartedAt  string  `json:"started_at"`
-			ReplacedBy *string `json:"replaced_by"`
-			ReplacedAt *string `json:"replaced_at"`
-		} `json:"legion"`
-	} `json:"agents"`
-	LegionRegistry string `json:"legion_registry"`
+	api.IssueCollaboratorsForTest
 }
 
 func (a collaboratorsAnswer) person(t *testing.T, login string) (reasons []string, lastAt *string) {
@@ -95,7 +74,7 @@ func readCollaborators(t *testing.T, handler http.Handler, key string) collabora
 	if response.Code != http.StatusOK {
 		t.Fatalf("read collaborators: status=%d body=%s", response.Code, response.Body.String())
 	}
-	answer := apitest.DecodeBody[collaboratorsAnswer](t, response)
+	answer := collaboratorsAnswer{apitest.DecodeBody[api.IssueCollaboratorsForTest](t, response)}
 	if answer.IssueKey != key {
 		t.Fatalf("collaborators issue_key = %q, want %q", answer.IssueKey, key)
 	}
