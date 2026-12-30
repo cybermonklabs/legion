@@ -159,6 +159,45 @@ func TestNativeTaskWaitsForItsMissingSlotAfterTheWorkerStreamMoves(t *testing.T)
 	}
 }
 
+func TestNativeTaskWaitsForItsMissingSlotWhenTheInformerMissesItsPod(t *testing.T) {
+	t.Parallel()
+	g := newRig(t, nil, withOptions(brokered))
+	first := g.spawn(testSpec(t, deploymentImplementer, claim.RoleImplementer, testTree))
+	pod := g.r.storedPod(first.Sandbox.Name)
+	if pod == nil || string(pod.UID) != first.Sandbox.PodUID {
+		t.Fatalf("the initial native Pod is not in the informer: %+v", pod)
+	}
+	if err := g.r.pods.GetStore().Delete(pod); err != nil {
+		t.Fatal(err)
+	}
+	if current, err := g.r.apiPod(g.ctx, pod.Name); err != nil || current == nil ||
+		current.UID != pod.UID || current.Status.Phase != corev1.PodRunning || g.r.storedPod(pod.Name) != nil {
+		t.Fatalf("the API must name one live Pod missing from the informer: %+v, %v", current, err)
+	}
+
+	g.clearActions()
+	displacement := errors.New("the native start attempted to replace the live Pod missing from its informer")
+	g.dyn.PrependReactor("patch", "sandboxes", func(k8stesting.Action) (bool, k8sruntime.Object, error) {
+		return true, nil, displacement
+	})
+	spec := testSpec(t, secondImplementer, claim.RoleImplementer, testTree)
+	spec.PrepareTaskPodStart = func(context.Context, runtime.Locator) error {
+		t.Error("the native start prepared a task for a missing slot")
+		return nil
+	}
+	_, err := g.r.Spawn(refusalContext(t, g), spec)
+	if errors.Is(err, displacement) {
+		t.Fatal(err)
+	}
+	var wait *runtime.AwaitingPodRound
+	if !errors.As(err, &wait) || wait.Pod.Sandbox == nil || wait.Pod.Sandbox.PodUID != string(pod.UID) {
+		t.Fatalf("the native wait must name the live API Pod %s: %v", pod.UID, err)
+	}
+	if writes := g.writes(); len(writes) != 0 {
+		t.Fatalf("a missing slot must wait for the authorized round without writing: %v", writes)
+	}
+}
+
 func wantRefusalNamesPod(t *testing.T, what string, err error, loc runtime.Locator) *runtime.AwaitingPodRound {
 	t.Helper()
 	var refusal *runtime.AwaitingPodRound
