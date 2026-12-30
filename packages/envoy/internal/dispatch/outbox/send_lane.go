@@ -257,7 +257,7 @@ func (c *chain) makePublic(i int) (added int) {
 		return 0
 	}
 	twin := &chainSend{event: send.event, dest: send.dest.movedTo(legacy), after: send.after,
-		reading: send.reading, stamp: send.stamp, expiries: send.expiries}
+		reading: send.reading, stamp: send.stamp}
 	send.event.addSendBefore(send, twin)
 	c.sends = slices.Insert(c.sends, i, twin)
 	if i < c.alone {
