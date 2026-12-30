@@ -1,4 +1,5 @@
 import { askFollowerWrites, issueFieldWrites } from "../dispatch-route-tools/writes-fields";
+import { PRIORITY_SCHEDULING } from "../dispatch-tools-constants";
 import { dispatch_accept_suggestion } from "./dispatch_accept_suggestion";
 import { dispatch_answer } from "./dispatch_answer";
 import { dispatch_answers } from "./dispatch_answers";
@@ -81,7 +82,6 @@ import {
   issueUpdateProblem,
   lazyToolSpecs,
   PLAN_TASK_WRITE_RULES,
-  PRIORITY_SCHEDULING,
   RELATED_CHECK_RESULT,
   SPEC_WRITING_POINTER,
 } from "./shared";
