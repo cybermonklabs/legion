@@ -22,6 +22,7 @@ go_library(
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/id",
         "//packages/envoy/internal/metrics",
+        "//packages/envoy/internal/redact",
         "//packages/envoy/internal/roles",
         "//packages/envoy/listenerwire",
         "//packages/envoy/listenerwire/native",

@@ -25,6 +25,7 @@ go_library(
     ],
     importpath = "github.com/sjawhar/envoy/nativeclient",
     visibility = [
+        "//packages/envoy/cmd/envoy-probe:__pkg__",
         "//packages/envoy/cmd/envoy-probe/probe:__pkg__",
         "//packages/envoy/nativeclient:__pkg__",
     ],  # keep
