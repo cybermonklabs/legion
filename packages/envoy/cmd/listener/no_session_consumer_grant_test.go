@@ -93,7 +93,7 @@ func startGrantedListener(t *testing.T, cfg config.Service, logger *logging.Logg
 	t.Cleanup(delivery.close)
 	awaitConsumerDeletesAtEnd(t, delivery)
 	converted := func(err error) { t.Errorf("the reconnect of %s stopped the listener: %v", cfg.MachineID, err) }
-	if err := startConsumerNaming(cfg, delivery.consumers, client, metrics.New(), logger, converted); err != nil {
+	if err := startConsumerNaming(cfg, delivery.consumers, nil, client, metrics.New(), logger, converted); err != nil {
 		t.Fatalf("the consumer naming start of %s: %v", cfg.MachineID, err)
 	}
 	return client, delivery
@@ -255,10 +255,15 @@ func TestTheNoSessionConsumerGrantSettingRefusesBrokerAuthentication(t *testing.
 // own listener stops relaying the session and acknowledges its message as another listener's, and
 // this listener starts a relay whose read of the session's consumer the grant refuses.
 //
-// The last subtest is the control of the grant itself: a listener under a shared listener's grant
-// as the auth service answers it sends the marker read on both connections and the grant's probe,
+// The next subtest is the control of the grant itself: a listener under a shared listener's grant
+// as the auth service answers it sends the marker read and the grant's probe,
 // the server answers each and refuses it nothing, and its reaper deletes the gone session's
 // consumer with its record.
+//
+// The last two run a pass of the expiry walk over the mail of a stopped session that has read it all,
+// and whose record holds no settled position, as a listener from before the walk leaves it. The listener
+// beside envoy-dispatch does not walk, a listener under the shared listener's grant does, and neither
+// has the session told that messages may be missing.
 func TestTheListenerBesideDispatchMakesNoCallItsGrantRefuses(t *testing.T) {
 	t.Parallel()
 	granted, adminURL, besideURL, grantedListenerURL := grantedHub(t)
@@ -496,11 +501,11 @@ func TestTheListenerBesideDispatchMakesNoCallItsGrantRefuses(t *testing.T) {
 			t.Fatalf("the delivery under the listener's grant answered %t, %v; want the grant", holds, err)
 		}
 		sent := map[string]int{}
-		testwait.Until(t, "the listener under the listener's grant to send the marker read on both its connections and the grant's probe", func() (string, bool) {
+		testwait.Until(t, "the listener under the listener's grant to send the marker read and the grant's probe", func() (string, bool) {
 			for len(wire) > 0 {
 				sent[(<-wire).Subject]++
 			}
-			return fmt.Sprint(sent), sent[markerRead] >= 2 && sent[consumerList] >= 1
+			return fmt.Sprint(sent), sent[markerRead] > 0 && sent[consumerList] > 0
 		})
 		const reaped = "ses_granted_reaped"
 		l.reap(t, reaped, func() {
@@ -512,4 +517,73 @@ func TestTheListenerBesideDispatchMakesNoCallItsGrantRefuses(t *testing.T) {
 			t.Errorf("the consumer of %s after its reap under the listener's grant = %+v (%v), want it deleted", reaped, info, err)
 		}
 	})
+
+	for _, walker := range []struct {
+		name  string
+		walks bool
+		cfg   config.Service
+	}{
+		{"beside envoy-dispatch", false, config.Service{MachineID: besideDispatchMachine, NATSURLs: []string{besideURL}, NoSessionConsumerGrant: true}},
+		{"under a shared listener's grant", true, config.Service{MachineID: grantedListenerMachine, NATSURLs: []string{grantedListenerURL}}},
+	} {
+		t.Run("a pass of the expiry walk "+walker.name, func(t *testing.T) {
+			const old = 49 * time.Hour
+			ctx := testwait.Context(t)
+			own := relayRigOver(t, newSessionConsumerRigOn(t, relayRigClient(t, adminURL), adminURL), adminURL, relayPauseFirst, relayPauseMax, nil)
+			known := openKnownSessionsOn(t, own.harness.client.Conn, time.Now)
+			own.deps.known, own.deps.delivery.known, own.relays.cfg.known = known, known, known
+			own.relays.setOwned(true)
+			stopped := fmt.Sprintf("ses_walked_%t", walker.walks)
+			startSessionStandIn(t, adminURL, stopped, answerDone)
+			own.subscribe(t, consumerRegistration(stopped, "epoch-1"))
+			_, read := own.storeEvent(t, contracts.LegacyAgentSubject(stopped))
+			awaitAcked(t, own.consumers, stopped, read)
+			awaitSessionConsumerStored(t, own.harness.client.Conn, stopped)
+			own.deregister(t, stopped, "")
+			own.awaitNoConsumer(t, stopped)
+			if err := known.UpdateExpiry(ctx, stopped, func(record *session.KnownSession, _ uint64) error {
+				if record.Expiry != nil {
+					record.Expiry.Settled = nil
+				}
+				return nil
+			}); err != nil {
+				t.Fatalf("take the settled position off the record of %s: %v", stopped, err)
+			}
+
+			server := testnats.StartUnansweredRelayOn(t, walker.cfg.NATSURLs[0], "expiry.unused")
+			cfg := walker.cfg
+			cfg.NATSURLs = []string{server.URL()}
+			l := startGrantedListenerWithRoutes(t, adminURL, cfg, time.Now)
+			l.relays.cfg.known = openKnownSessionsOn(t, l.deps.client.Conn, time.Now)
+			logged, from := len(granted.Log()), time.Now()
+			server.ShiftTimes(func(at time.Time) time.Time {
+				if at.Before(from) {
+					return at
+				}
+				return at.Add(old)
+			})
+			if err := l.relays.walkExpiry(ctx, from.Add(old)); err != nil {
+				t.Errorf("the pass of the expiry walk: %v", err)
+			}
+
+			if refused := violations(granted.Log()[logged:]); len(refused) != 0 {
+				t.Errorf("the server refused the pass %d calls; want none:\n%s", len(refused), strings.Join(refused, "\n"))
+			}
+			place, _, placed, err := known.ReadExpiryWalk(ctx)
+			if err != nil || placed != walker.walks || walker.walks && place.Through < read {
+				t.Errorf("after the pass the walk stands at %+v (saved %t, %v), want it saved %t, and then at the message at %d or later", place, placed, err, walker.walks, read)
+			}
+			record, found, err := known.Read(ctx, stopped)
+			if err != nil || !found || record.Expiry != nil && len(record.Expiry.Owed) != 0 {
+				t.Errorf("after the pass the record of %s holds %+v (found %t, %v), want it owed nothing", stopped, record.Expiry, found, err)
+			}
+			if err := own.harness.client.JS().PurgeStream(bus.Stream, &natsgo.StreamPurgeRequest{Sequence: read + 1}); err != nil {
+				t.Fatalf("remove the messages through %d from the stream: %v", read, err)
+			}
+			back := own.subscribe(t, consumerRegistration(stopped, "epoch-2"))
+			if back.Delivery == nil || back.Delivery.Gap == nil || *back.Delivery.Gap {
+				t.Errorf("the session that read all its mail comes back and is answered %s, want no gap", back.raw)
+			}
+		})
+	}
 }

@@ -64,7 +64,7 @@ func coldEditParts() []shapePart {
 		{TestAColdEditOfTheHeaviestDocumentsStaysWithinTheMemoryBoundForHeadings, []string{"headings"}},
 		{TestAColdEditOfTheHeaviestDocumentsStaysWithinTheMemoryBoundForEmptyListItems, []string{"empty list items"}},
 		{TestAColdEditOfTheHeaviestDocumentsStaysWithinTheMemoryBoundForTablesAndAutolinks, []string{"a two-column table", "a four-column table", "autolinks"}},
-		{TestAColdEditOfTheHeaviestDocumentsStaysWithinTheMemoryBoundForHardBreaksImagesAndHTMLSpans, []string{"hard breaks of two spaces", "hard breaks of a backslash", "images", "HTML spans"}},
+		{TestAColdEditOfTheHeaviestDocumentsStaysWithinTheMemoryBoundForHardBreaksImagesAndHTMLSpans, []string{"hard breaks of two spaces", "hard breaks of a backslash", "images", "linked images", "HTML spans"}},
 		{TestAColdEditOfTheHeaviestDocumentsStaysWithinTheMemoryBoundForDelimiterRunsAndFootnoteReferences, []string{")_", "a_b*", "footnote references"}},
 	}
 }

@@ -16,7 +16,11 @@ const (
 )
 
 func credential(lookup func(string) (string, bool)) (nats.Option, error) {
-	option, keeper, err := natscred.FromEnvironment(lookup)
+	return processCredential(natscred.EnvironmentCredential(lookup))
+}
+
+func processCredential(c natscred.Credential) (nats.Option, error) {
+	option, keeper, err := c.Option()
 	if err != nil || keeper == nil {
 		return option, err
 	}
@@ -24,8 +28,7 @@ func credential(lookup func(string) (string, bool)) (nats.Option, error) {
 }
 
 func ConnectsAsStaticUser(lookup func(string) (string, bool)) bool {
-	set := func(name string) bool { _, ok := lookup(name); return ok }
-	return (set(nkeySeedFileVariable) || set(NkeySeedEnvVar)) && !set(ServiceTokenFileEnvVar) && !set(ServiceGoogleAudienceEnvVar)
+	return natscred.EnvironmentCredential(lookup).StaticUser()
 }
 
 func keepAlongside(keeper natscred.Keeper) nats.Option {
@@ -39,6 +42,17 @@ func keepAlongside(keeper natscred.Keeper) nats.Option {
 		}
 		return nil
 	}
+}
+
+// WithProcessCredential uses the process credential c without reading credential variables from
+// the environment. An unset c presents no credential. Service keepers run beside each connection
+// until it closes; their Failed method is inert because every login reads the token again.
+func WithProcessCredential(c natscred.Credential) (DialOption, error) {
+	option, err := processCredential(c)
+	if err != nil {
+		return nil, err
+	}
+	return func(o *connectOpts) { o.credential, o.notConnected = allOf(option), nil }, nil
 }
 
 // WithCredential has a client connect as option, a credential the caller holds, such as the one
