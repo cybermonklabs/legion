@@ -1,11 +1,23 @@
-import type { SessionList } from "@legion/contracts/envoy-native";
+import type { SessionList, SessionListResult } from "@legion/contracts/envoy-native";
 import type { ListCall } from "../../src/native/follows";
-import type { OpenCall, Owed, Place, Sent, Taking } from "./list-order-facts";
+import {
+  type Held,
+  isSameHeld,
+  type OpenCall,
+  type Owed,
+  type Sent,
+  type Taking,
+} from "./list-order-facts";
 import type { KnownMail } from "./list-order-service";
 import type { TopicJudge } from "./list-order-topics";
 
+type NoList = Extract<SessionListResult, { readonly status: "no_list" }>;
+
 export interface LostList {
   readonly base: ListCall["base"];
+  lastWrite: string | null;
+  readonly cameBy?: bigint;
+  isGiven: boolean;
   topics: readonly string[];
   readonly unsaved: Set<string>;
   isSent: boolean;
@@ -28,6 +40,7 @@ export class Debts {
   #heardNumber?: {
     readonly log: string;
     readonly seq: bigint | null;
+    readonly write: string | null;
     readonly base: bigint;
     readonly at: number;
     readonly isSure: boolean;
@@ -101,14 +114,33 @@ export class Debts {
     if (this.start === "no") this.start = "may";
   }
 
-  hasNoList({ base, whole }: ListCall, topics: readonly string[]): void {
+  hasNoList(
+    { base, whole }: ListCall,
+    { last_write: lastWrite, came_by: cameBy }: NoList,
+    known?: Held & { readonly topics: readonly string[] }
+  ): boolean {
     this.#hasReached();
     this.start = "yes";
     this.#isWaiting = false;
     this.#isForLogAlone = false;
-    if (whole && this.lost !== undefined) return;
-    this.lost = { base, topics: base === null ? [] : topics, unsaved: new Set(), isSent: false };
-    this.question = base === null ? {} : undefined;
+    const { lost } = this;
+    const isAgain = whole && lost !== undefined;
+    if (isAgain && lost.cameBy === cameBy) {
+      lost.lastWrite = lastWrite;
+      return false;
+    }
+    const isKept = !isAgain && base !== null && known !== undefined && known.cameBy === cameBy;
+    this.lost = {
+      base,
+      lastWrite,
+      ...(cameBy === undefined ? {} : { cameBy }),
+      isGiven: false,
+      topics: isKept ? known.topics : [],
+      unsaved: new Set(),
+      isSent: false,
+    };
+    this.question = isKept ? undefined : {};
+    return !isAgain;
   }
 
   isTooLong(sent: Sent): void {
@@ -125,7 +157,9 @@ export class Debts {
       heard !== undefined &&
       heard.log === list.log_id &&
       heard.seq !== null &&
-      (heard.seq < heard.base ? list.list_seq === heard.seq : list.list_seq >= heard.seq);
+      (heard.seq === list.list_seq
+        ? heard.write === list.write
+        : heard.base <= heard.seq && heard.seq < list.list_seq);
     const isSettled = isReached || heard?.seq === null || this.#isNumberAsked(since);
     if (heard === undefined || isSettled) this.#hasReached();
     else {
@@ -148,8 +182,9 @@ export class Debts {
     this.#heardNumber = undefined;
   }
 
-  takesIn({ log, seq }: Place): void {
-    if (this.#heardNumber?.log === log && this.#heardNumber.seq === seq) this.#hasReached();
+  takesIn({ log, seq, write }: Held): void {
+    const heard = this.#heardNumber;
+    if (heard?.log === log && heard.seq === seq && heard.write === write) this.#hasReached();
     this.#isRunning = true;
     this.lost = undefined;
     if (this.start === "no" || log !== this.#otherThan) this.#otherThan = undefined;
@@ -158,7 +193,7 @@ export class Debts {
 
   beats(
     mail: KnownMail,
-    known: Place | undefined,
+    known: Held | undefined,
     call: OpenCall | undefined,
     now: number,
     sentAt: number
@@ -174,20 +209,22 @@ export class Debts {
       this.start = "may";
       return;
     }
-    if (this.lost !== undefined || mail.list_seq === known.seq) return;
+    const { list_seq, list_write } = mail;
+    if (this.lost !== undefined || (list_seq === known.seq && list_write === known.write)) return;
     const isAsked = this.#isNumberAsked(call?.since ?? 0);
     if (isAsked && this.#heardNumber?.isSure) return;
     this.query = isAsked ? "may" : "yes";
     this.#heardNumber = {
       log: mail.log_id,
-      seq: mail.list_seq,
+      seq: list_seq,
+      write: list_write,
       base: known.seq,
       at: now,
       isSure: !isAsked,
     };
   }
 
-  hearsOtherLog(log: string, known: Place | undefined, now: number): boolean {
+  hearsOtherLog(log: string, known: Held | undefined, now: number): boolean {
     if (known === undefined || known.log === log) return false;
     if (this.#isWaiting) {
       this.#owesStart(now, log);

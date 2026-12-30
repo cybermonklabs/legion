@@ -2,6 +2,7 @@ import { AHEAD_CONTROLS } from "./mailbox-order-ahead";
 import { CONTROLS } from "./mailbox-order-broken";
 import { END_CONTROLS } from "./mailbox-order-ends";
 import { type Event, ONWARD } from "./mailbox-order-events";
+import { JOINED_CONTROLS, JOINED_RUNS } from "./mailbox-order-joined";
 import { KNOWN_FAULTS, type KnownFault } from "./mailbox-order-faults";
 import { HIDDEN_PLACE_CONTROLS } from "./mailbox-order-hidden";
 import { KNOWN_ORDERS } from "./mailbox-order-known";
@@ -44,7 +45,8 @@ function shows(name: string, expected: string, faults: readonly string[] | undef
 function plays(): void {
   for (const { name, statement, order } of [...KNOWN_ORDERS, ...DECIDED_ORDERS])
     shows(`red before the repair | ${name}`, statementOf(STATEMENTS[statement]), played(order));
-  for (const { name, order } of RUNS) shows(`run | ${name}`, "", played(order));
+  for (const { name, order } of [...RUNS, ...JOINED_RUNS])
+    shows(`run | ${name}`, "", played(order));
   for (const [name, { order, ...trial }] of Object.entries(CONTROLS)) {
     const code = isStatement(name) ? statementOf(STATEMENTS[name]) : name;
     shows(`broken client | ${name}`, code, played(order, trial));
@@ -55,6 +57,7 @@ function plays(): void {
     ...LATE_CONTROLS,
     ...AHEAD_CONTROLS,
     ...END_CONTROLS,
+    ...JOINED_CONTROLS,
   ]) {
     shows(`broken client | ${name}`, statementOf(STATEMENTS[statement]), played(order, trial));
     shows(`the library in the same order | ${name}`, "", played(order) ?? []);
