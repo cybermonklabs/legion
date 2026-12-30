@@ -82,6 +82,22 @@ func settleDocuments(ctx context.Context, tx pgx.Tx) error {
 			and m.spec_vector_bytes is distinct from pg_column_size(av.search)`); err != nil {
 		return fmt.Errorf("size the spec vector that each narrowed keyword row leaves out: %w", err)
 	}
+	return settleRoomHeads(ctx, tx)
+}
+
+// settleRoomHeads writes the version that the stored history of each document's room stands at, as
+// the server reads it (docs' headVersion). A removed document has no history, and keeps its row.
+func settleRoomHeads(ctx context.Context, tx pgx.Tx) error {
+	var held bool
+	if err := tx.QueryRow(ctx, `select to_regclass('public.doc_room_state') is not null`).Scan(&held); err != nil || !held {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `update doc_room_state s set head = coalesce(
+			(select c.ceiling from doc_checkpoints c where c.artifact_id = s.artifact_id),
+			(select max(u.version) from doc_updates u where u.artifact_id = s.artifact_id), 0)
+		where not s.removed`); err != nil {
+		return fmt.Errorf("name the version each document's room history stands at: %w", err)
+	}
 	return nil
 }
 

@@ -35,8 +35,10 @@ const copyQuietTriggersSQL = `select c.relname::text as table_name, t.tgname::te
 	where c.relnamespace = 'public'::regnamespace and not t.tgisinternal and t.tgenabled <> 'D'
 	  and (c.relname = any($1::text[]) and t.tgtype & 2 = 0 and p.prosrc not like '%search_coverage_deltas%' or t.tgname = any($2::text[]))`
 
+// copyVectorTriggers names the triggers that write the vectors of a text, which each replica takes from
+// its source, and the one that owes an issue work for an approval, which its source was given.
 func copyVectorTriggers() []string {
-	var names []string
+	names := []string{"check_states_owe_verification_approval"}
 	for _, vector := range copyTextVectors {
 		names = append(names, vector.trigger)
 	}

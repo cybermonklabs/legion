@@ -76,7 +76,7 @@ var copyLegionKeptFields = map[string]copyKeptField{
 
 var copyPayloadEventIDKeys = []string{
 	"Event", "EventID", "LegacySourceSeq", "PublicationSeq", "SourceEvent",
-	"answer_event_id", "event", "event_id", "event_ids", "events", "last_event_id", "opened_event_id",
+	"answer_event_id", "deadline_event_id", "event", "event_id", "event_ids", "events", "last_event_id", "opened_event_id",
 	"request_event_id", "source_seq", "text_changed_event", "version_event_id",
 }
 
@@ -2979,8 +2979,8 @@ var copyRules = map[string]copyTableRule{
 		MetaTextCols: []string{"outcome", "code"},
 		PKCols:       []string{"issue_key", "request_id"},
 		NoEventIDCols: map[string]string{
-			"expected_revision": "the issue's workflow revision that the close request named, a count",
-			"revision":          "the issue's workflow revision that the answer read, a count",
+			"expected_revision": "the issue's last event sequence that the close request expected (issues.last_seq)",
+			"revision":          "the issue's last event sequence that the answer read (issues.last_seq)",
 		},
 		Why: "each issue's durable close answer, retaining its request identity and child references within its replica",
 	},
@@ -3041,7 +3041,7 @@ var copyRules = map[string]copyTableRule{
 		EventIDCols: []string{"declaration_event", "acknowledged_event"},
 		PKCols:      []string{"issue_key", "id"},
 		NoEventIDCols: map[string]string{
-			"ask_revision": "the revision of the ask that the wait is for, counted within the ask",
+			"ask_revision": "the sequence of the ask's event that the wait names (events.seq), which each replica's event keeps as its source's",
 		},
 		Why: "each issue's declared people wait, naming its own ask revision and events",
 	},

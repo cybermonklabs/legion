@@ -15,6 +15,8 @@ import (
 
 const copySearchItemWorkers = 16
 
+const copySearchFillTable = "select to_regclass('public.search_items_fill') is not null"
+
 // copySearchSource is one kind of search item as store's searchItemSources writes it.
 // TestTheCopyWritesTheSearchItemsTheServersFillWrites holds the two to the same rows.
 type copySearchSource struct {
@@ -162,8 +164,14 @@ func (mp *copyMultiplier) writeSearchItems(ctx context.Context, logger *log.Logg
 		if err := mp.checkIndexesBuilt(ctx, tx, set); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, "update search_items_fill set kind = 'message', id = '', done = true, completed_at = now()"); err != nil {
-			return fmt.Errorf("record the search items fill done: %w", err)
+		var filled bool
+		if err := tx.QueryRow(ctx, copySearchFillTable).Scan(&filled); err != nil {
+			return err
+		}
+		if filled {
+			if _, err := tx.Exec(ctx, "update search_items_fill set kind = 'message', id = '', done = true, completed_at = now()"); err != nil {
+				return fmt.Errorf("record the search items fill done: %w", err)
+			}
 		}
 		_, err := tx.Exec(ctx, "drop schema if exists "+copyScratchSchema+" cascade")
 		return err

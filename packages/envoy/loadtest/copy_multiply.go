@@ -118,6 +118,9 @@ func saveOwedQueues(ctx context.Context, pool *store.Pool, progress copyProgress
 			return fmt.Errorf("save the owed queue %s: %w", table, err)
 		}
 	}
+	if err := saveOwedMarks(ctx, tx); err != nil {
+		return err
+	}
 	if err := progress.mark(ctx, tx, copyStepOwed, "", 0, nil); err != nil {
 		return err
 	}
@@ -145,6 +148,9 @@ func restoreOwedQueues(ctx context.Context, tx pgx.Tx, multiple int, shift float
 			on conflict (kind, id) do nothing`, quoteIdent(table), copyOwedSchema, quoteIdent(table)), multiple, shift); err != nil {
 			return fmt.Errorf("owe the copy's %s what the snapshot owed, at the multiple: %w", table, err)
 		}
+	}
+	if err := restoreOwedMarks(ctx, tx, multiple); err != nil {
+		return err
 	}
 	if _, err := tx.Exec(ctx, `drop schema if exists `+copyOwedSchema+` cascade`); err != nil {
 		return fmt.Errorf("drop schema %s: %w", copyOwedSchema, err)

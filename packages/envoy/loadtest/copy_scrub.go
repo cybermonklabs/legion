@@ -270,7 +270,7 @@ func structuralJSONString(field, s string) bool {
 var (
 	copyHandoffPhases      = []string{"plan", "implement", "test", "review"}
 	copyDocumentRoles      = []string{"verification", "plan"}
-	copyRoles              = slices.Concat(legionclaim.Roles, []string{contracts.AssigneeAcceptanceRole}, copyDocumentRoles)
+	copyRoles              = slices.Concat(legionclaim.Roles, []string{contracts.AssigneeAcceptanceRole, "joiner"}, copyDocumentRoles)
 	copyInteractionSources = []string{graphstore.SourceGoingRequests, graphstore.InteractionSourceAgentRun}
 )
 
