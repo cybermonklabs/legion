@@ -28,7 +28,12 @@ import {
   assembleSessions,
   type TimeSplitAnswers,
 } from "../../sources/time-split-assemble";
-import { type SessionKey, sessionCalls, timeSplitSql } from "../../sources/time-split-reads";
+import {
+  issuedAdmission,
+  type SessionKey,
+  sessionCalls,
+  timeSplitSql,
+} from "../../sources/time-split-reads";
 import type { ReadCut } from "../../sources/types";
 import {
   experimentTimeSplitSurface,
@@ -542,9 +547,11 @@ async function readBatch(
   });
   const admissions: Answer<unknown>[] = [];
   for (const [project, group] of byProject) {
-    const admission = await answer(project === "" ? [] : [project], covered, () =>
+    const snapshots = await answer(project === "" ? [] : [project], covered, () =>
       read("admission", rows.admission, timeSplitSql.admission(project, since, window))
     );
+    const issued = "rows" in snapshots ? issuedAdmission(project, snapshots.rows) : null;
+    const admission = issued === null ? snapshots : { asked: snapshots.asked, refused: issued };
     admissions.push(admission);
     for (const [key, input] of assembleSessions({
       ...answers,

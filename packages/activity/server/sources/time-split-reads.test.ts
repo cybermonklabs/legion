@@ -163,15 +163,16 @@ test("admission and PR statements bind their independent predecessor and lifecyc
   expect(prs).not.toMatch(/now64| AS open\b/);
 });
 
-test("both admission reads name the empty issue, the key range that holds a project's admissions", () => {
+test("the admission answer reads name the empty issue, and only the check reads past it", () => {
   const admission = timeSplitSql.admission("EXA", 250, {
     fromNs: 300_000_000n,
     toNs: 1_000_000_000n,
   });
-  expect(admission.match(/FROM events\.legion_state_events_public/g)).toHaveLength(2);
+  expect(admission.match(/FROM events\.legion_state_events_public/g)).toHaveLength(4);
   expect(
     admission.match(/WHERE project = 'EXA' AND issue_key = '' AND kind = 'admission' AND at /g)
-  ).toHaveLength(2);
+  ).toHaveLength(3);
+  expect(admission.match(/AND issue_key != '' AND kind = 'admission' AND at < /g)).toHaveLength(1);
 });
 
 const setColumns =

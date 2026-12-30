@@ -113,3 +113,78 @@ test("the change read reads the loads once and the other tables only at the load
     changedTimeSplitSessionsSql.match(/WHERE \(host, batch\) IN \(SELECT arrayJoin\(loaded\)\)/g)
   ).toHaveLength(2);
 });
+
+test("an admission snapshot that names an issue refuses the project's admission answer, and one without does not", async () => {
+  const admissionOf = async (issued: boolean) => {
+    using model = experimentModel();
+    const { db } = model;
+    db.run("DELETE FROM experiment_memberships WHERE session_id != 'no-coverage'");
+    const store: StoreReader = async function* <T>(
+      sql: string,
+      _params: unknown,
+      decode: (row: unknown) => T
+    ) {
+      if (sql === cutHostsSql)
+        yield decode({
+          host: "box-1",
+          state: "committed",
+          loads: 1,
+          batch: 1,
+          at: 1,
+          block: 1,
+          hash: "1",
+        });
+      if (sql.includes("system.columns")) yield decode({ n: "0" });
+      if (sql.includes("transcripts.sessions_latest"))
+        yield decode({
+          host: "box-1",
+          session_id: "no-coverage",
+          span_from: String(day.from),
+          span_to: String(day.from + hour),
+          parent_session: null,
+          title: null,
+        });
+      if (sql.includes("events.legion_worker_events_public"))
+        yield decode({
+          session: "no-coverage",
+          event_kind: "launch",
+          at_ms: String(day.from),
+          issue_key: "ACME-2",
+          worker_role: "worker",
+        });
+      if (sql.includes("kind = 'admission'")) {
+        yield decode({ at_ms: String(day.from), seq: "1", waiting: [], prior: 0 });
+        if (issued) yield decode({ at_ms: String(day.from + 1), seq: "2", waiting: [], prior: 2 });
+      }
+    };
+    const context: SurfaceStepContext = {
+      db,
+      generation: surfaceGenerationRead(db, "experiment_memberships"),
+      last: null,
+      budgetEndsAt: Date.now() + surfaceStepBudgetMs,
+    };
+    const assembled = spyOn(assembly, "assembleSessions");
+    try {
+      const cut = {
+        from: day.from,
+        to: day.from + hour,
+        observedAt: day.from + hour,
+        previous: null,
+      };
+      await experimentTimeSplitRefresh(store).prepare(cut, new AbortController().signal, context);
+      return assembled.mock.calls.map(([answers]) => answers.admission);
+    } finally {
+      assembled.mockRestore();
+    }
+  };
+  expect(await admissionOf(true)).toEqual([
+    {
+      asked: ["ACME"],
+      refused:
+        "A Legion admission snapshot of project ACME names an issue. T1 reads only admission snapshots with no issue, so this project's admission is unknown.",
+    },
+  ]);
+  expect(
+    (await admissionOf(false)).map((answer) => "rows" in answer && answer.rows.length)
+  ).toEqual([1]);
+});
