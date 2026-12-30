@@ -66,6 +66,9 @@ func (s *server) importTaskWorkflow(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		answer, changed, err := workflow.Import(ctx, tx, input, writer.Actor, s.Clock().Now())
+		if errors.Is(err, workflowstore.ErrPlanInput) {
+			return nil, false, core.Errorf(apicode.PlanInput, "%s", err)
+		}
 		if err != nil || !changed {
 			return answer, changed, err
 		}

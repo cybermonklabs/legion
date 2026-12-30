@@ -76,6 +76,7 @@ go_test(
         "workflow_fold_outside_test.go",
         "workflow_fold_plan_authority_test.go",
         "workflow_fold_retro_test.go",
+        "workflow_generated_key_test.go",
         "workflow_generated_roles_test.go",
         "workflow_historical_defect_boundary_test.go",
         "workflow_imported_wait_test.go",
