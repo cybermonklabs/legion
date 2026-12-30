@@ -1,4 +1,11 @@
-import { type MouseEvent, type ReactNode, useEffect, useRef, useState } from "react";
+import {
+  isValidElement,
+  type MouseEvent,
+  type ReactNode,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
 import { createPortal } from "react-dom";
 
 import { focusOnDocument, watchFocusLeaving } from "../features/shell/roving";
@@ -43,7 +50,7 @@ export function CopyButton({
   const box =
     children === undefined
       ? copyIconBoxClassName
-      : `${copyBoxClassName} ${tooltips ? "shrink-0" : "min-w-0"} max-w-full gap-1 px-1 font-mono text-xs font-medium select-text`;
+      : `${copyBoxClassName} ${tooltips ? "shrink-0" : "min-w-0"} max-w-full gap-1 px-1 text-xs font-medium select-text`;
   const failureHost = typeof status === "object" && failureIn ? failureIn : null;
   const marked = copiedMark && status === "copied";
   const tone =
@@ -54,6 +61,10 @@ export function CopyButton({
       : tooltips
         ? dangerText
         : pageFailedText;
+  const visibleValue =
+    isValidElement<{ children?: ReactNode }>(children) && children.type === "code"
+      ? children.props.children
+      : children;
   const statusNote =
     status === "idle" ? null : (
       <span
@@ -65,7 +76,7 @@ export function CopyButton({
       >
         {status === "copied" ? (
           "Copied"
-        ) : children === status.failed ? (
+        ) : visibleValue === status.failed ? (
           "Copy failed - select the text"
         ) : (
           <>

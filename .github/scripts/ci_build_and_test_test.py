@@ -140,6 +140,10 @@ class BuildAndTestStep(unittest.TestCase):
     @classmethod
     def bash(cls, script, runner, **given):
         environment = dict(cls.environment, RUNNER_TEMP=str(runner), BEP_DIR=str(runner / "bazel-bep"), **given)
+        # Steps run in the tested checkout and call some of its scripts by a relative path.
+        checkout = runner / ".github"
+        if runner.is_dir() and not os.path.lexists(checkout):
+            checkout.symlink_to(ROOT / ".github")
         stopped = []
 
         def stop(reason):
@@ -437,6 +441,23 @@ class PackageResultsTest(LocalBuildStep):
         _, ran = self.build_and_test("cold-package", labels=COLD_LABEL, LEGION_PACKAGE_TESTS="required",
                                      BAZEL_TEST_STREAM=COLD_STREAM.read_text().rstrip("\n"))
         self.assertEqual(ran.returncode, 0, ran.stderr)
+
+    def test_package_check_runs_the_tested_checkouts_copy_even_when_the_base_lacks_it(self):
+        # The step runs the checker from its working directory, the tested checkout, as it ran this
+        # code when the code was in ci.yaml. The comparison base at GITHUB_WORKSPACE can predate it.
+        stream = COLD_STREAM.read_text().rstrip("\n")
+        base = self.temp / "base without the checker"
+        shutil.copytree(ROOT / ".github/scripts", base / ".github/scripts",
+                        ignore=shutil.ignore_patterns("ci-package-results.py"))
+        _, ran = self.build_and_test("checker of the tested checkout", labels=COLD_LABEL, LEGION_PACKAGE_TESTS="required",
+                                     BAZEL_TEST_STREAM=stream, GITHUB_WORKSPACE=str(base))
+        self.assertEqual(ran.returncode, 0, ran.stderr)
+        refusing = self.temp / "tested checker refuses"
+        shutil.copytree(ROOT / ".github/scripts", refusing / ".github/scripts")
+        (refusing / ".github/scripts/ci-package-results.py").write_text("import sys\nsys.exit('::error::the tested copy ran')\n")
+        _, ran = self.build_and_test(refusing.name, labels=COLD_LABEL, LEGION_PACKAGE_TESTS="required", BAZEL_TEST_STREAM=stream)
+        self.assertEqual(ran.returncode, 1, ran.stderr)
+        self.assertIn("::error::the tested copy ran", ran.stderr)
 
     def test_package_check_rejects_missing_start_and_premature_evidence(self):
         progress, fetch, start, *body = COLD_STREAM.read_text().splitlines()
