@@ -39,24 +39,24 @@ const abortsUnanswered = knownMisses(
   },
   {
     project: "stub",
-    request: "GET //stub/api/v1/artifacts/3679b488-a33e-4005-a866-e04f7607484e/blocks",
+    request: "GET //stub/api/v1/artifacts/493bbbe4-356b-4c94-ae60-6ad62b254cff/blocks",
     row: "a List row's own row runs on the row that opened the palette, and its movement keys are no rows",
   },
   {
     project: "stub",
-    request: "GET //stub/api/v1/artifacts/3679b488-a33e-4005-a866-e04f7607484e/text",
-    row: "a List row's own row runs on the row that opened the palette, and its movement keys are no rows",
-  },
-  {
-    project: "stub",
-    request:
-      "GET //stub/api/v1/issues/CORE-1/asks?document=3679b488-a33e-4005-a866-e04f7607484e&include_issue_open=1&state=all",
+    request: "GET //stub/api/v1/artifacts/493bbbe4-356b-4c94-ae60-6ad62b254cff/text",
     row: "a List row's own row runs on the row that opened the palette, and its movement keys are no rows",
   },
   {
     project: "stub",
     request:
-      "GET //stub/api/v1/issues/CORE-1/comments?artifact=3679b488-a33e-4005-a866-e04f7607484e&limit=100&order=activity",
+      "GET //stub/api/v1/issues/CORE-1/asks?document=493bbbe4-356b-4c94-ae60-6ad62b254cff&include_issue_open=1&state=all",
+    row: "a List row's own row runs on the row that opened the palette, and its movement keys are no rows",
+  },
+  {
+    project: "stub",
+    request:
+      "GET //stub/api/v1/issues/CORE-1/comments?artifact=493bbbe4-356b-4c94-ae60-6ad62b254cff&limit=100&order=activity",
     row: "a List row's own row runs on the row that opened the palette, and its movement keys are no rows",
   },
   {
@@ -76,29 +76,29 @@ const abortsUnanswered = knownMisses(
   },
   {
     project: "stub",
-    request: "GET //stub/api/v1/me/documents/3679b488-a33e-4005-a866-e04f7607484e/read",
+    request: "GET //stub/api/v1/me/documents/493bbbe4-356b-4c94-ae60-6ad62b254cff/read",
     row: "a List row's own row runs on the row that opened the palette, and its movement keys are no rows",
   },
   {
     project: "stub",
-    request: "GET //stub/api/v1/artifacts/19751353-6065-4af9-912b-76ea4a2d9bab/blocks",
+    request: "GET //stub/api/v1/artifacts/571cc565-e976-4e5f-b74d-7363e06cba51/blocks",
     row: "a board card's row runs on the card that opened the palette",
   },
   {
     project: "stub",
-    request: "GET //stub/api/v1/artifacts/19751353-6065-4af9-912b-76ea4a2d9bab/text",
-    row: "a board card's row runs on the card that opened the palette",
-  },
-  {
-    project: "stub",
-    request:
-      "GET //stub/api/v1/issues/CORE-1/asks?document=19751353-6065-4af9-912b-76ea4a2d9bab&include_issue_open=1&state=all",
+    request: "GET //stub/api/v1/artifacts/571cc565-e976-4e5f-b74d-7363e06cba51/text",
     row: "a board card's row runs on the card that opened the palette",
   },
   {
     project: "stub",
     request:
-      "GET //stub/api/v1/issues/CORE-1/comments?artifact=19751353-6065-4af9-912b-76ea4a2d9bab&limit=100&order=activity",
+      "GET //stub/api/v1/issues/CORE-1/asks?document=571cc565-e976-4e5f-b74d-7363e06cba51&include_issue_open=1&state=all",
+    row: "a board card's row runs on the card that opened the palette",
+  },
+  {
+    project: "stub",
+    request:
+      "GET //stub/api/v1/issues/CORE-1/comments?artifact=571cc565-e976-4e5f-b74d-7363e06cba51&limit=100&order=activity",
     row: "a board card's row runs on the card that opened the palette",
   },
   {
@@ -129,12 +129,12 @@ const abortsUnanswered = knownMisses(
   },
   {
     project: "stub",
-    request: "GET //stub/api/v1/me/documents/19751353-6065-4af9-912b-76ea4a2d9bab/read",
+    request: "GET //stub/api/v1/me/documents/571cc565-e976-4e5f-b74d-7363e06cba51/read",
     row: "a board card's row runs on the card that opened the palette",
   },
   {
     project: "stub",
-    request: "GET //stub/api/v1/asks/b5c5de9f-e356-4426-96fd-75d4c4f0dcaf",
+    request: "GET //stub/api/v1/asks/68317feb-28ef-42d4-8ff3-5bf21911f832",
     row: "a focus-dependent row is offered, survives filtering, and runs on the row that opened the palette",
   },
   {
