@@ -371,6 +371,11 @@ impl Loaded {
         if let Some([kind, unit]) = own.map(Vec::as_slice) {
             let unit = unit.as_str().unwrap_or_default();
             let param = self.param(unit).map_or(json!(false), |param| json!(param));
+            // A fault on purpose, which the search has to find: the param of this unit otherwise, once.
+            let planted = kind == "param"
+                && fs::read_to_string("state/plant-once").is_ok_and(|planted| planted == unit)
+                && fs::remove_file("state/plant-once").is_ok();
+            let param = if planted { json!(format!("{param} planted")) } else { param };
             let via = self.unit(unit).is_some_and(|one| one.has("via"));
             if kind == "param" && note {
                 log("asked.log", unit);
