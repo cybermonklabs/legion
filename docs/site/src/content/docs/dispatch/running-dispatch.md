@@ -821,6 +821,7 @@ counts.
 
 `GET /metrics` needs no credential either, so whoever reaches the server's HTTP port can read it.
 It serves counters, gauges and histograms in the Prometheus text format.
+No deployment configuration in this repository scrapes it.
 [Server metrics](/legion/dispatch/server/metrics/) says how to combine a series across processes and when a series has no sample.
 `envoy_dispatch_outbox_publish_failures_total` counts each destination of an event publish that
 was not reached, labelled `reason`. `denied` is a publish NATS refused under the server's own
@@ -887,7 +888,8 @@ Four more counters count events worth watching.
 `envoy_dispatch_document_replacements_unguarded_total` counts the whole-document uploads that
 replaced a document without naming the version they replace, which Dispatch takes unchecked until
 every client names one, and `envoy_dispatch_file_replacements_unguarded_total` counts the same for
-files and pictures. `envoy_dispatch_result_roles_named_total` counts the result writes whose body
+files and pictures, the dashboard's own uploads included.
+`envoy_dispatch_result_roles_named_total` counts the result writes whose body
 named a role, labelled `held`: `yes` where that role is the one Dispatch recorded, `no` where it is
 not. `envoy_dispatch_search_record_failures_total` counts the search records that could not be
 stored; the loss changes no search's answer. The first two log the artifact and the document or
@@ -916,7 +918,7 @@ No label holds a repository, a path or a token.
 
 The `github_api_rate_limit_*` series show the budgets of GitHub's installations as one process saw them:
 
-- A `window_slot` is local to its process, so never join two processes by a slot.
+- A `window_slot` is local to its process and is used again for a later reset, so read it together with `github_api_rate_limit_reset_timestamp_seconds` and the scrape target.
 
 - An absent `github_api_rate_limit_refusals_total` series is no zero, and a refusal before the first scrape opens it above 0.
   A check for zero refusals must therefore also read `github_api_rate_limit_last_refusal_timestamp_seconds` or the `github_quota_refusal` log lines.
