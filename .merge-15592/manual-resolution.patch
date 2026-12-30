@@ -1,0 +1,17 @@
+diff --git a/packages/envoy/internal/dispatch/outbox/role_keep_next_test.go b/packages/envoy/internal/dispatch/outbox/role_keep_next_test.go
+--- a/packages/envoy/internal/dispatch/outbox/role_keep_next_test.go
++++ b/packages/envoy/internal/dispatch/outbox/role_keep_next_test.go
+@@ -16,12 +16,8 @@
+ 	"github.com/sjawhar/envoy/envoybus/envoybustest"
++	"github.com/sjawhar/envoy/internal/bus"
+ 	"github.com/sjawhar/envoy/internal/contracts"
+ 	"github.com/sjawhar/envoy/internal/dispatch/model"
+-<<<<<<< 08d99eef5c801eb5fbc55ae38c3ce3110cccd7eb
+ 	"github.com/sjawhar/envoy/internal/logtest"
+-	"github.com/sjawhar/envoy/internal/roles"
+-	envoystore "github.com/sjawhar/envoy/internal/store"
+-=======
+->>>>>>> 5155990ddac31a89945d41df6b6bd7304ec747c9
+ 	"github.com/sjawhar/envoy/internal/testnats"
+ 	"github.com/sjawhar/envoy/internal/testwait"
+ 	"github.com/sjawhar/envoy/roleresolution"

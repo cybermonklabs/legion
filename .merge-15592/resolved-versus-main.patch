@@ -1,0 +1,75 @@
+diff --git a/packages/envoy/internal/dispatch/outbox/role_keep_next_test.go b/packages/envoy/internal/dispatch/outbox/role_keep_next_test.go
+index 4a85f28ec3e..1fa8db938f1 100644
+--- a/packages/envoy/internal/dispatch/outbox/role_keep_next_test.go
++++ b/packages/envoy/internal/dispatch/outbox/role_keep_next_test.go
+@@ -5,6 +5,7 @@ import (
+ 	"encoding/json"
+ 	"errors"
+ 	"fmt"
++	"log/slog"
+ 	"slices"
+ 	"testing"
+ 	"testing/synctest"
+@@ -13,8 +14,10 @@ import (
+ 	natsgo "github.com/nats-io/nats.go"
+ 
+ 	"github.com/sjawhar/envoy/envoybus/envoybustest"
++	"github.com/sjawhar/envoy/internal/bus"
+ 	"github.com/sjawhar/envoy/internal/contracts"
+ 	"github.com/sjawhar/envoy/internal/dispatch/model"
++	"github.com/sjawhar/envoy/internal/logtest"
+ 	"github.com/sjawhar/envoy/internal/testnats"
+ 	"github.com/sjawhar/envoy/internal/testwait"
+ 	"github.com/sjawhar/envoy/roleresolution"
+@@ -352,6 +355,7 @@ func TestAnExpiryReadThatRanOutOfTimeGoesOnFromWhereItStopped(t *testing.T) {
+ 	}
+ }
+ 
++// Not parallel: the damaged expiry read captures the default logger.
+ func TestAnUnreadableNewestNoticeHoldsBackNoOlderOne(t *testing.T) {
+ 	ctx := context.Background()
+ 	server, url := testnats.Start(t)
+@@ -392,9 +396,7 @@ func TestAnUnreadableNewestNoticeHoldsBackNoOlderOne(t *testing.T) {
+ 	}
+ 	flipAndReconnect()
+ 
+-	if _, failed := outbox.readKeptExpiries(ctx, unfenced{}); !failed {
+-		t.Error("the read that could not read the newest notice did not fail, so nothing says that a notice is unread")
+-	}
++	checkUnreadableExpiryPass(t, ctx, outbox)
+ 	if rows := expiryRows(t, rig.database, older.ID, role); len(rows) != 1 {
+ 		t.Fatalf("with the newest notice unreadable role %s's older one left %+v, want its one record", role, rows)
+ 	}
+@@ -406,3 +408,32 @@ func TestAnUnreadableNewestNoticeHoldsBackNoOlderOne(t *testing.T) {
+ 		t.Fatalf("role %s's notice, once whole again, left %+v, want its one record", unread, rows)
+ 	}
+ }
++
++func checkUnreadableExpiryPass(t *testing.T, ctx context.Context, outbox *Outbox) {
++	t.Helper()
++	var logged logtest.Recorder
++	restore := logtest.Swap(t, &logged)
++	_, failed := outbox.readKeptExpiries(ctx, unfenced{})
++	restore()
++	if !failed {
++		t.Error("the read that could not read the newest notice did not fail, so nothing says that a notice is unread")
++	}
++	var reasons []error
++	for _, record := range logged.Records() {
++		if record.Level != slog.LevelError || record.Message != "dispatch outbox: read the expiry notices" {
++			continue
++		}
++		var reason error
++		record.Attrs(func(attr slog.Attr) bool {
++			if attr.Key != "error" {
++				return true
++			}
++			reason, _ = attr.Value.Any().(error)
++			return false
++		})
++		reasons = append(reasons, reason)
++	}
++	if len(reasons) != 1 || !errors.Is(reasons[0], bus.ErrUnreadableSubject) {
++		t.Errorf("the outbox ended the damaged expiry pass with %v, want one bus.ErrUnreadableSubject", reasons)
++	}
++}

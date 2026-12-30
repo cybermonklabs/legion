@@ -1,0 +1,20 @@
+diff --git a/packages/envoy/internal/dispatch/outbox/role_keep_next_test.go b/packages/envoy/internal/dispatch/outbox/role_keep_next_test.go
+index c65790a043c..1fa8db938f1 100644
+--- a/packages/envoy/internal/dispatch/outbox/role_keep_next_test.go
++++ b/packages/envoy/internal/dispatch/outbox/role_keep_next_test.go
+@@ -14,14 +14,10 @@ import (
+ 	natsgo "github.com/nats-io/nats.go"
+ 
+ 	"github.com/sjawhar/envoy/envoybus/envoybustest"
++	"github.com/sjawhar/envoy/internal/bus"
+ 	"github.com/sjawhar/envoy/internal/contracts"
+ 	"github.com/sjawhar/envoy/internal/dispatch/model"
+-<<<<<<< 08d99eef5c801eb5fbc55ae38c3ce3110cccd7eb
+ 	"github.com/sjawhar/envoy/internal/logtest"
+-	"github.com/sjawhar/envoy/internal/roles"
+-	envoystore "github.com/sjawhar/envoy/internal/store"
+-=======
+->>>>>>> 5155990ddac31a89945d41df6b6bd7304ec747c9
+ 	"github.com/sjawhar/envoy/internal/testnats"
+ 	"github.com/sjawhar/envoy/internal/testwait"
+ 	"github.com/sjawhar/envoy/roleresolution"
