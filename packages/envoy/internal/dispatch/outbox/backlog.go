@@ -173,8 +173,9 @@ func (b *backlog) readAt(ctx context.Context, deps Deps, at time.Time) {
 func (b *backlog) readEvery(ctx context.Context, deps Deps) {
 	defer b.set(time.Time{}, nil)
 	for ctx.Err() == nil {
-		b.readAt(ctx, deps, b.clock.Now())
-		if b.clock.Sleep(ctx, owedCountRest) != nil {
+		began := b.clock.Now()
+		b.readAt(ctx, deps, began)
+		if b.clock.Sleep(ctx, owedCountRest-b.clock.Now().Sub(began)) != nil {
 			return
 		}
 	}
