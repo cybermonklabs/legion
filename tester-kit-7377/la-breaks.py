@@ -1,7 +1,7 @@
 import sys
 D='packages/envoy/internal/dispatch/'; I,Q,P,S=D+'asof/shadows_issues.go',D+'api/issue_queries.go',D+'asof/shadows_posts.go',D+'sessionanswers/sessionanswers.go'
 B={
- 'lists:every-issue-as-today':[(I,"return `(` + issue + `.updated_at <= ` + cut + `)`","_ = cut\n\treturn `(` + issue + `.updated_at is not null)`")],
+ 'lists:every-issue-as-today':[(I,"return `(` + issue + `.updated_at <= ` + cut + `)`","return `(` + issue + `.updated_at <= ` + cut + ` or true)`")],
  'lists:priority-of-todays-parent':[(Q,'''asof.IssueThen("present_parent", cut, "p", "key", "parent_key", "priority"))''','''` cross join lateral (select present_parent.key, present_parent.parent_key, present_parent.priority) p`)''')],
  'lists:changed-issues-lose-their-parent':[(Q,"case when ` + byPriority + ` or $3 <> '' then i.parent_key end","case when $3 <> '' then i.parent_key end")],
  'answers:attempts-to-the-cut-alone':[(P,"and sent.created_at <= ` + cut + ` + ` + rowClockMargin","and sent.created_at <= ` + cut")],

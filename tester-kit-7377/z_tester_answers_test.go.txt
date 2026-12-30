@@ -188,7 +188,13 @@ func TestZAnswersWrite(t *testing.T) {
 			}
 		}
 	}
+	f.exec(`update events set published_at = created_at + case when seq % 40 = 0 then interval '90 minutes' else interval '0' end where published_at is not null`)
 	f.send()
+	var late, published int
+	if err := f.database.Pool.QueryRow(t.Context(), `select count(*) filter (where published_at > created_at), count(*) filter (where published_at = created_at) from events`).Scan(&late, &published); err != nil {
+		t.Fatal(err)
+	}
+	tally["events published late"], tally["events published at once"] = late, published
 	var reads []zAnswersRead
 	for range 60 {
 		cuts = append(cuts, f.now.Add(-time.Duration(random.IntN(90*3600))*time.Second))

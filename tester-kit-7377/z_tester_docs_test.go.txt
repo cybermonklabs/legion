@@ -86,8 +86,18 @@ func TestZDocsWrite(t *testing.T) {
 	var documents []*doc
 	var owners []string
 	for _, project := range []string{"DOCA", "DOCB"} {
+		if _, ok := send("project", "alice", http.MethodPost, "/api/v1/projects", map[string]string{"key": project, "name": "Documents " + project}); !ok {
+			t.Fatal("no project " + project)
+		}
 		for n := range 3 {
-			made := apitest.CreateInteractionIssue(t, handler, project, fmt.Sprintf("%s issue %d %s", project, n, pick(words)), "# Spec\n\n"+prose()+"\n")
+			answer, ok := send("issue", "alice", http.MethodPost, "/api/v1/issues", map[string]any{"project": project, "title": fmt.Sprintf("%s issue %d %s", project, n, pick(words)), "spec": "# Spec\n\n" + prose() + "\n", "force": true})
+			var made struct {
+				Key               string `json:"key"`
+				PrimaryArtifactID string `json:"primary_artifact_id"`
+			}
+			if err := json.Unmarshal([]byte(answer), &made); !ok || err != nil || made.PrimaryArtifactID == "" {
+				t.Fatalf("no issue with a document: %v %v", ok, err)
+			}
 			owners = append(owners, "/api/v1/issues/"+made.Key)
 			documents = append(documents, &doc{id: made.PrimaryArtifactID, owner: "/api/v1/issues/" + made.Key, name: "spec.md"})
 		}

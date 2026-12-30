@@ -19,9 +19,9 @@ for k in ${KINDS:-lists answers}; do build head $k head && build base $k base ||
     run $k-write-$s $k head Test${T[$k]}Write Z_SEED=$s Z_STEPS=${STEPS:-60} Z_POSTS=${POSTS:-900} $E || { bad=1; continue; }
     run $k-base-$s $k base Test${T[$k]}Read $E Z_OUT=$O/$k-base-$s.jsonl || bad=1; run $k-head-$s $k head Test${T[$k]}Read $E Z_OUT=$O/$k-head-$s.jsonl || bad=1
     python3 $KIT/judge.py $k $O/$k-reads-$s.json $O/$k-base-$s.jsonl $O/$k-head-$s.jsonl "$k seed $s" || bad=1; done
-  [ $k = answers ] && { run named-head answers head "$NAMED" Z_X=1; run named-base answers base "$NAMED" Z_X=1; }
+  [ $k = answers ] && { run named-head answers head "$NAMED" Z_X=1; run named-base answers base "$NAMED" Z_X=1;run every-head answers head 'Test[^Z].*' Z_X=1; }
   for b in $(cd /work/tmp/head && python3 $KIT/breaks.py list $k); do n=${b#*:}; (cd /work/tmp/head && git checkout -q -- packages && python3 $KIT/breaks.py $b) || { bad=1; continue; }; build head $k $n || continue
-    [ $k = answers ] && run named-$n answers $n "$NAMED" Z_X=1
+    [ $k = answers ] && { run every-$n answers $n 'Test[^Z].*' Z_X=1 | grep -E 'RUN|FAIL|panic'; }
     for s in 1 2; do run $n-$s $k $n Test${T[$k]}Read Z_DB=z_$k$s Z_READS=$O/$k-reads-$s.json Z_OUT=$O/$n-$s.jsonl; python3 $KIT/judge.py $k $O/$k-reads-$s.json $O/$k-base-$s.jsonl $O/$n-$s.jsonl "BREAK $b seed $s" | cut -c1-900; done; done
   (cd /work/tmp/head && git checkout -q -- packages); done
 gzip -9 $O/*.jsonl $O/*-reads-*.json; echo "LA_DONE bad=$bad"; exit $bad

@@ -37,8 +37,8 @@ P
 }
 tree head1 $H1 && tree base1 $M1; tree head2 $H2 && tree base2 $M2
 gen Bs 0.02; gen B 1
-for p in 1 2; do for n in Bs B; do q postgres -c "create database z_run_$n$p template z_kept_$n" > /dev/null || { echo "PROVES NOTHING: no copy of $n"; rc=1; continue; }; forward head$p z_run_$n$p || continue; texts "pair $p" z_run_$n$p $n base$p head$p $n-pair$p
-    [ $n = Bs ] || { q postgres -c "drop database z_run_$n$p" > /dev/null; continue; }
+for p in 1 2; do for n in Bs B; do q postgres -c "create database \"z_run_$n$p\" template \"z_kept_$n\"" > /dev/null || { echo "PROVES NOTHING: no copy of $n"; rc=1; continue; }; forward head$p z_run_$n$p || continue; texts "pair $p" z_run_$n$p $n base$p head$p $n-pair$p
+    [ $n = Bs ] || { q postgres -c "drop database \"z_run_$n$p\"" > /dev/null; continue; }
     echo "CONTROL pair $p: one stored version changed: $(q z_run_$n$p -c "update public.artifact_versions set markdown = markdown || 'Changed between the reads.' where artifact_id = (select id from corpus.texts where name = 'copies of its project') returning artifact_id || ' ' || number" 2>&1 | head -3 | tr '\n' ' ' | cut -c1-200)"
     serve head$p 18202 z_run_$n$p && python3 $KIT/turns3.py text $O/places-$n.json $O/$n-changed$p.jsonl head=18202 > $O/$n-changed$p.txt 2>&1; down
     python3 - $O/$n-pair$p.jsonl $O/$n-changed$p.jsonl $p <<'P'
