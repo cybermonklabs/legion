@@ -92,11 +92,11 @@ func dropKeyedAnswer(ctx context.Context) {
 	}
 }
 
-type outsideWriteUnknownKey struct{}
+type outsideWriteMayStandKey struct{}
 
-func outsideWriteUnknown(ctx context.Context) {
-	if unknown, ok := ctx.Value(outsideWriteUnknownKey{}).(*atomic.Bool); ok {
-		unknown.Store(true)
+func outsideWriteMayStand(ctx context.Context) {
+	if stands, ok := ctx.Value(outsideWriteMayStandKey{}).(*atomic.Bool); ok {
+		stands.Store(true)
 	}
 }
 
@@ -255,11 +255,11 @@ func (s *server) keyedWrites(mounted core.ApiRoute, handler http.HandlerFunc) ht
 				s.releaseRequestKey(detached, claim)
 			}
 		}()
-		var dropsAnswer, readChecked, unknownOutside atomic.Bool
+		var dropsAnswer, readChecked, outsideMayStand atomic.Bool
 		runs := context.WithValue(detached, core.RequestKeyClaimKey{}, claim)
 		runs = context.WithValue(runs, dropKeyedAnswerKey{}, &dropsAnswer)
 		runs = context.WithValue(runs, core.ReadCheckPassedKey{}, &readChecked)
-		runs = context.WithValue(runs, outsideWriteUnknownKey{}, &unknownOutside)
+		runs = context.WithValue(runs, outsideWriteMayStandKey{}, &outsideMayStand)
 		runs = store.WithBeforeCommit(runs, markRequestKeyCommitted(claim, &running, func() string { return accesslog.ActingSession(r.Context()) }))
 		if prepared.inspectErr != nil {
 			s.WriteHandlerError(answer, r.WithContext(runs), prepared.inspectErr)
@@ -274,7 +274,7 @@ func (s *server) keyedWrites(mounted core.ApiRoute, handler http.HandlerFunc) ht
 			answer.ReplaceBody(refusal)
 		}
 		s.settleRequestKey(detached, r, claim, answer, keepsAnswer && !dropsAnswer.Load(),
-			route.ReadsRow != nil && !readChecked.Load(), unknownOutside.Load())
+			route.ReadsRow != nil && !readChecked.Load(), outsideMayStand.Load())
 		if named && !keepsSteps {
 			answer.ReplaceBody(refusal)
 		}
@@ -1184,7 +1184,7 @@ func storedAnswer(answer *core.KeyedAnswer) bool {
 
 func (s *server) settleRequestKey(
 	ctx context.Context, r *http.Request, claim core.RequestKeyClaim, answer *core.KeyedAnswer,
-	keepsAnswer, answeredBeforeReadCheck, unknownOutside bool,
+	keepsAnswer, answeredBeforeReadCheck, outsideMayStand bool,
 ) {
 	if !storedAnswer(answer) || !keepsAnswer {
 		s.releaseRequestKey(ctx, claim)
@@ -1220,7 +1220,7 @@ func (s *server) settleRequestKey(
 		       recovery = case when recovery ? '`+pointOutside+`' and ($4 between 200 and 299
 		           or not $10 and recovery->'`+pointOutside+`' = to_jsonb(attempt)) then null else recovery end
 		where login = $1 and idempotency_key = $2 and attempt = $3 and created_at = $9 and status is null
-	`, claim.Login, claim.Key, claim.Attempt, status, headers, response, accesslog.ActingSession(r.Context()), answeredBeforeReadCheck, claim.CreatedAt, unknownOutside); err != nil {
+	`, claim.Login, claim.Key, claim.Attempt, status, headers, response, accesslog.ActingSession(r.Context()), answeredBeforeReadCheck, claim.CreatedAt, outsideMayStand); err != nil {
 		slog.Error("dispatch: store a keyed request's answer", "status", status, "error", err)
 	}
 }

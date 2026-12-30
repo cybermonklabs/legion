@@ -232,6 +232,7 @@ func (s *server) putCredentialRequestStateV2(w http.ResponseWriter, r *http.Requ
 		core.RelayBrokerRefusalV2(w, r, err, brokerDecisionCall)
 		return
 	}
+	outsideWriteMayStand(r.Context())
 	if input.Code == nil {
 		core.RelayBrokerResponse(w, r, decided, nil)
 		return

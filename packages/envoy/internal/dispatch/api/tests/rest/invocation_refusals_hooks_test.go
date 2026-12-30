@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/google/uuid"
@@ -16,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -23,21 +25,45 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+func invocationSender(t *testing.T, handler http.Handler, invocation string) func(method, path string, body any, key string) *httptest.ResponseRecorder {
+	return func(method, path string, body any, key string) *httptest.ResponseRecorder {
+		t.Helper()
+		request := apitest.WithPerson(apitest.BrokerRequest(t, method, "/api/v2"+path, body, "", ""), "alice")
+		if method != http.MethodGet {
+			request.Header.Set(contracts.DispatchInvocationIDHeader, invocation)
+			request.Header.Set(contracts.DispatchInvocationDigestHeader, strings.Repeat("a", 64))
+			request.Header.Set(contracts.IdempotencyKeyHeader, key)
+		}
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, request)
+		return response
+	}
+}
+
+func stepsNamed(t *testing.T, response *httptest.ResponseRecorder) map[string]string {
+	t.Helper()
+	named := map[string]string{}
+	for _, step := range apitest.DecodeBody[struct {
+		Steps []struct {
+			Key, State string
+			Status     *int
+		}
+	}](t, response).Steps {
+		code := 0
+		if step.Status != nil {
+			code = *step.Status
+		}
+		named[step.Key] = fmt.Sprintf("%s %d", step.State, code)
+	}
+	return named
+}
+
 func TestInvocationRefusalNamesStepsThatWroteOutsideTheDatabase(t *testing.T) {
 	t.Parallel()
 	secrets := apitest.NewTourSecretsBroker(t)
 	stream := agentstream.NewMemory()
 	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{AgentSecretsURL: secrets.Server.URL, AgentStream: stream})
-	send := func(method, path string, body any, key string) *httptest.ResponseRecorder {
-		t.Helper()
-		request := apitest.WithPerson(apitest.BrokerRequest(t, method, "/api/v2"+path, body, "", ""), "alice")
-		request.Header.Set(contracts.DispatchInvocationIDHeader, "outside-effects")
-		request.Header.Set(contracts.DispatchInvocationDigestHeader, strings.Repeat("a", 64))
-		request.Header.Set(contracts.IdempotencyKeyHeader, key)
-		response := httptest.NewRecorder()
-		handler.ServeHTTP(response, request)
-		return response
-	}
+	send := invocationSender(t, handler, "outside-effects")
 	looksUp := func(id string) {
 		secrets.Answer(http.MethodPost, "/v1/machine-logins/lookup", http.StatusOK, map[string]string{
 			"record_id": id, "kind": "launcher_credential", "state": "pending", "approver": "alice",
@@ -127,44 +153,19 @@ func TestAStepThatMayHaveWrittenOutsideTheDatabaseReadsAsRecovered(t *testing.T)
 	free := sync.OnceFunc(func() { close(release) })
 	testcleanup.Add(t, free)
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{AgentSecretsURL: broker.URL})
-	send := func(method, path, key string) *httptest.ResponseRecorder {
-		request := apitest.WithPerson(apitest.BrokerRequest(t, method, "/api/v2"+path, nil, "", ""), "alice")
-		if method != http.MethodGet {
-			request.Header.Set(contracts.DispatchInvocationIDHeader, "may-have-landed")
-			request.Header.Set(contracts.DispatchInvocationDigestHeader, strings.Repeat("b", 64))
-			request.Header.Set(contracts.IdempotencyKeyHeader, key)
-		}
-		response := httptest.NewRecorder()
-		handler.ServeHTTP(response, request)
-		return response
-	}
+	send := invocationSender(t, handler, "may-have-landed")
 	revoke := func(id, key string) *httptest.ResponseRecorder {
-		return send(http.MethodDelete, "/credential-grants/"+id, key)
+		return send(http.MethodDelete, "/credential-grants/"+id, nil, key)
 	}
 	refusals := 0
 	requireStep := func(when, key, state string, status int) {
 		t.Helper()
 		refusals++
-		later := send(http.MethodDelete, "/comments/"+uuid.NewString(), fmt.Sprintf("later-%d", refusals))
+		later := send(http.MethodDelete, "/comments/"+uuid.NewString(), nil, fmt.Sprintf("later-%d", refusals))
 		for where, response := range map[string]*httptest.ResponseRecorder{
-			"a later refusal": later, "the invocation's read": send(http.MethodGet, "/me/invocations/may-have-landed", ""),
+			"a later refusal": later, "the invocation's read": send(http.MethodGet, "/me/invocations/may-have-landed", nil, ""),
 		} {
-			var found []string
-			for _, step := range apitest.DecodeBody[struct {
-				Steps []struct {
-					Key, State string
-					Status     *int
-				}
-			}](t, response).Steps {
-				if step.Key == key {
-					code := 0
-					if step.Status != nil {
-						code = *step.Status
-					}
-					found = append(found, fmt.Sprintf("%s %d", step.State, code))
-				}
-			}
-			if want := []string{fmt.Sprintf("%s %d", state, status)}; !slices.Equal(found, want) {
+			if found, want := stepsNamed(t, response)[key], fmt.Sprintf("%s %d", state, status); found != want {
 				t.Errorf("%s: %s shows %s as %q, want %q: %s", when, where, key, found, want, response.Body)
 			}
 		}
@@ -203,4 +204,49 @@ func TestAStepThatMayHaveWrittenOutsideTheDatabaseReadsAsRecovered(t *testing.T)
 	free()
 	apitest.AwaitResponse(t, first)
 	requireStep("the held revoke was repeated", "held", api.InvocationStateAnsweredForTest, http.StatusNoContent)
+}
+
+func TestAStepRefusedAfterItWroteOutsideTheDatabaseIsNamed(t *testing.T) {
+	t.Parallel()
+	record := uuid.NewString()
+	var lookups atomic.Int32
+	broker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path != "/v1/machine-logins/lookup":
+			core.WriteJSON(w, http.StatusOK, map[string]string{"state": "denied"})
+		case lookups.Add(1) == 1:
+			core.WriteJSON(w, http.StatusOK, map[string]string{"record_id": record, "kind": "launcher_credential", "state": "pending", "approver": "alice"})
+		default:
+			core.WriteJSON(w, http.StatusForbidden, map[string]string{"code": apicode.BrowserSignInRequired.Name(), "error": "a browser sign-in is required"})
+		}
+	}))
+	testcleanup.Add(t, broker.Close)
+	stream := agentstream.NewMemory()
+	listener := apitest.NewQueueingListener(t, map[string]apitest.FakeSession{
+		apitest.InterruptTestSession: {Title: "stop target", Capabilities: []string{"steer"}},
+	})
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{AgentSecretsURL: broker.URL, AgentStream: stream, EnvoyURL: listener.Url})
+	apitest.SetStopped(t, stream, apitest.InterruptTestSession, testserver.SendWithdrawalMessage(t, handler, "", apitest.InterruptTestSession).ID)
+	apitest.SeedExec(t, database, "lose the events of withdrawals", `
+		create function lose_event() returns trigger language plpgsql as 'begin return null; end';
+		create trigger lose_withdrawals before insert on events for each row
+			when (new.type = 'message.withdrawn') execute function lose_event()`)
+	send := invocationSender(t, handler, "refused-after-it-wrote")
+
+	for _, step := range []struct {
+		name, method, path string
+		body               any
+		status             int
+	}{
+		{"denial", http.MethodPut, "/credential-requests/" + record + "/state", map[string]any{"state": "denied", "code": "ABCD-EFGH"}, http.StatusForbidden},
+		{"stop", http.MethodPost, apitest.InterruptTestPath, api.AgentInterruptInputForTest{TurnID: "turn"}, http.StatusNotFound},
+	} {
+		if response := send(step.method, step.path, step.body, step.name); response.Code != step.status {
+			t.Fatalf("%s: %d %s, want %d", step.name, response.Code, response.Body, step.status)
+		}
+		refused := send(http.MethodDelete, "/comments/"+uuid.NewString(), nil, "after-"+step.name)
+		if found, want := stepsNamed(t, refused)[step.name], fmt.Sprintf("%s %d", api.InvocationStateAnsweredForTest, step.status); found != want {
+			t.Errorf("a later refusal shows %s as %q, want %q: %s", step.name, found, want, refused.Body)
+		}
+	}
 }
