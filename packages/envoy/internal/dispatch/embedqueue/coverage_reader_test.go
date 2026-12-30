@@ -284,6 +284,14 @@ func seedHiddenRows(t *testing.T, database *store.Store) {
 	mustExec(t, q, `insert into agent_sessions (id, project_key, person, target_project_keys) values ('in-hidden', 'HIDDEN', 'alice', '{}')`)
 }
 
+func requireCountsWithoutHidden(t *testing.T, stage string, requests *store.Store, viewer store.Viewer, without *store.Store) {
+	t.Helper()
+	if got, want := renderedReport(callerCoverage(t, requests, viewer, configuredIdentity)), ownerReport(t, without, configuredIdentity); !slices.Equal(got, want) {
+		t.Errorf("%s: the report as %s for %+v differs from the owner's report of a database without HIDDEN's rows:\n  %s\nwant:\n  %s",
+			stage, store.RequestRole, viewer, strings.Join(got, "\n  "), strings.Join(want, "\n  "))
+	}
+}
+
 func TestAPrivateProjectHoldsTheReportToTheCallersRows(t *testing.T) {
 	t.Parallel()
 	database, without := storetest.Open(t), storetest.Open(t)
@@ -297,13 +305,10 @@ func TestAPrivateProjectHoldsTheReportToTheCallersRows(t *testing.T) {
 	requests := storetest.Request(t, database)
 	partial := store.Viewer{Sees: []string{"SHOWN"}, Person: "bob", Open: true}
 	requireRequestRole(t, requests, partial)
+	requireCountsWithoutHidden(t, "every report source open to requests", requests, partial, without)
 	closeToRequests(t, database, slices.Concat(markTables, keptReportTables, upkeepReportTables)...)
 	closeReportFunctions(t, database)
-
-	if got, want := renderedReport(callerCoverage(t, requests, partial, configuredIdentity)), ownerReport(t, without, configuredIdentity); !slices.Equal(got, want) {
-		t.Errorf("the report as %s for a full member who sees SHOWN alone differs from the owner's report of a database without HIDDEN's rows:\n  %s\nwant:\n  %s",
-			store.RequestRole, strings.Join(got, "\n  "), strings.Join(want, "\n  "))
-	}
+	requireCountsWithoutHidden(t, "every report source closed to requests", requests, partial, without)
 
 	shownIssue := coverageRow{kind: "issue", indexed: true, items: 1, current: 1}
 	directMessage := coverageRow{kind: "message_block", indexed: true, items: 1, failed: 1}
