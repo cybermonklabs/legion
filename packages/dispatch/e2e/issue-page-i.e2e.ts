@@ -87,6 +87,7 @@ import {
   SPINE_CHECK_BLOCK_ID,
   SPINE_REQUIREMENTS,
   SPINE_SPEC,
+  specBlockRef,
 } from "./issue-layout-seed-text";
 import {
   detailsClose,
@@ -3321,6 +3322,93 @@ test("Tab enters and leaves the tree at one stop and every move keeps the row on
   }
 });
 
+const TAB_ROUND_BOUND = 300;
+
+interface TabStep {
+  readonly id: number | undefined;
+  readonly name: string;
+  readonly place: "the body" | "Skip to content" | "the tree" | "a control";
+}
+
+async function tabRound(page: Page, key: "Tab" | "Shift+Tab"): Promise<TabStep[]> {
+  const shell = await tree(page).elementHandle();
+  const skip = await page
+    .getByRole("link", { exact: true, name: "Skip to content" })
+    .elementHandle();
+  const steps: TabStep[] = [];
+  for (let pressed = 0; pressed < TAB_ROUND_BOUND; pressed += 1) {
+    await page.keyboard.press(key);
+    const step = await page.evaluate(
+      ([outline, start]): TabStep => {
+        const walk = window as typeof window & { tabRoundIds?: Map<Element, number> };
+        const ids = walk.tabRoundIds ?? new Map<Element, number>();
+        walk.tabRoundIds = ids;
+        const active = document.activeElement;
+        if (active === null || active === document.body) {
+          return { id: undefined, name: "the page's body", place: "the body" };
+        }
+        const words = (active.getAttribute("aria-label") ?? active.textContent ?? "")
+          .replace(/\s+/gu, " ")
+          .trim()
+          .slice(0, 40);
+        const name = `${active.localName} "${words}"`;
+        const id = ids.get(active) ?? ids.size;
+        ids.set(active, id);
+        if (active === start) return { id, name, place: "Skip to content" };
+        return { id, name, place: outline.contains(active) ? "the tree" : "a control" };
+      },
+      [shell, skip] as const
+    );
+    steps.push(step);
+    if (step.place === "Skip to content") break;
+  }
+  return steps;
+}
+
+// SLOW(>=2s): the whole issue seeded and loaded in a context of its own, then every stop of the page walked each way
+test("Tab and Shift+Tab from Skip to content go round the whole page, through the tree, and back to it", async ({
+  browser,
+}) => {
+  test.setTimeout(120_000);
+  const { context, page } = await openTree(browser);
+  try {
+    await page.setViewportSize({ height: 900, width: 1440 });
+    const skip = page.getByRole("link", { exact: true, name: "Skip to content" });
+    const rounds = new Map<"Tab" | "Shift+Tab", TabStep[]>();
+    for (const key of ["Shift+Tab", "Tab"] as const) {
+      await skip.focus();
+      await expect(skip, "Skip to content took no focus").toBeFocused();
+      const steps = await tabRound(page, key);
+      const path = steps.map((step) => step.name);
+      expect(
+        steps.at(-1)?.place,
+        `${key} from Skip to content came back to it in no ${TAB_ROUND_BOUND} presses; its last stops: ${path.slice(-12).join(", ")}`
+      ).toBe("Skip to content");
+      expect(
+        steps.some((step) => step.place === "the tree"),
+        `${key} from Skip to content went round the page past no row of the tree: ${path.join(", ")}`
+      ).toBe(true);
+      const stops = steps.flatMap((step) => (step.id === undefined ? [] : [step.id]));
+      expect(
+        new Set(stops).size,
+        `${key} from Skip to content reached a stop twice before it came back to it: ${path.join(", ")}`
+      ).toBe(stops.length);
+      rounds.set(key, steps);
+    }
+    const back = rounds.get("Shift+Tab")?.find((step) => step.place !== "the body");
+    const last = rounds
+      .get("Tab")
+      ?.filter((step) => step.place !== "the body" && step.place !== "Skip to content")
+      .at(-1);
+    expect(
+      back?.id,
+      `Shift+Tab from Skip to content went first to ${back?.name ?? "nothing"}, not to the page's last stop, ${last?.name ?? "nothing"}`
+    ).toBe(last?.id);
+  } finally {
+    await context.close();
+  }
+});
+
 function focusAgainstRow(row: Locator): Promise<string> {
   return row.evaluate((element) => {
     const focused = document.activeElement;
@@ -4821,6 +4909,262 @@ test("Down on a link in a read-only staged document that fits its box moves to t
       "Down on a link in a read-only staged document that fits its box did not move to the next row"
     ).toBeFocused();
   });
+});
+
+// SLOW(>=2s): the page draws a seeded diagram in its worker, then keys walk to it.
+test("a diagram's Mermaid source line is no Tab stop of the outline, and f reaches it from its row", async ({
+  browser,
+}) => {
+  await phase(
+    browser,
+    async () => {
+      await createProject({ key: "MSL", name: "A diagram's source line" });
+      const issue = await createIssue({ project: "MSL", title: "A comment draws a diagram" });
+      const before = await createComment(issue.key, { body: "A row above the diagram." });
+      const diagram = await createComment(issue.key, {
+        body: "The flow:\n\n```mermaid\ngraph TD\n  Start --> Finish\n```\n",
+      });
+      return { before: before.id, diagram: diagram.id, key: issue.key };
+    },
+    async (page, seeded) => {
+      await gotoIssue(page, `/issues/${seeded.key}/conversation`);
+      await expectIssuePageDrawn(page);
+      await expectOpeningLanded(page);
+      const row = nodeRow(page, seeded.diagram).first();
+      const line = row.locator("summary", { hasText: "Mermaid source" });
+      const source = row.locator("pre", { hasText: "Start --> Finish" });
+      await expect(line, "the comment's row draws no diagram").toBeVisible();
+
+      for (const [from, what] of [
+        [seeded.before, "the row above the diagram's"],
+        [seeded.diagram, "the diagram's row"],
+      ] as const) {
+        await focusRow(page, from);
+        await page.keyboard.press("Tab");
+        await expect
+          .poll(() => focusInside(tree(page)), { message: `Tab from ${what} stays in the outline` })
+          .toBe(false);
+      }
+
+      await focusRow(page, seeded.diagram);
+      await page.keyboard.press("f");
+      await expect(line, "f does not reach the diagram's source line").toBeFocused();
+      await page.keyboard.press("Enter");
+      await expect(source, "Enter on the source line does not open the source").toBeVisible();
+      await page.keyboard.press("Space");
+      await expect(source, "Space on the source line does not close the source").toBeHidden();
+      await expect(source, "closing the source took it off the row").toHaveCount(1);
+      await expect(line, "opening and closing the source took the focus").toBeFocused();
+      await page.keyboard.press("Escape");
+      await expect(row, "Escape does not give the row back from its source line").toBeFocused();
+    }
+  );
+});
+
+// SLOW(>=2s): the page draws a seeded diagram in its worker, then keys walk to it.
+test("f reaches the Mermaid source line of a decision's cell in the Spec view", async ({
+  browser,
+}) => {
+  await phase(
+    browser,
+    async () => {
+      await createProject({ key: "MSC", name: "A cell's source line" });
+      const issue = await createIssue({
+        project: "MSC",
+        spec: [
+          ":::requirement{#r-flow}",
+          "The flow has two steps.",
+          ":::",
+          "",
+          "## Decisions",
+          "",
+          `:::decision{#d-flow shaped="${specBlockRef("MSC-1", "r-flow")}"}`,
+          "### Two steps",
+          "",
+          "```mermaid",
+          "graph TD",
+          "  Start --> Finish",
+          "```",
+          ":::",
+          "",
+        ].join("\n"),
+        title: "A decision draws a diagram",
+      });
+      expect(issue.key, "the decision shapes a statement of another issue").toBe("MSC-1");
+      return { key: issue.key, statement: blockNodeId(await primarySlug(issue.key), "r-flow") };
+    },
+    async (page, seeded) => {
+      await gotoIssue(page, presetPath(seeded.key, "spec"));
+      const statement = nodeRow(page, seeded.statement).first();
+      const cell = page.locator("[data-spec-cell]");
+      const line = cell.locator("summary", { hasText: "Mermaid source" });
+      await expect(line, "the decision's cell draws no diagram").toBeVisible();
+      await expect(line, "the cell's source line is a Tab stop").toHaveAttribute("tabindex", "-1");
+      await statement.focus();
+      await expect(statement).toBeFocused();
+      await page.keyboard.press("w");
+      await expect(cell, "w does not reach the decision's cell").toBeFocused();
+      await page.keyboard.press("f");
+      await expect(
+        cell.locator("[data-spec-whole]"),
+        "f does not reach the cell's link to the whole decision"
+      ).toBeFocused();
+      await page.keyboard.press("f");
+      await expect(line, "f does not reach the cell's source line").toBeFocused();
+      await page.keyboard.press("Enter");
+      await expect(
+        cell.locator("pre", { hasText: "Start --> Finish" }),
+        "Enter on the source line does not open the source"
+      ).toBeVisible();
+      await page.keyboard.press("Escape");
+      await expect(cell, "Escape does not give the cell back from its source line").toBeFocused();
+    }
+  );
+});
+
+// SLOW(>=2s): two loads, each drawing a diagram in the middle of eighty paragraphs.
+test("a row or a cell taller than the screen keeps the Mermaid source line in hand on screen when the source opens", async ({
+  browser,
+}) => {
+  await phase(
+    browser,
+    async () => {
+      await createProject({ key: "MST", name: "A tall row's source line" });
+      const words = tallDiagramWords();
+      const issue = await createIssue({
+        project: "MST",
+        spec: [
+          ":::requirement{#r-flow}",
+          "The flow has two steps.",
+          ":::",
+          "",
+          "## Decisions",
+          "",
+          `:::decision{#d-flow shaped="${specBlockRef("MST-1", "r-flow")}"}`,
+          "### Two steps",
+          "",
+          words,
+          ":::",
+          "",
+        ].join("\n"),
+        title: "A diagram in the middle of a long text",
+      });
+      expect(issue.key, "the decision shapes a statement of another issue").toBe("MST-1");
+      const comment = await createComment(issue.key, { body: words });
+      return { comment: comment.id, key: issue.key };
+    },
+    async (page, seeded) => {
+      for (const { item, open, presses, ready, view, what } of [
+        {
+          item: nodeRow(page, seeded.comment).first(),
+          open: () => page.keyboard.press("Enter"),
+          presses: ["f"],
+          ready: () => Promise.resolve(),
+          view: "conversation",
+          what: "the comment's row",
+        },
+        {
+          item: page.locator("[data-spec-cell]"),
+          open: async (line: Locator) => {
+            await line.evaluate((summary) => summary.parentElement?.setAttribute("open", ""));
+          },
+          presses: ["f", "f"],
+          ready: async (line: Locator) => {
+            await line.hover();
+            await page.mouse.wheel(0, 20);
+            await nextFrames(page);
+          },
+          view: "spec",
+          what: "the decision's cell",
+        },
+      ] as const) {
+        await gotoIssue(page, presetPath(seeded.key, view));
+        const line = item.locator("summary", { hasText: "Mermaid source" });
+        await expect(line, `${what} draws no diagram`).toBeVisible();
+        await item.focus();
+        await expect(item).toBeFocused();
+        for (const key of presses) await page.keyboard.press(key);
+        await expect(line, `f does not reach the source line of ${what}`).toBeFocused();
+        await expect(line, `f leaves the source line of ${what} off screen`).toBeInViewport();
+        expect(
+          (await item.boundingBox())?.height ?? 0,
+          `${what} is no taller than the window, so it proves nothing`
+        ).toBeGreaterThan(DESKTOP.height);
+        await ready(line);
+        const before = (await line.boundingBox())?.y ?? Number.NaN;
+        await open(line);
+        await expect(item.locator("pre", { hasText: "Start --> Finish" })).toBeVisible();
+        await nextFrames(page);
+        await expect(
+          line,
+          `opening the source scrolls ${what} away from its line`
+        ).toBeInViewport();
+        const after = (await line.boundingBox())?.y ?? Number.NaN;
+        expect(
+          Math.abs(after - before),
+          `opening the source moves the line of ${what} from ${before} to ${after} px from the top of the window`
+        ).toBeLessThanOrEqual(4);
+      }
+    }
+  );
+});
+
+function tallDiagramWords(): string {
+  const paragraphs = (where: string) =>
+    Array.from({ length: 40 }, (_unused, at) => `Paragraph ${at + 1} ${where} the diagram.`);
+  return [
+    ...paragraphs("above"),
+    "```mermaid\ngraph TD\n  Start --> Finish\n```",
+    ...paragraphs("below"),
+  ].join("\n\n");
+}
+
+// SLOW(>=2s): one load drawing a diagram in the middle of eighty paragraphs.
+test("a row taller than the screen whose Mermaid source line in hand the reader scrolled away from shows its top, not the line, when it changes height", async ({
+  browser,
+}) => {
+  await phase(
+    browser,
+    async () => {
+      await createProject({ key: "MSA", name: "A tall row read from its top" });
+      const issue = await createIssue({
+        project: "MSA",
+        title: "A diagram in the middle of a long text",
+      });
+      const comment = await createComment(issue.key, { body: tallDiagramWords() });
+      return { comment: comment.id, key: issue.key };
+    },
+    async (page, seeded) => {
+      await gotoIssue(page, presetPath(seeded.key, "conversation"));
+      const item = nodeRow(page, seeded.comment).first();
+      const line = item.locator("summary", { hasText: "Mermaid source" });
+      await expect(line, "the comment's row draws no diagram").toBeVisible();
+      await item.focus();
+      await page.keyboard.press("f");
+      await expect(line, "f does not reach the source line").toBeFocused();
+      await page.mouse.move(DESKTOP.width / 2, DESKTOP.height / 2);
+      for (let step = 0; step < 12; step += 1) {
+        await page.mouse.wheel(0, -150);
+        await nextFrames(page);
+      }
+      await expect(line, "the wheel left the source line on screen").not.toBeInViewport();
+      await line.evaluate((summary) => summary.parentElement?.setAttribute("open", ""));
+      await expect(item.locator("pre", { hasText: "Start --> Finish" })).toBeAttached();
+      await nextFrames(page);
+      await nextFrames(page);
+      await expect(
+        line,
+        "the row's change of height took the page to the source line the reader scrolled away from"
+      ).not.toBeInViewport();
+      const top = (await item.boundingBox())?.y ?? Number.NaN;
+      expect(top, "the row's change of height left its top off the screen").toBeGreaterThanOrEqual(
+        0
+      );
+      expect(top, "the row's change of height left its top off the screen").toBeLessThan(
+        DESKTOP.height
+      );
+    }
+  );
 });
 
 // SLOW(>=2s): a view chord is held across a parent-link removal delivered by the live feed.

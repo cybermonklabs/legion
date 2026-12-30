@@ -1,3 +1,4 @@
+import { Menu, MenuItem, MenuPopup, MenuTrigger, PaletteScope } from "@legion/design/ui";
 import {
   type ReactNode,
   type RefObject,
@@ -11,7 +12,7 @@ import {
 import type { IssueDetails } from "../../api/types";
 import { CONTROL_NAME_ATTRIBUTE } from "../../components/MultiSelect";
 import { abortOnReaderAct, claimUnacted } from "../../components/reader-acts";
-import { pageHeaderControl, pageMenu, pageMenuItem } from "../../theme/classes";
+import { pageMenu, pageMenuItem } from "../../theme/classes";
 import { placeInView } from "../doc/readers-place";
 import { assigneeControlName } from "../issue/AssigneeControl";
 import { dueDateControlName, dueDateTextControlName } from "../issue/DueDateControl";
@@ -19,10 +20,10 @@ import { componentsControlName } from "../issue/IssueComponentsLine";
 import { labelsControlName } from "../issue/IssueLabels";
 import { repoControlName, repoTextControlName } from "../issue/RepoControl";
 import { addPriorityControlName } from "../priorities/IssuePriorityLine";
-import { roveFocus } from "../shell/roving";
 import { blockedByControlName } from "./details-names";
 import type { IssueField } from "./IssueFieldForms";
 import { useMarginDrawer } from "./margin-slot";
+import { PageButton } from "./PageButton";
 import { pageChrome } from "./page-structure";
 import { ANSWER_LINES, CONTROL_LABELS } from "./page-words";
 import { PROPERTY_LABELS } from "./property-labels";
@@ -45,37 +46,7 @@ export function IssueAddMenu({
   const [reachable, setReachable] = useState<readonly string[]>([]);
   const drawer = useMarginDrawer();
   const wrapper = useRef<HTMLDivElement>(null);
-  const trigger = useRef<HTMLButtonElement>(null);
-  const menu = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    if (!open) return;
-    menu.current?.querySelector<HTMLElement>('[role="menuitem"]')?.focus();
-    const closeOutside = (event: PointerEvent) => {
-      if (!(event.target instanceof Node) || wrapper.current?.contains(event.target) !== true) {
-        setOpen(false);
-      }
-    };
-    const closeOnEscape = (event: KeyboardEvent) => {
-      if (
-        event.key !== "Escape" ||
-        !(event.target instanceof Node) ||
-        wrapper.current?.contains(event.target) !== true
-      ) {
-        return;
-      }
-      event.preventDefault();
-      event.stopPropagation();
-      trigger.current?.focus();
-      setOpen(false);
-    };
-    document.addEventListener("pointerdown", closeOutside);
-    document.addEventListener("keydown", closeOnEscape, true);
-    return () => {
-      document.removeEventListener("pointerdown", closeOutside);
-      document.removeEventListener("keydown", closeOnEscape, true);
-    };
-  }, [open]);
-
+  const chosen = useRef<AddableField | null>(null);
   const fields = emptyFields(issue);
   const committed = useRef(fields);
   const read = useCallback(() => {
@@ -134,51 +105,42 @@ export function IssueAddMenu({
   }
   return (
     <div className="relative flex shrink-0" ref={wrapper}>
-      <button
-        aria-expanded={open}
-        aria-haspopup="menu"
-        aria-label={CONTROL_LABELS.add}
-        className={pageHeaderControl}
-        onClick={() => setOpen((shown) => !shown)}
-        ref={trigger}
-        type="button"
-        {...pageChrome}
-      >
-        {CONTROL_LABELS.add}
-      </button>
-      {open ? (
-        <div
-          aria-label={CONTROL_LABELS.add}
-          className={`${pageMenu} left-0`}
-          onKeyDown={(event) => {
-            if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
-            event.preventDefault();
-            roveFocus(
-              [...event.currentTarget.querySelectorAll<HTMLElement>('[role="menuitem"]')],
-              event.target instanceof HTMLElement ? event.target : null,
-              event.key === "ArrowDown" ? 1 : -1
-            );
+      <PaletteScope name="page">
+        <Menu
+          onOpenChange={(next) => {
+            if (next) chosen.current = null;
+            setOpen(next);
           }}
-          ref={menu}
-          role="menu"
+          onOpenChangeComplete={(next) => {
+            if (!next) chosen.current?.open();
+          }}
+          open={open}
+          restoreFocusTo={() => (chosen.current === null ? undefined : false)}
         >
-          {entries.map((field) => (
-            <button
-              className={pageMenuItem}
-              key={field.label}
-              onClick={() => {
-                setOpen(false);
-                field.open();
-              }}
-              role="menuitem"
-              type="button"
-              {...pageChrome}
-            >
-              {field.label}
-            </button>
-          ))}
-        </div>
-      ) : null}
+          <MenuTrigger
+            render={<PageButton aria-label={CONTROL_LABELS.add}>{CONTROL_LABELS.add}</PageButton>}
+          />
+          <MenuPopup
+            align="start"
+            aria-label={CONTROL_LABELS.add}
+            className={pageMenu}
+            container={wrapper}
+          >
+            {entries.map((field) => (
+              <MenuItem
+                className={pageMenuItem}
+                key={field.label}
+                onClick={() => {
+                  chosen.current = field;
+                }}
+                {...pageChrome}
+              >
+                {field.label}
+              </MenuItem>
+            ))}
+          </MenuPopup>
+        </Menu>
+      </PaletteScope>
     </div>
   );
 

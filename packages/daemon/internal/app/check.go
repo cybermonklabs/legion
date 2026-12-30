@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/clikit"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/daemon"
+	"github.com/sjawhar/legion/daemon/internal/daemon/intakelimit"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/redact"
@@ -106,7 +107,7 @@ func checkConfig(configPath string, stdout, stderr io.Writer) int {
 	for _, gap := range deployment.OpenFromConfiguration() {
 		_, _ = fmt.Fprintln(stdout, gap.OpenLine())
 	}
-	if line, derived := daemon.IntakeHandlerLimitLine(cfg); derived {
+	if line, derived := intakelimit.IntakeHandlerLimitLine(cfg); derived {
 		_, _ = fmt.Fprintln(stdout, line)
 	}
 	if cfg.Runtime.Name == "kubernetes" {

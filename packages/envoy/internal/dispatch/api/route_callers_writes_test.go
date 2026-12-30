@@ -61,16 +61,15 @@ func callerWrites() map[string]callerRequest {
 	}
 	now := func() string { return time.Now().UTC().Format(time.RFC3339Nano) }
 
-	const reportMount = "PUT /api/v2/issues/{key}/runs/{run}/report"
-	reported := callerTourWrites()[reportMount]
-	add(reportMount, func(t *testing.T, tour *routeTour) callerSend {
+	reported := callerTourWrites()[reportWriteRow]
+	add(reportWriteRow, func(t *testing.T, tour *routeTour) callerSend {
 		t.Helper()
 		made := reported.Setup(t, tour)
 		bound, err := tour.database.Pool.Exec(context.Background(), `update workflow_run_launches set session = $2 where run_id = $1::uuid`, made.Path["run"], tourSession)
 		if err != nil || bound.RowsAffected() != 1 {
 			t.Fatalf("bind the launch of the run %s to %s: %v (%v)", made.Path["run"], tourSession, bound, err)
 		}
-		return callerSend{target: callerFilled(t, strings.TrimPrefix(reportMount, "PUT "), made.Path, nil), body: made.Body}
+		return callerSend{target: callerFilled(t, strings.TrimPrefix(reportWriteRow, "PUT "), made.Path, nil), body: made.Body}
 	})
 	add("POST /api/v2/issues/{key}/notice-comments", func(t *testing.T, tour *routeTour) callerSend {
 		made := tour.issue(t)
@@ -464,6 +463,7 @@ func callerWrites() map[string]callerRequest {
 	onDocument("POST /api/v1/artifacts/{id}/_test/emptied-task", nil)
 	onDocument("POST /api/v1/artifacts/{id}/_test/stored-version", map[string]any{"markdown": "- [x] one\n"})
 	plain("POST /api/v1/artifacts/_test/quiesce", nil)
+	plain("PUT /api/v1/artifacts/_test/version-pass", nil)
 	hook("POST /api/v1/github/_test/age", func(t *testing.T, tour *routeTour, pattern string) callerSend {
 		if _, err := tour.database.Pool.Exec(t.Context(), `
 			insert into github_repository_visibility (repository, repository_id, visibility, generation, validated_at)

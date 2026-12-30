@@ -615,7 +615,6 @@ PublicWrites	PUT /api/v2/issues/{key}/pull-request-attestations/{generation}/{ta
 PublicWrites	PUT /api/v2/issues/{key}/role-holder-session-set	3.18
 PublicWrites	PUT /api/v2/issues/{key}/role-holder-set	2.90
 PublicWrites	PUT /api/v2/issues/{key}/runs/{run}/launches/{number}	1.35
-PublicWrites	PUT /api/v2/issues/{key}/runs/{run}/report	2.91
 PublicWrites	PUT /api/v2/issues/{key}/runs/{run}/report-applications/{receipt}	1.39
 PublicWrites	PUT /api/v2/issues/{key}/runs/{run}/report-returns/{receipt}	1.57
 PublicWrites	PUT /api/v2/issues/{key}/steps/{id}	2.62
@@ -1172,7 +1171,6 @@ Writes	PUT /api/v2/issues/{key}/pull-request-attestations/{generation}/{task}/{a
 Writes	PUT /api/v2/issues/{key}/role-holder-session-set	1.68
 Writes	PUT /api/v2/issues/{key}/role-holder-set	1.99
 Writes	PUT /api/v2/issues/{key}/runs/{run}/launches/{number}	1.45
-Writes	PUT /api/v2/issues/{key}/runs/{run}/report	2.33
 Writes	PUT /api/v2/issues/{key}/runs/{run}/report-applications/{receipt}	1.52
 Writes	PUT /api/v2/issues/{key}/runs/{run}/report-returns/{receipt}	1.74
 Writes	PUT /api/v2/issues/{key}/steps/{id}	2.52

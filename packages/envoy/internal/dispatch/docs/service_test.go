@@ -5579,11 +5579,19 @@ type failingOnceVersionedStore struct {
 	loads atomic.Int32
 }
 
-func (s *failingOnceVersionedStore) Load(ctx context.Context, room string) (persistence.LoadResult, error) {
+func (s *failingOnceVersionedStore) LoadRoom(ctx context.Context, room string) (StoredLoad, error) {
 	if s.loads.Add(1) == 1 {
-		return persistence.LoadResult{}, errors.New("transient load failure")
+		return StoredLoad{}, errors.New("transient load failure")
 	}
-	return s.VersionedStore.Load(ctx, room)
+	return s.VersionedStore.LoadRoom(ctx, room)
+}
+
+func (s *failingOnceVersionedStore) Load(ctx context.Context, room string) (persistence.LoadResult, error) {
+	loaded, err := s.LoadRoom(ctx, room)
+	if err != nil {
+		return persistence.LoadResult{}, err
+	}
+	return loaded.loadResult(), nil
 }
 
 func (s *failingOnceVersionedStore) LoadDocument(ctx context.Context, room string) (LoadedDocument, error) {
@@ -5601,17 +5609,27 @@ type failingVersionedStore struct {
 	respectContext bool
 }
 
-func (s failingVersionedStore) Load(ctx context.Context, room string) (persistence.LoadResult, error) {
+// LoadRoom is where the injection sits: a room's load reads through it (LoadDoc, loadTree), and
+// so does Load, which the reads that build no room make.
+func (s failingVersionedStore) LoadRoom(ctx context.Context, room string) (StoredLoad, error) {
 	if s.respectContext && ctx.Err() != nil {
-		return persistence.LoadResult{}, ctx.Err()
+		return StoredLoad{}, ctx.Err()
 	}
 	if s.loadErr != nil {
-		return persistence.LoadResult{}, s.loadErr
+		return StoredLoad{}, s.loadErr
 	}
 	if s.loadUpdate != nil {
-		return persistence.LoadResult{Update: s.loadUpdate, Version: 1}, nil
+		return StoredLoad{Update: s.loadUpdate, Version: 1}, nil
 	}
-	return s.VersionedStore.Load(ctx, room)
+	return s.VersionedStore.LoadRoom(ctx, room)
+}
+
+func (s failingVersionedStore) Load(ctx context.Context, room string) (persistence.LoadResult, error) {
+	loaded, err := s.LoadRoom(ctx, room)
+	if err != nil {
+		return persistence.LoadResult{}, err
+	}
+	return loaded.loadResult(), nil
 }
 
 func (s failingVersionedStore) DocumentStamp(ctx context.Context, room string) (DocumentStamp, error) {
@@ -6290,12 +6308,20 @@ func evictMidSettle(t *testing.T) (*Service, string) {
 	return service, artifactID
 }
 
+func setSettleFailures(service *Service, room string, failures int) {
+	state := service.room(room)
+	state.mu.Lock()
+	defer state.mu.Unlock()
+	state.settleFailures = failures
+}
+
 // A settlement whose room a close retires between its warm-up and its read of the room, a close
 // that moves no room generation - ygo's idle sweep, the close of the room at its issue's reopen, a
 // repeated close of a record that already reads closed; the test closes the room through ygo
 // (CloseRoom), which moves none - has no room to settle from, and no load of the document follows
 // to arm its settlement again: the timer that ran it was its only arming. It stops short
-// (errRoomReplaced), and its retry warms the room again and settles the document. An eviction
+// (errRoomReplaced), and its retry warms the room again and settles the document. It counts as no
+// failure of the document, so its room does not fail though two settlements failed before. An eviction
 // moves the generation, so its settlement is not retried and the document is left to the reload
 // (TestAnEvictionsOwedSettlementBeforeTheNextWritesCommitLosesNoEdit).
 // If this test fails because it is brittle, delete it.
@@ -6313,6 +6339,7 @@ func TestASettlementWhoseRoomACloseRetiredBeforeItsReadIsArmedAgain(t *testing.T
 		if room != artifactID || !closed.CompareAndSwap(false, true) {
 			return
 		}
+		setSettleFailures(service, room, maxSettleFailures-1)
 		if err := service.srv.CloseRoom(room, true); err != nil {
 			t.Errorf("close the room between the settlement's warm-up and its read: %v", err)
 		}

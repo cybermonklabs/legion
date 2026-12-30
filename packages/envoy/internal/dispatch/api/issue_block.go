@@ -27,6 +27,7 @@ const (
 	issueFactAdvance
 	issueFactAdvanceRevision
 	issueFactRankRevision
+	issueFactCancelledClose
 	issueFactOwner
 	issueFactOwnerComponent
 	issueFactProjectRepo
@@ -73,6 +74,13 @@ var issueFactReads = [issueFactCount]issueFactRead{
 	issueFactRankRevision: {
 		places: `k.place`, number: `r.revision`,
 		from: `listed k join delivery_rank_issue_revisions r on r.issue_key = k.key`,
+	},
+	issueFactCancelledClose: {
+		places: `k.place`, number: `c.seq`,
+		from: `listed k join events c on c.issue_key = k.key and c.type = 'issue.closed' and c.payload #>> '{close,disposition}' = 'cancelled'
+			where not exists (
+				select from events later where later.issue_key = c.issue_key and later.type = 'issue.closed' and later.seq > c.seq
+			)`,
 	},
 	issueFactOwner: {
 		first: `ic.issue_key`, second: `ic.mode`, optional: `ic.reason`,
@@ -311,6 +319,12 @@ func (run *issueRun) fill(place int, project string, row *issueSummaryRow) {
 		rankRevision = ranks.number[at]
 	}
 	row.issue.RankRevision = &rankRevision
+	if row.issue.Status == "done" {
+		closes := &facts[issueFactCancelledClose]
+		for _, at := range closes.at(place) {
+			row.issue.CancelledCloseSeq = closes.number[at]
+		}
+	}
 }
 
 var issueRowsQuery = `select i.key, i.project_key, i.title, i.status, i.priority, i.rank, i.labels, i.parent_key,

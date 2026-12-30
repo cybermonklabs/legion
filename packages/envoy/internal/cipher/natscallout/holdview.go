@@ -39,7 +39,15 @@ func (v *HoldView) phase(ctx context.Context) (natsgrant.OperatorPhase, error) {
 	if v == nil {
 		return natsgrant.OperatorPhaseReleased, nil
 	}
-	phase, err := v.verified(ctx)
+	reading := v.metrics.Reading(ctx, ReadStopRecord)
+	row, found, err := v.read(ctx)
+	if err != nil {
+		reading("", err)
+		v.metrics.holdReading(true)
+		return "", err
+	}
+	phase, result, err := v.verified(row, found)
+	reading(result, nil)
 	v.metrics.holdReading(err != nil)
 	if err != nil {
 		return "", err
@@ -47,26 +55,22 @@ func (v *HoldView) phase(ctx context.Context) (natsgrant.OperatorPhase, error) {
 	return phase, nil
 }
 
-func (v *HoldView) verified(ctx context.Context) (natsgrant.OperatorPhase, error) {
-	row, found, err := v.read(ctx)
-	switch {
-	case err != nil:
-		return "", err
-	case !found:
-		return "", errNoHoldRow
+func (v *HoldView) verified(row natshold.Reading, found bool) (natsgrant.OperatorPhase, ReadResult, error) {
+	if !found {
+		return "", NoRow, errNoHoldRow
 	}
 	phase := natsgrant.OperatorPhase(row.Phase)
 	switch phase {
 	case natsgrant.OperatorPhaseReleased, natsgrant.OperatorPhasePrepare, natsgrant.OperatorPhaseHeld:
 	default:
-		return "", errors.New("natscallout: the writer hold's row holds a phase none of the three")
+		return "", BadRow, errors.New("natscallout: the writer hold's row holds a phase none of the three")
 	}
 	lines := signedrecord.HoldRow(row.Gen, row.Phase, row.HoldID, row.SignedAt)
 	if err := signedrecord.Verify(v.keys, row.Sig, lines); err != nil {
-		return "", fmt.Errorf("natscallout: the writer hold's row at gen %d: %w", row.Gen, err)
+		return "", BadRow, fmt.Errorf("natscallout: the writer hold's row at gen %d: %w", row.Gen, err)
 	}
 	if err := v.floor.Accept(row.Gen, row.SignedAt, lines); err != nil {
-		return "", fmt.Errorf("natscallout: the writer hold's row: %w", err)
+		return "", BadRow, fmt.Errorf("natscallout: the writer hold's row: %w", err)
 	}
-	return phase, nil
+	return phase, ReadOK, nil
 }

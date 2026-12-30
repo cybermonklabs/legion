@@ -1,7 +1,17 @@
 ---
 title: Dispatch identity
 parent: dispatch-server
-depends_on: {envoy-listener: build, dispatch-lib: build, dispatch-platform: build, dispatch-projects: build}
+depends_on:
+  clock: build
+  contracts: build
+  dispatch-auth: build
+  dispatch-lib: build
+  dispatch-platform: build
+  dispatch-projects: build
+  dispatch-store: build
+  envoy: build
+  envoy-listener: build
+  weborigin: build
 paths:
   - packages/envoy/internal/dispatch/identity
   - packages/envoy/internal/dispatch/cipher
@@ -10,4 +20,11 @@ paths:
   - packages/envoy/internal/dispatch/api/apicode/identity_conditions.go
   - packages/envoy/dispatchwire/identity
   - packages/envoy/dispatchwire/events/identity.go
+  - packages/envoy/cmd/dispatch/settings_identity.go
+  - packages/envoy/cmd/dispatch/settings_auth.go
+  - packages/envoy/cmd/dispatch/settings_identity_test.go
+  - packages/envoy/cmd/dispatch/settings_auth_test.go
+  - packages/envoy/internal/dispatch/api/deps_identity.go
+  - packages/envoy/internal/dispatch/api/testserver_identity_test.go
+  - packages/envoy/cmd/dispatch/signin.go
 ---
