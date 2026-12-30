@@ -81,10 +81,7 @@ function buttonInPage(): HTMLElement {
 for (const [where, anchorOf] of Object.entries({
   "in the page but not drawn": () => ({ current: buttonInPage() }),
   "not in the page": () => ({ current: null }),
-  "the missing element of a place": () => ({
-    contextElement: undefined,
-    getBoundingClientRect: () => new DOMRect(),
-  }),
+  "missing from the function that names it": () => () => null,
 })) {
   test(`a popover opened by code whose button is ${where} draws nothing, leaves the focus where it is and says that it closes`, async () => {
     const seen = openedByCode(anchorOf());
@@ -103,8 +100,17 @@ test("a popover whose button is drawn one frame after it opens still opens, with
   expect(seen).toEqual(["drawn", "focus left"]);
 });
 
-test("a popover at a place that names no button opens there, with the focus in it", async () => {
-  const seen = openedByCode({ getBoundingClientRect: () => new DOMRect(10, 10, 0, 0) });
-  await waitFor(() => expect(focusInPanel()).toBe(true));
-  expect(seen).toEqual(["drawn", "focus left"]);
-});
+test.each([
+  ["without a contextElement", {}],
+  ["with an undefined contextElement", { contextElement: undefined }],
+])(
+  "a popover at a place %s names no button and opens there, with the focus in it",
+  async (_, named) => {
+    const seen = openedByCode({
+      ...named,
+      getBoundingClientRect: () => new DOMRect(10, 10, 0, 0),
+    });
+    await waitFor(() => expect(focusInPanel()).toBe(true));
+    expect(seen).toEqual(["drawn", "focus left"]);
+  }
+);

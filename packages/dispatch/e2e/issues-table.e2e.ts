@@ -2216,7 +2216,7 @@ test("the issues table box makes no unnamed Tab stop @firefox", async ({ browser
   }
 });
 
-test("with a touch screen of 1280 px a finger on the right edge of a heading's sort button sorts, also where the column's name fills its room, and one 21 px left or right of the middle of its funnel opens the filter, also beside the strip that resizes the column", async ({
+test("with a touch screen of 1280 px a finger on the right edge of a heading's sort button sorts, also where the column's name fills its room, one 21 px left or right of the middle of its funnel opens the filter, also beside the strip that resizes the column, and a sorted column shows its whole name", async ({
   browser,
 }) => {
   await createPriority({ owner: "alice", title: "Heading row" });
@@ -2246,6 +2246,17 @@ test("with a touch screen of 1280 px a finger on the right edge of a heading's s
     );
     expect(reached.filter(({ near }) => near).length).toBeGreaterThan(0);
     expect(reached.filter(({ funnel, sort }) => !funnel || !sort)).toEqual([]);
+    for (const column of ["order", "title", "owner", "in-flight", "waiting", "newest"]) {
+      const heading = page.locator(`th[data-column="${column}"]`);
+      const sort = heading.locator('button[title^="Sort"]');
+      if ((await heading.getAttribute("aria-sort")) === null) await sort.click();
+      await expect(heading).toHaveAttribute("aria-sort", /ending$/);
+      const short = await sort.evaluate((button) => {
+        const words = [...button.children].find((part) => !/^[▲▼]?$/.test(part.textContent));
+        return words === undefined ? undefined : words.scrollWidth - words.clientWidth;
+      });
+      expect(short, { message: `${column}: px that its sorted name lacks` }).toBe(0);
+    }
   } finally {
     await context.close();
   }

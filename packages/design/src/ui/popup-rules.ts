@@ -9,11 +9,10 @@ type Anchor = Popover.Positioner.Props["anchor"];
 const FRAMES_TO_BE_DRAWN = 2;
 
 function namedButton(anchor: Anchor): Element | null | undefined {
+  if (anchor === undefined || anchor === null) return undefined;
   const given = typeof anchor === "function" ? anchor() : anchor;
-  if (given === undefined || given === null) return undefined;
-  const place = "current" in given ? given.current : given;
-  if (place === null || place instanceof Element) return place;
-  return "contextElement" in place ? (place.contextElement ?? null) : undefined;
+  const place = given !== null && "current" in given ? given.current : given;
+  return place === null || place instanceof Element ? place : place.contextElement;
 }
 
 function triggerOf(positioner: HTMLElement): Element | null {

@@ -27,7 +27,7 @@ export function WaitingPanel({
   ...place
 }: WaitingPlace &
   Pick<PanelPopoverProps, "focusOnOpen" | "heldFocus" | "id" | "label">): ReactNode {
-  const { box, props } = useWaitingPanel(place, { loading: true });
+  const { box, props, waits } = useWaitingPanel(place, { loading: true });
   const { anchorRef } = place;
   const [late, setLate] = useState(false);
   const [failure, setFailure] = useState<Failure>();
@@ -63,6 +63,7 @@ export function WaitingPanel({
       {...(focusOnOpen ? WAITING_MARK : undefined)}
       className={`w-[294px] ${seen ? "" : "pointer-events-none opacity-0"} ${failure === undefined ? "p-3" : "border-0 p-0!"}`}
       id={id}
+      waits={waits}
     >
       <ErrorBoundary region={label === undefined ? "this panel" : `the ${label} panel`}>
         <Words failure={failure} late={late} />

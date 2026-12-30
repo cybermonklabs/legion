@@ -56,8 +56,8 @@ export function PanelPopoverBody({
   const [popup, setPopup] = useState<HTMLDivElement | null>(null);
   const { hold, inner } = usePanelNesting(popup, anchorRef, () => onOpenChange(false, "dialog"));
   const putAt = useRef<DOMRect | null>(null);
-  const place = useMemo(
-    () => ({
+  const place = useMemo(() => {
+    const kept = {
       get contextElement() {
         return anchorRef.current ?? undefined;
       },
@@ -65,9 +65,9 @@ export function PanelPopoverBody({
         putAt.current ??= anchorRef.current?.getBoundingClientRect() ?? new DOMRect();
         return putAt.current;
       },
-    }),
-    [anchorRef]
-  );
+    };
+    return () => (anchorRef.current === null ? null : kept);
+  }, [anchorRef]);
   useLayoutEffect(() => {
     if (popup === null || !staysPut) return;
     const letGo = ({ target }: Event) => {
@@ -96,7 +96,7 @@ export function PanelPopoverBody({
     (chosen ?? first).focus({ preventScroll: true });
   }, [heldFocus, popup]);
   const change: PopoverProps["onOpenChange"] = (next, details) => {
-    const { event, reason } = details;
+    const { anchorGone, event, reason } = details;
     const { target } = event;
     const holds = (box: RefObject<HTMLElement | null>) =>
       target instanceof Node && box.current?.contains(target) === true;
@@ -117,10 +117,9 @@ export function PanelPopoverBody({
     }
     if (popup?.contains(document.activeElement) || (escaped && escapeAnywhere))
       returnFocusRef.current?.focus();
-    const gone = (anchorRef.current?.getClientRects().length ?? 0) === 0;
     onOpenChange(
       next,
-      escaped ? "escape" : reason === "outside-press" ? "press" : gone ? "gone" : "tab"
+      escaped ? "escape" : reason === "outside-press" ? "press" : anchorGone ? "gone" : "tab"
     );
   };
   return (

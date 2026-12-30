@@ -19,14 +19,20 @@ import { usePaletteMark } from "./PaletteScope";
 import { useAnchorWatch, useFocusShown } from "./popup-rules";
 
 const PopoverState = createContext<{
-  close: () => void;
+  close: (why?: "anchor gone") => void;
   finalFocus?: BasePopover.Popup.Props["finalFocus"];
   open: boolean;
   tabLeavesTo: "next" | "trigger";
 }>({ close: () => {}, open: false, tabLeavesTo: "next" });
 
-export type PopoverChangeEventDetails = BasePopover.Root.ChangeEventDetails;
-export type PopoverProps<Payload = unknown> = BasePopover.Root.Props<Payload> & {
+export type PopoverChangeEventDetails = BasePopover.Root.ChangeEventDetails & {
+  readonly anchorGone: boolean;
+};
+export type PopoverProps<Payload = unknown> = Omit<
+  BasePopover.Root.Props<Payload>,
+  "onOpenChange"
+> & {
+  onOpenChange?: (open: boolean, details: PopoverChangeEventDetails) => void;
   restoreFocusTo?: RestoreFocus;
   tabLeavesTo?: "next" | "trigger";
 };
@@ -45,7 +51,12 @@ export function Popover<Payload = unknown>({
   const finalFocus = usePopupFinalFocus(open, restoreFocusTo);
   const ownActions = useRef<BasePopover.Root.Actions | null>(null);
   const actions = actionsRef ?? ownActions;
-  const close = () => actions.current?.close();
+  const anchorGone = useRef(false);
+  const close = (why?: "anchor gone") => {
+    anchorGone.current = why !== undefined;
+    actions.current?.close();
+    anchorGone.current = false;
+  };
   return (
     <PopoverState.Provider value={{ close, finalFocus, open, tabLeavesTo }}>
       <BasePopover.Root
@@ -58,7 +69,7 @@ export function Popover<Payload = unknown>({
             details.allowPropagation();
             return;
           }
-          onOpenChange?.(next, details);
+          onOpenChange?.(next, Object.assign(details, { anchorGone: anchorGone.current }));
           if (!details.isCanceled && controlledOpen === undefined) setOpen(next);
         }}
       />
@@ -126,7 +137,7 @@ export function PopoverPopup({
   const placement = usePopupLayer(container);
   const { close, finalFocus, open, tabLeavesTo } = useContext(PopoverState);
   const [positioner, setPositioner] = useState<HTMLDivElement | null>(null);
-  const button = useAnchorWatch(positioner, open, anchor, close);
+  const button = useAnchorWatch(positioner, open, anchor, () => close("anchor gone"));
   useFocusShown(positioner);
   const leaveByTab = (event: FocusEvent<HTMLElement>) => {
     const { currentTarget, relatedTarget } = event;

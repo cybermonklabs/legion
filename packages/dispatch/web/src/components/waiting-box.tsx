@@ -168,6 +168,7 @@ export function useWaitingPanel(
   const onPointerDown = ({ target }: ReactPointerEvent) => focusPanelOnPress(box, target);
   return {
     box,
-    props: { [PANEL_ATTRIBUTE]: "", onKeyDown, onPointerDown, ref: setBox, tabIndex: -1, waits },
+    props: { [PANEL_ATTRIBUTE]: "", onKeyDown, onPointerDown, ref: setBox, tabIndex: -1 },
+    waits,
   };
 }

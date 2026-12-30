@@ -482,32 +482,35 @@ for (const when of ["before", "after"] as const) {
     }
   });
 
-  for (const [button, later] of [
-    ["is not drawn", false],
-    ["is drawn one frame later", true],
-  ] as const) {
-    test(`a list opened ${when} the code has come by a key while its button ${button} ${later ? "opens with the focus in it" : "closes before it takes the focus"}`, async () => {
-      const closings: ListClosing[] = [];
-      const user = await drawPage(closings, { by: "a key elsewhere", focusOnOpen: true });
-      const row = screen.getByText("Row").parentElement as HTMLElement;
-      const elsewhere = screen.getByRole("button", { name: "Elsewhere" });
-      act(() => elsewhere.focus());
-      row.getClientRects = () => [] as unknown as DOMRectList;
-      focused.length = 0;
-      document.addEventListener("focusin", pageFocus);
-      if (later) requestAnimationFrame(() => Reflect.deleteProperty(row, "getClientRects"));
-      await user.keyboard("a");
-      if (later) {
-        await waitFor(() => expect(searchPeople()).toHaveFocus());
-        expect(closings).toEqual([]);
-        return;
-      }
-      await waitFor(() => expect(closings).toEqual(["gone"]));
-      expect(screen.queryByRole("combobox")).toBeNull();
-      expect(focused).toEqual([]);
-      expect(elsewhere).toHaveFocus();
-    });
+  async function openWhileItsButtonIsNotDrawn(closings: ListClosing[]) {
+    const user = await drawPage(closings, { by: "a key elsewhere", focusOnOpen: true });
+    const row = screen.getByText("Row").parentElement as HTMLElement;
+    const elsewhere = screen.getByRole("button", { name: "Elsewhere" });
+    act(() => elsewhere.focus());
+    row.getClientRects = () => [] as unknown as DOMRectList;
+    focused.length = 0;
+    document.addEventListener("focusin", pageFocus);
+    return { elsewhere, press: () => user.keyboard("a"), row };
   }
+
+  test(`a list opened ${when} the code has come by a key while its button is not drawn closes before it takes the focus`, async () => {
+    const closings: ListClosing[] = [];
+    const { elsewhere, press } = await openWhileItsButtonIsNotDrawn(closings);
+    await press();
+    await waitFor(() => expect(closings).toEqual(["gone"]));
+    expect(screen.queryByRole("combobox")).toBeNull();
+    expect(focused).toEqual([]);
+    expect(elsewhere).toHaveFocus();
+  });
+
+  test(`a list opened ${when} the code has come by a key one frame before its button is drawn opens with the focus in it`, async () => {
+    const closings: ListClosing[] = [];
+    const { press, row } = await openWhileItsButtonIsNotDrawn(closings);
+    requestAnimationFrame(() => Reflect.deleteProperty(row, "getClientRects"));
+    await press();
+    await waitFor(() => expect(searchPeople()).toHaveFocus());
+    expect(closings).toEqual([]);
+  });
 
   test(`a list opened ${when} the code has come closes on a press in the control elsewhere that gets the focus back`, async () => {
     const closings: ListClosing[] = [];

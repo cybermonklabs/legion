@@ -21,7 +21,7 @@ export function EarlyList({
   onScroll,
   ...place
 }: EarlyListProps): ReactNode {
-  const { box, props } = useWaitingPanel(place, { loading: false });
+  const { box, props, waits } = useWaitingPanel(place, { loading: false });
   const { anchorRef, returnFocusRef = anchorRef } = place;
   useEffect(() => {
     loadPanelParts().catch(() => {});
@@ -49,6 +49,7 @@ export function EarlyList({
       id={id}
       onScroll={onScroll}
       role={dialog ? "dialog" : undefined}
+      waits={waits}
     >
       {children}
     </WaitingBox>

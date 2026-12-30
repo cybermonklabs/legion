@@ -88,6 +88,15 @@ export function headingOf<Row>(
   return columns.get(id)?.group?.(row) ?? "";
 }
 
+const FUNNEL_ROOM = 8;
+
+export const withFunnelRoom = <Row>(columns: readonly TableColumn<Row>[]): TableColumn<Row>[] =>
+  columns.map((column) =>
+    hasFilter(column)
+      ? { ...column, min: column.min + FUNNEL_ROOM, size: column.size + FUNNEL_ROOM }
+      : column
+  );
+
 export function tableLayout<Row>(
   columns: readonly TableColumn<Row>[],
   flexible: string,
