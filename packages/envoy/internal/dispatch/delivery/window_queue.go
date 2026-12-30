@@ -98,7 +98,7 @@ func (r *WindowReconcile) readWindowQueue(ctx context.Context, repo windowRepo, 
 			} `json:"repository"`
 		}
 		started, err := r.query(ctx, repo, `query($owner:String!,$name:String!,$cursor:String){repository(owner:$owner,name:$name){nameWithOwner isPrivate defaultBranchRef{name target{oid}} mergeQueue{entries(first:100,after:$cursor){pageInfo{hasNextPage endCursor} nodes{headCommit{oid} position state pullRequest{number headRefOid}}}}}rateLimit{cost}}`,
-			map[string]any{"owner": repo.owner, "name": repo.name, "cursor": cursor}, &data, cost)
+			windowPageVariables{Owner: repo.owner, Name: repo.name, Cursor: cursor}, &data, cost)
 		if err != nil {
 			return read, err
 		}
@@ -308,7 +308,8 @@ type windowQueueReadEntry struct {
 	Position int    `json:"position"`
 }
 
-const queueReadRetention = 30 * 24 * time.Hour
+// MergeBotRecordRetention is the age limit for queue reads and eligible merge-bot proposals.
+const MergeBotRecordRetention = 30 * 24 * time.Hour
 
 func recordQueueRead(ctx context.Context, tx pgx.Tx, repo string, started time.Time, entries []windowQueueEntry) error {
 	groups := []windowQueueReadGroup{}
@@ -328,6 +329,6 @@ func recordQueueRead(ctx context.Context, tx pgx.Tx, repo string, started time.T
 		return err
 	}
 	_, err := tx.Exec(ctx, `delete from merge_bot_queue_reads where repo = $1 and read_at < $2::timestamptz - $3::interval`,
-		repo, started, queueReadRetention)
+		repo, started, MergeBotRecordRetention)
 	return err
 }

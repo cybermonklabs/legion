@@ -7,6 +7,8 @@ import (
 
 	"sync/atomic"
 	"time"
+
+	"github.com/sjawhar/envoy/dispatchwire"
 )
 
 var errLiveSocketClosed = errors.New("dispatch: the live socket closed")
@@ -36,8 +38,8 @@ func (exit *NatsExitWait) Arm(deadline time.Time) {
 }
 
 type LiveKind struct {
-	Resumes bool                                                                                                                               `json:"-" dispatch:"private"`
-	Start   func(ctx context.Context, stream LiveStreamer, sub string, view LiveView, resume *EventsLiveResume) (LiveSubscription, *LiveError) `json:"-" dispatch:"private"`
+	Resumes bool                                                                                                                                            `json:"-" dispatch:"private"`
+	Start   func(ctx context.Context, stream LiveStreamer, sub string, view LiveView, resume *EventsLiveResume) (LiveSubscription, *dispatchwire.LiveError) `json:"-" dispatch:"private"`
 }
 
 type LiveSub struct {
