@@ -453,6 +453,7 @@ BROWSER_REAL_GROUPS = [
             "e2e/decisions-view-defect-one.e2e.ts",
             "e2e/doc.e2e.ts",
             "e2e/project.e2e.ts",
+            "e2e/zz-shots.e2e.ts",
         ],
     },
     {
