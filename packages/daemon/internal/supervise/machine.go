@@ -94,6 +94,7 @@ type Claim struct {
 	EndedWork                    EndedWork
 	EndKeptTask                  bool
 	ProjectReleaseStopped        bool
+	BootRelaunchOwed             bool `json:"-"`
 	ServingGeneration            uint64
 	GivenEntry                   int64
 	ServedEntry                  int64
@@ -630,7 +631,6 @@ type Machine struct {
 	stopUnconfirmed       bool
 	relaunch              *waitingRelaunch
 	launchCheckWaiting    bool
-	bootRelaunchOwed      bool
 	bootReleaseRefused    bool
 	startMu               sync.Mutex
 	cancelStart           context.CancelCauseFunc
@@ -943,9 +943,6 @@ func (m *Machine) handle(ctx context.Context, ev Event, read func(), launched ch
 	if carried := carriedPlace(ev); carried != nil {
 		defer m.leaveUntaken(carried)
 	}
-	if request, ok := ev.(RequestSpawn); ok && request.Unfinished {
-		defer func() { m.bootRelaunchOwed = false }()
-	}
 	defer func() {
 		if m.refusal != nil && !errors.Is(err, m.refusal.err) {
 			err = errors.Join(err, m.refusal.err)
@@ -1093,6 +1090,7 @@ func (m *Machine) AdoptTaskProcess(ctx context.Context, generation uint64, loc r
 		m.claim.WorkingRepository = &repo
 	}
 	m.claim.Locator, m.claim.State = &loc, StateLaunching
+	m.claim.BootRelaunchOwed = false
 	m.armBoot()
 	return m.persist(ctx)
 }
@@ -1460,26 +1458,30 @@ func (m *Machine) releaseUnfinishedLaunch(ctx context.Context, check func(contex
 	if err := m.rereadWait(); err != nil {
 		return false, err
 	}
-	if !m.claim.UnfinishedLaunch() || m.launchMet() {
+	requeued := check == nil && m.claim.State == StateQueued && m.claim.BootRelaunchOwed &&
+		m.claim.Locator == nil && !m.claim.StopHolds() && !m.claim.Over
+	if m.launchMet() || !requeued && !m.claim.UnfinishedLaunch() {
 		return false, nil
 	}
 	if until, waits := m.writesWait(); waits {
 		return false, writesHeldUntil(until)
+	}
+	if requeued && m.rowState == StateQueued {
+		return true, nil
 	}
 	if check != nil {
 		if unbound, err := check(ctx); !unbound || err != nil {
 			return false, err
 		}
 	}
-	restored := m.claim.State
-	m.claim.State = StateQueued
+	state, owed := m.claim.State, m.claim.BootRelaunchOwed
+	m.claim.State, m.claim.BootRelaunchOwed = StateQueued, check == nil || owed
 	if err := m.persist(ctx); err != nil && writeFailureOf(err) == WriteRefused {
-		m.claim.State = restored
+		m.claim.State, m.claim.BootRelaunchOwed = state, owed
 		m.bootReleaseRefused = true
 		return false, err
 	}
 	m.bootReleaseRefused = false
-	m.bootRelaunchOwed = true
 	return true, nil
 }
 
@@ -1761,12 +1763,12 @@ func (m *Machine) SignOffLaunchOwed() bool {
 	if !c.SignOffMarked() || !slices.Contains(unready, c.State) {
 		return false
 	}
-	return c.State != StateQueued || p.bootRelaunchOwed
+	return c.State != StateQueued || c.BootRelaunchOwed
 }
 
 func (m *Machine) BootRelaunchOwed() bool {
-	p := m.view.Load()
-	return p.bootRelaunchOwed || p.Claim.UnfinishedLaunch()
+	c := m.Published()
+	return c.BootRelaunchOwed || c.UnfinishedLaunch()
 }
 
 func (m *Machine) WaitingWake() *WaitingWake {
@@ -1829,8 +1831,7 @@ func StoredClaim(c Claim) Claim {
 }
 
 func (m *Machine) publish() {
-	view := &publishedView{ClaimView: ClaimView{Claim: m.current(), Stopping: m.stopping},
-		bootRelaunchOwed: m.bootRelaunchOwed}
+	view := &publishedView{ClaimView: ClaimView{Claim: m.current(), Stopping: m.stopping}}
 	if w := m.pacedWake(); w != nil {
 		view.place, view.WakeWaiting = w.place, &WakeWaiting{Kind: w.kind}
 	} else if m.waitsOutLaunchFailures() {
@@ -1852,11 +1853,10 @@ func (m *Machine) pacedWake() *wake {
 
 type publishedView struct {
 	ClaimView
-	place            *wakepace.Place
-	until            time.Time
-	registration     RegistrationWatch
-	watching         bool
-	bootRelaunchOwed bool
+	place        *wakepace.Place
+	until        time.Time
+	registration RegistrationWatch
+	watching     bool
 }
 
 func (p *publishedView) due() time.Time {
@@ -2388,7 +2388,7 @@ func relaunchAfterReport(m *Machine, ctx context.Context, ev Event) error {
 }
 
 func (m *Machine) startLeftWhileParked(ctx context.Context, kind WakeKind, again func(context.Context) error) (bool, error) {
-	if m.claim.Locator != nil || (m.claim.State != StateLaunching && !m.bootRelaunchOwed) {
+	if m.claim.Locator != nil || (m.claim.State != StateLaunching && !m.claim.BootRelaunchOwed) {
 		return false, nil
 	}
 	start := m.claim.Start
@@ -2686,7 +2686,7 @@ func (m *Machine) stopLetGo(ctx context.Context, waitsFor string) {
 }
 
 func (m *Machine) writeTry(starting context.Context, l launchTry, waited bool) (token string, err error) {
-	m.claim.State = StateLaunching
+	m.claim.State, m.claim.BootRelaunchOwed = StateLaunching, false
 	m.claim.StartOwedSince = m.claim.OwedStartSince()
 	m.claim.Generation++
 	m.claim.NativeTaskStartBinding = l.nativeTaskStartBinding
@@ -3598,6 +3598,7 @@ func (m *Machine) fail(ctx context.Context, cause FailureCause, why string) erro
 
 func (m *Machine) persistFailedClaim(ctx context.Context, cause FailureCause, why string) error {
 	m.claim.State, m.claim.Failure = StateFailed, why
+	m.claim.BootRelaunchOwed = false
 	m.claim.FailureCause, m.claim.FailedAt = cause, m.deps.Clock.Now()
 	m.claim.PendingCause = ""
 	m.claim.endSignOffMark()

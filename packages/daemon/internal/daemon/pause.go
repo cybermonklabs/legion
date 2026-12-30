@@ -138,13 +138,25 @@ func (p *projectPause) launchOwed(ctx context.Context, c supervise.Claim, pauseI
 		if err != nil {
 			return err
 		}
-		if held.Ended() {
-			return fmt.Errorf("pause %d of %s: %w", pauseID, c.Token, supervise.ErrPauseEnded)
-		}
-		if err := store.OwePauseLaunchTx(ctx, tx, held, pauseStopClaimOf(c), p.now().UTC()); err != nil {
+		added, err := store.OwePauseLaunchTx(ctx, tx, held, pauseStopClaimOf(c), p.now().UTC())
+		if err != nil {
 			return err
 		}
-		return write(ctx)
+		if err := write(ctx); err != nil || !held.Ended() || !added {
+			return err
+		}
+		late, err := store.QueueLatePauseLaunchTx(ctx, tx, held, c.Token, pause.OwedStartRow)
+		if err != nil || late == nil {
+			return err
+		}
+		pg.OnCommit(ctx, func() {
+			if late.Recorded {
+				p.workflow.wakeOutbox(late.Issue, record.OutboxKindSupervise)
+			} else {
+				p.launchOwedWithNoStartRow(held, []store.PauseLaunch{*late})
+			}
+		})
+		return nil
 	})
 }
 

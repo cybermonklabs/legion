@@ -98,23 +98,26 @@ func (s *Store) EndPauseStop(ctx context.Context, pause int64, token claim.Token
 	return ended, nil
 }
 
-// OwePauseLaunchTx records that the pause held owes the claim of stop its launch at the pause's end: it
-// ends the claim's open stop of the pause as stopped, marks its stopped stop, or writes a stopped stop
-// when the pause holds none.
-func OwePauseLaunchTx(ctx context.Context, tx pgx.Tx, held Pause, stop PauseStopClaim, at time.Time) error {
+// OwePauseLaunchTx records a launch owed by a pause's stop and reports whether it added the obligation.
+// It ends the open stop, marks the stopped stop, or records a stopped stop when the pause holds none.
+func OwePauseLaunchTx(ctx context.Context, tx pgx.Tx, held Pause, stop PauseStopClaim, at time.Time) (bool, error) {
 	if err := validPauseStopClaim(stop); err != nil {
-		return err
+		return false, err
 	}
 	var id int64
 	var end string
-	err := tx.QueryRow(ctx, `select id, coalesce(ended_as, '') from project_pause_stops
-		where pause_id = $1 and claim = $2 order by id desc limit 1`, held.ID, string(stop.Claim)).Scan(&id, &end)
+	var owed bool
+	err := tx.QueryRow(ctx, `select id, coalesce(ended_as, ''), launch_owed from project_pause_stops
+		where pause_id = $1 and claim = $2 order by id desc limit 1`, held.ID, string(stop.Claim)).Scan(&id, &end, &owed)
 	switch {
 	case err != nil && !errors.Is(err, pgx.ErrNoRows):
 	case err == nil && end == "":
 		_, err = tx.Exec(ctx, `update project_pause_stops set ended_at = $2, ended_as = $3, launch_owed = true where id = $1`,
 			id, at, string(PauseStopStopped))
 	case err == nil && PauseStopEnd(end) == PauseStopStopped:
+		if owed {
+			return false, nil
+		}
 		_, err = tx.Exec(ctx, `update project_pause_stops set launch_owed = true where id = $1`, id)
 	default:
 		_, err = tx.Exec(ctx, `insert into project_pause_stops (pause_id, project, claim, issue, role, asked_at, ended_at, ended_as, launch_owed)
@@ -122,9 +125,9 @@ func OwePauseLaunchTx(ctx context.Context, tx pgx.Tx, held Pause, stop PauseStop
 			held.ID, held.Project, string(stop.Claim), stop.Issue, string(stop.Role), at, string(PauseStopStopped))
 	}
 	if err != nil {
-		return fmt.Errorf("record that pause %d owes %s its launch: %w", held.ID, stop.Claim, err)
+		return false, fmt.Errorf("record that pause %d owes %s its launch: %w", held.ID, stop.Claim, err)
 	}
-	return nil
+	return true, nil
 }
 
 // PauseLaunch is the launch an ended pause owes a worker whose stop recorded launch_owed. Recorded
@@ -139,18 +142,16 @@ type PauseLaunch struct {
 	Recorded   bool
 }
 
-func pauseLaunchesTx(ctx context.Context, tx pgx.Tx, pause int64) ([]PauseLaunch, error) {
-	if err := treelock.ProjectRead(ctx); err != nil {
-		return nil, err
-	}
+func pauseLaunchesTx(ctx context.Context, tx pgx.Tx, pause int64, only claim.Token) ([]PauseLaunch, error) {
 	rows, err := tx.Query(ctx, `select distinct on (s.claim) s.claim, s.issue, s.role, s.project, i.key is not null,
 			coalesce(i.tree, ''), coalesce(i.generation, 0), coalesce(i.tree_generation, 0)
 		from project_pause_stops s
 		join claims c on c.token = s.claim
 		left join issues i on i.key = s.issue
 		where s.pause_id = $1 and s.ended_as = $2 and s.launch_owed and s.issue <> ''
-			and not c.over and not (c.stopped_start_row <> 0 and c.last_start_row <= c.stopped_start_row)
-		order by s.claim, s.id`, pause, string(PauseStopStopped))
+			and ($3 = '' or s.claim = $3)
+			and not c.over and not (c.stopped_start_row <> 0 and c.last_start_row <= greatest(c.stopped_start_row, 0))
+		order by s.claim, s.id`, pause, string(PauseStopStopped), string(only))
 	if err != nil {
 		return nil, fmt.Errorf("read the launches pause %d owes: %w", pause, err)
 	}

@@ -222,12 +222,13 @@ type PodUpdateSignalled struct {
 }
 
 type RequestSpawn struct {
-	Claim       claim.Token
-	Exempt      bool
-	Start       StartWork
-	Readmission Readmission
-	Unfinished  bool
-	Place       *wakepace.Place
+	Claim                claim.Token
+	Exempt               bool
+	Start                StartWork
+	Readmission          Readmission
+	Unfinished           bool
+	UnfinishedGeneration uint64
+	Place                *wakepace.Place
 }
 
 type RequestRegister struct {
@@ -871,7 +872,9 @@ func fillTable(t *builder) {
 		[]ClaimState{StateQueued}, StateLaunching, StateShimConnected, StateRegistered, StateReady, StateIdle)
 	t.row(onEnd, "a claim in a turn or a compaction is not ended, since the end cuts off no turn, unless no process stands behind the claim: that one is ended here", endSession,
 		[]ClaimState{StateQueued}, StateWorking)
-	t.row(onEnd, "the claim runs nothing: its session is already ended", nothingToDo, nil, StateQueued, StateFailed)
+	t.row(onEnd, "cancel a requeued launch if the claim owes one; otherwise its session is already ended", endQueuedSession,
+		[]ClaimState{StateQueued}, StateQueued)
+	t.row(onEnd, "the claim runs nothing: its session is already ended", nothingToDo, nil, StateFailed)
 
 	t.row(onSessionConflict, "the claim records a session name it does not hold: fail it as a launch the hold refuses, stopping its process",
 		failSessionConflict, []ClaimState{StateFailed},
@@ -1944,6 +1947,10 @@ func noTurn(m *Machine, ctx context.Context, _ Event) error {
 
 func spawn(m *Machine, ctx context.Context, ev Event) error {
 	spawn, start := ev.(RequestSpawn), m.claim.Start
+	if spawn.Unfinished && (!m.claim.BootRelaunchOwed || m.claim.Locator != nil ||
+		spawn.UnfinishedGeneration != 0 && spawn.UnfinishedGeneration != m.claim.Generation) {
+		return nil
+	}
 	if !spawn.Exempt {
 		if err := m.stopHeldStart("spawn"); err != nil {
 			return err

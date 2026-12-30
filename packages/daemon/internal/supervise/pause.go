@@ -111,18 +111,12 @@ func (m *Machine) withPauseOwed(write func(context.Context) error) func(context.
 	}
 	c := StoredClaim(m.claim)
 	return func(ctx context.Context) error {
-		err := m.deps.PauseLaunchOwed(ctx, c, pause, write)
-		switch {
-		case err == nil:
-			m.pauseOwed = 0
-			m.log.Info("supervise: the pause owes this claim its launch at the pause's end; the record committed with the claim's end", "pause", pause)
-			return nil
-		case errors.Is(err, ErrPauseEnded):
-			m.pauseOwed = 0
-			m.log.Info("supervise: the pause ended before the claim's end was written; it owes the claim nothing, and the end is written alone", "pause", pause)
-			return write(ctx)
+		if err := m.deps.PauseLaunchOwed(ctx, c, pause, write); err != nil {
+			return err
 		}
-		return err
+		m.pauseOwed = 0
+		m.log.Info("supervise: the launch owed by the pause was recorded with the claim's end", "pause", pause)
+		return nil
 	}
 }
 

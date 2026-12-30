@@ -312,7 +312,10 @@ func (s *Store) Resume(ctx context.Context, req ResumeRequest) (Resumed, error) 
 			return fmt.Errorf("cancel the stops of pause %d: %w", pause.ID, err)
 		}
 		if req.OwedStart != nil {
-			if out.Launches, err = pauseLaunchesTx(ctx, tx, pause.ID); err != nil {
+			if err := treelock.ProjectRead(ctx); err != nil {
+				return err
+			}
+			if out.Launches, err = pauseLaunchesTx(ctx, tx, pause.ID, ""); err != nil {
 				return err
 			}
 			for _, owed := range out.Launches {
@@ -330,6 +333,19 @@ func (s *Store) Resume(ctx context.Context, req ResumeRequest) (Resumed, error) 
 		return Resumed{}, fmt.Errorf("resume %s: %w", req.Project, err)
 	}
 	return out, nil
+}
+
+// QueueLatePauseLaunchTx queues the start of a worker whose stop wrote its obligation after resume.
+// The caller delivers the start after commit if the worker has no recorded issue.
+func QueueLatePauseLaunchTx(ctx context.Context, tx pgx.Tx, ended Pause, token claim.Token,
+	start func(Pause, PauseLaunch) (PauseRow, error),
+) (*PauseLaunch, error) {
+	owed, err := pauseLaunchesTx(ctx, tx, ended.ID, token)
+	if err != nil || len(owed) == 0 {
+		return nil, err
+	}
+	launch := owed[0]
+	return &launch, queueOwedStart(ctx, tx, ended, launch, start)
 }
 
 func queueOwedStart(ctx context.Context, tx pgx.Tx, ended Pause, owed PauseLaunch, start func(Pause, PauseLaunch) (PauseRow, error)) error {
