@@ -786,9 +786,6 @@ func (s *server) grantValues(w http.ResponseWriter, r *http.Request, principal r
 	case errors.Is(err, requests.ErrNotYours):
 		writeError(w, http.StatusForbidden, "NOT_YOURS", err.Error())
 		return
-	case errors.Is(err, requests.ErrGitHubSessionProfileAbsent):
-		writeError(w, http.StatusForbidden, "GITHUB_SESSION_PROFILE_ABSENT", err.Error())
-		return
 	case errors.Is(err, requests.ErrGrantNotLive):
 		writeError(w, http.StatusForbidden, "GRANT_NOT_LIVE", err.Error())
 		return

@@ -7,7 +7,6 @@ body: |-
     Once the session is ready, requests sent to Cipher report a Cipher outage if it is unreachable.
     With a live Cipher session, managed GitHub CLI requests that need a repository lookup or lack an owner and repository in the REST path or GraphQL fields use the owner credential.
     The owner route also streams GitHub API request bodies larger than 1 MiB.
-    A GitHub permission refusal does not start a pod-wide GitHub quota wait.
 time: 2026-12-29T15:18:34Z
 custom:
     Issue: INFRA-3663

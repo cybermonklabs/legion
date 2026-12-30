@@ -769,8 +769,7 @@ type Secret struct {
 	// GitHubOwners is the github-owners tag of a secret released as GitHub installation tokens
 	// (ServesGitHubTokens) as ParseGitHubOwners answers it, and "" for every other secret. A
 	// string, not a slice, for the same reason as MaxGrant.
-	GitHubOwners             string
-	GitHubInstallationsAppID int64 `json:"-"`
+	GitHubOwners string
 	// Requesters is the secret's requesters tag as ParseRequesters answers it, and "" for a secret
 	// that carries none, which every session and pod may ask for. A string, not a slice, for the
 	// same reason as MaxGrant.
@@ -961,7 +960,6 @@ type Set struct {
 	// and that pod would go on spending the Slack token with no channel limit. Whether a project
 	// is private is Dispatch's state and not in it, so a caller re-checks a grant of a tagged name
 	// on every use.
-	// A role profile's source App ID also moves Version so the proxy rechecks held credentials.
 	Version string
 	Secrets map[string]Secret
 	// Refused is every secret under the prefix the policy refuses to serve, keyed by its whole
@@ -1185,9 +1183,6 @@ func NewSet(secrets map[string]Secret) *Set {
 		}
 		if s.secret.RequesterRole != "" {
 			fmt.Fprintf(digest, "%s\trequester-role=%s\n", s.secret.Name, s.secret.RequesterRole)
-		}
-		if s.secret.GitHubInstallationsAppID != 0 && s.secret.Profile != nil {
-			fmt.Fprintf(digest, "%s\tgithub-app-id=%d\n", s.secret.Name, s.secret.GitHubInstallationsAppID)
 		}
 		if s.secret.ProfileDigest != "" && (s.secret.Profile != nil || s.secret.Proxy != "" || s.secret.OneLiveToken) {
 			fmt.Fprintf(digest, "%s\tprofile=%s\n", s.secret.Name, s.secret.ProfileDigest)

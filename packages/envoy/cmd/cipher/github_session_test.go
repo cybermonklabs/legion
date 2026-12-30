@@ -80,7 +80,6 @@ func TestGitHubSessionMarksOnlyBrokerRoutingRefusals(t *testing.T) {
 		noLookup = "X-Cipher-GitHub-No-Lookup"
 		marker   = "X-Legion-GitHub-Owner-Route"
 	)
-	canonicalMarker := http.CanonicalHeaderKey(marker)
 	for _, row := range []struct {
 		name, code, forwarded, want string
 		pilot                       bool
@@ -107,9 +106,7 @@ func TestGitHubSessionMarksOnlyBrokerRoutingRefusals(t *testing.T) {
 					Header: http.Header{
 						"Cipher-Proxy-Code":      {row.code},
 						"Cipher-Proxy-Forwarded": {row.forwarded},
-						canonicalMarker:          {"forged"},
 					},
-					Trailer: http.Header{canonicalMarker: {"forged"}},
 					Body:    io.NopCloser(strings.NewReader(refusal)),
 					Request: req,
 				}, nil

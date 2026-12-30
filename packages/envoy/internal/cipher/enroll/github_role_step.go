@@ -27,11 +27,9 @@ type gitHubRoleStepQuerier interface {
 	QueryRow(context.Context, string, ...any) pgx.Row
 }
 
-// ReadGitHubRoleStep treats a successor written by an older broker as unpinned.
 func ReadGitHubRoleStep(ctx context.Context, q gitHubRoleStepQuerier, enrollmentID string) (GitHubRoleStep, error) {
 	var state GitHubRoleStep
-	err := q.QueryRow(ctx, `select step, role, active, case when app_id_step=step then app_id else 0 end
-		from github_role_steps where enrollment_id=$1`, enrollmentID).
+	err := q.QueryRow(ctx, `select step, role, active, app_id from github_role_steps where enrollment_id=$1`, enrollmentID).
 		Scan(&state.Step, &state.Role, &state.Active, &state.AppID)
 	return state, err
 }
@@ -88,9 +86,8 @@ func (s *Service) SetGitHubRoleStep(ctx context.Context, cred Credential, id str
 			return err
 		}
 	}
-	if _, err := tx.Exec(ctx, `insert into github_role_steps (enrollment_id, step, role, active, app_id, app_id_step) values ($1,$2,$3,true,$4,$2)
-		on conflict (enrollment_id) do update set step=excluded.step, role=excluded.role, active=true,
-		app_id=excluded.app_id, app_id_step=excluded.app_id_step`, id, in.Step, in.Role, in.AppID); err != nil {
+	if _, err := tx.Exec(ctx, `insert into github_role_steps (enrollment_id, step, role, active, app_id) values ($1,$2,$3,true,$4)
+		on conflict (enrollment_id) do update set step=excluded.step, role=excluded.role, active=true, app_id=excluded.app_id`, id, in.Step, in.Role, in.AppID); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)

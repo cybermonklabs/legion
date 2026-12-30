@@ -1085,11 +1085,7 @@ func (m *Machine) typeRequest(ctx context.Context, g requestedSecret, served pol
 	if err != nil {
 		return secrets.MintRequest{}, nil, "", err
 	}
-	value = m.trimmedValue(value, g.name)
-	if appID := served.GitHubInstallationsAppID; appID != 0 && !storedGitHubAppMatches(value, appID) {
-		return secrets.MintRequest{}, nil, "", errGitHubSessionAppChanged
-	}
-	return mintRequest(g.name, secretType, served, value, scope, person), scope, version, nil
+	return mintRequest(g.name, secretType, served, m.trimmedValue(value, g.name), scope, person), scope, version, nil
 }
 
 // typeRefused is err, the failure of the minter or the metadata reader of name's type secretType

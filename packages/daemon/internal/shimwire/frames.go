@@ -771,23 +771,6 @@ func (f GitHubSessionStep) MarshalJSON() ([]byte, error) {
 	return marshalFrame(TypeGitHubSessionStep, plain(f))
 }
 
-func (f *GitHubSessionStep) UnmarshalJSON(line []byte) error {
-	type plain GitHubSessionStep
-	var fields struct {
-		plain
-		Active *bool `json:"active"`
-	}
-	if err := json.Unmarshal(line, &fields); err != nil {
-		return err
-	}
-	if fields.Active == nil {
-		return fmt.Errorf("%w: github-session-step needs active", ErrMalformedFrame)
-	}
-	*f = GitHubSessionStep(fields.plain)
-	f.Active = *fields.Active
-	return nil
-}
-
 func (f GitHubSessionStepResult) MarshalJSON() ([]byte, error) {
 	type plain GitHubSessionStepResult
 	return marshalFrame(TypeGitHubSessionStepResult, plain(f))

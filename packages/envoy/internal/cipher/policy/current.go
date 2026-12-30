@@ -105,8 +105,7 @@ type valueState struct {
 	// decoded is the key the value was last read and decoded under, the zero key before any read
 	// succeeded. A secret whose listed key is not its decoded one is read at the next load or
 	// reread of it; one whose keys agree is read by none.
-	decoded     valueKey
-	githubAppID int64
+	decoded valueKey
 	// refused is whether the value is refused, ReasonValueMalformed, at the version refusedAt:
 	// by the decoder of a read (readValues) or by a mint's own (RefuseValue). Each read that
 	// decodes sets it afresh; a read that fails keeps it when the read was of that version, and
@@ -132,10 +131,9 @@ type valueRead struct {
 // value it read, and its words of why.
 type valueOutcome struct {
 	valueRead
-	err         error
-	refused     bool
-	githubAppID int64
-	why         string
+	err     error
+	refused bool
+	why     string
 }
 
 // NewCurrent loads the policy once, failing when that load fails, reads and decodes the value of
@@ -1361,7 +1359,7 @@ func (c *Current) readValues(ctx, wait context.Context, reads []valueRead, first
 		case err != nil:
 			outcome.err = err
 		default:
-			outcome.githubAppID, outcome.refused, outcome.why, outcome.err = c.decode(ctx, read, value)
+			outcome.refused, outcome.why, outcome.err = c.decode(ctx, read, value)
 		}
 		if outcome.err != nil && ctx.Err() != nil {
 			cut = ctx.Err()
@@ -1398,10 +1396,9 @@ func (c *Current) readValues(ctx, wait context.Context, reads []valueRead, first
 			state.failing = false
 		}
 		state.decoded = o.key
-		if state.refused != o.refused || state.why != o.why || state.githubAppID != o.githubAppID {
+		if state.refused != o.refused || state.why != o.why {
 			changed = true
 		}
-		state.githubAppID = o.githubAppID
 		state.refused, state.refusedAt, state.why = o.refused, o.key.version, o.why
 	}
 	if changed && !c.staged.Load() {
@@ -1410,24 +1407,25 @@ func (c *Current) readValues(ctx, wait context.Context, reads []valueRead, first
 	return cut
 }
 
-// decode distinguishes a refused stored value from a failed upstream check so a transient
-// failure leaves the value eligible for validation on the next read.
-func (c *Current) decode(ctx context.Context, read valueRead, value string) (appID int64, refused bool, why string, err error) {
-	spend, _ := TrimLineEnding(value)
-	parsed, err := secrets.ParseValue(read.key.secretType, spend)
-	if err != nil {
-		return 0, true, err.Error(), nil
+// decode decodes value, read for read, under its type (DecodeValue), and checks a value that
+// decodes against its upstream where the loader checks values (Loader.CheckValue): whether the
+// value is refused, and why; or else the check's failure for any cause but the stored value or the
+// deployment's binding, which readValues records as a read that failed.
+func (c *Current) decode(ctx context.Context, read valueRead, value string) (refused bool, why string, err error) {
+	if err := DecodeValue(read.key.secretType, value); err != nil {
+		return true, err.Error(), nil
 	}
 	if c.loader.CheckValue == nil {
-		return parsed.GitHubInstallations.AppID, false, "", nil
+		return false, "", nil
 	}
+	spend, _ := TrimLineEnding(value)
 	switch err := c.loader.CheckValue(ctx, read.name, read.key.secretType, spend); {
 	case err == nil:
-		return parsed.GitHubInstallations.AppID, false, "", nil
+		return false, "", nil
 	case errors.Is(err, secrets.ErrMintStoredValue), errors.Is(err, secrets.ErrMintNotBound):
-		return 0, true, err.Error(), nil
+		return true, err.Error(), nil
 	default:
-		return 0, false, "", err
+		return false, "", err
 	}
 }
 
@@ -1465,26 +1463,25 @@ func (c *Current) RefuseValue(ctx context.Context, name, version, secretType str
 	}
 }
 
-// withhold applies profiles after checking their sources. Profiles inherit source value
-// metadata and refusals from the same read. The caller holds mu.
+// withhold is base as Current serves it: each type secret whose value is refused
+// (valueState.refused) taken out of Secrets and put in Refused under ReasonValueMalformed, with
+// its owner tag, and then the profiles applied (Profiles.apply), with none refused too, so every
+// set the four publishes make live (reload, reread, readValues and RefuseValue) holds them, and a
+// profile of a source whose value is refused is refused with that source's reason. The caller
+// holds mu.
 func (c *Current) withhold() *Set {
 	set := c.base
 	var served map[string]Secret
 	var refused map[string]Refusal
 	for name, state := range c.values {
 		secret, held := c.base.Secrets[name]
-		if !held || (!state.refused && state.githubAppID == 0) {
+		if !state.refused || !held {
 			continue
 		}
 		if served == nil {
 			served = maps.Clone(c.base.Secrets)
 			refused = make(map[string]Refusal, len(c.base.Refused)+1)
 			maps.Copy(refused, c.base.Refused)
-		}
-		if !state.refused {
-			secret.GitHubInstallationsAppID = state.githubAppID
-			served[name] = secret
-			continue
 		}
 		delete(served, name)
 		refused[c.storeID(name)] = Refusal{Reason: ReasonValueMalformed, Owner: secret.Owner, Detail: state.why, SupersededBy: secret.SupersededBy}

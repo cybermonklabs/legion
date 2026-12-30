@@ -20,8 +20,6 @@ var ErrGitHubRoleStepRequired = errors.New("the enrolling daemon has not authori
 // Cipher has no role profile backed by stored tokens of the daemon's App.
 var ErrGitHubSessionProfileAbsent = errors.New("the active role has no GitHub session profile")
 
-var errGitHubSessionAppChanged = fmt.Errorf("%w: %w", ErrGrantNotLive, ErrGitHubSessionProfileAbsent)
-
 // The request's step is valid only on the enrollment the daemon activated.
 const githubRoleStepMatches = `(r.github_role_step is null or coalesce(
 	gs.active and gs.step=r.github_role_step and r.enrollment_id=g.enrollment_id, false))`
@@ -55,9 +53,6 @@ func (m *Machine) resolveGitHubSessionNames(ctx context.Context, set *policy.Set
 		}
 		if !isGitHubSessionProfile(served) {
 			return nil, "", ErrGitHubRoleStepRequired
-		}
-		if state.AppID == 0 || served.GitHubInstallationsAppID != state.AppID {
-			return nil, "", ErrGitHubSessionProfileAbsent
 		}
 		_, source, _, err := policy.ParseTypeSource(served.Source)
 		if err != nil {
@@ -94,7 +89,7 @@ func isGitHubSessionProfile(s policy.Secret) bool {
 
 func storedGitHubAppMatches(value string, appID int64) bool {
 	parsed, err := secrets.ParseValue(policy.TypeGitHubInstallations, value)
-	return err == nil && parsed.GitHubInstallations.AppID == appID
+	return appID != 0 && err == nil && parsed.GitHubInstallations.AppID == appID
 }
 
 // checkGitHubSessionPrincipal runs under the policy fence and the enrollment's share lock.
@@ -109,9 +104,6 @@ func checkGitHubSessionPrincipal(ctx context.Context, tx *fencedTx, set *policy.
 	}
 	if step == "" || current.Step != step || set.GitHubRoleProfile(current.Role) != name {
 		return ErrGitHubRoleStepRequired
-	}
-	if current.AppID == 0 || served.GitHubInstallationsAppID != current.AppID {
-		return ErrGitHubSessionProfileAbsent
 	}
 	return nil
 }
@@ -145,8 +137,6 @@ func checkGitHubSessionGrant(ctx context.Context, tx *fencedTx, set *policy.Set,
 	switch err := checkGitHubSessionPrincipal(ctx, tx, set, enrollmentID, g.name, step); {
 	case errors.Is(err, ErrGitHubRoleStepRequired):
 		return ErrGrantNotLive
-	case errors.Is(err, ErrGitHubSessionProfileAbsent):
-		return errGitHubSessionAppChanged
 	default:
 		return err
 	}

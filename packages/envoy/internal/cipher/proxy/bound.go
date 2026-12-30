@@ -354,10 +354,7 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 	// a released name with no rule of its own.
 	info.unswapped = unswappedCredential(holdsPlaceholder, way, isGitHubHost(info.host, s.gitHubAPIHost), r.Header)
 	var secret *requests.AirlockSecret
-	readValue := func(reads context.Context) bool {
-		if info.unswapped != "" {
-			return true
-		}
+	if info.unswapped == "" {
 		values, err := s.valuesFor(reads, info.grant)
 		if err != nil {
 			// The same rule as the connection read above (grantRefusal), so that one answer does
@@ -366,18 +363,14 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 			// is 503 and carries none of its own words, which here would be the store's.
 			status, code, why := s.grantRefusal(reads, "values", err)
 			s.refuse(w, r, info.callFor(chosen), status, code, why)
-			return false
+			return
 		}
 		released, ok := values[chosen.name]
 		if !ok {
 			s.refuse(w, r, info.callFor(chosen), http.StatusForbidden, codeNoValue, "the broker released no value for "+chosen.name)
-			return false
+			return
 		}
 		secret = &released
-		return true
-	}
-	if !noLookup && !readValue(reads) {
-		return
 	}
 	id := answerOf(w).ID()
 	// Every call the proxy carries is held to its grant for as long as it runs, as a request on
@@ -513,14 +506,6 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 		}
 		if operationRefused() {
 			return
-		}
-		if noLookup {
-			valueReads, endValueReads := s.grantReads(carried)
-			gotValue := readValue(valueReads)
-			endValueReads()
-			if !gotValue {
-				return
-			}
 		}
 		app := boundGitHubApp{name: chosen.name, slots: info.grant.Names[chosen.name].Slots, value: *secret}
 		// Attribute each lookup to its installation and to the caller that caused it.

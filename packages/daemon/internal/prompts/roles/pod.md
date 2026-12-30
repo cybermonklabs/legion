@@ -98,13 +98,10 @@
   A subagent reports the batch's count and reason to its caller before it starts the batch.
   Send direct API requests with `gh api --include` to see the status and headers in the original response.
   An HTTP 429 always starts a wait.
-  A 403 whose body gives a documented permission refusal starts no wait, regardless of its rate-limit headers, unless the body also reports a rate limit.
-  Permission refusals include `Resource not accessible by integration` and `Must have admin rights`.
-  A rate-limit phrase quoted in a permission error's resource name does not count as a report of a rate limit.
-  Any other HTTP 403 with a `Retry-After` header starts a wait.
+  An answer with HTTP 403 and a `Retry-After` header starts a wait.
   An error message with the words `rate limit`, `rate-limit`, `abuse detection` or `try again later`, in any letter case, starts a wait except when a documented top-level REST or git error message only quotes them.
   A GraphQL answer starts a wait if any entry of its top-level `errors` array has the type `RATE_LIMITED`, also beside other errors.
-  Except for the permission refusals above, an answer with `x-ratelimit-remaining: 0` starts a wait, also when the call succeeds.
+  An answer with `x-ratelimit-remaining: 0` starts a wait, also when the call succeeds.
   A wait holds the calls sent with one owner's token: the token that sent the refused call.
   Find that owner as `legion gh` does, in the steps below.
   A `gh api graphql` call names an owner only in an `owner`, `org`, `organization` or `login` field, not in its query text.
@@ -154,7 +151,6 @@
   If that read starts another wait, write the new hold, stop and report the read as unread.
   For other calls that started a wait, resend after the wait and make at most 2 resends.
   If the first resend starts another wait, wait at least twice as long as the first wait.
-  If it gives a permission refusal, report the call as refused and stop.
   Send the second resend after the new wait.
   If it starts another wait, write the hold for that wait, stop and report that call as unread.
   Never use `--paginate`, in a direct command, in a script or in a subagent's read.

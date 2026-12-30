@@ -70,12 +70,6 @@ func TestAgentGhOwnerRouteKeepsMainRequestCounts(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			env, upstream := ghRelayRig(t)
-			if strings.HasPrefix(row.path, "/repositories/") {
-				refused := ghRelayRun(t, env, "api", strings.TrimPrefix(row.path, "/"))
-				if sent := upstream.relayTake(); refused.code != 2 || !strings.Contains(refused.stderr, "names a repository by its id") || len(sent) != 0 {
-					t.Fatalf("literal numeric CLI endpoint: exit %d, %d requests, stderr %q; want the argument refusal before any HTTP request", refused.code, len(sent), refused.stderr)
-				}
-			}
 			requests := []ghRelayRequest{{Method: row.method, Host: host, URI: row.path, Body: row.body}}
 			if row.redirect {
 				upstream.relayReplies(host, row.method, row.path, ghRelayReply{

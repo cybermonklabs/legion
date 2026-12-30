@@ -32,7 +32,7 @@ The three share one module, which pins their dependency versions, and one image;
   Only the enrolling daemon can read or change the GitHub role step of an enrolled pod or pane.
   Cipher binds each GitHub session grant to its enrollment, role step and profile digest.
   A GitHub session serves a role profile only when its `github-installations` source names the App the daemon recorded for that step.
-  Cipher checks the stored App ID when it creates the grant and when it reads the tokens, so token rotation cannot send a call under a different App.
+  Cipher checks the stored App ID when it creates the grant.
   Releasing a grant or using it for the first time requires no GitHub call for an installation list or token, and the token stays inside Cipher.
   Cipher reports a role profile as absent when the step or source lacks an App ID, the IDs differ, or the source is a GitHub App key.
   The role helper requests account binding without a GitHub lookup.

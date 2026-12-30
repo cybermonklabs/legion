@@ -2,7 +2,8 @@ create table github_role_steps (
   enrollment_id uuid primary key references enrollments(id) on delete cascade,
   step text not null,
   role text not null,
-  active boolean not null
+  active boolean not null,
+  app_id bigint not null default 0 check (app_id >= 0)
 );
 
 create table github_role_step_ends (
