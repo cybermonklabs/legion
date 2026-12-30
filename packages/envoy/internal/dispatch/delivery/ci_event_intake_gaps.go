@@ -579,6 +579,20 @@ var errCIDurableGone = errors.New("the durable is no longer on the hub")
 
 var errCIHoldLost = errors.New("the CI intake's hold is no longer this process's")
 
+func lockCIIntakeHold(ctx context.Context, tx pgx.Tx, writer cievents.CILaneWriter) error {
+	if writer.Holder == uuid.Nil || writer.HoldName == "" {
+		return nil
+	}
+	var live bool
+	err := tx.QueryRow(ctx, `select h.holder = $2 and h.expires_at > clock_timestamp()
+		from (select holder, expires_at from duty_holds where name = $1 for update) h`,
+		writer.HoldName, writer.Holder).Scan(&live)
+	if errors.Is(err, pgx.ErrNoRows) || err == nil && !live {
+		return errCIHoldLost
+	}
+	return err
+}
+
 // watchCIPosition is watchCIPositionAs for a copy-lane writer of this generation that holds the
 // lane only under the lane lock and keeps nothing between watches, as a test's watch does.
 func watchCIPosition(ctx context.Context, pool *store.Pool, positionKey string, read func(context.Context) (ciStreamReading, error),
@@ -624,9 +638,7 @@ func watchCIPositionAs(ctx context.Context, pool *store.Pool, positionKey string
 			// before that proves nothing either.
 			memory.frontier = ciDeliveryFrontier{}
 		}
-		// The writer that first took the lane after a release that keeps no fetch record turned the
-		// fetch rows left from before it into unverified spans (cievents.TakeCILaneAt), before any
-		// judgement; this watch counts the spans no watch has counted, under their own reason.
+		// Count the unverified spans left by an uncertain fetch or by a writer generation change.
 		if unverified, err = uncountedUnverifiedSpans(ctx, tx); err != nil {
 			return ciGapFinding{}, nil, err
 		}
@@ -647,16 +659,8 @@ func watchCIPositionAs(ctx context.Context, pool *store.Pool, positionKey string
 	// successor's take waits only for this transaction's writes, and no write runs unless the hold
 	// is still this holder's by the database's own clock. The role's default statement_timeout
 	// bounds the wait; a timeout fails the watch with no write, and the next watch tries again.
-	if writer.Holder != uuid.Nil && writer.HoldName != "" {
-		var live bool
-		err := tx.QueryRow(ctx, `select h.holder = $2 and h.expires_at > clock_timestamp() from duty_holds h
-			where h.name = $1 for update`, writer.HoldName, writer.Holder).Scan(&live)
-		if errors.Is(err, pgx.ErrNoRows) || err == nil && !live {
-			return ciGapFinding{}, nil, errCIHoldLost
-		}
-		if err != nil {
-			return ciGapFinding{}, nil, err
-		}
+	if err := lockCIIntakeHold(ctx, tx, writer); err != nil {
+		return ciGapFinding{}, nil, err
 	}
 	finding := findCIGapsFrom(stored, reading, memory.frontier, now)
 	if copyLane && stored.stored {
@@ -1085,17 +1089,15 @@ func readCIPosition(ctx context.Context, q store.Queryer, durable string, forUpd
 	return position, nil
 }
 
-func recordCIFetch(ctx context.Context, pool *store.Pool, durable string, epoch int64, newestSeq uint64, newest, oldest time.Time) error {
-	tag, err := pool.Exec(ctx, `update ci_event_positions set
+func recordCIFetch(ctx context.Context, q store.Queryer, durable string, epoch int64, newestSeq uint64, newest, oldest time.Time) error {
+	var recorded int
+	err := q.QueryRow(ctx, `update ci_event_positions set
 			fetched_seq = greatest(coalesce(fetched_seq, last_applied_seq), $3),
 			fetched_published_at = greatest(coalesce(fetched_published_at, $4), $4),
 			oldest_open_published_at = $5
-		where durable = $1 and worker = 0 and stream_epoch = $2`, durable, epoch, int64(newestSeq), newest, oldest)
-	if err != nil {
-		return err
-	}
-	if tag.RowsAffected() != 1 {
+		where durable = $1 and worker = 0 and stream_epoch = $2 returning 1`, durable, epoch, int64(newestSeq), newest, oldest).Scan(&recorded)
+	if errors.Is(err, pgx.ErrNoRows) {
 		return errors.New("dispatch ci intake: fetch position has no row for the stream epoch")
 	}
-	return nil
+	return err
 }

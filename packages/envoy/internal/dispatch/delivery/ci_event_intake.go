@@ -408,23 +408,45 @@ func (c *CIIntake) deliver(ctx context.Context, hold *duty.Hold) {
 	}()
 	var lastConsumerSeq uint64
 	stale := false
+	copyLane := c.positionKey == bus.DispatchCICopiesPosition
 	for delivering.Err() == nil && !c.gone.Load() {
 		from := c.seen
+		var before int64
+		if copyLane {
+			var err error
+			before, err = c.readCopyFetchEpoch(delivering)
+			if err != nil {
+				if delivering.Err() == nil {
+					c.tuning.log.Error("dispatch ci intake: read the stream epoch before fetching copies", "error", err)
+					c.pause(delivering)
+				}
+				return
+			}
+		}
 		messages, err := c.nats.FetchCIFrom(delivering, c.stream, c.durable, ciFetchMax, c.tuning.fetchWait)
 		if hook := c.tuning.afterFetch.Load(); hook != nil {
 			(*hook)(delivering, len(messages), err)
 		}
-		recordErr := c.recordCopyFetches(delivering, messages)
-		if delivering.Err() != nil {
-			c.keepUnjudged(from, messages)
-			c.handBack(messages)
-			return
+		var fetchedEpoch int64
+		if copyLane && len(messages) > 0 {
+			var recordErr error
+			fetchedEpoch, recordErr = c.keepCopyFetches(delivering, before, messages)
+			if recordErr != nil {
+				c.tuning.log.Error("dispatch ci intake: record the fetched copies", "messages", len(messages), "error", recordErr)
+				c.pause(delivering)
+				return
+			}
+			if fetchedEpoch == 0 {
+				c.handBack(messages)
+				return
+			}
 		}
-		if recordErr != nil {
-			c.tuning.log.Error("dispatch ci intake: record the fetched copies", "messages", len(messages), "error", recordErr)
-			c.keepUnjudged(from, messages)
+		sameFetchedStream := !copyLane || len(messages) == 0 || fetchedEpoch == from.of.epoch
+		if delivering.Err() != nil {
+			if sameFetchedStream {
+				c.keepUnjudged(from, messages)
+			}
 			c.handBack(messages)
-			c.pause(delivering)
 			return
 		}
 		failed := err != nil
@@ -438,7 +460,11 @@ func (c *CIIntake) deliver(ctx context.Context, hold *duty.Hold) {
 		checked := stale || len(messages) > 0
 		if checked {
 			epoch := c.epoch.Load()
-			if err := c.watch(delivering, from, messages...); err != nil {
+			inHand := messages
+			if !sameFetchedStream {
+				inHand = nil
+			}
+			if err := c.watch(delivering, from, inHand...); err != nil {
 				if delivering.Err() == nil {
 					c.tuning.log.Error("dispatch ci intake: check the durable and the stream", "error", err)
 				}
@@ -447,7 +473,7 @@ func (c *CIIntake) deliver(ctx context.Context, hold *duty.Hold) {
 				return
 			}
 			stale = false
-			if c.epoch.Load() != epoch || !c.attributed(from) {
+			if !sameFetchedStream || c.epoch.Load() != epoch || !c.attributed(from) {
 				c.handBack(messages)
 				messages = nil
 				lastConsumerSeq = 0
@@ -633,7 +659,25 @@ func (c *CIIntake) recordFetch(ctx context.Context, epoch int64, newestSeq uint6
 			return err
 		}
 	}
-	return recordCIFetch(ctx, c.pool, c.positionKey, epoch, newestSeq, newest, oldest)
+	if c.positionKey != bus.DispatchCICopiesPosition {
+		return recordCIFetch(ctx, c.pool, c.positionKey, epoch, newestSeq, newest, oldest)
+	}
+	tx, err := c.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	writer := c.ciLaneWriter()
+	if err := lockCopyWriter(ctx, tx, writer); err != nil {
+		return err
+	}
+	if err := recordCIFetch(ctx, tx, c.positionKey, epoch, newestSeq, newest, oldest); err != nil {
+		return err
+	}
+	if err := lockCIIntakeHold(ctx, tx, writer); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
 }
 
 func (c *CIIntake) apply(ctx context.Context, epoch int64, messages []bus.CIMessage, alone bool) {
@@ -683,8 +727,10 @@ func (c *CIIntake) commit(ctx context.Context, epoch int64, raws []cievents.Raw,
 	defer func() { _ = tx.Rollback(ctx) }()
 	copyLane := c.positionKey == bus.DispatchCICopiesPosition
 	if copyLane {
-		// The watch takes the copy position, then fetch rows, then owed marks; so does the apply.
-		if err := lockCopyPosition(ctx, tx, c.positionKey); err != nil {
+		if err := lockCopyWriter(ctx, tx, c.ciLaneWriter()); err != nil {
+			return nil, err
+		}
+		if err := lockCopyPosition(ctx, tx, epoch); err != nil {
 			return nil, err
 		}
 	}
@@ -729,6 +775,11 @@ func (c *CIIntake) commit(ctx context.Context, epoch int64, raws []cievents.Raw,
 		}
 		if _, err := tx.Exec(ctx, `insert into ci_receipt_commits (stream_epoch, seq) select $1, unnest($2::bigint[]) on conflict do nothing`,
 			epoch, seqs); err != nil {
+			return nil, err
+		}
+	}
+	if copyLane {
+		if err := lockCIIntakeHold(ctx, tx, c.ciLaneWriter()); err != nil {
 			return nil, err
 		}
 	}
@@ -958,10 +1009,8 @@ func (c *CIIntake) watch(ctx context.Context, from ciConsumerRead, messages ...b
 		}
 		return checked, err
 	}
-	writer := cievents.CILaneWriter{Writer: cievents.CILaneIntake, Generation: cievents.CILaneGeneration,
-		Holder: c.holder, HoldName: intakeHoldName(c.positionKey)}
 	memory := ciLaneMemory{frontier: c.frontier, carry: c.unsaved, held: c.jumps}
-	finding, recorded, err := watchCIPositionAs(ctx, c.pool, c.positionKey, writer, memory, read, time.Now())
+	finding, recorded, err := watchCIPositionAs(ctx, c.pool, c.positionKey, c.ciLaneWriter(), memory, read, time.Now())
 	if errors.Is(err, errCIDurableGone) {
 		c.gone.Store(true)
 		return err

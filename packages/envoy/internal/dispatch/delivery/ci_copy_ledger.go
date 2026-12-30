@@ -3,6 +3,7 @@ package delivery
 
 import (
 	"context"
+	"fmt"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -16,36 +17,119 @@ import (
 // the copy durable's acknowledgement floor then passed: the durable will not deliver it again.
 const ciGapFetchedNotApplied = "fetched_not_applied"
 
-// recordCopyFetches writes one row per copy the copy lane fetched, before any of them is applied
-// or handed back. A stop that ends the fetch still writes them.
-func (c *CIIntake) recordCopyFetches(ctx context.Context, messages []bus.CIMessage) error {
-	if c.positionKey != bus.DispatchCICopiesPosition || len(messages) == 0 {
-		return nil
+func (c *CIIntake) readCopyFetchEpoch(ctx context.Context) (int64, error) {
+	conn := c.nats.ConnectedConn()
+	if conn == nil {
+		return 0, fmt.Errorf("no broker connection to read the CI copy stream epoch")
 	}
-	bounded, cancel := context.WithTimeout(context.WithoutCancel(ctx), intakeHoldRenew)
+	bounded, cancel := context.WithTimeout(ctx, intakeHoldRenew)
 	defer cancel()
+	epoch, err := bus.StreamEpochFromLeader(bounded, conn, c.stream)
+	if err == nil && epoch == 0 {
+		err = fmt.Errorf("the broker has no CI copy stream epoch")
+	}
+	return epoch, err
+}
+
+func (c *CIIntake) keepCopyFetches(ctx context.Context, before int64, messages []bus.CIMessage) (int64, error) {
+	// A canceled pull can have received copies. Preserve them before answering the broker.
+	ctx = context.WithoutCancel(ctx)
+	after, readErr := c.readCopyFetchEpoch(ctx)
+	bounded, cancel := context.WithTimeout(ctx, intakeHoldRenew)
+	defer cancel()
+	tx, err := c.pool.Begin(bounded)
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = tx.Rollback(bounded) }()
+	// A lost duty hold fences apply. The observed copies still need durable evidence.
+	if err := cievents.LockCILane(bounded, tx); err != nil {
+		return 0, err
+	}
+	epoch := before
+	if readErr != nil || before != after {
+		if after > 0 {
+			epoch = after
+		}
+		if err := recordUnverifiedCopyFetches(bounded, tx, epoch, messages); err != nil {
+			return 0, err
+		}
+		if err := tx.Commit(bounded); err != nil {
+			return 0, err
+		}
+		c.tuning.log.Warn("dispatch ci intake: fetched copies have an unverified stream epoch",
+			"reason", cievents.CIGapFetchLedgerUnverified, "before", before, "after", after, "messages", len(messages), "error", readErr)
+		return 0, nil
+	}
+	if err := recordCopyFetches(bounded, tx, epoch, c.stream, messages); err != nil {
+		return 0, err
+	}
+	return epoch, tx.Commit(bounded)
+}
+
+func recordCopyFetches(ctx context.Context, tx pgx.Tx, epoch int64, stream string, messages []bus.CIMessage) error {
 	seqs := make([]int64, len(messages))
 	guids := make([]string, len(messages))
 	kinds := make([]string, len(messages))
 	published := make([]time.Time, len(messages))
 	for i, msg := range messages {
-		decoded, _ := cievents.Decode(cievents.Raw{Stream: c.stream, Subject: msg.Subject, Data: msg.Data})
+		decoded, _ := cievents.Decode(cievents.Raw{Stream: stream, Subject: msg.Subject, Data: msg.Data})
 		seqs[i], guids[i], kinds[i], published[i] = int64(msg.StreamSeq), decoded.ID, decoded.Kind, msg.Published
 	}
-	_, err := c.pool.Exec(bounded, `insert into ci_copy_fetches (stream_epoch, stream_seq, delivery_guid, kind, published_at)
+	_, err := tx.Exec(ctx, `insert into ci_copy_fetches (stream_epoch, stream_seq, delivery_guid, kind, published_at)
 		select $1, f.seq, f.guid, f.kind, f.published
 		from unnest($2::bigint[], $3::text[], $4::text[], $5::timestamptz[]) as f(seq, guid, kind, published)
-		on conflict (stream_epoch, stream_seq) do nothing`, c.epoch.Load(), seqs, guids, kinds, published)
+		on conflict (stream_epoch, stream_seq) do nothing`, epoch, seqs, guids, kinds, published)
 	return err
 }
 
-// lockCopyPosition takes the copy position's row, which the copy lane's watch holds from its
-// position read to its commit. The apply takes it first, so the apply and the watch both take the
-// copy position, then fetch rows, then owed marks, and an older holder's apply still in flight at a
-// handover waits for the new holder's watch rather than deadlocking with it. The watch may rightly
-// hold the row past the role's default statement_timeout, so the wait lifts it (store.ExecLockWait).
-func lockCopyPosition(ctx context.Context, q store.LockWaiter, positionKey string) error {
-	return store.ExecLockWait(ctx, q, `select 1 from ci_event_positions where durable = $1 and worker = 0 for update`, positionKey)
+func recordUnverifiedCopyFetches(ctx context.Context, tx pgx.Tx, epoch int64, messages []bus.CIMessage) error {
+	first, last := messages[0].StreamSeq, messages[0].StreamSeq
+	from, to := messages[0].Published, messages[0].Published
+	for _, msg := range messages[1:] {
+		first, last = min(first, msg.StreamSeq), max(last, msg.StreamSeq)
+		from, to = earlierTime(from, msg.Published), laterTime(to, msg.Published)
+	}
+	var at time.Time
+	if err := tx.QueryRow(ctx, `select clock_timestamp()`).Scan(&at); err != nil {
+		return err
+	}
+	_, _, err := cievents.InsertCIGap(ctx, tx, cievents.CIGapRow{
+		Epoch: epoch, First: first, Last: last, From: from, To: laterTime(at, to),
+		Unmeasured: true, Reason: cievents.CIGapFetchLedgerUnverified,
+	})
+	return err
+}
+
+func (c *CIIntake) ciLaneWriter() cievents.CILaneWriter {
+	return cievents.CILaneWriter{Writer: cievents.CILaneIntake, Generation: cievents.CILaneGeneration,
+		Holder: c.holder, HoldName: intakeHoldName(c.positionKey)}
+}
+
+func lockCopyWriter(ctx context.Context, tx pgx.Tx, writer cievents.CILaneWriter) error {
+	if err := cievents.LockCILane(ctx, tx); err != nil {
+		return err
+	}
+	var live bool
+	if err := tx.QueryRow(ctx, `select exists (select from ci_lane_writers w join duty_holds h on h.name = w.hold_name
+		where w.lane = $1 and w.generation = $2 and w.writer = $3 and w.holder = $4 and w.hold_name = $5
+			and h.holder = w.holder and h.expires_at > clock_timestamp())`,
+		bus.DispatchCICopiesPosition, writer.Generation, writer.Writer, writer.Holder, writer.HoldName).Scan(&live); err != nil {
+		return err
+	}
+	if !live {
+		return errCIHoldLost
+	}
+	return nil
+}
+
+func lockCopyPosition(ctx context.Context, q store.LockWaiter, epoch int64) error {
+	tag, err := store.ExecLockWaitTag(ctx, q, `select 1 from ci_event_positions where durable = $1 and worker = 0
+		and stream_epoch = $2 for update`, bus.DispatchCICopiesPosition, epoch)
+	if err == nil && tag.RowsAffected() != 1 {
+		return fmt.Errorf("the CI copy position no longer names stream epoch %d", epoch)
+	}
+	return err
 }
 
 // clearCopyFetches deletes, in the transaction that commits their apply, the rows of the copies
@@ -64,10 +148,6 @@ func clearCopyFetches(ctx context.Context, tx pgx.Tx, epoch int64, raws []cieven
 	return err
 }
 
-// uncountedUnverifiedSpans returns, by id, the stream epochs of the unverified spans of the fetch
-// record (cievents.CIGapFetchLedgerUnverified) that no watch has counted: whichever writer first took
-// the lane after a release that keeps no fetch record wrote them (cievents.TakeCILaneAt), so the
-// intake's watch counts and logs them under their own reason.
 func uncountedUnverifiedSpans(ctx context.Context, tx pgx.Tx) (map[int64]int64, error) {
 	rows, err := tx.Query(ctx, `select id, stream_epoch from ci_event_gaps where counted_at is null and reason = $1`,
 		cievents.CIGapFetchLedgerUnverified)
@@ -86,22 +166,16 @@ func uncountedUnverifiedSpans(ctx context.Context, tx pgx.Tx) (map[int64]int64, 
 	return spans, rows.Err()
 }
 
-// judgeCopyFetches deletes the rows the copy durable's acknowledgement floor passed, and of the
-// stream epoch's rows returns the copies neither applied (a claim of the delivery's kind with no
-// hold pending) nor parked, as runs of consecutive sequences. The floor passes a copy only once it
-// is acknowledged, its delivery limit is spent, or the stream removed it, so each such copy is
-// lost, and each run is the durable's proof (proved), from its first copy's publish time to its
-// last one's. A row of another epoch is deleted unjudged: the stream's recreation reports its loss.
-// inHand is the batch the watch judges before the lane applies it: the lane may still apply a copy
-// it holds though the stream removed it, so such a row stays, and a later watch judges it if the
-// lane hands the copy back.
+// judgeCopyFetches finds the copies the durable passed without an apply or a parked row.
+// It discards fetch rows of older epochs, whose loss is covered by stream recreation.
+// A copy still in hand stays for a later watch because its apply can still commit.
 func judgeCopyFetches(ctx context.Context, tx pgx.Tx, epoch int64, floor uint64, inHand []uint64) ([]ciGap, error) {
 	held := make([]int64, len(inHand))
 	for i, seq := range inHand {
 		held[i] = int64(seq)
 	}
 	rows, err := tx.Query(ctx, `with passed as (
-			delete from ci_copy_fetches f where (f.stream_epoch <> $1 or f.stream_seq <= $2)
+			delete from ci_copy_fetches f where (f.stream_epoch < $1 or (f.stream_epoch = $1 and f.stream_seq <= $2))
 				and not (f.stream_epoch = $1 and f.stream_seq = any($3::bigint[]))
 			returning f.stream_epoch, f.stream_seq, f.delivery_guid, f.kind, f.published_at
 		)

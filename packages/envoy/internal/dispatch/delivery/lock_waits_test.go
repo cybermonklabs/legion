@@ -86,7 +86,7 @@ func TestTheDeliveryWritersLocksWaitPastTheRolesDefault(t *testing.T) {
 		return err
 	}
 	copyPositionApply := func(ctx context.Context, tx pgx.Tx) error {
-		return lockCopyPosition(ctx, tx, envoybustest.DispatchCICopiesPosition)
+		return lockCopyPosition(ctx, tx, 1)
 	}
 	storetest.RequireLockWaitsPastTheRolesDefault(t, database, []storetest.LockWait{
 		{Name: "a program's deploys (lockDeployProgram)", Hold: deploys, Wait: deploys},

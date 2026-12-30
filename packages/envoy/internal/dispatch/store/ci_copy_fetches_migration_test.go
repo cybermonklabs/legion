@@ -9,16 +9,16 @@ import (
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
-// copyFetchesVersion is the copy fetch record migration (20261228190700_ci_copy_fetches). Its
+// copyFetchesVersion is the copy fetch record migration (20261230053842_ci_copy_fetches). Its
 // predecessor is copyDeliveryVersion.
-const copyFetchesVersion = 20261228190700
+const copyFetchesVersion = 20261230053842
 
 // copyFetchesColumns are the columns of ci_copy_fetches, each granted to the read role.
 var copyFetchesColumns = []string{"stream_epoch", "stream_seq", "delivery_guid", "kind", "published_at", "fetched_at"}
 
-// X-3 (design r8 §4.6): rows #14165′ stored keep their state across migration 20261228190700, and
+// X-3 (design r8 §4.6): rows #14165′ stored keep their state across migration 20261230053842, and
 // a fetched_not_applied run then releases the alarm whose anchor it proves, as a delivery proof
-// does. At 20261228190600, under a lane activation, the store has an anchored age alarm at 6 (it
+// does. At 20261230053829, under a lane activation, the store has an anchored age alarm at 6 (it
 // ends at minute 60) with a covered metadata_prefix 6..8 and a delivery proof 6..8 (it ends at
 // minute 80), so the alarm is released; and an anchored alarm at 26 (it ends at minute 40) with a
 // covered operator_purge row 26..28, which holds. The hold reads minute 40. After the migration the
@@ -26,7 +26,7 @@ var copyFetchesColumns = []string{"stream_epoch", "stream_seq", "delivery_guid",
 // ci_copy_fetches exists and is empty. Then a run 26..26 is stored as the copy lane's watch stores
 // it (cievents.InsertCIGap: reason fetched_not_applied, measured, durable_proved) and counted:
 // the alarm at 26 is released, and the hold reads NULL.
-// Red at #14165′: MigrateThrough(20261228190700) fails, no such migration.
+// Red at #14165′: MigrateThrough(20261230053842) fails, no such migration.
 // Mutants: the migration alters a ci_event_gaps column or replaces a lane function (the rows or
 // the definitions change; fails); it writes stored rows (the rows change; fails).
 func TestTheCopyFetchesMigrationKeepsStoredRowsAndARunReleasesTheAlarmItProves(t *testing.T) {
@@ -104,7 +104,7 @@ func TestTheCopyFetchesMigrationKeepsStoredRowsAndARunReleasesTheAlarmItProves(t
 }
 
 // The read role dispatch_reader, which exists on the test server, can read each column of
-// ci_copy_fetches, as migration 20261228190700 grants when the role exists. A member of
+// ci_copy_fetches, as migration 20261230053842 grants when the role exists. A member of
 // dispatch_reader selects them.
 // Controls: dispatch_reader exists; a withheld credential column reads as not granted; and with
 // select (fetched_at) revoked in a child transaction the same read fails with insufficient_privilege.
@@ -160,7 +160,7 @@ func TestTheReadRoleReadsTheCopyFetchColumns(t *testing.T) {
 	}
 }
 
-// Migration 20261228190700 has no down file (POLL ruling F: no down migration). Control: the gap
+// Migration 20261230053842 has no down file (POLL ruling F: no down migration). Control: the gap
 // cover migration, which has one, reads as having it.
 // Red at #14165′: no embedded migration carries the version. No mutant: a mutant cannot add a file.
 func TestTheCopyFetchesMigrationHasNoDownFile(t *testing.T) {

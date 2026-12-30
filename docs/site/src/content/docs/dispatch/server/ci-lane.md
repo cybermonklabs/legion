@@ -372,7 +372,7 @@ It and this release read the hold from the same rows with the same functions: mi
 After a writing rollback, run a full `ci-backfill` (not `--statuses-only`) of the open heads once this release writes the lane again.
 Hand the lane back with the same writer quiescence before the roll forward; the first writer of this release to take the lane again puts the fence start in place.
 An image of generation 2 keeps no fetch record; at the roll forward this release records the fetch rows it left as unverified spans, which hold the lane until that full `ci-backfill` covers the open heads.
-No down migration drops `ci_copy_fetches` (migration `20261228190700`).
+No down migration drops `ci_copy_fetches` (migration `20261230053842`).
 
 ## An outage nobody planned
 

@@ -1,15 +1,18 @@
 kind: Fixed
 body: |-
   Dispatch's CI copy lane proves lost a copy it fetched and never applied (lane writer generation 3).
-  It keeps a row per fetched copy in the new table `ci_copy_fetches`, written before it applies or hands back the batch and deleted in the transaction that commits the copy's apply.
+  The intake reads the copy-stream epoch before and after the pull.
+  Matching epochs allow it to record each fetched copy before applying or handing back the batch.
+  A changed or unavailable second epoch produces an unmeasured `fetch_ledger_unverified` observation.
   Once the copy durable's acknowledgement floor passes a row, the lane records that copy, with its neighbours, as one row of `ci_event_gaps` with reason `fetched_not_applied` and `durable_proved`, timed by the copies' publish times, and a loss range retained through its own last copy and observed at the watch's time, unless its delivery has a claim of its kind with no hold pending, the copy was parked, or the lane still holds the copy in the batch the watch judges.
   The repair reads its object once.
   Before, such a copy was forgotten when a newer copy of the same object committed, when a delivery limit set and removed again moved the floor past it while the stream still held it, or when it expired with no copy after it.
   A copy whose claim still waits on a hold counts as lost, so its object is read once more.
   Each such row is an observation of its own beside the lane's other rows, and counts on `envoy_dispatch_ci_intake_gap_copies_total` only for copies no earlier row named.
-  The apply of the copy lane takes the copy position first, as the watch does, so an apply still in flight at a hold handover waits for the new holder's watch.
+  The fetch insert, watch, and apply take the same lane lock.
+  The apply deletes its fetch row in the transaction and commits only while its writer, stream epoch and live duty hold still match.
   The first writer of the copy lane (the intake's watch, a repair pass or `ci-purge`) that takes the lane after a writer of an earlier generation deletes every row of `ci_copy_fetches` unjudged and records, for each stream epoch the rows named, one row of unknown extent over their span (`fetch_ledger_unverified`), from the epoch's creation to the watch's time or the database's clock: never a proof, it counts on `envoy_dispatch_ci_intake_gap_unknown_extent_total` at the intake's next watch and holds the lane until a full `ci-backfill` covers the head.
-  No down migration undoes migration `20261228190700`.
+  No down migration undoes migration `20261230053842`.
 time: 2026-12-29T05:02:35Z
 custom:
   Issue: INFRA-10014

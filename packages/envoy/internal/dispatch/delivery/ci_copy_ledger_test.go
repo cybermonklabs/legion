@@ -19,8 +19,10 @@ import (
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -1158,77 +1160,307 @@ func TestAWatchRolledBackAfterTheJudgeWritesTheRunOnceLater(t *testing.T) {
 	}
 }
 
-// ledgerCopyRaw is the copy of objectID's check run under the delivery guid at sequence seq of epoch
-// 1, published at published, as the copy lane fetches it.
-func ledgerCopyRaw(t *testing.T, guid string, objectID int64, seq uint64, published time.Time) cievents.Raw {
+func bindLedgerIntake(t *testing.T, r *durableGapRig) (*CIIntake, *duty.Hold) {
 	t.Helper()
-	body := runSeed{id: objectID, suite: 70001, sha: repairSHA(140), status: "completed", conclusion: "success", at: published}.delivery("completed")
-	input := contracts.GithubEnvelopeInput{Event: contracts.GithubCheckRun, Delivery: guid, EventID: guid, TraceID: guid}
-	if err := json.Unmarshal([]byte(body), &input.Body); err != nil {
+	lane := dedicatedCILanes[0]
+	intake := newCILane(r.tuning, r.client, r.pool, r.leases, r.registry, lane.stream, lane.durable, lane.positionKey)
+	meters := metrics.New()
+	intake.metrics = registerCIIntakeMetrics(meters, intake.heldCount, intake.replayer.Attempts)
+	intake.windowFailures = ciIntakeWindowFailures(meters)
+	hold := intake.tryBind(t.Context())
+	if hold == nil {
+		t.Fatalf("bind the copy intake:\n%s", r.logs.String())
+	}
+	t.Cleanup(func() {
+		intake.releaseNow(hold)
+		intake.openHeads.running.Wait()
+	})
+	return intake, hold
+}
+
+func pullLedgerCopy(t *testing.T, intake *CIIntake, seq uint64) cievents.Raw {
+	t.Helper()
+	messages, err := intake.nats.FetchCIFrom(t.Context(), intake.stream, intake.durable, 1, time.Second)
+	if err != nil || len(messages) != 1 || messages[0].StreamSeq != seq {
+		t.Fatalf("pull copy %d: got %d deliveries, error %v", seq, len(messages), err)
+	}
+	msg := messages[0]
+	return cievents.Raw{Stream: intake.stream, Subject: msg.Subject, Data: msg.Data,
+		StreamEpoch: intake.epoch.Load(), StreamSeq: msg.StreamSeq, PublishedAt: msg.Published}
+}
+
+func deliverLedgerCopy(ctx context.Context, intake *CIIntake, hold *duty.Hold, cancelAfterFetch bool) error {
+	ctx, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
+	delivered := false
+	finish := func(n int) {
+		if n > 0 {
+			delivered = true
+			cancel()
+		}
+	}
+	if cancelAfterFetch {
+		afterFetch := func(_ context.Context, n int, err error) {
+			if err == nil {
+				finish(n)
+			}
+		}
+		old := intake.tuning.afterFetch.Swap(&afterFetch)
+		defer intake.tuning.afterFetch.Store(old)
+	} else {
+		old := intake.tuning.fetched.Swap(&finish)
+		defer intake.tuning.fetched.Store(old)
+	}
+	intake.deliver(ctx, hold)
+	if !delivered {
+		return fmt.Errorf("the intake stopped without fetching a copy")
+	}
+	return nil
+}
+
+func ledgerCopyVerdict(t *testing.T, r *durableGapRig, epoch int64, seq uint64, id int64) (applied, proved bool) {
+	t.Helper()
+	if err := r.pool.QueryRow(t.Context(), `select exists (select from applied_deliveries where delivery_id = $1 and effect = 'ci_check_run'),
+		ci_loss_proved($2, $3, $3)`, fmt.Sprintf("durable-gap-%d", id), epoch, int64(seq)).Scan(&applied, &proved); err != nil {
 		t.Fatal(err)
 	}
-	item, ok := contracts.GithubCICopy(input, []byte(body))
-	if !ok {
-		t.Fatal("reserve a copy: the signed event fixture did not yield one")
+	return applied, proved
+}
+
+func TestACopyProvedLostAtHandoverCannotBeAppliedByTheOldHolder(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	r := newDurableGapRig(t, time.Minute)
+	old, oldHold := bindLedgerIntake(t, r)
+	const lostID, liveID = 91271, 91272
+	lost := r.copy(lostID)
+	raw := pullLedgerCopy(t, old, lost)
+	ledgerFetch(t, r.pool, raw.StreamEpoch, int64(lost), "durable-gap-91271", raw.PublishedAt)
+	if err := oldHold.Lapse(ctx); err != nil {
+		t.Fatal(err)
 	}
-	item.Topic = contracts.GitHubCICopyReferenceStreamSubject(item.Topic)
-	data, err := json.Marshal(item)
+	r.expire(lost)
+	r.awaitFloor(lost)
+
+	next, nextHold := bindLedgerIntake(t, r)
+	r.requireHeldBy(next)
+	if applied, proved := ledgerCopyVerdict(t, r, raw.StreamEpoch, lost, lostID); applied || !proved {
+		t.Fatalf("the successor's watch sees copy %d applied=%t proved lost=%t, want false and true", lost, applied, proved)
+	}
+	// The old worker still has the pulled copy. Give its transaction a live context so the
+	// database fence, rather than process cancellation, has to refuse the apply.
+	_, applyErr := old.commit(ctx, raw.StreamEpoch, []cievents.Raw{raw}, false, lost, raw.PublishedAt)
+	if applied, proved := ledgerCopyVerdict(t, r, raw.StreamEpoch, lost, lostID); applyErr == nil || applied || !proved {
+		t.Errorf("the old holder's apply returned %v, copy %d applied=%t proved lost=%t, want an error, false and true",
+			applyErr, lost, applied, proved)
+	}
+
+	live := r.copy(liveID)
+	if err := deliverLedgerCopy(ctx, next, nextHold, false); err != nil {
+		t.Fatalf("deliver the live holder's copy: %v\n%s", err, r.logs.String())
+	}
+	r.awaitFloor(live)
+	if applied, proved := ledgerCopyVerdict(t, r, raw.StreamEpoch, live, liveID); !applied || proved {
+		t.Errorf("the live holder's copy %d is applied=%t proved lost=%t, want true and false", live, applied, proved)
+	}
+}
+
+func TestACanceledFetchKeepsTheReplacementStreamsCopyThroughRestart(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	r := newDurableGapRig(t, time.Minute)
+	old, oldHold := bindLedgerIntake(t, r)
+	oldEpoch := old.epoch.Load()
+	oldSeq := r.copy(91273)
+	if err := deliverLedgerCopy(ctx, old, oldHold, false); err != nil {
+		t.Fatalf("deliver the original stream's copy: %v\n%s", err, r.logs.String())
+	}
+	r.awaitFloor(oldSeq)
+	if err := r.js.DeleteStream(cievidence.CopiesStream); err != nil {
+		t.Fatal(err)
+	}
+	makeDedicatedTestStream(t, r.js, cievidence.CopiesStream, cievidence.CopiesSubjects)
+	makeDedicatedTestConsumer(t, r.js, cievidence.CopiesStream, old.durable, cievidence.CopiesSubjects)
+	const replacementID = 91274
+	seq := r.copy(replacementID)
+	stream, err := r.js.StreamInfo(cievidence.CopiesStream)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return cievents.Raw{Subject: item.Topic, Data: data, Stream: cievidence.CopiesStream, StreamEpoch: 1, StreamSeq: seq, PublishedAt: published}
+	epoch := envoybustest.StreamEpoch(stream.Created)
+	if seq != oldSeq || epoch == oldEpoch || old.epoch.Load() != oldEpoch {
+		t.Fatalf("control: original sequence and epoch %d:%d, cached epoch %d, replacement %d:%d",
+			oldEpoch, oldSeq, old.epoch.Load(), epoch, seq)
+	}
+	if err := deliverLedgerCopy(ctx, old, oldHold, true); err != nil {
+		t.Fatalf("cancel after the replacement copy was fetched: %v\n%s", err, r.logs.String())
+	}
+	if err := oldHold.Release(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var rows string
+	if err := r.pool.QueryRow(ctx, `select coalesce(string_agg(stream_epoch || ':' || stream_seq || ':' || delivery_guid, ','
+		order by stream_epoch, stream_seq), '') from ci_copy_fetches`).Scan(&rows); err != nil {
+		t.Fatal(err)
+	}
+	if want := fmt.Sprintf("%d:%d:durable-gap-%d", epoch, seq, replacementID); rows != want {
+		t.Errorf("the canceled fetch left %q, want %q", rows, want)
+	}
+
+	r.expire(seq)
+	r.awaitFloor(seq)
+	restarted, _ := bindLedgerIntake(t, r)
+	if restarted.epoch.Load() != epoch {
+		t.Fatalf("the restarted intake bound epoch %d, want %d", restarted.epoch.Load(), epoch)
+	}
+	if applied, proved := ledgerCopyVerdict(t, r, epoch, seq, replacementID); applied || !proved {
+		t.Errorf("after restart the replacement copy %d:%d is applied=%t proved lost=%t, want false and true",
+			epoch, seq, applied, proved)
+	}
 }
 
-// TestAnApplyAtHandoverWaitsBehindTheWatchAtTheCopyPosition pins the lock order of the copy lane
-// (design r8 §2.6.2, O-1): a watch and an apply take the copy position, then fetch rows, then owed
-// marks. A watch W holds the copy position while it reads the hub; an older holder's apply A of
-// copy 6, still in flight at the handover, starts then. W's floor has passed copy 6, so W's judge
-// deletes copy 6's fetch row. A waits on W at the copy position; once W goes on, both commit and no
-// deadlock is reported (40P01).
-// Red at #14165′: no fetch record. Mutant: the apply without the position lock first, as at
-// 00e7c73b (A clears copy 6's fetch row, then waits on W at the position, and W's judge waits on A
-// at that row: one side fails with 40P01).
-func TestAnApplyAtHandoverWaitsBehindTheWatchAtTheCopyPosition(t *testing.T) {
+func TestAChangedOrMissingPostFetchEpochRecordsUnverifiedCopyEvidence(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		replace bool
+	}{
+		{name: "different epoch", replace: true},
+		{name: "missing stream"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newDurableGapRig(t, time.Minute)
+			intake, hold := bindLedgerIntake(t, r)
+			epoch := intake.epoch.Load()
+			seq := r.copy(91276)
+			ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+			defer cancel()
+			fetched := false
+			afterFetch := func(_ context.Context, n int, err error) {
+				if n == 0 || err != nil {
+					return
+				}
+				if err := r.js.DeleteStream(cievidence.CopiesStream); err != nil {
+					t.Fatal(err)
+				}
+				if tc.replace {
+					makeDedicatedTestStream(t, r.js, cievidence.CopiesStream, cievidence.CopiesSubjects)
+					makeDedicatedTestConsumer(t, r.js, cievidence.CopiesStream, intake.durable, cievidence.CopiesSubjects)
+					if next := r.copy(91277); next != seq {
+						t.Fatalf("control: the replacement copy took sequence %d, want the same sequence %d", next, seq)
+					}
+					stream, err := r.js.StreamInfo(cievidence.CopiesStream)
+					if err != nil || envoybustest.StreamEpoch(stream.Created) == epoch {
+						t.Fatalf("control: got replacement stream %+v (%v), want a new epoch", stream, err)
+					}
+					epoch = envoybustest.StreamEpoch(stream.Created)
+				}
+				fetched = true
+				cancel()
+			}
+			intake.tuning.afterFetch.Store(&afterFetch)
+			defer intake.tuning.afterFetch.Store(nil)
+			intake.deliver(ctx, hold)
+			if !fetched {
+				t.Fatalf("the first stream did not deliver the copy before deletion:\n%s", r.logs.String())
+			}
+			var unverified bool
+			if err := r.pool.QueryRow(t.Context(), `select exists (select from ci_event_gaps where stream_epoch = $1
+				and first_seq = $2 and last_seq = $2 and reason = $3 and unmeasured and not durable_proved)`,
+				epoch, int64(seq), cievents.CIGapFetchLedgerUnverified).Scan(&unverified); err != nil {
+				t.Fatal(err)
+			}
+			if rows := ledgerFetchRows(t, r.pool); rows != "" || !unverified {
+				t.Errorf("the unbound fetch has exact ledger rows %q and unverified evidence=%t, want none and true", rows, unverified)
+			}
+		})
+	}
+}
+
+func whileCopyLaneIsLocked(t *testing.T, pool *store.Pool, operation string, run func() error, check func()) {
+	t.Helper()
+	ctx := t.Context()
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	var holder int32
+	if err := tx.QueryRow(ctx, `select pg_backend_pid()`).Scan(&holder); err != nil {
+		t.Fatal(err)
+	}
+	if err := cievents.LockCILane(ctx, tx); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- run() }()
+	var early bool
+	var result error
+	testwait.Until(t, operation+" to reach the lane lock or finish", func() (string, bool) {
+		select {
+		case result = <-done:
+			early = true
+			return fmt.Sprint(result), true
+		default:
+		}
+		var waiting bool
+		err := pool.QueryRow(ctx, `select exists (select from pg_stat_activity where datname = current_database()
+			and wait_event_type = 'Lock' and wait_event = 'advisory' and $1 = any(pg_blocking_pids(pid)))`, holder).Scan(&waiting)
+		return fmt.Sprintf("waiting on the lane lock=%t (%v)", waiting, err), err == nil && waiting
+	})
+	if early {
+		t.Errorf("%s finished under the held lane advisory lock: %v", operation, result)
+	}
+	check()
+	if err := tx.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if !early {
+		result = testwait.Receive(t, operation+" after releasing the lane lock", done)
+	}
+	if result != nil {
+		t.Fatalf("%s: %v", operation, result)
+	}
+}
+
+func TestCopyFetchInsertAndApplyDeleteWaitForTheLaneAdvisoryLock(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
-	pool, now := ledgerStore(t)
-	raw := ledgerCopyRaw(t, "handover-copy-6", 78001, 6, now.Add(-time.Minute))
-	ledgerFetch(t, pool, 1, 6, "handover-copy-6", raw.PublishedAt)
-	intake := newCILane(newCIIntakeTuning(), nil, pool, storetest.RawLeases(t, pool), cievents.Default(), cievidence.CopiesStream,
-		envoybustest.DispatchCIDurable, envoybustest.DispatchCICopiesPosition)
-	holding, release := make(chan struct{}), make(chan struct{})
-	watched, applied := make(chan error, 1), make(chan error, 1)
-	go func() {
-		_, _, err := watchCIPositionAs(ctx, pool, envoybustest.DispatchCICopiesPosition, laneWriterLockOnly, ciLaneMemory{},
-			func(ctx context.Context) (ciStreamReading, error) {
-				close(holding)
-				select {
-				case <-release:
-				case <-ctx.Done():
-				}
-				return ledgerReading(10, now), nil
-			}, now)
-		watched <- err
-	}()
-	<-holding
-	go func() {
-		_, err := intake.commit(ctx, 1, []cievents.Raw{raw}, false, 6, raw.PublishedAt)
-		applied <- err
-	}()
-	testwait.Until(t, "the apply to wait on the watch", func() (string, bool) {
-		var waiting int
-		err := pool.QueryRow(ctx, `select count(*) from pg_stat_activity
-			where datname = current_database() and wait_event_type = 'Lock' and cardinality(pg_blocking_pids(pid)) > 0`).Scan(&waiting)
-		return fmt.Sprintf("%d backends wait on a lock (%v)", waiting, err), err == nil && waiting == 1
-	})
-	close(release)
-	if err := <-watched; err != nil {
-		t.Errorf("the watch: %v", err)
+	r := newDurableGapRig(t, time.Minute)
+	intake, hold := bindLedgerIntake(t, r)
+	const id = 91275
+	seq := r.copy(id)
+	epoch := intake.epoch.Load()
+	want := fmt.Sprintf("%d:%d", epoch, seq)
+	whileCopyLaneIsLocked(t, r.pool, "the canceled fetch's INSERT",
+		func() error { return deliverLedgerCopy(ctx, intake, hold, true) },
+		func() {
+			if rows := ledgerFetchRows(t, r.pool); rows != "" {
+				t.Errorf("the ledger contains %q under the lock, want it empty", rows)
+			}
+		})
+	if rows := ledgerFetchRows(t, r.pool); rows != want {
+		t.Fatalf("the fetch rows after release are %q, want %q", rows, want)
 	}
-	if err := <-applied; err != nil {
-		t.Errorf("the apply: %v", err)
+	raw := pullLedgerCopy(t, intake, seq)
+	whileCopyLaneIsLocked(t, r.pool, "the apply-time DELETE",
+		func() error {
+			_, err := intake.commit(ctx, epoch, []cievents.Raw{raw}, false, seq, raw.PublishedAt)
+			return err
+		},
+		func() {
+			if rows := ledgerFetchRows(t, r.pool); rows != want {
+				t.Errorf("the ledger contains %q under the lock, want %q", rows, want)
+			}
+			if applied, _ := ledgerCopyVerdict(t, r, epoch, seq, id); applied {
+				t.Errorf("the apply of copy %d committed under the lock", seq)
+			}
+		})
+	if rows := ledgerFetchRows(t, r.pool); rows != "" {
+		t.Errorf("the fetch rows after apply are %q, want none", rows)
 	}
-	if rows := ledgerFetchRows(t, pool); rows != "" {
-		t.Errorf("after both commits the fetch rows are %q, want none", rows)
+	if applied, proved := ledgerCopyVerdict(t, r, epoch, seq, id); !applied || proved {
+		t.Errorf("after apply the copy %d is applied=%t proved lost=%t, want true and false", seq, applied, proved)
 	}
 }

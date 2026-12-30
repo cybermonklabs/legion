@@ -1,4 +1,4 @@
--- 20261228190700_ci_copy_fetches.up.sql
+-- 20261230053842_ci_copy_fetches.up.sql
 --
 -- The copies the CI copy lane fetched and has not yet acknowledged (writer generation 3), one row
 -- per copy of the copy stream (stream_epoch, stream_seq). The lane writes a copy's row when it
