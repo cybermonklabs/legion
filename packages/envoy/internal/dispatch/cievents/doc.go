@@ -22,7 +22,9 @@
 //   - repair.go runs bounded receipt recovery in the delivery reconcile pass.
 //     It reads an object only when its unapplied copy is known lost, and publishes
 //     the answer for the intake to apply.
-//     repair_readers.go holds the reader of each object kind (Readers).
+//     repair_readers.go holds the reader of each object kind (Readers), and repair_budget.go each
+//     installation's allowance, workers and pace in a pass and the report of what it still owes
+//     (RepairStep.Run, RepairStep.RegisterMetrics).
 //   - window.go is the merge window's view of a head's record (WindowView, WindowChecks): each
 //     required check judged as GitHub's required check judges it, every other name by the
 //     selection (cichecks.Select), and a name a gap touches unread.

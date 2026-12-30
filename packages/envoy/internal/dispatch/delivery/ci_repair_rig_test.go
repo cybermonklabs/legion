@@ -131,6 +131,12 @@ func (rig *repairRig) newStep() *cievents.RepairStep {
 }
 
 func (rig *repairRig) answer(w http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodGet && r.URL.Path == "/rate_limit" {
+		reset := time.Now().Add(time.Hour).Unix()
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprintf(w, `{"resources":{"core":{"limit":15000,"used":1,"remaining":14999,"reset":%d},"graphql":{"limit":12500,"used":1,"remaining":12499,"reset":%d}}}`, reset, reset)
+		return
+	}
 	key := r.Method + " " + r.URL.Path
 	if page := r.URL.Query().Get("page"); page != "" {
 		key += "?page=" + page
@@ -191,7 +197,7 @@ func (rig *repairRig) callers() []string {
 func (rig *repairRig) ciReads() []githubtest.Request {
 	var reads []githubtest.Request
 	for _, r := range rig.gh.Requests() {
-		if !strings.HasSuffix(r.Path, "/installation") && !strings.HasSuffix(r.Path, "/access_tokens") {
+		if !strings.HasSuffix(r.Path, "/installation") && !strings.HasSuffix(r.Path, "/access_tokens") && r.Path != "/rate_limit" {
 			reads = append(reads, r)
 		}
 	}
