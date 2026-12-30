@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -23,16 +24,16 @@ type projectDefaultAssigneeUpdated struct {
 }
 
 func (s *server) listProjectDefaultAssignees(w http.ResponseWriter, r *http.Request) {
-	if _, ok := s.actingPerson(w, r); !ok {
+	if _, ok := s.ActingPerson(w, r); !ok {
 		return
 	}
-	rows, err := s.deps.Store.Pool.Query(r.Context(), `
+	rows, err := s.Deps.Store.Pool.Query(r.Context(), `
 		select key, default_assignee
 		from projects
 		order by key
 	`)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	defaults, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (projectDefaultAssignee, error) {
@@ -41,10 +42,10 @@ func (s *server) listProjectDefaultAssignees(w http.ResponseWriter, r *http.Requ
 		return entry, err
 	})
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	WriteJSON(w, http.StatusOK, defaults)
+	core.WriteJSON(w, http.StatusOK, defaults)
 }
 
 type projectDefaultAssigneeInput struct {
@@ -58,8 +59,8 @@ func (s *server) putProjectDefaultAssignee(w http.ResponseWriter, r *http.Reques
 	}
 	key := r.PathValue("key")
 	var input projectDefaultAssigneeInput
-	if err := decodeJSON(r, &input); err != nil {
-		s.writeHandlerError(w, r, err)
+	if err := core.DecodeJSON(r, &input); err != nil {
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	assignee, ok := s.allowedDefaultAssignee(w, r, "assignee", input.Assignee)
@@ -67,35 +68,35 @@ func (s *server) putProjectDefaultAssignee(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	tx, err := s.begin(r.Context())
+	tx, err := s.Begin(r.Context())
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	defer tx.Rollback(r.Context())
 	event, err := s.writeProjectDefaultAssignee(r.Context(), tx, actor, key, assignee)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	if err := tx.Commit(r.Context()); err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	s.publish(r.Context(), event)
-	WriteJSON(w, http.StatusOK, projectDefaultAssignee{Project: key, Assignee: assignee})
+	s.Publish(r.Context(), event)
+	core.WriteJSON(w, http.StatusOK, projectDefaultAssignee{Project: key, Assignee: assignee})
 }
 
 func (s *server) allowedDefaultAssignee(w http.ResponseWriter, r *http.Request, member, sent string) (string, bool) {
 	if strings.TrimSpace(sent) == "" {
-		writeError(w, r, apicode.InvalidProject,
+		core.WriteError(w, r, apicode.InvalidProject,
 			member+" is required: a project always names the person its unowned work lands on, "+
 				"so give a person's email; the default cannot be cleared")
 		return "", false
 	}
-	assignee, err := s.allowedLogin(r.Context(), sent)
+	assignee, err := s.AllowedLogin(r.Context(), sent)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return "", false
 	}
 	return assignee, true
@@ -111,10 +112,10 @@ func (s *server) writeProjectDefaultAssignee(ctx context.Context, tx pgx.Tx, act
 	if _, err := tx.Exec(ctx, `update projects set default_assignee = $2 where key = $1`, key, assignee); err != nil {
 		return model.Event{}, err
 	}
-	return s.appendEvent(ctx, tx, projectOwner(key).event(
+	return s.AppendEvent(ctx, tx, core.ProjectOwner(key).Event(
 		"settings.project_default_assignee.updated", actor, projectDefaultAssigneeUpdated{
 			projectDefaultAssignee: projectDefaultAssignee{Project: key, Assignee: assignee},
-			ThreadLogins:           movedLogins(nil, previous, assignee),
+			ThreadLogins:           core.MovedLogins(nil, previous, assignee),
 		},
 	))
 }
