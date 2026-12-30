@@ -84,13 +84,6 @@ func ownerlessCommentRefusal(id string) error {
 
 const laterPostDescription = "A session that takes or answers a direct post which a later server wrote gets 503 RECOVERY_UNREADABLE and the connection closes: send the request again."
 
-var laterPostRoutes = []string{
-	http.MethodPost + " /api/v1/messages/{id}/reply",
-	http.MethodPost + " /api/v1/messages/{id}/deliveries/{attempt}/accept",
-	http.MethodPost + " /api/v2/messages/{id}/replies",
-	http.MethodPut + " /api/v2/messages/{id}/deliveries/{attempt}/state",
-}
-
 func (s *server) refuseMissingMessage(w http.ResponseWriter, r *http.Request, q queryer, missing error) {
 	later, err := namesLaterPost(r.Context(), q, r.PathValue("id"))
 	switch {
@@ -134,7 +127,7 @@ func (s *server) actsAsSession(r *http.Request, supplied *model.Actor) bool {
 }
 
 func (s *server) ownerlessRefusalAfterBody(r *http.Request, requested string) error {
-	ctx, cancel := s.clock().WithTimeout(context.WithoutCancel(r.Context()), keyedBookkeeping)
+	ctx, cancel := s.outlivingFor(r.Context(), keyedBookkeeping)
 	defer cancel()
 	return s.ownerlessRefusal(ctx, requested)
 }
@@ -170,7 +163,7 @@ func (s *server) answerMessageIDAsMissing(route apiRoute, handler http.HandlerFu
 			handler(w, r)
 			return
 		}
-		ctx, cancel := s.clock().WithTimeout(context.WithoutCancel(r.Context()), keyedBookkeeping)
+		ctx, cancel := s.outlivingFor(r.Context(), keyedBookkeeping)
 		defer cancel()
 		var ownerless *bool
 		var message bool

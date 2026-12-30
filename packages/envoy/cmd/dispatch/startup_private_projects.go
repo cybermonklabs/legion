@@ -1,7 +1,12 @@
 package main
 
 import (
+	"cmp"
+	"context"
+	"errors"
 	"log/slog"
+	"maps"
+	"slices"
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
@@ -11,11 +16,13 @@ import (
 
 const privateProjectsWait = 5 * time.Second
 
-func (state *startupState) startPrivateProjects() (closeBucket func()) {
+func (state *startupState) openPrivateProjects() (closeBucket func()) {
 	if state.natsClient == nil {
+		state.refusePrivateSwitch("Dispatch runs without NATS, so it cannot write Envoy's list of private projects")
 		return func() {}
 	}
 	if envoybus.ConnectsAsStaticUser(state.env.lookup) {
+		state.refusePrivateSwitch("Dispatch connects as a static NATS user, which may not write Envoy's list of private projects")
 		slog.Info("dispatch: the private-projects bucket is not written: Dispatch connects as a static NATS user, whose grant holds none of the bucket's calls")
 		return func() {}
 	}
@@ -24,23 +31,75 @@ func (state *startupState) startPrivateProjects() (closeBucket func()) {
 		slog.Error("dispatch: connect the private-projects bucket's writer", "error", err)
 		state.exitBoot()
 	}
+	if state.boot.PrivateSwitch {
+		state.checkPrivateProjectsGrant(bucket)
+	}
+	eventStore := privateprojects.NoEventStore
+	if clickHouse := state.boot.ClickHouse; clickHouse.Enabled() {
+		store, err := privateprojects.NewEventStore(clickHouse.URL, cmp.Or(clickHouse.Read, clickHouse.Schema))
+		if err != nil {
+			slog.Error("dispatch: read the event store's public projects", "error", err)
+			state.exitBoot()
+		}
+		eventStore = store.Public
+	}
+	state.privateProjects = bucket
+	state.privateSwitches = privateprojects.NewCount(privateprojects.CountConfig{
+		Bucket: bucket, DB: state.database.Pool, Events: state.broker,
+		Stores:     slices.Compact(slices.Sorted(maps.Values(state.boot.PrivacyStores))),
+		EventStore: eventStore,
+	})
+	return func() { closeNATSOnExit(clock.Real(), "private-projects", bucket.Close) }
+}
+
+func (state *startupState) refusePrivateSwitch(reason string) {
+	if !state.boot.PrivateSwitch {
+		return
+	}
+	slog.Error("dispatch: refusing the start", "error", privateSwitchSetting+" is on, but "+reason)
+	state.exitBoot()
+}
+
+func (state *startupState) checkPrivateProjectsGrant(bucket *envoybus.PrivateProjects) {
+	ctx, cancel := context.WithTimeout(state.ctx, privateProjectsWait)
+	defer cancel()
+	err := context.DeadlineExceeded
+	if bucket.AwaitConnected(ctx) {
+		err = bucket.MayWrite(ctx)
+	}
+	if errors.Is(err, envoybus.ErrRefused) {
+		state.refusePrivateSwitch("Dispatch's NATS login may not write Envoy's list of private projects: " + err.Error())
+	}
+	if err != nil {
+		slog.Warn("dispatch: starting without having checked that Dispatch may write Envoy's list of private projects",
+			"setting", privateSwitchSetting, "error", err)
+	}
+}
+
+func (state *startupState) startPrivateProjects() {
+	if state.privateProjects == nil {
+		return
+	}
 	compared := make(chan error, 1)
 	state.privateProjectsCompared = compared
 	state.runner.startJob(jobPrivateProjects, func() {
 		(&privateprojects.Writer{
-			Bucket: bucket, DB: state.database.Pool, Events: state.broker, Admins: state.boot.Admins,
-			Wake: state.wakes.privateProjects, Compared: compared,
+			Bucket: state.privateProjects, DB: state.database.Pool, Events: state.broker, Admins: state.boot.Admins,
+			Count: state.privateSwitches, Wake: state.wakes.privateProjects, Compared: compared,
 		}).Run(state.ctx)
 	})
-	return func() { closeNATSOnExit(clock.Real(), "private-projects", bucket.Close) }
 }
 
 func (state *startupState) awaitPrivateProjects() {
 	if state.privateProjectsCompared == nil {
 		return
 	}
+	wait := privateProjectsWait
+	if bound := state.boot.NATSConnectTimeout; bound > 0 {
+		wait = min(wait, bound)
+	}
 	started := time.Now()
-	limit := time.NewTimer(privateProjectsWait)
+	limit := time.NewTimer(wait)
 	defer limit.Stop()
 	reason := "no comparison ended in time"
 	select {

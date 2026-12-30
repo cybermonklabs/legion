@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/runlimit"
 )
 
 type DocumentStamp struct {
@@ -393,8 +394,13 @@ func (s *Service) foldDocument(ctx context.Context, artifactID string) (fold col
 			s.log().Error("dispatch: cold document read panicked", "room", artifactID, "error", err)
 		}
 	}()
-	loaded, err := s.persistence.LoadDocument(context.WithoutCancel(ctx), artifactID)
+	loading, end := runlimit.Outliving(ctx)
+	defer end()
+	loaded, err := s.persistence.LoadDocument(loading, artifactID)
 	if err != nil {
+		if loading.Err() != nil {
+			return coldFold{}, fmt.Errorf("%w: %v", errLoadTimedOut, err)
+		}
 		return coldFold{}, err
 	}
 	s.requestOlderRoomCatchUp(artifactID, loaded.Generation)

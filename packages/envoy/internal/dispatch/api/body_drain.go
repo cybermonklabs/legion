@@ -10,14 +10,15 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/runlimit"
 )
 
 const bodyDrainLimit = time.Minute
 
-func (s *server) readFor(w http.ResponseWriter) (lift func()) {
+func (s *server) readFor(w http.ResponseWriter, r *http.Request) (lift func()) {
 	controller := http.NewResponseController(w)
 	drains := cmp.Or[clock.Clock](s.deps.BodyDrainClock, clock.Real())
-	if err := controller.SetReadDeadline(drains.Now().Add(bodyDrainLimit)); err != nil {
+	if err := controller.SetReadDeadline(runlimit.Before(r.Context(), drains.Now().Add(bodyDrainLimit))); err != nil {
 		return func() {}
 	}
 	return func() { _ = controller.SetReadDeadline(time.Time{}) }
@@ -69,7 +70,7 @@ func (s *server) drainBeforeAnswer(route apiRoute, handler http.HandlerFunc) htt
 			limit:          limit,
 			tooLarge:       tooLarge,
 			askedContinue:  expectsContinue(r),
-			readFor:        s.readFor,
+			readFor:        func(w http.ResponseWriter) (lift func()) { return s.readFor(w, r) },
 		}, r)
 	}
 }

@@ -145,23 +145,31 @@ const (
 type database map[string]envoybus.ProjectPrivacy
 
 func at(revision int64, state string) envoybus.ProjectPrivacy {
-	return envoybus.ProjectPrivacy{Explained: true, Newest: revision, NewestState: state}
+	return envoybus.ProjectPrivacy{Explained: true, Newest: revision, NewestState: state, NewestAt: time.UnixMicro(revision)}
 }
 
 func (d database) read(context.Context, map[string]int64) (map[string]envoybus.ProjectPrivacy, error) {
 	return d, nil
 }
 
+func (d database) prepare(context.Context, []envoybus.MissingProject) (map[string]envoybus.ProjectPrivacy, error) {
+	return d, nil
+}
+
 func syncReading(t *testing.T, writer *envoybus.PrivateProjects, read func(n int) (database, error)) (envoybus.PrivateProjectsSync, int, error) {
 	t.Helper()
 	reads := 0
+	var latest database
 	synced, err := writer.Sync(testnats.Context(t), func(ctx context.Context, named map[string]int64) (map[string]envoybus.ProjectPrivacy, error) {
 		reads++
 		stands, err := read(reads)
 		if err != nil {
 			return nil, err
 		}
+		latest = stands
 		return stands.read(ctx, named)
+	}, func(ctx context.Context, missing []envoybus.MissingProject) (map[string]envoybus.ProjectPrivacy, error) {
+		return latest.prepare(ctx, missing)
 	})
 	return synced, reads, err
 }
@@ -175,6 +183,10 @@ func requireSync(t *testing.T, writer *envoybus.PrivateProjects, want envoybus.P
 	synced, reads, err := syncReading(t, writer, always(stands))
 	require.NoError(t, err)
 	want.Compared = true
+	synced.Entries = nil
+	synced.StoreID = ""
+	synced.Missing = nil
+	synced.MissingRows = nil
 	require.Equal(t, want, synced)
 	return reads
 }
@@ -296,7 +308,7 @@ func TestAWriterWaitsForTheProvisionedBucket(t *testing.T) {
 		}
 	}
 	require.True(t, provisioned, "topology must declare the private-projects bucket")
-	_, err = writer.Sync(testnats.Context(t), stands.read)
+	_, err = writer.Sync(testnats.Context(t), stands.read, stands.prepare)
 	require.NoError(t, err)
 	require.Equal(t, []string{"PRIV"}, hub.keys(t))
 	require.NotZero(t, hub.marked(t))
@@ -315,9 +327,10 @@ func TestASyncListsOnlyWhatChanged(t *testing.T) {
 	pass(envoybus.PrivateProjectsSync{}, 1, database{"AA": a})
 	pass(envoybus.PrivateProjectsSync{}, 1, database{"AA": a})
 	pass(envoybus.PrivateProjectsSync{Put: []string{"BB"}}, 2, database{"AA": a, "BB": b})
-	pass(envoybus.PrivateProjectsSync{}, 2, database{"AA": a, "BB": b})
-	pass(envoybus.PrivateProjectsSync{}, 1, database{"AA": a, "BB": b})
 	listings := hub.listings(t)
+	pass(envoybus.PrivateProjectsSync{}, 1, database{"AA": a, "BB": b})
+	require.Equal(t, 1, listings(), "the lists of the Sync after a write")
+	pass(envoybus.PrivateProjectsSync{}, 1, database{"AA": a, "BB": b})
 	for _, quiet := range []struct {
 		after time.Duration
 		lists int
@@ -329,8 +342,10 @@ func TestASyncListsOnlyWhatChanged(t *testing.T) {
 	pass(envoybus.PrivateProjectsSync{Deleted: []string{"BB"}}, 2, database{"AA": a, "BB": at(3, cancelled)})
 	require.Equal(t, []string{"AA"}, hub.keys(t))
 	lost := envoybus.PrivateProjectsSync{Unexplained: []envoybus.UnexplainedProject{{Project: "AA", Revision: 1, State: committed}}}
+	listings = hub.listings(t)
 	for range 3 {
-		pass(lost, 2, database{})
+		pass(lost, 1, database{})
+		require.Equal(t, 1, listings(), "the lists of a Sync whose key has no project in the database")
 	}
 	require.Equal(t, []string{"AA"}, hub.keys(t))
 }
@@ -544,7 +559,10 @@ func TestASyncPutsBackAKeyTakenBetweenItsListAndItsRead(t *testing.T) {
 			})
 			require.NoError(t, err)
 			require.Equal(t, 2, reads, "a bucket that moved during the read must be listed again")
-			require.Equal(t, envoybus.PrivateProjectsSync{Compared: true, Put: []string{"PRIV"}}, synced)
+			require.True(t, synced.Compared)
+			require.Equal(t, []string{"PRIV"}, synced.Put)
+			require.Empty(t, synced.Deleted)
+			require.Empty(t, synced.Unexplained)
 			require.Equal(t, []string{"PRIV"}, hub.keys(t))
 		})
 	}
@@ -567,7 +585,10 @@ func TestASyncReadsTheDatabaseAfterTheKeys(t *testing.T) {
 	})
 	require.NoError(t, err)
 	require.Equal(t, 2, reads, "a key written after the list must be listed before it is judged")
-	require.Equal(t, envoybus.PrivateProjectsSync{Compared: true}, synced)
+	require.True(t, synced.Compared)
+	require.Empty(t, synced.Put)
+	require.Empty(t, synced.Deleted)
+	require.Empty(t, synced.Unexplained)
 	require.Equal(t, "3 committed", hub.value(t, "XX"))
 }
 
@@ -601,7 +622,7 @@ func TestASlowWriterCannotUndoANewerKey(t *testing.T) {
 			}
 			answered := make(chan answer, 1)
 			go func() {
-				synced, err := slow.Sync(testnats.Context(t), row.slow.read)
+				synced, err := slow.Sync(testnats.Context(t), row.slow.read, row.slow.prepare)
 				answered <- answer{synced, err}
 			}()
 			select {
@@ -617,7 +638,11 @@ func TestASlowWriterCannotUndoANewerKey(t *testing.T) {
 			held.Release()
 			got := <-answered
 			require.NoError(t, got.err)
-			require.Equal(t, envoybus.PrivateProjectsSync{Compared: true}, got.synced)
+			require.True(t, got.synced.Compared)
+			require.True(t, got.synced.Again)
+			require.Empty(t, got.synced.Put)
+			require.Empty(t, got.synced.Deleted)
+			require.Empty(t, got.synced.Unexplained)
 			var left []string
 			for _, key := range hub.keys(t) {
 				left = append(left, key+" "+hub.value(t, key))
@@ -627,7 +652,7 @@ func TestASlowWriterCannotUndoANewerKey(t *testing.T) {
 	}
 }
 
-func TestASyncThatCannotReadADeleteMarkerSaysSo(t *testing.T) {
+func TestASyncUsesItsListedDeleteMarkerWithoutReadingItAgain(t *testing.T) {
 	t.Parallel()
 	hub := startPrivateProjectsHub(t, true)
 	_, err := hub.bucket(t).Put("XX", []byte("1 committed"))
@@ -636,10 +661,12 @@ func TestASyncThatCannotReadADeleteMarkerSaysSo(t *testing.T) {
 	grant := dispatchGrant(true)
 	grant.Publish.Deny = append(grant.Publish.Deny, "$JS.API.STREAM.MSG.GET.KV_"+bus.PrivateProjectsBucket)
 	hub.server.Regrant(t, testnats.GrantedUser{Public: hub.public, Grant: grant})
-	synced, err := hub.writer(t, "writer").Sync(testnats.Context(t), database{"XX": at(5, committed)}.read)
-	require.True(t, synced.Compared, "control: the Sync read both stores")
-	require.Empty(t, hub.keys(t), "control: the writer wrote the key without the marker's revision")
-	require.ErrorIs(t, err, envoybus.ErrRefused, "a private project has no key, and the Sync did not say why")
+	stands := database{"XX": at(5, preparing)}
+	synced, err := hub.writer(t, "writer").Sync(testnats.Context(t), stands.read, stands.prepare)
+	require.True(t, synced.Compared)
+	require.Equal(t, []string{"XX"}, hub.keys(t))
+	require.NoError(t, err)
+	require.Equal(t, []string{"XX"}, synced.Put, "the marker from the list needs no message get")
 }
 
 func TestASyncWhoseReadOfTheDatabaseFailsChangesNoKey(t *testing.T) {
@@ -691,7 +718,7 @@ func TestTwoWritersConverge(t *testing.T) {
 		for index, writer := range writers {
 			group.Go(func() {
 				for range 3 {
-					if _, err := writer.Sync(ctx, stands.read); err != nil {
+					if _, err := writer.Sync(ctx, stands.read, stands.prepare); err != nil {
 						errs[index] = err
 						return
 					}
@@ -703,7 +730,7 @@ func TestTwoWritersConverge(t *testing.T) {
 	}
 	for _, writer := range writers {
 		testwait.Eventually(t, "a writer to find nothing to write", func() bool {
-			synced, err := writer.Sync(ctx, stands.read)
+			synced, err := writer.Sync(ctx, stands.read, stands.prepare)
 			require.NoError(t, err)
 			return len(synced.Put) == 0 && len(synced.Deleted) == 0 && len(synced.Unexplained) == 0
 		})
@@ -735,7 +762,9 @@ func TestARefusedWriterWritesOnceItsGrantArrives(t *testing.T) {
 
 	hub.server.Regrant(t, testnats.GrantedUser{Public: hub.public, Grant: dispatchGrant(true)})
 	testwait.Eventually(t, "the granted writer to write the bucket", func() bool {
-		synced, err := writer.Sync(ctx, read)
+		synced, err := writer.Sync(ctx, read, func(ctx context.Context, _ []bus.MissingProject) (map[string]bus.ProjectPrivacy, error) {
+			return read(ctx, nil)
+		})
 		return err == nil && slices.Equal(synced.Put, []string{"AA"})
 	})
 	require.Equal(t, []string{"AA"}, hub.keys(t))

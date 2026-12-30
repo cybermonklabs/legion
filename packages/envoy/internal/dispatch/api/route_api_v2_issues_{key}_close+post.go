@@ -152,9 +152,11 @@ func (s *server) closeIssue(w http.ResponseWriter, r *http.Request) {
 	}
 	request.inclusions = inclusions
 	done := "done"
+	outlived, endOutliving := outlivingTheClient(r)
+	defer endOutliving()
 	if _, err := s.writeIssue(ctx, issueWriteCall{
 		writer: admission.writer, key: key, fields: updateIssueInput{Status: &done},
-		outliving: outlivingTheClient(r), adviceRoute: routeName(ctx), close: request,
+		outliving: outlived, adviceRoute: routeName(ctx), close: request,
 	}); err != nil {
 		s.writeHandlerError(w, r, err)
 		return

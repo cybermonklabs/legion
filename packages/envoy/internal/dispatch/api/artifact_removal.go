@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
+	"github.com/sjawhar/envoy/internal/runlimit"
 )
 
 func (s *server) restoreArtifact(w http.ResponseWriter, r *http.Request) {
@@ -234,7 +235,9 @@ func (s *server) removeArtifact(w http.ResponseWriter, r *http.Request) {
 	}
 	s.publish(ctx, event)
 	s.deps.Docs.CountRoomSyncSends(sent)
-	if err := s.deps.Docs.Evict(context.WithoutCancel(ctx), artifact.ID); err != nil {
+	evicting, endEvicting := runlimit.Outliving(ctx)
+	defer endEvicting()
+	if err := s.deps.Docs.Evict(evicting, artifact.ID); err != nil {
 		slog.Error("dispatch: close the editor room of a removed document", "artifact", artifact.ID, "error", err)
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -362,7 +365,6 @@ func artifactRemovalClears(artifact model.Artifact) []artifactClear {
 		{what: "checkpoints", statement: `delete from doc_checkpoints where artifact_id = $1`, args: id},
 		{what: "search rows", statement: `delete from document_search where artifact_id = $1`, args: id},
 		{what: "compaction owed", statement: `delete from doc_compaction_owed where artifact_id = $1`, args: id},
-		{what: "search terms owed", statement: `delete from search_term_queue where artifact_id = $1`, args: id},
 		{what: "inbox threads", statement: `delete from user_threads where artifact_id = $1`, args: id},
 		{what: "embedding windows", statement: `delete from embeddings where kind = 'document_block' and split_part(id, '#', 1) = $1::text`, args: id},
 		{what: "whole-text embedding", statement: `delete from embeddings where kind = 'document' and id = $1::text`, args: id},

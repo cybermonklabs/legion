@@ -9,9 +9,11 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
+	"github.com/sjawhar/envoy/internal/runlimit"
 )
 
 const (
@@ -48,7 +50,7 @@ func (i *Importer) Pushed(ctx context.Context, repo, branch string) error {
 }
 
 func (i *Importer) markDue(ctx context.Context, repo, branch string) ([]EnabledSource, error) {
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), markDueTimeout)
+	ctx, cancel := runlimit.OutlivingFor(ctx, clock.Real(), markDueTimeout)
 	defer cancel()
 	rows, err := i.store.Pool.Query(ctx, `
 		update architecture_sources set succeeded_at = null

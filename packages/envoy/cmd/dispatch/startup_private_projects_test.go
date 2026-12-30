@@ -10,11 +10,13 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
@@ -107,6 +109,15 @@ func (first firstRequest) require(t *testing.T, process *dispatchProcess, status
 		if answer.status != status {
 			t.Fatalf("the first answer to a full member is %d %s, want %d:\n%s", answer.status, answer.body, status, process.Output.String())
 		}
+		var record struct {
+			Project    string `json:"project"`
+			Visibility string `json:"visibility"`
+		}
+		if status == http.StatusNotFound {
+			process.requireMissingAnswer(t, "ONE", answer)
+		} else if err := json.Unmarshal(answer.body, &record); err != nil || record.Project != "ONE" || record.Visibility != "public" {
+			t.Fatalf("the first answer to a full member is %s, want ONE as a public project (%v)", answer.body, err)
+		}
 		t.Log("Dispatch logged:\n" + strings.Join(process.logLines("private project"), "\n"))
 	case err := <-first.failed:
 		t.Fatalf("the first request: %v:\n%s", err, process.Output.String())
@@ -117,9 +128,12 @@ func (first firstRequest) require(t *testing.T, process *dispatchProcess, status
 
 func (p *dispatchProcess) requireReadsAsMissing(t *testing.T, key string) {
 	t.Helper()
-	path := func(key string) string { return "/api/v2/projects/" + key + "/access" }
-	missing := p.send(t, http.MethodGet, path("NOSUCH"), "", asUser(privateStartMember))
-	answer := p.send(t, http.MethodGet, path(key), "", asUser(privateStartMember))
+	p.requireMissingAnswer(t, key, p.send(t, http.MethodGet, "/api/v2/projects/"+key+"/access", "", asUser(privateStartMember)))
+}
+
+func (p *dispatchProcess) requireMissingAnswer(t *testing.T, key string, answer httpAnswer) {
+	t.Helper()
+	missing := p.send(t, http.MethodGet, "/api/v2/projects/NOSUCH/access", "", asUser(privateStartMember))
 	if answer.status != missing.status || answer.status != http.StatusNotFound || string(answer.body) != string(missing.body) {
 		t.Fatalf("%s reads as %d %s, want the answer for a project that does not exist, %d %s", key, answer.status, answer.body, missing.status, missing.body)
 	}
@@ -182,8 +196,9 @@ func TestAStartComparesThePrivateProjectsFirst(t *testing.T) {
 		relay := holdConnectionNamed(t, restored.nats, "dispatch-private-projects")
 		process, first := restored.start(t, relay.url)
 		restored.awaitRegistered(t)
+		testwait.Receive(t, "the list's connection to come up", relay.reached)
 		select {
-		case <-time.After(500 * time.Millisecond):
+		case <-time.After(2 * time.Second):
 		case early := <-first.answered:
 			t.Fatalf("Dispatch answered %d %s before the list's connection came up", early.status, early.body)
 		}
@@ -236,6 +251,43 @@ func TestAStartThatCannotCompareThePrivateProjectsServes(t *testing.T) {
 			return process.send(t, http.MethodGet, "/api/v2/projects/ONE/access", "", asUser(privateStartMember)).status == http.StatusNotFound
 		})
 	})
+	t.Run("the preparation of another project fails", func(t *testing.T) {
+		t.Parallel()
+		restored := newRestoredStart(t, "ONE")
+		migrateSQL(t, restored.database, `insert into projects (key, name, default_assignee, visibility) values ('TWO', 'Two', $1, 'private')`, privateStartOwner)
+		migrateSQL(t, restored.database, `insert into project_privacy_preparations (project_key, revision, state, asked_by, asked_at)
+			values ('TWO', $1, 'committed', $2, now())`, time.Now().UnixMicro(), privateStartOwner)
+		migrateRefuseWrite(t, restored.database, "project_privacy_preparations", "insert", "new.project_key = 'TWO'")
+		process, first := restored.start(t, restored.nats)
+		first.require(t, process, http.StatusNotFound)
+		if waited := process.waited(t, notComparedLine); waited < limit {
+			t.Errorf("Dispatch waited %s for a preparation that could not be stored, want %s", waited, limit)
+		}
+		if lines := process.logLines(comparedLine); len(lines) != 0 {
+			t.Errorf("Dispatch says that it compared the list without TWO's preparation:\n%s", strings.Join(lines, "\n"))
+		}
+		waitsFor := func() []string {
+			answer := process.send(t, http.MethodGet, "/api/v2/projects/TWO/access", "", asUser(privateStartOwner))
+			var record struct {
+				Closing *struct {
+					Missing []string `json:"missing"`
+				} `json:"closing"`
+			}
+			if err := json.Unmarshal(answer.body, &record); err != nil || answer.status != http.StatusOK || record.Closing == nil {
+				t.Fatalf("the owner of TWO reads %d %s, want a project that is going private (%v)", answer.status, answer.body, err)
+			}
+			return record.Closing.Missing
+		}
+		if missing := waitsFor(); !slices.Equal(missing, []string{"Envoy"}) {
+			t.Errorf("TWO, whose key is lost, waits for %v, want Envoy", missing)
+		}
+		migrateSQL(t, restored.database, `drop trigger refuse_migrate_write on project_privacy_preparations`)
+		testwait.Eventually(t, "TWO's new preparation once the database takes it", func() bool { return len(waitsFor()) == 0 })
+		if newest := migrateRead[string](t, restored.database, `select state from project_privacy_preparations
+			where project_key = 'TWO' order by revision desc limit 1`); newest != "preparing" {
+			t.Errorf("TWO's newest switch is %s, want preparing", newest)
+		}
+	})
 	for _, row := range []struct{ name, operatorMade string }{
 		{"NATS has no list", ""},
 		{"NATS has no list, and Dispatch makes no store", "1"},
@@ -259,17 +311,43 @@ func TestAStartThatCannotCompareThePrivateProjectsServes(t *testing.T) {
 		t.Parallel()
 		restored := newRestoredStart(t, "ONE")
 		proxy := testnats.StartProxy(t, restored.nats)
-		relay := holdConnectionNamed(t, proxy.URL(), "dispatch-private-projects")
-		go func() {
-			<-relay.reached
-			proxy.Freeze()
-		}()
-		process, first := restored.start(t, relay.url)
+		asked := proxy.Withhold("$JS.API.STREAM.INFO.KV_"+bus.PrivateProjectsBucket, "")
+		process, first := restored.start(t, proxy.URL())
+		testwait.Receive(t, "the list's connection to ask for its bucket", asked.Held())
+		proxy.Freeze()
+		restored.awaitRegistered(t)
 		first.require(t, process, http.StatusOK)
 		if waited := process.waited(t, notComparedLine); waited < limit || waited > limit+time.Second {
 			t.Errorf("Dispatch waited %s for a silent NATS, want %s", waited, limit)
 		}
 	})
+}
+
+func TestTheWaitForTheComparisonIsTheShorterOfTheTwoBounds(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name        string
+		bound, want time.Duration
+	}{
+		{"no test bound", 0, 5 * time.Second},
+		{"a shorter test bound", time.Second, time.Second},
+		{"a longer test bound", time.Minute, 5 * time.Second},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				state := &startupState{
+					boot: bootConfig{NATSConnectTimeout: row.bound}, ctx: t.Context(),
+					privateProjectsCompared: make(chan error),
+				}
+				started := time.Now()
+				state.awaitPrivateProjects()
+				if waited := time.Since(started); waited != row.want {
+					t.Errorf("the start waited %s, want %s", waited, row.want)
+				}
+			})
+		})
+	}
 }
 
 func TestAStartStoppedDuringTheComparisonServesNothing(t *testing.T) {
@@ -346,16 +424,50 @@ func TestAStopAfterTheComparisonServesNothing(t *testing.T) {
 			t.Error("Dispatch answered the client")
 		}
 	})
-	t.Run("with it", func(t *testing.T) {
-		t.Parallel()
-		ctx, cancel := context.WithCancel(t.Context())
-		cancel()
-		gate := newReadinessGate(http.NotFoundHandler())
-		gate.poll(ctx, nil, readiness.Build{})
-		if gate.openAfterRegistration(ctx, http.NotFoundHandler()) || gate.served.Load() != nil {
-			t.Error("the readiness gate opened")
-		}
-	})
+	for _, row := range []struct {
+		name string
+		stop bool
+	}{
+		{"with it", true},
+		{"with it, and no stop", false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			database := storetest.Open(t)
+			build := readiness.Build{ReleaseBuild: "startup-gate"}
+			for _, pass := range []string{
+				readiness.PassIssueLastEventFill, readiness.PassVersionCountsFill,
+				readiness.PassPersonAnswersFill, readiness.PassDecisionsPhase1,
+			} {
+				if err := readiness.RecordPassReceipt(t.Context(), database.Pool, pass, build.ReleaseBuild); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := database.FillWorkflowStepOrder(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			report, err := readiness.Check(t.Context(), database.Pool, build)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !report.Ready() {
+				t.Fatalf("the release's prerequisites are missing: %v", report.Missing)
+			}
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			gate := newReadinessGate(http.NotFoundHandler())
+			go gate.poll(ctx, database.Pool, build)
+			testwait.Receive(t, "the release's prerequisites", gate.prerequisites)
+			if row.stop {
+				cancel()
+			}
+			opened := gate.openAfterRegistration(ctx, http.NotFoundHandler())
+			testwait.Receive(t, "the readiness poll to end", gate.pollDone)
+			if served := gate.served.Load() != nil; opened == row.stop || served == row.stop {
+				t.Errorf("the readiness gate opened: %t, and it serves: %t, want %t", opened, served, !row.stop)
+			}
+		})
+	}
 }
 
 type namedConnectionHold struct {

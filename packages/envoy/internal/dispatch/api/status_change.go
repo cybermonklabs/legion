@@ -140,9 +140,11 @@ func (s *server) changeIssueStatusFrom(w http.ResponseWriter, r *http.Request, i
 	if resumed != nil {
 		partialWriteRecipients(ctx)
 	}
+	outlived, endOutliving := outlivingTheClient(r)
+	defer endOutliving()
 	run := &statusChangeRun{
 		server: s, key: key, change: change, writer: writer, callerName: statusChangeCallerName(writer.actor),
-		outliving: outlivingTheClient(r), resumed: resumed, pointed: resumed != nil,
+		outliving: outlived, resumed: resumed, pointed: resumed != nil,
 		adviceRoute: routeName(r.Context()),
 	}
 	plan, err := s.planStatusChange(ctx, key, change, writer, resumed)

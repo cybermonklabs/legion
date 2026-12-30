@@ -1356,19 +1356,21 @@ func (got boundedAnswer[T]) raise(log func() *slog.Logger) {
 }
 
 type StreamState struct {
-	Name       string
-	FirstSeq   uint64
-	LastSeq    uint64
-	Msgs       uint64
-	LastTime   time.Time
-	Created    time.Time
-	MaxAge     time.Duration
-	FromLeader bool
+	Name           string
+	FirstSeq       uint64
+	LastSeq        uint64
+	Msgs           uint64
+	LastTime       time.Time
+	Created        time.Time
+	MaxAge         time.Duration
+	FromLeader     bool
+	StreamID       string
+	RecoveryBefore string
 }
 
 func (s StreamState) Unchanged(other StreamState) bool {
-	return s.Created.Equal(other.Created) && s.FirstSeq == other.FirstSeq &&
-		s.LastSeq == other.LastSeq && s.Msgs == other.Msgs && s.LastTime.Equal(other.LastTime)
+	return s.Created.Equal(other.Created) && s.StreamID == other.StreamID && s.RecoveryBefore == other.RecoveryBefore &&
+		s.FirstSeq == other.FirstSeq && s.LastSeq == other.LastSeq && s.Msgs == other.Msgs && s.LastTime.Equal(other.LastTime)
 }
 
 func (kv KeyValue) ReadStreamState(ctx context.Context) (StreamState, error) {
@@ -1389,14 +1391,16 @@ func (kv KeyValue) ReadStreamState(ctx context.Context) (StreamState, error) {
 	}
 	info := stream.CachedInfo()
 	return StreamState{
-		Name:       info.Config.Name,
-		FirstSeq:   info.State.FirstSeq,
-		LastSeq:    info.State.LastSeq,
-		Msgs:       info.State.Msgs,
-		LastTime:   info.State.LastTime,
-		Created:    info.Created,
-		MaxAge:     info.Config.MaxAge,
-		FromLeader: answeredByLeader(info.Cluster) == nil,
+		Name:           info.Config.Name,
+		FirstSeq:       info.State.FirstSeq,
+		LastSeq:        info.State.LastSeq,
+		Msgs:           info.State.Msgs,
+		LastTime:       info.State.LastTime,
+		Created:        info.Created,
+		MaxAge:         info.Config.MaxAge,
+		FromLeader:     answeredByLeader(info.Cluster) == nil,
+		StreamID:       info.Config.Metadata[StreamIDMetadataKey],
+		RecoveryBefore: info.Config.Metadata["envoy_recovery.before"],
 	}, nil
 }
 

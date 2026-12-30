@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/runlimit"
 )
 
 func claimHolder(actor model.Actor, liveTitle string) string {
@@ -315,7 +316,8 @@ func (s *server) boundClaimWalk() string {
 }
 
 func (s *server) claimLegionManagedStatus(ctx context.Context, tx pgx.Tx, key string) *bool {
-	walkCtx := context.WithoutCancel(ctx)
+	walkCtx, endWalk := runlimit.Outliving(ctx)
+	defer endWalk()
 	var managed bool
 	readErr, lostErr := readOnSavepoint(walkCtx, tx, readUnderBound(walkCtx, s.boundClaimWalk(), func(walk pgx.Tx) error {
 		var err error

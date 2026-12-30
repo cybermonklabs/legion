@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
+	"github.com/sjawhar/envoy/internal/runlimit"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -147,7 +148,11 @@ func (s *server) startAskRewrite(ctx context.Context, person model.Actor, id, in
 	}
 	s.publish(ctx, event)
 	partialWriteRecipients(ctx)
-	s.detached.Go(func() { s.runAskRewrite(s.postContext(), run) })
+	s.detached.Go(func() {
+		rewriting, endRewriting := runlimit.Within(ctx, s.postContext())
+		defer endRewriting()
+		s.runAskRewrite(rewriting, run)
+	})
 	return askRewriteStart{askID: ask.ID, started: true, rewrite: rewrite}, project, true, nil
 }
 
@@ -159,7 +164,7 @@ func (s *server) postContext() context.Context {
 	return poolguard.WithTransactionTracking(lifetime)
 }
 
-func (s *server) recordRewriteRequest(person model.Actor, project, route string) {
+func (s *server) recordRewriteRequest(request context.Context, person model.Actor, project, route string) {
 	event := store.WritingCheckEvent{
 		Route: route, Method: http.MethodPost, ActorKind: person.Kind, ActorID: person.ID,
 		Outcome: store.WritingCheckRewriteRequested, Reader: person.ID, Project: project,
@@ -167,7 +172,9 @@ func (s *server) recordRewriteRequest(person model.Actor, project, route string)
 	if person.Act != nil {
 		event.ActSession, event.TokenID = person.Act.Session, person.Act.TokenID
 	}
-	s.recordWritingCheck(s.postContext(), event)
+	recording, endRecording := runlimit.Within(request, s.postContext())
+	defer endRecording()
+	s.recordWritingCheck(recording, event)
 }
 
 func (s *server) recordWritingCheck(ctx context.Context, event store.WritingCheckEvent) {
@@ -272,10 +279,10 @@ func (s *server) runAskRewrite(ctx context.Context, run askRewriteRun) {
 		slog.Warn("dispatch: read the record of an ask to rewrite", "ask", run.askID, "error", err)
 		return
 	}
-	asking := s.postContext()
+	asking, endAsking := runlimit.Within(ctx, s.postContext())
 	waiting, stopWaiting := context.WithCancel(asking)
 	defer stopWaiting()
-	answers := s.askRewriteSideQuestion(asking, waiting, run, subject, deadline)
+	answers := s.askRewriteSideQuestion(asking, endAsking, waiting, run, subject, deadline)
 	rd := s.deps.RewriteDefine
 	rewritten, err := reviewer.Rewrite(ctx, run.model, rd.config.Rules, record, reviewer.Answer{}, run.instructions, func(text reviewer.Text) {
 		drafts.put(ctx, text)
@@ -431,9 +438,10 @@ type sideAnswer struct {
 	message string
 }
 
-func (s *server) askRewriteSideQuestion(ctx, waiting context.Context, run askRewriteRun, subject reviewer.Subject, deadline time.Time) <-chan sideAnswer {
+func (s *server) askRewriteSideQuestion(ctx context.Context, end context.CancelFunc, waiting context.Context, run askRewriteRun, subject reviewer.Subject, deadline time.Time) <-chan sideAnswer {
 	answers := make(chan sideAnswer, 1)
 	s.detached.Go(func() {
+		defer end()
 		switch {
 		case run.waiting != nil:
 			answers <- s.awaitRewriteAnswer(waiting, subject.Writer, *run.waiting)
@@ -738,8 +746,18 @@ func (s *server) askRewriteRefusal(err error) string {
 	return ""
 }
 
+const failAskRewriteRow = `
+	update ask_rewrites set state = 'failed', reason = $3, finished_at = now(), draft = null
+	where ask_id = $1 and run = $2 and state = 'rewriting'`
+
 func (s *server) failAskRewrite(ctx context.Context, run askRewriteRun, reason string) {
-	if err := s.writeAskRewriteFailure(ctx, run, reason); err != nil {
+	err := s.writeAskRewriteFailure(ctx, run, reason)
+	if err != nil && ctx.Err() != nil {
+		settle, cancel := context.WithTimeout(s.postContext(), limitedRunEnding)
+		defer cancel()
+		_, err = s.deps.Store.Pool.Exec(settle, failAskRewriteRow, run.askID, run.run, askRewriteStopped)
+	}
+	if err != nil {
 		slog.Warn("dispatch: record a failed rewrite", "ask", run.askID, "reason", reason, "error", err)
 	}
 }
@@ -761,10 +779,7 @@ func (s *server) writeAskRewriteFailure(ctx context.Context, run askRewriteRun, 
 		original   []byte
 		finishedAt time.Time
 	)
-	err = tx.QueryRow(ctx, `
-		update ask_rewrites set state = 'failed', reason = $3, finished_at = now(), draft = null
-		where ask_id = $1 and run = $2 and state = 'rewriting'
-		returning original, finished_at`, run.askID, run.run, reason).Scan(&original, &finishedAt)
+	err = tx.QueryRow(ctx, failAskRewriteRow+` returning original, finished_at`, run.askID, run.run, reason).Scan(&original, &finishedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
 	}

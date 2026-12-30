@@ -1,0 +1,13 @@
+kind: Added
+body: |-
+  `envoy-infra topology apply` gives the NATS bucket `envoy_private_projects` an identity, the stream
+  metadata key `envoy_stream_id`: a new random one where it makes the bucket, and one derived from the
+  bucket's creation time where the bucket has none. It keeps the identity the bucket holds and its
+  metadata keys that start `envoy_recovery.`.
+  `envoy-infra topology check` reports a bucket without an identity until that apply has run.
+  Run this release's apply before a project turns private: Dispatch completes no switch to private
+  while the bucket has no identity.
+  Run no older `envoy-infra topology apply` afterwards, since it removes these keys.
+time: 2026-12-29T08:32:00Z
+custom:
+  Issue: INFRA-9504

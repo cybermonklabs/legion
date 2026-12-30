@@ -169,6 +169,7 @@ go_library(
         "//packages/envoy/internal/dispatch/webcaps",
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/pglisten",
+        "//packages/envoy/internal/runlimit",
         "//packages/envoy/poolguard",
         "@com_github_google_uuid//:uuid",
         "@com_github_gorilla_websocket//:websocket",
@@ -727,6 +728,7 @@ go_test(
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/pglisten",
+        "//packages/envoy/internal/runlimit",
         "//packages/envoy/internal/stacktest",
         "//packages/envoy/internal/testcleanup",
         "//packages/envoy/internal/testpg/testdb",
@@ -779,7 +781,6 @@ go_test_part(
         anchored(["TestAnUploadPastTheDecodeCapRebuildsTheDocument"]),
         "-test.v",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_norace_rebuild_test.tsv",
     shared = True,
 )
 
@@ -804,7 +805,6 @@ go_test_part(
         anchored(_PLACEMENT_REBUILD),
         "-test.v",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_norace_placement_test.tsv",
     shared = True,
 )
 
@@ -842,7 +842,6 @@ go_test_part(
         anchored(_EDIT_REBUILD),
         "-test.v",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_edit_rebuild_test.tsv",
     deadline = 120,
     tags = [
         "cpu:3",

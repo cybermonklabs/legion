@@ -93,14 +93,23 @@ var ProjectVisibilities = []string{ProjectPublic, ProjectPrivate}
 // null. The access package's writes answer it (access.SetOwner), and GET and PUT
 // /api/v2/projects/{key}/access read and write it.
 type ProjectAccess struct {
-	Project                string     `json:"project"`
-	Owner                  string     `json:"owner"`
-	Visibility             string     `json:"visibility" enum:"public,private"`
-	People                 []string   `json:"people"`
-	Groups                 []string   `json:"groups"`
-	SlackChannels          []string   `json:"slack_channels"`
-	SlackChannelsChangedAt *time.Time `json:"slack_channels_changed_at"`
-	NotSignedIn            []string   `json:"not_signed_in"`
+	Project                string          `json:"project"`
+	Owner                  string          `json:"owner"`
+	Visibility             string          `json:"visibility" enum:"public,private"`
+	People                 []string        `json:"people"`
+	Groups                 []string        `json:"groups"`
+	SlackChannels          []string        `json:"slack_channels"`
+	SlackChannelsChangedAt *time.Time      `json:"slack_channels_changed_at"`
+	NotSignedIn            []string        `json:"not_signed_in"`
+	Closing                *ProjectClosing `json:"closing,omitempty"`
+}
+
+// ProjectClosing is what a project that goes private still waits for: when its owner or an
+// administrator made it private, null where no click is stored, and the names of what is missing,
+// never null, which hold none before Envoy's waiting time has passed.
+type ProjectClosing struct {
+	ClickedAt *time.Time `json:"clicked_at"`
+	Missing   []string   `json:"missing"`
 }
 
 // AccessGroup is a named list of people, full or restricted members, that an access list can name:

@@ -950,12 +950,12 @@ listing that project, which reads F's check as the stack's row does. It takes no
 Dispatch URL, since nothing of the session half reads one.
 
 Dispatch's access writes cannot make this run's rows: `PUT /api/v1/projects/{key}/access`
-refuses a switch to private in this release (`409 PRIVATE_SWITCH_UNAVAILABLE`), and its
+refuses a switch to private here, where `DISPATCH_PRIVATE_SWITCH` is off (`409 PRIVATE_SWITCH_UNAVAILABLE`), and its
 owner and list writes need the project's owner or an administrator (`DISPATCH_ADMINS`)
 signed in, which this run is not. So the run writes Dispatch's rows directly, reads them
 back, and says so on its output. The writes are two functions:
 `standin_put_access_private` makes PRIV private with carol its owner and bob on its
-list, what `PUT /api/v1/projects/PRIV/access {"visibility":"private"}`, which this release
+list, what `PUT /api/v1/projects/PRIV/access {"visibility":"private"}`, which this Dispatch
 refuses, and `PUT /api/v1/projects/PRIV/access/persons/bob@example.com` would write; and,
 in the airlock row, `standin_put_access_owner` gives PRIV to bob, what `PUT
 /api/v1/projects/PRIV/access {"owner":"bob@example.com"}` writes. The rows need the access
@@ -1502,8 +1502,10 @@ message that tick had already posted.
 ### Verdict and exit codes
 
 A target **fails** when `/v1/sessions` answers anything but 200 at any tick
-where its `/healthz` answered 200 (whatever its `status`, `starting` included),
-or when it never answers `/v1/sessions` 200 at all. A `/v1` request that times
+where its `/healthz` answered 200 (whatever its `status`: `healthy` or `degraded`,
+as the active pod or a standby, and `starting` from a listener build without the delivery
+lease, which answered 200 while it bound its durable), or when it never answers
+`/v1/sessions` 200 at all. A `/v1` request that times
 out (the probe allows 3 s by default, less than Dispatch's 5 s client timeout), or whose
 connection closes or resets without an answer (what Go's `net/http` does after
 a handler panics), is a non-200 answer: `000:timeout`, `000:empty reply`,
@@ -1527,7 +1529,13 @@ bearer), and the verdict names each such outcome with its count.
 A listener from before LEGION-456 keeps `/v1` closed until its durable binds,
 so during a rolling deploy the replacement answers `/healthz` 200 `starting`
 and `/v1` 503 `service starting` for most of a minute and the run exits 1. A
-listener that opens `/v1` once its caches are warm passes.
+listener that opens `/v1` once its caches are warm passes. A listener with the delivery lease
+answers `/healthz` 503 `starting` until it can serve, its interest
+copy's first complete read of its bucket included, even after a warm-up that
+ran out has opened `/v1` before that read, so the probe judges none of its
+starting ticks, and a replacement that waits for the old task's deliveries
+answers 200 while it serves `/v1`, so it is judged like the task it
+replaces.
 
 The refilling answer is another cause. A listener answers `GET /v1/sessions`
 `503` with `Retry-After: 5` and code `refilling` (`503:envoy: the agent list is
@@ -1536,9 +1544,13 @@ its copy of the session or interest bucket: before its first complete read of
 the bucket (its closed `/v1` start gate gives this route the same answer, and a
 cache warm-up that timed out opens `/v1` on a copy still being read), or once a
 re-read has not completed for longer than its bound (2 minutes, or half the
-bucket's `MaxAge` when that is shorter). Its `/healthz` answers 200 all the
-while, so the target fails: a client that reached it then was refused the list
-(INFRA-261).
+bucket's `MaxAge` when that is shorter). Until the interest and session copies
+have each completed a first read, and the listener has proved the other facts of
+its first readiness (`cmd/listener/README.md`, "Readiness"), its `/healthz`
+answers 503 `starting`, so the probe judges none of those ticks and a refilling
+answer then fails nothing. From then on its `/healthz` answers 200, a later
+re-read included, so a refilling answer fails the target: a client that reached
+it then was refused the list.
 
 ## daemon-release-gate.sh
 

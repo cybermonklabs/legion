@@ -133,6 +133,8 @@ func runDispatch(startup *startupState) {
 	startup.prepareServiceTokens()
 	startup.configureRuntime()
 	defer startup.gitHubCalls.ReceiptStream().Close()
+	closePrivateProjects := startup.openPrivateProjects()
+	defer closePrivateProjects()
 	if !startup.buildAppContext() {
 		return
 	}
@@ -143,8 +145,7 @@ func runDispatch(startup *startupState) {
 	outboxPool := startup.openOutboxPools()
 	startup.configureWakes()
 	startup.startStoreLoops()
-	closePrivateProjects := startup.startPrivateProjects()
-	defer closePrivateProjects()
+	startup.startPrivateProjects()
 	stopGitHubLoops := startup.startGitHubLoops()
 	defer func() {
 		startup.cancel()

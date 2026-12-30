@@ -1,6 +1,6 @@
 {
   "get": {
-    "description": "Read who may see the project and who changes that: its owner, its visibility (public or private), the people and groups its list names, the people it names who have not signed in, and its Slack channels. A restricted member reads only their own entry and the owner's: `people` names at most the two of them, and `groups`, `not_signed_in` and `slack_channels` are empty. `slack_channels_changed_at` is null. A project the caller does not see is 404 PROJECT_NOT_FOUND, as a key no project holds. An administrator (DISPATCH_ADMINS) signed in as themselves reads every project's record; an agent credential acting for one reads the record of a project its own list names, and of any public project, as every full member's credential does. The record is not the content: an administrator reads none of a private project's issues, documents or sessions unless its list names them.",
+    "description": "Read who may see the project and who changes that: its owner, its visibility (public or private), the people and groups its list names, the people it names who have not signed in, and its Slack channels. A restricted member reads only their own entry and the owner's: `people` names at most the two of them, and `groups`, `not_signed_in` and `slack_channels` are empty. `slack_channels_changed_at` is null. `closing` stands on a project that is hidden and not yet private everywhere: `clicked_at`, when it was made private, and `missing`, the names of what is still waited for. A restricted member reads it too. A project the caller does not see is 404 PROJECT_NOT_FOUND, as a key no project holds. An administrator (DISPATCH_ADMINS) signed in as themselves reads every project's record; an agent credential acting for one reads the record of a project its own list names, and of any public project, as every full member's credential does. The record is not the content: an administrator reads none of a private project's issues, documents or sessions unless its list names them.",
     "operationId": "getApiV2ProjectsByKeyAccess",
     "parameters": [
       {
@@ -97,7 +97,7 @@
     }
   },
   "put": {
-    "description": "Change the project's visibility, its owner, or both, in one write, as its owner or an administrator (DISPATCH_ADMINS), each a full member. An administrator's agent credential writes only a project its own list names, whatever its visibility; any other caller who sees the project is 403 PROJECT_OWNER_REQUIRED. visibility public shows the project to every full member. visibility private is refused 409 PRIVATE_SWITCH_UNAVAILABLE in this release, before the write takes any lock or changes the project: a later release makes a project private. owner gives the project to a full member who has signed in (400 OWNER_NOT_ALLOWED otherwise). A body that names neither is 400 PROJECT_ACCESS_INPUT. Each change appends project.access_changed naming the caller. Answers the project's access as the write left it.",
+    "description": "Change the project's visibility, its owner, or both, in one write, as its owner or an administrator (DISPATCH_ADMINS), each a full member. An administrator's agent credential writes only a project its own list names, whatever its visibility; any other caller who sees the project is 403 PROJECT_OWNER_REQUIRED. visibility public shows the project to every full member, and ends a switch to private that has not ended. visibility private hides the project at once from everyone its list does not name. `closing` stands in the answer until nothing can still show the project. It is refused 409 PRIVATE_SWITCH_UNAVAILABLE unless DISPATCH_PRIVATE_SWITCH is on, 409 PRIVATE_SWITCH_ROW_RULES while the database's row rules are off or cannot judge each table, and 409 PRIVATE_SWITCH_SLACK_CHANNEL, which names the channel, while another private project lists one of the project's Slack channels. A visibility the project has already changes nothing. owner gives the project to a full member who has signed in (400 OWNER_NOT_ALLOWED otherwise). A body that names neither is 400 PROJECT_ACCESS_INPUT. Each change appends project.access_changed naming the caller. Answers the project's access as the write left it.",
     "operationId": "putApiV2ProjectsByKeyAccess",
     "parameters": [
       {
@@ -201,6 +201,8 @@
       "OIDC_ISSUER_UNAVAILABLE": 503,
       "OIDC_TOKEN_INVALID": 401,
       "OWNER_NOT_ALLOWED": 400,
+      "PRIVATE_SWITCH_ROW_RULES": 409,
+      "PRIVATE_SWITCH_SLACK_CHANNEL": 409,
       "PRIVATE_SWITCH_UNAVAILABLE": 409,
       "PROJECT_ACCESS_INPUT": 400,
       "PROJECT_NOT_FOUND": 404,

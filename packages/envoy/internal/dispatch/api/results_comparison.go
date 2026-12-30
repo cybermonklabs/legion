@@ -563,7 +563,7 @@ func (c *comparisonReader) keepFetched(ctx context.Context, reads map[[2]string]
 	if c.readOnly || len(reads) == 0 {
 		return
 	}
-	keeping, cancel := c.server.clock().WithTimeout(context.WithoutCancel(ctx), keepFetchedBound)
+	keeping, cancel := c.server.outlivingFor(ctx, keepFetchedBound)
 	defer cancel()
 	pairs := slices.SortedFunc(maps.Keys(reads), func(a, b [2]string) int {
 		return cmp.Compare(reads[a].order, reads[b].order)
@@ -1035,7 +1035,7 @@ const recordAnsweredBound = 5 * time.Second
 func (c *comparisonReader) recordAnswered(ctx, recordOn context.Context, repo, sha string, notBefore time.Time) {
 	if recordOn == nil {
 		var cancel context.CancelFunc
-		recordOn, cancel = c.server.clock().WithTimeout(context.WithoutCancel(ctx), recordAnsweredBound)
+		recordOn, cancel = c.server.outlivingFor(ctx, recordAnsweredBound)
 		defer cancel()
 	}
 	renamed := c.server.branches.RepositoryFacts(c.branchCarry(), repo).Renamed

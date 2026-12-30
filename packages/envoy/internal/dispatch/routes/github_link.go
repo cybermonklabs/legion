@@ -16,6 +16,7 @@ import (
 
 	"golang.org/x/oauth2"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -25,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/internal/runlimit"
 )
 
 type GitHubLink struct {
@@ -310,7 +312,7 @@ func (r *router) authGitHubComplete(w http.ResponseWriter, req *http.Request) {
 		writeCodeError(w, http.StatusInternalServerError, "the pending link could not be read", codeGitHubLinkFailed)
 		return
 	}
-	work, cancel := context.WithTimeout(context.WithoutCancel(req.Context()), githubLinkCompletionTimeout)
+	work, cancel := runlimit.OutlivingFor(req.Context(), clock.Real(), githubLinkCompletionTimeout)
 	defer cancel()
 	tokens, err := client.Exchange(work, code, flow.Verifier, r.ctx.GitHubLink.CallbackURL)
 	if err != nil {
@@ -377,7 +379,9 @@ func writeGitHubLinkFailure(w http.ResponseWriter, email, what string, err error
 }
 
 func revokeUnkeptGitHubToken(ctx context.Context, client *githuboauth.Client, token string) {
-	if err := client.Revoke(ctx, token); err != nil {
+	revoking, endRevoking := runlimit.SettlingFor(ctx, clock.Real(), githuboauth.Timeout)
+	defer endRevoking()
+	if err := client.Revoke(revoking, token); err != nil {
 		slog.Warn("dispatch: GitHub did not revoke the token of a GitHub account link that was not kept", "error", err)
 	}
 }

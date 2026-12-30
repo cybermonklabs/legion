@@ -93,7 +93,9 @@ func (s *server) answerIssueWrite(w http.ResponseWriter, r *http.Request, call i
 		}
 	}
 	call.writer, call.key = writer, r.PathValue("key")
-	call.outliving, call.adviceRoute = outlivingTheClient(r), routeName(r.Context())
+	outlived, endOutliving := outlivingTheClient(r)
+	defer endOutliving()
+	call.outliving, call.adviceRoute = outlived, routeName(r.Context())
 	written, err := s.writeIssue(r.Context(), call)
 	if err != nil {
 		s.writeHandlerError(w, r, err)

@@ -226,7 +226,7 @@ func (s *server) createDefinition(w http.ResponseWriter, r *http.Request) {
 	}
 	WriteJSON(w, http.StatusCreated, read)
 	s.detached.Go(func() {
-		s.runDefinition(definitionRun{id: id, person: person.ID, attempt: 1, started: started, words: words, model: chosen}, &record, caller)
+		s.runDefinition(r.Context(), definitionRun{id: id, person: person.ID, attempt: 1, started: started, words: words, model: chosen}, &record, caller)
 	})
 }
 

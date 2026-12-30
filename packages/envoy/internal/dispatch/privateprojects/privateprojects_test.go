@@ -150,7 +150,7 @@ func TestAPrivateProjectGetsItsKeyInTheProvisionedBucket(t *testing.T) {
 	r.provision(t)
 	r.run(t, 20*time.Millisecond, nil)
 	r.awaitKeys(t, "PRIV")
-	require.Regexp(t, `^[1-9][0-9]* committed$`, r.value(t, "PRIV"))
+	require.Regexp(t, `^[1-9][0-9]* preparing \[\]$`, r.value(t, "PRIV"))
 	info, err := r.admin.StreamInfo("KV_" + topology.PrivateProjectsBucket)
 	require.NoError(t, err)
 	require.Equal(t, nats.FileStorage, info.Config.Storage)
