@@ -623,7 +623,7 @@ func edgeStatementRows(t *testing.T, q store.Queryer, statement recordedStatemen
 // and none of read.hidden, and the head's rows are main's as this build reads them, in order,
 // compared by main's six fields. This build lists no edge that starts at a message or at one of
 // its blocks, whose comment with the same id and its blocks hold it (releaseOneEdge), and reads a
-// message, or a block of one, as that comment or its block (movedPostTarget): main's rows of the
+// message, or a block of one, as that comment or its block (MovedPostTarget): main's rows of the
 // comment beside the message's own, an edge at a block of the message listed at the comment's
 // block of the same id. The head's statement answers dependency_kind besides, which only a
 // depends_on edge carries: a row of any other kind that carries one fails.

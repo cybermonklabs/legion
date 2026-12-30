@@ -34,7 +34,7 @@ import (
 // comment's own mention of a target one of its blocks also cites is listed from that block alone
 // (heldByABlock), so each link shows once, where its block holds it. A message's read, and a read
 // of a message's block, is the read of the comment with the same id, or of its block
-// (movedPostTarget): no edge that starts at a message or at one of its blocks is listed
+// (MovedPostTarget): no edge that starts at a message or at one of its blocks is listed
 // (releaseOneEdge), and an edge that ends at one is listed at the comment, or at its block.
 // A reply that names a current block of the item read is listed once, under that block: its
 // replies_to edge to the item itself (a comment's thread root) is not listed.
@@ -150,7 +150,9 @@ func movedPostEnds(alias, kind, id string) string {
 	return alias + `.to_kind = '` + kind + `' and ` + alias + `.to_id = ` + id
 }
 
-func movedPostTarget(kind, id string) (string, string) {
+// MovedPostTarget is the node a stored edge that ends at (kind, id) reaches: the comment of a moved
+// post for its message, that comment's block for the message's, and (kind, id) for any other.
+func MovedPostTarget(kind, id string) (string, string) {
 	switch kind {
 	case string(ItemMessage):
 		return string(ItemComment), id
@@ -158,6 +160,20 @@ func movedPostTarget(kind, id string) (string, string) {
 		return ItemComment.BlockKind(), movedPostBlockNode(id)
 	}
 	return kind, id
+}
+
+// EndsAt are the kinds and the ids a stored edge that reaches (kind, id) ends at, which
+// MovedPostTarget maps to it: a comment's and its block's with those of the message it was.
+func EndsAt(kind, id string) (kinds, ids []string) {
+	switch kind {
+	case string(ItemComment):
+		return []string{kind, string(ItemMessage)}, []string{id}
+	case ItemComment.BlockKind():
+		if rest, found := strings.CutPrefix(id, string(ItemComment)+"/"); found {
+			return []string{kind, ItemMessage.BlockKind()}, []string{id, string(ItemMessage) + "/" + rest}
+		}
+	}
+	return []string{kind}, []string{id}
 }
 
 var (
@@ -488,7 +504,7 @@ func resolveEdges(ctx context.Context, q BatchQueryer, who model.Actor, query Qu
 		return nil, err
 	}
 	lookups := rows
-	readKind, _ := movedPostTarget(query.Kind, query.ID)
+	readKind, _ := MovedPostTarget(query.Kind, query.ID)
 	atKind := blockKindAt(readKind)
 	for _, row := range rows {
 		if row.atBlock != nil {
@@ -570,7 +586,7 @@ const EdgesTag = "/* refs.Edges */"
 
 // readEdgeRows reads the rows a query lists, as arms over graph_edges that its filters then
 // narrow. A read of a message, or of a block of one, is the read of the comment, or the comment's
-// block, with the same id (movedPostTarget). A document's, comment's or ask's read adds the edges
+// block, with the same id (MovedPostTarget). A document's, comment's or ask's read adds the edges
 // at its blocks — an ask's parts among them (see Query) — and every inbound read lists an item's
 // mention from the block holding it (heldByABlock). A whole-document read lists each citer by its
 // item instead, an ask citing the document from a part included (asksCitingTheDocument). The
@@ -629,7 +645,7 @@ const EdgesTag = "/* refs.Edges */"
 // graph_tuples_as_of_in and the arms' own indexes keyed on the far end, as the custom plan did
 // (check c-read-cost).
 func readEdgeRows(ctx context.Context, q BatchQueryer, who model.Actor, query Query) ([]edgeRow, error) {
-	query.Kind, query.ID = movedPostTarget(query.Kind, query.ID)
+	query.Kind, query.ID = MovedPostTarget(query.Kind, query.ID)
 	argument, err := readerAccess(who)
 	if err != nil {
 		return nil, err
@@ -977,7 +993,7 @@ func TargetNames(ctx context.Context, q store.Queryer, who model.Actor, targets 
 			Name: node.name(origins), EditedAt: node.EditedAt, DeletedAt: node.DeletedAt, DeletedBy: node.DeletedBy,
 			AskPart: node.askPart, DocumentName: node.documentName, Status: node.status,
 		}
-		if kind, _ := movedPostTarget(key[0], key[1]); itemTarget(kind) && len(node.MadeBy) > 0 {
+		if kind, _ := MovedPostTarget(key[0], key[1]); itemTarget(kind) && len(node.MadeBy) > 0 {
 			name.Author = &node.MadeBy[0]
 		}
 		names[Target{Kind: key[0], ID: key[1]}] = name

@@ -426,7 +426,11 @@ func (b *batch) change(ctx context.Context, op NodeOperation, key nodeKey, held 
 			return err
 		}
 		for _, was := range placed {
-			if was.ToKind == parent.kind && was.ToID == parent.id {
+			on := nodeKey{kind: was.ToKind, id: was.ToID}
+			if on.kind == graphstore.KindMessage {
+				on.kind = graphstore.KindComment
+			}
+			if on == parent {
 				return nil
 			}
 			changes = append(changes, b.tuple(key, graphstore.TuplePartOf, was.ToKind, was.ToID, false))

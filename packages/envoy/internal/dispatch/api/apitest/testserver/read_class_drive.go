@@ -168,7 +168,7 @@ var ReadRowDrives = map[string]apitest.RowDrive{
 	"GET /api/v1/references/questions": {Target: "/api/v1/references/questions?kind=artifact&id=$spec", Statement: apitest.StatementOf(`\bfrom\s+\(values\s+\(\$1::uuid\)\)\s+d\s+\(id\)`)},
 	"GET /api/v1/reference-targets":    {Target: "/api/v1/reference-targets?ref=$issueRef&ref=$specRef", Statement: apitest.StatementOf(`\ba\.ref_key,\s*a\.issue_key\b`)},
 	"GET /api/v1/block-links":          {Target: "/api/v1/block-links?from=$linksRef&to=$specRef", Statement: apitest.StatementOf(`\bblock_refs\b`)},
-	"GET /api/v1/lenses":               {Target: "/api/v1/lenses?on=$issueRef", Statement: apitest.StatementOf(`\bt\.to_kind\s*=\s*\$1\s+and\s+t\.to_id\s*=\s*\$2\s+and\s+t\.kind\s*=\s*'part_of'\s+and\s+t\.from_kind\s*=\s*'lens'`)},
+	"GET /api/v1/lenses":               {Target: "/api/v1/lenses?on=$issueRef", Statement: apitest.StatementOf(`\bt\.to_kind\s*=\s*any\(\$1\)\s+and\s+t\.to_id\s*=\s*any\(\$2\)\s+and\s+t\.kind\s*=\s*'part_of'\s+and\s+t\.from_kind\s*=\s*'lens'`)},
 	"GET /api/v1/issues/{key}/subscribers": {Target: "/api/v1/issues/$issue/subscribers",
 		Statement: apitest.StatementOf(`\bselect\s+i\.project_key,\s*p\.visibility\s*=\s*'private'\s+from\s+(public\.)?issues\s+i\s+join\s+(public\.)?projects\b`)},
 	"GET /api/v1/issues/{key}/artifacts": {Target: "/api/v1/issues/$issue/artifacts", Statement: apitest.StatementOf(`\bfrom\s+artifacts\s+left\s+join\s+artifact_deletions\s+on\s+artifact_deletions\.artifact_id\s*=\s*artifacts\.id\s+where\s+issue_key\s*=\s*\$1\s+and\s+artifact_deletions\.deleted_at\s+is\s+null\s+and\s+not\s+exists\s*\(\s*select\s+1\s+from\s+artifact_retirements\b`)},

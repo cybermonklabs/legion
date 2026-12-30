@@ -149,6 +149,17 @@ func (r nodeOperationsRig) storedNodes() (nodes, tuples int64) {
 	return nodes, tuples
 }
 
+func (r nodeOperationsRig) rank(node nodeOperationAnswer) string {
+	r.t.Helper()
+	var rank string
+	if err := r.database.Pool.QueryRow(context.Background(), `
+		select to_id from graph_tuples where from_kind = 'requirement' and from_id = $1 and kind = $2 order by seq desc limit 1
+	`, node.Address[len(node.Address)-36:], graphstore.AttributeRank).Scan(&rank); err != nil {
+		r.t.Fatalf("read the rank of %s: %v", node.Address, err)
+	}
+	return rank
+}
+
 func nodeOp(op string, node nodeOperationAnswer, extra ...any) map[string]any {
 	body := map[string]any{"op": op, "node": node.Address, "revision": node.Revision}
 	for index := 0; index+1 < len(extra); index += 2 {
@@ -271,19 +282,40 @@ func TestANodeStandsOnlyUnderASourceOfItsIssue(t *testing.T) {
 		"fields": map[string]string{"when": "after_merge"},
 	}), http.StatusBadRequest, "NODE_NEEDS_SOURCE")
 
-	var firstRank, secondRank string
-	for _, node := range []struct {
-		address string
-		rank    *string
-	}{{first.Address, &firstRank}, {second.Address, &secondRank}} {
-		if err := rig.database.Pool.QueryRow(context.Background(), `
-			select to_id from graph_tuples where from_kind = 'requirement' and from_id = $1 and kind = $2 order by seq desc limit 1
-		`, node.address[len(node.address)-36:], graphstore.AttributeRank).Scan(node.rank); err != nil {
-			t.Fatalf("read the rank of %s: %v", node.address, err)
-		}
-	}
+	firstRank, secondRank := rig.rank(first), rig.rank(second)
 	if firstRank >= secondRank {
 		t.Fatalf("the second requirement under one source ranks %q, not after the first's %q", secondRank, firstRank)
+	}
+}
+
+// TestARequirementPlacedUnderAMessageStandsUnderItsComment: an older build stored a requirement
+// under a post by the message's name. A move to that post, by either address, changes nothing of the
+// requirement, the next one under the post ranks after it, and a move away and back places it last.
+// Production change that fails it: a move or a rank that looks for the comment's name alone.
+func TestARequirementPlacedUnderAMessageStandsUnderItsComment(t *testing.T) {
+	t.Parallel()
+	rig := newNodeOperationsRig(t)
+	comment := rig.comment("alice", map[string]any{"body": "Every write keeps its order."})
+	message := strings.Replace(comment, "/comment/", "/message/", 1)
+	older := rig.requirement("alice", comment)
+	apitest.MovePartOf(t, rig.database, rig.issue, graphstore.KindRequirement, older.Address[len(older.Address)-36:], graphstore.KindMessage, comment[len(comment)-36:], false)
+	_, before := rig.storedNodes()
+	placed := rig.rank(older)
+	for _, under := range []string{comment, message} {
+		rig.write("move it to its own place", "alice", map[string]any{"op": "move", "node": older.Address, "under": under})
+	}
+	if _, after := rig.storedNodes(); after != before {
+		t.Errorf("a move to its own place wrote %d tuples, want none", after-before)
+	}
+	next := rig.requirement("alice", comment)
+	if got := rig.rank(next); got <= placed {
+		t.Errorf("the next requirement under the post ranks %q, not after the older one's %q", got, placed)
+	}
+	for _, under := range []string{rig.source(), comment} {
+		rig.write("move it away and back", "alice", map[string]any{"op": "move", "node": older.Address, "under": under})
+	}
+	if back, last := rig.rank(older), rig.rank(next); back <= last {
+		t.Errorf("the requirement moved back under the post ranks %q, not after the last one's %q", back, last)
 	}
 }
 
