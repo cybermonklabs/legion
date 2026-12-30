@@ -18,6 +18,7 @@ import {
 } from "../../model";
 import { sessionSpans } from "../../model/session-spans";
 import { msText } from "../../model/time-ns";
+import { waitMembers } from "../../model/time-split";
 import { readWorkNs, type WorkNs, workSumsCurrentSql } from "../../model/work-sums";
 import { ProblemError } from "../../problem";
 import { type Bindings, experimentScopeSql, iso, workNotMeasuredSql } from "../../selection";
@@ -232,6 +233,17 @@ const designMembers: SplitMembers = {
   toolWork: { byClass: null, reason: toolWorkReason },
 };
 const causeReason = "the time split's causes are not read by this server yet";
+// T1 decides each wait cause after its check for a refused call, which the store's lost time
+// feeds, and gives a person wait from the open asks (`decide` in `model/time-split.ts`). A record of
+// either that the store has not loaded moves time from one cause to another, and the store does not
+// publish whether the Dispatch and Legion lanes are complete (`sources/index.ts`, `dispatch`), so
+// until it does no cause is sent, not even as 0.
+const lanesUnready = {
+  ns: null,
+  reason:
+    "the store does not yet show whether its records of asks to people and of lost time are complete, and a missing record would move time from one wait cause to another",
+} as const;
+const laneFed: ReadonlySet<string> = new Set(waitMembers);
 const recordReason = "this server reads no MLflow record of the experiment yet";
 // A label's tie whose session has no published hour in the window: its span, clipped to the tie,
 // meets no hour of the window, or it has no span. Its hours, calls and every figure of its hours
@@ -404,8 +416,11 @@ function splitOf(
   };
   for (const part of partNames) {
     const own = readerParts[part];
-    const time =
-      part === "model_work" || part === "failed_request_in_model" ? fromSplit[part] : null;
+    const time = laneFed.has(part)
+      ? lanesUnready
+      : part === "model_work" || part === "failed_request_in_model"
+        ? fromSplit[part]
+        : null;
     const ns = parts === null ? null : own !== undefined ? parts[own] : (time?.ns ?? null);
     (split.parts as Record<string, Ms | null>)[part] = ns === null ? null : exactMs(ns);
     if (ns === null)

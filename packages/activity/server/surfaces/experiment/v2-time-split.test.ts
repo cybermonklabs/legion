@@ -4,6 +4,7 @@ import { createHandler } from "../../http";
 import { type Model, surfaceStepBudgetMs } from "../../model";
 import { surfaceGenerationRead } from "../../model/surface-steps";
 import {
+  partsOf,
   partsUnknownOf,
   type SessionInput,
   type StateInterval,
@@ -34,6 +35,7 @@ import { experimentSurface } from "./storage";
 import { experimentTimeSplitRefresh } from "./time-split-refresh";
 import { experimentTimeSplitSurface, storedSession, writeStoredSession } from "./time-split-store";
 import { comparisonReader } from "./v2";
+import { partNames } from "./v2-item";
 
 const caller = { "Tailscale-User-Login": "operator@example.com" };
 const item = "/api/v2/activity/experiments/forest-exp-a";
@@ -770,4 +772,97 @@ test("the native comparison reader carries T1's model parts and tool work in nan
     window.durationsNs?.toolWork?.get("bash"),
     window.durationsNs?.toolWork?.get("edit"),
   ]).toEqual([ns(40), ns(40), ns(60), ns(20)]);
+});
+
+const lanesUnready =
+  "the store does not yet show whether its records of asks to people and of lost time are complete, and a missing record would move time from one wait cause to another";
+// The causes T1 decides after its check for a refused call, which lost time feeds, or from an open
+// ask; listed here, not imported, so that a change to the module's list shows in this test.
+const laneFed = [
+  "refused_model_call",
+  "failed_model_request",
+  "build_wait",
+  "ci_wait",
+  "merge_queue_wait",
+  "person_wait",
+  "agent_wait",
+  "command_wait",
+  "idle",
+  "interrupted_other",
+  "cause_unknown",
+];
+
+test("until the store shows whether its records of asks and lost time are complete, each wait cause they feed is null with that reason, and each other part stays known", async () => {
+  // The last 20 minutes of each hour wait on a message; T1's input has no ask and no lost time.
+  const waits = Array.from({ length: 8 }, (_, index) =>
+    interval("message_wait", at(40, day.from + index * hour), at(60, day.from + index * hour))
+  );
+  using model = comparisonModel({ intervals: waits });
+  // Control: with no ask and no lost time, T1's module splits the 80 minutes of waiting in the
+  // first four hours among these causes, and gives a refused call and a person wait 0.
+  const first = { fromNs: dayNs.fromNs, toNs: dayNs.fromNs + BigInt(4 * hour) * nsPerMs };
+  const module = partsOf(
+    splitSession(inputOf({ intervals: waits, calls: [], failures: [] }), first)
+  );
+  expect([module.refused_model_call, module.person_wait]).toEqual([0, 0]);
+  expect(laneFed.reduce((sum, part) => sum + (module[part as keyof typeof module] ?? 0), 0)).toBe(
+    80 * minute
+  );
+
+  const expected = Object.fromEntries(
+    partNames.map((part) => [part, laneFed.includes(part) ? lanesUnready : "known"])
+  );
+  const shown = ({
+    parts,
+    parts_unknown,
+  }: {
+    parts: Record<string, number | null>;
+    parts_unknown: Row["parts_unknown"];
+  }) =>
+    Object.fromEntries(
+      partNames.map((part) => [
+        part,
+        parts[part] === null
+          ? (parts_unknown.find((entry) => entry.part === part)?.reason ?? "no reason")
+          : "known",
+      ])
+    );
+  const served = await get(model, item, {
+    from: "2026-12-26T00:00:00Z",
+    to: "2026-12-26T04:00:00Z",
+    include: "sessions",
+  });
+  expect(served.status).toBe(200);
+  const { total, roles, sessions } = served.body;
+  for (const [level, row] of [
+    ["total", total],
+    ...roles.flatMap((role: { role: string; top: unknown[] }) => [
+      [`role ${role.role}`, role],
+      ...role.top.map((top) => [`top of ${role.role}`, top]),
+    ]),
+    ...sessions.map((session: Row) => [`session ${session.session_id}`, session]),
+  ])
+    expect([level, shown(row)]).toEqual([level, expected]);
+
+  const compared = await get(model, comparisonPath, comparison);
+  expect(compared.status).toBe(200);
+  const measures = new Map<string, Measure>(
+    compared.body.measures.map((entry: Measure) => [entry.measure, entry])
+  );
+  for (const part of partNames) {
+    const share = measures.get(`part_share:${part}`);
+    if (laneFed.includes(part)) {
+      expect([part, share?.baseline, share?.compared]).toEqual([part, null, null]);
+      expect([part, share?.baseline_reason, share?.compared_reason]).toEqual([
+        part,
+        expect.stringContaining(lanesUnready),
+        expect.stringContaining(lanesUnready),
+      ]);
+    } else
+      expect([part, share?.baseline_reason, share?.compared_reason]).toEqual([part, null, null]);
+  }
+  const read = comparisonReader(model as unknown as Parameters<typeof comparisonReader>[0]);
+  const { issues } = await read("forest-exp-a", day.from, day.from + 4 * hour);
+  for (const part of laneFed)
+    expect([part, issues?.[`part_share:${part}`]]).toEqual([part, { reason: lanesUnready }]);
 });
