@@ -3,14 +3,17 @@ package cipherclient
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const heldDescription = "ada@example.com's credentials are held by Dispatch; they work again when ada@example.com signs in to Dispatch, or when Dispatch can confirm ada@example.com with Google again"
@@ -24,6 +27,163 @@ func TestMembershipHeldIsNotPermanent(t *testing.T) {
 		if refused.Permanent() {
 			t.Errorf("the client reads membership_held (%q) as permanent; want a refusal it trades again on: Dispatch releases the hold, and the credential in hand is served again then", description)
 		}
+	}
+}
+
+// A client has one trade in flight: the renewal loop that wakes while a Token call trades waits for
+// that trade and takes its answer, and trades no second time. Through a hold the loop and the session's
+// dials end the same retry wait together.
+func TestARenewalThatWakesWhileATokenCallTradesTakesThatTradesAnswer(t *testing.T) {
+	t.Parallel()
+	arrived := make(chan int, 4)
+	release := make(chan struct{})
+	broker := newStubBroker(t, func(n int, _ url.Values) (int, map[string]any) {
+		arrived <- n
+		if n == 1 {
+			<-release
+		}
+		return http.StatusOK, map[string]any{"access_token": fmt.Sprintf("token-%d", n), "token_type": "DPoP", "expires_in": 600}
+	})
+	var clock atomic.Int64
+	clock.Store(time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC).UnixNano())
+	var watching atomic.Bool
+	looked := make(chan struct{}, 1)
+	wakeRun := make(chan time.Time)
+	client, err := New(Config{
+		BrokerURL: broker.Address(), Key: testKey(t), Subject: projectedStub(),
+		HTTP: &http.Client{Transport: ownTransport(t)},
+		Now: func() time.Time {
+			if watching.CompareAndSwap(true, false) {
+				looked <- struct{}{}
+			}
+			return time.Unix(0, clock.Load()).UTC()
+		},
+		After: func(time.Duration) <-chan time.Time { return wakeRun },
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	ctx, stop := context.WithCancel(context.Background())
+	landed := make(chan string, 4)
+	ended := make(chan struct{})
+	go func() {
+		defer close(ended)
+		_ = client.Run(ctx, func(_ context.Context, token *Token) error {
+			landed <- token.AccessToken
+			return nil
+		})
+	}()
+	t.Cleanup(func() {
+		stop()
+		<-ended
+	})
+	testwait.Receive(t, "the renewal loop's first trade at the broker", arrived)
+	if got := testwait.Receive(t, "the renewal loop's first token", landed); got != "token-0" {
+		t.Fatalf("the renewal loop landed %q first; want token-0", got)
+	}
+
+	clock.Add(int64(400 * time.Second))
+	answered := make(chan string, 1)
+	go func() {
+		token, err := client.Token(context.Background())
+		if err != nil {
+			t.Errorf("Token = %v; want the token of its trade", err)
+			answered <- ""
+			return
+		}
+		answered <- token.AccessToken
+	}()
+	if n := testwait.Receive(t, "the Token call's trade at the broker", arrived); n != 1 {
+		t.Fatalf("trade %d reached the broker; want the Token call's, trade 1", n)
+	}
+	watching.Store(true)
+	wakeRun <- time.Time{}
+	testwait.Receive(t, "the renewal loop to wake while the Token call's trade is in flight", looked)
+	close(release)
+	if got := testwait.Receive(t, "the Token call's answer", answered); got != "token-1" {
+		t.Fatalf("the Token call answered %q; want token-1", got)
+	}
+	if got := testwait.Receive(t, "the renewal loop's answer", landed); got != "token-1" {
+		t.Fatalf("the renewal loop that woke while the Token call traded landed %q; want token-1, the answer of that trade", got)
+	}
+	if n := len(broker.Requests()); n != 2 {
+		t.Fatalf("%d trades; want 2: one trade in flight, whose answer the waiting renewal loop takes", n)
+	}
+}
+
+// R4 of the hold (dispatch://INFRA-4143/spec): the Go broker client discards no credential because of
+// a hold. natscred drops the token at the hub's second refusal (Drop); through a hold the client
+// answers that token until its expiry, which drops it for good, and trades again at most once per
+// retry wait.
+func TestADroppedTokenIsKeptThroughAHoldAndTradedAtMostOncePerRetryWaitUntilItsExpiry(t *testing.T) {
+	t.Parallel()
+	var held atomic.Bool
+	broker := newStubBroker(t, func(n int, _ url.Values) (int, map[string]any) {
+		if held.Load() {
+			return http.StatusBadRequest, map[string]any{"error": "membership_held", "error_description": heldDescription}
+		}
+		return http.StatusOK, map[string]any{"access_token": fmt.Sprintf("token-%d", n), "token_type": "DPoP", "expires_in": 600}
+	})
+	var clock atomic.Int64
+	clock.Store(time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC).UnixNano())
+	advance := func(d time.Duration) { clock.Add(int64(d)) }
+	client, err := New(Config{
+		BrokerURL: broker.Address(), Key: testKey(t), Subject: projectedStub(),
+		HTTP: &http.Client{Transport: ownTransport(t)},
+		Now:  func() time.Time { return time.Unix(0, clock.Load()).UTC() },
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	answered := func(what string) *Token {
+		t.Helper()
+		token, err := client.Token(context.Background())
+		if err != nil {
+			t.Fatalf("%s: Token = %v; want the token in hand", what, err)
+		}
+		return token
+	}
+	trades := func() int { return len(broker.Requests()) }
+
+	first := answered("the first trade")
+	held.Store(true)
+	client.Drop(first)
+	if got := answered("the Token after the hub's second refusal during a hold"); got.AccessToken != first.AccessToken {
+		t.Fatalf("the Token after the drop answered %q; want the kept %q", got.AccessToken, first.AccessToken)
+	}
+	if n := trades(); n != 2 {
+		t.Fatalf("%d trades after the drop; want 2: the drop makes the kept token due at once", n)
+	}
+	for _, wait := range []time.Duration{15 * time.Second, 30 * time.Second, time.Minute, time.Minute} {
+		before := trades()
+		client.Drop(first)
+		advance(wait - time.Second)
+		answered("a Token inside the retry wait")
+		if n := trades(); n != before {
+			t.Fatalf("%d trades %s into a retry wait of %s; want none before it ends", n-before, wait-time.Second, wait)
+		}
+		advance(time.Second)
+		if got := answered("the Token at the end of the retry wait"); got.AccessToken != first.AccessToken {
+			t.Fatalf("the Token at the end of the retry wait of %s answered %q; want the kept %q", wait, got.AccessToken, first.AccessToken)
+		}
+		if n := trades(); n != before+1 {
+			t.Fatalf("%d trades at the end of the retry wait of %s; want one", n-before, wait)
+		}
+	}
+
+	clock.Store(first.Expiry.UnixNano())
+	if got, err := client.Token(context.Background()); err == nil {
+		t.Fatalf("the Token at the kept token's expiry answered %q; want the hold's refusal", got.AccessToken)
+	}
+	if live := client.held.Load(); live != nil {
+		t.Fatalf("the client holds %q after its expiry; want it dropped for good", live.AccessToken)
+	}
+	if got, err := client.Token(context.Background()); err == nil {
+		t.Fatalf("a Token after the kept token's expiry answered %q; want the hold's refusal", got.AccessToken)
+	}
+	held.Store(false)
+	if got := answered("the Token after the release"); got.AccessToken == first.AccessToken {
+		t.Fatalf("the Token after the release answered the lapsed %q; want a new token", got.AccessToken)
 	}
 }
 
