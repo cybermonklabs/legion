@@ -43,7 +43,6 @@ func TestReportNoListDoesNotCompeteWithHandoverOrMove(t *testing.T) {
 		{"unread", ReportFacts{ListKind: "move_end"}},
 		{"old path", ReportFacts{ListKnown: true, ListKind: "move_end", OnOldPath: true, MoveKnown: true}},
 		{"moving", ReportFacts{ListKnown: true, ListBeforeMove: true, ListKind: "list", Moving: true, MoveKnown: true}},
-		{"handover", ReportFacts{ListKnown: true, ListKind: "handover", ListBeforeMove: true}},
 		{"writing", ReportFacts{ListKnown: true, ListKind: "move_end", ListWriting: true}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

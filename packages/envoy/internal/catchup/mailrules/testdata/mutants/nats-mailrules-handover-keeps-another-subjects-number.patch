@@ -1,16 +1,15 @@
-# nats-mailrules-handover-keeps-another-subjects-number: a handover keeps its first number although a message of another subject stands there.
+# nats-mailrules-handover-keeps-another-subjects-number: a handover keeps its first number although a message of another subject, or an entry of another session, stands there.
 # package: ./internal/catchup/mailrules/
 # must fail: TestAHandoverKeepsOnlyANumberThatIsStillItsOwn/another_subject/once
+# must fail: TestAHandoverKeepsOnlyANumberThatIsStillItsOwn/an_entry_of_another_session/once
 --- a/packages/envoy/internal/catchup/mailrules/reconcile.go
 +++ b/packages/envoy/internal/catchup/mailrules/reconcile.go
-@@ -106,9 +106,7 @@
- 			return number, nil
+@@ -100,8 +100,6 @@
+ 		if firstWrite(*f.AtFirst.Entry) != firstWrite(entry) {
+ 			return 0, nil
  		}
- 		return 0, nil
--	case read.OtherSubject:
+-	case "other":
 -		return 0, nil
--	case !read.AllServers:
-+	case !read.OtherSubject && !read.AllServers:
- 		return number, position
  	}
  	return number, nil
+ }

@@ -218,7 +218,7 @@ func (s topicModel) lose(kept uint8, next uint64) topicModel {
 func (s topicModel) readFanout() (topicModel, bool) {
 	for _, found := range s.log[:s.length] {
 		if found.entry.Number > s.row.Number {
-			s.gap = s.gap || ListPredecessorLost(s.row.LogID, s.row.WriteID, LogPosition{"l", 10}, found.entry)
+			s.gap = s.gap || ListPredecessorLost(FanoutRowFacts{RowLogID: s.row.LogID, RowID: s.row.WriteID, Began: LogPosition{"l", 10}, Next: found.entry})
 			s.row = found.entry
 			return s, true
 		}

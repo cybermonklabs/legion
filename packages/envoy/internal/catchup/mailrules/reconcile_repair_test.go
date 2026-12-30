@@ -49,12 +49,12 @@ func TestAPassedFinishedListIsRepairedBeforeEveryCanAnswerNoList(t *testing.T) {
 					t.Fatalf("repair omitted its loss start: %+v", got)
 				}
 				rewrite := BeforeListRewrite(LandingFacts{LogID: "l", RecordLogID: "l", Finished: finished, Landing: row.newest, Fanout: facts.Fanout, Row: row.position, RowID: row.write, Above: &got.Above, LogLast: 90})
-				if rewrite.Take != nil || rewrite.Rewrite == nil || rewrite.Rewrite.Entry.WriteID != "A" || rewrite.Rewrite.Above < 90 && row.passed == 90 {
+				if rewrite.Take != nil || !rewrite.Send || rewrite.Writing.Entry.WriteID != "A" || rewrite.Writing.Above < 90 && row.passed == 90 {
 					t.Fatalf("passed entry did not get a fenced rewrite: %+v", rewrite)
 				}
-				back := rewrite.Rewrite.Entry
+				back := rewrite.Writing.Entry
 				back.Number = 91
-				if !ListWriteLanded(*rewrite.Rewrite, back) {
+				if !ListWriteLanded(rewrite.Writing, back) {
 					t.Fatalf("repaired entry above the fence did not land: %+v", back)
 				}
 				facts.Finished, facts.AtFinished, facts.Newest = &back, &back, &back
@@ -85,10 +85,15 @@ func TestAReappearedFinishedWritingIsAdoptedBeforeItsBaseIsJudged(t *testing.T) 
 		{"original_number", &LogPosition{"l", 10}, &finished, false, "changed"},
 		{"original_number_lost", &LogPosition{"l", 10}, nil, true, "changed"},
 		{"written_back_number", &LogPosition{"l", 20}, nil, false, "take"},
+		{"written_back_number_above_the_row", &LogPosition{"l", 20}, nil, false, "take"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			reappeared := ListEntry{LogID: "l", Number: 20, Count: 2, WriteID: "B", Kind: "list"}
 			facts := ReconcileFacts{LogID: "l", RecordLogID: "l", LogLast: 30, Finished: &finished, Newest: &reappeared, NewestRead: true, Row: LogPosition{"l", 20}, RowID: "B", AtRow: &reappeared, RowKnown: true, Fanout: LogPosition{"l", 30}, RecordsCurrent: true, AllSlicesPlaced: true, Now: 900000000, Base: test.base, BaseWrite: "B"}
+			if test.name == "written_back_number_above_the_row" {
+				row := ListEntry{LogID: "l", Number: 4, Count: 1, WriteID: "A", Kind: "list"}
+				facts.Row, facts.RowID, facts.AtRow, facts.Fanout.LogSeq = LogPosition{"l", 4}, "A", &row, 19
+			}
 			got := ReconcileList(facts)
 			if got.Status != "take_over" || got.BaseLost || got.WholeWanted != nil || got.Entry == nil || *got.Entry != reappeared || !got.Gap || got.GapSince != 640800000 || !got.OpenStart || got.Base != test.base || got.BaseWrite != "B" {
 				t.Fatalf("base was judged before adopting the writing's new place: %+v", got)
@@ -140,10 +145,10 @@ func TestBeforeListRewriteUsesTheLastLogEntryToBreakAnUnfinishedCountTie(t *test
 				facts := LandingFacts{LogID: "l", RecordLogID: "l", LogLast: 90, Finished: finished, Recovered: &recovered, Landing: &last, Fanout: LogPosition{"l", 25}, Row: LogPosition{"l", 20}, RowID: "R"}
 				got := BeforeListRewrite(facts)
 				if owner.want == "L" && place.take {
-					if got.Take == nil || *got.Take != last || got.Rewrite != nil {
+					if got.Take == nil || *got.Take != last || got.Send {
 						t.Fatalf("last entry did not win the count tie: %+v", got)
 					}
-				} else if got.Take != nil || got.Rewrite == nil || got.Writing.Entry.WriteID != owner.want || got.Writing.Entry.Count != 3 || got.Writing.After != place.number || got.Writing.Entry.BeforeID != "L" || got.Writing.Above != 50 {
+				} else if got.Take != nil || !got.Send || got.Writing.Entry.WriteID != owner.want || got.Writing.Entry.Count != 3 || got.Writing.After != place.number || got.Writing.Entry.BeforeID != "L" || got.Writing.Above != 50 {
 					t.Fatalf("rewrite chose the wrong count-tie entry or fence: %+v", got)
 				}
 				reconciled := ReconcileList(ReconcileFacts{LogID: "l", RecordLogID: "l", LogLast: 90, Finished: &finished, Newest: &last, NewestRead: true, Row: facts.Row, RowID: "R", AtRow: &recovered, RowKnown: true, Fanout: facts.Fanout, RecordsCurrent: true, AllSlicesPlaced: true})
@@ -167,6 +172,10 @@ func TestFinishingWholeWantedReturnsItsMarkAndGapTogether(t *testing.T) {
 		kept, gap = WholeWantedAfterList(mark, finished, next, false)
 		if kept != mark || gap != nil {
 			t.Fatalf("a service list cleared the mark or invented a gap: mark %+v, gap %v", kept, gap)
+		}
+		kept, gap = WholeWantedAfterList(mark, finished, finished, true)
+		if kept != mark || gap != nil {
+			t.Fatalf("an unfinished list cleared the mark or invented a gap: mark %+v, gap %v", kept, gap)
 		}
 	}
 	kept, gap := WholeWantedAfterList(nil, finished, next, true)

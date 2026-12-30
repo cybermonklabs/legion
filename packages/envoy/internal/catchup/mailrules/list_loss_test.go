@@ -131,7 +131,7 @@ func TestANewerLowRowIsWrittenAboveTheOldKnownNumber(t *testing.T) {
 		t.Fatalf("newer row: %+v", seen)
 	}
 	got := BeforeListRewrite(LandingFacts{LogID: "l", Finished: saved, Recovered: seen.Entry, Landing: &late, Above: &seen.Above, LogLast: 9, AtFirst: &ListBaseRead{LogID: "l", Number: 3, First: 1, Leader: true, SessionMatches: true, Entry: &row}})
-	if got.Rewrite == nil || got.Take != nil || got.Rewrite.Entry.WriteID != "newer" || got.Rewrite.Entry.Kind != "handover" || got.Rewrite.Above != 9 || got.Rewrite.After != 4 {
+	if !got.Send || got.Take != nil || got.Writing.Entry.WriteID != "newer" || got.Writing.Entry.Kind != "handover" || got.Writing.Above != 9 || got.Writing.After != 4 {
 		t.Fatalf("newer row was replaced by the late list: %+v", got)
 	}
 }

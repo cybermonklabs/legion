@@ -120,10 +120,10 @@ func TestAHandoverNamesTheListItRepeats(t *testing.T) {
 func TestAHandoverUnderANewLogNamesItsNewNumber(t *testing.T) {
 	old := ListEntry{LogID: "old", Number: 30, OfList: 10, WriteID: "handover", Count: 4, Kind: "handover"}
 	got := BeforeListRewrite(LandingFacts{LogID: "new", Finished: old, PreviousRead: true, PreviousLogID: "old", Through: 4})
-	if got.Rewrite == nil {
+	if !got.Send {
 		t.Fatalf("handover was not written back: %+v", got)
 	}
-	landed := got.Rewrite.Entry
+	landed := got.Writing.Entry
 	landed.Number = 5
 	if listName(landed) != 5 || old.OfList != 10 {
 		t.Fatalf("new-log handover named the old list: %+v", landed)

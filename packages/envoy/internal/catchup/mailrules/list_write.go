@@ -163,13 +163,3 @@ func firstNumber(entry ListEntry) uint64 {
 	}
 	return entry.Number
 }
-
-// ListPredecessorLost compares a writing's predecessor with fan-out's durable row.
-// Without a row, began decides whether the slice had passed the entry at next.Before.
-// A began that is absent, unread or of another log counts as passed.
-func ListPredecessorLost(rowLogID, rowID string, began LogPosition, next ListEntry) bool {
-	if rowID == "" {
-		return (next.BeforeID != "" || next.FirstNumber != 0) && (began.LogID != next.LogID || next.Before >= began.LogSeq)
-	}
-	return rowLogID == next.LogID && rowID != next.WriteID && rowID != next.BeforeID
-}

@@ -98,7 +98,7 @@ func TestListRecoveryLossBoundaries(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got := BeforeListRewrite(LandingFacts{LogID: "l", Finished: tc.finished, Landing: &tc.landing, Fanout: LogPosition{"l", tc.passed}, Row: LogPosition{"l", tc.row}, RowID: tc.rowID, LogLast: tc.logLast})
-			if got.Take != nil || got.Writing.Entry.WriteID != tc.writeID || got.Writing.Entry.BeforeID != tc.landing.WriteID || got.LogBehind != tc.behind || (got.Rewrite != nil) != (tc.behind == 0) {
+			if got.Take != nil || got.Writing.Entry.WriteID != tc.writeID || got.Writing.Entry.BeforeID != tc.landing.WriteID || got.LogBehind != tc.behind || got.Send != (tc.behind == 0) {
 				t.Fatalf("got %+v", got)
 			}
 		})

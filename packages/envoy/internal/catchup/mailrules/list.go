@@ -59,11 +59,13 @@ type ListFacts struct {
 }
 
 // ListChange is an ordinary base-checked change, sign-in or session end.
-// LastWrite is empty for wire null; whole inputs have passed missing-field validation.
+// LastWrite and CameBy are empty for wire null; whole inputs have passed missing-field validation.
+// A whole list names in CameBy the stay for which it was made.
 type ListChange struct {
 	Base       *LogPosition
 	BaseWrite  string
 	LastWrite  string
+	CameBy     uint64
 	Add        []string
 	Remove     []string
 	Saved      []string
@@ -138,11 +140,11 @@ func ChangeList(f ListFacts, r ListChange, verdicts []TopicVerdict) ListDecision
 		answer.WriteID = listWriteName(*entry)
 		return ListDecision{Status: "changed", List: &answer, ContextID: answer.ContextID, Lacks: Lacks(f.Rights, current, r.Base, f.FirstAfterMove), BaseLost: f.BaseLost, Gap: ListAnswerGap("changed", f.BaseLost, false, f.Gap)}
 	case "no_list":
-		if !r.Whole || r.LastWrite != f.LastWrite {
-			cameBy := f.CameBy
-			if current != nil && !current.BeforeMove && !f.FirstAfterMove {
-				cameBy = current.CameBy
-			}
+		cameBy := f.CameBy
+		if current != nil && !current.BeforeMove && !f.FirstAfterMove {
+			cameBy = current.CameBy
+		}
+		if !r.Whole || r.LastWrite != f.LastWrite || r.CameBy != cameBy {
 			return ListDecision{Status: "no_list", LastWrite: f.LastWrite, Lacks: Lacks(f.Rights, current, r.Base, f.FirstAfterMove), CameBy: cameBy}
 		}
 		current = nil
@@ -154,6 +156,10 @@ func ChangeList(f ListFacts, r ListChange, verdicts []TopicVerdict) ListDecision
 		current = nil
 	}
 	next := List{LogID: f.LogID, Kind: "list", CameBy: f.CameBy}
+	var followed []string
+	if r.Whole && !f.FirstAfterMove && countingList(f.Current) {
+		followed = f.Current.Topics
+	}
 	if prior := f.Current; prior != nil && !prior.BeforeMove {
 		next.CameBy = prior.CameBy
 		if prior.Kind != "session_end" && prior.Kind != "move_end" {
@@ -191,7 +197,12 @@ func ChangeList(f ListFacts, r ListChange, verdicts []TopicVerdict) ListDecision
 		forgetTopic(&next.TopicList, topic)
 	}
 	out := ListDecision{Status: "stored", Write: true, List: &next, NewSession: r.NewSession && f.NewSession, BaseLost: f.BaseLost, Gap: ListAnswerGap("stored", f.BaseLost, false, f.Gap)}
-	requests := slices.Clone(r.Add)
+	var requests []string
+	for _, topic := range r.Add {
+		if !slices.Contains(requests, topic) {
+			requests = append(requests, topic)
+		}
+	}
 	for _, topic := range f.OldTopics {
 		if !slices.Contains(requests, topic) && !slices.Contains(r.Remove, topic) && !slices.Contains(r.Saved, topic) {
 			requests = append(requests, topic)
@@ -221,7 +232,14 @@ func ChangeList(f ListFacts, r ListChange, verdicts []TopicVerdict) ListDecision
 			continue
 		}
 		if verdict.Later {
-			if r.Whole && !out.NewSession && !slices.ContainsFunc(next.Waiting, func(w WaitingTopic) bool { return w.Topic == topic }) {
+			if slices.Contains(followed, topic) && !slices.Contains(next.Topics, topic) {
+				next.Topics = append(next.Topics, topic)
+				if topicBytes(next.TopicList) > topicListMaxBytes {
+					next.Topics = next.Topics[:len(next.Topics)-1]
+					out.Refused = append(out.Refused, TopicRefusal{topic, "list_full", ""})
+					continue
+				}
+			} else if r.Whole && !out.NewSession && !slices.ContainsFunc(next.Waiting, func(w WaitingTopic) bool { return w.Topic == topic }) {
 				next.Waiting = append(next.Waiting, WaitingTopic{topic, f.At})
 				if topicBytes(next.TopicList) > topicListMaxBytes {
 					next.Waiting = next.Waiting[:len(next.Waiting)-1]

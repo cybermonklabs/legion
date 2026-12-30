@@ -4,12 +4,12 @@
 # must fail: TestAHandoverKeepsOnlyANumberThatIsStillItsOwn/unread/once
 --- a/packages/envoy/internal/catchup/mailrules/reconcile.go
 +++ b/packages/envoy/internal/catchup/mailrules/reconcile.go
-@@ -98,7 +98,7 @@
- 	read := f.AtFirst
- 	switch {
- 	case read == nil || read.LogID != f.LogID || read.Number != number || !read.Leader || read.Unavailable:
+@@ -95,7 +95,7 @@
+ 	}
+ 	switch f.AtFirst.finds(f.LogID, number) {
+ 	case "read_base", "unavailable":
 -		return number, position
 +		return number, nil
- 	case number < read.First:
- 		return number, nil
- 	case read.Entry != nil:
+ 	case "entry":
+ 		if firstWrite(*f.AtFirst.Entry) != firstWrite(entry) {
+ 			return 0, nil

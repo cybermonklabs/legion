@@ -115,12 +115,12 @@ func TestAChangeNeverAnswersFromAnUnfinishedList(t *testing.T) {
 func TestAWholeListKeepsTheMoveOfThisStay(t *testing.T) {
 	from := LogPosition{"l", 5}
 	old := List{LogID: "l", Name: 10, ListID: "old", Kind: "list", CameBy: 7, From: &from, TopicList: TopicList{Topics: []string{"old"}}}
-	whole := ChangeList(ListFacts{LogID: "l", Current: &old, AllSlicesPlaced: true}, ListChange{Start: true, Whole: true, Base: &LogPosition{"l", 20}, Add: []string{"new"}}, []TopicVerdict{{Topic: "new"}})
+	whole := ChangeList(ListFacts{LogID: "l", Current: &old, AllSlicesPlaced: true}, ListChange{Start: true, Whole: true, CameBy: 7, Base: &LogPosition{"l", 20}, Add: []string{"new"}}, []TopicVerdict{{Topic: "new"}})
 	if !whole.Write || whole.List.CameBy != 7 || whole.List.From == nil || *whole.List.From != from || !reflect.DeepEqual(whole.List.Topics, []string{"new"}) {
 		t.Fatalf("whole lost this stay's move: %+v", whole)
 	}
 	old.Kind = "session_end"
-	back := ChangeList(ListFacts{LogID: "l", Current: &old, AllSlicesPlaced: true}, ListChange{Start: true, Whole: true, Add: []string{"new"}}, []TopicVerdict{{Topic: "new"}})
+	back := ChangeList(ListFacts{LogID: "l", Current: &old, AllSlicesPlaced: true}, ListChange{Start: true, Whole: true, CameBy: 7, Add: []string{"new"}}, []TopicVerdict{{Topic: "new"}})
 	if !back.Write || back.List.CameBy != 7 || back.List.From != nil {
 		t.Fatalf("return over own end reused the move's old start: %+v", back)
 	}

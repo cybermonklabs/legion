@@ -44,6 +44,7 @@ go_test(
     name = "mailrules_test",
     size = "small",
     srcs = [
+        "fanout_row_test.go",
         "gap_test.go",
         "give_again_test.go",
         "handover_test.go",
@@ -95,7 +96,11 @@ go_test(
     ],  # keep
     data = glob(["testdata/**"]),
     embed = [":mailrules"],
-    env_inherit = ["ENVOY_LIST_RULE_MODEL"],
+    env_inherit = [
+        "ENVOY_LIST_RULE_MIRROR",
+        "ENVOY_LIST_RULE_MODEL",
+        "ENVOY_LIST_RULE_STATES",
+    ],
     deps = ["//packages/envoy/internal/bus"],
 )
 

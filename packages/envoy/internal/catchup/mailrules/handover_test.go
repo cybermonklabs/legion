@@ -146,20 +146,20 @@ func TestAHandoverThatGoesBackKeepsItsPlaceInTheChain(t *testing.T) {
 	finished.Number = 25
 	facts := LandingFacts{LogID: "l", RecordLogID: "l", Finished: finished, Landing: &first, LogLast: 22, Fanout: LogPosition{"l", 25}, Row: LogPosition{"l", 25}, RowID: "renewal"}
 	waiting := BeforeListRewrite(facts)
-	if waiting.Rewrite != nil || waiting.ReadFirst != nil || waiting.LogBehind != 3 || waiting.Writing.Entry.FirstNumber != 10 {
+	if waiting.Send || waiting.ReadFirst != nil || waiting.LogBehind != 3 || waiting.Writing.Entry.FirstNumber != 10 {
 		t.Fatalf("the number was judged before the log had passed it: %+v", waiting)
 	}
 	facts.LogLast = 25
 	unread := BeforeListRewrite(facts)
-	if unread.Rewrite != nil || unread.ReadFirst == nil || *unread.ReadFirst != (LogPosition{"l", 10}) {
+	if unread.Send || unread.ReadFirst == nil || *unread.ReadFirst != (LogPosition{"l", 10}) {
 		t.Fatalf("the first number was guessed: %+v", unread)
 	}
 	facts.AtFirst = &ListBaseRead{LogID: "l", Number: 10, First: 1, Leader: true, SessionMatches: true, Entry: &first}
 	back := BeforeListRewrite(facts)
-	if back.Rewrite == nil || back.ReadFirst != nil || back.Rewrite.Entry.FirstNumber != 10 || back.Rewrite.Entry.OfList != 4 || back.Rewrite.Entry.OfWrite != "a" {
+	if !back.Send || back.ReadFirst != nil || back.Writing.Entry.FirstNumber != 10 || back.Writing.Entry.OfList != 4 || back.Writing.Entry.OfWrite != "a" {
 		t.Fatalf("the handover lost its first number: %+v", back)
 	}
-	landed := back.Rewrite.Entry
+	landed := back.Writing.Entry
 	landed.Number = 26
 	chain := []HandoverNode{{Session: "a", Name: firstNumber(landed), To: "b", Known: true, OnNewPath: true}, {Session: "b", Name: 20, To: "c", Known: true, OnNewPath: true}, {Session: "c", Name: 21, Known: true, OnNewPath: true}}
 	if got := FollowHandovers("a", chain); got.End != "c" {
@@ -238,12 +238,12 @@ func TestAHandoverUnderANewLogKeepsASharedNumber(t *testing.T) {
 func checkFirstNumber(t *testing.T, got LandingDecision, want uint64, asks bool, position LogPosition) {
 	t.Helper()
 	if asks {
-		if got.Rewrite != nil || got.ReadFirst == nil || *got.ReadFirst != position {
+		if got.Send || got.ReadFirst == nil || *got.ReadFirst != position {
 			t.Fatalf("a missing fact was guessed: %+v", got)
 		}
 		return
 	}
-	if got.Rewrite == nil || got.ReadFirst != nil || got.Rewrite.Entry.FirstNumber != want {
+	if !got.Send || got.ReadFirst != nil || got.Writing.Entry.FirstNumber != want {
 		t.Fatalf("got %+v, want the first number %d", got, want)
 	}
 }
@@ -251,7 +251,7 @@ func checkFirstNumber(t *testing.T, got LandingDecision, want uint64, asks bool,
 func TestOnlyAHandoverKeepsItsFirstNumberWhenItGoesBack(t *testing.T) {
 	for _, kind := range []string{"list", "session_end", "move_end"} {
 		got := BeforeListRewrite(LandingFacts{LogID: "l", RecordLogID: "l", Finished: ListEntry{LogID: "l", Number: 25, FirstNumber: 10, WriteID: "renewal", FirstWrite: "first", Count: 2, Kind: kind}, LogLast: 30})
-		if got.Rewrite == nil || got.ReadFirst != nil || got.Rewrite.Entry.FirstNumber != 0 || got.Rewrite.Entry.FirstWrite != "first" {
+		if !got.Send || got.ReadFirst != nil || got.Writing.Entry.FirstNumber != 0 || got.Writing.Entry.FirstWrite != "first" {
 			t.Fatalf("%s: %+v", kind, got)
 		}
 	}

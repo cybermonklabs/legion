@@ -3,7 +3,6 @@ package mailrules
 
 import "slices"
 
-// A mailbox holds a copy for mailKeptMS, 72 hours.
 const (
 	openGapsMax    = 32
 	notedRangesMax = 256

@@ -466,18 +466,6 @@ func TestChangedAndStoredBringTheRecomputedGapButTerminalAnswersDoNot(t *testing
 	}
 	facts.WholeWanted = &WholeWanted{Above: LogPosition{"l", 8}, Since: 77}
 	facts.BaseLost = false
-	finished := ListEntry{Kind: "list", WriteID: "old", Count: 1}
-	next := ListEntry{Kind: "list", WriteID: "new", Count: 2}
-	mark, since := WholeWantedAfterList(facts.WholeWanted, finished, next, true)
-	if mark != nil || since == nil || *since != 77 {
-		t.Fatalf("finishing a marked list did not owe its gap: %+v, %v", mark, since)
-	}
-	_, service := WholeWantedAfterList(facts.WholeWanted, finished, next, false)
-	_, absent := WholeWantedAfterList(nil, finished, next, true)
-	_, unfinished := WholeWantedAfterList(facts.WholeWanted, finished, finished, true)
-	if service != nil || absent != nil || unfinished != nil {
-		t.Fatal("a service write, absent mark or unfinished program list invented a finishing gap")
-	}
 	held := gap
 	held.ID = gapThree
 	if answer := ListAnswerGap("stored", false, true, &held); answer == nil || answer.ID != gapThree {
@@ -518,10 +506,10 @@ func TestWholeListKeepsTheFinishedConditionWhenTheLogIsOlder(t *testing.T) {
 		t.Fatalf("the whole list passed a short log: %+v", wait)
 	}
 	repair := BeforeListRewrite(LandingFacts{LogID: "l", Finished: copy, Landing: &last, Base: &base, LogLast: 3})
-	if repair.Rewrite == nil || repair.Rewrite.Above != 3 {
+	if !repair.Send || repair.Writing.Above != 3 {
 		t.Fatalf("the copy was not written above base: %+v", repair)
 	}
-	back := repair.Rewrite.Entry
+	back := repair.Writing.Entry
 	back.Number = 4
 	answer := ClassifyListBase(ListBaseFacts{LogID: "l", Base: &base, BaseWrite: "lost", Finished: &back, AtBase: &ListBaseRead{LogID: "l", Number: 3, Leader: true, AllServers: true}})
 	if answer.Status != "changed" || !answer.BaseLost || !answer.Gap {
@@ -702,7 +690,7 @@ func TestAConfirmedLossIsNotToldAgainWhenItsCopyReturnsAndIsLostAgain(t *testing
 		t.Fatalf("the first loss was not noted with its range: %+v", first)
 	}
 	record = first.Record
-	stretch, err := NewStretch("a", "m", Position{}, Position{Seq: 1}, []PageStep{{Position: Position{Seq: 1}, Disposition: "lost", Gap: &record.Gaps[0]}}, StretchComplete, nil)
+	stretch, err := NewStretch("a", "m", 0, Position{}, Position{Seq: 1}, []PageStep{{Position: Position{Seq: 1}, Disposition: "lost", Gap: &record.Gaps[0]}}, StretchComplete, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -715,7 +703,7 @@ func TestAConfirmedLossIsNotToldAgainWhenItsCopyReturnsAndIsLostAgain(t *testing
 		t.Fatalf("confirming the gap advanced place or forgot its range: %+v", receipt)
 	}
 	record.Gaps, record.NotedLost, record.Place = receipt.Gaps, receipt.Mailboxes[0].NotedLost, receipt.Mailboxes[0].Place
-	found, err := NewStretch("a", "m", Position{}, Position{Seq: 1, LogID: "l", LogSeq: 1}, []PageStep{{Position: Position{Seq: 1, LogID: "l", LogSeq: 1}, Disposition: "copy"}}, StretchComplete, nil)
+	found, err := NewStretch("a", "m", 0, Position{}, Position{Seq: 1, LogID: "l", LogSeq: 1}, []PageStep{{Position: Position{Seq: 1, LogID: "l", LogSeq: 1}, Disposition: "copy"}}, StretchComplete, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

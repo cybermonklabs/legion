@@ -1,6 +1,5 @@
 # nats-mailrules-finishing-mark-omits-gap: a program list clears whole_wanted without first noting the gap from its since time.
 # package: ./internal/catchup/mailrules/
-# must fail: TestChangedAndStoredBringTheRecomputedGapButTerminalAnswersDoNot
 # must fail: TestFinishingWholeWantedReturnsItsMarkAndGapTogether
 # must fail: TestAProgramListTakeoverReturnsTheFinishingGap
 --- a/packages/envoy/internal/catchup/mailrules/reconcile.go

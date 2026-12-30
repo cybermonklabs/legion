@@ -3,8 +3,12 @@
 # must fail: TestAnOlderRowWaitsForFanoutWithoutAnotherRewrite
 --- a/packages/envoy/internal/catchup/mailrules/reconcile.go
 +++ b/packages/envoy/internal/catchup/mailrules/reconcile.go
-@@ -367,3 +367,3 @@
+@@ -399,7 +399,7 @@
+ 		out.Status = "take"
+ 		return out, gap
+ 	}
 -	if !olderAbove && !passed && (!rowCurrent || f.Row.LogSeq <= finished.Number) {
 +	if !olderAbove && !passed && rowCurrent && f.Row.LogSeq == finished.Number {
  		out.Status = "take"
- 		return out, gap, baseGap
+ 		return out, gap
+ 	}

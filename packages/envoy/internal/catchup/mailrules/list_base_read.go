@@ -14,29 +14,35 @@ type ListBaseRead struct {
 }
 
 func readListBase(logID string, base LogPosition, write string, read *ListBaseRead) string {
-	if read == nil || read.LogID != logID || read.Number != base.LogSeq || !read.Leader {
-		return "read_base"
-	}
-	if read.Unavailable {
-		return "unavailable"
-	}
-	if base.LogSeq < read.First {
-		return "expired"
-	}
-	if read.Entry != nil {
-		entry := read.Entry
-		if read.SessionMatches && entry.LogID == logID && entry.Number == base.LogSeq && listWriteName(*entry) == write {
+	found := read.finds(logID, base.LogSeq)
+	switch found {
+	case "entry":
+		if listWriteName(*read.Entry) == write {
 			return "present"
 		}
 		return "lost"
-	}
-	if read.OtherSubject {
+	case "other", "nothing":
 		return "lost"
 	}
-	if !read.AllServers {
+	return found
+}
+
+func (read *ListBaseRead) finds(logID string, number uint64) string {
+	switch {
+	case read == nil || read.LogID != logID || read.Number != number || !read.Leader:
+		return "read_base"
+	case read.Unavailable:
+		return "unavailable"
+	case number < read.First:
+		return "expired"
+	case read.Entry != nil && read.SessionMatches && read.Entry.LogID == logID && read.Entry.Number == number:
+		return "entry"
+	case read.Entry != nil || read.OtherSubject:
+		return "other"
+	case !read.AllServers:
 		return "read_base"
 	}
-	return "lost"
+	return "nothing"
 }
 
 func recoveredListBase(f ListBaseFacts) (*LogPosition, string, bool) {

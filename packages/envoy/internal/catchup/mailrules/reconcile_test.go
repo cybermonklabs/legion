@@ -32,7 +32,7 @@ func TestTheCopyOfAListIsNeverBehindTheLog(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got := BeforeListRewrite(LandingFacts{LogID: "l", Finished: finished, AtFirst: atFirst, Landing: &tc.landing, Fanout: LogPosition{"l", tc.passed}, Row: LogPosition{"l", tc.rowNumber}, RowID: tc.rowID, LogLast: tc.logLast})
-			if (got.Take != nil) != tc.take || got.LogBehind != tc.behind || (got.Rewrite != nil) != (!tc.take && tc.behind == 0) {
+			if (got.Take != nil) != tc.take || got.LogBehind != tc.behind || (got.Send) != (!tc.take && tc.behind == 0) {
 				t.Fatalf("got %+v", got)
 			}
 			if tc.take {
@@ -47,7 +47,7 @@ func TestTheCopyOfAListIsNeverBehindTheLog(t *testing.T) {
 		})
 	}
 	finished.BeforeID = "stale"
-	if got := BeforeListRewrite(LandingFacts{LogID: "l", Finished: finished, AtFirst: atFirst, LogLast: 9}); got.Rewrite == nil || got.Rewrite.Entry.Before != 0 || got.Rewrite.Entry.BeforeID != "" {
+	if got := BeforeListRewrite(LandingFacts{LogID: "l", Finished: finished, AtFirst: atFirst, LogLast: 9}); !got.Send || got.Writing.Entry.Before != 0 || got.Writing.Entry.BeforeID != "" {
 		t.Fatalf("missing landing retained predecessor: %+v", got)
 	}
 }
@@ -64,7 +64,7 @@ func TestACancelledWritingNeverReplacesTheFinishedOne(t *testing.T) {
 	late := first.Entry
 	late.Number = 10
 	got := BeforeListRewrite(LandingFacts{LogID: "l", Finished: finished, Landing: &late, LogLast: 10})
-	if got.Take != nil || got.Rewrite == nil || got.Rewrite.Entry.WriteID != "second" || got.Rewrite.Entry.Count != 6 || got.Rewrite.After != 10 || got.Rewrite.Entry.BeforeID != "first" {
+	if got.Take != nil || !got.Send || got.Writing.Entry.WriteID != "second" || got.Writing.Entry.Count != 6 || got.Writing.After != 10 || got.Writing.Entry.BeforeID != "first" {
 		t.Fatalf("cancelled writing replaced the finished one: %+v", got)
 	}
 	seen := ReconcileList(ReconcileFacts{LogID: "l", Finished: &finished, AtFinished: &late, Newest: &late, AtRow: &late, Row: LogPosition{"l", 10}, RowID: "first", Fanout: LogPosition{"l", 10}, RecordsCurrent: true, RowKnown: true, AllSlicesPlaced: true})
@@ -91,7 +91,7 @@ func TestAListGoesBackAtItsNumberOrAbove(t *testing.T) {
 	for _, last := range []uint64{1, 2} {
 		facts.LogLast = last
 		got := BeforeListRewrite(facts)
-		if got.Take != nil || got.Rewrite != nil || got.LogBehind != 3-last || got.Writing.Above != 3 {
+		if got.Take != nil || got.Send || got.LogBehind != 3-last || got.Writing.Above != 3 {
 			t.Fatalf("log at %d: %+v", last, got)
 		}
 		for range 10 {
@@ -103,7 +103,7 @@ func TestAListGoesBackAtItsNumberOrAbove(t *testing.T) {
 	}
 	facts.LogLast = 3
 	got := BeforeListRewrite(facts)
-	if got.Rewrite == nil || got.Rewrite.After != 1 || got.Rewrite.Above != 3 {
+	if !got.Send || got.Writing.After != 1 || got.Writing.Above != 3 {
 		t.Fatalf("rewrite after catch-up: %+v", got)
 	}
 	back := List{LogID: "l", Name: 4, ListID: "program", Kind: "list", TopicList: TopicList{Topics: []string{"kept"}}}
@@ -113,11 +113,11 @@ func TestAListGoesBackAtItsNumberOrAbove(t *testing.T) {
 	}
 	lower := saved
 	lower.Number = 2
-	if got := BeforeListRewrite(LandingFacts{LogID: "l", Finished: saved, Landing: &lower, LogLast: 3}); got.Take != nil || got.Rewrite == nil {
+	if got := BeforeListRewrite(LandingFacts{LogID: "l", Finished: saved, Landing: &lower, LogLast: 3}); got.Take != nil || !got.Send {
 		t.Fatalf("same id taken below its saved number: %+v", got)
 	}
 	got = BeforeListRewrite(LandingFacts{LogID: "new", Finished: saved})
-	if got.LogBehind != 0 || got.Rewrite == nil || got.Rewrite.After != 0 || got.Rewrite.Above != 0 {
+	if got.LogBehind != 0 || !got.Send || got.Writing.After != 0 || got.Writing.Above != 0 {
 		t.Fatalf("empty log under another identity waited: %+v", got)
 	}
 }
@@ -196,7 +196,7 @@ func TestAReplayedFinishedListNamesItsLossBeforeTakingTheHigherNumber(t *testing
 			landing := finished
 			landing.Number = tc.number
 			got := BeforeListRewrite(LandingFacts{LogID: "l", Finished: finished, Landing: &landing, Fanout: tc.row, Row: tc.row, RowID: tc.rowID, LogLast: tc.number})
-			if got.Take == nil || *got.Take != landing || got.Rewrite != nil || got.Gap != tc.wantGap {
+			if got.Take == nil || *got.Take != landing || got.Send || got.Gap != tc.wantGap {
 				t.Fatalf("the replay hid its loss or changed the entry: %+v", got)
 			}
 		})
@@ -252,6 +252,13 @@ func TestANewRecordsIdentityNotesAGapEvenWhenEveryAnswersNoList(t *testing.T) {
 	got := ReconcileList(ReconcileFacts{LogID: "l", RecordLogID: "l", LogLast: 8, Finished: &entry, Newest: &entry, NewestRead: true, Row: LogPosition{"l", 7}, RowID: "P", AtRow: &entry, Fanout: LogPosition{"l", 8}, BackupReached: true, WholeWanted: &WholeWanted{Every: true, Since: 1}, RowKnown: true, AllSlicesPlaced: true})
 	if got.Status != "take_over" || !got.Gap || got.WholeWanted == nil || !got.WholeWanted.Every {
 		t.Fatalf("the every mark hid a new records identity: %+v", got)
+	}
+}
+
+func TestARowLostWithBothStoresAsksForEachList(t *testing.T) {
+	got := ReconcileList(ReconcileFacts{LogID: "new", RecordLogID: "old", LogLast: 9, NewestRead: true, Row: LogPosition{"new", 7}, RowID: "gone", Fanout: LogPosition{"new", 8}, BackupReached: true, BothStoresChanged: true, RowKnown: true, AllSlicesPlaced: true, Now: 900000000})
+	if got.Status != "no_list" || got.Entry != nil || !got.Gap || got.GapSince != 640800000 || !got.OpenStart || got.WholeWanted == nil || !got.WholeWanted.Every || got.WholeWanted.Since != 900000000 {
+		t.Fatalf("both changed stores hid the lost list: %+v", got)
 	}
 }
 
@@ -424,7 +431,7 @@ func TestANewerLowRowWithALostBaseStillNeedsRepair(t *testing.T) {
 		t.Fatalf("a newer low row was adopted below the known fence: %+v", got)
 	}
 	rewrite := BeforeListRewrite(LandingFacts{LogID: "l", Finished: finished, Recovered: got.Entry, Landing: &row, Above: &got.Above, LogLast: 40})
-	if rewrite.Take != nil || rewrite.Rewrite == nil || rewrite.Rewrite.Above != 15 || rewrite.Rewrite.Entry.WriteID != "new" {
+	if rewrite.Take != nil || !rewrite.Send || rewrite.Writing.Above != 15 || rewrite.Writing.Entry.WriteID != "new" {
 		t.Fatalf("repair did not keep the newer entry above its fence: %+v", rewrite)
 	}
 }

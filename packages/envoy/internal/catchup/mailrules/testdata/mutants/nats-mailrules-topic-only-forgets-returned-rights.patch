@@ -3,10 +3,13 @@
 # must fail: TestATopicOnlyChangeKeepsTheReturnedProjectsAndTheirNumber
 --- a/packages/envoy/internal/catchup/mailrules/list_rights.go
 +++ b/packages/envoy/internal/catchup/mailrules/list_rights.go
-@@ -51,3 +51,6 @@
+@@ -50,6 +50,9 @@
+ 	}
  	if returned {
  		out.After = beforeNumber
 +	} else {
 +		out.Projects = nil
 +		out.Others = false
  	}
+ 	out.Others = out.Others || rights.Others > beforeRights.Others
+ 	slices.Sort(out.Projects)

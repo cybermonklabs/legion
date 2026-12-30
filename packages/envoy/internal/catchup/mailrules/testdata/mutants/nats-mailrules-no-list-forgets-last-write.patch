@@ -3,8 +3,12 @@
 # must fail: TestAWholeListFromBeforeAnOwnEndCannotUndoIt
 --- a/packages/envoy/internal/catchup/mailrules/list.go
 +++ b/packages/envoy/internal/catchup/mailrules/list.go
-@@ -145,3 +145,3 @@
- 			}
+@@ -145,7 +145,7 @@
+ 			cameBy = current.CameBy
+ 		}
+ 		if !r.Whole || r.LastWrite != f.LastWrite || r.CameBy != cameBy {
 -			return ListDecision{Status: "no_list", LastWrite: f.LastWrite, Lacks: Lacks(f.Rights, current, r.Base, f.FirstAfterMove), CameBy: cameBy}
 +			return ListDecision{Status: "no_list", Lacks: Lacks(f.Rights, current, r.Base, f.FirstAfterMove), CameBy: cameBy}
  		}
+ 		current = nil
+ 	}

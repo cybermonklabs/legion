@@ -64,6 +64,7 @@ Without them most of those tests skip, and `go test` still prints `ok`.
 `TestListShortRuleModel` in `internal/catchup/mailrules` searches every order of a few small cases of the list rules.
 `ENVOY_LIST_RULE_MODEL=full go test -tags testhooks -timeout 0 -run '^TestListShortRuleModel$/^<row>$' ./internal/catchup/mailrules` searches a wider case; the longest ones take hours and tens of gigabytes.
 `ENVOY_LIST_RULE_STATES` raises its limit of 6,000,000 states.
+`ENVOY_LIST_RULE_MIRROR=check` also compares each state with its mirror image, in which the two programs have changed places, and `off` counts both.
 
 Build tags select suites that `go test ./...` does not build, including `natslive`, `smoke`, `multiprocess`, and Dispatch's `twobuild` and `memory` suites.
 A direct `-tags natslive` run of the listener's tests sets `TESTNATS_SERVER_2_15_4` to that server's absolute path; without it, each test that starts the server fails at once.

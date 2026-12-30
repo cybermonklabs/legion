@@ -19,8 +19,8 @@ type ReplayReceipt struct {
 }
 
 // GiveAgainFacts needs no copy read to mark a handled interval.
-// LastGivenAt is the last marked showing's time, even after it ends or the mailbox recovers.
-// It is zero when no showing has been marked.
+// LastGivenAt is the highest given_at that the session's record holds: of its late copies, of the open showing and of the last one that ended.
+// It is zero when the record holds none.
 type GiveAgainFacts struct {
 	Now             int64
 	Session         string
@@ -48,6 +48,9 @@ type GiveAgainDecision struct {
 	EndsOpen bool
 }
 
+// NextGivenAt dates a showing or a late copy after each earlier one of its mailbox, so a receipt for one never moves another.
+func NextGivenAt(now, last int64) int64 { return max(now, last+1) }
+
 // SelectGiveAgain marks an interval without enumerating or counting its copies.
 // A new showing is dated after every earlier showing, so an old receipt cannot end it.
 func SelectGiveAgain(f GiveAgainFacts, r GiveAgainRequest) GiveAgainDecision {
@@ -73,7 +76,7 @@ func SelectGiveAgain(f GiveAgainFacts, r GiveAgainRequest) GiveAgainDecision {
 	if f.Place < from {
 		return GiveAgainDecision{Status: "nothing"}
 	}
-	givenAt := max(f.Now, f.LastGivenAt+1)
+	givenAt := NextGivenAt(f.Now, f.LastGivenAt)
 	if f.Open != nil {
 		givenAt = max(givenAt, f.Open.GivenAt+1)
 	}

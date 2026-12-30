@@ -90,18 +90,19 @@ func ClassifyListBase(f ListBaseFacts) ListBaseDecision {
 	f, prepared, gap := prepareListBase(f)
 	out := prepared
 	if prepared.Status == "" {
-		var classified owedListGap
-		out, classified = classifyListBase(f)
+		out = classifyListBase(f)
+		if out.BaseLost {
+			gap = gap.join(unknownListGap(f.Now))
+		}
 		out.Base, out.BaseWrite = prepared.Base, prepared.BaseWrite
 		out.NumberTooHigh = prepared.NumberTooHigh
 		out.BaseLost = out.BaseLost || prepared.BaseLost
-		gap = gap.join(classified)
 	}
 	out.Gap, out.GapSince, out.OpenStart = gap.present, gap.since, gap.openStart
 	return out
 }
 
-func classifyListBase(f ListBaseFacts) (ListBaseDecision, owedListGap) {
+func classifyListBase(f ListBaseFacts) ListBaseDecision {
 	entry := f.Finished
 	mark := f.WholeWanted
 	if mark != nil && mark.Above.LogID != "" && mark.Above.LogID != f.LogID {
@@ -112,7 +113,6 @@ func classifyListBase(f ListBaseFacts) (ListBaseDecision, owedListGap) {
 		base = nil
 	}
 	out := ListBaseDecision{Entry: entry, WholeWanted: mark, Base: base}
-	var gap owedListGap
 	var number uint64
 	if entry != nil && entry.LogID == f.LogID {
 		number = listName(*entry)
@@ -121,7 +121,7 @@ func classifyListBase(f ListBaseFacts) (ListBaseDecision, owedListGap) {
 	if higher {
 		if !f.NewestRead {
 			out.Status = "read_last"
-			return out, gap
+			return out
 		}
 		if last := f.Newest; last != nil && last.LogID == f.LogID && (entry == nil || last.Count > entry.Count) {
 			entry, out.Entry = last, last
@@ -129,25 +129,24 @@ func classifyListBase(f ListBaseFacts) (ListBaseDecision, owedListGap) {
 			higher = base.LogSeq > number
 		}
 		if higher {
-			gap = unknownListGap(f.Now)
 			out.Lost = true
 			out.WholeWanted = keepWholeWanted(mark, *base, f.Now)
 			out.BaseLost = true
 		}
 	}
 	if base != nil && entry != nil && base.LogSeq == number && f.BaseWrite != listWriteName(*entry) {
-		gap, out.BaseLost = unknownListGap(f.Now), true
+		out.BaseLost = true
 	}
 	if base != nil && base.LogSeq < number {
 		switch status := readListBase(f.LogID, *base, f.BaseWrite, f.AtBase); status {
 		case "read_base", "unavailable":
 			out.Status = status
-			return out, gap
+			return out
 		case "lost":
-			gap, out.BaseLost = unknownListGap(f.Now), true
+			out.BaseLost = true
 		}
 	}
-	return listBaseAnswer(f, out), gap
+	return listBaseAnswer(f, out)
 }
 
 func listBaseAnswer(f ListBaseFacts, out ListBaseDecision) ListBaseDecision {

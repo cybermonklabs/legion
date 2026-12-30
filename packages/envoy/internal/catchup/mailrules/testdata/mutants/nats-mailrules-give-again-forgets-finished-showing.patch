@@ -3,8 +3,12 @@
 # must fail: TestAGiveAgainIsDatedAfterAFinishedShowing
 --- a/packages/envoy/internal/catchup/mailrules/give_again.go
 +++ b/packages/envoy/internal/catchup/mailrules/give_again.go
-@@ -75,3 +75,3 @@
+@@ -76,7 +76,7 @@
+ 	if f.Place < from {
+ 		return GiveAgainDecision{Status: "nothing"}
  	}
--	givenAt := max(f.Now, f.LastGivenAt+1)
+-	givenAt := NextGivenAt(f.Now, f.LastGivenAt)
 +	givenAt := f.Now
  	if f.Open != nil {
+ 		givenAt = max(givenAt, f.Open.GivenAt+1)
+ 	}

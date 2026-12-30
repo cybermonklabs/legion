@@ -10,7 +10,7 @@ func TestAPageNamesWhatItCouldNotRead(t *testing.T) {
 	start := Position{3, "l", 30}
 	gap := Gap{ID: gapOne, Kind: "lost", Session: "a", MailboxID: "m", LastLost: 5, Since: 100}
 	steps := []PageStep{{Position: Position{5, "l", 50}, Before: 3, Disposition: "lost", Gap: &gap}, {Position: Position{8, "l", 80}, Before: 5, Disposition: "copy", AnswerBytes: 100}}
-	stretch, err := NewStretch("a", "m", start, Position{8, "l", 80}, steps, StretchComplete, nil)
+	stretch, err := NewStretch("a", "m", 0, start, Position{8, "l", 80}, steps, StretchComplete, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -31,7 +31,7 @@ func TestAPageNamesWhatItCouldNotRead(t *testing.T) {
 		{"unknown judgement", []PageStep{{Position: Position{5, "l", 50}, Before: 3, Disposition: "unknown"}}, Position{5, "l", 50}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if _, err := NewStretch("a", "m", start, tc.through, tc.steps, StretchComplete, nil); err == nil {
+			if _, err := NewStretch("a", "m", 0, start, tc.through, tc.steps, StretchComplete, nil); err == nil {
 				t.Fatal("constructed a page with an unaccounted step")
 			}
 		})
@@ -64,7 +64,7 @@ func TestAPageHasMoreOrAWaitButNeverBoth(t *testing.T) {
 		for i := range steps {
 			steps[i] = PageStep{Position: Position{uint64(i + 1), "l", uint64(i + 1)}, Before: uint64(i), Disposition: "copy", AnswerBytes: bytes}
 		}
-		s, err := NewStretch(session, "m", Position{}, Position{uint64(n), "l", uint64(n)}, steps, stop, nil)
+		s, err := NewStretch(session, "m", 0, Position{}, Position{uint64(n), "l", uint64(n)}, steps, stop, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -114,7 +114,7 @@ func TestOwnMailWaitsAtMostOneMinute(t *testing.T) {
 
 func TestAFirstGapCanAdvanceThroughWithoutALogNumber(t *testing.T) {
 	gap := Gap{ID: gapOne, Kind: "lost", Session: "a", MailboxID: "m", Since: 100}
-	first, err := NewStretch("a", "m", Position{}, Position{Seq: 1}, []PageStep{{Position: Position{Seq: 1}, Disposition: "fanout_gap", Gap: &gap}}, StretchComplete, nil)
+	first, err := NewStretch("a", "m", 0, Position{}, Position{Seq: 1}, []PageStep{{Position: Position{Seq: 1}, Disposition: "fanout_gap", Gap: &gap}}, StretchComplete, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -122,7 +122,7 @@ func TestAFirstGapCanAdvanceThroughWithoutALogNumber(t *testing.T) {
 	if err != nil || len(page.Through) != 1 || page.Through[0].Position != (Position{Seq: 1}) || len(page.Gaps) != 1 || page.More || page.RetryAfterMS != 0 {
 		t.Fatalf("first gap: %+v, %v", page, err)
 	}
-	next, err := NewStretch("a", "m", page.Through[0].Position, Position{2, "l", 7}, []PageStep{{Position: Position{2, "l", 7}, Before: 1, Disposition: "copy"}}, StretchComplete, nil)
+	next, err := NewStretch("a", "m", 0, page.Through[0].Position, Position{2, "l", 7}, []PageStep{{Position: Position{2, "l", 7}, Before: 1, Disposition: "copy"}}, StretchComplete, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -130,10 +130,10 @@ func TestAFirstGapCanAdvanceThroughWithoutALogNumber(t *testing.T) {
 	if err != nil || len(page.Copies) != 1 || page.Through[0].Position != (Position{2, "l", 7}) {
 		t.Fatalf("mail after first gap: %+v, %v", page, err)
 	}
-	if _, err := NewStretch("a", "m", Position{}, Position{LogID: "l", LogSeq: 7}, nil, StretchComplete, nil); err == nil {
+	if _, err := NewStretch("a", "m", 0, Position{}, Position{LogID: "l", LogSeq: 7}, nil, StretchComplete, nil); err == nil {
 		t.Fatal("zero mailbox number accepted a positive log number")
 	}
-	if _, err := NewStretch("a", "m", Position{}, Position{Seq: 1}, []PageStep{{Position: Position{Seq: 1}, Disposition: "copy"}}, StretchComplete, nil); err == nil {
+	if _, err := NewStretch("a", "m", 0, Position{}, Position{Seq: 1}, []PageStep{{Position: Position{Seq: 1}, Disposition: "copy"}}, StretchComplete, nil); err == nil {
 		t.Fatal("ordinary copy without its source log number was accepted")
 	}
 }
@@ -145,7 +145,7 @@ func TestAStretchRejectsInvalidGapByteCosts(t *testing.T) {
 		{Position: Position{Seq: 1}, Disposition: "lost", Gap: &gap, AnswerBytes: 10, GapBytes: 11},
 		{Position: Position{1, "l", 1}, Disposition: "copy", AnswerBytes: 10, GapBytes: 1},
 	} {
-		if _, err := NewStretch("a", "m", Position{}, step.Position, []PageStep{step}, StretchComplete, nil); err == nil {
+		if _, err := NewStretch("a", "m", 0, Position{}, step.Position, []PageStep{step}, StretchComplete, nil); err == nil {
 			t.Fatalf("invalid gap cost accepted: %+v", step)
 		}
 	}
@@ -162,7 +162,7 @@ func TestAGapOnlyReceiptAllowsAPagePastTheNotedLoss(t *testing.T) {
 		t.Fatalf("the initial loss has no gap and range: %+v", noted)
 	}
 	record = noted.Record
-	first, err := NewStretch("a", "m", after, lost, []PageStep{{Position: lost, Before: 3, Disposition: "lost", Gap: &record.Gaps[0]}}, StretchComplete, nil)
+	first, err := NewStretch("a", "m", 0, after, lost, []PageStep{{Position: lost, Before: 3, Disposition: "lost", Gap: &record.Gaps[0]}}, StretchComplete, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -180,7 +180,7 @@ func TestAGapOnlyReceiptAllowsAPagePastTheNotedLoss(t *testing.T) {
 		t.Fatalf("the confirmed loss got a second gap: %+v", again)
 	}
 	steps := []PageStep{{Position: lost, Before: 3, Disposition: "noted_lost"}, {Position: last, Before: 5, Disposition: "copy", AnswerBytes: 10}}
-	next, err := NewStretch("a", "m", record.Place, last, steps, StretchComplete, record.NotedLost)
+	next, err := NewStretch("a", "m", 0, record.Place, last, steps, StretchComplete, record.NotedLost)
 	if err != nil {
 		t.Fatalf("the noted loss stopped later mail: %v", err)
 	}
@@ -198,7 +198,7 @@ func TestAConfirmedFanoutGapIsPassedByItsOwnNumber(t *testing.T) {
 		t.Fatalf("the gap entry was not noted by its own number: %+v", noted)
 	}
 	record := noted.Record
-	first, err := NewStretch("a", "m", Position{}, entry, []PageStep{{Position: entry, Disposition: "fanout_gap", Gap: &record.Gaps[0]}}, StretchComplete, record.NotedLost)
+	first, err := NewStretch("a", "m", 0, Position{}, entry, []PageStep{{Position: entry, Disposition: "fanout_gap", Gap: &record.Gaps[0]}}, StretchComplete, record.NotedLost)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -215,7 +215,7 @@ func TestAConfirmedFanoutGapIsPassedByItsOwnNumber(t *testing.T) {
 		t.Fatalf("the confirmed gap entry got a second gap: %+v", again)
 	}
 	steps := []PageStep{{Position: entry, Disposition: "noted_fanout_gap"}, {Position: last, Before: 7, Disposition: "copy", AnswerBytes: 10}}
-	next, err := NewStretch("a", "m", Position{}, last, steps, StretchComplete, record.NotedLost)
+	next, err := NewStretch("a", "m", 0, Position{}, last, steps, StretchComplete, record.NotedLost)
 	if err != nil {
 		t.Fatalf("the confirmed gap entry stopped later mail: %v", err)
 	}
@@ -230,25 +230,44 @@ func TestANotedFanoutGapCoversOnlyItsOwnNumber(t *testing.T) {
 	for _, tc := range []struct {
 		name        string
 		disposition string
+		place       uint64
 		gap         *Gap
 		noted       []NumberRange
 		want        bool
 	}{
-		{"its_own_number", "noted_fanout_gap", nil, []NumberRange{{7, 7}}, true},
-		{"a_wider_range", "noted_fanout_gap", nil, []NumberRange{{1, 9}}, true},
-		{"no_evidence", "noted_fanout_gap", nil, nil, false},
-		{"the_number_below", "noted_fanout_gap", nil, []NumberRange{{1, 6}}, false},
-		{"the_number_above", "noted_fanout_gap", nil, []NumberRange{{8, 8}}, false},
-		{"an_open_gap", "noted_fanout_gap", &gap, []NumberRange{{7, 7}}, false},
-		{"missing_copies_below_it", "noted_lost", nil, []NumberRange{{7, 7}}, false},
+		{"its_own_number", "noted_fanout_gap", 0, nil, []NumberRange{{7, 7}}, true},
+		{"a_wider_range", "noted_fanout_gap", 0, nil, []NumberRange{{1, 9}}, true},
+		{"no_evidence", "noted_fanout_gap", 0, nil, nil, false},
+		{"the_number_below", "noted_fanout_gap", 0, nil, []NumberRange{{1, 6}}, false},
+		{"the_number_above", "noted_fanout_gap", 0, nil, []NumberRange{{8, 8}}, false},
+		{"an_open_gap", "noted_fanout_gap", 0, &gap, []NumberRange{{7, 7}}, false},
+		{"missing_copies_below_it", "noted_lost", 0, nil, []NumberRange{{7, 7}}, false},
+		{"a_saved_place_below_it", "noted_fanout_gap", 6, nil, nil, false},
+		{"a_saved_place_that_passed_it", "noted_fanout_gap", 7, nil, nil, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			step := PageStep{Position: Position{Seq: 7}, Disposition: tc.disposition, Gap: tc.gap}
-			stretch, err := NewStretch("a", "m", Position{}, step.Position, []PageStep{step}, StretchComplete, tc.noted)
+			stretch, err := NewStretch("a", "m", tc.place, Position{}, step.Position, []PageStep{step}, StretchComplete, tc.noted)
 			if (err == nil) != tc.want {
 				t.Fatalf("coverage %v: stretch %+v, error %v", tc.noted, stretch, err)
 			}
 		})
+	}
+}
+
+func TestAConnectionBehindTheSavedPlacePassesALossThatThePlaceHasPassed(t *testing.T) {
+	for _, tc := range []struct {
+		place uint64
+		want  bool
+	}{{10, false}, {11, false}, {12, true}, {15, true}} {
+		record := MailboxNumbers{MailboxID: "m", Place: Position{tc.place, "l", 100}}
+		loss := MailboxLoss{Gap: Gap{Kind: "lost", Session: "a", MailboxID: "m", LastLost: 12}, Previous: 10, LostThrough: 12}
+		noted := NoteMailboxLoss(record, MailboxLossFacts{ID: gapOne, Losses: []MailboxLoss{loss}})
+		step := PageStep{Position: Position{Seq: 12}, Before: 10, Disposition: "noted_lost"}
+		_, err := NewStretch("a", "m", tc.place, Position{10, "l", 90}, step.Position, []PageStep{step}, StretchComplete, nil)
+		if noted.Write == tc.want || (err == nil) != tc.want {
+			t.Fatalf("at place %d: gap written %t, step refused with %v", tc.place, noted.Write, err)
+		}
 	}
 }
 
@@ -269,7 +288,7 @@ func TestANotedLostStepRequiresCoverageOfItsWholeLoss(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			step := PageStep{Position: Position{5, "l", 50}, Before: 3, Disposition: "noted_lost"}
-			stretch, err := NewStretch("a", "m", Position{3, "l", 30}, step.Position, []PageStep{step}, StretchComplete, tc.noted)
+			stretch, err := NewStretch("a", "m", 0, Position{3, "l", 30}, step.Position, []PageStep{step}, StretchComplete, tc.noted)
 			if (err == nil) != tc.want {
 				t.Fatalf("coverage %v: stretch %+v, error %v", tc.noted, stretch, err)
 			}
@@ -279,11 +298,11 @@ func TestANotedLostStepRequiresCoverageOfItsWholeLoss(t *testing.T) {
 		{Position: Position{5, "l", 50}, Before: 3, Disposition: "lost"},
 		{Position: Position{5, "l", 50}, Before: 3, Disposition: "noted_lost", Gap: &Gap{ID: gapOne, Kind: "lost", Session: "a", MailboxID: "m"}},
 	} {
-		if _, err := NewStretch("a", "m", Position{3, "l", 30}, step.Position, []PageStep{step}, StretchComplete, []NumberRange{{4, 5}}); err == nil {
+		if _, err := NewStretch("a", "m", 0, Position{3, "l", 30}, step.Position, []PageStep{step}, StretchComplete, []NumberRange{{4, 5}}); err == nil {
 			t.Fatalf("the noted ranges allowed an invalid loss form: %+v", step)
 		}
 	}
-	if _, err := NewStretch("a", "m", Position{}, Position{}, nil, StretchStop("unknown"), nil); err == nil {
+	if _, err := NewStretch("a", "m", 0, Position{}, Position{}, nil, StretchStop("unknown"), nil); err == nil {
 		t.Fatal("an unknown stretch stop was accepted")
 	}
 }

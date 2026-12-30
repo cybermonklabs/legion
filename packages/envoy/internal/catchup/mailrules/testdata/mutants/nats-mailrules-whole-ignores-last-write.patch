@@ -7,8 +7,12 @@
 # must fail: TestAHandoverFromARenewedListHasItsOwnLastWriting
 --- a/packages/envoy/internal/catchup/mailrules/list.go
 +++ b/packages/envoy/internal/catchup/mailrules/list.go
-@@ -140,3 +140,3 @@
- 	case "no_list":
--		if !r.Whole || r.LastWrite != f.LastWrite {
-+		if !r.Whole {
- 			cameBy := f.CameBy
+@@ -144,7 +144,7 @@
+ 		if current != nil && !current.BeforeMove && !f.FirstAfterMove {
+ 			cameBy = current.CameBy
+ 		}
+-		if !r.Whole || r.LastWrite != f.LastWrite || r.CameBy != cameBy {
++		if !r.Whole || r.CameBy != cameBy {
+ 			return ListDecision{Status: "no_list", LastWrite: f.LastWrite, Lacks: Lacks(f.Rights, current, r.Base, f.FirstAfterMove), CameBy: cameBy}
+ 		}
+ 		current = nil

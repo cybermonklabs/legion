@@ -3,8 +3,12 @@
 # must fail: TestListsFromABackup
 --- a/packages/envoy/internal/catchup/mailrules/reconcile.go
 +++ b/packages/envoy/internal/catchup/mailrules/reconcile.go
-@@ -103,3 +103,3 @@
+@@ -222,7 +222,7 @@
+ }
+ 
+ func reconcileList(f ReconcileFacts) (ReconcileDecision, owedListGap) {
 -	if !f.RowKnown || !f.AllSlicesPlaced || (!f.RecordsCurrent && !f.BackupReached) {
 +	if !f.RowKnown || !f.AllSlicesPlaced {
- 		return ReconcileDecision{Status: "later"}, owedListGap{}, owedListGap{}
+ 		return ReconcileDecision{Status: "later"}, owedListGap{}
  	}
+ 	rowCurrent := f.Row.LogID == f.LogID

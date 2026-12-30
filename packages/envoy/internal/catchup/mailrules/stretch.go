@@ -38,8 +38,9 @@ type Stretch struct {
 
 // NewStretch checks each link and requires notedLost to cover every noted_lost interval.
 // A noted_fanout_gap needs coverage of its own number, not the copies below it.
+// place is the mailbox's saved place, which another connection can have moved above after.
 // notedLost belongs to this session's record under mailboxID.
-func NewStretch(session, mailboxID string, after, through Position, steps []PageStep, stop StretchStop, notedLost []NumberRange) (Stretch, error) {
+func NewStretch(session, mailboxID string, place uint64, after, through Position, steps []PageStep, stop StretchStop, notedLost []NumberRange) (Stretch, error) {
 	if session == "" || mailboxID == "" || !validPosition(after) || !validPosition(through) {
 		return Stretch{}, errors.New("mailrules: stretch identity or ends are invalid")
 	}
@@ -61,11 +62,11 @@ func NewStretch(session, mailboxID string, after, through Position, steps []Page
 				return Stretch{}, errors.New("mailrules: missing copy has no matching gap")
 			}
 		case "noted_fanout_gap":
-			if step.Gap != nil || !GapAlreadyNoted(GapCauseFacts{MailboxID: mailboxID, RecordMailboxID: mailboxID, Fanout: &step.Position, Place: after.Seq, NotedLost: notedLost}) {
+			if step.Gap != nil || !GapAlreadyNoted(GapCauseFacts{MailboxID: mailboxID, RecordMailboxID: mailboxID, Fanout: &step.Position, Place: place, NotedLost: notedLost}) {
 				return Stretch{}, errors.New("mailrules: fan-out gap entry is not covered by noted ranges")
 			}
 		case "noted_lost":
-			if step.Gap != nil || !GapAlreadyNoted(GapCauseFacts{MailboxID: mailboxID, RecordMailboxID: mailboxID, Previous: step.Before, LostThrough: step.Position.Seq, Place: after.Seq, NotedLost: notedLost}) {
+			if step.Gap != nil || !GapAlreadyNoted(GapCauseFacts{MailboxID: mailboxID, RecordMailboxID: mailboxID, Previous: step.Before, LostThrough: step.Position.Seq, Place: place, NotedLost: notedLost}) {
 				return Stretch{}, errors.New("mailrules: lost step is not covered by noted ranges")
 			}
 		default:

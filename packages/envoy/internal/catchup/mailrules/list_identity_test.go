@@ -63,7 +63,7 @@ func TestListReconciliationDoesNotRepeatTheRetainedEntrysRecordGap(t *testing.T)
 				t.Fatalf("stop between the record and copy repeated the gap: %+v", second)
 			}
 			rewrite := BeforeListRewrite(LandingFacts{LogID: "new", RecordLogID: "new", Finished: saved, Landing: &retained, LogLast: 30})
-			if rewrite.Take == nil || rewrite.Gap || rewrite.Rewrite != nil {
+			if rewrite.Take == nil || rewrite.Gap || rewrite.Send {
 				t.Fatalf("landing bypassed the record's new identity: %+v", rewrite)
 			}
 		})

@@ -3,9 +3,12 @@
 # must fail: TestALowerBaseUsesLeaderAndAllThreeServerEvidence/lagging_server
 --- a/packages/envoy/internal/catchup/mailrules/list_base_read.go
 +++ b/packages/envoy/internal/catchup/mailrules/list_base_read.go
-@@ -16,4 +16,4 @@
- func readListBase(logID string, base LogPosition, write string, read *ListBaseRead) string {
--	if read == nil || read.LogID != logID || read.Number != base.LogSeq || !read.Leader {
-+	if read == nil || read.LogID != logID || read.Number != base.LogSeq {
+@@ -29,7 +29,7 @@
+ 
+ func (read *ListBaseRead) finds(logID string, number uint64) string {
+ 	switch {
+-	case read == nil || read.LogID != logID || read.Number != number || !read.Leader:
++	case read == nil || read.LogID != logID || read.Number != number:
  		return "read_base"
- 	}
+ 	case read.Unavailable:
+ 		return "unavailable"

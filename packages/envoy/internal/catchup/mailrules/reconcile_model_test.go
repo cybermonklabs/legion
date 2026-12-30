@@ -177,7 +177,7 @@ func (s *listModel) advanceFanout() {
 		if entry.number != s.fanout {
 			continue
 		}
-		if ListPredecessorLost(modelID(s.row.generation), modelID(s.row.id), LogPosition{modelID(1), 1}, modelRuleEntry(entry)) {
+		if ListPredecessorLost(FanoutRowFacts{RowLogID: modelID(s.row.generation), RowID: modelID(s.row.id), Began: LogPosition{modelID(1), 1}, Next: modelRuleEntry(entry)}) {
 			s.gap = true
 		}
 		s.row = entry

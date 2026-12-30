@@ -11,4 +11,4 @@
 +	if unread != nil {
  		out.ReadFirst = unread
  	} else if send.Send {
- 		out.Rewrite = &out.Writing
+ 		out.Send = true

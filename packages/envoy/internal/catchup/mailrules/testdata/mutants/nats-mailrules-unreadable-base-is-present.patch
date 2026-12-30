@@ -4,8 +4,12 @@
 # must fail: TestReconciliationDoesNotHideALowerUnreadableBase
 --- a/packages/envoy/internal/catchup/mailrules/list_base_read.go
 +++ b/packages/envoy/internal/catchup/mailrules/list_base_read.go
-@@ -20,3 +20,3 @@
- 	if read.Unavailable {
--		return "unavailable"
+@@ -23,6 +23,8 @@
+ 		return "lost"
+ 	case "other", "nothing":
+ 		return "lost"
++	case "unavailable":
 +		return "present"
  	}
+ 	return found
+ }

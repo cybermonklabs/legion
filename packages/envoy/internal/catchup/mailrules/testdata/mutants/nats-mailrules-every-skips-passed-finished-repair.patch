@@ -6,10 +6,14 @@
 # must fail: TestAPassedFinishedListIsRepairedBeforeEveryCanAnswerNoList/finished_lost_from_log/every
 --- a/packages/envoy/internal/catchup/mailrules/reconcile.go
 +++ b/packages/envoy/internal/catchup/mailrules/reconcile.go
-@@ -316,5 +316,4 @@
+@@ -359,9 +359,8 @@
+ 		}
+ 		return out, gap
+ 	}
 -	passedOver := f.RecordsCurrent && f.Finished != nil && passedFinishedEntry(f.LogID, f.Fanout, f.Row, f.RowID, *f.Finished)
- 	askWhole := out.WholeWanted != nil && out.WholeWanted.Every && (f.Base == nil || f.Base.LogID != f.LogID || f.Base.LogSeq == 0)
+ 	askWhole := out.WholeWanted != nil && out.WholeWanted.Every && f.Base == nil
 -	if askWhole && (selected == nil || selected.LogID == f.LogID && !passedOver) {
 +	if askWhole && (selected == nil || selected.LogID == f.LogID) {
  		out.Status = "no_list"
- 		return out, gap, baseGap
+ 		return out, gap
+ 	}

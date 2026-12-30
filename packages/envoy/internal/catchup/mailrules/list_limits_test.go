@@ -65,6 +65,34 @@ func TestAWholeListRefusesWaitingTopicsWithoutRoom(t *testing.T) {
 	}
 }
 
+func TestAWholeListKeepsAFollowedTopicThatWaits(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		standing  List
+		afterMove bool
+		kept      bool
+	}{
+		{name: "list", standing: List{Kind: "list"}, kept: true},
+		{name: "handover", standing: List{Kind: "handover"}, kept: true},
+		{name: "own_end", standing: List{Kind: "session_end"}},
+		{name: "before_the_move", standing: List{Kind: "list", BeforeMove: true}},
+		{name: "first_after_the_move", standing: List{Kind: "list"}, afterMove: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tc.standing.LogID, tc.standing.Name, tc.standing.WriteID, tc.standing.Topics = "l", 5, "standing", []string{"followed", "gone"}
+			facts := ListFacts{LogID: "l", Current: &tc.standing, LastWrite: "standing", AllSlicesPlaced: true, At: 9, WholeWanted: &WholeWanted{Above: LogPosition{"l", 8}, Since: 7}, BaseLost: true, FirstAfterMove: tc.afterMove}
+			got := ChangeList(facts, ListChange{Base: &LogPosition{"l", 8}, BaseWrite: "lost", LastWrite: "standing", Start: true, Whole: true, Add: []string{"followed", "new", "followed", "new"}}, []TopicVerdict{{Topic: "followed", Later: true}, {Topic: "new", Later: true}})
+			topics, waiting := []string(nil), []WaitingTopic{{"followed", 9}, {"new", 9}}
+			if tc.kept {
+				topics, waiting = []string{"followed"}, waiting[1:]
+			}
+			if got.Status != "stored" || !reflect.DeepEqual(got.List.Topics, topics) || !reflect.DeepEqual(got.List.Waiting, waiting) || !reflect.DeepEqual(got.Later, []string{"followed", "new"}) {
+				t.Fatalf("the waiting topics were stored as %+v, later %v", got.List.TopicList, got.Later)
+			}
+		})
+	}
+}
+
 func TestANewSessionsLaterTopicsRemainUnstored(t *testing.T) {
 	var topics []string
 	var verdicts []TopicVerdict

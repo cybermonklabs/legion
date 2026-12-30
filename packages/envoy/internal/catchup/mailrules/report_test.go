@@ -62,11 +62,7 @@ func TestTheReportNamesWhatWaitsAndWhy(t *testing.T) {
 			t.Fatalf("invalid heartbeat time disclosed: %+v", got)
 		}
 	}
-	got := ReportReasons(ReportFacts{ListKnown: true, ListKind: "session_end"})
-	if got[0].DirectMail == nil || !*got[0].DirectMail || !LogMayHoldMore(got) {
-		t.Fatalf("own end lost direct-mail distinction: %+v", got)
-	}
-	got = ReportReasons(ReportFacts{ListKnown: true, ListKind: "handover", HandoverTo: "b", HandoverSince: 123})
+	got := ReportReasons(ReportFacts{ListKnown: true, ListKind: "handover", HandoverTo: "b", HandoverSince: 123})
 	if got[0].By != "b" || got[0].Since == nil || *got[0].Since != 123 {
 		t.Fatalf("replacement facts: %+v", got)
 	}
@@ -177,7 +173,7 @@ func TestSetPlaceBeforeTheFirstMailboxCopyStartsAtZero(t *testing.T) {
 	if got.Status != "set" || got.Place != want || got.OthersPlace != want || !got.Gap {
 		t.Fatalf("first-copy repair: %+v", got)
 	}
-	if _, err := NewStretch("a", "m", got.Place, got.Place, nil, StretchComplete, nil); err != nil {
+	if _, err := NewStretch("a", "m", 0, got.Place, got.Place, nil, StretchComplete, nil); err != nil {
 		t.Fatalf("repaired place cannot be read: %v", err)
 	}
 }

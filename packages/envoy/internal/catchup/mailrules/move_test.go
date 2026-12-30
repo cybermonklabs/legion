@@ -83,7 +83,7 @@ func TestAnEmptyMailboxAfterAMoveStartsAtZero(t *testing.T) {
 	if !got.First || !got.SetPlace || got.Place.Seq != 0 || got.Place.LogSeq != 0 || got.From == nil || *got.From != (LogPosition{"l", 100}) {
 		t.Fatalf("empty mailbox place: %+v", got)
 	}
-	if _, err := NewStretch("a", "m", got.Place, got.Place, nil, StretchComplete, nil); err != nil {
+	if _, err := NewStretch("a", "m", 0, got.Place, got.Place, nil, StretchComplete, nil); err != nil {
 		t.Fatalf("initial place cannot be read: %v", err)
 	}
 }

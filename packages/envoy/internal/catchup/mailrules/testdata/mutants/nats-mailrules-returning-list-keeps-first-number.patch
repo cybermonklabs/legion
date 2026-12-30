@@ -3,8 +3,8 @@
 # must fail: TestOnlyAHandoverKeepsItsFirstNumberWhenItGoesBack
 --- a/packages/envoy/internal/catchup/mailrules/reconcile.go
 +++ b/packages/envoy/internal/catchup/mailrules/reconcile.go
-@@ -82,7 +82,7 @@
- // or the position whose owner is still unread.
+@@ -80,7 +80,7 @@
+ 
  func keptFirstNumber(f LandingFacts, entry ListEntry) (uint64, *LogPosition) {
  	number := firstNumber(entry)
 -	if entry.Kind != "handover" || number == 0 {

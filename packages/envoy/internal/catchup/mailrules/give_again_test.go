@@ -64,6 +64,16 @@ func TestAGiveAgainIsDatedAfterAFinishedShowing(t *testing.T) {
 	}
 }
 
+func TestALateCopysReceiptMovesNoShowing(t *testing.T) {
+	late := ReplayReceipt{GivenAt: NextGivenAt(300000000, 0), Session: "a", Seq: 5}
+	marked := SelectGiveAgain(GiveAgainFacts{Now: 300000000, Session: "a", MailboxID: "m", Place: 9, Known: true, LastGivenAt: late.GivenAt}, GiveAgainRequest{})
+	next := ReplayReceipt{GivenAt: NextGivenAt(300000000, marked.Stretch.GivenAt), Session: "a", Seq: 6}
+	got := ApplyReceipt(ReceiptFacts{MailboxID: "m", ContextID: "c", GivenAgain: marked.Stretch, Late: []ReplayReceipt{late, next}}, Receipt{MailboxID: "m", ContextID: "c", GivenAgain: []ReplayReceipt{late, next}})
+	if got.GivenAgain == nil || got.GivenAgain.Next != 1 || len(got.Late) != 0 {
+		t.Fatalf("a late copy's receipt moved the showing: %+v", got)
+	}
+}
+
 func TestAReplayReceiptEndsOnlyItsShowing(t *testing.T) {
 	open := &ReplayStretch{Session: "a", Next: 4, To: 5, GivenAt: 100}
 	if got := AdvanceReplay(open, []ReplayReceipt{{99, "a", 4}, {100, "other", 4}, {100, "a", 3}, {100, "a", 6}}); got == nil || got.Next != 4 {

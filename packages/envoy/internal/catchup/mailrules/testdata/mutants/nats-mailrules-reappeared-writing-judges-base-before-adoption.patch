@@ -3,8 +3,12 @@
 # must fail: TestAReappearedFinishedWritingIsAdoptedBeforeItsBaseIsJudged/written_back_number
 --- a/packages/envoy/internal/catchup/mailrules/reconcile.go
 +++ b/packages/envoy/internal/catchup/mailrules/reconcile.go
-@@ -250,3 +250,3 @@
--	if f.Finished != nil && selected != nil && selected.WriteID == f.Finished.WriteID && rowPresent && row.WriteID == f.Finished.WriteID && (f.Finished.LogID != f.LogID || row.Number > f.Finished.Number) {
-+	if f.Finished != nil && (f.Base == nil || f.Base.LogSeq <= f.Finished.Number) && selected != nil && selected.WriteID == f.Finished.WriteID && rowPresent && row.WriteID == f.Finished.WriteID && (f.Finished.LogID != f.LogID || row.Number > f.Finished.Number) {
- 		out.Status, out.Entry = "take_over", &row
+@@ -293,7 +293,7 @@
+ 		out.Status = "take_over"
+ 		return out, gap
+ 	}
+-	if again := finishedAgain(f, rowPresent, &row, newest); selected != nil && again != nil && selected.WriteID == again.WriteID {
++	if again := finishedAgain(f, rowPresent, &row, newest); selected != nil && again != nil && selected.WriteID == again.WriteID && (f.Base == nil || f.Base.LogSeq <= f.Finished.Number) {
+ 		out.Status, out.Entry = "take_over", again
  		if f.Finished.LogID == f.LogID {
+ 			gap = gap.join(unknownListGap(f.Now))

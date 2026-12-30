@@ -36,10 +36,10 @@ func TestEveryListWriteWaitsAboveKnownNumbers(t *testing.T) {
 func TestListNumbersCountOnlyUnderTheirLogIdentity(t *testing.T) {
 	old := ListEntry{LogID: "old", Number: 99, WriteID: "saved", Count: 3}
 	recovery := BeforeListRewrite(LandingFacts{LogID: "new", Finished: old, Fanout: LogPosition{"old", 100}, Row: LogPosition{"old", 101}, Base: &LogPosition{"old", 102}})
-	if recovery.Rewrite == nil || recovery.Rewrite.Above != 0 {
+	if !recovery.Send || recovery.Writing.Above != 0 {
 		t.Fatalf("old numbers held a new log: %+v", recovery)
 	}
-	attempt := *recovery.Rewrite
+	attempt := recovery.Writing
 	attempt.LogID, attempt.After, attempt.Above = "old", 199, 200
 	got := BeforeListSend(ListSendFacts{Write: attempt, LogID: "new", LogLast: 0})
 	if got.Send || !got.Recover || !reflect.DeepEqual(got.Write, attempt) {
@@ -82,65 +82,14 @@ func TestALateSendingKeepsThePredecessorItWasBuiltOn(t *testing.T) {
 	if late.Entry.BeforeID != "B" || renewal.After != 3 || renewal.Entry.BeforeID != "D" {
 		t.Fatalf("a sending named the entry that later occupied its condition: late %+v, renewal %+v", late, renewal)
 	}
-	began := LogPosition{"l", 1}
-	if !ListPredecessorLost("l", "B", began, renewal.Entry) {
+	if !ListPredecessorLost(FanoutRowFacts{RowLogID: "l", RowID: "B", Next: renewal.Entry}) {
 		t.Fatal("fan-out did not find the missing D between B and its renewal")
 	}
-	if ListPredecessorLost("l", "renewal", began, renewal.Entry) {
+	if ListPredecessorLost(FanoutRowFacts{RowLogID: "l", RowID: "renewal", Next: renewal.Entry}) {
 		t.Fatal("a list written back reported its loss twice")
 	}
-	if ListPredecessorLost("old", "B", began, renewal.Entry) {
+	if ListPredecessorLost(FanoutRowFacts{RowLogID: "old", RowID: "B", Next: renewal.Entry}) {
 		t.Fatal("a row of another log proved a loss")
-	}
-}
-
-func TestAMissingFanoutRowNeedsAFirstEntryWitness(t *testing.T) {
-	for _, tc := range []struct {
-		name string
-		next ListEntry
-		want bool
-	}{
-		{"first list", ListEntry{LogID: "l", WriteID: "first"}, false},
-		{"writing predecessor", ListEntry{LogID: "l", WriteID: "next", BeforeID: "before"}, true},
-		{"renewal", ListEntry{LogID: "l", WriteID: "renewed", FirstNumber: 10}, true},
-		{"both witnesses", ListEntry{LogID: "l", WriteID: "renewed", BeforeID: "before", FirstNumber: 10}, true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			for _, logID := range []string{"", "l", "old"} {
-				if got := ListPredecessorLost(logID, "", LogPosition{}, tc.next); got != tc.want {
-					t.Fatalf("missing row under %q: %v", logID, got)
-				}
-			}
-		})
-	}
-}
-
-func TestAMissingFanoutRowIsLostOnlyOnceItsSliceHadPassedTheEntryBefore(t *testing.T) {
-	first := ListEntry{LogID: "l", WriteID: "initial"}
-	next := ListEntry{LogID: "l", WriteID: "next", Before: 20, BeforeID: "before"}
-	renewal := ListEntry{LogID: "l", FirstNumber: 5, WriteID: "renewal", FirstWrite: "first", Before: 20, BeforeID: "before"}
-	for _, tc := range []struct {
-		name  string
-		began LogPosition
-		next  ListEntry
-		want  bool
-	}{
-		{"the_entry_before_above_began", LogPosition{"l", 19}, next, true},
-		{"the_entry_before_at_began", LogPosition{"l", 20}, next, true},
-		{"the_entry_before_below_began", LogPosition{"l", 21}, next, false},
-		{"began_missing", LogPosition{}, next, true},
-		{"began_unread_in_the_current_log", LogPosition{"l", 0}, next, true},
-		{"began_in_another_log", LogPosition{"old", 21}, next, true},
-		{"a_renewal_first_written_below_began", LogPosition{"l", 20}, renewal, true},
-		{"a_renewal_of_an_entry_below_began", LogPosition{"l", 21}, renewal, false},
-		{"a_first_entry_after_began", LogPosition{"l", 1}, first, false},
-		{"a_first_entry_with_began_missing", LogPosition{}, first, false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			if got := ListPredecessorLost("", "", tc.began, tc.next); got != tc.want {
-				t.Fatalf("began %+v, next %+v: %v, want %v", tc.began, tc.next, got, tc.want)
-			}
-		})
 	}
 }
 
@@ -276,7 +225,7 @@ func TestARenewalReadsTheLogIdentityBeforeSending(t *testing.T) {
 		t.Fatalf("persisted restore did not permit an answer: %+v", ready)
 	}
 	rewrite := BeforeListRewrite(LandingFacts{LogID: "new", Finished: saved, Landing: &retained, LogLast: 1})
-	if rewrite.Take == nil || !rewrite.Gap || rewrite.Rewrite != nil {
+	if rewrite.Take == nil || !rewrite.Gap || rewrite.Send {
 		t.Fatalf("recovery skipped the gap because C still stood: %+v", rewrite)
 	}
 	newer := retained
