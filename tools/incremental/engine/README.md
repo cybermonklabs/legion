@@ -136,6 +136,11 @@ An answer that rests on another of your questions is kept only if that one says 
 To share a long list, make it a question of its own.
 If 9,700 declarations rest on 63 packages, let "declaration F of package P" rest on "package P", and only "package P" on its files.
 
+Keep a chain of answers short, where each rests on the next one, if many askers get answers that rest on it.
+The `asker` of a unit is a name that you choose for whoever asks, such as the program that the unit is a part of.
+Once the units have run, the engine goes down the whole chain again for each asker: 400 askers over a chain of 400 answers took 0.8 s, 800 over 800 took 3.3 s, and 1,600 over 1,600 took 14 s.
+An answer that names all its files itself has no such chain.
+
 If most answers depend on the asker, give each unit a `standpoint`: one question that covers all that makes the view of its asker another one, such as the ordered list of the modules that it can see.
 Beside `"by_asker": true` give the answer for all: what every module of the project says of this question, in order.
 While the standpoint and the answer for all are the same, the engine asks nothing for this asker.
