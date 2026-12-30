@@ -965,6 +965,47 @@ pub fn mapped(pid: i32) -> Option<Vec<Vec<u8>>> {
     Some(files.filter(|line| Some(&line[3..5]) != program).map(|line| line[5].trim_ascii_start().to_vec()).collect())
 }
 
+/// The variables with which a program is started, each as `NAME=value`.
+pub fn variables(tid: i32, at: u64) -> Result<Vec<Vec<u8>>, i32> {
+    let (mut all, mut at) = (Vec::new(), at);
+    // The kernel takes none at all for an empty list.
+    while at != 0 {
+        let mut list = [0u8; 512];
+        let got = read(tid, at, &mut list)? / 8 * 8;
+        if got == 0 {
+            return Err(EFAULT);
+        }
+        for one in list[..got].as_chunks::<8>().0 {
+            match u64::from_ne_bytes(*one) {
+                0 => return Ok(all),
+                one => all.push(text(tid, one)?),
+            }
+        }
+        at += got as u64;
+    }
+    Ok(all)
+}
+
+/// A text with a zero at its end. The kernel starts no program with a longer one than 32 pages.
+fn text(tid: i32, at: u64) -> Result<Vec<u8>, i32> {
+    let (mut all, mut piece) = (Vec::new(), [0u8; PAGE]);
+    // Most are short.
+    let mut len = 256;
+    while all.len() <= 32 * PAGE {
+        let got = read(tid, at + all.len() as u64, &mut piece[..len])?;
+        if let Some(end) = piece[..got].iter().position(|byte| *byte == 0) {
+            all.extend_from_slice(&piece[..end]);
+            return Ok(all);
+        }
+        if got == 0 {
+            return Err(EFAULT);
+        }
+        all.extend_from_slice(&piece[..got]);
+        len = PAGE;
+    }
+    Err(E2BIG)
+}
+
 /// The file of the program that this thread is, by its real path. The kernel says so when the file is gone.
 pub fn runs(tid: i32) -> Option<Vec<u8>> {
     link(&format!("/proc/{tid}/exe")).ok()
