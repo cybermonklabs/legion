@@ -222,6 +222,10 @@ const tablesIfPresent = [
   "pull_request_item_heads",
   "pull_request_items",
   "live_undelivered_marks_owed",
+  "session_use_historical_accounts",
+  "session_use_restore_jobs",
+  "session_use_waiting",
+  "session_use_propagation",
   "writing_check_events",
   "word_questions",
   "ask_rewrites",
@@ -413,6 +417,20 @@ const keptIfPresent: Readonly<Record<string, string>> = {
     "from when the record of session uses is complete (migration 20261229080204): an operator sets it by hand, and no scenario writes it",
   server_process_session_recording:
     "each live server process's registration that it records session uses (migration 20261229080304), written with its server_processes row at boot and kept with it: emptied, every live process would read as a build before it, and the key fill could not start (internal/dispatch/processes)",
+  session_use_state:
+    "the session-use record's one row, which its migration inserts (migration 20261229110000): without it every read of the record fails and no use gets a number (internal/dispatch/store/session_use_evidence.go)",
+  session_use_census:
+    "the session census's one row, which its migration inserts (migration 20261229110000): without it the census never ends and every read of session_use_state finds no row",
+  session_use_broker_records:
+    "the broker's numbered rows: session_use_state keeps the newest number held, and the broker sends only later rows, so an emptied row does not come back",
+  session_use_own_records:
+    "Dispatch's own numbered rows: the hub's list names those the broker has not confirmed, so an emptied row reads as lost in a restore and can close its session",
+  session_use_floor_losses:
+    "the rows asked of the broker: it repeats its answer until Dispatch accepts it, and Dispatch refuses an answer to a row that is not here",
+  session_use_closures:
+    "the sessions closed for good: agent_sessions keeps restore_closed, and a replayed closing is not applied again",
+  session_use_sessions:
+    "the sessions the census found, with their seals: session_use_census keeps that it is complete, so an emptied list reads as every session sealed",
   row_security_switch:
     "the row policies' one switch row, which its migration inserts: a trigger raises on any delete or truncate, so a reset that empties it fails",
   github_repository_identity_cursor:
