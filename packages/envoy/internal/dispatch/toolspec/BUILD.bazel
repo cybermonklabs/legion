@@ -87,6 +87,7 @@ go_library(
         "dispatch_tool_dispatch_steps_generated.go",
         "dispatch_tool_dispatch_suggest_generated.go",
         "dispatch_tool_dispatch_unfollow_generated.go",
+        "dispatch_tool_dispatch_verification_generated.go",
         "dispatch_tool_dispatch_whoami_generated.go",
         "dispatch_tools.go",
         "dispatch_tools_head_generated.go",

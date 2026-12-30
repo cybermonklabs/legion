@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  The tool `dispatch_verification` reads Dispatch's verification decision for a pull request
+  through `GET /api/v2/verification?repo=<owner/name>&number=<n>`. It takes `repo` (owner/name) and
+  `pr`, a whole number of 1 or more, and refuses any other argument.
+time: 2026-12-30T09:39:28Z
+custom:
+  Issue: INFRA-4843
