@@ -287,7 +287,8 @@ func liveReviewCases() []liveReviewCase {
 // change asked of another person or reported of them, and a refusal. One near miss the judgment
 // passes fails the set. At least three in four of the rows the words do ask for must pass, so a
 // judgment that passes nothing does not pass the set. LIVE_REPORT names a file for each row's
-// answers.
+// answers. No CI target has the model's key, so api_test and api_norace_test leave this test out
+// (test_membership/on_request); run it with go test.
 func TestAutoReviewLiveJudgment(t *testing.T) {
 	if os.Getenv("LIVE") == "" || os.Getenv("TYPESAFE_API_KEY") == "" {
 		t.Skip("LIVE and TYPESAFE_API_KEY name the real judgment model")
