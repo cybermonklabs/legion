@@ -67,6 +67,23 @@ func (w *workflowRuntime) configureTaskWorkflow(cfg config.Config, client *dispa
 	queue.ready = w.taskReady
 	queue.bootPass = w.bootRecord
 	w.taskIssues = queue
+	w.useTaskAdmission(client)
+	return nil
+}
+
+// taskAdmissionClient is the part of the Dispatch client that admission's task wiring reads: the
+// workflow of an issue and the admission check of a reserved slot.
+type taskAdmissionClient interface {
+	WorkflowSnapshot(ctx context.Context, key string) (dispatch.WorkflowSnapshot, error)
+	CheckIssueAdmission(ctx context.Context, key string, revision int64, reservation string, moveToActive bool) (int64, error)
+}
+
+var _ taskAdmissionClient = (*dispatch.HTTPClient)(nil)
+
+// useTaskAdmission wires admission to the issue worker and to Dispatch: admission asks the issue
+// worker to read each issue it admits, reads Dispatch's workflow of each issue it decides on and
+// whether its task work needs a slot, and checks each reserved slot with Dispatch before it grants it.
+func (w *workflowRuntime) useTaskAdmission(client taskAdmissionClient) {
 	w.admission.UseTaskReader(func(issue string) {
 		w.readAdmittedTask(issue)
 		w.wakeAdmittedArchitect(issue)
@@ -96,7 +113,6 @@ func (w *workflowRuntime) configureTaskWorkflow(cfg config.Config, client *dispa
 		})
 		return revision, errors.Join(err, cleanupErr)
 	})
-	return nil
 }
 
 func (w *workflowRuntime) useRankWake() {
