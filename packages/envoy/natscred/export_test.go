@@ -40,9 +40,15 @@ func ServiceOn(reader TokenReader, clk clock.Clock) (nats.Option, Keeper) {
 }
 
 func ServiceDrawing(reader TokenReader, clk clock.Clock, draw func(n int64) int64) (nats.Option, Keeper) {
+	option, keeper := ServiceDrawingItself(reader, clk)
+	keeper.(*serviceCredential).draw = draw
+	return option, keeper
+}
+
+// ServiceDrawingItself is Service on clk, with the draw that Service gives its keeper.
+func ServiceDrawingItself(reader TokenReader, clk clock.Clock) (nats.Option, Keeper) {
 	option, keeper := Service(reader)
-	credential := keeper.(*serviceCredential)
-	credential.clock, credential.draw = clk, draw
+	keeper.(*serviceCredential).clock = clk
 	return option, keeper
 }
 
