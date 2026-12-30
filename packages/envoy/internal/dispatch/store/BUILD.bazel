@@ -1,5 +1,6 @@
 load("//bazel:controls.bzl", "go_control_test")  # keep
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+load(":request_role_tests.bzl", "REQUEST_ROLE_TESTS", "request_role_tests")  # keep
 
 # gazelle:build_tags testhooks
 
@@ -74,7 +75,7 @@ go_test(
     srcs = glob(["*_test.go"]),  # keep
     args = [
         "-test.skip",
-        anchored(ISOLATED.values() + _READS_REST_ON + _TABLE_CLASSES + [
+        anchored(ISOLATED.values() + REQUEST_ROLE_TESTS + _READS_REST_ON + _TABLE_CLASSES + [
             test
             for _, tests in RANKERS.values()
             for test in tests
@@ -276,3 +277,6 @@ go_control_test(
     library = ":store",
     patch = "//scripts:e2e/testdata/issue-create-receiver-backfill.patch",
 )
+
+# keep
+request_role_tests()
