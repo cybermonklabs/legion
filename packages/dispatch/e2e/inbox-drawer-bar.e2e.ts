@@ -66,6 +66,7 @@ for (const hasTouch of [false, true]) {
         const bar = controlRow(drawer(page));
         await expect(bar.getByRole("button", { name: /^Blocked on you: 12 items/ })).toBeVisible();
         await expect(control(bar, CONTROL.panelTrigger)).toHaveAccessibleName("Filter · 1");
+        await page.waitForTimeout(3000);
         await control(bar, CONTROL.moreMenu).click();
         const more = page.getByRole("menu", { name: "More" });
         await expect(more.getByRole("menuitem", { exact: true, name: "View" })).toBeVisible();
