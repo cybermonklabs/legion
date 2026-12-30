@@ -4,8 +4,15 @@
 # must fail: TestMemberClassificationUsesDispatchAndExactWorkspaceDomains/unknown-word
 --- a/packages/envoy/internal/cipher/projectaccess/member.go
 +++ b/packages/envoy/internal/cipher/projectaccess/member.go
-@@ -22,3 +22,3 @@
- 	default:
--		return rights.MemberUnknown, ErrUnknownMemberKind
+@@ -26,9 +26,7 @@
+ 			return rights.MemberFull, nil
+ 		}
+ 		return rights.MemberLimited, nil
+-	case "":
+-		return rights.MemberUnknown, fmt.Errorf("projectaccess: no member kind is known for %s", address)
+-	default:
+-		return rights.MemberUnknown, fmt.Errorf("%w: %q for %s", ErrUnknownMemberKind, kind, address)
++	default:
 +		return rights.MemberLimited, nil
  	}
+ }

@@ -3,8 +3,8 @@
 package rights
 
 // Member is a person's kind. A full member may use every public project, and a limited one only the
-// projects that they are named in. MemberUnknown is no kind: nobody answered, or the session has no
-// person.
+// projects that they are named in. MemberUnknown is no kind: Dispatch gave no answer or one that the
+// broker does not know, or the session has no person.
 type Member string
 
 const (
