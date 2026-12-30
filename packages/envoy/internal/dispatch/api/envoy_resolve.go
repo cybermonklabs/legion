@@ -152,58 +152,50 @@ func receiptError(failure *string) string {
 func settleDeliveryAttempt[T any](
 	ctx context.Context,
 	s *server,
+	commentID string,
 	reported T,
 	settle func(context.Context, pgx.Tx) (T, error),
 	answered func(context.Context, pgx.Tx) (row T, mine bool, replyID *string, err error),
 	receiptOf func(T) model.Event,
 	stated func(b *store.WriteBatch, attempt T) error,
 ) (T, error) {
-	var zero T
-	tx, err := s.beginDeliverySettlement(ctx)
+	var zero, attempt T
+	var event *model.Event
+	err := s.runDeliverySettlement(ctx, commentID, receiptOf(reported), func(ctx context.Context, tx pgx.Tx) error {
+		wrote := false
+		if settle != nil {
+			var err error
+			attempt, err = settle(ctx, tx)
+			if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+				return err
+			}
+			wrote = err == nil
+		}
+		if !wrote {
+			settled, mine, replyID, err := answered(ctx, tx)
+			if err != nil {
+				return err
+			}
+			attempt = settled
+			if !mine || replyID == nil {
+				return nil
+			}
+		}
+		return store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+			if err := s.Deps.Events.QueueAppend(b, receiptOf(attempt), func(written model.Event) { event = &written }); err != nil {
+				return err
+			}
+			if stated == nil || !wrote {
+				return nil
+			}
+			return stated(b, attempt)
+		})
+	})
 	if err != nil {
 		return zero, err
 	}
-	defer tx.Rollback(ctx)
-	if err := s.Deps.Events.LockOwners(ctx, tx, receiptOf(reported)); err != nil {
-		return zero, err
+	if event != nil {
+		s.Publish(ctx, *event)
 	}
-	var attempt T
-	wrote := false
-	if settle != nil {
-		attempt, err = settle(ctx, tx)
-		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-			return zero, err
-		}
-		wrote = err == nil
-	}
-	if !wrote {
-		settled, mine, replyID, err := answered(ctx, tx)
-		if err != nil {
-			return zero, err
-		}
-		if !mine || replyID == nil {
-			if err := tx.Commit(ctx); err != nil {
-				return zero, err
-			}
-			return settled, nil
-		}
-		attempt = settled
-	}
-	var event model.Event
-	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
-		if err := s.Deps.Events.QueueAppend(b, receiptOf(attempt), func(written model.Event) { event = written }); err != nil {
-			return err
-		}
-		if stated == nil || !wrote {
-			return nil
-		}
-		return stated(b, attempt)
-	}); err != nil {
-		return zero, err
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return zero, err
-	}
-	s.Publish(ctx, event)
 	return attempt, nil
 }
