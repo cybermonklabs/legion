@@ -12,20 +12,23 @@ const PLACEMENTS: Record<DialogPlacement, string> = {
   bottom: "max-h-dvh border inset-x-0 bottom-0 rounded-t-lg shadow-lg",
 };
 
-export type DialogWidth = "sm" | "md" | "lg" | "2xl";
+export type DialogWidth = "xs" | "sm" | "md" | "lg" | "2xl";
 const WIDTHS: Record<DialogWidth, string> = {
+  xs: "max-w-xs",
   sm: "max-w-sm",
   md: "max-w-md",
   lg: "max-w-lg",
   "2xl": "max-w-2xl",
 };
 const WIDE_WIDTHS: Record<DialogWidth, string> = {
+  xs: "xl:max-w-xs",
   sm: "xl:max-w-sm",
   md: "xl:max-w-md",
   lg: "xl:max-w-lg",
   "2xl": "xl:max-w-2xl",
 };
 const SIDE_WIDTHS: Record<DialogWidth, string> = {
+  xs: "max-w-[min(var(--spacing)*80,100%_-_var(--spacing)*8)]",
   sm: "md:max-w-sm",
   md: "md:max-w-md",
   lg: "md:max-w-lg",
@@ -51,7 +54,8 @@ export function dialogBackdropLook(backdrop: DialogBackdrop | undefined): string
 
 export function dialogLook(
   placement: DialogPlacement = "center",
-  width: DialogWidth = "md"
+  width: DialogWidth = "md",
+  surface = true
 ): string {
-  return `fixed ${MODAL_LAYER} ${PLACEMENTS[placement]} ${widthOf(placement, width)} overflow-y-auto border-border bg-surface p-4 text-text`;
+  return `fixed ${MODAL_LAYER} ${PLACEMENTS[placement]} ${widthOf(placement, width)} overflow-y-auto p-4 ${surface ? "border-border bg-surface text-text" : ""}`;
 }
