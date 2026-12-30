@@ -120,6 +120,49 @@ func withSessionActor(t *testing.T, body any) map[string]any {
 	return fields
 }
 
+const taskFormVersion = 27
+
+func taskForm(t *testing.T, baseURL, issue, markdown string) string {
+	t.Helper()
+	var served servedBlockSchema
+	dispatchCallAs(t, baseURL, http.MethodGet, "/api/v1/schema/blocks", nil, &served, asPerson)
+	declared := false
+	var refusals []string
+	for _, typ := range served.Types {
+		if typ.Name != "plan_task" {
+			continue
+		}
+		_, declared = typ.Attributes["role"]
+		for name, attribute := range typ.Attributes {
+			if attribute.CreatableSince > served.Version && strings.Contains(markdown, " "+name+"=") {
+				refusals = append(refusals, fmt.Sprintf(`this Dispatch build reads attribute %q of typed block "plan_task" but cannot write it yet. `+
+					"Remove it from your markdown, or write it again once Dispatch serves block schema version %d,", name, attribute.CreatableSince))
+			}
+		}
+	}
+	if !declared {
+		t.Fatalf("Dispatch's block schema %d declares no role of a plan_task", served.Version)
+	}
+	if len(refusals) == 0 {
+		return markdown
+	}
+	if served.Version >= taskFormVersion {
+		t.Fatalf("Dispatch at block schema %d refuses the plan of %s, want each attribute of it created from version %d: %q", served.Version, issue, taskFormVersion, refusals)
+	}
+	status, answer := dispatchAnswerAs(t, baseURL, http.MethodPost, "/api/v1/issues/"+issue+"/artifacts",
+		map[string]any{"name": "authored-plan.md", "content": markdown}, asPerson)
+	var refusal struct {
+		Code  string `json:"code"`
+		Error string `json:"error"`
+	}
+	if err := json.Unmarshal(answer, &refusal); err != nil || status != http.StatusBadRequest || refusal.Code != "INVALID_MARKDOWN" ||
+		!slices.ContainsFunc(refusals, func(words string) bool { return strings.Contains(refusal.Error, words) }) {
+		t.Fatalf("Dispatch at block schema %d answers a new plan on %s: %d %s (%v), want one of the refusals %q", served.Version, issue, status, answer, err, refusals)
+	}
+	t.Skipf("NOT RUN at block schema %d: the authored plan of %s waits for version %d; Dispatch refused it: %s", served.Version, issue, taskFormVersion, refusal.Error)
+	return ""
+}
+
 func dispatchCallAs(t *testing.T, baseURL, method, path string, body, into any, identity scratchIdentity) {
 	t.Helper()
 	if identity == asSession && method != http.MethodGet {

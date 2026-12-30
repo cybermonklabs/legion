@@ -18,7 +18,7 @@ import (
 func TestTaskBriefFollowsSelectedDocumentVersion(t *testing.T) {
 	rig := testserver.NewTaskWorkflowRig(t)
 	const role, agent, modelName = "prober", "probe-team", "fixture-unavailable"
-	document := testserver.CreateIssueDocument(t, rig.Handler, rig.Issue.Key, "plan.md", fmt.Sprintf(`:::plan_role{#observer type="testing"}
+	document := testserver.SeedPlanWithStagedAttributes(t, rig.Handler, rig.Issue.Key, "plan.md", fmt.Sprintf(`:::plan_role{#observer type="testing"}
 Read the clock.
 :::
 

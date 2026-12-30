@@ -8,6 +8,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
 func CreateIssueDocument(t *testing.T, handler http.Handler, issueKey, name, content string) model.Artifact {
@@ -21,4 +22,11 @@ func CreateIssueDocument(t *testing.T, handler http.Handler, issueKey, name, con
 	return apitest.DecodeBody[struct {
 		Artifact model.Artifact `json:"artifact"`
 	}](t, created).Artifact
+}
+
+func SeedPlanWithStagedAttributes(t *testing.T, handler http.Handler, issueKey, name, content string) model.Artifact {
+	t.Helper()
+	restore := pmdoc.CreateStagedForTest()
+	defer restore()
+	return CreateIssueDocument(t, handler, issueKey, name, content)
 }
