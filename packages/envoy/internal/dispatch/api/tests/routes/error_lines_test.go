@@ -247,11 +247,14 @@ func TestASearchableWriteWaitsForNoStderr(t *testing.T) {
 
 	logged := &logtest.Buffer{}
 	go func() { _, _ = io.Copy(logged, server.reader) }()
-	want := regexp.MustCompile(`^time=\S+ level=INFO msg="` + store.SearchWriteCommittedLine + `" kind=issue id=TEST-1 committed_at=\S+Z$`)
-	testwait.Next(t, "the committed write's line", logged.Stream(), want.MatchString)
-	testwait.Until(t, "the line to be counted under its own kind", func() (string, bool) {
+	written := []string{`kind=issue id=TEST-1`, `kind=document id=[0-9a-f-]{36}`}
+	for _, item := range written {
+		want := regexp.MustCompile(`^time=\S+ level=INFO msg="` + store.SearchWriteCommittedLine + `" ` + item + ` committed_at=\S+Z$`)
+		testwait.Next(t, "the committed write's line of "+item, logged.Stream(), want.MatchString)
+	}
+	testwait.Until(t, "each line to be counted under its own kind", func() (string, bool) {
 		text := string(registry.Text(accesslog.LinesMetric))
-		return text, strings.Contains(text, `envoy_dispatch_access_lines_total{kind="search_write",outcome="written"} 1`+"\n")
+		return text, strings.Contains(text, fmt.Sprintf(`envoy_dispatch_access_lines_total{kind="search_write",outcome="written"} %d`+"\n", len(written)))
 	})
 }
 
