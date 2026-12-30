@@ -1,0 +1,8 @@
+with ages(age, often) as (values (17,8),(88,13),(149,13),(213,13),(277,8),(340,17),(414,5),(554,2),(674,2),(930,3),(1001,9),(1098,4),(1192,1),(1380,2),(1695,1),(2455,1),(14767,3),(15423,1),(32827,5),(43299,1),(58933,1),(145766,19),(283476,1),(367584,6),(678992,2),(801463,1),(890831,4),(922377,2),(2461514,17),(851555243,1)), v as materialized (
+  select k.id, k.started_at, lead(k.started_at) over (partition by k.id order by k.event_seq) as until, s.spec_vector, s.spec_vector_bytes as bytes
+    from public.search_text_versions k left join public.search_text_versions_spec s on s.id = k.id and s.event_seq = k.event_seq where k.kind = 'issue'),
+each as (select a.age, a.often, count(*) as issues, count(v.until) as since, count(*) filter (where v.spec_vector = 'version') as marked, coalesce(sum(v.bytes) filter (where v.spec_vector = 'version'), 0) as bytes
+  from ages a join v on v.started_at <= now() - a.age * interval '1 second' and (v.until is null or v.until > now() - a.age * interval '1 second') group by a.age, a.often)
+select age::text, often, issues, since, marked, round(100.0 * marked / issues, 1) as marked_percent, round(bytes / 1e6, 1) as marked_mb from each
+union all select 'all, by reads', sum(often), round(sum(often * issues) / sum(often)), round(sum(often * since) / sum(often)), round(sum(often * marked) / sum(often)), round(100.0 * sum(often * marked) / sum(often * issues), 1), round(sum(often * bytes) / sum(often) / 1e6, 1) from each
+union all select 'average bytes weighted by size', null, null, null, count(*), null, round(sum(spec_vector_bytes::numeric ^ 2) / sum(spec_vector_bytes)) from public.search_text_versions_spec where spec_vector = 'version';
