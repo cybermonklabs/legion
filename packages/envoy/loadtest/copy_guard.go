@@ -122,7 +122,7 @@ func requireEveryRow(ctx context.Context, pool *store.Pool) error {
 
 // copySessionSetting has PostgreSQL fail a statement whose rows a policy would filter, so a session
 // that opens after requireEveryRow cannot read a part of a table either.
-const copySessionSetting = "row_security=off"
+const copySessionSetting = "row_security=on"
 
 func dsnWithSetting(dsn, setting string) string {
 	switch {
