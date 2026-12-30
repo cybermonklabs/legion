@@ -12,6 +12,7 @@ POSTGRES = [
     "TestAHangingDispatchAdmitsAKeptNotHeldSessionWithinTheDecisionsBudget",
     "TestAMissingHoldRowFailsClosed",
     "TestAPostgresOutageRefusesOnlyWhileItLasts",
+    "TestASignInWaitsForTheStoreOnlyWhereDispatchTakesSomethingAway",
     "TestAnActorIsRefusedUntilItIsMovedAndThenAdmittedWithTheSameToken",
     "TestAnUnsignedOrReplayedHoldRowReadsUnknown",
     "TestTheServerEndsALoginOnTheOldPathInTime",
