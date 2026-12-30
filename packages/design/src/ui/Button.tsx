@@ -11,6 +11,7 @@ type LinkVariant = "link" | "link-danger";
 type OwnLookVariant = "secondary-compact" | "secondary-small" | LinkVariant;
 export type ButtonVariant = StandardButtonVariant | OwnLookVariant;
 export type TextVariant = "text" | "text-muted" | "text-inherit";
+export type TextCorner = "lg" | "full";
 export type IconButtonVariant = StandardButtonVariant | "secondary-small";
 
 const COMPACT_SECONDARY =
@@ -43,6 +44,11 @@ const OWN_LOOK: Readonly<Record<Exclude<OwnLookVariant, LinkVariant> | TextVaria
   text: `${TEXT_NAME} text-sm font-medium text-text`,
   "text-muted": `${TEXT_NAME} text-sm font-medium text-text-muted`,
   "text-inherit": TEXT_NAME,
+};
+
+const CORNER: Readonly<Record<TextCorner, string>> = {
+  lg: "rounded-lg any-pointer-coarse:before:rounded-lg",
+  full: "rounded-full any-pointer-coarse:before:rounded-full",
 };
 
 function isLink(variant: ButtonVariant | TextVariant): variant is LinkVariant {
@@ -84,6 +90,7 @@ export function PressButton({
   pending = false,
   square,
   wrap = false,
+  corner,
   type = "button",
   onClick,
   onKeyDown,
@@ -93,11 +100,23 @@ export function PressButton({
   ...props
 }: PressProps &
   (
-    | { readonly square: true; readonly variant?: IconButtonVariant; readonly wrap?: never }
+    | {
+        readonly square: true;
+        readonly variant?: IconButtonVariant;
+        readonly wrap?: never;
+        readonly corner?: never;
+      }
     | {
         readonly square: false;
-        readonly variant?: ButtonVariant | TextVariant;
+        readonly variant?: ButtonVariant;
         readonly wrap?: boolean | "over-a-note";
+        readonly corner?: never;
+      }
+    | {
+        readonly square: false;
+        readonly variant: TextVariant;
+        readonly wrap?: never;
+        readonly corner?: TextCorner;
       }
   ) & { readonly children: ReactNode }) {
   const ownReasonId = useId();
@@ -114,7 +133,7 @@ export function PressButton({
         aria-busy={pending || undefined}
         aria-describedby={description === "" ? undefined : description}
         aria-disabled={held || undefined}
-        className={pressLook(variant, square, wrap)}
+        className={`${pressLook(variant, square, wrap)}${corner === undefined ? "" : ` ${CORNER[corner]}`}`}
         data-design-focus={nativeFocus ? undefined : ""}
         onClick={(event) => {
           if (held) {
