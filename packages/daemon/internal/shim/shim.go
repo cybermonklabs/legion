@@ -183,7 +183,8 @@ type shim struct {
 	terminating bool
 	childExited chan struct{}
 	thumbprint  string
-	renewing    bool
+	enrollment  string
+	endRenewal  context.CancelFunc
 
 	renewers sync.WaitGroup
 
