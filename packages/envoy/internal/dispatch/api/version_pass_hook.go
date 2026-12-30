@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
@@ -23,13 +24,13 @@ func noLiveProcessWaited(context.Context, versions.Querier) ([]string, error) { 
 
 func (s *server) runVersionPassHook(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	pool := s.deps.Store.Pool
+	pool := s.Deps.Store.Pool
 	var answer versionPassHookAnswer
 	var failed []string
 	for {
-		report, err := versions.Pass(ctx, pool, noLiveProcessWaited, versions.DefaultPassLimits, s.log())
+		report, err := versions.Pass(ctx, pool, noLiveProcessWaited, versions.DefaultPassLimits, s.Log())
 		if err != nil {
-			s.writeHandlerError(w, r, err)
+			s.WriteHandlerError(w, r, err)
 			return
 		}
 		answer.Documents += report.Documents
@@ -40,15 +41,15 @@ func (s *server) runVersionPassHook(w http.ResponseWriter, r *http.Request) {
 		failed = append(failed, report.FailedArtifacts...)
 		swept, err := versions.SweepFinished(ctx, pool)
 		if err != nil {
-			s.writeHandlerError(w, r, err)
+			s.WriteHandlerError(w, r, err)
 			return
 		}
 		if report.OwedLeft == 0 && swept {
-			WriteJSON(w, http.StatusOK, answer)
+			core.WriteJSON(w, http.StatusOK, answer)
 			return
 		}
 		if report.Changed == 0 && report.Documents == 0 && report.SweepMarked == 0 {
-			writeError(w, r, apicode.InternalError, fmt.Sprintf(
+			core.WriteError(w, r, apicode.InternalError, fmt.Sprintf(
 				"the version pass stopped with work left (owed documents: %d, sweep finished: %t); the documents its calls failed: %s",
 				report.OwedLeft, swept, cmp.Or(strings.Join(failed, ", "), "none")))
 			return
