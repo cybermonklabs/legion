@@ -6,7 +6,7 @@ var subjectFamilyRows = []struct{ family, prefix string }{
 	{"agent", "notifications.agent."},
 	{"dispatch", "notifications.dispatch."},
 	{"github", "notifications.github."},
-	{"slack", "notifications.slack."},
+	{SlackFamily, "notifications.slack."},
 	{"legion", "notifications.legion."},
 	{"ghostwispr", "notifications.ghostwispr."},
 	{"whatsapp", "notifications.whatsapp."},
@@ -18,6 +18,9 @@ var subjectFamilyRows = []struct{ family, prefix string }{
 	{"envoy_direct_send", "envoy.private.direct_send."},
 	{"envoy_github_rate", "notifications.envoy.github_rate."},
 }
+
+// SlackFamily is the family of subjects under notifications.slack.
+const SlackFamily = "slack"
 
 // OtherFamily is the family of a subject under no row of subjectFamilyRows.
 const OtherFamily = "other"

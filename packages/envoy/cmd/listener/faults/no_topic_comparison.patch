@@ -1,6 +1,17 @@
 --- a/packages/envoy/cmd/listener/delivery.go
 +++ b/packages/envoy/cmd/listener/delivery.go
-@@ -520,2 +520,2 @@
--	case refusal != "":
-+	case refusal != "" && false:
- 		refuseForgedTopic(cfg, item, origin, refusal)
+@@ -344,12 +344,12 @@
+ func coreNATSDeliveryHandler(cfg listenerDeliveryHandlerConfig) nats.MsgHandler {
+ 	handler := listenerDeliveryHandler(cfg)
+ 	return func(msg *nats.Msg) {
+-		frame, refusal := copyrules.ReadStoredFrame(msg.Subject, msg.Data)
++		frame, refusal := copyrules.ReadStoredFrame("", msg.Data)
+ 		if refusal != "" {
+ 			refuseDelivery(cfg, coreDelivery, msg, refusal)
+ 			return
+ 		}
+-		handler(deliveryMessage{frame: frame, mode: coreDelivery, subject: frame.Subject()})
++		handler(deliveryMessage{frame: frame, mode: coreDelivery, subject: msg.Subject})
+ 	}
+ }
+ 

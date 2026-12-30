@@ -11,10 +11,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/copyrules"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/metrics"
-	"github.com/sjawhar/envoy/internal/roleframe"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
@@ -34,10 +32,7 @@ func handOverOneFrom(t *testing.T, cfg listenerDeliveryHandlerConfig, client *bu
 	if err != nil {
 		t.Fatalf("read the message at %d: %v", ack.Sequence, err)
 	}
-	frame, err := roleframe.Read(message.Data)
-	if err != nil {
-		t.Fatalf("read the message's frame: %v", err)
-	}
+	frame := checkedStoredFrame(t, message.Subject, message.Data)
 	if err := handOverDirectFrame(testwait.Context(t), cfg, previous, successor, frame, message); err != nil {
 		t.Fatalf("hand the message over: %v", err)
 	}
@@ -80,17 +75,15 @@ func TestAFrameTooLargeOnlyForItsScopeSubjectReachesTheHostWholeUnlessTheScopeDe
 	for _, row := range []struct {
 		name, role, scope string
 		send              send
-		whole, forged     bool
+		whole             bool
 	}{
-		{"a role message whose topic names the project too", "ACME.scope-frame", contracts.RoleTopicPrefix + "ACME.scope-frame", onLane("ACME.scope-frame", "ACME.scope-frame", ""), true, false},
-		{"a session's message handed over", "", contracts.LegacyAgentSubject(previous), handedOver(contracts.LegacyAgentSubject(previous), sessionsMessage), true, false},
+		{"a role message whose topic names the project too", "ACME.scope-frame", contracts.RoleTopicPrefix + "ACME.scope-frame", onLane("ACME.scope-frame", "ACME.scope-frame", ""), true},
+		{"a session's message handed over", "", contracts.LegacyAgentSubject(previous), handedOver(contracts.LegacyAgentSubject(previous), sessionsMessage), true},
 		{"a session's message handed over from its project agent subject, which alone names the project", "", contracts.AgentSubject("PRIV", previous),
-			handedOver(contracts.AgentSubject("PRIV", previous), sessionsMessage), false, false},
-		{"refused: a role message whose subject alone names the project", "scope-frame", "", onLane("PRIV.scope-frame", "scope-frame", ""), false, true},
-		{"refused: a role message with a role mark whose project no reader finds", "scope-frame", "", onLane("PRIV.scope-frame", "scope-frame", "PRIV.scope-frame.x"), false, true},
+			handedOver(contracts.AgentSubject("PRIV", previous), sessionsMessage), false},
 		{"a person's message handed over", "", contracts.LegacyAgentSubject(previous), handedOver(contracts.LegacyAgentSubject(previous), func(text string) contracts.Envelope {
 			return personsLongMessage(t, previous, text)
-		}), true, false},
+		}), true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -99,18 +92,6 @@ func TestAFrameTooLargeOnlyForItsScopeSubjectReachesTheHostWholeUnlessTheScopeDe
 			rig.subscribe(t, consumerRegistration(holder, "epoch-1"))
 			if row.role != "" {
 				rig.post(t, "/v1/roles/set", `{"session_id":"`+holder+`","role":"`+row.role+`"}`)
-			}
-			if row.forged {
-				item := row.send(t, rig, "first---"+strings.Repeat("m", 512))
-				if lines := linesIn(rig.harness.logs.String(), forgedTopicRefusedLine, map[string]any{"event_id": item.EventID, "reason": copyrules.ForgedTopic}); len(lines) != 1 {
-					t.Errorf("the role lane logged %v for the message on PRIV's subject with topic %s, want one refusal", lines, item.Topic)
-				}
-				for _, on := range []string{contracts.LegacyAgentSubject(holder), bus.KeptRoleSubject(row.role)} {
-					if copies := copiesOf(storedEnvelopes(t, rig.harness.client, on), item.EventID); copies != 0 {
-						t.Errorf("%s holds %d copies of the refused message, want none", on, copies)
-					}
-				}
-				return
 			}
 			row.send(t, rig, "first---"+strings.Repeat("m", 512))
 			first := standIn.receive(t, 1)[0]
@@ -164,10 +145,7 @@ func TestAFrameThatMayNotLoseItsScopeSubjectReachesTheEdgeAsItsNotice(t *testing
 				map[string]any{"attempt": 1, "mode": "steer"}, id.New()+":steer", ""))
 			item.Topic = contracts.AgentSubject(relaySocketProject, previous)
 			stored := rig.store(t, scope, item, nil)
-			frame, err := roleframe.Read(stored.Data)
-			if err != nil {
-				t.Fatalf("read the message's frame: %v", err)
-			}
+			frame := checkedStoredFrame(t, stored.Subject, stored.Data)
 			if err := handOverDirectFrame(testwait.Context(t), rig.cfg, previous, session, frame, stored); err != nil {
 				t.Fatalf("hand the message over: %v", err)
 			}

@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/copyrules"
 	"github.com/sjawhar/envoy/internal/id"
+	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -61,7 +62,7 @@ func TestSlackWaitsForASyncedListWhileThePrivateProjectsBucketIsMissingOrUnsynce
 			t.Fatalf("UNKNOWN: envoy_private_projects_absent reads %d over %s, so the row is not the state it names", absent, over)
 		}
 		if got := relays.privateWithholds(sessionID, slack); got.action != slackWant {
-			t.Errorf("Slack over %s: action %d, want %d", over, got.action, slackWant)
+			t.Fatalf("Slack over %s: action %d, want %d", over, got.action, slackWant)
 		}
 		if got := relays.privateWithholds(sessionID, event); got.action != framePass {
 			t.Errorf("a comment of PRIV, which no list names private, over %s: action %d, want it passed", over, got.action)
@@ -80,11 +81,35 @@ func TestSlackWaitsForASyncedListWhileThePrivateProjectsBucketIsMissingOrUnsynce
 	judge("a synced list (control)", framePass)
 }
 
+func TestARecordedSlackFrameWaitsForThePrivateListAsItsDeliveryDoes(t *testing.T) {
+	t.Parallel()
+	const subject = "notifications.slack.T01234567.C01234567.message"
+	rules := newRulesBothWays(t, "ses_slack_record")
+	frame := checkedStoredFrame(t, subject, []byte(`{"source":"slack","topic":"`+subject+`","payload":"private channel text"}`))
+	for _, row := range []struct {
+		name string
+		list *privateProjects
+		want frameAction
+	}{
+		{"unread_list", newPrivateProjects(nil, logging.New("test")), frameGiveBack},
+		{"synced_list", listedCopy("PUB"), framePass},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			relays := &sessionRelays{sessions: rules.sessions, private: row.list}
+			delivered := relays.privateCheckedWithholds(rules.sessionID, subject, frame)
+			recorded := relays.expiryVerdict(rules.sessionID, relays.expiryCheckedAccessFacts(rules.sessionID, subject, frame))
+			if delivered.action != row.want || recorded.action != row.want {
+				t.Fatalf("Slack with the %s: its delivery is judged %d and its record %d, want both %d", row.name, delivered.action, recorded.action, row.want)
+			}
+		})
+	}
+}
+
 func TestRoleForwardUsesTheStoredClaim(t *testing.T) {
 	t.Parallel()
 	harness := newListenerDeliveryHarness(t)
-	const role = "legion-infra-infra-8633-reviewer"
-	claimRoleWith(t, harness, "ses_holder", role, session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true})
+	const role, holder = "legion-infra-infra-8633-reviewer", "ses_holder"
+	claimRoleWith(t, harness, holder, role, session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true})
 	const forged, noHolder = "forged", "no_holder"
 	for _, row := range []struct {
 		name, subject, topic, refused string
@@ -102,9 +127,11 @@ func TestRoleForwardUsesTheStoredClaim(t *testing.T) {
 			item := listenerTestEnvelope(row.topic, "stored-role-"+row.name)
 			item.SourceSession = "ses_sender"
 			before, _ := bodySeriesValue(metricsBody(t, harness), `test_messages_delivered{delivery_status="skipped"}`)
-			got, ok := resolveRoleForward(harness.config, item, row.subject)
-			if ok != (row.refused == "") || ok && got.sessionID != "ses_holder" {
-				t.Fatalf("stored claim %s with topic %s: forwarded to %q, %t; want allowed %t", row.subject, row.topic, got.sessionID, ok, row.refused == "")
+			coreNATSDeliveryHandler(harness.config)(&natsgo.Msg{Subject: row.subject, Data: marshalListenerEnvelope(t, item)})
+			harness.config.roleForwards.settled(t)
+			forwarded := copiesOf(storedEnvelopes(t, harness.client, contracts.LegacyAgentSubject(holder)), item.EventID)
+			if want := map[string]int{"": 1}[row.refused]; forwarded != want {
+				t.Fatalf("stored claim %s with topic %s: forwarded to %s %d times, want %d", row.subject, row.topic, holder, forwarded, want)
 			}
 			if row.refused == "" {
 				return
@@ -133,7 +160,7 @@ func TestTheDurablePathRefusesAnAgentSubjectMessageThatNamesARole(t *testing.T) 
 	deliver := func(subject string, item contracts.Envelope) float64 {
 		t.Helper()
 		before := skipped()
-		listenerDeliveryHandler(cfg)(deliveryMessage{data: marshalListenerEnvelope(t, item), mode: durableDelivery, subject: subject, msg: &natsgo.Msg{}})
+		jetStreamDeliveryHandler(cfg)(t.Context(), &natsgo.Msg{Subject: subject, Data: marshalListenerEnvelope(t, item)})
 		cfg.roleForwards.settled(t)
 		return skipped() - before
 	}
@@ -142,11 +169,9 @@ func TestTheDurablePathRefusesAnAgentSubjectMessageThatNamesARole(t *testing.T) 
 	byMark := listenerTestEnvelope(own, "named-durable-mark-"+id.New())
 	byMark.Role = role
 	for _, forged := range []contracts.Envelope{byTopic, byMark} {
-		if counted := deliver(own, forged); counted != 1 {
-			t.Errorf("the message on %s with topic %s and role mark %q counted %g skipped, want one", own, forged.Topic, forged.Role, counted)
-		}
-		if lines := linesIn(harness.logs.String(), forgedTopicRefusedLine, map[string]any{"event_id": forged.EventID, "subject": own, "reason": copyrules.ForgedTopic}); len(lines) != 1 {
-			t.Errorf("the durable path logged %v for the message on %s with topic %s and role mark %q, want one refusal", lines, own, forged.Topic, forged.Role)
+		counted := deliver(own, forged)
+		if lines := linesIn(harness.logs.String(), forgedTopicRefusedLine, map[string]any{"event_id": forged.EventID, "subject": own, "reason": copyrules.ForgedTopic}); len(lines) != 1 || counted != 1 {
+			t.Fatalf("the durable path logged %v and counted %g skipped for the message on %s with topic %s and role mark %q, want one refusal, counted once", lines, counted, own, forged.Topic, forged.Role)
 		}
 	}
 	genuine := listenerTestEnvelope(contracts.RoleTopicPrefix+role, "named-durable-genuine-"+id.New())
@@ -170,15 +195,17 @@ func TestTheRelayTakesNoRoleFromAnAgentSubjectsEnvelope(t *testing.T) {
 	own := contracts.AgentSubject("INFRA", reader)
 	judge := func(subject string, item contracts.Envelope, seq uint64) (frameVerdict, roleFrameResult) {
 		t.Helper()
-		return relays.judgeFrame(ctx, reader, "stream-1", bus.SessionMessage{Subject: subject, Data: marshalListenerEnvelope(t, item),
-			StreamSeq: seq, Delivered: 1, StoredAt: time.Now(), SessionAcker: &failingAcker{}}, framePasses(), nil)
+		msg := bus.SessionMessage{Subject: subject, Data: marshalListenerEnvelope(t, item),
+			StreamSeq: seq, Delivered: 1, StoredAt: time.Now(), SessionAcker: &failingAcker{}}
+		frame, _ := copyrules.ReadStoredFrame(msg.Subject, msg.Data)
+		return relays.judgeCheckedFrame(ctx, reader, "stream-1", msg, frame, framePasses(), nil)
 	}
 	byTopic := listenerTestEnvelope(contracts.RoleTopicPrefix+role, "named-relay-topic-"+id.New())
 	byMark := listenerTestEnvelope(own, "named-relay-mark-"+id.New())
 	byMark.Role = role
 	for i, forged := range []contracts.Envelope{byTopic, byMark} {
 		if verdict, taken := judge(own, forged, uint64(i+1)); taken.handled || verdict.action != frameDrop || verdict.reason != copyrules.ForgedTopic {
-			t.Errorf("the relay judged the frame on %s with topic %s and role mark %q {action %d, reason %q} and handled it %t; want it dropped as %s and copied nowhere",
+			t.Fatalf("the relay judged the frame on %s with topic %s and role mark %q {action %d, reason %q} and handled it %t; want it dropped as %s and copied nowhere",
 				own, forged.Topic, forged.Role, verdict.action, verdict.reason, taken.handled, copyrules.ForgedTopic)
 		}
 	}
@@ -220,6 +247,10 @@ func TestATakeoverOrHandoverPassTakesNoRoleFromAnAgentSubjectsEnvelope(t *testin
 			marked := listenerTestEnvelope(own, contracts.AgentSendDedupeKey(previous, id.New()))
 			marked.Role = role
 			byMark := store(own, marked)
+			unreadable := []byte(`{"topic":"` + own + `","role":7,"event_id":"unreadable-pass","dedupe_key":"unreadable-pass","source":"agent"}`)
+			if _, err := harness.client.JS().Publish(own, unreadable); err != nil {
+				t.Fatal(err)
+			}
 			direct := store(own, listenerTestEnvelope(contracts.LegacyAgentSubject(previous), contracts.AgentSendDedupeKey(previous, id.New())))
 			forward := store(contracts.LegacyAgentSubject(previous), listenerTestEnvelope(contracts.RoleTopicPrefix+role, contracts.AgentSendDedupeKey(previous, id.New())))
 			if handover {
@@ -235,7 +266,7 @@ func TestATakeoverOrHandoverPassTakesNoRoleFromAnAgentSubjectsEnvelope(t *testin
 			handed := storedEnvelopes(t, harness.client, contracts.LegacyAgentSubject(next))
 			for _, forged := range []contracts.Envelope{byTopic, byMark} {
 				if copiesOf(kept, forged.EventID) != 0 || copiesOf(handed, forged.EventID) != 0 {
-					t.Errorf("the pass copied the message on %s with topic %s and role mark %q to the kept lane %d times and to %s %d times, want neither",
+					t.Fatalf("the pass copied the message on %s with topic %s and role mark %q to the kept lane %d times and to %s %d times, want neither",
 						own, forged.Topic, forged.Role, copiesOf(kept, forged.EventID), next, copiesOf(handed, forged.EventID))
 				}
 				if lines := linesIn(harness.logs.String(), forgedTopicRefusedLine, map[string]any{"event_id": forged.EventID, "subject": own, "reason": copyrules.ForgedTopic}); len(lines) != 1 {
@@ -247,6 +278,9 @@ func TestATakeoverOrHandoverPassTakesNoRoleFromAnAgentSubjectsEnvelope(t *testin
 			}
 			if copies := copiesOf(handed, direct.EventID); handover && copies != 1 || !handover && copies != 0 {
 				t.Errorf("the pass handed %s %d copies of the direct message on %s, want %d", next, copies, own, map[bool]int{true: 1}[handover])
+			}
+			if lines := linesIn(harness.logs.String(), forgedTopicRefusedLine, map[string]any{"event_id": "unreadable-pass", "subject": own, "reason": copyrules.ForgedTopic}); len(lines) != 1 {
+				t.Errorf("the pass logged %v for the unreadable role, want one forged_topic refusal", lines)
 			}
 		})
 	}

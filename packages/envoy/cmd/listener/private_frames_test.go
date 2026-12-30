@@ -304,7 +304,7 @@ func TestThePrivateRulePassesADirectPostToItsOwnSession(t *testing.T) {
 			verdictCase{frame.name + ", on the session's new-form subject", ownScoped, directPost(t, frame.frame), framePasses()},
 			verdictCase{frame.name + ", with the command that answers it", own, directPost(t, frame.frame, directPostReplyWith), framePasses()},
 			verdictCase{frame.name + ", on another session's subject", contracts.LegacyAgentSubject(other), directPost(t, frame.frame), unread},
-			verdictCase{frame.name + ", on another session's new-form subject", contracts.AgentSubject("INFRA", other), directPost(t, frame.frame), unread},
+			verdictCase{frame.name + ", on another session's new-form subject", contracts.AgentSubject("INFRA", other), withTopic(t, directPost(t, frame.frame), contracts.AgentSubject("INFRA", other)), unread},
 			verdictCase{frame.name + ", to another session", own, directPost(t, frame.frame, payloadSet("direct_session_id", other)), unread},
 			verdictCase{frame.name + ", whose delivery line is aimed at another session", own, directPost(t, frame.frame, deliverySet("target", "session:"+other)), unread},
 			verdictCase{frame.name + ", with a payload key no such frame carries", own, directPost(t, frame.frame, payloadSet("thread_logins", []string{"alice"})), unread})
@@ -699,10 +699,9 @@ func TestAPrivateProjectsRoleMessageThatNamesNoProjectItselfReachesOnlyAHolderWi
 			}
 			before := skipped()
 			if row.forged {
-				item := listenerCopy(role, sender, "for the holder of PRIV's role")
-				scope := messageScope(privIntruder, bus.SessionMessage{
-					Subject: contracts.RoleTopicPrefix + row.subject, Data: marshalListenerEnvelope(t, item),
-				})
+				genuine := listenerCopy(role, sender, "for the holder of PRIV's role")
+				genuine.Topic = contracts.RoleTopicPrefix + row.subject
+				scope := messageScope(privIntruder, bus.SessionMessage{Subject: genuine.Topic, Data: marshalListenerEnvelope(t, genuine)})
 				verdict := privateFrameVerdict(sessionScope{known: true, projects: row.projects},
 					func() ([]string, bool) { return []string{"PRIV"}, true }, func() bool { return true }, scope)
 				want := framePass
@@ -710,7 +709,7 @@ func TestAPrivateProjectsRoleMessageThatNamesNoProjectItselfReachesOnlyAHolderWi
 					want = frameDrop
 				}
 				if verdict.action != want {
-					t.Fatalf("private verdict before topic refusal: action %d, want %d", verdict.action, want)
+					t.Fatalf("private verdict of a genuine message on the subject: action %d, want %d", verdict.action, want)
 				}
 			}
 			item := publish(row.subject, row.topic, row.key, "for the holder of PRIV's role")
@@ -800,7 +799,7 @@ func TestAStoredRoleMessageOnAWildcardSubjectLeavesNoKeptCopy(t *testing.T) {
 		rig.makePrivate(t, "PRIV")
 		deliver := func(subject string) contracts.Envelope {
 			item := listenerCopy(role, "ses_priv_role_sender", "a stored message for the role")
-			listenerDeliveryHandler(rig.harness.config)(deliveryMessage{data: marshalListenerEnvelope(t, item), mode: durableDelivery, subject: subject, msg: &natsgo.Msg{}})
+			listenerDeliveryHandler(rig.harness.config)(deliveryMessage{frame: checkedStoredFrame(t, subject, marshalListenerEnvelope(t, item)), mode: durableDelivery, subject: subject, msg: &natsgo.Msg{}})
 			return item
 		}
 		wildcard, concrete := deliver(wild), deliver(named)
