@@ -440,7 +440,8 @@ func TestARoomWhoseStateIsLockedStillTakesItsPagesCursor(t *testing.T) {
 func openPage(t *testing.T, server *httptest.Server, artifactID, login string, client, clock uint64, state any) *gws.Conn {
 	t.Helper()
 	version := strconv.Itoa(pmdoc.SchemaVersion())
-	url := "ws" + strings.TrimPrefix(server.URL, "http") + "/ws/doc/" + artifactID + "?schema_version=" + version
+	url := "ws" + strings.TrimPrefix(server.URL, "http") + "/ws/doc/" + artifactID +
+		"?schema_version=" + version + "&schema_creatable=" + strconv.Itoa(pmdoc.SchemaCreatable())
 	socket, response, err := documentDialer(t).Dial(url, http.Header{"X-Dispatch-User": []string{login}})
 	if err != nil {
 		t.Fatalf("connect %s's page to document %s: response=%#v err=%v", login, artifactID, response, err)
