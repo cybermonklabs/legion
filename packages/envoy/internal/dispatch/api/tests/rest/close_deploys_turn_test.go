@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/google/uuid"
@@ -126,6 +127,7 @@ func TestAnUndoInLineForItsRunAndACloseUnderThatRunBothEnd(t *testing.T) {
 		return nil
 	}
 	release := rig.holdDeploys(t)
+	var underRun atomic.Bool
 
 	undo := undoes.run(t, "the undo, which takes its run before the deploys", func(ctx context.Context) error {
 		sequence := 0
@@ -147,10 +149,14 @@ func TestAnUndoInLineForItsRunAndACloseUnderThatRunBothEnd(t *testing.T) {
 		if err := core.LockGoingWrites(stopped, guard, run); err != nil {
 			return err
 		}
+		underRun.Store(true)
 		return closes(ctx, calls, called)
 	})
 	t.Cleanup(stop)
 	rig.awaitWaiters(t, "the call to wait too", 2)
+	if underRun.Load() {
+		t.Error("the undo waits for the deploys without its run, so the call took the run and waits for the deploys behind it")
+	}
 	release()
 	requireTurnsSucceed(t, undo, call)
 	rig.requireDone(t)
