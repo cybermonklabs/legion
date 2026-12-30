@@ -38,6 +38,12 @@ func seedRepairLogins(t *testing.T, ctx context.Context, db *Store) repairLogins
 			execute format('alter table %s owner to `+logins.owner+`', r.name);
 		end loop;
 	end $$`)
+	execFixture(t, ctx, db, "give the functions to the owner", `do $$ declare r record; begin
+		for r in select p.oid::regprocedure as name from pg_proc p where p.pronamespace = 'public'::regnamespace
+			and not exists (select from pg_depend where classid = 'pg_proc'::regclass and objid = p.oid and deptype = 'e') loop
+			execute format('alter function %s owner to `+logins.owner+`', r.name);
+		end loop;
+	end $$`)
 	execFixture(t, ctx, db, "let the owner read the start of each transaction", `grant pg_read_all_stats to `+logins.owner)
 	execFixture(t, ctx, db, "let the server's login work as the owner", `grant `+logins.owner+` to `+logins.server+` with inherit false, set true`)
 	execFixture(t, ctx, db, "give a login the owner's rights alone", `grant `+logins.owner+` to `+logins.heir+` with inherit true, set false`)

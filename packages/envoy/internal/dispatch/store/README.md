@@ -672,7 +672,8 @@ For each partial event index serving a shadow, keep a predicate the shadow's con
 
 ## Row security
 
-A request runs as `dispatch_app` under the viewer that its context carries, and the server's own work runs on the system pool as the login that owns the tables.
+A request runs as `dispatch_app` under the viewer that its context carries, and the server's own work runs on the system pool as the login that owns the tables and the functions of `public`.
+A login that has rights on the tables alone can write no issue and no document.
 The two pools divide the connections of `DISPATCH_POOL_SIZE_SHARED` (`divideShared`), less `IndexBuildConnections` where the roles include `worker`, so that a deployment counts one shared pool.
 A process with the role `worker` alone opens a request pool of two connections too, so that its start checks the role and nothing in it can answer a reader from the owner's pool.
 A write that a token's listed project admits keeps that project in view inside its own read-committed transaction, and nowhere else by itself.
