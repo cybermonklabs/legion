@@ -24,6 +24,7 @@ import {
   PRESET_ORDER,
   wordsIn,
 } from "../web/src/features/issue-page/page-words";
+import { drawnNumber, numberDrawn } from "../web/src/features/issue-page/show-more-fixture";
 import { blockNodeId, checkStanding } from "../web/src/features/issue-page/statement-rules";
 import { DRAWN_LEVELS } from "../web/src/features/issue-page/tree-fold";
 import { REF_PREVIEW_OPEN_DELAY_MS } from "../web/src/features/refs/ref-preview-timing";
@@ -901,17 +902,13 @@ test("a folded branch's line is its first line, cut at a word @phone @phone-only
           `a deeper branch's line at depth ${line.depth} is indented ${line.padding} px at ${width} px`
         ).toBe(line.depth * step + inset);
       }
-      for (const line of await branchMoreRows(page).evaluateAll((lines) =>
-        lines.map((one) => ({
-          drawn: (one as HTMLElement).innerText.trim(),
-          held: Number.parseInt(one.textContent ?? "", 10),
-        }))
-      )) {
+      for (const line of await branchMoreRows(page).allInnerTexts()) {
+        const held = numberDrawn(line);
         expect(
-          line.drawn,
+          line.trim(),
           `a deeper branch's line at ${width} px runs its count into its words`
         ).toBe(
-          `${line.held} ${line.held === 1 ? CONTROL_LABELS.deeper_row : CONTROL_LABELS.deeper_rows}`
+          `${drawnNumber(held)} ${held === 1 ? CONTROL_LABELS.deeper_row : CONTROL_LABELS.deeper_rows}`
         );
       }
     }

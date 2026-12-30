@@ -174,6 +174,7 @@ function BranchMore({
             onClick={onOpen}
             tabIndex={-1}
             variant="link"
+            wrap
             {...pageChrome}
           >
             {held === 1 ? CONTROL_LABELS.deeper_row : CONTROL_LABELS.deeper_rows}

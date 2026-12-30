@@ -23,7 +23,11 @@ import {
   sentenceCase,
 } from "../web/src/features/issue-page/page-words";
 import { PROPERTY_LABELS } from "../web/src/features/issue-page/property-labels";
-import { PAGE_SIZE, showMoreName } from "../web/src/features/issue-page/show-more-fixture";
+import {
+  DRAWN_NUMBER,
+  PAGE_SIZE,
+  showMoreName,
+} from "../web/src/features/issue-page/show-more-fixture";
 import {
   agentRow,
   collaboratorRowNameSelector,
@@ -78,6 +82,7 @@ import {
   uploadIssueFile,
   withOpenedAsk,
 } from "./api";
+import { setDefaultFont } from "./default-font";
 import { designFindings, NOTHING_READ, PRESS_SQUARE } from "./design-audits";
 import { runDispatch } from "./dispatch-cli";
 import { documentEditor, holdFirstRequest, indexedBlockAsk, needsYouCards } from "./editor";
@@ -1440,7 +1445,7 @@ test("loading older history entries keeps the reader anchor", async ({ browser }
     await expect(
       historyShowMore(page),
       "Show more does not say that an older page of the log is unread"
-    ).toHaveText(new RegExp(`· \\d+\\+ ${CONTROL_LABELS.show_more_left}$`, "u"));
+    ).toHaveText(new RegExp(`· ${DRAWN_NUMBER}\\+ ${CONTROL_LABELS.show_more_left}$`, "u"));
     await readHistoryDown(page, issue.key, events.length, (control) => control.click(), "reads");
     const showMore = historyNextPage(page);
     await expect(showMore).toBeVisible();
@@ -1470,7 +1475,7 @@ test("loading older history entries keeps the reader anchor", async ({ browser }
     await expect(
       historyShowMore(page),
       "Show more says an older page is unread once the log's last page has landed"
-    ).toHaveText(new RegExp(`· \\d+ ${CONTROL_LABELS.show_more_left}$`, "u"));
+    ).toHaveText(new RegExp(`· ${DRAWN_NUMBER} ${CONTROL_LABELS.show_more_left}$`, "u"));
     await expect
       .poll(
         async () => (await anchor.boundingBox())?.y,
@@ -2677,6 +2682,43 @@ test("the history draws 20 entries at a time and its control says how many are l
       "the issue's creation is not the last entry drawn"
     ).toHaveAttribute("data-event-seq", String(created.seq));
     await expect(more, "Show more stayed with every entry drawn").toHaveCount(0);
+  } finally {
+    await context.close();
+  }
+});
+
+// SLOW(>=2s): 30 messages written, a sign-in and one load of the history.
+test("with the browser's font at 32 px and Details 280 px wide, the history's Show more wraps inside Details", async ({
+  browser,
+}) => {
+  const { issue, newest } = await seedMessages("A narrow history", 30);
+
+  const context = await reader(browser, "alice");
+  try {
+    await context.addInitScript(() => {
+      localStorage.setItem("dispatch.shell.margin-width:alice", "280");
+    });
+    const page = await context.newPage();
+    await page.setViewportSize(DESKTOP);
+    await openHistory(page, issue.key, newest);
+    await setDefaultFont(page, 32);
+    await expect
+      .poll(
+        async () => (await marginShell(page).boundingBox())?.width,
+        "Details is not 280 px wide"
+      )
+      .toBe(280);
+    const more = historyShowMore(page);
+    await expect(more).toHaveText(showMoreName(11));
+    const [control, history] = await Promise.all([
+      more.boundingBox(),
+      historyPanel(page).boundingBox(),
+    ]);
+    if (control === null || history === null) throw new Error("the history draws no Show more");
+    expect(
+      control.x + control.width,
+      "Show more reaches past the history's right edge"
+    ).toBeLessThanOrEqual(history.x + history.width);
   } finally {
     await context.close();
   }
