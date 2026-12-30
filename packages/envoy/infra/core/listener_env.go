@@ -29,6 +29,7 @@ type ListenerConfig struct {
 	AgentSecretsURL         string
 	AgentSecretsAudience    string
 	PublicURL               string
+	StreamsOperatorMade     bool
 	HostListener            bool
 	ConsumerNames           string
 }
@@ -262,6 +263,9 @@ func (c ListenerConfig) Env(natsURLs []string) ([]string, error) {
 		if value != "" {
 			env = append(env, brokerVars[i].variable+"="+value)
 		}
+	}
+	if c.StreamsOperatorMade {
+		env = append(env, bus.StreamsOperatorMadeEnvVar+"=1")
 	}
 	if c.HostListener {
 		env = append(env, bus.ListenerRoleEnvVar+"="+bus.ListenerRoleHost)
