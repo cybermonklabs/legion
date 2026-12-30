@@ -18,6 +18,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
 )
 
+const freshSubscriptionGrace = 2 * time.Minute
+
 func (s *Sender) reconcile(ctx context.Context) ([]WaitingPair, error) {
 	var pairs []WaitingPair
 	err := pgx.BeginTxFunc(ctx, s.cfg.DB, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
@@ -165,14 +167,15 @@ func (s *Sender) sendOne(ctx context.Context, d delivery, person *waitingForPers
 	return pgx.BeginTxFunc(ctx, s.cfg.DB, pgx.TxOptions{}, func(tx pgx.Tx) error {
 		var p256dh, auth, origin string
 		var generation, current int64
-		var lastRequest *time.Time
+		var lastRequest, lastSuccess *time.Time
+		var created time.Time
 		var attempts int
 		err := tx.QueryRow(ctx, `
-			select s.p256dh, s.auth, s.origin, s.session_generation, p.last_request_at
+			select s.p256dh, s.auth, s.origin, s.session_generation, s.created_at, s.last_success_at, p.last_request_at
 			from push_subscriptions s join people p on p.email = s.login
 			where s.endpoint = $1 and s.login = $2
 			for no key update of s
-		`, d.endpoint, d.login).Scan(&p256dh, &auth, &origin, &generation, &lastRequest)
+		`, d.endpoint, d.login).Scan(&p256dh, &auth, &origin, &generation, &created, &lastSuccess, &lastRequest)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil
 		}
@@ -200,7 +203,8 @@ func (s *Sender) sendOne(ctx context.Context, d delivery, person *waitingForPers
 		now := s.cfg.Clock.Now()
 		pair, ok := person.pairs[d.ask]
 		if d.found.Before(now.Add(-deliveryAge)) || s.cfg.ConfirmMembership == nil && (lastRequest == nil || lastRequest.Before(now.Add(-lastRequestAge))) {
-			return deleteDelivery(ctx, tx, d)
+			_, err := deleteDelivery(ctx, tx, d)
+			return err
 		}
 		if !ok {
 			return deferDelivery(ctx, tx, d, now)
@@ -208,6 +212,7 @@ func (s *Sender) sendOne(ctx context.Context, d delivery, person *waitingForPers
 		if person.membership != nil {
 			return scheduleRetry(ctx, tx, d, attempts, now)
 		}
+		startedAt := s.cfg.Clock.Now()
 		status, err := s.post(ctx, tx, d, pair, person, origin, p256dh, auth)
 		if errors.Is(err, errWaitEnded) {
 			return deferDelivery(ctx, tx, d, s.cfg.Clock.Now())
@@ -224,6 +229,12 @@ func (s *Sender) sendOne(ctx context.Context, d delivery, person *waitingForPers
 			_, err := tx.Exec(ctx, `update push_subscriptions set last_success_at = $3 where endpoint = $1 and login = $2`, d.endpoint, d.login, stamp)
 			return err
 		case http.StatusNotFound, http.StatusGone:
+			if lastSuccess == nil && startedAt.Before(created.Add(freshSubscriptionGrace)) {
+				return s.failed(ctx, tx, d, attempts, true)
+			}
+			if deleted, err := deleteDelivery(ctx, tx, d); err != nil || !deleted {
+				return err
+			}
 			_, err := pushstore.Delete(ctx, tx, d.login, d.endpoint)
 			return err
 		default:
@@ -280,7 +291,8 @@ func (s *Sender) failed(ctx context.Context, tx pgx.Tx, d delivery, attempts int
 		return err
 	}
 	if !again {
-		return deleteDelivery(ctx, tx, d)
+		_, err := deleteDelivery(ctx, tx, d)
+		return err
 	}
 	return scheduleRetry(ctx, tx, d, attempts, now)
 }
@@ -295,7 +307,7 @@ func deferDelivery(ctx context.Context, tx pgx.Tx, d delivery, now time.Time) er
 	return err
 }
 
-func deleteDelivery(ctx context.Context, tx pgx.Tx, d delivery) error {
-	_, err := tx.Exec(ctx, `delete from push_deliveries where `+oneDelivery, d.ask, d.login, d.endpoint, d.found)
-	return err
+func deleteDelivery(ctx context.Context, tx pgx.Tx, d delivery) (bool, error) {
+	tag, err := tx.Exec(ctx, `delete from push_deliveries where `+oneDelivery, d.ask, d.login, d.endpoint, d.found)
+	return tag.RowsAffected() != 0, err
 }
