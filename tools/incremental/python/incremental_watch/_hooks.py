@@ -7,6 +7,7 @@ get a function of ours before their own, and `os.scandir` gives entries of ours.
 
 from __future__ import annotations
 
+import collections
 import _collections_abc
 import builtins
 import functools
@@ -99,6 +100,9 @@ class Listener(Protocol):
     def looks_in(self, folder: str) -> bool:
         """Whether a look for a module in this directory can count."""
 
+    def c_code(self, owner: str) -> None:
+        """The process loads C code of this package, or this shared library."""
+
     def look_for(self, folder: str, module: str, names: Collection[str] | None = None) -> None:
         """`names` are those in the directory, where somebody knows them."""
 
@@ -113,7 +117,7 @@ class Listener(Protocol):
     def make(self, path: str) -> None: ...
     def has_made(self, path: str) -> bool:
         """Whether this is a directory that the stage made, and did not remove. What it asks of one
-        need not be told."""
+        need not be told. For a load the same holds for all that lies outside of the project."""
         ...
 
     def remove(self, path: str) -> None: ...
@@ -145,11 +149,15 @@ _passed: dict[int, str | bytes] = {}
 _is_installed = False
 _here = _Here()
 _looks: dict[str, Callable[..., Any]] = {}
+_earlier_looks = collections.defaultdict[str, list[Callable[..., Any]]](list)
+_LOOKS = ("stat", "lstat", "access", "readlink", "statvfs", "pathconf")
 _kind_of_environment = type(os.environ)
 _import_system: Any = importlib._bootstrap_external
 _FINDS = importlib.machinery.FileFinder.find_spec.__code__
 _path_time: Callable[[str], os.stat_result] | None = None
 NOTHING, SOMETHING = 0, -1
+FORKED = "a process that it forked"
+"""The program that such a process is, in words for the user."""
 _OF_LOADERS = {"create_module", "exec_module", "load_module", "get_code", "get_source", "get_data"}
 KEEPS_COUNT = "resource_tracker import main"  # in the command of such a process
 
@@ -165,7 +173,7 @@ def install(host: tuple[str, ...]) -> None:
         return
     _is_installed = True
     sys.addaudithook(_hear)
-    for name in ("stat", "lstat", "access", "readlink", "statvfs", "pathconf"):
+    for name in _LOOKS:
         _put_before(name)
     _put_before_open()
     _put_before_starts()
@@ -173,6 +181,19 @@ def install(host: tuple[str, ...]) -> None:
     _put_before_modules()
     _put_before_ends_of_imports()
     _put_before_variables()
+
+
+def put_back() -> None:
+    """A program can put a function of its own in place of one of these, or take one away that was
+    there first, between two loads. What stands there now stays, and is heard from now on."""
+    for name in _LOOKS:
+        if (there_now := getattr(os, name)) is _looks[name]:
+            continue
+        # One of an earlier time is heard as it is. Else each load would put one more around it.
+        if any(one is there_now for one in _earlier_looks[name]):
+            _looks[name] = there_now
+        else:
+            _put_before(name)
 
 
 def listening() -> Listener | None:
@@ -184,7 +205,7 @@ _PASSED_ON = (*STANDARD_LIBRARY, listening.__code__.co_filename)
 
 
 class quiet:
-    """What this thread does in it is the watch's own. The other threads are heard."""
+    """What this thread does in it is the watch's own, or the host's. The other threads are heard."""
 
     _before = False
 
@@ -461,8 +482,12 @@ def _hear(event: str, given: tuple[Any, ...]) -> None:
             # The shared one: of a module in Python there is no path.
             library = given[event == "import"]
             is_name = isinstance(library, str | bytes)
-            if event == "ctypes.dlopen":
-                _c_code.opens(os.fsdecode(library) if is_name else "the C library")
+            if event == "import":
+                owner = _c_code.package(given[0], library)
+            else:
+                owner = os.path.basename(os.fsdecode(library)) if is_name else "the C library"
+            if owner:
+                told.c_code(owner)
             if is_name and os.sep in os.fsdecode(library):
                 told.read(whole(library))
         elif event == "sqlite3.connect":
@@ -475,7 +500,7 @@ def _hear(event: str, given: tuple[Any, ...]) -> None:
         elif event in _STARTS:
             if event == "subprocess.Popen":
                 given = _with_words(given)
-            program = _program(given[0]) if given else "a process that it forked"
+            program = _program(given[0]) if given else FORKED
             if event == "subprocess.Popen" and "/" not in program:
                 told.search(program)
             if event == "os.system":
@@ -833,11 +858,17 @@ def _stand_in(name: str, real: Callable[..., Any], look: Callable[..., Any]) -> 
     look.__module__ = "os"  # where pickle finds it
     setattr(os, name, look)
     _looks[name] = look
-    for group in ("supports_dir_fd", "supports_fd", "supports_follow_symlinks"):
-        if real in getattr(os, group):
+    _earlier_looks[name].append(look)
+    groups = (
+        "supports_dir_fd",
+        "supports_fd",
+        "supports_follow_symlinks",
+        "supports_effective_ids",
+    )
+    for group in groups:
+        # By what it is: a program can have put an object there that has no hash
+        if any(one is real for one in getattr(os, group)):
             getattr(os, group).add(look)
-    if real in os.supports_effective_ids:
-        os.supports_effective_ids.add(look)
     for kind in _TOOK:
         if getattr(vars(kind).get(name), "__func__", None) is real:
             setattr(kind, name, staticmethod(look))
@@ -894,8 +925,9 @@ def _put_before_ends_of_imports() -> None:
 
     @functools.wraps(say)
     def _verbose_message(message: str, *args: Any, **named: Any) -> None:
-        told = listening()
-        if told is not None and args and message.startswith("import "):
+        # Most of what it has to say is something else, some thousand times in one large import
+        is_over = message.startswith("import ") and bool(args)
+        if is_over and (told := listening()) is not None:
             try:
                 told.imported(args[0])
             except Exception as error:

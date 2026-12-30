@@ -709,7 +709,8 @@ FOUND = {
     "os.path.exists('words.txt')": {"words.txt": "file"},
     "os.path.exists('led')": {},
     "os.path.exists('led to nothing')": {"led to nothing": "nowhere"},
-    "open('led to nothing')": {},
+    "open('led to nothing')": {"led to nothing": "nowhere"},
+    "os.symlink('nowhere', 'new'); open('new')": {},
     "os.lstat('led to nothing')": {},
     "os.path.exists('led to nothing'); another('nowhere')": {},
     "os.symlink('nowhere', 'new'); os.path.exists('new')": {},
@@ -932,7 +933,11 @@ def test_what_a_change_fails_for_counts(
         record = stage(work)
     finally:
         os.close(names["at"])
-    assert (record["files"], record["links"], record["missed"]) == ([], links, [])
+    assert (record["files"], record["links"], record["missed"] + record["unheard"]) == (
+        [],
+        links,
+        [],
+    )
 
 
 def test_what_is_in_a_file_goes_on_under_its_other_name(root: pathlib.Path, stage: Finish) -> None:
@@ -1888,7 +1893,7 @@ def test_only_the_projects_own_code_can_make_a_parameter_of_a_variable(stage: Fi
 
     record = stage(work)
     assert "COLUMNS" in record["variables"]
-    assert record["of_project"] == record["missed"] == []
+    assert record["of_project"] == record["missed"] + record["unheard"] == []
     assert stage(lambda: os.getenv("PWD"))["missed"] == [
         "it asked for PWD, which is not compared: each session has its own"
     ]
@@ -2132,10 +2137,12 @@ def test_an_import_system_that_somebody_changed_is_said(root: pathlib.Path) -> N
         watch.begin(os.getcwd(), "/tmp")
         sys.path.insert(0, None)
         import colorsys
-        print(watch.finish_stage()["missed"])
+        record = watch.finish_stage()
+        print(record["missed"] + record["unheard"])
         watch.begin(os.getcwd(), "/tmp")
         system._path_stat = lambda path, real=system._path_stat: real(path)
-        print(watch.finish_stage()["missed"])
+        record = watch.finish_stage()
+        print(record["missed"] + record["unheard"])
     """
     first, second = in_a_new_process(program, root).splitlines()
     assert first == "[]" and "the import system's look at a directory" in second
@@ -2174,7 +2181,7 @@ def test_a_stage_whose_directory_is_gone_is_heard(root: pathlib.Path, stage: Fin
         record = stage(work)
     finally:
         os.chdir(root)
-    assert (record["files"], record["missed"]) == (["words.txt"], [])
+    assert (record["files"], record["missed"] + record["unheard"]) == (["words.txt"], [])
 
 
 def test_the_code_of_a_path_runs_as_often_as_without_the_watch(stage: Finish) -> None:
@@ -2307,11 +2314,11 @@ def test_without_the_library_a_process_of_multiprocessing_is_said(way: str, stag
 
     name = "a process that it forked" if way == "fork" else sys.executable
     said = _library.UNWATCHED.format(name, _library.NO_LIBRARY)
-    assert said in stage(work)["missed"]
+    assert said in stage(work)["unheard"]
     # The server goes on, and the module that started it holds it.
     after = [_stage._GOES_ON.format(sys.executable), said] if way == "forkserver" else []
     try:
-        assert stage(lambda: None)["missed"] == after
+        assert stage(lambda: None)["unheard"] == after
     finally:
         if way == "forkserver":
             multiprocessing.forkserver._forkserver._stop()
@@ -2325,9 +2332,9 @@ def test_a_program_that_goes_on_after_its_stage_is_said_for_the_next(stage: Fini
 
     stage(starts)
     said = _stage._GOES_ON.format("cat")
-    assert said in stage(lambda: None)["missed"]
+    assert said in stage(lambda: None)["unheard"]
     started[0].communicate()
-    assert said not in stage(lambda: None)["missed"]
+    assert said not in stage(lambda: None)["unheard"]
 
 
 def test_a_program_that_is_over_and_for_which_nobody_waited_does_not_go_on(stage: Finish) -> None:
@@ -2338,7 +2345,7 @@ def test_a_program_that_is_over_and_for_which_nobody_waited_does_not_go_on(stage
         os.waitid(os.P_PID, started[0].pid, os.WEXITED | os.WNOWAIT)
 
     stage(starts)
-    assert not any("still runs" in said for said in stage(lambda: None)["missed"])
+    assert not any("still runs" in said for said in stage(lambda: None)["unheard"])
     started.append(subprocess.Popen(["cat"], stdin=subprocess.PIPE))
     try:
         assert _stage._has_children()
@@ -2367,6 +2374,105 @@ def test_what_took_the_place_of_what_a_look_found_is_not_said(
             (root / "it").write_text("")
 
     assert "it" not in stage(work)["got"]
+
+
+LOOKS_TWICE = """
+import os, pathlib
+
+def is_there():
+    return os.path.exists("it")
+
+def twice(look):
+    look()
+    change()
+    look()
+"""
+
+
+@pytest.mark.parametrize("was_there", [True, False])
+@pytest.mark.parametrize(
+    "look",
+    [
+        "os.path.exists('it')",
+        "pathlib.Path('it').is_file()",
+        "is_there()",
+    ],
+)
+def test_of_a_look_that_waits_the_last_answer_counts(
+    look: str, was_there: bool, root: pathlib.Path, stage: Finish
+) -> None:
+    """What it found before made it look again, and nothing else."""
+    change = _changed_by_others(root / "it", was_there)
+    waits = f"""
+left = 3
+while {"" if was_there else "not "}{look}:
+    left -= 1
+    if left == 1:
+        change()
+"""
+    record = stage(_code_of_a_stage(root, LOOKS_TWICE + waits, change))
+    assert record["got"] == {"it": None if was_there else "file"}
+
+
+@pytest.mark.parametrize("was_there", [True, False])
+@pytest.mark.parametrize(
+    "looks",
+    [
+        "os.path.exists('it')\nchange()\nos.path.exists('it')",
+        "os.path.exists('it'), change(), os.path.exists('it')",
+        "is_there()\nchange()\nis_there()",
+        "twice(is_there)",
+        "os.path.exists('it')\nfor _ in 1, 2:\n    os.path.exists('it')\n    change()",
+        "for _ in 1, 2:\n    is_there() and open('it').close()\n    change()",
+        "for left in 2, 1:\n    try: os.stat('it')\n    except OSError: pass\n    change()",
+    ],
+)
+def test_where_two_looks_found_two_things_neither_is_said(
+    looks: str, was_there: bool, root: pathlib.Path, stage: Finish
+) -> None:
+    """The stage can have gone by the first one."""
+    change = _changed_by_others(root / "it", was_there)
+    record = stage(_code_of_a_stage(root, LOOKS_TWICE + looks, change))
+    assert record["got"] == {}
+
+
+def test_what_the_stage_changed_between_two_looks_is_not_what_it_waited_for(
+    root: pathlib.Path, stage: Finish
+) -> None:
+    (root / "d").mkdir()
+    (root / "d/it").write_text("")
+    looks = "for to in 'e', 'f':\n    os.path.exists('d/it')\n    os.path.exists('d') and os.rename('d', to)"
+    assert "d/it" not in stage(_code_of_a_stage(root, LOOKS_TWICE + looks, print))["got"]
+
+
+def test_each_stage_waits_at_a_place_of_its_own(root: pathlib.Path, stage: Finish) -> None:
+    for lines in 1, 2:
+        change = _changed_by_others(root / "it", was_there=True)
+        waits = "\n" * lines + "while os.path.exists('it'):\n    change()"
+        record = stage(_code_of_a_stage(root, LOOKS_TWICE + waits, change))
+        assert record["got"] == {"it": None}
+
+
+def _changed_by_others(path: pathlib.Path, was_there: bool) -> Callable[[], None]:
+    if was_there:
+        path.write_text("")
+
+    def change() -> None:
+        with _hooks.quiet():
+            if was_there:
+                path.unlink(missing_ok=True)
+            else:
+                path.write_text("")
+
+    return change
+
+
+def _code_of_a_stage(
+    root: pathlib.Path, source: str, change: Callable[[], None]
+) -> Callable[[], None]:
+    code = compile(source, str(root / "waits.py"), "exec")
+    names = {"__file__": str(root / "waits.py"), "__name__": "waits", "change": change}
+    return lambda: exec(code, names)
 
 
 def test_a_place_for_modules_that_was_nowhere_is_said(
@@ -2399,13 +2505,10 @@ def test_a_module_that_is_loaded_before_the_stages_is_the_hosts(
 
 
 def test_without_the_library_a_program_is_said(stage: Finish) -> None:
-    if _stage._held is not None:
-        pytest.skip("this process has the library")
     record = stage(lambda: subprocess.run(["/bin/true"], check=True))
-    (said,) = [one for one in record["missed"] if "/bin/true" in one]
-    assert said == (
+    assert record["unheard"] == [
         "nobody watched what /bin/true used: there is no library here that could hear it"
-    )
+    ]
 
 
 @pytest.mark.parametrize(
@@ -2437,11 +2540,9 @@ def test_a_database_counts_for_what_is_in_it(
 
 
 @pytest.mark.parametrize("opens", ["ctypes.CDLL(None)", "ctypes.CDLL('libm.so.6')"])
-def test_without_the_library_what_ctypes_opens_is_said(opens: str, stage: Finish) -> None:
-    if _stage._held is not None:
-        pytest.skip("this process has the library")
-    assert stage(lambda: None)["missed"] == []
-    assert any("C code" in one for one in stage(lambda: eval(opens))["missed"])
+def test_what_ctypes_opens_is_said(opens: str, stage: Finish) -> None:
+    assert stage(lambda: None)["unheard"] == []
+    assert any("C code" in one for one in stage(lambda: eval(opens))["unheard"])
 
 
 class _SaysItIsAModule:
@@ -2467,14 +2568,12 @@ def test_what_only_says_that_it_is_a_module_is_none(
     assert record["files"] == ["words.txt"]
 
 
-def test_without_the_library_c_code_is_said(stage: Finish, monkeypatch: pytest.MonkeyPatch) -> None:
-    if _stage._held is not None:
-        pytest.skip("this process has the library")
+def test_c_code_is_said(stage: Finish, monkeypatch: pytest.MonkeyPatch) -> None:
     part = types.ModuleType("part")
     part.__file__ = "/lib/site-packages/tables/part.so"
     monkeypatch.setitem(sys.modules, "tables.part", part)
-    (said,) = stage(lambda: None)["missed"]
-    assert said.endswith(watch.NO_LIBRARY + ": tables")
+    (said,) = stage(lambda: None)["unheard"]
+    assert said.endswith("nobody hears it: tables")
 
 
 def test_a_project_in_a_directory_of_the_system() -> None:
@@ -2533,7 +2632,8 @@ def test_the_words_of_a_record() -> None:
         "left": ["held.txt"],
         "searched": ["git"],
         "programs": ["/usr/bin/git"],
-        "missed": ["started docker with image X; nobody watched what the container read"],
+        "missed": ["it took all variables at once; which of them it used is not compared"],
+        "unheard": ["started docker with image X; nobody watched what the container read"],
         "earlier": ["kept.txt"],
         "earlier_variables": [],
         "earlier_searched": [],
@@ -2556,6 +2656,7 @@ def test_the_words_of_a_record() -> None:
         "maybe.txt: it looked whether this is there",
         "the variable LEVEL: it asked for its value; make it a parameter",
         "the variables MODE: a command or script that ran names them",
+        "it took all variables at once; which of them it used is not compared",
         "started docker with image X; nobody watched what the container read",
         _explain.OF_PROGRAMS.format("git"),
     ]
@@ -2743,9 +2844,17 @@ def test_the_process_that_counts_for_multiprocessing_is_no_program_of_the_stage(
         watch.begin(os.getcwd(), ".scratch")
         resource_tracker.ensure_running()
         watch.pause()
-        print(watch.finish_stage()["missed"])
+        record = watch.finish_stage()
+        print(record["missed"] + record["unheard"])
     """
     assert in_a_new_process(program, root) == "[]\n"
+
+
+def test_a_compiled_module_that_one_in_python_replaced_is_named(stage: Finish) -> None:
+    """As `cv2` does. Python announces each compiled module with its path."""
+    file = "/lib/site-packages/fast/fast.so"
+    (said,) = stage(lambda: sys.audit("import", "fast", file, None, None, None))["unheard"]
+    assert said.endswith(": fast")
 
 
 @pytest.mark.parametrize(
@@ -2769,7 +2878,7 @@ def test_the_c_code_beside_pythons_own_library_is_named_by_its_package(
     monkeypatch.setattr(_c_code, "_looked_at", {*sys.modules} - {name})
     monkeypatch.setattr(_c_code, "COMPILED", (".so",))
     monkeypatch.setitem(sys.modules, name, module)
-    names = [one.rpartition(": ")[2] for one in stage(lambda: None)["missed"]]
+    names = [one.rpartition(": ")[2] for one in stage(lambda: None)["unheard"]]
     assert names == ([] if said is None else [said])
 
 
