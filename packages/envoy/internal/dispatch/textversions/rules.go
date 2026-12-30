@@ -72,10 +72,11 @@ type artifactVersionPayload struct {
 }
 
 type postPayload struct {
-	ID            *string `json:"id"`
-	IssueKey      *string `json:"issue_key"`
-	Body          *string `json:"body"`
-	BodyTruncated bool    `json:"body_truncated"`
+	ID            string
+	IssueKey      *string
+	Body          string
+	NoBody        bool
+	BodyTruncated bool
 }
 
 type askPayload struct {
@@ -238,22 +239,22 @@ func postVersion(kind string, onlyWhenChanged bool) rule {
 		if err != nil || !ok {
 			return version{}, false, err
 		}
-		if p.Body == nil {
+		if p.NoBody {
 			return version{}, false, missing("body")
 		}
-		if p.BodyTruncated && !isUUID(*p.ID) {
+		if p.BodyTruncated && !isUUID(p.ID) {
 			return version{}, false, notUUID("id")
 		}
 		if onlyWhenChanged && !p.BodyTruncated {
-			if prior := latest(kind, *p.ID); prior != nil && prior.Body == *p.Body {
+			if prior := latest(kind, p.ID); prior != nil && prior.Body == p.Body {
 				return version{}, false, nil
 			}
 		}
-		v, err := newVersion(e, kind, *p.ID, issueKey)
+		v, err := newVersion(e, kind, p.ID, issueKey)
 		if err != nil {
 			return version{}, false, err
 		}
-		v.Body, v.BodyTruncated = *p.Body, p.BodyTruncated
+		v.Body, v.BodyTruncated = p.Body, p.BodyTruncated
 		return v, true, nil
 	}
 }
@@ -264,10 +265,10 @@ func deletedPostVersion(kind string) rule {
 		if err != nil || !ok {
 			return version{}, false, err
 		}
-		if prior := latest(kind, *p.ID); prior != nil && prior.Body == "" {
+		if prior := latest(kind, p.ID); prior != nil && prior.Body == "" {
 			return version{}, false, nil
 		}
-		v, err := newVersion(e, kind, *p.ID, issueKey)
+		v, err := newVersion(e, kind, p.ID, issueKey)
 		if err != nil {
 			return version{}, false, err
 		}
@@ -283,20 +284,13 @@ func decodePost(e event, kind string) (postPayload, *string, bool, error) {
 	var p postPayload
 	switch post := model.DecodedEventPayload(model.Event{Payload: stored}).(type) {
 	case model.CommentEventPayload:
-		p = postPayload{ID: &post.ID, IssueKey: post.IssueKey, Body: &post.Body, BodyTruncated: post.BodyTruncated}
+		p = postPayload{ID: post.ID, IssueKey: post.IssueKey, Body: post.Body, NoBody: post.NoBody, BodyTruncated: post.BodyTruncated}
 	case model.MessageEventPayload:
-		p = postPayload{ID: &post.ID, IssueKey: post.IssueKey, Body: &post.Body, BodyTruncated: post.BodyTruncated}
+		p = postPayload{ID: post.ID, IssueKey: post.IssueKey, Body: post.Body, NoBody: post.NoBody, BodyTruncated: post.BodyTruncated}
 	default:
-		if err := decodePayload(e, &p); err != nil {
-			return postPayload{}, nil, false, err
-		}
+		return postPayload{}, nil, false, fmt.Errorf("the keyword rules read no post from a %s event's %T", e.Type, post)
 	}
-	if p.Body != nil && *p.Body == "" {
-		if body := model.StoredPayloadMembers(e.Payload)["body"]; body == nil || string(body) == "null" {
-			p.Body = nil
-		}
-	}
-	if p.ID == nil || *p.ID == "" {
+	if p.ID == "" {
 		return postPayload{}, nil, false, missing("id")
 	}
 	issueKey := p.IssueKey

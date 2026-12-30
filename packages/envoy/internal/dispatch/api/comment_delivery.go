@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"maps"
 	"net/http"
 	"strings"
 	"time"
@@ -534,13 +533,9 @@ func mentionFrameEvent(created model.Event, stored model.Comment) (model.Event, 
 		payload.Body, payload.BodyTruncated, payload.EditedAt = body, truncated, stored.EditedAt
 		created.Payload = payload
 	default:
-		members := maps.Clone(model.StoredPayloadMembers(payload))
-		var err error
-		if members["body"], err = json.Marshal(body); err != nil {
-			return model.Event{}, fmt.Errorf("encode the body of comment %s for a mention: %w", stored.ID, err)
-		}
-		if members["edited_at"], err = json.Marshal(stored.EditedAt); err != nil {
-			return model.Event{}, fmt.Errorf("encode the edit time of comment %s for a mention: %w", stored.ID, err)
+		members := model.StoredPayloadMembers(payload)
+		if err := errors.Join(model.SetStoredMember(members, "body", body), model.SetStoredMember(members, "edited_at", stored.EditedAt)); err != nil {
+			return model.Event{}, fmt.Errorf("put the text of comment %s in its mention: %w", stored.ID, err)
 		}
 		delete(members, "body_truncated")
 		if truncated {

@@ -1681,8 +1681,10 @@ func EventBody(body string) (string, bool) {
 // CommentEventPayload is the wire payload of comment.* and suggestion.* events:
 // the comment's own fields plus the anchored artifact's name. Comment is
 // embedded so the JSON stays flat, which is the shape every consumer reads.
+// NoBody marks a payload read from a stored one whose body is absent or null.
 type CommentEventPayload struct {
 	Comment
+	NoBody             bool      `json:"-"`
 	ReplyBlockProjects *[]string `json:"reply_block_projects,omitempty"`
 
 	BodyTruncated            bool     `json:"body_truncated,omitempty"`
@@ -1730,9 +1732,11 @@ type Message struct {
 // characters, ReplyBody), or the preview of the block it names (ReplyBlock), so a reply can
 // render "re: <preview>" without a second lookup. A reply's message.deleted carries neither
 // preview: no ReplyBody, and the ReplyBlock with its routing fields and no text, since a delete
-// event carries no text of another post.
+// event carries no text of another post. NoBody marks a payload read from a stored one whose body
+// is absent or null.
 type MessageEventPayload struct {
 	Message
+	NoBody        bool   `json:"-"`
 	BodyTruncated bool   `json:"body_truncated,omitempty"`
 	ReplyBody     string `json:"reply_body,omitempty"`
 	ThreadTarget  string `json:"thread_target,omitempty"`

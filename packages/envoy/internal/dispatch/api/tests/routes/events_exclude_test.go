@@ -39,7 +39,7 @@ func appendFeedEvents(t *testing.T, database *store.Store, owner model.Event, ty
 		event := owner
 		event.Type = kind
 		event.Actor = model.Actor{Kind: "session", ID: "seed-session-0123456789"}
-		stored, err := model.DecodeEventPayload(kind, fmt.Appendf(nil, `{"n":%d}`, index))
+		stored, err := model.DecodeEventPayload(kind, []byte(`{}`))
 		if err != nil {
 			t.Fatalf("decode %s event %d: %v", kind, index, err)
 		}
