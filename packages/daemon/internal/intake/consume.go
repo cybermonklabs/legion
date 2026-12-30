@@ -1256,7 +1256,7 @@ func consumeOwn(consumer jetstream.Consumer, names consumerNaming, spec Consumer
 			}
 		}))
 	}
-	broke, changed := conn.StatusChanged(nats.RECONNECTING), conn.StatusChanged(nats.CONNECTED, nats.CLOSED)
+	broke, changed := conn.StatusChanged(nats.CONNECTED), conn.StatusChanged(nats.CONNECTED, nats.CLOSED)
 	unwatch := func() {
 		conn.RemoveStatusListener(broke)
 		conn.RemoveStatusListener(changed)
