@@ -1337,6 +1337,7 @@ export class Writes {
         if (!endedWithoutVerdict(write.refusal)) continue;
         entry.outdated = true;
         this.#forget(entry);
+        this.#show(entry, { ...write, stored: false });
       }
     }
   }

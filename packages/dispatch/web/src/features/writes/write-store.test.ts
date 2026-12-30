@@ -1122,6 +1122,44 @@ test("a row says whether the tab stores it, which is whether a reload brings it 
   });
 });
 
+test("a change that a later one replaced no longer says that the tab stores it", async () => {
+  await onFakeClock(async () => {
+    const tab = keptTab();
+    const writes = new Writes(signedIn(), tab.page(), heldFiles());
+    const numbered = defineWriteKind<number>({
+      kept: (value): value is number => typeof value === "number",
+      name: "numbered",
+      outdates: ({ detail: later }, { detail: earlier }) => earlier < later,
+    });
+    const change = (detail: number, write: () => Promise<unknown>) =>
+      void writes
+        .run({
+          detail,
+          kind: numbered,
+          label: `Change ${detail}`,
+          method: "PATCH",
+          presentation: "indicator",
+          write,
+        })
+        .catch(() => {});
+    const marks = () => writes.rows().map(({ label, stored }) => ({ label, stored }));
+    try {
+      change(1, () => Promise.reject(new SendStoppedError()));
+      await settle();
+      expect(marks()).toEqual([{ label: "Change 1", stored: true }]);
+      const [key = ""] = writes.rows().map((write) => write.key);
+      expect(tab.kept(key)).toBeDefined();
+
+      change(2, () => Promise.resolve({}));
+      await settle();
+      expect(tab.kept(key)).toBeUndefined();
+      expect(marks()).toEqual([{ label: "Change 1", stored: false }]);
+    } finally {
+      tab.close();
+    }
+  });
+});
+
 test("a write of another login is dropped, kept or in flight", async () => {
   await onFakeClock(async () => {
     const tab = keptTab();
