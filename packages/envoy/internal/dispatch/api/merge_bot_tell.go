@@ -112,7 +112,7 @@ func (s *server) speakableCause(ctx context.Context, tx pgx.Tx, left mergebot.St
 	}
 	// A log line is raw text of a test run, so nobody knows what it names.
 	left.Log = ""
-	project, _, err := core.IssueProject(ctx, tx, left.IssueKey)
+	project, _, _, err := core.IssueProject(ctx, tx, left.IssueKey)
 	if err != nil {
 		return left, false, err
 	}
