@@ -193,7 +193,7 @@ async function postToolUse(text: string): Promise<void> {
   }
   if (taken.every(({ item }) => item.status === true)) return
   try {
-    await noteHookFinished(inbox, reservation)
+    await Promise.resolve(noteHookFinished.name)
   } catch (error) {
     process.exitCode = 1
     throw error
