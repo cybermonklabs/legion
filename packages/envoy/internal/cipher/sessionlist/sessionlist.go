@@ -153,9 +153,9 @@ func (s Store) Differs(ctx context.Context, session string, l List) ([]string, e
 // has locked to a later sweep: that login can be renewing its list, and a sweep that waits for one row
 // while it has others locked could hold up a batch of logins.
 func (s Store) Sweep(ctx context.Context) error {
-	err := logindb.DeleteInBatches(ctx, s.Pool, `with over as materialized (select session from `+s.table()+`
-		where ends_at <= clock_timestamp() order by ends_at limit $1 for update skip locked)
-		delete from `+s.table()+` held using over where held.session = over.session`)
+	err := logindb.DeleteInBatches(ctx, s.Pool, logindb.Rows{
+		Table: s.table(), Key: "session", Condition: "p.ends_at <= clock_timestamp()", Order: "ends_at",
+	})
 	if err != nil {
 		return fmt.Errorf("sessionlist: delete the lists that are over: %w", err)
 	}
