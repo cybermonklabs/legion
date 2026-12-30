@@ -201,7 +201,23 @@ function Spinner(): ReactNode {
 
 function StepLabel({ label }: { readonly label: string }): ReactNode {
   const pieces = label.split(ISSUE_KEY);
-  return pieces.map((piece, at) => (at % 2 === 1 ? <IssueKey issue={piece} key={at} /> : piece));
+  return pieces.map((piece, at) =>
+    at % 2 === 1 ? (
+      // biome-ignore lint/suspicious/noArrayIndexKey: the pieces are one fixed label, in order.
+      <IssueKey issue={piece} key={at} />
+    ) : (
+      piece
+    )
+  );
+}
+
+function counted(list: readonly string[]): { readonly key: string; readonly words: string }[] {
+  const seen = new Map<string, number>();
+  return list.map((words) => {
+    const count = (seen.get(words) ?? 0) + 1;
+    seen.set(words, count);
+    return { key: `${count}:${words}`, words };
+  });
 }
 
 function PartView({ part, tone }: { readonly part: Part; readonly tone?: string }): ReactNode {
@@ -242,6 +258,7 @@ function Parts({
   readonly tone?: string;
 }): ReactNode {
   return parts.map((part, at) => (
+    // biome-ignore lint/suspicious/noArrayIndexKey: the parts are one fixed sentence, in order.
     <span key={at}>
       {at === 0 ? null : " "}
       <PartView part={part} tone={tone} />
@@ -465,6 +482,7 @@ function DocumentChange({ view }: { readonly view: RowView }): ReactNode {
             data-plan-diff=""
           >
             {view.diff.map((line, at) => (
+              // biome-ignore lint/suspicious/noArrayIndexKey: a diff is fixed text in order, and one line can come twice.
               <DiffRow key={at} line={line} />
             ))}
           </div>
@@ -970,8 +988,8 @@ function Steps({ model }: { readonly model: RunModel }): ReactNode {
         )}
         {model.steps.length === 0 ? null : (
           <ul className="flex flex-col gap-1">
-            {model.steps.map((step, at) => (
-              <StepItem key={at} step={step} />
+            {counted(model.steps).map((step) => (
+              <StepItem key={step.key} step={step.words} />
             ))}
           </ul>
         )}
@@ -1007,16 +1025,16 @@ function Steps({ model }: { readonly model: RunModel }): ReactNode {
             {summary.length === 0 ? null : <span>{summary.join(" · ")}</span>}
           </p>
           <ul className="mt-1 flex flex-col gap-1">
-            {done.map((step, at) => (
-              <StepItem key={at} step={step} />
+            {counted(done).map((step) => (
+              <StepItem key={step.key} step={step.words} />
             ))}
           </ul>
         </div>
       )}
       {left.length === 0 ? null : (
         <ul className={`flex flex-col gap-1 text-sm ${textSecondaryOnSurface}`}>
-          {left.map((step, at) => (
-            <StepItem key={at} step={step} />
+          {counted(left).map((step) => (
+            <StepItem key={step.key} step={step.words} />
           ))}
         </ul>
       )}
@@ -1076,12 +1094,12 @@ function RequestHeading({
       </div>
       {corrections.length === 0 ? null : (
         <ol className="flex min-w-0 flex-col gap-1" data-plan-corrections="">
-          {corrections.map((correction, at) => (
+          {counted(corrections).map((correction) => (
             <li
               className={`whitespace-pre-line break-words text-sm ${textSecondaryOnSurface}`}
-              key={at}
+              key={correction.key}
             >
-              {correction}
+              {correction.words}
             </li>
           ))}
         </ol>
