@@ -1527,6 +1527,17 @@ func startDispatchProcessWithSettleDelay(t *testing.T, databaseURL string, settl
 	return startDispatchProcessWith(t, databaseURL, dispatchOptions{SettleDelay: settleDelay})
 }
 
+func (p *dispatchProcess) requireListedOutsideTurn(t *testing.T) {
+	t.Helper()
+	listed := storetest.OutsideTurn()
+	for _, line := range p.serverLines() {
+		opener, _ := line.Field("opener")
+		if line.Message == outsideTurnLine && !slices.Contains(listed, opener) {
+			t.Errorf("a server process of the test opened a transaction in %s and waited in it for an owner's lock: open it with store.Pool.BeginInTurn", opener)
+		}
+	}
+}
+
 func startDispatchProcessWith(t *testing.T, databaseURL string, options dispatchOptions) *dispatchProcess {
 	t.Helper()
 	releaseSlot := dispatchSlots.take(t)
@@ -1628,11 +1639,17 @@ func startDispatchProcessWith(t *testing.T, databaseURL string, options dispatch
 	if options.OwnProcessGroup {
 		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	}
-	return &dispatchProcess{Process: cmdtest.StartThen(t, "Dispatch", cmd, func() {
+	process := &dispatchProcess{host: environment["DISPATCH_LISTEN_HOST"], port: port, database: config.Database, databaseURL: databaseURL, budget: budget, earlierBuild: options.EarlierBuild}
+	t.Cleanup(func() {
+		if process.Process != nil {
+			process.requireListedOutsideTurn(t)
+		}
+	})
+	process.Process = cmdtest.StartThen(t, "Dispatch", cmd, func() {
 		releaseConnections()
 		releaseSlot()
-	}), host: environment["DISPATCH_LISTEN_HOST"], port: port, database: config.Database, databaseURL: databaseURL, budget: budget,
-		earlierBuild: options.EarlierBuild}
+	})
+	return process
 }
 
 func (p *dispatchProcess) url(path string) string {

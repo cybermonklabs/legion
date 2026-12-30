@@ -27,8 +27,11 @@ func mustBuildSettings() buildOptions {
 	return build
 }
 
+const outsideTurnLine = "dispatch: a transaction waited for an owner's lock outside its turn"
+
 func main() {
 	build := mustBuildSettings()
+	logOutsideTurns()
 	if len(os.Args) > 1 {
 		os.Exit(subcommandMain(os.Args[1:], build.marks))
 	} else {
