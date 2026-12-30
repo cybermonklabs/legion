@@ -18,7 +18,8 @@ is ever there, and the look is the message:
 - `$INCREMENTAL_MARK/begin/<name>` just before a unit's work, `$INCREMENTAL_MARK/end/<name>` just after it.
 - `$INCREMENTAL_MARK/ready/<name>`, if it wants to, just before the unit's own code. What was used until then was used only to
   start, and the client can ask which files these are (`Watched::at_start`). It can ask as well which files only some
-  programs used, such as a compiler's cache (`Watched::used_by`).
+  programs used, such as a compiler's cache (`Watched::used_by`), and whether the unit looked at a path, whoever did it
+  (`Watched::looked_at`).
 - Any look that does not make the file: `access`, `stat`, `os.path.exists`, `os.Stat`.
 - `<name>` is the unit's name with every byte outside `A-Z a-z 0-9 . _ -` written `%XX` in upper-case hex, so that
   `//pkg:target` is `%2F%2Fpkg%3Atarget`.
@@ -118,6 +119,10 @@ process, also of one of the work's, and of a group of processes is a gap: somebo
 | --- | --- | --- |
 | seccomp user notification | Linux 5.19 and later: this pod and a native build Job | 5.5 µs a stopped call on Linux 6.6 and later, 13 µs before |
 | `ptrace` with the same filter | also an older Linux, and gVisor, where notification is refused | 13 µs, 21 µs on gVisor |
+
+Of a stopped call the recorder sees what it asks for, and not what it gets. Only where the work asks for an address
+(`bind`, `listen`) it counts what the kernel gave, so that thread is traced until the call has ended, also under
+notification. Where the work itself traces the thread, that is a named gap.
 
 `src/filter.rs` is the list of calls that bring nothing in and pass without a stop. Every other call stops, **also one that
 no list here names**, so a call that the recorder does not know becomes a named gap and never passes unseen.

@@ -22,6 +22,9 @@ const SAID: MakerNo = 1 << 31;
 /// The makers of a directory and of those above it. `None` where there is none, as for most.
 type Above = Option<Rc<[MakerNo]>>;
 
+/// A unit, and those from which it reads.
+pub type ReadsFrom = (String, BTreeSet<String>);
+
 /// What was worked out of a question.
 #[derive(Default)]
 struct Compared {
@@ -167,6 +170,58 @@ impl Reads {
             }
         }
         reads
+    }
+
+    /// The same for the answers of the plug-in alone: the makers of what these rest on. A path that was followed before is not
+    /// followed again.
+    pub fn of_answers(
+        &mut self,
+        store: &Store,
+        world: &World,
+        units: &[Unit],
+        rests_on: impl Fn(&str, QuestionNo) -> Vec<QuestionNo>,
+    ) -> BTreeMap<String, BTreeSet<String>> {
+        let mut reads = BTreeMap::new();
+        let mut ways = Ways::new(world);
+        for unit in units {
+            let mut found: BTreeSet<MakerNo> = BTreeSet::new();
+            let notes = records(store, &unit.unit).flat_map(|record| &record.notes).flat_map(|list| list.iter());
+            let asked: Set<QuestionNo> = notes.map(|note| store.facts.notes.get(*note).question).collect();
+            for question in asked {
+                if self.of.get(&question).is_some_and(|one| one.at.is_some()) {
+                    continue;
+                }
+                for rest in rests_on(&unit.unit, question) {
+                    if !self.of.contains_key(&rest) {
+                        self.compare(&mut ways, rest, store.facts.questions.get(rest));
+                    }
+                    found.extend(&self.of[&rest].falls);
+                }
+            }
+            let found =
+                found.into_iter().map(|maker| self.makers.get(maker & !SAID)).filter(|maker| **maker != unit.unit);
+            let found: BTreeSet<String> = found.cloned().collect();
+            if !found.is_empty() {
+                reads.insert(unit.unit.clone(), found);
+            }
+        }
+        reads
+    }
+
+    /// How many paths of outputs it knows, each once for each maker.
+    pub fn paths(&self) -> usize {
+        self.made.values().map(BTreeSet::len).sum()
+    }
+
+    /// Whether each path that falls on an output of these makers still leads where it did when it was last followed. An output
+    /// can be a link, or have one in it.
+    pub fn lead_as_before<'u>(&self, store: &Store, world: &World, makers: impl Iterator<Item = &'u str>) -> bool {
+        let makers: BTreeSet<&str> = makers.collect();
+        let falls =
+            |one: &Compared| one.falls.iter().any(|maker| makers.contains(self.makers.get(*maker & !SAID).as_str()));
+        let mut ways = Ways::new(world);
+        let mut on_them = self.of.iter().filter(|(_, one)| falls(one));
+        on_them.all(|(question, one)| ways.of(store.facts.questions.get(*question)) == one.at)
     }
 
     /// Which of these makers make what is there, something above it, or something in it.

@@ -150,6 +150,18 @@ def compileFlags (m : Lake.Module) (isModule : Bool) (srcArg : String) : Array S
   let args := if Lean.Internal.hasLLVMBackend () then args ++ #["-b", "bc"] else args
   args ++ #["--setup", "setup.json", "--json"]
 
+/-- What `load` says of the toolchain. All of it comes from the toolchain's manifest. -/
+structure ToolchainFacts where
+  compilerDigest : Lake.Sha256
+  coreContribDigest : Lake.Sha256
+  /-- The digest of the whole manifest. -/
+  digest : String
+  /-- See `toolchainOf`. -/
+  files : Option String
+  /-- See `toolchainFile`. -/
+  graph : FilePath
+  graphSha : String
+
 /-- What a module's compile identity holds that only its library and the toolchain decide. -/
 structure Facts where
   compilerDigest : Lake.Sha256
@@ -230,9 +242,10 @@ def toolchainLines (root : FilePath) (man : Toolchain.Manifest) : IO (String × 
 /-- The file of the toolchain's modules below `cache`, for the toolchain whose compiler and core records have these
 digests, made if it is not there or does not hold what its first line says: never an empty one. Its first line names
 the format and the SHA-256 of the lines after it. -/
-def toolchainFile (cache root : FilePath) (man : Toolchain.Manifest) (facts : Facts) : IO (FilePath × String) := do
+def toolchainFile (cache root : FilePath) (man : Toolchain.Manifest) (compilerDigest coreContribDigest : Lake.Sha256) :
+    IO (FilePath × String) := do
   let dir := cache / "lakeside"
-  let file := dir / s!"toolchain-{facts.compilerDigest.hex}-{facts.coreContribDigest.hex}.txt"
+  let file := dir / s!"toolchain-{compilerDigest.hex}-{coreContribDigest.hex}.txt"
   if let .ok text ← (IO.FS.readFile file).toBaseIO then
     match text.splitOn "\n" with
     | first :: rest =>
@@ -251,6 +264,23 @@ def toolchainFile (cache root : FilePath) (man : Toolchain.Manifest) (facts : Fa
   IO.FS.rename tmp file
   return (file, digest)
 
+/-- The modules below the directory `dir` of the sources of a module `n`, with their whole names, as
+`Lean.forEachModuleInDir` gives them and in its order, and whether the file of each is there: a link can lead to nothing.
+One look at each file says that and whether it is a directory. The directories down to the depth `threads` have a thread
+each. -/
+partial def modulesBelow (dir : FilePath) (n : Name) (threads : Nat) : IO (Array (Name × Bool)) := do
+  let parts ← (← dir.readDir).mapM fun entry => do
+    let is ← entry.path.metadata.toBaseIO
+    if is matches .ok {type := .dir, ..} then
+      let below := modulesBelow entry.path (n ++ Name.mkSimple entry.fileName) (threads - 1)
+      if threads > 0 then IO.asTask below else return .pure (.ok (← below))
+    else if entry.path.extension == some "lean" then
+      let name := Name.mkSimple (FilePath.withExtension entry.fileName "").toString
+      return .pure (.ok #[(n ++ name, is matches .ok _)])
+    else
+      return .pure (.ok #[])
+  parts.foldlM (init := #[]) fun found part => return found ++ (← IO.ofExcept part.get)
+
 /-- The modules that `lake build` could reach: those that the default targets name, with the library of that target,
 and below each root and pattern of each library every source file whose module Lake finds in that library. -/
 def modulesOf (ws : Workspace) (named : Array Lake.Module) : IO (Array Lake.Module) := do
@@ -262,18 +292,23 @@ def modulesOf (ws : Workspace) (named : Array Lake.Module) : IO (Array Lake.Modu
       out := out.push m
   for pkg in ws.packages do
     for lib in pkg.leanLibs do
-      let prefixes := lib.config.roots ++ lib.config.globs.map fun
+      let patterns := lib.config.globs.map fun
         | .one n | .submodules n | .andSubmodules n => n
-      let found ← IO.mkRef (#[] : Array Name)
-      for n in prefixes do
-        found.modify (·.push n)
+      let mut found : Array (Name × Option Bool) := #[]
+      -- A pattern is often one of the roots too, and gives nothing new then.
+      for n in (lib.config.roots ++ patterns).toList.eraseDups do
+        found := found.push (n, none)
         let dir := modToFilePath lib.srcDir n ""
-        if ← dir.isDir then forEachModuleInDir dir fun m => found.modify (·.push (n ++ m))
-      for n in ← found.get do
+        if ← dir.isDir then found := found ++ (← modulesBelow dir n (threads := 2)).map fun (m, isThere) => (m, some isThere)
+      for (n, isThere?) in found do
         if seen.contains n then continue
         let some m := ws.findModule? n | continue
         unless m.lib.name == lib.name && m.pkg.baseName == pkg.baseName do continue
-        unless ← m.leanFile.pathExists do continue
+        -- What was seen counts for this package's file only: another one can have the same name.
+        let isThere ← match isThere? with
+          | some isThere => if m.pkg.wsIdx == pkg.wsIdx then pure isThere else m.leanFile.pathExists
+          | none => m.leanFile.pathExists
+        unless isThere do continue
         seen := seen.insert n
         out := out.push m
   return out
@@ -293,15 +328,54 @@ def toolchainOf (root dir : FilePath) : IO (Toolchain.Manifest × Option String)
   | .ok man => return (man, none)
   | .error why => throw <| IO.userError s!"the toolchain at {root} has no manifest that can be read: {why}"
 
+/-- What `load` says of the toolchain at `root`. It hangs on nothing of the project. -/
+def toolchainFacts (cache root : FilePath) : IO ToolchainFacts := do
+  let (man, files) ← toolchainOf root (cache / "toolchain-verified")
+  let some compilerDigest := Sha256.ofHex? man.digest
+    | throw <| IO.userError "the compiler's digest is no SHA-256"
+  let coreContribDigest := Lake.Usage.coreContribDigest man.paths man.exact?
+  let (graph, graphSha) ← toolchainFile cache root man compilerDigest coreContribDigest
+  let digest := (({} : Enc).varray man.paths fun e file => e.str file |>.str ((man.exact? file).getD "")).finish
+  return {compilerDigest, coreContribDigest, digest := digest.hex, files, graph, graphSha}
+
+/-- The toolchain that Lake finds by the `lean` on the `PATH`, where it is the one whose libraries this program runs with:
+what its `lean` would print as its prefix. None where Lake looks elsewhere first (`findLeanInstall?`), and none where it is
+not known: another toolchain, an `elan`, a system without `/proc`. -/
+def ownToolchain? : IO (Option FilePath) := do
+  if (← findLakeLeanJointHome?).isSome then return none
+  for name in #["LEAN_SYSROOT", "LEAN"] do
+    if (← IO.getEnv name).isSome then return none
+  for dir in System.SearchPath.parse ((← IO.getEnv "PATH").getD "") do
+    -- An empty name is the current directory.
+    let lean := (if dir.toString.isEmpty then FilePath.mk "." else dir) / "lean"
+    unless ← lean.pathExists do continue
+    let lean ← IO.FS.realPath lean
+    let some root := lean.parent.bind (·.parent) | return none
+    if lean != leanExe root then return none
+    -- A toolchain has two copies of the library, and its own programs run with the first.
+    let copies := #[root / "lib", leanSharedLibDir root].map fun dir => s!" {dir / leanSharedLib}"
+    let .ok maps ← (IO.FS.readFile "/proc/self/maps").toBaseIO | return none
+    return if (maps.splitOn "\n").any fun line => copies.any (line.endsWith ·) then some root else none
+  return none
+
+/-- Lake's `findInstall?`. It starts `lean` twice, for its prefix and its githash. Nothing is started where this program has
+that toolchain's libraries itself (`ownToolchain?`): Lake takes the githash from them too where it lies beside its `lean`.
+Whether each file of the toolchain is the one of its manifest, `lean` included, is asked after that (`toolchainOf`). -/
+def installOf : IO (Option ElanInstall × Option LeanInstall × Option LakeInstall) := do
+  let some root ← ownToolchain? | findInstall?
+  return (← findElanInstall?, some (← LeanInstall.get root (collocated := true)), ← findLakeInstall?)
+
 /-- The reply to `load`. -/
 def load (cache : FilePath) : IO Json := do
   let dir ← IO.currentDir
-  let (elan?, lean?, lake?) ← findInstall?
+  let (elan?, lean?, lake?) ← installOf
   let some lean := lean? | throw <| IO.userError "no Lean toolchain is found"
   let lake := lake?.getD (LakeInstall.ofLean lean)
   let lakeEnv ← match ← (Env.compute lake lean elan?).toBaseIO with
     | .ok e => pure e
     | .error e => throw <| IO.userError s!"Lake's environment: {e}"
+  -- The toolchain's thousands of files are looked at while Lake loads the project.
+  let toolchain ← IO.asTask (prio := .dedicated) (toolchainFacts cache lean.sysroot)
   let (ws?, log) ← (loadWorkspace {lakeEnv, wsDir := dir}).captureLog
   let some ws := ws?
     | throw <| IO.userError s!"Lake cannot load the project: {"; ".intercalate (log.entries.map (·.message)).toList}"
@@ -312,17 +386,13 @@ def load (cache : FilePath) : IO Json := do
   let stamps := ws.root.buildDir / "leanplug" / "runtime.stamps"
   IO.FS.createDirAll (ws.root.buildDir / "leanplug")
   let runtime ← BaseIO.asTask (prio := .dedicated) (measureRuntime lean.lean env stamps)
-  let (man, files) ← toolchainOf lean.sysroot (cache / "toolchain-verified")
-  let some compilerDigest := Sha256.ofHex? man.digest
-    | throw <| IO.userError "the compiler's digest is no SHA-256"
-  let runtimeDigest := (← IO.wait runtime).bind Sha256.ofHex?
-  let facts : Facts := {
-    compilerDigest, coreContribDigest := Lake.Usage.coreContribDigest man.paths man.exact?, runtimeDigest
-    githash := lean.githash, sysroot := lean.sysroot, env, leanPath := ws.leanPath }
-  let (graph, graphSha) ← toolchainFile cache lean.sysroot man facts
-  let toolchain := (({} : Enc).varray man.paths fun e file => e.str file |>.str ((man.exact? file).getD "")).finish
   let (named, others) ← defaults ws
   let modules ← modulesOf ws named
+  let toolchain ← IO.ofExcept (← IO.wait toolchain)
+  let runtimeDigest := (← IO.wait runtime).bind Sha256.ofHex?
+  let facts : Facts := {
+    compilerDigest := toolchain.compilerDigest, coreContribDigest := toolchain.coreContribDigest, runtimeDigest
+    githash := lean.githash, sysroot := lean.sysroot, env, leanPath := ws.leanPath }
   -- each library once, with what its modules share, from its first module
   let mut libs : Array Json := #[]
   let mut libIndex : Std.HashMap (String × Name) Nat := {}
@@ -383,11 +453,12 @@ def load (cache : FilePath) : IO Json := do
     ("root", toJson root.toString), ("lean", toJson lean.lean.toString), ("sysroot", toJson lean.sysroot.toString),
     ("githash", toJson lean.githash), ("lean_path", toJson ws.leanPath.toString),
     ("env", Json.arr (env.map fun (k, v) => Json.arr #[toJson k, toJson v])),
-    ("compiler_digest", toJson compilerDigest.hex), ("core_contrib_digest", toJson facts.coreContribDigest.hex),
+    ("compiler_digest", toJson toolchain.compilerDigest.hex), ("core_contrib_digest", toJson toolchain.coreContribDigest.hex),
     ("runtime_digest", toJson (runtimeDigest.map (·.hex))),
     ("runtime_stamps", toJson (if ← stamps.pathExists then some stamps.toString else none)),
-    ("toolchain_digest", toJson toolchain.hex), ("toolchain_files", toJson files), ("toolchain_graph", toJson graph.toString),
-    ("toolchain_graph_sha256", toJson graphSha), ("places", Json.arr places),
+    ("toolchain_digest", toJson toolchain.digest), ("toolchain_files", toJson toolchain.files),
+    ("toolchain_graph", toJson toolchain.graph.toString), ("toolchain_graph_sha256", toJson toolchain.graphSha),
+    ("places", Json.arr places),
     ("targets", toJson (named.map (·.name.toString))), ("others", toJson others), ("programs", Json.arr programs),
     ("claims", Json.arr claims), ("libs", Json.arr libs), ("modules", Json.arr mods), ("native", ← toolsOf lean)]
 

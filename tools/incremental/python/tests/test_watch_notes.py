@@ -10,7 +10,7 @@ from collections.abc import Iterable
 import pytest
 
 import incremental_watch as watch
-from incremental_watch import _library, _load, _places, _stage
+from incremental_watch import _hooks, _library, _load, _places, _stage
 
 FIRST = 64
 
@@ -99,6 +99,49 @@ def test_each_kind_of_path(root: pathlib.Path) -> None:
     assert found["links"] == ["l", "q", "s"]
     assert found["dirs"] == ["there"]
     assert found["made_in"] == {"there": ["own"]}
+
+
+def test_a_file_at_whose_end_a_program_only_wrote_is_said(root: pathlib.Path) -> None:
+    (root / "log.txt").write_text("")
+    found = record(root, "a~/log.txt")
+    assert (found["files"], found["left"]) == ([], [])
+    assert found["missed"] == [_hooks.AT_ITS_END.format("log.txt")]
+
+
+def test_a_file_that_a_program_saw_in_a_list_and_wrote_then_is_no_new_name(
+    root: pathlib.Path,
+) -> None:
+    (root / "dir").mkdir()
+    (root / "dir/one").write_text("")
+    names = "n~/dir\0fone\0"
+    assert record(root, "d~/dir", names, "w~/dir/one")["made_in"] == {}
+    assert record(root, names, "w~/dir/one", "d~/dir")["made_in"] == {"dir": ["one"]}
+
+
+def test_a_file_that_a_program_made_as_it_wrote_at_its_end_is_a_new_name(
+    root: pathlib.Path,
+) -> None:
+    (root / "logs").mkdir()
+    (root / "logs/log.txt").write_text("")
+    found = record(root, "d~/logs", "n~/logs\0", "a~/logs/log.txt")
+    assert found["made_in"] == {"logs": ["log.txt"]}
+    found = record(root, "d~/logs", "n~/logs\0flog.txt\0", "a~/logs/log.txt")
+    assert found["made_in"] == {}
+
+
+def test_a_file_that_a_program_did_not_find_and_made_has_two_right_answers(
+    root: pathlib.Path,
+) -> None:
+    (root / "it").write_text("")
+    found = record(root, "s~/it", "w~/it")
+    assert (found["left"], found["got"]) == (["it"], {"it": None})
+
+
+def test_what_c_code_did_not_find_is_said(root: pathlib.Path) -> None:
+    """Also where somebody has put a file there since: the stage did not get that one."""
+    (root / "there").write_text("")
+    got = record(root, "s~/absent", "s~/there", "q~/more")["got"]
+    assert got == {"absent": None, "there": None}
 
 
 def test_a_file_that_a_program_made_and_then_read_is_left(root: pathlib.Path) -> None:
@@ -278,6 +321,7 @@ def test_the_modules_that_a_program_of_the_load_looked_for(
     monkeypatch.setattr(_load, "_held", types.SimpleNamespace(end=lambda: None))
     monkeypatch.setattr(_load, "_missed", {})
     _load._end_notes(load)
+    load.names_of_modules()
     assert {f"{root}/plugin", f"{root}/plugin.py"} <= load.uses["link"].keys()
     assert [*_load._missed] == [_library.MODULES.format("/opt/python3.11")]
 

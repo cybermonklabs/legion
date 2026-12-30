@@ -32,6 +32,7 @@ use std::sync::{Mutex, MutexGuard, OnceLock};
 const EMPTY: u64 = AT_EMPTY_PATH as u64;
 const RESOLVE_IN_ROOT: u64 = 0x10;
 /// A call that stopped.
+#[derive(Clone, Copy)]
 pub struct Call {
     /// The thread that made it.
     pub tid: i32,
@@ -94,6 +95,10 @@ struct State {
     bound: BTreeMap<Peer, usize>,
     own_ports: HashMap<u16, usize>,
     own_sockets: HashMap<u64, usize>,
+    /// The addresses that the work gave its sockets.
+    addresses: HashMap<u64, Peer>,
+    /// The calls that ask for an address right now, by their threads, each with the address ([`World::awaits`]).
+    asks: HashMap<i32, (Call, Peer)>,
     /// Whether the one look came that only the recorder knows of.
     canary: bool,
     /// Whether the work ever made a netlink socket.
@@ -140,6 +145,8 @@ impl World {
             bound: BTreeMap::new(),
             own_ports: HashMap::new(),
             own_sockets: HashMap::new(),
+            addresses: HashMap::new(),
+            asks: HashMap::new(),
             canary: false,
             has_netlink: false,
             timers: HashSet::new(),
@@ -224,6 +231,20 @@ impl World {
         let target = state.spans.target(tid);
         state.spans.note(target, Item::Host(what), UNKNOWN);
     }
+
+    /// The work named this path by a whole path. Where it leads below the root, the work can know where the root is: a
+    /// result of it holds in that checkout alone ([`Ask::Place`]). The client decides what follows from that: a tool that
+    /// makes whole paths of its own tells it nothing.
+    fn whole(&self, tid: i32, path: &[u8]) {
+        if !below(path, self.settings.root.as_os_str().as_encoded_bytes()) {
+            return;
+        }
+        // By nobody: a use that only listed programs made can be left out of the record ([`crate::Watched::used_by`]), and
+        // a whole path says where the work is whichever program named it.
+        let mut state = self.state();
+        let target = state.spans.target(tid);
+        state.spans.note(target, Item::Whole, UNKNOWN);
+    }
 }
 
 impl State {
@@ -237,10 +258,14 @@ impl State {
         Doer { span: self.spans.target(tid), program: self.spans.program(tid) }
     }
 
-    /// A program uses what the span itself did at a path. No question says so, and where another program did it, that has to be
-    /// known ([`World::used_by`]).
+    /// A program uses what the span itself did at a path. No question says so, but the look has to be known
+    /// ([`World::looked_at`]), and also that another program did it ([`World::used_by`]).
     fn use_own(&mut self, path: &[u8], who: Doer) {
-        if self.spans.tells_programs() && (who.program == UNKNOWN || !self.owned.is_only_of(path, who.program)) {
+        if !self.spans.tells_programs() {
+            return;
+        }
+        self.spans.looks_at_own(who.span, path);
+        if who.program == UNKNOWN || !self.owned.is_only_of(path, who.program) {
             self.spans.cross(who.span, path, who.program);
         }
     }
@@ -1068,8 +1093,26 @@ impl World {
     /// read.
     pub fn take(&self, call: &Call) {
         self.calls.fetch_add(1, Relaxed);
-        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.read(call)))
+        self.surely(call, || self.read(call));
+    }
+
+    fn surely(&self, call: &Call, what: impl FnOnce()) {
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(what))
             .unwrap_or_else(|_| self.blind(format!("the recorder failed at call {}", call.nr)));
+    }
+
+    /// Whether what the kernel gives for this call counts, which [`World::take`] has just read. Then [`World::ended`] has to
+    /// hear of it before the thread goes on.
+    pub fn awaits(&self, tid: i32, nr: i32) -> bool {
+        [SYS_bind, SYS_listen].contains(&nr.into()) && self.state().asks.contains_key(&tid)
+    }
+
+    /// What the kernel gave for the call that [`World::awaits`] names, or nothing where nobody could see that.
+    pub fn ended(&self, tid: i32, gave: Option<i64>) {
+        let asked = self.state().asks.remove(&tid);
+        if let Some((call, peer)) = asked {
+            self.surely(&call, || self.asked(&call, peer, gave));
+        }
     }
 
     /// A signal can end a call of this process before the recorder has taken it, and nothing makes it again. Such a call says
@@ -1087,8 +1130,8 @@ impl World {
         let tid = call.tid;
         let ends_in_slash = Cell::new(false);
         let at = |dir: u64, path: u64| match mem::path(tid, dir as i32, path) {
-            Ok((path, _)) if path.is_empty() => Some(path),
-            Ok((path, ends)) => {
+            Ok((path, ..)) if path.is_empty() => Some(path),
+            Ok((path, ends, is_whole)) => {
                 ends_in_slash.set(ends);
                 if self.mark.as_ref().is_some_and(|mark| mark.has(&path)) {
                     self.state().spans.look(tid, &path);
@@ -1103,7 +1146,11 @@ impl World {
                     self.gap(tid, "name", format!("{}: a path that is not UTF-8", answer::text(&path)));
                     return None;
                 }
-                self.own_view(tid, &path)
+                let path = self.own_view(tid, &path)?;
+                if is_whole {
+                    self.whole(tid, &path);
+                }
+                Some(path)
             }
             Err(error) => {
                 self.unread(call, error);
@@ -1346,7 +1393,15 @@ impl World {
                 }
                 Err(error) => self.unread(call, error),
             },
-            SYS_listen => self.bound(call, None), // a socket that no bind named: the kernel picks its address
+            SYS_listen => {
+                self.bound(call, None); // a socket that no bind named: the kernel picks its address
+                // Several can have an address until one of them listens, and then the others are refused.
+                let inode = mem::socket_inode(tid, args[0] as i32);
+                let mut state = self.state();
+                let peer = inode.and_then(|inode| state.addresses.get(&inode).cloned());
+                state.asks.remove(&tid);
+                state.asks.extend(peer.map(|peer| (tid, (*call, peer))));
+            }
             // Nearly every program that makes one asks for the interfaces, and it can do so with a call that never stops.
             // What else it asks is seen when it is sent.
             SYS_socket if args[0] == AF_NETLINK as u64 && args[2] == NETLINK_ROUTE as u64 => {
@@ -1376,8 +1431,12 @@ impl World {
                 Ok(_) => self.lock(call, ![F_SETLKW, F_OFD_SETLKW].contains(&(args[1] as i32))),
                 Err(error) => self.unread(call, error),
             },
+            // It gives the work the whole path of the directory that it is in.
             SYS_getcwd => match mem::cwd(tid) {
-                Ok(path) => self.look(tid, &path),
+                Ok(path) => {
+                    self.whole(tid, &path);
+                    self.look(tid, &path);
+                }
                 Err(error) => self.unread(call, error),
             },
             SYS_ioctl if INTERFACES.contains(&args[1]) => self.interfaces(tid),
@@ -1428,34 +1487,47 @@ impl World {
 
     /// The work gives a socket an address.
     fn bind(&self, call: &Call, peer: Option<Peer>) {
-        let tid = call.tid;
-        let is_free = match &peer {
+        self.state().asks.remove(&call.tid); // of a thread with this number that died in its call
+        match &peer {
             Some(Peer::Unix(path)) => {
                 // The call makes the path, and it is refused where anything is there.
                 let is_free = answer::stat(path, false).is_err_and(|error| error == ENOENT);
-                self.make(tid, path, false);
-                is_free
+                self.make(call.tid, path, false);
+                if is_free {
+                    self.bound(call, peer);
+                }
             }
-            Some(peer) => match self.holders(call, peer) {
-                Ok(who) => {
-                    let state = self.state();
-                    who.iter().all(|one| state.own_sockets.contains_key(one))
-                }
-                Err(EAGAIN) => {
-                    let what = format!("{}: {}", self.named_peer(peer), net::why(EAGAIN));
-                    return self.gap(tid, "network", what);
-                }
+            Some(Peer::Inet(address)) if address.port() == 0 => self.bound(call, peer), // the kernel picks a free one
+            None => self.bound(call, None),
+            Some(_) => {
+                self.bound(call, None); // the socket is the work's own, whatever it gets
+                self.state().asks.extend(peer.map(|peer| (call.tid, (*call, peer))));
+            }
+        }
+    }
+
+    /// The work asked for this address, and `gave` is what it got. No look at who has it can stand in for that: the kernel
+    /// lists no TCP socket that does not listen, and whoever is there at a look can come or go before the call.
+    fn asked(&self, call: &Call, peer: Peer, gave: Option<i64>) {
+        let why = match gave {
+            Some(0) => return self.bound(call, Some(peer)),
+            Some(gave) if gave == -i64::from(EADDRINUSE) => match self.holders(call, &peer) {
+                // It can be one that the kernel does not list, or one that has gone since.
+                Ok(who) if !who.is_empty() && self.are_own(&who) => return,
+                Ok(_) => "somebody else has the address that the work asks for".to_owned(),
+                Err(EAGAIN) => net::why(EAGAIN),
                 Err(error) => return self.unread(call, error),
             },
-            None => true,
+            Some(_) => return,
+            None if mem::is_dead(call.tid) => return,
+            None => "nobody could see whether the work got the address that it asks for".to_owned(),
         };
-        if is_free {
-            return self.bound(call, peer);
-        }
-        if let Some(peer @ (Peer::Abstract(_) | Peer::Inet(_))) = &peer {
-            let what = format!("{}: somebody else has the address that the work asks for", self.named_peer(peer));
-            self.gap(tid, "network", what);
-        }
+        self.gap(call.tid, "network", format!("{}: {why}", self.named_peer(&peer)));
+    }
+
+    fn are_own(&self, sockets: &[u64]) -> bool {
+        let state = self.state();
+        sockets.iter().all(|one| state.own_sockets.contains_key(one))
     }
 
     /// Where the kernel lists the sockets of the network that this thread is in.
@@ -1471,7 +1543,6 @@ impl World {
             Peer::Abstract(name) => {
                 Ok(net::abstracts(&self.tables(call), name)?.into_iter().map(|(inode, _)| inode).collect())
             }
-            Peer::Inet(address) if address.port() == 0 => Ok(Vec::new()), // the kernel picks a free one
             Peer::Inet(address) => self.sockets(call, *address, net::holders),
         }
     }
@@ -1503,6 +1574,9 @@ impl World {
         let mut state = self.state();
         let target = state.spans.target(call.tid);
         state.own_sockets.extend(inode.map(|inode| (inode, target)));
+        if let (Some(inode), Some(peer @ (Peer::Inet(_) | Peer::Abstract(_)))) = (inode, &peer) {
+            state.addresses.insert(inode, peer.clone());
+        }
         match peer {
             Some(Peer::Inet(address)) => drop(state.own_ports.insert(address.port(), target)),
             Some(Peer::Unix(path)) => {
@@ -1713,6 +1787,10 @@ impl World {
                     facts.push((Ask::Variable(name.clone()), self.given.get(name).cloned().unwrap_or(Got::Unknown)));
                     continue;
                 }
+                Item::Whole => {
+                    facts.push((Ask::Place(String::new()), Got::Unknown));
+                    continue;
+                }
                 Item::Path(place, kind) => (*place, *kind),
             };
             // What a unit asked about its own result before it wrote it is no input, and neither is a directory that it
@@ -1878,6 +1956,28 @@ impl World {
         // Whoever names a path means all below it too.
         let is_whole = |path: &&&Vec<u8>| !late.iter().any(|at| below(at, path));
         early.iter().filter(is_whole).map(|path| self.named(path)).collect()
+    }
+
+    /// See [`crate::Watched::looked_at`].
+    pub fn looked_at(&self, unit: &str, files: &[PathBuf]) -> bool {
+        let state = self.state();
+        let Some(target) = state.spans.span_of(unit) else { return true };
+        let mut spans = state.spans.shared_with(target).0;
+        spans.push(target);
+        // Its directory can have another name too, by a link.
+        let files: Vec<_> = files
+            .iter()
+            .map(|file| split(file.as_os_str().as_encoded_bytes()))
+            .map(|(dir, name)| (dir, name, mem::realpath(dir)))
+            .collect();
+        let is_one = |path: &[u8]| {
+            let (at, last) = split(path);
+            files
+                .iter()
+                .any(|(dir, name, real)| last == *name && (at == *dir || real.is_some() && mem::realpath(at) == *real))
+        };
+        let path_of = |place: usize| &state.answers[place].path[..];
+        spans.iter().any(|one| state.spans.looks(*one, path_of).is_none_or(|mut all| all.any(is_one)))
     }
 
     /// See [`crate::Watched::used_by`].

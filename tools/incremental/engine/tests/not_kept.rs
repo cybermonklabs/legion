@@ -340,7 +340,13 @@ fn a_file_that_was_used_only_in_part_is_kept_when_its_other_parts_change() {
         let mut ran = done(name, Vec::new());
         if name != "whole" {
             let asked = vec![got(own("part", name), &part(name))];
-            ran.parts = vec![Part { files: vec!["module".to_owned()], asked, start: false, by: Vec::new() }];
+            ran.parts = vec![Part {
+                files: vec!["module".to_owned()],
+                asked,
+                start: false,
+                by: Vec::new(),
+                unless: Vec::new(),
+            }];
         }
         ran
     };
@@ -359,9 +365,10 @@ fn a_file_that_was_used_only_in_part_is_kept_when_its_other_parts_change() {
 /// same part without these words hides the file.
 #[test]
 fn a_part_of_the_start_or_of_programs_hides_nothing_where_nobody_watched() {
-    for (start, by) in [(false, None), (true, None), (false, Some("/bin/cat"))] {
-        let by: Vec<String> = by.into_iter().map(str::to_owned).collect();
-        let counts = start || !by.is_empty();
+    let cases = [(false, None, None), (true, None, None), (false, Some("/bin/cat"), None), (false, None, Some("last"))];
+    for (start, by, unless) in cases {
+        let [by, unless] = [by, unless].map(|one| one.map(str::to_owned).into_iter().collect::<Vec<String>>());
+        let counts = start || !by.is_empty() || !unless.is_empty();
         let scratch = Scratch::new();
         scratch.write("module", "a=1\n");
         let answer = |_: Option<&str>, asked: &Question| match asked {
@@ -371,7 +378,7 @@ fn a_part_of_the_start_or_of_programs_hides_nothing_where_nobody_watched() {
         let run = |name: &str| {
             let mut ran = done(name, Vec::new());
             let (files, asked) = (vec!["module".to_owned()], vec![got(own("part", name), "1")]);
-            ran.parts = vec![Part { files, asked, start, by: by.clone() }];
+            ran.parts = vec![Part { files, asked, start, by: by.clone(), unless: unless.clone() }];
             ran
         };
         let mut plugin = Closures::new(vec![asker("a", "P")], answer, run);
@@ -470,6 +477,9 @@ fn an_output_that_was_edited_by_hand() {
     }
 }
 
+/// `d` needs nothing of `c`, and nothing waits for it, so the order can decide it before `c` runs or while it runs. Either
+/// way it ends as a unit that ran: its answer rests on what `c` makes, and a unit that was kept on the old one is decided
+/// again at `c`'s end. The result is the one of the moment at which the unit was decided, and its record says which.
 #[test]
 fn an_answer_that_was_given_before_what_the_unit_needs_was_settled() {
     let scratch = Scratch::new();
@@ -494,10 +504,13 @@ fn an_answer_that_was_given_before_what_the_unit_needs_was_settled() {
     scratch.write("in", "2");
     let ends = scratch.drive(&mut plugin);
     assert!(ran_for(&ends["c"], &file("in")));
-    // `d` needs `c` for nothing, so it is decided before `c` runs and kept on the answer that it had. The run decides it
-    // again at `c`'s end, because its own answer rests on what `c` makes (`Reads::of`), and so it runs in this run.
+    // `d` needs `c` for nothing. Whether it is decided before `c` ran or while it runs, it runs in this run: its own
+    // answer rests on what `c` makes (`Reads::of`), so a keep on the old answer is decided again at `c`'s end.
     assert!(ran_for(&ends["d"], &question), "{ends:?}");
     assert!(ran_for(&ends["b"], &question), "{ends:?}");
+    // What ran once with the new answer is kept in the next pass, whatever the order was.
+    let ends = scratch.drive(&mut plugin);
+    assert_eq!((&ends["b"], &ends["c"], &ends["d"]), (&KEPT, &KEPT, &KEPT), "{ends:?}");
 }
 
 #[test]

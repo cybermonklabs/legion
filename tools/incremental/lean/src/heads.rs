@@ -457,7 +457,8 @@ fn can_stand(all: &[&Merge], arity: impl Fn(u64) -> Option<u64>) -> bool {
 }
 
 /// For each module below one without the `module` header, a bit for each of the first 64 imports of that one which loaded all of
-/// the module, and so compared what it declares with all else that it loaded (`Lake.Usage.Closure.covered`). `order` is that in
+/// the module, and so compared what it declares with all else that it loaded (`Lake.Usage.Closure.covered`). A later import covers
+/// nothing: Lean's own import counts the first 64 only, and compares again what only a later one had compared. `order` is that in
 /// which they are loaded.
 fn covered(nodes: &[Node], node: usize, order: &[usize]) -> Vec<u64> {
     // Which of them loaded something of each module, and which all.

@@ -98,6 +98,8 @@ pub enum Item {
     Host(&'static str),
     /// A variable that the work was given.
     Variable(String),
+    /// The work named a path below the root by its whole path, so it knows where the root is.
+    Whole,
 }
 
 /// What is at the end of a path, with its content.
@@ -231,6 +233,8 @@ pub struct Target {
     /// What the span did itself at a path is no question. So here is where another program than the one that did it used
     /// that. `None` once the record of the unit is made.
     crossed: Option<HashMap<Vec<u8>, By>>,
+    /// Every path of its own doing at which it looked, whichever program that was.
+    own_looks: HashSet<Vec<u8>>,
     /// The directories that it made and listed itself, where all that was in them was its own.
     pub own_listed: BTreeSet<Vec<u8>>,
     /// The facts of the machine among them.
@@ -259,6 +263,7 @@ impl Default for Target {
             noted: HashMap::new(),
             before: HashMap::new(),
             crossed: Some(HashMap::new()),
+            own_looks: HashSet::new(),
             own_listed: BTreeSet::new(),
             hosts: BTreeSet::new(),
             gaps: BTreeMap::new(),
@@ -454,16 +459,25 @@ impl Spans {
         }
     }
 
+    /// It looks at a path of its own doing, which no question says.
+    pub fn looks_at_own(&mut self, target: usize, path: &[u8]) {
+        let looks = &mut self.targets[target].own_looks;
+        if !looks.contains(path) {
+            looks.insert(path.to_vec());
+        }
+    }
+
     /// Notes all that was used here for another one too.
     fn copy(&mut self, from: usize, to: usize) {
         let Self { targets, users, .. } = self;
-        let Target { items, noted, before, crossed, .. } = &targets[from];
+        let Target { items, noted, before, crossed, own_looks, .. } = &targets[from];
         let mut of = |item: &Item| match (before.get(item), noted.get(item)) {
             (Some(one), Some(other)) => users.both(*one, *other),
             (one, other) => one.or(other).copied().unwrap_or(UNKNOWN),
         };
         let items: Vec<(Item, By)> = items.iter().map(|item| (item.clone(), of(item))).collect();
-        let crossed = crossed.clone();
+        let (crossed, own_looks) = (crossed.clone(), own_looks.clone());
+        self.targets[to].own_looks.extend(own_looks);
         items.into_iter().for_each(|(item, by)| self.note(to, item, by));
         match crossed {
             Some(crossed) => crossed.into_iter().for_each(|(path, by)| self.cross(to, &path, by)),
@@ -512,6 +526,20 @@ impl Spans {
         })
     }
 
+    /// Every path at which this span looked: those of the questions and those of its own doing. `path_of` gives the path of a
+    /// place. `None` once the record of the unit is made, or where the paths of its own doing are not noted.
+    pub fn looks<'a>(
+        &'a self,
+        target: usize,
+        path_of: impl Fn(usize) -> &'a [u8] + 'a,
+    ) -> Option<impl Iterator<Item = &'a [u8]>> {
+        let one = &self.targets[target];
+        (self.by_family && one.crossed.is_some()).then(|| {
+            let asked = self.users_of(target).map(move |(place, ..)| path_of(place));
+            asked.chain(one.own_looks.iter().map(|path| &path[..]))
+        })
+    }
+
     /// The paths at which programs used what another one did for the same span. `None` once the record of the unit is made.
     pub fn crossed(&self, target: usize) -> Option<&HashMap<Vec<u8>, By>> {
         self.targets[target].crossed.as_ref()
@@ -525,6 +553,7 @@ impl Spans {
     /// The record of a unit is made, so nobody asks any more which programs used what.
     pub fn is_told(&mut self, target: usize) {
         self.targets[target].crossed = None;
+        self.targets[target].own_looks = HashSet::new();
     }
 
     /// Takes a look at a mark.

@@ -375,12 +375,21 @@ This is right only for what does not know where it is.
 So the engine adds the question `{"place": "lib"}`, or `{"place": ""}` for the root, to the record of each unit that shows that it knows:
 
 - one of its questions names a path in the place, or for the root an absolute path in it, also by a symbolic link that leads there;
+- a call of the unit named a file of the place by its whole path, where the engine watched (see below): a path that it read from a file, one that it put together out of pieces, one through `/proc/self/cwd`, one that is not there, and `getcwd`, by which a program asks where it is;
+- the value of a variable that it used, or an argument of your program, holds the location of the place: whoever has that can make a whole path of its own;
 - one of its outputs holds the path in its bytes.
 
 Such a unit runs again when the place is another directory.
 A file that you name in `parts` does not count: you say there which questions stand for it.
 An answer that the engine keeps rests on a place in the same way: where its text, each text in its value or its file holds the location, or where a question that it rests on names a path in the place.
 It is asked again when the place is another directory.
+
+A store that an engine from before this rule wrote holds records that say nothing of whole paths, and the engine cannot tell which checkout wrote one.
+So do not share such a store between two checkouts: begin a new store for that.
+A store that this engine wrote is shared as it stands.
+
+Where the engine does not watch, a whole path reaches your program and not the engine, and only your program can see it.
+A plug-in that watches by a hook of its own has to look for one itself: for a path that its tool gave the kernel, for a program that the unit started, and for code in the unit that the hook does not see.
 
 The engine knows a place by its real path, with no link in it.
 So your program starts in the root by that path, and `PWD` names it, if your program gets `PWD`, also where the engine was started by a link.
@@ -440,6 +449,15 @@ incremental-engine run --watch --give HOME --store store --root project -- my-pl
   The record has to have the bytes of each program. It has them if the unit started the program, and if no part leaves its file out.
   You need `--accept plug-in` for this, and each record says for what you answer.
   A file that one of these programs opened and handed to another one while it was open counts as its own use.
+  In a record in which something is missing, nothing goes out by its programs: what was not seen can be another program.
+
+  A tool's memory may be left out where it only makes the tool faster.
+  Where it can also hold the result of work that nobody watched, name in `unless` the file that shows it: `"unless": ["/home/me/.cache/go-build/testexpire.txt"]`.
+  `go test` looks at that file before it takes the result of a test from its cache, and the test does not run then, so nobody sees what it would have used.
+  If anything of the unit looked at one of these paths, the whole part counts as if you had not named it.
+  Every look counts: by any process, also where nothing is there, and also where the unit made the file itself.
+  If you cannot name such a file, do not use `by` for that memory.
+  You need `--accept plug-in` for this too, and without a watched run such a part takes nothing out.
 
 - A unit for which nothing runs, such as one that only names other units, has no marks.
   Say `"observed_by": "plug-in"` for it: then your word stands, as without `--watch`.

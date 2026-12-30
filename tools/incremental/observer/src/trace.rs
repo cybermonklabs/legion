@@ -58,6 +58,7 @@ pub fn watch(pid: i32, world: Arc<World>) -> Result<JoinHandle<(i32, bool)>> {
     let (say, said) = channel();
     let thread = std::thread::spawn(move || {
         let options = PTRACE_O_TRACESECCOMP
+            | PTRACE_O_TRACESYSGOOD
             | PTRACE_O_TRACECLONE
             | PTRACE_O_TRACEFORK
             | PTRACE_O_TRACEVFORK
@@ -102,6 +103,12 @@ fn serve(first: i32, world: &World) -> (i32, bool) {
     }
 }
 
+/// What the kernel gave for the call behind which a thread is stopped.
+fn gave(tid: i32) -> Option<i64> {
+    let mut regs: user_regs_struct = unsafe { std::mem::zeroed() };
+    (unsafe { ptrace(PTRACE_GETREGS, tid, 0, &raw mut regs) } == 0).then_some(regs.rax.cast_signed())
+}
+
 /// Lets a stopped thread go on. A thread that has ended needs nothing.
 fn stopped(tid: i32, status: i32, world: &World) {
     if !WIFSTOPPED(status) {
@@ -111,12 +118,22 @@ fn stopped(tid: i32, status: i32, world: &World) {
     let (mut how, mut deliver) = (PTRACE_CONT, 0);
     match event {
         EVENT_SECCOMP => match stopped_call(tid) {
-            Ok(call) => world.take(&call),
+            Ok(call) => {
+                world.take(&call);
+                if world.awaits(tid, call.nr) {
+                    how = PTRACE_SYSCALL;
+                }
+            }
             // The kernel skips the call of a thread that is killed while it is stopped at it.
             Err(error) if error.raw_os_error() == Some(ESRCH) => {}
             Err(_) => world.blind("a stopped call could not be read".to_owned()),
         },
         EVENT_STOP if [SIGSTOP, SIGTSTP, SIGTTIN, SIGTTOU].contains(&signal) => how = PTRACE_LISTEN,
+        0 if signal == SIGTRAP | 0x80 => match gave(tid) {
+            // This stands there where a call begins. An old kernel stops there too.
+            Some(gave) if gave == -i64::from(ENOSYS) => how = PTRACE_SYSCALL,
+            gave => world.ended(tid, gave),
+        },
         0 => {
             deliver = signal;
             crate::guard::spare(tid, signal, |_| false);

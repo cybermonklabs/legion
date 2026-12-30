@@ -573,12 +573,17 @@ pub struct Part<Q = Question> {
     /// there. Its bytes have to be in the record of the unit; else it is as any other program. Where nobody watched, all count.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub by: Vec<String>,
+    /// Files that say that the memory can have given the result of work that nobody watched, as a cache that keeps how a test
+    /// ended. Where anything of the unit looked at one of these paths, in whatever way and also where nothing was there, no file
+    /// of the part goes out. Where nobody watched, nobody knows, so none goes out either.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unless: Vec<String>,
 }
 
 impl<Q> Part<Q> {
     /// Whether these files go out only as far as the engine saw how they were used.
     pub fn is_seen(&self) -> bool {
-        self.start || !self.by.is_empty()
+        self.start || !self.by.is_empty() || !self.unless.is_empty()
     }
 }
 
