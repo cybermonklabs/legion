@@ -110,7 +110,7 @@ func TestAFormsCopyIsDecidedForTheSessionItsSubjectNames(t *testing.T) {
 		deliver(tc.subject, envelopeFor(contracts.LegacyAgentSubject(tc.named), "form-malformed-"+id.New(), "dispatch"))
 	}
 	requireHandoffs(2, "copies under Dispatch's form's prefix that name no session")
-	requireNoWake(t, newWakeReporter(t.Context(), harness.client), wakes, wakeKindAgent, malformed)
+	requireNoWake(t, newTestWakeReporter(t, harness.client), wakes, wakeKindAgent, malformed)
 }
 
 func TestTheTakeoverPassCopiesTheFormsInStreamOrder(t *testing.T) {
