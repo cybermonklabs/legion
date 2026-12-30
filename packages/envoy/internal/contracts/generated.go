@@ -582,29 +582,6 @@ var DispatchEventTypes = []string{
 	"workflow.wait.declared",
 }
 
-// DispatchTextEventTypes is each event type, sorted, that can change the text Dispatch's keyword
-// search keeps versions of: an issue's title or primary document, or the body of a comment, a
-// message or an ask. Generated from the text effect each type declares in EVENT_TYPE_MEMBERS in
-// packages/contracts. The keyword fill (internal/dispatch/textversions) has a rule for each of these
-// types and for no other.
-var DispatchTextEventTypes = []string{
-	"artifact.version",
-	"ask.answered",
-	"ask.edited",
-	"ask.opened",
-	"comment.answered",
-	"comment.created",
-	"comment.deleted",
-	"comment.edited",
-	"issue.closed",
-	"issue.created",
-	"issue.updated",
-	"message.answered",
-	"message.created",
-	"message.deleted",
-	"message.edited",
-}
-
 // CheckCICaseJobRecorded and CheckCICasesNotEnded are the cases a check.state_changed of a check a
 // CI job runs may name in ci_case that are no conclusion GitHub writes. CheckCICaseJobRecorded is
 // the one such case where the job ended at the head: a run beside which the job recorded a result
@@ -1057,11 +1034,12 @@ const DispatchAsOfFilledThroughHeader = "Dispatch-As-Of-Filled-Through"
 // HistoryIdentityRule is the rule every projection-only identity of a stored version's block
 // follows, and the text that opens one; HistoryBlockIDPrefix opens the block id the rule chooses
 // for a block its version saved no id for, its path following; HistoryProjectionIDPattern is one
-// whole projection-only identity. docs.BuildLegacySourceView builds every such identity from the
-// first two, and no store address of a block matches the third. Generated from
-// HISTORY_IDENTITY_RULE, HISTORY_BLOCK_ID_PREFIX and HISTORY_PROJECTION_ID_PATTERN in
-// packages/contracts, whose schema of the issue tree at a stored version reads them, so the
-// identities the server builds and the ones a client reads are spelled once.
+// whole projection-only identity. docs.BuildLegacySourceView, which only a build with the tag
+// testhooks holds, builds every such identity from the first two, and no store address of a block
+// matches the third. Generated from HISTORY_IDENTITY_RULE, HISTORY_BLOCK_ID_PREFIX and
+// HISTORY_PROJECTION_ID_PATTERN in packages/contracts, whose schema of the issue tree at a stored
+// version reads them, so the identities that function builds and the ones a client reads are
+// spelled once.
 const HistoryIdentityRule = "history:v1"
 const HistoryBlockIDPrefix = "history-v1-p"
 const HistoryProjectionIDPattern = "^history:v1:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}:[1-9][0-9]*:p(?:0|[1-9][0-9]*)(?:\\.(?:0|[1-9][0-9]*))*$"
@@ -1404,6 +1382,25 @@ const (
 	AgentStreamHistoryCursorBytes = 256
 	AgentStreamHistoryMessages    = 200
 	AgentStreamHistoryBytes       = 524288
+)
+
+// The live stream's limits on one row and on the lists beside the rows. Characters are UTF-16 code units,
+// as the page counts them.
+const (
+	AgentStreamPartChars               = 16000
+	AgentStreamToolChars               = 8000
+	AgentStreamToolTitleChars          = 200
+	AgentStreamModelChars              = 200
+	AgentStreamCommands                = 500
+	AgentStreamCommandNameChars        = 100
+	AgentStreamCommandDescriptionChars = 200
+	AgentStreamImages                  = 16
+	AgentStreamImageTypeChars          = 100
+	AgentStreamSnapshotIntervalMS      = 100
+	AgentStreamPlanEntries             = 100
+	AgentStreamSubagents               = 64
+	AgentStreamWorkTextChars           = 500
+	AgentStreamTruncationSuffix        = "\n… truncated"
 )
 
 // AgentStreamHistoryProbe is the history cursor that asks whether a session serves history pages

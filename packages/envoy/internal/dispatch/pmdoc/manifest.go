@@ -69,13 +69,6 @@ func (e Element) unknownName() string {
 	return e.Name
 }
 
-// Versions is e's since and creatable_since in the installed manifest, each 1 where the manifest
-// says none, and false when the manifest does not declare e.
-func (e Element) Versions() (BlockElementVersions, bool) {
-	versions, declared := active.Load().versions[e]
-	return versions, declared
-}
-
 // compiledManifest is a manifest decoded, checked and indexed. It is built whole, off to the
 // side, and published by storing one pointer (install), so nothing in it is written after it is
 // stored.
