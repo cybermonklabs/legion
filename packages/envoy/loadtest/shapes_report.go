@@ -772,6 +772,7 @@ type shapeRun struct {
 	Readings           map[string]float64      `json:"readings"`
 	Neighbour          []shapeNeighbourReached `json:"neighbour,omitempty"`
 	DiskReads          *shapeDiskReads         `json:"disk_reads,omitempty"`
+	NeighbourHours     *shapeNeighbourHours    `json:"neighbour_hours,omitempty"`
 	ConnectionMemory   *shapeConnectionMemory  `json:"connection_memory,omitempty"`
 	Prewarm            []shapePrewarmRow       `json:"prewarm,omitempty"`
 	Schedule           *mixScheduleRecord      `json:"schedule"`
@@ -888,7 +889,9 @@ const shapesRule = "a run is void when it started more than 24 hours after its c
 	"pass or the report holds none, when its instance differs from its shape in the shape table, when Dispatch's servers or its neighbour load " +
 	"did not connect through the Cloud SQL Auth Proxy in production's version, when its replay was not spread over the minutes of the hour as the " +
 	"campaign's schedule is (none recorded, another one, or a minute that planned over 5% more or fewer requests than its factor gives; a rehearsal " +
-	"on the replay seed sends no hour and is not held to it), or when it is short (a gated run.* " +
+	"on the replay seed sends no hour and is not held to it), when a shared run (but a rehearsal's) has " +
+	"no reading of the other databases' hours as of its replay's start (neighbour-hours.json) or one that does not hold for its calibrated hour, " +
+	"or when it is short (a gated run.* " +
 	"or load.* line does not pass, a shared run's neighbour load sent under 0.95 of its calibrated schedule in any measured minute, or " +
 	"any minute of its replay's schedule sent under 0.95 of what that minute offered) and no CPU or search " +
 	"line fails, a short run that already misses a limit failing; a counted run passes when both database CPU lines pass " +
@@ -1008,6 +1011,7 @@ type judgeOptions struct {
 	limits          shapeLimits
 	sqlProxyVersion string
 	spread          *replaySpread
+	rehearsal       bool
 }
 
 const shapeRecordFile = "shape.json"
@@ -1469,6 +1473,14 @@ func judgeShapeRun(arg shapeRunArg, opts judgeOptions) (shapeRun, shapePrice, er
 	if arg.Case == shapeAlone && neighbours {
 		run.Reasons = append(run.Reasons, "a shape alone holds a neighbour load ("+shapeNeighbourFile+")")
 	}
+	if arg.Case == shapeShared {
+		if run.NeighbourHours, err = readShapeNeighbourHours(arg.Dir, run.neighbourCPU); err != nil {
+			return run, price, where(err)
+		}
+		if why := run.NeighbourHours.void(run.Record.ReplayStart, load.ProfileSHA256); why != "" && !opts.rehearsal {
+			void(voidNeighbourHour, why)
+		}
+	}
 	run.Void = len(run.VoidReasons) > 0
 	run.Passes = !run.Void && len(short) == 0 && run.CPU && run.Search && caseHolds
 	return run, price, nil
@@ -1637,6 +1649,7 @@ type shapesInputs struct {
 	recallNotGating                              bool
 	sqlProxyVersion                              string
 	spread                                       *replaySpread
+	rehearsal                                    bool
 	cloneOf                                      map[string]string
 	stopped, stopResolutions, jobEnded           map[string]string
 	caseNone                                     map[shapeCase]string
@@ -1703,7 +1716,7 @@ func summarizeShapes(args shapeRunArgs, in shapesInputs) (shapesSummary, error) 
 	}
 	judged := make([]judgedRun, 0, len(args))
 	for _, arg := range args {
-		run, price, err := judgeShapeRun(arg, judgeOptions{table: in.table, limits: in.limits, sqlProxyVersion: in.sqlProxyVersion, spread: in.spread})
+		run, price, err := judgeShapeRun(arg, judgeOptions{table: in.table, limits: in.limits, sqlProxyVersion: in.sqlProxyVersion, spread: in.spread, rehearsal: in.rehearsal})
 		if err != nil {
 			return sum, err
 		}
@@ -3099,6 +3112,7 @@ func renderShapesMarkdown(sum shapesSummary) string {
 		}
 	}
 	writeShapeDiskReads(&b, sum.Shapes)
+	writeShapeNeighbourHours(&b, sum.Shapes)
 	writeShapeConnectionMemory(&b, sum)
 	b.WriteString("\n## Prewarm steps\n\n| Shape | Run | Step | Restart to first connection, s | Then back within the search limit, s | Graphs still cold |\n| --- | --- | --- | ---: | ---: | ---: |\n")
 	for _, s := range sum.Shapes {
@@ -3422,7 +3436,8 @@ copies_stopped, copies_held_check, limits, taken, take_again, recall_missed, cam
 price_record, its first run's price.json as written, its cpu_p95, the highest of its counted
 runs, its state (pending, late, passed, failed, stopped or held), and each run's counted, its
 neighbour load reached against its targets, its disk's reads by minute with those the neighbours
-left out (disk_reads) and its database sessions' memory (connection_memory), which change no verdict, its prewarm steps, its schedule, summary.json's
+left out (disk_reads) and its database sessions' memory (connection_memory), which change no verdict,
+a shared run's two readings of the hours of the other databases' load and its CPU with the busiest of them (neighbour_hours), its prewarm steps, its schedule, summary.json's
 mix.schedule as written (null where the replay wrote none), its mix_sha256, its index_upkeep and its
 production_flags, shape.json's reading of production's database flags and the admitted differences)
 and SHAPES.md,
@@ -3525,7 +3540,7 @@ none is.`)
 	}
 	in := shapesInputs{spread: spread, aloneExtras: extras, asked: asked, prepared: prepared, derived: derived, plans: plans, recalls: recalls, hostLost: hostLost,
 		recallNotGating: *recallNotGating, sqlProxyVersion: *sqlProxyVersion, cloneOf: cloneOf.by, stopped: stopped.by, stopResolutions: resolutions.by, jobEnded: jobEnded.by, caseNone: specNone, limits: limits, awaited: awaited.by,
-		taken: *taken, heldRulings: heldRulings.by, windowRulings: windowRulings.by, copyDied: copyDied}
+		taken: *taken, heldRulings: heldRulings.by, windowRulings: windowRulings.by, copyDied: copyDied, rehearsal: rehearsal != ""}
 	if *tablePath != "" {
 		table, err := readShapeTable(*tablePath)
 		if err != nil {

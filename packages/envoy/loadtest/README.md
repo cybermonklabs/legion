@@ -391,6 +391,7 @@ the Cloud SQL shape campaign (`cloudsql-shapes.md`) runs it from INFRA's issue p
 Production data goes to no shared build namespace or bucket; single-machine checks without it (`stack.sh`) run in the build namespace.
 Campaign recall checks require `-recall-launcher` with `-recall-command` and the launcher's three original `-recall-input` files.
 The [campaign guide](cloudsql-shapes.md#prepared-recall-binding-and-retained-claims) describes the prepared build, session bounds and retained private evidence.
+Before each shared run, and again as of its replay's start, a campaign checks with `loadgen neighbour-hours` that the calibrated hour still stands for the other databases' load; `-neighbour-releases` names the releases that changed that load, and a shared run whose second reading is missing or does not hold is void.
 Hand-run `cluster.sh recall` commands keep their existing forms.
 
 1. Fetch the day's mix with read-only telemetry access, not the workload API.

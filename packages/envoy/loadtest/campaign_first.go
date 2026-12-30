@@ -314,7 +314,7 @@ func (c *campaign) readFirstVerdict(ctx context.Context, d *campaignDump) error 
 	if err != nil {
 		return err
 	}
-	run, _, err := judgeShapeRun(shapeRunArg{Name: j.Shape, Case: j.Case, Dir: j.Dir}, judgeOptions{table: &c.table, sqlProxyVersion: c.st.Config.SQLProxy.Version, spread: spread})
+	run, _, err := judgeShapeRun(shapeRunArg{Name: j.Shape, Case: j.Case, Dir: j.Dir}, judgeOptions{table: &c.table, sqlProxyVersion: c.st.Config.SQLProxy.Version, spread: spread, rehearsal: c.st.Config.Rehearsal != ""})
 	if err != nil {
 		return err
 	}
@@ -403,7 +403,7 @@ func (c *campaign) reviewFirst(ctx context.Context, d *campaignDump, jobs []*cam
 		if c.rulingWaits() {
 			return c.loadRulingWait()
 		}
-		if waits := c.searchIndexWaits(); len(waits) > 0 {
+		if waits := c.inputWaits(); len(waits) > 0 {
 			return c.firstWaits(strings.Join(waits, "; "))
 		}
 	}

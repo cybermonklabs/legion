@@ -238,6 +238,15 @@ func TestCampaignRefusesBeforeItsFirstCreate(t *testing.T) {
 			}
 		}, searchDegradedField},
 		{"no schedule", func(c *testCampaign) { c.start = dropFlags(c.start, "-schedule") }, "-schedule FILE is required"},
+		{"no list of the other databases' releases", func(c *testCampaign) { c.start = dropFlags(c.start, "-neighbour-releases") }, "-neighbour-releases is required"},
+		{"a dry run with no list of the other databases' releases", func(c *testCampaign) {
+			c.start = dropFlags(testDryRunStart(c.start), "-neighbour-releases")
+		}, "-neighbour-releases is required"},
+		{"a release with no share", func(c *testCampaign) {
+			if err := os.WriteFile(argAfter(c.start, "-neighbour-releases"), []byte(`[{"at":"2026-12-19T00:00:00Z","what":"example"}]`), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}, "-neighbour-releases"},
 		{"a full count with no schedule", func(c *testCampaign) {
 			c.start = append(dropFlags(testDryRunStart(c.start), "-schedule"), "-rehearsal", "no schedule yet")
 		}, "-schedule-full-count goes with -schedule"},
@@ -337,7 +346,7 @@ func TestCampaignRehearsalRunsWithNoScheduleAndSaysSo(t *testing.T) {
 	t.Parallel()
 	tc := newTestCampaign(t, nil)
 	why := "the head carries no pass indexes yet"
-	tc.start = append(dropFlags(testDryRunStart(tc.start), "-schedule", "-schedule-full-count"), "-rehearsal", why)
+	tc.start = append(dropFlags(testDryRunStart(tc.start), "-schedule", "-schedule-full-count", "-neighbour-releases"), "-rehearsal", why)
 	if err := tc.run(tc.start...); err != nil {
 		t.Fatalf("the rehearsal ended with %v; it printed:\n%s", err, &tc.out)
 	}
@@ -359,6 +368,9 @@ func TestCampaignRehearsalRunsWithNoScheduleAndSaysSo(t *testing.T) {
 	}
 	if runs == 0 || len(tc.tools.reports) == 0 {
 		t.Fatalf("the rehearsal made %d runs and %d shapes reports, want some of each", runs, len(tc.tools.reports))
+	}
+	if len(tc.tools.hours) != 0 || strings.Contains(testCampaignResult(t, tc), "no reading of the hours of the other databases' load") {
+		t.Errorf("the rehearsal, given no releases, read the hours of the other databases' load %+v or was voided for want of them", tc.tools.hours)
 	}
 	for _, args := range tc.tools.reports {
 		if argAfter(args, "-rehearsal") != why {
