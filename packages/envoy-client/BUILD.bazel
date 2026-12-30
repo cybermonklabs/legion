@@ -581,7 +581,10 @@ envoy_bun_test(
         name = "bun_test_" + lane,
         size = "small",
         srcs = [test],
-        bun_args = [test],
+        bun_args = ([
+            "--timeout",
+            "60000",
+        ] if lane == "conversation_nodes" else []) + [test],
         candidates = _TEST_SUPPORT,
         data = _STALL_DATA,
         env = _STALL_ENV,

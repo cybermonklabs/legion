@@ -1,5 +1,4 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { dispatchCliLive, useDispatchCliDirectories } from "../../test/dispatch-cli-live";
 import {
   type DispatchStack,
@@ -32,13 +31,12 @@ describe.skipIf(!dispatchStackEnabled)(
     });
 
     beforeAll(async () => {
-      useRowGuard(600_000);
       stack = await startDispatchStack({ work: directories.stack });
       await asPerson("POST", "/api/v1/projects", { key: PROJECT, name: `${PROJECT} project` });
-    }, 600_000);
+    });
     afterAll(async () => {
       await stack?.stop();
-    }, 60_000);
+    });
 
     test("writes, edits and refuses nodes under a person's comment", async () => {
       const issue = await createIssue(PROJECT, "Write the tree");
@@ -116,7 +114,7 @@ describe.skipIf(!dispatchStackEnabled)(
       expect(unproven.code).not.toBe(0);
       expect(unproven.stderr + unproven.stdout).toContain("DELETE_NOT_PERMITTED");
       expect(unproven.stderr + unproven.stdout).toContain("ask a person to reject this one");
-    }, 120_000);
+    });
 
     test("proposes a requirement and its first check in one write", async () => {
       const issue = await createIssue(PROJECT, "Write a requirement with its check");
@@ -148,7 +146,7 @@ describe.skipIf(!dispatchStackEnabled)(
       }>("GET", `/api/v2/issues/${issue.key}/tree?view=conversation`);
       const written = tree.nodes.find((node) => `dispatch://check/${node.id}` === check);
       expect(written?.serves).toEqual([requirement]);
-    }, 120_000);
+    });
 
     test("names what else informed a requirement, and empties that list at the revision it read", async () => {
       const issue = await createIssue(PROJECT, "Name what informed a requirement");
@@ -200,7 +198,7 @@ describe.skipIf(!dispatchStackEnabled)(
       ]);
       expect(cleared.code, cleared.stderr + cleared.stdout).toBe(0);
       expect(await outline()).not.toContain("informed by dispatch://");
-    }, 120_000);
+    });
 
     test("after puts an ask or a comment where it names among the nodes under the issue", async () => {
       const issue = await createIssue(PROJECT, "Order the top of the tree");
@@ -254,7 +252,7 @@ describe.skipIf(!dispatchStackEnabled)(
         "Should a failed load keep the rows it read?",
         "Rows save on every edit.",
       ]);
-    }, 120_000);
+    });
 
     test("responds_to puts an ask or a comment right after the row it responds to and that row's replies", async () => {
       const issue = await createIssue(PROJECT, "Respond beside a row");
@@ -308,6 +306,6 @@ describe.skipIf(!dispatchStackEnabled)(
         `responds to ${named}`,
         "| Rows save on every edit.",
       ]);
-    }, 120_000);
+    });
   }
 );
