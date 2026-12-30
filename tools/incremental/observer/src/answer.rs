@@ -396,17 +396,17 @@ pub fn is_open_for_writing(file: &std::fs::File) -> Result<bool, i32> {
     }
 }
 
-/// The stamp of a file with one name that nobody has open for writing, so that whoever writes to it later moves its time.
+/// The stamp of a file that nobody has open for writing, so that whoever writes to it later moves its time.
 pub fn settled(path: &[u8]) -> Option<Stamp> {
-    let is_one = |there: &stat64| there.st_mode & S_IFMT == S_IFREG && there.st_nlink == 1;
-    stat(path, true).ok().filter(is_one)?;
+    // To open another thing can wait, or do something.
+    stat(path, true).ok().filter(|there| there.st_mode & S_IFMT == S_IFREG)?;
     let file = File::open(Path::new(OsStr::from_bytes(path))).ok()?;
     if is_open_for_writing(&file) != Ok(false) {
         return None;
     }
     // Only now, since somebody can have written there and closed it before the question.
     let mut there: stat64 = unsafe { std::mem::zeroed() };
-    (unsafe { fstat64(file.as_raw_fd(), &raw mut there) } == 0 && is_one(&there)).then(|| stamp(&there))
+    (unsafe { fstat64(file.as_raw_fd(), &raw mut there) } == 0).then(|| stamp(&there))
 }
 
 /// The digest of a file's bytes. Fails with `EBUSY` where somebody has it open for writing ([`is_open_for_writing`]).

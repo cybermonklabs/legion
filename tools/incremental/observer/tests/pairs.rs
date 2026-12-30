@@ -816,8 +816,10 @@ fn a_unit_is_not_kept_where_a_stranger_wrote_to_its_own_file() {
         ("a mkdir r/d2/m; a write r/d2/m/z mine; a read r/d2/m/z", "r/d2/m/z"),
         ("a write r/d1/z x; a write r/l/z mine; a stat r/ll/z", "r/d1/z"),
         ("a write r/d1/z mine; a link r/d1/z r/d2/m; a stat r/d1/z; a remove r/d2/m; a stat r/d1/z", "r/d1/z"),
+        ("a write r/d1/z mine; a link r/d1/z r/d2/m; a read r/d1/z", "r/d1/z"),
     ];
-    // What it does itself is no stranger's doing, also where it has the file open and nobody hears of its writes.
+    // What it does itself is no stranger's doing, also where it has the file open and nobody hears of its writes, and where it
+    // writes by another name.
     for (start, file) in starts {
         for goes_on in [
             format!("a sleep 15; a read {file}"),
@@ -825,6 +827,12 @@ fn a_unit_is_not_kept_where_a_stranger_wrote_to_its_own_file() {
             format!("a hold {file}; a read {file}; a sleep 15; a put 3; a read {file}"),
             format!("a sleep 15; a rename {file} r/d2/v; a stat {file}; a read r/d2/v; a remove r/d2/v; a stat r/d2/v"),
             format!("a sleep 15; a remove {file}; a stat {file}; a write {file} new; a read {file}"),
+            format!(
+                "a link {file} r/d2/u; a sleep 15; a append r/d2/u 1; a read {file}; a remove r/d2/u; a read {file}"
+            ),
+            format!(
+                "a sleep 15; a touch {file}; a read {file}; a link {file} r/d2/u; a sleep 15; a touch r/d2/u; a read {file}"
+            ),
         ] {
             let [a, _] = cases.case(&lines(&format!("{start}; {goes_on}")), true);
             assert_eq!(a.alone[0].as_ref(), Some(&a.saw), "{start}; {goes_on}");
@@ -834,6 +842,7 @@ fn a_unit_is_not_kept_where_a_stranger_wrote_to_its_own_file() {
     let all = starts.iter().flat_map(|(start, file)| {
         let swaps = [
             (format!("out write {file} theirs"), format!("out write {file} mine")),
+            (format!("a link {file} r/d2/u; out write r/d2/u theirs"), format!("a write r/d2/u mine")),
             (format!("out write {file} ours"), format!("a write {file} mine")),
             (format!("out write {file} ours"), format!("a remove {file}")),
             (format!("out remove {file}"), format!("out write {file} mine")),
@@ -845,7 +854,7 @@ fn a_unit_is_not_kept_where_a_stranger_wrote_to_its_own_file() {
         })
     });
     let wrong = kept_wrongly(&mut cases, all);
-    assert!(wrong.is_empty(), "{} of 40: {wrong:#?}", wrong.len());
+    assert!(wrong.is_empty(), "{} of 60: {wrong:#?}", wrong.len());
 }
 
 /// What one unit alone does, where a path says less than it seems to.

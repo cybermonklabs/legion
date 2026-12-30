@@ -115,8 +115,7 @@ What this rule does not see:
   the clock. What a unit saw there in between is not known as such. Nor is a new directory with the inode of the old one, if both
   were made in the same tick or the file system does not say when a directory was made.
 - Something outside the work can write to a file of the unit's own before the unit's first look at it, while the work has it open
-  for writing, or in the same tick as the unit's last write and with the same size. The same holds for a file with more than one
-  name.
+  for writing, or in the same tick as the unit's last write and with the same size.
 
 ## What the client has to say
 

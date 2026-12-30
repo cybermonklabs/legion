@@ -203,6 +203,24 @@ impl Owned {
         self.races.note_at(name, SHARED, how, seen);
     }
 
+    /// The same for a file about which only its descriptor is known.
+    pub fn unsettles_file(&mut self, name: &[u8]) {
+        self.unsettles(name);
+        if let Ok(there) = answer::stat(name, true) {
+            self.unsettles_others(&there);
+        }
+    }
+
+    /// The same for each name at which somebody looked at this file.
+    fn unsettles_others(&mut self, there: &stat64) {
+        if there.st_nlink > 1 {
+            let is_it = |was: &Stamp| (was.dev, was.ino) == (there.st_dev, there.st_ino);
+            let names: Vec<_> =
+                self.settled.iter().filter(|(_, (was, _))| is_it(was)).map(|(name, _)| name.clone()).collect();
+            names.iter().for_each(|name| self.unsettles(name));
+        }
+    }
+
     /// The call can turn what is at this path ([`Names::turns`]).
     pub fn turns_dir(&mut self, path: &[u8], turn: Turn) {
         // Nothing is below what is no directory.
@@ -371,6 +389,7 @@ impl Owned {
                 || self.races.has(&number(&there)))
         {
             self.has_numbers = true;
+            self.unsettles_others(&there);
             let number = number(&there);
             self.races.note_number(&number, name, by.span, CONTENT);
             self.changed.insert(number.to_vec());
