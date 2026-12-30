@@ -262,6 +262,7 @@ function MarkingLine({
   };
   return (
     <p
+      // biome-ignore lint/plugin/literal-style: the change line stands at z-[5], over the document's own positioned blocks and under the head's first line (z-10), whose menus must open over it
       className={`mb-2 flex flex-wrap items-center gap-x-2 text-xs ${textMutedOnSurface} ${onNextChange === undefined ? "" : `sticky top-(--pane-head-line) z-[5] py-1 ${pagePaneBg}`}`}
       data-approval-marking=""
       data-pane-stuck-line={onNextChange === undefined ? undefined : ""}

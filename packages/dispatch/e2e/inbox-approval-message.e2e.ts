@@ -284,9 +284,7 @@ test("an approval whose document cannot be read says so with Retry, keeps no roo
     await page.goto(inboxAt(seed.askId));
 
     const card = pane.getByTestId(`ask-${seed.askId}`);
-    const failure = card
-      .getByRole("alert")
-      .filter({ hasText: "Could not open spec.md." });
+    const failure = card.getByRole("alert").filter({ hasText: "Could not open spec.md." });
     const retry = failure.getByRole("button", { name: "Retry" });
     await expect(retry).toBeVisible();
     const held = await card.locator("[data-approval-held]").boundingBox();
