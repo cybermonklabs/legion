@@ -375,11 +375,6 @@ func TestAConcurrentWorkerKeepsAMarkOfItsOwn(t *testing.T) {
 	}
 }
 
-// Listener hands out a connection of its own, outside the shared pool: one taken while every shared
-// connection is held is still served, it receives notifications, and once it is closed the next
-// call is served too. The shared pool here holds four connections rather than store.sharedPoolSize:
-// the property is the same at any size, and holding every connection of the shared pool while
-// the other packages' tests share the server would push a default Postgres past its hundred.
 func TestListenerIsServedWhileTheSharedPoolIsFullyAcquired(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -856,7 +851,7 @@ func TestCommitOnACanceledContextOutsideARequestProvesItWasNotSent(t *testing.T)
 
 // A layer that installs its commit step inside another's keeps both: the step already on the
 // context runs first, an error from it ends the commit before the later step, and
-// WithoutBeforeCommit takes every step off.
+// WithoutBeforeCommit takes every step of the slot off.
 func TestWithBeforeCommitKeepsTheStepAlreadyOnTheContext(t *testing.T) {
 	t.Parallel()
 	var ran []string
