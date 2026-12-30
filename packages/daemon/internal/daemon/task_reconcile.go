@@ -1055,7 +1055,7 @@ func (q *taskIssueQueue) refreshMovedAncestor(ctx context.Context, hint intake.I
 	}
 	// A parked ancestor can have no local issue record. Refresh the queued
 	// roots that still name it, even though its own task graph has no work.
-	prepared, err := q.work.prepareRepository(ctx, fact)
+	prepared, err := q.work.prepareIssue(ctx, fact, prepareParentMove)
 	if err != nil || len(prepared.Reread) == 0 {
 		return err
 	}

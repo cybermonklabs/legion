@@ -493,8 +493,21 @@ func (r *childAdoptionLive) ancestryHeldRootQueuesOnceItsParentLeaves() {
 	r.recordedAsAncestryHeld(h)
 	r.ancestryHeldWithASlotFree(h)
 
-	r.publishIssue(p, "backlog", "", false)
+	refused := r.board.refuseNextIssueRead(p)
+	event := r.publishIssue(p, "backlog", "", false)
 	r.note("drove %s's move to no parent: the Dispatch stand-in shows it backlog with no parent, and its own issue.updated envelope, status backlog, no parent", p)
+	testwait.WithinPolling(t, 30*time.Second, testwait.Poll, "Dispatch to refuse one read of "+p, func() bool {
+		select {
+		case <-refused:
+			return true
+		default:
+			return false
+		}
+	})
+	testwait.WithinPolling(t, time.Minute, testwait.Poll, "the daemon to reread the same parent move after the refused issue read", func() bool {
+		return len(r.board.idReadsOf(event)) >= 2
+	})
+	r.note("read back: the daemon read Dispatch event %d again after the refused ancestry lookup", event)
 	r.takesTheFreeSlot(h)
 	if r.recorded(p) != nil {
 		t.Fatalf("the daemon records %s, want it unrecorded: it stayed in backlog", p)
@@ -614,12 +627,12 @@ func (r *childAdoptionLive) frees(key, parent, which string) {
 	r.note("read back: %s holds no slot, admission.active %v", key, r.state().Admission.Active)
 }
 
-func (r *childAdoptionLive) publishIssue(key, status, parent string, handed bool) {
+func (r *childAdoptionLive) publishIssue(key, status, parent string, handed bool) int64 {
 	r.t.Helper()
-	r.publishIssueBy(map[string]string{"kind": "user", "id": "operator"}, key, status, parent, handed)
+	return r.publishIssueBy(map[string]string{"kind": "user", "id": "operator"}, key, status, parent, handed)
 }
 
-func (r *childAdoptionLive) publishIssueBy(actor map[string]string, key, status, parent string, handed bool) {
+func (r *childAdoptionLive) publishIssueBy(actor map[string]string, key, status, parent string, handed bool) int64 {
 	r.t.Helper()
 	r.board.mu.Lock()
 	before := r.board.issues[key]
@@ -661,4 +674,5 @@ func (r *childAdoptionLive) publishIssueBy(actor map[string]string, key, status,
 		return id, raw
 	})
 	r.publishEnvelope("notifications.dispatch.issue."+key+".issue.updated", "dispatch", fmt.Sprintf("dispatch-%d", id), string(raw))
+	return id
 }

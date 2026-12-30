@@ -82,6 +82,7 @@ type liveDispatch struct {
 	taskPlans         map[string][]dispatch.TaskPlanWrite
 	runLaunches       map[string]map[string][]liveRunLaunch
 	refusesWorkflow   map[string]bool
+	refusesIssueRead  map[string]chan struct{}
 }
 
 func (b *liveDispatch) refuseNextStatusWrite(key string) {
@@ -97,6 +98,17 @@ func (b *liveDispatch) statusWriteRefused(key string) bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return b.refused[key]
+}
+
+func (b *liveDispatch) refuseNextIssueRead(key string) <-chan struct{} {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.refusesIssueRead == nil {
+		b.refusesIssueRead = map[string]chan struct{}{}
+	}
+	refused := make(chan struct{})
+	b.refusesIssueRead[key] = refused
+	return refused
 }
 
 func (b *liveDispatch) showWorkflow(key string, snapshot dispatch.WorkflowSnapshot) {
@@ -783,6 +795,12 @@ func (b *liveDispatch) serveEvents(key string, req *http.Request, w http.Respons
 func (b *liveDispatch) showIssue(key, notFound string, req *http.Request, w http.ResponseWriter) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	if refused := b.refusesIssueRead[key]; refused != nil {
+		delete(b.refusesIssueRead, key)
+		answerRefusal(w, http.StatusServiceUnavailable, "ISSUE_READ_UNAVAILABLE", "the issue row for "+key+" is temporarily unavailable")
+		close(refused)
+		return
+	}
 	if _, ok := b.issues[key]; !ok {
 		w.WriteHeader(http.StatusNotFound)
 		_, _ = io.WriteString(w, `{"code":"`+notFound+`","error":"no such issue"}`)

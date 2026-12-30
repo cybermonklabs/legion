@@ -465,7 +465,7 @@ func (w *workflowRuntime) applyStoppedTodo(ctx context.Context, recorded *record
 		if entry.issue == nil || !workflow.StoppedTodoEvent(*recorded, *entry.issue) {
 			continue
 		}
-		prepared, err := w.prepareIssueOn(ctx, *entry.issue, recorded, true)
+		prepared, err := w.prepareIssueOn(ctx, *entry.issue, recorded, prepareDelivery)
 		if err != nil {
 			return fmt.Errorf("prepare the todo %d of the stopped %s: %w", entry.seq, recorded.Key, err)
 		}

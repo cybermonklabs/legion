@@ -1,0 +1,8 @@
+kind: Fixed
+body: >-
+  When a parent-only move requires reading a queued root's Dispatch ancestry, a failed read
+  leaves the move for redelivery. This lets the queued root take a free slot once Dispatch
+  confirms it is no longer held under a live tree.
+time: 2026-12-30T23:15:49Z
+custom:
+    Issue: INFRA-10373

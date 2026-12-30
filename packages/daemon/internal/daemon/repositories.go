@@ -1543,12 +1543,20 @@ func (w *workflowRuntime) recordOf(ctx context.Context, key string) (*record.Iss
 	return issue, nil
 }
 
+type issuePreparation uint8
+
+const (
+	prepareSnapshot issuePreparation = iota
+	prepareDelivery
+	prepareParentMove
+)
+
 func (w *workflowRuntime) prepareRepository(ctx context.Context, issue intake.DispatchIssue) (intake.DispatchIssue, error) {
-	return w.prepareIssue(ctx, issue, true)
+	return w.prepareIssue(ctx, issue, prepareDelivery)
 }
 
 func (w *workflowRuntime) prepareObserved(ctx context.Context, issue intake.DispatchIssue) (intake.DispatchIssue, error) {
-	prepared, err := w.prepareIssue(ctx, issue, false)
+	prepared, err := w.prepareIssue(ctx, issue, prepareSnapshot)
 	if err != nil {
 		return prepared, err
 	}
@@ -1571,7 +1579,7 @@ func (w *workflowRuntime) withOwnParkHistory(ctx context.Context, issue intake.D
 	return issue, nil
 }
 
-func (w *workflowRuntime) prepareIssue(ctx context.Context, issue intake.DispatchIssue, observe bool) (intake.DispatchIssue, error) {
+func (w *workflowRuntime) prepareIssue(ctx context.Context, issue intake.DispatchIssue, mode issuePreparation) (intake.DispatchIssue, error) {
 	ctx = githubrate.WithCaller(ctx, callerIntakePrepare)
 	if err := w.catchUpPendingOwnWrite(ctx, issue); err != nil {
 		return issue, err
@@ -1580,10 +1588,10 @@ func (w *workflowRuntime) prepareIssue(ctx context.Context, issue intake.Dispatc
 	if err != nil {
 		return issue, err
 	}
-	return w.prepareIssueOn(ctx, issue, recorded, observe)
+	return w.prepareIssueOn(ctx, issue, recorded, mode)
 }
 
-func (w *workflowRuntime) prepareIssueOn(ctx context.Context, issue intake.DispatchIssue, recorded *record.Issue, observe bool) (intake.DispatchIssue, error) {
+func (w *workflowRuntime) prepareIssueOn(ctx context.Context, issue intake.DispatchIssue, recorded *record.Issue, mode issuePreparation) (intake.DispatchIssue, error) {
 	var err error
 	if recorded != nil {
 		if !issue.StatusChanged && issue.FoldedCloseSeq == 0 && canReadFold(*recorded, issue.Status) {
@@ -1601,7 +1609,7 @@ func (w *workflowRuntime) prepareIssueOn(ctx context.Context, issue intake.Dispa
 		if owesFollow {
 			w.requestFollowOf(issue.Key)
 		}
-		return w.withAncestry(ctx, prepared, recorded, observe)
+		return w.withAncestry(ctx, prepared, recorded, mode)
 	}
 	if !issue.AdmissionBound() {
 		if issue.LabelledTriageRoot() {
@@ -1613,10 +1621,10 @@ func (w *workflowRuntime) prepareIssueOn(ctx context.Context, issue intake.Dispa
 		if err != nil {
 			return prepared, err
 		}
-		return w.withAncestry(ctx, prepared, nil, observe)
+		return w.withAncestry(ctx, prepared, nil, mode)
 	}
 	delivered := issue.Seq
-	if observe {
+	if mode != prepareSnapshot {
 		now, err := w.dispatch.IssueRow(ctx, issue.Key)
 		if err != nil {
 			return issue, fmt.Errorf("read %s from Dispatch before applying its admission event %d: %w", issue.Key, delivered, err)
@@ -1637,7 +1645,7 @@ func (w *workflowRuntime) prepareIssueOn(ctx context.Context, issue intake.Dispa
 	if err != nil {
 		return prepared, err
 	}
-	return w.withAncestry(ctx, prepared, nil, observe)
+	return w.withAncestry(ctx, prepared, nil, mode)
 }
 
 func (w *workflowRuntime) labelSetter(ctx context.Context, key string) (string, error) {
@@ -1991,7 +1999,7 @@ func (w *workflowRuntime) listingAncestry(ctx context.Context, listed []dispatch
 	return records, walk, nil
 }
 
-func (w *workflowRuntime) withAncestry(ctx context.Context, issue intake.DispatchIssue, recorded *record.Issue, reread bool) (intake.DispatchIssue, error) {
+func (w *workflowRuntime) withAncestry(ctx context.Context, issue intake.DispatchIssue, recorded *record.Issue, mode issuePreparation) (intake.DispatchIssue, error) {
 	walk := ancestry{}
 	if issue.QueuesUnderParent(recorded) {
 		chain, err := w.chainOf(ctx, walk, issue.Key, issue.Parent)
@@ -2000,7 +2008,7 @@ func (w *workflowRuntime) withAncestry(ctx context.Context, issue intake.Dispatc
 		}
 		issue.Ancestry = chain
 	}
-	if !reread || recorded != nil && (storetext.Text(issue.Parent) == intake.ParentKey(recorded.Parent) || recorded.Outdates(record.EventSeq, issue.Seq)) {
+	if mode == prepareSnapshot || recorded != nil && (storetext.Text(issue.Parent) == intake.ParentKey(recorded.Parent) || recorded.Outdates(record.EventSeq, issue.Seq)) {
 		return issue, nil
 	}
 	var roots []record.Issue
@@ -2018,6 +2026,9 @@ func (w *workflowRuntime) withAncestry(ctx context.Context, issue intake.Dispatc
 		root := &roots[i]
 		chain, err := w.chainOf(ctx, walk, root.Key, intake.ParentKey(root.Parent))
 		if err != nil {
+			if mode == prepareParentMove {
+				return issue, fmt.Errorf("refresh ancestry after the parent move of %s: %w", issue.Key, err)
+			}
 			w.log.Warn("workflow: a queued root's Dispatch chain was not read again, so its record keeps the one it has",
 				"root", root.Key, "event", issue.Key, "ancestry", root.Ancestry, "error", err)
 			continue

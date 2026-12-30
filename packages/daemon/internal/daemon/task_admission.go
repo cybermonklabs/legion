@@ -505,7 +505,7 @@ func (w *workflowRuntime) applyCommittedTaskFold(ctx context.Context, recorded *
 	}
 	// The committed event decides the close. The current row supplies its issue fields.
 	fact.Observed = false
-	fact, err = w.prepareIssueOn(ctx, fact, recorded, true)
+	fact, err = w.prepareIssueOn(ctx, fact, recorded, prepareDelivery)
 	if err != nil {
 		return err
 	}

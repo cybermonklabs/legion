@@ -99,7 +99,7 @@ func TestAnUnprovenTodoChildIsReadAgainAndEntersOnTheMoveItsLogProves(t *testing
 			client.issues = map[string]dispatch.Issue{writeChild: row}
 
 			if tc.event.Key != "" {
-				prepared, err := w.prepareIssueOn(ctx, tc.event, readIssue(t, w.pool, writeChild), true)
+				prepared, err := w.prepareIssueOn(ctx, tc.event, readIssue(t, w.pool, writeChild), prepareDelivery)
 				if err != nil {
 					t.Fatalf("prepare the event at 7 of %s: %v", writeChild, err)
 				}

@@ -81,7 +81,7 @@ func (w *workflowRuntime) applyOwnWriteLog(ctx context.Context, key string, pend
 		if err != nil {
 			return err
 		}
-		prepared, err := w.prepareIssueOn(ctx, event, recorded, true)
+		prepared, err := w.prepareIssueOn(ctx, event, recorded, prepareDelivery)
 		if err != nil {
 			return fmt.Errorf("prepare the event %d of %s before a later fact: %w", event.Seq, key, err)
 		}
