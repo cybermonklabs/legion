@@ -5,6 +5,7 @@ package issues_test
 import (
 	"net/http"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -117,5 +118,39 @@ func TestTheCloseReadNamesTheRequestOfAVerifiedCloseAndNoneForAnOrdinaryClose(t 
 	named, present := read["close_request_id"]
 	if read["disposition"] != "ordinary" || !present || named != nil {
 		t.Fatalf("the ordinary close read is %+v, want disposition ordinary and close_request_id present and null", read)
+	}
+}
+
+func TestAReasonedCancellationSettlesAndWithdrawsTheChildsOpenQuestions(t *testing.T) {
+	t.Parallel()
+	rig := childStatusRigOn(t, testserver.TestServerOptions{Settle: time.Hour})
+	parent := rig.Issue(t, []string{"legion"}, "", "in_progress")
+	rig.PublishRoles(t, parent, testserver.ArchitectOf(apitest.ChildStatusArchitect))
+	managing := rig.ProvenSession(t, apitest.ChildStatusArchitect)
+	child := rig.Issue(t, nil, parent, "todo")
+	apitest.RequireTaken(t, "ask a question that cites the parent", managing.Send(t, http.MethodPost, "/api/v1/issues/"+child+"/asks",
+		map[string]any{"question": "Does dispatch://" + parent + " still need this child?"}), http.StatusCreated)
+	notes := testserver.UploadIssueDocument(t, rig.Handler, child, "notes.md", "The child's notes.\n").ID
+	apitest.RequireTaken(t, "write a decision that no settlement read yet", managing.Send(t, http.MethodPost, "/api/v1/artifacts/"+notes+"/edits",
+		map[string]any{"ops": []map[string]string{{
+			"op": "insert", "after": "end", "markdown": ":::ask{#late-decision urgency=\"high\" multiple=\"false\"}\nShip dispatch://" + parent + " late?\n:::\n",
+		}}}), http.StatusOK)
+	states := func() (open, resolved int) {
+		t.Helper()
+		if err := rig.Database.Pool.QueryRow(t.Context(), `
+			select count(*) filter (where state = 'open'), count(*) filter (where state = 'resolved') from asks where issue_key = $1
+		`, child).Scan(&open, &resolved); err != nil {
+			t.Fatalf("read the asks of %s: %v", child, err)
+		}
+		return open, resolved
+	}
+	if open, resolved := states(); open != 1 || resolved != 0 {
+		t.Fatalf("before the close %s holds %d open and %d resolved asks, want the one posted", child, open, resolved)
+	}
+	testserver.WantClosed(t, managing.Send(t, http.MethodPost, "/api/v2/issues/"+child+"/close", map[string]any{
+		"request_id": uuid.NewString(), "expected_revision": apitest.IssueLastSeq(t, rig.Database, child), "reason": "The child will not deliver its work.",
+	}), core.CloseOutcomeClosedForTest)
+	if open, resolved := states(); open != 0 || resolved != 2 {
+		t.Fatalf("after the close %s holds %d open and %d resolved asks, want both withdrawn", child, open, resolved)
 	}
 }
