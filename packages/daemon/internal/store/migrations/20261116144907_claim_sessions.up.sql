@@ -51,10 +51,10 @@
 --       and '<token>' in (<the line's claims>);
 -- (the line writes each value as an escape string literal, which reads the same whatever
 -- standard_conforming_strings the operator's session sets)
--- and gives every other claim the line's `claims` names a new session with `legion claims
--- forget-session`, as its state allows: a suspended one is then resumed (`legion claims resume`), a
--- queued one launches by itself, a failed one is retried (`legion claims retry`) unless it is the
--- controller, which the controller keeper retries, and a retired one gets the forget alone. A claim
+-- and gives every other claim the line's `claims` names a new session with `legion claims retry
+-- --claim <token> --fresh-session`, which leaves the recorded session behind and launches the
+-- agent again; a claim in a turn refuses it until the turn ends. The controller keeper does this
+-- for the controller. For any other refusal, stop and ask the Legion owner. A claim
 -- under a held suspension, or launching uncertainly, waits until that settles. A claim named only
 -- in the line's `abandoned` needs nothing: a name only an abandoned session records suspends
 -- nothing, since nothing resumes or enrolls an abandoned session, so the boot logs it at Warn alone.
