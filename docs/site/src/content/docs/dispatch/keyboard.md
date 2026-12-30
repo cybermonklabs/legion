@@ -185,7 +185,7 @@ list opens with the current value marked. Nothing is saved before you pick a row
 | Keys | Action |
 | --- | --- |
 | `↓` / `↑` | Next / previous row |
-| `Home` / `End` | First / last row. With `Shift`, `Ctrl`, `Alt` or `Command` they move the cursor in the search box. |
+| `Home` / `End` | First / last row. With `Shift`, `Ctrl`, `Alt` or `Command` they do what they do in any text box. |
 | `0` – `3` | Pick P0–P3, in a priority list. Each row shows its key. A row that your search has hidden is not picked. |
 | `Enter` | Pick the marked row |
 | Any other character | Search the rows |

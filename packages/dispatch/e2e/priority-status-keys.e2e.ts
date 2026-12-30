@@ -28,19 +28,17 @@ async function expectMarked(box: Locator, list: Locator, name: string): Promise<
   await expect(box, `the mark is on ${name}`).toHaveAttribute("aria-activedescendant", id ?? "");
 }
 
-const rowsShortOfFinger = (list: Locator) =>
+const pressHeights = (list: Locator) =>
   list.getByRole("option").evaluateAll((options) =>
-    options
-      .filter((option) => {
-        const { height, left, top, width } = option.getBoundingClientRect();
-        return [-21.5, 21.5].some(
-          (away) =>
-            document
-              .elementFromPoint(left + width / 2, top + height / 2 + away)
-              ?.closest('[role="option"]') !== option
-        );
-      })
-      .map((option) => option.textContent)
+    options.map((option) => {
+      const { height, left, top, width } = option.getBoundingClientRect();
+      let owned = 0;
+      for (let y = Math.floor(top) - 20; y < top + height + 20; y += 1) {
+        const hit = document.elementFromPoint(left + width / 2, y);
+        if (hit?.closest('[role="option"]') === option) owned += 1;
+      }
+      return owned;
+    })
   );
 
 const lowestContrast = (list: Locator) =>
@@ -94,6 +92,7 @@ test("the priority list opens on the issue's priority, shows its keys, and 0 to 
       await page.keyboard.press(keys);
       await expectMarked(box, list, row);
     }
+    await page.addStyleTag({ content: "* { transition: none !important; }" });
     for (const colorScheme of ["light", "dark"] as const) {
       await page.emulateMedia({ colorScheme });
       for (const keys of ["Home", "End"]) {
@@ -198,8 +197,11 @@ test("on a narrow phone with large letters every row of the priority list shows 
     const list = listOf(trigger);
     await expect(list.getByRole("option")).toHaveCount(5);
     await expect
-      .poll(() => rowsShortOfFinger(list), "rows with less than 44 px to press")
-      .toEqual([]);
+      .poll(
+        async () => Math.min(...(await pressHeights(list))),
+        "the least height a finger can press"
+      )
+      .toBeGreaterThanOrEqual(44);
     await page.keyboard.press("Escape");
     await expect(list).toHaveCount(0);
     await page.addStyleTag({ content: "html { font-size: 32px !important; }" });
