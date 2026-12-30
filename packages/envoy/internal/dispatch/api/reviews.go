@@ -124,7 +124,18 @@ func (s *server) recordReview(w http.ResponseWriter, r *http.Request, actor mode
 			return
 		}
 	}
-	tx, err := s.Begin(r.Context())
+	var artifact model.Artifact
+	var lock store.OwnerLock
+	tx, err := s.BeginInTurn(r.Context(), func(ctx context.Context, tx pgx.Tx) (err error) {
+		if artifact, err = s.LoadArtifactForRequest(ctx, tx, r); err != nil {
+			return err
+		}
+		if artifact.Kind != "doc" {
+			return core.Errorf(apicode.NotDocument, "only documents are reviewed")
+		}
+		lock, _, err = core.HoldOwnerForWrite(ctx, tx, core.OwnerForArtifact(artifact), core.RefusedWhenClosed)
+		return err
+	})
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -132,20 +143,6 @@ func (s *server) recordReview(w http.ResponseWriter, r *http.Request, actor mode
 	defer tx.Rollback(r.Context())
 	documentCtx, ledger := s.Deps.Docs.Join(r.Context(), tx)
 	defer ledger.Discard()
-	artifact, err := s.LoadArtifactForRequest(r.Context(), tx, r)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	if artifact.Kind != "doc" {
-		core.WriteError(w, r, apicode.NotDocument, "only documents are reviewed")
-		return
-	}
-	lock, _, err := core.HoldOwnerForWrite(r.Context(), tx, core.OwnerForArtifact(artifact), core.RefusedWhenClosed)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
 	version, err := core.SettledVersionNumber(r.Context(), tx, artifact.ID)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
@@ -314,7 +311,7 @@ func (s *server) requestApproval(w http.ResponseWriter, r *http.Request, input a
 	if slices.ContainsFunc(requesting.Events, func(event model.Event) bool { return event.Type != "ask.follower_added" }) {
 		status = http.StatusCreated
 	}
-	read := texttrees.NewShapedAsk(ask, trees)
+	read := texttrees.NewShapedAsk(ask.Wire(), trees)
 	answer.Ask, answer.Approval = &read, newArtifactApprovalRead(approvalAfterRequest(*artifact.Approval, ask), trees)
 	return status, answer, true
 }
@@ -420,7 +417,7 @@ func (s *server) approvalRequestDocuments(ctx context.Context, q core.Queryer, a
 	return documents, nil
 }
 
-func approvalAfterRequest(approval model.ArtifactApproval, ask model.Ask) model.ArtifactApproval {
+func approvalAfterRequest(approval model.ArtifactApproval, ask asks.Ask) model.ArtifactApproval {
 	requester := ask.Author
 	id := ask.ID
 	approval.State = "awaiting"
@@ -500,7 +497,16 @@ func (s *server) recordPlanReview(w http.ResponseWriter, r *http.Request, input 
 	if !ok {
 		return
 	}
-	tx, err := s.Begin(r.Context())
+	var artifact model.Artifact
+	tx, err := s.BeginInTurn(r.Context(), func(ctx context.Context, tx pgx.Tx) (err error) {
+		if artifact, err = s.LoadArtifactForRequest(ctx, tx, r); err != nil {
+			return err
+		}
+		if err := planReviewDocumentRefusal(artifact); err != nil {
+			return err
+		}
+		return s.RequireOpenOwner(ctx, tx, core.OwnerForArtifact(artifact))
+	})
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -508,19 +514,6 @@ func (s *server) recordPlanReview(w http.ResponseWriter, r *http.Request, input 
 	defer tx.Rollback(r.Context())
 	_, ledger := s.Deps.Docs.Join(r.Context(), tx)
 	defer ledger.Discard()
-	artifact, err := s.LoadArtifactForRequest(r.Context(), tx, r)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	if err := planReviewDocumentRefusal(artifact); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	if err := s.RequireOpenOwner(r.Context(), tx, core.OwnerForArtifact(artifact)); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
 	if err := planReviewVersionRefusal(r.Context(), tx, artifact.ID, input.Version); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return

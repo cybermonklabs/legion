@@ -11,7 +11,7 @@ import zlib
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 
-from quality_output import OutputRefused, PublicOutput, choice, fields, fingerprint, join, message, phrase, token
+from quality_output import OutputRefused, PublicOutput, choice, fingerprint, join, message, phrase, token
 
 
 REFERENCE_SET_ISSUE = "INFRA-4896"
@@ -128,33 +128,26 @@ def diagnostic_id(query_id, *, blind_gate, query_ids=()):
 
 
 _DIAGNOSTIC_SOURCES = frozenset((
-    "aim", "comparison", "comparison.change", "comparison.main", "comparison.steps", "copy comparison",
-    "copy job", "dry_run.steps", "frozen set", "gate", "gate-check", "gate history", "gate history aimed_classes",
-    "gate step", "gate.steps", "judge preflight", "judgments", "local set", "models", "outcome", "production",
+    "aim", "gate", "gate-check", "gate history", "gate history aimed_classes",
+    "gate step", "judgments", "local set", "models", "outcome", "production",
     "read-set", "run", "sample", "saved run", "score", "search", "search quality", "set", "set artifacts",
     "judge_prompt", "set judge", "stored second judge",
     "--bearer-file", "--commit", "--file", "--gateway-token-file", "--judge-model", "--judge-prompt",
-    "--leave-out-cases", "--model-under-test", "--second-judge", "--show-prompt", "--spec",
+    "--leave-out-cases", "--model-under-test", "--second-judge", "--show-prompt",
     "DISPATCH_TOKEN_FILE", "INFRA-8556/ruling-search-cases.json@1",
 ))
 _DIAGNOSTIC_SOURCE_SHAPE = re.compile(
-    r"(?:whole change|step [1-9][0-9]*) (?:main|change)|build [1-9][0-9]* (?:full|keywords_only) search|"
+    r"(?:whole change|step [1-9][0-9]*) (?:main|change)|"
     r"whole change (?:full|keywords_only)|"
     r"leave-out cases file [1-9][0-9]*|set-v[1-9][0-9]*\.jsonl\.gz"
 )
 _DIAGNOSTIC_PROBLEMS = frozenset("""
 answer not in the set
-a gate run requires the newest frozen set on INFRA-4896
-a set requires at least one build
 bearer file is empty
-baseline build must serve the explicit baseline commit
-baseline build must serve the main commit
 cannot read bearer file
 cannot read local set
-cannot read run specification
 cannot read saved run
 cannot show a held-out prompt
-cannot validate judge settings
 could not list artifacts
 could not read frozen set
 do not combine --model-under-test none with a model name
@@ -177,8 +170,6 @@ expected ISSUE/FILE@VERSION
 expected one or two requests with statuses
 expected results in rank order
 expected the same second judge model for every pair
-gate and dry_run require a set
-gate refused
 header version must be an integer
 id and a queries list required
 invalid control, expected positive or negative
@@ -196,11 +187,9 @@ invalid response
 invalid saved run
 judge model or prompt hash does not match
 judge shares a family with a model under test
-main, change and steps must name distinct builds
 missing answer
 missing saved run
 name at least one aimed class with --aim
-operation failed
 production requires DISPATCH_URL and DISPATCH_TOKEN_FILE
 production --pace must be at least 1 second and finite
 query ID not in the set
@@ -208,19 +197,13 @@ query not in the set
 request failed
 required cases file
 required frozen set
-reserved step name
 results without a 200 answer
 saved change commit must match --commit
 specify --model-under-test at least once. Use --model-under-test none if testing no model.
-step name is not filename-safe
 supply a saved run for each required mode
-the runner only accepts a project filter
 transport error
 unknown aimed class
-unknown build
 unknown model or route
---manager-kubeconfig is required to start a Job
---manager-kubeconfig must name a readable file
 """.splitlines()) - {""}
 _DIAGNOSTIC_PROBLEM_SHAPE = re.compile(
     r"expected [0-9]+ scored wordings, found [0-9]+|"
@@ -229,11 +212,7 @@ _DIAGNOSTIC_PROBLEM_SHAPE = re.compile(
     r"header declares set version -?[0-9]+|expected mode (?:full|keywords_only)|HTTP status [1-5][0-9]{2}|"
     r"part \(a\) requires 300 queries, found [0-9]+|Ungraded items \([0-9]+\)|"
     r"the leave-out list leaves no held-out query of set version [0-9]+ to score|"
-    r"set version [0-9]+ requires a held-out query from people to score|"
-    r"gate or dry run requires the newest frozen set \(version [0-9]+\)|"
-    r"set version [0-9]+ requires explicit judge_model=(?:claude-opus-5-5|openai/gpt-6\.2-sol) "
-    r"and second_judge=kimi-k3\.1-pro|"
-    r"see raw log copy-run-[A-Za-z0-9_]{8}\.log"
+    r"set version [0-9]+ requires a held-out query from people to score"
 )
 
 
@@ -290,21 +269,18 @@ def worker_query_marker(query_id):
     return phrase("<tuning>") if marker == query_id else marker
 
 
-def with_diagnostics(error, *details, blind=False, query_ids=()):
+def with_diagnostics(error, *details, blind=False):
     """Attach trusted fields without changing the exception seen by older callers."""
     error.safe_diagnostics = details
     error.blind_diagnostic = blind
-    error.diagnostic_query_ids = query_ids
     return error
 
 
-def format_diagnostic(error, *, blind=False, source="search quality", query_ids=None):
+def format_diagnostic(error, *, blind=False, source="search quality", query_ids=()):
     """At a blind sink, render only diagnostic fields supplied by the producing code."""
     if not blind and not getattr(error, "blind_diagnostic", False):
         return str(error)
     details = getattr(error, "safe_diagnostics", ())
-    if query_ids is None:
-        query_ids = getattr(error, "diagnostic_query_ids", ())
     if details:
         try:
             return join((detail.render(query_ids=query_ids) for detail in details), sep="\n")
@@ -347,44 +323,6 @@ class PrivateArgumentParser(argparse.ArgumentParser):
             PublicOutput(lambda line: print(line, file=sys.stderr)).line(
                 message("{}: invalid or missing argument value", name))
             self.exit(2)
-
-
-def worker_failure_fields(detail):
-    if detail is None or detail.row is None or detail.query_id is None:
-        return None
-    return [detail.row, _visible_query_id(detail.query_id), detail.http_status]
-
-
-def worker_error_record(error):
-    """Send only the typed search refusal across the worker's stderr pipe."""
-    details = getattr(error, "safe_diagnostics", ())
-    detail = details[0] if len(details) == 1 and details[0].source == "search" else None
-    return PublicOutput().json(fields(search_failure=worker_failure_fields(detail)))
-
-
-def decode_worker_diagnostic(line):
-    """Decode the private worker record without retaining any other stderr text."""
-    try:
-        record = json.loads(line)
-    except (ValueError, RecursionError):
-        return None
-    if not isinstance(record, dict) or record.keys() != {"search_failure"}:
-        return None
-    detail = record["search_failure"]
-    if detail is None:
-        return Diagnostic("search", "operation failed")
-    return decode_worker_failure(detail, source="search")
-
-
-def decode_worker_failure(detail, *, source):
-    """Validate a typed refusal at each process boundary."""
-    if not isinstance(detail, list) or len(detail) != 3:
-        return None
-    row, query_id, status = detail
-    if (type(row) is not int or row < 1 or not isinstance(query_id, str)
-            or (status is not None and (type(status) is not int or not 100 <= status <= 599))):
-        return None
-    return Diagnostic(source, "request failed", row=row, query_id=query_id, http_status=status)
 
 
 def item_key(kind, item_id):
