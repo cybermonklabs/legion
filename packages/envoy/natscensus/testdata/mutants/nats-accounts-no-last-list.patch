@@ -1,0 +1,14 @@
+# nats-accounts-no-last-list: a server that takes another file after its accounts were read is not noticed.
+# package: ./natscensus/
+# must fail: TestLiveAccountsAreReadWithWhatEachServerNamedAroundThem
+--- a/packages/envoy/natscensus/accounts.go
++++ b/packages/envoy/natscensus/accounts.go
+@@ -81,7 +81,7 @@
+ 		case p.twice:
+ 			read[i] = ServerAccounts{}
+ 		case ok && !p.identity.Equal(read[i].Before):
+-			read[i].After = p.identity
++			read[i].After = first[read[i].Name].identity
+ 		}
+ 	}
+ 	if err != nil {
