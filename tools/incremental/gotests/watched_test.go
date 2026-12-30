@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"cmp"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -1047,7 +1048,8 @@ func TestTheCacheCountsWhereTheGoCommandLooksElsewhere(t *testing.T) {
 	}
 }
 
-// What a go command does shows only as it runs. These scripts stand for other versions of it.
+// What a go command does shows only as it runs. These scripts stand for other versions of it, and what is known of the one here
+// is said of none of them.
 func TestWhatAGoCommandDoesInItsCacheIsFoundOut(t *testing.T) {
 	real, err := exec.LookPath("go")
 	if err != nil {
@@ -1073,22 +1075,34 @@ func TestWhatAGoCommandDoesInItsCacheIsFoundOut(t *testing.T) {
 			if err := os.WriteFile(command, []byte("#!/bin/sh\necho >> '"+runs+"'\n"+way.script+"\nexec '"+real+"' \"$@\"\n"), 0o755); err != nil {
 				t.Fatal(err)
 			}
-			got, err := prove(t.Context(), command, settings["GOROOT"], "proof "+way.name)
-			if why := fmt.Sprint(err); got != way.want || (err == nil) != (way.why == "") || !strings.Contains(why, way.why) {
-				t.Errorf("found %+v and the error %v, want %+v and %q", got, err, way.want, way.why)
-			}
 			if way.why != "" {
+				if got, err := prove(t.Context(), command, settings["GOROOT"], "proof "+way.name); got != way.want || err == nil || !strings.Contains(err.Error(), way.why) {
+					t.Errorf("found %+v and the error %v, want %+v and %q", got, err, way.want, way.why)
+				}
 				return
 			}
-			// What was found once is not looked for again.
+			name, err := proofOf(command)
+			if err != nil {
+				t.Fatal(err)
+			}
 			keep, before := t.TempDir(), 0
+			proven(t, keep)
+			// What was found once is not looked for again.
 			for range 2 {
 				if does := new(proofs).looks(t.Context(), command, settings["GOROOT"], keep); does != way.want.Results {
 					t.Errorf("it looks: %t, want %t", does, way.want.Results)
 				}
+				var got proof
+				data, _ := os.ReadFile(filepath.Join(keep, name))
+				if err := json.Unmarshal(data, &got); err != nil || got != way.want {
+					t.Errorf("found %+v and the error %v, want %+v", got, err, way.want)
+				}
 				said, err := os.ReadFile(runs)
-				if err != nil || before != 0 && len(said) != before {
-					t.Errorf("the go command ran again: %v", err)
+				if err != nil {
+					t.Fatalf("this go command never ran, so what was found is of another one: %v", err)
+				}
+				if before != 0 && len(said) != before {
+					t.Error("the go command ran again")
 				}
 				before = len(said)
 			}
