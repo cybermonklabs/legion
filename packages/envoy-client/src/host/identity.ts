@@ -222,6 +222,10 @@ export function completionEffectTime(completion: ProjectedCompletion): number | 
   }
 }
 
+export function isHeldElsewhere(outcome: RecordedOutcome): boolean {
+  return outcome.kind === "passed-over" && outcome.heldElsewhere === true;
+}
+
 export function heldOf(completion: ProjectedCompletion): Held {
   const { identity, outcome } = completion;
   const seenAt = completionEffectTime(completion);
@@ -230,7 +234,7 @@ export function heldOf(completion: ProjectedCompletion): Held {
   return {
     ...held,
     mode: identity.person?.mode,
-    silent: outcome.heldElsewhere ?? held.silent,
+    silent: isHeldElsewhere(outcome) || held.silent,
   };
 }
 

@@ -227,8 +227,11 @@ export function sharedToolCall(
   return { args, name, thread }
 }
 
-const STANDBY_NOTE =
-  "another of this codex process's plugin servers serves its Envoy session, because Codex starts one server per thread and one of them owns the session; after /new, this thread's Envoy tools start once every server started before this one has exited, which for the previous thread's server is thread_unload_delay (60 s by default) after that thread went idle with no subscriber, and messages to this session arrive meanwhile; the dispatch tool works now"
+const NOT_STARTED_NOTE =
+  "this session's Envoy side starts once Codex records the session at its first prompt; a fork or an ephemeral session, which keeps no transcript, is never registered"
+
+const OTHER_THREAD_NOTE =
+  "this codex process serves one Envoy session at a time, and another of its threads is that session now; this thread's Envoy tools work again once a person has sent a prompt in it, and the dispatch tool works now"
 
 const OWNER_RECHECK_MS = 5_000
 
@@ -262,7 +265,7 @@ export function codexCardNotifier(
   deliver: (item: CodexInboxItem, deliveryKey?: string) => Promise<void>,
 ): ChannelNotifier {
   const give = async (
-    { content, eventId, dispatchMessageId, identity, status, cameByMove }: ChannelNotification,
+    { content, eventId, dispatchMessageId, identity, status, cameBy }: ChannelNotification,
     deliveryKey?: string,
   ): Promise<undefined> => {
     const item: CodexInboxItem = {
@@ -271,7 +274,7 @@ export function codexCardNotifier(
       ...(dispatchMessageId === undefined ? {} : { cardDispatchMessageId: dispatchMessageId }),
       ...(identity === undefined ? {} : { cardIdentity: identity }),
       ...(status === true ? { status } : {}),
-      ...(cameByMove === true ? { cameByMove } : {}),
+      ...(cameBy === undefined ? {} : { cameBy }),
     }
     await deliver(item, deliveryKey)
   }
@@ -806,7 +809,15 @@ async function serveCodex(): Promise<void> {
   const codexStarted = processStartedLater(codexPid)
   const observedCodexStart = observe(codexStarted, stopped)
   let legacy: CodexThreadRuntime | undefined
-  let notReady = "this session's Envoy side starts at its first prompt"
+  let isOwner = false
+  const callServed = async (
+    thread: string | undefined,
+    name: string,
+    args: unknown,
+  ): Promise<unknown> => {
+    if (legacy === undefined) throw new Error(`Envoy is not ready: ${NOT_STARTED_NOTE}`)
+    return await legacy.call(name, args, thread)
+  }
   const serverStderr = gatedStderr(() => stopping.signal.aborted)
   const warn = (text: string): void => serverStderr(`envoy-channel: ${text}\n`)
   const options = await codexRuntimeOptions(process.cwd(), codexPid, warn)
@@ -816,6 +827,7 @@ async function serveCodex(): Promise<void> {
   const serversDirectory = codexServersDirectory(stateDirectory, codexPid)
   let self: CodexServerEntry | undefined
   let recheck: ReturnType<typeof setInterval> | undefined
+  let closeTools: (() => Promise<void>) | undefined
   const endedNow = (sessionId: string): Promise<boolean> =>
     sessionEnded(codexEndedFile(stateDirectory, codexPid, sessionId))
   const within = async <T>(
@@ -862,7 +874,7 @@ async function serveCodex(): Promise<void> {
         `Envoy is off in this Codex: ${options.podRefusal}; its dispatch tool still works`,
       )
     }
-    if (await within(sharedness, signal)) {
+    if ((await within(sharedness, signal)) || !isOwner) {
       return mcpResult(
         await callSharedCodexTool(
           serversDirectory,
@@ -871,8 +883,7 @@ async function serveCodex(): Promise<void> {
         ),
       )
     }
-    if (legacy === undefined) throw new Error(`Envoy is not ready: ${notReady}`)
-    return mcpResult(await legacy.call(name, args))
+    return mcpResult(await callServed(thread, name, args))
   })
 
   const toolContext: DispatchToolContext = {
@@ -900,7 +911,6 @@ async function serveCodex(): Promise<void> {
       }
       return
     }
-    notReady = STANDBY_NOTE
     const owning = await waitForOwnership(
       serversDirectory,
       process.pid,
@@ -914,8 +924,7 @@ async function serveCodex(): Promise<void> {
       warn,
     )
     if (owning === undefined) return
-    notReady =
-      "this session's Envoy side starts once Codex records the session at its first prompt; a fork or an ephemeral session, which keeps no transcript, is never registered"
+    isOwner = true
     const owned = owning
     recheck = setInterval(() => {
       void stillOwner(serversDirectory, owned).then(
@@ -934,6 +943,14 @@ async function serveCodex(): Promise<void> {
     if (shared) {
       await runSharedCodexOwner(serversDirectory, owning, options, stopping.signal)
     } else {
+      closeTools = await serveSharedCodexTools(serversDirectory, owning, ({ thread, name, args }) =>
+        callServed(thread, name, args),
+      ).catch((error: unknown) => {
+        warn(
+          `the Envoy tools of this codex process's other threads do not work: ${messageFor(error)}`,
+        )
+        return undefined
+      })
       while (!stopped()) {
         const record = await waitForRecord(
           recordFile,
@@ -960,6 +977,7 @@ async function serveCodex(): Promise<void> {
     void beginStop()
     clearInterval(recheck)
     process.stdin.off("end", stop)
+    await closeTools?.().catch(() => undefined)
     if (self !== undefined) await unregisterServer(serversDirectory, self).catch(() => undefined)
     await server.close().catch(() => undefined)
   }
@@ -1197,7 +1215,7 @@ interface CodexRuntimeOptions {
 interface CodexThreadRuntime {
   readonly done: Promise<void>
   readonly stop: (retainRegistration?: () => Promise<boolean>) => void
-  readonly call: (tool: string, args: unknown) => Promise<unknown>
+  readonly call: (tool: string, args: unknown, thread?: string) => Promise<unknown>
 }
 
 async function runSharedCodexOwner(
@@ -2084,6 +2102,7 @@ function startCodexThreadRuntime(
 
     moveTo = (next) => {
       if (stopping.signal.aborted) return
+      if ("off" in envoy.inbound) id.set(next.session_id)
       stream?.rebind(next.session_id)
       follow(next.session_id, next.transcript_path, next.codex_home)
       void codexDelivery.rebind(recordEnded).catch((error: unknown) => warn(messageFor(error)))
@@ -2314,11 +2333,17 @@ function startCodexThreadRuntime(
   return {
     done,
     stop,
-    async call(tool, args) {
+    async call(tool, args, thread) {
       if (stopping.signal.aborted)
         throw new Error("Envoy is not ready: the calling Codex thread has no active session")
       await requireActive()
+      if (thread !== undefined && thread !== record.session_id) {
+        throw new Error(`Envoy is not ready: ${OTHER_THREAD_NOTE}`)
+      }
       if (runtime === undefined) throw new Error(`Envoy is not ready: ${notReady}`)
+      if (runtime.identity.id !== (podSession ?? record.session_id)) {
+        throw new Error("Envoy is not ready: the calling Codex thread is starting")
+      }
       return executeEnvoyTool(runtime, tool, args)
     },
   }

@@ -565,7 +565,7 @@ its log names the file.
   its record, its own marker and every registration file remain untouched.
 - In a process of its own, `/new` switches to the new thread's transcript and inbox at its first prompt.
   Outside a registered pod it also moves the Envoy registration to the new thread's id.
-  The new thread can receive messages while its MCP server waits for ownership; its Envoy tools become available when its MCP server takes over.
+  The new thread can receive messages while its MCP server waits for ownership; its Envoy tools work at once, since that server passes each call to the one that owns the registration.
   `/fork` does the same, and the fork goes on with the followed topics where its rollout names the session that Envoy served as its source, directly or through forks that had no prompt.
   A fork of another session that only stood on the screen follows none of them.
   Codex runs no `SessionStart` hook when `/resume` goes back to a thread that it still holds, which it does for `thread_unload_delay_secs` after the thread was left.

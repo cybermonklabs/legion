@@ -5,6 +5,7 @@ import { basename, join } from "node:path"
 import { hasErrnoCode, messageFor } from "@legion/envoy-client/errors"
 import { type HandledIdentity, HandledIdentitySchema } from "@legion/envoy-client/host/identity"
 import { z } from "zod"
+import type { CameBy } from "../came-by-move"
 import { readKeptFile, readKeptFileSync } from "../kept-file"
 import { writeAtomicStateFile } from "../session-state"
 import { recordTakenMessage, type TakenMessage } from "../taken-messages"
@@ -22,7 +23,7 @@ export interface CodexInboxItem {
   readonly cardIdentity?: HandledIdentity
   /** True for a status line, which only a hook takes and no sweep queues. */
   readonly status?: true
-  readonly cameByMove?: true
+  readonly cameBy?: CameBy
 }
 
 export const itemIdentity = ({

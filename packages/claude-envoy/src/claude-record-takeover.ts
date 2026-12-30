@@ -44,6 +44,7 @@ import {
 import {
   firstAttempts,
   readOlderUserTurnState,
+  splitAttemptKey,
   type UserTurnStateFile,
   userTurnStateFile,
 } from "./user-turn-state"
@@ -296,8 +297,7 @@ export async function takeOverClaudeRecords(options: {
     const attempts = new Map<string, { readonly id: string; readonly attempt: number }>()
     const firstAttempt = firstAttempts(turns.handled, commandStates.keys())
     for (const key of new Set([...turns.handled, ...commandStates.keys()])) {
-      const end = key.lastIndexOf("#")
-      attempts.set(key, { id: key.slice(0, end), attempt: Number(key.slice(end + 1)) })
+      attempts.set(key, splitAttemptKey(key))
     }
     const olderPeople = [...attempts.values()].flatMap(({ id, attempt }) =>
       (["aside", "steer"] as const).map((mode) => personIdentity(binding, id, attempt, mode)),

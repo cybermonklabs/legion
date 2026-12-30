@@ -5,6 +5,7 @@ import type { HandledIdentity } from "@legion/envoy-client/host/identity"
 import { createStoreHold, type StoreHold } from "@legion/envoy-client/host/record-delivery"
 import type { HostRead, Unavailable } from "@legion/envoy-client/host/records"
 import type { RecordsOutage } from "@legion/envoy-client/host/records-outage"
+import { type CameBy, isMovedFrom } from "../came-by-move"
 import { untilAborted } from "../claude-record-delivery"
 import { HeldElsewhereError } from "../held-elsewhere"
 import { StartupDeferral } from "../startup-deferral"
@@ -365,8 +366,13 @@ export function codexTakes(options: CodexTakeOptions): CodexTakes {
     }
   }
 
-  const settleBefore = async (identity: HandledIdentity, help: SettleHelp): Promise<void> => {
-    for (const { sessionId, leftAt } of await sessionsBefore(identity.sessionId, help)) {
+  const settleBefore = async (
+    identity: HandledIdentity,
+    by: CameBy,
+    help: SettleHelp,
+  ): Promise<void> => {
+    for (const { sessionId, leftAt, role } of await sessionsBefore(identity.sessionId, help)) {
+      if (!isMovedFrom(role, by)) continue
       await settleIn({ ...identity, sessionId }, sessionId, leftAt, help).finally(() =>
         unanswered.get(sessionId)?.waits.delete(help),
       )
@@ -477,9 +483,10 @@ export function codexTakes(options: CodexTakeOptions): CodexTakes {
             ? { kind: "join", held: { ...held, item } }
             : own
         }
-        const mayRepeat =
-          item.cameByMove === true && !options.standing().isPod && identity.source !== "envoy"
-        if (own.kind === "give" && mayRepeat) await settleBefore(identity, help)
+        const { cameBy } = item
+        const isAsked =
+          cameBy !== undefined && !options.standing().isPod && identity.source !== "envoy"
+        if (own.kind === "give" && isAsked) await settleBefore(identity, cameBy, help)
         return own
       }).finally(() => isRead(help))
       outage.waits(settled)

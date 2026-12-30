@@ -277,11 +277,13 @@ export function codexWhereabouts(places: CodexPlaces): CodexWhereabouts {
           inputs,
           (input) => ({ digest: inputDigest(input.text), clientId: input.clientId }),
         )
-        const isUndated = ({ clientId: id, text }: QueuedInput): boolean =>
-          (id === undefined || uuidV7Time(id) === undefined) && inputDigest(text) === held.digest
+        const isUndatedCard = ({ clientId: id, text }: QueuedInput): boolean =>
+          trace.identity.person === undefined &&
+          (id === undefined || uuidV7Time(id) === undefined) &&
+          inputDigest(text) === held.digest
         const own =
           inputs.find((input) => claims.get(input)?.id === held.id) ??
-          inputs.find((input) => !claims.has(input) && isUndated(input))
+          inputs.find((input) => !claims.has(input) && isUndatedCard(input))
         if (own !== undefined) trace.queued = own
       }
     },

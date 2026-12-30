@@ -151,6 +151,7 @@ import { name as packageName, version as packageVersion } from "../package.json"
 import { CARD_HEAD, pluginWords } from "./agent-stream-claude"
 import { type AgentStreamRunner, startAgentStream } from "./agent-stream-runner"
 import { rememberBoundedEntry } from "./bounded-set"
+import type { CameBy } from "./came-by-move"
 import {
   admittingMoves,
   channelReopener,
@@ -358,7 +359,7 @@ interface ChannelNotificationOf<Block> {
   readonly carried?: string
   readonly inputUuid?: string
   readonly repeats?: string
-  readonly cameByMove?: true
+  readonly cameBy?: CameBy
   readonly mayWrite?: () => Promise<void>
 }
 
@@ -1141,7 +1142,11 @@ type HostRecordsOptions =
             readonly open: OpenHostRecords
             readonly file: (sessionId: string) => string
             readonly isLost?: NonNullable<ClaudeRecordRuntimeOptions["isLost"]>
-            readonly leaves?: (previous: string, next: string) => Promise<void>
+            readonly leaves?: (
+              previous: string,
+              next: string,
+              role: string | undefined,
+            ) => Promise<void>
           }
       readonly router?: BuildRouter<UserTurnRouter, [records: ClaudeRecordRuntime]>
     }
@@ -2685,10 +2690,8 @@ function installChannelSetup<Host extends object, Mod>(
     sessionStderr,
   }) ?? { turnStopLifetime: undefined, turnStop: undefined }
   const turnStop = recordedTurnStop({ options, vars, stopHost })
-  const showNotice = (content: string, addressed?: string): Promise<void> =>
-    vars.shuttingDown ? Promise.resolve() : delivery.notice(content, addressed)
-  const noticeOnceRead = async (notice: string, addressed: string): Promise<void> => {
-    for (;;) {
+  const showNotice = async (notice: string, addressed?: string): Promise<void> => {
+    while (!vars.shuttingDown) {
       try {
         return await delivery.notice(notice, addressed)
       } catch (error) {
@@ -2700,7 +2703,7 @@ function installChannelSetup<Host extends object, Mod>(
   const tell: TellSession = (notice, addressed) => {
     if (vars.shuttingDown || addressed !== identity.id) return
     const content = answerNotice(notice)
-    const telling = options.notifier.note?.(content) ?? noticeOnceRead(content, addressed)
+    const telling = options.notifier.note?.(content) ?? showNotice(content, addressed)
     telling.catch((error: unknown) => {
       sessionStderr(
         `envoy-channel: the session was not told of an answer that Dispatch did not store — ${messageFor(error)}\n`,
@@ -4131,7 +4134,7 @@ function installSessionAdoption(
     const previous = identity.id
     const { hostRecords } = options
     if (hostRecords !== undefined && "leaves" in hostRecords) {
-      await hostRecords.leaves?.(previous, next)
+      await hostRecords.leaves?.(previous, next, vars.heldRole)
     }
     const isFork = (await readForkedFrom(handoffFile, next)).includes(previous)
     const nextSubject = legacyAgentSubject(next)

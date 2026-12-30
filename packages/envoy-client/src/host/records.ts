@@ -90,7 +90,13 @@ export type DispatchAnswer = {
 };
 export type NoDisplayOutcome =
   | {
-      readonly kind: "refused" | "withdrawn" | "failed" | "passed-over";
+      readonly kind: "refused" | "withdrawn" | "failed";
+      readonly shown: false;
+      readonly reason: string;
+      readonly knownToDispatch?: true | undefined;
+    }
+  | {
+      readonly kind: "passed-over";
       readonly shown: false;
       readonly reason: string;
       readonly knownToDispatch?: true | undefined;
@@ -446,17 +452,25 @@ const answerOutcomes = [
       answer: DispatchAnswerSchema,
     })
     .passthrough(),
-  ...(["refused", "withdrawn", "failed", "passed-over"] as const).map((kind) =>
+  ...(["refused", "withdrawn", "failed"] as const).map((kind) =>
     z
       .object({
         kind: z.literal(kind),
         shown: z.literal(false),
         reason: z.string(),
         knownToDispatch: z.literal(true).optional(),
-        heldElsewhere: z.literal(true).optional(),
       })
       .passthrough()
   ),
+  z
+    .object({
+      kind: z.literal("passed-over"),
+      shown: z.literal(false),
+      reason: z.string(),
+      knownToDispatch: z.literal(true).optional(),
+      heldElsewhere: z.literal(true).optional(),
+    })
+    .passthrough(),
 ] as const;
 export const ConfirmedOutcomeSchema = z.union([
   z

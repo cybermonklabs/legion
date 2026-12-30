@@ -187,8 +187,10 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   A whole file of another session, or one with a record that only a newer release can read, gets no such advice.
   A message that waits for such a place, for Codex or for the server's own next look lets later mail pass after about ten seconds at the longest.
   `codex queue` tells nobody the client ID of the entry that it makes, so the server knows that entry by its words and the time in its ID.
+  An entry whose ID tells no time counts by its words for a card alone, since a card carries marks and a person can have typed the same words.
   A session that goes on after `/new` or `/resume` outside a pod asks the same about each session that it left in the last 72 hours, but only about what that session had when it was left: what it showed, or what Codex already held for it, does not show in the new one.
-  It asks only about mail that came to it by the move: what the plugin handed on, a role's mail, and mail that the listener handed over with the role (`src/came-by-move.ts`).
+  It asks only about mail that came to it by the move: what the plugin handed on, mail to the session that was left, and the mail of the role that this session held then (`src/came-by-move.ts`).
+  The mail of a role that it claims by itself later is its own.
   Mail that is its own from the start, such as a post on a topic that both sessions follow, shows in each of them.
   A session before that cannot be read holds the new one's mail for a minute at most, and the log names it.
   An older thread of a pod's own session has no such limit, since its messages are this session's own.
@@ -220,6 +222,7 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   It goes back at once when the hook ended without the second note, since Codex takes a hook's output only after exit code 0.
   After a finished hook it goes back once that Codex process has ended or has left the thread, or once that same turn has ended and the `tool_use_id` stands in a call row of the rollout.
   With a shared app server the note also names the load of the thread, since such a server ends a load and not a process.
+  A turn that a move or a kill left open has ended too, once the thread has begun another turn, also in a later rollout.
   In code mode a tool inside a script stands in no call row and can outlive its turn, so there the card goes back once the turn has ended and the note is ten minutes old, which is Codex's default limit for a hook.
   A server that starts again leaves such a card with its hook too: the card that comes again waits for that take, and does not enter the inbox a second time.
   The notes of a take go once the message has its row, or once it goes back.

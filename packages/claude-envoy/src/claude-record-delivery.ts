@@ -26,6 +26,7 @@ import {
   type HandledIdentity,
   type Held,
   heldAs,
+  isHeldElsewhere,
   isSameMessage,
   joins,
   type PersonIdentity,
@@ -84,7 +85,7 @@ import {
 } from "@legion/pi-shared/stop-told"
 import { type ModEvent, WITHDRAWABLE_MESSAGE_LIMIT } from "../hooks/mod-protocol"
 import { rememberBoundedEntry } from "./bounded-set"
-import { cameByMove } from "./came-by-move"
+import { cameBy } from "./came-by-move"
 import { awaitsRow } from "./claude-host-records"
 import type {
   ChannelDeliveryPath,
@@ -954,7 +955,7 @@ export function createClaudeRecordDelivery(
       const target = rendered.delivery
       const candidate = isUserTurnCandidate(rendered) ? rendered.delivery : undefined
       const passedOver = late === true && target?.mode === "btw"
-      const isMoved = cameByMove(rendered, frame, identity.sessionId)
+      const by = cameBy(rendered, frame, identity.sessionId)
       const check = (): void => {
         if (!(isAnswered || lifetime.isOpen()) || recipient !== input.identity.id) {
           throw new DeliveryVisitEndedError()
@@ -1272,7 +1273,7 @@ export function createClaudeRecordDelivery(
           ...(isTargetedPost(target) && whole.payloadShownAsText === undefined
             ? { dispatchMessageId: target.id }
             : {}),
-          ...(isMoved ? { cameByMove: true } : {}),
+          ...(by === undefined ? {} : { cameBy: by }),
         }
         const written = await guard(async () => {
           start()
@@ -1548,10 +1549,10 @@ export function createClaudeRecordDelivery(
             if (!(error instanceof UnpreparedDeliveryError)) throw error
           }
           const isOfMovedCopy =
-            !isMoved &&
+            by === undefined &&
             identity.silent !== true &&
-            outcome?.kind === "passed-over" &&
-            outcome.heldElsewhere === true
+            outcome !== undefined &&
+            isHeldElsewhere(outcome)
           if (outcome === undefined || isOfMovedCopy) {
             if (entry !== undefined) people.add(entry)
             prepared = await prepare()

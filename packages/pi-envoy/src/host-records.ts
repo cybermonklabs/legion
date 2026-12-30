@@ -265,6 +265,9 @@ interface WrittenBatch {
 export function createEntryRecords(host: RecordHost, manager: SessionManager): EntryRecords {
   const sessionId = manager.getSessionId();
   const binding: Binding = { sessionId, journalId: sessionId };
+  const header = manager.getHeader?.();
+  const forkedAt =
+    header?.parentSession === undefined ? Number.NaN : Date.parse(header.timestamp ?? "");
   const saving = new Set<string>();
   const written = new Map<string, WrittenBatch>();
   const taken = new Set<string>();
@@ -347,7 +350,10 @@ export function createEntryRecords(host: RecordHost, manager: SessionManager): E
       ) {
         into.olderEntries += 1;
         const writer = stringField(field(entry, "data"), "session_id");
-        if (writer !== undefined && writer !== binding.sessionId) into.olderCopiedThrough = ordinal;
+        const isCopied =
+          (writer !== undefined && writer !== binding.sessionId) ||
+          Date.parse(stringField(entry, "timestamp") ?? "") < forkedAt;
+        if (isCopied) into.olderCopiedThrough = ordinal;
       }
       return;
     }

@@ -161,7 +161,7 @@ export function waitingAnswerNotice(
   return [
     ...reason,
     quotedAnswer(words.held, result),
-    "This session sends the same text again until Dispatch stores it. Do not send it yourself.",
+    "While this session runs, it sends the same text again until Dispatch stores it. Do not send it yourself.",
   ].join("\n");
 }
 

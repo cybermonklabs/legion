@@ -22,6 +22,8 @@ import {
   HOOK_CONTEXT_MAX_BYTES,
   inboxContext,
   inboxDeliveries,
+  noteHookFinished,
+  noteHookTake,
   putInbox,
   readWaiting,
   recordQueued,
@@ -333,6 +335,24 @@ test("a denied hook index gives every item back through the taker's own way", as
   rmSync(join(directory, "contexts"))
   expect((await takeInbox(directory, "hook")).map(({ name }) => name)).toEqual(names)
   expect(await takeInbox(directory, "hook")).toEqual([])
+})
+
+test("an item that a hook gives back leaves no note of that hook's end", async () => {
+  const directory = join(scratch(), "inbox")
+  const name = await putInbox(directory, person("first"))
+  const ran = { pid: process.pid, started: "now" }
+  await noteHookTake(directory, name, {
+    id: "hook",
+    hook: ran,
+    codex: ran,
+    turnId: "turn",
+    toolUseId: null,
+  })
+  await takeInbox(directory, "hook")
+  await noteHookFinished(directory, "hook")
+  retryHookTake(directory, name)
+  expect(await readdir(join(directory, "finished"))).toEqual([])
+  expect(await readdir(join(directory, "waiting"))).toEqual([name])
 })
 
 test.each([false, true])(
