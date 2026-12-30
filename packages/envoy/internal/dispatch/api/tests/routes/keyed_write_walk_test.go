@@ -964,6 +964,14 @@ func keyedColumns(t *testing.T, database *store.Store) (map[keyedColumn]keyedCol
 }
 
 // keyedReads keeps what the last read of a database found, so the next one reads only the tables written since.
+// A migration writes 65,536 slots with touched = 0, and reading them all takes most of the time of a
+// state. The rows of a state are the touched slots and one row that counts every slot.
+const (
+	keyedSlots    = "search_upkeep_window_slots"
+	keyedSlotRows = `(select to_jsonb(s) as written from search_upkeep_window_slots s where s.touched <> 0
+		union all select jsonb_build_object('slots', count(*)) from search_upkeep_window_slots) t`
+)
+
 type keyedReads struct {
 	database *store.Store
 	marking  string
@@ -996,11 +1004,14 @@ func (reads *keyedReads) refresh(t *testing.T) {
 		if reads.marks[table] == marks[table] {
 			continue
 		}
-		value := "to_jsonb(t)"
-		if table == "events" || table == "message_deliveries" || table == "comment_deliveries" || table == "delivery_intents" {
+		value, from := "to_jsonb(t)", apitest.DatabaseFingerprintRows(table)
+		switch table {
+		case "events", "message_deliveries", "comment_deliveries", "delivery_intents":
 			value = "t.written"
+		case keyedSlots:
+			value, from = "t.written", keyedSlotRows
 		}
-		parts = append(parts, "select '"+table+"'::text, coalesce(array_agg(("+value+")::text order by ("+value+")::text), '{}'::text[]) from "+apitest.DatabaseFingerprintRows(table))
+		parts = append(parts, "select '"+table+"'::text, coalesce(array_agg(("+value+")::text order by ("+value+")::text), '{}'::text[]) from "+from)
 	}
 	if len(parts) == 0 {
 		return
@@ -1039,8 +1050,12 @@ func (reads *keyedReads) open(t *testing.T) {
 	}
 	parts := make([]string, len(tables))
 	for index, table := range tables {
+		read := ""
+		if table == keyedSlots {
+			read = " filter (where t.touched <> 0)"
+		}
 		// A write gives its row a new place or a new transaction, so an equal mark means equal rows.
-		parts[index] = "select '" + table + "'::text, count(*) || ' ' || coalesce(sum(hashtextextended(concat_ws(' ', t.tableoid, t.ctid, t.xmin), 0)), 0) from " +
+		parts[index] = "select '" + table + "'::text, count(*) || ' ' || coalesce(sum(hashtextextended(concat_ws(' ', t.tableoid, t.ctid, t.xmin), 0))" + read + ", 0) from " +
 			pgx.Identifier{table}.Sanitize() + " t"
 	}
 	reads.marking = strings.Join(parts, " union all ")
