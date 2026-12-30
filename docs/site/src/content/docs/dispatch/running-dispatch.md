@@ -513,7 +513,13 @@ To reconnect to a run's events, send `Last-Event-ID` on `GET /api/v2/going-runs/
 The maintenance sweep removes a conversation seven days after its newest run starts.
 It stops a run whose worker lease and remaining working time have expired.
 The server logs each terminal transition committed by the run store with `aid` set to `bar-run`.
-A build with no command-bar worker leaves new runs queued; the short-answer model does not take them.
+
+A server in the `api` role takes each queued run.
+For a run whose `line` is `do` or not set, it plans the change, waits for the person's approval, makes the approved changes and reverses them on request.
+A run whose `line` is `ask` or `file` gets one reply, which says that this service only makes changes.
+The server needs both the decision model below and the model group of [the command bar's card](#the-command-bars-card), which writes the titles of new issues.
+`GET /api/v1/going/capability` answers `can_change: true` when both are set; without either one, new runs stay queued.
+One server works on at most four runs at a time and three minutes on each, and a server that stops leaves its runs for another to finish.
 
 For typed worker decisions, set `DISPATCH_DECISION_MODEL` to a measured System One model, `DISPATCH_DECISION_MODEL_ENDPOINT` to its HTTPS base URL, and `DISPATCH_DECISION_MODEL_TOKEN_FILE` to the file mounted for Dispatch.
 Keep this file out of the worker's environment.

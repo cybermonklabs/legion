@@ -27,9 +27,11 @@ var EdgeFamiliesForTest = edgeFamilies
 
 var ErrGoingRunGoneForTest = errGoingRunGone
 
-const GoingCallSlotsForTest = goingCallSlots
+const GoingCallSlotsForTest = core.GoingCallSlots
 
 type GoingCancellationForTest = goingCancellation
+
+type GoingCapabilityForTest = goingCapability
 
 type GoingCatalogueBodyForTest = goingCatalogueBody
 
