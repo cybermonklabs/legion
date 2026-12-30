@@ -16,6 +16,7 @@ import {
   createProject,
   deleteArtifact,
   devSignInPath,
+  editAsk,
   getAsk,
   getIssue,
   getIssueEvents,
@@ -1290,3 +1291,71 @@ test("a long word in an upload's refusal stays inside its line on a phone's widt
     await alice.close();
   }
 });
+
+for (const story of ["never saved, then edited", "saved"] as const) {
+  test(`trial: an answer whose first send was ${story} and whose second was refused`, async ({
+    browser,
+  }) => {
+    await createProject({ key: "KWT", name: "Trial" });
+    const issue = await createIssue({ project: "KWT", title: "A trial" });
+    const ask = await createAsk(
+      issue.key,
+      { options: [{ label: "Ship" }, { label: "Hold" }], question: "Ship it?" },
+      agent
+    );
+    const alice = await asUser(browser, "alice");
+    try {
+      const page = await alice.newPage();
+      const keys: (string | undefined)[] = [];
+      const answers: string[] = [];
+      await page.route(`**/api/v1/asks/${ask.id}/answer`, async (route) => {
+        keys.push(route.request().headers()["idempotency-key"]?.slice(-4));
+        if (keys.length === 1) {
+          if (story === "saved") answers.push(String((await route.fetch()).status()));
+          return route.abort("connectionreset");
+        }
+        if (keys.length === 2) {
+          return route.fulfill({
+            contentType: "application/json",
+            json: { code: "FORBIDDEN", error: "This attempt was forbidden" },
+            status: 403,
+          });
+        }
+        const real = await route.fetch();
+        answers.push(`${real.status()} ${await real.text()}`.slice(0, 200));
+        return route.fulfill({ response: real });
+      });
+      await page.goto(`/issues/${issue.key}/conversation`);
+      const card = page.getByRole("region", { name: "Conversation" }).getByTestId(`ask-${ask.id}`);
+      await card.getByRole("radio", { name: "Ship" }).check();
+      await card.getByRole("button", { exact: true, name: "Answer" }).click();
+      const alert = card.getByRole("alert");
+      await expect(alert).toContainText("it may have been saved", { timeout: 20_000 });
+      if (story === "saved") {
+        await expect(card).toContainText(/Answered by alice/);
+        await expect(alert).toHaveText(
+          "Dispatch has not confirmed your answer: it may have been saved. The question has closed, and the record above shows how."
+        );
+        await expect(card.getByRole("button", { name: "Retry" })).toHaveCount(0);
+      } else {
+        await expect(alert).toContainText("With a Retry, it can be saved twice.");
+        await editAsk(ask.id, { question: "Ship it on Friday?" }, agent);
+        await alert.getByRole("button", { name: "Retry" }).click();
+        await expect(alert).toHaveText(
+          "Dispatch has not confirmed your answer: it may have been saved. The last try was not saved, because the question changed.",
+          { timeout: 20_000 }
+        );
+        await expect(card.getByRole("button", { name: "Retry" })).toHaveCount(0);
+        await card.getByRole("radio", { name: "Ship" }).check();
+        await card.getByRole("button", { exact: true, name: "Answer" }).click();
+        await expect(card).toContainText(/Answered by alice/);
+        await expect(alert).toHaveCount(0);
+      }
+      const events = await eventsOf(issue.key, "ask.answered");
+      console.log("TRIAL", story, JSON.stringify({ answers, events: events.length, keys }));
+      expect(events).toHaveLength(1);
+    } finally {
+      await alice.close();
+    }
+  });
+}
