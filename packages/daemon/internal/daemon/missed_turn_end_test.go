@@ -24,14 +24,38 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-const lostEndHarness = `dir=$LEGION_TEST_HARNESS
-answer() { printf '{"type":"response","id":"%s","command":"%s","success":true%s}\n' "$1" "$2" "$3"; }
-(
-	until [ -e "$dir/start" ]; do sleep 0.02; done
+const lostEndTurn = `
+	await start
 	printf '{"type":"agent_start"}\n'
-	until [ -e "$dir/end" ]; do sleep 0.02; done
+	await end
 	printf '{"type":"agent_end"}\n'
-) &
+`
+
+const retriedTurn = `
+	await start
+	printf '{"type":"agent_start"}\n'
+	await agent-end
+	printf '{"type":"agent_end","messages":[],"isTerminal":false,"yielded":false}\n'
+	printf '{"type":"agent_start"}\n'
+	printf '{"type":"tool_execution_start","toolCallId":"in-the-retry","toolName":"read","args":{}}\n'
+	await end
+	cp "$dir/stdin" "$dir/stdin-before-the-end"
+	printf '{"type":"agent_end","messages":[],"isTerminal":true,"yielded":true}\n'
+`
+
+const waitingTurn = `
+	await start
+	printf '{"type":"agent_start"}\n'
+	await agent-end
+	printf '{"type":"agent_end","messages":[],"isTerminal":false,"yielded":true,"awaitingAsyncWork":true}\n'
+`
+
+func turnHarness(turn string) string {
+	return `dir=$LEGION_TEST_HARNESS
+: >"$dir/stdin"
+answer() { printf '{"type":"response","id":"%s","command":"%s","success":true%s}\n' "$1" "$2" "$3"; }
+await() { until [ -e "$dir/$1" ]; do [ -d "$dir" ] || exit; sleep 0.02; done; }
+(` + turn + `) &
 while IFS= read -r line; do
 	printf '%s\n' "$line" >>"$dir/stdin"
 	id=$(printf '%s\n' "$line" | sed -n 's/.*"id":"\([^"]*\)".*/\1/p')
@@ -44,6 +68,7 @@ while IFS= read -r line; do
 		answer "$id" get_state ",\"data\":{\"isStreaming\":$streaming}" ;;
 	esac
 done`
+}
 
 const lostEndBound = 20 * time.Second
 
@@ -60,7 +85,7 @@ func TestATaskHeldByATurnEndTheSocketLostReachesItsWorkerOnceTheShimReconnects(t
 
 	relay := newLostEndRelay(t, rec.address)
 	harness := t.TempDir()
-	shimLog := runLostEndShim(t, relay.address, lastLaunch(t, rt, token).BootToken, harness)
+	shimLog := runTurnShim(t, relay.address, lastLaunch(t, rt, token).BootToken, harness, lostEndTurn)
 	testwait.Eventually(t, "the shim's hello to reach the claim's machine", func() bool {
 		return claimHeldIn(d.claim(token), supervise.StateShimConnected, d.stored(token))
 	})
@@ -80,16 +105,16 @@ func TestATaskHeldByATurnEndTheSocketLostReachesItsWorkerOnceTheShimReconnects(t
 		return held.Pending != nil
 	})
 	task := held.Pending.ID
-	if !held.InTurn || held.Pending.DeliveredAt != nil || harnessPrompted(t, harness, task) {
+	if !held.InTurn || held.Pending.DeliveredAt != nil || harnessPrompted(t, harness, "stdin", task) {
 		t.Fatalf("the claim is %s (inTurn %t) holding %+v, and the agent read a prompt of it: %t; want the task held, unsent, behind the turn",
-			held.State, held.InTurn, held.Pending, harnessPrompted(t, harness, task))
+			held.State, held.InTurn, held.Pending, harnessPrompted(t, harness, "stdin", task))
 	}
 
 	dropped := relay.dropTurnEnd()
 	touchHarness(t, filepath.Join(harness, "end"))
 	link := testwait.Receive(t, "the relay to drop the turn's agent_end and cut its connection", dropped)
 
-	if !testwait.Holds(lostEndBound, testwait.Poll, func() bool { return harnessPrompted(t, harness, task) }) {
+	if !testwait.Holds(lostEndBound, testwait.Poll, func() bool { return harnessPrompted(t, harness, "stdin", task) }) {
 		c := d.claim(token)
 		lastEnd := "none"
 		if c.LastTurnEnd != nil {
@@ -108,7 +133,76 @@ func TestATaskHeldByATurnEndTheSocketLostReachesItsWorkerOnceTheShimReconnects(t
 	})
 }
 
-func runLostEndShim(t *testing.T, address, bootToken, harness string) *syncBuffer {
+func TestARetrysAgentEndLeavesTheTurnOpenAndTheTaskHeldBehindIt(t *testing.T) {
+	t.Parallel()
+	d, token, harness, task := taskHeldBehindATurn(t, retriedTurn)
+
+	touchHarness(t, filepath.Join(harness, "agent-end"))
+	testwait.Eventually(t, "the daemon to read the tool call that follows the retry's agent_end", func() bool {
+		step := d.claim(token).Step
+		return step != nil && step.CallID == "in-the-retry"
+	})
+	prompted := testwait.Holds(time.Second, testwait.Poll, func() bool { return harnessPrompted(t, harness, "stdin", task) })
+	if retried := d.claim(token); !retried.InTurn || retried.LastTurnEnd != nil || retried.Pending == nil || retried.Pending.DeliveredAt != nil || prompted {
+		t.Fatalf("while the agent retries the claim is %s (inTurn %t, last turn end %v) holding %+v, and the agent read a prompt of the task: %t; want the turn open and the task unsent",
+			retried.State, retried.InTurn, retried.LastTurnEnd, retried.Pending, prompted)
+	}
+
+	touchHarness(t, filepath.Join(harness, "end"))
+	testwait.Eventually(t, "the turn's own end to send the task", func() bool { return harnessPrompted(t, harness, "stdin", task) })
+	if harnessPrompted(t, harness, "stdin-before-the-end", task) {
+		t.Fatalf("the agent read the task %s before it sent the turn's own end", task)
+	}
+}
+
+func TestTheAgentEndOfAnAgentThatWaitsForABackgroundJobSendsTheHeldTask(t *testing.T) {
+	t.Parallel()
+	d, token, harness, task := taskHeldBehindATurn(t, waitingTurn)
+
+	touchHarness(t, filepath.Join(harness, "agent-end"))
+	if !testwait.Holds(lostEndBound, testwait.Poll, func() bool { return harnessPrompted(t, harness, "stdin", task) }) {
+		c := d.claim(token)
+		t.Fatalf("the task %s did not reach the agent within %s of the agent_end of an agent that waits for a background job: the claim is %s (inTurn %t) holding %+v",
+			task, lostEndBound, c.State, c.InTurn, c.Pending)
+	}
+}
+
+func taskHeldBehindATurn(t *testing.T, turn string) (d *daemon, token claim.Token, harness, task string) {
+	t.Helper()
+	cfg := testConfig(t)
+	rt := fake.NewRuntime()
+	rec := &built{}
+	d = startDaemonLogging(t, cfg, fakeRuntime(rt, rec), slog.New(slog.NewJSONHandler(&syncBuffer{}, nil)))
+	spawn := architect()
+	token = d.spawn(spawn)
+	admitIssue(t, cfg, spawn.Issue, claim.RoleArchitect, token)
+	harness = t.TempDir()
+	runTurnShim(t, rec.address, lastLaunch(t, rt, token).BootToken, harness, turn)
+	testwait.Eventually(t, "the shim's hello to reach the claim's machine", func() bool {
+		return claimHeldIn(d.claim(token), supervise.StateShimConnected, d.stored(token))
+	})
+	readyClaim(t, d, rt, token)
+
+	touchHarness(t, filepath.Join(harness, "start"))
+	testwait.Eventually(t, "the agent's own turn to start", func() bool {
+		return claimHeldIn(d.claim(token), supervise.StateWorking, nil)
+	})
+	if status, body := d.request(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/deliver",
+		api.DeliverRequest{Task: "the task held behind the turn"}, true); status != http.StatusOK {
+		t.Fatalf("deliver = %d; body %s", status, body)
+	}
+	var held api.OperatorClaim
+	testwait.Eventually(t, "the task to be held behind the turn", func() bool {
+		held = d.claim(token)
+		return held.Pending != nil
+	})
+	if !held.InTurn || held.Pending.DeliveredAt != nil || harnessPrompted(t, harness, "stdin", held.Pending.ID) {
+		t.Fatalf("the claim is %s (inTurn %t) holding %+v; want the task held, unsent, behind the turn", held.State, held.InTurn, held.Pending)
+	}
+	return d, token, harness, held.Pending.ID
+}
+
+func runTurnShim(t *testing.T, address, bootToken, harness, turn string) *syncBuffer {
 	t.Helper()
 	network, path, err := workershim.ParseAddress(address)
 	if err != nil {
@@ -121,7 +215,7 @@ func runLostEndShim(t *testing.T, address, bootToken, harness string) *syncBuffe
 		defer close(ended)
 		_, _ = workershim.Run(ctx, workershim.Config{
 			Network: network, Address: path, BootToken: bootToken,
-			Argv: []string{"/bin/sh", "-c", lostEndHarness},
+			Argv: []string{"/bin/sh", "-c", turnHarness(turn)},
 			Env:  append(os.Environ(), "LEGION_TEST_HARNESS="+harness),
 			Log:  log,
 		})
@@ -140,10 +234,10 @@ func touchHarness(t *testing.T, path string) {
 	}
 }
 
-func harnessPrompted(t *testing.T, harness, delivery string) bool {
+func harnessPrompted(t *testing.T, harness, input, delivery string) bool {
 	t.Helper()
-	body, err := os.ReadFile(filepath.Join(harness, "stdin"))
-	if err != nil && !os.IsNotExist(err) {
+	body, err := os.ReadFile(filepath.Join(harness, input))
+	if err != nil {
 		t.Fatal(err)
 	}
 	for line := range strings.Lines(string(body)) {
