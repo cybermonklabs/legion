@@ -1,4 +1,6 @@
 import { expect, test } from "bun:test";
+import { known, list, page, saveAll, STORED, withOptions } from "../../test/native/session-bench";
+import { heartbeatFence } from "../native/session";
 import { faultsOfOrder } from "../../test/native/session-orders/control-orders";
 
 const orders = [
@@ -42,6 +44,34 @@ const orders = [
     start: "the first page on its way",
     order: "the mailboxes are restored → a copy comes live → mail gets its late answer",
   },
+  {
+    name: "a read of a recovery goes as soon as its sign-in is stored",
+    start: "a read beside a lost list",
+    order: "a new connection takes the place of the old one → mail is answered with more",
+  },
+  {
+    name: "a live copy of another log keeps a put-off copy behind no gap of a new reading",
+    start: "a handled copy beside two open ones",
+    order: "the log are restored → the host puts off the newest → a copy comes live",
+  },
+  {
+    name: "a short wait that an older try hears does not shorten the pause of the newer one",
+    start: "idle",
+    order:
+      "the host changes a topic → fan-out stops reading → the log are restored → time passes → an older list is answered → time passes",
+  },
+  {
+    name: "a new connection ends no wait that the service has named",
+    start: "a marked whole-list retry",
+    order:
+      "fan-out stops reading → the log and the records are restored → an older list is answered → a new connection takes the place of the old one",
+  },
+  {
+    name: "a removal by the service ends no follow whose mark goes with a save that waits",
+    start: "a marked whole-list retry",
+    order:
+      "an older list is answered → the log and the records are restored → the host cannot save → list is answered late → the service takes a topic off → all is healed",
+  },
 ];
 
 for (const { name, start, order } of orders) {
@@ -57,4 +87,41 @@ test.failing("a lower list with the rights of before is stated again under the p
       "list is answered → the host names its whole list"
     )
   ).toEqual([]);
+});
+
+test("a changed whole list waits for the restored-topic notice save before signing in", () => {
+  const rig = withOptions({
+    changes: [],
+    isNew: false,
+    savedList: { at: { logId: "l1", listSeq: 10n }, topics: ["T"] },
+  })
+    .event({ kind: "up" })
+    .run()
+    .answer("list", { ...STORED, list: { ...list, list_seq: 11n, topics: ["T"] } })
+    .answer("mail", page());
+  saveAll(rig);
+  rig
+    .event({
+      kind: "heartbeat",
+      fence: heartbeatFence(rig.state),
+      mail: { ...known(), log_id: "l2", list_seq: null },
+    })
+    .run()
+    .answer("list", { status: "no_list" });
+  saveAll(rig);
+  rig
+    .event({ kind: "whole", words: [{ id: "t", topic: "T", kind: "follow", wasFollowed: true }] })
+    .run();
+  saveAll(rig);
+  const calls = rig.calls("list").length;
+  rig.answer("list", {
+    status: "changed",
+    context_id: "c",
+    list: { ...list, log_id: "l2", list_seq: 3n, topics: ["U"] },
+  });
+  const saved = rig.acts.filter((act) => act.kind === "save").at(-1);
+  expect(saved?.news.takenOn).toContainEqual({ topic: "T", reason: "changed_elsewhere" });
+  expect(rig.calls("list")).toHaveLength(calls);
+  saveAll(rig);
+  expect(rig.last("list").request).toMatchObject({ request: { start: true, whole: false } });
 });

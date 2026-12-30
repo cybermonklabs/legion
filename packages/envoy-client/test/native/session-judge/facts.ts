@@ -5,8 +5,14 @@ import type {
   SessionPlace,
 } from "@legion/contracts/envoy-native";
 import type { SessionRequest } from "./types";
+import type { Ending } from "./ending";
 import type { ListEvidence, ListLoss, ListStores } from "./list-loss";
 import type { ListObservation } from "./restoration";
+import { type Expected, type Moment, NO_REMOVALS, type Removals } from "./removals";
+import { NO_REFUSALS, type Refusals } from "./refusals";
+import { NO_RECEIPTS, type Receipts } from "./receipts";
+import type { WaitingList } from "./taking";
+import type { Stands } from "./standstill";
 
 export const PUT_OFF_MS = 5_000;
 export const UNANSWERED_MS = 5_000;
@@ -46,6 +52,9 @@ export interface Had {
 export interface Slept {
   readonly isLost: boolean;
   readonly after: number | undefined;
+  /** @internal The newest call when a sign-in of this recovery was stored first: while the host's mark stands, each page of a
+   * later read is one of the recovery. */
+  readonly from: number | undefined;
   readonly gaps: ReadonlyMap<string, "may" | "has to" | "told">;
 }
 
@@ -64,6 +73,8 @@ export interface Asked {
   readonly link: number;
   readonly store: string;
   readonly target: string | undefined;
+  readonly moment: Moment;
+  readonly wishes: ReadonlySet<string>;
 }
 
 export interface ObservedCopy {
@@ -106,9 +117,12 @@ export interface Facts {
   readonly firstList: { readonly rights: number; readonly list: SessionList } | undefined;
   readonly noList: number | undefined;
   readonly logHeard: string | undefined;
+  /** @internal A list was taken in, and no other log has been named since. */
+  readonly holdsList: boolean;
   readonly startNeededAfter: number | undefined;
   readonly listResetThrough: number;
   readonly signIn: number;
+  /** @internal What the host has called handled, as far as the library has to know it still. */
   readonly completed: ReadonlySet<string>;
   readonly heard: ReadonlyMap<string, Hearing>;
   readonly taken: ReadonlyMap<string, Taken>;
@@ -119,7 +133,16 @@ export interface Facts {
   readonly gaps: ReadonlyMap<string, Confirmed | undefined>;
   readonly sent: ReadonlyMap<string, Sent>;
   readonly slept: Slept;
-  readonly refusedTopics: ReadonlySet<string>;
+  readonly refusals: Refusals;
+  readonly removals: Removals;
+  /** @internal What each heartbeat without an answer knew when it went out. */
+  readonly beats: ReadonlyMap<number, Moment>;
+  readonly saves: number;
+  readonly listAnswers: number;
+  /** @internal The topics that the tries of the open list call add. */
+  readonly trying: ReadonlySet<string>;
+  readonly waitingList: WaitingList | undefined;
+  readonly expected: readonly Expected[];
   readonly broughtGaps: ReadonlySet<string>;
   readonly ownList: Pick<SessionList, "log_id" | "list_seq" | "topics"> | null;
   readonly mayAsk: boolean;
@@ -127,15 +150,42 @@ export interface Facts {
   readonly question: "open" | "answered" | undefined;
   readonly place: { readonly store: string; readonly seq: bigint };
   readonly isSilent: boolean;
+  readonly stands: Stands;
+  /** @internal When the last sign-in was stored: until then the list holds the reads. */
+  readonly signedAt: number;
   readonly burst: { readonly at: number; readonly calls: number };
   readonly listStores: ListStores | undefined;
   readonly confirmedList: ListEvidence | undefined;
   readonly lostLists: readonly ListLoss[];
+  /** @internal The gaps that the host had when the lists of the log and the records last changed. */
+  readonly gapsAtChange: ReadonlySet<string>;
   readonly listObservations: readonly ListObservation[];
+  readonly newestListId: string | undefined;
+  readonly ending: Ending | undefined;
   /** @internal How far the service has said, in its answers to receipts, that the present mailbox is settled. */
   readonly confirmedPlace: bigint;
-  /** @internal A mailbox that was left has been named once more, so a read may go without a mailbox and without a number. */
-  readonly isDoubted: boolean;
+  /** @internal The copies that answered receipts have named as handled. */
+  readonly namedDone: ReadonlySet<string>;
+  readonly receipts: Receipts;
+  /** @internal The newest call when a mailbox that was left was named once more: until a page of a later read, a read may go
+   * without a mailbox and without a number. */
+  readonly doubtedAt: number | undefined;
+  /** @internal Two mailboxes have been named, and no page of a read without a number has come since. */
+  readonly isStoreOpen: boolean;
+  /** @internal The newest call when the library went on to the present mailbox: no page of a read from before counts. */
+  readonly movedAt: number;
+  /** @internal The newest call when the last page was taken: a read without a number from before is another try of its read. */
+  readonly pagedAt: number;
+  /** @internal How many reads in a row have heard `no_list`, and when the last one did: the next one may wait out a pause. */
+  readonly refusedReads: { readonly tries: number; readonly at: number };
+  /** @internal The highest number of the present mailbox that a page or a live copy has reached. */
+  readonly reached: bigint;
+  /** @internal A list of this program is lost, and no answer has named another one since. */
+  readonly isRecovering: boolean;
+  /** @internal The topics whose removal the host has been told, and that no save has told as followed since. */
+  readonly toldOff: ReadonlySet<string>;
+  /** @internal The topics that the service could not judge, until an answer to a later try of them. */
+  readonly deferred: ReadonlySet<string>;
 }
 
 export const NONE: Had = { store: "", seq: 0n, since: 0, last: 0 };
@@ -166,6 +216,7 @@ export const NOTHING: Facts = {
   firstList: undefined,
   noList: undefined,
   logHeard: undefined,
+  holdsList: false,
   listResetThrough: 0,
   signIn: 0,
   completed: new Set(),
@@ -177,8 +228,15 @@ export const NOTHING: Facts = {
   putOff: new Map(),
   gaps: new Map(),
   sent: new Map(),
-  slept: { isLost: false, after: undefined, gaps: new Map() },
-  refusedTopics: new Set(),
+  slept: { isLost: false, after: undefined, from: undefined, gaps: new Map() },
+  refusals: NO_REFUSALS,
+  removals: NO_REMOVALS,
+  beats: new Map(),
+  saves: 0,
+  listAnswers: 0,
+  trying: new Set(),
+  waitingList: undefined,
+  expected: [],
   broughtGaps: new Set(),
   ownList: null,
   mayAsk: false,
@@ -186,14 +244,34 @@ export const NOTHING: Facts = {
   question: undefined,
   place: { store: "", seq: 0n },
   isSilent: false,
+  stands: new Map(),
+  signedAt: 0,
   burst: { at: 0, calls: 0 },
   listStores: undefined,
   confirmedList: undefined,
   lostLists: [],
+  gapsAtChange: new Set(),
   listObservations: [],
+  newestListId: undefined,
+  ending: undefined,
   confirmedPlace: 0n,
-  isDoubted: false,
+  namedDone: new Set(),
+  receipts: NO_RECEIPTS,
+  doubtedAt: undefined,
+  isStoreOpen: false,
+  movedAt: 0,
+  pagedAt: 0,
+  refusedReads: { tries: 0, at: 0 },
+  reached: 0n,
+  isRecovering: false,
+  toldOff: new Set(),
+  deferred: new Set(),
 };
+
+export const momentOf = ({ listAnswers, saves }: Facts): Moment => ({
+  answers: listAnswers,
+  saves,
+});
 
 export function callKey(request: SessionRequest): string {
   return request.verb === "refuse"
@@ -211,23 +289,4 @@ export function readingOf({ pageThrough, liveThrough }: Facts): SessionPlace | u
 
 export function waitUntil({ at, ms }: { readonly at: number; readonly ms: number }): number {
   return at + Math.max(1_000, Math.min(86_400_000, ms));
-}
-
-export function movesTo(facts: Facts, store: string): Facts {
-  if (facts.store === store || facts.left.has(store)) return facts;
-  return {
-    ...facts,
-    store,
-    left: new Set([...facts.left, ...(facts.store === "" ? [] : [facts.store])]),
-    pageThrough: undefined,
-    liveThrough: undefined,
-    page: undefined,
-    highestHeard: 0n,
-    resetReach: 0n,
-    confirmedPlace: 0n,
-    had: NONE,
-    settled: new Set(),
-    refusing: new Map([...facts.refusing].filter(([, one]) => one.store === store)),
-    waits: new Map([...facts.waits].filter(([key]) => key !== "page")),
-  };
 }

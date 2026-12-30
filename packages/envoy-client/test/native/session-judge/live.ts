@@ -1,36 +1,32 @@
-import type { HeartbeatMail, SessionLiveCopy } from "@legion/contracts/envoy-native";
-import { type Facts, movesTo, readingOf, waitUntil } from "./facts";
-import { SESSION } from "./context";
+import type { SessionLiveCopy } from "@legion/contracts/envoy-native";
+import { type Facts, readingOf, waitUntil } from "./facts";
+import { knownDone, movesTo } from "./mailbox";
 import type { Seen } from "./judge";
+import { startOwed } from "./restoration";
 
-export function heartbeatFacts(facts: Facts, mail: HeartbeatMail | undefined): Facts {
-  if (mail?.state !== "known") return { ...facts, bad: new Set() };
-  if (facts.left.has(mail.mailbox_id)) return { ...facts, bad: new Set(), isDoubted: true };
-  const next = movesTo(facts, mail.mailbox_id);
-  const heard = mail.newest.get(SESSION) ?? 0n;
+/** @internal Another log than that of the list begins a sign-in without a base, and an answer to a call from before settles
+ * nothing any more. While such a sign-in, a lost list or a question to the host is open, the name begins nothing new. */
+export function namesLog(facts: Facts, log: string): Facts {
+  if (facts.question === "open" || facts.isRecovering) return facts;
+  if (!facts.holdsList || facts.logHeard === log) return { ...facts, logHeard: log };
   return {
-    ...next,
-    bad: new Set(),
-    causes: next.causes + 1,
-    logHeard: mail.log_id,
-    startNeededAfter:
-      mail.replaces_wanted || (facts.logHeard !== undefined && facts.logHeard !== mail.log_id)
-        ? facts.newest
-        : facts.startNeededAfter,
-    listResetThrough:
-      !facts.slept.isLost && facts.logHeard !== undefined && facts.logHeard !== mail.log_id
-        ? facts.newest
-        : facts.listResetThrough,
-    highestHeard: heard > next.highestHeard ? heard : next.highestHeard,
+    ...facts,
+    logHeard: log,
+    holdsList: false,
+    startNeededAfter: facts.newest,
+    listResetThrough: facts.newest,
+    trying: new Set(),
   };
 }
 
 export function liveHeard(facts: Facts, store: string, seq: bigint, id: string | undefined): Facts {
-  if (facts.left.has(store)) return { ...facts, isDoubted: true };
+  if (facts.left.has(store)) return { ...facts, doubtedAt: facts.newest, isStoreOpen: true };
   const next = movesTo(facts, store);
   return {
     ...next,
     causes: next.causes + 1,
+    completed:
+      id === undefined ? next.completed : knownDone(next, id, { store, seq, call: undefined }),
     highestHeard: next === facts && seq > next.highestHeard ? seq : next.highestHeard,
     highestById:
       id === undefined ||
@@ -56,22 +52,25 @@ export function liveFacts(
   live: SessionLiveCopy,
   own: boolean,
   { host, now }: Seen,
-  hostCalls: number
+  hostCalls: number,
+  isFirstOfStore: boolean
 ): Facts {
   if (!own || facts.left.has(live.mailbox_id)) return facts;
   const current = movesTo(facts, live.mailbox_id);
   if (current !== facts) return current;
   const { copy } = live;
   const isOtherLog =
+    !isFirstOfStore &&
+    !startOwed(current) &&
     "log_id" in copy &&
-    current.firstList !== undefined &&
+    current.firstList?.rights === current.rights &&
     copy.log_id !== current.firstList.list.log_id;
   const observed = {
-    ...current,
-    highestHeard: copy.seq > current.highestHeard ? copy.seq : current.highestHeard,
-    startNeededAfter: isOtherLog ? current.newest : current.startNeededAfter,
-    listResetThrough:
-      isOtherLog && !current.slept.isLost ? current.newest : current.listResetThrough,
+    ...(isOtherLog ? namesLog(current, copy.log_id) : current),
+    highestHeard:
+      (isFirstOfStore && current.left.size > 0) || copy.seq <= current.highestHeard
+        ? current.highestHeard
+        : copy.seq,
   };
   const reading = readingOf(current);
   const first = current.firstList?.list;
@@ -103,6 +102,7 @@ export function liveFacts(
   return {
     ...observed,
     liveThrough: { seq: copy.seq, log_id: copy.log_id, log_seq: copy.log_seq },
+    reached: copy.seq > current.reached ? copy.seq : current.reached,
     copies: [
       ...current.copies,
       { store: live.mailbox_id, copy, call: undefined, link: current.link, signIn: current.signIn },

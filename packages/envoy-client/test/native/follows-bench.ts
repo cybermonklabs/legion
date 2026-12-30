@@ -1,16 +1,14 @@
 import type { HeartbeatMail, SessionList, SessionListResult } from "@legion/contracts/envoy-native";
 import {
-  endAsk,
   type Follows,
   isHostAsked,
   type ListCall,
   newFollows,
-  pastGaps,
   type SessionMailOptions,
-  saveNews,
   startList,
 } from "../../src/native/follows";
 import { wholeList as hostNamed, takeAnswer } from "../../src/native/list-answer";
+import { endAsk, pastGaps, saveNews } from "../../src/native/list-save";
 import type { TopicChange } from "../../src/native/session-news";
 
 export const follow = (id: string, topic = id): TopicChange => ({ id, topic, kind: "follow" });
@@ -67,6 +65,13 @@ export const hostList = (topics: readonly string[] = ["T"], listSeq = 10n): Save
   at: { logId: "l1", listSeq },
   topics,
 });
+/** A program that starts from what the host has saved of the list. */
+export const restarted = ({ savedList }: Follows, changes: readonly TopicChange[] = []): Follows =>
+  newFollows({
+    changes,
+    isNew: false,
+    ...(savedList?.at === undefined ? {} : { savedList }),
+  });
 export const HIGH = 9_000_000n;
 export function remembered(
   savedList = hostList(),

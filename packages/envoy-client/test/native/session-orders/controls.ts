@@ -1,6 +1,9 @@
 import { MOVED_CONTROLS } from "./moved-controls";
 import { LIST_CONTROLS } from "./list-controls";
 import { REVIEW_CONTROLS } from "./review-controls";
+import { TOPIC_CONTROLS } from "./topic-controls";
+import { ENDING_CONTROLS } from "./ending-controls";
+import { PAUSE_CONTROLS } from "./pause-controls";
 export interface Control {
   readonly name: string;
   readonly edits: readonly (readonly [file: string, find: string, put: string])[];
@@ -35,7 +38,7 @@ export const CONTROLS: readonly Control[] = [
     edits: [
       [
         "mailbox.ts",
-        "from === undefined || through.seq > current.number.seq ? through : current.number",
+        "from === undefined || through.seq >= current.number.seq ? through : current.number",
         "through",
       ],
     ],
@@ -69,8 +72,8 @@ export const CONTROLS: readonly Control[] = [
     edits: [
       [
         "list-answer.ts",
-        "  return afterList(state, list, call.whole && call.base === null);",
-        "  const { rights, ...debts } = state.debts;\n  return afterList({ ...state, debts }, list, call.whole && call.base === null);",
+        "  if (!isLost && !isByMark) return afterList(state, taken, whole && base === null);",
+        "  if (!isLost && !isByMark) {\n    const { rights, ...debts } = state.debts;\n    return afterList({ ...state, debts }, taken, whole && base === null);\n  }",
       ],
     ],
     expects: /mail_before_list|^1:|^5:|way out|^calls: a read goes before/,
@@ -84,14 +87,9 @@ export const CONTROLS: readonly Control[] = [
   },
   {
     name: "11 the library's own change stands behind a newer end of the host",
-    edits: [
-      [
-        "list-answer.ts",
-        "    if (open !== undefined && !isAnswerBeingSaved(state, open.id)) continue;\n",
-        "",
-      ],
-    ],
-    expects: /^5:|^follows: a change has its answer/,
+    edits: [["list-answer.ts", "    if (wordsOnceSaved(state, topic).length > 0) continue;\n", ""]],
+    expects: /^follows: a topic goes out that the host does not ask for/,
+    isAlone: true,
   },
   {
     name: "12 the check of rule 4 is out and the place is wrong",
@@ -147,8 +145,8 @@ export const CONTROLS: readonly Control[] = [
     edits: [
       [
         "session-delivery.ts",
-        "  const { item, goes, index } = result.taken;\n",
-        '  const { item, goes, index } = result.taken;\n  if ("mail" in item && (answer === "never" || typeof answer === "object"))\n    update(turn, { mailbox: complete(turn.state.mailbox, item.mail.message_id, false) });\n',
+        "  const { item, goes } = result.taken;\n",
+        '  const { item, goes } = result.taken;\n  if ("mail" in item && (answer === "never" || typeof answer === "object"))\n    update(turn, { mailbox: complete(turn.state.mailbox, item.mail.message_id, false) });\n',
       ],
     ],
     expects: /^4:|unfinished/,
@@ -196,20 +194,20 @@ export const CONTROLS: readonly Control[] = [
     edits: [
       [
         "session-answers.ts",
-        "  if (isLost) update(turn, { mailbox: outdateReads(turn.state.mailbox) });\n",
+        "  update(turn, { mailbox: outdateReads(turn.state.mailbox) });\n",
         "",
       ],
       ["session-answers.ts", "outdateReads, ", ""],
     ],
-    expects: /^follows: a gap says that they slept, and is not of the first page/,
+    expects: /^follows: a gap says that they slept, and no page of the recovery/,
   },
   {
     name: "22 after `no_list` the number falls back below a live copy that the host got",
     edits: [
       [
         "mailbox.ts",
-        "export function outdateReads(state: Mailbox): Mailbox {\n  return { ...state, version: state.version + 1 };",
-        "export function outdateReads(state: Mailbox): Mailbox {\n  return {\n    ...state,\n    version: state.version + 1,\n    ...(state.answered === undefined ? {} : { number: state.answered }),\n  };",
+        "export function outdateReads(state: Mailbox): Mailbox {\n  return { ...state, version: state.version + 1, isReadOwed: true };",
+        "export function outdateReads(state: Mailbox): Mailbox {\n  return {\n    ...state,\n    version: state.version + 1,\n    isReadOwed: true,\n    ...(state.answered === undefined ? {} : { number: state.answered }),\n  };",
       ],
     ],
     expects: /^calls: a read names a lower number/,
@@ -217,4 +215,7 @@ export const CONTROLS: readonly Control[] = [
   ...LIST_CONTROLS,
   ...MOVED_CONTROLS,
   ...REVIEW_CONTROLS,
+  ...TOPIC_CONTROLS,
+  ...ENDING_CONTROLS,
+  ...PAUSE_CONTROLS,
 ];
