@@ -19,7 +19,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
-	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -85,27 +84,29 @@ func TestAnotherProjectsIssuesAreNotThisDaemonsToAdmit(t *testing.T) {
 		}
 	})
 
-	ownRun := make(chan struct{})
-	var ownOnce sync.Once
-	dispatchServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if servedBootCall(t, w, r, own[:strings.Index(own, "-")]) {
-			return
+	board := newLiveDispatch(t, cfg.Project)
+	board.show(own, "todo")
+	board.sequence(own, "m", 1)
+	board.listing()
+	dispatchServer := httptest.NewServer(sharedScratchBroker().answersWhoami(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.URL.RequestURI(), other) {
+			t.Errorf("the daemon asked Dispatch about another project's issue: %s %s", r.Method, r.URL.RequestURI())
 		}
-		if strings.HasPrefix(r.URL.Path, "/api/v1/issues/"+own) || strings.HasPrefix(r.URL.Path, "/api/v2/issues/"+own) {
-			ownOnce.Do(func() { close(ownRun) })
+		board.ServeHTTP(w, r)
+	})))
+	ownStart := make(chan struct{})
+	var startOnce sync.Once
+	hold := func(row record.OutboxRow) bool {
+		if strings.HasPrefix(row.Issue, other+"-") {
+			t.Errorf("the outbox took up row %d of another project's issue %s", row.ID, row.Issue)
+			return true
 		}
-		if strings.Contains(r.URL.Path, other) {
-			t.Errorf("the daemon asked Dispatch about another project's issue: %s %s", r.Method, r.URL.Path)
+		if row.Issue != own || row.Kind != record.OutboxKindSupervise {
+			return false
 		}
-		if r.Method != http.MethodGet || r.URL.Path != "/api/v1/issues" {
-			http.Error(w, "unavailable", http.StatusServiceUnavailable)
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		if err := json.NewEncoder(w).Encode([]map[string]any{{"key": own, "title": "This project's root", "status": "todo", "parent": nil, "rank": "m", "labels": []string{dispatch.LegionLabel}, "resolved_repo": "acme/widgets"}}); err != nil {
-			t.Errorf("write Dispatch issues: %v", err)
-		}
-	}))
+		startOnce.Do(func() { close(ownStart) })
+		return true
+	}
 	t.Cleanup(dispatchServer.Close)
 	cfg.DispatchURL = dispatchServer.URL
 	github := newBranchGitHub(t, nil, branchCreated)
@@ -115,7 +116,7 @@ func TestAnotherProjectsIssuesAreNotThisDaemonsToAdmit(t *testing.T) {
 		done <- run(runCtx, cfg, quietLogger(), bootEnviron(cfg, overrides{
 			listen:  heldListen,
 			runtime: fakeRuntime(fake.NewRuntime(), &built{}).runtime, clock: stillClock{}, workflowTokens: &workflowTokenRecorder{},
-			githubAPI: github.url, owedRest: testOwedPassRest,
+			githubAPI: github.url, owedRest: testOwedPassRest, holdOutbox: hold,
 		}))
 	}()
 	t.Cleanup(func() {
@@ -151,10 +152,24 @@ func TestAnotherProjectsIssuesAreNotThisDaemonsToAdmit(t *testing.T) {
 		t.Fatalf("admission is %v, want %s alone: another project's slots and waiting root are not this daemon's", active, own)
 	}
 
+	if status := testwait.Until(t, "Dispatch to show "+own+" in_progress after its admission check", func() (string, bool) {
+		status := board.statusOf(own)
+		return status, status == "in_progress"
+	}); status != "in_progress" {
+		t.Fatalf("Dispatch shows %s %q, want in_progress", own, status)
+	}
 	select {
-	case <-ownRun:
+	case <-ownStart:
 	case <-time.After(60 * time.Second):
-		t.Fatalf("the outbox never reached Dispatch for %s after admitting it", own)
+		t.Fatalf("the outbox never took up the start of %s after admitting it", own)
+	}
+	var attempts int
+	var failure string
+	if err := st.Pool().QueryRow(ctx, `select attempts, last_error from outbox where issue = $1`, running).Scan(&attempts, &failure); err != nil {
+		t.Fatalf("read the seeded outbox row of %s: %v", running, err)
+	}
+	if attempts != 0 || failure != "" {
+		t.Errorf("the seeded outbox row of %s has %d attempt(s) and error %q, want it unsent: the row is another project's", running, attempts, failure)
 	}
 
 	var slots []string
