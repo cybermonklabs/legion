@@ -4,6 +4,7 @@ package docs
 
 import (
 	"context"
+	"fmt"
 	"maps"
 	"slices"
 	"strings"
@@ -333,7 +334,10 @@ func TestWritingIssueAskStatesOpensOnlyTheDocumentsThatCanShowThem(t *testing.T)
 	seedServiceText(t, service, owing, "Context.\n")
 	retireAsItStands(t, service.store, retired, "the retired copy")
 	changeIndex(t, service, `delete from document_blocks where artifact_id = $1 and block_id = 'region'`, behind)
-	changeIndex(t, service, `update document_block_versions set version = null where artifact_id = $1`, behind)
+	changeIndex(t, service, `delete from document_indexed_versions where artifact_id = $1 and version = (select max(number) from artifact_versions where artifact_id = $1)`, behind)
+	for _, cleared := range []string{copied, behind, nothing} {
+		changeIndex(t, service, `update document_block_versions set version = null where artifact_id = $1`, cleared)
+	}
 	changeIndex(t, service, `delete from document_blocks where artifact_id = $1`, unindexed)
 	region := withdrawnAsk(blockAskOn(t, service, source, "region"), closer)
 
@@ -345,7 +349,7 @@ func TestWritingIssueAskStatesOpensOnlyTheDocumentsThatCanShowThem(t *testing.T)
 		t.Errorf("a question with no block opened %q and sent %d statements, want none", opened, counter.Count()-before)
 	}
 	if opened, want := discardedAskStateWriteOpens(t, service, nil, &LateStates{Ended: []asks.Ask{region}}), []string{behind, unindexed, owing}; !slices.Equal(opened, want) {
-		t.Errorf("a repair with no open question opened %q, want %q: the document whose index is behind, the one with text and no block in the index, and the one that owes a settlement", opened, want)
+		t.Errorf("a repair with no open question opened %q, want %q: the document whose latest version was never indexed, the one with text and no block in the index, and the one that owes a settlement", opened, want)
 	}
 	if opened, want := discardedAskStateWriteOpens(t, service, []asks.Ask{region}, nil), []string{source, copied, behind, unindexed, owing}; !slices.Equal(opened, want) {
 		t.Errorf("a question's state opened %q, want %q: the documents that can show it", opened, want)
@@ -357,6 +361,43 @@ func TestWritingIssueAskStatesOpensOnlyTheDocumentsThatCanShowThem(t *testing.T)
 		if want := slices.Contains([]string{source, copied, behind, unindexed}, document); shown != want {
 			t.Errorf("document %d of the issue shows the question as resolved: %t, want %t", slices.Index(documents, document), shown, want)
 		}
+	}
+}
+
+func TestTheCostOfFindingAnIssuesDocumentsDoesNotMultiplyItsQuestionsByItsDocuments(t *testing.T) {
+	t.Parallel()
+	service := newIssuePassService(t, nil)
+	documents := createIssueDocuments(t, service, 40)
+	seedSettled(t, service, "Context.\n\n"+regionBlock, documents[0])
+	seedSettled(t, service, "Context.\n", documents[1:]...)
+	region := withdrawnAsk(blockAskOn(t, service, documents[0], "region"), model.Actor{Kind: "user", ID: "closer"})
+	for _, document := range documents {
+		changeIndex(t, service, `insert into document_blocks (artifact_id, block_id, node_id, type, text_sha256, excerpt, changed_version, changed_at)
+			select $1::uuid, 'text-' || n, $1::text || '#text-' || n, 'paragraph', '', '', 1, now() from generate_series(1, 200) n`, document)
+	}
+	asked := []asks.Ask{region}
+	for index := range 50_000 {
+		block := fmt.Sprintf("question-%d", index)
+		asked = append(asked, asks.Ask{ID: block, State: "resolved", BlockID: &block})
+	}
+	for _, mode := range []string{"force_custom_plan", "force_generic_plan"} {
+		t.Run(mode, func(t *testing.T) {
+			tx, _ := joinProbe(t, service)
+			for _, setting := range []string{`set local plan_cache_mode = ` + mode, `set local statement_timeout = '2s'`} {
+				if _, err := tx.Exec(context.Background(), setting); err != nil {
+					t.Fatalf("%s: %v", setting, err)
+				}
+			}
+			start := time.Now()
+			listed, err := documentsToShow(context.Background(), tx, "DOC-1", asked)
+			t.Logf("%d questions and %d documents of 200 blocks took %s", len(asked), len(documents), time.Since(start))
+			if err != nil {
+				t.Fatalf("list the documents of %d questions: %v", len(asked), err)
+			}
+			if want := documents[:1]; !slices.Equal(listed, want) {
+				t.Errorf("the questions opened %q, want %q: the one document that holds one of them", listed, want)
+			}
+		})
 	}
 }
 

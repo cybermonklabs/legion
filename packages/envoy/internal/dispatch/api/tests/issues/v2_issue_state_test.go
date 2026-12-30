@@ -1253,7 +1253,7 @@ func TestTheSettlementAfterAnIssueStateCloseCorrectsABrowserBlockWrittenAfterPre
 	if ask := testserver.ReadBlockAsk(t, handler, original); !ask.Author.SameAs(author) {
 		t.Errorf("close replaced original author %+v with %+v", author, ask.Author)
 	}
-	apitest.RequireLiveText(t, handler, issue.PrimaryArtifactID, `#close-decision state="resolved"`, `#late-state state="resolved"`)
+	apitest.RequireLiveText(t, handler, issue.PrimaryArtifactID, `#close-decision state="resolved"`)
 	if err := documents.SettleIssueDocuments(t.Context(), issue.Key); err != nil {
 		t.Fatalf("settle the closed issue's documents: %v", err)
 	}

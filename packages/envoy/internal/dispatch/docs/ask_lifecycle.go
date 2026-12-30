@@ -17,6 +17,7 @@ import (
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
@@ -40,12 +41,17 @@ const (
 var issueDocumentsToShow = `select a.id::text ` + liveIssueDocuments + notRetired + `
 		and (a.id = any($2::uuid[])
 			or (select 1 from doc_settlements_pending p where p.artifact_id = a.id) is not null
-			or (select 1 from document_blocks b where b.artifact_id = a.id and b.block_id = any($3::text[]) limit 1) is not null
-			or (select v.version from document_block_versions v where v.artifact_id = a.id) is null
+			or (select 1 from document_blocks b
+				where b.artifact_id = a.id and (b.block_id in (select unnest($3::text[]))) is true limit 1) is not null
+			or ` + refs.BlockIndexOwedSQL("a", newestDocumentVersion("v.number")) + `
 			or (select 1 from document_blocks b where b.artifact_id = a.id limit 1) is null
-				and coalesce((select ` + versions.DocumentSizeOf("v") + ` from artifact_versions v
-					where v.artifact_id = a.id and ` + versions.IsDocument("v") + ` order by v.number desc limit 1), 1) > 0)
+				and coalesce(` + newestDocumentVersion(versions.DocumentSizeOf("v")) + `, 1) > 0)
 		order by a.id`
+
+func newestDocumentVersion(column string) string {
+	return `(select ` + column + ` from artifact_versions v
+		where v.artifact_id = a.id and ` + versions.IsDocument("v") + ` order by v.number desc limit 1)`
+}
 
 func listDocuments(ctx context.Context, q store.Queryer, sql string, args ...any) ([]string, error) {
 	rows, err := q.Query(ctx, sql, args...)

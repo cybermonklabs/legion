@@ -2290,7 +2290,7 @@ type OwedBlock struct {
 }
 
 // OwedBlockNode is block nodeID, `<ref_key>#<block id>`, of a document whose block index is owed
-// (blockIndexOwedSQL), read for who, and owed false, with nothing else, for a block of any other
+// (BlockIndexOwedSQL), read for who, and owed false, with nothing else, for a block of any other
 // document. document_blocks then holds an earlier version's rows of the document, or none, and no
 // row says which blocks the owed version holds, so loadBlockNodes would answer the block as that
 // earlier version left it.
@@ -2347,7 +2347,7 @@ func OwedBlockNode(ctx context.Context, q store.Queryer, who model.Actor, nodeID
 			from graph_nodes n
 			where n.kind = '`+BlockNodeKind+`' and n.id = $1 and `+writeStatedBlock("n")+` and `+VisibleKind(BlockNodeKind, "$1", "$3")+`
 		) stated on true
-		where a.ref_key = $2 and `+blockIndexOwedSQL("a", "owed.number"),
+		where a.ref_key = $2 and `+BlockIndexOwedSQL("a", "owed.number"),
 		args...).Scan(targets...)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return OwedBlock{}, false, nil
@@ -2382,10 +2382,10 @@ func OwedBlockNode(ctx context.Context, q store.Queryer, who model.Actor, nodeID
 }
 
 // OwedDocuments is the ref_key of each of documents, ref_keys, whose block index is owed
-// (blockIndexOwedSQL), read in one query.
+// (BlockIndexOwedSQL), read in one query.
 func OwedDocuments(ctx context.Context, q store.Queryer, documents []string) ([]string, error) {
 	rows, err := q.Query(ctx, `select a.ref_key from artifacts a `+owedVersionJoin("owed", "a")+`
-		where a.ref_key = any($1) and `+blockIndexOwedSQL("a", "owed.number"), documents)
+		where a.ref_key = any($1) and `+BlockIndexOwedSQL("a", "owed.number"), documents)
 	if err != nil {
 		return nil, fmt.Errorf("read which of %d documents owe their block index: %w", len(documents), err)
 	}
@@ -2410,8 +2410,9 @@ func owedVersionJoin(alias, document string) string {
 	) ` + alias
 }
 
-// blockIndexOwedSQL is the rule by which the routes that name a block of a document read its
-// block index as owed, which OwedBlockNode and OwedDocuments both read: the predicate that the
+// BlockIndexOwedSQL is the rule by which the routes that name a block of a document read its
+// block index as owed, which OwedBlockNode, OwedDocuments and docs' query for the documents that
+// can show a question (issueDocumentsToShow) all read: the predicate that the
 // document of the artifacts row document owes its block index at version, the SQL of its newest
 // document version (owedVersionJoin). No document_block_versions row of it holds a
 // version, as a write of more than 2,000 blocks leaves the index (docs' deferBlockIndexBlocks) to
@@ -2422,9 +2423,12 @@ func owedVersionJoin(alias, document string) string {
 // answer its blocks as they did before the mark. The Decisions reads keep the test of the row
 // alone (decisionread's read of the decisions and api's decisionEntriesRead), which reads such a
 // document as owed as well.
-func blockIndexOwedSQL(document, version string) string {
-	return `not exists (select 1 from document_block_versions b where b.artifact_id = ` + document + `.id and b.version is not null)
-		and not exists (select 1 from document_indexed_versions i where i.artifact_id = ` + document + `.id and i.version = ` + version + `)`
+//
+// Each part compares a scalar subquery with null, because PostgreSQL can answer a not exists
+// inside an or by reading document_block_versions whole.
+func BlockIndexOwedSQL(document, version string) string {
+	return `(select b.version from document_block_versions b where b.artifact_id = ` + document + `.id) is null
+		and (select i.version from document_indexed_versions i where i.artifact_id = ` + document + `.id and i.version = ` + version + `) is null`
 }
 
 // writeStatedBlock is the rule of which block of a document whose block index is owed resolves

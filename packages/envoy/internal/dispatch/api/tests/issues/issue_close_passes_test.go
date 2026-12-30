@@ -231,6 +231,7 @@ func (r *closeRig) prepare(t *testing.T, route closeRoute) {
 
 	r.exec(t, copyBehindIndex, `delete from document_blocks where artifact_id = $1 and block_id = '`+mainQuestion+`'`)
 	r.exec(t, copyBehindIndex, `update document_block_versions set version = null where artifact_id = $1`)
+	r.exec(t, copyBehindIndex, `delete from document_indexed_versions where artifact_id = $1 and version = (select max(number) from artifact_versions where artifact_id = $1)`)
 	r.exec(t, copyIndexedUnreadable, `delete from document_blocks where artifact_id = $1`)
 
 	apitest.RemoveBlockAsABrowserDoes(t, r.second, r.cases[lostSource], lostQuestion)
@@ -607,6 +608,19 @@ func TestACloseLeavesNoDocumentWithWorkOwedWhenADocumentFailsToOpenThroughTheSta
 	closeWithADocumentThatFailsToOpen(t, stateRoute)
 }
 
+func clearIndexVersions(t *testing.T, database *store.Store, documents []string) {
+	t.Helper()
+	marked, err := database.Pool.Exec(context.Background(), `
+		update document_block_versions set version = null
+		where artifact_id = any($1::uuid[]) and exists (
+			select 1 from document_indexed_versions indexed
+			where indexed.artifact_id = document_block_versions.artifact_id
+			  and indexed.version = (select max(number) from artifact_versions where artifact_id = indexed.artifact_id))`, documents)
+	if err != nil || marked.RowsAffected() != int64(len(documents)) {
+		t.Fatalf("clear the index version of %d documents whose latest version is indexed: %d rows, %v", len(documents), marked.RowsAffected(), err)
+	}
+}
+
 func statementsOfACloseOnANewProcess(t *testing.T, database *store.Store, logged *apitest.LogBuffer, route closeRoute, issue string) int64 {
 	t.Helper()
 	handler, documents := otherProcess(t, storetest.Reopened(t, database, func(*pgxpool.Config) {}), docs.Deps{Settle: time.Hour})
@@ -624,7 +638,8 @@ func closeStatements(t *testing.T, route closeRoute) {
 		blockAndCopy  = "a question with a block and a copy"
 		small, larger = 10, 100
 
-		createdEmpty, emptiedByAnEdit = 1, 3
+		kinds                                       = 5
+		createdEmpty, emptiedByAnEdit, indexCleared = 0, 1, 2
 	)
 	logged := apitest.CaptureLog(t)
 	var documents *docs.Service
@@ -641,14 +656,18 @@ func closeStatements(t *testing.T, route closeRoute) {
 	for _, size := range []int{small, larger} {
 		issue := apitest.CreateInteractionIssue(t, handler, fmt.Sprintf("OF%d", size), "A close of many documents", "Context\n")
 		copied := issue.PrimaryArtifactID
+		var cleared []string
 		for index := range size - 1 {
 			content := "Context\n"
-			if index%4 == createdEmpty {
+			if index%kinds == createdEmpty {
 				content = ""
 			}
 			copied = apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, fmt.Sprintf("document-%d.md", index), content).Artifact.ID
-			if index%4 == emptiedByAnEdit {
+			switch index % kinds {
+			case emptiedByAnEdit:
 				apitest.RequireTaken(t, "empty document "+copied, deleteText(t, handler, copied, "Context"), http.StatusOK)
+			case indexCleared:
+				cleared = append(cleared, copied)
 			}
 		}
 		for index := range size {
@@ -669,6 +688,7 @@ func closeStatements(t *testing.T, route closeRoute) {
 			}},
 		} {
 			stage.ask()
+			clearIndexVersions(t, database, cleared)
 			t.Run(fmt.Sprintf("the close of %d documents with %s", size, stage.name), func(t *testing.T) {
 				statements[stage.name][size] = statementsOfACloseOnANewProcess(t, database, logged, route, issue.Key)
 				t.Logf("statements: %d", statements[stage.name][size])
