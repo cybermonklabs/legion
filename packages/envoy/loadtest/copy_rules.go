@@ -2818,7 +2818,7 @@ var copyRules = map[string]copyTableRule{
 		Why: "a replica holds its source's meaning vectors and no others, since production holds a vector for only some of its embeddings: the " +
 			"multiply writes them from the source's rows, each with its replica's vector, while the embeddings triggers that would write one for " +
 			"every replica's embedding are paused (copyQuietTables); the partitions, the default one among them, take this rule, and each row " +
-			"routes to its project's partition",
+			"routes to its project's partition, or to the default one where the server hides the project (store.HiddenProjectSQL)",
 	},
 	"meaning_vectors_fill": {
 		Table:        copyRuleGlobal,
