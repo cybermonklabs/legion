@@ -1290,3 +1290,69 @@ test("a long word in an upload's refusal stays inside its line on a phone's widt
     await alice.close();
   }
 });
+
+for (const story of ["saved at once", "saved late"] as const) {
+  test(`trial: an answer ${story}, lost and then refused`, async ({ browser }) => {
+    await createProject({ key: "KWT", name: "Trial" });
+    const issue = await createIssue({ project: "KWT", title: "A trial" });
+    const ask = await createAsk(
+      issue.key,
+      { options: [{ label: "Ship" }, { label: "Hold" }], question: "Ship it?" },
+      agent
+    );
+    const alice = await asUser(browser, "alice");
+    try {
+      const page = await alice.newPage();
+      const seen: string[] = [];
+      let late = async (): Promise<number> => 0;
+      let sends = 0;
+      await page.route(`**/api/v1/asks/${ask.id}/answer`, async (route) => {
+        sends += 1;
+        seen.push(`send ${sends} ${route.request().headers()["idempotency-key"]?.slice(-4)}`);
+        if (sends === 1) {
+          const request = route.request();
+          const headers = await request.allHeaders();
+          const data = request.postData() ?? "";
+          late = async () => {
+            const own = Object.fromEntries(
+              Object.entries(headers).filter(
+                ([name]) => !name.startsWith(":") && name !== "content-length"
+              )
+            );
+            return (await page.request.post(request.url(), { data, headers: own })).status();
+          };
+          if (story === "saved at once") seen.push(`saved ${(await route.fetch()).status()}`);
+          return route.abort("connectionreset");
+        }
+        return route.fulfill({
+          contentType: "application/json",
+          json: { code: "FORBIDDEN", error: "This attempt was forbidden" },
+          status: 403,
+        });
+      });
+      const look = async (when: string) => {
+        const card = await page.getByTestId(`ask-${ask.id}`).allTextContents();
+        const alerts = await page.getByRole("alert").allTextContents();
+        const pending = await page.getByTestId("pending-writes").allTextContents();
+        seen.push(`${when}: ${JSON.stringify({ alerts, card, pending })}`);
+      };
+      await page.goto(`/issues/${issue.key}/conversation`);
+      const card = page.getByRole("region", { name: "Conversation" }).getByTestId(`ask-${ask.id}`);
+      await card.getByRole("radio", { name: "Ship" }).check();
+      await card.getByRole("button", { exact: true, name: "Answer" }).click();
+      if (story === "saved late") {
+        await expect(card.getByRole("alert")).toContainText("it may have been saved");
+        await look("doubt");
+        seen.push(`late ${await late()}`);
+      }
+      await expect(card).toContainText(/Answered by alice/);
+      await look("answered");
+      await page.waitForTimeout(6_000);
+      await look("six seconds later");
+      expect((await eventsOf(issue.key, "ask.answered")).length).toBe(1);
+      expect(seen.join("\n"), "TRIAL").toBe("");
+    } finally {
+      await alice.close();
+    }
+  });
+}
