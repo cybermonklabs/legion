@@ -34,7 +34,7 @@ var copyQuietTables = []string{
 const copyQuietTriggersSQL = `select c.relname::text as table_name, t.tgname::text as name, t.tgenabled::text as enabled
 	from pg_trigger t join pg_class c on c.oid = t.tgrelid join pg_proc p on p.oid = t.tgfoid
 	where c.relnamespace = 'public'::regnamespace and not t.tgisinternal and t.tgenabled <> 'D'
-	  and (c.relname = any($1::text[]) and t.tgtype & 2 = 0 and p.prosrc not like '%search_coverage_deltas%' or t.tgname = any($2::text[]))`
+	  and (c.relname = any($1::text[]) and t.tgtype & 2 = 0 and p.prosrc not like '%search_coverage_deltas%' or t.tgname = any($2::text[]) or ` + copyKeyTriggers + `)`
 
 // copyLeftOnSQL lists the triggers that are on and may not be while replicas are written: those that
 // the multiply pauses, and each that runs before an insert into a table whose rule names an order
@@ -95,7 +95,7 @@ func (mp *copyMultiplier) pauseQuietTriggers(ctx context.Context) error {
 		if _, err := tx.Exec(ctx, "insert into loadtest_copy.paused_triggers "+copyQuietTriggersSQL, copyQuietTables, mp.namedTriggers()); err != nil {
 			return fmt.Errorf("list the triggers the multiply pauses: %w", err)
 		}
-		if err := eachPausedTrigger(ctx, tx, func(p pausedTrigger) string { return "disable" }); err != nil {
+		if err := eachPausedTrigger(ctx, tx, copyPausedTable, func(p pausedTrigger) string { return "disable" }); err != nil {
 			return err
 		}
 		left, err := mp.leftOn(ctx, tx, "")
@@ -153,13 +153,15 @@ func (mp *copyMultiplier) leftOn(ctx context.Context, q interface {
 
 func (mp *copyMultiplier) resumeQuietTriggers(ctx context.Context) error {
 	_, err := mp.runStep(ctx, copyStepResume, "", 0, func(tx pgx.Tx) error {
-		return eachPausedTrigger(ctx, tx, pausedTrigger.mode)
+		return eachPausedTrigger(ctx, tx, copyPausedTable, pausedTrigger.mode)
 	})
 	return err
 }
 
-func eachPausedTrigger(ctx context.Context, tx pgx.Tx, mode func(pausedTrigger) string) error {
-	rows, err := tx.Query(ctx, "select table_name, name, enabled from loadtest_copy.paused_triggers order by 1, 2")
+const copyPausedTable = "loadtest_copy.paused_triggers"
+
+func eachPausedTrigger(ctx context.Context, tx pgx.Tx, from string, mode func(pausedTrigger) string, args ...any) error {
+	rows, err := tx.Query(ctx, "select table_name, name, enabled from "+from+" order by 1, 2", args...)
 	if err != nil {
 		return err
 	}

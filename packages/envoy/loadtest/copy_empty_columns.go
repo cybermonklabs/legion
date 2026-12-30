@@ -3,9 +3,10 @@ package main
 import (
 	"context"
 	"fmt"
-	"maps"
 	"slices"
 	"strings"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -15,6 +16,10 @@ var (
 	copyEmptyWriter  = []string{"writer_project", "writer_person", "writer_recorded", "writer_decides", "writer_project_known", "writer_origin", "recipient_project"}
 )
 
+// copyEmptyColumns are the columns that hold what the server's row security needs to know of a row. Its
+// triggers compute most of them from the rows that the row names, and a server fills them again on
+// what it writes to the copy. One can hold a private project's key or a person's login, so the scrub
+// empties them (emptyStoredKeys), and no rule of a table names one.
 var copyEmptyColumns = []struct{ columns, tables []string }{
 	{[]string{"project_key"}, []string{
 		"answer_agreements", "ask_block_state", "ask_block_texts", "ask_blocks", "ask_followers", "ask_rewrites", "asks", "check_state_serials",
@@ -56,9 +61,10 @@ var copyEmptyColumns = []struct{ columns, tables []string }{
 	{slices.Concat(copyEmptyReaders, []string{"subject_project", "owner", "parties"}), []string{"embeddings", "search_items", "user_threads", "word_questions"}},
 	{slices.Concat(copyEmptyReaders, copyEmptyWriter, []string{"project_key", "owner", "parties"}), []string{"broadcasts", "going_requests", "going_runs"}},
 	{[]string{"project_key", "target_project_key", "target_owner_required", "target_parties", "copied_project_keys", "copied_owner_required", "copied_parties"}, []string{"check_state_sets", "check_states", "issue_links"}},
-	{slices.Concat(copyEmptyWriter, []string{"subject_project", "owner", "parties"}), []string{"artifacts", "definitions"}},
+	{slices.Concat(copyEmptyWriter, []string{"subject_project", "owner", "parties"}), []string{"artifacts"}},
+	{slices.Concat(copyEmptyReaders, copyEmptyWriter, []string{"subject_project", "owner", "parties"}), []string{"definitions"}},
 	{copyEmptyReaders, []string{"issue_facts", "issue_filings"}},
-	{[]string{"id", "project_key", "placed_by_broker", "person", "target_project_keys", "used_without_list_by", "first_at", "owner", "parties"}, []string{"agent_sessions"}},
+	{[]string{"id", "project_key", "placed_by_broker", "person", "target_project_keys", "used_without_list_by", "first_at", "owner", "parties", "seen_before"}, []string{"agent_sessions"}},
 	{[]string{"subject_project", "owner", "parties"}, []string{"artifact_deletions"}},
 	{slices.Concat(copyEmptyReaders, []string{"project_key", "error_author"}), []string{"comment_deliveries"}},
 	{slices.Concat(copyEmptyReaders, []string{"project_key", "owner", "parties", "writer_projects"}), []string{"delivery_intents"}},
@@ -86,32 +92,109 @@ func copyEmptyOf(table string) []string {
 	return nil
 }
 
-func copyFilledColumns(ctx context.Context, pool *store.Pool) ([]string, error) {
-	meta, err := loadCopyTableMeta(ctx, pool)
+const copyStepKeyTriggers = "key triggers"
+
+// copyKeyTriggers holds for a trigger t that only fills columns of copyEmptyColumns.
+const copyKeyTriggers = `(t.tgname like 'zz\_row\_security\_%' or t.tgname = 'session_titles_writer_source')`
+
+const copyKeyTriggersSQL = `select c.relname::text as table_name, t.tgname::text as name, t.tgenabled::text as enabled
+	from pg_trigger t join pg_class c on c.oid = t.tgrelid
+	where c.relnamespace = 'public'::regnamespace and not t.tgisinternal and t.tgenabled <> 'D' and ` + copyKeyTriggers
+
+// pauseKeyTriggers turns the key triggers off for every session until resumeKeyTriggers, and keeps the
+// mode of each in progress, or nowhere where progress is nil. A second call finds none of them on and
+// leaves the first one's record as it is.
+func pauseKeyTriggers(ctx context.Context, pool *store.Pool, progress *copyProgress) error {
+	return pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+		if progress != nil {
+			if _, err := tx.Exec(ctx, `insert into public.loadtest_copy_progress (copy_id, step, table_name, replica, record)
+				select $1, $2, '', 0, coalesce(jsonb_agg(t), '[]') from (`+copyKeyTriggersSQL+`) t on conflict do nothing`,
+				progress.copyID, copyStepKeyTriggers); err != nil {
+				return fmt.Errorf("record the modes of the key triggers: %w", err)
+			}
+		}
+		return eachPausedTrigger(ctx, tx, "("+copyKeyTriggersSQL+") t", func(pausedTrigger) string { return "disable" })
+	})
+}
+
+// resumeKeyTriggers gives each trigger that pauseKeyTriggers turned off its mode again. It deletes the
+// record, so without a pause it changes nothing.
+func resumeKeyTriggers(ctx context.Context, tx pgx.Tx, progress copyProgress) error {
+	if err := eachPausedTrigger(ctx, tx, `(select t.* from public.loadtest_copy_progress p,
+		jsonb_to_recordset(p.record) t (table_name text, name text, enabled text) where p.copy_id = $1 and p.step = $2) t`,
+		pausedTrigger.mode, progress.copyID, copyStepKeyTriggers); err != nil {
+		return fmt.Errorf("turn the key triggers on again: %w", err)
+	}
+	if _, err := tx.Exec(ctx, `delete from public.loadtest_copy_progress where copy_id = $1 and step = $2`, progress.copyID, copyStepKeyTriggers); err != nil {
+		return fmt.Errorf("delete the record of the key triggers' modes: %w", err)
+	}
+	return nil
+}
+
+// emptyStoredKeys empties the columns of copyEmptyColumns in each table whose rows the copy keeps, and
+// writes nothing to a table where they are empty. It leaves the key triggers off, since the scrub, the
+// multiply and the steps after it write these tables too: multiplyCopy turns them on again at its end.
+// A scrub without a checkpoint has no record to do that from.
+func emptyStoredKeys(ctx context.Context, pool *store.Pool, colTypes map[string]map[string]colTypeInfo, checkpoint *copyScrubCheckpoint) error {
+	const stage = "stored keys"
+	if done, err := checkpoint.stage(ctx, stage, nil); err != nil || done {
+		return err
+	}
+	var progress *copyProgress
+	if checkpoint != nil {
+		progress = &checkpoint.progress
+	}
+	if err := pauseKeyTriggers(ctx, pool, progress); err != nil {
+		return err
+	}
+	var kept []string
+	for _, empty := range copyEmptyColumns {
+		for _, table := range empty.tables {
+			if copyRules[table].Table != copyRuleOmit && colTypes[table] != nil {
+				kept = append(kept, table)
+			}
+		}
+	}
+	if err := inParallel(ctx, copyWriteWorkers, kept, func(ctx context.Context, table string) error {
+		if err := emptyKeysOf(ctx, pool, table, colTypes[table]); err != nil {
+			return fmt.Errorf("empty the stored keys of %s: %w", table, err)
+		}
+		return nil
+	}); err != nil {
+		return err
+	}
+	tx, err := pool.Begin(ctx)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	var filled []string
-	for _, table := range slices.Sorted(maps.Keys(meta)) {
-		var held, values []string
-		for _, column := range copyEmptyOf(table) {
-			if meta[table].column(column).Name != "" {
-				held = append(held, column)
-				values = append(values, "count("+quoteIdent(column)+") > 0")
-			}
-		}
-		if len(held) == 0 {
-			continue
-		}
-		var has []bool
-		if err := pool.QueryRow(ctx, fmt.Sprintf("select array[%s] from %s", strings.Join(values, ", "), quoteIdent(table))).Scan(&has); err != nil {
-			return nil, fmt.Errorf("look for values in the columns of %s that no server fills: %w", table, err)
-		}
-		for i, column := range held {
-			if has[i] {
-				filled = append(filled, table+"."+column)
-			}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	return checkpoint.commitStage(ctx, tx, stage, nil)
+}
+
+func emptyKeysOf(ctx context.Context, pool *store.Pool, table string, columns map[string]colTypeInfo) error {
+	var sets, held []string
+	for _, column := range copyEmptyOf(table) {
+		if _, ok := columns[column]; ok {
+			sets = append(sets, quoteIdent(column)+" = null")
+			held = append(held, quoteIdent(column)+" is not null")
 		}
 	}
-	return filled, nil
+	if len(held) == 0 {
+		return nil
+	}
+	where := strings.Join(held, " or ")
+	var filled bool
+	if err := pool.QueryRow(ctx, fmt.Sprintf("select exists (select from %s where %s)", quoteIdent(table), where)).Scan(&filled); err != nil || !filled {
+		return err
+	}
+	return pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+		resume, err := pauseTriggers(ctx, tx, nil, []string{table})
+		if err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, fmt.Sprintf("update %s set %s where %s", quoteIdent(table), strings.Join(sets, ", "), where)); err != nil {
+			return err
+		}
+		return resume()
+	})
 }

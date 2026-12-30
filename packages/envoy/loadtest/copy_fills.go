@@ -24,7 +24,7 @@ const (
 	copyStepSearchFillFailed = "search-fill-failed"
 )
 
-var copyStateSteps = []string{copyStepSearchServing, copyStepSearchFillFailed}
+var copyStateSteps = []string{copyStepSearchServing, copyStepSearchFillFailed, copyStepKeyTriggers}
 
 const copySearchFillDDL = `create schema if not exists loadtest_fills;
 create table if not exists loadtest_fills.search_items_fill (
@@ -199,6 +199,9 @@ func runCopySearchFill(ctx context.Context, db *store.Store, copyID, out string)
 		if owner != copyID {
 			return fmt.Errorf("harness fill cursor belongs to copy %q, not %q", owner, copyID)
 		}
+		if err := pauseKeyTriggers(ctx, db.Pool, &progress); err != nil {
+			return err
+		}
 		if err := fillCopySearchItems(ctx, db); err != nil {
 			return fmt.Errorf("fill search_items: %w", err)
 		}
@@ -257,6 +260,9 @@ func runCopySearchFill(ctx context.Context, db *store.Store, copyID, out string)
 		return err
 	}
 	return pgx.BeginFunc(ctx, db.Pool, func(tx pgx.Tx) error {
+		if err := resumeKeyTriggers(ctx, tx, progress); err != nil {
+			return err
+		}
 		if _, err := tx.Exec(ctx, `insert into public.loadtest_copy_progress (copy_id,step,table_name,replica,record)
 		 values ($1,$2,'',0,$3::jsonb) on conflict (copy_id,step,table_name,replica) do update set record=excluded.record,done_at=now()`, copyID, copyStepSearchFill, raw); err != nil {
 			return err

@@ -383,16 +383,20 @@ func scrubPrivateData(ctx context.Context, database *store.Store, explicitPrivat
 		return nil, nil, err
 	}
 
+	colTypes, err := loadColumnTypes(ctx, database.Pool)
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := emptyStoredKeys(ctx, database.Pool, colTypes, checkpoint); err != nil {
+		return nil, nil, err
+	}
+
 	if checkpoint != nil {
 		if err := keepRosterOfSnapshot(ctx, database.Pool, checkpoint.record.Source.SnapshotTime); err != nil {
 			return nil, nil, err
 		}
 	}
 
-	colTypes, err := loadColumnTypes(ctx, database.Pool)
-	if err != nil {
-		return nil, nil, err
-	}
 	if err := scrubPrivatePaths(ctx, database.Pool, colTypes, privateProjects, seedBase, checkpoint); err != nil {
 		return nil, nil, err
 	}

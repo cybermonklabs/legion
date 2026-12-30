@@ -253,14 +253,6 @@ func copyDatabase(ctx context.Context, target copyTarget, opts copyOptions) (_ *
 		return nil, err
 	}
 	if rec == nil {
-		filled, err := copyFilledColumns(ctx, database.Pool)
-		if err != nil {
-			return nil, err
-		}
-		if len(filled) > 0 {
-			return nil, fmt.Errorf("the source holds values in %s, columns that the copy expects no server to fill (copyEmptyColumns): it reads none of them, "+
-				"so it copies nothing until each has a class in its table's rule", strings.Join(filled, ", "))
-		}
 		end, err := copyDataEnd(ctx, database.Pool, source)
 		if err != nil {
 			return nil, err

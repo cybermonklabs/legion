@@ -361,6 +361,9 @@ Go on with the copy id that the refusal names, or restore the dump afresh and co
 A source whose server had not ended a move of a project's meaning vectors at the recovery point is refused before anything is written: a partition detached from `meaning_vectors` holds vectors that the copy would lose, and a `meaning_vectors_p_*_unchecked` table holds none and shows a move whose check had not ended.
 Take another recovery point, or, where each project with such a table is public, run that server's Dispatch on the restored database until its pass over the partitions has ended, and then start the copy; a project that is not public stops the copy after that pass too.
 A copy that stopped after its own rename ends such a move itself.
+The copy holds no stored key of row security (`copyEmptyColumns`): the scrub first empties those columns in each table that holds one, and a table without one is only read.
+The triggers that fill them stay off from then until the multiply ends, and again while `copy-fills` writes `search_items`; their modes are in `loadtest_copy_progress` under the step `key triggers`, whose row is gone once they are on again.
+So a row of the copy has no stored key until a server writes it.
 After migrations, before its census or any scrub or multiply step, every copy checks the live table and column catalog against its rules.
 The same check runs again on resume; an unclassified column stops the copy with its table and column name, before a progress row or copied row is written.
 It then runs *dump-counts.sql* once and records the counts in *copy.json*.
