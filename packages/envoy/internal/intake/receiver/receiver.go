@@ -364,11 +364,9 @@ func githubAction(body []byte) string {
 }
 
 func slackKind(payload map[string]json.RawMessage) string {
-	var event struct {
-		Type string `json:"type"`
-	}
+	var event map[string]json.RawMessage
 	_ = json.Unmarshal(payload["event"], &event)
-	return eventline.SlackKind(event.Type)
+	return eventline.SlackKind(stringField(event, "type"))
 }
 
 func refused(err error) bool { return errors.Is(err, ErrStoreFull) || errors.Is(err, ErrRefused) }
