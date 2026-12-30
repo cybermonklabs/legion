@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -634,6 +635,122 @@ func TestAKnownStoreOutageStillAdmitsAPublicRegistrationThatLosesNoPrivateScope(
 		t.Fatal(err)
 	}
 	requireStatus(t, rig.callShared(t, http.MethodPost, subscribeRoute, body), http.StatusOK, "repeat a public registration while the known store is unavailable")
+}
+
+func TestALostProjectsRecordWaitsWhileTheKnownStoreIsClosedAndIsNeverDelivered(t *testing.T) {
+	t.Parallel()
+	var offset atomic.Int64
+	base := time.Now()
+	rig := newPrivateRigWith(t, privateRigOptions{nakDelay: 20 * time.Millisecond, now: func() time.Time { return base.Add(time.Duration(offset.Load())) }})
+	const sessionID, records = "ses_authorization_closed_store", contracts.DispatchRecordTopicPrefix + ">"
+	standIn := startSessionStandIn(t, rig.url, sessionID, answerDone)
+	requireStatus(t, rig.subscribe(t, mailTokenAt(rig, sessionID, base.UnixMilli(), "INFRA", "PRIV"), sessionID, records), http.StatusOK, "the registration that names PRIV")
+	rig.makePrivate(t, "PRIV")
+	record := func(identity string) contracts.Envelope {
+		t.Helper()
+		return storePrivateRecord(t, rig, "private.PRIV.notifications.dispatch.record.PRIV.PRIV-1.plan.recorded", "PRIV", "PRIV-1", "plan.recorded", identity)
+	}
+	loses := func() *httptest.ResponseRecorder {
+		t.Helper()
+		return rig.subscribe(t, mailTokenAt(rig, sessionID, rig.private.now().UnixMilli(), "INFRA"), sessionID, records)
+	}
+	open := rig.deps.known
+	mailAuthorizationKnownStore(t, rig, knownStoreNotOpen)
+	before := mailAuthorizationState(t, rig, sessionID)
+	for _, after := range []time.Duration{time.Minute, mailProjectCheckLifetime} {
+		offset.Store(int64(after))
+		rig.read(t)
+		requireStatus(t, loses(), http.StatusServiceUnavailable, fmt.Sprintf("the registration without PRIV %s after the check", after))
+		if stored := mailAuthorizationState(t, rig, sessionID); !reflect.DeepEqual(stored, before) {
+			t.Fatalf("the refused registration changed the session: before %+v, after %+v", before, stored)
+		}
+		if entry := leaderEntry(t, rig, sessionID); entry.ProjectsCheckedAt != base.UnixMilli() {
+			t.Fatalf("the refused registration moved the entry's check to %d, want %d", entry.ProjectsCheckedAt, base.UnixMilli())
+		}
+		if after < mailProjectCheckLifetime {
+			delivered := record("while-the-check-counts")
+			requireFrames(t, standIn.receive(t, 1), delivered)
+		}
+	}
+
+	record("after-nine-minutes")
+	marker := rig.noneThroughMarker(t, standIn, sessionID)
+	awaitConsumer(t, "PRIV's record to wait below the marker", rig, sessionID, func(info *nats.ConsumerInfo) bool {
+		return info.NumAckPending == 1 && info.AckFloor.Stream < marker.seq && info.Delivered.Stream >= marker.seq
+	})
+	if got := rig.withheld(t, withheldPrivateProject); got != -1 {
+		t.Fatalf("the waiting record counts as dropped: %d", got)
+	}
+
+	rig.deps.known = open
+	rig.rebuildRoutes()
+	requireStatus(t, loses(), http.StatusOK, "the registration without PRIV once the store is back")
+	if entry := leaderEntry(t, rig, sessionID); !slices.Equal(entry.Projects, []string{"INFRA"}) {
+		t.Fatalf("the session's entry names %v, want [INFRA]", entry.Projects)
+	}
+	awaitAcked(t, rig.consumers, sessionID, marker.seq)
+	rig.noneThroughMarker(t, standIn, sessionID)
+	if got := rig.withheld(t, withheldPrivateProject); got != 1 {
+		t.Fatalf("dropped records = %d, want the one that waited", got)
+	}
+}
+
+func TestAKnownStoreGoneForGoodRefusesALosingRegistrationOnlyUntilTheEntryEnds(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateRig(t)
+	const sessionID = "ses_authorization_gone_store"
+	standIn := startSessionStandIn(t, rig.url, sessionID, answerDone)
+	requireStatus(t, rig.subscribe(t, rig.personToken(sessionID, "INFRA", "PRIV"), sessionID, issueWild), http.StatusOK, "the registration that names PRIV")
+	rig.makePrivate(t, "PRIV")
+	mailAuthorizationKnownStore(t, rig, knownStoreGone)
+	loses := func() *httptest.ResponseRecorder {
+		t.Helper()
+		return rig.subscribe(t, rig.namedToken(sessionID, "INFRA"), sessionID, issueWild)
+	}
+	before := mailAuthorizationState(t, rig, sessionID)
+	for range 2 {
+		answer := loses()
+		requireStatus(t, answer, http.StatusServiceUnavailable, "the registration without PRIV while the entry stands")
+		if answer.Header().Get("Retry-After") != "1" {
+			t.Errorf("the refusal's Retry-After is %q, want 1", answer.Header().Get("Retry-After"))
+		}
+	}
+	if after := mailAuthorizationState(t, rig, sessionID); !reflect.DeepEqual(after, before) {
+		t.Fatalf("the refusals wrote the session, so the server keeps its entry longer: before %+v, after %+v", before, after)
+	}
+	public, _ := rig.storeEvent(t, infraEvent)
+	requireFrames(t, standIn.receive(t, 1), public)
+
+	stream := "KV_" + bus.SessionBucket
+	keep := func(age, duplicates time.Duration) time.Duration {
+		t.Helper()
+		info, err := rig.harness.client.JS().StreamInfo(stream)
+		if err != nil {
+			t.Fatal(err)
+		}
+		config := info.Config
+		config.MaxAge, config.Duplicates = age, duplicates
+		testnats.UpdateStream(t, rig.harness.client.JS(), config)
+		return info.Config.Duplicates
+	}
+	duplicates := keep(100*time.Millisecond, 100*time.Millisecond)
+	testwait.Eventually(t, "the server to drop the session's entry", func() bool {
+		_, found, err := rig.deps.sessions.StoredByWriter(testwait.Context(t), sessionID)
+		return err == nil && !found
+	})
+	keep(session.BucketMaxAge, duplicates)
+
+	answer := loses()
+	requireStatus(t, answer, http.StatusOK, "the registration without PRIV once the entry has ended")
+	if !strings.Contains(answer.Body.String(), knownBucketNotOpenWarning) {
+		t.Errorf("the registration's answer has no warning of the closed store: %s", answer.Body.String())
+	}
+	if entry := leaderEntry(t, rig, sessionID); !slices.Equal(entry.Projects, []string{"INFRA"}) {
+		t.Fatalf("the session's entry names %v, want [INFRA]", entry.Projects)
+	}
+	rig.storeEvent(t, privEvent)
+	marker, _ := rig.storeEvent(t, infraEvent)
+	standIn.noneBefore(t, marker)
 }
 
 func TestAHiddenSenderHasTheSameBareStampAsAnUnknownSender(t *testing.T) {
