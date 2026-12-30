@@ -16,6 +16,15 @@ if [ "${XDG_CONFIG_HOME:-}" != "$HOME/.config" ] || [ "$(cat "$XDG_CONFIG_HOME/g
   echo "stand-in go: go $* ran with no telemetry mode file under the scratch HOME (XDG_CONFIG_HOME=${XDG_CONFIG_HOME:-unset}, HOME=$HOME)" >&2
   exit 2
 fi
+if [ -n "${MODULE_PROXY_TEST_FAIL:-}" ] && [ "$*" = "mod download" ]; then
+  # MODULE_PROXY_TEST_FAIL is <n>:<error text>: the first n mod download runs print the text and fail.
+  tries=$(($(cat "$MODULE_PROXY_TEST_TRIES" 2>/dev/null || echo 0) + 1))
+  echo "$tries" > "$MODULE_PROXY_TEST_TRIES"
+  if [ "$tries" -le "${MODULE_PROXY_TEST_FAIL%%:*}" ]; then
+    printf '%b\n' "${MODULE_PROXY_TEST_FAIL#*:}" >&2
+    exit 1
+  fi
+fi
 if [ "$*" = "list -m -f {{.Dir}}" ]; then
   sed -n 's|^use \./\(.*\)$|\1|p' go.work | while IFS= read -r dir; do printf '%s\n' "$PWD/$dir"; done
   exit 0
@@ -118,6 +127,49 @@ run "released: a module go.work does not use is not downloaded, so its newer go 
   "" "" mod/servetest
 run "workspace: every module of the tree is downloaded, so go refuses the newer go line" workspace 1 \
   "requires go >= 1.99" "" mod/servetest
+
+# run_fetch <name> <MODULE_PROXY_TEST_FAIL> <want exit> <text the output names> <mod download runs>
+run_fetch() {
+  local name=$1 fail=$2 want=$3 text=$4 tries=$5 status=0 out case_dir runs
+  case_dir=$(mktemp -d "$work/case.XXXXXX")
+  mkdir -p "$case_dir/tree/mod"
+  printf 'go 1.24\n\nuse ./mod\n' > "$case_dir/tree/go.work"
+  : > "$case_dir/tree/go.work.sum"
+  printf 'module example.com/use\n\ngo 1.24\n\nrequire example.com/m v1.0.0\n' > "$case_dir/tree/mod/go.mod"
+  printf 'example.com/m v1.0.0 h1:abc=\nexample.com/m v1.0.0/go.mod h1:def=\n' > "$case_dir/tree/mod/go.sum"
+  out=$(GO_MODULE_PROXY_RETRY_WAIT=0 MODULE_PROXY_TEST_FAIL=$fail MODULE_PROXY_TEST_TRIES="$case_dir/tries" \
+    TMPDIR="$case_dir" bash "$script" "$work/sdk/bin/go" "$pinned" "$case_dir/tree" "$case_dir/out" \
+    module_proxy_test workspace 2>&1) || status=$?
+  runs=$(cat "$case_dir/tries" 2>/dev/null || echo 0)
+  if [ "$status" != "$want" ]; then
+    echo "FAIL: $name: exit $status, want $want; output: $out"
+    failures=$((failures + 1))
+  elif [[ $out != *"$text"* ]]; then
+    echo "FAIL: $name: exit $status as wanted, but the output does not name '$text': $out"
+    failures=$((failures + 1))
+  elif [ "$runs" != "$tries" ]; then
+    echo "FAIL: $name: go mod download ran $runs times, want $tries; output: $out"
+    failures=$((failures + 1))
+  elif [ "$want" = 0 ] && [ ! -f "$case_dir/out/example.com/m/@v/v1.0.0.zip" ]; then
+    echo "FAIL: $name: exit 0, but the proxy tree holds no example.com/m v1.0.0 zip"
+    failures=$((failures + 1))
+  else
+    echo "ok: $name (exit $status)"
+  fi
+}
+
+break_text='go: example.com/m@v1.0.0: read "https://proxy.golang.org/example.com/m/@v/v1.0.0.zip": stream error: stream ID 4241; INTERNAL_ERROR; received from peer'
+# Three runs: the root download breaks off once and its second try passes, then the module's own.
+run_fetch "fetch: a read the network breaks off is tried again, and the pinned zip kept" "1:$break_text" 0 \
+  "go mod download broke off on the network on try 1 of 3; trying again" 3
+run_fetch "fetch: a read that breaks off on every try fails after the third" "9:$break_text" 1 \
+  "go mod download failed on try 3 of 3" 3
+run_fetch "fetch: a checksum mismatch is not tried again, and names the pin go refused" \
+  '9:verifying example.com/m@v1.0.0: checksum mismatch\n\tdownloaded: h1:xyz=\n\tgo.sum:     h1:abc=\n\nSECURITY ERROR' 1 \
+  "mod/go.sum:1: go refused this pin of example.com/m v1.0.0: its download does not match" 1
+run_fetch "fetch: a missing module version is not tried again" \
+  '9:go: example.com/m@v1.0.0: reading https://proxy.golang.org/example.com/m/@v/v1.0.0.zip: 404 Not Found' 1 \
+  "404 Not Found" 1
 
 run_graph() {
   local name=$1 want=$2 text=$3 edit=$4 drops=${5--dropuse=./b} use=${6:-} status=0 out case_dir
