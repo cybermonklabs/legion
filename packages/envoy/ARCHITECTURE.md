@@ -836,7 +836,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A redelivered merge whose effect a handling already stored reads the pull request again and drops its row where it left the delivery population, but reads no history and writes no second effect, because the effect's claim commits only with its delivery row.
 
 - No event or read of GitHub keeps certified cut-list credit while a repository ID is unknown: an issue that the recorded IDs hold replaces it, and otherwise both rows credit nobody and the head row is incomplete, stamped read, and keeps the cut certificate as the sign that it waits.
-  An event or read older than the row clears that credit only where it read the pull request's commits or failed to, so a late event's old title clears nothing.
+  An event or read older than the row clears that credit only where it read the pull request's commits, that read failed or the event's body was cut, so a late event's old title clears nothing.
   Such a write files the whole keys it read, and a delivery read also stores its proof and fresh inputs; a stored walk reads nothing, so it leaves the cut credit for the next event or read.
   A waiting row stays incomplete through later events, refreshes, backfills and stored walks until the missing ID is recorded, because a complete answer would say that the pull request has no issue.
   No write clears a waiting row again, because a clear makes the delivery inputs stale and the next pass would repeat the whole read.
