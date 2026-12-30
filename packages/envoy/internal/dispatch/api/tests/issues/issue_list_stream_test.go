@@ -71,20 +71,10 @@ func countIdleInTransaction(t *testing.T, pool *store.Pool) int {
 	return n
 }
 
-func acquiredConns(database *store.Store) int32 {
-	var acquired int32
-	for _, pool := range database.Pool.Stats() {
-		if pool.Name == "system" || pool.Name == "requests" {
-			acquired += pool.Stat.AcquiredConns()
-		}
-	}
-	return acquired
-}
-
 func requireStreamPoolClean(t *testing.T, database *store.Store, baseAcquired int32) {
 	t.Helper()
 	testwait.Until(t, "pool acquired connections to return to baseline", func() (struct{}, bool) {
-		return struct{}{}, acquiredConns(database) <= baseAcquired
+		return struct{}{}, storetest.AcquiredConns(database) <= baseAcquired
 	})
 	testwait.Until(t, "no backend idle in transaction", func() (struct{}, bool) {
 		return struct{}{}, countIdleInTransaction(t, database.Pool) == 0
@@ -2217,7 +2207,7 @@ func TestAStreamShapesItsFinalComponentReasonBeforeReleasingItsTransaction(t *te
 		`insert into issue_components (issue_key, mode, reason) values ($1, 'none', $2)`, keys[2], reason); err != nil {
 		t.Fatalf("seed the final issue's component reason: %v", err)
 	}
-	baseAcquired := acquiredConns(database)
+	baseAcquired := storetest.AcquiredConns(database)
 	lockTx, err := rawDB.Pool.Begin(t.Context())
 	if err != nil {
 		t.Fatalf("begin the text_trees lock transaction: %v", err)
@@ -2236,7 +2226,7 @@ func TestAStreamShapesItsFinalComponentReasonBeforeReleasingItsTransaction(t *te
 		if _, err := lockTx.Exec(ctx, "lock table public.text_trees in access exclusive mode"); err != nil {
 			return fmt.Errorf("lock text_trees before the final fetch: %w", err)
 		}
-		if got := acquiredConns(database); got != baseAcquired+1 {
+		if got := storetest.AcquiredConns(database); got != baseAcquired+1 {
 			return fmt.Errorf("before the final fetch: acquired=%d, want %d", got, baseAcquired+1)
 		}
 		return nil
@@ -2319,7 +2309,7 @@ func TestAStreamShapesItsFinalComponentReasonBeforeReleasingItsTransaction(t *te
 	if got := apitest.TreeText(t, json.RawMessage(final.ComponentsReasonTree)); got != reason {
 		t.Errorf("final reason tree text=%q, want %q", got, reason)
 	}
-	if got := acquiredConns(database); got != baseAcquired {
+	if got := storetest.AcquiredConns(database); got != baseAcquired {
 		t.Errorf("completed stream acquired=%d while text_trees stayed locked, want %d", got, baseAcquired)
 	}
 	lines := accesslogtest.Lines(logged.String())
@@ -2856,7 +2846,7 @@ func TestAStreamHoldsNoConnectionWhileItWritesItsLastBlock(t *testing.T) {
 	t.Parallel()
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
 	seedSmallStreamIssues(t, database, "LAST", 5)
-	base := acquiredConns(database)
+	base := storetest.AcquiredConns(database)
 	for _, c := range []struct {
 		name           string
 		first, largest int
@@ -2868,7 +2858,7 @@ func TestAStreamHoldsNoConnectionWhileItWritesItsLastBlock(t *testing.T) {
 		setIssueStreamBlocks(served, c.first, c.largest)
 		var held []int32
 		writer := &failingStreamWriter{ResponseRecorder: httptest.NewRecorder(), onWrite: func(int, []byte) {
-			held = append(held, acquiredConns(database)-base)
+			held = append(held, storetest.AcquiredConns(database)-base)
 		}}
 		request := httptest.NewRequest(http.MethodGet, "/api/v1/issues?project=LAST", nil)
 		request.Header.Set("X-Dispatch-User", "alice")
@@ -2895,7 +2885,7 @@ func TestTwoStreamsHoldOneConnectionEachAndGiveItBack(t *testing.T) {
 	setIssueStreamBlockSize(served, 2)
 	logged := apitest.CaptureLog(t)
 
-	baseAcquired := acquiredConns(database)
+	baseAcquired := storetest.AcquiredConns(database)
 	w1, w2 := newPausingWriter(), newPausingWriter()
 	done1, done2 := make(chan struct{}), make(chan struct{})
 
@@ -2913,7 +2903,7 @@ func TestTwoStreamsHoldOneConnectionEachAndGiveItBack(t *testing.T) {
 	testwait.Receive(t, "first stream to make its first body write", w1.wrote)
 	testwait.Receive(t, "second stream to make its first body write", w2.wrote)
 
-	if got := acquiredConns(database); got != baseAcquired+2 {
+	if got := storetest.AcquiredConns(database); got != baseAcquired+2 {
 		close(w1.release)
 		close(w2.release)
 		t.Fatalf("while two streams are paused mid-body: AcquiredConns=%d, want %d (base %d + 2)", got, baseAcquired+2, baseAcquired)

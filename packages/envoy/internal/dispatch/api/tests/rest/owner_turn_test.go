@@ -94,8 +94,8 @@ func TestWritersThatWaitForABusyOwnerHoldNoConnection(t *testing.T) {
 			if count.AtLock != 0 || count.ForConnection != 0 || count.InMemory != len(waiting) {
 				t.Errorf("of %d writers behind %s, %s; want all of them in memory", len(waiting), holder.name, count)
 			}
-			if used := process.store.Pool.Stat().AcquiredConns(); used != 1 {
-				t.Errorf("%d of the pool's %d connections are in use while one writer works, want 1", used, turnPoolSize)
+			if used := storetest.AcquiredConns(process.store); used != 1 {
+				t.Errorf("%d connections of the two pools are in use while one writer works, want 1", used)
 			}
 			process.requireAnswered(t, process.send(t, scene.free), "while another owner is busy")
 			holder.holds.release()

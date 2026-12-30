@@ -368,7 +368,7 @@ func TestABusyIssueNeverEndsAnApprovedRow(t *testing.T) {
 			})
 			testwait.Until(t, "the row to hold no connection between two tries", func() (int32, bool) {
 				still()
-				acquired := w.Db.Pool.Stat().AcquiredConns()
+				acquired := storetest.AcquiredConns(w.Db)
 				return acquired, acquired == inLine
 			})
 			if state := w.ReadPlan(t, path).Rows[0].State; state != "approved" {
@@ -433,7 +433,7 @@ func TestApprovedRowsBehindABusyIssueKeepToTheirConnections(t *testing.T) {
 		Connections int32
 	}
 	testwait.Until(t, "each row that runs to wait with the one connection that guards its run, and one of them in Postgres with a second", func() (waitingRows, bool) {
-		now := waitingRows{w.Db.Pool.WritersInMemoryForTest(), w.Db.Pool.Stat().AcquiredConns()}
+		now := waitingRows{w.Db.Pool.WritersInMemoryForTest(), storetest.AcquiredConns(w.Db)}
 		return now, now == waitingRows{api.GoingCallSlotsForTest - 1, api.GoingCallSlotsForTest + 1}
 	})
 	limits.Wait = 50 * time.Millisecond
@@ -443,7 +443,7 @@ func TestApprovedRowsBehindABusyIssueKeepToTheirConnections(t *testing.T) {
 		return refused, refused >= api.GoingCallSlotsForTest
 	})
 	testwait.Until(t, "no row to hold a connection between two tries", func() (int32, bool) {
-		acquired := w.Db.Pool.Stat().AcquiredConns()
+		acquired := storetest.AcquiredConns(w.Db)
 		return acquired, acquired == 0
 	})
 	hold.Release()
@@ -541,7 +541,7 @@ func TestABusyIssueNeverEndsTheUndoOfARow(t *testing.T) {
 			return armed, slices.ContainsFunc(armed, func(at time.Time) bool { return at.After(now) && !at.After(now.Add(3*time.Second)) })
 		})
 		testwait.Until(t, "the undo to hold no connection between two tries", func() (int32, bool) {
-			acquired := f.Db.Pool.Stat().AcquiredConns()
+			acquired := storetest.AcquiredConns(f.Db)
 			return acquired, acquired == 0
 		})
 		if try == 3 {

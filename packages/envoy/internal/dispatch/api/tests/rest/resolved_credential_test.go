@@ -361,7 +361,7 @@ func TestAServerWithNoDatabaseRefusesWithoutReading(t *testing.T) {
 	}
 	writing := func(fields core.UpdateIssueInput) layer {
 		return answering(func(served *api.ServerForTest, r *http.Request) error {
-			_, err := served.WriteIssue(r.Context(), core.IssueWriteCall{Key: "ACME-1", Fields: fields})
+			_, err := served.WriteIssue(core.WithHeldViewerForTest(r.Context(), model.Viewer{Open: true}), core.IssueWriteCall{Key: "ACME-1", Fields: fields})
 			return err
 		})
 	}

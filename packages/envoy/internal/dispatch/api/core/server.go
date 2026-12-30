@@ -1782,6 +1782,10 @@ func (q refusedQueryer) SendBatch(context.Context, *pgx.Batch) pgx.BatchResults 
 	return RefusedBatch{Err: q.err}
 }
 
+func (q refusedQueryer) WithOwnerReads(_ context.Context, _ store.OwnerRule, fn func(store.Queryer) error) error {
+	return fn(q)
+}
+
 // readyPool is the pool a route reads through before it opens its transaction, with the
 // refusal begin would make when there is no database.
 func (s *Server) ReadyPool() (*store.Pool, error) {

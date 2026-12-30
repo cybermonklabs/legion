@@ -309,8 +309,9 @@ func (p *turnProcess) count(t *testing.T, calls []*turnCall) turnCount {
 	p.observer.mu.Lock()
 	defer p.observer.mu.Unlock()
 	var count turnCount
-	pool := p.store.Pool.Stat()
-	exhausted := pool.AcquiredConns() == pool.MaxConns()
+	exhausted := slices.ContainsFunc(storetest.SharedPoolStats(p.store), func(pool *pgxpool.Stat) bool {
+		return pool.AcquiredConns() == pool.MaxConns()
+	})
 	for _, call := range calls {
 		atLock := false
 		for pid := range call.conns {

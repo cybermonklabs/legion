@@ -339,7 +339,7 @@ func TestMeaningScanRollsBackWhenASettingFails(t *testing.T) {
 	(*core.SearchMeaningScanForTest) = []string{`set local statement_timeout = 'not a duration'`}
 	testcleanup.Add(t, func() { (*core.SearchMeaningScanForTest) = healthy })
 
-	before := database.Pool.Stat().AcquiredConns()
+	before := storetest.AcquiredConns(database)
 	tx, err := api.ServerBeginMeaningScanForTest(testserver.DirectServer(deps), ctx)
 	if err == nil {
 		_ = tx.Rollback(ctx)
@@ -348,7 +348,7 @@ func TestMeaningScanRollsBackWhenASettingFails(t *testing.T) {
 	if tx != nil {
 		t.Fatalf("begin the meaning scan answered a transaction beside its error (%v), want none", err)
 	}
-	if got := database.Pool.Stat().AcquiredConns(); got != before {
+	if got := storetest.AcquiredConns(database); got != before {
 		t.Fatalf("the pool holds %d acquired connections after a failed meaning scan, want %d: the transaction a "+
 			"setting failed on is rolled back here, never left holding its connection", got, before)
 	}

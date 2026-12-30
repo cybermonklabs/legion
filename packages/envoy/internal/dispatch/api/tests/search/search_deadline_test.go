@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -85,7 +86,7 @@ func TestAHeldSearchReadEndsAtItsOwnBoundAfterThePage(t *testing.T) {
 	(*api.ServerBeforeSearchAskStatesForTest(served)) = take
 	testcleanup.Add(t, func() { (*api.ServerBeforeSearchAskStatesForTest(served)) = nil })
 	api.ServerDetachedForTest(served).Wait()
-	before := database.Pool.Stat().AcquiredConns()
+	before := storetest.AcquiredConns(database)
 
 	answers := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
@@ -104,7 +105,7 @@ func TestAHeldSearchReadEndsAtItsOwnBoundAfterThePage(t *testing.T) {
 		t.Fatalf("the search answered %d %s before it read %s, so no read of it waited", answer.Code, answer.Body.String(), table)
 	}
 	api.ServerDetachedForTest(served).Wait()
-	if after := database.Pool.Stat().AcquiredConns(); after != before {
+	if after := storetest.AcquiredConns(database); after != before {
 		t.Errorf("the pool holds %d connections once the search answered, with the lock on %s still held, want the %d it held before the search: "+
 			"a statement of the search still holds one", after, table, before)
 	}

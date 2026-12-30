@@ -528,6 +528,7 @@ func TestARelayGapRereadTakesNoSharedConnectionWhileTheHorizonStandsStill(t *tes
 	t.Parallel()
 	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{})
 	deps.Store = storetest.SecondProcess(t, database)
+	deps.System = deps.Store
 	issue := testserver.CreatePlainIssue(t, handler, "TEST")
 	other := testserver.CreatePlainIssue(t, handler, "OTHER")
 	relay, reads, fake := newCountedRelay(t, deps)

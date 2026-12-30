@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -56,7 +57,7 @@ func TestSearchCoverageRefusesAtItsBound(t *testing.T) {
 	if count := blocked(); count != 0 {
 		t.Fatalf("%d backends of the test's database wait on a lock before the request, want none", count)
 	}
-	acquired := database.Pool.Stat().AcquiredConns()
+	acquired := storetest.AcquiredConns(database)
 
 	control, cancelControl := context.WithCancel(ctx)
 	controlEnded := make(chan error, 1)
@@ -100,7 +101,7 @@ func TestSearchCoverageRefusesAtItsBound(t *testing.T) {
 		statements int
 	}
 	testwait.Until(t, fmt.Sprintf("the pool to hold the %d acquired connections it held before the request and no backend to be blocked: the bound frees the coverage statement's backend (acquired connections, blocked backends)", acquired), func() (freed, bool) {
-		now := freed{conns: database.Pool.Stat().AcquiredConns(), statements: blocked()}
+		now := freed{conns: storetest.AcquiredConns(database), statements: blocked()}
 		return now, now.conns == acquired && now.statements == 0
 	})
 }

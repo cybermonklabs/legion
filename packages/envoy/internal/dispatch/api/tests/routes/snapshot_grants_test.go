@@ -255,7 +255,6 @@ func TestTheAskListsShowAStatusCommentByTheGrantsThatChoseTheirAsks(t *testing.T
 			want := seedAStatusComment(t, rig, parent, hidden, "open", "ask_id", askTheReader(t, rig, parent))
 			apitest.TakeProjectFromTheReader(t, rig.Database, rig.Deps.Events, apitest.BrokerTestProject)
 			testserver.AwaitBackgroundWrites(t, rig.Served)
-			before, opened := hook.Reads.Load(), hook.Snapshots.Load()
 			hook.Act = func() { swapTheProjectsOfTheReader(t, rig) }
 			hook.Armed.Store(true)
 			answer := readAsTheReader(t, rig, path)
@@ -263,6 +262,9 @@ func TestTheAskListsShowAStatusCommentByTheGrantsThatChoseTheirAsks(t *testing.T
 				t.Fatalf("%s read nothing of what its caller sees, so the grants did not change", path)
 			}
 			requireStatusComments(t, path, answer, hidden, want)
+			testserver.AwaitBackgroundWrites(t, rig.Served)
+			before, opened := hook.Reads.Load(), hook.Snapshots.Load()
+			readAsTheReader(t, rig, path)
 			testserver.AwaitBackgroundWrites(t, rig.Served)
 			most := 1 + hook.Snapshots.Load() - opened
 			if reads := hook.Reads.Load() - before; reads < 2 || reads > most {
