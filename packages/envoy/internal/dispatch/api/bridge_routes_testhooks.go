@@ -68,7 +68,7 @@ type DocumentSocketForTest = documentSocket
 
 var EventLogRecordVisibilityForTest = eventLogRecordVisibility
 
-const GitHubRequestsMetricForTest = gitHubRequestsMetric
+const GitHubRequestsMetricForTest = GitHubRequestsMetric
 
 const HorizonLagSecondsForTest = horizonLagSeconds
 

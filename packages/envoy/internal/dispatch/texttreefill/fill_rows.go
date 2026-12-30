@@ -11,9 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
-// VersionKind is the kind of row whose texts are document versions.
-const VersionKind = kindVersion
-
 // A Kind is one kind of row the fill reads, for a caller that cuts the rows into shards itself.
 type Kind struct {
 	Name string
@@ -35,8 +32,9 @@ const (
 	fillRowsBytes = 8 << 20
 )
 
-// FillRows stores the display trees of the rows of one kind that where, a condition on the row
-// stored whose arguments start at $2, selects, and answers how many texts it read. It moves no
+// FillRows stores the display trees of the rows of one kind that are in the fill's window and that
+// where, a condition on the row stored whose arguments start at $2, selects, and answers how many
+// texts it read. It moves no
 // cursor (FinishRows).
 func FillRows(ctx context.Context, pool *store.Pool, kind, where string, args ...any) (int, error) {
 	index, err := treeSourceAt(kind)
@@ -44,7 +42,8 @@ func FillRows(ctx context.Context, pool *store.Pool, kind, where string, args ..
 		return 0, err
 	}
 	source := treeSources[index]
-	rows, err := pool.Query(ctx, `select `+source.columns+` from `+source.from+` where `+source.filter+` and (`+where+`)`,
+	columns := strings.Join(append([]string{source.row}, source.texts...), ", ")
+	rows, err := pool.Query(ctx, `select `+columns+` from `+source.from+` where `+source.walk+` and `+source.take+` and (`+where+`)`,
 		append([]any{time.Now()}, args...)...)
 	if err != nil {
 		return 0, fmt.Errorf("read the stored texts of %q: %w", kind, err)

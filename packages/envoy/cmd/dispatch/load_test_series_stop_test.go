@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -54,8 +55,8 @@ func TestTheCommitStampSenderSendsAfterThePoolsAreClosed(t *testing.T) {
 func TestTheFinalLinesCarryEverySeriesOfTheLoadTestPrefix(t *testing.T) {
 	t.Parallel()
 	registry := metrics.New()
-	registry.NewHistogram(api.DeliveryViewDirtyAgeMetric, "the hub's dirty ages", metrics.DefaultBuckets).Observe(0.5)
-	registry.NewHistogram(api.DeliveryViewRecomputeMetric, "the hub's recomputes", metrics.DefaultBuckets).Observe(0.1)
+	registry.NewHistogram(core.DeliveryViewDirtyAgeMetric, "the hub's dirty ages", metrics.DefaultBuckets).Observe(0.5)
+	registry.NewHistogram(core.DeliveryViewRecomputeMetric, "the hub's recomputes", metrics.DefaultBuckets).Observe(0.1)
 	registry.NewCounter(api.GitHubRequestsMetric, "the server's GitHub calls").Inc([2]string{"caller", "results"})
 	added := loadTestSeriesPrefix + "added_by_a_later_change_total"
 	registry.NewCounter(added, "a series no load test reads yet").Inc()
@@ -65,7 +66,7 @@ func TestTheFinalLinesCarryEverySeriesOfTheLoadTestPrefix(t *testing.T) {
 	logged := &logtest.Buffer{}
 	writeFinalMetrics(slog.New(slog.NewJSONHandler(logged, nil)), nil, registry, true)
 	lines, _ := finalLines(t, logged)
-	for _, series := range []string{api.DeliveryViewDirtyAgeMetric + "_count", api.DeliveryViewRecomputeMetric + "_count", api.GitHubRequestsMetric, added} {
+	for _, series := range []string{core.DeliveryViewDirtyAgeMetric + "_count", core.DeliveryViewRecomputeMetric + "_count", api.GitHubRequestsMetric, added} {
 		if !slices.ContainsFunc(lines, func(line string) bool { return strings.HasPrefix(line, series) }) {
 			t.Errorf("the final lines hold no %s:\n%s", series, finalText(lines))
 		}

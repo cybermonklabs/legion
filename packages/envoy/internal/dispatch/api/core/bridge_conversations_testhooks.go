@@ -4,6 +4,7 @@ package core
 
 import (
 	"container/list"
+	"context"
 	"sync"
 	"time"
 
@@ -210,6 +211,10 @@ func NewCommentListRowForTest(f CommentListRowFieldsForTest) *commentListRow {
 
 func NewCommentListStampForTest(f CommentListStampFieldsForTest) *commentListStamp {
 	return &commentListStamp{Epoch: f.Epoch, RaisedBy: f.RaisedBy, Storage: f.Storage, Watermark: f.Watermark}
+}
+
+func LiveSocketWriteDeliveredForTest(v *LiveSocket, ctx context.Context, frame LiveEventFrame, event int64) bool {
+	return v.writeFrame(ctx, liveDeliveredFrame{frame: frame, event: event})
 }
 
 func NewLiveSocketForTest2(f LiveSocketFieldsForTest) *LiveSocket {

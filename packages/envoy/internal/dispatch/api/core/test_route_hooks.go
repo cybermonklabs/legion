@@ -13,7 +13,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 // TestRouteHooks are the two hooks a load test sets on a route of the table, each under
@@ -23,9 +22,8 @@ import (
 //     access-log line and its series record (accesslog.Observer), so the server's own time shows
 //     the delay: what the load test's judge must see fail (DISPATCH_TEST_ROUTE_DELAY).
 //   - PlantRoute's every 2xx JSON answer holds one item more: a member "planted", or one element
-//     more for an array answer, holding PlantIssue's GET /api/v1/issues/{key} answer as the server's
-//     own viewer reads it (model.ServerReader), whatever the caller may read: what the load test's
-//     access probe must count as a leak (DISPATCH_TEST_PLANT_ITEM).
+//     more for an array answer, holding the stored item PlantIssue, whatever the caller may read: what
+//     the load test's access probe must count as a leak (DISPATCH_TEST_PLANT_ITEM).
 //
 // A route is "<METHOD> <pattern>", as the table mounts it (ParseTestRouteHook); empty is none.
 // They reach the server as Deps.TestRouteHooks, so register refuses a hook on a route its table
@@ -111,7 +109,7 @@ func (s *Server) withPlantedItem(ctx context.Context, status int, header http.He
 	if status < 200 || status > 299 || media != "application/json" || len(trimmed) == 0 || (trimmed[0] != '{' && trimmed[0] != '[') {
 		return nil, nil
 	}
-	read, err := s.readIssue(ctx, model.ServerReader, issue, false, everyIssueReadPart)
+	read, err := s.LoadIssue(ctx, s.Deps.Store.Pool, issue)
 	if err != nil {
 		return nil, err
 	}
