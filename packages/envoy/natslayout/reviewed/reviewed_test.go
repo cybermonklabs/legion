@@ -61,7 +61,7 @@ func fieldMutants(t *testing.T, raw []byte) []mutant {
 	walk = func(object map[string]any, path []string) {
 		paths = append(paths, path)
 		for key, value := range object {
-			if inner, ok := value.(map[string]any); ok {
+			if inner, ok := innerObject(value); ok {
 				walk(inner, append(slices.Clone(path), key))
 			}
 		}
@@ -120,9 +120,17 @@ func objectAt(t *testing.T, document any, path []string) map[string]any {
 	t.Helper()
 	object := firstRow(t, document)
 	for _, key := range path {
-		object = object[key].(map[string]any)
+		object, _ = innerObject(object[key])
 	}
 	return object
+}
+
+func innerObject(value any) (map[string]any, bool) {
+	if list, ok := value.([]any); ok && len(list) > 0 {
+		value = list[0]
+	}
+	object, ok := value.(map[string]any)
+	return object, ok
 }
 
 func TestTheWakeRowsNameBothWriters(t *testing.T) {
@@ -138,7 +146,7 @@ func TestTheWakeRowsNameBothWriters(t *testing.T) {
 	listenersAlone := Family{
 		Pattern:        "notifications.legion.*.wake",
 		Writers:        listenerProcesses,
-		WriterAccounts: map[string][]string{"containment": {"CLIENTS"}},
+		WriterAccounts: map[string][]string{"session": {"CLIENTS"}},
 	}
 	if namesBothWakeWriters(listenersAlone) == nil {
 		t.Error("a wake row naming the listener processes alone passed")
@@ -240,11 +248,11 @@ func mailboxRowExcludesBarrier(families []Family) error {
 func TestCatchupsRecordsHaveTheirRows(t *testing.T) {
 	const lane = "notifications.envoy.control.catchup.>"
 	captured := map[string]map[string]string{
-		"notifications.envoy.catchup.visibility":         {"containment": "JETSTREAM"},
-		"notifications.envoy.catchup.witness":            {"containment": "JETSTREAM"},
-		"notifications.envoy.control.catchup.>":          {"containment": "STORE"},
-		"notifications.envoy.control.catchup.visibility": {"containment": "STORE"},
-		"notifications.envoy.control.catchup.witness":    {"containment": "STORE"},
+		"notifications.envoy.catchup.visibility":         {"session": "$G"},
+		"notifications.envoy.catchup.witness":            {"session": "$G"},
+		"notifications.envoy.control.catchup.>":          {"session": "STORE"},
+		"notifications.envoy.control.catchup.visibility": {"session": "STORE"},
+		"notifications.envoy.control.catchup.witness":    {"session": "STORE"},
 	}
 	for pattern, accounts := range captured {
 		family, ok := familyOf(Families(), pattern)

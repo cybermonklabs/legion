@@ -25,20 +25,44 @@ def rendered_user:
     and all(.[]; type == "object" and all(keys[]; . == "allow" or . == "deny")
       and all(.[]; type == "array" and all(.[]; type == "string"))));
 
+def rendered_crossing:
+  (ltrimstr("      ") | try fromjson catch null)
+  | type == "object" and (has("service") != has("stream"))
+    and (keys - ["accounts", "prefix", "response_threshold", "response_type", "service", "stream", "to"] == []);
+
 def auth_conf:
   "U[A-Z0-9]{55}" as $user_key
   | ["^    issuer: \"[A-Z0-9]{56}\"$", "^    auth_users: \\[(\"\($user_key)\"(, \"\($user_key)\")*)?\\]$", "^    xkey: \"[A-Z0-9]{56}\"$"] as $callout_lines
-  | "^no_auth_user: \"\($user_key)\"$|^ping_interval: \"[0-9]+[a-z]+\"$|^ping_max: [0-9]+$|^server_tags: \\[\"envoy-private-projects\"\\]$" as $tail_line
+  | "^no_auth_user: \"\($user_key)\"$|^ping_interval: \"[0-9]+[a-z]+\"$|^ping_max: [0-9]+$" as $tail_line
+  | "^server_tags: \\[\"envoy-private-projects\"\\]$" as $private_tag
+  | "^server_tags: \\[(\"envoy-private-projects\", )?\"envoy-layout-session\"\\]$" as $step_tag
   | split("\n") as $lines
-  | reduce range(0; $lines | length) as $i ({state: "header", users: [], name: null, callout: false, error: null};
+  | reduce range(0; $lines | length) as $i ({state: "header", users: [], name: null, accounts: false, tagged: false, callout: false, error: null};
       if .error != null then .
       else
         $lines[$i] as $l
         | {line: ($i + 1), text: $l} as $at
         | if .state == "header" then
             if $l == "authorization {" then .state = "block"
+            elif $l == "accounts {" then .state = "accounts" | .accounts = true
             elif $l == "" or ($l | startswith("#")) then .
             else .error = $at + {why: "comes before its authorization block"} end
+          elif .state == "accounts" then
+            if $l | startswith("  # ") then .
+            elif $l | test("^  (\"\\$G\"|[A-Z][A-Z_]*) \\{$") then .state = "account"
+            elif $l == "}" then .state = "accounts_end"
+            else .error = $at + {why: "is no account of its accounts block"} end
+          elif .state == "account" then
+            if $l == "    jetstream: enabled" then .
+            elif $l == "    exports: [" or $l == "    imports: [" then .state = "crossings"
+            elif $l == "  }" then .state = "accounts"
+            else .error = $at + {why: "is no line of an account as the rendering writes it, which names no user there"} end
+          elif .state == "crossings" then
+            if $l == "    ]" then .state = "account"
+            elif ($l | startswith("      {")) and ($l | rendered_crossing) then .
+            else .error = $at + {why: "is no crossing of its account"} end
+          elif .state == "accounts_end" then
+            if $l == "authorization {" then .state = "block" else .error = $at + {why: "follows its accounts block"} end
           elif .state == "block" then
             if $l == "  users: [" then .state = "users" else .error = $at + {why: "is not its users list"} end
           elif .state == "users" then
@@ -67,11 +91,13 @@ def auth_conf:
             if $l == "}" then .state = "tail" else .error = $at + {why: "follows its authorization timeout"} end
           else
             if $l == "" or ($l | startswith("#")) or ($l | test($tail_line)) then .
+            elif ((if .accounts then $step_tag else $private_tag end) as $tag | $l | test($tag)) then .tagged = true
             else .error = $at + {why: "follows its authorization block"} end
           end
       end)
   | if .error != null then {error: .error}
-    elif .state != "tail" then {error: {why: "it ends inside its authorization block"}}
+    elif .state != "tail" then {error: {why: "it ends inside its accounts or authorization block"}}
+    elif .accounts and (.tagged | not) then {error: {why: "it declares accounts and no server_tags line names their step"}}
     elif (.users | map(.name) | length) != (.users | map(.name) | unique | length) then
       {error: {why: "two of its users share a name:", names: (.users | group_by(.name) | map(select(length > 1) | .[0].name))}}
     else {users: .users, callout: .callout} end;
