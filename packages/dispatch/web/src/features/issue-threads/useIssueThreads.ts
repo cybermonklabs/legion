@@ -109,12 +109,14 @@ export interface IssueThreadEntry {
   readonly position?: string;
   readonly row: InboxListRow;
   readonly thread: MyReplyRow;
+  readonly unread?: boolean;
 }
 
 export interface IssueHandoffEntry {
   readonly facts?: undefined;
   readonly row: HandoffRow;
   readonly thread?: undefined;
+  readonly unread?: undefined;
 }
 
 export type IssueThreadsEntry = IssueThreadEntry | IssueHandoffEntry;
@@ -378,6 +380,7 @@ export function useIssueThreads(
         position: threads.positions[index],
         row: ask === undefined ? { kind: "thread", thread: listed } : { ask, kind: "ask" },
         thread,
+        ...(count === 0 ? {} : { unread: true }),
       };
     });
     const handoffsRead = section === "agents" ? (handoffRows ?? []) : [];

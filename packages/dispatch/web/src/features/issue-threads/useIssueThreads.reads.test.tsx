@@ -1878,6 +1878,52 @@ function drawThreads(client: QueryClient, search = "") {
   );
 }
 
+function othersAsk(id: string, minute: number) {
+  const read = askBody as unknown as AskRead;
+  const author = { id: "bob", kind: "user" as const };
+  return {
+    ...read.ask,
+    approval: undefined,
+    author,
+    block_artifact: undefined,
+    id,
+    issue_key: ISSUE.key,
+    last_activity_at: new Date(Date.UTC(2026, 10, 26, 12, minute)).toISOString(),
+    last_reply: null,
+    thread: { ...read, replies: [] },
+  };
+}
+
+test("All draws the issue read mark's unread dot on an ask row as on a thread row, with the same words, and the records the pane opens carry no mark", async () => {
+  const client = seededClient({
+    comments: [othersThread("theirs", 5, [])],
+    events: [writtenBy(9, "their-ask"), writtenBy(8, "theirs"), writtenBy(3, "read-ask")],
+  });
+  client.setQueryData(
+    issueAskThreadsQuery(ISSUE.key).queryKey,
+    page([othersAsk("their-ask", 6), othersAsk("read-ask", 4)], false)
+  );
+  client.setQueryData(userStateQuery().queryKey, { [ISSUE.key]: issueState(4) });
+  client.setQueryData(["events", ISSUE.key, "unread-boundary", 4], []);
+
+  const opened = hookOf("all", client).current.rows.flatMap((entry) =>
+    entry.thread === undefined ? [] : [[entry.thread.thread_id, entry.thread.unread]]
+  );
+  expect(opened, "the records the pane opens carry no mark").toEqual([
+    ["their-ask", false],
+    ["theirs", false],
+    ["read-ask", false],
+  ]);
+
+  drawThreads(client);
+  const dot = (row: HTMLElement) => inside(row).queryByRole("img", { name: "Unread" });
+  expect(dot(await rowDrawn("reply:theirs")), "the thread row's dot").not.toBeNull();
+  expect(dot(await rowDrawn("their-ask")), "the ask row's dot").not.toBeNull();
+  expect(dot(await rowDrawn("read-ask")), "an ask read through the mark").toBeNull();
+  const words = (row: HTMLElement) => dot(row)?.outerHTML;
+  expect(words(await rowDrawn("their-ask"))).toBe(words(await rowDrawn("reply:theirs")));
+});
+
 test("All's newest row on screen for a second marks the issue read through its newest event, and Waiting on me marks nothing", async () => {
   const viewport = installIntersectionObserver();
   const putIssueState = answerIssueStates().mockImplementation(async (_key, input) =>

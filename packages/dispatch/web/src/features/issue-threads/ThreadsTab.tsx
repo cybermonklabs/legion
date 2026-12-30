@@ -395,6 +395,7 @@ const ThreadsListRow = memo(function ThreadsListRow({
   row,
   section,
   selected,
+  unread,
   viewer,
   watch,
 }: {
@@ -410,6 +411,7 @@ const ThreadsListRow = memo(function ThreadsListRow({
   readonly row: ThreadsRow;
   readonly section: InboxSection;
   readonly selected: boolean;
+  readonly unread: boolean;
   readonly viewer: string;
   readonly watch: DwellRef | undefined;
 }): ReactNode {
@@ -447,6 +449,7 @@ const ThreadsListRow = memo(function ThreadsListRow({
         row={row}
         section={section}
         selected={selected}
+        unread={unread}
         viewer={viewer}
         withinIssue={issueKey}
       />
@@ -763,6 +766,7 @@ export default function ThreadsTab({
               row={row}
               section={row.kind === "ask" ? (sectionOf(row, clock) ?? "human") : "human"}
               selected={selected}
+              unread={entryOf.get(id)?.unread === true}
               viewer={viewer ?? ""}
               watch={readsNewest && id === newestId ? markRead : undefined}
             />
