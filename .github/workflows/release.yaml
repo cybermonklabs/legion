@@ -141,7 +141,8 @@ jobs:
       contents: read
     steps:
       - run: '[ "$GITHUB_REF" = refs/heads/main ]'
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - &plugin_checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
@@ -191,10 +192,7 @@ jobs:
       contents: read
     steps:
       - run: '[ "$GITHUB_REF" = refs/heads/main ]'
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ github.sha }}
-          persist-credentials: false
+      - *plugin_checkout
 
       - uses: ./.github/actions/setup-bun
 
@@ -237,10 +235,7 @@ jobs:
       contents: read
     steps:
       - run: '[ "$GITHUB_REF" = refs/heads/main ]'
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ github.sha }}
-          persist-credentials: false
+      - *plugin_checkout
 
       - uses: ./.github/actions/setup-bun
 
@@ -277,10 +272,7 @@ jobs:
       contents: read
     steps:
       - run: '[ "$GITHUB_REF" = refs/heads/main ]'
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ github.sha }}
-          persist-credentials: false
+      - *plugin_checkout
 
       - uses: ./.github/actions/setup-bun
 
@@ -329,10 +321,7 @@ jobs:
       contents: read
     steps:
       - run: '[ "$GITHUB_REF" = refs/heads/main ]'
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ github.sha }}
-          persist-credentials: false
+      - *plugin_checkout
 
       - uses: ./.github/actions/setup-bun
 
@@ -384,10 +373,7 @@ jobs:
       contents: read
     steps:
       - run: '[ "$GITHUB_REF" = refs/heads/main ]'
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ github.sha }}
-          persist-credentials: false
+      - *plugin_checkout
 
       - uses: ./.github/actions/setup-bun
 
@@ -425,10 +411,7 @@ jobs:
       contents: read
     steps:
       - run: '[ "$GITHUB_REF" = refs/heads/main ]'
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ github.sha }}
-          persist-credentials: false
+      - *plugin_checkout
 
       - uses: ./.github/actions/setup-bun
 
@@ -470,10 +453,7 @@ jobs:
       contents: read
     steps:
       - run: '[ "$GITHUB_REF" = refs/heads/main ]'
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ github.sha }}
-          persist-credentials: false
+      - *plugin_checkout
 
       - uses: ./.github/actions/setup-bun
 
@@ -515,10 +495,7 @@ jobs:
       contents: read
     steps:
       - run: '[ "$GITHUB_REF" = refs/heads/main ]'
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ github.sha }}
-          persist-credentials: false
+      - *plugin_checkout
 
       - uses: ./.github/actions/setup-bun
 
@@ -564,10 +541,7 @@ jobs:
       contents: read
     steps:
       - run: '[ "$GITHUB_REF" = refs/heads/main ]'
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ github.sha }}
-          persist-credentials: false
+      - *plugin_checkout
 
       - uses: ./.github/actions/setup-bun
 
